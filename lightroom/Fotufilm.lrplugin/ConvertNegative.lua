@@ -1,2 +1,2 @@
--- The selected scans' own files, opened in Fotufilm as negatives to be made positive.
-require('RoundTrip').run { kind = 'negative' }
+-- The selected scans' own files, made positive in a Fotufilm panel in Lightroom.
+require('Panel').run { kind = 'negative' }

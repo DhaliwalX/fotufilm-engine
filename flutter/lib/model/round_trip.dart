@@ -158,6 +158,14 @@ class RoundTrips {
   /// The app the shown photograph goes back to, else the one any open photograph does.
   String? get sender => (of(editor.active) ?? open.map(of).firstOrNull)?.sender;
 
+  /// Takes a request's photographs as ones that go back, without opening them or touching the
+  /// window: another app's panel opens them itself (panel_session.dart).
+  void adopt(RoundTripRequest request) {
+    for (final photo in request.photos) {
+      _photos[photo.source] = photo;
+    }
+  }
+
   /// Opens a request: its photographs join the strip and the first is shown; the others open
   /// as they are chosen. A photograph sent again takes the new request's result.
   Future<void> receive(String path) async {

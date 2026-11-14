@@ -33,6 +33,10 @@ abstract final class HostWindow {
   /// The window as it was before [smallerWindow].
   static Future<void> usualWindow() => _call('usualWindow');
 
+  /// The request this copy of the app was started hidden to serve (`--panel=<request>`), for
+  /// another app's panel (panel_session.dart); null for the app a person opened.
+  static Future<String?> panelRequest() async => await _call('panelRequest') as String?;
+
   /// Photographs the system asked the app to open, and from then on calls `open` as more come.
   /// `arguments` are main's: Linux and Windows runners pass the command line there.
   static Future<List<String>> takeOpenedFiles(Future<void> Function(List<String>) open,

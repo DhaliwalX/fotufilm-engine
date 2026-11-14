@@ -518,14 +518,16 @@ class ExportTool {
     }, onStarted: onStarted);
   }
 
-  /// A photograph at full size written to `path` with no panel, as it goes back to the app
-  /// that sent it (round_trip.dart). `finish` runs once the engine has written the file and
+  /// A photograph written to `path` with no panel, as it goes back to the app that sent it
+  /// (round_trip.dart): at full size, or no longer than `maxEdge` for the picture that app's
+  /// panel shows (panel_session.dart). `finish` runs once the engine has written the file and
   /// answers where it ended up; `discard` runs when it was not written.
   Future<SavedExport?> exportTo(PhotoDocument doc, String path,
       {required String type,
       required String metadata,
       required String title,
       String? to,
+      int? maxEdge,
       Future<String> Function()? finish,
       Future<void> Function()? discard}) async {
     if (_engine == null || doc.isMovie) {
@@ -533,7 +535,7 @@ class ExportTool {
       return null;
     }
     final request = {
-      ..._request(doc),
+      ..._request(doc, maxEdge: maxEdge),
       'type': type,
       'quality': quality / 100,
       'metadata': metadata,

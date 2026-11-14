@@ -1,13 +1,21 @@
--- Fotufilm for Lightroom Classic: sends photos to Fotufilm Desktop and brings what it saves back
--- into the catalogue, stacked with the photo it came from (RoundTrip.lua).
+-- Fotufilm for Lightroom Classic. The first three commands open Fotufilm's controls and picture
+-- in a panel in Lightroom (Panel.lua); the last two send the photos to the Fotufilm editor and
+-- bring back what it exports (RoundTrip.lua). Either way the result joins the catalogue,
+-- stacked with the photo it came from.
 local items = {
-  { title = 'Simulate Film', file = 'SimulateFilm.lua', enabledWhen = 'photosSelected' },
+  { title = 'Simulate Film…', file = 'SimulateFilm.lua', enabledWhen = 'photosSelected' },
   {
-    title = 'Simulate Film with Lightroom Adjustments',
+    title = 'Simulate Film with Lightroom Adjustments…',
     file = 'SimulateFilmAdjusted.lua',
     enabledWhen = 'photosSelected',
   },
-  { title = 'Convert Negative', file = 'ConvertNegative.lua', enabledWhen = 'photosSelected' },
+  { title = 'Convert Negative…', file = 'ConvertNegative.lua', enabledWhen = 'photosSelected' },
+  { title = 'Edit in Fotufilm Desktop', file = 'EditInFotufilm.lua', enabledWhen = 'photosSelected' },
+  {
+    title = 'Edit Negative in Fotufilm Desktop',
+    file = 'EditNegativeInFotufilm.lua',
+    enabledWhen = 'photosSelected',
+  },
 }
 
 return {

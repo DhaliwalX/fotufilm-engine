@@ -49,16 +49,23 @@ end
 
 -- Opens the request in Fotufilm, starting it if need be. False when no Fotufilm answers. An
 -- app is asked for where it is before by its identifier, which several copies can share.
-local function open(request)
+-- `hidden` starts a copy of Fotufilm of the request's own, out of sight, to serve the panel in
+-- Lightroom (Panel.lua); otherwise the request opens in the editor.
+local function open(request, hidden)
+  local function run(how, application)
+    if hidden then
+      return LrTasks.execute('/usr/bin/open -n -g ' .. how .. ' ' .. quoted(application)
+        .. ' --args ' .. quoted('--panel=' .. request)) == 0
+    end
+    return LrTasks.execute(
+      '/usr/bin/open ' .. how .. ' ' .. quoted(application) .. ' ' .. quoted(request)) == 0
+  end
   for _, application in ipairs(applications()) do
-    if application.path and LrFileUtils.exists(application.path) and LrTasks.execute(
-        '/usr/bin/open -a ' .. quoted(application.path) .. ' ' .. quoted(request)) == 0 then
+    if application.path and LrFileUtils.exists(application.path)
+        and run('-a', application.path) then
       return true
     end
-    if application.identifier and LrTasks.execute(
-        '/usr/bin/open -b ' .. quoted(application.identifier) .. ' ' .. quoted(request)) == 0 then
-      return true
-    end
+    if application.identifier and run('-b', application.identifier) then return true end
   end
   return false
 end
@@ -255,52 +262,78 @@ local function collect(context, catalog, entries)
   end
 end
 
--- options.kind: 'film' develops the photos on a film; 'negative' opens them as scanned
+-- Writes the request for the selected photos and answers `{ entries, folder, request }`, each
+-- entry a photo with its `source`, `result` and `closed`; nil, having said why, when no photo
+-- can go. options.kind: 'film' develops the photos on a film; 'negative' opens them as scanned
 -- negatives. options.adjusted sends copies with their Lightroom adjustments, not the files.
+function RoundTrip.prepare(catalog, options)
+  local entries, skipped = sendable(catalog:getTargetPhotos(), options.adjusted)
+  local folder
+  if #entries > 0 then
+    folder = requestFolder()
+    if options.adjusted then entries = renderAdjusted(entries, folder, skipped) end
+  end
+  if #entries == 0 then
+    LrDialogs.message('No photos were sent to Fotufilm',
+      #skipped > 0 and table.concat(skipped, '\n') or 'Select photos first.', 'info')
+    return nil
+  end
+
+  local photos = {}
+  for index, entry in ipairs(entries) do
+    entry.result = resultPath(entry.original)
+    entry.closed = LrPathUtils.child(folder, index .. '.closed')
+    photos[index] = {
+      source = entry.source, result = entry.result, closed = entry.closed, name = entry.name,
+    }
+  end
+  local request = LrPathUtils.child(folder, 'Lightroom Classic.' .. extension)
+  write(request, Json.encode {
+    fotufilmRoundTrip = 1, sender = 'Lightroom Classic', kind = options.kind, photos = photos,
+  })
+  if #skipped > 0 then
+    LrDialogs.message('Some photos were not sent to Fotufilm', table.concat(skipped, '\n'), 'info')
+  end
+  return { entries = entries, folder = folder, request = request }
+end
+
+-- Lets go of the results promised for `entries`, so their names can be used again.
+function RoundTrip.release(entries)
+  for _, entry in ipairs(entries) do reserved[entry.result] = nil end
+end
+
+-- Says that no Fotufilm answered.
+function RoundTrip.notInstalled()
+  LrDialogs.message('Fotufilm Desktop could not be opened',
+    'Install Fotufilm Desktop from fotufilm.com, open it once, then choose this again.',
+    'warning')
+end
+
+RoundTrip.open = open
+RoundTrip.bringBack = bringBack
+
+-- Says that this plug-in needs the Mac; true where it runs.
+function RoundTrip.supported()
+  if MAC_ENV then return true end
+  LrDialogs.message('Fotufilm Desktop is needed',
+    'This plug-in hands photos to Fotufilm Desktop, which runs on the Mac.', 'info')
+  return false
+end
+
+-- Sends the selected photos to the Fotufilm editor and waits for what it exports.
 function RoundTrip.run(options)
   LrFunctionContext.postAsyncTaskWithContext('Fotufilm', function(context)
     LrDialogs.attachErrorDialogToFunctionContext(context)
-    if not MAC_ENV then
-      LrDialogs.message('Fotufilm Desktop is needed',
-        'This plug-in hands photos to Fotufilm Desktop, which runs on the Mac.', 'info')
-      return
-    end
+    if not RoundTrip.supported() then return end
     local catalog = LrApplication.activeCatalog()
-    local entries, skipped = sendable(catalog:getTargetPhotos(), options.adjusted)
-    local folder
-    if #entries > 0 then
-      folder = requestFolder()
-      if options.adjusted then entries = renderAdjusted(entries, folder, skipped) end
-    end
-    if #entries == 0 then
-      LrDialogs.message('No photos were sent to Fotufilm',
-        #skipped > 0 and table.concat(skipped, '\n') or 'Select photos first.', 'info')
+    local prepared = RoundTrip.prepare(catalog, options)
+    if not prepared then return end
+    if not open(prepared.request) then
+      RoundTrip.release(prepared.entries)
+      RoundTrip.notInstalled()
       return
     end
-
-    local photos = {}
-    for index, entry in ipairs(entries) do
-      entry.result = resultPath(entry.original)
-      entry.closed = LrPathUtils.child(folder, index .. '.closed')
-      photos[index] = {
-        source = entry.source, result = entry.result, closed = entry.closed, name = entry.name,
-      }
-    end
-    local request = LrPathUtils.child(folder, 'Lightroom Classic.' .. extension)
-    write(request, Json.encode {
-      fotufilmRoundTrip = 1, sender = 'Lightroom Classic', kind = options.kind, photos = photos,
-    })
-    if not open(request) then
-      for _, entry in ipairs(entries) do reserved[entry.result] = nil end
-      LrDialogs.message('Fotufilm Desktop could not be opened',
-        'Install Fotufilm Desktop from fotufilm.com, open it once, then choose this again.',
-        'warning')
-      return
-    end
-    if #skipped > 0 then
-      LrDialogs.message('Some photos were not sent to Fotufilm', table.concat(skipped, '\n'), 'info')
-    end
-    collect(context, catalog, entries)
+    collect(context, catalog, prepared.entries)
   end)
 end
 

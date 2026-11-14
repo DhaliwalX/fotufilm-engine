@@ -13,6 +13,8 @@ class AppDelegate: FlutterAppDelegate {
   }
 
   override func applicationWillFinishLaunching(_ notification: Notification) {
+    // A copy serving another app's panel has no Dock icon and no menu bar of its own.
+    if PanelLaunch.request != nil { NSApp.setActivationPolicy(.accessory) }
     NSApp.servicesProvider = self
     super.applicationWillFinishLaunching(notification)
   }
@@ -39,6 +41,19 @@ class AppDelegate: FlutterAppDelegate {
       NSApp.activate(ignoringOtherApps: true)
     }
   }
+}
+
+/// A copy of the app started to serve another app's panel (lib/model/panel_session.dart): the
+/// Lightroom Classic plug-in starts one with `--panel=<request>`, and shows its controls and
+/// pictures in Lightroom. Such a copy keeps its window out of sight and quits when the panel
+/// closes.
+enum PanelLaunch {
+  private static let flag = "--panel="
+
+  /// The request's path, or nil for the app a person opened.
+  static let request: String? = ProcessInfo.processInfo.arguments
+    .first { $0.hasPrefix(flag) }
+    .map { String($0.dropFirst(flag.count)) }
 }
 
 /// Files the app was asked to open, held until the editor listens, then sent as they arrive.

@@ -16,6 +16,7 @@ import 'debug/debug.dart';
 import 'model/catalogue.dart';
 import 'model/cef_profile.dart';
 import 'model/editor.dart';
+import 'model/panel_session.dart';
 import 'ui/kit/icons.dart';
 import 'ui/workspace/picture.dart';
 
@@ -34,6 +35,9 @@ Future<void> main(List<String> arguments) async {
   // A browser engine answers in sRGB; the desktop engine's Display P3 is converted for drawing.
   ColourConversion.enabled = editor.engine?.picturesAreDisplayP3 ?? true;
   Driver.start(editor, boundary);
+  // Started hidden for another app's panel: this copy serves it and quits (panel_session.dart).
+  final panel = await HostWindow.panelRequest();
+  if (panel != null) await PanelSession(editor, panel).run();
   // Photographs from the Finder or the command line, then as they arrive.
   await editor.openPaths(
       await HostWindow.takeOpenedFiles(editor.openPaths, arguments: arguments));

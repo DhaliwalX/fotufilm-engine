@@ -21,8 +21,18 @@ class MainFlutterWindow: NSWindow {
     self.collectionBehavior.insert(.fullScreenPrimary)
     self.setContentSize(NSSize(width: 1440, height: 900))
     self.center()
-    // The previous desktop app's window name, so the window opens where it was before the update.
-    self.setFrameAutosaveName(Self.autosaveName)
+    if PanelLaunch.request != nil {
+      // Serving another app's panel: the editor runs as ever, since its frames keep being
+      // drawn, but nothing of it is seen, clicked, cycled to or kept.
+      self.alphaValue = 0
+      self.hasShadow = false
+      self.ignoresMouseEvents = true
+      self.collectionBehavior = [.transient, .ignoresCycle]
+    } else {
+      // The previous desktop app's window name, so the window opens where it was before the
+      // update.
+      self.setFrameAutosaveName(Self.autosaveName)
+    }
 
     RegisterGeneratedPlugins(registry: flutterViewController)
     WindowChannel.register(with: flutterViewController, window: self)
@@ -90,6 +100,8 @@ enum WindowChannel {
           window.setContentSize(NSSize(width: size[0], height: size[1]))
         }
         result(nil)
+      case "panelRequest":
+        result(PanelLaunch.request)
       case "smallerWindow":
         result((window as? MainFlutterWindow)?.showSmaller() ?? false)
       case "usualWindow":
