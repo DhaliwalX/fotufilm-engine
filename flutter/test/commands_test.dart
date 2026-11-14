@@ -50,7 +50,7 @@ void main() {
       final file = commands.menus[1].items;
       expect([for (final n in file) n is CommandNode ? n.id : n is NativeNode ? n.role : '-'], [
         'open', 'importNegative', 'importTrichromatic', 'openRecent', 'useSamplePhoto', '-', //
-        'importFilmPack', '-', 'export', '-', 'closePhoto', 'closeWindow',
+        'importFilmPack', '-', 'export', 'saveBack', 'saveBackAll', '-', 'closePhoto', 'closeWindow',
       ]);
       final view = commandNodes(commands.menus[4].items).toList();
       expect([for (final n in view.where((n) => n.id.startsWith('panel:'))) n.key!.label(mac: true)],

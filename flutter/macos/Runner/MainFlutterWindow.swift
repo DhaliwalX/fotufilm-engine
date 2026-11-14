@@ -159,8 +159,11 @@ enum RecentFiles {
 
   static func note(_ opened: [String]) {
     var paths = UserDefaults.standard.stringArray(forKey: key) ?? []
-    // A film pack is installed rather than opened, so it is no recent document.
-    for path in opened where URL(fileURLWithPath: path).pathExtension.lowercased() != "fotufilmpack" {
+    // A film pack is installed rather than opened, and another app's request only names the
+    // photographs to open, so neither is a recent document.
+    for path in opened
+    where !["fotufilmpack", "fotufilmroundtrip"]
+      .contains(URL(fileURLWithPath: path).pathExtension.lowercased()) {
       paths.removeAll { $0 == path }
       paths.insert(path, at: 0)
     }

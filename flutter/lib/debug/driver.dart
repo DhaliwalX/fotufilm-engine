@@ -28,6 +28,10 @@
 //   {"exportOriginal": "/x.ARW"}    Export Original of the shown camera RAW
 //   {"useLastExport": true}         File › Use Last Export Settings (into exportDir)
 //   {"copyPhoto": true}             Edit › Copy Photo
+//   {"open": ["/dir/x.fotufilmroundtrip"]}  opens another app's request (round_trip.dart)
+//   {"saveBack": true}              File › Save to the app that sent the shown photograph
+//   {"saveBackAll": true}           File › Save All, answering once every save is done
+//   {"roundTrips": true}            logs the open photographs that go back, and where to
 //   {"select": 1}                   shows the strip's second photograph
 //   {"histogram": true}           shows the histogram
 //   {"wheel": [x, y, dy]}           a mouse wheel turn at (x, y)
@@ -285,6 +289,22 @@ class Driver {
     }
     if (c['histogram'] == true && !editor.histogramOpen) editor.toggleHistogram();
     if (c['open'] case final List paths) await editor.openPaths(paths.cast<String>());
+    if (c['saveBack'] == true) _logSaved(await editor.roundTrips.save());
+    if (c['saveBackAll'] == true) {
+      editor.roundTrips.saveAll();
+      while (exporter.busy) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+      _log('saved all error=${editor.error}');
+    }
+    if (c['roundTrips'] == true) {
+      final trips = editor.roundTrips;
+      _log('roundTrips sender=${trips.sender} ${[
+        for (final doc in trips.open)
+          '${doc.name}${doc == editor.active ? '*' : ''} -> ${trips.of(doc)!.result}'
+              '${trips.of(doc)!.saved ? ' (saved)' : ''}',
+      ].join(', ')}');
+    }
     if (c['stock'] case final String id) editor.chooseStock(id.isEmpty ? null : id);
     if (c['filmType'] case final String name) {
       editor.setFilmType(FilmType.values.byName(name));

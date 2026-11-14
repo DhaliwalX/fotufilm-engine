@@ -146,6 +146,8 @@ class PhotoStripModel extends ChangeNotifier {
     }
     final waiting = {for (final i in items) if (i.waiting) i.path};
     _entries.removeWhere((e) => waiting.contains(e.path));
+    // One another app sent and is waiting for is not coming.
+    waiting.forEach(editor.roundTrips.closed);
     for (final item in items) {
       final doc = item.doc;
       if (doc != null && editor.documents.contains(doc)) {
@@ -160,6 +162,9 @@ class PhotoStripModel extends ChangeNotifier {
   /// Closes every photograph and empties the strip (the gallery takes the editor's place). The
   /// shown one goes last, so no other is developed on the way.
   Future<void> clear() async {
+    for (final entry in _entries) {
+      editor.roundTrips.closed(entry.path);
+    }
     _entries.clear();
     while (editor.documents.isNotEmpty) {
       final last = editor.documents.length - 1;
@@ -179,6 +184,7 @@ class PhotoStripModel extends ChangeNotifier {
   /// Files moved to the Trash leave the strip, and their photographs close.
   Future<void> trashed(Set<String> paths) async {
     _entries.removeWhere((e) => paths.contains(e.path));
+    paths.forEach(editor.roundTrips.closed);
     for (final doc in [...editor.documents]) {
       if (paths.contains(doc.path)) await editor.closeDocument(editor.documents.indexOf(doc));
     }

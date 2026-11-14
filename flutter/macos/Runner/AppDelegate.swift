@@ -17,7 +17,8 @@ class AppDelegate: FlutterAppDelegate {
     super.applicationWillFinishLaunching(notification)
   }
 
-  // Photographs and film packs opened from the Finder, Open With or the Dock icon.
+  // Photographs and film packs opened from the Finder, Open With or the Dock icon, and the
+  // requests the Lightroom Classic plug-in opens (lib/model/round_trip.dart).
   override func application(_ application: NSApplication, open urls: [URL]) {
     OpenedFiles.shared.add(urls.filter(\.isFileURL).map(\.path))
   }
@@ -54,8 +55,9 @@ final class OpenedFiles {
 
   func add(_ paths: [String]) {
     guard !paths.isEmpty else { return }
-    // Film packs are installed rather than opened, so they are not recent files.
-    RecentFiles.note(paths.filter { !$0.lowercased().hasSuffix(".fotufilmpack") })
+    // Film packs are installed rather than opened, so they are not recent files; nor are the
+    // requests of other apps' plug-ins (RecentFiles.note leaves both out).
+    RecentFiles.note(paths)
     if let channel {
       channel.invokeMethod("open", arguments: paths)
     } else {

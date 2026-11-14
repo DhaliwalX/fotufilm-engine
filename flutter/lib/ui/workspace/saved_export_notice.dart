@@ -38,7 +38,8 @@ class SavedExportNotice extends StatelessWidget {
   Widget _saved(BuildContext context, SavedExport saved) => Center(
         child: _card(Row(mainAxisSize: MainAxisSize.min, children: [
             Flexible(
-                child: Text('Saved ${saved.filename}',
+                child: Text(
+                    'Saved ${saved.filename}${saved.to == null ? '' : ' to ${saved.to}'}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: editorText(context, color: const Color(0xFFFFFFFF)))),

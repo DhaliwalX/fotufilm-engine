@@ -230,6 +230,18 @@ class _EditGroup extends StatelessWidget {
         onPressed: doc != null && editor.stocks.isNotEmpty && !exporting
             ? commands.actions.export
             : null);
+    // A photograph another app sent goes back with Save (round_trip.dart).
+    final sentBy = editor.roundTrips.of(doc)?.sender;
+    final saveBack = [
+      if (sentBy != null) ...[
+        QuietButton(
+            label: compact ? 'Save' : 'Save to $sentBy',
+            tooltip: 'Save to $sentBy (${shortcutLabel('⌘S')})',
+            size: size,
+            onPressed: editor.stocks.isNotEmpty && !exporting ? editor.roundTrips.save : null),
+        gap,
+      ],
+    ];
     final more = Builder(
       key: moreOptionsKey,
       builder: (anchor) => QuietButton(
@@ -243,7 +255,9 @@ class _EditGroup extends StatelessWidget {
     // The compact row keeps what a phone reaches for; More holds the histogram and Reset, and
     // the rail below opens the panels.
     if (compact) {
-      return Row(mainAxisSize: MainAxisSize.min, children: [undo, redo, ...progress, export, more]);
+      return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [undo, redo, ...progress, ...saveBack, export, more]);
     }
     return Row(children: [
       histogram,
@@ -260,6 +274,7 @@ class _EditGroup extends StatelessWidget {
       reset,
       gap,
       ...progress,
+      ...saveBack,
       export,
       gap,
       more,

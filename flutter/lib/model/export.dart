@@ -108,10 +108,14 @@ class ExportJob {
 
 /// What an export just saved, for the notice: one file, or `count` files in `directory`.
 class SavedExport {
-  const SavedExport({required this.filename, required this.path, this.count, this.directory});
+  const SavedExport(
+      {required this.filename, required this.path, this.count, this.directory, this.to});
   final String filename, path;
   final int? count;
   final String? directory;
+
+  /// The app a photograph was saved back to (round_trip.dart), which the notice names.
+  final String? to;
 }
 
 class ExportTool {
@@ -512,6 +516,46 @@ class ExportTool {
           filename: name ?? answer.json['filename'] as String? ?? filename,
           path: answer.json['path'] as String? ?? destination.path);
     }, onStarted: onStarted);
+  }
+
+  /// A photograph at full size written to `path` with no panel, as it goes back to the app
+  /// that sent it (round_trip.dart). `finish` runs once the engine has written the file and
+  /// answers where it ended up; `discard` runs when it was not written.
+  Future<SavedExport?> exportTo(PhotoDocument doc, String path,
+      {required String type,
+      required String metadata,
+      required String title,
+      String? to,
+      Future<String> Function()? finish,
+      Future<void> Function()? discard}) async {
+    if (_engine == null || doc.isMovie) {
+      await discard?.call();
+      return null;
+    }
+    final request = {
+      ..._request(doc),
+      'type': type,
+      'quality': quality / 100,
+      'metadata': metadata,
+      'hdr': false,
+      'photoQuality': photoQuality,
+      'filename': path.split('/').last,
+      'path': path,
+    };
+    var finished = false;
+    try {
+      final saved = await _queue(title, [doc.handle], (engine, job) async {
+        _report(job, title);
+        await engine.callInBackground('export', request);
+        final kept = await finish?.call() ?? path;
+        finished = true;
+        return SavedExport(filename: kept.split('/').last, path: kept, to: to);
+      });
+      return saved;
+    } finally {
+      // Cancelled, failed, or never started because the editor was busy.
+      if (!finished) await discard?.call();
+    }
   }
 
   /// Export All: the photographs chosen in the strip, or all it shows, each with its own edit,

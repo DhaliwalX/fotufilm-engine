@@ -176,6 +176,9 @@ List<SubmenuNode> mainMenu(List<Json> plugins) => [
         CommandNode('importFilmPack', 'Import Film Pack…', KeyEquivalent('i', shift: true)),
         _separator,
         CommandNode('export', 'Export…', KeyEquivalent('e')),
+        // Named after the app that sent the photograph (round_trip.dart).
+        CommandNode('saveBack', 'Save to Lightroom Classic', KeyEquivalent('s')),
+        CommandNode('saveBackAll', 'Save All to Lightroom Classic', KeyEquivalent('s', alt: true)),
         _separator,
         CommandNode('closePhoto', 'Close Photo', KeyEquivalent('w', shift: true)),
         NativeNode('closeWindow', 'Close Window', key: KeyEquivalent('w')),
@@ -402,6 +405,8 @@ class EditorCommands {
       'importNegative': e.negatives.canImport && !_dialog,
       'importTrichromatic': e.negatives.canMerge && !_dialog,
       'export': photo && e.stocks.isNotEmpty,
+      'saveBack': photo && e.stocks.isNotEmpty && e.roundTrips.of(e.active) != null,
+      'saveBackAll': free && e.stocks.isNotEmpty && e.roundTrips.open.length > 1,
       'closePhoto': photo,
       'undo': free && (history?.past.isNotEmpty ?? false),
       'redo': free && (history?.future.isNotEmpty ?? false),
@@ -483,6 +488,10 @@ class EditorCommands {
       // What it will do next, as the Mac app names it.
       'play': e.video.playing ? 'Pause' : 'Play',
       'pasteSettings': pasteTitle(e.selection.chosen.length),
+      if (e.roundTrips.sender case final sender?) ...{
+        'saveBack': 'Save to $sender',
+        'saveBackAll': 'Save All to $sender',
+      },
     };
     final toolTips = <String, String>{};
     _pluginState(enabled, titles, toolTips);
@@ -590,6 +599,8 @@ class EditorCommands {
     'importTrichromatic': (c) => c.editor.negatives.chooseExposures(),
     'importFilmPack': (c) => chooseFilmPacks(c.editor),
     'export': (c) => c.actions.export(),
+    'saveBack': (c) => c.editor.roundTrips.save(),
+    'saveBackAll': (c) => c.editor.roundTrips.saveAll(),
     'settings': (c) => c.editor.dialogs.request(AppDialog.settings),
     'plugins': (c) => c.editor.dialogs.request(AppDialog.plugins),
     'closePhoto': (c) => c._closePhoto(),
