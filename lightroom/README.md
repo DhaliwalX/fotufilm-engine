@@ -26,8 +26,8 @@ Select photos in the Library and choose a command under **Library → Plug-in Ex
 | Simulate Film with Lightroom Adjustments | A full-size 16-bit copy of each photo with its Lightroom adjustments and crop. |
 | Convert Negative | Each scan's own file, as a scanned negative. |
 
-Edit a photo in Fotufilm Desktop, then choose **File → Save to Lightroom Classic**
-(Command-S). Fotufilm writes a 16-bit TIFF beside the original, named after it with
+Edit a photo in Fotufilm Desktop, then choose **Export to Lightroom Classic** in the toolbar
+or the File menu (Command-S). Fotufilm writes a 16-bit TIFF beside the original, named after it with
 `-Fotufilm`, and Lightroom Classic adds it to the catalogue stacked on the original. See the
 [user guide](../docs/documentation.html#lightroom-classic) for the details.
 
@@ -41,7 +41,7 @@ The plugin is Lua source in `Fotufilm.lrplugin`; `RoundTrip.lua` holds the logic
 2. It opens the request in Fotufilm Desktop. The editor's side is
    `flutter/lib/model/round_trip.dart`.
 3. It waits. A result that exists is finished, because Fotufilm writes it under another
-   name and moves it into place. A photo closed without being saved leaves its closed
+   name and moves it into place. A photo closed without being exported leaves its closed
    marker, which ends the wait for it.
 4. It adds each result to the catalogue, stacked on its original, and copies the original's
    rating, flag, colour label, title, caption, copyright and keywords.

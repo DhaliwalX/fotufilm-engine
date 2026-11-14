@@ -4,8 +4,9 @@
 //   { "fotufilmRoundTrip": 1, "sender": "Lightroom Classic", "kind": "film" | "negative",
 //     "photos": [ { "source": …, "result": …, "closed": …, "name": … } ] }
 //
-// Each `source` opens as a photograph, or as a scanned negative for kind "negative". Save writes
-// the developed picture to its `result`, a 16-bit TIFF at full size with the source's metadata,
+// Each `source` opens as a photograph, or as a scanned negative for kind "negative". File ›
+// Export to Lightroom Classic (the command named after the sender) writes the developed picture
+// to its `result`, a 16-bit TIFF at full size with the source's metadata,
 // which the sender is waiting for: the file is written under another name and moved into place,
 // so a result that exists is whole. A photograph closed without ever being saved leaves an empty
 // file at `closed`, which ends the sender's wait for it; so does quitting.
@@ -49,13 +50,13 @@ class RoundTripPhoto {
 
   final String source, result, closed, name;
 
-  /// The app that sent it, as Save names it.
+  /// The app that sent it, as Export to… names it.
   final String sender;
 
   /// A scanned negative, opened as one.
   final bool negative;
 
-  /// Whether its result has been written, which lets a later Save write it again.
+  /// Whether its result has been written, which lets a later export write it again.
   bool saved = false;
 
   /// Whether the sender was told it will not come: it was closed unsaved.
@@ -172,13 +173,13 @@ class RoundTrips {
     ], shown: request.photos.first.source);
   }
 
-  /// Save: the photograph (the shown one by default) developed at full size and written where
+  /// Export to…: the photograph (the shown one by default) developed at full size and written where
   /// the app that sent it looks. Answers what was saved, or null when nothing was.
   Future<SavedExport?> save([PhotoDocument? doc]) async {
     doc ??= editor.active;
     final photo = of(doc);
     if (doc == null || photo == null) return null;
-    // Looked at here and now, so Save All queues every photograph before any is written.
+    // Looked at here and now, so Export All queues every photograph before any is written.
     if (!photo.saved &&
         FileSystemEntity.typeSync(photo.result) != FileSystemEntityType.notFound) {
       editor.showError('${photo.result.split('/').last} is already there, so the photo was not '
@@ -195,7 +196,7 @@ class RoundTrips {
       written,
       type: 'image/tiff',
       metadata: 'preserve',
-      title: 'Save to ${photo.sender}',
+      title: 'Export to ${photo.sender}',
       to: photo.sender,
       finish: () async {
         await File(written).rename(photo.result);
@@ -215,7 +216,7 @@ class RoundTrips {
     );
   }
 
-  /// Save All: every open photograph that goes back is queued, and the exporter saves them one
+  /// Export All to…: every open photograph that goes back is queued, and the exporter saves them one
   /// after another.
   void saveAll() {
     for (final doc in open) {

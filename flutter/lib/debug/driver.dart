@@ -29,8 +29,8 @@
 //   {"useLastExport": true}         File › Use Last Export Settings (into exportDir)
 //   {"copyPhoto": true}             Edit › Copy Photo
 //   {"open": ["/dir/x.fotufilmroundtrip"]}  opens another app's request (round_trip.dart)
-//   {"saveBack": true}              File › Save to the app that sent the shown photograph
-//   {"saveBackAll": true}           File › Save All, answering once every save is done
+//   {"saveBack": true}              File › Export to the app that sent the shown photograph
+//   {"saveBackAll": true}           File › Export All to it, answering once every one is saved
 //   {"roundTrips": true}            logs the open photographs that go back, and where to
 //   {"select": 1}                   shows the strip's second photograph
 //   {"histogram": true}           shows the histogram

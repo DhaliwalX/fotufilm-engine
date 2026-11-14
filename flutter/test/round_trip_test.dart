@@ -163,7 +163,7 @@ void main() {
     });
   });
 
-  test('a request opens its photographs, and Save writes the shown one where the sender looks',
+  test('a request opens its photographs, and Export to writes the shown one where the sender looks',
       () async {
     await editor.openPaths([request(['a.ARW', 'b.ARW'])]);
     // Only the first is imported; the other waits in the strip, and no folder is brought along.
@@ -179,7 +179,8 @@ void main() {
     var state = commands.state();
     expect(state.isEnabled('saveBack'), isTrue);
     expect(state.isEnabled('saveBackAll'), isFalse, reason: 'one photograph is open');
-    expect(state.titles['saveBack'], 'Save to Lightroom Classic');
+    expect(state.titles['saveBack'], 'Export to Lightroom Classic');
+    expect(state.titles['saveBackAll'], 'Export All to Lightroom Classic');
 
     expect(commands.run('saveBack'), isTrue);
     await settle();
@@ -244,7 +245,7 @@ void main() {
     expect(File(at('1.closed')).existsSync(), isFalse);
   });
 
-  test('Save All saves every open photograph that goes back', () async {
+  test('Export All saves every open photograph that goes back', () async {
     await editor.openPaths([request(['a.ARW', 'b.ARW'])]);
     await editor.strip.choose(editor.strip.items[1]);
     // A photograph opened another way is not one of them.

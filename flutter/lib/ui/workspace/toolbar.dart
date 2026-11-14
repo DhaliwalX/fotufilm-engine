@@ -230,13 +230,13 @@ class _EditGroup extends StatelessWidget {
         onPressed: doc != null && editor.stocks.isNotEmpty && !exporting
             ? commands.actions.export
             : null);
-    // A photograph another app sent goes back with Save (round_trip.dart).
+    // A photograph another app sent goes back with Export to… (round_trip.dart).
     final sentBy = editor.roundTrips.of(doc)?.sender;
     final saveBack = [
       if (sentBy != null) ...[
         QuietButton(
-            label: compact ? 'Save' : 'Save to $sentBy',
-            tooltip: 'Save to $sentBy (${shortcutLabel('⌘S')})',
+            label: compact ? 'Export Back' : 'Export to $sentBy',
+            tooltip: 'Export to $sentBy (${shortcutLabel('⌘S')})',
             size: size,
             onPressed: editor.stocks.isNotEmpty && !exporting ? editor.roundTrips.save : null),
         gap,

@@ -177,8 +177,8 @@ List<SubmenuNode> mainMenu(List<Json> plugins) => [
         _separator,
         CommandNode('export', 'Export…', KeyEquivalent('e')),
         // Named after the app that sent the photograph (round_trip.dart).
-        CommandNode('saveBack', 'Save to Lightroom Classic', KeyEquivalent('s')),
-        CommandNode('saveBackAll', 'Save All to Lightroom Classic', KeyEquivalent('s', alt: true)),
+        CommandNode('saveBack', 'Export to Lightroom Classic', KeyEquivalent('s')),
+        CommandNode('saveBackAll', 'Export All to Lightroom Classic', KeyEquivalent('s', alt: true)),
         _separator,
         CommandNode('closePhoto', 'Close Photo', KeyEquivalent('w', shift: true)),
         NativeNode('closeWindow', 'Close Window', key: KeyEquivalent('w')),
@@ -489,8 +489,8 @@ class EditorCommands {
       'play': e.video.playing ? 'Pause' : 'Play',
       'pasteSettings': pasteTitle(e.selection.chosen.length),
       if (e.roundTrips.sender case final sender?) ...{
-        'saveBack': 'Save to $sender',
-        'saveBackAll': 'Save All to $sender',
+        'saveBack': 'Export to $sender',
+        'saveBackAll': 'Export All to $sender',
       },
     };
     final toolTips = <String, String>{};

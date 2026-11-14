@@ -216,8 +216,8 @@ local function bringBack(catalog, entry)
 end
 
 local function waitingCaption(count)
-  return count == 1 and 'Save the photo in Fotufilm to bring it back'
-    or ('Save the photos in Fotufilm to bring them back · ' .. count .. ' to go')
+  return count == 1 and 'In Fotufilm, choose Export to Lightroom Classic'
+    or ('In Fotufilm, choose Export to Lightroom Classic · ' .. count .. ' photos to go')
 end
 
 -- Waits for Fotufilm: each result comes into the catalogue as it is saved, and a photo closed

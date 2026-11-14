@@ -217,7 +217,7 @@ local rows
 begin({ first, second, movie, gone }, {
   function()
     rows = request()
-    equal(state.caption, 'Save the photos in Fotufilm to bring them back · 2 to go',
+    equal(state.caption, 'In Fotufilm, choose Export to Lightroom Classic · 2 photos to go',
       'the wait says how many photos are out')
     touch(rows[2][2])
   end,
