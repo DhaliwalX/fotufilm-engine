@@ -1,0 +1,24 @@
+-- Fotufilm for Lightroom Classic: sends photos to Fotufilm Desktop and brings what it saves back
+-- into the catalogue, stacked with the photo it came from (RoundTrip.lua).
+local items = {
+  { title = 'Simulate Film', file = 'SimulateFilm.lua', enabledWhen = 'photosSelected' },
+  {
+    title = 'Simulate Film with Lightroom Adjustments',
+    file = 'SimulateFilmAdjusted.lua',
+    enabledWhen = 'photosSelected',
+  },
+  { title = 'Convert Negative', file = 'ConvertNegative.lua', enabledWhen = 'photosSelected' },
+}
+
+return {
+  LrSdkVersion = 12.0,
+  LrSdkMinimumVersion = 6.0,
+  LrToolkitIdentifier = 'com.muastudio.fotufilm.lightroom',
+  LrPluginName = 'Fotufilm',
+  LrPluginInfoUrl = 'https://fotufilm.com/documentation.html',
+  -- Library › Plug-in Extras and File › Plug-in Extras.
+  LrLibraryMenuItems = items,
+  LrExportMenuItems = items,
+  -- lightroom/build.sh writes the app's version here; a checkout's own copy stays at 0.
+  VERSION = { major = 0, minor = 0, revision = 0, build = 0 },
+}

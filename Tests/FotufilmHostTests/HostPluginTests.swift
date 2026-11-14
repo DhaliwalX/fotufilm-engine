@@ -28,7 +28,18 @@ final class HostPluginTests: XCTestCase {
             .write(to: contents.appendingPathComponent("Info.plist"))
     }
 
-    /// An app's resources carrying both plug-ins at `version`.
+    /// A Lightroom plug-in as `lightroom/build.sh` stages it: Lua source with its build number.
+    private func writeLightroomPlugin(_ url: URL, version: String) throws {
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try Data("""
+        return {
+          LrPluginName = 'Fotufilm',
+          VERSION = { major = 1, minor = 14, revision = 0, build = \(version) },
+        }
+        """.utf8).write(to: url.appendingPathComponent("Info.lua"))
+    }
+
+    /// An app's resources carrying every plug-in at `version`.
     private func makeResources(version: String) throws -> URL {
         let resources = root.appendingPathComponent("App/Contents/Resources", isDirectory: true)
         try writeBundle(resources.appendingPathComponent(OFXPluginInstaller.bundleName),
@@ -44,6 +55,8 @@ final class HostPluginTests: XCTestCase {
         for image in ["small.png", "large.png"] {
             try Data([0x89]).write(to: template.appendingPathComponent(image))
         }
+        try writeLightroomPlugin(
+            resources.appendingPathComponent(LightroomPluginInstaller.pluginName), version: version)
         return resources
     }
 
@@ -77,11 +90,12 @@ final class HostPluginTests: XCTestCase {
         })
     }
 
-    func testTheMacPlatformOffersBothPlugins() throws {
+    func testTheMacPlatformOffersEveryPlugin() throws {
         let catalogue = try XCTUnwrap(HostPlatform.current.capabilities["plugins"]
             as? [[String: String]])
-        XCTAssertEqual(catalogue.map { $0["id"] }, ["resolve", "finalCut"])
-        XCTAssertEqual(catalogue.map { $0["name"] }, ["DaVinci Resolve", "Final Cut Pro"])
+        XCTAssertEqual(catalogue.map { $0["id"] }, ["resolve", "finalCut", "lightroom"])
+        XCTAssertEqual(catalogue.map { $0["name"] },
+                       ["DaVinci Resolve", "Final Cut Pro", "Lightroom Classic"])
         XCTAssertEqual(HostPlatform().capabilities["plugins"] as? [[String: String]], [])
     }
 
@@ -91,7 +105,8 @@ final class HostPluginTests: XCTestCase {
         defer { close() }
 
         let before = try XCTUnwrap(call(service, "plugins") as? [[String: Any]])
-        XCTAssertEqual(states(before), ["resolve": "notInstalled", "finalCut": "notInstalled"])
+        XCTAssertEqual(states(before), ["resolve": "notInstalled", "finalCut": "notInstalled",
+                                        "lightroom": "notInstalled"])
         XCTAssertEqual(before.first?["bundledVersion"] as? String, "7")
         XCTAssertNil(before.first?["installedVersion"])
         XCTAssertThrowsError(try call(service, "revealPlugin", #"{"id": "resolve"}"#))
@@ -101,7 +116,8 @@ final class HostPluginTests: XCTestCase {
         XCTAssertEqual(resolve["message"] as? String,
                        "Restart DaVinci Resolve to load the new plug-in.")
         XCTAssertEqual(states(resolve["plugins"]),
-                       ["resolve": "installed", "finalCut": "notInstalled"])
+                       ["resolve": "installed", "finalCut": "notInstalled",
+                        "lightroom": "notInstalled"])
         let ofx = root.appendingPathComponent("Library/OFX/Plugins/Fotufilm.ofx.bundle")
         XCTAssertEqual(PluginVersion.of(ofx), "7")
 
@@ -129,12 +145,69 @@ final class HostPluginTests: XCTestCase {
         XCTAssertThrowsError(try call(service, "installPlugin", #"{"id": "premiere"}"#))
     }
 
+    /// The Lightroom Classic plug-in goes among the user's Lightroom modules, with a record of
+    /// the app that installed it, and is replaced when another build's is there.
+    func testInstallsTheLightroomPlugin() throws {
+        let (service, close) = try makeService(resources: try makeResources(version: "7"))
+        defer { close() }
+        let installed = root.appendingPathComponent(
+            "Library/Application Support/Adobe/Lightroom/Modules/Fotufilm.lrplugin")
+        XCTAssertThrowsError(try call(service, "revealPlugin", #"{"id": "lightroom"}"#))
+
+        let answer = try XCTUnwrap(call(service, "installPlugin", #"{"id": "lightroom"}"#)
+            as? [String: Any])
+        XCTAssertEqual(states(answer["plugins"])["lightroom"], "installed")
+        XCTAssertTrue((answer["message"] as? String ?? "").contains("Lightroom Classic"))
+        XCTAssertEqual(LightroomPluginInstaller.version(of: installed), "7")
+        let listed = try XCTUnwrap((answer["plugins"] as? [[String: Any]])?.last)
+        XCTAssertEqual(listed["installedVersion"] as? String, "7")
+        XCTAssertEqual(listed["location"] as? String, installed.path)
+
+        // The app that installed it, for the plug-in to open photos in.
+        let record = try String(
+            contentsOf: installed.appendingPathComponent("Application.lua"), encoding: .utf8)
+        XCTAssertTrue(record.contains("return { "), record)
+        XCTAssertTrue(record.contains("path = \"\(Bundle.main.bundlePath)\""), record)
+
+        try writeLightroomPlugin(installed, version: "6")
+        XCTAssertEqual(states(try call(service, "plugins"))["lightroom"], "outdated")
+        _ = try call(service, "installPlugin", #"{"id": "lightroom"}"#)
+        XCTAssertEqual(LightroomPluginInstaller.version(of: installed), "7")
+
+        _ = try call(service, "revealPlugin", #"{"id": "lightroom"}"#)
+        XCTAssertEqual(revealed.map(\.lastPathComponent), [LightroomPluginInstaller.pluginName])
+    }
+
+    /// The record names the app in Lua's own quoting, and a plug-in without a build number is
+    /// none this build can install.
+    func testTheLightroomPluginsRecordAndVersion() throws {
+        let installer = LightroomPluginInstaller(
+            locations: .temporary(root: root, bundled: root),
+            application: ("com.example.fotufilm", "/Apps/Say \"Film\"/Fotufilm.app"))
+        XCTAssertTrue(installer.applicationRecord.contains(
+            #"return { identifier = "com.example.fotufilm", path = "/Apps/Say \"Film\"/Fotufilm.app" }"#),
+            installer.applicationRecord)
+        XCTAssertNil(installer.bundledURL)
+        let plugin = root.appendingPathComponent(LightroomPluginInstaller.pluginName)
+        try FileManager.default.createDirectory(at: plugin, withIntermediateDirectories: true)
+        try Data("return { LrPluginName = 'Fotufilm' }".utf8)
+            .write(to: plugin.appendingPathComponent("Info.lua"))
+        XCTAssertNil(installer.bundledURL)
+        try writeLightroomPlugin(plugin, version: "1024")
+        XCTAssertEqual(installer.bundledVersion, "1024")
+    }
+
     /// A build that carries no plug-ins says so and installs nothing.
     func testABuildWithoutPluginsInstallsNothing() throws {
         let (service, close) = try makeService(resources: root.appendingPathComponent("Empty"))
         defer { close() }
         XCTAssertEqual(states(try call(service, "plugins")),
-                       ["resolve": "notBundled", "finalCut": "notBundled"])
+                       ["resolve": "notBundled", "finalCut": "notBundled",
+                        "lightroom": "notBundled"])
+        XCTAssertThrowsError(try call(service, "installPlugin", #"{"id": "lightroom"}"#)) {
+            XCTAssertEqual($0.localizedDescription,
+                           "This copy of Fotufilm does not contain the Lightroom Classic plug-in.")
+        }
         XCTAssertThrowsError(try call(service, "installPlugin", #"{"id": "resolve"}"#)) {
             XCTAssertEqual($0.localizedDescription,
                            "This copy of Fotufilm does not contain the DaVinci Resolve plug-in.")
