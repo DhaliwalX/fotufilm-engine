@@ -47,15 +47,16 @@ local function applications()
   return list
 end
 
--- Opens the request in Fotufilm, starting it if need be. False when no Fotufilm answers.
+-- Opens the request in Fotufilm, starting it if need be. False when no Fotufilm answers. An
+-- app is asked for where it is before by its identifier, which several copies can share.
 local function open(request)
   for _, application in ipairs(applications()) do
-    if application.identifier and LrTasks.execute(
-        '/usr/bin/open -b ' .. quoted(application.identifier) .. ' ' .. quoted(request)) == 0 then
-      return true
-    end
     if application.path and LrFileUtils.exists(application.path) and LrTasks.execute(
         '/usr/bin/open -a ' .. quoted(application.path) .. ' ' .. quoted(request)) == 0 then
+      return true
+    end
+    if application.identifier and LrTasks.execute(
+        '/usr/bin/open -b ' .. quoted(application.identifier) .. ' ' .. quoted(request)) == 0 then
       return true
     end
   end

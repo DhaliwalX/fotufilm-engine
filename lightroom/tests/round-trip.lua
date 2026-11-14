@@ -320,11 +320,12 @@ package.loaded.RoundTrip = nil
 package.loaded.Application = { identifier = 'com.example.fotufilm', path = photos }
 RoundTrip = require 'RoundTrip'
 begin({ second }, { function() state.cancelled = true end })
-state.opens = function(command) return command:find('/usr/bin/open -a ', 1, true) == 1 end
+state.opens = function(command) return command:find('/usr/bin/open -b ', 1, true) == 1 end
 RoundTrip.run { kind = 'film' }
-check(state.commands[1]:find("-b 'com.example.fotufilm'", 1, true),
-  'the app that installed the plug-in is asked first, by its identifier')
-check(state.commands[2]:find("-a " .. quoted(photos), 1, true), 'then by where it is')
+check(state.commands[1]:find("-a " .. quoted(photos), 1, true),
+  'the app that installed the plug-in is asked first, where it is')
+check(state.commands[2]:find("-b 'com.example.fotufilm'", 1, true), 'then by its identifier')
+equal(#state.commands, 2, 'and the first to answer is the one used')
 
 -- ── Windows ─────────────────────────────────────────────────────────────────────────────────
 MAC_ENV, WIN_ENV = false, true
