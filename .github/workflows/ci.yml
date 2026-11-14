@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: xcodebuild -version
       # Package.swift detects Halide while resolving targets, before any SwiftPM build.
-      - run: brew install halide libraw little-cms2 libtiff
+      - run: brew install halide libraw little-cms2 libtiff luajit
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -30,6 +30,8 @@ jobs:
       - name: Flutter editor
         working-directory: flutter
         run: tool/prepare.sh && flutter analyze && flutter test
+      - name: Lightroom Classic plug-in round trip
+        run: lightroom/build.sh --test
       - name: Portable RAW limits and radiance
         run: tools/test-raw-codec.sh
       - name: Portable TIFF limits, colour and precision

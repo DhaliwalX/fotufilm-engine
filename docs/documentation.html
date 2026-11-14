@@ -48,6 +48,7 @@
           <a href="#scanned-negatives">Scanned negatives</a>
           <a href="#halation-grain">Packs, halation &amp; grain</a>
           <a href="#plugins">Video plug-ins &amp; Resolve</a>
+          <a href="#lightroom-classic">Lightroom Classic</a>
           <a href="#library-api">Swift library rendering</a>
         </nav>
       </details>
@@ -56,7 +57,7 @@
     <div class="doc-content">
       <section id="overview" tabindex="-1">
         <h2>Overview &amp; quick build</h2>
-        <p>This repository contains the Fotufilm rendering engine, command-line tool (<code>fotufilm</code>), cross-platform Flutter editor (macOS, Linux, Android, and WebGPU browser demo), and native video plug-ins for DaVinci Resolve and Final Cut Pro. Every build includes all <strong>47 calibrated film profiles</strong> under <a href="../licenses/FILM-PROFILES.txt">CC BY-SA 4.0</a> alongside <a href="../LICENSE">Apache-2.0</a> engine code, with no activation or license keys.</p>
+        <p>This repository contains the Fotufilm rendering engine, command-line tool (<code>fotufilm</code>), cross-platform Flutter editor (macOS, Linux, Android, and WebGPU browser demo), and plug-ins for DaVinci Resolve, Final Cut Pro, and Lightroom Classic. Every build includes all <strong>47 calibrated film profiles</strong> under <a href="../licenses/FILM-PROFILES.txt">CC BY-SA 4.0</a> alongside <a href="../LICENSE">Apache-2.0</a> engine code, with no activation or license keys.</p>
         <p>To build and test locally on macOS, install Xcode 26 or newer and Halide:</p>
         <pre><code>swift build
 python3 tools/test-engine.py
@@ -405,6 +406,18 @@ python3 tools/test-engine.py
             </tbody>
           </table>
         </div>
+      </section>
+
+      <section id="lightroom-classic" tabindex="-1">
+        <h2>Lightroom Classic</h2>
+        <p>On the Mac, the Lightroom Classic plugin sends photos from your catalogue to Fotufilm Desktop and brings the results back. In Fotufilm Desktop, choose <strong>Plugins → Install Lightroom Classic Plug-in…</strong>, then restart Lightroom Classic. Select photos and choose a command under <strong>Library → Plug-in Extras</strong> or <strong>File → Plug-in Extras</strong>:</p>
+        <ul>
+          <li><strong>Simulate Film</strong> opens each photo’s own file. A camera RAW is developed from the light it recorded, so highlights above white reach the film. Lightroom’s adjustments and crop are not applied.</li>
+          <li><strong>Simulate Film with Lightroom Adjustments</strong> opens a full-size 16-bit copy of each photo with its Lightroom adjustments and crop. Use it to carry an edit made in Lightroom onto the film.</li>
+          <li><strong>Convert Negative</strong> opens each scan’s own file as a scanned negative, ready for its film and balance.</li>
+        </ul>
+        <p>The photos join Fotufilm Desktop’s photo strip, and each opens when you choose it. When a photo is ready, choose <strong>Save to Lightroom Classic</strong> in the toolbar (Command-S), or <strong>File → Save All to Lightroom Classic</strong> for every sent photo you have opened. Fotufilm writes a full-size 16-bit TIFF beside the original, named after it with <code>-Fotufilm</code>, with its crop, print frame and the original’s capture details. Lightroom Classic adds the TIFF to the catalogue, stacked on the original, with the original’s rating, flag, colour label, title, caption, copyright and keywords. Saving again after more edits replaces the same TIFF.</p>
+        <p>Lightroom Classic shows <strong>Waiting for Fotufilm</strong> until each photo is saved or closed. Closing a photo without saving it, or quitting Fotufilm, ends the wait for that photo. If you cancel the wait in Lightroom Classic, a photo saved later is still written beside its original; choose Synchronize Folder to add it. Fotufilm never replaces a file that was already there. Videos are not sent. A photo whose original is offline can go only with Lightroom adjustments, where Lightroom can still render it. Sending the same original again opens it with the edit Fotufilm kept for it.</p>
       </section>
 
       <section id="library-api" tabindex="-1">

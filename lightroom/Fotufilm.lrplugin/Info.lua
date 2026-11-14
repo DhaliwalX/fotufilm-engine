@@ -15,7 +15,7 @@ return {
   LrSdkMinimumVersion = 6.0,
   LrToolkitIdentifier = 'com.muastudio.fotufilm.lightroom',
   LrPluginName = 'Fotufilm',
-  LrPluginInfoUrl = 'https://fotufilm.com/documentation.html',
+  LrPluginInfoUrl = 'https://fotufilm.com/support.html',
   -- Library › Plug-in Extras and File › Plug-in Extras.
   LrLibraryMenuItems = items,
   LrExportMenuItems = items,
