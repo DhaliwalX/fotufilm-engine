@@ -2,12 +2,15 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fotufilm_flutter/app/commands.dart';
 import 'package:fotufilm_flutter/engine/engine.dart';
 import 'package:fotufilm_flutter/model/catalogue.dart';
 import 'package:fotufilm_flutter/model/editor.dart';
+import 'package:fotufilm_flutter/ui/kit/icons.dart';
+import 'package:fotufilm_flutter/ui/workspace/export_dialog.dart';
 
 /// An engine that opens any path, and writes an export's file when the test says.
 class _Engine implements EngineConnection {
@@ -78,6 +81,9 @@ void main() {
   late _Engine engine;
   late Directory folder;
 
+  /// What the editor asked of its window.
+  late List<String> window;
+
   String at(String name) => '${folder.path}/$name';
 
   /// A request as the Lightroom Classic plug-in writes it, for photos `names` in the folder.
@@ -112,6 +118,12 @@ void main() {
         <String, dynamic>{'id': 'gold200', 'name': 'Gold 200'},
       ];
     folder = Directory.systemTemp.createTempSync('fotufilm-round-trip');
+    window = [];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('fotufilm/window'), (call) async {
+      window.add(call.method);
+      return call.method == 'smallerWindow' ? true : null;
+    });
   });
 
   tearDown(() => folder.deleteSync(recursive: true));
@@ -305,6 +317,61 @@ void main() {
     expect(engine.imports.length, 1, reason: 'the open photograph is shown, not opened twice');
     expect(editor.roundTrips.of(editor.active)?.result, at('a-Fotufilm-2.tif'));
     expect(File(at('1.closed')).existsSync(), isTrue, reason: 'the first request is let go');
+  });
+
+  test('an empty editor takes the smaller window for a request, and gives it back', () async {
+    await editor.openPaths([request(['a.ARW', 'b.ARW'])]);
+    expect(window, ['smallerWindow']);
+    // More photographs from the sender change nothing.
+    await editor.openPaths([request(['a.ARW', 'b.ARW', 'c.ARW'])]);
+    expect(window, ['smallerWindow']);
+
+    // The window comes back once every sent photograph has closed, waiting ones included.
+    await editor.closeDocument(0);
+    expect(window, ['smallerWindow']);
+    for (final item in [...editor.strip.items]) {
+      await editor.strip.close(item);
+    }
+    expect(window, ['smallerWindow', 'usualWindow']);
+  });
+
+  test('an editor already showing photographs keeps its window', () async {
+    await editor.openFiles([PhotoFile('own.png', path: at('own.png'))]);
+    await editor.openPaths([request(['a.ARW'])]);
+    await editor.closeDocument(1);
+    expect(window, isEmpty);
+  });
+
+  testWidgets('Export… starts on the sender for a sent photograph, and still offers a file',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(900, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.runAsync(() async {
+      await IconLibrary.load();
+      await editor.openPaths([request(['a.ARW', 'b.ARW'])]);
+      await editor.strip.choose(editor.strip.items[1]);
+    });
+    var closed = false;
+    await tester.pumpWidget(Directionality(
+      textDirection: TextDirection.ltr,
+      child: Overlay(initialEntries: [
+        OverlayEntry(
+            builder: (_) =>
+                Center(child: ExportDialog(editor: editor, onClose: () => closed = true))),
+      ]),
+    ));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    expect(find.text('Export To'), findsOneWidget);
+    expect(find.text('Lightroom Classic'), findsOneWidget);
+    expect(find.text('Format'), findsNothing, reason: 'the sender takes one kind of file');
+    expect(find.textContaining('16-bit TIFF'), findsOneWidget);
+    expect(find.text('This Photo'), findsOneWidget, reason: 'two sent photographs are open');
+
+    await tester.tap(find.text('Export').last);
+    await tester.pump();
+    expect(closed, isTrue);
+    expect(engine.background.single.$2['path'], contains('b-Fotufilm.tif'));
   });
 
   test('a request that cannot be read says so and opens nothing', () async {

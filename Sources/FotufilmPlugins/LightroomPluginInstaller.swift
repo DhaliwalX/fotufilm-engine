@@ -53,7 +53,8 @@ public struct LightroomPluginInstaller {
         guard let info = try? String(
                 contentsOf: plugin.appendingPathComponent("Info.lua"), encoding: .utf8),
               let line = info.range(of: #"VERSION\s*=\s*\{[^}]*\}"#, options: .regularExpression),
-              let build = info[line].range(of: #"build\s*=\s*\d+"#, options: .regularExpression)
+              let build = info[line].range(
+                of: #"build\s*=\s*['"]?\d+"#, options: .regularExpression)
         else { return nil }
         return String(info[build].drop { !$0.isNumber })
     }

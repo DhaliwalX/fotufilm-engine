@@ -62,6 +62,11 @@ final class OpenedFiles {
       channel.invokeMethod("open", arguments: paths)
     } else {
       pending.append(contentsOf: paths)
+      // Launched by another app's request: the window starts as the smaller one the request's
+      // photographs are edited in, rather than shrinking once the editor has read it.
+      if paths.contains(where: { $0.lowercased().hasSuffix(".fotufilmroundtrip") }) {
+        NSApp.windows.compactMap { $0 as? MainFlutterWindow }.first?.showSmaller()
+      }
     }
   }
 

@@ -107,8 +107,6 @@ local function sendable(photos, adjusted)
       skipped[#skipped + 1] = name .. ' is a video.'
     elseif not adjusted and not LrFileUtils.exists(original) then
       skipped[#skipped + 1] = name .. ' is missing or offline.'
-    elseif not LrFileUtils.isWritable(LrPathUtils.parent(original)) then
-      skipped[#skipped + 1] = name .. ' is in a folder that cannot be written to.'
     else
       entries[#entries + 1] = { photo = photo, original = original, name = name, source = original }
     end
@@ -206,7 +204,9 @@ local function bringBack(catalog, entry)
   end
   if not LrTasks.pcall(add, true) or not photo then LrTasks.pcall(add, false) end
   if not photo then return nil end
-  -- A photo can be changed only once the write that added it is over.
+  -- A photo can be changed only once the write that added it is over, and as the catalogue
+  -- then gives it.
+  photo = catalog:findPhotoByPath(entry.result) or photo
   LrTasks.pcall(function()
     catalog:withWriteAccessDo('Copy Metadata to Fotufilm Photo', function()
       copyMetadata(entry.photo, photo)

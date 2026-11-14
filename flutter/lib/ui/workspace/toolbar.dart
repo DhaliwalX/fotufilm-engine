@@ -223,25 +223,20 @@ class _EditGroup extends StatelessWidget {
     final progress = [
       if (editor.exporter.busy) ...[ExportProgressButton(editor: editor, size: size), gap],
     ];
+    // A photograph another app sent goes back from the Export dialog (round_trip.dart), so
+    // its Export is spelled out.
+    final sentBy = editor.roundTrips.of(doc)?.sender;
+    final named = sentBy != null;
     final export = QuietButton(
-        icon: 'export',
-        tooltip: 'Export (${shortcutLabel('⌘E')})',
+        icon: named ? null : 'export',
+        label: named ? 'Export…' : null,
+        tooltip: sentBy != null
+            ? 'Export to $sentBy or a file (${shortcutLabel('⌘E')})'
+            : 'Export (${shortcutLabel('⌘E')})',
         size: size,
         onPressed: doc != null && editor.stocks.isNotEmpty && !exporting
             ? commands.actions.export
             : null);
-    // A photograph another app sent goes back with Export to… (round_trip.dart).
-    final sentBy = editor.roundTrips.of(doc)?.sender;
-    final saveBack = [
-      if (sentBy != null) ...[
-        QuietButton(
-            label: compact ? 'Export Back' : 'Export to $sentBy',
-            tooltip: 'Export to $sentBy (${shortcutLabel('⌘S')})',
-            size: size,
-            onPressed: editor.stocks.isNotEmpty && !exporting ? editor.roundTrips.save : null),
-        gap,
-      ],
-    ];
     final more = Builder(
       key: moreOptionsKey,
       builder: (anchor) => QuietButton(
@@ -255,9 +250,7 @@ class _EditGroup extends StatelessWidget {
     // The compact row keeps what a phone reaches for; More holds the histogram and Reset, and
     // the rail below opens the panels.
     if (compact) {
-      return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [undo, redo, ...progress, ...saveBack, export, more]);
+      return Row(mainAxisSize: MainAxisSize.min, children: [undo, redo, ...progress, export, more]);
     }
     return Row(children: [
       histogram,
@@ -274,7 +267,6 @@ class _EditGroup extends StatelessWidget {
       reset,
       gap,
       ...progress,
-      ...saveBack,
       export,
       gap,
       more,

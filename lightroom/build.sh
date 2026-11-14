@@ -19,7 +19,7 @@ plugin="build/lightroom/Fotufilm.lrplugin"
 rm -rf "$plugin"
 mkdir -p build/lightroom
 cp -R lightroom/Fotufilm.lrplugin "$plugin"
-stamp="  VERSION = { major = ${major:-0}, minor = ${minor:-0}, revision = ${revision:-0}, build = $CURRENT_PROJECT_VERSION },"
+stamp="  VERSION = { major = ${major:-0}, minor = ${minor:-0}, revision = ${revision:-0}, build = '$CURRENT_PROJECT_VERSION' },"
 sed -i '' "s/^  VERSION = .*/$stamp/" "$plugin/Info.lua"
 grep -qF "$stamp" "$plugin/Info.lua" || {
   echo "error: Info.lua has no VERSION line to write the version to" >&2

@@ -20,5 +20,5 @@ return {
   LrLibraryMenuItems = items,
   LrExportMenuItems = items,
   -- lightroom/build.sh writes the app's version here; a checkout's own copy stays at 0.
-  VERSION = { major = 0, minor = 0, revision = 0, build = 0 },
+  VERSION = { major = 0, minor = 0, revision = 0, build = '0' },
 }

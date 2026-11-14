@@ -4,12 +4,15 @@
 //   { "fotufilmRoundTrip": 1, "sender": "Lightroom Classic", "kind": "film" | "negative",
 //     "photos": [ { "source": …, "result": …, "closed": …, "name": … } ] }
 //
-// Each `source` opens as a photograph, or as a scanned negative for kind "negative". File ›
-// Export to Lightroom Classic (the command named after the sender) writes the developed picture
-// to its `result`, a 16-bit TIFF at full size with the source's metadata,
+// Each `source` opens as a photograph, or as a scanned negative for kind "negative". The Export
+// dialog's Export To the sender, and File › Export to Lightroom Classic (the command named after
+// the sender), write the developed picture to its `result`, a 16-bit TIFF at full size with the source's metadata,
 // which the sender is waiting for: the file is written under another name and moved into place,
 // so a result that exists is whole. A photograph closed without ever being saved leaves an empty
 // file at `closed`, which ends the sender's wait for it; so does quitting.
+//
+// An editor with nothing open takes the smaller window for a request, to work beside the
+// sender, and its usual one back once the request's photographs have closed.
 //
 // A result is the request's to name but never replaces a file that was there before: the sender
 // chooses a name nothing has, and only a result this app wrote is written again.
@@ -19,6 +22,7 @@ import 'dart:ui' show AppExitResponse;
 
 import 'package:flutter/widgets.dart' show AppLifecycleListener;
 
+import '../app/host_window.dart';
 import 'editor.dart';
 import 'export.dart';
 
@@ -138,6 +142,10 @@ class RoundTrips {
   /// The photographs sent and not yet let go, by the path each opened from.
   final Map<String, RoundTripPhoto> _photos = {};
 
+  /// Whether the window was made smaller for a request, and goes back once its photographs
+  /// have all closed.
+  bool _smaller = false;
+
   /// What a photograph goes back as; null for one that was not sent.
   RoundTripPhoto? of(PhotoDocument? doc) => doc == null || doc.isMovie ? null : _photos[doc.path];
 
@@ -161,6 +169,9 @@ class RoundTrips {
     } on FileSystemException {
       return editor.showError('The photos could not be opened. The request cannot be read.');
     }
+    // An editor with nothing open works beside the sender, in the smaller window; one already
+    // showing photographs keeps the window its person gave it.
+    if (editor.documents.isEmpty && !_smaller) _smaller = await HostWindow.smallerWindow();
     for (final photo in request.photos) {
       final earlier = _photos[photo.source];
       if (earlier != null && earlier.result != photo.result) _decline(earlier);
@@ -228,7 +239,12 @@ class RoundTrips {
   /// save is still running is answered by that save.
   void closed(String path) {
     final photo = _photos.remove(path);
-    if (photo != null) _decline(photo);
+    if (photo == null) return;
+    _decline(photo);
+    if (_photos.isEmpty && _smaller) {
+      _smaller = false;
+      HostWindow.usualWindow();
+    }
   }
 
   /// The app is quitting: no photograph still unsaved is coming, a save under way included.

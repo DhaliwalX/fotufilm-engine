@@ -26,8 +26,9 @@ Select photos in the Library and choose a command under **Library → Plug-in Ex
 | Simulate Film with Lightroom Adjustments | A full-size 16-bit copy of each photo with its Lightroom adjustments and crop. |
 | Convert Negative | Each scan's own file, as a scanned negative. |
 
-Edit a photo in Fotufilm Desktop, then choose **Export to Lightroom Classic** in the toolbar
-or the File menu (Command-S). Fotufilm writes a 16-bit TIFF beside the original, named after it with
+Edit a photo in Fotufilm Desktop, then choose **Export…** in the toolbar. The dialog starts on
+**Export To: Lightroom Classic**; **File → Export to Lightroom Classic** (Command-S) does the
+same without the dialog. Fotufilm writes a 16-bit TIFF beside the original, named after it with
 `-Fotufilm`, and Lightroom Classic adds it to the catalogue stacked on the original. See the
 [user guide](../docs/documentation.html#lightroom-classic) for the details.
 

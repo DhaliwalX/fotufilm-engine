@@ -34,7 +34,7 @@ final class HostPluginTests: XCTestCase {
         try Data("""
         return {
           LrPluginName = 'Fotufilm',
-          VERSION = { major = 1, minor = 14, revision = 0, build = \(version) },
+          VERSION = { major = 1, minor = 14, revision = 0, build = '\(version)' },
         }
         """.utf8).write(to: url.appendingPathComponent("Info.lua"))
     }
@@ -195,6 +195,10 @@ final class HostPluginTests: XCTestCase {
         XCTAssertNil(installer.bundledURL)
         try writeLightroomPlugin(plugin, version: "1024")
         XCTAssertEqual(installer.bundledVersion, "1024")
+        // A build number written bare, as a checkout's own copy may have it.
+        try Data("return { VERSION = { major = 1, minor = 14, revision = 0, build = 7 } }".utf8)
+            .write(to: plugin.appendingPathComponent("Info.lua"))
+        XCTAssertEqual(installer.bundledVersion, "7")
     }
 
     /// A build that carries no plug-ins says so and installs nothing.

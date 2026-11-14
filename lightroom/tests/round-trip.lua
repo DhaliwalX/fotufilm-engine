@@ -110,7 +110,6 @@ local modules = {
   end,
   LrFileUtils = {
     exists = exists,
-    isWritable = function(path) return not path:find('ReadOnly', 1, true) end,
     createAllDirectories = function(path) shell('mkdir -p ' .. quoted(path)) end,
     delete = function(path) shell('rm -rf ' .. quoted(path)) end,
     directoryEntries = function(path)
@@ -300,12 +299,6 @@ RoundTrip.run { kind = 'film' }
 equal(#state.commands, 0, 'nothing is opened when no photo can go')
 equal(state.messages[1] and state.messages[1][1], 'No photos were sent to Fotufilm',
   'and the plug-in says so')
-
-begin({ newPhoto(root .. '/ReadOnly/a.ARW') })
-touch(photos .. '/a.ARW')
-RoundTrip.run { kind = 'film', adjusted = true }
-equal(state.messages[1] and state.messages[1][2], 'a.ARW is in a folder that cannot be written to.',
-  'a photo whose result has nowhere to go is not sent')
 
 begin({ second })
 state.opens = function() return false end
