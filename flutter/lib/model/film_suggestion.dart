@@ -46,6 +46,19 @@ class FilmSuggestion extends ChangeNotifier {
   Timer? _record;
   (PhotoDocument, String)? _recording;
 
+  /// When true, suppresses automatic film ranking and choice recording (used by headless plug-in
+  /// sessions so batch/panel runs never mutate learned tastes or change the film behind the panel).
+  bool get paused => _paused;
+  set paused(bool value) {
+    _paused = value;
+    if (value) {
+      _record?.cancel();
+      _record = null;
+      _recording = null;
+    }
+  }
+  bool _paused = false;
+
   /// What the engine learns a photograph's choice under.
   static String photoID(PhotoDocument doc) => doc.identity ?? doc.path;
 
@@ -54,7 +67,12 @@ class FilmSuggestion extends ChangeNotifier {
 
   void _follow() {
     final doc = editor.active;
-    if (doc == null) return;
+    if (_paused || doc == null) {
+      _record?.cancel();
+      _record = null;
+      _recording = null;
+      return;
+    }
     _suggest(doc);
     _settle(doc);
   }

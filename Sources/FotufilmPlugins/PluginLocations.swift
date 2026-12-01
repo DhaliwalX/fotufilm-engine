@@ -2,7 +2,8 @@
 import Foundation
 
 /// Where the plug-ins come from and where they go. The Mac app and Fotufilm Desktop both install
-/// from their own bundle's resources into the places Resolve and Final Cut look; a check points
+/// from their own bundle's resources into the places Resolve, Final Cut and Lightroom Classic
+/// look; a check points
 /// every destination at a temporary directory instead, and turns registration off.
 public struct PluginLocations {
     /// The directory holding the plug-ins this app ships: its bundle's resources.
@@ -13,16 +14,22 @@ public struct PluginLocations {
     public var applications: URL
     /// Fotufilm's effect folder among this user's Motion templates, which Final Cut lists.
     public var motionTemplate: URL
+    /// This user's Lightroom modules, where Lightroom Classic finds plug-ins as it starts.
+    public var lightroomModules: URL
     /// Whether an install launches the Final Cut wrapper so PlugInKit registers its extension.
     /// Off for a copy into a temporary directory: there is nothing there macOS should know about.
     public var registersExtensions: Bool
 
     public init(bundled: URL?, ofxPlugins: URL, applications: URL, motionTemplate: URL,
+                lightroomModules: URL = PluginLocations.lightroomModules(
+                    in: FileManager.default.urls(
+                        for: .applicationSupportDirectory, in: .userDomainMask)[0]),
                 registersExtensions: Bool) {
         self.bundled = bundled
         self.ofxPlugins = ofxPlugins
         self.applications = applications
         self.motionTemplate = motionTemplate
+        self.lightroomModules = lightroomModules
         self.registersExtensions = registersExtensions
     }
 
@@ -46,7 +53,18 @@ public struct PluginLocations {
             applications: root.appendingPathComponent("Applications", isDirectory: true),
             motionTemplate: motionTemplate(
                 in: root.appendingPathComponent("Movies", isDirectory: true)),
+            lightroomModules: lightroomModules(in: root.appendingPathComponent(
+                "Library/Application Support", isDirectory: true)),
             registersExtensions: false)
+    }
+
+    /// `Application Support/Adobe/Lightroom/Modules`: plug-ins there load without being added in
+    /// Lightroom Classic's Plug-in Manager.
+    public static func lightroomModules(in applicationSupport: URL) -> URL {
+        applicationSupport
+            .appendingPathComponent("Adobe", isDirectory: true)
+            .appendingPathComponent("Lightroom", isDirectory: true)
+            .appendingPathComponent("Modules", isDirectory: true)
     }
 
     /// `Movies/Motion Templates.localized/Effects.localized/Fotufilm.localized/Fotufilm.localized`:

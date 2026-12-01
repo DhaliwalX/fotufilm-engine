@@ -1,7 +1,8 @@
 // The Export dialog: this photograph or all of them, the format (or the original RAW), the size the
 // engine can develop, quality, metadata and HDR, what the file will be, and Cancel that stops an
 // export in flight. A movie offers its formats, sizes, HDR, frame rate, processing and file
-// size instead.
+// size instead. A photograph another app sent (round_trip.dart) starts on Export To that app,
+// which needs no other choice; a file is still offered.
 import 'package:flutter/widgets.dart';
 
 import '../../model/editor.dart';
@@ -31,6 +32,9 @@ class _ExportDialogState extends State<ExportDialog> {
   /// strip when there are several.
   late String _scope = exporter.batchChosen ? 'all' : 'photo';
 
+  /// Export To: the app that sent the photograph ('sender'), or a file.
+  late String _destination = editor.roundTrips.of(editor.active) != null ? 'sender' : 'file';
+
   @override
   void initState() {
     super.initState();
@@ -46,6 +50,17 @@ class _ExportDialogState extends State<ExportDialog> {
     if (saved != null) _close();
   }
 
+  /// The photograph, or every open one that was sent, goes back to its sender; each is saved
+  /// in the background, so the dialog closes at once.
+  void _exportBack(bool all) {
+    if (all) {
+      editor.roundTrips.saveAll();
+    } else {
+      editor.roundTrips.save().ignore();
+    }
+    _close();
+  }
+
   void _close() {
     if (mounted) widget.onClose();
   }
@@ -57,6 +72,8 @@ class _ExportDialogState extends State<ExportDialog> {
     final doc = editor.active;
     if (doc == null) return const SizedBox.shrink();
     if (doc.isMovie) return _buildMovie(context, doc);
+    final sent = editor.roundTrips.of(doc);
+    if (sent != null && _destination == 'sender') return _buildBack(context, doc, sent);
     final x = exporter;
     final exporting = editor.exporting;
     final count = x.batchCount;
@@ -108,6 +125,7 @@ class _ExportDialogState extends State<ExportDialog> {
           child: Opacity(
             opacity: exporting ? .45 : 1,
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              if (sent != null) _destinationRow(sent),
               if (count > 1)
                 _SelectRow('Export', PickerField<String>(
                   value: _scope,
@@ -196,6 +214,49 @@ class _ExportDialogState extends State<ExportDialog> {
             child: Text(editor.status ?? 'Preparing export',
                 style: editorText(context, color: palette.text)),
           ),
+      ],
+    );
+  }
+
+  /// Export To, for a photograph another app sent: that app, or a file.
+  Widget _destinationRow(RoundTripPhoto sent) => _SelectRow('Export To', PickerField<String>(
+        value: _destination,
+        options: [PickerOption('sender', sent.sender), const PickerOption('file', 'File')],
+        onChanged: (v) => setState(() => _destination = v),
+      ));
+
+  /// A photograph going back to the app that sent it: there is nothing to choose but how many.
+  Widget _buildBack(BuildContext context, PhotoDocument doc, RoundTripPhoto sent) {
+    final count = editor.roundTrips.open.length;
+    final all = count > 1 && _scope == 'all';
+    final size = exporter.cropSize(doc);
+    return DialogCard(
+      title: all ? 'Export $count photos' : 'Export image',
+      width: 480,
+      actions: [
+        PillButton('Cancel', onPressed: widget.onClose),
+        PillButton(
+          all ? 'Export $count Photos' : 'Export',
+          variant: ButtonVariant.accent,
+          onPressed: editor.exporting ? null : () => _exportBack(all),
+        ),
+      ],
+      children: [
+        _destinationRow(sent),
+        if (count > 1)
+          _SelectRow('Export', PickerField<String>(
+            value: all ? 'all' : 'photo',
+            options: [
+              const PickerOption('photo', 'This Photo'),
+              PickerOption('all', 'All $count Photos from ${sent.sender}'),
+            ],
+            onChanged: (v) => setState(() => _scope = v),
+          )),
+        _Detail('${all ? '$count photos' : '${size.width} × ${size.height} pixels'} · '
+            'Display P3 · 16-bit TIFF'),
+        _Detail('Exports ${all ? 'each finished image' : 'the finished image'} at full size '
+            'beside its original, with the current crop and adjustments. ${sent.sender} adds '
+            'it to the catalogue, stacked with the original.'),
       ],
     );
   }

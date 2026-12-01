@@ -3,9 +3,9 @@ import Foundation
 /// Puts the editor's plug-ins for other applications in place, as the Mac app's Plugins menu does:
 /// says which this build carries and what is installed, installs one, and shows an installed one.
 ///
-/// `HostPlatform.plugins`. macOS installs the DaVinci Resolve OFX bundle and the Final Cut Pro
-/// FxPlug (`HostPlugins+Apple.swift`); a Linux or Windows port supplies its own, for the plug-in
-/// formats and folders its editors read.
+/// `HostPlatform.plugins`. macOS installs the DaVinci Resolve OFX bundle, the Final Cut Pro
+/// FxPlug and the Lightroom Classic plug-in (`HostPlugins+Apple.swift`); a Linux or Windows port
+/// supplies its own, for the plug-in formats and folders its editors read.
 protocol HostPluginInstaller {
     /// The plug-ins this platform knows, in the order the menu lists them, without reading the
     /// disk: an `id` for the calls and the `name` of the application it plugs into.

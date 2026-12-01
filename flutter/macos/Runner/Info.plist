@@ -35,6 +35,40 @@
 				<string>com.muastudio.fotufilm.pack</string>
 			</array>
 		</dict>
+		<!-- What another app's plug-in opens here to have its photos developed and handed back
+		     (lib/model/round_trip.dart). -->
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Fotufilm Request</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Owner</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.muastudio.fotufilm.roundtrip</string>
+			</array>
+		</dict>
+	</array>
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.muastudio.fotufilm.roundtrip</string>
+			<key>UTTypeDescription</key>
+			<string>Fotufilm Request</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>fotufilmroundtrip</string>
+				</array>
+			</dict>
+		</dict>
 	</array>
 	<!-- The Mac app exports the pack type; this app only reads it. -->
 	<key>UTImportedTypeDeclarations</key>

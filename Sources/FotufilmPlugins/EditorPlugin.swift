@@ -6,12 +6,14 @@ import Foundation
 public enum EditorPlugin: String, CaseIterable {
     case resolve
     case finalCut
+    case lightroom
 
     /// The product the plug-in is for, not the plug-in format.
     public var hostName: String {
         switch self {
         case .resolve: return "DaVinci Resolve"
         case .finalCut: return "Final Cut Pro"
+        case .lightroom: return "Lightroom Classic"
         }
     }
 
@@ -20,6 +22,7 @@ public enum EditorPlugin: String, CaseIterable {
         switch self {
         case .resolve: return OFXPluginInstaller.hasHost
         case .finalCut: return FxPlugInstaller.hasHost
+        case .lightroom: return LightroomPluginInstaller.hasHost
         }
     }
 
@@ -42,6 +45,14 @@ public enum EditorPlugin: String, CaseIterable {
                 isInstalled: installer.isInstalled, installedVersion: installer.installedVersion,
                 needsInstall: installer.needsInstall, hasHost: hasHost,
                 installedURL: installer.installedURL)
+        case .lightroom:
+            let installer = LightroomPluginInstaller(locations: locations)
+            return EditorPluginStatus(
+                plugin: self, isBundled: installer.bundledURL != nil,
+                bundledVersion: installer.bundledVersion,
+                isInstalled: installer.isInstalled, installedVersion: installer.installedVersion,
+                needsInstall: installer.needsInstall, hasHost: hasHost,
+                installedURL: installer.installedURL)
         }
     }
 
@@ -50,6 +61,7 @@ public enum EditorPlugin: String, CaseIterable {
         switch self {
         case .resolve: return OFXPluginInstaller(locations: locations).bundledURL != nil
         case .finalCut: return FxPlugInstaller(locations: locations).bundledURL != nil
+        case .lightroom: return LightroomPluginInstaller(locations: locations).bundledURL != nil
         }
     }
 
@@ -58,6 +70,7 @@ public enum EditorPlugin: String, CaseIterable {
         switch self {
         case .resolve: return OFXPluginInstaller(locations: locations).isInstalled
         case .finalCut: return FxPlugInstaller(locations: locations).isInstalled
+        case .lightroom: return LightroomPluginInstaller(locations: locations).isInstalled
         }
     }
 
@@ -66,6 +79,7 @@ public enum EditorPlugin: String, CaseIterable {
         switch self {
         case .resolve: return OFXPluginInstaller(locations: locations).installedURL
         case .finalCut: return FxPlugInstaller(locations: locations).installedURL
+        case .lightroom: return LightroomPluginInstaller(locations: locations).installedURL
         }
     }
 
@@ -75,6 +89,7 @@ public enum EditorPlugin: String, CaseIterable {
         switch self {
         case .resolve: try OFXPluginInstaller(locations: locations).install()
         case .finalCut: try FxPlugInstaller(locations: locations).install()
+        case .lightroom: try LightroomPluginInstaller(locations: locations).install()
         }
     }
 
@@ -84,7 +99,7 @@ public enum EditorPlugin: String, CaseIterable {
         case .resolve:
             return "The DaVinci Resolve plug-in is installed for every user on this Mac, so macOS "
                 + "may ask for your administrator password."
-        case .finalCut:
+        case .finalCut, .lightroom:
             return nil
         }
     }
@@ -100,6 +115,12 @@ public enum EditorPlugin: String, CaseIterable {
                   + "under Effects → Fotufilm."
                 : "Neither Final Cut Pro nor Motion is installed on this Mac, so there is nothing "
                   + "to load it yet. The plug-in is in place for when there is."
+        case .lightroom:
+            return hasHost
+                ? "Restart Lightroom Classic to load the new plug-in. Its commands are under "
+                  + "Library → Plug-in Extras."
+                : "Lightroom Classic is not installed on this Mac, so there is nothing to load "
+                  + "it yet. The plug-in is in place for when there is."
         }
     }
 }

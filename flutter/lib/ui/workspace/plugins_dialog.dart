@@ -43,8 +43,9 @@ class _PluginsDialogState extends State<PluginsDialog> {
         if (model.status(id)?['note'] case final String note) note,
     ];
     final verb = offer.updating ? 'Update' : 'Install';
+    final several = names.length > 1;
     return AppDialogCard(
-      title: '$verb the Fotufilm plug-ins for ${joinedNames(names)}?',
+      title: '$verb the Fotufilm plug-in${several ? 's' : ''} for ${joinedNames(names)}?',
       actions: [
         PillButton('Not Now', onPressed: () {
           model.decline();
@@ -53,11 +54,14 @@ class _PluginsDialogState extends State<PluginsDialog> {
         PillButton(verb, variant: ButtonVariant.accent, onPressed: model.acceptOffer),
       ],
       children: [
+        // True of a plug-in that develops inside its editor (Resolve, Final Cut) and of one
+        // that sends its photos here (Lightroom Classic).
         PaneNote(offer.updating
-            ? 'The installed plug-ins are from another version of Fotufilm. Updating them keeps '
-                'them developing the same film this app does.'
-            : 'Fotufilm can develop film inside ${joinedNames(names)} using the same engine this '
-                'app uses.'),
+            ? '${several ? 'The installed plug-ins are' : 'The installed plug-in is'} from '
+                'another version of Fotufilm. Updating ${several ? 'them keeps them' : 'it keeps it'} '
+                'in step with this app.'
+            : 'Fotufilm’s films reach ${joinedNames(names)} through the same engine this app '
+                'uses.'),
         for (final note in notes) PaneNote(note),
       ],
     );
@@ -69,8 +73,8 @@ class _PluginsDialogState extends State<PluginsDialog> {
       title: 'Plug-ins',
       onDismiss: widget.onClose,
       children: [
-        PaneNote('Fotufilm can develop film inside '
-            '${joinedNames([for (final p in catalogue) p['name'] as String])} using the same '
+        PaneNote('Fotufilm’s films reach '
+            '${joinedNames([for (final p in catalogue) p['name'] as String])} through the same '
             'engine this app uses. Restart an editor after installing to load its plug-in.'),
         const SizedBox(height: 8),
         for (final (i, plugin) in catalogue.indexed) ...[

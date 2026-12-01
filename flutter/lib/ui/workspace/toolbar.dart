@@ -223,9 +223,16 @@ class _EditGroup extends StatelessWidget {
     final progress = [
       if (editor.exporter.busy) ...[ExportProgressButton(editor: editor, size: size), gap],
     ];
+    // A photograph another app sent goes back from the Export dialog (round_trip.dart), so
+    // its Export is spelled out.
+    final sentBy = editor.roundTrips.of(doc)?.sender;
+    final named = sentBy != null;
     final export = QuietButton(
-        icon: 'export',
-        tooltip: 'Export (${shortcutLabel('⌘E')})',
+        icon: named ? null : 'export',
+        label: named ? 'Export…' : null,
+        tooltip: sentBy != null
+            ? 'Export to $sentBy or a file (${shortcutLabel('⌘E')})'
+            : 'Export (${shortcutLabel('⌘E')})',
         size: size,
         onPressed: doc != null && editor.stocks.isNotEmpty && !exporting
             ? commands.actions.export

@@ -1,6 +1,6 @@
 #!/bin/bash
-# Builds Fotufilm, the desktop app: the engine library, the Resolve and Final Cut plug-ins it
-# installs, and the Flutter editor around them.
+# Builds Fotufilm, the desktop app: the engine library, the Resolve, Final Cut and Lightroom
+# Classic plug-ins it installs, and the Flutter editor around them.
 #   flutter/build.sh               build build/flutter-host/Fotufilm.app
 #   flutter/build.sh --no-plugins  leave the plug-ins out (the Plugins menu then says none are bundled)
 # FLUTTER names the flutter tool (default: the one on PATH). An official build

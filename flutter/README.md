@@ -24,7 +24,7 @@ each other.
 | `lib/app/` | The window: workspace layout, commands (one list for the macOS menu bar, its native menu, and Ctrl shortcuts elsewhere), keyboard dispatch, the host window's services |
 | `lib/model/editor.dart` | The open photographs and their histories, the panels, the view, and the features it attaches |
 | `lib/model/renderer.dart` | What the engine develops and when: the shown picture, the magnified detail, and background thumbnails for rows on screen |
-| `lib/model/<feature>.dart` | One file per feature: crop, selective, pipeline, negatives, lens, print frame, band sets, edit history, presets, kept edits, Auto Adjust, film suggestions, export, video, the photo library and strip, the phone's gallery, settings, film packs, plug-ins, updates, panel layout, the previous desktop app's profile brought over once (`cef_profile/`) |
+| `lib/model/<feature>.dart` | One file per feature: crop, selective, pipeline, negatives, lens, print frame, band sets, edit history, presets, kept edits, Auto Adjust, film suggestions, export, photos another app sends and takes back (`round_trip.dart`), another app's panel on a photograph (`panel_session.dart`), video, the photo library and strip, the phone's gallery, settings, film packs, plug-ins, updates, panel layout, the previous desktop app's profile brought over once (`cef_profile/`) |
 | `lib/engine/` | The engine connection (`engine.dart`): native (`dart:ffi` isolate) and browser (JS bridge); the native presenter channel |
 | `lib/ui/theme/` | Colours, every size and space (`metrics.dart`), type |
 | `lib/ui/kit/` | Spectrum-style controls: buttons, fields, sliders, menus, popovers |
@@ -49,8 +49,8 @@ Features plug in through:
 flutter/build.sh                    # build/flutter-host/Fotufilm.app, with the engine and plug-ins
 ```
 
-It builds the engine (`tools/build-desktop-engine.sh`) and the Resolve and Final Cut plug-ins
-(`--no-plugins` leaves them out), then the app; `FLUTTER` names the flutter tool. A source build
+It builds the engine (`tools/build-desktop-engine.sh`) and the Resolve, Final Cut and Lightroom
+Classic plug-ins (`--no-plugins` leaves them out), then the app; `FLUTTER` names the flutter tool. A source build
 is an app of its own (`com.muastudio.fotufilm.source`, no release feed); an official build
 (`FOTUFILM_SOURCE_BUILD=0`) takes the Mac app's identity and feed, so it replaces the installed
 app in place. To iterate on the UI alone:

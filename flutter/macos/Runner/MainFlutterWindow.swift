@@ -21,8 +21,18 @@ class MainFlutterWindow: NSWindow {
     self.collectionBehavior.insert(.fullScreenPrimary)
     self.setContentSize(NSSize(width: 1440, height: 900))
     self.center()
-    // The previous desktop app's window name, so the window opens where it was before the update.
-    self.setFrameAutosaveName("FotufilmDesktopWindow")
+    if PanelLaunch.request != nil {
+      // Serving another app's panel: the editor runs as ever, since its frames keep being
+      // drawn, but nothing of it is seen, clicked, cycled to or kept.
+      self.alphaValue = 0
+      self.hasShadow = false
+      self.ignoresMouseEvents = true
+      self.collectionBehavior = [.transient, .ignoresCycle]
+    } else {
+      // The previous desktop app's window name, so the window opens where it was before the
+      // update.
+      self.setFrameAutosaveName(Self.autosaveName)
+    }
 
     RegisterGeneratedPlugins(registry: flutterViewController)
     WindowChannel.register(with: flutterViewController, window: self)
@@ -31,6 +41,40 @@ class MainFlutterWindow: NSWindow {
     SoundtrackChannel.register(with: flutterViewController)
 
     super.awakeFromNib()
+  }
+
+  private static let autosaveName = "FotufilmDesktopWindow"
+
+  /// The window's content beside another app's: narrow enough for the compact layout, with
+  /// its panel next to the picture.
+  private static let smallerContentSize = NSSize(width: 820, height: 620)
+
+  /// The frame the window had before it was made smaller; nil while it is its usual size.
+  private var usualFrame: NSRect?
+
+  /// The smaller window photographs another app sent are edited in (lib/model/round_trip.dart),
+  /// in the middle of its screen. It is not the size the window comes back to: its frame stops
+  /// being kept until `showUsual`. A full-screen window stays as it is. Answers whether the
+  /// window is the smaller one now.
+  @discardableResult
+  func showSmaller() -> Bool {
+    if usualFrame != nil { return true }
+    if styleMask.contains(.fullScreen) { return false }
+    usualFrame = frame
+    setFrameAutosaveName("")
+    let size = frameRect(forContentRect: NSRect(origin: .zero, size: Self.smallerContentSize)).size
+    let screen = (self.screen ?? NSScreen.main)?.visibleFrame ?? frame
+    let origin = NSPoint(x: screen.midX - size.width / 2, y: screen.midY - size.height / 2)
+    setFrame(NSRect(origin: origin, size: size), display: true, animate: isVisible)
+    return true
+  }
+
+  /// The window as it was before `showSmaller`, kept again from here on.
+  func showUsual() {
+    guard let usual = usualFrame else { return }
+    usualFrame = nil
+    if !styleMask.contains(.fullScreen) { setFrame(usual, display: true, animate: isVisible) }
+    setFrameAutosaveName(Self.autosaveName)
   }
 }
 
@@ -55,6 +99,13 @@ enum WindowChannel {
         if let size = call.arguments as? [Double], size.count == 2 {
           window.setContentSize(NSSize(width: size[0], height: size[1]))
         }
+        result(nil)
+      case "panelRequest":
+        result(PanelLaunch.request)
+      case "smallerWindow":
+        result((window as? MainFlutterWindow)?.showSmaller() ?? false)
+      case "usualWindow":
+        (window as? MainFlutterWindow)?.showUsual()
         result(nil)
       case "takeOpenedFiles":
         result(OpenedFiles.shared.take(listening: channel))
@@ -159,8 +210,11 @@ enum RecentFiles {
 
   static func note(_ opened: [String]) {
     var paths = UserDefaults.standard.stringArray(forKey: key) ?? []
-    // A film pack is installed rather than opened, so it is no recent document.
-    for path in opened where URL(fileURLWithPath: path).pathExtension.lowercased() != "fotufilmpack" {
+    // A film pack is installed rather than opened, and another app's request only names the
+    // photographs to open, so neither is a recent document.
+    for path in opened
+    where !["fotufilmpack", "fotufilmroundtrip"]
+      .contains(URL(fileURLWithPath: path).pathExtension.lowercased()) {
       paths.removeAll { $0 == path }
       paths.insert(path, at: 0)
     }

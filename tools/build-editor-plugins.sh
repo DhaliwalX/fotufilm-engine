@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds the plug-ins the desktop apps carry and install: the DaVinci Resolve OFX bundle
-# (build/resolve/Fotufilm.ofx.bundle) and, where Apple's FxPlug SDK is installed, the Final Cut Pro
+# (build/resolve/Fotufilm.ofx.bundle), the Lightroom Classic plug-in
+# (build/lightroom/Fotufilm.lrplugin) and, where Apple's FxPlug SDK is installed, the Final Cut Pro
 # wrapper (build/finalcut/Fotufilm for Final Cut Pro.app). flutter/build.sh runs
 # it; `--test` is forwarded to resolve/build.sh to run the OFX host harness on the same objects.
 set -euo pipefail
@@ -10,6 +11,7 @@ OFX_TEST=""
 [[ " $* " == *" --test "* ]] && OFX_TEST="--test"
 
 resolve/build.sh ${OFX_TEST:+$OFX_TEST}
+lightroom/build.sh
 
 # The Final Cut plug-in needs Apple's FxPlug SDK, which is a separate download and is not vendored
 # here. A machine without it builds apps that say so — the Final Cut plug-in reads as not bundled

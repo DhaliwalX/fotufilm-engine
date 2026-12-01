@@ -7,7 +7,7 @@ grain, and halation follow the selected film's properties and the process used
 to render it.
 
 This repository includes the shared engine, command-line tool, cross-platform desktop and mobile editor,
-plug-ins for DaVinci Resolve and Final Cut Pro, and browser photo and video editor.
+plug-ins for DaVinci Resolve, Final Cut Pro, and Lightroom Classic, and browser photo and video editor.
 
 [Download for Mac](https://github.com/DhaliwalX/fotufilm-engine/releases/latest/download/Fotufilm-macOS.pkg) · [How to use](docs/how-to-use.html) · [Documentation](docs/documentation.html) · [![Download on the App Store](docs/assets/download-on-the-app-store.svg)](https://apps.apple.com/app/id6792911908)
 
@@ -190,11 +190,11 @@ Fotufilm Desktop targets Apple silicon and macOS 14 or newer, and x86-64 Linux.
 flutter/build.sh
 ```
 
-Open `build/flutter-host/Fotufilm.app`. The build also includes the Resolve plugin.
-To include the Final Cut plugin, install Apple's FxPlug SDK first. See the
-[Resolve guide](resolve/README.md) and [Final Cut guide](finalcut/README.md)
-for separate builds and installation steps, and the [editor guide](flutter/README.md) for
-Linux.
+Open `build/flutter-host/Fotufilm.app`. The build also includes the Resolve and
+Lightroom Classic plugins. To include the Final Cut plugin, install Apple's FxPlug SDK
+first. See the [Resolve guide](resolve/README.md), [Final Cut guide](finalcut/README.md),
+and [Lightroom Classic guide](lightroom/README.md) for separate builds and installation
+steps, and the [editor guide](flutter/README.md) for Linux.
 
 Desktop, Resolve, and Final Cut rebuilds reuse compiled objects after checking source
 and header contents, compiler, flags, and SDK dependencies. Linking, bundle assembly,

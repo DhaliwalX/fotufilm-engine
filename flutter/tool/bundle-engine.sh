@@ -18,12 +18,13 @@ for directory in Stocks CameraProfiles; do
   rsync -a --delete "$engine/Resources/$directory" "$app/Contents/Resources/"
 done
 
-# The Resolve and Final Cut plug-ins, where tools/build-editor-plugins.sh built them, go where the
-# Mac app keeps its own: the engine installs them from the bundle's resources. ditto keeps the
-# nested bundles' signatures; a plug-in no longer built is taken out. FOTUFILM_PLUGINS_DIR set
-# empty leaves them out (the Plugins menu then says none are bundled).
+# The Resolve, Final Cut and Lightroom Classic plug-ins, where tools/build-editor-plugins.sh built
+# them, go where the Mac app keeps its own: the engine installs them from the bundle's resources.
+# ditto keeps the nested bundles' signatures; a plug-in no longer built is taken out.
+# FOTUFILM_PLUGINS_DIR set empty leaves them out (the Plugins menu then says none are bundled).
 plugins="${FOTUFILM_PLUGINS_DIR-$SRCROOT/../../build}"
-for plugin in "resolve/Fotufilm.ofx.bundle" "finalcut/Fotufilm for Final Cut Pro.app"; do
+for plugin in "resolve/Fotufilm.ofx.bundle" "finalcut/Fotufilm for Final Cut Pro.app" \
+    "lightroom/Fotufilm.lrplugin"; do
   name="${plugin##*/}"
   rm -rf "$app/Contents/Resources/$name"
   if [ -n "$plugins" ] && [ -d "$plugins/$plugin" ]; then

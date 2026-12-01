@@ -36,6 +36,18 @@ class KeptEdits {
   ({String key, String? text})? _pending;
   Timer? _timer;
 
+  /// When true, neither loads nor saves kept edits (used by headless export sessions and temporary
+  /// Lightroom-adjusted copies so batch exports leave Fotufilm's saved edits untouched).
+  bool get paused => _paused;
+  set paused(bool value) {
+    _paused = value;
+    if (value) {
+      _timer?.cancel();
+      _pending = null;
+    }
+  }
+  bool _paused = false;
+
   String? _load(String key) => editor.settings.get<String>('$_prefix$key');
   void _save(String key, String? text) => editor.settings.set('$_prefix$key', text);
 
@@ -43,7 +55,7 @@ class KeptEdits {
   /// film and format of the settings on the film shown now). A kept edit that no longer fits (a
   /// film since removed) is reported and the photograph opens fresh.
   ({Json edit, bool saved}) startingEdit(String? key, String? currentFilm) {
-    final text = key == null ? null : _load(key);
+    final text = _paused || key == null ? null : _load(key);
     if (text != null) {
       try {
         return (edit: restoreEdit(text, editor.catalogue, editor.stocks), saved: true);
@@ -65,6 +77,7 @@ class KeptEdits {
   }
 
   void _edited(EditChange change) {
+    if (_paused) return;
     final doc = change.doc, key = doc.identity;
     final baseline = _baselines[doc];
     if (key == null || baseline == null) return;
@@ -96,6 +109,7 @@ class KeptEdits {
 
   /// Keeps the edit of a photograph other than the one shown (a paste onto several).
   void keep(PhotoDocument doc) {
+    if (_paused) return;
     final key = doc.identity;
     if (key == null) return;
     final text = editText(doc.edit);
