@@ -70,14 +70,48 @@ class RoundTripPhoto {
   int saving = 0;
 }
 
+/// A saved look file named by an export request (`mode: "export"`).
+class RoundTripLook {
+  const RoundTripLook({required this.path, this.preset});
+
+  /// Absolute path to a `.fotufilmlook` file.
+  final String path;
+
+  /// Optional preset name within the file; when omitted, the first preset is used.
+  final String? preset;
+}
+
 /// A request as its file states it.
 class RoundTripRequest {
-  const RoundTripRequest(this.sender, this.photos);
+  const RoundTripRequest(this.sender, this.photos, {this.mode = 'panel', this.look});
   final String sender;
   final List<RoundTripPhoto> photos;
 
+  /// `'panel'` for the editor or interactive panel, or `'export'` for headless look exports
+  /// streamed one photograph at a time (`panel_session.dart`).
+  final String mode;
+  final RoundTripLook? look;
+
   /// The version of the request this app reads.
   static const version = 1;
+
+  /// Still MIME types a headless export command may write, and their file extensions.
+  static const exportTypes = {
+    'image/tiff': ['tif', 'tiff'],
+    'image/jpeg': ['jpg', 'jpeg'],
+    'image/png': ['png'],
+    'image/heic': ['heic', 'heif'],
+    'image/webp': ['webp'],
+  };
+
+  /// Whether `path`'s extension matches `type`.
+  static bool matchesExportType(String path, String type) {
+    final extensions = exportTypes[type];
+    if (extensions == null) return false;
+    final dot = path.lastIndexOf('.');
+    if (dot < 0 || dot == path.length - 1) return false;
+    return extensions.contains(path.substring(dot + 1).toLowerCase());
+  }
 
   /// Reads a request's text. Paths are whole, a result is a TIFF and no photograph is its own
   /// result.
@@ -98,6 +132,23 @@ class RoundTripRequest {
     final kind = json['kind'];
     if (kind != 'film' && kind != 'negative') {
       throw const RoundTripProblem('It does not say what to do with its photos.');
+    }
+    final rawMode = json['mode'];
+    final mode = rawMode == null ? 'panel' : (rawMode is String ? rawMode : '');
+    if (mode != 'panel' && mode != 'export') {
+      throw const RoundTripProblem('It does not say how to run its photos.');
+    }
+    RoundTripLook? look;
+    if (mode == 'export') {
+      final rawLook = json['look'];
+      final path = rawLook is Map ? rawLook['path'] : null;
+      if (path is! String || !path.startsWith('/') || path.endsWith('/')) {
+        throw const RoundTripProblem('It does not name a look file.');
+      }
+      final rawPreset = rawLook is Map ? rawLook['preset'] : null;
+      final preset =
+          rawPreset is String && rawPreset.trim().isNotEmpty ? rawPreset.trim() : null;
+      look = RoundTripLook(path: path, preset: preset);
     }
     final sender = json['sender'] is String && (json['sender'] as String).trim().isNotEmpty
         ? (json['sender'] as String).trim()
@@ -122,8 +173,8 @@ class RoundTripRequest {
         name: entry['name'] is String ? entry['name'] as String : null,
       ));
     }
-    if (photos.isEmpty) throw const RoundTripProblem('It names no photos.');
-    return RoundTripRequest(sender, photos);
+    if (mode != 'export' && photos.isEmpty) throw const RoundTripProblem('It names no photos.');
+    return RoundTripRequest(sender, photos, mode: mode, look: look);
   }
 }
 
@@ -176,6 +227,9 @@ class RoundTrips {
       return editor.showError('The photos could not be opened. ${problem.message}');
     } on FileSystemException {
       return editor.showError('The photos could not be opened. The request cannot be read.');
+    }
+    if (request.photos.isEmpty) {
+      return editor.showError('The photos could not be opened. It names no photos.');
     }
     // An editor with nothing open works beside the sender, in the smaller window; one already
     // showing photographs keeps the window its person gave it.

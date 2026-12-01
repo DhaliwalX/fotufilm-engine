@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fotufilm_flutter/engine/engine.dart';
 import 'package:fotufilm_flutter/model/catalogue.dart';
+import 'package:fotufilm_flutter/model/edit.dart';
+import 'package:fotufilm_flutter/model/edit_settings.dart';
 import 'package:fotufilm_flutter/model/editor.dart';
 import 'package:fotufilm_flutter/model/panel_controls.dart';
 import 'package:fotufilm_flutter/model/panel_session.dart';
@@ -17,6 +19,13 @@ class _Engine implements EngineConnection {
   @override
   Future<EngineReply> call(String method,
       [Map<String, dynamic> params = const {}, Uint8List? payload]) async {
+    if (method == 'prepare') {
+      final gold = _gold();
+      return EngineReply(<String, dynamic>{
+        'stocks': [gold['id']],
+        'catalogue': [gold],
+      }, null);
+    }
     if (method == 'importPath') {
       return EngineReply(<String, dynamic>{
         'handle': ++handles,
@@ -90,9 +99,8 @@ void main() {
   setUp(() async {
     editor = EditorModel(await Catalogue.load());
     engine = _Engine();
-    editor
-      ..engine = engine
-      ..stocks = [_gold()];
+    editor.engine = engine;
+    await editor.loadStocks();
     folder = Directory.systemTemp.createTempSync('fotufilm-panel');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(const MethodChannel('fotufilm/window'), (call) async => null);
@@ -315,6 +323,192 @@ void main() {
       expect(state['error'], contains('not a Fotufilm request'));
       expect(state['photo'], isNull);
       expect(state['controls'], isEmpty);
+    });
+  });
+
+  group('an export session', () {
+    /// Writes a `.fotufilmlook` file holding `presets` and returns its path.
+    String writeLook(String filename, List<Preset> presets) {
+      final path = at(filename);
+      File(path).writeAsStringSync(lookText(editor.catalogue, presets));
+      return path;
+    }
+
+    String exportRequest(String lookPath, {String? preset, String kind = 'film'}) {
+      final path = at('Lightroom Classic.fotufilmroundtrip');
+      File(path).writeAsStringSync(jsonEncode({
+        'fotufilmRoundTrip': 1,
+        'sender': 'Lightroom Classic',
+        'kind': kind,
+        'mode': 'export',
+        'look': {'path': lookPath, 'preset': ?preset},
+        'photos': const <Json>[],
+      }));
+      return path;
+    }
+
+    void command(int number, Object value) {
+      File(at('command-$number.json.writing')).writeAsStringSync(jsonEncode(value));
+      File(at('command-$number.json.writing')).renameSync(at('command-$number.json'));
+    }
+
+    Future<Json> answer(int seq) async {
+      for (var waited = 0; waited < 500; waited++) {
+        final file = File(at('state.json'));
+        if (file.existsSync()) {
+          final state = jsonDecode(file.readAsStringSync()) as Json;
+          if (state['seq'] == seq) return state;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      throw StateError('no answer to command $seq');
+    }
+
+    test('loads a .fotufilmlook file and streams JPEG, TIFF and PNG develops without kept edits',
+        () async {
+      final warmEdit = defaultEdit(editor.catalogue, 'gold200', 'paper');
+      (warmEdit['params'] as Map)['ev'] = 0.75;
+      final coolEdit = defaultEdit(editor.catalogue, 'gold200', 'screen');
+      (coolEdit['params'] as Map)['ev'] = -0.5;
+      final lookPath = writeLook('looks.fotufilmlook', [
+        Preset('1', 'Warm Gold', CopiedSettings(['filmStock', 'lightExposure', 'printPaper'], warmEdit)),
+        Preset('2', 'Cool Gold', CopiedSettings(['filmStock', 'lightExposure', 'printPaper'], coolEdit)),
+      ]);
+
+      // Pre-existing kept edit on a.ARW must not leak into or be overwritten by export mode.
+      editor.settings.set('keptEdit:id-a', '{"stock":null}');
+
+      final session = PanelSession(editor, exportRequest(lookPath, preset: 'Cool Gold'));
+      final serving = session.serve();
+
+      var state = await answer(0);
+      expect(state['status'], 'ready');
+      expect(state['error'], isNull);
+      expect((state['look'] as Map)['name'], 'Cool Gold');
+      expect((state['look'] as Map)['stock'], 'gold200');
+      expect(state['controls'], isEmpty);
+
+      // 1. Export JPEG with explicit quality, maxEdge, preserveWithoutLocation, overwrite = true.
+      File(at('a-out.jpg')).writeAsStringSync('placeholder');
+      command(1, {
+        'develop': {
+          'source': at('a.ARW'),
+          'result': at('a-out.jpg'),
+          'name': 'a.ARW',
+          'type': 'image/jpeg',
+          'quality': 82,
+          'metadata': 'preserveWithoutLocation',
+          'maxEdge': 2048,
+          'overwrite': true,
+        },
+      });
+      state = await answer(1);
+      expect(state['error'], isNull);
+      expect(File(at('a-out.jpg')).readAsStringSync(), 'developed');
+      expect(engine.exports.last['type'], 'image/jpeg');
+      expect(engine.exports.last['quality'], closeTo(0.82, 1e-6));
+      expect(engine.exports.last['metadata'], 'preserveWithoutLocation');
+      expect(engine.exports.last['maxEdge'], 2048);
+      expect((engine.exports.last['edit'] as Map)['stock'], 'gold200');
+      expect(((engine.exports.last['edit'] as Map)['params'] as Map)['ev'], -0.5);
+      expect(editor.documents, isEmpty, reason: 'documents close after each streamed export');
+
+      // 2. Refuse to overwrite an existing file when overwrite is false (batch library mode).
+      File(at('b-Fotufilm.tif')).writeAsStringSync('existing');
+      command(2, {
+        'develop': {
+          'source': at('b.ARW'),
+          'result': at('b-Fotufilm.tif'),
+          'name': 'b.ARW',
+          'type': 'image/tiff',
+          'overwrite': false,
+        },
+      });
+      state = await answer(2);
+      expect(state['error'], contains('already there'));
+      expect(File(at('b-Fotufilm.tif')).readAsStringSync(), 'existing');
+
+      // 3. Export PNG to a fresh path.
+      command(3, {
+        'develop': {
+          'source': at('b.ARW'),
+          'result': at('b-out.png'),
+          'name': 'b.ARW',
+          'type': 'image/png',
+          'metadata': 'strip',
+        },
+      });
+      state = await answer(3);
+      expect(state['error'], isNull);
+      expect(File(at('b-out.png')).existsSync(), isTrue);
+      expect(engine.exports.last['type'], 'image/png');
+      expect(engine.exports.last['metadata'], 'strip');
+      expect(state['saved'], [at('a-out.jpg'), at('b-out.png')]);
+
+      command(4, {'close': true});
+      await serving;
+      expect(editor.settings.get<String>('keptEdit:id-a'), '{"stock":null}');
+    });
+
+    test('reports missing look file, missing preset, and missing film stock cleanly', () async {
+      var session = PanelSession(editor, exportRequest(at('missing.fotufilmlook')));
+      await session.serve();
+      var state = jsonDecode(File(at('state.json')).readAsStringSync()) as Json;
+      expect(state['status'], 'error');
+      expect(state['error'], contains('could not be read'));
+
+      final lookPath = writeLook('one.fotufilmlook', [
+        Preset('1', 'Warm Gold',
+            CopiedSettings(['filmStock'], defaultEdit(editor.catalogue, 'gold200', 'paper'))),
+      ]);
+      session = PanelSession(editor, exportRequest(lookPath, preset: 'No Such Preset'));
+      await session.serve();
+      state = jsonDecode(File(at('state.json')).readAsStringSync()) as Json;
+      expect(state['status'], 'error');
+      expect(state['error'], contains('No Such Preset'));
+
+      final uninstalledPath = at('uninstalled.fotufilmlook');
+      File(uninstalledPath).writeAsStringSync(jsonEncode({
+        'format': 'fotufilm-look',
+        'version': 1,
+        'presets': [
+          {
+            'name': 'Rare Film',
+            'settings': {
+              'sections': ['filmStock'],
+              'edit': defaultEdit(editor.catalogue, 'rare999', 'paper'),
+            },
+          },
+        ],
+      }));
+      session = PanelSession(editor, exportRequest(uninstalledPath));
+      await session.serve();
+      state = jsonDecode(File(at('state.json')).readAsStringSync()) as Json;
+      expect(state['status'], 'error');
+      expect(state['error'], contains('rare999'));
+    });
+
+    test('rejects mismatched output extension in develop command', () async {
+      final lookPath = writeLook('one.fotufilmlook', [
+        Preset('1', 'Warm Gold',
+            CopiedSettings(['filmStock'], defaultEdit(editor.catalogue, 'gold200', 'paper'))),
+      ]);
+      final session = PanelSession(editor, exportRequest(lookPath));
+      final serving = session.serve();
+      await answer(0);
+
+      command(1, {
+        'develop': {
+          'source': at('a.ARW'),
+          'result': at('a.jpg'),
+          'type': 'image/png',
+        },
+      });
+      final state = await answer(1);
+      expect(state['error'], contains('does not match'));
+
+      command(2, {'close': true});
+      await serving;
     });
   });
 }

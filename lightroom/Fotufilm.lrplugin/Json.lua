@@ -13,8 +13,12 @@ local function text(value)
   end) .. '"'
 end
 
+-- What a JSON null reads as inside a list or a record, where nil would leave a hole.
+Json.null = {}
+
 -- A table with a first element is a list; any other table is a record, its keys in order.
 function Json.encode(value)
+  if value == Json.null then return 'null' end
   local kind = type(value)
   if kind == 'string' then return text(value) end
   if kind == 'number' or kind == 'boolean' then return tostring(value) end
@@ -32,9 +36,6 @@ function Json.encode(value)
   end
   return '{' .. table.concat(parts, ',') .. '}'
 end
-
--- What a JSON null reads as inside a list or a record, where nil would leave a hole.
-Json.null = {}
 
 local unescapes = { b = '\b', f = '\f', n = '\n', r = '\r', t = '\t' }
 

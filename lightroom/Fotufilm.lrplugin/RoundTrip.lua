@@ -297,7 +297,11 @@ function RoundTrip.prepare(catalog, options)
   return { entries = entries, folder = folder, request = request }
 end
 
--- Lets go of the results promised for `entries`, so their names can be used again.
+-- Lets go of one reserved result path, or every result promised for `entries`.
+function RoundTrip.releaseResult(path)
+  if path then reserved[path] = nil end
+end
+
 function RoundTrip.release(entries)
   for _, entry in ipairs(entries) do reserved[entry.result] = nil end
 end
@@ -309,6 +313,11 @@ function RoundTrip.notInstalled()
     'warning')
 end
 
+RoundTrip.extension = extension
+RoundTrip.requestFolder = requestFolder
+RoundTrip.resultPath = resultPath
+RoundTrip.sendable = sendable
+RoundTrip.renderAdjusted = renderAdjusted
 RoundTrip.open = open
 RoundTrip.bringBack = bringBack
 

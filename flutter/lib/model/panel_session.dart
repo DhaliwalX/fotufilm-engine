@@ -32,9 +32,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'edit.dart';
+import 'edit_settings.dart';
 import 'editor.dart';
 import 'negative_document.dart';
 import 'panel_controls.dart';
+import 'saved_edits.dart' show EditProblem;
 
 class PanelSession {
   PanelSession(this.editor, this.requestPath) : folder = File(requestPath).parent.path;
@@ -56,11 +58,16 @@ class PanelSession {
     'ratio', 'selective',
   ];
 
+  /// Allowed capture metadata policies for streaming export commands.
+  static const _metadataPolicies = {'preserve', 'preserveWithoutLocation', 'strip'};
+
   RoundTripRequest? _request;
   final _started = DateTime.now();
   int _seq = 0, _revision = 0, _previews = 0;
   String _status = 'ready';
   String? _error, _preview;
+  String? _lookName, _lookStock;
+  CopiedSettings? _lookSettings;
   final List<String> _saved = [], _spent = [];
   bool _closing = false;
 
@@ -74,12 +81,12 @@ class PanelSession {
       _error = '$e';
       await _answer().catchError((_) {});
     }
-    editor.keptEdits.flush();
+    if (_request?.mode != 'export') editor.keptEdits.flush();
     exit(0);
   }
 
-  /// Opens the request's first photograph, answers, and takes the plug-in's commands until it
-  /// closes the session or goes quiet.
+  /// Opens the request's first photograph (or loads its look file for streaming exports), answers,
+  /// and takes the plug-in's commands until it closes the session or goes quiet.
   Future<void> serve() async {
     try {
       _request = RoundTripRequest.parse(await File(requestPath).readAsString());
@@ -89,14 +96,20 @@ class PanelSession {
       _error = 'The request cannot be read.';
     }
     final request = _request;
-    if (request != null) {
-      editor.roundTrips.adopt(request);
-      await _open(request.photos.first);
-      if (editor.active == null) {
-        _error = editor.error ?? '${request.photos.first.name} could not be opened.';
-      } else {
-        await _develop();
-      }
+    if (request == null) {
+      await _answer();
+      return;
+    }
+    if (request.mode == 'export') {
+      await _serveExport(request);
+      return;
+    }
+    editor.roundTrips.adopt(request);
+    await _open(request.photos.first);
+    if (editor.active == null) {
+      _error = editor.error ?? '${request.photos.first.name} could not be opened.';
+    } else {
+      await _develop();
     }
     await _answer();
     if (editor.active == null) return;
@@ -105,6 +118,167 @@ class PanelSession {
       if (command == null) return;
       await _take(command);
       if (!_closing) await _answer();
+    }
+  }
+
+  /// Loads the request's `.fotufilmlook` file once, then develops each photograph the plug-in
+  /// sends in a `develop` command without modifying the user's kept edits.
+  Future<void> _serveExport(RoundTripRequest request) async {
+    final look = request.look!;
+    final String text;
+    try {
+      text = await File(look.path).readAsString();
+    } on FileSystemException {
+      _error = 'The look file could not be read.';
+      _status = 'error';
+      await _answer();
+      return;
+    }
+    final ({List<(String, CopiedSettings)> presets, List<(String, String)> missing}) parsed;
+    try {
+      parsed = readLooks(text, editor.catalogue, editor.stocks);
+    } on EditProblem catch (e) {
+      _error = e.message;
+      _status = 'error';
+      await _answer();
+      return;
+    }
+    final chosen = look.preset == null
+        ? parsed.presets.first
+        : parsed.presets.where((p) => p.$1 == look.preset).firstOrNull;
+    if (chosen == null) {
+      _error = 'The look file does not contain “${look.preset}”.';
+      _status = 'error';
+      await _answer();
+      return;
+    }
+    final missingFilm = parsed.missing.where((m) => m.$1 == chosen.$1).firstOrNull;
+    if (missingFilm != null) {
+      _error = 'The look “${chosen.$1}” uses “${missingFilm.$2}”, which is not installed in Fotufilm.';
+      _status = 'error';
+      await _answer();
+      return;
+    }
+    _lookName = chosen.$1;
+    _lookSettings = chosen.$2;
+    _lookStock = chosen.$2.edit['stock'] as String?;
+    _status = 'ready';
+    await _answer();
+
+    while (!_closing) {
+      final command = await _next();
+      if (command == null) return;
+      _error = null;
+      if (command['close'] == true) {
+        _closing = true;
+        return;
+      }
+      if (command['develop'] case final Map item) {
+        await _developOne(request, item);
+      }
+      if (!_closing) await _answer();
+    }
+  }
+
+  /// Opens one photograph, pastes the loaded look onto a fresh edit (keeping its grain seed and
+  /// scanned-negative reading), exports it atomically to `result`, and closes the document.
+  Future<void> _developOne(RoundTripRequest request, Map item) async {
+    final source = item['source'], result = item['result'];
+    if (source is! String ||
+        result is! String ||
+        !source.startsWith('/') ||
+        source.endsWith('/') ||
+        !result.startsWith('/') ||
+        result.endsWith('/') ||
+        source == result) {
+      _error = 'The export command has invalid paths.';
+      return;
+    }
+    final type = item['type'] is String ? item['type'] as String : 'image/tiff';
+    if (!RoundTripRequest.matchesExportType(result, type)) {
+      _error = 'The output file does not match the requested format ($type).';
+      return;
+    }
+    final rawMeta = item['metadata'];
+    final metadata = rawMeta is String && _metadataPolicies.contains(rawMeta)
+        ? rawMeta
+        : 'preserve';
+    final rawQuality = item['quality'];
+    final quality = rawQuality is num ? rawQuality.round().clamp(1, 100) : null;
+    final rawMaxEdge = item['maxEdge'];
+    final maxEdge = rawMaxEdge is num && rawMaxEdge >= 1 ? rawMaxEdge.round() : null;
+    final overwrite = item['overwrite'] == true;
+    final negative = item['negative'] == true;
+    final name = item['name'] is String && (item['name'] as String).isNotEmpty
+        ? item['name'] as String
+        : source.split('/').last;
+
+    if (!overwrite && FileSystemEntity.typeSync(result) != FileSystemEntityType.notFound) {
+      _error = '${result.split('/').last} is already there, so the photo was not saved over it.';
+      return;
+    }
+
+    editor.error = null;
+    await editor.openFiles([PhotoFile(name, path: source, negative: negative)]);
+    final doc = editor.documents.where((d) => d.path == source).firstOrNull;
+    if (doc == null) {
+      _error = editor.error ?? '$name could not be opened.';
+      return;
+    }
+    try {
+      final base = editor.blankEdit(null);
+      base['seed'] = doc.edit['seed'];
+      if (negative && doc.edit['negative'] != null) {
+        base['negative'] = doc.edit['negative'];
+      }
+      final Json developed;
+      try {
+        developed = pastedEdit(editor.catalogue, base, _lookSettings!, editor.stocks);
+      } on EditProblem catch (e) {
+        _error = e.message;
+        return;
+      }
+      // Assign directly so batch/export runs do not overwrite the user's kept edits.
+      doc.history.present = developed;
+
+      final slash = result.lastIndexOf('/');
+      final outFolder = result.substring(0, slash), outName = result.substring(slash + 1);
+      final dot = outName.lastIndexOf('.');
+      final ext = dot >= 0 ? outName.substring(dot + 1) : 'tif';
+      try {
+        Directory(outFolder).createSync(recursive: true);
+      } on FileSystemException catch (e) {
+        _error = '$name could not be exported. ${e.message}';
+        return;
+      }
+      final written = '$outFolder/.$outName.saving-$pid.$ext';
+      editor.error = null;
+      final saved = await editor.exporter.exportTo(
+        doc,
+        written,
+        type: type,
+        quality: quality,
+        metadata: metadata,
+        maxEdge: maxEdge,
+        title: 'Export to ${request.sender}',
+        to: request.sender,
+        finish: () async {
+          await File(written).rename(result);
+          return result;
+        },
+        discard: () async {
+          final file = File(written);
+          if (await file.exists()) await file.delete();
+        },
+      );
+      if (saved != null) {
+        _saved.add(result);
+      } else {
+        _error = editor.error ?? '$name was not exported.';
+      }
+    } finally {
+      final index = editor.documents.indexOf(doc);
+      if (index >= 0) await editor.closeDocument(index);
     }
   }
 
@@ -196,9 +370,18 @@ class PanelSession {
         await _open(photo);
         doc = editor.documents.where((d) => d.path == photo.source).firstOrNull;
         if (doc != null && editor.active == doc) {
+          final ownNegative = doc.edit['negative'];
+          final panelNegative = edit['negative'];
           editor.restore({
             ...edit,
             for (final field in _framing) field: doc.edit[field],
+            'seed': doc.edit['seed'],
+            if (ownNegative is Map && panelNegative is Map)
+              'negative': {
+                ...ownNegative.cast<String, dynamic>(),
+                if (panelNegative.containsKey('scanLight')) 'scanLight': panelNegative['scanLight'],
+                if (panelNegative.containsKey('balance')) 'balance': panelNegative['balance'],
+              },
           });
         }
       }
@@ -219,20 +402,22 @@ class PanelSession {
   /// pictures it has moved on from.
   Future<void> _answer() async {
     final doc = editor.active;
+    final exporting = _request?.mode == 'export';
     final state = {
       'revision': ++_revision,
       'seq': _seq,
       'status': _status,
       'error': _error,
       'preview': _preview,
-      'photo': doc == null
+      if (_lookName != null) 'look': {'name': _lookName, 'stock': _lookStock},
+      'photo': doc == null || exporting
           ? null
           : {
               'name': doc.name,
               'negative': isNegative(doc.edit),
               'count': _request?.photos.length ?? 1,
             },
-      'controls': doc == null ? const <Json>[] : controls.describe(),
+      'controls': doc == null || exporting ? const <Json>[] : controls.describe(),
       'saved': _saved,
     };
     final written = File('$folder/state.json.writing');

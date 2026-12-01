@@ -67,6 +67,7 @@
           <a href="#scanned-negatives">Scanned negatives</a>
           <a href="#cli-workflows">Command-line tool (CLI)</a>
           <a href="#video-plugins">DaVinci Resolve &amp; Final Cut</a>
+          <a href="#lightroom-classic">Lightroom Classic</a>
           <a href="#shortcuts">Keyboard shortcuts</a>
         </nav>
       </details>
@@ -174,6 +175,17 @@ swift build -c release --product fotufilm
         <ol class="workflow-steps">
           <li>Use a <strong>Wide Gamut HDR</strong> library whenever grading Apple Log or HDR clips so highlight headroom above diffuse white reaches the emulsion intact for halation and shoulder roll-off.</li>
           <li>Apply <strong>Fotufilm</strong> from the Effects browser, and place any basic clip exposure or white-balance trim <em>above</em> Fotufilm in the Video inspector so adjustments happen before film exposure.</li>
+        </ol>
+      </section>
+
+      <section id="lightroom-classic" tabindex="-1">
+        <h2>Lightroom Classic plug-in (macOS)</h2>
+        <p>Install the plug-in from Fotufilm Desktop via <strong>Plugins &rarr; Install Lightroom Classic Plug-in…</strong> (or <code>./lightroom/build.sh --install</code>), then restart Lightroom Classic.</p>
+        <ol class="workflow-steps">
+          <li><strong>Interactive panel inside Lightroom:</strong> Select one or more photos and choose <strong>Library &rarr; Plug-in Extras &rarr; Simulate Film…</strong> (develops camera RAWs from scene light), <strong>Simulate Film with Lightroom Adjustments…</strong> (16-bit ProPhoto RGB TIFF copy), or <strong>Convert Negative…</strong>. Tune Film, Light, and Print controls with a live preview, then click <strong>Apply</strong> to write 16-bit TIFFs beside the originals and stack them in your catalogue.</li>
+          <li><strong>Batch apply a saved look:</strong> Export a preset from Fotufilm Desktop (<strong>Presets &rarr; Export Look…</strong>) as a <code>.fotufilmlook</code> file, then run <strong>Library &rarr; Plug-in Extras &rarr; Apply Saved Look…</strong> across your selected photos.</li>
+          <li><strong>Export post-process action:</strong> In Lightroom’s <strong>Export…</strong> dialog, enable <strong>Fotufilm</strong> under <strong>Post-Process Actions</strong>, choose a <code>.fotufilmlook</code> file and input mode, and export JPEG, TIFF, or PNG files directly (or save it in an Export Preset).</li>
+          <li><strong>Full editor round trip:</strong> Choose <strong>Edit in Fotufilm Desktop</strong> or <strong>Edit Negative in Fotufilm Desktop</strong> when you need crop, selective edits, lens filters, or tone curves. See <a href="documentation.html#lightroom-classic">Lightroom Classic reference</a>.</li>
         </ol>
       </section>
 

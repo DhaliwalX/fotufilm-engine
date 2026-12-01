@@ -528,16 +528,18 @@ class ExportTool {
       required String title,
       String? to,
       int? maxEdge,
+      int? quality,
       Future<String> Function()? finish,
       Future<void> Function()? discard}) async {
     if (_engine == null || doc.isMovie) {
       await discard?.call();
       return null;
     }
+    final clampedQuality = (quality ?? this.quality).clamp(1, 100);
     final request = {
       ..._request(doc, maxEdge: maxEdge),
       'type': type,
-      'quality': quality / 100,
+      'quality': clampedQuality / 100,
       'metadata': metadata,
       'hdr': false,
       'photoQuality': photoQuality,

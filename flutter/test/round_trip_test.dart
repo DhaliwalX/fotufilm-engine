@@ -21,6 +21,14 @@ class _Engine implements EngineConnection {
   @override
   Future<EngineReply> call(String method,
       [Map<String, dynamic> params = const {}, Uint8List? payload]) async {
+    if (method == 'prepare') {
+      return EngineReply(<String, dynamic>{
+        'stocks': ['gold200'],
+        'catalogue': [
+          <String, dynamic>{'id': 'gold200', 'name': 'Gold 200'},
+        ],
+      }, null);
+    }
     if (method == 'importPath') {
       imports.add(params);
       return EngineReply(<String, dynamic>{
@@ -108,15 +116,18 @@ void main() {
 
   Future<void> settle() => Future<void>.delayed(Duration.zero);
 
+  /// Waits until the engine has a queued background export waiting to be written.
+  Future<void> awaitBackground() async {
+    for (var i = 0; i < 200 && engine.background.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+  }
+
   setUp(() async {
     editor = EditorModel(await Catalogue.load());
     engine = _Engine();
-    editor
-      ..engine = engine
-      // A film to develop on, as the engine's library gives the commands one.
-      ..stocks = [
-        <String, dynamic>{'id': 'gold200', 'name': 'Gold 200'},
-      ];
+    editor.engine = engine;
+    await editor.loadStocks();
     folder = Directory.systemTemp.createTempSync('fotufilm-round-trip');
     window = [];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -267,13 +278,13 @@ void main() {
 
     editor.roundTrips.saveAll();
     expect(editor.exporter.jobs.length, 2);
-    await settle();
+    await awaitBackground();
     engine.write();
-    await settle();
-    await settle();
+    await awaitBackground();
     engine.write();
-    await settle();
-    await settle();
+    for (var i = 0; i < 200 && editor.exporter.jobs.isNotEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
     expect(File(at('a-Fotufilm.tif')).existsSync(), isTrue);
     expect(File(at('b-Fotufilm.tif')).existsSync(), isTrue);
   });

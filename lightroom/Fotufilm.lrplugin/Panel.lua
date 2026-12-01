@@ -33,8 +33,8 @@ local Panel = {}
 -- A slider's places from end to end: the panel's sliders all run 0 to this, since a film changes
 -- a control's range and a slider's cannot change once it is drawn.
 local places = 1000
--- How long Fotufilm has to open the photo, and how long it may take over one answer.
-local startSeconds, answerSeconds = 90, 45
+-- How long Fotufilm has to open the photo, answer a change, and export one photograph.
+local startSeconds, answerSeconds, exportSeconds = 90, 45, 300
 local tick = 0.05
 
 -- The time in seconds; a test puts its own clock here.
@@ -250,7 +250,7 @@ end
 local function watch(props, ui, count)
   for index = 1, count do
     props:addObserver('v' .. index, function(_, _, value)
-      if value == ui.shown[index] then return end
+      if ui.applying or value == ui.shown[index] then return end
       ui.shown[index] = value
       local control = ui.controls[index]
       if control.kind == 'slider' then
@@ -280,7 +280,7 @@ local function serve(session, props, ui)
         ui.saved, ui.problem = plain(state.saved) or {}, plain(state.error)
         return
       end
-    elseif awaiting and now() - asked > answerSeconds then
+    elseif awaiting and now() - asked > (ui.applying and exportSeconds or answerSeconds) then
       props.status = 'Fotufilm is not answering. Close the panel and try again.'
     end
     if not awaiting then
@@ -296,6 +296,7 @@ local function serve(session, props, ui)
       elseif ui.apply and not ui.applying then
         ui.applying = true
         props.idle = false
+        for index = 1, #ui.controls do props['e' .. index] = false end
         awaiting = session.send { apply = true }
       end
       if awaiting then

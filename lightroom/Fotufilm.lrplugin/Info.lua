@@ -1,7 +1,8 @@
 -- Fotufilm for Lightroom Classic. The first three commands open Fotufilm's controls and picture
--- in a panel in Lightroom (Panel.lua); the last two send the photos to the Fotufilm editor and
--- bring back what it exports (RoundTrip.lua). Either way the result joins the catalogue,
--- stacked with the photo it came from.
+-- in a panel in Lightroom (Panel.lua); Apply Saved Look runs a .fotufilmlook file across selected
+-- photos (BatchLook.lua); the last two send the photos to the Fotufilm editor and bring back what
+-- it exports (RoundTrip.lua). The Export post-process action (ExportFilter.lua) applies a saved
+-- look during Lightroom Export.
 local items = {
   { title = 'Simulate Film…', file = 'SimulateFilm.lua', enabledWhen = 'photosSelected' },
   {
@@ -10,6 +11,7 @@ local items = {
     enabledWhen = 'photosSelected',
   },
   { title = 'Convert Negative…', file = 'ConvertNegative.lua', enabledWhen = 'photosSelected' },
+  { title = 'Apply Saved Look…', file = 'ApplySavedLook.lua', enabledWhen = 'photosSelected' },
   { title = 'Edit in Fotufilm Desktop', file = 'EditInFotufilm.lua', enabledWhen = 'photosSelected' },
   {
     title = 'Edit Negative in Fotufilm Desktop',
@@ -27,6 +29,12 @@ return {
   -- Library › Plug-in Extras and File › Plug-in Extras.
   LrLibraryMenuItems = items,
   LrExportMenuItems = items,
+  -- Export › Post-Process Actions.
+  LrExportFilterProvider = {
+    title = 'Fotufilm',
+    file = 'ExportFilter.lua',
+    id = 'fotufilmExportFilter',
+  },
   -- lightroom/build.sh writes the app's version here; a checkout's own copy stays at 0.
   VERSION = { major = 0, minor = 0, revision = 0, build = '0' },
 }

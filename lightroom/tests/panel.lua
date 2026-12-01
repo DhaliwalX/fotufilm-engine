@@ -376,6 +376,12 @@ do
   equal(Panel.place { min = 1, max = 1, value = 1 }, 0, 'a control with no range stays put')
 end
 
+local function runPanel(options)
+  Panel.run(options)
+  -- The final `{ close = true }` command is written after serve() returns; let the stand-in read it.
+  fotufilm.work()
+end
+
 -- The panel opens on the photo with Fotufilm's controls, sends what the person changes, shows
 -- each answer, and Apply brings the result into the catalogue.
 local props
@@ -444,7 +450,7 @@ begin({ first }, {
     button('Apply').action()
   end,
 })
-Panel.run { kind = 'film' }
+runPanel { kind = 'film' }
 
 equal(fotufilm.taken[6].apply, true, 'Apply asks Fotufilm to export')
 equal(fotufilm.taken[7].close, true, 'and the session is closed once it has')
@@ -462,7 +468,7 @@ check(exists(fotufilm.folder .. '/alive'), 'Fotufilm was told the panel was aliv
 
 -- Cancel closes the session and adds nothing; the result's name is free again.
 begin({ first }, { function() button('Cancel').action() end })
-Panel.run { kind = 'negative' }
+runPanel { kind = 'negative' }
 equal(Json.decode(read(fotufilm.request)).kind, 'negative', 'a negative is asked for as one')
 equal(Json.decode(read(fotufilm.request)).photos[1].result, photos .. '/a-Fotufilm-2.tif',
   'a result never takes a name in use')
@@ -473,7 +479,7 @@ equal(next(state.catalogued), nil, 'and nothing joins the catalogue')
 -- Several photos: the panel is on the first, Apply is for all, and one that fails is named.
 begin({ first, second }, { function() button('Apply to 2 Photos').action() end })
 state.failing = true
-Panel.run { kind = 'film' }
+runPanel { kind = 'film' }
 equal(state.panel.title, 'Fotufilm · a.ARW and 1 more', 'the panel says how many photos it is for')
 equal(Json.decode(read(fotufilm.request)).photos[1].result, photos .. '/a-Fotufilm-2.tif',
   'a cancelled result\'s name was let go')
@@ -486,7 +492,7 @@ equal(state.messages[1] and state.messages[1][2], 'b.ARW was not exported.', 'as
 -- A photo Fotufilm cannot open, a Fotufilm that never answers, and none at all.
 begin({ first })
 state.unreadable = true
-Panel.run { kind = 'film' }
+runPanel { kind = 'film' }
 equal(state.panel, nil, 'no panel opens on a photo that did not')
 equal(state.messages[1] and state.messages[1][2], 'a.ARW could not be opened.',
   'and Fotufilm\'s reason is given')
@@ -494,7 +500,7 @@ equal(fotufilm.taken[1] and fotufilm.taken[1].close, true, 'the copy of Fotufilm
 
 begin({ first })
 state.answers = false
-Panel.run { kind = 'film' }
+runPanel { kind = 'film' }
 equal(state.panel, nil, 'no panel opens when Fotufilm does not answer')
 equal(state.messages[1] and state.messages[1][1], 'Fotufilm could not open the photo',
   'and the plug-in says so')
@@ -502,7 +508,7 @@ check(state.clock >= 90 and state.clock < 100, 'after waiting a minute and a hal
 
 begin({ first })
 state.installed = false
-Panel.run { kind = 'film' }
+runPanel { kind = 'film' }
 equal(state.messages[1] and state.messages[1][1], 'Fotufilm Desktop could not be opened',
   'a Mac without Fotufilm is told to install it')
 

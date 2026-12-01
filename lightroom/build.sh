@@ -31,6 +31,7 @@ if [[ " $* " == *" --test "* ]]; then
   [[ -n "$lua" ]] || { echo "error: the plug-in's test needs luajit or lua5.1" >&2; exit 1; }
   "$lua" lightroom/tests/round-trip.lua "$plugin"
   "$lua" lightroom/tests/panel.lua "$plugin"
+  "$lua" lightroom/tests/look.lua "$plugin"
 fi
 
 if [[ " $* " == *" --install "* ]]; then
