@@ -30,14 +30,15 @@ Future<void> main(List<String> arguments) async {
   final editor = EditorModel(catalogue, settings: settings);
   final boundary = GlobalKey();
   runApp(RepaintBoundary(key: boundary, child: FotufilmApp(editor: editor)));
-  await editor.start();
+  // Check for a hidden plug-in session before launching interactive background checks (updates,
+  // plug-in offers, CEF migration, film-suggestion learning).
+  final panel = await HostWindow.panelRequest();
+  await editor.start(headless: panel != null);
+  if (panel != null) await PanelSession(editor, panel).run();
   unawaited(resolveCefEdits(editor));
   // A browser engine answers in sRGB; the desktop engine's Display P3 is converted for drawing.
   ColourConversion.enabled = editor.engine?.picturesAreDisplayP3 ?? true;
   Driver.start(editor, boundary);
-  // Started hidden for another app's panel: this copy serves it and quits (panel_session.dart).
-  final panel = await HostWindow.panelRequest();
-  if (panel != null) await PanelSession(editor, panel).run();
   // Photographs from the Finder or the command line, then as they arrive.
   await editor.openPaths(
       await HostWindow.takeOpenedFiles(editor.openPaths, arguments: arguments));

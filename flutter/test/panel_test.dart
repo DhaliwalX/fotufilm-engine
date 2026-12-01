@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -11,10 +12,15 @@ import 'package:fotufilm_flutter/model/editor.dart';
 import 'package:fotufilm_flutter/model/panel_controls.dart';
 import 'package:fotufilm_flutter/model/panel_session.dart';
 
-/// An engine that opens any path and writes every export where it is asked to.
+/// An engine that opens any path, returns a stable file identity, supports film-suggestion calls,
+/// and optionally pauses background exports so tests can exercise mid-export cancellation.
 class _Engine implements EngineConnection {
   final exports = <Map<String, dynamic>>[];
+  final suggestionCalls = <String>[];
   var handles = 0;
+  var cancelCount = 0;
+  Completer<EngineReply>? pendingExport;
+  bool holdExports = false;
 
   @override
   Future<EngineReply> call(String method,
@@ -27,12 +33,22 @@ class _Engine implements EngineConnection {
       }, null);
     }
     if (method == 'importPath') {
+      final path = params['path'] as String;
       return EngineReply(<String, dynamic>{
         'handle': ++handles,
         'naturalWidth': 600,
         'naturalHeight': 400,
+        'identity': 'id-${path.split('/').last}',
         if (params['negative'] == true) 'negative': <String, dynamic>{'reading': 2},
       }, null);
+    }
+    if (method == 'suggestFilm') {
+      suggestionCalls.add('suggestFilm');
+      return EngineReply(<String, dynamic>{'best': 'gold200'}, null);
+    }
+    if (method == 'recordFilmChoice') {
+      suggestionCalls.add('recordFilmChoice');
+      return EngineReply(<String, dynamic>{'observations': 1}, null);
     }
     return EngineReply(<String, dynamic>{}, null);
   }
@@ -46,6 +62,11 @@ class _Engine implements EngineConnection {
   Future<EngineReply> callInBackground(String method, Map<String, dynamic> params,
       [void Function(Map<String, dynamic> progress)? onProgress]) async {
     exports.add(params);
+    if (holdExports) {
+      final completer = Completer<EngineReply>();
+      pendingExport = completer;
+      return completer.future;
+    }
     File(params['path'] as String).writeAsStringSync('developed');
     return EngineReply(<String, dynamic>{'path': params['path']}, null);
   }
@@ -53,14 +74,21 @@ class _Engine implements EngineConnection {
   @override
   void cancel() {}
   @override
-  void cancelBackground() {}
+  void cancelBackground() {
+    cancelCount++;
+    final pending = pendingExport;
+    if (pending != null && !pending.isCompleted) {
+      pending.completeError(const FotufilmCancelled());
+    }
+  }
+
   @override
   Future<EngineReply> callAside(String method, Map<String, dynamic> params) =>
       call(method, params);
   @override
   bool get exportsInBackground => true;
   @override
-  Map<String, dynamic> get capabilities => const {};
+  Map<String, dynamic> get capabilities => const {'filmSuggestion': true};
   @override
   int? get address => null;
   @override
@@ -75,6 +103,7 @@ Json _gold() => {
       'name': 'Gold 200',
       'filmMedium': 'paper',
       'defaultMedium': 'screen',
+      'readsNegative': true,
       'available': ['halation', 'push'],
       'media': [
         {'id': 'screen', 'name': 'Digital Reference', 'screenConversions': true},
@@ -375,14 +404,17 @@ void main() {
         Preset('2', 'Cool Gold', CopiedSettings(['filmStock', 'lightExposure', 'printPaper'], coolEdit)),
       ]);
 
-      // Pre-existing kept edit on a.ARW must not leak into or be overwritten by export mode.
-      editor.settings.set('keptEdit:id-a', '{"stock":null}');
+      // Pre-existing kept edit on a.ARW (matching engine identity `id-a.ARW`) and autoFilm must
+      // not leak into or be overwritten by export mode.
+      editor.settings.set('autoFilm', true);
+      editor.settings.set('keptEdit:id-a.ARW', '{"stock":null}');
 
       final session = PanelSession(editor, exportRequest(lookPath, preset: 'Cool Gold'));
       final serving = session.serve();
 
       var state = await answer(0);
       expect(state['status'], 'ready');
+      expect(state['pid'], pid);
       expect(state['error'], isNull);
       expect((state['look'] as Map)['name'], 'Cool Gold');
       expect((state['look'] as Map)['stock'], 'gold200');
@@ -428,7 +460,7 @@ void main() {
       expect(state['error'], contains('already there'));
       expect(File(at('b-Fotufilm.tif')).readAsStringSync(), 'existing');
 
-      // 3. Export PNG to a fresh path.
+      // 3. Export PNG to a fresh path (state.saved stays O(1), holding only the latest result).
       command(3, {
         'develop': {
           'source': at('b.ARW'),
@@ -443,11 +475,136 @@ void main() {
       expect(File(at('b-out.png')).existsSync(), isTrue);
       expect(engine.exports.last['type'], 'image/png');
       expect(engine.exports.last['metadata'], 'strip');
-      expect(state['saved'], [at('a-out.jpg'), at('b-out.png')]);
+      expect(state['saved'], [at('b-out.png')]);
 
       command(4, {'close': true});
       await serving;
-      expect(editor.settings.get<String>('keptEdit:id-a'), '{"stock":null}');
+      // Wait past any kept-edit debounce window and verify zero side effects on Fotufilm state.
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(editor.settings.get<String>('keptEdit:id-a.ARW'), '{"stock":null}');
+      expect(editor.settings.get<String>('keptEdit:id-b.ARW'), isNull);
+      expect(engine.suggestionCalls, isEmpty,
+          reason: 'export mode never runs suggestFilm or recordFilmChoice');
+    });
+
+    test('develops scanned negatives in export mode while preserving their negative reading',
+        () async {
+      final edit = defaultEdit(editor.catalogue, 'gold200', 'paper');
+      final lookPath = writeLook('neg.fotufilmlook', [
+        Preset('1', 'Gold Print', CopiedSettings(['filmStock', 'printPaper'], edit)),
+      ]);
+      final session = PanelSession(editor, exportRequest(lookPath, kind: 'negative'));
+      final serving = session.serve();
+      await answer(0);
+
+      command(1, {
+        'develop': {
+          'source': at('scan.ARW'),
+          'result': at('scan-Fotufilm.tif'),
+          'name': 'scan.ARW',
+          'negative': true,
+          'type': 'image/tiff',
+        },
+      });
+      final state = await answer(1);
+      expect(state['error'], isNull);
+      expect((engine.exports.last['edit'] as Map)['negative'], isNotNull);
+      expect((engine.exports.last['edit'] as Map)['stock'], 'gold200');
+      expect(File(at('scan-Fotufilm.tif')).existsSync(), isTrue);
+
+      command(2, {'close': true});
+      await serving;
+    });
+
+    test('cancels an in-flight develop immediately when cancel file appears without orphan output',
+        () async {
+      final lookPath = writeLook('one.fotufilmlook', [
+        Preset('1', 'Warm Gold',
+            CopiedSettings(['filmStock'], defaultEdit(editor.catalogue, 'gold200', 'paper'))),
+      ]);
+      final session = PanelSession(editor, exportRequest(lookPath));
+      final serving = session.serve();
+      await answer(0);
+
+      engine.holdExports = true;
+      command(1, {
+        'develop': {
+          'source': at('a.ARW'),
+          'result': at('cancelled.tif'),
+          'name': 'a.ARW',
+          'type': 'image/tiff',
+        },
+      });
+      for (var i = 0; i < 100 && engine.pendingExport == null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(engine.pendingExport, isNotNull);
+
+      File(at('cancel')).writeAsStringSync('1');
+      await serving;
+      expect(engine.cancelCount, greaterThan(0));
+      expect(File(at('cancelled.tif')).existsSync(), isFalse);
+      expect(editor.documents, isEmpty);
+    });
+
+    test('ends cleanly when abandoned (no alive heartbeat)', () async {
+      final lookPath = writeLook('one.fotufilmlook', [
+        Preset('1', 'Warm Gold',
+            CopiedSettings(['filmStock'], defaultEdit(editor.catalogue, 'gold200', 'paper'))),
+      ]);
+      final session = PanelSession(editor, exportRequest(lookPath),
+          patience: const Duration(milliseconds: 20));
+      await session.serve().timeout(const Duration(seconds: 5));
+      expect(File(at('state.json')).existsSync(), isTrue);
+    });
+
+    test('panel mode pauses autoFilm, skips keptEdits on temporarySources, and handles shared sources',
+        () async {
+      editor.settings.set('autoFilm', true);
+      final reqPath = at('Lightroom Classic.fotufilmroundtrip');
+      File(reqPath).writeAsStringSync(jsonEncode({
+        'fotufilmRoundTrip': 1,
+        'sender': 'Lightroom Classic',
+        'kind': 'film',
+        'temporarySources': true,
+        'photos': [
+          {
+            'source': at('shared.tif'),
+            'result': at('shared-Fotufilm.tif'),
+            'closed': at('1.closed'),
+            'name': 'shared.tif',
+          },
+          {
+            'source': at('shared.tif'),
+            'result': at('shared-Fotufilm-2.tif'),
+            'closed': at('2.closed'),
+            'name': 'shared.tif',
+          },
+        ],
+      }));
+      final session = PanelSession(editor, reqPath);
+      final serving = session.serve();
+      var state = await answer(0);
+      expect(engine.suggestionCalls, isEmpty, reason: 'panel mode pauses autoFilm');
+      expect((state['controls'] as List).cast<Json>().firstWhere((c) => c['id'] == 'stock')['value'],
+          'none');
+
+      command(1, {'apply': true});
+      state = await answer(1);
+      // Wait for status == 'done'.
+      for (var i = 0; i < 200 && state['status'] != 'done'; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        state = jsonDecode(File(at('state.json')).readAsStringSync()) as Json;
+      }
+      expect(state['status'], 'done');
+      expect(state['saved'], [at('shared-Fotufilm.tif'), at('shared-Fotufilm-2.tif')]);
+      expect(File(at('shared-Fotufilm.tif')).existsSync(), isTrue);
+      expect(File(at('shared-Fotufilm-2.tif')).existsSync(), isTrue);
+      expect(editor.settings.get<String>('keptEdit:id-shared.tif'), isNull,
+          reason: 'temporarySources does not accumulate dead kept edits');
+
+      command(2, {'close': true});
+      await serving;
     });
 
     test('reports missing look file, missing preset, and missing film stock cleanly', () async {

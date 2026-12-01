@@ -15,13 +15,20 @@ end
 
 -- What a JSON null reads as inside a list or a record, where nil would leave a hole.
 Json.null = {}
+-- Sentinel for encoding an empty JSON array (`[]`) rather than an empty object (`{}`).
+Json.emptyArray = {}
 
 -- A table with a first element is a list; any other table is a record, its keys in order.
 function Json.encode(value)
   if value == Json.null then return 'null' end
+  if value == Json.emptyArray then return '[]' end
   local kind = type(value)
   if kind == 'string' then return text(value) end
-  if kind == 'number' or kind == 'boolean' then return tostring(value) end
+  if kind == 'boolean' then return tostring(value) end
+  if kind == 'number' then
+    if value ~= value or value == math.huge or value == -math.huge then return 'null' end
+    return tostring(value)
+  end
   if kind ~= 'table' then return 'null' end
   local parts = {}
   if value[1] ~= nil then

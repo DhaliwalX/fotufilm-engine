@@ -136,6 +136,7 @@ local modules = {
         for index, photo in ipairs(args.photosToExport) do
           local path = folder .. '/adjusted-' .. index .. '.tif'
           write(path, 'adjusted 16-bit tiff')
+          state.adjustedPaths[#state.adjustedPaths + 1] = path
           rendered[index] = {
             photo = photo,
             waitForRender = function() return true, path end,
@@ -157,7 +158,8 @@ local modules = {
     delete = function(path) shell('rm -rf ' .. quoted(path)) end,
     readFile = read,
     move = function(from, to)
-      assert(shell('mv ' .. quoted(from) .. ' ' .. quoted(to)) == 0)
+      if state.moveFails then return false, 'permission denied' end
+      return shell('mv ' .. quoted(from) .. ' ' .. quoted(to)) == 0
     end,
     directoryEntries = function(path)
       local listing = io.popen('ls ' .. quoted(path))
@@ -204,6 +206,11 @@ local modules = {
   end,
   LrTasks = {
     pcall = pcall,
+    startAsyncTask = function(fn)
+      state.asyncTasks = state.asyncTasks + 1
+      -- Do not block synchronous tests; verify that a background heartbeat task is scheduled.
+      state.lastAsyncTask = fn
+    end,
     execute = function(command)
       state.commands[#state.commands + 1] = command
       if not state.installed then return 1 end
@@ -234,6 +241,7 @@ local BatchLook = require 'BatchLook'
 local ExportFilter = require 'ExportFilter'
 local Info = dofile(plugin .. '/Info.lua')
 Look.clock = function() return math.floor(state.clock) end
+Look.processAlive = function() return fotufilm.running == true end
 
 -- ── Fotufilm export-session stand-in ────────────────────────────────────────────────────────
 fotufilm = {}
@@ -242,6 +250,7 @@ local function writeState(body)
   fotufilm.revision = fotufilm.revision + 1
   body.revision = fotufilm.revision
   body.seq = fotufilm.seq
+  body.pid = 4242
   write(fotufilm.folder .. '/state.json.writing', Json.encode(body))
   shell('mv ' .. quoted(fotufilm.folder .. '/state.json.writing') .. ' '
     .. quoted(fotufilm.folder .. '/state.json'))
@@ -251,7 +260,8 @@ function fotufilm.start(request)
   local folder = request:match('^(.*)/[^/]+$')
   fotufilm.folder = folder
   fotufilm.request = request
-  fotufilm.requestBody = Json.decode(read(request))
+  fotufilm.requestRaw = read(request)
+  fotufilm.requestBody = Json.decode(fotufilm.requestRaw)
   fotufilm.seq, fotufilm.revision = 0, 0
   fotufilm.taken, fotufilm.saved = {}, {}
   fotufilm.running = true
@@ -275,6 +285,11 @@ function fotufilm.work()
     }
     return
   end
+  if exists(fotufilm.folder .. '/cancel') then
+    fotufilm.canceled = true
+    fotufilm.running = false
+    return
+  end
   local text = read(fotufilm.folder .. '/command-' .. (fotufilm.seq + 1) .. '.json')
   if not text then return end
   fotufilm.seq = fotufilm.seq + 1
@@ -283,14 +298,18 @@ function fotufilm.work()
   if command.close then
     fotufilm.running = false
   elseif command.develop then
+    if state.crashOnDevelop then
+      fotufilm.running = false
+      return
+    end
     local item = command.develop
     state.developedCount = state.developedCount + 1
     if state.failOn and state.failOn[item.name] then
-      writeState { status = 'ready', error = state.failOn[item.name], saved = fotufilm.saved }
+      writeState { status = 'ready', error = state.failOn[item.name], saved = {} }
     else
       write(item.result, 'developed:' .. item.type .. ':' .. item.source)
       fotufilm.saved[#fotufilm.saved + 1] = item.result
-      writeState { status = 'ready', saved = fotufilm.saved }
+      writeState { status = 'ready', saved = { item.result } }
     end
   end
 end
@@ -303,6 +322,8 @@ local function begin(selected)
     commands = {},
     openPanels = {},
     exportSessions = {},
+    adjustedPaths = {},
+    asyncTasks = 0,
     slept = 0,
     clock = 0,
     developedCount = 0,
@@ -335,7 +356,7 @@ write(lookPath, Json.encode {
   },
 })
 
--- ── 1. Info.lua manifest checks ─────────────────────────────────────────────────────────────
+-- ── 1. Info.lua manifest & Json hardening checks ────────────────────────────────────────────
 equal(Info.LrExportFilterProvider.file, 'ExportFilter.lua', 'ExportFilter is registered in Info.lua')
 equal(Info.LrExportFilterProvider.id, 'fotufilmExportFilter', 'with a stable filter id')
 local hasBatchMenu = false
@@ -343,8 +364,10 @@ for _, item in ipairs(Info.LrLibraryMenuItems) do
   if item.file == 'ApplySavedLook.lua' then hasBatchMenu = true end
 end
 check(hasBatchMenu, 'Apply Saved Look is registered in Library Plug-in Extras')
+equal(Json.encode { photos = Json.emptyArray }, '{"photos":[]}', 'emptyArray encodes as []')
+equal(Json.encode { x = 0 / 0, y = math.huge }, '{"x":null,"y":null}', 'nan and inf encode as null')
 
--- ── 2. Look.read validation ─────────────────────────────────────────────────────────────────
+-- ── 2. Look.read validation & exact preset matching ─────────────────────────────────────────
 do
   local parsed, err = Look.read(lookPath)
   check(parsed ~= nil and err == nil, 'valid .fotufilmlook parses cleanly')
@@ -352,6 +375,8 @@ do
   equal(parsed.presets[1].name, 'Warm Gold', 'first preset name')
   equal(parsed.presets[1].stock, 'gold200', 'first preset film stock')
   equal(parsed.presets[2].stock, nil, 'null stock reads as nil')
+  equal(Look.findPreset(parsed, 'Neutral Grade').name, 'Neutral Grade', 'exact preset lookup works')
+  equal(Look.findPreset(parsed, 'Renamed Preset'), nil, 'stale preset name never falls back silently')
   equal(Look.summary(parsed, 'Warm Gold'), 'Film: gold200 · 2 sections', 'summary with film')
   equal(Look.summary(parsed, 'Neutral Grade'), 'No film change · 1 section', 'summary without film')
 
@@ -380,11 +405,13 @@ end
 do
   local first = newPhoto(photos .. '/a.ARW', { rating = 4, keywords = { 'film' } })
   first.formatted.title = 'Sunset'
+  local virtualCopy = newPhoto(photos .. '/a.ARW')
   local second = newPhoto(photos .. '/b.ARW')
   local video = newPhoto(photos .. '/clip.MOV', { isVideo = true })
+  local offlineDrive = newPhoto('/Volumes/OfflineDrive/c.ARW')
 
   pluginPrefs = {}
-  begin { first, second, video }
+  begin { first, virtualCopy, second, video, offlineDrive }
   state.chosenFiles = { lookPath }
   state.onModal = function(modal, props)
     equal(props.valid, false, 'Apply starts disabled before a look is chosen')
@@ -400,10 +427,12 @@ do
   BatchLook.run()
   fotufilm.work()
 
+  check(fotufilm.requestRaw:find('"photos":[]', 1, true) ~= nil, 'request encodes empty photos array as []')
   equal(fotufilm.requestBody.mode, 'export', 'batch look runs in streaming export mode')
   equal(fotufilm.requestBody.look.path, lookPath, 'passes the chosen look path')
   equal(fotufilm.requestBody.look.preset, 'Neutral Grade', 'passes the chosen preset')
-  equal(#fotufilm.taken, 3, 'two develops plus close')
+  equal(state.asyncTasks, 1, 'starts background heartbeat task')
+  equal(#fotufilm.taken, 3, 'two develops (virtual copy deduplicated) plus close')
   equal(fotufilm.taken[1].develop.source, photos .. '/a.ARW', 'original RAW sent directly')
   equal(fotufilm.taken[1].develop.overwrite, false, 'batch mode never overwrites existing files')
   equal(fotufilm.taken[3].close, true, 'session is closed cleanly')
@@ -412,11 +441,14 @@ do
   equal(state.catalogued[photos .. '/a-Fotufilm.tif'].raw.rating, 4, 'rating copied')
   equal(state.catalogued[photos .. '/a-Fotufilm.tif'].raw.title, 'Sunset', 'title copied')
   check(state.catalogued[photos .. '/b-Fotufilm.tif'] ~= nil, 'second TIFF added to catalogue')
-  equal(state.messages[1] and state.messages[1][1], 'Some photos were skipped', 'video skip reported')
+  equal(state.messages[1] and state.messages[1][1], 'Some photos were skipped', 'skips reported')
+  check(state.messages[1][2]:find('virtual copy', 1, true) ~= nil, 'virtual copy skip explained')
+  check(state.messages[1][2]:find('offline or unavailable', 1, true) ~= nil, 'offline folder skip explained')
   equal(pluginPrefs.lastLookPath, lookPath, 'look path remembered in prefs')
   equal(pluginPrefs.lastLookPreset, 'Neutral Grade', 'preset remembered in prefs')
 
-  -- Lightroom adjustments + cancel after first photo.
+  -- Lightroom adjustments + cancel after first photo: temp 16-bit TIFFs are cleaned up,
+  -- cancel marker is written so Fotufilm stops immediately.
   begin { first, second }
   state.cancelAfter = 1
   state.onModal = function(_, props)
@@ -430,13 +462,15 @@ do
   equal(#state.exportSessions, 1, 'adjusted input renders 16-bit ProPhoto TIFFs first')
   equal(state.exportSessions[1].exportSettings.LR_export_bitDepth, 16, '16-bit depth')
   equal(state.exportSessions[1].exportSettings.LR_export_colorSpace, 'ProPhotoRGB', 'ProPhoto RGB')
-  equal(#fotufilm.taken, 2, 'only one photo developed before cancel, plus close')
+  check(exists(fotufilm.folder .. '/cancel') == 'file', 'cancel marker written on cancel')
   check(state.catalogued[photos .. '/a-Fotufilm-2.tif'] ~= nil, 'completed photo kept in catalogue')
   equal(state.catalogued[photos .. '/b-Fotufilm-2.tif'], nil, 'cancelled photo not written')
-  equal(fotufilm.taken[2].close, true, 'session closed after cancel')
+  for _, tempPath in ipairs(state.adjustedPaths) do
+    check(not exists(tempPath), 'temporary adjusted 16-bit TIFF cleaned up: ' .. tempPath)
+  end
 end
 
--- ── 4. ExportFilter dialog validation ───────────────────────────────────────────────────────
+-- ── 4. ExportFilter dialog validation (including stale preset & other filter blocks) ────────
 do
   pluginPrefs = {}
   begin()
@@ -450,7 +484,29 @@ do
 
   props.fotufilmLookPath = lookPath
   equal(props.LR_cantExportBecause, nil, 'allows JPEG export once a valid look is chosen')
-  equal(props.fotufilmLookPreset, 'Warm Gold', 'defaults to first preset')
+  equal(props.fotufilmLookPreset, 'Warm Gold', 'defaults to first preset when empty')
+
+  -- Stale preset name in a saved Export Preset blocks export instead of silently substituting.
+  props.fotufilmLookPreset = 'Deleted Preset'
+  check(props.LR_cantExportBecause and props.LR_cantExportBecause:find('Deleted Preset', 1, true) ~= nil,
+    'blocks export when preset name is missing from look file')
+  props.fotufilmLookPreset = 'Warm Gold'
+  equal(props.LR_cantExportBecause, nil, 'clears block when valid preset chosen')
+
+  -- Does not clear another filter's block reason.
+  props.LR_cantExportBecause = 'Another filter requires attention.'
+  props.fotufilmInput = 'original'
+  equal(props.LR_cantExportBecause, 'Another filter requires attention.',
+    'preserves another export filter block reason')
+  props.LR_cantExportBecause = nil
+
+  -- Unsupported resize note on Original input.
+  props.LR_size_doConstrain = true
+  props.LR_size_units = 'pixels'
+  props.LR_size_resizeType = 'shortEdge'
+  props.LR_size_maxWidth = 1000
+  check(props.fotufilmLookSummary:find('Only Long Edge pixel sizing', 1, true) ~= nil,
+    'warns when Original input uses non-Long-Edge resize')
 
   props.LR_format = 'PSD'
   check(props.LR_cantExportBecause and props.LR_cantExportBecause:find('JPEG, TIFF, and PNG', 1, true) ~= nil,
@@ -476,12 +532,24 @@ local function makeFilterContext(settings, items, options)
   options = options or {}
   local ctx = {
     propertyTable = settings,
-    renditionsToSatisfy = items,
+    renditionsToSatisfy = {},
+    exportContext = {
+      isCanceled = function() return options.canceled == true end,
+    },
     upstreamSettings = {},
     upstreamPaths = {},
     done = {},
-    skipped = {},
+    skipRenderCalled = false,
   }
+  for idx, item in ipairs(items) do
+    ctx.renditionsToSatisfy[idx] = {
+      photo = item.photo,
+      destinationPath = item.destinationPath,
+      renditionIsDone = function(_, ok, msg)
+        ctx.done[idx] = { ok = ok, message = msg }
+      end,
+    }
+  end
   function ctx:renditions(renditionOptions)
     local i = 0
     return function()
@@ -499,27 +567,28 @@ local function makeFilterContext(settings, items, options)
       ctx.upstreamPaths[i] = upstreamPath
       local sourceRendition = {
         photo = item.photo,
-        skipRender = function() ctx.skipped[i] = true end,
+        skipRender = function()
+          ctx.skipRenderCalled = true
+          error('skipRender() must not be called inside filterContext:renditions()')
+        end,
         waitForRender = function()
+          if item.videoPre14Quirk then
+            write(upstreamPath, 'video-bytes')
+            return false, 'quirk'
+          end
           if item.upstreamFail then return false, item.upstreamFail end
           write(upstreamPath, 'lr-rendered')
           return true, upstreamPath
         end,
       }
-      local renditionToSatisfy = {
-        photo = item.photo,
-        destinationPath = item.destinationPath,
-        renditionIsDone = function(_, ok, msg)
-          ctx.done[i] = { ok = ok, message = msg }
-        end,
-      }
-      return sourceRendition, renditionToSatisfy
+      return sourceRendition, ctx.renditionsToSatisfy[i]
     end
   end
   return ctx
 end
 
--- 5a. Adjusted JPEG export: upstream overridden to 16-bit ProPhoto TIFF, temp deleted, video untouched.
+-- 5a. Adjusted JPEG export: upstream overridden to 16-bit ProPhoto TIFF, copyrightOnly NOT
+-- double-stripped in Adjusted mode, temp deleted, pre-14.1 video quirk tolerated.
 do
   local first = newPhoto(photos .. '/a.ARW')
   local video = newPhoto(photos .. '/clip.MOV', { isVideo = true })
@@ -530,15 +599,18 @@ do
     fotufilmInput = 'adjusted',
     LR_format = 'JPEG',
     LR_jpeg_quality = 0.85,
+    LR_embeddedMetadataOption = 'copyrightOnly',
     LR_removeLocationMetadata = true,
   }, {
     { photo = first, destinationPath = exports .. '/a.jpg' },
-    { photo = video, destinationPath = exports .. '/clip.MOV' },
+    { photo = video, destinationPath = exports .. '/clip.MOV', videoPre14Quirk = true },
   })
   local cleanups = {}
   ExportFilter.postProcessRenderedPhotos({ addCleanupHandler = function(_, fn) cleanups[#cleanups + 1] = fn end }, fc)
+  for _, fn in ipairs(cleanups) do fn() end
   fotufilm.work()
 
+  equal(fc.skipRenderCalled, false, 'never calls skipRender inside renditions loop')
   equal(fc.upstreamSettings[1].LR_format, 'TIFF', 'upstream forced to TIFF for Lightroom adjustments')
   equal(fc.upstreamSettings[1].LR_export_bitDepth, 16, 'upstream forced to 16-bit')
   equal(fc.upstreamSettings[1].LR_export_colorSpace, 'ProPhotoRGB', 'upstream forced to ProPhotoRGB')
@@ -547,14 +619,15 @@ do
   equal(#fotufilm.taken, 2, '1 photo developed (video bypassed) + close')
   equal(fotufilm.taken[1].develop.type, 'image/jpeg', 'writes final JPEG')
   equal(fotufilm.taken[1].develop.quality, 85, 'maps 0.85 JPEG quality to 85')
-  equal(fotufilm.taken[1].develop.metadata, 'preserveWithoutLocation', 'respects removeLocationMetadata')
-  equal(fotufilm.taken[1].develop.overwrite, true, 'export filter overwrites destination path')
+  equal(fotufilm.taken[1].develop.metadata, 'preserveWithoutLocation',
+    'Adjusted mode keeps upstream-filtered copyright metadata instead of double-stripping')
   equal(fc.done[1] and fc.done[1].ok, true, 'JPEG rendition marked done')
+  equal(fc.done[2], nil, 'video with pre-14.1 waitForRender quirk not falsely failed when file exists')
   check(exists(exports .. '/a.jpg') == 'file', 'final JPEG exists at destinationPath')
   check(exists(exports .. '/clip.MOV') == 'file', 'video exported normally')
 end
 
--- 5b. Adjusted export when host ignores filterSettings temp path (source == destination).
+-- 5b. Adjusted export when host ignores filterSettings temp path (source == destination) + move failure check.
 do
   local first = newPhoto(photos .. '/a.ARW')
   begin()
@@ -572,9 +645,25 @@ do
   check(fotufilm.taken[1].develop.source ~= exports .. '/same.tif', 'stages input aside when source == destination')
   check(not exists(fotufilm.taken[1].develop.source), 'staged temp file deleted afterwards')
   equal(fc.done[1] and fc.done[1].ok, true, 'rendition succeeds cleanly')
+
+  -- Unchecked move failure now surfaces cleanly.
+  begin()
+  state.moveFails = true
+  local fcMoveFail = makeFilterContext({
+    fotufilmLookPath = lookPath,
+    fotufilmLookPreset = 'Warm Gold',
+    fotufilmInput = 'adjusted',
+    LR_format = 'TIFF',
+  }, {
+    { photo = first, destinationPath = exports .. '/same-fail.tif' },
+  }, { ignoreOverridePath = true })
+  ExportFilter.postProcessRenderedPhotos({}, fcMoveFail)
+  equal(fcMoveFail.done[1] and fcMoveFail.done[1].ok, false, 'staging move failure fails rendition')
+  check(fcMoveFail.done[1].message:find('permission denied', 1, true) ~= nil, 'reports move error')
 end
 
--- 5c. Original RAW input + PNG + resize + negative input + failure reporting.
+-- 5c. Original RAW input: redirects upstream to 64px temp stub (no skipRender!), strips EXIF
+-- when policy is narrower than 'all', applies Long Edge resize, ignores unsupported resize modes.
 do
   local first = newPhoto(photos .. '/a.ARW')
   local offline = newPhoto(photos .. '/missing.ARW')
@@ -586,9 +675,10 @@ do
     LR_format = 'PNG',
     LR_size_doConstrain = true,
     LR_size_units = 'pixels',
+    LR_size_resizeType = 'longEdge',
     LR_size_maxWidth = 2048,
-    LR_size_maxHeight = 1536,
-    LR_embeddedMetadataOption = 'copyrightOnly',
+    LR_size_maxHeight = 2048,
+    LR_embeddedMetadataOption = 'allExceptCameraInfo',
   }, {
     { photo = first, destinationPath = exports .. '/raw.png' },
     { photo = offline, destinationPath = exports .. '/missing.png' },
@@ -596,32 +686,69 @@ do
   ExportFilter.postProcessRenderedPhotos({}, fc)
   fotufilm.work()
 
-  equal(fc.skipped[1], true, 'original input skips Lightroom render')
+  equal(fc.skipRenderCalled, false, 'Original input does not call skipRender mid-loop')
+  equal(fc.upstreamSettings[1].LR_size_maxWidth, 64, 'upstream stub is tiny 64px JPEG')
+  check(not exists(fc.upstreamPaths[1]), 'upstream stub deleted immediately')
   equal(fotufilm.taken[1].develop.source, photos .. '/a.ARW', 'passes RAW directly to Fotufilm')
   equal(fotufilm.taken[1].develop.type, 'image/png', 'writes PNG')
-  equal(fotufilm.taken[1].develop.maxEdge, 2048, 'maps pixel resize constraint to maxEdge')
-  equal(fotufilm.taken[1].develop.metadata, 'strip', 'maps copyrightOnly metadata to strip')
+  equal(fotufilm.taken[1].develop.maxEdge, 2048, 'maps Long Edge pixel resize to maxEdge')
+  equal(fotufilm.taken[1].develop.metadata, 'strip',
+    'Original mode strips metadata for allExceptCameraInfo so camera EXIF is never leaked')
   equal(fc.done[1] and fc.done[1].ok, true, 'first rendition succeeds')
   equal(fc.done[2] and fc.done[2].ok, false, 'offline original fails rendition')
   check(fc.done[2].message:find('missing or offline', 1, true) ~= nil, 'with clear reason')
 
-  -- Scanned negative export + Fotufilm error on develop.
+  -- Asymmetric W&H box is NOT misapplied as longEdge = max(w, h).
   begin()
-  state.failOn = { ['a.ARW'] = 'Decode failed.' }
-  local fcNeg = makeFilterContext({
+  local fcBox = makeFilterContext({
+    fotufilmLookPath = lookPath,
+    fotufilmLookPreset = 'Warm Gold',
+    fotufilmInput = 'original',
+    LR_format = 'JPEG',
+    LR_size_doConstrain = true,
+    LR_size_units = 'pixels',
+    LR_size_resizeType = 'wh',
+    LR_size_maxWidth = 1920,
+    LR_size_maxHeight = 1080,
+  }, {
+    { photo = first, destinationPath = exports .. '/box.jpg' },
+  })
+  ExportFilter.postProcessRenderedPhotos({}, fcBox)
+  fotufilm.work()
+  equal(fotufilm.taken[1].develop.maxEdge, nil, 'asymmetric W&H does not falsely clamp to max(w, h)')
+
+  -- Stale preset fails all renditions BEFORE starting Fotufilm or rendering upstream.
+  begin()
+  local fcStale = makeFilterContext({
+    fotufilmLookPath = lookPath,
+    fotufilmLookPreset = 'Deleted Preset',
+    fotufilmInput = 'original',
+    LR_format = 'TIFF',
+  }, {
+    { photo = first, destinationPath = exports .. '/stale.tif' },
+  })
+  ExportFilter.postProcessRenderedPhotos({}, fcStale)
+  equal(#state.commands, 0, 'stale preset never launches Fotufilm')
+  equal(fcStale.done[1] and fcStale.done[1].ok, false, 'stale preset fails rendition')
+  check(fcStale.done[1].message:find('Deleted Preset', 1, true) ~= nil, 'names the missing preset')
+
+  -- Dead child process is detected immediately instead of waiting 300s.
+  begin()
+  state.crashOnDevelop = true
+  local fcCrash = makeFilterContext({
     fotufilmLookPath = lookPath,
     fotufilmLookPreset = 'Warm Gold',
     fotufilmInput = 'negative',
     LR_format = 'TIFF',
   }, {
-    { photo = first, destinationPath = exports .. '/neg.tif' },
+    { photo = first, destinationPath = exports .. '/crash.tif' },
   })
-  ExportFilter.postProcessRenderedPhotos({}, fcNeg)
-  fotufilm.work()
+  ExportFilter.postProcessRenderedPhotos({}, fcCrash)
   equal(fotufilm.requestBody.kind, 'negative', 'negative export starts session with kind=negative')
   equal(fotufilm.taken[1].develop.negative, true, 'develops photo as scanned negative')
-  equal(fcNeg.done[1] and fcNeg.done[1].ok, false, 'surfaces Fotufilm develop error')
-  equal(fcNeg.done[1].message, 'Decode failed.', 'with Fotufilm error message')
+  equal(fcCrash.done[1] and fcCrash.done[1].ok, false, 'dead child process fails rendition')
+  check(fcCrash.done[1].message:find('closed unexpectedly', 1, true) ~= nil, 'reports unexpected exit')
+  check(state.clock < 10, 'detects dead child process in a few seconds instead of 300s')
 end
 
 shell('rm -rf ' .. quoted(root))

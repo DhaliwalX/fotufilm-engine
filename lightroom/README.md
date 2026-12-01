@@ -42,12 +42,12 @@ brings each photo back the same way.
 
 In Lightroom Classic's **Export…** dialog, add **Fotufilm** under **Post-Process Actions**:
 
-1. Choose a saved `.fotufilmlook` file (exported from Fotufilm Desktop under **Presets → Export Look…**) and, if the file contains several presets, pick which preset to apply.
+1. Choose a saved `.fotufilmlook` file (exported from Fotufilm Desktop under **Presets → Export Look…**) and, if the file contains several presets, pick which preset to apply. (If a saved Export Preset refers to a preset that was later renamed or removed from the look file, Lightroom blocks export until you choose another preset.)
 2. Choose **Input**:
-   - **Lightroom Adjustments (16-bit ProPhoto TIFF)** renders each photo with your Lightroom adjustments, crop and resize as an uncompressed 16-bit ProPhoto RGB TIFF before Fotufilm develops it.
-   - **Original File (RAW / Scene Light)** skips Lightroom's render and passes the photo's own file directly to Fotufilm so camera RAW highlights reach the film intact.
-   - **Scanned Negative (Original File)** passes each scan directly to Fotufilm as a scanned negative.
-3. Choose **JPEG**, **TIFF**, or **PNG** under **File Settings** and export (or save the setup as a Lightroom Export Preset). Fotufilm writes each developed file directly into Lightroom's export destination so renaming, catalogue re-import, stacking and Publish Services work as usual.
+   - **Lightroom Adjustments (16-bit ProPhoto TIFF)** renders each photo with your Lightroom adjustments, crop, resize, and metadata exclusions as an uncompressed 16-bit ProPhoto RGB TIFF before Fotufilm develops it. Note that Lightroom's *Export with Previous* may bypass `filterSettings` in some Lightroom versions; open the Export dialog when you need guaranteed 16-bit ProPhoto handoff.
+   - **Original File (RAW / Scene Light)** redirects Lightroom's upstream render to a throwaway stub and passes the photo's own file directly to Fotufilm so camera RAW highlights reach the film intact. Supports Long Edge pixel resizing and preserves full capture EXIF under *All Metadata* (narrower metadata policies strip source EXIF so camera details are not leaked; Lightroom catalog-only fields such as keywords, title, caption, and copyright are only embedded under *Lightroom Adjustments*).
+   - **Scanned Negative (Original File)** passes each scan directly to Fotufilm as a scanned negative with the same sizing and metadata rules.
+3. Choose **JPEG**, **TIFF**, or **PNG** under **File Settings** and export (or save the setup as a Lightroom Export Preset). Fotufilm writes Display P3 files (16-bit for TIFF, chosen quality for JPEG, or PNG) directly into Lightroom's export destination so renaming, catalogue re-import, and stacking work with Lightroom's export pipeline. Output sharpening, custom color spaces, TIFF compression, file-size limits, and watermarks are not re-applied after Fotufilm.
 
 See the [user guide](../docs/documentation.html#lightroom-classic) for the details.
 
@@ -63,26 +63,32 @@ temporary files. In panel and editor modes it names each photo to open and the T
 goes to, and Fotufilm never writes over a file that was there before the request.
 
 **The panel.** The plugin starts a copy of Fotufilm Desktop out of sight
-(`--panel=<request>`), and the two talk through the request's folder
-(`flutter/lib/model/panel_session.dart`):
+(`--panel=<request>`, skipping interactive startup checks and pausing Auto Film), and the two
+talk through the request's folder (`flutter/lib/model/panel_session.dart`):
 
-1. Fotufilm opens the first photo and writes `state.json`: the photo's controls as the editor
-   has them (`flutter/lib/model/panel_controls.dart`) and a picture to show.
+1. Fotufilm opens the first photo and writes `state.json`: its `pid`, the photo's controls as the
+   editor has them (`flutter/lib/model/panel_controls.dart`) and a picture to show.
 2. The panel is built from that list, so it never has a list of its own to fall behind. A
    change is written as `command-<n>.json`; Fotufilm applies it, develops a new picture and
    answers with a new `state.json`.
 3. Apply asks Fotufilm to export every photo of the request. The plugin adds each result to
    the catalogue, stacked on its original, and copies the original's rating, flag, colour
-   label, title, caption, copyright and keywords.
-4. Closing the panel ends the session and the hidden Fotufilm quits. It also quits if the
-   plugin stops rewriting the `alive` file, so a Lightroom that has gone leaves nothing behind.
+   label, title, caption, copyright and keywords. Temporary adjusted 16-bit TIFFs are deleted
+   once the session finishes.
+4. Closing the panel before Apply writes nothing; closing during Apply writes a `cancel` marker
+   so Fotufilm aborts remaining photos while any already finished are still added to the
+   catalogue. Fotufilm also quits if the plugin stops rewriting the `alive` file, so a Lightroom
+   that has gone leaves nothing behind.
 
 **Saved looks and Export post-process.** `Apply Saved Look…` (`BatchLook.lua`) and the Export
 post-process action (`ExportFilter.lua`) start one hidden Fotufilm Desktop session with
-`"mode": "export"` and `"look": {"path": …, "preset": …}`. Fotufilm loads and validates the
-`.fotufilmlook` file once, then streams one `{"develop": …}` command per photo — closing each
-document after export and leaving Fotufilm Desktop's saved per-photo edits untouched — and
-quits when the plugin sends `{"close": true}`.
+`"mode": "export"` and `"look": {"path": …, "preset": …}`. A background task keeps `alive`
+refreshed while Lightroom blocks in upstream renders or catalogue writes, and the child `pid`
+is monitored so an unexpected exit fails promptly. Fotufilm loads and validates the
+`.fotufilmlook` file once, pauses kept edits and film-suggestion learning so Fotufilm Desktop's
+own state is untouched, streams one `{"develop": …}` command per photo (closing each document
+immediately after export), cleans up temporary 16-bit TIFFs, and quits on `{"close": true}` or
+a `cancel` marker.
 
 **The editor.** The plugin opens the request in Fotufilm Desktop
 (`flutter/lib/model/round_trip.dart`) and waits. A result that exists is finished, because

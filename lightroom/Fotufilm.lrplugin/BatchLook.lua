@@ -4,6 +4,7 @@
 local LrApplication = import 'LrApplication'
 local LrBinding = import 'LrBinding'
 local LrDialogs = import 'LrDialogs'
+local LrFileUtils = import 'LrFileUtils'
 local LrFunctionContext = import 'LrFunctionContext'
 local LrPathUtils = import 'LrPathUtils'
 local LrPrefs = import 'LrPrefs'
@@ -38,7 +39,7 @@ local function chooseOptions(context, photoCount)
     if look then
       local items, first = Look.presetItems(look)
       props.presets = items
-      local found = Look.findPreset(look, props.preset)
+      local found = Look.findPreset(look, props.preset) or Look.defaultPreset(look)
       props.preset = found and found.name or first
       props.summary = Look.summary(look, props.preset)
       props.valid = true
@@ -133,7 +134,28 @@ function BatchLook.run()
     local adjusted = chosen.input == 'adjusted'
     local negative = chosen.input == 'negative'
     local entries, skipped = RoundTrip.sendable(selected, adjusted)
-    local folder
+    local folder, session, progress
+    local cleaned = false
+
+    local function cleanupTempCopies()
+      if cleaned then return end
+      cleaned = true
+      for _, entry in ipairs(entries) do
+        if entry.source ~= entry.original and LrFileUtils.exists(entry.source) then
+          LrFileUtils.delete(entry.source)
+        end
+      end
+    end
+
+    if context and context.addCleanupHandler then
+      context:addCleanupHandler(function()
+        if session then session.close() end
+        cleanupTempCopies()
+        RoundTrip.release(entries)
+        if progress then progress:done() end
+      end)
+    end
+
     if #entries > 0 then
       folder = RoundTrip.requestFolder()
       if adjusted then entries = RoundTrip.renderAdjusted(entries, folder, skipped) end
@@ -148,14 +170,15 @@ function BatchLook.run()
       entry.result = RoundTrip.resultPath(entry.original)
     end
 
-    local progress = LrProgressScope {
+    progress = LrProgressScope {
       title = 'Applying ' .. (chosen.preset ~= '' and chosen.preset or 'Fotufilm Look'),
       functionContext = context,
     }
     progress:setCancelable(true)
     progress:setCaption('Starting Fotufilm…')
 
-    local session, err = Look.openSession {
+    local err
+    session, err = Look.openSession {
       lookPath = chosen.lookPath,
       preset = chosen.preset,
       kind = negative and 'negative' or 'film',
@@ -164,6 +187,8 @@ function BatchLook.run()
     }
     if not session then
       progress:done()
+      progress = nil
+      cleanupTempCopies()
       RoundTrip.release(entries)
       if err == 'notInstalled' then
         RoundTrip.notInstalled()
@@ -175,7 +200,10 @@ function BatchLook.run()
 
     local added, failed, uncatalogued = {}, {}, {}
     for index, entry in ipairs(entries) do
-      if progress:isCanceled() then break end
+      if progress:isCanceled() then
+        session.cancel()
+        break
+      end
       progress:setCaption('Developing ' .. entry.name .. ' (' .. index .. ' of ' .. #entries .. ')')
       local ok, problem = session.develop({
         source = entry.source,
@@ -186,21 +214,27 @@ function BatchLook.run()
         metadata = 'preserve',
         overwrite = false,
       }, function() return progress:isCanceled() end)
+      if entry.source ~= entry.original and LrFileUtils.exists(entry.source) then
+        LrFileUtils.delete(entry.source)
+      end
       if ok then
         local photo = RoundTrip.bringBack(catalog, entry)
         if photo then added[#added + 1] = photo else uncatalogued[#uncatalogued + 1] = entry.result end
+        RoundTrip.releaseResult(entry.result)
       elseif problem == 'canceled' then
         break
       else
         failed[#failed + 1] = entry.name .. ': ' .. tostring(problem)
+        RoundTrip.releaseResult(entry.result)
       end
-      RoundTrip.releaseResult(entry.result)
       progress:setPortionComplete(index, #entries)
     end
 
     session.close()
+    cleanupTempCopies()
     RoundTrip.release(entries)
     progress:done()
+    progress = nil
 
     if #added > 0 then catalog:setSelectedPhotos(added[1], added) end
     if #skipped > 0 then

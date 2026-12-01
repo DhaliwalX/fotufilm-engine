@@ -23,6 +23,19 @@ class AppSettings extends ChangeNotifier {
 
   final SharedPreferencesWithCache? _prefs;
   final Map<String, Object?> _memory = {};
+  final List<Future<void>> _pendingWrites = [];
+
+  void _track(Future<void> write) {
+    _pendingWrites.add(write);
+    write.whenComplete(() => _pendingWrites.remove(write));
+  }
+
+  /// Waits for every queued preference write to reach disk (important before `exit(0)`).
+  Future<void> flush() async {
+    while (_pendingWrites.isNotEmpty) {
+      await Future.wait([..._pendingWrites]);
+    }
+  }
 
   static const prefix = 'fotufilm.setting.';
 
@@ -84,9 +97,9 @@ class AppSettings extends ChangeNotifier {
     final prefs = _prefs;
     if (prefs != null) {
       if (value == null && !defaults.containsKey(key)) {
-        prefs.remove('$prefix$key');
+        _track(prefs.remove('$prefix$key'));
       } else {
-        prefs.setString('$prefix$key', jsonEncode(value));
+        _track(prefs.setString('$prefix$key', jsonEncode(value)));
       }
     }
     notifyListeners();
@@ -96,7 +109,8 @@ class AppSettings extends ChangeNotifier {
   void resetAll() {
     for (final key in defaults.keys) {
       _memory.remove(key);
-      _prefs?.remove('$prefix$key');
+      final prefs = _prefs;
+      if (prefs != null) _track(prefs.remove('$prefix$key'));
     }
     notifyListeners();
   }

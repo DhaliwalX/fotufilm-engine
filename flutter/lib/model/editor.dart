@@ -309,14 +309,15 @@ class EditorModel extends ChangeNotifier implements RenderHost {
 
   // ── Start-up ──────────────────────────────────────────────────────────────────────────────
 
-  Future<void> start() async {
+  Future<void> start({bool headless = false}) async {
+    if (headless) filmSuggestion.paused = true;
     try {
       startup.value = StartupState.connecting;
       final engine = await connectEngine();
       startup.value = StartupState.loadingFilms;
       await loadStocks(engine);
       final address = engine.address;
-      if (address != null) presenter = await NativePresenter.attach(address);
+      if (address != null && !headless) presenter = await NativePresenter.attach(address);
       this.engine = engine;
       renderer = Renderer(engine: engine, catalogue: catalogue, host: this, presenter: presenter);
       // A screen with more or less light above white takes the photograph developed for it.
@@ -327,7 +328,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
       startup.value = StartupState.failed;
     }
     notifyListeners();
-    if (engine != null) {
+    if (engine != null && !headless) {
       filmPacks.launch();
       plugins.launch();
       updates.launch();

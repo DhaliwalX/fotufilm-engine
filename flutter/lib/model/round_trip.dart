@@ -23,6 +23,7 @@ import 'dart:ui' show AppExitResponse;
 import 'package:flutter/widgets.dart' show AppLifecycleListener;
 
 import '../app/host_window.dart';
+import '../engine/engine.dart' show FotufilmCancelled;
 import 'editor.dart';
 import 'export.dart';
 
@@ -83,7 +84,8 @@ class RoundTripLook {
 
 /// A request as its file states it.
 class RoundTripRequest {
-  const RoundTripRequest(this.sender, this.photos, {this.mode = 'panel', this.look});
+  const RoundTripRequest(this.sender, this.photos,
+      {this.mode = 'panel', this.look, this.temporarySources = false});
   final String sender;
   final List<RoundTripPhoto> photos;
 
@@ -91,6 +93,10 @@ class RoundTripRequest {
   /// streamed one photograph at a time (`panel_session.dart`).
   final String mode;
   final RoundTripLook? look;
+
+  /// True when the request's source files are ephemeral adjusted renders rather than originals, so
+  /// panel mode does not accumulate dead kept-edit entries for temporary digests.
+  final bool temporarySources;
 
   /// The version of the request this app reads.
   static const version = 1;
@@ -174,7 +180,8 @@ class RoundTripRequest {
       ));
     }
     if (mode != 'export' && photos.isEmpty) throw const RoundTripProblem('It names no photos.');
-    return RoundTripRequest(sender, photos, mode: mode, look: look);
+    return RoundTripRequest(sender, photos,
+        mode: mode, look: look, temporarySources: json['temporarySources'] == true);
   }
 }
 
@@ -247,10 +254,12 @@ class RoundTrips {
   }
 
   /// Export to…: the photograph (the shown one by default) developed at full size and written where
-  /// the app that sent it looks. Answers what was saved, or null when nothing was.
-  Future<SavedExport?> save([PhotoDocument? doc]) async {
+  /// the app that sent it looks. Answers what was saved, or null when nothing was. `target` lets
+  /// panel Apply name an explicit entry even when two entries share one source file.
+  Future<SavedExport?> save([PhotoDocument? doc, RoundTripPhoto? target,
+      Future<bool> Function()? isCanceled]) async {
     doc ??= editor.active;
-    final photo = of(doc);
+    final photo = target ?? of(doc);
     if (doc == null || photo == null) return null;
     // Looked at here and now, so Export All queues every photograph before any is written.
     if (!photo.saved &&
@@ -272,6 +281,16 @@ class RoundTrips {
       title: 'Export to ${photo.sender}',
       to: photo.sender,
       finish: () async {
+        if (isCanceled != null && await isCanceled()) {
+          throw const FotufilmCancelled();
+        }
+        // Re-check right before placement so a concurrent writer is not silently clobbered.
+        if (!photo.saved &&
+            FileSystemEntity.typeSync(photo.result) != FileSystemEntityType.notFound) {
+          throw FileSystemException(
+              '${photo.result.split('/').last} is already there, so the photo was not saved over it.',
+              photo.result);
+        }
         await File(written).rename(photo.result);
         photo
           ..saving -= 1

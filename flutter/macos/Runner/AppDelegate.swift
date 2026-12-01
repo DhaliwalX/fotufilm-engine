@@ -4,6 +4,8 @@ import UniformTypeIdentifiers
 
 @main
 class AppDelegate: FlutterAppDelegate {
+  private var panelActivity: NSObjectProtocol?
+
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
     return true
   }
@@ -13,10 +15,25 @@ class AppDelegate: FlutterAppDelegate {
   }
 
   override func applicationWillFinishLaunching(_ notification: Notification) {
-    // A copy serving another app's panel has no Dock icon and no menu bar of its own.
-    if PanelLaunch.request != nil { NSApp.setActivationPolicy(.accessory) }
+    // A copy serving another app's panel has no Dock icon and no menu bar of its own, and holds an
+    // activity assertion so App Nap does not throttle its command polling while hidden.
+    if PanelLaunch.request != nil {
+      NSApp.setActivationPolicy(.accessory)
+      panelActivity = ProcessInfo.processInfo.beginActivity(
+        options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
+        reason: "Serving Fotufilm plug-in session"
+      )
+    }
     NSApp.servicesProvider = self
     super.applicationWillFinishLaunching(notification)
+  }
+
+  override func applicationWillTerminate(_ notification: Notification) {
+    if let activity = panelActivity {
+      ProcessInfo.processInfo.endActivity(activity)
+      panelActivity = nil
+    }
+    super.applicationWillTerminate(notification)
   }
 
   // Photographs and film packs opened from the Finder, Open With or the Dock icon, and the

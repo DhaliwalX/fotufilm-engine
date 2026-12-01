@@ -106,15 +106,22 @@ end
 
 -- The photos that can go, and why the others cannot.
 local function sendable(photos, adjusted)
-  local entries, skipped = {}, {}
+  local entries, skipped, seen = {}, {}, {}
   for _, photo in ipairs(photos) do
     local original = photo:getRawMetadata('path')
     local name = LrPathUtils.leafName(original)
+    local folder = LrPathUtils.parent(original)
     if photo:getRawMetadata('isVideo') then
       skipped[#skipped + 1] = name .. ' is a video.'
+    elseif not folder or not LrFileUtils.exists(folder) then
+      skipped[#skipped + 1] = name .. "'s folder is offline or unavailable."
     elseif not adjusted and not LrFileUtils.exists(original) then
       skipped[#skipped + 1] = name .. ' is missing or offline.'
+    elseif not adjusted and seen[original] then
+      skipped[#skipped + 1] = name
+        .. ' is a virtual copy of an already selected file (use Lightroom Adjustments to include virtual copies separately).'
     else
+      if not adjusted then seen[original] = true end
       entries[#entries + 1] = { photo = photo, original = original, name = name, source = original }
     end
   end
@@ -289,7 +296,11 @@ function RoundTrip.prepare(catalog, options)
   end
   local request = LrPathUtils.child(folder, 'Lightroom Classic.' .. extension)
   write(request, Json.encode {
-    fotufilmRoundTrip = 1, sender = 'Lightroom Classic', kind = options.kind, photos = photos,
+    fotufilmRoundTrip = 1,
+    sender = 'Lightroom Classic',
+    kind = options.kind,
+    temporarySources = options.adjusted == true,
+    photos = photos,
   })
   if #skipped > 0 then
     LrDialogs.message('Some photos were not sent to Fotufilm', table.concat(skipped, '\n'), 'info')

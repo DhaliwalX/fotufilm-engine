@@ -31,6 +31,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../engine/engine.dart' show FotufilmCancelled;
 import 'edit.dart';
 import 'edit_settings.dart';
 import 'editor.dart';
@@ -39,17 +40,19 @@ import 'panel_controls.dart';
 import 'saved_edits.dart' show EditProblem;
 
 class PanelSession {
-  PanelSession(this.editor, this.requestPath) : folder = File(requestPath).parent.path;
+  PanelSession(this.editor, this.requestPath, {this.patience = defaultPatience})
+      : folder = File(requestPath).parent.path;
 
   final EditorModel editor;
   final String requestPath, folder;
+  final Duration patience;
   late final controls = PanelControls(editor);
 
   /// The long edge of the picture the panel shows.
   static const previewEdge = 720;
 
   /// How long the plug-in may go without a sign of life.
-  static const patience = Duration(seconds: 30);
+  static const defaultPatience = Duration(seconds: 30);
 
   /// The fields of an edit that belong to one photograph's framing, which Apply leaves each
   /// photograph its own.
@@ -66,7 +69,7 @@ class PanelSession {
   int _seq = 0, _revision = 0, _previews = 0;
   String _status = 'ready';
   String? _error, _preview;
-  String? _lookName, _lookStock;
+  String? _lookName, _lookStock, _lastSaved;
   CopiedSettings? _lookSettings;
   final List<String> _saved = [], _spent = [];
   bool _closing = false;
@@ -81,13 +84,16 @@ class PanelSession {
       _error = '$e';
       await _answer().catchError((_) {});
     }
-    if (_request?.mode != 'export') editor.keptEdits.flush();
+    if (!editor.keptEdits.paused) editor.keptEdits.flush();
+    await editor.settings.flush();
     exit(0);
   }
 
   /// Opens the request's first photograph (or loads its look file for streaming exports), answers,
   /// and takes the plug-in's commands until it closes the session or goes quiet.
   Future<void> serve() async {
+    // Headless sessions never mutate learned film tastes or change the film behind the panel.
+    editor.filmSuggestion.paused = true;
     try {
       _request = RoundTripRequest.parse(await File(requestPath).readAsString());
     } on RoundTripProblem catch (problem) {
@@ -101,9 +107,11 @@ class PanelSession {
       return;
     }
     if (request.mode == 'export') {
+      editor.keptEdits.paused = true;
       await _serveExport(request);
       return;
     }
+    if (request.temporarySources) editor.keptEdits.paused = true;
     editor.roundTrips.adopt(request);
     await _open(request.photos.first);
     if (editor.active == null) {
@@ -253,33 +261,82 @@ class PanelSession {
       }
       final written = '$outFolder/.$outName.saving-$pid.$ext';
       editor.error = null;
-      final saved = await editor.exporter.exportTo(
-        doc,
-        written,
-        type: type,
-        quality: quality,
-        metadata: metadata,
-        maxEdge: maxEdge,
-        title: 'Export to ${request.sender}',
-        to: request.sender,
-        finish: () async {
-          await File(written).rename(result);
-          return result;
-        },
-        discard: () async {
-          final file = File(written);
-          if (await file.exists()) await file.delete();
-        },
-      );
+      _lastSaved = null;
+      if (await _stopped()) {
+        _closing = true;
+        return;
+      }
+      final saved = await _watchingCancel(() => editor.exporter.exportTo(
+            doc,
+            written,
+            type: type,
+            quality: quality,
+            metadata: metadata,
+            maxEdge: maxEdge,
+            title: 'Export to ${request.sender}',
+            to: request.sender,
+            finish: () async {
+              if (await _stopped()) {
+                _closing = true;
+                throw const FotufilmCancelled();
+              }
+              if (!overwrite &&
+                  FileSystemEntity.typeSync(result) != FileSystemEntityType.notFound) {
+                throw FileSystemException(
+                    '${result.split('/').last} is already there, so the photo was not saved over it.',
+                    result);
+              }
+              await File(written).rename(result);
+              return result;
+            },
+            discard: () async {
+              final file = File(written);
+              if (await file.exists()) await file.delete();
+            },
+          ));
       if (saved != null) {
-        _saved.add(result);
-      } else {
+        _lastSaved = result;
+      } else if (!_closing) {
         _error = editor.error ?? '$name was not exported.';
       }
     } finally {
       final index = editor.documents.indexOf(doc);
       if (index >= 0) await editor.closeDocument(index);
     }
+  }
+
+  /// Runs an async export while watching for a `cancel` marker, a queued `close` command, or
+  /// abandonment, cancelling the background engine immediately so no orphan file is placed.
+  Future<T> _watchingCancel<T>(Future<T> Function() work) async {
+    var active = true;
+    final timer = Timer.periodic(const Duration(milliseconds: 150), (_) async {
+      if (!active) return;
+      if (await _stopped()) {
+        _closing = true;
+        editor.engine?.cancelBackground();
+      }
+    });
+    try {
+      return await work();
+    } finally {
+      active = false;
+      timer.cancel();
+    }
+  }
+
+  /// Whether the plug-in asked to stop immediately (`cancel` file, queued `close` command, or
+  /// abandonment).
+  Future<bool> _stopped() async {
+    if (_closing) return true;
+    if (await File('$folder/cancel').exists()) return true;
+    final nextCommand = File('$folder/command-${_seq + 1}.json');
+    if (await nextCommand.exists()) {
+      try {
+        final decoded = jsonDecode(await nextCommand.readAsString());
+        if (decoded is Map && decoded['close'] == true) return true;
+      } catch (_) {}
+    }
+    return _abandoned();
   }
 
   Future<void> _open(RoundTripPhoto photo) => editor.openFiles(
@@ -289,6 +346,7 @@ class PanelSession {
   Future<Json?> _next() async {
     final file = File('$folder/command-${_seq + 1}.json');
     for (var waited = 0;; waited++) {
+      if (await File('$folder/cancel').exists()) return null;
       if (await file.exists()) {
         _seq++;
         try {
@@ -354,13 +412,18 @@ class PanelSession {
   }
 
   /// Apply: every photograph of the request exported with the shown one's edit, each keeping
-  /// its own framing. The answer after each says how far it is.
+  /// its own framing. The answer after each says how far it is, and cancellation stops remaining
+  /// photographs immediately without leaving orphan files.
   Future<void> _apply() async {
     final request = _request!, shown = editor.active;
     if (shown == null) return;
     final edit = copyEdit(editor.edit);
     final failed = <String>[];
     for (final (i, photo) in request.photos.indexed) {
+      if (await _stopped()) {
+        _closing = true;
+        break;
+      }
       _status = request.photos.length == 1
           ? 'Exporting ${photo.name}'
           : 'Exporting ${photo.name} · ${i + 1} of ${request.photos.length}';
@@ -386,16 +449,29 @@ class PanelSession {
         }
       }
       editor.error = null;
-      final saved = doc == null ? null : await editor.roundTrips.save(doc);
+      final saved = doc == null
+          ? null
+          : await _watchingCancel(() => editor.roundTrips.save(doc!, photo, () async {
+                if (await _stopped()) {
+                  _closing = true;
+                  return true;
+                }
+                return false;
+              }));
       if (saved != null) {
         _saved.add(photo.result);
-      } else {
+      } else if (!_closing) {
         failed.add('${photo.name} was not exported. ${editor.error ?? ''}'.trim());
       }
-      if (i > 0 && doc != null) await editor.closeDocument(editor.documents.indexOf(doc));
+      if (i > 0 && doc != null && doc != shown) {
+        final idx = editor.documents.indexOf(doc);
+        if (idx >= 0) await editor.closeDocument(idx);
+      }
+      if (_closing) break;
     }
-    _status = 'done';
+    _status = _closing ? 'canceled' : 'done';
     if (failed.isNotEmpty) _error = failed.join(' ');
+    if (_closing) await _answer();
   }
 
   /// Writes the session's state for the plug-in, whole at every moment, and clears away the
@@ -406,6 +482,7 @@ class PanelSession {
     final state = {
       'revision': ++_revision,
       'seq': _seq,
+      'pid': pid,
       'status': _status,
       'error': _error,
       'preview': _preview,
@@ -418,7 +495,8 @@ class PanelSession {
               'count': _request?.photos.length ?? 1,
             },
       'controls': doc == null || exporting ? const <Json>[] : controls.describe(),
-      'saved': _saved,
+      // Export mode streams one photo at a time so state.json stays O(1) across large batches.
+      'saved': exporting ? (_lastSaved == null ? const <String>[] : <String>[_lastSaved!]) : _saved,
     };
     final written = File('$folder/state.json.writing');
     await written.writeAsString(jsonEncode(state), flush: true);

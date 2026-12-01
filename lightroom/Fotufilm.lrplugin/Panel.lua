@@ -37,9 +37,14 @@ local places = 1000
 local startSeconds, answerSeconds, exportSeconds = 90, 45, 300
 local tick = 0.05
 
--- The time in seconds; a test puts its own clock here.
+-- The time in seconds, and whether a process id is still running; tests may substitute either.
 Panel.clock = os.time
 local function now() return Panel.clock() end
+
+function Panel.processAlive(pid)
+  if type(pid) ~= 'number' or pid <= 0 then return true end
+  return LrTasks.execute('/bin/kill -0 ' .. tostring(math.floor(pid))) == 0
+end
 
 -- A JSON null as nil.
 local function plain(value)
@@ -88,10 +93,12 @@ end
 
 -- ── The session with Fotufilm ───────────────────────────────────────────────────────────────
 
-local function write(path, text)
-  local file = assert(io.open(path, 'w'))
+local function tryWrite(path, text)
+  local file = io.open(path, 'w')
+  if not file then return false end
   file:write(text)
   file:close()
+  return true
 end
 
 local function newSession(folder)
@@ -102,15 +109,21 @@ local function newSession(folder)
   function session.alive()
     if session.lived == now() then return end
     session.lived = now()
-    write(path('alive'), tostring(session.lived))
+    tryWrite(path('alive'), tostring(session.lived))
+  end
+
+  -- Marks cancellation immediately so Fotufilm aborts an in-flight Apply without waiting.
+  function session.cancel()
+    tryWrite(path('cancel'), '1')
   end
 
   -- Asks Fotufilm for something; answers the command's number. The file appears whole.
   function session.send(command)
     session.sent = session.sent + 1
     local name = 'command-' .. session.sent .. '.json'
-    write(path(name .. '.writing'), Json.encode(command))
-    LrFileUtils.move(path(name .. '.writing'), path(name))
+    if tryWrite(path(name .. '.writing'), Json.encode(command)) then
+      LrFileUtils.move(path(name .. '.writing'), path(name))
+    end
     return session.sent
   end
 
@@ -118,12 +131,17 @@ local function newSession(folder)
   function session.read()
     local file = path('state.json')
     if not LrFileUtils.exists(file) then return nil end
-    local state = Json.decode(LrFileUtils.readFile(file) or '')
+    local raw = LrFileUtils.readFile(file) or ''
+    if raw == '' or raw == session.lastRaw then return nil end
+    local state = Json.decode(raw)
     if type(state) ~= 'table' or type(state.revision) ~= 'number'
         or state.revision <= session.revision then
       return nil
     end
+    session.lastRaw = raw
     session.revision = state.revision
+    local pid = plain(state.pid)
+    if type(pid) == 'number' and pid > 0 then session.pid = pid end
     return state
   end
 
@@ -268,20 +286,33 @@ end
 -- The panel's work while it is open: keeps Fotufilm alive, sends what changed one command at
 -- a time, and shows each answer. Ends when the panel closes or Apply is done.
 local function serve(session, props, ui)
-  local awaiting, asked = nil, now()
+  local awaiting, asked, checkedPid = nil, now(), now()
   while not ui.closed do
     session.alive()
     local state = session.read()
     if state then
       show(props, ui, state)
+      -- Keep incrementally saved results so closing mid-Apply still catalogues completed photos.
+      if type(plain(state.saved)) == 'table' then ui.saved = plain(state.saved) end
       asked = now()
       if awaiting and state.seq >= awaiting then awaiting = nil end
-      if state.status == 'done' then
-        ui.saved, ui.problem = plain(state.saved) or {}, plain(state.error)
+      if state.status == 'done' or state.status == 'canceled' then
+        ui.finished = true
+        ui.problem = plain(state.error)
         return
       end
-    elseif awaiting and now() - asked > (ui.applying and exportSeconds or answerSeconds) then
-      props.status = 'Fotufilm is not answering. Close the panel and try again.'
+    elseif awaiting then
+      if session.pid and now() - checkedPid >= 2 then
+        checkedPid = now()
+        if not Panel.processAlive(session.pid) then
+          props.status = 'Fotufilm Desktop closed unexpectedly.'
+          ui.problem = ui.applying and 'Fotufilm Desktop closed before export finished.' or nil
+          return
+        end
+      end
+      if now() - asked > (ui.applying and exportSeconds or answerSeconds) then
+        props.status = 'Fotufilm is not answering. Close the panel and try again.'
+      end
     end
     if not awaiting then
       if ui.reset then
@@ -332,9 +363,18 @@ function Panel.run(options)
     if not prepared then return end
     local entries = prepared.entries
 
+    local function cleanupTempCopies()
+      for _, entry in ipairs(entries) do
+        if entry.source ~= entry.original and LrFileUtils.exists(entry.source) then
+          LrFileUtils.delete(entry.source)
+        end
+      end
+    end
+
     local session = newSession(prepared.folder)
     session.alive()
     if not RoundTrip.open(prepared.request, true) then
+      cleanupTempCopies()
       RoundTrip.release(entries)
       RoundTrip.notInstalled()
       return
@@ -342,7 +382,9 @@ function Panel.run(options)
     local state = start(context, session)
     if not state or not plain(state.photo) or not plain(state.preview)
         or type(state.controls) ~= 'table' or #state.controls == 0 then
+      session.cancel()
       session.send { close = true }
+      cleanupTempCopies()
       RoundTrip.release(entries)
       LrDialogs.message('Fotufilm could not open the photo',
         state and plain(state.error) or 'Fotufilm Desktop did not answer. Update it and try again.',
@@ -401,8 +443,28 @@ function Panel.run(options)
     })
 
     serve(session, props, ui)
-    session.send { close = true }
+    -- If closed while Apply is in flight, signal cancel immediately and wait briefly for Fotufilm
+    -- to stop so no orphan TIFF is placed after reserved names are released.
+    if ui.applying and not ui.finished then
+      session.cancel()
+      session.send { close = true }
+      local stopped = now()
+      while now() - stopped < 5 do
+        local finalState = session.read()
+        if finalState then
+          if type(plain(finalState.saved)) == 'table' then ui.saved = plain(finalState.saved) end
+          if finalState.status == 'done' or finalState.status == 'canceled' then break end
+        end
+        if session.pid and not Panel.processAlive(session.pid) then break end
+        LrTasks.sleep(tick)
+      end
+    else
+      session.send { close = true }
+    end
     if not ui.closed then close() end
+
+    -- Delete temporary Lightroom-adjusted 16-bit TIFFs now that the panel session is over.
+    cleanupTempCopies()
 
     -- What Apply wrote comes into the catalogue, stacked with the photos it came from.
     local saved, added, missing = {}, {}, {}
