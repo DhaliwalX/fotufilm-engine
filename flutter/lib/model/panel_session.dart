@@ -78,15 +78,36 @@ class PanelSession {
   Future<Never> run() async {
     // Nothing is on show here, so nothing develops for the screen.
     editor.renderer?.off = true;
+    // Safety watchdog so a hidden Dock-less process never lingers if Lightroom disappears while an
+    // engine call (such as importPath) is blocked.
+    DateTime? abandonedAt;
+    final watchdog = Timer.periodic(const Duration(seconds: 2), (_) async {
+      try {
+        if (await _abandoned()) {
+          _closing = true;
+          editor.engine?.cancelBackground();
+          abandonedAt ??= DateTime.now();
+          if (DateTime.now().difference(abandonedAt!) > const Duration(seconds: 5)) {
+            exit(0);
+          }
+        }
+      } catch (_) {}
+    });
     try {
-      await serve();
-    } catch (e) {
-      _error = '$e';
-      await _answer().catchError((_) {});
+      try {
+        await serve();
+      } catch (e) {
+        _error = '$e';
+        await _answer().catchError((_) {});
+      }
+      try {
+        if (!editor.keptEdits.paused) editor.keptEdits.flush();
+        await editor.settings.flush();
+      } catch (_) {}
+    } finally {
+      watchdog.cancel();
+      exit(0);
     }
-    if (!editor.keptEdits.paused) editor.keptEdits.flush();
-    await editor.settings.flush();
-    exit(0);
   }
 
   /// Opens the request's first photograph (or loads its look file for streaming exports), answers,
@@ -114,11 +135,16 @@ class PanelSession {
     if (request.temporarySources) editor.keptEdits.paused = true;
     editor.roundTrips.adopt(request);
     await _open(request.photos.first);
+    if (await _stopped()) {
+      _closing = true;
+      return;
+    }
     if (editor.active == null) {
       _error = editor.error ?? '${request.photos.first.name} could not be opened.';
     } else {
       await _develop();
     }
+    if (_closing) return;
     await _answer();
     if (editor.active == null) return;
     while (!_closing) {
@@ -234,7 +260,15 @@ class PanelSession {
       return;
     }
     try {
-      final base = editor.blankEdit(null);
+      if (await _stopped()) {
+        _closing = true;
+        return;
+      }
+      // For scanned negatives, keep the scan's detected negative film and reading (matching the
+      // editor/panel) without leaking Fotufilm Desktop's user starting-film preference.
+      final base = negative && doc.edit['negative'] != null
+          ? editor.negatives.startingEdit(editor.blankEdit(null), doc.negativeScan, null)
+          : editor.blankEdit(null);
       base['seed'] = doc.edit['seed'];
       if (negative && doc.edit['negative'] != null) {
         base['negative'] = doc.edit['negative'];
@@ -399,10 +433,19 @@ class PanelSession {
   Future<void> _develop() async {
     final doc = editor.active;
     if (doc == null) return;
+    if (await _stopped()) {
+      _closing = true;
+      return;
+    }
     final path = '$folder/preview-${++_previews}.jpg';
     editor.error = null;
-    final saved = await editor.exporter.exportTo(doc, path,
-        type: 'image/jpeg', metadata: 'strip', title: 'Preview', maxEdge: previewEdge);
+    final saved = await _watchingCancel(() => editor.exporter.exportTo(doc, path,
+        type: 'image/jpeg', metadata: 'strip', title: 'Preview', maxEdge: previewEdge));
+    if (_closing) {
+      final file = File(path);
+      if (await file.exists()) await file.delete();
+      return;
+    }
     if (saved == null) {
       _error = editor.error ?? 'The picture could not be developed.';
       return;
@@ -432,6 +475,14 @@ class PanelSession {
       if (i > 0) {
         await _open(photo);
         doc = editor.documents.where((d) => d.path == photo.source).firstOrNull;
+        if (await _stopped()) {
+          _closing = true;
+          if (doc != null && doc != shown) {
+            final idx = editor.documents.indexOf(doc);
+            if (idx >= 0) await editor.closeDocument(idx);
+          }
+          break;
+        }
         if (doc != null && editor.active == doc) {
           final ownNegative = doc.edit['negative'];
           final panelNegative = edit['negative'];

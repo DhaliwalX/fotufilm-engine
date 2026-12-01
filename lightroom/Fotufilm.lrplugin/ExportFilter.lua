@@ -26,6 +26,10 @@ local supportedFormats = {
   PNG = 'image/png',
 }
 
+local unsupportedResizeMessage =
+  'Original/Negative input only supports Long Edge (or square W×H) pixel resizing. '
+  .. 'Choose Long Edge in pixels under Image Sizing, or switch Input to Lightroom Adjustments.'
+
 ExportFilter.exportPresetFields = {
   { key = 'fotufilmLookPath', default = '' },
   { key = 'fotufilmLookPreset', default = '' },
@@ -60,17 +64,18 @@ end
 -- Maps Lightroom's pixel resize constraint to a long-edge limit when bypassing Lightroom's render.
 -- Only exact long-edge pixel sizing (or a square width-and-height box) maps cleanly to `maxEdge`;
 -- other resize modes (short edge, asymmetric box, megapixels, percentage, physical units) return
--- nil (full size) and are noted in the Export dialog.
+-- nil, true so both the Export dialog and non-interactive exports reject them cleanly rather than
+-- silently exporting full size. Lightroom's own default for `LR_size_resizeType` is `'wh'`.
 local function resizeMaxEdge(settings)
   if not settings.LR_size_doConstrain then return nil, false end
   if settings.LR_size_units and settings.LR_size_units ~= 'pixels' then return nil, true end
-  local kind = settings.LR_size_resizeType or 'longEdge'
+  local kind = settings.LR_size_resizeType or 'wh'
   local w = tonumber(settings.LR_size_maxWidth) or 0
   local h = tonumber(settings.LR_size_maxHeight) or 0
   if kind == 'longEdge' then
     local edge = math.max(w, h)
     if edge >= 1 then return math.floor(edge + 0.5), false end
-    return nil, false
+    return nil, true
   end
   if kind == 'wh' and w >= 1 and w == h then
     return math.floor(w + 0.5), false
@@ -79,8 +84,11 @@ local function resizeMaxEdge(settings)
 end
 
 -- Tracks the last `LR_cantExportBecause` string we set per property table so we never clear a
--- block reason written by another export filter.
+-- block reason written by another export filter, and tracks which dialogs are currently active so
+-- observers never re-assert a block after `endDialog`.
 local ownedBlockReasons = setmetatable({}, { __mode = 'k' })
+local activeDialogs = setmetatable({}, { __mode = 'k' })
+local observedDialogs = setmetatable({}, { __mode = 'k' })
 
 local function setBlockReason(propertyTable, reason)
   if reason then
@@ -94,8 +102,15 @@ local function setBlockReason(propertyTable, reason)
 end
 
 local function refreshDialog(propertyTable)
+  if not activeDialogs[propertyTable] then return end
   local path = type(propertyTable.fotufilmLookPath) == 'string' and propertyTable.fotufilmLookPath or ''
   propertyTable.fotufilmLookFileName = path ~= '' and LrPathUtils.leafName(path) or 'No look selected'
+
+  local input = propertyTable.fotufilmInput or 'adjusted'
+  local maxEdge, unsupportedResize = nil, false
+  if input ~= 'adjusted' then
+    maxEdge, unsupportedResize = resizeMaxEdge(propertyTable)
+  end
 
   local look, err = Look.read(path)
   if look then
@@ -114,12 +129,10 @@ local function refreshDialog(propertyTable)
       propertyTable.fotufilmLookSummary = propertyTable.fotufilmLookError
     else
       local summary = Look.summary(look, found.name)
-      local input = propertyTable.fotufilmInput or 'adjusted'
-      if input ~= 'adjusted' then
-        local _, unsupportedResize = resizeMaxEdge(propertyTable)
-        if unsupportedResize then
-          summary = summary .. ' · Only Long Edge pixel sizing applies to Original/Negative input.'
-        end
+      if unsupportedResize then
+        summary = unsupportedResizeMessage
+      elseif maxEdge and propertyTable.LR_size_doNotEnlarge == false then
+        summary = summary .. ' · Long Edge limit never enlarges smaller photos.'
       end
       propertyTable.fotufilmLookSummary = summary
       propertyTable.fotufilmLookError = nil
@@ -141,12 +154,15 @@ local function refreshDialog(propertyTable)
       'Fotufilm supports JPEG, TIFF, and PNG exports. Choose one under File Settings.')
   elseif propertyTable.fotufilmLookError then
     setBlockReason(propertyTable, propertyTable.fotufilmLookError)
+  elseif unsupportedResize then
+    setBlockReason(propertyTable, unsupportedResizeMessage)
   else
     setBlockReason(propertyTable, nil)
   end
 end
 
 function ExportFilter.startDialog(propertyTable)
+  activeDialogs[propertyTable] = true
   if propertyTable.fotufilmLookPath == nil or propertyTable.fotufilmLookPath == '' then
     local prefs = LrPrefs.prefsForPlugin()
     if type(prefs.lastLookPath) == 'string' and prefs.lastLookPath ~= ''
@@ -158,17 +174,21 @@ function ExportFilter.startDialog(propertyTable)
       end
     end
   end
-  for _, key in ipairs {
-    'fotufilmLookPath', 'fotufilmLookPreset', 'fotufilmInput',
-    'LR_format', 'LR_size_doConstrain', 'LR_size_resizeType', 'LR_size_units',
-    'LR_size_maxWidth', 'LR_size_maxHeight',
-  } do
-    propertyTable:addObserver(key, refreshDialog)
+  if not observedDialogs[propertyTable] then
+    observedDialogs[propertyTable] = true
+    for _, key in ipairs {
+      'fotufilmLookPath', 'fotufilmLookPreset', 'fotufilmInput',
+      'LR_format', 'LR_size_doConstrain', 'LR_size_resizeType', 'LR_size_units',
+      'LR_size_maxWidth', 'LR_size_maxHeight', 'LR_size_doNotEnlarge',
+    } do
+      propertyTable:addObserver(key, refreshDialog)
+    end
   end
   refreshDialog(propertyTable)
 end
 
 function ExportFilter.endDialog(propertyTable)
+  activeDialogs[propertyTable] = nil
   setBlockReason(propertyTable, nil)
 end
 
@@ -184,8 +204,10 @@ function ExportFilter.sectionForFilterInDialog(f, propertyTable)
         action = function()
           local chosen = Look.chooseFile()
           if chosen then
-            propertyTable.fotufilmLookPreset = ''
+            local chosenLook = Look.read(chosen)
+            local first = chosenLook and select(2, Look.presetItems(chosenLook)) or ''
             propertyTable.fotufilmLookPath = chosen
+            propertyTable.fotufilmLookPreset = first
             local prefs = LrPrefs.prefsForPlugin()
             prefs.lastLookPath = chosen
           end
@@ -265,14 +287,27 @@ function ExportFilter.postProcessRenderedPhotos(functionContext, filterContext)
   end
   local presetName = chosenPreset.name
 
-  local exportContext = filterContext.exportContext
-  local function isCanceled()
-    return exportContext ~= nil and exportContext.isCanceled ~= nil and exportContext:isCanceled()
+  local maxEdge, unsupportedResize = nil, false
+  if input ~= 'adjusted' then
+    maxEdge, unsupportedResize = resizeMaxEdge(settings)
+    if unsupportedResize then
+      failAll(unsupportedResizeMessage)
+      return
+    end
   end
 
-  local folder = RoundTrip.requestFolder()
+  -- Lazily allocate staging and session folders so video-only exports leave nothing on disk, and
+  -- track loop completion so Lightroom cancellation/abort always signals `session.cancel()`.
+  local stagingFolder = nil
+  local function ensureStagingFolder()
+    if not stagingFolder then stagingFolder = RoundTrip.requestFolder() end
+    return stagingFolder
+  end
+
   local tempFiles = {}
-  local session, sessionFailed
+  local session, sessionFailed = nil, nil
+  local consecutiveDeaths = 0
+  local completed = false
   local function trackTemp(path)
     if path then tempFiles[path] = true end
   end
@@ -281,30 +316,46 @@ function ExportFilter.postProcessRenderedPhotos(functionContext, filterContext)
     tempFiles[path] = nil
     if LrFileUtils.exists(path) then LrFileUtils.delete(path) end
   end
+  local function removeFolder(dir)
+    if dir and LrFileUtils.exists(dir) then LrFileUtils.delete(dir) end
+  end
 
   if functionContext and functionContext.addCleanupHandler then
     functionContext:addCleanupHandler(function()
       if session then
-        if isCanceled() then session.cancel() else session.close() end
+        local sessionFolder = session.folder
+        if completed then
+          session.close()
+          if session.waitExit(2) then removeFolder(sessionFolder) end
+        else
+          session.cancel()
+          if session.waitExit(1) then removeFolder(sessionFolder) end
+        end
+        session = nil
       end
       for path in pairs(tempFiles) do
         if LrFileUtils.exists(path) then LrFileUtils.delete(path) end
       end
       tempFiles = {}
+      removeFolder(stagingFolder)
+      stagingFolder = nil
     end)
   end
 
-  -- Lazily start Fotufilm on the first still photo so video-only exports launch nothing and slow
-  -- initial upstream renders never sit on an idle session.
+  -- Lazily starts Fotufilm on the first still photo, and transparently restarts a fresh session
+  -- after an isolated crash/timeout so one poison file does not fail the rest of the batch (capped
+  -- at 2 consecutive crashes without a success to avoid infinite respawn loops).
   local function ensureSession()
-    if session then return session end
+    if session and not session.isClosed() then return session end
+    if session and session.isClosed() then
+      if session.waitExit(1) then removeFolder(session.folder) end
+      session = nil
+    end
     if sessionFailed then return nil, sessionFailed end
     local opened, err = Look.openSession {
       lookPath = lookPath,
       preset = presetName,
       kind = input == 'negative' and 'negative' or 'film',
-      folder = folder,
-      isCanceled = isCanceled,
     }
     if not opened then
       sessionFailed = err == 'notInstalled'
@@ -316,18 +367,36 @@ function ExportFilter.postProcessRenderedPhotos(functionContext, filterContext)
     return session
   end
 
+  local function developPhoto(item)
+    local activeSession, openErr = ensureSession()
+    if not activeSession then return false, openErr end
+    local ok, problem, sessionDead = activeSession.develop(item)
+    if ok then
+      consecutiveDeaths = 0
+      return true
+    end
+    if sessionDead then
+      if activeSession.waitExit(1) then removeFolder(activeSession.folder) end
+      session = nil
+      consecutiveDeaths = consecutiveDeaths + 1
+      if consecutiveDeaths >= 2 then
+        sessionFailed = tostring(problem)
+      end
+    end
+    return false, problem
+  end
+
   local quality = mimeType == 'image/jpeg' and jpegQuality(settings) or nil
   local metadata = metadataPolicy(settings, input)
-  local maxEdge = input ~= 'adjusted' and resizeMaxEdge(settings) or nil
   local upstreamCount = 0
 
   local renditionOptions = {
     plugin = _PLUGIN,
     renditionsToSatisfy = filterContext.renditionsToSatisfy,
-    stopIfCanceled = true,
     filterSettings = function(renditionToSatisfy, exportSettings)
       if renditionToSatisfy.photo:getRawMetadata('isVideo') then return nil end
       upstreamCount = upstreamCount + 1
+      local dir = ensureStagingFolder()
       if input == 'adjusted' then
         exportSettings.LR_format = 'TIFF'
         exportSettings.LR_tiff_compressionMethod = 'compressionMethod_None'
@@ -335,7 +404,7 @@ function ExportFilter.postProcessRenderedPhotos(functionContext, filterContext)
         exportSettings.LR_export_bitDepth = 16
         exportSettings.LR_export_colorSpace = 'ProPhotoRGB'
         exportSettings.LR_outputSharpeningOn = false
-        local path = LrPathUtils.child(folder, 'upstream-' .. upstreamCount .. '.tif')
+        local path = LrPathUtils.child(dir, 'upstream-' .. upstreamCount .. '.tif')
         trackTemp(path)
         return path
       end
@@ -350,7 +419,7 @@ function ExportFilter.postProcessRenderedPhotos(functionContext, filterContext)
       exportSettings.LR_size_maxHeight = 64
       exportSettings.LR_outputSharpeningOn = false
       exportSettings.LR_embeddedMetadataOption = 'copyrightOnly'
-      local stub = LrPathUtils.child(folder, 'stub-' .. upstreamCount .. '.jpg')
+      local stub = LrPathUtils.child(dir, 'stub-' .. upstreamCount .. '.jpg')
       trackTemp(stub)
       return stub
     end,
@@ -358,16 +427,22 @@ function ExportFilter.postProcessRenderedPhotos(functionContext, filterContext)
 
   local stagedCount = 0
   for sourceRendition, renditionToSatisfy in filterContext:renditions(renditionOptions) do
+    if session and not session.isClosed() then session.touch() end
     local photo = renditionToSatisfy.photo
     local destination = renditionToSatisfy.destinationPath
     local name = LrPathUtils.leafName(photo:getRawMetadata('path') or destination)
 
     if photo:getRawMetadata('isVideo') then
       local ok, pathOrMessage = sourceRendition:waitForRender()
-      -- Lightroom Classic before 14.1 could return false from waitForRender() on videos even when
-      -- the video file succeeded; only fail when the destination file was not written.
-      if not ok and not LrFileUtils.exists(destination) then
-        renditionToSatisfy:renditionIsDone(false, pathOrMessage)
+      -- Lightroom Classic can return (false, nil) from waitForRender() on videos even when the
+      -- video exported cleanly; only tolerate that quirk when no error reason was returned and
+      -- the exported video exists.
+      if not ok then
+        local harmlessQuirk = (pathOrMessage == nil or pathOrMessage == '')
+          and LrFileUtils.exists(destination)
+        if not harmlessQuirk then
+          renditionToSatisfy:renditionIsDone(false, pathOrMessage or 'Video export failed.')
+        end
       end
     elseif input == 'original' or input == 'negative' then
       local _, stubPath = sourceRendition:waitForRender()
@@ -376,26 +451,21 @@ function ExportFilter.postProcessRenderedPhotos(functionContext, filterContext)
       if not sourcePath or not LrFileUtils.exists(sourcePath) then
         renditionToSatisfy:renditionIsDone(false, name .. ' is missing or offline.')
       else
-        local activeSession, openErr = ensureSession()
-        if not activeSession then
-          renditionToSatisfy:renditionIsDone(false, openErr)
+        local ok, problem = developPhoto {
+          source = sourcePath,
+          result = destination,
+          name = name,
+          negative = input == 'negative',
+          type = mimeType,
+          quality = quality,
+          metadata = metadata,
+          maxEdge = maxEdge,
+          overwrite = true,
+        }
+        if ok then
+          renditionToSatisfy:renditionIsDone(true)
         else
-          local ok, problem = activeSession.develop({
-            source = sourcePath,
-            result = destination,
-            name = name,
-            negative = input == 'negative',
-            type = mimeType,
-            quality = quality,
-            metadata = metadata,
-            maxEdge = maxEdge,
-            overwrite = true,
-          }, isCanceled)
-          if ok then
-            renditionToSatisfy:renditionIsDone(true)
-          else
-            renditionToSatisfy:renditionIsDone(false, problem)
-          end
+          renditionToSatisfy:renditionIsDone(false, problem)
         end
       end
     else
@@ -412,9 +482,9 @@ function ExportFilter.postProcessRenderedPhotos(functionContext, filterContext)
           stagedCount = stagedCount + 1
           local ext = LrPathUtils.extension(sourcePath)
           if not ext or ext == '' then ext = 'tif' end
-          local staged = LrPathUtils.child(folder, 'staged-' .. stagedCount .. '.' .. ext)
+          local staged = LrPathUtils.child(ensureStagingFolder(), 'staged-' .. stagedCount .. '.' .. ext)
           local moved, moveErr = LrFileUtils.move(sourcePath, staged)
-          if moved == false then
+          if not moved then
             stageErr = 'Could not stage rendered file for Fotufilm: ' .. tostring(moveErr)
           else
             trackTemp(staged)
@@ -425,34 +495,36 @@ function ExportFilter.postProcessRenderedPhotos(functionContext, filterContext)
         if stageErr then
           renditionToSatisfy:renditionIsDone(false, stageErr)
         else
-          local activeSession, openErr = ensureSession()
-          if not activeSession then
-            if cleanupSource then deleteTemp(sourcePath) end
-            renditionToSatisfy:renditionIsDone(false, openErr)
+          local developed, problem = developPhoto {
+            source = sourcePath,
+            result = destination,
+            name = name,
+            negative = false,
+            type = mimeType,
+            quality = quality,
+            metadata = metadata,
+            overwrite = true,
+          }
+          if cleanupSource then deleteTemp(sourcePath) end
+          if developed then
+            renditionToSatisfy:renditionIsDone(true)
           else
-            local developed, problem = activeSession.develop({
-              source = sourcePath,
-              result = destination,
-              name = name,
-              negative = false,
-              type = mimeType,
-              quality = quality,
-              metadata = metadata,
-              overwrite = true,
-            }, isCanceled)
-            if cleanupSource then deleteTemp(sourcePath) end
-            if developed then
-              renditionToSatisfy:renditionIsDone(true)
-            else
-              renditionToSatisfy:renditionIsDone(false, problem)
-            end
+            renditionToSatisfy:renditionIsDone(false, problem)
           end
         end
       end
     end
   end
 
-  if session then session.close() end
+  completed = true
+  if session then
+    local sessionFolder = session.folder
+    session.close()
+    if session.waitExit(2) then removeFolder(sessionFolder) end
+    session = nil
+  end
+  removeFolder(stagingFolder)
+  stagingFolder = nil
 end
 
 return ExportFilter

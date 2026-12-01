@@ -11,6 +11,7 @@ import 'package:fotufilm_flutter/model/edit_settings.dart';
 import 'package:fotufilm_flutter/model/editor.dart';
 import 'package:fotufilm_flutter/model/panel_controls.dart';
 import 'package:fotufilm_flutter/model/panel_session.dart';
+import 'package:fotufilm_flutter/model/saved_edits.dart';
 
 /// An engine that opens any path, returns a stable file identity, supports film-suggestion calls,
 /// and optionally pauses background exports so tests can exercise mid-export cancellation.
@@ -26,10 +27,10 @@ class _Engine implements EngineConnection {
   Future<EngineReply> call(String method,
       [Map<String, dynamic> params = const {}, Uint8List? payload]) async {
     if (method == 'prepare') {
-      final gold = _gold();
+      final stocks = [_gold(), _portra(), _slide()];
       return EngineReply(<String, dynamic>{
-        'stocks': [gold['id']],
-        'catalogue': [gold],
+        'stocks': [for (final s in stocks) s['id']],
+        'catalogue': stocks,
       }, null);
     }
     if (method == 'importPath') {
@@ -39,7 +40,18 @@ class _Engine implements EngineConnection {
         'naturalWidth': 600,
         'naturalHeight': 400,
         'identity': 'id-${path.split('/').last}',
-        if (params['negative'] == true) 'negative': <String, dynamic>{'reading': 2},
+        if (params['negative'] == true)
+          'negative': <String, dynamic>{
+            'reading': 2,
+            if (path.endsWith('detected-scan.ARW'))
+              'suggestions': [
+                {
+                  'films': [
+                    {'id': 'portra400', 'name': 'Portra 400'},
+                  ],
+                },
+              ],
+          },
       }, null);
     }
     if (method == 'suggestFilm') {
@@ -113,6 +125,44 @@ Json _gold() => {
         'media': {
           'screen': <String, dynamic>{'screenConversion': true},
           'paper': <String, dynamic>{},
+        },
+      },
+    };
+
+Json _portra() => {
+      'id': 'portra400',
+      'name': 'Portra 400',
+      'filmMedium': 'paper',
+      'defaultMedium': 'screen',
+      'readsNegative': true,
+      'available': ['halation'],
+      'media': [
+        {'id': 'screen', 'name': 'Digital Reference', 'screenConversions': true},
+        {'id': 'paper', 'name': 'Paper'},
+      ],
+      'profile': {
+        'media': {
+          'screen': <String, dynamic>{'screenConversion': true},
+          'paper': <String, dynamic>{},
+        },
+      },
+    };
+
+Json _slide() => {
+      'id': 'velvia50',
+      'name': 'Velvia 50',
+      'filmMedium': 'slide',
+      'defaultMedium': 'screen',
+      'readsNegative': false,
+      'available': ['halation'],
+      'media': [
+        {'id': 'screen', 'name': 'Digital Reference', 'screenConversions': true},
+        {'id': 'slide', 'name': 'Projected Slide'},
+      ],
+      'profile': {
+        'media': {
+          'screen': <String, dynamic>{'screenConversion': true},
+          'slide': <String, dynamic>{},
         },
       },
     };
@@ -321,6 +371,45 @@ void main() {
 
       command(5, {'close': true});
       await serving;
+      editor.keptEdits.flush();
+      expect(editor.settings.get<String>('keptEdit:id-a.ARW'), isNotNull,
+          reason: 'regular panel sessions keep the edit on the original file');
+    });
+
+    test('cancels an in-flight panel Apply immediately while preserving already-saved photos',
+        () async {
+      session = PanelSession(editor, request(['a.ARW', 'b.ARW']));
+      final serving = session.serve();
+      await answer(0);
+
+      engine.holdExports = true;
+      command(1, {'apply': true});
+      // Wait for photo 1 export to start, then let it finish.
+      for (var i = 0; i < 100 && engine.pendingExport == null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      final firstParams = engine.exports.last;
+      final firstCompleter = engine.pendingExport!;
+      engine.pendingExport = null;
+      File(firstParams['path'] as String).writeAsStringSync('developed-a');
+      firstCompleter.complete(EngineReply(<String, dynamic>{'path': firstParams['path']}, null));
+
+      // Wait for photo 2 export to be in flight, then write the cancel marker.
+      for (var i = 0; i < 100 && engine.pendingExport == null; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      expect(engine.pendingExport, isNotNull);
+      File(at('cancel')).writeAsStringSync('1');
+      await serving;
+
+      expect(engine.cancelCount, greaterThan(0));
+      expect(File(at('a-Fotufilm.tif')).existsSync(), isTrue,
+          reason: 'photo completed before cancel stays');
+      expect(File(at('b-Fotufilm.tif')).existsSync(), isFalse,
+          reason: 'in-flight photo is aborted with no orphan file');
+      final finalState = jsonDecode(File(at('state.json')).readAsStringSync()) as Json;
+      expect(finalState['status'], 'canceled');
+      expect(finalState['saved'], [at('a-Fotufilm.tif')]);
     });
 
     test('a negative opens as one and keeps its reading through Reset', () async {
@@ -407,12 +496,16 @@ void main() {
       // Pre-existing kept edit on a.ARW (matching engine identity `id-a.ARW`) and autoFilm must
       // not leak into or be overwritten by export mode.
       editor.settings.set('autoFilm', true);
-      editor.settings.set('keptEdit:id-a.ARW', '{"stock":null}');
+      final priorEdit = defaultEdit(editor.catalogue, 'portra400', 'paper');
+      (priorEdit['params'] as Map)['ev'] = 2.5;
+      final priorText = editText(priorEdit);
+      editor.settings.set('keptEdit:id-a.ARW', priorText);
 
       final session = PanelSession(editor, exportRequest(lookPath, preset: 'Cool Gold'));
       final serving = session.serve();
 
       var state = await answer(0);
+      expect(editor.keptEdits.paused, isTrue, reason: 'export mode pauses kept edits');
       expect(state['status'], 'ready');
       expect(state['pid'], pid);
       expect(state['error'], isNull);
@@ -479,39 +572,74 @@ void main() {
 
       command(4, {'close': true});
       await serving;
-      // Wait past any kept-edit debounce window and verify zero side effects on Fotufilm state.
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(editor.settings.get<String>('keptEdit:id-a.ARW'), '{"stock":null}');
+      editor.keptEdits.flush();
+      expect(editor.settings.get<String>('keptEdit:id-a.ARW'), priorText);
       expect(editor.settings.get<String>('keptEdit:id-b.ARW'), isNull);
       expect(engine.suggestionCalls, isEmpty,
           reason: 'export mode never runs suggestFilm or recordFilmChoice');
     });
 
-    test('develops scanned negatives in export mode while preserving their negative reading',
+    test('develops scanned negatives in export mode while preserving detected film and reading',
         () async {
-      final edit = defaultEdit(editor.catalogue, 'gold200', 'paper');
+      // 1. Look without a film section keeps the scan's detected negative film (portra400),
+      //    not null, and ignores Fotufilm Desktop's user startingFilm preference.
+      editor.settings.set('startingFilm', 'gold200');
+      final expOnly = defaultEdit(editor.catalogue, null);
+      (expOnly['params'] as Map)['ev'] = 0.5;
+      final slideEdit = defaultEdit(editor.catalogue, 'velvia50', 'slide');
       final lookPath = writeLook('neg.fotufilmlook', [
-        Preset('1', 'Gold Print', CopiedSettings(['filmStock', 'printPaper'], edit)),
+        Preset('1', 'Exposure Only', CopiedSettings(['lightExposure'], expOnly)),
+        Preset('2', 'Slide Film', CopiedSettings(['filmStock'], slideEdit)),
       ]);
-      final session = PanelSession(editor, exportRequest(lookPath, kind: 'negative'));
-      final serving = session.serve();
+
+      var session = PanelSession(
+          editor, exportRequest(lookPath, preset: 'Exposure Only', kind: 'negative'));
+      var serving = session.serve();
       await answer(0);
 
       command(1, {
         'develop': {
-          'source': at('scan.ARW'),
-          'result': at('scan-Fotufilm.tif'),
-          'name': 'scan.ARW',
+          'source': at('detected-scan.ARW'),
+          'result': at('scan-exp.tif'),
+          'name': 'detected-scan.ARW',
           'negative': true,
           'type': 'image/tiff',
         },
       });
-      final state = await answer(1);
+      var state = await answer(1);
       expect(state['error'], isNull);
       expect((engine.exports.last['edit'] as Map)['negative'], isNotNull);
-      expect((engine.exports.last['edit'] as Map)['stock'], 'gold200');
-      expect(File(at('scan-Fotufilm.tif')).existsSync(), isTrue);
+      expect((engine.exports.last['edit'] as Map)['stock'], 'portra400',
+          reason: 'look with no film section keeps the scan\'s detected negative film');
+      expect(((engine.exports.last['edit'] as Map)['params'] as Map)['ev'], 0.5);
+      expect(File(at('scan-exp.tif')).existsSync(), isTrue);
+      command(2, {'close': true});
+      await serving;
 
+      // 2. Look with a slide film (readsNegative: false) falls back to the scan's detected film
+      //    rather than dropping to null.
+      for (final f in folder.listSync().whereType<File>()) {
+        if (f.path.contains('command-') || f.path.endsWith('state.json')) f.deleteSync();
+      }
+      session = PanelSession(editor, exportRequest(lookPath, preset: 'Slide Film', kind: 'negative'));
+      serving = session.serve();
+      await answer(0);
+
+      command(1, {
+        'develop': {
+          'source': at('detected-scan.ARW'),
+          'result': at('scan-slide.tif'),
+          'name': 'detected-scan.ARW',
+          'negative': true,
+          'type': 'image/tiff',
+        },
+      });
+      state = await answer(1);
+      expect(state['error'], isNull);
+      expect((engine.exports.last['edit'] as Map)['negative'], isNotNull);
+      expect((engine.exports.last['edit'] as Map)['stock'], 'portra400',
+          reason: 'non-negative film in look falls back to detected negative film, not null');
+      expect(File(at('scan-slide.tif')).existsSync(), isTrue);
       command(2, {'close': true});
       await serving;
     });
@@ -589,8 +717,15 @@ void main() {
       expect((state['controls'] as List).cast<Json>().firstWhere((c) => c['id'] == 'stock')['value'],
           'none');
 
-      command(1, {'apply': true});
+      command(1, {
+        'set': {'stock': 'gold200', 'param:ev': 1.25},
+      });
       state = await answer(1);
+      expect((state['controls'] as List).cast<Json>().firstWhere((c) => c['id'] == 'stock')['value'],
+          'gold200');
+
+      command(2, {'apply': true});
+      state = await answer(2);
       // Wait for status == 'done'.
       for (var i = 0; i < 200 && state['status'] != 'done'; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 10));
@@ -600,10 +735,14 @@ void main() {
       expect(state['saved'], [at('shared-Fotufilm.tif'), at('shared-Fotufilm-2.tif')]);
       expect(File(at('shared-Fotufilm.tif')).existsSync(), isTrue);
       expect(File(at('shared-Fotufilm-2.tif')).existsSync(), isTrue);
+      // Wait past the 400 ms KeptEdits debounce AND flush explicitly: if keptEdits.paused were
+      // not set, the `set` command above would have persisted `keptEdit:id-shared.tif`.
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+      editor.keptEdits.flush();
       expect(editor.settings.get<String>('keptEdit:id-shared.tif'), isNull,
-          reason: 'temporarySources does not accumulate dead kept edits');
+          reason: 'temporarySources does not accumulate dead kept edits even after set + debounce');
 
-      command(2, {'close': true});
+      command(3, {'close': true});
       await serving;
     });
 

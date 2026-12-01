@@ -134,7 +134,15 @@ function BatchLook.run()
     local adjusted = chosen.input == 'adjusted'
     local negative = chosen.input == 'negative'
     local entries, skipped = RoundTrip.sendable(selected, adjusted)
-    local folder, session, progress
+    if #entries == 0 then
+      LrDialogs.message('No photos were processed',
+        #skipped > 0 and table.concat(skipped, '\n') or 'Select photos first.', 'info')
+      return
+    end
+
+    local stagingFolder = adjusted and RoundTrip.requestFolder() or nil
+    local session, progress
+    local completed = false
     local cleaned = false
 
     local function cleanupTempCopies()
@@ -145,25 +153,21 @@ function BatchLook.run()
           LrFileUtils.delete(entry.source)
         end
       end
+      if stagingFolder and LrFileUtils.exists(stagingFolder) then
+        LrFileUtils.delete(stagingFolder)
+      end
     end
 
     if context and context.addCleanupHandler then
       context:addCleanupHandler(function()
-        if session then session.close() end
+        if session then
+          if completed then session.close() else session.cancel() end
+          session = nil
+        end
         cleanupTempCopies()
         RoundTrip.release(entries)
         if progress then progress:done() end
       end)
-    end
-
-    if #entries > 0 then
-      folder = RoundTrip.requestFolder()
-      if adjusted then entries = RoundTrip.renderAdjusted(entries, folder, skipped) end
-    end
-    if #entries == 0 then
-      LrDialogs.message('No photos were processed',
-        #skipped > 0 and table.concat(skipped, '\n') or 'Select photos first.', 'info')
-      return
     end
 
     for _, entry in ipairs(entries) do
@@ -177,64 +181,143 @@ function BatchLook.run()
     progress:setCancelable(true)
     progress:setCaption('Starting Fotufilm…')
 
-    local err
-    session, err = Look.openSession {
-      lookPath = chosen.lookPath,
-      preset = chosen.preset,
-      kind = negative and 'negative' or 'film',
-      folder = folder,
-      isCanceled = function() return progress:isCanceled() end,
-    }
-    if not session then
-      progress:done()
-      progress = nil
-      cleanupTempCopies()
-      RoundTrip.release(entries)
-      if err == 'notInstalled' then
-        RoundTrip.notInstalled()
-      elseif err ~= 'canceled' then
-        LrDialogs.message('Fotufilm could not apply the look', err, 'warning')
+    local isCanceled = function() return progress:isCanceled() end
+    local openedOnce, consecutiveDeaths = false, 0
+
+    local function ensureSession()
+      if session and not session.isClosed() then return session end
+      session = nil
+      local opened, err = Look.openSession {
+        lookPath = chosen.lookPath,
+        preset = chosen.preset,
+        kind = negative and 'negative' or 'film',
+        isCanceled = isCanceled,
+      }
+      if not opened then return nil, err end
+      openedOnce = true
+      session = opened
+      return session
+    end
+
+    -- For Original/Negative inputs, open Fotufilm up front; for Adjusted input, stream one
+    -- rendered 16-bit TIFF at a time so temp disk usage stays O(1) instead of the entire batch.
+    if not adjusted then
+      local opened, err = ensureSession()
+      if not opened then
+        completed = true
+        progress:done()
+        progress = nil
+        cleanupTempCopies()
+        RoundTrip.release(entries)
+        if err == 'notInstalled' then
+          RoundTrip.notInstalled()
+        elseif err ~= 'canceled' then
+          LrDialogs.message('Fotufilm could not apply the look', err, 'warning')
+        end
+        return
       end
-      return
     end
 
     local added, failed, uncatalogued = {}, {}, {}
+    local startupErr = nil
     for index, entry in ipairs(entries) do
       if progress:isCanceled() then
-        session.cancel()
+        if session then session.cancel() end
         break
       end
-      progress:setCaption('Developing ' .. entry.name .. ' (' .. index .. ' of ' .. #entries .. ')')
-      local ok, problem = session.develop({
-        source = entry.source,
-        result = entry.result,
-        name = entry.name,
-        negative = negative,
-        type = 'image/tiff',
-        metadata = 'preserve',
-        overwrite = false,
-      }, function() return progress:isCanceled() end)
-      if entry.source ~= entry.original and LrFileUtils.exists(entry.source) then
-        LrFileUtils.delete(entry.source)
+
+      local skipEntry = false
+      if adjusted then
+        progress:setCaption('Rendering ' .. entry.name .. ' (' .. index .. ' of ' .. #entries .. ')')
+        if session and not session.isClosed() then session.touch() end
+        local rendered = RoundTrip.renderAdjusted({ entry }, stagingFolder, skipped)
+        if #rendered == 0 then
+          RoundTrip.releaseResult(entry.result)
+          progress:setPortionComplete(index, #entries)
+          skipEntry = true
+        elseif progress:isCanceled() then
+          if entry.source ~= entry.original and LrFileUtils.exists(entry.source) then
+            LrFileUtils.delete(entry.source)
+          end
+          if session then session.cancel() end
+          break
+        end
       end
-      if ok then
-        local photo = RoundTrip.bringBack(catalog, entry)
-        if photo then added[#added + 1] = photo else uncatalogued[#uncatalogued + 1] = entry.result end
-        RoundTrip.releaseResult(entry.result)
-      elseif problem == 'canceled' then
-        break
-      else
-        failed[#failed + 1] = entry.name .. ': ' .. tostring(problem)
-        RoundTrip.releaseResult(entry.result)
+
+      if not skipEntry then
+        local activeSession, openErr = ensureSession()
+        if not activeSession then
+          if entry.source ~= entry.original and LrFileUtils.exists(entry.source) then
+            LrFileUtils.delete(entry.source)
+          end
+          if not openedOnce then
+            startupErr = openErr
+          elseif openErr ~= 'canceled' then
+            local remaining = #entries - index + 1
+            failed[#failed + 1] = tostring(openErr) .. ' (' .. remaining .. ' remaining photo'
+              .. (remaining == 1 and '' or 's') .. ' not processed.)'
+          end
+          break
+        end
+
+        progress:setCaption('Developing ' .. entry.name .. ' (' .. index .. ' of ' .. #entries .. ')')
+        local ok, problem, sessionDead = activeSession.develop({
+          source = entry.source,
+          result = entry.result,
+          name = entry.name,
+          negative = negative,
+          type = 'image/tiff',
+          metadata = 'preserve',
+          overwrite = false,
+        }, isCanceled)
+        if entry.source ~= entry.original and LrFileUtils.exists(entry.source) then
+          LrFileUtils.delete(entry.source)
+        end
+        if ok then
+          consecutiveDeaths = 0
+          local photo = RoundTrip.bringBack(catalog, entry)
+          if photo then added[#added + 1] = photo else uncatalogued[#uncatalogued + 1] = entry.result end
+          RoundTrip.releaseResult(entry.result)
+        elseif problem == 'canceled' then
+          break
+        else
+          failed[#failed + 1] = entry.name .. ': ' .. tostring(problem)
+          RoundTrip.releaseResult(entry.result)
+          if sessionDead then
+            session = nil
+            consecutiveDeaths = consecutiveDeaths + 1
+            if consecutiveDeaths >= 2 then
+              local remaining = #entries - index
+              if remaining > 0 then
+                failed[#failed + 1] = remaining .. ' remaining photo'
+                  .. (remaining == 1 and '' or 's') .. ' were not processed after Fotufilm stopped repeatedly.'
+              end
+              break
+            end
+          end
+        end
+        progress:setPortionComplete(index, #entries)
       end
-      progress:setPortionComplete(index, #entries)
     end
 
-    session.close()
+    completed = true
+    if session then
+      session.close()
+      session = nil
+    end
     cleanupTempCopies()
     RoundTrip.release(entries)
     progress:done()
     progress = nil
+
+    if startupErr then
+      if startupErr == 'notInstalled' then
+        RoundTrip.notInstalled()
+      elseif startupErr ~= 'canceled' then
+        LrDialogs.message('Fotufilm could not apply the look', startupErr, 'warning')
+      end
+      return
+    end
 
     if #added > 0 then catalog:setSelectedPhotos(added[1], added) end
     if #skipped > 0 then

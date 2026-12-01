@@ -120,6 +120,7 @@ local modules = {
     attachErrorDialogToFunctionContext = function() end,
     message = function(title, detail) state.messages[#state.messages + 1] = { title, detail } end,
     presentFloatingDialog = function(_, arguments)
+      if state.dialogThrows then error(state.dialogThrows) end
       state.panel = arguments
       arguments.onShow {
         toFront = function() end,
@@ -130,15 +131,42 @@ local modules = {
       }
     end,
   },
-  LrExportSession = function() error('the panel renders nothing itself') end,
+  LrExportSession = function(args)
+    local rendered = {}
+    return {
+      doExportOnCurrentTask = function()
+        local folder = args.exportSettings.LR_export_destinationPathPrefix
+        for index, photo in ipairs(args.photosToExport) do
+          local path = folder .. '/adjusted-' .. index .. '.tif'
+          write(path, 'adjusted 16-bit tiff')
+          state.adjustedPaths[#state.adjustedPaths + 1] = path
+          rendered[index] = {
+            photo = photo,
+            waitForRender = function() return true, path end,
+          }
+        end
+      end,
+      renditions = function()
+        local i = 0
+        return function()
+          i = i + 1
+          if rendered[i] then return i, rendered[i] end
+        end
+      end,
+    }
+  end,
   LrFileUtils = {
     exists = exists,
     createAllDirectories = function(path) shell('mkdir -p ' .. quoted(path)) end,
     delete = function(path) shell('rm -rf ' .. quoted(path)) end,
     readFile = read,
     move = function(from, to)
+      if state.moveFails then
+        if state.moveFailsOnce then state.moveFails = false end
+        return false, 'disk error'
+      end
       assert(not exists(to), 'a file is never moved over another')
-      assert(shell('mv ' .. quoted(from) .. ' ' .. quoted(to)) == 0)
+      return shell('mv ' .. quoted(from) .. ' ' .. quoted(to)) == 0
     end,
     directoryEntries = function(path)
       local listing = io.popen('ls ' .. quoted(path))
@@ -152,7 +180,18 @@ local modules = {
       end
     end,
   },
-  LrFunctionContext = { postAsyncTaskWithContext = function(_, task) task({}) end },
+  LrFunctionContext = {
+    postAsyncTaskWithContext = function(_, task)
+      local handlers = {}
+      local ctx = {
+        addCleanupHandler = function(_, fn) handlers[#handlers + 1] = fn end,
+      }
+      local ok, err = pcall(task, ctx)
+      for _, fn in ipairs(handlers) do fn() end
+      if not ok and not state.expectError then error(err, 0) end
+      if not ok then state.caughtError = err end
+    end,
+  },
   LrPathUtils = {
     parent = function(path) return path:match('^(.*)/[^/]+$') end,
     leafName = function(path) return path:match('([^/]+)$') end,
@@ -202,6 +241,7 @@ _PLUGIN = {}
 local Json = require 'Json'
 local Panel = require 'Panel'
 Panel.clock = function() return math.floor(state.clock) end
+Panel.processAlive = function() return fotufilm.running == true end
 
 -- ── Fotufilm ────────────────────────────────────────────────────────────────────────────────
 -- A film with an exposure, a halation kept as a share, a switch, and a control it does not
@@ -243,7 +283,7 @@ end
 local function answer(status, problem)
   fotufilm.revision = fotufilm.revision + 1
   local answered = {
-    revision = fotufilm.revision, seq = fotufilm.seq, status = status or 'ready',
+    revision = fotufilm.revision, seq = fotufilm.seq, pid = 4242, status = status or 'ready',
     preview = fotufilm.preview, controls = controls(),
     photo = { name = 'a.ARW', negative = false, count = #fotufilm.photos },
   }
@@ -292,6 +332,29 @@ function fotufilm.work()
     develop()
     answer()
   end
+  if fotufilm.applying then
+    if exists(fotufilm.folder .. '/cancel') then
+      fotufilm.canceled = true
+      fotufilm.applying = nil
+      answer('canceled')
+      fotufilm.running = false
+      return
+    end
+    local idx = fotufilm.applying
+    if idx <= #fotufilm.photos then
+      local photo = fotufilm.photos[idx]
+      write(photo.result, 'developed')
+      fotufilm.saved[#fotufilm.saved + 1] = photo.result
+      fotufilm.applying = idx + 1
+      if fotufilm.applying > #fotufilm.photos then
+        fotufilm.applying = nil
+        answer('done')
+      else
+        answer('Exporting ' .. fotufilm.photos[fotufilm.applying].name)
+      end
+      return
+    end
+  end
   local command = read(fotufilm.folder .. '/command-' .. (fotufilm.seq + 1) .. '.json')
   if not command then return end
   fotufilm.seq = fotufilm.seq + 1
@@ -308,14 +371,24 @@ function fotufilm.work()
     develop()
     answer()
   elseif command.apply then
-    for index, photo in ipairs(fotufilm.photos) do
-      answer('Exporting ' .. photo.name)
-      if not (state.failing and index == 2) then
-        write(photo.result, 'developed')
-        fotufilm.saved[#fotufilm.saved + 1] = photo.result
+    if state.stepApply then
+      -- Export photo 1 immediately and leave photo 2 for a later tick so the panel can cancel mid-Apply.
+      local firstPhoto = fotufilm.photos[1]
+      write(firstPhoto.result, 'developed')
+      fotufilm.saved[#fotufilm.saved + 1] = firstPhoto.result
+      fotufilm.applying = 2
+      answer('Exporting ' .. (fotufilm.photos[2] and fotufilm.photos[2].name or firstPhoto.name))
+    else
+      for index, photo in ipairs(fotufilm.photos) do
+        answer('Exporting ' .. photo.name)
+        if not (state.failing and index == 2) then
+          write(photo.result, 'developed')
+          fotufilm.saved[#fotufilm.saved + 1] = photo.result
+        end
       end
+      answer('done', state.failing and 'b.ARW was not exported.' or nil)
+      if state.exitImmediatelyOnDone then fotufilm.running = false end
     end
-    answer('done', state.failing and 'b.ARW was not exported.' or nil)
   end
 end
 
@@ -328,6 +401,7 @@ local first, second = newPhoto(photos .. '/a.ARW'), newPhoto(photos .. '/b.ARW')
 local function begin(selected, steps)
   state = {
     selected = selected, steps = steps or {}, catalogued = {}, messages = {}, commands = {},
+    adjustedPaths = {},
     slept = 0, clock = 0, installed = true, answers = true,
   }
 end
@@ -511,6 +585,93 @@ state.installed = false
 runPanel { kind = 'film' }
 equal(state.messages[1] and state.messages[1][1], 'Fotufilm Desktop could not be opened',
   'a Mac without Fotufilm is told to install it')
+
+-- Mid-Apply panel close with Lightroom adjustments: writes cancel marker, catalogues already-finished
+-- photo 1, skips photo 2, cleans up temporary 16-bit TIFFs, and releases reserved result paths.
+do
+  begin({ first, second }, {
+    function() button('Apply to 2 Photos').action() end,
+    -- Next tick: photo 1 has been written and saved in state.json while photo 2 is pending; close panel.
+    function() button('Cancel').action() end,
+  })
+  state.stepApply = true
+  runPanel { kind = 'film', adjusted = true }
+  check(exists(fotufilm.folder .. '/cancel') == 'file', 'mid-Apply close writes cancel marker')
+  check(fotufilm.canceled == true, 'Fotufilm observed cancel marker during Apply')
+  check(state.catalogued[photos .. '/a-Fotufilm-3.tif'] ~= nil,
+    'photo already finished before mid-Apply close is catalogued')
+  equal(state.catalogued[photos .. '/b-Fotufilm.tif'], nil,
+    'cancelled photo is not catalogued')
+  equal(#state.adjustedPaths, 2, 'adjusted mode rendered temp TIFFs')
+  for _, tempPath in ipairs(state.adjustedPaths) do
+    check(not exists(tempPath), 'adjusted temp TIFF cleaned up after mid-Apply cancel: ' .. tempPath)
+  end
+end
+
+-- Unexpected PID death while idle alerts the user rather than closing silently.
+do
+  begin({ first }, {
+    function()
+      fotufilm.running = false
+      state.clock = state.clock + 3
+    end,
+  })
+  runPanel { kind = 'film' }
+  check(state.panelClosed, 'panel closes when Fotufilm exits unexpectedly while idle')
+  equal(state.messages[1] and state.messages[1][1], 'Fotufilm stopped unexpectedly',
+    'alerts user when Fotufilm dies while idle instead of vanishing silently')
+end
+
+-- Final-state race: Fotufilm writes status=done and exits before the next poll; Panel still
+-- reads the final state and catalogues the completed photo.
+do
+  begin({ first }, {
+    function()
+      button('Apply').action()
+    end,
+  })
+  state.exitImmediatelyOnDone = true
+  runPanel { kind = 'film' }
+  check(state.catalogued[photos .. '/a-Fotufilm-4.tif'] ~= nil,
+    'final state written right before process exit is read and catalogued')
+  equal(#state.messages, 0, 'no false crash alert on clean done+exit')
+end
+
+-- Cleanup handler runs on thrown error: deletes temporary adjusted TIFFs, writes cancel, and
+-- releases reserved result names so the next run reuses the freed name.
+do
+  begin({ first })
+  state.dialogThrows = 'simulated UI error'
+  state.expectError = true
+  Panel.run { kind = 'film', adjusted = true }
+  check(state.caughtError ~= nil, 'error was caught after cleanup')
+  check(exists(fotufilm.folder .. '/cancel') == 'file', 'cleanup cancels hidden Fotufilm on error')
+  for _, tempPath in ipairs(state.adjustedPaths) do
+    check(not exists(tempPath), 'cleanup deletes temporary adjusted TIFF on error: ' .. tempPath)
+  end
+  -- Next run can reuse a-Fotufilm-5.tif (proving reserved name was released).
+  begin({ first }, { function() button('Cancel').action() end })
+  runPanel { kind = 'film' }
+  equal(Json.decode(read(fotufilm.request)).photos[1].result, photos .. '/a-Fotufilm-5.tif',
+    'cleanup released reserved result name after error')
+end
+
+-- Command move failure does not skip sequence numbers (no deadlock gap).
+do
+  begin({ first }, {
+    function()
+      state.moveFails = true
+      state.moveFailsOnce = true
+      state.props.v2 = 750
+    end,
+    function() end,
+    function() end,
+    function() button('Cancel').action() end,
+  })
+  runPanel { kind = 'film' }
+  check(fotufilm.taken[1] ~= nil and fotufilm.taken[1].set ~= nil,
+    'failed move retries on seq 1 without leaving a sequence gap')
+end
 
 shell('rm -rf ' .. quoted(root))
 if failures > 0 then

@@ -22,17 +22,19 @@ import 'ui/workspace/picture.dart';
 
 Future<void> main(List<String> arguments) async {
   WidgetsFlutterBinding.ensureInitialized();
-  final (catalogue, _, _, settings) =
-      await (Catalogue.load(), IconLibrary.load(), ColourConversion.load(), AppSettings.load())
-          .wait;
-  // What the previous desktop app kept comes over before the features read their settings.
-  importCefProfile(settings);
+  final (catalogue, _, _, settings, panel) = await (
+    Catalogue.load(),
+    IconLibrary.load(),
+    ColourConversion.load(),
+    AppSettings.load(),
+    HostWindow.panelRequest(),
+  ).wait;
+  // What the previous desktop app kept comes over before the features read their settings;
+  // hidden plug-in sessions skip migration and interactive background checks.
+  if (panel == null) importCefProfile(settings);
   final editor = EditorModel(catalogue, settings: settings);
   final boundary = GlobalKey();
   runApp(RepaintBoundary(key: boundary, child: FotufilmApp(editor: editor)));
-  // Check for a hidden plug-in session before launching interactive background checks (updates,
-  // plug-in offers, CEF migration, film-suggestion learning).
-  final panel = await HostWindow.panelRequest();
   await editor.start(headless: panel != null);
   if (panel != null) await PanelSession(editor, panel).run();
   unawaited(resolveCefEdits(editor));

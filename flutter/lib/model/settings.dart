@@ -31,9 +31,15 @@ class AppSettings extends ChangeNotifier {
   }
 
   /// Waits for every queued preference write to reach disk (important before `exit(0)`).
+  /// Never throws so shutdown paths always complete.
   Future<void> flush() async {
     while (_pendingWrites.isNotEmpty) {
-      await Future.wait([..._pendingWrites]);
+      final batch = [..._pendingWrites];
+      for (final write in batch) {
+        try {
+          await write;
+        } catch (_) {}
+      }
     }
   }
 

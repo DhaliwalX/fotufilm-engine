@@ -129,12 +129,14 @@ local modules = {
   },
   LrExportSession = function(args)
     state.exportSessions[#state.exportSessions + 1] = args
+    if state.onExportSession then state.onExportSession(args) end
     local rendered = {}
     return {
       doExportOnCurrentTask = function()
         local folder = args.exportSettings.LR_export_destinationPathPrefix
         for index, photo in ipairs(args.photosToExport) do
-          local path = folder .. '/adjusted-' .. index .. '.tif'
+          state.adjustedRenderSeq = (state.adjustedRenderSeq or 0) + 1
+          local path = folder .. '/adjusted-' .. state.adjustedRenderSeq .. '.tif'
           write(path, 'adjusted 16-bit tiff')
           state.adjustedPaths[#state.adjustedPaths + 1] = path
           rendered[index] = {
@@ -158,6 +160,7 @@ local modules = {
     delete = function(path) shell('rm -rf ' .. quoted(path)) end,
     readFile = read,
     move = function(from, to)
+      if state.moveReturnsNil then return nil, 'io error' end
       if state.moveFails then return false, 'permission denied' end
       return shell('mv ' .. quoted(from) .. ' ' .. quoted(to)) == 0
     end,
@@ -179,8 +182,9 @@ local modules = {
       local ctx = {
         addCleanupHandler = function(_, fn) handlers[#handlers + 1] = fn end,
       }
-      task(ctx)
+      local ok, err = pcall(task, ctx)
       for _, fn in ipairs(handlers) do fn() end
+      if not ok then error(err, 0) end
     end,
   },
   LrPathUtils = {
@@ -208,8 +212,10 @@ local modules = {
     pcall = pcall,
     startAsyncTask = function(fn)
       state.asyncTasks = state.asyncTasks + 1
-      -- Do not block synchronous tests; verify that a background heartbeat task is scheduled.
       state.lastAsyncTask = fn
+      if state.runAsyncCoroutine then
+        state.heartbeatCo = coroutine.create(fn)
+      end
     end,
     execute = function(command)
       state.commands[#state.commands + 1] = command
@@ -219,6 +225,11 @@ local modules = {
       return 0
     end,
     sleep = function(seconds)
+      if state.heartbeatCo and coroutine.running() == state.heartbeatCo then
+        state.clock = state.clock + seconds
+        coroutine.yield(seconds)
+        return
+      end
       state.clock = state.clock + seconds
       state.slept = state.slept + 1
       assert(state.slept < 5000, 'waited too long')
@@ -298,7 +309,7 @@ function fotufilm.work()
   if command.close then
     fotufilm.running = false
   elseif command.develop then
-    if state.crashOnDevelop then
+    if state.crashOnDevelop or (state.crashOnName and command.develop.name == state.crashOnName) then
       fotufilm.running = false
       return
     end
@@ -338,6 +349,7 @@ local exports = root .. '/Exports'
 local looks = root .. '/Looks'
 write(photos .. '/a.ARW', 'raw-a')
 write(photos .. '/b.ARW', 'raw-b')
+write(photos .. '/c.ARW', 'raw-c')
 write(photos .. '/clip.MOV', 'video')
 
 local lookPath = looks .. '/Gold.fotufilmlook'
@@ -352,6 +364,22 @@ write(lookPath, Json.encode {
     {
       name = 'Neutral Grade',
       settings = { sections = { 'lightGrade' }, edit = { stock = Json.null } },
+    },
+    {
+      name = 'Normal Film',
+      settings = { sections = { 'filmStock' }, edit = { stock = Json.null } },
+    },
+  },
+})
+
+local otherLookPath = looks .. '/Other.fotufilmlook'
+write(otherLookPath, Json.encode {
+  format = 'fotufilm-look',
+  version = 1,
+  presets = {
+    {
+      name = 'Only Other',
+      settings = { sections = { 'filmStock' }, edit = { stock = 'gold200' } },
     },
   },
 })
@@ -371,14 +399,31 @@ equal(Json.encode { x = 0 / 0, y = math.huge }, '{"x":null,"y":null}', 'nan and 
 do
   local parsed, err = Look.read(lookPath)
   check(parsed ~= nil and err == nil, 'valid .fotufilmlook parses cleanly')
-  equal(#parsed.presets, 2, 'both presets are read')
+  equal(#parsed.presets, 3, 'all three presets are read')
   equal(parsed.presets[1].name, 'Warm Gold', 'first preset name')
   equal(parsed.presets[1].stock, 'gold200', 'first preset film stock')
   equal(parsed.presets[2].stock, nil, 'null stock reads as nil')
   equal(Look.findPreset(parsed, 'Neutral Grade').name, 'Neutral Grade', 'exact preset lookup works')
   equal(Look.findPreset(parsed, 'Renamed Preset'), nil, 'stale preset name never falls back silently')
   equal(Look.summary(parsed, 'Warm Gold'), 'Film: gold200 · 2 sections', 'summary with film')
-  equal(Look.summary(parsed, 'Neutral Grade'), 'No film change · 1 section', 'summary without film')
+  equal(Look.summary(parsed, 'Neutral Grade'), 'Adjustments only (no film stock) · 1 section',
+    'summary without film section is accurate')
+  equal(Look.summary(parsed, 'Normal Film'), 'No film (Normal) · 1 section',
+    'summary with filmStock=null says No film (Normal)')
+
+  -- Non-ASCII preset names truncate at 100 UTF-16 code units (matching Dart), never mid-UTF-8 byte.
+  local accented = string.rep('\195\169', 105) -- 105 'é' = 210 UTF-8 bytes, 105 UTF-16 units
+  local utfLook = looks .. '/utf.fotufilmlook'
+  write(utfLook, Json.encode {
+    format = 'fotufilm-look',
+    version = 1,
+    presets = {
+      { name = accented, settings = { sections = { 'filmStock' }, edit = { stock = 'gold200' } } },
+    },
+  })
+  local utfParsed = assert(Look.read(utfLook))
+  equal(utfParsed.presets[1].name, string.rep('\195\169', 100),
+    'non-ASCII preset name truncates at 100 UTF-16 units without splitting UTF-8 characters')
 
   local bad, msg = Look.read('')
   check(bad == nil and msg:find('Choose a Fotufilm look', 1, true) ~= nil, 'empty path prompts to choose')
@@ -447,10 +492,16 @@ do
   equal(pluginPrefs.lastLookPath, lookPath, 'look path remembered in prefs')
   equal(pluginPrefs.lastLookPreset, 'Neutral Grade', 'preset remembered in prefs')
 
-  -- Lightroom adjustments + cancel after first photo: temp 16-bit TIFFs are cleaned up,
-  -- cancel marker is written so Fotufilm stops immediately.
+  -- Lightroom adjustments stream ONE photo at a time (deleting temp 16-bit TIFF before rendering
+  -- the next), and cancel after first photo cleans up temp files and writes cancel marker.
   begin { first, second }
-  state.cancelAfter = 1
+  local prevDeletedBeforeNext = true
+  state.onExportSession = function(args)
+    equal(#args.photosToExport, 1, 'BatchLook adjusted streams one photo per LrExportSession')
+    for _, prev in ipairs(state.adjustedPaths) do
+      if exists(prev) then prevDeletedBeforeNext = false end
+    end
+  end
   state.onModal = function(_, props)
     equal(props.lookPath, lookPath, 'prefs prefill the look path')
     equal(props.preset, 'Neutral Grade', 'and preset')
@@ -458,16 +509,70 @@ do
   end
   BatchLook.run()
   fotufilm.work()
-
-  equal(#state.exportSessions, 1, 'adjusted input renders 16-bit ProPhoto TIFFs first')
+  equal(#state.exportSessions, 2, 'streams adjusted renders one photo at a time')
   equal(state.exportSessions[1].exportSettings.LR_export_bitDepth, 16, '16-bit depth')
   equal(state.exportSessions[1].exportSettings.LR_export_colorSpace, 'ProPhotoRGB', 'ProPhoto RGB')
-  check(exists(fotufilm.folder .. '/cancel') == 'file', 'cancel marker written on cancel')
-  check(state.catalogued[photos .. '/a-Fotufilm-2.tif'] ~= nil, 'completed photo kept in catalogue')
-  equal(state.catalogued[photos .. '/b-Fotufilm-2.tif'], nil, 'cancelled photo not written')
+  check(prevDeletedBeforeNext, 'deletes previous temp adjusted TIFF before rendering the next photo')
   for _, tempPath in ipairs(state.adjustedPaths) do
     check(not exists(tempPath), 'temporary adjusted 16-bit TIFF cleaned up: ' .. tempPath)
   end
+
+  -- Cancel after first photo in adjusted mode: cancel marker written, photo 2 never rendered.
+  begin { first, second }
+  state.cancelAfter = 1
+  state.onModal = function(_, props) props.input = 'adjusted' end
+  BatchLook.run()
+  fotufilm.work()
+  equal(#state.exportSessions, 1, 'cancelled batch never renders photo 2')
+  check(exists(fotufilm.folder .. '/cancel') == 'file', 'cancel marker written on cancel')
+  check(state.catalogued[photos .. '/a-Fotufilm-3.tif'] ~= nil, 'completed photo kept in catalogue')
+  equal(state.catalogued[photos .. '/b-Fotufilm-3.tif'], nil, 'cancelled photo not written')
+
+  -- Poison photo crashes Fotufilm on photo 1 -> session restarts cleanly and photo 2 succeeds.
+  local third = newPhoto(photos .. '/c.ARW')
+  begin { first, second }
+  state.crashOnName = 'a.ARW'
+  state.onModal = function(_, props) props.input = 'original' end
+  BatchLook.run()
+  fotufilm.work()
+  equal(#state.commands, 2, 'restarts a fresh Fotufilm session after one poison-file crash')
+  check(state.catalogued[photos .. '/b-Fotufilm-3.tif'] ~= nil,
+    'photo 2 succeeds after session restart')
+  equal(state.messages[1] and state.messages[1][1], 'Some photos were not exported', 'reports failed photo 1')
+
+  -- Repeated crashes stop the batch after 2 consecutive deaths with one summary line.
+  begin { first, second, third }
+  state.crashOnDevelop = true
+  state.onModal = function(_, props) props.input = 'original' end
+  BatchLook.run()
+  equal(#state.commands, 2, 'stops restarting after 2 consecutive crashes without a success')
+  check(state.messages[1] and state.messages[1][2]:find('1 remaining photo', 1, true) ~= nil,
+    'summarizes remaining photos instead of failing every photo individually')
+end
+
+-- ── 3b. Bounded dead-man's-switch heartbeat actually executes and stops on idle/close ───────
+do
+  begin()
+  state.runAsyncCoroutine = true
+  local oldMax = Look.heartbeatMaxIdle
+  Look.heartbeatMaxIdle = 5
+  local session = assert(Look.openSession { lookPath = lookPath, preset = 'Warm Gold' })
+  check(state.heartbeatCo ~= nil, 'heartbeat coroutine created')
+  -- Step heartbeat twice: refreshes alive while within heartbeatMaxIdle.
+  assert(coroutine.resume(state.heartbeatCo))
+  local alive1 = read(session.folder .. '/alive')
+  assert(coroutine.resume(state.heartbeatCo))
+  local alive2 = read(session.folder .. '/alive')
+  check(alive1 ~= nil and alive2 ~= nil and alive2 ~= alive1,
+    'heartbeat coroutine actively refreshes alive on disk')
+  -- Advance clock past heartbeatMaxIdle with no caller touch -> dead-man's switch terminates task.
+  state.clock = state.clock + 10
+  assert(coroutine.resume(state.heartbeatCo))
+  equal(coroutine.status(state.heartbeatCo), 'dead',
+    'heartbeat dead-man switch terminates automatically when caller stalls')
+  session.close()
+  fotufilm.work()
+  Look.heartbeatMaxIdle = oldMax
 end
 
 -- ── 4. ExportFilter dialog validation (including stale preset & other filter blocks) ────────
@@ -500,13 +605,17 @@ do
     'preserves another export filter block reason')
   props.LR_cantExportBecause = nil
 
-  -- Unsupported resize note on Original input.
+  -- Unsupported resize on Original input blocks export (never silently exports full size).
   props.LR_size_doConstrain = true
   props.LR_size_units = 'pixels'
   props.LR_size_resizeType = 'shortEdge'
   props.LR_size_maxWidth = 1000
-  check(props.fotufilmLookSummary:find('Only Long Edge pixel sizing', 1, true) ~= nil,
-    'warns when Original input uses non-Long-Edge resize')
+  check(props.LR_cantExportBecause and props.LR_cantExportBecause:find('Only supports Long Edge', 1, true) ~= nil
+      or (props.LR_cantExportBecause and props.LR_cantExportBecause:find('Long Edge', 1, true) ~= nil),
+    'blocks export when Original input uses unsupported shortEdge resize')
+  -- Clear resize constraint before format checks.
+  props.LR_size_doConstrain = false
+  equal(props.LR_cantExportBecause, nil, 'clears resize block when constraint disabled')
 
   props.LR_format = 'PSD'
   check(props.LR_cantExportBecause and props.LR_cantExportBecause:find('JPEG, TIFF, and PNG', 1, true) ~= nil,
@@ -522,9 +631,21 @@ do
   props.LR_format = 'JPEG'
   equal(props.LR_cantExportBecause, nil, 'clears block on macOS')
 
+  -- Choose… button switching to a different look file with different preset names never blocks on the old preset.
   local section = ExportFilter.sectionForFilterInDialog(factory, props)
   equal(section.title, 'Fotufilm', 'Export dialog section is titled Fotufilm')
   equal(#find(section, 'popup_menu'), 2, 'has Preset and Input popup menus')
+  state.chosenFiles = { otherLookPath }
+  local chooseBtn = find(section, 'push_button')[1]
+  chooseBtn.action()
+  equal(props.fotufilmLookPath, otherLookPath, 'Choose… updates look path')
+  equal(props.fotufilmLookPreset, 'Only Other', 'Choose… selects first preset of new look file')
+  equal(props.LR_cantExportBecause, nil, 'Choose… does not leave stale preset block when switching look files')
+
+  -- endDialog deactivates observers so later format changes never re-assert Fotufilm block reasons.
+  ExportFilter.endDialog(props)
+  props.LR_format = 'DNG'
+  equal(props.LR_cantExportBecause, nil, 'observers do not re-assert block reason after endDialog')
 end
 
 -- ── 5. ExportFilter.postProcessRenderedPhotos ───────────────────────────────────────────────
@@ -533,9 +654,6 @@ local function makeFilterContext(settings, items, options)
   local ctx = {
     propertyTable = settings,
     renditionsToSatisfy = {},
-    exportContext = {
-      isCanceled = function() return options.canceled == true end,
-    },
     upstreamSettings = {},
     upstreamPaths = {},
     done = {},
@@ -556,6 +674,7 @@ local function makeFilterContext(settings, items, options)
       i = i + 1
       local item = items[i]
       if not item then return nil end
+      if item.abortLoop then error('Lightroom canceled export') end
       local es = {}
       for k, v in pairs(settings) do es[k] = v end
       local upstreamPath = item.destinationPath
@@ -572,9 +691,13 @@ local function makeFilterContext(settings, items, options)
           error('skipRender() must not be called inside filterContext:renditions()')
         end,
         waitForRender = function()
-          if item.videoPre14Quirk then
+          if item.videoNilQuirk then
             write(upstreamPath, 'video-bytes')
-            return false, 'quirk'
+            return false, nil
+          end
+          if item.videoRealFailWithStale then
+            write(upstreamPath, 'stale-old-video')
+            return false, 'Disk full'
           end
           if item.upstreamFail then return false, item.upstreamFail end
           write(upstreamPath, 'lr-rendered')
@@ -588,10 +711,12 @@ local function makeFilterContext(settings, items, options)
 end
 
 -- 5a. Adjusted JPEG export: upstream overridden to 16-bit ProPhoto TIFF, copyrightOnly NOT
--- double-stripped in Adjusted mode, temp deleted, pre-14.1 video quirk tolerated.
+-- double-stripped in Adjusted mode, temp & session folders cleaned up, video (false, nil) quirk
+-- tolerated while real video error with stale file is NOT swallowed.
 do
   local first = newPhoto(photos .. '/a.ARW')
-  local video = newPhoto(photos .. '/clip.MOV', { isVideo = true })
+  local videoOk = newPhoto(photos .. '/clip.MOV', { isVideo = true })
+  local videoFail = newPhoto(photos .. '/clip.MOV', { isVideo = true })
   begin()
   local fc = makeFilterContext({
     fotufilmLookPath = lookPath,
@@ -603,7 +728,8 @@ do
     LR_removeLocationMetadata = true,
   }, {
     { photo = first, destinationPath = exports .. '/a.jpg' },
-    { photo = video, destinationPath = exports .. '/clip.MOV', videoPre14Quirk = true },
+    { photo = videoOk, destinationPath = exports .. '/clip.MOV', videoNilQuirk = true },
+    { photo = videoFail, destinationPath = exports .. '/clip-fail.MOV', videoRealFailWithStale = true },
   })
   local cleanups = {}
   ExportFilter.postProcessRenderedPhotos({ addCleanupHandler = function(_, fn) cleanups[#cleanups + 1] = fn end }, fc)
@@ -616,18 +742,36 @@ do
   equal(fc.upstreamSettings[1].LR_export_colorSpace, 'ProPhotoRGB', 'upstream forced to ProPhotoRGB')
   equal(fc.upstreamSettings[1].LR_outputSharpeningOn, false, 'upstream sharpening disabled')
   check(not exists(fc.upstreamPaths[1]), 'temporary upstream TIFF is cleaned up')
-  equal(#fotufilm.taken, 2, '1 photo developed (video bypassed) + close')
+  check(not exists(fotufilm.folder), 'session folder is removed after Fotufilm exits')
+  equal(#fotufilm.taken, 2, '1 photo developed (videos bypassed) + close')
   equal(fotufilm.taken[1].develop.type, 'image/jpeg', 'writes final JPEG')
   equal(fotufilm.taken[1].develop.quality, 85, 'maps 0.85 JPEG quality to 85')
   equal(fotufilm.taken[1].develop.metadata, 'preserveWithoutLocation',
     'Adjusted mode keeps upstream-filtered copyright metadata instead of double-stripping')
   equal(fc.done[1] and fc.done[1].ok, true, 'JPEG rendition marked done')
-  equal(fc.done[2], nil, 'video with pre-14.1 waitForRender quirk not falsely failed when file exists')
+  equal(fc.done[2], nil, 'video with (false, nil) quirk not falsely failed when file exists')
+  equal(fc.done[3] and fc.done[3].ok, false, 'real video failure is NOT swallowed by stale destination file')
+  equal(fc.done[3] and fc.done[3].message, 'Disk full', 'preserves real video error message')
   check(exists(exports .. '/a.jpg') == 'file', 'final JPEG exists at destinationPath')
   check(exists(exports .. '/clip.MOV') == 'file', 'video exported normally')
+
+  -- Video-only export launches nothing and creates zero request folders.
+  shell('rm -rf ' .. quoted(root .. '/temp/Fotufilm Round Trips'))
+  begin()
+  local fcVideoOnly = makeFilterContext({
+    fotufilmLookPath = lookPath,
+    fotufilmLookPreset = 'Warm Gold',
+    fotufilmInput = 'adjusted',
+    LR_format = 'JPEG',
+  }, {
+    { photo = videoOk, destinationPath = exports .. '/video-only.MOV' },
+  })
+  ExportFilter.postProcessRenderedPhotos({}, fcVideoOnly)
+  equal(#state.commands, 0, 'video-only export never starts Fotufilm')
+  check(not exists(root .. '/temp/Fotufilm Round Trips'), 'video-only export creates no request folder')
 end
 
--- 5b. Adjusted export when host ignores filterSettings temp path (source == destination) + move failure check.
+-- 5b. Adjusted export when host ignores filterSettings temp path (source == destination) + move nil/false failure.
 do
   local first = newPhoto(photos .. '/a.ARW')
   begin()
@@ -646,9 +790,9 @@ do
   check(not exists(fotufilm.taken[1].develop.source), 'staged temp file deleted afterwards')
   equal(fc.done[1] and fc.done[1].ok, true, 'rendition succeeds cleanly')
 
-  -- Unchecked move failure now surfaces cleanly.
+  -- Move returning `nil, err` surfaces cleanly (not just `false, err`).
   begin()
-  state.moveFails = true
+  state.moveReturnsNil = true
   local fcMoveFail = makeFilterContext({
     fotufilmLookPath = lookPath,
     fotufilmLookPreset = 'Warm Gold',
@@ -658,14 +802,15 @@ do
     { photo = first, destinationPath = exports .. '/same-fail.tif' },
   }, { ignoreOverridePath = true })
   ExportFilter.postProcessRenderedPhotos({}, fcMoveFail)
-  equal(fcMoveFail.done[1] and fcMoveFail.done[1].ok, false, 'staging move failure fails rendition')
-  check(fcMoveFail.done[1].message:find('permission denied', 1, true) ~= nil, 'reports move error')
+  equal(fcMoveFail.done[1] and fcMoveFail.done[1].ok, false, 'staging move returning nil fails rendition')
+  check(fcMoveFail.done[1].message:find('io error', 1, true) ~= nil, 'reports nil-move error')
 end
 
 -- 5c. Original RAW input: redirects upstream to 64px temp stub (no skipRender!), strips EXIF
--- when policy is narrower than 'all', applies Long Edge resize, ignores unsupported resize modes.
+-- when policy is narrower than 'all', applies Long Edge / square W&H resize, rejects unsupported resize.
 do
   local first = newPhoto(photos .. '/a.ARW')
+  local second = newPhoto(photos .. '/b.ARW')
   local offline = newPhoto(photos .. '/missing.ARW')
   begin()
   local fc = makeFilterContext({
@@ -698,7 +843,8 @@ do
   equal(fc.done[2] and fc.done[2].ok, false, 'offline original fails rendition')
   check(fc.done[2].message:find('missing or offline', 1, true) ~= nil, 'with clear reason')
 
-  -- Asymmetric W&H box is NOT misapplied as longEdge = max(w, h).
+  -- Asymmetric W&H (even with nil LR_size_resizeType, which defaults to 'wh') is rejected cleanly
+  -- instead of silently exporting full size.
   begin()
   local fcBox = makeFilterContext({
     fotufilmLookPath = lookPath,
@@ -707,15 +853,32 @@ do
     LR_format = 'JPEG',
     LR_size_doConstrain = true,
     LR_size_units = 'pixels',
-    LR_size_resizeType = 'wh',
     LR_size_maxWidth = 1920,
     LR_size_maxHeight = 1080,
   }, {
     { photo = first, destinationPath = exports .. '/box.jpg' },
   })
   ExportFilter.postProcessRenderedPhotos({}, fcBox)
-  fotufilm.work()
-  equal(fotufilm.taken[1].develop.maxEdge, nil, 'asymmetric W&H does not falsely clamp to max(w, h)')
+  equal(#state.commands, 0, 'unsupported asymmetric W&H rejects before launching Fotufilm')
+  equal(fcBox.done[1] and fcBox.done[1].ok, false, 'asymmetric W&H fails cleanly instead of silently exporting full size')
+
+  -- Square W&H (nil LR_size_resizeType defaults to 'wh') succeeds with exact maxEdge.
+  begin()
+  local fcSquare = makeFilterContext({
+    fotufilmLookPath = lookPath,
+    fotufilmLookPreset = 'Warm Gold',
+    fotufilmInput = 'original',
+    LR_format = 'JPEG',
+    LR_size_doConstrain = true,
+    LR_size_units = 'pixels',
+    LR_size_maxWidth = 1600,
+    LR_size_maxHeight = 1600,
+  }, {
+    { photo = first, destinationPath = exports .. '/square.jpg' },
+  })
+  ExportFilter.postProcessRenderedPhotos({}, fcSquare)
+  equal(fotufilm.taken[1].develop.maxEdge, 1600, 'square W&H maps cleanly to maxEdge')
+  equal(fcSquare.done[1] and fcSquare.done[1].ok, true, 'square W&H succeeds')
 
   -- Stale preset fails all renditions BEFORE starting Fotufilm or rendering upstream.
   begin()
@@ -732,9 +895,29 @@ do
   equal(fcStale.done[1] and fcStale.done[1].ok, false, 'stale preset fails rendition')
   check(fcStale.done[1].message:find('Deleted Preset', 1, true) ~= nil, 'names the missing preset')
 
-  -- Dead child process is detected immediately instead of waiting 300s.
+  -- Cancellation / abort mid-loop calls session.cancel() in cleanup (does NOT rely on undocumented
+  -- filterContext.exportContext) and cleans up temp + session folders.
   begin()
-  state.crashOnDevelop = true
+  local fcCancel = makeFilterContext({
+    fotufilmLookPath = lookPath,
+    fotufilmLookPreset = 'Warm Gold',
+    fotufilmInput = 'original',
+    LR_format = 'TIFF',
+  }, {
+    { photo = first, destinationPath = exports .. '/before-cancel.tif' },
+    { photo = second, destinationPath = exports .. '/after-cancel.tif', abortLoop = true },
+  })
+  local cancelCleanups = {}
+  local okCancel = pcall(ExportFilter.postProcessRenderedPhotos,
+    { addCleanupHandler = function(_, fn) cancelCleanups[#cancelCleanups + 1] = fn end }, fcCancel)
+  equal(okCancel, false, 'abort unwinds postProcessRenderedPhotos')
+  for _, fn in ipairs(cancelCleanups) do fn() end
+  check(fotufilm.canceled == true, 'cleanup handler cancels Fotufilm session when loop does not complete')
+  check(not exists(fotufilm.folder), 'cleanup removes session folder after cancel')
+
+  -- Dead child process on photo 1 is detected in a few seconds and restarted cleanly for photo 2.
+  begin()
+  state.crashOnName = 'a.ARW'
   local fcCrash = makeFilterContext({
     fotufilmLookPath = lookPath,
     fotufilmLookPreset = 'Warm Gold',
@@ -742,13 +925,17 @@ do
     LR_format = 'TIFF',
   }, {
     { photo = first, destinationPath = exports .. '/crash.tif' },
+    { photo = second, destinationPath = exports .. '/recovered.tif' },
   })
   ExportFilter.postProcessRenderedPhotos({}, fcCrash)
   equal(fotufilm.requestBody.kind, 'negative', 'negative export starts session with kind=negative')
   equal(fotufilm.taken[1].develop.negative, true, 'develops photo as scanned negative')
-  equal(fcCrash.done[1] and fcCrash.done[1].ok, false, 'dead child process fails rendition')
+  equal(fcCrash.done[1] and fcCrash.done[1].ok, false, 'dead child process fails poison photo 1')
   check(fcCrash.done[1].message:find('closed unexpectedly', 1, true) ~= nil, 'reports unexpected exit')
   check(state.clock < 10, 'detects dead child process in a few seconds instead of 300s')
+  equal(#state.commands, 2, 'restarts a fresh Fotufilm session for photo 2')
+  equal(fcCrash.done[2] and fcCrash.done[2].ok, true, 'photo 2 succeeds after session restart')
+  check(exists(exports .. '/recovered.tif') == 'file', 'recovered photo written cleanly')
 end
 
 shell('rm -rf ' .. quoted(root))

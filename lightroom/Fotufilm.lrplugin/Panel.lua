@@ -117,13 +117,18 @@ local function newSession(folder)
     tryWrite(path('cancel'), '1')
   end
 
-  -- Asks Fotufilm for something; answers the command's number. The file appears whole.
+  -- Asks Fotufilm for something; answers the command's number, or nil if writing/moving failed.
+  -- The file appears whole and `sent` only advances once the command is in place.
   function session.send(command)
-    session.sent = session.sent + 1
-    local name = 'command-' .. session.sent .. '.json'
-    if tryWrite(path(name .. '.writing'), Json.encode(command)) then
-      LrFileUtils.move(path(name .. '.writing'), path(name))
+    local nextSeq = session.sent + 1
+    local name = 'command-' .. nextSeq .. '.json'
+    local tmp = path(name .. '.writing')
+    if not tryWrite(tmp, Json.encode(command)) then return nil end
+    if not LrFileUtils.move(tmp, path(name)) then
+      if LrFileUtils.exists(tmp) then LrFileUtils.delete(tmp) end
+      return nil
     end
+    session.sent = nextSeq
     return session.sent
   end
 
@@ -284,33 +289,44 @@ local function watch(props, ui, count)
 end
 
 -- The panel's work while it is open: keeps Fotufilm alive, sends what changed one command at
--- a time, and shows each answer. Ends when the panel closes or Apply is done.
+-- a time, and shows each answer. Ends when the panel closes, Apply finishes, or Fotufilm exits.
 local function serve(session, props, ui)
   local awaiting, asked, checkedPid = nil, now(), now()
+  local function acceptState(state)
+    show(props, ui, state)
+    -- Keep incrementally saved results so closing mid-Apply still catalogues completed photos.
+    if type(plain(state.saved)) == 'table' then ui.saved = plain(state.saved) end
+    asked = now()
+    if awaiting and state.seq >= awaiting then awaiting = nil end
+    if state.status == 'done' or state.status == 'canceled' then
+      ui.finished = true
+      ui.problem = plain(state.error)
+      return true
+    end
+    return false
+  end
+
   while not ui.closed do
     session.alive()
     local state = session.read()
     if state then
-      show(props, ui, state)
-      -- Keep incrementally saved results so closing mid-Apply still catalogues completed photos.
-      if type(plain(state.saved)) == 'table' then ui.saved = plain(state.saved) end
-      asked = now()
-      if awaiting and state.seq >= awaiting then awaiting = nil end
-      if state.status == 'done' or state.status == 'canceled' then
-        ui.finished = true
-        ui.problem = plain(state.error)
-        return
-      end
-    elseif awaiting then
+      if acceptState(state) then return end
+    else
       if session.pid and now() - checkedPid >= 2 then
         checkedPid = now()
         if not Panel.processAlive(session.pid) then
+          -- Re-read once more so a final state.json written right before exit is never missed.
+          local finalState = session.read()
+          if finalState and acceptState(finalState) then return end
           props.status = 'Fotufilm Desktop closed unexpectedly.'
-          ui.problem = ui.applying and 'Fotufilm Desktop closed before export finished.' or nil
+          ui.crashed = true
+          ui.problem = ui.applying
+            and 'Fotufilm Desktop closed before export finished.'
+            or 'Fotufilm Desktop closed unexpectedly.'
           return
         end
       end
-      if now() - asked > (ui.applying and exportSeconds or answerSeconds) then
+      if awaiting and now() - asked > (ui.applying and exportSeconds or answerSeconds) then
         props.status = 'Fotufilm is not answering. Close the panel and try again.'
       end
     end
@@ -318,17 +334,30 @@ local function serve(session, props, ui)
       if ui.reset then
         ui.reset = false
         awaiting = session.send { reset = true }
+        if not awaiting then props.status = 'Could not send reset to Fotufilm.' end
       elseif next(ui.pending) then
         local changes = ui.pending
         ui.pending = {}
-        awaiting = session.send { set = changes }
-        for index in pairs(ui.unsent) do ui.changed[index] = awaiting end
-        ui.unsent = {}
+        local sent = session.send { set = changes }
+        if sent then
+          awaiting = sent
+          for index in pairs(ui.unsent) do ui.changed[index] = awaiting end
+          ui.unsent = {}
+        else
+          ui.pending = changes
+          props.status = 'Could not send changes to Fotufilm.'
+        end
       elseif ui.apply and not ui.applying then
-        ui.applying = true
-        props.idle = false
-        for index = 1, #ui.controls do props['e' .. index] = false end
-        awaiting = session.send { apply = true }
+        local sent = session.send { apply = true }
+        if sent then
+          ui.applying = true
+          props.idle = false
+          for index = 1, #ui.controls do props['e' .. index] = false end
+          awaiting = sent
+        else
+          ui.apply = false
+          props.status = 'Could not start export in Fotufilm.'
+        end
       end
       if awaiting then
         asked = now()
@@ -362,8 +391,12 @@ function Panel.run(options)
     local prepared = RoundTrip.prepare(catalog, options)
     if not prepared then return end
     local entries = prepared.entries
+    local cleaned, released, sessionClosed = false, false, false
+    local session, ui
 
     local function cleanupTempCopies()
+      if cleaned then return end
+      cleaned = true
       for _, entry in ipairs(entries) do
         if entry.source ~= entry.original and LrFileUtils.exists(entry.source) then
           LrFileUtils.delete(entry.source)
@@ -371,21 +404,47 @@ function Panel.run(options)
       end
     end
 
-    local session = newSession(prepared.folder)
+    local function releaseEntries()
+      if released then return end
+      released = true
+      RoundTrip.release(entries)
+    end
+
+    local function closeWindow()
+      if not ui or ui.closed then return end
+      if ui.window then ui.window.close() else ui.closed = true end
+    end
+
+    if context and context.addCleanupHandler then
+      context:addCleanupHandler(function()
+        if session and not sessionClosed then
+          sessionClosed = true
+          session.cancel()
+          session.send { close = true }
+        end
+        closeWindow()
+        cleanupTempCopies()
+        releaseEntries()
+      end)
+    end
+
+    session = newSession(prepared.folder)
     session.alive()
     if not RoundTrip.open(prepared.request, true) then
+      sessionClosed = true
       cleanupTempCopies()
-      RoundTrip.release(entries)
+      releaseEntries()
       RoundTrip.notInstalled()
       return
     end
     local state = start(context, session)
     if not state or not plain(state.photo) or not plain(state.preview)
         or type(state.controls) ~= 'table' or #state.controls == 0 then
+      sessionClosed = true
       session.cancel()
       session.send { close = true }
       cleanupTempCopies()
-      RoundTrip.release(entries)
+      releaseEntries()
       LrDialogs.message('Fotufilm could not open the photo',
         state and plain(state.error) or 'Fotufilm Desktop did not answer. Update it and try again.',
         'warning')
@@ -394,7 +453,7 @@ function Panel.run(options)
 
     local f = LrView.osFactory()
     local props = LrBinding.makePropertyTable(context)
-    local ui = {
+    ui = {
       controls = state.controls, shown = {}, items = {}, changed = {}, unsent = {}, pending = {},
     }
     local view, firstTab = tabs(f, state.controls)
@@ -405,9 +464,6 @@ function Panel.run(options)
     show(props, ui, state)
     watch(props, ui, #state.controls)
 
-    local function close()
-      if ui.window then ui.window.close() else ui.closed = true end
-    end
     local bind = LrView.bind
     LrDialogs.presentFloatingDialog(_PLUGIN, {
       title = 'Fotufilm · ' .. entries[1].name
@@ -432,7 +488,7 @@ function Panel.run(options)
               action = function() ui.reset = true end,
             },
             f:spacer { fill_horizontal = 1 },
-            f:push_button { title = 'Cancel', action = close },
+            f:push_button { title = 'Cancel', action = closeWindow },
             f:push_button {
               title = bind('apply'), enabled = bind('idle'),
               action = function() ui.apply = true end,
@@ -446,6 +502,7 @@ function Panel.run(options)
     -- If closed while Apply is in flight, signal cancel immediately and wait briefly for Fotufilm
     -- to stop so no orphan TIFF is placed after reserved names are released.
     if ui.applying and not ui.finished then
+      sessionClosed = true
       session.cancel()
       session.send { close = true }
       local stopped = now()
@@ -455,13 +512,20 @@ function Panel.run(options)
           if type(plain(finalState.saved)) == 'table' then ui.saved = plain(finalState.saved) end
           if finalState.status == 'done' or finalState.status == 'canceled' then break end
         end
-        if session.pid and not Panel.processAlive(session.pid) then break end
+        if session.pid and not Panel.processAlive(session.pid) then
+          local lastState = session.read()
+          if lastState and type(plain(lastState.saved)) == 'table' then
+            ui.saved = plain(lastState.saved)
+          end
+          break
+        end
         LrTasks.sleep(tick)
       end
     else
+      sessionClosed = true
       session.send { close = true }
     end
-    if not ui.closed then close() end
+    closeWindow()
 
     -- Delete temporary Lightroom-adjusted 16-bit TIFFs now that the panel session is over.
     cleanupTempCopies()
@@ -475,10 +539,13 @@ function Panel.run(options)
         if photo then added[#added + 1] = photo else missing[#missing + 1] = entry.result end
       end
     end
-    RoundTrip.release(entries)
+    releaseEntries()
     if #added > 0 then catalog:setSelectedPhotos(added[1], added) end
     if ui.problem then
-      LrDialogs.message('Some photos were not exported', ui.problem, 'warning')
+      local heading = ui.crashed and not ui.applying
+        and 'Fotufilm stopped unexpectedly'
+        or 'Some photos were not exported'
+      LrDialogs.message(heading, ui.problem, 'warning')
     end
     if #missing > 0 then
       LrDialogs.message('Some photos from Fotufilm were not added to the catalogue',
