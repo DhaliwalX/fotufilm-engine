@@ -76,11 +76,11 @@ public enum PrintEncoding {
     public static func hdrShoulderPreservingHue(
         _ value: SIMD3<Float>, ceiling: Float = hdrDisplayCeiling
     ) -> SIMD3<Float> {
-        let positive = SIMD3<Float>(max(value.x, 0), max(value.y, 0),
-                                    max(value.z, 0))
-        let peak = max(positive.x, max(positive.y, positive.z))
+        // Keep signed components across the peak scale so out-of-P3 print colours survive
+        // into Rec.2020 HLG without premature Display P3 clipping.
+        let peak = max(value.x, max(value.y, value.z))
         guard peak > 1e-6 else { return .zero }
-        return positive * (hdrShoulder(peak, ceiling: ceiling) / peak)
+        return value * (hdrShoulder(peak, ceiling: ceiling) / peak)
     }
 
     /// How a display-linear print becomes code values.
@@ -128,8 +128,8 @@ public enum PrintEncoding {
     /// The colour is finished, so this is only the quantization and the opaque alpha a print
     /// always has; the intermediate float array and the per-component transform `encodeRows`
     /// needs are exactly what moving the delivery into the kernel removes. The clamp stays:
-    /// the kernel floors before its matrix but does not clamp above white, and a damaged source
-    /// must not make integer packing trap here either.
+    /// the kernel preserves signed light across its matrix and does not clamp above white, and a
+    /// damaged source must not make integer packing trap here either.
     public static func packRows(
         _ delivered: UnsafeBufferPointer<Float>,
         rows: Range<Int>, width: Int,

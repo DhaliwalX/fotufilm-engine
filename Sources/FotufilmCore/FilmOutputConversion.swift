@@ -203,12 +203,12 @@ public enum FilmOutputConversion: String, CaseIterable, Identifiable, FilmOutput
     }
 
     private func encodeHLG(_ displayP3: SIMD3<Float>) -> SIMD3<Float> {
-        let positive = SIMD3(max(displayP3.x, 0), max(displayP3.y, 0),
-                             max(displayP3.z, 0))
-        let peak = max(positive.x, max(positive.y, positive.z))
+        // Roll the highlight peak in signed Display P3 so out-of-P3 print cyans/blues
+        // survive the P3 -> Rec.2020 matrix before clamping at the Rec.2020 gamut floor.
+        let peak = max(displayP3.x, max(displayP3.y, displayP3.z))
         let rolled: SIMD3<Float>
         if peak > 1e-6 {
-            rolled = positive * (Self.hdrShoulder(peak) / peak)
+            rolled = displayP3 * (Self.hdrShoulder(peak) / peak)
         } else {
             rolled = .zero
         }
@@ -252,8 +252,8 @@ extension FilmOutputTransform {
 
     /// The sRGB transfer as the power-law shape reads it:
     /// `|v| <= c4 ? |v| * c0 : c1 * pow(|v|, c2) + c3`. The same curve as
-    /// `ColorScience.linearToSrgb`, which clamps its input where the kernel floors before the
-    /// matrix instead; both land on the same code value after quantization.
+    /// `ColorScience.linearToSrgb`, which clamps its input where the kernel preserves signed
+    /// components across the output matrix; both land on the same code value after quantization.
     public static let srgbCoefficients: [Float] = [
         12.92, 1.055, 1 / 2.4, -0.055, 0.0031308, 0,
     ]

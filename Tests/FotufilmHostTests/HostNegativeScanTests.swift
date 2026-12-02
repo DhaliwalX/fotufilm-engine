@@ -505,13 +505,9 @@ final class HostNegativeScanTests: XCTestCase {
             return out
         }
         let gpu = try print(service.engine.developer), cpu = try print(HalideCPUDeveloper())
-        // Native Metal/CUDA float print delivery clamps negative out-of-gamut Display P3 channels,
-        // whereas PrintPipeline and Vulkan preserve them until display conversion.
-        let clampsNegative = service.engine.developer.kind != "vulkan"
         var worst: Float = 0
         for i in gpu.indices where i % 4 != 3 {
-            let expected = clampsNegative ? max(cpu[i], 0) : cpu[i]
-            worst = max(worst, abs(gpu[i] - expected))
+            worst = max(worst, abs(gpu[i] - cpu[i]))
         }
         XCTAssertLessThan(worst, 0.01, name)
         }

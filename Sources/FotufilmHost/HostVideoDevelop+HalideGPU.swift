@@ -183,13 +183,13 @@ final class HalideGPUVideoPipeline: HostVideoPipeline {
         }
         let developed = UnsafeRawPointer(slot.output.baseAddress!)
         if d.road.deep {
-            // Vulkan's graph leaves negative light for a host's display conversion; the writers
-            // take it floored and opaque, as `HalideGPUDeveloper` hands a still over.
+            // Preserve signed linear Display P3 print channels for wide-gamut video writers
+            // (HLG / ProRes), marking alpha opaque; 8-bit quantization below clamps [0, 1].
             let light = slot.output.baseAddress!.assumingMemoryBound(to: Float.self)
             let width = d.width
             SceneGeometry.concurrent(d.height) { y in
-                for i in (y * width * 4)..<((y + 1) * width * 4) {
-                    light[i] = i & 3 == 3 ? 1 : max(light[i], 0)
+                for pixel in (y * width)..<((y + 1) * width) {
+                    light[pixel * 4 + 3] = 1
                 }
             }
             if !d.linearOutput {

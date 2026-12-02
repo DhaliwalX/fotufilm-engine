@@ -110,8 +110,8 @@ struct ExposureSampler {
         let r1 = r0 * toneGain, g1 = g0 * toneGain, b1 = b0 * toneGain
         let luma1 = luma.0 * r1 + luma.1 * g1 + luma.2 * b1
         let peak = max(r1, max(g1, b1))
-        let colourfulness = (peak - min(r1, min(g1, b1)))
-            / max(peak, 1e-6)
+        let colourfulness = min(max((peak - min(r1, min(g1, b1)))
+            / max(peak, 1e-6), 0), 1)
         let chroma = saturation
             * (1 + vibrance * (1 - colourfulness))
         let adjusted = SIMD3<Float>(

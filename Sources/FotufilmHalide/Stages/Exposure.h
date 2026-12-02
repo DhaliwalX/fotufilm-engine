@@ -186,8 +186,9 @@ inline CreativeScene creative_exposure(Halide::ImageParam &configuration,
 
     Expr luma1 = kLumaR * r1 + kLumaG * g1 + kLumaB * b1;
     Expr peak = Halide::max(r1, Halide::max(g1, b1));
-    Expr colourfulness = (peak - Halide::min(r1, Halide::min(g1, b1)))
-        / Halide::max(peak, 1.0e-6f);
+    Expr colourfulness = Halide::clamp(
+        (peak - Halide::min(r1, Halide::min(g1, b1))) / Halide::max(peak, 1.0e-6f),
+        0.0f, 1.0f);
     Expr chroma = configuration(FOTUFILM_CONFIG_SATURATION)
         * (1.0f + configuration(FOTUFILM_CONFIG_VIBRANCE) * (1.0f - colourfulness));
     Expr r2 = luma1 + chroma * (r1 - luma1);

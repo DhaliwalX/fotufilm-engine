@@ -191,8 +191,7 @@ func develop(_ scene: Picture, onGPU gpu: Bool, stock: FilmStock, noGrain: Bool,
                 }
             }
         }
-        // Metal and CUDA end in max(value, 0); Vulkan, like the browser, leaves negative
-        // components to the host's display conversion, which floors them.
+        // Floor negative Display P3 components at the display boundary for SDR comparison.
         for index in 0..<count {
             for channel in 0..<3 { rgb[index * 3 + channel] = max(output[index * 4 + channel], 0) }
         }

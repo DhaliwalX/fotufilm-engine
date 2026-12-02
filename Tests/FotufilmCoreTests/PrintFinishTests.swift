@@ -44,4 +44,20 @@ final class PrintFinishTests: XCTestCase {
         XCTAssertGreaterThan(vivid.x - vivid.z, rgb.x - rgb.z)
         XCTAssertEqual((vivid * PrintFinish.luminance).sum(), luminance, accuracy: 1e-6)
     }
+
+    func testVibranceDoesNotDesaturateOutOfDisplayP3PrintColour() throws {
+        let cyanPrint = SIMD3<Float>(-0.12, 0.50, 0.83)
+        let finish = PrintFinish(saturation: 1.15, vibrance: 1)
+        let vivid = PrintFinish(vibrance: 1).apply(cyanPrint)
+        for c in 0..<3 {
+            XCTAssertEqual(vivid[c], cyanPrint[c], accuracy: 1e-6,
+                           "positive vibrance inverted on negative Display P3 print channel \(c)")
+        }
+        let applied = finish.apply(cyanPrint)
+        let recovered = try XCTUnwrap(finish.invert(applied))
+        for c in 0..<3 {
+            XCTAssertEqual(recovered[c], cyanPrint[c], accuracy: 1e-4,
+                           "invert clipped out-of-P3 print channel \(c)")
+        }
+    }
 }

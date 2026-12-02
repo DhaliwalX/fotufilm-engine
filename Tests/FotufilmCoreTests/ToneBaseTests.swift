@@ -175,6 +175,34 @@ final class ToneBaseTests: XCTestCase {
         XCTAssertEqual(a.b, b.b)
     }
 
+    func testWideGamutSignedLuminanceMetersAtTrueCIEY() {
+        let width = 32, height = 32
+        let w = ColorScience.luminanceWeights
+        // F-Gamut C green, narrowband 450 nm violet (positive Y with negative channels), and a
+        // non-positive-luminance colour (Y <= 0, clamped to 1e-6 matching `creative_exposure`).
+        for colour in [
+            SIMD3<Float>(-0.165, 0.854, -0.023),
+            SIMD3<Float>(0.535, -0.517, 6.680),
+            SIMD3<Float>(-0.02, -0.08, 1.0),
+        ] {
+            var pixels = [Float](repeating: 0, count: width * height * 4)
+            for i in 0..<(width * height) {
+                pixels[i * 4] = colour.x
+                pixels[i * 4 + 1] = colour.y
+                pixels[i * 4 + 2] = colour.z
+                pixels[i * 4 + 3] = 1
+            }
+            let measured = measurement(width: width, height: height, pixels: pixels)
+            let expectedStops = log2(max((w.0 * colour.x + w.1 * colour.y + w.2 * colour.z) / 0.18, 1e-6))
+            let region = measured.regionStops()
+            XCTAssertFalse(region.isEmpty)
+            for stops in region {
+                XCTAssertEqual(stops, expectedStops, accuracy: 1e-4,
+                               "wide-gamut colour \(colour) metered off true CIE luminance")
+            }
+        }
+    }
+
 #if canImport(Metal)
     func testTexturedRegionIsKeyedByItsRegionNotItsPixels() throws {
         try XCTSkipUnless(FotufilmEngine.isHalideBackendAvailable, "Halide engine required")

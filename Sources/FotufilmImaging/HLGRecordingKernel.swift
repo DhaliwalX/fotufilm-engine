@@ -95,11 +95,11 @@ public enum HLGRecordingKernel {
     }
 
     inline float3 encode_pixel(float3 print, float4 curve, float2 tail) {
-        float3 positive = max(print, float3(0.0f));
-        const float peak = max(positive.x, max(positive.y, positive.z));
+        // Roll the peak in signed Display P3 so out-of-P3 print cyans survive P3 -> Rec.2020.
+        const float peak = max(print.x, max(print.y, print.z));
         float3 rolled = float3(0.0f);
         if (peak > 1.0e-6f) {
-            rolled = positive * (shoulder(peak, curve.y) / peak);
+            rolled = print * (shoulder(peak, curve.y) / peak);
         }
 
         // Interpolated from HLGTransfer, which takes them from ColorScience: a hand-copied

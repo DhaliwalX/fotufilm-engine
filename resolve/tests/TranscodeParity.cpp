@@ -729,25 +729,16 @@ void testTranscodeParity(void (*check)(bool, const char *)) {
                         }
 
                         // What the ENCODE_OUT kernel variants do instead of the host's encode.
-                        // The engine's plain float path floors the developed pixel at zero and
-                        // the encoding path floors it in the same place, so both sides are held
-                        // to the same light: `delivered` is the frame the host would have been
-                        // handed, and the question is only whether the coefficient form of the
-                        // curve lands where libm's closed form does.
-                        std::vector<float> delivered = got;
-                        for (int i = 0; i < processWidth; ++i) {
-                            for (int c = 0; c < 3; ++c) {
-                                float &value = delivered[i * 4 + c];
-                                value = value > 0 ? value : 0.0f;
-                            }
-                        }
+                        // Both the plain float path and the encoding path preserve signed Display
+                        // P3 print channels through the host matrix, so feed `got` unfloored and
+                        // verify the coefficient form of the curve matches libm's closed form.
                         std::vector<float> hostEncoded(
                             static_cast<size_t>(processWidth) * 4, 7.0f);
                         std::vector<float> kernelEncoded(
                             static_cast<size_t>(processWidth) * 4, 7.0f);
-                        subjectEncodeRow(delivered.data(), hostEncoded.data(), processWidth,
+                        subjectEncodeRow(got.data(), hostEncoded.data(), processWidth,
                                          premultiplied, encoding, transform);
-                        kernelEncodeRow(delivered.data(), kernelEncoded.data(), processWidth,
+                        kernelEncodeRow(got.data(), kernelEncoded.data(), processWidth,
                                         premultiplied, curve, transform);
 
                         for (size_t i = 0; i < hostEncoded.size(); ++i) {
@@ -769,26 +760,34 @@ void testTranscodeParity(void (*check)(bool, const char *)) {
                                 }
                                 continue;
                             }
-                            const double gap = std::fabs(host - kernel);
+                            const double alphaScale = premultiplied
+                                ? std::max(1.0, std::fabs(
+                                      static_cast<double>(got[(i / 4) * 4 + 3])))
+                                : 1.0;
+                            const double unscaledHost = host / alphaScale;
+                            const double gap = std::fabs(host - kernel) / alphaScale;
                             // One unit of the delivery is the dividing line, not because the
                             // encodings all end there — DaVinci Intermediate and ACEScct do not
                             // — but because a value past it is already outside anything a frame
-                            // could be written as.
-                            if (std::fabs(host) <= 1.0 && gap > worstDeliveryGap) {
+                            // could be written as. Dividing out adversarial alpha > 1 keeps a
+                            // 1-ULP float/double cancellation at ACEScct's zero-crossing from
+                            // being amplified by half-max matte values while leaving [0, 1]
+                            // mattes unchanged.
+                            if (std::fabs(unscaledHost) <= 1.0 && gap > worstDeliveryGap) {
                                 worstDeliveryGap = gap;
                                 worstCoefficientWhere = kEncodingNames[e];
                                 worstHost = host;
                                 worstKernel = kernel;
                                 for (int c = 0; c < 4; ++c) {
-                                    worstDelivered[c] = delivered[(i / 4) * 4 + c];
+                                    worstDelivered[c] = got[(i / 4) * 4 + c];
                                 }
                             }
                             // Above that line and only above it: dividing a gap by a result near
                             // zero measures the cancellation in the subtraction rather than
                             // anything about the curve, and the absolute bound already covers
                             // everything small.
-                            if (std::fabs(host) > 1.0) {
-                                const double relative = gap / std::fabs(host);
+                            if (std::fabs(unscaledHost) > 1.0) {
+                                const double relative = gap / std::fabs(unscaledHost);
                                 if (relative > worstRelativeGap) worstRelativeGap = relative;
                             }
                             // Only the two logarithmic curves are allowed to move at all: the

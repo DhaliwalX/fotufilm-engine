@@ -340,15 +340,15 @@ extension ReleasePrintTests {
                     let metal = output.contents().assumingMemoryBound(to: Float.self)
                     for i in 0..<count {
                         for channel in 0..<3 {
-                            // CPU's raw P3 can be signed outside the gamut; Metal float
-                            // output already applies the delivery floor. Compare like values.
+                            // Both CPU and Metal float linear delivery retain signed Display P3
+                            // coordinates so wide-gamut transforms preserve out-of-P3 print cyans.
                             XCTAssertTrue(cpu.planes[channel][i].isFinite)
-                            let expected = max(cpu.planes[channel][i], 0)
+                            let expected = cpu.planes[channel][i]
                             XCTAssertTrue(metal[i * 4 + channel].isFinite)
                             worst = max(worst, abs(expected - metal[i * 4 + channel]))
                             let x = (patch % 8) * side + i % side
                             let y = (patch / 8) * side + i / side
-                            chart.planes[channel][y * chart.width + x] = expected
+                            chart.planes[channel][y * chart.width + x] = max(expected, 0)
                         }
                     }
                 }

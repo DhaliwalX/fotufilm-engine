@@ -720,7 +720,7 @@ final class CouplerTests: XCTestCase {
                                 accuracy: 4e-4,
                                 "neg donors=\(count) (\(x),\(y)) c=\(c)")
                             XCTAssertEqual(
-                                gpuOut[idx * 4 + c], max(cpuOut.planes[c][idx], 0),
+                                gpuOut[idx * 4 + c], cpuOut.planes[c][idx],
                                 accuracy: 2e-3,
                                 "full donors=\(count) (\(x),\(y)) c=\(c)")
                         }

@@ -285,5 +285,26 @@ final class HLGRecordingKernelTests: XCTestCase {
             }
         }
     }
+
+    func testKernelMatchesHLGTransferOnOutOfP3PrintCyan() throws {
+        // Negative Display P3 red that sits cleanly inside Rec.2020 must survive the Metal HLG
+        // recording kernel and agree with `HLGTransfer.encode420`.
+        let cyan = SIMD3<Float>(-0.121, 0.498, 0.829)
+        var pixels: [Float] = []
+        for _ in 0..<4 { pixels += [cyan.x, cyan.y, cyan.z, 1] }
+        let gpu = try runKernel(pixels, width: 2, height: 2)
+        let cpu = reference(pixels, width: 2, height: 2)
+        for i in 0..<cpu.luma.count {
+            XCTAssertEqual(gpu.luma[i], cpu.luma[i], accuracy: Self.tolerance)
+        }
+        for i in 0..<cpu.chroma.count {
+            XCTAssertEqual(gpu.chroma[i], cpu.chroma[i], accuracy: Self.tolerance)
+        }
+        var clampedPixels: [Float] = []
+        for _ in 0..<4 { clampedPixels += [0, cyan.y, cyan.z, 1] }
+        let clampedGpu = try runKernel(clampedPixels, width: 2, height: 2)
+        XCTAssertGreaterThan(abs(gpu.chroma[1] - clampedGpu.chroma[1]), 15,
+                             "Metal HLG recording kernel clipped negative Display P3 red before P3->Rec.2020")
+    }
 }
 #endif

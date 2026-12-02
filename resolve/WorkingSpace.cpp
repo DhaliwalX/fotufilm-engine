@@ -272,9 +272,9 @@ Transform transformFor(Encoding encoding) {
 }
 
 bool deliveryLeavesGamut(Encoding encoding) {
-    // Only the Rec.709 primaries are narrower than the Display P3 the print arrives in. Every
-    // other encoding here is either P3 itself or a space that encloses it, and a colour inside
-    // P3 cannot leave those.
+    // Only the bounded Rec.709 / sRGB containers are narrower than the print; the wider and
+    // extended-linear floating-point timelines preserve highlights and signed out-of-P3 print
+    // cyans without gamut fitting.
     switch (encoding) {
     case Encoding::Rec709Gamma24:
     case Encoding::SRGB:

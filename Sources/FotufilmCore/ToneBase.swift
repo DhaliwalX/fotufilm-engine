@@ -211,8 +211,9 @@ public struct ToneBaseMeasurement {
                             var channelSum = SIMD3<Double>.zero
                             for x in xLow..<xHigh {
                                 let rgb = sample(row + x)
-                                let metered = wr * max(rgb.x, 0)
-                                    + wg * max(rgb.y, 0) + wb * max(rgb.z, 0)
+                                // Signed CIE luminance matching `creative_exposure` so wide-gamut
+                                // colours with negative Rec.2020 components meter at true luminance.
+                                let metered = wr * rgb.x + wg * rgb.y + wb * rgb.z
                                 sum += Double(log2(max(metered, 1e-6)))
                                 if colour {
                                     let each = channelWeights * SIMD3(max(rgb.x, 0),

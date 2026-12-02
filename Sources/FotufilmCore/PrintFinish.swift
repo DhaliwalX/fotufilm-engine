@@ -68,7 +68,7 @@ public struct PrintFinish: Equatable, Sendable {
         }
         let luma = (light * Self.luminance).sum()
         let peak = light.max()
-        let colourfulness = (peak - light.min()) / max(peak, 1e-6)
+        let colourfulness = min(max((peak - light.min()) / max(peak, 1e-6), 0), 1)
         let chroma = saturation * (1 + vibrance * (1 - colourfulness))
         return luma + chroma * (light - luma)
     }
@@ -104,18 +104,15 @@ public struct PrintFinish: Equatable, Sendable {
         if max(abs(diff.x), max(abs(diff.y), abs(diff.z))) < 1e-6 {
             light = SIMD3(repeating: targetLuma)
         } else {
-            var lo: Float = 0, hi: Float = 1 / max(saturation * 0.1, 1e-3)
-            // Keep `targetLuma + k * diff >= 0` on all channels.
-            for c in 0..<3 where diff[c] < -1e-6 {
-                hi = min(hi, -targetLuma / diff[c])
-            }
             func scaleResidual(_ k: Float) -> Float {
                 let cand = SIMD3(repeating: targetLuma) + k * diff
                 let peak = cand.max()
-                let col = (peak - cand.min()) / max(peak, 1e-6)
+                let col = min(max((peak - cand.min()) / max(peak, 1e-6), 0), 1)
                 let chroma = saturation * (1 + vibrance * (1 - col))
                 return k * chroma - 1
             }
+            var lo: Float = 0, hi: Float = 1 / max(saturation * 0.1, 1e-3)
+            while scaleResidual(hi) < 0 && hi < 1e6 { hi *= 2 }
             for _ in 0..<32 {
                 let mid = (lo + hi) * 0.5
                 if scaleResidual(mid) < 0 { lo = mid } else { hi = mid }

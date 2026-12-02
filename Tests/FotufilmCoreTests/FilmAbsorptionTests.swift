@@ -146,9 +146,9 @@ final class FilmAbsorptionTests: XCTestCase {
                                                 stock: stock, options: options))
             var maximum: Float = 0
             for i in 0..<size * size { for c in 0..<3 {
-                // Metal delivery floors negative P3 coordinates; the unencoded CPU
-                // stage retains them. Compare at the documented delivery boundary.
-                maximum = max(maximum, abs(max(cpu.planes[c][i], 0) - metal[i * 4 + c]))
+                // Both CPU and Metal float linear delivery retain signed Display P3 print
+                // coordinates so wide-gamut transforms preserve out-of-P3 print cyans.
+                maximum = max(maximum, abs(cpu.planes[c][i] - metal[i * 4 + c]))
             } }
             XCTAssertLessThan(maximum, 0.0002, paper.rawValue)
 

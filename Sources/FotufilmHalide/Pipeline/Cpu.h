@@ -454,9 +454,11 @@ public:
             output(x, y, c) = printed(x, y, c);
         } else {
             cpu_pointwise(printed, x, y, c);
-            Expr r = Halide::max(printed(x, y, 0), 0.0f);
-            Expr g = Halide::max(printed(x, y, 1), 0.0f);
-            Expr b = Halide::max(printed(x, y, 2), 0.0f);
+            // Keep signed Display P3 print values intact across the output matrix so out-of-P3
+            // print cyans/blues survive into wider host spaces (Rec.2020, ACEScg, ACEScct, DWG).
+            Expr r = printed(x, y, 0);
+            Expr g = printed(x, y, 1);
+            Expr b = printed(x, y, 2);
             output(x, y, c) = Halide::mux(
                 c, {host_output_encode(configuration_, r, g, b, 0, false,
                                        transfer_shape),
@@ -544,9 +546,11 @@ public:
             output(x, y, c) = printed(x, y, c);
         } else {
             cpu_pointwise(printed, x, y, c);
-            Expr r = Halide::max(printed(x, y, 0), 0.0f);
-            Expr g = Halide::max(printed(x, y, 1), 0.0f);
-            Expr b = Halide::max(printed(x, y, 2), 0.0f);
+            // Keep signed Display P3 values intact across the output matrix so wide-gamut
+            // Rec.2020/ACEScg/DWG timelines round-trip without clipping to Display P3.
+            Expr r = printed(x, y, 0);
+            Expr g = printed(x, y, 1);
+            Expr b = printed(x, y, 2);
             output(x, y, c) = Halide::mux(
                 c, {host_output_encode(configuration_, r, g, b, 0, false,
                                        transfer_shape),

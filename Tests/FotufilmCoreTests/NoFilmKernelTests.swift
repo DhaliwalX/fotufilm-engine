@@ -179,4 +179,66 @@ final class NoFilmKernelTests: XCTestCase {
         let (reversal, _) = try run(options, stock: TestStocks.reversal)
         assertMatches(negative, reversal, tolerance: 0)
     }
+
+    /// With no film in the gate, wide-gamut Rec.2020 pixels leave Display P3 inside `plain_print`
+    /// and must round-trip intact through a Linear Rec.2020 output transform on both CPU and GPU.
+    func testNoFilmWideGamutRoundTripsThroughLinearRec2020Delivery() throws {
+        guard HalideBackend.isAvailable else { throw XCTSkip("Halide not linked") }
+        let width = 16, height = 16
+        let p3ToRec2020: [Float] = [
+             0.753833034, 0.198597369, 0.047569597,
+             0.045743849, 0.941777220, 0.012478931,
+            -0.001210340, 0.017601717, 0.983608623,
+        ]
+        let rec2020Transform = FilmOutputTransform(
+            matrix: p3ToRec2020, transfer: .linear, coefficients: [1, 0, 0, 0, 0, 0],
+            premultiplied: false, shoulderKnee: nil)
+        let options = FotufilmEngine.Options()
+        let mid = (height / 2) * width + (width / 2)
+
+        for wide in [SIMD3<Float>(0, 0.85, 0), SIMD3<Float>(0, 0.85, 0.85)] {
+            var image = ImageBuffer(width: width, height: height)
+            for i in 0..<(width * height) {
+                image.planes[0][i] = wide.x
+                image.planes[1][i] = wide.y
+                image.planes[2][i] = wide.z
+            }
+            let cpuOut = try XCTUnwrap(HalideBackend.process(
+                image: image, stock: TestStocks.negative, options: options,
+                noFilm: true, outputTransform: rec2020Transform))
+            for c in 0..<3 {
+                XCTAssertEqual(cpuOut.planes[c][mid], wide[c], accuracy: 1e-4,
+                               "CPU NO_FILM clipped \(wide) in channel \(c)")
+            }
+            #if canImport(FotufilmMetal)
+            if let gpu = HalideMetalFilmRenderer.shared {
+                var interleaved = [Float](repeating: 0, count: width * height * 4)
+                for i in 0..<(width * height) {
+                    interleaved[i * 4] = wide.x
+                    interleaved[i * 4 + 1] = wide.y
+                    interleaved[i * 4 + 2] = wide.z
+                    interleaved[i * 4 + 3] = 1
+                }
+                var out = [Float](repeating: 0, count: width * height * 4)
+                var wanted: FilmOutputTransform? = rec2020Transform
+                let ok = gpu.developStreaming(
+                    width: width, height: height, stock: TestStocks.negative,
+                    options: options, outputTransform: &wanted, noFilm: true,
+                    readRows: { rows, into in
+                        let start = rows.lowerBound * width * 4
+                        for i in 0..<(rows.count * width * 4) { into[i] = interleaved[start + i] }
+                    },
+                    writeRows: { rows, from in
+                        let start = rows.lowerBound * width * 4
+                        for i in 0..<(rows.count * width * 4) { out[start + i] = from[i] }
+                    })
+                XCTAssertTrue(ok)
+                for c in 0..<3 {
+                    XCTAssertEqual(out[mid * 4 + c], wide[c], accuracy: 5e-4,
+                                   "GPU NO_FILM clipped \(wide) in channel \(c)")
+                }
+            }
+            #endif
+        }
+    }
 }

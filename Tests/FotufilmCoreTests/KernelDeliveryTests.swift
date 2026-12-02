@@ -283,5 +283,83 @@ final class KernelDeliveryTests: XCTestCase {
         assertMatches(planes, hostDelivered(linearPlanes, shouldered: true),
                       tolerance: 2e-4)
     }
+
+    /// Physical print LUTs produce negative Display P3 values on deep cyans that are valid
+    /// inside Rec.2020. Both CPU and Metal linear delivery and kernel `encodeOut` must preserve
+    /// those signed P3 components across the output matrix rather than clipping to Display P3.
+    func testWideGamutLinearDeliveryPreservesOutOfP3PrintCyansAndMatchesMetal() throws {
+        guard HalideBackend.isAvailable else { throw XCTSkip("Halide not linked") }
+        let width = 16, height = 16
+        let stock = TestStocks.negative
+        var opt = FotufilmEngine.Options()
+        opt.paper = .ektacolorEdge
+        opt.grainScale = 0
+        opt.halationScale = 0
+
+        var image = ImageBuffer(width: width, height: height)
+        for i in 0..<(width * height) {
+            image.planes[0][i] = 0
+            image.planes[1][i] = 0.85
+            image.planes[2][i] = 0.85
+        }
+        let p3ToRec2020: [Float] = [
+             0.753833034, 0.198597369, 0.047569597,
+             0.045743849, 0.941777220, 0.012478931,
+            -0.001210340, 0.017601717, 0.983608623,
+        ]
+        let rec2020Transform = FilmOutputTransform(
+            matrix: p3ToRec2020, transfer: .linear, coefficients: [1, 0, 0, 0, 0, 0],
+            premultiplied: false, shoulderKnee: nil)
+
+        let cpuLinear = try XCTUnwrap(HalideBackend.process(
+            image: image, stock: stock, options: opt))
+        let cpuRec2020 = try XCTUnwrap(HalideBackend.process(
+            image: image, stock: stock, options: opt, outputTransform: rec2020Transform))
+        let mid = (height / 2) * width + (width / 2)
+        let rawP3 = SIMD3(cpuLinear.planes[0][mid], cpuLinear.planes[1][mid],
+                          cpuLinear.planes[2][mid])
+        XCTAssertLessThan(rawP3.x, -0.05,
+                          "Ektacolor Edge must produce an out-of-P3 cyan for this test to bite")
+        let expectedRec2020 = ColorScience.linearDisplayP3ToRec2020(rawP3)
+        XCTAssertGreaterThan(expectedRec2020.x, 0,
+                             "the print cyan must sit inside Rec.2020")
+        for c in 0..<3 {
+            XCTAssertEqual(cpuRec2020.planes[c][mid], expectedRec2020[c], accuracy: 1e-4,
+                           "CPU encodeOut clipped Display P3 before P3->Rec.2020 on channel \(c)")
+        }
+
+        guard let gpu = HalideMetalFilmRenderer.shared else { return }
+        var interleaved = [Float](repeating: 0, count: width * height * 4)
+        for i in 0..<(width * height) {
+            interleaved[i * 4 + 1] = 0.85
+            interleaved[i * 4 + 2] = 0.85
+            interleaved[i * 4 + 3] = 1
+        }
+        func renderGPU(_ transform: FilmOutputTransform?) throws -> SIMD3<Float> {
+            var wanted = transform
+            var out = [Float](repeating: 0, count: width * height * 4)
+            let ok = gpu.developStreaming(
+                width: width, height: height, stock: stock, options: opt,
+                outputTransform: &wanted,
+                readRows: { rows, into in
+                    let start = rows.lowerBound * width * 4
+                    for i in 0..<(rows.count * width * 4) { into[i] = interleaved[start + i] }
+                },
+                writeRows: { rows, from in
+                    let start = rows.lowerBound * width * 4
+                    for i in 0..<(rows.count * width * 4) { out[start + i] = from[i] }
+                })
+            XCTAssertTrue(ok)
+            return SIMD3(out[mid * 4], out[mid * 4 + 1], out[mid * 4 + 2])
+        }
+        let gpuLinear = try renderGPU(nil)
+        let gpuRec2020 = try renderGPU(rec2020Transform)
+        for c in 0..<3 {
+            XCTAssertEqual(gpuLinear[c], rawP3[c], accuracy: 1e-3,
+                           "Metal linear print disagreed with CPU on negative Display P3 channel \(c)")
+            XCTAssertEqual(gpuRec2020[c], expectedRec2020[c], accuracy: 1e-3,
+                           "Metal encodeOut clipped Display P3 before P3->Rec.2020 on channel \(c)")
+        }
+    }
     #endif
 }

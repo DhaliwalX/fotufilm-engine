@@ -2538,9 +2538,9 @@ int testPlugin() {
                     continue;
                 }
 
-                // The host's answer for the very same light. The plain float path floors the
-                // developed pixel at zero and so does the encoding one, so no clamp belongs here
-                // — `light` is already what the host would have been handed.
+                // The host's answer for the very same light. Both the plain float path and the
+                // encoding path preserve signed Display P3 print channels through the output
+                // matrix, so `light` is already what the host would have been handed.
                 std::vector<float> reference(light.size());
                 fotufilm::encodePixels(encoding, transform, light.data(), reference.data(),
                                       count, premultiplied, fit);

@@ -276,4 +276,81 @@ final class ExposureDomainTests: XCTestCase {
         XCTAssertGreaterThan(abs(a.x - b.x) + abs(a.y - b.y) + abs(a.z - b.z), 0.005,
                              "510 and 520 nm are different lights: \(a) vs \(b), \(distance)")
     }
+
+    func testPurpleLinePreservesChromaticityWithoutRedRotation() {
+        // Every ray that exits across the closing purple chord (685 nm <-> 430 nm) must emit a
+        // mixture whose chromaticity lies on the input ray from D65 white without hue rotation.
+        let weights = ColorScience.luminanceWeights
+        func toUV(_ rgb: SIMD3<Float>) -> SIMD2<Double> {
+            let x = 0.636958048 * Double(rgb.x) + 0.144616904 * Double(rgb.y)
+                + 0.168880975 * Double(rgb.z)
+            let y = Double(weights.0) * Double(rgb.x) + Double(weights.1) * Double(rgb.y)
+                + Double(weights.2) * Double(rgb.z)
+            let z = 0.028072693 * Double(rgb.y) + 1.060985058 * Double(rgb.z)
+            let denom = x + 15 * y + 3 * z
+            return SIMD2(4 * x / denom, 9 * y / denom)
+        }
+        let d65 = toUV(SIMD3(1, 1, 1))
+        let samples: [SIMD3<Float>] = [
+            SIMD3(0.90, -0.07, 0.89),   // ProPhoto Magenta
+            SIMD3(0.87, -0.26, 0.99),   // DWG Magenta
+            SIMD3(1.10, -0.20, 0.60),   // Red-magenta purple line
+            SIMD3(0.60, -0.18, 1.10),   // Blue-violet purple line
+        ]
+        for rgb in samples {
+            guard case .locus(let light) = SpectralRuntime.sceneLight(rgb) else {
+                XCTFail("expected locus light for \(rgb)")
+                continue
+            }
+            let lo = SpectralGrid.linearRec2020(fromXYZ: SIMD3(
+                SpectralGrid.xBar[light.lowerBand],
+                SpectralGrid.yBar[light.lowerBand],
+                SpectralGrid.zBar[light.lowerBand])) / SpectralGrid.yBar[light.lowerBand]
+            let hi = SpectralGrid.linearRec2020(fromXYZ: SIMD3(
+                SpectralGrid.xBar[light.upperBand],
+                SpectralGrid.yBar[light.upperBand],
+                SpectralGrid.zBar[light.upperBand])) / SpectralGrid.yBar[light.upperBand]
+            let emitted = (1 - light.upperShare) * lo + light.upperShare * hi
+            let vIn = toUV(rgb) - d65
+            let vOut = toUV(emitted) - d65
+            var delta = (atan2(vOut.y, vOut.x) - atan2(vIn.y, vIn.x)) * 180 / .pi
+            while delta > 180 { delta -= 360 }
+            while delta < -180 { delta += 360 }
+            XCTAssertLessThan(abs(delta), 0.1,
+                              "purple-line hue rotated by \(delta)° for \(rgb)")
+        }
+    }
+
+    func testExtrapolatedBlueEdgeDoesNotInjectFakeRedFromClampedMirror() {
+        let stock = TestStocks.negative
+        let illuminant = SpectralRuntime.filmReferenceIlluminant(for: stock)
+        let rgb = laser(nm: 460, luminance: 0.18)
+        let domain = ColorScience.linearRec2020ToExposureDomain(rgb)
+        let peak = max(domain.x, max(domain.y, domain.z))
+        let exposure = SpectralRuntime.domainExposure(
+            domain / peak, stock: stock, illuminant: illuminant) * (peak / 0.18)
+        XCTAssertLessThan(exposure.x, 0.01,
+                          "460 nm extrapolated continuation leaked fake red exposure: \(exposure)")
+    }
+
+    func testMarginTransitionIsContinuousWhereLocusSitsInsideMargin() {
+        let stock = TestStocks.negative
+        let illuminant = SpectralRuntime.filmReferenceIlluminant(for: stock)
+        // Walk a deep wide-gamut red across the margin boundary `binding = -projectionMargin * peak`
+        // where the spectral locus sits closer to Rec.2020 than the margin.
+        let margin = SpectralRuntime.projectionMargin
+        let below = SIMD3<Float>(1.0, -(margin - 1e-4), 0.005)
+        let above = SIMD3<Float>(1.0, -(margin + 1e-4), 0.005)
+        func eval(_ rgb: SIMD3<Float>) -> SIMD3<Float> {
+            let d = ColorScience.linearRec2020ToExposureDomain(rgb)
+            let p = max(d.x, max(d.y, d.z))
+            return SpectralRuntime.domainExposure(d / p, stock: stock, illuminant: illuminant) * p
+        }
+        let eBelow = eval(below)
+        let eAbove = eval(above)
+        for c in 0..<3 {
+            XCTAssertEqual(eAbove[c], eBelow[c], accuracy: 0.005 * max(eBelow[c], 0.05),
+                           "step discontinuity across projectionMargin in channel \(c): \(eBelow) -> \(eAbove)")
+        }
+    }
 }

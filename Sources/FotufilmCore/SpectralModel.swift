@@ -1581,25 +1581,27 @@ public enum SpectralRuntime {
         /// A colour of non-positive luminance: darkness.
         case none
         /// A colour just past the cube's face, within the margin: the reflectance model
-        /// continued by its own slope, from the face point and its mirror image inside.
-        case extrapolated(face: SIMD3<Float>, mirror: SIMD3<Float>)
+        /// continued by its own inward slope from the face point and an interior point along
+        /// the same ray toward neutral.
+        case extrapolated(face: SIMD3<Float>, mirror: SIMD3<Float>, slopeScale: Float)
         /// A colour past the margin, as the mixture that stands for it.
         case locus(LocusLight)
     }
 
     /// The reflectance model continued by its own slope across the face: the face point's
-    /// exposure plus the step from the mirror point inside the cube to the face, which is the
-    /// same first derivative on both sides. The old boundary held the face value flat across
-    /// every cell outside — a slope break that tetrahedral interpolation carried into the
-    /// in-gamut colours next to it.
-    static func extrapolatedExposure(face: SIMD3<Float>, mirror: SIMD3<Float>) -> SIMD3<Float> {
-        let continued = face * 2 - mirror
+    /// exposure plus `slopeScale` times the step from an in-cube interior point to the face,
+    /// preserving the first derivative across the face without clamping the interior point when
+    /// the ray sits far past the cube.
+    static func extrapolatedExposure(face: SIMD3<Float>, mirror: SIMD3<Float>,
+                                     slopeScale: Float = 1) -> SIMD3<Float> {
+        let continued = face + (face - mirror) * slopeScale
         return SIMD3(max(continued.x, 0), max(continued.y, 0), max(continued.z, 0))
     }
 
     /// The donor record's single value, continued the same way.
-    static func extrapolatedExposure(face: Float, mirror: Float) -> Float {
-        max(face * 2 - mirror, 0)
+    static func extrapolatedExposure(face: Float, mirror: Float,
+                                     slopeScale: Float = 1) -> Float {
+        max(face + (face - mirror) * slopeScale, 0)
     }
 
     /// A colour beyond the margin outside the Rec.2020 cube, modelled as the reflectance model's
@@ -1613,8 +1615,10 @@ public enum SpectralRuntime {
     struct LocusLight {
         /// The cube-edge colour of the same hue and luminance, linear Rec.2020.
         let face: SIMD3<Float>
-        /// The face's mirror image of the margin point, inside the cube.
+        /// An interior point along the same ray toward neutral, strictly inside the cube.
         let mirror: SIMD3<Float>
+        /// Multiplier converting `(face - mirror)` to the step from the face to the margin.
+        let slopeScale: Float
         /// The colour's CIE luminance, which the monochromatic light is scaled to as well.
         let luminance: Float
         /// The two observer bands whose mixture sits on the locus at this hue, as grid
@@ -1624,7 +1628,7 @@ public enum SpectralRuntime {
         /// The upper band's share of that mixture's luminance.
         let upperShare: Float
         /// The share of the colour's luminance the monochromatic light supplies: 0 at the
-        /// cube's face, 1 at and beyond the locus.
+        /// margin, 1 at and beyond the transition end / locus.
         let share: Float
     }
 
@@ -1725,33 +1729,42 @@ public enum SpectralRuntime {
         let neutral = SIMD3(repeating: luminance)
         var face = neutral + cube * (rgb - neutral)
         face = SIMD3(max(face.x, 0), max(face.y, 0), max(face.z, 0))
-        func mirrored(_ point: SIMD3<Float>) -> SIMD3<Float> {
-            let mirror = face * 2 - point
-            return SIMD3(max(mirror.x, 0), max(mirror.y, 0), max(mirror.z, 0))
+        // Step inward from `face` toward `neutral` by at most `0.25 * cube` so the interior point
+        // stays strictly inside the Rec.2020 cube even when `cube < 0.5` (e.g. deep blue-violet),
+        // preventing channel clamping from inverting the local tangent slope.
+        func continuation(to rayParameter: Float) -> (mirror: SIMD3<Float>, scale: Float) {
+            let delta = max(rayParameter - cube, 0)
+            guard delta > 1e-7 else { return (face, 0) }
+            let step = min(delta, 0.25 * cube)
+            let inner = neutral + (cube - step) * (rgb - neutral)
+            return (SIMD3(max(inner.x, 0), max(inner.y, 0), max(inner.z, 0)), delta / step)
         }
         // Within the margin the reflectance model continues by its own slope.
         let margin = projectionMargin
         guard binding < -margin * peak else {
-            return .extrapolated(face: face, mirror: mirrored(rgb))
+            let edge = continuation(to: 1)
+            return .extrapolated(face: face, mirror: edge.mirror, slopeScale: edge.scale)
         }
         let direction = SIMD3<Double>(rgb) / Double(luminance) - SIMD3(repeating: 1)
         guard let hit = SpectralLocus.shared.boundary(along: direction) else {
-            return .extrapolated(face: face, mirror: mirrored(rgb))
+            let edge = continuation(to: 1)
+            return .extrapolated(face: face, mirror: edge.mirror, slopeScale: edge.scale)
         }
         // Along the colour's own ray from the neutral axis, the colour sits at 1, the cube's
         // face at `cube`, the margin at `start` — where the binding channel first reaches the
-        // margin's depth below zero — and the locus at `reach`. The mixture that lands on the
-        // colour is linear in that parameter, zero at the margin so it meets the continued
-        // reflectance model without a step, and clamps to 1 past the locus: the cell holds
-        // the locus light.
+        // margin's depth below zero — and the locus at `reach`. Where the locus sits inside the
+        // margin (red–yellow–green and 460–475 nm), blend smoothly over half a margin width past
+        // `start` instead of teleporting `share` from 0 to 1 at a step cliff.
         let depth = luminance - rgb[bindingChannel]
         let rise = rgb[peakChannel] - luminance
-        let start = luminance * (1 + margin) / (depth - margin * rise)
-        let marginPoint = neutral + start * (rgb - neutral)
+        let denominator = depth - margin * rise
+        guard denominator > 1e-6 else { return .none }
+        let start = luminance * (1 + margin) / denominator
         let reach = Float(hit.reach)
-        let share: Float = reach - start > 1e-6
-            ? min(max((1 - start) / (reach - start), 0), 1) : 1
-        return .locus(LocusLight(face: face, mirror: mirrored(marginPoint),
+        let end = max(reach, start + 0.5 * max(start - cube, 1e-4))
+        let share: Float = min(max((1 - start) / (end - start), 0), 1)
+        let edge = continuation(to: start)
+        return .locus(LocusLight(face: face, mirror: edge.mirror, slopeScale: edge.scale,
                                  luminance: luminance,
                                  lowerBand: hit.lowerBand, upperBand: hit.upperBand,
                                  upperShare: Float(hit.upperShare), share: share))
@@ -1805,11 +1818,13 @@ public enum SpectralRuntime {
             return .zero
         case .reflectance(let colour):
             return reflectance(colour)
-        case .extrapolated(let face, let mirror):
-            return extrapolatedExposure(face: reflectance(face), mirror: reflectance(mirror))
+        case .extrapolated(let face, let mirror, let slopeScale):
+            return extrapolatedExposure(face: reflectance(face), mirror: reflectance(mirror),
+                                        slopeScale: slopeScale)
         case .locus(let light):
             let edge = extrapolatedExposure(face: reflectance(light.face),
-                                            mirror: reflectance(light.mirror))
+                                            mirror: reflectance(light.mirror),
+                                            slopeScale: light.slopeScale)
             let mono = monochromaticExposure(
                 light, sensitivities: Array(stock.spectralProfile.layerSensitivity.prefix(3)),
                 illuminant: illuminant,
@@ -1834,11 +1849,13 @@ public enum SpectralRuntime {
             return 0
         case .reflectance(let colour):
             return reflectance(colour)
-        case .extrapolated(let face, let mirror):
-            return extrapolatedExposure(face: reflectance(face), mirror: reflectance(mirror))
+        case .extrapolated(let face, let mirror, let slopeScale):
+            return extrapolatedExposure(face: reflectance(face), mirror: reflectance(mirror),
+                                        slopeScale: slopeScale)
         case .locus(let light):
             let edge = extrapolatedExposure(face: reflectance(light.face),
-                                            mirror: reflectance(light.mirror))
+                                            mirror: reflectance(light.mirror),
+                                            slopeScale: light.slopeScale)
             let mono = monochromaticExposure(
                 light, sensitivities: [donor.sensitivity], illuminant: illuminant,
                 referenceIlluminant: referenceIlluminant, filter: filter)[0]
@@ -1931,8 +1948,8 @@ public enum SpectralRuntime {
         func reflected(_ rgb: SIMD3<Float>) -> [Float] {
             zip(model.reflectance(rgb), sourceLight).map(*)
         }
-        func continued(_ face: SIMD3<Float>, _ mirror: SIMD3<Float>) -> [Float] {
-            zip(reflected(face), reflected(mirror)).map { max(2 * $0 - $1, 0) }
+        func continued(_ face: SIMD3<Float>, _ mirror: SIMD3<Float>, _ slopeScale: Float) -> [Float] {
+            zip(reflected(face), reflected(mirror)).map { max($0 + ($0 - $1) * slopeScale, 0) }
         }
         func spectrum(_ point: SIMD3<Float>) -> [Float] {
             let rgb = ColorScience.linearExposureDomainToRec2020(point)
@@ -1940,9 +1957,10 @@ public enum SpectralRuntime {
             switch sceneLight(rgb) {
             case .none: values = Array(repeating: 0, count: SpectralGrid.count)
             case .reflectance(let colour): values = reflected(colour)
-            case .extrapolated(let face, let mirror): values = continued(face, mirror)
+            case .extrapolated(let face, let mirror, let slopeScale):
+                values = continued(face, mirror, slopeScale)
             case .locus(let edge):
-                values = continued(edge.face, edge.mirror).map { $0 * (1 - edge.share) }
+                values = continued(edge.face, edge.mirror, edge.slopeScale).map { $0 * (1 - edge.share) }
                 let target = edge.luminance * whiteY * edge.share
                 values[edge.lowerBand] += target * (1 - edge.upperShare) / max(SpectralGrid.yBar[edge.lowerBand], 1e-12)
                 values[edge.upperBand] += target * edge.upperShare / max(SpectralGrid.yBar[edge.upperBand], 1e-12)

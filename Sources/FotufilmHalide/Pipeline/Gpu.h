@@ -63,9 +63,11 @@ public:
             RDom span(0, (width_ + grid_width_ - 1) / grid_width_ + 1,
                       "measure_span" + suffix);
             Expr px = Halide::clamp(low + span, 0, width_ - 1);
-            Expr metered = weight_r * Halide::max(input_(px, y, 0), 0.0f)
-                + weight_g * Halide::max(input_(px, y, 1), 0.0f)
-                + weight_b * Halide::max(input_(px, y, 2), 0.0f);
+            // Signed CIE luminance matching `creative_exposure` and `ToneBaseMeasurement`
+            // so out-of-Rec.2020 wide-gamut colours meter at their true luminance.
+            Expr metered = weight_r * input_(px, y, 0)
+                + weight_g * input_(px, y, 1)
+                + weight_b * input_(px, y, 2);
             Expr stops = fs_log(Halide::max(metered, 1.0e-6f), approximate_)
                 * (1.0f / 0.6931472f);
             rows(lane, y) = Halide::sum(
@@ -734,14 +736,12 @@ public:
         } else if (float_io_) {
             // Encoded: the host output basis, shoulder, transfer, and premultiplication in the
             // kernel. The mux lets `gpu_pointwise` unroll three channel transfers instead of
-            // evaluating twelve. Print output is clamped before the matrix, matching the host
-            // path; texture output remains scene light and preserves negative wide-gamut
-            // components.
-            auto stored = [&](int index) {
-                return texture_ ? delivered(x, y, index)
-                                : Halide::max(delivered(x, y, index), 0.0f);
-            };
-            Expr r = stored(0), g = stored(1), b = stored(2);
+            // evaluating twelve. Signed Display P3 print values survive into the host output
+            // matrix so out-of-P3 print cyans/blues and film-free wide-gamut pixels are not
+            // clipped to Display P3 before converting into Rec.2020, ACEScg, ACEScct, or DWG.
+            Expr r = delivered(x, y, 0);
+            Expr g = delivered(x, y, 1);
+            Expr b = delivered(x, y, 2);
             Expr alpha = input_(x, y, 3);
             // The host re-premultiplies whenever alpha is not one — including at zero, where the
             // pixel it returns is black rather than left alone.
@@ -754,13 +754,9 @@ public:
                     shape_linear, shape_power, shape_log);
                 return Halide::select(premultiply, value * alpha, value);
             };
-            // Linear: browser and Vulkan float delivery receive the same unencoded linear float result as
-            // PrintPipeline. Preserve negative working-space components until its display
-            // conversion. Native print delivery keeps its existing floor; texture always
-            // preserves scene light.
-            Expr linear = texture_ || reference_sampling()
-                ? linear_delivery(x, y, safe_channel)
-                : Halide::max(linear_delivery(x, y, safe_channel), 0.0f);
+            // Linear: preserve signed Display P3 print and scene components until delivery
+            // conversion or quantization, matching CPU PrintPipeline and PlainPipeline.
+            Expr linear = linear_delivery(x, y, safe_channel);
             output(x, y, channel) = graph::gated(
                 on_encode,
                 Halide::mux(channel, {encoded(0), encoded(1), encoded(2), alpha}),
