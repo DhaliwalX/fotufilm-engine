@@ -1524,7 +1524,9 @@ export async function developNormalReference(
             ((controls.highlights || 0) * high * high * (3 - 2 * high) +
               (controls.shadows || 0) * low * low * (3 - 2 * low)))
         const peak = Math.max(...rgb),
-          colourfulness = (peak - Math.min(...rgb)) / Math.max(peak, 1e-6)
+          colourfulness = clamp01(
+            (peak - Math.min(...rgb)) / Math.max(peak, 1e-6),
+          )
         const chroma =
           (controls.saturation ?? 1) *
           (1 + (controls.vibrance || 0) * (1 - colourfulness))

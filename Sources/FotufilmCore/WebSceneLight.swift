@@ -26,12 +26,14 @@ public enum WebSceneLight {
             switch light {
             case .none: break
             case .reflectance(let rgb): reflected = spectrum(rgb)
-            case .extrapolated(let face, let mirror):
+            case .extrapolated(let face, let mirror, let slopeScale):
                 let a = spectrum(face), b = spectrum(mirror)
-                reflected = (0..<bands).map { 2 * a[$0] - b[$0] }
+                reflected = (0..<bands).map { a[$0] + (a[$0] - b[$0]) * slopeScale }
             case .locus(let mono):
                 let a = spectrum(mono.face), b = spectrum(mono.mirror)
-                reflected = (0..<bands).map { (1 - mono.share) * (2 * a[$0] - b[$0]) }
+                reflected = (0..<bands).map {
+                    (1 - mono.share) * (a[$0] + (a[$0] - b[$0]) * mono.slopeScale)
+                }
                 values[offset + bands] = Float(mono.lowerBand)
                 values[offset + bands + 1] = Float(mono.upperBand)
                 values[offset + bands + 2] = mono.share * mono.luminance * (1 - mono.upperShare)

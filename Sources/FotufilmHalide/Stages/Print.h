@@ -123,8 +123,9 @@ inline Halide::Expr print_finish(Halide::ImageParam &configuration, Halide::Expr
     Expr r1 = r * tone, g1 = g * tone, b1 = b * tone;
     Expr luma = kR * r1 + kG * g1 + kB * b1;
     Expr peak = Halide::max(r1, Halide::max(g1, b1));
-    Expr colourfulness = (peak - Halide::min(r1, Halide::min(g1, b1)))
-        / Halide::max(peak, 1.0e-6f);
+    Expr colourfulness = Halide::clamp(
+        (peak - Halide::min(r1, Halide::min(g1, b1))) / Halide::max(peak, 1.0e-6f),
+        0.0f, 1.0f);
     Expr chroma = (1.0f + slot(5)) * (1.0f + slot(6) * (1.0f - colourfulness));
     Expr finished = luma + chroma * (Halide::mux(channel, {r1, g1, b1}) - luma);
     Expr neutral = slot(0) == 0.0f && slot(1) == 0.0f && slot(2) == 0.0f && slot(3) == 0.0f

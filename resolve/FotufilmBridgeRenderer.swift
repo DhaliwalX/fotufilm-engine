@@ -1048,17 +1048,6 @@ final class BridgeRenderer {
             }
         }
         guard developed else { return false }
-        // Vulkan's graph leaves negative light in a finished print for a host's display
-        // conversion; Metal and CUDA floor it in the kernel. The other spans hand back what they
-        // were given, out-of-gamut values included, on every device.
-        if fotufilm_halide_gpu_device() == 2, options.stage == .full || options.stage == .print {
-            let count = width * height * 4
-            DispatchQueue.concurrentPerform(iterations: height) { y in
-                for i in (y * width * 4)..<min(count, (y + 1) * width * 4) where i & 3 != 3 {
-                    if !(output[i] > 0) { output[i] = 0 }
-                }
-            }
-        }
         return true
     }
 

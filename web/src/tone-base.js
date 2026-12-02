@@ -62,9 +62,9 @@ export async function measureTone(
             Math.floor(((top + y) * gh) / height) * gw +
             Math.floor((x * gw) / width)
         const metered =
-          weights[0] * Math.max(pixels[i], 0) +
-          weights[1] * Math.max(pixels[i + 1], 0) +
-          weights[2] * Math.max(pixels[i + 2], 0)
+          weights[0] * pixels[i] +
+          weights[1] * pixels[i + 1] +
+          weights[2] * pixels[i + 2]
         sums[cell] += Math.log2(Math.max(metered, 1e-6))
         for (let c = 0; c < 3; c++)
           channelSums[c][cell] += Math.log2(Math.max(channelWeights[c] * Math.max(pixels[i + c], 0), 1e-6))

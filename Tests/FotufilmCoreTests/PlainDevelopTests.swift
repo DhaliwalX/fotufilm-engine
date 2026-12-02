@@ -358,4 +358,18 @@ extension PlainDevelopTests {
                        spread(referenceVivid) / spread(reference), accuracy: 1e-3,
                        "vibrance reached the pixel differently under a declared illuminant")
     }
+
+    func testPositiveVibranceDoesNotDesaturateOutOfRec2020WideGamutColour() {
+        // Out-of-Rec.2020 wide-gamut cyan (e.g. ProPhoto RGB / DaVinci Wide Gamut) has a negative
+        // red channel; unclamped colourfulness > 1 would invert (1 - colourfulness) and desaturate.
+        let wideCyan = SIMD3<Float>(-0.140, 0.749, 0.696)
+        let baseline = developed(wideCyan, options: FotufilmEngine.Options())
+        var vividOptions = FotufilmEngine.Options()
+        vividOptions.vibrance = 1
+        let vivid = developed(wideCyan, options: vividOptions)
+        for c in 0..<3 {
+            XCTAssertEqual(vivid[c], baseline[c], accuracy: 1e-5,
+                           "positive vibrance altered a maximally colourful wide-gamut pixel in channel \(c)")
+        }
+    }
 }

@@ -204,8 +204,7 @@ final class PositivePrintPaperTests: XCTestCase {
             var printOptions = o; printOptions.stage = .print
             let split = try XCTUnwrap(HalideBackend.print(density: density, stock: stock, options: printOptions))
             for c in 0..<3 { for i in 0..<(32 * 16) {
-                // The Metal float delivery clamps negative out-of-gamut display channels.
-                XCTAssertEqual(max(cpu.planes[c][i], 0), metal[i * 4 + c], accuracy: 0.002)
+                XCTAssertEqual(cpu.planes[c][i], metal[i * 4 + c], accuracy: 0.002)
                 XCTAssertEqual(cpu.planes[c][i], split.planes[c][i], accuracy: 0.002)
             } }
         }

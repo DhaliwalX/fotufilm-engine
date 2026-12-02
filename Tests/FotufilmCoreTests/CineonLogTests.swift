@@ -240,7 +240,7 @@ extension CineonLogTests {
                 let metal = output.contents().assumingMemoryBound(to: Float.self)
                 for i in 0..<count {
                     for channel in 0..<3 {
-                        worst = max(worst, abs(max(cpu.planes[channel][i], 0)
+                        worst = max(worst, abs(cpu.planes[channel][i]
                                                - metal[i * 4 + channel]))
                     }
                 }

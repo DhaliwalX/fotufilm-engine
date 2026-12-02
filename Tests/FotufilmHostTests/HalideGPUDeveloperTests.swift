@@ -43,7 +43,7 @@ final class HalideGPUDeveloperTests: XCTestCase {
         XCTAssertEqual(developed.count, reference.count)
         var worst: Float = 0
         for i in developed.indices where i % 4 != 3 {
-            worst = max(worst, abs(developed[i] - max(reference[i], 0)))
+            worst = max(worst, abs(developed[i] - reference[i]))
         }
         XCTAssertLessThan(worst, 1e-3, "GPU and CPU disagree by \(worst)")
         XCTAssertEqual(gpu.kind, ProcessInfo.processInfo.environment["FOTUFILM_GPU_DEVICE"] == "vulkan"

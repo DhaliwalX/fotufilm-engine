@@ -356,9 +356,7 @@ final class PrintDetailTests: XCTestCase {
                 var worst: Float = 0
                 for i in 0..<(width * height) { for c in 0..<3 {
                     XCTAssertTrue(cpu.planes[c][i].isFinite && metal[4 * i + c].isFinite)
-                    // 2383's CPU print keeps a few slightly negative out-of-gamut values that the
-                    // Metal print holds at zero, Shadow Detail or not; compare what is displayed.
-                    let d = abs(max(cpu.planes[c][i], 0) - max(metal[4 * i + c], 0))
+                    let d = abs(cpu.planes[c][i] - metal[4 * i + c])
                     worst = max(worst, d)
                 }}
                 XCTAssertLessThan(worst, 2e-4, "\(id) on \(paper) strength \(strength)")

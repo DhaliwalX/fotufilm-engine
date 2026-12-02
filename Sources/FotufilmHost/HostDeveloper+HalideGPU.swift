@@ -50,9 +50,8 @@ struct HalideGPUDeveloper: HostDeveloper {
         guard shouldContinue() else {
             throw HostEngine.Failure(description: "Cancelled.", cancelled: true)
         }
-        // Metal and CUDA floor the light in the kernel; Vulkan leaves negative components for the
-        // host's display conversion, as the browser's graph does.
-        for index in output.indices { output[index] = max(output[index], 0) }
+        // Preserve signed linear Display P3 print channels (matching CPU and Metal) so wide-gamut
+        // exports such as Rec.2020 HLG keep out-of-P3 print cyans; mark alpha opaque.
         for index in 0..<(width * height) { output[index * 4 + 3] = 1 }
         output.withUnsafeBufferPointer { deliver($0, 0..<height, false) }
     }

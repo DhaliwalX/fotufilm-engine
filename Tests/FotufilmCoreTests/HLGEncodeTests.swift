@@ -159,5 +159,30 @@ final class HLGEncodeTests: XCTestCase {
             codes at \(worstProbe). They are the same function written twice; they have drifted.
             """)
     }
+
+    func testRec2020HLGPreservesOutOfP3PrintCyans() {
+        // A physical print cyan with negative Display P3 red that sits cleanly inside Rec.2020.
+        let cyanP3 = SIMD3<Float>(-0.121, 0.498, 0.829)
+        let clampedP3 = SIMD3<Float>(0, cyanP3.y, cyanP3.z)
+        let trueRec2020 = ColorScience.linearDisplayP3ToRec2020(cyanP3)
+        XCTAssertGreaterThan(trueRec2020.x, 0.04, "probe must sit inside Rec.2020")
+
+        let encoded = HLGTransfer.encodeRGB(r: cyanP3.x, g: cyanP3.y, b: cyanP3.z)
+        let clampedEncoded = HLGTransfer.encodeRGB(r: clampedP3.x, g: clampedP3.y, b: clampedP3.z)
+        XCTAssertLessThan(encoded.r, clampedEncoded.r - 0.05,
+                          "HLGTransfer clipped negative Display P3 red before converting to Rec.2020")
+
+        // Verify FilmOutputConversion.rec2020HLG agrees with HLGTransfer.encodeRGB.
+        let source: [Float] = [cyanP3.x, cyanP3.y, cyanP3.z, 1]
+        var converted = [Float](repeating: 0, count: 4)
+        source.withUnsafeBufferPointer { src in
+            converted.withUnsafeMutableBufferPointer { dst in
+                FilmOutputConversion.rec2020HLG.convert(src, from: 0, count: 4, into: dst)
+            }
+        }
+        XCTAssertEqual(converted[0], encoded.r, accuracy: 1e-5)
+        XCTAssertEqual(converted[1], encoded.g, accuracy: 1e-5)
+        XCTAssertEqual(converted[2], encoded.b, accuracy: 1e-5)
+    }
 }
 #endif

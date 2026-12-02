@@ -324,5 +324,25 @@ final class MeasureKernelTests: XCTestCase {
         XCTAssertLessThan(worst, 1e-4)
         XCTAssertNotEqual(fromHost, [Float](repeating: 0, count: pixels.count))
     }
+
+    func testDeviceToneMeasurementMatchesHostOnWideGamutNegativeChannels() throws {
+        let invocation = try invocation()
+        var pixels = [Float](repeating: 0, count: width * height * 4)
+        for i in 0..<(width * height) {
+            let colour: SIMD3<Float> = i.isMultiple(of: 2)
+                ? SIMD3(-0.165, 0.854, -0.023)
+                : SIMD3(0.535, -0.517, 6.680)
+            pixels[i * 4] = colour.x
+            pixels[i * 4 + 1] = colour.y
+            pixels[i * 4 + 2] = colour.z
+            pixels[i * 4 + 3] = 1
+        }
+        let (host, device) = try toneMeasurements(invocation, pixels)
+        for cell in 0..<host.logSum.count {
+            let scale = max(1.0, abs(host.logSum[cell]))
+            XCTAssertEqual(device.logSum[cell], host.logSum[cell], accuracy: 1e-5 * scale,
+                           "wide-gamut tone cell \(cell)")
+        }
+    }
 }
 #endif

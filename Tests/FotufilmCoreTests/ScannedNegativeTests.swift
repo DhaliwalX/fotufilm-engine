@@ -157,9 +157,7 @@ final class ScannedNegativeTests: XCTestCase {
                 stock: engine.stock, options: options))
             for c in 0..<3 {
                 for i in 0..<scan.pixelCount {
-                    // The Metal float delivery endpoint floors negative display RGB to zero;
-                    // the CPU print seam returns the signed LUT output before delivery.
-                    XCTAssertEqual(metal[i * 4 + c], max(positive.planes[c][i], 0), accuracy: 2e-4)
+                    XCTAssertEqual(metal[i * 4 + c], positive.planes[c][i], accuracy: 2e-4)
                 }
             }
         }
