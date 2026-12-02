@@ -58,9 +58,17 @@ class EditorViewer extends StatelessWidget {
               if (editor.status != null)
                 StatusPill(
                     text: editor.status!, onCancel: editor.importing ? editor.cancelImport : null),
-              // What Auto Adjust is doing.
+              // What Auto Adjust or print timing is doing.
               if (editor.status == null && editor.auto.status != null)
                 StatusPill(text: editor.auto.status!),
+              if (editor.status == null &&
+                  editor.auto.status == null &&
+                  editor.printTiming.status != null)
+                StatusPill(
+                  text: editor.printTiming.status!,
+                  onCancel:
+                      editor.printTiming.pickingBalance ? editor.printTiming.cancel : null,
+                ),
               if (editor.error != null)
                 ErrorBanner(
                   text: editor.error!,
@@ -124,7 +132,10 @@ class _PhotoCanvasState extends State<PhotoCanvas> {
   void _pressDown(PointerDownEvent event) {
     final touch = event.kind == PointerDeviceKind.touch;
     if (!touch && event.buttons != kPrimaryButton) return;
-    if (editor.framing || editor.selective.sampling || editor.negatives.sampling) return;
+    if (editor.framing ||
+        editor.selective.sampling ||
+        editor.negatives.sampling ||
+        editor.printTiming.pickingBalance) return;
     _pressed[event.pointer] = event.localPosition;
     _hold?.cancel();
     if (_pressed.length > 1) {
@@ -201,7 +212,11 @@ class _PhotoCanvasState extends State<PhotoCanvas> {
     }
   }
 
-  bool get _tooled => editor.framing || editor.selective.sampling || editor.negatives.sampling;
+  bool get _tooled =>
+      editor.framing ||
+      editor.selective.sampling ||
+      editor.negatives.sampling ||
+      editor.printTiming.pickingBalance;
 
   @override
   Widget build(BuildContext context) {

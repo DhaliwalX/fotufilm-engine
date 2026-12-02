@@ -177,6 +177,34 @@ async function autoAdjust({ handle, edit }) {
   return { json: result };
 }
 
+async function autoPrintExposure({ handle, edit }) {
+  const full = editOf({ edit });
+  const stock = stocks?.find((s) => s.id === full.stock) ?? null;
+  const result = await backend.autoPrintExposure({
+    image: imageFor(handle).image,
+    edit: full,
+    stock,
+    session,
+    shownResult: shown.get(handle) ?? null,
+    onProgress: () => {},
+  });
+  return { json: result };
+}
+
+async function balancePrintNeutral({ render: request, point }) {
+  const full = editOf({ edit: request?.edit });
+  const stock = stocks?.find((s) => s.id === full.stock) ?? null;
+  const rendered = await sampled(request);
+  const result = await backend.balancePrintNeutral({
+    result: rendered,
+    edit: full,
+    stock,
+    point,
+    onProgress: () => {},
+  });
+  return { json: result };
+}
+
 /// A develop to sample: the shown one, or a fresh one when the photograph has none yet.
 async function sampled(request) {
   return shown.get(request.handle) ?? (await develop(request, { encode: false }));
@@ -351,6 +379,8 @@ const methods = {
   thumbnail,
   render,
   autoAdjust,
+  autoPrintExposure,
+  balancePrintNeutral,
   sampleScene,
   toneCurve,
   negativeSampleFilmBase,

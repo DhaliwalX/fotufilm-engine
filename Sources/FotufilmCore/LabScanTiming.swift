@@ -262,7 +262,7 @@ public enum LabScanTiming {
         return reads(for: stock, logExposures: SIMD3(repeating: logExposure))
     }
 
-    private static func reads(for stock: FilmStock, logExposures: SIMD3<Float>) -> SIMD3<Float> {
+    static func reads(for stock: FilmStock, logExposures: SIMD3<Float>) -> SIMD3<Float> {
         let paper = PrintPaper.labScan
         let callier = SpectralRuntime.callierCoefficient(1, stock: stock, paper: paper)
         let midDensity = (0..<3).map { stock.developedDensity(layer: $0, logExposure: 0) * callier }

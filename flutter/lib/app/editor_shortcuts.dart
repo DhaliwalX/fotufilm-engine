@@ -88,6 +88,7 @@ class EditorShortcuts {
           if (active) editor.setZoom(null);
           if (crop.showing) crop.leave();
           editor.negatives.leaveArea();
+          if (editor.printTiming.pickingBalance) editor.printTiming.cancel();
         }),
       LogicalKeyboardKey.keyH when alone => handled(editor.toggleHistogram),
       LogicalKeyboardKey.keyC when alone && active => handled(() => editor.setPanel(Panel.crop)),

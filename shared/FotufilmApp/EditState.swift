@@ -726,6 +726,52 @@ struct EditState: Equatable {
             || perspectiveV != 0 || perspectiveH != 0 || crop != nil || cornerCrop != nil
     }
 
+    /// Which print-stage controls govern print exposure and colour balance for this edit's film
+    /// and output medium, or nil where the medium has none.
+    var printTimingTarget: PrintTiming.Target? {
+        guard hasFilm, let stock else { return nil }
+        return PrintTiming.target(for: stock, paper: resolvedPaper)
+    }
+
+    var canAutoExposePrint: Bool { printTimingTarget != nil }
+    var canPickPrintNeutral: Bool { printTimingTarget?.supportsColourBalance == true }
+
+    /// Applies solved print colour balance (`PrintTiming.balanceNeutral`) without touching film
+    /// exposure or tone controls.
+    mutating func apply(_ solution: PrintTiming.ColourSolution) {
+        if let cmy = solution.screenCMY {
+            screenCyan = Double(cmy.x)
+            screenMagenta = Double(cmy.y)
+            screenYellow = Double(cmy.z)
+        }
+        if let printer = solution.printer {
+            printerEnabled = true
+            printerProfile = printer
+        }
+        if let lights = solution.printerLights {
+            printerRed = Double(lights.red)
+            printerGreen = Double(lights.green)
+            printerBlue = Double(lights.blue)
+        }
+    }
+
+    /// Applies solved print auto-exposure (`PrintTiming.autoExposure`) without touching camera/film
+    /// exposure, highlights, or shadows.
+    mutating func apply(_ solution: PrintTiming.ExposureSolution) {
+        if let ev = solution.screenExposureEV {
+            screenExposure = Double(ev)
+        }
+        if let printer = solution.printer {
+            printerEnabled = true
+            printerProfile = printer
+        }
+        if let lights = solution.printerLights {
+            printerRed = Double(lights.red)
+            printerGreen = Double(lights.green)
+            printerBlue = Double(lights.blue)
+        }
+    }
+
     /// A scanned negative's picked picture area as the four-corner crop that frames it for
     /// measuring (`WebNativeEdit.Negative.pictureArea`); nil without one.
     var pictureAreaCorners: QuadrilateralCrop? {

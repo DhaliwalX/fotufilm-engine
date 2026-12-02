@@ -13,6 +13,8 @@ public enum WebRenderRequest {
         case "perspective": return try decoder.decode(WebPerspectiveRequest.self, from: data).prepare()
         case "print-frame": return try decoder.decode(WebPrintFrameRequest.self, from: data).prepare()
         case "auto-adjust": return try decoder.decode(WebAutoAdjustmentRequest.self, from: data).prepare()
+        case "print-balance": return try decoder.decode(WebPrintBalanceRequest.self, from: data).prepare()
+        case "print-auto-exposure": return try decoder.decode(WebPrintAutoExposureRequest.self, from: data).prepare()
         case "lens": return try decoder.decode(WebLensRequest.self, from: data).prepare()
         case "lens-plan":
             return try JSONEncoder().encode(decoder.decode(WebLensRequest.self, from: data).plan())

@@ -8,6 +8,8 @@ export const BACKEND_METHODS = Object.freeze([
   "releaseImage",
   "createHistogram",
   "autoAdjust",
+  "autoPrintExposure",
+  "balancePrintNeutral",
   "planPrintFrame",
   "resolveLensPlan",
   "outputColorSpace",

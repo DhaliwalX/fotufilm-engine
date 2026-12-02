@@ -98,6 +98,13 @@ these settings. The CLI flags are `--screen-cyan`, `--screen-magenta`, and `--sc
 
 Choose a mode with `--paper screen --digital-reference reference-exposure|graded-print|auto-levels`,
 and add `--screen-grade 3` or `--screen-exposure -0.5` to it.
+For print-stage timing without altering camera/film exposure (`--ev`), use **Auto Exposure** in
+the Print panel (CLI `--auto-print-exposure`) to solve print exposure for Digital Reference,
+Lab Scan, optical enlarger papers, or cinema release print lights, and **Pick Neutral**
+(CLI `--balance-print <x,y>`) to eyedropper-balance a neutral grey or white patch on the print
+(green-anchored Cyan/Yellow on Digital Reference and Lab Scan, dichroic Magenta/Yellow with
+exposure compensation on optical enlargers, and green-anchored Red/Blue printer lights on cinema
+release prints).
 The Mac editor saves the choice with each photograph. Auto Levels measures each frame;
 for consistent exposure across a video or a batch, use one of the fixed modes. Engine
 hosts can supply a temporally smoothed `sceneHighlightStops` measurement for video.

@@ -82,11 +82,32 @@ List<Widget> printOutputControls(InspectorControls c) {
   ];
 }
 
-/// The print's or the screen conversion's own controls, with Reset CMY.
+/// The print's or the screen conversion's own controls, with Auto Exposure, Pick Neutral
+/// eyedropper, and Reset CMY.
 List<Widget> printAdjustControls(InspectorControls c) {
   final printMedium = Catalogue.profileMedium(c.edit, c.stock);
   final cmyChanged = _screenCMY.any((f) => (c.profile[f] as num? ?? 0) != 0);
+  final timing = c.editor.printTiming;
+  final showActions = !c.fixedSettings && (timing.canAutoExpose || timing.canPickBalance);
   return [
+    if (showActions)
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          if (timing.canAutoExpose)
+            PillButton(
+              'Auto Exposure',
+              onPressed: timing.busy ? null : timing.autoExpose,
+            ),
+          if (timing.canPickBalance)
+            PillButton(
+              timing.pickingBalance ? 'Cancel Pick' : 'Pick Neutral',
+              variant: timing.pickingBalance ? ButtonVariant.accent : ButtonVariant.secondary,
+              onPressed: timing.busy ? null : timing.togglePicking,
+            ),
+        ],
+      ),
     ...c.profileControls(printAdjustFields),
     if (!c.fixedSettings && printMedium?['screenCMY'] == true)
       Align(
