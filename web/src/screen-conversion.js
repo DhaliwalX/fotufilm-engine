@@ -93,16 +93,20 @@ function tabulated(meter, samples, stops) {
 }
 
 // Auto Levels' red and blue shifts, as DigitalReferenceReceiver.autoColourShift reads them from
-// the stock's record reads the meter carries. Zero where the stock keeps its colour.
+// the stock's per-record reads the meter carries ([red, green, blue], or a legacy scalar table).
+// Zero where the stock keeps its colour.
 export function autoColourShift(meter, medians, exposureEV = 0) {
   if (!Array.isArray(meter?.reads) || meter.reads.length < 2 || !medians) return [0, 0]
-  const read = stops => tabulated(meter, meter.reads, stops)
-  const green = medians[1] - exposureEV
-  const shift = median => {
-    const cast = Math.min(Math.max(median - exposureEV - green, -AUTO_COLOUR_REACH), AUTO_COLOUR_REACH)
-    return AUTO_COLOUR_SHARE * (read(green) - read(green + cast))
+  const read = (channel, stops) => {
+    const sample = tabulated(meter, meter.reads, stops)
+    return Array.isArray(sample) ? sample[channel] : sample
   }
-  return [shift(medians[0]), shift(medians[2])]
+  const green = medians[1] - exposureEV
+  const shift = (channel, median) => {
+    const cast = Math.min(Math.max(median - exposureEV - green, -AUTO_COLOUR_REACH), AUTO_COLOUR_REACH)
+    return AUTO_COLOUR_SHARE * (read(channel, green) - read(channel, green + cast))
+  }
+  return [shift(0, medians[0]), shift(2, medians[2])]
 }
 
 // Lab Scan's dodging, as LabScanTiming.dodge reads it: a frame whose ends reach further from its

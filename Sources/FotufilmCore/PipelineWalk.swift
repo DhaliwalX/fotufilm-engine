@@ -31,9 +31,21 @@ public enum PipelineWalk {
     /// removed either; this is the curve with its shape removed but its calibration
     /// intact, so mid-gray stays anchored.
     public static func straightLine(_ curve: CharacteristicCurve) -> CharacteristicCurve {
-        CharacteristicCurve(dMin: curve.dMin, gamma: curve.gamma,
-                            toe: curve.toe, toeWidth: 1e-3,
-                            shoulder: curve.shoulder, shoulderWidth: 1e-3)
+        guard curve.secondary != nil || curve.sampled != nil else {
+            return CharacteristicCurve(dMin: curve.dMin, gamma: curve.gamma,
+                                       toe: curve.toe, toeWidth: 1e-3,
+                                       shoulder: curve.shoulder, shoulderWidth: 1e-3)
+        }
+        let dMin = curve.dMin
+        let dMax = max(curve.dMax, dMin + 1e-3)
+        let mid = min(max(curve.density(logExposure: 0), dMin), dMax)
+        let slope = max((curve.density(logExposure: 0.3) - curve.density(logExposure: -0.3)) / 0.6,
+                        1e-3)
+        let toe = -(mid - dMin) / slope
+        let shoulder = max((dMax - mid) / slope, toe + 1e-3)
+        return CharacteristicCurve(dMin: dMin, gamma: slope,
+                                   toe: toe, toeWidth: 1e-3,
+                                   shoulder: shoulder, shoulderWidth: 1e-3)
     }
 
     /// One frame of the walkthrough: the stock and options that produce it, named.

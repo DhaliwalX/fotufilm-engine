@@ -560,8 +560,19 @@ final class DigitalReferenceReceiverTests: XCTestCase {
         XCTAssertGreaterThan(shift.x, 0)
         XCTAssertLessThan(shift.z, 0)
         XCTAssertEqual(shift.y, 0)
-        let read = { DigitalReferenceStyle.autoLevelsColourRead(for: film, stops: $0)! }
-        XCTAssertEqual(shift.x, 0.5 * (read(0) - read(0.8)), accuracy: 1e-6)
+        let readRed = { DigitalReferenceStyle.autoLevelsColourRead(for: film, channel: 0, stops: $0)! }
+        let readBlue = { DigitalReferenceStyle.autoLevelsColourRead(for: film, channel: 2, stops: $0)! }
+        XCTAssertEqual(shift.x, 0.5 * (readRed(0) - readRed(0.8)), accuracy: 1e-6)
+        XCTAssertEqual(shift.z, 0.5 * (readBlue(0) - readBlue(-0.9)), accuracy: 1e-6)
+        // Each record uses its own curve rather than green's: on Portra 400 (steeper blue than
+        // green, especially in the underexposed toe), a cool cast balances blue more strongly than
+        // green's curve alone would predict.
+        let portra = try XCTUnwrap(FilmStock.named("portra400"))
+        let coolUnder = SIMD3<Float>(-2.5, -2.0, -1.5)
+        let portraShift = DigitalReferenceReceiver.autoColourShift(for: portra, channelMedians: coolUnder)
+        let portraGreen = { DigitalReferenceStyle.autoLevelsColourRead(for: portra, stops: $0)! }
+        let greenOnlyBlue = 0.5 * (portraGreen(-2.0) - portraGreen(-1.5))
+        XCTAssertGreaterThan(portraShift.z, greenOnlyBlue * 1.15)
         for id in ["provia100f", "hp5plus400"] {
             let stock = try XCTUnwrap(FilmStock.named(id))
             XCTAssertEqual(DigitalReferenceReceiver.autoColourShift(
@@ -721,6 +732,96 @@ final class DigitalReferenceReceiverTests: XCTestCase {
         XCTAssertEqual(
             SpectralRuntime.cacheIdentifier(for: negative, paper: .screen, screenExposureEV: 1),
             SpectralRuntime.cacheIdentifier(for: negative, paper: .screen))
+    }
+
+    func testScreenExposureStaysMonotonicAndDoesNotCollapsePastTwoStops() throws {
+        let weights = ColorScience.displayP3LuminanceWeights
+        func luminance(_ rgb: SIMD3<Float>) -> Float {
+            weights.0 * rgb.x + weights.1 * rgb.y + weights.2 * rgb.z
+        }
+        let steps: [Float] = [-3, -2, -1, 0, 1, 2, 2.5, 3]
+        for id in ["portra400", "gold200", "acros100"] {
+            let film = try XCTUnwrap(FilmStock.named(id), id)
+            for style in Self.styles {
+                let grades: [Float] = style.usesGradedCurve ? [0, 2, 5] : [2]
+                for grade in grades {
+                    var previous: Float = -1
+                    for stops in steps {
+                        let shift = DigitalReferenceReceiver.exposureShift(
+                            stops: stops, stock: film, style: style, grade: grade)
+                        XCTAssertTrue(shift.isFinite, "\(id) \(style) g\(grade) \(stops)")
+                        XCTAssertGreaterThan(shift, -1.5, "\(id) \(style) g\(grade) \(stops): must not collapse")
+                        let y = luminance(positive(film, exposure: .zero, style: style,
+                                                   grade: grade, screenExposure: stops))
+                        XCTAssertGreaterThan(y, previous, "\(id) \(style) g\(grade) \(stops)")
+                        previous = y
+                    }
+                    // Pure film-base black must stay well below paper white even at +3 stops lift.
+                    let liftedBase = luminance(positive(film, exposure: SIMD3(repeating: -8),
+                                                        style: style, grade: grade,
+                                                        screenExposure: 3))
+                    XCTAssertLessThan(liftedBase, 0.25, "\(id) \(style) g\(grade): base collapsed to white")
+                }
+            }
+            // Re-timing a -2 EV underexposed negative on Reference Exposure must not leave its
+            // midtones crushed by a pre-exposure shadow stretch: a +2.5 display-stop lift puts
+            // -2 EV right back near 18% mid-grey (since negative gamma * print gamma ~ 1.25) and
+            // holds the -3 EV shadow close to a normal frame's -1 EV shadow.
+            let normalShadow = luminance(positive(
+                film, exposure: SIMD3(repeating: -1 * log10(2)),
+                style: .referenceExposure))
+            let underRetimed = luminance(positive(
+                film, exposure: SIMD3(repeating: -2 * log10(2)),
+                style: .referenceExposure, screenExposure: 2.5))
+            let shadowRetimed = luminance(positive(
+                film, exposure: SIMD3(repeating: -3 * log10(2)),
+                style: .referenceExposure, screenExposure: 2.5))
+            XCTAssertEqual(underRetimed, 0.18, accuracy: 0.04, "\(id) -2 EV retimed +2.5")
+            XCTAssertEqual(shadowRetimed, normalShadow, accuracy: 0.03,
+                           "\(id) -3 EV shadow retimed +2.5 must track normal -1 EV shadow")
+        }
+    }
+
+    func testShadowStretchIsSmoothAcrossMidGrey() throws {
+        let film = try XCTUnwrap(FilmStock.named("portra400"))
+        for style in [DigitalReferenceStyle.gradedPrint, .referenceExposure] {
+            let curve = DigitalReferenceReceiver.curve(for: style, stock: film)
+            let xMid = curve.logExposure(density: curve.dMin + DigitalReferenceReceiver.anchorDensity)
+            func logY(_ rel: Float) -> Float {
+                let d = curve.density(logExposure: xMid + rel) - curve.dMin
+                let y = DigitalReferenceReceiver.rgb(
+                    density: SIMD3(repeating: d), style: style, stock: film, grade: 2).y
+                return log10(max(y, 1e-12))
+            }
+            let eps: Float = 0.01
+            let highlightSlope = -(logY(-0.05 + eps) - logY(-0.05 - eps)) / (2 * eps)
+            let shadowSlope = -(logY(0.05 + eps) - logY(0.05 - eps)) / (2 * eps)
+            XCTAssertLessThan(shadowSlope / highlightSlope, 1.35,
+                              "\(style): shadow slope jumped abruptly across mid-grey (\(highlightSlope) -> \(shadowSlope))")
+        }
+    }
+
+    func testPipelineWalkStraightLinePreservesDualPopulationAndSampledCurves() throws {
+        // Single-population analytic curves keep their exact straight-line parameters.
+        let single = CharacteristicCurve(dMin: 0.2, gamma: 0.6, toe: -1.2, toeWidth: 0.2,
+                                         shoulder: 2.4, shoulderWidth: 0.3)
+        let straightSingle = PipelineWalk.straightLine(single)
+        XCTAssertEqual(straightSingle.dMin, single.dMin)
+        XCTAssertEqual(straightSingle.gamma, single.gamma)
+        XCTAssertEqual(straightSingle.toe, single.toe)
+        XCTAssertEqual(straightSingle.shoulder, single.shoulder)
+
+        // Dual-population / sampled stocks (like Portra 400's green record) must preserve their
+        // working range, mid-grey anchor, and effective gamma rather than dropping secondary/sampled.
+        let portra = try XCTUnwrap(FilmStock.named("portra400"))
+        for (layer, curve) in portra.curves.enumerated() {
+            let straight = PipelineWalk.straightLine(curve)
+            XCTAssertEqual(straight.dMin, curve.dMin, accuracy: 1e-5, "layer \(layer)")
+            XCTAssertEqual(straight.dMax, curve.dMax, accuracy: 1e-3, "layer \(layer)")
+            XCTAssertEqual(straight.density(logExposure: 0), curve.density(logExposure: 0),
+                           accuracy: 1e-3, "layer \(layer) mid-grey anchor")
+            XCTAssertGreaterThan(straight.gamma, 0.4, "layer \(layer) effective gamma")
+        }
     }
 
     /// The direct view a positive's reference exposure is.

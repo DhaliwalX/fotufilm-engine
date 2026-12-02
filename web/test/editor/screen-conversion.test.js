@@ -172,6 +172,31 @@ test('auto levels balances a colour negative half the way to a neutral lit media
   near([config[CONFIG.PAPER_MIDPOINT_RED], config[CONFIG.PAPER_MIDPOINT_BLUE]], [0.5, -0.5])
 })
 
+test('auto levels evaluates red and blue shifts on each record own curve', () => {
+  const luma = [-20, -20, 0, 1]
+  const colour = [[-20, -20, 1, 2], [-20, -20, 0, 1], [-20, -20, -1, 0]]
+  // Distinct per-record slopes (red -0.8/stop, green -1.0/stop, blue -1.4/stop):
+  // using green's table or swapping red and blue fails immediately.
+  const perRecordSlopes = [0.8, 1.0, 1.4]
+  const meter = {
+    min: -12,
+    max: 12,
+    adjustments: [[1, 0], [1, 0]],
+    reads: [perRecordSlopes.map(s => 12 * s), perRecordSlopes.map(s => -12 * s)],
+  }
+  const near = (actual, expected, eps = 1e-9) =>
+    actual.forEach((v, i) => assert.ok(Math.abs(v - expected[i]) < eps, `${actual} ≠ ${expected}`))
+  // Red +1 stop over green -> +0.5 * 0.8 = +0.4; blue -1 stop under green -> -0.5 * 1.4 = -0.7.
+  near(autoColourShift(meter, [1.5, 0.5, -0.5]), [0.4, -0.7])
+  // Cast clamped to ±2 stops -> [+0.5 * 1.6, -0.5 * 2.8] = [+0.8, -1.4].
+  near(autoColourShift(meter, [9, 0, -9]), [0.8, -1.4])
+  const config = new Float32Array(9000)
+  config.set([1, 1, 1], CONFIG.MASKING)
+  applyScreenLevels(config, meter, luma, 0, colour)
+  assert.equal(config[CONFIG.PAPER_MIDPOINT], 0)
+  near([config[CONFIG.PAPER_MIDPOINT_RED], config[CONFIG.PAPER_MIDPOINT_BLUE]], [0.4, -0.7], 1e-6)
+})
+
 test('auto levels brings both ends of a wide negative onto the print alike', () => {
   // Pulled in by its own overflow, each end lands on the print: 3 * amount * smoothstep.
   const landed = (amount, reach) => {
