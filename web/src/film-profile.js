@@ -7,9 +7,12 @@ const pending = new Map(),
 
 export function loadFilmProfile(request, onProgress = () => {}) {
   // Image analyses are one-shot; do not retain multi-megabyte scan data as cache keys.
-  const key = request.kind === "negative-film"
-    ? null
-    : JSON.stringify(request);
+  const key =
+    request.kind === "negative-film" ||
+    request.kind === "print-balance" ||
+    request.kind === "print-auto-exposure"
+      ? null
+      : JSON.stringify(request);
   if (cache.has(key)) {
     const entry = cache.get(key);
     cache.delete(key);

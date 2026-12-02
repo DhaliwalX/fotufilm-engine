@@ -284,6 +284,10 @@ python3 tools/test-engine.py
         <p>Enabling <strong>Simulated Printer</strong> (CLI <code>--printer simulated-tungsten</code>) activates an illustrative Planckian tungsten lamp (<code>--printer-lamp</code> 2800–3600 K), relative paper exposure (<code>--printer-ev</code> &plusmn;6 EV), and synthetic optical-density filtration (<code>--printer-m</code>, <code>--printer-y</code>):</p>
         <pre><code>swift run fotufilm input.jpg output.jpg --stock portra400 --paper ektacolor-edge \
   --printer simulated-tungsten --printer-lamp 3200 --printer-ev 0.5 --printer-m 0.40 --printer-y 0.50</code></pre>
+
+        <h3>Print auto-exposure &amp; neutral eyedropper</h3>
+        <p>In the <strong>Print</strong> panel, <strong>Auto Exposure</strong> (CLI <code>--auto-print-exposure</code>) times the active print stage—<strong>Scan Exposure</strong> on Digital Reference or Lab Scan, <strong>Paper Exposure</strong> on an optical enlarger, or uniform <strong>Red/Green/Blue Light</strong> steps on cinema release print—without moving camera/film <strong>Exposure</strong> (<code>--ev</code>), preserving an underexposed or overexposed negative’s true toe, shoulder, grain, and dye character.</p>
+        <p><strong>Pick Neutral</strong> (CLI <code>--balance-print x,y</code> in normalized <code>0…1</code> coordinates from top-left) samples a grain-averaged patch on the rendered print and solves green-anchored print colour filtration so the picked grey or off-white renders neutral: <strong>Cyan / Red</strong> and <strong>Yellow / Blue</strong> with <strong>Magenta / Green</strong> held at <code>0</code> on Digital Reference and Lab Scan, dichroic <strong>Magenta</strong> and <strong>Yellow</strong> filters with exposure compensation on optical enlargers, and <strong>Red</strong> / <strong>Blue</strong> lights with <strong>Green</strong> anchored on cinema release prints.</p>
       </section>
 
       <section id="scanned-negatives" tabindex="-1">

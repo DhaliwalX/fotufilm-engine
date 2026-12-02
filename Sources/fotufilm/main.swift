@@ -66,6 +66,13 @@ shoulder and drive halation the way they do on real film.
 Options:
 @CONTROL_FLAGS@
   --autoexpose       Anchor the log-average scene luminance on mid-gray
+  --auto-print-exposure
+                     Auto-expose the print stage (Scan Exposure, enlarger Paper
+                     Exposure, or cinema Printer Lights) without changing film --ev
+  --balance-print <x,y>
+                     Eyedropper print colour balance at normalized x,y (0...1,0...1)
+                     from top-left: solves green-anchored screen CMY, enlarger M/Y,
+                     or cinema printer lights so the sampled patch prints neutral
   --background <c>  Scene-linear Rec.2020 background for associated-alpha input:
                      black, white, or R,G,B (default: black). The source is
                      composited before film processing and the output is opaque
@@ -131,7 +138,7 @@ while !args.isEmpty {
     if a == "--list-web-media" || a == "--list-stocks" || a == "--list-stock-capabilities" || a == "--list-formats" || a == "--dump-curves"
         || a == "--list-film-bases" || a == "--merge-trichromatic"
         || a == "--dump-spectra" || a == "--help" || a == "-h"
-        || a == "--autoexpose" || a == "--check-stocks" || a == "--make-pack-key"
+        || a == "--autoexpose" || a == "--auto-print-exposure" || a == "--check-stocks" || a == "--make-pack-key"
         || a == "--stages" || a == "--hlg" || a == "--edge" || valuelessControlFlags.contains(a) {
         flags[a] = ""
     } else if a.hasPrefix("--") {
@@ -1426,6 +1433,64 @@ if flags["--autoexpose"] != nil {
     options.exposureEV += ev
     print(String(format: "Auto exposure: %+.2f stops", ev))
 }
+if flags["--auto-print-exposure"] != nil {
+    let margins = options.unexposedEdge?.margins
+        ?? UnexposedEdge.Margins(left: 0, right: 0, top: 0, bottom: 0)
+    let photoWidth = width - margins.left - margins.right
+    let photoHeight = height - margins.top - margins.bottom
+    var measurement = ToneBaseMeasurement(frameWidth: photoWidth, frameHeight: photoHeight,
+                                          balance: .one, exposureGain: 1)
+    if margins.left == 0 && margins.right == 0 && margins.top == 0 && margins.bottom == 0 {
+        rgba.withUnsafeBufferPointer {
+            measurement.add(linearRGBA: $0.baseAddress!, rows: 0..<height)
+        }
+    } else {
+        var interior = [Float](repeating: 0, count: photoWidth * photoHeight * 4)
+        rgba.withUnsafeBufferPointer { src in
+            interior.withUnsafeMutableBufferPointer { dst in
+                for row in 0..<photoHeight {
+                    let srcOff = ((margins.top + row) * width + margins.left) * 4
+                    let dstOff = row * photoWidth * 4
+                    dst.baseAddress!.advanced(by: dstOff).update(
+                        from: src.baseAddress!.advanced(by: srcOff), count: photoWidth * 4)
+                }
+            }
+        }
+        interior.withUnsafeBufferPointer {
+            measurement.add(linearRGBA: $0.baseAddress!, rows: 0..<photoHeight)
+        }
+    }
+    guard let sceneStops = AutoAdjustment.SceneStops(regionStops: measurement.regionStops()) else {
+        fail("Auto print exposure failed: image has no measurable tones")
+    }
+    do {
+        let solved = try PrintTiming.autoExposure(scene: sceneStops, stock: stock, options: options)
+        if let ev = solved.screenExposureEV {
+            options.screenExposureEV = ev
+            print(String(format: "Auto print exposure: --screen-exposure %+.2f", ev))
+        } else if let printer = solved.printer {
+            options.printer = printer
+            print(String(format: "Auto print exposure: --printer simulated-tungsten --printer-ev %+.2f",
+                         printer.exposureEV))
+        } else if let lights = solved.printerLights {
+            options.printerLights = lights
+            print(String(format: "Auto print exposure: --printer-red %.1f --printer-green %.1f --printer-blue %.1f",
+                         lights.red, lights.green, lights.blue))
+        }
+    } catch {
+        fail("Auto print exposure failed: \(error.localizedDescription)")
+    }
+}
+
+var balancePrintPoint: (x: Float, y: Float)? = nil
+if let spec = flags["--balance-print"] {
+    let parts = spec.split(separator: ",").compactMap { Float($0.trimmingCharacters(in: .whitespaces)) }
+    guard parts.count == 2, parts[0].isFinite, parts[1].isFinite,
+          (0...1).contains(parts[0]), (0...1).contains(parts[1]) else {
+        fail("--balance-print takes normalized x,y in 0...1, e.g. --balance-print 0.5,0.5")
+    }
+    balancePrintPoint = (parts[0], parts[1])
+}
 
 guard FotufilmEngine.isHalideBackendAvailable else {
     fail("""
@@ -1456,6 +1521,95 @@ if flags["--stages"] != nil {
                        directory: positional[1], depth: depth)
     exit(0)
 }
+if let pick = balancePrintPoint {
+    // Develop once without grain or output grade to sample pure paper output accurately, then
+    // solve print colour filtration before the final develop.
+    let margins = options.unexposedEdge?.margins
+        ?? UnexposedEdge.Margins(left: 0, right: 0, top: 0, bottom: 0)
+    var probeOptions = options
+    probeOptions.grainScale = 0
+    probeOptions.grade = .neutral
+    probeOptions.printFinish = .neutral
+    var balanceOptions = probeOptions
+    let photoWidth = width - margins.left - margins.right
+    let photoHeight = height - margins.top - margins.bottom
+    let metered: UnexposedEdge.Develop?
+    if margins.left == 0 && margins.right == 0 && margins.top == 0 && margins.bottom == 0 {
+        metered = try? rgba.withUnsafeBufferPointer {
+            try UnexposedEdge.Develop.metering(
+                $0, width: width, height: height,
+                margins: margins,
+                stock: stock, options: probeOptions)
+        }
+    } else {
+        var interior = [Float](repeating: 0, count: photoWidth * photoHeight * 4)
+        rgba.withUnsafeBufferPointer { src in
+            interior.withUnsafeMutableBufferPointer { dst in
+                for row in 0..<photoHeight {
+                    let srcOff = ((margins.top + row) * width + margins.left) * 4
+                    let dstOff = row * photoWidth * 4
+                    dst.baseAddress!.advanced(by: dstOff).update(
+                        from: src.baseAddress!.advanced(by: srcOff), count: photoWidth * 4)
+                }
+            }
+        }
+        metered = try? interior.withUnsafeBufferPointer {
+            try UnexposedEdge.Develop.metering(
+                $0, width: photoWidth, height: photoHeight,
+                margins: margins,
+                stock: stock, options: probeOptions)
+        }
+    }
+    if let metered {
+        balanceOptions.sceneHighlightStops = metered.sceneHighlightStops
+        balanceOptions.sceneChannelMedians = metered.sceneChannelMedians
+        balanceOptions.sceneToneStops = metered.sceneToneStops
+    }
+    let probeEngine = FotufilmEngine(stock: stock, options: probeOptions)
+    let probeBudget: Int
+    let probeOut: ImageBuffer
+    do {
+        probeBudget = try probeEngine.cpuMemoryBudget(width: width, height: height)
+        probeOut = try probeEngine.processChecked(linearRGB: linear, cpuMemoryBudget: probeBudget)
+    } catch {
+        fail("Print colour balance probe failed: \(error.localizedDescription)")
+    }
+    var probeRGBA = [Float](repeating: 1, count: width * height * 4)
+    for i in 0..<(width * height) {
+        probeRGBA[i * 4] = probeOut.planes[0][i]
+        probeRGBA[i * 4 + 1] = probeOut.planes[1][i]
+        probeRGBA[i * 4 + 2] = probeOut.planes[2][i]
+    }
+    let photoW = Float(width - margins.left - margins.right)
+    let photoH = Float(height - margins.top - margins.bottom)
+    let samplePoint: (x: Float, y: Float) = (
+        (Float(margins.left) + pick.x * photoW) / Float(width),
+        (Float(margins.top) + pick.y * photoH) / Float(height))
+    guard let sampled = probeRGBA.withUnsafeBufferPointer({
+        PrintTiming.sampleLinearPatch(rgba: $0, width: width, height: height, at: samplePoint)
+    }) else {
+        fail("Print colour balance failed: could not sample neutral patch")
+    }
+    do {
+        let solved = try PrintTiming.balanceNeutral(sampledRGB: sampled, stock: stock, options: balanceOptions)
+        if let cmy = solved.screenCMY {
+            options.screenCMY = cmy
+            print(String(format: "Print colour balance: --screen-cyan %+.2f --screen-magenta %+.2f --screen-yellow %+.2f",
+                         cmy.x, cmy.y, cmy.z))
+        } else if let printer = solved.printer {
+            options.printer = printer
+            print(String(format: "Print colour balance: --printer simulated-tungsten --printer-ev %+.2f --printer-m %.2f --printer-y %.2f",
+                         printer.exposureEV, printer.magenta, printer.yellow))
+        } else if let lights = solved.printerLights {
+            options.printerLights = lights
+            print(String(format: "Print colour balance: --printer-red %.1f --printer-green %.1f --printer-blue %.1f",
+                         lights.red, lights.green, lights.blue))
+        }
+    } catch {
+        fail("Print colour balance failed: \(error.localizedDescription)")
+    }
+}
+
 let out: ImageBuffer
 // A command-line render has the machine to itself, so a halo that reaches across a large frame
 // gets the memory its overlap needs rather than the 192 MiB a host sharing memory would hold to.

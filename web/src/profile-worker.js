@@ -77,6 +77,8 @@ self.onmessage = async ({ data: { id, request: asked, base } }) => {
     ].includes(request.kind);
     const perspectiveRequest = request.kind === "perspective";
     const autoRequest = request.kind === "auto-adjust";
+    const printAutoRequest = request.kind === "print-auto-exposure";
+    const printBalanceRequest = request.kind === "print-balance";
     const frameRequest = request.kind === "print-frame";
     const needsStock =
       !["negative-film", "negative-plain", "negative-camera"].includes(request.kind) &&
@@ -121,7 +123,11 @@ self.onmessage = async ({ data: { id, request: asked, base } }) => {
           ? "Preparing print frame"
           : autoRequest
             ? "Matching exposure to the film’s latitude"
-            : "Preparing film, development and print settings",
+            : printAutoRequest
+              ? "Auto-exposing the print"
+              : printBalanceRequest
+                ? "Balancing print colour"
+                : "Preparing film, development and print settings",
     });
     const profile = runtime.prepare({
       ...request,

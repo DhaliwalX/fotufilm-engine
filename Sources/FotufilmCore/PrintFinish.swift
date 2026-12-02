@@ -72,4 +72,69 @@ public struct PrintFinish: Equatable, Sendable {
         let chroma = saturation * (1 + vibrance * (1 - colourfulness))
         return luma + chroma * (light - luma)
     }
+
+    /// Exact inverse of `apply(_:)` on a display-linear Display P3 luminance scalar (for neutral
+    /// prints where gains are uniform or luminance-only).
+    public func invertLuminance(_ outputLuminance: Float) -> Float {
+        guard !isNeutral, outputLuminance.isFinite, outputLuminance > 0 else {
+            return max(outputLuminance, 0)
+        }
+        let gainLuma = max((gains * Self.luminance).sum(), 1e-4)
+        var lo: Float = 0, hi: Float = max(outputLuminance / gainLuma * 4, 2)
+        for _ in 0..<36 {
+            let mid = (lo + hi) * 0.5
+            let y = (apply(SIMD3(repeating: mid)) * Self.luminance).sum()
+            if y < outputLuminance { lo = mid } else { hi = mid }
+        }
+        return (lo + hi) * 0.5
+    }
+
+    /// Inverse of `apply(_:)` on a display-linear Display P3 RGB triplet, recovering the pre-finish
+    /// paper output before scanned-negative tone/chroma finish. Returns nil if saturation is zero
+    /// (uninvertible chroma crush) or any gain is non-positive.
+    public func invert(_ finished: SIMD3<Float>) -> SIMD3<Float>? {
+        guard !isNeutral else { return finished }
+        guard gains.x > 1e-5, gains.y > 1e-5, gains.z > 1e-5, saturation > 1e-3 else { return nil }
+        let targetLuma = max((finished * Self.luminance).sum(), 1e-6)
+        // 1. Invert chroma scaling (saturation + vibrance) about `targetLuma`:
+        //    `finished = targetLuma + chroma(light) * (light - targetLuma)`, so `light` lies along
+        //    the ray `targetLuma + k * (finished - targetLuma)` with `k > 0`.
+        let diff = finished - SIMD3(repeating: targetLuma)
+        let light: SIMD3<Float>
+        if max(abs(diff.x), max(abs(diff.y), abs(diff.z))) < 1e-6 {
+            light = SIMD3(repeating: targetLuma)
+        } else {
+            var lo: Float = 0, hi: Float = 1 / max(saturation * 0.1, 1e-3)
+            // Keep `targetLuma + k * diff >= 0` on all channels.
+            for c in 0..<3 where diff[c] < -1e-6 {
+                hi = min(hi, -targetLuma / diff[c])
+            }
+            func scaleResidual(_ k: Float) -> Float {
+                let cand = SIMD3(repeating: targetLuma) + k * diff
+                let peak = cand.max()
+                let col = (peak - cand.min()) / max(peak, 1e-6)
+                let chroma = saturation * (1 + vibrance * (1 - col))
+                return k * chroma - 1
+            }
+            for _ in 0..<32 {
+                let mid = (lo + hi) * 0.5
+                if scaleResidual(mid) < 0 { lo = mid } else { hi = mid }
+            }
+            light = SIMD3(repeating: targetLuma) + ((lo + hi) * 0.5) * diff
+        }
+        // 2. Invert highlights/shadows luminance curve via bisection on pre-tone luminance `y0`.
+        let yAfter = max((light * Self.luminance).sum(), 1e-6)
+        var loY: Float = 0, hiY: Float = max(yAfter * 4, 2)
+        for _ in 0..<36 {
+            let mid = (loY + hiY) * 0.5
+            let stops = log2(max(mid, 1e-6) / Self.pivot)
+            let moved = highlights * Self.endStops * Self.ease(stops / Self.highlightReach)
+                + shadows * Self.endStops * Self.ease(-stops / Self.shadowReach)
+            if mid * pow(2, moved) < yAfter { loY = mid } else { hiY = mid }
+        }
+        let y0 = (loY + hiY) * 0.5
+        let preTone = light * (y0 / yAfter)
+        // 3. Divide out linear gains.
+        return SIMD3(preTone.x / gains.x, preTone.y / gains.y, preTone.z / gains.z)
+    }
 }

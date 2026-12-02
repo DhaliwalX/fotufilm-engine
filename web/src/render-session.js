@@ -982,6 +982,15 @@ export class RenderSession {
           sceneSource: frameCrop ? scene(whole) : source,
           // The scan itself, where its clear film is picked.
           scanSource: whole,
+          // Unframed rendered print pixels, where print eyedropper and auto-exposure sample.
+          printPixels: pixels,
+          printWidth: outputWidth,
+          printHeight: outputHeight,
+          printInset: strip
+            ? { left: strip.left, top: strip.top, width: source.width, height: source.height }
+            : null,
+          edit,
+          negativeRequest: negative ? { ...asked, light: negativeLight(edit.params) } : null,
           negativeMeasure,
           canvas,
           blob,

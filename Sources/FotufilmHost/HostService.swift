@@ -163,6 +163,10 @@ public final class HostService {
             return Answer(json: try HostFrames.answer(parameters), payload: [])
         case "autoAdjust":
             return try answer(autoAdjust(params))
+        case "autoPrintExposure":
+            return try answer(autoPrintExposure(params))
+        case "balancePrintNeutral":
+            return try answer(balancePrintNeutral(parameters))
         case "sampleScene":
             return try answer(value: sampleScene(parameters))
         case "toneCurve":
@@ -945,6 +949,180 @@ public final class HostService {
         return ["ev": Double(min(max(solution.exposureEV, -3), 3)),
                 "highlights": Double(min(max(solution.highlights, -1), 1)),
                 "shadows": Double(min(max(solution.shadows, -1), 1))]
+    }
+
+    /// Strips grain, selective adjustments, and colour grade from a probe render body so the
+    /// sampled print reflects pure paper output without stochastic grain or output-stage grading.
+    private static func neutralizePrintTimingProbe(_ render: inout [String: Any]) {
+        guard var edit = render["edit"] as? [String: Any] else { return }
+        edit["selective"] = nil
+        var params = edit["params"] as? [String: Any] ?? [:]
+        params["grain"] = 0
+        for key in [
+            "gradeShadowsWarmth", "gradeShadowsTint", "gradeShadowsLevel",
+            "gradeMidtonesWarmth", "gradeMidtonesTint", "gradeMidtonesLevel",
+            "gradeHighlightsWarmth", "gradeHighlightsTint", "gradeHighlightsLevel",
+            "blackPoint",
+        ] {
+            params[key] = 0
+        }
+        params["whitePoint"] = 1
+        edit["params"] = params
+        render["edit"] = edit
+    }
+
+    /// Print-stage auto-exposure (`PrintTiming.autoExposure`), solving Scan Exposure, enlarger
+    /// Paper Exposure, or cinema Printer Lights while leaving camera/film exposure untouched.
+    private func autoPrintExposure(_ params: Data) throws -> [String: Any] {
+        var body = (try? JSONSerialization.jsonObject(with: params)) as? [String: Any] ?? [:]
+        if let render = body["render"] as? [String: Any] {
+            body = render
+        }
+        body["viewport"] = nil
+        body["printFrame"] = nil
+        body["maxEdge"] = 1024
+        if body["profileRequest"] == nil {
+            let edit = body["edit"] as? [String: Any] ?? [:]
+            var controls = edit["profile"] as? [String: Any] ?? [:]
+            if let ref = edit["digitalReference"] as? String { controls["digitalReference"] = ref }
+            var req: [String: Any] = ["controls": controls]
+            if let medium = edit["medium"] as? String { req["medium"] = medium }
+            if let format = edit["format"] as? String { req["format"] = format }
+            body["profileRequest"] = req
+        }
+        Self.neutralizePrintTimingProbe(&body)
+        let prepared = try prepare(JSONSerialization.data(withJSONObject: body))
+        guard let film = engine.stock(prepared.edit.edit.stock) else {
+            throw HostEngine.Failure(description: PrintTiming.Error.unsupportedMedium.localizedDescription)
+        }
+        let scene = try sceneFor(prepared.image, geometry: prepared.geometry, sizes: prepared.sizes)
+        let (width, height) = prepared.sizes.output
+        let solution: PrintTiming.ExposureSolution
+        do {
+            if let reading = prepared.edit.negativeReading {
+                let scanFilm = try NegativeScanPrint.film(film)
+                let editOptions = try engine.options(prepared.edit, stock: scanFilm,
+                                                     contentHeadroom: 1)
+                let printedOptions = reading.printing(editOptions, stock: scanFilm)
+                let linear = try developLinear(scene, width: width, height: height,
+                                               image: prepared.image, edit: prepared.edit)
+                let lumas = linear.withUnsafeBufferPointer {
+                    PrintTiming.regionLuminances(rgba: $0, width: width, height: height)
+                }
+                let raw = try PrintTiming.autoExposure(printLuminances: lumas, stock: scanFilm,
+                                                       options: printedOptions)
+                solution = PrintTiming.mapScannedExposureSolution(
+                    raw, editOptions: editOptions, printedOptions: printedOptions)
+            } else {
+                let options = try engine.options(prepared.edit, stock: film,
+                                                 contentHeadroom: prepared.image.contentHeadroom)
+                var measurement = ToneBaseMeasurement(frameWidth: width, frameHeight: height,
+                                                      balance: SIMD3(1, 1, 1), exposureGain: 1)
+                scene.withUnsafeBufferPointer {
+                    measurement.add(linearRGBA: $0.baseAddress!, rows: 0..<height)
+                }
+                guard let stops = AutoAdjustment.SceneStops(regionStops: measurement.regionStops()) else {
+                    throw PrintTiming.Error.emptyScene
+                }
+                solution = try PrintTiming.autoExposure(scene: stops, stock: film, options: options)
+            }
+        } catch {
+            throw HostEngine.Failure(description: error.localizedDescription)
+        }
+        var profile: [String: Any] = [:]
+        if let ev = solution.screenExposureEV { profile["screenExposure"] = Double(ev) }
+        if let printer = solution.printer {
+            profile["printerEnabled"] = true
+            profile["printerLamp"] = Double(printer.lampKelvin)
+            profile["printerExposure"] = Double(printer.exposureEV)
+            profile["printerMagenta"] = Double(printer.magenta)
+            profile["printerYellow"] = Double(printer.yellow)
+        }
+        if let lights = solution.printerLights {
+            profile["printerRed"] = Double(lights.red)
+            profile["printerGreen"] = Double(lights.green)
+            profile["printerBlue"] = Double(lights.blue)
+        }
+        return ["profile": profile, "limited": solution.limited]
+    }
+
+    /// Eyedropper print colour balance (`PrintTiming.balanceNeutral`) at a unit point of the
+    /// photograph, returning updated profile fields for Digital Reference, Lab Scan, enlarger, or
+    /// cinema printer lights.
+    private func balancePrintNeutral(_ parameters: [String: Any]) throws -> [String: Any] {
+        guard var render = parameters["render"] as? [String: Any],
+              let point = parameters["point"] as? [Double], point.count == 2,
+              (0...1).contains(point[0]), (0...1).contains(point[1]) else {
+            throw HostEngine.Failure(description: "Pick a point inside the photograph.")
+        }
+        render["viewport"] = nil
+        render["printFrame"] = nil
+        render["maxEdge"] = min((render["maxEdge"] as? Int) ?? 1024, 1024)
+        // Disable grain, selective adjustments, and colour grade on the sampling probe so the
+        // sampled patch reflects pure paper output without stochastic grain jitter or grading.
+        Self.neutralizePrintTimingProbe(&render)
+        let prepared = try prepare(JSONSerialization.data(withJSONObject: render))
+        guard let film = engine.stock(prepared.edit.edit.stock) else {
+            throw HostEngine.Failure(description: PrintTiming.Error.unsupportedMedium.localizedDescription)
+        }
+        let scene = try sceneFor(prepared.image, geometry: prepared.geometry, sizes: prepared.sizes)
+        let (width, height) = prepared.sizes.output
+        let linear = try developLinear(scene, width: width, height: height,
+                                       image: prepared.image, edit: prepared.edit)
+        guard let sampled = linear.withUnsafeBufferPointer({
+            PrintTiming.sampleLinearPatch(rgba: $0, width: width, height: height,
+                                          at: (Float(point[0]), Float(point[1])))
+        }) else {
+            throw HostEngine.Failure(description: PrintTiming.Error.clippedSample.localizedDescription)
+        }
+        let solution: PrintTiming.ColourSolution
+        do {
+            if let reading = prepared.edit.negativeReading {
+                let scanFilm = try NegativeScanPrint.film(film)
+                let editOptions = try engine.options(prepared.edit, stock: scanFilm,
+                                                     contentHeadroom: 1)
+                let printedOptions = reading.printing(editOptions, stock: scanFilm)
+                let raw = try PrintTiming.balanceNeutral(sampledRGB: sampled, stock: scanFilm,
+                                                         options: printedOptions)
+                solution = PrintTiming.mapScannedColourSolution(
+                    raw, editOptions: editOptions, printedOptions: printedOptions)
+            } else {
+                var options = try engine.options(prepared.edit, stock: film,
+                                                 contentHeadroom: prepared.image.contentHeadroom)
+                let metered = try scene.withUnsafeBufferPointer {
+                    try UnexposedEdge.Develop.metering(
+                        $0, width: width, height: height,
+                        margins: .init(left: 0, right: 0, top: 0, bottom: 0),
+                        stock: film, options: options)
+                }
+                options.sceneHighlightStops = metered.sceneHighlightStops
+                options.sceneChannelMedians = metered.sceneChannelMedians
+                options.sceneToneStops = metered.sceneToneStops
+                solution = try PrintTiming.balanceNeutral(sampledRGB: sampled, stock: film,
+                                                          options: options)
+            }
+        } catch {
+            throw HostEngine.Failure(description: error.localizedDescription)
+        }
+        var profile: [String: Any] = [:]
+        if let cmy = solution.screenCMY {
+            profile["screenCyan"] = Double(cmy.x)
+            profile["screenMagenta"] = Double(cmy.y)
+            profile["screenYellow"] = Double(cmy.z)
+        }
+        if let printer = solution.printer {
+            profile["printerEnabled"] = true
+            profile["printerLamp"] = Double(printer.lampKelvin)
+            profile["printerExposure"] = Double(printer.exposureEV)
+            profile["printerMagenta"] = Double(printer.magenta)
+            profile["printerYellow"] = Double(printer.yellow)
+        }
+        if let lights = solution.printerLights {
+            profile["printerRed"] = Double(lights.red)
+            profile["printerGreen"] = Double(lights.green)
+            profile["printerBlue"] = Double(lights.blue)
+        }
+        return ["profile": profile, "limited": solution.limited]
     }
 
     /// Scene-linear Rec.2020 at a point of the framed photograph, in unit coordinates.

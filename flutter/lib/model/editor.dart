@@ -34,6 +34,7 @@ import 'pipeline.dart';
 import 'plugins.dart';
 import 'presets.dart';
 import 'print_frame.dart';
+import 'print_timing.dart';
 import 'tone_curve.dart';
 import 'renderer.dart';
 import 'round_trip.dart';
@@ -83,7 +84,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
       : settings = settings ?? AppSettings.memory() {
     // The features attach now: they add to the render options before anything develops, and
     // listen to edits before the first one.
-    [crop, selective, pipeline, negatives, printFrame, keptEdits, auto, library, video, gallery,
+    [crop, selective, pipeline, negatives, printFrame, printTiming, keptEdits, auto, library, video, gallery,
       roundTrips];
   }
 
@@ -110,6 +111,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   late final presets = Presets(this);
   late final keptEdits = KeptEdits(this);
   late final auto = AutoAdjustment(this);
+  late final printTiming = PrintTimingTool(this);
   late final filmSuggestion = FilmSuggestion(this);
   EngineConnection? engine;
   NativePresenter? presenter;

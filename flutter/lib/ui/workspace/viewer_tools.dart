@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import '../../model/editor.dart';
 import 'crop_overlay.dart';
 import 'film_base_sampler.dart';
+import 'print_balance_sampler.dart';
 import 'selective_sampling.dart';
 
 /// The overlays for what the editor is doing now, over `photo` (the picture's rectangle in the
@@ -15,5 +16,7 @@ List<Widget> viewerToolOverlays(EditorModel editor, Rect photo) => [
         Positioned.fill(child: SamplingOverlay(editor: editor, photo: photo)),
       if (editor.negatives.sampling && editor.negatives.negative != null)
         Positioned.fromRect(rect: photo, child: FilmBaseSampler(editor: editor)),
+      if (editor.printTiming.pickingBalance)
+        Positioned.fromRect(rect: photo, child: PrintBalanceSampler(editor: editor)),
       ...cropOverlays(editor, photo),
     ];

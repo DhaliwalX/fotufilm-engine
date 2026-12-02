@@ -6,6 +6,7 @@ import { thumbnail } from "./browser-thumbnail.js";
 import { exportImage, exportVideo } from "./browser-export.js";
 import { createHistogram } from "./browser-histogram.js";
 import { solveAutoAdjustment } from "./browser-auto-adjustment.js";
+import { solveAutoPrintExposure, solvePrintBalance } from "./browser-print-timing.js";
 import { loadPrintFrame } from "./browser-print-frame.js";
 import { sampleScene } from "./browser-selective.js";
 import { resolveLensPlan } from "../lens-plan.js";
@@ -25,6 +26,8 @@ export function createBrowserBackend() {
     negativeScans,
     createHistogram,
     autoAdjust: solveAutoAdjustment,
+    autoPrintExposure: solveAutoPrintExposure,
+    balancePrintNeutral: solvePrintBalance,
     planPrintFrame: loadPrintFrame,
     resolveLensPlan,
     outputColorSpace: preferredCanvasColorSpace,
