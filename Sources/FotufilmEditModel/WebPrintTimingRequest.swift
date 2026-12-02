@@ -18,9 +18,16 @@ public struct WebPrintBalanceRequest: Decodable {
     public var sceneHighlightStops: Float?
     public var sceneChannelMedians: [Float]?
     public var sceneToneStops: [Float]?
+    /// Optional neutral scene regional stops (for Lab Scan setup metering when the caller does not
+    /// supply pre-computed `sceneHighlightStops` / `sceneToneStops`).
+    public var regionStops: [Float]?
     public var exposureEV: Float?
     public var highlights: Float?
     public var shadows: Float?
+    /// Web slider parameters (`edit.params` — exposure, tone, white balance, grade wheels, levels).
+    public var params: [String: Double]?
+    /// Grading space (`edit.gradeSpace`: `true` = encoded, `false` = linear).
+    public var gradeSpace: Bool?
     public var controls: [String: WebProfileRequest.Value]?
     public var negative: WebProfileRequest.Negative?
     /// Grain-averaged linear Display P3 RGB `[r, g, b]` sampled from the rendered print.
@@ -31,6 +38,7 @@ public struct WebPrintBalanceRequest: Decodable {
         public var screenMagenta: Double?
         public var screenYellow: Double?
         public var printerEnabled: Bool?
+        public var printerLamp: Double?
         public var printerExposure: Double?
         public var printerMagenta: Double?
         public var printerYellow: Double?
@@ -47,6 +55,7 @@ public struct WebPrintBalanceRequest: Decodable {
             }
             if let printer = solution.printer {
                 self.printerEnabled = true
+                self.printerLamp = Double(printer.lampKelvin)
                 self.printerExposure = Double(printer.exposureEV)
                 self.printerMagenta = Double(printer.magenta)
                 self.printerYellow = Double(printer.yellow)
@@ -64,17 +73,45 @@ public struct WebPrintBalanceRequest: Decodable {
         guard sampledRGB.count == 3, sampledRGB.allSatisfy(\.isFinite) else {
             throw WebProfileRequest.Failure(description: "Invalid colour sample.")
         }
-        let (stock, options) = try WebPrintTimingSupport.configured(
+        var cfg = try WebPrintTimingSupport.configured(
             stock: stock, width: width ?? 1600, height: height ?? 1067,
             filters: filters, filterMetering: filterMetering, format: format, medium: medium,
             digitalReference: digitalReference, sceneKelvin: sceneKelvin,
             sceneHighlightStops: sceneHighlightStops, sceneChannelMedians: sceneChannelMedians,
             sceneToneStops: sceneToneStops, exposureEV: exposureEV, highlights: highlights,
-            shadows: shadows, controls: controls ?? [:], negative: negative)
+            shadows: shadows, params: params, gradeSpace: gradeSpace,
+            controls: controls ?? [:], negative: negative)
+        // Populate Lab Scan scene metering from neutral `regionStops` when not already supplied.
+        if !cfg.isScanned, let regionStops, !regionStops.isEmpty,
+           cfg.printedOptions.paper(for: cfg.stock) == .labScan,
+           cfg.printedOptions.sceneHighlightStops == nil || cfg.printedOptions.sceneToneStops == nil {
+            guard regionStops.count <= 4096,
+                  regionStops.allSatisfy({ $0.isFinite && (-256...256).contains($0) }) else {
+                throw WebProfileRequest.Failure(description: "Invalid scene exposure measurement.")
+            }
+            if let neutral = AutoAdjustment.SceneStops(regionStops: regionStops) {
+                let ev = cfg.printedOptions.exposureEV
+                let exposed = AutoAdjustment.SceneStops(
+                    median: neutral.median + ev,
+                    bright: neutral.bright + ev,
+                    dark: neutral.dark + ev)
+                if cfg.printedOptions.sceneToneStops == nil {
+                    cfg.printedOptions.sceneToneStops = SIMD3(exposed.median, exposed.dark,
+                                                              exposed.bright)
+                }
+                if cfg.printedOptions.sceneHighlightStops == nil {
+                    cfg.printedOptions.sceneHighlightStops = LabScanTiming.highlight(exposed)
+                }
+            }
+        }
         do {
-            let solution = try PrintTiming.balanceNeutral(
+            let raw = try PrintTiming.balanceNeutral(
                 sampledRGB: SIMD3(sampledRGB[0], sampledRGB[1], sampledRGB[2]),
-                stock: stock, options: options)
+                stock: cfg.stock, options: cfg.printedOptions)
+            let solution = cfg.isScanned
+                ? PrintTiming.mapScannedColourSolution(raw, editOptions: cfg.editOptions,
+                                                       printedOptions: cfg.printedOptions)
+                : raw
             return try JSONEncoder().encode(Result(from: solution))
         } catch {
             throw WebProfileRequest.Failure(description: error.localizedDescription)
@@ -98,6 +135,10 @@ public struct WebPrintAutoExposureRequest: Decodable {
     public var exposureEV: Float?
     public var highlights: Float?
     public var shadows: Float?
+    /// Web slider parameters (`edit.params` — exposure, tone, white balance, grade wheels, levels).
+    public var params: [String: Double]?
+    /// Grading space (`edit.gradeSpace`: `true` = encoded, `false` = linear).
+    public var gradeSpace: Bool?
     public var controls: [String: WebProfileRequest.Value]?
     public var negative: WebProfileRequest.Negative?
     public var regionStops: [Float]?
@@ -106,7 +147,10 @@ public struct WebPrintAutoExposureRequest: Decodable {
     public struct Result: Codable, Equatable {
         public var screenExposure: Double?
         public var printerEnabled: Bool?
+        public var printerLamp: Double?
         public var printerExposure: Double?
+        public var printerMagenta: Double?
+        public var printerYellow: Double?
         public var printerRed: Double?
         public var printerGreen: Double?
         public var printerBlue: Double?
@@ -118,7 +162,10 @@ public struct WebPrintAutoExposureRequest: Decodable {
             }
             if let printer = solution.printer {
                 self.printerEnabled = true
+                self.printerLamp = Double(printer.lampKelvin)
                 self.printerExposure = Double(printer.exposureEV)
+                self.printerMagenta = Double(printer.magenta)
+                self.printerYellow = Double(printer.yellow)
             }
             if let lights = solution.printerLights {
                 self.printerRed = Double(lights.red)
@@ -130,32 +177,38 @@ public struct WebPrintAutoExposureRequest: Decodable {
     }
 
     public func prepare() throws -> Data {
-        let (stock, options) = try WebPrintTimingSupport.configured(
+        let cfg = try WebPrintTimingSupport.configured(
             stock: stock, width: width ?? 1600, height: height ?? 1067,
             filters: filters, filterMetering: filterMetering, format: format, medium: medium,
             digitalReference: digitalReference, sceneKelvin: sceneKelvin,
             sceneHighlightStops: nil, sceneChannelMedians: nil, sceneToneStops: nil,
             exposureEV: exposureEV, highlights: highlights, shadows: shadows,
+            params: params, gradeSpace: gradeSpace,
             controls: controls ?? [:], negative: negative)
         do {
-            let solution: PrintTiming.ExposureSolution
+            let raw: PrintTiming.ExposureSolution
             if let regionStops, !regionStops.isEmpty {
                 guard regionStops.count <= 4096,
                       regionStops.allSatisfy({ $0.isFinite && (-256...256).contains($0) }),
                       let scene = AutoAdjustment.SceneStops(regionStops: regionStops) else {
                     throw WebProfileRequest.Failure(description: "Invalid scene exposure measurement.")
                 }
-                solution = try PrintTiming.autoExposure(scene: scene, stock: stock, options: options)
+                raw = try PrintTiming.autoExposure(scene: scene, stock: cfg.stock,
+                                                   options: cfg.printedOptions)
             } else if let printLuminances, !printLuminances.isEmpty {
                 guard printLuminances.count <= 4096,
                       printLuminances.allSatisfy({ $0.isFinite && $0 >= 0 }) else {
                     throw WebProfileRequest.Failure(description: "Invalid print luminance measurement.")
                 }
-                solution = try PrintTiming.autoExposure(printLuminances: printLuminances,
-                                                        stock: stock, options: options)
+                raw = try PrintTiming.autoExposure(printLuminances: printLuminances,
+                                                   stock: cfg.stock, options: cfg.printedOptions)
             } else {
                 throw PrintTiming.Error.emptyScene
             }
+            let solution = cfg.isScanned
+                ? PrintTiming.mapScannedExposureSolution(raw, editOptions: cfg.editOptions,
+                                                         printedOptions: cfg.printedOptions)
+                : raw
             return try JSONEncoder().encode(Result(from: solution))
         } catch let failure as WebProfileRequest.Failure {
             throw failure
@@ -166,6 +219,13 @@ public struct WebPrintAutoExposureRequest: Decodable {
 }
 
 private enum WebPrintTimingSupport {
+    struct Configured {
+        var stock: FilmStock
+        var editOptions: FotufilmEngine.Options
+        var printedOptions: FotufilmEngine.Options
+        var isScanned: Bool
+    }
+
     static func configured(
         stock: FilmStockDefinition,
         width: Int,
@@ -182,34 +242,100 @@ private enum WebPrintTimingSupport {
         exposureEV: Float?,
         highlights: Float?,
         shadows: Float?,
+        params: [String: Double]?,
+        gradeSpace: Bool?,
         controls: [String: WebProfileRequest.Value],
         negative: WebProfileRequest.Negative?
-    ) throws -> (FilmStock, FotufilmEngine.Options) {
+    ) throws -> Configured {
         var mergedControls = controls
         if let digitalReference, mergedControls["digitalReference"] == nil {
             mergedControls["digitalReference"] = .choice(digitalReference)
         }
-        let request = WebProfileRequest(
-            stock: stock, width: max(width, 1), height: max(height, 1),
-            filters: filters, filterMetering: filterMetering, format: format, medium: medium,
-            sceneKelvin: sceneKelvin, sceneHighlightStops: sceneHighlightStops,
-            sceneChannelMedians: sceneChannelMedians, sceneToneStops: sceneToneStops,
-            controls: mergedControls, negative: negative, unexposedEdge: nil)
-        var (resolvedStock, options) = try request.configured()
-        if let exposureEV, exposureEV.isFinite {
-            options.exposureEV = min(max(exposureEV, -6), 6)
+        if let unknown = mergedControls.keys.first(where: { EditorControlField(rawValue: $0) == nil }) {
+            throw WebProfileRequest.Failure(description: "Unsupported profile control: \(unknown)")
         }
-        if let highlights, highlights.isFinite {
-            options.highlights = min(max(highlights, -1), 1)
+
+        var resolvedStock = try stock.validated().stock
+        var document = EditDocument(
+            webControls: mergedControls, format: format, medium: medium,
+            filters: filters, filterMetering: filterMetering, sceneKelvin: sceneKelvin)
+        if let params {
+            for (key, field, canonical) in WebNativeEdit.sliders {
+                if let value = params[key], value.isFinite {
+                    document[field] = .number(canonical(value))
+                }
+            }
         }
-        if let shadows, shadows.isFinite {
-            options.shadows = min(max(shadows, -1), 1)
+        if let gradeSpace {
+            document[.gradeSpace] = .flag(gradeSpace)
         }
-        // When printing a scanned negative, `NegativeScanPrint.printing` already folded camera
-        // exposure into the print stage. Keep it untouched.
-        if negative != nil {
-            resolvedStock = try NegativeScanPrint.film(try stock.validated().stock)
+        if let light = negative?.light {
+            guard light.keys.allSatisfy(WebProfileRequest.Negative.lightKeys.contains),
+                  light.values.allSatisfy(\.isFinite) else {
+                throw WebProfileRequest.Failure(description: "Invalid negative light.")
+            }
+            for (key, field, canonical) in WebNativeEdit.sliders {
+                if let value = light[key] { document[field] = .number(canonical(value)) }
+            }
         }
-        return (resolvedStock, options)
+        var editOptions: FotufilmEngine.Options
+        do {
+            editOptions = try document.options(for: resolvedStock,
+                                               nativeFormatID: stock.nativeFormatID)
+        } catch let failure as EditDocument.Failure {
+            throw WebProfileRequest.Failure(description: failure.description)
+        }
+        if params?["ev"] == nil, let exposureEV, exposureEV.isFinite {
+            editOptions.exposureEV = min(max(exposureEV, -6), 6)
+        }
+        if params?["highlights"] == nil, let highlights, highlights.isFinite {
+            editOptions.highlights = min(max(highlights, -1), 1)
+        }
+        if params?["shadows"] == nil, let shadows, shadows.isFinite {
+            editOptions.shadows = min(max(shadows, -1), 1)
+        }
+
+        if let negative {
+            resolvedStock = try NegativeScanPrint.film(resolvedStock)
+            let measured = try negative.measured()
+            let balance = measured.edit.balance(
+                stock: resolvedStock, border: measured.border, denseEnd: measured.denseEnd,
+                average: measured.average, midtone: measured.midtone, source: negative.source,
+                flare: measured.flare)
+            resolvedStock.layeredTransport = nil
+            let printedOptions = try NegativeScanPrint.Reading(
+                stock: resolvedStock, border: measured.border, balance: balance,
+                flare: measured.flare, holder: measured.edit.readsModel ? negative.holder : nil)
+                .printing(editOptions, stock: resolvedStock)
+            return Configured(stock: resolvedStock, editOptions: editOptions,
+                              printedOptions: printedOptions, isScanned: true)
+        }
+
+        var sceneOptions = editOptions
+        if let sceneHighlightStops {
+            guard sceneHighlightStops.isFinite, (-64...64).contains(sceneHighlightStops) else {
+                throw WebProfileRequest.Failure(description: "Invalid scene measurement.")
+            }
+            sceneOptions.sceneHighlightStops = sceneHighlightStops
+        }
+        if let sceneChannelMedians {
+            guard sceneChannelMedians.count == 3,
+                  sceneChannelMedians.allSatisfy({ $0.isFinite && (-64...64).contains($0) }) else {
+                throw WebProfileRequest.Failure(description: "Invalid scene measurement.")
+            }
+            sceneOptions.sceneChannelMedians = SIMD3(sceneChannelMedians[0],
+                                                     sceneChannelMedians[1],
+                                                     sceneChannelMedians[2])
+        }
+        if let sceneToneStops {
+            guard sceneToneStops.count == 3,
+                  sceneToneStops.allSatisfy({ $0.isFinite && (-64...64).contains($0) }) else {
+                throw WebProfileRequest.Failure(description: "Invalid scene measurement.")
+            }
+            sceneOptions.sceneToneStops = SIMD3(sceneToneStops[0], sceneToneStops[1],
+                                                sceneToneStops[2])
+        }
+        return Configured(stock: resolvedStock, editOptions: editOptions,
+                          printedOptions: sceneOptions, isScanned: false)
     }
 }

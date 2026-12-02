@@ -25,6 +25,8 @@ let nextHandle = 1;
 let stocks = null;
 // Each photograph's last shown develop, which scene and film-base samples are read from.
 const shown = new Map();
+// Each photograph's last whole-frame (un-zoomed) develop, for print-stage sampling and metering.
+const shownFull = new Map();
 // The movie export running, stopped by cancel.
 let videoExport = null;
 // A cancel makes every develop asked for before it stale; the renderer then answers null.
@@ -151,7 +153,10 @@ async function develop(params, extra = {}) {
 
 async function render(params) {
   const result = await develop(params);
-  if (params.original !== false) shown.set(params.handle, result);
+  if (params.original !== false) {
+    shown.set(params.handle, result);
+    if (!result.viewport) shownFull.set(params.handle, result);
+  }
   // The original only changes with the photograph, so it is sent once per handle.
   const key = `photo:${params.handle}`;
   const sendOriginal = params.original === true && params.haveOriginal !== key;
@@ -177,15 +182,38 @@ async function autoAdjust({ handle, edit }) {
   return { json: result };
 }
 
+function matchesPrintMedium(cached, targetEdit) {
+  if (!cached || cached.viewport) return false;
+  const prev = cached.edit;
+  if (!prev) return false;
+  return prev.stock === targetEdit.stock && (prev.medium ?? null) === (targetEdit.medium ?? null);
+}
+
+async function fullPrint(request, targetEdit) {
+  const cached = shownFull.get(request.handle);
+  if (matchesPrintMedium(cached, targetEdit)) return cached;
+  const fresh = await develop(
+    { ...request, viewport: null, maxEdge: Math.min(request.maxEdge ?? 1024, 1024) },
+    { encode: false, comparison: false, background: false },
+  );
+  if (!fresh.viewport) shownFull.set(request.handle, fresh);
+  return fresh;
+}
+
 async function autoPrintExposure({ handle, edit }) {
   const full = editOf({ edit });
-  const stock = stocks?.find((s) => s.id === full.stock) ?? null;
+  let shownResult = shownFull.get(handle) ?? null;
+  if (full.negative && !matchesPrintMedium(shownResult, full)) {
+    shownResult = await fullPrint({ handle, edit: full, maxEdge: 1024 }, full);
+  }
+  const activeEdit = full.negative && shownResult?.edit ? shownResult.edit : full;
+  const stock = stocks?.find((s) => s.id === activeEdit.stock) ?? null;
   const result = await backend.autoPrintExposure({
     image: imageFor(handle).image,
-    edit: full,
+    edit: activeEdit,
     stock,
     session,
-    shownResult: shown.get(handle) ?? null,
+    shownResult,
     onProgress: () => {},
   });
   return { json: result };
@@ -193,11 +221,14 @@ async function autoPrintExposure({ handle, edit }) {
 
 async function balancePrintNeutral({ render: request, point }) {
   const full = editOf({ edit: request?.edit });
-  const stock = stocks?.find((s) => s.id === full.stock) ?? null;
-  const rendered = await sampled(request);
+  const rendered = await fullPrint(request, full);
+  const activeEdit = rendered?.edit ?? full;
+  const stock = stocks?.find((s) => s.id === activeEdit.stock) ?? null;
   const result = await backend.balancePrintNeutral({
     result: rendered,
-    edit: full,
+    image: imageFor(request.handle).image,
+    session,
+    edit: activeEdit,
     stock,
     point,
     onProgress: () => {},
@@ -339,6 +370,7 @@ function release({ handle }) {
   const entry = images.get(handle);
   images.delete(handle);
   shown.delete(handle);
+  shownFull.delete(handle);
   if (entry) backend.releaseImage(entry.image);
   return { json: {} };
 }

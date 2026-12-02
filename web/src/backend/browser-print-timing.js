@@ -29,8 +29,10 @@ export function toLinearDisplayP3(r, g, b, colorSpace) {
 const P3_LUMA = [0.22897456, 0.69173852, 0.07928691];
 
 export function samplePrintPatch(result, point) {
-  const { printPixels, printWidth, printHeight, printInset, colorSpace } = result || {};
+  const { printPixels, printWidth, printHeight, printInset, framePlan, colorSpace, viewport } =
+    result || {};
   if (
+    viewport ||
     !printPixels ||
     !printWidth ||
     !printHeight ||
@@ -38,9 +40,17 @@ export function samplePrintPatch(result, point) {
     point.length !== 2
   )
     return null;
-  const [px, py] = point;
+  let [px, py] = point;
   if (!Number.isFinite(px) || !Number.isFinite(py) || px < 0 || px > 1 || py < 0 || py > 1)
     return null;
+  // `point` is in whole-photograph unit coordinates (from `frameSamplePoint`), whereas
+  // `printPixels` covers only the aperture crop when a cropping Film Border is active.
+  const crop = framePlan?.cropFraction;
+  if (crop && crop.width > 0 && crop.height > 0) {
+    px = (px - crop.x) / crop.width;
+    py = (py - crop.y) / crop.height;
+    if (px < 0 || px > 1 || py < 0 || py > 1) return null;
+  }
   const inset = printInset || { left: 0, top: 0, width: printWidth, height: printHeight };
   const cx = Math.min(inset.left + inset.width - 1, Math.max(inset.left, Math.floor(inset.left + px * inset.width)));
   const cy = Math.min(inset.top + inset.height - 1, Math.max(inset.top, Math.floor(inset.top + py * inset.height)));
@@ -70,12 +80,13 @@ export function samplePrintPatch(result, point) {
 }
 
 export function regionPrintLuminances(result) {
-  const { printPixels, printWidth, printHeight, printInset, colorSpace } = result || {};
-  if (!printPixels || !printWidth || !printHeight) return [];
+  const { printPixels, printWidth, printHeight, printInset, colorSpace, viewport } = result || {};
+  if (viewport || !printPixels || !printWidth || !printHeight) return [];
   const inset = printInset || { left: 0, top: 0, width: printWidth, height: printHeight };
-  const cols = Math.min(64, inset.width);
-  const rows = Math.min(64, inset.height);
-  const sums = new Float64Array(cols * rows);
+  const long = Math.max(inset.width, inset.height);
+  const cols = Math.min(inset.width, Math.max(1, Math.floor((inset.width * 64 + long / 2) / long)));
+  const rows = Math.min(inset.height, Math.max(1, Math.floor((inset.height * 64 + long / 2) / long)));
+  const logSums = new Float64Array(cols * rows);
   const counts = new Uint32Array(cols * rows);
   for (let y = 0; y < inset.height; y++) {
     const gy = Math.min(rows - 1, Math.floor((y * rows) / inset.height));
@@ -91,13 +102,14 @@ export function regionPrintLuminances(result) {
         colorSpace,
       );
       const cell = gRow + gx;
-      sums[cell] += Math.max(0, P3_LUMA[0] * lr + P3_LUMA[1] * lg + P3_LUMA[2] * lb);
+      const luma = Math.max(1e-6, P3_LUMA[0] * lr + P3_LUMA[1] * lg + P3_LUMA[2] * lb);
+      logSums[cell] += Math.log2(luma);
       counts[cell]++;
     }
   }
   const out = [];
   for (let i = 0; i < cols * rows; i++) {
-    if (counts[i] > 0) out.push(sums[i] / counts[i]);
+    if (counts[i] > 0) out.push(2 ** (logSums[i] / counts[i]));
   }
   return out;
 }
@@ -118,6 +130,7 @@ export function extractProfile(result) {
     "screenMagenta",
     "screenYellow",
     "printerEnabled",
+    "printerLamp",
     "printerExposure",
     "printerMagenta",
     "printerYellow",
@@ -128,6 +141,18 @@ export function extractProfile(result) {
     if (result[key] !== undefined && result[key] !== null) profile[key] = result[key];
   }
   return { profile, limited: !!result.limited };
+}
+
+async function cachedRegionStops({ image, edit, session, signal, onProgress }) {
+  const { source } = await session.source(image, edit, 1600, false, null, true, onProgress);
+  check(signal);
+  let stops = measurements.get(source);
+  if (!stops) {
+    const measurement = await measureTone(source, { ev: 0 }, decodeRGBA, [1, 1, 1], { signal });
+    stops = Array.from(measurement.regionStops);
+    measurements.set(source, stops);
+  }
+  return stops;
 }
 
 export async function solveAutoPrintExposure({
@@ -142,33 +167,39 @@ export async function solveAutoPrintExposure({
   check(signal);
   if (!image || !session) throw new Error("Open a photograph to auto-expose the print.");
   if (!edit?.stock) throw new Error("Choose a film stock to auto-expose the print.");
+  const effectiveEdit = edit.negative && shownResult?.edit ? shownResult.edit : edit;
   const payload = {
     kind: "print-auto-exposure",
-    stock: edit.stock,
-    medium: edit.medium || stock?.defaultMedium || "screen",
-    digitalReference: edit.digitalReference || null,
-    format: edit.format || null,
-    filters: edit.filters?.length ? edit.filters : null,
-    filterMetering: edit.filterMetering || null,
-    sceneKelvin: edit.sceneKelvin ?? null,
-    exposureEV: edit.params?.ev ?? 0,
-    highlights: edit.params?.highlights ?? 0,
-    shadows: edit.params?.shadows ?? 0,
-    controls: buildControls(edit, stock),
+    stock: effectiveEdit.stock,
+    medium: effectiveEdit.medium || stock?.defaultMedium || "screen",
+    digitalReference: effectiveEdit.digitalReference || null,
+    format: effectiveEdit.format || null,
+    filters: effectiveEdit.filters?.length ? effectiveEdit.filters : null,
+    filterMetering: effectiveEdit.filterMetering || null,
+    sceneKelvin: effectiveEdit.sceneKelvin ?? null,
+    exposureEV: effectiveEdit.params?.ev ?? 0,
+    highlights: effectiveEdit.params?.highlights ?? 0,
+    shadows: effectiveEdit.params?.shadows ?? 0,
+    params: effectiveEdit.params || null,
+    gradeSpace: effectiveEdit.gradeSpace ?? null,
+    controls: buildControls(effectiveEdit, stock),
   };
-  if (edit.negative && shownResult?.printPixels) {
-    payload.printLuminances = regionPrintLuminances(shownResult);
+  if (effectiveEdit.negative) {
+    const lumas = regionPrintLuminances(shownResult);
+    if (!lumas.length) {
+      throw new Error("Wait for the scanned negative print to render before auto-exposing.");
+    }
+    payload.printLuminances = lumas;
+    if (shownResult?.negativeRequest) payload.negative = shownResult.negativeRequest;
   } else {
     onProgress("Measuring the photograph");
-    const { source } = await session.source(image, edit, 1600, false, null, true, onProgress);
-    check(signal);
-    let stops = measurements.get(source);
-    if (!stops) {
-      const measurement = await measureTone(source, { ev: 0 }, decodeRGBA, [1, 1, 1], { signal });
-      stops = Array.from(measurement.regionStops);
-      measurements.set(source, stops);
-    }
-    payload.regionStops = stops;
+    payload.regionStops = await cachedRegionStops({
+      image,
+      edit: effectiveEdit,
+      session,
+      signal,
+      onProgress,
+    });
   }
   check(signal);
   const bytes = await loadFilmProfile(payload, (message) => {
@@ -180,6 +211,8 @@ export async function solveAutoPrintExposure({
 
 export async function solvePrintBalance({
   result,
+  image,
+  session,
   edit,
   stock,
   point,
@@ -187,24 +220,39 @@ export async function solvePrintBalance({
   onProgress = () => {},
 }) {
   check(signal);
-  if (!edit?.stock) throw new Error("Choose a film stock to balance print colour.");
+  const effectiveEdit = result?.edit ?? edit;
+  if (!effectiveEdit?.stock) throw new Error("Choose a film stock to balance print colour.");
   const sampledRGB = samplePrintPatch(result, point);
   if (!sampledRGB) throw new Error("Pick a point inside the photograph.");
+  const medium = effectiveEdit.medium || stock?.defaultMedium || "screen";
   const payload = {
     kind: "print-balance",
-    stock: edit.stock,
-    medium: edit.medium || stock?.defaultMedium || "screen",
-    digitalReference: edit.digitalReference || null,
-    format: edit.format || null,
-    filters: edit.filters?.length ? edit.filters : null,
-    filterMetering: edit.filterMetering || null,
-    sceneKelvin: edit.sceneKelvin ?? null,
-    exposureEV: edit.params?.ev ?? 0,
-    highlights: edit.params?.highlights ?? 0,
-    shadows: edit.params?.shadows ?? 0,
-    controls: buildControls(edit, stock),
+    stock: effectiveEdit.stock,
+    medium,
+    digitalReference: effectiveEdit.digitalReference || null,
+    format: effectiveEdit.format || null,
+    filters: effectiveEdit.filters?.length ? effectiveEdit.filters : null,
+    filterMetering: effectiveEdit.filterMetering || null,
+    sceneKelvin: effectiveEdit.sceneKelvin ?? null,
+    exposureEV: effectiveEdit.params?.ev ?? 0,
+    highlights: effectiveEdit.params?.highlights ?? 0,
+    shadows: effectiveEdit.params?.shadows ?? 0,
+    params: effectiveEdit.params || null,
+    gradeSpace: effectiveEdit.gradeSpace ?? null,
+    controls: buildControls(effectiveEdit, stock),
     sampledRGB,
   };
+  if (effectiveEdit.negative && result?.negativeRequest) {
+    payload.negative = result.negativeRequest;
+  } else if (!effectiveEdit.negative && medium === "lab-scan" && image && session) {
+    payload.regionStops = await cachedRegionStops({
+      image,
+      edit: effectiveEdit,
+      session,
+      signal,
+      onProgress,
+    });
+  }
   const bytes = await loadFilmProfile(payload, (message) => {
     if (!signal?.aborted) onProgress(message);
   });

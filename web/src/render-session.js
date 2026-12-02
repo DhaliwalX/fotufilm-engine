@@ -989,6 +989,8 @@ export class RenderSession {
           printInset: strip
             ? { left: strip.left, top: strip.top, width: source.width, height: source.height }
             : null,
+          edit,
+          negativeRequest: negative ? { ...asked, light: negativeLight(edit.params) } : null,
           negativeMeasure,
           canvas,
           blob,

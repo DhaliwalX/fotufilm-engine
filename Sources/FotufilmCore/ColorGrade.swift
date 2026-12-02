@@ -184,6 +184,33 @@ public struct ColorGrade: Equatable, Sendable, Codable {
         }
         return result
     }
+
+    /// Exact inverse of `apply(_:in:)` on display-linear light, returning nil if a channel cannot
+    /// be inverted (degenerate zero-contrast levels or out-of-domain signal).
+    public func invert(_ value: SIMD3<Float>,
+                       in space: Space = .linear) -> SIMD3<Float>? {
+        guard !isNeutral else { return value }
+        let (lift, gain) = levelled(in: space), exponent = self.inverseGamma
+        var result = SIMD3<Float>()
+        for channel in 0..<3 {
+            let span = gain[channel] - lift[channel]
+            guard span > 1e-6, exponent[channel] > 1e-6 else { return nil }
+            let graded = space == .encoded
+                ? ColorScience.gradingEncode(value[channel]) : value[channel]
+            let lifted: Float
+            if exponent[channel] == 1 {
+                lifted = graded
+            } else {
+                guard graded >= 0 else { return nil }
+                lifted = pow(graded, 1 / exponent[channel])
+            }
+            let working = (lifted - lift[channel]) / span
+            guard working.isFinite else { return nil }
+            result[channel] = space == .encoded
+                ? ColorScience.gradingDecode(working) : working
+        }
+        return result
+    }
 }
 
 /// Element-wise 2^x.

@@ -1434,10 +1434,31 @@ if flags["--autoexpose"] != nil {
     print(String(format: "Auto exposure: %+.2f stops", ev))
 }
 if flags["--auto-print-exposure"] != nil {
-    var measurement = ToneBaseMeasurement(frameWidth: width, frameHeight: height,
+    let margins = options.unexposedEdge?.margins
+        ?? UnexposedEdge.Margins(left: 0, right: 0, top: 0, bottom: 0)
+    let photoWidth = width - margins.left - margins.right
+    let photoHeight = height - margins.top - margins.bottom
+    var measurement = ToneBaseMeasurement(frameWidth: photoWidth, frameHeight: photoHeight,
                                           balance: .one, exposureGain: 1)
-    rgba.withUnsafeBufferPointer {
-        measurement.add(linearRGBA: $0.baseAddress!, rows: 0..<height)
+    if margins.left == 0 && margins.right == 0 && margins.top == 0 && margins.bottom == 0 {
+        rgba.withUnsafeBufferPointer {
+            measurement.add(linearRGBA: $0.baseAddress!, rows: 0..<height)
+        }
+    } else {
+        var interior = [Float](repeating: 0, count: photoWidth * photoHeight * 4)
+        rgba.withUnsafeBufferPointer { src in
+            interior.withUnsafeMutableBufferPointer { dst in
+                for row in 0..<photoHeight {
+                    let srcOff = ((margins.top + row) * width + margins.left) * 4
+                    let dstOff = row * photoWidth * 4
+                    dst.baseAddress!.advanced(by: dstOff).update(
+                        from: src.baseAddress!.advanced(by: srcOff), count: photoWidth * 4)
+                }
+            }
+        }
+        interior.withUnsafeBufferPointer {
+            measurement.add(linearRGBA: $0.baseAddress!, rows: 0..<photoHeight)
+        }
     }
     guard let sceneStops = AutoAdjustment.SceneStops(regionStops: measurement.regionStops()) else {
         fail("Auto print exposure failed: image has no measurable tones")
@@ -1501,17 +1522,45 @@ if flags["--stages"] != nil {
     exit(0)
 }
 if let pick = balancePrintPoint {
-    // Develop once without grain to sample the rendered print accurately, then solve print
-    // colour filtration before the final develop.
+    // Develop once without grain or output grade to sample pure paper output accurately, then
+    // solve print colour filtration before the final develop.
+    let margins = options.unexposedEdge?.margins
+        ?? UnexposedEdge.Margins(left: 0, right: 0, top: 0, bottom: 0)
     var probeOptions = options
     probeOptions.grainScale = 0
-    var balanceOptions = options
-    if let metered = try? rgba.withUnsafeBufferPointer({
-        try UnexposedEdge.Develop.metering(
-            $0, width: width, height: height,
-            margins: .init(left: 0, right: 0, top: 0, bottom: 0),
-            stock: stock, options: options)
-    }) {
+    probeOptions.grade = .neutral
+    probeOptions.printFinish = .neutral
+    var balanceOptions = probeOptions
+    let photoWidth = width - margins.left - margins.right
+    let photoHeight = height - margins.top - margins.bottom
+    let metered: UnexposedEdge.Develop?
+    if margins.left == 0 && margins.right == 0 && margins.top == 0 && margins.bottom == 0 {
+        metered = try? rgba.withUnsafeBufferPointer {
+            try UnexposedEdge.Develop.metering(
+                $0, width: width, height: height,
+                margins: margins,
+                stock: stock, options: probeOptions)
+        }
+    } else {
+        var interior = [Float](repeating: 0, count: photoWidth * photoHeight * 4)
+        rgba.withUnsafeBufferPointer { src in
+            interior.withUnsafeMutableBufferPointer { dst in
+                for row in 0..<photoHeight {
+                    let srcOff = ((margins.top + row) * width + margins.left) * 4
+                    let dstOff = row * photoWidth * 4
+                    dst.baseAddress!.advanced(by: dstOff).update(
+                        from: src.baseAddress!.advanced(by: srcOff), count: photoWidth * 4)
+                }
+            }
+        }
+        metered = try? interior.withUnsafeBufferPointer {
+            try UnexposedEdge.Develop.metering(
+                $0, width: photoWidth, height: photoHeight,
+                margins: margins,
+                stock: stock, options: probeOptions)
+        }
+    }
+    if let metered {
         balanceOptions.sceneHighlightStops = metered.sceneHighlightStops
         balanceOptions.sceneChannelMedians = metered.sceneChannelMedians
         balanceOptions.sceneToneStops = metered.sceneToneStops
@@ -1531,8 +1580,13 @@ if let pick = balancePrintPoint {
         probeRGBA[i * 4 + 1] = probeOut.planes[1][i]
         probeRGBA[i * 4 + 2] = probeOut.planes[2][i]
     }
+    let photoW = Float(width - margins.left - margins.right)
+    let photoH = Float(height - margins.top - margins.bottom)
+    let samplePoint: (x: Float, y: Float) = (
+        (Float(margins.left) + pick.x * photoW) / Float(width),
+        (Float(margins.top) + pick.y * photoH) / Float(height))
     guard let sampled = probeRGBA.withUnsafeBufferPointer({
-        PrintTiming.sampleLinearPatch(rgba: $0, width: width, height: height, at: pick)
+        PrintTiming.sampleLinearPatch(rgba: $0, width: width, height: height, at: samplePoint)
     }) else {
         fail("Print colour balance failed: could not sample neutral patch")
     }

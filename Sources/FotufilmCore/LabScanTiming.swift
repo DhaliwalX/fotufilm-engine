@@ -37,7 +37,7 @@ public enum LabScanTiming {
     public static let keyReach: Float = 0.5
 
     /// The highlight the white point is set on, from the whole-frame measurement, in stops.
-    static func highlight(_ scene: AutoAdjustment.SceneStops) -> Float {
+    public static func highlight(_ scene: AutoAdjustment.SceneStops) -> Float {
         let excess = max(0, scene.bright - scene.median - highlightSpan)
         return scene.bright - min(backlightMaxStops, backlightShare * excess)
     }
@@ -262,19 +262,31 @@ public enum LabScanTiming {
         return reads(for: stock, logExposures: SIMD3(repeating: logExposure))
     }
 
-    static func reads(for stock: FilmStock, logExposures: SIMD3<Float>) -> SIMD3<Float> {
+    static func reads(for stock: FilmStock, logExposures: SIMD3<Float>,
+                      bleachBypass: Float = 0) -> SIMD3<Float> {
         let paper = PrintPaper.labScan
         let callier = SpectralRuntime.callierCoefficient(1, stock: stock, paper: paper)
-        let midDensity = (0..<3).map { stock.developedDensity(layer: $0, logExposure: 0) * callier }
-        let sampleDensity = (0..<3).map {
-            stock.developedDensity(layer: $0, logExposure: logExposures[$0]) * callier
+        let silverCallier = callier == 1 ? Float(1) : Enlarger.silverCallierCoefficient
+        let bleach = SpectralRuntime.retainedSilverFraction(bleachBypass, stock: stock)
+        let dMin = stock.curves.map(\.dMin)
+        let midRaw = (0..<3).map { stock.developedDensity(layer: $0, logExposure: 0) }
+        let sampleRaw = (0..<3).map {
+            stock.developedDensity(layer: $0, logExposure: logExposures[$0])
         }
+        let midDensity = midRaw.map { $0 * callier }
+        let sampleDensity = sampleRaw.map { $0 * callier }
+        let midSilver = silverCallier * SpectralRuntime.retainedSilverDensity(
+            midRaw, dMin: dMin, fraction: bleach)
+        let sampleSilver = silverCallier * SpectralRuntime.retainedSilverDensity(
+            sampleRaw, dMin: dMin, fraction: bleach)
         let mid = SpectralRuntime.printingIllumination(
             stock: stock, paper: paper, density: midDensity,
-            dyes: stock.spectralProfile.imageDyeDensity, densityScale: callier)
+            dyes: stock.spectralProfile.imageDyeDensity,
+            neutralDensity: midSilver, densityScale: callier)
         let energy = SpectralRuntime.paperExposure(
             density: sampleDensity, stock: stock, lamp: mid.lamp,
-            paperSensitivity: paper.sensitivity, densityScale: callier)
+            paperSensitivity: paper.sensitivity,
+            neutralDensity: sampleSilver, densityScale: callier)
         let ratio = SIMD3((0..<3).map {
             log10(max(energy[$0], 1e-12) / max(mid.referenceEnergy[$0], 1e-12))
         })

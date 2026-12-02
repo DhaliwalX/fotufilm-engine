@@ -1818,36 +1818,44 @@ enum FilmRender {
         return SIMD3(Float(sum.x / count), Float(sum.y / count), Float(sum.z / count))
     }
 
-    /// Pools a rendered print `CGImage` into a 64x64 linear Display P3 luminance grid for
-    /// `PrintTiming.autoExposure(printLuminances:...)` (used on scanned negatives).
+    /// Pools a rendered print `CGImage` into log-averaged linear Display P3 regional luminances
+    /// on an aspect-preserving grid up to 64 cells on the long edge (matching `ToneBaseMeasurement`
+    /// spatial pooling) for `PrintTiming.autoExposure(printLuminances:...)`.
     static func printRegionLuminances(from image: CGImage) -> [Float] {
         guard image.width > 0, image.height > 0,
               let linearP3 = CGColorSpace(name: CGColorSpace.linearDisplayP3) else {
             return []
         }
-        let cols = min(64, image.width), rows = min(64, image.height)
-        var floats = [Float](repeating: 0, count: cols * rows * 4)
+        // Render at a bounded working size first, then pool pixels in log2 luminance per grid cell
+        // so high-contrast cells match `ToneBaseMeasurement`'s geometric-mean pooling.
+        let long = max(image.width, image.height)
+        let scale = min(1.0, 512.0 / Double(long))
+        let w = max(1, Int((Double(image.width) * scale).rounded()))
+        let h = max(1, Int((Double(image.height) * scale).rounded()))
+        var floats = [Float](repeating: 0, count: w * h * 4)
         let bitmapInfo = CGBitmapInfo.floatComponents.rawValue
             | CGBitmapInfo.byteOrder32Little.rawValue
             | CGImageAlphaInfo.premultipliedLast.rawValue
         let drew: Bool = floats.withUnsafeMutableBytes { raw in
-            guard let ctx = CGContext(data: raw.baseAddress, width: cols, height: rows,
-                                      bitsPerComponent: 32, bytesPerRow: cols * 16,
+            guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h,
+                                      bitsPerComponent: 32, bytesPerRow: w * 16,
                                       space: linearP3, bitmapInfo: bitmapInfo) else {
                 return false
             }
             ctx.interpolationQuality = .medium
-            ctx.draw(image, in: CGRect(x: 0, y: 0, width: cols, height: rows))
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
             return true
         }
         guard drew else { return [] }
-        let w = ColorScience.displayP3LuminanceWeights
-        return (0..<(cols * rows)).map { i in
+        // Unpremultiply alpha before pooling linear Display P3 luminance.
+        for i in 0..<(w * h) {
             let a = max(floats[i * 4 + 3], 1e-4)
-            let r = max(floats[i * 4] / a, 0)
-            let g = max(floats[i * 4 + 1] / a, 0)
-            let b = max(floats[i * 4 + 2] / a, 0)
-            return w.0 * r + w.1 * g + w.2 * b
+            floats[i * 4] = max(floats[i * 4] / a, 0)
+            floats[i * 4 + 1] = max(floats[i * 4 + 1] / a, 0)
+            floats[i * 4 + 2] = max(floats[i * 4 + 2] / a, 0)
+        }
+        return floats.withUnsafeBufferPointer {
+            PrintTiming.regionLuminances(rgba: $0, width: w, height: h)
         }
     }
 
@@ -1860,19 +1868,26 @@ enum FilmRender {
         renderedPrint: CGImage? = nil
     ) throws -> (solution: PrintTiming.ExposureSolution, regionStops: [Float]?) {
         guard let stock = state.stock else { throw PrintTiming.Error.unsupportedMedium }
-        let options = state.options(sensor: scene.sensorFrame)
-        if printsScan(scene, state: state) {
+        var editOptions = state.options(sensor: scene.sensorFrame)
+        editOptions.paper = state.resolvedPaper
+        if printsScan(scene, state: state), let measure = scene.scanMeasure {
             guard let renderedPrint else { throw PrintTiming.Error.emptyScene }
+            let scanStock = try NegativeScanPrint.film(stock)
+            let reading = try NegativeDocument.reading(measure, state: state, stock: stock)
+            let printedOptions = reading.printing(editOptions, stock: scanStock)
             let lumas = printRegionLuminances(from: renderedPrint)
-            let solution = try PrintTiming.autoExposure(printLuminances: lumas, stock: stock,
-                                                        options: options)
-            return (solution, cachedRegionStops)
+            let raw = try PrintTiming.autoExposure(printLuminances: lumas, stock: scanStock,
+                                                   options: printedOptions)
+            let mapped = PrintTiming.mapScannedExposureSolution(
+                raw, editOptions: editOptions, printedOptions: printedOptions)
+            return (mapped, cachedRegionStops)
         }
         let stops = cachedRegionStops ?? regionStops(of: scene)
         guard let sceneStops = AutoAdjustment.SceneStops(regionStops: stops) else {
             throw PrintTiming.Error.emptyScene
         }
-        let solution = try PrintTiming.autoExposure(scene: sceneStops, stock: stock, options: options)
+        let solution = try PrintTiming.autoExposure(scene: sceneStops, stock: stock,
+                                                    options: editOptions)
         return (solution, stops)
     }
 
@@ -1889,27 +1904,35 @@ enum FilmRender {
         guard let sampled = samplePrintLinearPatch(from: renderedPrint, at: point) else {
             throw PrintTiming.Error.clippedSample
         }
-        var options = state.options(sensor: scene.sensorFrame)
+        var editOptions = state.options(sensor: scene.sensorFrame)
         let paper = state.resolvedPaper
+        editOptions.paper = paper
+        if printsScan(scene, state: state), let measure = scene.scanMeasure {
+            let scanStock = try NegativeScanPrint.film(stock)
+            let reading = try NegativeDocument.reading(measure, state: state, stock: stock)
+            let printedOptions = reading.printing(editOptions, stock: scanStock)
+            let raw = try PrintTiming.balanceNeutral(sampledRGB: sampled, stock: scanStock,
+                                                     options: printedOptions)
+            let mapped = PrintTiming.mapScannedColourSolution(
+                raw, editOptions: editOptions, printedOptions: printedOptions)
+            return (mapped, cachedRegionStops)
+        }
         var stopsOut = cachedRegionStops
-        if !printsScan(scene, state: state),
-           paper == .labScan || (paper == .screen && options.digitalReference == .autoLevels) {
+        // Only Lab Scan needs scene metering for print colour balance; Digital Reference inverts
+        // the receiver curve directly without per-frame region stops.
+        if paper == .labScan {
             let stops = cachedRegionStops ?? regionStops(of: scene)
             stopsOut = stops
             if let neutral = AutoAdjustment.SceneStops(regionStops: stops) {
-                let ev = options.exposureEV
+                let ev = editOptions.exposureEV
                 let exposed = AutoAdjustment.SceneStops(
                     median: neutral.median + ev, bright: neutral.bright + ev, dark: neutral.dark + ev)
-                options.sceneToneStops = SIMD3(exposed.median, exposed.dark, exposed.bright)
-                if paper == .labScan {
-                    let excess = max(0, exposed.bright - exposed.median - LabScanTiming.highlightSpan)
-                    options.sceneHighlightStops = exposed.bright
-                        - min(LabScanTiming.backlightMaxStops, LabScanTiming.backlightShare * excess)
-                }
+                editOptions.sceneToneStops = SIMD3(exposed.median, exposed.dark, exposed.bright)
+                editOptions.sceneHighlightStops = LabScanTiming.highlight(exposed)
             }
         }
         let solution = try PrintTiming.balanceNeutral(sampledRGB: sampled, stock: stock,
-                                                      options: options)
+                                                      options: editOptions)
         return (solution, stopsOut)
     }
 

@@ -1,5 +1,4 @@
 import 'dart:typed_data';
-import 'dart:ui' show Offset;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fotufilm_flutter/engine/engine.dart';
@@ -53,15 +52,23 @@ void main() {
   late Catalogue catalogue;
   setUpAll(() async => catalogue = await Catalogue.load());
 
-  EditorModel makeEditor(
+  Future<EditorModel> makeEditor(
     List<Json> stocks, {
     required String stockID,
     String? medium,
     EngineReply Function(String, Map<String, dynamic>)? handler,
-  }) {
+  }) async {
     final editor = EditorModel(catalogue);
-    editor.stocks = stocks;
-    editor.engine = _FakeEngine(handler ?? (_, _) => EngineReply(const <String, dynamic>{}, null));
+    editor.engine = _FakeEngine((method, params) {
+      if (method == 'prepare') {
+        return EngineReply({
+          'stocks': [for (final s in stocks) s['id']],
+          'catalogue': stocks,
+        }, null);
+      }
+      return (handler ?? (_, _) => EngineReply(const <String, dynamic>{}, null))(method, params);
+    });
+    await editor.loadStocks();
     final edit = defaultEdit(catalogue, stockID);
     if (medium != null) edit['medium'] = medium;
     editor.documents.add(PhotoDocument(
@@ -105,34 +112,34 @@ void main() {
     },
   };
 
-  test('availability follows film and medium capabilities across all print media', () {
-    final screen = makeEditor([colourStock], stockID: 'portra400', medium: 'screen');
+  test('availability follows film and medium capabilities across all print media', () async {
+    final screen = await makeEditor([colourStock], stockID: 'portra400', medium: 'screen');
     expect(screen.printTiming.canAutoExpose, isTrue);
     expect(screen.printTiming.canPickBalance, isTrue);
 
-    final paper = makeEditor([colourStock], stockID: 'portra400', medium: 'ektacolor-edge');
+    final paper = await makeEditor([colourStock], stockID: 'portra400', medium: 'ektacolor-edge');
     expect(paper.printTiming.canAutoExpose, isTrue);
     expect(paper.printTiming.canPickBalance, isTrue);
 
-    final cinema = makeEditor([colourStock], stockID: 'portra400', medium: 'vision-2383');
+    final cinema = await makeEditor([colourStock], stockID: 'portra400', medium: 'vision-2383');
     expect(cinema.printTiming.canAutoExpose, isTrue);
     expect(cinema.printTiming.canPickBalance, isTrue);
 
-    final neg = makeEditor([colourStock], stockID: 'portra400', medium: 'negative');
+    final neg = await makeEditor([colourStock], stockID: 'portra400', medium: 'negative');
     expect(neg.printTiming.canAutoExpose, isFalse);
     expect(neg.printTiming.canPickBalance, isFalse);
 
-    final mono = makeEditor([monoStock], stockID: 'trix400', medium: 'screen');
+    final mono = await makeEditor([monoStock], stockID: 'trix400', medium: 'screen');
     expect(mono.printTiming.canAutoExpose, isTrue);
     expect(mono.printTiming.canPickBalance, isFalse);
 
-    final monoPaper = makeEditor([monoStock], stockID: 'trix400', medium: 'ektacolor-edge');
+    final monoPaper = await makeEditor([monoStock], stockID: 'trix400', medium: 'ektacolor-edge');
     expect(monoPaper.printTiming.canAutoExpose, isTrue);
     expect(monoPaper.printTiming.canPickBalance, isFalse);
   });
 
   test('autoExpose patches print profile without touching film exposure EV', () async {
-    final editor = makeEditor(
+    final editor = await makeEditor(
       [colourStock],
       stockID: 'portra400',
       medium: 'screen',
@@ -150,7 +157,7 @@ void main() {
   });
 
   test('sampleBalance applies green-anchored CMY and exits picking mode', () async {
-    final editor = makeEditor(
+    final editor = await makeEditor(
       [colourStock],
       stockID: 'portra400',
       medium: 'screen',
@@ -174,5 +181,34 @@ void main() {
     expect(profile['screenCyan'], -0.22);
     expect(profile['screenMagenta'], 0.0);
     expect(profile['screenYellow'], 0.35);
+  });
+
+  test('sampleBalance keeps picking armed on error and reports limited status', () async {
+    var shouldFail = true;
+    final editor = await makeEditor(
+      [colourStock],
+      stockID: 'portra400',
+      medium: 'screen',
+      handler: (method, _) {
+        if (shouldFail) throw Exception('Pick a neutral grey that is not clipped.');
+        return EngineReply(
+          const <String, dynamic>{
+            'profile': <String, dynamic>{'screenCyan': -1.0, 'screenMagenta': 0.0, 'screenYellow': 1.0},
+            'limited': true,
+          },
+          null,
+        );
+      },
+    );
+    editor.printTiming.togglePicking();
+    await editor.printTiming.sampleBalance(const Offset(0.5, 0.5));
+    expect(editor.printTiming.pickingBalance, isTrue,
+        reason: 'Eyedropper stays armed after a clipped-sample error');
+    expect(editor.error, contains('clipped'));
+
+    shouldFail = false;
+    await editor.printTiming.sampleBalance(const Offset(0.4, 0.4));
+    expect(editor.printTiming.pickingBalance, isFalse);
+    expect(editor.printTiming.status, contains('range limit'));
   });
 }

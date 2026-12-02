@@ -135,7 +135,9 @@ class _PhotoCanvasState extends State<PhotoCanvas> {
     if (editor.framing ||
         editor.selective.sampling ||
         editor.negatives.sampling ||
-        editor.printTiming.pickingBalance) return;
+        editor.printTiming.pickingBalance) {
+      return;
+    }
     _pressed[event.pointer] = event.localPosition;
     _hold?.cancel();
     if (_pressed.length > 1) {

@@ -21,13 +21,14 @@ class PrintTimingTool {
   bool pickingBalance = false;
   bool busy = false;
   String? _busyMessage;
+  String? _notice;
   int _generation = 0;
   PhotoDocument? _shown;
 
   String? get status {
     if (_busyMessage != null) return _busyMessage;
     if (pickingBalance) return 'Click something grey or white on the print';
-    return null;
+    return _notice;
   }
 
   bool get _hasEditablePhoto {
@@ -68,10 +69,16 @@ class PrintTimingTool {
     final shown = editor.active;
     final switched = !identical(shown, _shown);
     _shown = shown;
+    var changed = false;
+    if (switched && _notice != null) {
+      _notice = null;
+      changed = true;
+    }
     if ((switched || !canPickBalance) && pickingBalance) {
       pickingBalance = false;
-      scheduleMicrotask(editor.notify);
+      changed = true;
     }
+    if (changed) scheduleMicrotask(editor.notify);
   }
 
   void togglePicking() {
@@ -83,16 +90,19 @@ class PrintTimingTool {
     if (editor.crop.showing) editor.crop.leave();
     if (editor.selective.sampling) editor.selective.setSampling(false);
     if (editor.negatives.sampling) editor.negatives.setPicking(null);
+    _shown = editor.active;
+    _notice = null;
     pickingBalance = true;
     editor.notify();
   }
 
   void cancel() {
     _generation++;
-    final changed = pickingBalance || busy || _busyMessage != null;
+    final changed = pickingBalance || busy || _busyMessage != null || _notice != null;
     pickingBalance = false;
     busy = false;
     _busyMessage = null;
+    _notice = null;
     if (changed) editor.notify();
   }
 
@@ -105,6 +115,7 @@ class PrintTimingTool {
     pickingBalance = false;
     busy = true;
     _busyMessage = 'Auto-exposing print';
+    _notice = null;
     editor.notify();
     bool current() => generation == _generation && editor.active == doc && identical(doc.edit, edit);
     try {
@@ -118,7 +129,7 @@ class PrintTimingTool {
           maxEdge: 1024,
         ),
         'original': false,
-        if (videoTime != null) 'videoTime': videoTime,
+        'videoTime': ?videoTime,
       };
       final answer = await engine.call('autoPrintExposure', {
         'handle': doc.handle,
@@ -127,8 +138,10 @@ class PrintTimingTool {
       });
       if (!current()) return;
       final profilePatch = (answer.json['profile'] as Map?)?.cast<String, dynamic>();
+      final limited = answer.json['limited'] == true;
       busy = false;
       _busyMessage = null;
+      _notice = limited ? 'Print exposure reached its range limit' : null;
       if (profilePatch != null && profilePatch.isNotEmpty) {
         editor.change({
           'profile': {...(edit['profile'] as Map).cast<String, dynamic>(), ...profilePatch},
@@ -170,11 +183,11 @@ class PrintTimingTool {
         maxEdge: edge.clamp(256, 1024).toInt(),
       ),
       'original': false,
-      if (videoTime != null) 'videoTime': videoTime,
+      'videoTime': ?videoTime,
     };
-    pickingBalance = false;
     busy = true;
     _busyMessage = 'Balancing print colour';
+    _notice = null;
     editor.notify();
     bool current() => generation == _generation && editor.active == doc && identical(doc.edit, edit);
     try {
@@ -184,8 +197,11 @@ class PrintTimingTool {
       });
       if (!current()) return;
       final profilePatch = (answer.json['profile'] as Map?)?.cast<String, dynamic>();
+      final limited = answer.json['limited'] == true;
+      pickingBalance = false;
       busy = false;
       _busyMessage = null;
+      _notice = limited ? 'Print colour balance reached its range limit' : null;
       if (profilePatch != null && profilePatch.isNotEmpty) {
         editor.change({
           'profile': {...(edit['profile'] as Map).cast<String, dynamic>(), ...profilePatch},
@@ -195,6 +211,8 @@ class PrintTimingTool {
       }
     } catch (e) {
       if (generation == _generation && editor.active == doc) {
+        // Keep `pickingBalance` armed on failure (e.g. clipped sample) so the user can click
+        // another neutral tone immediately without re-enabling the eyedropper.
         busy = false;
         _busyMessage = null;
         editor

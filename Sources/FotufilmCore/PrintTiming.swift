@@ -38,8 +38,6 @@ public enum PrintTiming {
         /// Cinema release print film under an additive printer: `printerLights` (`red`, `green`, `blue`).
         case printerLights(supportsColourBalance: Bool)
 
-        public var supportsExposure: Bool { true }
-
         public var supportsColourBalance: Bool {
             switch self {
             case let .digitalReference(c), let .labScan(c), let .enlarger(c), let .printerLights(c):
@@ -117,6 +115,107 @@ public enum PrintTiming {
         return nil
     }
 
+    // MARK: - Scanned-Negative Solution Mapping
+
+    /// Maps an `ExposureSolution` solved against `printedOptions` (produced by
+    /// `NegativeScanPrint.printing`) back onto the user's `editOptions` print controls so that
+    /// re-running `NegativeScanPrint.printing` reproduces the solved print exposure.
+    public static func mapScannedExposureSolution(
+        _ solution: ExposureSolution,
+        editOptions: FotufilmEngine.Options,
+        printedOptions: FotufilmEngine.Options
+    ) -> ExposureSolution {
+        var mapped = solution
+        if let solvedEV = solution.screenExposureEV {
+            let editEV = editOptions.screenExposureEV.isFinite ? editOptions.screenExposureEV : 0
+            let printedEV = printedOptions.screenExposureEV.isFinite ? printedOptions.screenExposureEV : 0
+            let raw = editEV + (solvedEV - printedEV)
+            let clamped = min(max(raw, screenExposureRange.lowerBound), screenExposureRange.upperBound)
+            mapped.screenExposureEV = clamped
+            mapped.limited = solution.limited || abs(clamped - raw) > 1e-3
+        }
+        if let solvedPrinter = solution.printer {
+            let editBase = (editOptions.printer ?? .simulatedTungsten).normalized
+            let printedBase = (printedOptions.printer ?? .simulatedTungsten).normalized
+            let rawEV = editBase.exposureEV + (solvedPrinter.exposureEV - printedBase.exposureEV)
+            let next = PrinterProfile(
+                lampKelvin: editBase.lampKelvin,
+                exposureEV: rawEV,
+                magenta: editBase.magenta,
+                yellow: editBase.yellow).normalized
+            mapped.printer = next
+            mapped.limited = solution.limited || abs(next.exposureEV - rawEV) > 1e-3
+        }
+        if let solvedLights = solution.printerLights {
+            let editBase = editOptions.printerLights.normalized
+            let printedBase = printedOptions.printerLights.normalized
+            let rawR = editBase.red + (solvedLights.red - printedBase.red)
+            let rawG = editBase.green + (solvedLights.green - printedBase.green)
+            let rawB = editBase.blue + (solvedLights.blue - printedBase.blue)
+            let next = PrinterLights(red: rawR, green: rawG, blue: rawB).normalized
+            mapped.printerLights = next
+            mapped.limited = solution.limited || abs(next.red - rawR) > 1e-3
+                || abs(next.green - rawG) > 1e-3 || abs(next.blue - rawB) > 1e-3
+        }
+        return mapped
+    }
+
+    /// Maps a `ColourSolution` solved against `printedOptions` (produced by
+    /// `NegativeScanPrint.printing`) back onto the user's `editOptions` print controls so that
+    /// re-running `NegativeScanPrint.printing` reproduces the solved print colour balance.
+    public static func mapScannedColourSolution(
+        _ solution: ColourSolution,
+        editOptions: FotufilmEngine.Options,
+        printedOptions: FotufilmEngine.Options
+    ) -> ColourSolution {
+        var mapped = solution
+        if let solvedCMY = solution.screenCMY {
+            let editCMY = SIMD3(
+                editOptions.screenCMY.x.isFinite ? editOptions.screenCMY.x : 0,
+                editOptions.screenCMY.y.isFinite ? editOptions.screenCMY.y : 0,
+                editOptions.screenCMY.z.isFinite ? editOptions.screenCMY.z : 0)
+            let printedCMY = SIMD3(
+                printedOptions.screenCMY.x.isFinite ? printedOptions.screenCMY.x : 0,
+                printedOptions.screenCMY.y.isFinite ? printedOptions.screenCMY.y : 0,
+                printedOptions.screenCMY.z.isFinite ? printedOptions.screenCMY.z : 0)
+            let rawC = editCMY.x + (solvedCMY.x - printedCMY.x)
+            let rawM = editCMY.y + (solvedCMY.y - printedCMY.y)
+            let rawY = editCMY.z + (solvedCMY.z - printedCMY.z)
+            let c = min(max(rawC, screenCMYRange.lowerBound), screenCMYRange.upperBound)
+            let m = min(max(rawM, screenCMYRange.lowerBound), screenCMYRange.upperBound)
+            let y = min(max(rawY, screenCMYRange.lowerBound), screenCMYRange.upperBound)
+            mapped.screenCMY = SIMD3(c, m, y)
+            mapped.limited = solution.limited || abs(c - rawC) > 1e-3
+                || abs(m - rawM) > 1e-3 || abs(y - rawY) > 1e-3
+        }
+        if let solvedPrinter = solution.printer {
+            let editBase = (editOptions.printer ?? .simulatedTungsten).normalized
+            let printedBase = (printedOptions.printer ?? .simulatedTungsten).normalized
+            let rawEV = editBase.exposureEV + (solvedPrinter.exposureEV - printedBase.exposureEV)
+            let rawM = editBase.magenta + (solvedPrinter.magenta - printedBase.magenta)
+            let rawY = editBase.yellow + (solvedPrinter.yellow - printedBase.yellow)
+            let next = PrinterProfile(
+                lampKelvin: editBase.lampKelvin,
+                exposureEV: rawEV,
+                magenta: rawM,
+                yellow: rawY).normalized
+            mapped.printer = next
+            mapped.limited = solution.limited || abs(next.exposureEV - rawEV) > 1e-3
+                || abs(next.magenta - rawM) > 1e-3 || abs(next.yellow - rawY) > 1e-3
+        }
+        if let solvedLights = solution.printerLights {
+            let editBase = editOptions.printerLights.normalized
+            let printedBase = printedOptions.printerLights.normalized
+            let rawR = editBase.red + (solvedLights.red - printedBase.red)
+            let rawB = editBase.blue + (solvedLights.blue - printedBase.blue)
+            let next = PrinterLights(red: rawR, green: editBase.green, blue: rawB).normalized
+            mapped.printerLights = next
+            mapped.limited = solution.limited || abs(next.red - rawR) > 1e-3
+                || abs(next.blue - rawB) > 1e-3
+        }
+        return mapped
+    }
+
     // MARK: - Patch & Luminance Sampling
 
     /// Samples a grain-averaging linear Display P3 RGB patch centered at unit coordinate `(x, y)`
@@ -155,7 +254,8 @@ public enum PrintTiming {
         return SIMD3(Float(sum.x / count), Float(sum.y / count), Float(sum.z / count))
     }
 
-    /// Computes regional Display P3 linear luminances on a 64x64 grid (matching `ToneBaseMeasurement`
+    /// Computes regional Display P3 linear luminances using log-domain spatial pooling on an
+    /// aspect-preserving grid up to 64 cells on the long edge (matching `ToneBaseMeasurement`
     /// spatial pooling) from a rendered print RGBA float buffer.
     public static func regionLuminances(
         rgba: UnsafeBufferPointer<Float>,
@@ -163,10 +263,11 @@ public enum PrintTiming {
         height: Int
     ) -> [Float] {
         guard width > 0, height > 0, rgba.count >= width * height * 4 else { return [] }
-        let grid = 64
-        let cols = min(grid, width)
-        let rows = min(grid, height)
-        var sums = [Double](repeating: 0, count: cols * rows)
+        let long = max(width, height)
+        let gridEdge = ToneBaseMeasurement.gridEdge
+        let cols = min(width, max(1, (width * gridEdge + long / 2) / long))
+        let rows = min(height, max(1, (height * gridEdge + long / 2) / long))
+        var logSums = [Double](repeating: 0, count: cols * rows)
         var counts = [Int](repeating: 0, count: cols * rows)
         let w = ColorScience.displayP3LuminanceWeights
         let wr = Double(w.0), wg = Double(w.1), wb = Double(w.2)
@@ -179,16 +280,16 @@ public enum PrintTiming {
                 let i = (rowOffset + x) * 4
                 let r = Double(rgba[i]), g = Double(rgba[i + 1]), b = Double(rgba[i + 2])
                 guard r.isFinite, g.isFinite, b.isFinite else { continue }
-                let luma = max(0, wr * r + wg * g + wb * b)
+                let luma = max(wr * r + wg * g + wb * b, 1e-6)
                 let cell = gridRow + gx
-                sums[cell] += luma
+                logSums[cell] += log2(luma)
                 counts[cell] += 1
             }
         }
         var result: [Float] = []
         result.reserveCapacity(cols * rows)
         for i in 0..<(cols * rows) where counts[i] > 0 {
-            result.append(Float(sums[i] / Double(counts[i])))
+            result.append(Float(exp2(logSums[i] / Double(counts[i]))))
         }
         return result
     }
@@ -196,7 +297,11 @@ public enum PrintTiming {
     // MARK: - Feature 1: Eyedropper Print Colour Balance
 
     /// Solves print-stage colour balance so `sampledRGB` (a grain-averaged linear Display P3 patch
-    /// read from the current rendered print) becomes neutral grey.
+    /// read from the current rendered print) becomes neutral grey at the paper stage.
+    ///
+    /// Any active `options.grade` (and `options.printFinish` on `stage == .print`) is inverted
+    /// first so the solver recovers the true paper output before balancing, ensuring consistent,
+    /// idempotent results across all hosts and grades.
     ///
     /// Green is held anchored on Digital Reference, Lab Scan (`screenMagenta = 0`), and Cinema
     /// release print lights (`green` held), and luminance/green is preserved on optical enlargers
@@ -206,6 +311,7 @@ public enum PrintTiming {
         stock: FilmStock,
         options: FotufilmEngine.Options
     ) throws -> ColourSolution {
+        let stock = try resolvedStock(stock, options: options)
         let paper = options.paper(for: stock)
         guard let target = target(for: stock, paper: paper) else {
             throw Error.unsupportedMedium
@@ -216,23 +322,45 @@ public enum PrintTiming {
         guard sampledRGB.x.isFinite, sampledRGB.y.isFinite, sampledRGB.z.isFinite else {
             throw Error.clippedSample
         }
-        let minChannel = min(sampledRGB.x, min(sampledRGB.y, sampledRGB.z))
-        let maxChannel = max(sampledRGB.x, max(sampledRGB.y, sampledRGB.z))
+
+        // Undo output grade and scanned-negative print finish (applied after paper output in
+        // `Frame.h`: paper -> printFinish [stage == .print] -> grade) so we invert the paper's
+        // actual printed colour.
+        var paperRGB = sampledRGB
+        if !options.grade.isNeutral {
+            guard let ungraded = options.grade.invert(paperRGB, in: options.gradeSpace) else {
+                throw Error.clippedSample
+            }
+            paperRGB = ungraded
+        }
+        if options.stage == .print && !options.printFinish.isNeutral {
+            guard let unfinished = options.printFinish.invert(paperRGB) else {
+                throw Error.clippedSample
+            }
+            paperRGB = unfinished
+        }
+
+        guard paperRGB.x.isFinite, paperRGB.y.isFinite, paperRGB.z.isFinite else {
+            throw Error.clippedSample
+        }
+        let minChannel = min(paperRGB.x, min(paperRGB.y, paperRGB.z))
+        let maxChannel = max(paperRGB.x, max(paperRGB.y, paperRGB.z))
         guard minChannel > 1e-3, maxChannel < 0.995 else {
             throw Error.clippedSample
         }
+
         switch target {
         case .digitalReference:
-            return solveDigitalReferenceBalance(sampledRGB: sampledRGB, stock: stock,
-                                                paper: paper, options: options)
+            return try solveDigitalReferenceBalance(sampledRGB: paperRGB, stock: stock,
+                                                    paper: paper, options: options)
         case .labScan:
-            return solveLabScanBalance(sampledRGB: sampledRGB, stock: stock,
+            return solveLabScanBalance(sampledRGB: paperRGB, stock: stock,
                                        paper: paper, options: options)
         case .enlarger:
-            return solveEnlargerBalance(sampledRGB: sampledRGB, stock: stock,
+            return solveEnlargerBalance(sampledRGB: paperRGB, stock: stock,
                                         paper: paper, options: options)
         case .printerLights:
-            return solvePrinterLightsBalance(sampledRGB: sampledRGB, stock: stock,
+            return solvePrinterLightsBalance(sampledRGB: paperRGB, stock: stock,
                                              paper: paper, options: options)
         }
     }
@@ -249,7 +377,7 @@ public enum PrintTiming {
         stock: FilmStock,
         paper: PrintPaper,
         options: FotufilmEngine.Options
-    ) -> ColourSolution {
+    ) throws -> ColourSolution {
         let style = options.digitalReference
         let grade = SpectralRuntime.effectiveScreenGrade(options.screenGrade, stock: stock,
                                                          paper: paper, digitalReference: style)
@@ -260,6 +388,16 @@ public enum PrintTiming {
             return DigitalReferenceReceiver.rgb(
                 density: SIMD3(repeating: density), style: style, stock: stock, grade: grade).y
         }
+        // Guard against the graded receiver curve's ceiling (~0.991) and floor where inversion
+        // saturates.
+        let floor = max(1e-3, output(3.0) + 1e-3)
+        let ceiling = min(0.995, output(-3.0) - 0.004)
+        let minChannel = min(sampledRGB.x, min(sampledRGB.y, sampledRGB.z))
+        let maxChannel = max(sampledRGB.x, max(sampledRGB.y, sampledRGB.z))
+        guard minChannel > floor, maxChannel < ceiling else {
+            throw Error.clippedSample
+        }
+
         func invert(_ value: Float) -> Float {
             // `output(u)` strictly decreases as `u` increases.
             var lo: Float = -3.0, hi: Float = 3.0
@@ -270,23 +408,31 @@ public enum PrintTiming {
             return (lo + hi) * 0.5
         }
         let u = SIMD3(invert(sampledRGB.x), invert(sampledRGB.y), invert(sampledRGB.z))
-        let currentShift = DigitalReferenceReceiver.colourShift(options.screenCMY, stock: stock,
+        let currentCMY = SIMD3(
+            options.screenCMY.x.isFinite ? min(max(options.screenCMY.x, -1), 1) : 0,
+            options.screenCMY.y.isFinite ? min(max(options.screenCMY.y, -1), 1) : 0,
+            options.screenCMY.z.isFinite ? min(max(options.screenCMY.z, -1), 1) : 0)
+        // Hold magenta at 0 on normal scene-referred edits; on scanned negatives (`stage == .print`),
+        // anchor at the printed magenta (which carries any luma-normalized white-balance magenta
+        // folded in by `NegativeScanPrint.printing`) so mapping back leaves no green/magenta cast.
+        let anchoredMagenta: Float = options.stage == .print ? currentCMY.y : 0
+        let currentShift = DigitalReferenceReceiver.colourShift(currentCMY, stock: stock,
                                                                 paper: paper)
         // Baseline receiver reads before manual screenCMY.
         let u0 = u - currentShift
-        let rawCyan = (u0.y - u0.x) / digitalReferenceCMYStep
-        let rawYellow = (u0.y - u0.z) / digitalReferenceCMYStep
+        let rawCyan = (u0.y - u0.x) / digitalReferenceCMYStep + anchoredMagenta
+        let rawYellow = (u0.y - u0.z) / digitalReferenceCMYStep + anchoredMagenta
         let cyan = min(max(rawCyan, screenCMYRange.lowerBound), screenCMYRange.upperBound)
         let yellow = min(max(rawYellow, screenCMYRange.lowerBound), screenCMYRange.upperBound)
         let limited = abs(cyan - rawCyan) > 1e-4 || abs(yellow - rawYellow) > 1e-4
-        return ColourSolution(screenCMY: SIMD3(cyan, 0, yellow), limited: limited)
+        return ColourSolution(screenCMY: SIMD3(cyan, anchoredMagenta, yellow), limited: limited)
     }
 
     /// Exact green-anchored colour balance for Lab Scan (`screenCyan`, `0`, `screenYellow`).
     ///
     /// Inverts `LabScan`'s 3D output calibration table (`paperOutput`) and print curves to recover
     /// the print-stage exposure vector at the sampled patch, then solves the red and blue key
-    /// shifts (keeping green key at 0) through the film's characteristic curves and Lab Scan's
+    /// shifts (keeping green key fixed) through the film's characteristic curves and Lab Scan's
     /// spectral masking so the patch prints neutral `(G, G, G)`.
     private static func solveLabScanBalance(
         sampledRGB: SIMD3<Float>,
@@ -294,6 +440,7 @@ public enum PrintTiming {
         paper: PrintPaper,
         options: FotufilmEngine.Options
     ) -> ColourSolution {
+        let model = NeutralPrintModel(stock: stock, paper: paper, options: options)
         let labLook = SpectralRuntime.effectiveLabScanLook(options.labScanLook, paper: paper)
         let tables = SpectralRuntime.tables(for: stock, paper: paper,
                                             bleachBypass: options.bleachBypass,
@@ -314,13 +461,16 @@ public enum PrintTiming {
             options.screenCMY.y.isFinite ? min(max(options.screenCMY.y, -1), 1) : 0,
             options.screenCMY.z.isFinite ? min(max(options.screenCMY.z, -1), 1) : 0
         )
+        // Hold magenta at 0 on normal scene-referred edits; on scanned negatives (`stage == .print`),
+        // preserve any white-balance magenta component already folded into `printedOptions.screenCMY`
+        // so mapping back to user edit controls leaves `edit.screenCMY.y == 0` with zero residual.
+        let anchoredMagenta: Float = options.stage == .print ? currentCMY.y : 0
+
         let mids = paper.printExposureMidpoints(for: stock)
         let xStart = SIMD3(mids[0], mids[1], mids[2])
-        // Invert `rgbFromLogExposure(x) == sampledRGB` to find the current print log-exposures.
         let xSample = invertPrintLogExposure(target: sampledRGB, start: xStart,
                                              evaluate: rgbFromLogExposure)
 
-        // Find the Lab Scan setup scale at this edit's framing (if metered) or identity.
         let reexposesFilm = options.stage.readsScene
         let setup = LabScanTiming.setup(
             for: stock,
@@ -331,36 +481,68 @@ public enum PrintTiming {
             keys: currentCMY,
             reexposesFilm: reexposesFilm)
         let points = LabScanTiming.profilePoints(for: stock)
-        let totalScale = points.masking * setup.scale
+        let editMasking = SIMD3(stock.printingContrastScale(correction: options.printCorrection,
+                                                            paper: paper))
+        let totalScale = editMasking * setup.scale
 
-        // Find the approximate film exposure stop `sPatch` corresponding to the sampled green level
-        // so we evaluate the film's true local slope (toe/straight/shoulder) when moving colour keys.
-        let sPatch = estimateLabScanPatchStop(targetGreen: sampledRGB.y, stock: stock,
-                                              paper: paper, options: options,
-                                              paperOutput: paperOutput)
-        let baseFilmLogE = (sPatch + options.exposureEV) * Float(log10(2.0)) + setup.shift
+        // Recover each channel's true film log-exposure (including `setup.shift + currentKeyLogE`)
+        // from `xSample` so moving red/blue keys evaluates each record at its actual local slope
+        // (toe, straight line, or shoulder) rather than assuming all three records share green's stop.
+        let baseMids = paper.printExposureMidpoints(for: stock)
         let currentKeyLogE = -LabScanTiming.keyReach * currentCMY
+        let bleachBypass = options.bleachBypass
+        let fallbackFilmLogE = model.invertStop(targetLuminance: sampledRGB.y) * Float(log10(2.0))
+            + setup.shift
+        var baseFilmLogE = SIMD3(repeating: fallbackFilmLogE)
+        if reexposesFilm {
+            for c in 0..<3 {
+                let scaleC = totalScale[c]
+                guard abs(scaleC) > 1e-4 else { continue }
+                let actualRead = ((xSample[c] - baseMids[c]) * paper.exposureDirection
+                                  - setup.print[c]) / scaleC
+                var lo: Float = -3.0, hi: Float = 3.0
+                let rLo = LabScanTiming.reads(for: stock, logExposures: SIMD3(repeating: lo),
+                                              bleachBypass: bleachBypass)[c]
+                let rHi = LabScanTiming.reads(for: stock, logExposures: SIMD3(repeating: hi),
+                                              bleachBypass: bleachBypass)[c]
+                let inc = rHi >= rLo
+                for _ in 0..<28 {
+                    let mid = (lo + hi) * 0.5
+                    let r = LabScanTiming.reads(for: stock, logExposures: SIMD3(repeating: mid),
+                                                bleachBypass: bleachBypass)[c]
+                    if inc {
+                        if r < actualRead { lo = mid } else { hi = mid }
+                    } else {
+                        if r > actualRead { lo = mid } else { hi = mid }
+                    }
+                }
+                baseFilmLogE[c] = (lo + hi) * 0.5 - currentKeyLogE[c]
+            }
+        }
 
         func deltaPrintLogExposure(for candidateCMY: SIMD3<Float>) -> SIMD3<Float> {
             let newKeyLogE = -LabScanTiming.keyReach * candidateCMY
             if reexposesFilm {
                 let oldRead = LabScanTiming.reads(
-                    for: stock, logExposures: SIMD3(repeating: baseFilmLogE) + currentKeyLogE)
+                    for: stock, logExposures: baseFilmLogE + currentKeyLogE,
+                    bleachBypass: bleachBypass)
                 let newRead = LabScanTiming.reads(
-                    for: stock, logExposures: SIMD3(repeating: baseFilmLogE) + newKeyLogE)
+                    for: stock, logExposures: baseFilmLogE + newKeyLogE,
+                    bleachBypass: bleachBypass)
                 return (newRead - oldRead) * totalScale * paper.exposureDirection
             } else {
+                // `LabScanTiming.setup` applies `keyShift` from the unbleached profile curve when
+                // `!reexposesFilm`.
                 let oldShift = LabScanTiming.reads(for: stock, logExposures: currentKeyLogE)
                 let newShift = LabScanTiming.reads(for: stock, logExposures: newKeyLogE)
                 return (newShift - oldShift) * points.masking * paper.exposureDirection
             }
         }
 
-        // Solve `(cyan, yellow)` with `magenta = 0` so `R == G` and `B == G`.
         var cyan = currentCMY.x
         var yellow = currentCMY.z
         func residual(_ c: Float, _ y: Float) -> SIMD2<Float> {
-            let candidate = SIMD3(c, 0, y)
+            let candidate = SIMD3(c, anchoredMagenta, y)
             let rgb = rgbFromLogExposure(xSample + deltaPrintLogExposure(for: candidate))
             let g = max(rgb.y, 1e-6)
             return SIMD2(log(max(rgb.x, 1e-6) / g), log(max(rgb.z, 1e-6) / g))
@@ -369,7 +551,7 @@ public enum PrintTiming {
                                  step: 0.002, iterations: 24, residual: residual)
         let res = residual(cyan, yellow)
         let limited = max(abs(res.x), abs(res.y)) > 2e-3
-        return ColourSolution(screenCMY: SIMD3(cyan, 0, yellow), limited: limited)
+        return ColourSolution(screenCMY: SIMD3(cyan, anchoredMagenta, yellow), limited: limited)
     }
 
     /// Exact colour balance for optical reflection papers under a simulated enlarger.
@@ -383,21 +565,23 @@ public enum PrintTiming {
         paper: PrintPaper,
         options: FotufilmEngine.Options
     ) -> ColourSolution {
-        let basePrinter = (options.printer ?? .simulatedTungsten).normalized
+        let currentPrinter = PrinterProfile.resolved(options.printer, stock: stock, paper: paper)
+        let startPrinter = currentPrinter ?? .simulatedTungsten.normalized
+        let model = NeutralPrintModel(stock: stock, paper: paper, options: options)
         let callier = options.enlarger.callierCoefficient(for: stock, paper: paper)
         let silverCallier = callier == 1 ? Float(1) : Enlarger.silverCallierCoefficient
         let bleach = SpectralRuntime.retainedSilverFraction(options.bleachBypass, stock: stock)
         let dMin = stock.curves.map(\.dMin)
         let basis = stock.isReversal ? SpectralRuntime.neutralDensityBasis(for: stock) : nil
+        func aligned(_ density: [Float]) -> [Float] { basis?(density) ?? density }
+
         let tables = SpectralRuntime.tables(
             for: stock, paper: paper, bleachBypass: options.bleachBypass,
             printViewingKelvin: options.printViewingKelvin, printSurface: options.printSurface,
-            callier: callier, printer: basePrinter)
+            callier: callier, printer: currentPrinter)
         let curves = paper.printCurves(for: stock)
         let paperRanges = curves.map { max($0.dMax - $0.dMin, 1e-6) }
         let paperOutput = tables.paperOutput!
-        let masking = SIMD3(stock.printingContrastScale(correction: options.printCorrection,
-                                                        paper: paper))
 
         func rgbFromLogExposure(_ x: SIMD3<Float>) -> SIMD3<Float> {
             let act = SIMD3((0..<3).map { c in
@@ -411,35 +595,81 @@ public enum PrintTiming {
         let xSample = invertPrintLogExposure(target: sampledRGB, start: xStart,
                                              evaluate: rgbFromLogExposure)
 
-        // Approximate negative density at the sampled patch's green level for accurate spectral
-        // dichroic integration through the negative dyes.
-        let patchStop = estimateNeutralStop(forGreen: sampledRGB.y, stock: stock, paper: paper,
-                                            options: options, tables: tables)
+        let patchStop = model.invertStop(targetLuminance: sampledRGB.y)
         let rawPatchDensity = (0..<3).map {
             stock.developedDensity(layer: $0, logExposure: patchStop * Float(log10(2.0)))
         }
-        let alignedPatch = (basis?(rawPatchDensity) ?? rawPatchDensity).map { $0 * callier }
+        let alignedPatch = aligned(rawPatchDensity).map { $0 * callier }
         let patchNeutralSilver = silverCallier * SpectralRuntime.retainedSilverDensity(
             rawPatchDensity, dMin: dMin, fraction: bleach)
 
-        func paperEnergy(_ p: PrinterProfile) -> SIMD3<Float> {
-            SpectralRuntime.paperExposure(
-                density: alignedPatch, stock: stock,
-                lamp: p.filteredSpectrum, paperSensitivity: paper.sensitivity,
+        let midRaw = (0..<3).map { stock.developedDensity(layer: $0, logExposure: 0) }
+        let midDensityScaled = aligned(midRaw).map { $0 * callier }
+        let midNeutralSilver = silverCallier * SpectralRuntime.retainedSilverDensity(
+            midRaw, dMin: dMin, fraction: bleach)
+
+        let tungstenMidEnergy = SpectralRuntime.paperExposure(
+            density: midDensityScaled, stock: stock,
+            lamp: PrinterProfile.simulatedTungsten.filteredSpectrum,
+            paperSensitivity: paper.sensitivity,
+            neutralDensity: midNeutralSilver, densityScale: callier)
+        let tungstenCastOffset = SpectralRuntime.referenceCastOffset(
+            midEnergy: tungstenMidEnergy, stock: stock, paper: paper)
+
+        func relativeLog(lamp: [Float], midEnergy: SIMD3<Float>,
+                         castOffset: SIMD3<Float>) -> SIMD3<Float> {
+            let e = SpectralRuntime.paperExposure(
+                density: alignedPatch, stock: stock, lamp: lamp,
+                paperSensitivity: paper.sensitivity,
                 neutralDensity: patchNeutralSilver, densityScale: callier)
+            return SIMD3(
+                log10(max(e.x, 1e-20) / max(midEnergy.x, 1e-20)),
+                log10(max(e.y, 1e-20) / max(midEnergy.y, 1e-20)),
+                log10(max(e.z, 1e-20) / max(midEnergy.z, 1e-20))) + castOffset
         }
-        let baseEnergy = paperEnergy(basePrinter)
+
+        // Baseline print log-exposure contribution for the current render. When a simulated printer
+        // is already active, `FilmEngine` uses unit contrast (`1`) rather than
+        // `printingContrastScale`; when no printer was active yet, the current render used the
+        // auto-enlarger lamp with `printingContrastScale`, so we undo `defaultMasking` on
+        // `xSample - xStart` to recover the unscaled relative log-exposure of the patch.
+        let perStop = Float(log10(2.0))
+        let baseUnscaledX: SIMD3<Float>
+        let baseApproxTerm: SIMD3<Float>
+        if let activePrinter = currentPrinter {
+            baseUnscaledX = xSample
+            baseApproxTerm = relativeLog(lamp: activePrinter.filteredSpectrum,
+                                         midEnergy: tungstenMidEnergy,
+                                         castOffset: tungstenCastOffset)
+                + SIMD3(repeating: activePrinter.exposureEV * perStop)
+        } else {
+            let defaultIllum = SpectralRuntime.printingIllumination(
+                stock: stock, paper: paper, density: midDensityScaled,
+                dyes: stock.spectralProfile.imageDyeDensity,
+                neutralDensity: midNeutralSilver, densityScale: callier)
+            let defaultCastOffset = SpectralRuntime.referenceCastOffset(
+                midEnergy: defaultIllum.referenceEnergy, stock: stock, paper: paper)
+            let defaultMasking = SIMD3(stock.printingContrastScale(
+                correction: options.printCorrection, paper: paper))
+            let safeMask = SIMD3(max(defaultMasking.x, 1e-4),
+                                 max(defaultMasking.y, 1e-4),
+                                 max(defaultMasking.z, 1e-4))
+            baseUnscaledX = xStart + (xSample - xStart) / safeMask
+            baseApproxTerm = relativeLog(lamp: defaultIllum.lamp,
+                                         midEnergy: defaultIllum.referenceEnergy,
+                                         castOffset: defaultCastOffset)
+        }
+
         let targetRGB = SIMD3(repeating: sampledRGB.y)
 
         func candidateRGB(_ p: PrinterProfile) -> SIMD3<Float> {
-            let e = paperEnergy(p)
-            let deltaSpectral = SIMD3((0..<3).map { c in
-                log10(max(e[c], 1e-20) / max(baseEnergy[c], 1e-20))
-            })
-            // Notice: spectral changes pass through `masking` (paper print contrast scale) while
-            // `printer.exposureEV` rides `xMids` directly without `masking` (`FilmEngine.swift:1324`).
-            let deltaEV = (p.exposureEV - basePrinter.exposureEV) * Float(log10(2.0))
-            let x = xSample + paper.exposureDirection * (deltaSpectral * masking + SIMD3(repeating: deltaEV))
+            // Active `PrinterProfile` always runs with unit print contrast (`FilmEngine`:
+            // `printer == nil ? printingContrastScale : [1, 1, 1]`).
+            let candRel = relativeLog(lamp: p.filteredSpectrum,
+                                      midEnergy: tungstenMidEnergy,
+                                      castOffset: tungstenCastOffset)
+            let candTerm = candRel + SIMD3(repeating: p.exposureEV * perStop)
+            let x = baseUnscaledX + paper.exposureDirection * (candTerm - baseApproxTerm)
             return rgbFromLogExposure(x)
         }
 
@@ -450,7 +680,7 @@ public enum PrintTiming {
                          log(max(rgb.z, 1e-6) / targetRGB.z))
         }
 
-        var p = basePrinter
+        var p = startPrinter
         func shifted(_ src: PrinterProfile, axis: Int, by delta: Float) -> PrinterProfile {
             var next = src
             switch axis {
@@ -512,6 +742,7 @@ public enum PrintTiming {
         options: FotufilmEngine.Options
     ) -> ColourSolution {
         let baseLights = options.printerLights.normalized
+        let model = NeutralPrintModel(stock: stock, paper: paper, options: options)
         let bleach = SpectralRuntime.retainedSilverFraction(options.bleachBypass, stock: stock)
         let dMin = stock.curves.map(\.dMin)
         let tables = SpectralRuntime.tables(
@@ -539,8 +770,7 @@ public enum PrintTiming {
         let midDensity = (0..<3).map { stock.developedDensity(layer: $0, logExposure: 0) }
         let midSilver = SpectralRuntime.retainedSilverDensity(midDensity, dMin: dMin,
                                                               fraction: bleach)
-        let patchStop = estimateNeutralStop(forGreen: sampledRGB.y, stock: stock, paper: paper,
-                                            options: options, tables: tables)
+        let patchStop = model.invertStop(targetLuminance: sampledRGB.y)
         let patchDensity = (0..<3).map {
             stock.developedDensity(layer: $0, logExposure: patchStop * Float(log10(2.0)))
         }
@@ -592,6 +822,7 @@ public enum PrintTiming {
         stock: FilmStock,
         options: FotufilmEngine.Options
     ) throws -> ExposureSolution {
+        let stock = try resolvedStock(stock, options: options)
         let paper = options.paper(for: stock)
         guard let target = target(for: stock, paper: paper) else {
             throw Error.unsupportedMedium
@@ -601,91 +832,99 @@ public enum PrintTiming {
             throw Error.emptyScene
         }
 
-        // Apply the edit's camera/film exposure and tone recovery to obtain the stops the film
-        // actually receives (matching `FilmEngine`'s exposure + highlights/shadows masks).
         let ev = options.exposureEV.isFinite ? options.exposureEV : 0
-        func shaped(_ stop: Float) -> Float {
-            var s = stop + ev
-            if options.highlights != 0, s > 0 {
-                s += 3 * options.highlights * AutoAdjustment.toneMask(s)
-            }
-            if options.shadows != 0, s < 0 {
-                s += 3 * options.shadows * AutoAdjustment.toneMask(-s)
-            }
-            return s
-        }
-        let exposedMedian = shaped(neutralScene.median)
-        let exposedBright = shaped(neutralScene.bright)
-        let exposedDark = shaped(neutralScene.dark)
-        let exposedScene = AutoAdjustment.SceneStops(median: exposedMedian, bright: exposedBright,
-                                                     dark: exposedDark)
+        // `FilmEngine` meters the unshaped frame after `exposureEV` and before `filmBoost` or tone
+        // masks (`ToneBase.swift`, `FilmEngine.swift`).
+        let unshapedExposed = AutoAdjustment.SceneStops(
+            median: neutralScene.median + ev,
+            bright: neutralScene.bright + ev,
+            dark: neutralScene.dark + ev)
 
-        // Choose the scene anchor stop whose print luminance should land at the medium's calibrated
-        // reference white (`referenceWhiteStops` on a neutral 0 EV print):
-        // - Normal, underexposed, overexposed, and high-key scenes: anchor at
-        //   `max(exposedBright, exposedMedian + 2.5)` so high-key snow/fog stays luminous.
-        // - High-contrast frames (`bright - median > 3.4`):
-        //   - Night/stage frames where highlights are still below reference white: protect
-        //     `exposedBright` so lamps/neon land cleanly at white without turning night grey.
-        //   - Daylight frames with bright specular glints above reference white: clamp to
-        //     `exposedMedian + 3.4` so an isolated highlight never crushes daylight midtones.
-        let anchorStop: Float
-        if exposedBright - exposedMedian > highlightSpan.upperBound {
-            anchorStop = exposedBright < referenceWhiteStops
-                ? exposedBright
-                : min(exposedBright, exposedMedian + highlightSpan.upperBound)
-        } else {
-            anchorStop = max(exposedBright, exposedMedian + highlightSpan.lowerBound)
-        }
-
-        // On Digital Reference `.autoLevels` or `.labScan`, include the exact per-frame auto-timing
-        // that the engine itself applies for this scene so `screenExposureEV` solves cleanly on top.
+        // Include per-frame Auto Levels / Lab Scan metering only when the pipeline actually meters
+        // the scene (`options.stage.readsScene`).
         var meteredOptions = options
-        if paper == .screen && options.digitalReference == .autoLevels {
-            let white = DigitalReferenceReceiver.retimeHighlight(exposedScene, exposureEV: ev)
-            meteredOptions.sceneHighlightStops = white
-            meteredOptions.sceneToneStops = SIMD3(exposedScene.median, exposedScene.dark,
-                                                  exposedScene.bright)
-        } else if paper == .labScan && !stock.isReversal {
-            meteredOptions.sceneHighlightStops = LabScanTiming.highlight(exposedScene)
-            meteredOptions.sceneToneStops = SIMD3(exposedScene.median, exposedScene.dark,
-                                                  exposedScene.bright)
+        if options.stage.readsScene {
+            if paper == .screen && options.digitalReference == .autoLevels {
+                if meteredOptions.sceneHighlightStops == nil {
+                    meteredOptions.sceneHighlightStops = DigitalReferenceReceiver.retimeHighlight(
+                        unshapedExposed, exposureEV: ev)
+                }
+                if meteredOptions.sceneToneStops == nil {
+                    meteredOptions.sceneToneStops = SIMD3(unshapedExposed.median,
+                                                          unshapedExposed.dark,
+                                                          unshapedExposed.bright)
+                }
+            } else if paper == .labScan && !stock.isReversal {
+                if meteredOptions.sceneHighlightStops == nil {
+                    meteredOptions.sceneHighlightStops = LabScanTiming.highlight(unshapedExposed)
+                }
+                if meteredOptions.sceneToneStops == nil {
+                    meteredOptions.sceneToneStops = SIMD3(unshapedExposed.median,
+                                                          unshapedExposed.dark,
+                                                          unshapedExposed.bright)
+                }
+            }
         }
 
-        // Reference print luminance: where a standard calibrated 0 EV frame's highlight sits on this
-        // stock + medium + grade + surface/light setup.
-        var referenceOptions = options
-        referenceOptions.exposureEV = 0
-        referenceOptions.screenExposureEV = 0
-        referenceOptions.sceneHighlightStops = nil
-        referenceOptions.sceneToneStops = nil
-        referenceOptions.sceneChannelMedians = nil
-        if case .enlarger = target {
-            var refPrinter = (options.printer ?? .simulatedTungsten).normalized
-            refPrinter.exposureEV = 0
-            referenceOptions.printer = refPrinter
-        } else if case .printerLights = target {
-            // Preserve the user's colour balance offsets while anchoring green at centre 25.
-            let p = options.printerLights.normalized
-            referenceOptions.printerLights = PrinterLights(
-                red: PrinterLights.centre + (p.red - p.green),
-                green: PrinterLights.centre,
-                blue: PrinterLights.centre + (p.blue - p.green)).normalized
+        // Mirror `FilmEngine.swift`'s tone-key, Auto Levels compression, Lab Scan dodging, and
+        // `Exposure.h`'s highlight/shadow masks on the unshaped scene stops to get the effective
+        // stops reaching the film (before `filmBoost`, which `NeutralPrintModel` adds).
+        let exposedScene: AutoAdjustment.SceneStops
+        if options.stage.readsScene {
+            let white = paper == .screen && options.digitalReference == .autoLevels
+                && DigitalReferenceReceiver.keysTone(stock)
+                ? meteredOptions.sceneHighlightStops : nil
+            let filmBoost = white.map {
+                DigitalReferenceReceiver.filmBoost(for: stock, white: $0, exposureEV: ev)
+            } ?? 0
+            let labScanReading = paper == .labScan && !stock.isReversal
+                && !stock.isReflectionPrint && meteredOptions.sceneHighlightStops != nil
+            let dodge = labScanReading ? meteredOptions.sceneToneStops.map {
+                LabScanTiming.dodge(
+                    AutoAdjustment.SceneStops(median: $0.x, bright: $0.z, dark: $0.y),
+                    strength: options.labScanDodging)
+            } : nil
+            let toneKey = white.map { DigitalReferenceReceiver.toneKey(white: $0) + filmBoost }
+                ?? dodge?.key
+            let compression = white.flatMap { white in
+                meteredOptions.sceneToneStops.map {
+                    DigitalReferenceReceiver.toneCompression(
+                        for: stock,
+                        AutoAdjustment.SceneStops(median: $0.x, bright: $0.z, dark: $0.y),
+                        white: white)
+                }
+            } ?? dodge.map { (hold: $0.hold, lift: $0.lift) }
+            let held = max(options.highlights - (compression?.hold ?? 0), -1)
+            let shadowLift = min(compression?.lift ?? 0, max(1 - options.shadows, 0))
+            let shadowAmount = options.shadows + shadowLift
+
+            func shaped(_ stop: Float) -> Float {
+                let base = stop + ev
+                let keyed = (base + filmBoost) - (toneKey ?? 0)
+                var s = base
+                if held != 0, keyed > 0 {
+                    s += 3 * held * AutoAdjustment.toneMask(keyed)
+                }
+                if shadowAmount != 0, keyed < 0 {
+                    s += 3 * shadowAmount * AutoAdjustment.toneMask(-keyed)
+                }
+                return s
+            }
+            exposedScene = AutoAdjustment.SceneStops(
+                median: shaped(neutralScene.median),
+                bright: shaped(neutralScene.bright),
+                dark: shaped(neutralScene.dark))
+        } else {
+            exposedScene = unshapedExposed
         }
 
-        let targetReferenceStop: Float = (paper == .screen && options.digitalReference == .autoLevels)
-            ? DigitalReferenceReceiver.printWhiteOverGrey
-            : referenceWhiteStops
-        let targetLuminance = evaluateNeutralPrintLuminance(
-            filmStop: targetReferenceStop, stock: stock, paper: paper, options: referenceOptions)
-
-        return solveExposureControl(
-            target: target, stock: stock, paper: paper, options: meteredOptions,
-            targetLuminance: targetLuminance,
-            luminanceAt: { candidateOptions in
-                evaluateNeutralPrintLuminance(filmStop: anchorStop, stock: stock, paper: paper,
-                                              options: candidateOptions)
-            })
+        return solveAutoExposureFromFilmStops(
+            exposedScene: exposedScene,
+            stock: stock,
+            paper: paper,
+            target: target,
+            meteredOptions: meteredOptions,
+            referenceSourceOptions: options)
     }
 
     /// Solves print-stage auto-exposure directly from regional Display P3 linear luminances of the
@@ -696,8 +935,9 @@ public enum PrintTiming {
         stock: FilmStock,
         options: FotufilmEngine.Options
     ) throws -> ExposureSolution {
+        let stock = try resolvedStock(stock, options: options)
         let paper = options.paper(for: stock)
-        guard target(for: stock, paper: paper) != nil else {
+        guard let target = target(for: stock, paper: paper) else {
             throw Error.unsupportedMedium
         }
         let sorted = printLuminances.filter { $0.isFinite && $0 >= 0 }.sorted()
@@ -707,46 +947,176 @@ public enum PrintTiming {
             let lo = Int(pos), hi = min(lo + 1, sorted.count - 1)
             return sorted[lo] + (pos - Float(lo)) * (sorted[hi] - sorted[lo])
         }
-        let medianLuma = max(percentile(0.50), 1e-4)
-        let brightLuma = max(percentile(0.995), medianLuma)
 
-        // Invert the current edit's neutral print tone scale to recover the effective film stops
-        // that produced the current print's median and 99.5th-percentile luminances.
-        let currentMedianStop = invertNeutralPrintStop(targetLuminance: medianLuma, stock: stock,
-                                                       paper: paper, options: options)
-        let currentBrightStop = invertNeutralPrintStop(targetLuminance: brightLuma, stock: stock,
-                                                       paper: paper, options: options)
-        let currentDarkStop = invertNeutralPrintStop(
-            targetLuminance: max(percentile(0.005), 1e-5), stock: stock, paper: paper,
-            options: options)
+        // Undo output grade and scanned-negative print finish on the sampled print percentiles so
+        // the paper model recovers the true underlying film stops without re-shaping.
+        func paperLuminance(from outputLuma: Float) -> Float {
+            var y = max(outputLuma, 0)
+            if !options.grade.isNeutral {
+                y = invertGradeLuminance(outputLuminance: y, grade: options.grade,
+                                         space: options.gradeSpace)
+            }
+            if options.stage == .print && !options.printFinish.isNeutral {
+                y = options.printFinish.invertLuminance(y)
+            }
+            return y
+        }
 
-        // Convert back to neutral stops before `options.exposureEV` and delegate to the unified solve.
-        let ev = options.exposureEV.isFinite ? options.exposureEV : 0
-        let inferredScene = AutoAdjustment.SceneStops(
-            median: currentMedianStop - ev,
-            bright: currentBrightStop - ev,
-            dark: currentDarkStop - ev)
-        return try autoExposure(scene: inferredScene, stock: stock, options: options)
+        let medianLuma = max(paperLuminance(from: percentile(0.50)), 1e-4)
+        let brightLuma = max(paperLuminance(from: percentile(0.995)), medianLuma)
+        let darkLuma = max(paperLuminance(from: percentile(0.005)), 1e-5)
+
+        // Invert the current edit's neutral print tone scale once to recover the effective film
+        // stops that produced the current print's percentiles.
+        let currentModel = NeutralPrintModel(stock: stock, paper: paper, options: options)
+        let currentMedianStop = currentModel.invertStop(targetLuminance: medianLuma)
+        let currentBrightStop = currentModel.invertStop(targetLuminance: brightLuma)
+        let currentDarkStop = currentModel.invertStop(targetLuminance: darkLuma)
+
+        // The recovered stops already reflect the printed photograph's tone shaping and metering;
+        // solve directly against `options` without re-applying `shaped()` or re-metering.
+        let exposedScene = AutoAdjustment.SceneStops(
+            median: currentMedianStop,
+            bright: currentBrightStop,
+            dark: currentDarkStop)
+        return solveAutoExposureFromFilmStops(
+            exposedScene: exposedScene,
+            stock: stock,
+            paper: paper,
+            target: target,
+            meteredOptions: options,
+            referenceSourceOptions: options)
     }
 
-    /// Bisects the active medium's print exposure control so `luminanceAt(options)` matches
-    /// `targetLuminance`, respecting the control's sign/direction and range limits.
-    private static func solveExposureControl(
-        target: Target,
+    private static func solveAutoExposureFromFilmStops(
+        exposedScene: AutoAdjustment.SceneStops,
         stock: FilmStock,
         paper: PrintPaper,
+        target: Target,
+        meteredOptions: FotufilmEngine.Options,
+        referenceSourceOptions: FotufilmEngine.Options
+    ) -> ExposureSolution {
+        // Choose the scene anchor stop whose print luminance should land at the medium's calibrated
+        // reference white (`referenceWhiteStops` on a neutral 0 EV print):
+        // - Normal, underexposed, overexposed, and high-key scenes: anchor at
+        //   `max(exposedBright, exposedMedian + 2.0)` so high-key snow/fog stays luminous.
+        // - High-contrast frames (`bright - median > 3.4`):
+        //   - Night/stage frames where highlights are still below reference white: protect
+        //     `exposedBright` so lamps/neon land cleanly at white without turning night grey.
+        //   - Daylight frames with bright specular glints above reference white: clamp to
+        //     `exposedMedian + 3.4` so an isolated highlight never crushes daylight midtones.
+        let anchorStop: Float
+        if exposedScene.bright - exposedScene.median > highlightSpan.upperBound {
+            anchorStop = exposedScene.bright < referenceWhiteStops
+                ? exposedScene.bright
+                : min(exposedScene.bright, exposedScene.median + highlightSpan.upperBound)
+        } else {
+            anchorStop = max(exposedScene.bright, exposedScene.median + highlightSpan.lowerBound)
+        }
+
+        // Reference print luminance: where a standard calibrated 0 EV frame's highlight sits on this
+        // stock + medium + grade + surface/light setup.
+        var referenceOptions = referenceSourceOptions
+        referenceOptions.exposureEV = 0
+        referenceOptions.screenExposureEV = 0
+        referenceOptions.sceneHighlightStops = nil
+        referenceOptions.sceneToneStops = nil
+        referenceOptions.sceneChannelMedians = nil
+        if case .enlarger = target {
+            var refPrinter = (referenceSourceOptions.printer ?? .simulatedTungsten).normalized
+            refPrinter.exposureEV = 0
+            referenceOptions.printer = refPrinter
+        } else if case .printerLights = target {
+            // Preserve the user's colour balance offsets while anchoring green at centre 25.
+            let p = referenceSourceOptions.printerLights.normalized
+            referenceOptions.printerLights = PrinterLights(
+                red: PrinterLights.centre + (p.red - p.green),
+                green: PrinterLights.centre,
+                blue: PrinterLights.centre + (p.blue - p.green)).normalized
+        }
+
+        let targetReferenceStop: Float
+        if paper == .screen && referenceSourceOptions.digitalReference == .autoLevels
+            && !stock.isReversal {
+            if referenceOptions.stage.readsScene {
+                // Calibrated standard 0 EV frame retimed through Auto Levels lands its highlight
+                // directly on `gradedWhiteRead` (L* 95), so a normal 0 EV frame solves to 0.00 EV.
+                let standardScene = AutoAdjustment.SceneStops(
+                    median: 0, bright: referenceWhiteStops, dark: -2.5)
+                let refWhite = DigitalReferenceReceiver.retimeHighlight(standardScene, exposureEV: 0)
+                referenceOptions.sceneHighlightStops = refWhite
+                referenceOptions.sceneToneStops = SIMD3(0, -2.5, referenceWhiteStops)
+                targetReferenceStop = refWhite
+            } else {
+                // Scanned negative (`stage == .print`, `filmBoost == 0`): placing `printWhiteOverGrey`
+                // on `sceneHighlightStops` lands `printWhiteOverGrey` directly on `gradedWhiteRead`.
+                referenceOptions.sceneHighlightStops = DigitalReferenceReceiver.printWhiteOverGrey
+                targetReferenceStop = DigitalReferenceReceiver.printWhiteOverGrey
+            }
+        } else {
+            targetReferenceStop = referenceWhiteStops
+        }
+
+        // Hoist the candidate forward model once so bisection performs zero 33^3 table rebuilds
+        // and zero cache evictions across all four media.
+        var solveOptions = meteredOptions
+        if case .enlarger = target {
+            solveOptions.printer = (meteredOptions.printer ?? .simulatedTungsten).normalized
+        }
+        let solveModel = NeutralPrintModel(stock: stock, paper: paper, options: solveOptions)
+
+        // Evaluate reference target luminance: on cinema printer lights, reuse `solveModel`'s
+        // already-cached `paperOutput` with green anchored at centre 25 so even non-25 edits
+        // trigger zero extra 33^3 table builds.
+        let evaluateReference: (Float) -> Float
+        if case .printerLights = target {
+            let p = referenceSourceOptions.printerLights.normalized
+            let refLights = PrinterLights(
+                red: PrinterLights.centre + (p.red - p.green),
+                green: PrinterLights.centre,
+                blue: PrinterLights.centre + (p.blue - p.green)).normalized
+            evaluateReference = { stop in
+                solveModel.luminance(filmStop: stop, printerLights: refLights)
+            }
+        } else {
+            let referenceModel = NeutralPrintModel(stock: stock, paper: paper,
+                                                   options: referenceOptions)
+            evaluateReference = { stop in referenceModel.luminance(filmStop: stop) }
+        }
+        // On high-contrast setups (e.g. skip-bleach / high paper grade), diffuse white can sit on
+        // the output curve's flat white ceiling where bisection becomes ill-posed. Step the paired
+        // comparison point down toward mid-grey until the reference luminance sits strictly below
+        // the medium's white ceiling.
+        let ceiling = max(evaluateReference(8.0), evaluateReference(-8.0))
+        var compareRefStop = targetReferenceStop
+        var compareAnchorStop = anchorStop
+        var targetLuminance = evaluateReference(compareRefStop)
+        while targetLuminance >= ceiling - 0.025 && compareRefStop > 0 {
+            let step = min(Float(0.5), compareRefStop)
+            compareRefStop -= step
+            compareAnchorStop -= step
+            targetLuminance = evaluateReference(compareRefStop)
+        }
+
+        return solveExposureControl(
+            target: target,
+            options: solveOptions,
+            model: solveModel,
+            anchorStop: compareAnchorStop,
+            targetLuminance: targetLuminance)
+    }
+
+    /// Bisects the active medium's print exposure control so `model` matches `targetLuminance`,
+    /// respecting the control's sign/direction and range limits.
+    private static func solveExposureControl(
+        target: Target,
         options: FotufilmEngine.Options,
-        targetLuminance: Float,
-        luminanceAt: (FotufilmEngine.Options) -> Float
+        model: NeutralPrintModel,
+        anchorStop: Float,
+        targetLuminance: Float
     ) -> ExposureSolution {
         func bisectControl(range: ClosedRange<Float>,
-                           apply: (inout FotufilmEngine.Options, Float) -> Void)
-            -> (value: Float, limited: Bool) {
-            func eval(_ v: Float) -> Float {
-                var o = options
-                apply(&o, v)
-                return luminanceAt(o)
-            }
+                           eval: (Float) -> Float) -> (value: Float, limited: Bool) {
             let loVal = eval(range.lowerBound)
             let hiVal = eval(range.upperBound)
             let increasing = hiVal >= loVal
@@ -775,17 +1145,17 @@ public enum PrintTiming {
 
         switch target {
         case .digitalReference, .labScan:
-            let (ev, limited) = bisectControl(range: screenExposureRange) { opts, val in
-                opts.screenExposureEV = val
+            let (ev, limited) = bisectControl(range: screenExposureRange) { val in
+                model.luminance(filmStop: anchorStop, screenExposureEV: val)
             }
             return ExposureSolution(screenExposureEV: ev, limited: limited)
 
         case .enlarger:
             let base = (options.printer ?? .simulatedTungsten).normalized
-            let (ev, limited) = bisectControl(range: PrinterProfile.exposureRange) { opts, val in
+            let (ev, limited) = bisectControl(range: PrinterProfile.exposureRange) { val in
                 var p = base
                 p.exposureEV = val
-                opts.printer = p
+                return model.luminance(filmStop: anchorStop, printer: p)
             }
             var solved = base
             solved.exposureEV = ev
@@ -803,285 +1173,449 @@ public enum PrintTiming {
                                min(PrinterLights.range.upperBound - dR,
                                    PrinterLights.range.upperBound - dB))
             let range = minGreen <= maxGreen ? (minGreen...maxGreen) : PrinterLights.range
-            let (green, limited) = bisectControl(range: range) { opts, g in
-                opts.printerLights = PrinterLights(red: g + dR, green: g, blue: g + dB).normalized
+            let (green, limited) = bisectControl(range: range) { g in
+                let lights = PrinterLights(red: g + dR, green: g, blue: g + dB).normalized
+                return model.luminance(filmStop: anchorStop, printerLights: lights)
             }
             let solved = PrinterLights(red: green + dR, green: green, blue: green + dB).normalized
             return ExposureSolution(printerLights: solved, limited: limited)
         }
     }
 
-    // MARK: - Exact Forward Print Luminance Evaluator
+    // MARK: - Developed Stock Resolution
 
-    /// Evaluates the Display P3 linear luminance printed for a neutral subject reaching the film at
-    /// `filmStop` stops relative to mid-grey under `options`. Mirrors `FilmEngine.swift` and
-    /// `SpectralRuntime.neutralToneScale` across all four print-timing media.
-    private static func evaluateNeutralPrintLuminance(
-        filmStop: Float,
-        stock: FilmStock,
-        paper: PrintPaper,
+    /// Resolves push/pull development, expiry, and reciprocity identically to `FilmEngine`.
+    private static func resolvedStock(
+        _ stock: FilmStock,
         options: FotufilmEngine.Options
-    ) -> Float {
-        let lumaWeights = ColorScience.displayP3LuminanceWeights
-        func luminance(_ rgb: SIMD3<Float>) -> Float {
-            lumaWeights.0 * max(rgb.x, 0) + lumaWeights.1 * max(rgb.y, 0)
-                + lumaWeights.2 * max(rgb.z, 0)
-        }
-        let perStop = Float(log10(2.0))
-        let style = options.digitalReference
-        let grade = SpectralRuntime.effectiveScreenGrade(options.screenGrade, stock: stock,
-                                                         paper: paper, digitalReference: style)
-        let exposureShift = SpectralRuntime.screenExposureShift(
-            options.screenExposureEV, stock: stock, paper: paper,
-            digitalReference: style, screenGrade: options.screenGrade)
-
-        // 1. Positive / slide on Digital Reference
-        if paper.levelsPositive(for: stock, digitalReference: style) {
-            let read = SpectralRuntime.positiveScreenRead(for: stock)
-            let levels = DigitalReferenceReceiver.levels(
-                for: stock, style: style, sceneHighlightStops: options.sceneHighlightStops,
-                exposureEV: options.exposureEV)
-            let shift = levels.shift + exposureShift
-            let curve = DigitalReferenceReceiver.positiveCurve
-            let xMid = curve.logExposure(density: curve.dMin + DigitalReferenceReceiver.anchorDensity)
-            let density = (0..<3).map {
-                stock.developedDensity(layer: $0, logExposure: filmStop * perStop)
-            }
-            let rgb = read.transmittance(density: density)
-            let printed = SIMD3<Float>((0..<3).map { c in
-                curve.density(logExposure: xMid + shift - log10(max(rgb[c], 1e-6) / 0.18))
-                    - curve.dMin
-            })
-            return luminance(DigitalReferenceReceiver.positiveRGB(density: printed))
-        }
-        if paper.viewsFilmDirectly(for: stock) {
-            let basis = SpectralRuntime.neutralDensityBasis(for: stock)
-            let balance = SpectralRuntime.reversalBalance(for: stock, aligned: { basis($0) })
-                * exp2(SpectralRuntime.directViewExposure(options.screenExposureEV, stock: stock,
-                                                          paper: paper, digitalReference: style))
-            let density = basis((0..<3).map {
-                stock.developedDensity(layer: $0, logExposure: filmStop * perStop)
-            })
-            return luminance(SpectralRuntime.transmissionRGB(density: density, stock: stock) * balance)
-        }
-
-        // 2. Digital Reference (colour & monochrome negatives)
-        if paper == .screen {
-            let white = style == .autoLevels && options.stage.readsScene
-                && DigitalReferenceReceiver.keysTone(stock) ? options.sceneHighlightStops : nil
-            let filmBoost = white.map {
-                DigitalReferenceReceiver.filmBoost(for: stock, white: $0,
-                                                   exposureEV: options.exposureEV)
-            } ?? 0
-            let levels = DigitalReferenceReceiver.levels(
-                for: stock, style: style,
-                sceneHighlightStops: options.sceneHighlightStops.map { $0 + filmBoost },
-                exposureEV: options.exposureEV)
-            let receiverBands = SpectralRuntime.effectiveReceiverBands(options.receiverBands,
-                                                                       stock: stock, paper: paper)
-            let curves = paper.printCurves(for: stock, digitalReference: style)
-            let baseMids = paper.printExposureMidpoints(for: stock, digitalReference: style)
-            let masking = stock.printingContrastScale(correction: options.printCorrection,
-                                                      paper: paper).map { $0 * levels.scale }
-            let screenShift = levels.shift + exposureShift
-            let colourShift = DigitalReferenceReceiver.colourShift(options.screenCMY, stock: stock,
-                                                                   paper: paper)
-            let xMids = (0..<3).map { c in
-                baseMids[c] + paper.exposureDirection * screenShift + colourShift[c]
-            }
-            let logE = (filmStop + filmBoost) * perStop
-            let relative: SIMD3<Float>
-            if paper.readsLayersDirectly(for: stock) {
-                let neutralMid = SpectralRuntime.neutralDensity(stock, 0)
-                let val = neutralMid - SpectralRuntime.neutralDensity(stock, logE)
-                relative = SIMD3(repeating: val)
-            } else {
-                let midDensity = (0..<3).map { stock.developedDensity(layer: $0, logExposure: 0) }
-                let sampleDensity = (0..<3).map {
-                    stock.developedDensity(layer: $0, logExposure: logE)
-                }
-                func energyReader(_ bands: ReceiverBands) -> ([Float]) -> SIMD3<Float> {
-                    let sens = paper.sensitivity(bands: bands)
-                    let illum = SpectralRuntime.printingIllumination(
-                        stock: stock, paper: paper, density: midDensity,
-                        dyes: stock.spectralProfile.imageDyeDensity, receiverBands: bands)
-                    return { d in
-                        let e = SpectralRuntime.paperExposure(density: d, stock: stock,
-                                                              lamp: illum.lamp,
-                                                              paperSensitivity: sens)
-                        return SIMD3(log10(max(e.x, 1e-12) / max(illum.referenceEnergy.x, 1e-12)),
-                                     log10(max(e.y, 1e-12) / max(illum.referenceEnergy.y, 1e-12)),
-                                     log10(max(e.z, 1e-12) / max(illum.referenceEnergy.z, 1e-12)))
-                    }
-                }
-                let read = SpectralRuntime.screenReader(
-                    stock: stock, bands: receiverBands,
-                    relativeEnergy: energyReader(receiverBands),
-                    paperRelativeEnergy: { energyReader(.paper) })
-                let toeBalance = SpectralRuntime.screenToeBalance(
-                    stock: stock, digitalReference: style, read: read)
-                relative = toeBalance(read(sampleDensity))
-            }
-            let printed = SIMD3<Float>((0..<3).map { c in
-                curves[c].density(logExposure: xMids[c] + masking[c] * paper.exposureDirection * relative[c])
-                    - curves[c].dMin
-            })
-            return luminance(DigitalReferenceReceiver.rgb(density: printed, style: style,
-                                                          stock: stock, grade: grade))
-        }
-
-        // 3. Lab Scan (negatives)
-        if paper == .labScan && !stock.isReversal {
-            let reexposesFilm = options.stage.readsScene
-            let setup = LabScanTiming.setup(
-                for: stock,
-                sceneHighlightStops: reexposesFilm ? options.sceneHighlightStops : nil,
-                sceneMedianStops: reexposesFilm ? options.sceneToneStops?.x : nil,
-                exposureEV: options.exposureEV,
-                scanExposure: options.screenExposureEV,
-                keys: options.screenCMY,
-                reexposesFilm: reexposesFilm)
-            let curves = paper.printCurves(for: stock)
-            let paperRanges = curves.map { max($0.dMax - $0.dMin, 1e-6) }
-            let baseMids = paper.printExposureMidpoints(for: stock)
-            let masking = SIMD3(stock.printingContrastScale(correction: options.printCorrection,
-                                                            paper: paper)) * setup.scale
-            let xMids = (0..<3).map { c in
-                baseMids[c] + paper.exposureDirection * setup.print[c]
-            }
-            let logExposures = SIMD3(repeating: filmStop * perStop + setup.shift) + setup.keys
-            let relative = LabScanTiming.reads(for: stock, logExposures: logExposures)
-            let labLook = SpectralRuntime.effectiveLabScanLook(options.labScanLook, paper: paper)
-            let tables = SpectralRuntime.tables(for: stock, paper: paper,
-                                                bleachBypass: options.bleachBypass,
-                                                labScanLook: labLook)
-            let act = SIMD3<Float>((0..<3).map { c in
-                let d = curves[c].density(
-                    logExposure: xMids[c] + masking[c] * paper.exposureDirection * relative[c])
-                    - curves[c].dMin
-                return min(max(d / paperRanges[c], 0), 1)
-            })
-            return luminance(tables.paperOutput!.sample(act))
-        }
-
-        // 4. Optical Reflection Paper (enlarger) & Cinema Release Print (`PrinterLights`)
-        let callier = options.enlarger.callierCoefficient(for: stock, paper: paper)
-        let silverCallier = callier == 1 ? Float(1) : Enlarger.silverCallierCoefficient
-        let bleach = SpectralRuntime.retainedSilverFraction(options.bleachBypass, stock: stock)
-        let dMin = stock.curves.map(\.dMin)
-        let basis = stock.isReversal ? SpectralRuntime.neutralDensityBasis(for: stock) : nil
-        func aligned(_ density: [Float]) -> [Float] { basis?(density) ?? density }
-        let midDensity = aligned((0..<3).map { stock.developedDensity(layer: $0, logExposure: 0) })
-        let sampleRaw = (0..<3).map {
-            stock.developedDensity(layer: $0, logExposure: filmStop * perStop)
-        }
-        let sampleDensity = aligned(sampleRaw)
-        let printer = PrinterProfile.resolved(options.printer, stock: stock, paper: paper)
-        let printerLights = PrinterLights.resolved(options.printerLights, stock: stock, paper: paper)
-
-        let tables = SpectralRuntime.tables(
-            for: stock, paper: paper, bleachBypass: options.bleachBypass,
-            printViewingKelvin: options.printViewingKelvin, printSurface: options.printSurface,
-            callier: callier, printer: printer, printerLights: printerLights)
-        let illumination = SpectralRuntime.printingIllumination(
-            stock: stock, paper: paper, density: midDensity.map { $0 * callier },
-            dyes: stock.spectralProfile.imageDyeDensity,
-            neutralDensity: silverCallier * SpectralRuntime.retainedSilverDensity(
-                midDensity, dMin: dMin, fraction: bleach),
-            densityScale: callier, lights: printerLights)
-        let lamp = printer?.filteredSpectrum ?? illumination.lamp
-        let midEnergy: SIMD3<Float> = printer == nil ? illumination.referenceEnergy
-            : SpectralRuntime.paperExposure(
-                density: midDensity.map { $0 * callier }, stock: stock,
-                lamp: PrinterProfile.simulatedTungsten.filteredSpectrum,
-                paperSensitivity: paper.sensitivity,
-                neutralDensity: silverCallier * SpectralRuntime.retainedSilverDensity(
-                    midDensity, dMin: dMin, fraction: bleach),
-                densityScale: callier)
-        let castOffset = SpectralRuntime.referenceCastOffset(midEnergy: midEnergy, stock: stock,
-                                                             paper: paper)
-        let sampleEnergy = SpectralRuntime.paperExposure(
-            density: sampleDensity.map { $0 * callier }, stock: stock, lamp: lamp,
-            paperSensitivity: paper.sensitivity,
-            neutralDensity: silverCallier * SpectralRuntime.retainedSilverDensity(
-                sampleRaw, dMin: dMin, fraction: bleach),
-            densityScale: callier)
-        let relative = SIMD3(
-            log10(max(sampleEnergy.x, 1e-12) / max(midEnergy.x, 1e-12)),
-            log10(max(sampleEnergy.y, 1e-12) / max(midEnergy.y, 1e-12)),
-            log10(max(sampleEnergy.z, 1e-12) / max(midEnergy.z, 1e-12))) + castOffset
-
-        let curves = paper.printCurves(for: stock)
-        let paperRanges = curves.map { max($0.dMax - $0.dMin, 1e-6) }
-        var xMids = paper.printExposureMidpoints(for: stock)
-        if let printer, printer.exposureEV != 0 {
-            let shift = paper.exposureDirection * printer.exposureEV * perStop
-            xMids = xMids.map { $0 + shift }
-        }
-        let masking = stock.printingContrastScale(correction: options.printCorrection, paper: paper)
-        let act = SIMD3<Float>((0..<3).map { c in
-            let d = curves[c].density(
-                logExposure: xMids[c] + masking[c] * paper.exposureDirection * relative[c])
-                - curves[c].dMin
-            return min(max(d / paperRanges[c], 0), 1)
-        })
-        let rgb = tables.paperOutput!.sample(act)
-        if stock.isMonochrome {
-            return (max(rgb.x, 0) + max(rgb.y, 0) + max(rgb.z, 0)) / 3
-        }
-        return luminance(rgb)
+    ) throws -> FilmStock {
+        let developed = try stock.pushed(stops: options.developmentEV)
+        return developed.expired(years: max(options.expiredYears, 0))
+            .reciprocity(shutterSeconds: options.shutterSeconds ?? 0)
     }
 
-    /// Inverts `evaluateNeutralPrintLuminance(filmStop:...)` via bisection on `-10...10` stops.
-    private static func invertNeutralPrintStop(
-        targetLuminance: Float,
-        stock: FilmStock,
-        paper: PrintPaper,
-        options: FotufilmEngine.Options
-    ) -> Float {
-        var lo: Float = -10, hi: Float = 10
-        let loLuma = evaluateNeutralPrintLuminance(filmStop: lo, stock: stock, paper: paper,
-                                                   options: options)
-        let hiLuma = evaluateNeutralPrintLuminance(filmStop: hi, stock: stock, paper: paper,
-                                                   options: options)
-        let increasing = hiLuma >= loLuma
-        for _ in 0..<32 {
-            let mid = (lo + hi) * 0.5
-            let luma = evaluateNeutralPrintLuminance(filmStop: mid, stock: stock, paper: paper,
-                                                     options: options)
-            if increasing {
-                if luma < targetLuminance { lo = mid } else { hi = mid }
+    // MARK: - Hoisted Forward Print Luminance Model
+
+    /// Precomputed neutral forward model for one `(stock, paper, options)` configuration.
+    ///
+    /// Builds spectral readers, viewing output tables (`paperOutput`), and reference energies once
+    /// so bisection over film stops, `screenExposureEV`, `printer.exposureEV`, or `printerLights`
+    /// runs in microseconds without rebuilding 33³ LUTs or evicting the engine's spectral cache.
+    private struct NeutralPrintModel {
+        private enum Kind {
+            case positiveLevelled(
+                read: SpectralRuntime.PositiveScreenRead,
+                levelsShift: Float,
+                curve: CharacteristicCurve,
+                xMid: Float)
+            case directView(
+                basis: SpectralRuntime.NeutralDensityBasis,
+                baseBalance: SIMD3<Float>)
+            case digitalReference(
+                style: DigitalReferenceStyle,
+                grade: Float,
+                filmBoost: Float,
+                levelsScale: Float,
+                levelsShift: Float,
+                curves: [CharacteristicCurve],
+                baseMids: [Float],
+                masking: [Float],
+                colourShift: SIMD3<Float>,
+                readsLayersDirectly: Bool,
+                neutralMid: Float,
+                readNeutral: (([Float]) -> SIMD3<Float>)?)
+            case labScan(
+                reexposesFilm: Bool,
+                curves: [CharacteristicCurve],
+                paperRanges: [Float],
+                baseMids: [Float],
+                baseMasking: SIMD3<Float>,
+                paperOutput: SpectralLUT)
+            case physicalPrint(
+                callier: Float,
+                silverCallier: Float,
+                bleach: Float,
+                dMin: [Float],
+                basis: SpectralRuntime.NeutralDensityBasis?,
+                midDensityScaled: [Float],
+                midSilver: Float,
+                tungstenMidEnergy: SIMD3<Float>,
+                tungstenCastOffset: SIMD3<Float>,
+                defaultIllumination: (lamp: [Float], referenceEnergy: SIMD3<Float>),
+                defaultCastOffset: SIMD3<Float>,
+                curves: [CharacteristicCurve],
+                paperRanges: [Float],
+                baseMids: [Float],
+                contrastScale: [Float],
+                paperOutput: SpectralLUT)
+        }
+
+        private let stock: FilmStock
+        private let paper: PrintPaper
+        private let options: FotufilmEngine.Options
+        private let kind: Kind
+
+        init(stock: FilmStock, paper: PrintPaper, options: FotufilmEngine.Options) {
+            self.stock = stock
+            self.paper = paper
+            self.options = options
+            let style = options.digitalReference
+
+            if paper.levelsPositive(for: stock, digitalReference: style) {
+                let read = SpectralRuntime.positiveScreenRead(for: stock)
+                let levels = DigitalReferenceReceiver.levels(
+                    for: stock, style: style, sceneHighlightStops: options.sceneHighlightStops,
+                    exposureEV: options.exposureEV)
+                let curve = DigitalReferenceReceiver.positiveCurve
+                let xMid = curve.logExposure(
+                    density: curve.dMin + DigitalReferenceReceiver.anchorDensity)
+                self.kind = .positiveLevelled(read: read, levelsShift: levels.shift,
+                                              curve: curve, xMid: xMid)
+            } else if paper.viewsFilmDirectly(for: stock) {
+                let basis = SpectralRuntime.neutralDensityBasis(for: stock)
+                let baseBalance = SpectralRuntime.reversalBalance(for: stock, aligned: { basis($0) })
+                self.kind = .directView(basis: basis, baseBalance: baseBalance)
+            } else if paper == .screen {
+                let grade = SpectralRuntime.effectiveScreenGrade(
+                    options.screenGrade, stock: stock, paper: paper, digitalReference: style)
+                let white = style == .autoLevels && options.stage.readsScene
+                    && DigitalReferenceReceiver.keysTone(stock)
+                    ? options.sceneHighlightStops : nil
+                let filmBoost = white.map {
+                    DigitalReferenceReceiver.filmBoost(for: stock, white: $0,
+                                                       exposureEV: options.exposureEV)
+                } ?? 0
+                let levels = DigitalReferenceReceiver.levels(
+                    for: stock, style: style,
+                    sceneHighlightStops: options.sceneHighlightStops.map { $0 + filmBoost },
+                    exposureEV: options.exposureEV)
+                let curves = paper.printCurves(for: stock, digitalReference: style)
+                let baseMids = paper.printExposureMidpoints(for: stock, digitalReference: style)
+                let masking = stock.printingContrastScale(
+                    correction: options.printCorrection, paper: paper).map { $0 * levels.scale }
+                let colourShift = DigitalReferenceReceiver.colourShift(
+                    options.screenCMY, stock: stock, paper: paper)
+                let direct = paper.readsLayersDirectly(for: stock)
+                let neutralMid = direct ? SpectralRuntime.neutralDensity(stock, 0) : 0
+                let readNeutral: (([Float]) -> SIMD3<Float>)?
+                if direct {
+                    readNeutral = nil
+                } else {
+                    let receiverBands = SpectralRuntime.effectiveReceiverBands(
+                        options.receiverBands, stock: stock, paper: paper)
+                    let bleach = SpectralRuntime.retainedSilverFraction(
+                        options.bleachBypass, stock: stock)
+                    let dMin = stock.curves.map(\.dMin)
+                    let midDensity = (0..<3).map {
+                        stock.developedDensity(layer: $0, logExposure: 0)
+                    }
+                    let midSilver = SpectralRuntime.retainedSilverDensity(
+                        midDensity, dMin: dMin, fraction: bleach)
+                    func energyReader(_ bands: ReceiverBands) -> ([Float]) -> SIMD3<Float> {
+                        let sens = paper.sensitivity(bands: bands)
+                        let illum = SpectralRuntime.printingIllumination(
+                            stock: stock, paper: paper, density: midDensity,
+                            dyes: stock.spectralProfile.imageDyeDensity,
+                            neutralDensity: midSilver, receiverBands: bands)
+                        return { d in
+                            let e = SpectralRuntime.paperExposure(
+                                density: d, stock: stock, lamp: illum.lamp,
+                                paperSensitivity: sens,
+                                neutralDensity: SpectralRuntime.retainedSilverDensity(
+                                    d, dMin: dMin, fraction: bleach))
+                            return SIMD3(
+                                log10(max(e.x, 1e-12) / max(illum.referenceEnergy.x, 1e-12)),
+                                log10(max(e.y, 1e-12) / max(illum.referenceEnergy.y, 1e-12)),
+                                log10(max(e.z, 1e-12) / max(illum.referenceEnergy.z, 1e-12)))
+                        }
+                    }
+                    let read = SpectralRuntime.screenReader(
+                        stock: stock, bands: receiverBands,
+                        relativeEnergy: energyReader(receiverBands),
+                        paperRelativeEnergy: { energyReader(.paper) })
+                    let toeBalance = SpectralRuntime.screenToeBalance(
+                        stock: stock, digitalReference: style, read: read)
+                    readNeutral = { d in toeBalance(read(d)) }
+                }
+                self.kind = .digitalReference(
+                    style: style, grade: grade, filmBoost: filmBoost,
+                    levelsScale: levels.scale, levelsShift: levels.shift,
+                    curves: curves, baseMids: baseMids, masking: masking,
+                    colourShift: colourShift, readsLayersDirectly: direct,
+                    neutralMid: neutralMid, readNeutral: readNeutral)
+            } else if paper == .labScan && !stock.isReversal {
+                let curves = paper.printCurves(for: stock)
+                let paperRanges = curves.map { max($0.dMax - $0.dMin, 1e-6) }
+                let baseMids = paper.printExposureMidpoints(for: stock)
+                let baseMasking = SIMD3(stock.printingContrastScale(
+                    correction: options.printCorrection, paper: paper))
+                let labLook = SpectralRuntime.effectiveLabScanLook(
+                    options.labScanLook, paper: paper)
+                let tables = SpectralRuntime.tables(
+                    for: stock, paper: paper, bleachBypass: options.bleachBypass,
+                    labScanLook: labLook)
+                self.kind = .labScan(
+                    reexposesFilm: options.stage.readsScene,
+                    curves: curves, paperRanges: paperRanges,
+                    baseMids: baseMids, baseMasking: baseMasking,
+                    paperOutput: tables.paperOutput!)
             } else {
-                if luma > targetLuminance { lo = mid } else { hi = mid }
+                let callier = options.enlarger.callierCoefficient(for: stock, paper: paper)
+                let silverCallier = callier == 1 ? Float(1) : Enlarger.silverCallierCoefficient
+                let bleach = SpectralRuntime.retainedSilverFraction(
+                    options.bleachBypass, stock: stock)
+                let dMin = stock.curves.map(\.dMin)
+                let basis = stock.isReversal
+                    ? SpectralRuntime.neutralDensityBasis(for: stock) : nil
+                let midRaw = (0..<3).map { stock.developedDensity(layer: $0, logExposure: 0) }
+                let midAligned = basis?(midRaw) ?? midRaw
+                let midDensityScaled = midAligned.map { $0 * callier }
+                let midSilver = silverCallier * SpectralRuntime.retainedSilverDensity(
+                    midRaw, dMin: dMin, fraction: bleach)
+                let initialPrinter = PrinterProfile.resolved(
+                    options.printer, stock: stock, paper: paper)
+                let initialLights = PrinterLights.resolved(
+                    options.printerLights, stock: stock, paper: paper)
+                // Fetch `paperOutput` once; it depends only on paper/viewing/bleach, not on
+                // `printer` or `printerLights`, so candidate evaluations never rebuild 33³ LUTs.
+                let tables = SpectralRuntime.tables(
+                    for: stock, paper: paper, bleachBypass: options.bleachBypass,
+                    printViewingKelvin: options.printViewingKelvin,
+                    printSurface: options.printSurface, callier: callier,
+                    printer: initialPrinter, printerLights: initialLights)
+                let defaultIllum = SpectralRuntime.printingIllumination(
+                    stock: stock, paper: paper, density: midDensityScaled,
+                    dyes: stock.spectralProfile.imageDyeDensity,
+                    neutralDensity: midSilver, densityScale: callier, lights: initialLights)
+                let defaultCastOffset = SpectralRuntime.referenceCastOffset(
+                    midEnergy: defaultIllum.referenceEnergy, stock: stock, paper: paper)
+                let tungstenMidEnergy = SpectralRuntime.paperExposure(
+                    density: midDensityScaled, stock: stock,
+                    lamp: PrinterProfile.simulatedTungsten.filteredSpectrum,
+                    paperSensitivity: paper.sensitivity,
+                    neutralDensity: midSilver, densityScale: callier)
+                let tungstenCastOffset = SpectralRuntime.referenceCastOffset(
+                    midEnergy: tungstenMidEnergy, stock: stock, paper: paper)
+                let curves = paper.printCurves(for: stock)
+                let paperRanges = curves.map { max($0.dMax - $0.dMin, 1e-6) }
+                let baseMids = paper.printExposureMidpoints(for: stock)
+                let contrastScale = stock.printingContrastScale(
+                    correction: options.printCorrection, paper: paper)
+                self.kind = .physicalPrint(
+                    callier: callier, silverCallier: silverCallier, bleach: bleach,
+                    dMin: dMin, basis: basis, midDensityScaled: midDensityScaled,
+                    midSilver: midSilver, tungstenMidEnergy: tungstenMidEnergy,
+                    tungstenCastOffset: tungstenCastOffset, defaultIllumination: defaultIllum,
+                    defaultCastOffset: defaultCastOffset, curves: curves,
+                    paperRanges: paperRanges, baseMids: baseMids,
+                    contrastScale: contrastScale, paperOutput: tables.paperOutput!)
             }
         }
-        return (lo + hi) * 0.5
+
+        func luminance(
+            filmStop: Float,
+            screenExposureEV: Float? = nil,
+            printer: PrinterProfile? = nil,
+            printerLights: PrinterLights? = nil
+        ) -> Float {
+            let lumaWeights = ColorScience.displayP3LuminanceWeights
+            func luma(_ rgb: SIMD3<Float>) -> Float {
+                lumaWeights.0 * max(rgb.x, 0) + lumaWeights.1 * max(rgb.y, 0)
+                    + lumaWeights.2 * max(rgb.z, 0)
+            }
+            let perStop = Float(log10(2.0))
+            let style = options.digitalReference
+            let activeScreenEV = screenExposureEV ?? options.screenExposureEV
+
+            switch kind {
+            case let .positiveLevelled(read, levelsShift, curve, xMid):
+                let exposureShift = SpectralRuntime.screenExposureShift(
+                    activeScreenEV, stock: stock, paper: paper,
+                    digitalReference: style, screenGrade: options.screenGrade)
+                let shift = levelsShift + exposureShift
+                let density = (0..<3).map {
+                    stock.developedDensity(layer: $0, logExposure: filmStop * perStop)
+                }
+                let rgb = read.transmittance(density: density)
+                let printed = SIMD3<Float>((0..<3).map { c in
+                    curve.density(logExposure: xMid + shift - log10(max(rgb[c], 1e-6) / 0.18))
+                        - curve.dMin
+                })
+                return luma(DigitalReferenceReceiver.positiveRGB(density: printed))
+
+            case let .directView(basis, baseBalance):
+                let balance = baseBalance * exp2(SpectralRuntime.directViewExposure(
+                    activeScreenEV, stock: stock, paper: paper, digitalReference: style))
+                let density = basis((0..<3).map {
+                    stock.developedDensity(layer: $0, logExposure: filmStop * perStop)
+                })
+                return luma(SpectralRuntime.transmissionRGB(density: density, stock: stock) * balance)
+
+            case let .digitalReference(style, grade, filmBoost, _, levelsShift,
+                                       curves, baseMids, masking, colourShift,
+                                       readsLayersDirectly, neutralMid, readNeutral):
+                let exposureShift = SpectralRuntime.screenExposureShift(
+                    activeScreenEV, stock: stock, paper: paper,
+                    digitalReference: style, screenGrade: options.screenGrade)
+                let screenShift = levelsShift + exposureShift
+                let xMids = (0..<3).map { c in
+                    baseMids[c] + paper.exposureDirection * screenShift + colourShift[c]
+                }
+                let logE = (filmStop + filmBoost) * perStop
+                let relative: SIMD3<Float>
+                if readsLayersDirectly {
+                    relative = SIMD3(repeating: neutralMid - SpectralRuntime.neutralDensity(stock, logE))
+                } else {
+                    let sampleDensity = (0..<3).map {
+                        stock.developedDensity(layer: $0, logExposure: logE)
+                    }
+                    relative = readNeutral!(sampleDensity)
+                }
+                let printed = SIMD3<Float>((0..<3).map { c in
+                    curves[c].density(
+                        logExposure: xMids[c] + masking[c] * paper.exposureDirection * relative[c])
+                        - curves[c].dMin
+                })
+                return luma(DigitalReferenceReceiver.rgb(
+                    density: printed, style: style, stock: stock, grade: grade))
+
+            case let .labScan(reexposesFilm, curves, paperRanges, baseMids, baseMasking,
+                              paperOutput):
+                let setup = LabScanTiming.setup(
+                    for: stock,
+                    sceneHighlightStops: reexposesFilm ? options.sceneHighlightStops : nil,
+                    sceneMedianStops: reexposesFilm ? options.sceneToneStops?.x : nil,
+                    exposureEV: options.exposureEV,
+                    scanExposure: activeScreenEV,
+                    keys: options.screenCMY,
+                    reexposesFilm: reexposesFilm)
+                let masking = baseMasking * setup.scale
+                let xMids = (0..<3).map { c in
+                    baseMids[c] + paper.exposureDirection * setup.print[c]
+                }
+                let logExposures = SIMD3(repeating: filmStop * perStop + setup.shift) + setup.keys
+                let relative = LabScanTiming.reads(
+                    for: stock, logExposures: logExposures, bleachBypass: options.bleachBypass)
+                let act = SIMD3<Float>((0..<3).map { c in
+                    let d = curves[c].density(
+                        logExposure: xMids[c] + masking[c] * paper.exposureDirection * relative[c])
+                        - curves[c].dMin
+                    return min(max(d / paperRanges[c], 0), 1)
+                })
+                return luma(paperOutput.sample(act))
+
+            case let .physicalPrint(callier, silverCallier, bleach, dMin, basis,
+                                    midDensityScaled, midSilver, tungstenMidEnergy,
+                                    tungstenCastOffset, defaultIllumination, defaultCastOffset,
+                                    curves, paperRanges, baseMids, contrastScale, paperOutput):
+                let activePrinter = PrinterProfile.resolved(
+                    printer ?? options.printer, stock: stock, paper: paper)
+                let activeLights = PrinterLights.resolved(
+                    printerLights ?? options.printerLights, stock: stock, paper: paper)
+                let sampleRaw = (0..<3).map {
+                    stock.developedDensity(layer: $0, logExposure: filmStop * perStop)
+                }
+                let sampleDensity = (basis?(sampleRaw) ?? sampleRaw).map { $0 * callier }
+                let sampleSilver = silverCallier * SpectralRuntime.retainedSilverDensity(
+                    sampleRaw, dMin: dMin, fraction: bleach)
+
+                let lamp: [Float]
+                let midEnergy: SIMD3<Float>
+                let castOffset: SIMD3<Float>
+                let masking: [Float]
+                if let activePrinter {
+                    lamp = activePrinter.filteredSpectrum
+                    midEnergy = tungstenMidEnergy
+                    castOffset = tungstenCastOffset
+                    // `FilmEngine` uses unit contrast whenever a simulated printer is active.
+                    masking = [1, 1, 1]
+                } else {
+                    let illum: (lamp: [Float], referenceEnergy: SIMD3<Float>)
+                    if printerLights != nil {
+                        illum = SpectralRuntime.printingIllumination(
+                            stock: stock, paper: paper, density: midDensityScaled,
+                            dyes: stock.spectralProfile.imageDyeDensity,
+                            neutralDensity: midSilver, densityScale: callier,
+                            lights: activeLights)
+                        castOffset = SpectralRuntime.referenceCastOffset(
+                            midEnergy: illum.referenceEnergy, stock: stock, paper: paper)
+                    } else {
+                        illum = defaultIllumination
+                        castOffset = defaultCastOffset
+                    }
+                    lamp = illum.lamp
+                    midEnergy = illum.referenceEnergy
+                    masking = contrastScale
+                }
+
+                let sampleEnergy = SpectralRuntime.paperExposure(
+                    density: sampleDensity, stock: stock, lamp: lamp,
+                    paperSensitivity: paper.sensitivity,
+                    neutralDensity: sampleSilver, densityScale: callier)
+                let relative = SIMD3(
+                    log10(max(sampleEnergy.x, 1e-12) / max(midEnergy.x, 1e-12)),
+                    log10(max(sampleEnergy.y, 1e-12) / max(midEnergy.y, 1e-12)),
+                    log10(max(sampleEnergy.z, 1e-12) / max(midEnergy.z, 1e-12))) + castOffset
+
+                var xMids = baseMids
+                if let activePrinter, activePrinter.exposureEV != 0 {
+                    let shift = paper.exposureDirection * activePrinter.exposureEV * perStop
+                    xMids = xMids.map { $0 + shift }
+                }
+                let act = SIMD3<Float>((0..<3).map { c in
+                    let d = curves[c].density(
+                        logExposure: xMids[c] + masking[c] * paper.exposureDirection * relative[c])
+                        - curves[c].dMin
+                    return min(max(d / paperRanges[c], 0), 1)
+                })
+                let rgb = paperOutput.sample(act)
+                if stock.isMonochrome {
+                    return (max(rgb.x, 0) + max(rgb.y, 0) + max(rgb.z, 0)) / 3
+                }
+                return luma(rgb)
+            }
+        }
+
+        /// Inverts `luminance(filmStop:)` via bisection on `-10...10` stops.
+        func invertStop(targetLuminance: Float) -> Float {
+            var lo: Float = -10, hi: Float = 10
+            let loLuma = luminance(filmStop: lo)
+            let hiLuma = luminance(filmStop: hi)
+            let increasing = hiLuma >= loLuma
+            for _ in 0..<32 {
+                let mid = (lo + hi) * 0.5
+                let luma = luminance(filmStop: mid)
+                if increasing {
+                    if luma < targetLuminance { lo = mid } else { hi = mid }
+                } else {
+                    if luma > targetLuminance { lo = mid } else { hi = mid }
+                }
+            }
+            return (lo + hi) * 0.5
+        }
     }
 
     // MARK: - Numerical Helpers
 
-    private static func estimateLabScanPatchStop(
-        targetGreen: Float,
-        stock: FilmStock,
-        paper: PrintPaper,
-        options: FotufilmEngine.Options,
-        paperOutput: SpectralLUT
+    /// Inverts `grade.apply(SIMD3(repeating: x), in: space)` on Display P3 luminance via bisection.
+    private static func invertGradeLuminance(
+        outputLuminance: Float,
+        grade: ColorGrade,
+        space: ColorGrade.Space
     ) -> Float {
-        let _ = paperOutput
-        return invertNeutralPrintStop(targetLuminance: targetGreen, stock: stock, paper: paper,
-                                      options: options)
-    }
-
-    private static func estimateNeutralStop(
-        forGreen targetGreen: Float,
-        stock: FilmStock,
-        paper: PrintPaper,
-        options: FotufilmEngine.Options,
-        tables: SpectralPipelineTables
-    ) -> Float {
-        let _ = tables
-        return invertNeutralPrintStop(targetLuminance: targetGreen, stock: stock, paper: paper,
-                                      options: options)
+        let w = ColorScience.displayP3LuminanceWeights
+        func eval(_ x: Float) -> Float {
+            let g = grade.apply(SIMD3(repeating: x), in: space)
+            return w.0 * max(g.x, 0) + w.1 * max(g.y, 0) + w.2 * max(g.z, 0)
+        }
+        var lo: Float = 0, hi: Float = max(outputLuminance * 4, 2)
+        while eval(hi) < outputLuminance && hi < 64 { hi *= 2 }
+        if outputLuminance <= eval(0) { return 0 }
+        for _ in 0..<32 {
+            let mid = (lo + hi) * 0.5
+            if eval(mid) < outputLuminance { lo = mid } else { hi = mid }
+        }
+        return (lo + hi) * 0.5
     }
 
     /// Damped 3x3 Gauss-Newton inversion of `evaluate(x) == target` in log-RGB space.
