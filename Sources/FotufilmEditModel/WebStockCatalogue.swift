@@ -30,9 +30,11 @@ public enum WebStockCatalogue {
                          // A negative's film is given more exposure where its shadows sit on
                          // the base.
                          if !stock.isReversal, !stock.isReflectionPrint { meter["placesFilm"] = true }
-                         if DigitalReferenceStyle.autoLevelsColourRead(for: stock, stops: 0) != nil {
-                             meter["reads"] = stops.map {
-                                 DigitalReferenceStyle.autoLevelsColourRead(for: stock, stops: $0)!
+                         if DigitalReferenceStyle.autoLevelsColourRead(for: stock, channel: 1, stops: 0) != nil {
+                             meter["reads"] = stops.map { stop -> [Float] in
+                                 [DigitalReferenceStyle.autoLevelsColourRead(for: stock, channel: 0, stops: stop)!,
+                                  DigitalReferenceStyle.autoLevelsColourRead(for: stock, channel: 1, stops: stop)!,
+                                  DigitalReferenceStyle.autoLevelsColourRead(for: stock, channel: 2, stops: stop)!]
                              }
                          }
                          conversion["meter"] = meter

@@ -668,15 +668,10 @@ public enum SpectralRuntime {
         var cineonScan = false
         if paper.readsLayersDirectly(for: stock) {
             let reading = screenReading(for: stock)
-            // The same film-base black a colour negative gets at a reference exposure.
-            let shadowScale = screenShadowScale(stock: stock, paper: paper,
-                                                digitalReference: digitalReference)
             printing = buildLUT { p in
-                let read = SIMD3(interpolate(reading[0], at: p.x),
-                                 interpolate(reading[1], at: p.y),
-                                 interpolate(reading[2], at: p.z))
-                return SIMD3((0..<3).map {
-                    DigitalReferenceReceiver.stretchShadows(read[$0], scale: shadowScale) })
+                SIMD3(interpolate(reading[0], at: p.x),
+                      interpolate(reading[1], at: p.y),
+                      interpolate(reading[2], at: p.z))
             }
         } else {
             let dMin = stock.curves.map(\.dMin)
@@ -737,11 +732,6 @@ public enum SpectralRuntime {
             }
             let relativeEnergy = energyReader(receiverBands)
             cineonScan = paper.deliversCodeValues
-            // Digital Reference at a reference exposure carries the film base to display
-            // black by stretching only the shadow side of the read, so the stock's highlight
-            // contrast stays its own. The graded styles level the whole read in the kernel.
-            let shadowScale = screenShadowScale(stock: stock, paper: paper,
-                                                digitalReference: digitalReference)
             let screenRead = paper == .screen ? screenReader(
                 stock: stock, bands: receiverBands, relativeEnergy: relativeEnergy,
                 paperRelativeEnergy: { energyReader(.paper) }) : relativeEnergy
@@ -750,9 +740,7 @@ public enum SpectralRuntime {
                 read: screenRead)
             printing = buildDensityLUT(stock: stock) { density in
                 guard paper == .screen else { return relativeEnergy(density) }
-                let read = toeBalance(screenRead(density))
-                return SIMD3((0..<3).map {
-                    DigitalReferenceReceiver.stretchShadows(read[$0], scale: shadowScale) })
+                return toeBalance(screenRead(density))
             }
         }
 
@@ -2326,14 +2314,6 @@ public enum SpectralRuntime {
         }
     }
 
-    static func screenShadowScale(stock: FilmStock, paper: PrintPaper,
-                                  digitalReference: DigitalReferenceStyle) -> Float {
-        guard paper == .screen, !stock.isReversal,
-              digitalReference == .referenceExposure else { return 1 }
-        return DigitalReferenceReceiver.referenceBaseTarget(for: stock)
-            / DigitalReferenceReceiver.baseRead(for: stock)
-    }
-
     /// A transparent positive as Digital Reference reads it: the direct view's own spectral
     /// transmittance with its mid-grey balanced to 18%, and the two readings the levelled styles
     /// place — the clear base and the neutral wedge. Cached per stock; the tables and the
@@ -2820,8 +2800,6 @@ extension SpectralRuntime {
         var xMids = paper.printExposureMidpoints(for: stock, digitalReference: digitalReference)
         var masking = stock.printingContrastScale(correction: printCorrection,
                                                   paper: paper)
-        let shadowScale = screenShadowScale(stock: stock, paper: paper,
-                                            digitalReference: digitalReference)
         let toeBalance = screenToeBalance(
             stock: stock,
             digitalReference: paper == .screen && !paper.readsLayersDirectly(for: stock)
@@ -2848,15 +2826,12 @@ extension SpectralRuntime {
             if paper.readsLayersDirectly(for: stock) {
                 relative = SIMD3((0..<3).map { layer -> Float in
                     let exposure = stock.curves[layer].logExposure(density: density[layer])
-                    return DigitalReferenceReceiver.stretchShadows(
-                        neutralMid - neutralDensity(stock, exposure), scale: shadowScale)
+                    return neutralMid - neutralDensity(stock, exposure)
                 })
             } else {
                 relative = relativeEnergy(density)
                 if paper == .screen {
-                    let read = toeBalance(screenRead(density))
-                    relative = SIMD3((0..<3).map {
-                        DigitalReferenceReceiver.stretchShadows(read[$0], scale: shadowScale) })
+                    relative = toeBalance(screenRead(density))
                 }
             }
             let printed = (0..<3).map { channel in

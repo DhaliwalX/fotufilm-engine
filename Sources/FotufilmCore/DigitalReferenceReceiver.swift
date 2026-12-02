@@ -42,9 +42,18 @@ public enum DigitalReferenceStyle: String, CaseIterable, Sendable, Identifiable,
     /// over mid-grey and the graded contrast it prints at, for hosts that tabulate it. Nil where
     /// Auto Levels leaves the stock's colour alone.
     public static func autoLevelsColourRead(for stock: FilmStock, stops: Float) -> Float? {
-        guard DigitalReferenceReceiver.metersColour(stock) else { return nil }
+        autoLevelsColourRead(for: stock, channel: 1, stops: stops)
+    }
+
+    /// Per-record read Auto Levels balances a colour negative on, evaluating `channel`'s own
+    /// characteristic curve (0 = red, 1 = green, 2 = blue) at `stops` over mid-grey.
+    public static func autoLevelsColourRead(for stock: FilmStock, channel: Int,
+                                            stops: Float) -> Float? {
+        guard DigitalReferenceReceiver.metersColour(stock), (0..<3).contains(channel) else {
+            return nil
+        }
         return DigitalReferenceReceiver.gradedBaseRead / DigitalReferenceReceiver.baseRead(for: stock)
-            * DigitalReferenceReceiver.read(for: stock, stops: stops)
+            * DigitalReferenceReceiver.read(for: stock, channel: channel, stops: stops)
     }
 
     /// Auto Levels' metering rule, for hosts that meter it on their own GPU as
@@ -244,11 +253,16 @@ enum DigitalReferenceReceiver {
         return curve.logExposure(density: curve.dMax - 0.03) - anchor
     }
 
-    /// Shadow-side stretch for `.referenceExposure`: 1 at the anchor, `scale` well below it, C1 at
-    /// the join, so the highlight side is untouched and the base lands on the target.
-    static func stretchShadows(_ v: Float, scale: Float) -> Float {
-        guard v > 0 else { return v }
-        return v + (scale - 1) * v * (1 - exp(-v / 0.08))
+    /// Smooth shadow-side stretch from mid-grey (`v = 0`) to film base (`v = base`): C2 at the
+    /// anchor (`f'(0) = 1`, `f''(0) = 0`, eliminating the abrupt contrast jump across mid-grey),
+    /// converging to `scale * base` at the film base so blacks land on target.
+    static func stretchShadows(_ v: Float, base: Float, scale: Float) -> Float {
+        guard v > 0, base > 0, scale != 1 else { return v }
+        if scale <= 0.4 { return v * scale }
+        let width = 0.28 * base
+        let norm = 1 - exp(-(base / width) * (base / width))
+        let ratio = v / width
+        return v + (scale - 1) * v * (1 - exp(-ratio * ratio)) / norm
     }
 
     /// The stock's base-to-mid-grey distance on the green record, which is what the receiver reads
@@ -265,12 +279,19 @@ enum DigitalReferenceReceiver {
 
     /// Receiver read at a scene exposure `stops` over mid-grey: denser negative, less light.
     static func read(for stock: FilmStock, stops: Float) -> Float {
+        read(for: stock, channel: 1, stops: stops)
+    }
+
+    /// Per-record receiver read at a scene exposure `stops` over mid-grey: denser negative, less
+    /// light. Evaluates `channel`'s own curve so records with different gammas or toes balance on
+    /// their own response.
+    static func read(for stock: FilmStock, channel: Int, stops: Float) -> Float {
         guard !stock.isMonochrome else {
             return SpectralRuntime.neutralDensity(stock, 0)
                 - SpectralRuntime.neutralDensity(stock, stops * log10(2))
         }
-        let green = stock.curves[1]
-        return green.density(logExposure: 0) - green.density(logExposure: stops * log10(2))
+        let record = stock.curves[channel]
+        return record.density(logExposure: 0) - record.density(logExposure: stops * log10(2))
     }
 
     // MARK: Graded curve
@@ -499,13 +520,16 @@ enum DigitalReferenceReceiver {
                                 exposureEV: Float = 0) -> SIMD3<Float> {
         guard metersColour(stock), let medians = channelMedians,
               medians.x.isFinite, medians.y.isFinite, medians.z.isFinite else { return .zero }
-        let read = { DigitalReferenceStyle.autoLevelsColourRead(for: stock, stops: $0) ?? 0 }
         let green = medians.y - exposureEV
-        func shift(_ median: Float) -> Float {
+        func shift(_ channel: Int, _ median: Float) -> Float {
+            let read = {
+                DigitalReferenceStyle.autoLevelsColourRead(for: stock, channel: channel, stops: $0)
+                    ?? 0
+            }
             let cast = min(max(median - exposureEV - green, -autoColourReach), autoColourReach)
             return read(green) - read(green + cast)
         }
-        return autoColourShare * SIMD3(shift(medians.x), 0, shift(medians.z))
+        return autoColourShare * SIMD3(shift(0, medians.x), 0, shift(2, medians.z))
     }
 
     /// Whether `.autoLevels` balances this stock's colour, and so meters each record.
@@ -733,10 +757,11 @@ enum DigitalReferenceReceiver {
 
     /// The log exposure the screen conversion's exposure adds to every read, in the paper
     /// mid-point slots, for a change of `stops` in what mid-grey displays at. A positive's
-    /// levelled density is its own, so a stop is a stop. A negative's read is amplified by the
-    /// curve it prints through, whose slope at the anchor depends on the style, the grade and
-    /// the stock's own curve, so the read that moves mid-grey by exactly the stated stops is
-    /// solved on that curve rather than guessed from its nominal gamma. Lighter is less density.
+    /// levelled density is its own, so a stop is a stop. A negative's read is calibrated by a
+    /// one-stop step around mid-grey on the active curve and scaled linearly in `stops`, so large
+    /// lifts (e.g. re-timing an underexposed negative by +2 to +3 stops) roll naturally into the
+    /// highlight shoulder instead of chasing an unreachable target past paper white. Lighter is
+    /// less density.
     static func exposureShift(stops: Float, stock: FilmStock, style: DigitalReferenceStyle,
                               grade: Float) -> Float {
         guard stops != 0 else { return 0 }
@@ -749,14 +774,20 @@ enum DigitalReferenceReceiver {
             return rgb(density: SIMD3(repeating: density), style: style, stock: stock,
                        grade: grade).y
         }
-        let target = output(0) * exp2(stops)
-        // Output falls as the read rises; bisect the read for the target.
-        var low: Float = -3, high: Float = 3
-        for _ in 0..<40 {
-            let mid = (low + high) / 2
-            if output(mid) > target { low = mid } else { high = mid }
+        func solve(target: Float) -> Float {
+            // Output falls as the read rises; bisect the read for the target.
+            var low: Float = -3, high: Float = 3
+            for _ in 0..<40 {
+                let mid = (low + high) / 2
+                if output(mid) > target { low = mid } else { high = mid }
+            }
+            return (low + high) / 2
         }
-        return (low + high) / 2
+        let midGrey = output(0)
+        // Calibrate one stop in the requested direction where the curve is strictly interior,
+        // then scale linearly so multi-stop lifts/pulls stay proportional and never collapse.
+        let perStop = stops > 0 ? solve(target: midGrey * 2) : -solve(target: midGrey * 0.5)
+        return stops * perStop
     }
 
     /// Pre-curve `screenCMY` filtration that shifts mid-grey chromaticity by `balance`
@@ -805,14 +836,15 @@ enum DigitalReferenceReceiver {
         if style.usesGradedCurve {
             let val = (density - anchorDensity) / gradedReadPerVal + gradedAnchorVal
             let baseTarget = referenceBaseTarget(for: stock)
+            let anchor = referenceCurve.logExposure(density: referenceCurve.dMin + anchorDensity)
+            let floor = pow(10, -(referenceCurve.dMax - referenceCurve.dMin)) as Float
             func mixed(_ relative: Float, _ value: Float) -> Float {
                 let highlight = gradedTransmittance(val: value, grade: grade)
-                let anchor = referenceCurve.logExposure(density: referenceCurve.dMin + anchorDensity)
                 let graded = gradedShadowRead(relative, black: gradedBaseRead, grade: grade)
-                let shadowRead = stretchShadows(graded, scale: baseTarget / gradedBaseRead)
+                let shadowRead = stretchShadows(graded, base: gradedBaseRead,
+                                                scale: baseTarget / gradedBaseRead)
                 let shadowDensity = referenceCurve.density(logExposure: anchor + shadowRead)
                     - referenceCurve.dMin
-                let floor = pow(10, -(referenceCurve.dMax - referenceCurve.dMin)) as Float
                 let shadow = max((pow(10, -shadowDensity) - floor) / (1 - floor), 0)
                 // C1 blend through mid-grey: the graded highlight shoulder over film-base blacks.
                 let t = min(max((relative + 0.04) / 0.08, 0), 1)
@@ -839,10 +871,25 @@ enum DigitalReferenceReceiver {
             return SIMD3(mixed(relative.x, val.x), mixed(relative.y, val.y),
                          mixed(relative.z, val.z))
         }
-        let floor = pow(10, -(referenceCurve.dMax - referenceCurve.dMin)) as Float
-        let t = SIMD3(pow(10, -density.x), pow(10, -density.y), pow(10, -density.z))
-        let c = (t - floor) / (1 - floor)
-        return SIMD3(max(c.x, 0), max(c.y, 0), max(c.z, 0))
+        // Carry film-base shadows to display black after screen exposure and CMY filtration,
+        // leaving re-timed underexposed midtones unstretched and highlights untouched.
+        let range = referenceCurve.dMax - referenceCurve.dMin
+        let floor = pow(10, -range) as Float
+        let anchor = referenceCurve.logExposure(density: referenceCurve.dMin + anchorDensity)
+        let base = baseRead(for: stock)
+        let scale = referenceBaseTarget(for: stock) / base
+        func referenceChannel(_ netDensity: Float) -> Float {
+            var d = netDensity
+            if d > anchorDensity, scale != 1 {
+                if d >= range - 1e-5 { return 0 }
+                let relative = referenceCurve.logExposure(density: referenceCurve.dMin + d) - anchor
+                let stretched = stretchShadows(relative, base: base, scale: scale)
+                d = referenceCurve.density(logExposure: anchor + stretched) - referenceCurve.dMin
+            }
+            return max((pow(10, -d) - floor) / (1 - floor), 0)
+        }
+        return SIMD3(referenceChannel(density.x), referenceChannel(density.y),
+                     referenceChannel(density.z))
     }
 }
 
