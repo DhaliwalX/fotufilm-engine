@@ -6,12 +6,12 @@ import FotufilmCore
 #endif
 import FotufilmHalide
 
-private func outputTransferFeature(
-    _ transfer: FilmOutputTransform.Transfer, realtime: Bool
+func outputTransferFeature(
+    _ transfer: FilmOutputTransform.Transfer?, realtime: Bool
 ) -> Int32 {
     guard realtime else { return 0 }
     switch transfer {
-    case .linear: return FilmEngineFeature.outputLinear
+    case .linear, .none: return FilmEngineFeature.outputLinear
     case .powerLaw: return FilmEngineFeature.outputPower
     case .logarithmic: return FilmEngineFeature.outputLog
     }
@@ -42,6 +42,26 @@ public final class FilmFrameStaging {
     /// before committing a replacement command buffer. Protected by `stagingLock`.
     fileprivate var activeQueueID: UInt = 0
     fileprivate var activeFence: MTLCommandBuffer?
+    /// Lazy GPU scratch buffers for GPU-resident Layered Transport (sized to `capacityPixels * 16`,
+    /// inheriting this staging slot's 2-slot queue-fence lifecycle and memory-pressure cleanup).
+    private var transportSum: MTLBuffer?
+    private var transportRecords: MTLBuffer?
+
+    fileprivate func borrowTransportSum() -> MTLBuffer? {
+        if let existing = transportSum { return existing }
+        let created = input.device.makeBuffer(length: capacityPixels * 16,
+                                              options: .storageModeShared)
+        transportSum = created
+        return created
+    }
+
+    fileprivate func borrowTransportRecords() -> MTLBuffer? {
+        if let existing = transportRecords { return existing }
+        let created = input.device.makeBuffer(length: capacityPixels * 16,
+                                              options: .storageModeShared)
+        transportRecords = created
+        return created
+    }
 
     fileprivate init?(device: MTLDevice, pixels: Int) {
         guard pixels > 0,
@@ -1230,8 +1250,12 @@ public final class HalideMetalFilmRenderer {
     @discardableResult
     public func developStaged(
         _ staging: FilmFrameStaging,
+        inputBuffer: MTLBuffer? = nil,
+        flipInputY: Bool = false,
+        inputStride: Int = 0,
         outputBuffer: MTLBuffer? = nil,
         flipOutputY: Bool = false,
+        outputStride: Int = 0,
         width: Int, height: Int,
         stock: FilmStock, options: FotufilmEngine.Options,
         outputTransform: inout FilmOutputTransform?,
@@ -1245,19 +1269,71 @@ public final class HalideMetalFilmRenderer {
     ) -> Bool {
         precondition(width > 0 && height > 0)
         let pixels = width * height
+        let effInStride = max(inputStride, width)
+        let effOutStride = max(outputStride, width)
         guard staging.capacityPixels >= pixels,
               Self.developsInOnePass(width: width, height: height) else { return false }
+        if let inputBuffer {
+            guard inputBuffer.length >= ((height - 1) * effInStride + width) * 16 else { return false }
+        }
         if let outputBuffer {
-            guard outputBuffer.length >= pixels * 16 else { return false }
+            guard outputBuffer.length >= ((height - 1) * effOutStride + width) * 16 else { return false }
         }
         if !noFilm, options.transportConstruction(for: stock) != nil {
-            guard outputBuffer == nil, shouldContinue?() != false else { return false }
+            guard shouldContinue?() != false else { return false }
+            let cancelled = { shouldContinue.map { !$0() } ?? false }
+            if LayeredMetalTransport.canProcessOnDevice(stock: stock, options: options,
+                                                        realtime: realtime),
+               let sumBuffer = staging.borrowTransportSum() {
+                let targetOutput = outputBuffer ?? staging.developedBuffer
+                let targetFlipY = flipOutputY && outputBuffer != nil
+                let targetStride = outputBuffer != nil ? effOutStride : width
+                let recordsBuffer: MTLBuffer? = outputBuffer != nil
+                    ? staging.developedBuffer
+                    : staging.borrowTransportRecords()
+                if let recordsBuffer {
+                    do {
+                        var plain = stock; plain.layeredTransport = nil
+                        var measuredInvocation = try FilmEngineInvocation(
+                            validating: plain, options: options.withoutLayeredTransport,
+                            width: width, height: height, frameIndex: frameIndex)
+                        if measuredInvocation.sceneMeteringActive {
+                            let scenePtr = staging.scenePixels
+                            let sceneHandle = staging.inputHandle
+                            guard measureWholeFrame(
+                                &measuredInvocation, width: width, height: height, bandRows: height,
+                                cancelled: cancelled, progress: progress,
+                                band: { rows in UnsafePointer(scenePtr + rows.lowerBound * width * 4) },
+                                deviceBand: { _ in sceneHandle })
+                            else { return false }
+                        }
+                        if cancelled() { return false }
+                        try LayeredMetalTransport.processMetalBuffers(
+                            sceneBuffer: staging.sceneBuffer,
+                            sumBuffer: sumBuffer,
+                            recordsBuffer: recordsBuffer,
+                            outputBuffer: targetOutput,
+                            flipOutputY: targetFlipY,
+                            outputStride: targetStride,
+                            width: width, height: height,
+                            stock: stock, options: options, frameIndex: frameIndex,
+                            invocation: measuredInvocation,
+                            realtime: realtime,
+                            outputTransform: &outputTransform)
+                        return true
+                    } catch {
+                        print(error.localizedDescription)
+                        return false
+                    }
+                }
+            }
+            guard outputBuffer == nil, fotufilm_halide_metal_host_queue_active() == 0 else { return false }
             let source = Array(UnsafeBufferPointer(start: staging.scenePixels, count: width*height*4))
             do {
                 // Encoded as `carriesOutputTransform` promised, as the streaming road encodes.
                 let result = try LayeredMetalTransport.process(source, width: width, height: height,
                     stock: stock, options: options, frameIndex: frameIndex,
-                    outputTransform: &outputTransform)
+                    realtime: realtime, outputTransform: &outputTransform)
                 guard shouldContinue?() != false else { return false }
                 result.withUnsafeBufferPointer { staging.developedPixels.update(from: $0.baseAddress!, count: $0.count) }
                 return true
@@ -1298,7 +1374,16 @@ public final class HalideMetalFilmRenderer {
         let directBuffer = (wantedOutputTransform && outputTransform == nil) ? nil : outputBuffer
 
         let scene = staging.scenePixels
-        let inputHandle = staging.inputHandle
+        let directIn = inputBuffer
+        let needsHostMeasure = invocation.sceneMeteringActive
+            || (invocation.featureMask & FilmEngineFeature.flare != 0
+                && invocation.featureMask & FilmEngineFeature.flareMeasure == 0)
+        if directIn != nil, needsHostMeasure, (flipInputY || effInStride > width) {
+            return false
+        }
+        let inputHandle: UInt64 = directIn.map {
+            UInt64(UInt(bitPattern: Unmanaged.passUnretained($0 as AnyObject).toOpaque()))
+        } ?? staging.inputHandle
         guard measureWholeFrame(
             &invocation, width: width, height: height, bandRows: height,
             cancelled: cancelled, progress: progress,
@@ -1311,17 +1396,26 @@ public final class HalideMetalFilmRenderer {
         if cancelled() { return false }
         progress?(.developing(index: 0, count: 1))
 
-        return withExtendedLifetime(directBuffer) {
+        return withExtendedLifetime((directIn, directBuffer)) {
             let outputHandle: UInt64 = directBuffer.map {
                 UInt64(UInt(bitPattern: Unmanaged.passUnretained($0 as AnyObject).toOpaque()))
             } ?? staging.outputHandle
-            let doFlip = flipOutputY && directBuffer != nil
-            if doFlip {
-                fotufilm_halide_metal_set_io_flip(0, 1, Int32(height))
+            let doFlipIn = flipInputY && directIn != nil
+            let inStrideArg: Int32 = directIn != nil ? Int32(effInStride) : 0
+            let doFlipOut = flipOutputY && directBuffer != nil
+            let outStrideArg: Int32 = directBuffer != nil ? Int32(effOutStride) : 0
+            let needLayout = doFlipIn || inStrideArg > Int32(width)
+                || doFlipOut || outStrideArg > Int32(width)
+            if needLayout {
+                fotufilm_halide_metal_set_io_layout(
+                    0, 0,
+                    doFlipIn ? 1 : 0, inStrideArg,
+                    doFlipOut ? 1 : 0, outStrideArg,
+                    Int32(height))
             }
             defer {
-                if doFlip {
-                    fotufilm_halide_metal_set_io_flip(0, 0, 0)
+                if needLayout {
+                    fotufilm_halide_metal_set_io_layout(0, 0, 0, 0, 0, 0, 0)
                 }
             }
             return invocation.configuration.withUnsafeBufferPointer { configuration in
@@ -1345,15 +1439,17 @@ public final class HalideMetalFilmRenderer {
         _ staging: FilmFrameStaging,
         from sourceBuffer: MTLBuffer? = nil,
         flipInputY: Bool = false,
+        inputStride: Int = 0,
         skipReport: Bool = false,
         width: Int, height: Int,
         transform: FilmInputTransform, realtime: Bool = false
     ) -> FilmDecodeReport? {
         precondition(width > 0 && height > 0)
         let pixels = width * height
+        let effStride = max(inputStride, width)
         guard staging.capacityPixels >= pixels else { return nil }
         if let sourceBuffer {
-            guard sourceBuffer.length >= pixels * 16 else { return nil }
+            guard sourceBuffer.length >= ((height - 1) * effStride + width) * 16 else { return nil }
         }
         return withExtendedLifetime(sourceBuffer) {
             let inputHandle: UInt64 = sourceBuffer.map {
@@ -1361,12 +1457,15 @@ public final class HalideMetalFilmRenderer {
             } ?? staging.outputHandle
             return decoded(width: width, rows: height, transform: transform,
                            skipReport: skipReport) { report, parameters in
-                if flipInputY {
-                    fotufilm_halide_metal_set_io_flip(1, 0, Int32(height))
+                let needLayout = flipInputY || (sourceBuffer != nil && effStride > width)
+                if needLayout {
+                    fotufilm_halide_metal_set_io_layout(
+                        flipInputY ? 1 : 0, sourceBuffer != nil ? Int32(effStride) : 0,
+                        0, 0, 0, 0, Int32(height))
                 }
                 defer {
-                    if flipInputY {
-                        fotufilm_halide_metal_set_io_flip(0, 0, 0)
+                    if needLayout {
+                        fotufilm_halide_metal_set_io_layout(0, 0, 0, 0, 0, 0, 0)
                     }
                 }
                 let decode = realtime ? fotufilm_halide_metal_decode_rows_realtime
@@ -1474,7 +1573,8 @@ public final class HalideMetalFilmRenderer {
         // Layered Transport encodes in the development of its records.
         if layered {
             return options.stage != .texture && LayeredMetalTransport.encodes(
-                invocation.featureMask & ~LayeredTransportRenderer.continuationClears)
+                invocation.featureMask & ~LayeredTransportRenderer.continuationClears,
+                realtime: realtime)
         }
         var mask = invocation.featureMask
         mask |= FilmEngineFeature.floatIO
@@ -1488,12 +1588,13 @@ public final class HalideMetalFilmRenderer {
     }
 
     /// Whether `developStaged` develops this frame in the kernels, from device buffers into
-    /// device buffers. Layered Transport does not: it develops its records on the host, reading
-    /// the staged scene and writing the developed frame through their CPU views, so its frame
-    /// cannot be left encoded on a queue for later.
+    /// device buffers. Full-stage Layered Transport without lens flare/diffusion stays on GPU
+    /// device buffers; texture-stage or lens-optics Layered Transport falls back to CPU mirrors.
     public func developsOnDevice(stock: FilmStock, options: FotufilmEngine.Options,
-                                 noFilm: Bool = false) -> Bool {
+                                 realtime: Bool = false, noFilm: Bool = false) -> Bool {
         noFilm || options.transportConstruction(for: stock) == nil
+            || LayeredMetalTransport.canProcessOnDevice(stock: stock, options: options,
+                                                        realtime: realtime)
     }
 
     /// Returns false for density output because host colour transforms apply only to light.
@@ -1554,6 +1655,60 @@ public final class HalideMetalFilmRenderer {
             let skipped = rows.lowerBound - bufferRow
             let measuredRows = rows.upperBound - bufferRow
             precondition(skipped >= 0 && measuredRows * gridWidth <= cellSums.count)
+            if measurement.metersColour {
+                // Auto Levels meters luma + each colour record in one batched GPU command buffer
+                // and synchronization point instead of 4 sequential CPU-GPU round trips.
+                let cfgCount = invocation.configuration.count
+                let passFloats = measuredRows * gridWidth
+                let offset = FilmEngineInvocation.whiteBalanceOffset
+                let balance = SIMD3(invocation.configuration[offset],
+                                    invocation.configuration[offset + 1],
+                                    invocation.configuration[offset + 2])
+                var allConfigs = [Float](repeating: 0, count: 4 * cfgCount)
+                for pass in 0..<4 {
+                    allConfigs.replaceSubrange(pass * cfgCount..<(pass + 1) * cfgCount,
+                                               with: invocation.configuration)
+                }
+                for channel in 0..<3 {
+                    let iso = ToneBaseMeasurement.channelMeteringBalance(balance, channel: channel)
+                    let base = (channel + 1) * cfgCount + offset
+                    allConfigs[base] = iso[0]
+                    allConfigs[base + 1] = iso[1]
+                    allConfigs[base + 2] = iso[2]
+                }
+                var allOuts = [Float](repeating: 0, count: 4 * passFloats)
+                let batched = allOuts.withUnsafeMutableBufferPointer { outsBuf in
+                    allConfigs.withUnsafeBufferPointer { cfgsBuf in
+                        var outs: [UnsafeMutablePointer<Float>?] = (0..<4).map {
+                            outsBuf.baseAddress!.advanced(by: $0 * passFloats)
+                        }
+                        var cfgs: [UnsafePointer<Float>?] = (0..<4).map {
+                            cfgsBuf.baseAddress!.advanced(by: $0 * cfgCount)
+                        }
+                        return fotufilm_halide_metal_measure_tone_rows_batch(
+                            handle, handle == 0 ? host : nil,
+                            &outs, &cfgs, 4,
+                            Int32(gridWidth), Int32(width),
+                            Int32(measuredRows)) == 0
+                    }
+                }
+                if batched {
+                    allOuts.withUnsafeBufferPointer { outsBuf in
+                        let base = outsBuf.baseAddress!
+                        measurement.add(cellRowSums: base + skipped * gridWidth, rows: rows)
+                        for channel in 0..<3 {
+                            measurement.add(
+                                channel: channel,
+                                cellRowSums: base + (channel + 1) * passFloats + skipped * gridWidth,
+                                rows: rows)
+                        }
+                    }
+                    return true
+                }
+                guard let host else { return false }
+                measurement.add(linearRGBA: host + skipped * width * 4, rows: rows)
+                return true
+            }
             let onDevice = cellSums.withUnsafeMutableBufferPointer { out in
                 invocation.configuration.withUnsafeBufferPointer { configuration in
                     fotufilm_halide_metal_measure_tone_rows(
@@ -1566,33 +1721,6 @@ public final class HalideMetalFilmRenderer {
                 cellSums.withUnsafeBufferPointer {
                     measurement.add(cellRowSums: $0.baseAddress! + skipped * gridWidth,
                                     rows: rows)
-                }
-                // Auto Levels meters each record alone through the same kernel, handed a white
-                // balance that weighs that record and zeroes the other two.
-                guard measurement.metersColour else { return true }
-                let offset = FilmEngineInvocation.whiteBalanceOffset
-                let balance = SIMD3(invocation.configuration[offset],
-                                    invocation.configuration[offset + 1],
-                                    invocation.configuration[offset + 2])
-                var configuration = invocation.configuration
-                for channel in 0..<3 {
-                    let isolated = ToneBaseMeasurement.channelMeteringBalance(balance,
-                                                                              channel: channel)
-                    for c in 0..<3 { configuration[offset + c] = isolated[c] }
-                    let measured = cellSums.withUnsafeMutableBufferPointer { out in
-                        configuration.withUnsafeBufferPointer { configuration in
-                            fotufilm_halide_metal_measure_tone_rows(
-                                handle, handle == 0 ? host : nil, out.baseAddress,
-                                Int32(gridWidth), Int32(width),
-                                Int32(measuredRows), configuration.baseAddress) == 0
-                        }
-                    }
-                    guard measured else { return false }
-                    cellSums.withUnsafeBufferPointer {
-                        measurement.add(channel: channel,
-                                        cellRowSums: $0.baseAddress! + skipped * gridWidth,
-                                        rows: rows)
-                    }
                 }
                 return true
             }
@@ -1739,9 +1867,10 @@ public final class HalideMetalFilmRenderer {
     private static let tileStagingLock = NSLock()
     nonisolated(unsafe) private static var idleTileStaging: TileStaging?
 
-    /// Drops every idle buffer the renderer keeps between renders: a frame's staging, and the
-    /// tile staging. For a host that wants its footprint back the moment an export ends —
-    /// nothing a later render needs is lost, only the time to allocate it again.
+    /// Drops every idle buffer the renderer keeps between renders: a frame's staging, the tile
+    /// staging, and the Halide Metal runtime's idle buffer pool. For a host (or OS memory pressure
+    /// event) that wants its footprint back — nothing a later render needs is lost, only the time
+    /// to allocate it again.
     public static func releaseIdleBuffers() {
         stagingLock.lock()
         stagingPool.removeAll()
@@ -1749,6 +1878,7 @@ public final class HalideMetalFilmRenderer {
         tileStagingLock.lock()
         idleTileStaging = nil
         tileStagingLock.unlock()
+        fotufilm_halide_metal_release_pool()
     }
 
     /// Borrows a per-render staging pair from the queue-fence-aware pool.

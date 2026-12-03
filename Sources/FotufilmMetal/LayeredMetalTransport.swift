@@ -8,6 +8,27 @@ import FotufilmCore
 /// Layered Transport on Metal: scene preparation and development through the shipping AOT entry
 /// points, and the transport through the Halide pipeline on Metal.
 public enum LayeredMetalTransport {
+    /// Whether this Layered Transport configuration can execute end-to-end on Metal device buffers
+    /// without visiting CPU memory (full stage, no lens flare/diffusion, at most one donor, AOT
+    /// Metal buffer wrapping, runtime MSL pack/alpha pipelines, and continuation variant available).
+    public static func canProcessOnDevice(stock: FilmStock,
+                                          options: FotufilmEngine.Options,
+                                          realtime: Bool = false) -> Bool {
+        guard fotufilm_transport_metal_buffers_available() == 1,
+              TransportBackend.metal.isAvailable,
+              options.transportConstruction(for: stock) != nil,
+              options.stage == .full,
+              stock.donorLayers.count <= 1,
+              stock.flare * max(0, options.flareScale) + options.lensFilters.addedVeilingGlare <= 0,
+              options.diffusionFilter == nil,
+              let device = MTLCreateSystemDefaultDevice(),
+              gpuKernelState(device) != nil
+        else { return false }
+        var check = (stock.isMonochrome ? FilmEngineFeature.monochrome : 0) | FilmEngineFeature.floatIO
+        if realtime { check |= FilmEngineFeature.realtime }
+        return fotufilm_halide_metal_variant_exists(check) == 1
+    }
+
     public static func process(_ pixels: [Float], width: Int, height: Int, stock: FilmStock,
                                options: FotufilmEngine.Options, frameIndex: UInt64 = 0,
                                invocation: FilmEngineInvocation? = nil, pixelPitchMM: Double? = nil) throws -> [Float] {
@@ -22,6 +43,7 @@ public enum LayeredMetalTransport {
     public static func process(_ pixels: [Float], width: Int, height: Int, stock: FilmStock,
                                options: FotufilmEngine.Options, frameIndex: UInt64 = 0,
                                invocation: FilmEngineInvocation? = nil, pixelPitchMM: Double? = nil,
+                               realtime: Bool = false,
                                outputTransform: inout FilmOutputTransform?) throws -> [Float] {
         guard pixels.count == width * height * 4, let model = options.transportConstruction(for: stock),
               TransportBackend.metal.isAvailable else { throw TransportError.backend("Metal transport unavailable") }
@@ -93,10 +115,13 @@ public enum LayeredMetalTransport {
         // record — so it encodes straight and the scene's alpha premultiplies below, on the
         // kernel's rule.
         var premultiplies = false
-        if var transform = outputTransform, encodes(continuation.featureMask) {
+        if realtime { continuation.featureMask |= FilmEngineFeature.realtime }
+        if var transform = outputTransform,
+           encodes(continuation.featureMask, transfer: transform.transfer, realtime: realtime) {
             premultiplies = transform.premultiplied
             transform.premultiplied = false
             continuation.featureMask |= FilmEngineFeature.encodeOut
+                | outputTransferFeature(transform.transfer, realtime: realtime)
             continuation.setOutputTransform(transform)
         } else {
             outputTransform = nil
@@ -116,6 +141,145 @@ public enum LayeredMetalTransport {
             }
         }
         return output
+    }
+
+    /// Executes Layered Transport end-to-end on Metal device buffers with zero CPU copies or
+    /// host-queue stalls: runs `TransportDomainPipeline` + all `TransportPipeline` components
+    /// into `sumBuffer`, packs planar records into `recordsBuffer`, develops directly into
+    /// `outputBuffer` (honouring `flipOutputY` and `outputStride`), and restores/premultiplies
+    /// `sceneBuffer`'s original alpha on the GPU.
+    public static func processMetalBuffers(
+        sceneBuffer: MTLBuffer,
+        sumBuffer: MTLBuffer,
+        recordsBuffer: MTLBuffer,
+        outputBuffer: MTLBuffer,
+        flipOutputY: Bool,
+        outputStride: Int,
+        width: Int, height: Int,
+        stock: FilmStock,
+        options: FotufilmEngine.Options,
+        frameIndex: UInt64 = 0,
+        invocation: FilmEngineInvocation? = nil,
+        pixelPitchMM: Double? = nil,
+        realtime: Bool = false,
+        outputTransform: inout FilmOutputTransform?
+    ) throws {
+        guard width > 0, height > 0,
+              let model = options.transportConstruction(for: stock),
+              canProcessOnDevice(stock: stock, options: options, realtime: realtime),
+              let gpuKernels = gpuKernelState(sceneBuffer.device)
+        else { throw TransportError.backend("GPU-resident Metal transport unavailable") }
+
+        let pixels = width * height
+        let stride = max(outputStride, width)
+        let plan = try LayeredTransportRenderer.prepareFrameComponents(
+            stock: stock, options: options, model: model,
+            width: width, height: height, frameIndex: frameIndex,
+            invocation: invocation, pixelPitchMM: pixelPitchMM)
+        guard sceneBuffer.length >= pixels * 16,
+              sumBuffer.length >= pixels * plan.channels * 4,
+              recordsBuffer.length >= pixels * 16,
+              outputBuffer.length >= ((height - 1) * stride + width) * 16
+        else { throw TransportError.invalid("Metal transport buffer too small") }
+
+        let sceneHandle = UInt64(UInt(bitPattern: Unmanaged.passUnretained(sceneBuffer as AnyObject).toOpaque()))
+        let sumHandle = UInt64(UInt(bitPattern: Unmanaged.passUnretained(sumBuffer as AnyObject).toOpaque()))
+        let recordsHandle = UInt64(UInt(bitPattern: Unmanaged.passUnretained(recordsBuffer as AnyObject).toOpaque()))
+        let outputHandle = UInt64(UInt(bitPattern: Unmanaged.passUnretained(outputBuffer as AnyObject).toOpaque()))
+
+        // 1) Transport exposure directly on GPU buffers (coalesced into active CB).
+        let transportStatus: Int32 = withExtendedLifetime((sceneBuffer, sumBuffer)) {
+            guard let first = plan.components.first?.head else {
+                // Degenerate zero-component frame: zero-fill sumBuffer via finish(deliver=1).
+                guard let frame = plan.invocation.configuration.withUnsafeBufferPointer({ cfg in
+                    fotufilm_transport_frame_begin_metal(
+                        sceneHandle, cfg.baseAddress, sumHandle,
+                        Int32(width), Int32(height), Int32(plan.channels))
+                }) else { return -3 }
+                return fotufilm_transport_frame_finish(frame, 1)
+            }
+            guard let frame = first.configuration.withUnsafeBufferPointer({ cfg in
+                fotufilm_transport_frame_begin_metal(
+                    sceneHandle, cfg.baseAddress, sumHandle,
+                    Int32(width), Int32(height), Int32(plan.channels))
+            }) else { return -3 }
+            var status: Int32 = 0
+            for (head, stencils) in plan.components where status == 0 {
+                status = head.configuration.withUnsafeBufferPointer { cfg in
+                    head.spectral.exposure.values.withUnsafeBufferPointer { lut in
+                        stencils.withUnsafeBufferPointer { st in
+                            fotufilm_transport_frame_add(
+                                frame, cfg.baseAddress, lut.baseAddress, st.baseAddress)
+                        }
+                    }
+                }
+            }
+            let finished = fotufilm_transport_frame_finish(frame, status == 0 ? 1 : 0)
+            return status == 0 ? finished : status
+        }
+        guard transportStatus == 0 else {
+            throw TransportError.backend("Metal transport frame failed (\(transportStatus))")
+        }
+
+        // 2) Pack planar sum -> interleaved RGBA records on GPU.
+        guard dispatchPack(gpuKernels, sum: sumBuffer, records: recordsBuffer,
+                           pixels: pixels, channels: plan.channels)
+        else {
+            throw TransportError.backend("Metal transport record pack failed")
+        }
+
+        // 3) Develop interleaved records directly into outputBuffer (straight alpha; original
+        //    scene alpha is restored and premultiplied in step 4).
+        var continuation = plan.continuation
+        continuation.featureMask |= FilmEngineFeature.floatIO
+        if realtime { continuation.featureMask |= FilmEngineFeature.realtime }
+        var premultiplies = false
+        if var transform = outputTransform,
+           encodes(continuation.featureMask, transfer: transform.transfer, realtime: realtime) {
+            premultiplies = transform.premultiplied
+            transform.premultiplied = false
+            continuation.featureMask |= FilmEngineFeature.encodeOut
+                | outputTransferFeature(transform.transfer, realtime: realtime)
+            continuation.setOutputTransform(transform)
+        } else {
+            outputTransform = nil
+        }
+
+        let needLayout = flipOutputY || stride > width
+        if needLayout {
+            fotufilm_halide_metal_set_io_layout(
+                0, 0, 0, 0,
+                flipOutputY ? 1 : 0, Int32(stride), Int32(height))
+        }
+        defer {
+            if needLayout {
+                fotufilm_halide_metal_set_io_layout(0, 0, 0, 0, 0, 0, 0)
+            }
+        }
+        let devStatus: Int32 = withExtendedLifetime((recordsBuffer, outputBuffer)) {
+            continuation.configuration.withUnsafeBufferPointer { config in
+                continuation.withSpectralPointers { exposure, film, paper in
+                    fotufilm_halide_metal_process_buffers_float(
+                        recordsHandle, outputHandle, Int32(width), Int32(height), 0, 0,
+                        config.baseAddress, exposure, film, paper,
+                        Int32(continuation.spectral.exposure.dimension),
+                        continuation.spectralCacheID, continuation.featureMask,
+                        continuation.seed)
+                }
+            }
+        }
+        guard devStatus == 0 else {
+            throw TransportError.backend("Metal transport develop failed (\(devStatus))")
+        }
+
+        // 4) Restore original scene alpha (and premultiply RGB if requested) on GPU.
+        guard dispatchRestoreAlpha(gpuKernels, scene: sceneBuffer, output: outputBuffer,
+                                   width: width, height: height,
+                                   flipOutputY: flipOutputY, outputStride: stride,
+                                   premultiply: premultiplies)
+        else {
+            throw TransportError.backend("Metal transport alpha restore failed")
+        }
     }
 
     /// The scene's light under a head invocation, as the three-channel grid LIGHT_OUT produces.
@@ -173,9 +337,167 @@ public enum LayeredMetalTransport {
     }
 
     /// Whether the build develops a Layered frame's records under `mask` with its encoding.
-    public static func encodes(_ mask: Int32) -> Bool {
-        fotufilm_halide_metal_variant_exists(
-            mask | FilmEngineFeature.floatIO | FilmEngineFeature.encodeOut) == 1
+    public static func encodes(_ mask: Int32,
+                               transfer: FilmOutputTransform.Transfer? = nil,
+                               realtime: Bool = false) -> Bool {
+        var check = mask | FilmEngineFeature.floatIO | FilmEngineFeature.encodeOut
+        if realtime {
+            check |= FilmEngineFeature.realtime | outputTransferFeature(transfer, realtime: true)
+        }
+        return fotufilm_halide_metal_variant_exists(check) == 1
+    }
+
+    private struct GPUKernelState {
+        let packPipeline: MTLComputePipelineState
+        let alphaPipeline: MTLComputePipelineState
+        let queue: MTLCommandQueue
+    }
+
+    private struct PackArgs {
+        var pixels: UInt32
+        var channels: UInt32
+    }
+
+    private struct AlphaArgs {
+        var width: UInt32
+        var height: UInt32
+        var outputStride: UInt32
+        var flipOutputY: UInt32
+        var premultiply: UInt32
+    }
+
+    private static let gpuKernelSource = """
+        #include <metal_stdlib>
+        using namespace metal;
+        static inline float sanitize_record(float v) {
+            uint u = as_type<uint>(v);
+            // Bit-pattern guard (immune to fast-math): keep only finite non-negative floats.
+            return ((u & 0x80000000u) == 0u && (u & 0x7f800000u) != 0x7f800000u) ? v : 0.0f;
+        }
+        struct PackArgs { uint pixels; uint channels; };
+        kernel void fotufilm_pack_transport_records(
+            device const float *sum [[buffer(0)]],
+            device float4 *records [[buffer(1)]],
+            constant PackArgs &args [[buffer(2)]],
+            uint idx [[thread_position_in_grid]]) {
+            if (idx >= args.pixels) return;
+            float r = sanitize_record(sum[idx]);
+            float g = sanitize_record(sum[args.pixels + idx]);
+            float b = sanitize_record(sum[2u * args.pixels + idx]);
+            float a = (args.channels == 4u) ? sanitize_record(sum[3u * args.pixels + idx]) : 1.0f;
+            records[idx] = float4(r, g, b, a);
+        }
+        struct AlphaArgs {
+            uint width; uint height; uint outputStride; uint flipOutputY; uint premultiply;
+        };
+        kernel void fotufilm_restore_transport_alpha(
+            device const float4 *scene [[buffer(0)]],
+            device float4 *output [[buffer(1)]],
+            constant AlphaArgs &args [[buffer(2)]],
+            uint2 at [[thread_position_in_grid]]) {
+            if (at.x >= args.width || at.y >= args.height) return;
+            float alpha = scene[at.y * args.width + at.x].w;
+            uint outY = (args.flipOutputY != 0u) ? (args.height - 1u - at.y) : at.y;
+            uint outIdx = outY * args.outputStride + at.x;
+            float4 px = output[outIdx];
+            if (args.premultiply != 0u && alpha != 1.0f) {
+                px.xyz *= alpha;
+            }
+            px.w = alpha;
+            output[outIdx] = px;
+        }
+        """
+
+    private static let gpuKernelLock = NSLock()
+    nonisolated(unsafe) private static var gpuKernelStates: [ObjectIdentifier: GPUKernelState?] = [:]
+
+    private static func gpuKernelState(_ device: MTLDevice) -> GPUKernelState? {
+        gpuKernelLock.lock()
+        defer { gpuKernelLock.unlock() }
+        let key = ObjectIdentifier(device)
+        if let cached = gpuKernelStates[key] { return cached }
+        let opts = MTLCompileOptions()
+        if #available(macOS 15.0, iOS 18.0, *) {
+            opts.mathMode = .safe
+        } else {
+            opts.fastMathEnabled = false
+        }
+        guard let library = try? device.makeLibrary(source: gpuKernelSource, options: opts),
+              let packFn = library.makeFunction(name: "fotufilm_pack_transport_records"),
+              let alphaFn = library.makeFunction(name: "fotufilm_restore_transport_alpha"),
+              let packPipeline = try? device.makeComputePipelineState(function: packFn),
+              let alphaPipeline = try? device.makeComputePipelineState(function: alphaFn),
+              let queue = device.makeCommandQueue()
+        else {
+            gpuKernelStates[key] = .some(nil)
+            return nil
+        }
+        let state = GPUKernelState(packPipeline: packPipeline, alphaPipeline: alphaPipeline, queue: queue)
+        gpuKernelStates[key] = state
+        return state
+    }
+
+    private static func dispatchPack(_ state: GPUKernelState, sum: MTLBuffer, records: MTLBuffer,
+                                     pixels: Int, channels: Int) -> Bool {
+        var args = PackArgs(pixels: UInt32(pixels), channels: UInt32(channels))
+        let tgWidth = min(pixels, state.packPipeline.maxTotalThreadsPerThreadgroup)
+        let grid = MTLSize(width: pixels, height: 1, depth: 1)
+        let tg = MTLSize(width: max(1, tgWidth), height: 1, depth: 1)
+        func encode(_ enc: MTLComputeCommandEncoder) {
+            enc.setComputePipelineState(state.packPipeline)
+            enc.setBuffer(sum, offset: 0, index: 0)
+            enc.setBuffer(records, offset: 0, index: 1)
+            enc.setBytes(&args, length: MemoryLayout<PackArgs>.size, index: 2)
+            enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+        }
+        if let rawEnc = fotufilm_halide_metal_host_compute_encoder(),
+           let enc = Unmanaged<AnyObject>.fromOpaque(rawEnc).takeUnretainedValue()
+               as? MTLComputeCommandEncoder {
+            encode(enc)
+            return true
+        }
+        guard let cb = state.queue.makeCommandBuffer(),
+              let enc = cb.makeComputeCommandEncoder() else { return false }
+        encode(enc)
+        enc.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        return cb.status == .completed
+    }
+
+    private static func dispatchRestoreAlpha(_ state: GPUKernelState, scene: MTLBuffer,
+                                             output: MTLBuffer, width: Int, height: Int,
+                                             flipOutputY: Bool, outputStride: Int,
+                                             premultiply: Bool) -> Bool {
+        var args = AlphaArgs(width: UInt32(width), height: UInt32(height),
+                             outputStride: UInt32(outputStride),
+                             flipOutputY: flipOutputY ? 1 : 0,
+                             premultiply: premultiply ? 1 : 0)
+        let across = min(width, state.alphaPipeline.threadExecutionWidth)
+        let tg = MTLSize(width: max(1, across),
+                         height: max(1, min(height, state.alphaPipeline.maxTotalThreadsPerThreadgroup / max(1, across))),
+                         depth: 1)
+        let grid = MTLSize(width: width, height: height, depth: 1)
+        func encode(_ enc: MTLComputeCommandEncoder) {
+            enc.setComputePipelineState(state.alphaPipeline)
+            enc.setBuffer(scene, offset: 0, index: 0)
+            enc.setBuffer(output, offset: 0, index: 1)
+            enc.setBytes(&args, length: MemoryLayout<AlphaArgs>.size, index: 2)
+            enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+        }
+        if let rawEnc = fotufilm_halide_metal_host_compute_encoder(),
+           let enc = Unmanaged<AnyObject>.fromOpaque(rawEnc).takeUnretainedValue()
+               as? MTLComputeCommandEncoder {
+            encode(enc)
+            return true
+        }
+        guard let cb = state.queue.makeCommandBuffer(),
+              let enc = cb.makeComputeCommandEncoder() else { return false }
+        encode(enc)
+        enc.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        return cb.status == .completed
     }
 
     /// The float develop of interleaved RGBA under an invocation.

@@ -19,6 +19,10 @@ struct fotufilm_transport_frame {
     Halide::Runtime::Buffer<float> domain, sum, configuration, lut, table;
     /// Whether a component has written the sum yet.
     bool written = false;
+    /// True when `sum` wraps a caller-owned GPU buffer (detached in finish, never copied to host).
+    bool wrapped_sum = false;
+    /// True when a Metal FrameScope was opened for this frame's lifetime.
+    bool scoped_metal = false;
 };
 
 namespace fotufilm::transport_frame {

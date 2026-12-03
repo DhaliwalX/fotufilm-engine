@@ -40,7 +40,7 @@ assert "Fotufilm AOT:" in (root / "1.trace").read_text(), "windowed path was not
 general = sorted((root / "0").glob("*.f32"))
 windowed = sorted((root / "1").glob("*.f32"))
 gated = sorted((root / "gated").glob("*.f32"))
-assert len(general) == len(windowed) == len(gated) == 82, "missing comparison frames"
+assert len(general) == len(windowed) == len(gated) == 86, "missing comparison frames"
 assert "for exactly its stages" in (root / "1.trace").read_text(), \
     "no twin compiled for exactly its stages was exercised"
 assert "for exactly its stages" not in (root / "gated.trace").read_text(), \

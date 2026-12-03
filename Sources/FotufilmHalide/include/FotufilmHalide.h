@@ -606,6 +606,13 @@ int32_t fotufilm_halide_metal_measure_tone_rows(
     int32_t grid_width, int32_t width, int32_t rows,
     const float *configuration);
 
+/// Batches `pass_count` (1..4) tone-row measurements over the same input buffer into a single
+/// GPU command buffer and synchronization point (e.g. Auto Levels luma + R/G/B metering).
+int32_t fotufilm_halide_metal_measure_tone_rows_batch(
+    uint64_t input_mtl_buffer, const float *input_rows,
+    float *const *rows_outs, const float *const *configurations,
+    int32_t pass_count, int32_t grid_width, int32_t width, int32_t rows);
+
 int32_t fotufilm_halide_metal_measure_flare_rows(
     uint64_t input_mtl_buffer, const float *input_rows, float *rows_out,
     int32_t width, int32_t rows, int32_t origin_y,

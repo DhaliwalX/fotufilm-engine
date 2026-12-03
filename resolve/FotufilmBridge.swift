@@ -980,7 +980,8 @@ func fotufilm_bridge_develops_on_device(
           let stock = stock(at: stockIndex), stage(of: parameters) != nil else { return 0 }
     let settings = options(parameters, format: format,
                            stockIndex: stockIndex, paper: paper, seed: 0)
-    return renderer.developsOnDevice(stock: stock, options: settings) ? 1 : 0
+    let realtime = fotufilm_bridge_effective_realtime(parameters) != 0
+    return renderer.developsOnDevice(stock: stock, options: settings, realtime: realtime) ? 1 : 0
 }
 
 /// Calls `done(context, failed)` once the open host Metal scope's command buffer has run.
@@ -1062,8 +1063,8 @@ func fotufilm_bridge_host_metal_end(_ opaque: UnsafeMutableRawPointer?) -> Int32
 #endif
 }
 
-/// Returns 1 on arm64 macOS when `cameraIndex` names an Apple Log or Apple Log 2 camera input
-/// that the 0-ULP GPU Apple Log decode kernel supports, and a Metal device is available.
+/// Returns 1 on arm64 macOS when `cameraIndex` names an Apple Log, Apple Log 2, or BT.2100 HLG
+/// camera input that the GPU camera decode kernel supports, and a Metal device is available.
 @_cdecl("fotufilm_bridge_camera_gpu_decode_supported")
 func fotufilm_bridge_camera_gpu_decode_supported(_ cameraIndex: Int32) -> Int32 {
 #if !os(Linux) && arch(arm64)
@@ -1071,14 +1072,15 @@ func fotufilm_bridge_camera_gpu_decode_supported(_ cameraIndex: Int32) -> Int32 
     guard cameraInputDecoders.indices.contains(idx),
           MTLCreateSystemDefaultDevice() != nil else { return 0 }
     let encoding = EditorControlCatalogue.pluginCameraInputs[idx].encoding
-    return (encoding == .appleLog || encoding == .appleLog2) ? 1 : 0
+    return (encoding == .appleLog || encoding == .appleLog2 || encoding == .hlg) ? 1 : 0
 #else
     return 0
 #endif
 }
 
-/// Dispatches the GPU Apple Log decode kernel on the open host Metal compute encoder (or
-/// synchronously on a cached command queue when no host encoder is open).
+/// Dispatches the GPU camera log decode kernel (Apple Log, Apple Log 2, or BT.2100 HLG) on the
+/// open host Metal compute encoder (or synchronously on a cached command queue when no host
+/// encoder is open).
 @_cdecl("fotufilm_bridge_camera_gpu_decode")
 func fotufilm_bridge_camera_gpu_decode(
     _ opaque: UnsafeMutableRawPointer?,
@@ -1104,7 +1106,7 @@ func fotufilm_bridge_camera_gpu_decode(
           let dstStep = Int(exactly: destinationStep)
     else { return 0 }
     let encoding = EditorControlCatalogue.pluginCameraInputs[idx].encoding
-    guard encoding == .appleLog || encoding == .appleLog2 else { return 0 }
+    guard encoding == .appleLog || encoding == .appleLog2 || encoding == .hlg else { return 0 }
     let ctx = context(opaque)
     ctx?.lock.lock()
     defer { ctx?.lock.unlock() }
@@ -1118,14 +1120,15 @@ func fotufilm_bridge_camera_gpu_decode(
         premultiplied: premultiplied != 0,
         matrix: cameraInputMatrices[idx],
         repairedOut: repairedOut,
-        repairedLater: sink)
+        repairedLater: sink,
+        isHLG: encoding == .hlg)
 #else
     repairedLater?(laterContext, 0, 0)
     return 0
 #endif
 }
 
-/// GPU Apple Log / Apple Log 2 decode using the context's current frame staging buffers.
+/// GPU Apple Log / Apple Log 2 / BT.2100 HLG decode using the context's current frame staging.
 /// Reads from staging.developedBuffer (CPU-filled via copyRows) and writes to staging.sceneBuffer.
 /// Uses a standalone command buffer + waitUntilCompleted (CPU OFX host path, no open encoder).
 @_cdecl("fotufilm_bridge_camera_gpu_decode_staged")
@@ -1142,7 +1145,7 @@ func fotufilm_bridge_camera_gpu_decode_staged(
           cameraInputMatrices.indices.contains(idx)
     else { return 0 }
     let encoding = EditorControlCatalogue.pluginCameraInputs[idx].encoding
-    guard encoding == .appleLog || encoding == .appleLog2 else { return 0 }
+    guard encoding == .appleLog || encoding == .appleLog2 || encoding == .hlg else { return 0 }
     context.lock.lock()
     defer { context.lock.unlock() }
     guard let staging = context.frameStaging,
@@ -1157,7 +1160,8 @@ func fotufilm_bridge_camera_gpu_decode_staged(
         width: Int(width), rows: Int(height),
         premultiplied: premultiplied != 0,
         matrix: cameraInputMatrices[idx],
-        repairedOut: repairedOut)
+        repairedOut: repairedOut,
+        isHLG: encoding == .hlg)
 #else
     return 0
 #endif
@@ -1203,7 +1207,7 @@ func fotufilm_bridge_decode_staged(
 func fotufilm_bridge_decode_staged_from_metal(
     _ opaque: UnsafeMutableRawPointer?,
     _ sourceBuffer: UnsafeMutableRawPointer?,
-    _ width: Int32, _ height: Int32,
+    _ width: Int32, _ height: Int32, _ sourceStride: Int32,
     _ transformIn: UnsafeRawPointer?,
     _ peak: UnsafeMutablePointer<Float>?,
     _ repaired: UnsafeMutablePointer<Int32>?,
@@ -1218,7 +1222,8 @@ func fotufilm_bridge_decode_staged_from_metal(
           mtlSource.device === device
     else { return 0 }
     let pixels = Int(width) * Int(height)
-    guard mtlSource.length >= pixels * 16 else { return 0 }
+    let effStride = max(Int(sourceStride), Int(width))
+    guard mtlSource.length >= ((Int(height) - 1) * effStride + Int(width)) * 16 else { return 0 }
     context.lock.lock()
     defer { context.lock.unlock() }
 
@@ -1229,7 +1234,7 @@ func fotufilm_bridge_decode_staged_from_metal(
     else { return 0 }
     guard let report = context.withDevice({
         renderer.decodeStaged(
-            staging, from: mtlSource, flipInputY: true, skipReport: true,
+            staging, from: mtlSource, flipInputY: true, inputStride: effStride, skipReport: true,
             width: Int(width), height: Int(height), transform: transform,
             realtime: realtime != 0)
     }) else { return 0 }
@@ -1277,7 +1282,7 @@ func fotufilm_bridge_render_staged(
 ) -> Int32 {
     fotufilm_bridge_render_staged_to_metal(
         opaque, stockIndex, format, paper, parameters, seed, width, height, frame,
-        interactive, outputTransformIn, nil, nil, shouldContinue, abortContext)
+        interactive, outputTransformIn, nil, 0, nil, 0, nil, shouldContinue, abortContext)
 }
 
 @_cdecl("fotufilm_bridge_render_staged_to_metal")
@@ -1288,7 +1293,10 @@ func fotufilm_bridge_render_staged_to_metal(
     _ width: Int32, _ height: Int32, _ frame: UInt64,
     _ interactive: Int32,
     _ outputTransformIn: UnsafeMutableRawPointer?,
+    _ directInputBuffer: UnsafeMutableRawPointer?,
+    _ inputStride: Int32,
     _ directOutputBuffer: UnsafeMutableRawPointer?,
+    _ outputStride: Int32,
     _ wroteDirectOutput: UnsafeMutablePointer<Int32>?,
     _ shouldContinue: (@convention(c) (UnsafeMutableRawPointer?) -> Int32)?,
     _ abortContext: UnsafeMutableRawPointer?
@@ -1330,54 +1338,73 @@ func fotufilm_bridge_render_staged_to_metal(
     }
     let wanted = outputTransformIn != nil
     var transform = outputTransform(outputTransformIn)
+    let realtime = fotufilm_bridge_effective_realtime(parameters) != 0
 #if !os(Linux)
-    // Layered Transport reads `staging.scenePixels` and writes `staging.developedPixels` on the
-    // CPU, which a frame encoded on the host's queue has not filled yet and will overwrite. The
-    // host asks `fotufilm_bridge_develops_on_device` first and takes such a frame through CPU
-    // mirrors, so this is reached only by a host that did not ask.
-    let isLayeredTransport = settings.transportConstruction(for: stock) != nil
-    if context.hostQueueID != 0, isLayeredTransport {
-        context.lastError = "Layered Transport develops on the CPU and cannot stay on the "
-            + "host's Metal queue"
+    let onDevice = renderer.developsOnDevice(stock: stock, options: settings, realtime: realtime)
+    if context.hostQueueID != 0, !onDevice {
+        context.lastError = "Layered Transport configuration develops on the CPU and cannot stay "
+            + "on the host's Metal queue"
         return 0
     }
 #endif
 #if !os(Linux) && arch(arm64)
+    let effInStride = max(Int(inputStride), Int(width))
+    let effOutStride = max(Int(outputStride), Int(width))
+    let directMtlIn: MTLBuffer? = {
+        guard settings.transportConstruction(for: stock) == nil,
+              fotufilm_halide_metal_host_compute_encoder() != nil,
+              let mtlIn: MTLBuffer = BridgeHostFrames.object(directInputBuffer),
+              let device = MTLCreateSystemDefaultDevice(),
+              mtlIn.device === device,
+              mtlIn.length >= ((Int(height) - 1) * effInStride + Int(width)) * 16
+        else { return nil }
+        return mtlIn
+    }()
+    if directInputBuffer != nil && directMtlIn == nil {
+        context.lastError = "direct Metal input buffer is not usable on this device"
+        return 0
+    }
     let directMtlOut: MTLBuffer? = {
-        guard !isLayeredTransport,
+        guard onDevice,
               fotufilm_halide_metal_host_compute_encoder() != nil,
               let mtlOut: MTLBuffer = BridgeHostFrames.object(directOutputBuffer),
               let device = MTLCreateSystemDefaultDevice(),
               mtlOut.device === device,
-              mtlOut.length >= pixels * 16
+              mtlOut.length >= ((Int(height) - 1) * effOutStride + Int(width)) * 16
         else { return nil }
         return mtlOut
     }()
     let ok = context.withDevice {
         renderer.developStaged(
-            staging, outputBuffer: directMtlOut, flipOutputY: directMtlOut != nil,
+            staging,
+            inputBuffer: directMtlIn, flipInputY: directMtlIn != nil, inputStride: effInStride,
+            outputBuffer: directMtlOut, flipOutputY: directMtlOut != nil, outputStride: effOutStride,
             width: Int(width), height: Int(height), stock: stock,
             options: settings,
             outputTransform: &transform,
             frameIndex: parameters?[Parameter.grainFrozen] == 1 ? 0 : frame,
-            realtime: fotufilm_bridge_effective_realtime(parameters) != 0,
+            realtime: realtime,
             // The realtime output variant carries this reduction in the same schedule. Reference
             // rendering retains the earlier rule: only disposable viewer frames accept its
             // sub-LSB reduction difference, while deliveries use the host measurement.
-            measuresGlareOnDevice: fotufilm_bridge_effective_realtime(parameters) != 0 || interactive != 0,
+            measuresGlareOnDevice: realtime || interactive != 0,
             shouldContinue: shouldContinue.map { keepGoing in
                 { keepGoing(abortContext) != 0 }
             })
     }
 #else
+    if directInputBuffer != nil {
+        context.lastError = "direct Metal input buffer is not supported on this architecture"
+        return 0
+    }
     let ok = context.withDevice {
         renderer.developStaged(
             staging, width: Int(width), height: Int(height), stock: stock,
             options: settings,
             outputTransform: &transform,
             frameIndex: parameters?[Parameter.grainFrozen] == 1 ? 0 : frame,
-            realtime: fotufilm_bridge_effective_realtime(parameters) != 0,
-            measuresGlareOnDevice: fotufilm_bridge_effective_realtime(parameters) != 0 || interactive != 0,
+            realtime: realtime,
+            measuresGlareOnDevice: realtime || interactive != 0,
             shouldContinue: shouldContinue.map { keepGoing in
                 { keepGoing(abortContext) != 0 }
             })

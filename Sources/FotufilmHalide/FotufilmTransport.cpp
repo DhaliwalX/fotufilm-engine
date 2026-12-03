@@ -195,6 +195,10 @@ extern "C" int32_t fotufilm_transport_frame_finish(fotufilm_transport_frame *fra
     }
     return frame->sum.copy_to_host();
 }
+
+extern "C" int32_t fotufilm_transport_metal_buffers_available(void) { return 0; }
+extern "C" fotufilm_transport_frame *fotufilm_transport_frame_begin_metal(
+    uint64_t, const float *, uint64_t, int32_t, int32_t, int32_t) { return nullptr; }
 #elif !defined(FOTUFILM_HALIDE_IOS_AOT)
 // SwiftPM can supply the unavailable stubs beside the app's AOT implementation.
 extern "C" FOTUFILM_FALLBACK int32_t fotufilm_transport_available(int32_t) { return 0; }
@@ -206,4 +210,7 @@ extern "C" FOTUFILM_FALLBACK int32_t fotufilm_transport_frame_add(
     fotufilm_transport_frame *, const float *, const float *, const float *) { return -3; }
 extern "C" FOTUFILM_FALLBACK int32_t fotufilm_transport_frame_finish(
     fotufilm_transport_frame *, int32_t) { return -3; }
+extern "C" FOTUFILM_FALLBACK int32_t fotufilm_transport_metal_buffers_available(void) { return 0; }
+extern "C" FOTUFILM_FALLBACK fotufilm_transport_frame *fotufilm_transport_frame_begin_metal(
+    uint64_t, const float *, uint64_t, int32_t, int32_t, int32_t) { return nullptr; }
 #endif

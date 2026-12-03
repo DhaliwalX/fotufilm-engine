@@ -1976,8 +1976,9 @@ int testPlugin() {
                 provision(96, 64, 0, 0, true);
             }
             {
-                // Layered Transport develops on the host and is not repeatable to the bit even
-                // there, so the frame is checked for arriving whole rather than for equality.
+                // Full-stage Layered Transport without lens flare/diffusion stays GPU-resident on
+                // the host's Metal queue (no CPU mirroring), and multi-component stencil/LUT
+                // uploads must never race earlier components at large frame sizes.
                 const int modelBefore = getInt(instance.params, "halationModel");
                 setChoice(plugin, instanceHandle, instance.params, "halationModel", 1);
                 const bool develops = !cpuFrame().empty();
@@ -1992,25 +1993,113 @@ int testPlugin() {
                 }
                 check(!develops || (frame.rendered && frame.seconds < prompt && whole),
                       "and a Layered Transport frame");
+                if (develops) {
+                    provision(1280, 720, 0, 0, true);
+                    const std::vector<float> cpuLarge = cpuFrame();
+                    void *heldLarge = HostMetal::hold();
+                    InFlight large = launch();
+                    HostMetal::letGo(heldLarge);
+                    HostMetal::sync();
+                    const std::vector<float> metalLarge = land(large);
+                    double rgbSum = 0;
+                    float worstLarge = 0;
+                    bool finiteLarge = !metalLarge.empty() && metalLarge.size() == cpuLarge.size();
+                    for (size_t i = 0; i < metalLarge.size(); ++i) {
+                        if (!std::isfinite(metalLarge[i]) || metalLarge[i] == -7.0f) {
+                            finiteLarge = false;
+                        }
+                        if (i % 4 != 3) rgbSum += metalLarge[i];
+                        if (i < cpuLarge.size()) {
+                            worstLarge = std::max(worstLarge, std::fabs(metalLarge[i] - cpuLarge[i]));
+                        }
+                    }
+                    const double meanRgb = metalLarge.empty()
+                        ? 0.0 : rgbSum / (static_cast<double>(metalLarge.size()) * 0.75);
+                    std::printf("       1280x720 LT returned in %.0f ms, mean %.4f, worst %.3g\n",
+                                large.seconds * 1000, meanRgb, worstLarge);
+                    check(large.rendered && large.seconds < prompt && finiteLarge &&
+                              meanRgb > 0.05 && worstLarge < 1e-4f,
+                          "and a 1280x720 Layered Transport frame stays GPU-resident and non-black");
+                    provision(96, 64, 0, 0, true);
+                }
                 setChoice(plugin, instanceHandle, instance.params, "halationModel", modelBefore);
             }
             {
-                int appleLog = -1;
+                int appleLog = -1, hlgInput = -1;
                 for (int32_t c = 0; c < fotufilm_bridge_camera_input_count(); ++c) {
                     char name[256] = {};
                     fotufilm_bridge_camera_input_name(c, name, sizeof(name));
-                    if (std::strstr(name, "Apple Log")) { appleLog = c; break; }
+                    if (appleLog < 0 && std::strstr(name, "Apple Log")) appleLog = c;
+                    if (hlgInput < 0 && std::strstr(name, "HLG")) hlgInput = c;
                 }
-                if (appleLog >= 0) {
+                if (appleLog >= 0 || hlgInput >= 0) {
                     const int managementBefore = getInt(instance.params, "colorManagement");
                     const int inputBefore = getInt(instance.params, "inputColorSpace");
                     const int outputBefore = getInt(instance.params, "outputColorSpace");
                     setChoice(plugin, instanceHandle, instance.params, "colorManagement", 1);
-                    setChoice(plugin, instanceHandle, instance.params, "inputColorSpace",
-                              static_cast<int>(fotufilm::Encoding::Count) + appleLog);
                     setChoice(plugin, instanceHandle, instance.params, "outputColorSpace",
                               static_cast<int>(fotufilm::Encoding::DaVinciIntermediate));
-                    heldMatchesCPU("and an Apple Log frame, decoded on the GPU");
+                    if (appleLog >= 0) {
+                        setChoice(plugin, instanceHandle, instance.params, "inputColorSpace",
+                                  static_cast<int>(fotufilm::Encoding::Count) + appleLog);
+                        heldMatchesCPU("and an Apple Log frame, decoded on the GPU");
+                    }
+                    if (hlgInput >= 0) {
+                        setChoice(plugin, instanceHandle, instance.params, "inputColorSpace",
+                                  static_cast<int>(fotufilm::Encoding::Count) + hlgInput);
+                        heldMatchesCPU("and an HLG frame, decoded on the GPU");
+                        if (gLinkedIn) {
+                            // Direct GPU-vs-CPU HLG decoder parity (not GPU-vs-GPU), sweeping
+                            // [-0.1, 1.1], knots (0.5, 0.75, 1.0), premultiplied alpha, and NaN/Inf.
+                            const int sweepW = 256, sweepH = 4, sweepN = sweepW * sweepH;
+                            std::vector<float> sweepIn(static_cast<size_t>(sweepN) * 4);
+                            for (int i = 0; i < sweepN; ++i) {
+                                const float s = -0.1f + 1.2f * static_cast<float>(i) / (sweepN - 1);
+                                sweepIn[i * 4 + 0] = s;
+                                sweepIn[i * 4 + 1] = std::clamp(s * 0.85f + 0.05f, -0.05f, 1.05f);
+                                sweepIn[i * 4 + 2] = std::clamp(1.0f - s, -0.05f, 1.05f);
+                                sweepIn[i * 4 + 3] = (i % 7 == 0) ? 0.5f : 1.0f;
+                            }
+                            sweepIn[0] = 0.0f; sweepIn[1] = 0.5f; sweepIn[2] = 0.75f; sweepIn[3] = 1.0f;
+                            sweepIn[4] = 1.0f; sweepIn[5] = std::numeric_limits<float>::quiet_NaN();
+                            sweepIn[6] = std::numeric_limits<float>::infinity(); sweepIn[7] = 1.0f;
+                            std::vector<float> cpuOut(sweepIn.size(), -3.0f);
+                            const int32_t cpuRes = fotufilm_bridge_decode_camera(
+                                hlgInput, sweepIn.data(), cpuOut.data(), sweepN, 1);
+                            FotufilmBridgeContext ctx = fotufilm_bridge_context_create();
+                            float *stagedIn = nullptr, *stagedOut = nullptr;
+                            uint32_t gpuRepaired = 0;
+                            bool gpuOk = ctx && fotufilm_bridge_frame_staging(
+                                ctx, sweepW, sweepH, &stagedIn, &stagedOut) == 1;
+                            if (gpuOk) {
+                                std::memcpy(stagedOut, sweepIn.data(), sweepIn.size() * sizeof(float));
+                                gpuOk = fotufilm_bridge_camera_gpu_decode_staged(
+                                    ctx, sweepW, sweepH, 1, hlgInput, &gpuRepaired) == 1;
+                            }
+                            int32_t maxUlp = 0;
+                            float maxAbs = 0.0f;
+                            bool allFinite = gpuOk && cpuRes == 0 && gpuRepaired == 1;
+                            for (size_t i = 0; gpuOk && i < sweepIn.size(); ++i) {
+                                const float g = stagedIn[i], c = cpuOut[i];
+                                if (!std::isfinite(g) || !std::isfinite(c)) { allFinite = false; break; }
+                                maxAbs = std::max(maxAbs, std::fabs(g - c));
+                                int32_t ug = 0, uc = 0;
+                                std::memcpy(&ug, &g, 4);
+                                std::memcpy(&uc, &c, 4);
+                                if (ug < 0) ug = static_cast<int32_t>(0x80000000u) - ug;
+                                if (uc < 0) uc = static_cast<int32_t>(0x80000000u) - uc;
+                                maxUlp = std::max(maxUlp, std::abs(ug - uc));
+                            }
+                            if (ctx) {
+                                fotufilm_bridge_release_staging(ctx);
+                                fotufilm_bridge_context_destroy(ctx);
+                            }
+                            std::printf("       HLG GPU-vs-CPU parity: max %d ULP, max abs %.3g\n",
+                                        maxUlp, maxAbs);
+                            check(allFinite && maxUlp <= 1,
+                                  "and HLG GPU decode matches CPU CameraLogCurve within 1 ULP");
+                        }
+                    }
                     setChoice(plugin, instanceHandle, instance.params, "inputColorSpace",
                               inputBefore);
                     setChoice(plugin, instanceHandle, instance.params, "outputColorSpace",
@@ -2018,6 +2107,146 @@ int testPlugin() {
                     setChoice(plugin, instanceHandle, instance.params, "colorManagement",
                               managementBefore);
                 }
+            }
+            {
+                // Padded/strided Metal host buffers (rowBytes > width * 16) must decode, develop,
+                // and write directly without extra GPU copies — both on whole-frame (96x64) and
+                // windowed-height (128x1080) AOT schedules, including Print Only direct input.
+                auto checkPaddedMetal = [&](int w, int h, const char *label) {
+                    const int paddedStride = w + 16;
+                    const std::vector<float> cpu = cpuFrame();
+                    const size_t paddedFloats = static_cast<size_t>(paddedStride) * h * 4;
+                    void *inBuf = HostMetal::buffer(paddedFloats * sizeof(float));
+                    void *outBuf = HostMetal::buffer(paddedFloats * sizeof(float));
+                    float *inPtr = HostMetal::contents(inBuf);
+                    float *outPtr = HostMetal::contents(outBuf);
+                    std::fill(inPtr, inPtr + paddedFloats, -9.0f);
+                    std::fill(outPtr, outPtr + paddedFloats, -9.0f);
+                    for (int y = 0; y < h; ++y) {
+                        std::memcpy(inPtr + static_cast<size_t>(y) * paddedStride * 4,
+                                    source->pixels.data() + static_cast<size_t>(y) * w * 4,
+                                    static_cast<size_t>(w) * 4 * sizeof(float));
+                    }
+                    propSetInt(handleOf(source->image), kOfxImagePropRowBytes, 0,
+                               paddedStride * 4 * static_cast<int>(sizeof(float)));
+                    propSetInt(handleOf(output->image), kOfxImagePropRowBytes, 0,
+                               paddedStride * 4 * static_cast<int>(sizeof(float)));
+                    propSetPointer(handleOf(source->image), kOfxImagePropData, 0, inBuf);
+                    propSetPointer(handleOf(output->image), kOfxImagePropData, 0, outBuf);
+                    propSetInt(handleOf(renderArgs), kOfxImageEffectPropMetalEnabled, 0, 1);
+                    propSetPointer(handleOf(renderArgs), kOfxImageEffectPropMetalCommandQueue, 0,
+                                   HostMetal::queue());
+                    void *held = HostMetal::hold();
+                    const auto began = std::chrono::steady_clock::now();
+                    const bool ok = renderNow();
+                    const double secs = std::chrono::duration<double>(
+                        std::chrono::steady_clock::now() - began).count();
+                    HostMetal::letGo(held);
+                    HostMetal::sync();
+                    propSetInt(handleOf(renderArgs), kOfxImageEffectPropMetalEnabled, 0, 0);
+                    propSetPointer(handleOf(renderArgs), kOfxImageEffectPropMetalCommandQueue, 0,
+                                   nullptr);
+                    propSetPointer(handleOf(source->image), kOfxImagePropData, 0,
+                                   source->pixels.data());
+                    propSetPointer(handleOf(output->image), kOfxImagePropData, 0,
+                                   output->pixels.data());
+                    propSetInt(handleOf(source->image), kOfxImagePropRowBytes, 0,
+                               w * 4 * static_cast<int>(sizeof(float)));
+                    propSetInt(handleOf(output->image), kOfxImagePropRowBytes, 0,
+                               w * 4 * static_cast<int>(sizeof(float)));
+                    bool exact = ok && !cpu.empty() && secs < prompt;
+                    bool padUntouched = true;
+                    float worst = 0;
+                    for (int y = 0; y < h; ++y) {
+                        const float *row = outPtr + static_cast<size_t>(y) * paddedStride * 4;
+                        for (int x = 0; x < w * 4; ++x) {
+                            const float expected = cpu[static_cast<size_t>(y) * w * 4 + x];
+                            worst = std::max(worst, std::fabs(row[x] - expected));
+                            if (row[x] != expected) exact = false;
+                        }
+                        for (int x = w * 4; x < paddedStride * 4; ++x) {
+                            if (row[x] != -9.0f) padUntouched = false;
+                        }
+                    }
+                    HostMetal::release(inBuf);
+                    HostMetal::release(outBuf);
+                    std::printf("       %s: returned in %.0f ms, worst %.3g, pad %s\n",
+                                label, secs * 1000, worst, padUntouched ? "ok" : "corrupt");
+                    check(exact && padUntouched, label);
+                };
+                provision(96, 64, 0, 0, true);
+                checkPaddedMetal(96, 64, "and a strided Metal frame (Full stage) bit-exact with CPU");
+                const int stageBefore = getInt(instance.params, "stage");
+                setChoice(plugin, instanceHandle, instance.params, "stage",
+                          FOTUFILM_BRIDGE_STAGE_NEGATIVE);
+                const std::vector<float> neg = cpuFrame();
+                if (!neg.empty()) {
+                    source->pixels = neg;
+                    setChoice(plugin, instanceHandle, instance.params, "stage",
+                              FOTUFILM_BRIDGE_STAGE_PRINT);
+                    checkPaddedMetal(
+                        96, 64, "and a strided Print Only Metal frame directly from host input");
+                }
+                setChoice(plugin, instanceHandle, instance.params, "stage", stageBefore);
+                provision(128, 1080, 0, 0, true);
+                checkPaddedMetal(
+                    128, 1080,
+                    "and a windowed-height (128x1080) strided Metal frame bit-exact with CPU");
+                provision(96, 64, 0, 0, true);
+            }
+            {
+                // Digital Reference Auto Levels batches all 4 tone-metering passes into one CB.
+                int screenPaper = -1;
+                for (int i = 0; i < fotufilm_bridge_paper_count(); ++i) {
+                    char id[80] = {};
+                    fotufilm_bridge_paper_id(i, id, sizeof(id));
+                    if (std::strcmp(id, "screen") == 0) { screenPaper = i; break; }
+                }
+                if (screenPaper >= 0) {
+                    const int paperBefore = getInt(instance.params, "paper");
+                    const int drBefore = getInt(instance.params, "digitalReference");
+                    setChoice(plugin, instanceHandle, instance.params, "paper", screenPaper);
+                    int autoLevelsIdx = drBefore;
+                    if (auto found = instance.params.params.find("digitalReference");
+                        found != instance.params.params.end()) {
+                        const auto &opts = found->second->properties->strings[kOfxParamPropChoiceOption];
+                        for (int i = 0; i < static_cast<int>(opts.size()); ++i) {
+                            if (opts[i].find("Auto") != std::string::npos) {
+                                autoLevelsIdx = i;
+                                break;
+                            }
+                        }
+                    }
+                    setChoice(plugin, instanceHandle, instance.params, "digitalReference",
+                              autoLevelsIdx);
+                    heldMatchesCPU("and a Digital Reference Auto Levels frame, metered in one batch");
+                    setChoice(plugin, instanceHandle, instance.params, "digitalReference",
+                              drBefore);
+                    setChoice(plugin, instanceHandle, instance.params, "paper", paperBefore);
+                }
+            }
+            {
+                // Switching clip sizes exercises Metal pool reuse and (under tight
+                // FOTUFILM_METAL_POOL caps) LRU eviction without corrupting pixels.
+                const std::pair<int, int> sizes[] = {
+                    {512, 512}, {480, 360}, {320, 240}, {512, 512}};
+                bool switchOk = true;
+                for (const auto &sz : sizes) {
+                    provision(sz.first, sz.second, 0, 0, true);
+                    std::vector<float> cpu = cpuFrame();
+                    std::vector<float> metal;
+                    if (!metalRender(metal) || cpu.size() != metal.size()) {
+                        switchOk = false;
+                        break;
+                    }
+                    HostMetal::sync();
+                    if (metal != cpu) {
+                        switchOk = false;
+                        break;
+                    }
+                }
+                check(switchOk, "and switching resolutions stays bit-exact through Metal pool reuse/LRU eviction");
+                provision(96, 64, 0, 0, true);
             }
         }
 #endif

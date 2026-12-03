@@ -58,6 +58,9 @@ int main(int argc, char **argv) {
         // Negative Only: the frame leaves as the developed negative's densities, before the
         // enlarger, so neither the print MTF nor a delivery encode runs.
         bool negative = false;
+        // Per-layer emulsion MTF radius (default 1; radii 9..20 exercise the shared-memory pre_sh
+        // horizontal pass and fused 7-channel vertical pass at windowed heights).
+        int mtf_radius = 1;
     };
     const Case cases[] = {
         {"first-window", 32, 1080, 0, 1, 1},
@@ -121,6 +124,10 @@ int main(int argc, char **argv) {
         // Taller than a window at full width, so every stage's apron is read across a seam at
         // the size the windows exist for.
         {"uhd-plus-seam", 3840, 2161, 0, 1, 1},
+        // Radii 9..20 in the shared-memory pre_sh MTF pass and fused 7-channel vertical pass.
+        {"mtf-pre-sh-radius-14", 512, 1080, 0, 1, 1, 2, 0, false, 0, false, 0, 6, false, 14},
+        // Reach > kWindowMaximumReach inside kWindowRows (2160) develops in a single window.
+        {"large-reach-single-window", 65, 2160, 0, 1, 185},
     };
     for (const Case &test : cases) {
         auto c = configuration;
@@ -136,7 +143,7 @@ int main(int argc, char **argv) {
                 c[FOTUFILM_CONFIG_TONE_GRID_B + i] = 0.05f * gx / 63;
             }
         }
-        for (int i = 0; i < 3; ++i) c[FOTUFILM_CONFIG_MTF_RADIUS + i] = 1;
+        for (int i = 0; i < 3; ++i) c[FOTUFILM_CONFIG_MTF_RADIUS + i] = float(test.mtf_radius);
         c[FOTUFILM_CONFIG_MTF_LUMA_RADIUS] = float(test.luma_radius);
         for (int i = 0; i < 3; ++i) c[FOTUFILM_CONFIG_MTF_SECONDARY_RADIUS + i] = 1;
         c[FOTUFILM_CONFIG_COUPLER_SIGMA] = 0.81f;

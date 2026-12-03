@@ -455,6 +455,7 @@ int32_t fotufilm_bridge_decode_staged(FotufilmBridgeContext context,
 int32_t fotufilm_bridge_decode_staged_from_metal(FotufilmBridgeContext context,
                                                 void *source_buffer,
                                                 int32_t width, int32_t height,
+                                                int32_t source_stride,
                                                 const struct FotufilmInputTransform *transform,
                                                 float *peak, int32_t *repaired, int32_t realtime);
 
@@ -490,7 +491,10 @@ int32_t fotufilm_bridge_render_staged_to_metal(FotufilmBridgeContext context,
                                               int32_t width, int32_t height, uint64_t frame,
                                               int32_t interactive,
                                               struct FotufilmOutputTransform *output_transform,
+                                              void *direct_input_buffer,
+                                              int32_t input_stride,
                                               void *direct_output_buffer,
+                                              int32_t output_stride,
                                               int32_t *wrote_direct_output,
                                               fotufilm_bridge_should_continue should_continue,
                                               void *abort_context);

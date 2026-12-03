@@ -72,6 +72,17 @@ void  fotufilm_halide_metal_set_io_flip(int32_t flip_decode_input_y,
                                         int32_t flip_frame_output_y,
                                         int32_t full_frame_height);
 
+/// Extended per-thread layout for zero-copy host MTLBuffers: supports arbitrary row strides (in
+/// RGBA pixels; 0 means tightly packed `width`) and optional bottom-up vertical row-flip on
+/// decode input, frame develop input (e.g. Print Only interchange), and frame develop output.
+void  fotufilm_halide_metal_set_io_layout(int32_t flip_decode_input_y,
+                                          int32_t decode_input_stride,
+                                          int32_t flip_frame_input_y,
+                                          int32_t frame_input_stride,
+                                          int32_t flip_frame_output_y,
+                                          int32_t frame_output_stride,
+                                          int32_t full_frame_height);
+
 #ifdef __cplusplus
 }
 #endif

@@ -33,7 +33,7 @@ typedef struct fotufilm_transport_frame fotufilm_transport_frame;
 /// (FOTUFILM_FRAME_CONFIGURATION_COUNT floats) exposes it, summing `channels` records (3, or 4
 /// with a donor record, the LUT's fourth channel) into `sum`, planar width * height * channels
 /// floats the caller keeps until `fotufilm_transport_frame_finish`. Null when the backend cannot
-/// run frames.
+/// run frames. On Metal, `begin`, every `add`, and `finish` must run on the same thread.
 fotufilm_transport_frame *fotufilm_transport_frame_begin(
     const float *scene, const float *configuration, float *sum, int32_t width, int32_t height,
     int32_t channels, int32_t backend);
@@ -46,6 +46,20 @@ int32_t fotufilm_transport_frame_add(fotufilm_transport_frame *frame, const floa
 /// Delivers the sum (zero before any component) to the `sum` the frame began with, unless
 /// `deliver` is 0, and releases the frame.
 int32_t fotufilm_transport_frame_finish(fotufilm_transport_frame *frame, int32_t deliver);
+
+/// Returns 1 when `fotufilm_transport_frame_begin_metal` can wrap caller-owned Metal buffers
+/// directly on the device without CPU copies.
+int32_t fotufilm_transport_metal_buffers_available(void);
+
+/// Starts a GPU-resident Metal transport frame over caller-owned `MTLBuffer` handles:
+/// `scene_mtl_buffer` (interleaved linear Rec.2020 RGBA floats, width * height * 4) and
+/// `sum_mtl_buffer` (planar width * height * channels floats). Both stay on the device with zero
+/// host round-trips; `fotufilm_transport_frame_finish` detaches `sum_mtl_buffer` without copying
+/// back to CPU. Null when Metal buffer wrapping is unavailable. `begin_metal`, every `add`, and
+/// `finish` must run on the same thread.
+fotufilm_transport_frame *fotufilm_transport_frame_begin_metal(
+    uint64_t scene_mtl_buffer, const float *configuration, uint64_t sum_mtl_buffer,
+    int32_t width, int32_t height, int32_t channels);
 
 /// The table's checks alone.
 static inline int32_t fotufilm_transport_validate_table(const float *stencils) {
