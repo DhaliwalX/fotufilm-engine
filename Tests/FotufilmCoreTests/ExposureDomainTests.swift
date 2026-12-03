@@ -24,12 +24,28 @@ final class ExposureDomainTests: XCTestCase {
         return rgb * (target / luminance(rgb))
     }
 
+    /// A neutral twenty stops down, lifted back by the exposure control, is still a neutral: its
+    /// place on the face is the ratio of its components, however small they are.
+    func testAVeryDarkNeutralLiftedByExposureReadsAsTheNeutralDoes() {
+        let table = SpectralRuntime.tables(for: TestStocks.negative).exposure
+        let grey = table.sampleExposure(domain: SIMD3(repeating: 0.18), gain: 1 / 0.18)
+        for level: Float in [2e-7, 4e-8, 1e-9] {
+            let lifted = table.sampleExposure(domain: SIMD3(repeating: level), gain: 1 / level)
+            for channel in 0..<3 {
+                XCTAssertEqual(lifted[channel], grey[channel], accuracy: 1e-4 * grey[channel],
+                               "level \(level), channel \(channel)")
+            }
+        }
+    }
+
     /// What the kernel does with a scene colour: into the domain, read on its face at its own
     /// brightness, and scaled back out.
     private func tableExposure(_ table: SpectralLUT, _ rgb: SIMD3<Float>) -> SIMD3<Float> {
+        // The gain is the exposure control over mid-grey, which also places the colour on the
+        // brightness axis; the 0.18 takes the reading back to an exposure of the scene's own level.
         let read = table.sampleExposure(domain: ColorScience.linearRec2020ToExposureDomain(rgb),
-                                        gain: 1)
-        return SIMD3(read.x, read.y, read.z)
+                                        gain: 1 / 0.18)
+        return SIMD3(read.x, read.y, read.z) * 0.18
     }
 
     // MARK: - The seam

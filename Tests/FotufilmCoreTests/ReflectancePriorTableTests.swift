@@ -114,19 +114,26 @@ final class ReflectancePriorTableTests: XCTestCase {
             let values = try XCTUnwrap(buffer.baseAddress)
             for (grey, gain): (Float, Float) in [(0.01, 1), (0.18, 1), (0.18, 2), (0.9, 1), (0.9, 8), (4, 1)] {
                 let read = ReflectancePriorTable.sampleExposure(
-                    SIMD3(repeating: grey), gain: gain, values: values,
-                    warpPower: table.warpPower, midGrey: table.midGrey)
+                    SIMD3(repeating: grey), gain: gain, values: values)
                 XCTAssertEqual(read.x, sum * grey * gain, accuracy: 2e-5 * max(1, grey * gain),
                                "grey \(grey) at gain \(gain)")
                 XCTAssertEqual(read.w, grey * gain, accuracy: 1e-5 * max(1, grey * gain),
                                "a record that was not given reads 1 per unit of exposed luminance")
             }
             XCTAssertEqual(ReflectancePriorTable.sampleExposure(
-                SIMD3(repeating: 0), gain: 1, values: values, warpPower: table.warpPower,
-                midGrey: table.midGrey), .zero)
+                SIMD3(repeating: 0), gain: 1, values: values), .zero)
             XCTAssertEqual(ReflectancePriorTable.sampleExposure(
-                SIMD3(.nan, 0.2, 0.2), gain: 1, values: values, warpPower: table.warpPower,
-                midGrey: table.midGrey), .zero)
+                SIMD3(.nan, 0.2, 0.2), gain: 1, values: values), .zero)
+            // A gain or a luminance no frame should carry must not trap or read outside the table.
+            for gain: Float in [.infinity, .nan, -1] {
+                XCTAssertEqual(ReflectancePriorTable.sampleExposure(
+                    SIMD3(repeating: 0.18), gain: gain, values: values), .zero, "gain \(gain)")
+            }
+            let overflowed = ReflectancePriorTable.sampleExposure(
+                SIMD3(repeating: 1e38), gain: 22, values: values)
+            XCTAssertFalse(overflowed.x.isNaN)
+            XCTAssertGreaterThan(overflowed.x, 1e30)
+            XCTAssertNil(table.recover(linearRec2020: SIMD3(.infinity, 0.2, 0.2)))
         }
     }
 
@@ -142,7 +149,7 @@ final class ReflectancePriorTableTests: XCTestCase {
         struct Fixture: Decodable {
             struct Colour: Decodable {
                 var rgb: [Float]; var excess: Float; var spectrum: [Float]
-                var exposure: [Float]; var exposure_at_gain_4: [Float]
+                var exposure: [Float]; var exposure_two_stops_over: [Float]
             }
             struct Node: Decodable { var node: [Int]; var exposure: [Float] }
             struct Outside: Decodable { var rgb: [Float]; var exposure: [Float] }
@@ -181,17 +188,16 @@ final class ReflectancePriorTableTests: XCTestCase {
         exposure.values.withUnsafeBufferPointer { buffer in
             func compare(_ rgb: [Float], _ gain: Float, _ expected: [Float]) {
                 let read = ReflectancePriorTable.sampleExposure(
-                    SIMD3(rgb[0], rgb[1], rgb[2]), gain: gain, values: buffer.baseAddress!,
-                    warpPower: table.warpPower, midGrey: table.midGrey)
+                    SIMD3(rgb[0], rgb[1], rgb[2]), gain: gain, values: buffer.baseAddress!)
                 for record in 0..<3 {
                     worstRead = max(worstRead, abs(read[record] - expected[record]) / max(abs(expected[record]), 1e-4))
                 }
             }
             for colour in fixture.colours {
-                compare(colour.rgb, 1, colour.exposure)
-                compare(colour.rgb, 4, colour.exposure_at_gain_4)
+                compare(colour.rgb, 1 / 0.18, colour.exposure)
+                compare(colour.rgb, 4 / 0.18, colour.exposure_two_stops_over)
             }
-            for colour in fixture.outside_domain { compare(colour.rgb, 1, colour.exposure) }
+            for colour in fixture.outside_domain { compare(colour.rgb, 1 / 0.18, colour.exposure) }
         }
         XCTAssertLessThan(worstRead, 1e-3, "largest relative difference of a read exposure from the reference")
     }

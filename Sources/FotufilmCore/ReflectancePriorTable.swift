@@ -12,8 +12,8 @@ import Foundation
 /// What lies above that ceiling is light: each chromaticity holds a smooth spectrum that is flat
 /// for a neutral and narrows towards the dominant wavelength as the colour saturates.
 ///
-/// Nothing reads this table in rendering yet: `MeasuredReflectanceTable` is still the recovery
-/// the engine uses.
+/// Exposure tables are built from this table when `shared` finds one; every other reader of a
+/// recovered spectrum still goes through `MeasuredReflectanceTable`.
 struct ReflectancePriorTable: Sendable {
     static let faceDimension = 33
     static let brightnessDimension = 11
@@ -88,7 +88,7 @@ struct ReflectancePriorTable: Sendable {
         let rank = Int(u32(20)), experts = Int(u32(24)), subspace = Int(u32(28))
         guard rank > 0, rank <= 64, experts <= 256, subspace <= bands else { return nil }
         let warp = f32(44), floor = f32(48)
-        guard f32(36) > 0, f32(40) > 0, f32(40) <= 1, warp > 0, warp.isFinite,
+        guard f32(36) > 0, f32(36).isFinite, f32(40) > 0, f32(40) <= 1, warp > 0, warp.isFinite,
               floor > 0, floor.isFinite else { return nil }
 
         var offset = headerSize
@@ -196,6 +196,7 @@ struct ReflectancePriorTable: Sendable {
     /// the exposure domain, which the caller projects before asking.
     func recover(linearRec2020 rgb: SIMD3<Float>) -> Recovery? {
         let bands = SpectralGrid.count
+        guard rgb.x.isFinite, rgb.y.isFinite, rgb.z.isFinite else { return nil }
         let domain = ColorScience.linearRec2020ToExposureDomain(rgb)
         guard domain.min() >= -1e-9 else { return nil }
         let luminance = (rgb * Self.luminanceWeights).sum()
@@ -357,15 +358,12 @@ struct ReflectancePriorTable: Sendable {
         return SpectralLUT(dimension: dimension, values: values)
     }
 
-    /// What a kernel reads from an exposure table for a scene-linear Rec.2020 colour: the table
-    /// interpolated over the face and over the brightness of the colour after the exposure gain,
-    /// times that brightness.
-    ///
-    /// A colour outside the exposure domain is first walked towards its own luminance until its
-    /// negative component reaches zero. Interpolation never crosses from one face's slices into
-    /// the next face's.
-    static func sampleExposure(_ rgb: SIMD3<Float>, gain: Float, values: UnsafePointer<Float>,
-                               warpPower: Float, midGrey: Float) -> SIMD4<Float> {
+    /// What a kernel reads from an exposure table for a scene-linear Rec.2020 colour. `gain` is
+    /// the exposure control over mid-grey, as in `SpectralLUT.sampleExposure`, which does the
+    /// read; this adds the step the kernels take first, walking a colour outside the exposure
+    /// domain towards its own luminance until its negative component reaches zero.
+    static func sampleExposure(_ rgb: SIMD3<Float>, gain: Float,
+                               values: UnsafePointer<Float>) -> SIMD4<Float> {
         let y = (rgb * luminanceWeights).sum()
         guard y > 0, rgb.x.isFinite, rgb.y.isFinite, rgb.z.isFinite else { return .zero }
         let domain = ColorScience.linearRec2020ToExposureDomain(rgb)
@@ -379,36 +377,6 @@ struct ReflectancePriorTable: Sendable {
                               y + s * (domain.z - y))
         }
         let point = SIMD3<Float>(max(projected.x, 0), max(projected.y, 0), max(projected.z, 0))
-        var face = 0
-        if point.y > point[face] { face = 1 }
-        if point.z > point[face] { face = 2 }
-        let scale = max(point[face], 1e-6)
-        let dimension = faceDimension, slices = brightnessDimension
-        let extent = Float(dimension - 1)
-        let fu = nodeCoordinate(point[(face + 1) % 3] / scale, warpPower: warpPower) * extent
-        let fv = nodeCoordinate(point[(face + 2) % 3] / scale, warpPower: warpPower) * extent
-        let iu = min(Int(fu), dimension - 2), iv = min(Int(fv), dimension - 2)
-        let tu = fu - Float(iu), tv = fv - Float(iv)
-        let exposed = y * gain
-        let position = brightnessCoordinate(luminance: exposed, midGrey: midGrey) * Float(slices - 1)
-        let slice = min(Int(position), slices - 2)
-        let ts = position - Float(slice)
-        func node(_ dv: Int, _ du: Int, _ ds: Int) -> SIMD4<Float> {
-            let index = ((((face * slices + slice + ds) * dimension + iv + dv) * dimension
-                          + iu + du) * 4)
-            return SIMD4(values[index], values[index + 1], values[index + 2], values[index + 3])
-        }
-        func plane(_ ds: Int) -> SIMD4<Float> {
-            let lower = node(0, 0, ds) * (1 - tu) + node(0, 1, ds) * tu
-            let upper = node(1, 0, ds) * (1 - tu) + node(1, 1, ds) * tu
-            return lower * (1 - tv) + upper * tv
-        }
-        let value = plane(0) * (1 - ts) + plane(1) * ts
-        return simd_max(value, .zero) * exposed
+        return SpectralLUT.sampleExposure(domain: point, luminance: y, gain: gain, values: values)
     }
-}
-
-@inline(__always)
-private func simd_max(_ a: SIMD4<Float>, _ b: SIMD4<Float>) -> SIMD4<Float> {
-    a.replacing(with: b, where: a .< b)
 }

@@ -94,7 +94,7 @@ final class SceneIlluminantTests: XCTestCase {
         var tungsten = TestStocks.negative
         tungsten.referenceIlluminantKelvin = 3200
         let reference = SpectralRuntime.tables(for: tungsten).exposure
-            .sampleExposure(domain: SIMD3(repeating: 0.18), gain: 1)
+            .sampleExposure(domain: SIMD3(repeating: 0.18), gain: 1 / 0.18) * 0.18
         for channel in 0..<3 { XCTAssertEqual(reference[channel], 0.18, accuracy: 1e-4) }
         let invocation = FilmEngineInvocation(stock: tungsten, options: options, width: 8, height: 8)
         XCTAssertEqual(invocation.spectral.exposure.values, SpectralRuntime.sceneExposure(

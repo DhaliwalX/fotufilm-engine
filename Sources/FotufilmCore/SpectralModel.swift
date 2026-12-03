@@ -263,8 +263,10 @@ public struct SpectralLUT: Sendable {
         guard rgb.x.isFinite, rgb.y.isFinite, rgb.z.isFinite, luminance.isFinite,
               gain.isFinite else { return .zero }
         let d = exposureDimension
+        // Ratios to the largest component, whatever its size: a floor under it would move a
+        // very dark colour's chromaticity towards the face's corner.
         let brightest: Float = max(rgb.x, max(rgb.y, rgb.z))
-        let radiance: Float = max(1e-6, brightest)
+        let radiance: Float = brightest > 0 ? brightest : 1
         let onR = rgb.x >= rgb.y && rgb.x >= rgb.z
         let onG = !onR && rgb.y >= rgb.z
         let cu: Float = (onR ? rgb.y : (onG ? rgb.z : rgb.x)) / radiance
@@ -272,15 +274,19 @@ public struct SpectralLUT: Sendable {
         let face: Float = onR ? 0 : (onG ? 1 : 2)
         let u: Float = 1 - max(1 - cu, 0).squareRoot()
         let v: Float = 1 - max(1 - cv, 0).squareRoot()
-        let scale: Float = max(luminance, 0) * gain
-        let brightness: Float = (scale / (scale + 1)).squareRoot()
+        let scale: Float = max(max(luminance, 0) * gain, 0)
+        // Past any light a frame can hold the ratio is 1; an overflowed luminance reads the last
+        // slice instead of dividing infinity by infinity.
+        let brightness: Float = (scale < 1e30 ? scale / (scale + 1) : 1).squareRoot()
         let z: Float = (face * Float(exposureSlices) + brightness * Float(exposureSlices - 1))
             * (1 / Float(d - 1))
         let qu: Float = clamp(u, 0, 1) * Float(d - 1)
         let qv: Float = clamp(v, 0, 1) * Float(d - 1)
         let qz: Float = clamp(z, 0, 1) * Float(d - 1)
-        let u0 = min(Int(qu), d - 2), v0 = min(Int(qv), d - 2)
-        let f = min(Int(qz * (1 / Float(exposureSlices))), exposureFaces - 1)
+        guard qu.isFinite, qv.isFinite, qz.isFinite else { return .zero }
+        let u0 = min(max(Int(qu), 0), d - 2), v0 = min(max(Int(qv), 0), d - 2)
+        // Half a unit of margin: a face's slices span ten of its eleven units of z.
+        let f = min(max(Int((qz + 0.5) * (1 / Float(exposureSlices))), 0), exposureFaces - 1)
         let within: Float = qz - Float(f * exposureSlices)
         let s0 = min(max(Int(within), 0), exposureSlices - 2)
         let fu: Float = qu - Float(u0), fv: Float = qv - Float(v0)
@@ -300,7 +306,10 @@ public struct SpectralLUT: Sendable {
             return lower + fv * (upper - lower)
         }
         let dark = plane(z0), bright = plane(z0 + 1)
-        return (dark + fs * (bright - dark)) * scale
+        let exposure = (dark + fs * (bright - dark)) * scale
+        // A table built from truncated spectra can dip below zero at a saturated node.
+        let none = SIMD4<Float>(repeating: 0)
+        return exposure.replacing(with: none, where: exposure .< none)
     }
 
     /// Reads this exposure table for an exposure-domain colour, its luminance worked out here.
@@ -2168,9 +2177,11 @@ public enum SpectralRuntime {
                                 if let fixed {
                                     (photons, calibrated, calibratedDonor) = fixed
                                 } else {
+                                    // The same signed spectrum the exposure table integrates, so the
+                                    // two roads to a layer's exposure agree band for band.
                                     photons = prior!.nodeLight(face: face, slice: slice, v: v, u: u)
                                     for band in 0..<bands {
-                                        var value = max(photons[band], 0) * sourceLight[band]
+                                        var value = photons[band] * sourceLight[band]
                                         if let filter { value *= filter.transmittance[band] * filter.gain }
                                         photons[band] = value
                                     }
@@ -2189,6 +2200,12 @@ public enum SpectralRuntime {
                                 }
                                 func store(_ c: Int, _ values: [Float], _ target: Float, _ failure: String) throws {
                                     let total = values.reduce(0, +)
+                                    // A truncated table spectrum can leave a saturated node's record at or
+                                    // below zero; the exposure table reads that as no exposure, and so does this.
+                                    if prior != nil && total <= 0 {
+                                        gains[index * records + c] = 0
+                                        return
+                                    }
                                     guard total > 0 || target <= 1e-10 else { throw TransportError.invalid(failure) }
                                     gains[index * records + c] = total > 0 ? target / total : 0
                                     for band in 0..<bands { weighted[(index * records + c) * bands + band] = values[band] }

@@ -69,8 +69,8 @@ final class SpectralSceneLightTests: XCTestCase {
         var referenceRatio: SIMD3<Float>?
         for grey in [Float(0.1), 0.18, 0.5, 0.9] {
             let p = SIMD3<Float>(repeating: grey)
-            let readA = base.sampleExposure(domain: p, gain: 1)
-            let readB = warm.sampleExposure(domain: p, gain: 1)
+            let readA = base.sampleExposure(domain: p, gain: 1 / 0.18) * 0.18
+            let readB = warm.sampleExposure(domain: p, gain: 1 / 0.18) * 0.18
             let a = SIMD3(readA.x, readA.y, readA.z), b = SIMD3(readB.x, readB.y, readB.z)
             XCTAssertEqual(a.x, grey, accuracy: 1e-5)
             let ratio = b / grey

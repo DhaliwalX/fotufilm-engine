@@ -185,9 +185,12 @@ inline Halide::Expr exposure_lut_sample_with(Load load, Halide::Expr pu, Halide:
     Expr qu = Halide::clamp(pu, 0.0f, 1.0f) * float(kLutDimension - 1);
     Expr qv = Halide::clamp(pv, 0.0f, 1.0f) * float(kLutDimension - 1);
     Expr qz = Halide::clamp(pz, 0.0f, 1.0f) * float(kLutDimension - 1);
-    Expr u0 = min(Halide::cast<int32_t>(qu), kLutDimension - 2);
-    Expr v0 = min(Halide::cast<int32_t>(qv), kLutDimension - 2);
-    Expr face = min(Halide::cast<int32_t>(qz * (1.0f / float(kExposureSlices))), kExposureFaces - 1);
+    Expr u0 = Halide::clamp(Halide::cast<int32_t>(qu), 0, kLutDimension - 2);
+    Expr v0 = Halide::clamp(Halide::cast<int32_t>(qv), 0, kLutDimension - 2);
+    // A face's slices span ten of its eleven units of z, so half a unit of margin keeps a
+    // coordinate that sits exactly on a face's first slice from rounding into the face before.
+    Expr face = Halide::clamp(
+        Halide::cast<int32_t>((qz + 0.5f) * (1.0f / float(kExposureSlices))), 0, kExposureFaces - 1);
     Expr within = qz - Halide::cast<float>(face * kExposureSlices);
     Expr s0 = Halide::clamp(Halide::cast<int32_t>(within), 0, kExposureSlices - 2);
     Expr fu = qu - Halide::cast<float>(u0);

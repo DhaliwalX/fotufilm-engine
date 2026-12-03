@@ -338,12 +338,12 @@ final class LensFilterTests: XCTestCase {
         let neutral = SIMD3<Float>(repeating: 0.18)
         func exposure(_ stack: LensFilterStack) -> SIMD3<Float> {
             let read = SpectralRuntime.filteredExposure(for: stock, illuminant: light, stack: stack)
-                .sampleExposure(domain: neutral, gain: 1)
-            return SIMD3(read.x, read.y, read.z)
+                .sampleExposure(domain: neutral, gain: 1 / 0.18)
+            return SIMD3(read.x, read.y, read.z) * 0.18
         }
         let bareRead = SpectralRuntime.sceneExposure(for: stock, illuminant: light)
-            .sampleExposure(domain: neutral, gain: 1)
-        let bare = SIMD3(bareRead.x, bareRead.y, bareRead.z)
+            .sampleExposure(domain: neutral, gain: 1 / 0.18)
+        let bare = SIMD3(bareRead.x, bareRead.y, bareRead.z) * 0.18
         XCTAssertEqual(bare.x, bare.y, accuracy: 1e-3)
         XCTAssertEqual(bare.y, bare.z, accuracy: 1e-3)
 
