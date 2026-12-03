@@ -47,19 +47,12 @@ struct ExposureSampler {
         }
         let rgb = SIMD3<Float>(max(projected.x, 0), max(projected.y, 0),
                                max(projected.z, 0))
-        let brightest: Float = max(rgb.x, max(rgb.y, rgb.z))
-        // Dim colours must also sample the cube face: interior interpolation does not
-        // preserve the reconstructed spectrum along a brightness ray.
-        let radiance: Float = max(1e-6, brightest)
-        let chromaticity = SIMD3<Float>(rgb.x / radiance, rgb.y / radiance,
-                                        rgb.z / radiance)
-        let sampled: SIMD3<Float> = SpectralLUT.sample(
-            chromaticity, values: values, dimension: dimension)
-        let scale: Float = radiance * gain
-        let layer = SIMD3<Float>(sampled.x * scale, sampled.y * scale,
-                                 sampled.z * scale)
-        return SIMD3<Double>(Double(max(layer.x, 0)), Double(max(layer.y, 0)),
-                             Double(max(layer.z, 0)))
+        // The table is read on the colour's face at its brightness after the exposure control,
+        // and holds exposure per unit of that brightness.
+        let sampled = SpectralLUT.sampleExposure(domain: rgb, luminance: y, gain: gain,
+                                                 values: values)
+        return SIMD3<Double>(Double(max(sampled.x, 0)), Double(max(sampled.y, 0)),
+                             Double(max(sampled.z, 0)))
     }
 
     /// The regional tone base under pixel `x`, `y`, bilinear across the two grid planes.

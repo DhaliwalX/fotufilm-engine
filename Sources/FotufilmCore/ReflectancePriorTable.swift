@@ -17,6 +17,21 @@ import Foundation
 struct ReflectancePriorTable: Sendable {
     static let faceDimension = 33
     static let brightnessDimension = 11
+
+    /// The table rendering reads its exposure tables from, when there is one. For now that is
+    /// only a file in `FOTUFILM_RESOURCES`; without it the engine recovers through
+    /// `MeasuredReflectanceTable` as before. A table whose nodes are not where the kernels read
+    /// them is not used.
+    static let shared: ReflectancePriorTable? = {
+        guard let directory = ProcessInfo.processInfo.environment["FOTUFILM_RESOURCES"] else {
+            return nil
+        }
+        let url = URL(fileURLWithPath: directory, isDirectory: true)
+            .appendingPathComponent("rec2020-reflectance-prior.coeff")
+        guard let data = try? Data(contentsOf: url), let table = ReflectancePriorTable(data: data),
+              table.warpPower == 0.5, table.midGrey == 0.18 else { return nil }
+        return table
+    }()
     /// The BT.2020 luminance weights the grid's brightness is measured with.
     static let luminanceWeights = SIMD3<Float>(0.2627002, 0.6779981, 0.0593017)
 
@@ -226,6 +241,36 @@ struct ReflectancePriorTable: Sendable {
             reflectance[band] = value * passive
         }
         return Recovery(reflectance: reflectance, excessLuminance: luminance - passive)
+    }
+
+    // MARK: - The light a node stands for
+
+    /// Effective reflectance per unit luminance of a node on `SpectralGrid`: its passive spectrum
+    /// up to the chromaticity's ceiling and the chromaticity's own light for what lies above.
+    /// Times the scene illuminant, it is the light the node stands for, per unit luminance.
+    func nodeLight(face: Int, slice: Int, v: Int, u: Int) -> [Float] {
+        let bands = SpectralGrid.count, dimension = Self.faceDimension
+        var out = [Float](repeating: 0, count: bands)
+        guard let colour = nodeColour(face: face, v: v, u: u) else { return out }
+        let chromaticity = (face * dimension + v) * dimension + u
+        let c1 = emission[chromaticity * 3], c2 = emission[chromaticity * 3 + 1]
+        let logScale = emission[chromaticity * 3 + 2]
+        let limit = ceiling[chromaticity]
+        let luminance = sliceLuminance(slice)
+        let share: Float = (limit <= 0 || !luminance.isFinite) ? 0 : min(luminance, limit) / luminance
+        let node = (((face * Self.brightnessDimension + slice) * dimension + v) * dimension + u)
+        let tint = colour - 1
+        for band in 0..<bands {
+            let light = exp(min(max(c1 * locus[band] + c2 * locus[bands + band] + logScale, -80), 80))
+            var passive: Float = 0
+            if share > 0 {
+                passive = 1 + tint.x * fundamental[band] + tint.y * fundamental[bands + band]
+                    + tint.z * fundamental[2 * bands + band]
+                for k in 0..<nullRank { passive += coefficients[node * nullRank + k] * blacks[k * bands + band] }
+            }
+            out[band] = passive * share + light * (1 - share)
+        }
+        return out
     }
 
     // MARK: - The exposure table
