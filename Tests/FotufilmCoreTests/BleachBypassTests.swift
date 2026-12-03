@@ -102,9 +102,9 @@ final class BleachBypassTests: XCTestCase {
         let perStop = Float(log10(2.0))
         let ranges = stock.curves.map { $0.dMax - $0.dMin }
         func out(_ tables: SpectralPipelineTables, scene: SIMD3<Float>) -> SIMD3<Float> {
-            // The exposure cube is indexed in its locus-enclosing basis, as the kernel reads it.
-            let exposure = tables0.exposure.sample(
-                ColorScience.linearRec2020ToExposureDomain(scene))
+            // The exposure table is read in its locus-enclosing basis, as the kernel reads it.
+            let exposure = tables0.exposure.sampleExposure(
+                domain: ColorScience.linearRec2020ToExposureDomain(scene), gain: 1)
             var p = SIMD3<Float>()
             for layer in 0..<3 {
                 let logE = log10(max(exposure[layer], 1e-6) / 0.18) / perStop

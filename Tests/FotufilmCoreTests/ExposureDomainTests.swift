@@ -24,12 +24,12 @@ final class ExposureDomainTests: XCTestCase {
         return rgb * (target / luminance(rgb))
     }
 
-    /// What the kernel does with a scene colour: into the domain, normalised to its peak,
-    /// sampled, and scaled back out.
+    /// What the kernel does with a scene colour: into the domain, read on its face at its own
+    /// brightness, and scaled back out.
     private func tableExposure(_ table: SpectralLUT, _ rgb: SIMD3<Float>) -> SIMD3<Float> {
-        let domain = ColorScience.linearRec2020ToExposureDomain(rgb)
-        let peak = max(domain.x, domain.y, domain.z)
-        return table.sample(domain / peak) * peak
+        let read = table.sampleExposure(domain: ColorScience.linearRec2020ToExposureDomain(rgb),
+                                        gain: 1)
+        return SIMD3(read.x, read.y, read.z)
     }
 
     // MARK: - The seam
