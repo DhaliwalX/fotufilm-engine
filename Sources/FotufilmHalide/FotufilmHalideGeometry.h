@@ -25,10 +25,11 @@ constexpr int kTripleBoxPasses = 3;
 constexpr int kWindowRows = 2160;
 // Frames shorter than an HD frame develop whole.
 constexpr int kWindowMinimumHeight = 1080;
-// A row-window stage stores its window's rows and the apron its consumers read, recomputing the
-// apron for every window, so a window costs more the further the frame's stages reach. Measured
-// at 4K on an M4 Pro across every film, the windows develop a frame 6-24% faster than the
-// whole-frame graph up to a reach of 179 pixels, and 2-8% slower from 187.
+// A multi-window frame (> kWindowRows) recomputes each window's apron for every window, so its
+// cost rises with spatial reach. Measured across multi-window strips on an M4 Pro, windows stay
+// faster up to reach 179 and slower from 187. Frames <= kWindowRows (including UHD 4K) develop in
+// a single window with zero inter-window apron recomputation, so this ceiling applies only above
+// kWindowRows.
 constexpr int kWindowMaximumReach = 180;
 
 inline int64_t resampled_grid_reach(int64_t radius, int64_t stride) {

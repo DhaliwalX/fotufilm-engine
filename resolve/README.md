@@ -236,11 +236,12 @@ instead; on Intel Macs, set `FOTUFILM_HOST_METAL=1` to opt in); camera log curve
 on Metal when rendering at full resolution without resampling, falling back to the shared
 core curves on CPU otherwise, while the film renderer follows Render Mode.
 
-A Metal frame the kernels take whole is encoded on Resolve's queue and left to run; the
-render call does not wait for it. A frame that needs the CPU along the way — an anamorphic
-clip, a camera curve the kernels do not carry, Layered Transport, or a frame whose Auto
-Levels or regional tone is measured — waits on Resolve's queue for at most
-`FOTUFILM_HOST_QUEUE_PATIENCE_MS` milliseconds (250 by default). Resolve can hold its
+A Metal frame the kernels take whole — including full-stage Layered Transport without lens flare
+or diffusion — is encoded on Resolve's queue and left to run; the render call does not wait for it.
+A frame that needs the CPU along the way — an anamorphic clip, a camera curve the kernels do not
+carry, texture-stage or lens-optics Layered Transport, or a frame whose Auto Levels or regional
+tone is measured — waits on Resolve's queue for at most `FOTUFILM_HOST_QUEUE_PATIENCE_MS`
+milliseconds (250 by default). Resolve can hold its
 queue until the render call returns, as it does when it refreshes the viewer after a
 delivery; such a frame is then developed as soon as the call has returned, ahead of
 anything Resolve queues after it. What a Metal frame's decode finds — input above 1.0

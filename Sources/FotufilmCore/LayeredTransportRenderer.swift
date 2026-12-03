@@ -241,6 +241,100 @@ public enum LayeredTransportRenderer {
         public let continuation: FilmEngineInvocation
     }
 
+    /// Prepared components for a scene-driven transport pass (no lens flare or diffusion) so a
+    /// GPU renderer can execute `fotufilm_transport_frame_begin_metal` directly on device buffers.
+    public struct FrameComponents {
+        public let channels: Int
+        public let components: [(head: FilmEngineInvocation, stencils: [Float])]
+        public let invocation: FilmEngineInvocation
+        public let continuation: FilmEngineInvocation
+    }
+
+    /// Prepares the per-component heads, stencil tables, and continuation invocation for a
+    /// scene-driven Layered Transport frame (full stage, no lens flare/diffusion, at most one donor).
+    /// Callers rendering frames with active scene metering should pass a pre-measured `invocation`.
+    public static func prepareFrameComponents(
+        stock: FilmStock, options: FotufilmEngine.Options, model supplied: LayeredTransport,
+        width: Int, height: Int, frameIndex: UInt64 = 0,
+        invocation suppliedInvocation: FilmEngineInvocation? = nil,
+        pixelPitchMM: Double? = nil
+    ) throws -> FrameComponents {
+        guard options.stage != .texture else {
+            throw TransportError.invalid("invalid image or amount")
+        }
+        let prepared = try prepareComponents(
+            stock: stock, options: options, model: supplied,
+            width: width, height: height, frameIndex: frameIndex,
+            invocation: suppliedInvocation, pixelPitchMM: pixelPitchMM,
+            measureToneBase: nil)
+        guard prepared.invocation.featureMask
+            & (FilmEngineFeature.flare | FilmEngineFeature.diffusion) == 0 else {
+            throw TransportError.unsupported("scene-driven transport requires no flare or diffusion")
+        }
+        return prepared
+    }
+
+    private static func prepareComponents(
+        stock: FilmStock, options: FotufilmEngine.Options, model supplied: LayeredTransport,
+        width: Int, height: Int, frameIndex: UInt64,
+        invocation suppliedInvocation: FilmEngineInvocation?,
+        pixelPitchMM: Double?,
+        measureToneBase: ((inout FilmEngineInvocation) -> Void)?
+    ) throws -> FrameComponents {
+        guard stock.donorLayers.count <= 1 else {
+            throw TransportError.unsupported("layered transport supports at most one donor layer")
+        }
+        guard width > 0 && height > 0,
+              options.halationScale.isFinite && options.halationScale >= 0,
+              stock.halationLookScale.isFinite && stock.halationLookScale >= 0,
+              options.frameCoverage.isFinite, options.format.frameHeightMM.isFinite,
+              options.format.frameHeightMM > 0 else {
+            throw TransportError.invalid("invalid image or amount")
+        }
+        var plain = stock; plain.layeredTransport = nil
+        let settings = options.withoutLayeredTransport
+        var model = supplied
+        let texture = options.stage == .texture
+        if texture && !options.textureStages.contains(.emulsionMTF) { model.coreSigmaMM = [0, 0, 0] }
+        let prepared = try prepare(model: model, stock: plain, options: settings)
+        let amount = texture && !options.textureStages.contains(.halation) ? 0
+            : Double(options.halationScale) * Double(stock.halationLookScale)
+        let t = prepared.compilation.interpolation(amount: amount)
+        var invocation = try suppliedInvocation ?? FilmEngineInvocation(
+            validating: plain, options: settings, width: width, height: height,
+            frameIndex: frameIndex)
+        if invocation.sceneMeteringActive && suppliedInvocation == nil {
+            measureToneBase?(&invocation)
+        }
+        let pitch = pixelPitchMM ?? options.pixelPitchMM(width: width, height: height)
+        let channels = plain.donorLayers.isEmpty ? 3 : 4
+        let tables = prepared.compilation.kernels.indices.map { k -> SpectralLUT? in
+            let table = prepared.exposure.table(component: k, interpolation: t)
+            return table.values.contains(where: { $0 > 0 }) ? table : nil
+        }
+        let active = tables.compactMap { $0 }.count
+        func head(_ table: SpectralLUT) -> FilmEngineInvocation {
+            var head = invocation
+            head.featureMask &= FilmEngineFeature.flare | FilmEngineFeature.diffusion
+            head.featureMask |= FilmEngineFeature.lightOut
+            head.clearTransportOptics(keepLens: true)
+            head.sharePreflash(among: active)
+            head.setTransportExposure(table)
+            return head
+        }
+        let stencils = try prepared.transportTables(pixelPitchMM: pitch)
+        let components: [(head: FilmEngineInvocation, stencils: [Float])] =
+            prepared.compilation.kernels.indices.compactMap { k in
+                tables[k].map { (head($0), stencils[k]) }
+            }
+        var continuation = invocation
+        continuation.featureMask &= ~continuationClears
+        continuation.clearTransportOptics(keepLens: false)
+        continuation.configuration[Int(FOTUFILM_CONFIG_RECORD_INPUT)] = 1
+        return FrameComponents(channels: channels, components: components,
+                               invocation: invocation, continuation: continuation)
+    }
+
     public static func process(image: ImageBuffer, stock: FilmStock, options: FotufilmEngine.Options,
                                model: LayeredTransport, frameIndex: UInt64 = 0,
                                execution: TransportExecution? = nil,
@@ -294,38 +388,19 @@ public enum LayeredTransportRenderer {
                               invocation suppliedInvocation: FilmEngineInvocation? = nil,
                               pixelPitchMM: Double? = nil) throws -> Exposure {
         try scene.validate()
-        guard stock.donorLayers.count <= 1 else {
-            throw TransportError.unsupported("layered transport supports at most one donor layer")
-        }
         let backend = execution?.backend ?? options.transportBackend
         guard backend.isAvailable, execution != nil || HalideBackend.isAvailable else {
             throw TransportError.backend("requested transport backend is unavailable")
         }
-        guard scene.width > 0 && scene.height > 0,
-              options.halationScale.isFinite && options.halationScale >= 0,
-              stock.halationLookScale.isFinite && stock.halationLookScale >= 0,
-              options.frameCoverage.isFinite, options.format.frameHeightMM.isFinite,
-              options.format.frameHeightMM > 0 else {
-            throw TransportError.invalid("invalid image or amount")
-        }
-        var plain = stock; plain.layeredTransport = nil
-        let settings = options.withoutLayeredTransport
+        let plan = try prepareComponents(
+            stock: stock, options: options, model: supplied,
+            width: scene.width, height: scene.height, frameIndex: frameIndex,
+            invocation: suppliedInvocation, pixelPitchMM: pixelPitchMM,
+            measureToneBase: { scene.measureToneBase(&$0) })
         let render = execution?.render ?? { image, invocation, developOnly in
             try run(image: image, invocation: invocation, developOnly: developOnly)
         }
-        var model = supplied
-        let texture = options.stage == .texture
-        if texture && !options.textureStages.contains(.emulsionMTF) { model.coreSigmaMM = [0, 0, 0] }
-        let prepared = try prepare(model: model, stock: plain, options: settings)
-        let amount = texture && !options.textureStages.contains(.halation) ? 0
-            : Double(options.halationScale) * Double(stock.halationLookScale)
-        let t = prepared.compilation.interpolation(amount: amount)
-        var invocation = try suppliedInvocation ?? FilmEngineInvocation(validating: plain, options: settings,
-                                             width: scene.width, height: scene.height, frameIndex: frameIndex)
-        if invocation.sceneMeteringActive && suppliedInvocation == nil { scene.measureToneBase(&invocation) }
-        let pitch = pixelPitchMM ?? options.pixelPitchMM(width: scene.width, height: scene.height)
-        let donated = !plain.donorLayers.isEmpty
-        let n = scene.pixelCount, channels = donated ? 4 : 3
+        let n = scene.pixelCount, channels = plan.channels, donated = channels == 4
         // The running sum and each component, planar and contiguous as the transport takes
         // them; a donor stock's fourth record accumulates beside the three.
         var sum = [Float](repeating: 0, count: n * channels)
@@ -338,34 +413,17 @@ public enum LayeredTransportRenderer {
                 planes[c].withUnsafeBufferPointer { destination.advanced(by: c * n).update(from: $0.baseAddress!, count: n) }
             }
         }
-        let tables = prepared.compilation.kernels.indices.map { k -> SpectralLUT? in
-            let table = prepared.exposure.table(component: k, interpolation: t)
-            return table.values.contains(where: { $0 > 0 }) ? table : nil
-        }
-        let active = tables.compactMap { $0 }.count
-        func head(_ table: SpectralLUT) -> FilmEngineInvocation {
-            var head = invocation
-            head.featureMask &= FilmEngineFeature.flare | FilmEngineFeature.diffusion
-            head.featureMask |= FilmEngineFeature.lightOut
-            head.clearTransportOptics(keepLens: true)
-            head.sharePreflash(among: active)
-            head.setTransportExposure(table)
-            return head
-        }
-        let stencils = try prepared.transportTables(pixelPitchMM: pitch)
-        if invocation.featureMask & (FilmEngineFeature.flare | FilmEngineFeature.diffusion) == 0 {
+        if plan.invocation.featureMask & (FilmEngineFeature.flare | FilmEngineFeature.diffusion) == 0 {
             // Every head is the scene through its table and the gate, which the transport
             // exposes itself: the frame's components never leave the device.
-            try exposeFrame(scene.interleaved, width: scene.width, height: scene.height, channels: channels,
-                            components: prepared.compilation.kernels.indices.compactMap { k in
-                                tables[k].map { (head($0), stencils[k]) } },
+            try exposeFrame(scene.interleaved, width: scene.width, height: scene.height,
+                            channels: channels, components: plan.components,
                             backend: backend, into: &sum)
         } else {
             try component.withUnsafeMutableBufferPointer { component in
                 try sum.withUnsafeMutableBufferPointer { sum in
-                    for k in prepared.compilation.kernels.indices {
-                        guard let table = tables[k] else { continue }
-                        var head = head(table)
+                    for (baseHead, stencils) in plan.components {
+                        var head = baseHead
                         try light(head, into: component.baseAddress!)
                         if donated {
                             head = Self.fourthRecordHead(head)
@@ -375,7 +433,7 @@ public enum LayeredTransportRenderer {
                             }
                         }
                         try transport(component.baseAddress!, into: sum.baseAddress!, width: scene.width,
-                                      height: scene.height, channels: channels, stencils: stencils[k],
+                                      height: scene.height, channels: channels, stencils: stencils,
                                       backend: backend)
                     }
                 }
@@ -392,11 +450,8 @@ public enum LayeredTransportRenderer {
         guard valid.allSatisfy({ $0 }) else {
             throw TransportError.backend("transport produced invalid record exposure")
         }
-        var continuation = invocation
-        continuation.featureMask &= ~continuationClears
-        continuation.clearTransportOptics(keepLens: false)
-        continuation.configuration[Int(FOTUFILM_CONFIG_RECORD_INPUT)] = 1
-        return Exposure(sum: sum, channels: channels, invocation: invocation, continuation: continuation)
+        return Exposure(sum: sum, channels: channels, invocation: plan.invocation,
+                        continuation: plan.continuation)
     }
 
     /// Sums components the transport exposes from `scene`, RGBA floats, each through its head's

@@ -46,6 +46,7 @@ enum class Store {
     MottleNoise,
     Inhibition,
     FilmDensity,
+    FilmGrainDensity,
     FilmGrain,
     Transmittance,
     FlatTransmittance,
@@ -926,13 +927,21 @@ inline Developed build_develop(Backend &b, const Inputs &in, Var x, Var y, Var c
         developed = grained;
         if (in.film_tiles) {
             // Film grain (mode 1) replaces the other models' grain outright: it is the film's
-            // own fluctuation about the curve, sampled from the host-rendered tiles.
+            // own fluctuation about the curve, sampled from the host-rendered tiles. When
+            // `FilmDensity` stays in registers for Standard grain, materialize it here only on
+            // the `film_on` path so `film_grain` does not inline-recompute density and spill.
             Expr film_on = on_grain && in.film_on;
             Expr record = Halide::select(in.monochrome != 0, 1, c);
+            Func film_density(name("film_density"));
+            film_density(x, y, c) = gated(film_on, density_view(x, y, c), 0.0f);
+            Func film_density_view = b.store(film_density, Store::FilmGrainDensity, 3, film_on);
             Func film(name("film_grain"));
-            film(x, y, c) = film_tile_grain(configuration, *in.film_tiles, density_view(x, y, c),
-                                            x + p.origin_x_, y + p.origin_y_, record,
-                                            Expr(p.seed_), film_on);
+            film(x, y, c) = gated(film_on,
+                                  film_tile_grain(configuration, *in.film_tiles,
+                                                  film_density_view(x, y, c),
+                                                  x + p.origin_x_, y + p.origin_y_, record,
+                                                  Expr(p.seed_), film_on),
+                                  0.0f);
             Func film_view = b.store(film, Store::FilmGrain, 3, film_on);
             // Colour grain: each record's grain mixed toward the three records' mean, keeping
             // their total variance — independent records at 1, one shared grain at 0.
@@ -943,7 +952,8 @@ inline Developed build_develop(Backend &b, const Inputs &in, Var x, Var y, Var c
             Expr mixed = Halide::select(in.monochrome != 0, film_view(x, y, c),
                                         colour * film_view(x, y, c) + shared * mean);
             Func filmed(name("filmed"));
-            filmed(x, y, c) = gated(film_on, density_view(x, y, c) + mixed, developed(x, y, c));
+            filmed(x, y, c) = gated(film_on, density_view(x, y, c) + mixed,
+                                    developed(x, y, c));
             developed = filmed;
         }
         developed = select_stage(on_grain, developed, density_view, x, y, c,

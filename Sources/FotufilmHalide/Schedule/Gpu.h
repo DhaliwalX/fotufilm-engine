@@ -78,7 +78,9 @@ public:
     }
 
     /// Records a kernel the graph stores and the thread loop a register stage would join.
-    void note_root(Func function, Var thread) { root_kernels_.push_back({function, thread}); }
+    void note_root(Func function, Var thread, bool per_channel = false) {
+        root_kernels_.push_back({function, thread, per_channel});
+    }
 
     /// Places each register stage in the kernels that evaluate it. A kernel that reads the stage
     /// itself, rather than through a function it inlines, takes a copy of its own; the stage is
@@ -94,7 +96,9 @@ public:
                 if (entry.helpers.empty() && reads_only_directly(root.function, stage.name())) {
                     Func copy = stage.clone_in(root.function);
                     Var copy_c = copy.args()[2];
-                    if (entry.channels > 0) {
+                    if (root.per_channel) {
+                        copy.compute_at(root.function, root.thread);
+                    } else if (entry.channels > 0) {
                         copy.compute_at(root.function, root.thread)
                             .bound(copy_c, 0, entry.channels).unroll(copy_c);
                     } else {
@@ -135,6 +139,7 @@ private:
     struct RootKernel {
         Func function;
         Var thread;
+        bool per_channel = false;
     };
     struct RegisterStage {
         Func stage;
@@ -292,6 +297,29 @@ public:
         if (gpu_device_api() == DeviceAPI::Metal) values.never_partition_all();
         if (branch.defined()) values.specialize(branch);
         note_root(values, thread_x);
+        return values;
+    }
+
+    /// Materializes `values` with one channel per thread (channel as the Z GPU block dimension)
+    /// so heavy per-channel passes like `film_tile_grain` avoid 3x register pressure and keep
+    /// each threadgroup's table reads inside one record plane.
+    Func store_frame_per_channel(Func values, int channels, int tile_x, int tile_y,
+                                 Expr branch = Expr()) {
+        Var x = values.args()[0], y = values.args()[1], channel = values.args()[2];
+        Var block_x, block_y, thread_y;
+        Var thread_x = gpu_device_api() == DeviceAPI::WebGPU || gpu_device_api() == DeviceAPI::Metal
+            ? thread_var(values) : Var();
+        if (windowed_) window_stores_.push_back(values);
+        values.compute_root()
+            .bound(channel, 0, channels)
+            .tile(x, y, block_x, block_y, thread_x, thread_y, tile_x, tile_y,
+                  Halide::TailStrategy::GuardWithIf)
+            .reorder(thread_x, thread_y, block_x, block_y, channel)
+            .gpu_threads(thread_x, thread_y, gpu_device_api())
+            .gpu_blocks(block_x, block_y, channel, gpu_device_api());
+        if (gpu_device_api() == DeviceAPI::Metal) values.never_partition_all();
+        if (branch.defined()) values.specialize(branch);
+        note_root(values, thread_x, /*per_channel=*/true);
         return values;
     }
 
@@ -762,12 +790,15 @@ public:
         Func secondary;
         std::vector<Func> sec_helpers;
         Expr one_tap_sec;
+        Func vsums_all;
     };
 
     /// Builds primary (4ch) and secondary (3ch) MTF Gaussians for `fused_mtf_luma`.
-    /// When `luma_radius > 1` and `extent <= 8`, the combined 7-channel horizontal pass stages
-    /// `raw_pre_mtf` directly in 1D `128 x 1` `GPUShared` SRAM (`2.25 KB`), skipping the
-    /// standalone `light_gate` DRAM pass completely.
+    /// When `luma_radius > 1` and `extent <= 20`, the combined 7-channel horizontal pass stages
+    /// `raw_pre_mtf` directly in 1D `256 x 1` `GPUShared` SRAM (`4 KB`), skipping the
+    /// standalone `light_gate` DRAM pass completely. Precomputed 1D row/column weight sums remove
+    /// per-tap bounds branches and halve accumulator register pressure in both horizontal and
+    /// fused 7-channel vertical passes.
     FusedMtfGaussians gpu_fused_mtf_gaussians(
         Func pre_mtf, Func raw_pre_mtf,
         Expr sigma0, Expr sigma1, Expr sigma2, Expr radius,
@@ -806,7 +837,9 @@ public:
             sec_name + "_norm_sum");
         Expr sec_weight = Halide::exp(-Halide::cast<float>(k * k) / sec_denom);
         Func sec_kernel(sec_name + "_kernel");
-        sec_kernel(k, channel) = reference_sampling() ? sec_weight : sec_weight / sec_total;
+        sec_kernel(k, channel) = Halide::select(
+            Halide::abs(k) <= luma_radius,
+            reference_sampling() ? sec_weight : sec_weight / sec_total, 0.0f);
         gpu_table(sec_kernel, k, channel, 3, sec_name);
 
         Func bounded4 = constant_exterior(pre_mtf, 0.0f, {{0, width}, {0, height}, {0, 4}});
@@ -861,14 +894,31 @@ public:
 
         Func both_horiz(pri_name + "_both_horizontal");
         if (windowed_ && gpu_device_api() == DeviceAPI::Metal && raw_pre_mtf.defined()) {
-            // 240 output pixels + up to 2*8 = 16 halo pixels <= 256 threads: `pre_sh` computes
-            // `scene_exposure` in ONE single wave across 8 SIMD32 warps without a second tail wave.
-            constexpr int kHorizOutX = 240;
+            // 216 output pixels + up to 2*20 = 40 halo pixels = 256 threads (4 KB GPUShared):
+            // `pre_sh` computes `scene_exposure` in ONE single wave across 8 SIMD32 warps for
+            // 35 mm, Super 35 (r=4), 16 mm (r=10), and Super 8 (r=19) without a second tail wave.
+            constexpr int kHorizOutX = 216;
             constexpr int kHorizThreads = 256;
-            constexpr int kMaxPreShExtent = 8;
+            constexpr int kMaxPreShExtent = 20;
             Expr sh_ext = Halide::clamp(extent, 1, kMaxPreShExtent);
-            Expr sh_sec = Halide::clamp(luma_radius, 1, kMaxPreShExtent);
             Expr use_pre_sh = extent <= kMaxPreShExtent;
+
+            // Precompute the 1D per-column weight sums once per frame (width x 7 floats): bit-exact
+            // with summing inside the horizontal loop, while halving accumulators and eliminating
+            // per-tap bounds branches over all 8.3M pixels.
+            RDom hw_taps(-sh_ext, sh_ext * 2 + 1, pri_name + "_hw_taps");
+            Expr hw_k = Halide::mux(
+                channel, {pri_kernel(hw_taps.x, 0), pri_kernel(hw_taps.x, 1),
+                          pri_kernel(hw_taps.x, 2), pri_kernel(hw_taps.x, 3),
+                          sec_kernel(hw_taps.x, 0), sec_kernel(hw_taps.x, 1),
+                          sec_kernel(hw_taps.x, 2)});
+            Func horiz_wsum(pri_name + "_horiz_wsum");
+            horiz_wsum(x, channel) = Halide::max(
+                Halide::sum(
+                    Halide::select(x + hw_taps.x >= 0 && x + hw_taps.x < width, hw_k, 0.0f),
+                    pri_name + "_hw_sum"),
+                1.0e-12f);
+            gpu_table(horiz_wsum, x, channel, 7, pri_name + "_hw");
 
             Func pre_sh(pri_name + "_pre_sh");
             Expr sh_inside = x >= 0 && x < width && y >= 0 && y < height;
@@ -880,8 +930,7 @@ public:
 
             RDom htaps_sh(-sh_ext, sh_ext * 2 + 1, pri_name + "_htaps_sh");
             Expr tx_coord = x + htaps_sh.x;
-            Expr tap_in_bounds = tx_coord >= 0 && tx_coord < width;
-            Expr tap_in_sec = Halide::abs(htaps_sh.x) <= sh_sec;
+            Expr h_sec_active = Halide::abs(htaps_sh.x) <= luma_radius;
             Expr s_in0 = pre_sh(tx_coord, y, 0);
             Expr s_in1 = pre_sh(tx_coord, y, 1);
             Expr s_in2 = pre_sh(tx_coord, y, 2);
@@ -890,32 +939,23 @@ public:
             Expr pk1 = pri_kernel(htaps_sh.x, 1);
             Expr pk2 = pri_kernel(htaps_sh.x, 2);
             Expr pk3 = pri_kernel(htaps_sh.x, 3);
-            Expr sk0 = Halide::select(tap_in_sec, sec_kernel(htaps_sh.x, 0), 0.0f);
-            Expr sk1 = Halide::select(tap_in_sec, sec_kernel(htaps_sh.x, 1), 0.0f);
-            Expr sk2 = Halide::select(tap_in_sec, sec_kernel(htaps_sh.x, 2), 0.0f);
+            Expr sk0 = sec_kernel(htaps_sh.x, 0);
+            Expr sk1 = sec_kernel(htaps_sh.x, 1);
+            Expr sk2 = sec_kernel(htaps_sh.x, 2);
 
             Func hsums_sh(pri_name + "_all_hsums_sh");
-            hsums_sh(x, y) = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-                              0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+            hsums_sh(x, y) = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
             hsums_sh(x, y) = {
                 hsums_sh(x, y)[0] + s_in0 * pk0,
-                hsums_sh(x, y)[1] + Halide::select(tap_in_bounds, pk0, 0.0f),
-                hsums_sh(x, y)[2] + s_in1 * pk1,
-                hsums_sh(x, y)[3] + Halide::select(tap_in_bounds, pk1, 0.0f),
-                hsums_sh(x, y)[4] + s_in2 * pk2,
-                hsums_sh(x, y)[5] + Halide::select(tap_in_bounds, pk2, 0.0f),
-                hsums_sh(x, y)[6] + s_in3 * pk3,
-                hsums_sh(x, y)[7] + Halide::select(tap_in_bounds, pk3, 0.0f),
-                hsums_sh(x, y)[8] + s_in0 * sk0,
-                hsums_sh(x, y)[9] + Halide::select(tap_in_bounds, sk0, 0.0f),
-                hsums_sh(x, y)[10] + s_in1 * sk1,
-                hsums_sh(x, y)[11] + Halide::select(tap_in_bounds, sk1, 0.0f),
-                hsums_sh(x, y)[12] + s_in2 * sk2,
-                hsums_sh(x, y)[13] + Halide::select(tap_in_bounds, sk2, 0.0f)};
+                hsums_sh(x, y)[1] + s_in1 * pk1,
+                hsums_sh(x, y)[2] + s_in2 * pk2,
+                hsums_sh(x, y)[3] + s_in3 * pk3,
+                hsums_sh(x, y)[4] + Halide::select(h_sec_active, s_in0 * sk0, 0.0f),
+                hsums_sh(x, y)[5] + Halide::select(h_sec_active, s_in1 * sk1, 0.0f),
+                hsums_sh(x, y)[6] + Halide::select(h_sec_active, s_in2 * sk2, 0.0f)};
 
             auto norm_sh = [&](int idx) {
-                return hsums_sh(x, y)[idx * 2]
-                    / Halide::max(hsums_sh(x, y)[idx * 2 + 1], 1.0e-12f);
+                return hsums_sh(x, y)[idx] / horiz_wsum(x, idx);
             };
             Expr sh_mux = Halide::mux(
                 channel, {norm_sh(0), norm_sh(1), norm_sh(2), norm_sh(3),
@@ -985,8 +1025,7 @@ public:
         pri_vsums(x, y, channel) = {0.0f, 0.0f};
         pri_vsums(x, y, channel) = {pri_vsums(x, y, channel)[0] + pri_vdata,
                                     pri_vsums(x, y, channel)[1] + pri_vweight};
-        Func per_layer(pri_name);
-        per_layer(x, y, channel) =
+        Expr pri_dram_norm =
             pri_vsums(x, y, channel)[0] / Halide::max(pri_vsums(x, y, channel)[1], 1.0e-12f);
         std::vector<Func> per_helpers{pri_vsums};
 
@@ -997,12 +1036,63 @@ public:
             y + sec_vtaps.x >= 0 && y + sec_vtaps.x < height,
             Halide::cast<float>(sec_kernel(sec_vtaps.x, channel)), 0.0f);
         std::vector<Func> sec_helpers;
+
+        Func per_layer(pri_name);
         Func secondary(sec_name);
+        Func vsums_all;
+
         if (windowed_ && gpu_device_api() == DeviceAPI::Metal) {
-            secondary = gpu_gaussian_three(
+            // Precompute the 1D per-row vertical weight sums once per frame (height x 7 floats)
+            // and fuse all 7 vertical channels into one branchless 7-accumulator loop for
+            // `!one_tap_sec` (all radii, 0 KB shared memory, full GPU occupancy).
+            RDom vw_taps(-extent, extent * 2 + 1, pri_name + "_vw_taps");
+            Expr vw_k = Halide::mux(
+                channel, {pri_kernel(vw_taps.x, 0), pri_kernel(vw_taps.x, 1),
+                          pri_kernel(vw_taps.x, 2), pri_kernel(vw_taps.x, 3),
+                          sec_kernel(vw_taps.x, 0), sec_kernel(vw_taps.x, 1),
+                          sec_kernel(vw_taps.x, 2)});
+            Func vert_wsum(pri_name + "_vert_wsum");
+            vert_wsum(y, channel) = Halide::max(
+                Halide::sum(
+                    Halide::select(y + vw_taps.x >= 0 && y + vw_taps.x < height, vw_k, 0.0f),
+                    pri_name + "_vw_sum"),
+                1.0e-12f);
+            gpu_table(vert_wsum, y, channel, 7, pri_name + "_vw");
+
+            RDom vtaps_all(-extent, extent * 2 + 1, pri_name + "_vtaps_all");
+            Expr ty_coord = y + vtaps_all.x;
+            Expr v_sec_active = Halide::abs(vtaps_all.x) <= luma_radius;
+            vsums_all = Func(pri_name + "_all_vsums");
+            vsums_all(x, y) = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+            vsums_all(x, y) = {
+                vsums_all(x, y)[0] + both_horiz(x, ty_coord, 0) * pri_kernel(vtaps_all.x, 0),
+                vsums_all(x, y)[1] + both_horiz(x, ty_coord, 1) * pri_kernel(vtaps_all.x, 1),
+                vsums_all(x, y)[2] + both_horiz(x, ty_coord, 2) * pri_kernel(vtaps_all.x, 2),
+                vsums_all(x, y)[3] + both_horiz(x, ty_coord, 3) * pri_kernel(vtaps_all.x, 3),
+                vsums_all(x, y)[4] + Halide::select(
+                    v_sec_active, both_horiz(x, ty_coord, 4) * sec_kernel(vtaps_all.x, 0), 0.0f),
+                vsums_all(x, y)[5] + Halide::select(
+                    v_sec_active, both_horiz(x, ty_coord, 5) * sec_kernel(vtaps_all.x, 1), 0.0f),
+                vsums_all(x, y)[6] + Halide::select(
+                    v_sec_active, both_horiz(x, ty_coord, 6) * sec_kernel(vtaps_all.x, 2), 0.0f)};
+
+            auto vnorm_all = [&](int idx) {
+                return vsums_all(x, y)[idx] / vert_wsum(y, idx);
+            };
+            Expr pri_fused_norm = Halide::mux(
+                channel, {vnorm_all(0), vnorm_all(1), vnorm_all(2), vnorm_all(3)});
+            Expr sec_fused_norm = Halide::mux(
+                channel, {vnorm_all(4), vnorm_all(5), vnorm_all(6)});
+
+            per_layer(x, y, channel) = Halide::select(one_tap_sec, pri_dram_norm, pri_fused_norm);
+
+            Func sec_fallback = gpu_gaussian_three(
                 bounded3, sec_kernel, sec_vdata, sec_vweight, luma_radius, width, height, 3,
-                sec_name, Expr(), &sec_helpers);
+                sec_name + "_fallback", Expr(), &sec_helpers);
+            secondary(x, y, channel) = Halide::select(
+                one_tap_sec, sec_fallback(x, y, channel), sec_fused_norm);
         } else {
+            per_layer(x, y, channel) = pri_dram_norm;
             Func sec_vsums(sec_name + "_vertical_sums");
             sec_vsums(x, y, channel) = {0.0f, 0.0f};
             sec_vsums(x, y, channel) = {sec_vsums(x, y, channel)[0] + sec_vdata,
@@ -1012,7 +1102,8 @@ public:
             sec_helpers = {sec_vsums};
         }
 
-        return {per_layer, std::move(per_helpers), secondary, std::move(sec_helpers), one_tap_sec};
+        return {per_layer, std::move(per_helpers), secondary, std::move(sec_helpers), one_tap_sec,
+                vsums_all};
     }
 
     void schedule_fused_mtf_separated(Func separated, FusedMtfGaussians &mtf, Func mixed) {
@@ -1031,6 +1122,10 @@ public:
                       Halide::TailStrategy::GuardWithIf, gpu_device_api());
         if (gpu_device_api() == DeviceAPI::Metal) separated.never_partition_all();
         note_root(separated, tx);
+
+        if (mtf.vsums_all.defined()) {
+            mtf.vsums_all.compute_at(separated, tx);
+        }
 
         Var per_c = mtf.per_layer.args()[2];
         mtf.per_layer.compute_at(separated, tx).bound(per_c, 0, 4).unroll(per_c);

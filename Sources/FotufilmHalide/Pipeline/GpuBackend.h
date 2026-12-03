@@ -149,8 +149,20 @@ public:
                 return remember(values, values);
             }
             return remember(values, schedule_.store_frame(values, false, channels, branch));
+        case Store::FilmGrainDensity:
+            // Only materialized on the `film_on` path when `FilmDensity` is kept in registers.
+            if (register_stages()) {
+                return remember(values, schedule_.store_frame(values, false, channels, branch));
+            }
+            return values;
         case Store::FilmGrain:
-            // Density to the grain's thousandths: never half.
+            // Density to the grain's thousandths: never half. On Metal each channel runs in its
+            // own threadgroup Z slice so `film_tile_grain` (and any cloned `FilmDensity`) stays
+            // within register limits and coalesces tile lookups per record.
+            if (schedule_.gpu_device_api() == DeviceAPI::Metal) {
+                return remember(values,
+                                schedule_.store_frame_per_channel(values, channels, 16, 8, branch));
+            }
             return remember(values, schedule_.store_frame(values, false, channels, branch));
         case Store::Transmittance:
         case Store::Noise:

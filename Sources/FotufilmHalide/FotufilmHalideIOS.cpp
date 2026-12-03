@@ -40,14 +40,17 @@
 #include <pthread.h>
 
 #include <algorithm>
+#include <atomic>
 #include <iterator>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <list>
 #include <new>
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 using Halide::Runtime::Buffer;
@@ -304,7 +307,9 @@ int run_aot(ExecutionState &state, halide_buffer_t *in, halide_buffer_t *out,
     // A row-window graph never sees the whole frame, so a request that asks the kernel to measure
     // its own glare stays on the full-frame variant.
     const bool measures = (feature_mask & FOTUFILM_FRAME_FLARE_MEASURE) != 0;
-    const bool fits_window_reach = height <= fotufilm::kWindowMinimumHeight
+    // Frames up to `kWindowRows` (2160, UHD 4K) develop in a single window with zero inter-window
+    // apron recomputation, so the multi-window spatial reach ceiling applies only above kWindowRows.
+    const bool fits_window_reach = height <= fotufilm::kWindowRows
         || std::max(image_reach, grain_reach) <= fotufilm::kWindowMaximumReach;
     if (windowed_enabled && supports_windowed_transport && !measures
         && width >= 32 && height >= fotufilm::kWindowMinimumHeight
@@ -476,12 +481,33 @@ id send(id object, const char *selector) {
 // those itself and treats the buffer as released when the count reaches zero.
 
 /// How much idle device memory the pool may hold. FOTUFILM_METAL_POOL sets it in megabytes; 0
-/// turns pooling off. The row-window host, whose frames are the large ones, pools by default.
+/// turns pooling off. The row-window host, whose frames are the large ones, pools by default and
+/// scales its cap with the GPU's recommended working set (1024 MB on 8 GB Macs, ~1560 MB on
+/// 16 GB Macs, 2048 MB on 24+ GB Macs) so a full 2160-row UHD frame — including Film Grain and
+/// Layered Transport — stays resident between frames without crowding small Macs.
 int pool_megabytes() {
     static const int megabytes = [] {
         const char *setting = std::getenv("FOTUFILM_METAL_POOL");
-        return setting ? std::max(0, std::atoi(setting))
-                       : (FOTUFILM_AOT_WINDOWED_HOST ? 1024 : 0);
+        if (setting) return std::max(0, std::atoi(setting));
+#if FOTUFILM_AOT_WINDOWED_HOST
+        uint64_t working_set = 0;
+        if (context_device) {
+            working_set = ((uint64_t(*)(id, SEL))objc_msgSend)(
+                reinterpret_cast<id>(context_device),
+                sel_getUid("recommendedMaxWorkingSetSize"));
+        } else if (id dev = static_cast<id>(MTLCreateSystemDefaultDevice())) {
+            working_set = ((uint64_t(*)(id, SEL))objc_msgSend)(
+                dev, sel_getUid("recommendedMaxWorkingSetSize"));
+            send(dev, "release");
+        }
+        if (working_set > 0) {
+            const uint64_t rec_mb = working_set >> 20;
+            return std::clamp(static_cast<int>(rec_mb / 7), 1024, 2048);
+        }
+        return 1536;
+#else
+        return 0;
+#endif
     }();
     return megabytes;
 }
@@ -494,6 +520,9 @@ struct PooledBuffer {
     size_t length = 0;
     int references = 0;
     bool host_written = false;
+    // Set whenever Halide binds this MTLBuffer to a compute/blit encoder or releases it with an
+    // active fence; cleared on creation, `[fence status] >= 4` reclamation, or an explicit sync.
+    // Lets `halide_metal_copy_to_device` skip synchronization without cross-thread false positives.
     bool gpu_in_flight = false;
 };
 // A pthread mutex and leaked containers, for the reason context_mutex is one: the runtime still
@@ -505,8 +534,43 @@ struct PoolLock {
 };
 // Every buffer the pool made and still owns.
 auto &pooled = *new std::unordered_map<void *, PooledBuffer>();
-// Free for reuse (`status >= 4`).
-auto &idle = *new std::unordered_multimap<size_t, void *>();
+// Non-pooled buffers newly created by `new_buffer` (e.g. SpectralCache outside FrameScope or
+// FOTUFILM_METAL_POOL=0) that have never been bound to a Metal compute or blit encoder yet.
+// Removed as soon as `set_input_buffer`, `buffer_to_buffer_1d_copy`, or `release_ns_object`
+// touches them; uploads before first GPU use skip sync without cross-thread interference.
+auto &fresh_non_pooled = *new std::unordered_set<void *>();
+std::atomic<size_t> fresh_non_pooled_count{0};
+// Free for reuse (`status >= 4`), ordered least-recently returned at the front and
+// most-recently returned at the back. Eviction drops the oldest stale entries (e.g. from prior
+// clips, formats, or thumbnails) so the active clip's working set stays resident, while reuse
+// pops the most recently returned hot buffer of the requested size.
+struct IdleEntry {
+    size_t length = 0;
+    void *buffer = nullptr;
+};
+using IdleLru = std::list<IdleEntry>;
+using IdleBucket = std::list<IdleLru::iterator>;
+auto &idle_lru = *new IdleLru();
+auto &idle_by_size = *new std::unordered_map<size_t, IdleBucket>();
+auto &idle_bucket_pos = *new std::unordered_map<void *, IdleBucket::iterator>();
+
+void mark_buffer_gpu_bound(void *buffer) {
+    if (!buffer) return;
+    const bool check_pool = pool_megabytes() > 0;
+    const bool check_fresh = fresh_non_pooled_count.load(std::memory_order_relaxed) > 0;
+    if (!check_pool && !check_fresh) return;
+    PoolLock held;
+    if (check_pool) {
+        auto it = pooled.find(buffer);
+        if (it != pooled.end()) {
+            it->second.gpu_in_flight = true;
+            return;
+        }
+    }
+    if (check_fresh && fresh_non_pooled.erase(buffer) > 0) {
+        fresh_non_pooled_count.store(fresh_non_pooled.size(), std::memory_order_relaxed);
+    }
+}
 struct Returned {
     void *buffer;
     id fence;            // Retained (+1); primary fence.
@@ -535,6 +599,69 @@ size_t pooled_length(size_t requested) {
     return (requested + step - 1) / step * step;
 }
 
+/// Pops the most recently returned idle buffer of exact pooled size `length`. Holds pool_mutex.
+void *idle_take(size_t length) {
+    auto bit = idle_by_size.find(length);
+    if (bit == idle_by_size.end() || bit->second.empty()) return nullptr;
+    IdleLru::iterator entry_it = bit->second.back();
+    bit->second.pop_back();
+    if (bit->second.empty()) idle_by_size.erase(bit);
+    void *buffer = entry_it->buffer;
+    idle_bucket_pos.erase(buffer);
+    idle_lru.erase(entry_it);
+    idle_bytes -= length;
+    return buffer;
+}
+
+/// Evicts the least-recently returned idle buffer to make room for newer working sets.
+/// Holds pool_mutex.
+bool idle_evict_one() {
+    if (idle_lru.empty()) return false;
+    const IdleEntry victim = idle_lru.front();
+    auto pos_it = idle_bucket_pos.find(victim.buffer);
+    if (pos_it != idle_bucket_pos.end()) {
+        auto bit = idle_by_size.find(victim.length);
+        if (bit != idle_by_size.end()) {
+            bit->second.erase(pos_it->second);
+            if (bit->second.empty()) idle_by_size.erase(bit);
+        }
+        idle_bucket_pos.erase(pos_it);
+    }
+    idle_bytes -= victim.length;
+    idle_lru.pop_front();
+    pooled.erase(victim.buffer);
+    send(static_cast<id>(victim.buffer), "release");
+    return true;
+}
+
+/// Inserts a completed buffer into the idle LRU, evicting oldest entries when over budget.
+/// Returns false only if `length` exceeds the total pool budget. Holds pool_mutex.
+bool idle_put(void *buffer, size_t length) {
+    const size_t limit = size_t(pool_megabytes()) << 20;
+    if (length > limit) return false;
+    while (idle_bytes + length > limit && idle_evict_one()) {}
+    if (idle_bytes + length > limit) return false;
+    idle_lru.push_back(IdleEntry{length, buffer});
+    IdleLru::iterator lru_it = std::prev(idle_lru.end());
+    auto &bucket = idle_by_size[length];
+    bucket.push_back(lru_it);
+    idle_bucket_pos[buffer] = std::prev(bucket.end());
+    idle_bytes += length;
+    return true;
+}
+
+/// Releases every idle pooled buffer. Holds pool_mutex.
+void idle_clear() {
+    for (const auto &entry : idle_lru) {
+        pooled.erase(entry.buffer);
+        send(static_cast<id>(entry.buffer), "release");
+    }
+    idle_lru.clear();
+    idle_by_size.clear();
+    idle_bucket_pos.clear();
+    idle_bytes = 0;
+}
+
 /// Moves returned buffers whose fence has completed to the idle set, preserving strict FIFO order
 /// for surviving entries. Holds pool_mutex.
 void reclaim_returned() {
@@ -553,13 +680,10 @@ void reclaim_returned() {
         auto it = pooled.find(entry.buffer);
         if (it != pooled.end()) {
             const size_t length = it->second.length;
-            if (idle_bytes + length <= size_t(pool_megabytes()) << 20) {
-                it->second.host_written = false;
-                it->second.gpu_in_flight = false;
-                idle.emplace(length, entry.buffer);
-                idle_bytes += length;
-            } else {
-                pooled.erase(it);
+            it->second.host_written = false;
+            it->second.gpu_in_flight = false;
+            if (!idle_put(entry.buffer, length)) {
+                pooled.erase(entry.buffer);
                 send(static_cast<id>(entry.buffer), "release");
             }
         }
@@ -643,9 +767,13 @@ struct HostQueueState {
     uintptr_t prev_cb_id = 0;
     id prev_queue = nullptr;
 
-    // Zero-copy vertical row-flip state for bottom-up host MTLBuffers (OFX gpuFrames).
+    // Zero-copy vertical row-flip and stride state for host MTLBuffers (OFX gpuFrames).
     int32_t flip_decode_input_y = 0;
+    int32_t decode_input_stride = 0;
+    int32_t flip_frame_input_y = 0;
+    int32_t frame_input_stride = 0;
     int32_t flip_frame_output_y = 0;
+    int32_t frame_output_stride = 0;
     int32_t full_frame_height = 0;
 
     // Something inside the scope asked for results back on the CPU and the host's queue did not
@@ -769,7 +897,11 @@ HostQueueState::~HostQueueState() {
     prev_cb_id = 0;
     prev_queue = nullptr;
     flip_decode_input_y = 0;
+    decode_input_stride = 0;
+    flip_frame_input_y = 0;
+    frame_input_stride = 0;
     flip_frame_output_y = 0;
+    frame_output_stride = 0;
     full_frame_height = 0;
     host_queue_async = false;
 }
@@ -1190,6 +1322,33 @@ void wait_until_completed(mtl_command_buffer *buffer) {
     send(cb, "waitUntilCompleted");
 }
 
+void set_input_buffer(mtl_compute_command_encoder *encoder,
+                      mtl_buffer *input_buffer,
+                      size_t offset,
+                      uint32_t index) {
+    mark_buffer_gpu_bound(input_buffer);
+    ((void(*)(id, SEL, id, unsigned long, unsigned long))objc_msgSend)(
+        reinterpret_cast<id>(encoder),
+        sel_getUid("setBuffer:offset:atIndex:"),
+        reinterpret_cast<id>(input_buffer),
+        static_cast<unsigned long>(offset),
+        static_cast<unsigned long>(index));
+}
+
+void buffer_to_buffer_1d_copy(mtl_blit_command_encoder *encoder,
+                              mtl_buffer *from, size_t from_offset,
+                              mtl_buffer *to, size_t to_offset,
+                              size_t size) {
+    mark_buffer_gpu_bound(from);
+    mark_buffer_gpu_bound(to);
+    ((void(*)(id, SEL, id, unsigned long, id, unsigned long, unsigned long))objc_msgSend)(
+        reinterpret_cast<id>(encoder),
+        sel_getUid("copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:"),
+        reinterpret_cast<id>(from), static_cast<unsigned long>(from_offset),
+        reinterpret_cast<id>(to), static_cast<unsigned long>(to_offset),
+        static_cast<unsigned long>(size));
+}
+
 void dispatch_threadgroups(mtl_compute_command_encoder *encoder,
                            int blocks_x, int blocks_y, int blocks_z,
                            int threads_x, int threads_y, int threads_z) {
@@ -1322,12 +1481,8 @@ mtl_buffer *new_buffer(mtl_device *device, size_t requested) {
             }
         }
 
-        // (b) Completed idle pool (`status >= 4`).
-        auto found = idle.find(length);
-        if (found != idle.end()) {
-            void *buffer = found->second;
-            idle.erase(found);
-            idle_bytes -= length;
+        // (b) Completed idle pool (`status >= 4`), popping the hottest buffer of this size.
+        if (void *buffer = idle_take(length)) {
             auto &meta = pooled[buffer];
             meta.references = 1;
             meta.host_written = false;
@@ -1362,9 +1517,22 @@ mtl_buffer *new_buffer(mtl_device *device, size_t requested) {
     }
     void *buffer = ((void *(*)(id, SEL, size_t, size_t))objc_msgSend)(
         reinterpret_cast<id>(device), sel_getUid("newBufferWithLength:options:"), length, 0);
-    if (buffer && pooling) {
+    if (!buffer && pooling) {
+        {
+            PoolLock held;
+            if (idle_bytes > 0) idle_clear();
+        }
+        buffer = ((void *(*)(id, SEL, size_t, size_t))objc_msgSend)(
+            reinterpret_cast<id>(device), sel_getUid("newBufferWithLength:options:"), length, 0);
+    }
+    if (buffer) {
         PoolLock held;
-        pooled[buffer] = PooledBuffer{length, 1, false, false};
+        if (pooling) {
+            pooled[buffer] = PooledBuffer{length, 1, false, false};
+        } else {
+            fresh_non_pooled.insert(buffer);
+            fresh_non_pooled_count.store(fresh_non_pooled.size(), std::memory_order_relaxed);
+        }
     }
     return reinterpret_cast<mtl_buffer *>(buffer);
 }
@@ -1399,6 +1567,12 @@ void release_ns_object(void *object) {
             return;
         }
     }
+    if (fresh_non_pooled_count.load(std::memory_order_relaxed) > 0) {
+        PoolLock held;
+        if (fresh_non_pooled.erase(object) > 0) {
+            fresh_non_pooled_count.store(fresh_non_pooled.size(), std::memory_order_relaxed);
+        }
+    }
     send(static_cast<id>(object), "release");
 }
 
@@ -1410,12 +1584,7 @@ void release_ns_object(void *object) {
 extern "C" void fotufilm_halide_metal_release_pool(void) {
     PoolLock held;
     reclaim_returned();
-    for (auto &entry : idle) {
-        pooled.erase(entry.second);
-        send(static_cast<id>(entry.second), "release");
-    }
-    idle.clear();
-    idle_bytes = 0;
+    idle_clear();
 }
 
 // ---------------------------------------------------------------------------
@@ -1512,69 +1681,76 @@ extern "C" int halide_metal_copy_to_device(void *user_context,
     auto *handle = reinterpret_cast<device_handle_t *>(buffer->device);
     id metal_buf = reinterpret_cast<id>(handle->buf);
 
-    // Defense-in-depth against CPU memcpy clobbering a pooled buffer still referenced by
-    // uncommitted/in-flight GPU dispatches (e.g. if an AOT archive ever copies host data into
-    // a >= 64 KB buffer obtained via intra/inter-CB reuse).
+    // A CPU memcpy into a shared Metal buffer must never race in-flight GPU work reading it.
+    // Buffers that have never been bound to a compute or blit encoder since creation, completion
+    // (`[fence status] >= 4`), or an explicit sync (`!gpu_in_flight` or in `fresh_non_pooled`) are
+    // provably untouched by the GPU and skip synchronization without cross-thread false positives.
+    // Any GPU-bound single-ref pooled buffer orphans its old MTLBuffer into `returning` (zero
+    // stall, safe inside async host queues and multi-component Layered Transport); anything else
+    // synchronizes the GPU BEFORE copying.
+    bool need_sync_before_copy = true;
     bool rebind_host_to_contents = false;
-    if (pool_megabytes() > 0 && metal_buf) {
-        bool need_sync_fallback = false;
-        {
-            PoolLock held;
-            auto it = pooled.find(handle->buf);
-            if (it != pooled.end()) {
-                if (it->second.gpu_in_flight) {
-                    if (it->second.references == 1 && handle->offset == 0) {
-                        void *old_buf = handle->buf;
-                        uint8_t *old_contents = reinterpret_cast<uint8_t *>(
-                            ((void *(*)(id, SEL))objc_msgSend)(
-                                reinterpret_cast<id>(old_buf), sel_getUid("contents")));
-                        if (old_contents && buffer->host == old_contents + handle->offset) {
-                            rebind_host_to_contents = true;
-                        }
-                        const size_t length = it->second.length;
-                        const bool old_host_written = it->second.host_written;
-
-                        reclaim_returned();
-                        void *replacement = nullptr;
-                        auto idle_it = idle.find(length);
-                        if (idle_it != idle.end()) {
-                            replacement = idle_it->second;
-                            idle.erase(idle_it);
-                            idle_bytes -= length;
-                        } else {
-                            replacement = ((void *(*)(id, SEL, size_t, size_t))objc_msgSend)(
-                                reinterpret_cast<id>(dev),
-                                sel_getUid("newBufferWithLength:options:"), length, 0);
-                        }
-                        if (!replacement) {
-                            halide_metal_release_context(user_context);
-                            return halide_error_code_out_of_memory;
-                        }
-
-                        Returned old_entry = make_returned_entry(
-                            old_buf, length, old_host_written,
-                            hq.active_cb, hq.active_queue);
-                        pooled[old_buf].references = 0;
-                        returning.push_back(old_entry);
-
-                        pooled[replacement] = PooledBuffer{
-                            length, 1, /*host_written=*/true, /*gpu_in_flight=*/false};
-                        handle->buf = replacement;
-                        metal_buf = reinterpret_cast<id>(replacement);
-                    } else {
-                        need_sync_fallback = true;
-                    }
-                } else {
-                    it->second.host_written = true;
+    if (metal_buf) {
+        PoolLock held;
+        auto it = (pool_megabytes() > 0) ? pooled.find(handle->buf) : pooled.end();
+        if (it != pooled.end()) {
+            if (!it->second.gpu_in_flight) {
+                it->second.host_written = true;
+                need_sync_before_copy = false;
+            } else if (it->second.references == 1 && handle->offset == 0) {
+                void *old_buf = handle->buf;
+                uint8_t *old_contents = reinterpret_cast<uint8_t *>(
+                    ((void *(*)(id, SEL))objc_msgSend)(
+                        reinterpret_cast<id>(old_buf), sel_getUid("contents")));
+                if (old_contents && buffer->host == old_contents + handle->offset) {
+                    rebind_host_to_contents = true;
                 }
+                const size_t length = it->second.length;
+                const bool old_host_written = it->second.host_written;
+
+                reclaim_returned();
+                void *replacement = idle_take(length);
+                if (!replacement) {
+                    replacement = ((void *(*)(id, SEL, size_t, size_t))objc_msgSend)(
+                        reinterpret_cast<id>(dev),
+                        sel_getUid("newBufferWithLength:options:"), length, 0);
+                }
+                if (!replacement && idle_bytes > 0) {
+                    idle_clear();
+                    replacement = ((void *(*)(id, SEL, size_t, size_t))objc_msgSend)(
+                        reinterpret_cast<id>(dev),
+                        sel_getUid("newBufferWithLength:options:"), length, 0);
+                }
+                if (!replacement) {
+                    halide_metal_release_context(user_context);
+                    return halide_error_code_out_of_memory;
+                }
+
+                Returned old_entry = make_returned_entry(
+                    old_buf, length, old_host_written,
+                    hq.active_cb, hq.active_queue);
+                pooled[old_buf].references = 0;
+                pooled[old_buf].gpu_in_flight = true;
+                returning.push_back(old_entry);
+
+                pooled[replacement] = PooledBuffer{
+                    length, 1, /*host_written=*/true, /*gpu_in_flight=*/false};
+                handle->buf = replacement;
+                metal_buf = reinterpret_cast<id>(replacement);
+                need_sync_before_copy = false;
             }
+        } else if (fresh_non_pooled_count.load(std::memory_order_relaxed) > 0 &&
+                   fresh_non_pooled.count(handle->buf) > 0) {
+            need_sync_before_copy = false;
         }
-        if (need_sync_fallback) {
-            int sync_err = halide_metal_device_sync_internal(que, nullptr);
-            if (sync_err) {
-                halide_metal_release_context(user_context);
-                return sync_err;
-            }
+    }
+    if (need_sync_before_copy) {
+        const int sync_err = halide_metal_device_sync_internal(que, buffer);
+        if (sync_err) {
+            halide_metal_release_context(user_context);
+            return sync_err;
+        }
+        if (pool_megabytes() > 0 && metal_buf) {
             PoolLock held;
             auto it = pooled.find(handle->buf);
             if (it != pooled.end()) {
@@ -1594,7 +1770,6 @@ extern "C" int halide_metal_copy_to_device(void *user_context,
         buffer->host = dst_base + handle->offset;
     }
 
-    int sync_err = halide_error_code_success;
     if (is_metal_buffer_managed(metal_buf)) {
         struct NSRange { size_t location; size_t length; };
         const size_t total_bytes = buffer->size_in_bytes();
@@ -1603,18 +1778,10 @@ extern "C" int halide_metal_copy_to_device(void *user_context,
             ((void(*)(id, SEL, NSRange))objc_msgSend)(
                 metal_buf, sel_getUid("didModifyRange:"), r);
         }
-        sync_err = halide_metal_device_sync_internal(que, buffer);
-    } else if (pool_megabytes() == 0 && !hq.host_queue_async) {
-        // No pool tracks which buffers the GPU still reads, so keep the stock runtime's
-        // order: the copy is followed by a wait for everything already on the queue.
-        sync_err = halide_metal_device_sync_internal(que, buffer);
     }
-    // With the pool (the row-window host) a shared buffer's CPU copy is coherent once the
-    // next command buffer commits, and the pool keeps in-flight buffers from being written:
-    // nothing is flushed and the queue is not stalled.
 
     halide_metal_release_context(user_context);
-    return sync_err;
+    return halide_error_code_success;
 }
 
 // ---------------------------------------------------------------------------
@@ -1625,7 +1792,11 @@ extern "C" void fotufilm_halide_metal_host_queue_begin(void *mtl_command_queue) 
     // Flush any open command buffer from a prior call before switching queues.
     (void)flush_active_cb(!hq.host_queue_async);
     hq.flip_decode_input_y = 0;
+    hq.decode_input_stride = 0;
+    hq.flip_frame_input_y = 0;
+    hq.frame_input_stride = 0;
     hq.flip_frame_output_y = 0;
+    hq.frame_output_stride = 0;
     hq.full_frame_height = 0;
 
     if (hq.host_queue) {
@@ -1717,7 +1888,11 @@ extern "C" void *fotufilm_halide_metal_host_queue_end(void) {
         unused.function(unused.context, 0, 0);
     }
     hq.flip_decode_input_y = 0;
+    hq.decode_input_stride = 0;
+    hq.flip_frame_input_y = 0;
+    hq.frame_input_stride = 0;
     hq.flip_frame_output_y = 0;
+    hq.frame_output_stride = 0;
     hq.full_frame_height = 0;
     if (!hq.host_queue_async || !hq.active_cb) {
         if (hq.active_cb) {
@@ -1805,12 +1980,27 @@ extern "C" void fotufilm_halide_metal_decode_report_later(
     tls_decode_report_sink = DecodeReportSink{sink, context};
 }
 
+extern "C" void fotufilm_halide_metal_set_io_layout(int32_t flip_decode_input_y,
+                                                    int32_t decode_input_stride,
+                                                    int32_t flip_frame_input_y,
+                                                    int32_t frame_input_stride,
+                                                    int32_t flip_frame_output_y,
+                                                    int32_t frame_output_stride,
+                                                    int32_t full_frame_height) {
+    hq.flip_decode_input_y = flip_decode_input_y;
+    hq.decode_input_stride = decode_input_stride;
+    hq.flip_frame_input_y = flip_frame_input_y;
+    hq.frame_input_stride = frame_input_stride;
+    hq.flip_frame_output_y = flip_frame_output_y;
+    hq.frame_output_stride = frame_output_stride;
+    hq.full_frame_height = full_frame_height;
+}
+
 extern "C" void fotufilm_halide_metal_set_io_flip(int32_t flip_decode_input_y,
                                                   int32_t flip_frame_output_y,
                                                   int32_t full_frame_height) {
-    hq.flip_decode_input_y = flip_decode_input_y;
-    hq.flip_frame_output_y = flip_frame_output_y;
-    hq.full_frame_height = full_frame_height;
+    fotufilm_halide_metal_set_io_layout(flip_decode_input_y, 0, 0, 0,
+                                        flip_frame_output_y, 0, full_frame_height);
 }
 
 extern "C" void *fotufilm_halide_metal_context_create(void) {
@@ -2247,16 +2437,34 @@ extern "C" int32_t fotufilm_halide_metal_process_buffers_float(
             nullptr, output_buffer.raw_buffer(), output_mtl_buffer);
         if (error) return error;
         int32_t call_mask = feature_mask | FOTUFILM_FRAME_FLOAT_IO;
-        if (hq.flip_frame_output_y != 0 && output_buffer.raw_buffer()->device) {
+        {
             struct device_handle_t { void *buf; uint64_t offset; };
-            auto *out_handle = reinterpret_cast<device_handle_t *>(
-                output_buffer.raw_buffer()->device);
-            const int32_t full_h = (hq.full_frame_height >= origin_y + height)
-                ? hq.full_frame_height
-                : (origin_y + height);
-            out_handle->offset =
-                uint64_t(full_h - 1 - origin_y) * uint64_t(width) * 16u;
-            output_buffer.raw_buffer()->dim[1].stride = -4 * width;
+            const int32_t in_stride = hq.frame_input_stride > width ? hq.frame_input_stride : width;
+            if (hq.flip_frame_input_y != 0 && input_buffer.raw_buffer()->device) {
+                auto *in_handle = reinterpret_cast<device_handle_t *>(
+                    input_buffer.raw_buffer()->device);
+                const int32_t full_h = (hq.full_frame_height >= origin_y + height)
+                    ? hq.full_frame_height
+                    : (origin_y + height);
+                in_handle->offset =
+                    uint64_t(full_h - 1 - origin_y) * uint64_t(in_stride) * 16u;
+                input_buffer.raw_buffer()->dim[1].stride = -4 * in_stride;
+            } else if (in_stride > width) {
+                input_buffer.raw_buffer()->dim[1].stride = 4 * in_stride;
+            }
+            const int32_t out_stride = hq.frame_output_stride > width ? hq.frame_output_stride : width;
+            if (hq.flip_frame_output_y != 0 && output_buffer.raw_buffer()->device) {
+                auto *out_handle = reinterpret_cast<device_handle_t *>(
+                    output_buffer.raw_buffer()->device);
+                const int32_t full_h = (hq.full_frame_height >= origin_y + height)
+                    ? hq.full_frame_height
+                    : (origin_y + height);
+                out_handle->offset =
+                    uint64_t(full_h - 1 - origin_y) * uint64_t(out_stride) * 16u;
+                output_buffer.raw_buffer()->dim[1].stride = -4 * out_stride;
+            } else if (out_stride > width) {
+                output_buffer.raw_buffer()->dim[1].stride = 4 * out_stride;
+            }
         }
         input_buffer.set_device_dirty();
         error = run_aot(state, input_buffer.raw_buffer(), output_buffer.raw_buffer(),
@@ -2379,6 +2587,90 @@ extern "C" int32_t fotufilm_halide_metal_measure_tone_rows(
     });
 }
 
+extern "C" int32_t fotufilm_halide_metal_measure_tone_rows_batch(
+    uint64_t input_mtl_buffer, const float *input_rows,
+    float *const *rows_outs, const float *const *configurations,
+    int32_t pass_count, int32_t grid_width, int32_t width, int32_t rows) {
+    if ((input_mtl_buffer == 0) == (input_rows == nullptr) || !rows_outs ||
+        !configurations || pass_count <= 0 || pass_count > 4 ||
+        width <= 0 || rows <= 0 || grid_width <= 0 || grid_width > width) return -1;
+    for (int32_t i = 0; i < pass_count; ++i) {
+        if (!rows_outs[i] || !configurations[i]) return -1;
+    }
+    if (pass_count == 1) {
+        return fotufilm_halide_metal_measure_tone_rows(
+            input_mtl_buffer, input_rows, rows_outs[0], grid_width, width, rows,
+            configurations[0]);
+    }
+    ExecutionState &state = execution_state();
+    return translate_exceptions([&] {
+        FrameScope frame_scope;
+        Buffer<float> input_buffer = Buffer<float>::make_interleaved(
+            input_mtl_buffer ? static_cast<float *>(nullptr) : const_cast<float *>(input_rows),
+            width, rows, 4);
+        if (input_mtl_buffer) {
+            const int wrap_err = halide_metal_wrap_buffer(
+                nullptr, input_buffer.raw_buffer(), input_mtl_buffer);
+            if (wrap_err) return wrap_err;
+            input_buffer.set_device_dirty();
+        } else {
+            input_buffer.set_host_dirty();
+        }
+        std::vector<Buffer<float>> configs;
+        std::vector<Buffer<float>> outputs;
+        configs.reserve(size_t(pass_count));
+        outputs.reserve(size_t(pass_count));
+        int error = 0;
+        for (int32_t i = 0; i < pass_count && !error; ++i) {
+            configs.emplace_back(FOTUFILM_FRAME_CONFIGURATION_COUNT);
+            std::memcpy(configs.back().data(), configurations[i],
+                        FOTUFILM_FRAME_CONFIGURATION_COUNT * sizeof(float));
+            configs.back().set_host_dirty();
+            outputs.emplace_back(rows_outs[i], grid_width, rows);
+            error = fotufilm_halide_ios_measure_tone(
+                input_buffer.raw_buffer(),
+                configs.back().raw_buffer(),
+                state.unused_measure_exposure.raw_buffer(),
+                width, grid_width, 0, outputs.back().raw_buffer());
+        }
+        if (!error) {
+            // Copy pass 0 via copy_to_host (which flushes & waits once for the coalesced CB).
+            error = outputs[0].copy_to_host();
+            if (!error && hq.host_queue_async && hq.sync_refused) {
+                error = halide_error_code_device_run_failed;
+            }
+            for (int32_t i = 1; i < pass_count && !error; ++i) {
+                const halide_buffer_t *raw = outputs[i].raw_buffer();
+                if (raw->device && outputs[i].device_dirty()) {
+                    struct device_handle_t { void *buf; uint64_t offset; };
+                    auto *h = reinterpret_cast<const device_handle_t *>(raw->device);
+                    id metal_buf = reinterpret_cast<id>(h->buf);
+                    if (!is_metal_buffer_managed(metal_buf)) {
+                        const uint8_t *src = reinterpret_cast<const uint8_t *>(
+                            ((void *(*)(id, SEL))objc_msgSend)(
+                                metal_buf, sel_getUid("contents")));
+                        if (src) {
+                            std::memcpy(rows_outs[i], src + h->offset,
+                                        size_t(grid_width) * size_t(rows) * sizeof(float));
+                            outputs[i].set_device_dirty(false);
+                            continue;
+                        }
+                    }
+                }
+                error = outputs[i].copy_to_host();
+            }
+        } else {
+            flush_internal_cb_on_error();
+        }
+        if (input_mtl_buffer) {
+            const int detach = halide_metal_detach_buffer(
+                nullptr, input_buffer.raw_buffer());
+            if (!error) error = detach;
+        }
+        return error;
+    });
+}
+
 extern "C" int32_t fotufilm_halide_metal_measure_flare_rows(
     uint64_t input_mtl_buffer, const float *input_rows, float *rows_out,
     int32_t width, int32_t rows, int32_t origin_y,
@@ -2468,6 +2760,9 @@ int32_t run_decode_rows(
             : skip_report ? Buffer<float>(2, rows)
                           : Buffer<float>(report_out, 2, rows);
         Buffer<float> &report_buffer = later_report ? *later_report : local_report;
+        if (input_mtl_buffer && hq.decode_input_stride > width) {
+            input_buffer.raw_buffer()->dim[1].stride = 4 * hq.decode_input_stride;
+        }
         if (flip_y != 0 && full_height > rows) {
             input_buffer.raw_buffer()->dim[1].extent = full_height;
         }
@@ -2767,18 +3062,97 @@ extern "C" int32_t fotufilm_transport_component(
     return status;
 }
 
+extern "C" int32_t fotufilm_transport_metal_buffers_available(void) { return 1; }
+
 extern "C" fotufilm_transport_frame *fotufilm_transport_frame_begin(
     const float *scene, const float *configuration, float *sum, int32_t width, int32_t height,
     int32_t channels, int32_t backend) {
     if (backend < 0 || backend > 1) return nullptr;
+    if (backend == 1) {
+        pthread_mutex_lock(&context_mutex);
+        ++frame_depth;
+        pthread_mutex_unlock(&context_mutex);
+    }
     fotufilm_transport_frame *frame = fotufilm::transport_frame::begin(
         backend ? fotufilm_halide_ios_transport_domain_metal : fotufilm_halide_ios_transport_domain_cpu,
         backend ? fotufilm_halide_ios_transport_scene_metal : fotufilm_halide_ios_transport_scene_cpu,
         backend ? halide_metal_device_interface() : nullptr, scene, configuration, sum, width, height,
         channels);
-    if (backend == 1) {
-        (void)flush_active_cb(true);
+    if (!frame) {
+        if (backend == 1) {
+            flush_internal_cb_on_error();
+            pthread_mutex_lock(&context_mutex);
+            --frame_depth;
+            pthread_mutex_unlock(&context_mutex);
+        }
+        return nullptr;
     }
+    if (backend == 1) {
+        frame->scoped_metal = true;
+    }
+    return frame;
+}
+
+extern "C" fotufilm_transport_frame *fotufilm_transport_frame_begin_metal(
+    uint64_t scene_mtl_buffer, const float *configuration, uint64_t sum_mtl_buffer,
+    int32_t width, int32_t height, int32_t channels) {
+    if (!scene_mtl_buffer || !configuration || !sum_mtl_buffer || width < 1 || height < 1
+        || (int64_t)width * height > 150000000 || channels < 3 || channels > 4) {
+        return nullptr;
+    }
+    pthread_mutex_lock(&context_mutex);
+    ++frame_depth;
+    pthread_mutex_unlock(&context_mutex);
+    auto release_scope = [] {
+        pthread_mutex_lock(&context_mutex);
+        --frame_depth;
+        pthread_mutex_unlock(&context_mutex);
+    };
+
+    halide_dimension_t shape[3] = {{0, width, 4}, {0, height, 4 * width}, {0, 4, 1}};
+    Buffer<float> source(static_cast<float *>(nullptr), 3, shape);
+    if (halide_metal_wrap_buffer(nullptr, source.raw_buffer(), scene_mtl_buffer) != 0) {
+        release_scope();
+        return nullptr;
+    }
+    source.set_device_dirty();
+
+    Buffer<float> shared(FOTUFILM_FRAME_CONFIGURATION_COUNT);
+    std::memcpy(shared.data(), configuration,
+                sizeof(float) * FOTUFILM_FRAME_CONFIGURATION_COUNT);
+    shared.set_host_dirty();
+
+    auto *frame = new (std::nothrow) fotufilm_transport_frame{
+        fotufilm_halide_ios_transport_scene_metal,
+        Buffer<float>(static_cast<float *>(nullptr), 3, shape),
+        Buffer<float>(static_cast<float *>(nullptr), width, height, channels),
+        Buffer<float>(FOTUFILM_FRAME_CONFIGURATION_COUNT),
+        Buffer<float>(33 * 33 * 33 * 4),
+        Buffer<float>(FOTUFILM_TRANSPORT_TABLE_FLOATS),
+        false, true, true};
+    if (!frame) {
+        halide_metal_detach_buffer(nullptr, source.raw_buffer());
+        release_scope();
+        return nullptr;
+    }
+    if (halide_metal_wrap_buffer(nullptr, frame->sum.raw_buffer(), sum_mtl_buffer) != 0) {
+        halide_metal_detach_buffer(nullptr, source.raw_buffer());
+        delete frame;
+        release_scope();
+        return nullptr;
+    }
+    frame->sum.set_device_dirty();
+
+    if (frame->domain.device_malloc(halide_metal_device_interface()) != 0
+        || fotufilm_halide_ios_transport_domain_metal(source, shared, frame->domain) != 0) {
+        halide_metal_detach_buffer(nullptr, source.raw_buffer());
+        halide_metal_detach_buffer(nullptr, frame->sum.raw_buffer());
+        delete frame;
+        flush_internal_cb_on_error();
+        release_scope();
+        return nullptr;
+    }
+    halide_metal_detach_buffer(nullptr, source.raw_buffer());
     return frame;
 }
 
@@ -2787,15 +3161,55 @@ extern "C" int32_t fotufilm_transport_frame_add(fotufilm_transport_frame *frame,
                                                 const float *exposure_lut, const float *stencils) {
     const int32_t status = fotufilm::transport_frame::add(
         frame, configuration, exposure_lut, stencils);
-    (void)flush_active_cb(true);
+    if (status != 0) {
+        flush_internal_cb_on_error();
+    }
     return status;
 }
 
 extern "C" int32_t fotufilm_transport_frame_finish(fotufilm_transport_frame *frame, int32_t deliver) {
-    if (!deliver) {
-        (void)flush_active_cb(true);
+    if (!frame) return -1;
+    const bool scoped = frame->scoped_metal;
+    const bool wrapped = frame->wrapped_sum;
+    int32_t status = 0;
+    if (wrapped) {
+        std::unique_ptr<fotufilm_transport_frame> owned(frame);
+        if (deliver && !frame->written && frame->sum.raw_buffer()->device) {
+            struct device_handle_t { void *buf; uint64_t offset; };
+            auto *h = reinterpret_cast<const device_handle_t *>(frame->sum.raw_buffer()->device);
+            id metal_buf = reinterpret_cast<id>(h->buf);
+            const size_t bytes = size_t(frame->sum.number_of_elements()) * sizeof(float);
+            id queue = hq.host_queue_async ? hq.host_queue : reinterpret_cast<id>(context_queue);
+            id cb = ensure_active_cb(queue);
+            id blit = ensure_blit_encoder(cb);
+            if (blit && metal_buf && bytes > 0) {
+                struct NSRange { size_t location; size_t length; };
+                NSRange r{size_t(h->offset), bytes};
+                ((void(*)(id, SEL, id, NSRange, uint8_t))objc_msgSend)(
+                    blit, sel_getUid("fillBuffer:range:value:"), metal_buf, r, uint8_t(0));
+            }
+        }
+        if (!hq.host_queue_async) {
+            if (deliver) {
+                status = frame->sum.device_sync();
+            } else {
+                (void)flush_active_cb(true);
+            }
+        }
+        const int detach = halide_metal_detach_buffer(nullptr, frame->sum.raw_buffer());
+        if (!status) status = detach;
+    } else {
+        if (!deliver) {
+            (void)flush_active_cb(true);
+        }
+        status = fotufilm::transport_frame::finish(frame, deliver);
     }
-    return fotufilm::transport_frame::finish(frame, deliver);
+    if (scoped) {
+        pthread_mutex_lock(&context_mutex);
+        --frame_depth;
+        pthread_mutex_unlock(&context_mutex);
+    }
+    return status;
 }
 
 extern "C" int32_t fotufilm_halide_available(void) { return 0; }

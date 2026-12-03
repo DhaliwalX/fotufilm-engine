@@ -556,6 +556,9 @@ extern "C" int32_t fotufilm_transport_frame_add(fotufilm_transport_frame *frame,
 extern "C" int32_t fotufilm_transport_frame_finish(fotufilm_transport_frame *frame, int32_t deliver) {
     return fotufilm::transport_frame::finish(frame, deliver);
 }
+extern "C" int32_t fotufilm_transport_metal_buffers_available(void) { return 0; }
+extern "C" fotufilm_transport_frame *fotufilm_transport_frame_begin_metal(
+    uint64_t, const float *, uint64_t, int32_t, int32_t, int32_t) { return nullptr; }
 
 extern "C" int32_t fotufilm_halide_available(void) { return 0; }
 // The Film tile builder needs the Halide compiler; the engine builds tiles in Swift instead.

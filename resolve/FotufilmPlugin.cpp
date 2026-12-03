@@ -2944,9 +2944,15 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         source.bounds.x1 == 0 && source.bounds.y1 == 0 &&
         source.bounds.x2 == width && source.bounds.y2 == height;
     const bool directSourceDecode =
-        gpuFrames && fullWindow && sourceStride == width;
+        gpuFrames && fullWindow && sourceStride >= width;
+#if defined(__APPLE__) && defined(__aarch64__)
+    const bool directInterchangeInput =
+        gpuFrames && readsInterchange && fullWindow && sourceStride >= width;
+#else
+    const bool directInterchangeInput = false;
+#endif
     const bool directOutputDevelop =
-        gpuFrames && fullWindow && outputStride == width &&
+        gpuFrames && fullWindow && outputStride >= width &&
         (encodeInKernel || writesInterchange) &&
         output.bounds.x1 == 0 && output.bounds.y1 == 0 &&
         output.bounds.x2 == width && output.bounds.y2 == height;
@@ -2988,10 +2994,10 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
     if (readsInterchange) {
         // Nothing to decode: what arrived is the developed negative's densities, and the only
         // thing between the host's image and the engine is the layout — the host's rows are
-        // bottom-up and may be strided. Alpha rides along with them, as it did on the way in to
-        // the node that made them.
+        // bottom-up and may be strided. Full-frame GPU renders read `sourceBuffer` directly in the
+        // develop kernel; partial/CPU renders copy rows into staging first.
         if (gpuFrames) {
-            if (!copyFrameIn(stagedScene)) return kOfxStatFailed;
+            if (!directInterchangeInput && !copyFrameIn(stagedScene)) return kOfxStatFailed;
         } else {
             CopyState copyState{&source, scene, width, 0};
             forRows(0, height, copyRows, &copyState);
@@ -3006,7 +3012,8 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
             }
             if (directSourceDecode) {
                 decodedOnDevice = fotufilm_bridge_decode_staged_from_metal(
-                    lane.bridge, sourceBuffer, processWidth, height, &inputTransform,
+                    lane.bridge, sourceBuffer, processWidth, height,
+                    static_cast<int32_t>(sourceStride), &inputTransform,
                     &devicePeak, &reportedRepair,
                     fotufilm_bridge_effective_realtime(parameters)) == 1;
             }
@@ -3056,7 +3063,7 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
             char message[512] = "";
             fotufilm_bridge_last_error(lane.bridge, message, sizeof(message));
             tell(kOfxMessageError,
-                 "Fotufilm could not GPU-decode the Apple Log frame%s%s",
+                 "Fotufilm could not GPU-decode the camera input frame%s%s",
                  message[0] ? ": " : "", message);
             return kOfxStatFailed;
         }
@@ -3206,14 +3213,17 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
             static_cast<uint32_t>(seed), processWidth, height,
             static_cast<uint64_t>(std::llround(time)), viewerFrame ? 1 : 0,
             encodeInKernel ? &outputTransform : nullptr,
+            directInterchangeInput ? sourceBuffer : nullptr,
+            directInterchangeInput ? static_cast<int32_t>(sourceStride) : 0,
             directOutputDevelop ? outputBuffer : nullptr,
+            directOutputDevelop ? static_cast<int32_t>(outputStride) : 0,
             &wroteDirectOutput,
             deferred ? alwaysWantsMore : hostWantsMore, effect);
         engineEnded = Profile::now();
         // A staged frame arrives whole rather than in strips, so it is written as one strip —
-        // on the GPU, for a Metal frame: directly by the develop kernel when the render window and
-        // both images are full-frame tightly packed, or via `hostCopy` for partial RoI / strided
-        // buffers / Layered Transport.
+        // on the GPU, for a Metal frame: directly by the develop kernel for full-frame encodes
+        // (including strided buffers and GPU-resident Layered Transport), or via `hostCopy` for
+        // partial RoI / non-direct outputs.
         if (developed > 0 && gpuFrames) {
             if (!wroteDirectOutput && y2 > y1 && x2 > x1 &&
                 !hostCopy(stagedDeveloped,

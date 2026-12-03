@@ -657,6 +657,23 @@ extern "C" int32_t fotufilm_halide_metal_measure_tone_rows(
     });
 }
 
+extern "C" int32_t fotufilm_halide_metal_measure_tone_rows_batch(
+    uint64_t input_mtl_buffer, const float *input_rows,
+    float *const *rows_outs, const float *const *configurations,
+    int32_t pass_count, int32_t grid_width, int32_t width, int32_t rows) {
+    if (!rows_outs || !configurations || pass_count <= 0 || pass_count > 4) return -1;
+    for (int32_t i = 0; i < pass_count; ++i) {
+        if (!rows_outs[i] || !configurations[i]) return -1;
+    }
+    for (int32_t i = 0; i < pass_count; ++i) {
+        const int32_t status = fotufilm_halide_metal_measure_tone_rows(
+            input_mtl_buffer, input_rows, rows_outs[i], grid_width, width, rows,
+            configurations[i]);
+        if (status != 0) return status;
+    }
+    return 0;
+}
+
 extern "C" int32_t fotufilm_halide_metal_measure_flare_rows(
     uint64_t input_mtl_buffer, const float *input_rows, float *rows_out,
     int32_t width, int32_t rows, int32_t origin_y,
@@ -717,6 +734,9 @@ extern "C" int32_t fotufilm_halide_metal_host_queue_on_completed(
 extern "C" void    fotufilm_halide_metal_decode_report_later(
     void (*sink)(void *, float, int32_t), void *context) { if (sink) sink(context, 0, 0); }
 extern "C" void    fotufilm_halide_metal_set_io_flip(int32_t, int32_t, int32_t) {}
+extern "C" void    fotufilm_halide_metal_set_io_layout(
+    int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t) {}
+extern "C" void    fotufilm_halide_metal_release_pool(void) {}
 
 #endif  // __APPLE__
 
@@ -953,6 +973,9 @@ extern "C" FOTUFILM_FALLBACK int32_t fotufilm_halide_metal_process_buffers(
 extern "C" FOTUFILM_FALLBACK int32_t fotufilm_halide_metal_measure_tone_rows(
     uint64_t, const float *, float *, int32_t, int32_t, int32_t,
     const float *) { return -1; }
+extern "C" FOTUFILM_FALLBACK int32_t fotufilm_halide_metal_measure_tone_rows_batch(
+    uint64_t, const float *, float *const *, const float *const *,
+    int32_t, int32_t, int32_t, int32_t) { return -1; }
 extern "C" FOTUFILM_FALLBACK int32_t fotufilm_halide_metal_measure_flare_rows(
     uint64_t, const float *, float *, int32_t, int32_t, int32_t, const float *,
     const float *, const float *, const float *, int32_t, uint64_t,
@@ -996,5 +1019,8 @@ extern "C" FOTUFILM_FALLBACK int32_t fotufilm_halide_metal_host_queue_on_complet
 extern "C" FOTUFILM_FALLBACK void    fotufilm_halide_metal_decode_report_later(
     void (*sink)(void *, float, int32_t), void *context) { if (sink) sink(context, 0, 0); }
 extern "C" FOTUFILM_FALLBACK void    fotufilm_halide_metal_set_io_flip(int32_t, int32_t, int32_t) {}
+extern "C" FOTUFILM_FALLBACK void    fotufilm_halide_metal_set_io_layout(
+    int32_t, int32_t, int32_t, int32_t, int32_t, int32_t, int32_t) {}
+extern "C" FOTUFILM_FALLBACK void    fotufilm_halide_metal_release_pool(void) {}
 
 #endif
