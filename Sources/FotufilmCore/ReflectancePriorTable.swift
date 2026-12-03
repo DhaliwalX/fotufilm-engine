@@ -19,18 +19,23 @@ struct ReflectancePriorTable: Sendable {
     static let brightnessDimension = 11
 
     /// The table rendering reads its exposure tables from, when there is one. For now that is
-    /// only a file in `FOTUFILM_RESOURCES`; without it the engine recovers through
+    /// only a file in `FOTUFILM_RESOURCES`: `rec2020-reflectance-prior-rpr2.coeff`, which can sit
+    /// beside the table every other part of the engine still reads, or failing that an RPR2 file
+    /// under that table's own name. Without either the engine recovers through
     /// `MeasuredReflectanceTable` as before. A table whose nodes are not where the kernels read
     /// them is not used.
     static let shared: ReflectancePriorTable? = {
         guard let directory = ProcessInfo.processInfo.environment["FOTUFILM_RESOURCES"] else {
             return nil
         }
-        let url = URL(fileURLWithPath: directory, isDirectory: true)
-            .appendingPathComponent("rec2020-reflectance-prior.coeff")
-        guard let data = try? Data(contentsOf: url), let table = ReflectancePriorTable(data: data),
-              table.warpPower == 0.5, table.midGrey == 0.18 else { return nil }
-        return table
+        let folder = URL(fileURLWithPath: directory, isDirectory: true)
+        for name in ["rec2020-reflectance-prior-rpr2.coeff", "rec2020-reflectance-prior.coeff"] {
+            guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)),
+                  let table = ReflectancePriorTable(data: data),
+                  table.warpPower == 0.5, table.midGrey == 0.18 else { continue }
+            return table
+        }
+        return nil
     }()
     /// The BT.2020 luminance weights the grid's brightness is measured with.
     static let luminanceWeights = SIMD3<Float>(0.2627002, 0.6779981, 0.0593017)
