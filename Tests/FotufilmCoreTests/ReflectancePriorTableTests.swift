@@ -3,8 +3,8 @@ import XCTest
 
 final class ReflectancePriorTableTests: XCTestCase {
     /// A table whose every coefficient is `coefficient` and every ceiling `ceiling`, with one
-    /// black and a fundamental that is a ramp per component.
-    private func table(coefficient: Float, ceiling: Float, warpPower: Float = 1) -> Data {
+    /// black, a fundamental that is a ramp per component, and a flat light at every chromaticity.
+    private func table(coefficient: Float, ceiling: Float, warpPower: Float = 0.5) -> Data {
         let bands = SpectralGrid.count, face = 33, slices = 11, rank = 1
         var data = Data("RPR2".utf8)
         func append(_ value: UInt32) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
@@ -18,6 +18,8 @@ final class ReflectancePriorTableTests: XCTestCase {
         }
         for band in 0..<bands { append(band % 2 == 0 ? Float(0.5) : Float(-0.5)) }
         for _ in 0..<(3 * face * face) { append(ceiling) }
+        for _ in 0..<(2 * bands) { append(Float(0.3)) }                      // the locus
+        for _ in 0..<(3 * face * face) { append(Float(0)); append(Float(0)); append(Float(0)) }   // light: flat, 1
         let half: UInt16 = coefficient == 0 ? 0 : 0x3c00   // 0 or 1
         for _ in 0..<(3 * slices * face * face * rank) {
             withUnsafeBytes(of: half.littleEndian) { data.append(contentsOf: $0) }
@@ -79,8 +81,58 @@ final class ReflectancePriorTableTests: XCTestCase {
         XCTAssertNil(table.recover(linearRec2020: SIMD3(-0.5, 0.2, 0.1)))
     }
 
+    func testNodeCoordinatesInvertTheWarp() throws {
+        for power: Float in [0.5, 0.8, 1] {
+            let table = try XCTUnwrap(ReflectancePriorTable(data: table(coefficient: 0, ceiling: 0.97,
+                                                                         warpPower: power)))
+            // The neutral node is the last on both axes of every face.
+            for face in 0..<3 {
+                let neutral = try XCTUnwrap(table.nodeColour(face: face, v: 32, u: 32))
+                for channel in 0..<3 { XCTAssertEqual(neutral[channel], 1, accuracy: 2e-6) }
+            }
+            let colour = try XCTUnwrap(table.nodeColour(face: 0, v: 20, u: 12))
+            let domain = ColorScience.linearRec2020ToExposureDomain(colour)
+            let scale = domain.x
+            XCTAssertEqual(ReflectancePriorTable.nodeCoordinate(domain.y / scale, warpPower: power) * 32,
+                           12, accuracy: 2e-4)
+            XCTAssertEqual(ReflectancePriorTable.nodeCoordinate(domain.z / scale, warpPower: power) * 32,
+                           20, accuracy: 2e-4)
+        }
+    }
+
+    /// With no blacks and a flat light, a neutral record reads its own sum at every node and
+    /// brightness, so a grey of any level and any exposure gain reads that sum times its exposed
+    /// luminance. Opening up a stop must double it.
+    func testExposureTableOfANeutralIsLinearInExposure() throws {
+        let table = try XCTUnwrap(ReflectancePriorTable(data: table(coefficient: 0, ceiling: 0.5)))
+        let bands = SpectralGrid.count
+        let record = (0..<bands).map { Float($0 % 7) * 0.001 + 0.002 }
+        let sum = record.reduce(0, +)
+        let exposure = table.exposureTable(records: [record])
+        XCTAssertEqual(exposure.values.count, 33 * 33 * 33 * 4)
+        try exposure.values.withUnsafeBufferPointer { buffer in
+            let values = try XCTUnwrap(buffer.baseAddress)
+            for (grey, gain): (Float, Float) in [(0.01, 1), (0.18, 1), (0.18, 2), (0.9, 1), (0.9, 8), (4, 1)] {
+                let read = ReflectancePriorTable.sampleExposure(
+                    SIMD3(repeating: grey), gain: gain, values: values,
+                    warpPower: table.warpPower, midGrey: table.midGrey)
+                XCTAssertEqual(read.x, sum * grey * gain, accuracy: 2e-5 * max(1, grey * gain),
+                               "grey \(grey) at gain \(gain)")
+                XCTAssertEqual(read.w, grey * gain, accuracy: 1e-5 * max(1, grey * gain),
+                               "a record that was not given reads 1 per unit of exposed luminance")
+            }
+            XCTAssertEqual(ReflectancePriorTable.sampleExposure(
+                SIMD3(repeating: 0), gain: 1, values: values, warpPower: table.warpPower,
+                midGrey: table.midGrey), .zero)
+            XCTAssertEqual(ReflectancePriorTable.sampleExposure(
+                SIMD3(.nan, 0.2, 0.2), gain: 1, values: values, warpPower: table.warpPower,
+                midGrey: table.midGrey), .zero)
+        }
+    }
+
     /// The generator's own reader is the reference. With a generated table and the fixture
-    /// `tools/spectral/rpr2.py --fixture` writes for it, this reader must return the same spectra.
+    /// `rpr2.py --fixture` writes for it, this reader must return the same spectra, build the
+    /// same exposure table and read the same exposures from it.
     func testMatchesTheReferenceReader() throws {
         let environment = ProcessInfo.processInfo.environment
         guard let tablePath = environment["FOTUFILM_RPR2_TABLE"],
@@ -88,8 +140,16 @@ final class ReflectancePriorTableTests: XCTestCase {
             throw XCTSkip("set FOTUFILM_RPR2_TABLE and FOTUFILM_RPR2_FIXTURE to compare with the reference reader")
         }
         struct Fixture: Decodable {
-            struct Colour: Decodable { var rgb: [Float]; var excess: Float; var spectrum: [Float] }
+            struct Colour: Decodable {
+                var rgb: [Float]; var excess: Float; var spectrum: [Float]
+                var exposure: [Float]; var exposure_at_gain_4: [Float]
+            }
+            struct Node: Decodable { var node: [Int]; var exposure: [Float] }
+            struct Outside: Decodable { var rgb: [Float]; var exposure: [Float] }
             var colours: [Colour]
+            var weights: [[Float]]
+            var nodes: [Node]
+            var outside_domain: [Outside]
         }
         let table = try XCTUnwrap(ReflectancePriorTable(data: Data(contentsOf: URL(fileURLWithPath: tablePath))))
         let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: URL(fileURLWithPath: fixturePath)))
@@ -105,5 +165,34 @@ final class ReflectancePriorTableTests: XCTestCase {
             }
         }
         XCTAssertLessThan(worst, 2e-4, "largest difference from the reference, as a share of a spectrum's peak")
+
+        let exposure = table.exposureTable(records: fixture.weights)
+        var worstNode: Float = 0
+        for node in fixture.nodes {
+            let index = (((node.node[0] * 11 + node.node[1]) * 33 + node.node[2]) * 33 + node.node[3]) * 4
+            for record in 0..<3 {
+                let expected = node.exposure[record]
+                worstNode = max(worstNode, abs(exposure.values[index + record] - expected) / max(abs(expected), 1e-3))
+            }
+        }
+        XCTAssertLessThan(worstNode, 5e-4, "largest relative difference of a node from the reference table")
+
+        var worstRead: Float = 0
+        exposure.values.withUnsafeBufferPointer { buffer in
+            func compare(_ rgb: [Float], _ gain: Float, _ expected: [Float]) {
+                let read = ReflectancePriorTable.sampleExposure(
+                    SIMD3(rgb[0], rgb[1], rgb[2]), gain: gain, values: buffer.baseAddress!,
+                    warpPower: table.warpPower, midGrey: table.midGrey)
+                for record in 0..<3 {
+                    worstRead = max(worstRead, abs(read[record] - expected[record]) / max(abs(expected[record]), 1e-4))
+                }
+            }
+            for colour in fixture.colours {
+                compare(colour.rgb, 1, colour.exposure)
+                compare(colour.rgb, 4, colour.exposure_at_gain_4)
+            }
+            for colour in fixture.outside_domain { compare(colour.rgb, 1, colour.exposure) }
+        }
+        XCTAssertLessThan(worstRead, 1e-3, "largest relative difference of a read exposure from the reference")
     }
 }
