@@ -227,10 +227,12 @@ inline Halide::Expr plain_print(Halide::ImageParam &configuration,
                        Halide::mux(channel, {row(0), row(1), row(2)}));
 }
 
-/// Where creative scene RGB samples the exposure LUT — its chromaticity in the table's domain at
-/// the radiance anchor — and the factor the sample is scaled by: the radiance it was taken out at,
-/// with the exposure gain. Independent of the table, so components exposing one scene through
-/// tables of their own share it.
+/// Where creative scene RGB samples the exposure LUT and the factor the sample is scaled by.
+/// `x` and `y` are the two node coordinates on the colour's face of the exposure domain, `z` the
+/// face and the scene's own brightness together (`exposure_lut_sample_with`), and `scale` the
+/// exposure-domain peak times the camera exposure gain over mid-grey — the factor the table's
+/// per-unit-peak value is multiplied by. Independent of the table, so components exposing one
+/// scene through tables of their own share it.
 struct ExposureDomain {
     Halide::Expr x, y, z, scale;
 };
@@ -267,16 +269,30 @@ inline ExposureDomain exposure_domain(Halide::ImageParam &configuration,
     Expr wr = Halide::max(pr, 0.0f);
     Expr wg = Halide::max(pg, 0.0f);
     Expr wb = Halide::max(pb, 0.0f);
-    Expr radiance_scale = Halide::max(Halide::max(wr, Halide::max(wg, wb)), 1.0e-6f);
-    return {wr / radiance_scale, wg / radiance_scale, wb / radiance_scale,
-            radiance_scale * configuration(FOTUFILM_CONFIG_EXPOSURE_GAIN) / 0.18f};
+    // The face's two coordinates are unwarped ratios to the largest component, whatever its size:
+    // a floor under it would move a very dark colour's chromaticity towards the face's corner.
+    Expr peak = Halide::max(wr, Halide::max(wg, wb));
+    Expr radiance_scale = Halide::select(peak > 0.0f, peak, 1.0f);
+    Expr on_r = wr >= wg && wr >= wb;
+    Expr on_g = !on_r && wg >= wb;
+    Expr u = Halide::select(on_r, wg, on_g, wb, wr) / radiance_scale;
+    Expr v = Halide::select(on_r, wb, on_g, wr, wg) / radiance_scale;
+    Expr face = Halide::select(on_r, 0.0f, on_g, 1.0f, 2.0f);
+    // Brightness is a property of the scene light (before the camera exposure control): luminance
+    // over mid-grey, m, sits at sqrt(m / (m + 1)) on an axis from black to unbounded light.
+    Expr m = Halide::max(y, 0.0f) * (1.0f / 0.18f);
+    Expr brightness = Halide::sqrt(Halide::select(m < 1.0e30f, m / (m + 1.0f), 1.0f));
+    Expr z = (face * float(kExposureSlices) + brightness * float(kExposureSlices - 1))
+        * (1.0f / float(kLutDimension - 1));
+    Expr scale = peak * configuration(FOTUFILM_CONFIG_EXPOSURE_GAIN) * (1.0f / 0.18f);
+    return {u, v, z, scale};
 }
 
 /// The exposure LUT sampled at a domain point and scaled back out.
 inline Halide::Expr domain_exposure(Halide::ImageParam &exposure_lut, const ExposureDomain &domain,
                                     Halide::Expr channel, bool half_lut_math = false) {
     return Halide::max(
-        lut_sample(exposure_lut, domain.x, domain.y, domain.z, channel, half_lut_math)
+        exposure_lut_sample(exposure_lut, domain.x, domain.y, domain.z, channel, half_lut_math)
             * domain.scale,
         0.0f);
 }
@@ -341,8 +357,8 @@ inline Halide::Expr extra_donor_scene_exposure(Halide::ImageParam &configuration
                                             frame_x, frame_y, approximate);
     ExposureDomain domain = exposure_domain(configuration, scene.r, scene.g, scene.b);
     Halide::Expr sampled = Halide::max(
-        lut_sample_guarded(extra_lut, domain.x, domain.y, domain.z, extra_channel,
-                           on, half_lut_math) * domain.scale,
+        exposure_lut_sample_guarded(extra_lut, domain.x, domain.y, domain.z, extra_channel,
+                                    on, half_lut_math) * domain.scale,
         0.0f);
     Halide::Expr fallback = Halide::mux(
         Halide::clamp(receiver_channel, 0, 2), {red, green, blue});

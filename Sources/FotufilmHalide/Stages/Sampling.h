@@ -164,6 +164,81 @@ inline Halide::Expr lut_sample_with(Load load, Halide::Expr px,
         + smallest * (c111 - far_step);
 }
 
+/// The exposure table's own layout inside the cube: three faces of the exposure domain, each a
+/// stack of brightness slices. `z = face * kExposureSlices + slice`, `y` and `x` the face's two
+/// node coordinates.
+constexpr int kExposureFaces = 3;
+constexpr int kExposureSlices = 11;
+static_assert(kExposureFaces * kExposureSlices == kLutDimension,
+              "the exposure table's faces and brightness slices fill the cube exactly");
+
+/// Samples an exposure table: bilinear over a face's two node coordinates and linear over
+/// brightness, between slices of the same face only. `pz` carries the face and the brightness
+/// together, `(face * kExposureSlices + s * (kExposureSlices - 1)) / (kLutDimension - 1)`, so a
+/// table coordinate still travels as three floats. Matches `ExposureSampler.layerExposure`.
+template <typename Load>
+inline Halide::Expr exposure_lut_sample_with(Load load, Halide::Expr pu, Halide::Expr pv,
+                                             Halide::Expr pz, Halide::Expr channel,
+                                             bool half_math = false) {
+    using Halide::Expr;
+    using Halide::min;
+    Expr qu = Halide::clamp(pu, 0.0f, 1.0f) * float(kLutDimension - 1);
+    Expr qv = Halide::clamp(pv, 0.0f, 1.0f) * float(kLutDimension - 1);
+    Expr qz = Halide::clamp(pz, 0.0f, 1.0f) * float(kLutDimension - 1);
+    Expr u0 = Halide::clamp(Halide::cast<int32_t>(qu), 0, kLutDimension - 2);
+    Expr v0 = Halide::clamp(Halide::cast<int32_t>(qv), 0, kLutDimension - 2);
+    // A face's slices span ten of its eleven units of z, so half a unit of margin keeps a
+    // coordinate that sits exactly on a face's first slice from rounding into the face before.
+    Expr face = Halide::clamp(
+        Halide::cast<int32_t>((qz + 0.5f) * (1.0f / float(kExposureSlices))), 0, kExposureFaces - 1);
+    Expr within = qz - Halide::cast<float>(face * kExposureSlices);
+    Expr s0 = Halide::clamp(Halide::cast<int32_t>(within), 0, kExposureSlices - 2);
+    Expr fu = qu - Halide::cast<float>(u0);
+    Expr fv = qv - Halide::cast<float>(v0);
+    Expr fs = Halide::clamp(within - Halide::cast<float>(s0), 0.0f, 1.0f);
+    Expr z0 = face * kExposureSlices + s0;
+    auto plane = [&](Expr z) {
+        Expr c00 = load(u0, v0, z, channel), c10 = load(u0 + 1, v0, z, channel);
+        Expr c01 = load(u0, v0 + 1, z, channel), c11 = load(u0 + 1, v0 + 1, z, channel);
+        if (half_math) {
+            auto h = [](Expr v) { return Halide::cast(Halide::Float(16), v); };
+            Expr lower = h(c00) + h(fu) * (h(c10) - h(c00));
+            Expr upper = h(c01) + h(fu) * (h(c11) - h(c01));
+            return Halide::cast<float>(lower + h(fv) * (upper - lower));
+        }
+        Expr lower = c00 + fu * (c10 - c00);
+        Expr upper = c01 + fu * (c11 - c01);
+        return lower + fv * (upper - lower);
+    };
+    Expr dark = plane(z0), bright = plane(z0 + 1);
+    return dark + fs * (bright - dark);
+}
+
+inline Halide::Expr exposure_lut_sample(Halide::ImageParam &lut, Halide::Expr pu,
+                                        Halide::Expr pv, Halide::Expr pz,
+                                        Halide::Expr channel, bool half_math = false) {
+    return exposure_lut_sample_with(
+        [&](Halide::Expr x, Halide::Expr y, Halide::Expr z, Halide::Expr c) {
+            return lut_load(lut, x, y, z, c);
+        },
+        pu, pv, pz, channel, half_math);
+}
+
+/// Bounds-safe counterpart for an optional exposure table backed by a 1-float stand-in when `on`
+/// is false, as `lut_sample_guarded` is for a cube.
+inline Halide::Expr exposure_lut_sample_guarded(Halide::ImageParam &lut, Halide::Expr pu,
+                                                Halide::Expr pv, Halide::Expr pz,
+                                                Halide::Expr channel, Halide::Expr on,
+                                                bool half_math = false) {
+    return exposure_lut_sample_with(
+        [&](Halide::Expr x, Halide::Expr y, Halide::Expr z, Halide::Expr c) {
+            Halide::Expr raw = (((z * kLutDimension + y) * kLutDimension + x) * 4) + c;
+            Halide::Expr limit = Halide::select(on, kLutValueCount - 1, 0);
+            return Halide::cast<float>(lut(Halide::clamp(raw, 0, limit)));
+        },
+        pu, pv, pz, channel, half_math);
+}
+
 inline Halide::Expr lut_sample(Halide::ImageParam &lut, Halide::Expr px,
                                Halide::Expr py, Halide::Expr pz,
                                Halide::Expr channel, bool half_math = false) {

@@ -9,40 +9,66 @@ public enum WebSceneLight {
     public static let stride = SpectralGrid.count + 4
 
     public static func geometry() -> [Float]? {
-        guard let model = MeasuredReflectanceTable.shared else { return nil }
-        let bands = SpectralGrid.count, d = SpectralRuntime.lutDimension
+        let bands = SpectralGrid.count
+        let d = SpectralLUT.exposureDimension, slices = SpectralLUT.exposureSlices
         var values = [Float](repeating: 0, count: d * d * d * stride)
+        if let prior = ReflectancePriorTable.shared {
+            for face in 0..<SpectralLUT.exposureFaces {
+                for slice in 0..<slices {
+                    let z = face * slices + slice
+                    for v in 0..<d {
+                        for u in 0..<d {
+                            let offset = ((z * d + v) * d + u) * stride
+                            let light = prior.nodeLight(face: face, slice: slice, v: v, u: u)
+                            values.replaceSubrange(offset..<(offset + bands), with: light)
+                        }
+                    }
+                }
+            }
+            return values
+        }
+        guard let model = MeasuredReflectanceTable.shared else { return nil }
         func spectrum(_ rgb: SIMD3<Float>) -> [Float] {
             let peak = max(rgb.x, rgb.y, rgb.z)
             guard peak > 0 else { return [Float](repeating: 0, count: bands) }
             let radiance = peak / SpectralRuntime.reconstructionAnchor
             return model.reflectance(rgb / radiance).map { $0 * radiance }
         }
-        for z in 0..<d { for y in 0..<d { for x in 0..<d {
-            let point = SIMD3(Float(x), Float(y), Float(z)) / Float(d - 1)
-            let light = SpectralRuntime.sceneLight(ColorScience.linearExposureDomainToRec2020(point))
-            let offset = ((z * d + y) * d + x) * stride
-            var reflected = [Float](repeating: 0, count: bands)
-            switch light {
-            case .none: break
-            case .reflectance(let rgb): reflected = spectrum(rgb)
-            case .extrapolated(let face, let mirror, let slopeScale):
-                let a = spectrum(face), b = spectrum(mirror)
-                reflected = (0..<bands).map { a[$0] + (a[$0] - b[$0]) * slopeScale }
-            case .locus(let mono):
-                let a = spectrum(mono.face), b = spectrum(mono.mirror)
-                reflected = (0..<bands).map {
-                    (1 - mono.share) * (a[$0] + (a[$0] - b[$0]) * mono.slopeScale)
+        var cell = [Float](repeating: 0, count: stride)
+        for face in 0..<SpectralLUT.exposureFaces {
+            for v in 0..<d {
+                for u in 0..<d {
+                    let point = SpectralLUT.exposureNodePoint(face: face, v: v, u: u)
+                    let light = SpectralRuntime.sceneLight(ColorScience.linearExposureDomainToRec2020(point))
+                    for index in cell.indices { cell[index] = 0 }
+                    switch light {
+                    case .none: break
+                    case .reflectance(let rgb):
+                        let s = spectrum(rgb)
+                        for b in 0..<bands { cell[b] = s[b] }
+                    case .extrapolated(let faceRGB, let mirror, let slopeScale):
+                        let a = spectrum(faceRGB), b = spectrum(mirror)
+                        for band in 0..<bands { cell[band] = a[band] + (a[band] - b[band]) * slopeScale }
+                    case .locus(let mono):
+                        let a = spectrum(mono.face), b = spectrum(mono.mirror)
+                        for band in 0..<bands {
+                            cell[band] = (1 - mono.share) * (a[band] + (a[band] - b[band]) * mono.slopeScale)
+                        }
+                        cell[bands] = Float(mono.lowerBand)
+                        cell[bands + 1] = Float(mono.upperBand)
+                        cell[bands + 2] = mono.share * mono.luminance * (1 - mono.upperShare)
+                            / max(SpectralGrid.yBar[mono.lowerBand], 1e-12)
+                        cell[bands + 3] = mono.share * mono.luminance * mono.upperShare
+                            / max(SpectralGrid.yBar[mono.upperBand], 1e-12)
+                    }
+                    for slice in 0..<slices {
+                        let z = face * slices + slice
+                        let offset = ((z * d + v) * d + u) * stride
+                        values.replaceSubrange(offset..<(offset + stride), with: cell)
+                    }
                 }
-                values[offset + bands] = Float(mono.lowerBand)
-                values[offset + bands + 1] = Float(mono.upperBand)
-                values[offset + bands + 2] = mono.share * mono.luminance * (1 - mono.upperShare)
-                    / max(SpectralGrid.yBar[mono.lowerBand], 1e-12)
-                values[offset + bands + 3] = mono.share * mono.luminance * mono.upperShare
-                    / max(SpectralGrid.yBar[mono.upperBand], 1e-12)
             }
-            values.replaceSubrange(offset..<(offset + bands), with: reflected)
-        } } }
+        }
         return values
     }
 

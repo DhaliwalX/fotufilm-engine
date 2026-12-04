@@ -215,6 +215,111 @@ public struct SpectralLUT: Sendable {
                                                      dimension: dimension) }
     }
 
+    // MARK: The exposure table's own layout
+
+    /// An exposure table is not a cube of colours. Its `z` is three faces of the exposure domain,
+    /// each a stack of brightness slices (`z = face * exposureSlices + slice`), and `y`, `x` are
+    /// the face's two node coordinates.
+    public static let exposureFaces = 3
+    public static let exposureSlices = 11
+    public static let exposureDimension = 33
+
+    /// The node coordinate of a face component: uniform on `[0, 1]` (`warpPower == 1`).
+    @inlinable
+    public static func exposureNodeCoordinate(_ component: Float) -> Float {
+        min(max(component, 0), 1)
+    }
+
+    /// The face component a node coordinate stands for, the inverse of `exposureNodeCoordinate`.
+    @inlinable
+    public static func exposureComponent(atNode coordinate: Float) -> Float {
+        min(max(coordinate, 0), 1)
+    }
+
+    /// The exposure-domain point of a chromaticity node: 1 on its face, the node's components on
+    /// the other two.
+    public static func exposureNodePoint(face: Int, v: Int, u: Int) -> SIMD3<Float> {
+        let extent = Float(exposureDimension - 1)
+        var point = SIMD3<Float>(repeating: 0)
+        point[face] = 1
+        point[(face + 1) % 3] = exposureComponent(atNode: Float(u) / extent)
+        point[(face + 2) % 3] = exposureComponent(atNode: Float(v) / extent)
+        return point
+    }
+
+    /// Reads an exposure table for a colour given in the exposure domain, with no negative
+    /// component, whose scene CIE luminance is `luminance`. `gain` is the camera exposure control
+    /// over mid-grey (`2^EV / 0.18`).
+    ///
+    /// The table holds exposure per unit exposure-domain peak (`brightest`). It is read bilinearly
+    /// on the colour's face and linearly over scene brightness (`luminance / 0.18`, before `gain`)
+    /// within the face, then scaled by `brightest * gain`. Matches `exposure_domain` and
+    /// `exposure_lut_sample_with`.
+    @inlinable
+    public static func sampleExposure(domain rgb: SIMD3<Float>, luminance: Float, gain: Float,
+                                      values: UnsafePointer<Float>) -> SIMD4<Float> {
+        guard rgb.x.isFinite, rgb.y.isFinite, rgb.z.isFinite, luminance.isFinite,
+              gain.isFinite, luminance > 0, gain > 0 else { return .zero }
+        let d = exposureDimension
+        // Ratios to the largest component, whatever its size: a floor under it would move a
+        // very dark colour's chromaticity towards the face's corner.
+        let brightest: Float = max(rgb.x, max(rgb.y, rgb.z))
+        guard brightest > 0 else { return .zero }
+        let onR = rgb.x >= rgb.y && rgb.x >= rgb.z
+        let onG = !onR && rgb.y >= rgb.z
+        let u: Float = (onR ? rgb.y : (onG ? rgb.z : rgb.x)) / brightest
+        let v: Float = (onR ? rgb.z : (onG ? rgb.x : rgb.y)) / brightest
+        let face: Float = onR ? 0 : (onG ? 1 : 2)
+        // Past any light a frame can hold the ratio is 1; an overflowed luminance reads the last
+        // slice instead of dividing infinity by infinity.
+        let m: Float = max(luminance, 0) * (1 / Float(0.18))
+        let brightness: Float = (m < 1e30 ? m / (m + 1) : 1).squareRoot()
+        let z: Float = (face * Float(exposureSlices) + brightness * Float(exposureSlices - 1))
+            * (1 / Float(d - 1))
+        let qu: Float = clamp(u, 0, 1) * Float(d - 1)
+        let qv: Float = clamp(v, 0, 1) * Float(d - 1)
+        let qz: Float = clamp(z, 0, 1) * Float(d - 1)
+        guard qu.isFinite, qv.isFinite, qz.isFinite else { return .zero }
+        let u0 = min(max(Int(qu), 0), d - 2), v0 = min(max(Int(qv), 0), d - 2)
+        // Half a unit of margin: a face's slices span ten of its eleven units of z.
+        let f = min(max(Int((qz + 0.5) * (1 / Float(exposureSlices))), 0), exposureFaces - 1)
+        let within: Float = qz - Float(f * exposureSlices)
+        let s0 = min(max(Int(within), 0), exposureSlices - 2)
+        let fu: Float = qu - Float(u0), fv: Float = qv - Float(v0)
+        let fs: Float = clamp(within - Float(s0), 0, 1)
+        let z0 = f * exposureSlices + s0
+        @inline(__always)
+        func node(_ x: Int, _ y: Int, _ z: Int) -> SIMD4<Float> {
+            let i = ((z * d + y) * d + x) * 4
+            return UnsafeRawPointer(values + i).loadUnaligned(as: SIMD4<Float>.self)
+        }
+        @inline(__always)
+        func plane(_ z: Int) -> SIMD4<Float> {
+            let c00 = node(u0, v0, z), c10 = node(u0 + 1, v0, z)
+            let c01 = node(u0, v0 + 1, z), c11 = node(u0 + 1, v0 + 1, z)
+            let lower = c00 + fu * (c10 - c00)
+            let upper = c01 + fu * (c11 - c01)
+            return lower + fv * (upper - lower)
+        }
+        let dark = plane(z0), bright = plane(z0 + 1)
+        let scale = min(brightest * gain, Float.greatestFiniteMagnitude)
+        let exposure = (dark + fs * (bright - dark)) * scale
+        let none = SIMD4<Float>(repeating: 0)
+        return exposure.replacing(with: none, where: exposure .< none)
+    }
+
+    /// Reads this exposure table for an exposure-domain colour, its luminance worked out here.
+    public func sampleExposure(domain colour: SIMD3<Float>, gain: Float) -> SIMD4<Float> {
+        precondition(dimension == Self.exposureDimension)
+        let rgb = SIMD3<Float>(max(colour.x, 0), max(colour.y, 0), max(colour.z, 0))
+        let scene = ColorScience.linearExposureDomainToRec2020(rgb)
+        let luminance = 0.2627002 * scene.x + 0.6779981 * scene.y + 0.0593017 * scene.z
+        return values.withUnsafeBufferPointer {
+            Self.sampleExposure(domain: rgb, luminance: luminance, gain: gain,
+                                values: $0.baseAddress!)
+        }
+    }
+
     @inlinable
     public static func sample(_ p: SIMD3<Float>, values: UnsafePointer<Float>,
                               dimension d: Int) -> SIMD3<Float> {
@@ -1066,8 +1171,8 @@ public enum SpectralRuntime {
                 // On the table's face with the light scaled back out, as the renderer reads it:
                 // inside the cube a dim colour's cell spans every hue, and its exposures would
                 // not be the ones the renderer gives the same light.
-                let radiance = max(scene.x, scene.y, scene.z, 1e-6)
-                let records = exposure.sample(scene / radiance) * (radiance / 0.18)
+                let read = exposure.sampleExposure(domain: scene, gain: 1 / 0.18)
+                let records = SIMD3(read.x, read.y, read.z)
                 let activation = SIMD3<Float>((0..<3).map { channel in
                     let film = filmCurves[channel]
                     return (film.density(logExposure: log10(max(records[channel], 1e-6)))
@@ -1446,6 +1551,57 @@ public enum SpectralRuntime {
             }
         }
         return SpectralLUT(dimension: d, values: values)
+    }
+
+    /// An exposure table from a reading of exposure-domain points. Every chromaticity node is
+    /// read at its own point, whose largest component (`peak`) is 1, and stored per unit peak;
+    /// the reading does not depend on brightness, so every slice of a face holds the same values.
+    /// `fourth` reads 1 when there is no fourth record.
+    private static func buildExposureLUT(_ evaluate: (SIMD3<Float>) -> SIMD3<Float>,
+                                         fourth: ((SIMD3<Float>) -> Float)? = nil) -> SpectralLUT {
+        let d = SpectralLUT.exposureDimension, slices = SpectralLUT.exposureSlices
+        var values = [Float](repeating: 0, count: d * d * d * 4)
+        values.withUnsafeMutableBufferPointer { buffer in
+            withoutActuallyEscaping(evaluate) { evaluate in
+                ParallelWork.forEach(iterations: 3 * d) { row in
+                    let face = row / d, v = row % d
+                    for u in 0..<d {
+                        let point = SpectralLUT.exposureNodePoint(face: face, v: v, u: u)
+                        let rgb = ColorScience.linearExposureDomainToRec2020(point)
+                        let valid = (0.2627002 * rgb.x + 0.6779981 * rgb.y + 0.0593017 * rgb.z) > 0
+                        let reading = valid ? evaluate(point) : .zero
+                        let extra = fourth.map { valid ? $0(point) : 0 } ?? 1
+                        for slice in 0..<slices {
+                            let i = ((((face * slices + slice) * d) + v) * d + u) * 4
+                            buffer[i] = reading.x; buffer[i + 1] = reading.y
+                            buffer[i + 2] = reading.z; buffer[i + 3] = extra
+                        }
+                    }
+                }
+            }
+        }
+        return SpectralLUT(dimension: d, values: values)
+    }
+
+    /// The records an exposure table is built from when the prior is a table of spectra: each
+    /// layer's sensitivity times the scene light and any filter, over its calibration.
+    private static func exposureRecords(sensitivities: [[Float]], illuminant: [Float],
+                                        referenceIlluminant: [Float],
+                                        filter: SpectralFilter?) -> [[Float]] {
+        let sceneY = Illuminant.luminance(illuminant)
+        let referenceY = Illuminant.luminance(referenceIlluminant)
+        let gain = filter?.gain ?? 1
+        return sensitivities.map { sensitivity in
+            var reference: Float = 0
+            for i in 0..<SpectralGrid.count {
+                reference += referenceIlluminant[i] / referenceY * sensitivity[i]
+            }
+            return (0..<SpectralGrid.count).map { i in
+                let through = filter.map { $0.transmittance[i] } ?? 1
+                return gain * illuminant[i] / sceneY * sensitivity[i] * through
+                    / max(reference, 1e-12)
+            }
+        }
     }
 
     private static func buildDensityLUT(
@@ -1928,7 +2084,9 @@ public enum SpectralRuntime {
         for value in light { key = (key ^ UInt64(value.bitPattern)) &* 0x100000001b3 }
         basisLock.lock(); let found = basisCache.value(for: key); basisLock.unlock()
         if let found { return found }
-        guard let model = MeasuredReflectanceTable.shared else {
+        let prior = ReflectancePriorTable.shared
+        let model = MeasuredReflectanceTable.shared
+        guard prior != nil || model != nil else {
             throw TransportError.unsupported("spectral reconstruction data is unavailable")
         }
         let reference = filmReferenceIlluminant(for: stock)
@@ -1946,7 +2104,7 @@ public enum SpectralRuntime {
         guard denominator.allSatisfy({ $0 > 0 }) else { throw TransportError.invalid("zero reference response") }
         let whiteY = zip(sourceLight, SpectralGrid.yBar).reduce(Float(0)) { $0 + $1.0 * $1.1 }
         func reflected(_ rgb: SIMD3<Float>) -> [Float] {
-            zip(model.reflectance(rgb), sourceLight).map(*)
+            zip(model!.reflectance(rgb), sourceLight).map(*)
         }
         func continued(_ face: SIMD3<Float>, _ mirror: SIMD3<Float>, _ slopeScale: Float) -> [Float] {
             zip(reflected(face), reflected(mirror)).map { max($0 + ($0 - $1) * slopeScale, 0) }
@@ -1973,36 +2131,85 @@ public enum SpectralRuntime {
         let donor = donated ? stock.donorLayers.first.flatMap { layer in
             donorChannel(for: stock, illuminant: light, filter: filter).map { (layer, $0) }
         } : nil
-        let d = lutDimension, bands = SpectralGrid.count, records = donated ? 4 : 3
+        let d = SpectralLUT.exposureDimension, slices = SpectralLUT.exposureSlices
+        let bands = SpectralGrid.count, records = donated ? 4 : 3
         var weighted = [Float](repeating: 0, count: d * d * d * records * bands)
         var gains = [Float](repeating: 0, count: d * d * d * records)
+        let donorDenominator: Float = donor.map { layer, _ in
+            zip(referenceLight, layer.sensitivity).reduce(Float(0)) { $0 + $1.0 * $1.1 }
+        } ?? 1
         // Recovery and calibration are the same for every component: amount and construction do
-        // not enter this computation.
-        var failures = [Error?](repeating: nil, count: d)
+        // not enter this computation. Nodes are the exposure table's: a face, a brightness slice
+        // and the face's two coordinates, each holding light per unit exposure-domain peak.
+        var failures = [Error?](repeating: nil, count: 3 * d)
         weighted.withUnsafeMutableBufferPointer { weighted in
             gains.withUnsafeMutableBufferPointer { gains in
                 failures.withUnsafeMutableBufferPointer { failures in
-                    ParallelWork.forEach(iterations: d) { z in
-                        do { for y in 0..<d { for x in 0..<d {
-                            let point = SIMD3(Float(x), Float(y), Float(z)) / Float(d - 1)
-                            let photons = spectrum(point)
-                            let calibrated = domainExposure(point, stock: stock, illuminant: light, filter: filter)
-                            let index = (z * d + y) * d + x
-                            func store(_ c: Int, _ values: [Float], _ target: Float, _ failure: String) throws {
-                                let total = values.reduce(0, +)
-                                guard total > 0 || target <= 1e-10 else { throw TransportError.invalid(failure) }
-                                gains[index * records + c] = total > 0 ? target / total : 0
-                                for band in 0..<bands { weighted[(index * records + c) * bands + band] = values[band] }
+                    ParallelWork.forEach(iterations: 3 * d) { row in
+                        let face = row / d, v = row % d
+                        do { for u in 0..<d {
+                            let point = SpectralLUT.exposureNodePoint(face: face, v: v, u: u)
+                            let rgb = ColorScience.linearExposureDomainToRec2020(point)
+                            let valid = (0.2627002 * rgb.x + 0.6779981 * rgb.y + 0.0593017 * rgb.z) > 0
+                            // Without a table of spectra the reading of a chromaticity does not
+                            // depend on brightness, so it is taken once and stored in every slice.
+                            let fixed: (photons: [Float], calibrated: SIMD3<Float>, donor: Float)? =
+                                prior == nil ? (
+                                    valid ? spectrum(point) : [Float](repeating: 0, count: bands),
+                                    valid ? domainExposure(point, stock: stock, illuminant: light,
+                                                           filter: filter) : .zero,
+                                    valid ? (donor?.1(point) ?? 0) : 0) : nil
+                            for slice in 0..<slices {
+                                let index = ((face * slices + slice) * d + v) * d + u
+                                var photons: [Float]
+                                var calibrated: SIMD3<Float>
+                                var calibratedDonor: Float
+                                if let fixed {
+                                    (photons, calibrated, calibratedDonor) = fixed
+                                } else {
+                                    // The same signed spectrum the exposure table integrates, so the
+                                    // two roads to a layer's exposure agree band for band.
+                                    photons = prior!.nodeLight(face: face, slice: slice, v: v, u: u)
+                                    for band in 0..<bands {
+                                        var value = photons[band] * sourceLight[band]
+                                        if let filter { value *= filter.transmittance[band] * filter.gain }
+                                        photons[band] = value
+                                    }
+                                    calibrated = .zero
+                                    for c in 0..<3 {
+                                        var sum: Float = 0
+                                        for band in 0..<bands { sum += photons[band] * sensitivity[c][band] }
+                                        calibrated[c] = sum / denominator[c]
+                                    }
+                                    calibratedDonor = 0
+                                    if let (layer, _) = donor {
+                                        var sum: Float = 0
+                                        for band in 0..<bands { sum += photons[band] * layer.sensitivity[band] }
+                                        calibratedDonor = sum / max(donorDenominator, 1e-12)
+                                    }
+                                }
+                                func store(_ c: Int, _ values: [Float], _ target: Float, _ failure: String) throws {
+                                    let total = values.reduce(0, +)
+                                    // A truncated table spectrum can leave a saturated node's record at or
+                                    // below zero; the exposure table reads that as no exposure, and so does this.
+                                    if prior != nil && total <= 0 {
+                                        gains[index * records + c] = 0
+                                        return
+                                    }
+                                    guard total > 0 || target <= 1e-10 else { throw TransportError.invalid(failure) }
+                                    gains[index * records + c] = total > 0 ? target / total : 0
+                                    for band in 0..<bands { weighted[(index * records + c) * bands + band] = values[band] }
+                                }
+                                for c in 0..<3 {
+                                    try store(c, photons.indices.map { photons[$0] * sensitivity[c][$0] / denominator[c] },
+                                              calibrated[c], "spectral partition cannot reproduce calibrated exposure")
+                                }
+                                if let (layer, _) = donor {
+                                    try store(3, photons.indices.map { photons[$0] * layer.sensitivity[$0] },
+                                              calibratedDonor, "spectral partition cannot reproduce the donor's exposure")
+                                }
                             }
-                            for c in 0..<3 {
-                                try store(c, photons.indices.map { photons[$0] * sensitivity[c][$0] / denominator[c] },
-                                          calibrated[c], "spectral partition cannot reproduce calibrated exposure")
-                            }
-                            if let (layer, calibratedDonor) = donor {
-                                try store(3, photons.indices.map { photons[$0] * layer.sensitivity[$0] },
-                                          calibratedDonor(point), "spectral partition cannot reproduce the donor's exposure")
-                            }
-                        } } } catch { failures[z] = error }
+                        } } catch { failures[row] = error }
                     }
                 }
             }
@@ -2017,7 +2224,15 @@ public enum SpectralRuntime {
     static func exposureTable(for stock: FilmStock, illuminant: [Float],
                               referenceIlluminant: [Float]? = nil,
                               filter: SpectralFilter? = nil) -> SpectralLUT {
-        buildLUT({ point in
+        if let prior = ReflectancePriorTable.shared {
+            var sensitivities = Array(stock.spectralProfile.layerSensitivity.prefix(3))
+            if let donor = stock.donorLayers.first { sensitivities.append(donor.sensitivity) }
+            return prior.exposureTable(records: exposureRecords(
+                sensitivities: sensitivities, illuminant: illuminant,
+                referenceIlluminant: referenceIlluminant ?? filmReferenceIlluminant(for: stock),
+                filter: filter))
+        }
+        return buildExposureLUT({ point in
             domainExposure(point, stock: stock, illuminant: illuminant,
                            referenceIlluminant: referenceIlluminant, filter: filter)
         }, fourth: donorChannel(for: stock, illuminant: illuminant,
@@ -2055,10 +2270,14 @@ public enum SpectralRuntime {
 
     /// Whether the wavelength-domain reconstruction is loaded — the condition the donor
     /// stage, and the exposure cube's fourth channel, are gated on together.
-    static var hasReconstructionModel: Bool { MeasuredReflectanceTable.shared != nil }
+    static var hasReconstructionModel: Bool {
+        ReflectancePriorTable.shared != nil || MeasuredReflectanceTable.shared != nil
+    }
 
     /// Number of measured spectra fitted into the bundled recovery prior.
-    static var reconstructionSourceCount: Int? { MeasuredReflectanceTable.shared?.sourceCount }
+    static var reconstructionSourceCount: Int? {
+        ReflectancePriorTable.shared?.sourceCount ?? MeasuredReflectanceTable.shared?.sourceCount
+    }
 
     /// The exposure cube's fourth channel: the donor record's exposure on the same
     /// evaluation as the three dye-forming ones. nil — the constant 1 the slot always held —
@@ -2070,7 +2289,7 @@ public enum SpectralRuntime {
                              filter: SpectralFilter? = nil)
         -> ((SIMD3<Float>) -> Float)? {
         guard let donor = stock.donorLayers.first,
-              MeasuredReflectanceTable.shared != nil else { return nil }
+              hasReconstructionModel else { return nil }
         let reference = suppliedReference ?? filmReferenceIlluminant(for: stock)
         return { point in
             domainDonorExposure(point, donor: donor,
@@ -3050,16 +3269,24 @@ extension SpectralRuntime {
         }
         let donor1 = stock.donorLayers[1]
         let donor2 = stock.donorLayers.count > 2 ? stock.donorLayers[2] : nil
-        let table = buildLUT { point in
-            let e1 = domainDonorExposure(
-                point, donor: donor1, illuminant: illuminant,
-                referenceIlluminant: reference, filter: filter)
-            let e2 = donor2.map {
-                domainDonorExposure(
-                    point, donor: $0, illuminant: illuminant,
+        let table: SpectralLUT
+        if let prior = ReflectancePriorTable.shared {
+            let silent = [Float](repeating: 0, count: SpectralGrid.count)
+            table = prior.exposureTable(records: exposureRecords(
+                sensitivities: [donor1.sensitivity, donor2?.sensitivity ?? silent, silent],
+                illuminant: illuminant, referenceIlluminant: reference, filter: filter))
+        } else {
+            table = buildExposureLUT { point in
+                let e1 = domainDonorExposure(
+                    point, donor: donor1, illuminant: illuminant,
                     referenceIlluminant: reference, filter: filter)
-            } ?? 0
-            return SIMD3(e1, e2, 0)
+                let e2 = donor2.map {
+                    domainDonorExposure(
+                        point, donor: $0, illuminant: illuminant,
+                        referenceIlluminant: reference, filter: filter)
+                } ?? 0
+                return SIMD3(e1, e2, 0)
+            }
         }
 
         extraDonorLock.lock()
@@ -3492,8 +3719,11 @@ final class MeasuredReflectanceTable: @unchecked Sendable {
         if let configured = ProcessInfo.processInfo.environment["FOTUFILM_RESOURCES"] {
             let candidate = URL(fileURLWithPath: configured, isDirectory: true)
                 .appendingPathComponent("rec2020-reflectance-prior.coeff")
-            if FileManager.default.fileExists(atPath: candidate.path) {
-                return load(contentsOf: candidate)
+            // A file in the newer RPR2 layout is `ReflectancePriorTable`'s; this table then
+            // comes from the bundle as usual.
+            if FileManager.default.fileExists(atPath: candidate.path),
+               let table = load(contentsOf: candidate) {
+                return table
             }
         }
         let url: URL?
