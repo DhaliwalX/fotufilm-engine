@@ -47,8 +47,8 @@ struct ExposureSampler {
         }
         let rgb = SIMD3<Float>(max(projected.x, 0), max(projected.y, 0),
                                max(projected.z, 0))
-        // The table is read on the colour's face at its brightness after the exposure control,
-        // and holds exposure per unit of that brightness.
+        // The table is read on the colour's face at the scene's own brightness and holds exposure
+        // per unit exposure-domain peak, scaled by `peak * gain`.
         let sampled = SpectralLUT.sampleExposure(domain: rgb, luminance: y, gain: gain,
                                                  values: values)
         return SIMD3<Double>(Double(max(sampled.x, 0)), Double(max(sampled.y, 0)),

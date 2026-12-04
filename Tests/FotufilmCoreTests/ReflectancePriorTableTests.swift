@@ -4,7 +4,7 @@ import XCTest
 final class ReflectancePriorTableTests: XCTestCase {
     /// A table whose every coefficient is `coefficient` and every ceiling `ceiling`, with one
     /// black, a fundamental that is a ramp per component, and a flat light at every chromaticity.
-    private func table(coefficient: Float, ceiling: Float, warpPower: Float = 0.5) -> Data {
+    private func table(coefficient: Float, ceiling: Float, warpPower: Float = 1) -> Data {
         let bands = SpectralGrid.count, face = 33, slices = 11, rank = 1
         var data = Data("RPR2".utf8)
         func append(_ value: UInt32) { withUnsafeBytes(of: value.littleEndian) { data.append(contentsOf: $0) } }
@@ -65,13 +65,16 @@ final class ReflectancePriorTableTests: XCTestCase {
         let table = try XCTUnwrap(ReflectancePriorTable(data: table(coefficient: 1, ceiling: 0.97)))
         let rgb = SIMD3<Float>(0.30, 0.20, 0.10)
         let luminance = (rgb * ReflectancePriorTable.luminanceWeights).sum()
+        let domain = ColorScience.linearRec2020ToExposureDomain(rgb)
+        let peak = max(domain.x, max(domain.y, domain.z))
+        let yFace = luminance / peak
+        let tint = rgb / peak - yFace
         let recovery = try XCTUnwrap(table.recover(linearRec2020: rgb))
         let bands = SpectralGrid.count
         for band in [0, 1, 40, 80] {
             let ramp = Float(band) / Float(bands) * 0.01
-            let colour = rgb / luminance - 1
-            let expected = luminance * (1 + ramp * (colour.x + 2 * colour.y + 3 * colour.z)
-                                        + (band % 2 == 0 ? 0.5 : -0.5))
+            let expected = peak * (yFace + ramp * (tint.x + 2 * tint.y + 3 * tint.z)
+                                   + (band % 2 == 0 ? 0.5 : -0.5))
             XCTAssertEqual(recovery.reflectance[band], expected, accuracy: 1e-5)
         }
     }
@@ -100,6 +103,22 @@ final class ReflectancePriorTableTests: XCTestCase {
         }
     }
 
+    /// Camera exposure gain scales photon flux linearly at the film gate without pushing a
+    /// passive surface across its MacAdam ceiling into emission light.
+    func testCameraExposureGainScalesSaturatedColourLinearly() throws {
+        let table = try XCTUnwrap(ReflectancePriorTable(data: table(coefficient: 1, ceiling: 0.45)))
+        let bands = SpectralGrid.count
+        let record = (0..<bands).map { $0 < 20 ? Float(0.05) : Float(0.001) }
+        let exposure = table.exposureTable(records: [record])
+        try exposure.values.withUnsafeBufferPointer { buffer in
+            let values = try XCTUnwrap(buffer.baseAddress)
+            let matte = SIMD3<Float>(0.35, 0.08, 0.05)
+            let metered = ReflectancePriorTable.sampleExposure(matte, gain: 1 / 0.18, values: values)
+            let plusTwoStops = ReflectancePriorTable.sampleExposure(matte, gain: 4 / 0.18, values: values)
+            XCTAssertEqual(plusTwoStops.x, 4 * metered.x, accuracy: 1e-5 * plusTwoStops.x)
+        }
+    }
+
     /// With no blacks and a flat light, a neutral record reads its own sum at every node and
     /// brightness, so a grey of any level and any exposure gain reads that sum times its exposed
     /// luminance. Opening up a stop must double it.
@@ -118,7 +137,7 @@ final class ReflectancePriorTableTests: XCTestCase {
                 XCTAssertEqual(read.x, sum * grey * gain, accuracy: 2e-5 * max(1, grey * gain),
                                "grey \(grey) at gain \(gain)")
                 XCTAssertEqual(read.w, grey * gain, accuracy: 1e-5 * max(1, grey * gain),
-                               "a record that was not given reads 1 per unit of exposed luminance")
+                               "a record that was not given reads 1 per unit of exposed peak")
             }
             XCTAssertEqual(ReflectancePriorTable.sampleExposure(
                 SIMD3(repeating: 0), gain: 1, values: values), .zero)
@@ -139,7 +158,7 @@ final class ReflectancePriorTableTests: XCTestCase {
 
     /// The generator's own reader is the reference. With a generated table and the fixture
     /// `rpr2.py --fixture` writes for it, this reader must return the same spectra, build the
-    /// same exposure table and read the same exposures from it.
+    /// same exposure table, unpack the same expert parameters and read the same exposures from it.
     func testMatchesTheReferenceReader() throws {
         let environment = ProcessInfo.processInfo.environment
         guard let tablePath = environment["FOTUFILM_RPR2_TABLE"],
@@ -153,10 +172,19 @@ final class ReflectancePriorTableTests: XCTestCase {
             }
             struct Node: Decodable { var node: [Int]; var exposure: [Float] }
             struct Outside: Decodable { var rgb: [Float]; var exposure: [Float] }
+            struct ExpertCheck: Decodable {
+                var prior_mean_head: [Float]
+                var gate_weight_0: Float
+                var gate_centre_0: [Float]
+                var gate_covariance_0: [Float]
+                var expert_mean_0_head: [Float]
+                var cholesky_0_head: [Float]
+            }
             var colours: [Colour]
             var weights: [[Float]]
             var nodes: [Node]
             var outside_domain: [Outside]
+            var expert_check: ExpertCheck?
         }
         let table = try XCTUnwrap(ReflectancePriorTable(data: Data(contentsOf: URL(fileURLWithPath: tablePath))))
         let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: URL(fileURLWithPath: fixturePath)))
@@ -200,5 +228,22 @@ final class ReflectancePriorTableTests: XCTestCase {
             for colour in fixture.outside_domain { compare(colour.rgb, 1 / 0.18, colour.exposure) }
         }
         XCTAssertLessThan(worstRead, 1e-3, "largest relative difference of a read exposure from the reference")
+
+        if let expected = fixture.expert_check {
+            let unpacked = try XCTUnwrap(table.unpackExperts())
+            for i in 0..<expected.prior_mean_head.count {
+                XCTAssertEqual(unpacked.priorMean[i], expected.prior_mean_head[i], accuracy: 1e-6)
+            }
+            XCTAssertEqual(unpacked.gateWeights[0], expected.gate_weight_0, accuracy: 1e-6)
+            XCTAssertEqual(unpacked.gateCentres[0].x, expected.gate_centre_0[0], accuracy: 1e-6)
+            XCTAssertEqual(unpacked.gateCentres[0].y, expected.gate_centre_0[1], accuracy: 1e-6)
+            XCTAssertEqual(unpacked.gateCovariances[0].x, expected.gate_covariance_0[0], accuracy: 1e-6)
+            XCTAssertEqual(unpacked.gateCovariances[0].y, expected.gate_covariance_0[1], accuracy: 1e-6)
+            XCTAssertEqual(unpacked.gateCovariances[0].z, expected.gate_covariance_0[2], accuracy: 1e-6)
+            for i in 0..<expected.expert_mean_0_head.count {
+                XCTAssertEqual(unpacked.expertMeans[0][i], expected.expert_mean_0_head[i], accuracy: 1e-6)
+                XCTAssertEqual(unpacked.expertCholeskyLower[0][i], expected.cholesky_0_head[i], accuracy: 1e-6)
+            }
+        }
     }
 }

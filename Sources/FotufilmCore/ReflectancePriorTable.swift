@@ -3,14 +3,17 @@ import Foundation
 /// The reflectance prior over chromaticity and brightness (`RPR2`).
 ///
 /// A colour is recovered as a passive reflectance, strictly between 0 and 1 as solved, at its own
-/// brightness. The table's grid is the exposure table's: a face of the exposure-domain cube, the
-/// two components that are not the largest, and a brightness coordinate. A node stores metameric
-/// black coefficients; the colour's own fundamental carries them, so the recovered spectrum has
-/// exactly the colour asked for, and a neutral is exactly flat.
+/// scene brightness. The table's grid is the exposure table's: a face of the exposure-domain cube,
+/// the two components that are not the largest, and a scene-brightness coordinate. Each node stores
+/// metameric-black coefficients normalised per unit exposure-domain peak (`domain[face] == 1`), so
+/// values stay `O(1)` across the violet corner of Face 2 where photopic luminance vanishes; the
+/// colour's own fundamental carries them, so the recovered spectrum has exactly the colour asked
+/// for, and a neutral is exactly flat.
 ///
 /// A colour brighter than any reflecting surface of its chromaticity can be is not a reflectance.
-/// What lies above that ceiling is light: each chromaticity holds a smooth spectrum that is flat
-/// for a neutral and narrows towards the dominant wavelength as the colour saturates.
+/// What lies above that ceiling is light: each chromaticity holds a smooth spectrum per unit peak
+/// that is flat for a neutral and narrows towards the dominant wavelength as the colour saturates,
+/// rolling off cleanly in the observer-blind UV and far-red tails.
 ///
 /// Exposure tables are built from this table when `shared` finds one; every other reader of a
 /// recovered spectrum still goes through `MeasuredReflectanceTable`.
@@ -32,7 +35,7 @@ struct ReflectancePriorTable: Sendable {
         for name in ["rec2020-reflectance-prior-rpr2.coeff", "rec2020-reflectance-prior.coeff"] {
             guard let data = try? Data(contentsOf: folder.appendingPathComponent(name)),
                   let table = ReflectancePriorTable(data: data),
-                  table.warpPower == 0.5, table.midGrey == 0.18 else { continue }
+                  table.warpPower == 1, table.midGrey == 0.18 else { continue }
             return table
         }
         return nil
@@ -52,14 +55,14 @@ struct ReflectancePriorTable: Sendable {
     let fundamental: [Float]
     /// `nullRank` rows of `SpectralGrid.count`: spectra the observer does not see.
     let blacks: [Float]
-    /// `[face][v][u]`: the passive ceiling of each chromaticity node, 0 where no surface has it.
+    /// `[face][v][u]`: the passive CIE luminance ceiling of each chromaticity node, 0 where no surface has it.
     let ceiling: [Float]
-    /// Two rows of `SpectralGrid.count`: x and y of the spectral locus.
+    /// Two rows of `SpectralGrid.count`: tapered locus statistic of each band.
     let locus: [Float]
-    /// `[face][v][u][3]`: the light of each chromaticity as `c1`, `c2` and `log k` of
+    /// `[face][v][u][3]`: the unit-peak light of each chromaticity as `c1`, `c2` and `log k` of
     /// `exp(c1 x + c2 y + log k)`.
     let emission: [Float]
-    /// `[face][brightness][v][u][k]`.
+    /// `[face][brightness][v][u][k]`, normalised per unit exposure-domain peak.
     let coefficients: [Float]
     /// The prior the table was solved from, for adapting recovery to a camera and capture light.
     let expertBlock: Data
@@ -69,6 +72,16 @@ struct ReflectancePriorTable: Sendable {
         var reflectance: [Float]
         /// Luminance above the chromaticity's passive ceiling, 0 for a colour a surface can have.
         var excessLuminance: Float
+    }
+
+    struct UnpackedExperts {
+        var priorMean: [Float]
+        var basis: [Float]
+        var gateWeights: [Float]
+        var gateCentres: [SIMD2<Float>]
+        var gateCovariances: [SIMD3<Float>]
+        var expertMeans: [[Float]]
+        var expertCholeskyLower: [[Float]]
     }
 
     init?(data: Data) {
@@ -94,7 +107,14 @@ struct ReflectancePriorTable: Sendable {
         var offset = headerSize
         func floats(_ count: Int) -> [Float]? {
             guard data.count >= offset + count * 4 else { return nil }
-            let values = (0..<count).map { f32(offset + $0 * 4) }
+            var values = [Float](repeating: 0, count: count)
+            data.withUnsafeBytes { bytes in
+                for index in 0..<count {
+                    let bits = UInt32(littleEndian: bytes.loadUnaligned(
+                        fromByteOffset: offset + index * 4, as: UInt32.self))
+                    values[index] = Float(bitPattern: bits)
+                }
+            }
             offset += count * 4
             return values.allSatisfy(\.isFinite) ? values : nil
         }
@@ -137,6 +157,47 @@ struct ReflectancePriorTable: Sendable {
         expertBlock = data.subdata(in: offset..<data.count)
     }
 
+    /// Unpacks the trailing prior block for camera-profile adaptation and layout verification.
+    func unpackExperts() -> UnpackedExperts? {
+        let bands = SpectralGrid.count
+        let lower = subspaceRank * (subspaceRank + 1) / 2
+        var offset = 0
+        func floats(_ count: Int) -> [Float]? {
+            guard expertBlock.count >= offset + count * 4 else { return nil }
+            var values = [Float](repeating: 0, count: count)
+            expertBlock.withUnsafeBytes { bytes in
+                for index in 0..<count {
+                    let bits = UInt32(littleEndian: bytes.loadUnaligned(
+                        fromByteOffset: offset + index * 4, as: UInt32.self))
+                    values[index] = Float(bitPattern: bits)
+                }
+            }
+            offset += count * 4
+            return values.allSatisfy(\.isFinite) ? values : nil
+        }
+        guard let priorMean = floats(bands),
+              let basis = floats(subspaceRank * bands),
+              let gateWeights = floats(expertCount),
+              let rawCentres = floats(expertCount * 2),
+              let rawCovariances = floats(expertCount * 3),
+              let rawMeans = floats(expertCount * subspaceRank),
+              let rawCholesky = floats(expertCount * lower),
+              offset == expertBlock.count else { return nil }
+        let centres = (0..<expertCount).map { SIMD2(rawCentres[$0 * 2], rawCentres[$0 * 2 + 1]) }
+        let covariances = (0..<expertCount).map {
+            SIMD3(rawCovariances[$0 * 3], rawCovariances[$0 * 3 + 1], rawCovariances[$0 * 3 + 2])
+        }
+        let means = (0..<expertCount).map { m in
+            Array(rawMeans[(m * subspaceRank)..<((m + 1) * subspaceRank)])
+        }
+        let cholesky = (0..<expertCount).map { m in
+            Array(rawCholesky[(m * lower)..<((m + 1) * lower)])
+        }
+        return UnpackedExperts(priorMean: priorMean, basis: basis, gateWeights: gateWeights,
+                               gateCentres: centres, gateCovariances: covariances,
+                               expertMeans: means, expertCholeskyLower: cholesky)
+    }
+
     /// IEEE 754 binary16 to `Float`, without relying on a platform `Float16`.
     static func float(half: UInt16) -> Float {
         let sign: Float = half & 0x8000 == 0 ? 1 : -1
@@ -167,18 +228,20 @@ struct ReflectancePriorTable: Sendable {
     }
 
     static func nodeCoordinate(_ component: Float, warpPower: Float) -> Float {
-        let rest = min(max(1 - component, 0), 1)
-        if warpPower == 1 { return 1 - rest }
+        let clamped = min(max(component, 0), 1)
+        if warpPower == 1 { return clamped }
+        let rest = 1 - clamped
         return warpPower == 0.5 ? 1 - rest.squareRoot() : 1 - pow(rest, warpPower)
     }
 
     private func component(atNode coordinate: Float) -> Float {
-        let rest = min(max(1 - coordinate, 0), 1)
-        if warpPower == 1 { return 1 - rest }
+        let clamped = min(max(coordinate, 0), 1)
+        if warpPower == 1 { return clamped }
+        let rest = 1 - clamped
         return warpPower == 0.5 ? 1 - rest * rest : 1 - pow(rest, 1 / warpPower)
     }
 
-    /// Linear Rec.2020 of a chromaticity node at luminance 1, or `nil` where it is not a light.
+    /// Linear Rec.2020 of a chromaticity node at unit exposure-domain peak, or `nil` where it is not a light.
     func nodeColour(face: Int, v: Int, u: Int) -> SIMD3<Float>? {
         let extent = Float(Self.faceDimension - 1)
         var point = SIMD3<Float>(repeating: 0)
@@ -187,7 +250,7 @@ struct ReflectancePriorTable: Sendable {
         point[(face + 2) % 3] = component(atNode: Float(v) / extent)
         let rgb = ColorScience.linearExposureDomainToRec2020(point)
         let luminance = (rgb * Self.luminanceWeights).sum()
-        return luminance > 1e-6 ? rgb / luminance : nil
+        return luminance > 1e-6 ? rgb : nil
     }
 
     // MARK: - Recovering a colour
@@ -207,10 +270,13 @@ struct ReflectancePriorTable: Sendable {
         var face = 0
         if point.y > point[face] { face = 1 }
         if point.z > point[face] { face = 2 }
-        let scale = point[face]
+        let peak = point[face]
+        guard peak > 0 else {
+            return Recovery(reflectance: [Float](repeating: 0, count: bands), excessLuminance: 0)
+        }
         let extent = Float(Self.faceDimension - 1)
-        let fu = Self.nodeCoordinate(point[(face + 1) % 3] / scale, warpPower: warpPower) * extent
-        let fv = Self.nodeCoordinate(point[(face + 2) % 3] / scale, warpPower: warpPower) * extent
+        let fu = Self.nodeCoordinate(point[(face + 1) % 3] / peak, warpPower: warpPower) * extent
+        let fv = Self.nodeCoordinate(point[(face + 2) % 3] / peak, warpPower: warpPower) * extent
         let iu = min(Int(fu), Self.faceDimension - 2), iv = min(Int(fv), Self.faceDimension - 2)
         let tu = fu - Float(iu), tv = fv - Float(iv)
         let corners: [(v: Int, u: Int, weight: Float)] = [
@@ -223,6 +289,7 @@ struct ReflectancePriorTable: Sendable {
             limit += corner.weight * ceiling[(face * dimension + corner.v) * dimension + corner.u]
         }
         let passive = min(luminance, limit)
+        let passivePeak = passive * (peak / luminance)
         let position = Self.brightnessCoordinate(luminance: luminance, midGrey: midGrey)
             * Float(Self.brightnessDimension - 1)
         let slice = min(Int(position), Self.brightnessDimension - 2)
@@ -238,22 +305,24 @@ struct ReflectancePriorTable: Sendable {
                     * ((1 - ts) * coefficients[lower + k] + ts * coefficients[upper + k])
             }
         }
-        let colour = rgb / luminance - 1
+        let rgbFace = rgb / peak
+        let yFace = luminance / peak
+        let tint = rgbFace - yFace
         var reflectance = [Float](repeating: 0, count: bands)
         for band in 0..<bands {
-            var value = 1 + colour.x * fundamental[band] + colour.y * fundamental[bands + band]
-                + colour.z * fundamental[2 * bands + band]
+            var value = yFace + tint.x * fundamental[band] + tint.y * fundamental[bands + band]
+                + tint.z * fundamental[2 * bands + band]
             for k in 0..<nullRank { value += alpha[k] * blacks[k * bands + band] }
-            reflectance[band] = value * passive
+            reflectance[band] = value * passivePeak
         }
         return Recovery(reflectance: reflectance, excessLuminance: luminance - passive)
     }
 
     // MARK: - The light a node stands for
 
-    /// Effective reflectance per unit luminance of a node on `SpectralGrid`: its passive spectrum
-    /// up to the chromaticity's ceiling and the chromaticity's own light for what lies above.
-    /// Times the scene illuminant, it is the light the node stands for, per unit luminance.
+    /// Effective reflectance per unit exposure-domain peak of a node on `SpectralGrid`: its
+    /// non-negative passive spectrum up to the chromaticity's ceiling and the chromaticity's own
+    /// emission light for what lies above.
     func nodeLight(face: Int, slice: Int, v: Int, u: Int) -> [Float] {
         let bands = SpectralGrid.count, dimension = Self.faceDimension
         var out = [Float](repeating: 0, count: bands)
@@ -265,14 +334,16 @@ struct ReflectancePriorTable: Sendable {
         let luminance = sliceLuminance(slice)
         let share: Float = (limit <= 0 || !luminance.isFinite) ? 0 : min(luminance, limit) / luminance
         let node = (((face * Self.brightnessDimension + slice) * dimension + v) * dimension + u)
-        let tint = colour - 1
+        let yFace = (colour * Self.luminanceWeights).sum()
+        let tint = colour - yFace
         for band in 0..<bands {
             let light = exp(min(max(c1 * locus[band] + c2 * locus[bands + band] + logScale, -80), 80))
             var passive: Float = 0
             if share > 0 {
-                passive = 1 + tint.x * fundamental[band] + tint.y * fundamental[bands + band]
+                var sum = yFace + tint.x * fundamental[band] + tint.y * fundamental[bands + band]
                     + tint.z * fundamental[2 * bands + band]
-                for k in 0..<nullRank { passive += coefficients[node * nullRank + k] * blacks[k * bands + band] }
+                for k in 0..<nullRank { sum += coefficients[node * nullRank + k] * blacks[k * bands + band] }
+                passive = max(sum, 0)
             }
             out[band] = passive * share + light * (1 - share)
         }
@@ -281,75 +352,76 @@ struct ReflectancePriorTable: Sendable {
 
     // MARK: - The exposure table
 
-    /// Exposure per unit luminance at every node, for up to four `records`: each a spectral
-    /// sensitivity already multiplied by the scene illuminant and calibrated, on `SpectralGrid`.
+    /// Exposure per unit exposure-domain peak at every node, for up to four `records`: each a
+    /// spectral sensitivity already multiplied by the scene illuminant and calibrated, on
+    /// `SpectralGrid`.
     ///
-    /// A node's light is its passive reflectance up to the chromaticity's ceiling and the
-    /// chromaticity's own light for whatever lies above; the last slice is all light. The result
-    /// is packed as the kernels' table: `z = face * 11 + slice`, `y = v`, `x = u`, four values a
-    /// node, a record that was not given reading 1.
+    /// Each node's passive spectrum is clamped non-negative band-by-band before integrating so
+    /// small truncated lobes cannot drive a narrow film record negative; the last slice is all
+    /// emission light. Packed as `z = face * 11 + slice`, `y = v`, `x = u`, four values per node,
+    /// a record that was not given reading 1.
     func exposureTable(records: [[Float]]) -> SpectralLUT {
         precondition(!records.isEmpty && records.count <= 4)
         let bands = SpectralGrid.count
         precondition(records.allSatisfy { $0.count == bands })
-        let dimension = Self.faceDimension, slices = Self.brightnessDimension
-        // Each record against the flat spectrum, the fundamental's rows and the blacks, once.
-        let flat = records.map { $0.reduce(0, +) }
-        let base: [SIMD3<Float>] = records.map { record in
-            var sum = SIMD3<Float>(repeating: 0)
-            for band in 0..<bands {
-                sum += record[band] * SIMD3(fundamental[band], fundamental[bands + band],
-                                            fundamental[2 * bands + band])
-            }
-            return sum
-        }
-        let black: [[Float]] = records.map { record in
-            (0..<nullRank).map { k in
-                var sum: Float = 0
-                for band in 0..<bands { sum += record[band] * blacks[k * bands + band] }
-                return sum
-            }
-        }
+        let dimension = Self.faceDimension, slices = Self.brightnessDimension, rank = nullRank
         var values = [Float](repeating: 1, count: dimension * dimension * dimension * 4)
         let table = self
         values.withUnsafeMutableBufferPointer { buffer in
             ParallelWork.forEach(iterations: 3 * dimension) { row in
                 let face = row / dimension, v = row % dimension
+                var baseSpectrum = [Float](repeating: 0, count: bands)
+                var light = [Float](repeating: 0, count: records.count)
+                var passiveIntegrals = [Float](repeating: 0, count: records.count)
                 for u in 0..<dimension {
                     let chromaticity = (face * dimension + v) * dimension + u
-                    let colour = table.nodeColour(face: face, v: v, u: u)
-                    var light = [Float](repeating: 0, count: records.count)
-                    if colour != nil {
-                        let c1 = table.emission[chromaticity * 3]
-                        let c2 = table.emission[chromaticity * 3 + 1]
-                        let logScale = table.emission[chromaticity * 3 + 2]
-                        for band in 0..<bands {
-                            let exponent = c1 * table.locus[band] + c2 * table.locus[bands + band]
-                                + logScale
-                            let h = exp(min(max(exponent, -80), 80))
-                            for record in records.indices { light[record] += records[record][band] * h }
+                    guard let colour = table.nodeColour(face: face, v: v, u: u) else {
+                        for slice in 0..<slices {
+                            let node = (((face * slices + slice) * dimension + v) * dimension + u)
+                            for record in records.indices { buffer[node * 4 + record] = 0 }
                         }
+                        continue
+                    }
+                    let yFace = (colour * Self.luminanceWeights).sum()
+                    let tint = colour - yFace
+                    let c1 = table.emission[chromaticity * 3]
+                    let c2 = table.emission[chromaticity * 3 + 1]
+                    let logScale = table.emission[chromaticity * 3 + 2]
+                    for record in records.indices { light[record] = 0 }
+                    for band in 0..<bands {
+                        baseSpectrum[band] = yFace + tint.x * table.fundamental[band]
+                            + tint.y * table.fundamental[bands + band]
+                            + tint.z * table.fundamental[2 * bands + band]
+                        let exponent = c1 * table.locus[band] + c2 * table.locus[bands + band]
+                            + logScale
+                        let h = exp(min(max(exponent, -80), 80))
+                        for record in records.indices { light[record] += records[record][band] * h }
                     }
                     let limit = table.ceiling[chromaticity]
                     for slice in 0..<slices {
                         let node = (((face * slices + slice) * dimension + v) * dimension + u)
                         let luminance = table.sliceLuminance(slice)
-                        for record in records.indices {
-                            var value: Float = 0
-                            if let colour {
-                                if limit <= 0 || !luminance.isFinite {
-                                    value = light[record]
-                                } else {
-                                    let share = min(luminance, limit) / luminance
-                                    var passive = flat[record] + (base[record] * (colour - 1)).sum()
-                                    for k in 0..<table.nullRank {
-                                        passive += black[record][k]
-                                            * table.coefficients[node * table.nullRank + k]
-                                    }
-                                    value = passive * share + light[record] * (1 - share)
+                        if limit <= 0 || !luminance.isFinite {
+                            for record in records.indices { buffer[node * 4 + record] = light[record] }
+                            continue
+                        }
+                        let share = min(luminance, limit) / luminance
+                        for record in records.indices { passiveIntegrals[record] = 0 }
+                        let coeffBase = node * rank
+                        for band in 0..<bands {
+                            var sum = baseSpectrum[band]
+                            for k in 0..<rank {
+                                sum += table.coefficients[coeffBase + k] * table.blacks[k * bands + band]
+                            }
+                            if sum > 0 {
+                                for record in records.indices {
+                                    passiveIntegrals[record] += records[record][band] * sum
                                 }
                             }
-                            buffer[node * 4 + record] = value
+                        }
+                        for record in records.indices {
+                            buffer[node * 4 + record] = passiveIntegrals[record] * share
+                                + light[record] * (1 - share)
                         }
                     }
                 }
@@ -359,8 +431,8 @@ struct ReflectancePriorTable: Sendable {
     }
 
     /// What a kernel reads from an exposure table for a scene-linear Rec.2020 colour. `gain` is
-    /// the exposure control over mid-grey, as in `SpectralLUT.sampleExposure`, which does the
-    /// read; this adds the step the kernels take first, walking a colour outside the exposure
+    /// the camera exposure control over mid-grey, as in `SpectralLUT.sampleExposure`, which does
+    /// the read; this adds the step the kernels take first, walking a colour outside the exposure
     /// domain towards its own luminance until its negative component reaches zero.
     static func sampleExposure(_ rgb: SIMD3<Float>, gain: Float,
                                values: UnsafePointer<Float>) -> SIMD4<Float> {

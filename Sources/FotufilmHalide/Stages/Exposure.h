@@ -229,10 +229,10 @@ inline Halide::Expr plain_print(Halide::ImageParam &configuration,
 
 /// Where creative scene RGB samples the exposure LUT and the factor the sample is scaled by.
 /// `x` and `y` are the two node coordinates on the colour's face of the exposure domain, `z` the
-/// face and the brightness together (`exposure_lut_sample_with`), and `scale` the colour's
-/// luminance after the exposure control over mid-grey — the brightness the table is read at and
-/// the factor its per-unit-luminance value is multiplied by. Independent of the table, so
-/// components exposing one scene through tables of their own share it.
+/// face and the scene's own brightness together (`exposure_lut_sample_with`), and `scale` the
+/// exposure-domain peak times the camera exposure gain over mid-grey — the factor the table's
+/// per-unit-peak value is multiplied by. Independent of the table, so components exposing one
+/// scene through tables of their own share it.
 struct ExposureDomain {
     Halide::Expr x, y, z, scale;
 };
@@ -269,27 +269,22 @@ inline ExposureDomain exposure_domain(Halide::ImageParam &configuration,
     Expr wr = Halide::max(pr, 0.0f);
     Expr wg = Halide::max(pg, 0.0f);
     Expr wb = Halide::max(pb, 0.0f);
-    // The face's two coordinates are ratios to the largest component, whatever its size: a
-    // floor under it would move a very dark colour's chromaticity towards the face's corner.
+    // The face's two coordinates are unwarped ratios to the largest component, whatever its size:
+    // a floor under it would move a very dark colour's chromaticity towards the face's corner.
     Expr peak = Halide::max(wr, Halide::max(wg, wb));
     Expr radiance_scale = Halide::select(peak > 0.0f, peak, 1.0f);
-    // The face is the largest component; the other two, in cyclic order, are its coordinates.
     Expr on_r = wr >= wg && wr >= wb;
     Expr on_g = !on_r && wg >= wb;
-    Expr cu = Halide::select(on_r, wg, on_g, wb, wr) / radiance_scale;
-    Expr cv = Halide::select(on_r, wb, on_g, wr, wg) / radiance_scale;
+    Expr u = Halide::select(on_r, wg, on_g, wb, wr) / radiance_scale;
+    Expr v = Halide::select(on_r, wb, on_g, wr, wg) / radiance_scale;
     Expr face = Halide::select(on_r, 0.0f, on_g, 1.0f, 2.0f);
-    // Nodes sit at 1 - sqrt(1 - c): resolution is spent near neutral, where c is 1.
-    Expr u = 1.0f - Halide::sqrt(Halide::max(1.0f - cu, 0.0f));
-    Expr v = 1.0f - Halide::sqrt(Halide::max(1.0f - cv, 0.0f));
-    // Brightness is read after the exposure control: the colour's luminance over mid-grey, m,
-    // sits at sqrt(m / (m + 1)) on an axis that runs from black to unbounded light.
-    Expr scale = Halide::max(y, 0.0f) * configuration(FOTUFILM_CONFIG_EXPOSURE_GAIN) / 0.18f;
-    // Past any light a frame can hold the ratio is 1; written out so an overflowed luminance
-    // reads the last slice instead of dividing infinity by infinity.
-    Expr brightness = Halide::sqrt(Halide::select(scale < 1.0e30f, scale / (scale + 1.0f), 1.0f));
+    // Brightness is a property of the scene light (before the camera exposure control): luminance
+    // over mid-grey, m, sits at sqrt(m / (m + 1)) on an axis from black to unbounded light.
+    Expr m = Halide::max(y, 0.0f) * (1.0f / 0.18f);
+    Expr brightness = Halide::sqrt(Halide::select(m < 1.0e30f, m / (m + 1.0f), 1.0f));
     Expr z = (face * float(kExposureSlices) + brightness * float(kExposureSlices - 1))
         * (1.0f / float(kLutDimension - 1));
+    Expr scale = peak * configuration(FOTUFILM_CONFIG_EXPOSURE_GAIN) * (1.0f / 0.18f);
     return {u, v, z, scale};
 }
 

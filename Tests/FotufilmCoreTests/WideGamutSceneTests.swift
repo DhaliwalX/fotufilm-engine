@@ -85,8 +85,7 @@ final class WideGamutSceneTests: XCTestCase {
             // Mirror recover_exposure: into the table's locus-enclosing basis, where this
             // ramp needs no clamp at all, then the LUT.
             let domain = ColorScience.linearRec2020ToExposureDomain(wide)
-            let peak = max(domain.x, max(domain.y, domain.z))
-            let sampled = exposure.sample(domain / peak) * peak
+            let sampled = exposure.sampleExposure(domain: domain, gain: 1 / 0.18) * 0.18
             if let previous {
                 steps.append(previous - sampled.x)
             }
