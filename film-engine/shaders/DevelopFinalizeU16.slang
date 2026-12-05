@@ -51,6 +51,8 @@ struct DevelopFinalizeParams {
 groupshared float3 sGrainGauss[24 * 24];
 groupshared float  sBoxW[9];
 groupshared float3 sHdCurve[256];
+groupshared float3 sMotA[11 * 11];
+groupshared float3 sMotB[14 * 14];
 
 float3 sampleBilinearTex2D(Texture2D<float4> tex, float2 uv, uint w, uint h)
 {
@@ -71,6 +73,14 @@ float3 evalHillRelease(float3 a, float3 k, float3 g)
 {
     float3 ac = clamp(a, float3(0.0f), float3(1.0f));
     float3 om = float3(1.0f) - ac;
+    if (abs(g.x - 1.0f) < 1e-4f && abs(g.y - 1.0f) < 1e-4f && abs(g.z - 1.0f) < 1e-4f) {
+        return ac / max(ac + k * om, float3(1e-8f));
+    }
+    if (abs(g.x - 2.0f) < 1e-4f && abs(g.y - 2.0f) < 1e-4f && abs(g.z - 2.0f) < 1e-4f) {
+        float3 rel = ac * ac;
+        float3 ret = om * om;
+        return rel / max(rel + k * ret, float3(1e-8f));
+    }
     float3 rel = select(ac > float3(0.0f), pow(max(ac, float3(1e-7f)), g), float3(0.0f));
     float3 ret = select(om > float3(0.0f), pow(max(om, float3(1e-7f)), g), float3(0.0f));
     return rel / max(rel + k * ret, float3(1e-8f));
@@ -100,7 +110,9 @@ float3 sampleCorrelatedUnitGauss(int gx, int gy, uint fullW, uint seed, float sq
     return float3(sqrtRho * zShared) + sqrt1mRho * zIndep;
 }
 
-float3 evaluateFilmGrain(uint gx, uint gy, uint2 ltid, int rad, float sumW, float sumW2, float3 d)
+float3 evaluateFilmGrain(uint gx, uint gy, uint2 ltid, int rad, float sumW, float sumW2, float3 d,
+                         int2 m0Min, int m0SpanX, int m0SpanY,
+                         int2 m1Min, int m1SpanX, int m1SpanY, bool hasMottleShared)
 {
     if (gParams.grain_sigma48.w <= 0.0f) return float3(0.0f);
 
@@ -153,22 +165,42 @@ float3 evaluateFilmGrain(uint gx, uint gy, uint2 ltid, int rad, float sumW, floa
         int2 m0 = int2(floor(p0));
         float2 mf0 = p0 - float2(m0);
         uint coarseW = max(uint(ceil(float(gParams.full_width) / stepPx)) + 4u, 8u);
-        uint mSeed0 = gParams.frame_seed ^ 0x517CC1B7u;
-        float3 n00 = sampleCorrelatedUnitGauss(m0.x,     m0.y,     coarseW, mSeed0, sqrtRho, sqrt1mRho);
-        float3 n10 = sampleCorrelatedUnitGauss(m0.x + 1, m0.y,     coarseW, mSeed0, sqrtRho, sqrt1mRho);
-        float3 n01 = sampleCorrelatedUnitGauss(m0.x,     m0.y + 1, coarseW, mSeed0, sqrtRho, sqrt1mRho);
-        float3 n11 = sampleCorrelatedUnitGauss(m0.x + 1, m0.y + 1, coarseW, mSeed0, sqrtRho, sqrt1mRho);
-        float3 motA = lerp(lerp(n00, n10, mf0.x), lerp(n01, n11, mf0.x), mf0.y) * 1.5f;
 
         float2 p1 = float2(0.70710678f * float(gx) - 0.70710678f * float(gy),
                            0.70710678f * float(gx) + 0.70710678f * float(gy)) / stepPx + float2(float(coarseW), 0.5f);
         int2 m1 = int2(floor(p1));
         float2 mf1 = p1 - float2(m1);
-        uint mSeed1 = gParams.frame_seed ^ 0x9E3779B1u;
-        float3 q00 = sampleCorrelatedUnitGauss(m1.x,     m1.y,     coarseW * 2u, mSeed1, sqrtRho, sqrt1mRho);
-        float3 q10 = sampleCorrelatedUnitGauss(m1.x + 1, m1.y,     coarseW * 2u, mSeed1, sqrtRho, sqrt1mRho);
-        float3 q01 = sampleCorrelatedUnitGauss(m1.x,     m1.y + 1, coarseW * 2u, mSeed1, sqrtRho, sqrt1mRho);
-        float3 q11 = sampleCorrelatedUnitGauss(m1.x + 1, m1.y + 1, coarseW * 2u, mSeed1, sqrtRho, sqrt1mRho);
+
+        float3 n00, n10, n01, n11;
+        float3 q00, q10, q01, q11;
+        if (hasMottleShared) {
+            int2 r0 = clamp(m0 - m0Min, int2(0), int2(m0SpanX - 2, m0SpanY - 2));
+            int idx0 = r0.y * m0SpanX + r0.x;
+            n00 = sMotA[idx0];
+            n10 = sMotA[idx0 + 1];
+            n01 = sMotA[idx0 + m0SpanX];
+            n11 = sMotA[idx0 + m0SpanX + 1];
+
+            int2 r1 = clamp(m1 - m1Min, int2(0), int2(m1SpanX - 2, m1SpanY - 2));
+            int idx1 = r1.y * m1SpanX + r1.x;
+            q00 = sMotB[idx1];
+            q10 = sMotB[idx1 + 1];
+            q01 = sMotB[idx1 + m1SpanX];
+            q11 = sMotB[idx1 + m1SpanX + 1];
+        } else {
+            uint mSeed0 = gParams.frame_seed ^ 0x517CC1B7u;
+            n00 = sampleCorrelatedUnitGauss(m0.x,     m0.y,     coarseW, mSeed0, sqrtRho, sqrt1mRho);
+            n10 = sampleCorrelatedUnitGauss(m0.x + 1, m0.y,     coarseW, mSeed0, sqrtRho, sqrt1mRho);
+            n01 = sampleCorrelatedUnitGauss(m0.x,     m0.y + 1, coarseW, mSeed0, sqrtRho, sqrt1mRho);
+            n11 = sampleCorrelatedUnitGauss(m0.x + 1, m0.y + 1, coarseW, mSeed0, sqrtRho, sqrt1mRho);
+
+            uint mSeed1 = gParams.frame_seed ^ 0x9E3779B1u;
+            q00 = sampleCorrelatedUnitGauss(m1.x,     m1.y,     coarseW * 2u, mSeed1, sqrtRho, sqrt1mRho);
+            q10 = sampleCorrelatedUnitGauss(m1.x + 1, m1.y,     coarseW * 2u, mSeed1, sqrtRho, sqrt1mRho);
+            q01 = sampleCorrelatedUnitGauss(m1.x,     m1.y + 1, coarseW * 2u, mSeed1, sqrtRho, sqrt1mRho);
+            q11 = sampleCorrelatedUnitGauss(m1.x + 1, m1.y + 1, coarseW * 2u, mSeed1, sqrtRho, sqrt1mRho);
+        }
+        float3 motA = lerp(lerp(n00, n10, mf0.x), lerp(n01, n11, mf0.x), mf0.y) * 1.5f;
         float3 motB = lerp(lerp(q00, q10, mf1.x), lerp(q01, q11, mf1.x), mf1.y) * 1.5f;
 
         float3 mottleZ = (motA + motB) * 0.70710678f;
@@ -178,7 +210,8 @@ float3 evaluateFilmGrain(uint gx, uint gy, uint2 ltid, int rad, float sumW, floa
 
     // Density-dependent Siedentopf granularity anchored at D = 1.0 (stock-parameterized gamma, default 0.5)
     float dGamma = (gParams.grain_mottle.z > 0.05f) ? gParams.grain_mottle.z : 0.5f;
-    float3 dMod = pow(max(d, float3(0.01f)), float3(dGamma));
+    float3 clampedD = max(d, float3(0.01f));
+    float3 dMod = (abs(dGamma - 0.5f) < 1e-4f) ? sqrt(clampedD) : pow(clampedD, float3(dGamma));
     return gParams.grain_sigma48.xyz * dMod * totalNoise;
 }
 
@@ -191,14 +224,25 @@ void developFinalizeU16(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupTh
         sHdCurve[gIdx] = gHdCurve[gIdx].xyz;
     }
 
-    // Cooperatively stage (16 + 2*rad)^2 Gaussian grain samples into groupshared memory (10x-25x fewer Box-Muller ops!)
+    // Cooperatively stage clump + dual-grid mottle Gaussian grain samples into groupshared SRAM (10x-25x fewer Box-Muller ops!)
     int rad = 0;
     float sumW = 1.0f;
     float sumW2 = 1.0f;
+    int2 m0Min = int2(0), m1Min = int2(0);
+    int m0SpanX = 0, m0SpanY = 0, m1SpanX = 0, m1SpanY = 0;
+    bool hasMottleShared = false;
     if (gParams.grain_sigma48.w > 0.0f) {
         float pxPerMMX = max(gParams.grain_geom.x, 1.0f);
         float pxPerMMY = max(gParams.grain_geom.y, 1.0f);
-        float sigClumpPx = 0.5f * max(gParams.grain_geom.z, 0.0f) * 0.5f * (pxPerMMX + pxPerMMY);
+        float pxPerMM = 0.5f * (pxPerMMX + pxPerMMY);
+        float rClumpMM = max(gParams.grain_geom.z, 0.0f);
+        float sigClumpPx = 0.5f * rClumpMM * pxPerMM;
+        float rho = clamp(gParams.grain_geom.w, 0.0f, 0.999f);
+        float sqrtRho = sqrt(rho);
+        float sqrt1mRho = sqrt(max(1.0f - rho, 0.0f));
+        int grpX0 = int(gid.x * 16u + gParams.roi_x);
+        int grpY0 = int(gid.y * 16u + gParams.roi_y);
+
         rad = (sigClumpPx > 0.05f) ? clamp(int(ceil(2.5f * max(sigClumpPx, 0.4f))), 1, 4) : 0;
         if (rad > 0) {
             if (int(gIdx) < 2 * rad + 1) {
@@ -206,17 +250,57 @@ void developFinalizeU16(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupTh
             }
             int tileSpan = 16 + 2 * rad;
             int totalCells = tileSpan * tileSpan;
-            int grpOriginX = int(gid.x * 16u + gParams.roi_x) - rad;
-            int grpOriginY = int(gid.y * 16u + gParams.roi_y) - rad;
-            float rho = clamp(gParams.grain_geom.w, 0.0f, 0.999f);
-            float sqrtRho = sqrt(rho);
-            float sqrt1mRho = sqrt(max(1.0f - rho, 0.0f));
+            int grpOriginX = grpX0 - rad;
+            int grpOriginY = grpY0 - rad;
             for (int idx = int(gIdx); idx < totalCells; idx += 256) {
                 int ly = idx / tileSpan;
                 int lx = idx - ly * tileSpan;
                 int nx = clamp(grpOriginX + lx, 0, int(gParams.full_width) - 1);
                 int ny = clamp(grpOriginY + ly, 0, int(gParams.full_height) - 1);
                 sGrainGauss[idx] = sampleCorrelatedUnitGauss(nx, ny, gParams.full_width, gParams.frame_seed, sqrtRho, sqrt1mRho);
+            }
+        }
+
+        float mottleShare = clamp(gParams.grain_mottle.x, 0.0f, 0.9f);
+        if (mottleShare > 1e-4f) {
+            float ratio = max(gParams.grain_mottle.y, 1.0f);
+            float rMottleMM = max(rClumpMM * ratio, 0.008f);
+            float stepPx = max(rMottleMM * pxPerMM, 2.0f);
+            uint coarseW = max(uint(ceil(float(gParams.full_width) / stepPx)) + 4u, 8u);
+            int grpX1 = grpX0 + 15;
+            int grpY1 = grpY0 + 15;
+
+            m0Min = int2(floor(float2(float(grpX0), float(grpY0)) / stepPx));
+            int2 m0Max = int2(floor(float2(float(grpX1), float(grpY1)) / stepPx)) + int2(1);
+            m0SpanX = m0Max.x - m0Min.x + 1;
+            m0SpanY = m0Max.y - m0Min.y + 1;
+
+            float p1MinX = (0.70710678f * float(grpX0) - 0.70710678f * float(grpY1)) / stepPx + float(coarseW);
+            float p1MaxX = (0.70710678f * float(grpX1) - 0.70710678f * float(grpY0)) / stepPx + float(coarseW);
+            float p1MinY = (0.70710678f * float(grpX0) + 0.70710678f * float(grpY0)) / stepPx + 0.5f;
+            float p1MaxY = (0.70710678f * float(grpX1) + 0.70710678f * float(grpY1)) / stepPx + 0.5f;
+            m1Min = int2(int(floor(p1MinX)), int(floor(p1MinY)));
+            int2 m1Max = int2(int(floor(p1MaxX)) + 1, int(floor(p1MaxY)) + 1);
+            m1SpanX = m1Max.x - m1Min.x + 1;
+            m1SpanY = m1Max.y - m1Min.y + 1;
+
+            if (m0SpanX >= 2 && m0SpanY >= 2 && m0SpanX <= 11 && m0SpanY <= 11 &&
+                m1SpanX >= 2 && m1SpanY >= 2 && m1SpanX <= 14 && m1SpanY <= 14) {
+                hasMottleShared = true;
+                uint mSeed0 = gParams.frame_seed ^ 0x517CC1B7u;
+                int m0Total = m0SpanX * m0SpanY;
+                for (int idx = int(gIdx); idx < m0Total; idx += 256) {
+                    int ly = idx / m0SpanX;
+                    int lx = idx - ly * m0SpanX;
+                    sMotA[idx] = sampleCorrelatedUnitGauss(m0Min.x + lx, m0Min.y + ly, coarseW, mSeed0, sqrtRho, sqrt1mRho);
+                }
+                uint mSeed1 = gParams.frame_seed ^ 0x9E3779B1u;
+                int m1Total = m1SpanX * m1SpanY;
+                for (int idx = int(gIdx); idx < m1Total; idx += 256) {
+                    int ly = idx / m1SpanX;
+                    int lx = idx - ly * m1SpanX;
+                    sMotB[idx] = sampleCorrelatedUnitGauss(m1Min.x + lx, m1Min.y + ly, coarseW * 2u, mSeed1, sqrtRho, sqrt1mRho);
+                }
             }
         }
     }
@@ -273,7 +357,8 @@ void developFinalizeU16(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupTh
     );
 
     float3 dNet = evalHdCurve(logH - inhib);
-    float3 grain = evaluateFilmGrain(gx, gy, gtid.xy, rad, sumW, sumW2, dNet);
+    float3 grain = evaluateFilmGrain(gx, gy, gtid.xy, rad, sumW, sumW2, dNet,
+                                     m0Min, m0SpanX, m0SpanY, m1Min, m1SpanX, m1SpanY, hasMottleShared);
     float3 dFinal = dNet + grain;
     float carrierD = evalCarrierDensity(float(gx), float(gy), gParams.carrier_rect, gParams.carrier_geom);
     if (carrierD > 0.0f) {

@@ -1,8 +1,10 @@
 {
   "entries": [
-    { "file": "BuildExposureLUT.slang",        "entry": "buildExposureLUT",        "stage": "compute",  "stem": "build_exposure_lut" },
-    { "file": "BuildFilmToReceiverLUT.slang",  "entry": "buildFilmToReceiverLUT",  "stage": "compute",  "stem": "build_film_to_receiver_lut" },
-    { "file": "BuildPrintToXYZLUT.slang",      "entry": "buildPrintToXYZLUT",      "stage": "compute",  "stem": "build_print_to_xyz_lut" },
+    { "file": "BuildExposureLUT.slang",            "entry": "buildExposureLUT",            "stage": "compute",  "stem": "build_exposure_lut" },
+    { "file": "BuildFilmToReceiverLUT.slang",      "entry": "buildFilmToReceiverLUT",      "stage": "compute",  "stem": "build_film_to_receiver_lut" },
+    { "file": "BuildPrintToXYZLUT.slang",          "entry": "buildPrintToXYZLUT",          "stage": "compute",  "stem": "build_print_to_xyz_lut" },
+    { "file": "BuildPrintToXYZStatusALUT.slang",   "entry": "buildPrintToXYZStatusALUT",   "stage": "compute",  "stem": "build_print_to_xyz_status_a_lut" },
+    { "file": "BuildDigitalReferenceLUT.slang",    "entry": "buildDigitalReferenceLUT",    "stage": "compute",  "stem": "build_digital_reference_lut" },
     { "file": "UpstreamExpose.slang",          "entry": "upstreamExpose",          "stage": "compute",  "stem": "upstream_expose" },
     { "file": "PyramidDownsample.slang",       "entry": "pyramidDownsample",       "stage": "compute",  "stem": "pyramid_downsample" },
     { "file": "SeparableBlur.slang",           "entry": "separableBlur",           "stage": "compute",  "stem": "separable_blur" },

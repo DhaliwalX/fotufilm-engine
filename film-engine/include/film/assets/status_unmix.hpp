@@ -59,6 +59,12 @@ public:
                                   const std::array<double, 3>* initial_guess = nullptr,
                                   double tol = 1e-10) const noexcept;
 
+    size_t activeBandCount() const noexcept { return active_count_; }
+    uint8_t activeBandIndex(size_t k) const noexcept { return active_bands_[k]; }
+    double baseTransmittance(size_t band) const noexcept { return base_t_[band]; }
+    double normalizedWeight(int ch, size_t band) const noexcept { return weights_[ch][band]; }
+    double unitDye(int ch, size_t band) const noexcept { return dyes_[ch][band]; }
+
 private:
     std::array<std::array<double, core::kSpectralBands>, 3> dyes_{};
     std::array<double, core::kSpectralBands>                base_{};
@@ -87,6 +93,12 @@ public:
 
     std::array<float, 3> read(const std::array<float, 3>& relative_log_energy,
                               float tol = 2e-7f) const noexcept;
+
+    const std::array<std::array<float, 3>, 3>& linearRows() const noexcept { return rows_; }
+    size_t activeBandCount() const noexcept { return active_count_; }
+    uint8_t activeBandIndex(size_t k) const noexcept { return active_bands_[k]; }
+    const std::array<float, 3>& bandWeights(size_t band) const noexcept { return band_[band]; }
+    const std::array<float, 3>& refDyes(size_t band) const noexcept { return dye_[band]; }
 
 private:
     std::array<std::array<float, 3>, 3> rows_{};

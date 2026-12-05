@@ -309,14 +309,19 @@ std::vector<TileRegion> computeTilePlan(uint32_t full_w,
     if (rw == 0 || rh == 0) return {};
 
     uint32_t ts = std::max(max_tile_edge, 64u);
+    uint32_t nx = (rw + ts - 1u) / ts;
+    uint32_t ny = (rh + ts - 1u) / ts;
+    uint32_t tileW = (rw + nx - 1u) / nx;
+    uint32_t tileH = (rh + ny - 1u) / ny;
     std::vector<TileRegion> tiles;
-    for (uint32_t ty = 0; ty < rh; ty += ts) {
-        for (uint32_t tx = 0; tx < rw; tx += ts) {
+    tiles.reserve(static_cast<size_t>(nx) * ny);
+    for (uint32_t ty = 0; ty < rh; ty += tileH) {
+        for (uint32_t tx = 0; tx < rw; tx += tileW) {
             TileRegion tr{};
             tr.out_x = rx + tx;
             tr.out_y = ry + ty;
-            tr.out_w = std::min(ts, rw - tx);
-            tr.out_h = std::min(ts, rh - ty);
+            tr.out_w = std::min(tileW, rw - tx);
+            tr.out_h = std::min(tileH, rh - ty);
             // Clamp tile work box strictly within [0, full_w) x [0, full_h):
             // interior tile seams retain full apron_px overlap on both sides (0/255 seam parity),
             // while outer frame edges share the exact same per-pass clamp as un-tiled StreamSession (0/255 border parity!).

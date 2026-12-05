@@ -30,6 +30,8 @@ struct DevelopPreDirParams {
 [[vk::binding(3, 0)]] Texture2D<float4>                      gHaloPyramid;
 [[vk::binding(4, 0)]] [format("rgba16f")] WTexture2D<float4> gPreDirOut;
 
+groupshared float3 sHdCurve[256];
+
 float3 sampleBilinearTex2D(Texture2D<float4> tex, float2 uv, uint w, uint h)
 {
     float2 p = uv * float2(float(w), float(h)) - float2(0.5f);
@@ -52,9 +54,9 @@ float3 evalHdCurve(float3 logH)
     int3 i0 = min(int3(floor(t)), int3(int(gParams.curve_n) - 2));
     float3 f = t - float3(i0);
 
-    float r = lerp(gHdCurve[i0.x].x, gHdCurve[i0.x + 1].x, f.x);
-    float g = lerp(gHdCurve[i0.y].y, gHdCurve[i0.y + 1].y, f.y);
-    float b = lerp(gHdCurve[i0.z].z, gHdCurve[i0.z + 1].z, f.z);
+    float r = lerp(sHdCurve[i0.x].x, sHdCurve[i0.x + 1].x, f.x);
+    float g = lerp(sHdCurve[i0.y].y, sHdCurve[i0.y + 1].y, f.y);
+    float b = lerp(sHdCurve[i0.z].z, sHdCurve[i0.z + 1].z, f.z);
     return float3(r, g, b);
 }
 
@@ -62,6 +64,14 @@ float3 evalHillRelease(float3 a, float3 k, float3 g)
 {
     float3 ac = clamp(a, float3(0.0f), float3(1.0f));
     float3 om = float3(1.0f) - ac;
+    if (abs(g.x - 1.0f) < 1e-4f && abs(g.y - 1.0f) < 1e-4f && abs(g.z - 1.0f) < 1e-4f) {
+        return ac / max(ac + k * om, float3(1e-8f));
+    }
+    if (abs(g.x - 2.0f) < 1e-4f && abs(g.y - 2.0f) < 1e-4f && abs(g.z - 2.0f) < 1e-4f) {
+        float3 rel = ac * ac;
+        float3 ret = om * om;
+        return rel / max(rel + k * ret, float3(1e-8f));
+    }
     float3 rel = select(ac > float3(0.0f), pow(max(ac, float3(1e-7f)), g), float3(0.0f));
     float3 ret = select(om > float3(0.0f), pow(max(om, float3(1e-7f)), g), float3(0.0f));
     return rel / max(rel + k * ret, float3(1e-8f));
@@ -69,8 +79,13 @@ float3 evalHillRelease(float3 a, float3 k, float3 g)
 
 [shader("compute")]
 [numthreads(16, 16, 1)]
-void developPreDir(uint3 tid : SV_DispatchThreadID)
+void developPreDir(uint3 tid : SV_DispatchThreadID, uint gIdx : SV_GroupIndex)
 {
+    if (gIdx < gParams.curve_n) {
+        sHdCurve[gIdx] = gHdCurve[gIdx].xyz;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
     if (tid.x >= gParams.width || tid.y >= gParams.height) return;
 
     float3 fineE = gMtfExposure.Load(int3(int(tid.x), int(tid.y), 0)).xyz;

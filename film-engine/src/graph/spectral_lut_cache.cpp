@@ -5,51 +5,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#if defined(__APPLE__)
-#include <dispatch/dispatch.h>
-#elif !defined(__EMSCRIPTEN__)
-#include <thread>
-#endif
 
 namespace film::graph {
 
 namespace {
-
-template <typename Fn>
-void parallelForIndex(size_t count, Fn&& fn) {
-    if (count == 0) return;
-#if defined(__APPLE__)
-    if (count == 1) { fn(0); return; }
-    struct Ctx { Fn* f; };
-    Ctx ctx{&fn};
-    dispatch_apply_f(count, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &ctx,
-                     [](void* p, size_t i) { (*static_cast<Ctx*>(p)->f)(i); });
-#elif !defined(__EMSCRIPTEN__)
-    const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
-    const size_t numThreads = std::min<size_t>(count, hw);
-    if (numThreads <= 1) {
-        for (size_t i = 0; i < count; ++i) fn(i);
-        return;
-    }
-    std::vector<std::thread> workers;
-    workers.reserve(numThreads - 1);
-    const size_t chunk = (count + numThreads - 1) / numThreads;
-    for (size_t t = 1; t < numThreads; ++t) {
-        const size_t beg = t * chunk;
-        const size_t end = std::min(count, beg + chunk);
-        if (beg < end) {
-            workers.emplace_back([beg, end, &fn]() {
-                for (size_t i = beg; i < end; ++i) fn(i);
-            });
-        }
-    }
-    const size_t end0 = std::min(count, chunk);
-    for (size_t i = 0; i < end0; ++i) fn(i);
-    for (auto& w : workers) w.join();
-#else
-    for (size_t i = 0; i < count; ++i) fn(i);
-#endif
-}
 
 using namespace film::core;
 using namespace film::assets;
@@ -98,6 +57,41 @@ struct alignas(16) PrintToXYZBuildParamsGPU {
     Float4   cie_cmf[81]{};
 };
 
+struct alignas(16) PrintToXYZStatusABuildParamsGPU {
+    uint32_t lut_dim      = 33;
+    uint32_t adapt_to_d65 = 1;
+    uint32_t active_count = 0;
+    float    norm_scale   = 1.0f;
+    Float4   d_max{};
+    Float4   base_integral_d{};
+    Float4   bradford_row0{};
+    Float4   bradford_row1{};
+    Float4   bradford_row2{};
+    Float4   sa_weights[81]{};
+    Float4   sa_dyes[81]{};
+    Float4   view_base_xyz[81]{};
+    Float4   view_q_dyes_ln10[81]{};
+};
+
+struct alignas(16) DigitalReferenceBuildParamsGPU {
+    uint32_t lut_dim            = 33;
+    uint32_t active_film_count  = 0;
+    uint32_t active_unmix_count = 0;
+    uint32_t use_toe            = 0;
+    Float4   d_max{};
+    Float4   inv_mid_e{};
+    Float4   unmix_row0{};
+    Float4   unmix_row1{};
+    Float4   unmix_row2{};
+    Float4   toe_from{};
+    Float4   toe_inv_span{};
+    Float4   film_base_paper[81]{};
+    Float4   film_q_dyes_ln10[81]{};
+    Float4   unmix_band[81]{};
+    Float4   unmix_dye[81]{};
+    Float4   toe_delta[256]{};
+};
+
 uint64_t fnv1a(const void* data, size_t n, uint64_t h = 14695981039346656037ull) noexcept {
     const auto* p = static_cast<const uint8_t*>(data);
     for (size_t i = 0; i < n; ++i) {
@@ -135,10 +129,13 @@ SpectralLUTCache::~SpectralLUTCache() {
 }
 
 bool SpectralLUTCache::initPipelines(bool fail_on_archive_miss) {
-    pso_exposure_     = device_.createComputePipeline("build_exposure_lut",         "buildExposureLUT",        fail_on_archive_miss);
-    pso_film_to_recv_ = device_.createComputePipeline("build_film_to_receiver_lut", "buildFilmToReceiverLUT",  fail_on_archive_miss);
-    pso_print_to_xyz_ = device_.createComputePipeline("build_print_to_xyz_lut",     "buildPrintToXYZLUT",      fail_on_archive_miss);
-    return pso_exposure_.valid() && pso_film_to_recv_.valid() && pso_print_to_xyz_.valid();
+    pso_exposure_              = device_.createComputePipeline("build_exposure_lut",              "buildExposureLUT",          fail_on_archive_miss);
+    pso_film_to_recv_          = device_.createComputePipeline("build_film_to_receiver_lut",      "buildFilmToReceiverLUT",    fail_on_archive_miss);
+    pso_print_to_xyz_          = device_.createComputePipeline("build_print_to_xyz_lut",          "buildPrintToXYZLUT",        fail_on_archive_miss);
+    pso_print_to_xyz_status_a_ = device_.createComputePipeline("build_print_to_xyz_status_a_lut", "buildPrintToXYZStatusALUT", fail_on_archive_miss);
+    pso_digital_ref_           = device_.createComputePipeline("build_digital_reference_lut",     "buildDigitalReferenceLUT",  fail_on_archive_miss);
+    return pso_exposure_.valid() && pso_film_to_recv_.valid() && pso_print_to_xyz_.valid()
+        && pso_print_to_xyz_status_a_.valid() && pso_digital_ref_.valid();
 }
 
 void SpectralLUTCache::clear() {
@@ -435,6 +432,7 @@ GpuTextureHandle SpectralLUTCache::getOrBuildDigitalReferenceLUT(const FilmMater
     }
 
     if (auto cached = lookupLru(key); cached.valid()) return cached;
+    if (!pso_digital_ref_.valid() && !initPipelines(false)) return {};
 
     constexpr uint32_t kDim = 33;
     const double q0 = 1.0 + std::clamp(static_cast<double>(callier_blend), 0.0, 1.0) * (mat.callier_q[0] - 1.0);
@@ -459,19 +457,63 @@ GpuTextureHandle SpectralLUTCache::getOrBuildDigitalReferenceLUT(const FilmMater
     const auto midE = evalEnergy(mat.nominal_midgrey_d[0], mat.nominal_midgrey_d[1], mat.nominal_midgrey_d[2]);
     DigitalReferenceUnmixer unmixer(paper_sens);
 
-    auto readUnmixed = [&](double d0, double d1, double d2) -> std::array<float, 3> {
-        const auto e = evalEnergy(d0, d1, d2);
-        std::array<float, 3> rel = {
-            static_cast<float>(std::log10(std::max(e[0], 1e-12) / std::max(midE[0], 1e-12))),
-            static_cast<float>(std::log10(std::max(e[1], 1e-12) / std::max(midE[1], 1e-12))),
-            static_cast<float>(std::log10(std::max(e[2], 1e-12) / std::max(midE[2], 1e-12)))
-        };
-        return unmixer.read(rel);
+    DigitalReferenceBuildParamsGPU gpuParams{};
+    gpuParams.lut_dim = kDim;
+    gpuParams.use_toe = useToe ? 1u : 0u;
+    gpuParams.d_max   = {mat.nominal_dmax[0], mat.nominal_dmax[1], mat.nominal_dmax[2], 0.0f};
+    gpuParams.inv_mid_e = {
+        static_cast<float>(1.0 / std::max(midE[0], 1e-12)),
+        static_cast<float>(1.0 / std::max(midE[1], 1e-12)),
+        static_cast<float>(1.0 / std::max(midE[2], 1e-12)),
+        0.0f
     };
+    const auto& rows = unmixer.linearRows();
+    gpuParams.unmix_row0 = {rows[0][0], rows[0][1], rows[0][2], 0.0f};
+    gpuParams.unmix_row1 = {rows[1][0], rows[1][1], rows[1][2], 0.0f};
+    gpuParams.unmix_row2 = {rows[2][0], rows[2][1], rows[2][2], 0.0f};
 
-    // Optional Auto Levels per-channel shadow toe balance (ScreenToeBalance from SpectralModel.swift)
-    std::array<std::vector<std::pair<float, float>>, 3> toeWedges;
+    uint32_t activeFilm = 0u;
+    for (size_t w = 0; w < kSpectralBands; ++w) {
+        const double bt = std::exp(-static_cast<double>(mat.base_mask_spectrum[w]) * kLn10);
+        const float bp0 = static_cast<float>(bt * static_cast<double>(paper_sens[0][w]));
+        const float bp1 = static_cast<float>(bt * static_cast<double>(paper_sens[1][w]));
+        const float bp2 = static_cast<float>(bt * static_cast<double>(paper_sens[2][w]));
+        if (bp0 > 0.0f || bp1 > 0.0f || bp2 > 0.0f) {
+            gpuParams.film_base_paper[activeFilm] = {bp0, bp1, bp2, 0.0f};
+            gpuParams.film_q_dyes_ln10[activeFilm] = {
+                static_cast<float>(q0 * static_cast<double>(mat.unit_dyes[0][w]) * kLn10),
+                static_cast<float>(q1 * static_cast<double>(mat.unit_dyes[1][w]) * kLn10),
+                static_cast<float>(q2 * static_cast<double>(mat.unit_dyes[2][w]) * kLn10),
+                0.0f
+            };
+            ++activeFilm;
+        }
+    }
+    gpuParams.active_film_count = activeFilm;
+
+    const size_t activeUnmix = unmixer.activeBandCount();
+    gpuParams.active_unmix_count = static_cast<uint32_t>(activeUnmix);
+    for (size_t k = 0; k < activeUnmix; ++k) {
+        const size_t w = unmixer.activeBandIndex(k);
+        const auto& bw = unmixer.bandWeights(w);
+        const auto& dy = unmixer.refDyes(w);
+        gpuParams.unmix_band[k] = {bw[0], bw[1], bw[2], 0.0f};
+        gpuParams.unmix_dye[k]  = {dy[0], dy[1], dy[2], 0.0f};
+    }
+
+    // Optional Auto Levels per-channel shadow toe balance (ScreenToeBalance from SpectralModel.swift):
+    // 257-sample 1D neutral wedge built once on CPU (< 0.2 ms) and sampled uniformly into 256-entry GPU table.
     if (useToe) {
+        auto readUnmixed = [&](double d0, double d1, double d2) -> std::array<float, 3> {
+            const auto e = evalEnergy(d0, d1, d2);
+            std::array<float, 3> rel = {
+                static_cast<float>(std::log10(std::max(e[0], 1e-12) / std::max(midE[0], 1e-12))),
+                static_cast<float>(std::log10(std::max(e[1], 1e-12) / std::max(midE[1], 1e-12))),
+                static_cast<float>(std::log10(std::max(e[2], 1e-12) / std::max(midE[2], 1e-12)))
+            };
+            return unmixer.read(rel);
+        };
+        std::array<std::vector<std::pair<float, float>>, 3> toeWedges;
         std::array<float, 3> dMin = {
             opt_stock->hd_curves[0].evaluate(-8.0f),
             opt_stock->hd_curves[1].evaluate(-8.0f),
@@ -489,10 +531,6 @@ GpuTextureHandle SpectralLUTCache::getOrBuildDigitalReferenceLUT(const FilmMater
                 }
             }
         }
-    }
-
-    auto applyToe = [&](std::array<float, 3> r) -> std::array<float, 3> {
-        if (!useToe) return r;
         for (int c = 0; c < 3; ++c) {
             const auto& samples = toeWedges[c];
             if (samples.size() < 2) continue;
@@ -500,83 +538,31 @@ GpuTextureHandle SpectralLUTCache::getOrBuildDigitalReferenceLUT(const FilmMater
             const auto& last  = samples.back();
             if (last.first <= first.first) continue;
             const float from = first.first + 0.5f * (last.first - first.first);
-            const float v = r[c];
-            if (v <= from) continue;
-            float offset = last.second;
-            for (size_t idx = 1; idx < samples.size(); ++idx) {
-                if (samples[idx].first >= v) {
-                    const auto& a = samples[idx - 1];
-                    const auto& b = samples[idx];
-                    offset = a.second + (b.second - a.second) * (v - a.first) / std::max(b.first - a.first, 1e-6f);
-                    break;
+            const float span = std::max(last.first - from, 1e-6f);
+            if (c == 0)      { gpuParams.toe_from.x = from; gpuParams.toe_inv_span.x = 1.0f / span; }
+            else if (c == 1) { gpuParams.toe_from.y = from; gpuParams.toe_inv_span.y = 1.0f / span; }
+            else             { gpuParams.toe_from.z = from; gpuParams.toe_inv_span.z = 1.0f / span; }
+            for (uint32_t i = 0; i < 256u; ++i) {
+                const float u = static_cast<float>(i) / 255.0f;
+                const float v = from + u * span;
+                float offset = last.second;
+                for (size_t idx = 1; idx < samples.size(); ++idx) {
+                    if (samples[idx].first >= v) {
+                        const auto& a = samples[idx - 1];
+                        const auto& b = samples[idx];
+                        offset = a.second + (b.second - a.second) * (v - a.first) / std::max(b.first - a.first, 1e-6f);
+                        break;
+                    }
                 }
+                const float delta = u * u * (3.0f - 2.0f * u) * (offset - first.second);
+                if (c == 0)      gpuParams.toe_delta[i].x = delta;
+                else if (c == 1) gpuParams.toe_delta[i].y = delta;
+                else             gpuParams.toe_delta[i].z = delta;
             }
-            const float t = std::min((v - from) / std::max(last.first - from, 1e-6f), 1.0f);
-            r[c] = v + t * t * (3.0f - 2.0f * t) * (offset - first.second);
-        }
-        return r;
-    };
-
-    const double invN1 = 1.0 / static_cast<double>(kDim - 1u);
-    const double invMidE[3] = {
-        1.0 / std::max(midE[0], 1e-12),
-        1.0 / std::max(midE[1], 1e-12),
-        1.0 / std::max(midE[2], 1e-12)
-    };
-    const double delta0 = invN1 * static_cast<double>(mat.nominal_dmax[0]);
-    std::array<double, kSpectralBands> baseW0{}, baseW1{}, baseW2{}, step0{};
-    std::array<uint8_t, kSpectralBands> activeW{};
-    size_t activeWCount = 0;
-    for (size_t w = 0; w < kSpectralBands; ++w) {
-        const double bt = std::exp(-static_cast<double>(mat.base_mask_spectrum[w]) * kLn10);
-        baseW0[w] = bt * static_cast<double>(paper_sens[0][w]);
-        baseW1[w] = bt * static_cast<double>(paper_sens[1][w]);
-        baseW2[w] = bt * static_cast<double>(paper_sens[2][w]);
-        step0[w]  = std::exp(-q0 * delta0 * static_cast<double>(mat.unit_dyes[0][w]) * kLn10);
-        if (baseW0[w] > 0.0 || baseW1[w] > 0.0 || baseW2[w] > 0.0) {
-            activeW[activeWCount++] = static_cast<uint8_t>(w);
         }
     }
 
-    std::vector<Float4> table(static_cast<size_t>(kDim) * kDim * kDim);
-    parallelForIndex(kDim, [&](size_t zIdx) {
-        const uint32_t z = static_cast<uint32_t>(zIdx);
-        const double d2 = (static_cast<double>(z) * invN1) * static_cast<double>(mat.nominal_dmax[2]);
-        std::array<double, kSpectralBands> tZ{};
-        for (size_t ak = 0; ak < activeWCount; ++ak) {
-            const size_t w = activeW[ak];
-            tZ[ak] = std::exp(-q2 * d2 * static_cast<double>(mat.unit_dyes[2][w]) * kLn10);
-        }
-        std::array<double, kSpectralBands> tCur{};
-        for (uint32_t y = 0; y < kDim; ++y) {
-            const double d1 = (static_cast<double>(y) * invN1) * static_cast<double>(mat.nominal_dmax[1]);
-            for (size_t ak = 0; ak < activeWCount; ++ak) {
-                const size_t w = activeW[ak];
-                tCur[ak] = tZ[ak] * std::exp(-q1 * d1 * static_cast<double>(mat.unit_dyes[1][w]) * kLn10);
-            }
-            for (uint32_t x = 0; x < kDim; ++x) {
-                double e0 = 0.0, e1 = 0.0, e2 = 0.0;
-                for (size_t ak = 0; ak < activeWCount; ++ak) {
-                    const size_t w = activeW[ak];
-                    const double t = tCur[ak];
-                    e0 += t * baseW0[w];
-                    e1 += t * baseW1[w];
-                    e2 += t * baseW2[w];
-                    tCur[ak] = t * step0[w];
-                }
-                const std::array<float, 3> rel = {
-                    static_cast<float>(std::log10(std::max(e0, 1e-12) * invMidE[0])),
-                    static_cast<float>(std::log10(std::max(e1, 1e-12) * invMidE[1])),
-                    static_cast<float>(std::log10(std::max(e2, 1e-12) * invMidE[2]))
-                };
-                const auto u = applyToe(unmixer.read(rel, 2e-6f));
-                const size_t idx = (static_cast<size_t>(z) * kDim + y) * kDim + x;
-                table[idx] = {u[0], u[1], u[2], 0.0f};
-            }
-        }
-    });
-
-    const uint64_t lutBytes = static_cast<uint64_t>(table.size()) * sizeof(Float4);
+    const uint64_t lutBytes = static_cast<uint64_t>(kDim) * kDim * kDim * sizeof(Float4);
     TextureDesc td{};
     td.width = kDim; td.height = kDim; td.depth = kDim;
     td.dim    = TextureDim::Tex3D;
@@ -586,16 +572,21 @@ GpuTextureHandle SpectralLUTCache::getOrBuildDigitalReferenceLUT(const FilmMater
     auto tex = device_.createTexture(td);
     if (!tex.valid()) return {};
 
-    auto stageBuf = device_.createBuffer({lutBytes, BufferUsage::CopySrc | BufferUsage::CopyDst, "DigitalRefStage"});
+    auto ubo = device_.createBuffer({sizeof(gpuParams), BufferUsage::Uniform | BufferUsage::CopyDst, "DigitalRefBuildUBO"});
+    auto outBuf = device_.createBuffer({lutBytes, BufferUsage::Storage | BufferUsage::CopySrc, "DigitalRefStage"});
     bool ok = false;
-    if (stageBuf.valid()) {
-        device_.uploadBuffer(stageBuf, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(table.data()), lutBytes));
+    if (ubo.valid() && outBuf.valid()) {
+        device_.uploadBuffer(ubo, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&gpuParams), sizeof(gpuParams)));
+        BufferBinding bufs[2] = {{ubo, 0}, {outBuf, 0}};
+        BindGroup bg{bufs, {}, {}};
         ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
-            enc.copyBufferToTexture3D(stageBuf, 0, kDim * sizeof(Float4), kDim * kDim * sizeof(Float4),
+            enc.dispatchCompute(pso_digital_ref_, bg, kDim, kDim, kDim, 4, 4, 4);
+            enc.copyBufferToTexture3D(outBuf, 0, kDim * sizeof(Float4), kDim * kDim * sizeof(Float4),
                                       tex, kDim, kDim, kDim);
         }, out_build_stats);
-        device_.destroyBuffer(stageBuf);
     }
+    if (ubo.valid()) device_.destroyBuffer(ubo);
+    if (outBuf.valid()) device_.destroyBuffer(outBuf);
     if (!ok) {
         device_.destroyTexture(tex);
         return {};
@@ -626,7 +617,11 @@ GpuTextureHandle SpectralLUTCache::getOrBuildPrintToXYZLUT(const FilmMaterial& m
     if (adapt_to_midgrey_18pct) key = hashPod(adapt_to_midgrey_18pct, key);
 
     if (auto cached = lookupLru(key); cached.valid()) return cached;
-    if (!unmix_status_a_3d && !pso_print_to_xyz_.valid() && !initPipelines(false)) return {};
+    const bool useStatusAGpu = unmix_status_a_3d && (mat.layout != DensityLayout::MonoSilver);
+    if ((useStatusAGpu && !pso_print_to_xyz_status_a_.valid()) ||
+        (!useStatusAGpu && !pso_print_to_xyz_.valid())) {
+        if (!initPipelines(false)) return {};
+    }
 
     constexpr uint32_t kDim = 33;
     const auto& xBar = cieXBar();
@@ -719,82 +714,79 @@ GpuTextureHandle SpectralLUTCache::getOrBuildPrintToXYZLUT(const FilmMaterial& m
     if (!tex.valid()) return {};
 
     bool ok = false;
-    if (unmix_status_a_3d && mat.layout != DensityLayout::MonoSilver) {
-        // Exact 3D nonnegative Status-A dye unmixing across all 33^3 reflection paper nodes (warm-started along X).
-        // Eliminates 1D neutral-axis cross-channel contamination on saturated colors at 0 ms render-time overhead!
+    if (useStatusAGpu) {
+        // GPU-parallel exact 3D nonnegative Status-A dye unmixing across all 33^3 reflection paper nodes (~1 ms on mobile GPU!).
         std::array<Spectrum81, 3> dyes = {mat.unit_dyes[0], mat.unit_dyes[1], mat.unit_dyes[2]};
         auto unmixer = BaseAwareDyeUnmixer::forBasis(dyes, mat.base_mask_spectrum, IntegralBasis::StatusA);
 
         const double q0 = 1.0 + std::clamp(static_cast<double>(callier_blend), 0.0, 1.0) * (mat.callier_q[0] - 1.0);
         const double q1 = 1.0 + std::clamp(static_cast<double>(callier_blend), 0.0, 1.0) * (mat.callier_q[1] - 1.0);
         const double q2 = 1.0 + std::clamp(static_cast<double>(callier_blend), 0.0, 1.0) * (mat.callier_q[2] - 1.0);
-        const bool doAdapt = (adapt_to_d65 || adapt_to_lad_white);
-        const double invN1 = 1.0 / static_cast<double>(kDim - 1u);
 
-        std::array<double, kSpectralBands> viewBaseX{}, viewBaseY{}, viewBaseZ{};
-        std::array<double, kSpectralBands> qDye0{}, qDye1{}, qDye2{};
+        PrintToXYZStatusABuildParamsGPU saParams{};
+        saParams.lut_dim      = kDim;
+        saParams.adapt_to_d65 = params.adapt_to_d65;
+        saParams.active_count = static_cast<uint32_t>(unmixer.activeBandCount());
+        saParams.norm_scale   = static_cast<float>(normScale);
+        saParams.d_max        = params.d_max;
+        const auto baseIntD   = unmixer.baseIntegralDensity();
+        saParams.base_integral_d = {
+            static_cast<float>(baseIntD[0]),
+            static_cast<float>(baseIntD[1]),
+            static_cast<float>(baseIntD[2]),
+            0.0f
+        };
+        saParams.bradford_row0 = params.bradford_row0;
+        saParams.bradford_row1 = params.bradford_row1;
+        saParams.bradford_row2 = params.bradford_row2;
+
+        for (size_t k = 0; k < unmixer.activeBandCount(); ++k) {
+            const size_t w = unmixer.activeBandIndex(k);
+            const double bt = unmixer.baseTransmittance(w);
+            saParams.sa_weights[k] = {
+                static_cast<float>(unmixer.normalizedWeight(0, w) * bt),
+                static_cast<float>(unmixer.normalizedWeight(1, w) * bt),
+                static_cast<float>(unmixer.normalizedWeight(2, w) * bt),
+                0.0f
+            };
+            saParams.sa_dyes[k] = {
+                static_cast<float>(unmixer.unitDye(0, w)),
+                static_cast<float>(unmixer.unitDye(1, w)),
+                static_cast<float>(unmixer.unitDye(2, w)),
+                0.0f
+            };
+        }
         for (size_t w = 0; w < kSpectralBands; ++w) {
             const double lb = static_cast<double>(viewing_lamp[w]) *
                               std::exp(-static_cast<double>(mat.base_mask_spectrum[w]) * kLn10);
-            viewBaseX[w] = lb * static_cast<double>(xBar[w]);
-            viewBaseY[w] = lb * static_cast<double>(yBar[w]);
-            viewBaseZ[w] = lb * static_cast<double>(zBar[w]);
-            qDye0[w] = q0 * static_cast<double>(mat.unit_dyes[0][w]) * kLn10;
-            qDye1[w] = q1 * static_cast<double>(mat.unit_dyes[1][w]) * kLn10;
-            qDye2[w] = q2 * static_cast<double>(mat.unit_dyes[2][w]) * kLn10;
+            saParams.view_base_xyz[w] = {
+                static_cast<float>(lb * static_cast<double>(xBar[w])),
+                static_cast<float>(lb * static_cast<double>(yBar[w])),
+                static_cast<float>(lb * static_cast<double>(zBar[w])),
+                0.0f
+            };
+            saParams.view_q_dyes_ln10[w] = {
+                static_cast<float>(q0 * static_cast<double>(mat.unit_dyes[0][w]) * kLn10),
+                static_cast<float>(q1 * static_cast<double>(mat.unit_dyes[1][w]) * kLn10),
+                static_cast<float>(q2 * static_cast<double>(mat.unit_dyes[2][w]) * kLn10),
+                0.0f
+            };
         }
 
-        std::vector<Float4> table(static_cast<size_t>(kDim) * kDim * kDim);
-        parallelForIndex(kDim, [&](size_t zIdx) {
-            const uint32_t z = static_cast<uint32_t>(zIdx);
-            const double saB = (static_cast<double>(z) * invN1) * static_cast<double>(mat.nominal_dmax[2]);
-            for (uint32_t y = 0; y < kDim; ++y) {
-                const double saG = (static_cast<double>(y) * invN1) * static_cast<double>(mat.nominal_dmax[1]);
-                std::array<double, 3> prevD = {0.0, 0.0, 0.0};
-                bool hasPrev = false;
-                for (uint32_t x = 0; x < kDim; ++x) {
-                    const double saR = (static_cast<double>(x) * invN1) * static_cast<double>(mat.nominal_dmax[0]);
-                    auto ures = unmixer.unmixNetDensity({saR, saG, saB}, false, hasPrev ? &prevD : nullptr, 1e-6);
-                    prevD = ures.analytical_net_d;
-                    hasPrev = true;
-
-                    double X = 0.0, Y = 0.0, Z = 0.0;
-                    const double p0 = prevD[0], p1 = prevD[1], p2 = prevD[2];
-                    for (size_t w = 0; w < kSpectralBands; ++w) {
-                        const double t = std::exp(-(p0 * qDye0[w] + p1 * qDye1[w] + p2 * qDye2[w]));
-                        X += t * viewBaseX[w];
-                        Y += t * viewBaseY[w];
-                        Z += t * viewBaseZ[w];
-                    }
-                    X *= normScale;
-                    Y *= normScale;
-                    Z *= normScale;
-                    if (doAdapt) {
-                        double aX = params.bradford_row0.x * X + params.bradford_row0.y * Y + params.bradford_row0.z * Z;
-                        double aY = params.bradford_row1.x * X + params.bradford_row1.y * Y + params.bradford_row1.z * Z;
-                        double aZ = params.bradford_row2.x * X + params.bradford_row2.y * Y + params.bradford_row2.z * Z;
-                        X = aX; Y = aY; Z = aZ;
-                    }
-                    size_t idx = (static_cast<size_t>(z) * kDim + y) * kDim + x;
-                    table[idx] = {
-                        static_cast<float>(std::log10(std::max(X, 1e-6))),
-                        static_cast<float>(std::log10(std::max(Y, 1e-6))),
-                        static_cast<float>(std::log10(std::max(Z, 1e-6))),
-                        0.0f
-                    };
-                }
-            }
-        });
-
-        auto stageBuf = device_.createBuffer({lutBytes, BufferUsage::CopySrc | BufferUsage::CopyDst, "PrintToXYZ3DStage"});
-        if (stageBuf.valid()) {
-            device_.uploadBuffer(stageBuf, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(table.data()), lutBytes));
+        auto ubo = device_.createBuffer({sizeof(saParams), BufferUsage::Uniform | BufferUsage::CopyDst, "PrintToXYZStatusAUBO"});
+        auto outBuf = device_.createBuffer({lutBytes, BufferUsage::Storage | BufferUsage::CopySrc, "PrintToXYZ3DStage"});
+        if (ubo.valid() && outBuf.valid()) {
+            device_.uploadBuffer(ubo, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&saParams), sizeof(saParams)));
+            BufferBinding bufs[2] = {{ubo, 0}, {outBuf, 0}};
+            BindGroup bg{bufs, {}, {}};
             ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
-                enc.copyBufferToTexture3D(stageBuf, 0, kDim * sizeof(Float4), kDim * kDim * sizeof(Float4),
+                enc.dispatchCompute(pso_print_to_xyz_status_a_, bg, kDim, kDim, kDim, 4, 4, 4);
+                enc.copyBufferToTexture3D(outBuf, 0, kDim * sizeof(Float4), kDim * kDim * sizeof(Float4),
                                           tex, kDim, kDim, kDim);
             }, out_build_stats);
-            device_.destroyBuffer(stageBuf);
         }
+        if (ubo.valid()) device_.destroyBuffer(ubo);
+        if (outBuf.valid()) device_.destroyBuffer(outBuf);
     } else {
         for (size_t w = 0; w < kSpectralBands; ++w) {
             params.base_and_lamp[w] = {mat.base_mask_spectrum[w], viewing_lamp[w], mat.unit_dyes[3][w], 0.0f};

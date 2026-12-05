@@ -133,6 +133,8 @@ private:
     compute::GpuComputePipelineHandle       pso_exposure_{};
     compute::GpuComputePipelineHandle       pso_film_to_recv_{};
     compute::GpuComputePipelineHandle       pso_print_to_xyz_{};
+    compute::GpuComputePipelineHandle       pso_print_to_xyz_status_a_{};
+    compute::GpuComputePipelineHandle       pso_digital_ref_{};
     std::shared_ptr<const assets::ReflectancePriorRPR1> reflectance_prior_;
 
     std::list<Entry>                                         lru_;
