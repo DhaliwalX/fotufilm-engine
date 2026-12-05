@@ -47,6 +47,17 @@ std::array<double, 3> whitePointD65XYZ() noexcept;
 // Planckian blackbody spectrum at kelvin K, normalized so sum(S * yBar) == 1.0
 Spectrum81 planckianIlluminantNorm(float kelvin) noexcept;
 
+// CIE 15 daylight spectrum at kelvin K (4000..25000 K), normalized so sum(S * yBar) == 1.0
+Spectrum81 illuminantDaylightNorm(float kelvin) noexcept;
+
+// Hybrid locus spectrum matching Illuminant.atLocus: Planckian <= 4000 K, CIE daylight >= 5000 K,
+// smoothstep blend in (4000, 5000) K, normalized so sum(S * yBar) == 1.0
+Spectrum81 illuminantAtLocusNorm(float kelvin) noexcept;
+
+// Canonical public synthetic negative dye basis & mid-mask reference illuminant used by DigitalReferenceUnmixer
+const std::array<Spectrum81, 3>& digitalReferenceKodakNegativeDyes() noexcept;
+const Spectrum81& digitalReferenceIlluminant() noexcept;
+
 // Smooth Gaussian spectral curve on the 81-band grid
 Spectrum81 gaussianSpectrum(float center_nm, float fwhm_nm, float peak = 1.0f) noexcept;
 

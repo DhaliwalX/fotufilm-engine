@@ -93,6 +93,7 @@ add_custom_target(film_assets_schema DEPENDS "${FILM_ASSETS_GEN_H}")
 add_library(FilmAssets STATIC
     src/assets/spectral.cpp
     src/assets/status_unmix.cpp
+    src/assets/reflectance_prior.cpp
     src/assets/pack_loader.cpp
 )
 add_dependencies(FilmAssets film_assets_schema)

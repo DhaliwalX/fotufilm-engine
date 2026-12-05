@@ -961,6 +961,16 @@ final class SlangMetalDeveloper: HostDeveloper {
             )
         }
 
+        if let priorPath = Self.locateReflectancePriorPath() {
+            let priorStatus = priorPath.withCString { ff_context_load_reflectance_prior(createdCtx, $0) }
+            guard priorStatus == FF_OK else {
+                ff_context_destroy(createdCtx)
+                throw HostEngine.Failure(
+                    description: "Slang GPU reflectance prior load failed: \(Self.lastError(fallback: "status \(priorStatus.rawValue)"))"
+                )
+            }
+        }
+
         let warmStatus = ff_context_prewarm_pipelines(createdCtx, nil, 0)
         guard warmStatus == FF_OK else {
             ff_context_destroy(createdCtx)
@@ -1283,6 +1293,28 @@ final class SlangMetalDeveloper: HostDeveloper {
             "Resources/slang/full_catalog.ffpack",
             "film-engine/build/assets/full_catalog.ffpack",
             "build/engine/Resources/slang/full_catalog.ffpack",
+        ]
+        for root in candidateSearchRoots() {
+            for rel in relativeCandidates {
+                let candidate = root.appendingPathComponent(rel).path
+                if fm.fileExists(atPath: candidate) {
+                    return candidate
+                }
+            }
+        }
+        return nil
+    }
+
+    static func locateReflectancePriorPath() -> String? {
+        let fm = FileManager.default
+        if let env = ProcessInfo.processInfo.environment["FOTUFILM_RESOURCES"], !env.isEmpty {
+            let candidate = (env as NSString).appendingPathComponent("rec2020-reflectance-prior.coeff")
+            if fm.fileExists(atPath: candidate) { return candidate }
+        }
+        let relativeCandidates = [
+            "rec2020-reflectance-prior.coeff",
+            "Resources/rec2020-reflectance-prior.coeff",
+            "Sources/FotufilmCore/Resources/rec2020-reflectance-prior.coeff",
         ]
         for root in candidateSearchRoots() {
             for rel in relativeCandidates {

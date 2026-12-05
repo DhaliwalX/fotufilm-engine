@@ -427,7 +427,7 @@ TransientTexturePool::Lease FilmEngineRuntime::buildGlobalHalationPyramid(const 
     UpstreamExposeParamsGPU up{};
     up.width         = curW;
     up.height        = curH;
-    up.lut_grid_n    = 97u;
+    up.lut_grid_n    = std::max(device_.textureDesc(exp_lut).width, 2u);
     up.scene_width   = sd.width;
     up.scene_height  = sd.height;
     up.exposure_gain = expGain;
@@ -554,7 +554,7 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
     UpstreamExposeParamsGPU up{};
     up.width           = tile.work_w;
     up.height          = tile.work_h;
-    up.lut_grid_n      = 97u;
+    up.lut_grid_n      = std::max(device_.textureDesc(exp_lut).width, 2u);
     up.roi_offset_x    = tile.apron_origin_x;
     up.roi_offset_y    = tile.apron_origin_y;
     up.scene_width     = sd.width;
@@ -845,10 +845,18 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
         Spectrum81 lamp = (req.direct_view.backlight_kelvin > 0.0f)
             ? planckianIlluminantNorm(req.direct_view.backlight_kelvin)
             : illuminantD65Norm();
+        const bool useSlideMidgrey = req.direct_view.adapt_to_midgrey
+            && (mat.polarity == FilmPolarity::Positive) && !isMono;
+        const bool adaptLad = useSlideMidgrey && req.direct_view.normalize_to_clear_base;
+        const bool adapt18  = useSlideMidgrey && !req.direct_view.normalize_to_clear_base;
         lutTex = lut_cache_.getOrBuildPrintToXYZLUT(mat, lamp,
                                                     req.direct_view.normalize_to_clear_base,
                                                     req.direct_view.adapt_to_d65,
-                                                    req.direct_view.callier_blend);
+                                                    req.direct_view.callier_blend,
+                                                    nullptr,
+                                                    adaptLad,
+                                                    false,
+                                                    adapt18);
         if (!lutTex.valid()) return false;
         lutPin = SpectralLUTCache::ScopedPin(lut_cache_, lutTex);
 
@@ -872,19 +880,46 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
         dvP.display               = makeDisplayParamsGPU(req.display, roi_x, roi_y);
         uboMedium = uploadUniform(device_, dvP, "DirectViewUBO");
     } else {
-        auto recvSens = canonicalDigitalReceiverSens(mat.polarity);
-        const auto& lamp = illuminantD65Norm();
-        lutTex = lut_cache_.getOrBuildFilmToReceiverLUT(mat, recvSens, lamp, {0.0f, 0.0f, 0.0f}, req.digital_output.callier_blend);
-        if (!lutTex.valid()) return false;
-        lutPin = SpectralLUTCache::ScopedPin(lut_cache_, lutTex);
-
-        // Look up stock H&D curve when material matches a pack stock (exact midtone slope), else polarity default
         auto optStock = pack_.resolveFilmStock(mat.id, 0.0f);
+        const bool useDigitalRef = (req.digital_output.style != DigitalReferenceStyle::Legacy)
+            && (mat.polarity == FilmPolarity::Negative) && !isMono;
         std::array<float, 3> anchorLH{0.0f, 0.0f, 0.0f};
         float gamma = 1.0f;
-        computeDigitalAnchorAndGammaImpl(mat, optStock ? &(*optStock) : nullptr, lamp, recvSens,
-                                         req.digital_output.callier_blend, anchorLH, gamma);
-        auto agAttn = SpectralLUTCache::computeSilverReceiverAttenuation(mat, recvSens, lamp, req.digital_output.callier_blend);
+        std::array<float, 3> agAttn{0.0f, 0.0f, 0.0f};
+        if (useDigitalRef) {
+            std::array<Spectrum81, 3> paperSens = isoStatusMWeights();
+            if (auto edge = pack_.resolveReflectionPaper("ektacolor-edge");
+                edge && !edge->components.empty() && edge->components[0].spectral_sensitivities.size() == 3) {
+                paperSens = {
+                    edge->components[0].spectral_sensitivities[0],
+                    edge->components[0].spectral_sensitivities[1],
+                    edge->components[0].spectral_sensitivities[2]
+                };
+            }
+            Spectrum81 eqEnergy{};
+            eqEnergy.fill(1.0f);
+            const bool applyToe = (req.digital_output.style == DigitalReferenceStyle::AutoLevels);
+            lutTex = lut_cache_.getOrBuildDigitalReferenceLUT(mat, optStock ? &(*optStock) : nullptr,
+                                                              paperSens, req.digital_output.callier_blend,
+                                                              applyToe);
+            if (!lutTex.valid()) return false;
+            lutPin = SpectralLUTCache::ScopedPin(lut_cache_, lutTex);
+            anchorLH = {0.0f, 0.0f, 0.0f};
+            std::array<float, 3> unusedAnchor{};
+            computeDigitalAnchorAndGammaImpl(mat, optStock ? &(*optStock) : nullptr, eqEnergy, paperSens,
+                                             req.digital_output.callier_blend, unusedAnchor, gamma);
+            agAttn = SpectralLUTCache::computeSilverReceiverAttenuation(mat, paperSens, eqEnergy,
+                                                                        req.digital_output.callier_blend);
+        } else {
+            auto recvSens = canonicalDigitalReceiverSens(mat.polarity);
+            const auto& lamp = illuminantD65Norm();
+            lutTex = lut_cache_.getOrBuildFilmToReceiverLUT(mat, recvSens, lamp, {0.0f, 0.0f, 0.0f}, req.digital_output.callier_blend);
+            if (!lutTex.valid()) return false;
+            lutPin = SpectralLUTCache::ScopedPin(lut_cache_, lutTex);
+            computeDigitalAnchorAndGammaImpl(mat, optStock ? &(*optStock) : nullptr, lamp, recvSens,
+                                             req.digital_output.callier_blend, anchorLH, gamma);
+            agAttn = SpectralLUTCache::computeSilverReceiverAttenuation(mat, recvSens, lamp, req.digital_output.callier_blend);
+        }
 
         const bool useGh = req.digital_output.enable_cholesky_gh && dev.missing_grain_var.active;
         dgP.width                = linW;

@@ -302,4 +302,172 @@ double unmixMonoVisualDensity(const Spectrum81& unit_silver,
     return d;
 }
 
+DigitalReferenceUnmixer::DigitalReferenceUnmixer(const std::array<Spectrum81, 3>& paper_sensitivity) {
+    const auto& dyes  = digitalReferenceKodakNegativeDyes();
+    const auto& light = digitalReferenceIlluminant();
+
+    std::array<double, 3> totals{0.0, 0.0, 0.0};
+    for (size_t i = 0; i < core::kSpectralBands; ++i) {
+        for (size_t b = 0; b < 3; ++b) {
+            double w = static_cast<double>(light[i]) * static_cast<double>(paper_sensitivity[b][i]);
+            band_[i][b] = static_cast<float>(w);
+            totals[b] += w;
+        }
+        for (size_t c = 0; c < 3; ++c) {
+            dye_[i][c] = dyes[c][i];
+        }
+    }
+    for (size_t i = 0; i < core::kSpectralBands; ++i) {
+        for (size_t b = 0; b < 3; ++b) {
+            band_[i][b] = static_cast<float>(static_cast<double>(band_[i][b]) / std::max(totals[b], 1e-12));
+        }
+    }
+
+    std::array<std::array<double, 3>, 3> resp{};
+    for (size_t b = 0; b < 3; ++b) {
+        for (size_t i = 0; i < core::kSpectralBands; ++i) {
+            double wb = static_cast<double>(band_[i][b]);
+            resp[b][0] += wb * static_cast<double>(dye_[i][0]);
+            resp[b][1] += wb * static_cast<double>(dye_[i][1]);
+            resp[b][2] += wb * static_cast<double>(dye_[i][2]);
+        }
+    }
+    auto cross3 = [](const std::array<double, 3>& a, const std::array<double, 3>& b) -> std::array<double, 3> {
+        return {
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0]
+        };
+    };
+    auto a = cross3(resp[1], resp[2]);
+    auto b = cross3(resp[2], resp[0]);
+    auto c = cross3(resp[0], resp[1]);
+    std::array<std::array<double, 3>, 3> rawRows = {{
+        {a[0], b[0], c[0]},
+        {a[1], b[1], c[1]},
+        {a[2], b[2], c[2]}
+    }};
+    for (size_t r = 0; r < 3; ++r) {
+        double sum = rawRows[r][0] + rawRows[r][1] + rawRows[r][2];
+        double inv = (std::abs(sum) > 1e-12) ? (1.0 / sum) : 1.0;
+        for (size_t k = 0; k < 3; ++k) {
+            rows_[r][k] = static_cast<float>(rawRows[r][k] * inv);
+        }
+    }
+}
+
+std::array<float, 3> DigitalReferenceUnmixer::read(const std::array<float, 3>& rel) const noexcept {
+    auto linearRead = [&](const std::array<float, 3>& v) -> std::array<float, 3> {
+        return {
+            rows_[0][0] * v[0] + rows_[0][1] * v[1] + rows_[0][2] * v[2],
+            rows_[1][0] * v[0] + rows_[1][1] * v[1] + rows_[1][2] * v[2],
+            rows_[2][0] * v[0] + rows_[2][1] * v[1] + rows_[2][2] * v[2]
+        };
+    };
+    if (!std::isfinite(rel[0]) || !std::isfinite(rel[1]) || !std::isfinite(rel[2])) {
+        return linearRead(rel);
+    }
+    const float level = (rel[0] + rel[1] + rel[2]) / 3.0f;
+    const std::array<float, 3> chroma = {rel[0] - level, rel[1] - level, rel[2] - level};
+    if (std::max({std::abs(chroma[0]), std::abs(chroma[1]), std::abs(chroma[2])}) < 1e-6f) {
+        return rel;
+    }
+
+    auto clampChroma = [](const std::array<float, 3>& v) -> std::array<float, 3> {
+        return {std::clamp(v[0], -6.0f, 6.0f), std::clamp(v[1], -6.0f, 6.0f), std::clamp(v[2], -6.0f, 6.0f)};
+    };
+    auto dot3 = [](const std::array<float, 3>& a, const std::array<float, 3>& b) noexcept {
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    };
+    auto evalLogEnergy = [&](const std::array<float, 3>& u,
+                             std::array<float, 3>& outVal,
+                             std::array<std::array<float, 3>, 3>& outJac) noexcept {
+        double sum[3] = {0.0, 0.0, 0.0};
+        double m[3][3] = {};
+        for (size_t i = 0; i < core::kSpectralBands; ++i) {
+            const double d0 = dye_[i][0], d1 = dye_[i][1], d2 = dye_[i][2];
+            const double t = std::exp(-(u[0] * d0 + u[1] * d1 + u[2] * d2) * kLn10);
+            for (size_t b = 0; b < 3; ++b) {
+                const double wb = static_cast<double>(band_[i][b]) * t;
+                sum[b] += wb;
+                m[b][0] += d0 * wb;
+                m[b][1] += d1 * wb;
+                m[b][2] += d2 * wb;
+            }
+        }
+        for (size_t b = 0; b < 3; ++b) {
+            const double sb = std::max(sum[b], 1e-20);
+            outVal[b] = static_cast<float>(std::log10(sb));
+            for (size_t c = 0; c < 3; ++c) {
+                outJac[b][c] = static_cast<float>(-m[b][c] / sb);
+            }
+        }
+    };
+    auto solveSym3 = [](float n00, float n01, float n02,
+                        float n11, float n12, float n22,
+                        const std::array<float, 3>& rhs,
+                        std::array<float, 3>& out) noexcept -> bool {
+        if (n00 <= 1e-10f) return false;
+        float f10 = n01 / n00;
+        float f20 = n02 / n00;
+        float a11 = n11 - f10 * n01;
+        float a12 = n12 - f10 * n02;
+        float b1  = rhs[1] - f10 * rhs[0];
+        if (a11 <= 1e-10f) return false;
+        float f21 = a12 / a11;
+        float a22 = n22 - f20 * n02 - f21 * a12;
+        if (a22 <= 1e-10f) return false;
+        float z = (rhs[2] - f20 * rhs[0] - f21 * b1) / a22;
+        float y = (b1 - a12 * z) / a11;
+        float x = (rhs[0] - n01 * y - n02 * z) / n00;
+        out = {x, y, z};
+        return true;
+    };
+
+    auto lin = linearRead(chroma);
+    std::array<float, 3> u = clampChroma({-lin[0], -lin[1], -lin[2]});
+    std::array<float, 3> measured{};
+    std::array<std::array<float, 3>, 3> jac{};
+    evalLogEnergy(u, measured, jac);
+
+    for (int iter = 0; iter < 8; ++iter) {
+        std::array<float, 3> f = {measured[0] - chroma[0], measured[1] - chroma[1], measured[2] - chroma[2]};
+        if (std::max({std::abs(f[0]), std::abs(f[1]), std::abs(f[2])}) < 2e-7f) break;
+        const std::array<float, 3> c0 = {jac[0][0], jac[1][0], jac[2][0]};
+        const std::array<float, 3> c1 = {jac[0][1], jac[1][1], jac[2][1]};
+        const std::array<float, 3> c2 = {jac[0][2], jac[1][2], jac[2][2]};
+        const std::array<float, 3> rhs = {-dot3(c0, f), -dot3(c1, f), -dot3(c2, f)};
+        constexpr float kReg = 1e-7f;
+        std::array<float, 3> step{};
+        if (!solveSym3(dot3(c0, c0) + kReg, dot3(c0, c1), dot3(c0, c2),
+                       dot3(c1, c1) + kReg, dot3(c1, c2), dot3(c2, c2) + kReg,
+                       rhs, step)) {
+            break;
+        }
+        if (std::max({std::abs(step[0]), std::abs(step[1]), std::abs(step[2])}) < 2e-7f) break;
+        const float err = dot3(f, f);
+        float scale = 1.0f;
+        bool accepted = false;
+        for (int ls = 0; ls < 6; ++ls) {
+            std::array<float, 3> cand = clampChroma({u[0] + scale * step[0],
+                                                     u[1] + scale * step[1],
+                                                     u[2] + scale * step[2]});
+            std::array<float, 3> nextVal{};
+            std::array<std::array<float, 3>, 3> nextJac{};
+            evalLogEnergy(cand, nextVal, nextJac);
+            std::array<float, 3> nextF = {nextVal[0] - chroma[0], nextVal[1] - chroma[1], nextVal[2] - chroma[2]};
+            if (dot3(nextF, nextF) < err) {
+                u = cand;
+                measured = nextVal;
+                jac = nextJac;
+                accepted = true;
+                break;
+            }
+            scale *= 0.5f;
+        }
+        if (!accepted) break;
+    }
+    return {level - u[0], level - u[1], level - u[2]};
+}
+
 } // namespace film::assets

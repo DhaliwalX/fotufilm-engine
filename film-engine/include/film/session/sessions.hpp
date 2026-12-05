@@ -81,6 +81,10 @@ public:
 
     bool prewarmAllPipelines(bool fail_on_archive_miss = false);
 
+    void setReflectancePrior(std::shared_ptr<const assets::ReflectancePriorRPR1> prior) noexcept {
+        runtime_.lutCache().setReflectancePrior(std::move(prior));
+    }
+
     compute::IGpuDevice&            device() noexcept { return device_; }
     const assets::AssetPackView&    pack() const noexcept { return pack_; }
     graph::FilmEngineRuntime&       runtime() noexcept { return runtime_; }
@@ -366,6 +370,8 @@ private:
     float                      prepared_backlight_kelvin_ = 0.0f;
     bool                       prepared_norm_clear_base_ = true;
     bool                       prepared_adapt_d65_ = true;
+    bool                       prepared_adapt_midgrey_ = false;
+    graph::DigitalReferenceStyle prepared_digital_style_ = graph::DigitalReferenceStyle::Legacy;
     float                      prepared_callier_blend_ = 0.0f;
     std::array<float, 3>       prepared_curve_logh_shift_{0.0f, 0.0f, 0.0f};
     std::array<float, 3>       prepared_curve_fog_d_{0.0f, 0.0f, 0.0f};

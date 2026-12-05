@@ -108,6 +108,7 @@ struct DirectViewControls {
     float backlight_kelvin        = 0.0f; // <= 0 => CIE D65; > 0 => Planckian blackbody (e.g. 5000K)
     bool  normalize_to_clear_base = true;
     bool  adapt_to_d65            = true;
+    bool  adapt_to_midgrey        = false; // True for Digital Reference slides (neutralizes mid-grey, preserves clear-base tint)
     float exposure_gain_ev        = 0.0f;
     float viewing_flare           = 0.0f;
     bool  invert_for_inspection   = false;

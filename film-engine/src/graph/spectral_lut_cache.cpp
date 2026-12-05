@@ -164,6 +164,69 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUT(const ResolvedFilmStock
                                                          bool match_working_white_balance,
                                                          DispatchStats* out_build_stats)
 {
+    if (reflectance_prior_) {
+        uint64_t key = 0xE1000002ull;
+        key = hashPod(reflectance_prior_->contentHash(), key);
+        key = hashPod(stock.spectral_sensitivities, key);
+        key = hashPod(match_working_white_balance, key);
+        key = hashPod(stock.reference_illuminant_kelvin, key);
+
+        if (auto cached = lookupLru(key); cached.valid()) return cached;
+
+        constexpr uint32_t kGridN = 33;
+        const float invN1 = 1.0f / static_cast<float>(kGridN - 1u);
+        const float margin = 1.5f * invN1;
+        const Spectrum81 refIll   = illuminantAtLocusNorm(stock.reference_illuminant_kelvin);
+        const Spectrum81 sceneIll = match_working_white_balance ? refIll : illuminantD65Norm();
+
+        std::vector<Float4> table(static_cast<size_t>(3u) * kGridN * kGridN);
+        for (uint32_t face = 0; face < 3u; ++face) {
+            for (uint32_t y = 0; y < kGridN; ++y) {
+                const float v = static_cast<float>(y) * invN1;
+                for (uint32_t x = 0; x < kGridN; ++x) {
+                    const float u = static_cast<float>(x) * invN1;
+                    std::array<float, 3> ap0{};
+                    if (face == 0u)      ap0 = {1.0f, u, v};
+                    else if (face == 1u) ap0 = {u, 1.0f, v};
+                    else                 ap0 = {u, v, 1.0f};
+                    auto e = reflectance_prior_->evalDomainExposure(ap0, stock.spectral_sensitivities,
+                                                                    sceneIll, refIll, margin);
+                    const size_t idx = (static_cast<size_t>(face) * kGridN + y) * kGridN + x;
+                    table[idx] = {e[0], e[1], e[2], 1.0f};
+                }
+            }
+        }
+
+        const uint64_t lutBytes = static_cast<uint64_t>(table.size()) * sizeof(Float4);
+        TextureDesc td{};
+        td.width  = kGridN;
+        td.height = kGridN;
+        td.depth  = 3;
+        td.dim    = TextureDim::Tex3D;
+        td.format = PixelFormat::RGBA32Float;
+        td.usage  = TextureUsage::Sampled | TextureUsage::CopyDst;
+        td.debug_label = "ExposureLUT_RPR1_3x33x33";
+        auto tex = device_.createTexture(td);
+        if (!tex.valid()) return {};
+
+        auto stageBuf = device_.createBuffer({lutBytes, BufferUsage::CopySrc | BufferUsage::CopyDst, "ExposureRPR1Stage"});
+        bool ok = false;
+        if (stageBuf.valid()) {
+            device_.uploadBuffer(stageBuf, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(table.data()), lutBytes));
+            ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+                enc.copyBufferToTexture3D(stageBuf, 0, kGridN * sizeof(Float4), kGridN * kGridN * sizeof(Float4),
+                                          tex, kGridN, kGridN, 3);
+            }, out_build_stats);
+            device_.destroyBuffer(stageBuf);
+        }
+        if (!ok) {
+            device_.destroyTexture(tex);
+            return {};
+        }
+        insertLru(key, tex);
+        return tex;
+    }
+
     uint64_t key = 0xE1000001ull;
     key = hashPod(stock.spectral_sensitivities, key);
     key = hashPod(match_working_white_balance, key);
@@ -316,6 +379,157 @@ GpuTextureHandle SpectralLUTCache::getOrBuildFilmToReceiverLUT(const FilmMateria
     return tex;
 }
 
+GpuTextureHandle SpectralLUTCache::getOrBuildDigitalReferenceLUT(const FilmMaterial& mat,
+                                                                 const ResolvedFilmStock* opt_stock,
+                                                                 const std::array<Spectrum81, 3>& paper_sens,
+                                                                 float callier_blend,
+                                                                 bool apply_toe_balance,
+                                                                 DispatchStats* out_build_stats)
+{
+    const bool useToe = apply_toe_balance && (opt_stock != nullptr) && !opt_stock->hd_curves[0].log_h.empty()
+                        && (mat.layout != DensityLayout::MonoSilver);
+
+    uint64_t key = 0xF2000009ull;
+    key = hashPod(mat.content_hash, key);
+    key = hashPod(mat.layout, key);
+    key = hashPod(paper_sens, key);
+    key = hashPod(callier_blend, key);
+    key = hashPod(useToe, key);
+    if (useToe) {
+        for (int c = 0; c < 3; ++c) {
+            key = fnv1a(opt_stock->hd_curves[c].log_h.data(),
+                        opt_stock->hd_curves[c].log_h.size() * sizeof(float), key);
+            key = fnv1a(opt_stock->hd_curves[c].density.data(),
+                        opt_stock->hd_curves[c].density.size() * sizeof(float), key);
+        }
+    }
+
+    if (auto cached = lookupLru(key); cached.valid()) return cached;
+
+    constexpr uint32_t kDim = 33;
+    const double q0 = 1.0 + std::clamp(static_cast<double>(callier_blend), 0.0, 1.0) * (mat.callier_q[0] - 1.0);
+    const double q1 = 1.0 + std::clamp(static_cast<double>(callier_blend), 0.0, 1.0) * (mat.callier_q[1] - 1.0);
+    const double q2 = 1.0 + std::clamp(static_cast<double>(callier_blend), 0.0, 1.0) * (mat.callier_q[2] - 1.0);
+
+    auto evalEnergy = [&](double d0, double d1, double d2) -> std::array<double, 3> {
+        std::array<double, 3> e{0.0, 0.0, 0.0};
+        for (size_t w = 0; w < kSpectralBands; ++w) {
+            const double D = static_cast<double>(mat.base_mask_spectrum[w])
+                           + q0 * d0 * static_cast<double>(mat.unit_dyes[0][w])
+                           + q1 * d1 * static_cast<double>(mat.unit_dyes[1][w])
+                           + q2 * d2 * static_cast<double>(mat.unit_dyes[2][w]);
+            const double t = std::exp(-D * kLn10);
+            e[0] += t * static_cast<double>(paper_sens[0][w]);
+            e[1] += t * static_cast<double>(paper_sens[1][w]);
+            e[2] += t * static_cast<double>(paper_sens[2][w]);
+        }
+        return e;
+    };
+
+    const auto midE = evalEnergy(mat.nominal_midgrey_d[0], mat.nominal_midgrey_d[1], mat.nominal_midgrey_d[2]);
+    DigitalReferenceUnmixer unmixer(paper_sens);
+
+    auto readUnmixed = [&](double d0, double d1, double d2) -> std::array<float, 3> {
+        const auto e = evalEnergy(d0, d1, d2);
+        std::array<float, 3> rel = {
+            static_cast<float>(std::log10(std::max(e[0], 1e-12) / std::max(midE[0], 1e-12))),
+            static_cast<float>(std::log10(std::max(e[1], 1e-12) / std::max(midE[1], 1e-12))),
+            static_cast<float>(std::log10(std::max(e[2], 1e-12) / std::max(midE[2], 1e-12)))
+        };
+        return unmixer.read(rel);
+    };
+
+    // Optional Auto Levels per-channel shadow toe balance (ScreenToeBalance from SpectralModel.swift)
+    std::array<std::vector<std::pair<float, float>>, 3> toeWedges;
+    if (useToe) {
+        std::array<float, 3> dMin = {
+            opt_stock->hd_curves[0].evaluate(-8.0f),
+            opt_stock->hd_curves[1].evaluate(-8.0f),
+            opt_stock->hd_curves[2].evaluate(-8.0f)
+        };
+        for (int i = 0; i <= 256; ++i) {
+            const float logH = -8.0f * (static_cast<float>(i) / 256.0f);
+            const double d0 = std::max(static_cast<double>(opt_stock->hd_curves[0].evaluate(logH)) - static_cast<double>(dMin[0]), 0.0);
+            const double d1 = std::max(static_cast<double>(opt_stock->hd_curves[1].evaluate(logH)) - static_cast<double>(dMin[1]), 0.0);
+            const double d2 = std::max(static_cast<double>(opt_stock->hd_curves[2].evaluate(logH)) - static_cast<double>(dMin[2]), 0.0);
+            const auto r = readUnmixed(d0, d1, d2);
+            for (int c = 0; c < 3; ++c) {
+                if (toeWedges[c].empty() || r[c] > toeWedges[c].back().first + 1e-5f) {
+                    toeWedges[c].emplace_back(r[c], r[1] - r[c]);
+                }
+            }
+        }
+    }
+
+    auto applyToe = [&](std::array<float, 3> r) -> std::array<float, 3> {
+        if (!useToe) return r;
+        for (int c = 0; c < 3; ++c) {
+            const auto& samples = toeWedges[c];
+            if (samples.size() < 2) continue;
+            const auto& first = samples.front();
+            const auto& last  = samples.back();
+            if (last.first <= first.first) continue;
+            const float from = first.first + 0.5f * (last.first - first.first);
+            const float v = r[c];
+            if (v <= from) continue;
+            float offset = last.second;
+            for (size_t idx = 1; idx < samples.size(); ++idx) {
+                if (samples[idx].first >= v) {
+                    const auto& a = samples[idx - 1];
+                    const auto& b = samples[idx];
+                    offset = a.second + (b.second - a.second) * (v - a.first) / std::max(b.first - a.first, 1e-6f);
+                    break;
+                }
+            }
+            const float t = std::min((v - from) / std::max(last.first - from, 1e-6f), 1.0f);
+            r[c] = v + t * t * (3.0f - 2.0f * t) * (offset - first.second);
+        }
+        return r;
+    };
+
+    const double invN1 = 1.0 / static_cast<double>(kDim - 1u);
+    std::vector<Float4> table(static_cast<size_t>(kDim) * kDim * kDim);
+    for (uint32_t z = 0; z < kDim; ++z) {
+        const double d2 = (static_cast<double>(z) * invN1) * static_cast<double>(mat.nominal_dmax[2]);
+        for (uint32_t y = 0; y < kDim; ++y) {
+            const double d1 = (static_cast<double>(y) * invN1) * static_cast<double>(mat.nominal_dmax[1]);
+            for (uint32_t x = 0; x < kDim; ++x) {
+                const double d0 = (static_cast<double>(x) * invN1) * static_cast<double>(mat.nominal_dmax[0]);
+                const auto u = applyToe(readUnmixed(d0, d1, d2));
+                const size_t idx = (static_cast<size_t>(z) * kDim + y) * kDim + x;
+                table[idx] = {u[0], u[1], u[2], 0.0f};
+            }
+        }
+    }
+
+    const uint64_t lutBytes = static_cast<uint64_t>(table.size()) * sizeof(Float4);
+    TextureDesc td{};
+    td.width = kDim; td.height = kDim; td.depth = kDim;
+    td.dim    = TextureDim::Tex3D;
+    td.format = PixelFormat::RGBA32Float;
+    td.usage  = TextureUsage::Sampled | TextureUsage::CopyDst;
+    td.debug_label = "DigitalReferenceLUT_33";
+    auto tex = device_.createTexture(td);
+    if (!tex.valid()) return {};
+
+    auto stageBuf = device_.createBuffer({lutBytes, BufferUsage::CopySrc | BufferUsage::CopyDst, "DigitalRefStage"});
+    bool ok = false;
+    if (stageBuf.valid()) {
+        device_.uploadBuffer(stageBuf, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(table.data()), lutBytes));
+        ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+            enc.copyBufferToTexture3D(stageBuf, 0, kDim * sizeof(Float4), kDim * kDim * sizeof(Float4),
+                                      tex, kDim, kDim, kDim);
+        }, out_build_stats);
+        device_.destroyBuffer(stageBuf);
+    }
+    if (!ok) {
+        device_.destroyTexture(tex);
+        return {};
+    }
+    insertLru(key, tex);
+    return tex;
+}
+
 GpuTextureHandle SpectralLUTCache::getOrBuildPrintToXYZLUT(const FilmMaterial& mat,
                                                            const Spectrum81& viewing_lamp,
                                                            bool normalize_to_clear_base,
@@ -323,7 +537,8 @@ GpuTextureHandle SpectralLUTCache::getOrBuildPrintToXYZLUT(const FilmMaterial& m
                                                            float callier_blend,
                                                            DispatchStats* out_build_stats,
                                                            bool adapt_to_lad_white,
-                                                           bool unmix_status_a_3d)
+                                                           bool unmix_status_a_3d,
+                                                           bool adapt_to_midgrey_18pct)
 {
     uint64_t key = 0xD3000003ull;
     key = hashPod(mat.content_hash, key);
@@ -334,6 +549,7 @@ GpuTextureHandle SpectralLUTCache::getOrBuildPrintToXYZLUT(const FilmMaterial& m
     key = hashPod(callier_blend, key);
     key = hashPod(adapt_to_lad_white, key);
     key = hashPod(unmix_status_a_3d, key);
+    if (adapt_to_midgrey_18pct) key = hashPod(adapt_to_midgrey_18pct, key);
 
     if (auto cached = lookupLru(key); cached.valid()) return cached;
     if (!unmix_status_a_3d && !pso_print_to_xyz_.valid() && !initPipelines(false)) return {};
@@ -346,7 +562,7 @@ GpuTextureHandle SpectralLUTCache::getOrBuildPrintToXYZLUT(const FilmMaterial& m
     double normScale = 1.0;
     std::array<double, 3> srcW = whitePointD65XYZ();
 
-    if (adapt_to_lad_white) {
+    if (adapt_to_lad_white || adapt_to_midgrey_18pct) {
         auto evalRawXYZ = [&](const std::array<float, 3>& d) {
             double X = 0.0, Y = 0.0, Z = 0.0;
             for (size_t i = 0; i < kSpectralBands; ++i) {
@@ -366,12 +582,16 @@ GpuTextureHandle SpectralLUTCache::getOrBuildPrintToXYZLUT(const FilmMaterial& m
         double normClearY = std::max(rawClear[1], 1e-12);
         double normLadY   = std::max(rawLad[1], 1e-12);
         srcW = {rawLad[0] / normLadY, 1.0, rawLad[2] / normLadY};
-        auto clearAdapt = bradfordAdaptXYZ(
-            {rawClear[0] / normClearY, rawClear[1] / normClearY, rawClear[2] / normClearY},
-            srcW, whitePointD65XYZ());
-        auto clearRec = xyzToRec2020(clearAdapt);
-        double gain = 1.0 / std::max({clearRec[0], clearRec[1], clearRec[2], 1e-6});
-        normScale = gain / normClearY;
+        if (adapt_to_midgrey_18pct) {
+            normScale = 0.18 / normLadY;
+        } else {
+            auto clearAdapt = bradfordAdaptXYZ(
+                {rawClear[0] / normClearY, rawClear[1] / normClearY, rawClear[2] / normClearY},
+                srcW, whitePointD65XYZ());
+            auto clearRec = xyzToRec2020(clearAdapt);
+            double gain = 1.0 / std::max({clearRec[0], clearRec[1], clearRec[2], 1e-6});
+            normScale = gain / normClearY;
+        }
     } else {
         double wX = 0.0, wY = 0.0, wZ = 0.0;
         for (size_t i = 0; i < kSpectralBands; ++i) {
@@ -391,7 +611,7 @@ GpuTextureHandle SpectralLUTCache::getOrBuildPrintToXYZLUT(const FilmMaterial& m
     PrintToXYZBuildParamsGPU params{};
     params.lut_dim       = kDim;
     params.is_monochrome = (mat.layout == DensityLayout::MonoSilver) ? 1u : 0u;
-    params.adapt_to_d65  = (adapt_to_d65 || adapt_to_lad_white) ? 1u : 0u;
+    params.adapt_to_d65  = (adapt_to_d65 || adapt_to_lad_white || adapt_to_midgrey_18pct) ? 1u : 0u;
     params.callier_blend = callier_blend;
     params.d_max         = {mat.nominal_dmax[0], mat.nominal_dmax[1], mat.nominal_dmax[2], 0.0f};
     params.callier_q     = {mat.callier_q[0], mat.callier_q[1], mat.callier_q[2], mat.callier_q[3]};

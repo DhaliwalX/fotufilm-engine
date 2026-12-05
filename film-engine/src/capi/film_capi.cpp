@@ -1,6 +1,7 @@
 #include "film/capi/film_capi.h"
 
 #include "film/assets/pack_loader.hpp"
+#include "film/assets/reflectance_prior.hpp"
 #include "film/compute/backend.hpp"
 #include "film/session/sessions.hpp"
 
@@ -402,14 +403,18 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
     }
     if (d.negative_viewing_mode == 1u) {
         g.direct_view.normalize_to_clear_base = false;
+        g.direct_view.adapt_to_midgrey        = false;
         if (d.print_viewing_kelvin <= 0.0f) g.direct_view.backlight_kelvin = 5000.0f;
     } else if (d.negative_viewing_mode == 2u) {
         g.direct_view.normalize_to_clear_base = true;
+        g.direct_view.adapt_to_midgrey        = false;
     } else if (digitalStyle == film::graph::DigitalReferenceStyle::ReferenceExposure) {
         g.direct_view.normalize_to_clear_base = false;
+        g.direct_view.adapt_to_midgrey        = true;
     } else if (digitalStyle == film::graph::DigitalReferenceStyle::GradedPrint ||
                digitalStyle == film::graph::DigitalReferenceStyle::AutoLevels) {
         g.direct_view.normalize_to_clear_base = true;
+        g.direct_view.adapt_to_midgrey        = true;
     }
 
     g.output_grade.enable      = (d.enable_output_grade != 0);
@@ -587,14 +592,18 @@ bool translateStream(const ff_stream_desc_t& d, film::session::StreamConfig& sc,
     }
     if (d.negative_viewing_mode == 1u) {
         sc.direct_view.normalize_to_clear_base = false;
+        sc.direct_view.adapt_to_midgrey        = false;
         if (d.print_viewing_kelvin <= 0.0f) sc.direct_view.backlight_kelvin = 5000.0f;
     } else if (d.negative_viewing_mode == 2u) {
         sc.direct_view.normalize_to_clear_base = true;
+        sc.direct_view.adapt_to_midgrey        = false;
     } else if (streamDigitalStyle == film::graph::DigitalReferenceStyle::ReferenceExposure) {
         sc.direct_view.normalize_to_clear_base = false;
+        sc.direct_view.adapt_to_midgrey        = true;
     } else if (streamDigitalStyle == film::graph::DigitalReferenceStyle::GradedPrint ||
                streamDigitalStyle == film::graph::DigitalReferenceStyle::AutoLevels) {
         sc.direct_view.normalize_to_clear_base = true;
+        sc.direct_view.adapt_to_midgrey        = true;
     }
 
     sc.digital_output.exposure_ev      = d.print_exposure_ev;
@@ -643,11 +652,12 @@ struct MountedPackState {
 } // namespace
 
 struct ff_context_s {
-    std::shared_ptr<film::compute::IGpuDevice> device;
-    std::shared_ptr<MountedPackState>          pack_state;
-    ff_gpu_backend_t                           backend = FF_GPU_METAL;
-    size_t                                     lut_cache_entries = 16;
-    uint64_t                                   transient_pool_bytes = 96ull * 1024 * 1024;
+    std::shared_ptr<film::compute::IGpuDevice>              device;
+    std::shared_ptr<MountedPackState>                       pack_state;
+    std::shared_ptr<const film::assets::ReflectancePriorRPR1> reflectance_prior;
+    ff_gpu_backend_t                                        backend = FF_GPU_METAL;
+    size_t                                                  lut_cache_entries = 16;
+    uint64_t                                                transient_pool_bytes = 96ull * 1024 * 1024;
 };
 
 struct ff_surface_s {
@@ -929,6 +939,9 @@ ff_status_t ff_pack_mount_file(ff_context_t ctx, const char* ffpack_path) {
         ps->device     = ctx->device;
         ps->render_ctx = std::make_unique<film::session::RenderContext>(
             *ctx->device, std::move(*pack), ctx->lut_cache_entries, ctx->transient_pool_bytes);
+        if (ctx->reflectance_prior) {
+            ps->render_ctx->setReflectancePrior(ctx->reflectance_prior);
+        }
         ctx->pack_state = std::move(ps);
         return FF_OK;
     } catch (const std::exception& e) {
@@ -950,12 +963,41 @@ ff_status_t ff_pack_mount_mmap(ff_context_t ctx, const void* mmap_bytes, size_t 
         if (!pack) return setError(FF_ERR_PACK_INVALID, "FlatBuffers verifier or value validation rejected pack");
         ps->render_ctx = std::make_unique<film::session::RenderContext>(
             *ctx->device, std::move(*pack), ctx->lut_cache_entries, ctx->transient_pool_bytes);
+        if (ctx->reflectance_prior) {
+            ps->render_ctx->setReflectancePrior(ctx->reflectance_prior);
+        }
         ctx->pack_state = std::move(ps);
         return FF_OK;
     } catch (const std::exception& e) {
         return setError(FF_ERR_INTERNAL, e.what());
     } catch (...) {
         return setError(FF_ERR_INTERNAL, "Unknown exception in ff_pack_mount_mmap");
+    }
+}
+
+ff_status_t ff_context_load_reflectance_prior(ff_context_t ctx, const char* rpr1_path) {
+    if (!ctx) return setError(FF_ERR_INVALID_ARG, "ff_context_load_reflectance_prior: null context");
+    try {
+        if (!rpr1_path || rpr1_path[0] == '\0') {
+            ctx->reflectance_prior.reset();
+            if (ctx->pack_state && ctx->pack_state->render_ctx) {
+                ctx->pack_state->render_ctx->setReflectancePrior(nullptr);
+            }
+            return FF_OK;
+        }
+        auto prior = film::assets::ReflectancePriorRPR1::loadFile(rpr1_path);
+        if (!prior) {
+            return setError(FF_ERR_PACK_INVALID, "Failed to load RPR1 reflectance prior file");
+        }
+        ctx->reflectance_prior = prior;
+        if (ctx->pack_state && ctx->pack_state->render_ctx) {
+            ctx->pack_state->render_ctx->setReflectancePrior(prior);
+        }
+        return FF_OK;
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Unknown exception in ff_context_load_reflectance_prior");
     }
 }
 

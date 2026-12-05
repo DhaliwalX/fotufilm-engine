@@ -203,6 +203,7 @@ std::array<float, 3> evalDigitalReceiverLogH(const FilmMaterial& mat,
 std::array<float, 3> solveDigitalAutoLevels(const FilmStats& stats,
                                             const FilmMaterial& mat,
                                             const ResolvedFilmStock* opt_stock,
+                                            const AssetPackView& pack,
                                             float callier_blend) noexcept
 {
     std::array<float, 3> shift{0.0f, 0.0f, 0.0f};
@@ -213,14 +214,9 @@ std::array<float, 3> solveDigitalAutoLevels(const FilmStats& stats,
 
     std::array<float, 3> anchorLH{0.0f, 0.0f, 0.0f};
     float nominalGamma = 0.65f;
-    computeDigitalAnchorAndGamma(mat, opt_stock, illuminantD65Norm(),
-                                 canonicalDigitalReceiverSens(mat.polarity),
-                                 callier_blend, anchorLH, nominalGamma);
-
-    const auto baseLH = evalDigitalReceiverLogH(mat, {0.0f, 0.0f, 0.0f}, callier_blend);
-    const float baseG = std::max(baseLH[ch] - anchorLH[ch], 0.05f);
-    const float scale = 0.73f / baseG;
-    const float stopLev = scale * std::clamp(nominalGamma, 0.25f, 3.0f) * kLog10Of2;
+    std::array<float, 3> baseLH{0.0f, 0.0f, 0.0f};
+    std::array<float, 3> medLH{0.0f, 0.0f, 0.0f};
+    std::array<float, 3> hiLH{0.0f, 0.0f, 0.0f};
 
     std::array<float, 3> medD = isMono
         ? std::array<float, 3>{stats.p50_d[0], stats.p50_d[0], stats.p50_d[0]}
@@ -229,8 +225,65 @@ std::array<float, 3> solveDigitalAutoLevels(const FilmStats& stats,
         ? std::array<float, 3>{stats.p99_d[0], stats.p99_d[0], stats.p99_d[0]}
         : std::array<float, 3>{stats.p99_d[0], stats.p99_d[1], stats.p99_d[2]};
 
-    const auto medLH = evalDigitalReceiverLogH(mat, medD, callier_blend);
-    const auto hiLH  = evalDigitalReceiverLogH(mat, hiD, callier_blend);
+    if (!isMono) {
+        std::array<Spectrum81, 3> paperSens = isoStatusMWeights();
+        if (auto edge = pack.resolveReflectionPaper("ektacolor-edge");
+            edge && !edge->components.empty() && edge->components[0].spectral_sensitivities.size() == 3) {
+            paperSens = {
+                edge->components[0].spectral_sensitivities[0],
+                edge->components[0].spectral_sensitivities[1],
+                edge->components[0].spectral_sensitivities[2]
+            };
+        }
+        Spectrum81 eqEnergy{};
+        eqEnergy.fill(1.0f);
+        std::array<float, 3> unusedAnchor{};
+        computeDigitalAnchorAndGamma(mat, opt_stock, eqEnergy, paperSens, callier_blend, unusedAnchor, nominalGamma);
+
+        constexpr double kLn10Val = 2.3025850929940457;
+        const double q0 = 1.0 + std::clamp(static_cast<double>(callier_blend), 0.0, 1.0) * (mat.callier_q[0] - 1.0);
+        const double q1 = 1.0 + std::clamp(static_cast<double>(callier_blend), 0.0, 1.0) * (mat.callier_q[1] - 1.0);
+        const double q2 = 1.0 + std::clamp(static_cast<double>(callier_blend), 0.0, 1.0) * (mat.callier_q[2] - 1.0);
+        auto evalPaperE = [&](const std::array<float, 3>& d) -> std::array<double, 3> {
+            std::array<double, 3> e{0.0, 0.0, 0.0};
+            for (size_t w = 0; w < kSpectralBands; ++w) {
+                const double D = static_cast<double>(mat.base_mask_spectrum[w])
+                               + q0 * d[0] * static_cast<double>(mat.unit_dyes[0][w])
+                               + q1 * d[1] * static_cast<double>(mat.unit_dyes[1][w])
+                               + q2 * d[2] * static_cast<double>(mat.unit_dyes[2][w]);
+                const double t = std::exp(-D * kLn10Val);
+                e[0] += t * static_cast<double>(paperSens[0][w]);
+                e[1] += t * static_cast<double>(paperSens[1][w]);
+                e[2] += t * static_cast<double>(paperSens[2][w]);
+            }
+            return e;
+        };
+        const auto midE = evalPaperE({mat.nominal_midgrey_d[0], mat.nominal_midgrey_d[1], mat.nominal_midgrey_d[2]});
+        DigitalReferenceUnmixer unmixer(paperSens);
+        auto evalUnmixed = [&](const std::array<float, 3>& d) -> std::array<float, 3> {
+            const auto e = evalPaperE(d);
+            return unmixer.read({
+                static_cast<float>(std::log10(std::max(e[0], 1e-12) / std::max(midE[0], 1e-12))),
+                static_cast<float>(std::log10(std::max(e[1], 1e-12) / std::max(midE[1], 1e-12))),
+                static_cast<float>(std::log10(std::max(e[2], 1e-12) / std::max(midE[2], 1e-12)))
+            });
+        };
+        anchorLH = {0.0f, 0.0f, 0.0f};
+        baseLH   = evalUnmixed({0.0f, 0.0f, 0.0f});
+        medLH    = evalUnmixed(medD);
+        hiLH     = evalUnmixed(hiD);
+    } else {
+        computeDigitalAnchorAndGamma(mat, opt_stock, illuminantD65Norm(),
+                                     canonicalDigitalReceiverSens(mat.polarity),
+                                     callier_blend, anchorLH, nominalGamma);
+        baseLH = evalDigitalReceiverLogH(mat, {0.0f, 0.0f, 0.0f}, callier_blend);
+        medLH  = evalDigitalReceiverLogH(mat, medD, callier_blend);
+        hiLH   = evalDigitalReceiverLogH(mat, hiD, callier_blend);
+    }
+
+    const float baseG = std::max(baseLH[ch] - anchorLH[ch], 0.05f);
+    const float scale = 0.73f / baseG;
+    const float stopLev = scale * std::clamp(nominalGamma, 0.25f, 3.0f) * kLog10Of2;
 
     const float medLev = scale * (medLH[ch] - anchorLH[ch]);
     const float hiLev  = scale * (hiLH[ch] - anchorLH[ch]);
@@ -911,7 +964,7 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
             auto optStock = ctx_.pack().resolveFilmStock(proxy_mat_->id, 0.0f);
             digitalAutoShift = solveDigitalAutoLevels(
                 proxy_stats_, *proxy_mat_, optStock ? &(*optStock) : nullptr,
-                graph.digital_output.callier_blend);
+                ctx_.pack(), graph.digital_output.callier_blend);
         } else if (graph.medium == SessionMediumKind::DirectView && graph.auto_expose &&
                    proxy_mat_->polarity == FilmPolarity::Positive) {
             solvedEv = solvePositiveAutoLevelsEV(proxy_stats_, *proxy_mat_);
@@ -1255,10 +1308,18 @@ bool StreamSession::prepare(uint32_t width,
         Spectrum81 lamp = (cfg.direct_view.backlight_kelvin <= 0.0f)
             ? illuminantD65Norm()
             : planckianIlluminantNorm(cfg.direct_view.backlight_kelvin);
+        const bool useSlideMidgrey = cfg.direct_view.adapt_to_midgrey
+            && (stock_.material->polarity == FilmPolarity::Positive) && !is_mono_;
+        const bool adaptLad = useSlideMidgrey && cfg.direct_view.normalize_to_clear_base;
+        const bool adapt18  = useSlideMidgrey && !cfg.direct_view.normalize_to_clear_base;
         lut_print_to_xyz_ = lutCache.getOrBuildPrintToXYZLUT(*stock_.material, lamp,
                                                              cfg.direct_view.normalize_to_clear_base,
                                                              cfg.direct_view.adapt_to_d65,
-                                                             cfg.direct_view.callier_blend);
+                                                             cfg.direct_view.callier_blend,
+                                                             nullptr,
+                                                             adaptLad,
+                                                             false,
+                                                             adapt18);
         if (!lut_print_to_xyz_.valid()) return fail("failed to build DirectView XYZ LUT");
         pin_print_to_xyz_ = SpectralLUTCache::ScopedPin(lutCache, lut_print_to_xyz_);
 
@@ -1266,6 +1327,7 @@ bool StreamSession::prepare(uint32_t width,
         prepared_backlight_kelvin_ = cfg.direct_view.backlight_kelvin;
         prepared_norm_clear_base_  = cfg.direct_view.normalize_to_clear_base;
         prepared_adapt_d65_        = cfg.direct_view.adapt_to_d65;
+        prepared_adapt_midgrey_    = cfg.direct_view.adapt_to_midgrey;
         prepared_callier_blend_    = cfg.direct_view.callier_blend;
 
         pso_deliver_ = dev.createFullscreenRenderPipeline(
@@ -1274,20 +1336,50 @@ bool StreamSession::prepare(uint32_t width,
             is_mono_ ? "fusedDirectViewMonoFrag"     : "fusedDirectViewFrag",
             target_format, false);
     } else if (cfg.medium == SessionMediumKind::DigitalOutput) {
-        const auto& d65 = illuminantD65Norm();
-        auto recvSens = canonicalDigitalReceiverSens(stock_.material->polarity);
-        lut_film_to_recv_ = lutCache.getOrBuildFilmToReceiverLUT(*stock_.material, recvSens, d65,
-                                                                 {0.0f, 0.0f, 0.0f}, cfg.digital_output.callier_blend);
-        if (!lut_film_to_recv_.valid()) return fail("failed to build DigitalOutput receiver LUT");
-        pin_film_to_recv_ = SpectralLUTCache::ScopedPin(lutCache, lut_film_to_recv_);
-
-        silver_attn_ = SpectralLUTCache::computeSilverReceiverAttenuation(*stock_.material, recvSens, d65,
-                                                                          cfg.digital_output.callier_blend);
-        // Compute exact anchor & unpushed midtone gamma via shared helper (matches FilmEngineRuntime identically!)
         auto unpushedStock = ctx_.pack().resolveFilmStock(stock_.material->id, 0.0f);
-        computeDigitalAnchorAndGamma(*stock_.material, unpushedStock ? &(*unpushedStock) : nullptr,
-                                     d65, recvSens, cfg.digital_output.callier_blend,
-                                     digital_anchor_lh_, digital_gamma_);
+        const bool useDigitalRef = (cfg.digital_output.style != DigitalReferenceStyle::Legacy)
+            && (stock_.material->polarity == FilmPolarity::Negative) && !is_mono_;
+        if (useDigitalRef) {
+            std::array<Spectrum81, 3> paperSens = isoStatusMWeights();
+            if (auto edge = ctx_.pack().resolveReflectionPaper("ektacolor-edge");
+                edge && !edge->components.empty() && edge->components[0].spectral_sensitivities.size() == 3) {
+                paperSens = {
+                    edge->components[0].spectral_sensitivities[0],
+                    edge->components[0].spectral_sensitivities[1],
+                    edge->components[0].spectral_sensitivities[2]
+                };
+            }
+            Spectrum81 eqEnergy{};
+            eqEnergy.fill(1.0f);
+            const bool applyToe = (cfg.digital_output.style == DigitalReferenceStyle::AutoLevels);
+            lut_film_to_recv_ = lutCache.getOrBuildDigitalReferenceLUT(*stock_.material,
+                                                                       unpushedStock ? &(*unpushedStock) : nullptr,
+                                                                       paperSens, cfg.digital_output.callier_blend,
+                                                                       applyToe);
+            if (!lut_film_to_recv_.valid()) return fail("failed to build DigitalReference receiver LUT");
+            pin_film_to_recv_ = SpectralLUTCache::ScopedPin(lutCache, lut_film_to_recv_);
+            silver_attn_ = SpectralLUTCache::computeSilverReceiverAttenuation(*stock_.material, paperSens, eqEnergy,
+                                                                              cfg.digital_output.callier_blend);
+            digital_anchor_lh_ = {0.0f, 0.0f, 0.0f};
+            std::array<float, 3> unusedAnchor{};
+            computeDigitalAnchorAndGamma(*stock_.material, unpushedStock ? &(*unpushedStock) : nullptr,
+                                         eqEnergy, paperSens, cfg.digital_output.callier_blend,
+                                         unusedAnchor, digital_gamma_);
+        } else {
+            const auto& d65 = illuminantD65Norm();
+            auto recvSens = canonicalDigitalReceiverSens(stock_.material->polarity);
+            lut_film_to_recv_ = lutCache.getOrBuildFilmToReceiverLUT(*stock_.material, recvSens, d65,
+                                                                     {0.0f, 0.0f, 0.0f}, cfg.digital_output.callier_blend);
+            if (!lut_film_to_recv_.valid()) return fail("failed to build DigitalOutput receiver LUT");
+            pin_film_to_recv_ = SpectralLUTCache::ScopedPin(lutCache, lut_film_to_recv_);
+
+            silver_attn_ = SpectralLUTCache::computeSilverReceiverAttenuation(*stock_.material, recvSens, d65,
+                                                                              cfg.digital_output.callier_blend);
+            computeDigitalAnchorAndGamma(*stock_.material, unpushedStock ? &(*unpushedStock) : nullptr,
+                                         d65, recvSens, cfg.digital_output.callier_blend,
+                                         digital_anchor_lh_, digital_gamma_);
+        }
+        prepared_digital_style_ = cfg.digital_output.style;
         prepared_callier_blend_ = cfg.digital_output.callier_blend;
 
         pso_deliver_ = dev.createFullscreenRenderPipeline(
@@ -1590,13 +1682,15 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         if (!nearEq(cfg.direct_view.backlight_kelvin, prepared_backlight_kelvin_) ||
             cfg.direct_view.normalize_to_clear_base != prepared_norm_clear_base_ ||
             cfg.direct_view.adapt_to_d65 != prepared_adapt_d65_ ||
+            cfg.direct_view.adapt_to_midgrey != prepared_adapt_midgrey_ ||
             !nearEq(cfg.direct_view.callier_blend, prepared_callier_blend_)) {
             res.error = "stream DirectView config changed prepare-time illuminant/base normalization without re-preparing";
             return res;
         }
     } else if (prepared_medium_ == SessionMediumKind::DigitalOutput) {
-        if (!nearEq(cfg.digital_output.callier_blend, prepared_callier_blend_)) {
-            res.error = "stream DigitalOutput callier_blend changed without re-preparing";
+        if (!nearEq(cfg.digital_output.callier_blend, prepared_callier_blend_) ||
+            cfg.digital_output.style != prepared_digital_style_) {
+            res.error = "stream DigitalOutput callier_blend or digital style changed without re-preparing";
             return res;
         }
     } else if (prepared_medium_ == SessionMediumKind::TransmissionPrint) {
@@ -1638,10 +1732,11 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
 
     // Upload updated per-frame UBO payloads into ALREADY-ALLOCATED slot buffers (ZERO allocations!)
     float expGain = std::pow(2.0f, cfg.simulate.exposure_ev);
+    const uint32_t expLutGridN = std::max(dev.textureDesc(lut_exposure_).width, 2u);
     UpstreamExposeParamsGPU up{};
     up.width         = width_;
     up.height        = height_;
-    up.lut_grid_n    = 97u;
+    up.lut_grid_n    = expLutGridN;
     up.scene_width   = width_;
     up.scene_height  = height_;
     up.exposure_gain = expGain;
@@ -1662,7 +1757,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         UpstreamExposeParamsGPU hup{};
         hup.width           = halo_base_w_;
         hup.height          = halo_base_h_;
-        hup.lut_grid_n      = 97u;
+        hup.lut_grid_n      = expLutGridN;
         hup.scene_width     = width_;
         hup.scene_height    = height_;
         hup.exposure_gain   = expGain;
@@ -2057,7 +2152,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         if (prepared_medium_ == SessionMediumKind::DigitalOutput &&
             cfg.digital_output.style == DigitalReferenceStyle::AutoLevels) {
             ema_digital_shift_ = solveDigitalAutoLevels(
-                ema_stats_, *stock_.material, &stock_, cfg.digital_output.callier_blend);
+                ema_stats_, *stock_.material, &stock_, ctx_.pack(), cfg.digital_output.callier_blend);
             ema_ev_offset_ = 0.0f;
         } else if (prepared_medium_ == SessionMediumKind::DirectView &&
                    cfg.apply_ema_auto_exposure &&

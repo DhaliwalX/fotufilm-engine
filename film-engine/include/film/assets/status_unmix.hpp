@@ -73,4 +73,19 @@ double unmixMonoVisualDensity(const Spectrum81& unit_silver,
                               const Spectrum81& base_mask,
                               double target_net_visual_d) noexcept;
 
+// Nonlinear broadband transmittance unmix against the canonical synthetic negative reference dyes
+// (1:1 port of DigitalReferenceReceiver.DensityUnmix). Factoring out mean log energy holds the
+// neutral axis exact while damped Gauss-Newton removes broadband Beer-Lambert cross-band compression.
+class DigitalReferenceUnmixer {
+public:
+    explicit DigitalReferenceUnmixer(const std::array<Spectrum81, 3>& paper_sensitivity);
+
+    std::array<float, 3> read(const std::array<float, 3>& relative_log_energy) const noexcept;
+
+private:
+    std::array<std::array<float, 3>, 3> rows_{};
+    std::array<std::array<float, 3>, core::kSpectralBands> dye_{};
+    std::array<std::array<float, 3>, core::kSpectralBands> band_{};
+};
+
 } // namespace film::assets

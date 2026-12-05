@@ -254,6 +254,155 @@ Spectrum81 planckianIlluminantNorm(float kelvin) noexcept {
     return out;
 }
 
+namespace {
+
+constexpr std::array<double, kSpectralBands> kDaylightS0 = {
+    63.4, 64.6, 65.8, 80.3, 94.8, 99.8, 104.8, 105.35,
+    105.9, 101.35, 96.8, 105.35, 113.9, 119.75, 125.6, 125.55,
+    125.5, 123.4, 121.3, 121.3, 121.3, 117.4, 113.5, 113.3,
+    113.1, 111.95, 110.8, 108.65, 106.5, 107.65, 108.8, 107.05,
+    105.3, 104.85, 104.4, 102.2, 100.0, 98.0, 96.0, 95.55,
+    95.1, 92.1, 89.1, 89.8, 90.5, 90.4, 90.3, 89.35,
+    88.4, 86.2, 84.0, 84.55, 85.1, 83.5, 81.9, 82.25,
+    82.6, 83.75, 84.9, 83.1, 81.3, 76.6, 71.9, 73.1,
+    74.3, 75.35, 76.4, 69.85, 63.3, 67.5, 71.7, 74.35,
+    77.0, 71.1, 65.2, 56.45, 47.7, 58.15, 68.6, 66.8,
+    65.0
+};
+
+constexpr std::array<double, kSpectralBands> kDaylightS1 = {
+    38.5, 36.75, 35.0, 39.2, 43.4, 44.85, 46.3, 45.1,
+    43.9, 40.5, 37.1, 36.9, 36.7, 36.3, 35.9, 34.25,
+    32.6, 30.25, 27.9, 26.1, 24.3, 22.2, 20.1, 18.15,
+    16.2, 14.7, 13.2, 10.9, 8.6, 7.35, 6.1, 5.15,
+    4.2, 3.05, 1.9, 0.95, 0.0, -0.8, -1.6, -2.55,
+    -3.5, -3.5, -3.5, -4.65, -5.8, -6.5, -7.2, -7.9,
+    -8.6, -9.05, -9.5, -10.2, -10.9, -10.8, -10.7, -11.35,
+    -12.0, -13.0, -14.0, -13.8, -13.6, -12.8, -12.0, -12.65,
+    -13.3, -13.1, -12.9, -11.75, -10.6, -11.1, -11.6, -11.9,
+    -12.2, -11.2, -10.2, -9.0, -7.8, -9.5, -11.2, -10.8,
+    -10.4
+};
+
+constexpr std::array<double, kSpectralBands> kDaylightS2 = {
+    3.0, 2.1, 1.2, 0.05, -1.1, -0.8, -0.5, -0.6,
+    -0.7, -0.95, -1.2, -1.9, -2.6, -2.75, -2.9, -2.85,
+    -2.8, -2.7, -2.6, -2.6, -2.6, -2.2, -1.8, -1.65,
+    -1.5, -1.4, -1.3, -1.25, -1.2, -1.1, -1.0, -0.75,
+    -0.5, -0.4, -0.3, -0.15, 0.0, 0.1, 0.2, 0.35,
+    0.5, 1.3, 2.1, 2.65, 3.2, 3.65, 4.1, 4.4,
+    4.7, 4.9, 5.1, 5.9, 6.7, 7.0, 7.3, 7.95,
+    8.6, 9.2, 9.8, 10.0, 10.2, 9.25, 8.3, 8.95,
+    9.6, 9.05, 8.5, 7.75, 7.0, 7.3, 7.6, 7.8,
+    8.0, 7.35, 6.7, 5.95, 5.2, 6.3, 7.4, 7.1,
+    6.8
+};
+
+std::array<double, kSpectralBands> planckianAnchored560(double kelvin) noexcept {
+    constexpr double kC2 = 14387769.0;
+    double T = std::clamp(kelvin, 1000.0, 100000.0);
+    std::array<double, kSpectralBands> out{};
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        double wl = static_cast<double>(kSpectralMinNm) + static_cast<double>(i) * static_cast<double>(kSpectralStepNm);
+        out[i] = std::pow(560.0 / wl, 5.0)
+               * (std::exp(kC2 / (560.0 * T)) - 1.0)
+               / (std::exp(kC2 / (wl * T)) - 1.0);
+    }
+    return out;
+}
+
+std::array<double, kSpectralBands> daylightAnchored560(double kelvin) noexcept {
+    double t = std::clamp(kelvin, 4000.0, 25000.0);
+    double x = (t <= 7000.0)
+        ? (0.244063 + 0.09911e3 / t + 2.9678e6 / (t * t) - 4.6070e9 / (t * t * t))
+        : (0.237040 + 0.24748e3 / t + 1.9018e6 / (t * t) - 2.0064e9 / (t * t * t));
+    double y = -3.000 * x * x + 2.870 * x - 0.275;
+    double m = 0.0241 + 0.2562 * x - 0.7341 * y;
+    double m1 = (-1.3515 - 1.7703 * x + 5.9114 * y) / m;
+    double m2 = (0.0300 - 31.4424 * x + 30.0717 * y) / m;
+    std::array<double, kSpectralBands> out{};
+    double anchor = std::max(kDaylightS0[36] + m1 * kDaylightS1[36] + m2 * kDaylightS2[36], 1e-12);
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        double v = kDaylightS0[i] + m1 * kDaylightS1[i] + m2 * kDaylightS2[i];
+        out[i] = std::max(v / anchor, 0.0);
+    }
+    return out;
+}
+
+Spectrum81 normalizeByYBar(const std::array<double, kSpectralBands>& raw) noexcept {
+    Spectrum81 out{};
+    double sumY = 0.0;
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        sumY += raw[i] * static_cast<double>(kCieY[i]);
+    }
+    double inv = (sumY > 1e-18) ? (1.0 / sumY) : 1.0;
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        out[i] = static_cast<float>(raw[i] * inv);
+    }
+    return out;
+}
+
+} // namespace
+
+Spectrum81 illuminantDaylightNorm(float kelvin) noexcept {
+    double T = std::isfinite(kelvin) ? static_cast<double>(kelvin) : 6504.0;
+    return normalizeByYBar(daylightAnchored560(T));
+}
+
+Spectrum81 illuminantAtLocusNorm(float kelvin) noexcept {
+    double T = std::isfinite(kelvin) ? std::clamp(static_cast<double>(kelvin), 1000.0, 25000.0) : 6504.0;
+    if (T <= 4000.0) return normalizeByYBar(planckianAnchored560(T));
+    if (T >= 5000.0) return normalizeByYBar(daylightAnchored560(T));
+    double s = (T - 4000.0) / 1000.0;
+    double mix = s * s * (3.0 - 2.0 * s);
+    auto warm = planckianAnchored560(T);
+    auto cool = daylightAnchored560(T);
+    std::array<double, kSpectralBands> blended{};
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        blended[i] = (1.0 - mix) * warm[i] + mix * cool[i];
+    }
+    return normalizeByYBar(blended);
+}
+
+const std::array<Spectrum81, 3>& digitalReferenceKodakNegativeDyes() noexcept {
+    static const std::array<Spectrum81, 3> dyes = []() {
+        constexpr std::array<double, 3> kCenters = {665.0, 548.0, 445.0};
+        constexpr std::array<double, 3> kWidths  = {64.0,  50.0,  45.0};
+        constexpr double kFloor = 0.035;
+        std::array<std::array<double, kSpectralBands>, 3> raw{};
+        for (size_t c = 0; c < 3; ++c) {
+            for (size_t i = 0; i < kSpectralBands; ++i) {
+                double wl = static_cast<double>(kSpectralMinNm) + static_cast<double>(i) * static_cast<double>(kSpectralStepNm);
+                double z = (wl - kCenters[c]) / kWidths[c];
+                double g = std::exp(-0.5 * z * z) + kFloor;
+                raw[c][i] = std::pow(g, 6.0);
+            }
+        }
+        std::array<Spectrum81, 3> out{};
+        for (size_t i = 0; i < kSpectralBands; ++i) {
+            double sum = std::max(raw[0][i] + raw[1][i] + raw[2][i], 1e-12);
+            for (size_t c = 0; c < 3; ++c) {
+                out[c][i] = static_cast<float>(raw[c][i] / sum);
+            }
+        }
+        return out;
+    }();
+    return dyes;
+}
+
+const Spectrum81& digitalReferenceIlluminant() noexcept {
+    static const Spectrum81 illum = []() {
+        Spectrum81 out{};
+        for (size_t i = 0; i < kSpectralBands; ++i) {
+            double wl = static_cast<double>(kSpectralMinNm) + static_cast<double>(i) * static_cast<double>(kSpectralStepNm);
+            double maskD = 0.20 + 0.30 / (1.0 + std::exp((wl - 535.0) / 18.0));
+            out[i] = static_cast<float>(std::pow(10.0, -maskD));
+        }
+        return out;
+    }();
+    return illum;
+}
+
 Spectrum81 gaussianSpectrum(float center_nm, float fwhm_nm, float peak) noexcept {
     double sigma = std::max(static_cast<double>(fwhm_nm), 1.0) / 2.3548200450309493;
     double invTwoSig2 = 0.5 / (sigma * sigma);
