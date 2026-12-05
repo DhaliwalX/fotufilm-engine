@@ -854,12 +854,15 @@ bool StillSession::deliverDeveloped(const DevelopedFilm& dev,
             RenderRequest req{};
             req.medium         = OutputMediumKind::DigitalOutput;
             req.digital_output = graph.digital_output;
+            if (graph.producer == ProducerKind::Simulate) {
+                req.simulate.bleach_bypass = graph.simulate.bleach_bypass;
+            }
             if (req.digital_output.style == DigitalReferenceStyle::AutoLevels &&
                 dev.material->polarity == FilmPolarity::Negative) {
                 for (int c = 0; c < 3; ++c) {
                     req.digital_output.auto_shift_logh[c] += digital_auto_shift[c];
                 }
-            } else {
+            } else if (req.digital_output.style != DigitalReferenceStyle::CineonLog) {
                 req.digital_output.exposure_ev += solved_ev;
             }
             req.output_grade   = graph.output_grade;
@@ -1421,9 +1424,24 @@ bool StreamSession::prepare(uint32_t width,
             target_format, false);
     } else if (cfg.medium == SessionMediumKind::DigitalOutput) {
         auto unpushedStock = ctx_.pack().resolveFilmStock(stock_.material->id, 0.0f);
+        const bool isCineonLog = (cfg.digital_output.style == DigitalReferenceStyle::CineonLog)
+            && (stock_.material->polarity == FilmPolarity::Negative);
         const bool useDigitalRef = (cfg.digital_output.style != DigitalReferenceStyle::Legacy)
-            && (stock_.material->polarity == FilmPolarity::Negative) && !is_mono_;
-        if (useDigitalRef) {
+            && !isCineonLog && (stock_.material->polarity == FilmPolarity::Negative) && !is_mono_;
+        if (isCineonLog) {
+            const auto& recvSens = smpteRp180TelecineWeights();
+            Spectrum81 eqEnergy{};
+            eqEnergy.fill(1.0f);
+            lut_film_to_recv_ = lutCache.getOrBuildFilmToReceiverLUT(*stock_.material, recvSens, eqEnergy,
+                                                                     {0.0f, 0.0f, 0.0f}, cfg.digital_output.callier_blend);
+            if (!lut_film_to_recv_.valid()) return fail("failed to build CineonLog receiver LUT");
+            pin_film_to_recv_ = SpectralLUTCache::ScopedPin(lutCache, lut_film_to_recv_);
+            silver_attn_ = SpectralLUTCache::computeSilverReceiverAttenuation(*stock_.material, recvSens, eqEnergy,
+                                                                              cfg.digital_output.callier_blend);
+            computeDigitalAnchorAndGamma(*stock_.material, unpushedStock ? &(*unpushedStock) : nullptr,
+                                         eqEnergy, recvSens, cfg.digital_output.callier_blend,
+                                         digital_anchor_lh_, digital_gamma_);
+        } else if (useDigitalRef) {
             std::array<Spectrum81, 3> paperSens = isoStatusMWeights();
             if (auto edge = ctx_.pack().resolveReflectionPaper("ektacolor-edge");
                 edge && !edge->components.empty() && edge->components[0].spectral_sensitivities.size() == 3) {
@@ -2029,9 +2047,16 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             const bool activeDigitalRefStyle = (rawStyleCode != 0u) && (stock_.material->polarity == FilmPolarity::Negative);
             const uint32_t effStyleCode = activeDigitalRefStyle ? rawStyleCode : 0u;
             const bool useGh = cfg.enable_cholesky_gh && cfg.digital_output.enable_cholesky_gh && missGrainVar.active;
+            const float midSilverAdj = (effStyleCode == 4u && cfg.simulate.bleach_bypass > 0.0f &&
+                                        stock_.material->layout == DensityLayout::ColorCMY_Silver)
+                ? (std::clamp(cfg.simulate.bleach_bypass, 0.0f, 1.0f) *
+                   (0.2126f * stock_.material->nominal_midgrey_d[0] +
+                    0.7152f * stock_.material->nominal_midgrey_d[1] +
+                    0.0722f * stock_.material->nominal_midgrey_d[2]))
+                : 0.0f;
             for (int c = 0; c < 3; ++c) {
                 dg.d_max[c]            = stock_.material->nominal_dmax[c];
-                dg.anchor_log_h[c]     = digital_anchor_lh_[c];
+                dg.anchor_log_h[c]     = digital_anchor_lh_[c] - midSilverAdj * silver_attn_[c];
                 dg.silver_recv_attn[c] = silver_attn_[c];
                 if (!activeDigitalRefStyle) {
                     dg.balance_and_grade[c] = cfg.digital_output.cmy_balance_stops[c];

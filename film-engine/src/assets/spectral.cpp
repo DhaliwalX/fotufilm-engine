@@ -553,6 +553,45 @@ const Spectrum81& visualDiffuseWeights() noexcept {
     return w;
 }
 
+const std::array<Spectrum81, 3>& smpteRp180TelecineWeights() noexcept {
+    static const std::array<Spectrum81, 3> w = []() {
+        std::array<Spectrum81, 3> out{};
+        // SMPTE RP 180-1999 Table 1 peak-normalized sensitivities interpolated linearly onto the 5 nm grid (380..780 nm):
+        // R: 610..720 nm (indices 45..69)
+        static constexpr float kRed[] = {
+            0.0005f, 0.0010f, 0.0094f, 0.0177f, 0.0545f, 0.0913f, 0.1568f,
+            0.2223f, 0.3570f, 0.4917f, 0.6592f, 0.8267f, 0.9133f, 1.0000f,
+            0.8969f, 0.7937f, 0.6212f, 0.4487f, 0.3197f, 0.1907f, 0.1330f,
+            0.0752f, 0.0425f, 0.0097f, 0.0049f
+        };
+        // G: 470..590 nm (indices 17..43)
+        static constexpr float kGrn[] = {
+            0.0003f, 0.0005f, 0.0008f, 0.0012f, 0.0030f, 0.0049f, 0.0208f,
+            0.0366f, 0.1540f, 0.2714f, 0.4933f, 0.7152f, 0.8576f, 1.0000f,
+            0.9389f, 0.8779f, 0.6682f, 0.4584f, 0.2950f, 0.1317f, 0.0698f,
+            0.0079f, 0.0052f, 0.0025f, 0.0019f, 0.0013f, 0.0006f
+        };
+        // B: 380..490 nm (indices 0..23)
+        static constexpr float kBlu[] = {
+            0.0052f, 0.0340f, 0.0628f, 0.1160f, 0.1692f, 0.2917f, 0.4141f,
+            0.5883f, 0.7625f, 0.8812f, 1.0000f, 0.9377f, 0.8754f, 0.7133f,
+            0.5512f, 0.4066f, 0.2619f, 0.1847f, 0.1075f, 0.0668f, 0.0262f,
+            0.0140f, 0.0018f, 0.0009f
+        };
+        for (size_t i = 0; i < sizeof(kRed) / sizeof(kRed[0]); ++i) out[0][45 + i] = kRed[i];
+        for (size_t i = 0; i < sizeof(kGrn) / sizeof(kGrn[0]); ++i) out[1][17 + i] = kGrn[i];
+        for (size_t i = 0; i < sizeof(kBlu) / sizeof(kBlu[0]); ++i) out[2][i]      = kBlu[i];
+        for (int c = 0; c < 3; ++c) {
+            double sum = 0.0;
+            for (size_t i = 0; i < kSpectralBands; ++i) sum += static_cast<double>(out[c][i]);
+            double inv = 1.0 / std::max(sum, 1e-18);
+            for (float& x : out[c]) x = static_cast<float>(static_cast<double>(x) * inv);
+        }
+        return out;
+    }();
+    return w;
+}
+
 std::array<double, 3> rec2020ToXYZ(const std::array<double, 3>& rgb) noexcept {
     return {
         0.6369580483 * rgb[0] + 0.1446169036 * rgb[1] + 0.1688809752 * rgb[2],

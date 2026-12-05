@@ -839,7 +839,9 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
     GpuTextureHandle devTex{dev.density_tex.id};
     TextureDesc devDesc = device_.textureDesc(devTex);
     if (td.width == 0 || td.height == 0 || devDesc.width == 0 || devDesc.height == 0) return false;
-    const bool useEffects = req.output_effects.isActive();
+    const bool isCineonDigital = (req.medium == OutputMediumKind::DigitalOutput)
+        && (req.digital_output.style == DigitalReferenceStyle::CineonLog);
+    const bool useEffects = req.output_effects.isActive() && !isCineonDigital;
     if (!useEffects) {
         if (td.width != devDesc.width || td.height != devDesc.height) return false;
     } else {
@@ -899,12 +901,31 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
         if (useEffects) uboMedium = uploadUniform(device_, dvP, "DirectViewUBO");
     } else {
         auto optStock = pack_.resolveFilmStock(mat.id, 0.0f);
+        const bool isCineonLog = (req.digital_output.style == DigitalReferenceStyle::CineonLog)
+            && (mat.polarity == FilmPolarity::Negative);
         const bool useDigitalRef = (req.digital_output.style != DigitalReferenceStyle::Legacy)
-            && (mat.polarity == FilmPolarity::Negative) && !isMono;
+            && !isCineonLog && (mat.polarity == FilmPolarity::Negative) && !isMono;
         std::array<float, 3> anchorLH{0.0f, 0.0f, 0.0f};
         float gamma = 1.0f;
         std::array<float, 3> agAttn{0.0f, 0.0f, 0.0f};
-        if (useDigitalRef) {
+        if (isCineonLog) {
+            const auto& recvSens = smpteRp180TelecineWeights();
+            Spectrum81 eqEnergy{};
+            eqEnergy.fill(1.0f);
+            lutTex = lut_cache_.getOrBuildFilmToReceiverLUT(mat, recvSens, eqEnergy, {0.0f, 0.0f, 0.0f},
+                                                            req.digital_output.callier_blend);
+            if (!lutTex.valid()) return false;
+            lutPin = SpectralLUTCache::ScopedPin(lut_cache_, lutTex);
+            computeDigitalAnchorAndGammaImpl(mat, optStock ? &(*optStock) : nullptr, eqEnergy, recvSens,
+                                             req.digital_output.callier_blend, anchorLH, gamma);
+            agAttn = SpectralLUTCache::computeSilverReceiverAttenuation(mat, recvSens, eqEnergy,
+                                                                        req.digital_output.callier_blend);
+            if (req.simulate.bleach_bypass > 0.0f && mat.layout == DensityLayout::ColorCMY_Silver) {
+                const float midSilver = std::clamp(req.simulate.bleach_bypass, 0.0f, 1.0f) *
+                    (0.2126f * mat.nominal_midgrey_d[0] + 0.7152f * mat.nominal_midgrey_d[1] + 0.0722f * mat.nominal_midgrey_d[2]);
+                for (int c = 0; c < 3; ++c) anchorLH[c] -= midSilver * agAttn[c];
+            }
+        } else if (useDigitalRef) {
             std::array<Spectrum81, 3> paperSens = isoStatusMWeights();
             if (auto edge = pack_.resolveReflectionPaper("ektacolor-edge");
                 edge && !edge->components.empty() && edge->components[0].spectral_sensitivities.size() == 3) {

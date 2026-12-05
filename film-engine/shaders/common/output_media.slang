@@ -129,6 +129,16 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
     }
 
     int style = int(round(p.hdr_and_gh.w));
+    if (style == 4) {
+        // Kodak Cineon Log printing-density code values (SMPTE RP 180):
+        // LAD mid-grey = 445 / 1023, 0.002 D per 10-bit code value (500 codes / D), unclipped.
+        float3 densityAboveGrey = -(logH - p.anchor_log_h.xyz);
+        float3 sig = (float3(445.0f) + densityAboveGrey * 500.0f) * (1.0f / 1023.0f);
+        if (p.d_max.w > 0.5f) {
+            sig = float3(sig.y);
+        }
+        return sig;
+    }
     if (style >= 1 && p.polarity == 0u) {
         // Digital Reference Styles: 1 = Reference Exposure, 2 = Graded Print, 3 = Auto Levels.
         // relRead: 0 at mid-grey, +baseRead at unexposed film base, negative in highlights.

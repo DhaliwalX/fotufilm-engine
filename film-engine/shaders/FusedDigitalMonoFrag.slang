@@ -15,6 +15,9 @@ float4 fusedDigitalMonoFrag(float4 svPos : SV_Position) : SV_Target0
     if (px.x >= gParams.width || px.y >= gParams.height) return float4(0.0f, 0.0f, 0.0f, 1.0f);
     float dm = gDevelopedMono.Load(int3(int(px.x), int(px.y), 0));
     float3 lin = evaluateDigitalOutputLinear(float4(dm, 0.0f, 0.0f, 0.0f), gReceiverLut, gParams);
+    if (int(round(gParams.hdr_and_gh.w)) == 4) {
+        return float4(lin, 1.0f);
+    }
     lin = applyPointwiseOutputGrade(lin, gParams.grade);
     float3 disp = applyDisplayTransform(lin, gParams.display, px);
     return float4(disp, 1.0f);

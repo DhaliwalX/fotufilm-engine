@@ -125,6 +125,9 @@ int main(int argc, char** argv) {
     const auto edges = spectralLocusHullEdges();
     const auto statusM = isoStatusMWeights();
     const auto statusA = isoStatusAWeights();
+    const auto telecine = smpteRp180TelecineWeights();
+    Spectrum81 eqEnergy{};
+    eqEnergy.fill(1.0f);
 
     os << "{\"version\":1,\"shared\":{";
     os << "\"cie_x\":"; writeFloatArray(os, cieX.data(), kSpectralBands);
@@ -146,6 +149,8 @@ int main(int argc, char** argv) {
     for (int c = 0; c < 3; ++c) { if (c) os << ','; writeFloatArray(os, statusM[c].data(), kSpectralBands); }
     os << "],\"status_a\":[";
     for (int c = 0; c < 3; ++c) { if (c) os << ','; writeFloatArray(os, statusA[c].data(), kSpectralBands); }
+    os << "],\"telecine_rp180\":[";
+    for (int c = 0; c < 3; ++c) { if (c) os << ','; writeFloatArray(os, telecine[c].data(), kSpectralBands); }
     os << "]},\"stocks\":{";
 
     auto stockIds = pack.listFilmStockIds();
@@ -166,6 +171,10 @@ int main(int argc, char** argv) {
         computeDigitalAnchorAndGamma(mat, &s, d65, recvSens, 0.0f, anchorLH, digitalGamma);
         auto silverRecv = SpectralLUTCache::computeSilverReceiverAttenuation(mat, recvSens, d65, 0.0f);
         auto silverXyz  = SpectralLUTCache::computeSilverXYZAttenuation(mat, d65, 0.0f);
+        std::array<float, 3> cineonAnchorLH{0.0f, 0.0f, 0.0f};
+        float unusedCineonGamma = 1.0f;
+        computeDigitalAnchorAndGamma(mat, &s, eqEnergy, telecine, 0.0f, cineonAnchorLH, unusedCineonGamma);
+        auto cineonSilverRecv = SpectralLUTCache::computeSilverReceiverAttenuation(mat, telecine, eqEnergy, 0.0f);
 
         if (!first) os << ',';
         first = false;
@@ -206,6 +215,8 @@ int main(int argc, char** argv) {
         os << ",\"digital_gamma\":" << digitalGamma;
         os << ",\"silver_recv_attn\":"; writeFloatArray(os, silverRecv.data(), 3);
         os << ",\"silver_xyz_attn\":"; writeFloatArray(os, silverXyz.data(), 3);
+        os << ",\"cineon_anchor_log_h\":"; writeFloatArray(os, cineonAnchorLH.data(), 3);
+        os << ",\"cineon_silver_recv_attn\":"; writeFloatArray(os, cineonSilverRecv.data(), 3);
         os << '}';
     }
 

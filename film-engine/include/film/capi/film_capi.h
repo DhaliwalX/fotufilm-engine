@@ -96,7 +96,8 @@ typedef enum ff_digital_reference_style {
     FF_DIGITAL_STYLE_LEGACY             = 0,
     FF_DIGITAL_STYLE_REFERENCE_EXPOSURE = 1,
     FF_DIGITAL_STYLE_GRADED_PRINT       = 2,
-    FF_DIGITAL_STYLE_AUTO_LEVELS        = 3
+    FF_DIGITAL_STYLE_AUTO_LEVELS        = 3,
+    FF_DIGITAL_STYLE_CINEON_LOG         = 4
 } ff_digital_reference_style_t;
 
 typedef enum ff_surface_finish {

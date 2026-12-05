@@ -82,6 +82,10 @@ const std::array<Spectrum81, 3>& isoStatusMWeights() noexcept;
 // normalized so sum_i W[i] == 1.0.
 const Spectrum81& visualDiffuseWeights() noexcept;
 
+// SMPTE RP 180-1999 Table 1 telecine / Cineon printing-density receiver sensitivities
+// (peaks at 670/530/430 nm), normalized so sum_i W_c[i] == 1.0 per channel (Red=0, Green=1, Blue=2).
+const std::array<Spectrum81, 3>& smpteRp180TelecineWeights() noexcept;
+
 // Standard 3x3 color matrices (Rec.2020 <-> XYZ <-> AP0-D65, plus Bradford chromatic adaptation)
 std::array<double, 3> rec2020ToXYZ(const std::array<double, 3>& rgb) noexcept;
 std::array<double, 3> xyzToRec2020(const std::array<double, 3>& xyz) noexcept;

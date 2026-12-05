@@ -719,10 +719,13 @@ def import_film_stock(stock_json, silver_unit,
                 "adjacency_radius_mm": adj_rad,
             })
 
+        # Published B&W sensitometry curves are calibrated in diffuse visual density
+        # (matching SpectralGrid.dyes(family: .monochrome) where sum of 3x(1/3) == 1.0).
+        mono_unit = [1.0] * kSpectralBands
         dye_sets.append({
             "id": f"dyes_{sid}",
             "polarity": "Negative",
-            "unit_dyes": [sampled_curve(silver_unit)],
+            "unit_dyes": [sampled_curve(mono_unit)],
             "callier_q": [1.42],
         })
         base_supports.append({
@@ -1379,7 +1382,7 @@ def build_pack_json(stocks_dir: Path | None,
         hp5_mg_d = max(0.0, eval_curve_spec(hp5_c0, 0.0) - hp5_dmin)
     else:
         hp5_dmin, hp5_mg_d = 0.18, 0.85
-    hp5_mg_trans = [10.0 ** (-(hp5_dmin + hp5_mg_d * silver_unit[w])) for w in range(kSpectralBands)]
+    hp5_mg_trans = [10.0 ** (-(hp5_dmin + hp5_mg_d)) for _ in range(kSpectralBands)]
     e_soft_mg = sum(t3200_norm[w] * hp5_mg_trans[w] * vc_soft_sens[w] for w in range(kSpectralBands))
     e_hard_mg = sum(t3200_norm[w] * hp5_mg_trans[w] * vc_hard_sens[w] for w in range(kSpectralBands))
     lh_soft_mg = math.log10(max(e_soft_mg, 1e-12))

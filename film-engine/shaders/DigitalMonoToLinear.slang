@@ -15,6 +15,8 @@ void digitalMonoToLinear(uint3 tid : SV_DispatchThreadID)
     if (tid.x >= gParams.width || tid.y >= gParams.height) return;
     float d = gDevelopedMono.Load(int3(int(tid.x), int(tid.y), 0));
     float3 lin = evaluateDigitalOutputLinear(float4(d, d, d, 0.0f), gReceiverLut, gParams);
-    lin = applyPointwiseOutputGrade(lin, gParams.grade);
+    if (int(round(gParams.hdr_and_gh.w)) != 4) {
+        lin = applyPointwiseOutputGrade(lin, gParams.grade);
+    }
     gLinearOut.Store(tid.xy, float4(lin, 1.0f));
 }

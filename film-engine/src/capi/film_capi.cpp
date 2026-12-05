@@ -336,8 +336,8 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
         g.paper_color.dichroic_cmy[c]              = d.dichroic_cmy[c];
         g.digital_output.cmy_balance_stops[c]      = d.dichroic_cmy[c];
     }
-    if (d.digital_reference_style > static_cast<uint32_t>(FF_DIGITAL_STYLE_AUTO_LEVELS)) {
-        err = "Invalid digital_reference_style (must be 0..3)";
+    if (d.digital_reference_style > static_cast<uint32_t>(FF_DIGITAL_STYLE_CINEON_LOG)) {
+        err = "Invalid digital_reference_style (must be 0..4)";
         return false;
     }
     const auto digitalStyle = static_cast<film::graph::DigitalReferenceStyle>(d.digital_reference_style);
@@ -457,6 +457,25 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
     g.display.dither_bits       = d.display_dither_bits;
     g.finishing.border_fraction = d.finishing_border_fraction;
     for (int c = 0; c < 3; ++c) g.finishing.border_color[c] = d.finishing_border_rgb[c];
+
+    if (g.medium == film::session::SessionMediumKind::DigitalOutput &&
+        digitalStyle == film::graph::DigitalReferenceStyle::CineonLog) {
+        // Cineon Log delivers ungraded RP-180 printing-density code values; timing, grade,
+        // print correction, detail holds, effects, and display encoding cannot move them.
+        g.auto_expose                    = false;
+        g.simulate.print_correction      = 0.0f;
+        g.digital_output.exposure_ev     = 0.0f;
+        g.digital_output.cmy_balance_stops = {0.0f, 0.0f, 0.0f};
+        g.digital_output.shadow_detail   = 0.0f;
+        g.digital_output.highlight_detail = 0.0f;
+        g.output_grade                   = {};
+        g.output_effects                 = {};
+        g.finishing                      = {};
+        g.display.gamut                  = film::graph::DisplayGamut::Rec2020;
+        g.display.transfer               = film::graph::DisplayTransfer::Linear;
+        g.display.dither_bits            = 0;
+        g.display.white_scale            = 1.0f;
+    }
     return true;
 }
 
@@ -572,8 +591,8 @@ bool translateStream(const ff_stream_desc_t& d, film::session::StreamConfig& sc,
         sc.paper_color.dichroic_cmy[c]              = d.dichroic_cmy[c];
         sc.digital_output.cmy_balance_stops[c]      = d.dichroic_cmy[c];
     }
-    if (d.digital_reference_style > static_cast<uint32_t>(FF_DIGITAL_STYLE_AUTO_LEVELS)) {
-        err = "Invalid digital_reference_style (must be 0..3)";
+    if (d.digital_reference_style > static_cast<uint32_t>(FF_DIGITAL_STYLE_CINEON_LOG)) {
+        err = "Invalid digital_reference_style (must be 0..4)";
         return false;
     }
     const auto streamDigitalStyle = static_cast<film::graph::DigitalReferenceStyle>(d.digital_reference_style);
@@ -669,6 +688,22 @@ bool translateStream(const ff_stream_desc_t& d, film::session::StreamConfig& sc,
     sc.ema_alpha               = (d.ema_alpha > 0.0f) ? d.ema_alpha : 0.20f;
     sc.apply_ema_auto_exposure = (d.apply_ema_auto_exposure != 0);
     sc.ofx_io_flags            = ((d.ofx_premultiplied != 0) ? 1u : 0u) | ((d.ofx_fit_gamut != 0) ? 2u : 0u);
+
+    if (sc.medium == film::session::SessionMediumKind::DigitalOutput &&
+        streamDigitalStyle == film::graph::DigitalReferenceStyle::CineonLog) {
+        sc.simulate.print_correction       = 0.0f;
+        sc.digital_output.exposure_ev      = 0.0f;
+        sc.digital_output.cmy_balance_stops = {0.0f, 0.0f, 0.0f};
+        sc.digital_output.shadow_detail    = 0.0f;
+        sc.digital_output.highlight_detail = 0.0f;
+        sc.output_grade                    = {};
+        sc.enable_temporal_stats           = false;
+        sc.apply_ema_auto_exposure         = false;
+        sc.display.gamut                   = film::graph::DisplayGamut::Rec2020;
+        sc.display.transfer                = film::graph::DisplayTransfer::Linear;
+        sc.display.dither_bits             = 0;
+        sc.display.white_scale             = 1.0f;
+    }
     return true;
 }
 

@@ -127,6 +127,7 @@ enum class DigitalReferenceStyle : uint32_t {
     ReferenceExposure = 1,
     GradedPrint       = 2,
     AutoLevels        = 3,
+    CineonLog         = 4,
 };
 
 struct DigitalOutputControls {

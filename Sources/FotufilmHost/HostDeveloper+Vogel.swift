@@ -107,11 +107,7 @@ final class VogelMetalDeveloper: HostDeveloper {
         }
 
         let paper = options.paper(for: stock)
-        if paper == .cineonLog {
-            throw HostEngine.Failure(
-                description: "Vogel engine does not support Cineon Log code-value output yet; switch to Halide in Settings."
-            )
-        }
+        let isCineonLog = (paper == .cineonLog)
 
         lock.lock()
         defer { lock.unlock() }
@@ -236,7 +232,7 @@ final class VogelMetalDeveloper: HostDeveloper {
 
         // Ageing (expiredYears) & long-exposure reciprocity failure (shutterSeconds) curve shifts/fog.
         let (curveShift, curveFog, expiredGrainMult) = Self.curveShiftsAndFog(stock: stock, options: options)
-        let safePrintCorrection = min(max(Self.finite(options.printCorrection), 0), 1)
+        let safePrintCorrection: Float = isCineonLog ? 0.0 : min(max(Self.finite(options.printCorrection), 0), 1)
 
         // Extended grain, mottle, and FilmGrain.Look controls.
         let mottleShareOverride: Float = options.grainMottleShare.map { min(max(Self.finite($0), 0), 0.9) } ?? -1.0
@@ -342,10 +338,11 @@ final class VogelMetalDeveloper: HostDeveloper {
         let gradeContrast = Self.finite(labContrastDelta)
         let gradeSat = Self.finite(labSatDelta)
         let packedGrade = Self.packedColorGrade(options.grade, space: options.gradeSpace)
-        let enableGrade: Int32 = (packedGrade.mode != 0
+        let enableGrade: Int32 = isCineonLog ? 0 : ((packedGrade.mode != 0
             || abs(gradeContrast) > 1e-4
-            || abs(gradeSat) > 1e-4) ? 1 : 0
-        let transfer: ff_display_transfer_t = encode ? FF_TRANSFER_SRGB : FF_TRANSFER_LINEAR
+            || abs(gradeSat) > 1e-4) ? 1 : 0)
+        let displayGamut: ff_display_gamut_t = isCineonLog ? FF_GAMUT_REC2020 : FF_GAMUT_DISPLAY_P3
+        let transfer: ff_display_transfer_t = (encode && !isCineonLog) ? FF_TRANSFER_SRGB : FF_TRANSFER_LINEAR
 
         let digitalStyle: UInt32 = Self.digitalReferenceStyle(paper: paper, style: options.digitalReference)
         let safeScreenGrade = Self.finite(options.screenGrade, fallback: 2.0)
@@ -375,9 +372,9 @@ final class VogelMetalDeveloper: HostDeveloper {
             // W3: Host computes per-frame seed from options.seed + pace.frameIndex; keep engine
             // from advancing its internal counter so paused frames never reshuffle grain on edits.
             sdesc.freeze_grain = 1
-            sdesc.enable_temporal_stats = isAutoLevels ? 1 : 0
-            sdesc.apply_ema_auto_exposure = (isAutoLevels && stock.isReversal) ? 1 : 0
-            sdesc.display_gamut = FF_GAMUT_DISPLAY_P3
+            sdesc.enable_temporal_stats = (isAutoLevels && !isCineonLog) ? 1 : 0
+            sdesc.apply_ema_auto_exposure = (isAutoLevels && stock.isReversal && !isCineonLog) ? 1 : 0
+            sdesc.display_gamut = displayGamut
             sdesc.display_transfer = transfer
             sdesc.gate_width_mm = gateWidthMM
             sdesc.gate_height_mm = gateHeightMM
@@ -486,7 +483,7 @@ final class VogelMetalDeveloper: HostDeveloper {
             gdesc.dichroic_cmy = effectiveCMY
             gdesc.digital_paper_grade = digitalPaperGrade
             gdesc.digital_reference_style = digitalStyle
-            gdesc.auto_expose = isAutoLevels ? 1 : 0
+            gdesc.auto_expose = (isAutoLevels && !isCineonLog) ? 1 : 0
             gdesc.enable_output_grade = enableGrade
             gdesc.grade_exposure_ev = 0.0
             gdesc.grade_contrast = gradeContrast
@@ -502,7 +499,7 @@ final class VogelMetalDeveloper: HostDeveloper {
             gdesc.scene_shadows = sceneShadows
             gdesc.scene_saturation_offset = sceneSatOffset
             gdesc.scene_vibrance = sceneVibrance
-            gdesc.display_gamut = FF_GAMUT_DISPLAY_P3
+            gdesc.display_gamut = displayGamut
             gdesc.display_transfer = transfer
             gdesc.display_dither_bits = 0
             gdesc.gate_width_mm = gateWidthMM
@@ -631,11 +628,7 @@ final class VogelMetalDeveloper: HostDeveloper {
             throw HostEngine.Failure(description: "Cancelled.", cancelled: true)
         }
         let paper = options.paper(for: stock)
-        if paper == .cineonLog {
-            throw HostEngine.Failure(
-                description: "Vogel engine does not support Cineon Log scan output yet; switch to Halide in Settings."
-            )
-        }
+        let isCineonLog = (paper == .cineonLog)
 
         let count = width * height
         var scanRGBA = [Float](repeating: 0, count: count * 4)
@@ -732,9 +725,10 @@ final class VogelMetalDeveloper: HostDeveloper {
 
         // W8: NegativeScanPrint moves highlights/shadows/saturation/vibrance/fallback-gains into
         // options.printFinish, which runs on linear Display P3 BEFORE options.grade (matching Frame.h).
-        let hasPrintFinish = !options.printFinish.isNeutral
+        // Cineon Log delivers ungraded code values, so printFinish and grade must never touch it.
+        let hasPrintFinish = !isCineonLog && !options.printFinish.isNeutral
         let scanGrade = Self.packedColorGrade(options.grade, space: options.gradeSpace)
-        if !hasPrintFinish {
+        if !isCineonLog && !hasPrintFinish {
             gdesc.grade_mode = scanGrade.mode
             gdesc.grade_lift_rgb = scanGrade.lift
             gdesc.grade_gamma_rgb = scanGrade.gamma
@@ -752,9 +746,9 @@ final class VogelMetalDeveloper: HostDeveloper {
         gdesc.digital_paper_grade = (scanDigitalStyle == UInt32(FF_DIGITAL_STYLE_LEGACY.rawValue))
             ? max(0.25, Self.finite(options.screenGrade, fallback: 2.0) / 2.0)
             : min(max(Self.finite(options.screenGrade, fallback: 2.0), 0.0), 5.0)
-        gdesc.auto_expose = (scanDigitalStyle == UInt32(FF_DIGITAL_STYLE_AUTO_LEVELS.rawValue)
-                             || scanDigitalStyle == UInt32(FF_DIGITAL_STYLE_LEGACY.rawValue)) ? 1 : 0
-        gdesc.display_gamut = FF_GAMUT_DISPLAY_P3
+        gdesc.auto_expose = (!isCineonLog && (scanDigitalStyle == UInt32(FF_DIGITAL_STYLE_AUTO_LEVELS.rawValue)
+                             || scanDigitalStyle == UInt32(FF_DIGITAL_STYLE_LEGACY.rawValue))) ? 1 : 0
+        gdesc.display_gamut = isCineonLog ? FF_GAMUT_REC2020 : FF_GAMUT_DISPLAY_P3
         gdesc.display_transfer = FF_TRANSFER_LINEAR
 
         var stillRes = ff_still_render_result_t()
@@ -968,6 +962,8 @@ final class VogelMetalDeveloper: HostDeveloper {
             }
         case .labScan:
             return UInt32(FF_DIGITAL_STYLE_AUTO_LEVELS.rawValue)
+        case .cineonLog:
+            return UInt32(FF_DIGITAL_STYLE_CINEON_LOG.rawValue)
         case .telecine:
             return UInt32(FF_DIGITAL_STYLE_GRADED_PRINT.rawValue)
         default:
@@ -1159,17 +1155,13 @@ final class VogelMetalDeveloper: HostDeveloper {
             return try requireColorPaper("ilfochrome-cps-1k", ctx: ctx)
         case .ilfochromeCLM1K:
             return try requireColorPaper("ilfochrome-clm-1k", ctx: ctx)
-        case .screen, .labScan, .telecine:
+        case .screen, .labScan, .telecine, .cineonLog:
             if stock.isReversal {
                 return (FF_MEDIUM_DIRECT_VIEW, nil)
             }
             return (FF_MEDIUM_DIGITAL_OUTPUT, nil)
         case .negative:
             return (FF_MEDIUM_DIRECT_VIEW, nil)
-        case .cineonLog:
-            throw HostEngine.Failure(
-                description: "Vogel engine does not support Cineon Log code-value output yet; switch to Halide in Settings."
-            )
         }
     }
 

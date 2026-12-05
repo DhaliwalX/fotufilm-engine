@@ -726,6 +726,7 @@ function meterDigitalAutoLevels(sceneF32, width, height, stock, sh, exposureEv, 
 }
 
 function resolveDigitalStyleCode(mediumId, digitalReference) {
+  if (mediumId === "cineon-log") return 4;
   if (mediumId === "lab-scan") return 3;
   if (mediumId === "telecine") return 2;
   if (digitalReference === "reference-exposure") return 1;
@@ -1379,11 +1380,6 @@ export class VogelWebGpuDeveloper {
   }
 
   _resolveMedium(stock, mediumId) {
-    if (mediumId === "cineon-log") {
-      throw new Error(
-        "Vogel WebGPU does not support Cineon Log code-value output (no fallback to CPU).",
-      );
-    }
     if (mediumId === "negative") {
       return { kind: "direct", id: null };
     }
@@ -1410,7 +1406,7 @@ export class VogelWebGpuDeveloper {
       return { kind: "digital", id: null };
     }
 
-    if (mediumId === "screen" || mediumId === "lab-scan" || mediumId === "telecine") {
+    if (mediumId === "screen" || mediumId === "lab-scan" || mediumId === "telecine" || mediumId === "cineon-log") {
       return stock.polarity === 1 ? { kind: "direct", id: null } : { kind: "digital", id: null };
     }
 
@@ -1538,11 +1534,12 @@ export class VogelWebGpuDeveloper {
 
     const texExpLut = await this._getOrBuildExposureLut(stock);
 
+    const isCineonLog = mediumId === "cineon-log" && stock.polarity === 0;
     const profile = controls.profile || {};
     const pushStops = Number.isFinite(profile.push) ? profile.push : (controls.push ?? 0);
     const expiredYears = clamp(profile.expired ?? controls.expired ?? 0, 0, 100);
     const shutterSec = Number(profile.shutter ?? controls.shutter ?? 0) || 0;
-    const printCorrection = clamp(profile.printCorrection ?? controls.printCorrection ?? 0, 0, 1);
+    const printCorrection = isCineonLog ? 0 : clamp(profile.printCorrection ?? controls.printCorrection ?? 0, 0, 1);
 
     const curveShift = [0, 0, 0];
     const curveFog = [0, 0, 0];
@@ -1598,8 +1595,9 @@ export class VogelWebGpuDeveloper {
     const isDigitalScreen =
       medium.kind === "digital" ||
       (medium.kind === "direct" && stock.polarity === 1 && mediumId !== "negative");
+    const effectiveDigitalMediumId = (mediumId === "cineon-log" && stock.polarity === 1) ? "screen" : mediumId;
     const digitalStyleCode = isDigitalScreen
-      ? resolveDigitalStyleCode(mediumId, digitalReference)
+      ? resolveDigitalStyleCode(effectiveDigitalMediumId, digitalReference)
       : 0;
 
     // Resolve enlarger Callier blend, optical printer lamp, and print viewing light.
@@ -1641,15 +1639,29 @@ export class VogelWebGpuDeveloper {
         { normalizeClearBase: normClearBase },
       );
     } else if (medium.kind === "digital") {
-      const recvSens = stock.polarity === 1 ? sh.status_a : sh.status_m;
-      lutFilmToRecv = await this._getOrBuildFilmToReceiverLut(
-        `dig:${stock.id}`,
-        stock,
-        recvSens,
-        sh.d65,
-        [0, 0, 0],
-        0.0,
-      );
+      if (isCineonLog) {
+        const recvSens = sh.telecine_rp180;
+        const eqEnergy = new Array(SPECTRAL_BANDS).fill(1.0);
+        lutFilmToRecv = await this._getOrBuildFilmToReceiverLut(
+          `cineon:${stock.id}`,
+          stock,
+          recvSens,
+          eqEnergy,
+          [0, 0, 0],
+          0.0,
+        );
+        silverRecvAttn = stock.cineon_silver_recv_attn || computeSilverRecvAttn(stock, recvSens, eqEnergy);
+      } else {
+        const recvSens = stock.polarity === 1 ? sh.status_a : sh.status_m;
+        lutFilmToRecv = await this._getOrBuildFilmToReceiverLut(
+          `dig:${stock.id}`,
+          stock,
+          recvSens,
+          sh.d65,
+          [0, 0, 0],
+          0.0,
+        );
+      }
     } else if (medium.kind === "print") {
       printOrPaper = this.catalog.prints[medium.id];
       const baseTiming = computeSourceToPrintTiming(stock, printOrPaper.sens, sh.t3200, 0.0);
@@ -2126,38 +2138,83 @@ export class VogelWebGpuDeveloper {
       u[2] = 33;
       u[3] = stock.polarity;
       f.set([stock.d_max[0], stock.d_max[1], stock.d_max[2], isMono ? 1.0 : 0.0], 4);
-      f.set([
-        stock.digital_anchor_log_h[0],
-        stock.digital_anchor_log_h[1],
-        stock.digital_anchor_log_h[2],
-        stock.digital_gamma,
-      ], 8);
-      f.set([silverRecvAttn[0], silverRecvAttn[1], silverRecvAttn[2], 0], 12);
-      if (digitalStyleCode === 0) {
-        f.set([screenCMY[0], screenCMY[1], screenCMY[2], screenEv], 16);
-        f.set([Math.max(0.25, rawGrade * 0.5), 0.65, 0.15, 0.0], 20);
+      if (isCineonLog) {
+        const baseAnchor = stock.cineon_anchor_log_h || stock.digital_anchor_log_h;
+        let anchor = [baseAnchor[0], baseAnchor[1], baseAnchor[2]];
+        if (hasCustomCurve) {
+          const pushGamma = Math.pow(2, clamp(pushStops, -2, 3) * 0.14);
+          const pushSpeedLogH = clamp(pushStops, -2, 3) * 0.16 * LOG10_2;
+          const lo = stock.hd_logh_min;
+          const mgD = [0, 0, 0];
+          for (let c = 0; c < 3; c++) {
+            const ch = isMono ? 0 : c;
+            const raw = evalHdCurve(stock, ch, -curveShift[ch] + pushSpeedLogH);
+            const d0 = evalHdCurve(stock, ch, lo);
+            mgD[c] = (pushStops !== 0 ? d0 + (raw - d0) * pushGamma : raw) + curveFog[ch];
+          }
+          const recvSens = sh.telecine_rp180;
+          for (let c = 0; c < 3; c++) {
+            let e = 0;
+            for (let w = 0; w < SPECTRAL_BANDS; w++) {
+              let D = stock.base_mask[w];
+              if (isMono) {
+                D += mgD[0] * stock.unit_dyes[0][w];
+              } else {
+                D += mgD[0] * stock.unit_dyes[0][w] + mgD[1] * stock.unit_dyes[1][w] + mgD[2] * stock.unit_dyes[2][w];
+              }
+              e += Math.exp(-D * LN10) * recvSens[c][w];
+            }
+            anchor[c] = Math.log10(Math.max(e, 1e-12));
+          }
+        }
+        if (bleachBypass > 0 && !isMono && stock.midgrey_d) {
+          const midSilver = bleachBypass * (0.2126 * stock.midgrey_d[0] + 0.7152 * stock.midgrey_d[1] + 0.0722 * stock.midgrey_d[2]);
+          for (let c = 0; c < 3; c++) anchor[c] -= midSilver * silverRecvAttn[c];
+        }
+        f.set([anchor[0], anchor[1], anchor[2], 1.0], 8);
+        f.set([silverRecvAttn[0], silverRecvAttn[1], silverRecvAttn[2], 0], 12);
+        f.set([0, 0, 0, 0], 16);
+        f.set([1.0, 0.0, 0.0, 0.0], 20);
+        f.set([0.0, 0.0, 0.0, 4], 24);
+        f.set([1, 0, 0, 0], 28);
+        f.set([0, 1, 0, 0], 32);
+        f.set([0, 0, 1, 0], 36);
+        writeOutputGrade(u, f, 416, {}, 0, 0);
+        writeDisplayParams(u, f, 576, { gamutMode: 2, transferMode: 2, ditherBits: 0, originX: roiX, originY: roiY });
       } else {
         f.set([
-          screenCMY[0] * 0.30 + autoMeter.shift[0],
-          screenCMY[1] * 0.30 + autoMeter.shift[1],
-          screenCMY[2] * 0.30 + autoMeter.shift[2],
-          screenEv,
-        ], 16);
-        f.set([rawGrade, 0.65, 0.15, 0.0], 20);
+          stock.digital_anchor_log_h[0],
+          stock.digital_anchor_log_h[1],
+          stock.digital_anchor_log_h[2],
+          stock.digital_gamma,
+        ], 8);
+        f.set([silverRecvAttn[0], silverRecvAttn[1], silverRecvAttn[2], 0], 12);
+        if (digitalStyleCode === 0) {
+          f.set([screenCMY[0], screenCMY[1], screenCMY[2], screenEv], 16);
+          f.set([Math.max(0.25, rawGrade * 0.5), 0.65, 0.15, 0.0], 20);
+        } else {
+          f.set([
+            screenCMY[0] * 0.30 + autoMeter.shift[0],
+            screenCMY[1] * 0.30 + autoMeter.shift[1],
+            screenCMY[2] * 0.30 + autoMeter.shift[2],
+            screenEv,
+          ], 16);
+          f.set([rawGrade, 0.65, 0.15, 0.0], 20);
+        }
+        f.set([0.0, 0.0, 0.0, digitalStyleCode], 24);
+        if (isMono) {
+          f.set([1, 0, 0, shadowDetail], 28);
+          f.set([0, 1, 0, highlightDetail], 32);
+          f.set([0, 0, 1, 0], 36);
+        } else {
+          // Calibrated Display P3 receiver -> working linear Rec.2020 (matches render_graph.cpp)
+          f.set([0.753833, 0.1985974, 0.0475696, shadowDetail], 28);
+          f.set([0.0457438, 0.9417772, 0.0124789, highlightDetail], 32);
+          f.set([-0.0012103, 0.0176017, 0.9836086, 0], 36);
+        }
+        writeOutputGrade(u, f, 416, controls, labContrastDelta, labSatDelta);
+        writeDisplayParams(u, f, 576, displayInfo);
       }
-      f.set([0.0, 0.0, 0.0, digitalStyleCode], 24);
-      if (isMono) {
-        f.set([1, 0, 0, shadowDetail], 28);
-        f.set([0, 1, 0, highlightDetail], 32);
-        f.set([0, 0, 1, 0], 36);
-      } else {
-        // Calibrated Display P3 receiver -> working linear Rec.2020 (matches render_graph.cpp)
-        f.set([0.753833, 0.1985974, 0.0475696, shadowDetail], 28);
-        f.set([0.0457438, 0.9417772, 0.0124789, highlightDetail], 32);
-        f.set([-0.0012103, 0.0176017, 0.9836086, 0], 36);
-      }
-      writeOutputGrade(u, f, 416, controls, labContrastDelta, labSatDelta);
-      writeDisplayParams(u, f, 576, displayInfo);
       uboDeliver = mkUbo(ab, "DigitalOutUbo");
     } else {
       deliverStem = isMono ? "fused_print_display_mono_frag" : "fused_print_display_frag";

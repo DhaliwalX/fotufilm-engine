@@ -144,23 +144,10 @@ final class VogelDeveloperTests: XCTestCase {
         let scene = makeTestScene(width: width, height: height)
         let stock = try XCTUnwrap(engine.stock("portra400"))
 
-        // Cineon Log is not supported on Vogel -> MUST throw (never silently fall back to Halide).
-        var cineonOpts = FotufilmEngine.Options()
-        cineonOpts.paper = .cineonLog
-        var out = [UInt8](repeating: 0, count: width * height * 4)
-        XCTAssertThrowsError(try out.withUnsafeMutableBytes { buf in
-            try engine.develop(
-                scene, width: width, height: height, film: stock, options: cineonOpts,
-                into: .init(maxEdge: 0, format: .rgba8DisplayP3, pixels: buf.baseAddress!,
-                            rowBytes: width * 4, capacity: buf.count)
-            )
-        }) { err in
-            XCTAssertTrue(String(describing: err).contains("Cineon Log"))
-        }
-
         // Pipeline walk non-.full stage -> MUST throw (never silently fall back to Halide).
         var stageOpts = FotufilmEngine.Options()
         stageOpts.stage = .negative
+        var out = [UInt8](repeating: 0, count: width * height * 4)
         XCTAssertThrowsError(try out.withUnsafeMutableBytes { buf in
             try engine.develop(
                 scene, width: width, height: height, film: stock, options: stageOpts,
@@ -170,6 +157,151 @@ final class VogelDeveloperTests: XCTestCase {
         }) { err in
             XCTAssertTrue(String(describing: err).contains("full-pipeline"))
         }
+    }
+
+    func testCineonLogParityWithHalideAndDPXExport() throws {
+        let engine = try HostEngine()
+        let stops: [Float] = [-10, -4, -2, 0, 2, 4, 6]
+        let stepW = 16
+        let width = stops.count * stepW
+        let height = 16
+        var wedge = [Float](repeating: 1.0, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let step = x / stepW
+                let level: Float = (step == 0) ? 0.0 : 0.18 * pow(2.0, stops[step])
+                let i = (y * width + x) * 4
+                wedge[i + 0] = level
+                wedge[i + 1] = level
+                wedge[i + 2] = level
+                wedge[i + 3] = 1.0
+            }
+        }
+
+        func baseOpts() -> FotufilmEngine.Options {
+            var o = FotufilmEngine.Options()
+            o.paper = .cineonLog
+            o.grainScale = 0
+            o.halationScale = 0
+            o.flareScale = 0
+            o.couplerScale = 0
+            o.localTone = false
+            return o
+        }
+
+        func renderFloat(_ stockID: String, options: FotufilmEngine.Options,
+                         engineName: String, realtime: Bool = false) throws -> [Float] {
+            try engine.setRenderEngine(engineName)
+            let stock = try XCTUnwrap(engine.stock(stockID), stockID)
+            var out = [Float](repeating: 0, count: width * height * 4)
+            try out.withUnsafeMutableBytes { buf in
+                try engine.develop(
+                    wedge, width: width, height: height, film: stock, options: options,
+                    realtime: realtime,
+                    into: .init(maxEdge: 0, format: .rgba32FloatLinearP3, pixels: buf.baseAddress!,
+                                rowBytes: width * 16, capacity: buf.count)
+                )
+            }
+            return out
+        }
+
+        func stepCodes(_ rgba: [Float]) -> [SIMD3<Float>] {
+            stops.indices.map { s in
+                let i = ((height / 2) * width + s * stepW + stepW / 2) * 4
+                return SIMD3<Float>(rgba[i], rgba[i + 1], rgba[i + 2]) * CineonLog.maximumCodeValue
+            }
+        }
+
+        // 1. Verify LAD=445, monotonic ramp, monochrome neutrality, and parity vs Halide across stocks.
+        for id in ["vision250d", "vision500t", "portra400", "gold200", "hp5plus400"] {
+            let vogelOut = try renderFloat(id, options: baseOpts(), engineName: "vogel")
+            let vCodes = stepCodes(vogelOut)
+            for c in 0..<3 {
+                XCTAssertEqual(vCodes[3][c], 445.0, accuracy: 2.0, "\(id) ch\(c) mid-grey LAD")
+                XCTAssertLessThan(vCodes[0][c], vCodes[1][c], "\(id) ch\(c) base < -4EV")
+                XCTAssertEqual(vCodes[0][c], 95.0, accuracy: 90.0, "\(id) ch\(c) base near 95")
+                for step in 1..<vCodes.count {
+                    XCTAssertGreaterThan(vCodes[step][c], vCodes[step - 1][c],
+                                         "\(id) ch\(c) monotonic at step \(stops[step])")
+                }
+            }
+            if id == "hp5plus400" {
+                for (s, cv) in vCodes.enumerated() {
+                    XCTAssertEqual(cv.x, cv.y, accuracy: 1e-4, "mono neutral R==G at step \(s)")
+                    XCTAssertEqual(cv.z, cv.y, accuracy: 1e-4, "mono neutral B==G at step \(s)")
+                }
+            }
+
+            // Compare against Halide on the same wedge (allowing tiny spectral/curve discretization tolerance).
+            let halideOut = try renderFloat(id, options: baseOpts(), engineName: "halide")
+            let hCodes = stepCodes(halideOut)
+            var maxDeltaCV: Float = 0
+            var worstInfo = ""
+            for s in stops.indices {
+                for c in 0..<3 {
+                    let delta = abs(vCodes[s][c] - hCodes[s][c])
+                    if delta > maxDeltaCV {
+                        maxDeltaCV = delta
+                        worstInfo = "step=\(stops[s])EV ch=\(c) vogel=\(vCodes[s][c]) halide=\(hCodes[s][c])"
+                    }
+                }
+            }
+            XCTAssertLessThan(maxDeltaCV, 1.0,
+                              "\(id) Vogel vs Halide Cineon Log code values diverged (\(worstInfo), max delta = \(maxDeltaCV) CV)")
+        }
+
+        // 2. Verify StillSession == StreamSession parity for Cineon Log.
+        let still500 = try renderFloat("vision500t", options: baseOpts(), engineName: "vogel", realtime: false)
+        let stream500 = try renderFloat("vision500t", options: baseOpts(), engineName: "vogel", realtime: true)
+        for i in 0..<still500.count {
+            XCTAssertEqual(still500[i], stream500[i], accuracy: 1e-4,
+                           "Cineon Log StillSession and StreamSession must match")
+        }
+
+        // 3. Verify timing, printCorrection, grade, printFinish, and detail holds CANNOT move Cineon code values.
+        var tampered = baseOpts()
+        tampered.grade = ColorGrade(shadows: .init(balanceX: 0.5, level: 0.4),
+                                    midtones: .init(balanceY: -0.3, level: -0.2),
+                                    highlights: .init(balanceX: -0.4, level: 0.5))
+        tampered.printFinish = PrintFinish(gains: SIMD3(1.2, 1.0, 0.9), highlights: 0.5,
+                                           shadows: -0.5, saturation: 0.3, vibrance: 0.2)
+        tampered.printCorrection = 1.0
+        tampered.screenCMY = SIMD3(0.5, -0.5, 0.3)
+        tampered.screenExposureEV = 1.5
+        tampered.shadowDetail = 0.8
+        tampered.highlightDetail = 0.8
+        let tampered500 = try renderFloat("vision500t", options: tampered, engineName: "vogel")
+        XCTAssertEqual(tampered500, still500,
+                       "Cineon Log must remain completely immune to timing, printCorrection, grade, finish, and detail")
+
+        // 4. Verify bleach-bypass retains mid-grey at LAD = 445.
+        var bleachOpts = baseOpts()
+        bleachOpts.bleachBypass = 0.6
+        let bleachOut = try renderFloat("vision500t", options: bleachOpts, engineName: "vogel")
+        let bleachCodes = stepCodes(bleachOut)
+        for c in 0..<3 {
+            XCTAssertEqual(bleachCodes[3][c], 445.0, accuracy: 2.0,
+                           "Bleach-bypass Cineon Log must stay re-anchored at LAD 445 (ch\(c))")
+        }
+
+        // 5. Verify 10-bit DPX encoding from Vogel float signals.
+        let dpxData = still500.withUnsafeBufferPointer {
+            CineonDPX.encode(signals: $0, width: width, height: height,
+                             film: .init(frameRate: 24, format: "Super 35", stock: "Vision3 500T"))
+        }
+        let bytes = [UInt8](dpxData)
+        XCTAssertEqual(bytes.count, 2048 + width * height * 4)
+        XCTAssertEqual(Array(bytes[0..<4]), Array("SDPX".utf8))
+        XCTAssertEqual(bytes[801], 1, "printing density transfer")
+        let midPixel = (height / 2) * width + 3 * stepW + stepW / 2
+        let midOffset = 2048 + midPixel * 4
+        let word = (UInt32(bytes[midOffset]) << 24)
+            | (UInt32(bytes[midOffset + 1]) << 16)
+            | (UInt32(bytes[midOffset + 2]) << 8)
+            | UInt32(bytes[midOffset + 3])
+        XCTAssertEqual(Int(word >> 22), 445, accuracy: 2, "DPX R mid-grey LAD")
+        XCTAssertEqual(Int((word >> 12) & 0x3FF), 445, accuracy: 2, "DPX G mid-grey LAD")
+        XCTAssertEqual(Int((word >> 2) & 0x3FF), 445, accuracy: 2, "DPX B mid-grey LAD")
     }
 
     func testAllDigitalReferenceStylesOnColorMonoAndReversal() throws {
