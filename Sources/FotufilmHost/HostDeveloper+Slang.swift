@@ -20,6 +20,13 @@ final class SlangMetalDeveloper: HostDeveloper {
     private var stillSession: ff_session_still_t?
     private var streamSession: ff_session_stream_t?
 
+    // Reusable input GPU surface cached by (width, height, contentHash) so StillSession hits its
+    // developed-film cache across print/grade edits without re-uploading identical frames (W12).
+    private var inputSurface: ff_surface_t?
+    private var inputWidth = 0
+    private var inputHeight = 0
+    private var inputHash: UInt64 = 0
+
     // Reusable output GPU surface + host readback buffer sized to the most recent frame.
     private var outputSurface: ff_surface_t?
     private var outputWidth = 0
@@ -35,6 +42,9 @@ final class SlangMetalDeveloper: HostDeveloper {
     private var nameToStockID: [String: String] = [:]
 
     deinit {
+        if let surf = inputSurface, let ctx {
+            ff_surface_destroy(ctx, surf)
+        }
         if let surf = outputSurface, let ctx {
             ff_surface_destroy(ctx, surf)
         }
@@ -66,8 +76,9 @@ final class SlangMetalDeveloper: HostDeveloper {
 
     func canDevelop(width: Int, height: Int, stock: FilmStock, options: FotufilmEngine.Options,
                     exactMath: Bool) -> Bool {
-        // Slang Metal textures support up to 16384 per dimension and tile stills cleanly.
-        width > 0 && height > 0 && width <= 16384 && height <= 16384
+        // Slang Metal textures support up to 16384 per dimension and single-surface host uploads up to 2 GB (W13).
+        guard width > 0 && height > 0 && width <= 16384 && height <= 16384 else { return false }
+        return Int64(width) * Int64(height) * 16 <= Int64(2) * 1024 * 1024 * 1024
     }
 
     func develop(_ scene: [Float], width: Int, height: Int, stock: FilmStock, noFilm: Bool,
@@ -113,24 +124,10 @@ final class SlangMetalDeveloper: HostDeveloper {
         let (medium, printOrPaperID) = try resolveMediumLocked(paper: paper, stock: stock, ctx: ctx)
         let outSurf = try ensureOutputSurfaceLocked(ctx: ctx, width: width, height: height)
 
-        // Upload scene-linear Rec.2020 RGBA32Float frame to Metal GPU surface.
-        var inSurf: ff_surface_t?
-        let uploadStatus: ff_status_t = scene.withUnsafeBytes { raw in
-            var view = ff_host_buffer_view_t()
-            view.data = UnsafeMutableRawPointer(mutating: raw.baseAddress)
-            view.width = UInt32(width)
-            view.height = UInt32(height)
-            view.row_stride_bytes = UInt32(width * 16)
-            view.pixel_format = FF_FMT_RGBA32_FLOAT
-            view.color_space = 0
-            return ff_surface_upload_host(ctx, &view, &inSurf)
-        }
-        guard uploadStatus == FF_OK, let inSurf else {
-            throw HostEngine.Failure(
-                description: "Slang GPU upload failed: \(Self.lastError(fallback: "status \(uploadStatus.rawValue)"))"
-            )
-        }
-        defer { ff_surface_destroy(ctx, inSurf) }
+        // Reuse GPU input surface when pixels haven't changed so StillSession developed cache hits (W12).
+        let contentHash = Self.contentHash(scene, width: width, height: height, tag: 0x5CE0E001)
+        let inSurf = try ensureInputSurfaceLocked(ctx: ctx, rgba: scene, width: width, height: height,
+                                                  contentHash: contentHash)
 
         guard shouldContinue() else {
             throw HostEngine.Failure(description: "Cancelled.", cancelled: true)
@@ -153,7 +150,9 @@ final class SlangMetalDeveloper: HostDeveloper {
         let safeHdrRollOff = min(max(Self.finite(options.hdrRollOff, fallback: 1.0), 0), 2.0)
 
         let hasLensPass = !options.lensFilters.isEmpty || options.diffusionFilter != nil || safeFlare > 0
-        let useStream = (pace.realtime || pace.frameIndex > 0)
+        // W10: Use StreamSession strictly for realtime playback so non-realtime video exports
+        // use the identical StillSession path across frame 0 and frames 1..N.
+        let useStream = pace.realtime
             && medium != FF_MEDIUM_REFLECTION_PAPER_VC
             && !hasLensPass
 
@@ -292,9 +291,9 @@ final class SlangMetalDeveloper: HostDeveloper {
         let activePrinter: PrinterProfile? = enlarged ? options.printer?.normalized : nil
         let enlargerKelvin: Float = activePrinter?.lampKelvin ?? 3200.0
         let effPrintExposureEV: Float = safeScreenEV + (activePrinter?.exposureEV ?? 0.0)
-        var effectiveCMY = (Self.finite(options.screenCMY.x),
-                            Self.finite(options.screenCMY.y),
-                            Self.finite(options.screenCMY.z))
+        var effectiveCMY: (Float, Float, Float) = (medium == FF_MEDIUM_REFLECTION_PAPER_COLOR)
+            ? (0.0, 0.0, 0.0)
+            : (Self.finite(options.screenCMY.x), Self.finite(options.screenCMY.y), Self.finite(options.screenCMY.z))
         var vcMagenta: Float = 0.0
         var vcYellow: Float = 0.0
         if let pr = activePrinter {
@@ -312,7 +311,9 @@ final class SlangMetalDeveloper: HostDeveloper {
                                     || medium == FF_MEDIUM_REFLECTION_PAPER_COLOR
                                     || medium == FF_MEDIUM_REFLECTION_PAPER_VC)
             ? min(max(Self.finite(options.printerPreflash), 0), 0.10) : 0.0
-        let viewingFlare: Float = enlarged ? options.printSurface.surfaceReflectance : 0.0
+        // W11: Resolve print surface strictly on reflection sheets (clean elsewhere).
+        let resolvedSurface = options.printSurface.resolved(for: stock, paper: paper)
+        let viewingFlare: Float = resolvedSurface.surfaceReflectance
         var shadowDetail = min(max(Self.finite(options.shadowDetail), 0), 1)
         var highlightDetail = min(max(Self.finite(options.highlightDetail), 0), 1)
         var labContrastDelta: Float = 0.0
@@ -331,17 +332,19 @@ final class SlangMetalDeveloper: HostDeveloper {
             ? ((options.negativeViewing ?? .lightBox) == .scanner ? 2 : 1)
             : 0
 
-        // Exact 12-control ColorGrade + gradeSpace alongside scene highlights/shadows/saturation/vibrance.
-        let gradeHighlights = Self.finite(options.highlights)
-        let gradeShadows = Self.finite(options.shadows)
+        // W14: Highlights, shadows, saturation, and vibrance shape the scene BEFORE emulsion exposure
+        // (matching Halide's creative_exposure), while ColorGrade and Lab Scan look act post-print.
+        let sceneHighlights = min(max(Self.finite(options.highlights), -1.0), 1.0)
+        let sceneShadows = min(max(Self.finite(options.shadows), -1.0), 1.0)
+        let sceneSatOffset = min(max(Self.finite(options.saturation - 1.0), -1.0), 1.0)
+        let sceneVibrance = min(max(Self.finite(options.vibrance), -1.0), 1.0)
+
         let gradeContrast = Self.finite(labContrastDelta)
-        let gradeSat = Self.finite((options.saturation - 1.0) + labSatDelta)
-        let gradeVib = Self.finite(options.vibrance)
+        let gradeSat = Self.finite(labSatDelta)
         let packedGrade = Self.packedColorGrade(options.grade, space: options.gradeSpace)
         let enableGrade: Int32 = (packedGrade.mode != 0
             || abs(gradeContrast) > 1e-4
-            || abs(gradeHighlights) > 1e-4 || abs(gradeShadows) > 1e-4
-            || abs(gradeSat) > 1e-4 || abs(gradeVib) > 1e-4) ? 1 : 0
+            || abs(gradeSat) > 1e-4) ? 1 : 0
         let transfer: ff_display_transfer_t = encode ? FF_TRANSFER_SRGB : FF_TRANSFER_LINEAR
 
         let digitalStyle: UInt32 = Self.digitalReferenceStyle(paper: paper, style: options.digitalReference)
@@ -369,6 +372,9 @@ final class SlangMetalDeveloper: HostDeveloper {
             sdesc.bleach_bypass = safeBleach
             sdesc.ring_depth = 2
             sdesc.base_frame_seed = frameSeed
+            // W3: Host computes per-frame seed from options.seed + pace.frameIndex; keep engine
+            // from advancing its internal counter so paused frames never reshuffle grain on edits.
+            sdesc.freeze_grain = 1
             sdesc.enable_temporal_stats = isAutoLevels ? 1 : 0
             sdesc.apply_ema_auto_exposure = (isAutoLevels && stock.isReversal) ? 1 : 0
             sdesc.display_gamut = FF_GAMUT_DISPLAY_P3
@@ -415,14 +421,18 @@ final class SlangMetalDeveloper: HostDeveloper {
             sdesc.enable_output_grade = enableGrade
             sdesc.grade_exposure_ev = 0.0
             sdesc.grade_contrast = gradeContrast
-            sdesc.grade_highlights = gradeHighlights
-            sdesc.grade_shadows = gradeShadows
+            sdesc.grade_highlights = 0.0
+            sdesc.grade_shadows = 0.0
             sdesc.grade_saturation = gradeSat
-            sdesc.grade_vibrance = gradeVib
+            sdesc.grade_vibrance = 0.0
             sdesc.grade_mode = packedGrade.mode
             sdesc.grade_lift_rgb = packedGrade.lift
             sdesc.grade_gamma_rgb = packedGrade.gamma
             sdesc.grade_gain_rgb = packedGrade.gain
+            sdesc.scene_highlights = sceneHighlights
+            sdesc.scene_shadows = sceneShadows
+            sdesc.scene_saturation_offset = sceneSatOffset
+            sdesc.scene_vibrance = sceneVibrance
             sdesc.gate_rect_px = gateRectPx
             sdesc.gate_radius_px = gateRadiusPx
             sdesc.gate_corner_px = gateCornerPx
@@ -480,14 +490,18 @@ final class SlangMetalDeveloper: HostDeveloper {
             gdesc.enable_output_grade = enableGrade
             gdesc.grade_exposure_ev = 0.0
             gdesc.grade_contrast = gradeContrast
-            gdesc.grade_highlights = gradeHighlights
-            gdesc.grade_shadows = gradeShadows
+            gdesc.grade_highlights = 0.0
+            gdesc.grade_shadows = 0.0
             gdesc.grade_saturation = gradeSat
-            gdesc.grade_vibrance = gradeVib
+            gdesc.grade_vibrance = 0.0
             gdesc.grade_mode = packedGrade.mode
             gdesc.grade_lift_rgb = packedGrade.lift
             gdesc.grade_gamma_rgb = packedGrade.gamma
             gdesc.grade_gain_rgb = packedGrade.gain
+            gdesc.scene_highlights = sceneHighlights
+            gdesc.scene_shadows = sceneShadows
+            gdesc.scene_saturation_offset = sceneSatOffset
+            gdesc.scene_vibrance = sceneVibrance
             gdesc.display_gamut = FF_GAMUT_DISPLAY_P3
             gdesc.display_transfer = transfer
             gdesc.display_dither_bits = 0
@@ -555,13 +569,12 @@ final class SlangMetalDeveloper: HostDeveloper {
                     }
                 }
             }
-            switch options.printSurface {
+            switch resolvedSurface {
             case .clean, .glossy: gdesc.finishing_surface = FF_FINISH_GLOSSY
             case .lustre:         gdesc.finishing_surface = FF_FINISH_LUSTRE
             case .matte:          gdesc.finishing_surface = FF_FINISH_MATTE_RAG
             }
 
-            let contentHash = Self.contentHash(scene, width: width, height: height)
             var stillRes = ff_still_render_result_t()
             let renderStatus: ff_status_t = stockID.withCString { stockCStr in
                 withOptionalCString(printOrPaperID) { printCStr in
@@ -627,8 +640,33 @@ final class SlangMetalDeveloper: HostDeveloper {
         let count = width * height
         var scanRGBA = [Float](repeating: 0, count: count * 4)
         scanRGBA.withUnsafeMutableBufferPointer { readScan(0..<height, $0) }
-        for i in 0..<(count * 4) where !scanRGBA[i].isFinite {
-            scanRGBA[i] = 0
+
+        // W8: Evaluate full ApproximateNegativeScan calibration (border, flare, crosstalk weights,
+        // per-record gains, baseDensity, 65-sample balance curve, opaque holder vs invalid black).
+        var calibratedNetD = [Float](repeating: 0, count: count * 4)
+        var invalidBlack = [Bool](repeating: false, count: count)
+        let baseD0 = calibration.baseDensity.count > 0 ? calibration.baseDensity[0] : 0
+        let baseD1 = calibration.baseDensity.count > 1 ? calibration.baseDensity[1] : baseD0
+        let baseD2 = calibration.baseDensity.count > 2 ? calibration.baseDensity[2] : baseD0
+        let opqD = ApproximateNegativeScan.opaqueDensity
+        for i in 0..<count {
+            let sample = SIMD3<Float>(scanRGBA[i * 4], scanRGBA[i * 4 + 1], scanRGBA[i * 4 + 2])
+            if let d = calibration.density(of: sample) {
+                calibratedNetD[i * 4 + 0] = d.x - baseD0
+                calibratedNetD[i * 4 + 1] = d.y - baseD1
+                calibratedNetD[i * 4 + 2] = d.z - baseD2
+                calibratedNetD[i * 4 + 3] = 1
+            } else if calibration.isOpaque(sample) {
+                // Opaque holder / dark sample: high density above base so the print renders paper white.
+                calibratedNetD[i * 4 + 0] = opqD
+                calibratedNetD[i * 4 + 1] = opqD
+                calibratedNetD[i * 4 + 2] = opqD
+                calibratedNetD[i * 4 + 3] = 1
+            } else {
+                // Non-finite or bare-light sample outside film bounds: painted black after print stage.
+                invalidBlack[i] = true
+                calibratedNetD[i * 4 + 3] = 1
+            }
         }
 
         lock.lock()
@@ -642,23 +680,9 @@ final class SlangMetalDeveloper: HostDeveloper {
         let (medium, printOrPaperID) = try resolveMediumLocked(paper: paper, stock: stock, ctx: ctx)
         let outSurf = try ensureOutputSurfaceLocked(ctx: ctx, width: width, height: height)
 
-        var inSurf: ff_surface_t?
-        let uploadStatus: ff_status_t = scanRGBA.withUnsafeBytes { raw in
-            var view = ff_host_buffer_view_t()
-            view.data = UnsafeMutableRawPointer(mutating: raw.baseAddress)
-            view.width = UInt32(width)
-            view.height = UInt32(height)
-            view.row_stride_bytes = UInt32(width * 16)
-            view.pixel_format = FF_FMT_RGBA32_FLOAT
-            view.color_space = 0
-            return ff_surface_upload_host(ctx, &view, &inSurf)
-        }
-        guard uploadStatus == FF_OK, let inSurf else {
-            throw HostEngine.Failure(
-                description: "Slang GPU scan upload failed: \(Self.lastError(fallback: "status \(uploadStatus.rawValue)"))"
-            )
-        }
-        defer { ff_surface_destroy(ctx, inSurf) }
+        let contentHash = Self.contentHash(calibratedNetD, width: width, height: height, tag: 0x5CA00002)
+        let inSurf = try ensureInputSurfaceLocked(ctx: ctx, rgba: calibratedNetD, width: width, height: height,
+                                                  contentHash: contentHash)
 
         var gdesc = ff_graph_desc_t()
         ff_graph_desc_init_default(&gdesc)
@@ -666,15 +690,7 @@ final class SlangMetalDeveloper: HostDeveloper {
         gdesc.scanner_tier = 2
         gdesc.scanner_backlight = 0
         gdesc.scanner_sensor = 0
-        gdesc.scanner_anchor_mode = 0
-        let borderR = calibration.border.count > 0 && calibration.border[0] > 0 ? calibration.border[0] : 1.0
-        let borderG = calibration.border.count > 1 && calibration.border[1] > 0 ? calibration.border[1] : 1.0
-        let borderB = calibration.border.count > 2 && calibration.border[2] > 0 ? calibration.border[2] : 1.0
-        let flareR = calibration.flare.count > 0 ? max(calibration.flare[0], 0) : 0.0
-        let flareG = calibration.flare.count > 1 ? max(calibration.flare[1], 0) : 0.0
-        let flareB = calibration.flare.count > 2 ? max(calibration.flare[2], 0) : 0.0
-        gdesc.scanner_clear_base_rgb = (borderR, borderG, borderB)
-        gdesc.scanner_stray_light_rgb = (flareR, flareG, flareB)
+        gdesc.scanner_anchor_mode = 2 // PreCalibratedNetDensity
         gdesc.scanner_color_separation = 1.0
         gdesc.medium = medium
         let scanEnlarged = Enlarger.illuminates(stock: stock, paper: paper)
@@ -686,6 +702,8 @@ final class SlangMetalDeveloper: HostDeveloper {
         let scanDigitalStyle = Self.digitalReferenceStyle(paper: paper, style: options.digitalReference)
         if let pr = scanPrinter, medium == FF_MEDIUM_REFLECTION_PAPER_COLOR {
             gdesc.dichroic_cmy = (0.0, (pr.magenta - 0.4) / 0.003, (pr.yellow - 0.5) / 0.003)
+        } else if medium == FF_MEDIUM_REFLECTION_PAPER_COLOR {
+            gdesc.dichroic_cmy = (0.0, 0.0, 0.0)
         } else {
             gdesc.dichroic_cmy = (Self.finite(options.screenCMY.x),
                                   Self.finite(options.screenCMY.y),
@@ -700,26 +718,32 @@ final class SlangMetalDeveloper: HostDeveloper {
         gdesc.print_viewing_kelvin = options.printViewingKelvin.flatMap {
             ($0.isFinite && $0 > 0) ? min(max($0, 1000), 25000) : nil
         } ?? 0.0
-        gdesc.print_preflash = min(max(Self.finite(options.printerPreflash), 0), 0.10)
-        gdesc.viewing_flare = scanEnlarged ? options.printSurface.surfaceReflectance : 0.0
+        gdesc.print_preflash = (medium == FF_MEDIUM_TRANSMISSION_PRINT
+                                || medium == FF_MEDIUM_REFLECTION_PAPER_COLOR
+                                || medium == FF_MEDIUM_REFLECTION_PAPER_VC)
+            ? min(max(Self.finite(options.printerPreflash), 0), 0.10) : 0.0
+        let resolvedScanSurface = options.printSurface.resolved(for: stock, paper: paper)
+        gdesc.viewing_flare = resolvedScanSurface.surfaceReflectance
         gdesc.shadow_detail = min(max(Self.finite(options.shadowDetail), 0), 1)
         gdesc.highlight_detail = min(max(Self.finite(options.highlightDetail), 0), 1)
         gdesc.negative_viewing_mode = (paper == .negative)
             ? ((options.negativeViewing ?? .lightBox) == .scanner ? 2 : 1)
             : 0
+
+        // W8: NegativeScanPrint moves highlights/shadows/saturation/vibrance/fallback-gains into
+        // options.printFinish, which runs on linear Display P3 BEFORE options.grade (matching Frame.h).
+        let hasPrintFinish = !options.printFinish.isNeutral
         let scanGrade = Self.packedColorGrade(options.grade, space: options.gradeSpace)
-        gdesc.grade_highlights = Self.finite(options.highlights)
-        gdesc.grade_shadows = Self.finite(options.shadows)
-        gdesc.grade_saturation = Self.finite(options.saturation - 1.0)
-        gdesc.grade_vibrance = Self.finite(options.vibrance)
-        gdesc.grade_mode = scanGrade.mode
-        gdesc.grade_lift_rgb = scanGrade.lift
-        gdesc.grade_gamma_rgb = scanGrade.gamma
-        gdesc.grade_gain_rgb = scanGrade.gain
-        gdesc.enable_output_grade = (scanGrade.mode != 0
-            || abs(gdesc.grade_highlights) > 1e-4 || abs(gdesc.grade_shadows) > 1e-4
-            || abs(gdesc.grade_saturation) > 1e-4 || abs(gdesc.grade_vibrance) > 1e-4) ? 1 : 0
-        switch options.printSurface {
+        if !hasPrintFinish {
+            gdesc.grade_mode = scanGrade.mode
+            gdesc.grade_lift_rgb = scanGrade.lift
+            gdesc.grade_gamma_rgb = scanGrade.gamma
+            gdesc.grade_gain_rgb = scanGrade.gain
+            gdesc.enable_output_grade = scanGrade.mode != 0 ? 1 : 0
+        } else {
+            gdesc.enable_output_grade = 0
+        }
+        switch resolvedScanSurface {
         case .clean, .glossy: gdesc.finishing_surface = FF_FINISH_GLOSSY
         case .lustre:         gdesc.finishing_surface = FF_FINISH_LUSTRE
         case .matte:          gdesc.finishing_surface = FF_FINISH_MATTE_RAG
@@ -733,7 +757,6 @@ final class SlangMetalDeveloper: HostDeveloper {
         gdesc.display_gamut = FF_GAMUT_DISPLAY_P3
         gdesc.display_transfer = FF_TRANSFER_LINEAR
 
-        let contentHash = Self.contentHash(scanRGBA, width: width, height: height)
         var stillRes = ff_still_render_result_t()
         let renderStatus: ff_status_t = stockID.withCString { stockCStr in
             withOptionalCString(printOrPaperID) { printCStr in
@@ -770,6 +793,29 @@ final class SlangMetalDeveloper: HostDeveloper {
             throw HostEngine.Failure(
                 description: "Slang GPU scan readback failed: \(Self.lastError(fallback: "status \(readStatus.rawValue)"))"
             )
+        }
+
+        // Apply printFinish -> grade in exact Frame.h order on linear Display P3, and paint invalid samples black.
+        let applyGradePost = hasPrintFinish && !options.grade.isNeutral
+        if hasPrintFinish || invalidBlack.contains(true) {
+            for i in 0..<count {
+                if invalidBlack[i] {
+                    outputBuffer[i * 4 + 0] = 0
+                    outputBuffer[i * 4 + 1] = 0
+                    outputBuffer[i * 4 + 2] = 0
+                    outputBuffer[i * 4 + 3] = 1
+                } else if hasPrintFinish {
+                    var p3 = SIMD3<Float>(outputBuffer[i * 4], outputBuffer[i * 4 + 1], outputBuffer[i * 4 + 2])
+                    p3 = options.printFinish.apply(p3)
+                    if applyGradePost {
+                        p3 = options.grade.apply(p3, in: options.gradeSpace)
+                    }
+                    outputBuffer[i * 4 + 0] = p3.x
+                    outputBuffer[i * 4 + 1] = p3.y
+                    outputBuffer[i * 4 + 2] = p3.z
+                    outputBuffer[i * 4 + 3] = 1
+                }
+            }
         }
 
         outputBuffer.withUnsafeBufferPointer { ptr in
@@ -1003,6 +1049,41 @@ final class SlangMetalDeveloper: HostDeveloper {
         self.streamSession = stream
     }
 
+    private func ensureInputSurfaceLocked(ctx: ff_context_t, rgba: [Float], width: Int, height: Int,
+                                          contentHash: UInt64) throws -> ff_surface_t {
+        if let surf = inputSurface, inputWidth == width, inputHeight == height, inputHash == contentHash {
+            return surf
+        }
+        if let surf = inputSurface {
+            ff_surface_destroy(ctx, surf)
+            inputSurface = nil
+            inputWidth = 0
+            inputHeight = 0
+            inputHash = 0
+        }
+        var uploaded: ff_surface_t?
+        let st: ff_status_t = rgba.withUnsafeBytes { raw in
+            var view = ff_host_buffer_view_t()
+            view.data = UnsafeMutableRawPointer(mutating: raw.baseAddress)
+            view.width = UInt32(width)
+            view.height = UInt32(height)
+            view.row_stride_bytes = UInt32(width * 16)
+            view.pixel_format = FF_FMT_RGBA32_FLOAT
+            view.color_space = 0
+            return ff_surface_upload_host(ctx, &view, &uploaded)
+        }
+        guard st == FF_OK, let uploaded else {
+            throw HostEngine.Failure(
+                description: "Slang GPU upload failed: \(Self.lastError(fallback: "status \(st.rawValue)"))"
+            )
+        }
+        inputSurface = uploaded
+        inputWidth = width
+        inputHeight = height
+        inputHash = contentHash
+        return uploaded
+    }
+
     private func ensureOutputSurfaceLocked(ctx: ff_context_t, width: Int, height: Int) throws -> ff_surface_t {
         if let surf = outputSurface, outputWidth == width, outputHeight == height {
             return surf
@@ -1202,28 +1283,42 @@ final class SlangMetalDeveloper: HostDeveloper {
         return fallback
     }
 
-    /// Fast 64-bit sampled FNV-1a content hash so `StillSession` caches developed frames across
-    /// print/grade tweaks while immediately invalidating on any new image, crop, or frame.
-    private static func contentHash(_ rgba: [Float], width: Int, height: Int) -> UInt64 {
+    /// Dense 64-bit FNV-1a content hash (~4096 samples across rows, columns, and corners) so
+    /// `StillSession` caches developed frames across print/grade tweaks while immediately
+    /// invalidating on any new image, crop, local edit, or video frame (W12).
+    private static func contentHash(_ rgba: [Float], width: Int, height: Int, tag: UInt64 = 0) -> UInt64 {
         var h: UInt64 = 14695981039346656037
         func mix(_ v: UInt64) {
             h ^= v
             h &*= 1099511628211
         }
+        mix(tag)
         mix(UInt64(bitPattern: Int64(width)))
         mix(UInt64(bitPattern: Int64(height)))
         let total = width * height * 4
-        let samples = min(total, 256)
-        if samples > 0 {
+        if total > 0 {
+            let samples = min(total, 4096)
             let step = max(1, total / samples)
             var idx = 0
             while idx < total {
                 mix(UInt64(rgba[idx].bitPattern))
                 idx += step
             }
-            mix(UInt64(rgba[total - 1].bitPattern))
+            // Also sample corners and center pixel explicitly.
+            let corners = [
+                0,
+                max(0, (width - 1) * 4),
+                max(0, ((height - 1) * width) * 4),
+                max(0, total - 4),
+                max(0, ((height / 2) * width + (width / 2)) * 4),
+            ]
+            for base in corners where base + 2 < total {
+                mix(UInt64(rgba[base].bitPattern))
+                mix(UInt64(rgba[base + 1].bitPattern))
+                mix(UInt64(rgba[base + 2].bitPattern))
+            }
         }
-        return h
+        return h == 0 ? 1 : h
     }
 
     // MARK: - Resource Discovery (zero hardcoded absolute paths)

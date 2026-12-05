@@ -117,6 +117,11 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   NativePresenter? presenter;
   Renderer? renderer;
   String? startupError;
+  /// Active render engine ID (`halide` or `slang`) so detail/preview signatures invalidate on switch.
+  @override
+  String get activeRenderEngine => _activeRenderEngine;
+  String _activeRenderEngine = 'halide';
+
   /// Active engine backend label reported by the host (e.g. `Halide/Metal`, `Slang/Metal`, `Slang/WebGPU`).
   String? backendName;
 
@@ -329,15 +334,20 @@ class EditorModel extends ChangeNotifier implements RenderHost {
       final engine = await connectEngine();
       final offered = ((engine.capabilities['renderEngines'] as List?) ?? const []).cast<Json>();
       final wantedEngine = settings.get<String>('renderEngine');
-      if (wantedEngine != null &&
-          offered.any((entry) => entry['id'] == wantedEngine) &&
-          wantedEngine != 'halide') {
-        try {
-          final switched = await engine.call('setRenderEngine', {'engine': wantedEngine});
-          backendName = switched.json['backendName'] as String? ?? backendName;
-        } catch (e) {
-          // Strict no-fallback: keep the user's choice and surface the exact engine failure.
-          error = '$e';
+      if (wantedEngine != null && wantedEngine != 'halide') {
+        if (!offered.any((entry) => entry['id'] == wantedEngine)) {
+          // Strict no-fallback (§4.5): surface explicit error instead of silently running Halide.
+          error =
+              "Selected render engine '$wantedEngine' is not available in this build (no fallback to Halide).";
+        } else {
+          try {
+            final switched = await engine.call('setRenderEngine', {'engine': wantedEngine});
+            _activeRenderEngine = switched.json['renderEngine'] as String? ?? wantedEngine;
+            backendName = switched.json['backendName'] as String? ?? backendName;
+          } catch (e) {
+            // Strict no-fallback: keep the user's choice and surface the exact engine failure.
+            error = '$e';
+          }
         }
       }
       startup.value = StartupState.loadingFilms;
@@ -386,10 +396,12 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     if (engine == null) return;
     try {
       final reply = await engine.call('setRenderEngine', {'engine': id});
+      _activeRenderEngine = reply.json['renderEngine'] as String? ?? id;
       backendName = reply.json['backendName'] as String? ?? reply.json['backend'] as String?;
       error = null;
       for (final doc in documents) {
         doc.preview = null;
+        doc.detail = null;
         doc.previewSignature = null;
         doc.previewEdge = 0;
       }

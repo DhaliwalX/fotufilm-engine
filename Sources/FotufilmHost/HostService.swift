@@ -469,20 +469,16 @@ public final class HostService {
         var (width, height) = sizes.output
         var body = (try? JSONSerialization.jsonObject(with: params)) as? [String: Any] ?? [:]
 
-        // Temporary side-by-side comparison support: allow a per-request engine override
-        // (`"renderEngine": "halide" | "slang"`) without altering the user's selected engine.
-        let previousRenderEngine = engine.renderEngine
+        // Per-request engine override (`"renderEngine": "halide" | "slang"`) passed explicitly
+        // down to HostEngine without mutating global selectedRenderEngine (W9).
+        var engineOverride: HostRenderEngine? = nil
         if let requestedEngine = body["renderEngine"] as? String, !requestedEngine.isEmpty {
-            if requestedEngine != previousRenderEngine.rawValue {
-                try engine.setRenderEngine(requestedEngine)
+            guard let parsed = HostRenderEngine(rawValue: requestedEngine) else {
+                throw HostEngine.Failure(description: "Unknown render engine '\(requestedEngine)'. Expected 'halide' or 'slang'.")
             }
+            engineOverride = parsed
         }
-        defer {
-            if engine.renderEngine != previousRenderEngine {
-                _ = try? engine.setRenderEngine(previousRenderEngine.rawValue)
-            }
-        }
-        let activeEngine = engine.renderEngine
+        let activeEngine = engineOverride ?? engine.renderEngine
 
         // A frame surrounds the whole picture, never a tile of it, and changes how it develops.
         let plan = request.viewport == nil
@@ -555,7 +551,8 @@ public final class HostService {
             let kept = originals.contains(where: { $0.key == frameKey })
             if let frame = try engine.developDisplay8(
                 codes, width: width, height: height, contentHeadroom: image.contentHeadroom,
-                edit: edit, frameIndex: image.pace.frameIndex, keepsCodes: showsOriginal && !kept) {
+                edit: edit, frameIndex: image.pace.frameIndex, keepsCodes: showsOriginal && !kept,
+                engineOverride: engineOverride) {
                 renderMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - developStart) / 1e6
                 let entry: DevelopedCacheEntry = (developKey, width, height, .rgba8DisplayP3, frame.developed)
                 developed = entry
@@ -575,22 +572,25 @@ public final class HostService {
             let developStart = DispatchTime.now().uptimeNanoseconds
             if let ceiling {
                 pixels = HostPresentation.extendedLinear(
-                    try developLinear(scene, width: width, height: height, image: image, edit: edit),
+                    try developLinear(scene, width: width, height: height, image: image, edit: edit,
+                                      engineOverride: engineOverride),
                     width: width, height: height, ceiling: ceiling)
                 format = .rgba16FloatExtendedLinearP3
             } else if let stage = body["stage"] as? Int {
                 pixels = try developStage(stage, difference: body["difference"] as? Bool ?? false,
                                           scene: scene, width: width, height: height,
-                                          image: image, edit: edit)
+                                          image: image, edit: edit, engineOverride: engineOverride)
             } else if let plan, let strip = HostFrames.strip(plan, width: width, height: height) {
                 pixels = try developStrip(scene, width: width, height: height, margins: strip,
                                           image: image, edit: edit, body: body,
-                                          cropMode: request.cropMode == true)
+                                          cropMode: request.cropMode == true,
+                                          engineOverride: engineOverride)
                 developedEdge = strip
             } else {
                 pixels = try developSelective(scene, width: width, height: height, image: image,
                                               edit: edit, body: body,
-                                              cropMode: request.cropMode == true)
+                                              cropMode: request.cropMode == true,
+                                              engineOverride: engineOverride)
             }
             renderMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - developStart) / 1e6
             let edge = developedEdge ?? UnexposedEdge.Margins(left: 0, right: 0, top: 0, bottom: 0)
@@ -646,10 +646,11 @@ public final class HostService {
                 .rounded(.up)))
             region = (x, y, max(1, right - x), max(1, bottom - y))
         }
+        let activeBackendName = engine.backendName(for: engineOverride)
         if let presentation {
             var presented: [String: Any] = [
                 "width": region.width, "height": region.height, "colorSpace": "display-p3",
-                "backend": engine.backendName, "renderMilliseconds": renderMilliseconds,
+                "backend": activeBackendName, "renderMilliseconds": renderMilliseconds,
                 "elapsed": Double(DispatchTime.now().uptimeNanoseconds - started) / 1e6,
             ]
             if let plan { presented["framePlan"] = plan.json }
@@ -672,7 +673,7 @@ public final class HostService {
         let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) / 1e6
         var answerBody: [String: Any] = [
             "width": region.width, "height": region.height, "colorSpace": "display-p3",
-            "previewType": "image/png", "backend": engine.backendName,
+            "previewType": "image/png", "backend": activeBackendName,
             "elapsed": elapsed, "renderMilliseconds": renderMilliseconds,
         ]
         if let plan { answerBody["framePlan"] = plan.json }
@@ -787,12 +788,14 @@ public final class HostService {
     /// The photograph's develop in display-linear Display P3, before any shoulder, for a layer
     /// that shows light above display white.
     private func developLinear(_ scene: [Float], width: Int, height: Int, image: HostImage,
-                               edit: WebNativeEdit) throws -> [Float] {
+                               edit: WebNativeEdit,
+                               engineOverride: HostRenderEngine? = nil) throws -> [Float] {
         var linear = [Float](repeating: 0, count: width * height * 4)
         try linear.withUnsafeMutableBytes { buffer in
             try engine.develop(scene, width: width, height: height,
                                contentHeadroom: image.contentHeadroom, edit: edit,
                                frameIndex: image.pace.frameIndex, realtime: image.pace.realtime,
+                               engineOverride: engineOverride,
                                into: .init(maxEdge: 0, format: .rgba32FloatLinearP3,
                                            pixels: buffer.baseAddress!, rowBytes: width * 16,
                                            capacity: buffer.count))
@@ -807,7 +810,8 @@ public final class HostService {
     private func developStrip(_ scene: [Float], width: Int, height: Int,
                               margins: UnexposedEdge.Margins, image: HostImage,
                               edit: WebNativeEdit, body: [String: Any],
-                              cropMode: Bool) throws -> [UInt8] {
+                              cropMode: Bool,
+                              engineOverride: HostRenderEngine? = nil) throws -> [UInt8] {
         let film = UnexposedEdge.extended(scene, width: width, height: height, margins: margins)
         let edge = try engine.unexposedEdge(scene, width: width, height: height, margins: margins,
                                             edit: edit, contentHeadroom: image.contentHeadroom)
@@ -815,7 +819,8 @@ public final class HostService {
                                     height: height + margins.top + margins.bottom, image: image,
                                     edit: edit, body: body, cropMode: cropMode,
                                     unexposedEdge: edge,
-                                    photo: (scene, width, height, margins))
+                                    photo: (scene, width, height, margins),
+                                    engineOverride: engineOverride)
     }
 
     /// The photograph's develop, with a selective adjustment blended over it when the edit has
@@ -825,7 +830,8 @@ public final class HostService {
                                   edit: WebNativeEdit, body: [String: Any],
                                   cropMode: Bool, unexposedEdge: UnexposedEdge.Develop? = nil,
                                   photo: (scene: [Float], width: Int, height: Int,
-                                          margins: UnexposedEdge.Margins)? = nil) throws -> [UInt8] {
+                                          margins: UnexposedEdge.Margins)? = nil,
+                                  engineOverride: HostRenderEngine? = nil) throws -> [UInt8] {
         func develop(_ edit: WebNativeEdit) throws -> [UInt8] {
             var pixels = [UInt8](repeating: 0, count: width * height * 4)
             try pixels.withUnsafeMutableBytes { buffer in
@@ -833,6 +839,7 @@ public final class HostService {
                                    contentHeadroom: image.contentHeadroom, edit: edit,
                                    frameIndex: image.pace.frameIndex,
                                    realtime: image.pace.realtime, unexposedEdge: unexposedEdge,
+                                   engineOverride: engineOverride,
                                    into: .init(maxEdge: 0, format: .rgba8DisplayP3,
                                                pixels: buffer.baseAddress!, rowBytes: width * 4,
                                                capacity: buffer.count))
@@ -920,7 +927,8 @@ public final class HostService {
     /// amplifies it: a peak change under half a code value shows as is, a larger one is scaled so
     /// it fills the range about mid-grey.
     private func developStage(_ index: Int, difference: Bool, scene: [Float], width: Int,
-                              height: Int, image: HostImage, edit: WebNativeEdit) throws -> [UInt8] {
+                              height: Int, image: HostImage, edit: WebNativeEdit,
+                              engineOverride: HostRenderEngine? = nil) throws -> [UInt8] {
         guard let stock = engine.stock(edit.edit.stock) else {
             throw HostEngine.Failure(description: "Pipeline inspection needs a film.")
         }
@@ -934,6 +942,7 @@ public final class HostService {
             try pixels.withUnsafeMutableBytes { buffer in
                 try engine.develop(scene, width: width, height: height, film: step.stock,
                                    options: step.options,
+                                   engineOverride: engineOverride,
                                    into: .init(maxEdge: 0, format: .rgba8DisplayP3,
                                                pixels: buffer.baseAddress!, rowBytes: width * 4,
                                                capacity: buffer.count))

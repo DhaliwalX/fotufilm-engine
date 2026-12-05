@@ -42,6 +42,9 @@ abstract interface class RenderHost {
   /// Temporary side-by-side Halide vs Slang GPU viewfinder comparison mode.
   bool get engineCompare;
 
+  /// Active render engine ID (`halide` or `slang`), included in preview and detail signatures (§4.6).
+  String get activeRenderEngine;
+
   /// The film rows on screen ('' for Normal): only their pictures develop.
   Set<String> get shownFilmRows;
 
@@ -192,13 +195,16 @@ class Renderer {
         draft: draft,
       );
 
-  /// What a shown picture is developed from: the edit and the view's options, or the edit the
-  /// options carry instead (the crop tool's, without the crop).
-  String _signature(PhotoDocument doc, Json options) => options.isEmpty
-      ? jsonEncode(doc.edit)
-      : options.containsKey('edit')
-          ? jsonEncode(options)
-          : '${jsonEncode(doc.edit)}${jsonEncode(options)}';
+  /// What a shown picture is developed from: the edit, the active engine, and the view's options,
+  /// or the edit the options carry instead (the crop tool's, without the crop).
+  String _signature(PhotoDocument doc, Json options) {
+    final base = options.isEmpty
+        ? jsonEncode(doc.edit)
+        : options.containsKey('edit')
+            ? jsonEncode(options)
+            : '${jsonEncode(doc.edit)}${jsonEncode(options)}';
+    return '${host.activeRenderEngine}|$base';
+  }
 
   /// The presenter's scope: frames for the crop tool or a stage never stand in for the photograph.
   static String _scope(PhotoDocument doc, Json options) =>

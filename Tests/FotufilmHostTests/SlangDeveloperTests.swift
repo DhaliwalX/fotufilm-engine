@@ -92,13 +92,15 @@ final class SlangDeveloperTests: XCTestCase {
             XCTAssertGreaterThan(meanLuma, 0.01, "Linear output for \(testCase.stockID) is near-black")
         }
 
-        // Verify StreamSession path (realtime / video frames) produces distinct grain across frameIndex.
+        // Verify StreamSession path (realtime / video frames) produces deterministic grain for the
+        // same frameIndex (W3) and advances grain cleanly across distinct frameIndex values.
         let v500t = try XCTUnwrap(engine.stock("vision500t"))
         var videoOpts = FotufilmEngine.Options()
         videoOpts.paper = .vision2383
-        var frame0 = [UInt8](repeating: 0, count: width * height * 4)
-        var frame1 = [UInt8](repeating: 0, count: width * height * 4)
-        try frame0.withUnsafeMutableBytes { buf in
+        var frame1a = [UInt8](repeating: 0, count: width * height * 4)
+        var frame1b = [UInt8](repeating: 0, count: width * height * 4)
+        var frame2 = [UInt8](repeating: 0, count: width * height * 4)
+        try frame1a.withUnsafeMutableBytes { buf in
             try engine.develop(
                 scene, width: width, height: height, film: v500t, options: videoOpts,
                 frameIndex: 1, realtime: true,
@@ -106,7 +108,15 @@ final class SlangDeveloperTests: XCTestCase {
                             rowBytes: width * 4, capacity: buf.count)
             )
         }
-        try frame1.withUnsafeMutableBytes { buf in
+        try frame1b.withUnsafeMutableBytes { buf in
+            try engine.develop(
+                scene, width: width, height: height, film: v500t, options: videoOpts,
+                frameIndex: 1, realtime: true,
+                into: .init(maxEdge: 0, format: .rgba8DisplayP3, pixels: buf.baseAddress!,
+                            rowBytes: width * 4, capacity: buf.count)
+            )
+        }
+        try frame2.withUnsafeMutableBytes { buf in
             try engine.develop(
                 scene, width: width, height: height, film: v500t, options: videoOpts,
                 frameIndex: 2, realtime: true,
@@ -114,7 +124,8 @@ final class SlangDeveloperTests: XCTestCase {
                             rowBytes: width * 4, capacity: buf.count)
             )
         }
-        XCTAssertNotEqual(frame0, frame1, "StreamSession video frames should advance grain seed per frame")
+        XCTAssertEqual(frame1a, frame1b, "W3: Re-rendering the same StreamSession frameIndex must keep frozen grain identical")
+        XCTAssertNotEqual(frame1a, frame2, "StreamSession video frames should advance grain seed across distinct frameIndex")
 
         // Switch back to Halide cleanly.
         try engine.setRenderEngine("halide")
@@ -612,6 +623,193 @@ final class SlangDeveloperTests: XCTestCase {
         let rebatePx = pixel(carrierOut, w: cw, x: 10, y: ch / 2)
         let carrierPx = pixel(carrierOut, w: cw, x: 1, y: ch / 2)
         XCTAssertGreaterThan(carrierPx.1, rebatePx.1 + 120.0, "Enlarger carrier outside filing edge should block light and print paper white (\(carrierPx) vs rebate \(rebatePx))")
+    }
+
+    /// §4.6 + W9 + W11 + W14: Direct Halide-vs-Slang parity assertions across stocks, media,
+    /// pre-emulsion scene shaping, print surface isolation, and non-mutating engineOverride.
+    func testHalideVsSlangParityAndAuditWiringFixes() throws {
+        let engine = try HostEngine()
+        XCTAssertEqual(engine.renderEngine, .halide)
+
+        let width = 64, height = 48
+        let scene = makeTestScene(width: width, height: height)
+
+        func developPair(_ stockID: String, configure: (inout FotufilmEngine.Options) -> Void)
+            throws -> (halide: [UInt8], slang: [UInt8]) {
+            let stock = try XCTUnwrap(engine.stock(stockID))
+            var opts = FotufilmEngine.Options()
+            opts.grainScale = 0
+            configure(&opts)
+
+            var hOut = [UInt8](repeating: 0, count: width * height * 4)
+            var sOut = [UInt8](repeating: 0, count: width * height * 4)
+            try hOut.withUnsafeMutableBytes { buf in
+                try engine.develop(
+                    scene, width: width, height: height, film: stock, options: opts,
+                    engineOverride: .halide,
+                    into: .init(maxEdge: 0, format: .rgba8DisplayP3, pixels: buf.baseAddress!,
+                                rowBytes: width * 4, capacity: buf.count)
+                )
+            }
+            try sOut.withUnsafeMutableBytes { buf in
+                try engine.develop(
+                    scene, width: width, height: height, film: stock, options: opts,
+                    engineOverride: .slang,
+                    into: .init(maxEdge: 0, format: .rgba8DisplayP3, pixels: buf.baseAddress!,
+                                rowBytes: width * 4, capacity: buf.count)
+                )
+            }
+            // W9: Per-request engineOverride must never mutate global engine.renderEngine.
+            XCTAssertEqual(engine.renderEngine, .halide)
+            return (hOut, sOut)
+        }
+
+        func mae255(_ a: [UInt8], _ b: [UInt8]) -> Double {
+            var sum = 0.0
+            let n = a.count / 4
+            for i in stride(from: 0, to: a.count, by: 4) {
+                sum += abs(Double(a[i]) - Double(b[i]))
+                sum += abs(Double(a[i + 1]) - Double(b[i + 1]))
+                sum += abs(Double(a[i + 2]) - Double(b[i + 2]))
+            }
+            return sum / Double(n * 3)
+        }
+
+        // 1. Direct Halide-vs-Slang parity across key stock/medium pairs.
+        let parityCases: [(String, PrintPaper, Double)] = [
+            ("vision500t", .vision2383, 14.0),
+            ("provia100f", .screen, 14.0),
+            ("portra400", .ektacolorEdge, 14.0),
+            ("portra400", .screen, 18.0),
+        ]
+        for (stockID, paper, maxMae) in parityCases {
+            let (h, s) = try developPair(stockID) { opts in
+                opts.paper = paper
+                opts.digitalReference = .gradedPrint
+            }
+            let diff = mae255(h, s)
+            XCTAssertLessThan(diff, maxMae, "Halide vs Slang MAE for \(stockID)/\(paper) = \(diff)/255")
+        }
+
+        // 2. W14: Pre-emulsion highlights/shadows/saturation/vibrance match Halide's strong scene response.
+        let (hBase, sBase) = try developPair("portra400") { $0.paper = .ektacolorEdge }
+        let (hShaped, sShaped) = try developPair("portra400") { opts in
+            opts.paper = .ektacolorEdge
+            opts.highlights = -0.75
+            opts.shadows = 0.75
+            opts.saturation = 1.35
+            opts.vibrance = 0.5
+        }
+        let halideDelta = mae255(hBase, hShaped)
+        let slangDelta = mae255(sBase, sShaped)
+        XCTAssertGreaterThan(slangDelta, halideDelta * 0.55,
+                             "W14: Slang pre-emulsion scene shaping (\(slangDelta)/255) should match Halide strength (\(halideDelta)/255)")
+        XCTAssertLessThan(mae255(hShaped, sShaped), 16.0,
+                          "W14: Shaped Portra 400 Halide vs Slang MAE should stay tightly aligned")
+
+        // 3. W11: PrintSurface applies ONLY on reflection papers; clean != glossy on reflection paper.
+        let (_, sScreenClean) = try developPair("portra400") { opts in
+            opts.paper = .screen
+            opts.digitalReference = .gradedPrint
+            opts.printSurface = .clean
+        }
+        let (_, sScreenMatte) = try developPair("portra400") { opts in
+            opts.paper = .screen
+            opts.digitalReference = .gradedPrint
+            opts.printSurface = .matte
+        }
+        XCTAssertEqual(sScreenClean, sScreenMatte, "W11: printSurface must not alter Digital Reference output")
+
+        let (_, sPrintClean) = try developPair("vision500t") { opts in
+            opts.paper = .vision2383
+            opts.printSurface = .clean
+        }
+        let (_, sPrintMatte) = try developPair("vision500t") { opts in
+            opts.paper = .vision2383
+            opts.printSurface = .matte
+        }
+        XCTAssertEqual(sPrintClean, sPrintMatte, "W11: printSurface must not alter Cinema Transmission Print output")
+
+        let (_, sPaperClean) = try developPair("portra400") { opts in
+            opts.paper = .ektacolorEdge
+            opts.printSurface = .clean
+        }
+        let (_, sPaperGlossy) = try developPair("portra400") { opts in
+            opts.paper = .ektacolorEdge
+            opts.printSurface = .glossy
+        }
+        let (_, sPaperMatte) = try developPair("portra400") { opts in
+            opts.paper = .ektacolorEdge
+            opts.printSurface = .matte
+        }
+        XCTAssertNotEqual(sPaperClean, sPaperGlossy, "W11: .clean and .glossy must be distinct on reflection paper")
+        XCTAssertNotEqual(sPaperGlossy, sPaperMatte, "W11: .glossy and .matte must be distinct on reflection paper")
+
+        // 4. W8: Negative scan printing respects printFinish, calibration gains, and paints NaN black.
+        let portra = try XCTUnwrap(engine.stock("portra400"))
+        let scanW = 32, scanH = 32
+        let border = SIMD3<Float>(0.85, 0.45, 0.25)
+        var scanPixels = [Float](repeating: 0, count: scanW * scanH * 4)
+        // Fill upper half with thin negative (shadow, border * 0.62) and lower half with dense
+        // negative (highlight, border * 0.06) so PrintFinish moves both ends well away from the 0.18 pivot.
+        for y in 0..<scanH {
+            let trans: Float = y < scanH / 2 ? 0.62 : 0.06
+            for x in 0..<scanW {
+                let i = y * scanW + x
+                scanPixels[i * 4 + 0] = border.x * trans
+                scanPixels[i * 4 + 1] = border.y * trans
+                scanPixels[i * 4 + 2] = border.z * trans
+                scanPixels[i * 4 + 3] = 1.0
+            }
+        }
+        // Place a NaN pixel at (0, 0) — must print BLACK (0, 0, 0), not white!
+        scanPixels[0] = .nan
+
+        let cal1 = try ApproximateNegativeScan(stock: portra, border: border, gains: SIMD3(1, 1, 1))
+        let cal2 = try ApproximateNegativeScan(stock: portra, border: border, gains: SIMD3(1.4, 1, 0.7))
+
+        func runScan(_ cal: ApproximateNegativeScan, finish: PrintFinish) throws -> [Float] {
+            var opts = FotufilmEngine.Options()
+            opts.paper = .ektacolorEdge
+            opts.printFinish = finish
+            var out = [Float](repeating: 0, count: scanW * scanH * 4)
+            try engine.printScan(
+                width: scanW, height: scanH, stock: portra, options: opts,
+                calibration: cal, engineOverride: .slang,
+                readScan: { rows, dst in
+                    scanPixels.withUnsafeBufferPointer {
+                        dst.baseAddress!.update(from: $0.baseAddress! + rows.lowerBound * scanW * 4,
+                                                count: rows.count * scanW * 4)
+                    }
+                },
+                writeRows: { rows, src in
+                    out.withUnsafeMutableBufferPointer {
+                        ($0.baseAddress! + rows.lowerBound * scanW * 4)
+                            .update(from: src.baseAddress!, count: rows.count * scanW * 4)
+                    }
+                }
+            )
+            return out
+        }
+
+        let finish = PrintFinish(highlights: 0.8, shadows: 0.8, saturation: 1.5, vibrance: 0.5)
+        let scanNeutral = try runScan(cal1, finish: .neutral)
+        let scanFinished = try runScan(cal1, finish: finish)
+        let scanGained = try runScan(cal2, finish: .neutral)
+
+        // NaN pixel at (0, 0) must be black (0, 0, 0).
+        XCTAssertEqual(scanNeutral[0], 0, accuracy: 1e-5, "W8: Non-finite scan sample must print black")
+        XCTAssertEqual(scanNeutral[1], 0, accuracy: 1e-5)
+        XCTAssertEqual(scanNeutral[2], 0, accuracy: 1e-5)
+        // Highlight pixel must match exact PrintFinish.apply(neutral) and respond strongly to calibration.gains.
+        let hiIdx = (24 * scanW + 16) * 4
+        let expectedHi = finish.apply(SIMD3(scanNeutral[hiIdx], scanNeutral[hiIdx + 1], scanNeutral[hiIdx + 2]))
+        XCTAssertEqual(scanFinished[hiIdx + 1], expectedHi.y, accuracy: 1e-4,
+                       "W8: Negative scan print must apply exact options.printFinish on linear Display P3")
+        XCTAssertGreaterThan(abs(scanFinished[hiIdx + 1] - scanNeutral[hiIdx + 1]), 0.05,
+                             "W8: PrintFinish highlights should visibly lift highlight pixel")
+        XCTAssertGreaterThan(abs(scanGained[hiIdx] - scanNeutral[hiIdx]) + abs(scanGained[hiIdx + 2] - scanNeutral[hiIdx + 2]), 0.02,
+                             "W8: Negative scan print must apply calibration.gains")
     }
     #endif
 }

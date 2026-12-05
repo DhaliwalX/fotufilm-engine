@@ -189,10 +189,6 @@ function lensFilterGains(filters, metering) {
 
 function writeOutputGrade(dvU, dvF, byteOffset, controls, labContrastDelta = 0, labSatDelta = 0) {
   const base = byteOffset / 4;
-  const highlights = Number.isFinite(controls.highlights) ? controls.highlights : 0;
-  const shadows = Number.isFinite(controls.shadows) ? controls.shadows : 0;
-  const saturation = Number.isFinite(controls.saturation) ? controls.saturation : 1;
-  const vibrance = Number.isFinite(controls.vibrance) ? controls.vibrance : 0;
 
   // Normalize optional nested controls.grade object into flat keys expected by packedGrade().
   let gradeSrc = controls;
@@ -222,26 +218,25 @@ function writeOutputGrade(dvU, dvF, byteOffset, controls, labContrastDelta = 0, 
     ? (controls.gradeSpace === true || controls.gradeSpace === "encoded" ? 2.0 : 1.0)
     : 0.0;
 
-  const effSat = (saturation - 1.0) + labSatDelta;
+  // W14: Highlights, shadows, saturation, and vibrance shape the scene in UpstreamExpose
+  // BEFORE film exposure. Post-print OutputGrade carries ColorGrade and Lab Scan look only.
+  const effSat = labSatDelta;
   const enabled =
     hasColorGrade ||
     Math.abs(labContrastDelta) > 1e-4 ||
-    Math.abs(highlights) > 1e-4 ||
-    Math.abs(shadows) > 1e-4 ||
-    Math.abs(effSat) > 1e-4 ||
-    Math.abs(vibrance) > 1e-4;
+    Math.abs(effSat) > 1e-4;
 
   dvU[base + 0] = enabled ? 1 : 0;
   dvF[base + 1] = 0.0; // exposure_ev
   dvF[base + 2] = labContrastDelta;
-  dvF[base + 3] = highlights;
-  dvF[base + 4] = shadows;
+  dvF[base + 3] = 0.0; // highlights (applied pre-emulsion in UpstreamExpose)
+  dvF[base + 4] = 0.0; // shadows (applied pre-emulsion in UpstreamExpose)
   dvF[base + 5] = 0.0; // whites
   dvF[base + 6] = 0.0; // blacks
   dvF[base + 7] = 0.0; // temperature
   dvF[base + 8] = 0.0; // tint
   dvF[base + 9] = effSat;
-  dvF[base + 10] = vibrance;
+  dvF[base + 10] = 0.0; // vibrance (applied pre-emulsion in UpstreamExpose)
   dvF[base + 11] = 0.0;
   // lift_rgb (base + 12..15), gamma_rgb (base + 16..19), gain_rgb (base + 20..23)
   if (hasColorGrade) {
@@ -298,12 +293,17 @@ function buildEffectiveHdCurveFloat4(stock, { pushStops = 0, curveShift = [0, 0,
   const slopeScale = [1, 1, 1];
   const dMid = [0, 0, 0];
   const dMinFloor = [0, 0, 0];
+  const dMaxCeil = [0, 0, 0];
   const pc = clamp(printCorrection, 0, 1);
   if (!isMono && pc > 1e-4) {
     const slope = [0, 0, 0];
     for (let c = 0; c < 3; c++) {
       dMid[c] = evalCh(c, 0);
-      dMinFloor[c] = evalCh(c, lo);
+      const dLo = evalCh(c, lo);
+      const dHi = evalCh(c, hi);
+      // E1: Polarity-agnostic bounds so slide film (decreasing D) is never pinned to Dmax.
+      dMinFloor[c] = Math.min(dLo, dHi);
+      dMaxCeil[c] = Math.max(dLo, dHi);
       slope[c] = (evalCh(c, 0.30103) - evalCh(c, -0.30103)) / 0.60206;
     }
     if (Math.abs(slope[1]) > 0.05) {
@@ -322,7 +322,7 @@ function buildEffectiveHdCurveFloat4(stock, { pushStops = 0, curveShift = [0, 0,
     const d = [evalCh(0, lh), evalCh(1, lh), evalCh(2, lh)];
     if (!isMono && pc > 1e-4) {
       for (const c of [0, 2]) {
-        d[c] = Math.max(dMinFloor[c], dMid[c] + slopeScale[c] * (d[c] - dMid[c]));
+        d[c] = clamp(dMid[c] + slopeScale[c] * (d[c] - dMid[c]), dMinFloor[c], dMaxCeil[c]);
       }
     }
     data[i * 4 + 0] = d[0];
@@ -331,6 +331,227 @@ function buildEffectiveHdCurveFloat4(stock, { pushStops = 0, curveShift = [0, 0,
     data[i * 4 + 3] = 0.0;
   }
   return data;
+}
+
+function invert3x3(A) {
+  const det =
+    A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) -
+    A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0]) +
+    A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
+  if (Math.abs(det) < 1e-14) return null;
+  const invD = 1.0 / det;
+  return [
+    [
+      (A[1][1] * A[2][2] - A[1][2] * A[2][1]) * invD,
+      -(A[0][1] * A[2][2] - A[0][2] * A[2][1]) * invD,
+      (A[0][1] * A[1][2] - A[0][2] * A[1][1]) * invD,
+    ],
+    [
+      -(A[1][0] * A[2][2] - A[1][2] * A[2][0]) * invD,
+      (A[0][0] * A[2][2] - A[0][2] * A[2][0]) * invD,
+      -(A[0][0] * A[1][2] - A[0][2] * A[1][0]) * invD,
+    ],
+    [
+      (A[1][0] * A[2][1] - A[1][1] * A[2][0]) * invD,
+      -(A[0][0] * A[2][1] - A[0][1] * A[2][0]) * invD,
+      (A[0][0] * A[1][1] - A[0][1] * A[1][0]) * invD,
+    ],
+  ];
+}
+
+// W19: Base-aware ISO Status-A spectral unmixer matching C++ BaseAwareDyeUnmixer.
+function makeStatusAUnmixer(mat, statusA) {
+  const baseW = [new Float64Array(SPECTRAL_BANDS), new Float64Array(SPECTRAL_BANDS), new Float64Array(SPECTRAL_BANDS)];
+  const baseSum = [0, 0, 0];
+  for (let w = 0; w < SPECTRAL_BANDS; w++) {
+    const baseT = Math.exp(-mat.base_mask[w] * LN10);
+    for (let c = 0; c < 3; c++) {
+      const wt = statusA[c][w] * baseT;
+      baseW[c][w] = wt;
+      baseSum[c] += wt;
+    }
+  }
+  const baseD = [
+    -Math.log10(Math.max(baseSum[0], 1e-30)),
+    -Math.log10(Math.max(baseSum[1], 1e-30)),
+    -Math.log10(Math.max(baseSum[2], 1e-30)),
+  ];
+  const d0 = mat.unit_dyes[0];
+  const d1 = mat.unit_dyes[1];
+  const d2 = mat.unit_dyes[2];
+
+  const forwardNet = (a) => {
+    let s0 = 0, s1 = 0, s2 = 0;
+    for (let w = 0; w < SPECTRAL_BANDS; w++) {
+      const t = Math.exp(-(a[0] * d0[w] + a[1] * d1[w] + a[2] * d2[w]) * LN10);
+      s0 += baseW[0][w] * t;
+      s1 += baseW[1][w] * t;
+      s2 += baseW[2][w] * t;
+    }
+    return [
+      -Math.log10(Math.max(s0, 1e-30)) - baseD[0],
+      -Math.log10(Math.max(s1, 1e-30)) - baseD[1],
+      -Math.log10(Math.max(s2, 1e-30)) - baseD[2],
+    ];
+  };
+
+  const unmixNet = (target, init) => {
+    const a = init ? [Math.max(0, init[0]), Math.max(0, init[1]), Math.max(0, init[2])]
+                   : [Math.max(0, target[0]), Math.max(0, target[1]), Math.max(0, target[2])];
+    const J = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+    for (let it = 0; it < 18; it++) {
+      let s0 = 0, s1 = 0, s2 = 0;
+      let j00 = 0, j01 = 0, j02 = 0;
+      let j10 = 0, j11 = 0, j12 = 0;
+      let j20 = 0, j21 = 0, j22 = 0;
+      for (let w = 0; w < SPECTRAL_BANDS; w++) {
+        const y0 = d0[w], y1 = d1[w], y2 = d2[w];
+        const t = Math.exp(-(a[0] * y0 + a[1] * y1 + a[2] * y2) * LN10);
+        const w0 = baseW[0][w] * t;
+        const w1 = baseW[1][w] * t;
+        const w2 = baseW[2][w] * t;
+        s0 += w0; s1 += w1; s2 += w2;
+        j00 += w0 * y0; j01 += w0 * y1; j02 += w0 * y2;
+        j10 += w1 * y0; j11 += w1 * y1; j12 += w1 * y2;
+        j20 += w2 * y0; j21 += w2 * y1; j22 += w2 * y2;
+      }
+      const f0 = -Math.log10(Math.max(s0, 1e-30)) - baseD[0];
+      const f1 = -Math.log10(Math.max(s1, 1e-30)) - baseD[1];
+      const f2 = -Math.log10(Math.max(s2, 1e-30)) - baseD[2];
+      const r0 = f0 - target[0];
+      const r1 = f1 - target[1];
+      const r2 = f2 - target[2];
+      const err = Math.max(Math.abs(r0), Math.abs(r1), Math.abs(r2));
+      if (err < 1e-6) break;
+
+      const is0 = 1.0 / Math.max(s0, 1e-30);
+      const is1 = 1.0 / Math.max(s1, 1e-30);
+      const is2 = 1.0 / Math.max(s2, 1e-30);
+      J[0][0] = j00 * is0; J[0][1] = j01 * is0; J[0][2] = j02 * is0;
+      J[1][0] = j10 * is1; J[1][1] = j11 * is1; J[1][2] = j12 * is1;
+      J[2][0] = j20 * is2; J[2][1] = j21 * is2; J[2][2] = j22 * is2;
+
+      // Damped Gauss-Newton (JTJ + lambda*I) step with non-negative projection.
+      const H = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+      const g = [0, 0, 0];
+      for (let r = 0; r < 3; r++) {
+        g[r] = J[0][r] * r0 + J[1][r] * r1 + J[2][r] * r2;
+        for (let c = 0; c < 3; c++) {
+          H[r][c] = J[0][r] * J[0][c] + J[1][r] * J[1][c] + J[2][r] * J[2][c] + (r === c ? 1e-6 : 0);
+        }
+      }
+      const invH = invert3x3(H);
+      if (!invH) break;
+      const dx0 = invH[0][0] * g[0] + invH[0][1] * g[1] + invH[0][2] * g[2];
+      const dx1 = invH[1][0] * g[0] + invH[1][1] * g[1] + invH[1][2] * g[2];
+      const dx2 = invH[2][0] * g[0] + invH[2][1] * g[1] + invH[2][2] * g[2];
+
+      let step = 1.0;
+      const curCost = r0 * r0 + r1 * r1 + r2 * r2;
+      let accepted = false;
+      for (let ls = 0; ls < 6; ls++) {
+        const c0 = Math.max(0, a[0] - step * dx0);
+        const c1 = Math.max(0, a[1] - step * dx1);
+        const c2 = Math.max(0, a[2] - step * dx2);
+        const fc = forwardNet([c0, c1, c2]);
+        const e0 = fc[0] - target[0], e1 = fc[1] - target[1], e2 = fc[2] - target[2];
+        if (e0 * e0 + e1 * e1 + e2 * e2 < curCost - 1e-12) {
+          a[0] = c0; a[1] = c1; a[2] = c2;
+          accepted = true;
+          break;
+        }
+        step *= 0.5;
+      }
+      if (!accepted) break;
+    }
+    return a;
+  };
+
+  return { forwardNet, unmixNet };
+}
+
+// W19 + E3: Exact RA-4 / reflection paper neutral 18% timing solver (matching optical_print.cpp).
+function computeSourceToRa4Timing(stock, paper, enlargerLamp, viewLamp, callierBlend, sh) {
+  const evalPaperXYZ = (d) => {
+    let X = 0, Y = 0, Z = 0, Yw = 0;
+    for (let w = 0; w < SPECTRAL_BANDS; w++) {
+      const D =
+        paper.base_mask[w] +
+        d[0] * paper.unit_dyes[0][w] +
+        d[1] * paper.unit_dyes[1][w] +
+        d[2] * paper.unit_dyes[2][w];
+      const R = Math.exp(-D * LN10);
+      const L = viewLamp[w];
+      X += L * R * sh.cie_x[w];
+      Y += L * R * sh.cie_y[w];
+      Z += L * R * sh.cie_z[w];
+      Yw += L * sh.cie_y[w];
+    }
+    const inv = 1.0 / Math.max(Yw, 1e-12);
+    return [X * inv, Y * inv, Z * inv];
+  };
+
+  let Xn = 0, Yn = 0, Zn = 0;
+  for (let w = 0; w < SPECTRAL_BANDS; w++) {
+    Xn += viewLamp[w] * sh.cie_x[w];
+    Yn += viewLamp[w] * sh.cie_y[w];
+    Zn += viewLamp[w] * sh.cie_z[w];
+  }
+  const invYn = 1.0 / Math.max(Yn, 1e-12);
+  const targetXYZ = [0.18 * Xn * invYn, 0.18, 0.18 * Zn * invYn];
+
+  const dPaper = [0.65, 0.65, 0.65];
+  for (let it = 0; it < 20; it++) {
+    const f = evalPaperXYZ(dPaper);
+    const r = [
+      Math.log(Math.max(f[0], 1e-9)) - Math.log(Math.max(targetXYZ[0], 1e-9)),
+      Math.log(Math.max(f[1], 1e-9)) - Math.log(Math.max(targetXYZ[1], 1e-9)),
+      Math.log(Math.max(f[2], 1e-9)) - Math.log(Math.max(targetXYZ[2], 1e-9)),
+    ];
+    if (Math.max(Math.abs(r[0]), Math.abs(r[1]), Math.abs(r[2])) < 1e-7) break;
+    const J = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+    const eps = 1e-4;
+    for (let k = 0; k < 3; k++) {
+      const dp = [dPaper[0], dPaper[1], dPaper[2]];
+      dp[k] += eps;
+      const fp = evalPaperXYZ(dp);
+      for (let c = 0; c < 3; c++) {
+        J[c][k] = (Math.log(Math.max(fp[c], 1e-9)) - Math.log(Math.max(f[c], 1e-9))) / eps;
+      }
+    }
+    const inv = invert3x3(J);
+    if (!inv) break;
+    for (let k = 0; k < 3; k++) {
+      const step = inv[k][0] * r[0] + inv[k][1] * r[1] + inv[k][2] * r[2];
+      dPaper[k] = clamp(dPaper[k] - step, 0.05, Math.max(paper.d_max[k] - 0.05, 0.1));
+    }
+  }
+
+  let targetCurveD = dPaper;
+  if (paper.curves_are_status_a) {
+    const unmixer = makeStatusAUnmixer(paper, sh.status_a);
+    targetCurveD = unmixer.forwardNet(dPaper);
+  }
+
+  const srcRaw = computeSourceToPrintTiming(stock, paper.sens, enlargerLamp, callierBlend);
+  const offset = [0, 0, 0];
+  let midLogHSum = 0;
+  for (let c = 0; c < 3; c++) {
+    let lo = paper.hd_logh_min;
+    let hi = paper.hd_logh_max;
+    const increasing = paper.hd_256[c][255] >= paper.hd_256[c][0];
+    for (let it = 0; it < 36; it++) {
+      const m = 0.5 * (lo + hi);
+      const less = evalHdCurve(paper, c, m) < targetCurveD[c];
+      if (increasing ? less : !less) lo = m;
+      else hi = m;
+    }
+    const targetLogH = 0.5 * (lo + hi);
+    midLogHSum += targetLogH;
+    // srcRaw[c] = -log10(e), so adding targetLogH + srcRaw[c] places source mid-grey at targetLogH!
+    offset[c] = targetLogH + srcRaw[c];
+  }
+  return { offset, paperMidLogH: midLogHSum / 3.0 };
 }
 
 function computeSourceToPrintTiming(stock, printSens, lamp, callierBlend = 0) {
@@ -896,7 +1117,12 @@ export class SlangWebGpuDeveloper {
     return tex;
   }
 
-  async _getOrBuildPrintToXyzLut(key, mat, viewLamp, { normalizeClearBase = false, adaptToLad = false } = {}) {
+  async _getOrBuildPrintToXyzLut(
+    key,
+    mat,
+    viewLamp,
+    { normalizeClearBase = false, adaptToLad = false, unmixStatusA = false } = {},
+  ) {
     if (this.lutCache.has(key)) return this.lutCache.get(key);
 
     const dim = 33;
@@ -951,6 +1177,69 @@ export class SlangWebGpuDeveloper {
     }
 
     const B = bradfordMatrix(srcW, wp);
+
+    // W19: Exact 3D nonnegative Status-A dye unmixing for reflection papers whose H&D curves
+    // are measured in Status-A density (matching spectral_lut_cache.cpp:650-715).
+    if (unmixStatusA && !mat.is_mono) {
+      const unmixer = makeStatusAUnmixer(mat, sh.status_a);
+      const table = new Float32Array(dim * dim * dim * 4);
+      const invN1 = 1.0 / (dim - 1);
+      const d0 = mat.unit_dyes[0], d1 = mat.unit_dyes[1], d2 = mat.unit_dyes[2];
+      const bm = mat.base_mask;
+      const cx = sh.cie_x, cy = sh.cie_y, cz = sh.cie_z;
+      const b00 = B[0][0], b01 = B[0][1], b02 = B[0][2];
+      const b10 = B[1][0], b11 = B[1][1], b12 = B[1][2];
+      const b20 = B[2][0], b21 = B[2][1], b22 = B[2][2];
+
+      for (let z = 0; z < dim; z++) {
+        const saB = z * invN1 * mat.d_max[2];
+        for (let y = 0; y < dim; y++) {
+          const saG = y * invN1 * mat.d_max[1];
+          let prevD = null;
+          for (let x = 0; x < dim; x++) {
+            const saR = x * invN1 * mat.d_max[0];
+            const anal = unmixer.unmixNet([saR, saG, saB], prevD);
+            prevD = anal;
+
+            let X = 0, Y = 0, Z = 0;
+            for (let w = 0; w < SPECTRAL_BANDS; w++) {
+              const D = bm[w] + anal[0] * d0[w] + anal[1] * d1[w] + anal[2] * d2[w];
+              const s = viewLamp[w] * Math.exp(-D * LN10);
+              X += s * cx[w];
+              Y += s * cy[w];
+              Z += s * cz[w];
+            }
+            X *= normScale;
+            Y *= normScale;
+            Z *= normScale;
+            const aX = b00 * X + b01 * Y + b02 * Z;
+            const aY = b10 * X + b11 * Y + b12 * Z;
+            const aZ = b20 * X + b21 * Y + b22 * Z;
+            const off = ((z * dim + y) * dim + x) * 4;
+            table[off + 0] = Math.log10(Math.max(aX, 1e-6));
+            table[off + 1] = Math.log10(Math.max(aY, 1e-6));
+            table[off + 2] = Math.log10(Math.max(aZ, 1e-6));
+            table[off + 3] = 0.0;
+          }
+        }
+      }
+
+      const tex = this.device.createTexture({
+        label: `PrintToXYZ_StatusA_${key}`,
+        dimension: "3d",
+        size: [dim, dim, dim],
+        format: "rgba32float",
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      this.device.queue.writeTexture(
+        { texture: tex },
+        table,
+        { bytesPerRow: dim * 16, rowsPerImage: dim },
+        [dim, dim, dim],
+      );
+      this.lutCache.set(key, tex);
+      return tex;
+    }
     const ab = new ArrayBuffer(4000);
     const u = new Uint32Array(ab);
     const f = new Float32Array(ab);
@@ -1104,6 +1393,16 @@ export class SlangWebGpuDeveloper {
     if (!mediumId) {
       if (stock.polarity === 1) return { kind: "direct", id: null };
       if (stock.is_mono) return { kind: "digital", id: null };
+      if (stock.id === "phoenix200") return { kind: "digital", id: null };
+      if (
+        (stock.id === "eterna500" || stock.id === "eternavivid500" || stock.id === "reala500d" || stock.id === "f64d") &&
+        prints["eterna-cp"]
+      ) {
+        return { kind: "print", id: "eterna-cp" };
+      }
+      if ((stock.id === "cinestill800t" || stock.id === "cinestill400d") && papers["ektacolor-edge"]) {
+        return { kind: "paper", id: "ektacolor-edge" };
+      }
       if (CINE_NEGATIVES.has(stock.id) && prints.vision2383) {
         return { kind: "print", id: "vision2383" };
       }
@@ -1294,6 +1593,7 @@ export class SlangWebGpuDeveloper {
     let bufPrintHd = null;
     let printOrPaper = null;
     let silverRecvAttn = stock.silver_recv_attn;
+    let paperMidLogH = 0.0;
 
     const isDigitalScreen =
       medium.kind === "digital" ||
@@ -1372,21 +1672,29 @@ export class SlangWebGpuDeveloper {
       silverRecvAttn = computeSilverRecvAttn(stock, printOrPaper.sens, sh.t3200);
     } else if (medium.kind === "paper") {
       printOrPaper = this.catalog.papers[medium.id];
-      const baseTiming = computeSourceToPrintTiming(stock, printOrPaper.sens, enlargerLamp, callierBlend);
+      const vl = resolveViewLamp(sh.d50, "d50");
+      const ra4Timing = computeSourceToRa4Timing(
+        stock,
+        printOrPaper,
+        enlargerLamp,
+        vl.lamp,
+        callierBlend,
+        sh,
+      );
+      paperMidLogH = ra4Timing.paperMidLogH;
       lutFilmToRecv = await this._getOrBuildFilmToReceiverLut(
-        `pp_f2r:${stock.id}:${printOrPaper.id}:${enlargerKelvin}:${callierBlend}`,
+        `pp_f2r:${stock.id}:${printOrPaper.id}:${enlargerKelvin}:${callierBlend}:${vl.tag}`,
         stock,
         printOrPaper.sens,
         enlargerLamp,
-        baseTiming,
+        ra4Timing.offset,
         callierBlend,
       );
-      const vl = resolveViewLamp(sh.d50, "d50");
       lutPrintToXyz = await this._getOrBuildPrintToXyzLut(
-        `pp_xyz:${printOrPaper.id}:${vl.tag}`,
+        `pp_xyz:${printOrPaper.id}:${vl.tag}:${printOrPaper.curves_are_status_a ? 1 : 0}`,
         printOrPaper,
         vl.lamp,
-        { normalizeClearBase: true },
+        { normalizeClearBase: false, unmixStatusA: !!printOrPaper.curves_are_status_a },
       );
       bufPrintHd = this._getOrBuildHdBuffer(`paper:${printOrPaper.id}`, printOrPaper.hd_256);
       silverRecvAttn = computeSilverRecvAttn(stock, printOrPaper.sens, enlargerLamp);
@@ -1409,9 +1717,13 @@ export class SlangWebGpuDeveloper {
     const fullW = source.width;
     const fullH = source.height;
     const edge = controls.unexposedEdge || null;
-    let pxPerMMX = fullW / Math.max(gauge[0], 1.0);
-    let pxPerMMY = fullH / Math.max(gauge[1], 1.0);
-    let pxPerMM = Math.min(pxPerMMX, pxPerMMY);
+    // W15: Derive square pixel pitch from picture short edge and format short edge * frameCoverage
+    // (matching Options.pixelsPerMM in native hosts).
+    const frameCoverage = clamp(Number(controls.frameCoverage ?? 1.0), 0.05, 1.0);
+    const shortMMBase = Math.max(Math.min(gauge[0], gauge[1]) * frameCoverage, 1.0);
+    let pxPerMM = Math.min(fullW, fullH) / shortMMBase;
+    let pxPerMMX = pxPerMM;
+    let pxPerMMY = pxPerMM;
     let gateRectFull = [0, 0, fullW, fullH];
     let gateRadiusPx = -1.0;
     let gateCornerPx = 0.0;
@@ -1429,8 +1741,7 @@ export class SlangWebGpuDeveloper {
       const innerW = Math.max(1, fullW - eLeft - eRight);
       const innerH = Math.max(1, fullH - eTop - eBottom);
       const shortPx = Math.min(innerW, innerH);
-      const shortMM = Math.min(gauge[0], gauge[1]);
-      pxPerMM = shortPx / Math.max(shortMM, 1.0);
+      pxPerMM = shortPx / shortMMBase;
       pxPerMMX = pxPerMM;
       pxPerMMY = pxPerMM;
       gateRectFull = [eLeft, eTop, fullW - eRight, fullH - eBottom];
@@ -1478,8 +1789,14 @@ export class SlangWebGpuDeveloper {
     const hdrRange = clamp(profile.hdrRange ?? controls.hdrRange ?? 1.0, 0, 1.0);
     const hdrRollOff = clamp(profile.hdrRollOff ?? controls.hdrRollOff ?? 1.0, 0, 2.0);
 
-    // 1. UpstreamExposeParamsGPU (96 B)
-    const upAb = new ArrayBuffer(96);
+    // W14: Pre-emulsion creative scene shaping (highlights, shadows, saturation, vibrance).
+    const sceneHighlights = clamp(Number.isFinite(controls.highlights) ? controls.highlights : 0, -1, 1);
+    const sceneShadows = clamp(Number.isFinite(controls.shadows) ? controls.shadows : 0, -1, 1);
+    const sceneSatOffset = clamp((Number.isFinite(controls.saturation) ? controls.saturation : 1) - 1.0, -1, 1);
+    const sceneVibrance = clamp(Number.isFinite(controls.vibrance) ? controls.vibrance : 0, -1, 1);
+
+    // 1. UpstreamExposeParamsGPU (112 B)
+    const upAb = new ArrayBuffer(112);
     const upU = new Uint32Array(upAb);
     const upF = new Float32Array(upAb);
     upU[0] = width;
@@ -1500,6 +1817,7 @@ export class SlangWebGpuDeveloper {
     upF[15] = hdrRollOff;
     upF.set(gateRectLocal, 16);
     upF.set([gateRadiusPx, gateCornerPx, 0, 0], 20);
+    upF.set([sceneHighlights, sceneShadows, sceneSatOffset, sceneVibrance], 24);
     const uboUp = mkUbo(upAb, "UpUbo");
 
     // 2. Halation pyramid downsample + blur (including haze, base thickness, anti-halation, pressure plate, spectrum, colour)
@@ -1536,28 +1854,50 @@ export class SlangWebGpuDeveloper {
     const uboHaloV = mkBlur(s.haloW, s.haloH, 0, 1, haloSigPx, haloSigPx, haloSigPx, haloRad, "HaloV");
 
     const haloW = [0, 0, 0, 0];
-    if (haloActive && stock.halo_weights && stock.halo_weights.length > 0) {
+    const baseHaloRgb =
+      Array.isArray(stock.halo_strength_rgb) && stock.halo_strength_rgb.length >= 3
+        ? stock.halo_strength_rgb
+        : stock.halo_weights && stock.halo_weights.length > 0
+          ? [stock.halo_weights[0], stock.halo_weights[1] ?? stock.halo_weights[0] * 0.25, stock.halo_weights[2] ?? stock.halo_weights[0] * 0.08]
+          : null;
+    if (haloActive && baseHaloRgb) {
+      // Phase 1 parity: use per-channel returned-to-direct ratio r_c directly and convert
+      // to normalized blend weight w_c = r_c / (1 + r_c) capped at 0.85 (matching gpu_params.hpp).
       const ahScale = clamp(Number(profile.antiHalation ?? controls.antiHalation ?? 1.0), 0, 2);
       const ahMult = Math.exp((1.0 - ahScale) * 0.8);
       const plateMult = 1.0 + 0.8 * clamp(Number(profile.pressurePlate ?? controls.pressurePlate ?? 0), 0, 1);
       const retOverride = profile.halationReturn ?? controls.halationReturn;
-      const baseW0 = Number.isFinite(retOverride) && retOverride > 0 ? retOverride : stock.halo_weights[0];
+      let rR = Math.max(baseHaloRgb[0], 0);
+      let rG = Math.max(baseHaloRgb[1], 0);
+      let rB = Math.max(baseHaloRgb[2], 0);
+      if (Number.isFinite(retOverride) && retOverride >= 0) {
+        if (rR > 1e-6) {
+          const sRatio = retOverride / rR;
+          rR *= sRatio;
+          rG *= sRatio;
+          rB *= sRatio;
+        } else {
+          rR = retOverride;
+          rG = retOverride * 0.13;
+          rB = retOverride * 0.03;
+        }
+      }
       const effMult = haloScale * ahMult * plateMult;
-      let wR = baseW0 * effMult;
-      let wG = (stock.halo_weights[1] ?? baseW0 * 0.25) * effMult;
-      let wB = (stock.halo_weights[2] ?? baseW0 * 0.08) * effMult;
+      rR *= effMult;
+      rG *= effMult;
+      rB *= effMult;
       const sc = clamp(Number(profile.halationColour ?? controls.halationColour ?? 0), 0, 1);
-      wG += sc * (wR - wG);
-      wB += sc * (wR - wB);
+      rG += sc * (rR - rG);
+      rB += sc * (rR - rB);
       const hSpec = profile.halationSpectrum ?? controls.halationSpectrum;
       if (Array.isArray(hSpec) && hSpec.length === 7) {
-        wR *= Math.pow(2, 0.25 * hSpec[4] + 0.50 * hSpec[5] + 0.25 * hSpec[6]);
-        wG *= Math.pow(2, 0.25 * hSpec[2] + 0.50 * hSpec[3] + 0.25 * hSpec[4]);
-        wB *= Math.pow(2, 0.25 * hSpec[0] + 0.50 * hSpec[1] + 0.25 * hSpec[2]);
+        rR *= Math.pow(2, 0.25 * hSpec[4] + 0.50 * hSpec[5] + 0.25 * hSpec[6]);
+        rG *= Math.pow(2, 0.25 * hSpec[2] + 0.50 * hSpec[3] + 0.25 * hSpec[4]);
+        rB *= Math.pow(2, 0.25 * hSpec[0] + 0.50 * hSpec[1] + 0.25 * hSpec[2]);
       }
-      haloW[0] = clamp(wR, 0, 0.85);
-      haloW[1] = clamp(wG, 0, 0.85);
-      haloW[2] = clamp(wB, 0, 0.85);
+      haloW[0] = clamp(rR / (1.0 + rR), 0, 0.85);
+      haloW[1] = clamp(rG / (1.0 + rG), 0, 0.85);
+      haloW[2] = clamp(rB / (1.0 + rB), 0, 0.85);
     }
 
     const mtfR = stock.mtf_sigma_mm[0] * pxPerMM;
@@ -1834,7 +2174,7 @@ export class SlangWebGpuDeveloper {
       f[7] = 0.0;
       f.set([stock.d_max[0], stock.d_max[1], stock.d_max[2], 0], 8);
       f.set([printOrPaper.d_max[0], printOrPaper.d_max[1], printOrPaper.d_max[2], 0], 12);
-      f.set([silverRecvAttn[0], silverRecvAttn[1], silverRecvAttn[2], 0], 16);
+      f.set([silverRecvAttn[0], silverRecvAttn[1], silverRecvAttn[2], paperMidLogH], 16);
 
       const printerEv = printerEnabled ? (Number(profile.printerExposure ?? controls.printerExposure ?? 0) || 0) : 0;
       const evLogH = (screenEv + printerEv) * LOG10_2;
@@ -1848,13 +2188,8 @@ export class SlangWebGpuDeveloper {
         const pY = clamp(Number(profile.printerYellow ?? controls.printerYellow ?? 0.5), 0, 1.2);
         f.set([evLogH, evLogH - (pM - 0.4), evLogH - (pY - 0.5), printerPreflash], 20);
       } else {
-        // Reflection paper dichroic CMY in stops -> log10(H)
-        f.set([
-          evLogH - screenCMY[0] * LOG10_2,
-          evLogH - screenCMY[1] * LOG10_2,
-          evLogH - screenCMY[2] * LOG10_2,
-          printerPreflash,
-        ], 20);
+        // W18: screenCMY belongs only to Digital Reference / Lab Scan, never reflection color paper.
+        f.set([evLogH, evLogH, evLogH, printerPreflash], 20);
       }
       const printPosWorking =
         printOrPaper.hd_256 &&

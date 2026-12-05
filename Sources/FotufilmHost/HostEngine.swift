@@ -233,6 +233,43 @@ public final class HostEngine {
     private let slangDeveloper: HostDeveloper?
     private var selectedRenderEngine: HostRenderEngine = .halide
 
+    /// Returns the developer for an explicit per-request engine override (or the active engine when nil)
+    /// without mutating global engine state (W9).
+    func developer(for engineOverride: HostRenderEngine?) throws -> HostDeveloper {
+        let target: HostRenderEngine
+        if let engineOverride {
+            target = engineOverride
+        } else {
+            stateLock.lock()
+            target = selectedRenderEngine
+            stateLock.unlock()
+        }
+        switch target {
+        case .halide:
+            return halideDeveloper
+        case .slang:
+            guard let slang = slangDeveloper else {
+                throw Failure(description: "Slang GPU engine is not linked into this build (no fallback to Halide).")
+            }
+            #if canImport(Metal) && FOTUFILM_SLANG_ENABLED
+            if let metalSlang = slang as? SlangMetalDeveloper {
+                try metalSlang.ensureReady()
+            }
+            #endif
+            return slang
+        }
+    }
+
+    func backendName(for engineOverride: HostRenderEngine?) -> String {
+        if let engineOverride {
+            switch engineOverride {
+            case .halide: return halideDeveloper.name
+            case .slang:  return slangDeveloper?.name ?? "Slang/Metal"
+            }
+        }
+        return backendName
+    }
+
     /// The currently active developer. Never falls back silently between engines.
     var developer: HostDeveloper {
         stateLock.lock()
@@ -484,10 +521,11 @@ public final class HostEngine {
     public func develop(_ scene: [Float], width: Int, height: Int, contentHeadroom: Float,
                         edit: WebNativeEdit, frameIndex: UInt64 = 0, realtime: Bool = false,
                         exactMath: Bool = false, unexposedEdge: UnexposedEdge.Develop? = nil,
+                        engineOverride: HostRenderEngine? = nil,
                         into target: Target) throws {
         if let reading = edit.negativeReading {
             return try printNegative(scene, width: width, height: height, reading: reading,
-                                     edit: edit, into: target)
+                                     edit: edit, engineOverride: engineOverride, into: target)
         }
         let film: FilmStock?
         if let stockID = edit.edit.stock {
@@ -502,7 +540,7 @@ public final class HostEngine {
         if film != nil { options.unexposedEdge = unexposedEdge }
         try develop(scene, width: width, height: height, film: film, options: options,
                     frameIndex: frameIndex, realtime: realtime, exactMath: exactMath,
-                    into: target)
+                    engineOverride: engineOverride, into: target)
     }
 
     /// A video frame's decoded 8-bit Display P3 codes developed in one pass, as the Mac app plays
@@ -510,7 +548,8 @@ public final class HostEngine {
     /// road, and the frame then develops as light.
     func developDisplay8(_ codes: HostVideoCodes, width: Int, height: Int, contentHeadroom: Float,
                          edit: WebNativeEdit, frameIndex: UInt64,
-                         keepsCodes: Bool) throws -> (developed: [UInt8], original: [UInt8]?)? {
+                         keepsCodes: Bool,
+                         engineOverride: HostRenderEngine? = nil) throws -> (developed: [UInt8], original: [UInt8]?)? {
         guard let film = stock(edit.edit.stock) else { return nil }
         let options = try options(edit, stock: film, contentHeadroom: contentHeadroom)
         guard options.transportConstruction(for: film) == nil,
@@ -521,9 +560,10 @@ public final class HostEngine {
         guard shouldContinue() else {
             throw Failure(description: "Cancelled.", cancelled: true)
         }
-        return developer.developDisplay8(codes, width: width, height: height, stock: film,
-                                         options: options, frameIndex: frameIndex,
-                                         keepsCodes: keepsCodes)
+        let dev = try developer(for: engineOverride)
+        return dev.developDisplay8(codes, width: width, height: height, stock: film,
+                                   options: options, frameIndex: frameIndex,
+                                   keepsCodes: keepsCodes)
     }
 
     /// The options an edit develops with on `stock`, the scene's recorded range included.
@@ -568,6 +608,7 @@ public final class HostEngine {
     public func develop(_ scene: [Float], width: Int, height: Int, film: FilmStock?,
                         options: FotufilmEngine.Options, frameIndex: UInt64 = 0,
                         realtime: Bool = false, exactMath: Bool = false,
+                        engineOverride: HostRenderEngine? = nil,
                         into target: Target) throws {
         let stock = film ?? .noFilm
         let shouldContinue = continuation()
@@ -575,12 +616,13 @@ public final class HostEngine {
         defer { renderLock.unlock() }
         guard shouldContinue() else { throw Failure(description: "Cancelled.", cancelled: true) }
 
+        let dev = try developer(for: engineOverride)
         let knee = film.map { options.sdrShoulderKnee(for: $0) } ?? FilmSDRDelivery.boundedShoulderKnee
         let seed = UInt32(truncatingIfNeeded: options.seed)
         // Cineon Log delivers code values, not light: they are shown as the signal they are, a
         // flat scan, with no shoulder and no transfer, and a float target receives them verbatim.
         let codeValues = film.map { options.paper(for: $0).deliversCodeValues } ?? false
-        try developer.develop(
+        try dev.develop(
             scene, width: width, height: height, stock: stock, noFilm: film == nil,
             options: options, pace: HostDevelopPace(frameIndex: frameIndex, realtime: realtime,
                                                     exactMath: exactMath),
@@ -596,6 +638,7 @@ public final class HostEngine {
     /// densities, then the edit's own print, exactly the stages a develop runs after grain.
     private func printNegative(_ scan: [Float], width: Int, height: Int,
                                reading: NegativeScanPrint.Reading, edit: WebNativeEdit,
+                               engineOverride: HostRenderEngine? = nil,
                                into target: Target) throws {
         guard let stock = stock(edit.edit.stock) else {
             throw Failure(description: "Choose the film this negative was shot on.")
@@ -607,6 +650,7 @@ public final class HostEngine {
         let codeValues = options.paper(for: stock).deliversCodeValues
         try printScan(width: width, height: height, stock: stock, options: options,
                       calibration: reading.calibration,
+                      engineOverride: engineOverride,
                       readScan: { rows, into in
                           scan.withUnsafeBufferPointer {
                               into.baseAddress!.update(from: $0.baseAddress! + rows.lowerBound * width * 4,
@@ -623,15 +667,17 @@ public final class HostEngine {
     /// at a time, stopped by `cancel` (`HostDeveloper.printScan`).
     func printScan(width: Int, height: Int, stock: FilmStock, options: FotufilmEngine.Options,
                    calibration: ApproximateNegativeScan,
+                   engineOverride: HostRenderEngine? = nil,
                    readScan: (Range<Int>, UnsafeMutableBufferPointer<Float>) -> Void,
                    writeRows: (Range<Int>, UnsafeBufferPointer<Float>) -> Void) throws {
         let shouldContinue = continuation()
         takeRenderLock()
         defer { renderLock.unlock() }
         guard shouldContinue() else { throw Failure(description: "Cancelled.", cancelled: true) }
-        try developer.printScan(width: width, height: height, stock: stock, options: options,
-                                calibration: calibration, shouldContinue: shouldContinue,
-                                readScan: readScan, writeRows: writeRows)
+        let dev = try developer(for: engineOverride)
+        try dev.printScan(width: width, height: height, stock: stock, options: options,
+                          calibration: calibration, shouldContinue: shouldContinue,
+                          readScan: readScan, writeRows: writeRows)
     }
 
     private func deliver(_ rows: UnsafeBufferPointer<Float>, rows range: Range<Int>, width: Int,
