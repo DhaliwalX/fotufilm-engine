@@ -10,6 +10,7 @@ contiguous @binding(0..B+T+S-1) in WGSL) with ZERO hand edits to generated code!
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
@@ -154,6 +155,16 @@ def verify_canonical_bindings(stem: str, entry: str, metal_path: Path, wgsl_path
     verify_wgsl_core_baseline(stem, wgsl_path)
 
 
+def verify_metal_canonical_bindings(stem: str, entry: str, metal_path: Path):
+    m_bufs, m_texs, m_smps = parse_metal_bindings(metal_path.read_text(), entry)
+    if m_bufs != list(range(len(m_bufs))):
+        raise RuntimeError(f"[{stem}] Metal buffer slots not canonical 0..B-1: {m_bufs}")
+    if m_texs != list(range(len(m_texs))):
+        raise RuntimeError(f"[{stem}] Metal texture slots not canonical 0..T-1: {m_texs}")
+    if m_smps != list(range(len(m_smps))):
+        raise RuntimeError(f"[{stem}] Metal sampler slots not canonical 0..S-1: {m_smps}")
+
+
 def needs_rebuild(inputs, outputs):
     for o in outputs:
         if not o.exists():
@@ -169,6 +180,14 @@ def run_cmd(cmd):
         raise RuntimeError(f"Command failed ({res.returncode}): {' '.join(cmd)}\n{res.stdout}\n{res.stderr}")
 
 
+def default_metal_target(sdk: str) -> str:
+    if sdk == "iphoneos":
+        return "air64-apple-ios18.0"
+    if sdk == "iphonesimulator":
+        return "air64-apple-ios18.0-simulator"
+    return ""
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--slangc", required=True)
@@ -176,17 +195,23 @@ def main():
     ap.add_argument("--manifest", type=Path, required=True)
     ap.add_argument("--metal-out", type=Path, required=True)
     ap.add_argument("--wgsl-out", type=Path, required=True)
+    ap.add_argument("--metal-sdk", default="macosx", choices=["macosx", "iphoneos", "iphonesimulator"])
+    ap.add_argument("--metal-target", default="")
     ap.add_argument("--no-metal", action="store_true")
+    ap.add_argument("--skip-wgsl", action="store_true")
+    ap.add_argument("--jobs", type=int, default=max(1, min(os.cpu_count() or 4, 8)))
     args = ap.parse_args()
 
     manifest = json.loads(args.manifest.read_text())
-    args.metal_out.mkdir(parents=True, exist_ok=True)
-    args.wgsl_out.mkdir(parents=True, exist_ok=True)
+    if not args.no_metal:
+        args.metal_out.mkdir(parents=True, exist_ok=True)
+    if not args.skip_wgsl:
+        args.wgsl_out.mkdir(parents=True, exist_ok=True)
 
+    metal_target = args.metal_target or default_metal_target(args.metal_sdk)
     common_files = list((args.shader_dir / "common").glob("*.slang")) if (args.shader_dir / "common").exists() else []
-    compiled_count = 0
 
-    for item in manifest["entries"]:
+    def process_item(item):
         src = args.shader_dir / item["file"]
         entry = item["entry"]
         stage = item["stage"]
@@ -197,23 +222,29 @@ def main():
         metallib_path = args.metal_out / f"{stem}.metallib"
         wgsl_path = args.wgsl_out / f"{stem}.wgsl"
 
-        outs = [wgsl_path] if args.no_metal else [metal_src, metallib_path, wgsl_path]
+        outs = []
+        if not args.skip_wgsl:
+            outs.append(wgsl_path)
+        if not args.no_metal:
+            outs.extend([metal_src, metallib_path])
         ins = [src, args.manifest] + common_files
         if not needs_rebuild(ins, outs):
-            if not args.no_metal:
+            if not args.no_metal and not args.skip_wgsl:
                 verify_canonical_bindings(stem, entry, metal_src, wgsl_path)
-            else:
+            elif not args.skip_wgsl:
                 verify_wgsl_core_baseline(stem, wgsl_path)
-            continue
+            elif not args.no_metal:
+                verify_metal_canonical_bindings(stem, entry, metal_src)
+            return False, None
 
-        # Compile WGSL (always)
-        run_cmd([
-            args.slangc, str(src), "-I", str(args.shader_dir),
-            "-entry", entry, "-stage", stage, "-target", "wgsl",
-            "-o", str(wgsl_path),
-        ])
-        wgsl_path.touch()
-        verify_wgsl_core_baseline(stem, wgsl_path)
+        if not args.skip_wgsl:
+            run_cmd([
+                args.slangc, str(src), "-I", str(args.shader_dir),
+                "-entry", entry, "-stage", stage, "-target", "wgsl",
+                "-o", str(wgsl_path),
+            ])
+            wgsl_path.touch()
+            verify_wgsl_core_baseline(stem, wgsl_path)
 
         if not args.no_metal:
             run_cmd([
@@ -222,12 +253,26 @@ def main():
                 "-o", str(metal_src),
             ])
             metal_src.touch()
-            verify_canonical_bindings(stem, entry, metal_src, wgsl_path)
-            run_cmd(["xcrun", "-sdk", "macosx", "metal", "-c", str(metal_src), "-o", str(air_path)])
-            run_cmd(["xcrun", "-sdk", "macosx", "metallib", str(air_path), "-o", str(metallib_path)])
+            if not args.skip_wgsl:
+                verify_canonical_bindings(stem, entry, metal_src, wgsl_path)
+            else:
+                verify_metal_canonical_bindings(stem, entry, metal_src)
+            metal_cmd = ["xcrun", "-sdk", args.metal_sdk, "metal", "-c"]
+            if metal_target:
+                metal_cmd.extend(["-target", metal_target])
+            metal_cmd.extend([str(metal_src), "-o", str(air_path)])
+            run_cmd(metal_cmd)
+            run_cmd(["xcrun", "-sdk", args.metal_sdk, "metallib", str(air_path), "-o", str(metallib_path)])
 
-        compiled_count += 1
-        print(f"[slang] Compiled & verified {stem} ({item['file']}::{entry}, {stage})")
+        return True, f"[slang] Compiled & verified {stem} ({item['file']}::{entry}, {stage}, sdk={args.metal_sdk})"
+
+    compiled_count = 0
+    with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+        for rebuilt, msg in pool.map(process_item, manifest["entries"]):
+            if rebuilt:
+                compiled_count += 1
+                if msg:
+                    print(msg)
 
     print(f"[slang] Done ({compiled_count} rebuilt, {len(manifest['entries'])} total entries).")
 
