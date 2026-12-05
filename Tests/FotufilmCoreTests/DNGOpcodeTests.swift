@@ -94,6 +94,13 @@ final class DNGOpcodeTests: XCTestCase {
         XCTAssertEqual(sample.gain, 1.5, accuracy: 1e-5)
     }
 
+    func testDNGOpcodesAreTheFilesEmbeddedCorrection() throws {
+        let file = DNGBuilder(activeArea: (4000, 3000))
+            .with(opcodeList2: [.vignette(k: [0.5, 0, 0, 0, 0])])
+            .data()
+        XCTAssertEqual(EmbeddedLensCorrection.read(file), try XCTUnwrap(DNGOpcodes.read(file)))
+    }
+
     func testOpcodesAreFoundInTheSubdirectoryTheRawImageLivesIn() throws {
         // The common shape: the first directory is a small JPEG preview, and the real frame with all
         // its correction data hangs off it as a SubIFD.
