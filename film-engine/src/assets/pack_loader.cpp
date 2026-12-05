@@ -610,7 +610,9 @@ std::vector<std::string> AssetPackView::listTransmissionPrintIds() const {
     return ids;
 }
 
-std::optional<ResolvedFilmStock> AssetPackView::resolveFilmStock(std::string_view id, float push_pull_stops) const {
+std::optional<ResolvedFilmStock> AssetPackView::resolveFilmStock(std::string_view id,
+                                                                   float push_pull_stops,
+                                                                   bool preserve_status_a_positive) const {
     if (!root_ || !root_->film_stocks() || !std::isfinite(push_pull_stops)) return std::nullopt;
     const auto* recipe = root_->film_stocks()->LookupByKey(std::string(id).c_str());
     if (!recipe) return std::nullopt;
@@ -700,7 +702,10 @@ std::optional<ResolvedFilmStock> AssetPackView::resolveFilmStock(std::string_vie
     }
 
     DensityBasis resolvedBasis = curveBasis.value_or(DensityBasis::AnalyticalNet);
-    if (!isMono && resolvedBasis != DensityBasis::AnalyticalNet) {
+    const bool keepStatusA = preserve_status_a_positive
+        && !isMono && resolvedBasis == DensityBasis::StatusA
+        && ds->polarity() == Polarity::Positive;
+    if (!isMono && resolvedBasis != DensityBasis::AnalyticalNet && !keepStatusA) {
         if (!unmixCurveTripleInPlace(out.hd_curves, resolvedBasis, unitDyes, baseSpec)) {
             return std::nullopt;
         }
@@ -716,9 +721,14 @@ std::optional<ResolvedFilmStock> AssetPackView::resolveFilmStock(std::string_vie
     }
 
     out.material = buildFilmMaterial(out.id, ds, bs, out.hd_curves, isMono);
+    if (keepStatusA && out.material) {
+        out.material->curves_are_status_a = true;
+        uint8_t flag = 1;
+        out.material->content_hash = fnv1aHashBytes(&flag, sizeof(flag), out.material->content_hash);
+    }
     // Keep nominal_midtone_gamma anchored to unpushed (0-stop) sensitometry when pushed/pulled
     if (std::abs(push_pull_stops) > 1e-4f) {
-        if (auto unpushed = resolveFilmStock(id, 0.0f); unpushed && unpushed->material) {
+        if (auto unpushed = resolveFilmStock(id, 0.0f, preserve_status_a_positive); unpushed && unpushed->material) {
             out.material->nominal_midtone_gamma = unpushed->material->nominal_midtone_gamma;
         }
     }

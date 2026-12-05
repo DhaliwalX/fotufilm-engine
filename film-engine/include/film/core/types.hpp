@@ -77,6 +77,7 @@ struct FilmMaterial {
     std::array<float, 4>      nominal_midgrey_d{};  // Single source of truth for 18% grey analytical net D
     std::array<float, 4>      nominal_dmax{3.5f, 3.5f, 3.5f, 3.5f};
     float                     nominal_midtone_gamma = 0.0f; // Unpushed analytical midtone slope |dD/dlogH| at 0 +/- 1 EV
+    bool                      curves_are_status_a   = false; // True => developed density is net Status A; unmix in 3D inside viewing LUT
 };
 
 // Compact per-channel missing sub-pixel grain variance table (clump + mottle summed)

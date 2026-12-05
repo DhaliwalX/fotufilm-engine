@@ -79,6 +79,7 @@ uint64_t hashUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
         h = hashPod(g.simulate.gate_height_mm, h);
         h = hashPod(g.simulate.export_width_px, h);
         h = hashPod(g.simulate.match_working_white_balance, h);
+        h = hashPod(g.simulate.preserve_status_a_curves, h);
         h = hashPod(g.simulate.wb_gains, h);
         h = hashPod(g.simulate.grain_scale, h);
         h = hashPod(g.simulate.halation_scale, h);
@@ -1252,7 +1253,8 @@ bool StreamSession::prepare(uint32_t width,
         return fail("unsupported target pixel format");
     }
 
-    auto resolved = ctx_.pack().resolveFilmStock(cfg.simulate.stock_id, cfg.simulate.push_pull_stops);
+    auto resolved = ctx_.pack().resolveFilmStock(cfg.simulate.stock_id, cfg.simulate.push_pull_stops,
+                                                 cfg.simulate.preserve_status_a_curves);
     if (!resolved || !resolved->material) {
         return fail("film stock '" + cfg.simulate.stock_id + "' not found in pack");
     }
@@ -1295,6 +1297,7 @@ bool StreamSession::prepare(uint32_t width,
     prepared_stock_id_         = cfg.simulate.stock_id;
     prepared_push_pull_        = cfg.simulate.push_pull_stops;
     prepared_match_wb_         = cfg.simulate.match_working_white_balance;
+    prepared_preserve_status_a_ = cfg.simulate.preserve_status_a_curves;
     prepared_curve_logh_shift_ = cfg.simulate.curve_logh_shift;
     prepared_curve_fog_d_      = cfg.simulate.curve_fog_d;
     prepared_print_correction_ = cfg.simulate.print_correction;
@@ -1318,7 +1321,7 @@ bool StreamSession::prepare(uint32_t width,
                                                              cfg.direct_view.callier_blend,
                                                              nullptr,
                                                              adaptLad,
-                                                             false,
+                                                             stock_.material->curves_are_status_a,
                                                              adapt18);
         if (!lut_print_to_xyz_.valid()) return fail("failed to build DirectView XYZ LUT");
         pin_print_to_xyz_ = SpectralLUTCache::ScopedPin(lutCache, lut_print_to_xyz_);
@@ -1668,6 +1671,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         cfg.simulate.stock_id != prepared_stock_id_ ||
         !nearEq(cfg.simulate.push_pull_stops, prepared_push_pull_) ||
         cfg.simulate.match_working_white_balance != prepared_match_wb_ ||
+        cfg.simulate.preserve_status_a_curves != prepared_preserve_status_a_ ||
         !nearEq(cfg.simulate.curve_logh_shift[0], prepared_curve_logh_shift_[0]) ||
         !nearEq(cfg.simulate.curve_logh_shift[1], prepared_curve_logh_shift_[1]) ||
         !nearEq(cfg.simulate.curve_logh_shift[2], prepared_curve_logh_shift_[2]) ||

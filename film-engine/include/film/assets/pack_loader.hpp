@@ -100,7 +100,9 @@ public:
     std::vector<std::string> listReflectionPaperIds() const;
     std::vector<std::string> listTransmissionPrintIds() const;
 
-    std::optional<ResolvedFilmStock>       resolveFilmStock(std::string_view id, float push_pull_stops = 0.0f) const;
+    std::optional<ResolvedFilmStock>       resolveFilmStock(std::string_view id,
+                                                            float push_pull_stops = 0.0f,
+                                                            bool preserve_status_a_positive = false) const;
     std::optional<ResolvedReflectionPaper> resolveReflectionPaper(std::string_view id) const;
     std::optional<ResolvedTransmissionPrint> resolveTransmissionPrint(std::string_view id) const;
 

@@ -411,10 +411,16 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
     } else if (digitalStyle == film::graph::DigitalReferenceStyle::ReferenceExposure) {
         g.direct_view.normalize_to_clear_base = false;
         g.direct_view.adapt_to_midgrey        = true;
+        if (g.medium == film::session::SessionMediumKind::DirectView) {
+            g.simulate.preserve_status_a_curves = true;
+        }
     } else if (digitalStyle == film::graph::DigitalReferenceStyle::GradedPrint ||
                digitalStyle == film::graph::DigitalReferenceStyle::AutoLevels) {
         g.direct_view.normalize_to_clear_base = true;
         g.direct_view.adapt_to_midgrey        = true;
+        if (g.medium == film::session::SessionMediumKind::DirectView) {
+            g.simulate.preserve_status_a_curves = true;
+        }
     }
 
     g.output_grade.enable      = (d.enable_output_grade != 0);
@@ -600,10 +606,16 @@ bool translateStream(const ff_stream_desc_t& d, film::session::StreamConfig& sc,
     } else if (streamDigitalStyle == film::graph::DigitalReferenceStyle::ReferenceExposure) {
         sc.direct_view.normalize_to_clear_base = false;
         sc.direct_view.adapt_to_midgrey        = true;
+        if (sc.medium == film::session::SessionMediumKind::DirectView) {
+            sc.simulate.preserve_status_a_curves = true;
+        }
     } else if (streamDigitalStyle == film::graph::DigitalReferenceStyle::GradedPrint ||
                streamDigitalStyle == film::graph::DigitalReferenceStyle::AutoLevels) {
         sc.direct_view.normalize_to_clear_base = true;
         sc.direct_view.adapt_to_midgrey        = true;
+        if (sc.medium == film::session::SessionMediumKind::DirectView) {
+            sc.simulate.preserve_status_a_curves = true;
+        }
     }
 
     sc.digital_output.exposure_ev      = d.print_exposure_ev;

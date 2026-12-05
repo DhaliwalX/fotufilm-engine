@@ -54,6 +54,7 @@ uint64_t hashSimulateKey(uint64_t scene_tex_id, uint64_t scene_hash, uint64_t st
     h = hashPod(sim.gate_height_mm, h);
     h = hashPod(sim.export_width_px, h);
     h = hashPod(sim.match_working_white_balance, h);
+    h = hashPod(sim.preserve_status_a_curves, h);
     h = hashPod(sim.wb_gains, h);
     h = hashPod(sim.grain_scale, h);
     h = hashPod(sim.halation_scale, h);
@@ -855,7 +856,7 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
                                                     req.direct_view.callier_blend,
                                                     nullptr,
                                                     adaptLad,
-                                                    false,
+                                                    mat.curves_are_status_a,
                                                     adapt18);
         if (!lutTex.valid()) return false;
         lutPin = SpectralLUTCache::ScopedPin(lut_cache_, lutTex);
@@ -1214,7 +1215,8 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
     RoiRect effRoi{};
     if (!validateRoiWithinScene(req.roi, sd.width, sd.height, effRoi)) return res;
 
-    auto stockOpt = pack_.resolveFilmStock(req.simulate.stock_id, req.simulate.push_pull_stops);
+    auto stockOpt = pack_.resolveFilmStock(req.simulate.stock_id, req.simulate.push_pull_stops,
+                                           req.simulate.preserve_status_a_curves);
     if (!stockOpt || !stockOpt->material) return res;
 
     auto expLut = lut_cache_.getOrBuildExposureLUT(*stockOpt, req.simulate.match_working_white_balance);
@@ -1322,7 +1324,8 @@ RenderResult FilmEngineRuntime::renderStill(const RenderRequest& req) {
     if (!validateRoiWithinScene(req.roi, sd.width, sd.height, effRoi)) return res;
     if (td.width != effRoi.w || td.height != effRoi.h) return res;
 
-    auto stockOpt = pack_.resolveFilmStock(req.simulate.stock_id, req.simulate.push_pull_stops);
+    auto stockOpt = pack_.resolveFilmStock(req.simulate.stock_id, req.simulate.push_pull_stops,
+                                           req.simulate.preserve_status_a_curves);
     if (!stockOpt || !stockOpt->material) return res;
 
     // When rendering a sub-frame ROI with spatial OutputEffects active, expand developed ROI by fxApron
@@ -1378,7 +1381,8 @@ bool FilmEngineRuntime::renderTiled(const RenderRequest& base_req,
     RoiRect effRoi{};
     if (!validateRoiWithinScene(base_req.roi, sd.width, sd.height, effRoi)) return false;
 
-    auto stockOpt = pack_.resolveFilmStock(base_req.simulate.stock_id, base_req.simulate.push_pull_stops);
+    auto stockOpt = pack_.resolveFilmStock(base_req.simulate.stock_id, base_req.simulate.push_pull_stops,
+                                           base_req.simulate.preserve_status_a_curves);
     if (!stockOpt || !stockOpt->material) return false;
     auto expLut = lut_cache_.getOrBuildExposureLUT(*stockOpt, base_req.simulate.match_working_white_balance);
     if (!expLut.valid()) return false;

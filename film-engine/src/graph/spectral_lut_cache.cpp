@@ -563,13 +563,22 @@ GpuTextureHandle SpectralLUTCache::getOrBuildPrintToXYZLUT(const FilmMaterial& m
     std::array<double, 3> srcW = whitePointD65XYZ();
 
     if (adapt_to_lad_white || adapt_to_midgrey_18pct) {
-        auto evalRawXYZ = [&](const std::array<float, 3>& d) {
+        std::optional<BaseAwareDyeUnmixer> statusAUnmixer;
+        if (unmix_status_a_3d && mat.layout != DensityLayout::MonoSilver) {
+            std::array<Spectrum81, 3> dyes = {mat.unit_dyes[0], mat.unit_dyes[1], mat.unit_dyes[2]};
+            statusAUnmixer.emplace(BaseAwareDyeUnmixer::forBasis(dyes, mat.base_mask_spectrum, IntegralBasis::StatusA));
+        }
+        auto evalRawXYZ = [&](const std::array<float, 3>& dIn) {
+            std::array<double, 3> d = {dIn[0], dIn[1], dIn[2]};
+            if (statusAUnmixer) {
+                d = statusAUnmixer->unmixNetDensity(d, false).analytical_net_d;
+            }
             double X = 0.0, Y = 0.0, Z = 0.0;
             for (size_t i = 0; i < kSpectralBands; ++i) {
                 double D = static_cast<double>(mat.base_mask_spectrum[i])
-                         + static_cast<double>(d[0]) * static_cast<double>(mat.unit_dyes[0][i])
-                         + static_cast<double>(d[1]) * static_cast<double>(mat.unit_dyes[1][i])
-                         + static_cast<double>(d[2]) * static_cast<double>(mat.unit_dyes[2][i]);
+                         + d[0] * static_cast<double>(mat.unit_dyes[0][i])
+                         + d[1] * static_cast<double>(mat.unit_dyes[1][i])
+                         + d[2] * static_cast<double>(mat.unit_dyes[2][i]);
                 double s = static_cast<double>(viewing_lamp[i]) * std::exp(-D * kLn10);
                 X += s * static_cast<double>(xBar[i]);
                 Y += s * static_cast<double>(yBar[i]);
@@ -589,7 +598,14 @@ GpuTextureHandle SpectralLUTCache::getOrBuildPrintToXYZLUT(const FilmMaterial& m
                 {rawClear[0] / normClearY, rawClear[1] / normClearY, rawClear[2] / normClearY},
                 srcW, whitePointD65XYZ());
             auto clearRec = xyzToRec2020(clearAdapt);
-            double gain = 1.0 / std::max({clearRec[0], clearRec[1], clearRec[2], 1e-6});
+            double peakC = std::max({clearRec[0], clearRec[1], clearRec[2], 1e-6});
+            if (unmix_status_a_3d) {
+                double p3R =  1.3435782501 * clearRec[0] - 0.2821796719 * clearRec[1] - 0.0613985782 * clearRec[2];
+                double p3G = -0.0652974555 * clearRec[0] + 1.0757879164 * clearRec[1] - 0.0104904609 * clearRec[2];
+                double p3B =  0.0028217873 * clearRec[0] - 0.0195984942 * clearRec[1] + 1.0167767069 * clearRec[2];
+                peakC = std::max({p3R, p3G, p3B, 1e-6});
+            }
+            double gain = 1.0 / peakC;
             normScale = gain / normClearY;
         }
     } else {

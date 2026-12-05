@@ -58,6 +58,7 @@ struct FilmSimulateParams {
     float       gate_height_mm              = 0.0f;  // 0 => use stock default_gauge_mm_h
     uint32_t    export_width_px             = 0;     // 0 => 1:1 export; > scene_w => preview scale (auto-populates missing_grain_var!)
     bool                 match_working_white_balance = true;
+    bool                 preserve_status_a_curves    = false; // True => keep Status-A curves on positive slides for exact 3D viewing unmix
     std::array<float, 3> wb_gains{1.0f, 1.0f, 1.0f}; // Optional linear Rec.2020 scene WB multipliers
     float                grain_scale                 = 1.0f; // [0..2] scales grain_rms_48um
     float                halation_scale              = 1.0f; // [0..2] scales halation blend

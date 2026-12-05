@@ -358,6 +358,7 @@ private:
     std::string                prepared_stock_id_;
     float                      prepared_push_pull_ = 0.0f;
     bool                       prepared_match_wb_ = true;
+    bool                       prepared_preserve_status_a_ = false;
     std::string                prepared_print_id_;
     std::string                prepared_paper_id_;
     bool                       prepared_use_additive_ = true;
