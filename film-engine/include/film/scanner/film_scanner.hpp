@@ -40,8 +40,9 @@ enum class ScannerSensorKind : uint8_t {
 };
 
 enum class BaseAnchorMode : uint8_t {
-    FilmBorderRebate = 0, // clear_base_rgb measured on unexposed film rebate (base+mask already divided out)
-    ClearBacklight   = 1, // clear_base_rgb measured on empty backlight (subtracts modeled D_base integral density)
+    FilmBorderRebate        = 0, // clear_base_rgb measured on unexposed film rebate (base+mask already divided out)
+    ClearBacklight          = 1, // clear_base_rgb measured on empty backlight (subtracts modeled D_base integral density)
+    PreCalibratedNetDensity = 2, // input RGBA32Float already carries calibrated analytical net dye densities above base
 };
 
 enum class GenericFilmFamily : uint8_t {

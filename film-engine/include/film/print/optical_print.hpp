@@ -235,7 +235,8 @@ std::array<float, 3> computeSourceToRa4TimingOffset(const core::FilmMaterial& so
                                                     const core::Spectrum81& enlarger_lamp,
                                                     const core::Spectrum81& view_lamp,
                                                     float callier_blend,
-                                                    bool paper_curves_are_status_a = false) noexcept;
+                                                    bool paper_curves_are_status_a = false,
+                                                    float* out_paper_mid_logh = nullptr) noexcept;
 
 // Build exact target medium spectral receiver + polarity profiles for OutputSolvers
 core::SolverMediumProfile makeSolverMediumProfile(const core::FilmMaterial& source_mat,

@@ -39,6 +39,11 @@ void scanUnmixColorU16(uint3 tid : SV_DispatchThreadID)
     if (tid.x >= gParams.width || tid.y >= gParams.height) return;
 
     float3 raw = gScanLinearIn.Load(int3(int(tid.x + gParams.roi_x), int(tid.y + gParams.roi_y), 0)).xyz;
+    // Direct pass-through mode for host-calibrated net analytical densities (e.g. ApproximateNegativeScan).
+    if (gParams.use_lut_unmix == 2u) {
+        gDevelopedOut.Store(tid.xy, packDensityUint16(float4(raw, 0.0f)));
+        return;
+    }
     // 1. FlatField + 2. StrayLightSubtract
     float3 corr = max(raw * gParams.flat_field_gain.xyz - gParams.stray_light_rgb.xyz, float3(1e-6f));
     // 3. BaseAnchor -> net raw scanner density above clear base/mask

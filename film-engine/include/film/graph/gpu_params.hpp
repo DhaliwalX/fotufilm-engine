@@ -90,8 +90,9 @@ struct alignas(16) UpstreamExposeParamsGPU {
     float    hdr_rolloff = 0.0f;
     float    gate_rect[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float    gate_geom[4] = {-1.0f, 0.0f, 0.0f, 0.0f};
+    float    scene_creative[4] = {0.0f, 0.0f, 0.0f, 0.0f}; // x=highlights, y=shadows, z=sat_offset (sat=1+z), w=vibrance
 };
-static_assert(sizeof(UpstreamExposeParamsGPU) == 96, "UpstreamExposeParamsGPU layout mismatch");
+static_assert(sizeof(UpstreamExposeParamsGPU) == 112, "UpstreamExposeParamsGPU layout mismatch");
 
 struct alignas(16) PyramidDownsampleParamsGPU {
     uint32_t src_width = 0;
@@ -419,43 +420,75 @@ inline ResolvedHalationParams resolveEffectiveHalation(const assets::ResolvedFil
                                                        const FilmSimulateParams& sim) noexcept {
     ResolvedHalationParams out{};
     const float stockHaloMM = (!stock.halo_components_mm.empty() && stock.halo_components_mm.back() > 0.0f)
-        ? stock.halo_components_mm.back() : 0.35f;
+        ? stock.halo_components_mm.back() : 0.14f;
     const float baseMM = (sim.halation_haze_mm > 0.0f) ? sim.halation_haze_mm : stockHaloMM;
     out.base_halo_mm = baseMM * std::clamp(sim.base_thickness_scale, 0.25f, 4.0f);
     if (!sim.enable_halation) return out;
 
-    float sumHaloW = 0.0f;
-    for (float hw : stock.halo_weights) sumHaloW += std::max(hw, 0.0f);
-    float baseRatio = (sumHaloW > 1e-4f) ? (sumHaloW / 0.021f) : 1.0f;
-    if (sim.halation_return_ratio >= 0.0f) {
-        baseRatio = std::clamp(sim.halation_return_ratio, 0.0f, 1.0f) / 0.15f;
+    const bool isMono = (stock.material && stock.material->layout == core::DensityLayout::MonoSilver);
+
+    // Per-channel returned-to-direct exposure ratio r = [rR, rG, rB] from the stock profile.
+    float r[3] = {0.0f, 0.0f, 0.0f};
+    if (stock.has_halo_strength_rgb) {
+        for (int c = 0; c < 3; ++c) r[c] = std::max(stock.halo_strength_rgb[c], 0.0f);
+    } else {
+        // Legacy .ffpack fallback (no halo_strength_rgb vector): sum(halo_weights) is the red return ratio.
+        float sumHaloW = 0.0f;
+        for (float hw : stock.halo_weights) sumHaloW += std::max(hw, 0.0f);
+        if (sumHaloW > 0.0f) {
+            r[0] = sumHaloW;
+            r[1] = isMono ? sumHaloW : (sumHaloW * 0.05f);
+            r[2] = isMono ? sumHaloW : 0.0f;
+        }
     }
+
+    // Optional red reference override preserving stock channel ratios (matches HalationReturn.ratios).
+    if (sim.halation_return_ratio >= 0.0f) {
+        const float ratio = std::clamp(sim.halation_return_ratio, 0.0f, 1.0f);
+        if (ratio <= 0.0f) {
+            r[0] = r[1] = r[2] = 0.0f;
+        } else if (r[0] > 1e-8f) {
+            const float invRed = ratio / r[0];
+            r[0] = ratio;
+            r[1] *= invRed;
+            r[2] *= invRed;
+        } else {
+            r[0] = ratio;
+            r[1] = isMono ? ratio : 0.0f;
+            r[2] = isMono ? ratio : 0.0f;
+        }
+    }
+
     const float ahScale = std::clamp(sim.anti_halation_scale, 0.0f, 2.0f);
     const float ahMult = std::exp((1.0f - ahScale) * 0.8f);
     const float plateMult = 1.0f + 0.8f * std::clamp(sim.pressure_plate_reflectance, 0.0f, 1.0f);
-    const float haloScale = baseRatio * ahMult * plateMult * std::clamp(sim.halation_scale, 0.0f, 3.0f);
+    const float haloScale = ahMult * plateMult * std::clamp(sim.halation_scale, 0.0f, 3.0f);
 
-    float wR = 0.15f * haloScale;
-    float wG = 0.02f * haloScale;
-    float wB = 0.005f * haloScale;
+    const float g[3] = {
+        std::clamp(sim.halation_rgb_gain[0], 0.0f, 4.0f),
+        std::clamp(sim.halation_rgb_gain[1], 0.0f, 4.0f),
+        std::clamp(sim.halation_rgb_gain[2], 0.0f, 4.0f),
+    };
+    for (int c = 0; c < 3; ++c) {
+        r[c] = std::max(0.0f, r[c] * haloScale * g[c]);
+    }
+
     const float sc = std::clamp(sim.halation_source_colour, 0.0f, 1.0f);
-    wG += sc * (wR - wG);
-    wB += sc * (wR - wB);
+    if (sc > 0.0f) {
+        const float top = std::max({r[0], r[1], r[2]});
+        for (int c = 0; c < 3; ++c) r[c] += sc * (top - r[c]);
+    }
 
-    const float gR = std::clamp(sim.halation_rgb_gain[0], 0.0f, 4.0f);
-    const float gG = std::clamp(sim.halation_rgb_gain[1], 0.0f, 4.0f);
-    const float gB = std::clamp(sim.halation_rgb_gain[2], 0.0f, 4.0f);
-    const bool customColor = (sc > 1e-4f || std::abs(gG - 1.0f) > 1e-4f || std::abs(gB - 1.0f) > 1e-4f ||
-                              sim.halation_return_ratio >= 0.0f || std::abs(ahScale - 1.0f) > 1e-4f ||
-                              sim.pressure_plate_reflectance > 1e-4f);
-    const float capR = customColor ? 0.85f : 0.50f;
-    const float capG = customColor ? 0.85f : 0.25f;
-    const float capB = customColor ? 0.85f : 0.15f;
-    out.weights_rgb[0] = std::clamp(wR * gR, 0.0f, capR);
-    out.weights_rgb[1] = std::clamp(wG * gG, 0.0f, capG);
-    out.weights_rgb[2] = std::clamp(wB * gB, 0.0f, capB);
+    // Energy-conserving returned-light mix share w = r / (1 + r) (matches Halation.mix(returning:)).
+    auto mixShare = [](float ret) noexcept -> float {
+        const float s = std::max(ret, 0.0f);
+        return std::clamp(s / (1.0f + s), 0.0f, 0.85f);
+    };
+    out.weights_rgb[0] = mixShare(r[0]);
+    out.weights_rgb[1] = mixShare(r[1]);
+    out.weights_rgb[2] = mixShare(r[2]);
     out.weights_rgb[3] = 0.0f;
-    out.mono_weight = std::clamp(0.04f * haloScale * gG, 0.0f, customColor ? 0.55f : 0.35f);
+    out.mono_weight = mixShare(r[1]);
     return out;
 }
 
@@ -546,12 +579,16 @@ inline std::vector<Float4> buildEffectiveStockCurve256(const assets::ResolvedFil
     float slopeScale[3] = {1.0f, 1.0f, 1.0f};
     float dMid[3]       = {0.0f, 0.0f, 0.0f};
     float dMinFloor[3]  = {0.0f, 0.0f, 0.0f};
+    float dMaxCeil[3]   = {0.0f, 0.0f, 0.0f};
     const float pc = std::clamp(sim.print_correction, 0.0f, 1.0f);
     if (!isMono && pc > 1e-4f) {
         float slope[3] = {0.0f, 0.0f, 0.0f};
         for (int c = 0; c < 3; ++c) {
+            const float dLoEnd = evalCh(c, out_min);
+            const float dHiEnd = evalCh(c, out_max);
             dMid[c]      = evalCh(c, 0.0f);
-            dMinFloor[c] = evalCh(c, out_min);
+            dMinFloor[c] = std::min(dLoEnd, dHiEnd);
+            dMaxCeil[c]  = std::max(dLoEnd, dHiEnd);
             slope[c]     = (evalCh(c, 0.30103f) - evalCh(c, -0.30103f)) / 0.60206f;
         }
         if (std::abs(slope[1]) > 0.05f) {
@@ -570,7 +607,7 @@ inline std::vector<Float4> buildEffectiveStockCurve256(const assets::ResolvedFil
         float d[3] = {evalCh(0, lh), evalCh(1, lh), evalCh(2, lh)};
         if (!isMono && pc > 1e-4f) {
             for (int c : {0, 2}) {
-                d[c] = std::max(dMinFloor[c], dMid[c] + slopeScale[c] * (d[c] - dMid[c]));
+                d[c] = std::clamp(dMid[c] + slopeScale[c] * (d[c] - dMid[c]), dMinFloor[c], dMaxCeil[c]);
             }
         }
         tbl[i] = {d[0], d[1], d[2], 0.0f};
@@ -594,5 +631,10 @@ void computeDigitalAnchorAndGamma(const core::FilmMaterial& mat,
                                   float callier_blend,
                                   std::array<float, 3>& out_anchor_log_h,
                                   float& out_gamma) noexcept;
+
+core::MissingGrainVarianceTable computeMissingGrainVariance(const assets::ResolvedFilmStock& stock,
+                                                            const FilmSimulateParams& sim,
+                                                            uint32_t full_w,
+                                                            uint32_t full_h) noexcept;
 
 } // namespace film::graph

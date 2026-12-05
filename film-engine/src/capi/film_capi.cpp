@@ -179,7 +179,9 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
                     d.gate_radius_px, d.gate_corner_px,
                     d.carrier_rect_px[0], d.carrier_rect_px[1], d.carrier_rect_px[2], d.carrier_rect_px[3],
                     d.carrier_corner_px, d.carrier_shadow_radius_px,
-                    d.carrier_filing_depth_px, d.carrier_filing_cell_px})) {
+                    d.carrier_filing_depth_px, d.carrier_filing_cell_px,
+                    d.scene_highlights, d.scene_shadows,
+                    d.scene_saturation_offset, d.scene_vibrance})) {
         err = "ff_graph_desc_t contains non-finite float (NaN/Inf)";
         return false;
     }
@@ -287,12 +289,16 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
     g.simulate.carrier_shadow_radius_px    = d.carrier_shadow_radius_px;
     g.simulate.carrier_filing_depth_px     = d.carrier_filing_depth_px;
     g.simulate.carrier_filing_cell_px      = (d.carrier_filing_cell_px > 0.0f) ? d.carrier_filing_cell_px : 1.0f;
+    g.simulate.scene_highlights            = d.scene_highlights;
+    g.simulate.scene_shadows               = d.scene_shadows;
+    g.simulate.scene_saturation_offset     = d.scene_saturation_offset;
+    g.simulate.scene_vibrance              = d.scene_vibrance;
 
     if (g.producer == film::session::ProducerKind::Scan) {
         if (d.scanner_tier < 1u || d.scanner_tier > 3u) { err = "scanner_tier must be 1..3"; return false; }
         if (d.scanner_backlight > 3u) { err = "Invalid scanner_backlight"; return false; }
         if (d.scanner_sensor > 1u) { err = "Invalid scanner_sensor"; return false; }
-        if (d.scanner_anchor_mode > 1u) { err = "Invalid scanner_anchor_mode"; return false; }
+        if (d.scanner_anchor_mode > 2u) { err = "Invalid scanner_anchor_mode"; return false; }
     }
     g.scanner.tier = (d.scanner_tier == 1u) ? film::scanner::ScannerCalibrationTier::Tier1_PhysicallyCalibrated
                    : (d.scanner_tier == 3u) ? film::scanner::ScannerCalibrationTier::Tier3_StockAgnostic
@@ -300,9 +306,11 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
     g.scanner.target_stock_id = d.stock_id ? d.stock_id : "vision500t";
     g.scanner.backlight_kind  = static_cast<film::scanner::ScannerBacklightKind>(d.scanner_backlight <= 3u ? d.scanner_backlight : 0u);
     g.scanner.sensor_kind     = static_cast<film::scanner::ScannerSensorKind>(d.scanner_sensor <= 1u ? d.scanner_sensor : 0u);
-    g.scanner.anchor_mode     = (d.scanner_anchor_mode == 1u)
-        ? film::scanner::BaseAnchorMode::ClearBacklight
-        : film::scanner::BaseAnchorMode::FilmBorderRebate;
+    g.scanner.anchor_mode     = (d.scanner_anchor_mode == 2u)
+        ? film::scanner::BaseAnchorMode::PreCalibratedNetDensity
+        : (d.scanner_anchor_mode == 1u)
+            ? film::scanner::BaseAnchorMode::ClearBacklight
+            : film::scanner::BaseAnchorMode::FilmBorderRebate;
     for (int c = 0; c < 3; ++c) {
         g.scanner.clear_base_rgb[c]  = (d.scanner_clear_base_rgb[c] > 0.0f) ? d.scanner_clear_base_rgb[c] : 1.0f;
         g.scanner.stray_light_rgb[c] = d.scanner_stray_light_rgb[c];
@@ -334,7 +342,7 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
     const auto digitalStyle = static_cast<film::graph::DigitalReferenceStyle>(d.digital_reference_style);
     const float effCallier  = std::clamp(d.callier_blend, 0.0f, 1.0f);
     const float effEnlarger = (d.enlarger_kelvin > 0.0f) ? std::clamp(d.enlarger_kelvin, 1500.0f, 12000.0f) : 3200.0f;
-    const float effPreflash = std::clamp(d.print_preflash, 0.0f, 0.25f);
+    const float effPreflash = std::clamp(d.print_preflash, 0.0f, 0.10f);
     const float effFlare    = std::clamp(d.viewing_flare, 0.0f, 0.25f);
     const float effShadowD  = std::clamp(d.shadow_detail, 0.0f, 1.0f);
     const float effHiD      = std::clamp(d.highlight_detail, 0.0f, 1.0f);
@@ -485,7 +493,9 @@ bool translateStream(const ff_stream_desc_t& d, film::session::StreamConfig& sc,
                     d.gate_radius_px, d.gate_corner_px,
                     d.carrier_rect_px[0], d.carrier_rect_px[1], d.carrier_rect_px[2], d.carrier_rect_px[3],
                     d.carrier_corner_px, d.carrier_shadow_radius_px,
-                    d.carrier_filing_depth_px, d.carrier_filing_cell_px})) {
+                    d.carrier_filing_depth_px, d.carrier_filing_cell_px,
+                    d.scene_highlights, d.scene_shadows,
+                    d.scene_saturation_offset, d.scene_vibrance})) {
         err = "ff_stream_desc_t contains non-finite float (NaN/Inf)";
         return false;
     }
@@ -541,6 +551,12 @@ bool translateStream(const ff_stream_desc_t& d, film::session::StreamConfig& sc,
     sc.simulate.carrier_shadow_radius_px    = d.carrier_shadow_radius_px;
     sc.simulate.carrier_filing_depth_px     = d.carrier_filing_depth_px;
     sc.simulate.carrier_filing_cell_px      = (d.carrier_filing_cell_px > 0.0f) ? d.carrier_filing_cell_px : 1.0f;
+    sc.simulate.export_width_px             = d.export_width_px;
+    sc.simulate.scene_highlights            = d.scene_highlights;
+    sc.simulate.scene_shadows               = d.scene_shadows;
+    sc.simulate.scene_saturation_offset     = d.scene_saturation_offset;
+    sc.simulate.scene_vibrance              = d.scene_vibrance;
+    sc.display.dither_bits                  = d.display_dither_bits;
 
     if (d.print_id && d.print_id[0] != '\0') {
         if (sc.medium == film::session::SessionMediumKind::TransmissionPrint) {
@@ -562,7 +578,7 @@ bool translateStream(const ff_stream_desc_t& d, film::session::StreamConfig& sc,
     const auto streamDigitalStyle = static_cast<film::graph::DigitalReferenceStyle>(d.digital_reference_style);
     const float sCallier  = std::clamp(d.callier_blend, 0.0f, 1.0f);
     const float sEnlarger = (d.enlarger_kelvin > 0.0f) ? std::clamp(d.enlarger_kelvin, 1500.0f, 12000.0f) : 3200.0f;
-    const float sPreflash = std::clamp(d.print_preflash, 0.0f, 0.25f);
+    const float sPreflash = std::clamp(d.print_preflash, 0.0f, 0.10f);
     const float sFlare    = std::clamp(d.viewing_flare, 0.0f, 0.25f);
     const float sShadowD  = std::clamp(d.shadow_detail, 0.0f, 1.0f);
     const float sHiD      = std::clamp(d.highlight_detail, 0.0f, 1.0f);
@@ -647,9 +663,11 @@ bool translateStream(const ff_stream_desc_t& d, film::session::StreamConfig& sc,
 
     sc.ring_depth              = (d.ring_depth > 0u) ? d.ring_depth : 2u;
     sc.base_frame_seed         = d.base_frame_seed;
+    sc.freeze_grain            = (d.freeze_grain != 0);
     sc.enable_temporal_stats   = (d.enable_temporal_stats != 0);
     sc.ema_alpha               = (d.ema_alpha > 0.0f) ? d.ema_alpha : 0.20f;
     sc.apply_ema_auto_exposure = (d.apply_ema_auto_exposure != 0);
+    sc.ofx_io_flags            = ((d.ofx_premultiplied != 0) ? 1u : 0u) | ((d.ofx_fit_gamut != 0) ? 2u : 0u);
     return true;
 }
 
@@ -668,7 +686,7 @@ struct ff_context_s {
     std::shared_ptr<MountedPackState>                       pack_state;
     std::shared_ptr<const film::assets::ReflectancePriorRPR1> reflectance_prior;
     ff_gpu_backend_t                                        backend = FF_GPU_METAL;
-    size_t                                                  lut_cache_entries = 16;
+    size_t                                                  lut_cache_entries = 64;
     uint64_t                                                transient_pool_bytes = 96ull * 1024 * 1024;
 };
 
@@ -899,7 +917,7 @@ ff_status_t ff_context_create(const ff_context_desc_t* desc, ff_context_t* out_c
     }
     try {
         auto ctx = std::make_unique<ff_context_s>();
-        ctx->lut_cache_entries    = desc->lut_cache_entries ? desc->lut_cache_entries : 16;
+        ctx->lut_cache_entries    = desc->lut_cache_entries ? desc->lut_cache_entries : 64;
         ctx->transient_pool_bytes = desc->transient_pool_bytes ? desc->transient_pool_bytes : (96ull * 1024 * 1024);
 
         if (backendRaw == FF_GPU_METAL) {

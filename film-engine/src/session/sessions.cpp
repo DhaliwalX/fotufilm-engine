@@ -88,6 +88,10 @@ uint64_t hashUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
         h = hashPod(g.simulate.hdr_headroom, h);
         h = hashPod(g.simulate.hdr_range, h);
         h = hashPod(g.simulate.hdr_rolloff, h);
+        h = hashPod(g.simulate.scene_highlights, h);
+        h = hashPod(g.simulate.scene_shadows, h);
+        h = hashPod(g.simulate.scene_saturation_offset, h);
+        h = hashPod(g.simulate.scene_vibrance, h);
         h = hashPod(g.simulate.grain_mottle_share_override, h);
         h = hashPod(g.simulate.grain_mottle_ratio_override, h);
         h = hashPod(g.simulate.grain_size_scale, h);
@@ -156,11 +160,12 @@ float solveSessionAutoExposure(const FilmStats& stats,
                                const FilmMaterial& mat,
                                ExposureReference exp_ref,
                                SessionMediumKind medium,
-                               const SolverMediumProfile* target_medium = nullptr) noexcept
+                               const SolverMediumProfile* target_medium = nullptr,
+                               bool force_meter = false) noexcept
 {
     MediumSolverControls ctrl{};
     ctrl.kind = toSolverMediumKind(medium);
-    OutputSolvers::solveAutoExposure(stats, mat, exp_ref, false, ctrl, 0.0f, target_medium);
+    OutputSolvers::solveAutoExposure(stats, mat, exp_ref, force_meter, ctrl, 0.0f, target_medium);
     switch (ctrl.kind) {
         case SolverMediumKind::TransmissionPrint: return ctrl.print_exposure_ev;
         case SolverMediumKind::ReflectionPaper:   return ctrl.paper_exposure_ev;
@@ -546,7 +551,10 @@ bool StillSession::ensureCanonicalProxy(GpuTextureHandle input_tex,
     TextureDesc sd = ctx_.device().textureDesc(input_tex);
     if (sd.width == 0 || sd.height == 0) return false;
 
-    uint64_t key = hashUpstreamKey(input_tex.id, input_content_hash, sd.width, sd.height, 0u, 0u, graph, false, {});
+    // W12: When the host supplies a non-zero content hash identifying the pixels, omit the
+    // ephemeral texture handle ID from the cache key so re-uploaded identical frames hit cache.
+    const uint64_t texKey = (input_content_hash != 0) ? 0ull : input_tex.id;
+    uint64_t key = hashUpstreamKey(texKey, input_content_hash, sd.width, sd.height, 0u, 0u, graph, false, {});
     if (input_content_hash != 0 && proxy_key_ == key && proxy_mat_ && proxy_stats_.valid_pixel_count > 0) {
         out_hit = true;
         return true;
@@ -686,7 +694,8 @@ bool StillSession::ensureDevelopedForTarget(GpuTextureHandle input_tex,
     const uint32_t expectDevW = isPreviewScale ? target_w : (devRoi.empty() ? sd.width  : devRoi.w);
     const uint32_t expectDevH = isPreviewScale ? target_h : (devRoi.empty() ? sd.height : devRoi.h);
 
-    uint64_t key = hashUpstreamKey(input_tex.id, input_content_hash, sd.width, sd.height, target_w, target_h, graph, true, devRoi);
+    const uint64_t texKey = (input_content_hash != 0) ? 0ull : input_tex.id;
+    uint64_t key = hashUpstreamKey(texKey, input_content_hash, sd.width, sd.height, target_w, target_h, graph, true, devRoi);
     if (input_content_hash != 0 && dev_key_ == key && owned_dev_tex_.valid() && cached_dev_.material &&
         ctx_.device().textureDesc(owned_dev_tex_).width == expectDevW &&
         ctx_.device().textureDesc(owned_dev_tex_).height == expectDevH) {
@@ -844,7 +853,8 @@ bool StillSession::deliverDeveloped(const DevelopedFilm& dev,
             RenderRequest req{};
             req.medium         = OutputMediumKind::DigitalOutput;
             req.digital_output = graph.digital_output;
-            if (req.digital_output.style == DigitalReferenceStyle::AutoLevels) {
+            if (req.digital_output.style == DigitalReferenceStyle::AutoLevels &&
+                dev.material->polarity == FilmPolarity::Negative) {
                 for (int c = 0; c < 3; ++c) {
                     req.digital_output.auto_shift_logh[c] += digital_auto_shift[c];
                 }
@@ -962,17 +972,23 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
     if (proxy_mat_) {
         if (graph.medium == SessionMediumKind::DigitalOutput &&
             graph.digital_output.style == DigitalReferenceStyle::AutoLevels) {
-            auto optStock = ctx_.pack().resolveFilmStock(proxy_mat_->id, 0.0f);
-            digitalAutoShift = solveDigitalAutoLevels(
-                proxy_stats_, *proxy_mat_, optStock ? &(*optStock) : nullptr,
-                ctx_.pack(), graph.digital_output.callier_blend);
+            if (proxy_mat_->polarity == FilmPolarity::Positive) {
+                solvedEv = solvePositiveAutoLevelsEV(proxy_stats_, *proxy_mat_);
+            } else {
+                auto optStock = ctx_.pack().resolveFilmStock(proxy_mat_->id, 0.0f);
+                digitalAutoShift = solveDigitalAutoLevels(
+                    proxy_stats_, *proxy_mat_, optStock ? &(*optStock) : nullptr,
+                    ctx_.pack(), graph.digital_output.callier_blend);
+            }
         } else if (graph.medium == SessionMediumKind::DirectView && graph.auto_expose &&
                    proxy_mat_->polarity == FilmPolarity::Positive) {
             solvedEv = solvePositiveAutoLevelsEV(proxy_stats_, *proxy_mat_);
         } else if (graph.auto_expose) {
             auto prof = resolveSessionSolverProfile(ctx_.pack(), *proxy_mat_, graph);
+            // §1.6: When the caller explicitly enables auto_expose (e.g. film-cli --auto-expose),
+            // force metering even on simulated film so print/paper exposure actually retimes.
             solvedEv = solveSessionAutoExposure(proxy_stats_, *proxy_mat_, proxy_exp_ref_, graph.medium,
-                                                prof.has_receiver ? &prof : nullptr);
+                                                prof.has_receiver ? &prof : nullptr, true);
         }
     }
     res.solved_exposure_ev = solvedEv;
@@ -994,7 +1010,14 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
             case SessionMediumKind::DigitalOutput:        medDesc = "DigitalOutput"; break;
             case SessionMediumKind::TransmissionPrint:    medDesc = "TransmissionPrint(" + graph.transmission_print.print_id + ")"; break;
             case SessionMediumKind::ReflectionPaperColor: medDesc = "ReflectionPaperColor(" + graph.paper_color.paper_id + ")"; break;
-            case SessionMediumKind::ReflectionPaperVC:    medDesc = "ReflectionPaperVC(" + graph.paper_vc.paper_id + ")"; break;
+            case SessionMediumKind::ReflectionPaperVC:
+                medDesc = "ReflectionPaperVC(" + graph.paper_vc.paper_id + ")";
+                if (cached_dev_.material && cached_dev_.material->layout != DensityLayout::MonoSilver) {
+                    res.error = "Monochrome VC paper ('" + graph.paper_vc.paper_id +
+                                "') requires a monochrome film stock (got color stock '" + activeStock + "')";
+                    return res;
+                }
+                break;
         }
         res.error = "deliverDeveloped failed (stock=" + activeStock + ", medium=" + medDesc +
                     ", target=" + std::to_string(td.width) + "x" + std::to_string(td.height) + ")";
@@ -1302,7 +1325,9 @@ bool StreamSession::prepare(uint32_t width,
     prepared_curve_fog_d_      = cfg.simulate.curve_fog_d;
     prepared_print_correction_ = cfg.simulate.print_correction;
     prepared_print_pos_working_ = false;
+    prepared_paper_mid_logh_   = 0.0f;
     prepared_medium_           = cfg.medium;
+    unpushed_stock_            = ctx_.pack().resolveFilmStock(stock_.material->id, 0.0f);
     prepared_print_id_.clear();
     prepared_paper_id_.clear();
     prepared_solver_profile_ = {};
@@ -1466,7 +1491,8 @@ bool StreamSession::prepare(uint32_t width,
         Spectrum81 enlargerLamp = planckianIlluminantNorm(cfg.paper_color.enlarger_kelvin);
         Spectrum81 viewLamp     = viewingLampForKelvin(cfg.paper_color.viewing_kelvin);
         auto ra4Timing = computeSourceToRa4TimingOffset(*stock_.material, *paperMat, paperCurves, paperSens,
-                                                        enlargerLamp, viewLamp, cfg.paper_color.callier_blend, paper->curves_are_status_a);
+                                                        enlargerLamp, viewLamp, cfg.paper_color.callier_blend,
+                                                        paper->curves_are_status_a, &prepared_paper_mid_logh_);
 
         lut_film_to_recv_ = lutCache.getOrBuildFilmToReceiverLUT(*stock_.material, paperSens, enlargerLamp,
                                                                  ra4Timing, cfg.paper_color.callier_blend);
@@ -1630,7 +1656,7 @@ StreamFrameResult StreamSession::renderMetalBuffers(void* external_mtl_queue,
     if (!prepared_ || !src_mtl_buffer || !dst_mtl_buffer) return res;
     auto& dev = ctx_.device();
     if (!tex_ofx_in_.valid()) {
-        tex_ofx_in_ = dev.createTexture({width_, height_, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
+        tex_ofx_in_ = dev.createTexture({width_, height_, 1, PixelFormat::RGBA32Float, TextureDim::Tex2D,
                                          TextureUsage::Sampled | TextureUsage::Storage, "StreamOfxIn"});
     }
     if (!tex_ofx_out_.valid()) {
@@ -1651,6 +1677,7 @@ StreamFrameResult StreamSession::renderMetalBuffers(void* external_mtl_queue,
     io.output_transfer_mode = output_transfer_mode;
     io.output_mat3x3        = output_mat3x3;
     io.wait_for_completion  = wait_for_completion;
+    io.flags                = cfg.ofx_io_flags;
     return renderFrameImpl(tex_ofx_in_, cfg, tex_ofx_out_, &io);
 }
 
@@ -1731,7 +1758,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     }
 
     const uint32_t slotIdx = frame_index_ % static_cast<uint32_t>(slots_.size());
-    const uint32_t effSeed = cfg.base_frame_seed + frame_index_;
+    const uint32_t effSeed = cfg.freeze_grain ? cfg.base_frame_seed : (cfg.base_frame_seed + frame_index_);
     auto& slot = slots_[slotIdx];
 
     // Upload updated per-frame UBO payloads into ALREADY-ALLOCATED slot buffers (ZERO allocations!)
@@ -1755,6 +1782,10 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     for (int i = 0; i < 4; ++i) up.gate_rect[i] = cfg.simulate.gate_rect_px[i];
     up.gate_geom[0]    = cfg.simulate.gate_radius_px;
     up.gate_geom[1]    = std::max(cfg.simulate.gate_corner_px, 0.0f);
+    up.scene_creative[0] = std::clamp(cfg.simulate.scene_highlights, -1.0f, 1.0f);
+    up.scene_creative[1] = std::clamp(cfg.simulate.scene_shadows, -1.0f, 1.0f);
+    up.scene_creative[2] = std::clamp(cfg.simulate.scene_saturation_offset, -1.0f, 1.0f);
+    up.scene_creative[3] = std::clamp(cfg.simulate.scene_vibrance, -1.0f, 1.0f);
     uploadExistingPod(dev, slot.ubo_expose, up);
 
     if (halo_stride_ > 1u) {
@@ -1776,6 +1807,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         for (int i = 0; i < 4; ++i) hup.gate_rect[i] = up.gate_rect[i];
         hup.gate_geom[0]    = up.gate_geom[0];
         hup.gate_geom[1]    = up.gate_geom[1];
+        for (int i = 0; i < 4; ++i) hup.scene_creative[i] = up.scene_creative[i];
         uploadExistingPod(dev, slot.ubo_halo_expose, hup);
     }
 
@@ -1908,6 +1940,10 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         uploadExistingPod(dev, slot.ubo_finalize, fp);
     }
 
+    const MissingGrainVarianceTable missGrainVar = cfg.enable_cholesky_gh
+        ? computeMissingGrainVariance(stock_, cfg.simulate, width_, height_)
+        : MissingGrainVarianceTable{};
+
     auto uploadDeliverUbo = [&](float activeEvOffset, const std::array<float, 3>& activeDigitalShift) {
         if (prepared_medium_ == SessionMediumKind::DirectView) {
             DirectViewParamsGPU dv{};
@@ -1933,12 +1969,15 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             dg.height   = height_;
             dg.lut_dim  = 33u;
             dg.polarity = (stock_.material->polarity == FilmPolarity::Positive) ? 1u : 0u;
-            const uint32_t styleCode = static_cast<uint32_t>(cfg.digital_output.style);
+            const uint32_t rawStyleCode = static_cast<uint32_t>(cfg.digital_output.style);
+            const bool activeDigitalRefStyle = (rawStyleCode != 0u) && (stock_.material->polarity == FilmPolarity::Negative);
+            const uint32_t effStyleCode = activeDigitalRefStyle ? rawStyleCode : 0u;
+            const bool useGh = cfg.enable_cholesky_gh && cfg.digital_output.enable_cholesky_gh && missGrainVar.active;
             for (int c = 0; c < 3; ++c) {
                 dg.d_max[c]            = stock_.material->nominal_dmax[c];
                 dg.anchor_log_h[c]     = digital_anchor_lh_[c];
                 dg.silver_recv_attn[c] = silver_attn_[c];
-                if (styleCode == 0u) {
+                if (!activeDigitalRefStyle) {
                     dg.balance_and_grade[c] = cfg.digital_output.cmy_balance_stops[c];
                 } else {
                     dg.balance_and_grade[c] = cfg.digital_output.cmy_balance_stops[c] * 0.30f + activeDigitalShift[c];
@@ -1946,15 +1985,23 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             }
             dg.d_max[3]             = is_mono_ ? 1.0f : 0.0f;
             dg.anchor_log_h[3]      = digital_gamma_;
-            dg.balance_and_grade[3] = (styleCode == 0u)
+            dg.balance_and_grade[3] = (!activeDigitalRefStyle)
                 ? (cfg.digital_output.exposure_ev + activeEvOffset)
                 : cfg.digital_output.exposure_ev;
-            dg.tone_controls[0]     = cfg.digital_output.paper_grade;
+            float effGrade = cfg.digital_output.paper_grade;
+            if (!activeDigitalRefStyle && rawStyleCode != 0u) {
+                effGrade = (rawStyleCode == 1u)
+                    ? 1.0f
+                    : std::exp(0.225f * (std::clamp(cfg.digital_output.paper_grade, 0.0f, 5.0f) - 2.0f));
+            }
+            dg.tone_controls[0]     = effGrade;
             dg.tone_controls[1]     = cfg.digital_output.highlight_rolloff;
             dg.tone_controls[2]     = cfg.digital_output.shadow_toe;
             dg.tone_controls[3]     = cfg.digital_output.black_anchor;
             dg.hdr_and_gh[0]        = cfg.digital_output.target_headroom_stops;
-            dg.hdr_and_gh[3]        = static_cast<float>(styleCode);
+            dg.hdr_and_gh[1]        = useGh ? 1.0f : 0.0f;
+            dg.hdr_and_gh[2]        = missGrainVar.luma_corr_share;
+            dg.hdr_and_gh[3]        = static_cast<float>(effStyleCode);
             if (!is_mono_) {
                 dg.color_mat_row0[0] =  0.7538330f; dg.color_mat_row0[1] = 0.1985974f; dg.color_mat_row0[2] = 0.0475696f;
                 dg.color_mat_row1[0] =  0.0457438f; dg.color_mat_row1[1] = 0.9417772f; dg.color_mat_row1[2] = 0.0124789f;
@@ -1962,22 +2009,43 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             }
             dg.color_mat_row0[3] = std::clamp(cfg.digital_output.shadow_detail, 0.0f, 1.0f);
             dg.color_mat_row1[3] = std::clamp(cfg.digital_output.highlight_detail, 0.0f, 1.0f);
+            if (useGh) {
+                for (int i = 0; i < 16; ++i) {
+                    dg.missing_var[i][0] = missGrainVar.var_by_density[0][i];
+                    dg.missing_var[i][1] = missGrainVar.var_by_density[1][i];
+                    dg.missing_var[i][2] = missGrainVar.var_by_density[2][i];
+                }
+            }
             dg.grade                = makeOutputGradeGPU(cfg.output_grade);
             dg.display              = makeDisplayParamsGPU(cfg.display);
             uploadExistingPod(dev, slot.ubo_deliver, dg);
         } else if ((prepared_medium_ == SessionMediumKind::TransmissionPrint ||
                     prepared_medium_ == SessionMediumKind::ReflectionPaperColor) && print_mat_) {
+            const bool cfgGh = (prepared_medium_ == SessionMediumKind::TransmissionPrint)
+                ? cfg.transmission_print.enable_cholesky_gh
+                : cfg.paper_color.enable_cholesky_gh;
+            const bool useGh = cfg.enable_cholesky_gh && cfgGh && missGrainVar.active;
             FusedPrintParamsGPU fp{};
-            fp.width    = width_;
-            fp.height   = height_;
-            fp.lut_dim  = 33u;
-            fp.curve_n  = 256u;
-            fp.logh_min = print_lh_min_;
-            fp.logh_max = print_lh_max_;
+            fp.width              = width_;
+            fp.height             = height_;
+            fp.lut_dim            = 33u;
+            fp.curve_n            = 256u;
+            fp.logh_min           = print_lh_min_;
+            fp.logh_max           = print_lh_max_;
+            fp.enable_cholesky_gh = useGh ? 1u : 0u;
+            fp.luma_corr_share    = missGrainVar.luma_corr_share;
             for (int c = 0; c < 3; ++c) {
                 fp.src_d_max[c]        = stock_.material->nominal_dmax[c];
                 fp.print_d_max[c]      = print_mat_->nominal_dmax[c];
                 fp.silver_recv_attn[c] = silver_attn_[c];
+            }
+            fp.silver_recv_attn[3] = prepared_paper_mid_logh_;
+            if (useGh) {
+                for (int i = 0; i < 16; ++i) {
+                    fp.missing_var[i][0] = missGrainVar.var_by_density[0][i];
+                    fp.missing_var[i][1] = missGrainVar.var_by_density[1][i];
+                    fp.missing_var[i][2] = missGrainVar.var_by_density[2][i];
+                }
             }
             if (prepared_medium_ == SessionMediumKind::TransmissionPrint) {
                 float evLogH = (cfg.transmission_print.print_exposure_ev + activeEvOffset) * kLog10Of2;
@@ -2006,7 +2074,14 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         }
     };
 
-    if (cfg.enable_temporal_stats) {
+    const bool wantsDigitalAutoLevels =
+        (prepared_medium_ == SessionMediumKind::DigitalOutput &&
+         cfg.digital_output.style == DigitalReferenceStyle::AutoLevels);
+    const bool wantsAutoMeter = cfg.apply_ema_auto_exposure || wantsDigitalAutoLevels;
+    const bool singleFrameMeter = wantsAutoMeter && !cfg.enable_temporal_stats;
+    const bool needStatsUbo = cfg.enable_temporal_stats || wantsAutoMeter;
+
+    if (needStatsUbo) {
         uint32_t vx0 = 0u, vy0 = 0u, vx1 = width_, vy1 = height_;
         if (cfg.simulate.gate_radius_px >= 0.0f) {
             uint32_t gx0 = static_cast<uint32_t>(std::clamp(std::lround(cfg.simulate.gate_rect_px[0]), 0L, static_cast<long>(width_)));
@@ -2133,8 +2208,8 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         std::array<std::array<uint32_t, 256>, 4> hist{};
         for (int c = 0; c < 4; ++c) std::memcpy(hist[c].data(), raw + c * 256, 256 * sizeof(uint32_t));
         res.current_stats = finalizeFilmStatsFromHistogram(hist, raw[1024], width_ * height_, -0.34f, 4.76f);
-        float alpha = std::clamp(cfg.ema_alpha, 0.01f, 1.0f);
-        if (!has_ema_) {
+        float alpha = singleFrameMeter ? 1.0f : std::clamp(cfg.ema_alpha, 0.01f, 1.0f);
+        if (!has_ema_ || singleFrameMeter) {
             ema_stats_ = res.current_stats;
             has_ema_   = true;
         } else {
@@ -2153,11 +2228,24 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             ema_stats_.valid_pixel_count = res.current_stats.valid_pixel_count;
             ema_stats_.total_pixel_count = res.current_stats.total_pixel_count;
         }
+        const bool isNegDigitalRef = (prepared_medium_ == SessionMediumKind::DigitalOutput)
+            && (cfg.digital_output.style != DigitalReferenceStyle::Legacy)
+            && (stock_.material->polarity == FilmPolarity::Negative);
         if (prepared_medium_ == SessionMediumKind::DigitalOutput &&
             cfg.digital_output.style == DigitalReferenceStyle::AutoLevels) {
-            ema_digital_shift_ = solveDigitalAutoLevels(
-                ema_stats_, *stock_.material, &stock_, ctx_.pack(), cfg.digital_output.callier_blend);
+            if (stock_.material->polarity == FilmPolarity::Positive) {
+                ema_ev_offset_ = solvePositiveAutoLevelsEV(ema_stats_, *stock_.material);
+                ema_digital_shift_ = {0.0f, 0.0f, 0.0f};
+            } else {
+                const ResolvedFilmStock* unpushedPtr = unpushed_stock_ ? &(*unpushed_stock_) : &stock_;
+                ema_digital_shift_ = solveDigitalAutoLevels(
+                    ema_stats_, *stock_.material, unpushedPtr, ctx_.pack(), cfg.digital_output.callier_blend);
+                ema_ev_offset_ = 0.0f;
+            }
+        } else if (isNegDigitalRef) {
+            // Digital Reference ReferenceExposure / GradedPrint do not apply EMA EV offset
             ema_ev_offset_ = 0.0f;
+            ema_digital_shift_ = {0.0f, 0.0f, 0.0f};
         } else if (prepared_medium_ == SessionMediumKind::DirectView &&
                    cfg.apply_ema_auto_exposure &&
                    stock_.material->polarity == FilmPolarity::Positive) {
@@ -2175,29 +2263,27 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     bool ok = false;
     void* extQueue = ofx_io ? ofx_io->external_mtl_queue : nullptr;
     const bool waitGpu = ofx_io ? ofx_io->wait_for_completion : true;
-    const bool wantsDigitalAutoLevels =
-        (prepared_medium_ == SessionMediumKind::DigitalOutput &&
-         cfg.digital_output.style == DigitalReferenceStyle::AutoLevels);
-    const bool wantsAutoMeter = cfg.apply_ema_auto_exposure || wantsDigitalAutoLevels;
-    const bool useStats = cfg.enable_temporal_stats && (waitGpu || (wantsAutoMeter && !has_ema_));
+    // Always meter when Auto Levels or EMA auto-exposure is active (prevents Resolve freeze on frame 0!).
+    const bool useStats = wantsAutoMeter || (cfg.enable_temporal_stats && waitGpu);
 
     auto encodeIn = [&](IGpuCommandEncoder& enc) {
         if (ofx_io) {
             enc.ofxMetalBufferToTexture(ofx_io->src_mtl_buffer, ofx_io->src_row_stride_bytes,
                                         ofx_io->flip_y, ofx_io->input_transfer_mode,
-                                        ofx_io->input_mat3x3, scene_tex);
+                                        ofx_io->input_mat3x3, scene_tex, ofx_io->flags);
         }
     };
     auto encodeOut = [&](IGpuCommandEncoder& enc) {
         if (ofx_io) {
             enc.ofxTextureToMetalBuffer(target_tex, ofx_io->dst_mtl_buffer, ofx_io->dst_row_stride_bytes,
                                         ofx_io->flip_y, ofx_io->output_transfer_mode,
-                                        ofx_io->output_mat3x3);
+                                        ofx_io->output_mat3x3, scene_tex, ofx_io->flags);
         }
     };
 
-    // On frame 0 with Auto Levels / EMA auto-exposure enabled, meter Frame 0 BEFORE delivering so Frame 0 never flashes un-metered!
-    if (wantsAutoMeter && useStats && !has_ema_) {
+    // Meter BEFORE delivering on frame 0 OR whenever single-frame Auto Levels (enable_temporal_stats == false) is active!
+    const bool applyPosAutoLevels = wantsDigitalAutoLevels && (stock_.material->polarity == FilmPolarity::Positive);
+    if (wantsAutoMeter && useStats && (!has_ema_ || singleFrameMeter)) {
         DispatchStats st1{}, st2{};
         ok = dev.submitOnQueue(extQueue, true, [&](IGpuCommandEncoder& enc) {
             encodeIn(enc);
@@ -2207,9 +2293,12 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         if (!ok) { res.error = "GPU submit failed during initial stream develop/stats"; return res; }
 
         updateEmaFromHist();
-        std::array<float, 3> activeShift{0.0f, 0.0f, 0.0f};
-        if (wantsDigitalAutoLevels) activeShift = ema_digital_shift_;
-        uploadDeliverUbo(ema_ev_offset_ * cfg.ema_target_ev_strength, activeShift);
+        float activeEvOffset = (cfg.apply_ema_auto_exposure || applyPosAutoLevels)
+            ? (ema_ev_offset_ * (applyPosAutoLevels ? 1.0f : cfg.ema_target_ev_strength))
+            : 0.0f;
+        std::array<float, 3> activeShift = (wantsDigitalAutoLevels && !applyPosAutoLevels)
+            ? ema_digital_shift_ : std::array<float, 3>{0.0f, 0.0f, 0.0f};
+        uploadDeliverUbo(activeEvOffset, activeShift);
 
         ok = dev.submitOnQueue(extQueue, waitGpu, [&](IGpuCommandEncoder& enc) {
             encodeDeliver(enc);
@@ -2218,21 +2307,26 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         totalGpuMs += st2.gpu_ms;
         if (!ok) { res.error = "GPU submit failed during initial stream delivery"; return res; }
     } else {
-        float activeEvOffset = cfg.apply_ema_auto_exposure ? (ema_ev_offset_ * cfg.ema_target_ev_strength) : 0.0f;
-        std::array<float, 3> activeShift = wantsDigitalAutoLevels ? ema_digital_shift_ : std::array<float, 3>{0.0f, 0.0f, 0.0f};
+        float activeEvOffset = (cfg.apply_ema_auto_exposure || applyPosAutoLevels)
+            ? (ema_ev_offset_ * (applyPosAutoLevels ? 1.0f : cfg.ema_target_ev_strength))
+            : 0.0f;
+        std::array<float, 3> activeShift = (wantsDigitalAutoLevels && !applyPosAutoLevels)
+            ? ema_digital_shift_ : std::array<float, 3>{0.0f, 0.0f, 0.0f};
         uploadDeliverUbo(activeEvOffset, activeShift);
 
+        // When wantsAutoMeter is active, synchronize stats readback so Auto Levels / EMA never freezes on frame 0!
+        const bool syncForStats = useStats && (waitGpu || wantsAutoMeter);
         DispatchStats st{};
-        ok = dev.submitOnQueue(extQueue, waitGpu, [&](IGpuCommandEncoder& enc) {
+        ok = dev.submitOnQueue(extQueue, syncForStats ? true : waitGpu, [&](IGpuCommandEncoder& enc) {
             encodeIn(enc);
-            encodeDevelopAndStats(enc, useStats && waitGpu);
+            encodeDevelopAndStats(enc, syncForStats);
             encodeDeliver(enc);
             encodeOut(enc);
         }, &st);
         totalGpuMs = st.gpu_ms;
         if (!ok) { res.error = "GPU submit failed during stream frame"; return res; }
 
-        if (useStats && waitGpu) {
+        if (syncForStats) {
             updateEmaFromHist();
         }
     }

@@ -427,6 +427,7 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
     DispatchStats st{};
     bool ok = false;
 
+    const bool preCalibrated = (cfg.anchor_mode == BaseAnchorMode::PreCalibratedNetDensity);
     if (isMono) {
         constexpr uint32_t kN = 256;
         const float dMaxRaw = 3.5f;
@@ -437,33 +438,35 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
         }
         double baseD = -std::log10(std::max(baseG, 1e-30));
 
-        std::vector<float> lut1D(kN, 0.0f);
-        for (uint32_t i = 0; i < kN; ++i) {
-            double targetGross = baseD + (static_cast<double>(i) / (kN - 1)) * dMaxRaw;
-            double d = (static_cast<double>(i) / (kN - 1)) * dMaxRaw;
-            for (int iter = 0; iter < 25; ++iter) {
-                double s = 0.0, num = 0.0;
-                for (size_t w = 0; w < kSpectralBands; ++w) {
-                    double tot = mat->base_mask_spectrum[w] + d * mat->unit_dyes[0][w];
-                    double wt = static_cast<double>(Wg[w]) * std::exp(-tot * kLn10);
-                    s += wt;
-                    num += wt * static_cast<double>(mat->unit_dyes[0][w]);
+        std::vector<float> lut1D(preCalibrated ? 2u : kN, 0.0f);
+        if (!preCalibrated) {
+            for (uint32_t i = 0; i < kN; ++i) {
+                double targetGross = baseD + (static_cast<double>(i) / (kN - 1)) * dMaxRaw;
+                double d = (static_cast<double>(i) / (kN - 1)) * dMaxRaw;
+                for (int iter = 0; iter < 25; ++iter) {
+                    double s = 0.0, num = 0.0;
+                    for (size_t w = 0; w < kSpectralBands; ++w) {
+                        double tot = mat->base_mask_spectrum[w] + d * mat->unit_dyes[0][w];
+                        double wt = static_cast<double>(Wg[w]) * std::exp(-tot * kLn10);
+                        s += wt;
+                        num += wt * static_cast<double>(mat->unit_dyes[0][w]);
+                    }
+                    double cur = -std::log10(std::max(s, 1e-30));
+                    double resD = cur - targetGross;
+                    if (std::abs(resD) < 1e-10) break;
+                    double slope = num / std::max(s, 1e-30);
+                    if (slope < 1e-12) break;
+                    d = std::max(0.0, d - resD / slope);
                 }
-                double cur = -std::log10(std::max(s, 1e-30));
-                double resD = cur - targetGross;
-                if (std::abs(resD) < 1e-10) break;
-                double slope = num / std::max(s, 1e-30);
-                if (slope < 1e-12) break;
-                d = std::max(0.0, d - resD / slope);
+                lut1D[i] = static_cast<float>(d);
             }
-            lut1D[i] = static_cast<float>(d);
         }
 
         float invQ0 = 1.0f / (1.0f + alpha * (mat->callier_q[0] - 1.0f));
         ScanUnmixMonoParamsGPU p{};
         p.width     = effRoi.w;
         p.height    = effRoi.h;
-        p.lut_n     = kN;
+        p.lut_n     = preCalibrated ? 2u : kN;
         p.lut_d_max = dMaxRaw;
         p.flat_and_flare[0] = cfg.flat_field_gain[1];
         p.flat_and_flare[1] = cfg.stray_light_rgb[1];
@@ -475,6 +478,7 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
         p.luma_and_callier[3] = invQ0;
         p.roi_x = effRoi.x;
         p.roi_y = effRoi.y;
+        p.pad0  = preCalibrated ? 1u : 0u;
 
         auto ubo = device_.createBuffer({sizeof(p), BufferUsage::Uniform | BufferUsage::CopyDst, "ScanMonoUBO"});
         auto bufLut = device_.createBuffer({lut1D.size() * sizeof(float), BufferUsage::Storage | BufferUsage::CopyDst, "ScanMonoLut"});
@@ -488,6 +492,36 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
         }, &st);
         device_.destroyBuffer(ubo);
         device_.destroyBuffer(bufLut);
+    } else if (preCalibrated) {
+        // Host-calibrated analytical net dye densities (ApproximateNegativeScan): bypass broadband unmix LUT build.
+        constexpr uint64_t kDummyLutKey = 0x5CA00001ull;
+        auto it = color_unmix_cache_.find(kDummyLutKey);
+        if (it == color_unmix_cache_.end()) {
+            CachedColorUnmix entry{};
+            entry.lut_tex = device_.createTexture({1u, 1u, 1u, PixelFormat::RGBA32Float, TextureDim::Tex3D,
+                                                   TextureUsage::Sampled | TextureUsage::CopyDst, "ScanDummyLut1"});
+            if (!entry.lut_tex.valid()) {
+                device_.destroyTexture(devTex);
+                return res;
+            }
+            it = color_unmix_cache_.emplace(kDummyLutKey, entry).first;
+        }
+        ScanUnmixColorParamsGPU p{};
+        p.width         = effRoi.w;
+        p.height        = effRoi.h;
+        p.lut_dim       = 1u;
+        p.use_lut_unmix = 2u;
+        p.roi_x         = effRoi.x;
+        p.roi_y         = effRoi.y;
+
+        auto ubo = device_.createBuffer({sizeof(p), BufferUsage::Uniform | BufferUsage::CopyDst, "ScanPreCalUBO"});
+        device_.uploadBuffer(ubo, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&p), sizeof(p)));
+        ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+            BufferBinding bufs[1] = {{ubo, 0}};
+            TextureBinding texs[3] = {{scan_linear_tex}, {it->second.lut_tex}, {devTex}};
+            enc.dispatchCompute(pso_scan_color_, {bufs, texs, {}}, effRoi.w, effRoi.h, 1, 16, 16, 1);
+        }, &st);
+        device_.destroyBuffer(ubo);
     } else {
         // Cache 33^3 nonlinear broadband unmix LUT on GPU keyed by (material hash, scanner spectral weights, separation, alpha)!
         constexpr uint32_t kDim = 33;

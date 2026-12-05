@@ -127,11 +127,13 @@ void SpectralLUTCache::unpin(GpuTextureHandle tex) noexcept {
     evictIfNeeded();
 }
 
-void SpectralLUTCache::evictIfNeeded() {
+void SpectralLUTCache::evictIfNeeded(bool protect_front) {
     while (lru_.size() > max_entries_) {
-        // Evict oldest UNPINNED entry from back; never destroy a pinned LUT in active use!
+        // Evict oldest UNPINNED entry from back; never destroy a pinned LUT or a brand-new
+        // entry at lru_.begin() before its caller has had a chance to pin it!
+        auto stop = (protect_front && !lru_.empty()) ? std::next(lru_.begin()) : lru_.begin();
         auto it = lru_.end();
-        while (it != lru_.begin()) {
+        while (it != stop) {
             --it;
             if (it->pin_count == 0) {
                 map_.erase(it->key);
@@ -140,7 +142,7 @@ void SpectralLUTCache::evictIfNeeded() {
                 goto next_check;
             }
         }
-        break; // All currently cached entries are actively pinned
+        break; // All eligible cached entries are actively pinned (or protected front)
     next_check:;
     }
 }
@@ -157,7 +159,7 @@ void SpectralLUTCache::insertLru(uint64_t key, GpuTextureHandle tex) {
     lru_.push_front({key, tex, 0u});
     map_[key] = lru_.begin();
     ++misses_;
-    evictIfNeeded();
+    evictIfNeeded(true);
 }
 
 GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUT(const ResolvedFilmStock& stock,

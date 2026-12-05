@@ -63,6 +63,10 @@ uint64_t hashSimulateKey(uint64_t scene_tex_id, uint64_t scene_hash, uint64_t st
     h = hashPod(sim.hdr_headroom, h);
     h = hashPod(sim.hdr_range, h);
     h = hashPod(sim.hdr_rolloff, h);
+    h = hashPod(sim.scene_highlights, h);
+    h = hashPod(sim.scene_shadows, h);
+    h = hashPod(sim.scene_saturation_offset, h);
+    h = hashPod(sim.scene_vibrance, h);
     h = hashPod(sim.grain_mottle_share_override, h);
     h = hashPod(sim.grain_mottle_ratio_override, h);
     h = hashPod(sim.grain_size_scale, h);
@@ -145,52 +149,6 @@ float grainVarScaleAtPitch(float px_per_mm_x, float px_per_mm_y, float r_clump_m
     return totalVar;
 }
 
-MissingGrainVarianceTable computeMissingGrainVariance(const ResolvedFilmStock& stock,
-                                                      const FilmSimulateParams& sim,
-                                                      uint32_t full_w,
-                                                      uint32_t full_h) noexcept
-{
-    MissingGrainVarianceTable out{};
-    if (!sim.enable_grain || !stock.material || stock.grain_rms_48um <= 0.0f) return out;
-    if (sim.export_width_px <= full_w || full_w == 0 || full_h == 0) return out;
-
-    float gateW = (sim.gate_width_mm  > 0.0f) ? sim.gate_width_mm  : stock.default_gauge_mm_w;
-    float gateH = (sim.gate_height_mm > 0.0f) ? sim.gate_height_mm : stock.default_gauge_mm_h;
-    float scaleUp = static_cast<float>(sim.export_width_px) / static_cast<float>(full_w);
-    float prevPxX = static_cast<float>(full_w) / std::max(gateW, 1.0f);
-    float prevPxY = static_cast<float>(full_h) / std::max(gateH, 1.0f);
-    float expPxX  = prevPxX * scaleUp;
-    float expPxY  = prevPxY * scaleUp;
-
-    const auto gEff = resolveEffectiveGrain(stock, sim);
-    if (gEff.rms_base <= 0.0f) return out;
-    float vExp  = grainVarScaleAtPitch(expPxX,  expPxY,  gEff.clump_radius_mm, gEff.mottle_share, gEff.mottle_ratio);
-    float vPrev = grainVarScaleAtPitch(prevPxX, prevPxY, gEff.clump_radius_mm, gEff.mottle_share, gEff.mottle_ratio);
-    float deltaScale = std::max(vExp - vPrev, 0.0f);
-    if (deltaScale <= 1e-8f) return out;
-
-    out.luma_corr_share = std::clamp(gEff.luma_corr_share, 0.0f, 0.99f);
-    const bool isMono = (stock.material->layout == DensityLayout::MonoSilver);
-    float maxMidSigma = 0.0f;
-
-    for (int c = 0; c < 3; ++c) {
-        float w_c = isMono ? 1.0f : gEff.layer_weights[c];
-        float s48 = gEff.rms_base * w_c;
-        float dMax = std::max(stock.material->nominal_dmax[c], 1e-4f);
-        for (int b = 0; b < 16; ++b) {
-            float d = dMax * (static_cast<float>(b) / 15.0f);
-            float dMod2 = std::max(d, 0.01f);
-            out.var_by_density[c][b] = (s48 * s48) * dMod2 * deltaScale;
-        }
-        float dMid = std::max(stock.material->nominal_midgrey_d[c], 0.01f);
-        float midSig = std::sqrt((s48 * s48) * dMid * deltaScale);
-        maxMidSigma = std::max(maxMidSigma, midSig);
-    }
-
-    out.active = (maxMidSigma >= 0.02f);
-    return out;
-}
-
 template <typename T>
 GpuBufferHandle uploadUniform(IGpuDevice& dev, const T& pod, const char* label) {
     auto buf = dev.createBuffer({sizeof(T), BufferUsage::Uniform | BufferUsage::CopyDst, label});
@@ -262,6 +220,52 @@ bool validateRoiWithinScene(const RoiRect& roi, uint32_t scene_w, uint32_t scene
 }
 
 } // namespace
+
+MissingGrainVarianceTable computeMissingGrainVariance(const ResolvedFilmStock& stock,
+                                                      const FilmSimulateParams& sim,
+                                                      uint32_t full_w,
+                                                      uint32_t full_h) noexcept
+{
+    MissingGrainVarianceTable out{};
+    if (!sim.enable_grain || !stock.material || stock.grain_rms_48um <= 0.0f) return out;
+    if (sim.export_width_px <= full_w || full_w == 0 || full_h == 0) return out;
+
+    float gateW = (sim.gate_width_mm  > 0.0f) ? sim.gate_width_mm  : stock.default_gauge_mm_w;
+    float gateH = (sim.gate_height_mm > 0.0f) ? sim.gate_height_mm : stock.default_gauge_mm_h;
+    float scaleUp = static_cast<float>(sim.export_width_px) / static_cast<float>(full_w);
+    float prevPxX = static_cast<float>(full_w) / std::max(gateW, 1.0f);
+    float prevPxY = static_cast<float>(full_h) / std::max(gateH, 1.0f);
+    float expPxX  = prevPxX * scaleUp;
+    float expPxY  = prevPxY * scaleUp;
+
+    const auto gEff = resolveEffectiveGrain(stock, sim);
+    if (gEff.rms_base <= 0.0f) return out;
+    float vExp  = grainVarScaleAtPitch(expPxX,  expPxY,  gEff.clump_radius_mm, gEff.mottle_share, gEff.mottle_ratio);
+    float vPrev = grainVarScaleAtPitch(prevPxX, prevPxY, gEff.clump_radius_mm, gEff.mottle_share, gEff.mottle_ratio);
+    float deltaScale = std::max(vExp - vPrev, 0.0f);
+    if (deltaScale <= 1e-8f) return out;
+
+    out.luma_corr_share = std::clamp(gEff.luma_corr_share, 0.0f, 0.99f);
+    const bool isMono = (stock.material->layout == DensityLayout::MonoSilver);
+    float maxMidSigma = 0.0f;
+
+    for (int c = 0; c < 3; ++c) {
+        float w_c = isMono ? 1.0f : gEff.layer_weights[c];
+        float s48 = gEff.rms_base * w_c;
+        float dMax = std::max(stock.material->nominal_dmax[c], 1e-4f);
+        for (int b = 0; b < 16; ++b) {
+            float d = dMax * (static_cast<float>(b) / 15.0f);
+            float dMod2 = std::max(d, 0.01f);
+            out.var_by_density[c][b] = (s48 * s48) * dMod2 * deltaScale;
+        }
+        float dMid = std::max(stock.material->nominal_midgrey_d[c], 0.01f);
+        float midSig = std::sqrt((s48 * s48) * dMid * deltaScale);
+        maxMidSigma = std::max(maxMidSigma, midSig);
+    }
+
+    out.active = (maxMidSigma >= 0.02f);
+    return out;
+}
 
 std::array<Spectrum81, 3> canonicalDigitalReceiverSens(FilmPolarity polarity) noexcept {
     if (polarity == FilmPolarity::Positive) {
@@ -443,6 +447,10 @@ TransientTexturePool::Lease FilmEngineRuntime::buildGlobalHalationPyramid(const 
     for (int i = 0; i < 4; ++i) up.gate_rect[i] = sim.gate_rect_px[i];
     up.gate_geom[0]    = sim.gate_radius_px;
     up.gate_geom[1]    = std::max(sim.gate_corner_px, 0.0f);
+    up.scene_creative[0] = std::clamp(sim.scene_highlights, -1.0f, 1.0f);
+    up.scene_creative[1] = std::clamp(sim.scene_shadows, -1.0f, 1.0f);
+    up.scene_creative[2] = std::clamp(sim.scene_saturation_offset, -1.0f, 1.0f);
+    up.scene_creative[3] = std::clamp(sim.scene_vibrance, -1.0f, 1.0f);
     auto uboUp = uploadUniform(device_, up, "HaloExposeUBO");
 
     // Downsample cleanly until max(w, h) <= 512 so 3*sigma fits cleanly within <= 64 taps even at huge halo mm!
@@ -572,6 +580,10 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
     for (int i = 0; i < 4; ++i) up.gate_rect[i] = sim.gate_rect_px[i];
     up.gate_geom[0]    = sim.gate_radius_px;
     up.gate_geom[1]    = std::max(sim.gate_corner_px, 0.0f);
+    up.scene_creative[0] = std::clamp(sim.scene_highlights, -1.0f, 1.0f);
+    up.scene_creative[1] = std::clamp(sim.scene_shadows, -1.0f, 1.0f);
+    up.scene_creative[2] = std::clamp(sim.scene_saturation_offset, -1.0f, 1.0f);
+    up.scene_creative[3] = std::clamp(sim.scene_vibrance, -1.0f, 1.0f);
     auto uboUp = uploadUniform(device_, up, "TileExposeUBO");
 
     float mtfSigR = sim.enable_mtf ? (stock.mtf_sigma_mm[0] * pxPerMM) : 0.0f;
@@ -938,27 +950,36 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
         dgP.silver_recv_attn[0]  = agAttn[0];
         dgP.silver_recv_attn[1]  = agAttn[1];
         dgP.silver_recv_attn[2]  = agAttn[2];
-        const uint32_t styleCode = static_cast<uint32_t>(req.digital_output.style);
-        if (styleCode == 0u) {
+        const uint32_t rawStyleCode = static_cast<uint32_t>(req.digital_output.style);
+        const bool activeDigitalRefStyle = (rawStyleCode != 0u) && (mat.polarity == FilmPolarity::Negative);
+        const uint32_t effStyleCode = activeDigitalRefStyle ? rawStyleCode : 0u;
+        if (!activeDigitalRefStyle) {
             dgP.balance_and_grade[0] = req.digital_output.cmy_balance_stops[0];
             dgP.balance_and_grade[1] = req.digital_output.cmy_balance_stops[1];
             dgP.balance_and_grade[2] = req.digital_output.cmy_balance_stops[2];
         } else {
-            // Digital Reference styles (ReferenceExposure, GradedPrint, AutoLevels):
+            // Digital Reference styles (ReferenceExposure, GradedPrint, AutoLevels) on negative stocks:
             // balance_and_grade.xyz carries per-channel log10 receiver shift (manual CMY * 0.30 + Auto Levels shift).
             dgP.balance_and_grade[0] = req.digital_output.cmy_balance_stops[0] * 0.30f + req.digital_output.auto_shift_logh[0];
             dgP.balance_and_grade[1] = req.digital_output.cmy_balance_stops[1] * 0.30f + req.digital_output.auto_shift_logh[1];
             dgP.balance_and_grade[2] = req.digital_output.cmy_balance_stops[2] * 0.30f + req.digital_output.auto_shift_logh[2];
         }
         dgP.balance_and_grade[3] = req.digital_output.exposure_ev;
-        dgP.tone_controls[0]     = req.digital_output.paper_grade;
+        float effGrade = req.digital_output.paper_grade;
+        if (!activeDigitalRefStyle && rawStyleCode != 0u) {
+            // Positive stock requested with Digital Reference style: map 0..5 darkroom grade cleanly to contrast multiplier
+            effGrade = (rawStyleCode == 1u)
+                ? 1.0f
+                : std::exp(0.225f * (std::clamp(req.digital_output.paper_grade, 0.0f, 5.0f) - 2.0f));
+        }
+        dgP.tone_controls[0]     = effGrade;
         dgP.tone_controls[1]     = req.digital_output.highlight_rolloff;
         dgP.tone_controls[2]     = req.digital_output.shadow_toe;
         dgP.tone_controls[3]     = req.digital_output.black_anchor;
         dgP.hdr_and_gh[0]        = req.digital_output.target_headroom_stops;
         dgP.hdr_and_gh[1]        = useGh ? 1.0f : 0.0f;
         dgP.hdr_and_gh[2]        = dev.missing_grain_var.luma_corr_share;
-        dgP.hdr_and_gh[3]        = static_cast<float>(styleCode);
+        dgP.hdr_and_gh[3]        = static_cast<float>(effStyleCode);
         if (!isMono) {
             // Map calibrated Display P3 receiver channels cleanly into working linear Rec.2020
             // (exact row sums = 1.0 preserve achromatic grey identically while eliminating Rec.2020 gamut over-stretch)

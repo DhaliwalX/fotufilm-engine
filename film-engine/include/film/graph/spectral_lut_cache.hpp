@@ -24,7 +24,7 @@ struct LutCacheStats {
 
 class SpectralLUTCache {
 public:
-    SpectralLUTCache(compute::IGpuDevice& device, size_t max_entries = 16);
+    SpectralLUTCache(compute::IGpuDevice& device, size_t max_entries = 64);
     ~SpectralLUTCache();
 
     SpectralLUTCache(const SpectralLUTCache&) = delete;
@@ -124,12 +124,12 @@ private:
         uint32_t                  pin_count = 0;
     };
 
-    void evictIfNeeded();
+    void evictIfNeeded(bool protect_front = false);
     compute::GpuTextureHandle lookupLru(uint64_t key);
     void insertLru(uint64_t key, compute::GpuTextureHandle tex);
 
     compute::IGpuDevice&                    device_;
-    size_t                                  max_entries_ = 16;
+    size_t                                  max_entries_ = 64;
     compute::GpuComputePipelineHandle       pso_exposure_{};
     compute::GpuComputePipelineHandle       pso_film_to_recv_{};
     compute::GpuComputePipelineHandle       pso_print_to_xyz_{};

@@ -166,7 +166,7 @@ typedef struct ff_graph_desc {
     uint32_t           scanner_tier;         /* 1, 2, or 3 */
     uint32_t           scanner_backlight;    /* 0=WhiteLED, 1=RGB_LED, 2=Halogen3200K */
     uint32_t           scanner_sensor;       /* 0=GenericBayerCMOS, 1=Narrowband */
-    uint32_t           scanner_anchor_mode;  /* 0=FilmBorderRebate, 1=ClearBacklight */
+    uint32_t           scanner_anchor_mode;  /* 0=FilmBorderRebate, 1=ClearBacklight, 2=PreCalibratedNetDensity */
     float              scanner_clear_base_rgb[3];
     float              scanner_stray_light_rgb[3];
     float              scanner_color_separation;
@@ -266,6 +266,10 @@ typedef struct ff_graph_desc {
     float                 carrier_shadow_radius_px;     /* < 0 disables carrier (default -1.0) */
     float                 carrier_filing_depth_px;      /* Hand-filed carrier wobble depth in px */
     float                 carrier_filing_cell_px;       /* Hand-filed carrier noise cell in px (default 1.0) */
+    float                 scene_highlights;             /* [-1..1] pre-emulsion highlight tone (+/-3 EV smoothstep) */
+    float                 scene_shadows;                /* [-1..1] pre-emulsion shadow tone (+/-3 EV smoothstep) */
+    float                 scene_saturation_offset;      /* [-1..1] pre-emulsion chroma offset (sat = 1 + offset) */
+    float                 scene_vibrance;               /* [-1..1] pre-emulsion selective chroma boost */
 } ff_graph_desc_t;
 
 typedef struct ff_still_render_result {
@@ -366,6 +370,15 @@ typedef struct ff_stream_desc {
     float                 carrier_shadow_radius_px;
     float                 carrier_filing_depth_px;
     float                 carrier_filing_cell_px;
+    int32_t               freeze_grain;                 /* Non-zero => hold grain seed at base_frame_seed */
+    uint32_t              export_width_px;              /* > stream width enables preview Cholesky GH correction */
+    uint32_t              display_dither_bits;          /* 0 = off, 8 = 8-bit, 10 = 10-bit */
+    float                 scene_highlights;             /* [-1..1] pre-emulsion highlight tone (+/-3 EV smoothstep) */
+    float                 scene_shadows;                /* [-1..1] pre-emulsion shadow tone (+/-3 EV smoothstep) */
+    float                 scene_saturation_offset;      /* [-1..1] pre-emulsion chroma offset (sat = 1 + offset) */
+    float                 scene_vibrance;               /* [-1..1] pre-emulsion selective chroma boost */
+    int32_t               ofx_premultiplied;            /* Non-zero => unpremultiply OFX input & re-premultiply output */
+    int32_t               ofx_fit_gamut;                /* Non-zero => luminance-preserving gamut fit on OFX output */
 } ff_stream_desc_t;
 
 typedef struct ff_stream_frame_result {

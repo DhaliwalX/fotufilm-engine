@@ -2,6 +2,7 @@
 #include "film/capi/film_capi.h"
 #include "film/compute/backend.hpp"
 #include "film/finishing/film_finishing.hpp"
+#include "film/graph/gpu_params.hpp"
 #include "film/lens/film_lens.hpp"
 #include "film/oracle/film_test_oracle.hpp"
 #include "film/scanner/film_scanner.hpp"
@@ -865,6 +866,7 @@ void testPhase34AuditBlockers(RenderContext& ctx) {
             g5k.simulate.enable_mtf = false;
             g5k.simulate.enable_dir = false;
             g5k.simulate.enable_halation = true;
+            g5k.simulate.halation_return_ratio = 0.15f;
             g5k.medium = SessionMediumKind::TransmissionPrint;
             g5k.transmission_print.print_id = "vision2383";
 
@@ -943,6 +945,7 @@ void testPhase34AuditBlockers(RenderContext& ctx) {
             gn2.simulate.stock_id = haloStock;
             gn2.simulate.enable_grain = false; gn2.simulate.enable_mtf = false;
             gn2.simulate.enable_dir = false; gn2.simulate.enable_halation = true;
+            gn2.simulate.halation_return_ratio = 0.15f;
             gn2.medium = SessionMediumKind::TransmissionPrint;
             gn2.transmission_print.print_id = "vision2383";
             StillSession stN2(ctx);
@@ -1006,6 +1009,265 @@ void testPhase34AuditBlockers(RenderContext& ctx) {
     std::cout << "  [PASS] All Phase 3/4 blockers verified (Sibling isolation, Pinned Stream LUTs, Scan ROI, Mono, DigitalOutput, Ilfochrome, CustomLamp, Push+1, ROI-Sharpen, LensInf, Mid-stream reject, HDR Finishing)!\n";
 }
 
+void testAuditDefectRegressions(RenderContext& ctx, const std::string& packPath, const std::string& shaderDir) {
+    std::cout << "--- Test 5B: Halation & Engine Defect Regression Suite (E1-E15, W2-W4, W14) ---\n";
+    auto& dev = ctx.device();
+    const uint32_t W = 128u, H = 64u;
+
+    // Build a horizontal log-exposure grey ramp (0.01 .. 16.0 linear Rec.2020)
+    std::vector<float> ramp(static_cast<size_t>(W) * H * 4u, 0.0f);
+    for (uint32_t y = 0; y < H; ++y) {
+        for (uint32_t x = 0; x < W; ++x) {
+            float t = static_cast<float>(x) / static_cast<float>(W - 1u);
+            float v = 0.01f * std::pow(1600.0f, t);
+            size_t i = (static_cast<size_t>(y) * W + x) * 4u;
+            ramp[i + 0] = v; ramp[i + 1] = v; ramp[i + 2] = v; ramp[i + 3] = 1.0f;
+        }
+    }
+    auto rampTex = dev.createTexture({W, H, 1, PixelFormat::RGBA32Float, TextureDim::Tex2D,
+                                      TextureUsage::Sampled | TextureUsage::CopyDst, "RegRamp"});
+    dev.uploadTexture2D(rampTex, {reinterpret_cast<const uint8_t*>(ramp.data()), ramp.size() * 4u}, W * 16u);
+    auto outA = dev.createTexture({W, H, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
+                                   TextureUsage::RenderTarget | TextureUsage::CopySrc, "RegOutA"});
+    auto outB = dev.createTexture({W, H, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
+                                   TextureUsage::RenderTarget | TextureUsage::CopySrc, "RegOutB"});
+
+    // 1. Halation scaling (Audit §2): Vision3 500T remjet stays near 0.0008 (not 0.15), per-channel ratios preserved
+    {
+        auto v500 = ctx.pack().resolveFilmStock("vision500t");
+        EXPECT_TRUE(v500.has_value(), "Reg-Halo: resolve vision500t");
+        FilmSimulateParams sim{};
+        sim.enable_halation = true;
+        auto h500 = resolveEffectiveHalation(*v500, sim);
+        EXPECT_TRUE(h500.weights_rgb[0] > 0.0004f && h500.weights_rgb[0] < 0.002f,
+                    "Reg-Halo: Vision3 500T red halation weight reflects remjet (~0.0008, not 0.15)");
+        EXPECT_TRUE(h500.weights_rgb[1] < h500.weights_rgb[0] * 0.25f,
+                    "Reg-Halo: Vision3 500T green halation stays below 0.25x red");
+        if (auto p400 = ctx.pack().resolveFilmStock("portra400"); p400.has_value()) {
+            auto hp = resolveEffectiveHalation(*p400, sim);
+            EXPECT_TRUE(hp.weights_rgb[0] > 0.003f && hp.weights_rgb[0] < 0.008f,
+                        "Reg-Halo: Portra 400 red halation weight ~0.0055 (not 0.039)");
+            EXPECT_TRUE(hp.weights_rgb[1] < 0.0003f && hp.weights_rgb[2] < 1e-5f,
+                        "Reg-Halo: Portra 400 per-channel G/B ratios preserved");
+        }
+        sim.halation_return_ratio = 0.8f;
+        sim.halation_scale = 2.0f;
+        auto hHi = resolveEffectiveHalation(*v500, sim);
+        EXPECT_TRUE(hHi.weights_rgb[0] > 0.55f && hHi.weights_rgb[0] <= 0.85f,
+                    "Reg-Halo: halation_return_ratio override reaches > 0.55 without 0.50 cap");
+    }
+
+    // 2. E1: Print Correction on positive reversal slide (Provia 100F) must NOT pin R/B to Dmax!
+    {
+        UnifiedGraphConfig g0{};
+        g0.simulate.stock_id = "provia100f";
+        g0.simulate.enable_grain = false; g0.simulate.enable_halation = false;
+        g0.medium = SessionMediumKind::DirectView;
+        g0.simulate.print_correction = 0.0f;
+        StillSession st(ctx);
+        EXPECT_TRUE(st.render(rampTex, 0xE1000001ull, g0, outA).ok, "E1: Provia pc=0 render ok");
+        auto px0 = readbackRGBA8(dev, outA, W, H);
+
+        UnifiedGraphConfig g1 = g0;
+        g1.simulate.print_correction = 0.001f;
+        EXPECT_TRUE(st.render(rampTex, 0xE1000001ull, g1, outB).ok, "E1: Provia pc=0.001 render ok");
+        auto px1 = readbackRGBA8(dev, outB, W, H);
+        uint32_t maxD = 0;
+        for (size_t i = 0; i < px0.size(); ++i)
+            maxD = std::max<uint32_t>(maxD, static_cast<uint32_t>(std::abs(int(px0[i]) - int(px1[i]))));
+        EXPECT_TRUE(maxD <= 3u, "E1: Provia print_correction=0.001 stays within <= 3/255 of pc=0 (not green/pinned)");
+    }
+
+    // 3. E2: Digital Reference styles on positive slide (Provia 100F) must NOT turn grade 0 into flat grey!
+    {
+        UnifiedGraphConfig g{};
+        g.simulate.stock_id = "provia100f";
+        g.simulate.enable_grain = false; g.simulate.enable_halation = false;
+        g.medium = SessionMediumKind::DigitalOutput;
+        g.digital_output.style = DigitalReferenceStyle::GradedPrint;
+        g.digital_output.paper_grade = 0.0f;
+        StillSession st(ctx);
+        EXPECT_TRUE(st.render(rampTex, 0xE2000001ull, g, outA).ok, "E2: Provia DigitalOutput GradedPrint grade=0 ok");
+        auto px = readbackRGBA8(dev, outA, W, H);
+        uint8_t loG = px[(static_cast<size_t>(H / 2) * W + 4u) * 4u + 1u];
+        uint8_t hiG = px[(static_cast<size_t>(H / 2) * W + (W - 5u)) * 4u + 1u];
+        EXPECT_TRUE(int(hiG) - int(loG) > 80, "E2: Provia GradedPrint grade=0 retains tone separation (not flat grey)");
+
+        // Positive AutoLevels shifts dark frame brightness upward
+        auto darkTex = uploadUniformRGBA32F(dev, W, H, 0.04f, 0.04f, 0.04f, "E2DarkPos");
+        g.digital_output.style = DigitalReferenceStyle::ReferenceExposure;
+        g.digital_output.paper_grade = 2.0f;
+        EXPECT_TRUE(st.render(darkTex, 0xE2000002ull, g, outA).ok, "E2: Provia RefExp dark ok");
+        auto pxRef = readbackRGBA8(dev, outA, W, H);
+        g.digital_output.style = DigitalReferenceStyle::AutoLevels;
+        EXPECT_TRUE(st.render(darkTex, 0xE2000002ull, g, outB).ok, "E2: Provia AutoLevels dark ok");
+        auto pxAuto = readbackRGBA8(dev, outB, W, H);
+        size_t midIdx = (static_cast<size_t>(H / 2) * W + W / 2) * 4u + 1u;
+        EXPECT_TRUE(pxAuto[midIdx] > pxRef[midIdx] + 15, "E2: Provia DigitalOutput AutoLevels lifts dark frame");
+        dev.destroyTexture(darkTex);
+    }
+
+    // 4. E3: ra4_color_paper mid-grey anchor keeps highlight_detail=1 and print_preflash=0.10 sane!
+    {
+        auto midTex = uploadUniformRGBA32F(dev, W, H, 0.18f, 0.18f, 0.18f, "E3MidGrey");
+        UnifiedGraphConfig g0{};
+        g0.simulate.stock_id = "vision500t";
+        g0.simulate.enable_grain = false; g0.simulate.enable_halation = false;
+        g0.medium = SessionMediumKind::ReflectionPaperColor;
+        g0.paper_color.paper_id = "ra4_color_paper";
+        StillSession st(ctx);
+        EXPECT_TRUE(st.render(midTex, 0xE3000001ull, g0, outA).ok, "E3: ra4_color_paper baseline ok");
+        auto px0 = readbackRGBA8(dev, outA, W, H);
+
+        UnifiedGraphConfig gHi = g0;
+        gHi.paper_color.highlight_detail = 1.0f;
+        EXPECT_TRUE(st.render(midTex, 0xE3000001ull, gHi, outB).ok, "E3: ra4_color_paper highlight_detail=1 ok");
+        auto pxHi = readbackRGBA8(dev, outB, W, H);
+        size_t mid = (static_cast<size_t>(H / 2) * W + W / 2) * 4u;
+        int dMidHi = std::abs(int(px0[mid + 1]) - int(pxHi[mid + 1]));
+        EXPECT_TRUE(dMidHi <= 4, "E3: ra4_color_paper highlight_detail=1 leaves mid-grey intact (not crushed to 30/18/14)");
+
+        UnifiedGraphConfig gPre = g0;
+        gPre.paper_color.preflash_linear_h = 0.10f;
+        EXPECT_TRUE(st.render(midTex, 0xE3000001ull, gPre, outB).ok, "E3: ra4_color_paper preflash=0.10 ok");
+        auto pxPre = readbackRGBA8(dev, outB, W, H);
+        EXPECT_TRUE(pxPre[mid + 1] > 70, "E3: ra4_color_paper preflash=0.10 does not crush mid-grey to near-black");
+        dev.destroyTexture(midTex);
+    }
+
+    // 5. E4: Continuous hdr_range at 0.998 vs 1.0 with 16x HDR headroom
+    {
+        UnifiedGraphConfig g0{};
+        g0.simulate.stock_id = "vision500t";
+        g0.simulate.enable_grain = false; g0.simulate.enable_halation = false;
+        g0.simulate.hdr_headroom = 16.0f;
+        g0.simulate.hdr_range = 1.0f;
+        g0.medium = SessionMediumKind::DigitalOutput;
+        StillSession st(ctx);
+        EXPECT_TRUE(st.render(rampTex, 0xE4000001ull, g0, outA).ok, "E4: hdr_range=1.0 render ok");
+        auto px10 = readbackRGBA8(dev, outA, W, H);
+
+        UnifiedGraphConfig g998 = g0;
+        g998.simulate.hdr_range = 0.998f;
+        EXPECT_TRUE(st.render(rampTex, 0xE4000001ull, g998, outB).ok, "E4: hdr_range=0.998 render ok");
+        auto px998 = readbackRGBA8(dev, outB, W, H);
+        uint32_t maxD = 0;
+        for (size_t i = 0; i < px10.size(); ++i)
+            maxD = std::max<uint32_t>(maxD, static_cast<uint32_t>(std::abs(int(px10[i]) - int(px998[i]))));
+        EXPECT_TRUE(maxD <= 2u, "E4: hdr_range is C1-continuous across 0.998 -> 1.0 (<= 2/255, not 82/255 jump)");
+    }
+
+    // 6. E5 + E6: Stream Auto Levels matches Still with enable_temporal_stats=false AND on push +2!
+    {
+        const std::string stId = ctx.pack().resolveFilmStock("portra400").has_value() ? "portra400" : "vision500t";
+        UnifiedGraphConfig gSt{};
+        gSt.simulate.stock_id = stId;
+        gSt.simulate.push_pull_stops = 2.0f;
+        gSt.simulate.exposure_ev = -1.2f;
+        gSt.simulate.enable_grain = false; gSt.simulate.enable_halation = false;
+        gSt.medium = SessionMediumKind::DigitalOutput;
+        gSt.digital_output.style = DigitalReferenceStyle::AutoLevels;
+        gSt.digital_output.paper_grade = 2.0f;
+        StillSession still(ctx);
+        EXPECT_TRUE(still.render(rampTex, 0xE5000001ull, gSt, outA).ok, "E5/E6: Still push+2 AutoLevels ok");
+        auto pxSt = readbackRGBA8(dev, outA, W, H);
+
+        StreamConfig sc{};
+        sc.simulate = gSt.simulate;
+        sc.medium = SessionMediumKind::DigitalOutput;
+        sc.digital_output = gSt.digital_output;
+        sc.enable_temporal_stats = false;
+        StreamSession stream(ctx);
+        EXPECT_TRUE(stream.prepare(W, H, PixelFormat::RGBA8Unorm, sc), "E5/E6: Stream push+2 AutoLevels prepare ok");
+        auto rStr = stream.renderFrame(rampTex, sc, outB);
+        EXPECT_TRUE(rStr.ok, "E5/E6: Stream push+2 AutoLevels render ok");
+        auto pxStr = readbackRGBA8(dev, outB, W, H);
+        stream.releaseResources();
+        uint32_t maxD = 0;
+        for (size_t i = 0; i < pxSt.size(); ++i)
+            maxD = std::max<uint32_t>(maxD, static_cast<uint32_t>(std::abs(int(pxSt[i]) - int(pxStr[i]))));
+        EXPECT_TRUE(maxD <= 2u, "E5/E6: Stream AutoLevels (temporal_stats=false, push+2) matches Still within <= 2/255");
+    }
+
+    // 7. E9: SpectralLUTCache never evicts brand-new entry when all older entries are pinned!
+    {
+        auto smallPack = AssetPackView::loadFile(packPath);
+        auto smallDev  = createMetalDevice(shaderDir);
+        EXPECT_TRUE(smallPack.has_value() && smallDev != nullptr, "E9: small context setup");
+        if (smallPack && smallDev) {
+            SpectralLUTCache cache(*smallDev, 2u);
+            EXPECT_TRUE(cache.initPipelines(false), "E9: cache initPipelines");
+            auto s1 = smallPack->resolveFilmStock("vision500t");
+            auto s2 = smallPack->resolveFilmStock("provia100f");
+            auto s3 = smallPack->resolveFilmStock("hp5plus400");
+            auto t1 = cache.getOrBuildExposureLUT(*s1, true);
+            SpectralLUTCache::ScopedPin p1(cache, t1);
+            auto t2 = cache.getOrBuildExposureLUT(*s2, true);
+            SpectralLUTCache::ScopedPin p2(cache, t2);
+            // Cache is now 2/2 pinned. Inserting t3 MUST NOT evict t3 itself!
+            auto t3 = cache.getOrBuildExposureLUT(*s3, true);
+            SpectralLUTCache::ScopedPin p3(cache, t3);
+            EXPECT_TRUE(t3.valid() && smallDev->textureDesc(t3).width > 0u,
+                        "E9: brand-new LUT texture remains valid (not evicted) when all prior entries are pinned");
+        }
+    }
+
+    // 8. W3: StreamSession freeze_grain holds grain seed constant and renders bit-identical frames!
+    {
+        StreamConfig sc{};
+        sc.simulate.stock_id = "vision500t";
+        sc.simulate.enable_grain = true;
+        sc.simulate.enable_halation = false;
+        sc.medium = SessionMediumKind::DigitalOutput;
+        sc.base_frame_seed = 4242u;
+        sc.freeze_grain = true;
+        sc.enable_temporal_stats = false;
+        StreamSession stream(ctx);
+        EXPECT_TRUE(stream.prepare(W, H, PixelFormat::RGBA8Unorm, sc), "W3: freeze_grain prepare ok");
+        auto r0 = stream.renderFrame(rampTex, sc, outA);
+        auto px0 = readbackRGBA8(dev, outA, W, H);
+        auto r1 = stream.renderFrame(rampTex, sc, outB);
+        auto px1 = readbackRGBA8(dev, outB, W, H);
+        stream.releaseResources();
+        EXPECT_TRUE(r0.ok && r1.ok && r0.effective_seed == 4242u && r1.effective_seed == 4242u && px0 == px1,
+                    "W3: freeze_grain keeps effective_seed constant and produces bit-identical consecutive frames");
+    }
+
+    // 9. W14: Pre-emulsion scene_highlights/shadows/saturation/vibrance match Still vs Stream <= 1/255
+    {
+        UnifiedGraphConfig gSt{};
+        gSt.simulate.stock_id = "vision500t";
+        gSt.simulate.enable_grain = false; gSt.simulate.enable_halation = false;
+        gSt.simulate.scene_highlights = -0.6f;
+        gSt.simulate.scene_shadows = 0.5f;
+        gSt.simulate.scene_saturation_offset = 0.25f;
+        gSt.simulate.scene_vibrance = 0.35f;
+        gSt.medium = SessionMediumKind::DigitalOutput;
+        StillSession still(ctx);
+        EXPECT_TRUE(still.render(rampTex, 0x14000001ull, gSt, outA).ok, "W14: Still pre-emulsion creative render ok");
+        auto pxSt = readbackRGBA8(dev, outA, W, H);
+
+        StreamConfig sc{};
+        sc.simulate = gSt.simulate;
+        sc.medium = SessionMediumKind::DigitalOutput;
+        sc.enable_temporal_stats = false;
+        StreamSession stream(ctx);
+        EXPECT_TRUE(stream.prepare(W, H, PixelFormat::RGBA8Unorm, sc), "W14: Stream pre-emulsion prepare ok");
+        EXPECT_TRUE(stream.renderFrame(rampTex, sc, outB).ok, "W14: Stream pre-emulsion render ok");
+        auto pxStr = readbackRGBA8(dev, outB, W, H);
+        stream.releaseResources();
+        uint32_t maxD = 0;
+        for (size_t i = 0; i < pxSt.size(); ++i)
+            maxD = std::max<uint32_t>(maxD, static_cast<uint32_t>(std::abs(int(pxSt[i]) - int(pxStr[i]))));
+        EXPECT_TRUE(maxD <= 1u, "W14: Pre-emulsion creative shaping matches Still vs Stream within <= 1/255");
+    }
+
+    dev.destroyTexture(rampTex);
+    dev.destroyTexture(outA);
+    dev.destroyTexture(outB);
+    std::cout << "  [PASS] All audit defect regressions (Halation, E1-E9, W3, W14) verified!\n";
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1034,6 +1296,7 @@ int main(int argc, char** argv) {
     testRollSessionConsistency(ctx);
     testStreamSessionZeroAllocSoak120(ctx);
     testPhase34AuditBlockers(ctx);
+    testAuditDefectRegressions(ctx, argv[1], argv[2]);
 
     std::cout << "--- Test 6: Pure C99 FilmCAPI Lifecycle (mmap mount, host transfer, Still + Stream) ---\n";
     int c99rc = run_pure_c99_capi_test(argv[1], argv[2]);

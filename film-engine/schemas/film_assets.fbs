@@ -54,6 +54,7 @@ table OpticalStack {
     mtf_sigma_mm: [float];
     halo_components_mm: [float];
     halo_weights: [float];
+    halo_strength_rgb: [float]; // Per-channel returned-to-direct exposure ratio [R, G, B] (or [M] for mono)
 }
 
 table Sensitometry {

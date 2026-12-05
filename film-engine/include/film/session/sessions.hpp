@@ -66,13 +66,13 @@ class RenderContext {
 public:
     RenderContext(std::unique_ptr<compute::IGpuDevice> device,
                   assets::AssetPackView pack,
-                  size_t lut_cache_entries = 16,
+                  size_t lut_cache_entries = 64,
                   uint64_t transient_pool_budget_bytes = 96ull * 1024 * 1024);
 
     // Non-owning device constructor for callers that manage IGpuDevice lifetime externally
     RenderContext(compute::IGpuDevice& device,
                   assets::AssetPackView pack,
-                  size_t lut_cache_entries = 16,
+                  size_t lut_cache_entries = 64,
                   uint64_t transient_pool_budget_bytes = 96ull * 1024 * 1024);
 
     ~RenderContext() = default;
@@ -237,11 +237,14 @@ struct StreamConfig {
     graph::DisplayControls            display{};
 
     uint32_t ring_depth               = 2;     // Pre-allocated GPU ring buffer slots [1..4]
-    uint32_t base_frame_seed          = 1000u; // Monotonic seed: base_frame_seed + frame_index
+    uint32_t base_frame_seed          = 1000u; // Monotonic seed: base_frame_seed + frame_index (or base_frame_seed if freeze_grain)
+    bool     freeze_grain             = false; // True => keep grain seed fixed at base_frame_seed (no frame_index_ advance)
     bool     enable_temporal_stats    = true;  // Runs zero-alloc GPU FilmStats + temporal EMA each frame
     float    ema_alpha                = 0.20f; // Temporal EMA smoothing factor in (0, 1]
     bool     apply_ema_auto_exposure  = false; // Applies smoothed exposure offset (for uncalibrated/live camera)
     float    ema_target_ev_strength   = 1.0f;
+    bool     enable_cholesky_gh       = true;  // Adaptive preview-scale grain expectation correction (when export_width_px > width)
+    uint32_t ofx_io_flags             = 0u;    // OFX Metal buffer flags: bit 0 = premultiplied alpha, bit 1 = fit gamut
 };
 
 struct StreamFrameResult {
@@ -333,6 +336,7 @@ private:
         uint32_t     output_transfer_mode = 0;
         const float* output_mat3x3 = nullptr;
         bool         wait_for_completion = true;
+        uint32_t     flags = 0u;
     };
 
     StreamFrameResult renderFrameImpl(compute::GpuTextureHandle scene_tex,
@@ -378,6 +382,7 @@ private:
     std::array<float, 3>       prepared_curve_fog_d_{0.0f, 0.0f, 0.0f};
     float                      prepared_print_correction_ = 0.0f;
     bool                       prepared_print_pos_working_ = false;
+    float                      prepared_paper_mid_logh_ = 0.0f;
     bool                       is_mono_ = false;
 
     // Shared 100% WebGPU-valid RGBA32Float scratch textures (0 steady-state allocs, zero FP16 clipping!)
@@ -421,6 +426,7 @@ private:
     graph::SpectralLUTCache::ScopedPin pin_print_to_xyz_{};
 
     assets::ResolvedFilmStock  stock_{};
+    std::optional<assets::ResolvedFilmStock> unpushed_stock_{};
     std::shared_ptr<const core::FilmMaterial> print_mat_;
     core::SolverMediumProfile  prepared_solver_profile_{};
     std::array<float, 3>       silver_attn_{0.0f, 0.0f, 0.0f};

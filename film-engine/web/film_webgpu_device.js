@@ -374,10 +374,12 @@ export class WebGpuFilmPipeline {
     lf.set([1, 0, 0, 0], 8); lf.set([0, 1, 0, 0], 12); lf.set([0, 0, 1, 0], 16); lf.set([0.18, 0.18, 0.18, 1], 20);
     const uboLens = mkUbo(lensAb, "LensUbo");
 
-    // UpstreamExposeParamsGPU (48 B)
-    const upAb = new ArrayBuffer(48);
+    // UpstreamExposeParamsGPU (112 B)
+    const upAb = new ArrayBuffer(112);
     const upU = new Uint32Array(upAb), upF = new Float32Array(upAb);
     upU[0] = width; upU[1] = height; upU[2] = 97; upU[5] = width; upU[6] = height; upF[7] = 1.0; upU[8] = 1;
+    upF[9] = 1.0; upF[10] = 1.0; upF[11] = 1.0; upF[13] = 1.0; upF[14] = 1.0;
+    upF[20] = -1.0; // gate_geom.x < 0 disables camera gate
     const uboUp = mkUbo(upAb, "UpUbo");
 
     const dsAb = new ArrayBuffer(16);
@@ -403,7 +405,7 @@ export class WebGpuFilmPipeline {
     pdU[0] = width; pdU[1] = height; pdU[2] = width; pdU[3] = height;
     pdU[6] = haloW; pdU[7] = haloH; pdU[8] = 256; pdU[9] = polarity;
     pdF[10] = loghMin; pdF[11] = loghMax;
-    pdF.set(enableHalo ? [0.15, 0.02, 0.005, 0] : [0, 0, 0, 0], 12);
+    pdF.set(enableHalo ? [0.0055, 0.00011, 0.0, 0] : [0, 0, 0, 0], 12);
     pdF.set([1 / Math.max(dMax[0], 1e-6), 1 / Math.max(dMax[1], 1e-6), 1 / Math.max(dMax[2], 1e-6), 0], 16);
     pdF.set([1, 1, 1, 0], 20);
     pdF.set([1, 1, 1, 0], 24);
@@ -415,7 +417,7 @@ export class WebGpuFilmPipeline {
     dfU[0] = width; dfU[1] = height; dfU[2] = width; dfU[3] = height;
     dfU[8] = haloW; dfU[9] = haloH; dfU[10] = 256; dfU[11] = polarity;
     dfF[12] = loghMin; dfF[13] = loghMax; dfF[14] = 0.0; dfU[15] = 42;
-    dfF.set(enableHalo ? [0.15, 0.02, 0.005, 0] : [0, 0, 0, 0], 16);
+    dfF.set(enableHalo ? [0.0055, 0.00011, 0.0, 0] : [0, 0, 0, 0], 16);
     dfF.set([1 / Math.max(dMax[0], 1e-6), 1 / Math.max(dMax[1], 1e-6), 1 / Math.max(dMax[2], 1e-6), 0], 20);
     dfF.set([1, 1, 1, 0], 24);
     if (enableDir) {

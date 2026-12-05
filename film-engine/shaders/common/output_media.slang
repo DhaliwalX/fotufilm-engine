@@ -210,6 +210,14 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
     float3 rawDelta = ((signPol * (logH - p.anchor_log_h.xyz) * invLog10_2) / normGamma) * grade;
     float3 shiftEV = float3(p.balance_and_grade.w) + p.balance_and_grade.xyz;
 
+    float shDet = p.color_mat_row0.w;
+    float hiDet = p.color_mat_row1.w;
+    if (shDet > 1e-5f || hiDet > 1e-5f) {
+        float at = -dot(rawDelta + shiftEV, float3(0.25f, 0.65f, 0.10f)) * 0.30103f;
+        float hold = evalPrintDetailHold(at, 0.0f, 0.73f, -0.30103f, -0.70f, shDet, hiDet);
+        rawDelta += float3(hold * invLog10_2);
+    }
+
     float3 lin;
     if (p.polarity == 0u) {
         // Negative film-base black anchor: unexposed film base (d = 0) maps cleanly to 0.0

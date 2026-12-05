@@ -208,7 +208,8 @@ std::array<float, 3> computeSourceToRa4TimingOffset(const FilmMaterial& source_m
                                                     const Spectrum81& enlarger_lamp,
                                                     const Spectrum81& view_lamp,
                                                     float callier_blend,
-                                                    bool paper_curves_are_status_a) noexcept
+                                                    bool paper_curves_are_status_a,
+                                                    float* out_paper_mid_logh) noexcept
 {
     const auto& xBar = cieXBar();
     const auto& yBar = cieYBar();
@@ -286,6 +287,7 @@ std::array<float, 3> computeSourceToRa4TimingOffset(const FilmMaterial& source_m
     }
 
     std::array<float, 3> off{};
+    std::array<double, 3> targetLogHVec{0.0, 0.0, 0.0};
     for (int c = 0; c < 3; ++c) {
         // Invert monotonic reflection paper H&D curve (supports both negative-working RA-4 and positive-working Cibachrome!)
         double lo = paper_curves[c].log_h.empty() ? -3.0 : paper_curves[c].log_h.front();
@@ -299,6 +301,7 @@ std::array<float, 3> computeSourceToRa4TimingOffset(const FilmMaterial& source_m
             else hi = m;
         }
         double targetLogH = 0.5 * (lo + hi);
+        targetLogHVec[c] = targetLogH;
 
         // Compute raw source mid-grey exposure through enlarger_lamp & paper_sens
         double e = 0.0;
@@ -314,6 +317,10 @@ std::array<float, 3> computeSourceToRa4TimingOffset(const FilmMaterial& source_m
         }
         double srcLogH = std::log10(std::max(e, 1e-12));
         off[c] = static_cast<float>(targetLogH - srcLogH);
+    }
+    if (out_paper_mid_logh) {
+        *out_paper_mid_logh = static_cast<float>(
+            0.25 * targetLogHVec[0] + 0.65 * targetLogHVec[1] + 0.10 * targetLogHVec[2]);
     }
     return off;
 }
@@ -1052,8 +1059,10 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperColorFast(const Dev
     Spectrum81 viewLamp     = viewingLampForKelvin(cfg.viewing_kelvin);
 
     // Anchor source film nominal mid-grey onto achromatic 18% grey on RA-4 paper (fixes neutral default cast!)
+    float paperMidLogH = 0.0f;
     auto ra4BaseTiming = computeSourceToRa4TimingOffset(*source_film.material, *paperMat, paperCurves, paperSens,
-                                                        enlargerLamp, viewLamp, cfg.callier_blend, paper->curves_are_status_a);
+                                                        enlargerLamp, viewLamp, cfg.callier_blend,
+                                                        paper->curves_are_status_a, &paperMidLogH);
     auto lutFilmToRecv = lut_cache_.getOrBuildFilmToReceiverLUT(*source_film.material, paperSens, enlargerLamp,
                                                                 ra4BaseTiming, cfg.callier_blend);
     if (!lutFilmToRecv.valid()) return res;
@@ -1086,6 +1095,7 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperColorFast(const Dev
         fp.print_d_max[i]      = paperMat->nominal_dmax[i];
         fp.silver_recv_attn[i] = silverAttn[i];
     }
+    fp.silver_recv_attn[3] = paperMidLogH;
     fp.logh_shift[0] = evLogH - cfg.dichroic_cmy[0] * 0.003f;
     fp.logh_shift[1] = evLogH - cfg.dichroic_cmy[1] * 0.003f;
     fp.logh_shift[2] = evLogH - cfg.dichroic_cmy[2] * 0.003f;

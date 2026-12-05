@@ -82,7 +82,7 @@ void developFinalizeMonoR32F(uint3 tid : SV_DispatchThreadID)
     float2 fullUv = (float2(float(gx), float(gy)) + float2(0.5f))
                   / float2(float(gParams.full_width), float(gParams.full_height));
     float haloE = sampleHaloMono(gHaloPyramid, fullUv, gParams.halo_width, gParams.halo_height);
-    float totalE = lerp(fineE, haloE, clamp(gParams.halo_weight, 0.0f, 0.5f));
+    float totalE = lerp(fineE, haloE, clamp(gParams.halo_weight, 0.0f, 0.85f));
     float dNet = evalMonoCurve(log(max(totalE, 1e-6f)) * kInvLn10);
 
     if (gParams.grain_geom.w > 0.0f && gParams.grain_sigma48 > 0.0f) {

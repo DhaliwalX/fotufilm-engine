@@ -218,16 +218,18 @@ public:
     // Optional native OFX Metal-buffer ingest/egress encoded directly on the active command buffer.
     // transfer_mode: 0=Linear, 1=Gamma2.4, 2=sRGB, 3=DaVinciIntermediate, 4=ACEScct
     // mat3x3: optional 3x3 row-major matrix applied after EOTF (ingest) or before OETF (egress); nullptr => identity.
+    // flags: bit 0 = premultiplied alpha, bit 1 = fit out-of-gamut colors on egress.
     virtual bool ofxMetalBufferToTexture(void* src_mtl_buffer, uint32_t row_stride_bytes, bool flip_y,
                                          uint32_t transfer_mode, const float* mat3x3,
-                                         GpuTextureHandle dst_tex) {
-        (void)src_mtl_buffer; (void)row_stride_bytes; (void)flip_y; (void)transfer_mode; (void)mat3x3; (void)dst_tex;
+                                         GpuTextureHandle dst_tex, uint32_t flags = 0u) {
+        (void)src_mtl_buffer; (void)row_stride_bytes; (void)flip_y; (void)transfer_mode; (void)mat3x3; (void)dst_tex; (void)flags;
         return false;
     }
     virtual bool ofxTextureToMetalBuffer(GpuTextureHandle src_tex, void* dst_mtl_buffer,
                                          uint32_t row_stride_bytes, bool flip_y,
-                                         uint32_t transfer_mode, const float* mat3x3) {
-        (void)src_tex; (void)dst_mtl_buffer; (void)row_stride_bytes; (void)flip_y; (void)transfer_mode; (void)mat3x3;
+                                         uint32_t transfer_mode, const float* mat3x3,
+                                         GpuTextureHandle alpha_src_tex = {}, uint32_t flags = 0u) {
+        (void)src_tex; (void)dst_mtl_buffer; (void)row_stride_bytes; (void)flip_y; (void)transfer_mode; (void)mat3x3; (void)alpha_src_tex; (void)flags;
         return false;
     }
 };

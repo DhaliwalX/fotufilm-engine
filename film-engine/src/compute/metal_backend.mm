@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstring>
 #include <iostream>
+#include <mutex>
 #include <unordered_map>
 
 namespace film::compute {
@@ -110,10 +111,11 @@ public:
 
     bool ofxMetalBufferToTexture(void* src_mtl_buffer, uint32_t row_stride_bytes, bool flip_y,
                                  uint32_t transfer_mode, const float* mat3x3,
-                                 GpuTextureHandle dst_tex) override;
+                                 GpuTextureHandle dst_tex, uint32_t flags = 0u) override;
     bool ofxTextureToMetalBuffer(GpuTextureHandle src_tex, void* dst_mtl_buffer,
                                  uint32_t row_stride_bytes, bool flip_y,
-                                 uint32_t transfer_mode, const float* mat3x3) override;
+                                 uint32_t transfer_mode, const float* mat3x3,
+                                 GpuTextureHandle alpha_src_tex = {}, uint32_t flags = 0u) override;
 
     bool hadError() const noexcept { return had_error_; }
 
@@ -192,16 +194,21 @@ public:
             if (!tex) return {};
             if (desc.debug_label) tex.label = [NSString stringWithUTF8String:desc.debug_label];
 
-            uint64_t id = ++next_id_;
-            textures_[id] = {tex, desc, false};
-            allocated_tex_bytes_ += desc.byteSize();
-            peak_tex_bytes_ = std::max(peak_tex_bytes_, allocated_tex_bytes_ + allocated_buf_bytes_);
+            uint64_t id = 0;
+            {
+                std::lock_guard<std::mutex> lk(mtx_);
+                id = ++next_id_;
+                textures_[id] = {tex, desc, false};
+                allocated_tex_bytes_ += desc.byteSize();
+                peak_tex_bytes_ = std::max(peak_tex_bytes_, allocated_tex_bytes_ + allocated_buf_bytes_);
+            }
             return {id};
         }
     }
 
     void destroyTexture(GpuTextureHandle handle) override {
         @autoreleasepool {
+            std::lock_guard<std::mutex> lk(mtx_);
             auto it = textures_.find(handle.id);
             if (it == textures_.end()) return;
             if (!it->second.external) {
@@ -213,6 +220,7 @@ public:
     }
 
     TextureDesc textureDesc(GpuTextureHandle handle) const noexcept override {
+        std::lock_guard<std::mutex> lk(mtx_);
         auto it = textures_.find(handle.id);
         if (it != textures_.end()) return it->second.desc;
         TextureDesc invalid{};
@@ -251,8 +259,12 @@ public:
             TextureDesc recorded = desc;
             recorded.depth = expectedDepth;
             recorded.usage = actualUsage;
-            uint64_t id = ++next_id_;
-            textures_[id] = {tex, recorded, true};
+            uint64_t id = 0;
+            {
+                std::lock_guard<std::mutex> lk(mtx_);
+                id = ++next_id_;
+                textures_[id] = {tex, recorded, true};
+            }
             return {id};
         }
     }
@@ -264,16 +276,21 @@ public:
                                                      options:MTLResourceStorageModeShared];
             if (!buf) return {};
             if (desc.debug_label) buf.label = [NSString stringWithUTF8String:desc.debug_label];
-            uint64_t id = ++next_id_;
-            buffers_[id] = {buf, desc};
-            allocated_buf_bytes_ += desc.size_bytes;
-            peak_tex_bytes_ = std::max(peak_tex_bytes_, allocated_tex_bytes_ + allocated_buf_bytes_);
+            uint64_t id = 0;
+            {
+                std::lock_guard<std::mutex> lk(mtx_);
+                id = ++next_id_;
+                buffers_[id] = {buf, desc};
+                allocated_buf_bytes_ += desc.size_bytes;
+                peak_tex_bytes_ = std::max(peak_tex_bytes_, allocated_tex_bytes_ + allocated_buf_bytes_);
+            }
             return {id};
         }
     }
 
     void destroyBuffer(GpuBufferHandle handle) override {
         @autoreleasepool {
+            std::lock_guard<std::mutex> lk(mtx_);
             auto it = buffers_.find(handle.id);
             if (it == buffers_.end()) return;
             uint64_t sz = it->second.desc.size_bytes;
@@ -283,42 +300,63 @@ public:
     }
 
     bool uploadBuffer(GpuBufferHandle handle, std::span<const uint8_t> data, uint64_t offset) override {
-        auto it = buffers_.find(handle.id);
-        if (it == buffers_.end() || !it->second.buf) return false;
-        if (offset + data.size() > it->second.desc.size_bytes) return false;
-        std::memcpy(static_cast<uint8_t*>([it->second.buf contents]) + offset, data.data(), data.size());
+        id<MTLBuffer> buf = nil;
+        uint64_t sz = 0;
+        {
+            std::lock_guard<std::mutex> lk(mtx_);
+            auto it = buffers_.find(handle.id);
+            if (it == buffers_.end() || !it->second.buf) return false;
+            buf = it->second.buf;
+            sz  = it->second.desc.size_bytes;
+        }
+        if (offset + data.size() > sz) return false;
+        std::memcpy(static_cast<uint8_t*>([buf contents]) + offset, data.data(), data.size());
         return true;
     }
 
     bool readbackBuffer(GpuBufferHandle handle, std::span<uint8_t> dst, uint64_t offset) override {
-        auto it = buffers_.find(handle.id);
-        if (it == buffers_.end() || !it->second.buf) return false;
-        if (offset + dst.size() > it->second.desc.size_bytes) return false;
-        std::memcpy(dst.data(), static_cast<const uint8_t*>([it->second.buf contents]) + offset, dst.size());
+        id<MTLBuffer> buf = nil;
+        uint64_t sz = 0;
+        {
+            std::lock_guard<std::mutex> lk(mtx_);
+            auto it = buffers_.find(handle.id);
+            if (it == buffers_.end() || !it->second.buf) return false;
+            buf = it->second.buf;
+            sz  = it->second.desc.size_bytes;
+        }
+        if (offset + dst.size() > sz) return false;
+        std::memcpy(dst.data(), static_cast<const uint8_t*>([buf contents]) + offset, dst.size());
         return true;
     }
 
     bool uploadTexture2D(GpuTextureHandle handle, std::span<const uint8_t> data, uint32_t bytes_per_row) override {
         @autoreleasepool {
-            auto it = textures_.find(handle.id);
-            if (it == textures_.end() || !it->second.tex) return false;
-            const auto& d = it->second.desc;
+            id<MTLTexture> tex = nil;
+            TextureDesc d{};
+            {
+                std::lock_guard<std::mutex> lk(mtx_);
+                auto it = textures_.find(handle.id);
+                if (it == textures_.end() || !it->second.tex) return false;
+                tex = it->second.tex;
+                d   = it->second.desc;
+            }
             uint32_t bpp = bytesPerPixel(d.format);
             uint32_t minRow = d.width * bpp;
             uint32_t maxRow = 16384u * bpp;
             uint32_t bpr = (bytes_per_row != 0) ? bytes_per_row : minRow;
             if (bpp == 0 || bpr < minRow || bpr > maxRow || (bpr % bpp) != 0) return false;
             if (static_cast<uint64_t>(bpr) * d.height > data.size()) return false;
-            if (it->second.tex.storageMode == MTLStorageModeShared) {
-                [it->second.tex replaceRegion:MTLRegionMake2D(0, 0, d.width, d.height)
-                                  mipmapLevel:0
-                                    withBytes:data.data()
-                                  bytesPerRow:bpr];
+            if (tex.storageMode == MTLStorageModeShared) {
+                [tex replaceRegion:MTLRegionMake2D(0, 0, d.width, d.height)
+                       mipmapLevel:0
+                         withBytes:data.data()
+                       bytesPerRow:bpr];
                 return true;
             }
-            // Private texture: stage via persistent reusable shared buffer + blit (zero per-frame allocs!)
+            // Private texture: stage via persistent reusable shared buffer guarded by staging_mtx_
             const NSUInteger needBytes = static_cast<NSUInteger>(bpr) * d.height;
-            id<MTLBuffer> stage = ensureStagingBuffer(needBytes);
+            std::lock_guard<std::mutex> slk(staging_mtx_);
+            id<MTLBuffer> stage = ensureStagingBufferLocked(needBytes);
             if (!stage) return false;
             std::memcpy([stage contents], data.data(), needBytes);
             id<MTLCommandBuffer> cb = [queue_ commandBuffer];
@@ -328,7 +366,7 @@ public:
                sourceBytesPerRow:bpr
              sourceBytesPerImage:needBytes
                       sourceSize:MTLSizeMake(d.width, d.height, 1)
-                       toTexture:it->second.tex
+                       toTexture:tex
                 destinationSlice:0
                 destinationLevel:0
                destinationOrigin:MTLOriginMake(0, 0, 0)];
@@ -341,28 +379,35 @@ public:
 
     bool readbackTexture2D(GpuTextureHandle handle, std::span<uint8_t> dst, uint32_t bytes_per_row) override {
         @autoreleasepool {
-            auto it = textures_.find(handle.id);
-            if (it == textures_.end() || !it->second.tex) return false;
-            const auto& d = it->second.desc;
+            id<MTLTexture> tex = nil;
+            TextureDesc d{};
+            {
+                std::lock_guard<std::mutex> lk(mtx_);
+                auto it = textures_.find(handle.id);
+                if (it == textures_.end() || !it->second.tex) return false;
+                tex = it->second.tex;
+                d   = it->second.desc;
+            }
             uint32_t bpp = bytesPerPixel(d.format);
             uint32_t minRow = d.width * bpp;
             uint32_t maxRow = 16384u * bpp;
             uint32_t bpr = (bytes_per_row != 0) ? bytes_per_row : minRow;
             if (bpp == 0 || bpr < minRow || bpr > maxRow || (bpr % bpp) != 0) return false;
             if (static_cast<uint64_t>(bpr) * d.height > dst.size()) return false;
-            if (it->second.tex.storageMode == MTLStorageModeShared) {
-                [it->second.tex getBytes:dst.data()
-                             bytesPerRow:bpr
-                              fromRegion:MTLRegionMake2D(0, 0, d.width, d.height)
-                             mipmapLevel:0];
+            if (tex.storageMode == MTLStorageModeShared) {
+                [tex getBytes:dst.data()
+                  bytesPerRow:bpr
+                   fromRegion:MTLRegionMake2D(0, 0, d.width, d.height)
+                  mipmapLevel:0];
                 return true;
             }
             const NSUInteger needBytes = static_cast<NSUInteger>(bpr) * d.height;
-            id<MTLBuffer> stage = ensureStagingBuffer(needBytes);
+            std::lock_guard<std::mutex> slk(staging_mtx_);
+            id<MTLBuffer> stage = ensureStagingBufferLocked(needBytes);
             if (!stage) return false;
             id<MTLCommandBuffer> cb = [queue_ commandBuffer];
             id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-            [blit copyFromTexture:it->second.tex
+            [blit copyFromTexture:tex
                       sourceSlice:0
                       sourceLevel:0
                      sourceOrigin:MTLOriginMake(0, 0, 0)
@@ -391,14 +436,19 @@ public:
             sd.rAddressMode = desc.clamp_to_edge ? MTLSamplerAddressModeClampToEdge : MTLSamplerAddressModeRepeat;
             id<MTLSamplerState> s = [device_ newSamplerStateWithDescriptor:sd];
             if (!s) return {};
-            uint64_t id = ++next_id_;
-            samplers_[id] = s;
+            uint64_t id = 0;
+            {
+                std::lock_guard<std::mutex> lk(mtx_);
+                id = ++next_id_;
+                samplers_[id] = s;
+            }
             return {id};
         }
     }
 
     void destroySampler(GpuSamplerHandle handle) override {
         @autoreleasepool {
+            std::lock_guard<std::mutex> lk(mtx_);
             samplers_.erase(handle.id);
         }
     }
@@ -458,8 +508,12 @@ public:
                 NSError* aerr = nil;
                 [archive_ addComputePipelineFunctionsWithDescriptor:pd error:&aerr];
             }
-            uint64_t id = ++next_id_;
-            compute_pipelines_[id] = pso;
+            uint64_t id = 0;
+            {
+                std::lock_guard<std::mutex> lk(mtx_);
+                id = ++next_id_;
+                compute_pipelines_[id] = pso;
+            }
             return {id};
         }
     }
@@ -501,8 +555,12 @@ public:
                 NSError* aerr = nil;
                 [archive_ addRenderPipelineFunctionsWithDescriptor:pd error:&aerr];
             }
-            uint64_t id = ++next_id_;
-            render_pipelines_[id] = pso;
+            uint64_t id = 0;
+            {
+                std::lock_guard<std::mutex> lk(mtx_);
+                id = ++next_id_;
+                render_pipelines_[id] = pso;
+            }
             return {id};
         }
     }
@@ -521,6 +579,10 @@ public:
         @autoreleasepool {
             id<MTLCommandQueue> q = external_queue ? (__bridge id<MTLCommandQueue>)external_queue : queue_;
             if (!q) return false;
+            if (external_queue && q.device != device_) {
+                std::cerr << "[FilmCompute/Metal] external MTLCommandQueue belongs to a different MTLDevice\n";
+                return false;
+            }
             auto t0 = std::chrono::steady_clock::now();
             id<MTLCommandBuffer> cb = [q commandBuffer];
             if (!cb) return false;
@@ -551,11 +613,13 @@ public:
 
     void trimScratch() override {
         @autoreleasepool {
+            std::lock_guard<std::mutex> slk(staging_mtx_);
             staging_buf_ = nil;
         }
     }
 
     bool ensureOfxPipelines() {
+        std::lock_guard<std::mutex> lk(mtx_);
         if (ofx_in_pso_ && ofx_out_pso_) return true;
         if (!device_) return false;
         static NSString* const kSrc = @R"(
@@ -567,8 +631,8 @@ struct OfxIoParams {
     uint row_stride_floats4;
     uint flip_y;
     uint transfer_mode;
-    uint pad0;
-    uint pad1;
+    uint flags;       // bit 0 = premultiplied alpha, bit 1 = fit gamut on egress
+    uint has_alpha_tex;
     uint pad2;
     float4 m0;
     float4 m1;
@@ -601,21 +665,42 @@ kernel void ofx_buf_to_tex(device const float4* src [[buffer(0)]],
     if (gid.x >= p.width || gid.y >= p.height) return;
     uint sy = p.flip_y ? (p.height - 1u - gid.y) : gid.y;
     float4 c = src[sy * p.row_stride_floats4 + gid.x];
-    float3 lin = float3(toLin(p.transfer_mode, c.x), toLin(p.transfer_mode, c.y), toLin(p.transfer_mode, c.z));
-    float3 out = float3(dot(p.m0.xyz, lin), dot(p.m1.xyz, lin), dot(p.m2.xyz, lin));
     float a = isfinite(c.w) ? c.w : 1.0f;
+    float3 rgb = c.xyz;
+    if ((p.flags & 1u) != 0u) {
+        rgb = (a > 1e-6f) ? (rgb / a) : float3(0.0f);
+    }
+    float3 lin = float3(toLin(p.transfer_mode, rgb.x), toLin(p.transfer_mode, rgb.y), toLin(p.transfer_mode, rgb.z));
+    float3 out = float3(dot(p.m0.xyz, lin), dot(p.m1.xyz, lin), dot(p.m2.xyz, lin));
     dst.write(float4(out, a), gid);
 }
 kernel void ofx_tex_to_buf(texture2d<float, access::read> src [[texture(0)]],
+                           texture2d<float, access::read> alpha_src [[texture(1)]],
                            device float4* dst [[buffer(0)]],
                            constant OfxIoParams& p [[buffer(1)]],
                            uint2 gid [[thread_position_in_grid]]) {
     if (gid.x >= p.width || gid.y >= p.height) return;
     float4 c = src.read(gid);
+    float a = (p.has_alpha_tex != 0u) ? alpha_src.read(gid).w : c.w;
+    if (!isfinite(a)) a = 1.0f;
     float3 lin = float3(dot(p.m0.xyz, c.xyz), dot(p.m1.xyz, c.xyz), dot(p.m2.xyz, c.xyz));
+    if ((p.flags & 2u) != 0u) {
+        // Luminance-preserving gamut fit (pulls negative components cleanly to 0 along neutral axis)
+        float y = max(0.2126f * lin.x + 0.7152f * lin.y + 0.0722f * lin.z, 0.0f);
+        float mn = min(lin.x, min(lin.y, lin.z));
+        if (mn < 0.0f && y > 0.0f) {
+            float t = y / (y - mn);
+            lin = max(float3(y) + t * (lin - float3(y)), float3(0.0f));
+        } else {
+            lin = max(lin, float3(0.0f));
+        }
+    }
     float3 enc = float3(fromLin(p.transfer_mode, lin.x), fromLin(p.transfer_mode, lin.y), fromLin(p.transfer_mode, lin.z));
+    if ((p.flags & 1u) != 0u) {
+        enc *= clamp(a, 0.0f, 1.0f);
+    }
     uint dy = p.flip_y ? (p.height - 1u - gid.y) : gid.y;
-    dst[dy * p.row_stride_floats4 + gid.x] = float4(enc, c.w);
+    dst[dy * p.row_stride_floats4 + gid.x] = float4(enc, a);
 }
 )";
         NSError* err = nil;
@@ -625,36 +710,45 @@ kernel void ofx_tex_to_buf(texture2d<float, access::read> src [[texture(0)]],
         ofx_out_pso_ = [device_ newComputePipelineStateWithFunction:[lib newFunctionWithName:@"ofx_tex_to_buf"] error:&err];
         return ofx_in_pso_ != nil && ofx_out_pso_ != nil;
     }
-    id<MTLComputePipelineState> ofxInPso() const noexcept { return ofx_in_pso_; }
-    id<MTLComputePipelineState> ofxOutPso() const noexcept { return ofx_out_pso_; }
+    id<MTLComputePipelineState> ofxInPso() const noexcept { std::lock_guard<std::mutex> lk(mtx_); return ofx_in_pso_; }
+    id<MTLComputePipelineState> ofxOutPso() const noexcept { std::lock_guard<std::mutex> lk(mtx_); return ofx_out_pso_; }
+    id<MTLDevice> mtlDevice() const noexcept { return device_; }
 
-    uint64_t allocatedTextureBytes() const noexcept override { return allocated_tex_bytes_; }
-    uint64_t allocatedBufferBytes() const noexcept override { return allocated_buf_bytes_; }
-    uint64_t peakTextureBytes() const noexcept override { return peak_tex_bytes_; }
-    void     resetPeakTextureBytes() noexcept override { peak_tex_bytes_ = allocated_tex_bytes_ + allocated_buf_bytes_; }
+    uint64_t allocatedTextureBytes() const noexcept override { std::lock_guard<std::mutex> lk(mtx_); return allocated_tex_bytes_; }
+    uint64_t allocatedBufferBytes() const noexcept override { std::lock_guard<std::mutex> lk(mtx_); return allocated_buf_bytes_; }
+    uint64_t peakTextureBytes() const noexcept override { std::lock_guard<std::mutex> lk(mtx_); return peak_tex_bytes_; }
+    void     resetPeakTextureBytes() noexcept override { std::lock_guard<std::mutex> lk(mtx_); peak_tex_bytes_ = allocated_tex_bytes_ + allocated_buf_bytes_; }
 
-    // Internal accessors for MetalCommandEncoder
+    // Internal accessors for MetalCommandEncoder (thread-safe value copies!)
     id<MTLTexture> lookupTex(GpuTextureHandle h) const noexcept {
+        std::lock_guard<std::mutex> lk(mtx_);
         auto it = textures_.find(h.id);
         return (it != textures_.end()) ? it->second.tex : nil;
     }
     id<MTLBuffer> lookupBuf(GpuBufferHandle h) const noexcept {
+        std::lock_guard<std::mutex> lk(mtx_);
         auto it = buffers_.find(h.id);
         return (it != buffers_.end()) ? it->second.buf : nil;
     }
-    const MetalBufferRecord* lookupBufRecord(GpuBufferHandle h) const noexcept {
+    bool lookupBufRecord(GpuBufferHandle h, MetalBufferRecord& out) const noexcept {
+        std::lock_guard<std::mutex> lk(mtx_);
         auto it = buffers_.find(h.id);
-        return (it != buffers_.end()) ? &it->second : nullptr;
+        if (it == buffers_.end()) return false;
+        out = it->second;
+        return true;
     }
     id<MTLComputePipelineState> lookupCompute(GpuComputePipelineHandle h) const noexcept {
+        std::lock_guard<std::mutex> lk(mtx_);
         auto it = compute_pipelines_.find(h.id);
         return (it != compute_pipelines_.end()) ? it->second : nil;
     }
     id<MTLRenderPipelineState> lookupRender(GpuRenderPipelineHandle h) const noexcept {
+        std::lock_guard<std::mutex> lk(mtx_);
         auto it = render_pipelines_.find(h.id);
         return (it != render_pipelines_.end()) ? it->second : nil;
     }
     id<MTLSamplerState> lookupSampler(GpuSamplerHandle h) const noexcept {
+        std::lock_guard<std::mutex> lk(mtx_);
         auto it = samplers_.find(h.id);
         return (it != samplers_.end()) ? it->second : nil;
     }
@@ -662,8 +756,11 @@ kernel void ofx_tex_to_buf(texture2d<float, access::read> src [[texture(0)]],
 private:
     id<MTLLibrary> loadLibrary(std::string_view stem) {
         std::string key(stem);
-        auto it = libraries_.find(key);
-        if (it != libraries_.end()) return it->second;
+        {
+            std::lock_guard<std::mutex> lk(mtx_);
+            auto it = libraries_.find(key);
+            if (it != libraries_.end()) return it->second;
+        }
         std::string path = shader_dir_ + "/" + key + ".metallib";
         NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path.c_str()]];
         NSError* err = nil;
@@ -673,15 +770,19 @@ private:
                       << (err ? [[err localizedDescription] UTF8String] : "unknown") << "\n";
             return nil;
         }
+        std::lock_guard<std::mutex> lk(mtx_);
         libraries_[key] = lib;
         return lib;
     }
 
-    id<MTLBuffer> ensureStagingBuffer(NSUInteger needBytes) {
+    id<MTLBuffer> ensureStagingBufferLocked(NSUInteger needBytes) {
         if (staging_buf_ && staging_buf_.length >= needBytes) return staging_buf_;
         staging_buf_ = [device_ newBufferWithLength:needBytes options:MTLResourceStorageModeShared];
         return staging_buf_;
     }
+
+    mutable std::mutex          mtx_;
+    std::mutex                  staging_mtx_;
 
     std::string                 shader_dir_;
     id<MTLDevice>               device_  = nil;
@@ -721,18 +822,18 @@ void MetalCommandEncoder::dispatchCompute(GpuComputePipelineHandle pipeline,
         id<MTLComputeCommandEncoder> enc = [cmd_ computeCommandEncoder];
         [enc setComputePipelineState:pso];
         for (size_t i = 0; i < bindings.buffers.size(); ++i) {
-            const MetalBufferRecord* rec = dev_.lookupBufRecord(bindings.buffers[i].buffer);
-            if (!rec || !rec->buf) { had_error_ = true; [enc endEncoding]; return; }
-            const uint32_t usageBits = static_cast<uint32_t>(rec->desc.usage);
+            MetalBufferRecord rec{};
+            if (!dev_.lookupBufRecord(bindings.buffers[i].buffer, rec) || !rec.buf) { had_error_ = true; [enc endEncoding]; return; }
+            const uint32_t usageBits = static_cast<uint32_t>(rec.desc.usage);
             const bool inlineUniform = ((usageBits & static_cast<uint32_t>(BufferUsage::Uniform)) != 0u) &&
                                        ((usageBits & static_cast<uint32_t>(BufferUsage::Storage)) == 0u) &&
                                        bindings.buffers[i].offset == 0 &&
-                                       rec->desc.size_bytes > 0 && rec->desc.size_bytes <= 4096 &&
-                                       rec->buf.contents != nullptr;
+                                       rec.desc.size_bytes > 0 && rec.desc.size_bytes <= 4096 &&
+                                       rec.buf.contents != nullptr;
             if (inlineUniform) {
-                [enc setBytes:rec->buf.contents length:static_cast<NSUInteger>(rec->desc.size_bytes) atIndex:i];
+                [enc setBytes:rec.buf.contents length:static_cast<NSUInteger>(rec.desc.size_bytes) atIndex:i];
             } else {
-                [enc setBuffer:rec->buf offset:bindings.buffers[i].offset atIndex:i];
+                [enc setBuffer:rec.buf offset:bindings.buffers[i].offset atIndex:i];
             }
         }
         for (size_t i = 0; i < bindings.textures.size(); ++i) {
@@ -772,18 +873,18 @@ void MetalCommandEncoder::drawFullscreenFragment(GpuRenderPipelineHandle pipelin
         id<MTLRenderCommandEncoder> enc = [cmd_ renderCommandEncoderWithDescriptor:rpd];
         [enc setRenderPipelineState:pso];
         for (size_t i = 0; i < bindings.buffers.size(); ++i) {
-            const MetalBufferRecord* rec = dev_.lookupBufRecord(bindings.buffers[i].buffer);
-            if (!rec || !rec->buf) { had_error_ = true; [enc endEncoding]; return; }
-            const uint32_t usageBits = static_cast<uint32_t>(rec->desc.usage);
+            MetalBufferRecord rec{};
+            if (!dev_.lookupBufRecord(bindings.buffers[i].buffer, rec) || !rec.buf) { had_error_ = true; [enc endEncoding]; return; }
+            const uint32_t usageBits = static_cast<uint32_t>(rec.desc.usage);
             const bool inlineUniform = ((usageBits & static_cast<uint32_t>(BufferUsage::Uniform)) != 0u) &&
                                        ((usageBits & static_cast<uint32_t>(BufferUsage::Storage)) == 0u) &&
                                        bindings.buffers[i].offset == 0 &&
-                                       rec->desc.size_bytes > 0 && rec->desc.size_bytes <= 4096 &&
-                                       rec->buf.contents != nullptr;
+                                       rec.desc.size_bytes > 0 && rec.desc.size_bytes <= 4096 &&
+                                       rec.buf.contents != nullptr;
             if (inlineUniform) {
-                [enc setFragmentBytes:rec->buf.contents length:static_cast<NSUInteger>(rec->desc.size_bytes) atIndex:i];
+                [enc setFragmentBytes:rec.buf.contents length:static_cast<NSUInteger>(rec.desc.size_bytes) atIndex:i];
             } else {
-                [enc setFragmentBuffer:rec->buf offset:bindings.buffers[i].offset atIndex:i];
+                [enc setFragmentBuffer:rec.buf offset:bindings.buffers[i].offset atIndex:i];
             }
         }
         for (size_t i = 0; i < bindings.textures.size(); ++i) {
@@ -835,18 +936,18 @@ void MetalCommandEncoder::drawSubrectFragment(GpuRenderPipelineHandle pipeline,
         [enc setScissorRect:sc];
         [enc setRenderPipelineState:pso];
         for (size_t i = 0; i < bindings.buffers.size(); ++i) {
-            const MetalBufferRecord* rec = dev_.lookupBufRecord(bindings.buffers[i].buffer);
-            if (!rec || !rec->buf) { had_error_ = true; [enc endEncoding]; return; }
-            const uint32_t usageBits = static_cast<uint32_t>(rec->desc.usage);
+            MetalBufferRecord rec{};
+            if (!dev_.lookupBufRecord(bindings.buffers[i].buffer, rec) || !rec.buf) { had_error_ = true; [enc endEncoding]; return; }
+            const uint32_t usageBits = static_cast<uint32_t>(rec.desc.usage);
             const bool inlineUniform = ((usageBits & static_cast<uint32_t>(BufferUsage::Uniform)) != 0u) &&
                                        ((usageBits & static_cast<uint32_t>(BufferUsage::Storage)) == 0u) &&
                                        bindings.buffers[i].offset == 0 &&
-                                       rec->desc.size_bytes > 0 && rec->desc.size_bytes <= 4096 &&
-                                       rec->buf.contents != nullptr;
+                                       rec.desc.size_bytes > 0 && rec.desc.size_bytes <= 4096 &&
+                                       rec.buf.contents != nullptr;
             if (inlineUniform) {
-                [enc setFragmentBytes:rec->buf.contents length:static_cast<NSUInteger>(rec->desc.size_bytes) atIndex:i];
+                [enc setFragmentBytes:rec.buf.contents length:static_cast<NSUInteger>(rec.desc.size_bytes) atIndex:i];
             } else {
-                [enc setFragmentBuffer:rec->buf offset:bindings.buffers[i].offset atIndex:i];
+                [enc setFragmentBuffer:rec.buf offset:bindings.buffers[i].offset atIndex:i];
             }
         }
         for (size_t i = 0; i < bindings.textures.size(); ++i) {
@@ -969,22 +1070,32 @@ struct OfxIoParamsMetal {
     uint32_t row_stride_floats4;
     uint32_t flip_y;
     uint32_t transfer_mode;
-    uint32_t pad0;
-    uint32_t pad1;
+    uint32_t flags;
+    uint32_t has_alpha_tex;
     uint32_t pad2;
     float    m0[4];
     float    m1[4];
     float    m2[4];
 };
-inline OfxIoParamsMetal makeOfxIoParams(uint32_t w, uint32_t h, uint32_t row_stride_bytes,
-                                        bool flip_y, uint32_t transfer_mode, const float* mat3x3) {
-    OfxIoParamsMetal p{};
+inline bool makeOfxIoParams(uint32_t w, uint32_t h, uint32_t row_stride_bytes,
+                            bool flip_y, uint32_t transfer_mode, const float* mat3x3,
+                            uint32_t flags, bool has_alpha_tex, OfxIoParamsMetal& p) {
+    p = {};
+    if (w == 0u || h == 0u) return false;
+    uint32_t strideFloats4 = w;
+    if (row_stride_bytes != 0u) {
+        if (row_stride_bytes < w * 16u || (row_stride_bytes % 16u) != 0u) {
+            return false; // Reject invalid / unaligned row stride instead of silently shearing!
+        }
+        strideFloats4 = row_stride_bytes / 16u;
+    }
     p.width = w;
     p.height = h;
-    p.row_stride_floats4 = (row_stride_bytes >= w * 16u && (row_stride_bytes % 16u) == 0u)
-                         ? (row_stride_bytes / 16u) : w;
+    p.row_stride_floats4 = strideFloats4;
     p.flip_y = flip_y ? 1u : 0u;
     p.transfer_mode = transfer_mode;
+    p.flags = flags;
+    p.has_alpha_tex = has_alpha_tex ? 1u : 0u;
     if (mat3x3) {
         p.m0[0] = mat3x3[0]; p.m0[1] = mat3x3[1]; p.m0[2] = mat3x3[2];
         p.m1[0] = mat3x3[3]; p.m1[1] = mat3x3[4]; p.m1[2] = mat3x3[5];
@@ -992,19 +1103,26 @@ inline OfxIoParamsMetal makeOfxIoParams(uint32_t w, uint32_t h, uint32_t row_str
     } else {
         p.m0[0] = 1.0f; p.m1[1] = 1.0f; p.m2[2] = 1.0f;
     }
-    return p;
+    return true;
 }
 } // namespace
 
 bool MetalCommandEncoder::ofxMetalBufferToTexture(void* src_mtl_buffer, uint32_t row_stride_bytes, bool flip_y,
                                                   uint32_t transfer_mode, const float* mat3x3,
-                                                  GpuTextureHandle dst_tex) {
+                                                  GpuTextureHandle dst_tex, uint32_t flags) {
     @autoreleasepool {
         id<MTLBuffer> src = (__bridge id<MTLBuffer>)src_mtl_buffer;
         id<MTLTexture> dst = dev_.lookupTex(dst_tex);
-        if (!src || !dst || !dev_.ensureOfxPipelines()) { had_error_ = true; return false; }
-        auto p = makeOfxIoParams(static_cast<uint32_t>(dst.width), static_cast<uint32_t>(dst.height),
-                                 row_stride_bytes, flip_y, transfer_mode, mat3x3);
+        if (!src || !dst || src.device != dev_.mtlDevice() || !dev_.ensureOfxPipelines()) {
+            had_error_ = true;
+            return false;
+        }
+        OfxIoParamsMetal p{};
+        if (!makeOfxIoParams(static_cast<uint32_t>(dst.width), static_cast<uint32_t>(dst.height),
+                             row_stride_bytes, flip_y, transfer_mode, mat3x3, flags, false, p)) {
+            had_error_ = true;
+            return false;
+        }
         if (static_cast<uint64_t>(p.row_stride_floats4) * p.height * 16ull > src.length) {
             had_error_ = true;
             return false;
@@ -1023,13 +1141,23 @@ bool MetalCommandEncoder::ofxMetalBufferToTexture(void* src_mtl_buffer, uint32_t
 
 bool MetalCommandEncoder::ofxTextureToMetalBuffer(GpuTextureHandle src_tex, void* dst_mtl_buffer,
                                                   uint32_t row_stride_bytes, bool flip_y,
-                                                  uint32_t transfer_mode, const float* mat3x3) {
+                                                  uint32_t transfer_mode, const float* mat3x3,
+                                                  GpuTextureHandle alpha_src_tex, uint32_t flags) {
     @autoreleasepool {
         id<MTLTexture> src = dev_.lookupTex(src_tex);
         id<MTLBuffer> dst = (__bridge id<MTLBuffer>)dst_mtl_buffer;
-        if (!src || !dst || !dev_.ensureOfxPipelines()) { had_error_ = true; return false; }
-        auto p = makeOfxIoParams(static_cast<uint32_t>(src.width), static_cast<uint32_t>(src.height),
-                                 row_stride_bytes, flip_y, transfer_mode, mat3x3);
+        if (!src || !dst || dst.device != dev_.mtlDevice() || !dev_.ensureOfxPipelines()) {
+            had_error_ = true;
+            return false;
+        }
+        id<MTLTexture> alphaTex = alpha_src_tex.valid() ? dev_.lookupTex(alpha_src_tex) : nil;
+        const bool hasAlpha = (alphaTex != nil && alphaTex.width == src.width && alphaTex.height == src.height);
+        OfxIoParamsMetal p{};
+        if (!makeOfxIoParams(static_cast<uint32_t>(src.width), static_cast<uint32_t>(src.height),
+                             row_stride_bytes, flip_y, transfer_mode, mat3x3, flags, hasAlpha, p)) {
+            had_error_ = true;
+            return false;
+        }
         if (static_cast<uint64_t>(p.row_stride_floats4) * p.height * 16ull > dst.length) {
             had_error_ = true;
             return false;
@@ -1037,6 +1165,7 @@ bool MetalCommandEncoder::ofxTextureToMetalBuffer(GpuTextureHandle src_tex, void
         id<MTLComputeCommandEncoder> enc = [cmd_ computeCommandEncoder];
         [enc setComputePipelineState:dev_.ofxOutPso()];
         [enc setTexture:src atIndex:0];
+        [enc setTexture:(hasAlpha ? alphaTex : src) atIndex:1];
         [enc setBuffer:dst offset:0 atIndex:0];
         [enc setBytes:&p length:sizeof(p) atIndex:1];
         MTLSize tgs = MTLSizeMake((p.width + 15u) / 16u, (p.height + 15u) / 16u, 1u);

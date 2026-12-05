@@ -69,6 +69,8 @@ void sampleCurves256(const std::array<SampledCurve1D, 3>& curves,
         }
     }
     if (hi <= lo + 1e-4f) { lo = -4.0f; hi = 3.0f; }
+    lo = std::max(lo, -4.5f);
+    hi = std::min(hi,  3.5f);
     outMin = lo;
     outMax = hi;
     for (int c = 0; c < 3; ++c) {
@@ -193,6 +195,7 @@ int main(int argc, char** argv) {
         os << ",\"mtf_sigma_mm\":"; writeFloatArray(os, s.mtf_sigma_mm.data(), 3);
         os << ",\"halo_mm\":"; writeFloatArray(os, s.halo_components_mm.data(), s.halo_components_mm.size());
         os << ",\"halo_weights\":"; writeFloatArray(os, s.halo_weights.data(), s.halo_weights.size());
+        os << ",\"halo_strength_rgb\":"; writeFloatArray(os, s.halo_strength_rgb.data(), 3);
         os << ",\"grain_rms_48um\":" << s.grain_rms_48um;
         os << ",\"grain_clump_mm\":" << s.grain_clump_radius_mm;
         os << ",\"grain_mottle_share\":" << s.grain_mottle_share;
@@ -254,9 +257,9 @@ int main(int argc, char** argv) {
         samplePaperCurves256(comp.curves, lhMin, lhMax, hd256);
 
         float dMax[3] = {
-            std::max(comp.curves[0].dMax(), 0.5f),
-            std::max(comp.curves[1].dMax(), 0.5f),
-            std::max(comp.curves[2].dMax(), 0.5f),
+            std::max(comp.curves[0].dMax(), 2.2f),
+            std::max(comp.curves[1].dMax(), 2.2f),
+            std::max(comp.curves[2].dMax(), 2.2f),
         };
         Spectrum81 baseMask{};
         for (size_t w = 0; w < kSpectralBands; ++w) {

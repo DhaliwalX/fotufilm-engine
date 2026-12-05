@@ -25,6 +25,7 @@ struct UpstreamExposeParams {
     float hdr_rolloff;    // Highlight rolloff strength [0..2]
     float4 gate_rect;     // Camera aperture gate in full-frame pixels: (left, top, right, bottom)
     float4 gate_geom;     // x = gate shadow radius px (<0 disables gate), y = gate corner radius px, zw = unused
+    float4 scene_creative;// x = highlights [-1..1], y = shadows [-1..1], z = saturation offset (sat=1+z), w = vibrance [-1..1]
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<UpstreamExposeParams>   gParams;
@@ -80,6 +81,28 @@ void upstreamExpose(uint3 tid : SV_DispatchThreadID)
         preflashGate = gateSum / max(cnt, 1.0f);
     }
 
+    // 1. Continuous scene-referred HDR highlight range compression (HDRHighlightRange):
+    // Compresses stops above knee=0.75 via s' = s / (1 + c * s) so declared peak lands on H^range.
+    // Smooth and C1-continuous all the way to range = 1.0 (c = 0 => exact identity).
+    float keptHeadroom = 1.0f;
+    if (gParams.hdr_headroom > 1.0f) {
+        const float kKnee = 0.75f;
+        float rClamp = clamp(gParams.hdr_range, 0.0f, 1.0f);
+        keptHeadroom = exp2(rClamp * log2(gParams.hdr_headroom));
+        float fullStops = log2(gParams.hdr_headroom / kKnee);
+        float keptStops = log2(keptHeadroom / kKnee);
+        float curvature = (fullStops > keptStops && keptStops > 0.0f)
+            ? ((fullStops - keptStops) / (fullStops * keptStops))
+            : 0.0f;
+        float srcPeak = max(rec2020.x, max(rec2020.y, rec2020.z));
+        if (curvature > 0.0f && srcPeak > kKnee) {
+            float over = log2(srcPeak / kKnee);
+            float rangeEv = over / (1.0f + curvature * over) - over;
+            rec2020 *= exp2(rangeEv);
+        }
+    }
+
+    // 2. White balance adaptation (before creative tone/chroma so grey cards stay neutral)
     float3 wb = float3(
         (gParams.wb_r > 0.0f) ? gParams.wb_r : 1.0f,
         (gParams.wb_g > 0.0f) ? gParams.wb_g : 1.0f,
@@ -87,25 +110,40 @@ void upstreamExpose(uint3 tid : SV_DispatchThreadID)
     );
     rec2020 *= wb;
 
-    // Optional scene-referred HDR highlight range & rolloff compression above diffuse white (1.0)
-    if (gParams.hdr_headroom > 1.01f && (gParams.hdr_range < 0.999f || gParams.hdr_rolloff > 1e-4f)) {
-        float yPre = dot(max(rec2020, float3(0.0f)), float3(0.2627002120f, 0.6779980715f, 0.0593017165f));
-        if (yPre > 1.0f) {
-            float logH = log2(yPre);
-            float maxStops = max(log2(gParams.hdr_headroom), 0.1f);
-            float keptStops = maxStops * clamp(gParams.hdr_range, 0.0f, 1.0f);
-            float compressed = logH;
-            if (gParams.hdr_range < 0.999f) {
-                float room = max(keptStops, 0.05f);
-                compressed = (room * logH) / (logH + room);
-            }
-            if (gParams.hdr_rolloff > 1e-4f) {
-                float k = clamp(gParams.hdr_rolloff, 0.0f, 2.0f) * 0.35f;
-                compressed = compressed / (1.0f + k * (compressed / max(maxStops, 0.5f)));
-            }
-            float yOut = exp2(compressed);
-            rec2020 *= (yOut / max(yPre, 1e-6f));
-        }
+    // 3. Pre-emulsion creative scene shaping (matches Exposure.h creative_exposure):
+    // +/-3 EV smoothstep highlight/shadow masks over +/-6 stops around 18% mid-grey,
+    // plus HDR roll-off highlight hold and pre-emulsion saturation/vibrance.
+    float effHighlights = gParams.scene_creative.x;
+    if (keptHeadroom > 1.0f && gParams.hdr_rolloff > 0.0f) {
+        const float kDiffuseWhiteStops = 2.4739312f; // log2(1 / 0.18)
+        float topStops = kDiffuseWhiteStops + log2(keptHeadroom);
+        float tTop = clamp(topStops / 6.0f, 0.0f, 1.0f);
+        float maskTop = tTop * tTop * (3.0f - 2.0f * tTop);
+        float excess = max(log2(keptHeadroom), 0.0f);
+        float hdrHold = -min(1.0f, excess / max(3.0f * maskTop, 1e-3f));
+        effHighlights = clamp(effHighlights + clamp(gParams.hdr_rolloff, 0.0f, 2.0f) * hdrHold, -1.0f, 1.0f);
+    }
+    float effShadows = gParams.scene_creative.y;
+    if (abs(effHighlights) > 1e-5f || abs(effShadows) > 1e-5f) {
+        float metered = dot(rec2020, float3(0.2627002120f, 0.6779980715f, 0.0593017165f))
+                      * gParams.exposure_gain * (1.0f / 0.18f);
+        float stops = log2(max(metered, 1e-6f));
+        float hi = clamp(stops * (1.0f / 6.0f), 0.0f, 1.0f);
+        float lo = clamp(-stops * (1.0f / 6.0f), 0.0f, 1.0f);
+        float hiMask = hi * hi * (3.0f - 2.0f * hi);
+        float loMask = lo * lo * (3.0f - 2.0f * lo);
+        float toneEv = 3.0f * (effHighlights * hiMask + effShadows * loMask);
+        rec2020 *= exp2(toneEv);
+    }
+    float satOffset = gParams.scene_creative.z;
+    float vib = gParams.scene_creative.w;
+    if (abs(satOffset) > 1e-5f || abs(vib) > 1e-5f) {
+        float luma = dot(rec2020, float3(0.2627002120f, 0.6779980715f, 0.0593017165f));
+        float peakC = max(rec2020.x, max(rec2020.y, rec2020.z));
+        float minC  = min(rec2020.x, min(rec2020.y, rec2020.z));
+        float colourfulness = clamp((peakC - minC) / max(peakC, 1e-6f), 0.0f, 1.0f);
+        float chroma = max(1.0f + satOffset, 0.0f) * (1.0f + vib * (1.0f - colourfulness));
+        rec2020 = float3(luma) + chroma * (rec2020 - float3(luma));
     }
 
     float preflash = max(gParams.camera_preflash, 0.0f) * preflashGate;

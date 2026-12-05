@@ -67,6 +67,10 @@ struct FilmSimulateParams {
     float                hdr_headroom                = 1.0f; // >= 1.0 declared scene headroom
     float                hdr_range                   = 1.0f; // [0..1] fraction of headroom above white kept
     float                hdr_rolloff                 = 0.0f; // [0..2] scene-referred highlight compression
+    float                scene_highlights            = 0.0f; // [-1..1] pre-emulsion highlight tone (+/-3 EV smoothstep)
+    float                scene_shadows               = 0.0f; // [-1..1] pre-emulsion shadow tone (+/-3 EV smoothstep)
+    float                scene_saturation_offset     = 0.0f; // [-1..1] pre-emulsion chroma offset (sat = 1 + offset)
+    float                scene_vibrance              = 0.0f; // [-1..1] pre-emulsion selective chroma boost
     float                grain_mottle_share_override = -1.0f; // < 0 => stock default, else [0..0.9]
     float                grain_mottle_ratio_override =  0.0f; // <= 0 => stock default, else [1..8]
     float                grain_size_scale            =  1.0f; // scales clump radius (default 1.0)

@@ -692,9 +692,11 @@ def import_film_stock(stock_json, silver_unit,
     base_gamma = [max(float(x), 0.1) for x in (stock_json.get("couplerReleaseGamma") or [1.0, 1.0, 1.0])]
     adj_rad = max(0.0, min(5.0, float(stock_json.get("adjacencyRadiusMM") or 0.0)))
 
-    # Determine halation stack (preserve exact vision500t/hp5plus400/provia100f legacy values for test continuity)
+    # Determine halation stack directly from profile's per-channel halationStrength * halationLookScale
     mtf_raw = [float(x) for x in (stock_json.get("emulsionDiffusionMM") or [0.006, 0.005, 0.005])]
-    hal_strength = [max(0.0, float(x)) for x in (stock_json.get("halationStrength") or [0.0, 0.0, 0.0])]
+    hal_look_scale = max(0.0, float(stock_json.get("halationLookScale") if stock_json.get("halationLookScale") is not None else 1.0))
+    raw_hal = [max(0.0, float(x)) * hal_look_scale for x in (stock_json.get("halationStrength") or [0.0, 0.0, 0.0])]
+    hal_strength = (raw_hal + [0.0, 0.0, 0.0])[:3]
 
     if is_mono:
         ref_dmin = float(ref_curves_spec[0]["dMin"])
@@ -729,23 +731,15 @@ def import_film_stock(stock_json, silver_unit,
             "thickness_um": thickness_um,
             "refractive_index": n_ref,
         })
-        if sid == "hp5plus400":
-            opt = {
-                "id": f"opt_{sid}",
-                "emulsion_depths_um": [8.0],
-                "mtf_sigma_mm": [mtf_raw[0]],
-                "halo_components_mm": [0.05],
-                "halo_weights": [0.008],
-            }
-        else:
-            hw = max(0.0002, hal_strength[0])
-            opt = {
-                "id": f"opt_{sid}",
-                "emulsion_depths_um": [8.0],
-                "mtf_sigma_mm": [mtf_raw[0]],
-                "halo_components_mm": [0.05],
-                "halo_weights": [round(min(hw, 0.5), 6)],
-            }
+        hw = min(hal_strength[0], 1.0)
+        opt = {
+            "id": f"opt_{sid}",
+            "emulsion_depths_um": [8.0],
+            "mtf_sigma_mm": [mtf_raw[0]],
+            "halo_components_mm": [0.05],
+            "halo_weights": [round(hw, 6)],
+            "halo_strength_rgb": [round(hal_strength[0], 8)],
+        }
         optical_stacks.append(opt)
         sensitometries.append({
             "id": f"sens_{sid}",
@@ -877,21 +871,15 @@ def import_film_stock(stock_json, silver_unit,
             "thickness_um": thickness_um,
             "refractive_index": n_ref,
         })
-        if sid == "provia100f":
-            opt = {
-                "id": f"opt_{sid}",
-                "emulsion_depths_um": [12.0, 7.0, 3.0],
-                "mtf_sigma_mm": mtf_raw[:3],
-            }
-        else:
-            opt = {
-                "id": f"opt_{sid}",
-                "emulsion_depths_um": [12.0, 7.0, 3.0],
-                "mtf_sigma_mm": mtf_raw[:3],
-            }
-            if hal_strength[0] > 1e-4:
-                opt["halo_components_mm"] = [0.035, 0.14]
-                opt["halo_weights"] = [round(hal_strength[0] * 0.7, 6), round(hal_strength[0] * 0.3, 6)]
+        opt = {
+            "id": f"opt_{sid}",
+            "emulsion_depths_um": [12.0, 7.0, 3.0],
+            "mtf_sigma_mm": mtf_raw[:3],
+            "halo_strength_rgb": [round(hal_strength[c], 8) for c in range(3)],
+        }
+        if max(hal_strength) > 0.0:
+            opt["halo_components_mm"] = [0.035, 0.14]
+            opt["halo_weights"] = [round(hal_strength[0] * 0.714, 6), round(hal_strength[0] * 0.286, 6)]
         optical_stacks.append(opt)
         sensitometries.append({
             "id": f"sens_{sid}",
@@ -971,17 +959,15 @@ def import_film_stock(stock_json, silver_unit,
         "refractive_index": n_ref,
         "haze_sigma_mm": max(0.0, float(stock_json.get("halationHazeMM") or 0.002)),
     })
-    if sid == "vision500t":
-        halo_w = [0.015, 0.006]
-    else:
-        hw = max(0.0002, hal_strength[0])
-        halo_w = [round(min(hw * 0.714, 0.5), 6), round(min(hw * 0.286, 0.25), 6)]
+    hw = min(hal_strength[0], 1.0)
+    halo_w = [round(min(hw * 0.714, 0.5), 6), round(min(hw * 0.286, 0.25), 6)]
     optical_stacks.append({
         "id": f"opt_{sid}",
         "emulsion_depths_um": [14.0, 8.0, 3.0],
         "mtf_sigma_mm": mtf_raw[:3],
         "halo_components_mm": [0.035, 0.14],
         "halo_weights": halo_w,
+        "halo_strength_rgb": [round(hal_strength[c], 8) for c in range(3)],
     })
     sensitometries.append({
         "id": f"sens_{sid}",
@@ -1216,6 +1202,7 @@ def build_synthetic_inputs():
         "couplerReleaseKappa": [0.31, 0.30, 0.26],
         "adjacencyRadiusMM": 0.024,
         "emulsionDiffusionMM": [0.010, 0.0053, 0.0061],
+        "halationStrength": [0.0008, 0.00008344, 0.0],
         "grainStrength": 0.00709,
         "grainSizeMM": 0.004,
         "grainLumaCorrelation": 0.60,
@@ -1233,6 +1220,7 @@ def build_synthetic_inputs():
         "isMonochrome": True,
         "nativeFormatID": "35mm",
         "emulsionDiffusionMM": [0.006],
+        "halationStrength": [0.03],
         "adjacencyRadiusMM": 0.02,
         "grainStrength": 0.015,
         "grainSizeMM": 0.0055,
@@ -1246,6 +1234,7 @@ def build_synthetic_inputs():
         "isReversal": True,
         "nativeFormatID": "35mm",
         "emulsionDiffusionMM": [0.005, 0.004, 0.004],
+        "halationStrength": [0.008, 0.00114379, 0.0000195],
         "grainStrength": 0.008,
         "grainSizeMM": 0.003,
         "spectral": {"kind": "samples",

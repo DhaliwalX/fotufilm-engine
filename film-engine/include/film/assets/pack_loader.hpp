@@ -44,6 +44,8 @@ struct ResolvedFilmStock {
     std::array<float, 3>         mtf_sigma_mm{};
     std::vector<float>           halo_components_mm;
     std::vector<float>           halo_weights;
+    std::array<float, 3>         halo_strength_rgb{0.0f, 0.0f, 0.0f}; // Per-channel returned-to-direct ratio
+    bool                         has_halo_strength_rgb = false;
     float                        grain_rms_48um = 0.0f;
     float                        grain_clump_radius_mm = 0.004f;
     float                        grain_mottle_share = 0.0f;

@@ -184,7 +184,12 @@ bool validatePackTables(const AssetPack* root) noexcept {
             if (!validateBoundedFloatVector(os->emulsion_depths_um(), 0.0f, 500.0f) ||
                 !validateBoundedFloatVector(os->mtf_sigma_mm(), 0.0f, 5.0f) ||
                 !validateBoundedFloatVector(os->halo_components_mm(), 0.0f, 50.0f) ||
-                !validateBoundedFloatVector(os->halo_weights(), 0.0f, 10.0f)) {
+                !validateBoundedFloatVector(os->halo_weights(), 0.0f, 10.0f) ||
+                !validateBoundedFloatVector(os->halo_strength_rgb(), 0.0f, 10.0f)) {
+                return false;
+            }
+            if (os->halo_strength_rgb() && os->halo_strength_rgb()->size() != 0 &&
+                os->halo_strength_rgb()->size() != 1 && os->halo_strength_rgb()->size() != 3) {
                 return false;
             }
         }
@@ -221,6 +226,12 @@ bool validatePackTables(const AssetPack* root) noexcept {
                     if (cond->dir_release_kappa()->size() != 3) return false;
                     for (float k : *cond->dir_release_kappa()) {
                         if (!std::isfinite(k) || !(k > 0.0f)) return false;
+                    }
+                }
+                if (cond->dir_release_gamma() && cond->dir_release_gamma()->size() != 0) {
+                    if (cond->dir_release_gamma()->size() != 3) return false;
+                    for (float g : *cond->dir_release_gamma()) {
+                        if (!std::isfinite(g) || !(g >= 0.1f && g <= 10.0f)) return false;
                     }
                 }
                 if (!cond->curves() || cond->curves()->size() == 0) return false;
@@ -685,7 +696,10 @@ std::optional<ResolvedFilmStock> AssetPackView::resolveFilmStock(std::string_vie
         for (int k = 0; k < 3; ++k) out.dir_release_kappa[k] = bestCond->dir_release_kappa()->Get(k);
     }
     if (bestCond->dir_release_gamma() && bestCond->dir_release_gamma()->size() == 3) {
-        for (int k = 0; k < 3; ++k) out.dir_release_gamma[k] = std::max(bestCond->dir_release_gamma()->Get(k), 0.1f);
+        for (int k = 0; k < 3; ++k) {
+            float gv = bestCond->dir_release_gamma()->Get(k);
+            out.dir_release_gamma[k] = (std::isfinite(gv) && gv >= 0.1f) ? gv : 1.0f;
+        }
     }
     out.adjacency_radius_mm = bestCond->adjacency_radius_mm();
 
@@ -743,6 +757,18 @@ std::optional<ResolvedFilmStock> AssetPackView::resolveFilmStock(std::string_vie
         }
         if (os->halo_weights()) {
             for (float v : *os->halo_weights()) out.halo_weights.push_back(v);
+        }
+        if (os->halo_strength_rgb() && os->halo_strength_rgb()->size() > 0) {
+            out.has_halo_strength_rgb = true;
+            if (os->halo_strength_rgb()->size() == 1) {
+                float m = os->halo_strength_rgb()->Get(0);
+                out.halo_strength_rgb = {m, m, m};
+            } else {
+                for (size_t c = 0; c < 3; ++c) {
+                    out.halo_strength_rgb[c] = (c < os->halo_strength_rgb()->size())
+                        ? os->halo_strength_rgb()->Get(c) : 0.0f;
+                }
+            }
         }
     }
     if (gr) {

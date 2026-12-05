@@ -244,7 +244,7 @@ void developFinalizeU16(uint3 tid : SV_DispatchThreadID, uint3 gtid : SV_GroupTh
                   / float2(float(gParams.full_width), float(gParams.full_height));
     float3 haloE = sampleBilinearTex2D(gHaloPyramid, fullUv, gParams.halo_width, gParams.halo_height);
 
-    float3 hw = clamp(gParams.halo_weights.xyz, float3(0.0f), float3(0.5f));
+    float3 hw = clamp(gParams.halo_weights.xyz, float3(0.0f), float3(0.85f));
     float3 totalE = lerp(fineE, haloE, hw);
     float3 logH = log(max(totalE, float3(1e-6f))) * kInvLn10;
 

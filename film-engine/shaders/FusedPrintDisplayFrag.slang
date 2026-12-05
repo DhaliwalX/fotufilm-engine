@@ -52,8 +52,10 @@ float3 evalSinglePrintPointRec2020(float3 dFilm, float silverD)
         logH -= silverD * gParams.silver_recv_attn.xyz;
     }
     logH += gParams.logh_shift.xyz;
+    float midBase = gParams.silver_recv_attn.w;
     if (gParams.logh_shift.w > 0.0f) {
-        float3 H = exp(clamp(logH, float3(-12.0f), float3(12.0f)) * kLn10) + float3(gParams.logh_shift.w);
+        float preflashAbs = gParams.logh_shift.w * exp(clamp(midBase, -6.0f, 6.0f) * kLn10);
+        float3 H = exp(clamp(logH, float3(-12.0f), float3(12.0f)) * kLn10) + float3(preflashAbs);
         logH = log(max(H, float3(1e-12f))) * kInvLn10;
     }
 
@@ -69,7 +71,7 @@ float3 evalSinglePrintPointRec2020(float3 dFilm, float silverD)
         float3 blackLH = (signDir > 0.0f) ? baseLH : maxLH;
         float at = dot(logH, float3(0.25f, 0.65f, 0.10f)) * signDir;
         float blackAt = dot(blackLH, float3(0.25f, 0.65f, 0.10f)) * signDir;
-        float midAt = dot(gParams.logh_shift.xyz, float3(0.25f, 0.65f, 0.10f)) * signDir;
+        float midAt = (midBase + dot(gParams.logh_shift.xyz, float3(0.25f, 0.65f, 0.10f))) * signDir;
         float hold = evalPrintDetailHold(at, midAt, max(blackAt, midAt + 0.60f),
                                          midAt - 0.30103f, midAt - 0.70f, shDet, hiDet);
         logH -= float3(signDir * hold);
