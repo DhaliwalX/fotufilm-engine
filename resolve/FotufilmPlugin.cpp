@@ -988,7 +988,9 @@ OfxStatus describeInContext(OfxImageEffectHandle effect) {
             break;
         }
     }
-    if (fotufilm::SlangOfxSession::isCompiledIn()) {
+    // Always define kRenderEngineParam so projects saved with Slang GPU on Apple Silicon
+    // fail explicitly on builds without Slang rather than silently falling back to Halide.
+    {
         OfxPropertySetHandle engineProps = defineChoice(
             set, kRenderEngineParam, "Render Engine",
             "Selects the active film rendering engine. When Slang GPU (Metal) is chosen, frames render "

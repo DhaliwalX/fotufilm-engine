@@ -101,14 +101,38 @@ std::string locatePackPath(const std::string &resourcesPath) {
     return "";
 }
 
+std::string locateReflectancePriorPath(const std::string &resourcesPath) {
+    if (const char *env = std::getenv("FOTUFILM_SLANG_RPR1"); env && env[0]) {
+        std::string p(env);
+        return fileExists(p) ? p : "";
+    }
+    static const char *kRels[] = {
+        "rec2020-reflectance-prior.coeff",
+        "slang/rec2020-reflectance-prior.coeff",
+        "Resources/rec2020-reflectance-prior.coeff",
+        "Sources/FotufilmCore/Resources/rec2020-reflectance-prior.coeff",
+        "build/engine/Resources/rec2020-reflectance-prior.coeff",
+    };
+    for (const auto &root : searchRoots(resourcesPath)) {
+        for (const char *rel : kRels) {
+            std::string cand = root + "/" + rel;
+            if (fileExists(cand)) return cand;
+        }
+    }
+    return "";
+}
+
 std::string lastCapiError(const char *fallback) {
     const char *msg = ff_last_error_message();
     return (msg && msg[0]) ? std::string(msg) : std::string(fallback);
 }
 
 // Process-wide shared Slang Metal context (prewarmed once across all OFX nodes in Resolve).
+// `renderMu` serializes all C API calls sharing `ctx` so Resolve's kOfxImageEffectRenderInstanceSafe
+// concurrent renders never race on RenderContext / SpectralLUTCache / TransientTexturePool (W1).
 struct SharedSlangContext {
     std::mutex mu;
+    std::mutex renderMu;
     ff_context_t ctx = nullptr;
 
     ff_context_t acquire(const std::string &resourcesPath, std::string &errorOut) {
@@ -138,6 +162,10 @@ struct SharedSlangContext {
         if (st != FF_OK || !created) {
             errorOut = "Slang GPU context create failed: " + lastCapiError("unknown");
             return nullptr;
+        }
+        std::string rprPath = locateReflectancePriorPath(resourcesPath);
+        if (!rprPath.empty()) {
+            (void)ff_context_load_reflectance_prior(created, rprPath.c_str());
         }
         st = ff_context_prewarm_pipelines(created, nullptr, 0);
         if (st != FF_OK) {
@@ -181,7 +209,7 @@ bool isReversalStockID(const std::string &id) {
         "astia100f", "provia100f", "velvia50", "ektachromee100",
         "kodachrome25", "kodachrome64", "kodachrome200",
         "agfachrome50", "agfachrome100", "agfachrome200",
-        "aerochrome1443", "example-reversal-64", "instaxmini", "instaxwide",
+        "aerochrome1443", "infraredcolor", "example-reversal-64", "instaxmini", "instaxwide",
     };
     for (const char *s : kReversals) {
         if (id == s) return true;
@@ -200,36 +228,37 @@ bool isMonochromeStockID(const std::string &id) {
     return false;
 }
 
-bool isCinemaNegativeStockID(const std::string &id) {
-    static const char *kCine[] = {
-        "vision500t", "vision250d", "eterna500", "eternavivid500",
-        "reala500d", "f64d", "verita200d", "cinestill800t", "cinestill400d",
-    };
-    for (const char *s : kCine) {
-        if (id == s) return true;
-    }
-    return false;
+const char *nativePrintMediumForStock(const std::string &id) {
+    if (id == "vision500t" || id == "vision250d" || id == "verita200d") return "vision2383";
+    if (id == "eterna500" || id == "eternavivid500" || id == "reala500d" || id == "f64d") return "eterna-cp";
+    if (id == "phoenix200") return "screen";
+    return nullptr;
 }
 
-void resolveGateMM(const std::string &formatID, float coverage, float &outW, float &outH) {
-    float h = 0.0f, aspect = 1.5f;
-    if (formatID == "super8")        { h = 4.0f;  aspect = 5.79f / 4.01f; }
-    else if (formatID == "16mm")     { h = 7.4f;  aspect = 12.5f / 7.4f; }
-    else if (formatID == "super35")  { h = 18.7f; aspect = 24.9f / 18.7f; }
-    else if (formatID == "35mm")     { h = 24.0f; aspect = 36.0f / 24.0f; }
-    else if (formatID == "120")      { h = 56.0f; aspect = 1.0f; }
-    else if (formatID == "4x5")      { h = 95.0f; aspect = 120.0f / 95.0f; }
-    else if (formatID == "instaxmini")   { h = 46.0f; aspect = 62.0f / 46.0f; }
-    else if (formatID == "instaxsquare") { h = 62.0f; aspect = 1.0f; }
-    else if (formatID == "instaxwide")   { h = 62.0f; aspect = 99.0f / 62.0f; }
+void resolveGateMM(const std::string &formatID, float coverage, int width, int height,
+                   float &outW, float &outH) {
+    float h = 0.0f;
+    if (formatID == "super8")            h = 4.0f;
+    else if (formatID == "16mm")         h = 7.4f;
+    else if (formatID == "super35")      h = 18.7f;
+    else if (formatID == "35mm")         h = 24.0f;
+    else if (formatID == "120")          h = 56.0f;
+    else if (formatID == "4x5")          h = 95.0f;
+    else if (formatID == "instaxmini")   h = 46.0f;
+    else if (formatID == "instaxsquare") h = 62.0f;
+    else if (formatID == "instaxwide")   h = 62.0f;
     else {
         outW = 0.0f;
         outH = 0.0f;
         return;
     }
-    float cov = std::clamp(coverage, 0.05f, 1.0f);
-    outH = h * cov;
-    outW = outH * aspect;
+    // Derive gate mm from picture aspect matching FotufilmCore's Options.pixelsPerMM(width:height:)
+    // (short edge spans format.frameHeightMM * frameCoverage; both axes share identical pxPerMM).
+    const float cov = std::clamp(coverage, 0.05f, 1.0f);
+    const float shortPx = static_cast<float>(std::max(1, std::min(width, height)));
+    const float pxPerMM = shortPx / (h * cov);
+    outW = static_cast<float>(std::max(1, width)) / pxPerMM;
+    outH = static_cast<float>(std::max(1, height)) / pxPerMM;
 }
 
 bool isTungstenStockID(const std::string &id) {
@@ -360,7 +389,6 @@ bool resolveMedium(ff_context_t ctx,
     outPrintOrPaper.clear();
     const bool isReversal = isReversalStockID(stockID);
     const bool isMono = isMonochromeStockID(stockID);
-    const bool isCine = isCinemaNegativeStockID(stockID);
 
     if (paperID == "negative") {
         outMedium = FF_MEDIUM_DIRECT_VIEW;
@@ -403,8 +431,12 @@ bool resolveMedium(ff_context_t ctx,
             outMedium = FF_MEDIUM_DIGITAL_OUTPUT;
             return true;
         }
-        if (isCine) {
-            return pickPrint("vision2383");
+        if (const char *nativeMedium = nativePrintMediumForStock(stockID)) {
+            if (std::strcmp(nativeMedium, "screen") == 0) {
+                outMedium = FF_MEDIUM_DIGITAL_OUTPUT;
+                return true;
+            }
+            return pickPrint(nativeMedium);
         }
         return pickPaper("ektacolor-edge");
     }
@@ -446,6 +478,7 @@ struct SlangOfxSession::Impl {
     ~Impl() { purge(); }
 
     void purge() {
+        std::lock_guard<std::mutex> renderLock(sharedContext().renderMu);
         if (cpuOutSurface && ctx) {
             ff_surface_destroy(ctx, cpuOutSurface);
             cpuOutSurface = nullptr;
@@ -499,7 +532,8 @@ struct SlangOfxSession::Impl {
         desc.print_exposure_ev = req.screenExposureEV;
         for (int c = 0; c < 3; ++c) {
             desc.printer_lights_rgb[c] = req.printerLights[c];
-            desc.dichroic_cmy[c] = req.screenCMY[c];
+            // W18: screenCMY belongs only to Digital Reference / Lab Scan, never reflection color paper.
+            desc.dichroic_cmy[c] = (medium == FF_MEDIUM_REFLECTION_PAPER_COLOR) ? 0.0f : req.screenCMY[c];
         }
         uint32_t digitalStyle = static_cast<uint32_t>(FF_DIGITAL_STYLE_LEGACY);
         if (req.paperID == "screen") {
@@ -528,12 +562,15 @@ struct SlangOfxSession::Impl {
         desc.ring_depth = 2;
         uint32_t frameOffset = req.grainFrozen ? 0u : static_cast<uint32_t>(req.frameIndex * 2654435761ull);
         desc.base_frame_seed = req.seed + frameOffset;
+        desc.freeze_grain = 1; // Resolve supplies the exact deterministic per-frame seed (or frozen seed)
+        desc.ofx_premultiplied = req.premultiplied ? 1 : 0;
+        desc.ofx_fit_gamut = req.fitGamut ? 1 : 0;
         desc.enable_temporal_stats = isAutoLevels ? 1 : 0;
         desc.apply_ema_auto_exposure = (isAutoLevels && isReversalStockID(stockIDHold)) ? 1 : 0;
         desc.display_gamut = FF_GAMUT_DISPLAY_P3;
         desc.display_transfer = FF_TRANSFER_LINEAR;
 
-        resolveGateMM(req.formatID, req.frameCoverage, desc.gate_width_mm, desc.gate_height_mm);
+        resolveGateMM(req.formatID, req.frameCoverage, req.width, req.height, desc.gate_width_mm, desc.gate_height_mm);
         computeSceneLightGains(stockIDHold, req.sceneIlluminantKelvin, req.temperatureKelvin, req.tint, desc.wb_gains);
 
         // Apply lens filter stack spectral gains & metering compensation into linear scene WB.
@@ -650,20 +687,21 @@ struct SlangOfxSession::Impl {
         desc.shadow_detail    = effShadowDetail;
         desc.highlight_detail = effHiDetail;
 
-        desc.grade_contrast   = labContrastDelta;
-        desc.grade_highlights = req.highlights;
-        desc.grade_shadows    = req.shadows;
-        desc.grade_saturation = (req.saturation - 1.0f) + labSatDelta;
-        desc.grade_vibrance   = req.vibrance;
-        desc.enable_output_grade = (std::fabs(desc.grade_contrast) > 1e-4f ||
-                                    std::fabs(desc.grade_highlights) > 1e-4f ||
-                                    std::fabs(desc.grade_shadows) > 1e-4f ||
-                                    std::fabs(desc.grade_saturation) > 1e-4f ||
-                                    std::fabs(desc.grade_vibrance) > 1e-4f) ? 1 : 0;
+        // Pre-emulsion scene shaping matches FotufilmCore/Exposure.h creative_exposure (W14).
+        desc.scene_highlights        = std::clamp(req.highlights, -1.0f, 1.0f);
+        desc.scene_shadows           = std::clamp(req.shadows, -1.0f, 1.0f);
+        desc.scene_saturation_offset = std::clamp(req.saturation - 1.0f, -1.0f, 1.0f);
+        desc.scene_vibrance          = std::clamp(req.vibrance, -1.0f, 1.0f);
 
-        char keyBuf[512];
+        // Post-print Lab Scan look adjustments stay on OutputGrade.
+        desc.grade_contrast   = labContrastDelta;
+        desc.grade_saturation = labSatDelta;
+        desc.enable_output_grade = (std::fabs(desc.grade_contrast) > 1e-4f ||
+                                    std::fabs(desc.grade_saturation) > 1e-4f) ? 1 : 0;
+
+        char keyBuf[640];
         std::snprintf(keyBuf, sizeof(keyBuf),
-                      "%s|%u|%s|%.3f|%u|%.2f|%.1f|%u|%.4f,%.4f,%.4f|%.4f,%.4f,%.4f|%.3f",
+                      "%s|%u|%s|%.6f|%u|%.6f|%.6f|%u|%.6f,%.6f,%.6f|%.6f,%.6f,%.6f|%.6f",
                       stockIDHold.c_str(), static_cast<unsigned>(medium),
                       printIDHold.c_str(), req.pushPullStops, digitalStyle,
                       desc.callier_blend, desc.print_viewing_kelvin, desc.negative_viewing_mode,
@@ -722,6 +760,7 @@ bool SlangOfxSession::renderMetal(const std::string &resourcesPath,
         return false;
     }
 
+    std::lock_guard<std::mutex> renderLock(sharedContext().renderMu);
     ff_stream_desc_t desc{};
     std::string stockHold, printHold;
     if (!impl_->ensurePrepared(resourcesPath, FF_FMT_RGBA16_FLOAT, req, desc, stockHold, printHold, errorOut)) {
@@ -762,6 +801,7 @@ bool SlangOfxSession::renderCpu(const std::string &resourcesPath,
         return false;
     }
 
+    std::lock_guard<std::mutex> renderLock(sharedContext().renderMu);
     ff_stream_desc_t desc{};
     std::string stockHold, printHold;
     if (!impl_->ensurePrepared(resourcesPath, FF_FMT_RGBA32_FLOAT, req, desc, stockHold, printHold, errorOut)) {
@@ -834,13 +874,18 @@ bool SlangOfxSession::renderCpu(const std::string &resourcesPath,
         return false;
     }
 
-    // Encode top-down linear Display P3 back into bottom-up OFX rows.
+    // Encode top-down linear Display P3 back into bottom-up OFX rows, preserving original input alpha (W4).
     for (int y = 0; y < req.height; ++y) {
         const int dstY = req.height - 1 - y;
-        const float *srcRow = impl_->cpuWork.data() + static_cast<size_t>(y) * static_cast<size_t>(req.width) * 4u;
+        const auto *origRow = reinterpret_cast<const float *>(
+            reinterpret_cast<const uint8_t *>(srcPixels) + static_cast<ptrdiff_t>(dstY) * srcRowBytes);
+        float *workRow = impl_->cpuWork.data() + static_cast<size_t>(y) * static_cast<size_t>(req.width) * 4u;
+        for (int x = 0; x < req.width; ++x) {
+            workRow[static_cast<size_t>(x) * 4u + 3u] = origRow[static_cast<size_t>(x) * 4u + 3u];
+        }
         auto *dstRow = reinterpret_cast<float *>(
             reinterpret_cast<uint8_t *>(dstPixels) + static_cast<ptrdiff_t>(dstY) * dstRowBytes);
-        encodePixels(req.outputEncoding, req.outputTransform, srcRow, dstRow, req.width, req.premultiplied, req.fitGamut);
+        encodePixels(req.outputEncoding, req.outputTransform, workRow, dstRow, req.width, req.premultiplied, req.fitGamut);
     }
     return true;
 }
