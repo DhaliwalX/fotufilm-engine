@@ -3190,6 +3190,10 @@
     },
     {
       "availability" : "always",
+      "commandLineFlag" : "--raw-corrections",
+      "commandLineGeneric" : false,
+      "commandLineHelp" : "The RAW decoder's own lens correction (default: 1)",
+      "commandLinePlaceholder" : "<0|1>",
       "detail" : "Apply the camera's lens and sensor-edge corrections to a RAW photograph.",
       "documentation" : "When on, camera RAW files decode with manufacturer lens corrections where supported, using the camera's default crop. Turning it off shows the uncorrected sensor capture — including native lens distortion, corner falloff, and on Linux the full uncropped sensor edges — so those optical characteristics carry into the print. Choosing Film Border or Film Border Positive turns this off automatically. On Mac and iPhone, Core Image always delivers the camera's default crop. Manual Lens Correction settings still apply when enabled. Included in saved edits and exports.",
       "drives" : [
@@ -3200,7 +3204,6 @@
       "kind" : "toggle",
       "omitted" : {
         "android" : "Android decodes RAW with LibRaw, which applies no lens correction.",
-        "cli" : "the command line renders the whole frame as given",
         "finalcut" : "the host owns the frame's geometry and its colour corrector",
         "resolve" : "the host owns the frame's geometry and its colour corrector",
         "web" : "The browser decodes RAW with LibRaw, which applies no lens correction and shows the whole sensor area."
@@ -3212,12 +3215,17 @@
       "storedEncoding" : "same",
       "surfaces" : [
         "app",
-        "desktop"
+        "desktop",
+        "cli"
       ],
       "title" : "RAW Corrections"
     },
     {
       "availability" : "always",
+      "commandLineFlag" : "--lens-correction",
+      "commandLineGeneric" : false,
+      "commandLineHelp" : "Replace the decoder's correction with the one the file stores: DNG opcodes or a Sony ARW's distortion table (default: off)",
+      "commandLinePlaceholder" : "",
       "detail" : "Correct lens distortion, dark corners, and color fringing.",
       "documentation" : "Enables the matched lens profile or the calibrated camera profile.",
       "drives" : [
@@ -3228,7 +3236,6 @@
       "kind" : "toggle",
       "omitted" : {
         "android" : "no lens correction on Android yet",
-        "cli" : "the command line renders the whole frame as given",
         "finalcut" : "the host owns the frame's geometry and its colour corrector",
         "resolve" : "the host owns the frame's geometry and its colour corrector"
       },
@@ -3240,7 +3247,8 @@
       "surfaces" : [
         "app",
         "desktop",
-        "web"
+        "web",
+        "cli"
       ],
       "title" : "Lens Correction",
       "webTransform" : "runtime"

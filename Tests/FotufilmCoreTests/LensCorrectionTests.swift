@@ -133,10 +133,7 @@ final class LensCorrectionModelTests: XCTestCase {
             red: .init(k0: 1, k1: 0.06),
             green: .init(k0: 1, k1: 0.05),
             blue: .init(k0: 1, k1: 0.04))
-        var correction = LensCorrection(distortion: .poly3(k1: -0.5),
-                                        lateralChroma: .linear(red: 1.5,
-                                                               blue: 0.5))
-        correction.planeWarp = warp
+        let correction = LensCorrection(geometry: .planeWarp(warp))
         for r: Float in [0.25, 0.5, 1] {
             let sample = correction.sample(atRadius: r)
             XCTAssertEqual(sample.red, r * warp.red.factor(r), accuracy: 1e-6)
@@ -147,11 +144,10 @@ final class LensCorrectionModelTests: XCTestCase {
     }
 
     func testAPlaneWarpComposesWithTheSlidersOnTopOfIt() {
-        var measured = LensCorrection()
-        measured.planeWarp = LensCorrection.PlaneWarp(
+        let measured = LensCorrection(geometry: .planeWarp(.init(
             red: .init(k0: 1, k1: 0.06),
             green: .init(k0: 1, k1: 0.05),
-            blue: .init(k0: 1, k1: 0.04))
+            blue: .init(k0: 1, k1: 0.04))))
         let byHand = LensCorrection(distortion: .poly3(k1: -0.02))
         let stack = LensCorrectionStack([measured, byHand])
         for r: Float in [0.3, 0.7, 1] {
@@ -167,11 +163,10 @@ final class LensCorrectionModelTests: XCTestCase {
     }
 
     func testAPlaneWarpScalesTowardsLeavingThePictureAlone() {
-        var correction = LensCorrection()
-        correction.planeWarp = LensCorrection.PlaneWarp(
+        let correction = LensCorrection(geometry: .planeWarp(.init(
             red: .init(k0: 1.02, k1: 0.06),
             green: .init(k0: 1, k1: 0.05),
-            blue: .init(k0: 0.98, k1: 0.04))
+            blue: .init(k0: 0.98, k1: 0.04))))
         XCTAssertTrue(correction.scaled(by: 0).isIdentity)
         let half = correction.scaled(by: 0.5)
         let r: Float = 0.8
@@ -441,5 +436,23 @@ final class LensAdjustmentTests: XCTestCase {
             .distortion.isIdentity)
         XCTAssertTrue(LensAdjustment(redCyan: 0.5).correction
             .distortion.isIdentity)
+    }
+}
+
+/// The parts of a correction a test reads, whichever geometry carries them.
+extension LensCorrection {
+    var distortion: Distortion {
+        guard case .polynomial(let distortion, _) = geometry else { return .none }
+        return distortion
+    }
+
+    var lateralChroma: LateralChroma {
+        guard case .polynomial(_, let lateralChroma) = geometry else { return .none }
+        return lateralChroma
+    }
+
+    var planeWarp: PlaneWarp? {
+        guard case .planeWarp(let warp) = geometry else { return nil }
+        return warp
     }
 }

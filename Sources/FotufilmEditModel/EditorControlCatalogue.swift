@@ -1260,20 +1260,28 @@ public enum EditorControlCatalogue {
             .rawCorrections, title: "RAW Corrections",
             detail: "Apply the camera's lens and sensor-edge corrections to a RAW photograph.",
             section: .lensCorrection, kind: .toggle(restingOn: true),
-            surfaces: [.app, .desktop],
-            omitted: hostsOwnIt.filter { $0.key != .web }.merging([
+            surfaces: [.app, .desktop, .cli],
+            omitted: hostsOwnIt.filter { $0.key != .web && $0.key != .cli }.merging([
                 .android: "Android decodes RAW with LibRaw, which applies no lens correction.",
                 .web: "The browser decodes RAW with LibRaw, which applies no lens correction and shows the whole sensor area.",
             ]) { $1 },
+            commandLine: CommandLineFlag("--raw-corrections", placeholder: "<0|1>",
+                                         help: "The RAW decoder's own lens correction (default: 1)",
+                                         generic: false),
             documentation: "When on, camera RAW files decode with manufacturer lens corrections where supported, using the camera's default crop. Turning it off shows the uncorrected sensor capture — including native lens distortion, corner falloff, and on Linux the full uncropped sensor edges — so those optical characteristics carry into the print. Choosing Film Border or Film Border Positive turns this off automatically. On Mac and iPhone, Core Image always delivers the camera's default crop. Manual Lens Correction settings still apply when enabled. Included in saved edits and exports."),
         EditorControl(
             .lensCorrection, title: "Lens Correction",
             detail: "Correct lens distortion, dark corners, and color fringing.",
             section: .lensCorrection, kind: .toggle(restingOn: false),
             persistence: .key("lensCorrectionEnabled", .same),
-            surfaces: [.app, .desktop, .web],
-            omitted: hostsOwnIt.filter { $0.key != .web }.merging([.android: "no lens correction on Android yet"]) { $1 },
+            surfaces: [.app, .desktop, .web, .cli],
+            omitted: hostsOwnIt.filter { $0.key != .web && $0.key != .cli }.merging([.android: "no lens correction on Android yet"]) { $1 },
             web: .runtime,
+            commandLine: CommandLineFlag("--lens-correction", placeholder: "",
+                                         help: "Replace the decoder's correction with the one the "
+                                             + "file stores: DNG opcodes or a Sony ARW's distortion "
+                                             + "table (default: off)",
+                                         generic: false),
             documentation: "Enables the matched lens profile or the calibrated camera profile."),
         EditorControl(
             .lensProfile, title: "Lens",
