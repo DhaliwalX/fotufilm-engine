@@ -1,0 +1,1439 @@
+#include "film/capi/film_capi.h"
+
+#include "film/assets/pack_loader.hpp"
+#include "film/compute/backend.hpp"
+#include "film/session/sessions.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <exception>
+#include <initializer_list>
+#include <limits>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+
+thread_local std::string g_last_error;
+
+ff_status_t setError(ff_status_t code, const std::string& msg) noexcept {
+    g_last_error = msg;
+    return code;
+}
+
+// Safely extract underlying integer value of an ABI enum without triggering UBSan on out-of-range callers
+template <typename EnumT>
+uint32_t rawEnumValue(const EnumT& e) noexcept {
+    uint32_t v = 0;
+    static_assert(sizeof(EnumT) <= sizeof(uint32_t), "Unexpected enum width");
+    std::memcpy(&v, &e, sizeof(EnumT));
+    return v;
+}
+
+bool toPixelFormat(const ff_pixel_format_t& fmt, film::compute::PixelFormat& out) noexcept {
+    using film::compute::PixelFormat;
+    switch (rawEnumValue(fmt)) {
+        case FF_FMT_RGBA16_UINT:   out = PixelFormat::RGBA16Uint;   return true;
+        case FF_FMT_R32_FLOAT:     out = PixelFormat::R32Float;     return true;
+        case FF_FMT_RGBA16_FLOAT:  out = PixelFormat::RGBA16Float;  return true;
+        case FF_FMT_RGBA32_FLOAT:  out = PixelFormat::RGBA32Float;  return true;
+        case FF_FMT_RGBA8_UNORM:   out = PixelFormat::RGBA8Unorm;   return true;
+        case FF_FMT_BGRA8_UNORM:   out = PixelFormat::BGRA8Unorm;   return true;
+        case FF_FMT_RGB10A2_UNORM: out = PixelFormat::RGB10A2Unorm; return true;
+        default:                   return false;
+    }
+}
+
+film::compute::TextureUsage toTextureUsage(uint32_t flags) noexcept {
+    using film::compute::TextureUsage;
+    TextureUsage u = TextureUsage::None;
+    if (flags & FF_USAGE_SAMPLED)       u = u | TextureUsage::Sampled;
+    if (flags & FF_USAGE_STORAGE)       u = u | TextureUsage::Storage;
+    if (flags & FF_USAGE_RENDER_TARGET) u = u | TextureUsage::RenderTarget;
+    if (flags & FF_USAGE_COPY_SRC)      u = u | TextureUsage::CopySrc;
+    if (flags & FF_USAGE_COPY_DST)      u = u | TextureUsage::CopyDst;
+    return u;
+}
+
+bool toMediumKind(const ff_medium_kind_t& m, film::session::SessionMediumKind& out) noexcept {
+    using film::session::SessionMediumKind;
+    switch (rawEnumValue(m)) {
+        case FF_MEDIUM_DIRECT_VIEW:            out = SessionMediumKind::DirectView;           return true;
+        case FF_MEDIUM_DIGITAL_OUTPUT:         out = SessionMediumKind::DigitalOutput;        return true;
+        case FF_MEDIUM_TRANSMISSION_PRINT:     out = SessionMediumKind::TransmissionPrint;    return true;
+        case FF_MEDIUM_REFLECTION_PAPER_COLOR: out = SessionMediumKind::ReflectionPaperColor; return true;
+        case FF_MEDIUM_REFLECTION_PAPER_VC:    out = SessionMediumKind::ReflectionPaperVC;    return true;
+        default:                               return false;
+    }
+}
+
+bool toGamut(const ff_display_gamut_t& g, film::graph::DisplayGamut& out) noexcept {
+    using film::graph::DisplayGamut;
+    switch (rawEnumValue(g)) {
+        case FF_GAMUT_SRGB:       out = DisplayGamut::SRGB;      return true;
+        case FF_GAMUT_DISPLAY_P3: out = DisplayGamut::DisplayP3; return true;
+        case FF_GAMUT_REC2020:    out = DisplayGamut::Rec2020;   return true;
+        default:                  return false;
+    }
+}
+
+bool toTransfer(const ff_display_transfer_t& t, film::graph::DisplayTransfer& out) noexcept {
+    using film::graph::DisplayTransfer;
+    switch (rawEnumValue(t)) {
+        case FF_TRANSFER_SRGB:    out = DisplayTransfer::SRGB;    return true;
+        case FF_TRANSFER_LINEAR:  out = DisplayTransfer::Linear;  return true;
+        case FF_TRANSFER_GAMMA22: out = DisplayTransfer::Gamma22; return true;
+        case FF_TRANSFER_PQ:      out = DisplayTransfer::PQ;      return true;
+        case FF_TRANSFER_HLG:     out = DisplayTransfer::HLG;     return true;
+        default:                  return false;
+    }
+}
+
+bool toLensFilter(const ff_wratten_filter_t& f, film::lens::WrattenFilterPreset& out) noexcept {
+    using film::lens::WrattenFilterPreset;
+    switch (rawEnumValue(f)) {
+        case FF_FILTER_NONE:           out = WrattenFilterPreset::None;           return true;
+        case FF_FILTER_WRATTEN_85B:    out = WrattenFilterPreset::Wratten85B;     return true;
+        case FF_FILTER_WRATTEN_80A:    out = WrattenFilterPreset::Wratten80A;     return true;
+        case FF_FILTER_WRATTEN_25_RED: out = WrattenFilterPreset::Wratten25Red;   return true;
+        case FF_FILTER_WRATTEN_8_YEL:  out = WrattenFilterPreset::Wratten8Yellow; return true;
+        case FF_FILTER_WRATTEN_11_GRN: out = WrattenFilterPreset::Wratten11Green; return true;
+        default:                       return false;
+    }
+}
+
+bool toSurfaceFinish(const ff_surface_finish_t& s, film::finishing::PaperSurfaceFinish& out) noexcept {
+    using film::finishing::PaperSurfaceFinish;
+    switch (rawEnumValue(s)) {
+        case FF_FINISH_GLOSSY:    out = PaperSurfaceFinish::Glossy;   return true;
+        case FF_FINISH_LUSTRE:    out = PaperSurfaceFinish::Lustre;   return true;
+        case FF_FINISH_MATTE_RAG: out = PaperSurfaceFinish::MatteRag; return true;
+        default:                  return false;
+    }
+}
+
+bool isValidSceneInputFormat(film::compute::PixelFormat pf) noexcept {
+    using film::compute::PixelFormat;
+    return pf == PixelFormat::RGBA32Float || pf == PixelFormat::RGBA16Float ||
+           pf == PixelFormat::RGBA8Unorm  || pf == PixelFormat::BGRA8Unorm  ||
+           pf == PixelFormat::RGB10A2Unorm;
+}
+
+bool isValidRenderTargetFormat(film::compute::PixelFormat pf) noexcept {
+    using film::compute::PixelFormat;
+    return pf == PixelFormat::RGBA8Unorm  || pf == PixelFormat::BGRA8Unorm  ||
+           pf == PixelFormat::RGBA16Float || pf == PixelFormat::RGBA32Float ||
+           pf == PixelFormat::RGB10A2Unorm;
+}
+
+bool allFinite(std::initializer_list<float> vals) noexcept {
+    for (float v : vals) {
+        if (!std::isfinite(v)) return false;
+    }
+    return true;
+}
+
+bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig& g, std::string& err) {
+    if (d.struct_size != sizeof(ff_graph_desc_t)) {
+        err = "ff_graph_desc_t::struct_size mismatch (call ff_graph_desc_init_default)";
+        return false;
+    }
+    if (!allFinite({d.lens_bloom_strength, d.lens_bloom_sigma_px, d.lens_veiling_glare, d.lens_vignette_cos4,
+                    d.exposure_ev, d.push_pull_stops, d.bleach_bypass,
+                    d.scanner_clear_base_rgb[0], d.scanner_clear_base_rgb[1], d.scanner_clear_base_rgb[2],
+                    d.scanner_stray_light_rgb[0], d.scanner_stray_light_rgb[1], d.scanner_stray_light_rgb[2],
+                    d.scanner_color_separation, d.print_exposure_ev,
+                    d.printer_lights_rgb[0], d.printer_lights_rgb[1], d.printer_lights_rgb[2],
+                    d.dichroic_cmy[0], d.dichroic_cmy[1], d.dichroic_cmy[2],
+                    d.digital_paper_grade, d.digital_hdr_headroom_stops,
+                    d.grade_exposure_ev, d.grade_contrast, d.grade_saturation,
+                    d.finishing_border_fraction,
+                    d.finishing_border_rgb[0], d.finishing_border_rgb[1], d.finishing_border_rgb[2],
+                    d.gate_width_mm, d.gate_height_mm,
+                    d.wb_gains[0], d.wb_gains[1], d.wb_gains[2],
+                    d.grain_scale, d.halation_scale, d.dir_scale,
+                    d.grade_highlights, d.grade_shadows, d.grade_vibrance,
+                    d.effects_sharpen, d.effects_clarity, d.effects_vignette,
+                    d.camera_preflash, d.hdr_headroom, d.hdr_range, d.hdr_rolloff,
+                    d.grain_mottle_share_override, d.grain_mottle_ratio_override,
+                    d.grain_size_scale, d.grain_luma_corr_override,
+                    d.grain_layer_weights_scale[0], d.grain_layer_weights_scale[1], d.grain_layer_weights_scale[2],
+                    d.halation_return_ratio, d.halation_source_colour, d.halation_haze_mm,
+                    d.halation_rgb_gain[0], d.halation_rgb_gain[1], d.halation_rgb_gain[2],
+                    d.anti_halation_scale, d.base_thickness_scale, d.pressure_plate_reflectance,
+                    d.coupler_self_scale, d.coupler_reach_scale, d.coupler_rg_scale, d.coupler_gb_scale,
+                    d.chromatic_fringe_amount, d.chromatic_fringe_radius_mm,
+                    d.curve_logh_shift[0], d.curve_logh_shift[1], d.curve_logh_shift[2],
+                    d.curve_fog_d[0], d.curve_fog_d[1], d.curve_fog_d[2], d.print_correction,
+                    d.callier_blend, d.enlarger_kelvin, d.print_viewing_kelvin, d.print_preflash,
+                    d.viewing_flare, d.shadow_detail, d.highlight_detail,
+                    d.vc_magenta, d.vc_yellow,
+                    d.grade_lift_rgb[0], d.grade_lift_rgb[1], d.grade_lift_rgb[2],
+                    d.grade_gamma_rgb[0], d.grade_gamma_rgb[1], d.grade_gamma_rgb[2],
+                    d.grade_gain_rgb[0], d.grade_gain_rgb[1], d.grade_gain_rgb[2],
+                    d.grade_whites, d.grade_blacks, d.grade_temperature, d.grade_tint,
+                    d.gate_rect_px[0], d.gate_rect_px[1], d.gate_rect_px[2], d.gate_rect_px[3],
+                    d.gate_radius_px, d.gate_corner_px,
+                    d.carrier_rect_px[0], d.carrier_rect_px[1], d.carrier_rect_px[2], d.carrier_rect_px[3],
+                    d.carrier_corner_px, d.carrier_shadow_radius_px,
+                    d.carrier_filing_depth_px, d.carrier_filing_cell_px})) {
+        err = "ff_graph_desc_t contains non-finite float (NaN/Inf)";
+        return false;
+    }
+    if (d.lens_use_custom_filter != 0) {
+        for (size_t i = 0; i < 81; ++i) {
+            if (!std::isfinite(d.lens_custom_filter_trans[i])) {
+                err = "ff_graph_desc_t::lens_custom_filter_trans contains non-finite float";
+                return false;
+            }
+        }
+    }
+
+    uint32_t prodRaw = rawEnumValue(d.producer);
+    if (prodRaw != FF_PRODUCER_SIMULATE && prodRaw != FF_PRODUCER_SCAN) {
+        err = "Invalid ff_producer_kind_t";
+        return false;
+    }
+    g = {};
+    g.producer = (prodRaw == FF_PRODUCER_SCAN)
+        ? film::session::ProducerKind::Scan
+        : film::session::ProducerKind::Simulate;
+
+    if (!toLensFilter(d.lens_filter, g.lens.filter_preset)) {
+        err = "Invalid ff_wratten_filter_t";
+        return false;
+    }
+    if (!toMediumKind(d.medium, g.medium)) {
+        err = "Invalid ff_medium_kind_t";
+        return false;
+    }
+    if (!toGamut(d.display_gamut, g.display.gamut)) {
+        err = "Invalid ff_display_gamut_t";
+        return false;
+    }
+    if (!toTransfer(d.display_transfer, g.display.transfer)) {
+        err = "Invalid ff_display_transfer_t";
+        return false;
+    }
+    if (!toSurfaceFinish(d.finishing_surface, g.finishing.surface)) {
+        err = "Invalid ff_surface_finish_t";
+        return false;
+    }
+    if (d.display_dither_bits != 0u && d.display_dither_bits != 8u && d.display_dither_bits != 10u) {
+        err = "display_dither_bits must be 0, 8, or 10";
+        return false;
+    }
+
+    if (d.lens_use_custom_filter != 0) {
+        g.lens.filter_preset = film::lens::WrattenFilterPreset::CustomSpectrum;
+        for (size_t i = 0; i < 81; ++i) {
+            g.lens.custom_filter_trans[i] = std::clamp(d.lens_custom_filter_trans[i], 0.0f, 1.0f);
+        }
+    }
+    g.lens.compensate_filter_factor = (d.lens_compensate_filter_factor != 0);
+    g.lens.bloom_strength           = d.lens_bloom_strength;
+    g.lens.bloom_sigma_px           = (d.lens_bloom_sigma_px > 0.0f) ? d.lens_bloom_sigma_px : 8.0f;
+    g.lens.veiling_glare            = d.lens_veiling_glare;
+    g.lens.vignette_cos4_power      = d.lens_vignette_cos4;
+
+    g.simulate.stock_id        = d.stock_id ? d.stock_id : "vision500t";
+    g.simulate.exposure_ev     = d.exposure_ev;
+    g.simulate.push_pull_stops = d.push_pull_stops;
+    g.simulate.enable_mtf      = (d.enable_mtf != 0);
+    g.simulate.enable_halation = (d.enable_halation != 0);
+    g.simulate.enable_dir      = (d.enable_dir != 0);
+    g.simulate.enable_grain    = (d.enable_grain != 0);
+    g.simulate.bleach_bypass   = d.bleach_bypass;
+    g.simulate.frame_seed      = d.frame_seed;
+    g.simulate.gate_width_mm   = d.gate_width_mm;
+    g.simulate.gate_height_mm  = d.gate_height_mm;
+    g.simulate.wb_gains        = {d.wb_gains[0], d.wb_gains[1], d.wb_gains[2]};
+    g.simulate.grain_scale     = d.grain_scale;
+    g.simulate.halation_scale  = d.halation_scale;
+    g.simulate.dir_scale       = d.dir_scale;
+    g.simulate.camera_preflash = d.camera_preflash;
+    g.simulate.hdr_headroom    = (d.hdr_headroom > 0.0f) ? d.hdr_headroom : 1.0f;
+    g.simulate.hdr_range       = d.hdr_range;
+    g.simulate.hdr_rolloff     = d.hdr_rolloff;
+    g.simulate.grain_mottle_share_override = d.grain_mottle_share_override;
+    g.simulate.grain_mottle_ratio_override = d.grain_mottle_ratio_override;
+    g.simulate.grain_size_scale            = (d.grain_size_scale > 0.0f) ? d.grain_size_scale : 1.0f;
+    g.simulate.grain_luma_corr_override    = d.grain_luma_corr_override;
+    g.simulate.grain_layer_weights_scale   = {d.grain_layer_weights_scale[0], d.grain_layer_weights_scale[1], d.grain_layer_weights_scale[2]};
+    g.simulate.halation_return_ratio       = d.halation_return_ratio;
+    g.simulate.halation_source_colour      = d.halation_source_colour;
+    g.simulate.halation_haze_mm            = d.halation_haze_mm;
+    g.simulate.halation_rgb_gain           = {d.halation_rgb_gain[0], d.halation_rgb_gain[1], d.halation_rgb_gain[2]};
+    g.simulate.anti_halation_scale         = d.anti_halation_scale;
+    g.simulate.base_thickness_scale        = (d.base_thickness_scale > 0.0f) ? d.base_thickness_scale : 1.0f;
+    g.simulate.pressure_plate_reflectance  = d.pressure_plate_reflectance;
+    g.simulate.coupler_self_scale          = d.coupler_self_scale;
+    g.simulate.coupler_reach_scale         = d.coupler_reach_scale;
+    g.simulate.coupler_rg_scale            = d.coupler_rg_scale;
+    g.simulate.coupler_gb_scale            = d.coupler_gb_scale;
+    g.simulate.chromatic_fringe_amount     = d.chromatic_fringe_amount;
+    g.simulate.chromatic_fringe_radius_mm  = d.chromatic_fringe_radius_mm;
+    g.simulate.curve_logh_shift            = {d.curve_logh_shift[0], d.curve_logh_shift[1], d.curve_logh_shift[2]};
+    g.simulate.curve_fog_d                 = {d.curve_fog_d[0], d.curve_fog_d[1], d.curve_fog_d[2]};
+    g.simulate.print_correction            = d.print_correction;
+    g.simulate.gate_rect_px                = {d.gate_rect_px[0], d.gate_rect_px[1], d.gate_rect_px[2], d.gate_rect_px[3]};
+    g.simulate.gate_radius_px              = d.gate_radius_px;
+    g.simulate.gate_corner_px              = d.gate_corner_px;
+    g.simulate.carrier_rect_px             = {d.carrier_rect_px[0], d.carrier_rect_px[1], d.carrier_rect_px[2], d.carrier_rect_px[3]};
+    g.simulate.carrier_corner_px           = d.carrier_corner_px;
+    g.simulate.carrier_shadow_radius_px    = d.carrier_shadow_radius_px;
+    g.simulate.carrier_filing_depth_px     = d.carrier_filing_depth_px;
+    g.simulate.carrier_filing_cell_px      = (d.carrier_filing_cell_px > 0.0f) ? d.carrier_filing_cell_px : 1.0f;
+
+    if (g.producer == film::session::ProducerKind::Scan) {
+        if (d.scanner_tier < 1u || d.scanner_tier > 3u) { err = "scanner_tier must be 1..3"; return false; }
+        if (d.scanner_backlight > 3u) { err = "Invalid scanner_backlight"; return false; }
+        if (d.scanner_sensor > 1u) { err = "Invalid scanner_sensor"; return false; }
+        if (d.scanner_anchor_mode > 1u) { err = "Invalid scanner_anchor_mode"; return false; }
+    }
+    g.scanner.tier = (d.scanner_tier == 1u) ? film::scanner::ScannerCalibrationTier::Tier1_PhysicallyCalibrated
+                   : (d.scanner_tier == 3u) ? film::scanner::ScannerCalibrationTier::Tier3_StockAgnostic
+                                            : film::scanner::ScannerCalibrationTier::Tier2_GuidedSetup;
+    g.scanner.target_stock_id = d.stock_id ? d.stock_id : "vision500t";
+    g.scanner.backlight_kind  = static_cast<film::scanner::ScannerBacklightKind>(d.scanner_backlight <= 3u ? d.scanner_backlight : 0u);
+    g.scanner.sensor_kind     = static_cast<film::scanner::ScannerSensorKind>(d.scanner_sensor <= 1u ? d.scanner_sensor : 0u);
+    g.scanner.anchor_mode     = (d.scanner_anchor_mode == 1u)
+        ? film::scanner::BaseAnchorMode::ClearBacklight
+        : film::scanner::BaseAnchorMode::FilmBorderRebate;
+    for (int c = 0; c < 3; ++c) {
+        g.scanner.clear_base_rgb[c]  = (d.scanner_clear_base_rgb[c] > 0.0f) ? d.scanner_clear_base_rgb[c] : 1.0f;
+        g.scanner.stray_light_rgb[c] = d.scanner_stray_light_rgb[c];
+    }
+    g.scanner.color_separation = (d.scanner_color_separation > 0.0f) ? d.scanner_color_separation : 1.0f;
+
+    g.auto_expose = (d.auto_expose != 0);
+
+    // Preserve per-medium defaults when print_or_paper_id is nullptr or empty!
+    if (d.print_or_paper_id && d.print_or_paper_id[0] != '\0') {
+        if (g.medium == film::session::SessionMediumKind::TransmissionPrint) {
+            g.transmission_print.print_id = d.print_or_paper_id;
+        } else if (g.medium == film::session::SessionMediumKind::ReflectionPaperColor) {
+            g.paper_color.paper_id = d.print_or_paper_id;
+        } else if (g.medium == film::session::SessionMediumKind::ReflectionPaperVC) {
+            g.paper_vc.paper_id = d.print_or_paper_id;
+        }
+    }
+    g.transmission_print.print_exposure_ev = d.print_exposure_ev;
+    for (int c = 0; c < 3; ++c) {
+        g.transmission_print.printer_lights_rgb[c] = d.printer_lights_rgb[c];
+        g.paper_color.dichroic_cmy[c]              = d.dichroic_cmy[c];
+        g.digital_output.cmy_balance_stops[c]      = d.dichroic_cmy[c];
+    }
+    if (d.digital_reference_style > static_cast<uint32_t>(FF_DIGITAL_STYLE_AUTO_LEVELS)) {
+        err = "Invalid digital_reference_style (must be 0..3)";
+        return false;
+    }
+    const auto digitalStyle = static_cast<film::graph::DigitalReferenceStyle>(d.digital_reference_style);
+    const float effCallier  = std::clamp(d.callier_blend, 0.0f, 1.0f);
+    const float effEnlarger = (d.enlarger_kelvin > 0.0f) ? std::clamp(d.enlarger_kelvin, 1500.0f, 12000.0f) : 3200.0f;
+    const float effPreflash = std::clamp(d.print_preflash, 0.0f, 0.25f);
+    const float effFlare    = std::clamp(d.viewing_flare, 0.0f, 0.25f);
+    const float effShadowD  = std::clamp(d.shadow_detail, 0.0f, 1.0f);
+    const float effHiD      = std::clamp(d.highlight_detail, 0.0f, 1.0f);
+
+    g.transmission_print.callier_blend     = effCallier;
+    g.transmission_print.preflash_linear_h = effPreflash;
+    g.transmission_print.viewing_flare     = effFlare;
+    g.transmission_print.shadow_detail     = effShadowD;
+    g.transmission_print.highlight_detail  = effHiD;
+    if (d.print_viewing_kelvin > 0.0f) {
+        g.transmission_print.use_xenon_viewing_lamp = false;
+        g.transmission_print.viewing_kelvin         = std::clamp(d.print_viewing_kelvin, 1000.0f, 25000.0f);
+    }
+
+    g.paper_color.exposure_ev       = d.print_exposure_ev;
+    g.paper_color.enlarger_kelvin   = effEnlarger;
+    g.paper_color.callier_blend     = effCallier;
+    g.paper_color.preflash_linear_h = effPreflash;
+    g.paper_color.viewing_flare     = effFlare;
+    g.paper_color.shadow_detail     = effShadowD;
+    g.paper_color.highlight_detail  = effHiD;
+    if (d.print_viewing_kelvin > 0.0f) {
+        g.paper_color.viewing_kelvin = std::clamp(d.print_viewing_kelvin, 1000.0f, 25000.0f);
+    }
+
+    g.paper_vc.viewing_flare    = effFlare;
+    g.paper_vc.shadow_detail    = effShadowD;
+    g.paper_vc.highlight_detail = effHiD;
+    if (d.print_viewing_kelvin > 0.0f) {
+        g.paper_vc.viewing_kelvin = std::clamp(d.print_viewing_kelvin, 1000.0f, 25000.0f);
+    }
+    if (g.medium == film::session::SessionMediumKind::ReflectionPaperVC) {
+        film::print::VcEnlargerPassConfig pass{};
+        pass.enlarger_kelvin   = effEnlarger;
+        pass.exposure_stops    = d.print_exposure_ev;
+        pass.callier_blend     = effCallier;
+        pass.preflash_linear_h = effPreflash;
+        const float vcM = std::clamp(d.vc_magenta, 0.0f, 1.5f);
+        const float vcY = std::clamp(d.vc_yellow,  0.0f, 1.5f);
+        for (size_t i = 0; i < film::core::kSpectralBands; ++i) {
+            const float wl = 380.0f + 5.0f * static_cast<float>(i);
+            const float m  = std::exp(-0.5f * std::pow((wl - 550.0f) / 45.0f, 2.0f));
+            const float y  = 1.0f / (1.0f + std::exp((wl - 500.0f) / 12.0f));
+            pass.filter_transmittance[i] = std::pow(10.0f, -vcM * m - vcY * y);
+        }
+        g.vc_passes.push_back(pass);
+    }
+
+    g.digital_output.exposure_ev           = d.print_exposure_ev;
+    g.digital_output.style                 = digitalStyle;
+    g.digital_output.paper_grade           = (digitalStyle == film::graph::DigitalReferenceStyle::Legacy)
+        ? ((d.digital_paper_grade > 0.0f) ? d.digital_paper_grade : 1.0f)
+        : std::clamp(d.digital_paper_grade, 0.0f, 5.0f);
+    g.digital_output.target_headroom_stops = d.digital_hdr_headroom_stops;
+    g.digital_output.callier_blend         = effCallier;
+    g.digital_output.shadow_detail         = effShadowD;
+    g.digital_output.highlight_detail      = effHiD;
+
+    g.direct_view.exposure_gain_ev = d.print_exposure_ev;
+    g.direct_view.viewing_flare    = effFlare;
+    g.direct_view.callier_blend    = effCallier;
+    g.direct_view.shadow_detail    = effShadowD;
+    g.direct_view.highlight_detail = effHiD;
+    if (d.print_viewing_kelvin > 0.0f) {
+        g.direct_view.backlight_kelvin = std::clamp(d.print_viewing_kelvin, 1000.0f, 25000.0f);
+    }
+    if (d.negative_viewing_mode == 1u) {
+        g.direct_view.normalize_to_clear_base = false;
+        if (d.print_viewing_kelvin <= 0.0f) g.direct_view.backlight_kelvin = 5000.0f;
+    } else if (d.negative_viewing_mode == 2u) {
+        g.direct_view.normalize_to_clear_base = true;
+    } else if (digitalStyle == film::graph::DigitalReferenceStyle::ReferenceExposure) {
+        g.direct_view.normalize_to_clear_base = false;
+    } else if (digitalStyle == film::graph::DigitalReferenceStyle::GradedPrint ||
+               digitalStyle == film::graph::DigitalReferenceStyle::AutoLevels) {
+        g.direct_view.normalize_to_clear_base = true;
+    }
+
+    g.output_grade.enable      = (d.enable_output_grade != 0);
+    g.output_grade.exposure_ev = d.grade_exposure_ev;
+    g.output_grade.contrast    = d.grade_contrast;
+    g.output_grade.highlights  = d.grade_highlights;
+    g.output_grade.shadows     = d.grade_shadows;
+    g.output_grade.whites      = d.grade_whites;
+    g.output_grade.blacks      = d.grade_blacks;
+    g.output_grade.temperature = d.grade_temperature;
+    g.output_grade.tint        = d.grade_tint;
+    g.output_grade.saturation  = d.grade_saturation;
+    g.output_grade.vibrance    = d.grade_vibrance;
+    g.output_grade.grade_mode  = (d.grade_mode <= 2u) ? d.grade_mode : 0u;
+    for (int c = 0; c < 3; ++c) {
+        g.output_grade.lift_rgb[c]  = d.grade_lift_rgb[c];
+        g.output_grade.gamma_rgb[c] = d.grade_gamma_rgb[c];
+        g.output_grade.gain_rgb[c]  = d.grade_gain_rgb[c];
+    }
+
+    g.output_effects.sharpen_amount  = d.effects_sharpen;
+    g.output_effects.clarity_amount  = d.effects_clarity;
+    g.output_effects.vignette_amount = d.effects_vignette;
+
+    g.display.dither_bits       = d.display_dither_bits;
+    g.finishing.border_fraction = d.finishing_border_fraction;
+    for (int c = 0; c < 3; ++c) g.finishing.border_color[c] = d.finishing_border_rgb[c];
+    return true;
+}
+
+bool translateStream(const ff_stream_desc_t& d, film::session::StreamConfig& sc, std::string& err) {
+    if (d.struct_size != sizeof(ff_stream_desc_t)) {
+        err = "ff_stream_desc_t::struct_size mismatch (call ff_stream_desc_init_default)";
+        return false;
+    }
+    if (!allFinite({d.exposure_ev, d.bleach_bypass, d.print_exposure_ev,
+                    d.printer_lights_rgb[0], d.printer_lights_rgb[1], d.printer_lights_rgb[2],
+                    d.ema_alpha, d.push_pull_stops, d.gate_width_mm, d.gate_height_mm,
+                    d.wb_gains[0], d.wb_gains[1], d.wb_gains[2],
+                    d.grain_scale, d.halation_scale, d.dir_scale,
+                    d.dichroic_cmy[0], d.dichroic_cmy[1], d.dichroic_cmy[2],
+                    d.digital_paper_grade, d.grade_exposure_ev, d.grade_contrast,
+                    d.grade_highlights, d.grade_shadows, d.grade_saturation, d.grade_vibrance,
+                    d.camera_preflash, d.hdr_headroom, d.hdr_range, d.hdr_rolloff,
+                    d.grain_mottle_share_override, d.grain_mottle_ratio_override,
+                    d.grain_size_scale, d.grain_luma_corr_override,
+                    d.grain_layer_weights_scale[0], d.grain_layer_weights_scale[1], d.grain_layer_weights_scale[2],
+                    d.halation_return_ratio, d.halation_source_colour, d.halation_haze_mm,
+                    d.halation_rgb_gain[0], d.halation_rgb_gain[1], d.halation_rgb_gain[2],
+                    d.anti_halation_scale, d.base_thickness_scale, d.pressure_plate_reflectance,
+                    d.coupler_self_scale, d.coupler_reach_scale, d.coupler_rg_scale, d.coupler_gb_scale,
+                    d.chromatic_fringe_amount, d.chromatic_fringe_radius_mm,
+                    d.curve_logh_shift[0], d.curve_logh_shift[1], d.curve_logh_shift[2],
+                    d.curve_fog_d[0], d.curve_fog_d[1], d.curve_fog_d[2], d.print_correction,
+                    d.callier_blend, d.enlarger_kelvin, d.print_viewing_kelvin, d.print_preflash,
+                    d.viewing_flare, d.shadow_detail, d.highlight_detail,
+                    d.grade_lift_rgb[0], d.grade_lift_rgb[1], d.grade_lift_rgb[2],
+                    d.grade_gamma_rgb[0], d.grade_gamma_rgb[1], d.grade_gamma_rgb[2],
+                    d.grade_gain_rgb[0], d.grade_gain_rgb[1], d.grade_gain_rgb[2],
+                    d.grade_whites, d.grade_blacks, d.grade_temperature, d.grade_tint,
+                    d.gate_rect_px[0], d.gate_rect_px[1], d.gate_rect_px[2], d.gate_rect_px[3],
+                    d.gate_radius_px, d.gate_corner_px,
+                    d.carrier_rect_px[0], d.carrier_rect_px[1], d.carrier_rect_px[2], d.carrier_rect_px[3],
+                    d.carrier_corner_px, d.carrier_shadow_radius_px,
+                    d.carrier_filing_depth_px, d.carrier_filing_cell_px})) {
+        err = "ff_stream_desc_t contains non-finite float (NaN/Inf)";
+        return false;
+    }
+    sc = {};
+    if (!toMediumKind(d.medium, sc.medium)) { err = "Invalid ff_medium_kind_t"; return false; }
+    if (!toGamut(d.display_gamut, sc.display.gamut)) { err = "Invalid ff_display_gamut_t"; return false; }
+    if (!toTransfer(d.display_transfer, sc.display.transfer)) { err = "Invalid ff_display_transfer_t"; return false; }
+
+    sc.simulate.stock_id        = d.stock_id ? d.stock_id : "vision500t";
+    sc.simulate.exposure_ev     = d.exposure_ev;
+    sc.simulate.push_pull_stops = d.push_pull_stops;
+    sc.simulate.enable_mtf      = (d.enable_mtf != 0);
+    sc.simulate.enable_halation = (d.enable_halation != 0);
+    sc.simulate.enable_dir      = (d.enable_dir != 0);
+    sc.simulate.enable_grain    = (d.enable_grain != 0);
+    sc.simulate.bleach_bypass   = d.bleach_bypass;
+    sc.simulate.gate_width_mm   = d.gate_width_mm;
+    sc.simulate.gate_height_mm  = d.gate_height_mm;
+    sc.simulate.wb_gains        = {d.wb_gains[0], d.wb_gains[1], d.wb_gains[2]};
+    sc.simulate.grain_scale     = d.grain_scale;
+    sc.simulate.halation_scale  = d.halation_scale;
+    sc.simulate.dir_scale       = d.dir_scale;
+    sc.simulate.camera_preflash = d.camera_preflash;
+    sc.simulate.hdr_headroom    = (d.hdr_headroom > 0.0f) ? d.hdr_headroom : 1.0f;
+    sc.simulate.hdr_range       = d.hdr_range;
+    sc.simulate.hdr_rolloff     = d.hdr_rolloff;
+    sc.simulate.grain_mottle_share_override = d.grain_mottle_share_override;
+    sc.simulate.grain_mottle_ratio_override = d.grain_mottle_ratio_override;
+    sc.simulate.grain_size_scale            = (d.grain_size_scale > 0.0f) ? d.grain_size_scale : 1.0f;
+    sc.simulate.grain_luma_corr_override    = d.grain_luma_corr_override;
+    sc.simulate.grain_layer_weights_scale   = {d.grain_layer_weights_scale[0], d.grain_layer_weights_scale[1], d.grain_layer_weights_scale[2]};
+    sc.simulate.halation_return_ratio       = d.halation_return_ratio;
+    sc.simulate.halation_source_colour      = d.halation_source_colour;
+    sc.simulate.halation_haze_mm            = d.halation_haze_mm;
+    sc.simulate.halation_rgb_gain           = {d.halation_rgb_gain[0], d.halation_rgb_gain[1], d.halation_rgb_gain[2]};
+    sc.simulate.anti_halation_scale         = d.anti_halation_scale;
+    sc.simulate.base_thickness_scale        = (d.base_thickness_scale > 0.0f) ? d.base_thickness_scale : 1.0f;
+    sc.simulate.pressure_plate_reflectance  = d.pressure_plate_reflectance;
+    sc.simulate.coupler_self_scale          = d.coupler_self_scale;
+    sc.simulate.coupler_reach_scale         = d.coupler_reach_scale;
+    sc.simulate.coupler_rg_scale            = d.coupler_rg_scale;
+    sc.simulate.coupler_gb_scale            = d.coupler_gb_scale;
+    sc.simulate.chromatic_fringe_amount     = d.chromatic_fringe_amount;
+    sc.simulate.chromatic_fringe_radius_mm  = d.chromatic_fringe_radius_mm;
+    sc.simulate.curve_logh_shift            = {d.curve_logh_shift[0], d.curve_logh_shift[1], d.curve_logh_shift[2]};
+    sc.simulate.curve_fog_d                 = {d.curve_fog_d[0], d.curve_fog_d[1], d.curve_fog_d[2]};
+    sc.simulate.print_correction            = d.print_correction;
+    sc.simulate.gate_rect_px                = {d.gate_rect_px[0], d.gate_rect_px[1], d.gate_rect_px[2], d.gate_rect_px[3]};
+    sc.simulate.gate_radius_px              = d.gate_radius_px;
+    sc.simulate.gate_corner_px              = d.gate_corner_px;
+    sc.simulate.carrier_rect_px             = {d.carrier_rect_px[0], d.carrier_rect_px[1], d.carrier_rect_px[2], d.carrier_rect_px[3]};
+    sc.simulate.carrier_corner_px           = d.carrier_corner_px;
+    sc.simulate.carrier_shadow_radius_px    = d.carrier_shadow_radius_px;
+    sc.simulate.carrier_filing_depth_px     = d.carrier_filing_depth_px;
+    sc.simulate.carrier_filing_cell_px      = (d.carrier_filing_cell_px > 0.0f) ? d.carrier_filing_cell_px : 1.0f;
+
+    if (d.print_id && d.print_id[0] != '\0') {
+        if (sc.medium == film::session::SessionMediumKind::TransmissionPrint) {
+            sc.transmission_print.print_id = d.print_id;
+        } else if (sc.medium == film::session::SessionMediumKind::ReflectionPaperColor) {
+            sc.paper_color.paper_id = d.print_id;
+        }
+    }
+    sc.transmission_print.print_exposure_ev = d.print_exposure_ev;
+    for (int c = 0; c < 3; ++c) {
+        sc.transmission_print.printer_lights_rgb[c] = d.printer_lights_rgb[c];
+        sc.paper_color.dichroic_cmy[c]              = d.dichroic_cmy[c];
+        sc.digital_output.cmy_balance_stops[c]      = d.dichroic_cmy[c];
+    }
+    if (d.digital_reference_style > static_cast<uint32_t>(FF_DIGITAL_STYLE_AUTO_LEVELS)) {
+        err = "Invalid digital_reference_style (must be 0..3)";
+        return false;
+    }
+    const auto streamDigitalStyle = static_cast<film::graph::DigitalReferenceStyle>(d.digital_reference_style);
+    const float sCallier  = std::clamp(d.callier_blend, 0.0f, 1.0f);
+    const float sEnlarger = (d.enlarger_kelvin > 0.0f) ? std::clamp(d.enlarger_kelvin, 1500.0f, 12000.0f) : 3200.0f;
+    const float sPreflash = std::clamp(d.print_preflash, 0.0f, 0.25f);
+    const float sFlare    = std::clamp(d.viewing_flare, 0.0f, 0.25f);
+    const float sShadowD  = std::clamp(d.shadow_detail, 0.0f, 1.0f);
+    const float sHiD      = std::clamp(d.highlight_detail, 0.0f, 1.0f);
+
+    sc.transmission_print.callier_blend     = sCallier;
+    sc.transmission_print.preflash_linear_h = sPreflash;
+    sc.transmission_print.viewing_flare     = sFlare;
+    sc.transmission_print.shadow_detail     = sShadowD;
+    sc.transmission_print.highlight_detail  = sHiD;
+    if (d.print_viewing_kelvin > 0.0f) {
+        sc.transmission_print.use_xenon_viewing_lamp = false;
+        sc.transmission_print.viewing_kelvin         = std::clamp(d.print_viewing_kelvin, 1000.0f, 25000.0f);
+    }
+
+    sc.paper_color.exposure_ev       = d.print_exposure_ev;
+    sc.paper_color.enlarger_kelvin   = sEnlarger;
+    sc.paper_color.callier_blend     = sCallier;
+    sc.paper_color.preflash_linear_h = sPreflash;
+    sc.paper_color.viewing_flare     = sFlare;
+    sc.paper_color.shadow_detail     = sShadowD;
+    sc.paper_color.highlight_detail  = sHiD;
+    if (d.print_viewing_kelvin > 0.0f) {
+        sc.paper_color.viewing_kelvin = std::clamp(d.print_viewing_kelvin, 1000.0f, 25000.0f);
+    }
+
+    sc.direct_view.exposure_gain_ev = d.print_exposure_ev;
+    sc.direct_view.viewing_flare    = sFlare;
+    sc.direct_view.callier_blend    = sCallier;
+    sc.direct_view.shadow_detail    = sShadowD;
+    sc.direct_view.highlight_detail = sHiD;
+    if (d.print_viewing_kelvin > 0.0f) {
+        sc.direct_view.backlight_kelvin = std::clamp(d.print_viewing_kelvin, 1000.0f, 25000.0f);
+    }
+    if (d.negative_viewing_mode == 1u) {
+        sc.direct_view.normalize_to_clear_base = false;
+        if (d.print_viewing_kelvin <= 0.0f) sc.direct_view.backlight_kelvin = 5000.0f;
+    } else if (d.negative_viewing_mode == 2u) {
+        sc.direct_view.normalize_to_clear_base = true;
+    } else if (streamDigitalStyle == film::graph::DigitalReferenceStyle::ReferenceExposure) {
+        sc.direct_view.normalize_to_clear_base = false;
+    } else if (streamDigitalStyle == film::graph::DigitalReferenceStyle::GradedPrint ||
+               streamDigitalStyle == film::graph::DigitalReferenceStyle::AutoLevels) {
+        sc.direct_view.normalize_to_clear_base = true;
+    }
+
+    sc.digital_output.exposure_ev      = d.print_exposure_ev;
+    sc.digital_output.style            = streamDigitalStyle;
+    sc.digital_output.callier_blend    = sCallier;
+    sc.digital_output.shadow_detail    = sShadowD;
+    sc.digital_output.highlight_detail = sHiD;
+    sc.digital_output.paper_grade      = (streamDigitalStyle == film::graph::DigitalReferenceStyle::Legacy)
+        ? ((d.digital_paper_grade > 0.0f) ? d.digital_paper_grade : 1.0f)
+        : std::clamp(d.digital_paper_grade, 0.0f, 5.0f);
+
+    sc.output_grade.enable      = (d.enable_output_grade != 0);
+    sc.output_grade.exposure_ev = d.grade_exposure_ev;
+    sc.output_grade.contrast    = d.grade_contrast;
+    sc.output_grade.highlights  = d.grade_highlights;
+    sc.output_grade.shadows     = d.grade_shadows;
+    sc.output_grade.whites      = d.grade_whites;
+    sc.output_grade.blacks      = d.grade_blacks;
+    sc.output_grade.temperature = d.grade_temperature;
+    sc.output_grade.tint        = d.grade_tint;
+    sc.output_grade.saturation  = d.grade_saturation;
+    sc.output_grade.vibrance    = d.grade_vibrance;
+    sc.output_grade.grade_mode  = (d.grade_mode <= 2u) ? d.grade_mode : 0u;
+    for (int c = 0; c < 3; ++c) {
+        sc.output_grade.lift_rgb[c]  = d.grade_lift_rgb[c];
+        sc.output_grade.gamma_rgb[c] = d.grade_gamma_rgb[c];
+        sc.output_grade.gain_rgb[c]  = d.grade_gain_rgb[c];
+    }
+
+    sc.ring_depth              = (d.ring_depth > 0u) ? d.ring_depth : 2u;
+    sc.base_frame_seed         = d.base_frame_seed;
+    sc.enable_temporal_stats   = (d.enable_temporal_stats != 0);
+    sc.ema_alpha               = (d.ema_alpha > 0.0f) ? d.ema_alpha : 0.20f;
+    sc.apply_ema_auto_exposure = (d.apply_ema_auto_exposure != 0);
+    return true;
+}
+
+// Holds mounted pack bytes BEFORE RenderContext so RenderContext ALWAYS destructs before pack bytes!
+// Held via shared_ptr by both ff_context_s and live sessions so pack remount NEVER causes UAF!
+struct MountedPackState {
+    std::shared_ptr<film::compute::IGpuDevice>    device;       // Keeps device alive until RenderContext destroys!
+    std::vector<uint8_t>                          mounted_copy; // Backing bytes for mmap mounts
+    std::unique_ptr<film::session::RenderContext> render_ctx;   // Destroyed first (reverse member order!)
+};
+
+} // namespace
+
+struct ff_context_s {
+    std::shared_ptr<film::compute::IGpuDevice> device;
+    std::shared_ptr<MountedPackState>          pack_state;
+    ff_gpu_backend_t                           backend = FF_GPU_METAL;
+    size_t                                     lut_cache_entries = 16;
+    uint64_t                                   transient_pool_bytes = 96ull * 1024 * 1024;
+};
+
+struct ff_surface_s {
+    std::shared_ptr<film::compute::IGpuDevice> device;
+    film::compute::GpuTextureHandle            handle{};
+    bool                                       external = false;
+};
+
+struct ff_session_still_s {
+    ff_gpu_backend_t                             backend = FF_GPU_METAL;
+    std::shared_ptr<film::compute::IGpuDevice>   device;
+    std::shared_ptr<MountedPackState>            pack_state; // Keeps RenderContext + pack bytes alive across remount/context destroy!
+    std::unique_ptr<film::session::StillSession> session;    // Destroyed BEFORE pack_state and device!
+};
+
+struct ff_session_stream_s {
+    ff_gpu_backend_t                              backend = FF_GPU_METAL;
+    std::shared_ptr<film::compute::IGpuDevice>    device;
+    std::shared_ptr<MountedPackState>             pack_state;
+    std::unique_ptr<film::session::StreamSession> session;
+};
+
+namespace {
+
+ff_status_t wrapExternalSurface(const std::shared_ptr<film::compute::IGpuDevice>& device,
+                                ff_gpu_backend_t expected_backend,
+                                const ff_external_gpu_surface_t* ext_desc,
+                                ff_surface_t* out_surface)
+{
+    if (!device || !ext_desc || !out_surface || !ext_desc->native_texture ||
+        ext_desc->width == 0 || ext_desc->height == 0 ||
+        ext_desc->width > 16384u || ext_desc->height > 16384u) {
+        return setError(FF_ERR_INVALID_ARG, "ff_surface_wrap_external: invalid descriptor");
+    }
+    *out_surface = nullptr;
+    if (rawEnumValue(ext_desc->backend) != rawEnumValue(expected_backend)) {
+        return setError(FF_ERR_INVALID_ARG, "ff_surface_wrap_external: backend mismatch with context");
+    }
+    if (ext_desc->color_space > 2u) {
+        return setError(FF_ERR_INVALID_ARG, "ff_surface_wrap_external: invalid color_space (must be 0..2)");
+    }
+    film::compute::PixelFormat pf{};
+    if (!toPixelFormat(ext_desc->pixel_format, pf)) return setError(FF_ERR_INVALID_ARG, "Unsupported pixel format");
+    try {
+        film::compute::TextureDesc td{};
+        td.width       = ext_desc->width;
+        td.height      = ext_desc->height;
+        td.depth       = 1;
+        td.dim         = film::compute::TextureDim::Tex2D;
+        td.format      = pf;
+        td.usage       = film::compute::TextureUsage::None; // Populate real native MTLTexture.usage in wrapExternalTexture!
+        td.debug_label = "CAPI_ExternalWrap";
+        auto h = device->wrapExternalTexture(ext_desc->native_texture, td);
+        if (!h.valid()) return setError(FF_ERR_INVALID_ARG, "External GPU texture dimensions, type, or pixel format mismatch");
+        auto surf = std::make_unique<ff_surface_s>();
+        surf->device   = device;
+        surf->handle   = h;
+        surf->external = true;
+        *out_surface = surf.release();
+        return FF_OK;
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Exception in ff_surface_wrap_external");
+    }
+}
+
+ff_status_t validateRenderSurfaces(const std::shared_ptr<film::compute::IGpuDevice>& device,
+                                   ff_surface_t input_surface,
+                                   ff_surface_t output_surface,
+                                   film::compute::TextureDesc& out_in_desc,
+                                   film::compute::TextureDesc& out_out_desc)
+{
+    if (!device || !input_surface || !output_surface ||
+        input_surface->device != device || output_surface->device != device ||
+        !input_surface->handle.valid() || !output_surface->handle.valid()) {
+        return setError(FF_ERR_INVALID_ARG, "Surface is invalid or belongs to a different GPU context");
+    }
+    out_in_desc  = device->textureDesc(input_surface->handle);
+    out_out_desc = device->textureDesc(output_surface->handle);
+    if (out_in_desc.width == 0 || out_in_desc.height == 0 ||
+        out_out_desc.width == 0 || out_out_desc.height == 0) {
+        return setError(FF_ERR_INVALID_ARG, "Invalid GPU surface dimensions");
+    }
+    if (!film::compute::hasUsage(out_in_desc.usage, film::compute::TextureUsage::Sampled)) {
+        return setError(FF_ERR_INVALID_ARG, "Input surface lacks FF_USAGE_SAMPLED");
+    }
+    if (!isValidSceneInputFormat(out_in_desc.format)) {
+        return setError(FF_ERR_INVALID_ARG, "Input surface pixel format is not a float/unorm color scene format");
+    }
+    if (!film::compute::hasUsage(out_out_desc.usage, film::compute::TextureUsage::RenderTarget)) {
+        return setError(FF_ERR_INVALID_ARG, "Output surface lacks FF_USAGE_RENDER_TARGET");
+    }
+    if (!isValidRenderTargetFormat(out_out_desc.format)) {
+        return setError(FF_ERR_INVALID_ARG, "Output surface pixel format is not a renderable display format");
+    }
+    return FF_OK;
+}
+
+} // namespace
+
+extern "C" {
+
+uint32_t ff_capi_version(void) {
+    return FF_CAPI_VERSION;
+}
+
+const char* ff_last_error_message(void) {
+    return g_last_error.c_str();
+}
+
+void ff_graph_desc_init_default(ff_graph_desc_t* desc) {
+    if (!desc) return;
+    std::memset(desc, 0, sizeof(*desc));
+    desc->struct_size               = static_cast<uint32_t>(sizeof(*desc));
+    desc->producer                  = FF_PRODUCER_SIMULATE;
+    desc->stock_id                  = "vision500t";
+    desc->enable_mtf                = 1;
+    desc->enable_halation           = 1;
+    desc->enable_dir                = 1;
+    desc->enable_grain              = 1;
+    desc->frame_seed                = 42u;
+    desc->scanner_tier              = 2u;
+    desc->scanner_clear_base_rgb[0] = 1.0f;
+    desc->scanner_clear_base_rgb[1] = 1.0f;
+    desc->scanner_clear_base_rgb[2] = 1.0f;
+    desc->scanner_color_separation  = 1.0f;
+    desc->medium                    = FF_MEDIUM_DIRECT_VIEW;
+    desc->print_or_paper_id         = nullptr; /* Uses each medium's canonical default id */
+    desc->printer_lights_rgb[0]     = 25.0f;
+    desc->printer_lights_rgb[1]     = 25.0f;
+    desc->printer_lights_rgb[2]     = 25.0f;
+    desc->digital_paper_grade       = 1.0f;
+    desc->display_gamut             = FF_GAMUT_SRGB;
+    desc->display_transfer          = FF_TRANSFER_SRGB;
+    desc->finishing_border_rgb[0]   = 0.96f;
+    desc->finishing_border_rgb[1]   = 0.95f;
+    desc->finishing_border_rgb[2]   = 0.92f;
+    desc->wb_gains[0]               = 1.0f;
+    desc->wb_gains[1]               = 1.0f;
+    desc->wb_gains[2]               = 1.0f;
+    desc->grain_scale               = 1.0f;
+    desc->halation_scale            = 1.0f;
+    desc->dir_scale                 = 1.0f;
+    for (size_t i = 0; i < 81; ++i) desc->lens_custom_filter_trans[i] = 1.0f;
+    desc->hdr_headroom                = 1.0f;
+    desc->hdr_range                   = 1.0f;
+    desc->grain_mottle_share_override = -1.0f;
+    desc->grain_size_scale            = 1.0f;
+    desc->grain_luma_corr_override    = -1.0f;
+    desc->grain_layer_weights_scale[0] = 1.0f;
+    desc->grain_layer_weights_scale[1] = 1.0f;
+    desc->grain_layer_weights_scale[2] = 1.0f;
+    desc->halation_return_ratio       = -1.0f;
+    desc->halation_rgb_gain[0]        = 1.0f;
+    desc->halation_rgb_gain[1]        = 1.0f;
+    desc->halation_rgb_gain[2]        = 1.0f;
+    desc->anti_halation_scale         = 1.0f;
+    desc->base_thickness_scale        = 1.0f;
+    desc->coupler_self_scale          = 1.0f;
+    desc->coupler_reach_scale         = 1.0f;
+    desc->coupler_rg_scale            = 1.0f;
+    desc->coupler_gb_scale            = 1.0f;
+    desc->gate_radius_px              = -1.0f;
+    desc->carrier_shadow_radius_px    = -1.0f;
+    desc->carrier_filing_cell_px      = 1.0f;
+}
+
+void ff_stream_desc_init_default(ff_stream_desc_t* desc) {
+    if (!desc) return;
+    std::memset(desc, 0, sizeof(*desc));
+    desc->struct_size           = static_cast<uint32_t>(sizeof(*desc));
+    desc->stock_id              = "vision500t";
+    desc->print_id              = "vision2383";
+    desc->medium                = FF_MEDIUM_TRANSMISSION_PRINT;
+    desc->printer_lights_rgb[0] = 25.0f;
+    desc->printer_lights_rgb[1] = 25.0f;
+    desc->printer_lights_rgb[2] = 25.0f;
+    desc->enable_mtf            = 1;
+    desc->enable_halation       = 1;
+    desc->enable_dir            = 1;
+    desc->enable_grain          = 1;
+    desc->ring_depth            = 2u;
+    desc->base_frame_seed       = 1000u;
+    desc->enable_temporal_stats = 1;
+    desc->ema_alpha             = 0.20f;
+    desc->display_gamut         = FF_GAMUT_SRGB;
+    desc->display_transfer      = FF_TRANSFER_SRGB;
+    desc->wb_gains[0]           = 1.0f;
+    desc->wb_gains[1]           = 1.0f;
+    desc->wb_gains[2]           = 1.0f;
+    desc->grain_scale           = 1.0f;
+    desc->halation_scale        = 1.0f;
+    desc->dir_scale             = 1.0f;
+    desc->digital_paper_grade   = 1.0f;
+    desc->hdr_headroom                = 1.0f;
+    desc->hdr_range                   = 1.0f;
+    desc->grain_mottle_share_override = -1.0f;
+    desc->grain_size_scale            = 1.0f;
+    desc->grain_luma_corr_override    = -1.0f;
+    desc->grain_layer_weights_scale[0] = 1.0f;
+    desc->grain_layer_weights_scale[1] = 1.0f;
+    desc->grain_layer_weights_scale[2] = 1.0f;
+    desc->halation_return_ratio       = -1.0f;
+    desc->halation_rgb_gain[0]        = 1.0f;
+    desc->halation_rgb_gain[1]        = 1.0f;
+    desc->halation_rgb_gain[2]        = 1.0f;
+    desc->anti_halation_scale         = 1.0f;
+    desc->base_thickness_scale        = 1.0f;
+    desc->coupler_self_scale          = 1.0f;
+    desc->coupler_reach_scale         = 1.0f;
+    desc->coupler_rg_scale            = 1.0f;
+    desc->coupler_gb_scale            = 1.0f;
+    desc->gate_radius_px              = -1.0f;
+    desc->carrier_shadow_radius_px    = -1.0f;
+    desc->carrier_filing_cell_px      = 1.0f;
+}
+
+ff_status_t ff_context_create(const ff_context_desc_t* desc, ff_context_t* out_ctx) {
+    if (!desc || !out_ctx || !desc->compiled_shader_dir) {
+        return setError(FF_ERR_INVALID_ARG, "ff_context_create: null argument or shader_dir");
+    }
+    *out_ctx = nullptr;
+    uint32_t backendRaw = rawEnumValue(desc->backend);
+    if (backendRaw > FF_GPU_WEBGPU) {
+        return setError(FF_ERR_INVALID_ARG, "ff_context_create: invalid backend enum");
+    }
+    try {
+        auto ctx = std::make_unique<ff_context_s>();
+        ctx->lut_cache_entries    = desc->lut_cache_entries ? desc->lut_cache_entries : 16;
+        ctx->transient_pool_bytes = desc->transient_pool_bytes ? desc->transient_pool_bytes : (96ull * 1024 * 1024);
+
+        if (backendRaw == FF_GPU_METAL) {
+#if defined(__APPLE__)
+            ctx->device  = std::shared_ptr<film::compute::IGpuDevice>(film::compute::createMetalDevice(desc->compiled_shader_dir));
+            ctx->backend = FF_GPU_METAL;
+#else
+            return setError(FF_ERR_UNSUPPORTED, "Metal backend unavailable on non-Apple host");
+#endif
+        } else {
+            return setError(FF_ERR_UNSUPPORTED, "Requested GPU backend not compiled into this binary");
+        }
+        if (!ctx->device) {
+            return setError(FF_ERR_GPU_FAILURE, "Failed to initialize GPU device");
+        }
+
+        if (desc->initial_pack_path) {
+            auto pack = film::assets::AssetPackView::loadFile(desc->initial_pack_path);
+            if (!pack) {
+                return setError(FF_ERR_PACK_INVALID, "Failed to load initial AssetPack");
+            }
+            auto ps = std::make_shared<MountedPackState>();
+            ps->device     = ctx->device;
+            ps->render_ctx = std::make_unique<film::session::RenderContext>(
+                *ctx->device, std::move(*pack), ctx->lut_cache_entries, ctx->transient_pool_bytes);
+            ctx->pack_state = std::move(ps);
+        }
+
+        *out_ctx = ctx.release();
+        return FF_OK;
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Unknown exception in ff_context_create");
+    }
+}
+
+void ff_context_destroy(ff_context_t ctx) {
+    delete ctx;
+}
+
+ff_status_t ff_pack_mount_file(ff_context_t ctx, const char* ffpack_path) {
+    if (!ctx || !ffpack_path) return setError(FF_ERR_INVALID_ARG, "ff_pack_mount_file: null arg");
+    try {
+        auto pack = film::assets::AssetPackView::loadFile(ffpack_path);
+        if (!pack) return setError(FF_ERR_PACK_INVALID, "Invalid .ffpack file");
+        // Atomic swap: existing sessions keep their shared_ptr<MountedPackState> alive (zero UAF!)
+        auto ps = std::make_shared<MountedPackState>();
+        ps->device     = ctx->device;
+        ps->render_ctx = std::make_unique<film::session::RenderContext>(
+            *ctx->device, std::move(*pack), ctx->lut_cache_entries, ctx->transient_pool_bytes);
+        ctx->pack_state = std::move(ps);
+        return FF_OK;
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Unknown exception in ff_pack_mount_file");
+    }
+}
+
+ff_status_t ff_pack_mount_mmap(ff_context_t ctx, const void* mmap_bytes, size_t len) {
+    if (!ctx || !mmap_bytes || len == 0) return setError(FF_ERR_INVALID_ARG, "ff_pack_mount_mmap: invalid arg");
+    try {
+        // Validate into a fresh MountedPackState BEFORE touching ctx->pack_state (never corrupt live pack on error!)
+        auto ps = std::make_shared<MountedPackState>();
+        ps->device = ctx->device;
+        ps->mounted_copy.assign(static_cast<const uint8_t*>(mmap_bytes),
+                                static_cast<const uint8_t*>(mmap_bytes) + len);
+        auto pack = film::assets::AssetPackView::mountBuffer(ps->mounted_copy);
+        if (!pack) return setError(FF_ERR_PACK_INVALID, "FlatBuffers verifier or value validation rejected pack");
+        ps->render_ctx = std::make_unique<film::session::RenderContext>(
+            *ctx->device, std::move(*pack), ctx->lut_cache_entries, ctx->transient_pool_bytes);
+        ctx->pack_state = std::move(ps);
+        return FF_OK;
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Unknown exception in ff_pack_mount_mmap");
+    }
+}
+
+ff_status_t ff_context_prewarm_pipelines(ff_context_t ctx,
+                                         const char* binary_archive_path,
+                                         int32_t fail_on_archive_miss)
+{
+    if (!ctx || !ctx->pack_state || !ctx->pack_state->render_ctx) {
+        return setError(FF_ERR_NOT_READY, "Mount a valid AssetPack before prewarming");
+    }
+    try {
+        if (binary_archive_path && binary_archive_path[0] != '\0') {
+            ctx->device->loadBinaryArchive(binary_archive_path);
+        }
+        bool ok = ctx->pack_state->render_ctx->prewarmAllPipelines(fail_on_archive_miss != 0);
+        return ok ? FF_OK : setError(FF_ERR_GPU_FAILURE, "Pipeline prewarm failed or archive miss occurred");
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Unknown exception in ff_context_prewarm_pipelines");
+    }
+}
+
+ff_status_t ff_context_save_binary_archive(ff_context_t ctx, const char* binary_archive_path) {
+    if (!ctx || !binary_archive_path) return setError(FF_ERR_INVALID_ARG, "Invalid archive path");
+    try {
+        return ctx->device->saveBinaryArchive(binary_archive_path)
+            ? FF_OK
+            : setError(FF_ERR_GPU_FAILURE, "Failed to save binary archive");
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Exception saving binary archive");
+    }
+}
+
+ff_status_t ff_surface_create(ff_context_t ctx,
+                              uint32_t width,
+                              uint32_t height,
+                              ff_pixel_format_t fmt,
+                              uint32_t usage_flags,
+                              ff_surface_t* out_surface)
+{
+    if (!ctx || !out_surface || width == 0 || height == 0 || width > 16384u || height > 16384u) {
+        return setError(FF_ERR_INVALID_ARG, "ff_surface_create: invalid args or dimension > 16384");
+    }
+    *out_surface = nullptr;
+    film::compute::PixelFormat pf{};
+    if (!toPixelFormat(fmt, pf)) return setError(FF_ERR_INVALID_ARG, "Unsupported pixel format");
+    try {
+        film::compute::TextureDesc td{};
+        td.width       = width;
+        td.height      = height;
+        td.depth       = 1;
+        td.dim         = film::compute::TextureDim::Tex2D;
+        td.format      = pf;
+        td.usage       = toTextureUsage(usage_flags);
+        td.debug_label = "CAPI_Surface";
+        auto h = ctx->device->createTexture(td);
+        if (!h.valid()) return setError(FF_ERR_GPU_FAILURE, "Failed to allocate GPU surface");
+        auto surf = std::make_unique<ff_surface_s>();
+        surf->device   = ctx->device;
+        surf->handle   = h;
+        surf->external = false;
+        *out_surface = surf.release();
+        return FF_OK;
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Exception in ff_surface_create");
+    }
+}
+
+ff_status_t ff_surface_wrap_external(ff_context_t ctx,
+                                     const ff_external_gpu_surface_t* ext_desc,
+                                     ff_surface_t* out_surface)
+{
+    if (!ctx) return setError(FF_ERR_INVALID_ARG, "ff_surface_wrap_external: null context");
+    return wrapExternalSurface(ctx->device, ctx->backend, ext_desc, out_surface);
+}
+
+void ff_surface_destroy(ff_context_t /*ctx*/, ff_surface_t surface) {
+    if (!surface) return;
+    if (surface->device && surface->handle.valid()) {
+        surface->device->destroyTexture(surface->handle);
+    }
+    delete surface;
+}
+
+ff_status_t ff_surface_upload_host(ff_context_t ctx,
+                                   const ff_host_buffer_view_t* src,
+                                   ff_surface_t* out_gpu_surface)
+{
+    if (!ctx || !src || !src->data || !out_gpu_surface ||
+        src->width == 0 || src->height == 0 || src->width > 16384u || src->height > 16384u) {
+        return setError(FF_ERR_INVALID_ARG, "ff_surface_upload_host: invalid args or dimension > 16384");
+    }
+    *out_gpu_surface = nullptr;
+    film::compute::PixelFormat pf{};
+    if (!toPixelFormat(src->pixel_format, pf)) return setError(FF_ERR_INVALID_ARG, "Unsupported pixel format");
+
+    uint64_t bpp    = film::compute::bytesPerPixel(pf);
+    uint64_t minRow = static_cast<uint64_t>(src->width) * bpp;
+    uint64_t maxRow = 16384ull * bpp;
+    uint64_t bpr    = src->row_stride_bytes ? static_cast<uint64_t>(src->row_stride_bytes) : minRow;
+    if (bpr < minRow || bpr > maxRow || (bpr % bpp) != 0) {
+        return setError(FF_ERR_INVALID_ARG, "row_stride_bytes must be pixel-aligned and within [width*bpp, 16384*bpp]");
+    }
+    uint64_t totalBytes = bpr * static_cast<uint64_t>(src->height);
+    if (totalBytes > (2ull * 1024 * 1024 * 1024)) {
+        return setError(FF_ERR_INVALID_ARG, "Host upload exceeds 2 GB surface limit");
+    }
+
+    ff_surface_t surf = nullptr;
+    ff_status_t st = ff_surface_create(ctx, src->width, src->height, src->pixel_format,
+                                       FF_USAGE_SAMPLED | FF_USAGE_COPY_DST | FF_USAGE_COPY_SRC, &surf);
+    if (st != FF_OK) return st;
+
+    bool ok = ctx->device->uploadTexture2D(
+        surf->handle,
+        std::span<const uint8_t>(static_cast<const uint8_t*>(src->data), static_cast<size_t>(totalBytes)),
+        static_cast<uint32_t>(bpr));
+    if (!ok) {
+        ff_surface_destroy(ctx, surf);
+        return setError(FF_ERR_GPU_FAILURE, "uploadTexture2D failed");
+    }
+    *out_gpu_surface = surf;
+    return FF_OK;
+}
+
+ff_status_t ff_surface_readback_host(ff_context_t ctx,
+                                     ff_surface_t src_gpu_surface,
+                                     ff_host_buffer_view_t* dst)
+{
+    if (!ctx || !src_gpu_surface || !dst || !dst->data || !src_gpu_surface->handle.valid() ||
+        src_gpu_surface->device != ctx->device) {
+        return setError(FF_ERR_INVALID_ARG, "ff_surface_readback_host: invalid args or cross-context surface");
+    }
+    film::compute::PixelFormat dstPf{};
+    if (!toPixelFormat(dst->pixel_format, dstPf)) {
+        return setError(FF_ERR_INVALID_ARG, "ff_surface_readback_host: invalid dst pixel_format");
+    }
+    auto td = ctx->device->textureDesc(src_gpu_surface->handle);
+    if (td.width == 0 || td.height == 0) return setError(FF_ERR_INVALID_ARG, "Invalid GPU surface");
+    if (dstPf != td.format) {
+        return setError(FF_ERR_INVALID_ARG, "ff_surface_readback_host: dst pixel_format does not match GPU surface format");
+    }
+
+    uint64_t bpp    = film::compute::bytesPerPixel(td.format);
+    uint64_t minRow = static_cast<uint64_t>(td.width) * bpp;
+    uint64_t maxRow = 16384ull * bpp;
+    uint64_t bpr    = dst->row_stride_bytes ? static_cast<uint64_t>(dst->row_stride_bytes) : minRow;
+    if (dst->width != td.width || dst->height != td.height || bpr < minRow || bpr > maxRow || (bpr % bpp) != 0) {
+        return setError(FF_ERR_INVALID_ARG, "Host buffer dimensions or pixel-aligned stride out of [width*bpp, 16384*bpp]");
+    }
+    uint64_t totalBytes = bpr * static_cast<uint64_t>(td.height);
+    if (totalBytes > (2ull * 1024 * 1024 * 1024)) {
+        return setError(FF_ERR_INVALID_ARG, "Host readback exceeds 2 GB surface limit");
+    }
+    bool ok = ctx->device->readbackTexture2D(
+        src_gpu_surface->handle,
+        std::span<uint8_t>(static_cast<uint8_t*>(dst->data), static_cast<size_t>(totalBytes)),
+        static_cast<uint32_t>(bpr));
+    return ok ? FF_OK : setError(FF_ERR_GPU_FAILURE, "readbackTexture2D failed");
+}
+
+ff_status_t ff_session_still_create(ff_context_t ctx,
+                                    uint32_t max_proxy_edge,
+                                    ff_session_still_t* out_session)
+{
+    if (!ctx || !out_session) {
+        return setError(FF_ERR_INVALID_ARG, "ff_session_still_create: null ctx or out_session");
+    }
+    *out_session = nullptr;
+    if (!ctx->pack_state || !ctx->pack_state->render_ctx) {
+        return setError(FF_ERR_NOT_READY, "ff_session_still_create: mount an AssetPack first");
+    }
+    try {
+        auto s = std::make_unique<ff_session_still_s>();
+        s->backend    = ctx->backend;
+        s->device     = ctx->device;
+        s->pack_state = ctx->pack_state;
+        s->session    = std::make_unique<film::session::StillSession>(
+            *s->pack_state->render_ctx, max_proxy_edge ? max_proxy_edge : 1024u);
+        *out_session = s.release();
+        return FF_OK;
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Exception in ff_session_still_create");
+    }
+}
+
+void ff_session_still_destroy(ff_session_still_t session) {
+    delete session;
+}
+
+ff_status_t ff_still_render(ff_session_still_t session,
+                            ff_surface_t input_surface,
+                            uint64_t input_content_hash,
+                            const ff_graph_desc_t* graph,
+                            const ff_roi_rect_t* optional_roi,
+                            ff_surface_t output_surface,
+                            ff_still_render_result_t* out_result)
+{
+    if (!session || !session->session || !input_surface || !output_surface || !graph) {
+        return setError(FF_ERR_INVALID_ARG, "ff_still_render: null argument");
+    }
+    try {
+        film::compute::TextureDesc inDesc{}, outDesc{};
+        ff_status_t vst = validateRenderSurfaces(session->device, input_surface, output_surface, inDesc, outDesc);
+        if (vst != FF_OK) return vst;
+
+        film::session::UnifiedGraphConfig cfg{};
+        std::string err;
+        if (!translateGraph(*graph, cfg, err)) {
+            return setError(FF_ERR_INVALID_ARG, err);
+        }
+        film::graph::RoiRect roi{};
+        if (optional_roi) {
+            roi = {optional_roi->x, optional_roi->y, optional_roi->w, optional_roi->h};
+            if (!roi.empty()) {
+                if (roi.x >= inDesc.width || roi.y >= inDesc.height ||
+                    roi.w > inDesc.width - roi.x || roi.h > inDesc.height - roi.y ||
+                    roi.w > 16384u || roi.h > 16384u ||
+                    roi.w != outDesc.width || roi.h != outDesc.height) {
+                    return setError(FF_ERR_INVALID_ARG, "ff_still_render: ROI out of bounds or mismatched with output_surface");
+                }
+            }
+        }
+        auto rr = session->session->render(input_surface->handle, input_content_hash, cfg,
+                                           output_surface->handle, roi);
+        if (!rr.ok) {
+            return setError(FF_ERR_GPU_FAILURE,
+                            rr.error.empty() ? "StillSession::render failed" : ("StillSession::render failed: " + rr.error));
+        }
+        if (out_result) {
+            out_result->proxy_cache_hit     = rr.proxy_cache_hit ? 1 : 0;
+            out_result->developed_cache_hit = rr.developed_cache_hit ? 1 : 0;
+            out_result->total_gpu_ms        = rr.total_gpu_ms;
+            out_result->solved_exposure_ev  = rr.solved_exposure_ev;
+            for (int c = 0; c < 3; ++c) out_result->proxy_p50_d[c] = rr.canonical_proxy_stats.p50_d[c];
+        }
+        return FF_OK;
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Exception in ff_still_render");
+    }
+}
+
+ff_status_t ff_still_render_external(ff_session_still_t session,
+                                     const ff_external_gpu_surface_t* input_ext,
+                                     uint64_t input_content_hash,
+                                     const ff_graph_desc_t* graph,
+                                     const ff_roi_rect_t* optional_roi,
+                                     const ff_external_gpu_surface_t* output_ext,
+                                     ff_still_render_result_t* out_result)
+{
+    if (!session || !session->device || !input_ext || !output_ext || !graph) {
+        return setError(FF_ERR_INVALID_ARG, "ff_still_render_external: null arg");
+    }
+    ff_surface_t inSurf = nullptr, outSurf = nullptr;
+    ff_status_t st = wrapExternalSurface(session->device, session->backend, input_ext, &inSurf);
+    if (st != FF_OK) return st;
+    st = wrapExternalSurface(session->device, session->backend, output_ext, &outSurf);
+    if (st != FF_OK) {
+        ff_surface_destroy(nullptr, inSurf);
+        return st;
+    }
+    st = ff_still_render(session, inSurf, input_content_hash, graph, optional_roi, outSurf, out_result);
+    ff_surface_destroy(nullptr, outSurf);
+    ff_surface_destroy(nullptr, inSurf);
+    return st;
+}
+
+ff_status_t ff_session_stream_create(ff_context_t ctx, ff_session_stream_t* out_session) {
+    if (!ctx || !out_session) {
+        return setError(FF_ERR_INVALID_ARG, "ff_session_stream_create: null ctx or out_session");
+    }
+    *out_session = nullptr;
+    if (!ctx->pack_state || !ctx->pack_state->render_ctx) {
+        return setError(FF_ERR_NOT_READY, "ff_session_stream_create: mount an AssetPack first");
+    }
+    try {
+        auto s = std::make_unique<ff_session_stream_s>();
+        s->backend    = ctx->backend;
+        s->device     = ctx->device;
+        s->pack_state = ctx->pack_state;
+        s->session    = std::make_unique<film::session::StreamSession>(*s->pack_state->render_ctx);
+        *out_session = s.release();
+        return FF_OK;
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Exception in ff_session_stream_create");
+    }
+}
+
+void ff_session_stream_destroy(ff_session_stream_t session) {
+    delete session;
+}
+
+ff_status_t ff_stream_prepare(ff_session_stream_t session,
+                              uint32_t width,
+                              uint32_t height,
+                              ff_pixel_format_t target_format,
+                              const ff_stream_desc_t* desc)
+{
+    if (!session || !session->session || !desc ||
+        width == 0 || height == 0 || width > 16384u || height > 16384u) {
+        return setError(FF_ERR_INVALID_ARG, "ff_stream_prepare: invalid arg or dimension > 16384");
+    }
+    film::compute::PixelFormat pf{};
+    if (!toPixelFormat(target_format, pf) || !isValidRenderTargetFormat(pf)) {
+        return setError(FF_ERR_INVALID_ARG, "Unsupported or non-renderable target format");
+    }
+    try {
+        film::session::StreamConfig sc{};
+        std::string err;
+        if (!translateStream(*desc, sc, err)) {
+            return setError(FF_ERR_INVALID_ARG, err);
+        }
+        if (session->session->prepare(width, height, pf, sc)) {
+            return FF_OK;
+        }
+        const auto& reason = session->session->lastError();
+        return setError(FF_ERR_GPU_FAILURE,
+                        reason.empty() ? "StreamSession::prepare failed" : ("StreamSession::prepare failed: " + reason));
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Exception in ff_stream_prepare");
+    }
+}
+
+ff_status_t ff_stream_render(ff_session_stream_t session,
+                             ff_surface_t input_surface,
+                             const ff_stream_desc_t* desc,
+                             ff_surface_t output_surface,
+                             ff_stream_frame_result_t* out_result)
+{
+    if (!session || !session->session || !input_surface || !output_surface || !desc) {
+        return setError(FF_ERR_INVALID_ARG, "ff_stream_render: invalid arg");
+    }
+    try {
+        if (!session->session->isPrepared()) {
+            return setError(FF_ERR_NOT_READY, "ff_stream_render: stream session is not prepared");
+        }
+        film::compute::TextureDesc inDesc{}, outDesc{};
+        ff_status_t vst = validateRenderSurfaces(session->device, input_surface, output_surface, inDesc, outDesc);
+        if (vst != FF_OK) return vst;
+        if (inDesc.width  != session->session->preparedWidth()  ||
+            inDesc.height != session->session->preparedHeight() ||
+            outDesc.width != session->session->preparedWidth()  ||
+            outDesc.height != session->session->preparedHeight() ||
+            outDesc.format != session->session->preparedTargetFormat()) {
+            return setError(FF_ERR_INVALID_ARG, "ff_stream_render: surface dimensions or target format do not match prepared stream");
+        }
+
+        film::session::StreamConfig sc{};
+        std::string err;
+        if (!translateStream(*desc, sc, err)) {
+            return setError(FF_ERR_INVALID_ARG, err);
+        }
+        auto fr = session->session->renderFrame(input_surface->handle, sc, output_surface->handle);
+        if (!fr.ok) {
+            return setError(FF_ERR_GPU_FAILURE,
+                            fr.error.empty() ? "StreamSession::renderFrame failed" : ("StreamSession::renderFrame failed: " + fr.error));
+        }
+        if (out_result) {
+            out_result->frame_index        = fr.frame_index;
+            out_result->ring_slot          = fr.ring_slot;
+            out_result->effective_seed     = fr.effective_seed;
+            out_result->gpu_ms             = fr.gpu_ms;
+            out_result->smoothed_ev_offset = fr.smoothed_ev_offset;
+            for (int c = 0; c < 3; ++c) out_result->ema_p50_d[c] = fr.ema_stats.p50_d[c];
+        }
+        return FF_OK;
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Exception in ff_stream_render");
+    }
+}
+
+void ff_context_trim_memory(ff_context_t ctx) {
+    if (!ctx) return;
+    if (ctx->pack_state && ctx->pack_state->render_ctx) {
+        ctx->pack_state->render_ctx->runtime().clearDevelopedCache();
+        ctx->pack_state->render_ctx->runtime().transientPool().purge();
+    }
+    if (ctx->device) {
+        ctx->device->trimScratch();
+    }
+}
+
+int32_t ff_pack_has_stock(ff_context_t ctx, const char* stock_id) {
+    if (!ctx || !stock_id || !ctx->pack_state || !ctx->pack_state->render_ctx) return 0;
+    return ctx->pack_state->render_ctx->pack().resolveFilmStock(stock_id).has_value() ? 1 : 0;
+}
+
+int32_t ff_pack_has_print(ff_context_t ctx, const char* print_id) {
+    if (!ctx || !print_id || !ctx->pack_state || !ctx->pack_state->render_ctx) return 0;
+    return ctx->pack_state->render_ctx->pack().resolveTransmissionPrint(print_id).has_value() ? 1 : 0;
+}
+
+int32_t ff_pack_has_paper(ff_context_t ctx, const char* paper_id) {
+    if (!ctx || !paper_id || !ctx->pack_state || !ctx->pack_state->render_ctx) return 0;
+    return ctx->pack_state->render_ctx->pack().resolveReflectionPaper(paper_id).has_value() ? 1 : 0;
+}
+
+ff_status_t ff_stream_render_external(ff_session_stream_t session,
+                                      const ff_external_gpu_surface_t* input_ext,
+                                      const ff_stream_desc_t* desc,
+                                      const ff_external_gpu_surface_t* output_ext,
+                                      ff_stream_frame_result_t* out_result)
+{
+    if (!session || !session->device || !input_ext || !output_ext || !desc) {
+        return setError(FF_ERR_INVALID_ARG, "ff_stream_render_external: null arg");
+    }
+    ff_surface_t inSurf = nullptr, outSurf = nullptr;
+    ff_status_t st = wrapExternalSurface(session->device, session->backend, input_ext, &inSurf);
+    if (st != FF_OK) return st;
+    st = wrapExternalSurface(session->device, session->backend, output_ext, &outSurf);
+    if (st != FF_OK) {
+        ff_surface_destroy(nullptr, inSurf);
+        return st;
+    }
+    st = ff_stream_render(session, inSurf, desc, outSurf, out_result);
+    ff_surface_destroy(nullptr, outSurf);
+    ff_surface_destroy(nullptr, inSurf);
+    return st;
+}
+
+ff_status_t ff_stream_render_metal_buffers(ff_session_stream_t session,
+                                           const ff_ofx_metal_buffer_io_t* io,
+                                           const ff_stream_desc_t* desc,
+                                           ff_stream_frame_result_t* out_result)
+{
+    if (!session || !session->session || !io || !io->src_mtl_buffer || !io->dst_mtl_buffer || !desc) {
+        return setError(FF_ERR_INVALID_ARG, "ff_stream_render_metal_buffers: invalid arg");
+    }
+    try {
+        if (!session->session->isPrepared()) {
+            return setError(FF_ERR_NOT_READY, "ff_stream_render_metal_buffers: stream session not prepared");
+        }
+        film::session::StreamConfig sc{};
+        std::string err;
+        if (!translateStream(*desc, sc, err)) {
+            return setError(FF_ERR_INVALID_ARG, err);
+        }
+        auto fr = session->session->renderMetalBuffers(
+            io->external_mtl_queue,
+            io->src_mtl_buffer, io->src_row_stride_bytes,
+            io->dst_mtl_buffer, io->dst_row_stride_bytes,
+            io->flip_y != 0,
+            io->input_transfer_mode, io->input_mat3x3,
+            io->output_transfer_mode, io->output_mat3x3,
+            io->wait_for_completion != 0,
+            sc);
+        if (!fr.ok) {
+            return setError(FF_ERR_GPU_FAILURE,
+                            fr.error.empty() ? "StreamSession::renderMetalBuffers failed"
+                                             : ("StreamSession::renderMetalBuffers failed: " + fr.error));
+        }
+        if (out_result) {
+            out_result->frame_index        = fr.frame_index;
+            out_result->ring_slot          = fr.ring_slot;
+            out_result->effective_seed     = fr.effective_seed;
+            out_result->gpu_ms             = fr.gpu_ms;
+            out_result->smoothed_ev_offset = fr.smoothed_ev_offset;
+            for (int c = 0; c < 3; ++c) out_result->ema_p50_d[c] = fr.ema_stats.p50_d[c];
+        }
+        return FF_OK;
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Exception in ff_stream_render_metal_buffers");
+    }
+}
+
+} // extern "C"

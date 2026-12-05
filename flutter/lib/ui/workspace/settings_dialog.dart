@@ -72,7 +72,27 @@ class _SettingsDialogState extends State<SettingsDialog> {
     final editor = widget.editor;
     final suggestion = editor.filmSuggestion;
     final learned = suggestion.learned == null || suggestion.learned! > 0;
+    final engines = editor.renderEngines;
     return [
+      if (engines.length > 1) ...[
+        const PaneHeading('Render Engine'),
+        _SettingPicker(
+          label: 'Engine',
+          setting: 'renderEngine',
+          settings: _settings,
+          options: [
+            for (final e in engines)
+              PickerOption(e['id'] as String, e['label'] as String),
+          ],
+          onSet: (id) {
+            if (id != null) editor.setRenderEngine(id).ignore();
+          },
+        ),
+        PaneNote(
+          '${editor.backendName != null ? 'Active backend: ${editor.backendName}. ' : ''}'
+          'Runs strictly on the selected engine with no automatic fallback when Slang GPU is active.',
+        ),
+      ],
       const PaneHeading('New Photos'),
       _SettingPicker(
         label: 'Starting Film',
@@ -138,6 +158,10 @@ class _SettingsDialogState extends State<SettingsDialog> {
         onCancel: close,
         onPrimary: () {
           _settings.resetAll();
+          final defaultEngine = AppSettings.defaults['renderEngine'] as String?;
+          if (defaultEngine != null && widget.editor.renderEngines.length > 1) {
+            widget.editor.setRenderEngine(defaultEngine).ignore();
+          }
           close();
         },
       ),

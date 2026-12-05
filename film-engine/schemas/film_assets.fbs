@@ -1,0 +1,136 @@
+// Canonical Composable Physical Asset Schema for the Modular Film Simulation Engine (v4.2)
+// Compiled offline via `flatc` into zero-copy mmap-ready `.ffpack` binaries.
+namespace film.assets;
+
+enum Polarity     : ubyte { Negative = 0, Positive = 1 }
+enum LayerKind    : ubyte { Blue = 0, Green = 1, Red = 2, Donor = 3, Mono = 4 }
+enum DensityBasis : ubyte { AnalyticalNet = 0, StatusM = 1, StatusA = 2, VisualDiffuse = 3 }
+
+table PlanckianSpec { kelvin: float; }
+table GaussianSpec  { center_nm: float; fwhm_nm: float; peak: float = 1.0; }
+table SampledSpec   { start_nm: float = 380.0; step_nm: float = 5.0; values: [float]; } // Signed allowed for coupler depletion
+union SpectralSource { PlanckianSpec, GaussianSpec, SampledSpec }
+table SpectralCurve { source: SpectralSource; }
+
+table CurvePoint { log_h: float; density: float; }
+table CharacteristicCurve {
+    layer: LayerKind;
+    basis: DensityBasis = AnalyticalNet; // Base-aware Status M / Status A / Visual / Analytical unmixing
+    points: [CurvePoint];
+    toe_slope: float = 0.0;
+    shoulder_slope: float = 0.0;
+}
+
+table DevelopmentCondition {
+    push_pull_stops: float = 0.0;
+    curves: [CharacteristicCurve];
+    dir_matrix_3x3: [float];       // Row-major 9 floats (empty = no DIR coupling)
+    adjacency_radius_mm: float = 0.0;
+    dir_release_kappa: [float];    // Optional 3-channel QDI-Hill release kappa (empty = [1,1,1] linear)
+    dir_release_gamma: [float];    // Optional 3-channel QDI-Hill release exponent gamma (empty = [1,1,1])
+}
+
+table DyeSet {
+    id: string (key);
+    polarity: Polarity = Negative;
+    unit_dyes: [SpectralCurve];    // Net (dye - depleted coupler), normalized peak absorbance = 1.0 D
+    silver_spectrum: SpectralCurve;// Optional 4th-channel bleach-bypass metallic silver spectrum
+    mask_headroom_d: [float];      // Used strictly inside Developer aging model (not carried in FilmMaterial)
+    callier_q: [float];            // Specular-to-diffuse Callier factor Q_k >= 1.0
+}
+
+table BaseSupport {
+    id: string (key);
+    base_mask_spectrum: SpectralCurve; // D_base(lambda): base + orange mask + spent fog
+    thickness_um: float = 125.0;
+    refractive_index: float = 1.50;
+    backing_absorber: SpectralCurve;
+    haze_sigma_mm: float = 0.0;
+}
+
+table OpticalStack {
+    id: string (key);
+    emulsion_depths_um: [float];
+    mtf_sigma_mm: [float];
+    halo_components_mm: [float];
+    halo_weights: [float];
+}
+
+table Sensitometry {
+    id: string (key);
+    iso: float = 100.0;
+    reference_illuminant_kelvin: float = 5500.0; // e.g. 3200K tungsten, 5500K/6500K daylight
+    spectral_sensitivities: [SpectralCurve];     // 3 (R,G,B) for color or 1 for monochrome
+    conditions: [DevelopmentCondition];
+    reciprocity_threshold_s: float = 1.0;
+    reciprocity_exponent: float = 1.0;
+}
+
+table Granularity {
+    id: string (key);
+    rms_at_d1: float = 0.0;              // Published visual diffuse RMS at 48 um aperture
+    clump_radius_mm: float = 0.004;
+    mottle_share: float = 0.0;
+    mottle_radius_ratio: float = 4.0;
+    luma_corr_share: float = 0.60;       // Shared-luma variance fraction rho in [0, 1)
+    layer_weights: [float];              // Relative per-layer granularity multipliers [w_C, w_M, w_Y]
+    density_response_curve: [CurvePoint];
+}
+
+table FilmStockRecipe {
+    id: string (key);
+    display_name: string;
+    dye_set_id: string;
+    base_support_id: string;
+    optical_stack_id: string;
+    sensitometry_id: string;
+    granularity_id: string;
+    default_gauge_mm_w: float = 36.0;
+    default_gauge_mm_h: float = 24.0;
+}
+
+// Each emulsion component of a reflection paper (1 for graded/color RA-4, 2+ for B&W variable-contrast)
+table PaperEmulsionComponent {
+    name: string;                        // e.g. "color_rgb", "vc_soft_green", "vc_hard_blue"
+    spectral_sensitivities: [SpectralCurve];
+    curves: [CharacteristicCurve];       // Evaluated after linear exposure sum H_total
+}
+
+table ReflectionPaperRecipe {
+    id: string (key);
+    display_name: string;
+    dye_set_id: string;
+    substrate_reflectance: SpectralCurve;
+    emulsion_components: [PaperEmulsionComponent];
+    paper_mtf_sigma_mm: float = 0.0;
+}
+
+// Transmissive cinema release & optical intermediate stocks (full generation loss)
+table TransmissionPrintRecipe {
+    id: string (key);
+    display_name: string;
+    is_intermediate: bool = false;
+    dye_set_id: string;
+    base_support_id: string;
+    optical_stack_id: string;
+    sensitometry_id: string;
+    granularity_id: string;
+    timing_offset_logh: [float];         // Optional nominal LAD calibration bias [R, G, B]
+    nominal_lad_status_a: [float];       // Optional gross Status A LAD aim [R, G, B] (e.g. [1.09, 1.06, 1.03])
+}
+
+table AssetPack {
+    schema_version: uint32 = 1;
+    dye_sets: [DyeSet];
+    base_supports: [BaseSupport];
+    optical_stacks: [OpticalStack];
+    sensitometries: [Sensitometry];
+    granularities: [Granularity];
+    film_stocks: [FilmStockRecipe];
+    reflection_papers: [ReflectionPaperRecipe];
+    transmission_prints: [TransmissionPrintRecipe];
+}
+
+root_type AssetPack;
+file_identifier "FFPK";
+file_extension "ffpack";

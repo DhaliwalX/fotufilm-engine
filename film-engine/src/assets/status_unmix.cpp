@@ -1,0 +1,305 @@
+#include "film/assets/status_unmix.hpp"
+#include "film/assets/spectral.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace film::assets {
+
+namespace {
+
+constexpr double kLn10 = 2.30258509299404568402;
+
+bool solve3x3(const double A[3][3], const double b[3], double x[3]) noexcept {
+    double det = A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1])
+               - A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0])
+               + A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
+    if (std::abs(det) < 1e-24) return false;
+    double inv = 1.0 / det;
+    x[0] = (b[0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1])
+          - A[0][1] * (b[1] * A[2][2] - A[1][2] * b[2])
+          + A[0][2] * (b[1] * A[2][1] - A[1][1] * b[2])) * inv;
+    x[1] = (A[0][0] * (b[1] * A[2][2] - A[1][2] * b[2])
+          - b[0] * (A[1][0] * A[2][2] - A[1][2] * A[2][0])
+          + A[0][2] * (A[1][0] * b[2] - b[1] * A[2][0])) * inv;
+    x[2] = (A[0][0] * (A[1][1] * b[2] - b[1] * A[2][1])
+          - A[0][1] * (A[1][0] * b[2] - b[1] * A[2][0])
+          + b[0] * (A[1][0] * A[2][1] - A[1][1] * A[2][0])) * inv;
+    return true;
+}
+
+// Active-set constrained 3-variable quadratic subproblem:
+//   min_{x >= 0}  0.5 * || J * x - rhs ||^2 + 0.5 * reg * || x - cur ||^2
+// Checks unconstrained solution first; if any component < 0, evaluates all 7 non-empty active faces/edges/origin.
+std::array<double, 3> solveConstrainedLS(const std::array<std::array<double, 3>, 3>& J,
+                                         const std::array<double, 3>& rhs,
+                                         const std::array<double, 3>& cur,
+                                         double reg,
+                                         bool allow_negative) noexcept
+{
+    double N[3][3] = {};
+    double g[3]    = {};
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            double s = 0.0;
+            for (int k = 0; k < 3; ++k) s += J[k][r] * J[k][c];
+            N[r][c] = s + ((r == c) ? reg : 0.0);
+        }
+        double sr = 0.0;
+        for (int k = 0; k < 3; ++k) sr += J[k][r] * rhs[k];
+        g[r] = sr + reg * cur[r];
+    }
+
+    auto evalObj = [&](const std::array<double, 3>& x) {
+        double e = 0.0;
+        for (int k = 0; k < 3; ++k) {
+            double r = J[k][0] * x[0] + J[k][1] * x[1] + J[k][2] * x[2] - rhs[k];
+            e += r * r;
+        }
+        for (int c = 0; c < 3; ++c) {
+            double dc = x[c] - cur[c];
+            e += reg * dc * dc;
+        }
+        return e;
+    };
+
+    double full[3] = {};
+    if (solve3x3(N, g, full)) {
+        if (allow_negative || (full[0] >= 0.0 && full[1] >= 0.0 && full[2] >= 0.0)) {
+            return {full[0], full[1], full[2]};
+        }
+    }
+
+    // Active-set enumeration over all 7 boundary faces/edges/origin (mask bit i == 1 means variable i is free >= 0)
+    std::array<double, 3> best = {0.0, 0.0, 0.0};
+    double bestObj = evalObj(best);
+
+    for (int mask = 1; mask < 7; ++mask) {
+        int freeIdx[3];
+        int nf = 0;
+        for (int i = 0; i < 3; ++i)
+            if (mask & (1 << i)) freeIdx[nf++] = i;
+
+        std::array<double, 3> cand = {0.0, 0.0, 0.0};
+        bool ok = false;
+        if (nf == 1) {
+            int i = freeIdx[0];
+            if (N[i][i] > 1e-24) {
+                cand[i] = g[i] / N[i][i];
+                ok = (cand[i] >= 0.0);
+            }
+        } else if (nf == 2) {
+            int i = freeIdx[0], j = freeIdx[1];
+            double det = N[i][i] * N[j][j] - N[i][j] * N[j][i];
+            if (std::abs(det) > 1e-24) {
+                cand[i] = ( N[j][j] * g[i] - N[i][j] * g[j]) / det;
+                cand[j] = (-N[j][i] * g[i] + N[i][i] * g[j]) / det;
+                ok = (cand[i] >= 0.0 && cand[j] >= 0.0);
+            }
+        }
+        if (ok) {
+            double obj = evalObj(cand);
+            if (obj < bestObj) {
+                bestObj = obj;
+                best = cand;
+            }
+        }
+    }
+    return best;
+}
+
+} // namespace
+
+BaseAwareDyeUnmixer::BaseAwareDyeUnmixer(const std::array<Spectrum81, 3>& unit_dyes,
+                                         const Spectrum81& base_mask,
+                                         const std::array<Spectrum81, 3>& filter_weights)
+{
+    for (size_t i = 0; i < core::kSpectralBands; ++i) {
+        base_[i] = static_cast<double>(base_mask[i]);
+        for (int c = 0; c < 3; ++c) {
+            dyes_[c][i] = static_cast<double>(unit_dyes[c][i]);
+        }
+    }
+    for (int c = 0; c < 3; ++c) {
+        double sum = 0.0;
+        for (size_t i = 0; i < core::kSpectralBands; ++i) sum += static_cast<double>(filter_weights[c][i]);
+        double inv = (sum > 1e-18) ? (1.0 / sum) : 0.0;
+        for (size_t i = 0; i < core::kSpectralBands; ++i) {
+            weights_[c][i] = static_cast<double>(filter_weights[c][i]) * inv;
+        }
+    }
+    base_integral_d_ = forwardGrossDensity({0.0, 0.0, 0.0});
+}
+
+BaseAwareDyeUnmixer BaseAwareDyeUnmixer::forBasis(const std::array<Spectrum81, 3>& unit_dyes,
+                                                  const Spectrum81& base_mask,
+                                                  IntegralBasis basis)
+{
+    if (basis == IntegralBasis::StatusA) {
+        return BaseAwareDyeUnmixer(unit_dyes, base_mask, isoStatusAWeights());
+    }
+    if (basis == IntegralBasis::VisualDiffuse) {
+        const auto& v = visualDiffuseWeights();
+        return BaseAwareDyeUnmixer(unit_dyes, base_mask, {v, v, v});
+    }
+    return BaseAwareDyeUnmixer(unit_dyes, base_mask, isoStatusMWeights());
+}
+
+void BaseAwareDyeUnmixer::evalWithJacobian(const std::array<double, 3>& d,
+                                           std::array<double, 3>& out_gross_d,
+                                           std::array<std::array<double, 3>, 3>& out_jac) const noexcept
+{
+    double sum[3] = {0.0, 0.0, 0.0};
+    double num[3][3] = {};
+    for (size_t i = 0; i < core::kSpectralBands; ++i) {
+        double total_d = base_[i] + d[0] * dyes_[0][i] + d[1] * dyes_[1][i] + d[2] * dyes_[2][i];
+        double T = std::exp(-total_d * kLn10);
+        for (int c = 0; c < 3; ++c) {
+            double wt = weights_[c][i] * T;
+            sum[c] += wt;
+            num[c][0] += wt * dyes_[0][i];
+            num[c][1] += wt * dyes_[1][i];
+            num[c][2] += wt * dyes_[2][i];
+        }
+    }
+    for (int c = 0; c < 3; ++c) {
+        double s = std::max(sum[c], 1e-30);
+        out_gross_d[c] = -std::log10(s);
+        double invS = 1.0 / s;
+        for (int k = 0; k < 3; ++k) {
+            // Exact derivative: d/dd_k [ -log10(sum W_c * 10^(-D_base - sum d_m eps_m)) ] = (sum W_c T eps_k) / (sum W_c T)
+            out_jac[c][k] = num[c][k] * invS;
+        }
+    }
+}
+
+std::array<double, 3> BaseAwareDyeUnmixer::forwardGrossDensity(const std::array<double, 3>& net_d) const noexcept {
+    std::array<double, 3> out{};
+    std::array<std::array<double, 3>, 3> jac{};
+    evalWithJacobian(net_d, out, jac);
+    return out;
+}
+
+std::array<double, 3> BaseAwareDyeUnmixer::forwardNetDensity(const std::array<double, 3>& net_d) const noexcept {
+    auto g = forwardGrossDensity(net_d);
+    return { g[0] - base_integral_d_[0], g[1] - base_integral_d_[1], g[2] - base_integral_d_[2] };
+}
+
+UnmixResult BaseAwareDyeUnmixer::unmixNetDensity(const std::array<double, 3>& target_net_integral_d,
+                                                 bool allow_negative_d,
+                                                 const std::array<double, 3>* initial_guess) const noexcept
+{
+    std::array<double, 3> target_gross = {
+        base_integral_d_[0] + target_net_integral_d[0],
+        base_integral_d_[1] + target_net_integral_d[1],
+        base_integral_d_[2] + target_net_integral_d[2]
+    };
+    return unmixGrossDensity(target_gross, allow_negative_d, initial_guess);
+}
+
+UnmixResult BaseAwareDyeUnmixer::unmixGrossDensity(const std::array<double, 3>& target_gross_integral_d,
+                                                   bool allow_negative_d,
+                                                   const std::array<double, 3>* initial_guess) const noexcept
+{
+    std::array<double, 3> d = {0.0, 0.0, 0.0};
+    if (initial_guess) {
+        for (int c = 0; c < 3; ++c) {
+            d[c] = allow_negative_d ? (*initial_guess)[c] : std::max((*initial_guess)[c], 0.0);
+        }
+    }
+    std::array<double, 3> cur_d{};
+    std::array<std::array<double, 3>, 3> J{};
+    int iter = 0;
+    constexpr double kTol = 1e-10;
+    constexpr double kReg = 1e-10;
+
+    for (; iter < 40; ++iter) {
+        evalWithJacobian(d, cur_d, J);
+        std::array<double, 3> res = {
+            cur_d[0] - target_gross_integral_d[0],
+            cur_d[1] - target_gross_integral_d[1],
+            cur_d[2] - target_gross_integral_d[2]
+        };
+        double maxRes = std::max({std::abs(res[0]), std::abs(res[1]), std::abs(res[2])});
+        if (maxRes < kTol) {
+            return {d, maxRes, iter};
+        }
+
+        // Linearized target: J * x_next ~= J * d - res
+        std::array<double, 3> rhs = {
+            J[0][0] * d[0] + J[0][1] * d[1] + J[0][2] * d[2] - res[0],
+            J[1][0] * d[0] + J[1][1] * d[1] + J[1][2] * d[2] - res[1],
+            J[2][0] * d[0] + J[2][1] * d[1] + J[2][2] * d[2] - res[2]
+        };
+        auto cand = solveConstrainedLS(J, rhs, d, kReg, allow_negative_d);
+        std::array<double, 3> step = { cand[0] - d[0], cand[1] - d[1], cand[2] - d[2] };
+        double maxStep = std::max({std::abs(step[0]), std::abs(step[1]), std::abs(step[2])});
+        if (maxStep < 1e-11) {
+            return {d, maxRes, iter};
+        }
+
+        double curErr2 = res[0] * res[0] + res[1] * res[1] + res[2] * res[2];
+        double alpha = 1.0;
+        bool accepted = false;
+        for (int ls = 0; ls < 16; ++ls) {
+            std::array<double, 3> trial = { d[0] + alpha * step[0], d[1] + alpha * step[1], d[2] + alpha * step[2] };
+            auto td = forwardGrossDensity(trial);
+            double r0 = td[0] - target_gross_integral_d[0];
+            double r1 = td[1] - target_gross_integral_d[1];
+            double r2 = td[2] - target_gross_integral_d[2];
+            double err2 = r0 * r0 + r1 * r1 + r2 * r2;
+            if (err2 < curErr2) {
+                d = trial;
+                accepted = true;
+                break;
+            }
+            alpha *= 0.5;
+        }
+        if (!accepted) break;
+    }
+
+    auto final_d = forwardGrossDensity(d);
+    double maxRes = std::max({
+        std::abs(final_d[0] - target_gross_integral_d[0]),
+        std::abs(final_d[1] - target_gross_integral_d[1]),
+        std::abs(final_d[2] - target_gross_integral_d[2])
+    });
+    return {d, maxRes, iter};
+}
+
+double unmixMonoVisualDensity(const Spectrum81& unit_silver,
+                              const Spectrum81& base_mask,
+                              double target_net_visual_d) noexcept
+{
+    if (target_net_visual_d <= 0.0) return 0.0;
+    const auto& W = visualDiffuseWeights();
+    auto evalGross = [&](double d) {
+        double s = 0.0;
+        for (size_t i = 0; i < core::kSpectralBands; ++i) {
+            double total_d = static_cast<double>(base_mask[i]) + d * static_cast<double>(unit_silver[i]);
+            s += static_cast<double>(W[i]) * std::exp(-total_d * kLn10);
+        }
+        return -std::log10(std::max(s, 1e-30));
+    };
+    double targetGross = evalGross(0.0) + target_net_visual_d;
+    double d = target_net_visual_d;
+    for (int iter = 0; iter < 30; ++iter) {
+        double s = 0.0, num = 0.0;
+        for (size_t i = 0; i < core::kSpectralBands; ++i) {
+            double total_d = static_cast<double>(base_mask[i]) + d * static_cast<double>(unit_silver[i]);
+            double wt = static_cast<double>(W[i]) * std::exp(-total_d * kLn10);
+            s += wt;
+            num += wt * static_cast<double>(unit_silver[i]);
+        }
+        double cur = -std::log10(std::max(s, 1e-30));
+        double res = cur - targetGross;
+        if (std::abs(res) < 1e-11) break;
+        double slope = num / std::max(s, 1e-30);
+        if (slope < 1e-12) break;
+        d = std::max(0.0, d - res / slope);
+    }
+    return d;
+}
+
+} // namespace film::assets

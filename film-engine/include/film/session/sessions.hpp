@@ -1,0 +1,431 @@
+#pragma once
+// Phase 3 Runtime Lifecycle: RenderContext & Typed Sessions (StillSession, RollSession, StreamSession).
+// Implements §10 of the Modular Film Simulation Engine architecture:
+//   - RenderContext: single shared GPU device, mounted AssetPack, LUT cache, transient pool, and all pipelines
+//   - StillSession:  canonical full-frame proxy (<= 1024 px) FilmStats shared identically between preview/ROI/export
+//                    + scale+ROI content-hashed DevelopedFilm cache + unified Sim/Scan -> All 5 Mediums + Lens/Finishing
+//   - RollSession:   Pass-1 cross-frame RollCalibration & roll-median FilmStats; Pass-2 roll-consistent frame printing
+//   - StreamSession: pre-allocated GPU ring buffers (ZERO steady-state GPU texture/buffer allocs per frame!),
+//                    temporal EMA FilmStats smoothing, and deterministic monotonic frame_seed advancement.
+
+#include "film/assets/pack_loader.hpp"
+#include "film/compute/backend.hpp"
+#include "film/core/stats_and_solvers.hpp"
+#include "film/core/types.hpp"
+#include "film/finishing/film_finishing.hpp"
+#include "film/graph/render_graph.hpp"
+#include "film/lens/film_lens.hpp"
+#include "film/print/optical_print.hpp"
+#include "film/scanner/film_scanner.hpp"
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace film::session {
+
+enum class ProducerKind : uint8_t {
+    Simulate = 0, // SceneLinear Rec.2020 -> [optional FilmLens] -> FilmSimulator -> DevelopedFilm (KnownCalibrated)
+    Scan     = 1, // Linear physical scan -> FilmScanner -> DevelopedFilm (UnknownUncalibrated)
+};
+
+enum class SessionMediumKind : uint8_t {
+    DirectView           = 0,
+    DigitalOutput        = 1,
+    TransmissionPrint    = 2,
+    ReflectionPaperColor = 3,
+    ReflectionPaperVC    = 4,
+};
+
+struct UnifiedGraphConfig {
+    ProducerKind                 producer = ProducerKind::Simulate;
+    lens::FilmLensConfig         lens{};      // Optional pre-gate lens pipeline (Simulate mode)
+    graph::FilmSimulateParams    simulate{};  // Used when producer == Simulate
+    scanner::ScannerConfig       scanner{};   // Used when producer == Scan
+
+    SessionMediumKind                 medium = SessionMediumKind::DirectView;
+    graph::DirectViewControls         direct_view{};
+    graph::DigitalOutputControls      digital_output{};
+    print::TransmissionPrintConfig    transmission_print{};
+    print::ReflectionPaperColorConfig paper_color{};
+    print::ReflectionPaperVcConfig    paper_vc{};
+    std::vector<print::VcEnlargerPassConfig> vc_passes{};
+
+    bool                         auto_expose = false; // Uses OutputSolvers::solveAutoExposure on canonical proxy FilmStats
+    graph::OutputGradeControls   output_grade{};
+    graph::OutputEffectsControls output_effects{};
+    graph::DisplayControls       display{};
+    finishing::FilmFinishingConfig finishing{};
+};
+
+// Shared process-level GPU runtime hub borrowed by all sessions
+class RenderContext {
+public:
+    RenderContext(std::unique_ptr<compute::IGpuDevice> device,
+                  assets::AssetPackView pack,
+                  size_t lut_cache_entries = 16,
+                  uint64_t transient_pool_budget_bytes = 96ull * 1024 * 1024);
+
+    // Non-owning device constructor for callers that manage IGpuDevice lifetime externally
+    RenderContext(compute::IGpuDevice& device,
+                  assets::AssetPackView pack,
+                  size_t lut_cache_entries = 16,
+                  uint64_t transient_pool_budget_bytes = 96ull * 1024 * 1024);
+
+    ~RenderContext() = default;
+    RenderContext(const RenderContext&) = delete;
+    RenderContext& operator=(const RenderContext&) = delete;
+
+    bool prewarmAllPipelines(bool fail_on_archive_miss = false);
+
+    compute::IGpuDevice&            device() noexcept { return device_; }
+    const assets::AssetPackView&    pack() const noexcept { return pack_; }
+    graph::FilmEngineRuntime&       runtime() noexcept { return runtime_; }
+    print::OpticalPrintPipeline&    printPipeline() noexcept { return print_pipe_; }
+    scanner::FilmScanner&           scannerPipeline() noexcept { return scanner_; }
+    lens::FilmLensPipeline&         lensPipeline() noexcept { return lens_pipe_; }
+    finishing::FilmFinishingPipeline& finishingPipeline() noexcept { return finish_pipe_; }
+
+private:
+    std::unique_ptr<compute::IGpuDevice> owned_device_;
+    compute::IGpuDevice&                 device_;
+    assets::AssetPackView                pack_;
+    graph::FilmEngineRuntime             runtime_;
+    print::OpticalPrintPipeline          print_pipe_;
+    scanner::FilmScanner                 scanner_;
+    lens::FilmLensPipeline               lens_pipe_;
+    finishing::FilmFinishingPipeline     finish_pipe_;
+};
+
+// ============================================================================
+// StillSession: Canonical Full-Frame Proxy FilmStats + Scale/ROI Cache
+// ============================================================================
+struct StillRenderResult {
+    bool                 ok                    = false;
+    bool                 proxy_cache_hit       = false;
+    bool                 developed_cache_hit   = false;
+    double               total_gpu_ms          = 0.0;
+    float                solved_exposure_ev    = 0.0f;
+    core::FilmStats      canonical_proxy_stats{};
+    core::DevelopedFilm  developed{}; // Non-owning reference valid until next upstream cache invalidation
+    std::string          error;       // Non-empty diagnostic reason when ok == false
+};
+
+class StillSession {
+public:
+    explicit StillSession(RenderContext& ctx, uint32_t max_proxy_edge = 1024);
+    ~StillSession();
+
+    StillSession(const StillSession&) = delete;
+    StillSession& operator=(const StillSession&) = delete;
+
+    // Render any full frame, preview scale, or zoomed 1:1 ROI while sharing identical canonical proxy FilmStats.
+    StillRenderResult render(compute::GpuTextureHandle input_tex,
+                             uint64_t input_content_hash,
+                             const UnifiedGraphConfig& graph,
+                             compute::GpuTextureHandle target_tex,
+                             graph::RoiRect optional_roi = {});
+
+    // Explicitly access the cached canonical full-frame proxy FilmStats (valid after first render)
+    const core::FilmStats& canonicalProxyStats() const noexcept { return proxy_stats_; }
+    void invalidateCache();
+
+private:
+    bool ensureCanonicalProxy(compute::GpuTextureHandle input_tex,
+                              uint64_t input_content_hash,
+                              const UnifiedGraphConfig& graph,
+                              bool& out_hit,
+                              double& accum_gpu_ms);
+
+    bool ensureDevelopedForTarget(compute::GpuTextureHandle input_tex,
+                                  uint64_t input_content_hash,
+                                  const UnifiedGraphConfig& graph,
+                                  uint32_t target_w,
+                                  uint32_t target_h,
+                                  graph::RoiRect roi,
+                                  bool& out_hit,
+                                  double& accum_gpu_ms);
+
+    bool deliverDeveloped(const core::DevelopedFilm& dev,
+                          const UnifiedGraphConfig& graph,
+                          float solved_ev,
+                          const std::array<float, 3>& digital_auto_shift,
+                          compute::GpuTextureHandle target_tex,
+                          graph::RoiRect roi,
+                          uint32_t full_w,
+                          uint32_t full_h,
+                          double& accum_gpu_ms);
+
+    RenderContext&       ctx_;
+    uint32_t             max_proxy_edge_ = 1024;
+
+    uint64_t             proxy_key_ = 0;
+    core::FilmStats      proxy_stats_{};
+    std::shared_ptr<const core::FilmMaterial> proxy_mat_;
+    core::ExposureReference proxy_exp_ref_ = core::ExposureReference::KnownCalibrated;
+
+    uint64_t             dev_key_ = 0;
+    uint32_t             dev_apron_x_ = 0;
+    uint32_t             dev_apron_y_ = 0;
+    compute::GpuTextureHandle owned_dev_tex_{}; // Always owned exclusively by this StillSession!
+    core::DevelopedFilm  cached_dev_{};
+};
+
+// ============================================================================
+// RollSession: Pass-1 Cross-Frame RollCalibration + Pass-2 Roll-Consistent Print
+// ============================================================================
+struct RollFrameInput {
+    compute::GpuTextureHandle input_tex;
+    uint64_t                  content_hash = 0;
+    // Optional pre-measured clear rebate RGB & stray light per frame (for physical negative rolls)
+    bool                      has_border_sample = false;
+    std::array<float, 3>      border_rgb{1.0f, 1.0f, 1.0f};
+    std::array<float, 3>      stray_light_rgb{0.0f, 0.0f, 0.0f};
+};
+
+struct RollCalibration {
+    bool                 valid                = false;
+    uint32_t             frame_count          = 0;
+    core::FilmStats      roll_median_stats{};
+    std::array<float, 3> median_border_rgb{1.0f, 1.0f, 1.0f};
+    std::array<float, 3> median_stray_light_rgb{0.0f, 0.0f, 0.0f};
+    float                roll_exposure_ev     = 0.0f;
+    std::vector<core::FilmStats> per_frame_stats;
+};
+
+class RollSession {
+public:
+    explicit RollSession(RenderContext& ctx);
+    ~RollSession() = default;
+
+    // Pass 1: Analyze all frames in a roll and build a robust median RollCalibration
+    RollCalibration analyzeRoll(std::span<const RollFrameInput> frames,
+                                const UnifiedGraphConfig& base_graph);
+
+    // Pass 2: Render any frame on the roll anchored to the roll-wide RollCalibration & roll_exposure_ev
+    StillRenderResult renderFrame(const RollFrameInput& frame,
+                                  const UnifiedGraphConfig& base_graph,
+                                  compute::GpuTextureHandle target_tex,
+                                  graph::RoiRect optional_roi = {});
+
+    const RollCalibration& calibration() const noexcept { return cal_; }
+
+private:
+    RenderContext&  ctx_;
+    StillSession    frame_session_;
+    RollCalibration cal_{};
+};
+
+// ============================================================================
+// StreamSession: Zero-Alloc Steady-State GPU Ring Buffers + Temporal EMA + Monotonic Seed
+// ============================================================================
+struct StreamConfig {
+    graph::FilmSimulateParams         simulate{};
+    SessionMediumKind                 medium = SessionMediumKind::DirectView;
+    graph::DirectViewControls         direct_view{};
+    graph::DigitalOutputControls      digital_output{};
+    print::TransmissionPrintConfig    transmission_print{};
+    print::ReflectionPaperColorConfig paper_color{};
+    graph::OutputGradeControls        output_grade{};
+    graph::DisplayControls            display{};
+
+    uint32_t ring_depth               = 2;     // Pre-allocated GPU ring buffer slots [1..4]
+    uint32_t base_frame_seed          = 1000u; // Monotonic seed: base_frame_seed + frame_index
+    bool     enable_temporal_stats    = true;  // Runs zero-alloc GPU FilmStats + temporal EMA each frame
+    float    ema_alpha                = 0.20f; // Temporal EMA smoothing factor in (0, 1]
+    bool     apply_ema_auto_exposure  = false; // Applies smoothed exposure offset (for uncalibrated/live camera)
+    float    ema_target_ev_strength   = 1.0f;
+};
+
+struct StreamFrameResult {
+    bool            ok                  = false;
+    uint32_t        frame_index         = 0;
+    uint32_t        ring_slot           = 0;
+    uint32_t        effective_seed      = 0;
+    double          gpu_ms              = 0.0;
+    float           smoothed_ev_offset  = 0.0f;
+    core::FilmStats current_stats{};
+    core::FilmStats ema_stats{};
+    std::string     error;              // Non-empty diagnostic reason when ok == false
+};
+
+class StreamSession {
+public:
+    explicit StreamSession(RenderContext& ctx);
+    ~StreamSession();
+
+    StreamSession(const StreamSession&) = delete;
+    StreamSession& operator=(const StreamSession&) = delete;
+
+    // Pre-allocate all ring-slot GPU textures, UBOs, curve buffers, and prewarm LUTs for (width x height).
+    // After prepare() returns true, renderFrame() performs ZERO GPU texture or buffer allocations!
+    bool prepare(uint32_t width,
+                 uint32_t height,
+                 compute::PixelFormat target_format,
+                 const StreamConfig& cfg);
+
+    // Execute one stream frame strictly using pre-allocated ring buffers (0 GPU allocs in steady state!).
+    StreamFrameResult renderFrame(compute::GpuTextureHandle scene_tex,
+                                  const StreamConfig& cfg,
+                                  compute::GpuTextureHandle target_tex);
+
+    // Zero-copy Resolve OFX Metal buffer path: encodes bottom-up/color-space ingest + StreamSession +
+    // color-space/bottom-up egress in ONE single MTLCommandBuffer on Resolve's own MTLCommandQueue!
+    StreamFrameResult renderMetalBuffers(void* external_mtl_queue,
+                                         void* src_mtl_buffer,
+                                         uint32_t src_row_stride_bytes,
+                                         void* dst_mtl_buffer,
+                                         uint32_t dst_row_stride_bytes,
+                                         bool flip_y,
+                                         uint32_t input_transfer_mode,
+                                         const float* input_mat3x3,
+                                         uint32_t output_transfer_mode,
+                                         const float* output_mat3x3,
+                                         bool wait_for_completion,
+                                         const StreamConfig& cfg);
+
+    void resetTemporalState() noexcept;
+    void releaseResources();
+
+    bool     isPrepared() const noexcept { return prepared_; }
+    uint32_t preparedWidth() const noexcept { return width_; }
+    uint32_t preparedHeight() const noexcept { return height_; }
+    compute::PixelFormat preparedTargetFormat() const noexcept { return target_format_; }
+    uint32_t frameCount() const noexcept { return frame_index_; }
+    uint32_t ringDepth() const noexcept { return static_cast<uint32_t>(slots_.size()); }
+    const std::string& lastError() const noexcept { return last_error_; }
+
+private:
+    struct RingSlot {
+        compute::GpuTextureHandle tex_dev{};
+
+        compute::GpuBufferHandle  ubo_expose{};
+        compute::GpuBufferHandle  ubo_halo_expose{};
+        compute::GpuBufferHandle  ubo_mtf_h{};
+        compute::GpuBufferHandle  ubo_mtf_v{};
+        compute::GpuBufferHandle  ubo_halo_h{};
+        compute::GpuBufferHandle  ubo_halo_v{};
+        compute::GpuBufferHandle  ubo_pre_dir{};
+        compute::GpuBufferHandle  ubo_dir_h{};
+        compute::GpuBufferHandle  ubo_dir_v{};
+        compute::GpuBufferHandle  ubo_finalize{};
+        compute::GpuBufferHandle  ubo_deliver{};
+        compute::GpuBufferHandle  ubo_stats{};
+        compute::GpuBufferHandle  buf_stats_hist{};
+    };
+
+    struct OfxMetalIoParams {
+        void*        external_mtl_queue = nullptr;
+        void*        src_mtl_buffer = nullptr;
+        uint32_t     src_row_stride_bytes = 0;
+        void*        dst_mtl_buffer = nullptr;
+        uint32_t     dst_row_stride_bytes = 0;
+        bool         flip_y = true;
+        uint32_t     input_transfer_mode = 0;
+        const float* input_mat3x3 = nullptr;
+        uint32_t     output_transfer_mode = 0;
+        const float* output_mat3x3 = nullptr;
+        bool         wait_for_completion = true;
+    };
+
+    StreamFrameResult renderFrameImpl(compute::GpuTextureHandle scene_tex,
+                                      const StreamConfig& cfg,
+                                      compute::GpuTextureHandle target_tex,
+                                      const OfxMetalIoParams* ofx_io);
+
+    RenderContext&             ctx_;
+    bool                       prepared_ = false;
+    uint32_t                   width_ = 0;
+    uint32_t                   height_ = 0;
+    uint32_t                   halo_stride_ = 1;
+    uint32_t                   halo_base_w_ = 0;
+    uint32_t                   halo_base_h_ = 0;
+    uint32_t                   halo_w_ = 0;
+    uint32_t                   halo_h_ = 0;
+    struct HaloDsLevel {
+        uint32_t src_w = 0, src_h = 0, dst_w = 0, dst_h = 0;
+    };
+    std::vector<HaloDsLevel>   halo_ds_levels_;
+    compute::PixelFormat       target_format_ = compute::PixelFormat::RGBA8Unorm;
+    SessionMediumKind          prepared_medium_ = SessionMediumKind::DirectView;
+    std::string                prepared_stock_id_;
+    float                      prepared_push_pull_ = 0.0f;
+    bool                       prepared_match_wb_ = true;
+    std::string                prepared_print_id_;
+    std::string                prepared_paper_id_;
+    bool                       prepared_use_additive_ = true;
+    bool                       prepared_use_custom_lamp_ = false;
+    uint64_t                   prepared_custom_lamp_hash_ = 0;
+    bool                       prepared_use_xenon_ = true;
+    float                      prepared_viewing_kelvin_ = 6504.0f;
+    float                      prepared_enlarger_kelvin_ = 3200.0f;
+    bool                       prepared_adapt_lad_ = true;
+    float                      prepared_backlight_kelvin_ = 0.0f;
+    bool                       prepared_norm_clear_base_ = true;
+    bool                       prepared_adapt_d65_ = true;
+    float                      prepared_callier_blend_ = 0.0f;
+    std::array<float, 3>       prepared_curve_logh_shift_{0.0f, 0.0f, 0.0f};
+    std::array<float, 3>       prepared_curve_fog_d_{0.0f, 0.0f, 0.0f};
+    float                      prepared_print_correction_ = 0.0f;
+    bool                       prepared_print_pos_working_ = false;
+    bool                       is_mono_ = false;
+
+    // Shared 100% WebGPU-valid RGBA32Float scratch textures (0 steady-state allocs, zero FP16 clipping!)
+    compute::GpuTextureHandle  tex_exp_{};
+    compute::GpuTextureHandle  tex_tmp_a_{};
+    compute::GpuTextureHandle  tex_tmp_b_{};
+    compute::GpuTextureHandle  tex_halo_base_{};
+    std::vector<compute::GpuTextureHandle> tex_halo_pyr_;
+    std::vector<compute::GpuBufferHandle>  halo_ds_ubos_;
+    compute::GpuTextureHandle  tex_halo_a_{};
+    compute::GpuTextureHandle  tex_halo_b_{};
+
+    std::vector<RingSlot>      slots_;
+    compute::GpuBufferHandle   buf_film_hd_{};
+    compute::GpuBufferHandle   buf_print_hd_{};
+    compute::GpuSamplerHandle  linear_sampler_{};
+    float                      film_lh_min_ = -3.5f, film_lh_max_ = 2.5f;
+    float                      print_lh_min_ = -1.5f, print_lh_max_ = 1.5f;
+
+    compute::GpuTextureHandle  tex_ofx_in_{};
+    compute::GpuTextureHandle  tex_ofx_out_{};
+
+    // Pre-resolved pipelines & PINNED LUTs cached at prepare() time
+    compute::GpuComputePipelineHandle pso_expose_{};
+    compute::GpuComputePipelineHandle pso_downsample_{};
+    compute::GpuComputePipelineHandle pso_blur_{};
+    compute::GpuComputePipelineHandle pso_blur_h16_{};
+    compute::GpuComputePipelineHandle pso_blur_v16_{};
+    compute::GpuComputePipelineHandle pso_pre_dir_{};
+    compute::GpuComputePipelineHandle pso_dev_u16_{};
+    compute::GpuComputePipelineHandle pso_dev_mono_{};
+    compute::GpuComputePipelineHandle pso_stats_u16_{};
+    compute::GpuComputePipelineHandle pso_stats_mono_{};
+    compute::GpuRenderPipelineHandle  pso_deliver_{};
+
+    compute::GpuTextureHandle  lut_exposure_{};
+    compute::GpuTextureHandle  lut_film_to_recv_{};
+    compute::GpuTextureHandle  lut_print_to_xyz_{};
+    graph::SpectralLUTCache::ScopedPin pin_exposure_{};
+    graph::SpectralLUTCache::ScopedPin pin_film_to_recv_{};
+    graph::SpectralLUTCache::ScopedPin pin_print_to_xyz_{};
+
+    assets::ResolvedFilmStock  stock_{};
+    std::shared_ptr<const core::FilmMaterial> print_mat_;
+    core::SolverMediumProfile  prepared_solver_profile_{};
+    std::array<float, 3>       silver_attn_{0.0f, 0.0f, 0.0f};
+    std::array<float, 3>       digital_anchor_lh_{0.0f, 0.0f, 0.0f};
+    float                      digital_gamma_ = 0.65f;
+
+    uint32_t                   frame_index_ = 0;
+    bool                       has_ema_ = false;
+    core::FilmStats            ema_stats_{};
+    float                      ema_ev_offset_ = 0.0f;
+    std::array<float, 3>       ema_digital_shift_{0.0f, 0.0f, 0.0f};
+    std::string                last_error_;
+};
+
+} // namespace film::session

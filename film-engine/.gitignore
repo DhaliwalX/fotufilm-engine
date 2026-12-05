@@ -1,0 +1,9 @@
+build/
+.build/
+**/__pycache__/
+*.pyc
+*.ffpack
+*.metallib
+*.metallib.archive
+*.air
+.DS_Store

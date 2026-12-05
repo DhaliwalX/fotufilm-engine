@@ -1,0 +1,598 @@
+#pragma once
+// Canonical GPU Uniform Buffer Parameter structs shared across FilmGraph, OpticalPrint,
+// FilmScanner, FilmLens, FilmFinishing, and Sessions.
+// Every struct is 16-byte aligned and byte-identical to its Slang ConstantBuffer definition.
+
+#include "film/assets/pack_loader.hpp"
+#include "film/core/types.hpp"
+#include "film/graph/render_graph.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+
+namespace film::graph {
+
+struct alignas(16) Float4 {
+    float x = 0.0f, y = 0.0f, z = 0.0f, w = 0.0f;
+};
+static_assert(sizeof(Float4) == 16, "Float4 layout mismatch");
+
+struct alignas(16) FilmStatsParamsGPU {
+    uint32_t width = 0, height = 0, valid_x0 = 0, valid_y0 = 0;
+    uint32_t valid_x1 = 0, valid_y1 = 0;
+    float    bin_min_d = -0.34f, bin_max_d = 4.76f;
+};
+static_assert(sizeof(FilmStatsParamsGPU) == 32, "FilmStatsParamsGPU layout mismatch");
+
+// Safe finite-guarded float ceil -> int32 clamp (zero float-to-int UB on Inf/NaN/huge inputs!)
+inline int32_t clampCeilToInt(float v, int32_t lo, int32_t hi) noexcept {
+    if (!std::isfinite(v)) return lo;
+    const float c = std::clamp(std::ceil(v), static_cast<float>(lo), static_cast<float>(hi));
+    return static_cast<int32_t>(c);
+}
+
+struct alignas(16) OutputGradeParamsGPU {
+    uint32_t enable_output_grade = 0;
+    float    exposure_ev = 0.0f;
+    float    contrast = 0.0f;
+    float    highlights = 0.0f;
+
+    float    shadows = 0.0f;
+    float    whites = 0.0f;
+    float    blacks = 0.0f;
+    float    temperature = 0.0f;
+
+    float    tint = 0.0f;
+    float    saturation = 0.0f;
+    float    vibrance = 0.0f;
+    float    lift_balance = 0.0f;
+
+    float    lift_rgb[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    gamma_rgb[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    gain_rgb[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    tone_curve_knots[4] = {0.25f, 0.50f, 0.75f, 0.0f};
+    float    mixer_row0[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+    float    mixer_row1[4] = {0.0f, 1.0f, 0.0f, 0.0f};
+    float    mixer_row2[4] = {0.0f, 0.0f, 1.0f, 0.0f};
+};
+static_assert(sizeof(OutputGradeParamsGPU) == 160, "OutputGradeParamsGPU layout mismatch");
+
+struct alignas(16) DisplayParamsGPU {
+    uint32_t gamut_mode = 0;
+    uint32_t transfer_mode = 0;
+    uint32_t dither_bits = 0;
+    float    white_scale = 1.0f;
+    uint32_t origin_x = 0;
+    uint32_t origin_y = 0;
+    uint32_t pad0 = 0;
+    uint32_t pad1 = 0;
+};
+static_assert(sizeof(DisplayParamsGPU) == 32, "DisplayParamsGPU layout mismatch");
+
+struct alignas(16) UpstreamExposeParamsGPU {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t lut_grid_n = 97;
+    int32_t  roi_offset_x = 0;
+    int32_t  roi_offset_y = 0;
+    uint32_t scene_width = 0;
+    uint32_t scene_height = 0;
+    float    exposure_gain = 1.0f;
+    uint32_t sample_stride = 1;
+    float    wb_r = 1.0f;
+    float    wb_g = 1.0f;
+    float    wb_b = 1.0f;
+    float    camera_preflash = 0.0f;
+    float    hdr_headroom = 1.0f;
+    float    hdr_range = 1.0f;
+    float    hdr_rolloff = 0.0f;
+    float    gate_rect[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    gate_geom[4] = {-1.0f, 0.0f, 0.0f, 0.0f};
+};
+static_assert(sizeof(UpstreamExposeParamsGPU) == 96, "UpstreamExposeParamsGPU layout mismatch");
+
+struct alignas(16) PyramidDownsampleParamsGPU {
+    uint32_t src_width = 0;
+    uint32_t src_height = 0;
+    uint32_t dst_width = 0;
+    uint32_t dst_height = 0;
+};
+static_assert(sizeof(PyramidDownsampleParamsGPU) == 16, "PyramidDownsampleParamsGPU layout mismatch");
+
+struct alignas(16) BlurParamsGPU {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    int32_t  dir_x = 1;
+    int32_t  dir_y = 0;
+    float    sigma_px[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    int32_t  radius = 0;
+    float    pad0 = 0.0f;
+    float    pad1 = 0.0f;
+    float    pad2 = 0.0f;
+};
+static_assert(sizeof(BlurParamsGPU) == 48, "BlurParamsGPU layout mismatch");
+
+struct alignas(16) DevelopPreDirParamsGPU {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t full_width = 0;
+    uint32_t full_height = 0;
+    int32_t  tile_origin_x = 0;
+    int32_t  tile_origin_y = 0;
+    uint32_t halo_width = 1;
+    uint32_t halo_height = 1;
+    uint32_t curve_n = 256;
+    uint32_t polarity = 0;
+    float    logh_min = -4.0f;
+    float    logh_max = 3.0f;
+    float    halo_weights[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    dmax_inv[4] = {0.25f, 0.25f, 0.25f, 0.0f};
+    float    dir_kappa[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+    float    dir_gamma[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+};
+static_assert(sizeof(DevelopPreDirParamsGPU) == 112, "DevelopPreDirParamsGPU layout mismatch");
+
+struct alignas(16) DevelopFinalizeU16ParamsGPU {
+    uint32_t out_width = 0;
+    uint32_t out_height = 0;
+    uint32_t full_width = 0;
+    uint32_t full_height = 0;
+    uint32_t roi_x = 0;
+    uint32_t roi_y = 0;
+    uint32_t apron_x = 0;
+    uint32_t apron_y = 0;
+    uint32_t halo_width = 1;
+    uint32_t halo_height = 1;
+    uint32_t curve_n = 256;
+    uint32_t polarity = 0;
+    float    logh_min = -4.0f;
+    float    logh_max = 3.0f;
+    float    bleach_bypass = 0.0f;
+    uint32_t frame_seed = 42;
+    float    halo_weights[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    dmax_inv[4] = {0.25f, 0.25f, 0.25f, 0.0f};
+    float    dir_kappa[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+    float    dir_row0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    dir_row1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    dir_row2[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    grain_sigma48[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    grain_geom[4] = {1.0f, 1.0f, 0.0f, 0.0f};
+    float    grain_mottle[4] = {0.0f, 4.0f, 0.5f, 0.0f};
+    uint32_t dst_offset_x = 0;
+    uint32_t dst_offset_y = 0;
+    uint32_t pad0 = 0;
+    uint32_t pad1 = 0;
+    float    dir_gamma[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+    float    carrier_rect[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    carrier_geom[4] = {0.0f, -1.0f, 0.0f, 1.0f};
+};
+static_assert(sizeof(DevelopFinalizeU16ParamsGPU) == 272, "DevelopFinalizeU16ParamsGPU layout mismatch");
+
+struct alignas(16) DevelopFinalizeMonoParamsGPU {
+    uint32_t out_width = 0;
+    uint32_t out_height = 0;
+    uint32_t full_width = 0;
+    uint32_t full_height = 0;
+    uint32_t roi_x = 0;
+    uint32_t roi_y = 0;
+    uint32_t apron_x = 0;
+    uint32_t apron_y = 0;
+    uint32_t halo_width = 1;
+    uint32_t halo_height = 1;
+    uint32_t curve_n = 256;
+    uint32_t frame_seed = 42;
+    float    logh_min = -4.0f;
+    float    logh_max = 3.0f;
+    float    halo_weight = 0.0f;
+    float    grain_sigma48 = 0.0f;
+    float    grain_geom[4] = {1.0f, 1.0f, 0.0f, 0.0f};
+    float    grain_mottle[4] = {0.0f, 4.0f, 0.5f, 0.0f};
+    uint32_t dst_offset_x = 0;
+    uint32_t dst_offset_y = 0;
+    uint32_t pad0 = 0;
+    uint32_t pad1 = 0;
+    float    carrier_rect[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    carrier_geom[4] = {0.0f, -1.0f, 0.0f, 1.0f};
+};
+static_assert(sizeof(DevelopFinalizeMonoParamsGPU) == 144, "DevelopFinalizeMonoParamsGPU layout mismatch");
+
+struct alignas(16) DirectViewParamsGPU {
+    uint32_t             width = 0;
+    uint32_t             height = 0;
+    uint32_t             lut_dim = 33;
+    uint32_t             invert_for_inspection = 0;
+    float                d_max[4] = {4.0f, 4.0f, 4.0f, 0.0f};
+    float                silver_xyz_attn[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+    float                exposure_and_flare[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+    OutputGradeParamsGPU grade{};
+    DisplayParamsGPU     display{};
+};
+static_assert(sizeof(DirectViewParamsGPU) == 256, "DirectViewParamsGPU layout mismatch");
+
+struct alignas(16) DigitalOutputParamsGPU {
+    uint32_t             width = 0;
+    uint32_t             height = 0;
+    uint32_t             lut_dim = 33;
+    uint32_t             polarity = 0;
+    float                d_max[4] = {4.0f, 4.0f, 4.0f, 0.0f};
+    float                anchor_log_h[4] = {0.0f, 0.0f, 0.0f, 0.65f};
+    float                silver_recv_attn[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+    float                balance_and_grade[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float                tone_controls[4] = {1.0f, 0.65f, 0.15f, 0.0f};
+    float                hdr_and_gh[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float                color_mat_row0[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+    float                color_mat_row1[4] = {0.0f, 1.0f, 0.0f, 0.0f};
+    float                color_mat_row2[4] = {0.0f, 0.0f, 1.0f, 0.0f};
+    float                missing_var[16][4] = {};
+    OutputGradeParamsGPU grade{};
+    DisplayParamsGPU     display{};
+};
+static_assert(sizeof(DigitalOutputParamsGPU) == 608, "DigitalOutputParamsGPU layout mismatch");
+
+struct alignas(16) OutputEffectsParamsGPU {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t full_width = 0;
+    uint32_t full_height = 0;
+    uint32_t roi_x = 0;
+    uint32_t roi_y = 0;
+    uint32_t apron_x = 0;
+    uint32_t apron_y = 0;
+    float    sharpen_amount = 0.0f;
+    float    clarity_amount = 0.0f;
+    float    vignette_amount = 0.0f;
+    float    vignette_midpoint = 0.5f;
+    float    vignette_feather = 0.5f;
+    float    pad0 = 0.0f;
+    float    pad1 = 0.0f;
+    float    pad2 = 0.0f;
+};
+static_assert(sizeof(OutputEffectsParamsGPU) == 64, "OutputEffectsParamsGPU layout mismatch");
+
+struct alignas(16) DisplayPackParamsGPU {
+    uint32_t         width = 0;
+    uint32_t         height = 0;
+    uint32_t         dst_offset_x = 0;
+    uint32_t         dst_offset_y = 0;
+    DisplayParamsGPU display{};
+};
+static_assert(sizeof(DisplayPackParamsGPU) == 48, "DisplayPackParamsGPU layout mismatch");
+
+struct alignas(16) FusedPrintParamsGPU {
+    uint32_t             width = 0;
+    uint32_t             height = 0;
+    uint32_t             lut_dim = 33;
+    uint32_t             curve_n = 256;
+    float                logh_min = -3.0f;
+    float                logh_max = 1.0f;
+    uint32_t             enable_cholesky_gh = 0;
+    float                luma_corr_share = 0.0f;
+    float                src_d_max[4] = {4.0f, 4.0f, 4.0f, 0.0f};
+    float                print_d_max[4] = {4.0f, 4.0f, 4.0f, 0.0f};
+    float                silver_recv_attn[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+    float                logh_shift[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float                viewing_flare[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float                missing_var[16][4] = {};
+    OutputGradeParamsGPU grade{};
+    DisplayParamsGPU     display{};
+};
+static_assert(sizeof(FusedPrintParamsGPU) == 560, "FusedPrintParamsGPU layout mismatch");
+
+struct alignas(16) PrintDevelopParamsGPU {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t curve_n = 256;
+    uint32_t mode = 0;
+    float    logh_min = -3.0f;
+    float    logh_max = 1.0f;
+    uint32_t frame_seed = 101;
+    float    grain_sigma48 = 0.0f;
+    float    grain_geom[4] = {1.0f, 1.0f, 0.0f, 0.0f};
+    uint32_t origin_x = 0;
+    uint32_t origin_y = 0;
+    uint32_t full_width = 0;
+    uint32_t full_height = 0;
+};
+static_assert(sizeof(PrintDevelopParamsGPU) == 64, "PrintDevelopParamsGPU layout mismatch");
+
+struct alignas(16) ScanUnmixColorParamsGPU {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t lut_dim = 33;
+    uint32_t use_lut_unmix = 1;
+    float    flat_field_gain[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+    float    stray_light_rgb[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    clear_base_rgb[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+    float    base_density_sub[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    inv_callier_q[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    float    lut_d_max[4] = {4.0f, 4.0f, 4.0f, 0.0f};
+    float    unmix_mat_row0[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+    float    unmix_mat_row1[4] = {0.0f, 1.0f, 0.0f, 0.0f};
+    float    unmix_mat_row2[4] = {0.0f, 0.0f, 1.0f, 0.0f};
+    uint32_t roi_x = 0;
+    uint32_t roi_y = 0;
+    uint32_t pad0 = 0;
+    uint32_t pad1 = 0;
+};
+static_assert(sizeof(ScanUnmixColorParamsGPU) == 176, "ScanUnmixColorParamsGPU layout mismatch");
+
+struct alignas(16) ScanUnmixMonoParamsGPU {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t lut_n = 256;
+    float    lut_d_max = 4.0f;
+    float    flat_and_flare[4] = {1.0f, 0.0f, 1.0f, 0.0f};
+    float    luma_and_callier[4] = {0.2126f, 0.7152f, 0.0722f, 1.0f};
+    uint32_t roi_x = 0;
+    uint32_t roi_y = 0;
+    uint32_t pad0 = 0;
+    uint32_t pad1 = 0;
+};
+static_assert(sizeof(ScanUnmixMonoParamsGPU) == 64, "ScanUnmixMonoParamsGPU layout mismatch");
+
+struct alignas(16) LensPreGateParamsGPU {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    float    bloom_strength = 0.0f;
+    float    bloom_threshold = 0.0f;
+    float    veiling_glare = 0.0f;
+    float    vignette_cos4_power = 0.0f;
+    float    aspect_ratio = 1.0f;
+    float    pad0 = 0.0f;
+    float    filter_row0[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+    float    filter_row1[4] = {0.0f, 1.0f, 0.0f, 0.0f};
+    float    filter_row2[4] = {0.0f, 0.0f, 1.0f, 0.0f};
+    float    mean_scene_rgb[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+};
+static_assert(sizeof(LensPreGateParamsGPU) == 96, "LensPreGateParamsGPU layout mismatch");
+
+struct alignas(16) PrintFinishingParamsGPU {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    float    border_fraction = 0.0f;
+    float    border_feather_px = 1.5f;
+    float    surface_matte_lift = 0.0f;
+    float    surface_texture_amp = 0.0f;
+    uint32_t frame_seed = 0;
+    uint32_t pad0 = 0;
+    float    border_color[4] = {0.96f, 0.95f, 0.92f, 1.0f};
+    uint32_t full_width = 0;
+    uint32_t full_height = 0;
+    uint32_t roi_x = 0;
+    uint32_t roi_y = 0;
+};
+static_assert(sizeof(PrintFinishingParamsGPU) == 64, "PrintFinishingParamsGPU layout mismatch");
+
+inline OutputGradeParamsGPU makeOutputGradeGPU(const OutputGradeControls& g) noexcept {
+    OutputGradeParamsGPU p{};
+    p.enable_output_grade = g.enable ? 1u : 0u;
+    p.exposure_ev         = g.exposure_ev;
+    p.contrast            = g.contrast;
+    p.highlights          = g.highlights;
+    p.shadows             = g.shadows;
+    p.whites              = g.whites;
+    p.blacks              = g.blacks;
+    p.temperature         = g.temperature;
+    p.tint                = g.tint;
+    p.saturation          = g.saturation;
+    p.vibrance            = g.vibrance;
+    for (int i = 0; i < 3; ++i) {
+        p.lift_rgb[i]  = g.lift_rgb[i];
+        p.gamma_rgb[i] = g.gamma_rgb[i];
+        p.gain_rgb[i]  = g.gain_rgb[i];
+    }
+    p.lift_rgb[3] = static_cast<float>(g.grade_mode);
+    p.tone_curve_knots[0] = g.tone_curve_knots[0];
+    p.tone_curve_knots[1] = g.tone_curve_knots[1];
+    p.tone_curve_knots[2] = g.tone_curve_knots[2];
+    p.tone_curve_knots[3] = g.tone_curve_strength;
+    p.mixer_row0[0] = g.color_mixer_3x3[0]; p.mixer_row0[1] = g.color_mixer_3x3[1]; p.mixer_row0[2] = g.color_mixer_3x3[2];
+    p.mixer_row0[3] = g.enable_color_mixer ? 1.0f : 0.0f;
+    p.mixer_row1[0] = g.color_mixer_3x3[3]; p.mixer_row1[1] = g.color_mixer_3x3[4]; p.mixer_row1[2] = g.color_mixer_3x3[5];
+    p.mixer_row2[0] = g.color_mixer_3x3[6]; p.mixer_row2[1] = g.color_mixer_3x3[7]; p.mixer_row2[2] = g.color_mixer_3x3[8];
+    return p;
+}
+
+inline DisplayParamsGPU makeDisplayParamsGPU(const DisplayControls& d,
+                                             uint32_t origin_x = 0,
+                                             uint32_t origin_y = 0) noexcept {
+    DisplayParamsGPU p{};
+    p.gamut_mode    = static_cast<uint32_t>(d.gamut);
+    p.transfer_mode = static_cast<uint32_t>(d.transfer);
+    p.dither_bits   = d.dither_bits;
+    p.white_scale   = d.white_scale;
+    p.origin_x      = origin_x;
+    p.origin_y      = origin_y;
+    return p;
+}
+
+// Shared physical parameter resolution helpers (single source of truth for Still & Stream!)
+struct ResolvedHalationParams {
+    float base_halo_mm = 0.35f;
+    float weights_rgb[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float mono_weight = 0.0f;
+};
+
+inline ResolvedHalationParams resolveEffectiveHalation(const assets::ResolvedFilmStock& stock,
+                                                       const FilmSimulateParams& sim) noexcept {
+    ResolvedHalationParams out{};
+    const float stockHaloMM = (!stock.halo_components_mm.empty() && stock.halo_components_mm.back() > 0.0f)
+        ? stock.halo_components_mm.back() : 0.35f;
+    const float baseMM = (sim.halation_haze_mm > 0.0f) ? sim.halation_haze_mm : stockHaloMM;
+    out.base_halo_mm = baseMM * std::clamp(sim.base_thickness_scale, 0.25f, 4.0f);
+    if (!sim.enable_halation) return out;
+
+    float sumHaloW = 0.0f;
+    for (float hw : stock.halo_weights) sumHaloW += std::max(hw, 0.0f);
+    float baseRatio = (sumHaloW > 1e-4f) ? (sumHaloW / 0.021f) : 1.0f;
+    if (sim.halation_return_ratio >= 0.0f) {
+        baseRatio = std::clamp(sim.halation_return_ratio, 0.0f, 1.0f) / 0.15f;
+    }
+    const float ahScale = std::clamp(sim.anti_halation_scale, 0.0f, 2.0f);
+    const float ahMult = std::exp((1.0f - ahScale) * 0.8f);
+    const float plateMult = 1.0f + 0.8f * std::clamp(sim.pressure_plate_reflectance, 0.0f, 1.0f);
+    const float haloScale = baseRatio * ahMult * plateMult * std::clamp(sim.halation_scale, 0.0f, 3.0f);
+
+    float wR = 0.15f * haloScale;
+    float wG = 0.02f * haloScale;
+    float wB = 0.005f * haloScale;
+    const float sc = std::clamp(sim.halation_source_colour, 0.0f, 1.0f);
+    wG += sc * (wR - wG);
+    wB += sc * (wR - wB);
+
+    const float gR = std::clamp(sim.halation_rgb_gain[0], 0.0f, 4.0f);
+    const float gG = std::clamp(sim.halation_rgb_gain[1], 0.0f, 4.0f);
+    const float gB = std::clamp(sim.halation_rgb_gain[2], 0.0f, 4.0f);
+    const bool customColor = (sc > 1e-4f || std::abs(gG - 1.0f) > 1e-4f || std::abs(gB - 1.0f) > 1e-4f ||
+                              sim.halation_return_ratio >= 0.0f || std::abs(ahScale - 1.0f) > 1e-4f ||
+                              sim.pressure_plate_reflectance > 1e-4f);
+    const float capR = customColor ? 0.85f : 0.50f;
+    const float capG = customColor ? 0.85f : 0.25f;
+    const float capB = customColor ? 0.85f : 0.15f;
+    out.weights_rgb[0] = std::clamp(wR * gR, 0.0f, capR);
+    out.weights_rgb[1] = std::clamp(wG * gG, 0.0f, capG);
+    out.weights_rgb[2] = std::clamp(wB * gB, 0.0f, capB);
+    out.weights_rgb[3] = 0.0f;
+    out.mono_weight = std::clamp(0.04f * haloScale * gG, 0.0f, customColor ? 0.55f : 0.35f);
+    return out;
+}
+
+struct ResolvedDirParams {
+    float radius_mm = 0.0f;
+    float row0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float row1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float row2[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+};
+
+inline ResolvedDirParams resolveEffectiveDir(const assets::ResolvedFilmStock& stock,
+                                             const FilmSimulateParams& sim) noexcept {
+    ResolvedDirParams out{};
+    if (!sim.enable_dir) return out;
+    float adjMM = stock.adjacency_radius_mm;
+    const float fringeAmt = std::clamp(sim.chromatic_fringe_amount, 0.0f, 1.0f);
+    if (fringeAmt > 1e-4f && sim.chromatic_fringe_radius_mm > adjMM) {
+        adjMM += fringeAmt * (sim.chromatic_fringe_radius_mm - adjMM);
+    }
+    out.radius_mm = adjMM;
+    const float ds     = std::clamp(sim.dir_scale, 0.0f, 3.0f);
+    const float selfS  = std::clamp(sim.coupler_self_scale, 0.0f, 3.0f);
+    const float reachS = std::clamp(sim.coupler_reach_scale, 0.0f, 3.0f);
+    const float rgS    = std::clamp(sim.coupler_rg_scale, 0.0f, 3.0f);
+    const float gbS    = std::clamp(sim.coupler_gb_scale, 0.0f, 3.0f);
+    const float rbS    = std::sqrt(rgS * gbS);
+    const auto& m      = stock.dir_matrix_3x3;
+    out.row0[0] = m[0] * ds * selfS;        out.row0[1] = m[1] * ds * reachS * rgS; out.row0[2] = m[2] * ds * reachS * rbS;
+    out.row1[0] = m[3] * ds * reachS * rgS; out.row1[1] = m[4] * ds * selfS;        out.row1[2] = m[5] * ds * reachS * gbS;
+    out.row2[0] = m[6] * ds * reachS * rbS; out.row2[1] = m[7] * ds * reachS * gbS; out.row2[2] = m[8] * ds * selfS;
+    return out;
+}
+
+struct ResolvedGrainParams {
+    float rms_base = 0.0f;
+    float layer_weights[3] = {1.0f, 1.0f, 1.0f};
+    float clump_radius_mm = 0.002f;
+    float luma_corr_share = 0.0f;
+    float mottle_share = 0.0f;
+    float mottle_ratio = 4.0f;
+};
+
+inline ResolvedGrainParams resolveEffectiveGrain(const assets::ResolvedFilmStock& stock,
+                                                 const FilmSimulateParams& sim) noexcept {
+    ResolvedGrainParams out{};
+    out.rms_base = sim.enable_grain ? (stock.grain_rms_48um * std::clamp(sim.grain_scale, 0.0f, 3.0f)) : 0.0f;
+    for (int c = 0; c < 3; ++c) {
+        out.layer_weights[c] = stock.grain_layer_weights[c] * std::clamp(sim.grain_layer_weights_scale[c], 0.0f, 3.0f);
+    }
+    const float sizeScale = std::clamp(sim.grain_size_scale, 0.25f, 8.0f);
+    out.clump_radius_mm = stock.grain_clump_radius_mm * sizeScale;
+    out.luma_corr_share = (sim.grain_luma_corr_override >= 0.0f)
+        ? std::clamp(sim.grain_luma_corr_override, 0.0f, 0.999f)
+        : std::clamp(stock.grain_luma_corr_share, 0.0f, 0.999f);
+    out.mottle_share = (sim.grain_mottle_share_override >= 0.0f)
+        ? std::clamp(sim.grain_mottle_share_override, 0.0f, 0.9f)
+        : std::clamp(stock.grain_mottle_share, 0.0f, 0.9f);
+    const float stockMotRatio = (stock.grain_mottle_radius_ratio >= 1.0f) ? stock.grain_mottle_radius_ratio : 4.0f;
+    out.mottle_ratio = (sim.grain_mottle_ratio_override > 0.0f)
+        ? std::clamp(sim.grain_mottle_ratio_override, 1.0f, 8.0f)
+        : stockMotRatio;
+    return out;
+}
+
+inline std::vector<Float4> buildEffectiveStockCurve256(const assets::ResolvedFilmStock& stock,
+                                                       const FilmSimulateParams& sim,
+                                                       float& out_min,
+                                                       float& out_max) {
+    out_min = -3.5f;
+    out_max =  2.5f;
+    const bool isMono = (stock.material && stock.material->layout == core::DensityLayout::MonoSilver);
+    if (!stock.hd_curves[0].log_h.empty()) {
+        out_min = stock.hd_curves[0].log_h.front();
+        out_max = stock.hd_curves[0].log_h.back();
+        if (!isMono) {
+            out_min = std::min({out_min, stock.hd_curves[1].log_h.front(), stock.hd_curves[2].log_h.front()});
+            out_max = std::max({out_max, stock.hd_curves[1].log_h.back(),  stock.hd_curves[2].log_h.back()});
+        }
+    }
+    out_min = std::max(out_min, -4.5f);
+    out_max = std::min(out_max,  3.5f);
+
+    auto evalCh = [&](int c, float lh) -> float {
+        int idx = isMono ? 0 : c;
+        return stock.hd_curves[idx].evaluate(lh - sim.curve_logh_shift[idx]) + sim.curve_fog_d[idx];
+    };
+
+    float slopeScale[3] = {1.0f, 1.0f, 1.0f};
+    float dMid[3]       = {0.0f, 0.0f, 0.0f};
+    float dMinFloor[3]  = {0.0f, 0.0f, 0.0f};
+    const float pc = std::clamp(sim.print_correction, 0.0f, 1.0f);
+    if (!isMono && pc > 1e-4f) {
+        float slope[3] = {0.0f, 0.0f, 0.0f};
+        for (int c = 0; c < 3; ++c) {
+            dMid[c]      = evalCh(c, 0.0f);
+            dMinFloor[c] = evalCh(c, out_min);
+            slope[c]     = (evalCh(c, 0.30103f) - evalCh(c, -0.30103f)) / 0.60206f;
+        }
+        if (std::abs(slope[1]) > 0.05f) {
+            for (int c : {0, 2}) {
+                if (std::abs(slope[c]) > 0.05f && (slope[c] * slope[1] > 0.0f)) {
+                    float ratio = std::clamp(slope[1] / slope[c], 0.5f, 2.0f);
+                    slopeScale[c] = 1.0f + pc * (ratio - 1.0f);
+                }
+            }
+        }
+    }
+
+    std::vector<Float4> tbl(256);
+    for (int i = 0; i < 256; ++i) {
+        float lh = out_min + (out_max - out_min) * (static_cast<float>(i) / 255.0f);
+        float d[3] = {evalCh(0, lh), evalCh(1, lh), evalCh(2, lh)};
+        if (!isMono && pc > 1e-4f) {
+            for (int c : {0, 2}) {
+                d[c] = std::max(dMinFloor[c], dMid[c] + slopeScale[c] * (d[c] - dMid[c]));
+            }
+        }
+        tbl[i] = {d[0], d[1], d[2], 0.0f};
+    }
+    return tbl;
+}
+
+// Canonical DigitalOutput densitometric receiver sensitivities & mid-grey anchor/gamma helper
+// Shared by FilmEngineRuntime, OpticalPrintPipeline, and StreamSession so all 3 are bit-identical!
+std::array<core::Spectrum81, 3> canonicalDigitalReceiverSens(core::FilmPolarity polarity) noexcept;
+void computeDigitalAnchorAndGamma(const core::FilmMaterial& mat,
+                                  const assets::ResolvedFilmStock* opt_unpushed_stock,
+                                  const core::Spectrum81& lamp,
+                                  const std::array<core::Spectrum81, 3>& recv_sens,
+                                  float callier_blend,
+                                  std::array<float, 3>& out_anchor_log_h,
+                                  float& out_gamma) noexcept;
+void computeDigitalAnchorAndGamma(const core::FilmMaterial& mat,
+                                  const core::Spectrum81& lamp,
+                                  const std::array<core::Spectrum81, 3>& recv_sens,
+                                  float callier_blend,
+                                  std::array<float, 3>& out_anchor_log_h,
+                                  float& out_gamma) noexcept;
+
+} // namespace film::graph

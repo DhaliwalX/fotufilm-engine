@@ -96,6 +96,19 @@ class PhotoDocument {
   String? previewSignature;
   int previewEdge = 0;
 
+  // ── Temporary side-by-side Halide vs Slang compare ───────────────────────────────────────
+  ui.Image? compareHalideImage;
+  ui.Image? compareSlangImage;
+  String? compareSignature;
+  int compareEdge = 0;
+  double? compareHalideMs;
+  double? compareSlangMs;
+  ui.Image? compareHalideDetailImage;
+  ui.Image? compareSlangDetailImage;
+  String? compareDetailSignature;
+  ui.Rect? compareDetailRegion;
+  double? compareDetailScale;
+
   // ── Small pictures, developed in the background ────────────────────────────────────────────
   /// Each one stays on show until its successor for a newer edit arrives.
   final filmThumbnails = ThumbnailSet();

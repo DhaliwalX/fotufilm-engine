@@ -1,0 +1,617 @@
+import Foundation
+import XCTest
+@testable import FotufilmHost
+import FotufilmCore
+
+final class SlangDeveloperTests: XCTestCase {
+    #if canImport(Metal) && FOTUFILM_SLANG_ENABLED
+    private func makeTestScene(width: Int, height: Int) -> [Float] {
+        var rgba = [Float](repeating: 1.0, count: width * height * 4)
+        for y in 0..<height {
+            let fy = Float(y) / Float(max(height - 1, 1))
+            for x in 0..<width {
+                let fx = Float(x) / Float(max(width - 1, 1))
+                let idx = (y * width + x) * 4
+                rgba[idx] = 0.05 + 0.60 * fx
+                rgba[idx + 1] = 0.08 + 0.45 * fy
+                rgba[idx + 2] = 0.12 + 0.35 * (1.0 - fx)
+                rgba[idx + 3] = 1.0
+            }
+        }
+        return rgba
+    }
+
+    func testCapabilitiesExposeSlangEngine() {
+        let caps = HostPlatform.current.capabilities
+        let engines = caps["renderEngines"] as? [[String: String]] ?? []
+        let ids = engines.compactMap { $0["id"] }
+        XCTAssertTrue(ids.contains("halide"), "Expected halide in renderEngines: \(ids)")
+        XCTAssertTrue(ids.contains("slang"), "Expected slang in renderEngines: \(ids)")
+    }
+
+    func testSwitchEngineAndDevelopStocksOnSlangMetal() throws {
+        let engine = try HostEngine()
+        XCTAssertEqual(engine.renderEngine, .halide)
+
+        // Switch via HostService RPC.
+        let switchParams = try JSONSerialization.data(withJSONObject: ["engine": "slang"])
+        let switchAns = try engine.service.call("setRenderEngine", params: switchParams, payload: nil)
+        let switchJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: switchAns.json) as? [String: Any])
+        XCTAssertEqual(switchJSON["renderEngine"] as? String, "slang")
+        XCTAssertEqual(switchJSON["backend"] as? String, "slang-metal")
+        XCTAssertEqual(switchJSON["backendName"] as? String, "Slang/Metal")
+        XCTAssertEqual(engine.renderEngine, .slang)
+        XCTAssertEqual(engine.backend, "slang-metal")
+        XCTAssertEqual(engine.backendName, "Slang/Metal")
+
+        // Verify describe() reports slang-metal and renderEngine=slang.
+        let descData = Data(engine.describe().utf8)
+        let descJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: descData) as? [String: Any])
+        XCTAssertEqual(descJSON["backend"] as? String, "slang-metal")
+        XCTAssertEqual(descJSON["renderEngine"] as? String, "slang")
+
+        let width = 96, height = 64
+        let scene = makeTestScene(width: width, height: height)
+
+        // Exercise Portra 400 (Digital & Ektacolor Edge), Vision3 500T (2383), HP5 Plus 400, Provia 100F.
+        let cases: [(stockID: String, paper: PrintPaper)] = [
+            ("portra400", .screen),
+            ("portra400", .ektacolorEdge),
+            ("vision500t", .vision2383),
+            ("hp5plus400", .screen),
+            ("provia100f", .screen),
+        ]
+
+        for testCase in cases {
+            let stock = try XCTUnwrap(engine.stock(testCase.stockID), "Missing stock \(testCase.stockID)")
+            var opts = FotufilmEngine.Options()
+            opts.paper = testCase.paper
+            opts.exposureEV = 0.25
+
+            var out8 = [UInt8](repeating: 0, count: width * height * 4)
+            try out8.withUnsafeMutableBytes { buf in
+                try engine.develop(
+                    scene, width: width, height: height, film: stock, options: opts,
+                    into: .init(maxEdge: 0, format: .rgba8DisplayP3, pixels: buf.baseAddress!,
+                                rowBytes: width * 4, capacity: buf.count)
+                )
+            }
+            let sum = out8.enumerated().filter { $0.offset % 4 != 3 }.reduce(0) { $0 + Int($1.element) }
+            XCTAssertGreaterThan(sum, 1000, "Slang 8-bit output for \(testCase.stockID)/\(testCase.paper) looks blank")
+
+            var outF = [Float](repeating: 0, count: width * height * 4)
+            try outF.withUnsafeMutableBytes { buf in
+                try engine.develop(
+                    scene, width: width, height: height, film: stock, options: opts,
+                    into: .init(maxEdge: 0, format: .rgba32FloatLinearP3, pixels: buf.baseAddress!,
+                                rowBytes: width * 16, capacity: buf.count)
+                )
+            }
+            XCTAssertTrue(outF.allSatisfy(\.isFinite), "Non-finite float in Slang output for \(testCase.stockID)")
+            let meanLuma = stride(from: 0, to: outF.count, by: 4).reduce(Float(0)) { $0 + outF[$1 + 1] } / Float(width * height)
+            XCTAssertGreaterThan(meanLuma, 0.01, "Linear output for \(testCase.stockID) is near-black")
+        }
+
+        // Verify StreamSession path (realtime / video frames) produces distinct grain across frameIndex.
+        let v500t = try XCTUnwrap(engine.stock("vision500t"))
+        var videoOpts = FotufilmEngine.Options()
+        videoOpts.paper = .vision2383
+        var frame0 = [UInt8](repeating: 0, count: width * height * 4)
+        var frame1 = [UInt8](repeating: 0, count: width * height * 4)
+        try frame0.withUnsafeMutableBytes { buf in
+            try engine.develop(
+                scene, width: width, height: height, film: v500t, options: videoOpts,
+                frameIndex: 1, realtime: true,
+                into: .init(maxEdge: 0, format: .rgba8DisplayP3, pixels: buf.baseAddress!,
+                            rowBytes: width * 4, capacity: buf.count)
+            )
+        }
+        try frame1.withUnsafeMutableBytes { buf in
+            try engine.develop(
+                scene, width: width, height: height, film: v500t, options: videoOpts,
+                frameIndex: 2, realtime: true,
+                into: .init(maxEdge: 0, format: .rgba8DisplayP3, pixels: buf.baseAddress!,
+                            rowBytes: width * 4, capacity: buf.count)
+            )
+        }
+        XCTAssertNotEqual(frame0, frame1, "StreamSession video frames should advance grain seed per frame")
+
+        // Switch back to Halide cleanly.
+        try engine.setRenderEngine("halide")
+        XCTAssertEqual(engine.renderEngine, .halide)
+    }
+
+    func testSlangStrictNoFallbackForUnsupportedModes() throws {
+        let engine = try HostEngine()
+        try engine.setRenderEngine("slang")
+
+        // Unknown engine must fail explicitly and keep current engine untouched.
+        XCTAssertThrowsError(try engine.setRenderEngine("does-not-exist"))
+        XCTAssertEqual(engine.renderEngine, .slang)
+
+        let width = 32, height = 32
+        let scene = makeTestScene(width: width, height: height)
+        let stock = try XCTUnwrap(engine.stock("portra400"))
+
+        // Cineon Log is not supported on Slang -> MUST throw (never silently fall back to Halide).
+        var cineonOpts = FotufilmEngine.Options()
+        cineonOpts.paper = .cineonLog
+        var out = [UInt8](repeating: 0, count: width * height * 4)
+        XCTAssertThrowsError(try out.withUnsafeMutableBytes { buf in
+            try engine.develop(
+                scene, width: width, height: height, film: stock, options: cineonOpts,
+                into: .init(maxEdge: 0, format: .rgba8DisplayP3, pixels: buf.baseAddress!,
+                            rowBytes: width * 4, capacity: buf.count)
+            )
+        }) { err in
+            XCTAssertTrue(String(describing: err).contains("Cineon Log"))
+        }
+
+        // Pipeline walk non-.full stage -> MUST throw (never silently fall back to Halide).
+        var stageOpts = FotufilmEngine.Options()
+        stageOpts.stage = .negative
+        XCTAssertThrowsError(try out.withUnsafeMutableBytes { buf in
+            try engine.develop(
+                scene, width: width, height: height, film: stock, options: stageOpts,
+                into: .init(maxEdge: 0, format: .rgba8DisplayP3, pixels: buf.baseAddress!,
+                            rowBytes: width * 4, capacity: buf.count)
+            )
+        }) { err in
+            XCTAssertTrue(String(describing: err).contains("full-pipeline"))
+        }
+    }
+
+    func testAllDigitalReferenceStylesOnColorMonoAndReversal() throws {
+        let engine = try HostEngine()
+        try engine.setRenderEngine("slang")
+
+        let width = 64, height = 48
+        // Use a slightly underexposed test scene so Auto Levels visibly lifts relative to fixed Graded Print.
+        let scene = makeTestScene(width: width, height: height).enumerated().map { idx, v in
+            (idx % 4 == 3) ? 1.0 : v * 0.45
+        }
+
+        func renderStyle(_ stockID: String, style: DigitalReferenceStyle, grade: Float = 2.0) throws -> [UInt8] {
+            let stock = try XCTUnwrap(engine.stock(stockID))
+            var opts = FotufilmEngine.Options()
+            opts.paper = .screen
+            opts.digitalReference = style
+            opts.screenGrade = grade
+            opts.grainScale = 0
+            var out = [UInt8](repeating: 0, count: width * height * 4)
+            try out.withUnsafeMutableBytes { buf in
+                try engine.develop(
+                    scene, width: width, height: height, film: stock, options: opts,
+                    into: .init(maxEdge: 0, format: .rgba8DisplayP3, pixels: buf.baseAddress!,
+                                rowBytes: width * 4, capacity: buf.count)
+                )
+            }
+            return out
+        }
+
+        func meanRGB(_ px: [UInt8]) -> (r: Double, g: Double, b: Double) {
+            var r = 0.0, g = 0.0, b = 0.0
+            let n = Double(px.count / 4)
+            for i in stride(from: 0, to: px.count, by: 4) {
+                r += Double(px[i]) / 255.0
+                g += Double(px[i + 1]) / 255.0
+                b += Double(px[i + 2]) / 255.0
+            }
+            return (r / n, g / n, b / n)
+        }
+
+        // 1. Color negative (Portra 400): all 3 styles distinct; Auto Levels lifts underexposed frame;
+        //    screenGrade alters Graded Print while Reference Exposure ignores screenGrade.
+        let ref2 = try renderStyle("portra400", style: .referenceExposure, grade: 2.0)
+        let ref4 = try renderStyle("portra400", style: .referenceExposure, grade: 4.5)
+        let grd2 = try renderStyle("portra400", style: .gradedPrint, grade: 2.0)
+        let grd4 = try renderStyle("portra400", style: .gradedPrint, grade: 4.5)
+        let auto2 = try renderStyle("portra400", style: .autoLevels, grade: 2.0)
+
+        XCTAssertEqual(ref2, ref4, "Reference Exposure must stay invariant to paper grade")
+        XCTAssertNotEqual(ref2, grd2, "Reference Exposure and Graded Print must produce distinct curves")
+        XCTAssertNotEqual(grd2, grd4, "Graded Print must respond to paper grade (0..5)")
+        XCTAssertNotEqual(grd2, auto2, "Auto Levels must meter per-frame highlights beyond fixed Graded Print")
+        XCTAssertGreaterThan(meanRGB(auto2).g, meanRGB(grd2).g + 0.04,
+                             "Auto Levels should lift an underexposed negative compared to fixed Graded Print")
+
+        // 2. Monochrome negative (HP5 Plus 400): all 3 styles neutral grey and distinct.
+        let monoRef = try renderStyle("hp5plus400", style: .referenceExposure)
+        let monoGrd = try renderStyle("hp5plus400", style: .gradedPrint)
+        let monoAuto = try renderStyle("hp5plus400", style: .autoLevels)
+        XCTAssertNotEqual(monoRef, monoGrd)
+        XCTAssertNotEqual(monoGrd, monoAuto)
+        let mAuto = meanRGB(monoAuto)
+        XCTAssertLessThan(abs(mAuto.r - mAuto.g), 0.01, "Monochrome Auto Levels must remain neutral")
+        XCTAssertGreaterThan(mAuto.g, meanRGB(monoGrd).g + 0.04)
+
+        // 3. Reversal positive (Provia 100F): Reference Exposure un-normalized, Graded Print base-white,
+        //    Auto Levels lifts underexposed highlights toward white.
+        let posRef = try renderStyle("provia100f", style: .referenceExposure)
+        let posGrd = try renderStyle("provia100f", style: .gradedPrint)
+        let posAuto = try renderStyle("provia100f", style: .autoLevels)
+        XCTAssertNotEqual(posRef, posGrd, "Reversal Reference Exposure vs Graded Print should differ in base normalization")
+        XCTAssertGreaterThan(meanRGB(posAuto).g, meanRGB(posGrd).g + 0.04,
+                             "Reversal Auto Levels should lift an underexposed slide toward display white")
+    }
+
+    func testMonochromeOnCinemaTransmissionPrintsStillAndStream() throws {
+        let engine = try HostEngine()
+        try engine.setRenderEngine("slang")
+
+        let width = 64, height = 48
+        let scene = makeTestScene(width: width, height: height)
+
+        for stockID in ["doublex5222", "hp5plus400", "acros100"] {
+            let stock = try XCTUnwrap(engine.stock(stockID))
+            for paper in [PrintPaper.vision2383, PrintPaper.eternaCP] {
+                var opts = FotufilmEngine.Options()
+                opts.paper = paper
+                opts.grainScale = 0
+
+                // StillSession (8-bit Display P3)
+                var out8 = [UInt8](repeating: 0, count: width * height * 4)
+                try out8.withUnsafeMutableBytes { buf in
+                    try engine.develop(
+                        scene, width: width, height: height, film: stock, options: opts,
+                        into: .init(maxEdge: 0, format: .rgba8DisplayP3, pixels: buf.baseAddress!,
+                                    rowBytes: width * 4, capacity: buf.count)
+                    )
+                }
+                let meanG8 = stride(from: 0, to: out8.count, by: 4).reduce(0.0) { $0 + Double(out8[$1 + 1]) }
+                    / Double(width * height * 255)
+                XCTAssertGreaterThan(meanG8, 0.05, "Still mono+print output too dark for \(stockID)/\(paper)")
+                XCTAssertLessThan(meanG8, 0.95, "Still mono+print output clipped white for \(stockID)/\(paper)")
+
+                // StreamSession (realtime video path, HDR linear float32)
+                var outF = [Float](repeating: 0, count: width * height * 4)
+                try outF.withUnsafeMutableBytes { buf in
+                    try engine.develop(
+                        scene, width: width, height: height, film: stock, options: opts,
+                        frameIndex: 1, realtime: true,
+                        into: .init(maxEdge: 0, format: .rgba32FloatLinearP3, pixels: buf.baseAddress!,
+                                    rowBytes: width * 16, capacity: buf.count)
+                    )
+                }
+                XCTAssertTrue(outF.allSatisfy(\.isFinite), "Non-finite stream mono+print output for \(stockID)/\(paper)")
+                let meanGF = stride(from: 0, to: outF.count, by: 4).reduce(Float(0)) { $0 + outF[$1 + 1] }
+                    / Float(width * height)
+                XCTAssertGreaterThan(meanGF, 0.01, "Stream mono+print linear output near-black for \(stockID)/\(paper)")
+            }
+        }
+    }
+
+    func testAllExtendedControlsAffectSlangOutput() throws {
+        let engine = try HostEngine()
+        try engine.setRenderEngine("slang")
+
+        let width = 64, height = 48
+        let scene = makeTestScene(width: width, height: height)
+
+        func render(_ stockID: String, configure: (inout FotufilmEngine.Options) -> Void) throws -> [Float] {
+            let stock = try XCTUnwrap(engine.stock(stockID))
+            var opts = FotufilmEngine.Options()
+            opts.grainScale = 0
+            configure(&opts)
+            var outF = [Float](repeating: 0, count: width * height * 4)
+            try outF.withUnsafeMutableBytes { buf in
+                try engine.develop(
+                    scene, width: width, height: height, film: stock, options: opts,
+                    into: .init(maxEdge: 0, format: .rgba32FloatLinearP3, pixels: buf.baseAddress!,
+                                rowBytes: width * 16, capacity: buf.count)
+                )
+            }
+            XCTAssertTrue(outF.allSatisfy(\.isFinite), "Non-finite float in extended control test for \(stockID)")
+            return outF
+        }
+
+        func maxAbsDiff(_ a: [Float], _ b: [Float]) -> Float {
+            var m: Float = 0
+            for i in stride(from: 0, to: min(a.count, b.count), by: 4) {
+                m = max(m, abs(a[i] - b[i]), abs(a[i + 1] - b[i + 1]), abs(a[i + 2] - b[i + 2]))
+            }
+            return m
+        }
+
+        let basePortra = try render("portra400") { $0.paper = .ektacolorEdge }
+
+        // 1. Source illuminant (Tungsten 3200K on daylight Portra 400 warms the image).
+        let tungstenScene = try render("portra400") {
+            $0.paper = .ektacolorEdge
+            $0.sceneIlluminantKelvin = 3200
+        }
+        XCTAssertGreaterThan(maxAbsDiff(basePortra, tungstenScene), 0.02, "sceneIlluminantKelvin should shift color balance")
+
+        // 2. Full 12-control ColorGrade + blackPoint/whitePoint + gradeSpace.
+        let gradedLinear = try render("portra400") {
+            $0.paper = .ektacolorEdge
+            $0.grade.shadows.balanceX = 0.7
+            $0.grade.midtones.balanceY = -0.5
+            $0.grade.highlights.level = 0.6
+            $0.grade.blackPoint = 0.08
+            $0.grade.whitePoint = 0.90
+            $0.gradeSpace = .linear
+        }
+        let gradedEncoded = try render("portra400") {
+            $0.paper = .ektacolorEdge
+            $0.grade.shadows.balanceX = 0.7
+            $0.grade.midtones.balanceY = -0.5
+            $0.grade.highlights.level = 0.6
+            $0.grade.blackPoint = 0.08
+            $0.grade.whitePoint = 0.90
+            $0.gradeSpace = .encoded
+        }
+        XCTAssertGreaterThan(maxAbsDiff(basePortra, gradedLinear), 0.03, "ColorGrade should visibly transform output")
+        XCTAssertGreaterThan(maxAbsDiff(gradedLinear, gradedEncoded), 0.01, "gradeSpace (.linear vs .encoded) should differ")
+
+        // 3. Shadow Detail & Highlight Detail (PrintDetail).
+        let withDetail = try render("portra400") {
+            $0.paper = .ektacolorEdge
+            $0.shadowDetail = 0.9
+            $0.highlightDetail = 0.9
+        }
+        XCTAssertGreaterThan(maxAbsDiff(basePortra, withDetail), 0.01, "shadowDetail/highlightDetail should modulate print tones")
+
+        // 4. Camera Preflash & Printer Preflash.
+        let withCamPreflash = try render("portra400") {
+            $0.paper = .ektacolorEdge
+            $0.cameraPreflash = 0.15
+        }
+        let withPrintPreflash = try render("portra400") {
+            $0.paper = .ektacolorEdge
+            $0.printerPreflash = 0.08
+        }
+        XCTAssertGreaterThan(maxAbsDiff(basePortra, withCamPreflash), 0.01, "cameraPreflash should lift shadows")
+        XCTAssertGreaterThan(maxAbsDiff(basePortra, withPrintPreflash), 0.005, "printerPreflash should soften highlights")
+
+        // 5. Enlarger (Condenser vs Diffuser) & Optical Printer (lamp/M/Y) & Print Viewing Light & Print Surface.
+        let baseMonoPaper = try render("hp5plus400") { $0.paper = .ektacolorEdge }
+        let condenserMono = try render("hp5plus400") {
+            $0.paper = .ektacolorEdge
+            $0.enlarger = .condenser
+        }
+        XCTAssertGreaterThan(maxAbsDiff(baseMonoPaper, condenserMono), 0.01, "enlarger .condenser should raise B&W print contrast")
+
+        let withPrinter = try render("portra400") {
+            $0.paper = .ektacolorEdge
+            $0.printer = PrinterProfile(lampKelvin: 3000, exposureEV: 0.4, magenta: 0.7, yellow: 0.8)
+        }
+        let withWarmViewLight = try render("portra400") {
+            $0.paper = .ektacolorEdge
+            $0.printViewingKelvin = 2856
+        }
+        let withMatteSurface = try render("portra400") {
+            $0.paper = .ektacolorEdge
+            $0.printSurface = .matte
+        }
+        XCTAssertGreaterThan(maxAbsDiff(basePortra, withPrinter), 0.02, "optical printer profile should change paper print")
+        XCTAssertGreaterThan(maxAbsDiff(basePortra, withWarmViewLight), 0.005, "printViewingKelvin should affect metamerism")
+        XCTAssertGreaterThan(maxAbsDiff(basePortra, withMatteSurface), 0.005, "printSurface .matte should add surface scatter")
+
+        // 6. Negative viewing (Light Box vs Scanner).
+        let negLightBox = try render("portra400") {
+            $0.paper = .negative
+            $0.negativeViewing = .lightBox
+        }
+        let negScanner = try render("portra400") {
+            $0.paper = .negative
+            $0.negativeViewing = .scanner
+        }
+        XCTAssertGreaterThan(maxAbsDiff(negLightBox, negScanner), 0.05, "negativeViewing .lightBox vs .scanner must differ")
+
+        // 7. Lens filters & Diffusion filter.
+        let withLensFilter = try render("portra400") {
+            $0.paper = .ektacolorEdge
+            $0.lensFilters = LensFilterStack(.wratten85B, compensation: .throughTheLens)
+        }
+        let withDiffusion = try render("portra400") {
+            $0.paper = .ektacolorEdge
+            $0.diffusionFilter = DiffusionFilter.preset(.proMist, grade: .two)
+            $0.focalLengthMM = 85
+        }
+        XCTAssertGreaterThan(maxAbsDiff(basePortra, withLensFilter), 0.01, "lensFilters should change filtered exposure")
+        XCTAssertGreaterThan(maxAbsDiff(basePortra, withDiffusion), 0.005, "diffusionFilter should bloom highlights")
+
+        // 8. Expired film, Print correction, Coupler self/reach, Halation source colour, Grain mottle & FilmGrain.
+        let withExpired = try render("portra400") {
+            $0.paper = .ektacolorEdge
+            $0.expiredYears = 25
+        }
+        let withPrintCorr = try render("portra400") {
+            $0.paper = .ektacolorEdge
+            $0.printCorrection = 1.0
+        }
+        let withCouplerSelf = try render("portra400") {
+            $0.paper = .ektacolorEdge
+            $0.couplerSelfScale = 2.0
+            $0.couplerGapReachScales = [2.0, 0.2]
+        }
+        // Test halation controls on a scene with a bright specular highlight next to dark shadows.
+        var haloScene = [Float](repeating: 0.01, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let idx = (y * width + x) * 4
+                let bright = (x >= width / 2 - 4 && x < width / 2 + 4 && y >= height / 2 - 4 && y < height / 2 + 4)
+                haloScene[idx] = bright ? 6.0 : 0.01
+                haloScene[idx + 1] = bright ? 6.0 : 0.01
+                haloScene[idx + 2] = bright ? 6.0 : 0.01
+                haloScene[idx + 3] = 1.0
+            }
+        }
+        func renderHalo(_ configure: (inout FotufilmEngine.Options) -> Void) throws -> [Float] {
+            let stock = try XCTUnwrap(engine.stock("cinestill800t"))
+            var opts = FotufilmEngine.Options()
+            opts.paper = .vision2383
+            opts.grainScale = 0
+            configure(&opts)
+            var outF = [Float](repeating: 0, count: width * height * 4)
+            try outF.withUnsafeMutableBytes { buf in
+                try engine.develop(
+                    haloScene, width: width, height: height, film: stock, options: opts,
+                    into: .init(maxEdge: 0, format: .rgba32FloatLinearP3, pixels: buf.baseAddress!,
+                                rowBytes: width * 16, capacity: buf.count)
+                )
+            }
+            return outF
+        }
+        let base800t = try renderHalo { _ in }
+        let haloColour800t = try renderHalo {
+            $0.halationScale = 2.0
+            $0.halationSourceColour = 1.0
+            $0.antiHalationScale = 0.0
+            $0.pressurePlateReflectance = 0.8
+        }
+        let grainDefault = try render("portra400") {
+            $0.paper = .ektacolorEdge
+            $0.grainScale = 1.5
+        }
+        let grainMottle = try render("portra400") {
+            $0.paper = .ektacolorEdge
+            $0.grainScale = 1.5
+            $0.grainMottleShare = 0.8
+            $0.grainMottleSizeRatio = 6.0
+        }
+        let grainFilmModel = try render("portra400") {
+            $0.paper = .ektacolorEdge
+            $0.grainScale = 1.5
+            $0.grainModel = .film
+            $0.filmGrain = FilmGrain.Look(layers: SIMD3(1.5, 0.5, 1.0), colour: 0.1, size: 2.0, softness: 1.5)
+        }
+        XCTAssertGreaterThan(maxAbsDiff(basePortra, withExpired), 0.02, "expiredYears should age speed and fog")
+        XCTAssertGreaterThan(maxAbsDiff(basePortra, withPrintCorr), 0.002, "printCorrection should balance channel slopes")
+        XCTAssertGreaterThan(maxAbsDiff(basePortra, withCouplerSelf), 0.002, "couplerSelfScale/gapReach should alter DIR matrix")
+        XCTAssertGreaterThan(maxAbsDiff(base800t, haloColour800t), 0.02, "halationSourceColour/antiHalation/pressurePlate should alter halation")
+        XCTAssertGreaterThan(maxAbsDiff(grainDefault, grainMottle), 0.01, "grainMottleShare/SizeRatio should alter grain texture")
+        XCTAssertGreaterThan(maxAbsDiff(grainDefault, grainFilmModel), 0.01, "filmGrain Look controls should alter grain texture")
+    }
+
+    func testUnexposedEdgeFilmBorderGateAndCarrier() throws {
+        let engine = try HostEngine()
+        try engine.setRenderEngine("slang")
+
+        // Photo with strongly contrasting coloured edges (bright red top, bright blue bottom,
+        // bright yellow left, bright cyan right) so any leaked border-pixel extension is unmistakable.
+        let photoW = 90, photoH = 60
+        var photo = [Float](repeating: 1, count: photoW * photoH * 4)
+        for y in 0..<photoH {
+            for x in 0..<photoW {
+                let i = (y * photoW + x) * 4
+                if y < 8 {
+                    photo[i] = 0.9; photo[i + 1] = 0.05; photo[i + 2] = 0.05
+                } else if y >= photoH - 8 {
+                    photo[i] = 0.05; photo[i + 1] = 0.08; photo[i + 2] = 0.9
+                } else if x < 8 {
+                    photo[i] = 0.9; photo[i + 1] = 0.85; photo[i + 2] = 0.05
+                } else if x >= photoW - 8 {
+                    photo[i] = 0.05; photo[i + 1] = 0.85; photo[i + 2] = 0.85
+                } else {
+                    photo[i] = 0.18; photo[i + 1] = 0.22; photo[i + 2] = 0.18
+                }
+            }
+        }
+
+        let margins = UnexposedEdge.Margins(left: 8, right: 8, top: 24, bottom: 24)
+        let stripW = photoW + margins.left + margins.right
+        let stripH = photoH + margins.top + margins.bottom
+        let extended = UnexposedEdge.extended(photo, width: photoW, height: photoH, margins: margins)
+
+        func pixel(_ buf: [UInt8], w: Int, x: Int, y: Int) -> (Double, Double, Double) {
+            let i = (y * w + x) * 4
+            return (Double(buf[i]), Double(buf[i + 1]), Double(buf[i + 2]))
+        }
+        func maxChDiff(_ a: (Double, Double, Double), _ b: (Double, Double, Double)) -> Double {
+            max(abs(a.0 - b.0), max(abs(a.1 - b.1), abs(a.2 - b.2)))
+        }
+
+        let portra = try XCTUnwrap(engine.stock("portra400"))
+
+        // 1. Film Border Positive (negative printed onto Endura paper): all four unexposed border
+        // edges must print to dark uniform rebate (~black), NOT extended red/blue/yellow/cyan pixels.
+        var posOpts = FotufilmEngine.Options()
+        posOpts.paper = .enduraPremier
+        posOpts.grainScale = 0
+        posOpts.unexposedEdge = UnexposedEdge.Develop(margins: margins)
+        var posOut = [UInt8](repeating: 0, count: stripW * stripH * 4)
+        try posOut.withUnsafeMutableBytes { buf in
+            try engine.develop(
+                extended, width: stripW, height: stripH, film: portra, options: posOpts,
+                into: .init(maxEdge: 0, format: .rgba8DisplayP3, pixels: buf.baseAddress!,
+                            rowBytes: stripW * 4, capacity: buf.count)
+            )
+        }
+        let pTop = pixel(posOut, w: stripW, x: stripW / 2, y: 2)
+        let pBot = pixel(posOut, w: stripW, x: stripW / 2, y: stripH - 3)
+        let pLeft = pixel(posOut, w: stripW, x: 1, y: stripH / 2)
+        let pRight = pixel(posOut, w: stripW, x: stripW - 2, y: stripH / 2)
+        XCTAssertLessThan(maxChDiff(pTop, pBot), 4.0, "Top & bottom positive film borders must match unexposed rebate, not extend red/blue edge pixels (\(pTop) vs \(pBot))")
+        XCTAssertLessThan(maxChDiff(pLeft, pRight), 4.0, "Left & right positive film borders must match unexposed rebate, not extend yellow/cyan edge pixels (\(pLeft) vs \(pRight))")
+        XCTAssertLessThan(max(pTop.0, max(pTop.1, pTop.2)), 30.0, "Unexposed positive film border should print dark (\(pTop))")
+
+        // 2. Film Border (direct negative light-box): all four border edges must match warm orange base.
+        var negOpts = FotufilmEngine.Options()
+        negOpts.paper = .negative
+        negOpts.negativeViewing = .lightBox
+        negOpts.grainScale = 0
+        negOpts.unexposedEdge = UnexposedEdge.Develop(margins: margins)
+        var negOut = [UInt8](repeating: 0, count: stripW * stripH * 4)
+        try negOut.withUnsafeMutableBytes { buf in
+            try engine.develop(
+                extended, width: stripW, height: stripH, film: portra, options: negOpts,
+                into: .init(maxEdge: 0, format: .rgba8DisplayP3, pixels: buf.baseAddress!,
+                            rowBytes: stripW * 4, capacity: buf.count)
+            )
+        }
+        let nTop = pixel(negOut, w: stripW, x: stripW / 2, y: 2)
+        let nBot = pixel(negOut, w: stripW, x: stripW / 2, y: stripH - 3)
+        XCTAssertLessThan(maxChDiff(nTop, nBot), 4.0, "Top & bottom negative film borders must match uniform orange base (\(nTop) vs \(nBot))")
+        XCTAssertGreaterThan(nTop.0, nTop.2 + 40.0, "Negative unexposed border should retain warm orange mask (\(nTop))")
+
+        // 3. Auto Levels on Digital Reference with unexposed border must stay anchored to inner photo.
+        var autoBase = FotufilmEngine.Options()
+        autoBase.paper = .screen
+        autoBase.digitalReference = .autoLevels
+        autoBase.grainScale = 0
+        var autoNoBorder = [UInt8](repeating: 0, count: photoW * photoH * 4)
+        try autoNoBorder.withUnsafeMutableBytes { buf in
+            try engine.develop(
+                photo, width: photoW, height: photoH, film: portra, options: autoBase,
+                into: .init(maxEdge: 0, format: .rgba8DisplayP3, pixels: buf.baseAddress!,
+                            rowBytes: photoW * 4, capacity: buf.count)
+            )
+        }
+        var autoBorderOpts = autoBase
+        autoBorderOpts.unexposedEdge = UnexposedEdge.Develop(margins: margins)
+        var autoWithBorder = [UInt8](repeating: 0, count: stripW * stripH * 4)
+        try autoWithBorder.withUnsafeMutableBytes { buf in
+            try engine.develop(
+                extended, width: stripW, height: stripH, film: portra, options: autoBorderOpts,
+                into: .init(maxEdge: 0, format: .rgba8DisplayP3, pixels: buf.baseAddress!,
+                            rowBytes: stripW * 4, capacity: buf.count)
+            )
+        }
+        let cNoB = pixel(autoNoBorder, w: photoW, x: photoW / 2, y: photoH / 2)
+        let cWithB = pixel(autoWithBorder, w: stripW, x: margins.left + photoW / 2, y: margins.top + photoH / 2)
+        XCTAssertLessThan(maxChDiff(cNoB, cWithB), 6.0, "Center photo tone under Auto Levels must remain stable with unexposed border (\(cNoB) vs \(cWithB))")
+
+        // 4. Emulsion Border with carrier > 0: outer corner behind enlarger carrier prints paper-white.
+        let carrierMargins = UnexposedEdge.Margins(left: 16, right: 16, top: 16, bottom: 16, carrier: 6)
+        let cw = photoW + 32, ch = photoH + 32
+        let carrierExt = UnexposedEdge.extended(photo, width: photoW, height: photoH, margins: carrierMargins)
+        var carrierOpts = FotufilmEngine.Options()
+        carrierOpts.paper = .enduraPremier
+        carrierOpts.grainScale = 0
+        carrierOpts.unexposedEdge = UnexposedEdge.Develop(margins: carrierMargins)
+        var carrierOut = [UInt8](repeating: 0, count: cw * ch * 4)
+        try carrierOut.withUnsafeMutableBytes { buf in
+            try engine.develop(
+                carrierExt, width: cw, height: ch, film: portra, options: carrierOpts,
+                into: .init(maxEdge: 0, format: .rgba8DisplayP3, pixels: buf.baseAddress!,
+                            rowBytes: cw * 4, capacity: buf.count)
+            )
+        }
+        let rebatePx = pixel(carrierOut, w: cw, x: 10, y: ch / 2)
+        let carrierPx = pixel(carrierOut, w: cw, x: 1, y: ch / 2)
+        XCTAssertGreaterThan(carrierPx.1, rebatePx.1 + 120.0, "Enlarger carrier outside filing edge should block light and print paper white (\(carrierPx) vs rebate \(rebatePx))")
+    }
+    #endif
+}

@@ -25,10 +25,13 @@ public final class HostService {
     /// no export may be written over one (`refuseOriginal`).
     private var sourceFiles: [Int: URL] = [:]
     private var nextHandle = 1
+    private typealias DevelopedCacheEntry = (key: String, width: Int, height: Int,
+                                             format: HostSurfaceFormat, pixels: [UInt8])
     /// The last develop, kept so panning a zoomed picture only cuts new tiles from it: 8-bit
     /// Display P3, or extended-linear half floats when it was developed for an EDR layer.
-    private var developed: (key: String, width: Int, height: Int, format: HostSurfaceFormat,
-                            pixels: [UInt8])?
+    private var developed: DevelopedCacheEntry?
+    /// Per-engine cache so side-by-side Halide vs Slang comparison hits both caches when panning.
+    private var developedByEngine: [HostRenderEngine: DevelopedCacheEntry] = [:]
     /// The undeveloped pictures last delivered, least recently used first: the settled preview,
     /// a moving edit's drafts and the detail view each keep theirs.
     private var originals: [(key: String, width: Int, height: Int, pixels: [UInt8])] = []
@@ -82,7 +85,18 @@ public final class HostService {
         switch method {
         case "prepare":
             return try answer(["stocks": engine.stockIDs, "backend": engine.backendName,
+                               "renderEngine": engine.renderEngine.rawValue,
                                "catalogue": try catalogue()])
+        case "setRenderEngine":
+            guard let id = parameters["engine"] as? String, !id.isEmpty else {
+                throw HostEngine.Failure(description: "setRenderEngine requires an 'engine' identifier ('halide' or 'slang').")
+            }
+            let result = try engine.setRenderEngine(id)
+            lock.lock()
+            developed = nil
+            developedByEngine.removeAll()
+            lock.unlock()
+            return try answer(result)
         case "import":
             guard let payload, payload.count > 0 else {
                 throw HostEngine.Failure(description: "The photograph's bytes did not arrive.")
@@ -246,6 +260,7 @@ public final class HostService {
         engine.reloadFilms()
         catalogueEntries = nil
         developed = nil
+        developedByEngine.removeAll()
     }
 
     /// The film library, built once: the screen conversions solve their meter tables.
@@ -454,6 +469,21 @@ public final class HostService {
         var (width, height) = sizes.output
         var body = (try? JSONSerialization.jsonObject(with: params)) as? [String: Any] ?? [:]
 
+        // Temporary side-by-side comparison support: allow a per-request engine override
+        // (`"renderEngine": "halide" | "slang"`) without altering the user's selected engine.
+        let previousRenderEngine = engine.renderEngine
+        if let requestedEngine = body["renderEngine"] as? String, !requestedEngine.isEmpty {
+            if requestedEngine != previousRenderEngine.rawValue {
+                try engine.setRenderEngine(requestedEngine)
+            }
+        }
+        defer {
+            if engine.renderEngine != previousRenderEngine {
+                _ = try? engine.setRenderEngine(previousRenderEngine.rawValue)
+            }
+        }
+        let activeEngine = engine.renderEngine
+
         // A frame surrounds the whole picture, never a tile of it, and changes how it develops.
         let plan = request.viewport == nil
             ? try (body["printFrame"] as? [String: Any]).flatMap {
@@ -490,8 +520,10 @@ public final class HostService {
         // developed frame, and the range it is delivered in.
         let sceneKey = "\(request.handle ?? 0)|\(ObjectIdentifier(image).hashValue)|\(image.frameKey)|\(maxEdge ?? 0)|\(request.cropMode == true)|\(geometry)"
         var keyed = body
-        for name in ["viewport", "maxEdge", "handle", "haveOriginal", "present"] { keyed[name] = nil }
-        let developKey = sceneKey + "|" + String(decoding: (try? JSONSerialization.data(
+        for name in ["viewport", "maxEdge", "handle", "haveOriginal", "present", "renderEngine"] {
+            keyed[name] = nil
+        }
+        let developKey = sceneKey + "|" + activeEngine.rawValue + "|" + String(decoding: (try? JSONSerialization.data(
             withJSONObject: keyed, options: [.sortedKeys])) ?? Data(), as: UTF8.self)
             + (ceiling.map { "|edr \($0)" } ?? "")
         let draft = body["draft"] as? Bool == true
@@ -514,7 +546,7 @@ public final class HostService {
         // app plays a movie. Its original is those codes, kept only while the page may show it:
         // like the Mac app, a movie played without the comparison leaves its original alone.
         var withoutOriginal = false
-        if developed?.key != developKey, image.pace.realtime, presentation != nil, ceiling == nil,
+        if developedByEngine[activeEngine]?.key != developKey, image.pace.realtime, presentation != nil, ceiling == nil,
            plan == nil, body["stage"] as? Int == nil, !hasSelection(body),
            request.cropMode != true, geometry.isIdentity, sizes.frame == sizes.output,
            let codes = image.video?.displayCodes(width: width, height: height) {
@@ -525,14 +557,16 @@ public final class HostService {
                 codes, width: width, height: height, contentHeadroom: image.contentHeadroom,
                 edit: edit, frameIndex: image.pace.frameIndex, keepsCodes: showsOriginal && !kept) {
                 renderMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - developStart) / 1e6
-                developed = (developKey, width, height, .rgba8DisplayP3, frame.developed)
+                let entry: DevelopedCacheEntry = (developKey, width, height, .rgba8DisplayP3, frame.developed)
+                developed = entry
+                developedByEngine[activeEngine] = entry
                 if let original = frame.original {
                     remember(original: (frameKey, width, height, original))
                 }
                 withoutOriginal = !showsOriginal
             }
         }
-        if developed?.key != developKey {
+        if developedByEngine[activeEngine]?.key != developKey {
             let scene = try scene()
             var pixels = [UInt8](repeating: 0, count: width * height * 4)
             // A Film Border's strip developed around the photograph, larger than it.
@@ -568,7 +602,9 @@ public final class HostService {
                                                        edge: developedEdge) {
                 frame = framed
             }
-            developed = (developKey, frame.width, frame.height, format, frame.pixels)
+            let entry: DevelopedCacheEntry = (developKey, frame.width, frame.height, format, frame.pixels)
+            developed = entry
+            developedByEngine[activeEngine] = entry
         }
         let originalStart = DispatchTime.now().uptimeNanoseconds
         defer {
@@ -589,7 +625,8 @@ public final class HostService {
             }
             remember(original: (frameKey, frame.width, frame.height, frame.pixels))
         }
-        let developedFrame = developed!
+        let developedFrame = developedByEngine[activeEngine]!
+        developed = developedFrame
         // A frame developed for an EDR layer is shown to the page in standard range.
         if presentation == nil, developedFrame.format != .rgba8DisplayP3 {
             throw HostEngine.Failure(description: "The develop is not in standard range.")

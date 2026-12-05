@@ -1,0 +1,76 @@
+#pragma once
+// §3.2 Base-Aware Integral-to-Analytical Density Unmixing (ISO Status M, Status A, Visual Diffuse)
+// Converts broadband integral densities measured through (base + mask + image dyes)
+// into canonical analytical net dye amounts d_k (unit peak absorbance = 1.0 D) via
+// FP64 active-set nonnegative Gauss-Newton with exact analytic Jacobian and simple-decrease backtracking line search.
+
+#include "film/core/types.hpp"
+#include <array>
+
+namespace film::assets {
+
+using core::Spectrum81;
+
+enum class IntegralBasis : uint8_t {
+    StatusM       = 0,
+    StatusA       = 1,
+    VisualDiffuse = 2,
+};
+
+struct UnmixResult {
+    std::array<double, 3> analytical_net_d{0.0, 0.0, 0.0};
+    double                max_residual_d = 0.0;
+    int                   iterations     = 0;
+};
+
+class BaseAwareDyeUnmixer {
+public:
+    // unit_dyes[0..2] = (Cyan/Red, Magenta/Green, Yellow/Blue) net spectra (signed coupler depletion allowed!)
+    // base_mask       = D_base(lambda) of clear developed base + orange mask + spent fog
+    // filter_weights  = 3-channel densitometer spectral products (normalized internally to sum = 1)
+    BaseAwareDyeUnmixer(const std::array<Spectrum81, 3>& unit_dyes,
+                        const Spectrum81& base_mask,
+                        const std::array<Spectrum81, 3>& filter_weights);
+
+    // Convenience factory using built-in Status M or Status A spectral products
+    static BaseAwareDyeUnmixer forBasis(const std::array<Spectrum81, 3>& unit_dyes,
+                                        const Spectrum81& base_mask,
+                                        IntegralBasis basis);
+
+    // Evaluate broadband gross integral density D_integral(d) through (base_mask + sum d_k * unit_dyes[k])
+    std::array<double, 3> forwardGrossDensity(const std::array<double, 3>& net_d) const noexcept;
+
+    // Evaluate base-only integral density D_integral(0) (D_min reading of clear developed base + mask)
+    std::array<double, 3> baseIntegralDensity() const noexcept { return base_integral_d_; }
+
+    // Evaluate net integral density above base: DeltaD_integral(d) = D_integral(d) - D_integral(0)
+    std::array<double, 3> forwardNetDensity(const std::array<double, 3>& net_d) const noexcept;
+
+    // Solve for nonnegative analytical dye amounts d >= 0 matching target NET integral density above base
+    // (i.e. D_integral(d) == D_integral(0) + target_net_integral_d).
+    UnmixResult unmixNetDensity(const std::array<double, 3>& target_net_integral_d,
+                                bool allow_negative_d = false,
+                                const std::array<double, 3>* initial_guess = nullptr) const noexcept;
+
+    // Solve for analytical dye amounts matching target GROSS integral density D_integral(d) == target_gross_d.
+    UnmixResult unmixGrossDensity(const std::array<double, 3>& target_gross_integral_d,
+                                  bool allow_negative_d = false,
+                                  const std::array<double, 3>* initial_guess = nullptr) const noexcept;
+
+private:
+    std::array<std::array<double, core::kSpectralBands>, 3> dyes_{};
+    std::array<double, core::kSpectralBands>                base_{};
+    std::array<std::array<double, core::kSpectralBands>, 3> weights_{};
+    std::array<double, 3>                                   base_integral_d_{0.0, 0.0, 0.0};
+
+    void evalWithJacobian(const std::array<double, 3>& d,
+                          std::array<double, 3>& out_gross_d,
+                          std::array<std::array<double, 3>, 3>& out_jac) const noexcept;
+};
+
+// Monochrome single-channel base-aware integral density -> analytical silver density unmixer
+double unmixMonoVisualDensity(const Spectrum81& unit_silver,
+                              const Spectrum81& base_mask,
+                              double target_net_visual_d) noexcept;
+
+} // namespace film::assets

@@ -39,6 +39,9 @@ abstract interface class RenderHost {
   bool get histogramShown;
   bool get formatDetail;
 
+  /// Temporary side-by-side Halide vs Slang GPU viewfinder comparison mode.
+  bool get engineCompare;
+
   /// The film rows on screen ('' for Normal): only their pictures develop.
   Set<String> get shownFilmRows;
 
@@ -206,6 +209,10 @@ class Renderer {
     final signature = _signature(doc, options);
     final edge = _previewEdge(doc, interactive, whole: options.containsKey('printFrame'));
     final shown = _Shown(developedSize(doc, options), options['cropMode'] == true);
+    if (host.engineCompare) {
+      await _previewEngineCompare(doc, interactive, options, signature, edge, shown);
+      return;
+    }
     final presenter = this.presenter;
     if (presenter != null) {
       final current = doc.preview;
@@ -250,6 +257,10 @@ class Renderer {
     final presenter = this.presenter;
     final view = host.view;
     final photo = developedSize(doc, host.renderOptions(doc));
+    if (host.engineCompare) {
+      await _detailEngineCompare(doc, photo);
+      return;
+    }
     // The engine frames only a whole picture, never a region of it.
     if (presenter == null || !view.magnified(photo) ||
         host.renderOptions(doc).containsKey('printFrame')) {
@@ -312,6 +323,133 @@ class Renderer {
     host.rendered();
   }
 
+  /// Temporary dual-engine preview render (Halide left, Slang GPU right) with no silent fallback.
+  Future<void> _previewEngineCompare(
+    PhotoDocument doc,
+    bool interactive,
+    Json options,
+    String signature,
+    int edge,
+    _Shown shown,
+  ) async {
+    if (!interactive &&
+        doc.compareSignature == signature &&
+        doc.compareEdge == edge &&
+        doc.compareHalideImage != null &&
+        doc.compareSlangImage != null) {
+      return;
+    }
+    final request = {..._request(doc, doc.edit, maxEdge: edge, draft: interactive), ...options};
+    final halideAnswer = await engine.call('render', {
+      ...request,
+      'renderEngine': 'halide',
+      'original': true,
+      if (doc.originalKey != null) 'haveOriginal': doc.originalKey,
+    });
+    final halideBytes = halideAnswer.bytes('preview');
+    final halideImage = halideBytes != null ? await decodePng(halideBytes) : null;
+    final original = halideAnswer.bytes('original');
+    if (original != null) doc.originalImage = await decodePng(original);
+    doc.originalKey = halideAnswer.json['originalKey'] as String? ?? doc.originalKey;
+    doc.compareHalideMs = (halideAnswer.json['renderMilliseconds'] as num?)?.toDouble();
+    if (halideImage != null) doc.compareHalideImage = halideImage;
+
+    // Render Slang strictly without fallback; clear stale Slang frame on error so differences are honest.
+    final EngineReply slangAnswer;
+    try {
+      slangAnswer = await engine.call('render', {
+        ...request,
+        'renderEngine': 'slang',
+        'original': true,
+        if (doc.originalKey != null) 'haveOriginal': doc.originalKey,
+      });
+    } catch (_) {
+      doc.compareSlangImage = null;
+      doc.compareSlangMs = null;
+      doc.compareSignature = null;
+      rethrow;
+    }
+    final slangBytes = slangAnswer.bytes('preview');
+    final slangImage = slangBytes != null ? await decodePng(slangBytes) : null;
+    doc.compareSlangMs = (slangAnswer.json['renderMilliseconds'] as num?)?.toDouble();
+    if (slangImage != null) doc.compareSlangImage = slangImage;
+
+    doc
+      ..shownRequest = request
+      ..shownAnswer = slangAnswer.json
+      ..compareSignature = interactive ? null : signature
+      ..compareEdge = interactive ? 0 : edge;
+    if (doc.compareDetailSignature != signature) {
+      doc
+        ..compareHalideDetailImage = null
+        ..compareSlangDetailImage = null
+        ..compareDetailSignature = null
+        ..compareDetailRegion = null
+        ..compareDetailScale = null;
+    }
+    shown.apply(doc);
+    lastPreview = slangAnswer.json;
+    developed++;
+    host.rendered();
+  }
+
+  /// Temporary dual-engine magnified viewport render so 100%-400% swipe stays pixel-sharp.
+  Future<void> _detailEngineCompare(PhotoDocument doc, ui.Size photo) async {
+    final view = host.view;
+    final options = host.renderOptions(doc);
+    if (!view.magnified(photo) || options.containsKey('printFrame')) {
+      if (doc.compareHalideDetailImage != null || doc.compareSlangDetailImage != null) {
+        doc
+          ..compareHalideDetailImage = null
+          ..compareSlangDetailImage = null
+          ..compareDetailSignature = null
+          ..compareDetailRegion = null
+          ..compareDetailScale = null;
+        host.rendered();
+      }
+      return;
+    }
+    final scale = view.scale(photo);
+    final region = view.visibleRegion(photo);
+    if (region.isEmpty) return;
+    final dpr = view.devicePixelRatio;
+    final signature = _signature(doc, options);
+    if (doc.compareDetailSignature == signature &&
+        doc.compareDetailScale == scale &&
+        doc.compareDetailRegion == region &&
+        doc.compareHalideDetailImage != null &&
+        doc.compareSlangDetailImage != null) {
+      return;
+    }
+    final px = _PixelRect(region.left * dpr, region.top * dpr, region.width * dpr, region.height * dpr);
+    final baseRequest = {
+      ..._request(doc, doc.edit),
+      ...options,
+      'original': true,
+      if (doc.originalKey != null) 'haveOriginal': doc.originalKey,
+      'viewport': {
+        'width': (photo.width * scale * dpr).round(),
+        'height': (photo.height * scale * dpr).round(),
+        'region': {'x': px.x, 'y': px.y, 'width': px.width, 'height': px.height},
+      },
+    };
+    final halideAnswer = await engine.call('render', {...baseRequest, 'renderEngine': 'halide'});
+    final halideBytes = halideAnswer.bytes('preview');
+    final halideImage = halideBytes != null ? await decodePng(halideBytes) : null;
+    final slangAnswer = await engine.call('render', {...baseRequest, 'renderEngine': 'slang'});
+    final slangBytes = slangAnswer.bytes('preview');
+    final slangImage = slangBytes != null ? await decodePng(slangBytes) : null;
+    if (halideImage != null && slangImage != null) {
+      doc
+        ..compareHalideDetailImage = halideImage
+        ..compareSlangDetailImage = slangImage
+        ..compareDetailSignature = signature
+        ..compareDetailRegion = region
+        ..compareDetailScale = scale;
+      host.rendered();
+    }
+  }
+
   // ── Background ────────────────────────────────────────────────────────────────────────────
 
   Future<void> _runBackground() async {
@@ -348,7 +486,9 @@ class Renderer {
 
   Future<void> _histogram(PhotoDocument doc) async {
     ui.Image? image;
-    if (presenter != null) {
+    if (host.engineCompare && doc.compareSlangImage != null) {
+      image = doc.compareSlangImage;
+    } else if (presenter != null) {
       final answer = await engine.call('presentedImage');
       final bytes = answer.bytes('preview');
       if (bytes != null) image = await decodePng(bytes);

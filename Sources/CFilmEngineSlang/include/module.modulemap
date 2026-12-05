@@ -1,0 +1,4 @@
+module CFilmEngineSlang {
+    header "film_capi_bridge.h"
+    export *
+}

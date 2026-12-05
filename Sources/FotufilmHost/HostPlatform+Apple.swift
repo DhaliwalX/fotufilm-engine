@@ -25,6 +25,9 @@ extension HostPlatform {
         #if canImport(Metal)
         platform.developer = MetalDeveloper()
         platform.videoDeveloper = MetalVideoDeveloper()
+        #if FOTUFILM_SLANG_ENABLED
+        platform.slangDeveloper = SlangMetalDeveloper()
+        #endif
         #endif
         #if canImport(CryptoKit)
         platform.fileDigest = CryptoKitFileDigest()

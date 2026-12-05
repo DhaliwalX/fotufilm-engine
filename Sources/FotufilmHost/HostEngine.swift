@@ -189,6 +189,13 @@ public final class HostImage {
     }
 }
 
+/// Selectable rendering engine exposed in app Settings.
+/// Switching to `.slang` runs strictly on the Slang GPU engine with zero silent fallback.
+public enum HostRenderEngine: String, CaseIterable, Sendable {
+    case halide = "halide"
+    case slang = "slang"
+}
+
 /// What the C interface's engine handle holds: the loaded films and one develop at a time.
 public final class HostEngine {
     public enum PixelFormat: Int32 {
@@ -220,19 +227,92 @@ public final class HostEngine {
     /// The kernel schedules warm-up has compiled, so films added later compile only new ones.
     private var warmedSchedules = Set<Int32>()
 
-    /// The platform's GPU developer, or the portable Halide CPU one.
-    let developer: HostDeveloper
+    /// The platform's Halide developer (GPU or portable CPU).
+    private let halideDeveloper: HostDeveloper
+    /// Optional pure-Slang GPU developer.
+    private let slangDeveloper: HostDeveloper?
+    private var selectedRenderEngine: HostRenderEngine = .halide
+
+    /// The currently active developer. Never falls back silently between engines.
+    var developer: HostDeveloper {
+        stateLock.lock()
+        let active = selectedRenderEngine
+        stateLock.unlock()
+        switch active {
+        case .halide:
+            return halideDeveloper
+        case .slang:
+            guard let slang = slangDeveloper else {
+                preconditionFailure("Slang render engine selected without a linked Slang developer.")
+            }
+            return slang
+        }
+    }
+
+    public var renderEngine: HostRenderEngine {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return selectedRenderEngine
+    }
+
+    /// Switches the active rendering engine at runtime. Selecting `"slang"` verifies the Slang GPU
+    /// engine is ready and throws an explicit `Failure` on any error — never silently falling back.
+    @discardableResult
+    public func setRenderEngine(_ id: String) throws -> [String: Any] {
+        guard let target = HostRenderEngine(rawValue: id) else {
+            throw Failure(description: "Unknown render engine '\(id)'. Expected 'halide' or 'slang'.")
+        }
+        takeRenderLock()
+        defer { renderLock.unlock() }
+        if target == .slang {
+            guard let slang = slangDeveloper else {
+                throw Failure(description: "Slang GPU engine is not linked into this build (no fallback to Halide).")
+            }
+            #if canImport(Metal) && FOTUFILM_SLANG_ENABLED
+            if let metalSlang = slang as? SlangMetalDeveloper {
+                try metalSlang.ensureReady()
+            }
+            #endif
+        }
+        stateLock.lock()
+        selectedRenderEngine = target
+        stateLock.unlock()
+        return [
+            "renderEngine": target.rawValue,
+            "backend": backend,
+            "backendName": backendName,
+        ]
+    }
 
     /// Where this person's film packs are installed; tests use their own. `reloadFilms` reads it.
     var filmPacks: HostFilmPackLibrary? = HostPlatform.current.filmPacks
 
     public init() throws {
         if let gpu = HostPlatform.current.developer {
-            developer = gpu
+            halideDeveloper = gpu
         } else if FotufilmEngine.isHalideBackendAvailable {
-            developer = HalideCPUDeveloper()
+            halideDeveloper = HalideCPUDeveloper()
         } else {
             throw Failure(description: "The Halide engine is not linked into this build.")
+        }
+        slangDeveloper = HostPlatform.current.slangDeveloper
+        if let envEngine = ProcessInfo.processInfo.environment["FOTUFILM_RENDER_ENGINE"]?.lowercased(),
+           !envEngine.isEmpty {
+            if envEngine == HostRenderEngine.slang.rawValue {
+                guard let slang = slangDeveloper else {
+                    throw Failure(description: "FOTUFILM_RENDER_ENGINE=slang requested, but Slang GPU is not linked into this build.")
+                }
+                #if canImport(Metal) && FOTUFILM_SLANG_ENABLED
+                if let metalSlang = slang as? SlangMetalDeveloper {
+                    try metalSlang.ensureReady()
+                }
+                #endif
+                selectedRenderEngine = .slang
+            } else if envEngine == HostRenderEngine.halide.rawValue {
+                selectedRenderEngine = .halide
+            } else {
+                throw Failure(description: "Invalid FOTUFILM_RENDER_ENGINE '\(envEngine)'. Expected 'halide' or 'slang'.")
+            }
         }
         HostFilmPacks.publish(filmPacks)
         loadedStocks = FilmStock.presets
@@ -313,7 +393,12 @@ public final class HostEngine {
             if let format = definitions[id]?.nativeFormatID { row["nativeFormat"] = format }
             return row
         }
-        let body: [String: Any] = ["apiVersion": 1, "backend": backend, "stocks": stocks]
+        let body: [String: Any] = [
+            "apiVersion": 1,
+            "backend": backend,
+            "renderEngine": renderEngine.rawValue,
+            "stocks": stocks,
+        ]
         let data = (try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])) ?? Data()
         return String(decoding: data, as: UTF8.self)
     }

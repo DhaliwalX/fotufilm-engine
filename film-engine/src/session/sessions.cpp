@@ -1,0 +1,2153 @@
+#include "film/session/sessions.hpp"
+#include "film/assets/spectral.hpp"
+#include "film/assets/status_unmix.hpp"
+#include "film/graph/gpu_params.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <vector>
+
+namespace film::session {
+
+namespace {
+
+using namespace film::core;
+using namespace film::assets;
+using namespace film::compute;
+using namespace film::graph;
+using namespace film::print;
+using namespace film::scanner;
+using namespace film::lens;
+using namespace film::finishing;
+
+constexpr float  kLog10Of2 = 0.3010299956639812f;
+
+uint64_t fnv1a(const void* data, size_t n, uint64_t h = 14695981039346656037ull) noexcept {
+    const auto* p = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < n; ++i) {
+        h ^= p[i];
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+template <typename T>
+uint64_t hashPod(const T& v, uint64_t h) noexcept {
+    return fnv1a(&v, sizeof(T), h);
+}
+
+uint64_t hashUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
+                         uint32_t in_w, uint32_t in_h,
+                         uint32_t out_w, uint32_t out_h,
+                         const UnifiedGraphConfig& g,
+                         bool include_roi, RoiRect roi) noexcept
+{
+    uint64_t h = 0x5E550001ull;
+    h = hashPod(input_tex_id, h);
+    h = hashPod(input_hash, h);
+    h = hashPod(in_w, h);
+    h = hashPod(in_h, h);
+    h = hashPod(out_w, h);
+    h = hashPod(out_h, h);
+    h = hashPod(g.producer, h);
+    if (include_roi) h = hashPod(roi, h);
+
+    if (g.producer == ProducerKind::Simulate) {
+        h = hashPod(g.lens.filter_preset, h);
+        h = hashPod(g.lens.compensate_filter_factor, h);
+        if (g.lens.filter_preset == WrattenFilterPreset::CustomSpectrum) {
+            h = hashPod(g.lens.custom_filter_trans, h);
+        }
+        h = hashPod(g.lens.bloom_strength, h);
+        h = hashPod(g.lens.bloom_sigma_px, h);
+        h = hashPod(g.lens.bloom_threshold, h);
+        h = hashPod(g.lens.veiling_glare, h);
+        h = hashPod(g.lens.vignette_cos4_power, h);
+        h = hashPod(g.lens.mean_scene_rgb, h);
+
+        h = fnv1a(g.simulate.stock_id.data(), g.simulate.stock_id.size(), h);
+        h = hashPod(g.simulate.exposure_ev, h);
+        h = hashPod(g.simulate.push_pull_stops, h);
+        h = hashPod(g.simulate.enable_mtf, h);
+        h = hashPod(g.simulate.enable_halation, h);
+        h = hashPod(g.simulate.enable_dir, h);
+        h = hashPod(g.simulate.enable_grain, h);
+        h = hashPod(g.simulate.bleach_bypass, h);
+        h = hashPod(g.simulate.frame_seed, h);
+        h = hashPod(g.simulate.gate_width_mm, h);
+        h = hashPod(g.simulate.gate_height_mm, h);
+        h = hashPod(g.simulate.export_width_px, h);
+        h = hashPod(g.simulate.match_working_white_balance, h);
+        h = hashPod(g.simulate.wb_gains, h);
+        h = hashPod(g.simulate.grain_scale, h);
+        h = hashPod(g.simulate.halation_scale, h);
+        h = hashPod(g.simulate.dir_scale, h);
+        h = hashPod(g.simulate.camera_preflash, h);
+        h = hashPod(g.simulate.hdr_headroom, h);
+        h = hashPod(g.simulate.hdr_range, h);
+        h = hashPod(g.simulate.hdr_rolloff, h);
+        h = hashPod(g.simulate.grain_mottle_share_override, h);
+        h = hashPod(g.simulate.grain_mottle_ratio_override, h);
+        h = hashPod(g.simulate.grain_size_scale, h);
+        h = hashPod(g.simulate.grain_luma_corr_override, h);
+        h = hashPod(g.simulate.grain_layer_weights_scale, h);
+        h = hashPod(g.simulate.halation_return_ratio, h);
+        h = hashPod(g.simulate.halation_source_colour, h);
+        h = hashPod(g.simulate.halation_haze_mm, h);
+        h = hashPod(g.simulate.halation_rgb_gain, h);
+        h = hashPod(g.simulate.anti_halation_scale, h);
+        h = hashPod(g.simulate.base_thickness_scale, h);
+        h = hashPod(g.simulate.pressure_plate_reflectance, h);
+        h = hashPod(g.simulate.coupler_self_scale, h);
+        h = hashPod(g.simulate.coupler_reach_scale, h);
+        h = hashPod(g.simulate.coupler_rg_scale, h);
+        h = hashPod(g.simulate.coupler_gb_scale, h);
+        h = hashPod(g.simulate.chromatic_fringe_amount, h);
+        h = hashPod(g.simulate.chromatic_fringe_radius_mm, h);
+        h = hashPod(g.simulate.curve_logh_shift, h);
+        h = hashPod(g.simulate.curve_fog_d, h);
+        h = hashPod(g.simulate.print_correction, h);
+        h = hashPod(g.simulate.gate_rect_px, h);
+        h = hashPod(g.simulate.gate_radius_px, h);
+        h = hashPod(g.simulate.gate_corner_px, h);
+        h = hashPod(g.simulate.carrier_rect_px, h);
+        h = hashPod(g.simulate.carrier_corner_px, h);
+        h = hashPod(g.simulate.carrier_shadow_radius_px, h);
+        h = hashPod(g.simulate.carrier_filing_depth_px, h);
+        h = hashPod(g.simulate.carrier_filing_cell_px, h);
+    } else {
+        h = hashPod(g.scanner.tier, h);
+        h = fnv1a(g.scanner.target_stock_id.data(), g.scanner.target_stock_id.size(), h);
+        h = hashPod(g.scanner.generic_family, h);
+        h = hashPod(g.scanner.backlight_kind, h);
+        h = hashPod(g.scanner.sensor_kind, h);
+        if (g.scanner.backlight_kind == ScannerBacklightKind::CustomSpectrum) {
+            h = hashPod(g.scanner.custom_lamp, h);
+        }
+        if (g.scanner.sensor_kind == ScannerSensorKind::CustomSensitivities) {
+            h = hashPod(g.scanner.custom_sensor, h);
+        }
+        h = hashPod(g.scanner.anchor_mode, h);
+        h = hashPod(g.scanner.flat_field_gain, h);
+        h = hashPod(g.scanner.stray_light_rgb, h);
+        h = hashPod(g.scanner.clear_base_rgb, h);
+        h = hashPod(g.scanner.scanner_callier_alpha, h);
+        h = hashPod(g.scanner.color_separation, h);
+        h = hashPod(g.scanner.gate_width_mm, h);
+        h = hashPod(g.scanner.gate_height_mm, h);
+    }
+    return h;
+}
+
+SolverMediumKind toSolverMediumKind(SessionMediumKind m) noexcept {
+    switch (m) {
+        case SessionMediumKind::TransmissionPrint:    return SolverMediumKind::TransmissionPrint;
+        case SessionMediumKind::ReflectionPaperColor: return SolverMediumKind::ReflectionPaper;
+        case SessionMediumKind::ReflectionPaperVC:    return SolverMediumKind::ReflectionPaper;
+        case SessionMediumKind::DigitalOutput:        return SolverMediumKind::DigitalOutput;
+        case SessionMediumKind::DirectView:           return SolverMediumKind::DirectView;
+    }
+    return SolverMediumKind::DirectView;
+}
+
+float solveSessionAutoExposure(const FilmStats& stats,
+                               const FilmMaterial& mat,
+                               ExposureReference exp_ref,
+                               SessionMediumKind medium,
+                               const SolverMediumProfile* target_medium = nullptr) noexcept
+{
+    MediumSolverControls ctrl{};
+    ctrl.kind = toSolverMediumKind(medium);
+    OutputSolvers::solveAutoExposure(stats, mat, exp_ref, false, ctrl, 0.0f, target_medium);
+    switch (ctrl.kind) {
+        case SolverMediumKind::TransmissionPrint: return ctrl.print_exposure_ev;
+        case SolverMediumKind::ReflectionPaper:   return ctrl.paper_exposure_ev;
+        case SolverMediumKind::DigitalOutput:     return ctrl.digital_exposure_ev;
+        case SolverMediumKind::DirectView:        return ctrl.direct_view_gain_ev;
+    }
+    return 0.0f;
+}
+
+std::array<float, 3> evalDigitalReceiverLogH(const FilmMaterial& mat,
+                                             const std::array<float, 3>& density,
+                                             float callier_blend) noexcept
+{
+    const auto recv_sens = canonicalDigitalReceiverSens(mat.polarity);
+    const auto& lamp = illuminantD65Norm();
+    constexpr double kLn10Val = 2.3025850929940457;
+    std::array<float, 3> out{0.0f, 0.0f, 0.0f};
+    for (int c = 0; c < 3; ++c) {
+        double e = 0.0;
+        for (size_t w = 0; w < kSpectralBands; ++w) {
+            double D = mat.base_mask_spectrum[w];
+            if (mat.layout == DensityLayout::MonoSilver) {
+                double q0 = 1.0 + callier_blend * (mat.callier_q[0] - 1.0);
+                D += q0 * density[0] * mat.unit_dyes[0][w];
+            } else {
+                for (int k = 0; k < 3; ++k) {
+                    double qk = 1.0 + callier_blend * (mat.callier_q[k] - 1.0);
+                    D += qk * density[k] * mat.unit_dyes[k][w];
+                }
+            }
+            e += static_cast<double>(lamp[w]) * std::exp(-D * kLn10Val) * static_cast<double>(recv_sens[c][w]);
+        }
+        out[c] = static_cast<float>(std::log10(std::max(e, 1e-12)));
+    }
+    return out;
+}
+
+// Per-frame Digital Reference Auto Levels solver matching DigitalReferenceReceiver:
+// places the frame's highlight (bounded 2.5..3.5 stops above median, max 2.5-stop lift) on gradedWhiteRead
+// (-0.5948) and balances color negatives 50% toward neutral at the frame's median.
+std::array<float, 3> solveDigitalAutoLevels(const FilmStats& stats,
+                                            const FilmMaterial& mat,
+                                            const ResolvedFilmStock* opt_stock,
+                                            float callier_blend) noexcept
+{
+    std::array<float, 3> shift{0.0f, 0.0f, 0.0f};
+    if (stats.valid_pixel_count == 0 || mat.polarity != FilmPolarity::Negative) return shift;
+
+    const bool isMono = (mat.layout == DensityLayout::MonoSilver);
+    const int ch = isMono ? 0 : 1;
+
+    std::array<float, 3> anchorLH{0.0f, 0.0f, 0.0f};
+    float nominalGamma = 0.65f;
+    computeDigitalAnchorAndGamma(mat, opt_stock, illuminantD65Norm(),
+                                 canonicalDigitalReceiverSens(mat.polarity),
+                                 callier_blend, anchorLH, nominalGamma);
+
+    const auto baseLH = evalDigitalReceiverLogH(mat, {0.0f, 0.0f, 0.0f}, callier_blend);
+    const float baseG = std::max(baseLH[ch] - anchorLH[ch], 0.05f);
+    const float scale = 0.73f / baseG;
+    const float stopLev = scale * std::clamp(nominalGamma, 0.25f, 3.0f) * kLog10Of2;
+
+    std::array<float, 3> medD = isMono
+        ? std::array<float, 3>{stats.p50_d[0], stats.p50_d[0], stats.p50_d[0]}
+        : std::array<float, 3>{stats.p50_d[0], stats.p50_d[1], stats.p50_d[2]};
+    std::array<float, 3> hiD = isMono
+        ? std::array<float, 3>{stats.p99_d[0], stats.p99_d[0], stats.p99_d[0]}
+        : std::array<float, 3>{stats.p99_d[0], stats.p99_d[1], stats.p99_d[2]};
+
+    const auto medLH = evalDigitalReceiverLogH(mat, medD, callier_blend);
+    const auto hiLH  = evalDigitalReceiverLogH(mat, hiD, callier_blend);
+
+    const float medLev = scale * (medLH[ch] - anchorLH[ch]);
+    const float hiLev  = scale * (hiLH[ch] - anchorLH[ch]);
+
+    // Hold white 2.5..3.5 stops brighter (more negative in read units) than median.
+    const float whiteLev = std::clamp(hiLev, medLev - 3.5f * stopLev, medLev - 2.5f * stopLev);
+    constexpr float kGradedWhiteRead = (0.02f - 0.46f) * (0.73f / 0.54f); // -0.5948148
+    const float retimeShift = std::clamp(kGradedWhiteRead - whiteLev, -2.5f * stopLev, 4.0f * stopLev);
+
+    if (isMono) {
+        shift = {retimeShift, retimeShift, retimeShift};
+    } else {
+        // Pull red and blue 50% toward neutral at the frame's median (capped at +/-2 stops).
+        const float castR = std::clamp(scale * ((medLH[0] - anchorLH[0]) - (medLH[1] - anchorLH[1])),
+                                       -2.0f * stopLev, 2.0f * stopLev);
+        const float castB = std::clamp(scale * ((medLH[2] - anchorLH[2]) - (medLH[1] - anchorLH[1])),
+                                       -2.0f * stopLev, 2.0f * stopLev);
+        shift[0] = retimeShift - 0.5f * castR;
+        shift[1] = retimeShift;
+        shift[2] = retimeShift - 0.5f * castB;
+    }
+    return shift;
+}
+
+// Positive slide Auto Levels: lift brightest content (p01_d = lowest density) to display white,
+// clamped to [0, +3.0 EV] above clear-base normalization (matches DigitalReferenceReceiver.positiveLiftLimit).
+float solvePositiveAutoLevelsEV(const FilmStats& stats, const FilmMaterial& mat) noexcept
+{
+    if (stats.valid_pixel_count == 0 || mat.polarity != FilmPolarity::Positive) return 0.0f;
+    const int ch = (mat.layout == DensityLayout::MonoSilver) ? 0 : 1;
+    const float minD = std::max(stats.p01_d[ch], 0.0f);
+    return std::clamp(minD / kLog10Of2, 0.0f, 3.0f);
+}
+
+SolverMediumProfile resolveSessionSolverProfile(const AssetPackView& pack,
+                                                const FilmMaterial& source_mat,
+                                                const UnifiedGraphConfig& graph) noexcept
+{
+    if (graph.medium == SessionMediumKind::TransmissionPrint) {
+        if (auto pr = pack.resolveTransmissionPrint(graph.transmission_print.print_id)) {
+            return makeSolverMediumProfile(source_mat, *pr, graph.transmission_print);
+        }
+    } else if (graph.medium == SessionMediumKind::ReflectionPaperColor) {
+        if (auto pa = pack.resolveReflectionPaper(graph.paper_color.paper_id)) {
+            return makeSolverMediumProfile(*pa, graph.paper_color);
+        }
+    } else if (graph.medium == SessionMediumKind::ReflectionPaperVC) {
+        if (auto pa = pack.resolveReflectionPaper(graph.paper_vc.paper_id)) {
+            return makeSolverMediumProfile(*pa, graph.paper_vc);
+        }
+    }
+    return {};
+}
+
+float medianOf(std::vector<float>& vals) noexcept {
+    if (vals.empty()) return 0.0f;
+    std::sort(vals.begin(), vals.end());
+    size_t mid = vals.size() / 2;
+    if ((vals.size() & 1u) != 0u) return vals[mid];
+    return 0.5f * (vals[mid - 1] + vals[mid]);
+}
+
+std::vector<Float4> buildPrintCurve256(const std::array<SampledCurve1D, 3>& curves, float& lhMin, float& lhMax) {
+    lhMin = -1.5f;
+    lhMax =  1.5f;
+    if (!curves[0].log_h.empty()) {
+        lhMin = std::min({curves[0].log_h.front(), curves[1].log_h.front(), curves[2].log_h.front()});
+        lhMax = std::max({curves[0].log_h.back(),  curves[1].log_h.back(),  curves[2].log_h.back()});
+    }
+    std::vector<Float4> tbl(256);
+    for (int i = 0; i < 256; ++i) {
+        float lh = lhMin + (lhMax - lhMin) * (static_cast<float>(i) / 255.0f);
+        tbl[i] = {curves[0].evaluate(lh), curves[1].evaluate(lh), curves[2].evaluate(lh), 0.0f};
+    }
+    return tbl;
+}
+
+template <typename T>
+void uploadExistingPod(IGpuDevice& dev, GpuBufferHandle buf, const T& pod) {
+    dev.uploadBuffer(buf, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&pod), sizeof(T)));
+}
+
+// Arbitrary-scale GPU box/bilinear resampler using ResampleLinear.slang.
+// Automatically chains bounded <=16x intermediate passes on extreme downscales (e.g. 16384^2 -> 1x1)
+// to maintain exact FP32 accumulation precision and sub-millisecond GPU latency without stalls.
+GpuTextureHandle resampleTextureTo(IGpuDevice& dev,
+                                   GpuTextureHandle src,
+                                   uint32_t dst_w,
+                                   uint32_t dst_h,
+                                   double& accum_gpu_ms)
+{
+    TextureDesc sd = dev.textureDesc(src);
+    if (sd.width == 0 || sd.height == 0 || dst_w == 0 || dst_h == 0) return {};
+
+    auto pso = dev.createComputePipeline("resample_linear", "resampleLinear", false);
+    if (!pso.valid()) return {};
+
+    constexpr uint32_t kMaxStepRatio = 16u;
+    struct ResampleStep {
+        uint32_t src_w, src_h, dst_w, dst_h;
+        GpuTextureHandle dst_tex{};
+        GpuBufferHandle  ubo{};
+    };
+    std::vector<ResampleStep> steps;
+    uint32_t curW = sd.width;
+    uint32_t curH = sd.height;
+    do {
+        uint32_t nextW = (curW > dst_w * kMaxStepRatio) ? std::max(dst_w, (curW + kMaxStepRatio - 1u) / kMaxStepRatio) : dst_w;
+        uint32_t nextH = (curH > dst_h * kMaxStepRatio) ? std::max(dst_h, (curH + kMaxStepRatio - 1u) / kMaxStepRatio) : dst_h;
+        ResampleStep step{curW, curH, nextW, nextH, {}, {}};
+        step.dst_tex = dev.createTexture({
+            nextW, nextH, 1, PixelFormat::RGBA32Float, TextureDim::Tex2D,
+            TextureUsage::Sampled | TextureUsage::Storage, "ResampledInput"
+        });
+        PyramidDownsampleParamsGPU rp{curW, curH, nextW, nextH};
+        step.ubo = dev.createBuffer({sizeof(rp), BufferUsage::Uniform | BufferUsage::CopyDst, "ResampleUBO"});
+        if (!step.dst_tex.valid() || !step.ubo.valid()) {
+            if (step.dst_tex.valid()) dev.destroyTexture(step.dst_tex);
+            if (step.ubo.valid()) dev.destroyBuffer(step.ubo);
+            for (auto& prev : steps) {
+                dev.destroyTexture(prev.dst_tex);
+                dev.destroyBuffer(prev.ubo);
+            }
+            return {};
+        }
+        dev.uploadBuffer(step.ubo, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&rp), sizeof(rp)));
+        steps.push_back(step);
+        curW = nextW;
+        curH = nextH;
+    } while (curW != dst_w || curH != dst_h);
+
+    DispatchStats st{};
+    bool ok = dev.submitAndWait([&](IGpuCommandEncoder& enc) {
+        GpuTextureHandle inTex = src;
+        for (const auto& step : steps) {
+            BufferBinding b[1] = {{step.ubo, 0}};
+            TextureBinding t[2] = {{inTex}, {step.dst_tex}};
+            enc.dispatchCompute(pso, {b, t, {}}, step.dst_w, step.dst_h, 1, 16, 16, 1);
+            inTex = step.dst_tex;
+        }
+    }, &st);
+    accum_gpu_ms += st.gpu_ms;
+
+    for (size_t i = 0; i < steps.size(); ++i) {
+        dev.destroyBuffer(steps[i].ubo);
+        if (!ok || i + 1 < steps.size()) {
+            dev.destroyTexture(steps[i].dst_tex);
+        }
+    }
+    return ok ? steps.back().dst_tex : GpuTextureHandle{};
+}
+
+// Downsample input cleanly to max_edge preserving exact aspect ratio (matches canonical proxy rule!)
+GpuTextureHandle buildCanonicalProxyInput(IGpuDevice& dev,
+                                          GpuTextureHandle src,
+                                          uint32_t max_edge,
+                                          bool& out_owns_tex,
+                                          double& accum_gpu_ms)
+{
+    TextureDesc sd = dev.textureDesc(src);
+    if (sd.width == 0 || sd.height == 0) {
+        out_owns_tex = false;
+        return {};
+    }
+    if (sd.width <= max_edge && sd.height <= max_edge) {
+        out_owns_tex = false;
+        return src;
+    }
+
+    double scale = static_cast<double>(max_edge) / static_cast<double>(std::max(sd.width, sd.height));
+    uint32_t pw = std::max(1u, static_cast<uint32_t>(std::lround(sd.width  * scale)));
+    uint32_t ph = std::max(1u, static_cast<uint32_t>(std::lround(sd.height * scale)));
+    auto dst = resampleTextureTo(dev, src, pw, ph, accum_gpu_ms);
+    out_owns_tex = dst.valid();
+    return dst;
+}
+
+Spectrum81 viewingLampForKelvin(float kelvin) noexcept {
+    if (std::abs(kelvin - 6504.0f) < 5.0f || std::abs(kelvin - 6500.0f) < 5.0f) {
+        return illuminantD65Norm();
+    }
+    return planckianIlluminantNorm(kelvin);
+}
+
+} // namespace
+
+// ============================================================================
+// RenderContext
+// ============================================================================
+RenderContext::RenderContext(std::unique_ptr<IGpuDevice> device,
+                             AssetPackView pack,
+                             size_t lut_cache_entries,
+                             uint64_t transient_pool_budget_bytes)
+    : owned_device_(std::move(device))
+    , device_(*owned_device_)
+    , pack_(std::move(pack))
+    , runtime_(device_, pack_, lut_cache_entries, transient_pool_budget_bytes)
+    , print_pipe_(device_, pack_, runtime_.lutCache(), runtime_.transientPool())
+    , scanner_(device_, pack_)
+    , lens_pipe_(device_, runtime_.transientPool())
+    , finish_pipe_(device_)
+{}
+
+RenderContext::RenderContext(IGpuDevice& device,
+                             AssetPackView pack,
+                             size_t lut_cache_entries,
+                             uint64_t transient_pool_budget_bytes)
+    : owned_device_(nullptr)
+    , device_(device)
+    , pack_(std::move(pack))
+    , runtime_(device_, pack_, lut_cache_entries, transient_pool_budget_bytes)
+    , print_pipe_(device_, pack_, runtime_.lutCache(), runtime_.transientPool())
+    , scanner_(device_, pack_)
+    , lens_pipe_(device_, runtime_.transientPool())
+    , finish_pipe_(device_)
+{}
+
+bool RenderContext::prewarmAllPipelines(bool fail_on_archive_miss) {
+    bool ok = runtime_.prewarmPipelines(fail_on_archive_miss);
+    ok &= print_pipe_.initPipelines(fail_on_archive_miss);
+    ok &= scanner_.initPipelines(fail_on_archive_miss);
+    ok &= lens_pipe_.initPipelines(fail_on_archive_miss);
+    ok &= finish_pipe_.initPipelines(fail_on_archive_miss);
+    return ok;
+}
+
+// ============================================================================
+// StillSession
+// ============================================================================
+StillSession::StillSession(RenderContext& ctx, uint32_t max_proxy_edge)
+    : ctx_(ctx)
+    , max_proxy_edge_(std::clamp(max_proxy_edge, 64u, 4096u))
+{}
+
+StillSession::~StillSession() {
+    invalidateCache();
+}
+
+void StillSession::invalidateCache() {
+    if (owned_dev_tex_.valid()) {
+        ctx_.device().destroyTexture(owned_dev_tex_);
+    }
+    owned_dev_tex_ = {};
+    cached_dev_    = {};
+    dev_key_       = 0;
+    dev_apron_x_   = 0;
+    dev_apron_y_   = 0;
+    proxy_key_     = 0;
+    proxy_stats_   = {};
+    proxy_mat_.reset();
+}
+
+bool StillSession::ensureCanonicalProxy(GpuTextureHandle input_tex,
+                                        uint64_t input_content_hash,
+                                        const UnifiedGraphConfig& graph,
+                                        bool& out_hit,
+                                        double& accum_gpu_ms)
+{
+    TextureDesc sd = ctx_.device().textureDesc(input_tex);
+    if (sd.width == 0 || sd.height == 0) return false;
+
+    uint64_t key = hashUpstreamKey(input_tex.id, input_content_hash, sd.width, sd.height, 0u, 0u, graph, false, {});
+    if (input_content_hash != 0 && proxy_key_ == key && proxy_mat_ && proxy_stats_.valid_pixel_count > 0) {
+        out_hit = true;
+        return true;
+    }
+    out_hit = false;
+
+    bool ownsProxyIn = false;
+    GpuTextureHandle proxyIn = buildCanonicalProxyInput(ctx_.device(), input_tex,
+                                                        max_proxy_edge_, ownsProxyIn, accum_gpu_ms);
+    if (!proxyIn.valid()) return false;
+
+    TextureDesc pd = ctx_.device().textureDesc(proxyIn);
+    GpuTextureHandle lensTmp{};
+    GpuTextureHandle effectiveIn = proxyIn;
+
+    if (graph.producer == ProducerKind::Simulate && graph.lens.isActive()) {
+        lensTmp = ctx_.device().createTexture({
+            pd.width, pd.height, 1, PixelFormat::RGBA32Float, TextureDim::Tex2D,
+            TextureUsage::Sampled | TextureUsage::Storage, "ProxyLensOut"
+        });
+        double lMs = 0.0;
+        bool lok = lensTmp.valid() && ctx_.lensPipeline().apply(proxyIn, graph.lens, lensTmp, &lMs, sd.width);
+        accum_gpu_ms += lMs;
+        if (!lok) {
+            if (lensTmp.valid()) ctx_.device().destroyTexture(lensTmp);
+            if (ownsProxyIn) ctx_.device().destroyTexture(proxyIn);
+            return false;
+        }
+        effectiveIn = lensTmp;
+    }
+
+    bool ok = false;
+    DevelopedFilm proxyDev{};
+    GpuTextureHandle ownedProxyDevTex{};
+
+    if (graph.producer == ProducerKind::Scan) {
+        auto sr = ctx_.scannerPipeline().scanToDevelopedFilm(effectiveIn, graph.scanner);
+        accum_gpu_ms += sr.gpu_ms;
+        if (sr.ok && sr.developed.density_tex.valid()) {
+            proxyDev = sr.developed;
+            ownedProxyDevTex = {sr.developed.density_tex.id};
+            ok = ctx_.printPipeline().computeFilmStats(proxyDev, proxy_stats_);
+        }
+    } else {
+        RenderRequest req{};
+        req.scene_tex          = effectiveIn;
+        req.scene_content_hash = key ^ 0x99990001ull;
+        req.simulate           = graph.simulate;
+        // Scale camera gate & carrier coordinates when canonical stats run on a downsampled proxy!
+        if (pd.width != sd.width || pd.height != sd.height) {
+            const float sx = static_cast<float>(pd.width)  / std::max(static_cast<float>(sd.width), 1.0f);
+            const float sy = static_cast<float>(pd.height) / std::max(static_cast<float>(sd.height), 1.0f);
+            const float sc = 0.5f * (sx + sy);
+            req.simulate.gate_rect_px[0] *= sx;
+            req.simulate.gate_rect_px[1] *= sy;
+            req.simulate.gate_rect_px[2] *= sx;
+            req.simulate.gate_rect_px[3] *= sy;
+            if (req.simulate.gate_radius_px >= 0.0f) req.simulate.gate_radius_px *= sc;
+            req.simulate.gate_corner_px *= sc;
+            req.simulate.carrier_rect_px[0] *= sx;
+            req.simulate.carrier_rect_px[1] *= sy;
+            req.simulate.carrier_rect_px[2] *= sx;
+            req.simulate.carrier_rect_px[3] *= sy;
+            req.simulate.carrier_corner_px *= sc;
+            if (req.simulate.carrier_shadow_radius_px >= 0.0f) req.simulate.carrier_shadow_radius_px *= sc;
+            req.simulate.carrier_filing_depth_px *= sc;
+            req.simulate.carrier_filing_cell_px  = std::max(req.simulate.carrier_filing_cell_px * sc, 1.0f);
+        }
+        auto dr = ctx_.runtime().developToOwnedFilm(req);
+        accum_gpu_ms += dr.develop_gpu_ms;
+        if (dr.ok && dr.developed.density_tex.valid()) {
+            proxyDev = dr.developed;
+            ownedProxyDevTex = {dr.developed.density_tex.id};
+            uint32_t vx0 = 0u, vy0 = 0u, vx1 = pd.width, vy1 = pd.height;
+            if (req.simulate.gate_radius_px >= 0.0f) {
+                uint32_t gx0 = static_cast<uint32_t>(std::clamp(std::lround(req.simulate.gate_rect_px[0]), 0L, static_cast<long>(pd.width)));
+                uint32_t gy0 = static_cast<uint32_t>(std::clamp(std::lround(req.simulate.gate_rect_px[1]), 0L, static_cast<long>(pd.height)));
+                uint32_t gx1 = static_cast<uint32_t>(std::clamp(std::lround(req.simulate.gate_rect_px[2]), 0L, static_cast<long>(pd.width)));
+                uint32_t gy1 = static_cast<uint32_t>(std::clamp(std::lround(req.simulate.gate_rect_px[3]), 0L, static_cast<long>(pd.height)));
+                if (gx1 > gx0 && gy1 > gy0) {
+                    vx0 = gx0; vy0 = gy0; vx1 = gx1; vy1 = gy1;
+                }
+            }
+            ok = ctx_.printPipeline().computeFilmStats(proxyDev, proxy_stats_, vx0, vy0, vx1, vy1);
+        }
+    }
+
+    if (ownedProxyDevTex.valid()) ctx_.device().destroyTexture(ownedProxyDevTex);
+    if (lensTmp.valid()) ctx_.device().destroyTexture(lensTmp);
+    if (ownsProxyIn) ctx_.device().destroyTexture(proxyIn);
+
+    if (!ok || !proxyDev.material) return false;
+    proxy_key_     = key;
+    proxy_mat_     = proxyDev.material;
+    proxy_exp_ref_ = proxyDev.exposure_ref;
+    return true;
+}
+
+bool StillSession::ensureDevelopedForTarget(GpuTextureHandle input_tex,
+                                            uint64_t input_content_hash,
+                                            const UnifiedGraphConfig& graph,
+                                            uint32_t target_w,
+                                            uint32_t target_h,
+                                            RoiRect roi,
+                                            bool& out_hit,
+                                            double& accum_gpu_ms)
+{
+    TextureDesc sd = ctx_.device().textureDesc(input_tex);
+    if (sd.width == 0 || sd.height == 0 || target_w == 0 || target_h == 0) return false;
+
+    const bool isPreviewScale = roi.empty() && (target_w != sd.width || target_h != sd.height);
+    if (!roi.empty()) {
+        if (roi.x >= sd.width || roi.y >= sd.height ||
+            roi.w == 0 || roi.h == 0 ||
+            roi.w > sd.width - roi.x || roi.h > sd.height - roi.y ||
+            roi.w != target_w || roi.h != target_h) {
+            return false;
+        }
+    }
+
+    // Expand ROI by OutputEffects apron (clamped to input bounds) so sharpening/clarity match full-frame crop!
+    RoiRect devRoi = roi;
+    uint32_t apronX = 0u, apronY = 0u;
+    if (!roi.empty() && graph.output_effects.isActive()) {
+        const float sig = std::isfinite(graph.output_effects.sharpen_sigma_px)
+            ? std::max(graph.output_effects.sharpen_sigma_px, 0.5f) : 0.5f;
+        const uint32_t fxApron = static_cast<uint32_t>(clampCeilToInt(3.0f * sig, 1, 48));
+        const uint32_t dx0 = (roi.x > fxApron) ? (roi.x - fxApron) : 0u;
+        const uint32_t dy0 = (roi.y > fxApron) ? (roi.y - fxApron) : 0u;
+        const uint32_t dx1 = std::min(sd.width,  roi.x + roi.w + fxApron);
+        const uint32_t dy1 = std::min(sd.height, roi.y + roi.h + fxApron);
+        devRoi = {dx0, dy0, dx1 - dx0, dy1 - dy0};
+        apronX = roi.x - dx0;
+        apronY = roi.y - dy0;
+    }
+
+    const uint32_t expectDevW = isPreviewScale ? target_w : (devRoi.empty() ? sd.width  : devRoi.w);
+    const uint32_t expectDevH = isPreviewScale ? target_h : (devRoi.empty() ? sd.height : devRoi.h);
+
+    uint64_t key = hashUpstreamKey(input_tex.id, input_content_hash, sd.width, sd.height, target_w, target_h, graph, true, devRoi);
+    if (input_content_hash != 0 && dev_key_ == key && owned_dev_tex_.valid() && cached_dev_.material &&
+        ctx_.device().textureDesc(owned_dev_tex_).width == expectDevW &&
+        ctx_.device().textureDesc(owned_dev_tex_).height == expectDevH) {
+        dev_apron_x_ = apronX;
+        dev_apron_y_ = apronY;
+        out_hit = true;
+        return true;
+    }
+    out_hit = false;
+
+    if (owned_dev_tex_.valid()) {
+        ctx_.device().destroyTexture(owned_dev_tex_);
+    }
+    owned_dev_tex_ = {};
+    cached_dev_    = {};
+    dev_key_       = 0;
+    dev_apron_x_   = 0;
+    dev_apron_y_   = 0;
+
+    // Optional preview-scale resample when roi is empty and target dimensions != input dimensions
+    GpuTextureHandle scaledTex{};
+    GpuTextureHandle workIn = input_tex;
+    if (isPreviewScale) {
+        scaledTex = resampleTextureTo(ctx_.device(), input_tex, target_w, target_h, accum_gpu_ms);
+        if (!scaledTex.valid()) return false;
+        workIn = scaledTex;
+    }
+
+    if (graph.producer == ProducerKind::Scan) {
+        auto sr = ctx_.scannerPipeline().scanToDevelopedFilm(workIn, graph.scanner, isPreviewScale ? RoiRect{} : devRoi);
+        accum_gpu_ms += sr.gpu_ms;
+        if (scaledTex.valid()) ctx_.device().destroyTexture(scaledTex);
+        if (!sr.ok || !sr.developed.density_tex.valid()) return false;
+        cached_dev_    = sr.developed;
+        owned_dev_tex_ = {sr.developed.density_tex.id};
+        dev_key_       = key;
+        dev_apron_x_   = apronX;
+        dev_apron_y_   = apronY;
+        return true;
+    }
+
+    // Simulate path (with optional scale-invariant pre-gate FilmLens)
+    TextureDesc wd = ctx_.device().textureDesc(workIn);
+    GpuTextureHandle lensTmp{};
+    GpuTextureHandle effectiveScene = workIn;
+    if (graph.lens.isActive()) {
+        lensTmp = ctx_.device().createTexture({
+            wd.width, wd.height, 1, PixelFormat::RGBA32Float, TextureDim::Tex2D,
+            TextureUsage::Sampled | TextureUsage::Storage, "StillLensOut"
+        });
+        double lMs = 0.0;
+        bool lok = lensTmp.valid() && ctx_.lensPipeline().apply(workIn, graph.lens, lensTmp, &lMs, sd.width);
+        accum_gpu_ms += lMs;
+        if (!lok) {
+            if (lensTmp.valid()) ctx_.device().destroyTexture(lensTmp);
+            if (scaledTex.valid()) ctx_.device().destroyTexture(scaledTex);
+            return false;
+        }
+        effectiveScene = lensTmp;
+    }
+
+    RenderRequest req{};
+    req.scene_tex          = effectiveScene;
+    req.scene_content_hash = key;
+    req.roi                = isPreviewScale ? RoiRect{} : devRoi;
+    req.simulate           = graph.simulate;
+    if (isPreviewScale) {
+        const float sx = static_cast<float>(wd.width)  / std::max(static_cast<float>(sd.width), 1.0f);
+        const float sy = static_cast<float>(wd.height) / std::max(static_cast<float>(sd.height), 1.0f);
+        const float sc = 0.5f * (sx + sy);
+        req.simulate.gate_rect_px[0] *= sx;
+        req.simulate.gate_rect_px[1] *= sy;
+        req.simulate.gate_rect_px[2] *= sx;
+        req.simulate.gate_rect_px[3] *= sy;
+        if (req.simulate.gate_radius_px >= 0.0f) req.simulate.gate_radius_px *= sc;
+        req.simulate.gate_corner_px *= sc;
+        req.simulate.carrier_rect_px[0] *= sx;
+        req.simulate.carrier_rect_px[1] *= sy;
+        req.simulate.carrier_rect_px[2] *= sx;
+        req.simulate.carrier_rect_px[3] *= sy;
+        req.simulate.carrier_corner_px *= sc;
+        if (req.simulate.carrier_shadow_radius_px >= 0.0f) req.simulate.carrier_shadow_radius_px *= sc;
+        req.simulate.carrier_filing_depth_px *= sc;
+        req.simulate.carrier_filing_cell_px  = std::max(req.simulate.carrier_filing_cell_px * sc, 1.0f);
+    }
+    // Automatically populate export_width_px for preview-scale renders so Cholesky 6-pt GH matches 1:1 export!
+    if (isPreviewScale && sd.width > target_w && req.simulate.export_width_px == 0) {
+        req.simulate.export_width_px = sd.width;
+    }
+
+    auto dr = ctx_.runtime().developToOwnedFilm(req);
+    accum_gpu_ms += dr.develop_gpu_ms;
+    if (lensTmp.valid()) ctx_.device().destroyTexture(lensTmp);
+    if (scaledTex.valid()) ctx_.device().destroyTexture(scaledTex);
+
+    if (!dr.ok || !dr.developed.density_tex.valid()) return false;
+    cached_dev_    = dr.developed;
+    owned_dev_tex_ = {dr.developed.density_tex.id};
+    dev_key_       = key;
+    dev_apron_x_   = apronX;
+    dev_apron_y_   = apronY;
+    return true;
+}
+
+bool StillSession::deliverDeveloped(const DevelopedFilm& dev,
+                                    const UnifiedGraphConfig& graph,
+                                    float solved_ev,
+                                    const std::array<float, 3>& digital_auto_shift,
+                                    GpuTextureHandle target_tex,
+                                    RoiRect roi,
+                                    uint32_t full_w,
+                                    uint32_t full_h,
+                                    double& accum_gpu_ms)
+{
+    TextureDesc td = ctx_.device().textureDesc(target_tex);
+    if (td.width == 0 || td.height == 0 || !dev.material) return false;
+
+    const bool doFinish = graph.finishing.isActive();
+    GpuTextureHandle renderTarget = target_tex;
+    GpuTextureHandle finishStage{};
+    if (doFinish) {
+        finishStage = ctx_.device().createTexture({
+            td.width, td.height, 1, td.format, TextureDim::Tex2D,
+            TextureUsage::Sampled | TextureUsage::RenderTarget, "StillFinishStage"
+        });
+        if (!finishStage.valid()) return false;
+        renderTarget = finishStage;
+    }
+
+    const uint32_t effFullW = roi.empty() ? td.width  : full_w;
+    const uint32_t effFullH = roi.empty() ? td.height : full_h;
+    const uint32_t roiX     = roi.empty() ? 0u : roi.x;
+    const uint32_t roiY     = roi.empty() ? 0u : roi.y;
+
+    bool ok = false;
+    switch (graph.medium) {
+        case SessionMediumKind::DirectView: {
+            // Producer-agnostic DirectView (Color OR Mono, Simulate OR Scan, Lens, OutputEffects, ALL DirectViewControls!)
+            RenderRequest req{};
+            req.medium         = OutputMediumKind::DirectView;
+            req.direct_view    = graph.direct_view;
+            req.direct_view.exposure_gain_ev += solved_ev;
+            req.output_grade   = graph.output_grade;
+            req.output_effects = graph.output_effects;
+            req.display        = graph.display;
+            bool usedFused = false;
+            double delMs = 0.0;
+            ok = ctx_.runtime().deliverDevelopedFilm(dev, req, effFullW, effFullH, roiX, roiY, renderTarget, usedFused, delMs,
+                                                     dev_apron_x_, dev_apron_y_);
+            accum_gpu_ms += delMs;
+            break;
+        }
+        case SessionMediumKind::DigitalOutput: {
+            // Producer-agnostic DigitalOutput (works identically for Simulate, Scan, Lens, Color, Mono, and OutputEffects!)
+            RenderRequest req{};
+            req.medium         = OutputMediumKind::DigitalOutput;
+            req.digital_output = graph.digital_output;
+            if (req.digital_output.style == DigitalReferenceStyle::AutoLevels) {
+                for (int c = 0; c < 3; ++c) {
+                    req.digital_output.auto_shift_logh[c] += digital_auto_shift[c];
+                }
+            } else {
+                req.digital_output.exposure_ev += solved_ev;
+            }
+            req.output_grade   = graph.output_grade;
+            req.output_effects = graph.output_effects;
+            req.display        = graph.display;
+            bool usedFused = false;
+            double delMs = 0.0;
+            ok = ctx_.runtime().deliverDevelopedFilm(dev, req, effFullW, effFullH, roiX, roiY, renderTarget, usedFused, delMs,
+                                                     dev_apron_x_, dev_apron_y_);
+            accum_gpu_ms += delMs;
+            break;
+        }
+        case SessionMediumKind::TransmissionPrint: {
+            TransmissionPrintConfig pc = graph.transmission_print;
+            pc.print_exposure_ev += solved_ev;
+            pc.grade   = graph.output_grade;
+            pc.display = graph.display;
+            auto pr = ctx_.printPipeline().renderTransmissionPrintFast(
+                dev, pc, renderTarget, graph.output_effects, effFullW, effFullH, roiX, roiY, dev_apron_x_, dev_apron_y_);
+            accum_gpu_ms += pr.gpu_ms;
+            ok = pr.ok;
+            break;
+        }
+        case SessionMediumKind::ReflectionPaperColor: {
+            ReflectionPaperColorConfig pc = graph.paper_color;
+            pc.exposure_ev += solved_ev;
+            pc.grade   = graph.output_grade;
+            pc.display = graph.display;
+            auto pr = ctx_.printPipeline().renderReflectionPaperColorFast(
+                dev, pc, renderTarget, graph.output_effects, effFullW, effFullH, roiX, roiY, dev_apron_x_, dev_apron_y_);
+            accum_gpu_ms += pr.gpu_ms;
+            ok = pr.ok;
+            break;
+        }
+        case SessionMediumKind::ReflectionPaperVC: {
+            ReflectionPaperVcConfig vc = graph.paper_vc;
+            vc.grade   = graph.output_grade;
+            vc.display = graph.display;
+            std::vector<VcEnlargerPassConfig> passes = graph.vc_passes;
+            if (passes.empty()) {
+                VcEnlargerPassConfig p{};
+                p.enlarger_kelvin = 3200.0f;
+                p.filter_transmittance.fill(1.0f);
+                p.exposure_stops = solved_ev;
+                passes.push_back(p);
+            } else if (std::abs(solved_ev) > 1e-6f) {
+                for (auto& p : passes) p.exposure_stops += solved_ev;
+            }
+            auto pr = ctx_.printPipeline().renderReflectionPaperSplitGradeVC(
+                dev, vc, passes, renderTarget, nullptr, graph.output_effects, effFullW, effFullH, roiX, roiY,
+                dev_apron_x_, dev_apron_y_);
+            accum_gpu_ms += pr.gpu_ms;
+            ok = pr.ok;
+            break;
+        }
+    }
+
+    if (ok && doFinish) {
+        double fMs = 0.0;
+        ok = ctx_.finishingPipeline().apply(finishStage, graph.finishing, target_tex, &fMs, effFullW, effFullH, roiX, roiY);
+        accum_gpu_ms += fMs;
+    }
+
+    if (finishStage.valid()) ctx_.device().destroyTexture(finishStage);
+    return ok;
+}
+
+StillRenderResult StillSession::render(GpuTextureHandle input_tex,
+                                       uint64_t input_content_hash,
+                                       const UnifiedGraphConfig& graph,
+                                       GpuTextureHandle target_tex,
+                                       RoiRect optional_roi)
+{
+    StillRenderResult res{};
+    if (!input_tex.valid() || !target_tex.valid()) {
+        res.error = "invalid input or target texture handle";
+        return res;
+    }
+
+    TextureDesc sd = ctx_.device().textureDesc(input_tex);
+    TextureDesc td = ctx_.device().textureDesc(target_tex);
+    if (sd.width == 0 || sd.height == 0 || td.width == 0 || td.height == 0) {
+        res.error = "zero input or target texture dimension";
+        return res;
+    }
+
+    // Validate ROI upfront before touching proxy or caches
+    if (!optional_roi.empty()) {
+        if (optional_roi.x >= sd.width || optional_roi.y >= sd.height ||
+            optional_roi.w == 0 || optional_roi.h == 0 ||
+            optional_roi.w > sd.width - optional_roi.x || optional_roi.h > sd.height - optional_roi.y ||
+            optional_roi.w != td.width || optional_roi.h != td.height) {
+            res.error = "ROI out of bounds or mismatched with target dimensions";
+            return res;
+        }
+    }
+
+    const std::string& activeStock = (graph.producer == ProducerKind::Scan)
+        ? graph.scanner.target_stock_id
+        : graph.simulate.stock_id;
+
+    if (!ensureCanonicalProxy(input_tex, input_content_hash, graph, res.proxy_cache_hit, res.total_gpu_ms)) {
+        res.error = "canonical proxy develop failed (stock=" + activeStock +
+                    ", size=" + std::to_string(sd.width) + "x" + std::to_string(sd.height) + ")";
+        return res;
+    }
+    res.canonical_proxy_stats = proxy_stats_;
+
+    float solvedEv = 0.0f;
+    std::array<float, 3> digitalAutoShift{0.0f, 0.0f, 0.0f};
+    if (proxy_mat_) {
+        if (graph.medium == SessionMediumKind::DigitalOutput &&
+            graph.digital_output.style == DigitalReferenceStyle::AutoLevels) {
+            auto optStock = ctx_.pack().resolveFilmStock(proxy_mat_->id, 0.0f);
+            digitalAutoShift = solveDigitalAutoLevels(
+                proxy_stats_, *proxy_mat_, optStock ? &(*optStock) : nullptr,
+                graph.digital_output.callier_blend);
+        } else if (graph.medium == SessionMediumKind::DirectView && graph.auto_expose &&
+                   proxy_mat_->polarity == FilmPolarity::Positive) {
+            solvedEv = solvePositiveAutoLevelsEV(proxy_stats_, *proxy_mat_);
+        } else if (graph.auto_expose) {
+            auto prof = resolveSessionSolverProfile(ctx_.pack(), *proxy_mat_, graph);
+            solvedEv = solveSessionAutoExposure(proxy_stats_, *proxy_mat_, proxy_exp_ref_, graph.medium,
+                                                prof.has_receiver ? &prof : nullptr);
+        }
+    }
+    res.solved_exposure_ev = solvedEv;
+
+    if (!ensureDevelopedForTarget(input_tex, input_content_hash, graph, td.width, td.height, optional_roi,
+                                  res.developed_cache_hit, res.total_gpu_ms)) {
+        res.error = "target develop failed (stock=" + activeStock +
+                    ", target=" + std::to_string(td.width) + "x" + std::to_string(td.height) + ")";
+        return res;
+    }
+    res.developed = cached_dev_;
+
+    res.ok = deliverDeveloped(cached_dev_, graph, solvedEv, digitalAutoShift, target_tex, optional_roi,
+                              sd.width, sd.height, res.total_gpu_ms);
+    if (!res.ok) {
+        std::string medDesc;
+        switch (graph.medium) {
+            case SessionMediumKind::DirectView:           medDesc = "DirectView"; break;
+            case SessionMediumKind::DigitalOutput:        medDesc = "DigitalOutput"; break;
+            case SessionMediumKind::TransmissionPrint:    medDesc = "TransmissionPrint(" + graph.transmission_print.print_id + ")"; break;
+            case SessionMediumKind::ReflectionPaperColor: medDesc = "ReflectionPaperColor(" + graph.paper_color.paper_id + ")"; break;
+            case SessionMediumKind::ReflectionPaperVC:    medDesc = "ReflectionPaperVC(" + graph.paper_vc.paper_id + ")"; break;
+        }
+        res.error = "deliverDeveloped failed (stock=" + activeStock + ", medium=" + medDesc +
+                    ", target=" + std::to_string(td.width) + "x" + std::to_string(td.height) + ")";
+    }
+    return res;
+}
+
+// ============================================================================
+// RollSession
+// ============================================================================
+RollSession::RollSession(RenderContext& ctx)
+    : ctx_(ctx)
+    , frame_session_(ctx, 1024u)
+{}
+
+RollCalibration RollSession::analyzeRoll(std::span<const RollFrameInput> frames,
+                                         const UnifiedGraphConfig& base_graph)
+{
+    cal_ = {};
+    if (frames.empty()) return cal_;
+
+    std::array<std::vector<float>, 3> borders{};
+    std::array<std::vector<float>, 3> strays{};
+    for (const auto& f : frames) {
+        if (f.has_border_sample) {
+            for (int c = 0; c < 3; ++c) {
+                borders[c].push_back(f.border_rgb[c]);
+                strays[c].push_back(f.stray_light_rgb[c]);
+            }
+        }
+    }
+    if (!borders[0].empty()) {
+        for (int c = 0; c < 3; ++c) {
+            cal_.median_border_rgb[c]      = medianOf(borders[c]);
+            cal_.median_stray_light_rgb[c] = medianOf(strays[c]);
+        }
+    } else {
+        cal_.median_border_rgb      = base_graph.scanner.clear_base_rgb;
+        cal_.median_stray_light_rgb = base_graph.scanner.stray_light_rgb;
+    }
+
+    UnifiedGraphConfig g = base_graph;
+    if (g.producer == ProducerKind::Scan && !borders[0].empty()) {
+        g.scanner.clear_base_rgb  = cal_.median_border_rgb;
+        g.scanner.stray_light_rgb = cal_.median_stray_light_rgb;
+    }
+
+    std::array<std::vector<float>, 4> p01s{}, p05s{}, p25s{}, p50s{}, p75s{}, p95s{}, p99s{}, means{}, logMeans{};
+    std::shared_ptr<const FilmMaterial> matRef;
+    ExposureReference expRef = (g.producer == ProducerKind::Scan)
+        ? ExposureReference::UnknownUncalibrated
+        : ExposureReference::KnownCalibrated;
+
+    // Use matching 1024 px canonical proxy edge & preserve exact 1:1 per-frame indexing
+    StillSession probeSession(ctx_, 1024u);
+    auto dummyOut = ctx_.device().createTexture({16, 16, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
+                                                 TextureUsage::RenderTarget | TextureUsage::CopySrc, "RollProbeOut"});
+    cal_.per_frame_stats.resize(frames.size());
+    uint32_t validCount = 0;
+
+    for (size_t idx = 0; idx < frames.size(); ++idx) {
+        const auto& f = frames[idx];
+        if (!f.input_tex.valid()) continue;
+        UnifiedGraphConfig probeG = g;
+        probeG.auto_expose = false;
+        probeG.medium      = SessionMediumKind::DirectView;
+        auto rr = probeSession.render(f.input_tex, f.content_hash, probeG, dummyOut);
+        if (!rr.ok) continue;
+
+        cal_.per_frame_stats[idx] = rr.canonical_proxy_stats;
+        ++validCount;
+        if (!matRef && rr.developed.material) {
+            matRef = rr.developed.material;
+            expRef = rr.developed.exposure_ref;
+        }
+        const auto& st = rr.canonical_proxy_stats;
+        for (int c = 0; c < 4; ++c) {
+            p01s[c].push_back(st.p01_d[c]);
+            p05s[c].push_back(st.p05_d[c]);
+            p25s[c].push_back(st.p25_d[c]);
+            p50s[c].push_back(st.p50_d[c]);
+            p75s[c].push_back(st.p75_d[c]);
+            p95s[c].push_back(st.p95_d[c]);
+            p99s[c].push_back(st.p99_d[c]);
+            means[c].push_back(st.mean_d[c]);
+            logMeans[c].push_back(st.log_mean_d[c]);
+        }
+    }
+    ctx_.device().destroyTexture(dummyOut);
+
+    if (validCount == 0 || !matRef) return cal_;
+
+    cal_.frame_count = validCount;
+    for (int c = 0; c < 4; ++c) {
+        cal_.roll_median_stats.p01_d[c]      = medianOf(p01s[c]);
+        cal_.roll_median_stats.p05_d[c]      = medianOf(p05s[c]);
+        cal_.roll_median_stats.p25_d[c]      = medianOf(p25s[c]);
+        cal_.roll_median_stats.p50_d[c]      = medianOf(p50s[c]);
+        cal_.roll_median_stats.p75_d[c]      = medianOf(p75s[c]);
+        cal_.roll_median_stats.p95_d[c]      = medianOf(p95s[c]);
+        cal_.roll_median_stats.p99_d[c]      = medianOf(p99s[c]);
+        cal_.roll_median_stats.mean_d[c]     = medianOf(means[c]);
+        cal_.roll_median_stats.log_mean_d[c] = medianOf(logMeans[c]);
+    }
+    for (const auto& s : cal_.per_frame_stats) {
+        if (s.valid_pixel_count > 0) {
+            cal_.roll_median_stats.valid_pixel_count = s.valid_pixel_count;
+            cal_.roll_median_stats.total_pixel_count = s.total_pixel_count;
+            break;
+        }
+    }
+
+    auto prof = resolveSessionSolverProfile(ctx_.pack(), *matRef, base_graph);
+    cal_.roll_exposure_ev = solveSessionAutoExposure(cal_.roll_median_stats, *matRef, expRef, base_graph.medium,
+                                                     prof.has_receiver ? &prof : nullptr);
+    cal_.valid = true;
+    return cal_;
+}
+
+StillRenderResult RollSession::renderFrame(const RollFrameInput& frame,
+                                           const UnifiedGraphConfig& base_graph,
+                                           GpuTextureHandle target_tex,
+                                           RoiRect optional_roi)
+{
+    UnifiedGraphConfig g = base_graph;
+    g.auto_expose = false;
+    if (cal_.valid) {
+        if (g.producer == ProducerKind::Scan) {
+            g.scanner.clear_base_rgb  = cal_.median_border_rgb;
+            g.scanner.stray_light_rgb = cal_.median_stray_light_rgb;
+        }
+        switch (g.medium) {
+            case SessionMediumKind::TransmissionPrint:
+                g.transmission_print.print_exposure_ev += cal_.roll_exposure_ev;
+                break;
+            case SessionMediumKind::ReflectionPaperColor:
+                g.paper_color.exposure_ev += cal_.roll_exposure_ev;
+                break;
+            case SessionMediumKind::ReflectionPaperVC:
+                if (g.vc_passes.empty()) {
+                    VcEnlargerPassConfig p{};
+                    p.enlarger_kelvin = 3200.0f;
+                    p.filter_transmittance.fill(1.0f);
+                    p.exposure_stops = cal_.roll_exposure_ev;
+                    g.vc_passes.push_back(p);
+                } else {
+                    for (auto& p : g.vc_passes) p.exposure_stops += cal_.roll_exposure_ev;
+                }
+                break;
+            case SessionMediumKind::DigitalOutput:
+                g.digital_output.exposure_ev += cal_.roll_exposure_ev;
+                break;
+            case SessionMediumKind::DirectView:
+                g.direct_view.exposure_gain_ev += cal_.roll_exposure_ev;
+                break;
+        }
+    }
+
+    // Reuse persistent owned frame_session_ so res.developed stays valid (no dangling handle after return!)
+    auto res = frame_session_.render(frame.input_tex, frame.content_hash, g, target_tex, optional_roi);
+    res.solved_exposure_ev = cal_.roll_exposure_ev;
+    return res;
+}
+
+// ============================================================================
+// StreamSession (ZERO steady-state GPU allocs + Pinned LUTs + WebGPU-valid RGBA32F!)
+// ============================================================================
+StreamSession::StreamSession(RenderContext& ctx)
+    : ctx_(ctx)
+{}
+
+StreamSession::~StreamSession() {
+    releaseResources();
+}
+
+void StreamSession::resetTemporalState() noexcept {
+    frame_index_       = 0;
+    has_ema_           = false;
+    ema_stats_         = {};
+    ema_ev_offset_     = 0.0f;
+    ema_digital_shift_ = {0.0f, 0.0f, 0.0f};
+}
+
+void StreamSession::releaseResources() {
+    auto& dev = ctx_.device();
+    // Release LUT cache pins cleanly
+    pin_exposure_     = {};
+    pin_film_to_recv_ = {};
+    pin_print_to_xyz_ = {};
+    lut_exposure_     = {};
+    lut_film_to_recv_ = {};
+    lut_print_to_xyz_ = {};
+
+    if (tex_exp_.valid())       { dev.destroyTexture(tex_exp_);       tex_exp_ = {}; }
+    if (tex_tmp_a_.valid())     { dev.destroyTexture(tex_tmp_a_);     tex_tmp_a_ = {}; }
+    if (tex_tmp_b_.valid())     { dev.destroyTexture(tex_tmp_b_);     tex_tmp_b_ = {}; }
+    if (tex_halo_base_.valid()) { dev.destroyTexture(tex_halo_base_); tex_halo_base_ = {}; }
+    for (auto t : tex_halo_pyr_)  if (t.valid()) dev.destroyTexture(t);
+    tex_halo_pyr_.clear();
+    for (auto b : halo_ds_ubos_)  if (b.valid()) dev.destroyBuffer(b);
+    halo_ds_ubos_.clear();
+    halo_ds_levels_.clear();
+    if (tex_halo_a_.valid())    { dev.destroyTexture(tex_halo_a_);    tex_halo_a_ = {}; }
+    if (tex_halo_b_.valid())    { dev.destroyTexture(tex_halo_b_);    tex_halo_b_ = {}; }
+    if (tex_ofx_in_.valid())    { dev.destroyTexture(tex_ofx_in_);    tex_ofx_in_ = {}; }
+    if (tex_ofx_out_.valid())   { dev.destroyTexture(tex_ofx_out_);   tex_ofx_out_ = {}; }
+
+    for (auto& s : slots_) {
+        if (s.tex_dev.valid())         dev.destroyTexture(s.tex_dev);
+        if (s.ubo_expose.valid())      dev.destroyBuffer(s.ubo_expose);
+        if (s.ubo_halo_expose.valid()) dev.destroyBuffer(s.ubo_halo_expose);
+        if (s.ubo_mtf_h.valid())       dev.destroyBuffer(s.ubo_mtf_h);
+        if (s.ubo_mtf_v.valid())       dev.destroyBuffer(s.ubo_mtf_v);
+        if (s.ubo_halo_h.valid())      dev.destroyBuffer(s.ubo_halo_h);
+        if (s.ubo_halo_v.valid())      dev.destroyBuffer(s.ubo_halo_v);
+        if (s.ubo_pre_dir.valid())     dev.destroyBuffer(s.ubo_pre_dir);
+        if (s.ubo_dir_h.valid())       dev.destroyBuffer(s.ubo_dir_h);
+        if (s.ubo_dir_v.valid())       dev.destroyBuffer(s.ubo_dir_v);
+        if (s.ubo_finalize.valid())    dev.destroyBuffer(s.ubo_finalize);
+        if (s.ubo_deliver.valid())     dev.destroyBuffer(s.ubo_deliver);
+        if (s.ubo_stats.valid())       dev.destroyBuffer(s.ubo_stats);
+        if (s.buf_stats_hist.valid())  dev.destroyBuffer(s.buf_stats_hist);
+    }
+    slots_.clear();
+    if (buf_film_hd_.valid())    { dev.destroyBuffer(buf_film_hd_);    buf_film_hd_ = {}; }
+    if (buf_print_hd_.valid())   { dev.destroyBuffer(buf_print_hd_);   buf_print_hd_ = {}; }
+    if (linear_sampler_.valid()) { dev.destroySampler(linear_sampler_); linear_sampler_ = {}; }
+    print_mat_.reset();
+    prepared_ = false;
+    resetTemporalState();
+}
+
+bool StreamSession::prepare(uint32_t width,
+                            uint32_t height,
+                            PixelFormat target_format,
+                            const StreamConfig& cfg)
+{
+    last_error_.clear();
+    releaseResources();
+    auto fail = [&](std::string msg) {
+        releaseResources();
+        last_error_ = std::move(msg);
+        return false;
+    };
+    if (width == 0 || height == 0 || width > 16384u || height > 16384u) {
+        return fail("invalid dimensions " + std::to_string(width) + "x" + std::to_string(height));
+    }
+    if (cfg.medium == SessionMediumKind::ReflectionPaperVC) {
+        return fail("ReflectionPaperVC is not supported in StreamSession");
+    }
+    if (target_format != PixelFormat::RGBA8Unorm &&
+        target_format != PixelFormat::BGRA8Unorm &&
+        target_format != PixelFormat::RGBA16Float &&
+        target_format != PixelFormat::RGBA32Float &&
+        target_format != PixelFormat::RGB10A2Unorm) {
+        return fail("unsupported target pixel format");
+    }
+
+    auto resolved = ctx_.pack().resolveFilmStock(cfg.simulate.stock_id, cfg.simulate.push_pull_stops);
+    if (!resolved || !resolved->material) {
+        return fail("film stock '" + cfg.simulate.stock_id + "' not found in pack");
+    }
+    stock_ = *resolved;
+    is_mono_ = (stock_.material->layout == DensityLayout::MonoSilver);
+
+    auto& dev = ctx_.device();
+    auto& lutCache = ctx_.runtime().lutCache();
+
+    // 1. Resolve & cache compute pipelines ONCE
+    pso_expose_     = dev.createComputePipeline("upstream_expose",           "upstreamExpose",          false);
+    pso_downsample_ = dev.createComputePipeline("pyramid_downsample",        "pyramidDownsample",       false);
+    pso_blur_       = dev.createComputePipeline("separable_blur",            "separableBlur",           false);
+    pso_blur_h16_   = dev.createComputePipeline("separable_blur_h16",        "separableBlurH16",        false);
+    pso_blur_v16_   = dev.createComputePipeline("separable_blur_v16",        "separableBlurV16",        false);
+    pso_pre_dir_    = dev.createComputePipeline("develop_pre_dir",           "developPreDir",           false);
+    pso_dev_u16_    = dev.createComputePipeline("develop_finalize_u16",      "developFinalizeU16",      false);
+    pso_dev_mono_   = dev.createComputePipeline("develop_finalize_mono_r32f","developFinalizeMonoR32F", false);
+    pso_stats_u16_  = dev.createComputePipeline("film_stats_reduce_u16",     "filmStatsReduceU16",      false);
+    pso_stats_mono_ = dev.createComputePipeline("film_stats_reduce_mono",    "filmStatsReduceMono",     false);
+
+    if (!pso_expose_.valid() || !pso_downsample_.valid() || !pso_blur_.valid() ||
+        !pso_blur_h16_.valid() || !pso_blur_v16_.valid() || !pso_pre_dir_.valid() ||
+        !pso_dev_u16_.valid() || !pso_dev_mono_.valid() || !pso_stats_u16_.valid() || !pso_stats_mono_.valid()) {
+        return fail("failed to compile or load stream compute pipelines");
+    }
+
+    // 2. Prewarm & PIN all LUTs so sibling sessions can NEVER evict them under LRU pressure!
+    lut_exposure_ = lutCache.getOrBuildExposureLUT(stock_, cfg.simulate.match_working_white_balance);
+    if (!lut_exposure_.valid()) {
+        return fail("failed to build exposure LUT for '" + cfg.simulate.stock_id + "'");
+    }
+    pin_exposure_ = SpectralLUTCache::ScopedPin(lutCache, lut_exposure_);
+
+    auto filmCurve = buildEffectiveStockCurve256(stock_, cfg.simulate, film_lh_min_, film_lh_max_);
+    buf_film_hd_ = dev.createBuffer({filmCurve.size() * sizeof(Float4), BufferUsage::Storage | BufferUsage::CopyDst, "StreamFilmHD256"});
+    dev.uploadBuffer(buf_film_hd_, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(filmCurve.data()),
+                                                            filmCurve.size() * sizeof(Float4)));
+
+    prepared_stock_id_         = cfg.simulate.stock_id;
+    prepared_push_pull_        = cfg.simulate.push_pull_stops;
+    prepared_match_wb_         = cfg.simulate.match_working_white_balance;
+    prepared_curve_logh_shift_ = cfg.simulate.curve_logh_shift;
+    prepared_curve_fog_d_      = cfg.simulate.curve_fog_d;
+    prepared_print_correction_ = cfg.simulate.print_correction;
+    prepared_print_pos_working_ = false;
+    prepared_medium_           = cfg.medium;
+    prepared_print_id_.clear();
+    prepared_paper_id_.clear();
+    prepared_solver_profile_ = {};
+
+    if (cfg.medium == SessionMediumKind::DirectView) {
+        Spectrum81 lamp = (cfg.direct_view.backlight_kelvin <= 0.0f)
+            ? illuminantD65Norm()
+            : planckianIlluminantNorm(cfg.direct_view.backlight_kelvin);
+        lut_print_to_xyz_ = lutCache.getOrBuildPrintToXYZLUT(*stock_.material, lamp,
+                                                             cfg.direct_view.normalize_to_clear_base,
+                                                             cfg.direct_view.adapt_to_d65,
+                                                             cfg.direct_view.callier_blend);
+        if (!lut_print_to_xyz_.valid()) return fail("failed to build DirectView XYZ LUT");
+        pin_print_to_xyz_ = SpectralLUTCache::ScopedPin(lutCache, lut_print_to_xyz_);
+
+        silver_attn_ = SpectralLUTCache::computeSilverXYZAttenuation(*stock_.material, lamp, cfg.direct_view.callier_blend);
+        prepared_backlight_kelvin_ = cfg.direct_view.backlight_kelvin;
+        prepared_norm_clear_base_  = cfg.direct_view.normalize_to_clear_base;
+        prepared_adapt_d65_        = cfg.direct_view.adapt_to_d65;
+        prepared_callier_blend_    = cfg.direct_view.callier_blend;
+
+        pso_deliver_ = dev.createFullscreenRenderPipeline(
+            "fullscreen_vs", "fullscreenVS",
+            is_mono_ ? "fused_direct_view_mono_frag" : "fused_direct_view_frag",
+            is_mono_ ? "fusedDirectViewMonoFrag"     : "fusedDirectViewFrag",
+            target_format, false);
+    } else if (cfg.medium == SessionMediumKind::DigitalOutput) {
+        const auto& d65 = illuminantD65Norm();
+        auto recvSens = canonicalDigitalReceiverSens(stock_.material->polarity);
+        lut_film_to_recv_ = lutCache.getOrBuildFilmToReceiverLUT(*stock_.material, recvSens, d65,
+                                                                 {0.0f, 0.0f, 0.0f}, cfg.digital_output.callier_blend);
+        if (!lut_film_to_recv_.valid()) return fail("failed to build DigitalOutput receiver LUT");
+        pin_film_to_recv_ = SpectralLUTCache::ScopedPin(lutCache, lut_film_to_recv_);
+
+        silver_attn_ = SpectralLUTCache::computeSilverReceiverAttenuation(*stock_.material, recvSens, d65,
+                                                                          cfg.digital_output.callier_blend);
+        // Compute exact anchor & unpushed midtone gamma via shared helper (matches FilmEngineRuntime identically!)
+        auto unpushedStock = ctx_.pack().resolveFilmStock(stock_.material->id, 0.0f);
+        computeDigitalAnchorAndGamma(*stock_.material, unpushedStock ? &(*unpushedStock) : nullptr,
+                                     d65, recvSens, cfg.digital_output.callier_blend,
+                                     digital_anchor_lh_, digital_gamma_);
+        prepared_callier_blend_ = cfg.digital_output.callier_blend;
+
+        pso_deliver_ = dev.createFullscreenRenderPipeline(
+            "fullscreen_vs", "fullscreenVS",
+            is_mono_ ? "fused_digital_mono_frag" : "fused_digital_frag",
+            is_mono_ ? "fusedDigitalMonoFrag"    : "fusedDigitalFrag",
+            target_format, false);
+    } else if (cfg.medium == SessionMediumKind::TransmissionPrint) {
+        auto printStock = ctx_.pack().resolveTransmissionPrint(cfg.transmission_print.print_id);
+        if (!printStock || !printStock->material) {
+            return fail("transmission print '" + cfg.transmission_print.print_id + "' not found in pack");
+        }
+        print_mat_ = printStock->material;
+        prepared_print_id_         = cfg.transmission_print.print_id;
+        prepared_use_additive_     = cfg.transmission_print.use_additive_printer;
+        prepared_use_custom_lamp_  = cfg.transmission_print.use_custom_printer_lamp;
+        prepared_custom_lamp_hash_ = prepared_use_custom_lamp_
+            ? fnv1a(cfg.transmission_print.custom_printer_lamp.data(), sizeof(cfg.transmission_print.custom_printer_lamp))
+            : 0ull;
+        prepared_use_xenon_        = cfg.transmission_print.use_xenon_viewing_lamp;
+        prepared_viewing_kelvin_   = cfg.transmission_print.viewing_kelvin;
+        prepared_adapt_lad_        = cfg.transmission_print.adapt_to_lad_white;
+        prepared_callier_blend_    = cfg.transmission_print.callier_blend;
+
+        Spectrum81 printerLamp = resolveTransmissionPrinterLamp(*stock_.material, *printStock, cfg.transmission_print);
+        auto baseTiming = computeSourceToPrintTimingOffset(*stock_.material, *printStock,
+                                                           printerLamp, cfg.transmission_print.callier_blend);
+        Spectrum81 viewLamp = cfg.transmission_print.use_xenon_viewing_lamp
+            ? illuminantXenonProjectionNorm()
+            : viewingLampForKelvin(cfg.transmission_print.viewing_kelvin);
+
+        lut_film_to_recv_ = lutCache.getOrBuildFilmToReceiverLUT(*stock_.material, printStock->spectral_sensitivities,
+                                                                 printerLamp, baseTiming, cfg.transmission_print.callier_blend);
+        if (!lut_film_to_recv_.valid()) return fail("failed to build TransmissionPrint film-to-receiver LUT");
+        pin_film_to_recv_ = SpectralLUTCache::ScopedPin(lutCache, lut_film_to_recv_);
+
+        bool useLadW = cfg.transmission_print.adapt_to_lad_white && printStock->has_lad_aim && !printStock->is_intermediate;
+        lut_print_to_xyz_ = lutCache.getOrBuildPrintToXYZLUT(*printStock->material, viewLamp, false, true, 0.0f, nullptr, useLadW);
+        if (!lut_print_to_xyz_.valid()) return fail("failed to build TransmissionPrint XYZ LUT");
+        pin_print_to_xyz_ = SpectralLUTCache::ScopedPin(lutCache, lut_print_to_xyz_);
+
+        silver_attn_ = SpectralLUTCache::computeSilverReceiverAttenuation(*stock_.material, printStock->spectral_sensitivities,
+                                                                          printerLamp, cfg.transmission_print.callier_blend);
+        prepared_solver_profile_ = makeSolverMediumProfile(*stock_.material, *printStock, cfg.transmission_print);
+
+        auto pCurve = buildPrintCurve256(printStock->hd_curves, print_lh_min_, print_lh_max_);
+        prepared_print_pos_working_ = (printStock->hd_curves[0].density.size() >= 2 &&
+                                       printStock->hd_curves[0].density.back() < printStock->hd_curves[0].density.front());
+        buf_print_hd_ = dev.createBuffer({pCurve.size() * sizeof(Float4), BufferUsage::Storage | BufferUsage::CopyDst, "StreamPrintHD256"});
+        dev.uploadBuffer(buf_print_hd_, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(pCurve.data()),
+                                                                 pCurve.size() * sizeof(Float4)));
+        pso_deliver_ = dev.createFullscreenRenderPipeline(
+            "fullscreen_vs", "fullscreenVS",
+            is_mono_ ? "fused_print_display_mono_frag" : "fused_print_display_frag",
+            is_mono_ ? "fusedPrintDisplayMonoFrag"     : "fusedPrintDisplayFrag",
+            target_format, false);
+    } else if (cfg.medium == SessionMediumKind::ReflectionPaperColor) {
+        auto paper = ctx_.pack().resolveReflectionPaper(cfg.paper_color.paper_id);
+        if (!paper || paper->is_monochrome || paper->components.empty() ||
+            paper->components[0].spectral_sensitivities.size() < 3 ||
+            paper->components[0].curves.size() < 3) {
+            return fail("color reflection paper '" + cfg.paper_color.paper_id + "' not found or invalid");
+        }
+        auto paperMat = buildReflectionPaperMaterial(*paper);
+        print_mat_ = paperMat;
+        prepared_paper_id_        = cfg.paper_color.paper_id;
+        prepared_enlarger_kelvin_ = cfg.paper_color.enlarger_kelvin;
+        prepared_viewing_kelvin_  = cfg.paper_color.viewing_kelvin;
+        prepared_callier_blend_   = cfg.paper_color.callier_blend;
+
+        std::array<Spectrum81, 3> paperSens = {
+            paper->components[0].spectral_sensitivities[0],
+            paper->components[0].spectral_sensitivities[1],
+            paper->components[0].spectral_sensitivities[2]
+        };
+        std::array<SampledCurve1D, 3> paperCurves = {
+            paper->components[0].curves[0],
+            paper->components[0].curves[1],
+            paper->components[0].curves[2]
+        };
+        Spectrum81 enlargerLamp = planckianIlluminantNorm(cfg.paper_color.enlarger_kelvin);
+        Spectrum81 viewLamp     = viewingLampForKelvin(cfg.paper_color.viewing_kelvin);
+        auto ra4Timing = computeSourceToRa4TimingOffset(*stock_.material, *paperMat, paperCurves, paperSens,
+                                                        enlargerLamp, viewLamp, cfg.paper_color.callier_blend, paper->curves_are_status_a);
+
+        lut_film_to_recv_ = lutCache.getOrBuildFilmToReceiverLUT(*stock_.material, paperSens, enlargerLamp,
+                                                                 ra4Timing, cfg.paper_color.callier_blend);
+        if (!lut_film_to_recv_.valid()) return fail("failed to build ReflectionPaperColor film-to-receiver LUT");
+        pin_film_to_recv_ = SpectralLUTCache::ScopedPin(lutCache, lut_film_to_recv_);
+
+        lut_print_to_xyz_ = lutCache.getOrBuildPrintToXYZLUT(*paperMat, viewLamp, false, true, 0.0f, nullptr, false, paper->curves_are_status_a);
+        if (!lut_print_to_xyz_.valid()) return fail("failed to build ReflectionPaperColor XYZ LUT");
+        pin_print_to_xyz_ = SpectralLUTCache::ScopedPin(lutCache, lut_print_to_xyz_);
+
+        silver_attn_ = SpectralLUTCache::computeSilverReceiverAttenuation(*stock_.material, paperSens,
+                                                                          enlargerLamp, cfg.paper_color.callier_blend);
+        prepared_solver_profile_ = makeSolverMediumProfile(*paper, cfg.paper_color);
+        auto pCurve = buildPrintCurve256(paperCurves, print_lh_min_, print_lh_max_);
+        prepared_print_pos_working_ = (paperCurves[0].density.size() >= 2 &&
+                                       paperCurves[0].density.back() < paperCurves[0].density.front());
+        buf_print_hd_ = dev.createBuffer({pCurve.size() * sizeof(Float4), BufferUsage::Storage | BufferUsage::CopyDst, "StreamRa4HD256"});
+        dev.uploadBuffer(buf_print_hd_, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(pCurve.data()),
+                                                                 pCurve.size() * sizeof(Float4)));
+        pso_deliver_ = dev.createFullscreenRenderPipeline(
+            "fullscreen_vs", "fullscreenVS",
+            is_mono_ ? "fused_print_display_mono_frag" : "fused_print_display_frag",
+            is_mono_ ? "fusedPrintDisplayMonoFrag"     : "fusedPrintDisplayFrag",
+            target_format, false);
+    } else {
+        return fail("unsupported stream medium");
+    }
+
+    if (!pso_deliver_.valid()) {
+        return fail("failed to create delivery render pipeline for stock '" + cfg.simulate.stock_id + "'");
+    }
+
+    linear_sampler_ = dev.createSampler({true, true});
+    width_          = width;
+    height_         = height;
+    target_format_  = target_format;
+
+    // Match FilmEngineRuntime::buildGlobalHalationPyramid topology identically at ALL sizes (0/255 Still parity!)
+    uint32_t stride = 1u;
+    while ((std::max(width, height) + stride - 1u) / stride > 1024u) {
+        stride *= 2u;
+    }
+    halo_stride_ = stride;
+    halo_base_w_ = std::max(1u, (width  + stride - 1u) / stride);
+    halo_base_h_ = std::max(1u, (height + stride - 1u) / stride);
+
+    uint32_t curW = halo_base_w_;
+    uint32_t curH = halo_base_h_;
+    halo_ds_levels_.clear();
+    while ((std::max(curW, curH) > 512u || (stride == 1u && halo_ds_levels_.empty())) && curW >= 32u && curH >= 32u) {
+        uint32_t nw = std::max((curW + 1u) / 2u, 16u);
+        uint32_t nh = std::max((curH + 1u) / 2u, 16u);
+        halo_ds_levels_.push_back({curW, curH, nw, nh});
+        curW = nw;
+        curH = nh;
+    }
+    halo_w_ = curW;
+    halo_h_ = curH;
+
+    // 3. Shared 100% WebGPU-valid RGBA16Float scratch textures (2x bandwidth win, 0 steady-state allocs!)
+    tex_exp_    = dev.createTexture({width, height, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
+                                     TextureUsage::Sampled | TextureUsage::Storage, "StreamExp"});
+    tex_tmp_a_  = dev.createTexture({width, height, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
+                                     TextureUsage::Sampled | TextureUsage::Storage, "StreamTmpA"});
+    tex_tmp_b_  = dev.createTexture({width, height, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
+                                     TextureUsage::Sampled | TextureUsage::Storage, "StreamTmpB"});
+    tex_halo_a_ = dev.createTexture({halo_w_, halo_h_, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
+                                     TextureUsage::Sampled | TextureUsage::Storage, "StreamHaloA"});
+    tex_halo_b_ = dev.createTexture({halo_w_, halo_h_, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
+                                     TextureUsage::Sampled | TextureUsage::Storage, "StreamHaloB"});
+    if (halo_stride_ > 1u && !halo_ds_levels_.empty()) {
+        tex_halo_base_ = dev.createTexture({halo_base_w_, halo_base_h_, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
+                                            TextureUsage::Sampled | TextureUsage::Storage, "StreamHaloBase"});
+        if (!tex_halo_base_.valid()) {
+            return fail("failed to allocate stream halation base texture");
+        }
+    }
+    for (size_t i = 0; i < halo_ds_levels_.size(); ++i) {
+        const auto& lvl = halo_ds_levels_[i];
+        PyramidDownsampleParamsGPU dp{lvl.src_w, lvl.src_h, lvl.dst_w, lvl.dst_h};
+        auto ubo = dev.createBuffer({sizeof(dp), BufferUsage::Uniform | BufferUsage::CopyDst, "StreamHaloDsUBO"});
+        if (!ubo.valid()) return fail("failed to allocate stream halation downsample UBO");
+        uploadExistingPod(dev, ubo, dp);
+        halo_ds_ubos_.push_back(ubo);
+        if (i + 1 < halo_ds_levels_.size()) {
+            auto t = dev.createTexture({lvl.dst_w, lvl.dst_h, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
+                                        TextureUsage::Sampled | TextureUsage::Storage, "StreamHaloPyr"});
+            if (!t.valid()) return fail("failed to allocate stream halation pyramid texture");
+            tex_halo_pyr_.push_back(t);
+        }
+    }
+    if (!tex_exp_.valid() || !tex_tmp_a_.valid() || !tex_tmp_b_.valid() ||
+        !tex_halo_a_.valid() || !tex_halo_b_.valid()) {
+        return fail("failed to allocate stream scratch textures");
+    }
+
+    uint32_t depth = std::clamp(cfg.ring_depth, 1u, 4u);
+    slots_.resize(depth);
+    constexpr uint64_t kHistBytes = (4 * 256 + 1) * sizeof(uint32_t);
+    constexpr size_t kMaxDeliverUbo = std::max({sizeof(DirectViewParamsGPU),
+                                                sizeof(DigitalOutputParamsGPU),
+                                                sizeof(FusedPrintParamsGPU)});
+    constexpr size_t kMaxFinalizeUbo = std::max(sizeof(DevelopFinalizeU16ParamsGPU),
+                                                sizeof(DevelopFinalizeMonoParamsGPU));
+
+    for (uint32_t i = 0; i < depth; ++i) {
+        auto& s = slots_[i];
+        s.tex_dev = dev.createTexture({width, height, 1,
+                                       is_mono_ ? PixelFormat::R32Float : PixelFormat::RGBA16Uint,
+                                       TextureDim::Tex2D,
+                                       TextureUsage::Sampled | TextureUsage::Storage | TextureUsage::CopySrc,
+                                       "StreamDeveloped"});
+        s.ubo_expose      = dev.createBuffer({sizeof(UpstreamExposeParamsGPU), BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboExp"});
+        s.ubo_halo_expose = dev.createBuffer({sizeof(UpstreamExposeParamsGPU), BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboHaloExp"});
+        s.ubo_mtf_h       = dev.createBuffer({sizeof(BlurParamsGPU),           BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboMtfH"});
+        s.ubo_mtf_v       = dev.createBuffer({sizeof(BlurParamsGPU),           BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboMtfV"});
+        s.ubo_halo_h      = dev.createBuffer({sizeof(BlurParamsGPU),           BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboHaloH"});
+        s.ubo_halo_v      = dev.createBuffer({sizeof(BlurParamsGPU),           BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboHaloV"});
+        s.ubo_pre_dir     = dev.createBuffer({sizeof(DevelopPreDirParamsGPU),  BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboPreDir"});
+        s.ubo_dir_h       = dev.createBuffer({sizeof(BlurParamsGPU),           BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboDirH"});
+        s.ubo_dir_v       = dev.createBuffer({sizeof(BlurParamsGPU),           BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboDirV"});
+        s.ubo_finalize    = dev.createBuffer({kMaxFinalizeUbo,                 BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboFin"});
+        s.ubo_deliver     = dev.createBuffer({kMaxDeliverUbo,                  BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboDeliv"});
+        s.ubo_stats       = dev.createBuffer({sizeof(FilmStatsParamsGPU),      BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboStats"});
+        s.buf_stats_hist  = dev.createBuffer({kHistBytes, BufferUsage::Storage | BufferUsage::CopyDst | BufferUsage::CopySrc, "StreamStatsHist"});
+
+        if (!s.tex_dev.valid() || !s.ubo_expose.valid() || !s.ubo_halo_expose.valid() ||
+            !s.ubo_mtf_h.valid() || !s.ubo_mtf_v.valid() || !s.ubo_halo_h.valid() || !s.ubo_halo_v.valid() ||
+            !s.ubo_pre_dir.valid() || !s.ubo_dir_h.valid() || !s.ubo_dir_v.valid() ||
+            !s.ubo_finalize.valid() || !s.ubo_deliver.valid() || !s.ubo_stats.valid() || !s.buf_stats_hist.valid()) {
+            return fail("failed to allocate stream ring-slot GPU resources");
+        }
+    }
+
+    prepared_ = true;
+    resetTemporalState();
+    return true;
+}
+
+StreamFrameResult StreamSession::renderFrame(GpuTextureHandle scene_tex,
+                                             const StreamConfig& cfg,
+                                             GpuTextureHandle target_tex)
+{
+    return renderFrameImpl(scene_tex, cfg, target_tex, nullptr);
+}
+
+StreamFrameResult StreamSession::renderMetalBuffers(void* external_mtl_queue,
+                                                    void* src_mtl_buffer,
+                                                    uint32_t src_row_stride_bytes,
+                                                    void* dst_mtl_buffer,
+                                                    uint32_t dst_row_stride_bytes,
+                                                    bool flip_y,
+                                                    uint32_t input_transfer_mode,
+                                                    const float* input_mat3x3,
+                                                    uint32_t output_transfer_mode,
+                                                    const float* output_mat3x3,
+                                                    bool wait_for_completion,
+                                                    const StreamConfig& cfg)
+{
+    StreamFrameResult res{};
+    if (!prepared_ || !src_mtl_buffer || !dst_mtl_buffer) return res;
+    auto& dev = ctx_.device();
+    if (!tex_ofx_in_.valid()) {
+        tex_ofx_in_ = dev.createTexture({width_, height_, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
+                                         TextureUsage::Sampled | TextureUsage::Storage, "StreamOfxIn"});
+    }
+    if (!tex_ofx_out_.valid()) {
+        tex_ofx_out_ = dev.createTexture({width_, height_, 1, target_format_, TextureDim::Tex2D,
+                                          TextureUsage::RenderTarget | TextureUsage::Sampled, "StreamOfxOut"});
+    }
+    if (!tex_ofx_in_.valid() || !tex_ofx_out_.valid()) return res;
+
+    OfxMetalIoParams io{};
+    io.external_mtl_queue   = external_mtl_queue;
+    io.src_mtl_buffer       = src_mtl_buffer;
+    io.src_row_stride_bytes = src_row_stride_bytes;
+    io.dst_mtl_buffer       = dst_mtl_buffer;
+    io.dst_row_stride_bytes = dst_row_stride_bytes;
+    io.flip_y               = flip_y;
+    io.input_transfer_mode  = input_transfer_mode;
+    io.input_mat3x3         = input_mat3x3;
+    io.output_transfer_mode = output_transfer_mode;
+    io.output_mat3x3        = output_mat3x3;
+    io.wait_for_completion  = wait_for_completion;
+    return renderFrameImpl(tex_ofx_in_, cfg, tex_ofx_out_, &io);
+}
+
+StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
+                                                 const StreamConfig& cfg,
+                                                 GpuTextureHandle target_tex,
+                                                 const OfxMetalIoParams* ofx_io)
+{
+    StreamFrameResult res{};
+    if (!prepared_ || !scene_tex.valid() || !target_tex.valid()) {
+        res.error = !prepared_ ? "stream session not prepared" : "invalid scene or target texture";
+        return res;
+    }
+
+    // Reject mid-stream changes to prepare-time immutable fields (never silently ignore with ok=true!)
+    auto nearEq = [](float a, float b) { return std::abs(a - b) <= 1e-4f; };
+    if (cfg.medium != prepared_medium_ ||
+        cfg.simulate.stock_id != prepared_stock_id_ ||
+        !nearEq(cfg.simulate.push_pull_stops, prepared_push_pull_) ||
+        cfg.simulate.match_working_white_balance != prepared_match_wb_ ||
+        !nearEq(cfg.simulate.curve_logh_shift[0], prepared_curve_logh_shift_[0]) ||
+        !nearEq(cfg.simulate.curve_logh_shift[1], prepared_curve_logh_shift_[1]) ||
+        !nearEq(cfg.simulate.curve_logh_shift[2], prepared_curve_logh_shift_[2]) ||
+        !nearEq(cfg.simulate.curve_fog_d[0], prepared_curve_fog_d_[0]) ||
+        !nearEq(cfg.simulate.curve_fog_d[1], prepared_curve_fog_d_[1]) ||
+        !nearEq(cfg.simulate.curve_fog_d[2], prepared_curve_fog_d_[2]) ||
+        !nearEq(cfg.simulate.print_correction, prepared_print_correction_)) {
+        res.error = "stream config changed prepare-time stock/medium/curve without re-preparing";
+        return res;
+    }
+    if (prepared_medium_ == SessionMediumKind::DirectView) {
+        if (!nearEq(cfg.direct_view.backlight_kelvin, prepared_backlight_kelvin_) ||
+            cfg.direct_view.normalize_to_clear_base != prepared_norm_clear_base_ ||
+            cfg.direct_view.adapt_to_d65 != prepared_adapt_d65_ ||
+            !nearEq(cfg.direct_view.callier_blend, prepared_callier_blend_)) {
+            res.error = "stream DirectView config changed prepare-time illuminant/base normalization without re-preparing";
+            return res;
+        }
+    } else if (prepared_medium_ == SessionMediumKind::DigitalOutput) {
+        if (!nearEq(cfg.digital_output.callier_blend, prepared_callier_blend_)) {
+            res.error = "stream DigitalOutput callier_blend changed without re-preparing";
+            return res;
+        }
+    } else if (prepared_medium_ == SessionMediumKind::TransmissionPrint) {
+        const uint64_t curCustomHash = cfg.transmission_print.use_custom_printer_lamp
+            ? fnv1a(cfg.transmission_print.custom_printer_lamp.data(), sizeof(cfg.transmission_print.custom_printer_lamp))
+            : 0ull;
+        if (cfg.transmission_print.print_id != prepared_print_id_ ||
+            cfg.transmission_print.use_custom_printer_lamp != prepared_use_custom_lamp_ ||
+            (prepared_use_custom_lamp_ && curCustomHash != prepared_custom_lamp_hash_) ||
+            (!prepared_use_custom_lamp_ && cfg.transmission_print.use_additive_printer != prepared_use_additive_) ||
+            cfg.transmission_print.use_xenon_viewing_lamp != prepared_use_xenon_ ||
+            (!prepared_use_xenon_ && !nearEq(cfg.transmission_print.viewing_kelvin, prepared_viewing_kelvin_)) ||
+            cfg.transmission_print.adapt_to_lad_white != prepared_adapt_lad_ ||
+            !nearEq(cfg.transmission_print.callier_blend, prepared_callier_blend_)) {
+            res.error = "stream TransmissionPrint config changed prepare-time print stock/lamp without re-preparing";
+            return res;
+        }
+    } else if (prepared_medium_ == SessionMediumKind::ReflectionPaperColor) {
+        if (cfg.paper_color.paper_id != prepared_paper_id_ ||
+            !nearEq(cfg.paper_color.enlarger_kelvin, prepared_enlarger_kelvin_) ||
+            !nearEq(cfg.paper_color.viewing_kelvin, prepared_viewing_kelvin_) ||
+            !nearEq(cfg.paper_color.callier_blend, prepared_callier_blend_)) {
+            res.error = "stream ReflectionPaperColor config changed prepare-time paper/lamp without re-preparing";
+            return res;
+        }
+    }
+
+    auto& dev = ctx_.device();
+    TextureDesc sd = dev.textureDesc(scene_tex);
+    TextureDesc td = dev.textureDesc(target_tex);
+    if (sd.width != width_ || sd.height != height_ || td.width != width_ || td.height != height_ || td.format != target_format_) {
+        res.error = "stream scene/target surface dimensions or format mismatch";
+        return res;
+    }
+
+    const uint32_t slotIdx = frame_index_ % static_cast<uint32_t>(slots_.size());
+    const uint32_t effSeed = cfg.base_frame_seed + frame_index_;
+    auto& slot = slots_[slotIdx];
+
+    // Upload updated per-frame UBO payloads into ALREADY-ALLOCATED slot buffers (ZERO allocations!)
+    float expGain = std::pow(2.0f, cfg.simulate.exposure_ev);
+    UpstreamExposeParamsGPU up{};
+    up.width         = width_;
+    up.height        = height_;
+    up.lut_grid_n    = 97u;
+    up.scene_width   = width_;
+    up.scene_height  = height_;
+    up.exposure_gain = expGain;
+    up.sample_stride = 1u;
+    up.wb_r            = cfg.simulate.wb_gains[0];
+    up.wb_g            = cfg.simulate.wb_gains[1];
+    up.wb_b            = cfg.simulate.wb_gains[2];
+    up.camera_preflash = std::clamp(cfg.simulate.camera_preflash, 0.0f, 0.25f);
+    up.hdr_headroom    = std::max(cfg.simulate.hdr_headroom, 1.0f);
+    up.hdr_range       = std::clamp(cfg.simulate.hdr_range, 0.0f, 1.0f);
+    up.hdr_rolloff     = std::clamp(cfg.simulate.hdr_rolloff, 0.0f, 2.0f);
+    for (int i = 0; i < 4; ++i) up.gate_rect[i] = cfg.simulate.gate_rect_px[i];
+    up.gate_geom[0]    = cfg.simulate.gate_radius_px;
+    up.gate_geom[1]    = std::max(cfg.simulate.gate_corner_px, 0.0f);
+    uploadExistingPod(dev, slot.ubo_expose, up);
+
+    if (halo_stride_ > 1u) {
+        UpstreamExposeParamsGPU hup{};
+        hup.width           = halo_base_w_;
+        hup.height          = halo_base_h_;
+        hup.lut_grid_n      = 97u;
+        hup.scene_width     = width_;
+        hup.scene_height    = height_;
+        hup.exposure_gain   = expGain;
+        hup.sample_stride   = halo_stride_;
+        hup.wb_r            = cfg.simulate.wb_gains[0];
+        hup.wb_g            = cfg.simulate.wb_gains[1];
+        hup.wb_b            = cfg.simulate.wb_gains[2];
+        hup.camera_preflash = up.camera_preflash;
+        hup.hdr_headroom    = up.hdr_headroom;
+        hup.hdr_range       = up.hdr_range;
+        hup.hdr_rolloff     = up.hdr_rolloff;
+        for (int i = 0; i < 4; ++i) hup.gate_rect[i] = up.gate_rect[i];
+        hup.gate_geom[0]    = up.gate_geom[0];
+        hup.gate_geom[1]    = up.gate_geom[1];
+        uploadExistingPod(dev, slot.ubo_halo_expose, hup);
+    }
+
+    float gateW = (cfg.simulate.gate_width_mm  > 0.0f) ? cfg.simulate.gate_width_mm  : stock_.default_gauge_mm_w;
+    float gateH = (cfg.simulate.gate_height_mm > 0.0f) ? cfg.simulate.gate_height_mm : stock_.default_gauge_mm_h;
+    float pxPerMMX = static_cast<float>(width_)  / std::max(gateW, 1.0f);
+    float pxPerMMY = static_cast<float>(height_) / std::max(gateH, 1.0f);
+    float pxPerMM  = 0.5f * (pxPerMMX + pxPerMMY);
+
+    float mtfSigR = cfg.simulate.enable_mtf ? (stock_.mtf_sigma_mm[0] * pxPerMM) : 0.0f;
+    float mtfSigG = cfg.simulate.enable_mtf ? (stock_.mtf_sigma_mm[1] * pxPerMM) : 0.0f;
+    float mtfSigB = cfg.simulate.enable_mtf ? (stock_.mtf_sigma_mm[2] * pxPerMM) : 0.0f;
+    int mtfRad = cfg.simulate.enable_mtf ? clampCeilToInt(3.0f * std::max({mtfSigR, mtfSigG, mtfSigB}), 0, 48) : 0;
+    uploadExistingPod(dev, slot.ubo_mtf_h, BlurParamsGPU{width_, height_, 1, 0, {mtfSigR, mtfSigG, mtfSigB, 0.0f}, mtfRad, 0, 0, 0});
+    uploadExistingPod(dev, slot.ubo_mtf_v, BlurParamsGPU{width_, height_, 0, 1, {mtfSigR, mtfSigG, mtfSigB, 0.0f}, mtfRad, 0, 0, 0});
+
+    float haloPxPerMM = static_cast<float>(halo_w_) / std::max(gateW, 1.0f);
+    const auto haloEff  = resolveEffectiveHalation(stock_, cfg.simulate);
+    const auto dirEff   = resolveEffectiveDir(stock_, cfg.simulate);
+    const auto grainEff = resolveEffectiveGrain(stock_, cfg.simulate);
+    float baseHaloMM = haloEff.base_halo_mm;
+    float hSigR = cfg.simulate.enable_halation ? (baseHaloMM * haloPxPerMM) : 0.0f;
+    float hSigG = cfg.simulate.enable_halation ? (baseHaloMM * 0.57f * haloPxPerMM) : 0.0f;
+    float hSigB = cfg.simulate.enable_halation ? (baseHaloMM * 0.28f * haloPxPerMM) : 0.0f;
+    int hRad = cfg.simulate.enable_halation ? clampCeilToInt(3.0f * hSigR, 1, 64) : 0;
+    uploadExistingPod(dev, slot.ubo_halo_h, BlurParamsGPU{halo_w_, halo_h_, 1, 0, {hSigR, hSigG, hSigB, 0.0f}, hRad, 0, 0, 0});
+    uploadExistingPod(dev, slot.ubo_halo_v, BlurParamsGPU{halo_w_, halo_h_, 0, 1, {hSigR, hSigG, hSigB, 0.0f}, hRad, 0, 0, 0});
+
+    float haloW[4] = {haloEff.weights_rgb[0], haloEff.weights_rgb[1], haloEff.weights_rgb[2], 0.0f};
+    int dirRad = 0;
+
+    if (is_mono_) {
+        DevelopFinalizeMonoParamsGPU mp{};
+        mp.out_width    = width_;
+        mp.out_height   = height_;
+        mp.full_width   = width_;
+        mp.full_height  = height_;
+        mp.halo_width   = halo_w_;
+        mp.halo_height  = halo_h_;
+        mp.curve_n      = 256u;
+        mp.frame_seed   = effSeed;
+        mp.logh_min     = film_lh_min_;
+        mp.logh_max     = film_lh_max_;
+        mp.halo_weight  = haloEff.mono_weight;
+        mp.grain_sigma48 = grainEff.rms_base;
+        mp.grain_geom[0] = pxPerMMX;
+        mp.grain_geom[1] = pxPerMMY;
+        mp.grain_geom[2] = grainEff.clump_radius_mm;
+        mp.grain_geom[3] = (grainEff.rms_base > 0.0f) ? 1.0f : 0.0f;
+        mp.grain_mottle[0] = grainEff.mottle_share;
+        mp.grain_mottle[1] = grainEff.mottle_ratio;
+        mp.grain_mottle[2] = 0.5f;
+        for (int i = 0; i < 4; ++i) mp.carrier_rect[i] = cfg.simulate.carrier_rect_px[i];
+        mp.carrier_geom[0] = std::max(cfg.simulate.carrier_corner_px, 0.0f);
+        mp.carrier_geom[1] = cfg.simulate.carrier_shadow_radius_px;
+        mp.carrier_geom[2] = std::max(cfg.simulate.carrier_filing_depth_px, 0.0f);
+        mp.carrier_geom[3] = std::max(cfg.simulate.carrier_filing_cell_px, 1.0f);
+        uploadExistingPod(dev, slot.ubo_finalize, mp);
+    } else {
+        float dmaxInv[4] = {
+            1.0f / std::max(stock_.hd_curves[0].dMax(), 1e-6f),
+            1.0f / std::max(stock_.hd_curves[1].dMax(), 1e-6f),
+            1.0f / std::max(stock_.hd_curves[2].dMax(), 1e-6f),
+            0.0f
+        };
+        float dirKappa[4] = {stock_.dir_release_kappa[0], stock_.dir_release_kappa[1], stock_.dir_release_kappa[2], 0.0f};
+        float dirGamma[4] = {stock_.dir_release_gamma[0], stock_.dir_release_gamma[1], stock_.dir_release_gamma[2], 0.0f};
+
+        DevelopPreDirParamsGPU pdp{};
+        pdp.width        = width_;
+        pdp.height       = height_;
+        pdp.full_width   = width_;
+        pdp.full_height  = height_;
+        pdp.halo_width   = halo_w_;
+        pdp.halo_height  = halo_h_;
+        pdp.curve_n      = 256u;
+        pdp.polarity     = (stock_.material->polarity == FilmPolarity::Positive) ? 1u : 0u;
+        pdp.logh_min     = film_lh_min_;
+        pdp.logh_max     = film_lh_max_;
+        std::memcpy(pdp.halo_weights, haloW,    sizeof(haloW));
+        std::memcpy(pdp.dmax_inv,     dmaxInv,  sizeof(dmaxInv));
+        std::memcpy(pdp.dir_kappa,    dirKappa, sizeof(dirKappa));
+        std::memcpy(pdp.dir_gamma,    dirGamma, sizeof(dirGamma));
+        uploadExistingPod(dev, slot.ubo_pre_dir, pdp);
+
+        float dirSig = (cfg.simulate.enable_dir && dirEff.radius_mm > 0.0f) ? (dirEff.radius_mm * pxPerMM) : 0.0f;
+        dirRad = (dirSig > 0.05f) ? clampCeilToInt(3.0f * dirSig, 1, 48) : 0;
+        uploadExistingPod(dev, slot.ubo_dir_h, BlurParamsGPU{width_, height_, 1, 0, {dirSig, dirSig, dirSig, 0.0f}, dirRad, 0, 0, 0});
+        uploadExistingPod(dev, slot.ubo_dir_v, BlurParamsGPU{width_, height_, 0, 1, {dirSig, dirSig, dirSig, 0.0f}, dirRad, 0, 0, 0});
+
+        float rmsBase = grainEff.rms_base;
+        DevelopFinalizeU16ParamsGPU fp{};
+        fp.out_width    = width_;
+        fp.out_height   = height_;
+        fp.full_width   = width_;
+        fp.full_height  = height_;
+        fp.halo_width   = halo_w_;
+        fp.halo_height  = halo_h_;
+        fp.curve_n      = 256u;
+        fp.polarity     = (stock_.material->polarity == FilmPolarity::Positive) ? 1u : 0u;
+        fp.logh_min     = film_lh_min_;
+        fp.logh_max     = film_lh_max_;
+        fp.bleach_bypass = (stock_.material->layout == DensityLayout::ColorCMY_Silver) ? std::clamp(cfg.simulate.bleach_bypass, 0.0f, 1.0f) : 0.0f;
+        fp.frame_seed   = effSeed;
+        std::memcpy(fp.halo_weights, haloW,    sizeof(haloW));
+        std::memcpy(fp.dmax_inv,     dmaxInv,  sizeof(dmaxInv));
+        std::memcpy(fp.dir_kappa,    dirKappa, sizeof(dirKappa));
+        std::memcpy(fp.dir_gamma,    dirGamma, sizeof(dirGamma));
+        if (cfg.simulate.enable_dir) {
+            std::memcpy(fp.dir_row0, dirEff.row0, sizeof(fp.dir_row0));
+            std::memcpy(fp.dir_row1, dirEff.row1, sizeof(fp.dir_row1));
+            std::memcpy(fp.dir_row2, dirEff.row2, sizeof(fp.dir_row2));
+        }
+        fp.grain_sigma48[0] = rmsBase * grainEff.layer_weights[0];
+        fp.grain_sigma48[1] = rmsBase * grainEff.layer_weights[1];
+        fp.grain_sigma48[2] = rmsBase * grainEff.layer_weights[2];
+        fp.grain_sigma48[3] = (rmsBase > 0.0f) ? 1.0f : 0.0f;
+        fp.grain_geom[0]    = pxPerMMX;
+        fp.grain_geom[1]    = pxPerMMY;
+        fp.grain_geom[2]    = grainEff.clump_radius_mm;
+        fp.grain_geom[3]    = grainEff.luma_corr_share;
+        fp.grain_mottle[0]  = grainEff.mottle_share;
+        fp.grain_mottle[1]  = grainEff.mottle_ratio;
+        fp.grain_mottle[2]  = 0.5f;
+        for (int i = 0; i < 4; ++i) fp.carrier_rect[i] = cfg.simulate.carrier_rect_px[i];
+        fp.carrier_geom[0]  = std::max(cfg.simulate.carrier_corner_px, 0.0f);
+        fp.carrier_geom[1]  = cfg.simulate.carrier_shadow_radius_px;
+        fp.carrier_geom[2]  = std::max(cfg.simulate.carrier_filing_depth_px, 0.0f);
+        fp.carrier_geom[3]  = std::max(cfg.simulate.carrier_filing_cell_px, 1.0f);
+        uploadExistingPod(dev, slot.ubo_finalize, fp);
+    }
+
+    auto uploadDeliverUbo = [&](float activeEvOffset, const std::array<float, 3>& activeDigitalShift) {
+        if (prepared_medium_ == SessionMediumKind::DirectView) {
+            DirectViewParamsGPU dv{};
+            dv.width                 = width_;
+            dv.height                = height_;
+            dv.lut_dim               = 33u;
+            dv.invert_for_inspection = cfg.direct_view.invert_for_inspection ? 1u : 0u;
+            for (int c = 0; c < 3; ++c) {
+                dv.d_max[c]           = stock_.material->nominal_dmax[c];
+                dv.silver_xyz_attn[c] = silver_attn_[c];
+            }
+            dv.d_max[3]              = std::clamp(cfg.direct_view.shadow_detail, 0.0f, 1.0f);
+            dv.exposure_and_flare[0] = std::pow(2.0f, cfg.direct_view.exposure_gain_ev + activeEvOffset);
+            dv.exposure_and_flare[1] = cfg.direct_view.viewing_flare;
+            dv.exposure_and_flare[2] = is_mono_ ? 1.0f : 0.0f;
+            dv.exposure_and_flare[3] = std::clamp(cfg.direct_view.highlight_detail, 0.0f, 1.0f);
+            dv.grade                 = makeOutputGradeGPU(cfg.output_grade);
+            dv.display               = makeDisplayParamsGPU(cfg.display);
+            uploadExistingPod(dev, slot.ubo_deliver, dv);
+        } else if (prepared_medium_ == SessionMediumKind::DigitalOutput) {
+            DigitalOutputParamsGPU dg{};
+            dg.width    = width_;
+            dg.height   = height_;
+            dg.lut_dim  = 33u;
+            dg.polarity = (stock_.material->polarity == FilmPolarity::Positive) ? 1u : 0u;
+            const uint32_t styleCode = static_cast<uint32_t>(cfg.digital_output.style);
+            for (int c = 0; c < 3; ++c) {
+                dg.d_max[c]            = stock_.material->nominal_dmax[c];
+                dg.anchor_log_h[c]     = digital_anchor_lh_[c];
+                dg.silver_recv_attn[c] = silver_attn_[c];
+                if (styleCode == 0u) {
+                    dg.balance_and_grade[c] = cfg.digital_output.cmy_balance_stops[c];
+                } else {
+                    dg.balance_and_grade[c] = cfg.digital_output.cmy_balance_stops[c] * 0.30f + activeDigitalShift[c];
+                }
+            }
+            dg.d_max[3]             = is_mono_ ? 1.0f : 0.0f;
+            dg.anchor_log_h[3]      = digital_gamma_;
+            dg.balance_and_grade[3] = (styleCode == 0u)
+                ? (cfg.digital_output.exposure_ev + activeEvOffset)
+                : cfg.digital_output.exposure_ev;
+            dg.tone_controls[0]     = cfg.digital_output.paper_grade;
+            dg.tone_controls[1]     = cfg.digital_output.highlight_rolloff;
+            dg.tone_controls[2]     = cfg.digital_output.shadow_toe;
+            dg.tone_controls[3]     = cfg.digital_output.black_anchor;
+            dg.hdr_and_gh[0]        = cfg.digital_output.target_headroom_stops;
+            dg.hdr_and_gh[3]        = static_cast<float>(styleCode);
+            if (!is_mono_) {
+                dg.color_mat_row0[0] =  0.7538330f; dg.color_mat_row0[1] = 0.1985974f; dg.color_mat_row0[2] = 0.0475696f;
+                dg.color_mat_row1[0] =  0.0457438f; dg.color_mat_row1[1] = 0.9417772f; dg.color_mat_row1[2] = 0.0124789f;
+                dg.color_mat_row2[0] = -0.0012103f; dg.color_mat_row2[1] = 0.0176017f; dg.color_mat_row2[2] = 0.9836086f;
+            }
+            dg.color_mat_row0[3] = std::clamp(cfg.digital_output.shadow_detail, 0.0f, 1.0f);
+            dg.color_mat_row1[3] = std::clamp(cfg.digital_output.highlight_detail, 0.0f, 1.0f);
+            dg.grade                = makeOutputGradeGPU(cfg.output_grade);
+            dg.display              = makeDisplayParamsGPU(cfg.display);
+            uploadExistingPod(dev, slot.ubo_deliver, dg);
+        } else if ((prepared_medium_ == SessionMediumKind::TransmissionPrint ||
+                    prepared_medium_ == SessionMediumKind::ReflectionPaperColor) && print_mat_) {
+            FusedPrintParamsGPU fp{};
+            fp.width    = width_;
+            fp.height   = height_;
+            fp.lut_dim  = 33u;
+            fp.curve_n  = 256u;
+            fp.logh_min = print_lh_min_;
+            fp.logh_max = print_lh_max_;
+            for (int c = 0; c < 3; ++c) {
+                fp.src_d_max[c]        = stock_.material->nominal_dmax[c];
+                fp.print_d_max[c]      = print_mat_->nominal_dmax[c];
+                fp.silver_recv_attn[c] = silver_attn_[c];
+            }
+            if (prepared_medium_ == SessionMediumKind::TransmissionPrint) {
+                float evLogH = (cfg.transmission_print.print_exposure_ev + activeEvOffset) * kLog10Of2;
+                fp.logh_shift[0] = (cfg.transmission_print.printer_lights_rgb[0] - 25.0f) * 0.025f + evLogH;
+                fp.logh_shift[1] = (cfg.transmission_print.printer_lights_rgb[1] - 25.0f) * 0.025f + evLogH;
+                fp.logh_shift[2] = (cfg.transmission_print.printer_lights_rgb[2] - 25.0f) * 0.025f + evLogH;
+                fp.logh_shift[3] = std::max(cfg.transmission_print.preflash_linear_h, 0.0f);
+                fp.viewing_flare[0] = cfg.transmission_print.viewing_flare;
+                fp.viewing_flare[1] = std::clamp(cfg.transmission_print.shadow_detail, 0.0f, 1.0f);
+                fp.viewing_flare[2] = std::clamp(cfg.transmission_print.highlight_detail, 0.0f, 1.0f);
+                fp.viewing_flare[3] = prepared_print_pos_working_ ? -1.0f : 1.0f;
+            } else {
+                float evLogH = (cfg.paper_color.exposure_ev + activeEvOffset) * kLog10Of2;
+                fp.logh_shift[0] = evLogH - cfg.paper_color.dichroic_cmy[0] * 0.003f;
+                fp.logh_shift[1] = evLogH - cfg.paper_color.dichroic_cmy[1] * 0.003f;
+                fp.logh_shift[2] = evLogH - cfg.paper_color.dichroic_cmy[2] * 0.003f;
+                fp.logh_shift[3] = std::max(cfg.paper_color.preflash_linear_h, 0.0f);
+                fp.viewing_flare[0] = cfg.paper_color.viewing_flare;
+                fp.viewing_flare[1] = std::clamp(cfg.paper_color.shadow_detail, 0.0f, 1.0f);
+                fp.viewing_flare[2] = std::clamp(cfg.paper_color.highlight_detail, 0.0f, 1.0f);
+                fp.viewing_flare[3] = prepared_print_pos_working_ ? -1.0f : 1.0f;
+            }
+            fp.grade   = makeOutputGradeGPU(cfg.output_grade);
+            fp.display = makeDisplayParamsGPU(cfg.display);
+            uploadExistingPod(dev, slot.ubo_deliver, fp);
+        }
+    };
+
+    if (cfg.enable_temporal_stats) {
+        uint32_t vx0 = 0u, vy0 = 0u, vx1 = width_, vy1 = height_;
+        if (cfg.simulate.gate_radius_px >= 0.0f) {
+            uint32_t gx0 = static_cast<uint32_t>(std::clamp(std::lround(cfg.simulate.gate_rect_px[0]), 0L, static_cast<long>(width_)));
+            uint32_t gy0 = static_cast<uint32_t>(std::clamp(std::lround(cfg.simulate.gate_rect_px[1]), 0L, static_cast<long>(height_)));
+            uint32_t gx1 = static_cast<uint32_t>(std::clamp(std::lround(cfg.simulate.gate_rect_px[2]), 0L, static_cast<long>(width_)));
+            uint32_t gy1 = static_cast<uint32_t>(std::clamp(std::lround(cfg.simulate.gate_rect_px[3]), 0L, static_cast<long>(height_)));
+            if (gx1 > gx0 && gy1 > gy0) {
+                vx0 = gx0; vy0 = gy0; vx1 = gx1; vy1 = gy1;
+            }
+        }
+        FilmStatsParamsGPU sp{width_, height_, vx0, vy0, vx1, vy1, -0.34f, 4.76f};
+        uploadExistingPod(dev, slot.ubo_stats, sp);
+    }
+
+    auto encodeDevelopAndStats = [&](IGpuCommandEncoder& enc, bool include_stats) {
+        // 1. Upstream Expose full-res + identical bounded halation pyramid as FilmEngineRuntime::buildGlobalHalationPyramid
+        BufferBinding bExp[1] = {{slot.ubo_expose, 0}};
+        TextureBinding tExp[3] = {{scene_tex}, {lut_exposure_}, {tex_exp_}};
+        enc.dispatchCompute(pso_expose_, {bExp, tExp, {}}, width_, height_, 1, 16, 16, 1);
+
+        GpuTextureHandle haloCur = tex_exp_;
+        if (halo_stride_ > 1u) {
+            GpuTextureHandle baseDst = halo_ds_levels_.empty() ? tex_halo_a_ : tex_halo_base_;
+            BufferBinding bHExp[1] = {{slot.ubo_halo_expose, 0}};
+            TextureBinding tHExp[3] = {{scene_tex}, {lut_exposure_}, {baseDst}};
+            enc.dispatchCompute(pso_expose_, {bHExp, tHExp, {}}, halo_base_w_, halo_base_h_, 1, 16, 16, 1);
+            haloCur = baseDst;
+        }
+        for (size_t i = 0; i < halo_ds_levels_.size(); ++i) {
+            GpuTextureHandle dst = (i + 1 == halo_ds_levels_.size()) ? tex_halo_a_ : tex_halo_pyr_[i];
+            BufferBinding bDs[1] = {{halo_ds_ubos_[i], 0}};
+            TextureBinding tDs[2] = {{haloCur}, {dst}};
+            enc.dispatchCompute(pso_downsample_, {bDs, tDs, {}},
+                                halo_ds_levels_[i].dst_w, halo_ds_levels_[i].dst_h, 1, 16, 16, 1);
+            haloCur = dst;
+        }
+
+        GpuTextureHandle haloFinal = haloCur;
+        if (hRad > 0) {
+            BufferBinding bHH[1] = {{slot.ubo_halo_h, 0}};
+            TextureBinding tHH[2] = {{haloCur}, {tex_halo_b_}};
+            enc.dispatchCompute(pso_blur_h16_, {bHH, tHH, {}}, halo_w_, halo_h_, 1, 128, 1, 1);
+
+            BufferBinding bHV[1] = {{slot.ubo_halo_v, 0}};
+            TextureBinding tHV[2] = {{tex_halo_b_}, {tex_halo_a_}};
+            enc.dispatchCompute(pso_blur_v16_, {bHV, tHV, {}}, halo_w_, halo_h_, 1, 4, 64, 1);
+            haloFinal = tex_halo_a_;
+        }
+
+        // 2. MTF separable blur (optional)
+        GpuTextureHandle mtfSrc = tex_exp_;
+        if (mtfRad > 0) {
+            BufferBinding bMH[1] = {{slot.ubo_mtf_h, 0}};
+            TextureBinding tMH[2] = {{tex_exp_}, {tex_tmp_a_}};
+            enc.dispatchCompute(pso_blur_h16_, {bMH, tMH, {}}, width_, height_, 1, 128, 1, 1);
+
+            BufferBinding bMV[1] = {{slot.ubo_mtf_v, 0}};
+            TextureBinding tMV[2] = {{tex_tmp_a_}, {tex_tmp_b_}};
+            enc.dispatchCompute(pso_blur_v16_, {bMV, tMV, {}}, width_, height_, 1, 4, 64, 1);
+            mtfSrc = tex_tmp_b_;
+        }
+
+        // 3. Develop into canonical DevelopedFilm ring slot (RGBA16Uint or R32Float)
+        if (is_mono_) {
+            BufferBinding bM[2] = {{slot.ubo_finalize, 0}, {buf_film_hd_, 0}};
+            TextureBinding tM[3] = {{mtfSrc}, {haloFinal}, {slot.tex_dev}};
+            enc.dispatchCompute(pso_dev_mono_, {bM, tM, {}}, width_, height_, 1, 16, 16, 1);
+        } else {
+            BufferBinding bPD[2] = {{slot.ubo_pre_dir, 0}, {buf_film_hd_, 0}};
+            TextureBinding tPD[3] = {{mtfSrc}, {haloFinal}, {tex_tmp_a_}};
+            enc.dispatchCompute(pso_pre_dir_, {bPD, tPD, {}}, width_, height_, 1, 16, 16, 1);
+
+            GpuTextureHandle dirSrc = tex_tmp_a_;
+            if (dirRad > 0) {
+                GpuTextureHandle dirScratch = (mtfSrc == tex_tmp_b_) ? tex_exp_ : tex_tmp_b_;
+                BufferBinding bDH[1] = {{slot.ubo_dir_h, 0}};
+                TextureBinding tDH[2] = {{tex_tmp_a_}, {dirScratch}};
+                enc.dispatchCompute(pso_blur_h16_, {bDH, tDH, {}}, width_, height_, 1, 128, 1, 1);
+
+                BufferBinding bDV[1] = {{slot.ubo_dir_v, 0}};
+                TextureBinding tDV[2] = {{dirScratch}, {tex_tmp_a_}};
+                enc.dispatchCompute(pso_blur_v16_, {bDV, tDV, {}}, width_, height_, 1, 4, 64, 1);
+                dirSrc = tex_tmp_a_;
+            }
+
+            BufferBinding bFin[2] = {{slot.ubo_finalize, 0}, {buf_film_hd_, 0}};
+            TextureBinding tFin[4] = {{mtfSrc}, {haloFinal}, {dirSrc}, {slot.tex_dev}};
+            enc.dispatchCompute(pso_dev_u16_, {bFin, tFin, {}}, width_, height_, 1, 16, 16, 1);
+        }
+
+        if (include_stats) {
+            constexpr uint64_t kHistBytes = (4 * 256 + 1) * sizeof(uint32_t);
+            enc.clearBuffer(slot.buf_stats_hist, 0, kHistBytes);
+            BufferBinding bSt[2] = {{slot.ubo_stats, 0}, {slot.buf_stats_hist, 0}};
+            TextureBinding tSt[1] = {{slot.tex_dev}};
+            enc.dispatchCompute(is_mono_ ? pso_stats_mono_ : pso_stats_u16_,
+                                {bSt, tSt, {}}, width_, height_, 1, 16, 16, 1);
+        }
+    };
+
+    auto encodeDeliver = [&](IGpuCommandEncoder& enc) {
+        if (prepared_medium_ == SessionMediumKind::DirectView) {
+            BufferBinding bD[1] = {{slot.ubo_deliver, 0}};
+            TextureBinding tD[2] = {{slot.tex_dev}, {lut_print_to_xyz_}};
+            enc.drawFullscreenFragment(pso_deliver_, target_tex, {bD, tD, {}});
+        } else if (prepared_medium_ == SessionMediumKind::DigitalOutput) {
+            BufferBinding bD[1] = {{slot.ubo_deliver, 0}};
+            TextureBinding tD[2] = {{slot.tex_dev}, {lut_film_to_recv_}};
+            enc.drawFullscreenFragment(pso_deliver_, target_tex, {bD, tD, {}});
+        } else if (prepared_medium_ == SessionMediumKind::TransmissionPrint ||
+                   prepared_medium_ == SessionMediumKind::ReflectionPaperColor) {
+            BufferBinding bD[2] = {{slot.ubo_deliver, 0}, {buf_print_hd_, 0}};
+            TextureBinding tD[3] = {{slot.tex_dev}, {lut_film_to_recv_}, {lut_print_to_xyz_}};
+            enc.drawFullscreenFragment(pso_deliver_, target_tex, {bD, tD, {}});
+        }
+    };
+
+    auto updateEmaFromHist = [&]() {
+        constexpr uint64_t kHistBytes = (4 * 256 + 1) * sizeof(uint32_t);
+        uint32_t raw[4 * 256 + 1] = {};
+        if (!dev.readbackBuffer(slot.buf_stats_hist, std::span<uint8_t>(reinterpret_cast<uint8_t*>(raw), kHistBytes))) {
+            return;
+        }
+        std::array<std::array<uint32_t, 256>, 4> hist{};
+        for (int c = 0; c < 4; ++c) std::memcpy(hist[c].data(), raw + c * 256, 256 * sizeof(uint32_t));
+        res.current_stats = finalizeFilmStatsFromHistogram(hist, raw[1024], width_ * height_, -0.34f, 4.76f);
+        float alpha = std::clamp(cfg.ema_alpha, 0.01f, 1.0f);
+        if (!has_ema_) {
+            ema_stats_ = res.current_stats;
+            has_ema_   = true;
+        } else {
+            auto blend = [&](std::array<float, 4>& dst, const std::array<float, 4>& src) {
+                for (int c = 0; c < 4; ++c) dst[c] = (1.0f - alpha) * dst[c] + alpha * src[c];
+            };
+            blend(ema_stats_.p01_d,      res.current_stats.p01_d);
+            blend(ema_stats_.p05_d,      res.current_stats.p05_d);
+            blend(ema_stats_.p25_d,      res.current_stats.p25_d);
+            blend(ema_stats_.p50_d,      res.current_stats.p50_d);
+            blend(ema_stats_.p75_d,      res.current_stats.p75_d);
+            blend(ema_stats_.p95_d,      res.current_stats.p95_d);
+            blend(ema_stats_.p99_d,      res.current_stats.p99_d);
+            blend(ema_stats_.mean_d,     res.current_stats.mean_d);
+            blend(ema_stats_.log_mean_d, res.current_stats.log_mean_d);
+            ema_stats_.valid_pixel_count = res.current_stats.valid_pixel_count;
+            ema_stats_.total_pixel_count = res.current_stats.total_pixel_count;
+        }
+        if (prepared_medium_ == SessionMediumKind::DigitalOutput &&
+            cfg.digital_output.style == DigitalReferenceStyle::AutoLevels) {
+            ema_digital_shift_ = solveDigitalAutoLevels(
+                ema_stats_, *stock_.material, &stock_, cfg.digital_output.callier_blend);
+            ema_ev_offset_ = 0.0f;
+        } else if (prepared_medium_ == SessionMediumKind::DirectView &&
+                   cfg.apply_ema_auto_exposure &&
+                   stock_.material->polarity == FilmPolarity::Positive) {
+            ema_ev_offset_ = solvePositiveAutoLevelsEV(ema_stats_, *stock_.material);
+            ema_digital_shift_ = {0.0f, 0.0f, 0.0f};
+        } else {
+            ema_ev_offset_ = solveSessionAutoExposure(ema_stats_, *stock_.material,
+                                                      ExposureReference::UnknownUncalibrated, prepared_medium_,
+                                                      prepared_solver_profile_.has_receiver ? &prepared_solver_profile_ : nullptr);
+            ema_digital_shift_ = {0.0f, 0.0f, 0.0f};
+        }
+    };
+
+    double totalGpuMs = 0.0;
+    bool ok = false;
+    void* extQueue = ofx_io ? ofx_io->external_mtl_queue : nullptr;
+    const bool waitGpu = ofx_io ? ofx_io->wait_for_completion : true;
+    const bool wantsDigitalAutoLevels =
+        (prepared_medium_ == SessionMediumKind::DigitalOutput &&
+         cfg.digital_output.style == DigitalReferenceStyle::AutoLevels);
+    const bool wantsAutoMeter = cfg.apply_ema_auto_exposure || wantsDigitalAutoLevels;
+    const bool useStats = cfg.enable_temporal_stats && (waitGpu || (wantsAutoMeter && !has_ema_));
+
+    auto encodeIn = [&](IGpuCommandEncoder& enc) {
+        if (ofx_io) {
+            enc.ofxMetalBufferToTexture(ofx_io->src_mtl_buffer, ofx_io->src_row_stride_bytes,
+                                        ofx_io->flip_y, ofx_io->input_transfer_mode,
+                                        ofx_io->input_mat3x3, scene_tex);
+        }
+    };
+    auto encodeOut = [&](IGpuCommandEncoder& enc) {
+        if (ofx_io) {
+            enc.ofxTextureToMetalBuffer(target_tex, ofx_io->dst_mtl_buffer, ofx_io->dst_row_stride_bytes,
+                                        ofx_io->flip_y, ofx_io->output_transfer_mode,
+                                        ofx_io->output_mat3x3);
+        }
+    };
+
+    // On frame 0 with Auto Levels / EMA auto-exposure enabled, meter Frame 0 BEFORE delivering so Frame 0 never flashes un-metered!
+    if (wantsAutoMeter && useStats && !has_ema_) {
+        DispatchStats st1{}, st2{};
+        ok = dev.submitOnQueue(extQueue, true, [&](IGpuCommandEncoder& enc) {
+            encodeIn(enc);
+            encodeDevelopAndStats(enc, true);
+        }, &st1);
+        totalGpuMs += st1.gpu_ms;
+        if (!ok) { res.error = "GPU submit failed during initial stream develop/stats"; return res; }
+
+        updateEmaFromHist();
+        std::array<float, 3> activeShift{0.0f, 0.0f, 0.0f};
+        if (wantsDigitalAutoLevels) activeShift = ema_digital_shift_;
+        uploadDeliverUbo(ema_ev_offset_ * cfg.ema_target_ev_strength, activeShift);
+
+        ok = dev.submitOnQueue(extQueue, waitGpu, [&](IGpuCommandEncoder& enc) {
+            encodeDeliver(enc);
+            encodeOut(enc);
+        }, &st2);
+        totalGpuMs += st2.gpu_ms;
+        if (!ok) { res.error = "GPU submit failed during initial stream delivery"; return res; }
+    } else {
+        float activeEvOffset = cfg.apply_ema_auto_exposure ? (ema_ev_offset_ * cfg.ema_target_ev_strength) : 0.0f;
+        std::array<float, 3> activeShift = wantsDigitalAutoLevels ? ema_digital_shift_ : std::array<float, 3>{0.0f, 0.0f, 0.0f};
+        uploadDeliverUbo(activeEvOffset, activeShift);
+
+        DispatchStats st{};
+        ok = dev.submitOnQueue(extQueue, waitGpu, [&](IGpuCommandEncoder& enc) {
+            encodeIn(enc);
+            encodeDevelopAndStats(enc, useStats && waitGpu);
+            encodeDeliver(enc);
+            encodeOut(enc);
+        }, &st);
+        totalGpuMs = st.gpu_ms;
+        if (!ok) { res.error = "GPU submit failed during stream frame"; return res; }
+
+        if (useStats && waitGpu) {
+            updateEmaFromHist();
+        }
+    }
+
+    res.ok                 = true;
+    res.frame_index        = frame_index_;
+    res.ring_slot          = slotIdx;
+    res.effective_seed     = effSeed;
+    res.gpu_ms             = totalGpuMs;
+    res.smoothed_ev_offset = ema_ev_offset_;
+    res.ema_stats          = ema_stats_;
+
+    ++frame_index_;
+    return res;
+}
+
+} // namespace film::session

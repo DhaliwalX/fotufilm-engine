@@ -1,0 +1,468 @@
+#include "film/assets/spectral.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+#include <vector>
+
+namespace film::assets {
+
+namespace {
+
+constexpr Spectrum81 kCieX = {
+    1.36800000e-03f, 2.23600000e-03f, 4.24300000e-03f, 7.65000000e-03f, 1.43100000e-02f, 2.31900000e-02f,
+    4.35100000e-02f, 7.76300000e-02f, 1.34380000e-01f, 2.14770000e-01f, 2.83900000e-01f, 3.28500000e-01f,
+    3.48280000e-01f, 3.48060000e-01f, 3.36200000e-01f, 3.18700000e-01f, 2.90800000e-01f, 2.51100000e-01f,
+    1.95360000e-01f, 1.42100000e-01f, 9.56400000e-02f, 5.79500100e-02f, 3.20100000e-02f, 1.47000000e-02f,
+    4.90000000e-03f, 2.40000000e-03f, 9.30000000e-03f, 2.91000000e-02f, 6.32700000e-02f, 1.09600000e-01f,
+    1.65500000e-01f, 2.25749900e-01f, 2.90400000e-01f, 3.59700000e-01f, 4.33449900e-01f, 5.12050100e-01f,
+    5.94500000e-01f, 6.78400000e-01f, 7.62100000e-01f, 8.42500000e-01f, 9.16300000e-01f, 9.78600000e-01f,
+    1.02630000e+00f, 1.05670000e+00f, 1.06220000e+00f, 1.04560000e+00f, 1.00260000e+00f, 9.38400000e-01f,
+    8.54449900e-01f, 7.51400000e-01f, 6.42400000e-01f, 5.41900000e-01f, 4.47900000e-01f, 3.60800000e-01f,
+    2.83500000e-01f, 2.18700000e-01f, 1.64900000e-01f, 1.21200000e-01f, 8.74000000e-02f, 6.36000000e-02f,
+    4.67700000e-02f, 3.29000000e-02f, 2.27000000e-02f, 1.58400000e-02f, 1.13591600e-02f, 8.11091600e-03f,
+    5.79034600e-03f, 4.10945700e-03f, 2.89932700e-03f, 2.04919000e-03f, 1.43997100e-03f, 9.99949000e-04f,
+    6.90079000e-04f, 4.76021000e-04f, 3.32301000e-04f, 2.34826000e-04f, 1.66151000e-04f, 1.17413000e-04f,
+    8.30750000e-05f, 5.87070000e-05f, 4.15100000e-05f
+};
+
+constexpr Spectrum81 kCieY = {
+    3.90000000e-05f, 6.40000000e-05f, 1.20000000e-04f, 2.17000000e-04f, 3.96000000e-04f, 6.40000000e-04f,
+    1.21000000e-03f, 2.18000000e-03f, 4.00000000e-03f, 7.30000000e-03f, 1.16000000e-02f, 1.68400000e-02f,
+    2.30000000e-02f, 2.98000000e-02f, 3.80000000e-02f, 4.80000000e-02f, 6.00000000e-02f, 7.39000000e-02f,
+    9.09800000e-02f, 1.12600000e-01f, 1.39020000e-01f, 1.69300000e-01f, 2.08020000e-01f, 2.58600000e-01f,
+    3.23000000e-01f, 4.07300000e-01f, 5.03000000e-01f, 6.08200000e-01f, 7.10000000e-01f, 7.93200000e-01f,
+    8.62000000e-01f, 9.14850100e-01f, 9.54000000e-01f, 9.80300000e-01f, 9.94950100e-01f, 1.00000000e+00f,
+    9.95000000e-01f, 9.78600000e-01f, 9.52000000e-01f, 9.15400000e-01f, 8.70000000e-01f, 8.16300000e-01f,
+    7.57000000e-01f, 6.94900000e-01f, 6.31000000e-01f, 5.66800000e-01f, 5.03000000e-01f, 4.41200000e-01f,
+    3.81000000e-01f, 3.21000000e-01f, 2.65000000e-01f, 2.17000000e-01f, 1.75000000e-01f, 1.38200000e-01f,
+    1.07000000e-01f, 8.16000000e-02f, 6.10000000e-02f, 4.45800000e-02f, 3.20000000e-02f, 2.32000000e-02f,
+    1.70000000e-02f, 1.19200000e-02f, 8.21000000e-03f, 5.72300000e-03f, 4.10200000e-03f, 2.92900000e-03f,
+    2.09100000e-03f, 1.48400000e-03f, 1.04700000e-03f, 7.40000000e-04f, 5.20000000e-04f, 3.61100000e-04f,
+    2.49200000e-04f, 1.71900000e-04f, 1.20000000e-04f, 8.48000000e-05f, 6.00000000e-05f, 4.24000000e-05f,
+    3.00000000e-05f, 2.12000000e-05f, 1.49900000e-05f
+};
+
+constexpr Spectrum81 kCieZ = {
+    6.45000100e-03f, 1.05499900e-02f, 2.00500100e-02f, 3.62100000e-02f, 6.78500100e-02f, 1.10200000e-01f,
+    2.07400000e-01f, 3.71300000e-01f, 6.45600000e-01f, 1.03905010e+00f, 1.38560000e+00f, 1.62296000e+00f,
+    1.74706000e+00f, 1.78260000e+00f, 1.77211000e+00f, 1.74410000e+00f, 1.66920000e+00f, 1.52810000e+00f,
+    1.28764000e+00f, 1.04190000e+00f, 8.12950100e-01f, 6.16200000e-01f, 4.65180000e-01f, 3.53300000e-01f,
+    2.72000000e-01f, 2.12300000e-01f, 1.58200000e-01f, 1.11700000e-01f, 7.82499900e-02f, 5.72500100e-02f,
+    4.21600000e-02f, 2.98400000e-02f, 2.03000000e-02f, 1.34000000e-02f, 8.74999900e-03f, 5.74999900e-03f,
+    3.90000000e-03f, 2.74999900e-03f, 2.10000000e-03f, 1.80000000e-03f, 1.65000100e-03f, 1.40000000e-03f,
+    1.10000000e-03f, 1.00000000e-03f, 8.00000000e-04f, 6.00000000e-04f, 3.40000000e-04f, 2.40000000e-04f,
+    1.90000000e-04f, 1.00000000e-04f, 5.00000000e-05f, 3.00000000e-05f, 2.00000000e-05f, 1.00000000e-05f,
+    -0.00000000e+00f, 0.00000000e+00f, 0.00000000e+00f, 0.00000000e+00f, 0.00000000e+00f, 0.00000000e+00f,
+    0.00000000e+00f, 0.00000000e+00f, 0.00000000e+00f, 0.00000000e+00f, 0.00000000e+00f, 0.00000000e+00f,
+    0.00000000e+00f, 0.00000000e+00f, 0.00000000e+00f, 0.00000000e+00f, 0.00000000e+00f, 0.00000000e+00f,
+    0.00000000e+00f, 0.00000000e+00f, 0.00000000e+00f, 0.00000000e+00f, 0.00000000e+00f, 0.00000000e+00f,
+    0.00000000e+00f, 0.00000000e+00f, 0.00000000e+00f
+};
+
+constexpr Spectrum81 kD65Norm = {
+    2.36463515e-02f, 2.47517925e-02f, 2.58572809e-02f, 3.25067246e-02f, 3.91562156e-02f, 4.12217906e-02f,
+    4.32874130e-02f, 4.37477493e-02f, 4.42080856e-02f, 4.26112690e-02f, 4.10144997e-02f, 4.53161290e-02f,
+    4.96178056e-02f, 5.24903532e-02f, 5.53633739e-02f, 5.55535838e-02f, 5.57437936e-02f, 5.50454111e-02f,
+    5.43475018e-02f, 5.45987491e-02f, 5.48499965e-02f, 5.31674435e-02f, 5.14848906e-02f, 5.16131166e-02f,
+    5.17418158e-02f, 5.13746446e-02f, 5.10074733e-02f, 5.02948960e-02f, 4.95823187e-02f, 5.02679259e-02f,
+    5.09540063e-02f, 5.01770794e-02f, 4.94001526e-02f, 4.93149840e-02f, 4.92302885e-02f, 4.82730881e-02f,
+    4.73158877e-02f, 4.64486348e-02f, 4.55813819e-02f, 4.54521622e-02f, 4.53229425e-02f, 4.36426607e-02f,
+    4.19623789e-02f, 4.22748057e-02f, 4.25872325e-02f, 4.24908974e-02f, 4.23946095e-02f, 4.19450140e-02f,
+    4.14954184e-02f, 4.04520558e-02f, 3.94087405e-02f, 3.95058800e-02f, 3.96030195e-02f, 3.87342052e-02f,
+    3.78653908e-02f, 3.79098204e-02f, 3.79542501e-02f, 3.84423608e-02f, 3.89304715e-02f, 3.79856678e-02f,
+    3.70408642e-02f, 3.50150344e-02f, 3.29892520e-02f, 3.34358667e-02f, 3.38824813e-02f, 3.45306617e-02f,
+    3.51788894e-02f, 3.21636844e-02f, 2.91484795e-02f, 3.11077357e-02f, 3.30669920e-02f, 3.42975363e-02f,
+    3.55280806e-02f, 3.28087419e-02f, 3.00894505e-02f, 2.60262933e-02f, 2.19631834e-02f, 2.67863757e-02f,
+    3.16095680e-02f, 3.07998513e-02f, 2.99901345e-02f
+};
+
+// Helper to interpolate 10 nm log10 spectral product tables (peak = 5.000) onto the 5 nm 81-band grid
+Spectrum81 buildLog10Band(const std::vector<std::pair<float, float>>& pts) {
+    Spectrum81 out{};
+    double sum = 0.0;
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        float wl = kSpectralMinNm + static_cast<float>(i) * kSpectralStepNm;
+        if (wl < pts.front().first || wl > pts.back().first) continue;
+        float val = 0.0f;
+        for (size_t k = 0; k + 1 < pts.size(); ++k) {
+            if (wl <= pts[k + 1].first) {
+                float t = (wl - pts[k].first) / (pts[k + 1].first - pts[k].first);
+                float lo = std::pow(10.0f, pts[k].second - 5.0f);
+                float hi = std::pow(10.0f, pts[k + 1].second - 5.0f);
+                val = lo + t * (hi - lo);
+                break;
+            }
+        }
+        out[i] = val;
+        sum += val;
+    }
+    if (sum > 1e-18) {
+        for (float& v : out) v = static_cast<float>(static_cast<double>(v) / sum);
+    }
+    return out;
+}
+
+} // namespace
+
+const Spectrum81& cieXBar() noexcept { return kCieX; }
+const Spectrum81& cieYBar() noexcept { return kCieY; }
+const Spectrum81& cieZBar() noexcept { return kCieZ; }
+const Spectrum81& illuminantD65Norm() noexcept { return kD65Norm; }
+
+const Spectrum81& illuminantXenonProjectionNorm() noexcept {
+    // Filtered Kinoton FP-75 xenon-arc cinema projection lamp brought to 5400 K daylight locus
+    // via exp(a*q + b*q^2), q = (lambda - 560) / 100 (a = 0.13620723, b = -0.02311008), normalized so sum(S*yBar)=1.
+    static const Spectrum81 s = []() {
+        constexpr std::array<double, kSpectralBands> kMeasuredXenon = {
+            0.136746, 0.206570, 0.281575, 0.381492, 0.477762,
+            0.580290, 0.680332, 0.752829, 0.783793, 0.796124,
+            0.831295, 0.891565, 0.966010, 1.007482, 1.079627,
+            1.117596, 1.188808, 1.309845, 1.362901, 1.240829,
+            1.162528, 1.170259, 1.136912, 1.146093, 1.091440,
+            1.070819, 1.058280, 1.049140, 1.045223, 1.038052,
+            1.038052, 1.031067, 1.030798, 1.024933, 1.014342,
+            1.006031, 1.000000, 0.997845, 1.009409, 1.012829,
+            1.009534, 1.004477, 0.979938, 0.945534, 0.913741,
+            0.902674, 0.902922, 0.915710, 0.920497, 0.905554,
+            0.870881, 0.821181, 0.767668, 0.738798, 0.728746,
+            0.710694, 0.716394, 0.716332, 0.672787, 0.560642,
+            0.420808, 0.292705, 0.180933, 0.105948, 0.061306,
+            0.042653, 0.031200, 0.026257, 0.018528, 0.017583,
+            0.016041, 0.014596, 0.014301, 0.015295, 0.014873,
+            0.012305, 0.010856, 0.018298, 0.018653, 0.021065,
+            0.017534
+        };
+        Spectrum81 out{};
+        double sumY = 0.0;
+        constexpr double kA = 0.13620723;
+        constexpr double kB = -0.02311008;
+        for (size_t i = 0; i < kSpectralBands; ++i) {
+            double wl = static_cast<double>(kSpectralMinNm) + static_cast<double>(i) * static_cast<double>(kSpectralStepNm);
+            double q = (wl - 560.0) / 100.0;
+            double v = kMeasuredXenon[i] * std::exp(kA * q + kB * q * q);
+            out[i] = static_cast<float>(v);
+            sumY += v * static_cast<double>(kCieY[i]);
+        }
+        if (sumY > 1e-18) {
+            for (float& v : out) v = static_cast<float>(static_cast<double>(v) / sumY);
+        }
+        return out;
+    }();
+    return s;
+}
+
+const std::array<Spectrum81, 3>& releasePrinterBeams() noexcept {
+    static const std::array<Spectrum81, 3> beams = []() {
+        Spectrum81 t3200 = planckianIlluminantNorm(3200.0f);
+        constexpr std::array<std::array<float, 4>, 3> kBands = {{
+            {590.0f, 610.0f, 700.0f, 730.0f},
+            {490.0f, 510.0f, 580.0f, 610.0f},
+            {400.0f, 410.0f, 480.0f, 500.0f}
+        }};
+        std::array<Spectrum81, 3> out{};
+        for (size_t b = 0; b < 3; ++b) {
+            float lo = kBands[b][0], ri = kBands[b][1], fa = kBands[b][2], hi = kBands[b][3];
+            for (size_t i = 0; i < kSpectralBands; ++i) {
+                float wl = kSpectralMinNm + static_cast<float>(i) * kSpectralStepNm;
+                float tr = std::clamp(std::min((wl - lo) / (ri - lo), (hi - wl) / (hi - fa)), 0.0f, 1.0f);
+                out[b][i] = t3200[i] * tr;
+            }
+        }
+        return out;
+    }();
+    return beams;
+}
+
+Spectrum81 solveAdditiveReleasePrinterLamp(const Spectrum81& midgrey_transmittance,
+                                           const std::array<Spectrum81, 3>& print_sens,
+                                           const std::array<double, 3>& target_relative_e) noexcept
+{
+    const auto& beams = releasePrinterBeams();
+    double R[3][3] = {};
+    double norms[3] = {};
+    for (int b = 0; b < 3; ++b) {
+        for (int c = 0; c < 3; ++c) {
+            double s = 0.0;
+            for (size_t w = 0; w < kSpectralBands; ++w) {
+                s += static_cast<double>(beams[b][w]) * static_cast<double>(midgrey_transmittance[w])
+                   * static_cast<double>(print_sens[c][w]);
+            }
+            R[c][b] = s;
+        }
+        norms[b] = std::max({R[0][b], R[1][b], R[2][b], 1e-18});
+        for (int c = 0; c < 3; ++c) R[c][b] /= norms[b];
+    }
+    // Non-negative coordinate descent (64 sweeps)
+    double x[3] = {1.0, 1.0, 1.0};
+    for (int sweep = 0; sweep < 64; ++sweep) {
+        for (int b = 0; b < 3; ++b) {
+            double num = 0.0, den = 0.0;
+            for (int c = 0; c < 3; ++c) {
+                double res = target_relative_e[c];
+                for (int k = 0; k < 3; ++k) if (k != b) res -= R[c][k] * x[k];
+                num += R[c][b] * res;
+                den += R[c][b] * R[c][b];
+            }
+            x[b] = (den > 1e-24) ? std::max(0.0, num / den) : 0.0;
+        }
+    }
+    Spectrum81 lamp{};
+    double peak = 0.0;
+    for (size_t w = 0; w < kSpectralBands; ++w) {
+        double v = 0.0;
+        for (int b = 0; b < 3; ++b) v += (x[b] / norms[b]) * static_cast<double>(beams[b][w]);
+        lamp[w] = static_cast<float>(v);
+        peak = std::max(peak, v);
+    }
+    if (peak > 1e-18) {
+        for (float& v : lamp) v = static_cast<float>(static_cast<double>(v) / peak);
+    }
+    return lamp;
+}
+
+std::array<double, 3> whitePointD65XYZ() noexcept {
+    static const std::array<double, 3> w = []() {
+        double X = 0.0, Y = 0.0, Z = 0.0;
+        for (size_t i = 0; i < kSpectralBands; ++i) {
+            double ill = static_cast<double>(kD65Norm[i]);
+            X += ill * static_cast<double>(kCieX[i]);
+            Y += ill * static_cast<double>(kCieY[i]);
+            Z += ill * static_cast<double>(kCieZ[i]);
+        }
+        return std::array<double, 3>{X, Y, Z};
+    }();
+    return w;
+}
+
+Spectrum81 planckianIlluminantNorm(float kelvin) noexcept {
+    constexpr double kC2 = 14387769.0; // h*c/k_B in nm*K
+    double T = std::isfinite(kelvin) ? std::clamp(static_cast<double>(kelvin), 1000.0, 100000.0) : 6500.0;
+    Spectrum81 out{};
+    double sumY = 0.0;
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        double wl = static_cast<double>(kSpectralMinNm) + static_cast<double>(i) * static_cast<double>(kSpectralStepNm);
+        double ratio = std::pow(560.0 / wl, 5.0)
+                     * (std::exp(kC2 / (560.0 * T)) - 1.0)
+                     / (std::exp(kC2 / (wl * T)) - 1.0);
+        out[i] = static_cast<float>(ratio);
+        sumY += ratio * static_cast<double>(kCieY[i]);
+    }
+    if (sumY > 1e-18) {
+        for (float& v : out) v = static_cast<float>(static_cast<double>(v) / sumY);
+    }
+    return out;
+}
+
+Spectrum81 gaussianSpectrum(float center_nm, float fwhm_nm, float peak) noexcept {
+    double sigma = std::max(static_cast<double>(fwhm_nm), 1.0) / 2.3548200450309493;
+    double invTwoSig2 = 0.5 / (sigma * sigma);
+    Spectrum81 out{};
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        double wl = static_cast<double>(kSpectralMinNm) + static_cast<double>(i) * static_cast<double>(kSpectralStepNm);
+        double d = wl - static_cast<double>(center_nm);
+        out[i] = static_cast<float>(static_cast<double>(peak) * std::exp(-d * d * invTwoSig2));
+    }
+    return out;
+}
+
+Spectrum81 resampleSpectrum81(float start_nm, float step_nm, std::span<const float> values) noexcept {
+    Spectrum81 out{};
+    if (values.empty() || !std::isfinite(start_nm) || !std::isfinite(step_nm) || !(step_nm > 0.0f)) {
+        return out;
+    }
+    auto clean = [](float v) noexcept -> float { return std::isfinite(v) ? v : 0.0f; };
+    if (values.size() == 1) {
+        out.fill(clean(values[0]));
+        return out;
+    }
+    const double maxPos = static_cast<double>(values.size() - 1);
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        double wl = static_cast<double>(kSpectralMinNm) + static_cast<double>(i) * static_cast<double>(kSpectralStepNm);
+        double pos = (wl - static_cast<double>(start_nm)) / static_cast<double>(step_nm);
+        if (!std::isfinite(pos) || pos <= 0.0) {
+            out[i] = clean(values.front());
+        } else if (pos >= maxPos) {
+            out[i] = clean(values.back());
+        } else {
+            size_t idx = static_cast<size_t>(pos);
+            if (idx + 1 >= values.size()) {
+                out[i] = clean(values.back());
+            } else {
+                double f = pos - static_cast<double>(idx);
+                out[i] = static_cast<float>(static_cast<double>(clean(values[idx])) * (1.0 - f)
+                                          + static_cast<double>(clean(values[idx + 1])) * f);
+            }
+        }
+    }
+    return out;
+}
+
+std::pair<Spectrum81, float> normalizeUnitPeak(const Spectrum81& raw) noexcept {
+    float pk = 0.0f;
+    for (float v : raw) pk = std::max(pk, v);
+    if (pk <= 1e-12f) return {raw, 0.0f};
+    Spectrum81 unit{};
+    float inv = 1.0f / pk;
+    for (size_t i = 0; i < kSpectralBands; ++i) unit[i] = raw[i] * inv;
+    return {unit, pk};
+}
+
+std::span<const LocusHullEdge> spectralLocusHullEdges() noexcept {
+    static const std::vector<LocusHullEdge> edges = []() {
+        std::vector<std::pair<double, double>> pts;
+        for (size_t i = 0; i < kSpectralBands; ++i) {
+            double s = static_cast<double>(kCieX[i]) + static_cast<double>(kCieY[i]) + static_cast<double>(kCieZ[i]);
+            if (s > 1e-9) pts.emplace_back(static_cast<double>(kCieX[i]) / s, static_cast<double>(kCieY[i]) / s);
+        }
+        std::sort(pts.begin(), pts.end());
+        pts.erase(std::unique(pts.begin(), pts.end()), pts.end());
+        auto cross2 = [](auto o, auto a, auto b) {
+            return (a.first - o.first) * (b.second - o.second) - (a.second - o.second) * (b.first - o.first);
+        };
+        std::vector<std::pair<double, double>> lower, upper;
+        for (auto p : pts) {
+            while (lower.size() >= 2 && cross2(lower[lower.size()-2], lower.back(), p) <= 0.0) lower.pop_back();
+            lower.push_back(p);
+        }
+        for (auto it = pts.rbegin(); it != pts.rend(); ++it) {
+            while (upper.size() >= 2 && cross2(upper[upper.size()-2], upper.back(), *it) <= 0.0) upper.pop_back();
+            upper.push_back(*it);
+        }
+        lower.pop_back(); upper.pop_back();
+        lower.insert(lower.end(), upper.begin(), upper.end());
+
+        std::vector<LocusHullEdge> res;
+        res.reserve(lower.size());
+        for (size_t i = 0; i < lower.size(); ++i) {
+            auto a = lower[i];
+            auto b = lower[(i + 1) % lower.size()];
+            double ex = b.first - a.first, ey = b.second - a.second;
+            res.push_back({static_cast<float>(a.first), static_cast<float>(a.second),
+                            static_cast<float>(ey), static_cast<float>(-ex)});
+        }
+        return res;
+    }();
+    return edges;
+}
+
+const std::array<Spectrum81, 3>& isoStatusAWeights() noexcept {
+    // Hunt, The Reproduction of Colour, 6th ed., Table 14.1 (ISO Status A log10 spectral products, peak = 5.000)
+    static const std::array<Spectrum81, 3> w = {
+        buildLog10Band({{600,2.568f},{610,4.638f},{620,5.000f},{630,4.871f},{640,4.604f},
+                         {650,4.286f},{660,3.900f},{670,3.551f},{680,3.165f},{690,2.776f},
+                         {700,2.383f},{710,1.970f},{720,1.551f},{730,1.141f},{740,0.741f},{750,0.341f}}),
+        buildLog10Band({{500,1.650f},{510,3.822f},{520,4.782f},{530,5.000f},{540,4.906f},
+                         {550,4.644f},{560,4.221f},{570,3.609f},{580,2.766f},{590,1.579f}}),
+        buildLog10Band({{420,3.602f},{430,4.819f},{440,5.000f},{450,4.912f},{460,4.620f},
+                         {470,4.040f},{480,2.989f},{490,1.566f},{500,0.165f}})
+    };
+    return w;
+}
+
+const std::array<Spectrum81, 3>& isoStatusMWeights() noexcept {
+    // Hunt, The Reproduction of Colour, 6th ed., Table 14.1 (ISO 5-3 Status M log10 spectral products,
+    // columns P_MR, P_MG, P_MB, peak = 5.000 at 640 / 540 / 450 nm).
+    static const std::array<Spectrum81, 3> w = {
+        buildLog10Band({{620,2.109f},{630,4.479f},{640,5.000f},{650,4.899f},{660,4.578f},
+                         {670,4.252f},{680,3.875f},{690,3.491f},{700,3.099f},{710,2.687f},
+                         {720,2.269f},{730,1.859f},{740,1.449f},{750,1.054f},{760,0.654f},{770,0.254f}}),
+        buildLog10Band({{470,1.152f},{480,2.207f},{490,3.156f},{500,3.804f},{510,4.272f},
+                         {520,4.626f},{530,4.872f},{540,5.000f},{550,4.995f},{560,4.818f},
+                         {570,4.458f},{580,3.915f},{590,3.172f},{600,2.239f},{610,1.070f}}),
+        buildLog10Band({{410,2.103f},{420,4.111f},{430,4.632f},{440,4.871f},{450,5.000f},
+                         {460,4.955f},{470,4.743f},{480,4.343f},{490,3.743f},{500,2.990f},{510,1.852f}})
+    };
+    return w;
+}
+
+const Spectrum81& visualDiffuseWeights() noexcept {
+    // ISO 5-3 visual transmission densitometry weighting: S_H * yBar, where S_H is the ISO 5-3
+    // transmission densitometer influx spectrum (Illuminant A + heat-absorbing filter,
+    // Hunt 6th ed. Table 14.1, 380..770 nm at 10 nm, interpolated onto 5 nm grid).
+    static const Spectrum81 w = []() {
+        constexpr std::array<float, 41> kSH10nm = {
+            10.0f,  12.0f,  15.0f,  18.0f,  21.0f,  25.0f,  29.0f,  33.0f,  38.0f,  43.0f,
+            48.0f,  54.0f,  60.0f,  66.0f,  72.0f,  79.0f,  86.0f,  93.0f, 100.0f, 107.0f,
+           111.0f, 115.0f, 116.0f, 119.0f, 117.0f, 113.0f, 107.0f, 102.0f,  94.0f,  89.0f,
+            80.0f,  72.0f,  62.0f,  53.0f,  45.0f,  37.0f,  31.0f,  24.0f,  19.0f,  15.0f,
+            11.0f
+        };
+        Spectrum81 sH = resampleSpectrum81(380.0f, 10.0f, kSH10nm);
+        Spectrum81 out{};
+        double sum = 0.0;
+        for (size_t i = 0; i < kSpectralBands; ++i) {
+            double v = static_cast<double>(sH[i]) * static_cast<double>(kCieY[i]);
+            out[i] = static_cast<float>(v);
+            sum += v;
+        }
+        if (sum > 1e-18) {
+            for (float& v : out) v = static_cast<float>(static_cast<double>(v) / sum);
+        }
+        return out;
+    }();
+    return w;
+}
+
+std::array<double, 3> rec2020ToXYZ(const std::array<double, 3>& rgb) noexcept {
+    return {
+        0.6369580483 * rgb[0] + 0.1446169036 * rgb[1] + 0.1688809752 * rgb[2],
+        0.2627002120 * rgb[0] + 0.6779980715 * rgb[1] + 0.0593017165 * rgb[2],
+        0.0000000000 * rgb[0] + 0.0280726930 * rgb[1] + 1.0609850577 * rgb[2]
+    };
+}
+
+std::array<double, 3> xyzToRec2020(const std::array<double, 3>& xyz) noexcept {
+    return {
+         1.7166511880 * xyz[0] - 0.3556707838 * xyz[1] - 0.2533662814 * xyz[2],
+        -0.6666843518 * xyz[0] + 1.6164812366 * xyz[1] + 0.0157685458 * xyz[2],
+         0.0176398574 * xyz[0] - 0.0427706133 * xyz[1] + 0.9421031212 * xyz[2]
+    };
+}
+
+std::array<double, 3> rec2020ToAP0D65(const std::array<double, 3>& rgb) noexcept {
+    return {
+        0.670231843 * rgb[0] + 0.152168745 * rgb[1] + 0.177599412 * rgb[2],
+        0.044501114 * rgb[0] + 0.854482372 * rgb[1] + 0.101016514 * rgb[2],
+        0.000000000 * rgb[0] + 0.025777047 * rgb[1] + 0.974222953 * rgb[2]
+    };
+}
+
+std::array<double, 3> ap0D65ToRec2020(const std::array<double, 3>& e) noexcept {
+    return {
+         1.509371119 * e[0] - 0.261310044 * e[1] - 0.248061075 * e[2],
+        -0.078854123 * e[0] + 1.187622946 * e[1] - 0.108768823 * e[2],
+         0.002086408 * e[0] - 0.031423416 * e[1] + 1.029337008 * e[2]
+    };
+}
+
+std::array<double, 3> bradfordAdaptXYZ(const std::array<double, 3>& xyz,
+                                       const std::array<double, 3>& srcWhiteXYZ,
+                                       const std::array<double, 3>& dstWhiteXYZ) noexcept
+{
+    auto toCone = [](const std::array<double, 3>& v) -> std::array<double, 3> {
+        return {
+             0.8951000 * v[0] + 0.2664000 * v[1] - 0.1614000 * v[2],
+            -0.7502000 * v[0] + 1.7135000 * v[1] + 0.0367000 * v[2],
+             0.0389000 * v[0] - 0.0685000 * v[1] + 1.0296000 * v[2]
+        };
+    };
+    auto fromCone = [](const std::array<double, 3>& c) -> std::array<double, 3> {
+        return {
+             0.9869929054667121 * c[0] - 0.1470542564209901 * c[1] + 0.1599626516637312 * c[2],
+             0.4323052697233944 * c[0] + 0.5183602715367774 * c[1] + 0.0492912282128556 * c[2],
+            -0.0085286645751773 * c[0] + 0.0400428216540849 * c[1] + 0.9684866957875500 * c[2]
+        };
+    };
+    auto srcC = toCone(srcWhiteXYZ);
+    auto dstC = toCone(dstWhiteXYZ);
+    auto inC  = toCone(xyz);
+    std::array<double, 3> adapted = {
+        inC[0] * (dstC[0] / std::max(srcC[0], 1e-12)),
+        inC[1] * (dstC[1] / std::max(srcC[1], 1e-12)),
+        inC[2] * (dstC[2] / std::max(srcC[2], 1e-12))
+    };
+    return fromCone(adapted);
+}
+
+} // namespace film::assets

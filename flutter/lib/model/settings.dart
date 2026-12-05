@@ -49,6 +49,7 @@ class AppSettings extends ChangeNotifier {
     'autoFilm': false,
     'startingFilm': null,
     'startingFormat': null,
+    'renderEngine': 'halide',
     'grainModel': 'clump',
     'halationModel': 'legacy',
     'estimatedHalation': false,

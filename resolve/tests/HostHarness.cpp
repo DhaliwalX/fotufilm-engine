@@ -4838,6 +4838,316 @@ int dumpParityFrame(const char *path) {
     return 0;
 }
 
+int runSlangOfxTests(bool benchmarkOnly) {
+    auto fail = [](const char *what) {
+        std::fprintf(stderr, "slang ofx: %s\n", what);
+        return 1;
+    };
+
+    buildSuites();
+    PropertySet *hostProperties = newPropertySet();
+    OfxHost host = {handleOf(hostProperties), fetchSuite};
+
+    if (gGetNumberOfPlugins() < 1) return fail("the plugin exports nothing");
+    OfxPlugin *plugin = gGetPlugin(0);
+    if (!plugin) return fail("OfxGetPlugin(0) returned nothing");
+    plugin->setHost(&host);
+    if (plugin->mainEntry(kOfxActionLoad, nullptr, nullptr, nullptr) != kOfxStatOK) {
+        return fail("the plugin refused to load");
+    }
+
+    Effect describer;
+    describer.properties = newPropertySet();
+    if (plugin->mainEntry(kOfxActionDescribe,
+                          reinterpret_cast<OfxImageEffectHandle>(&describer), nullptr,
+                          nullptr) != kOfxStatOK) {
+        return fail("the plugin refused to describe itself");
+    }
+
+    Effect instance;
+    instance.properties = newPropertySet();
+    auto instanceHandle = reinterpret_cast<OfxImageEffectHandle>(&instance);
+    if (plugin->mainEntry(kOfxImageEffectActionDescribeInContext, instanceHandle, nullptr,
+                          nullptr) != kOfxStatOK) {
+        return fail("the plugin refused to describe itself in context");
+    }
+    applyDefaults(instance.params);
+    if (plugin->mainEntry(kOfxActionCreateInstance, instanceHandle, nullptr, nullptr) !=
+        kOfxStatOK) {
+        return fail("the plugin refused to create an instance");
+    }
+
+    Clip *source = instance.clips.count(kOfxImageEffectSimpleSourceClipName)
+        ? instance.clips[kOfxImageEffectSimpleSourceClipName].get() : nullptr;
+    Clip *output = instance.clips.count(kOfxImageEffectOutputClipName)
+        ? instance.clips[kOfxImageEffectOutputClipName].get() : nullptr;
+    if (!source || !output) return fail("the plugin defined no source or output clip");
+
+    auto optionIndexContaining = [&](const char *paramName, const char *needle) -> int {
+        auto found = instance.params.params.find(paramName);
+        if (found == instance.params.params.end()) return -1;
+        auto &strings = found->second->properties->strings;
+        auto opts = strings.find(kOfxParamPropChoiceOption);
+        if (opts == strings.end()) return -1;
+        for (size_t i = 0; i < opts->second.size(); ++i) {
+            if (opts->second[i].find(needle) != std::string::npos) {
+                return static_cast<int>(i);
+            }
+        }
+        return -1;
+    };
+
+    auto provisionFrame = [&](int w, int h) {
+        for (Clip *clip : {source, output}) {
+            clip->pixels.assign(static_cast<size_t>(w) * h * 4, 0.0f);
+            clip->image = newPropertySet();
+            propSetPointer(handleOf(clip->image), kOfxImagePropData, 0, clip->pixels.data());
+            const int bounds[4] = {0, 0, w, h};
+            propSetIntN(handleOf(clip->image), kOfxImagePropBounds, 4, bounds);
+            propSetInt(handleOf(clip->image), kOfxImagePropRowBytes, 0,
+                       w * 4 * static_cast<int>(sizeof(float)));
+            propSetString(handleOf(clip->image), kOfxImageEffectPropPixelDepth, 0, kOfxBitDepthFloat);
+            propSetString(handleOf(clip->image), kOfxImageEffectPropComponents, 0, kOfxImageComponentRGBA);
+            propSetString(handleOf(clip->image), kOfxImageClipPropColourspace, 0,
+                          kOfxColourspaceLinRec709Srgb);
+            propSetDouble(handleOf(clip->properties), kOfxImagePropPixelAspectRatio, 0, 1.0);
+            propSetString(handleOf(clip->properties), kOfxImageEffectPropPreMultiplication, 0,
+                          kOfxImageUnPreMultiplied);
+            propSetString(handleOf(clip->properties), kOfxImageClipPropColourspace, 0,
+                          kOfxColourspaceLinRec709Srgb);
+        }
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                float fx = static_cast<float>(x) / std::max(w - 1, 1);
+                float fy = static_cast<float>(y) / std::max(h - 1, 1);
+                size_t idx = (static_cast<size_t>(y) * w + x) * 4;
+                source->pixels[idx + 0] = 0.05f + 0.70f * fx;
+                source->pixels[idx + 1] = 0.05f + 0.55f * fy;
+                source->pixels[idx + 2] = 0.05f + 0.65f * (1.0f - fx * 0.5f);
+                source->pixels[idx + 3] = 1.0f;
+            }
+        }
+    };
+
+    PropertySet *renderArgs = newPropertySet();
+    propSetDouble(handleOf(renderArgs), kOfxPropTime, 0, 0);
+    propSetDouble(handleOf(renderArgs), kOfxImageEffectPropRenderScale, 0, 1);
+    propSetDouble(handleOf(renderArgs), kOfxImageEffectPropRenderScale, 1, 1);
+
+    auto renderOnce = [&](int w, int h, double t) -> OfxStatus {
+        const int window[4] = {0, 0, w, h};
+        propSetIntN(handleOf(renderArgs), kOfxImageEffectPropRenderWindow, 4, window);
+        propSetDouble(handleOf(renderArgs), kOfxPropTime, 0, t);
+        return plugin->mainEntry(kOfxImageEffectActionRender, instanceHandle,
+                                 handleOf(renderArgs), nullptr);
+    };
+
+    if (!benchmarkOnly) {
+        std::printf("Slang OFX functional & strict no-fallback checks\n");
+        check(optionCount(instance.params, "renderEngine") == 2,
+              "exposes renderEngine choice with Halide and Slang GPU");
+        check(optionIndexContaining("renderEngine", "Slang") == 1,
+              "option 1 of renderEngine is Slang GPU");
+
+        setChoice(plugin, instanceHandle, instance.params, "renderEngine", 1);
+        setChoice(plugin, instanceHandle, instance.params, "stage", FOTUFILM_BRIDGE_STAGE_FULL);
+        setChoice(plugin, instanceHandle, instance.params, "colorSpace",
+                  spaceMenuIndex(fotufilm::Encoding::DaVinciIntermediate));
+        setParam(instance.params, "grain", 1.0);
+        setParam(instance.params, "halation", 1.0);
+        setParam(instance.params, "couplers", 1.0);
+
+        const int w = 256, h = 144;
+        provisionFrame(w, h);
+
+        const char *stocks[] = {"500T", "Portra 400", "HP5", "Provia"};
+        for (const char *needle : stocks) {
+            int idx = optionIndexContaining("stock", needle);
+            check(idx >= 0, (std::string("found stock matching ") + needle).c_str());
+            if (idx < 0) continue;
+            setChoice(plugin, instanceHandle, instance.params, "stock", idx);
+            setChoice(plugin, instanceHandle, instance.params, "paper", 0);
+            OfxStatus st = renderOnce(w, h, 0.0);
+            bool finite = true;
+            double sum = 0.0, maxVal = 0.0;
+            for (size_t i = 0; i < output->pixels.size(); i += 4) {
+                for (int c = 0; c < 3; ++c) {
+                    float v = output->pixels[i + c];
+                    if (!std::isfinite(v)) finite = false;
+                    sum += v;
+                    maxVal = std::max(maxVal, static_cast<double>(v));
+                }
+            }
+            double mean = sum / (static_cast<double>(w) * h * 3.0);
+            check(st == kOfxStatOK && finite && mean > 0.05 && maxVal > 0.2,
+                  (std::string("Slang CPU OFX renders ") + needle + " cleanly").c_str());
+        }
+
+#ifdef __APPLE__
+        if (HostMetal::queue()) {
+            int idx500t = optionIndexContaining("stock", "500T");
+            setChoice(plugin, instanceHandle, instance.params, "stock", std::max(0, idx500t));
+            setChoice(plugin, instanceHandle, instance.params, "paper", 0);
+            check(renderOnce(w, h, 0.0) == kOfxStatOK, "Slang CPU baseline frame 0 succeeds");
+            std::vector<float> cpuFrame0 = output->pixels;
+
+            void *metalIn = HostMetal::buffer(source->pixels.size() * sizeof(float));
+            void *metalOut = HostMetal::buffer(output->pixels.size() * sizeof(float));
+            std::memcpy(HostMetal::contents(metalIn), source->pixels.data(),
+                        source->pixels.size() * sizeof(float));
+            propSetPointer(handleOf(source->image), kOfxImagePropData, 0, metalIn);
+            propSetPointer(handleOf(output->image), kOfxImagePropData, 0, metalOut);
+            propSetInt(handleOf(renderArgs), kOfxImageEffectPropMetalEnabled, 0, 1);
+            propSetPointer(handleOf(renderArgs), kOfxImageEffectPropMetalCommandQueue, 0,
+                           HostMetal::queue());
+
+            OfxStatus st0 = renderOnce(w, h, 0.0);
+            HostMetal::sync();
+            std::vector<float> metalFrame0(output->pixels.size());
+            std::memcpy(metalFrame0.data(), HostMetal::contents(metalOut),
+                        metalFrame0.size() * sizeof(float));
+
+            OfxStatus st1 = renderOnce(w, h, 1.0);
+            HostMetal::sync();
+            std::vector<float> metalFrame1(output->pixels.size());
+            std::memcpy(metalFrame1.data(), HostMetal::contents(metalOut),
+                        metalFrame1.size() * sizeof(float));
+
+            propSetInt(handleOf(renderArgs), kOfxImageEffectPropMetalEnabled, 0, 0);
+            propSetPointer(handleOf(source->image), kOfxImagePropData, 0, source->pixels.data());
+            propSetPointer(handleOf(output->image), kOfxImagePropData, 0, output->pixels.data());
+            HostMetal::release(metalIn);
+            HostMetal::release(metalOut);
+
+            double diffCpuMetal = 0.0, diffFrame01 = 0.0;
+            bool finite = true;
+            for (size_t i = 0; i < metalFrame0.size(); i += 4) {
+                for (int c = 0; c < 3; ++c) {
+                    if (!std::isfinite(metalFrame0[i + c]) || !std::isfinite(metalFrame1[i + c])) {
+                        finite = false;
+                    }
+                    diffCpuMetal += std::fabs(metalFrame0[i + c] - cpuFrame0[i + c]);
+                    diffFrame01 += std::fabs(metalFrame0[i + c] - metalFrame1[i + c]);
+                }
+            }
+            diffCpuMetal /= (static_cast<double>(w) * h * 3.0);
+            diffFrame01 /= (static_cast<double>(w) * h * 3.0);
+            std::printf("       Slang Metal vs CPU mean abs diff: %.6f, frame0->1 grain diff: %.6f\n",
+                        diffCpuMetal, diffFrame01);
+            check(st0 == kOfxStatOK && st1 == kOfxStatOK && finite && diffCpuMetal < 0.015,
+                  "Slang Metal OFX agrees with Slang CPU OFX");
+            check(diffFrame01 > 1e-4, "Slang Metal OFX advances grain across sequential frames");
+        }
+#endif
+
+        // Strict no-fallback checks: Cineon Log & split stage MUST fail explicitly.
+        int cineonIdx = optionIndexContaining("paper", "Cineon");
+        if (cineonIdx >= 0) {
+            setChoice(plugin, instanceHandle, instance.params, "paper", cineonIdx);
+            OfxStatus stCineon = renderOnce(w, h, 0.0);
+            check(stCineon != kOfxStatOK,
+                  "Slang OFX strictly rejects Cineon Log (no fallback to Halide)");
+            setChoice(plugin, instanceHandle, instance.params, "paper", 0);
+        }
+        setChoice(plugin, instanceHandle, instance.params, "stage", 1); // Negative Only
+        OfxStatus stSplit = renderOnce(w, h, 0.0);
+        check(stSplit != kOfxStatOK,
+              "Slang OFX strictly rejects split pipeline stages (no fallback to Halide)");
+        setChoice(plugin, instanceHandle, instance.params, "stage", FOTUFILM_BRIDGE_STAGE_FULL);
+    } else {
+        const char *reqEnv = std::getenv("FOTUFILM_BENCHMARK_4K");
+        const int frames = reqEnv ? std::max(1, std::min(120, std::atoi(reqEnv))) : 20;
+        int w = 3840, h = 2160;
+        if (const char *size = std::getenv("FOTUFILM_BENCHMARK_SIZE")) {
+            std::sscanf(size, "%dx%d", &w, &h);
+        }
+        const char *stockNeedle = std::getenv("FOTUFILM_BENCHMARK_STOCK");
+        int stockIdx = stockNeedle ? optionIndexContaining("stock", stockNeedle) : 0;
+        if (stockIdx < 0) stockIdx = 0;
+
+        int engineChoice = 0;
+        if (const char *eng = std::getenv("FOTUFILM_OFX_ENGINE")) {
+            if (std::strcmp(eng, "slang") == 0) engineChoice = 1;
+        }
+        setChoice(plugin, instanceHandle, instance.params, "renderEngine", engineChoice);
+        setChoice(plugin, instanceHandle, instance.params, "stage", FOTUFILM_BRIDGE_STAGE_FULL);
+        setChoice(plugin, instanceHandle, instance.params, "stock", stockIdx);
+        setChoice(plugin, instanceHandle, instance.params, "paper", 0);
+        setChoice(plugin, instanceHandle, instance.params, "format", 3); // 35mm
+        setChoice(plugin, instanceHandle, instance.params, "colorSpace",
+                  spaceMenuIndex(fotufilm::Encoding::DaVinciIntermediate));
+        setParam(instance.params, "grain", 1.0);
+        provisionFrame(w, h);
+
+#ifdef __APPLE__
+        void *metalIn = nullptr, *metalOut = nullptr;
+        const bool useMetal = std::getenv("FOTUFILM_BENCHMARK_METAL") && HostMetal::queue();
+        if (useMetal) {
+            metalIn = HostMetal::buffer(source->pixels.size() * sizeof(float));
+            metalOut = HostMetal::buffer(output->pixels.size() * sizeof(float));
+            std::memcpy(HostMetal::contents(metalIn), source->pixels.data(),
+                        source->pixels.size() * sizeof(float));
+            propSetPointer(handleOf(source->image), kOfxImagePropData, 0, metalIn);
+            propSetPointer(handleOf(output->image), kOfxImagePropData, 0, metalOut);
+            propSetInt(handleOf(renderArgs), kOfxImageEffectPropMetalEnabled, 0, 1);
+            propSetPointer(handleOf(renderArgs), kOfxImageEffectPropMetalCommandQueue, 0,
+                           HostMetal::queue());
+        }
+#endif
+
+        // Warmup 3 frames
+        for (int i = 0; i < 3; ++i) {
+            if (renderOnce(w, h, i) != kOfxStatOK) return fail("warmup render failed");
+#ifdef __APPLE__
+            if (useMetal) HostMetal::sync();
+#endif
+        }
+
+        std::vector<double> timings;
+        double total = 0.0;
+        for (int i = 0; i < frames; ++i) {
+            auto t0 = std::chrono::steady_clock::now();
+            if (renderOnce(w, h, i + 10) != kOfxStatOK) return fail("timed render failed");
+#ifdef __APPLE__
+            if (useMetal) HostMetal::sync();
+#endif
+            double ms = 1000.0 * std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - t0).count();
+            timings.push_back(ms);
+            total += ms;
+        }
+        std::sort(timings.begin(), timings.end());
+        double median = (timings[(frames - 1) / 2] + timings[frames / 2]) * 0.5;
+        double p95 = timings[static_cast<size_t>(std::ceil(frames * 0.95)) - 1];
+        double queuedMs = 0.0;
+#ifdef __APPLE__
+        if (useMetal) {
+            auto t0 = std::chrono::steady_clock::now();
+            for (int i = 0; i < frames; ++i) {
+                if (renderOnce(w, h, i + 100) != kOfxStatOK) return fail("queued render failed");
+            }
+            HostMetal::sync();
+            queuedMs = 1000.0 * std::chrono::duration<double>(
+                std::chrono::steady_clock::now() - t0).count() / frames;
+            propSetInt(handleOf(renderArgs), kOfxImageEffectPropMetalEnabled, 0, 0);
+            propSetPointer(handleOf(source->image), kOfxImagePropData, 0, source->pixels.data());
+            propSetPointer(handleOf(output->image), kOfxImagePropData, 0, output->pixels.data());
+            HostMetal::release(metalIn);
+            HostMetal::release(metalOut);
+        }
+#endif
+        std::printf("BENCH engine=%s size=%dx%d stock=%s frames=%d synced_median=%.2fms synced_avg=%.2fms synced_p95=%.2fms queued=%.2fms (%.1f fps)\n",
+                    engineChoice == 1 ? "slang" : "halide",
+                    w, h, stockNeedle ? stockNeedle : "default", frames,
+                    median, total / frames, p95, queuedMs,
+                    queuedMs > 0.0 ? (1000.0 / queuedMs) : (1000.0 / median));
+    }
+
+    plugin->mainEntry(kOfxActionDestroyInstance, instanceHandle, nullptr, nullptr);
+    plugin->mainEntry(kOfxActionUnload, nullptr, nullptr, nullptr);
+    return gFailures == 0 ? 0 : 1;
+}
+
 }
 
 int main(int argc, char **argv) {
@@ -4846,6 +5156,8 @@ int main(int argc, char **argv) {
     // from this binary's own copy.
     const char *bundle = nullptr;
     const char *parityDump = nullptr;
+    bool slangTest = false;
+    bool benchmarkOnly = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--parity-dump") == 0) {
             if (i + 1 >= argc) {
@@ -4853,10 +5165,14 @@ int main(int argc, char **argv) {
                 return 2;
             }
             parityDump = argv[++i];
+        } else if (std::strcmp(argv[i], "--slang-test") == 0) {
+            slangTest = true;
+        } else if (std::strcmp(argv[i], "--benchmark-only") == 0) {
+            benchmarkOnly = true;
         } else if (!bundle && argv[i][0] != '-') {
             bundle = argv[i];
         } else {
-            std::fprintf(stderr, "usage: host-harness [bundle] [--parity-dump <path>]\n");
+            std::fprintf(stderr, "usage: host-harness [bundle] [--parity-dump <path> | --slang-test | --benchmark-only]\n");
             return 2;
         }
     }
@@ -4865,6 +5181,8 @@ int main(int argc, char **argv) {
     // The dump is the whole run: the self-test suite renders hundreds of frames through this same
     // instance machinery, and a mode meant to produce one named frame should not also be a test.
     if (parityDump) return dumpParityFrame(parityDump);
+    if (slangTest) return runSlangOfxTests(false);
+    if (benchmarkOnly) return runSlangOfxTests(true);
 
     testWorkingSpace();
     fotufilm_test::testTranscodeParity(check);
