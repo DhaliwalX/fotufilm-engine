@@ -190,10 +190,10 @@ public final class HostImage {
 }
 
 /// Selectable rendering engine exposed in app Settings.
-/// Switching to `.slang` runs strictly on the Slang GPU engine with zero silent fallback.
+/// Switching to `.vogel` runs strictly on the Vogel GPU engine with zero silent fallback.
 public enum HostRenderEngine: String, CaseIterable, Sendable {
     case halide = "halide"
-    case slang = "slang"
+    case vogel = "vogel"
 }
 
 /// What the C interface's engine handle holds: the loaded films and one develop at a time.
@@ -229,8 +229,8 @@ public final class HostEngine {
 
     /// The platform's Halide developer (GPU or portable CPU).
     private let halideDeveloper: HostDeveloper
-    /// Optional pure-Slang GPU developer.
-    private let slangDeveloper: HostDeveloper?
+    /// Optional Vogel GPU developer.
+    private let vogelDeveloper: HostDeveloper?
     private var selectedRenderEngine: HostRenderEngine = .halide
 
     /// Returns the developer for an explicit per-request engine override (or the active engine when nil)
@@ -247,16 +247,16 @@ public final class HostEngine {
         switch target {
         case .halide:
             return halideDeveloper
-        case .slang:
-            guard let slang = slangDeveloper else {
-                throw Failure(description: "Slang GPU engine is not linked into this build (no fallback to Halide).")
+        case .vogel:
+            guard let vogel = vogelDeveloper else {
+                throw Failure(description: "Vogel GPU engine is not linked into this build (no fallback to Halide).")
             }
-            #if canImport(Metal) && FOTUFILM_SLANG_ENABLED
-            if let metalSlang = slang as? SlangMetalDeveloper {
-                try metalSlang.ensureReady()
+            #if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
+            if let metalVogel = vogel as? VogelMetalDeveloper {
+                try metalVogel.ensureReady()
             }
             #endif
-            return slang
+            return vogel
         }
     }
 
@@ -264,7 +264,7 @@ public final class HostEngine {
         if let engineOverride {
             switch engineOverride {
             case .halide: return halideDeveloper.name
-            case .slang:  return slangDeveloper?.name ?? "Slang/Metal"
+            case .vogel:  return vogelDeveloper?.name ?? "Vogel/Metal"
             }
         }
         return backendName
@@ -278,11 +278,11 @@ public final class HostEngine {
         switch active {
         case .halide:
             return halideDeveloper
-        case .slang:
-            guard let slang = slangDeveloper else {
-                preconditionFailure("Slang render engine selected without a linked Slang developer.")
+        case .vogel:
+            guard let vogel = vogelDeveloper else {
+                preconditionFailure("Vogel render engine selected without a linked Vogel developer.")
             }
-            return slang
+            return vogel
         }
     }
 
@@ -292,22 +292,22 @@ public final class HostEngine {
         return selectedRenderEngine
     }
 
-    /// Switches the active rendering engine at runtime. Selecting `"slang"` verifies the Slang GPU
+    /// Switches the active rendering engine at runtime. Selecting `"vogel"` verifies the Vogel GPU
     /// engine is ready and throws an explicit `Failure` on any error — never silently falling back.
     @discardableResult
     public func setRenderEngine(_ id: String) throws -> [String: Any] {
         guard let target = HostRenderEngine(rawValue: id) else {
-            throw Failure(description: "Unknown render engine '\(id)'. Expected 'halide' or 'slang'.")
+            throw Failure(description: "Unknown render engine '\(id)'. Expected 'halide' or 'vogel'.")
         }
         takeRenderLock()
         defer { renderLock.unlock() }
-        if target == .slang {
-            guard let slang = slangDeveloper else {
-                throw Failure(description: "Slang GPU engine is not linked into this build (no fallback to Halide).")
+        if target == .vogel {
+            guard let vogel = vogelDeveloper else {
+                throw Failure(description: "Vogel GPU engine is not linked into this build (no fallback to Halide).")
             }
-            #if canImport(Metal) && FOTUFILM_SLANG_ENABLED
-            if let metalSlang = slang as? SlangMetalDeveloper {
-                try metalSlang.ensureReady()
+            #if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
+            if let metalVogel = vogel as? VogelMetalDeveloper {
+                try metalVogel.ensureReady()
             }
             #endif
         }
@@ -332,23 +332,23 @@ public final class HostEngine {
         } else {
             throw Failure(description: "The Halide engine is not linked into this build.")
         }
-        slangDeveloper = HostPlatform.current.slangDeveloper
+        vogelDeveloper = HostPlatform.current.vogelDeveloper
         if let envEngine = ProcessInfo.processInfo.environment["FOTUFILM_RENDER_ENGINE"]?.lowercased(),
            !envEngine.isEmpty {
-            if envEngine == HostRenderEngine.slang.rawValue {
-                guard let slang = slangDeveloper else {
-                    throw Failure(description: "FOTUFILM_RENDER_ENGINE=slang requested, but Slang GPU is not linked into this build.")
+            if envEngine == HostRenderEngine.vogel.rawValue {
+                guard let vogel = vogelDeveloper else {
+                    throw Failure(description: "FOTUFILM_RENDER_ENGINE=vogel requested, but Vogel GPU is not linked into this build.")
                 }
-                #if canImport(Metal) && FOTUFILM_SLANG_ENABLED
-                if let metalSlang = slang as? SlangMetalDeveloper {
-                    try metalSlang.ensureReady()
+                #if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
+                if let metalVogel = vogel as? VogelMetalDeveloper {
+                    try metalVogel.ensureReady()
                 }
                 #endif
-                selectedRenderEngine = .slang
+                selectedRenderEngine = .vogel
             } else if envEngine == HostRenderEngine.halide.rawValue {
                 selectedRenderEngine = .halide
             } else {
-                throw Failure(description: "Invalid FOTUFILM_RENDER_ENGINE '\(envEngine)'. Expected 'halide' or 'slang'.")
+                throw Failure(description: "Invalid FOTUFILM_RENDER_ENGINE '\(envEngine)'. Expected 'halide' or 'vogel'.")
             }
         }
         HostFilmPacks.publish(filmPacks)

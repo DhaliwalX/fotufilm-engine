@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sync compiled Slang WGSL shaders and resolved web film catalog into web/public/slang/."""
+"""Sync compiled Vogel WebGPU WGSL shaders and resolved web film catalog into web/public/vogel/."""
 import argparse
 import shutil
 import subprocess
@@ -9,7 +9,7 @@ from pathlib import Path
 
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
-    parser = argparse.ArgumentParser(description="Stage Slang WebGPU runtime assets into web/public/slang.")
+    parser = argparse.ArgumentParser(description="Stage Vogel WebGPU runtime assets into web/public/vogel.")
     parser.add_argument(
         "--build-dir",
         type=Path,
@@ -19,7 +19,7 @@ def main() -> int:
     parser.add_argument(
         "--out-dir",
         type=Path,
-        default=repo_root / "web" / "public" / "slang",
+        default=repo_root / "web" / "public" / "vogel",
         help="Destination directory under web/public",
     )
     args = parser.parse_args()
@@ -55,7 +55,7 @@ def main() -> int:
     catalog_dst = args.out_dir / "catalog.json"
     subprocess.run([str(exporter), str(pack_src), str(catalog_dst)], check=True)
     size_kb = catalog_dst.stat().st_size / 1024.0
-    print(f"[sync-web-slang] Staged {len(wgsl_files)} WGSL shaders + catalog.json ({size_kb:.1f} KiB) -> {args.out_dir}")
+    print(f"[sync-web-vogel] Staged {len(wgsl_files)} WGSL shaders + catalog.json ({size_kb:.1f} KiB) -> {args.out_dir}")
     return 0
 
 

@@ -105,15 +105,15 @@ for ARCH in "${ARCHS[@]}"; do
     Sources/FotufilmHalide/FotufilmHalideIOS.cpp \
     -o "$OBJ/FotufilmHalideIOS.o"
 
-  for source in FotufilmPlugin WorkingSpace SlangOfxRenderer; do
-    SLANG_DEFINES=()
+  for source in FotufilmPlugin WorkingSpace VogelOfxRenderer; do
+    VOGEL_DEFINES=()
     VIS_FLAGS=()
-    if [[ "$source" == "SlangOfxRenderer" ]]; then
+    if [[ "$source" == "VogelOfxRenderer" ]]; then
       VIS_FLAGS=(-fvisibility=hidden -fvisibility-inlines-hidden)
     fi
-    if [[ "$ARCH" == "arm64" && "${FOTUFILM_DISABLE_SLANG:-0}" != "1" \
-          && -f "${FOTUFILM_SLANG_BUILD_DIR:-$PWD/film-engine/build}/libFilmCAPI.a" ]]; then
-      SLANG_DEFINES=(-DFOTUFILM_SLANG_ENABLED -Ifilm-engine/include)
+    if [[ "$ARCH" == "arm64" && "${FOTUFILM_DISABLE_VOGEL:-0}" != "1" \
+          && -f "${FOTUFILM_VOGEL_BUILD_DIR:-$PWD/film-engine/build}/libFilmCAPI.a" ]]; then
+      VOGEL_DEFINES=(-DFOTUFILM_VOGEL_ENABLED -Ifilm-engine/include)
     fi
     python3 tools/compile-if-needed.py xcrun clang++ -std=c++17 -O2 -gline-tables-only -flto=thin \
       ${VIS_FLAGS[@]+"${VIS_FLAGS[@]}"} \
@@ -122,7 +122,7 @@ for ARCH in "${ARCHS[@]}"; do
       -ffunction-sections -fdata-sections -c \
       -isysroot "$SDK" -target "$TARGET" \
       "${VERSION_DEFINES[@]}" \
-      ${SLANG_DEFINES[@]+"${SLANG_DEFINES[@]}"} \
+      ${VOGEL_DEFINES[@]+"${VOGEL_DEFINES[@]}"} \
       -Iresolve "resolve/$source.cpp" \
       -o "$OBJ/$source.o"
   done
@@ -142,18 +142,18 @@ for ARCH in "${ARCHS[@]}"; do
     resolve/Generated/FotufilmBridgeSlots.swift \
     -o "$OBJ/FotufilmSwift.o"
 
-  SLANG_LIBS=()
-  SLANG_BUILD="${FOTUFILM_SLANG_BUILD_DIR:-$PWD/film-engine/build}"
-  if [[ "$ARCH" == "arm64" && "${FOTUFILM_DISABLE_SLANG:-0}" != "1" \
-        && -f "$SLANG_BUILD/libFilmCAPI.a" && -f "$SLANG_BUILD/libFilmSession.a" \
-        && -f "$SLANG_BUILD/libFilmGraph.a" && -f "$SLANG_BUILD/libFilmCompute.a" \
-        && -f "$SLANG_BUILD/libFilmAssets.a" ]]; then
-    SLANG_LIBS=(
-      "$SLANG_BUILD/libFilmCAPI.a"
-      "$SLANG_BUILD/libFilmSession.a"
-      "$SLANG_BUILD/libFilmGraph.a"
-      "$SLANG_BUILD/libFilmCompute.a"
-      "$SLANG_BUILD/libFilmAssets.a"
+  VOGEL_LIBS=()
+  VOGEL_BUILD="${FOTUFILM_VOGEL_BUILD_DIR:-$PWD/film-engine/build}"
+  if [[ "$ARCH" == "arm64" && "${FOTUFILM_DISABLE_VOGEL:-0}" != "1" \
+        && -f "$VOGEL_BUILD/libFilmCAPI.a" && -f "$VOGEL_BUILD/libFilmSession.a" \
+        && -f "$VOGEL_BUILD/libFilmGraph.a" && -f "$VOGEL_BUILD/libFilmCompute.a" \
+        && -f "$VOGEL_BUILD/libFilmAssets.a" ]]; then
+    VOGEL_LIBS=(
+      "$VOGEL_BUILD/libFilmCAPI.a"
+      "$VOGEL_BUILD/libFilmSession.a"
+      "$VOGEL_BUILD/libFilmGraph.a"
+      "$VOGEL_BUILD/libFilmCompute.a"
+      "$VOGEL_BUILD/libFilmAssets.a"
     )
   fi
 
@@ -162,9 +162,9 @@ for ARCH in "${ARCHS[@]}"; do
     -target "$TARGET" \
     -emit-library \
     "$OBJ/FotufilmSwift.o" \
-    "$OBJ/FotufilmHalideIOS.o" "$OBJ/FotufilmPlugin.o" "$OBJ/WorkingSpace.o" "$OBJ/SlangOfxRenderer.o" \
+    "$OBJ/FotufilmHalideIOS.o" "$OBJ/FotufilmPlugin.o" "$OBJ/WorkingSpace.o" "$OBJ/VogelOfxRenderer.o" \
     "$KERNELS"/*.a \
-    ${SLANG_LIBS[@]+"${SLANG_LIBS[@]}"} \
+    ${VOGEL_LIBS[@]+"${VOGEL_LIBS[@]}"} \
     -Xlinker -lc++ \
     -Xlinker -dead_strip \
     -framework Metal -framework Foundation \
@@ -213,12 +213,12 @@ for key in "CFBundleShortVersionString $MARKETING_VERSION" "CFBundleVersion $PRO
   /usr/libexec/PlistBuddy -c "Set :$key" "$BUNDLE/Contents/Info.plist"
 done
 tools/copy-shipping-resources.sh "$BUNDLE/Contents/Resources"
-SLANG_BUILD="${FOTUFILM_SLANG_BUILD_DIR:-$PWD/film-engine/build}"
-if [[ "${FOTUFILM_DISABLE_SLANG:-0}" != "1" && -d "$SLANG_BUILD/shaders/metal" && -f "$SLANG_BUILD/assets/full_catalog.ffpack" ]]; then
-  rm -rf "$BUNDLE/Contents/Resources/slang"
-  mkdir -p "$BUNDLE/Contents/Resources/slang/shaders/metal"
-  cp -R "$SLANG_BUILD/shaders/metal/"*.metallib "$BUNDLE/Contents/Resources/slang/shaders/metal/"
-  cp "$SLANG_BUILD/assets/full_catalog.ffpack" "$BUNDLE/Contents/Resources/slang/full_catalog.ffpack"
+VOGEL_BUILD="${FOTUFILM_VOGEL_BUILD_DIR:-$PWD/film-engine/build}"
+if [[ "${FOTUFILM_DISABLE_VOGEL:-0}" != "1" && -d "$VOGEL_BUILD/shaders/metal" && -f "$VOGEL_BUILD/assets/full_catalog.ffpack" ]]; then
+  rm -rf "$BUNDLE/Contents/Resources/vogel"
+  mkdir -p "$BUNDLE/Contents/Resources/vogel/shaders/metal"
+  cp -R "$VOGEL_BUILD/shaders/metal/"*.metallib "$BUNDLE/Contents/Resources/vogel/shaders/metal/"
+  cp "$VOGEL_BUILD/assets/full_catalog.ffpack" "$BUNDLE/Contents/Resources/vogel/full_catalog.ffpack"
 fi
 
 if [[ "$IDENTITY" == "-" ]]; then
@@ -256,28 +256,28 @@ if [[ " $* " == *" --test "* ]]; then
       -Iresolve "resolve/tests/$source.cpp" \
       -o "$OBJ/$source.o"
   done
-  SLANG_LIBS=()
-  SLANG_BUILD="${FOTUFILM_SLANG_BUILD_DIR:-$PWD/film-engine/build}"
-  if [[ "$ARCH" == "arm64" && "${FOTUFILM_DISABLE_SLANG:-0}" != "1" \
-        && -f "$SLANG_BUILD/libFilmCAPI.a" && -f "$SLANG_BUILD/libFilmSession.a" \
-        && -f "$SLANG_BUILD/libFilmGraph.a" && -f "$SLANG_BUILD/libFilmCompute.a" \
-        && -f "$SLANG_BUILD/libFilmAssets.a" ]]; then
-    SLANG_LIBS=(
-      "$SLANG_BUILD/libFilmCAPI.a"
-      "$SLANG_BUILD/libFilmSession.a"
-      "$SLANG_BUILD/libFilmGraph.a"
-      "$SLANG_BUILD/libFilmCompute.a"
-      "$SLANG_BUILD/libFilmAssets.a"
+  VOGEL_LIBS=()
+  VOGEL_BUILD="${FOTUFILM_VOGEL_BUILD_DIR:-$PWD/film-engine/build}"
+  if [[ "$ARCH" == "arm64" && "${FOTUFILM_DISABLE_VOGEL:-0}" != "1" \
+        && -f "$VOGEL_BUILD/libFilmCAPI.a" && -f "$VOGEL_BUILD/libFilmSession.a" \
+        && -f "$VOGEL_BUILD/libFilmGraph.a" && -f "$VOGEL_BUILD/libFilmCompute.a" \
+        && -f "$VOGEL_BUILD/libFilmAssets.a" ]]; then
+    VOGEL_LIBS=(
+      "$VOGEL_BUILD/libFilmCAPI.a"
+      "$VOGEL_BUILD/libFilmSession.a"
+      "$VOGEL_BUILD/libFilmGraph.a"
+      "$VOGEL_BUILD/libFilmCompute.a"
+      "$VOGEL_BUILD/libFilmAssets.a"
     )
   fi
   xcrun swiftc ${SOURCE_BUILD_FLAGS[@]+"${SOURCE_BUILD_FLAGS[@]}"} \
     -sdk "$SDK" -target "$ARCH-apple-macos$DEPLOYMENT" \
     -emit-executable \
     "$OBJ/FotufilmSwift.o" \
-    "$OBJ/FotufilmHalideIOS.o" "$OBJ/FotufilmPlugin.o" "$OBJ/WorkingSpace.o" "$OBJ/SlangOfxRenderer.o" \
+    "$OBJ/FotufilmHalideIOS.o" "$OBJ/FotufilmPlugin.o" "$OBJ/WorkingSpace.o" "$OBJ/VogelOfxRenderer.o" \
     "$OBJ/HostHarness.o" "$OBJ/ParityFrame.o" "$OBJ/TranscodeParity.o" \
     "$KERNELS"/*.a \
-    ${SLANG_LIBS[@]+"${SLANG_LIBS[@]}"} \
+    ${VOGEL_LIBS[@]+"${VOGEL_LIBS[@]}"} \
     -Xlinker -lc++ \
     -framework Metal -framework Foundation \
     -o "build/resolve/host-harness"

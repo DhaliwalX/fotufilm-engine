@@ -90,7 +90,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
         ),
         PaneNote(
           '${editor.backendName != null ? 'Active backend: ${editor.backendName}. ' : ''}'
-          'Runs strictly on the selected engine with no automatic fallback when Slang GPU is active.',
+          'Runs strictly on the selected engine with no automatic fallback when Vogel is active.',
         ),
       ],
       const PaneHeading('New Photos'),

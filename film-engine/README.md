@@ -1,6 +1,6 @@
-# Modular Film Simulation & Scanning Engine (`film-engine`)
+# Vogel — Modular Film Simulation & Scanning Engine (`film-engine`)
 
-A standalone, purely-Slang GPU modular film simulation, film scanning, and optical printing engine built around one core physical invariant:
+Vogel is a standalone GPU-native modular film simulation, film scanning, and optical printing engine written in the Slang shading language and built around one core physical invariant:
 
 > **`FilmSimulator` and `FilmScanner` emit the exact same canonical transmissive `DevelopedFilm` intermediate (`RGBA16Uint` exact-zero density `[-0.34, 4.76] D` for color, `R32Float` for monochrome silver), feeding producer-agnostic optical and digital output mediums with independent medium-native controls.**
 

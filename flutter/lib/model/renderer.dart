@@ -39,10 +39,10 @@ abstract interface class RenderHost {
   bool get histogramShown;
   bool get formatDetail;
 
-  /// Temporary side-by-side Halide vs Slang GPU viewfinder comparison mode.
+  /// Temporary side-by-side Halide vs Vogel viewfinder comparison mode.
   bool get engineCompare;
 
-  /// Active render engine ID (`halide` or `slang`), included in preview and detail signatures (§4.6).
+  /// Active render engine ID (`halide` or `vogel`), included in preview and detail signatures (§4.6).
   String get activeRenderEngine;
 
   /// The film rows on screen ('' for Normal): only their pictures develop.
@@ -329,7 +329,7 @@ class Renderer {
     host.rendered();
   }
 
-  /// Temporary dual-engine preview render (Halide left, Slang GPU right) with no silent fallback.
+  /// Temporary dual-engine preview render (Halide left, Vogel right) with no silent fallback.
   Future<void> _previewEngineCompare(
     PhotoDocument doc,
     bool interactive,
@@ -342,7 +342,7 @@ class Renderer {
         doc.compareSignature == signature &&
         doc.compareEdge == edge &&
         doc.compareHalideImage != null &&
-        doc.compareSlangImage != null) {
+        doc.compareVogelImage != null) {
       return;
     }
     final request = {..._request(doc, doc.edit, maxEdge: edge, draft: interactive), ...options};
@@ -360,41 +360,41 @@ class Renderer {
     doc.compareHalideMs = (halideAnswer.json['renderMilliseconds'] as num?)?.toDouble();
     if (halideImage != null) doc.compareHalideImage = halideImage;
 
-    // Render Slang strictly without fallback; clear stale Slang frame on error so differences are honest.
-    final EngineReply slangAnswer;
+    // Render Vogel strictly without fallback; clear stale Vogel frame on error so differences are honest.
+    final EngineReply vogelAnswer;
     try {
-      slangAnswer = await engine.call('render', {
+      vogelAnswer = await engine.call('render', {
         ...request,
-        'renderEngine': 'slang',
+        'renderEngine': 'vogel',
         'original': true,
         if (doc.originalKey != null) 'haveOriginal': doc.originalKey,
       });
     } catch (_) {
-      doc.compareSlangImage = null;
-      doc.compareSlangMs = null;
+      doc.compareVogelImage = null;
+      doc.compareVogelMs = null;
       doc.compareSignature = null;
       rethrow;
     }
-    final slangBytes = slangAnswer.bytes('preview');
-    final slangImage = slangBytes != null ? await decodePng(slangBytes) : null;
-    doc.compareSlangMs = (slangAnswer.json['renderMilliseconds'] as num?)?.toDouble();
-    if (slangImage != null) doc.compareSlangImage = slangImage;
+    final vogelBytes = vogelAnswer.bytes('preview');
+    final vogelImage = vogelBytes != null ? await decodePng(vogelBytes) : null;
+    doc.compareVogelMs = (vogelAnswer.json['renderMilliseconds'] as num?)?.toDouble();
+    if (vogelImage != null) doc.compareVogelImage = vogelImage;
 
     doc
       ..shownRequest = request
-      ..shownAnswer = slangAnswer.json
+      ..shownAnswer = vogelAnswer.json
       ..compareSignature = interactive ? null : signature
       ..compareEdge = interactive ? 0 : edge;
     if (doc.compareDetailSignature != signature) {
       doc
         ..compareHalideDetailImage = null
-        ..compareSlangDetailImage = null
+        ..compareVogelDetailImage = null
         ..compareDetailSignature = null
         ..compareDetailRegion = null
         ..compareDetailScale = null;
     }
     shown.apply(doc);
-    lastPreview = slangAnswer.json;
+    lastPreview = vogelAnswer.json;
     developed++;
     host.rendered();
   }
@@ -404,10 +404,10 @@ class Renderer {
     final view = host.view;
     final options = host.renderOptions(doc);
     if (!view.magnified(photo) || options.containsKey('printFrame')) {
-      if (doc.compareHalideDetailImage != null || doc.compareSlangDetailImage != null) {
+      if (doc.compareHalideDetailImage != null || doc.compareVogelDetailImage != null) {
         doc
           ..compareHalideDetailImage = null
-          ..compareSlangDetailImage = null
+          ..compareVogelDetailImage = null
           ..compareDetailSignature = null
           ..compareDetailRegion = null
           ..compareDetailScale = null;
@@ -424,7 +424,7 @@ class Renderer {
         doc.compareDetailScale == scale &&
         doc.compareDetailRegion == region &&
         doc.compareHalideDetailImage != null &&
-        doc.compareSlangDetailImage != null) {
+        doc.compareVogelDetailImage != null) {
       return;
     }
     final px = _PixelRect(region.left * dpr, region.top * dpr, region.width * dpr, region.height * dpr);
@@ -442,13 +442,13 @@ class Renderer {
     final halideAnswer = await engine.call('render', {...baseRequest, 'renderEngine': 'halide'});
     final halideBytes = halideAnswer.bytes('preview');
     final halideImage = halideBytes != null ? await decodePng(halideBytes) : null;
-    final slangAnswer = await engine.call('render', {...baseRequest, 'renderEngine': 'slang'});
-    final slangBytes = slangAnswer.bytes('preview');
-    final slangImage = slangBytes != null ? await decodePng(slangBytes) : null;
-    if (halideImage != null && slangImage != null) {
+    final vogelAnswer = await engine.call('render', {...baseRequest, 'renderEngine': 'vogel'});
+    final vogelBytes = vogelAnswer.bytes('preview');
+    final vogelImage = vogelBytes != null ? await decodePng(vogelBytes) : null;
+    if (halideImage != null && vogelImage != null) {
       doc
         ..compareHalideDetailImage = halideImage
-        ..compareSlangDetailImage = slangImage
+        ..compareVogelDetailImage = vogelImage
         ..compareDetailSignature = signature
         ..compareDetailRegion = region
         ..compareDetailScale = scale;
@@ -492,8 +492,8 @@ class Renderer {
 
   Future<void> _histogram(PhotoDocument doc) async {
     ui.Image? image;
-    if (host.engineCompare && doc.compareSlangImage != null) {
-      image = doc.compareSlangImage;
+    if (host.engineCompare && doc.compareVogelImage != null) {
+      image = doc.compareVogelImage;
     } else if (presenter != null) {
       final answer = await engine.call('presentedImage');
       final bytes = answer.bytes('preview');

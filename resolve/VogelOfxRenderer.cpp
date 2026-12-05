@@ -1,4 +1,4 @@
-#include "SlangOfxRenderer.hpp"
+#include "VogelOfxRenderer.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -10,13 +10,13 @@
 #include <unistd.h>
 #include <vector>
 
-#ifdef FOTUFILM_SLANG_ENABLED
+#ifdef FOTUFILM_VOGEL_ENABLED
 #include "film/capi/film_capi.h"
 #endif
 
 namespace fotufilm {
 
-#ifdef FOTUFILM_SLANG_ENABLED
+#ifdef FOTUFILM_VOGEL_ENABLED
 
 namespace {
 
@@ -62,15 +62,15 @@ std::vector<std::string> searchRoots(const std::string &resourcesPath) {
 }
 
 std::string locateShaderDir(const std::string &resourcesPath) {
-    if (const char *env = std::getenv("FOTUFILM_SLANG_SHADERS"); env && env[0]) {
+    if (const char *env = std::getenv("FOTUFILM_VOGEL_SHADERS"); env && env[0]) {
         std::string p(env);
         return fileExists(p + "/upstream_expose.metallib") ? p : "";
     }
     static const char *kRels[] = {
-        "slang/shaders/metal",
-        "Resources/slang/shaders/metal",
+        "vogel/shaders/metal",
+        "Resources/vogel/shaders/metal",
         "film-engine/build/shaders/metal",
-        "build/engine/Resources/slang/shaders/metal",
+        "build/engine/Resources/vogel/shaders/metal",
     };
     for (const auto &root : searchRoots(resourcesPath)) {
         for (const char *rel : kRels) {
@@ -82,15 +82,15 @@ std::string locateShaderDir(const std::string &resourcesPath) {
 }
 
 std::string locatePackPath(const std::string &resourcesPath) {
-    if (const char *env = std::getenv("FOTUFILM_SLANG_PACK"); env && env[0]) {
+    if (const char *env = std::getenv("FOTUFILM_VOGEL_PACK"); env && env[0]) {
         std::string p(env);
         return fileExists(p) ? p : "";
     }
     static const char *kRels[] = {
-        "slang/full_catalog.ffpack",
-        "Resources/slang/full_catalog.ffpack",
+        "vogel/full_catalog.ffpack",
+        "Resources/vogel/full_catalog.ffpack",
         "film-engine/build/assets/full_catalog.ffpack",
-        "build/engine/Resources/slang/full_catalog.ffpack",
+        "build/engine/Resources/vogel/full_catalog.ffpack",
     };
     for (const auto &root : searchRoots(resourcesPath)) {
         for (const char *rel : kRels) {
@@ -102,13 +102,13 @@ std::string locatePackPath(const std::string &resourcesPath) {
 }
 
 std::string locateReflectancePriorPath(const std::string &resourcesPath) {
-    if (const char *env = std::getenv("FOTUFILM_SLANG_RPR1"); env && env[0]) {
+    if (const char *env = std::getenv("FOTUFILM_VOGEL_RPR1"); env && env[0]) {
         std::string p(env);
         return fileExists(p) ? p : "";
     }
     static const char *kRels[] = {
         "rec2020-reflectance-prior.coeff",
-        "slang/rec2020-reflectance-prior.coeff",
+        "vogel/rec2020-reflectance-prior.coeff",
         "Resources/rec2020-reflectance-prior.coeff",
         "Sources/FotufilmCore/Resources/rec2020-reflectance-prior.coeff",
         "build/engine/Resources/rec2020-reflectance-prior.coeff",
@@ -127,10 +127,10 @@ std::string lastCapiError(const char *fallback) {
     return (msg && msg[0]) ? std::string(msg) : std::string(fallback);
 }
 
-// Process-wide shared Slang Metal context (prewarmed once across all OFX nodes in Resolve).
+// Process-wide shared Vogel Metal context (prewarmed once across all OFX nodes in Resolve).
 // `renderMu` serializes all C API calls sharing `ctx` so Resolve's kOfxImageEffectRenderInstanceSafe
 // concurrent renders never race on RenderContext / SpectralLUTCache / TransientTexturePool (W1).
-struct SharedSlangContext {
+struct SharedVogelContext {
     std::mutex mu;
     std::mutex renderMu;
     ff_context_t ctx = nullptr;
@@ -141,12 +141,12 @@ struct SharedSlangContext {
 
         std::string shaderDir = locateShaderDir(resourcesPath);
         if (shaderDir.empty()) {
-            errorOut = "Slang GPU Metal shaders not found (expected Contents/Resources/slang/shaders/metal or FOTUFILM_SLANG_SHADERS)";
+            errorOut = "Vogel Metal shaders not found (expected Contents/Resources/vogel/shaders/metal or FOTUFILM_VOGEL_SHADERS)";
             return nullptr;
         }
         std::string packPath = locatePackPath(resourcesPath);
         if (packPath.empty()) {
-            errorOut = "Slang GPU film catalog pack not found (expected Contents/Resources/slang/full_catalog.ffpack or FOTUFILM_SLANG_PACK)";
+            errorOut = "Vogel film catalog pack not found (expected Contents/Resources/vogel/full_catalog.ffpack or FOTUFILM_VOGEL_PACK)";
             return nullptr;
         }
 
@@ -160,7 +160,7 @@ struct SharedSlangContext {
         ff_context_t created = nullptr;
         ff_status_t st = ff_context_create(&desc, &created);
         if (st != FF_OK || !created) {
-            errorOut = "Slang GPU context create failed: " + lastCapiError("unknown");
+            errorOut = "Vogel context create failed: " + lastCapiError("unknown");
             return nullptr;
         }
         std::string rprPath = locateReflectancePriorPath(resourcesPath);
@@ -170,14 +170,14 @@ struct SharedSlangContext {
         st = ff_context_prewarm_pipelines(created, nullptr, 0);
         if (st != FF_OK) {
             ff_context_destroy(created);
-            errorOut = "Slang GPU Metal pipeline prewarm failed: " + lastCapiError("unknown");
+            errorOut = "Vogel Metal pipeline prewarm failed: " + lastCapiError("unknown");
             return nullptr;
         }
         ctx = created;
         return ctx;
     }
 
-    ~SharedSlangContext() {
+    ~SharedVogelContext() {
         if (ctx) {
             ff_context_destroy(ctx);
             ctx = nullptr;
@@ -185,8 +185,8 @@ struct SharedSlangContext {
     }
 };
 
-SharedSlangContext &sharedContext() {
-    static SharedSlangContext instance;
+SharedVogelContext &sharedContext() {
+    static SharedVogelContext instance;
     return instance;
 }
 
@@ -395,13 +395,13 @@ bool resolveMedium(ff_context_t ctx,
         return true;
     }
     if (paperID == "cineon-log") {
-        errorOut = "Slang GPU does not support Cineon Log code-value output (no fallback to Halide).";
+        errorOut = "Vogel does not support Cineon Log code-value output (no fallback to Halide).";
         return false;
     }
 
     auto pickPrint = [&](const char *pid) -> bool {
         if (!ff_pack_has_print(ctx, pid)) {
-            errorOut = std::string("Print stock '") + pid + "' missing from Slang pack (no fallback to Halide).";
+            errorOut = std::string("Print stock '") + pid + "' missing from Vogel pack (no fallback to Halide).";
             return false;
         }
         outMedium = FF_MEDIUM_TRANSMISSION_PRINT;
@@ -414,7 +414,7 @@ bool resolveMedium(ff_context_t ctx,
             return true;
         }
         if (!ff_pack_has_paper(ctx, pid)) {
-            errorOut = std::string("Paper '") + pid + "' missing from Slang pack (no fallback to Halide).";
+            errorOut = std::string("Paper '") + pid + "' missing from Vogel pack (no fallback to Halide).";
             return false;
         }
         outMedium = FF_MEDIUM_REFLECTION_PAPER_COLOR;
@@ -457,13 +457,13 @@ bool resolveMedium(ff_context_t ctx,
         return true;
     }
 
-    errorOut = "Unsupported output medium '" + paperID + "' on Slang GPU (no fallback to Halide).";
+    errorOut = "Unsupported output medium '" + paperID + "' on Vogel (no fallback to Halide).";
     return false;
 }
 
 }  // namespace
 
-struct SlangOfxSession::Impl {
+struct VogelOfxSession::Impl {
     ff_context_t ctx = nullptr;
     ff_session_stream_t stream = nullptr;
     ff_surface_t cpuOutSurface = nullptr;
@@ -496,7 +496,7 @@ struct SlangOfxSession::Impl {
 
     bool ensurePrepared(const std::string &resourcesPath,
                         ff_pixel_format_t targetFormat,
-                        const SlangOfxRequest &req,
+                        const VogelOfxRequest &req,
                         ff_stream_desc_t &desc,
                         std::string &stockIDHold,
                         std::string &printIDHold,
@@ -507,14 +507,14 @@ struct SlangOfxSession::Impl {
         if (!stream) {
             ff_status_t st = ff_session_stream_create(ctx, &stream);
             if (st != FF_OK || !stream) {
-                errorOut = "Slang StreamSession creation failed: " + lastCapiError("unknown");
+                errorOut = "Vogel StreamSession creation failed: " + lastCapiError("unknown");
                 return false;
             }
         }
 
         stockIDHold = req.stockID;
         if (stockIDHold.empty() || !ff_pack_has_stock(ctx, stockIDHold.c_str())) {
-            errorOut = "Film stock '" + stockIDHold + "' is not in the Slang GPU pack (no fallback to Halide).";
+            errorOut = "Film stock '" + stockIDHold + "' is not in the Vogel pack (no fallback to Halide).";
             return false;
         }
 
@@ -721,7 +721,7 @@ struct SlangOfxSession::Impl {
                                                targetFormat,
                                                &desc);
             if (st != FF_OK) {
-                errorOut = "Slang StreamSession prepare failed: " + lastCapiError("unknown");
+                errorOut = "Vogel StreamSession prepare failed: " + lastCapiError("unknown");
                 return false;
             }
             preparedW = req.width;
@@ -733,30 +733,30 @@ struct SlangOfxSession::Impl {
     }
 };
 
-SlangOfxSession::SlangOfxSession() : impl_(std::make_unique<Impl>()) {}
-SlangOfxSession::~SlangOfxSession() = default;
+VogelOfxSession::VogelOfxSession() : impl_(std::make_unique<Impl>()) {}
+VogelOfxSession::~VogelOfxSession() = default;
 
-bool SlangOfxSession::isCompiledIn() noexcept { return true; }
+bool VogelOfxSession::isCompiledIn() noexcept { return true; }
 
-void SlangOfxSession::purge() {
+void VogelOfxSession::purge() {
     if (impl_) impl_->purge();
 }
 
-bool SlangOfxSession::renderMetal(const std::string &resourcesPath,
+bool VogelOfxSession::renderMetal(const std::string &resourcesPath,
                                   void *metalQueue,
                                   void *srcMtlBuffer,
                                   int srcRowBytes,
                                   void *dstMtlBuffer,
                                   int dstRowBytes,
                                   bool waitForCompletion,
-                                  const SlangOfxRequest &req,
+                                  const VogelOfxRequest &req,
                                   std::string &errorOut) {
     if (!metalQueue || !srcMtlBuffer || !dstMtlBuffer || req.width <= 0 || req.height <= 0) {
-        errorOut = "Invalid Metal buffer arguments for Slang GPU OFX render.";
+        errorOut = "Invalid Metal buffer arguments for Vogel OFX render.";
         return false;
     }
     if (srcRowBytes <= 0 || dstRowBytes <= 0) {
-        errorOut = "Negative or zero Metal row stride is not supported on Slang GPU OFX.";
+        errorOut = "Negative or zero Metal row stride is not supported on Vogel OFX.";
         return false;
     }
 
@@ -783,21 +783,21 @@ bool SlangOfxSession::renderMetal(const std::string &resourcesPath,
     ff_stream_frame_result_t frameRes{};
     ff_status_t st = ff_stream_render_metal_buffers(impl_->stream, &io, &desc, &frameRes);
     if (st != FF_OK) {
-        errorOut = "Slang GPU Metal OFX render failed: " + lastCapiError("unknown");
+        errorOut = "Vogel Metal OFX render failed: " + lastCapiError("unknown");
         return false;
     }
     return true;
 }
 
-bool SlangOfxSession::renderCpu(const std::string &resourcesPath,
+bool VogelOfxSession::renderCpu(const std::string &resourcesPath,
                                 const float *srcPixels,
                                 int srcRowBytes,
                                 float *dstPixels,
                                 int dstRowBytes,
-                                const SlangOfxRequest &req,
+                                const VogelOfxRequest &req,
                                 std::string &errorOut) {
     if (!srcPixels || !dstPixels || req.width <= 0 || req.height <= 0) {
-        errorOut = "Invalid CPU pixel buffer arguments for Slang GPU OFX render.";
+        errorOut = "Invalid CPU pixel buffer arguments for Vogel OFX render.";
         return false;
     }
 
@@ -831,7 +831,7 @@ bool SlangOfxSession::renderCpu(const std::string &resourcesPath,
     ff_surface_t inSurf = nullptr;
     ff_status_t st = ff_surface_upload_host(impl_->ctx, &inView, &inSurf);
     if (st != FF_OK || !inSurf) {
-        errorOut = "Slang GPU CPU-OFX upload failed: " + lastCapiError("unknown");
+        errorOut = "Vogel CPU-OFX upload failed: " + lastCapiError("unknown");
         return false;
     }
 
@@ -845,7 +845,7 @@ bool SlangOfxSession::renderCpu(const std::string &resourcesPath,
                                FF_FMT_RGBA32_FLOAT, usage, &impl_->cpuOutSurface);
         if (st != FF_OK || !impl_->cpuOutSurface) {
             ff_surface_destroy(impl_->ctx, inSurf);
-            errorOut = "Slang GPU CPU-OFX output surface allocation failed: " + lastCapiError("unknown");
+            errorOut = "Vogel CPU-OFX output surface allocation failed: " + lastCapiError("unknown");
             return false;
         }
         impl_->cpuOutW = req.width;
@@ -856,7 +856,7 @@ bool SlangOfxSession::renderCpu(const std::string &resourcesPath,
     st = ff_stream_render(impl_->stream, inSurf, &desc, impl_->cpuOutSurface, &frameRes);
     ff_surface_destroy(impl_->ctx, inSurf);
     if (st != FF_OK) {
-        errorOut = "Slang GPU CPU-OFX render failed: " + lastCapiError("unknown");
+        errorOut = "Vogel CPU-OFX render failed: " + lastCapiError("unknown");
         return false;
     }
 
@@ -870,7 +870,7 @@ bool SlangOfxSession::renderCpu(const std::string &resourcesPath,
 
     st = ff_surface_readback_host(impl_->ctx, impl_->cpuOutSurface, &outView);
     if (st != FF_OK) {
-        errorOut = "Slang GPU CPU-OFX readback failed: " + lastCapiError("unknown");
+        errorOut = "Vogel CPU-OFX readback failed: " + lastCapiError("unknown");
         return false;
     }
 
@@ -892,19 +892,19 @@ bool SlangOfxSession::renderCpu(const std::string &resourcesPath,
 
 #else
 
-struct SlangOfxSession::Impl {};
-SlangOfxSession::SlangOfxSession() = default;
-SlangOfxSession::~SlangOfxSession() = default;
-bool SlangOfxSession::isCompiledIn() noexcept { return false; }
-void SlangOfxSession::purge() {}
-bool SlangOfxSession::renderMetal(const std::string &, void *, void *, int, void *, int, bool,
-                                  const SlangOfxRequest &, std::string &errorOut) {
-    errorOut = "Slang GPU engine is not compiled into this OFX build (no fallback to Halide).";
+struct VogelOfxSession::Impl {};
+VogelOfxSession::VogelOfxSession() = default;
+VogelOfxSession::~VogelOfxSession() = default;
+bool VogelOfxSession::isCompiledIn() noexcept { return false; }
+void VogelOfxSession::purge() {}
+bool VogelOfxSession::renderMetal(const std::string &, void *, void *, int, void *, int, bool,
+                                  const VogelOfxRequest &, std::string &errorOut) {
+    errorOut = "Vogel engine is not compiled into this OFX build (no fallback to Halide).";
     return false;
 }
-bool SlangOfxSession::renderCpu(const std::string &, const float *, int, float *, int,
-                                const SlangOfxRequest &, std::string &errorOut) {
-    errorOut = "Slang GPU engine is not compiled into this OFX build (no fallback to Halide).";
+bool VogelOfxSession::renderCpu(const std::string &, const float *, int, float *, int,
+                                const VogelOfxRequest &, std::string &errorOut) {
+    errorOut = "Vogel engine is not compiled into this OFX build (no fallback to Halide).";
     return false;
 }
 

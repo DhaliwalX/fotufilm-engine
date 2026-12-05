@@ -1,4 +1,4 @@
-module CFilmEngineSlang {
+module CFilmEngineVogel {
     header "film_capi_bridge.h"
     export *
 }

@@ -1,8 +1,8 @@
-// Pure-Slang WebGPU film simulation developer (100% WebGPU Core Baseline, requiredFeatures: []).
+// Vogel WebGPU film simulation developer (100% WebGPU Core Baseline, requiredFeatures: []).
 // Runs the compiled Slang WGSL compute and fused fragment shaders directly on the browser GPU
-// using the resolved 64-profile catalog (`slang/catalog.json`).
+// using the resolved 64-profile catalog (`vogel/catalog.json`).
 //
-// Strict no-fallback contract: when Slang WebGPU is selected, missing WebGPU support, device loss,
+// Strict no-fallback contract: when Vogel WebGPU is selected, missing WebGPU support, device loss,
 // shader/validation/OOM errors, or unsupported media throw explicit Errors rather than silently
 // falling back to Halide WASM or CPU.
 
@@ -733,10 +733,10 @@ function resolveDigitalStyleCode(mediumId, digitalReference) {
   return 3; // auto-levels default
 }
 
-export class SlangWebGpuDeveloper {
+export class VogelWebGpuDeveloper {
   constructor(device, adapterInfo, catalog) {
-    this.backend = "slang-webgpu";
-    this.backendName = adapterInfo ? `Slang/WebGPU (${adapterInfo})` : "Slang/WebGPU";
+    this.backend = "vogel-webgpu";
+    this.backendName = adapterInfo ? `Vogel/WebGPU (${adapterInfo})` : "Vogel/WebGPU";
     this.device = device;
     this.catalog = catalog;
     this.modules = new Map();
@@ -763,26 +763,26 @@ export class SlangWebGpuDeveloper {
   static async create(baseUrlFn = assetUrl) {
     if (typeof navigator === "undefined" || !("gpu" in navigator) || !navigator.gpu) {
       throw new Error(
-        "Slang WebGPU: navigator.gpu is unavailable in this browser (no fallback to CPU).",
+        "Vogel WebGPU: navigator.gpu is unavailable in this browser (no fallback to CPU).",
       );
     }
     const adapter = await navigator.gpu.requestAdapter();
     if (!adapter) {
       throw new Error(
-        "Slang WebGPU: no compatible WebGPU adapter found (no fallback to CPU).",
+        "Vogel WebGPU: no compatible WebGPU adapter found (no fallback to CPU).",
       );
     }
     let device;
     try {
       device = await adapter.requestDevice({ requiredFeatures: [] });
     } catch (err) {
-      throw new Error(`Slang WebGPU: requestDevice failed: ${err.message}`, { cause: err });
+      throw new Error(`Vogel WebGPU: requestDevice failed: ${err.message}`, { cause: err });
     }
     const info = adapter.info
       ? `${adapter.info.vendor || ""} ${adapter.info.architecture || ""}`.trim()
       : "";
 
-    const catalogUrl = baseUrlFn("slang/catalog.json");
+    const catalogUrl = baseUrlFn("vogel/catalog.json");
     let catalog;
     try {
       const resp = await fetch(catalogUrl);
@@ -790,10 +790,10 @@ export class SlangWebGpuDeveloper {
       catalog = await resp.json();
     } catch (err) {
       device.destroy();
-      throw new Error(`Slang WebGPU: failed to load film catalog (${err.message})`, { cause: err });
+      throw new Error(`Vogel WebGPU: failed to load film catalog (${err.message})`, { cause: err });
     }
 
-    const dev = new SlangWebGpuDeveloper(device, info, catalog);
+    const dev = new VogelWebGpuDeveloper(device, info, catalog);
     try {
       await dev.prewarmShaders(baseUrlFn);
     } catch (err) {
@@ -804,21 +804,21 @@ export class SlangWebGpuDeveloper {
   }
 
   _checkDeviceHealth() {
-    if (this.disposed) throw new Error("Slang WebGPU developer has been disposed.");
-    if (this.deviceLostMessage) throw new Error(`Slang WebGPU: ${this.deviceLostMessage}`);
+    if (this.disposed) throw new Error("Vogel WebGPU developer has been disposed.");
+    if (this.deviceLostMessage) throw new Error(`Vogel WebGPU: ${this.deviceLostMessage}`);
     if (this.uncapturedErrorMessage) {
       const msg = this.uncapturedErrorMessage;
       this.uncapturedErrorMessage = null;
-      throw new Error(`Slang WebGPU: ${msg}`);
+      throw new Error(`Vogel WebGPU: ${msg}`);
     }
   }
 
   async _loadModule(stem, baseUrlFn) {
     if (this.modules.has(stem)) return this.modules.get(stem);
-    const url = baseUrlFn(`slang/shaders/wgsl/${stem}.wgsl`);
+    const url = baseUrlFn(`vogel/shaders/wgsl/${stem}.wgsl`);
     const resp = await fetch(url);
     if (!resp.ok) {
-      throw new Error(`Slang WebGPU: failed to fetch WGSL shader ${stem} (HTTP ${resp.status})`);
+      throw new Error(`Vogel WebGPU: failed to fetch WGSL shader ${stem} (HTTP ${resp.status})`);
     }
     const code = await resp.text();
     const mod = this.device.createShaderModule({ label: stem, code });
@@ -826,7 +826,7 @@ export class SlangWebGpuDeveloper {
     const errors = info.messages.filter((m) => m.type === "error");
     if (errors.length > 0) {
       throw new Error(
-        `Slang WebGPU: WGSL compile error in ${stem}: ${errors.map((e) => `L${e.lineNum}: ${e.message}`).join("; ")}`,
+        `Vogel WebGPU: WGSL compile error in ${stem}: ${errors.map((e) => `L${e.lineNum}: ${e.message}`).join("; ")}`,
       );
     }
     this.modules.set(stem, mod);
@@ -890,7 +890,7 @@ export class SlangWebGpuDeveloper {
 
   _dispatchCompute(enc, stem, bindings, gridW, gridH, gridD = 1, tgW = 16, tgH = 16, tgD = 1) {
     const pso = this.computePipelines.get(stem);
-    if (!pso) throw new Error(`Slang WebGPU: missing compute pipeline ${stem}`);
+    if (!pso) throw new Error(`Vogel WebGPU: missing compute pipeline ${stem}`);
     const pass = enc.beginComputePass();
     pass.setPipeline(pso);
     pass.setBindGroup(0, this._bindGroup(pso, bindings));
@@ -900,7 +900,7 @@ export class SlangWebGpuDeveloper {
 
   _drawFullscreen(enc, stem, targetTex, targetFormat, bindings) {
     const pso = this.renderPipelines.get(`${stem}::${targetFormat}`);
-    if (!pso) throw new Error(`Slang WebGPU: missing render pipeline ${stem}::${targetFormat}`);
+    if (!pso) throw new Error(`Vogel WebGPU: missing render pipeline ${stem}::${targetFormat}`);
     const pass = enc.beginRenderPass({
       colorAttachments: [
         {
@@ -928,10 +928,10 @@ export class SlangWebGpuDeveloper {
     const validationErr = await device.popErrorScope();
     const oomErr = await device.popErrorScope();
     if (validationErr) {
-      throw new Error(`Slang WebGPU validation error (${label}): ${validationErr.message}`);
+      throw new Error(`Vogel WebGPU validation error (${label}): ${validationErr.message}`);
     }
     if (oomErr) {
-      throw new Error(`Slang WebGPU out-of-memory error (${label}): ${oomErr.message}`);
+      throw new Error(`Vogel WebGPU out-of-memory error (${label}): ${oomErr.message}`);
     }
     await device.queue.onSubmittedWorkDone();
     this._checkDeviceHealth();
@@ -1329,7 +1329,7 @@ export class SlangWebGpuDeveloper {
         srcH: hh,
         dstW: nw,
         dstH: nh,
-        tex: tex2d(nw, nh, "rgba16float", GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING, "SlangHaloLvl"),
+        tex: tex2d(nw, nh, "rgba16float", GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING, "VogelHaloLvl"),
       });
       hw = nw;
       hh = nh;
@@ -1342,7 +1342,7 @@ export class SlangWebGpuDeveloper {
         srcH: height,
         dstW: nw,
         dstH: nh,
-        tex: tex2d(nw, nh, "rgba16float", GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING, "SlangHaloLvl"),
+        tex: tex2d(nw, nh, "rgba16float", GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING, "VogelHaloLvl"),
       });
       hw = nw;
       hh = nh;
@@ -1357,13 +1357,13 @@ export class SlangWebGpuDeveloper {
       haloW: hw,
       haloH: hh,
       haloChain,
-      texScene: tex2d(width, height, "rgba32float", GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST, "SlangScene"),
-      texExp: tex2d(width, height, "rgba16float", storageTex, "SlangExp"),
-      texTmpA: tex2d(width, height, "rgba16float", storageTex, "SlangTmpA"),
-      texTmpB: tex2d(width, height, "rgba16float", storageTex, "SlangTmpB"),
-      texHaloTmp: tex2d(hw, hh, "rgba16float", storageTex, "SlangHaloTmp"),
-      texDev: tex2d(width, height, isMono ? "r32float" : "rgba16uint", storageTex, "SlangDev"),
-      texOut: tex2d(width, height, outFormat, GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC, "SlangOut"),
+      texScene: tex2d(width, height, "rgba32float", GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST, "VogelScene"),
+      texExp: tex2d(width, height, "rgba16float", storageTex, "VogelExp"),
+      texTmpA: tex2d(width, height, "rgba16float", storageTex, "VogelTmpA"),
+      texTmpB: tex2d(width, height, "rgba16float", storageTex, "VogelTmpB"),
+      texHaloTmp: tex2d(hw, hh, "rgba16float", storageTex, "VogelHaloTmp"),
+      texDev: tex2d(width, height, isMono ? "r32float" : "rgba16uint", storageTex, "VogelDev"),
+      texOut: tex2d(width, height, outFormat, GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC, "VogelOut"),
     };
     return this.scratch;
   }
@@ -1381,7 +1381,7 @@ export class SlangWebGpuDeveloper {
   _resolveMedium(stock, mediumId) {
     if (mediumId === "cineon-log") {
       throw new Error(
-        "Slang WebGPU does not support Cineon Log code-value output (no fallback to CPU).",
+        "Vogel WebGPU does not support Cineon Log code-value output (no fallback to CPU).",
       );
     }
     if (mediumId === "negative") {
@@ -1427,7 +1427,7 @@ export class SlangWebGpuDeveloper {
     if (printAliases[mediumId]) {
       const pid = printAliases[mediumId];
       if (!prints[pid]) {
-        throw new Error(`Slang WebGPU: print stock '${pid}' not found in catalog (no fallback).`);
+        throw new Error(`Vogel WebGPU: print stock '${pid}' not found in catalog (no fallback).`);
       }
       return { kind: "print", id: pid };
     }
@@ -1436,7 +1436,7 @@ export class SlangWebGpuDeveloper {
       return stock.is_mono ? { kind: "digital", id: null } : { kind: "paper", id: mediumId };
     }
 
-    throw new Error(`Slang WebGPU: unsupported medium '${mediumId}' (no fallback).`);
+    throw new Error(`Vogel WebGPU: unsupported medium '${mediumId}' (no fallback).`);
   }
 
   async _readSourceLinearRec2020(source, x, y, w, h) {
@@ -1512,19 +1512,19 @@ export class SlangWebGpuDeveloper {
     const stock = this.catalog.stocks[stockId];
     if (!stock) {
       throw new Error(
-        `Slang WebGPU: film stock '${stockId}' is not present in catalog (no fallback to CPU).`,
+        `Vogel WebGPU: film stock '${stockId}' is not present in catalog (no fallback to CPU).`,
       );
     }
     const medium = this._resolveMedium(stock, mediumId);
 
     const t0 = performance.now();
-    report("Developing on Slang WebGPU");
+    report("Developing on Vogel WebGPU");
 
     const { x: roiX, y: roiY, width, height } = region;
     const maxDim = Math.min(this.device.limits.maxTextureDimension2D || 8192, 16384);
     if (width > maxDim || height > maxDim) {
       throw new Error(
-        `Slang WebGPU: frame ${width}x${height} exceeds GPU maxTextureDimension2D (${maxDim}) (no fallback).`,
+        `Vogel WebGPU: frame ${width}x${height} exceeds GPU maxTextureDimension2D (${maxDim}) (no fallback).`,
       );
     }
 
@@ -2301,7 +2301,7 @@ export class SlangWebGpuDeveloper {
     const unalignedBpr = width * bpp;
     const alignedBpr = Math.ceil(unalignedBpr / 256) * 256;
     const readBuf = this.device.createBuffer({
-      label: "SlangReadback",
+      label: "VogelReadback",
       size: alignedBpr * height,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
     });

@@ -1,5 +1,5 @@
-#ifndef FOTUFILM_SLANG_OFX_RENDERER_H
-#define FOTUFILM_SLANG_OFX_RENDERER_H
+#ifndef FOTUFILM_VOGEL_OFX_RENDERER_H
+#define FOTUFILM_VOGEL_OFX_RENDERER_H
 
 #include <cstdint>
 #include <memory>
@@ -9,7 +9,7 @@
 
 namespace fotufilm {
 
-struct SlangOfxRequest {
+struct VogelOfxRequest {
     std::string stockID;
     std::string formatID;
     std::string paperID;
@@ -80,15 +80,15 @@ struct SlangOfxRequest {
     bool fitGamut = false;
 };
 
-/// Per-OFX-instance pure-Slang GPU renderer backed by `FilmCAPI`.
+/// Per-OFX-instance Vogel GPU renderer backed by `FilmCAPI`.
 /// Strict no-fallback contract: every failure returns false with a diagnostic in `errorOut`.
-class __attribute__((visibility("hidden"))) SlangOfxSession {
+class __attribute__((visibility("hidden"))) VogelOfxSession {
 public:
-    SlangOfxSession();
-    ~SlangOfxSession();
+    VogelOfxSession();
+    ~VogelOfxSession();
 
-    SlangOfxSession(const SlangOfxSession &) = delete;
-    SlangOfxSession &operator=(const SlangOfxSession &) = delete;
+    VogelOfxSession(const VogelOfxSession &) = delete;
+    VogelOfxSession &operator=(const VogelOfxSession &) = delete;
 
     static bool isCompiledIn() noexcept;
 
@@ -100,16 +100,16 @@ public:
                      void *dstMtlBuffer,
                      int dstRowBytes,
                      bool waitForCompletion,
-                     const SlangOfxRequest &req,
+                     const VogelOfxRequest &req,
                      std::string &errorOut);
 
-    /// Host-memory OFX render (uploads linear Rec.2020 to Slang Metal GPU, renders, reads back).
+    /// Host-memory OFX render (uploads linear Rec.2020 to Vogel Metal GPU, renders, reads back).
     bool renderCpu(const std::string &resourcesPath,
                    const float *srcPixels,
                    int srcRowBytes,
                    float *dstPixels,
                    int dstRowBytes,
-                   const SlangOfxRequest &req,
+                   const VogelOfxRequest &req,
                    std::string &errorOut);
 
     void purge();
@@ -121,4 +121,4 @@ private:
 
 }  // namespace fotufilm
 
-#endif  // FOTUFILM_SLANG_OFX_RENDERER_H
+#endif  // FOTUFILM_VOGEL_OFX_RENDERER_H

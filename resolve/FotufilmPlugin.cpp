@@ -23,7 +23,7 @@
 #include "openfx/ofxMultiThread.h"
 
 #include "FotufilmBridge.h"
-#include "SlangOfxRenderer.hpp"
+#include "VogelOfxRenderer.hpp"
 #include "WorkingSpace.h"
 
 /// The GPU render extension (ofxGPURender.h), which the vendored headers predate. A host that
@@ -373,7 +373,7 @@ struct Instance {
     OfxParamHandle stage = nullptr;
     OfxParamHandle stageID = nullptr;
     OfxParamHandle renderEngine = nullptr;
-    std::unique_ptr<fotufilm::SlangOfxSession> slang = std::make_unique<fotufilm::SlangOfxSession>();
+    std::unique_ptr<fotufilm::VogelOfxSession> vogel = std::make_unique<fotufilm::VogelOfxSession>();
     /// One boolean per selectable spatial stage, parallel to `gTextureMasks`.
     std::vector<OfxParamHandle> textureStages;
     OfxParamHandle stock = nullptr;
@@ -988,14 +988,14 @@ OfxStatus describeInContext(OfxImageEffectHandle effect) {
             break;
         }
     }
-    // Always define kRenderEngineParam so projects saved with Slang GPU on Apple Silicon
-    // fail explicitly on builds without Slang rather than silently falling back to Halide.
+    // Always define kRenderEngineParam so projects saved with Vogel on Apple Silicon
+    // fail explicitly on builds without Vogel rather than silently falling back to Halide.
     {
         OfxPropertySetHandle engineProps = defineChoice(
             set, kRenderEngineParam, "Render Engine",
-            "Selects the active film rendering engine. When Slang GPU (Metal) is chosen, frames render "
-            "strictly on Slang with no automatic fallback to Halide.",
-            "stageGroup", {"Halide (Metal)", "Slang GPU (Metal)"}, 0);
+            "Selects the active film rendering engine. When Vogel (Metal) is chosen, frames render "
+            "strictly on Vogel with no automatic fallback to Halide.",
+            "stageGroup", {"Halide (Metal)", "Vogel (Metal)"}, 0);
         if (engineProps) {
             gProperty->propSetInt(engineProps, kOfxParamPropAnimates, 0, 0);
             gProperty->propSetInt(engineProps, kOfxParamPropPersistant, 0, 1);
@@ -1352,7 +1352,7 @@ void updateContextControls(Instance *instance, OfxTime time) {
     if (instance->renderEngine) gParameter->paramGetValueAtTime(instance->renderEngine, time, &engineChoice);
     if (instance->renderStatus) {
         if (engineChoice == 1) {
-            gParameter->paramSetValue(instance->renderStatus, "Slang GPU (Metal)");
+            gParameter->paramSetValue(instance->renderStatus, "Vogel (Metal)");
         } else {
             gParameter->paramSetValue(instance->renderStatus,
                 fotufilm_bridge_effective_realtime(parameters) != 0 ? "Realtime" : "Reference");
@@ -2785,46 +2785,46 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
     }
     const bool premultiplied = isPremultiplied(instance->sourceClip);
 
-    // Selectable Render Engine (strict no-fallback when Slang GPU is selected).
+    // Selectable Render Engine (strict no-fallback when Vogel is selected).
     int renderEngineChoice = 0;
     if (instance->renderEngine) {
         gParameter->paramGetValueAtTime(instance->renderEngine, time, &renderEngineChoice);
     }
     if (const char *envEngine = std::getenv("FOTUFILM_OFX_ENGINE"); envEngine && envEngine[0]) {
-        if (std::strcmp(envEngine, "slang") == 0) renderEngineChoice = 1;
+        if (std::strcmp(envEngine, "vogel") == 0) renderEngineChoice = 1;
         else if (std::strcmp(envEngine, "halide") == 0) renderEngineChoice = 0;
     }
     if (renderEngineChoice == 1) {
-        if (!fotufilm::SlangOfxSession::isCompiledIn()) {
+        if (!fotufilm::VogelOfxSession::isCompiledIn()) {
             post(kOfxMessageError, effect,
-                 "Fotufilm Slang GPU engine is not compiled into this OFX build (no fallback to Halide).");
+                 "Fotufilm Vogel engine is not compiled into this OFX build (no fallback to Halide).");
             return kOfxStatFailed;
         }
         if (stage != FOTUFILM_BRIDGE_STAGE_FULL) {
             post(kOfxMessageError, effect,
-                 "Fotufilm Slang GPU engine currently supports only the Full pipeline stage "
+                 "Fotufilm Vogel engine currently supports only the Full pipeline stage "
                  "(no fallback to Halide). Switch Render Engine to Halide for split stages.");
             return kOfxStatFailed;
         }
         if (codeValues) {
             post(kOfxMessageError, effect,
-                 "Fotufilm Slang GPU engine does not support Cineon Log code-value output "
+                 "Fotufilm Vogel engine does not support Cineon Log code-value output "
                  "(no fallback to Halide). Switch Render Engine to Halide for Cineon Log.");
             return kOfxStatFailed;
         }
         if (cameraInput >= 0) {
             post(kOfxMessageError, effect,
-                 "Fotufilm Slang GPU engine does not yet support camera log inputs directly "
+                 "Fotufilm Vogel engine does not yet support camera log inputs directly "
                  "(no fallback to Halide). Convert via CST or switch Render Engine to Halide.");
             return kOfxStatFailed;
         }
         if (processWidth != width) {
             post(kOfxMessageError, effect,
-                 "Fotufilm Slang GPU engine requires square pixels (no fallback to Halide).");
+                 "Fotufilm Vogel engine requires square pixels (no fallback to Halide).");
             return kOfxStatFailed;
         }
 
-        fotufilm::SlangOfxRequest req{};
+        fotufilm::VogelOfxRequest req{};
         if (stock >= 0 && stock < static_cast<int>(gStockIDs.size())) req.stockID = gStockIDs[stock];
         if (format >= 0 && format < static_cast<int>(gFormatIDs.size())) req.formatID = gFormatIDs[format];
         if (paper >= 0 && paper < static_cast<int>(gPaperIDs.size())) req.paperID = gPaperIDs[paper];
@@ -2904,22 +2904,22 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         req.premultiplied = premultiplied;
         req.fitGamut = fotufilm::deliveryLeavesGamut(outputEncoding);
 
-        std::string slangError;
+        std::string vogelError;
         bool ok = false;
         if (hostMetal) {
-            const bool syncWait = std::getenv("FOTUFILM_SLANG_OFX_SYNC") != nullptr;
-            ok = instance->slang->renderMetal(
+            const bool syncWait = std::getenv("FOTUFILM_VOGEL_OFX_SYNC") != nullptr;
+            ok = instance->vogel->renderMetal(
                 gResourcesPath, metalQueue, sourceBuffer, source.rowBytes,
-                outputBuffer, output.rowBytes, syncWait, req, slangError);
+                outputBuffer, output.rowBytes, syncWait, req, vogelError);
         } else {
-            ok = instance->slang->renderCpu(
+            ok = instance->vogel->renderCpu(
                 gResourcesPath,
                 static_cast<const float *>(source.data), source.rowBytes,
                 static_cast<float *>(output.data), output.rowBytes,
-                req, slangError);
+                req, vogelError);
         }
         if (!ok) {
-            post(kOfxMessageError, effect, "Fotufilm Slang GPU render failed: %s", slangError.c_str());
+            post(kOfxMessageError, effect, "Fotufilm Vogel render failed: %s", vogelError.c_str());
             return kOfxStatFailed;
         }
         return kOfxStatOK;
@@ -3620,7 +3620,7 @@ OfxStatus purgeCaches(OfxImageEffectHandle effect) {
     std::lock_guard<std::mutex> held(instance->renderLock);
     std::vector<float>().swap(instance->frame);
     std::vector<float>().swap(instance->decodeScratch);
-    if (instance->slang) instance->slang->purge();
+    if (instance->vogel) instance->vogel->purge();
     fotufilm_bridge_release_staging(instance->bridge);
     {
         // A deferred frame holds this only while it is developing, never while it waits on the

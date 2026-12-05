@@ -96,15 +96,15 @@ class PhotoDocument {
   String? previewSignature;
   int previewEdge = 0;
 
-  // ── Temporary side-by-side Halide vs Slang compare ───────────────────────────────────────
+  // ── Temporary side-by-side Halide vs Vogel compare ───────────────────────────────────────
   ui.Image? compareHalideImage;
-  ui.Image? compareSlangImage;
+  ui.Image? compareVogelImage;
   String? compareSignature;
   int compareEdge = 0;
   double? compareHalideMs;
-  double? compareSlangMs;
+  double? compareVogelMs;
   ui.Image? compareHalideDetailImage;
-  ui.Image? compareSlangDetailImage;
+  ui.Image? compareVogelDetailImage;
   String? compareDetailSignature;
   ui.Rect? compareDetailRegion;
   double? compareDetailScale;

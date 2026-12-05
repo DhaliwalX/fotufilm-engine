@@ -1,6 +1,6 @@
 // Exports a resolved JSON film catalog from a compiled .ffpack using the exact C++
 // AssetPackView, SpectralLUT helpers, and canonical DigitalOutput anchor/gamma math.
-// Consumed by web/src/slang-webgpu-developer.js so Chrome/Safari WebGPU matches C++ Metal.
+// Consumed by web/src/vogel-webgpu-developer.js so Chrome/Safari WebGPU matches C++ Metal.
 
 #include "film/assets/pack_loader.hpp"
 #include "film/assets/spectral.hpp"

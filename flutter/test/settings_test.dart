@@ -44,12 +44,12 @@ void main() {
     expect(settings.get<Map>('lastPhotoExport'), isNull);
   });
 
-  test('renderEngine defaults to halide and persists slang selection', () async {
+  test('renderEngine defaults to halide and persists vogel selection', () async {
     final settings = await _kept({});
     expect(settings.get<String>('renderEngine'), 'halide');
-    settings.set('renderEngine', 'slang');
+    settings.set('renderEngine', 'vogel');
     await settings.flush();
     final again = await AppSettings.load();
-    expect(again.get<String>('renderEngine'), 'slang');
+    expect(again.get<String>('renderEngine'), 'vogel');
   });
 }

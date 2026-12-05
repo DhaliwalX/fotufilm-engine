@@ -1,4 +1,4 @@
-// Temporary side-by-side viewfinder comparison between Halide (left) and Slang GPU (right)
+// Temporary side-by-side viewfinder comparison between Halide (left) and Vogel (right)
 // with an interactive vertical swipe divider.
 import 'dart:math' as math;
 import 'dart:ui' as ui;
@@ -22,7 +22,7 @@ double engineCompareDividerX(EditorModel editor, Rect photoRect, Size viewerSize
   return visible.left + visible.width * editor.engineCompareSplit;
 }
 
-/// Renders Halide on the left and Slang GPU clipped on the right of [dividerX],
+/// Renders Halide on the left and Vogel clipped on the right of [dividerX],
 /// supporting both fitted previews and magnified full-resolution detail regions.
 class EngineCompareCanvas extends StatelessWidget {
   const EngineCompareCanvas({
@@ -48,7 +48,7 @@ class EngineCompareCanvas extends StatelessWidget {
         doc.compareDetailScale == editor.scale &&
         doc.compareDetailRegion != null &&
         doc.compareHalideDetailImage != null &&
-        doc.compareSlangDetailImage != null;
+        doc.compareVogelDetailImage != null;
     final detailRect = hasDetail ? doc.compareDetailRegion!.shift(photoRect.topLeft) : null;
 
     Widget buildSide(ui.Image? preview, ui.Image? detail, {required bool fallbackToImport}) {
@@ -77,14 +77,14 @@ class EngineCompareCanvas extends StatelessWidget {
       Positioned.fill(
         child: ClipRect(
           clipper: _RightOfXClipper(dividerX),
-          child: buildSide(doc.compareSlangImage, doc.compareSlangDetailImage, fallbackToImport: false),
+          child: buildSide(doc.compareVogelImage, doc.compareVogelDetailImage, fallbackToImport: false),
         ),
       ),
     ]);
   }
 }
 
-/// Interactive vertical swipe divider, grab handle, and Halide / Slang GPU corner badges.
+/// Interactive vertical swipe divider, grab handle, and Halide / Vogel corner badges.
 class EngineCompareOverlay extends StatelessWidget {
   const EngineCompareOverlay({
     super.key,
@@ -140,7 +140,7 @@ class EngineCompareOverlay extends StatelessWidget {
           top: visible.top + 12,
           child: IgnorePointer(
             child: _EnginePill(
-              label: labelWithMs('Slang GPU', doc.compareSlangMs),
+              label: labelWithMs('Vogel', doc.compareVogelMs),
               accent: const Color(0xFF38BDF8),
             ),
           ),

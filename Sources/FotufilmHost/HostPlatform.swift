@@ -32,8 +32,8 @@ struct HostPlatform {
     var frames: HostFrameCompositor?
     /// Develops on a GPU; the portable Halide CPU developer is used without one.
     var developer: HostDeveloper?
-    /// Pure-Slang GPU developer, selectable at runtime in Settings with no silent fallback.
-    var slangDeveloper: HostDeveloper?
+    /// Vogel GPU developer, selectable at runtime in Settings with no silent fallback.
+    var vogelDeveloper: HostDeveloper?
     /// Opens movies (`HostVideo.swift`); without it the editor declines them.
     var videoSource: HostVideoSourceFactory?
     /// Writes movies.
@@ -74,8 +74,8 @@ struct HostPlatform {
         var renderEngines: [[String: String]] = [
             ["id": HostRenderEngine.halide.rawValue, "label": developer != nil ? "Halide (Metal)" : "Halide (CPU)"],
         ]
-        if slangDeveloper != nil {
-            renderEngines.append(["id": HostRenderEngine.slang.rawValue, "label": "Slang GPU (Metal)"])
+        if vogelDeveloper != nil {
+            renderEngines.append(["id": HostRenderEngine.vogel.rawValue, "label": "Vogel (Metal)"])
         }
         return [
             "importPath": decoder != nil,
@@ -108,7 +108,7 @@ struct HostPlatform {
             "plugins": plugins?.catalogue.map { ["id": $0.id, "name": $0.name] } ?? [],
             "filmPacks": filmPacks != nil,
             "renderEngines": renderEngines,
-        ].merging(developer == nil && slangDeveloper == nil ? [:] : [
+        ].merging(developer == nil && vogelDeveloper == nil ? [:] : [
             // A GPU developer answers a full preview within a frame or two: the editor may keep
             // full-size previews while an edit moves and refine sooner.
             "previewBudget": ["settleMs": 80, "initialInteractiveEdge": 1200,

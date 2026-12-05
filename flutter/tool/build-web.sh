@@ -21,7 +21,7 @@ done
 
 [[ -f assets/generated/controls.json ]] || tool/prepare.sh
 if [[ -d ../film-engine/build/shaders/wgsl && -x ../film-engine/build/export_web_catalog ]]; then
-  PYTHONDONTWRITEBYTECODE=1 python3 ../tools/sync-web-slang.py
+  PYTHONDONTWRITEBYTECODE=1 python3 ../tools/sync-web-vogel.py
 fi
 "$flutter_tool" build web --wasm --release --base-href "$base"
 (cd ../web && FOTUFILM_BASE="$base" FOTUFILM_ASSETS="$assets" \

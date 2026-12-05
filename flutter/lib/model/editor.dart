@@ -117,12 +117,12 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   NativePresenter? presenter;
   Renderer? renderer;
   String? startupError;
-  /// Active render engine ID (`halide` or `slang`) so detail/preview signatures invalidate on switch.
+  /// Active render engine ID (`halide` or `vogel`) so detail/preview signatures invalidate on switch.
   @override
   String get activeRenderEngine => _activeRenderEngine;
   String _activeRenderEngine = 'halide';
 
-  /// Active engine backend label reported by the host (e.g. `Halide/Metal`, `Slang/Metal`, `Slang/WebGPU`).
+  /// Active engine backend label reported by the host (e.g. `Halide/Metal`, `Vogel/Metal`, `Vogel/WebGPU`).
   String? backendName;
 
   /// Available render engines reported by `capabilities['renderEngines']`.
@@ -224,7 +224,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   bool presetsTab = false;
   bool get autoAdjust => auto.active;
   bool comparing = false;
-  // Temporary side-by-side viewfinder comparison (Halide left, Slang GPU right).
+  // Temporary side-by-side viewfinder comparison (Halide left, Vogel right).
   @override
   bool engineCompare = false;
   double engineCompareSplit = 0.5;
@@ -708,7 +708,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     _set(() => comparing = value);
   }
 
-  /// Temporary toggle for side-by-side swipe comparison between Halide and Slang GPU.
+  /// Temporary toggle for side-by-side swipe comparison between Halide and Vogel.
   void toggleEngineCompare() {
     if (!canCompareEngines || active == null) return;
     _set(() {
@@ -719,7 +719,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     renderer?.schedule();
   }
 
-  /// Moves the vertical swipe split between Halide (left) and Slang GPU (right), 0..1.
+  /// Moves the vertical swipe split between Halide (left) and Vogel (right), 0..1.
   void setEngineCompareSplit(double fraction) {
     final clamped = fraction.clamp(0.0, 1.0);
     if ((engineCompareSplit - clamped).abs() < 1e-4) return;

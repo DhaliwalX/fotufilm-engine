@@ -5,7 +5,7 @@ import {
   validateColorSpace,
 } from './canvas-color.js'
 import { createBackgroundDeveloper } from './background-developer.js'
-import { SlangWebGpuDeveloper } from './slang-webgpu-developer.js'
+import { VogelWebGpuDeveloper } from './vogel-webgpu-developer.js'
 import { loadPerspective } from './perspective.js'
 import { cropSource, frameRenderEdit, stripSource } from './print-frame.js'
 import { loadPrintFrame } from './backend/browser-print-frame.js'
@@ -153,7 +153,7 @@ export class RenderSession {
     this.packs = new Map()
     this.developer = null
     this.renderEngine = 'halide'
-    this.slangDeveloper = null
+    this.vogelDeveloper = null
     this.sources = []
     this.scaledImages = []
     this.scenePacks = new WeakMap()
@@ -162,22 +162,22 @@ export class RenderSession {
     this.lifecycle = new AbortController()
   }
   get backend() {
-    if (this.renderEngine === 'slang') return this.slangDeveloper?.backend || 'slang-webgpu'
+    if (this.renderEngine === 'vogel') return this.vogelDeveloper?.backend || 'vogel-webgpu'
     return this.developer?.backend || 'wasm'
   }
   get backendName() {
-    if (this.renderEngine === 'slang') return this.slangDeveloper?.backendName || 'Slang/WebGPU'
+    if (this.renderEngine === 'vogel') return this.vogelDeveloper?.backendName || 'Vogel/WebGPU'
     return this.developer?.backend === 'webgpu' ? 'Legacy/WebGPU' : 'Legacy/WASM'
   }
   async setRenderEngine(engine) {
-    if (engine !== 'halide' && engine !== 'slang') {
-      throw new Error(`Unknown render engine '${engine}'. Expected 'halide' or 'slang'.`)
+    if (engine !== 'halide' && engine !== 'vogel') {
+      throw new Error(`Unknown render engine '${engine}'. Expected 'halide' or 'vogel'.`)
     }
     return this.enqueue(
       async () => {
-        if (engine === 'slang') {
-          if (!this.slangDeveloper) {
-            this.slangDeveloper = await SlangWebGpuDeveloper.create()
+        if (engine === 'vogel') {
+          if (!this.vogelDeveloper) {
+            this.vogelDeveloper = await VogelWebGpuDeveloper.create()
           }
         }
         this.renderEngine = engine
@@ -560,7 +560,7 @@ export class RenderSession {
     viewport = null,
     // Develops the grey ramp of tone-curve.js as this photograph would develop, for its curve.
     toneCurve = false,
-    // Optional per-request render engine override ('halide' | 'slang') for side-by-side comparison.
+    // Optional per-request render engine override ('halide' | 'vogel') for side-by-side comparison.
     renderEngine = null,
     stale = () => false,
     onProgress = () => {},
@@ -613,27 +613,27 @@ export class RenderSession {
       if (!this.closed && !stale()) onProgress(text)
     }
     const effectiveEngine = renderEngine || this.renderEngine
-    if (effectiveEngine !== 'halide' && effectiveEngine !== 'slang') {
-      throw new Error(`Unknown render engine '${effectiveEngine}'. Expected 'halide' or 'slang'.`)
+    if (effectiveEngine !== 'halide' && effectiveEngine !== 'vogel') {
+      throw new Error(`Unknown render engine '${effectiveEngine}'. Expected 'halide' or 'vogel'.`)
     }
-    const useSlang = effectiveEngine === 'slang'
-    if (useSlang) {
+    const useVogel = effectiveEngine === 'vogel'
+    if (useVogel) {
       if (stage !== null) {
         throw new Error(
-          'Slang WebGPU engine only supports full-pipeline rendering; switch to Legacy in Settings for Pipeline Walk inspection.',
+          'Vogel WebGPU engine only supports full-pipeline rendering; switch to Legacy in Settings for Pipeline Walk inspection.',
         )
       }
       if (negative) {
         throw new Error(
-          'Slang WebGPU engine does not yet support browser scanned-negative printing; switch to Legacy in Settings.',
+          'Vogel WebGPU engine does not yet support browser scanned-negative printing; switch to Legacy in Settings.',
         )
       }
-      if (!this.slangDeveloper) {
-        this.slangDeveloper = await SlangWebGpuDeveloper.create()
+      if (!this.vogelDeveloper) {
+        this.vogelDeveloper = await VogelWebGpuDeveloper.create()
       }
     }
     if (
-      !useSlang &&
+      !useVogel &&
       edit.stock !== null &&
       !this.packs.has(
         `${stock}:${edit.medium || 'default'}:${dynamic ? 'legacy' : edit.halationModel || 'legacy'}:${edit.digitalReference || 'auto-levels'}`,
@@ -645,7 +645,7 @@ export class RenderSession {
           : 'Loading film profile',
       )
     const entry =
-      useSlang || edit.stock === null
+      useVogel || edit.stock === null
         ? null
         : await this.pack(
             stock,
@@ -654,8 +654,8 @@ export class RenderSession {
             edit.digitalReference,
           )
     if (this.closed || stale()) return null
-    if (!useSlang && !entry && !this.developerReady) report('Loading light and color engine')
-    const developer = useSlang
+    if (!useVogel && !entry && !this.developerReady) report('Loading light and color engine')
+    const developer = useVogel
       ? null
       : await this.renderer(
           entry?.pack,
@@ -796,11 +796,11 @@ export class RenderSession {
         if (!meter || stale()) return null
         const meterSource = scene(meter.source)
         const selected = edit.stock === null ? null : stage
-        const slang = useSlang ? this.slangDeveloper : null
-        if (useSlang && !slang) {
-          throw new Error('Slang WebGPU engine is not initialized (no fallback to CPU).')
+        const vogel = useVogel ? this.vogelDeveloper : null
+        if (useVogel && !vogel) {
+          throw new Error('Vogel WebGPU engine is not initialized (no fallback to CPU).')
         }
-        const pack = useSlang
+        const pack = useVogel
           ? null
           : dynamic
           ? parsePack(
@@ -843,18 +843,18 @@ export class RenderSession {
               sceneKelvin,
               report,
             )
-        if (!useSlang && entry && !pack)
+        if (!useVogel && entry && !pack)
           throw new Error('This pipeline stage is unavailable.')
         if (
-          !useSlang &&
+          !useVogel &&
           viewport &&
           !negative &&
           (pack?.screenMeter ||
             (controls.localTone && (controls.highlights || controls.shadows)))
         )
           output.toneGrid = await measuredTone(meterSource, controls)
-        if (!useSlang) developer?.usePack(pack)
-        const slangExtras = useSlang
+        if (!useVogel) developer?.usePack(pack)
+        const vogelExtras = useVogel
           ? {
               profile: edit.profile || {},
               sceneKelvin: sceneKelvin ?? null,
@@ -868,17 +868,17 @@ export class RenderSession {
           // On the photograph's own readings, with grain and regional tone left off, so the
           // ramp shows tone alone.
           const rampControls = { ...controls, grain: 0, localTone: false }
-          const toneGrid = !useSlang && pack?.screenMeter ? await measuredTone(meterSource, rampControls) : null
+          const toneGrid = !useVogel && pack?.screenMeter ? await measuredTone(meterSource, rampControls) : null
           const ramp = toneRamp()
           const rampOutput = { bitDepth: 8, colorSpace, toneGrid }
-          const developed = useSlang
-            ? await slang.develop({
+          const developed = useVogel
+            ? await vogel.develop({
                 source: ramp,
                 stockId: edit.stock,
                 mediumId: edit.medium,
                 digitalReference: edit.digitalReference || 'auto-levels',
                 formatId: edit.format,
-                controls: { ...rampControls, ...slangExtras, unexposedEdge: null },
+                controls: { ...rampControls, ...vogelExtras, unexposedEdge: null },
                 output: rampOutput,
                 report: rendering,
                 stale,
@@ -889,14 +889,14 @@ export class RenderSession {
           if (!developed || stale()) return null
           return { toneCurve: rampCurve(developed.pixels) }
         }
-        const developed = useSlang
-          ? await slang.develop({
+        const developed = useVogel
+          ? await vogel.develop({
               source: film,
               stockId: edit.stock,
               mediumId: edit.medium,
               digitalReference: edit.digitalReference || 'auto-levels',
               formatId: edit.format,
-              controls: { ...controls, ...slangExtras },
+              controls: { ...controls, ...vogelExtras },
               output,
               report: rendering,
               stale,
@@ -916,7 +916,7 @@ export class RenderSession {
             gradeSpace: local.gradeSpace,
           }
           const localOutput =
-            !useSlang && viewport
+            !useVogel && viewport
               ? {
                   ...output,
                   toneGrid:
@@ -929,14 +929,14 @@ export class RenderSession {
               : output
           const selected = showMask
             ? null
-            : useSlang
-              ? await slang.develop({
+            : useVogel
+              ? await vogel.develop({
                   source: film,
                   stockId: edit.stock,
                   mediumId: edit.medium,
                   digitalReference: edit.digitalReference || 'auto-levels',
                   formatId: edit.format,
-                  controls: { ...localControls, ...slangExtras },
+                  controls: { ...localControls, ...vogelExtras },
                   output: localOutput,
                   report: rendering,
                   stale,
@@ -996,7 +996,7 @@ export class RenderSession {
           delta = { peak, gain }
         }
         if (stale()) return null
-        const backend = useSlang ? slang.backendName : (developer?.backend || 'reference')
+        const backend = useVogel ? vogel.backendName : (developer?.backend || 'reference')
         if (bitDepth === 16) {
           const output = await renderPrintFrame16(
             pixels,
@@ -1150,11 +1150,11 @@ export class RenderSession {
     this.lifecycle.abort()
     return this.enqueue(() => {
       this.developer?.dispose()
-      this.slangDeveloper?.dispose()
+      this.vogelDeveloper?.dispose()
       this.sources = []
       this.scaledImages = []
       this.developer = null
-      this.slangDeveloper = null
+      this.vogelDeveloper = null
       this.packs.clear()
     })
   }

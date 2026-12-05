@@ -51,7 +51,7 @@ _metal_device_crop_from_offset
 # uses for "this file only" — but Halide's own codegen path for its runtime .cpp files does not
 # carry that through, so the object still exports it. Same runtime, same reason it belongs here.
 _is_compiled_metallib
-# Pure-Slang GPU engine static library internals (FilmCAPI, film::*, FlatBuffers).
+# Vogel GPU engine static library internals (FilmCAPI, film::*, FlatBuffers).
 # Kept private so the OFX bundle exports only _OfxGetNumberOfPlugins and _OfxGetPlugin.
 _ff_*
 __ZN4film*

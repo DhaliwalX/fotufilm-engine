@@ -36,8 +36,8 @@ class Cancelled extends Error {}
 
 async function prepare() {
   const queryEngine = new URLSearchParams(globalThis.location?.search || "").get("engine");
-  if (queryEngine === "slang" && session.renderEngine !== "slang") {
-    await session.setRenderEngine("slang");
+  if (queryEngine === "vogel" && session.renderEngine !== "vogel") {
+    await session.setRenderEngine("vogel");
   }
   await backend.prepare(session, () => {});
   stocks ??= await backend.loadStocks();
@@ -53,7 +53,7 @@ async function prepare() {
 
 async function setRenderEngine({ engine }) {
   if (!engine) {
-    throw new Error("setRenderEngine requires an 'engine' identifier ('halide' or 'slang').");
+    throw new Error("setRenderEngine requires an 'engine' identifier ('halide' or 'vogel').");
   }
   const result = await session.setRenderEngine(engine);
   shown.clear();
@@ -75,7 +75,7 @@ function capabilities() {
       })),
       renderEngines: [
         { id: "halide", label: "Legacy (WebGPU / WASM)" },
-        { id: "slang", label: "Slang WebGPU" },
+        { id: "vogel", label: "Vogel (WebGPU)" },
       ],
     },
   };

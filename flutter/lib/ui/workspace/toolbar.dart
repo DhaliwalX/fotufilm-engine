@@ -176,8 +176,8 @@ class _ViewGroup extends StatelessWidget {
       if (editor.canCompareEngines) ...[
         const SizedBox(width: Metrics.toolbarGap),
         QuietButton(
-          label: 'Halide | Slang',
-          tooltip: 'Temporary side-by-side Halide vs Slang GPU swipe compare',
+          label: 'Halide | Vogel',
+          tooltip: 'Temporary side-by-side Halide vs Vogel swipe compare',
           selected: editor.engineCompare,
           onPressed: !photo || editor.exporting ? null : editor.toggleEngineCompare,
         ),

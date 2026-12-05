@@ -187,7 +187,7 @@ if(APPLE)
     target_compile_options(FilmCAPI PRIVATE -Wall -Wextra -Wpedantic)
 
     if(FILM_BUILD_TOOLS)
-        # Phase 4: Standalone Pure-Slang GPU CLI & Benchmark Harness
+        # Phase 4: Standalone Vogel GPU CLI & Benchmark Harness
         add_executable(film-cli tools/film_cli.cpp)
         target_link_libraries(film-cli PRIVATE FilmSession)
         target_compile_options(film-cli PRIVATE -Wall -Wextra -Wpedantic)

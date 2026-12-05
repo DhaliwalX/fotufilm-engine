@@ -30,7 +30,7 @@ public final class HostService {
     /// The last develop, kept so panning a zoomed picture only cuts new tiles from it: 8-bit
     /// Display P3, or extended-linear half floats when it was developed for an EDR layer.
     private var developed: DevelopedCacheEntry?
-    /// Per-engine cache so side-by-side Halide vs Slang comparison hits both caches when panning.
+    /// Per-engine cache so side-by-side Halide vs Vogel comparison hits both caches when panning.
     private var developedByEngine: [HostRenderEngine: DevelopedCacheEntry] = [:]
     /// The undeveloped pictures last delivered, least recently used first: the settled preview,
     /// a moving edit's drafts and the detail view each keep theirs.
@@ -89,7 +89,7 @@ public final class HostService {
                                "catalogue": try catalogue()])
         case "setRenderEngine":
             guard let id = parameters["engine"] as? String, !id.isEmpty else {
-                throw HostEngine.Failure(description: "setRenderEngine requires an 'engine' identifier ('halide' or 'slang').")
+                throw HostEngine.Failure(description: "setRenderEngine requires an 'engine' identifier ('halide' or 'vogel').")
             }
             let result = try engine.setRenderEngine(id)
             lock.lock()
@@ -469,12 +469,12 @@ public final class HostService {
         var (width, height) = sizes.output
         var body = (try? JSONSerialization.jsonObject(with: params)) as? [String: Any] ?? [:]
 
-        // Per-request engine override (`"renderEngine": "halide" | "slang"`) passed explicitly
+        // Per-request engine override (`"renderEngine": "halide" | "vogel"`) passed explicitly
         // down to HostEngine without mutating global selectedRenderEngine (W9).
         var engineOverride: HostRenderEngine? = nil
         if let requestedEngine = body["renderEngine"] as? String, !requestedEngine.isEmpty {
             guard let parsed = HostRenderEngine(rawValue: requestedEngine) else {
-                throw HostEngine.Failure(description: "Unknown render engine '\(requestedEngine)'. Expected 'halide' or 'slang'.")
+                throw HostEngine.Failure(description: "Unknown render engine '\(requestedEngine)'. Expected 'halide' or 'vogel'.")
             }
             engineOverride = parsed
         }

@@ -4838,9 +4838,9 @@ int dumpParityFrame(const char *path) {
     return 0;
 }
 
-int runSlangOfxTests(bool benchmarkOnly) {
+int runVogelOfxTests(bool benchmarkOnly) {
     auto fail = [](const char *what) {
-        std::fprintf(stderr, "slang ofx: %s\n", what);
+        std::fprintf(stderr, "vogel ofx: %s\n", what);
         return 1;
     };
 
@@ -4943,11 +4943,11 @@ int runSlangOfxTests(bool benchmarkOnly) {
     };
 
     if (!benchmarkOnly) {
-        std::printf("Slang OFX functional & strict no-fallback checks\n");
+        std::printf("Vogel OFX functional & strict no-fallback checks\n");
         check(optionCount(instance.params, "renderEngine") == 2,
-              "exposes renderEngine choice with Halide and Slang GPU");
-        check(optionIndexContaining("renderEngine", "Slang") == 1,
-              "option 1 of renderEngine is Slang GPU");
+              "exposes renderEngine choice with Halide and Vogel");
+        check(optionIndexContaining("renderEngine", "Vogel") == 1,
+              "option 1 of renderEngine is Vogel");
 
         setChoice(plugin, instanceHandle, instance.params, "renderEngine", 1);
         setChoice(plugin, instanceHandle, instance.params, "stage", FOTUFILM_BRIDGE_STAGE_FULL);
@@ -4980,7 +4980,7 @@ int runSlangOfxTests(bool benchmarkOnly) {
             }
             double mean = sum / (static_cast<double>(w) * h * 3.0);
             check(st == kOfxStatOK && finite && mean > 0.05 && maxVal > 0.2,
-                  (std::string("Slang CPU OFX renders ") + needle + " cleanly").c_str());
+                  (std::string("Vogel CPU OFX renders ") + needle + " cleanly").c_str());
         }
 
 #ifdef __APPLE__
@@ -4988,7 +4988,7 @@ int runSlangOfxTests(bool benchmarkOnly) {
             int idx500t = optionIndexContaining("stock", "500T");
             setChoice(plugin, instanceHandle, instance.params, "stock", std::max(0, idx500t));
             setChoice(plugin, instanceHandle, instance.params, "paper", 0);
-            check(renderOnce(w, h, 0.0) == kOfxStatOK, "Slang CPU baseline frame 0 succeeds");
+            check(renderOnce(w, h, 0.0) == kOfxStatOK, "Vogel CPU baseline frame 0 succeeds");
             std::vector<float> cpuFrame0 = output->pixels;
 
             void *metalIn = HostMetal::buffer(source->pixels.size() * sizeof(float));
@@ -5032,11 +5032,11 @@ int runSlangOfxTests(bool benchmarkOnly) {
             }
             diffCpuMetal /= (static_cast<double>(w) * h * 3.0);
             diffFrame01 /= (static_cast<double>(w) * h * 3.0);
-            std::printf("       Slang Metal vs CPU mean abs diff: %.6f, frame0->1 grain diff: %.6f\n",
+            std::printf("       Vogel Metal vs CPU mean abs diff: %.6f, frame0->1 grain diff: %.6f\n",
                         diffCpuMetal, diffFrame01);
             check(st0 == kOfxStatOK && st1 == kOfxStatOK && finite && diffCpuMetal < 0.015,
-                  "Slang Metal OFX agrees with Slang CPU OFX");
-            check(diffFrame01 > 1e-4, "Slang Metal OFX advances grain across sequential frames");
+                  "Vogel Metal OFX agrees with Vogel CPU OFX");
+            check(diffFrame01 > 1e-4, "Vogel Metal OFX advances grain across sequential frames");
         }
 #endif
 
@@ -5046,13 +5046,13 @@ int runSlangOfxTests(bool benchmarkOnly) {
             setChoice(plugin, instanceHandle, instance.params, "paper", cineonIdx);
             OfxStatus stCineon = renderOnce(w, h, 0.0);
             check(stCineon != kOfxStatOK,
-                  "Slang OFX strictly rejects Cineon Log (no fallback to Halide)");
+                  "Vogel OFX strictly rejects Cineon Log (no fallback to Halide)");
             setChoice(plugin, instanceHandle, instance.params, "paper", 0);
         }
         setChoice(plugin, instanceHandle, instance.params, "stage", 1); // Negative Only
         OfxStatus stSplit = renderOnce(w, h, 0.0);
         check(stSplit != kOfxStatOK,
-              "Slang OFX strictly rejects split pipeline stages (no fallback to Halide)");
+              "Vogel OFX strictly rejects split pipeline stages (no fallback to Halide)");
         setChoice(plugin, instanceHandle, instance.params, "stage", FOTUFILM_BRIDGE_STAGE_FULL);
     } else {
         const char *reqEnv = std::getenv("FOTUFILM_BENCHMARK_4K");
@@ -5067,7 +5067,7 @@ int runSlangOfxTests(bool benchmarkOnly) {
 
         int engineChoice = 0;
         if (const char *eng = std::getenv("FOTUFILM_OFX_ENGINE")) {
-            if (std::strcmp(eng, "slang") == 0) engineChoice = 1;
+            if (std::strcmp(eng, "vogel") == 0) engineChoice = 1;
         }
         setChoice(plugin, instanceHandle, instance.params, "renderEngine", engineChoice);
         setChoice(plugin, instanceHandle, instance.params, "stage", FOTUFILM_BRIDGE_STAGE_FULL);
@@ -5137,7 +5137,7 @@ int runSlangOfxTests(bool benchmarkOnly) {
         }
 #endif
         std::printf("BENCH engine=%s size=%dx%d stock=%s frames=%d synced_median=%.2fms synced_avg=%.2fms synced_p95=%.2fms queued=%.2fms (%.1f fps)\n",
-                    engineChoice == 1 ? "slang" : "halide",
+                    engineChoice == 1 ? "vogel" : "halide",
                     w, h, stockNeedle ? stockNeedle : "default", frames,
                     median, total / frames, p95, queuedMs,
                     queuedMs > 0.0 ? (1000.0 / queuedMs) : (1000.0 / median));
@@ -5156,7 +5156,7 @@ int main(int argc, char **argv) {
     // from this binary's own copy.
     const char *bundle = nullptr;
     const char *parityDump = nullptr;
-    bool slangTest = false;
+    bool vogelTest = false;
     bool benchmarkOnly = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--parity-dump") == 0) {
@@ -5165,14 +5165,14 @@ int main(int argc, char **argv) {
                 return 2;
             }
             parityDump = argv[++i];
-        } else if (std::strcmp(argv[i], "--slang-test") == 0) {
-            slangTest = true;
+        } else if (std::strcmp(argv[i], "--vogel-test") == 0) {
+            vogelTest = true;
         } else if (std::strcmp(argv[i], "--benchmark-only") == 0) {
             benchmarkOnly = true;
         } else if (!bundle && argv[i][0] != '-') {
             bundle = argv[i];
         } else {
-            std::fprintf(stderr, "usage: host-harness [bundle] [--parity-dump <path> | --slang-test | --benchmark-only]\n");
+            std::fprintf(stderr, "usage: host-harness [bundle] [--parity-dump <path> | --vogel-test | --benchmark-only]\n");
             return 2;
         }
     }
@@ -5181,8 +5181,8 @@ int main(int argc, char **argv) {
     // The dump is the whole run: the self-test suite renders hundreds of frames through this same
     // instance machinery, and a mode meant to produce one named frame should not also be a test.
     if (parityDump) return dumpParityFrame(parityDump);
-    if (slangTest) return runSlangOfxTests(false);
-    if (benchmarkOnly) return runSlangOfxTests(true);
+    if (vogelTest) return runVogelOfxTests(false);
+    if (benchmarkOnly) return runVogelOfxTests(true);
 
     testWorkingSpace();
     fotufilm_test::testTranscodeParity(check);

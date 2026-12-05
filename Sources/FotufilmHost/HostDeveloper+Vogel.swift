@@ -1,19 +1,19 @@
-#if canImport(Metal) && FOTUFILM_SLANG_ENABLED
+#if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
 import Foundation
 import Metal
-import CFilmEngineSlang
+import CFilmEngineVogel
 #if canImport(FotufilmCore)
 import FotufilmCore
 #endif
 
-/// Pure-Slang GPU developer backed by `FilmCAPI` on Metal.
+/// Vogel GPU developer backed by `FilmCAPI` on Metal.
 ///
-/// Honors a strict no-fallback contract: whenever the Slang GPU engine is selected, initialization
+/// Honors a strict no-fallback contract: whenever the Vogel engine is selected, initialization
 /// errors, unsupported pipeline modes, missing film/print profiles, or GPU failures throw an
 /// explicit `HostEngine.Failure` instead of silently falling back to Halide or CPU.
-final class SlangMetalDeveloper: HostDeveloper {
-    var kind: String { "slang-metal" }
-    var name: String { "Slang/Metal" }
+final class VogelMetalDeveloper: HostDeveloper {
+    var kind: String { "vogel-metal" }
+    var name: String { "Vogel/Metal" }
 
     private let lock = NSLock()
     private var ctx: ff_context_t?
@@ -59,7 +59,7 @@ final class SlangMetalDeveloper: HostDeveloper {
         }
     }
 
-    /// Initializes the Slang Metal context, mounts `full_catalog.ffpack`, prewarms pipelines, and
+    /// Initializes the Vogel Metal context, mounts `full_catalog.ffpack`, prewarms pipelines, and
     /// creates both still and streaming sessions. Throws immediately on any failure.
     func ensureReady() throws {
         lock.lock()
@@ -76,7 +76,7 @@ final class SlangMetalDeveloper: HostDeveloper {
 
     func canDevelop(width: Int, height: Int, stock: FilmStock, options: FotufilmEngine.Options,
                     exactMath: Bool) -> Bool {
-        // Slang Metal textures support up to 16384 per dimension and single-surface host uploads up to 2 GB (W13).
+        // Vogel Metal textures support up to 16384 per dimension and single-surface host uploads up to 2 GB (W13).
         guard width > 0 && height > 0 && width <= 16384 && height <= 16384 else { return false }
         return Int64(width) * Int64(height) * 16 <= Int64(2) * 1024 * 1024 * 1024
     }
@@ -89,7 +89,7 @@ final class SlangMetalDeveloper: HostDeveloper {
             throw HostEngine.Failure(description: "Cancelled.", cancelled: true)
         }
         guard width > 0 && height > 0, scene.count >= width * height * 4 else {
-            throw HostEngine.Failure(description: "Slang GPU received an invalid \(width)x\(height) scene buffer.")
+            throw HostEngine.Failure(description: "Vogel received an invalid \(width)x\(height) scene buffer.")
         }
 
         // Handle no-film ("Normal") directly without touching Halide.
@@ -102,14 +102,14 @@ final class SlangMetalDeveloper: HostDeveloper {
 
         if options.stage != .full {
             throw HostEngine.Failure(
-                description: "Slang GPU engine only supports full-pipeline rendering; switch to Halide in Settings for Pipeline Walk inspection."
+                description: "Vogel engine only supports full-pipeline rendering; switch to Halide in Settings for Pipeline Walk inspection."
             )
         }
 
         let paper = options.paper(for: stock)
         if paper == .cineonLog {
             throw HostEngine.Failure(
-                description: "Slang GPU engine does not support Cineon Log code-value output yet; switch to Halide in Settings."
+                description: "Vogel engine does not support Cineon Log code-value output yet; switch to Halide in Settings."
             )
         }
 
@@ -117,7 +117,7 @@ final class SlangMetalDeveloper: HostDeveloper {
         defer { lock.unlock() }
         try ensureReadyLocked()
         guard let ctx, let stillSession, let streamSession else {
-            throw HostEngine.Failure(description: "Slang GPU context is unavailable.")
+            throw HostEngine.Failure(description: "Vogel context is unavailable.")
         }
 
         let stockID = try resolveStockIDLocked(for: stock, ctx: ctx)
@@ -465,7 +465,7 @@ final class SlangMetalDeveloper: HostDeveloper {
             }
             guard renderStatus == FF_OK else {
                 throw HostEngine.Failure(
-                    description: "Slang GPU stream render failed: \(Self.lastError(fallback: "status \(renderStatus.rawValue)"))"
+                    description: "Vogel stream render failed: \(Self.lastError(fallback: "status \(renderStatus.rawValue)"))"
                 )
             }
         } else {
@@ -585,7 +585,7 @@ final class SlangMetalDeveloper: HostDeveloper {
             }
             guard renderStatus == FF_OK else {
                 throw HostEngine.Failure(
-                    description: "Slang GPU still render failed: \(Self.lastError(fallback: "status \(renderStatus.rawValue)"))"
+                    description: "Vogel still render failed: \(Self.lastError(fallback: "status \(renderStatus.rawValue)"))"
                 )
             }
         }
@@ -610,7 +610,7 @@ final class SlangMetalDeveloper: HostDeveloper {
         }
         guard readStatus == FF_OK else {
             throw HostEngine.Failure(
-                description: "Slang GPU readback failed: \(Self.lastError(fallback: "status \(readStatus.rawValue)"))"
+                description: "Vogel readback failed: \(Self.lastError(fallback: "status \(readStatus.rawValue)"))"
             )
         }
 
@@ -633,7 +633,7 @@ final class SlangMetalDeveloper: HostDeveloper {
         let paper = options.paper(for: stock)
         if paper == .cineonLog {
             throw HostEngine.Failure(
-                description: "Slang GPU engine does not support Cineon Log scan output yet; switch to Halide in Settings."
+                description: "Vogel engine does not support Cineon Log scan output yet; switch to Halide in Settings."
             )
         }
 
@@ -673,7 +673,7 @@ final class SlangMetalDeveloper: HostDeveloper {
         defer { lock.unlock() }
         try ensureReadyLocked()
         guard let ctx, let stillSession else {
-            throw HostEngine.Failure(description: "Slang GPU context is unavailable.")
+            throw HostEngine.Failure(description: "Vogel context is unavailable.")
         }
 
         let stockID = try resolveStockIDLocked(for: stock, ctx: ctx)
@@ -767,7 +767,7 @@ final class SlangMetalDeveloper: HostDeveloper {
         }
         guard renderStatus == FF_OK else {
             throw HostEngine.Failure(
-                description: "Slang GPU scan print failed: \(Self.lastError(fallback: "status \(renderStatus.rawValue)"))"
+                description: "Vogel scan print failed: \(Self.lastError(fallback: "status \(renderStatus.rawValue)"))"
             )
         }
 
@@ -791,7 +791,7 @@ final class SlangMetalDeveloper: HostDeveloper {
         }
         guard readStatus == FF_OK else {
             throw HostEngine.Failure(
-                description: "Slang GPU scan readback failed: \(Self.lastError(fallback: "status \(readStatus.rawValue)"))"
+                description: "Vogel scan readback failed: \(Self.lastError(fallback: "status \(readStatus.rawValue)"))"
             )
         }
 
@@ -980,12 +980,12 @@ final class SlangMetalDeveloper: HostDeveloper {
 
         guard let shaderDir = Self.locateShaderDirectory() else {
             throw HostEngine.Failure(
-                description: "Slang GPU shaders directory not found (expected compiled Metal shaders under slang/shaders/metal or FOTUFILM_SLANG_SHADERS)."
+                description: "Vogel shaders directory not found (expected compiled Metal shaders under vogel/shaders/metal or FOTUFILM_VOGEL_SHADERS)."
             )
         }
         guard let packPath = Self.locatePackPath() else {
             throw HostEngine.Failure(
-                description: "Slang GPU film catalog pack not found (expected slang/full_catalog.ffpack or FOTUFILM_SLANG_PACK)."
+                description: "Vogel film catalog pack not found (expected vogel/full_catalog.ffpack or FOTUFILM_VOGEL_PACK)."
             )
         }
 
@@ -1003,7 +1003,7 @@ final class SlangMetalDeveloper: HostDeveloper {
         }
         guard createStatus == FF_OK, let createdCtx else {
             throw HostEngine.Failure(
-                description: "Slang GPU context creation failed: \(Self.lastError(fallback: "status \(createStatus.rawValue)"))"
+                description: "Vogel context creation failed: \(Self.lastError(fallback: "status \(createStatus.rawValue)"))"
             )
         }
 
@@ -1012,7 +1012,7 @@ final class SlangMetalDeveloper: HostDeveloper {
             guard priorStatus == FF_OK else {
                 ff_context_destroy(createdCtx)
                 throw HostEngine.Failure(
-                    description: "Slang GPU reflectance prior load failed: \(Self.lastError(fallback: "status \(priorStatus.rawValue)"))"
+                    description: "Vogel reflectance prior load failed: \(Self.lastError(fallback: "status \(priorStatus.rawValue)"))"
                 )
             }
         }
@@ -1021,7 +1021,7 @@ final class SlangMetalDeveloper: HostDeveloper {
         guard warmStatus == FF_OK else {
             ff_context_destroy(createdCtx)
             throw HostEngine.Failure(
-                description: "Slang GPU Metal pipeline prewarm failed: \(Self.lastError(fallback: "status \(warmStatus.rawValue)"))"
+                description: "Vogel Metal pipeline prewarm failed: \(Self.lastError(fallback: "status \(warmStatus.rawValue)"))"
             )
         }
 
@@ -1030,7 +1030,7 @@ final class SlangMetalDeveloper: HostDeveloper {
         guard stillStatus == FF_OK, let still else {
             ff_context_destroy(createdCtx)
             throw HostEngine.Failure(
-                description: "Slang GPU StillSession creation failed: \(Self.lastError(fallback: "status \(stillStatus.rawValue)"))"
+                description: "Vogel StillSession creation failed: \(Self.lastError(fallback: "status \(stillStatus.rawValue)"))"
             )
         }
 
@@ -1040,7 +1040,7 @@ final class SlangMetalDeveloper: HostDeveloper {
             ff_session_still_destroy(still)
             ff_context_destroy(createdCtx)
             throw HostEngine.Failure(
-                description: "Slang GPU StreamSession creation failed: \(Self.lastError(fallback: "status \(streamStatus.rawValue)"))"
+                description: "Vogel StreamSession creation failed: \(Self.lastError(fallback: "status \(streamStatus.rawValue)"))"
             )
         }
 
@@ -1074,7 +1074,7 @@ final class SlangMetalDeveloper: HostDeveloper {
         }
         guard st == FF_OK, let uploaded else {
             throw HostEngine.Failure(
-                description: "Slang GPU upload failed: \(Self.lastError(fallback: "status \(st.rawValue)"))"
+                description: "Vogel upload failed: \(Self.lastError(fallback: "status \(st.rawValue)"))"
             )
         }
         inputSurface = uploaded
@@ -1097,7 +1097,7 @@ final class SlangMetalDeveloper: HostDeveloper {
         let st = ff_surface_create(ctx, UInt32(width), UInt32(height), FF_FMT_RGBA32_FLOAT, usage, &surf)
         guard st == FF_OK, let surf else {
             throw HostEngine.Failure(
-                description: "Slang GPU output surface (\(width)x\(height)) allocation failed: \(Self.lastError(fallback: "status \(st.rawValue)"))"
+                description: "Vogel output surface (\(width)x\(height)) allocation failed: \(Self.lastError(fallback: "status \(st.rawValue)"))"
             )
         }
         outputSurface = surf
@@ -1116,7 +1116,7 @@ final class SlangMetalDeveloper: HostDeveloper {
         let exists = candidate.withCString { ff_pack_has_stock(ctx, $0) }
         guard exists != 0 else {
             throw HostEngine.Failure(
-                description: "Film '\(stock.name)' (\(candidate)) is not in the Slang GPU film pack (no fallback to Halide)."
+                description: "Film '\(stock.name)' (\(candidate)) is not in the Vogel film pack (no fallback to Halide)."
             )
         }
         return candidate
@@ -1168,7 +1168,7 @@ final class SlangMetalDeveloper: HostDeveloper {
             return (FF_MEDIUM_DIRECT_VIEW, nil)
         case .cineonLog:
             throw HostEngine.Failure(
-                description: "Slang GPU engine does not support Cineon Log code-value output yet; switch to Halide in Settings."
+                description: "Vogel engine does not support Cineon Log code-value output yet; switch to Halide in Settings."
             )
         }
     }
@@ -1181,7 +1181,7 @@ final class SlangMetalDeveloper: HostDeveloper {
         let ok = id.withCString { ff_pack_has_print(ctx, $0) }
         guard ok != 0 else {
             throw HostEngine.Failure(
-                description: "Print stock '\(id)' is not present in the Slang GPU film pack (no fallback to Halide)."
+                description: "Print stock '\(id)' is not present in the Vogel film pack (no fallback to Halide)."
             )
         }
         return (FF_MEDIUM_TRANSMISSION_PRINT, id)
@@ -1191,7 +1191,7 @@ final class SlangMetalDeveloper: HostDeveloper {
         let ok = id.withCString { ff_pack_has_paper(ctx, $0) }
         guard ok != 0 else {
             throw HostEngine.Failure(
-                description: "Paper '\(id)' is not present in the Slang GPU film pack (no fallback to Halide)."
+                description: "Paper '\(id)' is not present in the Vogel film pack (no fallback to Halide)."
             )
         }
         return (FF_MEDIUM_REFLECTION_PAPER_COLOR, id)
@@ -1201,7 +1201,7 @@ final class SlangMetalDeveloper: HostDeveloper {
         let ok = id.withCString { ff_pack_has_paper(ctx, $0) }
         guard ok != 0 else {
             throw HostEngine.Failure(
-                description: "Monochrome paper '\(id)' is not present in the Slang GPU film pack (no fallback to Halide)."
+                description: "Monochrome paper '\(id)' is not present in the Vogel film pack (no fallback to Halide)."
             )
         }
         return (FF_MEDIUM_REFLECTION_PAPER_VC, id)
@@ -1326,12 +1326,12 @@ final class SlangMetalDeveloper: HostDeveloper {
     private static func candidateSearchRoots() -> [URL] {
         var roots: [URL] = []
         if let r = Bundle.main.resourceURL { roots.append(r) }
-        if let r = Bundle(for: SlangMetalDeveloper.self).resourceURL { roots.append(r) }
+        if let r = Bundle(for: VogelMetalDeveloper.self).resourceURL { roots.append(r) }
         if let r = Bundle(for: HostEngine.self).resourceURL { roots.append(r) }
 
         // Walk up from the loaded image (dylib or test binary) to support SwiftPM and bundled apps.
         var info = Dl_info()
-        if dladdr(unsafeBitCast(SlangMetalDeveloper.self, to: UnsafeRawPointer.self), &info) != 0,
+        if dladdr(unsafeBitCast(VogelMetalDeveloper.self, to: UnsafeRawPointer.self), &info) != 0,
            let fname = info.dli_fname {
             var dir = URL(fileURLWithPath: String(cString: fname)).deletingLastPathComponent()
             for _ in 0..<8 {
@@ -1356,15 +1356,15 @@ final class SlangMetalDeveloper: HostDeveloper {
 
     static func locateShaderDirectory() -> String? {
         let fm = FileManager.default
-        if let env = ProcessInfo.processInfo.environment["FOTUFILM_SLANG_SHADERS"], !env.isEmpty {
+        if let env = ProcessInfo.processInfo.environment["FOTUFILM_VOGEL_SHADERS"], !env.isEmpty {
             let probe = (env as NSString).appendingPathComponent("upstream_expose.metallib")
             return fm.fileExists(atPath: probe) ? env : nil
         }
         let relativeCandidates = [
-            "slang/shaders/metal",
-            "Resources/slang/shaders/metal",
+            "vogel/shaders/metal",
+            "Resources/vogel/shaders/metal",
             "film-engine/build/shaders/metal",
-            "build/engine/Resources/slang/shaders/metal",
+            "build/engine/Resources/vogel/shaders/metal",
         ]
         for root in candidateSearchRoots() {
             for rel in relativeCandidates {
@@ -1380,14 +1380,14 @@ final class SlangMetalDeveloper: HostDeveloper {
 
     static func locatePackPath() -> String? {
         let fm = FileManager.default
-        if let env = ProcessInfo.processInfo.environment["FOTUFILM_SLANG_PACK"], !env.isEmpty {
+        if let env = ProcessInfo.processInfo.environment["FOTUFILM_VOGEL_PACK"], !env.isEmpty {
             return fm.fileExists(atPath: env) ? env : nil
         }
         let relativeCandidates = [
-            "slang/full_catalog.ffpack",
-            "Resources/slang/full_catalog.ffpack",
+            "vogel/full_catalog.ffpack",
+            "Resources/vogel/full_catalog.ffpack",
             "film-engine/build/assets/full_catalog.ffpack",
-            "build/engine/Resources/slang/full_catalog.ffpack",
+            "build/engine/Resources/vogel/full_catalog.ffpack",
         ]
         for root in candidateSearchRoots() {
             for rel in relativeCandidates {

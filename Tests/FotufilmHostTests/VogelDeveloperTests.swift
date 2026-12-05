@@ -3,8 +3,8 @@ import XCTest
 @testable import FotufilmHost
 import FotufilmCore
 
-final class SlangDeveloperTests: XCTestCase {
-    #if canImport(Metal) && FOTUFILM_SLANG_ENABLED
+final class VogelDeveloperTests: XCTestCase {
+    #if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
     private func makeTestScene(width: Int, height: Int) -> [Float] {
         var rgba = [Float](repeating: 1.0, count: width * height * 4)
         for y in 0..<height {
@@ -21,34 +21,34 @@ final class SlangDeveloperTests: XCTestCase {
         return rgba
     }
 
-    func testCapabilitiesExposeSlangEngine() {
+    func testCapabilitiesExposeVogelEngine() {
         let caps = HostPlatform.current.capabilities
         let engines = caps["renderEngines"] as? [[String: String]] ?? []
         let ids = engines.compactMap { $0["id"] }
         XCTAssertTrue(ids.contains("halide"), "Expected halide in renderEngines: \(ids)")
-        XCTAssertTrue(ids.contains("slang"), "Expected slang in renderEngines: \(ids)")
+        XCTAssertTrue(ids.contains("vogel"), "Expected vogel in renderEngines: \(ids)")
     }
 
-    func testSwitchEngineAndDevelopStocksOnSlangMetal() throws {
+    func testSwitchEngineAndDevelopStocksOnVogelMetal() throws {
         let engine = try HostEngine()
         XCTAssertEqual(engine.renderEngine, .halide)
 
         // Switch via HostService RPC.
-        let switchParams = try JSONSerialization.data(withJSONObject: ["engine": "slang"])
+        let switchParams = try JSONSerialization.data(withJSONObject: ["engine": "vogel"])
         let switchAns = try engine.service.call("setRenderEngine", params: switchParams, payload: nil)
         let switchJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: switchAns.json) as? [String: Any])
-        XCTAssertEqual(switchJSON["renderEngine"] as? String, "slang")
-        XCTAssertEqual(switchJSON["backend"] as? String, "slang-metal")
-        XCTAssertEqual(switchJSON["backendName"] as? String, "Slang/Metal")
-        XCTAssertEqual(engine.renderEngine, .slang)
-        XCTAssertEqual(engine.backend, "slang-metal")
-        XCTAssertEqual(engine.backendName, "Slang/Metal")
+        XCTAssertEqual(switchJSON["renderEngine"] as? String, "vogel")
+        XCTAssertEqual(switchJSON["backend"] as? String, "vogel-metal")
+        XCTAssertEqual(switchJSON["backendName"] as? String, "Vogel/Metal")
+        XCTAssertEqual(engine.renderEngine, .vogel)
+        XCTAssertEqual(engine.backend, "vogel-metal")
+        XCTAssertEqual(engine.backendName, "Vogel/Metal")
 
-        // Verify describe() reports slang-metal and renderEngine=slang.
+        // Verify describe() reports vogel-metal and renderEngine=vogel.
         let descData = Data(engine.describe().utf8)
         let descJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: descData) as? [String: Any])
-        XCTAssertEqual(descJSON["backend"] as? String, "slang-metal")
-        XCTAssertEqual(descJSON["renderEngine"] as? String, "slang")
+        XCTAssertEqual(descJSON["backend"] as? String, "vogel-metal")
+        XCTAssertEqual(descJSON["renderEngine"] as? String, "vogel")
 
         let width = 96, height = 64
         let scene = makeTestScene(width: width, height: height)
@@ -77,7 +77,7 @@ final class SlangDeveloperTests: XCTestCase {
                 )
             }
             let sum = out8.enumerated().filter { $0.offset % 4 != 3 }.reduce(0) { $0 + Int($1.element) }
-            XCTAssertGreaterThan(sum, 1000, "Slang 8-bit output for \(testCase.stockID)/\(testCase.paper) looks blank")
+            XCTAssertGreaterThan(sum, 1000, "Vogel 8-bit output for \(testCase.stockID)/\(testCase.paper) looks blank")
 
             var outF = [Float](repeating: 0, count: width * height * 4)
             try outF.withUnsafeMutableBytes { buf in
@@ -87,7 +87,7 @@ final class SlangDeveloperTests: XCTestCase {
                                 rowBytes: width * 16, capacity: buf.count)
                 )
             }
-            XCTAssertTrue(outF.allSatisfy(\.isFinite), "Non-finite float in Slang output for \(testCase.stockID)")
+            XCTAssertTrue(outF.allSatisfy(\.isFinite), "Non-finite float in Vogel output for \(testCase.stockID)")
             let meanLuma = stride(from: 0, to: outF.count, by: 4).reduce(Float(0)) { $0 + outF[$1 + 1] } / Float(width * height)
             XCTAssertGreaterThan(meanLuma, 0.01, "Linear output for \(testCase.stockID) is near-black")
         }
@@ -132,19 +132,19 @@ final class SlangDeveloperTests: XCTestCase {
         XCTAssertEqual(engine.renderEngine, .halide)
     }
 
-    func testSlangStrictNoFallbackForUnsupportedModes() throws {
+    func testVogelStrictNoFallbackForUnsupportedModes() throws {
         let engine = try HostEngine()
-        try engine.setRenderEngine("slang")
+        try engine.setRenderEngine("vogel")
 
         // Unknown engine must fail explicitly and keep current engine untouched.
         XCTAssertThrowsError(try engine.setRenderEngine("does-not-exist"))
-        XCTAssertEqual(engine.renderEngine, .slang)
+        XCTAssertEqual(engine.renderEngine, .vogel)
 
         let width = 32, height = 32
         let scene = makeTestScene(width: width, height: height)
         let stock = try XCTUnwrap(engine.stock("portra400"))
 
-        // Cineon Log is not supported on Slang -> MUST throw (never silently fall back to Halide).
+        // Cineon Log is not supported on Vogel -> MUST throw (never silently fall back to Halide).
         var cineonOpts = FotufilmEngine.Options()
         cineonOpts.paper = .cineonLog
         var out = [UInt8](repeating: 0, count: width * height * 4)
@@ -174,7 +174,7 @@ final class SlangDeveloperTests: XCTestCase {
 
     func testAllDigitalReferenceStylesOnColorMonoAndReversal() throws {
         let engine = try HostEngine()
-        try engine.setRenderEngine("slang")
+        try engine.setRenderEngine("vogel")
 
         let width = 64, height = 48
         // Use a slightly underexposed test scene so Auto Levels visibly lifts relative to fixed Graded Print.
@@ -248,7 +248,7 @@ final class SlangDeveloperTests: XCTestCase {
 
     func testMonochromeOnCinemaTransmissionPrintsStillAndStream() throws {
         let engine = try HostEngine()
-        try engine.setRenderEngine("slang")
+        try engine.setRenderEngine("vogel")
 
         let width = 64, height = 48
         let scene = makeTestScene(width: width, height: height)
@@ -292,9 +292,9 @@ final class SlangDeveloperTests: XCTestCase {
         }
     }
 
-    func testAllExtendedControlsAffectSlangOutput() throws {
+    func testAllExtendedControlsAffectVogelOutput() throws {
         let engine = try HostEngine()
-        try engine.setRenderEngine("slang")
+        try engine.setRenderEngine("vogel")
 
         let width = 64, height = 48
         let scene = makeTestScene(width: width, height: height)
@@ -498,7 +498,7 @@ final class SlangDeveloperTests: XCTestCase {
 
     func testUnexposedEdgeFilmBorderGateAndCarrier() throws {
         let engine = try HostEngine()
-        try engine.setRenderEngine("slang")
+        try engine.setRenderEngine("vogel")
 
         // Photo with strongly contrasting coloured edges (bright red top, bright blue bottom,
         // bright yellow left, bright cyan right) so any leaked border-pixel extension is unmistakable.
@@ -625,9 +625,9 @@ final class SlangDeveloperTests: XCTestCase {
         XCTAssertGreaterThan(carrierPx.1, rebatePx.1 + 120.0, "Enlarger carrier outside filing edge should block light and print paper white (\(carrierPx) vs rebate \(rebatePx))")
     }
 
-    /// §4.6 + W9 + W11 + W14: Direct Halide-vs-Slang parity assertions across stocks, media,
+    /// §4.6 + W9 + W11 + W14: Direct Halide-vs-Vogel parity assertions across stocks, media,
     /// pre-emulsion scene shaping, print surface isolation, and non-mutating engineOverride.
-    func testHalideVsSlangParityAndAuditWiringFixes() throws {
+    func testHalideVsVogelParityAndAuditWiringFixes() throws {
         let engine = try HostEngine()
         XCTAssertEqual(engine.renderEngine, .halide)
 
@@ -635,7 +635,7 @@ final class SlangDeveloperTests: XCTestCase {
         let scene = makeTestScene(width: width, height: height)
 
         func developPair(_ stockID: String, configure: (inout FotufilmEngine.Options) -> Void)
-            throws -> (halide: [UInt8], slang: [UInt8]) {
+            throws -> (halide: [UInt8], vogel: [UInt8]) {
             let stock = try XCTUnwrap(engine.stock(stockID))
             var opts = FotufilmEngine.Options()
             opts.grainScale = 0
@@ -654,7 +654,7 @@ final class SlangDeveloperTests: XCTestCase {
             try sOut.withUnsafeMutableBytes { buf in
                 try engine.develop(
                     scene, width: width, height: height, film: stock, options: opts,
-                    engineOverride: .slang,
+                    engineOverride: .vogel,
                     into: .init(maxEdge: 0, format: .rgba8DisplayP3, pixels: buf.baseAddress!,
                                 rowBytes: width * 4, capacity: buf.count)
                 )
@@ -675,7 +675,7 @@ final class SlangDeveloperTests: XCTestCase {
             return sum / Double(n * 3)
         }
 
-        // 1. Direct Halide-vs-Slang parity across key stock/medium pairs.
+        // 1. Direct Halide-vs-Vogel parity across key stock/medium pairs.
         let parityCases: [(String, PrintPaper, Double)] = [
             ("vision500t", .vision2383, 14.0),
             ("provia100f", .screen, 14.0),
@@ -688,7 +688,7 @@ final class SlangDeveloperTests: XCTestCase {
                 opts.digitalReference = .gradedPrint
             }
             let diff = mae255(h, s)
-            XCTAssertLessThan(diff, maxMae, "Halide vs Slang MAE for \(stockID)/\(paper) = \(diff)/255")
+            XCTAssertLessThan(diff, maxMae, "Halide vs Vogel MAE for \(stockID)/\(paper) = \(diff)/255")
         }
 
         // 2. W14: Pre-emulsion highlights/shadows/saturation/vibrance match Halide's strong scene response.
@@ -701,11 +701,11 @@ final class SlangDeveloperTests: XCTestCase {
             opts.vibrance = 0.5
         }
         let halideDelta = mae255(hBase, hShaped)
-        let slangDelta = mae255(sBase, sShaped)
-        XCTAssertGreaterThan(slangDelta, halideDelta * 0.55,
-                             "W14: Slang pre-emulsion scene shaping (\(slangDelta)/255) should match Halide strength (\(halideDelta)/255)")
+        let vogelDelta = mae255(sBase, sShaped)
+        XCTAssertGreaterThan(vogelDelta, halideDelta * 0.55,
+                             "W14: Vogel pre-emulsion scene shaping (\(vogelDelta)/255) should match Halide strength (\(halideDelta)/255)")
         XCTAssertLessThan(mae255(hShaped, sShaped), 16.0,
-                          "W14: Shaped Portra 400 Halide vs Slang MAE should stay tightly aligned")
+                          "W14: Shaped Portra 400 Halide vs Vogel MAE should stay tightly aligned")
 
         // 3. W11: PrintSurface applies ONLY on reflection papers; clean != glossy on reflection paper.
         let (_, sScreenClean) = try developPair("portra400") { opts in
@@ -775,7 +775,7 @@ final class SlangDeveloperTests: XCTestCase {
             var out = [Float](repeating: 0, count: scanW * scanH * 4)
             try engine.printScan(
                 width: scanW, height: scanH, stock: portra, options: opts,
-                calibration: cal, engineOverride: .slang,
+                calibration: cal, engineOverride: .vogel,
                 readScan: { rows, dst in
                     scanPixels.withUnsafeBufferPointer {
                         dst.baseAddress!.update(from: $0.baseAddress! + rows.lowerBound * scanW * 4,

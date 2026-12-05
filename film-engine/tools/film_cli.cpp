@@ -256,7 +256,7 @@ std::vector<float> makeChartPixels(std::string_view chartKind, uint32_t w, uint3
 }
 
 void printUsage() {
-    std::cout << "film-cli — Modular Pure-Slang GPU Film Simulation & Scanning Engine\n\n"
+    std::cout << "film-cli — Vogel GPU Film Simulation & Scanning Engine\n\n"
               << "Usage:\n"
               << "  film-cli --pack <file.ffpack> --shaders <dir> [options]\n\n"
               << "Modes & I/O:\n"
