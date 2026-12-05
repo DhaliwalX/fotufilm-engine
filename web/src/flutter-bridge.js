@@ -75,7 +75,7 @@ function capabilities() {
       })),
       renderEngines: [
         { id: "halide", label: "Legacy (WebGPU / WASM)" },
-        { id: "vogel", label: "Vogel (WebGPU)" },
+        { id: "vogel", label: "Vogel (WebGPU, Beta)" },
       ],
     },
   };

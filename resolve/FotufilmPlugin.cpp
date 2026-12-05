@@ -993,9 +993,9 @@ OfxStatus describeInContext(OfxImageEffectHandle effect) {
     {
         OfxPropertySetHandle engineProps = defineChoice(
             set, kRenderEngineParam, "Render Engine",
-            "Selects the active film rendering engine. When Vogel (Metal) is chosen, frames render "
+            "Selects the active film rendering engine. When Vogel (Metal, Beta) is chosen, frames render "
             "strictly on Vogel with no automatic fallback to Halide.",
-            "stageGroup", {"Halide (Metal)", "Vogel (Metal)"}, 0);
+            "stageGroup", {"Halide (Metal)", "Vogel (Metal, Beta)"}, 0);
         if (engineProps) {
             gProperty->propSetInt(engineProps, kOfxParamPropAnimates, 0, 0);
             gProperty->propSetInt(engineProps, kOfxParamPropPersistant, 0, 1);
@@ -1352,7 +1352,7 @@ void updateContextControls(Instance *instance, OfxTime time) {
     if (instance->renderEngine) gParameter->paramGetValueAtTime(instance->renderEngine, time, &engineChoice);
     if (instance->renderStatus) {
         if (engineChoice == 1) {
-            gParameter->paramSetValue(instance->renderStatus, "Vogel (Metal)");
+            gParameter->paramSetValue(instance->renderStatus, "Vogel (Metal, Beta)");
         } else {
             gParameter->paramSetValue(instance->renderStatus,
                 fotufilm_bridge_effective_realtime(parameters) != 0 ? "Realtime" : "Reference");

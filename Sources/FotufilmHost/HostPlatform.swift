@@ -75,7 +75,7 @@ struct HostPlatform {
             ["id": HostRenderEngine.halide.rawValue, "label": developer != nil ? "Halide (Metal)" : "Halide (CPU)"],
         ]
         if vogelDeveloper != nil {
-            renderEngines.append(["id": HostRenderEngine.vogel.rawValue, "label": "Vogel (Metal)"])
+            renderEngines.append(["id": HostRenderEngine.vogel.rawValue, "label": "Vogel (Metal, Beta)"])
         }
         return [
             "importPath": decoder != nil,

@@ -140,7 +140,7 @@ class EngineCompareOverlay extends StatelessWidget {
           top: visible.top + 12,
           child: IgnorePointer(
             child: _EnginePill(
-              label: labelWithMs('Vogel', doc.compareVogelMs),
+              label: labelWithMs('Vogel (Beta)', doc.compareVogelMs),
               accent: const Color(0xFF38BDF8),
             ),
           ),
