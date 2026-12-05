@@ -181,7 +181,7 @@ public struct LensCorrection: Equatable, Sendable, Codable {
 
     /// One warp per colour plane, which is how a file that carries its own correction states it.
     ///
-    /// This replaces `distortion` and `lateralChroma` rather than joining them, because each plane's
+    /// This is its own geometry rather than a distortion and a chroma term, because each plane's
     /// factor is measured against the *original* radius rather than against green's corrected one.
     /// Composing the two models instead would mean dividing one polynomial by another, and the
     /// result would no longer be a polynomial.
@@ -273,65 +273,138 @@ public struct LensCorrection: Equatable, Sendable, Codable {
         }
     }
 
-    public var distortion: Distortion = .none
-    public var vignetting: Vignetting = .none
-    public var lateralChroma: LateralChroma = .none
-    /// Set when the correction came from a file's own warp, in which case it says where all three
-    /// planes read from and `distortion` and `lateralChroma` are left alone.
-    public var planeWarp: PlaneWarp? = nil
+    /// A radial scale for all planes at equally spaced radii from 0 to 1, linear between them, which
+    /// is how a camera records its curve.
+    public struct RadialTable: Equatable, Sendable, Codable {
+        /// At least two, the first at the centre and the last at the corner.
+        public let factors: [Float]
 
+        public init(_ factors: [Float]) {
+            precondition(factors.count >= 2, "A radial table needs a factor at each end")
+            self.factors = factors
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.singleValueContainer()
+            let factors = try container.decode([Float].self)
+            guard factors.count >= 2 else {
+                throw DecodingError.dataCorruptedError(
+                    in: container, debugDescription: "A radial table needs two factors or more")
+            }
+            self.factors = factors
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.singleValueContainer()
+            try container.encode(factors)
+        }
+
+        public var isIdentity: Bool { factors.allSatisfy { $0 == 1 } }
+
+        public func factor(_ r: Float) -> Float {
+            let at = min(max(r, 0), 1) * Float(factors.count - 1)
+            let low = min(Int(at), factors.count - 2)
+            return factors[low] + (factors[low + 1] - factors[low]) * (at - Float(low))
+        }
+
+        public func scaled(by fraction: Float) -> RadialTable {
+            RadialTable(factors.map { 1 + ($0 - 1) * fraction })
+        }
+    }
+
+    /// Where each plane's light fell: one model, with everything it needs.
+    public enum Geometry: Equatable, Sendable, Codable {
+        /// Calibrated curves: distortion moves the planes together and the chroma terms then part
+        /// them.
+        case polynomial(distortion: Distortion, lateralChroma: LateralChroma)
+        /// A file's own warp. Each plane's factor is measured against the original radius.
+        case planeWarp(PlaneWarp)
+        /// A camera's recorded curve.
+        case radialTable(RadialTable)
+
+        public static let none = Geometry.polynomial(distortion: .none, lateralChroma: .none)
+
+        public var isIdentity: Bool {
+            switch self {
+            case .polynomial(let distortion, let lateralChroma):
+                return distortion.isIdentity && lateralChroma.isIdentity
+            case .planeWarp(let warp):
+                return warp.isIdentity
+            case .radialTable(let table):
+                return table.isIdentity
+            }
+        }
+
+        /// Where each plane reads from, given the radius that plane has already arrived at.
+        ///
+        /// Taking three radii rather than one is what lets corrections compose: a stage after
+        /// another is asked about the radii the stage before it reached, not about the radius the
+        /// pixel started at.
+        public func sourceRadii(red: Float, green: Float, blue: Float)
+            -> (red: Float, green: Float, blue: Float) {
+            switch self {
+            case .polynomial(let distortion, let lateralChroma):
+                let moved = (red: distortion.sourceRadius(red),
+                             green: distortion.sourceRadius(green),
+                             blue: distortion.sourceRadius(blue))
+                return (lateralChroma.sourceRadii(moved.red).red, moved.green,
+                        lateralChroma.sourceRadii(moved.blue).blue)
+            case .planeWarp(let warp):
+                return (red * warp.red.factor(red), green * warp.green.factor(green),
+                        blue * warp.blue.factor(blue))
+            case .radialTable(let table):
+                return (red * table.factor(red), green * table.factor(green),
+                        blue * table.factor(blue))
+            }
+        }
+
+        public func scaled(by fraction: Float) -> Geometry {
+            switch self {
+            case .polynomial(let distortion, let lateralChroma):
+                return .polynomial(distortion: distortion.scaled(by: fraction),
+                                   lateralChroma: lateralChroma.scaled(by: fraction))
+            case .planeWarp(let warp):
+                return .planeWarp(warp.scaled(by: fraction))
+            case .radialTable(let table):
+                return .radialTable(table.scaled(by: fraction))
+            }
+        }
+    }
+
+    public var geometry: Geometry
+    public var vignetting: Vignetting
+
+    public init(geometry: Geometry, vignetting: Vignetting = .none) {
+        self.geometry = geometry
+        self.vignetting = vignetting
+    }
+
+    /// A correction from calibrated curves.
     public init(distortion: Distortion = .none,
                 vignetting: Vignetting = .none,
-                lateralChroma: LateralChroma = .none,
-                planeWarp: PlaneWarp? = nil) {
-        self.distortion = distortion
-        self.vignetting = vignetting
-        self.lateralChroma = lateralChroma
-        self.planeWarp = planeWarp
+                lateralChroma: LateralChroma = .none) {
+        self.init(geometry: .polynomial(distortion: distortion, lateralChroma: lateralChroma),
+                  vignetting: vignetting)
     }
 
     public static let none = LensCorrection()
 
     /// Whether applying this correction leaves the image unchanged.
     public var isIdentity: Bool {
-        distortion.isIdentity && vignetting.isIdentity
-            && lateralChroma.isIdentity && (planeWarp?.isIdentity ?? true)
+        geometry.isIdentity && vignetting.isIdentity
     }
 
     public func scaled(by fraction: Float) -> LensCorrection {
-        LensCorrection(distortion: distortion.scaled(by: fraction),
-                       vignetting: vignetting.scaled(by: fraction),
-                       lateralChroma: lateralChroma.scaled(by: fraction),
-                       planeWarp: planeWarp?.scaled(by: fraction))
+        LensCorrection(geometry: geometry.scaled(by: fraction),
+                       vignetting: vignetting.scaled(by: fraction))
     }
 
     /// Where each channel's light for corrected radius `r` came from, and what the picture there has
     /// to be multiplied by.
-    ///
-    /// A plane warp answers for all three at once. Otherwise distortion moves the channels together
-    /// and the chroma terms then part them.
     public func sample(atRadius r: Float)
         -> (red: Float, green: Float, blue: Float, gain: Float) {
-        let moved = sourceRadii(red: r, green: r, blue: r)
+        let moved = geometry.sourceRadii(red: r, green: r, blue: r)
         return (moved.red, moved.green, moved.blue, vignetting.gain(r))
-    }
-
-    /// Where each plane reads from, given the radius that plane has already arrived at.
-    ///
-    /// Taking three radii rather than one is what lets these compose: a stage after another is asked
-    /// about the radii the stage before it reached, not about the radius the pixel started at.
-    public func sourceRadii(red: Float, green: Float, blue: Float)
-        -> (red: Float, green: Float, blue: Float) {
-        if let planeWarp {
-            return (red * planeWarp.red.factor(red),
-                    green * planeWarp.green.factor(green),
-                    blue * planeWarp.blue.factor(blue))
-        }
-        let moved = (red: distortion.sourceRadius(red),
-                     green: distortion.sourceRadius(green),
-                     blue: distortion.sourceRadius(blue))
-        return (lateralChroma.sourceRadii(moved.red).red, moved.green,
-                lateralChroma.sourceRadii(moved.blue).blue)
     }
 }
 
@@ -358,7 +431,7 @@ public struct LensCorrectionStack: Equatable, Sendable {
             // Each stage is asked about the radius the stage before it arrived at, which is what
             // makes the composition exact rather than an approximation of two curves added together.
             gain *= stage.vignetting.gain(green)
-            let moved = stage.sourceRadii(red: red, green: green, blue: blue)
+            let moved = stage.geometry.sourceRadii(red: red, green: green, blue: blue)
             red = moved.red
             green = moved.green
             blue = moved.blue

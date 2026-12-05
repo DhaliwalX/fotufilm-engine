@@ -84,8 +84,9 @@ public enum DNGOpcodes {
         // the default crop inside it. Both radii are normalized to their own half-diagonal, so the
         // polynomials have to be re-expressed against the smaller frame.
         let scale = file.deliveredRadiusScale(in: directory, deliveredSize: deliveredSize)
-        var correction = LensCorrection(vignetting: vignetting.rescalingRadius(by: scale))
-        correction.planeWarp = warp?.rescalingRadius(by: scale)
+        let geometry = warp.map { LensCorrection.Geometry.planeWarp($0.rescalingRadius(by: scale)) }
+        let correction = LensCorrection(geometry: geometry ?? LensCorrection.Geometry.none,
+                                        vignetting: vignetting.rescalingRadius(by: scale))
         guard !correction.isIdentity else { return nil }
         return Embedded(correction: correction, hasGeometry: warp != nil,
                         hasVignetting: !vignetting.isIdentity, declined: declined)
