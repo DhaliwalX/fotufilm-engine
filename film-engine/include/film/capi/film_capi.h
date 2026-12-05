@@ -44,7 +44,8 @@ typedef enum ff_pixel_format {
     FF_FMT_RGBA32_FLOAT  = 3, /* ExposureField / Scientific mastering density */
     FF_FMT_RGBA8_UNORM   = 4, /* Core baseline compute & fragment delivery */
     FF_FMT_BGRA8_UNORM   = 5, /* Fragment render-target delivery */
-    FF_FMT_RGB10A2_UNORM = 6  /* Fragment render-target 10-bit delivery */
+    FF_FMT_RGB10A2_UNORM = 6, /* Fragment render-target 10-bit delivery */
+    FF_FMT_RGBA16_UNORM  = 7  /* Fragment render-target 16-bit unorm delivery */
 } ff_pixel_format_t;
 
 typedef enum ff_surface_usage {
@@ -400,6 +401,10 @@ void ff_stream_desc_init_default(ff_stream_desc_t* desc);
 
 /* Context & Pack Lifecycle */
 ff_status_t ff_context_create(const ff_context_desc_t* desc, ff_context_t* out_ctx);
+ff_status_t ff_context_create_metal(const ff_context_desc_t* desc,
+                                    void* external_mtl_device,
+                                    void* external_mtl_queue,
+                                    ff_context_t* out_ctx);
 void        ff_context_destroy(ff_context_t ctx);
 ff_status_t ff_context_prewarm_pipelines(ff_context_t ctx,
                                          const char* binary_archive_path,
@@ -435,6 +440,7 @@ ff_status_t ff_surface_readback_host(ff_context_t ctx,
 ff_status_t ff_session_still_create(ff_context_t ctx,
                                     uint32_t max_proxy_edge,
                                     ff_session_still_t* out_session);
+void        ff_session_still_invalidate_cache(ff_session_still_t session);
 void        ff_session_still_destroy(ff_session_still_t session);
 ff_status_t ff_still_render(ff_session_still_t session,
                             ff_surface_t input_surface,

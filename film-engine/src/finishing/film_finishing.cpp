@@ -31,7 +31,7 @@ GpuRenderPipelineHandle FilmFinishingPipeline::getOrCreatePipeline(PixelFormat f
 bool FilmFinishingPipeline::initPipelines(bool fail_on_archive_miss) {
     bool ok = true;
     for (PixelFormat fmt : {PixelFormat::RGBA8Unorm, PixelFormat::BGRA8Unorm,
-                            PixelFormat::RGB10A2Unorm, PixelFormat::RGBA16Float}) {
+                            PixelFormat::RGB10A2Unorm, PixelFormat::RGBA16Unorm, PixelFormat::RGBA16Float}) {
         ok &= getOrCreatePipeline(fmt, fail_on_archive_miss).valid();
     }
     return ok;
@@ -88,19 +88,14 @@ bool FilmFinishingPipeline::apply(GpuTextureHandle display_in,
     params.roi_x               = roi_x;
     params.roi_y               = roi_y;
 
-    auto ubo = device_.createBuffer({sizeof(params), BufferUsage::Uniform | BufferUsage::CopyDst, "PrintFinishUBO"});
-    if (!ubo.valid()) return false;
-    device_.uploadBuffer(ubo, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&params), sizeof(params)));
-
     DispatchStats st{};
     bool ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
-        BufferBinding bufs[1] = {{ubo, 0}};
+        BufferBinding bufs[1] = {BufferBinding::inlineBytes(&params, sizeof(params))};
         TextureBinding texs[1] = {{display_in}};
         enc.drawFullscreenFragment(pso, display_out, {bufs, texs, {}});
     }, &st);
 
     if (out_gpu_ms) *out_gpu_ms = st.gpu_ms;
-    device_.destroyBuffer(ubo);
     return ok;
 }
 

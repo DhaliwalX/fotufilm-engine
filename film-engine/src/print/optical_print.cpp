@@ -335,6 +335,12 @@ OpticalPrintPipeline::OpticalPrintPipeline(IGpuDevice& device,
     , pool_(pool)
 {}
 
+OpticalPrintPipeline::~OpticalPrintPipeline() {
+    if (stats_hist_buf_.valid()) {
+        device_.destroyBuffer(stats_hist_buf_);
+    }
+}
+
 GpuRenderPipelineHandle OpticalPrintPipeline::getOrCreateRenderPipeline(const std::string& fs_stem,
                                                                         const std::string& fs_entry,
                                                                         PixelFormat fmt,
@@ -369,7 +375,7 @@ bool OpticalPrintPipeline::initPipelines(bool fail_on_archive_miss) {
               pso_linear_sum_.valid() && pso_print_develop_u16_.valid() && pso_blur_.valid() &&
               pso_dv_linear_.valid() && pso_dv_mono_linear_.valid() &&
               pso_print_display_linear_.valid() && pso_print_display_mono_linear_.valid() && pso_effects_.valid();
-    for (PixelFormat fmt : {PixelFormat::RGBA8Unorm, PixelFormat::RGBA16Float}) {
+    for (PixelFormat fmt : {PixelFormat::RGBA8Unorm, PixelFormat::RGBA16Unorm, PixelFormat::RGBA16Float}) {
         ok &= getOrCreateRenderPipeline("fused_print_display_frag",      "fusedPrintDisplayFrag",     fmt, fail_on_archive_miss).valid();
         ok &= getOrCreateRenderPipeline("fused_print_display_mono_frag", "fusedPrintDisplayMonoFrag", fmt, fail_on_archive_miss).valid();
         ok &= getOrCreateRenderPipeline("fused_direct_view_frag",        "fusedDirectViewFrag",       fmt, fail_on_archive_miss).valid();
@@ -598,30 +604,29 @@ bool OpticalPrintPipeline::computeFilmStats(const DevelopedFilm& film,
     params.bin_min_d = isMono ? -0.34f : film.encoding.bias_d;
     params.bin_max_d = isMono ?  4.76f : (film.encoding.bias_d + film.encoding.span_d);
 
-    auto ubo = uploadPod(device_, params, "FilmStatsUBO");
     constexpr size_t kHistUints = 4 * 256 + 1;
-    std::vector<uint32_t> zeros(kHistUints, 0u);
-    auto histBuf = device_.createBuffer({kHistUints * sizeof(uint32_t),
-                                         BufferUsage::Storage | BufferUsage::CopyDst | BufferUsage::CopySrc,
-                                         "FilmStatsHist"});
-    device_.uploadBuffer(histBuf, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(zeros.data()),
-                                                           zeros.size() * sizeof(uint32_t)));
+    constexpr uint64_t kHistBytes = kHistUints * sizeof(uint32_t);
+    if (!stats_hist_buf_.valid()) {
+        stats_hist_buf_ = device_.createBuffer({kHistBytes,
+                                                BufferUsage::Storage | BufferUsage::CopyDst | BufferUsage::CopySrc,
+                                                "FilmStatsHist"});
+        if (!stats_hist_buf_.valid()) return false;
+    }
 
     auto pso = isMono ? pso_stats_mono_ : pso_stats_u16_;
 
     bool ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
-        BufferBinding bufs[2] = {{ubo, 0}, {histBuf, 0}};
+        enc.clearBuffer(stats_hist_buf_, 0, kHistBytes);
+        BufferBinding bufs[2] = {BufferBinding::inlineBytes(&params, sizeof(params)), {stats_hist_buf_, 0}};
         TextureBinding texs[1] = {{tex}};
         enc.dispatchCompute(pso, {bufs, texs, {}}, td.width, td.height, 1, 16, 16, 1);
     });
 
-    std::vector<uint32_t> raw(kHistUints, 0u);
+    std::array<uint32_t, kHistUints> raw{};
     if (ok) {
-        ok = device_.readbackBuffer(histBuf, std::span<uint8_t>(reinterpret_cast<uint8_t*>(raw.data()),
-                                                                raw.size() * sizeof(uint32_t)));
+        ok = device_.readbackBuffer(stats_hist_buf_, std::span<uint8_t>(reinterpret_cast<uint8_t*>(raw.data()),
+                                                                        kHistBytes));
     }
-    device_.destroyBuffer(ubo);
-    device_.destroyBuffer(histBuf);
     if (!ok) return false;
 
     std::array<std::array<uint32_t, 256>, 4> hist{};
@@ -690,9 +695,6 @@ PrintRenderResult OpticalPrintPipeline::renderTransmissionPrintFast(const Develo
 
     float lhMin = -1.5f, lhMax = 1.5f;
     auto hdTable = buildCurveTable256(printStock->hd_curves, lhMin, lhMax);
-    auto bufHd = device_.createBuffer({hdTable.size() * sizeof(Float4), BufferUsage::Storage | BufferUsage::CopyDst, "PrintHd256"});
-    device_.uploadBuffer(bufHd, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(hdTable.data()),
-                                                         hdTable.size() * sizeof(Float4)));
 
     auto silverAttn = SpectralLUTCache::computeSilverReceiverAttenuation(*source_film.material,
                                                                          printStock->spectral_sensitivities,
@@ -732,26 +734,26 @@ PrintRenderResult OpticalPrintPipeline::renderTransmissionPrintFast(const Develo
     fp.grade   = makeOutputGradeGPU(cfg.grade);
     fp.display = makeDisplayParamsGPU(cfg.display, roi_x, roi_y);
 
-    auto ubo = uploadPod(device_, fp, "FusedPrintUBO");
     double gpuMs = 0.0;
+    const BufferBinding hdBind = BufferBinding::inlineBytes(hdTable.data(),
+                                                            static_cast<uint32_t>(hdTable.size() * sizeof(Float4)));
 
     if (!effects.isActive()) {
         std::string fsStem  = isMonoR32F ? "fused_print_display_mono_frag" : "fused_print_display_frag";
         std::string fsEntry = isMonoR32F ? "fusedPrintDisplayMonoFrag"     : "fusedPrintDisplayFrag";
         auto pso = getOrCreateRenderPipeline(fsStem, fsEntry, outDesc.format, false);
         if (!pso.valid()) {
-            device_.destroyBuffer(ubo);
-            device_.destroyBuffer(bufHd);
             return res;
         }
         DispatchStats st{};
         res.ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
-            BufferBinding bufs[2] = {{ubo, 0}, {bufHd, 0}};
+            BufferBinding bufs[2] = {BufferBinding::inlineBytes(&fp, sizeof(fp)), hdBind};
             TextureBinding texs[3] = {{srcTex}, {lutFilmToRecv}, {lutPrintToXYZ}};
             enc.drawFullscreenFragment(pso, out_display_tex, {bufs, texs, {}});
         }, &st);
         gpuMs = st.gpu_ms;
     } else {
+        auto ubo = uploadPod(device_, fp, "FusedPrintUBO");
         auto linPso = isMonoR32F ? pso_print_display_mono_linear_ : pso_print_display_linear_;
         res.ok = runEffectsDelivery(
             srcTex, out_display_tex, linPso,
@@ -761,16 +763,15 @@ PrintRenderResult OpticalPrintPipeline::renderTransmissionPrintFast(const Develo
                 device_.uploadBuffer(ubo, {reinterpret_cast<const uint8_t*>(&fp), sizeof(fp)});
             },
             [&](IGpuCommandEncoder& enc, GpuTextureHandle devIn, GpuTextureHandle linOut, uint32_t w, uint32_t h) {
-                BufferBinding bL[2] = {{ubo, 0}, {bufHd, 0}};
+                BufferBinding bL[2] = {{ubo, 0}, hdBind};
                 TextureBinding tL[4] = {{devIn}, {lutFilmToRecv}, {lutPrintToXYZ}, {linOut}};
                 enc.dispatchCompute(linPso, {bL, tL, {}}, w, h, 1, 16, 16, 1);
             },
             effects, cfg.display, full_w, full_h, roi_x, roi_y, dev_apron_x, dev_apron_y, gpuMs);
+        device_.destroyBuffer(ubo);
     }
 
     res.gpu_ms = gpuMs;
-    device_.destroyBuffer(ubo);
-    device_.destroyBuffer(bufHd);
     return res;
 }
 
@@ -1043,7 +1044,6 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperColorFast(const Dev
         return res;
     }
 
-    auto paperMat = buildReflectionPaperMaterial(*paper);
     std::array<Spectrum81, 3> paperSens = {
         paper->components[0].spectral_sensitivities[0],
         paper->components[0].spectral_sensitivities[1],
@@ -1058,11 +1058,27 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperColorFast(const Dev
     Spectrum81 enlargerLamp = planckianIlluminantNorm(cfg.enlarger_kelvin);
     Spectrum81 viewLamp     = viewingLampForKelvin(cfg.viewing_kelvin);
 
-    // Anchor source film nominal mid-grey onto achromatic 18% grey on RA-4 paper (fixes neutral default cast!)
+    uint64_t calKey = fnv1a(&source_film.material->content_hash, sizeof(source_film.material->content_hash), 0x8A41C0DEull);
+    calKey = fnv1a(cfg.paper_id.data(), cfg.paper_id.size(), calKey);
+    calKey = fnv1a(&cfg.enlarger_kelvin, sizeof(cfg.enlarger_kelvin), calKey);
+    calKey = fnv1a(&cfg.viewing_kelvin, sizeof(cfg.viewing_kelvin), calKey);
+    calKey = fnv1a(&cfg.callier_blend, sizeof(cfg.callier_blend), calKey);
+
+    std::shared_ptr<FilmMaterial> paperMat;
+    std::array<float, 3> ra4BaseTiming{};
     float paperMidLogH = 0.0f;
-    auto ra4BaseTiming = computeSourceToRa4TimingOffset(*source_film.material, *paperMat, paperCurves, paperSens,
-                                                        enlargerLamp, viewLamp, cfg.callier_blend,
-                                                        paper->curves_are_status_a, &paperMidLogH);
+    if (auto it = ra4_cal_cache_.find(calKey); it != ra4_cal_cache_.end()) {
+        paperMat      = it->second.paper_mat;
+        ra4BaseTiming = it->second.base_timing;
+        paperMidLogH  = it->second.paper_mid_logh;
+    } else {
+        paperMat = buildReflectionPaperMaterial(*paper);
+        ra4BaseTiming = computeSourceToRa4TimingOffset(*source_film.material, *paperMat, paperCurves, paperSens,
+                                                       enlargerLamp, viewLamp, cfg.callier_blend,
+                                                       paper->curves_are_status_a, &paperMidLogH);
+        if (ra4_cal_cache_.size() >= 64) ra4_cal_cache_.clear();
+        ra4_cal_cache_.emplace(calKey, CachedRa4Calibration{paperMat, ra4BaseTiming, paperMidLogH});
+    }
     auto lutFilmToRecv = lut_cache_.getOrBuildFilmToReceiverLUT(*source_film.material, paperSens, enlargerLamp,
                                                                 ra4BaseTiming, cfg.callier_blend);
     if (!lutFilmToRecv.valid()) return res;
@@ -1073,9 +1089,6 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperColorFast(const Dev
 
     float lhMin = -3.0f, lhMax = 3.0f;
     auto hdTable = buildCurveTable256(paperCurves, lhMin, lhMax);
-    auto bufHd = device_.createBuffer({hdTable.size() * sizeof(Float4), BufferUsage::Storage | BufferUsage::CopyDst, "Ra4Hd256"});
-    device_.uploadBuffer(bufHd, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(hdTable.data()),
-                                                         hdTable.size() * sizeof(Float4)));
 
     auto silverAttn = SpectralLUTCache::computeSilverReceiverAttenuation(*source_film.material, paperSens,
                                                                          enlargerLamp, cfg.callier_blend);
@@ -1114,26 +1127,26 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperColorFast(const Dev
     fp.grade   = makeOutputGradeGPU(cfg.grade);
     fp.display = makeDisplayParamsGPU(cfg.display, roi_x, roi_y);
 
-    auto ubo = uploadPod(device_, fp, "Ra4PrintUBO");
     double gpuMs = 0.0;
+    const BufferBinding hdBind = BufferBinding::inlineBytes(hdTable.data(),
+                                                            static_cast<uint32_t>(hdTable.size() * sizeof(Float4)));
 
     if (!effects.isActive()) {
         std::string fsStem  = isMonoR32F ? "fused_print_display_mono_frag" : "fused_print_display_frag";
         std::string fsEntry = isMonoR32F ? "fusedPrintDisplayMonoFrag"     : "fusedPrintDisplayFrag";
         auto pso = getOrCreateRenderPipeline(fsStem, fsEntry, outDesc.format, false);
         if (!pso.valid()) {
-            device_.destroyBuffer(ubo);
-            device_.destroyBuffer(bufHd);
             return res;
         }
         DispatchStats st{};
         res.ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
-            BufferBinding bufs[2] = {{ubo, 0}, {bufHd, 0}};
+            BufferBinding bufs[2] = {BufferBinding::inlineBytes(&fp, sizeof(fp)), hdBind};
             TextureBinding texs[3] = {{srcTex}, {lutFilmToRecv}, {lutPaperToXYZ}};
             enc.drawFullscreenFragment(pso, out_display_tex, {bufs, texs, {}});
         }, &st);
         gpuMs = st.gpu_ms;
     } else {
+        auto ubo = uploadPod(device_, fp, "Ra4PrintUBO");
         auto linPso = isMonoR32F ? pso_print_display_mono_linear_ : pso_print_display_linear_;
         res.ok = runEffectsDelivery(
             srcTex, out_display_tex, linPso,
@@ -1143,16 +1156,15 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperColorFast(const Dev
                 device_.uploadBuffer(ubo, {reinterpret_cast<const uint8_t*>(&fp), sizeof(fp)});
             },
             [&](IGpuCommandEncoder& enc, GpuTextureHandle devIn, GpuTextureHandle linOut, uint32_t w, uint32_t h) {
-                BufferBinding bL[2] = {{ubo, 0}, {bufHd, 0}};
+                BufferBinding bL[2] = {{ubo, 0}, hdBind};
                 TextureBinding tL[4] = {{devIn}, {lutFilmToRecv}, {lutPaperToXYZ}, {linOut}};
                 enc.dispatchCompute(linPso, {bL, tL, {}}, w, h, 1, 16, 16, 1);
             },
             effects, cfg.display, full_w, full_h, roi_x, roi_y, dev_apron_x, dev_apron_y, gpuMs);
+        device_.destroyBuffer(ubo);
     }
 
     res.gpu_ms = gpuMs;
-    device_.destroyBuffer(ubo);
-    device_.destroyBuffer(bufHd);
     return res;
 }
 

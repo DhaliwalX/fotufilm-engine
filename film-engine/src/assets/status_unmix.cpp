@@ -117,6 +117,7 @@ BaseAwareDyeUnmixer::BaseAwareDyeUnmixer(const std::array<Spectrum81, 3>& unit_d
 {
     for (size_t i = 0; i < core::kSpectralBands; ++i) {
         base_[i] = static_cast<double>(base_mask[i]);
+        base_t_[i] = std::exp(-base_[i] * kLn10);
         for (int c = 0; c < 3; ++c) {
             dyes_[c][i] = static_cast<double>(unit_dyes[c][i]);
         }
@@ -127,6 +128,12 @@ BaseAwareDyeUnmixer::BaseAwareDyeUnmixer(const std::array<Spectrum81, 3>& unit_d
         double inv = (sum > 1e-18) ? (1.0 / sum) : 0.0;
         for (size_t i = 0; i < core::kSpectralBands; ++i) {
             weights_[c][i] = static_cast<double>(filter_weights[c][i]) * inv;
+        }
+    }
+    active_count_ = 0;
+    for (size_t i = 0; i < core::kSpectralBands; ++i) {
+        if (weights_[0][i] > 0.0 || weights_[1][i] > 0.0 || weights_[2][i] > 0.0) {
+            active_bands_[active_count_++] = static_cast<uint8_t>(i);
         }
     }
     base_integral_d_ = forwardGrossDensity({0.0, 0.0, 0.0});
@@ -152,16 +159,19 @@ void BaseAwareDyeUnmixer::evalWithJacobian(const std::array<double, 3>& d,
 {
     double sum[3] = {0.0, 0.0, 0.0};
     double num[3][3] = {};
-    for (size_t i = 0; i < core::kSpectralBands; ++i) {
-        double total_d = base_[i] + d[0] * dyes_[0][i] + d[1] * dyes_[1][i] + d[2] * dyes_[2][i];
-        double T = std::exp(-total_d * kLn10);
-        for (int c = 0; c < 3; ++c) {
-            double wt = weights_[c][i] * T;
-            sum[c] += wt;
-            num[c][0] += wt * dyes_[0][i];
-            num[c][1] += wt * dyes_[1][i];
-            num[c][2] += wt * dyes_[2][i];
-        }
+    const double d0 = d[0], d1 = d[1], d2 = d[2];
+    for (size_t k = 0; k < active_count_; ++k) {
+        const size_t i = active_bands_[k];
+        const double e0 = dyes_[0][i];
+        const double e1 = dyes_[1][i];
+        const double e2 = dyes_[2][i];
+        const double T = base_t_[i] * std::exp(-(d0 * e0 + d1 * e1 + d2 * e2) * kLn10);
+        const double w0 = weights_[0][i] * T;
+        const double w1 = weights_[1][i] * T;
+        const double w2 = weights_[2][i] * T;
+        sum[0] += w0; num[0][0] += w0 * e0; num[0][1] += w0 * e1; num[0][2] += w0 * e2;
+        sum[1] += w1; num[1][0] += w1 * e0; num[1][1] += w1 * e1; num[1][2] += w1 * e2;
+        sum[2] += w2; num[2][0] += w2 * e0; num[2][1] += w2 * e1; num[2][2] += w2 * e2;
     }
     for (int c = 0; c < 3; ++c) {
         double s = std::max(sum[c], 1e-30);
@@ -175,10 +185,20 @@ void BaseAwareDyeUnmixer::evalWithJacobian(const std::array<double, 3>& d,
 }
 
 std::array<double, 3> BaseAwareDyeUnmixer::forwardGrossDensity(const std::array<double, 3>& net_d) const noexcept {
-    std::array<double, 3> out{};
-    std::array<std::array<double, 3>, 3> jac{};
-    evalWithJacobian(net_d, out, jac);
-    return out;
+    double sum[3] = {0.0, 0.0, 0.0};
+    const double d0 = net_d[0], d1 = net_d[1], d2 = net_d[2];
+    for (size_t k = 0; k < active_count_; ++k) {
+        const size_t i = active_bands_[k];
+        const double T = base_t_[i] * std::exp(-(d0 * dyes_[0][i] + d1 * dyes_[1][i] + d2 * dyes_[2][i]) * kLn10);
+        sum[0] += weights_[0][i] * T;
+        sum[1] += weights_[1][i] * T;
+        sum[2] += weights_[2][i] * T;
+    }
+    return {
+        -std::log10(std::max(sum[0], 1e-30)),
+        -std::log10(std::max(sum[1], 1e-30)),
+        -std::log10(std::max(sum[2], 1e-30))
+    };
 }
 
 std::array<double, 3> BaseAwareDyeUnmixer::forwardNetDensity(const std::array<double, 3>& net_d) const noexcept {
@@ -188,19 +208,21 @@ std::array<double, 3> BaseAwareDyeUnmixer::forwardNetDensity(const std::array<do
 
 UnmixResult BaseAwareDyeUnmixer::unmixNetDensity(const std::array<double, 3>& target_net_integral_d,
                                                  bool allow_negative_d,
-                                                 const std::array<double, 3>* initial_guess) const noexcept
+                                                 const std::array<double, 3>* initial_guess,
+                                                 double tol) const noexcept
 {
     std::array<double, 3> target_gross = {
         base_integral_d_[0] + target_net_integral_d[0],
         base_integral_d_[1] + target_net_integral_d[1],
         base_integral_d_[2] + target_net_integral_d[2]
     };
-    return unmixGrossDensity(target_gross, allow_negative_d, initial_guess);
+    return unmixGrossDensity(target_gross, allow_negative_d, initial_guess, tol);
 }
 
 UnmixResult BaseAwareDyeUnmixer::unmixGrossDensity(const std::array<double, 3>& target_gross_integral_d,
                                                    bool allow_negative_d,
-                                                   const std::array<double, 3>* initial_guess) const noexcept
+                                                   const std::array<double, 3>* initial_guess,
+                                                   double tol) const noexcept
 {
     std::array<double, 3> d = {0.0, 0.0, 0.0};
     if (initial_guess) {
@@ -211,7 +233,8 @@ UnmixResult BaseAwareDyeUnmixer::unmixGrossDensity(const std::array<double, 3>& 
     std::array<double, 3> cur_d{};
     std::array<std::array<double, 3>, 3> J{};
     int iter = 0;
-    constexpr double kTol = 1e-10;
+    const double kTol = std::max(tol, 1e-12);
+    const double kStepTol = std::max(kTol * 0.1, 1e-11);
     constexpr double kReg = 1e-10;
 
     for (; iter < 40; ++iter) {
@@ -235,7 +258,7 @@ UnmixResult BaseAwareDyeUnmixer::unmixGrossDensity(const std::array<double, 3>& 
         auto cand = solveConstrainedLS(J, rhs, d, kReg, allow_negative_d);
         std::array<double, 3> step = { cand[0] - d[0], cand[1] - d[1], cand[2] - d[2] };
         double maxStep = std::max({std::abs(step[0]), std::abs(step[1]), std::abs(step[2])});
-        if (maxStep < 1e-11) {
+        if (maxStep < kStepTol) {
             return {d, maxRes, iter};
         }
 
@@ -317,9 +340,13 @@ DigitalReferenceUnmixer::DigitalReferenceUnmixer(const std::array<Spectrum81, 3>
             dye_[i][c] = dyes[c][i];
         }
     }
+    active_count_ = 0;
     for (size_t i = 0; i < core::kSpectralBands; ++i) {
         for (size_t b = 0; b < 3; ++b) {
             band_[i][b] = static_cast<float>(static_cast<double>(band_[i][b]) / std::max(totals[b], 1e-12));
+        }
+        if (band_[i][0] > 0.0f || band_[i][1] > 0.0f || band_[i][2] > 0.0f) {
+            active_bands_[active_count_++] = static_cast<uint8_t>(i);
         }
     }
 
@@ -356,7 +383,8 @@ DigitalReferenceUnmixer::DigitalReferenceUnmixer(const std::array<Spectrum81, 3>
     }
 }
 
-std::array<float, 3> DigitalReferenceUnmixer::read(const std::array<float, 3>& rel) const noexcept {
+std::array<float, 3> DigitalReferenceUnmixer::read(const std::array<float, 3>& rel,
+                                                   float tol) const noexcept {
     auto linearRead = [&](const std::array<float, 3>& v) -> std::array<float, 3> {
         return {
             rows_[0][0] * v[0] + rows_[0][1] * v[1] + rows_[0][2] * v[2],
@@ -384,24 +412,42 @@ std::array<float, 3> DigitalReferenceUnmixer::read(const std::array<float, 3>& r
                              std::array<std::array<float, 3>, 3>& outJac) noexcept {
         double sum[3] = {0.0, 0.0, 0.0};
         double m[3][3] = {};
-        for (size_t i = 0; i < core::kSpectralBands; ++i) {
+        const double u0 = u[0], u1 = u[1], u2 = u[2];
+        for (size_t k = 0; k < active_count_; ++k) {
+            const size_t i = active_bands_[k];
             const double d0 = dye_[i][0], d1 = dye_[i][1], d2 = dye_[i][2];
-            const double t = std::exp(-(u[0] * d0 + u[1] * d1 + u[2] * d2) * kLn10);
-            for (size_t b = 0; b < 3; ++b) {
-                const double wb = static_cast<double>(band_[i][b]) * t;
-                sum[b] += wb;
-                m[b][0] += d0 * wb;
-                m[b][1] += d1 * wb;
-                m[b][2] += d2 * wb;
-            }
+            const double t = std::exp(-(u0 * d0 + u1 * d1 + u2 * d2) * kLn10);
+            const double w0 = static_cast<double>(band_[i][0]) * t;
+            const double w1 = static_cast<double>(band_[i][1]) * t;
+            const double w2 = static_cast<double>(band_[i][2]) * t;
+            sum[0] += w0; m[0][0] += d0 * w0; m[0][1] += d1 * w0; m[0][2] += d2 * w0;
+            sum[1] += w1; m[1][0] += d0 * w1; m[1][1] += d1 * w1; m[1][2] += d2 * w1;
+            sum[2] += w2; m[2][0] += d0 * w2; m[2][1] += d1 * w2; m[2][2] += d2 * w2;
         }
         for (size_t b = 0; b < 3; ++b) {
             const double sb = std::max(sum[b], 1e-20);
             outVal[b] = static_cast<float>(std::log10(sb));
-            for (size_t c = 0; c < 3; ++c) {
-                outJac[b][c] = static_cast<float>(-m[b][c] / sb);
-            }
+            const double invSb = -1.0 / sb;
+            outJac[b][0] = static_cast<float>(m[b][0] * invSb);
+            outJac[b][1] = static_cast<float>(m[b][1] * invSb);
+            outJac[b][2] = static_cast<float>(m[b][2] * invSb);
         }
+    };
+    auto evalLogEnergyOnly = [&](const std::array<float, 3>& u) noexcept -> std::array<float, 3> {
+        double sum[3] = {0.0, 0.0, 0.0};
+        const double u0 = u[0], u1 = u[1], u2 = u[2];
+        for (size_t k = 0; k < active_count_; ++k) {
+            const size_t i = active_bands_[k];
+            const double t = std::exp(-(u0 * dye_[i][0] + u1 * dye_[i][1] + u2 * dye_[i][2]) * kLn10);
+            sum[0] += static_cast<double>(band_[i][0]) * t;
+            sum[1] += static_cast<double>(band_[i][1]) * t;
+            sum[2] += static_cast<double>(band_[i][2]) * t;
+        }
+        return {
+            static_cast<float>(std::log10(std::max(sum[0], 1e-20))),
+            static_cast<float>(std::log10(std::max(sum[1], 1e-20))),
+            static_cast<float>(std::log10(std::max(sum[2], 1e-20)))
+        };
     };
     auto solveSym3 = [](float n00, float n01, float n02,
                         float n11, float n12, float n22,
@@ -424,6 +470,7 @@ std::array<float, 3> DigitalReferenceUnmixer::read(const std::array<float, 3>& r
         return true;
     };
 
+    const float kTol = std::max(tol, 2e-7f);
     auto lin = linearRead(chroma);
     std::array<float, 3> u = clampChroma({-lin[0], -lin[1], -lin[2]});
     std::array<float, 3> measured{};
@@ -432,7 +479,7 @@ std::array<float, 3> DigitalReferenceUnmixer::read(const std::array<float, 3>& r
 
     for (int iter = 0; iter < 8; ++iter) {
         std::array<float, 3> f = {measured[0] - chroma[0], measured[1] - chroma[1], measured[2] - chroma[2]};
-        if (std::max({std::abs(f[0]), std::abs(f[1]), std::abs(f[2])}) < 2e-7f) break;
+        if (std::max({std::abs(f[0]), std::abs(f[1]), std::abs(f[2])}) < kTol) break;
         const std::array<float, 3> c0 = {jac[0][0], jac[1][0], jac[2][0]};
         const std::array<float, 3> c1 = {jac[0][1], jac[1][1], jac[2][1]};
         const std::array<float, 3> c2 = {jac[0][2], jac[1][2], jac[2][2]};
@@ -444,7 +491,7 @@ std::array<float, 3> DigitalReferenceUnmixer::read(const std::array<float, 3>& r
                        rhs, step)) {
             break;
         }
-        if (std::max({std::abs(step[0]), std::abs(step[1]), std::abs(step[2])}) < 2e-7f) break;
+        if (std::max({std::abs(step[0]), std::abs(step[1]), std::abs(step[2])}) < kTol) break;
         const float err = dot3(f, f);
         float scale = 1.0f;
         bool accepted = false;
@@ -452,14 +499,14 @@ std::array<float, 3> DigitalReferenceUnmixer::read(const std::array<float, 3>& r
             std::array<float, 3> cand = clampChroma({u[0] + scale * step[0],
                                                      u[1] + scale * step[1],
                                                      u[2] + scale * step[2]});
-            std::array<float, 3> nextVal{};
-            std::array<std::array<float, 3>, 3> nextJac{};
-            evalLogEnergy(cand, nextVal, nextJac);
+            const auto nextVal = evalLogEnergyOnly(cand);
             std::array<float, 3> nextF = {nextVal[0] - chroma[0], nextVal[1] - chroma[1], nextVal[2] - chroma[2]};
             if (dot3(nextF, nextF) < err) {
                 u = cand;
-                measured = nextVal;
-                jac = nextJac;
+                if (std::max({std::abs(nextF[0]), std::abs(nextF[1]), std::abs(nextF[2])}) < kTol || iter == 7) {
+                    return {level - u[0], level - u[1], level - u[2]};
+                }
+                evalLogEnergy(u, measured, jac);
                 accepted = true;
                 break;
             }

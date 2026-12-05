@@ -537,8 +537,9 @@ void StillSession::invalidateCache() {
     dev_key_       = 0;
     dev_apron_x_   = 0;
     dev_apron_y_   = 0;
-    proxy_key_     = 0;
-    proxy_stats_   = {};
+    proxy_key_         = 0;
+    skipped_proxy_key_ = 0;
+    proxy_stats_       = {};
     proxy_mat_.reset();
 }
 
@@ -960,16 +961,68 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
         ? graph.scanner.target_stock_id
         : graph.simulate.stock_id;
 
-    if (!ensureCanonicalProxy(input_tex, input_content_hash, graph, res.proxy_cache_hit, res.total_gpu_ms)) {
-        res.error = "canonical proxy develop failed (stock=" + activeStock +
-                    ", size=" + std::to_string(sd.width) + "x" + std::to_string(sd.height) + ")";
-        return res;
+    const bool needsProxyStats =
+        graph.force_proxy_stats ||
+        graph.auto_expose ||
+        (graph.medium == SessionMediumKind::DigitalOutput &&
+         graph.digital_output.style == DigitalReferenceStyle::AutoLevels);
+
+    const uint64_t texKey = (input_content_hash != 0) ? 0ull : input_tex.id;
+    const uint64_t proxyKey = hashUpstreamKey(texKey, input_content_hash, sd.width, sd.height, 0u, 0u, graph, false, {});
+    const bool alreadyHaveProxy = (input_content_hash != 0 && proxy_key_ == proxyKey &&
+                                   proxy_mat_ && proxy_stats_.valid_pixel_count > 0);
+    // When full-frame target is <= max_proxy_edge (or <= 2.6 MP preview) and needs stats,
+    // develop ONCE and compute FilmStats straight off cached_dev_ instead of developing twice!
+    const bool canReuseTargetForProxy =
+        needsProxyStats && !alreadyHaveProxy && optional_roi.empty() &&
+        td.width == sd.width && td.height == sd.height &&
+        (std::max(sd.width, sd.height) <= max_proxy_edge_ ||
+         static_cast<uint64_t>(sd.width) * sd.height <= 2600000ull);
+
+    bool developedReady = false;
+    if (!needsProxyStats) {
+        res.proxy_cache_hit = (input_content_hash != 0 &&
+                               (proxy_key_ == proxyKey || skipped_proxy_key_ == proxyKey));
+        skipped_proxy_key_ = proxyKey;
+    } else if (canReuseTargetForProxy) {
+        if (!ensureDevelopedForTarget(input_tex, input_content_hash, graph, td.width, td.height, optional_roi,
+                                      res.developed_cache_hit, res.total_gpu_ms)) {
+            res.error = "target develop failed (stock=" + activeStock +
+                        ", target=" + std::to_string(td.width) + "x" + std::to_string(td.height) + ")";
+            return res;
+        }
+        developedReady = true;
+        uint32_t vx0 = 0u, vy0 = 0u, vx1 = sd.width, vy1 = sd.height;
+        if (graph.producer == ProducerKind::Simulate && graph.simulate.gate_radius_px >= 0.0f) {
+            uint32_t gx0 = static_cast<uint32_t>(std::clamp(std::lround(graph.simulate.gate_rect_px[0]), 0L, static_cast<long>(sd.width)));
+            uint32_t gy0 = static_cast<uint32_t>(std::clamp(std::lround(graph.simulate.gate_rect_px[1]), 0L, static_cast<long>(sd.height)));
+            uint32_t gx1 = static_cast<uint32_t>(std::clamp(std::lround(graph.simulate.gate_rect_px[2]), 0L, static_cast<long>(sd.width)));
+            uint32_t gy1 = static_cast<uint32_t>(std::clamp(std::lround(graph.simulate.gate_rect_px[3]), 0L, static_cast<long>(sd.height)));
+            if (gx1 > gx0 && gy1 > gy0) {
+                vx0 = gx0; vy0 = gy0; vx1 = gx1; vy1 = gy1;
+            }
+        }
+        if (!ctx_.printPipeline().computeFilmStats(cached_dev_, proxy_stats_, vx0, vy0, vx1, vy1)) {
+            res.error = "canonical proxy stats failed (stock=" + activeStock + ")";
+            return res;
+        }
+        proxy_key_     = proxyKey;
+        proxy_mat_     = cached_dev_.material;
+        proxy_exp_ref_ = cached_dev_.exposure_ref;
+        res.proxy_cache_hit = false;
+        res.canonical_proxy_stats = proxy_stats_;
+    } else {
+        if (!ensureCanonicalProxy(input_tex, input_content_hash, graph, res.proxy_cache_hit, res.total_gpu_ms)) {
+            res.error = "canonical proxy develop failed (stock=" + activeStock +
+                        ", size=" + std::to_string(sd.width) + "x" + std::to_string(sd.height) + ")";
+            return res;
+        }
+        res.canonical_proxy_stats = proxy_stats_;
     }
-    res.canonical_proxy_stats = proxy_stats_;
 
     float solvedEv = 0.0f;
     std::array<float, 3> digitalAutoShift{0.0f, 0.0f, 0.0f};
-    if (proxy_mat_) {
+    if (needsProxyStats && proxy_mat_) {
         if (graph.medium == SessionMediumKind::DigitalOutput &&
             graph.digital_output.style == DigitalReferenceStyle::AutoLevels) {
             if (proxy_mat_->polarity == FilmPolarity::Positive) {
@@ -993,11 +1046,13 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
     }
     res.solved_exposure_ev = solvedEv;
 
-    if (!ensureDevelopedForTarget(input_tex, input_content_hash, graph, td.width, td.height, optional_roi,
-                                  res.developed_cache_hit, res.total_gpu_ms)) {
-        res.error = "target develop failed (stock=" + activeStock +
-                    ", target=" + std::to_string(td.width) + "x" + std::to_string(td.height) + ")";
-        return res;
+    if (!developedReady) {
+        if (!ensureDevelopedForTarget(input_tex, input_content_hash, graph, td.width, td.height, optional_roi,
+                                      res.developed_cache_hit, res.total_gpu_ms)) {
+            res.error = "target develop failed (stock=" + activeStock +
+                        ", target=" + std::to_string(td.width) + "x" + std::to_string(td.height) + ")";
+            return res;
+        }
     }
     res.developed = cached_dev_;
 
@@ -1082,8 +1137,9 @@ RollCalibration RollSession::analyzeRoll(std::span<const RollFrameInput> frames,
         const auto& f = frames[idx];
         if (!f.input_tex.valid()) continue;
         UnifiedGraphConfig probeG = g;
-        probeG.auto_expose = false;
-        probeG.medium      = SessionMediumKind::DirectView;
+        probeG.auto_expose       = false;
+        probeG.force_proxy_stats = true;
+        probeG.medium            = SessionMediumKind::DirectView;
         auto rr = probeSession.render(f.input_tex, f.content_hash, probeG, dummyOut);
         if (!rr.ok) continue;
 

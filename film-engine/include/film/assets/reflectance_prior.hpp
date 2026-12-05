@@ -37,6 +37,15 @@ public:
                                             const Spectrum81& ref_illum,
                                             float projection_margin = 1.5f / 32.0f) const noexcept;
 
+    // Batch-evaluate an entire 3 x grid_n x grid_n AP0-D65 cube-face exposure LUT, precomputing
+    // illuminant/sensitivity normalizers once and executing rows across CPU cores.
+    void evalDomainExposureTable(uint32_t grid_n,
+                                 const std::array<Spectrum81, 3>& film_sens,
+                                 const Spectrum81& scene_illum,
+                                 const Spectrum81& ref_illum,
+                                 float projection_margin,
+                                 float* out_rgba4) const noexcept;
+
 private:
     uint32_t           dimension_    = 0;
     uint32_t           source_count_ = 0;

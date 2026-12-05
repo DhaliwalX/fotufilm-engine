@@ -5,10 +5,51 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#if defined(__APPLE__)
+#include <dispatch/dispatch.h>
+#elif !defined(__EMSCRIPTEN__)
+#include <thread>
+#endif
 
 namespace film::graph {
 
 namespace {
+
+template <typename Fn>
+void parallelForIndex(size_t count, Fn&& fn) {
+    if (count == 0) return;
+#if defined(__APPLE__)
+    if (count == 1) { fn(0); return; }
+    struct Ctx { Fn* f; };
+    Ctx ctx{&fn};
+    dispatch_apply_f(count, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &ctx,
+                     [](void* p, size_t i) { (*static_cast<Ctx*>(p)->f)(i); });
+#elif !defined(__EMSCRIPTEN__)
+    const unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+    const size_t numThreads = std::min<size_t>(count, hw);
+    if (numThreads <= 1) {
+        for (size_t i = 0; i < count; ++i) fn(i);
+        return;
+    }
+    std::vector<std::thread> workers;
+    workers.reserve(numThreads - 1);
+    const size_t chunk = (count + numThreads - 1) / numThreads;
+    for (size_t t = 1; t < numThreads; ++t) {
+        const size_t beg = t * chunk;
+        const size_t end = std::min(count, beg + chunk);
+        if (beg < end) {
+            workers.emplace_back([beg, end, &fn]() {
+                for (size_t i = beg; i < end; ++i) fn(i);
+            });
+        }
+    }
+    const size_t end0 = std::min(count, chunk);
+    for (size_t i = 0; i < end0; ++i) fn(i);
+    for (auto& w : workers) w.join();
+#else
+    for (size_t i = 0; i < count; ++i) fn(i);
+#endif
+}
 
 using namespace film::core;
 using namespace film::assets;
@@ -182,22 +223,9 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUT(const ResolvedFilmStock
         const Spectrum81 sceneIll = match_working_white_balance ? refIll : illuminantD65Norm();
 
         std::vector<Float4> table(static_cast<size_t>(3u) * kGridN * kGridN);
-        for (uint32_t face = 0; face < 3u; ++face) {
-            for (uint32_t y = 0; y < kGridN; ++y) {
-                const float v = static_cast<float>(y) * invN1;
-                for (uint32_t x = 0; x < kGridN; ++x) {
-                    const float u = static_cast<float>(x) * invN1;
-                    std::array<float, 3> ap0{};
-                    if (face == 0u)      ap0 = {1.0f, u, v};
-                    else if (face == 1u) ap0 = {u, 1.0f, v};
-                    else                 ap0 = {u, v, 1.0f};
-                    auto e = reflectance_prior_->evalDomainExposure(ap0, stock.spectral_sensitivities,
-                                                                    sceneIll, refIll, margin);
-                    const size_t idx = (static_cast<size_t>(face) * kGridN + y) * kGridN + x;
-                    table[idx] = {e[0], e[1], e[2], 1.0f};
-                }
-            }
-        }
+        reflectance_prior_->evalDomainExposureTable(kGridN, stock.spectral_sensitivities,
+                                                    sceneIll, refIll, margin,
+                                                    reinterpret_cast<float*>(table.data()));
 
         const uint64_t lutBytes = static_cast<uint64_t>(table.size()) * sizeof(Float4);
         TextureDesc td{};
@@ -490,19 +518,63 @@ GpuTextureHandle SpectralLUTCache::getOrBuildDigitalReferenceLUT(const FilmMater
     };
 
     const double invN1 = 1.0 / static_cast<double>(kDim - 1u);
+    const double invMidE[3] = {
+        1.0 / std::max(midE[0], 1e-12),
+        1.0 / std::max(midE[1], 1e-12),
+        1.0 / std::max(midE[2], 1e-12)
+    };
+    const double delta0 = invN1 * static_cast<double>(mat.nominal_dmax[0]);
+    std::array<double, kSpectralBands> baseW0{}, baseW1{}, baseW2{}, step0{};
+    std::array<uint8_t, kSpectralBands> activeW{};
+    size_t activeWCount = 0;
+    for (size_t w = 0; w < kSpectralBands; ++w) {
+        const double bt = std::exp(-static_cast<double>(mat.base_mask_spectrum[w]) * kLn10);
+        baseW0[w] = bt * static_cast<double>(paper_sens[0][w]);
+        baseW1[w] = bt * static_cast<double>(paper_sens[1][w]);
+        baseW2[w] = bt * static_cast<double>(paper_sens[2][w]);
+        step0[w]  = std::exp(-q0 * delta0 * static_cast<double>(mat.unit_dyes[0][w]) * kLn10);
+        if (baseW0[w] > 0.0 || baseW1[w] > 0.0 || baseW2[w] > 0.0) {
+            activeW[activeWCount++] = static_cast<uint8_t>(w);
+        }
+    }
+
     std::vector<Float4> table(static_cast<size_t>(kDim) * kDim * kDim);
-    for (uint32_t z = 0; z < kDim; ++z) {
+    parallelForIndex(kDim, [&](size_t zIdx) {
+        const uint32_t z = static_cast<uint32_t>(zIdx);
         const double d2 = (static_cast<double>(z) * invN1) * static_cast<double>(mat.nominal_dmax[2]);
+        std::array<double, kSpectralBands> tZ{};
+        for (size_t ak = 0; ak < activeWCount; ++ak) {
+            const size_t w = activeW[ak];
+            tZ[ak] = std::exp(-q2 * d2 * static_cast<double>(mat.unit_dyes[2][w]) * kLn10);
+        }
+        std::array<double, kSpectralBands> tCur{};
         for (uint32_t y = 0; y < kDim; ++y) {
             const double d1 = (static_cast<double>(y) * invN1) * static_cast<double>(mat.nominal_dmax[1]);
+            for (size_t ak = 0; ak < activeWCount; ++ak) {
+                const size_t w = activeW[ak];
+                tCur[ak] = tZ[ak] * std::exp(-q1 * d1 * static_cast<double>(mat.unit_dyes[1][w]) * kLn10);
+            }
             for (uint32_t x = 0; x < kDim; ++x) {
-                const double d0 = (static_cast<double>(x) * invN1) * static_cast<double>(mat.nominal_dmax[0]);
-                const auto u = applyToe(readUnmixed(d0, d1, d2));
+                double e0 = 0.0, e1 = 0.0, e2 = 0.0;
+                for (size_t ak = 0; ak < activeWCount; ++ak) {
+                    const size_t w = activeW[ak];
+                    const double t = tCur[ak];
+                    e0 += t * baseW0[w];
+                    e1 += t * baseW1[w];
+                    e2 += t * baseW2[w];
+                    tCur[ak] = t * step0[w];
+                }
+                const std::array<float, 3> rel = {
+                    static_cast<float>(std::log10(std::max(e0, 1e-12) * invMidE[0])),
+                    static_cast<float>(std::log10(std::max(e1, 1e-12) * invMidE[1])),
+                    static_cast<float>(std::log10(std::max(e2, 1e-12) * invMidE[2]))
+                };
+                const auto u = applyToe(unmixer.read(rel, 2e-6f));
                 const size_t idx = (static_cast<size_t>(z) * kDim + y) * kDim + x;
                 table[idx] = {u[0], u[1], u[2], 0.0f};
             }
         }
-    }
+    });
 
     const uint64_t lutBytes = static_cast<uint64_t>(table.size()) * sizeof(Float4);
     TextureDesc td{};
@@ -659,29 +731,40 @@ GpuTextureHandle SpectralLUTCache::getOrBuildPrintToXYZLUT(const FilmMaterial& m
         const bool doAdapt = (adapt_to_d65 || adapt_to_lad_white);
         const double invN1 = 1.0 / static_cast<double>(kDim - 1u);
 
+        std::array<double, kSpectralBands> viewBaseX{}, viewBaseY{}, viewBaseZ{};
+        std::array<double, kSpectralBands> qDye0{}, qDye1{}, qDye2{};
+        for (size_t w = 0; w < kSpectralBands; ++w) {
+            const double lb = static_cast<double>(viewing_lamp[w]) *
+                              std::exp(-static_cast<double>(mat.base_mask_spectrum[w]) * kLn10);
+            viewBaseX[w] = lb * static_cast<double>(xBar[w]);
+            viewBaseY[w] = lb * static_cast<double>(yBar[w]);
+            viewBaseZ[w] = lb * static_cast<double>(zBar[w]);
+            qDye0[w] = q0 * static_cast<double>(mat.unit_dyes[0][w]) * kLn10;
+            qDye1[w] = q1 * static_cast<double>(mat.unit_dyes[1][w]) * kLn10;
+            qDye2[w] = q2 * static_cast<double>(mat.unit_dyes[2][w]) * kLn10;
+        }
+
         std::vector<Float4> table(static_cast<size_t>(kDim) * kDim * kDim);
-        for (uint32_t z = 0; z < kDim; ++z) {
-            double saB = (static_cast<double>(z) * invN1) * static_cast<double>(mat.nominal_dmax[2]);
+        parallelForIndex(kDim, [&](size_t zIdx) {
+            const uint32_t z = static_cast<uint32_t>(zIdx);
+            const double saB = (static_cast<double>(z) * invN1) * static_cast<double>(mat.nominal_dmax[2]);
             for (uint32_t y = 0; y < kDim; ++y) {
-                double saG = (static_cast<double>(y) * invN1) * static_cast<double>(mat.nominal_dmax[1]);
+                const double saG = (static_cast<double>(y) * invN1) * static_cast<double>(mat.nominal_dmax[1]);
                 std::array<double, 3> prevD = {0.0, 0.0, 0.0};
                 bool hasPrev = false;
                 for (uint32_t x = 0; x < kDim; ++x) {
-                    double saR = (static_cast<double>(x) * invN1) * static_cast<double>(mat.nominal_dmax[0]);
-                    auto ures = unmixer.unmixNetDensity({saR, saG, saB}, false, hasPrev ? &prevD : nullptr);
+                    const double saR = (static_cast<double>(x) * invN1) * static_cast<double>(mat.nominal_dmax[0]);
+                    auto ures = unmixer.unmixNetDensity({saR, saG, saB}, false, hasPrev ? &prevD : nullptr, 1e-6);
                     prevD = ures.analytical_net_d;
                     hasPrev = true;
 
                     double X = 0.0, Y = 0.0, Z = 0.0;
+                    const double p0 = prevD[0], p1 = prevD[1], p2 = prevD[2];
                     for (size_t w = 0; w < kSpectralBands; ++w) {
-                        double D = static_cast<double>(mat.base_mask_spectrum[w])
-                                 + q0 * prevD[0] * static_cast<double>(mat.unit_dyes[0][w])
-                                 + q1 * prevD[1] * static_cast<double>(mat.unit_dyes[1][w])
-                                 + q2 * prevD[2] * static_cast<double>(mat.unit_dyes[2][w]);
-                        double s = static_cast<double>(viewing_lamp[w]) * std::exp(-D * kLn10);
-                        X += s * static_cast<double>(xBar[w]);
-                        Y += s * static_cast<double>(yBar[w]);
-                        Z += s * static_cast<double>(zBar[w]);
+                        const double t = std::exp(-(p0 * qDye0[w] + p1 * qDye1[w] + p2 * qDye2[w]));
+                        X += t * viewBaseX[w];
+                        Y += t * viewBaseY[w];
+                        Z += t * viewBaseZ[w];
                     }
                     X *= normScale;
                     Y *= normScale;
@@ -701,7 +784,7 @@ GpuTextureHandle SpectralLUTCache::getOrBuildPrintToXYZLUT(const FilmMaterial& m
                     };
                 }
             }
-        }
+        });
 
         auto stageBuf = device_.createBuffer({lutBytes, BufferUsage::CopySrc | BufferUsage::CopyDst, "PrintToXYZ3DStage"});
         if (stageBuf.valid()) {

@@ -55,6 +55,7 @@ struct UnifiedGraphConfig {
     std::vector<print::VcEnlargerPassConfig> vc_passes{};
 
     bool                         auto_expose = false; // Uses OutputSolvers::solveAutoExposure on canonical proxy FilmStats
+    bool                         force_proxy_stats = false; // Always compute canonical proxy FilmStats (e.g. RollSession analysis)
     graph::OutputGradeControls   output_grade{};
     graph::OutputEffectsControls output_effects{};
     graph::DisplayControls       display{};
@@ -167,6 +168,7 @@ private:
     uint32_t             max_proxy_edge_ = 1024;
 
     uint64_t             proxy_key_ = 0;
+    uint64_t             skipped_proxy_key_ = 0;
     core::FilmStats      proxy_stats_{};
     std::shared_ptr<const core::FilmMaterial> proxy_mat_;
     core::ExposureReference proxy_exp_ref_ = core::ExposureReference::KnownCalibrated;

@@ -43,6 +43,7 @@ bool toPixelFormat(const ff_pixel_format_t& fmt, film::compute::PixelFormat& out
         case FF_FMT_RGBA8_UNORM:   out = PixelFormat::RGBA8Unorm;   return true;
         case FF_FMT_BGRA8_UNORM:   out = PixelFormat::BGRA8Unorm;   return true;
         case FF_FMT_RGB10A2_UNORM: out = PixelFormat::RGB10A2Unorm; return true;
+        case FF_FMT_RGBA16_UNORM:  out = PixelFormat::RGBA16Unorm;  return true;
         default:                   return false;
     }
 }
@@ -119,14 +120,14 @@ bool isValidSceneInputFormat(film::compute::PixelFormat pf) noexcept {
     using film::compute::PixelFormat;
     return pf == PixelFormat::RGBA32Float || pf == PixelFormat::RGBA16Float ||
            pf == PixelFormat::RGBA8Unorm  || pf == PixelFormat::BGRA8Unorm  ||
-           pf == PixelFormat::RGB10A2Unorm;
+           pf == PixelFormat::RGB10A2Unorm || pf == PixelFormat::RGBA16Unorm;
 }
 
 bool isValidRenderTargetFormat(film::compute::PixelFormat pf) noexcept {
     using film::compute::PixelFormat;
     return pf == PixelFormat::RGBA8Unorm  || pf == PixelFormat::BGRA8Unorm  ||
            pf == PixelFormat::RGBA16Float || pf == PixelFormat::RGBA32Float ||
-           pf == PixelFormat::RGB10A2Unorm;
+           pf == PixelFormat::RGB10A2Unorm || pf == PixelFormat::RGBA16Unorm;
 }
 
 bool allFinite(std::initializer_list<float> vals) noexcept {
@@ -906,7 +907,11 @@ void ff_stream_desc_init_default(ff_stream_desc_t* desc) {
     desc->carrier_filing_cell_px      = 1.0f;
 }
 
-ff_status_t ff_context_create(const ff_context_desc_t* desc, ff_context_t* out_ctx) {
+ff_status_t ff_context_create_metal(const ff_context_desc_t* desc,
+                                    void* external_mtl_device,
+                                    void* external_mtl_queue,
+                                    ff_context_t* out_ctx)
+{
     if (!desc || !out_ctx || !desc->compiled_shader_dir) {
         return setError(FF_ERR_INVALID_ARG, "ff_context_create: null argument or shader_dir");
     }
@@ -922,9 +927,12 @@ ff_status_t ff_context_create(const ff_context_desc_t* desc, ff_context_t* out_c
 
         if (backendRaw == FF_GPU_METAL) {
 #if defined(__APPLE__)
-            ctx->device  = std::shared_ptr<film::compute::IGpuDevice>(film::compute::createMetalDevice(desc->compiled_shader_dir));
+            ctx->device  = std::shared_ptr<film::compute::IGpuDevice>(
+                film::compute::createMetalDevice(desc->compiled_shader_dir, external_mtl_device, external_mtl_queue));
             ctx->backend = FF_GPU_METAL;
 #else
+            (void)external_mtl_device;
+            (void)external_mtl_queue;
             return setError(FF_ERR_UNSUPPORTED, "Metal backend unavailable on non-Apple host");
 #endif
         } else {
@@ -953,6 +961,10 @@ ff_status_t ff_context_create(const ff_context_desc_t* desc, ff_context_t* out_c
     } catch (...) {
         return setError(FF_ERR_INTERNAL, "Unknown exception in ff_context_create");
     }
+}
+
+ff_status_t ff_context_create(const ff_context_desc_t* desc, ff_context_t* out_ctx) {
+    return ff_context_create_metal(desc, nullptr, nullptr, out_ctx);
 }
 
 void ff_context_destroy(ff_context_t ctx) {
@@ -1217,6 +1229,11 @@ ff_status_t ff_session_still_create(ff_context_t ctx,
     } catch (...) {
         return setError(FF_ERR_INTERNAL, "Exception in ff_session_still_create");
     }
+}
+
+void ff_session_still_invalidate_cache(ff_session_still_t session) {
+    if (!session || !session->session) return;
+    session->session->invalidateCache();
 }
 
 void ff_session_still_destroy(ff_session_still_t session) {

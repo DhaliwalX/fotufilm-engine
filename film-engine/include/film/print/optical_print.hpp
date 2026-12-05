@@ -99,7 +99,7 @@ public:
                          const assets::AssetPackView& pack,
                          graph::SpectralLUTCache& lut_cache,
                          compute::TransientTexturePool& pool);
-    ~OpticalPrintPipeline() = default;
+    ~OpticalPrintPipeline();
 
     OpticalPrintPipeline(const OpticalPrintPipeline&) = delete;
     OpticalPrintPipeline& operator=(const OpticalPrintPipeline&) = delete;
@@ -204,6 +204,12 @@ private:
     graph::SpectralLUTCache&       lut_cache_;
     compute::TransientTexturePool& pool_;
 
+    struct CachedRa4Calibration {
+        std::shared_ptr<core::FilmMaterial> paper_mat;
+        std::array<float, 3>                base_timing{0.0f, 0.0f, 0.0f};
+        float                               paper_mid_logh = 0.0f;
+    };
+
     compute::GpuComputePipelineHandle pso_stats_u16_{};
     compute::GpuComputePipelineHandle pso_stats_mono_{};
     compute::GpuComputePipelineHandle pso_print_expose_color_{};
@@ -216,7 +222,9 @@ private:
     compute::GpuComputePipelineHandle pso_print_display_linear_{};
     compute::GpuComputePipelineHandle pso_print_display_mono_linear_{};
     compute::GpuComputePipelineHandle pso_effects_{};
+    compute::GpuBufferHandle          stats_hist_buf_{};
     std::unordered_map<uint64_t, compute::GpuRenderPipelineHandle> render_psos_;
+    std::unordered_map<uint64_t, CachedRa4Calibration>             ra4_cal_cache_;
 };
 
 // Shared optical print & reflection paper calibration helpers (single source of truth for Still & Stream!)

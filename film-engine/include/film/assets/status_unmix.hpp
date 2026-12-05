@@ -50,17 +50,22 @@ public:
     // (i.e. D_integral(d) == D_integral(0) + target_net_integral_d).
     UnmixResult unmixNetDensity(const std::array<double, 3>& target_net_integral_d,
                                 bool allow_negative_d = false,
-                                const std::array<double, 3>* initial_guess = nullptr) const noexcept;
+                                const std::array<double, 3>* initial_guess = nullptr,
+                                double tol = 1e-10) const noexcept;
 
     // Solve for analytical dye amounts matching target GROSS integral density D_integral(d) == target_gross_d.
     UnmixResult unmixGrossDensity(const std::array<double, 3>& target_gross_integral_d,
                                   bool allow_negative_d = false,
-                                  const std::array<double, 3>* initial_guess = nullptr) const noexcept;
+                                  const std::array<double, 3>* initial_guess = nullptr,
+                                  double tol = 1e-10) const noexcept;
 
 private:
     std::array<std::array<double, core::kSpectralBands>, 3> dyes_{};
     std::array<double, core::kSpectralBands>                base_{};
+    std::array<double, core::kSpectralBands>                base_t_{};
     std::array<std::array<double, core::kSpectralBands>, 3> weights_{};
+    std::array<uint8_t, core::kSpectralBands>               active_bands_{};
+    size_t                                                  active_count_ = 0;
     std::array<double, 3>                                   base_integral_d_{0.0, 0.0, 0.0};
 
     void evalWithJacobian(const std::array<double, 3>& d,
@@ -80,12 +85,15 @@ class DigitalReferenceUnmixer {
 public:
     explicit DigitalReferenceUnmixer(const std::array<Spectrum81, 3>& paper_sensitivity);
 
-    std::array<float, 3> read(const std::array<float, 3>& relative_log_energy) const noexcept;
+    std::array<float, 3> read(const std::array<float, 3>& relative_log_energy,
+                              float tol = 2e-7f) const noexcept;
 
 private:
     std::array<std::array<float, 3>, 3> rows_{};
     std::array<std::array<float, 3>, core::kSpectralBands> dye_{};
     std::array<std::array<float, 3>, core::kSpectralBands> band_{};
+    std::array<uint8_t, core::kSpectralBands>              active_bands_{};
+    size_t                                                 active_count_ = 0;
 };
 
 } // namespace film::assets

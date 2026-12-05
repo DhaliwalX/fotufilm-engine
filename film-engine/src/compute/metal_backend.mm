@@ -23,6 +23,7 @@ MTLPixelFormat toMetalFormat(PixelFormat fmt) noexcept {
         case PixelFormat::RGBA8Unorm:   return MTLPixelFormatRGBA8Unorm;
         case PixelFormat::BGRA8Unorm:   return MTLPixelFormatBGRA8Unorm;
         case PixelFormat::RGB10A2Unorm: return MTLPixelFormatRGB10A2Unorm;
+        case PixelFormat::RGBA16Unorm:  return MTLPixelFormatRGBA16Unorm;
     }
     return MTLPixelFormatRGBA16Float;
 }
@@ -60,6 +61,14 @@ class MetalCommandEncoder final : public IGpuCommandEncoder {
 public:
     MetalCommandEncoder(MetalDevice& dev, id<MTLCommandBuffer> cmd)
         : dev_(dev), cmd_(cmd) {}
+    ~MetalCommandEncoder() override { endActiveComputeEncoder(); }
+
+    void endActiveComputeEncoder() {
+        if (active_compute_enc_) {
+            [active_compute_enc_ endEncoding];
+            active_compute_enc_ = nil;
+        }
+    }
 
     void dispatchCompute(GpuComputePipelineHandle pipeline,
                          const BindGroup& bindings,
@@ -120,9 +129,10 @@ public:
     bool hadError() const noexcept { return had_error_; }
 
 private:
-    MetalDevice&         dev_;
-    id<MTLCommandBuffer> cmd_ = nil;
-    bool                 had_error_ = false;
+    MetalDevice&                  dev_;
+    id<MTLCommandBuffer>          cmd_ = nil;
+    id<MTLComputeCommandEncoder>  active_compute_enc_ = nil;
+    bool                          had_error_ = false;
 };
 
 class MetalDevice final : public IGpuDevice {
@@ -588,6 +598,7 @@ public:
             if (!cb) return false;
             MetalCommandEncoder enc(*this, cb);
             record(enc);
+            enc.endActiveComputeEncoder();
             if (enc.hadError()) {
                 return false;
             }
@@ -819,11 +830,21 @@ void MetalCommandEncoder::dispatchCompute(GpuComputePipelineHandle pipeline,
             had_error_ = true;
             return;
         }
-        id<MTLComputeCommandEncoder> enc = [cmd_ computeCommandEncoder];
+        if (!active_compute_enc_) {
+            active_compute_enc_ = [cmd_ computeCommandEncoder];
+        }
+        id<MTLComputeCommandEncoder> enc = active_compute_enc_;
         [enc setComputePipelineState:pso];
         for (size_t i = 0; i < bindings.buffers.size(); ++i) {
+            if (bindings.buffers[i].inline_data && bindings.buffers[i].inline_size > 0) {
+                if (bindings.buffers[i].inline_size > 4096u) { had_error_ = true; endActiveComputeEncoder(); return; }
+                [enc setBytes:bindings.buffers[i].inline_data
+                       length:static_cast<NSUInteger>(bindings.buffers[i].inline_size)
+                      atIndex:i];
+                continue;
+            }
             MetalBufferRecord rec{};
-            if (!dev_.lookupBufRecord(bindings.buffers[i].buffer, rec) || !rec.buf) { had_error_ = true; [enc endEncoding]; return; }
+            if (!dev_.lookupBufRecord(bindings.buffers[i].buffer, rec) || !rec.buf) { had_error_ = true; endActiveComputeEncoder(); return; }
             const uint32_t usageBits = static_cast<uint32_t>(rec.desc.usage);
             const bool inlineUniform = ((usageBits & static_cast<uint32_t>(BufferUsage::Uniform)) != 0u) &&
                                        ((usageBits & static_cast<uint32_t>(BufferUsage::Storage)) == 0u) &&
@@ -838,12 +859,12 @@ void MetalCommandEncoder::dispatchCompute(GpuComputePipelineHandle pipeline,
         }
         for (size_t i = 0; i < bindings.textures.size(); ++i) {
             id<MTLTexture> t = dev_.lookupTex(bindings.textures[i].texture);
-            if (!t) { had_error_ = true; [enc endEncoding]; return; }
+            if (!t) { had_error_ = true; endActiveComputeEncoder(); return; }
             [enc setTexture:t atIndex:i];
         }
         for (size_t i = 0; i < bindings.samplers.size(); ++i) {
             id<MTLSamplerState> s = dev_.lookupSampler(bindings.samplers[i].sampler);
-            if (!s) { had_error_ = true; [enc endEncoding]; return; }
+            if (!s) { had_error_ = true; endActiveComputeEncoder(); return; }
             [enc setSamplerState:s atIndex:i];
         }
         // Always launch full uniform threadgroups (matching WebGPU & Vulkan dispatchWorkgroups!)
@@ -852,7 +873,6 @@ void MetalCommandEncoder::dispatchCompute(GpuComputePipelineHandle pipeline,
                                       (grid_h + tg_h - 1u) / tg_h,
                                       (grid_d + tg_d - 1u) / tg_d);
         [enc dispatchThreadgroups:tgCount threadsPerThreadgroup:MTLSizeMake(tg_w, tg_h, tg_d)];
-        [enc endEncoding];
     }
 }
 
@@ -861,6 +881,7 @@ void MetalCommandEncoder::drawFullscreenFragment(GpuRenderPipelineHandle pipelin
                                                  const BindGroup& bindings)
 {
     @autoreleasepool {
+        endActiveComputeEncoder();
         id<MTLRenderPipelineState> pso = dev_.lookupRender(pipeline);
         id<MTLTexture> target = dev_.lookupTex(color_target);
         if (!pso || !target) { had_error_ = true; return; }
@@ -873,6 +894,13 @@ void MetalCommandEncoder::drawFullscreenFragment(GpuRenderPipelineHandle pipelin
         id<MTLRenderCommandEncoder> enc = [cmd_ renderCommandEncoderWithDescriptor:rpd];
         [enc setRenderPipelineState:pso];
         for (size_t i = 0; i < bindings.buffers.size(); ++i) {
+            if (bindings.buffers[i].inline_data && bindings.buffers[i].inline_size > 0) {
+                if (bindings.buffers[i].inline_size > 4096u) { had_error_ = true; [enc endEncoding]; return; }
+                [enc setFragmentBytes:bindings.buffers[i].inline_data
+                               length:static_cast<NSUInteger>(bindings.buffers[i].inline_size)
+                              atIndex:i];
+                continue;
+            }
             MetalBufferRecord rec{};
             if (!dev_.lookupBufRecord(bindings.buffers[i].buffer, rec) || !rec.buf) { had_error_ = true; [enc endEncoding]; return; }
             const uint32_t usageBits = static_cast<uint32_t>(rec.desc.usage);
@@ -911,6 +939,7 @@ void MetalCommandEncoder::drawSubrectFragment(GpuRenderPipelineHandle pipeline,
                                               const BindGroup& bindings)
 {
     @autoreleasepool {
+        endActiveComputeEncoder();
         id<MTLRenderPipelineState> pso = dev_.lookupRender(pipeline);
         id<MTLTexture> target = dev_.lookupTex(color_target);
         if (!pso || !target || dst_w == 0 || dst_h == 0 ||
@@ -936,6 +965,13 @@ void MetalCommandEncoder::drawSubrectFragment(GpuRenderPipelineHandle pipeline,
         [enc setScissorRect:sc];
         [enc setRenderPipelineState:pso];
         for (size_t i = 0; i < bindings.buffers.size(); ++i) {
+            if (bindings.buffers[i].inline_data && bindings.buffers[i].inline_size > 0) {
+                if (bindings.buffers[i].inline_size > 4096u) { had_error_ = true; [enc endEncoding]; return; }
+                [enc setFragmentBytes:bindings.buffers[i].inline_data
+                               length:static_cast<NSUInteger>(bindings.buffers[i].inline_size)
+                              atIndex:i];
+                continue;
+            }
             MetalBufferRecord rec{};
             if (!dev_.lookupBufRecord(bindings.buffers[i].buffer, rec) || !rec.buf) { had_error_ = true; [enc endEncoding]; return; }
             const uint32_t usageBits = static_cast<uint32_t>(rec.desc.usage);
@@ -975,6 +1011,7 @@ void MetalCommandEncoder::copyTexture2DRegion(GpuTextureHandle src_tex,
                                               uint32_t height)
 {
     @autoreleasepool {
+        endActiveComputeEncoder();
         id<MTLTexture> src = dev_.lookupTex(src_tex);
         id<MTLTexture> dst = dev_.lookupTex(dst_tex);
         if (!src || !dst || width == 0 || height == 0 ||
@@ -1008,6 +1045,7 @@ void MetalCommandEncoder::copyBufferToTexture2D(GpuBufferHandle src_buffer,
                                                 uint32_t height)
 {
     @autoreleasepool {
+        endActiveComputeEncoder();
         id<MTLBuffer> buf = dev_.lookupBuf(src_buffer);
         id<MTLTexture> tex = dev_.lookupTex(dst_tex);
         if (!buf || !tex) { had_error_ = true; return; }
@@ -1035,6 +1073,7 @@ void MetalCommandEncoder::copyBufferToTexture3D(GpuBufferHandle src_buffer,
                                                 uint32_t depth)
 {
     @autoreleasepool {
+        endActiveComputeEncoder();
         id<MTLBuffer> buf = dev_.lookupBuf(src_buffer);
         id<MTLTexture> tex = dev_.lookupTex(dst_tex);
         if (!buf || !tex) { had_error_ = true; return; }
@@ -1054,6 +1093,7 @@ void MetalCommandEncoder::copyBufferToTexture3D(GpuBufferHandle src_buffer,
 
 void MetalCommandEncoder::clearBuffer(GpuBufferHandle buffer, uint64_t offset, uint64_t size_bytes) {
     @autoreleasepool {
+        endActiveComputeEncoder();
         id<MTLBuffer> buf = dev_.lookupBuf(buffer);
         if (!buf) { had_error_ = true; return; }
         if (size_bytes == 0) return;
@@ -1111,6 +1151,7 @@ bool MetalCommandEncoder::ofxMetalBufferToTexture(void* src_mtl_buffer, uint32_t
                                                   uint32_t transfer_mode, const float* mat3x3,
                                                   GpuTextureHandle dst_tex, uint32_t flags) {
     @autoreleasepool {
+        endActiveComputeEncoder();
         id<MTLBuffer> src = (__bridge id<MTLBuffer>)src_mtl_buffer;
         id<MTLTexture> dst = dev_.lookupTex(dst_tex);
         if (!src || !dst || src.device != dev_.mtlDevice() || !dev_.ensureOfxPipelines()) {
@@ -1144,6 +1185,7 @@ bool MetalCommandEncoder::ofxTextureToMetalBuffer(GpuTextureHandle src_tex, void
                                                   uint32_t transfer_mode, const float* mat3x3,
                                                   GpuTextureHandle alpha_src_tex, uint32_t flags) {
     @autoreleasepool {
+        endActiveComputeEncoder();
         id<MTLTexture> src = dev_.lookupTex(src_tex);
         id<MTLBuffer> dst = (__bridge id<MTLBuffer>)dst_mtl_buffer;
         if (!src || !dst || dst.device != dev_.mtlDevice() || !dev_.ensureOfxPipelines()) {

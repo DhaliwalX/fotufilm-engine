@@ -6,6 +6,11 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#if defined(__APPLE__)
+#include <dispatch/dispatch.h>
+#elif !defined(__EMSCRIPTEN__)
+#include <thread>
+#endif
 
 namespace film::assets {
 
@@ -330,6 +335,232 @@ std::array<float, 3> ReflectancePriorRPR1::evalDomainExposure(const std::array<f
         (1.0f - share) * edge[1] + share * mono[1],
         (1.0f - share) * edge[2] + share * mono[2]
     };
+}
+
+void ReflectancePriorRPR1::evalDomainExposureTable(uint32_t grid_n,
+                                                   const std::array<Spectrum81, 3>& film_sens,
+                                                   const Spectrum81& scene_illum,
+                                                   const Spectrum81& ref_illum,
+                                                   float projection_margin,
+                                                   float* out_rgba4) const noexcept
+{
+    if (!out_rgba4 || grid_n < 2u || dimension_ < 2u) return;
+
+    const auto& yBar = cieYBar();
+    double sceneY = 0.0, refY = 0.0;
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        sceneY += static_cast<double>(scene_illum[i]) * static_cast<double>(yBar[i]);
+        refY   += static_cast<double>(ref_illum[i])   * static_cast<double>(yBar[i]);
+    }
+    sceneY = std::max(sceneY, 1e-12);
+    refY   = std::max(refY,   1e-12);
+
+    std::array<double, 3> refDenom{0.0, 0.0, 0.0};
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        const double rLight = static_cast<double>(ref_illum[i]) / refY;
+        for (int c = 0; c < 3; ++c) {
+            refDenom[c] += rLight * static_cast<double>(film_sens[c][i]);
+        }
+    }
+    for (int c = 0; c < 3; ++c) refDenom[c] = std::max(refDenom[c], 1e-12);
+
+    // Pre-bake combined per-band weights: (scene_illum / sceneY) * film_sens[c] / refDenom[c]
+    std::array<std::array<float, kSpectralBands>, 3> weightedSens{};
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        const double sLight = static_cast<double>(scene_illum[i]) / sceneY;
+        for (int c = 0; c < 3; ++c) {
+            weightedSens[c][i] = static_cast<float>((sLight * static_cast<double>(film_sens[c][i])) / refDenom[c]);
+        }
+    }
+
+    // Pre-project every (face, y, x) node of the RPR1 prior table from 81 bands -> 3 RGB exposure channels ONCE!
+    // Since bilinear interpolation in `evalReflectance` is linear, projecting the 3*D*D prior nodes first gives
+    // an EXACT algebraic reduction: 3*D*D*81 ops ONCE instead of 3*33*33*81 ops per LUT node (exact to float32 ULP)!
+    const size_t priorNodes = static_cast<size_t>(3u) * dimension_ * dimension_;
+    std::vector<std::array<float, 3>> projectedPrior(priorNodes);
+    const float* rawData = data_.data();
+    for (size_t n = 0; n < priorNodes; ++n) {
+        const float* spec = rawData + n * kSpectralBands;
+        float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f;
+        for (size_t b = 0; b < kSpectralBands; ++b) {
+            const float r = spec[b];
+            a0 += r * weightedSens[0][b];
+            a1 += r * weightedSens[1][b];
+            a2 += r * weightedSens[2][b];
+        }
+        projectedPrior[n] = {a0, a1, a2};
+    }
+
+    // Ensure singleton SpectralLocusPolygon is initialized before parallel worker dispatch
+    const auto& locus = sharedLocus();
+    const float invN1 = 1.0f / static_cast<float>(grid_n - 1u);
+    const float extent = static_cast<float>(dimension_ - 1u);
+    const uint32_t dim = dimension_;
+    const float anchorVal = anchor_;
+
+    auto evalRow = [&](size_t rowIdx) noexcept {
+        const uint32_t face = static_cast<uint32_t>(rowIdx / grid_n);
+        const uint32_t y    = static_cast<uint32_t>(rowIdx % grid_n);
+        const float v = static_cast<float>(y) * invN1;
+
+        auto anchoredExposure = [&](const std::array<float, 3>& c) noexcept -> std::array<float, 3> {
+            const float r = std::max(c[0], 0.0f);
+            const float g = std::max(c[1], 0.0f);
+            const float b = std::max(c[2], 0.0f);
+            const float peak = std::max({r, g, b});
+            if (peak <= 0.0f) return {0.0f, 0.0f, 0.0f};
+            const float rayScale = peak / anchorVal;
+            const float anchored[3] = {r / rayScale, g / rayScale, b / rayScale};
+            uint32_t dom = 0;
+            if (anchored[1] >= anchored[dom]) dom = 1;
+            if (anchored[2] >= anchored[dom]) dom = 2;
+
+            const float fx = std::clamp(anchored[(dom + 1) % 3] / anchorVal * extent, 0.0f, extent);
+            const float fy = std::clamp(anchored[(dom + 2) % 3] / anchorVal * extent, 0.0f, extent);
+            const uint32_t xi = std::min(static_cast<uint32_t>(fx), dim - 2u);
+            const uint32_t yi = std::min(static_cast<uint32_t>(fy), dim - 2u);
+            const float xf = fx - static_cast<float>(xi);
+            const float yf = fy - static_cast<float>(yi);
+
+            const size_t base = (static_cast<size_t>(dom) * dim + yi) * dim + xi;
+            const auto& p00 = projectedPrior[base];
+            const auto& p10 = projectedPrior[base + 1];
+            const auto& p01 = projectedPrior[base + dim];
+            const auto& p11 = projectedPrior[base + dim + 1];
+
+            std::array<float, 3> out{};
+            for (int ch = 0; ch < 3; ++ch) {
+                const float lo = p00[ch] + xf * (p10[ch] - p00[ch]);
+                const float hi = p01[ch] + xf * (p11[ch] - p01[ch]);
+                out[ch] = std::max(lo + yf * (hi - lo), 0.0f) * rayScale;
+            }
+            return out;
+        };
+
+        auto extrapolated = [](const std::array<float, 3>& faceVal,
+                               const std::array<float, 3>& mirrorVal,
+                               float slope_scale) noexcept -> std::array<float, 3> {
+            return {
+                std::max(faceVal[0] + (faceVal[0] - mirrorVal[0]) * slope_scale, 0.0f),
+                std::max(faceVal[1] + (faceVal[1] - mirrorVal[1]) * slope_scale, 0.0f),
+                std::max(faceVal[2] + (faceVal[2] - mirrorVal[2]) * slope_scale, 0.0f)
+            };
+        };
+
+        for (uint32_t x = 0; x < grid_n; ++x) {
+            const float u = static_cast<float>(x) * invN1;
+            std::array<float, 3> ap0{};
+            if (face == 0u)      ap0 = {1.0f, u, v};
+            else if (face == 1u) ap0 = {u, 1.0f, v};
+            else                 ap0 = {u, v, 1.0f};
+
+            const auto rgbD = ap0D65ToRec2020({static_cast<double>(ap0[0]),
+                                               static_cast<double>(ap0[1]),
+                                               static_cast<double>(ap0[2])});
+            const std::array<float, 3> rgb = {
+                static_cast<float>(rgbD[0]),
+                static_cast<float>(rgbD[1]),
+                static_cast<float>(rgbD[2])
+            };
+            const float peak    = std::max({rgb[0], rgb[1], rgb[2]});
+            const float binding = std::min({rgb[0], rgb[1], rgb[2]});
+
+            std::array<float, 3> res{0.0f, 0.0f, 0.0f};
+            if (binding >= -1e-6f * std::max(peak, 1.0f)) {
+                res = anchoredExposure({std::max(rgb[0], 0.0f), std::max(rgb[1], 0.0f), std::max(rgb[2], 0.0f)});
+            } else {
+                const float lum = 0.2627002f * rgb[0] + 0.6779981f * rgb[1] + 0.0593017f * rgb[2];
+                if (lum > 0.0f) {
+                    float cube = 1.0f;
+                    int bindingCh = 0;
+                    int peakCh    = 0;
+                    for (int ch = 0; ch < 3; ++ch) {
+                        if (rgb[ch] < 0.0f) {
+                            const float reach = lum / (lum - rgb[ch]);
+                            if (reach < cube) {
+                                cube = reach;
+                                bindingCh = ch;
+                            }
+                        }
+                        if (rgb[ch] > rgb[peakCh]) peakCh = ch;
+                    }
+                    const std::array<float, 3> facePt = {
+                        std::max(lum + cube * (rgb[0] - lum), 0.0f),
+                        std::max(lum + cube * (rgb[1] - lum), 0.0f),
+                        std::max(lum + cube * (rgb[2] - lum), 0.0f)
+                    };
+                    auto continuation = [&](float ray_param) noexcept -> std::pair<std::array<float, 3>, float> {
+                        const float delta = std::max(ray_param - cube, 0.0f);
+                        if (delta <= 1e-7f) return {facePt, 0.0f};
+                        const float step = std::min(delta, 0.25f * cube);
+                        const float t = cube - step;
+                        const std::array<float, 3> inner = {
+                            std::max(lum + t * (rgb[0] - lum), 0.0f),
+                            std::max(lum + t * (rgb[1] - lum), 0.0f),
+                            std::max(lum + t * (rgb[2] - lum), 0.0f)
+                        };
+                        return {inner, delta / step};
+                    };
+                    if (binding >= -projection_margin * peak) {
+                        const auto [mirror, scale] = continuation(1.0f);
+                        res = extrapolated(anchoredExposure(facePt), anchoredExposure(mirror), scale);
+                    } else {
+                        const std::array<double, 3> direction = {
+                            static_cast<double>(rgb[0]) / static_cast<double>(lum) - 1.0,
+                            static_cast<double>(rgb[1]) / static_cast<double>(lum) - 1.0,
+                            static_cast<double>(rgb[2]) / static_cast<double>(lum) - 1.0
+                        };
+                        SpectralLocusPolygon::Hit hit{};
+                        if (!locus.boundary(direction, hit)) {
+                            const auto [mirror, scale] = continuation(1.0f);
+                            res = extrapolated(anchoredExposure(facePt), anchoredExposure(mirror), scale);
+                        } else {
+                            const float depth = lum - rgb[bindingCh];
+                            const float rise  = rgb[peakCh] - lum;
+                            const float denom = depth - projection_margin * rise;
+                            if (denom > 1e-6f) {
+                                const float start = lum * (1.0f + projection_margin) / denom;
+                                const float reach = static_cast<float>(hit.reach);
+                                const float end   = std::max(reach, start + 0.5f * std::max(start - cube, 1e-4f));
+                                const float share = std::clamp((1.0f - start) / (end - start), 0.0f, 1.0f);
+                                const auto [mirror, scale] = continuation(start);
+                                const auto edge = extrapolated(anchoredExposure(facePt), anchoredExposure(mirror), scale);
+                                const double target     = static_cast<double>(lum);
+                                const double lowerPower = (1.0 - hit.upper_share) * target / std::max(static_cast<double>(yBar[hit.lower_band]), 1e-12);
+                                const double upperPower = hit.upper_share * target / std::max(static_cast<double>(yBar[hit.upper_band]), 1e-12);
+                                std::array<float, 3> mono{};
+                                for (int c = 0; c < 3; ++c) {
+                                    const double e = lowerPower * static_cast<double>(film_sens[c][hit.lower_band])
+                                                   + upperPower * static_cast<double>(film_sens[c][hit.upper_band]);
+                                    mono[c] = static_cast<float>(e / refDenom[c]);
+                                }
+                                res = {
+                                    (1.0f - share) * edge[0] + share * mono[0],
+                                    (1.0f - share) * edge[1] + share * mono[1],
+                                    (1.0f - share) * edge[2] + share * mono[2]
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+            const size_t idx = ((static_cast<size_t>(face) * grid_n + y) * grid_n + x) * 4u;
+            out_rgba4[idx]     = res[0];
+            out_rgba4[idx + 1] = res[1];
+            out_rgba4[idx + 2] = res[2];
+            out_rgba4[idx + 3] = 1.0f;
+        }
+    };
+
+    const size_t totalRows = static_cast<size_t>(3u) * grid_n;
+#if defined(__APPLE__)
+    struct Ctx { decltype(evalRow)* fn; };
+    Ctx ctx{&evalRow};
+    dispatch_apply_f(totalRows, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &ctx,
+                     [](void* p, size_t i) { (*static_cast<Ctx*>(p)->fn)(i); });
+#else
+    for (size_t i = 0; i < totalRows; ++i) evalRow(i);
+#endif
 }
 
 } // namespace film::assets

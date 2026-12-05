@@ -27,6 +27,7 @@ enum class PixelFormat : uint8_t {
     RGBA8Unorm   = 4, // Core baseline compute & fragment delivery
     BGRA8Unorm   = 5, // Fragment render-target delivery
     RGB10A2Unorm = 6, // Fragment render-target 10-bit delivery
+    RGBA16Unorm  = 7, // 16-bit normalized linear/sRGB/P3 render-target delivery
 };
 
 constexpr uint32_t bytesPerPixel(PixelFormat fmt) noexcept {
@@ -38,6 +39,7 @@ constexpr uint32_t bytesPerPixel(PixelFormat fmt) noexcept {
         case PixelFormat::RGBA8Unorm:   return 4;
         case PixelFormat::BGRA8Unorm:   return 4;
         case PixelFormat::RGB10A2Unorm: return 4;
+        case PixelFormat::RGBA16Unorm:  return 8;
     }
     return 0;
 }
@@ -131,8 +133,14 @@ struct GpuSamplerHandle {
 };
 
 struct BufferBinding {
-    GpuBufferHandle buffer;
-    uint64_t        offset = 0;
+    GpuBufferHandle buffer{};
+    uint64_t        offset      = 0;
+    const void*     inline_data = nullptr; // Optional inline constant bytes (<= 4096 B); bypasses GPU buffer alloc
+    uint32_t        inline_size = 0;
+
+    static constexpr BufferBinding inlineBytes(const void* data, uint32_t size) noexcept {
+        return BufferBinding{{}, 0, data, size};
+    }
 };
 
 struct TextureBinding {
