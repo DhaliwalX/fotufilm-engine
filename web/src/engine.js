@@ -15,7 +15,8 @@ import { CONFIG } from './engine-constants.js'
 import {
   runtimeAssetUrl,
   createRuntimeLoader,
-  supportsWebgpuRuntime,
+  webgpuAdapterShortfall,
+  webgpuRuntimeShortfall,
 } from './runtime-assets.js'
 import {
   packedGrade,
@@ -1406,6 +1407,14 @@ export class SimdDeveloper extends Developer {
 
 /// Builds the fastest developer this browser will actually run: WebGPU when the adapter can
 /// create the kernel's pipelines, and the SIMD path otherwise.
+/** Why the WebGPU kernels cannot develop `pack`, in words, or null when they can. */
+export function gpuShortfall(pack) {
+  if (pack?.transport) return 'it uses Layered halation (a transport pack), which has no WebGPU kernels'
+  if (pack?.featureMask & (1 << 28))
+    return 'it uses the legacy annular halation (feature bit 28), which has no WebGPU kernels'
+  return null
+}
+
 export async function createDeveloper(
   pack,
   onProgress = () => {},
@@ -1415,12 +1424,12 @@ export async function createDeveloper(
     throw new Error(
       'This browser cannot process film profiles. Use a browser with WebAssembly support.',
     )
-  if (
-    preferGpu &&
-    supportsWebgpuRuntime(navigator.gpu, WebAssembly) &&
-    !pack.transport &&
-    !(pack.featureMask & (1 << 28))
-  ) {
+  // Why this pack is not developed on the GPU, in words; a CPU developer carries it (`gpuFallback`).
+  let fallback = !preferGpu
+    ? 'the GPU was not asked for'
+    : (webgpuRuntimeShortfall(navigator.gpu, WebAssembly) ?? gpuShortfall(pack))
+  if (!fallback) fallback = await webgpuAdapterShortfall(navigator.gpu)
+  if (!fallback) {
     let developer
     try {
       onProgress('Loading WebGPU engine')
@@ -1438,10 +1447,13 @@ export async function createDeveloper(
         'WebGPU engine unavailable, developing on the CPU instead:',
         error,
       )
+      fallback = `the WebGPU engine failed to start (${error?.message ?? error})`
     }
   }
   onProgress('Loading CPU engine')
-  return new SimdDeveloper(await loadModule('simd'), pack)
+  const developer = new SimdDeveloper(await loadModule('simd'), pack)
+  developer.gpuFallback = fallback
+  return developer
 }
 
 export function decodeRGBA(bytes) {
