@@ -505,6 +505,7 @@ bool FilmEngineRuntime::prewarmPipelines(bool fail_on_archive_miss) {
               pso_dig_linear_.valid() && pso_dig_mono_linear_.valid() && pso_effects_.valid();
 
     for (PixelFormat fmt : {PixelFormat::RGBA8Unorm, PixelFormat::RGBA16Unorm, PixelFormat::RGBA16Float}) {
+        if (fmt == PixelFormat::RGBA16Unorm && device_.backendKind() == GpuBackendKind::WebGPU) continue;
         ok &= getOrCreateRenderPipeline("fused_direct_view_frag",      "fusedDirectViewFrag",     fmt, fail_on_archive_miss).valid();
         ok &= getOrCreateRenderPipeline("fused_direct_view_mono_frag", "fusedDirectViewMonoFrag", fmt, fail_on_archive_miss).valid();
         ok &= getOrCreateRenderPipeline("fused_digital_frag",          "fusedDigitalFrag",        fmt, fail_on_archive_miss).valid();

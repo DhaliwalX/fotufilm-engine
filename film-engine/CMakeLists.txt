@@ -2,13 +2,16 @@ cmake_minimum_required(VERSION 3.24)
 if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS deployment target")
 endif()
-project(ModularFilmEngine VERSION 0.1.0 LANGUAGES C CXX OBJCXX)
+project(ModularFilmEngine VERSION 0.1.0 LANGUAGES C CXX)
+if(APPLE)
+    enable_language(OBJCXX)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-if(IOS)
+if(IOS OR EMSCRIPTEN)
     set(FILM_DEFAULT_BUILD_TOOLS OFF)
     set(FILM_DEFAULT_BUILD_TESTS OFF)
     set(FILM_DEFAULT_HIDDEN_VISIBILITY ON)
@@ -17,7 +20,7 @@ else()
     set(FILM_DEFAULT_BUILD_TESTS ON)
     set(FILM_DEFAULT_HIDDEN_VISIBILITY OFF)
 endif()
-option(FILM_BUILD_TOOLS "Build host CLI tools (film-cli, export_web_catalog)" ${FILM_DEFAULT_BUILD_TOOLS})
+option(FILM_BUILD_TOOLS "Build host CLI tools (film-cli)" ${FILM_DEFAULT_BUILD_TOOLS})
 option(FILM_BUILD_TESTS "Build CTest verification suites" ${FILM_DEFAULT_BUILD_TESTS})
 option(FILM_HIDDEN_VISIBILITY "Compile static libraries with hidden symbol visibility (required for iOS --no-exports)" ${FILM_DEFAULT_HIDDEN_VISIBILITY})
 
@@ -128,7 +131,7 @@ set(FILM_SHADER_EXTRA_ARGS --metal-sdk "${FILM_METAL_SDK}")
 if(IOS)
     list(APPEND FILM_SHADER_EXTRA_ARGS --skip-wgsl)
 endif()
-if(SLANGC_EXECUTABLE)
+if(SLANGC_EXECUTABLE AND NOT EMSCRIPTEN)
     file(GLOB_RECURSE SLANG_SHADER_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.slang")
     add_custom_target(film_shaders ALL
         COMMAND "${CMAKE_COMMAND}" -E env PYTHONDONTWRITEBYTECODE=1
@@ -145,14 +148,22 @@ if(SLANGC_EXECUTABLE)
     )
 endif()
 
-# Leaf GPU HAL package: FilmCompute
-if(APPLE)
-    add_library(FilmCompute STATIC
-        src/compute/metal_backend.mm
-    )
-    target_include_directories(FilmCompute PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-    target_compile_options(FilmCompute PRIVATE -fobjc-arc -Wall -Wextra -Wpedantic)
-    target_link_libraries(FilmCompute PUBLIC "-framework Metal" "-framework Foundation")
+# Leaf GPU HAL package: FilmCompute (single-source FilmGraph + FilmSession + FilmCAPI across Metal & WebGPU)
+if(APPLE OR EMSCRIPTEN)
+    if(APPLE)
+        add_library(FilmCompute STATIC
+            src/compute/metal_backend.mm
+        )
+        target_include_directories(FilmCompute PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        target_compile_options(FilmCompute PRIVATE -fobjc-arc -Wall -Wextra -Wpedantic)
+        target_link_libraries(FilmCompute PUBLIC "-framework Metal" "-framework Foundation")
+    elseif(EMSCRIPTEN)
+        add_library(FilmCompute STATIC
+            src/compute/webgpu_backend.cpp
+        )
+        target_include_directories(FilmCompute PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        target_compile_options(FilmCompute PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
 
     # Orchestration & DAG Scheduler package: FilmGraph
     add_library(FilmGraph STATIC
@@ -188,15 +199,36 @@ if(APPLE)
     target_link_libraries(FilmCAPI PUBLIC FilmSession)
     target_compile_options(FilmCAPI PRIVATE -Wall -Wextra -Wpedantic)
 
-    if(FILM_BUILD_TOOLS)
+    if(EMSCRIPTEN)
+        add_executable(vogel_wasm src/wasm/vogel_wasm.cpp)
+        target_link_libraries(vogel_wasm PRIVATE FilmCAPI)
+        target_compile_options(vogel_wasm PRIVATE -Wall -Wextra -Wpedantic)
+        set_target_properties(vogel_wasm PROPERTIES
+            OUTPUT_NAME "vogel"
+            SUFFIX ".mjs"
+        )
+        target_link_options(vogel_wasm PRIVATE
+            -sMODULARIZE=1
+            -sEXPORT_ES6=1
+            -sENVIRONMENT=web,worker
+            -sALLOW_MEMORY_GROWTH=1
+            -sINITIAL_MEMORY=33554432
+            -sMAXIMUM_MEMORY=2147483648
+            -sSTACK_SIZE=2097152
+            -sASYNCIFY=1
+            -sASYNCIFY_STACK_SIZE=131072
+            -sNO_EXIT_RUNTIME=1
+            -sFILESYSTEM=0
+            "-sEXPORTED_RUNTIME_METHODS=[\"ccall\",\"cwrap\",\"UTF8ToString\",\"stringToUTF8\",\"lengthBytesUTF8\",\"HEAPU8\",\"HEAPU16\",\"HEAPU32\",\"HEAP32\",\"HEAPF32\",\"HEAPF64\"]"
+            "-sEXPORTED_FUNCTIONS=[\"_malloc\",\"_free\",\"_vogel_last_error\",\"_vogel_create\",\"_vogel_destroy\",\"_vogel_stock_query\",\"_vogel_has_print\",\"_vogel_has_paper\",\"_vogel_set_input_rgba8\",\"_vogel_set_input_rgba32f\",\"_vogel_desc_reset\",\"_vogel_desc_set_strings\",\"_vogel_desc_apply_slots\",\"_vogel_render_still\"]"
+        )
+    endif()
+
+    if(FILM_BUILD_TOOLS AND APPLE)
         # Phase 4: Standalone Vogel GPU CLI & Benchmark Harness
         add_executable(film-cli tools/film_cli.cpp)
         target_link_libraries(film-cli PRIVATE FilmSession)
         target_compile_options(film-cli PRIVATE -Wall -Wextra -Wpedantic)
-
-        add_executable(export_web_catalog tools/export_web_catalog.cpp)
-        target_link_libraries(export_web_catalog PRIVATE FilmGraph)
-        target_compile_options(export_web_catalog PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 endif()
 

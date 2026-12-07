@@ -376,6 +376,7 @@ bool OpticalPrintPipeline::initPipelines(bool fail_on_archive_miss) {
               pso_dv_linear_.valid() && pso_dv_mono_linear_.valid() &&
               pso_print_display_linear_.valid() && pso_print_display_mono_linear_.valid() && pso_effects_.valid();
     for (PixelFormat fmt : {PixelFormat::RGBA8Unorm, PixelFormat::RGBA16Unorm, PixelFormat::RGBA16Float}) {
+        if (fmt == PixelFormat::RGBA16Unorm && device_.backendKind() == GpuBackendKind::WebGPU) continue;
         ok &= getOrCreateRenderPipeline("fused_print_display_frag",      "fusedPrintDisplayFrag",     fmt, fail_on_archive_miss).valid();
         ok &= getOrCreateRenderPipeline("fused_print_display_mono_frag", "fusedPrintDisplayMonoFrag", fmt, fail_on_archive_miss).valid();
         ok &= getOrCreateRenderPipeline("fused_direct_view_frag",        "fusedDirectViewFrag",       fmt, fail_on_archive_miss).valid();

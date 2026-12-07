@@ -32,6 +32,7 @@ bool FilmFinishingPipeline::initPipelines(bool fail_on_archive_miss) {
     bool ok = true;
     for (PixelFormat fmt : {PixelFormat::RGBA8Unorm, PixelFormat::BGRA8Unorm,
                             PixelFormat::RGB10A2Unorm, PixelFormat::RGBA16Unorm, PixelFormat::RGBA16Float}) {
+        if (fmt == PixelFormat::RGBA16Unorm && device_.backendKind() == GpuBackendKind::WebGPU) continue;
         ok &= getOrCreatePipeline(fmt, fail_on_archive_miss).valid();
     }
     return ok;

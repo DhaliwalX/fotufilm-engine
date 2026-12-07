@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
-"""Sync compiled Vogel WebGPU WGSL shaders and resolved web film catalog into web/public/vogel/."""
+"""Sync single-source Vogel WebGPU runtime assets (WASM + full_catalog.ffpack + WGSL) into web/public/vogel/."""
 import argparse
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
 
 def main() -> int:
     repo_root = Path(__file__).resolve().parent.parent
-    parser = argparse.ArgumentParser(description="Stage Vogel WebGPU runtime assets into web/public/vogel.")
+    parser = argparse.ArgumentParser(description="Stage single-source Vogel WebGPU runtime assets into web/public/vogel.")
     parser.add_argument(
         "--build-dir",
         type=Path,
         default=repo_root / "film-engine" / "build",
-        help="Path to film-engine CMake build directory",
+        help="Path to host film-engine CMake build directory (WGSL shaders + full_catalog.ffpack)",
+    )
+    parser.add_argument(
+        "--wasm-dir",
+        type=Path,
+        default=repo_root / "film-engine" / "build-wasm",
+        help="Path to Emscripten film-engine build directory (vogel.mjs + vogel.wasm)",
     )
     parser.add_argument(
         "--out-dir",
@@ -27,13 +32,17 @@ def main() -> int:
     wgsl_src = args.build_dir / "shaders" / "wgsl"
     manifest_src = repo_root / "film-engine" / "shaders" / "manifest.json"
     pack_src = args.build_dir / "assets" / "full_catalog.ffpack"
-    exporter = args.build_dir / "export_web_catalog"
+    if not pack_src.exists() and (args.wasm_dir / "assets" / "full_catalog.ffpack").exists():
+        pack_src = args.wasm_dir / "assets" / "full_catalog.ffpack"
+    wasm_mjs = args.wasm_dir / "vogel.mjs"
+    wasm_bin = args.wasm_dir / "vogel.wasm"
 
     for required, label in [
         (wgsl_src, "WGSL shaders directory"),
         (manifest_src, "Slang shader manifest"),
         (pack_src, "full_catalog.ffpack"),
-        (exporter, "export_web_catalog binary"),
+        (wasm_mjs, "vogel.mjs Emscripten loader"),
+        (wasm_bin, "vogel.wasm single-source Vogel binary"),
     ]:
         if not required.exists():
             print(f"error: missing {label}: {required}", file=sys.stderr)
@@ -51,11 +60,16 @@ def main() -> int:
     for wf in wgsl_files:
         shutil.copy2(wf, wgsl_dst / wf.name)
     shutil.copy2(manifest_src, args.out_dir / "shaders" / "manifest.json")
+    shutil.copy2(pack_src, args.out_dir / "full_catalog.ffpack")
+    shutil.copy2(wasm_mjs, args.out_dir / "vogel.mjs")
+    shutil.copy2(wasm_bin, args.out_dir / "vogel.wasm")
 
-    catalog_dst = args.out_dir / "catalog.json"
-    subprocess.run([str(exporter), str(pack_src), str(catalog_dst)], check=True)
-    size_kb = catalog_dst.stat().st_size / 1024.0
-    print(f"[sync-web-vogel] Staged {len(wgsl_files)} WGSL shaders + catalog.json ({size_kb:.1f} KiB) -> {args.out_dir}")
+    pack_kb = pack_src.stat().st_size / 1024.0
+    wasm_kb = wasm_bin.stat().st_size / 1024.0
+    print(
+        f"[sync-web-vogel] Staged {len(wgsl_files)} WGSL shaders + vogel.wasm ({wasm_kb:.1f} KiB)"
+        f" + full_catalog.ffpack ({pack_kb:.1f} KiB) -> {args.out_dir}"
+    )
     return 0
 
 

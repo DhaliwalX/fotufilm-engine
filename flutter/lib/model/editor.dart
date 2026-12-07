@@ -376,6 +376,10 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   Future<void> loadStocks([EngineConnection? via]) async {
     final prepared = await (via ?? engine!).call('prepare');
     backendName = prepared.json['backend'] as String? ?? backendName;
+    final preparedEngine = prepared.json['renderEngine'] as String?;
+    if (preparedEngine != null && preparedEngine.isNotEmpty) {
+      _activeRenderEngine = preparedEngine;
+    }
     final ids = ((prepared.json['stocks'] as List?) ?? const []).cast<String>().toSet();
     stocks = [
       for (final entry in ((prepared.json['catalogue'] as List?) ?? const []).cast<Json>())

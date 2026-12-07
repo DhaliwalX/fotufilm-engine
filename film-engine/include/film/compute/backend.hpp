@@ -308,5 +308,8 @@ std::unique_ptr<IGpuDevice> createMetalDevice(const std::string& compiled_shader
                                               void* external_mtl_device = nullptr,
                                               void* external_mtl_queue = nullptr);
 #endif
+#if defined(__EMSCRIPTEN__)
+std::unique_ptr<IGpuDevice> createWebGpuDevice(const std::string& compiled_shader_dir);
+#endif
 
 } // namespace film::compute
