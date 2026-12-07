@@ -248,6 +248,7 @@ struct Param {
 
 struct ParamSet {
     std::map<std::string, std::unique_ptr<Param>> params;
+    std::vector<std::string> order;
 };
 
 OfxStatus paramDefine(OfxParamSetHandle set, const char *type, const char *name,
@@ -258,6 +259,7 @@ OfxStatus paramDefine(OfxParamSetHandle set, const char *type, const char *name,
     param->properties = newPropertySet();
     if (properties) *properties = handleOf(param->properties);
     owner->params[name] = std::move(param);
+    owner->order.push_back(name);
     return kOfxStatOK;
 }
 
@@ -4948,6 +4950,14 @@ int runVogelOfxTests(bool benchmarkOnly) {
               "exposes renderEngine choice with Halide and Vogel");
         check(optionIndexContaining("renderEngine", "Vogel") == 1,
               "option 1 of renderEngine is Vogel");
+        {
+            char *parent = nullptr;
+            propGetString(handleOf(instance.params.params.at("renderEngine")->properties),
+                          kOfxParamPropParent, 0, &parent);
+            check(!instance.params.order.empty() && instance.params.order.front() == "renderEngine" &&
+                  (!parent || parent[0] == '\0'),
+                  "places renderEngine at the very top of the OFX inspector");
+        }
 
         setChoice(plugin, instanceHandle, instance.params, "renderEngine", 1);
         setChoice(plugin, instanceHandle, instance.params, "stage", FOTUFILM_BRIDGE_STAGE_FULL);

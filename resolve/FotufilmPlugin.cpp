@@ -900,6 +900,21 @@ OfxStatus describeInContext(OfxImageEffectHandle effect) {
     OfxParamSetHandle set = nullptr;
     if (gEffect->getParamSet(effect, &set) != kOfxStatOK) return kOfxStatErrBadHandle;
 
+    // Define kRenderEngineParam at the top level of the inspector (above Input) so users can
+    // switch engines immediately without expanding Pipeline, and so projects saved with Vogel on
+    // Apple Silicon fail explicitly on builds without Vogel rather than silently falling back.
+    {
+        OfxPropertySetHandle engineProps = defineChoice(
+            set, kRenderEngineParam, "Render Engine",
+            "Selects the active film rendering engine. When Vogel (Metal, Beta) is chosen, frames render "
+            "strictly on Vogel with no automatic fallback to Halide.",
+            nullptr, {"Halide (Metal)", "Vogel (Metal, Beta)"}, 0);
+        if (engineProps) {
+            gProperty->propSetInt(engineProps, kOfxParamPropAnimates, 0, 0);
+            gProperty->propSetInt(engineProps, kOfxParamPropPersistant, 0, 1);
+        }
+    }
+
     const int32_t count = fotufilm_bridge_host_parameter_count(FOTUFILM_HOST_RESOLVE);
     for (int32_t i = 0; i < count; ++i) {
         const int32_t kind = fotufilm_bridge_host_parameter_kind(FOTUFILM_HOST_RESOLVE, i);
@@ -986,19 +1001,6 @@ OfxStatus describeInContext(OfxImageEffectHandle effect) {
             break;
         default:
             break;
-        }
-    }
-    // Always define kRenderEngineParam so projects saved with Vogel on Apple Silicon
-    // fail explicitly on builds without Vogel rather than silently falling back to Halide.
-    {
-        OfxPropertySetHandle engineProps = defineChoice(
-            set, kRenderEngineParam, "Render Engine",
-            "Selects the active film rendering engine. When Vogel (Metal, Beta) is chosen, frames render "
-            "strictly on Vogel with no automatic fallback to Halide.",
-            "stageGroup", {"Halide (Metal)", "Vogel (Metal, Beta)"}, 0);
-        if (engineProps) {
-            gProperty->propSetInt(engineProps, kOfxParamPropAnimates, 0, 0);
-            gProperty->propSetInt(engineProps, kOfxParamPropPersistant, 0, 1);
         }
     }
     return kOfxStatOK;
