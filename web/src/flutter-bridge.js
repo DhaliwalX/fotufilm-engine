@@ -35,9 +35,30 @@ let generation = 0;
 class Cancelled extends Error {}
 
 async function prepare() {
+  const queryEngine = new URLSearchParams(globalThis.location?.search || "").get("engine");
+  if (queryEngine === "vogel" && session.renderEngine !== "vogel") {
+    await session.setRenderEngine("vogel");
+  }
   await backend.prepare(session, () => {});
   stocks ??= await backend.loadStocks();
-  return { json: { stocks: stocks.map((s) => s.id), catalogue: stocks } };
+  return {
+    json: {
+      stocks: stocks.map((s) => s.id),
+      catalogue: stocks,
+      backend: session.backendName,
+      renderEngine: session.renderEngine,
+    },
+  };
+}
+
+async function setRenderEngine({ engine }) {
+  if (!engine) {
+    throw new Error("setRenderEngine requires an 'engine' identifier ('halide' or 'vogel').");
+  }
+  const result = await session.setRenderEngine(engine);
+  shown.clear();
+  shownFull.clear();
+  return { json: result };
 }
 
 function capabilities() {
@@ -52,6 +73,10 @@ function capabilities() {
         type: `video/${id}`,
         quality: true,
       })),
+      renderEngines: [
+        { id: "halide", label: "Legacy (WebGPU / WASM)" },
+        { id: "vogel", label: "Vogel (WebGPU, Beta)" },
+      ],
     },
   };
 }
@@ -140,6 +165,7 @@ async function develop(params, extra = {}) {
     comparison: params.original === true,
     // The film rows and format tiles are background work: a preview goes ahead of them.
     background: params.original === false,
+    renderEngine: params.renderEngine ?? null,
     colorSpace: "srgb",
     stale,
     ...extra,
@@ -164,6 +190,8 @@ async function render(params) {
     {
       width: result.width,
       height: result.height,
+      backend: result.backend ?? session.backendName,
+      renderMilliseconds: result.elapsed ?? 0,
       framePlan: result.framePlan ?? null,
       negativeMeasure: result.negativeMeasure ?? null,
       ...(sendOriginal && result.original ? { originalKey: key } : {}),
@@ -406,6 +434,7 @@ async function answer(json, blobs) {
 const methods = {
   capabilities,
   prepare,
+  setRenderEngine,
   importFile,
   ...libraryFolders,
   thumbnail,

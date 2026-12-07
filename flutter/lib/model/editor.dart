@@ -117,6 +117,17 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   NativePresenter? presenter;
   Renderer? renderer;
   String? startupError;
+  /// Active render engine ID (`halide` or `vogel`) so detail/preview signatures invalidate on switch.
+  @override
+  String get activeRenderEngine => _activeRenderEngine;
+  String _activeRenderEngine = 'halide';
+
+  /// Active engine backend label reported by the host (e.g. `Halide/Metal`, `Vogel/Metal`, `Vogel/WebGPU`).
+  String? backendName;
+
+  /// Available render engines reported by `capabilities['renderEngines']`.
+  List<Json> get renderEngines =>
+      ((engine?.capabilities['renderEngines'] as List?) ?? const []).cast<Json>();
 
   bool get ready => renderer != null && stocks.isNotEmpty;
 
@@ -213,6 +224,11 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   bool presetsTab = false;
   bool get autoAdjust => auto.active;
   bool comparing = false;
+  // Temporary side-by-side viewfinder comparison (Halide left, Vogel right).
+  @override
+  bool engineCompare = false;
+  double engineCompareSplit = 0.5;
+  bool get canCompareEngines => renderEngines.length > 1;
   bool exporting = false;
   String search = '';
   String? status;
@@ -316,6 +332,24 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     try {
       startup.value = StartupState.connecting;
       final engine = await connectEngine();
+      final offered = ((engine.capabilities['renderEngines'] as List?) ?? const []).cast<Json>();
+      final wantedEngine = settings.get<String>('renderEngine');
+      if (wantedEngine != null && wantedEngine != 'halide') {
+        if (!offered.any((entry) => entry['id'] == wantedEngine)) {
+          // Strict no-fallback (§4.5): surface explicit error instead of silently running Halide.
+          error =
+              "Selected render engine '$wantedEngine' is not available in this build (no fallback to Halide).";
+        } else {
+          try {
+            final switched = await engine.call('setRenderEngine', {'engine': wantedEngine});
+            _activeRenderEngine = switched.json['renderEngine'] as String? ?? wantedEngine;
+            backendName = switched.json['backendName'] as String? ?? backendName;
+          } catch (e) {
+            // Strict no-fallback: keep the user's choice and surface the exact engine failure.
+            error = '$e';
+          }
+        }
+      }
       startup.value = StartupState.loadingFilms;
       await loadStocks(engine);
       final address = engine.address;
@@ -341,6 +375,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   /// The engine's films (`prepare`'s catalogue), again after a film pack changes them.
   Future<void> loadStocks([EngineConnection? via]) async {
     final prepared = await (via ?? engine!).call('prepare');
+    backendName = prepared.json['backend'] as String? ?? backendName;
     final ids = ((prepared.json['stocks'] as List?) ?? const []).cast<String>().toSet();
     stocks = [
       for (final entry in ((prepared.json['catalogue'] as List?) ?? const []).cast<Json>())
@@ -352,6 +387,31 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     filmTypes = FilmType.offered(stocks);
     notifyListeners();
     renderer?.schedule();
+  }
+
+  /// Switches the active rendering engine immediately with strict no-fallback semantics.
+  /// Clears cached preview signatures so the active photograph re-renders on the selected engine.
+  Future<void> setRenderEngine(String id) async {
+    final engine = this.engine;
+    if (engine == null) return;
+    try {
+      final reply = await engine.call('setRenderEngine', {'engine': id});
+      _activeRenderEngine = reply.json['renderEngine'] as String? ?? id;
+      backendName = reply.json['backendName'] as String? ?? reply.json['backend'] as String?;
+      error = null;
+      for (final doc in documents) {
+        doc.preview = null;
+        doc.detail = null;
+        doc.previewSignature = null;
+        doc.previewEdge = 0;
+      }
+      notifyListeners();
+      renderer?.schedule();
+    } catch (e) {
+      error = '$e';
+      _retry = () => setRenderEngine(id);
+      notifyListeners();
+    }
   }
 
   /// Films by name, ignoring a maker's prefix so Aerochrome sits with the A's.
@@ -646,6 +706,24 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   void setComparing(bool value) {
     if (comparing == value || active == null) return;
     _set(() => comparing = value);
+  }
+
+  /// Temporary toggle for side-by-side swipe comparison between Halide and Vogel.
+  void toggleEngineCompare() {
+    if (!canCompareEngines || active == null) return;
+    _set(() {
+      engineCompare = !engineCompare;
+      error = null;
+      if (engineCompare) comparing = false;
+    });
+    renderer?.schedule();
+  }
+
+  /// Moves the vertical swipe split between Halide (left) and Vogel (right), 0..1.
+  void setEngineCompareSplit(double fraction) {
+    final clamped = fraction.clamp(0.0, 1.0);
+    if ((engineCompareSplit - clamped).abs() < 1e-4) return;
+    _set(() => engineCompareSplit = clamped);
   }
 
   void toggleHistogram() {

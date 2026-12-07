@@ -357,7 +357,9 @@ extension HostService {
         // The platform's pipeline takes a film with no selection over it; a selection develops
         // twice and blends, which the portable develop does. `FOTUFILM_VIDEO_PORTABLE=1` holds
         // every export to the portable develop: the seam the two are compared across.
+        // Never route Vogel GPU exports onto Halide's MetalVideoDeveloper.
         guard film != nil, selection == nil,
+              engine.renderEngine == .halide,
               ProcessInfo.processInfo.environment["FOTUFILM_VIDEO_PORTABLE"] != "1",
               let developer = HostPlatform.current.videoDeveloper
         else { return HostFrameVideoPipeline(development) }

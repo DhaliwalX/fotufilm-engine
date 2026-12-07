@@ -39,6 +39,45 @@ let halideLinkerSettings: [LinkerSetting] = halideRoot.map { root in
     ]
 } ?? []
 
+// Vogel GPU film simulation engine (optional static archives built under film-engine/build).
+let packageRootDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().path
+let vogelDisabled = ProcessInfo.processInfo.environment["FOTUFILM_DISABLE_VOGEL"] == "1"
+let vogelBuildCandidates = [
+    ProcessInfo.processInfo.environment["FOTUFILM_VOGEL_BUILD_DIR"],
+    "\(packageRootDir)/film-engine/build",
+].compactMap { $0 }
+let vogelBuildDir = vogelDisabled ? nil : vogelBuildCandidates.first { dir in
+    FileManager.default.fileExists(atPath: "\(dir)/libFilmCAPI.a")
+        && FileManager.default.fileExists(atPath: "\(dir)/libFilmSession.a")
+        && FileManager.default.fileExists(atPath: "\(dir)/libFilmGraph.a")
+        && FileManager.default.fileExists(atPath: "\(dir)/libFilmCompute.a")
+        && FileManager.default.fileExists(atPath: "\(dir)/libFilmAssets.a")
+}
+let vogelTargetList: [Target] = vogelBuildDir.map { dir in
+    [
+        .target(
+            name: "CFilmEngineVogel",
+            path: "Sources/CFilmEngineVogel",
+            publicHeadersPath: "include",
+            linkerSettings: [
+                .unsafeFlags([
+                    "-L\(dir)",
+                    "-lFilmCAPI", "-lFilmSession", "-lFilmGraph", "-lFilmCompute", "-lFilmAssets",
+                ], .when(platforms: [.macOS])),
+                .linkedLibrary("c++", .when(platforms: [.macOS])),
+                .linkedFramework("Metal", .when(platforms: [.macOS])),
+                .linkedFramework("Foundation", .when(platforms: [.macOS])),
+            ]
+        ),
+    ]
+} ?? []
+let vogelHostDependencies: [Target.Dependency] = vogelBuildDir != nil
+    ? [.target(name: "CFilmEngineVogel", condition: .when(platforms: [.macOS]))]
+    : []
+let vogelHostSwiftSettings: [SwiftSetting] = vogelBuildDir != nil
+    ? [.define("FOTUFILM_VOGEL_ENABLED", .when(platforms: [.macOS]))]
+    : []
+
 #if os(Linux)
 // CUDA benchmarking requires Halide. Objective-C++ Metal kernels require Apple frameworks.
 let benchmarkTargets: [Target] = halideRoot != nil ? [
@@ -151,7 +190,9 @@ let package = Package(
                                .target(name: "CFotufilmCodecs",
                                        condition: .when(platforms: [.linux])),
                                .target(name: "CFotufilmVideo",
-                                       condition: .when(platforms: [.linux]))]),
+                                       condition: .when(platforms: [.linux]))]
+                              + vogelHostDependencies,
+                swiftSettings: vogelHostSwiftSettings),
         .executableTarget(name: "fotufilm",
                           dependencies: ["FotufilmCore", "FotufilmImaging", "FotufilmEditModel"]),
         .executableTarget(name: "fotufilm-controls", dependencies: ["FotufilmEditModel"]),
@@ -175,11 +216,12 @@ let package = Package(
         ),
         .testTarget(
             name: "FotufilmHostTests",
-            dependencies: ["FotufilmHost", "CFotufilmHost", "FotufilmPlugins"]
+            dependencies: ["FotufilmHost", "CFotufilmHost", "FotufilmPlugins"],
+            swiftSettings: vogelHostSwiftSettings
         ),
         .testTarget(
             name: "FotufilmUpdateTests",
             dependencies: ["FotufilmUpdate"]
         ),
-    ] + benchmarkTargets
+    ] + vogelTargetList + benchmarkTargets
 )

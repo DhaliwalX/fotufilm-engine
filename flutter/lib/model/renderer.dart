@@ -39,6 +39,12 @@ abstract interface class RenderHost {
   bool get histogramShown;
   bool get formatDetail;
 
+  /// Temporary side-by-side Halide vs Vogel viewfinder comparison mode.
+  bool get engineCompare;
+
+  /// Active render engine ID (`halide` or `vogel`), included in preview and detail signatures (§4.6).
+  String get activeRenderEngine;
+
   /// The film rows on screen ('' for Normal): only their pictures develop.
   Set<String> get shownFilmRows;
 
@@ -189,13 +195,16 @@ class Renderer {
         draft: draft,
       );
 
-  /// What a shown picture is developed from: the edit and the view's options, or the edit the
-  /// options carry instead (the crop tool's, without the crop).
-  String _signature(PhotoDocument doc, Json options) => options.isEmpty
-      ? jsonEncode(doc.edit)
-      : options.containsKey('edit')
-          ? jsonEncode(options)
-          : '${jsonEncode(doc.edit)}${jsonEncode(options)}';
+  /// What a shown picture is developed from: the edit, the active engine, and the view's options,
+  /// or the edit the options carry instead (the crop tool's, without the crop).
+  String _signature(PhotoDocument doc, Json options) {
+    final base = options.isEmpty
+        ? jsonEncode(doc.edit)
+        : options.containsKey('edit')
+            ? jsonEncode(options)
+            : '${jsonEncode(doc.edit)}${jsonEncode(options)}';
+    return '${host.activeRenderEngine}|$base';
+  }
 
   /// The presenter's scope: frames for the crop tool or a stage never stand in for the photograph.
   static String _scope(PhotoDocument doc, Json options) =>
@@ -206,6 +215,10 @@ class Renderer {
     final signature = _signature(doc, options);
     final edge = _previewEdge(doc, interactive, whole: options.containsKey('printFrame'));
     final shown = _Shown(developedSize(doc, options), options['cropMode'] == true);
+    if (host.engineCompare) {
+      await _previewEngineCompare(doc, interactive, options, signature, edge, shown);
+      return;
+    }
     final presenter = this.presenter;
     if (presenter != null) {
       final current = doc.preview;
@@ -250,6 +263,10 @@ class Renderer {
     final presenter = this.presenter;
     final view = host.view;
     final photo = developedSize(doc, host.renderOptions(doc));
+    if (host.engineCompare) {
+      await _detailEngineCompare(doc, photo);
+      return;
+    }
     // The engine frames only a whole picture, never a region of it.
     if (presenter == null || !view.magnified(photo) ||
         host.renderOptions(doc).containsKey('printFrame')) {
@@ -312,6 +329,133 @@ class Renderer {
     host.rendered();
   }
 
+  /// Temporary dual-engine preview render (Halide left, Vogel right) with no silent fallback.
+  Future<void> _previewEngineCompare(
+    PhotoDocument doc,
+    bool interactive,
+    Json options,
+    String signature,
+    int edge,
+    _Shown shown,
+  ) async {
+    if (!interactive &&
+        doc.compareSignature == signature &&
+        doc.compareEdge == edge &&
+        doc.compareHalideImage != null &&
+        doc.compareVogelImage != null) {
+      return;
+    }
+    final request = {..._request(doc, doc.edit, maxEdge: edge, draft: interactive), ...options};
+    final halideAnswer = await engine.call('render', {
+      ...request,
+      'renderEngine': 'halide',
+      'original': true,
+      if (doc.originalKey != null) 'haveOriginal': doc.originalKey,
+    });
+    final halideBytes = halideAnswer.bytes('preview');
+    final halideImage = halideBytes != null ? await decodePng(halideBytes) : null;
+    final original = halideAnswer.bytes('original');
+    if (original != null) doc.originalImage = await decodePng(original);
+    doc.originalKey = halideAnswer.json['originalKey'] as String? ?? doc.originalKey;
+    doc.compareHalideMs = (halideAnswer.json['renderMilliseconds'] as num?)?.toDouble();
+    if (halideImage != null) doc.compareHalideImage = halideImage;
+
+    // Render Vogel strictly without fallback; clear stale Vogel frame on error so differences are honest.
+    final EngineReply vogelAnswer;
+    try {
+      vogelAnswer = await engine.call('render', {
+        ...request,
+        'renderEngine': 'vogel',
+        'original': true,
+        if (doc.originalKey != null) 'haveOriginal': doc.originalKey,
+      });
+    } catch (_) {
+      doc.compareVogelImage = null;
+      doc.compareVogelMs = null;
+      doc.compareSignature = null;
+      rethrow;
+    }
+    final vogelBytes = vogelAnswer.bytes('preview');
+    final vogelImage = vogelBytes != null ? await decodePng(vogelBytes) : null;
+    doc.compareVogelMs = (vogelAnswer.json['renderMilliseconds'] as num?)?.toDouble();
+    if (vogelImage != null) doc.compareVogelImage = vogelImage;
+
+    doc
+      ..shownRequest = request
+      ..shownAnswer = vogelAnswer.json
+      ..compareSignature = interactive ? null : signature
+      ..compareEdge = interactive ? 0 : edge;
+    if (doc.compareDetailSignature != signature) {
+      doc
+        ..compareHalideDetailImage = null
+        ..compareVogelDetailImage = null
+        ..compareDetailSignature = null
+        ..compareDetailRegion = null
+        ..compareDetailScale = null;
+    }
+    shown.apply(doc);
+    lastPreview = vogelAnswer.json;
+    developed++;
+    host.rendered();
+  }
+
+  /// Temporary dual-engine magnified viewport render so 100%-400% swipe stays pixel-sharp.
+  Future<void> _detailEngineCompare(PhotoDocument doc, ui.Size photo) async {
+    final view = host.view;
+    final options = host.renderOptions(doc);
+    if (!view.magnified(photo) || options.containsKey('printFrame')) {
+      if (doc.compareHalideDetailImage != null || doc.compareVogelDetailImage != null) {
+        doc
+          ..compareHalideDetailImage = null
+          ..compareVogelDetailImage = null
+          ..compareDetailSignature = null
+          ..compareDetailRegion = null
+          ..compareDetailScale = null;
+        host.rendered();
+      }
+      return;
+    }
+    final scale = view.scale(photo);
+    final region = view.visibleRegion(photo);
+    if (region.isEmpty) return;
+    final dpr = view.devicePixelRatio;
+    final signature = _signature(doc, options);
+    if (doc.compareDetailSignature == signature &&
+        doc.compareDetailScale == scale &&
+        doc.compareDetailRegion == region &&
+        doc.compareHalideDetailImage != null &&
+        doc.compareVogelDetailImage != null) {
+      return;
+    }
+    final px = _PixelRect(region.left * dpr, region.top * dpr, region.width * dpr, region.height * dpr);
+    final baseRequest = {
+      ..._request(doc, doc.edit),
+      ...options,
+      'original': true,
+      if (doc.originalKey != null) 'haveOriginal': doc.originalKey,
+      'viewport': {
+        'width': (photo.width * scale * dpr).round(),
+        'height': (photo.height * scale * dpr).round(),
+        'region': {'x': px.x, 'y': px.y, 'width': px.width, 'height': px.height},
+      },
+    };
+    final halideAnswer = await engine.call('render', {...baseRequest, 'renderEngine': 'halide'});
+    final halideBytes = halideAnswer.bytes('preview');
+    final halideImage = halideBytes != null ? await decodePng(halideBytes) : null;
+    final vogelAnswer = await engine.call('render', {...baseRequest, 'renderEngine': 'vogel'});
+    final vogelBytes = vogelAnswer.bytes('preview');
+    final vogelImage = vogelBytes != null ? await decodePng(vogelBytes) : null;
+    if (halideImage != null && vogelImage != null) {
+      doc
+        ..compareHalideDetailImage = halideImage
+        ..compareVogelDetailImage = vogelImage
+        ..compareDetailSignature = signature
+        ..compareDetailRegion = region
+        ..compareDetailScale = scale;
+      host.rendered();
+    }
+  }
+
   // ── Background ────────────────────────────────────────────────────────────────────────────
 
   Future<void> _runBackground() async {
@@ -348,7 +492,9 @@ class Renderer {
 
   Future<void> _histogram(PhotoDocument doc) async {
     ui.Image? image;
-    if (presenter != null) {
+    if (host.engineCompare && doc.compareVogelImage != null) {
+      image = doc.compareVogelImage;
+    } else if (presenter != null) {
       final answer = await engine.call('presentedImage');
       final bytes = answer.bytes('preview');
       if (bytes != null) image = await decodePng(bytes);

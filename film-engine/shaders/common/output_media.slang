@@ -1,0 +1,327 @@
+// Shared DirectView and DigitalOutput linear-light evaluation helpers
+// Used identically by both fused Fragment delivery passes and unfused OutputLinear compute passes.
+// Includes zero-overhead adaptive Cholesky 6-point 3D Gauss-Hermite preview-vs-export grain expectation correction.
+
+#include "common/spectral_math.slang"
+
+struct DirectViewParams {
+    uint   width;
+    uint   height;
+    uint   lut_dim;                // 33
+    uint   invert_for_inspection;  // 0 = physical lightbox/projector, 1 = quick negative inspection invert
+    float4 d_max;                  // xyz = nominal_dmax[0..2]
+    float4 silver_xyz_attn;        // xyz = per-unit-silver log10 attenuation in XYZ
+    float4 exposure_and_flare;     // x = 2^exposure_gain_ev, y = viewing_flare, z = is_mono, w = pad
+    OutputGradeParams grade;
+    DisplayParams     display;
+};
+
+float3 evaluateDirectViewLinear(float4 d, Texture3D<float4> viewLut, DirectViewParams p)
+{
+    float3 d3 = (p.exposure_and_flare.z > 0.5f) ? float3(d.x, 0.0f, 0.0f) : d.xyz;
+    float3 uvw = clamp(d3 / max(p.d_max.xyz, float3(1e-4f)), float3(0.0f), float3(1.0f));
+    float3 logXYZ = sampleLut3DTetrahedral(viewLut, uvw, int(p.lut_dim)).xyz;
+    if (d.w > 0.0f) {
+        logXYZ -= d.w * p.silver_xyz_attn.xyz;
+    }
+    float3 xyz = exp(logXYZ * kLn10) * p.exposure_and_flare.x + float3(p.exposure_and_flare.y);
+    float3 rec2020 = max(xyzToRec2020(xyz), float3(0.0f));
+    float shDet = p.d_max.w;
+    float hiDet = p.exposure_and_flare.w;
+    if ((shDet > 1e-5f || hiDet > 1e-5f) && p.invert_for_inspection == 0u) {
+        float lum = dot(rec2020, float3(0.2627002120f, 0.6779980715f, 0.0593017165f));
+        float atD = -log(max(lum, 1e-6f)) * kInvLn10;
+        const float viewGrey = 0.7447274949f; // -log10(0.18)
+        float3 lightXyz = exp(viewLut.Load(int4(0, 0, 0, 0)).xyz * kLn10) * p.exposure_and_flare.x;
+        float3 darkXyz  = exp(viewLut.Load(int4(int(p.lut_dim) - 1, int(p.lut_dim) - 1, int(p.lut_dim) - 1, 0)).xyz * kLn10) * p.exposure_and_flare.x;
+        float lightD = -log(max(lightXyz.y, 1e-6f)) * kInvLn10;
+        float darkD  = -log(max(darkXyz.y, 1e-6f)) * kInvLn10;
+        float hold = evalPrintDetailHold(atD, viewGrey, darkD, viewGrey - 0.30103f, lightD + 0.03f, shDet, hiDet);
+        rec2020 *= exp(hold * kLn10);
+    }
+    if (p.invert_for_inspection != 0u) {
+        rec2020 = clamp(float3(1.0f) - rec2020, float3(0.0f), float3(1.0f));
+    }
+    return rec2020;
+}
+
+struct DigitalOutputParams {
+    uint   width;
+    uint   height;
+    uint   lut_dim;                // 33
+    uint   polarity;               // 0 = Negative, 1 = Positive
+    float4 d_max;                  // xyz = nominal_dmax[0..2], w = is_mono
+    float4 anchor_log_h;           // xyz = receiver log10(H) at mid-grey anchor, w = nominal_gamma
+    float4 silver_recv_attn;       // xyz = per-unit-silver log10 receiver attenuation
+    float4 balance_and_grade;      // xyz = cmy_balance_stops (Legacy) OR receiver log10 shift (Styles 1..3), w = exposure_ev
+    float4 tone_controls;          // x = paper_grade (Legacy: contrast ~1.0; Styles 2..3: grade 0..5), y = highlight_rolloff, z = shadow_toe, w = black_anchor
+    float4 hdr_and_gh;             // x = target_headroom_stops, y = enable_cholesky_gh (0/1), z = luma_corr_share, w = digital_style (0=Legacy,1=ReferenceExposure,2=GradedPrint,3=AutoLevels)
+    float4 color_mat_row0;         // Receiver RGB -> linear Rec.2020 3x3 calibration matrix
+    float4 color_mat_row1;
+    float4 color_mat_row2;
+    float4 missing_var[16];        // Per-channel missing sub-pixel grain variance Delta sigma^2_k(D) over [0, d_max]
+    OutputGradeParams grade;
+    DisplayParams     display;
+};
+
+float digitalSoftplus(float x)
+{
+    return (x > 0.0f) ? (x + log(1.0f + exp(-x))) : log(1.0f + exp(x));
+}
+
+// Calibrated Reference Exposure receiver H&D curve (dMin=0.07, gamma=2.60, toe=-0.52/0.16, shoulder=0.42/0.14)
+float digitalRefCurveNetDensity(float x)
+{
+    float t = 0.16f * digitalSoftplus((x + 0.52f) / 0.16f);
+    float s = 0.14f * digitalSoftplus((x - 0.42f) / 0.14f);
+    return 2.60f * clamp(t - s, 0.0f, 0.94f);
+}
+
+// Smooth C2 shadow-side stretch from mid-grey (v=0) to film base (v=base) so film base lands on display black.
+float digitalStretchShadows(float v, float base, float scale)
+{
+    if (v <= 0.0f || base <= 0.0f || abs(scale - 1.0f) < 1e-6f) return v;
+    if (scale <= 0.4f) return v * scale;
+    float width = 0.28f * base;
+    float norm = 1.0f - exp(-(base / width) * (base / width));
+    float ratio = v / width;
+    return v + (scale - 1.0f) * v * (1.0f - exp(-ratio * ratio)) / max(norm, 1e-6f);
+}
+
+// Graded paper H&D curve for Graded Print & Auto Levels (grade in [0..5], default 2.0).
+float digitalGradedTransmittance(float val, float grade)
+{
+    float g = clamp(grade, 0.0f, 5.0f);
+    float k = 2.894f * exp(0.225f * (g - 2.0f));
+    const float vStar = 0.6955f;
+    float pivot = 0.46f - vStar / k;
+    const float dMinEff = 0.004f;
+    const float dMaxEff = 2.295f;
+    const float aHl = 3.0f;
+    const float aSh = 6.0f;
+    float v = k * (val - pivot);
+    v += 0.05f * 0.6f * tanh((v - vStar) / 0.6f);
+    float v1 = dMinEff + digitalSoftplus(aHl * (v - dMinEff)) / aHl;
+    float d = dMaxEff - digitalSoftplus(aSh * (dMaxEff - v1)) / aSh;
+    const float black = 0.00501187234f; // 10^-2.3
+    return clamp((exp(-d * kLn10) - black) / (1.0f - black), 0.0f, 1.0f);
+}
+
+// Graded shadow-side read warp: keeps contrast continuous across mid-grey while anchoring film base to black.
+float digitalGradedShadowRead(float relative, float black, float grade)
+{
+    float g = clamp(grade, 0.0f, 5.0f);
+    float ratio = exp(0.225f * (g - 2.0f));
+    if (abs(ratio - 1.0f) < 1e-6f) return relative;
+    if (relative <= 0.0f) return ratio * relative;
+    if (relative >= black || black <= 0.0f) return relative;
+    float u = relative / black;
+    return black * ratio * u / (1.0f + (ratio - 1.0f) * u);
+}
+
+float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOutputParams p)
+{
+    float3 d3 = (p.d_max.w > 0.5f) ? float3(d.x, 0.0f, 0.0f) : d.xyz;
+    float3 uvw = clamp(d3 / max(p.d_max.xyz, float3(1e-4f)), float3(0.0f), float3(1.0f));
+    float3 logH = sampleLut3DTetrahedral(recvLut, uvw, int(p.lut_dim)).xyz;
+    if (d.w > 0.0f) {
+        logH -= d.w * p.silver_recv_attn.xyz;
+    }
+
+    int style = int(round(p.hdr_and_gh.w));
+    if (style == 4) {
+        // Kodak Cineon Log printing-density code values (SMPTE RP 180):
+        // LAD mid-grey = 445 / 1023, 0.002 D per 10-bit code value (500 codes / D), unclipped.
+        float3 densityAboveGrey = -(logH - p.anchor_log_h.xyz);
+        float3 sig = (float3(445.0f) + densityAboveGrey * 500.0f) * (1.0f / 1023.0f);
+        if (p.d_max.w > 0.5f) {
+            sig = float3(sig.y);
+        }
+        return sig;
+    }
+    if (style >= 1 && p.polarity == 0u) {
+        // Digital Reference Styles: 1 = Reference Exposure, 2 = Graded Print, 3 = Auto Levels.
+        // relRead: 0 at mid-grey, +baseRead at unexposed film base, negative in highlights.
+        const float kRefAnchor     = -0.2618395f;
+        const float kRefBaseTarget =  1.0248001f;
+        const float kRefFloor      =  0.00359749f;
+        const float kGradedBase    =  0.73f;
+        const float kGradedPerVal  =  0.73f / 0.54f;
+
+        float3 baseLogH = recvLut.Load(int4(0, 0, 0, 0)).xyz;
+        float3 baseR    = max(baseLogH - p.anchor_log_h.xyz, float3(0.05f));
+        float  baseG    = (p.d_max.w > 0.5f) ? baseR.x : baseR.y;
+        float3 relRead  = logH - p.anchor_log_h.xyz;
+
+        float3 lin = float3(0.0f);
+        float shDet = p.color_mat_row0.w;
+        float hiDet = p.color_mat_row1.w;
+        if (style == 1) {
+            // Reference Exposure: fixed calibrated curve, black-point compensated to film base.
+            float3 shifted = relRead - float3(p.balance_and_grade.w * 0.1225f) + p.balance_and_grade.xyz;
+            if (shDet > 1e-5f || hiDet > 1e-5f) {
+                float at = dot(shifted, float3(0.25f, 0.65f, 0.10f));
+                float hold = evalPrintDetailHold(at, 0.0f, baseG, -0.30103f * (baseG / kGradedBase),
+                                                 -0.5948148f * (baseG / kGradedBase), shDet, hiDet);
+                shifted -= float3(hold);
+            }
+            float baseScale = kRefBaseTarget / baseG;
+            for (int c = 0; c < 3; ++c) {
+                float r = shifted[c];
+                if (r > 0.0f) {
+                    r = digitalStretchShadows(r, baseG, baseScale);
+                }
+                float netD = digitalRefCurveNetDensity(kRefAnchor + r);
+                lin[c] = max((exp(-netD * kLn10) - kRefFloor) / (1.0f - kRefFloor), 0.0f);
+            }
+        } else {
+            // Graded Print (style == 2) & Auto Levels (style == 3): graded paper H&D curve (grade 0..5)
+            // blended C1 across mid-grey into film-base shadows. For Auto Levels, balance_and_grade.xyz
+            // includes the per-frame highlight re-time & 50% colour-balance shift solved from FilmStats.
+            float grade      = clamp(p.tone_controls.x, 0.0f, 5.0f);
+            float scale      = kGradedBase / baseG;
+            float expPerStop = 0.14062f * exp(-0.225f * (grade - 2.0f));
+            float3 levelled  = relRead * scale - float3(p.balance_and_grade.w * expPerStop) + p.balance_and_grade.xyz;
+            if (shDet > 1e-5f || hiDet > 1e-5f) {
+                float at = dot(levelled, float3(0.25f, 0.65f, 0.10f));
+                float hold = evalPrintDetailHold(at, 0.0f, kGradedBase, -0.30103f, -0.5948148f, shDet, hiDet);
+                levelled -= float3(hold);
+            }
+            for (int c = 0; c < 3; ++c) {
+                float r   = levelled[c];
+                float val = r / kGradedPerVal + 0.46f;
+                float hi  = digitalGradedTransmittance(val, grade);
+                float gr  = digitalGradedShadowRead(r, kGradedBase, grade);
+                float shR = digitalStretchShadows(gr, kGradedBase, kRefBaseTarget / kGradedBase);
+                float shD = digitalRefCurveNetDensity(kRefAnchor + shR);
+                float sh  = max((exp(-shD * kLn10) - kRefFloor) / (1.0f - kRefFloor), 0.0f);
+                float t   = clamp((r + 0.04f) / 0.08f, 0.0f, 1.0f);
+                float b   = t * t * (3.0f - 2.0f * t);
+                lin[c]    = hi * (1.0f - b) + sh * b;
+            }
+        }
+
+        float3 rec2020 = float3(
+            dot(p.color_mat_row0.xyz, lin),
+            dot(p.color_mat_row1.xyz, lin),
+            dot(p.color_mat_row2.xyz, lin)
+        );
+        rec2020 = max(rec2020, float3(0.0f));
+        if (p.d_max.w > 0.5f) {
+            rec2020 = float3(rec2020.x);
+        }
+        return rec2020;
+    }
+
+    float signPol = (p.polarity == 0u) ? -1.0f : 1.0f;
+    float invLog10_2 = 3.321928094887362f;
+    float normGamma = max(p.anchor_log_h.w, 0.1f);
+    float grade = max(p.tone_controls.x, 0.1f);
+    float3 rawDelta = ((signPol * (logH - p.anchor_log_h.xyz) * invLog10_2) / normGamma) * grade;
+    float3 shiftEV = float3(p.balance_and_grade.w) + p.balance_and_grade.xyz;
+
+    float shDet = p.color_mat_row0.w;
+    float hiDet = p.color_mat_row1.w;
+    if (shDet > 1e-5f || hiDet > 1e-5f) {
+        float at = -dot(rawDelta + shiftEV, float3(0.25f, 0.65f, 0.10f)) * 0.30103f;
+        float hold = evalPrintDetailHold(at, 0.0f, 0.73f, -0.30103f, -0.70f, shDet, hiDet);
+        rawDelta += float3(hold * invLog10_2);
+    }
+
+    float3 lin;
+    if (p.polarity == 0u) {
+        // Negative film-base black anchor: unexposed film base (d = 0) maps cleanly to 0.0
+        // without shifting 18% mid-grey (rawDelta = 0 -> normRel = 1.0) or exposure linearity.
+        float3 baseLogH = recvLut.Load(int4(0, 0, 0, 0)).xyz;
+        float3 baseDelta = ((signPol * (baseLogH - p.anchor_log_h.xyz) * invLog10_2) / normGamma) * grade;
+        float3 baseFrac = exp2(clamp(baseDelta, float3(-14.0f), float3(-0.5f)));
+        float3 rel = exp2(clamp(rawDelta, float3(-14.0f), float3(14.0f)));
+        float3 normRel = max(rel - baseFrac, float3(0.0f)) / max(float3(1.0f) - baseFrac, float3(0.25f));
+        lin = 0.18f * normRel * exp2(clamp(shiftEV, float3(-14.0f), float3(14.0f)));
+    } else {
+        lin = 0.18f * exp2(clamp(rawDelta + shiftEV, float3(-14.0f), float3(14.0f)));
+    }
+
+    float3 rec2020 = float3(
+        dot(p.color_mat_row0.xyz, lin),
+        dot(p.color_mat_row1.xyz, lin),
+        dot(p.color_mat_row2.xyz, lin)
+    );
+    rec2020 = max(rec2020, float3(0.0f));
+
+    // Smooth C1 shoulder rolloff targeting peak white W = 2^target_headroom_stops (SDR=1.0, HDR>1.0)
+    float peakW = exp2(max(p.hdr_and_gh.x, 0.0f));
+    float knee = 0.5f * peakW;
+    float roll = clamp(p.tone_controls.y, 0.0f, 1.0f);
+    float shP = lerp(12.0f, 1.25f, roll);
+    float span = max(peakW - knee, 1e-4f);
+    for (int c = 0; c < 3; ++c) {
+        float x = rec2020[c];
+        if (x > knee) {
+            float t = (x - knee) / span;
+            float rolled = t / pow(1.0f + pow(t, shP), 1.0f / shP);
+            x = knee + span * rolled;
+        }
+        float toe = clamp(p.tone_controls.z, 0.0f, 1.0f);
+        if (toe > 1e-4f) {
+            x = (x * x) / (x + toe * 0.015f);
+        }
+        x = max(x + p.tone_controls.w, 0.0f);
+        rec2020[c] = x;
+    }
+
+    if (p.d_max.w > 0.5f) {
+        rec2020 = float3(rec2020.x);
+    }
+    return rec2020;
+}
+
+float3 lookupDigitalMissingSigma(float3 dFilm, DigitalOutputParams p)
+{
+    float3 u = clamp(dFilm / max(p.d_max.xyz, float3(1e-4f)), float3(0.0f), float3(1.0f)) * 15.0f;
+    int3 i0 = min(int3(floor(u)), int3(14));
+    float3 f = u - float3(i0);
+    float vr = lerp(p.missing_var[i0.x].x, p.missing_var[i0.x + 1].x, f.x);
+    float vg = lerp(p.missing_var[i0.y].y, p.missing_var[i0.y + 1].y, f.y);
+    float vb = lerp(p.missing_var[i0.z].z, p.missing_var[i0.z + 1].z, f.z);
+    return sqrt(max(float3(vr, vg, vb), float3(0.0f)));
+}
+
+float3 evaluateDigitalOutputLinear(float4 d, Texture3D<float4> recvLut, DigitalOutputParams p)
+{
+    if (p.hdr_and_gh.y < 0.5f) {
+        return evaluateDigitalSinglePoint(d, recvLut, p);
+    }
+    if (p.d_max.w > 0.5f) {
+        // 1D 3-point Gauss-Hermite for MonoSilver (weights 1/6, 4/6, 1/6 at d +/- sqrt(3)*sigma)
+        float sig = lookupDigitalMissingSigma(float3(d.x), p).x;
+        float s3 = 1.73205080757f * sig;
+        float3 c0 = evaluateDigitalSinglePoint(float4(d.x, 0.0f, 0.0f, d.w), recvLut, p);
+        float3 cp = evaluateDigitalSinglePoint(float4(d.x + s3, 0.0f, 0.0f, d.w), recvLut, p);
+        float3 cm = evaluateDigitalSinglePoint(float4(d.x - s3, 0.0f, 0.0f, d.w), recvLut, p);
+        return (4.0f * c0 + cp + cm) * (1.0f / 6.0f);
+    }
+    // Degree-3 6-point 3D Gauss-Hermite cubature along covariance Cholesky columns
+    float3 sig = lookupDigitalMissingSigma(d.xyz, p);
+    float rho = clamp(p.hdr_and_gh.z, 0.0f, 0.99f);
+    float l00 = 1.0f;
+    float l10 = rho;
+    float l11 = sqrt(max(1.0f - rho * rho, 1e-6f));
+    float l20 = rho;
+    float l21 = (rho - rho * rho) / l11;
+    float l22 = sqrt(max(1.0f - l20 * l20 - l21 * l21, 1e-6f));
+
+    const float s3 = 1.73205080757f;
+    float3 col0 = s3 * float3(sig.x * l00, sig.y * l10, sig.z * l20);
+    float3 col1 = s3 * float3(0.0f,        sig.y * l11, sig.z * l21);
+    float3 col2 = s3 * float3(0.0f,        0.0f,        sig.z * l22);
+
+    return (
+        evaluateDigitalSinglePoint(float4(d.xyz + col0, d.w), recvLut, p) +
+        evaluateDigitalSinglePoint(float4(d.xyz - col0, d.w), recvLut, p) +
+        evaluateDigitalSinglePoint(float4(d.xyz + col1, d.w), recvLut, p) +
+        evaluateDigitalSinglePoint(float4(d.xyz - col1, d.w), recvLut, p) +
+        evaluateDigitalSinglePoint(float4(d.xyz + col2, d.w), recvLut, p) +
+        evaluateDigitalSinglePoint(float4(d.xyz - col2, d.w), recvLut, p)
+    ) * (1.0f / 6.0f);
+}

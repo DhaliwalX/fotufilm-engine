@@ -1,0 +1,331 @@
+cmake_minimum_required(VERSION 3.24)
+if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "13.0" CACHE STRING "Minimum macOS deployment target")
+endif()
+project(ModularFilmEngine VERSION 0.1.0 LANGUAGES C CXX OBJCXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+if(IOS)
+    set(FILM_DEFAULT_BUILD_TOOLS OFF)
+    set(FILM_DEFAULT_BUILD_TESTS OFF)
+    set(FILM_DEFAULT_HIDDEN_VISIBILITY ON)
+else()
+    set(FILM_DEFAULT_BUILD_TOOLS ON)
+    set(FILM_DEFAULT_BUILD_TESTS ON)
+    set(FILM_DEFAULT_HIDDEN_VISIBILITY OFF)
+endif()
+option(FILM_BUILD_TOOLS "Build host CLI tools (film-cli, export_web_catalog)" ${FILM_DEFAULT_BUILD_TOOLS})
+option(FILM_BUILD_TESTS "Build CTest verification suites" ${FILM_DEFAULT_BUILD_TESTS})
+option(FILM_HIDDEN_VISIBILITY "Compile static libraries with hidden symbol visibility (required for iOS --no-exports)" ${FILM_DEFAULT_HIDDEN_VISIBILITY})
+
+if(FILM_HIDDEN_VISIBILITY)
+    set(CMAKE_C_VISIBILITY_PRESET hidden)
+    set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+    set(CMAKE_OBJCXX_VISIBILITY_PRESET hidden)
+    set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
+endif()
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    add_compile_options(
+        "-ffile-prefix-map=${CMAKE_SOURCE_DIR}=film-engine"
+        "-fdebug-prefix-map=${CMAKE_SOURCE_DIR}=film-engine"
+        "-fmacro-prefix-map=${CMAKE_SOURCE_DIR}=film-engine"
+        "-ffile-prefix-map=${CMAKE_BINARY_DIR}=film-engine-build"
+        "-fdebug-prefix-map=${CMAKE_BINARY_DIR}=film-engine-build"
+        "-fmacro-prefix-map=${CMAKE_BINARY_DIR}=film-engine-build"
+    )
+endif()
+
+option(FILM_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+if(FILM_ENABLE_SANITIZERS)
+    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address,undefined)
+endif()
+
+# Locate host FlatBuffers compiler and header-only include directory (works under iOS cross-compile)
+find_program(FLATC_EXECUTABLE flatc
+    HINTS /opt/homebrew/bin /usr/local/bin
+    NO_CMAKE_FIND_ROOT_PATH
+    REQUIRED
+)
+find_path(FLATBUFFERS_INCLUDE_DIR flatbuffers/flatbuffers.h
+    HINTS /opt/homebrew/include /usr/local/include
+    NO_CMAKE_FIND_ROOT_PATH
+    REQUIRED
+)
+
+# Locate host Slang compiler (slangc) and Python 3 for single-source GPU shader compilation
+find_program(FILM_PYTHON3_EXECUTABLE python3
+    HINTS /opt/homebrew/bin /usr/local/bin /usr/bin
+    NO_CMAKE_FIND_ROOT_PATH
+    REQUIRED
+)
+find_program(SLANGC_EXECUTABLE slangc
+    HINTS
+        "$ENV{SLANG_ROOT}/bin"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../spike/build/tools/slang/bin"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../spike/build/tools/slang/bin"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../spike/build/tools/slang/bin"
+        /opt/homebrew/bin
+        /usr/local/bin
+    NO_CMAKE_FIND_ROOT_PATH
+)
+
+# Generate C++ header from canonical schemas/film_assets.fbs
+set(GEN_INCLUDE_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/include")
+set(FILM_ASSETS_FBS "${CMAKE_CURRENT_SOURCE_DIR}/schemas/film_assets.fbs")
+set(FILM_ASSETS_GEN_H "${GEN_INCLUDE_DIR}/film/assets/film_assets_generated.h")
+
+file(MAKE_DIRECTORY "${GEN_INCLUDE_DIR}/film/assets")
+add_custom_command(
+    OUTPUT "${FILM_ASSETS_GEN_H}"
+    COMMAND "${FLATC_EXECUTABLE}" --cpp --scoped-enums -o "${GEN_INCLUDE_DIR}/film/assets" "${FILM_ASSETS_FBS}"
+    DEPENDS "${FILM_ASSETS_FBS}"
+    COMMENT "Generating FlatBuffers C++ header from schemas/film_assets.fbs"
+    VERBATIM
+)
+add_custom_target(film_assets_schema DEPENDS "${FILM_ASSETS_GEN_H}")
+
+# Leaf package: FilmAssets (Zero-copy FlatBuffers pack loader, 81-band spectral tables, base-aware Status M/A unmixer)
+add_library(FilmAssets STATIC
+    src/assets/spectral.cpp
+    src/assets/status_unmix.cpp
+    src/assets/reflectance_prior.cpp
+    src/assets/pack_loader.cpp
+)
+add_dependencies(FilmAssets film_assets_schema)
+target_include_directories(FilmAssets
+    PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "${GEN_INCLUDE_DIR}"
+        "${FLATBUFFERS_INCLUDE_DIR}"
+)
+target_compile_options(FilmAssets PRIVATE -Wall -Wextra -Wpedantic)
+
+# Test-only pointwise FP64 81-band oracle (depends ONLY on FilmAssets; never a frame renderer)
+add_library(FilmTestOracle INTERFACE)
+target_include_directories(FilmTestOracle INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(FilmTestOracle INTERFACE FilmAssets)
+
+# Phase 1A: Purely-Slang GPU Shader Build (Metal .metallib + Core-Baseline WebGPU .wgsl + Binding Verifier)
+set(SHADER_METAL_OUT "${CMAKE_CURRENT_BINARY_DIR}/shaders/metal")
+set(SHADER_WGSL_OUT  "${CMAKE_CURRENT_BINARY_DIR}/shaders/wgsl")
+if(NOT DEFINED FILM_METAL_SDK OR FILM_METAL_SDK STREQUAL "")
+    if(IOS)
+        if(CMAKE_OSX_SYSROOT MATCHES "iphonesimulator|iPhoneSimulator")
+            set(FILM_METAL_SDK "iphonesimulator")
+        else()
+            set(FILM_METAL_SDK "iphoneos")
+        endif()
+    else()
+        set(FILM_METAL_SDK "macosx")
+    endif()
+endif()
+set(FILM_SHADER_EXTRA_ARGS --metal-sdk "${FILM_METAL_SDK}")
+if(IOS)
+    list(APPEND FILM_SHADER_EXTRA_ARGS --skip-wgsl)
+endif()
+if(SLANGC_EXECUTABLE)
+    file(GLOB_RECURSE SLANG_SHADER_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.slang")
+    add_custom_target(film_shaders ALL
+        COMMAND "${CMAKE_COMMAND}" -E env PYTHONDONTWRITEBYTECODE=1
+            "${FILM_PYTHON3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_slang_shaders.py"
+            --slangc "${SLANGC_EXECUTABLE}"
+            --shader-dir "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+            --manifest "${CMAKE_CURRENT_SOURCE_DIR}/shaders/manifest.json"
+            --metal-out "${SHADER_METAL_OUT}"
+            --wgsl-out "${SHADER_WGSL_OUT}"
+            ${FILM_SHADER_EXTRA_ARGS}
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/manifest.json" ${SLANG_SHADER_SOURCES}
+        COMMENT "Compiling & verifying Phase 1A Slang shaders (Metal ${FILM_METAL_SDK})"
+        VERBATIM
+    )
+endif()
+
+# Leaf GPU HAL package: FilmCompute
+if(APPLE)
+    add_library(FilmCompute STATIC
+        src/compute/metal_backend.mm
+    )
+    target_include_directories(FilmCompute PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_compile_options(FilmCompute PRIVATE -fobjc-arc -Wall -Wextra -Wpedantic)
+    target_link_libraries(FilmCompute PUBLIC "-framework Metal" "-framework Foundation")
+
+    # Orchestration & DAG Scheduler package: FilmGraph
+    add_library(FilmGraph STATIC
+        src/core/stats_and_solvers.cpp
+        src/graph/spectral_lut_cache.cpp
+        src/graph/render_graph.cpp
+        src/scanner/film_scanner.cpp
+        src/print/optical_print.cpp
+    )
+    target_include_directories(FilmGraph PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(FilmGraph PUBLIC FilmCompute FilmAssets)
+    target_compile_options(FilmGraph PRIVATE -Wall -Wextra -Wpedantic)
+    if(TARGET film_shaders)
+        add_dependencies(FilmGraph film_shaders)
+    endif()
+
+    # Phase 3: Companion GPU modules (FilmLens, FilmFinishing), Typed Sessions, and Stable Flat C99 ABI
+    add_library(FilmSession STATIC
+        src/lens/film_lens.cpp
+        src/finishing/film_finishing.cpp
+        src/session/sessions.cpp
+    )
+    target_include_directories(FilmSession PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(FilmSession PUBLIC FilmGraph)
+    target_compile_options(FilmSession PRIVATE -Wall -Wextra -Wpedantic)
+
+    add_library(FilmCAPI STATIC
+        src/capi/film_capi.cpp
+    )
+    target_include_directories(FilmCAPI PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(FilmCAPI PUBLIC FilmSession)
+    target_compile_options(FilmCAPI PRIVATE -Wall -Wextra -Wpedantic)
+
+    if(FILM_BUILD_TOOLS)
+        # Phase 4: Standalone Vogel GPU CLI & Benchmark Harness
+        add_executable(film-cli tools/film_cli.cpp)
+        target_link_libraries(film-cli PRIVATE FilmSession)
+        target_compile_options(film-cli PRIVATE -Wall -Wextra -Wpedantic)
+
+        add_executable(export_web_catalog tools/export_web_catalog.cpp)
+        target_link_libraries(export_web_catalog PRIVATE FilmGraph)
+        target_compile_options(export_web_catalog PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+endif()
+
+# Hermetic test AssetPack generation (uses open stock sources if provided or sibling checkout exists;
+# falls back to self-contained `--synthetic` profiles so `ctest` always passes on a fresh checkout).
+set(FILM_OPEN_STOCKS_DIR "" CACHE PATH "Optional directory containing open film stock JSON profiles")
+set(FILM_V2383_SWIFT     "" CACHE FILEPATH "Optional path to Vision2383PrintSpectra.swift")
+if(NOT FILM_OPEN_STOCKS_DIR AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../Sources/FotufilmCore/Stocks/vision500t.json")
+    set(FILM_OPEN_STOCKS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../Sources/FotufilmCore/Stocks")
+elseif(NOT FILM_OPEN_STOCKS_DIR AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../fotufilm-engine/Sources/FotufilmCore/Stocks/vision500t.json")
+    set(FILM_OPEN_STOCKS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../fotufilm-engine/Sources/FotufilmCore/Stocks")
+endif()
+if(NOT FILM_V2383_SWIFT AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../Sources/FotufilmCore/Vision2383PrintSpectra.swift")
+    set(FILM_V2383_SWIFT "${CMAKE_CURRENT_SOURCE_DIR}/../Sources/FotufilmCore/Vision2383PrintSpectra.swift")
+elseif(NOT FILM_V2383_SWIFT AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../fotufilm-engine/Sources/FotufilmCore/Vision2383PrintSpectra.swift")
+    set(FILM_V2383_SWIFT "${CMAKE_CURRENT_SOURCE_DIR}/../fotufilm-engine/Sources/FotufilmCore/Vision2383PrintSpectra.swift")
+endif()
+
+set(TEST_PACK_PATH "${CMAKE_CURRENT_BINARY_DIR}/test_open_pack.ffpack")
+if(FILM_OPEN_STOCKS_DIR AND FILM_V2383_SWIFT AND EXISTS "${FILM_OPEN_STOCKS_DIR}/vision500t.json" AND EXISTS "${FILM_V2383_SWIFT}")
+    set(TEST_PACK_MODE_ARGS "--stocks-dir" "${FILM_OPEN_STOCKS_DIR}" "--v2383-swift" "${FILM_V2383_SWIFT}")
+    set(PHASE0_EXTRA_ARGS "")
+else()
+    set(TEST_PACK_MODE_ARGS "--synthetic")
+    set(PHASE0_EXTRA_ARGS "--synthetic-pack")
+endif()
+
+if(FILM_BUILD_TESTS)
+    add_custom_command(
+        OUTPUT "${TEST_PACK_PATH}"
+        COMMAND "${CMAKE_COMMAND}" -E env PYTHONDONTWRITEBYTECODE=1
+            "${FILM_PYTHON3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/ffpack_import.py"
+            ${TEST_PACK_MODE_ARGS}
+            --schema "${FILM_ASSETS_FBS}"
+            --flatc "${FLATC_EXECUTABLE}"
+            --output "${TEST_PACK_PATH}"
+        DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/ffpack_import.py"
+            "${FILM_ASSETS_FBS}"
+        COMMENT "Building test AssetPack (${TEST_PACK_PATH})"
+        VERBATIM
+    )
+    add_custom_target(film_test_pack ALL DEPENDS "${TEST_PACK_PATH}")
+endif()
+
+# Full 64-profile AssetPack (all catalog stocks, print stocks, and reflection papers when open stocks dir is present)
+if(FILM_OPEN_STOCKS_DIR AND FILM_V2383_SWIFT AND EXISTS "${FILM_OPEN_STOCKS_DIR}/vision500t.json" AND EXISTS "${FILM_V2383_SWIFT}")
+    set(FULL_CATALOG_PACK_PATH "${CMAKE_CURRENT_BINARY_DIR}/assets/full_catalog.ffpack")
+    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/assets")
+    file(GLOB FILM_STOCK_JSONS "${FILM_OPEN_STOCKS_DIR}/*.json")
+    add_custom_command(
+        OUTPUT "${FULL_CATALOG_PACK_PATH}"
+        COMMAND "${CMAKE_COMMAND}" -E env PYTHONDONTWRITEBYTECODE=1
+            "${FILM_PYTHON3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/ffpack_import.py"
+            --stocks-dir "${FILM_OPEN_STOCKS_DIR}"
+            --v2383-swift "${FILM_V2383_SWIFT}"
+            --core-swift-dir "${CMAKE_CURRENT_SOURCE_DIR}/../Sources/FotufilmCore"
+            --schema "${FILM_ASSETS_FBS}"
+            --flatc "${FLATC_EXECUTABLE}"
+            --output "${FULL_CATALOG_PACK_PATH}"
+        DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/tools/ffpack_import.py"
+            "${FILM_ASSETS_FBS}"
+            ${FILM_STOCK_JSONS}
+        COMMENT "Building full 64-profile AssetPack (${FULL_CATALOG_PACK_PATH})"
+        VERBATIM
+    )
+    add_custom_target(film_full_catalog_pack ALL DEPENDS "${FULL_CATALOG_PACK_PATH}")
+endif()
+
+# CTest Verification Suites
+if(FILM_BUILD_TESTS)
+enable_testing()
+
+# Phase 0 Foundation Tests
+add_executable(test_phase0_foundation tests/test_phase0_foundation.cpp)
+target_link_libraries(test_phase0_foundation PRIVATE FilmTestOracle)
+target_compile_options(test_phase0_foundation PRIVATE -Wall -Wextra -Wpedantic)
+add_dependencies(test_phase0_foundation film_test_pack)
+add_test(NAME phase0_foundation COMMAND test_phase0_foundation "${TEST_PACK_PATH}" ${PHASE0_EXTRA_ARGS})
+
+# Phase 1A Metal GPU + Slang + FilmGraph + Tiling + Oracle Parity Tests (registered only when slangc is available)
+if(APPLE AND TARGET FilmGraph AND SLANGC_EXECUTABLE)
+    add_executable(test_phase1a_metal_gpu tests/test_phase1a_metal_gpu.cpp)
+    target_link_libraries(test_phase1a_metal_gpu PRIVATE FilmGraph FilmTestOracle)
+    target_compile_options(test_phase1a_metal_gpu PRIVATE -Wall -Wextra -Wpedantic)
+    add_dependencies(test_phase1a_metal_gpu film_test_pack)
+    add_test(NAME phase1a_metal_gpu
+        COMMAND test_phase1a_metal_gpu
+            "${TEST_PACK_PATH}"
+            "${SHADER_METAL_OUT}"
+            "${CMAKE_CURRENT_BINARY_DIR}/phase1a_test.metallib.archive"
+    )
+
+    # Phase 2 Optical Print Mediums (2383, RA-4, Split-Grade VC B&W), FilmStats, OutputSolvers & 3-Tier FilmScanner
+    add_executable(test_phase2_print_and_scanner tests/test_phase2_print_and_scanner.cpp)
+    target_link_libraries(test_phase2_print_and_scanner PRIVATE FilmGraph FilmTestOracle)
+    target_compile_options(test_phase2_print_and_scanner PRIVATE -Wall -Wextra -Wpedantic)
+    add_dependencies(test_phase2_print_and_scanner film_test_pack)
+    add_test(NAME phase2_print_and_scanner
+        COMMAND test_phase2_print_and_scanner
+            "${TEST_PACK_PATH}"
+            "${SHADER_METAL_OUT}"
+    )
+
+    # Phase 3 Sessions (Still/Roll/Stream 120-frame zero-alloc soak), FilmLens, FilmFinishing & Pure C99 FilmCAPI
+    add_library(test_capi_pure_c OBJECT tests/test_capi_pure_c.c)
+    target_include_directories(test_capi_pure_c PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    set_target_properties(test_capi_pure_c PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+    target_compile_options(test_capi_pure_c PRIVATE -Wall -Wextra -Wpedantic -Werror)
+
+    add_executable(test_phase3_sessions_and_capi
+        tests/test_phase3_sessions_and_capi.cpp
+        $<TARGET_OBJECTS:test_capi_pure_c>
+    )
+    target_link_libraries(test_phase3_sessions_and_capi PRIVATE FilmCAPI FilmTestOracle)
+    target_compile_options(test_phase3_sessions_and_capi PRIVATE -Wall -Wextra -Wpedantic)
+    add_dependencies(test_phase3_sessions_and_capi film_test_pack)
+    add_test(NAME phase3_sessions_and_capi
+        COMMAND test_phase3_sessions_and_capi
+            "${TEST_PACK_PATH}"
+            "${SHADER_METAL_OUT}"
+    )
+
+    add_test(NAME slang_wgsl_core_baseline
+        COMMAND "${FILM_PYTHON3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_slang_shaders.py"
+            --slangc "${SLANGC_EXECUTABLE}"
+            --shader-dir "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+            --manifest "${CMAKE_CURRENT_SOURCE_DIR}/shaders/manifest.json"
+            --metal-out "${SHADER_METAL_OUT}"
+            --wgsl-out "${SHADER_WGSL_OUT}"
+    )
+endif()
+endif()

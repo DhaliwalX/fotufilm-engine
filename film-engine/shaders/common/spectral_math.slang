@@ -1,0 +1,524 @@
+// Shared pure-Slang colorimetric, density packing, tetrahedral LUT, grain, and OutputGrade math
+// for the Modular Film Simulation Engine (Phase 1A+).
+// Compiles cleanly to Metal MSL, WebGPU WGSL (core baseline), and Vulkan SPIR-V with zero edits.
+
+static const float kLn10 = 2.3025850929940457f;
+static const float kInvLn10 = 0.4342944819032518f;
+
+// Canonical exact-zero RGBA16Uint density packing ([-0.34, 4.76] D, span = 5.10 D, 65535/15 = 4369 exact!)
+static const float kDensityBiasD  = -0.34f;
+static const float kDensitySpanD  =  5.10f;
+static const int   kDensityZeroU  =  4369;
+static const float kDensityScale  =  65535.0f / 5.10f;
+static const float kDensityInvScl =  5.10f / 65535.0f;
+
+uint4 packDensityUint16(float4 d)
+{
+    float4 code = clamp(round(d * kDensityScale) + float(kDensityZeroU), 0.0f, 65535.0f);
+    return uint4(uint(code.x), uint(code.y), uint(code.z), uint(code.w));
+}
+
+float4 unpackDensityUint16(uint4 u)
+{
+    return float4(int4(u) - int4(kDensityZeroU)) * kDensityInvScl;
+}
+
+// Color space transforms (linear Rec.2020 <-> AP0-D65 <-> XYZ <-> Display P3 / sRGB)
+float3 rec2020ToAP0D65(float3 rgb)
+{
+    return float3(
+        0.670231843f * rgb.x + 0.152168745f * rgb.y + 0.177599412f * rgb.z,
+        0.044501114f * rgb.x + 0.854482372f * rgb.y + 0.101016514f * rgb.z,
+        0.000000000f * rgb.x + 0.025777047f * rgb.y + 0.974222953f * rgb.z
+    );
+}
+
+float3 ap0D65ToRec2020(float3 e)
+{
+    return float3(
+         1.509371119f * e.x - 0.261310044f * e.y - 0.248061075f * e.z,
+        -0.078854123f * e.x + 1.187622946f * e.y - 0.108768823f * e.z,
+         0.002086408f * e.x - 0.031423416f * e.y + 1.029337008f * e.z
+    );
+}
+
+float3 rec2020ToXYZ(float3 rgb)
+{
+    return float3(
+        0.6369580483f * rgb.x + 0.1446169036f * rgb.y + 0.1688809752f * rgb.z,
+        0.2627002120f * rgb.x + 0.6779980715f * rgb.y + 0.0593017165f * rgb.z,
+        0.0000000000f * rgb.x + 0.0280726930f * rgb.y + 1.0609850577f * rgb.z
+    );
+}
+
+float3 xyzToRec2020(float3 xyz)
+{
+    return float3(
+         1.7166511880f * xyz.x - 0.3556707838f * xyz.y - 0.2533662814f * xyz.z,
+        -0.6666843518f * xyz.x + 1.6164812366f * xyz.y + 0.0157685458f * xyz.z,
+         0.0176398574f * xyz.x - 0.0427706133f * xyz.y + 0.9421031212f * xyz.z
+    );
+}
+
+float3 rec2020ToLinearSRGB(float3 rgb)
+{
+    return float3(
+         1.6604910021f * rgb.x - 0.5876411388f * rgb.y - 0.0728498633f * rgb.z,
+        -0.1245504745f * rgb.x + 1.1328998971f * rgb.y - 0.0083494226f * rgb.z,
+        -0.0181507634f * rgb.x - 0.1005788980f * rgb.y + 1.1187296614f * rgb.z
+    );
+}
+
+float3 rec2020ToDisplayP3(float3 rgb)
+{
+    return float3(
+         1.3435782501f * rgb.x - 0.2821796719f * rgb.y - 0.0613985782f * rgb.z,
+        -0.0652974555f * rgb.x + 1.0757879164f * rgb.y - 0.0104904609f * rgb.z,
+         0.0028217873f * rgb.x - 0.0195984942f * rgb.y + 1.0167767069f * rgb.z
+    );
+}
+
+float linearToSRGBChannel(float c)
+{
+    c = clamp(c, 0.0f, 1.0f);
+    return (c <= 0.0031308f) ? (12.92f * c) : (1.055f * pow(c, 1.0f / 2.4f) - 0.055f);
+}
+
+float3 linearToSRGB(float3 rgb)
+{
+    return float3(linearToSRGBChannel(rgb.x), linearToSRGBChannel(rgb.y), linearToSRGBChannel(rgb.z));
+}
+
+float3 linearToPQ(float3 rgb)
+{
+    // SMPTE ST 2084 PQ OETF (input 1.0 = 100 nits reference white -> scaled by 100/10000 = 0.01)
+    float3 y = max(rgb * 0.01f, float3(0.0f));
+    const float m1 = 0.1593017578125f;
+    const float m2 = 78.84375f;
+    const float c1 = 0.8359375f;
+    const float c2 = 18.8515625f;
+    const float c3 = 18.6875f;
+    float3 ym1 = pow(y, float3(m1));
+    return pow((c1 + c2 * ym1) / (1.0f + c3 * ym1), float3(m2));
+}
+
+// Manual FP32 tetrahedral interpolation on a Texture3D<float4> (N x N x N) via .Load()
+// Guarantees bit-near parity across Metal, WebGPU, and Vulkan (zero hardware sampler 8-bit sub-texel quantization).
+float4 sampleLut3DTetrahedral(Texture3D<float4> lutTex, float3 uvw, int dim)
+{
+    float3 s = clamp(uvw, float3(0.0f), float3(1.0f)) * float(dim - 1);
+    int3 i0 = min(int3(floor(s)), int3(dim - 2));
+    float3 f = s - float3(i0);
+
+    float4 c000 = lutTex.Load(int4(i0.x,     i0.y,     i0.z,     0));
+    float4 c111 = lutTex.Load(int4(i0.x + 1, i0.y + 1, i0.z + 1, 0));
+
+    if (f.x >= f.y) {
+        if (f.y >= f.z) {
+            float4 c100 = lutTex.Load(int4(i0.x + 1, i0.y,     i0.z,     0));
+            float4 c110 = lutTex.Load(int4(i0.x + 1, i0.y + 1, i0.z,     0));
+            return c000 + (c100 - c000) * f.x + (c110 - c100) * f.y + (c111 - c110) * f.z;
+        } else if (f.x >= f.z) {
+            float4 c100 = lutTex.Load(int4(i0.x + 1, i0.y,     i0.z,     0));
+            float4 c101 = lutTex.Load(int4(i0.x + 1, i0.y,     i0.z + 1, 0));
+            return c000 + (c100 - c000) * f.x + (c111 - c101) * f.y + (c101 - c100) * f.z;
+        } else {
+            float4 c001 = lutTex.Load(int4(i0.x,     i0.y,     i0.z + 1, 0));
+            float4 c101 = lutTex.Load(int4(i0.x + 1, i0.y,     i0.z + 1, 0));
+            return c000 + (c101 - c001) * f.x + (c111 - c101) * f.y + (c001 - c000) * f.z;
+        }
+    } else {
+        if (f.z >= f.y) {
+            float4 c001 = lutTex.Load(int4(i0.x,     i0.y,     i0.z + 1, 0));
+            float4 c011 = lutTex.Load(int4(i0.x,     i0.y + 1, i0.z + 1, 0));
+            return c000 + (c111 - c011) * f.x + (c011 - c001) * f.y + (c001 - c000) * f.z;
+        } else if (f.z >= f.x) {
+            float4 c010 = lutTex.Load(int4(i0.x,     i0.y + 1, i0.z,     0));
+            float4 c011 = lutTex.Load(int4(i0.x,     i0.y + 1, i0.z + 1, 0));
+            return c000 + (c111 - c011) * f.x + (c010 - c000) * f.y + (c011 - c010) * f.z;
+        } else {
+            float4 c010 = lutTex.Load(int4(i0.x,     i0.y + 1, i0.z,     0));
+            float4 c110 = lutTex.Load(int4(i0.x + 1, i0.y + 1, i0.z,     0));
+            return c000 + (c110 - c010) * f.x + (c010 - c000) * f.y + (c111 - c110) * f.z;
+        }
+    }
+}
+
+// Manual FP32 bilinear lookup on packed 3x97x97 ExposureLUT stored in Texture3D(97, 97, 3)
+float3 sampleExposureLUT3x97(Texture3D<float4> expLutTex, float3 ap0Unit, int gridN)
+{
+    int face = 0;
+    float2 uv = float2(0.0f);
+    if (ap0Unit.x >= ap0Unit.y && ap0Unit.x >= ap0Unit.z) {
+        face = 0;
+        uv = float2(ap0Unit.y, ap0Unit.z);
+    } else if (ap0Unit.y >= ap0Unit.z) {
+        face = 1;
+        uv = float2(ap0Unit.x, ap0Unit.z);
+    } else {
+        face = 2;
+        uv = float2(ap0Unit.x, ap0Unit.y);
+    }
+
+    float2 s = clamp(uv, float2(0.0f), float2(1.0f)) * float(gridN - 1);
+    int2 i0 = min(int2(floor(s)), int2(gridN - 2));
+    float2 f = s - float2(i0);
+
+    float3 c00 = expLutTex.Load(int4(i0.x,     i0.y,     face, 0)).xyz;
+    float3 c10 = expLutTex.Load(int4(i0.x + 1, i0.y,     face, 0)).xyz;
+    float3 c01 = expLutTex.Load(int4(i0.x,     i0.y + 1, face, 0)).xyz;
+    float3 c11 = expLutTex.Load(int4(i0.x + 1, i0.y + 1, face, 0)).xyz;
+
+    float3 a = lerp(c00, c10, f.x);
+    float3 b = lerp(c01, c11, f.x);
+    return lerp(a, b, f.y);
+}
+
+// Deterministic PCG hash + Box-Muller standard normal for film-mm anchored grain & blue-noise dither
+uint pcgHash(uint v)
+{
+    uint state = v * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+float hashToUnitFloat(uint h)
+{
+    return (float(h & 0x00FFFFFFu) + 0.5f) * (1.0f / 16777216.0f);
+}
+
+float2 hashToGauss2(uint s0, uint s1)
+{
+    float u1 = max(hashToUnitFloat(pcgHash(s0)), 1e-6f);
+    float u2 = hashToUnitFloat(pcgHash(s1));
+    float r = sqrt(-2.0f * log(u1));
+    float a = 6.28318530718f * u2;
+    return float2(r * cos(a), r * sin(a));
+}
+
+// Abramowitz-Stegun 7.1.26 error function approximation (max abs error < 1.5e-7)
+float erfApprox(float x)
+{
+    float s = (x < 0.0f) ? -1.0f : 1.0f;
+    float ax = abs(x);
+    float t = 1.0f / (1.0f + 0.3275911f * ax);
+    float poly = (((((1.061405429f * t - 1.453152027f) * t) + 1.421413741f) * t - 0.284496736f) * t + 0.254829592f) * t;
+    return s * (1.0f - poly * exp(-ax * ax));
+}
+
+// Exact 1D pixel-box-convolved Gaussian clump weight over [k - 0.5, k + 0.5]
+float boxGaussWeight1D(int k, float sigPx)
+{
+    float invRoot2Sig = 0.70710678118f / max(sigPx, 1e-4f);
+    return 0.5f * (erfApprox((float(k) + 0.5f) * invRoot2Sig) - erfApprox((float(k) - 0.5f) * invRoot2Sig));
+}
+
+// Signed distance from pixel centre (fx + 0.5, fy + 0.5) to rounded rectangle [left, top, right, bottom]:
+// positive outside the opening, negative inside. Mirrors UnexposedEdge.gateDistance and Halide Exposure.h.
+float roundedRectDistance(float fx, float fy, float left, float top, float right, float bottom, float corner)
+{
+    float cx = fx + 0.5f;
+    float cy = fy + 0.5f;
+    float qx = max(left - cx, cx - right) + corner;
+    float qy = max(top - cy, cy - bottom) + corner;
+    float ox = max(qx, 0.0f);
+    float oy = max(qy, 0.0f);
+    return sqrt(ox * ox + oy * oy) + min(max(qx, qy), 0.0f) - corner;
+}
+
+// Share of a uniform disc of `radius` on the open side of a straight edge `distance` beyond it.
+// Uses Abramowitz & Stegun 4.4.45 acos approximation matching UnexposedEdge.gateTransmission.
+float discEdgeShare(float distance, float radius)
+{
+    float u = clamp(distance / max(radius, 1.0e-6f), -1.0f, 1.0f);
+    float v = abs(u);
+    float arc = sqrt(max(1.0f - v, 0.0f))
+              * (1.5707288f + v * (-0.2121144f + v * (0.0742610f + v * -0.0187293f)));
+    float shaded = (arc - v * sqrt(max(1.0f - v * v, 0.0f))) * 0.318309886f;
+    return (u >= 0.0f) ? shaded : (1.0f - shaded);
+}
+
+// Camera gate transmission at global frame pixel (fx, fy): 1.0 when gateRadius < 0 (no gate).
+float evalGateTransmission(float fx, float fy, float4 gateRect, float gateRadius, float gateCorner)
+{
+    if (gateRadius < 0.0f) return 1.0f;
+    float dist = roundedRectDistance(fx, fy, gateRect.x, gateRect.y, gateRect.z, gateRect.w, gateCorner);
+    return discEdgeShare(dist, gateRadius);
+}
+
+// Smooth value noise in [-1, 1] on a unit lattice for a hand-filed enlarger carrier edge.
+float carrierFilingNoise(float x, float y)
+{
+    float fx = floor(x);
+    float fy = floor(y);
+    int ix = int(fx);
+    int iy = int(fy);
+    float tx = x - fx;
+    float ty = y - fy;
+    float u = tx * tx * (3.0f - 2.0f * tx);
+    float v = ty * ty * (3.0f - 2.0f * ty);
+    uint h00 = pcgHash(uint(ix)     ^ pcgHash(uint(iy)));
+    uint h10 = pcgHash(uint(ix + 1) ^ pcgHash(uint(iy)));
+    uint h01 = pcgHash(uint(ix)     ^ pcgHash(uint(iy + 1)));
+    uint h11 = pcgHash(uint(ix + 1) ^ pcgHash(uint(iy + 1)));
+    float s00 = float(h00 >> 8u) * (2.0f / 16777216.0f) - 1.0f;
+    float s10 = float(h10 >> 8u) * (2.0f / 16777216.0f) - 1.0f;
+    float s01 = float(h01 >> 8u) * (2.0f / 16777216.0f) - 1.0f;
+    float s11 = float(h11 >> 8u) * (2.0f / 16777216.0f) - 1.0f;
+    float low  = s00 + (s10 - s00) * u;
+    float high = s01 + (s11 - s01) * u;
+    return low + (high - low) * v;
+}
+
+// Optical density added by an enlarger's filed negative carrier (0 inside or when radius < 0, up to 6 outside).
+float evalCarrierDensity(float fx, float fy, float4 carrierRect, float4 carrierGeom)
+{
+    float radius = carrierGeom.y;
+    if (radius < 0.0f) return 0.0f;
+    float corner = carrierGeom.x;
+    float depth  = carrierGeom.z;
+    float cell   = max(carrierGeom.w, 1.0f);
+    float dist   = roundedRectDistance(fx, fy, carrierRect.x, carrierRect.y, carrierRect.z, carrierRect.w, corner);
+    float wobble = carrierFilingNoise((fx + 0.5f) / cell, (fy + 0.5f) / cell);
+    float filed  = dist + depth * clamp(0.5f + 0.5f * wobble, 0.0f, 1.0f);
+    float passed = discEdgeShare(filed, radius);
+    return -log(max(passed, 1.0e-6f)) * kInvLn10;
+}
+
+// Pointwise October-compatible OutputGrade uniform parameter block (zero extra pipelines via uniform branch!)
+struct OutputGradeParams {
+    uint  enable_output_grade;
+    float exposure_ev;
+    float contrast;
+    float highlights;
+
+    float shadows;
+    float whites;
+    float blacks;
+    float temperature;
+
+    float tint;
+    float saturation;
+    float vibrance;
+    float lift_balance;
+
+    float4 lift_rgb;         // Shadow 3-way wheel tint (rgb + unused)
+    float4 gamma_rgb;        // Midtone 3-way wheel tint
+    float4 gain_rgb;         // Highlight 3-way wheel tint
+    float4 tone_curve_knots; // xyz = Y values at perceptual X = (0.25, 0.50, 0.75), w = strength [0=off..1]
+    float4 mixer_row0;       // 3x3 Color Mixer matrix rows in Rec.2020 (mixer_row0.w > 0.5 enables)
+    float4 mixer_row1;
+    float4 mixer_row2;
+};
+
+float evalToneCurveScalar(float x, float3 knots)
+{
+    // Smooth monotonic 5-point spline through (0,0), (0.25,k0), (0.5,k1), (0.75,k2), (1,1)
+    float t = clamp(x, 0.0f, 1.0f);
+    float y0 = 0.0f, y1 = clamp(knots.x, 0.0f, 1.0f), y2 = clamp(knots.y, 0.0f, 1.0f), y3 = clamp(knots.z, 0.0f, 1.0f), y4 = 1.0f;
+    float u = t * 4.0f;
+    if (u <= 1.0f) {
+        float s = u * u * (3.0f - 2.0f * u);
+        return lerp(y0, y1, lerp(u, s, 0.5f));
+    } else if (u <= 2.0f) {
+        float f = u - 1.0f;
+        float s = f * f * (3.0f - 2.0f * f);
+        return lerp(y1, y2, lerp(f, s, 0.5f));
+    } else if (u <= 3.0f) {
+        float f = u - 2.0f;
+        float s = f * f * (3.0f - 2.0f * f);
+        return lerp(y2, y3, lerp(f, s, 0.5f));
+    } else {
+        float f = u - 3.0f;
+        float s = f * f * (3.0f - 2.0f * f);
+        return lerp(y3, y4, lerp(f, s, 0.5f));
+    }
+}
+
+float gradingEncodeChannel(float linear)
+{
+    const float slopeAtWhite = 1.055f / 2.4f;
+    if (linear <= 0.0031308f) return linear * 12.92f;
+    if (linear >= 1.0f) return 1.0f + (linear - 1.0f) * slopeAtWhite;
+    return 1.055f * pow(linear, 1.0f / 2.4f) - 0.055f;
+}
+
+float gradingDecodeChannel(float coded)
+{
+    const float slopeAtWhite = 1.055f / 2.4f;
+    if (coded <= 0.04045f) return coded / 12.92f;
+    if (coded >= 1.0f) return 1.0f + (coded - 1.0f) / slopeAtWhite;
+    return pow((coded + 0.055f) / 1.055f, 2.4f);
+}
+
+// Shared PrintDetail dodge/burn hold matching PrintDetail.hold in PrintDetail.swift:
+// positive return holds back shadows (lightens), negative return burns in highlights (rolls into white).
+float evalPrintDetailHold(float at, float mid, float black, float knee, float white,
+                          float shadowDetail, float highlightDetail)
+{
+    float hold = 0.0f;
+    float sh = clamp(shadowDetail, 0.0f, 1.0f);
+    float hi = clamp(highlightDetail, 0.0f, 1.0f);
+    float span = black - mid;
+    if (sh > 1e-5f && span > 0.05f) {
+        float u = (at - mid) / max(span, 1e-3f);
+        float t1 = clamp(u / 0.7f, 0.0f, 1.0f);
+        float s1 = t1 * t1 * (3.0f - 2.0f * t1);
+        float t2 = clamp((u - 0.75f) / 0.25f, 0.0f, 1.0f);
+        float s2 = t2 * t2 * (3.0f - 2.0f * t2);
+        hold = sh * 0.22f * span * s1 * (1.0f - s2);
+    }
+    float room = knee - white;
+    if (hi > 1e-5f && room > 0.05f) {
+        float past = max(knee - at, 0.0f);
+        hold -= hi * (past * past) / (past + room);
+    }
+    return hold;
+}
+
+float3 applyPointwiseOutputGrade(float3 rgb, OutputGradeParams g)
+{
+    if (g.enable_output_grade == 0u) {
+        return rgb;
+    }
+
+    // 1. Exposure + Temperature/Tint white balance in linear Rec.2020
+    float3 wb = float3(
+        exp2(g.temperature * 0.35f + g.tint * 0.15f),
+        exp2(-g.tint * 0.25f),
+        exp2(-g.temperature * 0.35f + g.tint * 0.15f)
+    );
+    float3 c = max(rgb, float3(0.0f)) * exp2(g.exposure_ev) * wb;
+
+    // 2. Highlights / Shadows / Whites / Blacks tone shaping around 18% mid-grey
+    float lum = dot(c, float3(0.2627f, 0.6780f, 0.0593f));
+    float logL = log2(max(lum, 1e-5f) / 0.18f);
+    float hiW = smoothstep(0.0f, 2.5f, logL);
+    float shW = 1.0f - smoothstep(-2.5f, 0.0f, logL);
+    float toneShift = g.highlights * 0.5f * hiW + g.shadows * 0.5f * shW
+                    + g.whites * 0.35f * hiW * hiW - g.blacks * 0.35f * shW * shW;
+    c *= exp2(toneShift);
+
+    // 3. Contrast pivot at 0.18 linear
+    float p = max(1.0f + g.contrast * 0.5f, 0.2f);
+    c = 0.18f * pow(max(c / 0.18f, float3(0.0f)), float3(p));
+
+    // 4. 3-way Color Grading (Lift / Gamma / Gain + optional Black/White Point & Linear/Encoded space)
+    if (g.lift_rgb.w > 0.5f) {
+        // Exact ColorGrade.apply(_:in:) mode: lift_rgb.xyz = levelled lift, gain_rgb.xyz = levelled gain,
+        // gamma_rgb.xyz = inverseGamma, lift_rgb.w > 1.5 => encoded grading space (else linear).
+        bool encodedSpace = (g.lift_rgb.w > 1.5f);
+        float3 liftV = g.lift_rgb.xyz;
+        float3 gainV = g.gain_rgb.xyz;
+        float3 invG  = max(g.gamma_rgb.xyz, float3(1e-4f));
+        for (int ch = 0; ch < 3; ++ch) {
+            float w = encodedSpace ? gradingEncodeChannel(max(c[ch], 0.0f)) : c[ch];
+            float lifted = w * (gainV[ch] - liftV[ch]) + liftV[ch];
+            float graded = pow(max(lifted, 0.0f), invG[ch]);
+            c[ch] = max(encodedSpace ? gradingDecodeChannel(graded) : graded, 0.0f);
+        }
+    } else {
+        c = max(c * (float3(1.0f) + g.gain_rgb.xyz * 0.25f) + g.lift_rgb.xyz * 0.03f, float3(0.0f));
+        float3 gammaExp = max(float3(1.0f) - g.gamma_rgb.xyz * 0.35f, float3(0.25f));
+        c = pow(c, gammaExp);
+    }
+
+    // 5. Optional 5-point Tone Curve (perceptual gamma-2.2 domain, preserves HDR peaks > 1.0)
+    if (g.tone_curve_knots.w > 1e-5f) {
+        float str = clamp(g.tone_curve_knots.w, 0.0f, 1.0f);
+        float3 base = min(c, float3(1.0f));
+        float3 hdrExcess = max(c - float3(1.0f), float3(0.0f));
+        float3 p = pow(max(base, float3(0.0f)), float3(1.0f / 2.2f));
+        float3 q = float3(
+            evalToneCurveScalar(p.x, g.tone_curve_knots.xyz),
+            evalToneCurveScalar(p.y, g.tone_curve_knots.xyz),
+            evalToneCurveScalar(p.z, g.tone_curve_knots.xyz)
+        );
+        float3 mapped = pow(max(q, float3(0.0f)), float3(2.2f)) + hdrExcess;
+        c = lerp(c, mapped, str);
+    }
+
+    // 6. Optional 3x3 Color Mixer in linear Rec.2020
+    if (g.mixer_row0.w > 0.5f) {
+        c = max(float3(
+            dot(g.mixer_row0.xyz, c),
+            dot(g.mixer_row1.xyz, c),
+            dot(g.mixer_row2.xyz, c)
+        ), float3(0.0f));
+    }
+
+    // 7. Saturation & Vibrance (Rec.2020 luminance preserving)
+    float l2 = dot(c, float3(0.2627f, 0.6780f, 0.0593f));
+    float cMax = max(c.x, max(c.y, c.z));
+    float cMin = min(c.x, min(c.y, c.z));
+    float curSat = (cMax > 1e-5f) ? ((cMax - cMin) / cMax) : 0.0f;
+    float satMult = max(0.0f, 1.0f + g.saturation + g.vibrance * (1.0f - curSat));
+    c = max(lerp(float3(l2), c, satMult), float3(0.0f));
+    return c;
+}
+
+float3 linearToHLG(float3 rgb)
+{
+    const float a = 0.17883277f;
+    const float b = 0.28466892f;
+    const float c = 0.55991073f;
+    float3 x = clamp(rgb, float3(0.0f), float3(1.0f));
+    float3 lo = sqrt(3.0f * x);
+    float3 hi = a * log(max(12.0f * x - b, float3(1e-7f))) + c;
+    return float3(
+        x.x <= (1.0f / 12.0f) ? lo.x : hi.x,
+        x.y <= (1.0f / 12.0f) ? lo.y : hi.y,
+        x.z <= (1.0f / 12.0f) ? lo.z : hi.z
+    );
+}
+
+// FilmDisplay gamut mapping, transfer encoding (sRGB/Linear/Gamma2.2/PQ/HLG),
+// and global-coordinate quasi-blue-noise (R2 + interleaved gradient) triangular dithering.
+struct DisplayParams {
+    uint  gamut_mode;    // 0 = sRGB, 1 = DisplayP3, 2 = Rec2020
+    uint  transfer_mode; // 0 = sRGB, 1 = Linear, 2 = Gamma2.2, 3 = PQ, 4 = HLG
+    uint  dither_bits;   // 0 = off, 8 = 8-bit, 10 = 10-bit
+    float white_scale;
+    uint  origin_x;      // Global ROI/tile X offset for tile-invariant dithering
+    uint  origin_y;      // Global ROI/tile Y offset for tile-invariant dithering
+    uint  pad0;
+    uint  pad1;
+};
+
+float interleavedGradientBlueNoise(float2 gp)
+{
+    // High-frequency spatial blue-noise-like low-discrepancy sequence (tile-invariant in global coords!)
+    float n = frac(52.9829189f * frac(dot(gp, float2(0.06711056f, 0.00583715f))));
+    return n;
+}
+
+float3 applyDisplayTransform(float3 rec2020, DisplayParams d, uint2 pixelCoord)
+{
+    float3 c = rec2020 * d.white_scale;
+    if (d.gamut_mode == 0u) {
+        c = rec2020ToLinearSRGB(c);
+    } else if (d.gamut_mode == 1u) {
+        c = rec2020ToDisplayP3(c);
+    }
+    c = max(c, float3(0.0f));
+
+    if (d.transfer_mode == 0u) {
+        c = linearToSRGB(c);
+    } else if (d.transfer_mode == 2u) {
+        c = pow(clamp(c, float3(0.0f), float3(1.0f)), float3(1.0f / 2.2f));
+    } else if (d.transfer_mode == 3u) {
+        c = linearToPQ(c);
+    } else if (d.transfer_mode == 4u) {
+        c = linearToHLG(c);
+    }
+
+    if (d.dither_bits > 0u) {
+        float2 gp = float2(float(pixelCoord.x + d.origin_x), float(pixelCoord.y + d.origin_y));
+        float u0 = interleavedGradientBlueNoise(gp);
+        float u1 = interleavedGradientBlueNoise(gp + float2(17.0f, 31.0f));
+        float tri = u0 + u1 - 1.0f; // Triangular PDF in [-1, 1] with high-pass blue-noise spectrum
+        float lsb = 1.0f / float((1u << d.dither_bits) - 1u);
+        c = clamp(c + float3(tri * lsb), float3(0.0f), float3(1.0f));
+    }
+    return c;
+}

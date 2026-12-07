@@ -1,0 +1,507 @@
+#ifndef FILM_CAPI_H
+#define FILM_CAPI_H
+
+/*
+ * FilmCAPI: Stable flat C99 ABI & zero-copy GPU interop for the Modular Film Simulation Engine.
+ * Consumed by Swift, Kotlin, Dart/Flutter, Emscripten/WebGPU, DaVinci Resolve OFX, and Final Cut Pro FxPlug.
+ * Pure C99 header — zero C++ dependencies, opaque handles, explicit struct defaults, no exceptions across ABI.
+ */
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define FF_CAPI_VERSION 1u
+
+typedef struct ff_context_s*        ff_context_t;
+typedef struct ff_surface_s*        ff_surface_t;
+typedef struct ff_session_still_s*  ff_session_still_t;
+typedef struct ff_session_stream_s* ff_session_stream_t;
+
+typedef enum ff_status {
+    FF_OK               = 0,
+    FF_ERR_INVALID_ARG  = 1,
+    FF_ERR_UNSUPPORTED  = 2,
+    FF_ERR_PACK_INVALID = 3,
+    FF_ERR_GPU_FAILURE  = 4,
+    FF_ERR_NOT_READY    = 5,
+    FF_ERR_INTERNAL     = 6
+} ff_status_t;
+
+typedef enum ff_gpu_backend {
+    FF_GPU_METAL  = 0,
+    FF_GPU_VULKAN = 1,
+    FF_GPU_WEBGPU = 2
+} ff_gpu_backend_t;
+
+typedef enum ff_pixel_format {
+    FF_FMT_RGBA16_UINT   = 0, /* Canonical scaled color DevelopedFilm density (core baseline) */
+    FF_FMT_R32_FLOAT     = 1, /* Canonical MonoSilver DevelopedFilm density (core baseline) */
+    FF_FMT_RGBA16_FLOAT  = 2, /* SceneLinear / OutputLinear HDR */
+    FF_FMT_RGBA32_FLOAT  = 3, /* ExposureField / Scientific mastering density */
+    FF_FMT_RGBA8_UNORM   = 4, /* Core baseline compute & fragment delivery */
+    FF_FMT_BGRA8_UNORM   = 5, /* Fragment render-target delivery */
+    FF_FMT_RGB10A2_UNORM = 6, /* Fragment render-target 10-bit delivery */
+    FF_FMT_RGBA16_UNORM  = 7  /* Fragment render-target 16-bit unorm delivery */
+} ff_pixel_format_t;
+
+typedef enum ff_surface_usage {
+    FF_USAGE_SAMPLED       = 1u << 0,
+    FF_USAGE_STORAGE       = 1u << 1,
+    FF_USAGE_RENDER_TARGET = 1u << 2,
+    FF_USAGE_COPY_SRC      = 1u << 3,
+    FF_USAGE_COPY_DST      = 1u << 4
+} ff_surface_usage_t;
+
+typedef enum ff_producer_kind {
+    FF_PRODUCER_SIMULATE = 0,
+    FF_PRODUCER_SCAN     = 1
+} ff_producer_kind_t;
+
+typedef enum ff_medium_kind {
+    FF_MEDIUM_DIRECT_VIEW            = 0,
+    FF_MEDIUM_DIGITAL_OUTPUT         = 1,
+    FF_MEDIUM_TRANSMISSION_PRINT     = 2,
+    FF_MEDIUM_REFLECTION_PAPER_COLOR = 3,
+    FF_MEDIUM_REFLECTION_PAPER_VC    = 4
+} ff_medium_kind_t;
+
+typedef enum ff_display_gamut {
+    FF_GAMUT_SRGB       = 0,
+    FF_GAMUT_DISPLAY_P3 = 1,
+    FF_GAMUT_REC2020    = 2
+} ff_display_gamut_t;
+
+typedef enum ff_display_transfer {
+    FF_TRANSFER_SRGB    = 0,
+    FF_TRANSFER_LINEAR  = 1,
+    FF_TRANSFER_GAMMA22 = 2,
+    FF_TRANSFER_PQ      = 3,
+    FF_TRANSFER_HLG     = 4
+} ff_display_transfer_t;
+
+typedef enum ff_wratten_filter {
+    FF_FILTER_NONE           = 0,
+    FF_FILTER_WRATTEN_85B    = 1,
+    FF_FILTER_WRATTEN_80A    = 2,
+    FF_FILTER_WRATTEN_25_RED = 3,
+    FF_FILTER_WRATTEN_8_YEL  = 4,
+    FF_FILTER_WRATTEN_11_GRN = 5
+} ff_wratten_filter_t;
+
+typedef enum ff_digital_reference_style {
+    FF_DIGITAL_STYLE_LEGACY             = 0,
+    FF_DIGITAL_STYLE_REFERENCE_EXPOSURE = 1,
+    FF_DIGITAL_STYLE_GRADED_PRINT       = 2,
+    FF_DIGITAL_STYLE_AUTO_LEVELS        = 3,
+    FF_DIGITAL_STYLE_CINEON_LOG         = 4
+} ff_digital_reference_style_t;
+
+typedef enum ff_surface_finish {
+    FF_FINISH_GLOSSY    = 0,
+    FF_FINISH_LUSTRE    = 1,
+    FF_FINISH_MATTE_RAG = 2
+} ff_surface_finish_t;
+
+typedef struct ff_roi_rect {
+    uint32_t x;
+    uint32_t y;
+    uint32_t w; /* 0 => full width */
+    uint32_t h; /* 0 => full height */
+} ff_roi_rect_t;
+
+/* Zero-copy native GPU texture descriptor (MTLTexture*, VkImage, or WGPUTexture) */
+typedef struct ff_external_gpu_surface {
+    ff_gpu_backend_t  backend;
+    void*             native_texture;
+    uint32_t          width;
+    uint32_t          height;
+    ff_pixel_format_t pixel_format;
+    uint32_t          color_space; /* 0 = Rec2020 linear, 1 = sRGB, 2 = DisplayP3 */
+} ff_external_gpu_surface_t;
+
+/* Host-memory pixel buffer descriptor for file codecs and CPU-buffer plugin hosts */
+typedef struct ff_host_buffer_view {
+    void*             data;
+    uint32_t          width;
+    uint32_t          height;
+    uint32_t          row_stride_bytes; /* 0 => tightly packed */
+    ff_pixel_format_t pixel_format;
+    uint32_t          color_space;
+} ff_host_buffer_view_t;
+
+typedef struct ff_context_desc {
+    ff_gpu_backend_t backend;
+    const char*      compiled_shader_dir; /* Path to compiled .metallib/.air/.wgsl directory */
+    const char*      initial_pack_path;   /* Optional .ffpack file path to mount immediately */
+    size_t           lut_cache_entries;   /* 0 => default (64) */
+    uint64_t         transient_pool_bytes;/* 0 => default (128 MB) */
+} ff_context_desc_t;
+
+typedef struct ff_graph_desc {
+    uint32_t           struct_size;
+    ff_producer_kind_t producer;
+
+    /* FilmLens (pre-gate) */
+    ff_wratten_filter_t lens_filter;
+    int32_t             lens_compensate_filter_factor;
+    float               lens_bloom_strength;
+    float               lens_bloom_sigma_px;
+    float               lens_veiling_glare;
+    float               lens_vignette_cos4;
+
+    /* FilmSimulator upstream */
+    const char*        stock_id;
+    float              exposure_ev;
+    float              push_pull_stops;
+    int32_t            enable_mtf;
+    int32_t            enable_halation;
+    int32_t            enable_dir;
+    int32_t            enable_grain;
+    float              bleach_bypass;
+    uint32_t           frame_seed;
+
+    /* FilmScanner upstream (used when producer == FF_PRODUCER_SCAN) */
+    uint32_t           scanner_tier;         /* 1, 2, or 3 */
+    uint32_t           scanner_backlight;    /* 0=WhiteLED, 1=RGB_LED, 2=Halogen3200K */
+    uint32_t           scanner_sensor;       /* 0=GenericBayerCMOS, 1=Narrowband */
+    uint32_t           scanner_anchor_mode;  /* 0=FilmBorderRebate, 1=ClearBacklight, 2=PreCalibratedNetDensity */
+    float              scanner_clear_base_rgb[3];
+    float              scanner_stray_light_rgb[3];
+    float              scanner_color_separation;
+
+    /* Output Medium */
+    ff_medium_kind_t   medium;
+    const char*        print_or_paper_id;    /* e.g. "vision2383", "ra4_color_paper", "vc_bw_multigrade" */
+    float              print_exposure_ev;
+    float              printer_lights_rgb[3];/* Default [25, 25, 25] */
+    float              dichroic_cmy[3];      /* Default [0, 0, 0] */
+    float              digital_paper_grade;  /* Default 1.0 */
+    float              digital_hdr_headroom_stops;
+    int32_t            auto_expose;          /* Solves against canonical full-frame proxy FilmStats */
+
+    /* Universal OutputGrade */
+    int32_t            enable_output_grade;
+    float              grade_exposure_ev;
+    float              grade_contrast;
+    float              grade_saturation;
+
+    /* Display delivery */
+    ff_display_gamut_t    display_gamut;
+    ff_display_transfer_t display_transfer;
+    uint32_t              display_dither_bits;
+
+    /* FilmFinishing (post-display) */
+    ff_surface_finish_t   finishing_surface;
+    float                 finishing_border_fraction;
+    float                 finishing_border_rgb[3];
+
+    /* Extended controls (appended for ABI clarity; initialized by ff_graph_desc_init_default) */
+    float                 gate_width_mm;         /* 0 => stock default gauge */
+    float                 gate_height_mm;        /* 0 => stock default gauge */
+    float                 wb_gains[3];           /* Default [1, 1, 1] linear Rec.2020 WB multipliers */
+    float                 grain_scale;           /* Default 1.0 */
+    float                 halation_scale;        /* Default 1.0 */
+    float                 dir_scale;             /* Default 1.0 */
+    float                 grade_highlights;      /* Default 0.0 */
+    float                 grade_shadows;         /* Default 0.0 */
+    float                 grade_vibrance;        /* Default 0.0 */
+    float                 effects_sharpen;       /* Default 0.0 */
+    float                 effects_clarity;       /* Default 0.0 */
+    float                 effects_vignette;      /* Default 0.0 */
+    uint32_t              digital_reference_style; /* ff_digital_reference_style_t (default 0 = Legacy) */
+
+    /* Extended physical & grading controls (initialized by ff_graph_desc_init_default) */
+    int32_t               lens_use_custom_filter;       /* Non-zero => use lens_custom_filter_trans[81] */
+    float                 lens_custom_filter_trans[81]; /* 380..780 nm @ 5 nm transmittance in [0, 1] */
+    float                 camera_preflash;              /* [0..0.25] uniform additive film preflash */
+    float                 hdr_headroom;                 /* >= 1.0 declared scene headroom */
+    float                 hdr_range;                    /* [0..1] fraction of headroom above white kept */
+    float                 hdr_rolloff;                  /* [0..2] scene highlight compression strength */
+    float                 grain_mottle_share_override;  /* < 0 => stock default, else [0..0.9] */
+    float                 grain_mottle_ratio_override;  /* <= 0 => stock default, else [1..8] */
+    float                 grain_size_scale;             /* Default 1.0 */
+    float                 grain_luma_corr_override;     /* < 0 => stock default, else [0..0.999] */
+    float                 grain_layer_weights_scale[3]; /* Default [1, 1, 1] */
+    float                 halation_return_ratio;        /* < 0 => stock default, else [0..1] */
+    float                 halation_source_colour;       /* [0..1] blends G/B halo toward R */
+    float                 halation_haze_mm;             /* <= 0 => stock default */
+    float                 halation_rgb_gain[3];         /* Default [1, 1, 1] */
+    float                 anti_halation_scale;          /* Default 1.0 */
+    float                 base_thickness_scale;         /* Default 1.0 */
+    float                 pressure_plate_reflectance;   /* Default 0.0 */
+    float                 coupler_self_scale;           /* Default 1.0 */
+    float                 coupler_reach_scale;          /* Default 1.0 */
+    float                 coupler_rg_scale;             /* Default 1.0 */
+    float                 coupler_gb_scale;             /* Default 1.0 */
+    float                 chromatic_fringe_amount;      /* Default 0.0 */
+    float                 chromatic_fringe_radius_mm;   /* <= 0 => stock default */
+    float                 curve_logh_shift[3];          /* Default [0, 0, 0] */
+    float                 curve_fog_d[3];               /* Default [0, 0, 0] */
+    float                 print_correction;             /* Default 0.0 */
+    float                 callier_blend;                /* 0 = diffuser, 1 = condenser */
+    float                 enlarger_kelvin;              /* <= 0 => 3200K */
+    float                 print_viewing_kelvin;         /* <= 0 => medium default */
+    float                 print_preflash;               /* [0..0.10] optical print preflash */
+    float                 viewing_flare;                /* [0..0.2] surface viewing scatter glare */
+    float                 shadow_detail;                /* [0..1] PrintDetail shadow hold-back */
+    float                 highlight_detail;             /* [0..1] PrintDetail highlight burn-in */
+    uint32_t              negative_viewing_mode;        /* 0 = default, 1 = lightBox, 2 = scanner */
+    float                 vc_magenta;                   /* VC enlarger magenta density [0..1.2] */
+    float                 vc_yellow;                    /* VC enlarger yellow density [0..1.2] */
+    uint32_t              grade_mode;                   /* 0 = legacy, 1 = ColorGrade linear, 2 = ColorGrade encoded */
+    float                 grade_lift_rgb[3];            /* Default [0, 0, 0] */
+    float                 grade_gamma_rgb[3];           /* Default [0, 0, 0] (legacy) or [1, 1, 1] (mode > 0) */
+    float                 grade_gain_rgb[3];            /* Default [0, 0, 0] (legacy) or [1, 1, 1] (mode > 0) */
+    float                 grade_whites;                 /* Default 0.0 */
+    float                 grade_blacks;                 /* Default 0.0 */
+    float                 grade_temperature;            /* Default 0.0 */
+    float                 grade_tint;                   /* Default 0.0 */
+    float                 gate_rect_px[4];              /* Full-frame aperture rect: left, top, right, bottom */
+    float                 gate_radius_px;               /* < 0 disables camera gate (default -1.0) */
+    float                 gate_corner_px;               /* Camera gate corner rounding radius in px */
+    float                 carrier_rect_px[4];           /* Enlarger carrier rect: left, top, right, bottom */
+    float                 carrier_corner_px;            /* Enlarger carrier corner radius in px */
+    float                 carrier_shadow_radius_px;     /* < 0 disables carrier (default -1.0) */
+    float                 carrier_filing_depth_px;      /* Hand-filed carrier wobble depth in px */
+    float                 carrier_filing_cell_px;       /* Hand-filed carrier noise cell in px (default 1.0) */
+    float                 scene_highlights;             /* [-1..1] pre-emulsion highlight tone (+/-3 EV smoothstep) */
+    float                 scene_shadows;                /* [-1..1] pre-emulsion shadow tone (+/-3 EV smoothstep) */
+    float                 scene_saturation_offset;      /* [-1..1] pre-emulsion chroma offset (sat = 1 + offset) */
+    float                 scene_vibrance;               /* [-1..1] pre-emulsion selective chroma boost */
+} ff_graph_desc_t;
+
+typedef struct ff_still_render_result {
+    int32_t  proxy_cache_hit;
+    int32_t  developed_cache_hit;
+    double   total_gpu_ms;
+    float    solved_exposure_ev;
+    float    proxy_p50_d[3];
+} ff_still_render_result_t;
+
+typedef struct ff_stream_desc {
+    uint32_t              struct_size;
+    const char*           stock_id;
+    const char*           print_id;       /* Used when medium == FF_MEDIUM_TRANSMISSION_PRINT */
+    ff_medium_kind_t      medium;
+    float                 exposure_ev;
+    float                 print_exposure_ev;
+    float                 printer_lights_rgb[3];
+    int32_t               enable_mtf;
+    int32_t               enable_halation;
+    int32_t               enable_dir;
+    int32_t               enable_grain;
+    float                 bleach_bypass;
+    uint32_t              ring_depth;     /* [1..4], default 2 */
+    uint32_t              base_frame_seed;
+    int32_t               enable_temporal_stats;
+    float                 ema_alpha;
+    int32_t               apply_ema_auto_exposure;
+    ff_display_gamut_t    display_gamut;
+    ff_display_transfer_t display_transfer;
+
+    /* Extended stream controls (initialized by ff_stream_desc_init_default) */
+    float                 push_pull_stops;
+    float                 gate_width_mm;
+    float                 gate_height_mm;
+    float                 wb_gains[3];
+    float                 grain_scale;
+    float                 halation_scale;
+    float                 dir_scale;
+    float                 dichroic_cmy[3];
+    float                 digital_paper_grade;
+    int32_t               enable_output_grade;
+    float                 grade_exposure_ev;
+    float                 grade_contrast;
+    float                 grade_highlights;
+    float                 grade_shadows;
+    float                 grade_saturation;
+    float                 grade_vibrance;
+    uint32_t              digital_reference_style; /* ff_digital_reference_style_t (default 0 = Legacy) */
+
+    /* Extended physical & grading stream controls (initialized by ff_stream_desc_init_default) */
+    float                 camera_preflash;
+    float                 hdr_headroom;
+    float                 hdr_range;
+    float                 hdr_rolloff;
+    float                 grain_mottle_share_override;
+    float                 grain_mottle_ratio_override;
+    float                 grain_size_scale;
+    float                 grain_luma_corr_override;
+    float                 grain_layer_weights_scale[3];
+    float                 halation_return_ratio;
+    float                 halation_source_colour;
+    float                 halation_haze_mm;
+    float                 halation_rgb_gain[3];
+    float                 anti_halation_scale;
+    float                 base_thickness_scale;
+    float                 pressure_plate_reflectance;
+    float                 coupler_self_scale;
+    float                 coupler_reach_scale;
+    float                 coupler_rg_scale;
+    float                 coupler_gb_scale;
+    float                 chromatic_fringe_amount;
+    float                 chromatic_fringe_radius_mm;
+    float                 curve_logh_shift[3];
+    float                 curve_fog_d[3];
+    float                 print_correction;
+    float                 callier_blend;
+    float                 enlarger_kelvin;
+    float                 print_viewing_kelvin;
+    float                 print_preflash;
+    float                 viewing_flare;
+    float                 shadow_detail;
+    float                 highlight_detail;
+    uint32_t              negative_viewing_mode;
+    uint32_t              grade_mode;
+    float                 grade_lift_rgb[3];
+    float                 grade_gamma_rgb[3];
+    float                 grade_gain_rgb[3];
+    float                 grade_whites;
+    float                 grade_blacks;
+    float                 grade_temperature;
+    float                 grade_tint;
+    float                 gate_rect_px[4];
+    float                 gate_radius_px;
+    float                 gate_corner_px;
+    float                 carrier_rect_px[4];
+    float                 carrier_corner_px;
+    float                 carrier_shadow_radius_px;
+    float                 carrier_filing_depth_px;
+    float                 carrier_filing_cell_px;
+    int32_t               freeze_grain;                 /* Non-zero => hold grain seed at base_frame_seed */
+    uint32_t              export_width_px;              /* > stream width enables preview Cholesky GH correction */
+    uint32_t              display_dither_bits;          /* 0 = off, 8 = 8-bit, 10 = 10-bit */
+    float                 scene_highlights;             /* [-1..1] pre-emulsion highlight tone (+/-3 EV smoothstep) */
+    float                 scene_shadows;                /* [-1..1] pre-emulsion shadow tone (+/-3 EV smoothstep) */
+    float                 scene_saturation_offset;      /* [-1..1] pre-emulsion chroma offset (sat = 1 + offset) */
+    float                 scene_vibrance;               /* [-1..1] pre-emulsion selective chroma boost */
+    int32_t               ofx_premultiplied;            /* Non-zero => unpremultiply OFX input & re-premultiply output */
+    int32_t               ofx_fit_gamut;                /* Non-zero => luminance-preserving gamut fit on OFX output */
+} ff_stream_desc_t;
+
+typedef struct ff_stream_frame_result {
+    uint32_t frame_index;
+    uint32_t ring_slot;
+    uint32_t effective_seed;
+    double   gpu_ms;
+    float    smoothed_ev_offset;
+    float    ema_p50_d[3];
+} ff_stream_frame_result_t;
+
+/* Version & thread-local last error diagnostic */
+uint32_t    ff_capi_version(void);
+const char* ff_last_error_message(void);
+
+/* Struct default initializers */
+void ff_graph_desc_init_default(ff_graph_desc_t* desc);
+void ff_stream_desc_init_default(ff_stream_desc_t* desc);
+
+/* Context & Pack Lifecycle */
+ff_status_t ff_context_create(const ff_context_desc_t* desc, ff_context_t* out_ctx);
+ff_status_t ff_context_create_metal(const ff_context_desc_t* desc,
+                                    void* external_mtl_device,
+                                    void* external_mtl_queue,
+                                    ff_context_t* out_ctx);
+void        ff_context_destroy(ff_context_t ctx);
+ff_status_t ff_context_prewarm_pipelines(ff_context_t ctx,
+                                         const char* binary_archive_path,
+                                         int32_t fail_on_archive_miss);
+ff_status_t ff_context_save_binary_archive(ff_context_t ctx, const char* binary_archive_path);
+ff_status_t ff_pack_mount_file(ff_context_t ctx, const char* ffpack_path);
+ff_status_t ff_pack_mount_mmap(ff_context_t ctx, const void* mmap_bytes, size_t len);
+ff_status_t ff_context_load_reflectance_prior(ff_context_t ctx, const char* rpr1_path);
+void        ff_context_trim_memory(ff_context_t ctx);
+int32_t     ff_pack_has_stock(ff_context_t ctx, const char* stock_id);
+int32_t     ff_pack_has_print(ff_context_t ctx, const char* print_id);
+int32_t     ff_pack_has_paper(ff_context_t ctx, const char* paper_id);
+
+/* GPU Surfaces & Explicit Host <-> GPU Transfers + Zero-Copy Native Wrapping */
+ff_status_t ff_surface_create(ff_context_t ctx,
+                              uint32_t width,
+                              uint32_t height,
+                              ff_pixel_format_t fmt,
+                              uint32_t usage_flags,
+                              ff_surface_t* out_surface);
+ff_status_t ff_surface_wrap_external(ff_context_t ctx,
+                                     const ff_external_gpu_surface_t* ext_desc,
+                                     ff_surface_t* out_surface);
+void        ff_surface_destroy(ff_context_t ctx, ff_surface_t surface);
+ff_status_t ff_surface_upload_host(ff_context_t ctx,
+                                   const ff_host_buffer_view_t* src,
+                                   ff_surface_t* out_gpu_surface);
+ff_status_t ff_surface_readback_host(ff_context_t ctx,
+                                     ff_surface_t src_gpu_surface,
+                                     ff_host_buffer_view_t* dst);
+
+/* StillSession */
+ff_status_t ff_session_still_create(ff_context_t ctx,
+                                    uint32_t max_proxy_edge,
+                                    ff_session_still_t* out_session);
+void        ff_session_still_invalidate_cache(ff_session_still_t session);
+void        ff_session_still_destroy(ff_session_still_t session);
+ff_status_t ff_still_render(ff_session_still_t session,
+                            ff_surface_t input_surface,
+                            uint64_t input_content_hash,
+                            const ff_graph_desc_t* graph,
+                            const ff_roi_rect_t* optional_roi,
+                            ff_surface_t output_surface,
+                            ff_still_render_result_t* out_result);
+ff_status_t ff_still_render_external(ff_session_still_t session,
+                                     const ff_external_gpu_surface_t* input_ext,
+                                     uint64_t input_content_hash,
+                                     const ff_graph_desc_t* graph,
+                                     const ff_roi_rect_t* optional_roi,
+                                     const ff_external_gpu_surface_t* output_ext,
+                                     ff_still_render_result_t* out_result);
+
+/* StreamSession (Zero-Alloc Real-Time Ring Buffers) */
+ff_status_t ff_session_stream_create(ff_context_t ctx, ff_session_stream_t* out_session);
+void        ff_session_stream_destroy(ff_session_stream_t session);
+ff_status_t ff_stream_prepare(ff_session_stream_t session,
+                              uint32_t width,
+                              uint32_t height,
+                              ff_pixel_format_t target_format,
+                              const ff_stream_desc_t* desc);
+ff_status_t ff_stream_render(ff_session_stream_t session,
+                             ff_surface_t input_surface,
+                             const ff_stream_desc_t* desc,
+                             ff_surface_t output_surface,
+                             ff_stream_frame_result_t* out_result);
+ff_status_t ff_stream_render_external(ff_session_stream_t session,
+                                      const ff_external_gpu_surface_t* input_ext,
+                                      const ff_stream_desc_t* desc,
+                                      const ff_external_gpu_surface_t* output_ext,
+                                      ff_stream_frame_result_t* out_result);
+
+/* Zero-copy Resolve OFX Metal buffer render (single MTLCommandBuffer on Resolve's MTLCommandQueue).
+ * transfer_mode: 0=Linear, 1=Gamma2.4, 2=sRGB, 3=DaVinciIntermediate, 4=ACEScct
+ * mat3x3: optional 3x3 row-major matrix (NULL => identity).
+ */
+typedef struct ff_ofx_metal_buffer_io {
+    void*        external_mtl_queue;
+    void*        src_mtl_buffer;
+    uint32_t     src_row_stride_bytes;
+    void*        dst_mtl_buffer;
+    uint32_t     dst_row_stride_bytes;
+    int32_t      flip_y;
+    uint32_t     input_transfer_mode;
+    const float* input_mat3x3;
+    uint32_t     output_transfer_mode;
+    const float* output_mat3x3;
+    int32_t      wait_for_completion;
+} ff_ofx_metal_buffer_io_t;
+
+ff_status_t ff_stream_render_metal_buffers(ff_session_stream_t session,
+                                           const ff_ofx_metal_buffer_io_t* io,
+                                           const ff_stream_desc_t* desc,
+                                           ff_stream_frame_result_t* out_result);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* FILM_CAPI_H */

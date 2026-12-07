@@ -5,6 +5,7 @@ import {
   validateColorSpace,
 } from './canvas-color.js'
 import { createBackgroundDeveloper } from './background-developer.js'
+import { VogelWebGpuDeveloper } from './vogel-webgpu-developer.js'
 import { loadPerspective } from './perspective.js'
 import { cropSource, frameRenderEdit, stripSource } from './print-frame.js'
 import { loadPrintFrame } from './backend/browser-print-frame.js'
@@ -151,12 +152,44 @@ export class RenderSession {
     this.activeWork = null
     this.packs = new Map()
     this.developer = null
+    this.renderEngine = 'halide'
+    this.vogelDeveloper = null
     this.sources = []
     this.scaledImages = []
     this.scenePacks = new WeakMap()
     this.negativeReadings = new WeakMap()
     this.closed = false
     this.lifecycle = new AbortController()
+  }
+  get backend() {
+    if (this.renderEngine === 'vogel') return this.vogelDeveloper?.backend || 'vogel-webgpu'
+    return this.developer?.backend || 'wasm'
+  }
+  get backendName() {
+    if (this.renderEngine === 'vogel') return this.vogelDeveloper?.backendName || 'Vogel/WebGPU'
+    return this.developer?.backend === 'webgpu' ? 'Legacy/WebGPU' : 'Legacy/WASM'
+  }
+  async setRenderEngine(engine) {
+    if (engine !== 'halide' && engine !== 'vogel') {
+      throw new Error(`Unknown render engine '${engine}'. Expected 'halide' or 'vogel'.`)
+    }
+    return this.enqueue(
+      async () => {
+        if (engine === 'vogel') {
+          if (!this.vogelDeveloper) {
+            this.vogelDeveloper = await VogelWebGpuDeveloper.create()
+          }
+        }
+        this.renderEngine = engine
+        return {
+          renderEngine: this.renderEngine,
+          backend: this.backend,
+          backendName: this.backendName,
+        }
+      },
+      false,
+      { label: `switching render engine to ${engine}` },
+    )
   }
   notifyWaiting() {
     if (!this.activeWork) return
@@ -527,6 +560,8 @@ export class RenderSession {
     viewport = null,
     // Develops the grey ramp of tone-curve.js as this photograph would develop, for its curve.
     toneCurve = false,
+    // Optional per-request render engine override ('halide' | 'vogel') for side-by-side comparison.
+    renderEngine = null,
     stale = () => false,
     onProgress = () => {},
   }) {
@@ -577,7 +612,28 @@ export class RenderSession {
       }
       if (!this.closed && !stale()) onProgress(text)
     }
+    const effectiveEngine = renderEngine || this.renderEngine
+    if (effectiveEngine !== 'halide' && effectiveEngine !== 'vogel') {
+      throw new Error(`Unknown render engine '${effectiveEngine}'. Expected 'halide' or 'vogel'.`)
+    }
+    const useVogel = effectiveEngine === 'vogel'
+    if (useVogel) {
+      if (stage !== null) {
+        throw new Error(
+          'Vogel WebGPU engine only supports full-pipeline rendering; switch to Legacy in Settings for Pipeline Walk inspection.',
+        )
+      }
+      if (negative) {
+        throw new Error(
+          'Vogel WebGPU engine does not yet support browser scanned-negative printing; switch to Legacy in Settings.',
+        )
+      }
+      if (!this.vogelDeveloper) {
+        this.vogelDeveloper = await VogelWebGpuDeveloper.create()
+      }
+    }
     if (
+      !useVogel &&
       edit.stock !== null &&
       !this.packs.has(
         `${stock}:${edit.medium || 'default'}:${dynamic ? 'legacy' : edit.halationModel || 'legacy'}:${edit.digitalReference || 'auto-levels'}`,
@@ -589,7 +645,7 @@ export class RenderSession {
           : 'Loading film profile',
       )
     const entry =
-      edit.stock === null
+      useVogel || edit.stock === null
         ? null
         : await this.pack(
             stock,
@@ -598,13 +654,15 @@ export class RenderSession {
             edit.digitalReference,
           )
     if (this.closed || stale()) return null
-    if (!entry && !this.developerReady) report('Loading light and color engine')
-    const developer = await this.renderer(
-      entry?.pack,
-      background && !!entry,
-      report,
-      dynamic,
-    )
+    if (!useVogel && !entry && !this.developerReady) report('Loading light and color engine')
+    const developer = useVogel
+      ? null
+      : await this.renderer(
+          entry?.pack,
+          background && !!entry,
+          report,
+          dynamic,
+        )
     work.onWait = report
     return this.enqueue(
       async () => {
@@ -738,7 +796,13 @@ export class RenderSession {
         if (!meter || stale()) return null
         const meterSource = scene(meter.source)
         const selected = edit.stock === null ? null : stage
-        const pack = dynamic
+        const vogel = useVogel ? this.vogelDeveloper : null
+        if (useVogel && !vogel) {
+          throw new Error('Vogel WebGPU engine is not initialized (no fallback to CPU).')
+        }
+        const pack = useVogel
+          ? null
+          : dynamic
           ? parsePack(
               await loadFilmProfile(
                 {
@@ -779,32 +843,67 @@ export class RenderSession {
               sceneKelvin,
               report,
             )
-        if (entry && !pack)
+        if (!useVogel && entry && !pack)
           throw new Error('This pipeline stage is unavailable.')
         if (
+          !useVogel &&
           viewport &&
           !negative &&
           (pack?.screenMeter ||
             (controls.localTone && (controls.highlights || controls.shadows)))
         )
           output.toneGrid = await measuredTone(meterSource, controls)
-        developer?.usePack(pack)
+        if (!useVogel) developer?.usePack(pack)
+        const vogelExtras = useVogel
+          ? {
+              profile: edit.profile || {},
+              sceneKelvin: sceneKelvin ?? null,
+              filters: edit.filters || [],
+              filterMetering: edit.filterMetering || 'throughTheLens',
+              halationModel: edit.halationModel || 'legacy',
+              unexposedEdge: strip || null,
+            }
+          : null
         if (toneCurve) {
           // On the photograph's own readings, with grain and regional tone left off, so the
           // ramp shows tone alone.
           const rampControls = { ...controls, grain: 0, localTone: false }
-          const toneGrid = pack?.screenMeter ? await measuredTone(meterSource, rampControls) : null
+          const toneGrid = !useVogel && pack?.screenMeter ? await measuredTone(meterSource, rampControls) : null
           const ramp = toneRamp()
           const rampOutput = { bitDepth: 8, colorSpace, toneGrid }
-          const developed = developer
-            ? await developer.develop(ramp, rampControls, rendering, stale, rampOutput)
-            : await developNormal(ramp, rampControls, rendering, stale, rampOutput)
+          const developed = useVogel
+            ? await vogel.develop({
+                source: ramp,
+                stockId: edit.stock,
+                mediumId: edit.medium,
+                digitalReference: edit.digitalReference || 'auto-levels',
+                formatId: edit.format,
+                controls: { ...rampControls, ...vogelExtras, unexposedEdge: null },
+                output: rampOutput,
+                report: rendering,
+                stale,
+              })
+            : developer
+              ? await developer.develop(ramp, rampControls, rendering, stale, rampOutput)
+              : await developNormal(ramp, rampControls, rendering, stale, rampOutput)
           if (!developed || stale()) return null
           return { toneCurve: rampCurve(developed.pixels) }
         }
-        const developed = developer
-          ? await developer.develop(film, controls, rendering, stale, output)
-          : await developNormal(film, controls, rendering, stale, output)
+        const developed = useVogel
+          ? await vogel.develop({
+              source: film,
+              stockId: edit.stock,
+              mediumId: edit.medium,
+              digitalReference: edit.digitalReference || 'auto-levels',
+              formatId: edit.format,
+              controls: { ...controls, ...vogelExtras },
+              output,
+              report: rendering,
+              stale,
+            })
+          : developer
+            ? await developer.develop(film, controls, rendering, stale, output)
+            : await developNormal(film, controls, rendering, stale, output)
         if (!developed || stale()) return null
         let { pixels, elapsed } = developed
         if (edit.selective?.sample && !cropMode && stage === null && !negative) {
@@ -816,34 +915,47 @@ export class RenderSession {
             localTone: local.localTone,
             gradeSpace: local.gradeSpace,
           }
-          const localOutput = viewport
-            ? {
-                ...output,
-                toneGrid:
-                  pack?.screenMeter ||
-                  (localControls.localTone &&
-                    (localControls.highlights || localControls.shadows))
-                    ? await measuredTone(meterSource, localControls)
-                    : null,
-              }
-            : output
+          const localOutput =
+            !useVogel && viewport
+              ? {
+                  ...output,
+                  toneGrid:
+                    pack?.screenMeter ||
+                    (localControls.localTone &&
+                      (localControls.highlights || localControls.shadows))
+                      ? await measuredTone(meterSource, localControls)
+                      : null,
+                }
+              : output
           const selected = showMask
             ? null
-            : developer
-              ? await developer.develop(
-                  film,
-                  localControls,
-                  rendering,
+            : useVogel
+              ? await vogel.develop({
+                  source: film,
+                  stockId: edit.stock,
+                  mediumId: edit.medium,
+                  digitalReference: edit.digitalReference || 'auto-levels',
+                  formatId: edit.format,
+                  controls: { ...localControls, ...vogelExtras },
+                  output: localOutput,
+                  report: rendering,
                   stale,
-                  localOutput,
-                )
-              : await developNormal(
-                  film,
-                  localControls,
-                  rendering,
-                  stale,
-                  localOutput,
-                )
+                })
+              : developer
+                ? await developer.develop(
+                    film,
+                    localControls,
+                    rendering,
+                    stale,
+                    localOutput,
+                  )
+                : await developNormal(
+                    film,
+                    localControls,
+                    rendering,
+                    stale,
+                    localOutput,
+                  )
           if (stale()) return null
           pixels = await compositeSelection(
             selectionSource,
@@ -884,7 +996,7 @@ export class RenderSession {
           delta = { peak, gain }
         }
         if (stale()) return null
-        const backend = developer?.backend || 'reference'
+        const backend = useVogel ? vogel.backendName : (developer?.backend || 'reference')
         if (bitDepth === 16) {
           const output = await renderPrintFrame16(
             pixels,
@@ -1038,9 +1150,11 @@ export class RenderSession {
     this.lifecycle.abort()
     return this.enqueue(() => {
       this.developer?.dispose()
+      this.vogelDeveloper?.dispose()
       this.sources = []
       this.scaledImages = []
       this.developer = null
+      this.vogelDeveloper = null
       this.packs.clear()
     })
   }
