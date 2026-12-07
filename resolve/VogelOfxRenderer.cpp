@@ -395,8 +395,8 @@ bool resolveMedium(ff_context_t ctx,
         return true;
     }
     if (paperID == "cineon-log") {
-        errorOut = "Vogel does not support Cineon Log code-value output (no fallback to Halide).";
-        return false;
+        outMedium = isReversal ? FF_MEDIUM_DIRECT_VIEW : FF_MEDIUM_DIGITAL_OUTPUT;
+        return true;
     }
 
     auto pickPrint = [&](const char *pid) -> bool {
@@ -535,8 +535,11 @@ struct VogelOfxSession::Impl {
             // W18: screenCMY belongs only to Digital Reference / Lab Scan, never reflection color paper.
             desc.dichroic_cmy[c] = (medium == FF_MEDIUM_REFLECTION_PAPER_COLOR) ? 0.0f : req.screenCMY[c];
         }
+        const bool isCineonLog = (req.paperID == "cineon-log" && !isReversalStockID(stockIDHold));
         uint32_t digitalStyle = static_cast<uint32_t>(FF_DIGITAL_STYLE_LEGACY);
-        if (req.paperID == "screen") {
+        if (isCineonLog) {
+            digitalStyle = static_cast<uint32_t>(FF_DIGITAL_STYLE_CINEON_LOG);
+        } else if (req.paperID == "screen") {
             if (req.digitalReference == 0) digitalStyle = static_cast<uint32_t>(FF_DIGITAL_STYLE_REFERENCE_EXPOSURE);
             else if (req.digitalReference == 1) digitalStyle = static_cast<uint32_t>(FF_DIGITAL_STYLE_GRADED_PRINT);
             else digitalStyle = static_cast<uint32_t>(FF_DIGITAL_STYLE_AUTO_LEVELS);
@@ -564,10 +567,10 @@ struct VogelOfxSession::Impl {
         desc.base_frame_seed = req.seed + frameOffset;
         desc.freeze_grain = 1; // Resolve supplies the exact deterministic per-frame seed (or frozen seed)
         desc.ofx_premultiplied = req.premultiplied ? 1 : 0;
-        desc.ofx_fit_gamut = req.fitGamut ? 1 : 0;
-        desc.enable_temporal_stats = isAutoLevels ? 1 : 0;
-        desc.apply_ema_auto_exposure = (isAutoLevels && isReversalStockID(stockIDHold)) ? 1 : 0;
-        desc.display_gamut = FF_GAMUT_DISPLAY_P3;
+        desc.ofx_fit_gamut = (req.fitGamut && !isCineonLog) ? 1 : 0;
+        desc.enable_temporal_stats = (isAutoLevels && !isCineonLog) ? 1 : 0;
+        desc.apply_ema_auto_exposure = (isAutoLevels && isReversalStockID(stockIDHold) && !isCineonLog) ? 1 : 0;
+        desc.display_gamut = isCineonLog ? FF_GAMUT_REC2020 : FF_GAMUT_DISPLAY_P3;
         desc.display_transfer = FF_TRANSFER_LINEAR;
 
         resolveGateMM(req.formatID, req.frameCoverage, req.width, req.height, desc.gate_width_mm, desc.gate_height_mm);
@@ -618,7 +621,7 @@ struct VogelOfxSession::Impl {
                 desc.curve_logh_shift[c] += 0.33f * decades * rw[c] * kLog10Of2;
             }
         }
-        desc.print_correction = std::clamp(req.printCorrection, 0.0f, 1.0f);
+        desc.print_correction = isCineonLog ? 0.0f : std::clamp(req.printCorrection, 0.0f, 1.0f);
 
         // Extended grain, mottle, and FilmGrain.Look controls.
         float effGrain = std::max(req.grainScale, 0.0f) * expiredGrainMult;
@@ -657,8 +660,8 @@ struct VogelOfxSession::Impl {
 
         // Camera & printer preflash, flare, enlarger Callier, viewing light, negative viewing, print detail.
         desc.camera_preflash = std::clamp(req.cameraPreflash + std::max(req.flareScale, 0.0f) * 0.005f, 0.0f, 0.25f);
-        desc.print_preflash  = std::clamp(req.printerPreflash, 0.0f, 0.10f);
-        desc.viewing_flare   = std::clamp(std::max(req.flareScale, 0.0f) * 0.015f, 0.0f, 0.25f);
+        desc.print_preflash  = isCineonLog ? 0.0f : std::clamp(req.printerPreflash, 0.0f, 0.10f);
+        desc.viewing_flare   = isCineonLog ? 0.0f : std::clamp(std::max(req.flareScale, 0.0f) * 0.015f, 0.0f, 0.25f);
         desc.callier_blend   = (medium == FF_MEDIUM_REFLECTION_PAPER_COLOR && req.enlargerMode == 1) ? 1.0f : 0.0f;
         if (req.printLightValue >= 1000.0f) {
             desc.print_viewing_kelvin = std::clamp(req.printLightValue, 1000.0f, 25000.0f);
@@ -684,8 +687,8 @@ struct VogelOfxSession::Impl {
             labContrastDelta = (look - 1.0f) * 0.14f;
             if (!isMonochromeStockID(stockIDHold)) labSatDelta = (look - 1.0f) * 0.12f;
         }
-        desc.shadow_detail    = effShadowDetail;
-        desc.highlight_detail = effHiDetail;
+        desc.shadow_detail    = isCineonLog ? 0.0f : effShadowDetail;
+        desc.highlight_detail = isCineonLog ? 0.0f : effHiDetail;
 
         // Pre-emulsion scene shaping matches FotufilmCore/Exposure.h creative_exposure (W14).
         desc.scene_highlights        = std::clamp(req.highlights, -1.0f, 1.0f);
@@ -693,11 +696,11 @@ struct VogelOfxSession::Impl {
         desc.scene_saturation_offset = std::clamp(req.saturation - 1.0f, -1.0f, 1.0f);
         desc.scene_vibrance          = std::clamp(req.vibrance, -1.0f, 1.0f);
 
-        // Post-print Lab Scan look adjustments stay on OutputGrade.
-        desc.grade_contrast   = labContrastDelta;
-        desc.grade_saturation = labSatDelta;
-        desc.enable_output_grade = (std::fabs(desc.grade_contrast) > 1e-4f ||
-                                    std::fabs(desc.grade_saturation) > 1e-4f) ? 1 : 0;
+        // Post-print Lab Scan look adjustments stay on OutputGrade (disabled on Cineon Log).
+        desc.grade_contrast   = isCineonLog ? 0.0f : labContrastDelta;
+        desc.grade_saturation = isCineonLog ? 0.0f : labSatDelta;
+        desc.enable_output_grade = (!isCineonLog && (std::fabs(desc.grade_contrast) > 1e-4f ||
+                                    std::fabs(desc.grade_saturation) > 1e-4f)) ? 1 : 0;
 
         char keyBuf[640];
         std::snprintf(keyBuf, sizeof(keyBuf),
@@ -763,7 +766,8 @@ bool VogelOfxSession::renderMetal(const std::string &resourcesPath,
     std::lock_guard<std::mutex> renderLock(sharedContext().renderMu);
     ff_stream_desc_t desc{};
     std::string stockHold, printHold;
-    if (!impl_->ensurePrepared(resourcesPath, FF_FMT_RGBA16_FLOAT, req, desc, stockHold, printHold, errorOut)) {
+    const ff_pixel_format_t metalFmt = (req.paperID == "cineon-log") ? FF_FMT_RGBA32_FLOAT : FF_FMT_RGBA16_FLOAT;
+    if (!impl_->ensurePrepared(resourcesPath, metalFmt, req, desc, stockHold, printHold, errorOut)) {
         return false;
     }
 

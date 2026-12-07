@@ -2806,12 +2806,6 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
                  "(no fallback to Halide). Switch Render Engine to Halide for split stages.");
             return kOfxStatFailed;
         }
-        if (codeValues) {
-            post(kOfxMessageError, effect,
-                 "Fotufilm Vogel engine does not support Cineon Log code-value output "
-                 "(no fallback to Halide). Switch Render Engine to Halide for Cineon Log.");
-            return kOfxStatFailed;
-        }
         if (cameraInput >= 0) {
             post(kOfxMessageError, effect,
                  "Fotufilm Vogel engine does not yet support camera log inputs directly "
@@ -2902,7 +2896,7 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         req.inputTransform = transform;
         req.outputTransform = outputBasis;
         req.premultiplied = premultiplied;
-        req.fitGamut = fotufilm::deliveryLeavesGamut(outputEncoding);
+        req.fitGamut = !codeValues && fotufilm::deliveryLeavesGamut(outputEncoding);
 
         std::string vogelError;
         bool ok = false;

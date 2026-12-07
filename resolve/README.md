@@ -158,7 +158,9 @@ starts closed. Start with these settings:
 
 A smaller film format makes grain and other spatial effects larger in the image.
 **Output Medium** selects how the developed film is viewed or printed. The status
-fields show the format, medium, and renderer actually in use.
+fields show the format, medium, and renderer actually in use. Under **Pipeline**,
+**Render Engine** lets you switch between the default **Halide** engine and the
+**Vogel (Beta)** GPU engine (full pipeline, including Cineon Log).
 
 ## Color management
 

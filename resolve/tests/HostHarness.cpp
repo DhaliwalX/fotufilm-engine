@@ -5040,15 +5040,26 @@ int runVogelOfxTests(bool benchmarkOnly) {
         }
 #endif
 
-        // Strict no-fallback checks: Cineon Log & split stage MUST fail explicitly.
+        // Cineon Log is supported natively on Vogel OFX (renders valid unclipped code values).
         int cineonIdx = optionIndexContaining("paper", "Cineon");
         if (cineonIdx >= 0) {
             setChoice(plugin, instanceHandle, instance.params, "paper", cineonIdx);
             OfxStatus stCineon = renderOnce(w, h, 0.0);
-            check(stCineon != kOfxStatOK,
-                  "Vogel OFX strictly rejects Cineon Log (no fallback to Halide)");
+            bool cineonFinite = true;
+            double cineonSum = 0.0;
+            for (size_t i = 0; i < output->pixels.size(); i += 4) {
+                for (int c = 0; c < 3; ++c) {
+                    const float v = output->pixels[i + c];
+                    if (!std::isfinite(v)) cineonFinite = false;
+                    cineonSum += v;
+                }
+            }
+            const double cineonMeanCV = (cineonSum / (static_cast<double>(w) * h * 3.0)) * 1023.0;
+            check(stCineon == kOfxStatOK && cineonFinite && cineonMeanCV > 100.0 && cineonMeanCV < 900.0,
+                  "Vogel OFX renders Cineon Log code values cleanly");
             setChoice(plugin, instanceHandle, instance.params, "paper", 0);
         }
+        // Strict no-fallback check: split stage MUST fail explicitly.
         setChoice(plugin, instanceHandle, instance.params, "stage", 1); // Negative Only
         OfxStatus stSplit = renderOnce(w, h, 0.0);
         check(stSplit != kOfxStatOK,
