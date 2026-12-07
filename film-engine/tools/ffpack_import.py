@@ -12,6 +12,10 @@ matching `schemas/film_assets.fbs`, and compiles it via `flatc --binary` into a
 zero-copy mmap-ready `.ffpack` binary (`file_identifier "FFPK"`).
 """
 
+# Keeps annotations such as `Path | None` unevaluated, so the importer also runs on the
+# Python 3.9 that Xcode's command line tools provide.
+from __future__ import annotations
+
 import argparse
 import json
 import math
