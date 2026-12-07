@@ -276,6 +276,12 @@ void printUsage() {
               << "  --print-ev <ev>                  Downstream print/output exposure EV (default: 0)\n"
               << "  --auto-expose                    Solve output exposure on canonical proxy FilmStats\n"
               << "  --grain 0|1 --halation 0|1 --mtf 0|1 --dir 0|1\n"
+              << "  --grain-softness <0..3>          Optical scanner/enlarger grain softness (default: 1.0)\n"
+              << "  --grain-colour <0..1>            Chromatic grain independence (default: 1.0)\n"
+              << "  --grain-scale <0..3>             Grain strength multiplier (default: 1.0)\n"
+              << "  --grain-size <0.25..4>           Grain magnification multiplier (default: 1.0)\n"
+              << "  --gate-w <mm> --gate-h <mm>      Physical film gate dimensions in mm (0 = stock default)\n"
+              << "  --seed <u32>                     Deterministic grain seed (default: 42)\n"
               << "  --bleach <0..1>                  Bleach-bypass retained silver (default: 0)\n"
               << "  --filter none|85b|80a|25a|8y|11g Pre-gate FilmLens Wratten filter\n"
               << "  --bloom <0..1>                   Pre-gate Pro-Mist diffusion strength\n"
@@ -354,6 +360,20 @@ int main(int argc, char** argv) {
             cfg.auto_expose = true;
         } else if (a == "--grain") {
             if (!requireVal(val) || !parseBool01(a, val, cfg.simulate.enable_grain)) return 2;
+        } else if (a == "--grain-softness") {
+            if (!requireVal(val) || !parseF32(a, val, cfg.simulate.grain_softness)) return 2;
+        } else if (a == "--grain-colour") {
+            if (!requireVal(val) || !parseF32(a, val, cfg.simulate.grain_colour_scale)) return 2;
+        } else if (a == "--grain-scale") {
+            if (!requireVal(val) || !parseF32(a, val, cfg.simulate.grain_scale)) return 2;
+        } else if (a == "--grain-size") {
+            if (!requireVal(val) || !parseF32(a, val, cfg.simulate.grain_size_scale)) return 2;
+        } else if (a == "--gate-w") {
+            if (!requireVal(val) || !parseF32(a, val, cfg.simulate.gate_width_mm)) return 2;
+        } else if (a == "--gate-h") {
+            if (!requireVal(val) || !parseF32(a, val, cfg.simulate.gate_height_mm)) return 2;
+        } else if (a == "--seed") {
+            if (!requireVal(val) || !parseU32(a, val, 0u, 0xFFFFFFFFu, cfg.simulate.frame_seed)) return 2;
         } else if (a == "--halation") {
             if (!requireVal(val) || !parseBool01(a, val, cfg.simulate.enable_halation)) return 2;
         } else if (a == "--mtf") {

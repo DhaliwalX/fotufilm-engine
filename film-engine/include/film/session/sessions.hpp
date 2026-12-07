@@ -386,6 +386,8 @@ private:
     bool                       prepared_print_pos_working_ = false;
     float                      prepared_paper_mid_logh_ = 0.0f;
     bool                       is_mono_ = false;
+    uint64_t                   prepared_grain_key_ = 0;
+    std::optional<grain::PitchGrainAtlas> prepared_grain_atlas_{};
 
     // Shared 100% WebGPU-valid RGBA32Float scratch textures (0 steady-state allocs, zero FP16 clipping!)
     compute::GpuTextureHandle  tex_exp_{};
@@ -414,8 +416,8 @@ private:
     compute::GpuComputePipelineHandle pso_blur_h16_{};
     compute::GpuComputePipelineHandle pso_blur_v16_{};
     compute::GpuComputePipelineHandle pso_pre_dir_{};
-    compute::GpuComputePipelineHandle pso_dev_u16_{};
-    compute::GpuComputePipelineHandle pso_dev_mono_{};
+    compute::GpuComputePipelineHandle pso_dev_emulsion_u16_{};
+    compute::GpuComputePipelineHandle pso_dev_emulsion_mono_{};
     compute::GpuComputePipelineHandle pso_stats_u16_{};
     compute::GpuComputePipelineHandle pso_stats_mono_{};
     compute::GpuRenderPipelineHandle  pso_deliver_{};

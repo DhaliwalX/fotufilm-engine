@@ -182,7 +182,8 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
                     d.carrier_corner_px, d.carrier_shadow_radius_px,
                     d.carrier_filing_depth_px, d.carrier_filing_cell_px,
                     d.scene_highlights, d.scene_shadows,
-                    d.scene_saturation_offset, d.scene_vibrance})) {
+                    d.scene_saturation_offset, d.scene_vibrance,
+                    d.grain_softness, d.grain_colour_scale})) {
         err = "ff_graph_desc_t contains non-finite float (NaN/Inf)";
         return false;
     }
@@ -290,6 +291,16 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
     g.simulate.carrier_shadow_radius_px    = d.carrier_shadow_radius_px;
     g.simulate.carrier_filing_depth_px     = d.carrier_filing_depth_px;
     g.simulate.carrier_filing_cell_px      = (d.carrier_filing_cell_px > 0.0f) ? d.carrier_filing_cell_px : 1.0f;
+    if (d.grain_softness < 0.0f || d.grain_softness > 3.0f) {
+        err = "Invalid grain_softness (must be in [0..3])";
+        return false;
+    }
+    if (d.grain_colour_scale < 0.0f || d.grain_colour_scale > 1.0f) {
+        err = "Invalid grain_colour_scale (must be in [0..1])";
+        return false;
+    }
+    g.simulate.grain_softness     = d.grain_softness;
+    g.simulate.grain_colour_scale = d.grain_colour_scale;
     g.simulate.scene_highlights            = d.scene_highlights;
     g.simulate.scene_shadows               = d.scene_shadows;
     g.simulate.scene_saturation_offset     = d.scene_saturation_offset;
@@ -515,7 +526,8 @@ bool translateStream(const ff_stream_desc_t& d, film::session::StreamConfig& sc,
                     d.carrier_corner_px, d.carrier_shadow_radius_px,
                     d.carrier_filing_depth_px, d.carrier_filing_cell_px,
                     d.scene_highlights, d.scene_shadows,
-                    d.scene_saturation_offset, d.scene_vibrance})) {
+                    d.scene_saturation_offset, d.scene_vibrance,
+                    d.grain_softness, d.grain_colour_scale})) {
         err = "ff_stream_desc_t contains non-finite float (NaN/Inf)";
         return false;
     }
@@ -571,6 +583,16 @@ bool translateStream(const ff_stream_desc_t& d, film::session::StreamConfig& sc,
     sc.simulate.carrier_shadow_radius_px    = d.carrier_shadow_radius_px;
     sc.simulate.carrier_filing_depth_px     = d.carrier_filing_depth_px;
     sc.simulate.carrier_filing_cell_px      = (d.carrier_filing_cell_px > 0.0f) ? d.carrier_filing_cell_px : 1.0f;
+    if (d.grain_softness < 0.0f || d.grain_softness > 3.0f) {
+        err = "Invalid grain_softness (must be in [0..3])";
+        return false;
+    }
+    if (d.grain_colour_scale < 0.0f || d.grain_colour_scale > 1.0f) {
+        err = "Invalid grain_colour_scale (must be in [0..1])";
+        return false;
+    }
+    sc.simulate.grain_softness     = d.grain_softness;
+    sc.simulate.grain_colour_scale = d.grain_colour_scale;
     sc.simulate.export_width_px             = d.export_width_px;
     sc.simulate.scene_highlights            = d.scene_highlights;
     sc.simulate.scene_shadows               = d.scene_shadows;
@@ -890,6 +912,8 @@ void ff_graph_desc_init_default(ff_graph_desc_t* desc) {
     desc->gate_radius_px              = -1.0f;
     desc->carrier_shadow_radius_px    = -1.0f;
     desc->carrier_filing_cell_px      = 1.0f;
+    desc->grain_softness              = 1.0f;
+    desc->grain_colour_scale          = 1.0f;
 }
 
 void ff_stream_desc_init_default(ff_stream_desc_t* desc) {
@@ -940,6 +964,8 @@ void ff_stream_desc_init_default(ff_stream_desc_t* desc) {
     desc->gate_radius_px              = -1.0f;
     desc->carrier_shadow_radius_px    = -1.0f;
     desc->carrier_filing_cell_px      = 1.0f;
+    desc->grain_softness              = 1.0f;
+    desc->grain_colour_scale          = 1.0f;
 }
 
 ff_status_t ff_context_create_metal(const ff_context_desc_t* desc,

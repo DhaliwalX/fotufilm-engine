@@ -411,8 +411,8 @@ export class WebGpuFilmPipeline {
     pdF.set([1, 1, 1, 0], 24);
     const uboPd = mkUbo(pdAb, "PreDirUbo");
 
-    // DevelopFinalizeU16ParamsGPU (240 B)
-    const dfAb = new ArrayBuffer(240);
+    // DevelopFinalizeEmulsionU16ParamsGPU (288 B) + 1x1x16 dummy/test emulsion atlas & table
+    const dfAb = new ArrayBuffer(288);
     const dfU = new Uint32Array(dfAb), dfF = new Float32Array(dfAb);
     dfU[0] = width; dfU[1] = height; dfU[2] = width; dfU[3] = height;
     dfU[8] = haloW; dfU[9] = haloH; dfU[10] = 256; dfU[11] = polarity;
@@ -425,13 +425,34 @@ export class WebGpuFilmPipeline {
       dfF.set([-0.02, 0.08, -0.02, 0], 32);
       dfF.set([-0.02, -0.02, 0.08, 0], 36);
     }
-    if (enableGrain) {
-      dfF.set([0.007, 0.008, 0.015, 1.0], 40);
-      dfF.set([width / 24.89, height / 18.66, 0.004, 0.6], 44);
-      dfF.set([0.08, 4.0, 0.5, 0.0], 48);
-    }
-    dfF.set([1, 1, 1, 0], 56);
+    // Offset 176 B (float index 44): dir_gamma; 192 B (48): carrier_rect; 208 B (52): carrier_geom
+    dfF.set([1, 1, 1, 0], 44);
+    dfF.set([0, -1, 0, 1], 52);
+    // Offset 224 B (float index 56): EmulsionGrainParamsGPU (64 B)
+    dfF.set([dMax[0], dMax[1], dMax[2], enableGrain ? 1.0 : 0.0], 56);
+    dfF.set([width / 24.89, height / 18.66, 1.0, 0.6], 60);
+    dfF.set([1.0, 1.0, 1.0, 1.0], 64);
+    dfU[68] = enableGrain ? 1 : 0; dfU[69] = 1; dfU[70] = 42; dfU[71] = 0;
     const uboFin = mkUbo(dfAb, "FinUbo");
+
+    const grainTableF32 = new Float32Array(64 * 4);
+    if (enableGrain) {
+      for (let i = 0; i < 64; i++) {
+        grainTableF32[i * 4 + 0] = 0.015;
+        grainTableF32[i * 4 + 1] = 0.9;
+        grainTableF32[i * 4 + 2] = 0.0;
+      }
+    }
+    const bufGrainTable = g.createBufferFromBytes(new Uint8Array(grainTableF32.buffer), GPUBufferUsage.STORAGE, "GrainTable");
+    bufsToDestroy.push(bufGrainTable);
+    const texGrainAtlas = g.createTexture({
+      dim: "3d", width: 1, height: 1, depth: 16, format: "rgba16float",
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST, label: "GrainAtlas3D",
+    });
+    const grainSampler = g.device.createSampler({
+      magFilter: "linear", minFilter: "linear",
+      addressModeU: "repeat", addressModeV: "repeat", addressModeW: "clamp-to-edge",
+    });
 
     // FilmStatsParamsGPU (32 B)
     const stAb = new ArrayBuffer(32);
@@ -499,7 +520,11 @@ export class WebGpuFilmPipeline {
         g.dispatchCompute(enc, "separable_blur_v16", { buffers: [uboDirV], textures: [scratch, texTmpA] }, width, height, 1, 4, 64, 1);
         dirSrc = texTmpA;
       }
-      g.dispatchCompute(enc, "develop_finalize_u16", { buffers: [uboFin, bufHd], textures: [mtfSrc, texHaloA, dirSrc, texDev] }, width, height);
+      g.dispatchCompute(enc, "develop_finalize_emulsion_u16", {
+        buffers: [uboFin, bufHd, bufGrainTable],
+        textures: [mtfSrc, texHaloA, dirSrc, texGrainAtlas, texDev],
+        samplers: [grainSampler],
+      }, width, height, 1, 8, 8, 1);
       g.dispatchCompute(enc, "film_stats_reduce_u16", { buffers: [uboSt, bufHist], textures: [texDev] }, width, height);
 
       const deliverTarget = enableFinishing ? texStage : texOut;
@@ -521,7 +546,7 @@ export class WebGpuFilmPipeline {
     const histRaw = new Uint32Array((await g.readbackBuffer(bufHist, histBytes)).buffer);
     const validPixels = histRaw[1024];
 
-    for (const t of [texScene, texLensOut, texExp, texTmpA, texTmpB, texHaloA, texHaloB, texFxLin, texFxTmpA, texFxTmpB, texDev, texStage, texOut]) {
+    for (const t of [texScene, texLensOut, texExp, texTmpA, texTmpB, texHaloA, texHaloB, texFxLin, texFxTmpA, texFxTmpB, texGrainAtlas, texDev, texStage, texOut]) {
       if (t) g.destroyTexture(t);
     }
     for (const b of bufsToDestroy) g.destroyBuffer(b);

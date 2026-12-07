@@ -4956,6 +4956,21 @@ int runVogelOfxTests(bool benchmarkOnly) {
         setParam(instance.params, "grain", 1.0);
         setParam(instance.params, "halation", 1.0);
         setParam(instance.params, "couplers", 1.0);
+        {
+            auto vogelEnabledOf = [&](const char *paramName) {
+                int en = 1;
+                propGetInt(handleOf(instance.params.params.at(paramName)->properties),
+                           kOfxParamPropEnabled, 0, &en);
+                return en;
+            };
+            int idx500t = optionIndexContaining("stock", "500T");
+            if (idx500t >= 0) setChoice(plugin, instanceHandle, instance.params, "stock", idx500t);
+            check(vogelEnabledOf("grainModel") == 0,
+                  "Vogel disables Grain Model switcher (always uses physical micro-emulsion)");
+            check(vogelEnabledOf("filmGrainSize") == 1 && vogelEnabledOf("filmScanSoftness") == 1 &&
+                  vogelEnabledOf("filmColourGrain") == 1 && vogelEnabledOf("mottleOverride") == 1,
+                  "Vogel exposes size, scan softness, colour grain, and mottle controls directly");
+        }
 
         const int w = 256, h = 144;
         provisionFrame(w, h);
@@ -5037,6 +5052,27 @@ int runVogelOfxTests(bool benchmarkOnly) {
             check(st0 == kOfxStatOK && st1 == kOfxStatOK && finite && diffCpuMetal < 0.015,
                   "Vogel Metal OFX agrees with Vogel CPU OFX");
             check(diffFrame01 > 1e-4, "Vogel Metal OFX advances grain across sequential frames");
+
+            // Verify live physical micro-emulsion grain sliders (size, softness, colour) affect Vogel output
+            // without requiring a Grain Model toggle!
+            auto meanAbsDiff = [&](const std::vector<float> &a, const std::vector<float> &b) {
+                double sum = 0.0;
+                for (size_t i = 0; i < a.size(); i += 4)
+                    for (int c = 0; c < 3; ++c) sum += std::fabs(a[i + c] - b[i + c]);
+                return sum / (static_cast<double>(w) * h * 3.0);
+            };
+            setParam(instance.params, "filmGrainSize", 2.5);
+            check(renderOnce(w, h, 0.0) == kOfxStatOK && meanAbsDiff(output->pixels, cpuFrame0) > 1e-4,
+                  "Vogel OFX filmGrainSize visibly alters physical emulsion grain");
+            setParam(instance.params, "filmGrainSize", 1.0);
+            setParam(instance.params, "filmScanSoftness", 2.5);
+            check(renderOnce(w, h, 0.0) == kOfxStatOK && meanAbsDiff(output->pixels, cpuFrame0) > 1e-4,
+                  "Vogel OFX filmScanSoftness visibly softens physical emulsion grain");
+            setParam(instance.params, "filmScanSoftness", 1.0);
+            setParam(instance.params, "filmColourGrain", 0.0);
+            check(renderOnce(w, h, 0.0) == kOfxStatOK && meanAbsDiff(output->pixels, cpuFrame0) > 1e-4,
+                  "Vogel OFX filmColourGrain visibly blends chromatic vs luma grain");
+            setParam(instance.params, "filmColourGrain", 1.0);
         }
 #endif
 

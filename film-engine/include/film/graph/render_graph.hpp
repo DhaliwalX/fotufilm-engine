@@ -10,6 +10,7 @@
 #include "film/compute/backend.hpp"
 #include "film/compute/transient_pool.hpp"
 #include "film/core/types.hpp"
+#include "film/grain/emulsion_grain_engine.hpp"
 #include "film/graph/spectral_lut_cache.hpp"
 
 #include <array>
@@ -73,9 +74,11 @@ struct FilmSimulateParams {
     float                scene_vibrance              = 0.0f; // [-1..1] pre-emulsion selective chroma boost
     float                grain_mottle_share_override = -1.0f; // < 0 => stock default, else [0..0.9]
     float                grain_mottle_ratio_override =  0.0f; // <= 0 => stock default, else [1..8]
-    float                grain_size_scale            =  1.0f; // scales clump radius (default 1.0)
-    float                grain_luma_corr_override    = -1.0f; // < 0 => stock default, else [0..0.999]
+    float                grain_size_scale            =  1.0f; // scales clump radius / emulsion magnification (default 1.0)
+    float                grain_luma_corr_override    = -1.0f; // < 0 => stock default scaled by grain_colour_scale, else [0..0.999]
+    float                grain_colour_scale          =  1.0f; // [0..1] scales stock chromatic grain independence (1.0 = stock default, 0.0 = luma-locked)
     std::array<float, 3> grain_layer_weights_scale{1.0f, 1.0f, 1.0f};
+    float                grain_softness              =  1.0f; // 0 = raw box aperture, 1 = optical scanner/enlarger PSF
     float                halation_return_ratio       = -1.0f; // < 0 => stock default, else [0..1]
     float                halation_source_colour      =  0.0f; // [0..1] blends G/B halo toward R
     float                halation_haze_mm            =  0.0f; // <= 0 => stock default
@@ -279,10 +282,27 @@ public:
 
     void clearDevelopedCache();
     SpectralLUTCache& lutCache() noexcept { return lut_cache_; }
+    grain::EmulsionGrainEngine& grainEngine() noexcept { return grain_engine_; }
     compute::TransientTexturePool& transientPool() noexcept { return pool_; }
     LutCacheStats lutCacheStats() const noexcept { return lut_cache_.stats(); }
     uint64_t transientPoolAllocations() const noexcept { return pool_.totalAllocations(); }
     uint64_t transientPoolHits() const noexcept { return pool_.cacheHits(); }
+
+    // Prepare or fetch cached physical micro-emulsion 3D pitch grain atlas for (stock, sim, full_w, full_h).
+    std::optional<grain::PitchGrainAtlas> prepareEmulsionPitchAtlas(const assets::ResolvedFilmStock& stock,
+                                                                    const FilmSimulateParams& sim,
+                                                                    uint32_t full_w,
+                                                                    uint32_t full_h);
+
+    // Lightweight 1x1x1 dummy atlas for grain-disabled DevelopFinalizeEmulsion dispatches.
+    std::optional<grain::PitchGrainAtlas> dummyEmulsionPitchAtlas() { return grain_engine_.dummyPitchAtlas(); }
+
+    // Compute exact missing sub-pixel grain density variance for preview-vs-export Cholesky GH parity
+    // (reads exact calibrated PitchGrainAtlas::sigma_full at export vs preview pitch).
+    core::MissingGrainVarianceTable computeMissingGrainVarianceForRuntime(const assets::ResolvedFilmStock& stock,
+                                                                          const FilmSimulateParams& sim,
+                                                                          uint32_t full_w,
+                                                                          uint32_t full_h);
 
 private:
     struct CachedDeveloped {
@@ -337,6 +357,7 @@ private:
     assets::AssetPackView         pack_;
     compute::TransientTexturePool pool_;
     SpectralLUTCache              lut_cache_;
+    grain::EmulsionGrainEngine    grain_engine_;
 
     compute::GpuComputePipelineHandle pso_upstream_expose_{};
     compute::GpuComputePipelineHandle pso_downsample_{};
@@ -344,8 +365,8 @@ private:
     compute::GpuComputePipelineHandle pso_blur_h16_{};
     compute::GpuComputePipelineHandle pso_blur_v16_{};
     compute::GpuComputePipelineHandle pso_dev_pre_dir_{};
-    compute::GpuComputePipelineHandle pso_dev_u16_{};
-    compute::GpuComputePipelineHandle pso_dev_mono_{};
+    compute::GpuComputePipelineHandle pso_dev_emulsion_u16_{};
+    compute::GpuComputePipelineHandle pso_dev_emulsion_mono_{};
     compute::GpuComputePipelineHandle pso_dv_linear_{};
     compute::GpuComputePipelineHandle pso_dv_mono_linear_{};
     compute::GpuComputePipelineHandle pso_dig_linear_{};

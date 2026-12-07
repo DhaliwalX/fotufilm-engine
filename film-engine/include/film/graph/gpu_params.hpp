@@ -135,69 +135,74 @@ struct alignas(16) DevelopPreDirParamsGPU {
 };
 static_assert(sizeof(DevelopPreDirParamsGPU) == 112, "DevelopPreDirParamsGPU layout mismatch");
 
-struct alignas(16) DevelopFinalizeU16ParamsGPU {
-    uint32_t out_width = 0;
-    uint32_t out_height = 0;
-    uint32_t full_width = 0;
-    uint32_t full_height = 0;
-    uint32_t roi_x = 0;
-    uint32_t roi_y = 0;
-    uint32_t apron_x = 0;
-    uint32_t apron_y = 0;
-    uint32_t halo_width = 1;
-    uint32_t halo_height = 1;
-    uint32_t curve_n = 256;
-    uint32_t polarity = 0;
-    float    logh_min = -4.0f;
-    float    logh_max = 3.0f;
-    float    bleach_bypass = 0.0f;
-    uint32_t frame_seed = 42;
-    float    halo_weights[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float    dmax_inv[4] = {0.25f, 0.25f, 0.25f, 0.0f};
-    float    dir_kappa[4] = {1.0f, 1.0f, 1.0f, 0.0f};
-    float    dir_row0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float    dir_row1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float    dir_row2[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float    grain_sigma48[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float    grain_geom[4] = {1.0f, 1.0f, 0.0f, 0.0f};
-    float    grain_mottle[4] = {0.0f, 4.0f, 0.5f, 0.0f};
-    uint32_t dst_offset_x = 0;
-    uint32_t dst_offset_y = 0;
-    uint32_t pad0 = 0;
-    uint32_t pad1 = 0;
-    float    dir_gamma[4] = {1.0f, 1.0f, 1.0f, 0.0f};
-    float    carrier_rect[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float    carrier_geom[4] = {0.0f, -1.0f, 0.0f, 1.0f};
+struct alignas(16) EmulsionGrainParamsGPU {
+    float    d_max_and_scale[4]        = {2.0f, 2.0f, 2.0f, 1.0f};
+    float    geom[4]                   = {100.0f, 100.0f, 1.0f, 0.0f};
+    float    layer_scale_and_coarse[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    uint32_t flags[4]                  = {0u, 1u, 42u, 0u};
 };
-static_assert(sizeof(DevelopFinalizeU16ParamsGPU) == 272, "DevelopFinalizeU16ParamsGPU layout mismatch");
+static_assert(sizeof(EmulsionGrainParamsGPU) == 64, "EmulsionGrainParamsGPU layout mismatch");
 
-struct alignas(16) DevelopFinalizeMonoParamsGPU {
-    uint32_t out_width = 0;
-    uint32_t out_height = 0;
-    uint32_t full_width = 0;
-    uint32_t full_height = 0;
-    uint32_t roi_x = 0;
-    uint32_t roi_y = 0;
-    uint32_t apron_x = 0;
-    uint32_t apron_y = 0;
-    uint32_t halo_width = 1;
-    uint32_t halo_height = 1;
-    uint32_t curve_n = 256;
-    uint32_t frame_seed = 42;
-    float    logh_min = -4.0f;
-    float    logh_max = 3.0f;
-    float    halo_weight = 0.0f;
-    float    grain_sigma48 = 0.0f;
-    float    grain_geom[4] = {1.0f, 1.0f, 0.0f, 0.0f};
-    float    grain_mottle[4] = {0.0f, 4.0f, 0.5f, 0.0f};
-    uint32_t dst_offset_x = 0;
-    uint32_t dst_offset_y = 0;
-    uint32_t pad0 = 0;
-    uint32_t pad1 = 0;
-    float    carrier_rect[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float    carrier_geom[4] = {0.0f, -1.0f, 0.0f, 1.0f};
+struct alignas(16) DevelopFinalizeEmulsionU16ParamsGPU {
+    uint32_t               out_width = 0;
+    uint32_t               out_height = 0;
+    uint32_t               full_width = 0;
+    uint32_t               full_height = 0;
+    uint32_t               roi_x = 0;
+    uint32_t               roi_y = 0;
+    uint32_t               apron_x = 0;
+    uint32_t               apron_y = 0;
+    uint32_t               halo_width = 1;
+    uint32_t               halo_height = 1;
+    uint32_t               curve_n = 256;
+    uint32_t               polarity = 0;
+    float                  logh_min = -4.0f;
+    float                  logh_max = 3.0f;
+    float                  bleach_bypass = 0.0f;
+    uint32_t               frame_seed = 42;
+    float                  halo_weights[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float                  dmax_inv[4] = {0.25f, 0.25f, 0.25f, 0.0f};
+    float                  dir_kappa[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+    float                  dir_row0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float                  dir_row1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float                  dir_row2[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    uint32_t               dst_offset_x = 0;
+    uint32_t               dst_offset_y = 0;
+    uint32_t               pad0 = 0;
+    uint32_t               pad1 = 0;
+    float                  dir_gamma[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+    float                  carrier_rect[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float                  carrier_geom[4] = {0.0f, -1.0f, 0.0f, 1.0f};
+    EmulsionGrainParamsGPU grain{};
 };
-static_assert(sizeof(DevelopFinalizeMonoParamsGPU) == 144, "DevelopFinalizeMonoParamsGPU layout mismatch");
+static_assert(sizeof(DevelopFinalizeEmulsionU16ParamsGPU) == 288, "DevelopFinalizeEmulsionU16ParamsGPU layout mismatch");
+
+struct alignas(16) DevelopFinalizeEmulsionMonoParamsGPU {
+    uint32_t               out_width = 0;
+    uint32_t               out_height = 0;
+    uint32_t               full_width = 0;
+    uint32_t               full_height = 0;
+    uint32_t               roi_x = 0;
+    uint32_t               roi_y = 0;
+    uint32_t               apron_x = 0;
+    uint32_t               apron_y = 0;
+    uint32_t               halo_width = 1;
+    uint32_t               halo_height = 1;
+    uint32_t               curve_n = 256;
+    uint32_t               frame_seed = 42;
+    float                  logh_min = -4.0f;
+    float                  logh_max = 3.0f;
+    float                  halo_weight = 0.0f;
+    uint32_t               dst_offset_x = 0;
+    uint32_t               dst_offset_y = 0;
+    uint32_t               pad0 = 0;
+    uint32_t               pad1 = 0;
+    uint32_t               pad2 = 0;
+    float                  carrier_rect[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float                  carrier_geom[4] = {0.0f, -1.0f, 0.0f, 1.0f};
+    EmulsionGrainParamsGPU grain{};
+};
+static_assert(sizeof(DevelopFinalizeEmulsionMonoParamsGPU) == 176, "DevelopFinalizeEmulsionMonoParamsGPU layout mismatch");
 
 struct alignas(16) DirectViewParamsGPU {
     uint32_t             width = 0;
@@ -540,9 +545,11 @@ inline ResolvedGrainParams resolveEffectiveGrain(const assets::ResolvedFilmStock
     }
     const float sizeScale = std::clamp(sim.grain_size_scale, 0.25f, 8.0f);
     out.clump_radius_mm = stock.grain_clump_radius_mm * sizeScale;
+    const float stockRho = std::clamp(stock.grain_luma_corr_share, 0.0f, 0.999f);
+    const float colScale = std::clamp(sim.grain_colour_scale, 0.0f, 1.0f);
     out.luma_corr_share = (sim.grain_luma_corr_override >= 0.0f)
         ? std::clamp(sim.grain_luma_corr_override, 0.0f, 0.999f)
-        : std::clamp(stock.grain_luma_corr_share, 0.0f, 0.999f);
+        : std::clamp(1.0f - colScale * (1.0f - stockRho), 0.0f, 0.999f);
     out.mottle_share = (sim.grain_mottle_share_override >= 0.0f)
         ? std::clamp(sim.grain_mottle_share_override, 0.0f, 0.9f)
         : std::clamp(stock.grain_mottle_share, 0.0f, 0.9f);

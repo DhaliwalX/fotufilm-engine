@@ -1,0 +1,777 @@
+#include "film/grain/crystal_emulsion.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+
+namespace film::grain {
+
+namespace {
+
+constexpr double kPi      = 3.14159265358979323846;
+constexpr double kLn10    = 2.30258509299404568402;
+constexpr double kInvLn10 = 0.43429448190325182765;
+constexpr double kPoolGain = 0.1;
+constexpr double kMarkDispersion = 0.5;
+constexpr double kMarkSecondMoment = 1.0 + kMarkDispersion * kMarkDispersion; // 1.25
+constexpr float  kSilverGrainEdge    = 12.0f;
+constexpr float  kJarvisFastDecayMM  = 0.00105f; // Jarvis (1992/1995) fast dye cloud (r_mean ~ 2.1 um, ~4.5 um diam)
+constexpr float  kJarvisSlowDecayMM  = 0.00062f; // Jarvis (1992) coupler-rich fine slow layer (~2.6 um diam)
+constexpr int    kHitThreshold       = 3;
+constexpr size_t kClassCount         = 36; // E0 from -3.0 to +4.0 step 0.2
+constexpr size_t kFitPoints          = 141; // logH from -3.5 to +3.5 step 0.05
+
+// 8 deterministic quantile midpoints of Gamma(shape=4, mean=1) — exact to <0.05% for cloud dye integrals, 3x faster!
+const std::array<double, 8>& gamma4Quantiles() noexcept {
+    static const std::array<double, 8> q = []() {
+        std::array<double, 8> out{};
+        constexpr double shape = static_cast<double>(kEmulsionMarkShape);
+        auto cdf = [](double x) {
+            double term = 1.0, sum = 1.0;
+            for (uint32_t n = 1; n < kEmulsionMarkShape; ++n) {
+                term *= x / static_cast<double>(n);
+                sum += term;
+            }
+            return 1.0 - std::exp(-x) * sum;
+        };
+        for (size_t i = 0; i < 8; ++i) {
+            const double p = (static_cast<double>(i) + 0.5) / 8.0;
+            double lo = 0.0, hi = shape * 20.0;
+            for (int it = 0; it < 50; ++it) {
+                const double mid = 0.5 * (lo + hi);
+                if (cdf(mid) < p) lo = mid; else hi = mid;
+            }
+            out[i] = 0.5 * (lo + hi) / shape;
+        }
+        return out;
+    }();
+    return q;
+}
+
+double hitProbabilityExactly(int hits, double log_h, double class_e0) noexcept {
+    const double mean = std::pow(10.0, std::clamp(log_h - class_e0, -12.0, 6.0));
+    double term = std::exp(-mean);
+    for (int n = 1; n <= hits; ++n) term *= mean / static_cast<double>(n);
+    return std::clamp(term, 0.0, 1.0);
+}
+
+double hitFraction(double log_h, double class_e0) noexcept {
+    const double mean = std::pow(10.0, std::clamp(log_h - class_e0, -12.0, 6.0));
+    double term = 1.0, below = 1.0;
+    for (int h = 1; h < kHitThreshold; ++h) {
+        term *= mean / static_cast<double>(h);
+        below += term;
+    }
+    return std::clamp(1.0 - std::exp(-mean) * below, 0.0, 1.0);
+}
+
+double latentFraction(double log_h, double class_e0, double developability) noexcept {
+    const double thresh = hitFraction(log_h, class_e0);
+    if (developability <= 1.0) return thresh * std::max(developability, 0.0);
+    const double oneShort = hitProbabilityExactly(kHitThreshold - 1, log_h, class_e0);
+    return std::min(thresh + (developability - 1.0) * oneShort, 1.0);
+}
+
+double saturatedDye(double forming, double gain) noexcept {
+    return (gain >= 1.0) ? forming : (1.0 - std::pow(gain, forming)) / (1.0 - gain);
+}
+
+double poolDye(double demand, double pool) noexcept {
+    return (pool > 0.0) ? pool * (1.0 - std::exp(-demand / pool)) : demand;
+}
+
+// Deterministic projected coordinate descent NNLS on normal equations.
+std::vector<double> solveNNLS(const std::vector<std::vector<double>>& basis,
+                              const std::vector<double>& targets) {
+    const size_t n = basis.empty() ? 0 : basis[0].size();
+    std::vector<double> gram(n * n, 0.0);
+    std::vector<double> moment(n, 0.0);
+    for (size_t r = 0; r < basis.size(); ++r) {
+        const auto& row = basis[r];
+        const double t = targets[r];
+        for (size_t i = 0; i < n; ++i) {
+            moment[i] += row[i] * t;
+            for (size_t j = 0; j < n; ++j) gram[i * n + j] += row[i] * row[j];
+        }
+    }
+    std::vector<double> w(n, 0.0);
+    for (int iter = 0; iter < 800; ++iter) {
+        double moved = 0.0;
+        for (size_t i = 0; i < n; ++i) {
+            const double diag = gram[i * n + i];
+            if (diag <= 1e-18) continue;
+            double res = moment[i];
+            for (size_t j = 0; j < n; ++j) {
+                if (j != i) res -= gram[i * n + j] * w[j];
+            }
+            const double upd = std::max(res / diag, 0.0);
+            moved = std::max(moved, std::abs(upd - w[i]));
+            w[i] = upd;
+        }
+        if (moved < 1e-5) break;
+    }
+    return w;
+}
+
+// Invert a monotonic (negative rising or reversal falling) SampledCurve1D to find logH for a net density.
+float invertCurveForNetDensity(const assets::SampledCurve1D& curve, float net_d, bool is_reversal) noexcept {
+    if (curve.log_h.empty()) return 0.0f;
+    float lo = curve.log_h.front();
+    float hi = curve.log_h.back();
+    const float dLo = curve.evaluate(lo);
+    const float dHi = curve.evaluate(hi);
+    const bool falling = is_reversal || (dLo > dHi);
+    const float clamped = std::clamp(net_d, std::min(dLo, dHi), std::max(dLo, dHi));
+    for (int it = 0; it < 48; ++it) {
+        const float mid = 0.5f * (lo + hi);
+        const float val = curve.evaluate(mid);
+        if (falling) {
+            if (val > clamped) lo = mid; else hi = mid;
+        } else {
+            if (val < clamped) lo = mid; else hi = mid;
+        }
+    }
+    return 0.5f * (lo + hi);
+}
+
+// Modified Bessel exp(-z) * (I0(z) + I1(z)) via exact series / asymptotic expansion.
+double expNegZ_I0PlusI1(double z) noexcept {
+    if (z <= 0.0) return 1.0;
+    if (z < 12.0) {
+        // Power series for I0(z) and I1(z), multiplied by exp(-z).
+        double term0 = 1.0, sum0 = 1.0;
+        double term1 = 0.5 * z, sum1 = term1;
+        const double z2_4 = 0.25 * z * z;
+        for (int k = 1; k <= 40; ++k) {
+            term0 *= z2_4 / (static_cast<double>(k) * static_cast<double>(k));
+            sum0 += term0;
+            term1 *= z2_4 / (static_cast<double>(k) * static_cast<double>(k + 1));
+            sum1 += term1;
+            if (term0 < 1e-15 * sum0 && term1 < 1e-15 * sum1) break;
+        }
+        return std::exp(-z) * (sum0 + sum1);
+    }
+    // Asymptotic expansion: exp(-z)*I_nu(z) ~ (1/sqrt(2*pi*z)) * sum a_k / (8z)^k
+    const double inv8z = 1.0 / (8.0 * z);
+    const double s0 = 1.0 + inv8z * (1.0 + inv8z * (4.5 + inv8z * (37.5 + inv8z * 459.375)));
+    const double s1 = 1.0 + inv8z * (-3.0 + inv8z * (-7.5 + inv8z * (-52.5 + inv8z * -590.625)));
+    return (s0 + s1) / std::sqrt(2.0 * kPi * z);
+}
+
+// Exact densitometric dye-area for one crystal of unit length (sigma=1 or k=1) averaged over Gamma(4) marks:
+// 0.43429448 * int_0^inf 2*pi*rho * (1 - 10^(-C*(1 - exp(-edge * mark * profile(rho))))) d(rho)
+double unitCloudDye(double capacity, double edge, bool is_silver) noexcept {
+    const auto& marks = gamma4Quantiles();
+    const double maxPeak = std::max(edge * marks.back(), 1e-6);
+    const double top = is_silver
+        ? std::sqrt(2.0 * std::log(std::max(maxPeak * 8.0, 1.0) / 1e-7))
+        : std::log(std::max(maxPeak * 8.0, 1.0) / 1e-7);
+    constexpr int kSteps = 48;
+    const double dr = std::max(top, 1.0) / static_cast<double>(kSteps);
+
+    double rVals[kSteps];
+    double pVals[kSteps];
+    for (int i = 0; i < kSteps; ++i) {
+        const double rho = (static_cast<double>(i) + 0.5) * dr;
+        rVals[i] = rho;
+        pVals[i] = is_silver ? std::exp(-0.5 * rho * rho) : std::exp(-rho);
+    }
+
+    double total = 0.0;
+    for (double mark : marks) {
+        const double peak = edge * mark;
+        double area = 0.0;
+        for (int i = 0; i < kSteps; ++i) {
+            const double dye = capacity * (1.0 - std::exp(-peak * pVals[i]));
+            area += (1.0 - std::exp(-kLn10 * dye)) * rVals[i] * dr;
+        }
+        total += kInvLn10 * 2.0 * kPi * area;
+    }
+    return total / static_cast<double>(marks.size());
+}
+
+void computePoissonThresholds(double mean, std::array<float, kEmulsionMaxCount>& out) noexcept {
+    const double lam = std::max(mean, 0.0);
+    double p = std::exp(-lam);
+    double cdf = p;
+    for (uint32_t k = 0; k < kEmulsionMaxCount; ++k) {
+        out[k] = static_cast<float>(std::min(cdf, 1.0));
+        p *= lam / static_cast<double>(k + 1u);
+        cdf += p;
+    }
+    out[kEmulsionMaxCount - 1u] = 1.0f;
+}
+
+// Surface-area-weighted spontaneous fog fractions per speed class.
+std::array<double, kClassCount> solveFogFractions(const std::vector<double>& weights,
+                                                  const std::array<double, kClassCount>& log_radius,
+                                                  double fog_density) noexcept {
+    std::array<double, kClassCount> out{};
+    if (fog_density <= 1e-6) return out;
+    double maxLogR = -1e9;
+    bool anyActive = false;
+    for (size_t i = 0; i < kClassCount; ++i) {
+        if (weights[i] > 0.0) { maxLogR = std::max(maxLogR, log_radius[i]); anyActive = true; }
+    }
+    if (!anyActive) return out;
+
+    std::array<double, kClassCount> surface{};
+    for (size_t i = 0; i < kClassCount; ++i) {
+        surface[i] = std::pow(10.0, 2.0 * (log_radius[i] - maxLogR));
+    }
+    auto formed = [&](double scale) {
+        double s = 0.0;
+        for (size_t i = 0; i < kClassCount; ++i) s += weights[i] * std::min(scale * surface[i], 0.5);
+        return s;
+    };
+    if (formed(1e12) <= 0.0) return out;
+    double lo = 0.0, hi = 1.0;
+    while (formed(hi) < fog_density && hi < 1e9) hi *= 2.0;
+    for (int it = 0; it < 50; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        if (formed(mid) < fog_density) lo = mid; else hi = mid;
+    }
+    for (size_t i = 0; i < kClassCount; ++i) out[i] = std::min(hi * surface[i], 0.5);
+    return out;
+}
+
+struct FittedBin {
+    double cloud_radius_mm = 0.0;
+    double dye_per_cloud   = 0.0;
+    double crystals_per_mm2 = 0.0;
+    double pool            = 0.0;
+    double demand_at_full  = 0.0;
+    double gain            = 1.0;
+    std::vector<size_t> classes;
+    std::vector<double> shares;
+};
+
+bool sameCurve(const assets::SampledCurve1D& a, const assets::SampledCurve1D& b) noexcept {
+    for (size_t i = 0; i < kFitPoints; ++i) {
+        const float lh = -3.5f + 0.05f * static_cast<float>(i);
+        if (std::abs(a.evaluate(lh) - b.evaluate(lh)) > 1e-4f) return false;
+    }
+    return true;
+}
+
+EmulsionRecord buildSingleRecord(const assets::ResolvedFilmStock& stock,
+                                 const assets::ResolvedFilmStock* ref_stock,
+                                 int layer,
+                                 bool force_silver,
+                                 float extra_fog,
+                                 float grain_size_scale) {
+    const assets::ResolvedFilmStock& ref = ref_stock ? *ref_stock : stock;
+    const bool isMono = (stock.material && stock.material->layout == core::DensityLayout::MonoSilver);
+    const int curveIdx = isMono ? 0 : std::clamp(layer, 0, 2);
+    const auto& refCurve = ref.hd_curves[curveIdx];
+    const auto& devCurve = stock.hd_curves[curveIdx];
+    const bool isReversal = !force_silver && (stock.material && stock.material->polarity == core::FilmPolarity::Positive);
+    const bool isSilver = force_silver || isMono || (stock.grain_density_law == assets::GrainDensityLaw::Silver);
+
+    const double gain = isSilver ? 1.0 : kPoolGain;
+    const double kappa = (gain >= 1.0) ? 1.0 : -std::log(gain) / (1.0 - gain);
+
+    std::array<double, kClassCount> classes{};
+    for (size_t i = 0; i < kClassCount; ++i) classes[i] = -3.0 + 0.2 * static_cast<double>(i);
+
+    std::array<double, kFitPoints> fitLogH{};
+    std::vector<double> refTargets(kFitPoints, 0.0);
+    for (size_t i = 0; i < kFitPoints; ++i) {
+        fitLogH[i] = -3.5 + 0.05 * static_cast<double>(i);
+        refTargets[i] = std::max(0.0, static_cast<double>(refCurve.evaluate(static_cast<float>(fitLogH[i]))));
+    }
+
+    // 1. NNLS fit of 35 speed classes to reference H&D curve.
+    std::vector<std::vector<double>> basis(kFitPoints, std::vector<double>(kClassCount, 0.0));
+    for (size_t r = 0; r < kFitPoints; ++r) {
+        for (size_t c = 0; c < kClassCount; ++c) {
+            const double p = hitFraction(fitLogH[r], classes[c]);
+            const double forming = isReversal ? (1.0 - p) : p;
+            const double dye = saturatedDye(forming, gain);
+            basis[r][c] = dye;
+        }
+    }
+    std::vector<double> weights = solveNNLS(basis, refTargets);
+
+    double maxW = 0.0;
+    for (double w : weights) maxW = std::max(maxW, w);
+    std::vector<size_t> active;
+    for (size_t i = 0; i < kClassCount; ++i) {
+        if (weights[i] > 1e-6 * maxW) active.push_back(i);
+    }
+
+    // 2. Speed-volume crystal radius ladder r ~ 10^(-E0 / 3), clipped to stock radiusSpan.
+    std::array<double, kClassCount> logRadius{};
+    for (size_t i = 0; i < kClassCount; ++i) logRadius[i] = -(1.0 / 3.0) * classes[i];
+    if (!active.empty()) {
+        double wSum = 0.0, meanLR = 0.0;
+        for (size_t k : active) { wSum += weights[k]; meanLR += weights[k] * logRadius[k]; }
+        meanLR /= std::max(wSum, 1e-12);
+        const double halfSpan = 0.5 * std::log10(std::clamp(static_cast<double>(ref.crystal_radius_span), 1.0, 20.0));
+        for (size_t i = 0; i < kClassCount; ++i) {
+            logRadius[i] = std::clamp(logRadius[i], meanLR - halfSpan, meanLR + halfSpan);
+        }
+    }
+
+    // 3. Partition into 4 coated sublayers fastest-to-slowest by authored density-weight shares.
+    std::vector<FittedBin> bins;
+    if (!active.empty()) {
+        double activeW = 0.0;
+        for (size_t k : active) activeW += weights[k];
+        std::array<double, 3> cuts{};
+        double bnd = 0.0;
+        for (size_t i = 0; i < 3; ++i) {
+            bnd += static_cast<double>(ref.crystal_sublayer_shares[i]);
+            cuts[i] = bnd;
+        }
+        std::array<std::vector<size_t>, kEmulsionSublayers> members{};
+        double cum = 0.0;
+        for (size_t k : active) {
+            cum += weights[k];
+            const double frac = cum / std::max(activeW, 1e-12) - 1e-6;
+            size_t b = kEmulsionSublayers - 1;
+            for (size_t ci = 0; ci < 3; ++ci) {
+                if (frac < cuts[ci]) { b = ci; break; }
+            }
+            members[b].push_back(k);
+        }
+        for (size_t b = 0; b < kEmulsionSublayers; ++b) {
+            if (members[b].empty()) continue;
+            double bw = 0.0, logMean = 0.0;
+            for (size_t k : members[b]) { bw += weights[k]; logMean += weights[k] * logRadius[k]; }
+            logMean /= std::max(bw, 1e-12);
+            FittedBin fb{};
+            fb.cloud_radius_mm = std::pow(10.0, logMean);
+            fb.demand_at_full = bw * kappa;
+            fb.classes = members[b];
+            for (size_t k : members[b]) fb.shares.push_back(weights[k] / std::max(bw, 1e-12));
+            bins.push_back(std::move(fb));
+        }
+    }
+
+    // 4. Linear sublayer refit against the curve with class shares held.
+    double fitError = 0.0;
+    if (!bins.empty()) {
+        std::vector<std::vector<double>> binBasis(kFitPoints, std::vector<double>(bins.size(), 0.0));
+        for (size_t r = 0; r < kFitPoints; ++r) {
+            for (size_t b = 0; b < bins.size(); ++b) {
+                double dev = 0.0;
+                for (size_t j = 0; j < bins[b].classes.size(); ++j) {
+                    dev += hitFraction(fitLogH[r], classes[bins[b].classes[j]]) * bins[b].shares[j];
+                }
+                const double forming = isReversal ? (1.0 - dev) : dev;
+                binBasis[r][b] = saturatedDye(forming, gain);
+            }
+        }
+        std::vector<double> refitted = solveNNLS(binBasis, refTargets);
+        for (size_t b = 0; b < bins.size(); ++b) {
+            const double before = bins[b].demand_at_full / kappa;
+            const double sc = (before > 1e-12) ? (refitted[b] / before) : 0.0;
+            bins[b].demand_at_full = refitted[b] * kappa;
+            for (size_t k : bins[b].classes) weights[k] *= sc;
+        }
+        for (size_t r = 0; r < kFitPoints; ++r) {
+            double formed = 0.0;
+            for (size_t b = 0; b < bins.size(); ++b) formed += binBasis[r][b] * refitted[b];
+            fitError = std::max(fitError, std::abs(formed - refTargets[r]));
+        }
+    }
+
+    // 5. Assign relative cloud radii, coupler pools, and initial counts before RMS anchoring.
+    const double sizeScale = std::clamp(static_cast<double>(grain_size_scale), 0.25, 4.0);
+    const double anchorClumpMM = std::max(static_cast<double>(ref.grain_clump_radius_mm) * sizeScale, 0.001);
+    const double fastestR = (!bins.empty() && bins[0].cloud_radius_mm > 0.0) ? bins[0].cloud_radius_mm : 1.0;
+    for (auto& bin : bins) {
+        if (bin.cloud_radius_mm <= 0.0) continue;
+        const double rel = bin.cloud_radius_mm / fastestR;
+        bin.cloud_radius_mm = anchorClumpMM * rel;
+        bin.dye_per_cloud = rel * rel;
+        bin.pool = isSilver ? 0.0 : (bin.demand_at_full / -std::log(gain));
+        bin.crystals_per_mm2 = (bin.dye_per_cloud > 1e-12) ? (bin.demand_at_full / bin.dye_per_cloud) : 0.0;
+    }
+
+    // Real B&W negatives always carry spontaneous base+fog silver grains (~0.10 D) across all grain
+    // sizes, preventing ultra-sparse toe slices from collapsing into isolated +6-sigma white dots.
+    const double totalFog = std::max(
+        isSilver ? 0.10 : 0.0,
+        static_cast<double>(stock.grain_fog_density + extra_fog));
+    const auto fogFracs = solveFogFractions(weights, logRadius, totalFog);
+
+    auto binFormingAt = [&](double log_h, double devab) {
+        std::vector<double> out(bins.size(), 0.0);
+        for (size_t b = 0; b < bins.size(); ++b) {
+            double s = 0.0;
+            for (size_t j = 0; j < bins[b].classes.size(); ++j) {
+                const size_t c = bins[b].classes[j];
+                const double lat = latentFraction(log_h, classes[c], devab);
+                const double dev = 1.0 - (1.0 - lat) * (1.0 - fogFracs[c]);
+                const double form = isReversal ? (1.0 - dev) : dev;
+                s += form * bins[b].shares[j];
+            }
+            out[b] = std::clamp(s, 0.0, 1.0);
+        }
+        return out;
+    };
+
+    auto apertureVarAt = [&](double log_h, double devab) {
+        const auto fracs = binFormingAt(log_h, devab);
+        const double apArea = kPi * static_cast<double>(kAperture48RadiusMM) * static_cast<double>(kAperture48RadiusMM);
+        double total = 0.0;
+        for (size_t b = 0; b < bins.size(); ++b) {
+            if (bins[b].cloud_radius_mm <= 0.0 || bins[b].dye_per_cloud <= 0.0) continue;
+            const double dem = bins[b].demand_at_full * fracs[b];
+            const double pg = (bins[b].pool > 0.0) ? std::exp(-dem / bins[b].pool) : 1.0;
+            const double devCount = bins[b].crystals_per_mm2 * fracs[b];
+            const double asked = devCount * bins[b].dye_per_cloud * bins[b].dye_per_cloud * kMarkSecondMoment;
+            const double resp = static_cast<double>(CrystalEmulsion::aperture48Response(static_cast<float>(0.5 * bins[b].cloud_radius_mm)));
+            total += pg * pg * asked * resp * resp / apArea;
+        }
+        return total;
+    };
+
+    // 6. Anchor dye_per_cloud and crystals_per_mm2 to the stock's published 48 um RMS granularity.
+    const float readNetD = ref.granularityAnchorNetDensity(curveIdx);
+    const float layerWeight = force_silver ? 1.0f : (isMono ? 1.0f : ref.grain_layer_weights[curveIdx]);
+    const float readSigma = std::max(ref.grain_rms_48um * layerWeight, 1e-4f);
+    const float anchorLogH = invertCurveForNetDensity(refCurve, readNetD, isReversal);
+    const double unitVar = apertureVarAt(static_cast<double>(anchorLogH), 1.0);
+    const double perCloud = (unitVar > 1e-18) ? (static_cast<double>(readSigma) * readSigma / unitVar) : 0.0;
+    for (auto& bin : bins) {
+        if (bin.cloud_radius_mm <= 0.0) continue;
+        bin.dye_per_cloud *= perCloud;
+        bin.crystals_per_mm2 = (bin.dye_per_cloud > 1e-18) ? (bin.demand_at_full / bin.dye_per_cloud) : 0.0;
+    }
+
+    // 7. Push / pull tank development refit with the coated crystal population held fixed!
+    double developability = 1.0;
+    if (ref_stock && !sameCurve(refCurve, devCurve) && !bins.empty()) {
+        std::vector<double> devTargets(kFitPoints, 0.0);
+        for (size_t i = 0; i < kFitPoints; ++i) {
+            devTargets[i] = std::max(0.0, static_cast<double>(devCurve.evaluate(static_cast<float>(fitLogH[i]))));
+        }
+        double bestSSE = 1e30;
+        double bestDevab = 1.0;
+        std::vector<double> bestGains(bins.size(), 1.0);
+        double bestWorst = fitError;
+
+        for (int di = 0; di <= 30; ++di) {
+            const double trialDev = 0.3 + 0.05 * static_cast<double>(di);
+            std::vector<std::vector<double>> fracs(kFitPoints);
+            for (size_t r = 0; r < kFitPoints; ++r) fracs[r] = binFormingAt(fitLogH[r], trialDev);
+
+            auto residual = [&](const std::vector<double>& g) {
+                double sse = 0.0;
+                for (size_t r = 0; r < kFitPoints; ++r) {
+                    double tot = 0.0;
+                    for (size_t b = 0; b < bins.size(); ++b) {
+                        tot += poolDye(bins[b].demand_at_full * g[b] * fracs[r][b], bins[b].pool);
+                    }
+                    const double e = tot - devTargets[r];
+                    sse += e * e;
+                }
+                return sse;
+            };
+
+            std::vector<double> gains(bins.size(), 1.0);
+            constexpr double phi = 0.6180339887498949;
+            for (int sweep = 0; sweep < 24; ++sweep) {
+                double moved = 0.0;
+                for (size_t b = 0; b < bins.size(); ++b) {
+                    if (bins[b].demand_at_full <= 1e-12) continue;
+                    double lo = 0.0, hi = 6.0;
+                    double c = hi - phi * (hi - lo), d = lo + phi * (hi - lo);
+                    auto probe = gains;
+                    probe[b] = c; double fc = residual(probe);
+                    probe[b] = d; double fd = residual(probe);
+                    for (int it = 0; it < 24; ++it) {
+                        if (fc < fd) {
+                            hi = d; d = c; fd = fc;
+                            c = hi - phi * (hi - lo);
+                            probe[b] = c; fc = residual(probe);
+                        } else {
+                            lo = c; c = d; fc = fd;
+                            d = lo + phi * (hi - lo);
+                            probe[b] = d; fd = residual(probe);
+                        }
+                    }
+                    const double upd = 0.5 * (lo + hi);
+                    moved = std::max(moved, std::abs(upd - gains[b]));
+                    gains[b] = upd;
+                }
+                if (moved < 1e-4) break;
+            }
+            const double sse = residual(gains);
+            if (sse < bestSSE) {
+                bestSSE = sse;
+                bestDevab = trialDev;
+                bestGains = gains;
+                bestWorst = 0.0;
+                for (size_t r = 0; r < kFitPoints; ++r) {
+                    double tot = 0.0;
+                    for (size_t b = 0; b < bins.size(); ++b) {
+                        tot += poolDye(bins[b].demand_at_full * gains[b] * fracs[r][b], bins[b].pool);
+                    }
+                    bestWorst = std::max(bestWorst, std::abs(tot - devTargets[r]));
+                }
+            }
+        }
+        developability = bestDevab;
+        fitError = bestWorst;
+        for (size_t b = 0; b < bins.size(); ++b) {
+            bins[b].gain = bestGains[b];
+            bins[b].demand_at_full *= bestGains[b];
+            bins[b].dye_per_cloud *= bestGains[b];
+        }
+    }
+
+    // Physical push/pull RMS shift: holding the coated crystals fixed while pushing/pulling
+    // naturally shifts the 48 um granularity at the anchor density!
+    float pushPullRmsRatio = 1.0f;
+    if (ref_stock && !sameCurve(refCurve, devCurve) && !bins.empty()) {
+        const float devAnchorLogH = invertCurveForNetDensity(devCurve, readNetD, isReversal);
+        const double pushedVar = apertureVarAt(static_cast<double>(devAnchorLogH), developability);
+        if (pushedVar > 1e-18 && readSigma > 1e-6f) {
+            pushPullRmsRatio = std::clamp(static_cast<float>(std::sqrt(pushedVar) / readSigma), 0.5f, 3.0f);
+        }
+    }
+
+    // Apply authored coatingDensityScale (preserves mean demand & pool while shifting crystal count/RMS).
+    const double coatScale = std::clamp(static_cast<double>(ref.crystal_coating_scale), 0.25, 4.0);
+    if (std::abs(coatScale - 1.0) > 1e-5) {
+        for (auto& bin : bins) {
+            bin.crystals_per_mm2 *= coatScale;
+            bin.dye_per_cloud /= coatScale;
+        }
+    }
+
+    // 8. Assemble EmulsionRecord with 16 power-spaced density levels and 3D Half-Coat sublayers!
+    EmulsionRecord rec{};
+    rec.is_silver = isSilver;
+    rec.is_reversal = isReversal;
+    rec.d_max = std::max(devCurve.dMax(), 0.25f);
+    rec.anchor_net_d = stock.granularityAnchorNetDensity(curveIdx);
+    rec.anchor_sigma48 = (force_silver ? stock.grain_rms_48um : (stock.grain_rms_48um * layerWeight))
+                       * pushPullRmsRatio
+                       / std::sqrt(static_cast<float>(coatScale));
+    rec.developability = static_cast<float>(developability);
+    rec.curve_fit_error = static_cast<float>(fitError);
+
+    for (uint32_t k = 0; k < kEmulsionLevels; ++k) {
+        const float dNet = CrystalEmulsion::levelIndexToDensity(k, rec.d_max);
+        rec.level_net_d[k] = dNet;
+        const float effD = dNet + std::max(extra_fog, 0.0f);
+        if (force_silver) {
+            // Bleach-bypass silver uses Boolean silver law anchored at D = 1.0.
+            const float fog = std::max(stock.grain_fog_density, 0.0f);
+            const float h = std::max(effD, 0.0f) + fog;
+            const float a = 1.0f + fog;
+            auto sv = [](float x) { return x * std::pow(10.0f, 0.21004f * x + 0.06114f * x * x); };
+            rec.target_sigma48[k] = rec.anchor_sigma48 * std::sqrt(std::max(sv(h) / std::max(sv(a), 1e-6f), 0.0f));
+        } else {
+            rec.target_sigma48[k] = rec.anchor_sigma48 * stock.evaluateGranularityModulation(curveIdx, effD);
+        }
+    }
+
+    // Compute per-level forming fractions for each sublayer.
+    std::array<std::vector<double>, kEmulsionLevels> levelFracs{};
+    for (uint32_t k = 0; k < kEmulsionLevels; ++k) {
+        const float lh = invertCurveForNetDensity(devCurve, rec.level_net_d[k], isReversal);
+        levelFracs[k] = binFormingAt(static_cast<double>(lh), developability);
+    }
+
+    // Stock-scaled Jarvis decay range (coupler-starved fast top sublayer -> coupler-rich slow bottom sublayer).
+    const float stockJarvisScale = std::sqrt(std::clamp((stock.grain_clump_radius_mm * grain_size_scale) / 0.0045f, 0.45f, 2.25f));
+    const float kFastMM = std::clamp(kJarvisFastDecayMM * stockJarvisScale, 0.00085f, 0.0022f);
+    const float kSlowMM = std::clamp(kJarvisSlowDecayMM * stockJarvisScale, 0.00065f, 0.0014f);
+    const double fastestBinR = (!bins.empty() && bins[0].cloud_radius_mm > 0.0) ? bins[0].cloud_radius_mm : 1.0;
+
+    // Single-emulsion B&W metallic silver physics:
+    //   - All speed sublayers share ONE gelatin coat of opaque metallic silver (shared half-coat ceiling ~0.68 * D_max),
+    //     so sparse shadow exposure produces positive-skewed bright positive speckles while dense highlight coverage
+    //     naturally forms clear interstitial gaps that print as dark charcoal clumps!
+    //   - Effective projected clump sizes (3D vertical overlap + solvent aggregation + Callier scattering) scale
+    //     directly to the stock's physical `grain_clump_radius_mm` (e.g. ~8 um Tri-X/HP5+, ~5 um T-Max 100/FP4+).
+    const float sharedSilverCap = std::clamp(0.60f * rec.d_max, 1.05f, 1.45f);
+    const double silverCMax = std::clamp(
+        (1.0 - std::pow(10.0, -0.5 * static_cast<double>(rec.d_max)))
+            / std::max(1.0 - std::pow(10.0, -static_cast<double>(sharedSilverCap)), 1e-4),
+        0.45, 0.96);
+    const double silverLamAMax = -std::log(1.0 - silverCMax);
+    double totalSilverDemand = 0.0;
+    for (const auto& bin : bins) totalSilverDemand += std::max(bin.demand_at_full, 0.0);
+    const float rClumpSilverMM = std::clamp(
+        stock.grain_clump_radius_mm * std::clamp(grain_size_scale, 0.25f, 4.0f), 0.0020f, 0.015f);
+    static constexpr std::array<float, kEmulsionSublayers> kSilverClumpLadder = {0.95f, 0.70f, 0.45f, 0.25f};
+
+    for (size_t b = 0; b < std::min<size_t>(bins.size(), kEmulsionSublayers); ++b) {
+        if (bins[b].crystals_per_mm2 <= 0.0 || bins[b].dye_per_cloud <= 0.0) continue;
+        auto& sub = rec.sublayers[b];
+        sub.active = true;
+        sub.is_silver = isSilver;
+
+        const float relRadius = static_cast<float>(std::clamp(bins[b].cloud_radius_mm / fastestBinR, 0.1, 1.0));
+        if (isSilver) {
+            // Projected 3-lobe filamentary silver clump radius anchored to stock `grain_clump_radius_mm`.
+            const float rEffMM = rClumpSilverMM * (0.5f * kSilverClumpLadder[b] + 0.5f * std::clamp(relRadius, 0.22f, 1.0f));
+            const double clumpAreaMM2 = kPi * static_cast<double>(rEffMM) * static_cast<double>(rEffMM);
+            const double share = (totalSilverDemand > 1e-12)
+                ? (std::max(bins[b].demand_at_full, 0.0) / totalSilverDemand)
+                : (1.0 / static_cast<double>(std::max<size_t>(bins.size(), 1)));
+            // Half-coat Poisson clump density so full exposure reaches exact Boolean union density 0.5 * d_max.
+            sub.coated_per_mm2 = static_cast<float>((silverLamAMax * share) / std::max(clumpAreaMM2, 1e-9));
+            sub.capacity = sharedSilverCap;
+            sub.edge = kSilverGrainEdge;
+            // 3 overlapping jagged silver lobes whose union has effective area pi * rEffMM^2 (areaFactor(12) ~ 2.523).
+            sub.decay_or_sigma_mm = std::max(0.2838f * rEffMM, 0.00035f);
+            sub.smallest_sigma_mm = sub.decay_or_sigma_mm;
+            sub.lobe_offset_mm = 0.42f * rEffMM;
+            sub.dye_per_cloud_mm2 = static_cast<float>(clumpAreaMM2 * static_cast<double>(sharedSilverCap));
+            // Classic cubic-grain emulsions (Tri-X/HP5+) show slightly more jagged filament eccentricity than T-grain.
+            sub.eccentricity_max = (stock.grain_clump_radius_mm >= 0.0065f) ? 1.38f : 1.24f;
+
+            const float idealCellMM = std::sqrt(4.5f / std::max(sub.coated_per_mm2, 1.0f));
+            const int rawCells = static_cast<int>(std::round(kEmulsionPeriodMM / std::max(idealCellMM, 1e-5f)));
+            sub.cells = static_cast<uint32_t>(std::clamp(rawCells, 16, static_cast<int>(kEmulsionTileSide)));
+        } else {
+            // 3D Depth-Stratified Half-Coat: lambda/2 crystals, C/2 coupler capacity, SAME dye per crystal!
+            sub.coated_per_mm2 = static_cast<float>(0.5 * bins[b].crystals_per_mm2);
+            sub.capacity = static_cast<float>(std::max(0.5 * bins[b].pool, 0.025));
+            sub.dye_per_cloud_mm2 = static_cast<float>(bins[b].dye_per_cloud);
+            // Smooth interpolation from coupler-starved fast top sublayer (kFastMM) to coupler-rich slow sublayer (kSlowMM).
+            const float uSpeed = (bins.size() > 1)
+                ? (static_cast<float>(b) / static_cast<float>(bins.size() - 1))
+                : 0.0f;
+            sub.smallest_sigma_mm = kFastMM * std::pow(kSlowMM / kFastMM, uSpeed);
+            sub.lobe_offset_mm = 0.0f;
+            sub.eccentricity_max = 1.0f;
+
+            // Choose periodic hash cell count targeting ~5 half-coat crystals per cell, within [16, 512].
+            // Sublayers exceeding 18 crystals/texel even at cells=512 automatically use exact monotonic
+            // compound-Poisson-Gamma texel deposition (zero count truncation at any film ISO!).
+            const float idealCellMM = std::sqrt(5.0f / std::max(sub.coated_per_mm2, 1.0f));
+            const int rawCells = static_cast<int>(std::round(kEmulsionPeriodMM / std::max(idealCellMM, 1e-5f)));
+            sub.cells = static_cast<uint32_t>(std::clamp(rawCells, 16, static_cast<int>(kEmulsionTileSide)));
+        }
+
+        for (uint32_t k = 0; k < kEmulsionLevels; ++k) {
+            float frac = static_cast<float>(levelFracs[k][b]);
+            if (isSilver) {
+                // Physical 3D silver percolation & base-fog distribution across tonal range:
+                //   - Deep shadows (low D) have numerous smaller/medium fog & toe grains (never just a few
+                //     giant isolated 8 um percolation clumps on an empty void -> zero white shadow snowflakes!).
+                //   - As density builds through midtones into highlights, coarse 3D percolation clumps (b=0)
+                //     ramp in cleanly while finer sublayers fill the dense Boolean mat.
+                const float dFrac = std::clamp(rec.level_net_d[k] / std::max(rec.d_max, 0.25f), 0.0f, 1.0f);
+                if (b == 0) {
+                    // Ramp giant 3D overlap clusters smoothly with exposure so deep toe isn't sparse coins.
+                    frac *= std::clamp(0.18f + 0.82f * std::pow(dFrac, 0.45f), 0.18f, 1.0f);
+                } else {
+                    // Spontaneous fog & fine/medium shadow grains keep >= 200 grains/tile even at D_min!
+                    const float minBase = (b == 1) ? 0.10f : ((b == 2) ? 0.14f : 0.18f);
+                    frac = std::max(frac, minBase + (1.0f - minBase) * dFrac * 0.65f);
+                }
+            }
+            sub.forming_fractions[k] = std::clamp(frac, 0.0f, 1.0f);
+        }
+        CrystalEmulsion::shapeSublayer(sub);
+    }
+
+    return rec;
+}
+
+} // namespace
+
+float CrystalEmulsion::aperture48Response(float clump_sigma_mm) noexcept {
+    if (clump_sigma_mm <= 1e-6f) return 1.0f;
+    const double r = static_cast<double>(kAperture48RadiusMM);
+    const double s = static_cast<double>(clump_sigma_mm);
+    const double z = (r * r) / (2.0 * s * s);
+    const double resp2 = std::max(1.0 - expNegZ_I0PlusI1(z), 0.0);
+    return static_cast<float>(std::sqrt(resp2));
+}
+
+void CrystalEmulsion::shapeSublayer(EmulsionSublayer& sub) {
+    if (!sub.active) return;
+    if (sub.is_silver) {
+        // Shared-coat 3-lobe Boolean silver sublayers already carry their physical clump sigma,
+        // lobe offset, and opaque metallic silver edge; refresh exact Poisson cell thresholds only.
+        const double cellMM = static_cast<double>(kEmulsionPeriodMM) / static_cast<double>(std::max(sub.cells, 1u));
+        const double meanPerCell = static_cast<double>(sub.coated_per_mm2) * cellMM * cellMM;
+        sub.use_continuous_deposit = false;
+        computePoissonThresholds(meanPerCell, sub.count_thresholds);
+        return;
+    }
+
+    double peak = 1.0;
+    sub.decay_or_sigma_mm = sub.smallest_sigma_mm;
+    const double wanted = std::log(std::max(
+        static_cast<double>(sub.dye_per_cloud_mm2)
+            / std::max(static_cast<double>(sub.smallest_sigma_mm) * sub.smallest_sigma_mm, 1e-18),
+        1e-15));
+    auto miss = [&](double x) {
+        return std::log(std::max(unitCloudDye(sub.capacity, std::exp(x), false), 1e-18)) - wanted;
+    };
+    double lo = std::log(1e-6);
+    double hi = std::log(1e4);
+    double fLo = miss(lo), fHi = miss(hi);
+    double x = (fLo >= 0.0) ? lo : hi;
+    if (fLo < 0.0 && fHi > 0.0) {
+        int side = 0;
+        for (int it = 0; it < 20; ++it) {
+            x = (lo * fHi - hi * fLo) / (fHi - fLo);
+            const double fx = miss(x);
+            if (std::abs(fx) < 1e-3 || (hi - lo) < 1e-3) break;
+            if (fx < 0.0) {
+                lo = x; fLo = fx;
+                if (side == -1) fHi *= 0.5;
+                side = -1;
+            } else {
+                hi = x; fHi = fx;
+                if (side == 1) fLo *= 0.5;
+                side = 1;
+            }
+        }
+    }
+    peak = std::exp(x);
+    sub.edge = static_cast<float>(peak);
+    const double cellMM = static_cast<double>(kEmulsionPeriodMM) / static_cast<double>(std::max(sub.cells, 1u));
+    const double meanPerCell = static_cast<double>(sub.coated_per_mm2) * cellMM * cellMM;
+    sub.use_continuous_deposit = (meanPerCell > 18.0);
+    computePoissonThresholds(meanPerCell, sub.count_thresholds);
+}
+
+void CrystalEmulsion::rescaleRecord(int record_index, float factor) {
+    if (record_index < 0 || record_index >= 4 || !(factor > 0.0f) || std::abs(factor - 1.0f) < 1e-6f) return;
+    auto& rec = records[record_index];
+    for (auto& sub : rec.sublayers) {
+        if (!sub.active) continue;
+        sub.coated_per_mm2 /= factor;
+        sub.dye_per_cloud_mm2 *= factor;
+        shapeSublayer(sub);
+    }
+}
+
+CrystalEmulsion CrystalEmulsion::build(const assets::ResolvedFilmStock& stock,
+                                       const assets::ResolvedFilmStock* reference_stock,
+                                       const std::array<float, 3>& extra_fog_d,
+                                       float grain_size_scale,
+                                       bool include_bleach_silver) {
+    CrystalEmulsion out{};
+    out.is_monochrome = (stock.material && stock.material->layout == core::DensityLayout::MonoSilver);
+    out.has_bleach_silver = !out.is_monochrome && include_bleach_silver;
+
+    if (out.is_monochrome) {
+        out.records[0] = buildSingleRecord(stock, reference_stock, 0, true, extra_fog_d[0], grain_size_scale);
+    } else {
+        for (int r = 0; r < 3; ++r) {
+            out.records[r] = buildSingleRecord(stock, reference_stock, r, false, extra_fog_d[r], grain_size_scale);
+        }
+        if (out.has_bleach_silver) {
+            // Optional 4th channel opaque silver emulsion for bleach-bypass retention (anchored on green curve).
+            out.records[3] = buildSingleRecord(stock, reference_stock, 1, true, extra_fog_d[1], grain_size_scale);
+        }
+    }
+    return out;
+}
+
+} // namespace film::grain

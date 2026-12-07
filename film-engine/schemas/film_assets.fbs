@@ -76,6 +76,14 @@ table Granularity {
     luma_corr_share: float = 0.60;       // Shared-luma variance fraction rho in [0, 1)
     layer_weights: [float];              // Relative per-layer granularity multipliers [w_C, w_M, w_Y]
     density_response_curve: [CurvePoint];
+    density_law: ubyte = 0;              // 0=DyeCloud, 1=Silver, 2=Selwyn, 3=Reversal
+    fog_density: float = 0.03;           // Developed fog density above base
+    density_profile: [float];            // Optional 18 floats: 3 records x [amp, toe, decay, hump, hump_d, hump_w]
+    reversal_exponent: float = 1.1;      // Saturating reversal power-law exponent p
+    reversal_shoulder: float = 3.0;      // Saturating reversal shoulder density Ds
+    crystal_radius_span: float = 6.0;    // Max radius ratio across speed classes on crystal ladder
+    crystal_sublayer_shares: [float];    // 4 positive density-weight shares summing to 1
+    crystal_coating_scale: float = 1.0;  // Effective crystal count scale relative to RMS anchor
 }
 
 table FilmStockRecipe {

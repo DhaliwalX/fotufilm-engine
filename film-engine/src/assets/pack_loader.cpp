@@ -253,6 +253,22 @@ bool validatePackTables(const AssetPack* root) noexcept {
                 return false;
             }
             if (!validateFloatVector(gr->layer_weights())) return false;
+            if (gr->density_law() > 3u) return false;
+            if (!std::isfinite(gr->fog_density()) || gr->fog_density() < 0.0f || gr->fog_density() > 6.0f ||
+                !std::isfinite(gr->reversal_exponent()) || gr->reversal_exponent() < 0.1f || gr->reversal_exponent() > 5.0f ||
+                !std::isfinite(gr->reversal_shoulder()) || gr->reversal_shoulder() < 0.1f || gr->reversal_shoulder() > 20.0f ||
+                !std::isfinite(gr->crystal_radius_span()) || gr->crystal_radius_span() < 1.0f || gr->crystal_radius_span() > 20.0f ||
+                !std::isfinite(gr->crystal_coating_scale()) || gr->crystal_coating_scale() < 0.25f || gr->crystal_coating_scale() > 4.0f) {
+                return false;
+            }
+            if (gr->density_profile() && gr->density_profile()->size() != 0 && gr->density_profile()->size() != 18) {
+                return false;
+            }
+            if (!validateBoundedFloatVector(gr->density_profile(), 0.0f, 100.0f)) return false;
+            if (gr->crystal_sublayer_shares() && gr->crystal_sublayer_shares()->size() != 0) {
+                if (gr->crystal_sublayer_shares()->size() != 4) return false;
+                if (!validateBoundedFloatVector(gr->crystal_sublayer_shares(), 0.0f, 1.0f)) return false;
+            }
             if (gr->density_response_curve() && gr->density_response_curve()->size() > 0) {
                 if (!validateCurvePoints(gr->density_response_curve(), true)) return false;
             }
@@ -780,8 +796,87 @@ std::optional<ResolvedFilmStock> AssetPackView::resolveFilmStock(std::string_vie
         if (gr->layer_weights() && gr->layer_weights()->size() >= 3) {
             for (int c = 0; c < 3; ++c) out.grain_layer_weights[c] = gr->layer_weights()->Get(c);
         }
+        out.grain_density_law        = static_cast<GrainDensityLaw>(std::min<uint8_t>(gr->density_law(), 3u));
+        out.grain_fog_density        = gr->fog_density();
+        out.grain_reversal_exponent  = gr->reversal_exponent();
+        out.grain_reversal_shoulder  = gr->reversal_shoulder();
+        out.crystal_radius_span      = gr->crystal_radius_span();
+        out.crystal_coating_scale    = gr->crystal_coating_scale();
+        if (gr->density_profile() && gr->density_profile()->size() == 18) {
+            for (int c = 0; c < 3; ++c)
+                for (int j = 0; j < 6; ++j)
+                    out.grain_density_profile[c][j] = gr->density_profile()->Get(static_cast<flatbuffers::uoffset_t>(c * 6 + j));
+        }
+        if (gr->crystal_sublayer_shares() && gr->crystal_sublayer_shares()->size() == 4) {
+            float sum = 0.0f;
+            for (int b = 0; b < 4; ++b) sum += gr->crystal_sublayer_shares()->Get(b);
+            if (sum > 1e-5f) {
+                for (int b = 0; b < 4; ++b) out.crystal_sublayer_shares[b] = gr->crystal_sublayer_shares()->Get(b) / sum;
+            }
+        }
     }
     return out;
+}
+
+float ResolvedFilmStock::granularityAnchorNetDensity(int channel) const noexcept {
+    const int c = std::clamp(channel, 0, 2);
+    if (material && material->polarity == FilmPolarity::Positive) {
+        // Reversal sheets measure at gross diffuse density 1.0 (convert to net above clear base).
+        // Estimate clear base density near peak transmittance of the base mask.
+        float baseD = 0.0f;
+        if (material) {
+            baseD = material->base_mask_spectrum[34]; // 550 nm visual
+        }
+        return std::clamp(1.0f - baseD, 0.05f, 1.0f);
+    }
+    (void)c;
+    return 1.0f;
+}
+
+float ResolvedFilmStock::evaluateGranularityModulation(int channel, float net_d) const noexcept {
+    const int c = std::clamp(channel, 0, 2);
+    const float fog = std::max(grain_fog_density, 0.0f);
+    const float anchor = std::max(granularityAnchorNetDensity(c) + fog, 1e-4f);
+    const float here = std::max(net_d, 0.0f) + fog;
+
+    auto evalDyeVar = [&](float d) noexcept -> float {
+        const auto& p = grain_density_profile[c];
+        const float amp  = p[0];
+        const float toe  = std::max(p[1], 1e-4f);
+        const float dec  = std::max(p[2], 1e-4f);
+        const float hump = p[3];
+        const float hd   = p[4];
+        const float hw   = std::max(p[5], 1e-4f);
+        const float off  = (d - hd) / hw;
+        return (1.0f - std::exp(-d / toe))
+             * (1.0f + amp * std::exp(-d / dec) + hump * std::exp(-0.5f * off * off));
+    };
+    auto evalSilverVar = [](float d) noexcept -> float {
+        return d * std::pow(10.0f, 0.21004f * d + 0.06114f * d * d);
+    };
+    auto evalRevVar = [&](float d) noexcept -> float {
+        const float sh = std::max(grain_reversal_shoulder, 1e-4f);
+        const float pwr = std::pow(d / sh, 2.0f * grain_reversal_exponent);
+        return pwr / (1.0f + pwr);
+    };
+
+    float ratio = 1.0f;
+    switch (grain_density_law) {
+        case GrainDensityLaw::DyeCloud:
+            ratio = evalDyeVar(here) / std::max(evalDyeVar(anchor), 1e-6f);
+            break;
+        case GrainDensityLaw::Silver:
+            ratio = evalSilverVar(here) / std::max(evalSilverVar(anchor), 1e-6f);
+            break;
+        case GrainDensityLaw::Reversal:
+            ratio = evalRevVar(here) / std::max(evalRevVar(anchor), 1e-20f);
+            break;
+        case GrainDensityLaw::Selwyn:
+        default:
+            ratio = here / anchor;
+            break;
+    }
+    return std::sqrt(std::max(ratio, 0.0f));
 }
 
 std::optional<ResolvedReflectionPaper> AssetPackView::resolveReflectionPaper(std::string_view id) const {

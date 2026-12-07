@@ -272,6 +272,8 @@ typedef struct ff_graph_desc {
     float                 scene_shadows;                /* [-1..1] pre-emulsion shadow tone (+/-3 EV smoothstep) */
     float                 scene_saturation_offset;      /* [-1..1] pre-emulsion chroma offset (sat = 1 + offset) */
     float                 scene_vibrance;               /* [-1..1] pre-emulsion selective chroma boost */
+    float                 grain_softness;               /* Optical scanner/enlarger PSF softness [0..3], default 1.0 */
+    float                 grain_colour_scale;           /* Chromatic grain independence scale [0..1], default 1.0 (stock default) */
 } ff_graph_desc_t;
 
 typedef struct ff_still_render_result {
@@ -381,6 +383,8 @@ typedef struct ff_stream_desc {
     float                 scene_vibrance;               /* [-1..1] pre-emulsion selective chroma boost */
     int32_t               ofx_premultiplied;            /* Non-zero => unpremultiply OFX input & re-premultiply output */
     int32_t               ofx_fit_gamut;                /* Non-zero => luminance-preserving gamut fit on OFX output */
+    float                 grain_softness;               /* Optical scanner/enlarger PSF softness [0..3], default 1.0 */
+    float                 grain_colour_scale;           /* Chromatic grain independence scale [0..1], default 1.0 (stock default) */
 } ff_stream_desc_t;
 
 typedef struct ff_stream_frame_result {

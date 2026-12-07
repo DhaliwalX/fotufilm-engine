@@ -157,6 +157,8 @@ if(APPLE)
     # Orchestration & DAG Scheduler package: FilmGraph
     add_library(FilmGraph STATIC
         src/core/stats_and_solvers.cpp
+        src/grain/crystal_emulsion.cpp
+        src/grain/emulsion_grain_engine.cpp
         src/graph/spectral_lut_cache.cpp
         src/graph/render_graph.cpp
         src/scanner/film_scanner.cpp
@@ -315,6 +317,17 @@ if(APPLE AND TARGET FilmGraph AND SLANGC_EXECUTABLE)
     add_dependencies(test_phase3_sessions_and_capi film_test_pack)
     add_test(NAME phase3_sessions_and_capi
         COMMAND test_phase3_sessions_and_capi
+            "${TEST_PACK_PATH}"
+            "${SHADER_METAL_OUT}"
+    )
+
+    # Phase 4 Physical Micro-Emulsion Film Grain Verification Suite
+    add_executable(test_phase4_emulsion_grain tests/test_phase4_emulsion_grain.cpp)
+    target_link_libraries(test_phase4_emulsion_grain PRIVATE FilmCAPI)
+    target_compile_options(test_phase4_emulsion_grain PRIVATE -Wall -Wextra -Wpedantic)
+    add_dependencies(test_phase4_emulsion_grain film_test_pack)
+    add_test(NAME phase4_emulsion_grain
+        COMMAND test_phase4_emulsion_grain
             "${TEST_PACK_PATH}"
             "${SHADER_METAL_OUT}"
     )

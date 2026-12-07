@@ -53,7 +53,6 @@ struct VogelOfxRequest {
     int lensMetering = 2; // 1 = none, 2 = TTL, 3 = filmSpeed
     int mottleOverride = 0; // 0 = stock default, 1 = custom
     float mottleShare = 0.0f;
-    int grainModel = 0; // 0 = clump, 1 = film
     float filmGrainSize = 1.0f;
     float filmColourGrain = 1.0f;
     float filmLayerScale[3] = {1.0f, 1.0f, 1.0f};

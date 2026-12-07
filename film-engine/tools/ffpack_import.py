@@ -628,6 +628,70 @@ def resolve_stock_spectral(stock_json):
     return sens, dyes, base
 
 
+DEFAULT_GRAIN_DENSITY_PROFILE = [
+    20.0, 0.3373, 0.2629, 0.8187, 1.1811, 0.3212,
+    20.0, 0.3583, 0.3183, 1.6514, 1.4856, 0.3631,
+    20.0, 0.1069, 0.5457, 4.2644, 1.3800, 0.3446,
+]
+
+
+def extract_grain_physics(stock_json: dict, default_law: int, default_fog: float) -> dict:
+    law_raw = stock_json.get("grainDensityLaw")
+    density_law = int(law_raw) if law_raw is not None else default_law
+    density_law = min(max(density_law, 0), 3)
+    fog_raw = stock_json.get("grainFogDensity")
+    fog_density = float(fog_raw) if fog_raw is not None else default_fog
+    fog_density = min(max(fog_density, 0.0), 1.0)
+
+    prof_raw = stock_json.get("grainDensityProfile")
+    flat_prof = list(DEFAULT_GRAIN_DENSITY_PROFILE)
+    if isinstance(prof_raw, list) and len(prof_raw) > 0:
+        if isinstance(prof_raw[0], list) and len(prof_raw) == 3:
+            flat = []
+            for row in prof_raw:
+                r = [float(x) for x in row]
+                if len(r) == 3:
+                    r = r + [0.0, 1.3, 0.35]
+                if len(r) == 6:
+                    flat.extend(r)
+            if len(flat) == 18:
+                flat_prof = flat
+        elif all(isinstance(x, (int, float)) for x in prof_raw):
+            r = [float(x) for x in prof_raw]
+            if len(r) == 3:
+                r = r + [0.0, 1.3, 0.35]
+            if len(r) == 6:
+                flat_prof = r + r + r
+
+    rev_raw = stock_json.get("grainReversalProfile")
+    rev_exp = 1.1
+    rev_sh = 3.0
+    if isinstance(rev_raw, list) and len(rev_raw) == 2:
+        rev_exp = min(max(float(rev_raw[0]), 0.1), 2.5)
+        rev_sh = min(max(float(rev_raw[1]), 0.1), 10.0)
+
+    pop = stock_json.get("crystalGrainPopulation") or {}
+    rad_span = min(max(float(pop.get("radiusSpan", 6.0)), 1.0), 20.0)
+    shares_raw = pop.get("sublayerShares")
+    if isinstance(shares_raw, list) and len(shares_raw) == 4 and all(float(x) > 0 for x in shares_raw):
+        s_tot = sum(float(x) for x in shares_raw)
+        shares = [float(x) / s_tot for x in shares_raw]
+    else:
+        shares = [0.25, 0.25, 0.25, 0.25]
+    coat_scale = min(max(float(pop.get("coatingDensityScale", 1.0)), 0.25), 4.0)
+
+    return {
+        "density_law": density_law,
+        "fog_density": round(fog_density, 6),
+        "density_profile": [round(x, 6) for x in flat_prof],
+        "reversal_exponent": round(rev_exp, 6),
+        "reversal_shoulder": round(rev_sh, 6),
+        "crystal_radius_span": round(rad_span, 6),
+        "crystal_sublayer_shares": [round(x, 6) for x in shares],
+        "crystal_coating_scale": round(coat_scale, 6),
+    }
+
+
 def fit_cubic_neutral_basis(curves_spec, is_reversal):
     """Match SpectralRuntime.neutralDensityBasis cubic polynomial alignment for integral instant reflection prints."""
     normal = [[[0.0] * 4 for _ in range(4)] for _ in range(3)]
@@ -757,6 +821,7 @@ def import_film_stock(stock_json, silver_unit,
         })
         mottle_share = float(stock_json.get("grainMottleShare") if stock_json.get("grainMottleShare") is not None else 0.12)
         mottle_ratio = float(stock_json.get("grainMottleSizeRatio") if stock_json.get("grainMottleSizeRatio") is not None else 4.0)
+        g_phys = extract_grain_physics(stock_json, default_law=1, default_fog=0.03)
         granularities.append({
             "id": f"grain_{sid}",
             "rms_at_d1": min(max(float(stock_json.get("grainStrength", 0.015)), 0.0), 1.0),
@@ -765,6 +830,7 @@ def import_film_stock(stock_json, silver_unit,
             "mottle_radius_ratio": min(max(mottle_ratio, 2.0), 64.0),
             "luma_corr_share": 1.0,
             "layer_weights": [1.0, 1.0, 1.0],
+            **g_phys,
         })
         film_stocks.append({
             "id": sid,
@@ -899,12 +965,14 @@ def import_film_stock(stock_json, silver_unit,
         lw = [float(x) for x in (stock_json.get("grainLayerWeights") or [1.0, 1.0, 1.15])]
         if sid == "provia100f":
             lw = [1.0, 1.0, 1.15]
+        g_phys = extract_grain_physics(stock_json, default_law=3, default_fog=0.02)
         granularities.append({
             "id": f"grain_{sid}",
             "rms_at_d1": min(max(float(stock_json.get("grainStrength", 0.008)), 0.0), 1.0),
             "clump_radius_mm": min(max(float(stock_json.get("grainSizeMM", 0.003)), 0.0), 1.0),
             "luma_corr_share": min(max(luma_corr, 0.0), 1.0),
             "layer_weights": lw[:3],
+            **g_phys,
         })
         film_stocks.append({
             "id": sid,
@@ -987,6 +1055,7 @@ def import_film_stock(stock_json, silver_unit,
     mottle_ratio = float(stock_json.get("grainMottleSizeRatio") if stock_json.get("grainMottleSizeRatio") is not None else 4.0)
     luma_corr = float(stock_json.get("grainLumaCorrelation") if stock_json.get("grainLumaCorrelation") is not None else 0.60)
     lw = [float(x) for x in (stock_json.get("grainLayerWeights") or [0.9, 1.0, 2.0])]
+    g_phys = extract_grain_physics(stock_json, default_law=0, default_fog=0.03)
     granularities.append({
         "id": f"grain_{sid}",
         "rms_at_d1": min(max(float(stock_json.get("grainStrength", 0.009)), 0.0), 1.0),
@@ -995,6 +1064,7 @@ def import_film_stock(stock_json, silver_unit,
         "mottle_radius_ratio": min(max(mottle_ratio, 2.0), 64.0),
         "luma_corr_share": min(max(luma_corr, 0.0), 1.0),
         "layer_weights": lw[:3],
+        **g_phys,
     })
     film_stocks.append({
         "id": sid,

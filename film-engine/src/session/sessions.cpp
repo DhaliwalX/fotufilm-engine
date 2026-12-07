@@ -96,7 +96,9 @@ uint64_t hashUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
         h = hashPod(g.simulate.grain_mottle_ratio_override, h);
         h = hashPod(g.simulate.grain_size_scale, h);
         h = hashPod(g.simulate.grain_luma_corr_override, h);
+        h = hashPod(g.simulate.grain_colour_scale, h);
         h = hashPod(g.simulate.grain_layer_weights_scale, h);
+        h = hashPod(g.simulate.grain_softness, h);
         h = hashPod(g.simulate.halation_return_ratio, h);
         h = hashPod(g.simulate.halation_source_colour, h);
         h = hashPod(g.simulate.halation_haze_mm, h);
@@ -1304,6 +1306,7 @@ void StreamSession::releaseResources() {
     if (buf_film_hd_.valid())    { dev.destroyBuffer(buf_film_hd_);    buf_film_hd_ = {}; }
     if (buf_print_hd_.valid())   { dev.destroyBuffer(buf_print_hd_);   buf_print_hd_ = {}; }
     if (linear_sampler_.valid()) { dev.destroySampler(linear_sampler_); linear_sampler_ = {}; }
+    prepared_grain_atlas_.reset();
     print_mat_.reset();
     prepared_ = false;
     resetTemporalState();
@@ -1352,16 +1355,48 @@ bool StreamSession::prepare(uint32_t width,
     pso_blur_       = dev.createComputePipeline("separable_blur",            "separableBlur",           false);
     pso_blur_h16_   = dev.createComputePipeline("separable_blur_h16",        "separableBlurH16",        false);
     pso_blur_v16_   = dev.createComputePipeline("separable_blur_v16",        "separableBlurV16",        false);
-    pso_pre_dir_    = dev.createComputePipeline("develop_pre_dir",           "developPreDir",           false);
-    pso_dev_u16_    = dev.createComputePipeline("develop_finalize_u16",      "developFinalizeU16",      false);
-    pso_dev_mono_   = dev.createComputePipeline("develop_finalize_mono_r32f","developFinalizeMonoR32F", false);
+    pso_pre_dir_           = dev.createComputePipeline("develop_pre_dir",                    "developPreDir",                   false);
+    pso_dev_emulsion_u16_  = dev.createComputePipeline("develop_finalize_emulsion_u16",       "developFinalizeEmulsionU16",      false);
+    pso_dev_emulsion_mono_ = dev.createComputePipeline("develop_finalize_emulsion_mono_r32f", "developFinalizeEmulsionMonoR32F", false);
     pso_stats_u16_  = dev.createComputePipeline("film_stats_reduce_u16",     "filmStatsReduceU16",      false);
     pso_stats_mono_ = dev.createComputePipeline("film_stats_reduce_mono",    "filmStatsReduceMono",     false);
 
     if (!pso_expose_.valid() || !pso_downsample_.valid() || !pso_blur_.valid() ||
         !pso_blur_h16_.valid() || !pso_blur_v16_.valid() || !pso_pre_dir_.valid() ||
-        !pso_dev_u16_.valid() || !pso_dev_mono_.valid() || !pso_stats_u16_.valid() || !pso_stats_mono_.valid()) {
+        !pso_dev_emulsion_u16_.valid() || !pso_dev_emulsion_mono_.valid() ||
+        !pso_stats_u16_.valid() || !pso_stats_mono_.valid()) {
         return fail("failed to compile or load stream compute pipelines");
+    }
+
+    // Pre-build physical micro-emulsion 3D pitch grain atlas ONCE during prepare() so renderFrame()
+    // performs ZERO steady-state GPU allocations!
+    auto computeGrainKey = [&](const FilmSimulateParams& sim) -> uint64_t {
+        uint64_t h = 14695981039346656037ull;
+        const float gw = (sim.gate_width_mm  > 0.0f) ? sim.gate_width_mm  : stock_.default_gauge_mm_w;
+        const float gh = (sim.gate_height_mm > 0.0f) ? sim.gate_height_mm : stock_.default_gauge_mm_h;
+        const bool bleachSilver = (stock_.material && stock_.material->layout == DensityLayout::ColorCMY_Silver
+                                   && sim.bleach_bypass > 1e-4f);
+        h = hashPod(width, h);
+        h = hashPod(height, h);
+        h = hashPod(gw, h);
+        h = hashPod(gh, h);
+        h = hashPod(std::clamp(sim.grain_size_scale, 0.25f, 8.0f), h);
+        h = hashPod(std::clamp(sim.grain_softness, 0.0f, 3.0f), h);
+        h = hashPod(sim.grain_mottle_share_override, h);
+        h = hashPod(sim.grain_mottle_ratio_override, h);
+        h = hashPod(bleachSilver, h);
+        return h;
+    };
+    prepared_grain_atlas_.reset();
+    prepared_grain_key_ = 0;
+    {
+        FilmSimulateParams grainSim = cfg.simulate;
+        grainSim.enable_grain = true; // Prepare even if frame 0 starts disabled so toggling live needs 0 allocs!
+        if (grainSim.grain_scale <= 0.0f) grainSim.grain_scale = 1.0f;
+        prepared_grain_atlas_ = ctx_.runtime().prepareEmulsionPitchAtlas(stock_, grainSim, width, height);
+        if (prepared_grain_atlas_ && prepared_grain_atlas_->valid()) {
+            prepared_grain_key_ = computeGrainKey(grainSim);
+        }
     }
 
     // 2. Prewarm & PIN all LUTs so sibling sessions can NEVER evict them under LRU pressure!
@@ -1669,8 +1704,8 @@ bool StreamSession::prepare(uint32_t width,
     constexpr size_t kMaxDeliverUbo = std::max({sizeof(DirectViewParamsGPU),
                                                 sizeof(DigitalOutputParamsGPU),
                                                 sizeof(FusedPrintParamsGPU)});
-    constexpr size_t kMaxFinalizeUbo = std::max(sizeof(DevelopFinalizeU16ParamsGPU),
-                                                sizeof(DevelopFinalizeMonoParamsGPU));
+    constexpr size_t kMaxFinalizeUbo = std::max({sizeof(DevelopFinalizeEmulsionU16ParamsGPU),
+                                                 sizeof(DevelopFinalizeEmulsionMonoParamsGPU)});
 
     for (uint32_t i = 0; i < depth; ++i) {
         auto& s = slots_[i];
@@ -1913,8 +1948,43 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     float haloW[4] = {haloEff.weights_rgb[0], haloEff.weights_rgb[1], haloEff.weights_rgb[2], 0.0f};
     int dirRad = 0;
 
+    // Refresh physical micro-emulsion pitch atlas lazily only when size/softness/gate/mottle/bleach changes.
+    // Steady-state playback executes 0 allocations and 0 atlas rebuilds!
+    const bool grainActive = cfg.simulate.enable_grain && grainEff.rms_base > 0.0f;
+    if (grainActive) {
+        uint64_t gKey = 14695981039346656037ull;
+        const bool bleachSilver = (stock_.material && stock_.material->layout == DensityLayout::ColorCMY_Silver
+                                   && cfg.simulate.bleach_bypass > 1e-4f);
+        gKey = hashPod(width_, gKey);
+        gKey = hashPod(height_, gKey);
+        gKey = hashPod(gateW, gKey);
+        gKey = hashPod(gateH, gKey);
+        gKey = hashPod(std::clamp(cfg.simulate.grain_size_scale, 0.25f, 8.0f), gKey);
+        gKey = hashPod(std::clamp(cfg.simulate.grain_softness, 0.0f, 3.0f), gKey);
+        gKey = hashPod(cfg.simulate.grain_mottle_share_override, gKey);
+        gKey = hashPod(cfg.simulate.grain_mottle_ratio_override, gKey);
+        gKey = hashPod(bleachSilver, gKey);
+        if (gKey != prepared_grain_key_ || !prepared_grain_atlas_ || !prepared_grain_atlas_->valid()) {
+            prepared_grain_atlas_ = ctx_.runtime().prepareEmulsionPitchAtlas(stock_, cfg.simulate, width_, height_);
+            prepared_grain_key_   = (prepared_grain_atlas_ && prepared_grain_atlas_->valid()) ? gKey : 0ull;
+        }
+    }
+    const bool applyGrain = grainActive && prepared_grain_atlas_.has_value() && prepared_grain_atlas_->valid();
+    std::optional<grain::PitchGrainAtlas> dummyAtlas;
+    const grain::PitchGrainAtlas* boundAtlas = (prepared_grain_atlas_ && prepared_grain_atlas_->valid())
+        ? &(*prepared_grain_atlas_)
+        : nullptr;
+    if (!boundAtlas) {
+        dummyAtlas = ctx_.runtime().dummyEmulsionPitchAtlas();
+        if (!dummyAtlas || !dummyAtlas->valid()) {
+            res.error = "failed to allocate dummy emulsion grain bindings";
+            return res;
+        }
+        boundAtlas = &(*dummyAtlas);
+    }
+
     if (is_mono_) {
-        DevelopFinalizeMonoParamsGPU mp{};
+        DevelopFinalizeEmulsionMonoParamsGPU mp{};
         mp.out_width    = width_;
         mp.out_height   = height_;
         mp.full_width   = width_;
@@ -1926,19 +1996,27 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         mp.logh_min     = film_lh_min_;
         mp.logh_max     = film_lh_max_;
         mp.halo_weight  = haloEff.mono_weight;
-        mp.grain_sigma48 = grainEff.rms_base;
-        mp.grain_geom[0] = pxPerMMX;
-        mp.grain_geom[1] = pxPerMMY;
-        mp.grain_geom[2] = grainEff.clump_radius_mm;
-        mp.grain_geom[3] = (grainEff.rms_base > 0.0f) ? 1.0f : 0.0f;
-        mp.grain_mottle[0] = grainEff.mottle_share;
-        mp.grain_mottle[1] = grainEff.mottle_ratio;
-        mp.grain_mottle[2] = 0.5f;
         for (int i = 0; i < 4; ++i) mp.carrier_rect[i] = cfg.simulate.carrier_rect_px[i];
         mp.carrier_geom[0] = std::max(cfg.simulate.carrier_corner_px, 0.0f);
         mp.carrier_geom[1] = cfg.simulate.carrier_shadow_radius_px;
         mp.carrier_geom[2] = std::max(cfg.simulate.carrier_filing_depth_px, 0.0f);
         mp.carrier_geom[3] = std::max(cfg.simulate.carrier_filing_cell_px, 1.0f);
+        mp.grain.d_max_and_scale[0]        = boundAtlas->d_max[0];
+        mp.grain.d_max_and_scale[1]        = boundAtlas->d_max[0];
+        mp.grain.d_max_and_scale[2]        = boundAtlas->d_max[0];
+        mp.grain.d_max_and_scale[3]        = applyGrain ? std::clamp(cfg.simulate.grain_scale, 0.0f, 3.0f) : 0.0f;
+        mp.grain.geom[0]                   = pxPerMMX;
+        mp.grain.geom[1]                   = pxPerMMY;
+        mp.grain.geom[2]                   = std::clamp(cfg.simulate.grain_size_scale, 0.25f, 8.0f);
+        mp.grain.geom[3]                   = 0.0f;
+        mp.grain.layer_scale_and_coarse[0] = 1.0f;
+        mp.grain.layer_scale_and_coarse[1] = 1.0f;
+        mp.grain.layer_scale_and_coarse[2] = 1.0f;
+        mp.grain.layer_scale_and_coarse[3] = boundAtlas->coarse_footprint_scale;
+        mp.grain.flags[0]                  = applyGrain ? 1u : 0u;
+        mp.grain.flags[1]                  = boundAtlas->isotropic_rot ? 1u : 0u;
+        mp.grain.flags[2]                  = effSeed;
+        mp.grain.flags[3]                  = 0u;
         uploadExistingPod(dev, slot.ubo_finalize, mp);
     } else {
         float dmaxInv[4] = {
@@ -1972,8 +2050,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         uploadExistingPod(dev, slot.ubo_dir_h, BlurParamsGPU{width_, height_, 1, 0, {dirSig, dirSig, dirSig, 0.0f}, dirRad, 0, 0, 0});
         uploadExistingPod(dev, slot.ubo_dir_v, BlurParamsGPU{width_, height_, 0, 1, {dirSig, dirSig, dirSig, 0.0f}, dirRad, 0, 0, 0});
 
-        float rmsBase = grainEff.rms_base;
-        DevelopFinalizeU16ParamsGPU fp{};
+        DevelopFinalizeEmulsionU16ParamsGPU fp{};
         fp.out_width    = width_;
         fp.out_height   = height_;
         fp.full_width   = width_;
@@ -1995,27 +2072,32 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             std::memcpy(fp.dir_row1, dirEff.row1, sizeof(fp.dir_row1));
             std::memcpy(fp.dir_row2, dirEff.row2, sizeof(fp.dir_row2));
         }
-        fp.grain_sigma48[0] = rmsBase * grainEff.layer_weights[0];
-        fp.grain_sigma48[1] = rmsBase * grainEff.layer_weights[1];
-        fp.grain_sigma48[2] = rmsBase * grainEff.layer_weights[2];
-        fp.grain_sigma48[3] = (rmsBase > 0.0f) ? 1.0f : 0.0f;
-        fp.grain_geom[0]    = pxPerMMX;
-        fp.grain_geom[1]    = pxPerMMY;
-        fp.grain_geom[2]    = grainEff.clump_radius_mm;
-        fp.grain_geom[3]    = grainEff.luma_corr_share;
-        fp.grain_mottle[0]  = grainEff.mottle_share;
-        fp.grain_mottle[1]  = grainEff.mottle_ratio;
-        fp.grain_mottle[2]  = 0.5f;
         for (int i = 0; i < 4; ++i) fp.carrier_rect[i] = cfg.simulate.carrier_rect_px[i];
         fp.carrier_geom[0]  = std::max(cfg.simulate.carrier_corner_px, 0.0f);
         fp.carrier_geom[1]  = cfg.simulate.carrier_shadow_radius_px;
         fp.carrier_geom[2]  = std::max(cfg.simulate.carrier_filing_depth_px, 0.0f);
         fp.carrier_geom[3]  = std::max(cfg.simulate.carrier_filing_cell_px, 1.0f);
+        fp.grain.d_max_and_scale[0]        = boundAtlas->d_max[0];
+        fp.grain.d_max_and_scale[1]        = boundAtlas->d_max[1];
+        fp.grain.d_max_and_scale[2]        = boundAtlas->d_max[2];
+        fp.grain.d_max_and_scale[3]        = applyGrain ? std::clamp(cfg.simulate.grain_scale, 0.0f, 3.0f) : 0.0f;
+        fp.grain.geom[0]                   = pxPerMMX;
+        fp.grain.geom[1]                   = pxPerMMY;
+        fp.grain.geom[2]                   = std::clamp(cfg.simulate.grain_size_scale, 0.25f, 8.0f);
+        fp.grain.geom[3]                   = grainEff.luma_corr_share;
+        fp.grain.layer_scale_and_coarse[0] = std::clamp(cfg.simulate.grain_layer_weights_scale[0], 0.0f, 3.0f);
+        fp.grain.layer_scale_and_coarse[1] = std::clamp(cfg.simulate.grain_layer_weights_scale[1], 0.0f, 3.0f);
+        fp.grain.layer_scale_and_coarse[2] = std::clamp(cfg.simulate.grain_layer_weights_scale[2], 0.0f, 3.0f);
+        fp.grain.layer_scale_and_coarse[3] = boundAtlas->coarse_footprint_scale;
+        fp.grain.flags[0]                  = applyGrain ? 1u : 0u;
+        fp.grain.flags[1]                  = boundAtlas->isotropic_rot ? 1u : 0u;
+        fp.grain.flags[2]                  = effSeed;
+        fp.grain.flags[3]                  = (applyGrain && boundAtlas->has_bleach_silver) ? 1u : 0u;
         uploadExistingPod(dev, slot.ubo_finalize, fp);
     }
 
     const MissingGrainVarianceTable missGrainVar = cfg.enable_cholesky_gh
-        ? computeMissingGrainVariance(stock_, cfg.simulate, width_, height_)
+        ? ctx_.runtime().computeMissingGrainVarianceForRuntime(stock_, cfg.simulate, width_, height_)
         : MissingGrainVarianceTable{};
 
     auto uploadDeliverUbo = [&](float activeEvOffset, const std::array<float, 3>& activeDigitalShift) {
@@ -2227,9 +2309,10 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
 
         // 3. Develop into canonical DevelopedFilm ring slot (RGBA16Uint or R32Float)
         if (is_mono_) {
-            BufferBinding bM[2] = {{slot.ubo_finalize, 0}, {buf_film_hd_, 0}};
-            TextureBinding tM[3] = {{mtfSrc}, {haloFinal}, {slot.tex_dev}};
-            enc.dispatchCompute(pso_dev_mono_, {bM, tM, {}}, width_, height_, 1, 16, 16, 1);
+            BufferBinding bM[3]  = {{slot.ubo_finalize, 0}, {buf_film_hd_, 0}, {boundAtlas->table_buf, 0}};
+            TextureBinding tM[4] = {{mtfSrc}, {haloFinal}, {boundAtlas->atlas_tex}, {slot.tex_dev}};
+            SamplerBinding sM[1] = {{boundAtlas->sampler}};
+            enc.dispatchCompute(pso_dev_emulsion_mono_, {bM, tM, sM}, width_, height_, 1, 8, 8, 1);
         } else {
             BufferBinding bPD[2] = {{slot.ubo_pre_dir, 0}, {buf_film_hd_, 0}};
             TextureBinding tPD[3] = {{mtfSrc}, {haloFinal}, {tex_tmp_a_}};
@@ -2248,9 +2331,10 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
                 dirSrc = tex_tmp_a_;
             }
 
-            BufferBinding bFin[2] = {{slot.ubo_finalize, 0}, {buf_film_hd_, 0}};
-            TextureBinding tFin[4] = {{mtfSrc}, {haloFinal}, {dirSrc}, {slot.tex_dev}};
-            enc.dispatchCompute(pso_dev_u16_, {bFin, tFin, {}}, width_, height_, 1, 16, 16, 1);
+            BufferBinding bFin[3]  = {{slot.ubo_finalize, 0}, {buf_film_hd_, 0}, {boundAtlas->table_buf, 0}};
+            TextureBinding tFin[5] = {{mtfSrc}, {haloFinal}, {dirSrc}, {boundAtlas->atlas_tex}, {slot.tex_dev}};
+            SamplerBinding sFin[1] = {{boundAtlas->sampler}};
+            enc.dispatchCompute(pso_dev_emulsion_u16_, {bFin, tFin, sFin}, width_, height_, 1, 8, 8, 1);
         }
 
         if (include_stats) {

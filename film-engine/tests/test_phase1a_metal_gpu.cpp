@@ -407,7 +407,7 @@ void testMonotonicMultiPitchGrainRMS(IGpuDevice& dev, FilmEngineRuntime& rt, con
     const float pitches_um[3] = {12.0f, 6.0f, 3.0f};
     double prevPxSigma = 0.0;
     const double targetAtMidGrey = static_cast<double>(hp5->grain_rms_48um)
-                                 * std::sqrt(std::max(static_cast<double>(hp5->material->nominal_midgrey_d[0]), 0.01));
+                                 * static_cast<double>(hp5->evaluateGranularityModulation(0, hp5->material->nominal_midgrey_d[0]));
 
     for (float pitch_um : pitches_um) {
         float gateMM = (pitch_um * 1e-3f) * static_cast<float>(W);

@@ -29,6 +29,13 @@ struct SampledCurve1D {
     float dMax() const noexcept;
 };
 
+enum class GrainDensityLaw : uint8_t {
+    DyeCloud = 0, // Per-record multi-sublayer chromogenic negative curve (Vision3 / C-41)
+    Silver   = 1, // Boolean (Siedentopf) opaque silver grain law
+    Selwyn   = 2, // Legacy single-population sqrt(D) law
+    Reversal = 3, // Saturating power-law dye reversal curve
+};
+
 struct ResolvedFilmStock {
     std::string                  id;
     std::string                  display_name;
@@ -52,8 +59,25 @@ struct ResolvedFilmStock {
     float                        grain_mottle_radius_ratio = 4.0f;
     float                        grain_luma_corr_share = 0.60f;
     std::array<float, 3>         grain_layer_weights{1.0f, 1.0f, 1.0f};
+    GrainDensityLaw              grain_density_law = GrainDensityLaw::DyeCloud;
+    float                        grain_fog_density = 0.03f;
+    std::array<std::array<float, 6>, 3> grain_density_profile{{
+        {20.0f, 0.3373f, 0.2629f, 0.8187f, 1.1811f, 0.3212f},
+        {20.0f, 0.3583f, 0.3183f, 1.6514f, 1.4856f, 0.3631f},
+        {20.0f, 0.1069f, 0.5457f, 4.2644f, 1.3800f, 0.3446f},
+    }};
+    float                        grain_reversal_exponent = 1.1f;
+    float                        grain_reversal_shoulder = 3.0f;
+    float                        crystal_radius_span = 6.0f;
+    std::array<float, 4>         crystal_sublayer_shares{0.25f, 0.25f, 0.25f, 0.25f};
+    float                        crystal_coating_scale = 1.0f;
     float                        default_gauge_mm_w = 36.0f;
     float                        default_gauge_mm_h = 24.0f;
+
+    // Granularity anchor net density (1.0 above base for negative/silver; gross 1.0 -> net ~1.0 - dMin for reversal).
+    float granularityAnchorNetDensity(int channel) const noexcept;
+    // Physical sigma(D) / sigma(D_anchor) modulation ratio for record `channel` at net density `net_d`.
+    float evaluateGranularityModulation(int channel, float net_d) const noexcept;
 };
 
 struct ResolvedPaperComponent {

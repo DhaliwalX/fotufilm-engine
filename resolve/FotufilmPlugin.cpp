@@ -1228,19 +1228,26 @@ void updateContextControls(Instance *instance, OfxTime time) {
     const bool geometry = couplers && (capabilities & FOTUFILM_CONTROL_COUPLER_GEOMETRY) != 0 &&
         controlValue(instance, FOTUFILM_BRIDGE_COUPLER_SCALE, time) > 0;
     const bool colourFilm = (capabilities & FOTUFILM_CONTROL_COLOUR_FILM) != 0;
+    int engineChoice = 0;
+    if (instance->renderEngine) gParameter->paramGetValueAtTime(instance->renderEngine, time, &engineChoice);
+    if (const char *envEngine = std::getenv("FOTUFILM_OFX_ENGINE"); envEngine && envEngine[0]) {
+        if (std::strcmp(envEngine, "vogel") == 0) engineChoice = 1;
+        else if (std::strcmp(envEngine, "halide") == 0) engineChoice = 0;
+    }
+    const bool vogel = (engineChoice == 1);
     const int grainModel = choiceValue(instance->parameters[FOTUFILM_BRIDGE_GRAIN_MODEL], time);
     const bool clump = grainModel == 0, film = grainModel == 1;
     enable(FOTUFILM_BRIDGE_GRAIN_SCALE, grain);
     enableParameter(instance->seed, grainOn);
     enableParameter(instance->newSeed, grainOn);
     enable(FOTUFILM_BRIDGE_GRAIN_FROZEN, grainOn);
-    enable(FOTUFILM_BRIDGE_GRAIN_MODEL, grainOn);
-    enable(FOTUFILM_BRIDGE_FILM_GRAIN_SIZE, grainOn && film);
-    enable(FOTUFILM_BRIDGE_FILM_SCAN_SOFTNESS, grainOn && film);
+    enable(FOTUFILM_BRIDGE_GRAIN_MODEL, grainOn && !vogel);
+    enable(FOTUFILM_BRIDGE_FILM_GRAIN_SIZE, grainOn && (vogel || film));
+    enable(FOTUFILM_BRIDGE_FILM_SCAN_SOFTNESS, grainOn && (vogel || film));
     for (int slot = FOTUFILM_BRIDGE_FILM_COLOUR_GRAIN; slot <= FOTUFILM_BRIDGE_FILM_BLUE_LAYER; ++slot)
-        enable(slot, grainOn && film && colourFilm);
-    enable(FOTUFILM_BRIDGE_MOTTLE_OVERRIDE, full && grainOn && clump);
-    enable(FOTUFILM_BRIDGE_MOTTLE_SHARE, full && grainOn && clump &&
+        enable(slot, grainOn && (vogel || film) && colourFilm);
+    enable(FOTUFILM_BRIDGE_MOTTLE_OVERRIDE, full && grainOn && (vogel || clump));
+    enable(FOTUFILM_BRIDGE_MOTTLE_SHARE, full && grainOn && (vogel || clump) &&
            choiceValue(instance->parameters[FOTUFILM_BRIDGE_MOTTLE_OVERRIDE], time) == 1);
     enable(FOTUFILM_BRIDGE_HALATION_SCALE, halo);
     enable(FOTUFILM_BRIDGE_ESTIMATED_HALATION, haloOn);
@@ -1348,10 +1355,8 @@ void updateContextControls(Instance *instance, OfxTime time) {
 
     float parameters[FOTUFILM_BRIDGE_PARAMETER_COUNT] = {};
     readParameters(instance, time, parameters);
-    int engineChoice = 0;
-    if (instance->renderEngine) gParameter->paramGetValueAtTime(instance->renderEngine, time, &engineChoice);
     if (instance->renderStatus) {
-        if (engineChoice == 1) {
+        if (vogel) {
             gParameter->paramSetValue(instance->renderStatus, "Vogel (Metal, Beta)");
         } else {
             gParameter->paramSetValue(instance->renderStatus,
@@ -1359,8 +1364,9 @@ void updateContextControls(Instance *instance, OfxTime time) {
         }
     }
     if (instance->grainStatus) gParameter->paramSetValue(instance->grainStatus,
-        film ? "Film · the stock's crystals on the emulsion"
-             : (full ? "Clump field · custom mottle available" : "Clump field · mottle requires Full"));
+        vogel ? "Physical micro-emulsion · Vogel GPU crystals"
+              : (film ? "Film · the stock's crystals on the emulsion"
+                      : (full ? "Clump field · custom mottle available" : "Clump field · mottle requires Full")));
 }
 
 /// Greys out the controls the chosen span does not read, and says in the status line what the
@@ -2838,7 +2844,7 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         req.couplerScale = parameters[FOTUFILM_BRIDGE_COUPLER_SCALE];
         req.pushPullStops = parameters[FOTUFILM_BRIDGE_PUSH_PULL];
         req.bleachBypass = parameters[FOTUFILM_BRIDGE_BLEACH_BYPASS];
-        req.frameCoverage = parameters[FOTUFILM_BRIDGE_FRAME_COVERAGE];
+        req.frameCoverage = parameters[FOTUFILM_BRIDGE_FRAME_COVERAGE] + 1.0f;
         req.screenGrade = parameters[FOTUFILM_BRIDGE_SCREEN_GRADE];
         req.screenExposureEV = parameters[FOTUFILM_BRIDGE_SCREEN_EXPOSURE];
         req.digitalReference = static_cast<int>(std::lround(parameters[FOTUFILM_BRIDGE_DIGITAL_REFERENCE]));
@@ -2871,7 +2877,6 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         req.lensMetering = static_cast<int>(std::lround(parameters[FOTUFILM_BRIDGE_LENS_METERING]));
         req.mottleOverride = static_cast<int>(std::lround(parameters[FOTUFILM_BRIDGE_MOTTLE_OVERRIDE]));
         req.mottleShare = parameters[FOTUFILM_BRIDGE_MOTTLE_SHARE];
-        req.grainModel = static_cast<int>(std::lround(parameters[FOTUFILM_BRIDGE_GRAIN_MODEL]));
         req.filmGrainSize = parameters[FOTUFILM_BRIDGE_FILM_GRAIN_SIZE];
         req.filmColourGrain = parameters[FOTUFILM_BRIDGE_FILM_COLOUR_GRAIN];
         req.filmLayerScale[0] = parameters[FOTUFILM_BRIDGE_FILM_RED_LAYER];

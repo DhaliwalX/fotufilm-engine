@@ -234,26 +234,19 @@ final class VogelMetalDeveloper: HostDeveloper {
         let (curveShift, curveFog, expiredGrainMult) = Self.curveShiftsAndFog(stock: stock, options: options)
         let safePrintCorrection: Float = isCineonLog ? 0.0 : min(max(Self.finite(options.printCorrection), 0), 1)
 
-        // Extended grain, mottle, and FilmGrain.Look controls.
+        // Extended grain, mottle, and physical micro-emulsion controls (Vogel always runs the physical emulsion model).
         let mottleShareOverride: Float = options.grainMottleShare.map { min(max(Self.finite($0), 0), 0.9) } ?? -1.0
         let mottleRatioOverride: Float = options.grainMottleSizeRatio.map { min(max(Self.finite($0), 1), 8) } ?? 0.0
-        var effGrainScale = safeGrain * expiredGrainMult
-        var grainSizeScale: Float = 1.0
-        var grainLumaCorrOverride: Float = -1.0
-        var grainLayerWeightsScale: (Float, Float, Float) = (1.0, 1.0, 1.0)
-        if options.grainModel == .film {
-            let fgSize = min(max(Self.finite(options.filmGrain.size, fallback: 1.0), 0.5), 4.0)
-            let fgSoft = min(max(Self.finite(options.filmGrain.softness, fallback: 1.0), 0.5), 4.0)
-            let fgColour = min(max(Self.finite(options.filmGrain.colour, fallback: 1.0), 0.0), 1.0)
-            effGrainScale = (safeGrain / fgSize) * expiredGrainMult
-            grainSizeScale = fgSize * fgSoft
-            grainLumaCorrOverride = min(max(1.0 - fgColour, 0.0), 0.999)
-            grainLayerWeightsScale = (
-                max(Self.finite(options.filmGrain.layers.x, fallback: 1.0), 0),
-                max(Self.finite(options.filmGrain.layers.y, fallback: 1.0), 0),
-                max(Self.finite(options.filmGrain.layers.z, fallback: 1.0), 0)
-            )
-        }
+        let effGrainScale = safeGrain * expiredGrainMult
+        let grainSizeScale = min(max(Self.finite(options.filmGrain.size, fallback: 1.0), 0.25), 4.0)
+        let grainSoftness = min(max(Self.finite(options.filmGrain.softness, fallback: 1.0), 0.0), 3.0)
+        let grainColourScale = min(max(Self.finite(options.filmGrain.colour, fallback: 1.0), 0.0), 1.0)
+        let grainLumaCorrOverride: Float = -1.0
+        let grainLayerWeightsScale: (Float, Float, Float) = (
+            max(Self.finite(options.filmGrain.layers.x, fallback: 1.0), 0),
+            max(Self.finite(options.filmGrain.layers.y, fallback: 1.0), 0),
+            max(Self.finite(options.filmGrain.layers.z, fallback: 1.0), 0)
+        )
 
         // Extended halation controls.
         let halationReturnRatio: Float = options.halationReturnRatio.map { min(max(Self.finite($0), 0), 1) } ?? -1.0
@@ -391,6 +384,8 @@ final class VogelMetalDeveloper: HostDeveloper {
             sdesc.grain_size_scale = grainSizeScale
             sdesc.grain_luma_corr_override = grainLumaCorrOverride
             sdesc.grain_layer_weights_scale = grainLayerWeightsScale
+            sdesc.grain_softness = grainSoftness
+            sdesc.grain_colour_scale = grainColourScale
             sdesc.halation_return_ratio = halationReturnRatio
             sdesc.halation_source_colour = halationSourceColour
             sdesc.halation_haze_mm = halationHazeMM
@@ -517,6 +512,8 @@ final class VogelMetalDeveloper: HostDeveloper {
             gdesc.grain_size_scale = grainSizeScale
             gdesc.grain_luma_corr_override = grainLumaCorrOverride
             gdesc.grain_layer_weights_scale = grainLayerWeightsScale
+            gdesc.grain_softness = grainSoftness
+            gdesc.grain_colour_scale = grainColourScale
             gdesc.halation_return_ratio = halationReturnRatio
             gdesc.halation_source_colour = halationSourceColour
             gdesc.halation_haze_mm = halationHazeMM

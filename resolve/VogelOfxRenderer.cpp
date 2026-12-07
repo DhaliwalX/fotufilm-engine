@@ -623,23 +623,20 @@ struct VogelOfxSession::Impl {
         }
         desc.print_correction = isCineonLog ? 0.0f : std::clamp(req.printCorrection, 0.0f, 1.0f);
 
-        // Extended grain, mottle, and FilmGrain.Look controls.
-        float effGrain = std::max(req.grainScale, 0.0f) * expiredGrainMult;
+        // Physical micro-emulsion grain controls (Vogel always runs the physical emulsion model).
+        const float effGrain = std::max(req.grainScale, 0.0f) * expiredGrainMult;
         if (req.mottleOverride != 0) {
             desc.grain_mottle_share_override = std::clamp(req.mottleShare, 0.0f, 0.9f);
             desc.grain_mottle_ratio_override = 8.0f;
         }
-        if (req.grainModel == 1) {
-            const float fgSize = std::clamp(req.filmGrainSize, 0.5f, 4.0f);
-            const float fgSoft = std::clamp(req.filmScanSoftness, 0.5f, 4.0f);
-            const float fgCol  = std::clamp(req.filmColourGrain, 0.0f, 1.0f);
-            effGrain = (std::max(req.grainScale, 0.0f) / fgSize) * expiredGrainMult;
-            desc.grain_size_scale = fgSize * fgSoft;
-            desc.grain_luma_corr_override = std::clamp(1.0f - fgCol, 0.0f, 0.999f);
-            for (int c = 0; c < 3; ++c) desc.grain_layer_weights_scale[c] = std::max(req.filmLayerScale[c], 0.0f);
+        desc.grain_size_scale   = std::clamp(req.filmGrainSize, 0.25f, 4.0f);
+        desc.grain_softness     = std::clamp(req.filmScanSoftness, 0.0f, 3.0f);
+        desc.grain_colour_scale = std::clamp(req.filmColourGrain, 0.0f, 1.0f);
+        for (int c = 0; c < 3; ++c) {
+            desc.grain_layer_weights_scale[c] = std::clamp(req.filmLayerScale[c], 0.0f, 3.0f);
         }
         desc.enable_grain = (effGrain > 0.0f) ? 1 : 0;
-        desc.grain_scale = effGrain;
+        desc.grain_scale  = effGrain;
 
         // Extended halation controls.
         desc.halation_scale = std::max(req.halationScale, 0.0f);

@@ -71,7 +71,9 @@ uint64_t hashSimulateKey(uint64_t scene_tex_id, uint64_t scene_hash, uint64_t st
     h = hashPod(sim.grain_mottle_ratio_override, h);
     h = hashPod(sim.grain_size_scale, h);
     h = hashPod(sim.grain_luma_corr_override, h);
+    h = hashPod(sim.grain_colour_scale, h);
     h = hashPod(sim.grain_layer_weights_scale, h);
+    h = hashPod(sim.grain_softness, h);
     h = hashPod(sim.halation_return_ratio, h);
     h = hashPod(sim.halation_source_colour, h);
     h = hashPod(sim.halation_haze_mm, h);
@@ -255,11 +257,12 @@ MissingGrainVarianceTable computeMissingGrainVariance(const ResolvedFilmStock& s
         float dMax = std::max(stock.material->nominal_dmax[c], 1e-4f);
         for (int b = 0; b < 16; ++b) {
             float d = dMax * (static_cast<float>(b) / 15.0f);
-            float dMod2 = std::max(d, 0.01f);
+            float dMod2 = std::pow(stock.evaluateGranularityModulation(isMono ? 0 : c, d), 2.0f);
             out.var_by_density[c][b] = (s48 * s48) * dMod2 * deltaScale;
         }
         float dMid = std::max(stock.material->nominal_midgrey_d[c], 0.01f);
-        float midSig = std::sqrt((s48 * s48) * dMid * deltaScale);
+        float dMidMod2 = std::pow(stock.evaluateGranularityModulation(isMono ? 0 : c, dMid), 2.0f);
+        float midSig = std::sqrt((s48 * s48) * dMidMod2 * deltaScale);
         maxMidSigma = std::max(maxMidSigma, midSig);
     }
 
@@ -349,10 +352,12 @@ FilmEngineRuntime::FilmEngineRuntime(IGpuDevice& device,
     , pack_(pack)
     , pool_(device, transient_pool_budget_bytes)
     , lut_cache_(device, lut_cache_entries)
+    , grain_engine_(device, 1, 2)
 {}
 
 FilmEngineRuntime::~FilmEngineRuntime() {
     clearDevelopedCache();
+    grain_engine_.clearCache();
 }
 
 void FilmEngineRuntime::clearDevelopedCache() {
@@ -360,6 +365,103 @@ void FilmEngineRuntime::clearDevelopedCache() {
         device_.destroyTexture(cached_dev_.tex);
         cached_dev_ = {};
     }
+}
+
+std::optional<grain::PitchGrainAtlas> FilmEngineRuntime::prepareEmulsionPitchAtlas(
+    const ResolvedFilmStock& stock,
+    const FilmSimulateParams& sim,
+    uint32_t full_w,
+    uint32_t full_h)
+{
+    if (!sim.enable_grain || full_w == 0 || full_h == 0) {
+        return std::nullopt;
+    }
+    const auto gEff = resolveEffectiveGrain(stock, sim);
+    if (gEff.rms_base <= 0.0f) return std::nullopt;
+
+    const float gateW = (sim.gate_width_mm  > 0.0f) ? sim.gate_width_mm  : stock.default_gauge_mm_w;
+    const float gateH = (sim.gate_height_mm > 0.0f) ? sim.gate_height_mm : stock.default_gauge_mm_h;
+
+    std::optional<ResolvedFilmStock> unpushedRef;
+    if (std::abs(sim.push_pull_stops) > 1e-4f) {
+        unpushedRef = pack_.resolveFilmStock(stock.id, 0.0f, sim.preserve_status_a_curves);
+    }
+
+    grain::EmulsionGrainRequest greq{};
+    greq.stock                 = &stock;
+    greq.reference_stock       = unpushedRef ? &(*unpushedRef) : nullptr;
+    greq.extra_fog_d           = sim.curve_fog_d;
+    greq.px_per_mm_x           = static_cast<float>(full_w) / std::max(gateW, 1.0f);
+    greq.px_per_mm_y           = static_cast<float>(full_h) / std::max(gateH, 1.0f);
+    greq.grain_size_scale      = std::clamp(sim.grain_size_scale, 0.25f, 8.0f);
+    greq.grain_softness        = std::clamp(sim.grain_softness, 0.0f, 3.0f);
+    greq.mottle_share          = (sim.grain_mottle_share_override >= 0.0f)
+                                   ? std::clamp(sim.grain_mottle_share_override, 0.0f, 0.9f)
+                                   : 0.0f; // Default: pure physical crystals (stock mottle_share is for legacy Gaussian fallback)
+    greq.mottle_ratio          = gEff.mottle_ratio;
+    greq.include_bleach_silver = (stock.material && stock.material->layout == DensityLayout::ColorCMY_Silver
+                                  && sim.bleach_bypass > 1e-4f);
+    return grain_engine_.preparePitchAtlas(greq);
+}
+
+MissingGrainVarianceTable FilmEngineRuntime::computeMissingGrainVarianceForRuntime(
+    const ResolvedFilmStock& stock,
+    const FilmSimulateParams& sim,
+    uint32_t full_w,
+    uint32_t full_h)
+{
+    MissingGrainVarianceTable out{};
+    if (!sim.enable_grain || !stock.material || stock.grain_rms_48um <= 0.0f) return out;
+    if (sim.export_width_px <= full_w || full_w == 0 || full_h == 0) return out;
+
+    const auto gEff = resolveEffectiveGrain(stock, sim);
+    if (gEff.rms_base <= 0.0f) return out;
+
+    const uint32_t expW = sim.export_width_px;
+    const uint32_t expH = std::max(1u, static_cast<uint32_t>(std::lround(
+        static_cast<double>(full_h) * (static_cast<double>(expW) / static_cast<double>(full_w)))));
+
+    // Fetch export pitch atlas first, then preview pitch atlas (keeps preview MRU in 2-slot pitch LRU).
+    auto expAtlas  = prepareEmulsionPitchAtlas(stock, sim, expW, expH);
+    auto prevAtlas = prepareEmulsionPitchAtlas(stock, sim, full_w, full_h);
+    if (!expAtlas || !prevAtlas) {
+        return computeMissingGrainVariance(stock, sim, full_w, full_h);
+    }
+
+    auto evalAtlasSigma = [](const grain::PitchGrainAtlas& a, uint32_t rec, float net_d) noexcept -> float {
+        const float t = grain::CrystalEmulsion::densityToLevelT(net_d, a.d_max[rec]);
+        const uint32_t k0 = std::min(static_cast<uint32_t>(std::floor(t)), grain::kEmulsionLevels - 2u);
+        const float w = std::clamp(t - static_cast<float>(k0), 0.0f, 1.0f);
+        return (1.0f - w) * a.sigma_full[rec][k0] + w * a.sigma_full[rec][k0 + 1u];
+    };
+
+    out.luma_corr_share = std::clamp(gEff.luma_corr_share, 0.0f, 0.99f);
+    const bool isMono = (stock.material->layout == DensityLayout::MonoSilver);
+    const float globalScale = std::clamp(sim.grain_scale, 0.0f, 3.0f);
+    float maxMidSigma = 0.0f;
+
+    for (int c = 0; c < 3; ++c) {
+        const uint32_t rec = isMono ? 0u : static_cast<uint32_t>(c);
+        const float layerScale = isMono ? 1.0f : std::clamp(sim.grain_layer_weights_scale[c], 0.0f, 3.0f);
+        const float expMul  = globalScale * layerScale * expAtlas->coarse_footprint_scale;
+        const float prevMul = globalScale * layerScale * prevAtlas->coarse_footprint_scale;
+        const float dMax = std::max(stock.material->nominal_dmax[c], 1e-4f);
+
+        for (int b = 0; b < 16; ++b) {
+            const float d = dMax * (static_cast<float>(b) / 15.0f);
+            const float sExp  = evalAtlasSigma(*expAtlas,  rec, d) * expMul;
+            const float sPrev = evalAtlasSigma(*prevAtlas, rec, d) * prevMul;
+            out.var_by_density[c][b] = std::max(sExp * sExp - sPrev * sPrev, 0.0f);
+        }
+        const float dMid = std::max(stock.material->nominal_midgrey_d[c], 0.01f);
+        const float sExpM  = evalAtlasSigma(*expAtlas,  rec, dMid) * expMul;
+        const float sPrevM = evalAtlasSigma(*prevAtlas, rec, dMid) * prevMul;
+        const float midSig = std::sqrt(std::max(sExpM * sExpM - sPrevM * sPrevM, 0.0f));
+        maxMidSigma = std::max(maxMidSigma, midSig);
+    }
+
+    out.active = (maxMidSigma >= 0.015f);
+    return out;
 }
 
 GpuRenderPipelineHandle FilmEngineRuntime::getOrCreateRenderPipeline(const std::string& fs_stem,
@@ -385,18 +487,20 @@ bool FilmEngineRuntime::prewarmPipelines(bool fail_on_archive_miss) {
     pso_blur_            = device_.createComputePipeline("separable_blur",            "separableBlur",           fail_on_archive_miss);
     pso_blur_h16_        = device_.createComputePipeline("separable_blur_h16",        "separableBlurH16",        fail_on_archive_miss);
     pso_blur_v16_        = device_.createComputePipeline("separable_blur_v16",        "separableBlurV16",        fail_on_archive_miss);
-    pso_dev_pre_dir_     = device_.createComputePipeline("develop_pre_dir",           "developPreDir",           fail_on_archive_miss);
-    pso_dev_u16_         = device_.createComputePipeline("develop_finalize_u16",      "developFinalizeU16",      fail_on_archive_miss);
-    pso_dev_mono_        = device_.createComputePipeline("develop_finalize_mono_r32f","developFinalizeMonoR32F", fail_on_archive_miss);
+    pso_dev_pre_dir_       = device_.createComputePipeline("develop_pre_dir",                    "developPreDir",                   fail_on_archive_miss);
+    pso_dev_emulsion_u16_  = device_.createComputePipeline("develop_finalize_emulsion_u16",       "developFinalizeEmulsionU16",      fail_on_archive_miss);
+    pso_dev_emulsion_mono_ = device_.createComputePipeline("develop_finalize_emulsion_mono_r32f", "developFinalizeEmulsionMonoR32F", fail_on_archive_miss);
     pso_dv_linear_       = device_.createComputePipeline("direct_view_to_linear",     "directViewToLinear",      fail_on_archive_miss);
     pso_dv_mono_linear_  = device_.createComputePipeline("direct_view_mono_to_linear","directViewMonoToLinear",  fail_on_archive_miss);
     pso_dig_linear_      = device_.createComputePipeline("digital_to_linear",         "digitalToLinear",         fail_on_archive_miss);
     pso_dig_mono_linear_ = device_.createComputePipeline("digital_mono_to_linear",    "digitalMonoToLinear",     fail_on_archive_miss);
     pso_effects_         = device_.createComputePipeline("output_effects",            "outputEffects",           fail_on_archive_miss);
 
-    bool ok = pso_upstream_expose_.valid() && pso_downsample_.valid() && pso_blur_.valid() &&
+    bool ok = grain_engine_.prewarmPipelines(fail_on_archive_miss) &&
+              pso_upstream_expose_.valid() && pso_downsample_.valid() && pso_blur_.valid() &&
               pso_blur_h16_.valid() && pso_blur_v16_.valid() &&
-              pso_dev_pre_dir_.valid() && pso_dev_u16_.valid() && pso_dev_mono_.valid() &&
+              pso_dev_pre_dir_.valid() &&
+              pso_dev_emulsion_u16_.valid() && pso_dev_emulsion_mono_.valid() &&
               pso_dv_linear_.valid() && pso_dv_mono_linear_.valid() &&
               pso_dig_linear_.valid() && pso_dig_mono_linear_.valid() && pso_effects_.valid();
 
@@ -605,10 +709,27 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
     const auto grainEff = resolveEffectiveGrain(stock, sim);
     float haloW[4] = {haloEff.weights_rgb[0], haloEff.weights_rgb[1], haloEff.weights_rgb[2], 0.0f};
 
+    std::optional<grain::PitchGrainAtlas> pitchAtlas;
+    const bool grainActive = sim.enable_grain && grainEff.rms_base > 0.0f;
+    if (grainActive) {
+        pitchAtlas = prepareEmulsionPitchAtlas(stock, sim, full_w, full_h);
+    }
+    const bool applyGrain = grainActive && pitchAtlas.has_value() && pitchAtlas->valid();
+    if (!applyGrain) {
+        pitchAtlas = grain_engine_.dummyPitchAtlas();
+    }
+    if (!pitchAtlas || !pitchAtlas->valid()) {
+        device_.destroyBuffer(bufHd);
+        device_.destroyBuffer(uboUp);
+        device_.destroyBuffer(uboMtfH);
+        device_.destroyBuffer(uboMtfV);
+        return false;
+    }
+
     bool ok = false;
     DispatchStats st{};
     if (isMono) {
-        DevelopFinalizeMonoParamsGPU mp{};
+        DevelopFinalizeEmulsionMonoParamsGPU mp{};
         mp.out_width    = tile.out_w;
         mp.out_height   = tile.out_h;
         mp.full_width   = full_w;
@@ -624,14 +745,6 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
         mp.logh_min     = logHMin;
         mp.logh_max     = logHMax;
         mp.halo_weight  = haloEff.mono_weight;
-        mp.grain_sigma48 = grainEff.rms_base;
-        mp.grain_geom[0] = pxPerMMX;
-        mp.grain_geom[1] = pxPerMMY;
-        mp.grain_geom[2] = grainEff.clump_radius_mm;
-        mp.grain_geom[3] = (grainEff.rms_base > 0.0f) ? 1.0f : 0.0f;
-        mp.grain_mottle[0] = grainEff.mottle_share;
-        mp.grain_mottle[1] = grainEff.mottle_ratio;
-        mp.grain_mottle[2] = 0.5f;
         mp.dst_offset_x = dst_offset_x;
         mp.dst_offset_y = dst_offset_y;
         for (int i = 0; i < 4; ++i) mp.carrier_rect[i] = sim.carrier_rect_px[i];
@@ -639,7 +752,23 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
         mp.carrier_geom[1] = sim.carrier_shadow_radius_px;
         mp.carrier_geom[2] = std::max(sim.carrier_filing_depth_px, 0.0f);
         mp.carrier_geom[3] = std::max(sim.carrier_filing_cell_px, 1.0f);
-        auto uboMono = uploadUniform(device_, mp, "DevMonoUBO");
+        mp.grain.d_max_and_scale[0]        = pitchAtlas->d_max[0];
+        mp.grain.d_max_and_scale[1]        = pitchAtlas->d_max[0];
+        mp.grain.d_max_and_scale[2]        = pitchAtlas->d_max[0];
+        mp.grain.d_max_and_scale[3]        = applyGrain ? std::clamp(sim.grain_scale, 0.0f, 3.0f) : 0.0f;
+        mp.grain.geom[0]                   = pxPerMMX;
+        mp.grain.geom[1]                   = pxPerMMY;
+        mp.grain.geom[2]                   = std::clamp(sim.grain_size_scale, 0.25f, 8.0f);
+        mp.grain.geom[3]                   = 0.0f;
+        mp.grain.layer_scale_and_coarse[0] = 1.0f;
+        mp.grain.layer_scale_and_coarse[1] = 1.0f;
+        mp.grain.layer_scale_and_coarse[2] = 1.0f;
+        mp.grain.layer_scale_and_coarse[3] = pitchAtlas->coarse_footprint_scale;
+        mp.grain.flags[0]                  = applyGrain ? 1u : 0u;
+        mp.grain.flags[1]                  = pitchAtlas->isotropic_rot ? 1u : 0u;
+        mp.grain.flags[2]                  = sim.frame_seed;
+        mp.grain.flags[3]                  = 0u;
+        auto uboMono = uploadUniform(device_, mp, "DevEmulsionMonoUBO");
 
         ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
             BufferBinding bUp[1] = {{uboUp, 0}};
@@ -657,9 +786,10 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
                 mtfSrc = mtfOut.handle();
             }
 
-            BufferBinding bM[2] = {{uboMono, 0}, {bufHd, 0}};
-            TextureBinding tM[3] = {{mtfSrc}, {global_halo_tex}, {out_developed_tex}};
-            enc.dispatchCompute(pso_dev_mono_, {bM, tM, {}}, tile.out_w, tile.out_h, 1, 16, 16, 1);
+            BufferBinding bM[3]  = {{uboMono, 0}, {bufHd, 0}, {pitchAtlas->table_buf, 0}};
+            TextureBinding tM[4] = {{mtfSrc}, {global_halo_tex}, {pitchAtlas->atlas_tex}, {out_developed_tex}};
+            SamplerBinding sM[1] = {{pitchAtlas->sampler}};
+            enc.dispatchCompute(pso_dev_emulsion_mono_, {bM, tM, sM}, tile.out_w, tile.out_h, 1, 8, 8, 1);
         }, &st);
         device_.destroyBuffer(uboMono);
     } else {
@@ -718,13 +848,7 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
         auto uboDirH = uploadUniform(device_, bDirH, "DirH");
         auto uboDirV = uploadUniform(device_, bDirV, "DirV");
 
-        float rho = grainEff.luma_corr_share;
-        float wR = grainEff.layer_weights[0];
-        float wG = grainEff.layer_weights[1];
-        float wB = grainEff.layer_weights[2];
-        float rmsBase = grainEff.rms_base;
-
-        DevelopFinalizeU16ParamsGPU fp{};
+        DevelopFinalizeEmulsionU16ParamsGPU fp{};
         fp.out_width    = tile.out_w;
         fp.out_height   = tile.out_h;
         fp.full_width   = full_w;
@@ -750,17 +874,6 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
             std::memcpy(fp.dir_row1, dirEff.row1, sizeof(fp.dir_row1));
             std::memcpy(fp.dir_row2, dirEff.row2, sizeof(fp.dir_row2));
         }
-        fp.grain_sigma48[0] = rmsBase * wR;
-        fp.grain_sigma48[1] = rmsBase * wG;
-        fp.grain_sigma48[2] = rmsBase * wB;
-        fp.grain_sigma48[3] = (rmsBase > 0.0f) ? 1.0f : 0.0f;
-        fp.grain_geom[0]    = pxPerMMX;
-        fp.grain_geom[1]    = pxPerMMY;
-        fp.grain_geom[2]    = grainEff.clump_radius_mm;
-        fp.grain_geom[3]    = rho;
-        fp.grain_mottle[0]  = grainEff.mottle_share;
-        fp.grain_mottle[1]  = grainEff.mottle_ratio;
-        fp.grain_mottle[2]  = 0.5f;
         fp.dst_offset_x     = dst_offset_x;
         fp.dst_offset_y     = dst_offset_y;
         for (int i = 0; i < 4; ++i) fp.carrier_rect[i] = sim.carrier_rect_px[i];
@@ -768,7 +881,23 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
         fp.carrier_geom[1]  = sim.carrier_shadow_radius_px;
         fp.carrier_geom[2]  = std::max(sim.carrier_filing_depth_px, 0.0f);
         fp.carrier_geom[3]  = std::max(sim.carrier_filing_cell_px, 1.0f);
-        auto uboFin = uploadUniform(device_, fp, "DevFinUBO");
+        fp.grain.d_max_and_scale[0]        = pitchAtlas->d_max[0];
+        fp.grain.d_max_and_scale[1]        = pitchAtlas->d_max[1];
+        fp.grain.d_max_and_scale[2]        = pitchAtlas->d_max[2];
+        fp.grain.d_max_and_scale[3]        = applyGrain ? std::clamp(sim.grain_scale, 0.0f, 3.0f) : 0.0f;
+        fp.grain.geom[0]                   = pxPerMMX;
+        fp.grain.geom[1]                   = pxPerMMY;
+        fp.grain.geom[2]                   = std::clamp(sim.grain_size_scale, 0.25f, 8.0f);
+        fp.grain.geom[3]                   = grainEff.luma_corr_share;
+        fp.grain.layer_scale_and_coarse[0] = std::clamp(sim.grain_layer_weights_scale[0], 0.0f, 3.0f);
+        fp.grain.layer_scale_and_coarse[1] = std::clamp(sim.grain_layer_weights_scale[1], 0.0f, 3.0f);
+        fp.grain.layer_scale_and_coarse[2] = std::clamp(sim.grain_layer_weights_scale[2], 0.0f, 3.0f);
+        fp.grain.layer_scale_and_coarse[3] = pitchAtlas->coarse_footprint_scale;
+        fp.grain.flags[0]                  = applyGrain ? 1u : 0u;
+        fp.grain.flags[1]                  = pitchAtlas->isotropic_rot ? 1u : 0u;
+        fp.grain.flags[2]                  = sim.frame_seed;
+        fp.grain.flags[3]                  = (applyGrain && pitchAtlas->has_bleach_silver) ? 1u : 0u;
+        GpuBufferHandle uboFin = uploadUniform(device_, fp, "DevEmulsionFinUBO");
 
         ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
             BufferBinding bUp[1] = {{uboUp, 0}};
@@ -801,9 +930,10 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
                 dirSrc = preDir.handle();
             }
 
-            BufferBinding bF[2] = {{uboFin, 0}, {bufHd, 0}};
-            TextureBinding tF[4] = {{mtfSrc}, {global_halo_tex}, {dirSrc}, {out_developed_tex}};
-            enc.dispatchCompute(pso_dev_u16_, {bF, tF, {}}, tile.out_w, tile.out_h, 1, 16, 16, 1);
+            BufferBinding bF[3]  = {{uboFin, 0}, {bufHd, 0}, {pitchAtlas->table_buf, 0}};
+            TextureBinding tF[5] = {{mtfSrc}, {global_halo_tex}, {dirSrc}, {pitchAtlas->atlas_tex}, {out_developed_tex}};
+            SamplerBinding sF[1] = {{pitchAtlas->sampler}};
+            enc.dispatchCompute(pso_dev_emulsion_u16_, {bF, tF, sF}, tile.out_w, tile.out_h, 1, 8, 8, 1);
         }, &st);
 
         device_.destroyBuffer(uboPreDir);
@@ -1279,6 +1409,21 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
         clearDevelopedCache();
         pool_.purge();
     }
+
+    // Prepare physical micro-emulsion 3D pitch grain atlas BEFORE allocating large frame scratch textures
+    // so synthesis scratch memory never overlaps with frame buffers in VRAM!
+    const auto grainEffPre = resolveEffectiveGrain(*stockOpt, req.simulate);
+    std::optional<grain::PitchGrainAtlas> pitchAtlas;
+    const bool grainActive = req.simulate.enable_grain && grainEffPre.rms_base > 0.0f;
+    if (grainActive) {
+        pitchAtlas = prepareEmulsionPitchAtlas(*stockOpt, req.simulate, sd.width, sd.height);
+    }
+    const bool applyGrain = grainActive && pitchAtlas.has_value() && pitchAtlas->valid();
+    if (!applyGrain) {
+        pitchAtlas = grain_engine_.dummyPitchAtlas();
+    }
+    if (!pitchAtlas || !pitchAtlas->valid()) return res;
+
     TextureDesc dd{};
     dd.width  = effRoi.w;
     dd.height = effRoi.h;
@@ -1482,41 +1627,50 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
             }
 
             if (isMono) {
-                DevelopFinalizeMonoParamsGPU mp{};
-                mp.out_width    = tile.out_w;
-                mp.out_height   = tile.out_h;
-                mp.full_width   = sd.width;
-                mp.full_height  = sd.height;
-                mp.roi_x        = tile.out_x;
-                mp.roi_y        = tile.out_y;
-                mp.apron_x      = tile.apron_x;
-                mp.apron_y      = tile.apron_y;
-                mp.halo_width   = hW;
-                mp.halo_height  = hH;
-                mp.curve_n      = 256u;
-                mp.frame_seed   = req.simulate.frame_seed;
-                mp.logh_min     = logHMin;
-                mp.logh_max     = logHMax;
-                mp.halo_weight  = haloEff.mono_weight;
-                mp.grain_sigma48 = grainEff.rms_base;
-                mp.grain_geom[0] = pxPerMMX;
-                mp.grain_geom[1] = pxPerMMY;
-                mp.grain_geom[2] = grainEff.clump_radius_mm;
-                mp.grain_geom[3] = (grainEff.rms_base > 0.0f) ? 1.0f : 0.0f;
-                mp.grain_mottle[0] = grainEff.mottle_share;
-                mp.grain_mottle[1] = grainEff.mottle_ratio;
-                mp.grain_mottle[2] = 0.5f;
-                mp.dst_offset_x = dstOffX;
-                mp.dst_offset_y = dstOffY;
-                for (int i = 0; i < 4; ++i) mp.carrier_rect[i] = req.simulate.carrier_rect_px[i];
-                mp.carrier_geom[0] = std::max(req.simulate.carrier_corner_px, 0.0f);
-                mp.carrier_geom[1] = req.simulate.carrier_shadow_radius_px;
-                mp.carrier_geom[2] = std::max(req.simulate.carrier_filing_depth_px, 0.0f);
-                mp.carrier_geom[3] = std::max(req.simulate.carrier_filing_cell_px, 1.0f);
+                DevelopFinalizeEmulsionMonoParamsGPU mp{};
+                    mp.out_width    = tile.out_w;
+                    mp.out_height   = tile.out_h;
+                    mp.full_width   = sd.width;
+                    mp.full_height  = sd.height;
+                    mp.roi_x        = tile.out_x;
+                    mp.roi_y        = tile.out_y;
+                    mp.apron_x      = tile.apron_x;
+                    mp.apron_y      = tile.apron_y;
+                    mp.halo_width   = hW;
+                    mp.halo_height  = hH;
+                    mp.curve_n      = 256u;
+                    mp.frame_seed   = req.simulate.frame_seed;
+                    mp.logh_min     = logHMin;
+                    mp.logh_max     = logHMax;
+                    mp.halo_weight  = haloEff.mono_weight;
+                    mp.dst_offset_x = dstOffX;
+                    mp.dst_offset_y = dstOffY;
+                    for (int i = 0; i < 4; ++i) mp.carrier_rect[i] = req.simulate.carrier_rect_px[i];
+                    mp.carrier_geom[0] = std::max(req.simulate.carrier_corner_px, 0.0f);
+                    mp.carrier_geom[1] = req.simulate.carrier_shadow_radius_px;
+                    mp.carrier_geom[2] = std::max(req.simulate.carrier_filing_depth_px, 0.0f);
+                    mp.carrier_geom[3] = std::max(req.simulate.carrier_filing_cell_px, 1.0f);
+                    mp.grain.d_max_and_scale[0]        = pitchAtlas->d_max[0];
+                    mp.grain.d_max_and_scale[1]        = pitchAtlas->d_max[0];
+                    mp.grain.d_max_and_scale[2]        = pitchAtlas->d_max[0];
+                    mp.grain.d_max_and_scale[3]        = applyGrain ? std::clamp(req.simulate.grain_scale, 0.0f, 3.0f) : 0.0f;
+                    mp.grain.geom[0]                   = pxPerMMX;
+                    mp.grain.geom[1]                   = pxPerMMY;
+                    mp.grain.geom[2]                   = std::clamp(req.simulate.grain_size_scale, 0.25f, 8.0f);
+                    mp.grain.geom[3]                   = 0.0f;
+                    mp.grain.layer_scale_and_coarse[0] = 1.0f;
+                    mp.grain.layer_scale_and_coarse[1] = 1.0f;
+                    mp.grain.layer_scale_and_coarse[2] = 1.0f;
+                    mp.grain.layer_scale_and_coarse[3] = pitchAtlas->coarse_footprint_scale;
+                    mp.grain.flags[0]                  = applyGrain ? 1u : 0u;
+                    mp.grain.flags[1]                  = pitchAtlas->isotropic_rot ? 1u : 0u;
+                    mp.grain.flags[2]                  = req.simulate.frame_seed;
+                    mp.grain.flags[3]                  = 0u;
 
-                BufferBinding bM[2] = {BufferBinding::inlineBytes(&mp, sizeof(mp)), hdBind};
-                TextureBinding tM[3] = {{mtfSrc}, {haloOut.handle()}, {devTex}};
-                enc.dispatchCompute(pso_dev_mono_, {bM, tM, {}}, tile.out_w, tile.out_h, 1, 16, 16, 1);
+                    BufferBinding bM[3]  = {BufferBinding::inlineBytes(&mp, sizeof(mp)), hdBind, {pitchAtlas->table_buf, 0}};
+                    TextureBinding tM[4] = {{mtfSrc}, {haloOut.handle()}, {pitchAtlas->atlas_tex}, {devTex}};
+                    SamplerBinding sM[1] = {{pitchAtlas->sampler}};
+                    enc.dispatchCompute(pso_dev_emulsion_mono_, {bM, tM, sM}, tile.out_w, tile.out_h, 1, 8, 8, 1);
             } else {
                 DevelopPreDirParamsGPU pdp{};
                 pdp.width         = tile.work_w;
@@ -1553,7 +1707,7 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
                     dirSrc = preDir.handle();
                 }
 
-                DevelopFinalizeU16ParamsGPU fp{};
+                DevelopFinalizeEmulsionU16ParamsGPU fp{};
                 fp.out_width    = tile.out_w;
                 fp.out_height   = tile.out_h;
                 fp.full_width   = sd.width;
@@ -1579,17 +1733,6 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
                     std::memcpy(fp.dir_row1, dirEff.row1, sizeof(fp.dir_row1));
                     std::memcpy(fp.dir_row2, dirEff.row2, sizeof(fp.dir_row2));
                 }
-                fp.grain_sigma48[0] = grainEff.rms_base * grainEff.layer_weights[0];
-                fp.grain_sigma48[1] = grainEff.rms_base * grainEff.layer_weights[1];
-                fp.grain_sigma48[2] = grainEff.rms_base * grainEff.layer_weights[2];
-                fp.grain_sigma48[3] = (grainEff.rms_base > 0.0f) ? 1.0f : 0.0f;
-                fp.grain_geom[0]    = pxPerMMX;
-                fp.grain_geom[1]    = pxPerMMY;
-                fp.grain_geom[2]    = grainEff.clump_radius_mm;
-                fp.grain_geom[3]    = grainEff.luma_corr_share;
-                fp.grain_mottle[0]  = grainEff.mottle_share;
-                fp.grain_mottle[1]  = grainEff.mottle_ratio;
-                fp.grain_mottle[2]  = 0.5f;
                 fp.dst_offset_x     = dstOffX;
                 fp.dst_offset_y     = dstOffY;
                 for (int i = 0; i < 4; ++i) fp.carrier_rect[i] = req.simulate.carrier_rect_px[i];
@@ -1597,10 +1740,27 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
                 fp.carrier_geom[1]  = req.simulate.carrier_shadow_radius_px;
                 fp.carrier_geom[2]  = std::max(req.simulate.carrier_filing_depth_px, 0.0f);
                 fp.carrier_geom[3]  = std::max(req.simulate.carrier_filing_cell_px, 1.0f);
+                fp.grain.d_max_and_scale[0]        = pitchAtlas->d_max[0];
+                fp.grain.d_max_and_scale[1]        = pitchAtlas->d_max[1];
+                fp.grain.d_max_and_scale[2]        = pitchAtlas->d_max[2];
+                fp.grain.d_max_and_scale[3]        = applyGrain ? std::clamp(req.simulate.grain_scale, 0.0f, 3.0f) : 0.0f;
+                fp.grain.geom[0]                   = pxPerMMX;
+                fp.grain.geom[1]                   = pxPerMMY;
+                fp.grain.geom[2]                   = std::clamp(req.simulate.grain_size_scale, 0.25f, 8.0f);
+                fp.grain.geom[3]                   = grainEff.luma_corr_share;
+                fp.grain.layer_scale_and_coarse[0] = std::clamp(req.simulate.grain_layer_weights_scale[0], 0.0f, 3.0f);
+                fp.grain.layer_scale_and_coarse[1] = std::clamp(req.simulate.grain_layer_weights_scale[1], 0.0f, 3.0f);
+                fp.grain.layer_scale_and_coarse[2] = std::clamp(req.simulate.grain_layer_weights_scale[2], 0.0f, 3.0f);
+                fp.grain.layer_scale_and_coarse[3] = pitchAtlas->coarse_footprint_scale;
+                fp.grain.flags[0]                  = applyGrain ? 1u : 0u;
+                fp.grain.flags[1]                  = pitchAtlas->isotropic_rot ? 1u : 0u;
+                fp.grain.flags[2]                  = req.simulate.frame_seed;
+                fp.grain.flags[3]                  = (applyGrain && pitchAtlas->has_bleach_silver) ? 1u : 0u;
 
-                BufferBinding bF[2] = {BufferBinding::inlineBytes(&fp, sizeof(fp)), hdBind};
-                TextureBinding tF[4] = {{mtfSrc}, {haloOut.handle()}, {dirSrc}, {devTex}};
-                enc.dispatchCompute(pso_dev_u16_, {bF, tF, {}}, tile.out_w, tile.out_h, 1, 16, 16, 1);
+                BufferBinding bF[3]  = {BufferBinding::inlineBytes(&fp, sizeof(fp)), hdBind, {pitchAtlas->table_buf, 0}};
+                TextureBinding tF[5] = {{mtfSrc}, {haloOut.handle()}, {dirSrc}, {pitchAtlas->atlas_tex}, {devTex}};
+                SamplerBinding sF[1] = {{pitchAtlas->sampler}};
+                enc.dispatchCompute(pso_dev_emulsion_u16_, {bF, tF, sF}, tile.out_w, tile.out_h, 1, 8, 8, 1);
             }
         }
     }, &st);
@@ -1630,7 +1790,7 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
     df.exposure_ref          = ExposureReference::KnownCalibrated;
     df.frame_seed            = req.simulate.frame_seed;
     df.graph_hash            = devKey;
-    df.missing_grain_var     = computeMissingGrainVariance(*stockOpt, req.simulate, sd.width, sd.height);
+    df.missing_grain_var     = computeMissingGrainVarianceForRuntime(*stockOpt, req.simulate, sd.width, sd.height);
 
     res.ok = true;
     res.develop_gpu_ms = st.gpu_ms;
@@ -1721,6 +1881,12 @@ bool FilmEngineRuntime::renderTiled(const RenderRequest& base_req,
     clearDevelopedCache();
     pool_.purge();
 
+    // Warm physical emulsion pitch atlas ONCE before building global halation pyramid & tiles so
+    // synthesis scratch never overlaps with tile buffers in VRAM!
+    if (base_req.simulate.enable_grain) {
+        (void)prepareEmulsionPitchAtlas(*stockOpt, base_req.simulate, sd.width, sd.height);
+    }
+
     double haloMs = 0.0;
     auto haloLease = buildGlobalHalationPyramid(*stockOpt, base_req.simulate, base_req.scene_tex, expLut, haloMs);
     if (!haloLease.valid()) return false;
@@ -1741,7 +1907,7 @@ bool FilmEngineRuntime::renderTiled(const RenderRequest& base_req,
     uint32_t effMaxTile = std::min(max_tile_edge, (fxApron > 0u) ? 896u : 1024u);
     auto tiles = computeTilePlan(sd.width, sd.height, effRoi, effMaxTile, simApron);
     const bool isMono = (stockOpt->material->layout == DensityLayout::MonoSilver);
-    const MissingGrainVarianceTable missVar = computeMissingGrainVariance(*stockOpt, base_req.simulate, sd.width, sd.height);
+    const MissingGrainVarianceTable missVar = computeMissingGrainVarianceForRuntime(*stockOpt, base_req.simulate, sd.width, sd.height);
 
     // Precompute single uniform padded scratch dimensions so non-1024-multiple frames reuse ONE scratch set!
     uint32_t scratchW = 0u, scratchH = 0u;
