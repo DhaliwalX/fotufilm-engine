@@ -278,9 +278,19 @@ inline Developed build_develop(Backend &b, const Inputs &in, Var x, Var y, Var c
         return preserve_windowed_fma ? Expr((in.features & mask) != 0) : Expr();
     };
 
+    const int max_donors = use_donor ? (in.extra_donor_lut && !in.record_in ? 3 : 1) : 0;
     Func curves;
+    // With a donor layer the donor curves follow the film's in the same table (layer 3 + m), so
+    // a kernel that develops both reads one table.
+    int donor_table_layer = 0;
     if (b.tabulated_curves()) {
-        curves = film_curve_table(configuration, name("curve_table"), b.device(), approximate);
+        if (use_donor) {
+            curves = film_and_donor_curve_table(configuration, max_donors, name("curve_table"),
+                                                b.device(), approximate);
+            donor_table_layer = 3;
+        } else {
+            curves = film_curve_table(configuration, name("curve_table"), b.device(), approximate);
+        }
     }
     auto film_curve = [&](Expr channel, Expr log_exposure) {
         return b.film_curve(configuration, curves, channel, log_exposure);
@@ -489,15 +499,15 @@ inline Developed build_develop(Backend &b, const Inputs &in, Var x, Var y, Var c
 
     Func effective_log = log_exposure;
     Expr adjacency_residual = 0.0f;
-    const int max_donors = use_donor ? (in.extra_donor_lut && !in.record_in ? 3 : 1) : 0;
     Expr forward_model = configuration(FOTUFILM_CONFIG_COUPLER_MODEL) > 0.5f;
     Func log_view;
-    Func donor_curve_tbl;
+    Func donor_curve_tbl = curves;
     Func donor_log_view;
     Func donor_released(name("donor_released"));
     Func donor_pointwise = donor_released;
     auto donor_curve_at = [&](Expr donor_index, Expr log_exp) {
-        return b.donor_curve(configuration, donor_curve_tbl, donor_index, log_exp);
+        return b.donor_curve(configuration, donor_curve_tbl, donor_index + donor_table_layer,
+                             log_exp);
     };
     if (use_couplers || use_adjacency || use_donor) {
         const bool fuse_log_released = !in.runtime_gates && (use_couplers || use_donor)
@@ -512,10 +522,6 @@ inline Developed build_develop(Backend &b, const Inputs &in, Var x, Var y, Var c
 
         Func donor_diffused;
         if (use_donor) {
-            if (b.tabulated_curves()) {
-                donor_curve_tbl = donor_curve_table(
-                    configuration, max_donors, name("donor_curve"), b.device(), approximate);
-            }
             Expr donor_count = Halide::clamp(
                 Halide::cast<int32_t>(configuration(FOTUFILM_CONFIG_DONOR_COUNT)), 0, max_donors);
             auto gate_ratio = [&](int m) -> Expr {
