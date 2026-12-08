@@ -208,7 +208,9 @@ enum ParamSlot : uint32_t {
     SLOT_SCENE_SHADOWS = 101,
     SLOT_SCENE_SAT_OFFSET = 102,
     SLOT_SCENE_VIBRANCE = 103,
-    SLOT_COUNT = 104,
+    SLOT_VC_MAGENTA = 104,
+    SLOT_VC_YELLOW = 105,
+    SLOT_COUNT = 106,
 };
 
 struct VogelWasmEngine {
@@ -324,21 +326,38 @@ void* vogel_create(const uint8_t* pack_data, uint32_t pack_len) {
 }
 
 EMSCRIPTEN_KEEPALIVE
+int vogel_load_reflectance_prior(void* handle, const uint8_t* data, uint32_t len) {
+    vogel_js_clear_gpu_error();
+    g_wasm_error.clear();
+    auto* eng = static_cast<VogelWasmEngine*>(handle);
+    if (!eng || !eng->ctx || !data || len == 0) {
+        g_wasm_error = "vogel_load_reflectance_prior: invalid arguments";
+        return 0;
+    }
+    if (ff_context_load_reflectance_prior_memory(eng->ctx, data, len) != FF_OK) {
+        captureError("ff_context_load_reflectance_prior_memory failed");
+        return 0;
+    }
+    return 1;
+}
+
+EMSCRIPTEN_KEEPALIVE
 void vogel_destroy(void* handle) {
     delete static_cast<VogelWasmEngine*>(handle);
 }
 
 EMSCRIPTEN_KEEPALIVE
-int vogel_stock_query(void* handle, const char* stock_id, int32_t* out_info4) {
+int vogel_stock_query(void* handle, const char* stock_id, int32_t* out_info5) {
     auto* eng = static_cast<VogelWasmEngine*>(handle);
     if (!eng || !eng->pack_view || !stock_id) return 0;
     auto sOpt = eng->pack_view->resolveFilmStock(stock_id, 0.0f);
     if (!sOpt || !sOpt->material) return 0;
-    if (out_info4) {
-        out_info4[0] = (sOpt->material->polarity == film::core::FilmPolarity::Positive) ? 1 : 0;
-        out_info4[1] = (sOpt->material->layout == film::core::DensityLayout::MonoSilver) ? 1 : 0;
-        out_info4[2] = static_cast<int32_t>(std::lround(sOpt->default_gauge_mm_w * 100.0f));
-        out_info4[3] = static_cast<int32_t>(std::lround(sOpt->default_gauge_mm_h * 100.0f));
+    if (out_info5) {
+        out_info5[0] = (sOpt->material->polarity == film::core::FilmPolarity::Positive) ? 1 : 0;
+        out_info5[1] = (sOpt->material->layout == film::core::DensityLayout::MonoSilver) ? 1 : 0;
+        out_info5[2] = static_cast<int32_t>(std::lround(sOpt->default_gauge_mm_w * 100.0f));
+        out_info5[3] = static_cast<int32_t>(std::lround(sOpt->default_gauge_mm_h * 100.0f));
+        out_info5[4] = static_cast<int32_t>(std::lround(sOpt->reference_illuminant_kelvin));
     }
     return 1;
 }
@@ -356,6 +375,14 @@ int vogel_has_paper(void* handle, const char* paper_id) {
     if (!eng || !eng->pack_view || !paper_id) return 0;
     auto p = eng->pack_view->resolveReflectionPaper(paper_id);
     return (p && !p->is_monochrome && !p->components.empty()) ? 1 : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
+int vogel_has_vc_paper(void* handle, const char* paper_id) {
+    auto* eng = static_cast<VogelWasmEngine*>(handle);
+    if (!eng || !eng->pack_view || !paper_id) return 0;
+    auto p = eng->pack_view->resolveReflectionPaper(paper_id);
+    return (p && p->is_monochrome && !p->components.empty()) ? 1 : 0;
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -573,6 +600,8 @@ void vogel_desc_apply_slots(void* handle, const double* s, uint32_t count) {
     d.scene_shadows               = f(SLOT_SCENE_SHADOWS);
     d.scene_saturation_offset     = f(SLOT_SCENE_SAT_OFFSET);
     d.scene_vibrance              = f(SLOT_SCENE_VIBRANCE);
+    d.vc_magenta                  = f(SLOT_VC_MAGENTA);
+    d.vc_yellow                   = f(SLOT_VC_YELLOW);
 }
 
 EMSCRIPTEN_KEEPALIVE

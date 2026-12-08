@@ -121,13 +121,16 @@ const SLOT = {
   SCENE_SHADOWS: 101,
   SCENE_SAT_OFFSET: 102,
   SCENE_VIBRANCE: 103,
-  COUNT: 104,
+  VC_MAGENTA: 104,
+  VC_YELLOW: 105,
+  COUNT: 106,
 };
 
 const MEDIUM_DIRECT = 0;
 const MEDIUM_DIGITAL = 1;
 const MEDIUM_PRINT = 2;
 const MEDIUM_PAPER_COLOR = 3;
+const MEDIUM_PAPER_VC = 4;
 
 const CINE_NEGATIVES = new Set([
   "vision500t",
@@ -293,18 +296,22 @@ export class VogelWebGpuDeveloper {
     try {
       const mjsUrl = baseUrlFn("vogel/vogel.mjs");
       const packUrl = baseUrlFn("vogel/full_catalog.ffpack");
+      const priorUrl = baseUrlFn("vogel/rec2020-reflectance-prior.coeff");
       const manifestUrl = baseUrlFn("vogel/shaders/manifest.json");
 
-      const [createModule, packResp, manifestResp] = await Promise.all([
+      const [createModule, packResp, priorResp, manifestResp] = await Promise.all([
         import(/* @vite-ignore */ mjsUrl).then((m) => m.default),
         fetch(packUrl),
+        fetch(priorUrl),
         fetch(manifestUrl),
       ]);
       if (!packResp.ok) throw new Error(`HTTP ${packResp.status} loading ${packUrl}`);
+      if (!priorResp.ok) throw new Error(`HTTP ${priorResp.status} loading ${priorUrl}`);
       if (!manifestResp.ok) throw new Error(`HTTP ${manifestResp.status} loading ${manifestUrl}`);
 
-      const [packBytes, manifest, mod] = await Promise.all([
+      const [packBytes, priorBytes, manifest, mod] = await Promise.all([
         packResp.arrayBuffer().then((ab) => new Uint8Array(ab)),
+        priorResp.arrayBuffer().then((ab) => new Uint8Array(ab)),
         manifestResp.json(),
         createModule({ locateFile: (name) => baseUrlFn(`vogel/${name}`) }),
       ]);
@@ -376,6 +383,24 @@ export class VogelWebGpuDeveloper {
         throw new Error(`Vogel WebGPU: engine init failed: ${msg || "unknown error"}`);
       }
 
+      const priorPtr = mod._malloc(priorBytes.byteLength);
+      if (!priorPtr) {
+        mod._vogel_destroy(handle);
+        throw new Error("Vogel WebGPU: WASM allocation failed for reflectance prior");
+      }
+      let priorOk = 0;
+      try {
+        mod.HEAPU8.set(priorBytes, priorPtr);
+        priorOk = mod._vogel_load_reflectance_prior(handle, priorPtr, priorBytes.byteLength);
+      } finally {
+        mod._free(priorPtr);
+      }
+      if (!priorOk) {
+        const msg = mod.UTF8ToString(mod._vogel_last_error());
+        mod._vogel_destroy(handle);
+        throw new Error(`Vogel WebGPU: reflectance prior load failed: ${msg || "unknown error"}`);
+      }
+
       return new VogelWebGpuDeveloper(device, info, mod, handle);
     } catch (err) {
       device.destroy();
@@ -408,7 +433,7 @@ export class VogelWebGpuDeveloper {
 
   _queryStock(stockId) {
     if (this._stockCache.has(stockId)) return this._stockCache.get(stockId);
-    const infoPtr = this.mod._malloc(16);
+    const infoPtr = this.mod._malloc(20);
     try {
       const found = this._withCString(stockId, (sPtr) =>
         this.mod._vogel_stock_query(this.handle, sPtr, infoPtr),
@@ -421,6 +446,7 @@ export class VogelWebGpuDeveloper {
         is_mono: this.mod.HEAP32[base + 1] !== 0,
         gauge_w: this.mod.HEAP32[base + 2] / 100.0,
         gauge_h: this.mod.HEAP32[base + 3] / 100.0,
+        ref_kelvin: this.mod.HEAP32[base + 4] || 6504,
       };
       this._stockCache.set(stockId, info);
       return info;
@@ -437,12 +463,22 @@ export class VogelWebGpuDeveloper {
     return this._withCString(id, (p) => this.mod._vogel_has_paper(this.handle, p) !== 0);
   }
 
+  _hasVcPaper(id) {
+    return this._withCString(id, (p) => this.mod._vogel_has_vc_paper(this.handle, p) !== 0);
+  }
+
   _resolveMedium(stock, mediumId) {
     if (mediumId === "negative") return { kind: MEDIUM_DIRECT, id: "" };
 
     if (!mediumId) {
       if (stock.polarity === 1) return { kind: MEDIUM_DIRECT, id: "" };
-      if (stock.is_mono || stock.id === "phoenix200") return { kind: MEDIUM_DIGITAL, id: "" };
+      if (stock.id === "phoenix200") return { kind: MEDIUM_DIGITAL, id: "" };
+      if (stock.is_mono) {
+        if (this._hasVcPaper("vc_bw_multigrade")) {
+          return { kind: MEDIUM_PAPER_VC, id: "vc_bw_multigrade" };
+        }
+        return { kind: MEDIUM_DIGITAL, id: "" };
+      }
       if (
         (stock.id === "eterna500" || stock.id === "eternavivid500" || stock.id === "reala500d" || stock.id === "f64d") &&
         this._hasPrint("eterna-cp")
@@ -472,7 +508,17 @@ export class VogelWebGpuDeveloper {
     }
 
     if (this._hasPaper(mediumId)) {
-      return stock.is_mono ? { kind: MEDIUM_DIGITAL, id: "" } : { kind: MEDIUM_PAPER_COLOR, id: mediumId };
+      if (stock.is_mono) {
+        if (this._hasVcPaper("vc_bw_multigrade")) {
+          return { kind: MEDIUM_PAPER_VC, id: "vc_bw_multigrade" };
+        }
+        return { kind: MEDIUM_DIGITAL, id: "" };
+      }
+      return { kind: MEDIUM_PAPER_COLOR, id: mediumId };
+    }
+
+    if (this._hasVcPaper(mediumId)) {
+      return { kind: MEDIUM_PAPER_VC, id: mediumId };
     }
 
     throw new Error(`Vogel WebGPU: unsupported medium '${mediumId}' (no fallback).`);
@@ -663,15 +709,27 @@ export class VogelWebGpuDeveloper {
     const gateWmm = fullW / effPxPerMM;
     const gateHmm = fullH / effPxPerMM;
 
-    // Scene light + white balance + lens filter spectral gains
+    // Scene light + white balance + lens filter spectral gains (matches HostDeveloper+Vogel.swift)
     const baseTemp = Number.isFinite(controls.temperature) ? controls.temperature : 6504;
-    const effTemp =
-      Number.isFinite(controls.sceneKelvin) && controls.sceneKelvin > 0
-        ? clamp(1e6 / Math.max(1e6 / 25000, 1e6 / controls.sceneKelvin + (1e6 / baseTemp - 1e6 / 6504)), 1000, 25000)
-        : baseTemp;
-    const wbRaw = whiteBalanceGains(effTemp, controls.tint);
+    const wbUser = whiteBalanceGains(baseTemp, controls.tint);
+    let sceneGain = [1, 1, 1];
+    if (Number.isFinite(controls.sceneKelvin) && controls.sceneKelvin > 0) {
+      const refK = clamp(stock.ref_kelvin || 6504, 1000, 25000);
+      const sceneK = clamp(controls.sceneKelvin, 1000, 25000);
+      const gRef = whiteBalanceGains(refK, 0);
+      const gScene = whiteBalanceGains(sceneK, 0);
+      sceneGain = [
+        gRef[0] / Math.max(gScene[0], 1e-6),
+        gRef[1] / Math.max(gScene[1], 1e-6),
+        gRef[2] / Math.max(gScene[2], 1e-6),
+      ];
+    }
     const filtG = lensFilterGains(controls.filters, controls.filterMetering);
-    const wb = [wbRaw[0] * filtG[0], wbRaw[1] * filtG[1], wbRaw[2] * filtG[2]];
+    const wb = [
+      wbUser[0] * sceneGain[0] * filtG[0],
+      wbUser[1] * sceneGain[1] * filtG[1],
+      wbUser[2] * sceneGain[2] * filtG[2],
+    ];
 
     const exposureEv = controls.ev ?? controls.exposure ?? 0;
     const effGrainScale = clamp((controls.grain ?? 1.0) * expiredGrainMult, 0, 3);
@@ -744,17 +802,38 @@ export class VogelWebGpuDeveloper {
       if (!isMono) labSatDelta = (look - 1.0) * 0.12;
     }
 
+    const isEnlarged = medium.kind === MEDIUM_PAPER_COLOR || medium.kind === MEDIUM_PAPER_VC;
     const surfaceReflMap = { clean: 0, glossy: 0.004, lustre: 0.010, matte: 0.022 };
     const printSurface = profile.printSurface ?? controls.printSurface ?? "clean";
-    const viewingFlare = medium.kind === MEDIUM_PAPER_COLOR ? (surfaceReflMap[printSurface] ?? 0) : 0;
+    const viewingFlare = isEnlarged ? (surfaceReflMap[printSurface] ?? 0) : 0;
     const callierBlend =
-      medium.kind === MEDIUM_PAPER_COLOR && (profile.enlarger === "condenser" || controls.enlarger === "condenser")
+      isEnlarged && (profile.enlarger === "condenser" || controls.enlarger === "condenser")
         ? 1.0
         : 0.0;
-    const printerEnabled = medium.kind === MEDIUM_PAPER_COLOR && !!(profile.printerEnabled ?? controls.printerEnabled);
+    const printerEnabled = isEnlarged && !!(profile.printerEnabled ?? controls.printerEnabled);
     const enlargerKelvin = printerEnabled
       ? clamp(Number(profile.printerLamp ?? controls.printerLamp ?? 3200), 2000, 10000)
       : 3200;
+    const effPrintExposureEV =
+      screenEv + (printerEnabled ? (Number(profile.printerExposure ?? controls.printerExposure ?? 0) || 0) : 0);
+    const printerLights = [
+      clamp(Number(profile.printerRed ?? controls.printerRed ?? 25), 1, 50),
+      clamp(Number(profile.printerGreen ?? controls.printerGreen ?? 25), 1, 50),
+      clamp(Number(profile.printerBlue ?? controls.printerBlue ?? 25), 1, 50),
+    ];
+    let effectiveCMY = medium.kind === MEDIUM_DIGITAL ? screenCMY : [0, 0, 0];
+    let vcMagenta = 0;
+    let vcYellow = 0;
+    if (printerEnabled) {
+      const pM = Number(profile.printerMagenta ?? controls.printerMagenta ?? 0.4);
+      const pY = Number(profile.printerYellow ?? controls.printerYellow ?? 0.5);
+      if (medium.kind === MEDIUM_PAPER_COLOR) {
+        effectiveCMY = [0, (pM - 0.4) / 0.003, (pY - 0.5) / 0.003];
+      } else if (medium.kind === MEDIUM_PAPER_VC) {
+        vcMagenta = Number.isFinite(pM) ? clamp(pM, 0, 1.2) : 0;
+        vcYellow = Number.isFinite(pY) ? clamp(pY, 0, 1.2) : 0;
+      }
+    }
     const printLightSel = profile.printLight ?? controls.printLight ?? "reference";
     let printViewingKelvin = 0;
     if (printLightSel === "d50" || printLightSel === 5003) printViewingKelvin = 5003;
@@ -807,13 +886,13 @@ export class VogelWebGpuDeveloper {
     slots[SLOT.ENABLE_GRAIN] = effGrainScale > 0 ? 1 : 0;
     slots[SLOT.BLEACH_BYPASS] = bleachBypass;
     slots[SLOT.FRAME_SEED] = seed;
-    slots[SLOT.PRINT_EXPOSURE_EV] = screenEv;
-    slots[SLOT.PRINTER_LIGHTS_R] = 25.0 + screenCMY[0] * 12.0;
-    slots[SLOT.PRINTER_LIGHTS_G] = 25.0 + screenCMY[1] * 12.0;
-    slots[SLOT.PRINTER_LIGHTS_B] = 25.0 + screenCMY[2] * 12.0;
-    slots[SLOT.DICHROIC_C] = medium.kind === MEDIUM_PAPER_COLOR ? screenCMY[0] * 25.0 : screenCMY[0];
-    slots[SLOT.DICHROIC_M] = medium.kind === MEDIUM_PAPER_COLOR ? screenCMY[1] * 25.0 : screenCMY[1];
-    slots[SLOT.DICHROIC_Y] = medium.kind === MEDIUM_PAPER_COLOR ? screenCMY[2] * 25.0 : screenCMY[2];
+    slots[SLOT.PRINT_EXPOSURE_EV] = effPrintExposureEV;
+    slots[SLOT.PRINTER_LIGHTS_R] = printerLights[0];
+    slots[SLOT.PRINTER_LIGHTS_G] = printerLights[1];
+    slots[SLOT.PRINTER_LIGHTS_B] = printerLights[2];
+    slots[SLOT.DICHROIC_C] = effectiveCMY[0];
+    slots[SLOT.DICHROIC_M] = effectiveCMY[1];
+    slots[SLOT.DICHROIC_Y] = effectiveCMY[2];
     slots[SLOT.DIGITAL_PAPER_GRADE] = rawGrade;
     slots[SLOT.AUTO_EXPOSE] = digitalStyleCode === 3 ? 1 : 0;
     slots[SLOT.ENABLE_OUTPUT_GRADE] = enableOutputGrade ? 1 : 0;
@@ -902,6 +981,8 @@ export class VogelWebGpuDeveloper {
     slots[SLOT.SCENE_SHADOWS] = clamp(Number.isFinite(controls.shadows) ? controls.shadows : 0, -1, 1);
     slots[SLOT.SCENE_SAT_OFFSET] = clamp((Number.isFinite(controls.saturation) ? controls.saturation : 1) - 1.0, -1, 1);
     slots[SLOT.SCENE_VIBRANCE] = clamp(Number.isFinite(controls.vibrance) ? controls.vibrance : 0, -1, 1);
+    slots[SLOT.VC_MAGENTA] = vcMagenta;
+    slots[SLOT.VC_YELLOW] = vcYellow;
 
     this.mod._vogel_desc_reset(this.handle);
     this._withCString(stockId, (sPtr) =>

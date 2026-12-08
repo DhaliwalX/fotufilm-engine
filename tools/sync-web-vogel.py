@@ -34,6 +34,7 @@ def main() -> int:
     pack_src = args.build_dir / "assets" / "full_catalog.ffpack"
     if not pack_src.exists() and (args.wasm_dir / "assets" / "full_catalog.ffpack").exists():
         pack_src = args.wasm_dir / "assets" / "full_catalog.ffpack"
+    prior_src = repo_root / "Sources" / "FotufilmCore" / "Resources" / "rec2020-reflectance-prior.coeff"
     wasm_mjs = args.wasm_dir / "vogel.mjs"
     wasm_bin = args.wasm_dir / "vogel.wasm"
 
@@ -41,6 +42,7 @@ def main() -> int:
         (wgsl_src, "WGSL shaders directory"),
         (manifest_src, "Slang shader manifest"),
         (pack_src, "full_catalog.ffpack"),
+        (prior_src, "rec2020-reflectance-prior.coeff"),
         (wasm_mjs, "vogel.mjs Emscripten loader"),
         (wasm_bin, "vogel.wasm single-source Vogel binary"),
     ]:
@@ -61,14 +63,16 @@ def main() -> int:
         shutil.copy2(wf, wgsl_dst / wf.name)
     shutil.copy2(manifest_src, args.out_dir / "shaders" / "manifest.json")
     shutil.copy2(pack_src, args.out_dir / "full_catalog.ffpack")
+    shutil.copy2(prior_src, args.out_dir / "rec2020-reflectance-prior.coeff")
     shutil.copy2(wasm_mjs, args.out_dir / "vogel.mjs")
     shutil.copy2(wasm_bin, args.out_dir / "vogel.wasm")
 
     pack_kb = pack_src.stat().st_size / 1024.0
+    prior_kb = prior_src.stat().st_size / 1024.0
     wasm_kb = wasm_bin.stat().st_size / 1024.0
     print(
         f"[sync-web-vogel] Staged {len(wgsl_files)} WGSL shaders + vogel.wasm ({wasm_kb:.1f} KiB)"
-        f" + full_catalog.ffpack ({pack_kb:.1f} KiB) -> {args.out_dir}"
+        f" + full_catalog.ffpack ({pack_kb:.1f} KiB) + RPR1 prior ({prior_kb:.1f} KiB) -> {args.out_dir}"
     )
     return 0
 

@@ -1116,6 +1116,33 @@ ff_status_t ff_context_load_reflectance_prior(ff_context_t ctx, const char* rpr1
     }
 }
 
+ff_status_t ff_context_load_reflectance_prior_memory(ff_context_t ctx, const void* rpr1_bytes, size_t len) {
+    if (!ctx) return setError(FF_ERR_INVALID_ARG, "ff_context_load_reflectance_prior_memory: null context");
+    try {
+        if (!rpr1_bytes || len == 0) {
+            ctx->reflectance_prior.reset();
+            if (ctx->pack_state && ctx->pack_state->render_ctx) {
+                ctx->pack_state->render_ctx->setReflectancePrior(nullptr);
+            }
+            return FF_OK;
+        }
+        auto prior = film::assets::ReflectancePriorRPR1::loadBuffer(
+            std::span<const uint8_t>(static_cast<const uint8_t*>(rpr1_bytes), len));
+        if (!prior) {
+            return setError(FF_ERR_PACK_INVALID, "Failed to load RPR1 reflectance prior from memory");
+        }
+        ctx->reflectance_prior = prior;
+        if (ctx->pack_state && ctx->pack_state->render_ctx) {
+            ctx->pack_state->render_ctx->setReflectancePrior(prior);
+        }
+        return FF_OK;
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Unknown exception in ff_context_load_reflectance_prior_memory");
+    }
+}
+
 ff_status_t ff_context_prewarm_pipelines(ff_context_t ctx,
                                          const char* binary_archive_path,
                                          int32_t fail_on_archive_miss)

@@ -418,6 +418,7 @@ ff_status_t ff_context_save_binary_archive(ff_context_t ctx, const char* binary_
 ff_status_t ff_pack_mount_file(ff_context_t ctx, const char* ffpack_path);
 ff_status_t ff_pack_mount_mmap(ff_context_t ctx, const void* mmap_bytes, size_t len);
 ff_status_t ff_context_load_reflectance_prior(ff_context_t ctx, const char* rpr1_path);
+ff_status_t ff_context_load_reflectance_prior_memory(ff_context_t ctx, const void* rpr1_bytes, size_t len);
 void        ff_context_trim_memory(ff_context_t ctx);
 int32_t     ff_pack_has_stock(ff_context_t ctx, const char* stock_id);
 int32_t     ff_pack_has_print(ff_context_t ctx, const char* print_id);
