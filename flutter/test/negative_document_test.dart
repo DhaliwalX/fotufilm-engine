@@ -50,6 +50,15 @@ void main() {
     expect(suggestionName(films(['Tri-X 400', 'a', 'b', 'c'])), 'Tri-X 400 and 3 similar films');
   });
 
+  test('Scan Setup is shared between frames read the same way', () {
+    final from = {...newNegative('screen', 2), 'camera': 'scanner', 'lightFrame': 'a'};
+    final other = {...newNegative('white', 2), 'border': [1, 2, 3]};
+    expect(withScanSetup(other, from),
+        {...other, 'camera': 'scanner', 'scanLight': 'screen', 'lightFrame': 'a'});
+    expect(withScanSetup(withScanSetup(other, from)!, from), isNull);
+    expect(withScanSetup(newNegative('white', 1), from), isNull);
+  });
+
   test('a roll is the negatives in the shown frame\'s folder', () {
     final paths = ['/roll/1.tif', '/roll/2.tif', '/other/3.tif', '/roll/4.jpg', 'loose.tif'];
     final negative = [true, true, true, false, true];

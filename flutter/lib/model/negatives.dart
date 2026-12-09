@@ -397,6 +397,77 @@ class NegativeScans {
     editor.notify();
   }
 
+  /// Each other negative of the shown frame's roll, in its history, changed by `change`, which
+  /// returns null for a frame it leaves as it is. The shown frame is left as it is.
+  void _onRestOfRoll(Json? Function(PhotoDocument doc) change) {
+    final shown = editor.active;
+    var changed = false;
+    for (final doc in rollFrames) {
+      if (doc == shown) continue;
+      final after = change(doc);
+      if (after == null) continue;
+      final h = doc.history;
+      h.past.add(h.present);
+      h.future.clear();
+      h.present = after;
+      h.group = null;
+      changed = true;
+    }
+    if (changed) editor.notify();
+  }
+
+  /// The film each other frame of the shown frame's roll would take from Use on Every Frame of
+  /// the Roll in the Negative panel: its edit with the shown frame's film, null where it has it.
+  Json? _filmFrom(PhotoDocument doc) {
+    final stock = editor.edit['stock'] as String?;
+    if (doc.edit['negative'] == null || doc.edit['stock'] == stock) return null;
+    return copyEdit(doc.history.present)
+      ..['stock'] = stock
+      ..['medium'] = mediumOnFilm(doc.edit, editor.stockById(stock));
+  }
+
+  /// Whether the Negative panel's film is the whole roll's or the shown frame's alone: a way
+  /// of working, kept while the editor is open.
+  bool filmOnWholeRoll = false;
+
+  /// This Frame or Whole Roll, in the Negative panel. Whole Roll puts the shown frame's film on
+  /// each other frame of its roll, in their histories, and so does every film chosen after it.
+  void setFilmOnWholeRoll(bool whole) {
+    filmOnWholeRoll = whole;
+    if (whole) filmOnRoll();
+    editor.notify();
+  }
+
+  /// The shown frame's film on each other frame of its roll that is read as another.
+  void filmOnRoll() => _onRestOfRoll(_filmFrom);
+
+  Json? _setupFrom(PhotoDocument doc) {
+    final from = negative, before = doc.edit['negative'] as Json?;
+    if (from == null || before == null) return null;
+    final after = withScanSetup(before, from);
+    return after == null ? null : (copyEdit(doc.history.present)..['negative'] = after);
+  }
+
+  /// Whether Scan Setup is the whole roll's or the shown frame's alone.
+  bool setupOnWholeRoll = false;
+
+  /// This Frame or Whole Roll, in Scan Setup. Whole Roll puts what took the shown frame's scan,
+  /// the light behind it and its light frame on each other frame of its roll read the same way,
+  /// and so does every change to them after it.
+  void setSetupOnWholeRoll(bool whole) {
+    setupOnWholeRoll = whole;
+    if (whole) setupOnRoll();
+    editor.notify();
+  }
+
+  void setupOnRoll() => _onRestOfRoll(_setupFrom);
+
+  /// A change to Scan Setup: the shown frame's, and the roll's while it is the whole roll's.
+  void readSetup(Json change) {
+    read(change);
+    if (setupOnWholeRoll) setupOnRoll();
+  }
+
   /// The develops of the shown picture while its area is picked: the whole frame, cropless, as
   /// the crop tool shows it, so the corners lie where the scan shows them.
   Json _areaOptions(PhotoDocument doc) => !selectingArea || doc != _areaDoc
@@ -457,7 +528,7 @@ class NegativeScans {
           : await engine.call(
               'negativeAddLightFrame', {'name': file.name}, await file.read!());
       await _loadLightFrames();
-      read({'lightFrame': answer.json['id']});
+      readSetup({'lightFrame': answer.json['id']});
     } catch (e) {
       editor
         ..error = '$e'
@@ -470,7 +541,7 @@ class NegativeScans {
     if (engine == null || id == null) return;
     await engine.call('negativeRemoveLightFrame', {'id': id});
     await _loadLightFrames();
-    read({'lightFrame': null});
+    readSetup({'lightFrame': null});
   }
 
   // ── The roll ────────────────────────────────────────────────────────────────────────────

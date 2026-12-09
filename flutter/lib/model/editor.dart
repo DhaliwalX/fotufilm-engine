@@ -636,6 +636,8 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   void chooseStock(String? id) {
     if (active == null) return;
     change({'stock': id, 'medium': mediumOnFilm(edit, stockById(id))});
+    // A negative's film is its whole roll's while the Negative panel says so.
+    if (negatives.filmOnWholeRoll) negatives.filmOnRoll();
   }
 
   void undo() => _step(back: true);

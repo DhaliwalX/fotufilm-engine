@@ -43,6 +43,18 @@ bool measuredCamera(Json? scan) {
 /// with the first reading, which an edit saved with it keeps (`readsModel`).
 bool readsModel(Json? negative) => ((negative?['reading'] as num?) ?? 1) >= 2;
 
+/// What Scan Setup says of a negative: what took the scan, the light behind the film and the
+/// light frame that evens it out.
+const scanSetupKeys = ['camera', 'scanLight', 'lightFrame'];
+
+/// `negative` with `from`'s Scan Setup, or null where it has it already or is read with another
+/// reading than `from`, whose lights differ.
+Json? withScanSetup(Json negative, Json from) {
+  if (readsModel(negative) != readsModel(from)) return null;
+  if (scanSetupKeys.every((k) => negative[k] == from[k])) return null;
+  return {...negative, for (final k in scanSetupKeys) k: from[k]};
+}
+
 /// What a frame is balanced on (`ApproximateNegativeScan.BalanceMode`): as its edit says, else
 /// its roll once one is measured with the average its frames come to, else its own tones
 /// (`WebNativeEdit.Negative.balanceMode`).
