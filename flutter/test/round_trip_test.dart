@@ -9,6 +9,7 @@ import 'package:fotufilm_flutter/app/commands.dart';
 import 'package:fotufilm_flutter/engine/engine.dart';
 import 'package:fotufilm_flutter/model/catalogue.dart';
 import 'package:fotufilm_flutter/model/editor.dart';
+import 'package:fotufilm_flutter/ui/kit/buttons.dart';
 import 'package:fotufilm_flutter/ui/kit/icons.dart';
 import 'package:fotufilm_flutter/ui/workspace/export_dialog.dart';
 
@@ -383,6 +384,29 @@ void main() {
     await tester.pump();
     expect(closed, isTrue);
     expect(engine.background.single.$2['path'], contains('b-Fotufilm.tif'));
+  });
+
+  testWidgets('Export is offered for the shown photograph where the engine has no Export All',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(900, 700));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.runAsync(() async {
+      await IconLibrary.load();
+      await editor.openFiles([PhotoFile('own.png', path: at('own.png'))]);
+    });
+    // As in the browser, whose engine exports one photograph at a time.
+    expect(engine.capabilities['batchExport'], isNull);
+    await tester.pumpWidget(Directionality(
+      textDirection: TextDirection.ltr,
+      child: Overlay(initialEntries: [
+        OverlayEntry(
+            builder: (_) => Center(child: ExportDialog(editor: editor, onClose: () {}))),
+      ]),
+    ));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    final export = tester.widget<PillButton>(find.widgetWithText(PillButton, 'Export'));
+    expect(export.onPressed, isNotNull);
   });
 
   test('a request that cannot be read says so and opens nothing', () async {
