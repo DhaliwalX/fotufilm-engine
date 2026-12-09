@@ -96,4 +96,43 @@ void main() {
         ['screen', 'scanner', [1, 2, 3]]);
     expect((editor.documents[2].edit['negative'] as Map)['scanLight'], 'white');
   });
+
+  test('Reset All Edits leaves a negative read as one, on its roll\'s Scan Setup', () {
+    final editor = roll()..chooseStock('portra400');
+    editor.negatives.read({
+      'scanLight': 'screen',
+      'camera': 'scanner',
+      'roll': {'frames': 2},
+      'border': [1, 2, 3],
+      'density': 1.2,
+    });
+    editor.change({'rotation': 1});
+    expect(editor.edited, isTrue);
+    editor.resetEdit();
+    final negative = editor.edit['negative'] as Map?;
+    expect(negative, isNotNull, reason: 'a scan with no reading develops as a picture of it');
+    expect([negative!['scanLight'], negative['camera'], negative['roll'], negative['border']],
+        ['screen', 'scanner', {'frames': 2}, [1, 2, 3]]);
+    expect([negative['density'], negative['reading'], editor.edit['rotation']], [null, 2, 0]);
+    expect(editor.edit['stock'], 'portra400');
+    expect(editor.edited, isFalse);
+    // Reset Edits on the strip's chosen photos does the same.
+    editor.change({'rotation': 1});
+    editor.presets.reset();
+    expect((editor.edit['negative'] as Map)['scanLight'], 'screen');
+    expect(editor.edit['rotation'], 0);
+    editor.undo();
+    expect(editor.edit['rotation'], 1);
+  });
+
+  test('an edit kept with no reading opens read as a new frame of its roll', () {
+    final editor = roll()..chooseStock('portra400');
+    editor.negatives.read({'scanLight': 'screen'});
+    final kept = defaultEdit(catalogue)
+      ..['stock'] = 'ultramax400'
+      ..['rotation'] = 1;
+    final opened = opening(editor, '/roll/7.tif', kept: kept);
+    expect((opened['negative'] as Map)['scanLight'], 'screen');
+    expect([opened['stock'], opened['rotation']], ['ultramax400', 1]);
+  });
 }

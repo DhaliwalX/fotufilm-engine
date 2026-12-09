@@ -87,8 +87,9 @@ class Presets {
   void apply(CopiedSettings settings) =>
       _each((doc) => pastedEdit(editor.catalogue, doc.edit, settings, editor.stocks));
 
-  /// Reset Edits on the chosen photos, or the shown one alone; each keeps its film.
-  void reset() => _each((doc) => editor.blankEdit(doc.edit['stock'] as String?));
+  /// Reset Edits on the chosen photos, or the shown one alone; each keeps its film, and a
+  /// negative its reading's Scan Setup and roll.
+  void reset() => _each(editor.resetOf);
 
   void _each(Json Function(PhotoDocument doc) next) {
     final shown = editor.active;

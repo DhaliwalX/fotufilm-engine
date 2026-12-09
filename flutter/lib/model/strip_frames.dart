@@ -389,7 +389,8 @@ class StripFrames {
   }
 
   /// Whether the photo at `path` was edited: its edit says more than a new one on its film
-  /// would, and for a negative more than its roll shares (`editedEdit`). Null while unknown: a
+  /// would, or one reset with Reset All Edits, and for a negative more than its roll shares
+  /// (`editedEdit`). Null while unknown: a
   /// photo neither open nor read.
   bool? editedAt(String path) {
     final doc = _open(path);
@@ -410,7 +411,10 @@ class StripFrames {
         final fresh = newPhotoEdit(editor.catalogue, editor.settings, stock, editor.stocks)
           ..['stock'] = stock;
         fresh['medium'] = mediumOnFilm(fresh, editor.stockById(stock));
-        return editedEdit(edit, fresh, separates: measuredCamera(scan));
+        final separates = measuredCamera(scan);
+        // A new photograph starts as the settings say; a reset one is on the plain defaults.
+        return editedEdit(edit, fresh, separates: separates) &&
+            editedEdit(edit, editor.blankEdit(stock), separates: separates);
       }();
 
   // ── Export ──────────────────────────────────────────────────────────────────────────────

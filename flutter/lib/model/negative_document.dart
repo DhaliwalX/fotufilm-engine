@@ -102,6 +102,25 @@ bool readsNegative(Json? stock) => stock?['readsNegative'] == true;
 /// clear film and its picture are.
 const _sharedReading = {...scanSetupKeys, 'roll', 'reading', 'border', 'area'};
 
+/// A negative's edit with its edits taken back: `blank`, a new photograph's on its film, still
+/// read as a negative, as a new reading of its scan starts (`newNegative`, `separates` as
+/// there) with what `_sharedReading` names kept, so the frame stays on its roll's Scan Setup
+/// and measurement. A photograph that is not a negative takes `blank` as it is.
+Json resetPhotoEdit(Json blank, Json edit, {bool separates = false}) {
+  final negative = edit['negative'] as Json?;
+  if (negative == null) return blank;
+  final start = newNegative(negative['scanLight'] as String? ?? 'white',
+      (negative['reading'] as num?)?.toInt() ?? 1, separates);
+  return {
+    ...blank,
+    'negative': {
+      ...start,
+      for (final key in _sharedReading)
+        if (negative.containsKey(key)) key: negative[key],
+    },
+  };
+}
+
 /// Whether `edit` says more than `fresh`, a new photograph's edit on the same film: any
 /// difference but in how a negative is read, and there any but what its roll shares
 /// (`_sharedReading`). `separates` is whether a new reading of its scan starts with the dyes

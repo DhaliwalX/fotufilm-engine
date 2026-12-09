@@ -182,6 +182,11 @@ void main() {
     await frames().read('/roll/2.tif');
     expect(editor.library.records['f/2.tif']?['edit'], true);
     expect(frames().editedAt('/roll/2.tif'), isTrue);
+    // One reset with Reset All Edits is not edited, whatever new photographs start with.
+    editor.settings.set('halationModel', 'layered');
+    keep('/roll/5.tif', negative('portra400'));
+    await frames().read('/roll/5.tif');
+    expect(frames().editedAt('/roll/5.tif'), isFalse);
     // A photo neither open nor read is not known.
     expect(frames().editedAt('/roll/3.tif'), isNull);
   });

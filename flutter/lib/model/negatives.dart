@@ -176,6 +176,17 @@ class NegativeScans {
     var edit = start.saved
         ? start.edit
         : startingEdit(start.edit, scan, scanLight, lead: _leadOf(path));
+    // An edit kept without a reading (a scan once opened as a photograph, or reset before a
+    // reset kept the reading) would develop the scan as a picture: it is read as a new frame.
+    if (edit['negative'] == null) {
+      final read = startingEdit(edit, scan, scanLight, lead: _leadOf(path));
+      edit = {...edit, 'negative': read['negative']};
+      if (edit['stock'] == null) {
+        edit
+          ..['stock'] = read['stock']
+          ..['medium'] = read['medium'];
+      }
+    }
     final changes = _rollChanges[rollOf(path)] ?? const [];
     for (final change in changes.skip(_taken[path] ?? 0)) {
       if (edit['negative'] != null) edit = change(edit) ?? edit;

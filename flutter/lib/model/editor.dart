@@ -555,8 +555,13 @@ class EditorModel extends ChangeNotifier implements RenderHost {
 
   bool get canUndo => active?.history.past.isNotEmpty ?? false;
   bool get canRedo => active?.history.future.isNotEmpty ?? false;
-  bool get edited =>
-      active != null && !sameEdit(edit, blankEdit(edit['stock'] as String?));
+  bool get edited => active != null && !sameEdit(edit, resetOf(active!));
+
+  /// What Reset All Edits leaves of `doc`: a new photograph's edit on its film, and a scanned
+  /// negative still read as one, on its roll's Scan Setup and measurement (`resetPhotoEdit`).
+  Json resetOf(PhotoDocument doc) => resetPhotoEdit(
+      blankEdit(doc.edit['stock'] as String?), doc.edit,
+      separates: measuredCamera(doc.negativeScan));
 
   /// Told of each change to a photograph's history, so features follow edits (kept edits, Auto
   /// Adjust).
@@ -665,7 +670,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   }
 
   void resetEdit() {
-    if (active != null) change(blankEdit(edit['stock'] as String?));
+    if (active != null) change(resetOf(active!));
   }
 
   void newGrainPattern() => change({'seed': math.Random().nextInt(0x7fffffff) + 1});
