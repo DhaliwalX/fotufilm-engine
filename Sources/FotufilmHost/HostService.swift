@@ -117,7 +117,7 @@ public final class HostService {
             let url = URL(fileURLWithPath: path)
             let negative = parameters["negative"] as? Bool == true
             let isMovie = !negative && HostPlatform.current.videoSource?.isMovie(url) == true
-            var opened = negative ? try importNegative(url)
+            var opened = negative ? try importNegative(url, proxyEdge: parameters["proxyEdge"] as? Int)
                 : isMovie
                 ? try importMovie(at: url, owned: false,
                                   playback: parameters["playback"] as? Bool == true)

@@ -18,6 +18,8 @@ void showStripMenu(BuildContext context, EditorModel editor, StripItem item, Off
   final single = targets.length == 1;
   final files = [for (final t in targets) t.path];
   final items = strip.items;
+  // Edits go to the open photos among those chosen; the waiting ones are only exported with them.
+  final open = single ? 1 : targets.where((t) => !t.waiting).length;
 
   // Edits go to the chosen photos, the shown one among them; one photo is shown first.
   Future<void> edit(VoidCallback action) async {
@@ -35,7 +37,7 @@ void showStripMenu(BuildContext context, EditorModel editor, StripItem item, Off
     if (single)
       MenuItem(label: 'Copy Settings…', onSelected: () => edit(() => showCopySettingsDialog(context, editor))),
     MenuItem(
-      label: pasteTitle(targets.length),
+      label: pasteTitle(open),
       onSelected: presets.copied == null ? null : () => edit(presets.paste),
     ),
     MenuItem(label: 'Apply Preset', submenu: [

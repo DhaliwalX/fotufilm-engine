@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fotufilm_flutter/model/catalogue.dart' show Json;
 import 'package:fotufilm_flutter/model/negative_document.dart';
 
 void main() {
@@ -48,6 +49,48 @@ void main() {
     expect(suggestionName(films(['Vision3 500T', 'CineStill 800T'])),
         'Vision3 500T or CineStill 800T');
     expect(suggestionName(films(['Tri-X 400', 'a', 'b', 'c'])), 'Tri-X 400 and 3 similar films');
+  });
+
+  test('Scan Setup is shared between frames read the same way', () {
+    final from = {...newNegative('screen', 2), 'camera': 'scanner', 'lightFrame': 'a'};
+    final other = {...newNegative('white', 2), 'border': [1, 2, 3]};
+    expect(withScanSetup(other, from),
+        {...other, 'camera': 'scanner', 'scanLight': 'screen', 'lightFrame': 'a'});
+    expect(withScanSetup(withScanSetup(other, from)!, from), isNull);
+    expect(withScanSetup(newNegative('white', 1), from), isNull);
+  });
+
+  test('a frame is edited once it says more than a new one of its roll', () {
+    Json frame([Json reading = const {}, Json rest = const {}]) => {
+          'stock': 'gold200',
+          'params': {'exposure': 0.0},
+          'negative': {...newNegative('screen', 2, true), ...reading},
+          ...rest,
+        };
+    final fresh = {'stock': 'gold200', 'params': {'exposure': 0}, 'negative': null};
+    expect(editedEdit(frame(), fresh, separates: true), isFalse);
+    // What the roll shares, and where the scan's clear film and picture are, is not an edit.
+    expect(
+        editedEdit(
+            frame({
+              'camera': 'scanner',
+              'lightFrame': 'a',
+              'roll': {'frames': 12},
+              'border': [1, 2, 3],
+              'area': [0, 0],
+            }),
+            fresh,
+            separates: true),
+        isFalse);
+    expect(editedEdit(frame({'density': 1.2}), fresh, separates: true), isTrue);
+    expect(editedEdit(frame({'neutral': [1, 1, 1]}), fresh, separates: true), isTrue);
+    expect(editedEdit(frame({'crosstalk': 0.5}), fresh, separates: true), isTrue);
+    expect(
+        editedEdit(frame(const {}, {'params': {'exposure': 0.5}}), fresh, separates: true),
+        isTrue);
+    // A photograph that is no negative: any difference from a new one on its film.
+    expect(editedEdit({'stock': 'gold200', 'params': {'exposure': 0}}, fresh), isFalse);
+    expect(editedEdit({'stock': 'gold200', 'params': {'exposure': 1}}, fresh), isTrue);
   });
 
   test('a roll is the negatives in the shown frame\'s folder', () {

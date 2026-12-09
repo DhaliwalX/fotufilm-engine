@@ -68,8 +68,13 @@
 //   {"libraryTrash": ["/dir/a.png"]}  moves library photos to the Trash
 //   {"libraryOpen": "/dir/a.png"}   opens a library photo with its roll, as a double-click does
 //   {"libraryRemove": "/dir"}       removes a folder from the library
-//   {"strip": true}                 logs the strip's photos ('*' shown, '…' waiting) and whether
-//                                   a library photo is flying to the viewer
+//   {"libraryTiles": "/dir"}        logs a library folder's photos as its tiles show them ('+'
+//                                   as it prints, '!' edited), once those on show are developed
+//   {"libraryExport": ["/dir/a.png"], "to": "/out"}  exports library photos without opening them,
+//                                   as Export… on the chosen ones does
+//   {"strip": true}                 logs the strip's photos ('*' shown, '…' waiting, '+' shown
+//                                   as it prints, '!' edited, '^' chosen with others) and
+//                                   whether a library photo is flying to the viewer
 //   {"key": "l", "meta": false}     presses and releases a key (a letter, a digit, Enter,
 //                                   Escape, Tab, Backspace, an arrow, space, =, +, -, \ or ,),
 //                                   with "meta", "shift", "alt" and "ctrl" held
@@ -418,8 +423,35 @@ class Driver {
       }
     }
     if (c['libraryOpen'] case final String file) await editor.library.openPhotos([_libraryPhoto(file)]);
+    if (c['libraryTiles'] case final String path) {
+      final frames = editor.strip.frames;
+      final folder = editor.library.folders.firstWhere((f) => f.path == path);
+      String tiles() => folder.photos
+          .map((p) => '${p.name}${frames.picture(p.file, edge: PhotoLibrary.thumbnailEdge) != null ? '+' : ''}'
+              '${editor.library.records[p.key]?['edit'] == true ? '!' : ''}')
+          .join(', ');
+      // The grid's tiles ask for their pictures; the log waits until no more come.
+      var shown = tiles();
+      for (var quiet = 0, waited = 0; quiet < 12 && waited < 600; waited++) {
+        await Future<void>.delayed(const Duration(milliseconds: 250));
+        final now = tiles();
+        quiet = now == shown ? quiet + 1 : 0;
+        shown = now;
+      }
+      _log('library tiles $shown');
+    }
+    if (c['libraryExport'] case final List files) {
+      final photos = [for (final f in files) _libraryPhoto(f as String)];
+      final saved = await editor.exporter.exportAll(directory: c['to'] as String?, files: [
+        for (final p in photos) PhotoFile(p.name, path: p.file, negative: p.negative),
+      ]);
+      _log('library export ${saved?.count} ${saved?.directory} ${editor.error ?? ''}');
+    }
     if (c['strip'] == true) {
-      _log('strip ${editor.strip.items.map((i) => '${i.name}${i.doc == editor.active && i.doc != null ? '*' : ''}${i.waiting ? '…' : ''}').join(', ')}'
+      final frames = editor.strip.frames;
+      _log('strip ${editor.strip.items.map((i) => '${i.name}${i.doc == editor.active && i.doc != null ? '*' : ''}${i.waiting ? '…' : ''}'
+          '${frames.picture(i.path) != null ? '+' : ''}${frames.edited(i) ? '!' : ''}'
+          '${editor.selection.isChosenPath(i.path) ? '^' : ''}').join(', ')}'
           '${editor.library.handoff != null ? ' (handoff)' : ''}');
     }
     if (c['focus'] == true) {

@@ -89,6 +89,8 @@ Section negativeFilmSection(InspectorControls c) {
   final editor = c.editor;
   final suggestions = editor.negatives.suggestions;
   return Section(title: 'Negative', children: [
+    ?rollScope(editor.negatives, editor.negatives.filmOnWholeRoll,
+        editor.negatives.setFilmOnWholeRoll),
     InfoRow('Film', c.stock?['name'] as String? ?? 'Normal'),
     if (suggestions.isNotEmpty) const InfoRow('Base looks like', ''),
     for (final s in suggestions)
@@ -187,6 +189,7 @@ Section scanSetupSection(InspectorControls c, {bool lightFrames = true}) {
   final negative = scans.negative ?? const {};
   final found = scans.scannedWithName;
   return Section(title: 'Scan Setup', children: [
+    ?rollScope(scans, scans.setupOnWholeRoll, scans.setSetupOnWholeRoll),
     PickerField<String?>(
       label: 'Scanned With',
       detail: _scannedWithDetail,
@@ -196,14 +199,14 @@ Section scanSetupSection(InspectorControls c, {bool lightFrames = true}) {
         const PickerOption('generic', 'Generic Camera'),
         const PickerOption('scanner', 'Film Scanner'),
       ],
-      onChanged: (v) => scans.read({'camera': v}),
+      onChanged: (v) => scans.readSetup({'camera': v}),
     ),
     PickerField<String>(
       label: 'Scanned Under',
       detail: _scannedUnderDetail,
       value: negative['scanLight'] as String? ?? 'white',
       options: _scanLights,
-      onChanged: (v) => scans.read({'scanLight': v}),
+      onChanged: (v) => scans.readSetup({'scanLight': v}),
     ),
     if (lightFrames) ..._lightFrameControls(c),
   ]);
@@ -344,10 +347,24 @@ List<Widget> _lightFrameControls(InspectorControls c) {
         const PickerOption(null, 'As Scanned'),
         for (final f in frames) PickerOption(f['id'] as String, f['name'] as String),
       ],
-      onChanged: (id) => scans.read({'lightFrame': id}),
+      onChanged: (id) => scans.readSetup({'lightFrame': id}),
     ),
     ScanButton('Add Light Frame…', onPressed: scans.chooseLightFrame),
     ScanButton('Remove Light Frame',
         onPressed: lightFrame == null ? null : scans.removeLightFrame),
   ];
+}
+
+/// Whether a section's changes are made on the shown frame alone or on every frame of its roll,
+/// shown while the roll has more than one frame in the strip, open or waiting.
+Widget? rollScope(NegativeScans scans, bool wholeRoll, ValueChanged<bool> onChanged) {
+  if (scans.rollSize < 2) return null;
+  return Padding(
+    padding: const EdgeInsets.only(bottom: 8),
+    child: SegmentedControl<bool>(
+      items: const [(false, 'This Frame'), (true, 'Whole Roll')],
+      selected: wholeRoll,
+      onChanged: onChanged,
+    ),
+  );
 }

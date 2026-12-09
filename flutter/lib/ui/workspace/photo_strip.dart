@@ -1,9 +1,11 @@
 // The open photographs, compact: the shown one's path, then a row of frames, the shown one ringed
 // in the accent, each closed by the button on its corner. Photos that came with one (its folder,
 // its roll) wait in the strip undecoded, showing the engine's picture of the file, drawn once their
-// frame is on screen; one is imported when chosen. Shift-click and ⌘-click choose more open photos
-// for Paste Settings and presets (strip_selection.dart); those chosen with the shown one are ringed
-// in a fainter accent. The strip holds the shown photo's folder; scrolled away from its frame, a
+// frame is on screen; one is imported when chosen. A negative shows as it prints, open or waiting,
+// and an edited photo carries a mark at its top left (strip_frames.dart). Shift-click and ⌘-click
+// choose more photos, open or waiting, for Export, and the open ones among them for Paste Settings
+// and presets (strip_selection.dart); those chosen with the shown one are ringed in a fainter
+// accent. The strip holds the shown photo's folder; scrolled away from its frame, a
 // button at its top right brings the frame back. A right-click (or Control-click) opens its menu
 // (strip_menu.dart).
 import 'dart:ui' as ui;
@@ -165,7 +167,9 @@ class _PhotoStripState extends State<PhotoStrip> {
                   editor: editor,
                   item: item,
                   selected: doc != null && doc == active,
-                  chosen: doc != null && editor.selection.isChosen(doc),
+                  chosen: editor.selection.isChosenPath(item.path),
+                  picture: editor.strip.frames.picture(item.path),
+                  edited: editor.strip.frames.edited(item),
                   onMenu: (position) => showStripMenu(context, editor, item, position),
                   onTap: () {
                     final keys = HardwareKeyboard.instance;
@@ -173,9 +177,11 @@ class _PhotoStripState extends State<PhotoStrip> {
                     if (keys.isControlPressed && !keys.isMetaPressed) return;
                     final range = keys.isShiftPressed;
                     final toggle = keys.isMetaPressed || keys.isControlPressed;
-                    // A modified click chooses among open photos; a waiting one opens first.
+                    // A modified click chooses a photo, open or waiting, without showing it.
                     if (doc != null && (range || toggle)) {
                       editor.selection.press(doc, range: range, toggle: toggle);
+                    } else if (range || toggle) {
+                      editor.selection.pressWaiting(item, range: range, toggle: toggle);
                     } else {
                       editor.strip.choose(item);
                     }
@@ -198,6 +204,8 @@ class _StripItem extends StatefulWidget {
     required this.item,
     required this.selected,
     required this.chosen,
+    required this.picture,
+    required this.edited,
     required this.onTap,
     required this.onClose,
     required this.onMenu,
@@ -205,6 +213,12 @@ class _StripItem extends StatefulWidget {
   final EditorModel editor;
   final StripItem item;
   final bool selected, chosen;
+
+  /// A negative as its edit prints it, once developed (strip_frames.dart).
+  final ui.Image? picture;
+
+  /// Whether the photo was edited: it carries the mark.
+  final bool edited;
   final VoidCallback onTap, onClose;
   final ValueChanged<Offset> onMenu;
 
@@ -227,28 +241,37 @@ class _StripItemState extends State<_StripItem> with PointerTint {
     if (old.item.path != widget.item.path) _draw();
   }
 
-  /// A waiting photo's picture, once the photograph shown first has had its turn.
+  /// A waiting photo's picture, once the photograph shown first has had its turn: the engine's
+  /// picture of its file, then for a negative its scan read small, which the strip develops as
+  /// it prints, and for a photograph what its edit is kept under.
   void _draw() {
     if (!widget.item.waiting) return;
     final thumbnails = widget.editor.library.thumbnails;
-    final path = widget.item.path;
+    final frames = widget.editor.strip.frames;
+    final path = widget.item.path, negative = widget.item.negative;
     const edge = PhotoStripModel.thumbnailEdge;
     _thumbnail = thumbnails.peek(path, edge);
-    if (_thumbnail != null) return;
     Future<void>.delayed(const Duration(milliseconds: 400), () {
       if (!mounted || widget.item.path != path) return;
-      thumbnails.request(path, maxEdge: edge, wanted: () => mounted).then((image) {
-        if (mounted && image != null && widget.item.path == path) {
-          setState(() => _thumbnail = image);
-        }
-      });
+      if (_thumbnail == null) {
+        thumbnails.request(path, maxEdge: edge, wanted: () => mounted).then((image) {
+          if (mounted && image != null && widget.item.path == path) {
+            setState(() => _thumbnail = image);
+          }
+        });
+      }
+      if (negative) {
+        frames.read(path, wanted: () => mounted);
+      } else {
+        frames.identify(path);
+      }
     });
   }
 
   @override
   Widget build(BuildContext context) {
     final palette = Palette.of(context);
-    final image = widget.item.doc?.importPicture ?? _thumbnail;
+    final image = widget.picture ?? widget.item.doc?.importPicture ?? _thumbnail;
     // The keyboard shows it with Return; VoiceOver reads its name and whether it is the one shown.
     return KeyTarget(
       onActivate: widget.onTap,
@@ -298,6 +321,20 @@ class _StripItemState extends State<_StripItem> with PointerTint {
                 ),
               ),
             ),
+            // The library grid's mark for an edited photo, at the corner the close button leaves.
+            if (widget.edited)
+              Positioned(
+                top: 5,
+                left: 5,
+                child: IgnorePointer(
+                  child: Container(
+                    padding: const EdgeInsets.all(2),
+                    decoration: BoxDecoration(
+                        color: const Color(0xB31F2023), borderRadius: BorderRadius.circular(3)),
+                    child: const AppIcon('edited', size: 10, color: Color(0xFFFFFFFF)),
+                  ),
+                ),
+              ),
             if (hovered)
               Positioned(
                 top: -6,

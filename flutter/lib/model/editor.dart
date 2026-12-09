@@ -477,6 +477,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
         // A photograph opened before starts from the edit it was left with.
         final identity = file.identity ?? json['identity'] as String?;
         final start = keptEdits.startingEdit(identity, stock);
+        final waiting = strip.frames.peek(key);
         final doc = PhotoDocument(
           path: key,
           handle: (json['handle'] as num).toInt(),
@@ -485,14 +486,19 @@ class EditorModel extends ChangeNotifier implements RenderHost {
           identity: identity,
           raw: json['original'] != null,
           headroom: ((json['hdr'] as Map?)?['headroom'] as num?)?.toDouble() ?? 1,
-          // A new scan starts as a negative; one opened before keeps the edit it was left with.
-          history: History(asNegative && !start.saved
-              ? negatives.startingEdit(start.edit, json['negative'] as Json?, scanLight)
-              : start.edit),
+          // A new scan starts as a negative, as its roll reads; one opened before keeps the edit
+          // it was left with, and one that waited in the strip the edit it showed there.
+          history: History(waiting != null
+              ? copyEdit(waiting.edit)
+              : asNegative
+                  ? negatives.openingEdit(key, start, json['negative'] as Json?, scanLight: scanLight)
+                  : start.edit),
         )
           ..negativeScan = json['negative'] as Json?
           ..descriptor = json;
         keptEdits.opened(doc, saved: start.saved);
+        // What its roll changed while it was away is kept with it.
+        if (start.saved && !sameEdit(doc.edit, start.edit)) keptEdits.keep(doc);
         filmSuggestion.opened(doc, saved: start.saved);
         final preview = answer.bytes('preview');
         if (preview != null) doc.importPicture = await decodePng(preview);
@@ -549,8 +555,13 @@ class EditorModel extends ChangeNotifier implements RenderHost {
 
   bool get canUndo => active?.history.past.isNotEmpty ?? false;
   bool get canRedo => active?.history.future.isNotEmpty ?? false;
-  bool get edited =>
-      active != null && !sameEdit(edit, blankEdit(edit['stock'] as String?));
+  bool get edited => active != null && !sameEdit(edit, resetOf(active!));
+
+  /// What Reset All Edits leaves of `doc`: a new photograph's edit on its film, and a scanned
+  /// negative still read as one, on its roll's Scan Setup and measurement (`resetPhotoEdit`).
+  Json resetOf(PhotoDocument doc) => resetPhotoEdit(
+      blankEdit(doc.edit['stock'] as String?), doc.edit,
+      separates: measuredCamera(doc.negativeScan));
 
   /// Told of each change to a photograph's history, so features follow edits (kept edits, Auto
   /// Adjust).
@@ -636,6 +647,8 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   void chooseStock(String? id) {
     if (active == null) return;
     change({'stock': id, 'medium': mediumOnFilm(edit, stockById(id))});
+    // A negative's film is its whole roll's while the Negative panel says so.
+    if (negatives.filmOnWholeRoll) negatives.filmOnRoll();
   }
 
   void undo() => _step(back: true);
@@ -657,7 +670,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   }
 
   void resetEdit() {
-    if (active != null) change(blankEdit(edit['stock'] as String?));
+    if (active != null) change(resetOf(active!));
   }
 
   void newGrainPattern() => change({'seed': math.Random().nextInt(0x7fffffff) + 1});

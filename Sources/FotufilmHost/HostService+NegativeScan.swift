@@ -233,14 +233,25 @@ extension HostService {
 
     /// Opens a scanned negative as a document: decoded as a scan, kept under a handle like any
     /// photograph, and described with the films its base looks like and the kept light frames.
-    func importNegative(_ url: URL) throws -> Answer {
-        let image: HostImage
+    ///
+    /// With `proxyEdge` the scan is kept no longer than that along its long edge and answered
+    /// without a picture: a frame waiting in the photo strip, which the editor develops small
+    /// with its roll's film before it is opened whole.
+    func importNegative(_ url: URL, proxyEdge: Int? = nil) throws -> Answer {
+        var image: HostImage
         if let scans = HostPlatform.current.scans {
             image = try scans.decodeScan(url)
         } else {
             image = try HostImage.open(url)
         }
         let source = image.scanSource
+        if let proxyEdge, max(image.width, image.height) > proxyEdge {
+            let size = image.renderSize(maxEdge: max(64, proxyEdge))
+            let small = HostImage(rgba: image.scene(width: size.width, height: size.height),
+                                  width: size.width, height: size.height, contentHeadroom: 1)
+            small.scanSource = source
+            image = small
+        }
         let lights = negativeScans.lights
         var descriptor = image.descriptor
         let handle = register(image)
@@ -254,7 +265,7 @@ extension HostService {
             "reading": WebNativeEdit.Negative.currentReading,
             "camera": Self.readCamera(source),
         ]
-        return try answer(descriptor, images: ["preview": previewPNG(image)])
+        return try answer(descriptor, images: proxyEdge == nil ? ["preview": previewPNG(image)] : [:])
     }
 
     /// What a scan is read as taken with where its edit leaves that to the file: `id` as an edit

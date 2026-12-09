@@ -6,7 +6,8 @@
 //   {"goTo": 2}                      goes to a step of the Edit History
 //   {"undo": true} / {"redo": true}  steps back or forward
 //   {"activate": 1}                  shows an open photo (a plain click in the strip)
-//   {"choose": [1, "shift"]}         a Shift- or ⌘-click ("meta") on a photo of the strip
+//   {"choose": [1, "shift"]}         a Shift- or ⌘-click ("meta") on an open photo
+//   {"chooseStrip": [3, "meta"]}     the same on a photo of the strip, open or waiting
 //   {"selectAll": true} / {"clearSelection": true}   ⌘A and Esc
 //   {"copySettings": null}           Copy Settings with the sections last ticked (or a list)
 //   {"paste": true}                  Paste Settings onto the chosen photos
@@ -94,6 +95,15 @@ Future<void> runEditingCommand(
   if (c['activate'] case final int index) editor.selection.press(editor.documents[index]);
   if (c['choose'] case [final int index, final String how]) {
     editor.selection.press(editor.documents[index], range: how == 'shift', toggle: how == 'meta');
+  }
+  if (c['chooseStrip'] case [final int index, final String how]) {
+    final item = editor.strip.items[index];
+    final range = how == 'shift', toggle = how == 'meta';
+    if (item.doc case final doc?) {
+      editor.selection.press(doc, range: range, toggle: toggle);
+    } else {
+      editor.selection.pressWaiting(item, range: range, toggle: toggle);
+    }
   }
   if (c['selectAll'] == true) editor.selection.selectAll();
   if (c['clearSelection'] == true) editor.selection.clear();

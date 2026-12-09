@@ -1,4 +1,5 @@
-// The Export dialog: this photograph or all of them, the format (or the original RAW), the size the
+// The Export dialog: this photograph or all of them, or the photos chosen in the library
+// (`files`), which need not be open; the format (or the original RAW), the size the
 // engine can develop, quality, metadata and HDR, what the file will be, and Cancel that stops an
 // export in flight. A movie offers its formats, sizes, HDR, frame rate, processing and file
 // size instead. A photograph another app sent (round_trip.dart) starts on Export To that app,
@@ -12,13 +13,16 @@ import '../theme/theme.dart';
 import 'dialogs.dart';
 import 'video_controls.dart' show videoLabel;
 
-void showExportDialog(BuildContext context, EditorModel editor) =>
-    showModal(context, (close) => ExportDialog(editor: editor, onClose: close));
+void showExportDialog(BuildContext context, EditorModel editor, {List<PhotoFile>? files}) =>
+    showModal(context, (close) => ExportDialog(editor: editor, onClose: close, files: files));
 
 class ExportDialog extends StatefulWidget {
-  const ExportDialog({super.key, required this.editor, required this.onClose});
+  const ExportDialog({super.key, required this.editor, required this.onClose, this.files});
   final EditorModel editor;
   final VoidCallback onClose;
+
+  /// The photos to export in place of the strip's: the ones chosen in the library.
+  final List<PhotoFile>? files;
 
   @override
   State<ExportDialog> createState() => _ExportDialogState();
@@ -44,11 +48,22 @@ class _ExportDialogState extends State<ExportDialog> {
   /// The dialog closes once the export is under way in the background, or when it is saved
   /// where the editor waits for it.
   Future<void> _export(bool batch) async {
-    final saved = batch
-        ? await exporter.exportAll(onStarted: _close)
-        : await exporter.exportPhoto(onStarted: _close);
-    if (saved != null) _close();
+    if (_starting) return;
+    setState(() => _starting = true);
+    try {
+      final saved = batch
+          ? await exporter.exportAll(
+              onStarted: _close, files: widget.files, cancelled: () => !mounted)
+          : await exporter.exportPhoto(onStarted: _close);
+      if (saved != null) _close();
+    } finally {
+      if (mounted) setState(() => _starting = false);
+    }
   }
+
+  /// An export was asked for and is not under way yet: its folder is being chosen, or photos
+  /// that are not open are being read for their edits.
+  bool _starting = false;
 
   /// The photograph, or every open one that was sent, goes back to its sender; each is saved
   /// in the background, so the dialog closes at once.
@@ -69,16 +84,22 @@ class _ExportDialogState extends State<ExportDialog> {
   Widget build(BuildContext context) => ListenableBuilder(listenable: editor, builder: _build);
 
   Widget _build(BuildContext context, Widget? _) {
+    final files = widget.files;
     final doc = editor.active;
-    if (doc == null) return const SizedBox.shrink();
-    if (doc.isMovie) return _buildMovie(context, doc);
-    final sent = editor.roundTrips.of(doc);
-    if (sent != null && _destination == 'sender') return _buildBack(context, doc, sent);
+    if (files == null) {
+      if (doc == null) return const SizedBox.shrink();
+      if (doc.isMovie) return _buildMovie(context, doc);
+    }
+    final sent = files == null ? editor.roundTrips.of(doc) : null;
+    if (sent != null && _destination == 'sender') return _buildBack(context, doc!, sent);
     final x = exporter;
+    // Not under way yet (`_starting`), nothing may change, and Cancel still closes the dialog.
     final exporting = editor.exporting;
-    final count = x.batchCount;
-    final batch = count > 1 && _scope == 'all';
-    final originalAvailable = !batch && x.originalAvailable(doc);
+    final held = exporting || _starting;
+    final count = files == null ? x.batchCount : x.filesCount(files);
+    final batch = files != null || (count > 1 && _scope == 'all');
+    final many = count != 1;
+    final originalAvailable = !batch && x.originalAvailable(doc!);
     // A photograph with no camera RAW behind it has no original to export.
     if (x.type == originalType && !originalAvailable) x.type = x.types.first.$1;
     // DPX is one Cineon Log photograph's scan: not offered for a batch, or once the medium changes.
@@ -94,13 +115,14 @@ class _ExportDialogState extends State<ExportDialog> {
     final warning = resolutionLimitWarning(sizes, sizeId, unavailable);
     final hdrOffered = batch ? x.batchHDR : x.options?.hdr == true;
     final hdr = x.type == 'image/heic' && hdrOffered && x.hdr;
-    final last = x.last;
-    final delivered = x.delivered(doc);
-    final metadata = x.options?.metadata;
+    // The last settings kept are a movie's while one is shown.
+    final last = files != null && doc?.isMovie == true ? null : x.last;
+    // Every policy is offered for photos that are not open: the engine asks nothing of them.
+    final metadata = files != null ? metadataLabels.keys.toList() : x.options?.metadata;
     final palette = Palette.of(context);
 
     return DialogCard(
-      title: batch ? 'Export $count photos' : 'Export image',
+      title: batch && many ? 'Export $count photos' : 'Export image',
       width: 480,
       actions: [
         PillButton('Cancel', onPressed: exporting ? x.cancel : widget.onClose),
@@ -109,11 +131,11 @@ class _ExportDialogState extends State<ExportDialog> {
               ? 'Exporting…'
               : original
                   ? 'Export Original'
-                  : batch
+                  : batch && many
                       ? 'Export $count Photos'
                       : 'Export',
           variant: ButtonVariant.accent,
-          onPressed: exporting || (!original && unavailable.contains(sizeId))
+          onPressed: held || count == 0 || (!original && unavailable.contains(sizeId))
               ? null
               : () => _export(batch),
         ),
@@ -121,12 +143,12 @@ class _ExportDialogState extends State<ExportDialog> {
       children: [
         // The fieldset: nothing changes while an export runs.
         IgnorePointer(
-          ignoring: exporting,
+          ignoring: held,
           child: Opacity(
-            opacity: exporting ? .45 : 1,
+            opacity: held ? .45 : 1,
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               if (sent != null) _destinationRow(sent),
-              if (count > 1)
+              if (count > 1 && files == null)
                 _SelectRow('Export', PickerField<String>(
                   value: _scope,
                   options: [
@@ -193,22 +215,23 @@ class _ExportDialogState extends State<ExportDialog> {
                     child: SwitchRow(label: 'HDR', value: x.hdr, onChanged: (v) => x.hdr = v),
                   ),
                 // The desktop engine writes Display P3, and a Cineon Log scan printing density.
-                _Detail('${batch ? '$count photos' : '${delivered.width} × ${delivered.height} '
-                    'pixels'} · '
+                _Detail('${batch ? (many ? '$count photos' : '1 photo') : _pixels(x.delivered(doc!))} · '
                     '${dpx ? 'Cineon log · 10-bit' : 'Display P3 · '
                         '${x.type == 'image/tiff' ? '16-bit' : hdr ? 'HDR' : '8-bit'}'}'),
                 if (dpx)
                   const _Detail('Printing density for grading. In DaVinci Resolve, read it as '
                       'Cineon Film Log.'),
-                _Detail(batch
-                    ? 'Exports every photo with its own film, crop and adjustments into one '
-                        'folder.'
-                    : 'Exports the finished image with the current crop and adjustments.'),
+                _Detail(!batch
+                    ? 'Exports the finished image with the current crop and adjustments.'
+                    : many
+                        ? 'Exports every photo with its own film, crop and adjustments into one '
+                            'folder.'
+                        : 'Exports the photo with its film, crop and adjustments into a folder.'),
               ],
             ]),
           ),
         ),
-        if (exporting)
+        if (exporting || (_starting && editor.status != null))
           Padding(
             padding: const EdgeInsets.only(top: 12),
             child: Text(editor.status ?? 'Preparing export',
@@ -217,6 +240,8 @@ class _ExportDialogState extends State<ExportDialog> {
       ],
     );
   }
+
+  static String _pixels(PixelSize size) => '${size.width} × ${size.height} pixels';
 
   /// Export To, for a photograph another app sent: that app, or a file.
   Widget _destinationRow(RoundTripPhoto sent) => _SelectRow('Export To', PickerField<String>(

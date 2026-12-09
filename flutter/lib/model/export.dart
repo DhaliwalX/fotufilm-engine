@@ -174,15 +174,36 @@ class ExportTool {
   int get batchCount => _capabilities['batchExport'] == true ? _batch.length : 0;
 
   /// Whether Export All writes the photos chosen in the strip rather than all it shows.
-  bool get batchChosen => editor.selection.chosen.length > 1;
+  bool get batchChosen => editor.selection.chosenItems.length > 1;
 
-  /// The photographs Export All writes: those chosen in the strip, or every open one it shows.
-  List<PhotoDocument> get _batch => [
-        for (final d in batchChosen
-            ? editor.selection.chosen
-            : [for (final item in editor.strip.items) ?item.doc])
-          if (!d.isMovie) d,
-      ];
+  /// The photos Export All writes: those chosen in the strip, waiting ones among them where the
+  /// engine reads them from their files, or every open one it shows.
+  List<StripItem> get _batch {
+    final chosen = batchChosen;
+    bool written(StripItem item) => item.doc != null
+        ? !item.doc!.isMovie
+        : chosen && editor.strip.frames.exports(item);
+    return (chosen ? editor.selection.chosenItems : editor.strip.items).where(written).toList();
+  }
+
+  /// What an export of `files` writes (the photos chosen in the library): each still, an open
+  /// one as its photograph and any other from its file, where the engine has Export All and
+  /// reads files by their paths.
+  List<StripItem> _filesBatch(List<PhotoFile> files) {
+    if (_capabilities['batchExport'] != true) return const [];
+    final open = {for (final d in editor.documents) d.path: d};
+    final batch = <StripItem>[];
+    for (final file in files) {
+      final path = file.path;
+      if (path == null) continue;
+      final item = StripItem(path, doc: open[path], negative: file.negative);
+      if (item.doc != null ? !item.doc!.isMovie : editor.strip.frames.exports(item)) batch.add(item);
+    }
+    return batch;
+  }
+
+  /// How many of `files` an export of them would write.
+  int filesCount(List<PhotoFile> files) => _filesBatch(files).length;
 
   /// Whether a HEIC across photographs may carry HDR, for those whose film delivers it.
   bool get batchHDR => _capabilities['hdrExport'] == true;
@@ -378,6 +399,8 @@ class ExportTool {
     }
   }
 
+  static const _preparing = 'Reading the chosen photos';
+
   void _setStatus(String status) {
     editor.status = status;
     editor.notify();
@@ -563,23 +586,60 @@ class ExportTool {
   }
 
   /// Export All: the photographs chosen in the strip, or all it shows, each with its own edit,
-  /// into one folder the panel asks for (or `directory`). The engine numbers names past files
-  /// already there.
-  Future<SavedExport?> exportAll({String? directory, void Function()? onStarted}) async {
+  /// into one folder the panel asks for (or `directory`). With `files`, those photos instead
+  /// (the ones chosen in the library), open or not. The engine numbers names past files already
+  /// there. `cancelled` is asked while photos that are not open are read for their edits, which
+  /// can take a while: the export does not start once it says so.
+  Future<SavedExport?> exportAll(
+      {String? directory,
+      void Function()? onStarted,
+      List<PhotoFile>? files,
+      bool Function()? cancelled}) async {
     final engine = _engine;
-    final docs = _batch;
-    if (engine == null || docs.isEmpty || editor.exporting) return null;
+    final batch = files == null ? _batch : _filesBatch(files);
+    if (engine == null || batch.isEmpty || editor.exporting) return null;
     final destination = directory == null ? await _chooseFolder() : SaveLocation(directory);
     if (destination == null) return null;
+    // A photo that is not open is developed from its file, with the edit it would open with.
+    final items = <Json>[];
+    final docs = <PhotoDocument>[];
+    for (final item in batch) {
+      final doc = item.doc;
+      if (doc != null) {
+        docs.add(doc);
+        items.add({
+          ..._request(doc),
+          'name': doc.name,
+          'filename': stillFilename(doc.name, doc.edit, type),
+        });
+        continue;
+      }
+      if (editor.status == null) _setStatus(_preparing);
+      final edit = await editor.strip.frames.exportEdit(item);
+      if (cancelled?.call() == true) break;
+      if (edit == null) continue;
+      items.add({
+        ...renderRequest(
+          catalogue: editor.catalogue,
+          handle: 0,
+          edit: edit,
+          stock: editor.stockById(edit['stock'] as String?),
+          maxEdge: null,
+        )..remove('handle'),
+        'printFrame': ?editor.printFrame.request(edit),
+        'path': item.path,
+        'name': item.name,
+        'filename': stillFilename(item.name, edit, type),
+      });
+    }
+    if (editor.status == _preparing) {
+      editor
+        ..status = null
+        ..notify();
+    }
+    if (items.isEmpty || editor.exporting || cancelled?.call() == true) return null;
     final request = {
-      'items': [
-        for (final doc in docs)
-          {
-            ..._request(doc),
-            'name': doc.name,
-            'filename': stillFilename(doc.name, doc.edit, type),
-          },
-      ],
+      'items': items,
       'size': sizeId(batch: true),
       'type': type,
       'quality': quality / 100,
@@ -589,7 +649,7 @@ class ExportTool {
       'directory': destination.path,
     };
     _remember(batch: true);
-    return _queue('${docs.length} photos', [for (final d in docs) d.handle], (engine, job) async {
+    return _queue('${items.length} photos', [for (final d in docs) d.handle], (engine, job) async {
       _report(job, 'Preparing export', 0);
       final (answer, folder) = await _written(destination, partial: true,
           () => engine.callInBackground('exportBatch', request, (progress) {

@@ -130,14 +130,26 @@ class PhotoLibrary extends ChangeNotifier {
 
   List _savedFolders() => editor.settings.get<List>(_foldersKey) ?? const [];
 
-  /// An edit to a library folder's photo marks it edited, for the grid's Edited filter, whether
-  /// or not the library has been shown yet.
+  /// An edit to a library folder's photo marks it edited, for the grid's mark and its Edited
+  /// filter, whether or not the library has been shown yet. A negative is edited while its edit
+  /// says more than its roll shares (strip_frames.dart): its film and Scan Setup alone do not
+  /// mark it, and an edit taken back clears the mark.
   void _edited(EditChange change) {
-    final key = keyOf(change.doc.path);
+    final doc = change.doc;
+    noteEdited(doc.path,
+        edited: doc.edit['negative'] == null || editor.strip.frames.editedAt(doc.path) != false);
+  }
+
+  /// Whether the photo at `file` was edited is known: its record follows.
+  void noteEdited(String file, {required bool edited}) {
+    final key = keyOf(file);
     if (key == null) return;
     _loadRecords();
-    if (records[key]?['edit'] == true) return;
-    records = {...records, key: {...?records[key], 'edit': true}};
+    if ((records[key]?['edit'] == true) == edited) return;
+    final record = {...?records[key]};
+    edited ? record['edit'] = true : record.remove('edit');
+    records = {...records};
+    record.isEmpty ? records.remove(key) : records[key] = record;
     _saveRecords();
     notifyListeners();
   }
@@ -317,6 +329,7 @@ class PhotoLibrary extends ChangeNotifier {
       }
     }
     thumbnails.forget(file);
+    editor.strip.frames.forget(file);
     for (final doc in editor.documents) {
       if (doc.path == file) doc.path = path;
     }
@@ -347,6 +360,7 @@ class PhotoLibrary extends ChangeNotifier {
       _saveRecords();
     }
     gone.forEach(thumbnails.forget);
+    gone.forEach(editor.strip.frames.forget);
     final failed = [for (final f in files) if (!gone.contains(f)) f.split('/').last];
     if (failed.isNotEmpty) {
       final problem =

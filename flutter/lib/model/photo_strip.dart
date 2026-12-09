@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'editor.dart';
 import 'library_files.dart';
 import 'library_model.dart';
+import 'strip_frames.dart';
 
 /// One place in the strip: an open photograph, or a photo waiting to be chosen.
 class StripItem {
@@ -42,6 +43,27 @@ class PhotoStripModel extends ChangeNotifier {
 
   /// The edge of a waiting photo's picture.
   static const thumbnailEdge = 256;
+
+  /// The strip's negatives as they print, and what is known of its waiting photos.
+  late final frames = StripFrames(editor);
+
+  /// Whether a photo at `path` waits in the strip, not opened.
+  bool waits(String path) =>
+      !editor.documents.any((d) => d.path == path) &&
+      _entries.any((e) => e.path == path && !e.opened);
+
+  /// Whether a photo at `path` is in the strip, open or waiting, in any folder.
+  bool holds(String path) =>
+      editor.documents.any((d) => d.path == path) || _entries.any((e) => e.path == path);
+
+  /// A picture of the strip came, or what it knows of a photo did: it is drawn again.
+  void pictured() => notifyListeners();
+
+  @override
+  void notifyListeners() {
+    frames.sync();
+    super.notifyListeners();
+  }
 
   /// The strip's photos in the shown photo's folder: each open photograph and the waiting ones,
   /// in the order they came; a photograph opened some other way joins at the end. Photographs
@@ -124,9 +146,9 @@ class PhotoStripModel extends ChangeNotifier {
   /// What the strip's menu on `item` acts on: the photos chosen with the shown one when it is
   /// among them, otherwise it alone.
   List<StripItem> targetsOf(StripItem item) {
-    final chosen = editor.selection.chosen;
-    if (item.doc == null || chosen.length < 2 || !chosen.contains(item.doc)) return [item];
-    return [for (final i in items) if (chosen.contains(i.doc)) i];
+    final chosen = editor.selection.chosenItems;
+    if (chosen.length < 2 || !chosen.any((i) => i.path == item.path)) return [item];
+    return chosen;
   }
 
   /// Closes a photo: an open one's photograph is released, a waiting one leaves the strip.
