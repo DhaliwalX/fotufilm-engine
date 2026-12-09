@@ -726,6 +726,22 @@ final class HostNegativeScanTests: XCTestCase {
         let photo = try call(service, "importPath", ["path": url.path])
         XCTAssertNil(photo.json["negative"])
         XCTAssertNil(service.negativeScans.scan(photo.json["handle"]))
+
+        // A frame waiting in the strip is kept small and answered without a picture: a negative
+        // described like the whole one, which develops as any document does.
+        let small = try call(service, "importPath",
+                             ["path": url.path, "negative": true, "proxyEdge": 64])
+        let proxy = try XCTUnwrap(small.json["handle"] as? Int)
+        XCTAssertEqual(small.json["naturalWidth"] as? Int, 64)
+        XCTAssertTrue(small.payload.isEmpty)
+        XCTAssertNotNil((small.json["negative"] as? [String: Any])?["suggestions"] as? [Any])
+        XCTAssertNotNil(service.negativeScans.scan(proxy))
+        let developed = try develop(service, request(proxy, maxEdge: 32))
+        XCTAssertEqual(developed.width, 32)
+        // A scan no longer than the edge asked for is kept as it is.
+        let whole = try call(service, "importPath",
+                             ["path": url.path, "negative": true, "proxyEdge": 640])
+        XCTAssertEqual(whole.json["naturalWidth"] as? Int, width)
     }
 
     /// Writes `samples`, interleaved 16-bit RGB, as an uncompressed TIFF with no profile.

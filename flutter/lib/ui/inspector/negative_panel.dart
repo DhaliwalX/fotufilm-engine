@@ -356,9 +356,9 @@ List<Widget> _lightFrameControls(InspectorControls c) {
 }
 
 /// Whether a section's changes are made on the shown frame alone or on every frame of its roll,
-/// shown while the roll has more than one frame.
+/// shown while the roll has more than one frame in the strip, open or waiting.
 Widget? rollScope(NegativeScans scans, bool wholeRoll, ValueChanged<bool> onChanged) {
-  if (scans.rollFrames.length < 2) return null;
+  if (scans.rollSize < 2) return null;
   return Padding(
     padding: const EdgeInsets.only(bottom: 8),
     child: SegmentedControl<bool>(

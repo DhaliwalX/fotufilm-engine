@@ -68,8 +68,9 @@
 //   {"libraryTrash": ["/dir/a.png"]}  moves library photos to the Trash
 //   {"libraryOpen": "/dir/a.png"}   opens a library photo with its roll, as a double-click does
 //   {"libraryRemove": "/dir"}       removes a folder from the library
-//   {"strip": true}                 logs the strip's photos ('*' shown, '…' waiting) and whether
-//                                   a library photo is flying to the viewer
+//   {"strip": true}                 logs the strip's photos ('*' shown, '…' waiting, '+' shown
+//                                   as it prints, '!' edited, '^' chosen with others) and
+//                                   whether a library photo is flying to the viewer
 //   {"key": "l", "meta": false}     presses and releases a key (a letter, a digit, Enter,
 //                                   Escape, Tab, Backspace, an arrow, space, =, +, -, \ or ,),
 //                                   with "meta", "shift", "alt" and "ctrl" held
@@ -419,7 +420,10 @@ class Driver {
     }
     if (c['libraryOpen'] case final String file) await editor.library.openPhotos([_libraryPhoto(file)]);
     if (c['strip'] == true) {
-      _log('strip ${editor.strip.items.map((i) => '${i.name}${i.doc == editor.active && i.doc != null ? '*' : ''}${i.waiting ? '…' : ''}').join(', ')}'
+      final frames = editor.strip.frames;
+      _log('strip ${editor.strip.items.map((i) => '${i.name}${i.doc == editor.active && i.doc != null ? '*' : ''}${i.waiting ? '…' : ''}'
+          '${frames.picture(i) != null ? '+' : ''}${frames.edited(i) ? '!' : ''}'
+          '${editor.selection.isChosenPath(i.path) ? '^' : ''}').join(', ')}'
           '${editor.library.handoff != null ? ' (handoff)' : ''}');
     }
     if (c['focus'] == true) {

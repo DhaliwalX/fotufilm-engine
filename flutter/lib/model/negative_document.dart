@@ -97,6 +97,44 @@ List<String> documentPanelIds(Json? edit, List<String> tabs) => [
 /// Whether a film has a negative to read a scan as: slides and papers do not.
 bool readsNegative(Json? stock) => stock?['readsNegative'] == true;
 
+/// What of a negative's reading does not make its frame an edited one: what its roll shares (its
+/// Scan Setup, what the roll measured), the reading it is read with, and where on the scan its
+/// clear film and its picture are.
+const _sharedReading = {...scanSetupKeys, 'roll', 'reading', 'border', 'area'};
+
+/// Whether `edit` says more than `fresh`, a new photograph's edit on the same film: any
+/// difference but in how a negative is read, and there any but what its roll shares
+/// (`_sharedReading`). `separates` is whether a new reading of its scan starts with the dyes
+/// separated (`newNegative`).
+bool editedEdit(Json edit, Json fresh, {bool separates = false}) {
+  for (final key in {...edit.keys, ...fresh.keys}) {
+    if (key != 'negative' && !_sameValue(edit[key], fresh[key])) return true;
+  }
+  final negative = edit['negative'] as Json?;
+  if (negative == null) return false;
+  final start = newNegative(negative['scanLight'] as String? ?? 'white',
+      (negative['reading'] as num?)?.toInt() ?? 1, separates);
+  for (final key in {...negative.keys, ...start.keys}) {
+    if (!_sharedReading.contains(key) && !_sameValue(negative[key], start[key])) return true;
+  }
+  return false;
+}
+
+// Equal as the engine reads them: 1 is 1.0, and a key left out is one set to nothing.
+bool _sameValue(Object? a, Object? b) {
+  if (a is Map && b is Map) {
+    return {...a.keys, ...b.keys}.every((key) => _sameValue(a[key], b[key]));
+  }
+  if (a is List && b is List) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (!_sameValue(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  return a == b;
+}
+
 /// The film a new negative opens on: the first film its base looks like, else the film already
 /// chosen, else the first film that reads negatives.
 String? negativeStartingStock(Json? scan, List<Json> stocks, String? current) {

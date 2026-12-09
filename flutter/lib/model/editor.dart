@@ -477,6 +477,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
         // A photograph opened before starts from the edit it was left with.
         final identity = file.identity ?? json['identity'] as String?;
         final start = keptEdits.startingEdit(identity, stock);
+        final waiting = strip.frames.peek(key);
         final doc = PhotoDocument(
           path: key,
           handle: (json['handle'] as num).toInt(),
@@ -485,14 +486,19 @@ class EditorModel extends ChangeNotifier implements RenderHost {
           identity: identity,
           raw: json['original'] != null,
           headroom: ((json['hdr'] as Map?)?['headroom'] as num?)?.toDouble() ?? 1,
-          // A new scan starts as a negative; one opened before keeps the edit it was left with.
-          history: History(asNegative && !start.saved
-              ? negatives.startingEdit(start.edit, json['negative'] as Json?, scanLight)
-              : start.edit),
+          // A new scan starts as a negative, as its roll reads; one opened before keeps the edit
+          // it was left with, and one that waited in the strip the edit it showed there.
+          history: History(waiting != null
+              ? copyEdit(waiting.edit)
+              : asNegative
+                  ? negatives.openingEdit(key, start, json['negative'] as Json?, scanLight: scanLight)
+                  : start.edit),
         )
           ..negativeScan = json['negative'] as Json?
           ..descriptor = json;
         keptEdits.opened(doc, saved: start.saved);
+        // What its roll changed while it was away is kept with it.
+        if (start.saved && !sameEdit(doc.edit, start.edit)) keptEdits.keep(doc);
         filmSuggestion.opened(doc, saved: start.saved);
         final preview = answer.bytes('preview');
         if (preview != null) doc.importPicture = await decodePng(preview);

@@ -10,6 +10,9 @@
 //   {"measureRoll": true}                   Measure Roll on the shown frame's roll
 //   {"clearRoll": true}                     Balance Every Frame Alone
 //   {"negative": {"crosstalk": 0.4}}        changes the shown negative's reading
+//   {"filmOnWholeRoll": true}               This Frame or Whole Roll, in the Negative panel
+//   {"setupOnWholeRoll": true}              the same in Scan Setup
+//   {"scanSetup": {"scanLight": "screen"}}  changes Scan Setup as its controls do
 import 'dart:ui' show Offset;
 
 import '../model/editor.dart';
@@ -48,4 +51,7 @@ Future<void> driveNegatives(
   }
   if (c['clearRoll'] == true) scans.clearRoll();
   if (c['negative'] case final Map change) scans.read(change.cast());
+  if (c['filmOnWholeRoll'] case final bool whole) scans.setFilmOnWholeRoll(whole);
+  if (c['setupOnWholeRoll'] case final bool whole) scans.setSetupOnWholeRoll(whole);
+  if (c['scanSetup'] case final Map change) scans.readSetup(change.cast());
 }
