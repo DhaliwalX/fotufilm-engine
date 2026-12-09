@@ -119,16 +119,30 @@ struct HalideCPUDeveloper: HostDeveloper {
         film.layeredTransport = nil
         var options = options
         options.stage = .print
-        options.scanReading = calibration
         let count = width * height
         var rgba = [Float](repeating: 0, count: count * 4)
         rgba.withUnsafeMutableBufferPointer { readScan(0..<height, $0) }
-        // A sample that is not a number reads as one the film cannot place, brighter than any
-        // clear film, and prints black: a dark one would be the holder, and print white.
         var scan = ImageBuffer(width: width, height: height)
-        for i in 0..<count {
-            for c in 0..<3 {
-                scan.planes[c][i] = rgba[i * 4 + c].isFinite ? rgba[i * 4 + c] : Self.unreadable
+        var bareLight: [Bool]? = nil
+        if calibration.needsDenoise {
+            let denoised = NegativeScanDenoise.filterScanToGrossDensities(
+                rgba: rgba, width: width, height: height,
+                stock: film, calibration: calibration)
+            bareLight = denoised.bareLight
+            options.scanReading = nil
+            for i in 0..<count {
+                for c in 0..<3 {
+                    scan.planes[c][i] = denoised.grossRGBA[i * 4 + c]
+                }
+            }
+        } else {
+            options.scanReading = calibration
+            // A sample that is not a number reads as one the film cannot place, brighter than any
+            // clear film, and prints black: a dark one would be the holder, and print white.
+            for i in 0..<count {
+                for c in 0..<3 {
+                    scan.planes[c][i] = rgba[i * 4 + c].isFinite ? rgba[i * 4 + c] : Self.unreadable
+                }
             }
         }
         let positive = try FotufilmEngine(stock: film, options: options)
@@ -137,7 +151,11 @@ struct HalideCPUDeveloper: HostDeveloper {
             throw HostEngine.Failure(description: "Cancelled.", cancelled: true)
         }
         for i in 0..<count {
-            for c in 0..<3 { rgba[i * 4 + c] = positive.planes[c][i] }
+            if bareLight?[i] == true {
+                rgba[i * 4] = 0; rgba[i * 4 + 1] = 0; rgba[i * 4 + 2] = 0
+            } else {
+                for c in 0..<3 { rgba[i * 4 + c] = positive.planes[c][i] }
+            }
             rgba[i * 4 + 3] = 1
         }
         rgba.withUnsafeBufferPointer { writeRows(0..<height, $0) }

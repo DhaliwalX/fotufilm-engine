@@ -40,7 +40,10 @@ void scanUnmixMonoR32F(uint3 tid : SV_DispatchThreadID)
         bool tooDark = !(net > gParams.sample_bounds.x);
         bool tooBright = !(net < gParams.sample_bounds.y) || !(net > -1e30f);
         if (tooDark || tooBright) {
-            gDevelopedMonoOut.Store(tid.xy, (tooDark && !tooBright) ? gParams.sample_bounds.z : 0.0f);
+            // When denoise runs next (pad1 != 0), encode bare-light as -10.0 sentinel so the
+            // denoiser excludes it from neighbor weights (reset back to 0.0 on the final pass).
+            float bareVal = (gParams.pad1 != 0u) ? -10.0f : 0.0f;
+            gDevelopedMonoOut.Store(tid.xy, (tooDark && !tooBright) ? gParams.sample_bounds.z : bareVal);
             return;
         }
     }

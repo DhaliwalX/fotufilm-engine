@@ -67,14 +67,39 @@ public struct WebNativeEdit: Decodable {
         /// Something neutral picked on the scan, as linear Rec. 2020 scan RGB like `border`; nil
         /// balances a frame on its average, or else its densest end.
         public var neutral: [Float]?
+        /// Optional second (shadow) neutral picked on the scan, linear Rec. 2020 scan RGB, for
+        /// 2-point crossover slope solving alongside `neutral`.
+        public var shadowNeutral: [Float]?
+        /// What `border` represents: clear unexposed film rebate (default / nil) or the
+        /// unobstructed bare backlight (`backlight`), from which the stock's base+mask is removed.
+        public var borderAnchor: ApproximateNegativeScan.BorderAnchor?
+        /// Balance strength in `0…1` (nil is 1, full neutralization; 0 preserves full scene light).
+        public var balanceStrength: Float?
+        /// Manual per-channel red density slope multiplier relative to green (`0.7…1.3`, nil = 1).
+        public var redSlope: Float?
+        /// Manual per-channel blue density slope multiplier relative to green (`0.7…1.3`, nil = 1).
+        public var blueSlope: Float?
+        /// Auto-timing metering strategy for print white placement (nil = `.standard`).
+        public var timing: ApproximateNegativeScan.TimingMode?
         /// The scan's stray light as a share of the frame's average light
         /// (`ApproximateNegativeScan.flareShares`); nil measures it from the holder where the scan
         /// shows one, and takes none off otherwise. The first reading takes none off.
         public var flare: Float?
+        /// Optional per-channel stray light shares `[R, G, B]` (each in `flareShares`) for uneven
+        /// orange-mask veiling glare; when set, overrides scalar `flare` per channel.
+        public var flareRGB: [Float]?
         /// How strong the scan's densities read (`ApproximateNegativeScan.strengthRange`):
         /// what every density over the clear film is multiplied by before the film is read;
         /// nil is one, the scan as it measures. The first reading takes none.
         public var density: Float?
+        /// Density-space opponent-chroma noise reduction (`0…1`, nil is 0 / off).
+        public var chromaDenoise: Float?
+        /// Density-space edge-preserving luminance grain smoothing (`0…1`, nil is 0 / off).
+        public var lumaDenoise: Float?
+        /// Edge & texture protection for scan noise cleanup (`0…1`, nil is 0.5 / balanced).
+        public var denoiseDetail: Float?
+        /// Spatial grain/blotch reach for scan noise cleanup (`0…1`, nil is 0.5 / medium).
+        public var denoiseSize: Float?
         /// The picture's area on the scan, picked by its four corners: top left, top right,
         /// bottom right and bottom left, each a unit point of the oriented frame, as a
         /// four-corner crop is kept. The frame's measures read all of it and nothing else,
@@ -93,7 +118,14 @@ public struct WebNativeEdit: Decodable {
                     scanLight: NegativeScanCrosstalk.Light? = nil,
                     reading: Int? = nil, camera: String? = nil,
                     balance: ApproximateNegativeScan.BalanceMode? = nil, neutral: [Float]? = nil,
-                    flare: Float? = nil, area: [[Double]]? = nil, density: Float? = nil,
+                    shadowNeutral: [Float]? = nil,
+                    borderAnchor: ApproximateNegativeScan.BorderAnchor? = nil,
+                    balanceStrength: Float? = nil, redSlope: Float? = nil, blueSlope: Float? = nil,
+                    timing: ApproximateNegativeScan.TimingMode? = nil,
+                    flare: Float? = nil, flareRGB: [Float]? = nil,
+                    area: [[Double]]? = nil, density: Float? = nil,
+                    chromaDenoise: Float? = nil, lumaDenoise: Float? = nil,
+                    denoiseDetail: Float? = nil, denoiseSize: Float? = nil,
                     attachments: [String: Data] = [:]) {
             self.border = border
             self.lightFrame = lightFrame
@@ -104,9 +136,20 @@ public struct WebNativeEdit: Decodable {
             self.camera = camera
             self.balance = balance
             self.neutral = neutral
+            self.shadowNeutral = shadowNeutral
+            self.borderAnchor = borderAnchor
+            self.balanceStrength = balanceStrength
+            self.redSlope = redSlope
+            self.blueSlope = blueSlope
+            self.timing = timing
             self.flare = flare
+            self.flareRGB = flareRGB
             self.area = area
             self.density = density
+            self.chromaDenoise = chromaDenoise
+            self.lumaDenoise = lumaDenoise
+            self.denoiseDetail = denoiseDetail
+            self.denoiseSize = denoiseSize
             self.attachments = attachments
         }
 
@@ -131,7 +174,8 @@ public struct WebNativeEdit: Decodable {
 
         private enum CodingKeys: String, CodingKey {
             case border, lightFrame, roll, crosstalk, scanLight, reading, camera, balance, neutral
-            case flare, area, density, attachments
+            case shadowNeutral, borderAnchor, balanceStrength, redSlope, blueSlope, timing
+            case flare, flareRGB, area, density, chromaDenoise, lumaDenoise, denoiseDetail, denoiseSize, attachments
         }
 
         public init(from decoder: Decoder) throws {
@@ -158,16 +202,66 @@ public struct WebNativeEdit: Decodable {
                 throw DecodingError.dataCorruptedError(
                     forKey: .neutral, in: c, debugDescription: "Invalid picked neutral.")
             }
+            shadowNeutral = try c.decodeIfPresent([Float].self, forKey: .shadowNeutral)
+            if let shadowNeutral, shadowNeutral.count != 3
+                || !shadowNeutral.allSatisfy({ $0.isFinite && $0 > 0 }) {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .shadowNeutral, in: c, debugDescription: "Invalid picked shadow neutral.")
+            }
+            borderAnchor = try c.decodeIfPresent(ApproximateNegativeScan.BorderAnchor.self,
+                                                 forKey: .borderAnchor)
+            balanceStrength = try c.decodeIfPresent(Float.self, forKey: .balanceStrength)
+            if let balanceStrength, !(0...1).contains(balanceStrength) {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .balanceStrength, in: c, debugDescription: "Invalid balance strength.")
+            }
+            redSlope = try c.decodeIfPresent(Float.self, forKey: .redSlope)
+            if let redSlope, !ApproximateNegativeScan.slopeRange.contains(redSlope) {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .redSlope, in: c, debugDescription: "Invalid red slope.")
+            }
+            blueSlope = try c.decodeIfPresent(Float.self, forKey: .blueSlope)
+            if let blueSlope, !ApproximateNegativeScan.slopeRange.contains(blueSlope) {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .blueSlope, in: c, debugDescription: "Invalid blue slope.")
+            }
+            timing = try c.decodeIfPresent(ApproximateNegativeScan.TimingMode.self, forKey: .timing)
             flare = try c.decodeIfPresent(Float.self, forKey: .flare)
             if let flare, !ApproximateNegativeScan.flareShares.contains(flare) {
                 throw DecodingError.dataCorruptedError(
                     forKey: .flare, in: c, debugDescription: "Invalid flare.")
+            }
+            flareRGB = try c.decodeIfPresent([Float].self, forKey: .flareRGB)
+            if let flareRGB, flareRGB.count != 3
+                || !flareRGB.allSatisfy({ ApproximateNegativeScan.flareShares.contains($0) }) {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .flareRGB, in: c, debugDescription: "Invalid per-channel flare.")
             }
             area = try c.decodeIfPresent([[Double]].self, forKey: .area)
             density = try c.decodeIfPresent(Float.self, forKey: .density)
             if let density, !ApproximateNegativeScan.strengthRange.contains(density) {
                 throw DecodingError.dataCorruptedError(
                     forKey: .density, in: c, debugDescription: "Invalid density strength.")
+            }
+            chromaDenoise = try c.decodeIfPresent(Float.self, forKey: .chromaDenoise)
+            if let chromaDenoise, !NegativeScanDenoise.range.contains(chromaDenoise) {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .chromaDenoise, in: c, debugDescription: "Invalid color noise reduction.")
+            }
+            lumaDenoise = try c.decodeIfPresent(Float.self, forKey: .lumaDenoise)
+            if let lumaDenoise, !NegativeScanDenoise.range.contains(lumaDenoise) {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .lumaDenoise, in: c, debugDescription: "Invalid grain smoothing.")
+            }
+            denoiseDetail = try c.decodeIfPresent(Float.self, forKey: .denoiseDetail)
+            if let denoiseDetail, !NegativeScanDenoise.range.contains(denoiseDetail) {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .denoiseDetail, in: c, debugDescription: "Invalid denoise detail preservation.")
+            }
+            denoiseSize = try c.decodeIfPresent(Float.self, forKey: .denoiseSize)
+            if let denoiseSize, !NegativeScanDenoise.range.contains(denoiseSize) {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .denoiseSize, in: c, debugDescription: "Invalid denoise noise size.")
             }
             attachments = try c.decodeIfPresent([String: Data].self, forKey: .attachments) ?? [:]
         }
@@ -183,9 +277,20 @@ public struct WebNativeEdit: Decodable {
             try c.encodeIfPresent(camera, forKey: .camera)
             try c.encodeIfPresent(balance, forKey: .balance)
             try c.encodeIfPresent(neutral, forKey: .neutral)
+            try c.encodeIfPresent(shadowNeutral, forKey: .shadowNeutral)
+            try c.encodeIfPresent(borderAnchor, forKey: .borderAnchor)
+            try c.encodeIfPresent(balanceStrength, forKey: .balanceStrength)
+            try c.encodeIfPresent(redSlope, forKey: .redSlope)
+            try c.encodeIfPresent(blueSlope, forKey: .blueSlope)
+            try c.encodeIfPresent(timing, forKey: .timing)
             try c.encodeIfPresent(flare, forKey: .flare)
+            try c.encodeIfPresent(flareRGB, forKey: .flareRGB)
             try c.encodeIfPresent(area, forKey: .area)
             try c.encodeIfPresent(density, forKey: .density)
+            try c.encodeIfPresent(chromaDenoise, forKey: .chromaDenoise)
+            try c.encodeIfPresent(lumaDenoise, forKey: .lumaDenoise)
+            try c.encodeIfPresent(denoiseDetail, forKey: .denoiseDetail)
+            try c.encodeIfPresent(denoiseSize, forKey: .denoiseSize)
             if !attachments.isEmpty { try c.encode(attachments, forKey: .attachments) }
         }
     }

@@ -160,6 +160,22 @@ in one place (`WebNativeEdit.Negative.balance`, `.plain` and `.strayLight`):
   to within a stop and is a stop darker than any film in the scan's middle. It is taken off each
   sample and the clear film before their densities (`FOTUFILM_CONFIG_SCAN_FLARE`), and the frame's
   tones are read net of it.
+- **Density-space grain & colour noise reduction.** Four controls in the **Noise** section
+  — `chromaDenoise` (*Color Noise*, `0…1`, default `0.5` on new scans and `0` on older saved
+  edits, colour stocks only), `lumaDenoise` (*Grain Smoothing*, `0…1`, default `0`, colour and
+  monochrome), `denoiseDetail` (*Detail Preservation*, `0…1`, default `0.5`), and `denoiseSize`
+  (*Noise Size*, `0…1`, default `0.5`) — run a consecutive power-of-2 à-trous
+  luminance- and chroma-guided joint-bilateral filter (`ScanDenoiseDensityU16.slang`,
+  `ScanDenoiseDensityMonoR32F.slang`, `NegativeScanDenoise.swift`, `negative-reading.js`).
+  Octave strides (`1, 2, 4, 8, 16`) scale continuously to full-frame physical film dimensions with
+  halo-padded band/ROI execution so fit previews, 100% crops, and full exports match seamlessly.
+  Opponent-chroma filtering uses a 5-tap cardinal median center guide `(C, N, S, E, W)` to crush
+  isolated single-pixel colour speckles while protecting sharp isoluminant colour edges, with
+  SNR-adaptive weighting in thin shadows and very dense highlights and explicit holder/bare-light
+  masking. Vogel GPU and native Halide run the filter in post-unmix analytical net density space;
+  browser Halide and Plain (`Normal`) run the same filter on pre-unmix net log-density (green-only
+  for monochrome). Both colour and luminance filters preserve mean colour with zero crosstalk
+  bias and are bit-exact zero-cost no-ops at `0`.
 - **Balance.** `balance` is `frame`, `roll` or `none`; left out, it is the roll once one is
   measured and the frame until then. The frame's neutral, or its roll's, is put on the film's
   own grey scale. A frame's own neutral is one picked on it (`neutral`), else its average: the
@@ -239,6 +255,40 @@ in one place (`WebNativeEdit.Negative.balance`, `.plain` and `.strayLight`):
   as each other and the neutral is balanced by each channel's light; without one, red's and
   blue's densities are scaled onto green's at the frame's neutral (`PlainNegativeScan`). It takes
   the scan's stray light off the same way.
+- **Generic negatives.** Unknown, expired, or unlisted films can be read through the built-in
+  `generic-c41` (**Generic Color Negative**) or `generic-bw` (**Generic B&W Negative**) models
+  (`FilmStock.genericNegativeStocks`, backed by Vogel's `Tier3_StockAgnostic`). Unlike Normal,
+  generic readings run through the full spectral print pipeline—including Lab Scan, RA-4 optical
+  papers, VC multigrade, Vision 2383, Telecine, and Cineon Log—without cluttering positive digital
+  film libraries.
+- **2-point crossover neutral & per-channel slopes.** Picking both a bright/midtone neutral
+  (`neutral`) and a dark shadow neutral (`shadowNeutral`) solves per-record red/blue slope gains
+  directly on each record's characteristic curve (`ApproximateNegativeScan.crossoverSolve`),
+  locking shadows and highlights onto neutral without needing a six-frame roll. The solver enforces
+  a `0.08 D` shadow floor above clear base and `0.20 D` separation between the two picks, smoothly
+  shrinking toward `1.0` for narrow separations (`0.20...0.35 D`) and reporting clamped or rejected
+  status in diagnostics. Manual `redSlope` and `blueSlope` trims (`0.7...1.3`) apply on top in
+  every balance mode.
+- **Balance strength & auto-timing metering.** `balanceStrength` (`0...1`) scales the automatic
+  white-balance exposure shift between `0` (unbalanced film reading, preserving warm scene light)
+  and `1` (full neutral balance) while keeping calibration and crossover slope gains intact so
+  lowering balance strength never re-introduces shadow/highlight colour crossover. `timing`
+  (`ApproximateNegativeScan.TimingMode`, placed alongside Exposure under Light) selects how print
+  white is anchored: `standard`, `highlights` (strict dense-end anchor for film stocks; hidden in
+  Normal/Plain mode where it matches `standard`), `night` (like `standard` on bright frames, but
+  floors print white at diffuse white `+2.3 EV` so dark scenes stay rich rather than lifting to
+  grey), and `fixed` (`+0.0 EV` auto-timing for panoramas and exposure series).
+- **Backlight anchoring & per-channel RGB flare.** Setting `borderAnchor` to `backlight` allows
+  sampling unobstructed bare lamp light (an empty carrier or sprocket hole) when no clear film
+  rebate is visible; the chosen stock's modelled base+mask transmittance under the active scan
+  setup is subtracted spectrally (`ApproximateNegativeScan.clearFilm(fromBacklight:stock:setup:flare:)`),
+  while never subtracting a mask from an already-estimated film base and rejecting all-channel
+  sensor-clipped lamp samples (`>= 0.995`). Clear Film remains more accurate for expired or
+  heat-fogged rolls whose real base fog differs from fresh film. `flareRGB` allows independent
+  per-channel R/G/B stray-light shares (`0...2%`) when orange-mask veiling glare is uneven across
+  channels. Live diagnostic summaries (`ApproximateNegativeScan.Diagnostics`, including before/after
+  R−G & B−G colour residuals, optical base densities, and Vogel's nonlinear balance solution) drive
+  real-time curve, timing-zone, anchor-swatch, and holder-flare visuals across all surfaces.
 
 Three further steps were measured and left out. Reading a camera's own channels before its
 decoder's matrix read the model's colours worse, not better, and carries more of the scan's

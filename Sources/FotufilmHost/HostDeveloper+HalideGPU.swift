@@ -166,20 +166,46 @@ struct HalideGPUDeveloper: HostDeveloper {
         // development already happened to the scanned film.
         var options = options
         options.stage = .print
-        options.scanReading = calibration
         var film = stock
         film.layeredTransport = nil
         var scan = [Float](repeating: 0, count: width * height * 4)
         scan.withUnsafeMutableBufferPointer { readScan(0..<height, $0) }
-        // A sample that is not a number reads as one the film cannot place, brighter than any
-        // clear film, and prints black: a dark one would be the holder, and print white.
-        for index in scan.indices where !scan[index].isFinite {
-            scan[index] = HalideCPUDeveloper.unreadable
+        var bareLight: [Bool]? = nil
+        if calibration.needsDenoise {
+            let denoised = NegativeScanDenoise.filterScanToGrossDensities(
+                rgba: scan, width: width, height: height,
+                stock: film, calibration: calibration)
+            scan = denoised.grossRGBA
+            bareLight = denoised.bareLight
+            options.scanReading = nil
+        } else {
+            options.scanReading = calibration
+            // A sample that is not a number reads as one the film cannot place, brighter than any
+            // clear film, and prints black: a dark one would be the holder, and print white.
+            for index in scan.indices where !scan[index].isFinite {
+                scan[index] = HalideCPUDeveloper.unreadable
+            }
         }
         try develop(scan, width: width, height: height, stock: film, noFilm: false,
                     options: options, pace: HostDevelopPace(), encode: false, knee: nil,
                     shouldContinue: shouldContinue,
-                    deliver: { rows, range, _ in writeRows(range, rows) })
+                    deliver: { rows, range, _ in
+                        if let bareLight {
+                            var out = Array(rows)
+                            for localY in 0..<range.count {
+                                let y = range.lowerBound + localY
+                                let rowStart = y * width
+                                let localStart = localY * width
+                                for x in 0..<width where bareLight[rowStart + x] {
+                                    let off = (localStart + x) * 4
+                                    out[off] = 0; out[off + 1] = 0; out[off + 2] = 0; out[off + 3] = 1
+                                }
+                            }
+                            out.withUnsafeBufferPointer { writeRows(range, $0) }
+                        } else {
+                            writeRows(range, rows)
+                        }
+                    })
     }
 
     // MARK: The device

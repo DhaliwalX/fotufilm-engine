@@ -12,13 +12,17 @@ public struct WebNegativeVogelRequest: Decodable {
     /// `spectralUnmix.neutral`, so the builder computes the exact curve-based exposure shift and
     /// 3x65 balance LUT on Vogel's nonlinear unmixed neutral.
     public let unmixedNeutral: [Float]?
+    /// Optional 3-element analytical net density returned by `vogel_scanner_unmix_point` for
+    /// `spectralUnmix.shadowNeutral`, enabling exact nonlinear 2-point crossover slope solving.
+    public let unmixedShadowNeutral: [Float]?
 
-    private enum ExtraKeys: String, CodingKey { case unmixedNeutral }
+    private enum ExtraKeys: String, CodingKey { case unmixedNeutral, unmixedShadowNeutral }
 
     public init(from decoder: Decoder) throws {
         profile = try WebProfileRequest(from: decoder)
         let extra = try decoder.container(keyedBy: ExtraKeys.self)
         unmixedNeutral = try extra.decodeIfPresent([Float].self, forKey: .unmixedNeutral)
+        unmixedShadowNeutral = try extra.decodeIfPresent([Float].self, forKey: .unmixedShadowNeutral)
     }
 
     public struct Plan: Encodable {
@@ -38,10 +42,16 @@ public struct WebNegativeVogelRequest: Decodable {
         public let useNonlinearSpectral: Bool
         public let separation: Float
         public let unmixDensityScale: Float
+        public let chromaDenoise: Float
+        public let lumaDenoise: Float
+        public let denoiseDetail: Float
+        public let denoiseSize: Float
         public let customResponse: [Float]?
         public let customUnmix: [Float]?
         public let balanceLut: [Float]?
         public let neutral: [Float]?
+        public let shadowNeutral: [Float]?
+        public let diagnostics: ApproximateNegativeScan.Diagnostics?
 
         // Print / receiver stage
         public let printExposureEV: Float
@@ -115,7 +125,7 @@ public struct WebNegativeVogelRequest: Decodable {
             calibration.flare.count > 1 ? Self.finite(calibration.flare[1]) : 0,
             calibration.flare.count > 2 ? Self.finite(calibration.flare[2]) : 0,
         ]
-        let gains: [Float] = [
+        var gains: [Float] = [
             calibration.gains.count > 0 ? Self.finite(calibration.gains[0], fallback: 1) : 1,
             calibration.gains.count > 1 ? Self.finite(calibration.gains[1], fallback: 1) : 1,
             calibration.gains.count > 2 ? Self.finite(calibration.gains[2], fallback: 1) : 1,
@@ -148,7 +158,13 @@ public struct WebNegativeVogelRequest: Decodable {
         var separation: Float = 1
         var unmixDensityScale: Float = 1
         var neutralOut: [Float]? = nil
+        var shadowNeutralOut: [Float]? = nil
         var effectiveBalance = calibration.balance
+        var vogelSolvedGains: SIMD3<Float>? = nil
+        var vogelSolvedExposure: SIMD3<Float>? = nil
+        var vogelSolvedCrossover: ApproximateNegativeScan.CrossoverSolve? = nil
+        var vogelSolvedNeutral: SIMD3<Float>? = nil
+        var vogelSolvedShadow: SIMD3<Float>? = nil
 
         if !stock.isMonochrome, let su = calibration.spectralUnmix,
            su.response.count == 3, su.response.allSatisfy({ $0.count == 81 }) {
@@ -160,6 +176,9 @@ public struct WebNegativeVogelRequest: Decodable {
             separation = min(max(Self.finite(su.separation, fallback: 1), 0), 1)
             unmixDensityScale = (su.scale.isFinite && su.scale > 0) ? su.scale : 1
 
+            if let shadow = su.shadowNeutral {
+                shadowNeutralOut = [shadow.x, shadow.y, shadow.z]
+            }
             if let neutral = su.neutral {
                 neutralOut = [neutral.x, neutral.y, neutral.z]
                 if let unmixed = unmixedNeutral, unmixed.count == 3, unmixed.allSatisfy(\.isFinite) {
@@ -170,8 +189,35 @@ public struct WebNegativeVogelRequest: Decodable {
                     )
                     let linRead = NegativeScanCrosstalk.apply(calibration.weights, neutral)
                     let effRead = linRead + separation * (nlRead - linRead)
-                    let gainsVec = SIMD3<Float>(gains[0], gains[1], gains[2])
+                    vogelSolvedNeutral = effRead
+                    var gainsVec = SIMD3<Float>(gains[0], gains[1], gains[2])
+                    if let shadow = su.shadowNeutral,
+                       let unmixedSh = unmixedShadowNeutral, unmixedSh.count == 3,
+                       unmixedSh.allSatisfy(\.isFinite) {
+                        let nlSh = SIMD3<Float>(
+                            unmixedSh[0] * unmixDensityScale / dyePeaks[0],
+                            unmixedSh[1] * unmixDensityScale / dyePeaks[1],
+                            unmixedSh[2] * unmixDensityScale / dyePeaks[2]
+                        )
+                        let linSh = NegativeScanCrosstalk.apply(calibration.weights, shadow)
+                        let effSh = linSh + separation * (nlSh - linSh)
+                        vogelSolvedShadow = effSh
+                        let solve = ApproximateNegativeScan.crossoverSolve(
+                            stock: stock, first: effRead, second: effSh)
+                        vogelSolvedCrossover = solve
+                        let baseGains = solve.locked ? solve.gains : SIMD3<Float>.one
+                        let gRange = ApproximateNegativeScan.gainRange
+                        gainsVec = SIMD3<Float>(
+                            min(max(baseGains.x * su.manualSlopes.x, gRange.lowerBound), gRange.upperBound),
+                            1,
+                            min(max(baseGains.z * su.manualSlopes.y, gRange.lowerBound), gRange.upperBound)
+                        )
+                        gains = [gainsVec.x, gainsVec.y, gainsVec.z]
+                    }
                     let expShift = ApproximateNegativeScan.exposure(stock: stock, read: effRead * gainsVec)
+                        * su.balanceStrength
+                    vogelSolvedGains = gainsVec
+                    vogelSolvedExposure = expShift
                     effectiveBalance = ApproximateNegativeScan.balanceTable(
                         stock: stock, gains: gainsVec, exposure: expShift)
                 }
@@ -301,6 +347,48 @@ public struct WebNegativeVogelRequest: Decodable {
             }
         }
 
+        let diag: ApproximateNegativeScan.Diagnostics? = {
+            guard let neg = profile.negative, let measured = try? neg.measured() else { return nil }
+            let preConverted = (neg.anchorRGB?.count == 3)
+            let effBorder = preConverted
+                ? measured.border
+                : measured.edit.effectiveBorder(
+                    measured.border, stock: stock, source: neg.source, flare: measured.flare,
+                    fromEstimated: measured.edit.border == nil)
+            let densityShift: SIMD3<Float> = {
+                guard !preConverted, measured.edit.border != nil,
+                      measured.edit.resolvedBorderAnchor == .backlight else { return .zero }
+                var s = SIMD3<Float>.zero
+                for c in 0..<3 {
+                    let num = max(effBorder[c] - measured.flare[c], 1e-6)
+                    let den = max(measured.border[c] - measured.flare[c], 1e-6)
+                    s[c] = log10(num / den)
+                }
+                return s
+            }()
+            let shifted: (SIMD3<Float>?) -> SIMD3<Float>? = { v in v.map { $0 + densityShift } }
+            let anchorVec: SIMD3<Float> = {
+                if let a = neg.anchorRGB, a.count == 3, a.allSatisfy(\.isFinite) {
+                    return SIMD3(a[0], a[1], a[2])
+                }
+                return measured.border
+            }()
+            let frameLightVec: SIMD3<Float>? = {
+                if let fl = neg.frameLight, fl.count == 3, fl.allSatisfy(\.isFinite) {
+                    return SIMD3(fl[0], fl[1], fl[2])
+                }
+                return nil
+            }()
+            return measured.edit.diagnostics(
+                stock: stock, border: effBorder, anchorRGB: anchorVec,
+                denseEnd: shifted(measured.denseEnd), average: shifted(measured.average),
+                midtone: shifted(measured.midtone), source: neg.source,
+                flare: measured.flare, frameLight: frameLightVec, holderDetected: neg.holder != nil,
+                overrideGains: vogelSolvedGains, overrideExposure: vogelSolvedExposure,
+                overrideCrossover: vogelSolvedCrossover,
+                overrideNeutral: vogelSolvedNeutral, overrideShadow: vogelSolvedShadow)
+        }()
+
         let plan = Plan(
             paper: paper.rawValue,
             isMonochrome: stock.isMonochrome,
@@ -316,10 +404,16 @@ public struct WebNegativeVogelRequest: Decodable {
             useNonlinearSpectral: useNonlinearSpectral,
             separation: separation,
             unmixDensityScale: unmixDensityScale,
+            chromaDenoise: calibration.chromaDenoise,
+            lumaDenoise: calibration.lumaDenoise,
+            denoiseDetail: calibration.denoiseDetail,
+            denoiseSize: calibration.denoiseSize,
             customResponse: customResponse,
             customUnmix: customUnmix,
             balanceLut: balanceLut,
             neutral: neutralOut,
+            shadowNeutral: shadowNeutralOut,
+            diagnostics: diag,
             printExposureEV: printExposureEV,
             dichroicCMY: dichroicCMY,
             printerLights: printerLights,

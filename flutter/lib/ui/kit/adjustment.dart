@@ -44,6 +44,7 @@ class AdjustmentRow extends StatelessWidget {
     this.ends,
     this.unit = '',
     this.readoutScale = 1,
+    this.displayUnitOnDesktop = false,
     this.reciprocal = false,
     this.enabled = true,
   });
@@ -64,6 +65,9 @@ class AdjustmentRow extends StatelessWidget {
   /// How much larger the readout writes the value than it is: 100 for a fraction written as a
   /// percentage.
   final double readoutScale;
+
+  /// When true, the desktop NumberBox also displays the scaled unit (e.g. `85%`, `0.8%`).
+  final bool displayUnitOnDesktop;
 
   /// Temperature runs on a reciprocal (mired) scale along the track.
   final bool reciprocal;
@@ -107,6 +111,9 @@ class AdjustmentRow extends StatelessWidget {
             const SizedBox(width: 4),
             NumberBox(
               value: value,
+              scale: displayUnitOnDesktop ? readoutScale : 1,
+              suffix: displayUnitOnDesktop ? unit : '',
+              decimals: displayUnitOnDesktop ? _readoutDecimals(range, unit, readoutScale) : 3,
               onSubmitted: (v) {
                 onChanged(v.clamp(range.min, range.max).toDouble());
                 onEnd?.call();
@@ -154,12 +161,17 @@ class AdjustmentRow extends StatelessWidget {
   }
 }
 
-/// A value as the phone's readout writes it: to the step's decimals (none
-/// for a percentage), signed when the range runs both ways (`+0.0 EV`, `-0.25`), with its unit.
-/// `scale` writes a fraction as a percentage.
-String readout(double value, SliderRange range, String unit, {double scale = 1}) {
+int _readoutDecimals(SliderRange range, String unit, double scale) {
   final step = range.step * scale;
-  final decimals = unit == '%' || step >= 1 ? 0 : (step >= .05 ? 1 : 2);
+  if (unit == '%') return step < .5 ? 1 : 0;
+  return step >= 1 ? 0 : (step >= .05 ? 1 : 2);
+}
+
+/// A value as the phone's readout writes it: to the step's decimals (none for whole-percent
+/// ranges, one decimal for sub-half-percent flare ranges), signed when the range runs both ways
+/// (`+0.0 EV`, `-0.25`), with its unit. `scale` writes a fraction as a percentage.
+String readout(double value, SliderRange range, String unit, {double scale = 1}) {
+  final decimals = _readoutDecimals(range, unit, scale);
   var text = (value * scale).abs().toStringAsFixed(decimals);
   final zero = double.parse(text) == 0;
   if (range.min < 0) text = '${value < 0 && !zero ? '-' : '+'}$text';
@@ -349,16 +361,31 @@ class _TrackPainter extends CustomPainter {
 
 /// Spectrum's NumberField at size S without its stepper, in the soft field fill.
 class NumberBox extends StatefulWidget {
-  const NumberBox({super.key, required this.value, required this.onSubmitted});
+  const NumberBox({
+    super.key,
+    required this.value,
+    required this.onSubmitted,
+    this.scale = 1,
+    this.suffix = '',
+    this.decimals = 3,
+  });
   final double value;
   final ValueChanged<double> onSubmitted;
+  final double scale;
+  final String suffix;
+  final int decimals;
 
   @override
   State<NumberBox> createState() => _NumberBoxState();
 }
 
 class _NumberBoxState extends State<NumberBox> {
-  late final _controller = TextEditingController(text: formatNumber(widget.value));
+  String _formatted(double v) {
+    final text = formatNumber(v * widget.scale, decimals: widget.decimals);
+    return widget.suffix.isEmpty ? text : '$text${widget.suffix}';
+  }
+
+  late final _controller = TextEditingController(text: _formatted(widget.value));
   final _focus = FocusNode();
 
   @override
@@ -372,15 +399,19 @@ class _NumberBoxState extends State<NumberBox> {
   @override
   void didUpdateWidget(NumberBox old) {
     super.didUpdateWidget(old);
-    if (!_focus.hasFocus) _controller.text = formatNumber(widget.value);
+    if (!_focus.hasFocus) _controller.text = _formatted(widget.value);
   }
 
   void _commit() {
-    final parsed = double.tryParse(_controller.text.replaceAll(',', '').trim());
+    var raw = _controller.text.replaceAll(',', '').trim();
+    if (widget.suffix.isNotEmpty && raw.endsWith(widget.suffix)) {
+      raw = raw.substring(0, raw.length - widget.suffix.length).trim();
+    }
+    final parsed = double.tryParse(raw);
     if (parsed != null && parsed.isFinite) {
-      widget.onSubmitted(parsed);
+      widget.onSubmitted(widget.scale != 0 ? parsed / widget.scale : parsed);
     } else {
-      _controller.text = formatNumber(widget.value);
+      _controller.text = _formatted(widget.value);
     }
   }
 

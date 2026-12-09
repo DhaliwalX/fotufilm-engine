@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 
 import '../theme/theme.dart';
 import 'buttons.dart';
+import 'help.dart';
 import 'icons.dart';
 
 /// Sections drawn as their controls alone, with no title to fold them under: a phone's sheet
@@ -21,9 +22,18 @@ class FlatSections extends InheritedWidget {
 }
 
 class Section extends StatefulWidget {
-  const Section({super.key, required this.title, required this.children, this.initiallyOpen = true});
+  const Section({
+    super.key,
+    required this.title,
+    required this.children,
+    this.detail,
+    this.initiallyOpen = true,
+  });
   final String title;
   final List<Widget> children;
+
+  /// Optional explanation shown behind a `?` help button beside the section title.
+  final String? detail;
 
   /// Closed at first, as a nested disclosure (Lens Profiles) is.
   final bool initiallyOpen;
@@ -51,25 +61,33 @@ class _SectionState extends State<Section> with PointerTint {
     return Padding(
       padding: Metrics.sectionPadding,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        tinted(
-          onTap: () => setState(() => _open = !_open),
-          label: widget.title,
-          expanded: _open,
-          child: Container(
-            height: Metrics.sectionTitleHeight,
-            padding: const EdgeInsets.symmetric(horizontal: 6),
-            decoration: BoxDecoration(
-              color: hovered ? palette.text.withValues(alpha: .05) : null,
-              borderRadius: BorderRadius.circular(Metrics.radius),
+        Row(children: [
+          Expanded(
+            child: tinted(
+              onTap: () => setState(() => _open = !_open),
+              label: widget.title,
+              expanded: _open,
+              child: Container(
+                height: Metrics.sectionTitleHeight,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                decoration: BoxDecoration(
+                  color: hovered ? palette.text.withValues(alpha: .05) : null,
+                  borderRadius: BorderRadius.circular(Metrics.radius),
+                ),
+                child: Row(children: [
+                  AppIcon(_open ? 'chevronDown' : 'chevronRight', size: 16, color: palette.text),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(widget.title,
+                        overflow: TextOverflow.ellipsis,
+                        style: editorText(context, size: TextSizes.section, weight: FontWeight.w700)),
+                  ),
+                ]),
+              ),
             ),
-            child: Row(children: [
-              AppIcon(_open ? 'chevronDown' : 'chevronRight', size: 16, color: palette.text),
-              const SizedBox(width: 4),
-              Text(widget.title,
-                  style: editorText(context, size: TextSizes.section, weight: FontWeight.w700)),
-            ]),
           ),
-        ),
+          if (widget.detail != null) HelpButton(detail: widget.detail, size: 14),
+        ]),
         if (_open)
           Padding(
             padding: Metrics.sectionBodyPadding,

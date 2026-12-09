@@ -42,6 +42,7 @@ List<Widget> exposePanel(InspectorControls c) {
 Section lightSection(InspectorControls c) {
   final negative = printsNegative(c.edit);
   return Section(title: 'Light', children: [
+    ...negativeTimingControls(c),
     ...c.sliders('Light', film: !negative),
     if (!negative)
       SwitchRow(

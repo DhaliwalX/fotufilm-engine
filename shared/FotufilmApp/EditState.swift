@@ -102,11 +102,24 @@ struct StockPreset: Identifiable {
         return PrintPaper.screen.supportsHDRDelivery(for: stock)
     }
 
+    /// Stock-agnostic generic negative stocks (Tier-3) kept outside `all` so they only appear in
+    /// scanned negative workflows and never clutter the camera/digital film library.
+    static let genericNegatives: [StockPreset] = [
+        FilmStock.genericColorNegativeID,
+        FilmStock.genericMonochromeNegativeID,
+    ].compactMap { id -> StockPreset? in
+        guard let definition = FilmStock.genericNegativeDefinitions[id] else { return nil }
+        return StockPreset(id: id, name: definition.name, subtitle: definition.subtitle ?? "",
+                           stock: definition.stock, isCustom: false)
+    }
+
     /// The named stock, falling back to the first available one so that a stale id (a pack removed
     /// since the id was persisted, say) still renders something.
     static func preset(id: String) -> StockPreset? {
         guard !isNoFilm(id) else { return nil }
-        return all.first { $0.id == id } ?? all.first
+        return all.first { $0.id == id }
+            ?? genericNegatives.first { $0.id == id }
+            ?? all.first
     }
 
     /// The gauge a stock opens on when the user has not asked for one — the gauge the pack says the

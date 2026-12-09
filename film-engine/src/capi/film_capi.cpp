@@ -200,7 +200,8 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
                     d.scanner_balance_max_d,
                     d.scanner_min_sample_rgb[0], d.scanner_min_sample_rgb[1], d.scanner_min_sample_rgb[2],
                     d.scanner_max_sample_rgb[0], d.scanner_max_sample_rgb[1], d.scanner_max_sample_rgb[2],
-                    d.scanner_opaque_density})) {
+                    d.scanner_opaque_density, d.scanner_chroma_denoise, d.scanner_luma_denoise,
+                    d.scanner_denoise_detail, d.scanner_denoise_size})) {
         err = "ff_graph_desc_t contains non-finite float (NaN/Inf)";
         return false;
     }
@@ -330,10 +331,26 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
         if (d.scanner_sensor > 1u) { err = "Invalid scanner_sensor"; return false; }
         if (d.scanner_anchor_mode > 2u) { err = "Invalid scanner_anchor_mode"; return false; }
     }
+    auto resolveGenericFamily = [](const char* id) -> std::optional<film::scanner::GenericFilmFamily> {
+        if (!id) return std::nullopt;
+        if (std::strcmp(id, "generic-c41") == 0 || std::strcmp(id, "generic_c41_negative") == 0) {
+            return film::scanner::GenericFilmFamily::MaskedColorNegative;
+        }
+        if (std::strcmp(id, "generic-bw") == 0 || std::strcmp(id, "generic_bw_silver") == 0) {
+            return film::scanner::GenericFilmFamily::MonochromeSilver;
+        }
+        return std::nullopt;
+    };
     g.scanner.tier = (d.scanner_tier == 1u) ? film::scanner::ScannerCalibrationTier::Tier1_PhysicallyCalibrated
                    : (d.scanner_tier == 3u) ? film::scanner::ScannerCalibrationTier::Tier3_StockAgnostic
                                             : film::scanner::ScannerCalibrationTier::Tier2_GuidedSetup;
     g.scanner.target_stock_id = d.stock_id ? d.stock_id : "vision500t";
+    if (g.producer == film::session::ProducerKind::Scan) {
+        if (auto genFam = resolveGenericFamily(d.stock_id)) {
+            g.scanner.tier           = film::scanner::ScannerCalibrationTier::Tier3_StockAgnostic;
+            g.scanner.generic_family = *genFam;
+        }
+    }
     g.scanner.backlight_kind  = static_cast<film::scanner::ScannerBacklightKind>(d.scanner_backlight <= 3u ? d.scanner_backlight : 0u);
     g.scanner.sensor_kind     = static_cast<film::scanner::ScannerSensorKind>(d.scanner_sensor <= 1u ? d.scanner_sensor : 0u);
     g.scanner.anchor_mode     = (d.scanner_anchor_mode == 2u)
@@ -357,6 +374,10 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
     g.scanner.unmix_density_scale = (d.scanner_unmix_density_scale > 0.0f) ? d.scanner_unmix_density_scale : 1.0f;
     g.scanner.use_sample_bounds   = (d.scanner_use_sample_bounds != 0);
     g.scanner.opaque_density      = (d.scanner_opaque_density > 0.0f) ? d.scanner_opaque_density : 4.0f;
+    g.scanner.chroma_denoise      = std::clamp(d.scanner_chroma_denoise, 0.0f, 1.0f);
+    g.scanner.luma_denoise        = std::clamp(d.scanner_luma_denoise, 0.0f, 1.0f);
+    g.scanner.denoise_detail      = std::clamp(d.scanner_denoise_detail, 0.0f, 1.0f);
+    g.scanner.denoise_size        = std::clamp(d.scanner_denoise_size, 0.0f, 1.0f);
     g.scanner.balance_max_d       = (d.scanner_balance_max_d > 0.0f) ? d.scanner_balance_max_d : 4.0f;
 
     if (d.scanner_custom_response_3x81) {
@@ -1056,6 +1077,10 @@ void ff_graph_desc_init_default(ff_graph_desc_t* desc) {
     desc->scanner_max_sample_rgb[1]   = 1e30f;
     desc->scanner_max_sample_rgb[2]   = 1e30f;
     desc->scanner_opaque_density      = 4.0f;
+    desc->scanner_chroma_denoise      = 0.0f;
+    desc->scanner_luma_denoise        = 0.0f;
+    desc->scanner_denoise_detail      = 0.5f;
+    desc->scanner_denoise_size        = 0.5f;
 }
 
 void ff_stream_desc_init_default(ff_stream_desc_t* desc) {
@@ -1690,6 +1715,10 @@ void ff_context_trim_memory(ff_context_t ctx) {
 
 int32_t ff_pack_has_stock(ff_context_t ctx, const char* stock_id) {
     if (!ctx || !stock_id || !ctx->pack_state || !ctx->pack_state->render_ctx) return 0;
+    if (std::strcmp(stock_id, "generic-c41") == 0 || std::strcmp(stock_id, "generic_c41_negative") == 0 ||
+        std::strcmp(stock_id, "generic-bw") == 0  || std::strcmp(stock_id, "generic_bw_silver") == 0) {
+        return 1;
+    }
     return ctx->pack_state->render_ctx->pack().resolveFilmStock(stock_id).has_value() ? 1 : 0;
 }
 
@@ -1783,9 +1812,21 @@ ff_status_t ff_scanner_unmix_point(ff_context_t ctx,
         return setError(FF_ERR_INVALID_ARG, "ff_scanner_unmix_point: invalid arg");
     }
     try {
-        auto stockOpt = ctx->pack_state->render_ctx->pack().resolveFilmStock(stock_id);
-        if (!stockOpt || !stockOpt->material) {
-            return setError(FF_ERR_NOT_READY, "ff_scanner_unmix_point: stock not found");
+        std::shared_ptr<film::core::FilmMaterial> mat;
+        if (std::strcmp(stock_id, "generic-c41") == 0 || std::strcmp(stock_id, "generic_c41_negative") == 0) {
+            static const auto kGenericC41 = film::scanner::buildGenericFilmMaterial(
+                film::scanner::GenericFilmFamily::MaskedColorNegative);
+            mat = kGenericC41;
+        } else if (std::strcmp(stock_id, "generic-bw") == 0 || std::strcmp(stock_id, "generic_bw_silver") == 0) {
+            static const auto kGenericBW = film::scanner::buildGenericFilmMaterial(
+                film::scanner::GenericFilmFamily::MonochromeSilver);
+            mat = kGenericBW;
+        } else {
+            auto stockOpt = ctx->pack_state->render_ctx->pack().resolveFilmStock(stock_id);
+            if (!stockOpt || !stockOpt->material) {
+                return setError(FF_ERR_NOT_READY, "ff_scanner_unmix_point: stock not found");
+            }
+            mat = stockOpt->material;
         }
         std::array<film::core::Spectrum81, 3> resp{};
         for (int c = 0; c < 3; ++c) {
@@ -1799,7 +1840,7 @@ ff_status_t ff_scanner_unmix_point(ff_context_t ctx,
             return setError(FF_ERR_INVALID_ARG, "ff_scanner_unmix_point: non-finite density");
         }
         auto res = film::scanner::FilmScanner::unmixSignedNetDensity(
-            *stockOpt->material, resp, {raw_net_d[0], raw_net_d[1], raw_net_d[2]});
+            *mat, resp, {raw_net_d[0], raw_net_d[1], raw_net_d[2]});
         out_analytical_d[0] = res[0];
         out_analytical_d[1] = res[1];
         out_analytical_d[2] = res[2];

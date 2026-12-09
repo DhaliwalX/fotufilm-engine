@@ -450,9 +450,63 @@ FilmScanner::~FilmScanner() {
 }
 
 bool FilmScanner::initPipelines(bool fail_on_archive_miss) {
-    pso_scan_color_ = device_.createComputePipeline("scan_unmix_color_u16", "scanUnmixColorU16", fail_on_archive_miss);
-    pso_scan_mono_  = device_.createComputePipeline("scan_unmix_mono_r32f", "scanUnmixMonoR32F", fail_on_archive_miss);
+    pso_scan_color_    = device_.createComputePipeline("scan_unmix_color_u16", "scanUnmixColorU16", fail_on_archive_miss);
+    pso_scan_mono_     = device_.createComputePipeline("scan_unmix_mono_r32f", "scanUnmixMonoR32F", fail_on_archive_miss);
+    // Denoise shaders are loaded opportunistically so stale archives never break scanning at 0%.
+    pso_denoise_color_ = device_.createComputePipeline("scan_denoise_density_u16", "scanDenoiseDensityU16", false);
+    pso_denoise_mono_  = device_.createComputePipeline("scan_denoise_density_mono_r32f", "scanDenoiseDensityMonoR32F", false);
     return pso_scan_color_.valid() && pso_scan_mono_.valid();
+}
+
+namespace {
+struct DenoisePassSpec {
+    uint32_t step;
+    float    chroma_weight;
+    float    luma_weight;
+};
+
+std::vector<DenoisePassSpec> buildDenoisePasses(uint32_t full_w, uint32_t full_h,
+                                                const ScannerConfig& cfg, bool is_mono) noexcept {
+    std::vector<DenoisePassSpec> out;
+    const float chromaNr = is_mono ? 0.0f : std::clamp(cfg.chroma_denoise, 0.0f, 1.0f);
+    const float lumaNr   = std::clamp(cfg.luma_denoise, 0.0f, 1.0f);
+    if (chromaNr <= 0.001f && lumaNr <= 0.001f) return out;
+
+    const float size = std::clamp(cfg.denoise_size, 0.0f, 1.0f);
+    const float sizeMult = std::exp2((size - 0.5f) * 2.0f); // 0.5x .. 2.0x
+    const float fullLong = static_cast<float>(std::max<uint32_t>(std::max(full_w, full_h), 2000u));
+    const float scale = fullLong / 2000.0f;
+    // Consecutive power-of-2 octaves (1, 2, 4, 8, 16) scaled continuously to full-frame physical size
+    // so preview, 100% ROI zoom, and full export filter the same film area with zero pass-band holes.
+    const float maxC = (chromaNr > 0.001f) ? std::clamp(4.0f * scale * sizeMult, 1.0f, 16.0f) : 0.0f;
+    const float maxL = (lumaNr   > 0.001f) ? std::clamp(2.0f * scale * sizeMult, 1.0f, 8.0f)  : 0.0f;
+
+    constexpr uint32_t kSteps[5] = {1u, 2u, 4u, 8u, 16u};
+    for (uint32_t step : kSteps) {
+        const float sf = static_cast<float>(step);
+        const float half = sf * 0.5f;
+        float wc = 0.0f;
+        if (maxC > 0.0f) {
+            wc = (sf <= maxC) ? 1.0f : ((step > 1u) ? std::max(0.0f, (maxC - half) / half) : 1.0f);
+        }
+        float wl = 0.0f;
+        if (maxL > 0.0f) {
+            wl = (sf <= maxL) ? 1.0f : ((step > 1u) ? std::max(0.0f, (maxL - half) / half) : 1.0f);
+        }
+        if (wc > 0.01f || wl > 0.01f) {
+            out.push_back({step, wc, wl});
+        }
+    }
+    return out;
+}
+} // namespace
+
+uint32_t scannerDenoiseRadiusPx(uint32_t full_w, uint32_t full_h, const ScannerConfig& cfg, bool is_mono) noexcept {
+    uint32_t radius = 0u;
+    for (const auto& spec : buildDenoisePasses(full_w, full_h, cfg, is_mono)) {
+        radius += spec.step;
+    }
+    return radius;
 }
 
 std::array<float, 3> FilmScanner::unmixSignedNetDensity(
@@ -541,6 +595,14 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
     }
 
     const bool isMono = (mat->layout == DensityLayout::MonoSilver);
+    const float chromaNr = isMono ? 0.0f : std::clamp(cfg.chroma_denoise, 0.0f, 1.0f);
+    const float lumaNr   = std::clamp(cfg.luma_denoise, 0.0f, 1.0f);
+    const auto denoisePasses = buildDenoisePasses(sd.width, sd.height, cfg, isMono);
+    const bool willDenoise = !denoisePasses.empty();
+    if (willDenoise) {
+        auto pso = isMono ? pso_denoise_mono_ : pso_denoise_color_;
+        if (!pso.valid()) return res;
+    }
     float alpha = std::clamp(cfg.scanner_callier_alpha, 0.0f, 1.0f);
 
     TextureDesc dd{};
@@ -611,6 +673,7 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
         p.roi_x = effRoi.x;
         p.roi_y = effRoi.y;
         p.pad0  = preCalibrated ? 1u : 0u;
+        p.pad1  = willDenoise ? 1u : 0u;
 
         auto ubo = device_.createBuffer({sizeof(p), BufferUsage::Uniform | BufferUsage::CopyDst, "ScanMonoUBO"});
         auto bufLut = device_.createBuffer({lut1D.size() * sizeof(float), BufferUsage::Storage | BufferUsage::CopyDst, "ScanMonoLut"});
@@ -666,6 +729,7 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
             p.unmix_mat_row1[0] = cfg.custom_unmix_matrix[3]; p.unmix_mat_row1[1] = cfg.custom_unmix_matrix[4]; p.unmix_mat_row1[2] = cfg.custom_unmix_matrix[5];
             p.unmix_mat_row2[0] = cfg.custom_unmix_matrix[6]; p.unmix_mat_row2[1] = cfg.custom_unmix_matrix[7]; p.unmix_mat_row2[2] = cfg.custom_unmix_matrix[8];
         }
+        p.unmix_mat_row1[3] = willDenoise ? 1.0f : 0.0f;
         if (cfg.has_balance_lut) {
             for (int i = 0; i < 65; ++i) {
                 p.balance_lut[i][0] = cfg.balance_lut[0][i];
@@ -832,6 +896,7 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
         p.unmix_mat_row0[0] = fallbackMat[0]; p.unmix_mat_row0[1] = fallbackMat[1]; p.unmix_mat_row0[2] = fallbackMat[2];
         p.unmix_mat_row0[3] = cfg.uniform_separation_blend ? 1.0f : 0.0f;
         p.unmix_mat_row1[0] = fallbackMat[3]; p.unmix_mat_row1[1] = fallbackMat[4]; p.unmix_mat_row1[2] = fallbackMat[5];
+        p.unmix_mat_row1[3] = willDenoise ? 1.0f : 0.0f;
         p.unmix_mat_row2[0] = fallbackMat[6]; p.unmix_mat_row2[1] = fallbackMat[7]; p.unmix_mat_row2[2] = fallbackMat[8];
 
         p.extrap_mat_row0[0] = entry.extrap_mat[0]; p.extrap_mat_row0[1] = entry.extrap_mat[1]; p.extrap_mat_row0[2] = entry.extrap_mat[2];
@@ -863,6 +928,64 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
     if (!ok) {
         device_.destroyTexture(devTex);
         return res;
+    }
+
+    // Optional density-space à-trous chroma & grain smoothing pass (zero cost when off).
+    if (willDenoise) {
+        auto scratchTex = device_.createTexture(dd);
+        if (!scratchTex.valid()) {
+            device_.destroyTexture(devTex);
+            return res;
+        }
+        const float detailPreserve = std::clamp(cfg.denoise_detail, 0.0f, 1.0f);
+        const float opaqueLim = std::max(cfg.opaque_density, 2.0f) * 0.90f;
+        const float lumaBaseBlend = (lumaNr > 0.001f) ? (0.85f * std::pow(lumaNr, 0.80f)) : 0.0f;
+
+        std::vector<GpuBufferHandle> ubos;
+        ubos.reserve(denoisePasses.size());
+        for (size_t i = 0; i < denoisePasses.size(); ++i) {
+            const auto& spec = denoisePasses[i];
+            const bool applyLuma = spec.luma_weight > 0.01f && lumaNr > 0.001f;
+            const bool isFinal   = (i + 1u == denoisePasses.size());
+            ScanDenoiseParamsGPU dp{};
+            dp.width           = effRoi.w;
+            dp.height          = effRoi.h;
+            dp.step_px         = spec.step;
+            dp.flags           = (applyLuma ? 1u : 0u) | (isFinal ? 2u : 0u);
+            dp.chroma_strength = chromaNr;
+            dp.luma_strength   = lumaNr;
+            dp.detail_preserve = detailPreserve;
+            dp.pass_luma_scale = std::max(0.45f, std::pow(0.80f, static_cast<float>(i)));
+            dp.chroma_blend    = chromaNr * spec.chroma_weight;
+            dp.luma_blend      = lumaBaseBlend * spec.luma_weight;
+            dp.opaque_limit    = opaqueLim;
+            auto ubo = device_.createBuffer({sizeof(dp), BufferUsage::Uniform | BufferUsage::CopyDst, "ScanDenoiseUBO"});
+            device_.uploadBuffer(ubo, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&dp), sizeof(dp)));
+            ubos.push_back(ubo);
+        }
+
+        auto pso = isMono ? pso_denoise_mono_ : pso_denoise_color_;
+        GpuTextureHandle curIn = devTex;
+        GpuTextureHandle curOut = scratchTex;
+        DispatchStats denoiseSt{};
+        bool denoiseOk = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+            for (size_t i = 0; i < denoisePasses.size(); ++i) {
+                BufferBinding bufs[1] = {{ubos[i], 0}};
+                TextureBinding texs[2] = {{curIn}, {curOut}};
+                enc.dispatchCompute(pso, {bufs, texs, {}}, effRoi.w, effRoi.h, 1, 16, 16, 1);
+                std::swap(curIn, curOut);
+            }
+        }, &denoiseSt);
+        for (auto ubo : ubos) device_.destroyBuffer(ubo);
+        if (!denoiseOk) {
+            device_.destroyTexture(devTex);
+            device_.destroyTexture(scratchTex);
+            return res;
+        }
+        // `curIn` now holds the final denoised density texture; destroy the unused ping-pong buffer.
+        device_.destroyTexture(curOut);
+        devTex = curIn;
+        st.gpu_ms += denoiseSt.gpu_ms;
     }
 
     res.ok = true;

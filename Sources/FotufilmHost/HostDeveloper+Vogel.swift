@@ -812,7 +812,7 @@ final class VogelMetalDeveloper: HostDeveloper {
             calibration.flare.count > 1 ? calibration.flare[1] : 0.0,
             calibration.flare.count > 2 ? calibration.flare[2] : 0.0
         )
-        let gains = (
+        var gains = (
             calibration.gains.count > 0 ? calibration.gains[0] : 1.0,
             calibration.gains.count > 1 ? calibration.gains[1] : 1.0,
             calibration.gains.count > 2 ? calibration.gains[2] : 1.0
@@ -893,26 +893,43 @@ final class VogelMetalDeveloper: HostDeveloper {
             unmixDensityScale = (su.scale.isFinite && su.scale > 0) ? su.scale : 1.0
 
             // When frame/roll balance is active, compute the exact curve-based exposure shift
-            // on Vogel's nonlinear unmixed neutral so balanced greys land at 0.000 D cast!
+            // (and 2-point crossover slope gains if shadowNeutral is picked) on Vogel's nonlinear
+            // unmixed points so balanced shadows & highlights land at 0.000 D cast!
             var effectiveBalance = calibration.balance
             if let neutral = su.neutral {
-                var rawNeutral: [Float] = [neutral.x, neutral.y, neutral.z]
-                var analNeutral: [Float] = [0, 0, 0]
-                let uStatus: ff_status_t = stockID.withCString { sPtr in
-                    flat.withUnsafeBufferPointer { rPtr in
-                        ff_scanner_unmix_point(ctx, sPtr, rPtr.baseAddress, &rawNeutral, &analNeutral)
+                func unmixPoint(_ raw: SIMD3<Float>) -> SIMD3<Float>? {
+                    var rawArr: [Float] = [raw.x, raw.y, raw.z]
+                    var analArr: [Float] = [0, 0, 0]
+                    let st: ff_status_t = stockID.withCString { sPtr in
+                        flat.withUnsafeBufferPointer { rPtr in
+                            ff_scanner_unmix_point(ctx, sPtr, rPtr.baseAddress, &rawArr, &analArr)
+                        }
                     }
-                }
-                if uStatus == FF_OK {
+                    guard st == FF_OK else { return nil }
                     let nlRead = SIMD3<Float>(
-                        analNeutral[0] * unmixDensityScale / dyePeaks.0,
-                        analNeutral[1] * unmixDensityScale / dyePeaks.1,
-                        analNeutral[2] * unmixDensityScale / dyePeaks.2
+                        analArr[0] * unmixDensityScale / dyePeaks.0,
+                        analArr[1] * unmixDensityScale / dyePeaks.1,
+                        analArr[2] * unmixDensityScale / dyePeaks.2
                     )
-                    let linRead = NegativeScanCrosstalk.apply(calibration.weights, neutral)
-                    let effRead = linRead + separation * (nlRead - linRead)
-                    let gainsVec = SIMD3<Float>(gains.0, gains.1, gains.2)
+                    let linRead = NegativeScanCrosstalk.apply(calibration.weights, raw)
+                    return linRead + separation * (nlRead - linRead)
+                }
+                if let effRead = unmixPoint(neutral) {
+                    var gainsVec = SIMD3<Float>(gains.0, gains.1, gains.2)
+                    if let shadow = su.shadowNeutral, let effSh = unmixPoint(shadow) {
+                        let solve = ApproximateNegativeScan.crossoverSolve(
+                            stock: stock, first: effRead, second: effSh)
+                        let baseGains = solve.locked ? solve.gains : SIMD3<Float>.one
+                        let gRange = ApproximateNegativeScan.gainRange
+                        gainsVec = SIMD3<Float>(
+                            min(max(baseGains.x * su.manualSlopes.x, gRange.lowerBound), gRange.upperBound),
+                            1,
+                            min(max(baseGains.z * su.manualSlopes.y, gRange.lowerBound), gRange.upperBound)
+                        )
+                        gains = (gainsVec.x, gainsVec.y, gainsVec.z)
+                    }
                     let expShift = ApproximateNegativeScan.exposure(stock: stock, read: effRead * gainsVec)
+                        * su.balanceStrength
                     effectiveBalance = ApproximateNegativeScan.balanceTable(
                         stock: stock, gains: gainsVec, exposure: expShift)
                 }
@@ -939,7 +956,7 @@ final class VogelMetalDeveloper: HostDeveloper {
         var gdesc = ff_graph_desc_t()
         ff_graph_desc_init_default(&gdesc)
         gdesc.producer = FF_PRODUCER_SCAN
-        gdesc.scanner_tier = 2
+        gdesc.scanner_tier = FilmStock.isGenericNegative(id: stockID) ? 3 : 2
         gdesc.scanner_backlight = 0
         gdesc.scanner_sensor = 0
         gdesc.scanner_anchor_mode = 0 // FilmBorderRebate (raw linear Rec.2020 scan on GPU!)
@@ -956,6 +973,10 @@ final class VogelMetalDeveloper: HostDeveloper {
         gdesc.scanner_min_sample_rgb = minSample
         gdesc.scanner_max_sample_rgb = maxSample
         gdesc.scanner_opaque_density = ApproximateNegativeScan.opaqueDensity
+        gdesc.scanner_chroma_denoise = calibration.chromaDenoise
+        gdesc.scanner_luma_denoise = calibration.lumaDenoise
+        gdesc.scanner_denoise_detail = calibration.denoiseDetail
+        gdesc.scanner_denoise_size = calibration.denoiseSize
 
         gdesc.medium = medium
         let safeScreenEV = Self.finite(options.screenExposureEV)
@@ -1440,10 +1461,87 @@ final class VogelMetalDeveloper: HostDeveloper {
         return surf
     }
 
+    /// Vogel's own nonlinearly solved negative balance (gains, exposure, crossover solve, unmixed
+    /// neutral/shadow) for live UI diagnostics so Vogel GPU reports its own solution, not CPU linear.
+    struct VogelNegativeSolution: Sendable {
+        let gains: SIMD3<Float>
+        let exposure: SIMD3<Float>
+        let crossover: ApproximateNegativeScan.CrossoverSolve?
+        let neutral: SIMD3<Float>?
+        let shadow: SIMD3<Float>?
+    }
+
+    func solveNegativeBalance(stock: FilmStock,
+                              calibration: ApproximateNegativeScan) -> VogelNegativeSolution? {
+        guard !stock.isMonochrome, let su = calibration.spectralUnmix,
+              su.response.count == 3, su.response.allSatisfy({ $0.count == 81 }),
+              let neutral = su.neutral else { return nil }
+        return lock.withLock {
+            guard (try? ensureReadyLocked()) != nil, let ctx,
+                  let stockID = try? resolveStockIDLocked(for: stock, ctx: ctx) else { return nil }
+            var flat = [Float]()
+            flat.reserveCapacity(243)
+            for row in su.response { flat.append(contentsOf: row) }
+            let separation = min(max(Self.finite(su.separation, fallback: 1.0), 0.0), 1.0)
+            let unmixDensityScale = (su.scale.isFinite && su.scale > 0) ? su.scale : 1.0
+            let dyes = stock.spectralProfile.imageDyeDensity
+            func peak(_ ch: Int) -> Float {
+                guard ch < dyes.count, let m = dyes[ch].max(), m.isFinite, m > 1e-6 else { return 1.0 }
+                return m
+            }
+            let dyePeaks = (peak(0), peak(1), peak(2))
+            func unmixPoint(_ raw: SIMD3<Float>) -> SIMD3<Float>? {
+                var rawArr: [Float] = [raw.x, raw.y, raw.z]
+                var analArr: [Float] = [0, 0, 0]
+                let st: ff_status_t = stockID.withCString { sPtr in
+                    flat.withUnsafeBufferPointer { rPtr in
+                        ff_scanner_unmix_point(ctx, sPtr, rPtr.baseAddress, &rawArr, &analArr)
+                    }
+                }
+                guard st == FF_OK else { return nil }
+                let nlRead = SIMD3<Float>(
+                    analArr[0] * unmixDensityScale / dyePeaks.0,
+                    analArr[1] * unmixDensityScale / dyePeaks.1,
+                    analArr[2] * unmixDensityScale / dyePeaks.2
+                )
+                let linRead = NegativeScanCrosstalk.apply(calibration.weights, raw)
+                return linRead + separation * (nlRead - linRead)
+            }
+            guard let effRead = unmixPoint(neutral) else { return nil }
+            var gainsVec = SIMD3<Float>(
+                calibration.gains.count > 0 ? Self.finite(calibration.gains[0], fallback: 1) : 1,
+                calibration.gains.count > 1 ? Self.finite(calibration.gains[1], fallback: 1) : 1,
+                calibration.gains.count > 2 ? Self.finite(calibration.gains[2], fallback: 1) : 1
+            )
+            var effShadow: SIMD3<Float>? = nil
+            var crossover: ApproximateNegativeScan.CrossoverSolve? = nil
+            if let shadow = su.shadowNeutral, let unmixedSh = unmixPoint(shadow) {
+                effShadow = unmixedSh
+                let solve = ApproximateNegativeScan.crossoverSolve(
+                    stock: stock, first: effRead, second: unmixedSh)
+                crossover = solve
+                let baseGains = solve.locked ? solve.gains : SIMD3<Float>.one
+                let gRange = ApproximateNegativeScan.gainRange
+                gainsVec = SIMD3<Float>(
+                    min(max(baseGains.x * su.manualSlopes.x, gRange.lowerBound), gRange.upperBound),
+                    1,
+                    min(max(baseGains.z * su.manualSlopes.y, gRange.lowerBound), gRange.upperBound)
+                )
+            }
+            let expShift = ApproximateNegativeScan.exposure(stock: stock, read: effRead * gainsVec)
+                * su.balanceStrength
+            return VogelNegativeSolution(gains: gainsVec, exposure: expShift,
+                                         crossover: crossover, neutral: effRead, shadow: effShadow)
+        }
+    }
+
     private func resolveStockIDLocked(for stock: FilmStock, ctx: ff_context_t) throws -> String {
         if nameToStockID.isEmpty || nameToStockID[stock.name] == nil {
             for (id, preset) in FilmStock.presets {
                 nameToStockID[preset.name] = id
+            }
+            for (id, generic) in FilmStock.genericNegativeStocks {
+                nameToStockID[generic.name] = id
             }
         }
         let candidate = nameToStockID[stock.name] ?? stock.name.lowercased()

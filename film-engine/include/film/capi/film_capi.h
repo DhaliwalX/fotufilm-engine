@@ -304,6 +304,10 @@ typedef struct ff_graph_desc {
     float                 scanner_min_sample_rgb[3];    /* Lower usable sample bound net of flare (default [0, 0, 0]) */
     float                 scanner_max_sample_rgb[3];    /* Upper usable sample bound net of flare (default [1e30, 1e30, 1e30]) */
     float                 scanner_opaque_density;       /* Opaque holder net density above base (default 4.0) */
+    float                 scanner_chroma_denoise;       /* Density-space chroma/color grain noise reduction [0..1] (default 0.0) */
+    float                 scanner_luma_denoise;         /* Density-space edge-preserving luminance grain smoothing [0..1] (default 0.0) */
+    float                 scanner_denoise_detail;       /* Edge & texture protection [0..1] (default 0.5) */
+    float                 scanner_denoise_size;         /* Spatial grain/blotch reach [0..1] (default 0.5) */
 } ff_graph_desc_t;
 
 typedef struct ff_still_render_result {

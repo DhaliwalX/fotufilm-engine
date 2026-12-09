@@ -204,7 +204,8 @@ final class WebNegativeProfileRequestTests: XCTestCase {
                 WebNegativePlainRequest.Result.self,
                 from: WebRenderRequest.prepare(JSONSerialization.data(withJSONObject: plain)))
             let expected = edit.plain(border: border, denseEnd: dense, source: source)
-            XCTAssertEqual(found, WebNegativePlainRequest.Result(expected))
+            XCTAssertNotNil(found.diagnostics)
+            XCTAssertEqual(found, WebNegativePlainRequest.Result(expected, diagnostics: found.diagnostics))
         }
         // The camera the file names changes the reading only with its decoder's matrix.
         XCTAssertNotEqual(edits[2].0.balance(stock: stock, border: border, denseEnd: dense, source: source),
@@ -282,8 +283,10 @@ final class WebNegativeProfileRequestTests: XCTestCase {
         let found = try JSONDecoder().decode(
             WebNegativePlainRequest.Result.self,
             from: WebRenderRequest.prepare(JSONSerialization.data(withJSONObject: plain)))
+        XCTAssertNotNil(found.diagnostics)
         XCTAssertEqual(found, WebNegativePlainRequest.Result(
-            edit.plain(border: border, denseEnd: dense, flare: flare)))
+            edit.plain(border: border, denseEnd: dense, flare: flare),
+            diagnostics: found.diagnostics))
         XCTAssertEqual(found.flare, [0.002, 0.003, 0.001])
         XCTAssertEqual(found.border[0], border.x - flare.x)
         XCTAssertGreaterThan(found.toe, 0)

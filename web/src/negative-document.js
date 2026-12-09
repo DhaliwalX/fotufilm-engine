@@ -21,6 +21,9 @@ import { rollClearFilm } from "./negative-reading.js";
 // absent to measure it from the holder).
 export const SCAN_LIGHTS = ["white", "screen", "halogen", "rgb"];
 export const BALANCES = ["frame", "roll", "none"];
+export const BORDER_ANCHORS = ["filmBase", "backlight"];
+export const TIMING_MODES = ["standard", "highlights", "night", "fixed"];
+export const DEFAULT_CHROMA_DENOISE = 0.5;
 // A new negative is read with the current reading (`reading`, engine-constants.js NEGATIVE):
 // through the scan's light and camera, the dyes separated all the way. An edit saved before
 // keeps the first reading until it is updated.
@@ -30,7 +33,7 @@ export const newNegative = (scanLight = "white", reading = NEGATIVE.currentReadi
   roll: null,
   crosstalk: reading >= 2 ? 1 : 0,
   scanLight,
-  ...(reading >= 2 ? { reading } : {}),
+  ...(reading >= 2 ? { reading, chromaDenoise: DEFAULT_CHROMA_DENOISE } : {}),
 });
 
 // The inspector panels a negative read as a film offers: the reading, the light controls (which
@@ -192,15 +195,42 @@ export function pictureArea(negative) {
 // or with the first reading, which an edit saved with it keeps (WebNativeEdit.Negative.readsModel).
 export const readsModel = (negative) => (negative?.reading ?? 1) >= 2;
 
+// Converts a sampled bare backlight RGB into effective clear-film RGB using the film's base
+// optical densities (`stockProfile.filmBase`, or typical C-41 `[0.20, 0.60, 0.85]` for Plain).
+// Mirrors `ApproximateNegativeScan.clearFilm(fromBacklight:...)` so the browser measures tones
+// against effective clear film identically to native desktop and iOS.
+export function effectiveBacklightBorder(rawBorder, stockProfile = null) {
+  if (!Array.isArray(rawBorder) || rawBorder.length !== 3) return rawBorder;
+  const base =
+    Array.isArray(stockProfile?.filmBase) && stockProfile.filmBase.length === 3
+      ? stockProfile.filmBase
+      : stockProfile?.monochrome
+        ? [0.15, 0.15, 0.15]
+        : [0.2, 0.6, 0.85];
+  return [0, 1, 2].map((c) => {
+    const d = Number.isFinite(base[c]) ? Math.max(0, Math.min(3, base[c])) : 0;
+    return Math.max(1e-6, rawBorder[c] * 10 ** -d);
+  });
+}
+
 // What a request says of a negative's reading (WebProfileRequest.Negative), from its edit, what
-// its framing measures (`border`, its own densest end `dense`, its `average`, its mid-tones `midtone`, the stray
-// light `flare` the reading takes off, which they are net of, and where the scan's `holder`
-// begins, a density over the clear film past which the scan is the holder's and prints white) and what the scan's file says of its camera
-// (`source`). The first reading takes the frame's densest end on its roll's colour; the current
-// one takes the frame's own and the roll beside it.
+// its framing measures (`border`, optional raw `anchorRGB` before backlight conversion, whether
+// `borderSampled`, `frameLight`, its own densest end `dense`, its `average`, its mid-tones `midtone`,
+// the stray light `flare` the reading takes off, which they are net of, and where the scan's
+// `holder` begins) and what the scan's file says of its camera (`source`).
 export function readingRequest(
   negative,
-  { border, dense, average = null, midtone = null, flare = null, holder = null },
+  {
+    border,
+    anchorRGB = null,
+    borderSampled = null,
+    frameLight = null,
+    dense,
+    average = null,
+    midtone = null,
+    flare = null,
+    holder = null,
+  },
   source = null,
 ) {
   if (!readsModel(negative))
@@ -209,12 +239,42 @@ export function readingRequest(
       denseEnd: rolledDenseEnd(dense, negative.roll),
       crosstalk: negative.crosstalk ?? 0,
       scanLight: negative.scanLight ?? "white",
+      ...(negative.chromaDenoise != null ? { chromaDenoise: negative.chromaDenoise } : {}),
+      ...(negative.lumaDenoise != null ? { lumaDenoise: negative.lumaDenoise } : {}),
+      ...(negative.denoiseDetail != null ? { denoiseDetail: negative.denoiseDetail } : {}),
+      ...(negative.denoiseSize != null ? { denoiseSize: negative.denoiseSize } : {}),
     };
   const kept = {};
-  for (const key of ["reading", "crosstalk", "scanLight", "camera", "balance", "neutral", "roll", "density"])
+  for (const key of [
+    "reading",
+    "crosstalk",
+    "scanLight",
+    "camera",
+    "balance",
+    "neutral",
+    "shadowNeutral",
+    "borderAnchor",
+    "balanceStrength",
+    "redSlope",
+    "blueSlope",
+    "timing",
+    "roll",
+    "density",
+    "chromaDenoise",
+    "lumaDenoise",
+    "denoiseDetail",
+    "denoiseSize",
+  ])
     if (negative[key] != null) kept[key] = negative[key];
   return {
     border,
+    ...(Array.isArray(anchorRGB) && anchorRGB.length === 3 && anchorRGB.every(Number.isFinite)
+      ? { anchorRGB }
+      : {}),
+    ...(typeof borderSampled === "boolean" ? { borderSampled } : {}),
+    ...(Array.isArray(frameLight) && frameLight.length === 3 && frameLight.every(Number.isFinite)
+      ? { frameLight }
+      : {}),
     denseEnd: dense,
     ...(Array.isArray(average) && average.length === 3 && average.every(Number.isFinite)
       ? { average }
@@ -263,9 +323,20 @@ export function parseNegative(value) {
     camera = null,
     balance = null,
     neutral = null,
+    shadowNeutral = null,
+    borderAnchor = null,
+    balanceStrength = null,
+    redSlope = null,
+    blueSlope = null,
+    timing = null,
     flare = null,
+    flareRGB = null,
     area = null,
     density = null,
+    chromaDenoise = null,
+    lumaDenoise = null,
+    denoiseDetail = null,
+    denoiseSize = null,
   } = value;
   const positives = (values, count) =>
     Array.isArray(values) &&
@@ -294,9 +365,21 @@ export function parseNegative(value) {
     (camera !== null && (typeof camera !== "string" || !camera)) ||
     (balance !== null && !BALANCES.includes(balance)) ||
     (neutral !== null && !positives(neutral, 3)) ||
+    (shadowNeutral !== null && !positives(shadowNeutral, 3)) ||
+    (borderAnchor !== null && !BORDER_ANCHORS.includes(borderAnchor)) ||
+    (balanceStrength !== null && !(Number.isFinite(balanceStrength) && balanceStrength >= 0 && balanceStrength <= 1)) ||
+    (redSlope !== null && !(Number.isFinite(redSlope) && redSlope >= 0.7 && redSlope <= 1.3)) ||
+    (blueSlope !== null && !(Number.isFinite(blueSlope) && blueSlope >= 0.7 && blueSlope <= 1.3)) ||
+    (timing !== null && !TIMING_MODES.includes(timing)) ||
     (flare !== null && !(Number.isFinite(flare) && flare >= 0 && flare <= 0.02)) ||
+    (flareRGB !== null &&
+      !(Array.isArray(flareRGB) && flareRGB.length === 3 && flareRGB.every((v) => Number.isFinite(v) && v >= 0 && v <= 0.02))) ||
     (area !== null && !pictureArea({ area })) ||
-    (density !== null && !(Number.isFinite(density) && density >= 0.5 && density <= 1.5))
+    (density !== null && !(Number.isFinite(density) && density >= 0.5 && density <= 1.5)) ||
+    (chromaDenoise !== null && !(Number.isFinite(chromaDenoise) && chromaDenoise >= 0 && chromaDenoise <= 1)) ||
+    (lumaDenoise !== null && !(Number.isFinite(lumaDenoise) && lumaDenoise >= 0 && lumaDenoise <= 1)) ||
+    (denoiseDetail !== null && !(Number.isFinite(denoiseDetail) && denoiseDetail >= 0 && denoiseDetail <= 1)) ||
+    (denoiseSize !== null && !(Number.isFinite(denoiseSize) && denoiseSize >= 0 && denoiseSize <= 1))
   )
     throw new Error("Invalid negative reading.");
   return {
@@ -316,8 +399,19 @@ export function parseNegative(value) {
     ...(camera !== null ? { camera } : {}),
     ...(balance !== null ? { balance } : {}),
     ...(neutral !== null ? { neutral: [...neutral] } : {}),
+    ...(shadowNeutral !== null ? { shadowNeutral: [...shadowNeutral] } : {}),
+    ...(borderAnchor !== null ? { borderAnchor } : {}),
+    ...(balanceStrength !== null ? { balanceStrength } : {}),
+    ...(redSlope !== null ? { redSlope } : {}),
+    ...(blueSlope !== null ? { blueSlope } : {}),
+    ...(timing !== null ? { timing } : {}),
     ...(flare !== null ? { flare } : {}),
+    ...(flareRGB !== null ? { flareRGB: [...flareRGB] } : {}),
     ...(area !== null ? { area: area.map((point) => [...point]) } : {}),
     ...(density !== null ? { density } : {}),
+    ...(chromaDenoise !== null ? { chromaDenoise } : {}),
+    ...(lumaDenoise !== null ? { lumaDenoise } : {}),
+    ...(denoiseDetail !== null ? { denoiseDetail } : {}),
+    ...(denoiseSize !== null ? { denoiseSize } : {}),
   };
 }

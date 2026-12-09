@@ -27,7 +27,7 @@ public enum NegativeScanPrint {
     }
 
     public static func film(_ id: String) throws -> FilmStock {
-        guard let stock = FilmStock.presets[id] else { throw Failure.noFilm }
+        guard let stock = FilmStock.negativeStock(id: id) else { throw Failure.noFilm }
         return try film(stock)
     }
 
@@ -136,11 +136,16 @@ public enum NegativeScanPrint {
         /// holder begins, `holder` (`ApproximateNegativeScan.holder(border:preview:)`).
         public init(stock: FilmStock, border: SIMD3<Float>,
                     balance: ApproximateNegativeScan.Balance,
-                    flare: SIMD3<Float> = .zero, holder: Float? = nil) throws {
+                    flare: SIMD3<Float> = .zero, holder: Float? = nil,
+                    chromaDenoise: Float = 0, lumaDenoise: Float = 0,
+                    denoiseDetail: Float = NegativeScanDenoise.defaultDetail,
+                    denoiseSize: Float = NegativeScanDenoise.defaultSize) throws {
             calibration = try ApproximateNegativeScan(
                 stock: stock, border: border, gains: balance.gains, exposure: balance.exposure,
                 weights: balance.weights, flare: flare, holder: holder,
-                spectralUnmix: balance.spectralUnmix, grey: balance.grey)
+                spectralUnmix: balance.spectralUnmix, grey: balance.grey,
+                chromaDenoise: chromaDenoise, lumaDenoise: lumaDenoise,
+                denoiseDetail: denoiseDetail, denoiseSize: denoiseSize)
             highlightStops = balance.highlightStops
         }
 

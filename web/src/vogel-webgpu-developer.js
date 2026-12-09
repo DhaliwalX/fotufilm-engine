@@ -171,7 +171,11 @@ const SLOT = {
   DIGITAL_AUTO_SHIFT_G: 151,
   DIGITAL_AUTO_SHIFT_B: 152,
   DIGITAL_HAS_EXT_AUTO: 153,
-  COUNT: 154,
+  SCANNER_CHROMA_DENOISE: 154,
+  SCANNER_LUMA_DENOISE: 155,
+  SCANNER_DENOISE_DETAIL: 156,
+  SCANNER_DENOISE_SIZE: 157,
+  COUNT: 158,
 };
 
 const MEDIUM_DIRECT = 0;
@@ -739,7 +743,11 @@ export class VogelWebGpuDeveloper {
     }
 
     const scanPlan = controls.negativeVogel || null;
-    const stock = this._queryStock(stockId);
+    const isGenericC41 = stockId === "generic-c41";
+    const isGenericBW = stockId === "generic-bw";
+    const stock = (isGenericC41 || isGenericBW)
+      ? { id: stockId, polarity: 0, is_mono: isGenericBW, is_instant: false, is_cinema: false }
+      : this._queryStock(stockId);
     if (!stock) {
       throw new Error(
         `Vogel WebGPU: film stock '${stockId}' is not present in AssetPack (no fallback to CPU).`,
@@ -1203,7 +1211,7 @@ export class VogelWebGpuDeveloper {
       }
 
       slots[SLOT.PRODUCER] = 1; // FF_PRODUCER_SCAN
-      slots[SLOT.SCANNER_TIER] = 2;
+      slots[SLOT.SCANNER_TIER] = (isGenericC41 || isGenericBW) ? 3 : 2;
       slots[SLOT.SCANNER_ANCHOR_MODE] = 0; // FilmBorderRebate
       slots[SLOT.SCANNER_CLEAR_R] = scanPlan.border[0];
       slots[SLOT.SCANNER_CLEAR_G] = scanPlan.border[1];
@@ -1230,6 +1238,10 @@ export class VogelWebGpuDeveloper {
       slots[SLOT.SCANNER_MAX_G] = scanPlan.maxSample[1];
       slots[SLOT.SCANNER_MAX_B] = scanPlan.maxSample[2];
       slots[SLOT.SCANNER_OPAQUE_D] = scanPlan.opaqueDensity;
+      slots[SLOT.SCANNER_CHROMA_DENOISE] = scanPlan.chromaDenoise ?? 0;
+      slots[SLOT.SCANNER_LUMA_DENOISE] = scanPlan.lumaDenoise ?? 0;
+      slots[SLOT.SCANNER_DENOISE_DETAIL] = scanPlan.denoiseDetail ?? 0.5;
+      slots[SLOT.SCANNER_DENOISE_SIZE] = scanPlan.denoiseSize ?? 0.5;
 
       slots[SLOT.PRINT_EXPOSURE_EV] = scanPlan.printExposureEV;
       slots[SLOT.DICHROIC_C] = scanPlan.dichroicCMY[0];
@@ -1304,6 +1316,8 @@ export class VogelWebGpuDeveloper {
       slots[SLOT.SCANNER_OPAQUE_D] = 4;
       slots[SLOT.DIGITAL_BASE_READ] = 0;
       slots[SLOT.DIGITAL_HAS_EXT_AUTO] = 0;
+      slots[SLOT.SCANNER_DENOISE_DETAIL] = 0.5;
+      slots[SLOT.SCANNER_DENOISE_SIZE] = 0.5;
     }
 
     this.mod._vogel_desc_reset(this.handle);
@@ -1335,11 +1349,25 @@ export class VogelWebGpuDeveloper {
         if (balPtr) this.mod._free(balPtr);
       }
     }
-    const slotPtr = this.mod._malloc(SLOT.COUNT * 8);
+    const supportedSlots =
+      typeof this.mod._vogel_slot_count === "function" ? this.mod._vogel_slot_count() : 154;
+    const applyCount = Math.min(SLOT.COUNT, supportedSlots);
+    if (
+      scanPlan &&
+      ((scanPlan.chromaDenoise ?? 0) > 0.001 || (scanPlan.lumaDenoise ?? 0) > 0.001) &&
+      supportedSlots < SLOT.COUNT &&
+      !this._warnedOldVogelDenoiseSlots
+    ) {
+      this._warnedOldVogelDenoiseSlots = true;
+      console.warn(
+        `Vogel WebGPU: loaded vogel.wasm supports ${supportedSlots} descriptor slots (need ${SLOT.COUNT} for full negative noise controls); rebuild vogel.wasm to enable GPU denoise.`,
+      );
+    }
+    const slotPtr = this.mod._malloc(applyCount * 8);
     if (!slotPtr) throw new Error("Vogel WebGPU: WASM out of memory for graph descriptor");
     try {
-      this.mod.HEAPF64.set(slots, slotPtr >> 3);
-      this.mod._vogel_desc_apply_slots(this.handle, slotPtr, SLOT.COUNT);
+      this.mod.HEAPF64.set(slots.subarray(0, applyCount), slotPtr >> 3);
+      this.mod._vogel_desc_apply_slots(this.handle, slotPtr, applyCount);
     } finally {
       this.mod._free(slotPtr);
     }

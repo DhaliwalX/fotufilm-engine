@@ -30,6 +30,7 @@ import {
   INVALID_BORDER,
   areaPreview,
   denseEnd,
+  readDenoisedRect,
   channelEnds,
   midtone,
   average,
@@ -46,7 +47,12 @@ import {
   plainReading,
   positiveSource,
 } from './negative-reading.js'
-import { pictureArea, readingRequest, readsModel } from './negative-document.js'
+import {
+  effectiveBacklightBorder,
+  pictureArea,
+  readingRequest,
+  readsModel,
+} from './negative-document.js'
 import { rampCurve, toneRamp } from './tone-curve.js'
 import {
   assetUrl,
@@ -450,11 +456,30 @@ export class RenderSession {
     const estimate = (readsModel(edit.negative) && image.negative?.base) || kept.border
     // The frame's own clear film, and the one it is read against: on a roll, its own in the
     // roll's colour of clear film (WebNativeEdit.Negative.clearFilm).
-    const own = edit.negative.border ?? estimate
+    const sampledBorder =
+      Array.isArray(edit.negative.border) && edit.negative.border.length === 3
+    const own = sampledBorder ? edit.negative.border : estimate
     // A scan merged from an exposure under each LED has three exposures, each its own, and
     // no colour of clear film to share (WebNativeEdit.Negative.sharesClearFilm).
     const shares = readsModel(edit.negative) && edit.negative.scanLight !== 'rgb'
-    const border = edit.negative.border || !shares ? own : rollClearFilm(own, edit.negative.roll)
+    const rawBorder = sampledBorder || !shares ? own : rollClearFilm(own, edit.negative.roll)
+    // Convert a sampled bare backlight to effective clear film BEFORE measuring tones/holder so
+    // the browser matches native desktop and iOS identically; never convert an estimated film base.
+    let border = rawBorder
+    let anchorRGB = null
+    if (sampledBorder && readsModel(edit.negative) && edit.negative.borderAnchor === 'backlight') {
+      let stockProfile = null
+      if (edit.stock) {
+        this.catalog ??= loadStockIndex().catch((error) => {
+          this.catalog = null
+          throw error
+        })
+        stockProfile = (await this.catalog).find((item) => item.id === edit.stock)?.profile ?? null
+        if (stale()) return null
+      }
+      border = effectiveBacklightBorder(rawBorder, stockProfile)
+      anchorRGB = rawBorder
+    }
     // A picture area picked on the scan is read instead of the crop, and read whole
     // (WebNativeEdit.Negative.pictureArea).
     const area = pictureArea(edit.negative)
@@ -502,11 +527,12 @@ export class RenderSession {
       if (kept.framings.length > 8) kept.framings.shift()
     }
     // The holder's stray light is taken only where the edit leaves it to be measured.
+    const measuresFlare = edit.negative.flare == null && edit.negative.flareRGB == null
     const flare = readingFlare(
       edit.negative,
       border,
       framed.light,
-      edit.negative.flare == null ? (shown?.stray ?? null) : null,
+      measuresFlare ? (shown?.stray ?? null) : null,
     )
     const model = readsModel(edit.negative)
     const reading = JSON.stringify([flare, model])
@@ -524,7 +550,10 @@ export class RenderSession {
     }
     return {
       border,
-      clear: shares ? own : null,
+      anchorRGB,
+      borderSampled: sampledBorder,
+      frameLight: framed.light,
+      clear: shares && !anchorRGB ? own : null,
       flare,
       holder: shown?.limit ?? null,
       ...framed.measures.get(reading),
@@ -736,16 +765,54 @@ export class RenderSession {
                     await loadFilmProfile({ kind: 'negative-plain', negative: asked }, report),
                   ),
                 )
-              : plainReading(asked.border, asked.denseEnd, asked.crosstalk, asked.scanLight)
+              : {
+                  ...plainReading(asked.border, asked.denseEnd, asked.crosstalk, asked.scanLight),
+                  chromaDenoise: edit.negative.chromaDenoise ?? 0,
+                  lumaDenoise: edit.negative.lumaDenoise ?? 0,
+                  denoiseDetail: edit.negative.denoiseDetail ?? 0.5,
+                  denoiseSize: edit.negative.denoiseSize ?? 0.5,
+                }
             : null
+        if (plain?.diagnostics && negativeMeasure) {
+          negativeMeasure.diagnostics = plain.diagnostics
+        }
         if (stale()) return null
         const preparation = plain ? await loadScanPreparation() : null
         if (stale()) return null
-        const scene = (pixels) => (plain ? positiveSource(pixels, plain, preparation) : pixels)
+        const needsHalideScanDenoise =
+          !useVogel &&
+          negative &&
+          (((edit.negative?.chromaDenoise ?? 0) > 0.001 && !entry?.stock?.monochrome) ||
+            (edit.negative?.lumaDenoise ?? 0) > 0.001)
+        const halideOpaqueLimit =
+          Number.isFinite(reading?.holder) && reading.holder > 0
+            ? Math.min(3.6, reading.holder + 0.3)
+            : 3.6
+        const denoisedScan = (pixels) =>
+          needsHalideScanDenoise
+            ? {
+                width: pixels.width,
+                height: pixels.height,
+                read(x, y, w, h) {
+                  return readDenoisedRect(pixels, x, y, w, h, {
+                    border: reading.border,
+                    flare: reading.flare || [0, 0, 0],
+                    chroma: edit.negative.chromaDenoise ?? 0,
+                    luma: edit.negative.lumaDenoise ?? 0,
+                    detail: edit.negative.denoiseDetail ?? 0.5,
+                    size: edit.negative.denoiseSize ?? 0.5,
+                    isMonochrome: !!entry?.stock?.monochrome,
+                    opaqueLimit: halideOpaqueLimit,
+                  })
+                },
+              }
+            : pixels
+        const scene = (pixels) =>
+          plain ? positiveSource(pixels, plain, preparation) : denoisedScan(pixels)
         const source = scene(scan)
         // The light over the whole strip, the photograph's own continued past its edges.
         const film = strip ? stripSource(source, strip) : source
-        const sourceCanvas = plain || frameCrop ? null : prepared.canvas
+        const sourceCanvas = plain || frameCrop || needsHalideScanDenoise ? null : prepared.canvas
         const outputWidth = region?.width || film.width
         const outputHeight = region?.height || film.height
         const selectionSource = strip
@@ -882,10 +949,20 @@ export class RenderSession {
             if (stale()) return null
             if (plan.useNonlinearSpectral && plan.customResponse && plan.neutral) {
               const unmixed = vogel.unmixPoint(edit.stock, plan.customResponse, plan.neutral)
+              const unmixedShadow = plan.shadowNeutral
+                ? vogel.unmixPoint(edit.stock, plan.customResponse, plan.shadowNeutral)
+                : null
               if (unmixed) {
                 plan = JSON.parse(
                   dec.decode(
-                    await loadFilmProfile({ ...negReq, unmixedNeutral: unmixed }, report),
+                    await loadFilmProfile(
+                      {
+                        ...negReq,
+                        unmixedNeutral: unmixed,
+                        ...(unmixedShadow ? { unmixedShadowNeutral: unmixedShadow } : {}),
+                      },
+                      report,
+                    ),
                   ),
                 )
                 if (stale()) return null
@@ -896,6 +973,51 @@ export class RenderSession {
             }
             this.vogelNegativePlans.set(planKey, plan)
             vogelNegativePlan = plan
+          }
+          if (negativeMeasure && vogelNegativePlan?.diagnostics) {
+            negativeMeasure.diagnostics = vogelNegativePlan.diagnostics
+          }
+        } else if (!useVogel && negative && !background && negativeMeasure && readsModel(edit.negative)) {
+          // Provide live engine diagnostics on Halide Web renders as well (cached by request key).
+          this.catalog ??= loadStockIndex().catch((error) => {
+            this.catalog = null
+            throw error
+          })
+          const stockMeta = (await this.catalog).find((item) => item.id === stock)
+          if (!stale()) {
+            const diagReq = {
+              kind: 'negative-vogel',
+              stock,
+              width: film.width,
+              height: film.height,
+              format: edit.format,
+              medium: edit.medium,
+              filters: edit.filters,
+              filterMetering: edit.filterMetering,
+              negative: { ...asked, light: negativeLight(edit.params) },
+              controls: {
+                ...(stockMeta ? profileRequestControls(edit, stockMeta) : {}),
+                digitalReference: edit.digitalReference || 'auto-levels',
+                halationModel: edit.halationModel || 'legacy',
+              },
+            }
+            const diagKey = JSON.stringify(diagReq)
+            this.vogelNegativePlans ??= new Map()
+            let diagPlan = this.vogelNegativePlans.get(diagKey) || null
+            if (!diagPlan) {
+              diagPlan = JSON.parse(
+                new TextDecoder().decode(await loadFilmProfile(diagReq, report)),
+              )
+              if (!stale()) {
+                if (this.vogelNegativePlans.size >= 16) {
+                  this.vogelNegativePlans.delete(this.vogelNegativePlans.keys().next().value)
+                }
+                this.vogelNegativePlans.set(diagKey, diagPlan)
+              }
+            }
+            if (diagPlan?.diagnostics) {
+              negativeMeasure.diagnostics = diagPlan.diagnostics
+            }
           }
         }
         const vogelExtras = useVogel

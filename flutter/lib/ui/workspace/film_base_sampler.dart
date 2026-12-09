@@ -4,6 +4,8 @@
 import 'package:flutter/widgets.dart';
 
 import '../../model/editor.dart';
+import '../../model/negative_document.dart';
+import '../theme/theme.dart';
 
 /// The rectangle a drag from `from` to `to` draws on a picture `size` across, as shares of it
 /// and held inside it; null for one too small to be meant, under four pixels either way.
@@ -29,38 +31,79 @@ class _FilmBaseSamplerState extends State<FilmBaseSampler> {
 
   EditorModel get editor => widget.editor;
 
+  String _guideText() {
+    final picking = editor.negatives.picking;
+    final isBacklight = borderAnchorOf(editor.negatives.negative) == 'backlight';
+    return switch (picking) {
+      'border' => isBacklight ? 'Tap bare backlight' : 'Tap clear film base',
+      'borderArea' => 'Drag over clear film',
+      'neutral' => 'Tap neutral grey or white',
+      'shadowNeutral' => 'Tap shadow neutral',
+      _ => '',
+    };
+  }
+
   @override
-  Widget build(BuildContext context) => MouseRegion(
-        cursor: SystemMouseCursors.precise,
-        child: LayoutBuilder(builder: (context, constraints) {
-          final size = Size(constraints.maxWidth, constraints.maxHeight);
-          if (!editor.negatives.pickingArea) {
-            return GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTapUp: (d) => editor.negatives.sample(Offset(
-                  d.localPosition.dx / size.width, d.localPosition.dy / size.height)),
-            );
-          }
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onPanStart: (d) => setState(() => _from = _to = d.localPosition),
-            onPanUpdate: (d) => setState(() => _to = d.localPosition),
-            onPanCancel: () => setState(() => _from = _to = null),
-            onPanEnd: (_) {
-              final (from, to) = (_from, _to);
-              setState(() => _from = _to = null);
-              if (from == null || to == null) return;
-              final area = drawnArea(from, to, size);
-              if (area != null) editor.negatives.sampleArea(area);
-            },
-            child: CustomPaint(
-              size: Size.infinite,
-              painter: _AreaPainter(
-                  _from == null || _to == null ? null : Rect.fromPoints(_from!, _to!)),
+  Widget build(BuildContext context) {
+    final guide = _guideText();
+    return MouseRegion(
+      cursor: SystemMouseCursors.precise,
+      child: LayoutBuilder(builder: (context, constraints) {
+        final size = Size(constraints.maxWidth, constraints.maxHeight);
+        final interaction = !editor.negatives.pickingArea
+            ? GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapUp: (d) => editor.negatives.sample(Offset(
+                    d.localPosition.dx / size.width, d.localPosition.dy / size.height)),
+              )
+            : GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onPanStart: (d) => setState(() => _from = _to = d.localPosition),
+                onPanUpdate: (d) => setState(() => _to = d.localPosition),
+                onPanCancel: () => setState(() => _from = _to = null),
+                onPanEnd: (_) {
+                  final (from, to) = (_from, _to);
+                  setState(() => _from = _to = null);
+                  if (from == null || to == null) return;
+                  final area = drawnArea(from, to, size);
+                  if (area != null) editor.negatives.sampleArea(area);
+                },
+                child: CustomPaint(
+                  size: Size.infinite,
+                  painter: _AreaPainter(
+                      _from == null || _to == null ? null : Rect.fromPoints(_from!, _to!)),
+                ),
+              );
+        return Stack(fit: StackFit.expand, children: [
+          interaction,
+          if (guide.isNotEmpty)
+            Positioned(
+              top: 12,
+              left: 16,
+              right: 16,
+              child: IgnorePointer(
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: const Color(0xDD1E2025),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: const Color(0x40FFFFFF)),
+                    ),
+                    child: Text(
+                      guide,
+                      textAlign: TextAlign.center,
+                      style: editorText(context,
+                          size: TextSizes.label, color: const Color(0xFFFFFFFF), weight: FontWeight.w500),
+                    ),
+                  ),
+                ),
+              ),
             ),
-          );
-        }),
-      );
+        ]);
+      }),
+    );
+  }
 }
 
 class _AreaPainter extends CustomPainter {

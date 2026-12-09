@@ -36,6 +36,17 @@ public struct PlainNegativeScan: Equatable, Sendable {
     /// The frame's balance as light: what each channel's light is multiplied by, which is the
     /// exposure a printer's filtration adds. One leaves a channel as it reads.
     public var balance: SIMD3<Float> = .one
+    /// Density-space opponent-chroma noise reduction (`0...1`).
+    public var chromaDenoise: Float = 0
+    /// Density-space edge-preserving luminance grain smoothing (`0...1`).
+    public var lumaDenoise: Float = 0
+    /// Edge & texture protection (`0...1`, default `0.5`).
+    public var denoiseDetail: Float = NegativeScanDenoise.defaultDetail
+    /// Spatial grain/blotch reach (`0...1`, default `0.5`).
+    public var denoiseSize: Float = NegativeScanDenoise.defaultSize
+
+    /// True when either density-space scan denoiser slider is active.
+    public var needsDenoise: Bool { chromaDenoise > 0.001 || lumaDenoise > 0.001 }
 
     /// The toe a reading through the scan's light and camera takes.
     public static let modelToe: Float = 1

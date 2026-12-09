@@ -294,7 +294,123 @@ class NegativeScans {
   void setFlare(double value) {
     final current = negative;
     if (current == null) return;
-    editor.patch({'negative': {...current, 'flare': value}}, group: 'negative-flare');
+    editor.patch({'negative': {...current, 'flare': value, 'flareRGB': null}}, group: 'negative-flare');
+  }
+
+  /// Per-channel stray light share (`channel`: 0=R, 1=G, 2=B) while its slider moves.
+  void setFlareChannel(int channel, double value) {
+    final current = negative;
+    if (current == null || channel < 0 || channel > 2) return;
+    final existing = current['flareRGB'] as List?;
+    final fallback = (current['flare'] as num?)?.toDouble() ?? 0.0;
+    final rgb = existing != null && existing.length == 3
+        ? [for (final v in existing) (v as num).toDouble()]
+        : [fallback, fallback, fallback];
+    rgb[channel] = value.clamp(0.0, 0.02);
+    editor.patch({'negative': {...current, 'flare': null, 'flareRGB': rgb}},
+        group: 'negative-flare-rgb-$channel');
+  }
+
+  /// Balance Strength (`0..1`) while its slider moves. `1.0` (full balance) is stored as null.
+  void setBalanceStrength(double value) {
+    final current = negative;
+    if (current == null) return;
+    final clamped = value.clamp(0.0, 1.0);
+    editor.patch(
+      {'negative': {...current, 'balanceStrength': (clamped - 1.0).abs() < 0.001 ? null : clamped}},
+      group: 'negative-balance-strength',
+    );
+  }
+
+  /// Manual Red density slope multiplier relative to green (`0.7..1.3`). `1.0` stored as null.
+  void setRedSlope(double value) {
+    final current = negative;
+    if (current == null) return;
+    final clamped = value.clamp(0.7, 1.3);
+    editor.patch(
+      {'negative': {...current, 'redSlope': (clamped - 1.0).abs() < 0.001 ? null : clamped}},
+      group: 'negative-red-slope',
+    );
+  }
+
+  /// Manual Blue density slope multiplier relative to green (`0.7..1.3`). `1.0` stored as null.
+  void setBlueSlope(double value) {
+    final current = negative;
+    if (current == null) return;
+    final clamped = value.clamp(0.7, 1.3);
+    editor.patch(
+      {'negative': {...current, 'blueSlope': (clamped - 1.0).abs() < 0.001 ? null : clamped}},
+      group: 'negative-blue-slope',
+    );
+  }
+
+  /// Resets both manual red and blue crossover slope trims to 100%.
+  void resetSlopes() => read({'redSlope': null, 'blueSlope': null});
+
+  /// Last auto-measured RGB flare shares cached before turning Measure Flare off, so enabling
+  /// Per-Channel RGB Flare seeds real measured values rather than zeros.
+  final Map<int, List<double>> _lastAutoFlareRGB = {};
+
+  /// Live diagnostic snapshot from the most recent render of the active negative, if available.
+  Map? get diagnostics {
+    final diag = ((_doc?.shownAnswer?['negativeMeasure'] as Map?)?['diagnostics']) as Map?;
+    final doc = _doc;
+    if (doc != null && diag != null && negative?['flare'] == null && negative?['flareRGB'] == null) {
+      final shares = diag['flareSharesRGB'] as List?;
+      if (shares != null && shares.length == 3) {
+        _lastAutoFlareRGB[doc.handle] = [
+          for (final v in shares) ((v as num?)?.toDouble() ?? 0.0).clamp(0.0, 0.02),
+        ];
+      }
+    }
+    return diag;
+  }
+
+  /// Switches anchor mode (`'filmBase'` vs `'backlight'`) and clears any previously sampled
+  /// `border` so a film rebate is never double-masked as bare lamp light (or vice versa).
+  void setBorderAnchor(String anchor) {
+    final current = negative;
+    if (current == null || borderAnchorOf(current) == anchor) return;
+    read({'borderAnchor': anchor == 'filmBase' ? null : anchor, 'border': null});
+  }
+
+  /// Toggles automatic holder flare measurement; caches last auto-measured RGB shares before
+  /// switching to manual so Per-Channel RGB Flare can seed from them.
+  void setMeasureFlare(bool measured) {
+    if (!measured) {
+      // Trigger cache capture from current diagnostics before clearing auto mode.
+      final d = diagnostics;
+      final doc = _doc;
+      final shares = d?['flareSharesRGB'] as List?;
+      if (doc != null && shares != null && shares.length == 3) {
+        _lastAutoFlareRGB[doc.handle] = [
+          for (final v in shares) ((v as num?)?.toDouble() ?? 0.0).clamp(0.0, 0.02),
+        ];
+      }
+      final seed = _lastAutoFlareRGB[_doc?.handle];
+      final scalar = seed != null ? (seed[0] + seed[1] + seed[2]) / 3.0 : 0.0;
+      read({'flare': scalar.clamp(0.0, 0.02), 'flareRGB': null});
+    } else {
+      read({'flare': null, 'flareRGB': null});
+    }
+  }
+
+  /// Toggles Per-Channel RGB Flare, seeding from cached auto-measured RGB shares when available.
+  void setPerChannelFlare(bool rgbOn) {
+    final current = negative;
+    if (current == null) return;
+    if (rgbOn) {
+      final base = (current['flare'] as num?)?.toDouble().clamp(0.0, 0.02) ?? 0.0;
+      final cached = _lastAutoFlareRGB[_doc?.handle];
+      final start = (cached != null && cached.any((v) => v > 1e-5)) ? List<double>.from(cached) : [base, base, base];
+      read({'flare': null, 'flareRGB': start});
+    } else {
+      final rgb = current['flareRGB'] as List?;
+      final avg = (rgb != null && rgb.length == 3)
+          ? (((rgb[0] as num).toDouble() + (rgb[1] as num).toDouble() + (rgb[2] as num).toDouble()) / 3.0)
+          : 0.0;
+      read({'flare': avg.clamp(0.0, 0.02), 'flareRGB': null});
+    }
   }
 
   /// Density Strength while its slider moves: what every density over the clear film is
@@ -304,6 +420,50 @@ class NegativeScans {
     if (current == null) return;
     editor.patch({'negative': {...current, 'density': value == 1 ? null : value}},
         group: 'negative-density');
+  }
+
+  /// Color Noise reduction (`0..1`) while its slider moves.
+  void setChromaDenoise(double value) {
+    final current = negative;
+    if (current == null) return;
+    final clamped = value.clamp(0.0, 1.0);
+    editor.patch(
+      {'negative': {...current, 'chromaDenoise': clamped <= 0.001 ? 0.0 : clamped}},
+      group: 'negative-chroma-denoise',
+    );
+  }
+
+  /// Grain Smoothing (`0..1`) while its slider moves. `0` (off) is stored as null.
+  void setLumaDenoise(double value) {
+    final current = negative;
+    if (current == null) return;
+    final clamped = value.clamp(0.0, 1.0);
+    editor.patch(
+      {'negative': {...current, 'lumaDenoise': clamped <= 0.001 ? null : clamped}},
+      group: 'negative-luma-denoise',
+    );
+  }
+
+  /// Detail Preservation (`0..1`, default `0.5`) while its slider moves. `0.5` is stored as null.
+  void setDenoiseDetail(double value) {
+    final current = negative;
+    if (current == null) return;
+    final clamped = value.clamp(0.0, 1.0);
+    editor.patch(
+      {'negative': {...current, 'denoiseDetail': (clamped - 0.5).abs() < 0.001 ? null : clamped}},
+      group: 'negative-denoise-detail',
+    );
+  }
+
+  /// Noise Size (`0..1`, default `0.5`) while its slider moves. `0.5` is stored as null.
+  void setDenoiseSize(double value) {
+    final current = negative;
+    if (current == null) return;
+    final clamped = value.clamp(0.0, 1.0);
+    editor.patch(
+      {'negative': {...current, 'denoiseSize': (clamped - 0.5).abs() < 0.001 ? null : clamped}},
+      group: 'negative-denoise-size',
+    );
   }
 
   /// Whether the shown negative is read through its scan's light and camera (`readsModel`).
@@ -355,8 +515,11 @@ class NegativeScans {
   /// Whether a click on the photograph picks something for the reading.
   bool get sampling => picking != null;
 
+  bool get _pickingBase => picking == 'border' || picking == 'borderArea';
+
   void setPicking(String? what) {
     if (picking == what) return;
+    final wasBase = _pickingBase;
     // One tool has the photograph at a time.
     if (what != null && selectingArea) {
       selectingArea = false;
@@ -364,6 +527,9 @@ class NegativeScans {
       editor.renderer?.schedule();
     }
     picking = what;
+    // Picking Clear Film or Backlight reveals the uncropped negative scan so rebates, sprocket
+    // holes, and empty carrier lamp light are visible and directly tappable.
+    if (wasBase != _pickingBase) editor.renderer?.schedule();
     editor.notify();
   }
 
@@ -413,19 +579,31 @@ class NegativeScans {
       'original': true,
     };
     try {
+      final isNeutralPick = what == 'neutral' || what == 'shadowNeutral';
       final answer = await engine.call(
-          what == 'neutral' ? 'negativeSampleNeutral' : 'negativeSampleFilmBase',
+          isNeutralPick ? 'negativeSampleNeutral' : 'negativeSampleFilmBase',
           {'render': request, ...where});
       final sampled = [for (final v in answer.value as List) (v as num).toDouble()];
       // The photograph or its edit moved on while the engine looked.
       if (picking != what || editor.active != doc || !identical(doc.edit, edit)) return;
+      if (what == 'border' &&
+          borderAnchorOf(negative) == 'backlight' &&
+          sampled.length == 3 &&
+          sampled.every((v) => v >= 0.995)) {
+        editor
+          ..error = 'Backlight sample is sensor-clipped in all channels. Pick a non-saturated lamp area or switch to Clear Film.'
+          ..notify();
+        return;
+      }
+      final wasBase = _pickingBase;
       picking = null;
       // A neutral picked on a frame is the frame's own: a frame balanced on its roll is
       // balanced on itself from here, still with its roll's contrast.
       read({
         what == 'borderArea' ? 'border' : what: sampled,
-        if (what == 'neutral' && balanceOf(negative) == 'roll') 'balance': 'frame',
+        if (isNeutralPick && balanceOf(negative) == 'roll') 'balance': 'frame',
       });
+      if (wasBase) editor.renderer?.schedule();
     } catch (e) {
       if (editor.active == doc) {
         editor
@@ -593,14 +771,19 @@ class NegativeScans {
 
   /// The develops of the shown picture while its area is picked: the whole frame, cropless, as
   /// the crop tool shows it, so the corners lie where the scan shows them.
-  Json _areaOptions(PhotoDocument doc) => !selectingArea || doc != _areaDoc
-      ? const <String, dynamic>{}
-      : {
-          'cropMode': true,
-          'edit': copyEdit(doc.edit)
-            ..['crop'] = fullCrop()
-            ..['ratio'] = 'free',
-        };
+  Json _areaOptions(PhotoDocument doc) {
+    final uncroppedBase = _pickingBase && doc == _doc;
+    if ((!selectingArea || doc != _areaDoc) && !uncroppedBase) {
+      return const <String, dynamic>{};
+    }
+    return {
+      'cropMode': true,
+      if (uncroppedBase) 'original': true,
+      'edit': copyEdit(doc.edit)
+        ..['crop'] = fullCrop()
+        ..['ratio'] = 'free',
+    };
+  }
 
   // ── Light frames ────────────────────────────────────────────────────────────────────────
 
@@ -865,9 +1048,12 @@ class NegativeScans {
     }
   }
 
-  /// Clear Picked Neutral: the frame back on what it is balanced on without one, its roll once
+  /// Clear Picked Neutral(s): the frame back on what it is balanced on without them, its roll once
   /// measured.
-  void clearNeutral() => read({'neutral': null, 'balance': null});
+  void clearNeutral() => read({'neutral': null, 'shadowNeutral': null, 'balance': null});
+
+  /// Clears only the shadow neutral while keeping the primary neutral.
+  void clearShadowNeutral() => read({'shadowNeutral': null});
 
   /// Balance This Frame Alone.
   void unrollFrame() {

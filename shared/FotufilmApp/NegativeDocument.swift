@@ -113,17 +113,20 @@ final class NegativeDocument: @unchecked Sendable {
     /// frame's own clear film, before its roll's colour of it.
     struct Measure: Equatable, Sendable {
         var border: SIMD3<Float>
+        var anchorRGB: SIMD3<Float>
         var clear: SIMD3<Float>?
         var dense: SIMD3<Float>?
+        var midtone: SIMD3<Float>?
         var average: SIMD3<Float>?
         var slopes: SIMD2<Float>?
         var flare: SIMD3<Float> = .zero
+        var frameLight: SIMD3<Float>?
         var holder: Float?
         var capture: NegativeScanCapture?
 
         /// What the framing gives its roll (`ApproximateNegativeScan.RollBalance.Measure`).
         var forRoll: ApproximateNegativeScan.RollBalance.Measure {
-            .init(denseEnd: dense, slopes: slopes, average: average, clear: clear,
+            .init(denseEnd: dense, slopes: slopes, midtone: midtone, average: average, clear: clear,
                   border: border)
         }
     }
@@ -144,10 +147,15 @@ final class NegativeDocument: @unchecked Sendable {
         var source: SourceKey
         var framing: FilmRender.SceneKey
         var border: [Float]?
+        var borderAnchor: ApproximateNegativeScan.BorderAnchor
+        var stockID: String?
         /// What of the edit's reading a measure turns on: which reading, its flare, and its
         /// roll's colour of clear film.
         var readsModel: Bool
         var flare: Float?
+        var flareRGB: [Float]?
+        var scanLight: NegativeScanCrosstalk.Light?
+        var camera: String?
         var rollClear: [Float]?
         /// The picture area the framing is measured on in place of its crop.
         var area: [[Double]]?
@@ -191,23 +199,38 @@ final class NegativeDocument: @unchecked Sendable {
     /// What the edit's framing measures, read on `framed`, the scan as the edit frames it.
     func measure(_ state: EditState, framed: (CIImage) -> CIImage) throws -> Measure {
         let negative = state.negative ?? .init()
+        let anchor = negative.resolvedBorderAnchor
+        let activeStock = state.hasFilm ? FilmStock.negativeStock(id: state.stockID) : nil
         let key = MeasureKey(source: sourceKey(state),
                              framing: FilmRender.SceneKey(state: state, longEdge: Self.readingEdge),
-                             border: negative.border, readsModel: negative.readsModel,
-                             flare: negative.flare, rollClear: negative.roll?.clear,
+                             border: negative.border, borderAnchor: anchor,
+                             stockID: anchor == .backlight ? state.stockID : nil,
+                             readsModel: negative.readsModel,
+                             flare: negative.flare, flareRGB: negative.flareRGB,
+                             scanLight: anchor == .backlight ? negative.scanLight : nil,
+                             camera: anchor == .backlight ? negative.camera : nil,
+                             rollClear: negative.roll?.clear,
                              area: negative.pictureArea)
         if let kept = lock.withLock({ measures.first { $0.key == key } }) { return kept.measure }
         // The frame's own clear film, and the one it is read against: on a roll, its own in
         // the roll's colour of clear film (`WebNativeEdit.Negative.clearFilm`).
-        let own: SIMD3<Float>, border: SIMD3<Float>
+        // Never apply backlight mask conversion to `estimatedBorder` — it already returns film base.
+        let own: SIMD3<Float>, rawBorder: SIMD3<Float>
+        let sampledBorder: Bool
         if let picked = negative.border, picked.count == 3,
            picked.allSatisfy({ $0.isFinite && $0 > 0 }) {
             own = SIMD3(picked[0], picked[1], picked[2])
-            border = own
+            rawBorder = own
+            sampledBorder = true
         } else {
             own = try estimatedBorder(state)
-            border = negative.sharesClearFilm ? negative.roll?.clearFilm(own) ?? own : own
+            rawBorder = negative.sharesClearFilm ? negative.roll?.clearFilm(own) ?? own : own
+            sampledBorder = false
         }
+        let border = (sampledBorder && anchor == .backlight)
+            ? negative.effectiveBorder(rawBorder, stock: activeStock, source: capture,
+                                       fromEstimated: false)
+            : rawBorder
         guard let source = source(state) else { throw CancellationError() }
         // A picture area picked on the scan is measured in place of the crop, and whole
         // (`WebNativeEdit.Negative.pictureArea`): its four corners frame the scan as a
@@ -223,7 +246,10 @@ final class NegativeDocument: @unchecked Sendable {
             picture = framed(source)
         }
         var preview = try Self.samples(FilmRender.downsample(picture, longEdge: Self.readingEdge))
-        var measure = Measure(border: border, clear: negative.sharesClearFilm ? own : nil)
+        var measure = Measure(border: border, anchorRGB: rawBorder,
+                              clear: negative.sharesClearFilm
+                                  ? ((sampledBorder && anchor == .backlight) ? border : own)
+                                  : nil)
         if negative.readsModel {
             // As the desktop host measures a framing (`HostNegativeScan.measure`): the scan's
             // holder left out, then the stray light taken off.
@@ -233,17 +259,20 @@ final class NegativeDocument: @unchecked Sendable {
                                                                 limit: holder.limit)
             }
             if area != nil { preview = ApproximateNegativeScan.pictureArea(preview) }
+            let frameLight = ApproximateNegativeScan.frameLight(preview: preview)
             let flare = negative.strayLight(
-                border: border, frameLight: ApproximateNegativeScan.frameLight(preview: preview),
-                holder: negative.flare == nil ? holder?.stray : nil)
+                border: border, frameLight: frameLight,
+                holder: negative.measuresFlare ? holder?.stray : nil)
             if flare != .zero {
                 for c in 0..<3 { for i in preview.planes[c].indices { preview.planes[c][i] -= flare[c] } }
             }
             let clear = border - flare
             measure.dense = ApproximateNegativeScan.denseEnd(border: clear, preview: preview)
+            measure.midtone = ApproximateNegativeScan.midtone(border: clear, preview: preview)
             measure.average = ApproximateNegativeScan.average(border: clear, preview: preview)
             measure.slopes = ApproximateNegativeScan.tonalSlopes(border: clear, preview: preview)
             measure.flare = flare
+            measure.frameLight = frameLight
             measure.holder = holder?.limit
             measure.capture = capture
         } else {
@@ -271,9 +300,31 @@ final class NegativeDocument: @unchecked Sendable {
         return try NegativeScanPrint.Reading(
             stock: NegativeScanPrint.film(stock), border: measure.border,
             balance: negative.balance(stock: stock, border: measure.border, denseEnd: measure.dense,
-                                      average: measure.average, source: measure.capture,
-                                      flare: measure.flare),
-            flare: measure.flare, holder: measure.holder)
+                                      average: measure.average, midtone: measure.midtone,
+                                      source: measure.capture, flare: measure.flare),
+            flare: measure.flare, holder: measure.holder,
+            chromaDenoise: negative.resolvedChromaDenoise,
+            lumaDenoise: negative.resolvedLumaDenoise,
+            denoiseDetail: negative.resolvedDenoiseDetail,
+            denoiseSize: negative.resolvedDenoiseSize)
+    }
+
+    /// Live diagnostic snapshot for explanatory UI visuals on iPhone and iPad (both film and Plain).
+    static func diagnostics(_ measure: Measure, state: EditState,
+                            stock: FilmStock?) -> ApproximateNegativeScan.Diagnostics {
+        let negative = state.negative ?? .init()
+        if let stock {
+            return negative.diagnostics(
+                stock: stock, border: measure.border, anchorRGB: measure.anchorRGB,
+                denseEnd: measure.dense, average: measure.average, midtone: measure.midtone,
+                source: measure.capture, flare: measure.flare,
+                frameLight: measure.frameLight, holderDetected: measure.holder != nil)
+        }
+        return negative.plainDiagnostics(
+            border: measure.border, anchorRGB: measure.anchorRGB,
+            denseEnd: measure.dense, average: measure.average, midtone: measure.midtone,
+            source: measure.capture, flare: measure.flare,
+            frameLight: measure.frameLight, holderDetected: measure.holder != nil)
     }
 
     /// The scan read without a film, as Normal reads it (`WebNativeEdit.Negative.plain`).
@@ -478,7 +529,8 @@ extension EditState {
         var edit = EditState()
         edit.stockID = stockID
         edit.negative = WebNativeEdit.Negative(
-            crosstalk: separates ? 1 : 0, reading: WebNativeEdit.Negative.currentReading)
+            crosstalk: separates ? 1 : 0, reading: WebNativeEdit.Negative.currentReading,
+            chromaDenoise: NegativeScanDenoise.defaultChroma)
         // A scan opens on the print the scan editor and the desktop open on: the display
         // conversion, each frame timed on its own highlights as a lab times a negative, whatever
         // conversion a photograph's edit starts with. A print at a fixed exposure shows a thin

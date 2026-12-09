@@ -68,9 +68,15 @@ public enum WebStockCatalogue {
     public static func entries() throws -> [[String: Any]] {
         let stocks = FilmStock.presets
         let definitions = FilmStock.presetDefinitions
+        let genericStocks = FilmStock.genericNegativeStocks
+        let genericDefinitions = FilmStock.genericNegativeDefinitions
+        var allDefinitions = definitions
+        for (id, def) in genericDefinitions where allDefinitions[id] == nil {
+            allDefinitions[id] = def
+        }
         let profiles = try JSONSerialization.jsonObject(
-            with: WebProfileCatalogue.data(definitions)) as? [String: Any] ?? [:]
-        return stocks.keys.sorted().compactMap { id in
+            with: WebProfileCatalogue.data(allDefinitions)) as? [String: Any] ?? [:]
+        var rows: [[String: Any]] = stocks.keys.sorted().compactMap { id in
             guard let stock = stocks[id], let profile = profiles[id] as? [String: Any] else { return nil }
             let media = media(for: stock)
             var entry: [String: Any] = [
@@ -93,5 +99,24 @@ public enum WebStockCatalogue {
             if let format = profile["nativeFormat"] { entry["nativeFormat"] = format }
             return entry
         }
+        for id in genericStocks.keys.sorted() where stocks[id] == nil {
+            guard let stock = genericStocks[id], let profile = profiles[id] as? [String: Any] else { continue }
+            let media = media(for: stock)
+            rows.append([
+                "id": id, "name": stock.name, "layeredTransport": false,
+                "profile": profile, "available": profile["available"] ?? [],
+                "media": media["choices"]!,
+                "defaultMedium": PrintPaper.editorDefault.resolved(for: stock).id,
+                "filmMedium": PrintPaper.default(for: stock).id,
+                "reflectionPrint": false,
+                "readsNegative": true,
+                "negativeOnly": true,
+                "monochrome": stock.isMonochrome,
+                "reversal": false,
+                "motionPicture": false,
+                "referenceKelvin": stock.referenceIlluminantKelvin,
+            ])
+        }
+        return rows
     }
 }
