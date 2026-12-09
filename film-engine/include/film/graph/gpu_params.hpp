@@ -66,7 +66,7 @@ struct alignas(16) DisplayParamsGPU {
     float    white_scale = 1.0f;
     uint32_t origin_x = 0;
     uint32_t origin_y = 0;
-    uint32_t pad0 = 0;
+    float    shoulder_knee = 0.0f;
     uint32_t pad1 = 0;
 };
 static_assert(sizeof(DisplayParamsGPU) == 32, "DisplayParamsGPU layout mismatch");
@@ -232,10 +232,12 @@ struct alignas(16) DigitalOutputParamsGPU {
     float                color_mat_row1[4] = {0.0f, 1.0f, 0.0f, 0.0f};
     float                color_mat_row2[4] = {0.0f, 0.0f, 1.0f, 0.0f};
     float                missing_var[16][4] = {};
+    float                shadow_toe_params[4] = {0.0f, 0.0f, 0.73f, 0.0f};
+    float                shadow_toe_table[16][4] = {};
     OutputGradeParamsGPU grade{};
     DisplayParamsGPU     display{};
 };
-static_assert(sizeof(DigitalOutputParamsGPU) == 608, "DigitalOutputParamsGPU layout mismatch");
+static_assert(sizeof(DigitalOutputParamsGPU) == 880, "DigitalOutputParamsGPU layout mismatch");
 
 struct alignas(16) OutputEffectsParamsGPU {
     uint32_t width = 0;
@@ -312,17 +314,25 @@ struct alignas(16) ScanUnmixColorParamsGPU {
     float    stray_light_rgb[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float    clear_base_rgb[4] = {1.0f, 1.0f, 1.0f, 0.0f};
     float    base_density_sub[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float    inv_callier_q[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-    float    lut_d_max[4] = {4.0f, 4.0f, 4.0f, 0.0f};
-    float    unmix_mat_row0[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+    float    inv_callier_q[4] = {1.0f, 1.0f, 1.0f, 1.0f};     // xyz = inv_callier_q, w = color_separation
+    float    lut_d_max[4] = {3.6f, 3.6f, 3.6f, 1.0f};         // xyz = lut_d_max, w = unmix_density_scale
+    float    unmix_mat_row0[4] = {1.0f, 0.0f, 0.0f, 0.0f};    // w = uniform_separation_blend (0 or 1)
     float    unmix_mat_row1[4] = {0.0f, 1.0f, 0.0f, 0.0f};
     float    unmix_mat_row2[4] = {0.0f, 0.0f, 1.0f, 0.0f};
+    float    extrap_mat_row0[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+    float    extrap_mat_row1[4] = {0.0f, 1.0f, 0.0f, 0.0f};
+    float    extrap_mat_row2[4] = {0.0f, 0.0f, 1.0f, 0.0f};
+    float    record_gains[4] = {1.0f, 1.0f, 1.0f, 0.0f};      // xyz = gains, w = has_balance_lut (0 or 1)
+    float    dye_peaks_scale[4] = {1.0f, 1.0f, 1.0f, 4.0f};   // xyz = dye_peaks, w = balance_max_d
+    float    min_sample_rgb[4] = {0.0f, 0.0f, 0.0f, 0.0f};    // xyz = min_sample, w = use_sample_bounds (0 or 1)
+    float    max_sample_rgb[4] = {1e30f, 1e30f, 1e30f, 4.0f}; // xyz = max_sample, w = opaque_density
     uint32_t roi_x = 0;
     uint32_t roi_y = 0;
     uint32_t pad0 = 0;
     uint32_t pad1 = 0;
+    float    balance_lut[65][4] = {};                         // 65-sample exposure color balance over [0, balance_max_d]
 };
-static_assert(sizeof(ScanUnmixColorParamsGPU) == 176, "ScanUnmixColorParamsGPU layout mismatch");
+static_assert(sizeof(ScanUnmixColorParamsGPU) == 1328, "ScanUnmixColorParamsGPU layout mismatch");
 
 struct alignas(16) ScanUnmixMonoParamsGPU {
     uint32_t width = 0;
@@ -331,12 +341,13 @@ struct alignas(16) ScanUnmixMonoParamsGPU {
     float    lut_d_max = 4.0f;
     float    flat_and_flare[4] = {1.0f, 0.0f, 1.0f, 0.0f};
     float    luma_and_callier[4] = {0.2126f, 0.7152f, 0.0722f, 1.0f};
+    float    sample_bounds[4] = {0.0f, 1e30f, 4.0f, 0.0f};    // x=min, y=max, z=opaque_d, w=use_bounds
     uint32_t roi_x = 0;
     uint32_t roi_y = 0;
     uint32_t pad0 = 0;
     uint32_t pad1 = 0;
 };
-static_assert(sizeof(ScanUnmixMonoParamsGPU) == 64, "ScanUnmixMonoParamsGPU layout mismatch");
+static_assert(sizeof(ScanUnmixMonoParamsGPU) == 80, "ScanUnmixMonoParamsGPU layout mismatch");
 
 struct alignas(16) LensPreGateParamsGPU {
     uint32_t width = 0;
@@ -411,6 +422,7 @@ inline DisplayParamsGPU makeDisplayParamsGPU(const DisplayControls& d,
     p.white_scale   = d.white_scale;
     p.origin_x      = origin_x;
     p.origin_y      = origin_y;
+    p.shoulder_knee = d.shoulder_knee;
     return p;
 }
 
@@ -514,7 +526,8 @@ inline ResolvedDirParams resolveEffectiveDir(const assets::ResolvedFilmStock& st
         adjMM += fringeAmt * (sim.chromatic_fringe_radius_mm - adjMM);
     }
     out.radius_mm = adjMM;
-    const float ds     = std::clamp(sim.dir_scale, 0.0f, 3.0f);
+    const float rawDs  = std::max(sim.dir_scale, 0.0f);
+    const float ds     = (rawDs > 1.0f) ? (1.0f + (rawDs - 1.0f) / (1.0f + (rawDs - 1.0f))) : rawDs;
     const float selfS  = std::clamp(sim.coupler_self_scale, 0.0f, 3.0f);
     const float reachS = std::clamp(sim.coupler_reach_scale, 0.0f, 3.0f);
     const float rgS    = std::clamp(sim.coupler_rg_scale, 0.0f, 3.0f);
@@ -583,41 +596,10 @@ inline std::vector<Float4> buildEffectiveStockCurve256(const assets::ResolvedFil
         return stock.hd_curves[idx].evaluate(lh - sim.curve_logh_shift[idx]) + sim.curve_fog_d[idx];
     };
 
-    float slopeScale[3] = {1.0f, 1.0f, 1.0f};
-    float dMid[3]       = {0.0f, 0.0f, 0.0f};
-    float dMinFloor[3]  = {0.0f, 0.0f, 0.0f};
-    float dMaxCeil[3]   = {0.0f, 0.0f, 0.0f};
-    const float pc = std::clamp(sim.print_correction, 0.0f, 1.0f);
-    if (!isMono && pc > 1e-4f) {
-        float slope[3] = {0.0f, 0.0f, 0.0f};
-        for (int c = 0; c < 3; ++c) {
-            const float dLoEnd = evalCh(c, out_min);
-            const float dHiEnd = evalCh(c, out_max);
-            dMid[c]      = evalCh(c, 0.0f);
-            dMinFloor[c] = std::min(dLoEnd, dHiEnd);
-            dMaxCeil[c]  = std::max(dLoEnd, dHiEnd);
-            slope[c]     = (evalCh(c, 0.30103f) - evalCh(c, -0.30103f)) / 0.60206f;
-        }
-        if (std::abs(slope[1]) > 0.05f) {
-            for (int c : {0, 2}) {
-                if (std::abs(slope[c]) > 0.05f && (slope[c] * slope[1] > 0.0f)) {
-                    float ratio = std::clamp(slope[1] / slope[c], 0.5f, 2.0f);
-                    slopeScale[c] = 1.0f + pc * (ratio - 1.0f);
-                }
-            }
-        }
-    }
-
     std::vector<Float4> tbl(256);
     for (int i = 0; i < 256; ++i) {
         float lh = out_min + (out_max - out_min) * (static_cast<float>(i) / 255.0f);
-        float d[3] = {evalCh(0, lh), evalCh(1, lh), evalCh(2, lh)};
-        if (!isMono && pc > 1e-4f) {
-            for (int c : {0, 2}) {
-                d[c] = std::clamp(dMid[c] + slopeScale[c] * (d[c] - dMid[c]), dMinFloor[c], dMaxCeil[c]);
-            }
-        }
-        tbl[i] = {d[0], d[1], d[2], 0.0f};
+        tbl[i] = {evalCh(0, lh), evalCh(1, lh), evalCh(2, lh), 0.0f};
     }
     return tbl;
 }
@@ -643,5 +625,20 @@ core::MissingGrainVarianceTable computeMissingGrainVariance(const assets::Resolv
                                                             const FilmSimulateParams& sim,
                                                             uint32_t full_w,
                                                             uint32_t full_h) noexcept;
+
+// Exact ScreenShadowToe (L*-log shadow curve for Digital Reference Auto Levels) and
+// DigitalReferenceReceiver.exposureShift helper — shared across StillSession & StreamSession!
+struct ScreenShadowToeTable {
+    float                 black_read = 0.73f;
+    std::array<float, 64> table{};
+    bool                  valid = false;
+};
+
+ScreenShadowToeTable computeScreenShadowToe(const assets::ResolvedFilmStock* opt_stock) noexcept;
+float computeDigitalReferenceExposureShift(float stops,
+                                           float base_read,
+                                           DigitalReferenceStyle style,
+                                           float grade,
+                                           const ScreenShadowToeTable* opt_toe) noexcept;
 
 } // namespace film::graph

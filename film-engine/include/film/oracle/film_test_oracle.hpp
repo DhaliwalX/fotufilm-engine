@@ -10,6 +10,7 @@
 
 #include "film/assets/pack_loader.hpp"
 #include "film/assets/spectral.hpp"
+#include "film/assets/status_unmix.hpp"
 #include "film/core/types.hpp"
 
 #include <algorithm>
@@ -477,12 +478,27 @@ inline TransmissionPrintSample printFilmToTransmissionPrint(const FilmMaterial& 
         out.print_net_d[c] = static_cast<double>(print_stock.hd_curves[c].evaluate(static_cast<float>(lh)));
     }
     if (print_stock.material) {
+        std::optional<assets::BaseAwareDyeUnmixer> saUnmix;
+        if (print_stock.curves_are_status_a) {
+            std::array<Spectrum81, 3> pDyes = {
+                print_stock.material->unit_dyes[0],
+                print_stock.material->unit_dyes[1],
+                print_stock.material->unit_dyes[2]
+            };
+            Spectrum81 zeroBase{};
+            saUnmix.emplace(assets::BaseAwareDyeUnmixer::forBasis(pDyes, zeroBase, assets::IntegralBasis::StatusA));
+        }
+        auto toAnalytical = [&](const std::array<double, 4>& dIn) -> std::array<double, 4> {
+            if (!saUnmix) return dIn;
+            auto a = saUnmix->unmixNetDensity({dIn[0], dIn[1], dIn[2]}, false).analytical_net_d;
+            return {a[0], a[1], a[2], dIn[3]};
+        };
         if (adapt_to_lad_white && print_stock.has_lad_aim && !print_stock.is_intermediate) {
             const auto& xBar = assets::cieXBar();
             const auto& yBar = assets::cieYBar();
             const auto& zBar = assets::cieZBar();
             auto evalRawXYZ = [&](const std::array<double, 4>& d) {
-                auto Tp = transmittanceSpectrumFP64(*print_stock.material, d, 0.0);
+                auto Tp = transmittanceSpectrumFP64(*print_stock.material, toAnalytical(d), 0.0);
                 double X = 0.0, Y = 0.0, Z = 0.0;
                 for (size_t i = 0; i < kSpectralBands; ++i) {
                     double s = static_cast<double>(viewing_lamp[i]) * Tp[i];
@@ -508,8 +524,8 @@ inline TransmissionPrintSample printFilmToTransmissionPrint(const FilmMaterial& 
             auto clearAdapt = assets::bradfordAdaptXYZ(
                 {rawClear[0] / normClearY, rawClear[1] / normClearY, rawClear[2] / normClearY},
                 ladWhite, d65W);
-            auto clearRec = assets::xyzToRec2020(clearAdapt);
-            double gain = 1.0 / std::max({clearRec[0], clearRec[1], clearRec[2], 1e-6});
+            auto clearP3 = assets::xyzToDisplayP3(clearAdapt);
+            double gain = 1.0 / std::max({clearP3[0], clearP3[1], clearP3[2], 1e-6});
             auto pixAdapt = assets::bradfordAdaptXYZ(
                 {rawPix[0] / normClearY, rawPix[1] / normClearY, rawPix[2] / normClearY},
                 ladWhite, d65W);
@@ -517,7 +533,7 @@ inline TransmissionPrintSample printFilmToTransmissionPrint(const FilmMaterial& 
             out.xyz_d65 = toVec3d(xyzScaled);
             out.rec2020 = toVec3d(assets::xyzToRec2020(xyzScaled));
         } else {
-            out.xyz_d65 = directViewFilmXYZ(*print_stock.material, out.print_net_d, viewing_lamp, false, true, 0.0);
+            out.xyz_d65 = directViewFilmXYZ(*print_stock.material, toAnalytical(out.print_net_d), viewing_lamp, false, true, 0.0);
             out.rec2020 = toVec3d(assets::xyzToRec2020(toArray3d(out.xyz_d65)));
         }
     }

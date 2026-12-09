@@ -101,6 +101,7 @@ struct ResolvedTransmissionPrint {
     std::string                   id;
     std::string                   display_name;
     bool                          is_intermediate = false;
+    bool                          curves_are_status_a = false; // True => curves are net Status A; unmix in 3D inside PrintToXYZLUT!
     std::shared_ptr<FilmMaterial> material;
     std::array<Spectrum81, 3>     spectral_sensitivities{};
     std::array<SampledCurve1D, 3> hd_curves{};

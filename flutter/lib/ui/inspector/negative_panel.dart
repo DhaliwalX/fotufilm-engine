@@ -146,7 +146,7 @@ Section pictureAreaSection(InspectorControls c) {
     ScanButton('Clear Picture Area', onPressed: picked ? scans.clearArea : null),
     ScanButton(
       'Use on Every Frame of the Roll',
-      onPressed: picked && !selecting && scans.rollFrames.length >= 2 ? scans.areaOnRoll : null,
+      onPressed: picked && !selecting && scans.rollFrameCount >= 2 ? scans.areaOnRoll : null,
     ),
     const ScanHint('Drag the four corners to the picture\'s own corners, inside the film\'s '
         'edge and the holder. The frame is then measured on all of that and nothing around it, '
@@ -171,7 +171,7 @@ List<Widget> pictureAreaPage(InspectorControls c) {
     Section(title: 'Roll', children: [
       PillButton('Use on Every Frame of the Roll',
           expand: true,
-          onPressed: picked && scans.rollFrames.length >= 2 ? scans.areaOnRoll : null),
+          onPressed: picked && scans.rollFrameCount >= 2 ? scans.areaOnRoll : null),
       const ScanHint('Measure the roll again after changing the area.'),
     ]),
     Section(title: 'Finish', children: [

@@ -632,39 +632,12 @@ void testTransmissionPrintFastSpatialAndIntermediate(IGpuDevice& dev, FilmEngine
     EXPECT_TRUE(fastRes.ok, "renderTransmissionPrintFast succeeded");
     auto gpuPatches = readbackLinearRec2020Patches(dev, outLinear, W, H);
 
-    // Solve matching additive printer lamp in FP64 oracle
-    auto mgTrans = transmittanceSpectrum(*v500->material, {
-        v500->material->nominal_midgrey_d[0],
-        v500->material->nominal_midgrey_d[1],
-        v500->material->nominal_midgrey_d[2], 0.0
-    }, 0.0);
-    std::array<Spectrum81, 3> d2383 = {
-        v2383->material->unit_dyes[0], v2383->material->unit_dyes[1], v2383->material->unit_dyes[2]
-    };
-    auto sa = BaseAwareDyeUnmixer::forBasis(d2383, v2383->material->base_mask_spectrum, IntegralBasis::StatusA);
-    auto refAnal = sa.unmixGrossDensity({1.0, 1.0, 1.0}, false).analytical_net_d;
-    auto invC = [&](int c, double y) {
-        double lo = -1.5, hi = 1.5;
-        for (int it = 0; it < 48; ++it) {
-            double m = 0.5 * (lo + hi);
-            if (v2383->hd_curves[c].evaluate(static_cast<float>(m)) < y) lo = m; else hi = m;
-        }
-        return 0.5 * (lo + hi);
-    };
-    std::array<double, 3> targetRelE{};
-    for (int c = 0; c < 3; ++c)
-        targetRelE[c] = std::pow(10.0, invC(c, v2383->material->nominal_midgrey_d[c]) - invC(c, refAnal[c]));
-    auto addLamp = solveAdditiveReleasePrinterLamp(mgTrans, v2383->spectral_sensitivities, targetRelE);
-
-    // Anchor oracle timing identically to OpticalPrintPipeline::computeSourceToPrintTimingOffset (exact LAD delta = 0 at source mid-grey)
+    // Solve matching additive printer lamp in FP64 oracle (using exact same path as resolveTransmissionPrinterLamp)
+    std::array<float, 3> refOffF{};
+    auto addLamp = resolveTransmissionPrinterLamp(*v500->material, *v2383, cfg, &refOffF);
     std::array<double, 3> oracleLadAnchor{};
     for (int c = 0; c < 3; ++c) {
-        double e = 0.0;
-        for (size_t w = 0; w < kSpectralBands; ++w) {
-            e += static_cast<double>(addLamp[w]) * static_cast<double>(mgTrans[w])
-               * static_cast<double>(v2383->spectral_sensitivities[c][w]);
-        }
-        oracleLadAnchor[c] = -std::log10(std::max(e, 1e-12)) - static_cast<double>(v2383->timing_offset_logh[c]);
+        oracleLadAnchor[c] = static_cast<double>(refOffF[c]) - static_cast<double>(v2383->timing_offset_logh[c]);
     }
 
     double sumDe = 0.0, maxDe = 0.0;
@@ -1393,6 +1366,155 @@ void testFilmScannerAllTiersAndProducerAgnosticPrint(IGpuDevice& dev, FilmEngine
                 worstNeutralErr, worstColorErr, maxMonoScanErr, stdFull, stdReg, meanSimVsScanDe, maxSimVsScanDe);
 }
 
+void testSignedLobeNonlinearUnmixBeatsLinear(IGpuDevice& dev, const AssetPackView& pack) {
+    std::cout << "--- Test 5: Signed-Lobe Broadband 33^3 Nonlinear Unmix vs Linear 3x3 Matrix ---\n";
+    auto stockOpt = pack.resolveFilmStock("vision500t");
+    EXPECT_TRUE(stockOpt.has_value() && stockOpt->material != nullptr, "resolve vision500t for signed-lobe unmix test");
+    if (!stockOpt || !stockOpt->material) return;
+    const auto& mat = *stockOpt->material;
+
+    // Construct a realistic camera+decoder signed spectral response with negative off-diagonal lobes
+    // (Generic Bayer CMOS balanced under 5500K White LED * typical camera-to-Rec.2020 color matrix).
+    auto lamp   = scannerBacklightSpectrum(ScannerBacklightKind::WhiteLED);
+    auto sensor = scannerSensorSensitivities(ScannerSensorKind::GenericBayerCMOS);
+    std::array<Spectrum81, 3> balanced{};
+    for (int c = 0; c < 3; ++c) {
+        double sum = 0.0;
+        for (size_t i = 0; i < kSpectralBands; ++i) sum += sensor[c][i] * lamp[i];
+        double inv = (sum > 1e-12) ? (1.0 / sum) : 1.0;
+        for (size_t i = 0; i < kSpectralBands; ++i) balanced[c][i] = static_cast<float>(sensor[c][i] * inv);
+    }
+    const double camMat[3][3] = {
+        { 1.38, -0.34, -0.04},
+        {-0.18,  1.32, -0.14},
+        { 0.02, -0.26,  1.24}
+    };
+    std::array<Spectrum81, 3> signedResp{};
+    for (int ch = 0; ch < 3; ++ch) {
+        double sum = 0.0;
+        for (size_t i = 0; i < kSpectralBands; ++i) {
+            double v = (camMat[ch][0] * balanced[0][i] + camMat[ch][1] * balanced[1][i] + camMat[ch][2] * balanced[2][i]) * lamp[i];
+            signedResp[ch][i] = static_cast<float>(v);
+            sum += v;
+        }
+        for (size_t i = 0; i < kSpectralBands; ++i) signedResp[ch][i] = static_cast<float>(signedResp[ch][i] / sum);
+    }
+
+    std::array<Spectrum81, 3> dyes3 = {mat.unit_dyes[0], mat.unit_dyes[1], mat.unit_dyes[2]};
+    BaseAwareDyeUnmixer unmixer(dyes3, mat.base_mask_spectrum, signedResp);
+    EXPECT_TRUE(unmixer.hasNegativeWeights(), "Signed camera-decoder response preserves negative lobes");
+
+    // Generate 27 realistic neutral + saturated highlight/shadow film density patches (D in 0.1..2.4)
+    std::vector<std::array<double, 3>> trueD;
+    for (double base : {0.25, 0.85, 1.65}) {
+        trueD.push_back({base, base, base});
+        trueD.push_back({base + 0.55, base, base});
+        trueD.push_back({base, base + 0.55, base});
+        trueD.push_back({base, base, base + 0.55});
+        trueD.push_back({std::max(0.05, base - 0.35), base + 0.40, base + 0.15});
+        trueD.push_back({base + 0.45, std::max(0.05, base - 0.30), base + 0.50});
+        trueD.push_back({base + 0.50, base + 0.35, std::max(0.05, base - 0.25)});
+        trueD.push_back({base + 0.15, base + 0.60, base + 0.55});
+        trueD.push_back({base + 0.65, base + 0.10, base + 0.05});
+    }
+
+    // Forward scan via exact 81-band signed integral + 0.3% flare + 0.75 exposure scale
+    const auto baseG = unmixer.baseIntegralDensity();
+    std::array<float, 3> clearBorder{}, flare{};
+    for (int c = 0; c < 3; ++c) {
+        double clearLin = 0.75 * std::pow(10.0, -baseG[c]);
+        flare[c] = static_cast<float>(0.003 * clearLin);
+        clearBorder[c] = static_cast<float>(clearLin + flare[c]);
+    }
+    const uint32_t N = static_cast<uint32_t>(trueD.size());
+    std::vector<float> scanPix(N * 4, 1.0f);
+    std::vector<std::array<double, 3>> scanNetD(N);
+    for (uint32_t i = 0; i < N; ++i) {
+        auto g = unmixer.forwardGrossDensity(trueD[i]);
+        for (int c = 0; c < 3; ++c) {
+            scanNetD[i][c] = g[c] - baseG[c];
+            scanPix[i * 4 + c] = static_cast<float>(0.75 * std::pow(10.0, -g[c]) + flare[c]);
+        }
+    }
+
+    // Best-fit linear 3x3 least-squares matrix on these exact patches (upper bound on any linear 3x3 method!)
+    double M[3][3] = {}, P[3][3] = {};
+    for (uint32_t i = 0; i < N; ++i) {
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                M[r][c] += scanNetD[i][r] * scanNetD[i][c];
+                P[r][c] += trueD[i][r] * scanNetD[i][c];
+            }
+        }
+    }
+    auto solveLin = [](double A[3][3], const double b[3], double x[3]) {
+        double det = A[0][0]*(A[1][1]*A[2][2]-A[1][2]*A[2][1])
+                   - A[0][1]*(A[1][0]*A[2][2]-A[1][2]*A[2][0])
+                   + A[0][2]*(A[1][0]*A[2][1]-A[1][1]*A[2][0]);
+        x[0] = (b[0]*(A[1][1]*A[2][2]-A[1][2]*A[2][1]) - A[0][1]*(b[1]*A[2][2]-A[1][2]*b[2]) + A[0][2]*(b[1]*A[2][1]-A[1][1]*b[2])) / det;
+        x[1] = (A[0][0]*(b[1]*A[2][2]-A[1][2]*b[2]) - b[0]*(A[1][0]*A[2][2]-A[1][2]*A[2][0]) + A[0][2]*(A[1][0]*b[2]-b[1]*A[2][0])) / det;
+        x[2] = (A[0][0]*(A[1][1]*b[2]-b[1]*A[2][1]) - A[0][1]*(A[1][0]*b[2]-b[1]*A[2][0]) + b[0]*(A[1][0]*A[2][1]-A[1][1]*A[2][0])) / det;
+    };
+    std::array<float, 9> linMat{};
+    for (int rec = 0; rec < 3; ++rec) {
+        double row[3] = {};
+        solveLin(M, P[rec], row);
+        linMat[rec * 3 + 0] = static_cast<float>(row[0]);
+        linMat[rec * 3 + 1] = static_cast<float>(row[1]);
+        linMat[rec * 3 + 2] = static_cast<float>(row[2]);
+    }
+
+    auto scanTex = dev.createTexture({N, 1, 1, PixelFormat::RGBA32Float, TextureDim::Tex2D,
+                                      TextureUsage::Sampled | TextureUsage::CopyDst, "SignedLobeScan"});
+    dev.uploadTexture2D(scanTex, {reinterpret_cast<const uint8_t*>(scanPix.data()), scanPix.size() * 4}, N * 16);
+
+    FilmScanner scanner(dev, pack);
+    EXPECT_TRUE(scanner.initPipelines(false), "FilmScanner init for signed-lobe test");
+
+    auto evalRmsMax = [&](const ScannerConfig& cfg) {
+        auto r = scanner.scanToDevelopedFilm(scanTex, cfg);
+        EXPECT_TRUE(r.ok && r.developed.density_tex.valid(), "GPU scanToDevelopedFilm ok");
+        std::vector<uint16_t> u16(N * 4);
+        dev.readbackTexture2D({r.developed.density_tex.id}, {reinterpret_cast<uint8_t*>(u16.data()), u16.size() * 2}, N * 8);
+        dev.destroyTexture({r.developed.density_tex.id});
+        double sq = 0.0, mx = 0.0;
+        for (uint32_t i = 0; i < N; ++i) {
+            for (int c = 0; c < 3; ++c) {
+                double got = (static_cast<double>(u16[i * 4 + c]) / 65535.0) * 5.10 - 0.34;
+                double err = std::abs(got - trueD[i][c]);
+                sq += err * err;
+                mx = std::max(mx, err);
+            }
+        }
+        return std::pair<double, double>{std::sqrt(sq / (3.0 * N)), mx};
+    };
+
+    ScannerConfig nlCfg{};
+    nlCfg.tier = ScannerCalibrationTier::Tier1_PhysicallyCalibrated;
+    nlCfg.target_stock_id = "vision500t";
+    nlCfg.anchor_mode = BaseAnchorMode::FilmBorderRebate;
+    nlCfg.clear_base_rgb = clearBorder;
+    nlCfg.stray_light_rgb = flare;
+    nlCfg.use_custom_effective_response = true;
+    nlCfg.custom_effective_response = signedResp;
+    nlCfg.uniform_separation_blend = true;
+    nlCfg.color_separation = 1.0f;
+
+    ScannerConfig linCfg = nlCfg;
+    linCfg.force_linear_unmix = true;
+    linCfg.use_custom_unmix_matrix = true;
+    linCfg.custom_unmix_matrix = linMat;
+
+    auto [nlRms, nlMax]   = evalRmsMax(nlCfg);
+    auto [linRms, linMax] = evalRmsMax(linCfg);
+    dev.destroyTexture(scanTex);
+
+    EXPECT_TRUE(nlRms < 0.008, "Signed-lobe 33^3 nonlinear GPU unmix RMS < 0.008 D");
+    EXPECT_TRUE(nlRms < linRms * 0.35, "Signed-lobe 33^3 nonlinear GPU unmix beats optimal linear 3x3 by >2.8x");
+    std::printf("  [PASS] Signed-Lobe GPU Unmix: Nonlinear 33^3 RMS=%.5f D (max=%.5f D) vs Best-Fit Linear 3x3 RMS=%.5f D (max=%.5f D) [%.1fx improvement!]\n",
+                nlRms, nlMax, linRms, linMax, linRms / std::max(nlRms, 1e-9));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1427,6 +1549,7 @@ int main(int argc, char** argv) {
     testTransmissionPrintFastSpatialAndIntermediate(*dev, rt, printPipe, *pack);
     testReflectionPaperRA4AndSplitGradeVC(*dev, rt, printPipe, *pack);
     testFilmScannerAllTiersAndProducerAgnosticPrint(*dev, rt, printPipe, *pack);
+    testSignedLobeNonlinearUnmixBeatsLinear(*dev, *pack);
 
     // B2: 3072x2048 developToOwnedFilm + Vision 2383 fast print with OutputEffects ON stays strictly < 256 MB!
     {

@@ -334,20 +334,25 @@ void testPackVerificationAndSecurity(const std::string& packPath, std::vector<ui
     EXPECT_TRUE(hp5->material->layout == DensityLayout::MonoSilver, "hp5plus400 is MonoSilver");
     EXPECT_TRUE(prov->material->polarity == FilmPolarity::Positive, "provia100f is Positive");
 
-    // Verify Vision 2383 nominal_midgrey_d is the unmixed LAD analytical dye amount (gross Status A == [1.09, 1.06, 1.03])
+    // Verify Vision 2383 nominal_midgrey_d matches LAD Status A aim (net Status A for 3D Status-A print stocks!)
     EXPECT_TRUE(v2383->has_lad_aim, "vision2383 has nominal LAD aim");
+    EXPECT_TRUE(v2383->curves_are_status_a, "vision2383 retains raw Status A curves for exact 3D unmixing");
     std::array<Spectrum81, 3> dyes2383 = {
         v2383->material->unit_dyes[0], v2383->material->unit_dyes[1], v2383->material->unit_dyes[2]
     };
     auto sa2383 = BaseAwareDyeUnmixer::forBasis(dyes2383, v2383->material->base_mask_spectrum, IntegralBasis::StatusA);
-    auto ladRead = sa2383.forwardGrossDensity({
+    auto ladUnmixed = sa2383.unmixNetDensity({
         v2383->material->nominal_midgrey_d[0],
         v2383->material->nominal_midgrey_d[1],
         v2383->material->nominal_midgrey_d[2]
-    });
-    EXPECT_NEAR(ladRead[0], 1.09, 1e-4, "2383 nominal_midgrey_d gross Status A R == 1.09");
-    EXPECT_NEAR(ladRead[1], 1.06, 1e-4, "2383 nominal_midgrey_d gross Status A G == 1.06");
-    EXPECT_NEAR(ladRead[2], 1.03, 1e-4, "2383 nominal_midgrey_d gross Status A B == 1.03");
+    }, false).analytical_net_d;
+    auto ladRoundTrip = sa2383.forwardNetDensity(ladUnmixed);
+    EXPECT_NEAR(ladRoundTrip[0], v2383->material->nominal_midgrey_d[0], 1e-4, "2383 LAD Status A 3D roundtrip R");
+    EXPECT_NEAR(ladRoundTrip[1], v2383->material->nominal_midgrey_d[1], 1e-4, "2383 LAD Status A 3D roundtrip G");
+    EXPECT_NEAR(ladRoundTrip[2], v2383->material->nominal_midgrey_d[2], 1e-4, "2383 LAD Status A 3D roundtrip B");
+    EXPECT_NEAR(v2383->nominal_lad_status_a[0], 1.09, 1e-4, "2383 gross Status A aim R == 1.09");
+    EXPECT_NEAR(v2383->nominal_lad_status_a[1], 1.06, 1e-4, "2383 gross Status A aim G == 1.06");
+    EXPECT_NEAR(v2383->nominal_lad_status_a[2], 1.03, 1e-4, "2383 gross Status A aim B == 1.03");
 
     float minMagenta = *std::min_element(v500->material->unit_dyes[1].begin(), v500->material->unit_dyes[1].end());
     EXPECT_TRUE(minMagenta < 0.0f, "vision500t preserves signed negative coupler-depletion lobe in Magenta");
@@ -371,14 +376,26 @@ void testPackVerificationAndSecurity(const std::string& packPath, std::vector<ui
                 tp->material->unit_dyes[0], tp->material->unit_dyes[1], tp->material->unit_dyes[2]
             };
             auto saP = BaseAwareDyeUnmixer::forBasis(pDyes, tp->material->base_mask_spectrum, IntegralBasis::StatusA);
-            auto ladP = saP.forwardGrossDensity({
-                tp->material->nominal_midgrey_d[0],
-                tp->material->nominal_midgrey_d[1],
-                tp->material->nominal_midgrey_d[2]
-            });
-            EXPECT_NEAR(ladP[0], tp->nominal_lad_status_a[0], 1e-4, "transmission print LAD Status A R matches aim");
-            EXPECT_NEAR(ladP[1], tp->nominal_lad_status_a[1], 1e-4, "transmission print LAD Status A G matches aim");
-            EXPECT_NEAR(ladP[2], tp->nominal_lad_status_a[2], 1e-4, "transmission print LAD Status A B matches aim");
+            if (tp->curves_are_status_a) {
+                auto unm = saP.unmixNetDensity({
+                    tp->material->nominal_midgrey_d[0],
+                    tp->material->nominal_midgrey_d[1],
+                    tp->material->nominal_midgrey_d[2]
+                }, false).analytical_net_d;
+                auto rt = saP.forwardNetDensity(unm);
+                EXPECT_NEAR(rt[0], tp->material->nominal_midgrey_d[0], 1e-4, "transmission print 3D Status A LAD R roundtrip");
+                EXPECT_NEAR(rt[1], tp->material->nominal_midgrey_d[1], 1e-4, "transmission print 3D Status A LAD G roundtrip");
+                EXPECT_NEAR(rt[2], tp->material->nominal_midgrey_d[2], 1e-4, "transmission print 3D Status A LAD B roundtrip");
+            } else {
+                auto ladP = saP.forwardGrossDensity({
+                    tp->material->nominal_midgrey_d[0],
+                    tp->material->nominal_midgrey_d[1],
+                    tp->material->nominal_midgrey_d[2]
+                });
+                EXPECT_NEAR(ladP[0], tp->nominal_lad_status_a[0], 1e-4, "transmission print LAD Status A R matches aim");
+                EXPECT_NEAR(ladP[1], tp->nominal_lad_status_a[1], 1e-4, "transmission print LAD Status A G matches aim");
+                EXPECT_NEAR(ladP[2], tp->nominal_lad_status_a[2], 1e-4, "transmission print LAD Status A B matches aim");
+            }
         }
     }
     for (const auto& rid : paperIds) {
@@ -661,15 +678,24 @@ void testMultiMediumAndShippingGoldens(const AssetPackView& pack, bool isSynthet
     };
     std::array<double, 3> targetRelE = {1.0, 1.0, 1.0};
     if (v2383->has_lad_aim) {
-        std::array<Spectrum81, 3> d2383 = {
-            v2383->material->unit_dyes[0], v2383->material->unit_dyes[1], v2383->material->unit_dyes[2]
-        };
-        auto sa = BaseAwareDyeUnmixer::forBasis(d2383, v2383->material->base_mask_spectrum, IntegralBasis::StatusA);
-        auto refAnal = sa.unmixGrossDensity({1.0, 1.0, 1.0}, false).analytical_net_d;
-        for (int c = 0; c < 3; ++c) {
-            double ladLh = invGrossCurve(c, v2383->material->nominal_midgrey_d[c]);
-            double refLh = invGrossCurve(c, refAnal[c]);
-            targetRelE[c] = std::pow(10.0, ladLh - refLh);
+        if (v2383->curves_are_status_a) {
+            for (int c = 0; c < 3; ++c) {
+                double netLad = static_cast<double>(v2383->hd_curves[c].evaluate(0.0f));
+                double dMin = std::max(static_cast<double>(v2383->nominal_lad_status_a[c]) - netLad, 0.0);
+                double refLh = invGrossCurve(c, std::max(1.0 - dMin, 0.05));
+                targetRelE[c] = std::pow(10.0, 0.0 - refLh);
+            }
+        } else {
+            std::array<Spectrum81, 3> d2383 = {
+                v2383->material->unit_dyes[0], v2383->material->unit_dyes[1], v2383->material->unit_dyes[2]
+            };
+            auto sa = BaseAwareDyeUnmixer::forBasis(d2383, v2383->material->base_mask_spectrum, IntegralBasis::StatusA);
+            auto refAnal = sa.unmixGrossDensity({1.0, 1.0, 1.0}, false).analytical_net_d;
+            for (int c = 0; c < 3; ++c) {
+                double ladLh = invGrossCurve(c, v2383->material->nominal_midgrey_d[c]);
+                double refLh = invGrossCurve(c, refAnal[c]);
+                targetRelE[c] = std::pow(10.0, ladLh - refLh);
+            }
         }
     }
     Spectrum81 addPrinterLamp = solveAdditiveReleasePrinterLamp(mgTrans, v2383->spectral_sensitivities, targetRelE);
@@ -714,51 +740,57 @@ void testMultiMediumAndShippingGoldens(const AssetPackView& pack, bool isSynthet
         auto devShipExp = simulateFilmFromExposurePoint(gp.shipping_v500_exp, *v500, true, 0.0);
         auto prShipExp  = printFilmToTransmissionPrint(*v500->material, devShipExp.net_d, *v2383, addPrinterLamp, xenon, {0, 0, 0}, 0.0, true);
 
-        // (i) Exact 3D runtime Status A PrintDyeUnmix compatibility check matching legacy SpectralModel.swift:2434:
-        // Reconstruct each layer's neutral-wedge Status A net density at its own print_log_h[c], then unmix in 3D.
-        std::array<double, 3> saIndep{};
-        for (int c = 0; c < 3; ++c) {
-            float lh = static_cast<float>(prShipExp.print_log_h[c]);
-            std::array<double, 3> neutAtC = {
-                v2383->hd_curves[0].evaluate(lh),
-                v2383->hd_curves[1].evaluate(lh),
-                v2383->hd_curves[2].evaluate(lh)
-            };
-            saIndep[c] = sa2383.forwardNetDensity(neutAtC)[c];
-        }
-        auto d3D = sa2383.unmixNetDensity(saIndep, false).analytical_net_d;
-        // View through the exact same Vision 2383 LAD-adapted 5400K xenon viewer
-        auto evalRawXYZ = [&](const std::array<double, 4>& d) {
-            auto Tp = transmittanceSpectrumFP64(*v2383->material, d, 0.0);
-            double X = 0.0, Y = 0.0, Z = 0.0;
-            for (size_t w = 0; w < kSpectralBands; ++w) {
-                double s = static_cast<double>(xenon[w]) * Tp[w];
-                X += s * static_cast<double>(cieXBar()[w]);
-                Y += s * static_cast<double>(cieYBar()[w]);
-                Z += s * static_cast<double>(cieZBar()[w]);
+        // (i) Exact 3D runtime Status A PrintDyeUnmix check matching shipping SpectralModel.swift:
+        double deCompat = 0.0;
+        if (v2383->curves_are_status_a) {
+            auto p3Compat = xyzToDisplayP3(toArray3d(prShipExp.xyz_d65));
+            for (double& ch : p3Compat) ch = std::clamp(ch, 0.0, 1.0);
+            CIELab labCompat = xyzToLabD65(toVec3d(displayP3ToXYZ(p3Compat)));
+            deCompat = ciede2000(labCompat, gp.shipping_v500_2383);
+        } else {
+            std::array<double, 3> saIndep{};
+            for (int c = 0; c < 3; ++c) {
+                float lh = static_cast<float>(prShipExp.print_log_h[c]);
+                std::array<double, 3> neutAtC = {
+                    v2383->hd_curves[0].evaluate(lh),
+                    v2383->hd_curves[1].evaluate(lh),
+                    v2383->hd_curves[2].evaluate(lh)
+                };
+                saIndep[c] = sa2383.forwardNetDensity(neutAtC)[c];
             }
-            return std::array<double, 3>{X, Y, Z};
-        };
-        std::array<double, 4> ladD = {
-            v2383->material->nominal_midgrey_d[0],
-            v2383->material->nominal_midgrey_d[1],
-            v2383->material->nominal_midgrey_d[2], 0.0
-        };
-        auto rawClear = evalRawXYZ({0.0, 0.0, 0.0, 0.0});
-        auto rawLad   = evalRawXYZ(ladD);
-        auto rawPix3D = evalRawXYZ({d3D[0], d3D[1], d3D[2], 0.0});
-        double normClearY = std::max(rawClear[1], 1e-12);
-        double normLadY   = std::max(rawLad[1], 1e-12);
-        std::array<double, 3> ladWhite = {rawLad[0] / normLadY, 1.0, rawLad[2] / normLadY};
-        auto d65W = whitePointD65XYZ();
-        auto clearAdapt = bradfordAdaptXYZ({rawClear[0]/normClearY, rawClear[1]/normClearY, rawClear[2]/normClearY}, ladWhite, d65W);
-        auto clearP3 = xyzToDisplayP3(clearAdapt);
-        double gainP3 = 1.0 / std::max({clearP3[0], clearP3[1], clearP3[2], 1e-6});
-        auto pixAdapt3D = bradfordAdaptXYZ({rawPix3D[0]/normClearY, rawPix3D[1]/normClearY, rawPix3D[2]/normClearY}, ladWhite, d65W);
-        auto p3Compat = xyzToDisplayP3({pixAdapt3D[0]*gainP3, pixAdapt3D[1]*gainP3, pixAdapt3D[2]*gainP3});
-        for (double& ch : p3Compat) ch = std::clamp(ch, 0.0, 1.0);
-        CIELab labCompat = xyzToLabD65(toVec3d(displayP3ToXYZ(p3Compat)));
-        double deCompat = ciede2000(labCompat, gp.shipping_v500_2383);
+            auto d3D = sa2383.unmixNetDensity(saIndep, false).analytical_net_d;
+            auto evalRawXYZ = [&](const std::array<double, 4>& d) {
+                auto Tp = transmittanceSpectrumFP64(*v2383->material, d, 0.0);
+                double X = 0.0, Y = 0.0, Z = 0.0;
+                for (size_t w = 0; w < kSpectralBands; ++w) {
+                    double s = static_cast<double>(xenon[w]) * Tp[w];
+                    X += s * static_cast<double>(cieXBar()[w]);
+                    Y += s * static_cast<double>(cieYBar()[w]);
+                    Z += s * static_cast<double>(cieZBar()[w]);
+                }
+                return std::array<double, 3>{X, Y, Z};
+            };
+            std::array<double, 4> ladD = {
+                v2383->material->nominal_midgrey_d[0],
+                v2383->material->nominal_midgrey_d[1],
+                v2383->material->nominal_midgrey_d[2], 0.0
+            };
+            auto rawClear = evalRawXYZ({0.0, 0.0, 0.0, 0.0});
+            auto rawLad   = evalRawXYZ(ladD);
+            auto rawPix3D = evalRawXYZ({d3D[0], d3D[1], d3D[2], 0.0});
+            double normClearY = std::max(rawClear[1], 1e-12);
+            double normLadY   = std::max(rawLad[1], 1e-12);
+            std::array<double, 3> ladWhite = {rawLad[0] / normLadY, 1.0, rawLad[2] / normLadY};
+            auto d65W = whitePointD65XYZ();
+            auto clearAdapt = bradfordAdaptXYZ({rawClear[0]/normClearY, rawClear[1]/normClearY, rawClear[2]/normClearY}, ladWhite, d65W);
+            auto clearP3 = xyzToDisplayP3(clearAdapt);
+            double gainP3 = 1.0 / std::max({clearP3[0], clearP3[1], clearP3[2], 1e-6});
+            auto pixAdapt3D = bradfordAdaptXYZ({rawPix3D[0]/normClearY, rawPix3D[1]/normClearY, rawPix3D[2]/normClearY}, ladWhite, d65W);
+            auto p3Compat = xyzToDisplayP3({pixAdapt3D[0]*gainP3, pixAdapt3D[1]*gainP3, pixAdapt3D[2]*gainP3});
+            for (double& ch : p3Compat) ch = std::clamp(ch, 0.0, 1.0);
+            CIELab labCompat = xyzToLabD65(toVec3d(displayP3ToXYZ(p3Compat)));
+            deCompat = ciede2000(labCompat, gp.shipping_v500_2383);
+        }
         sumDeCCCompat += deCompat;
         if (deCompat > maxDeCCCompat) { maxDeCCCompat = deCompat; worstCompatIdx = static_cast<int>(i); }
 

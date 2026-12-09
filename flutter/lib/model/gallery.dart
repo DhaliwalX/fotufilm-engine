@@ -232,6 +232,33 @@ class Gallery extends ChangeNotifier {
   int _clock = 0;
 
   String pathOf(GalleryEntry entry) => '$root/${entry.file}';
+  bool hasFile(GalleryEntry entry) => isFile(pathOf(entry));
+  GalleryEntry? entryOf(PhotoDocument? doc) => doc == null ? null : _entryOf[doc];
+
+  /// The roll `doc` belongs to in this gallery, or null when it is loose or not in the gallery.
+  GalleryRoll? rollOfDocument(PhotoDocument? doc) {
+    if (!available || doc == null) return null;
+    final entry = _entryOf[doc];
+    return entry == null ? null : rollOf(entry);
+  }
+
+  /// Every frame of `doc`'s gallery roll, or empty when `doc` is not in a roll.
+  List<GalleryEntry> rollEntriesOf(PhotoDocument? doc) {
+    final roll = rollOfDocument(doc);
+    return roll == null ? const [] : framesOf(roll);
+  }
+
+  /// Updates a gallery entry's record after a roll-wide edit changed it while closed.
+  void markEntryEdited(GalleryEntry entry, Json edit) {
+    if (!available || !entries.contains(entry)) return;
+    entry
+      ..modified = _now()
+      ..stock = edit['stock'] as String?;
+    _write(entry);
+    _sort();
+    notifyListeners();
+  }
+
   String _recordPath(GalleryEntry entry) => '$root/entries/${entry.id}.json';
   String _picturePath(GalleryEntry entry) => '$root/entries/${entry.id}.png';
 
@@ -477,6 +504,7 @@ class Gallery extends ChangeNotifier {
     _sort();
     _entryOf[doc] = entry;
     _seen[doc] = editText(doc.edit);
+    if (negative) editor.keptEdits.keep(doc);
     _behind.add(doc);
     _tab = negative ? GalleryTab.negatives : GalleryTab.photos;
     _follow();

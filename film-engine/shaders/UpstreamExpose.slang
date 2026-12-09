@@ -24,7 +24,7 @@ struct UpstreamExposeParams {
     float hdr_range;      // Fraction of headroom stops kept [0..1]
     float hdr_rolloff;    // Highlight rolloff strength [0..2]
     float4 gate_rect;     // Camera aperture gate in full-frame pixels: (left, top, right, bottom)
-    float4 gate_geom;     // x = gate shadow radius px (<0 disables gate), y = gate corner radius px, zw = unused
+    float4 gate_geom;     // x = gate shadow radius px (<0 disables gate), y = gate corner radius px, z = scene_tone_key (stops), w = unused
     float4 scene_creative;// x = highlights [-1..1], y = shadows [-1..1], z = saturation offset (sat=1+z), w = vibrance [-1..1]
 };
 
@@ -127,7 +127,7 @@ void upstreamExpose(uint3 tid : SV_DispatchThreadID)
     if (abs(effHighlights) > 1e-5f || abs(effShadows) > 1e-5f) {
         float metered = dot(rec2020, float3(0.2627002120f, 0.6779980715f, 0.0593017165f))
                       * gParams.exposure_gain * (1.0f / 0.18f);
-        float stops = log2(max(metered, 1e-6f));
+        float stops = log2(max(metered, 1e-6f)) - gParams.gate_geom.z;
         float hi = clamp(stops * (1.0f / 6.0f), 0.0f, 1.0f);
         float lo = clamp(-stops * (1.0f / 6.0f), 0.0f, 1.0f);
         float hiMask = hi * hi * (3.0f - 2.0f * hi);

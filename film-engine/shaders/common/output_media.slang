@@ -24,8 +24,12 @@ float3 evaluateDirectViewLinear(float4 d, Texture3D<float4> viewLut, DirectViewP
     if (d.w > 0.0f) {
         logXYZ -= d.w * p.silver_xyz_attn.xyz;
     }
-    float3 xyz = exp(logXYZ * kLn10) * p.exposure_and_flare.x + float3(p.exposure_and_flare.y);
-    float3 rec2020 = max(xyzToRec2020(xyz), float3(0.0f));
+    float3 xyz = exp(logXYZ * kLn10) * p.exposure_and_flare.x;
+    if (p.exposure_and_flare.y > 0.0f) {
+        float fl = clamp(p.exposure_and_flare.y, 0.0f, 0.25f);
+        xyz = xyz * (1.0f - fl) + float3(0.95045593f, 1.0f, 1.08905775f) * fl;
+    }
+    float3 rec2020 = xyzToRec2020(xyz);
     float shDet = p.d_max.w;
     float hiDet = p.exposure_and_flare.w;
     if ((shDet > 1e-5f || hiDet > 1e-5f) && p.invert_for_inspection == 0u) {
@@ -60,6 +64,8 @@ struct DigitalOutputParams {
     float4 color_mat_row1;
     float4 color_mat_row2;
     float4 missing_var[16];        // Per-channel missing sub-pixel grain variance Delta sigma^2_k(D) over [0, d_max]
+    float4 shadow_toe_params;      // x = base_read (>0 overrides recvLut(0,0,0)), y = exact exposure_shift_logh, z = toe_black_read, w = use_screen_shadow_toe
+    float4 shadow_toe_table[16];   // 64 uniform FP32 samples of ScreenShadowToe transmittance over [0, toe_black_read]
     OutputGradeParams grade;
     DisplayParams     display;
 };
@@ -119,6 +125,24 @@ float digitalGradedShadowRead(float relative, float black, float grade)
     return black * ratio * u / (1.0f + (ratio - 1.0f) * u);
 }
 
+// 64-sample ScreenShadowToe lookup packed across float4 shadow_toe_table[16].
+float sampleShadowToe64(float relative, float blackRead, float4 table[16])
+{
+    if (relative <= 0.0f) return table[0].x;
+    if (relative >= blackRead || blackRead <= 1e-5f) return 0.0f;
+    float s = clamp(relative / blackRead, 0.0f, 1.0f) * 63.0f;
+    int idx = min(int(floor(s)), 62);
+    float f = s - float(idx);
+    int v0 = idx >> 2;
+    int c0 = idx & 3;
+    int idx1 = idx + 1;
+    int v1 = idx1 >> 2;
+    int c1 = idx1 & 3;
+    float a = table[v0][c0];
+    float b = table[v1][c1];
+    return a + f * (b - a);
+}
+
 float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOutputParams p)
 {
     float3 d3 = (p.d_max.w > 0.5f) ? float3(d.x, 0.0f, 0.0f) : d.xyz;
@@ -150,15 +174,18 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
 
         float3 baseLogH = recvLut.Load(int4(0, 0, 0, 0)).xyz;
         float3 baseR    = max(baseLogH - p.anchor_log_h.xyz, float3(0.05f));
-        float  baseG    = (p.d_max.w > 0.5f) ? baseR.x : baseR.y;
+        float  baseG    = (p.shadow_toe_params.x > 0.01f)
+            ? p.shadow_toe_params.x
+            : ((p.d_max.w > 0.5f) ? baseR.x : baseR.y);
         float3 relRead  = logH - p.anchor_log_h.xyz;
 
         float3 lin = float3(0.0f);
         float shDet = p.color_mat_row0.w;
         float hiDet = p.color_mat_row1.w;
+        float expShiftLogH = p.shadow_toe_params.y;
         if (style == 1) {
             // Reference Exposure: fixed calibrated curve, black-point compensated to film base.
-            float3 shifted = relRead - float3(p.balance_and_grade.w * 0.1225f) + p.balance_and_grade.xyz;
+            float3 shifted = relRead + float3(expShiftLogH) + p.balance_and_grade.xyz;
             if (shDet > 1e-5f || hiDet > 1e-5f) {
                 float at = dot(shifted, float3(0.25f, 0.65f, 0.10f));
                 float hold = evalPrintDetailHold(at, 0.0f, baseG, -0.30103f * (baseG / kGradedBase),
@@ -176,25 +203,31 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
             }
         } else {
             // Graded Print (style == 2) & Auto Levels (style == 3): graded paper H&D curve (grade 0..5)
-            // blended C1 across mid-grey into film-base shadows. For Auto Levels, balance_and_grade.xyz
-            // includes the per-frame highlight re-time & 50% colour-balance shift solved from FilmStats.
+            // blended C1 across mid-grey into film-base shadows (or ScreenShadowToe for Auto Levels).
             float grade      = clamp(p.tone_controls.x, 0.0f, 5.0f);
             float scale      = kGradedBase / baseG;
-            float expPerStop = 0.14062f * exp(-0.225f * (grade - 2.0f));
-            float3 levelled  = relRead * scale - float3(p.balance_and_grade.w * expPerStop) + p.balance_and_grade.xyz;
+            float3 levelled  = relRead * scale + float3(expShiftLogH) + p.balance_and_grade.xyz;
             if (shDet > 1e-5f || hiDet > 1e-5f) {
                 float at = dot(levelled, float3(0.25f, 0.65f, 0.10f));
                 float hold = evalPrintDetailHold(at, 0.0f, kGradedBase, -0.30103f, -0.5948148f, shDet, hiDet);
                 levelled -= float3(hold);
             }
+            bool useShadowToe = (style == 3) && (p.shadow_toe_params.w > 0.5f);
+            float toeBlack = max(p.shadow_toe_params.z, 0.05f);
             for (int c = 0; c < 3; ++c) {
                 float r   = levelled[c];
                 float val = r / kGradedPerVal + 0.46f;
                 float hi  = digitalGradedTransmittance(val, grade);
-                float gr  = digitalGradedShadowRead(r, kGradedBase, grade);
-                float shR = digitalStretchShadows(gr, kGradedBase, kRefBaseTarget / kGradedBase);
-                float shD = digitalRefCurveNetDensity(kRefAnchor + shR);
-                float sh  = max((exp(-shD * kLn10) - kRefFloor) / (1.0f - kRefFloor), 0.0f);
+                float sh  = 0.0f;
+                if (useShadowToe) {
+                    float gr = digitalGradedShadowRead(r, toeBlack, grade);
+                    sh = sampleShadowToe64(gr, toeBlack, p.shadow_toe_table);
+                } else {
+                    float gr  = digitalGradedShadowRead(r, kGradedBase, grade);
+                    float shR = digitalStretchShadows(gr, kGradedBase, kRefBaseTarget / kGradedBase);
+                    float shD = digitalRefCurveNetDensity(kRefAnchor + shR);
+                    sh = max((exp(-shD * kLn10) - kRefFloor) / (1.0f - kRefFloor), 0.0f);
+                }
                 float t   = clamp((r + 0.04f) / 0.08f, 0.0f, 1.0f);
                 float b   = t * t * (3.0f - 2.0f * t);
                 lin[c]    = hi * (1.0f - b) + sh * b;
@@ -206,7 +239,6 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
             dot(p.color_mat_row1.xyz, lin),
             dot(p.color_mat_row2.xyz, lin)
         );
-        rec2020 = max(rec2020, float3(0.0f));
         if (p.d_max.w > 0.5f) {
             rec2020 = float3(rec2020.x);
         }

@@ -280,14 +280,19 @@ final class VogelMetalDeveloper: HostDeveloper {
         let activePrinter: PrinterProfile? = enlarged ? options.printer?.normalized : nil
         let enlargerKelvin: Float = activePrinter?.lampKelvin ?? 3200.0
         let effPrintExposureEV: Float = safeScreenEV + (activePrinter?.exposureEV ?? 0.0)
-        var effectiveCMY: (Float, Float, Float) = (medium == FF_MEDIUM_REFLECTION_PAPER_COLOR)
+        let effectiveCMY: (Float, Float, Float) = (medium == FF_MEDIUM_REFLECTION_PAPER_COLOR)
             ? (0.0, 0.0, 0.0)
             : (Self.finite(options.screenCMY.x), Self.finite(options.screenCMY.y), Self.finite(options.screenCMY.z))
         var vcMagenta: Float = 0.0
         var vcYellow: Float = 0.0
+        var printerEnabled: Int32 = 0
+        var printerMagenta: Float = 0.4
+        var printerYellow: Float = 0.5
         if let pr = activePrinter {
             if medium == FF_MEDIUM_REFLECTION_PAPER_COLOR {
-                effectiveCMY = (0.0, (pr.magenta - 0.4) / 0.003, (pr.yellow - 0.5) / 0.003)
+                printerEnabled = 1
+                printerMagenta = pr.magenta
+                printerYellow = pr.yellow
             } else if medium == FF_MEDIUM_REFLECTION_PAPER_VC {
                 vcMagenta = pr.magenta
                 vcYellow = pr.yellow
@@ -303,39 +308,25 @@ final class VogelMetalDeveloper: HostDeveloper {
         // W11: Resolve print surface strictly on reflection sheets (clean elsewhere).
         let resolvedSurface = options.printSurface.resolved(for: stock, paper: paper)
         let viewingFlare: Float = resolvedSurface.surfaceReflectance
-        var shadowDetail = min(max(Self.finite(options.shadowDetail), 0), 1)
-        var highlightDetail = min(max(Self.finite(options.highlightDetail), 0), 1)
-        var labContrastDelta: Float = 0.0
-        var labSatDelta: Float = 0.0
-        if paper == .labScan {
-            let dodging = min(max(Self.finite(options.labScanDodging, fallback: 1.0), 0), 2)
-            let look = min(max(Self.finite(options.labScanLook, fallback: 1.0), 0), 1)
-            shadowDetail = min(max(shadowDetail + (dodging - 1.0) * 0.25, 0), 1)
-            highlightDetail = min(max(highlightDetail + (dodging - 1.0) * 0.15, 0), 1)
-            labContrastDelta = (look - 1.0) * 0.14
-            if !stock.isMonochrome {
-                labSatDelta = (look - 1.0) * 0.12
-            }
-        }
+        let paperUseSubstrate: Int32 = (resolvedSurface != .clean) ? 1 : 0
+        let shadowDetail = min(max(Self.finite(options.shadowDetail), 0), 1)
+        let highlightDetail = min(max(Self.finite(options.highlightDetail), 0), 1)
+        let labScanLook: Float = (paper == .labScan) ? min(max(Self.finite(options.labScanLook, fallback: 1.0), 0), 1) : 1.0
+        var labScanScale: (Float, Float, Float) = (1.0, 1.0, 1.0)
+        var labScanShift: (Float, Float, Float) = (0.0, 0.0, 0.0)
+        var effCurveShift = curveShift
         let negViewingMode: UInt32 = (paper == .negative)
             ? ((options.negativeViewing ?? .lightBox) == .scanner ? 2 : 1)
             : 0
 
         // W14: Highlights, shadows, saturation, and vibrance shape the scene BEFORE emulsion exposure
-        // (matching Halide's creative_exposure), while ColorGrade and Lab Scan look act post-print.
-        let sceneHighlights = min(max(Self.finite(options.highlights), -1.0), 1.0)
-        let sceneShadows = min(max(Self.finite(options.shadows), -1.0), 1.0)
+        // (matching Halide's creative_exposure), while ColorGrade acts post-print.
+        var sceneHighlights = min(max(Self.finite(options.highlights), -1.0), 1.0)
+        var sceneShadows = min(max(Self.finite(options.shadows), -1.0), 1.0)
         let sceneSatOffset = min(max(Self.finite(options.saturation - 1.0), -1.0), 1.0)
         let sceneVibrance = min(max(Self.finite(options.vibrance), -1.0), 1.0)
-
-        let gradeContrast = Self.finite(labContrastDelta)
-        let gradeSat = Self.finite(labSatDelta)
-        let packedGrade = Self.packedColorGrade(options.grade, space: options.gradeSpace)
-        let enableGrade: Int32 = isCineonLog ? 0 : ((packedGrade.mode != 0
-            || abs(gradeContrast) > 1e-4
-            || abs(gradeSat) > 1e-4) ? 1 : 0)
-        let displayGamut: ff_display_gamut_t = isCineonLog ? FF_GAMUT_REC2020 : FF_GAMUT_DISPLAY_P3
-        let transfer: ff_display_transfer_t = (encode && !isCineonLog) ? FF_TRANSFER_SRGB : FF_TRANSFER_LINEAR
+        var sceneToneKey: Float = 0.0
+        var effExposureEV: Float = safeExposureEV
 
         let digitalStyle: UInt32 = Self.digitalReferenceStyle(paper: paper, style: options.digitalReference)
         let safeScreenGrade = Self.finite(options.screenGrade, fallback: 2.0)
@@ -344,11 +335,165 @@ final class VogelMetalDeveloper: HostDeveloper {
             : min(max(safeScreenGrade, 0.0), 5.0)
         let isAutoLevels = (digitalStyle == UInt32(FF_DIGITAL_STYLE_AUTO_LEVELS.rawValue))
 
+        let digitalBaseRead: Float = {
+            guard paper == .screen, !stock.isReversal, !stock.isReflectionPrint else { return 0.0 }
+            if stock.isMonochrome {
+                let dMin = stock.curves.map(\.dMin).reduce(0, +) / Float(max(stock.curves.count, 1))
+                let mid = stock.curves.map { $0.density(logExposure: 0) }.reduce(0, +) / Float(max(stock.curves.count, 1))
+                return max(mid - dMin, 0.05)
+            }
+            guard stock.curves.count >= 2 else { return 0.0 }
+            return max(stock.curves[1].density(logExposure: 0) - stock.curves[1].dMin, 0.05)
+        }()
+        let receiverBandsNm: (Float, Float, Float) = {
+            guard paper == .screen, !stock.isReversal, !stock.isMonochrome else { return (0, 0, 0) }
+            let clamped = options.receiverBands.clamped
+            guard clamped != .paper else { return (0, 0, 0) }
+            return (clamped.red, clamped.green, clamped.blue)
+        }()
+        let displayShoulderKnee: Float = (encode && paper.supportsHDRDelivery(for: stock))
+            ? FilmSDRDelivery.transparencyShoulderKnee : 0.0
+
+        var digitalAutoShift: (Float, Float, Float) = (0.0, 0.0, 0.0)
+        var digitalHasExternalAuto: Int32 = 0
+
+        let wantsLabScanMeter = (paper == .labScan && !stock.isReversal && !stock.isReflectionPrint)
+        let wantsAutoLevelsMeter = (paper == .screen && options.digitalReference == .autoLevels
+                                    && !stock.isReversal && !stock.isReflectionPrint)
+        if wantsLabScanMeter || wantsAutoLevelsMeter {
+            var measuredScene: AutoAdjustment.SceneStops? = nil
+            var measuredChMedians: SIMD3<Float>? = nil
+            let needMeasure = (options.sceneHighlightStops == nil)
+                || (options.sceneToneStops == nil)
+                || (wantsAutoLevelsMeter && !stock.isMonochrome && options.sceneChannelMedians == nil)
+            if needMeasure {
+                let mLeft = options.unexposedEdge?.margins.left ?? 0
+                let mRight = options.unexposedEdge?.margins.right ?? 0
+                let mTop = options.unexposedEdge?.margins.top ?? 0
+                let mBottom = options.unexposedEdge?.margins.bottom ?? 0
+                let hasInnerCrop = (mLeft > 0 || mRight > 0 || mTop > 0 || mBottom > 0)
+                    && (mLeft + mRight < width) && (mTop + mBottom < height)
+                let meterW = hasInnerCrop ? (width - mLeft - mRight) : width
+                let meterH = hasInnerCrop ? (height - mTop - mBottom) : height
+                var tb = ToneBaseMeasurement(
+                    frameWidth: meterW, frameHeight: meterH,
+                    balance: SIMD3(wb.r, wb.g, wb.b),
+                    exposureGain: exp2(safeExposureEV),
+                    metersColour: wantsAutoLevelsMeter && DigitalReferenceStyle.AutoLevelsRule.metersColour(stock))
+                if hasInnerCrop {
+                    var inner = [Float](repeating: 0, count: meterW * meterH * 4)
+                    for y in 0..<meterH {
+                        let srcRow = ((y + mTop) * width + mLeft) * 4
+                        let dstRow = y * meterW * 4
+                        inner.replaceSubrange(dstRow..<(dstRow + meterW * 4),
+                                              with: scene[srcRow..<(srcRow + meterW * 4)])
+                    }
+                    inner.withUnsafeBufferPointer { rows in
+                        if let base = rows.baseAddress {
+                            tb.add(linearRGBA: base, rows: 0..<meterH)
+                        }
+                    }
+                } else {
+                    scene.withUnsafeBufferPointer { rows in
+                        if let base = rows.baseAddress {
+                            tb.add(linearRGBA: base, rows: 0..<height)
+                        }
+                    }
+                }
+                measuredScene = AutoAdjustment.SceneStops(regionStops: tb.regionStops())
+                measuredChMedians = tb.channelMedians()
+            }
+
+            if wantsLabScanMeter {
+                let toneStops: AutoAdjustment.SceneStops? = options.sceneToneStops.map {
+                    AutoAdjustment.SceneStops(median: $0.x, bright: $0.z, dark: $0.y)
+                } ?? measuredScene
+                let effHighlight: Float? = options.sceneHighlightStops ?? toneStops.map(LabScanTiming.highlight)
+                let effMedian: Float? = toneStops?.median
+                let setup = LabScanTiming.setup(
+                    for: stock,
+                    sceneHighlightStops: effHighlight,
+                    sceneMedianStops: effMedian,
+                    exposureEV: safeExposureEV,
+                    scanExposure: safeScreenEV,
+                    keys: options.screenCMY,
+                    reexposesFilm: true)
+                labScanScale = (setup.scale.x, setup.scale.y, setup.scale.z)
+                labScanShift = (setup.print.x, setup.print.y, setup.print.z)
+                effCurveShift = (
+                    curveShift.0 - (setup.shift + setup.keys.x),
+                    curveShift.1 - (setup.shift + setup.keys.y),
+                    curveShift.2 - (setup.shift + setup.keys.z)
+                )
+                if effHighlight != nil, let tone = toneStops {
+                    let dodge = LabScanTiming.dodge(
+                        tone,
+                        strength: Self.finite(options.labScanDodging, fallback: 1.0))
+                    let shLift = min(dodge.lift, max(1.0 - sceneShadows, 0.0))
+                    sceneHighlights = max(sceneHighlights - dodge.hold, -1.0)
+                    sceneShadows = min(sceneShadows + shLift, 1.0)
+                    sceneToneKey = dodge.key
+                }
+            } else if wantsAutoLevelsMeter {
+                let rule = DigitalReferenceStyle.AutoLevelsRule.self
+                let toneStops: AutoAdjustment.SceneStops? = options.sceneToneStops.map {
+                    AutoAdjustment.SceneStops(median: $0.x, bright: $0.z, dark: $0.y)
+                } ?? measuredScene
+                let white: Float? = options.sceneHighlightStops ?? toneStops.map { sc in
+                    let clamped = min(max(sc.bright, sc.median + rule.whiteSpan.lowerBound),
+                                      sc.median + rule.whiteSpan.upperBound)
+                    return max(clamped, safeExposureEV + rule.printWhiteOverGrey - rule.liftLimit)
+                }
+                if let w = white, w.isFinite {
+                    let toneKey = w - rule.printWhiteOverGrey
+                    let boost = rule.placesFilm(stock) ? (safeExposureEV - toneKey) : 0.0
+                    effExposureEV = safeExposureEV + boost
+                    let lv = DigitalReferenceStyle.autoLevels.receiverLevels(
+                        for: stock, sceneHighlightStops: w + boost, exposureEV: safeExposureEV)
+                    var autoCol = SIMD3<Float>.zero
+                    if rule.metersColour(stock), let meds = options.sceneChannelMedians ?? measuredChMedians,
+                       meds.x.isFinite, meds.y.isFinite, meds.z.isFinite {
+                        let boostedMeds = meds + SIMD3(repeating: boost)
+                        let green = boostedMeds.y - safeExposureEV
+                        func colShift(_ ch: Int, _ med: Float) -> Float {
+                            let cast = min(max(med - safeExposureEV - green, -rule.colourReach), rule.colourReach)
+                            let r0 = DigitalReferenceStyle.autoLevelsColourRead(for: stock, channel: ch, stops: green) ?? 0
+                            let r1 = DigitalReferenceStyle.autoLevelsColourRead(for: stock, channel: ch, stops: green + cast) ?? 0
+                            return r0 - r1
+                        }
+                        autoCol = rule.colourShare * SIMD3(colShift(0, boostedMeds.x), 0, colShift(2, boostedMeds.z))
+                    }
+                    digitalAutoShift = (lv.shift + autoCol.x, lv.shift + autoCol.y, lv.shift + autoCol.z)
+                    digitalHasExternalAuto = 1
+                    sceneToneKey = toneKey + boost
+                    if let sc = toneStops, rule.placesFilm(stock) {
+                        func compAmount(overflow: Float, room: Float) -> Float {
+                            guard overflow > 0 else { return 0 }
+                            let t = min((room + overflow) / 6.0, 1.0)
+                            return min(overflow / (3.0 * t * t * (3.0 - 2.0 * t)), 1.0)
+                        }
+                        let hold = compAmount(overflow: sc.bright - w, room: rule.printWhiteOverGrey)
+                        let lift = rule.shadowLiftShare * compAmount(
+                            overflow: w - rule.printRange - sc.dark,
+                            room: rule.printRange - rule.printWhiteOverGrey)
+                        let shLift = min(lift, max(1.0 - sceneShadows, 0.0))
+                        sceneHighlights = max(sceneHighlights - hold, -1.0)
+                        sceneShadows = min(sceneShadows + shLift, 1.0)
+                    }
+                }
+            }
+        }
+
+        let packedGrade = Self.packedColorGrade(options.grade, space: options.gradeSpace)
+        let enableGrade: Int32 = isCineonLog ? 0 : (packedGrade.mode != 0 ? 1 : 0)
+        let displayGamut: ff_display_gamut_t = isCineonLog ? FF_GAMUT_REC2020 : FF_GAMUT_DISPLAY_P3
+        let transfer: ff_display_transfer_t = (encode && !isCineonLog) ? FF_TRANSFER_SRGB : FF_TRANSFER_LINEAR
+
         if useStream {
             var sdesc = ff_stream_desc_t()
             ff_stream_desc_init_default(&sdesc)
             sdesc.medium = medium
-            sdesc.exposure_ev = safeExposureEV
+            sdesc.exposure_ev = effExposureEV
             sdesc.push_pull_stops = safeDevEV
             sdesc.print_exposure_ev = effPrintExposureEV
             sdesc.printer_lights_rgb = safeLights
@@ -365,7 +510,7 @@ final class VogelMetalDeveloper: HostDeveloper {
             // W3: Host computes per-frame seed from options.seed + pace.frameIndex; keep engine
             // from advancing its internal counter so paused frames never reshuffle grain on edits.
             sdesc.freeze_grain = 1
-            sdesc.enable_temporal_stats = (isAutoLevels && !isCineonLog) ? 1 : 0
+            sdesc.enable_temporal_stats = (isAutoLevels && digitalHasExternalAuto == 0 && !isCineonLog) ? 1 : 0
             sdesc.apply_ema_auto_exposure = (isAutoLevels && stock.isReversal && !isCineonLog) ? 1 : 0
             sdesc.display_gamut = displayGamut
             sdesc.display_transfer = transfer
@@ -399,7 +544,7 @@ final class VogelMetalDeveloper: HostDeveloper {
             sdesc.coupler_gb_scale = couplerGbScale
             sdesc.chromatic_fringe_amount = fringeAmount
             sdesc.chromatic_fringe_radius_mm = fringeRadiusMM
-            sdesc.curve_logh_shift = curveShift
+            sdesc.curve_logh_shift = effCurveShift
             sdesc.curve_fog_d = curveFog
             sdesc.print_correction = safePrintCorrection
             sdesc.callier_blend = callierBlend
@@ -407,15 +552,28 @@ final class VogelMetalDeveloper: HostDeveloper {
             sdesc.print_viewing_kelvin = printViewingKelvin
             sdesc.print_preflash = printPreflash
             sdesc.viewing_flare = viewingFlare
+            sdesc.printer_profile_enabled = printerEnabled
+            sdesc.printer_magenta = printerMagenta
+            sdesc.printer_yellow = printerYellow
+            sdesc.paper_use_substrate = paperUseSubstrate
+            sdesc.lab_scan_look = labScanLook
+            sdesc.lab_scan_scale = labScanScale
+            sdesc.lab_scan_shift = labScanShift
+            sdesc.scene_tone_key = sceneToneKey
+            sdesc.digital_base_read = digitalBaseRead
+            sdesc.digital_auto_shift = digitalAutoShift
+            sdesc.digital_has_external_auto = digitalHasExternalAuto
+            sdesc.receiver_bands_nm = receiverBandsNm
+            sdesc.display_shoulder_knee = displayShoulderKnee
             sdesc.shadow_detail = shadowDetail
             sdesc.highlight_detail = highlightDetail
             sdesc.negative_viewing_mode = negViewingMode
             sdesc.enable_output_grade = enableGrade
             sdesc.grade_exposure_ev = 0.0
-            sdesc.grade_contrast = gradeContrast
+            sdesc.grade_contrast = 0.0
             sdesc.grade_highlights = 0.0
             sdesc.grade_shadows = 0.0
-            sdesc.grade_saturation = gradeSat
+            sdesc.grade_saturation = 0.0
             sdesc.grade_vibrance = 0.0
             sdesc.grade_mode = packedGrade.mode
             sdesc.grade_lift_rgb = packedGrade.lift
@@ -434,7 +592,7 @@ final class VogelMetalDeveloper: HostDeveloper {
             sdesc.carrier_filing_depth_px = carrierFilingPx
             sdesc.carrier_filing_cell_px = carrierCellPx
 
-            let prepKey = "\(stockID)|\(medium.rawValue)|\(printOrPaperID ?? "")|\(safeDevEV)|\(transfer.rawValue)|\(digitalStyle)|\(callierBlend)|\(enlargerKelvin)|\(printViewingKelvin)|\(negViewingMode)|\(curveShift.0),\(curveShift.1),\(curveShift.2)|\(curveFog.0),\(curveFog.1),\(curveFog.2)|\(safePrintCorrection)"
+            let prepKey = "\(stockID)|\(medium.rawValue)|\(printOrPaperID ?? "")|\(safeDevEV)|\(transfer.rawValue)|\(digitalStyle)|\(callierBlend)|\(enlargerKelvin)|\(printViewingKelvin)|\(negViewingMode)|\(effCurveShift.0),\(effCurveShift.1),\(effCurveShift.2)|\(curveFog.0),\(curveFog.1),\(curveFog.2)|\(safePrintCorrection)|\(printerEnabled),\(printerMagenta),\(printerYellow)|\(paperUseSubstrate),\(viewingFlare)|\(labScanLook),\(labScanScale.0),\(labScanScale.1),\(labScanScale.2)|\(receiverBandsNm.0),\(receiverBandsNm.1),\(receiverBandsNm.2)"
             var streamRes = ff_stream_frame_result_t()
             let renderStatus: ff_status_t = stockID.withCString { stockCStr in
                 withOptionalCString(printOrPaperID) { printCStr in
@@ -464,7 +622,7 @@ final class VogelMetalDeveloper: HostDeveloper {
             var gdesc = ff_graph_desc_t()
             ff_graph_desc_init_default(&gdesc)
             gdesc.producer = FF_PRODUCER_SIMULATE
-            gdesc.exposure_ev = safeExposureEV
+            gdesc.exposure_ev = effExposureEV
             gdesc.push_pull_stops = safeDevEV
             gdesc.enable_mtf = 1
             gdesc.enable_halation = safeHalation > 0 ? 1 : 0
@@ -478,13 +636,13 @@ final class VogelMetalDeveloper: HostDeveloper {
             gdesc.dichroic_cmy = effectiveCMY
             gdesc.digital_paper_grade = digitalPaperGrade
             gdesc.digital_reference_style = digitalStyle
-            gdesc.auto_expose = (isAutoLevels && !isCineonLog) ? 1 : 0
+            gdesc.auto_expose = (isAutoLevels && digitalHasExternalAuto == 0 && !isCineonLog) ? 1 : 0
             gdesc.enable_output_grade = enableGrade
             gdesc.grade_exposure_ev = 0.0
-            gdesc.grade_contrast = gradeContrast
+            gdesc.grade_contrast = 0.0
             gdesc.grade_highlights = 0.0
             gdesc.grade_shadows = 0.0
-            gdesc.grade_saturation = gradeSat
+            gdesc.grade_saturation = 0.0
             gdesc.grade_vibrance = 0.0
             gdesc.grade_mode = packedGrade.mode
             gdesc.grade_lift_rgb = packedGrade.lift
@@ -527,7 +685,7 @@ final class VogelMetalDeveloper: HostDeveloper {
             gdesc.coupler_gb_scale = couplerGbScale
             gdesc.chromatic_fringe_amount = fringeAmount
             gdesc.chromatic_fringe_radius_mm = fringeRadiusMM
-            gdesc.curve_logh_shift = curveShift
+            gdesc.curve_logh_shift = effCurveShift
             gdesc.curve_fog_d = curveFog
             gdesc.print_correction = safePrintCorrection
             gdesc.callier_blend = callierBlend
@@ -535,6 +693,19 @@ final class VogelMetalDeveloper: HostDeveloper {
             gdesc.print_viewing_kelvin = printViewingKelvin
             gdesc.print_preflash = printPreflash
             gdesc.viewing_flare = viewingFlare
+            gdesc.printer_profile_enabled = printerEnabled
+            gdesc.printer_magenta = printerMagenta
+            gdesc.printer_yellow = printerYellow
+            gdesc.paper_use_substrate = paperUseSubstrate
+            gdesc.lab_scan_look = labScanLook
+            gdesc.lab_scan_scale = labScanScale
+            gdesc.lab_scan_shift = labScanShift
+            gdesc.scene_tone_key = sceneToneKey
+            gdesc.digital_base_read = digitalBaseRead
+            gdesc.digital_auto_shift = digitalAutoShift
+            gdesc.digital_has_external_auto = digitalHasExternalAuto
+            gdesc.receiver_bands_nm = receiverBandsNm
+            gdesc.display_shoulder_knee = displayShoulderKnee
             gdesc.shadow_detail = shadowDetail
             gdesc.highlight_detail = highlightDetail
             gdesc.negative_viewing_mode = negViewingMode
@@ -631,33 +802,61 @@ final class VogelMetalDeveloper: HostDeveloper {
         var scanRGBA = [Float](repeating: 0, count: count * 4)
         scanRGBA.withUnsafeMutableBufferPointer { readScan(0..<height, $0) }
 
-        // W8: Evaluate full ApproximateNegativeScan calibration (border, flare, crosstalk weights,
-        // per-record gains, baseDensity, 65-sample balance curve, opaque holder vs invalid black).
-        var calibratedNetD = [Float](repeating: 0, count: count * 4)
-        var invalidBlack = [Bool](repeating: false, count: count)
-        let baseD0 = calibration.baseDensity.count > 0 ? calibration.baseDensity[0] : 0
-        let baseD1 = calibration.baseDensity.count > 1 ? calibration.baseDensity[1] : baseD0
-        let baseD2 = calibration.baseDensity.count > 2 ? calibration.baseDensity[2] : baseD0
-        let opqD = ApproximateNegativeScan.opaqueDensity
+        let border = (
+            calibration.border.count > 0 ? calibration.border[0] : 1.0,
+            calibration.border.count > 1 ? calibration.border[1] : 1.0,
+            calibration.border.count > 2 ? calibration.border[2] : 1.0
+        )
+        let flare = (
+            calibration.flare.count > 0 ? calibration.flare[0] : 0.0,
+            calibration.flare.count > 1 ? calibration.flare[1] : 0.0,
+            calibration.flare.count > 2 ? calibration.flare[2] : 0.0
+        )
+        let gains = (
+            calibration.gains.count > 0 ? calibration.gains[0] : 1.0,
+            calibration.gains.count > 1 ? calibration.gains[1] : 1.0,
+            calibration.gains.count > 2 ? calibration.gains[2] : 1.0
+        )
+        let minSample = (
+            calibration.minimumSample.count > 0 ? calibration.minimumSample[0] : 0.0,
+            calibration.minimumSample.count > 1 ? calibration.minimumSample[1] : 0.0,
+            calibration.minimumSample.count > 2 ? calibration.minimumSample[2] : 0.0
+        )
+        let maxSample = (
+            calibration.maximumSample.count > 0 ? calibration.maximumSample[0] : Float.greatestFiniteMagnitude,
+            calibration.maximumSample.count > 1 ? calibration.maximumSample[1] : Float.greatestFiniteMagnitude,
+            calibration.maximumSample.count > 2 ? calibration.maximumSample[2] : Float.greatestFiniteMagnitude
+        )
+
+        // Track only bare-light / non-finite invalid pixels (painted black after print stage).
+        // Opaque holder pixels are handled directly on GPU (opaque_density * dye_peaks -> paper white).
+        var invalidBlack: [Bool]? = nil
         for i in 0..<count {
-            let sample = SIMD3<Float>(scanRGBA[i * 4], scanRGBA[i * 4 + 1], scanRGBA[i * 4 + 2])
-            if let d = calibration.density(of: sample) {
-                calibratedNetD[i * 4 + 0] = d.x - baseD0
-                calibratedNetD[i * 4 + 1] = d.y - baseD1
-                calibratedNetD[i * 4 + 2] = d.z - baseD2
-                calibratedNetD[i * 4 + 3] = 1
-            } else if calibration.isOpaque(sample) {
-                // Opaque holder / dark sample: high density above base so the print renders paper white.
-                calibratedNetD[i * 4 + 0] = opqD
-                calibratedNetD[i * 4 + 1] = opqD
-                calibratedNetD[i * 4 + 2] = opqD
-                calibratedNetD[i * 4 + 3] = 1
-            } else {
-                // Non-finite or bare-light sample outside film bounds: painted black after print stage.
-                invalidBlack[i] = true
-                calibratedNetD[i * 4 + 3] = 1
+            let r = scanRGBA[i * 4 + 0] - flare.0
+            let g = scanRGBA[i * 4 + 1] - flare.1
+            let b = scanRGBA[i * 4 + 2] - flare.2
+            let bareOrInvalid = !(r < maxSample.0) || !(g < maxSample.1) || !(b < maxSample.2)
+                || !r.isFinite || !g.isFinite || !b.isFinite
+            if bareOrInvalid {
+                if invalidBlack == nil {
+                    invalidBlack = [Bool](repeating: false, count: count)
+                }
+                invalidBlack![i] = true
             }
         }
+
+        // Convert Halide record density scale into Vogel unit-peak analytical dye density scale.
+        // For color negatives: unit_dyes[c] = raw_dyes[c] / peak[c], so d_vogel[c] = d_halide[c] * peak[c].
+        // For monochrome negatives: unit_dyes[0] = [1.0]*81, so peak = 1.0.
+        let dyePeaks: (Float, Float, Float) = {
+            if stock.isMonochrome { return (1.0, 1.0, 1.0) }
+            let dyes = stock.spectralProfile.imageDyeDensity
+            func peak(_ ch: Int) -> Float {
+                guard ch < dyes.count, let m = dyes[ch].max(), m.isFinite, m > 1e-6 else { return 1.0 }
+                return m
+            }
+            return (peak(0), peak(1), peak(2))
+        }()
 
         lock.lock()
         defer { lock.unlock() }
@@ -670,9 +869,72 @@ final class VogelMetalDeveloper: HostDeveloper {
         let (medium, printOrPaperID) = try resolveMediumLocked(paper: paper, stock: stock, ctx: ctx)
         let outSurf = try ensureOutputSurfaceLocked(ctx: ctx, width: width, height: height)
 
-        let contentHash = Self.contentHash(calibratedNetD, width: width, height: height, tag: 0x5CA00002)
-        let inSurf = try ensureInputSurfaceLocked(ctx: ctx, rgba: calibratedNetD, width: width, height: height,
+        // Upload raw linear Rec.2020 scan directly to GPU (zero CPU pixel unmix loop!).
+        let contentHash = Self.contentHash(scanRGBA, width: width, height: height, tag: 0x5CA00003)
+        let inSurf = try ensureInputSurfaceLocked(ctx: ctx, rgba: scanRGBA, width: width, height: height,
                                                   contentHash: contentHash)
+
+        // Determine nonlinear 33^3 signed-lobe spectral unmix vs exact 3x3 linear GPU unmix.
+        var customResp243: [Float]? = nil
+        var customUnmix9: [Float]? = nil
+        var balance3x65: [Float] = []
+        var useNonlinearSpectral = false
+        var separation: Float = 1.0
+        var unmixDensityScale: Float = 1.0
+
+        if !stock.isMonochrome, let su = calibration.spectralUnmix,
+           su.response.count == 3, su.response.allSatisfy({ $0.count == 81 }) {
+            var flat = [Float]()
+            flat.reserveCapacity(243)
+            for row in su.response { flat.append(contentsOf: row) }
+            customResp243 = flat
+            useNonlinearSpectral = true
+            separation = min(max(Self.finite(su.separation, fallback: 1.0), 0.0), 1.0)
+            unmixDensityScale = (su.scale.isFinite && su.scale > 0) ? su.scale : 1.0
+
+            // When frame/roll balance is active, compute the exact curve-based exposure shift
+            // on Vogel's nonlinear unmixed neutral so balanced greys land at 0.000 D cast!
+            var effectiveBalance = calibration.balance
+            if let neutral = su.neutral {
+                var rawNeutral: [Float] = [neutral.x, neutral.y, neutral.z]
+                var analNeutral: [Float] = [0, 0, 0]
+                let uStatus: ff_status_t = stockID.withCString { sPtr in
+                    flat.withUnsafeBufferPointer { rPtr in
+                        ff_scanner_unmix_point(ctx, sPtr, rPtr.baseAddress, &rawNeutral, &analNeutral)
+                    }
+                }
+                if uStatus == FF_OK {
+                    let nlRead = SIMD3<Float>(
+                        analNeutral[0] * unmixDensityScale / dyePeaks.0,
+                        analNeutral[1] * unmixDensityScale / dyePeaks.1,
+                        analNeutral[2] * unmixDensityScale / dyePeaks.2
+                    )
+                    let linRead = NegativeScanCrosstalk.apply(calibration.weights, neutral)
+                    let effRead = linRead + separation * (nlRead - linRead)
+                    let gainsVec = SIMD3<Float>(gains.0, gains.1, gains.2)
+                    let expShift = ApproximateNegativeScan.exposure(stock: stock, read: effRead * gainsVec)
+                    effectiveBalance = ApproximateNegativeScan.balanceTable(
+                        stock: stock, gains: gainsVec, exposure: expShift)
+                }
+            }
+            if effectiveBalance.count == 3 && effectiveBalance.allSatisfy({ $0.count == 65 }) {
+                balance3x65.reserveCapacity(195)
+                for row in effectiveBalance { balance3x65.append(contentsOf: row) }
+            }
+        } else {
+            if !stock.isMonochrome && calibration.weights.count == 3 {
+                customUnmix9 = [
+                    calibration.weights[0].x, calibration.weights[0].y, calibration.weights[0].z,
+                    calibration.weights[1].x, calibration.weights[1].y, calibration.weights[1].z,
+                    calibration.weights[2].x, calibration.weights[2].y, calibration.weights[2].z,
+                ]
+            }
+            if calibration.balance.count == 3 && calibration.balance.allSatisfy({ $0.count == 65 }) {
+                balance3x65.reserveCapacity(195)
+                for row in calibration.balance { balance3x65.append(contentsOf: row) }
+            }
+        }
+        let hasNonZeroBalance = balance3x65.count == 195 && balance3x65.contains { $0 != 0.0 }
 
         var gdesc = ff_graph_desc_t()
         ff_graph_desc_init_default(&gdesc)
@@ -680,21 +942,59 @@ final class VogelMetalDeveloper: HostDeveloper {
         gdesc.scanner_tier = 2
         gdesc.scanner_backlight = 0
         gdesc.scanner_sensor = 0
-        gdesc.scanner_anchor_mode = 2 // PreCalibratedNetDensity
-        gdesc.scanner_color_separation = 1.0
+        gdesc.scanner_anchor_mode = 0 // FilmBorderRebate (raw linear Rec.2020 scan on GPU!)
+        gdesc.scanner_clear_base_rgb = border
+        gdesc.scanner_stray_light_rgb = flare
+        gdesc.scanner_color_separation = separation
+        gdesc.scanner_force_linear = (!stock.isMonochrome && !useNonlinearSpectral) ? 1 : 0
+        gdesc.scanner_uniform_separation = useNonlinearSpectral ? 1 : 0
+        gdesc.scanner_unmix_density_scale = unmixDensityScale
+        gdesc.scanner_record_gains = gains
+        gdesc.scanner_dye_peaks = dyePeaks
+        gdesc.scanner_balance_max_d = ApproximateNegativeScan.balanceRange.upperBound
+        gdesc.scanner_use_sample_bounds = 1
+        gdesc.scanner_min_sample_rgb = minSample
+        gdesc.scanner_max_sample_rgb = maxSample
+        gdesc.scanner_opaque_density = ApproximateNegativeScan.opaqueDensity
+
         gdesc.medium = medium
+        let safeScreenEV = Self.finite(options.screenExposureEV)
+        let safeExposureEV = Self.finite(options.exposureEV)
+        let safePrintCorrection = min(max(Self.finite(options.printCorrection), -1.0), 1.0)
+        gdesc.print_correction = safePrintCorrection
+
         let scanEnlarged = Enlarger.illuminates(stock: stock, paper: paper)
         let scanPrinter = scanEnlarged ? options.printer?.normalized : nil
-        gdesc.print_exposure_ev = Self.finite(options.screenExposureEV) + (scanPrinter?.exposureEV ?? 0.0)
         gdesc.printer_lights_rgb = (Self.finite(options.printerLights.red, fallback: 25),
                                     Self.finite(options.printerLights.green, fallback: 25),
                                     Self.finite(options.printerLights.blue, fallback: 25))
         let scanDigitalStyle = Self.digitalReferenceStyle(paper: paper, style: options.digitalReference)
-        if let pr = scanPrinter, medium == FF_MEDIUM_REFLECTION_PAPER_COLOR {
-            gdesc.dichroic_cmy = (0.0, (pr.magenta - 0.4) / 0.003, (pr.yellow - 0.5) / 0.003)
+
+        if paper == .labScan && !stock.isReversal && !stock.isReflectionPrint {
+            let setup = LabScanTiming.setup(
+                for: stock,
+                sceneHighlightStops: nil,
+                sceneMedianStops: nil,
+                exposureEV: safeExposureEV,
+                scanExposure: safeScreenEV,
+                keys: options.screenCMY,
+                reexposesFilm: false)
+            gdesc.lab_scan_look = min(max(Self.finite(options.labScanLook, fallback: 1.0), 0.0), 1.0)
+            gdesc.lab_scan_scale = (setup.scale.x, setup.scale.y, setup.scale.z)
+            gdesc.lab_scan_shift = (setup.print.x, setup.print.y, setup.print.z)
+            gdesc.print_exposure_ev = 0.0
+            gdesc.dichroic_cmy = (0.0, 0.0, 0.0)
+        } else if let pr = scanPrinter, medium == FF_MEDIUM_REFLECTION_PAPER_COLOR {
+            gdesc.print_exposure_ev = safeScreenEV + pr.exposureEV
+            gdesc.dichroic_cmy = (0.0, 0.0, 0.0)
+            gdesc.printer_profile_enabled = 1
+            gdesc.printer_magenta = pr.magenta
+            gdesc.printer_yellow = pr.yellow
         } else if medium == FF_MEDIUM_REFLECTION_PAPER_COLOR {
+            gdesc.print_exposure_ev = safeScreenEV
             gdesc.dichroic_cmy = (0.0, 0.0, 0.0)
         } else {
+            gdesc.print_exposure_ev = safeScreenEV + (scanPrinter?.exposureEV ?? 0.0)
             gdesc.dichroic_cmy = (Self.finite(options.screenCMY.x),
                                   Self.finite(options.screenCMY.y),
                                   Self.finite(options.screenCMY.z))
@@ -714,6 +1014,7 @@ final class VogelMetalDeveloper: HostDeveloper {
             ? min(max(Self.finite(options.printerPreflash), 0), 0.10) : 0.0
         let resolvedScanSurface = options.printSurface.resolved(for: stock, paper: paper)
         gdesc.viewing_flare = resolvedScanSurface.surfaceReflectance
+        gdesc.paper_use_substrate = (resolvedScanSurface != .clean) ? 1 : 0
         gdesc.shadow_detail = min(max(Self.finite(options.shadowDetail), 0), 1)
         gdesc.highlight_detail = min(max(Self.finite(options.highlightDetail), 0), 1)
         gdesc.negative_viewing_mode = (paper == .negative)
@@ -743,17 +1044,59 @@ final class VogelMetalDeveloper: HostDeveloper {
         gdesc.digital_paper_grade = (scanDigitalStyle == UInt32(FF_DIGITAL_STYLE_LEGACY.rawValue))
             ? max(0.25, Self.finite(options.screenGrade, fallback: 2.0) / 2.0)
             : min(max(Self.finite(options.screenGrade, fallback: 2.0), 0.0), 5.0)
-        gdesc.auto_expose = (!isCineonLog && (scanDigitalStyle == UInt32(FF_DIGITAL_STYLE_AUTO_LEVELS.rawValue)
-                             || scanDigitalStyle == UInt32(FF_DIGITAL_STYLE_LEGACY.rawValue))) ? 1 : 0
+
+        if paper == .screen && !stock.isReversal && !stock.isReflectionPrint {
+            if stock.isMonochrome {
+                let dMin = stock.curves.map(\.dMin).reduce(0, +) / Float(max(stock.curves.count, 1))
+                let mid = stock.curves.map { $0.density(logExposure: 0) }.reduce(0, +) / Float(max(stock.curves.count, 1))
+                gdesc.digital_base_read = max(mid - dMin, 0.05)
+            } else if stock.curves.count >= 2 {
+                gdesc.digital_base_read = max(stock.curves[1].density(logExposure: 0) - stock.curves[1].dMin, 0.05)
+                let clampedBands = options.receiverBands.clamped
+                if clampedBands != .paper {
+                    gdesc.receiver_bands_nm = (clampedBands.red, clampedBands.green, clampedBands.blue)
+                }
+            }
+            if options.digitalReference == .autoLevels {
+                let lv = DigitalReferenceStyle.autoLevels.receiverLevels(
+                    for: stock,
+                    sceneHighlightStops: options.sceneHighlightStops,
+                    exposureEV: safeExposureEV)
+                gdesc.digital_auto_shift = (lv.shift, lv.shift, lv.shift)
+                gdesc.digital_has_external_auto = 1
+            }
+        }
+        // Scanned negatives are timed explicitly by NegativeScanPrint / calibration; never overwrite with auto_expose!
+        gdesc.auto_expose = 0
         gdesc.display_gamut = isCineonLog ? FF_GAMUT_REC2020 : FF_GAMUT_DISPLAY_P3
         gdesc.display_transfer = FF_TRANSFER_LINEAR
 
         var stillRes = ff_still_render_result_t()
         let renderStatus: ff_status_t = stockID.withCString { stockCStr in
             withOptionalCString(printOrPaperID) { printCStr in
-                gdesc.stock_id = stockCStr
-                gdesc.print_or_paper_id = printCStr
-                return ff_still_render(stillSession, inSurf, contentHash, &gdesc, nil, outSurf, &stillRes)
+                func invoke(_ respPtr: UnsafePointer<Float>?,
+                            _ unmixPtr: UnsafePointer<Float>?,
+                            _ balPtr: UnsafePointer<Float>?) -> ff_status_t {
+                    gdesc.stock_id = stockCStr
+                    gdesc.print_or_paper_id = printCStr
+                    gdesc.scanner_custom_response_3x81 = respPtr
+                    gdesc.scanner_custom_unmix_3x3 = unmixPtr
+                    gdesc.scanner_balance_lut_3x65 = balPtr
+                    return ff_still_render(stillSession, inSurf, contentHash, &gdesc, nil, outSurf, &stillRes)
+                }
+                let withBal: (UnsafePointer<Float>?, UnsafePointer<Float>?) -> ff_status_t = { rPtr, uPtr in
+                    if hasNonZeroBalance {
+                        return balance3x65.withUnsafeBufferPointer { invoke(rPtr, uPtr, $0.baseAddress) }
+                    }
+                    return invoke(rPtr, uPtr, nil)
+                }
+                if let resp = customResp243 {
+                    return resp.withUnsafeBufferPointer { withBal($0.baseAddress, nil) }
+                } else if let unmix = customUnmix9 {
+                    return unmix.withUnsafeBufferPointer { withBal(nil, $0.baseAddress) }
+                } else {
+                    return withBal(nil, nil)
+                }
             }
         }
         guard renderStatus == FF_OK else {
@@ -786,11 +1129,11 @@ final class VogelMetalDeveloper: HostDeveloper {
             )
         }
 
-        // Apply printFinish -> grade in exact Frame.h order on linear Display P3, and paint invalid samples black.
+        // Apply printFinish -> grade in exact Frame.h order on linear Display P3, and paint bare-light samples black.
         let applyGradePost = hasPrintFinish && !options.grade.isNeutral
-        if hasPrintFinish || invalidBlack.contains(true) {
+        if hasPrintFinish || invalidBlack != nil {
             for i in 0..<count {
-                if invalidBlack[i] {
+                if invalidBlack?[i] == true {
                     outputBuffer[i * 4 + 0] = 0
                     outputBuffer[i * 4 + 1] = 0
                     outputBuffer[i * 4 + 2] = 0
@@ -957,12 +1300,10 @@ final class VogelMetalDeveloper: HostDeveloper {
             case .gradedPrint:       return UInt32(FF_DIGITAL_STYLE_GRADED_PRINT.rawValue)
             case .autoLevels:        return UInt32(FF_DIGITAL_STYLE_AUTO_LEVELS.rawValue)
             }
-        case .labScan:
-            return UInt32(FF_DIGITAL_STYLE_AUTO_LEVELS.rawValue)
         case .cineonLog:
             return UInt32(FF_DIGITAL_STYLE_CINEON_LOG.rawValue)
-        case .telecine:
-            return UInt32(FF_DIGITAL_STYLE_GRADED_PRINT.rawValue)
+        case .labScan, .telecine:
+            return UInt32(FF_DIGITAL_STYLE_LEGACY.rawValue)
         default:
             return UInt32(FF_DIGITAL_STYLE_LEGACY.rawValue)
         }
@@ -1152,11 +1493,21 @@ final class VogelMetalDeveloper: HostDeveloper {
             return try requireColorPaper("ilfochrome-cps-1k", ctx: ctx)
         case .ilfochromeCLM1K:
             return try requireColorPaper("ilfochrome-clm-1k", ctx: ctx)
-        case .screen, .labScan, .telecine, .cineonLog:
+        case .screen, .cineonLog:
             if stock.isReversal {
                 return (FF_MEDIUM_DIRECT_VIEW, nil)
             }
             return (FF_MEDIUM_DIGITAL_OUTPUT, nil)
+        case .labScan:
+            if stock.isReversal {
+                return (FF_MEDIUM_DIRECT_VIEW, nil)
+            }
+            return (FF_MEDIUM_LAB_SCAN, nil)
+        case .telecine:
+            if stock.isReversal {
+                return (FF_MEDIUM_DIRECT_VIEW, nil)
+            }
+            return (FF_MEDIUM_TELECINE, nil)
         case .negative:
             return (FF_MEDIUM_DIRECT_VIEW, nil)
         }

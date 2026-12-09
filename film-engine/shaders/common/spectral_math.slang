@@ -481,7 +481,7 @@ struct DisplayParams {
     float white_scale;
     uint  origin_x;      // Global ROI/tile X offset for tile-invariant dithering
     uint  origin_y;      // Global ROI/tile Y offset for tile-invariant dithering
-    uint  pad0;
+    float shoulder_knee; // >0 and <1 => rational SDR display shoulder (ColorScience.displayShoulder, e.g. 0.7 for slides)
     uint  pad1;
 };
 
@@ -501,6 +501,16 @@ float3 applyDisplayTransform(float3 rec2020, DisplayParams d, uint2 pixelCoord)
         c = rec2020ToDisplayP3(c);
     }
     c = max(c, float3(0.0f));
+    if (d.shoulder_knee > 1e-4f && d.shoulder_knee < 0.9999f) {
+        float k = clamp(d.shoulder_knee, 0.0f, 1.0f);
+        float room = 1.0f - k;
+        for (int ch = 0; ch < 3; ++ch) {
+            if (c[ch] > k) {
+                float over = c[ch] - k;
+                c[ch] = k + room * over / (over + room);
+            }
+        }
+    }
 
     if (d.transfer_mode == 0u) {
         c = linearToSRGB(c);

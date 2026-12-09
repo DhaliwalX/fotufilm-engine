@@ -66,9 +66,39 @@ struct ScannerConfig {
     std::array<float, 3>   stray_light_rgb{0.0f, 0.0f, 0.0f};
     std::array<float, 3>   clear_base_rgb{1.0f, 1.0f, 1.0f};
     float                  scanner_callier_alpha = 0.0f; // 0 = diffuse backlight, 1 = specular condenser scanner
-    float                  color_separation      = 1.0f; // [0..1]: 1.0 = exact unmix, <1.0 bounds dense D>2 noise!
+    float                  color_separation      = 1.0f; // [0..1]: 1.0 = exact unmix, <1.0 bounds dense D>2 noise or blends diagonal!
     float                  gate_width_mm         = 36.0f;
     float                  gate_height_mm        = 24.0f;
+
+    // Extended nonlinear signed-lobe & calibrated scan reading controls:
+    // Optional exact 3x81 signed effective channel spectral response (camera CMOS + lamp + RAW decoder matrix).
+    bool                            use_custom_effective_response = false;
+    std::array<core::Spectrum81, 3> custom_effective_response{};
+
+    // Optional explicit 3x3 linear unmix matrix (in caller/Halide density units) when force_linear_unmix is true.
+    bool                 use_custom_unmix_matrix = false;
+    std::array<float, 9> custom_unmix_matrix{1,0,0, 0,1,0, 0,0,1};
+    bool                 force_linear_unmix = false;
+
+    // true: uniform blend [0..1] from diagonal grey-matched to full nonlinear unmix;
+    // false: density-adaptive noise regularization only in dense highlights (D > 1.6).
+    bool                 uniform_separation_blend = false;
+    float                unmix_density_scale = 1.0f;
+
+    // Per-record gains and Halide->Vogel dye peak scale (1,1,1 for native Vogel densities).
+    std::array<float, 3> record_gains{1.0f, 1.0f, 1.0f};
+    std::array<float, 3> dye_peaks_scale{1.0f, 1.0f, 1.0f};
+
+    // Optional 65-sample curve-based exposure color balance LUT over [0, balance_max_d] (in caller density units).
+    bool                                 has_balance_lut = false;
+    float                                balance_max_d = 4.0f;
+    std::array<std::array<float, 65>, 3> balance_lut{};
+
+    // Optional sample validity bounds (net of stray_light_rgb) for opaque holder vs bare-light classification.
+    bool                 use_sample_bounds = false;
+    std::array<float, 3> min_sample_rgb{0.0f, 0.0f, 0.0f};
+    std::array<float, 3> max_sample_rgb{1e30f, 1e30f, 1e30f};
+    float                opaque_density = 4.0f;
 };
 
 struct PictureAreaRect {
@@ -125,13 +155,19 @@ public:
                                    const ScannerConfig& cfg,
                                    graph::RoiRect roi = {});
 
+    // Exact single-point FP64 signed-lobe nonlinear unmix (returns Vogel unit-peak analytical net dye densities).
+    static std::array<float, 3> unmixSignedNetDensity(
+        const core::FilmMaterial& mat,
+        const std::array<core::Spectrum81, 3>& effective_response,
+        const std::array<float, 3>& raw_net_d) noexcept;
+
 private:
     struct CachedColorUnmix {
         compute::GpuTextureHandle lut_tex{};
-        std::array<float, 3>      lut_d_max{3.5f, 3.5f, 3.5f};
-        std::array<float, 9>      unmix_mat{1,0,0, 0,1,0, 0,0,1};
+        std::array<float, 3>      lut_d_max{3.6f, 3.6f, 3.6f};
+        std::array<float, 9>      extrap_mat{1,0,0, 0,1,0, 0,0,1};
+        std::array<float, 9>      own_diag_mat{1,0,0, 0,1,0, 0,0,1};
         std::array<float, 3>      base_d_sub{0.0f, 0.0f, 0.0f};
-        std::array<float, 3>      inv_callier_q{1.0f, 1.0f, 1.0f};
     };
 
     compute::IGpuDevice&              device_;

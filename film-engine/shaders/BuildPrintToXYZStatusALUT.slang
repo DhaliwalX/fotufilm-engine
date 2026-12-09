@@ -15,6 +15,7 @@ struct PrintToXYZStatusABuildParams {
     float4 bradford_row0;         // Precomputed 3x3 Bradford matrix rows
     float4 bradford_row1;
     float4 bradford_row2;
+    float4 surface_glare_xyz;     // xyz = surface_reflectance * sum(view_lamp * cmf)
     float4 sa_weights[81];        // xyz = normalized_status_a[0..2][k] * exp(-base[k]*ln10)
     float4 sa_dyes[81];           // xyz = unit_dyes[0..2][k] for active Status-A bands
     float4 view_base_xyz[81];     // xyz = viewing_lamp[w] * exp(-base[w]*ln10) * cmf[w]
@@ -213,7 +214,7 @@ void buildPrintToXYZStatusALUT(uint3 tid : SV_DispatchThreadID)
         xyz += T * gParams.view_base_xyz[w].xyz;
     }
 
-    xyz *= gParams.norm_scale;
+    xyz = (xyz + gParams.surface_glare_xyz.xyz) * gParams.norm_scale;
     if (gParams.adapt_to_d65 != 0u) {
         xyz = float3(
             dot(gParams.bradford_row0.xyz, xyz),

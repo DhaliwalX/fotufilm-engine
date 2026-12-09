@@ -139,7 +139,8 @@ public enum NegativeScanPrint {
                     flare: SIMD3<Float> = .zero, holder: Float? = nil) throws {
             calibration = try ApproximateNegativeScan(
                 stock: stock, border: border, gains: balance.gains, exposure: balance.exposure,
-                weights: balance.weights, flare: flare, holder: holder)
+                weights: balance.weights, flare: flare, holder: holder,
+                spectralUnmix: balance.spectralUnmix)
             highlightStops = balance.highlightStops
         }
 

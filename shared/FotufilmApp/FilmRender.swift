@@ -23,6 +23,7 @@ import FotufilmEditModel
 protocol FilmRenderDetailContext: Sendable {}
 
 protocol FilmRenderBackend: AnyObject, Sendable {
+    var supportsScanPrint: Bool { get }
     func sceneStorage(byteCount: Int) -> MappedBuffer.StoragePreference
     func spatialSupport(for invocation: FilmEngineInvocation) throws -> Int
     func detailMeasurements(of scene: FilmRender.Scene, state: EditState,
@@ -32,6 +33,7 @@ protocol FilmRenderBackend: AnyObject, Sendable {
 }
 
 extension FilmRenderBackend {
+    var supportsScanPrint: Bool { false }
     func sceneStorage(byteCount: Int) -> MappedBuffer.StoragePreference { .automatic }
 }
 
@@ -387,7 +389,8 @@ enum FilmRender {
         report: Reporter? = nil, shouldContinue: (() -> Bool)? = nil
     ) -> RegionOutput? {
         guard let viewport = scene.viewport, shouldContinue?() != false else { return nil }
-        if !printsScan(scene, state: state), let backend = backendRegistry.current() {
+        if let backend = backendRegistry.current(),
+           !printsScan(scene, state: state) || backend.supportsScanPrint {
             do {
                 let output = try backend.developRegion(DevelopmentRequest(scene: scene, state: state,
                     detailMeasurements: measurements, collectHistogram: false, hdr: hdr,
@@ -868,6 +871,7 @@ enum FilmRender {
         exact: Bool = false,
         stock stockOverride: FilmStock? = nil,
         negative: NegativeViewing? = nil,
+        bypassBackend: Bool = false,
         report: Reporter? = nil,
         shouldContinue: (() -> Bool)? = nil
     ) -> DevelopmentOutput? {
@@ -877,12 +881,14 @@ enum FilmRender {
                 hdr: hdr, dynamicRange: dynamicRange, exact: exact, stock: stockOverride,
                 negative: negative, report: report, shouldContinue: shouldContinue)
         }
-        // The installed backend's graph has no scan reading; only the engine's own kernels print a
-        // scanned negative.
-        if !printsScan(scene, state: state), let backend = backendRegistry.current() {
+        // Only backends that explicitly opt into `supportsScanPrint` receive scanned-negative
+        // prints; others fall through to the built-in Halide scan-print kernels.
+        if !bypassBackend, let backend = backendRegistry.current(),
+           !printsScan(scene, state: state) || backend.supportsScanPrint {
             guard shouldContinue?() != false else { return nil }
             let request = DevelopmentRequest(scene: scene, state: state,
-                detailMeasurements: detailMeasurements, collectHistogram: collectHistogram,
+                detailMeasurements: printsScan(scene, state: state) ? nil : detailMeasurements,
+                collectHistogram: collectHistogram,
                 hdr: hdr, dynamicRange: dynamicRange, exact: exact, stock: stockOverride,
                 negative: negative, report: report, shouldContinue: shouldContinue)
             do {

@@ -67,6 +67,7 @@ uint64_t hashSimulateKey(uint64_t scene_tex_id, uint64_t scene_hash, uint64_t st
     h = hashPod(sim.scene_shadows, h);
     h = hashPod(sim.scene_saturation_offset, h);
     h = hashPod(sim.scene_vibrance, h);
+    h = hashPod(sim.scene_tone_key, h);
     h = hashPod(sim.grain_mottle_share_override, h);
     h = hashPod(sim.grain_mottle_ratio_override, h);
     h = hashPod(sim.grain_size_scale, h);
@@ -557,6 +558,7 @@ TransientTexturePool::Lease FilmEngineRuntime::buildGlobalHalationPyramid(const 
     for (int i = 0; i < 4; ++i) up.gate_rect[i] = sim.gate_rect_px[i];
     up.gate_geom[0]    = sim.gate_radius_px;
     up.gate_geom[1]    = std::max(sim.gate_corner_px, 0.0f);
+    up.gate_geom[2]    = sim.scene_tone_key;
     up.scene_creative[0] = std::clamp(sim.scene_highlights, -1.0f, 1.0f);
     up.scene_creative[1] = std::clamp(sim.scene_shadows, -1.0f, 1.0f);
     up.scene_creative[2] = std::clamp(sim.scene_saturation_offset, -1.0f, 1.0f);
@@ -690,6 +692,7 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
     for (int i = 0; i < 4; ++i) up.gate_rect[i] = sim.gate_rect_px[i];
     up.gate_geom[0]    = sim.gate_radius_px;
     up.gate_geom[1]    = std::max(sim.gate_corner_px, 0.0f);
+    up.gate_geom[2]    = sim.scene_tone_key;
     up.scene_creative[0] = std::clamp(sim.scene_highlights, -1.0f, 1.0f);
     up.scene_creative[1] = std::clamp(sim.scene_shadows, -1.0f, 1.0f);
     up.scene_creative[2] = std::clamp(sim.scene_saturation_offset, -1.0f, 1.0f);
@@ -1007,7 +1010,9 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
                                                     nullptr,
                                                     adaptLad,
                                                     mat.curves_are_status_a,
-                                                    adapt18);
+                                                    adapt18,
+                                                    0.0f,
+                                                    req.direct_view.negative_viewing_mode);
         if (!lutTex.valid()) return false;
         lutPin = SpectralLUTCache::ScopedPin(lut_cache_, lutTex);
 
@@ -1071,7 +1076,8 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
             const bool applyToe = (req.digital_output.style == DigitalReferenceStyle::AutoLevels);
             lutTex = lut_cache_.getOrBuildDigitalReferenceLUT(mat, optStock ? &(*optStock) : nullptr,
                                                               paperSens, req.digital_output.callier_blend,
-                                                              applyToe);
+                                                              applyToe, nullptr,
+                                                              req.digital_output.receiver_bands_nm);
             if (!lutTex.valid()) return false;
             lutPin = SpectralLUTCache::ScopedPin(lut_cache_, lutTex);
             anchorLH = {0.0f, 0.0f, 0.0f};
@@ -1150,6 +1156,30 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
             dgP.missing_var[i][0] = dev.missing_grain_var.var_by_density[0][i];
             dgP.missing_var[i][1] = dev.missing_grain_var.var_by_density[1][i];
             dgP.missing_var[i][2] = dev.missing_grain_var.var_by_density[2][i];
+        }
+        if (activeDigitalRefStyle && effStyleCode != 4u) {
+            const float effBaseRead = (req.digital_output.base_read > 0.01f)
+                ? req.digital_output.base_read
+                : std::max(isMono ? mat.nominal_midgrey_d[0] : mat.nominal_midgrey_d[1], 0.05f);
+            ScreenShadowToeTable toeTbl{};
+            if (req.digital_output.style == DigitalReferenceStyle::AutoLevels) {
+                toeTbl = computeScreenShadowToe(optStock ? &(*optStock) : nullptr);
+            }
+            const float expShiftLogH = computeDigitalReferenceExposureShift(
+                std::clamp(req.digital_output.exposure_ev, -6.0f, 6.0f),
+                effBaseRead, req.digital_output.style, effGrade,
+                toeTbl.valid ? &toeTbl : nullptr);
+            dgP.shadow_toe_params[0] = (req.digital_output.base_read > 0.01f) ? req.digital_output.base_read : 0.0f;
+            dgP.shadow_toe_params[1] = expShiftLogH;
+            dgP.shadow_toe_params[2] = toeTbl.valid ? toeTbl.black_read : 0.73f;
+            dgP.shadow_toe_params[3] = toeTbl.valid ? 1.0f : 0.0f;
+            if (toeTbl.valid) {
+                for (int i = 0; i < 16; ++i) {
+                    for (int c = 0; c < 4; ++c) {
+                        dgP.shadow_toe_table[i][c] = toeTbl.table[static_cast<size_t>(i * 4 + c)];
+                    }
+                }
+            }
         }
         dgP.grade   = makeOutputGradeGPU(req.output_grade);
         dgP.display = makeDisplayParamsGPU(req.display, roi_x, roi_y);
@@ -1508,6 +1538,7 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
     for (int i = 0; i < 4; ++i) haloUp.gate_rect[i] = req.simulate.gate_rect_px[i];
     haloUp.gate_geom[0]    = req.simulate.gate_radius_px;
     haloUp.gate_geom[1]    = std::max(req.simulate.gate_corner_px, 0.0f);
+    haloUp.gate_geom[2]    = req.simulate.scene_tone_key;
     haloUp.scene_creative[0] = std::clamp(req.simulate.scene_highlights, -1.0f, 1.0f);
     haloUp.scene_creative[1] = std::clamp(req.simulate.scene_shadows, -1.0f, 1.0f);
     haloUp.scene_creative[2] = std::clamp(req.simulate.scene_saturation_offset, -1.0f, 1.0f);
@@ -2001,6 +2032,205 @@ bool FilmEngineRuntime::renderTiled(const RenderRequest& base_req,
 
     if (out_peak_vram_bytes) *out_peak_vram_bytes = device_.peakTextureBytes();
     return true;
+}
+
+namespace {
+
+float digitalSoftplusCPU(float x) noexcept {
+    return (x > 0.0f) ? (x + std::log1p(std::exp(-x))) : std::log1p(std::exp(x));
+}
+
+float digitalRefCurveNetDCPU(float x) noexcept {
+    const float t = 0.16f * digitalSoftplusCPU((x + 0.52f) / 0.16f);
+    const float s = 0.14f * digitalSoftplusCPU((x - 0.42f) / 0.14f);
+    return 2.60f * std::clamp(t - s, 0.0f, 0.94f);
+}
+
+float digitalStretchShadowsCPU(float v, float base, float scale) noexcept {
+    if (v <= 0.0f || base <= 0.0f || std::abs(scale - 1.0f) < 1e-6f) return v;
+    if (scale <= 0.4f) return v * scale;
+    const float width = 0.28f * base;
+    const float norm  = 1.0f - std::exp(-(base / width) * (base / width));
+    const float ratio = v / width;
+    return v + (scale - 1.0f) * v * (1.0f - std::exp(-ratio * ratio)) / std::max(norm, 1e-6f);
+}
+
+float digitalGradedTransmittanceCPU(float val, float grade) noexcept {
+    const float g = std::clamp(grade, 0.0f, 5.0f);
+    const float k = 2.894f * std::exp(0.225f * (g - 2.0f));
+    constexpr float kVStar = 0.6955f;
+    const float pivot = 0.46f - kVStar / k;
+    constexpr float kDMinEff = 0.004f, kDMaxEff = 2.295f, kAHl = 3.0f, kASh = 6.0f;
+    float v = k * (val - pivot);
+    v += 0.05f * 0.6f * std::tanh((v - kVStar) / 0.6f);
+    const float v1 = kDMinEff + digitalSoftplusCPU(kAHl * (v - kDMinEff)) / kAHl;
+    const float d  = kDMaxEff - digitalSoftplusCPU(kASh * (kDMaxEff - v1)) / kASh;
+    constexpr float kBlack = 0.00501187234f;
+    return std::clamp((std::pow(10.0f, -d) - kBlack) / (1.0f - kBlack), 0.0f, 1.0f);
+}
+
+float digitalGradedShadowReadCPU(float relative, float black, float grade) noexcept {
+    const float g = std::clamp(grade, 0.0f, 5.0f);
+    const float ratio = std::exp(0.225f * (g - 2.0f));
+    if (std::abs(ratio - 1.0f) < 1e-6f) return relative;
+    if (relative <= 0.0f) return ratio * relative;
+    if (relative >= black || black <= 0.0f) return relative;
+    const float u = relative / black;
+    return black * ratio * u / (1.0f + (ratio - 1.0f) * u);
+}
+
+float sampleShadowToeTableCPU(float relative, const ScreenShadowToeTable& toe) noexcept {
+    if (relative <= 0.0f) return toe.table[0];
+    if (relative >= toe.black_read || toe.black_read <= 1e-5f) return 0.0f;
+    const float s = std::clamp(relative / toe.black_read, 0.0f, 1.0f) * 63.0f;
+    const size_t idx = std::min(static_cast<size_t>(s), static_cast<size_t>(62));
+    const float f = s - static_cast<float>(idx);
+    return toe.table[idx] + f * (toe.table[idx + 1] - toe.table[idx]);
+}
+
+} // namespace
+
+ScreenShadowToeTable computeScreenShadowToe(const assets::ResolvedFilmStock* opt_stock) noexcept {
+    ScreenShadowToeTable out{};
+    if (!opt_stock || opt_stock->hd_curves[0].log_h.empty()) return out;
+
+    const bool isMono = (opt_stock->material && opt_stock->material->layout == core::DensityLayout::MonoSilver);
+    const auto& curve = opt_stock->hd_curves[isMono ? 0 : 1];
+    if (curve.log_h.size() < 2) return out;
+
+    constexpr float kLog10_2       = 0.3010299956639812f;
+    constexpr float kGradedBase    = 0.73f;
+    constexpr float kGradedWhite   = (0.02f - 0.46f) * (0.73f / 0.54f);
+    constexpr float kGreySlope     = 30.0f;
+    constexpr float kRecordedShare = 0.9f;
+    constexpr float kFinishL       = 6.0f;
+    constexpr float kBlackShare    = 0.92f;
+    constexpr float kStride        = 0.02f;
+    constexpr float kLowest        = -16.0f;
+
+    const float dMid = curve.evaluate(0.0f);
+    const float dMin = curve.density.front();
+    const float base = std::max(dMid - dMin, 0.05f);
+    const float scale = kGradedBase / base;
+    auto rawRead = [&](float stops) noexcept -> float {
+        return dMid - curve.evaluate(stops * kLog10_2);
+    };
+    const float shift = kGradedWhite - scale * rawRead(3.0f);
+
+    constexpr int kCount = static_cast<int>((6.0f - kLowest) / kStride) + 1; // 1101
+    std::vector<float> reads(static_cast<size_t>(kCount));
+    for (int i = 0; i < kCount; ++i) {
+        reads[static_cast<size_t>(i)] = scale * rawRead(kLowest + static_cast<float>(i) * kStride) + shift;
+    }
+    auto findStops = [&](float rel) noexcept -> float {
+        if (rel >= reads.front()) return kLowest;
+        if (rel <= reads.back())  return kLowest + static_cast<float>(kCount - 1) * kStride;
+        int lo = 0, hi = kCount - 1;
+        while (hi - lo > 1) {
+            const int mid = (lo + hi) >> 1;
+            if (reads[static_cast<size_t>(mid)] > rel) lo = mid;
+            else hi = mid;
+        }
+        const float span = reads[static_cast<size_t>(lo)] - reads[static_cast<size_t>(hi)];
+        const float frac = (span > 0.0f) ? (reads[static_cast<size_t>(lo)] - rel) / span : 0.0f;
+        return kLowest + (static_cast<float>(lo) + frac) * kStride;
+    };
+    auto interpRead = [&](float stop) noexcept -> float {
+        const float pos = (stop - kLowest) / kStride;
+        const int idx = std::clamp(static_cast<int>(pos), 0, kCount - 2);
+        const float f = pos - static_cast<float>(idx);
+        return reads[static_cast<size_t>(idx)] + f * (reads[static_cast<size_t>(idx + 1)] - reads[static_cast<size_t>(idx)]);
+    };
+
+    const float anchorStops = findStops(0.0f);
+    const float depth = std::max(anchorStops - findStops(scale * kRecordedShare * base + shift), 1e-3f);
+    const float yGrey = digitalGradedTransmittanceCPU(0.46f, 2.0f);
+    const float grey  = 116.0f * std::cbrt(yGrey) - 16.0f;
+
+    float loW = 1e-3f, hiW = 20.0f;
+    for (int it = 0; it < 60; ++it) {
+        const float mid = 0.5f * (loW + hiW);
+        if (grey / (mid * std::log(1.0f + depth / mid)) > kGreySlope) loW = mid;
+        else hiW = mid;
+    }
+    const float width = 0.5f * (loW + hiW);
+    const float span  = std::log(1.0f + depth / width);
+    const float under = width * (std::exp((1.0f - kFinishL / grey) * span) - 1.0f);
+    const float stop  = anchorStops - under;
+    const float finishRead = interpRead(stop);
+    const float blackRead  = std::max(scale * kBlackShare * base + shift, finishRead + 1e-4f);
+    const float lightnessPerStop = grey / ((width + under) * span);
+    const float readPerStop      = std::max((interpRead(stop - 0.01f) - interpRead(stop + 0.01f)) / 0.02f, 1e-6f);
+    const float finishPower      = std::max(lightnessPerStop / readPerStop * (blackRead - finishRead) / kFinishL, 1.0f);
+
+    out.black_read = blackRead;
+    for (int i = 0; i < 64; ++i) {
+        const float rel = (static_cast<float>(i) / 63.0f) * blackRead;
+        float L = 0.0f;
+        if (rel >= finishRead) {
+            const float toBlack = std::max(blackRead - rel, 0.0f) / std::max(blackRead - finishRead, 1e-6f);
+            L = kFinishL * std::pow(std::min(toBlack, 1.0f), finishPower);
+        } else {
+            const float u = std::max(anchorStops - findStops(rel), 0.0f);
+            L = grey * (1.0f - std::log(1.0f + u / width) / span);
+        }
+        out.table[static_cast<size_t>(i)] = (L > 8.0f)
+            ? std::pow((L + 16.0f) / 116.0f, 3.0f)
+            : (L / (24389.0f / 27.0f));
+    }
+    out.valid = true;
+    return out;
+}
+
+float computeDigitalReferenceExposureShift(float stops,
+                                           float base_read,
+                                           DigitalReferenceStyle style,
+                                           float grade,
+                                           const ScreenShadowToeTable* opt_toe) noexcept
+{
+    if (!std::isfinite(stops) || std::abs(stops) < 1e-6f) return 0.0f;
+    constexpr float kRefAnchor     = -0.2618395f;
+    constexpr float kRefBaseTarget =  1.0248001f;
+    constexpr float kRefFloor      =  0.00359749f;
+    constexpr float kGradedBase    =  0.73f;
+    constexpr float kGradedPerVal  =  0.73f / 0.54f;
+    const float baseG = std::max(base_read, 0.05f);
+
+    auto evalOutput = [&](float r) noexcept -> float {
+        if (style == DigitalReferenceStyle::ReferenceExposure) {
+            float rs = r;
+            if (rs > 0.0f) rs = digitalStretchShadowsCPU(rs, baseG, kRefBaseTarget / baseG);
+            const float d = digitalRefCurveNetDCPU(kRefAnchor + rs);
+            return std::max((std::pow(10.0f, -d) - kRefFloor) / (1.0f - kRefFloor), 0.0f);
+        }
+        const float val = r / kGradedPerVal + 0.46f;
+        const float hi  = digitalGradedTransmittanceCPU(val, grade);
+        float sh = 0.0f;
+        if (style == DigitalReferenceStyle::AutoLevels && opt_toe && opt_toe->valid) {
+            const float gr = digitalGradedShadowReadCPU(r, opt_toe->black_read, grade);
+            sh = sampleShadowToeTableCPU(gr, *opt_toe);
+        } else {
+            const float gr  = digitalGradedShadowReadCPU(r, kGradedBase, grade);
+            const float shR = digitalStretchShadowsCPU(gr, kGradedBase, kRefBaseTarget / kGradedBase);
+            const float shD = digitalRefCurveNetDCPU(kRefAnchor + shR);
+            sh = std::max((std::pow(10.0f, -shD) - kRefFloor) / (1.0f - kRefFloor), 0.0f);
+        }
+        const float t = std::clamp((r + 0.04f) / 0.08f, 0.0f, 1.0f);
+        const float b = t * t * (3.0f - 2.0f * t);
+        return hi * (1.0f - b) + sh * b;
+    };
+
+    const float midGrey = evalOutput(0.0f);
+    const float target  = (stops > 0.0f) ? (midGrey * 2.0f) : (midGrey * 0.5f);
+    float lo = -3.0f, hi = 3.0f;
+    for (int it = 0; it < 40; ++it) {
+        const float mid = 0.5f * (lo + hi);
+        if (evalOutput(mid) > target) lo = mid;
+        else hi = mid;
+    }
+    const float solved  = 0.5f * (lo + hi);
+    const float perStop = (stops > 0.0f) ? solved : -solved;
+    return stops * perStop;
 }
 
 } // namespace film::graph

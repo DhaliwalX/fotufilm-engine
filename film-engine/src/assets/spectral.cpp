@@ -176,7 +176,9 @@ const std::array<Spectrum81, 3>& releasePrinterBeams() noexcept {
 
 Spectrum81 solveAdditiveReleasePrinterLamp(const Spectrum81& midgrey_transmittance,
                                            const std::array<Spectrum81, 3>& print_sens,
-                                           const std::array<double, 3>& target_relative_e) noexcept
+                                           const std::array<double, 3>& target_relative_e,
+                                           const std::array<double, 3>& beam_gain,
+                                           double* out_untimed_peak) noexcept
 {
     const auto& beams = releasePrinterBeams();
     double R[3][3] = {};
@@ -207,18 +209,42 @@ Spectrum81 solveAdditiveReleasePrinterLamp(const Spectrum81& midgrey_transmittan
             x[b] = (den > 1e-24) ? std::max(0.0, num / den) : 0.0;
         }
     }
-    Spectrum81 lamp{};
-    double peak = 0.0;
+    // Always normalize by the untimed peak so PrinterLights beam_gain shifts printing exposure
+    // relative to the aim setup without shifting the reference energy.
+    double untimedPeak = 0.0;
     for (size_t w = 0; w < kSpectralBands; ++w) {
         double v = 0.0;
         for (int b = 0; b < 3; ++b) v += (x[b] / norms[b]) * static_cast<double>(beams[b][w]);
-        lamp[w] = static_cast<float>(v);
-        peak = std::max(peak, v);
+        untimedPeak = std::max(untimedPeak, v);
     }
-    if (peak > 1e-18) {
-        for (float& v : lamp) v = static_cast<float>(static_cast<double>(v) / peak);
+    const double invPeak = (untimedPeak > 1e-18) ? (1.0 / untimedPeak) : 1.0;
+    if (out_untimed_peak) *out_untimed_peak = untimedPeak;
+    Spectrum81 lamp{};
+    for (size_t w = 0; w < kSpectralBands; ++w) {
+        double v = 0.0;
+        for (int b = 0; b < 3; ++b) v += (x[b] / norms[b]) * beam_gain[b] * static_cast<double>(beams[b][w]);
+        lamp[w] = static_cast<float>(v * invPeak);
     }
     return lamp;
+}
+
+Spectrum81 evaluatePrinterProfileSpectrum(float kelvin, float magenta, float yellow) noexcept {
+    constexpr double kC2 = 14387769.0;
+    const double T = std::isfinite(kelvin) ? std::clamp(static_cast<double>(kelvin), 2800.0, 3600.0) : 3200.0;
+    const double M = std::isfinite(magenta) ? std::clamp(static_cast<double>(magenta), 0.0, 1.2) : 0.4;
+    const double Y = std::isfinite(yellow)  ? std::clamp(static_cast<double>(yellow),  0.0, 1.2) : 0.5;
+    Spectrum81 out{};
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        const double wl = static_cast<double>(kSpectralMinNm) + static_cast<double>(i) * static_cast<double>(kSpectralStepNm);
+        // Bare lamp normalized at 560 nm (exact match to Illuminant.planckian + PrinterProfile.filteredSpectrum)
+        const double lamp = std::pow(560.0 / wl, 5.0)
+                          * (std::exp(kC2 / (560.0 * T)) - 1.0)
+                          / (std::exp(kC2 / (wl * T)) - 1.0);
+        const double m = std::exp(-0.5 * std::pow((wl - 550.0) / 45.0, 2.0));
+        const double y = 1.0 / (1.0 + std::exp((wl - 500.0) / 12.0));
+        out[i] = static_cast<float>(lamp * std::pow(10.0, -M * m - Y * y));
+    }
+    return out;
 }
 
 std::array<double, 3> whitePointD65XYZ() noexcept {
@@ -592,6 +618,302 @@ const std::array<Spectrum81, 3>& smpteRp180TelecineWeights() noexcept {
     return w;
 }
 
+const std::array<Spectrum81, 3>& labScanSensitivities() noexcept {
+    static const std::array<Spectrum81, 3> w = []() {
+        std::array<Spectrum81, 3> out{};
+        constexpr float kCenters[3] = {630.0f, 545.0f, 465.0f};
+        constexpr float kSigmas[3]  = {8.5f,   14.0f,  9.5f};
+        for (int c = 0; c < 3; ++c) {
+            double integral = 0.0;
+            for (size_t i = 0; i < kSpectralBands; ++i) {
+                const double wl = static_cast<double>(kSpectralMinNm) + static_cast<double>(i) * static_cast<double>(kSpectralStepNm);
+                const double z  = (wl - static_cast<double>(kCenters[c])) / static_cast<double>(kSigmas[c]);
+                const double v  = std::exp(-0.5 * z * z);
+                out[c][i] = static_cast<float>(v);
+                integral += v * static_cast<double>(kD65Norm[i]);
+            }
+            const double inv = 1.0 / std::max(integral, 1e-12);
+            for (float& x : out[c]) x = static_cast<float>(static_cast<double>(x) * inv);
+        }
+        return out;
+    }();
+    return w;
+}
+
+const std::array<Spectrum81, 3>& telecineSensitivities() noexcept {
+    static const std::array<Spectrum81, 3> w = []() {
+        std::array<Spectrum81, 3> out = smpteRp180TelecineWeights();
+        for (int c = 0; c < 3; ++c) {
+            double integral = 0.0;
+            for (size_t i = 0; i < kSpectralBands; ++i) {
+                integral += static_cast<double>(out[c][i]) * static_cast<double>(kD65Norm[i]);
+            }
+            const double inv = 1.0 / std::max(integral, 1e-12);
+            for (float& x : out[c]) x = static_cast<float>(static_cast<double>(x) * inv);
+        }
+        return out;
+    }();
+    return w;
+}
+
+std::array<Spectrum81, 3> shiftReceiverBands(const std::array<Spectrum81, 3>& paper_sens,
+                                             const std::array<float, 3>& peaks_nm) noexcept
+{
+    static constexpr float kMinNm[3] = {600.0f, 500.0f, 400.0f};
+    static constexpr float kMaxNm[3] = {740.0f, 600.0f, 500.0f};
+    std::array<Spectrum81, 3> out{};
+    for (int c = 0; c < 3; ++c) {
+        size_t peakIdx = 0;
+        for (size_t i = 1; i < kSpectralBands; ++i) {
+            if (paper_sens[c][i] > paper_sens[c][peakIdx]) peakIdx = i;
+        }
+        const float defaultPeak = static_cast<float>(kSpectralMinNm) + static_cast<float>(peakIdx) * static_cast<float>(kSpectralStepNm);
+        const float targetPeak  = (std::isfinite(peaks_nm[c]) && peaks_nm[c] > 0.0f)
+            ? std::clamp(peaks_nm[c], kMinNm[c], kMaxNm[c])
+            : defaultPeak;
+        const float shift = targetPeak - defaultPeak;
+        double integral = 0.0;
+        for (size_t i = 0; i < kSpectralBands; ++i) {
+            const float wl  = static_cast<float>(kSpectralMinNm) + static_cast<float>(i) * static_cast<float>(kSpectralStepNm);
+            const float pos = (wl - shift - static_cast<float>(kSpectralMinNm)) / static_cast<float>(kSpectralStepNm);
+            float val = 0.0f;
+            if (pos >= 0.0f && pos <= static_cast<float>(kSpectralBands - 1u)) {
+                const size_t lo = std::min<size_t>(static_cast<size_t>(pos), kSpectralBands - 2u);
+                const float f   = pos - static_cast<float>(lo);
+                val = paper_sens[c][lo] * (1.0f - f) + paper_sens[c][lo + 1u] * f;
+            }
+            out[c][i] = val;
+            integral += static_cast<double>(val) * static_cast<double>(kD65Norm[i]);
+        }
+        const double inv = 1.0 / std::max(integral, 1e-12);
+        for (float& x : out[c]) x = static_cast<float>(static_cast<double>(x) * inv);
+    }
+    return out;
+}
+
+float evalSoftplusCurveNetDensity(float log_h, float gamma, float toe, float toe_w,
+                                  float shoulder, float shoulder_w) noexcept
+{
+    auto softplus = [](double x) noexcept -> double {
+        if (x > 30.0) return x;
+        if (x < -30.0) return std::exp(x);
+        return std::log1p(std::exp(x));
+    };
+    const double t = static_cast<double>(toe_w) * softplus((static_cast<double>(log_h) - static_cast<double>(toe)) / static_cast<double>(toe_w));
+    const double s = static_cast<double>(shoulder_w) * softplus((static_cast<double>(log_h) - static_cast<double>(shoulder)) / static_cast<double>(shoulder_w));
+    const double span = static_cast<double>(shoulder) - static_cast<double>(toe);
+    return static_cast<float>(static_cast<double>(gamma) * std::clamp(t - s, 0.0, span));
+}
+
+float invertSoftplusCurveNetDensity(float target_net_d, float gamma, float toe, float toe_w,
+                                    float shoulder, float shoulder_w) noexcept
+{
+    double lo = static_cast<double>(toe) - 6.0;
+    double hi = static_cast<double>(shoulder) + 6.0;
+    for (int it = 0; it < 48; ++it) {
+        const double mid = 0.5 * (lo + hi);
+        if (evalSoftplusCurveNetDensity(static_cast<float>(mid), gamma, toe, toe_w, shoulder, shoulder_w) < target_net_d) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return static_cast<float>(0.5 * (lo + hi));
+}
+
+float evalLabScanCurveNetDensity(float log_h) noexcept {
+    return evalSoftplusCurveNetDensity(log_h, 3.0f, -1.0f, 0.3f, 0.2f, 0.3f);
+}
+
+float labScanCurveMidpoint() noexcept {
+    static const float mid = invertSoftplusCurveNetDensity(0.744f, 3.0f, -1.0f, 0.3f, 0.2f, 0.3f);
+    return mid;
+}
+
+float evalTelecineCurveNetDensity(float log_h) noexcept {
+    return evalSoftplusCurveNetDensity(log_h, 5.7f, -1.541f, 0.16f, -1.182f, 0.12f);
+}
+
+float telecineCurveMidpoint() noexcept {
+    static const float mid = invertSoftplusCurveNetDensity(0.744f, 5.7f, -1.541f, 0.16f, -1.182f, 0.12f);
+    return mid;
+}
+
+std::array<float, 3> computeLabScanReferenceCastOffset(const std::array<double, 3>& mid_energy,
+                                                       bool is_monochrome) noexcept
+{
+    if (is_monochrome) return {0.0f, 0.0f, 0.0f};
+    const double eG = std::max(mid_energy[1], 1e-12);
+    double red  = std::log10(std::max(mid_energy[0], 1e-12) / eG) - static_cast<double>(kLabScanReferenceMidRatio[0]);
+    double blue = std::log10(std::max(mid_energy[2], 1e-12) / eG) - static_cast<double>(kLabScanReferenceMidRatio[1]);
+    const double mag = std::sqrt(red * red + blue * blue);
+    if (mag > static_cast<double>(kLabScanCastCeiling)) {
+        const double held = static_cast<double>(kLabScanCastCeiling) / mag;
+        red  *= held;
+        blue *= held;
+    }
+    return {static_cast<float>(red), 0.0f, static_cast<float>(blue)};
+}
+
+std::array<float, 3> heldToGamut(const std::array<float, 3>& rgb, float luminance) noexcept {
+    float scale = 1.0f;
+    for (int c = 0; c < 3; ++c) {
+        if (rgb[c] < 0.0f) {
+            const float denom = luminance - rgb[c];
+            if (denom > 1e-12f) scale = std::min(scale, luminance / denom);
+            else scale = 0.0f;
+        }
+    }
+    if (scale >= 1.0f) return rgb;
+    return {
+        luminance + scale * (rgb[0] - luminance),
+        luminance + scale * (rgb[1] - luminance),
+        luminance + scale * (rgb[2] - luminance)
+    };
+}
+
+std::array<float, 3> compressedToDisplayGamut(const std::array<float, 3>& rgb, float luminance) noexcept {
+    if (luminance <= 0.0f || luminance >= 1.0f) {
+        const float c = std::clamp(luminance, 0.0f, 1.0f);
+        return {c, c, c};
+    }
+    const float ch[3] = {rgb[0] - luminance, rgb[1] - luminance, rgb[2] - luminance};
+    float radius = 0.0f;
+    for (int c = 0; c < 3; ++c) {
+        const float dist = (ch[c] >= 0.0f) ? (ch[c] / (1.0f - luminance)) : (-ch[c] / luminance);
+        radius = std::max(radius, dist);
+    }
+    constexpr float kKnee = 0.9f;
+    if (radius <= kKnee) return rgb;
+    const float room = 1.0f - kKnee;
+    const float over = radius - kKnee;
+    const float compressed = kKnee + room * over / (over + room);
+    const float s = compressed / radius;
+    return {luminance + ch[0] * s, luminance + ch[1] * s, luminance + ch[2] * s};
+}
+
+std::array<float, 3> applyLabScanFinish(const std::array<float, 3>& p3,
+                                        float strength,
+                                        bool chromatic,
+                                        float floor_luma) noexcept
+{
+    const float st = std::isfinite(strength) ? std::clamp(strength, 0.0f, 1.0f) : 1.0f;
+    if (st <= 0.0f) return p3;
+
+    // Display P3 luminance weights (matching ColorScience.displayP3LuminanceWeights)
+    constexpr float kWr = 0.228974564f, kWg = 0.691738522f, kWb = 0.079286914f;
+    constexpr float kPi = 3.14159265358979323846f;
+    constexpr float kHighlightLift = 0.006f;
+    constexpr float kBlackPull     = 0.019f;
+
+    const float lum = kWr * p3[0] + kWg * p3[1] + kWb * p3[2];
+    std::array<float, 3> toned = p3;
+    if (lum > 1e-6f) {
+        const float level  = std::cbrt(lum);
+        const float upper  = std::clamp((level - 0.55f) / 0.45f, 0.0f, 1.0f);
+        const float lifted = level + st * (kHighlightLift * std::sin(kPi * upper)
+                           - kBlackPull * std::clamp(1.0f - level / 0.35f, 0.0f, 1.0f));
+        const float target = std::max(lifted, 0.0f);
+        const float gain   = (target * target * target) / lum;
+        toned = {p3[0] * gain, p3[1] * gain, p3[2] * gain};
+    }
+    if (!chromatic) return toned;
+
+    const auto srgb = linearDisplayP3ToSRGB(toned);
+    // Oklab (Ottosson 2020) on linear sRGB (signed cube root preserves wide-gamut P3 roundtrip)
+    const float l = std::cbrt(0.4122214708f * srgb[0] + 0.5363325363f * srgb[1] + 0.0514459929f * srgb[2]);
+    const float m = std::cbrt(0.2119034982f * srgb[0] + 0.6806995451f * srgb[1] + 0.1073969566f * srgb[2]);
+    const float s = std::cbrt(0.0883024619f * srgb[0] + 0.2817188376f * srgb[1] + 0.6299787005f * srgb[2]);
+    const float L = 0.2104542553f * l + 0.7936177850f * m - 0.0040720468f * s;
+    float a       = 1.9779984951f * l - 2.4285922050f * m + 0.4505937099f * s;
+    float b       = 0.0259040371f * l + 0.7827717662f * m - 0.8086757660f * s;
+
+    // Shadow near-neutral cyan-blue crossover
+    const float onset = (floor_luma > 0.0f)
+        ? std::clamp(std::log2(std::max(lum, 1e-12f) / floor_luma) - 0.5f, 0.0f, 1.0f)
+        : 1.0f;
+    const float shadow = std::clamp((0.70f - L) / 0.40f, 0.0f, 1.0f)
+                       * std::clamp((L - 0.04f) / 0.16f, 0.0f, 1.0f) * onset;
+    const float sat     = std::sqrt(a * a + b * b) / std::max(L, 1e-3f);
+    const float neutral = L * std::exp(-sat / 0.1f);
+    a += st * neutral * shadow * (-0.045f);
+    b += st * neutral * shadow * (-0.033f);
+
+    // Three broad Oklab hue corrections (matching LabScanFinish.corrections)
+    struct HueCorr { float hue, width, chroma, turn; };
+    static constexpr HueCorr kCorrs[3] = {
+        { 45.0f, 35.0f, 0.97f,  2.3f},
+        {135.0f, 35.0f, 0.89f,  5.5f},
+        {240.0f, 35.0f, 1.05f, -6.4f},
+    };
+    float chroma = std::sqrt(a * a + b * b);
+    float hue    = std::atan2(b, a) * (180.0f / kPi);
+    float gain   = 1.0f;
+    float turn   = 0.0f;
+    for (const auto& c : kCorrs) {
+        float dist = std::fmod(hue - c.hue, 360.0f);
+        if (dist > 180.0f) dist -= 360.0f;
+        if (dist < -180.0f) dist += 360.0f;
+        const float w = std::exp(-0.5f * (dist / c.width) * (dist / c.width));
+        gain *= 1.0f + st * (c.chroma - 1.0f) * w;
+        turn += st * c.turn * w;
+    }
+    const float satFade = std::clamp((chroma - 0.08f) / (0.20f - 0.08f), 0.0f, 1.0f);
+    const float fade = std::clamp(L / 0.25f, 0.0f, 1.0f)
+                     * std::clamp((1.0f - L) / 0.08f, 0.0f, 1.0f)
+                     * (1.0f - satFade * satFade * (3.0f - 2.0f * satFade));
+    chroma *= 1.0f + (gain - 1.0f) * fade;
+    hue    += turn * fade;
+    const float rad = hue * (kPi / 180.0f);
+    a = chroma * std::cos(rad);
+    b = chroma * std::sin(rad);
+
+    const float lo = L + 0.3963377774f * a + 0.2158037573f * b;
+    const float mo = L - 0.1055613458f * a - 0.0638541728f * b;
+    const float so = L - 0.0894841775f * a - 1.2914855480f * b;
+    const float l3 = lo * lo * lo;
+    const float m3 = mo * mo * mo;
+    const float s3 = so * so * so;
+    const std::array<float, 3> outSrgb = {
+         4.0767416621f * l3 - 3.3077115913f * m3 + 0.2309699292f * s3,
+        -1.2684380046f * l3 + 2.6097574011f * m3 - 0.3413193965f * s3,
+        -0.0041960863f * l3 - 0.7034186147f * m3 + 1.7076147010f * s3
+    };
+    return linearSRGBToDisplayP3(outSrgb);
+}
+
+std::array<float, 3> linearDisplayP3ToSRGB(const std::array<float, 3>& p3) noexcept {
+    return {
+         1.22494018f  * p3[0] - 0.224940176f * p3[1],
+        -0.042056955f * p3[0] + 1.04205695f  * p3[1],
+        -0.019637555f * p3[0] - 0.078636046f * p3[1] + 1.09827360f * p3[2]
+    };
+}
+
+std::array<float, 3> linearSRGBToDisplayP3(const std::array<float, 3>& srgb) noexcept {
+    return {
+        0.822461969f * srgb[0] + 0.177538031f * srgb[1],
+        0.033194199f * srgb[0] + 0.966805801f * srgb[1],
+        0.017082631f * srgb[0] + 0.072397441f * srgb[1] + 0.910519929f * srgb[2]
+    };
+}
+
+std::array<float, 3> linearRec2020ToDisplayP3(const std::array<float, 3>& r2020) noexcept {
+    return {
+         1.343578253f * r2020[0] - 0.282179671f * r2020[1] - 0.061398582f * r2020[2],
+        -0.065297453f * r2020[0] + 1.075787916f * r2020[1] - 0.010490463f * r2020[2],
+         0.002821787f * r2020[0] - 0.019598495f * r2020[1] + 1.016776707f * r2020[2]
+    };
+}
+
+std::array<float, 3> linearDisplayP3ToRec2020(const std::array<float, 3>& p3) noexcept {
+    return {
+         0.753833034f * p3[0] + 0.198597369f * p3[1] + 0.047569597f * p3[2],
+         0.045743849f * p3[0] + 0.941777220f * p3[1] + 0.012478931f * p3[2],
+        -0.001210340f * p3[0] + 0.017601717f * p3[1] + 0.983608623f * p3[2]
+    };
+}
+
 std::array<double, 3> rec2020ToXYZ(const std::array<double, 3>& rgb) noexcept {
     return {
         0.6369580483 * rgb[0] + 0.1446169036 * rgb[1] + 0.1688809752 * rgb[2],
@@ -605,6 +927,22 @@ std::array<double, 3> xyzToRec2020(const std::array<double, 3>& xyz) noexcept {
          1.7166511880 * xyz[0] - 0.3556707838 * xyz[1] - 0.2533662814 * xyz[2],
         -0.6666843518 * xyz[0] + 1.6164812366 * xyz[1] + 0.0157685458 * xyz[2],
          0.0176398574 * xyz[0] - 0.0427706133 * xyz[1] + 0.9421031212 * xyz[2]
+    };
+}
+
+std::array<double, 3> xyzToDisplayP3(const std::array<double, 3>& xyz) noexcept {
+    return {
+         2.4934969119414250 * xyz[0] - 0.9313836179191239 * xyz[1] - 0.4027107844507168 * xyz[2],
+        -0.8294889695615747 * xyz[0] + 1.7626640603183463 * xyz[1] + 0.0236246858419436 * xyz[2],
+         0.0358458302437845 * xyz[0] - 0.0761723892680418 * xyz[1] + 0.9568845240076872 * xyz[2]
+    };
+}
+
+std::array<double, 3> displayP3ToXYZ(const std::array<double, 3>& rgb) noexcept {
+    return {
+        0.4865709486482162 * rgb[0] + 0.2656676931690931 * rgb[1] + 0.1982172852343625 * rgb[2],
+        0.2289745640697488 * rgb[0] + 0.6917385218365064 * rgb[1] + 0.0792869140937450 * rgb[2],
+        0.0000000000000000 * rgb[0] + 0.0451133818589026 * rgb[1] + 1.0439443689009760 * rgb[2]
     };
 }
 

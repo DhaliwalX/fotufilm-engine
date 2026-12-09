@@ -503,10 +503,12 @@ class NegativeScans {
 
   /// Use on Every Frame of the Roll: the shown frame's picture area on each frame of its roll
   /// that is turned as it is, a holder showing every frame of a roll in one place. The shown
-  /// frame is left as it is; the others take it in their histories.
+  /// frame is left as it is; the others take it in their histories (and closed phone-gallery roll
+  /// frames keep it in their saved edits).
   void areaOnRoll() {
     final area = pickedArea, shown = editor.active;
     if (area == null || shown == null) return;
+    final areaValue = cropJson(area);
     bool turnedAlike(Json a, Json b) =>
         ((a['rotation'] as num?) ?? 0) == ((b['rotation'] as num?) ?? 0) &&
         (a['flip'] == true) == (b['flip'] == true);
@@ -516,8 +518,23 @@ class NegativeScans {
       final h = doc.history;
       h.past.add(h.present);
       h.future.clear();
-      h.present = copyEdit(h.present)..['negative'] = {...before, 'area': cropJson(area)};
+      h.present = copyEdit(h.present)..['negative'] = {...before, 'area': areaValue};
       h.group = null;
+      editor.keptEdits.keep(doc);
+    }
+    final shownReading = ((shown.edit['negative'] as Map?)?['reading'] as num?)?.toInt() ?? 2;
+    for (final entry in _closedGalleryRollEntries) {
+      final identity = entry.identity;
+      if (identity == null) continue;
+      final start = editor.keptEdits.startingEdit(identity, entry.stock ?? shown.edit['stock'] as String?);
+      final edit = start.saved
+          ? copyEdit(start.edit)
+          : startingEdit(start.edit, {'reading': shownReading}, null);
+      final before = edit['negative'] as Json?;
+      if (before == null || !turnedAlike(edit, shown.edit)) continue;
+      edit['negative'] = {...before, 'area': areaValue};
+      editor.keptEdits.keepEdit(identity, edit);
+      editor.gallery.markEntryEdited(entry, edit);
     }
     editor.notify();
   }
@@ -667,6 +684,22 @@ class NegativeScans {
   int get rollSize =>
       rollFrames.length + editor.strip.items.where((i) => i.waiting && i.negative).length;
 
+  /// Closed phone-gallery frames on the shown frame's roll (not currently open in the strip).
+  List<GalleryEntry> get _closedGalleryRollEntries {
+    if (negative == null) return const [];
+    final entries = editor.gallery.rollEntriesOf(editor.active);
+    if (entries.isEmpty) return const [];
+    final open = rollFrames;
+    return [
+      for (final e in entries)
+        if (!open.any((d) => editor.gallery.entryOf(d) == e || d.path == editor.gallery.pathOf(e)))
+          e,
+    ];
+  }
+
+  /// Total frames on the shown frame's roll, including closed frames in the phone gallery.
+  int get rollFrameCount => negative == null ? 0 : rollFrames.length + _closedGalleryRollEntries.length;
+
   /// Measure Roll's progress, null while it is not measuring.
   RollProgress? measuring;
   bool _cancelMeasure = false;
@@ -676,18 +709,22 @@ class NegativeScans {
 
   /// Develops each frame small for what it measures, and keeps what the roll's frames share
   /// with every frame's edit: the shown one as an undoable change, the others in their
-  /// histories. `quiet` says nothing of a roll that could not be measured, which leaves each
-  /// frame on its own.
+  /// histories, and closed phone-gallery frames in their kept edits. `quiet` says nothing of a
+  /// roll that could not be measured, which leaves each frame on its own.
   Future<void> measureRoll({bool quiet = false}) async {
     final docs = rollFrames;
-    if (docs.length < 2 || measuring != null) return;
+    final closed = _closedGalleryRollEntries;
+    final total = docs.length + closed.length;
+    if (total < 2 || measuring != null) return;
     _cancelMeasure = false;
-    measuring = RollProgress(0, docs.length);
+    measuring = RollProgress(0, total);
     editor.notify();
     try {
       final measures = <Map?>[];
+      final resolvedClosed = <({GalleryEntry entry, String? identity, Json? edit})>[];
       String? failure;
-      for (final (index, doc) in docs.indexed) {
+      var done = 0;
+      for (final doc in docs) {
         if (_cancelMeasure) return;
         if (doc.edit['negative'] != null) {
           try {
@@ -697,7 +734,23 @@ class NegativeScans {
             measures.add(null);
           }
         }
-        measuring = RollProgress(index + 1, docs.length);
+        done++;
+        measuring = RollProgress(done, total);
+        editor.notify();
+      }
+      for (final entry in closed) {
+        if (_cancelMeasure) return;
+        try {
+          final measured = await _measureGalleryEntry(entry);
+          measures.add(measured.measure);
+          resolvedClosed.add((entry: entry, identity: measured.identity, edit: measured.edit));
+        } catch (e) {
+          failure ??= '${entry.name}: $e';
+          measures.add(null);
+          resolvedClosed.add((entry: entry, identity: entry.identity, edit: null));
+        }
+        done++;
+        measuring = RollProgress(done, total);
         editor.notify();
       }
       if (_cancelMeasure) return;
@@ -711,7 +764,8 @@ class NegativeScans {
                 'holder, or measure a roll with more frames.';
         return;
       }
-      _applyRoll(rollOf(docs.first.path), roll);
+      _applyRoll(rollOf(docs.isNotEmpty ? docs.first.path : editor.active?.path), roll);
+      _applyRollToGallery(resolvedClosed, roll);
     } finally {
       measuring = null;
       editor.notify();
@@ -722,12 +776,13 @@ class NegativeScans {
 
   /// What a frame measures for its roll, from a small develop of it (`negativeMeasure`): its
   /// densest end, its average, its clear film and the rises across its tonal steps.
-  Future<Map?> _measure(PhotoDocument doc) async {
-    final edit = doc.edit;
+  Future<Map?> _measure(PhotoDocument doc) => _measureHandle(doc.handle, doc.edit);
+
+  Future<Map?> _measureHandle(int handle, Json edit) async {
     final request = {
       ...renderRequest(
         catalogue: editor.catalogue,
-        handle: doc.handle,
+        handle: handle,
         edit: thumbnailEdit(edit, edit['stock'] as String?),
         stock: editor.stockById(edit['stock'] as String?),
         maxEdge: _measureEdge,
@@ -745,6 +800,31 @@ class NegativeScans {
     }
   }
 
+  /// Temporarily imports a closed gallery roll frame to measure it, then releases its engine handle.
+  Future<({Map? measure, String? identity, Json? edit})> _measureGalleryEntry(GalleryEntry entry) async {
+    final engine = _engine;
+    if (engine == null || !engine.opensPaths || !editor.gallery.hasFile(entry)) {
+      return (measure: null, identity: entry.identity, edit: null);
+    }
+    final path = editor.gallery.pathOf(entry);
+    final imported = (await engine.call('importPath', {'path': path, 'negative': true})).json;
+    final handle = (imported['handle'] as num).toInt();
+    try {
+      final identity = entry.identity ?? imported['identity'] as String?;
+      final start = editor.keptEdits.startingEdit(identity, entry.stock ?? editor.edit['stock'] as String?);
+      final edit = start.saved
+          ? start.edit
+          : startingEdit(start.edit, imported['negative'] as Json?, null);
+      if (edit['negative'] == null) {
+        return (measure: null, identity: identity, edit: edit);
+      }
+      final measure = await _measureHandle(handle, edit);
+      return (measure: measure, identity: identity, edit: edit);
+    } finally {
+      await engine.call('release', {'handle': handle});
+    }
+  }
+
   /// Sets what the roll measured, or nothing, on every frame of `roll`.
   void _applyRoll(String? roll, Json? measured) => _changeRoll(roll, (edit) {
         final before = edit['negative'] as Json;
@@ -752,9 +832,37 @@ class NegativeScans {
         return copyEdit(edit)..['negative'] = {...before, 'roll': measured};
       }, shown: true);
 
+  /// Sets `roll` (or null) on closed phone-gallery frames via their kept edits.
+  void _applyRollToGallery(
+      List<({GalleryEntry entry, String? identity, Json? edit})> entries, Json? roll) {
+    for (final item in entries) {
+      final identity = item.identity ?? item.entry.identity;
+      if (identity == null) continue;
+      Json? base = item.edit;
+      if (base == null) {
+        final start = editor.keptEdits.startingEdit(
+            identity, item.entry.stock ?? editor.edit['stock'] as String?);
+        if (!start.saved) continue;
+        base = start.edit;
+      }
+      final before = base['negative'] as Json?;
+      if (before == null) continue;
+      final updated = copyEdit(base)..['negative'] = {...before, 'roll': roll};
+      editor.keptEdits.keepEdit(identity, updated);
+      editor.gallery.markEntryEdited(item.entry, updated);
+    }
+  }
+
   /// Balance Every Frame Alone: every frame of the roll back on its own balance.
   void clearRoll() {
     if (rollFrames.isNotEmpty) _applyRoll(rollOf(editor.active?.path), null);
+    final closed = _closedGalleryRollEntries;
+    if (closed.isNotEmpty) {
+      _applyRollToGallery(
+        [for (final e in closed) (entry: e, identity: e.identity, edit: null)],
+        null,
+      );
+    }
   }
 
   /// Clear Picked Neutral: the frame back on what it is balanced on without one, its roll once

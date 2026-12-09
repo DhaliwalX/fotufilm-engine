@@ -1,0 +1,358 @@
+import Foundation
+#if canImport(FotufilmCore)
+import FotufilmCore
+#endif
+
+/// Prepares a complete, single-source Vogel GPU scanner & print descriptor plan for the browser's
+/// WebGPU renderer (`web/src/vogel-webgpu-developer.js`), matching `HostDeveloper+Vogel.swift:printScan`
+/// with zero duplicated negative-reading or receiver math in JS.
+public struct WebNegativeVogelRequest: Decodable {
+    public let profile: WebProfileRequest
+    /// Optional 3-element analytical net density returned by `vogel_scanner_unmix_point` for
+    /// `spectralUnmix.neutral`, so the builder computes the exact curve-based exposure shift and
+    /// 3x65 balance LUT on Vogel's nonlinear unmixed neutral.
+    public let unmixedNeutral: [Float]?
+
+    private enum ExtraKeys: String, CodingKey { case unmixedNeutral }
+
+    public init(from decoder: Decoder) throws {
+        profile = try WebProfileRequest(from: decoder)
+        let extra = try decoder.container(keyedBy: ExtraKeys.self)
+        unmixedNeutral = try extra.decodeIfPresent([Float].self, forKey: .unmixedNeutral)
+    }
+
+    public struct Plan: Encodable {
+        public let paper: String
+        public let isMonochrome: Bool
+        public let isCineonLog: Bool
+
+        // Scanner calibration
+        public let border: [Float]
+        public let flare: [Float]
+        public let gains: [Float]
+        public let dyePeaks: [Float]
+        public let minSample: [Float]
+        public let maxSample: [Float]
+        public let opaqueDensity: Float
+        public let balanceMaxD: Float
+        public let useNonlinearSpectral: Bool
+        public let separation: Float
+        public let unmixDensityScale: Float
+        public let customResponse: [Float]?
+        public let customUnmix: [Float]?
+        public let balanceLut: [Float]?
+        public let neutral: [Float]?
+
+        // Print / receiver stage
+        public let printExposureEV: Float
+        public let dichroicCMY: [Float]
+        public let printerLights: [Float]
+        public let printCorrection: Float
+        public let printerProfileEnabled: Bool
+        public let printerMagenta: Float
+        public let printerYellow: Float
+        public let vcMagenta: Float
+        public let vcYellow: Float
+        public let enlargerKelvin: Float
+        public let callierBlend: Float
+        public let printViewingKelvin: Float
+        public let printPreflash: Float
+        public let viewingFlare: Float
+        public let paperUseSubstrate: Bool
+        public let shadowDetail: Float
+        public let highlightDetail: Float
+        public let negativeViewingMode: UInt32
+        public let digitalReferenceStyle: UInt32
+        public let digitalPaperGrade: Float
+        public let labScanLook: Float
+        public let labScanScale: [Float]
+        public let labScanShift: [Float]
+        public let digitalBaseRead: Float
+        public let receiverBandsNm: [Float]
+        public let digitalAutoShift: [Float]
+        public let digitalHasExternalAuto: Bool
+
+        // PrintFinish gains resolved for fallback media (live tone/chroma sliders come from controls).
+        public let printFinishGains: [Float]
+    }
+
+    private static func finite(_ value: Float, fallback: Float = 0) -> Float {
+        value.isFinite ? value : fallback
+    }
+
+    private static func digitalReferenceStyle(paper: PrintPaper,
+                                              style: DigitalReferenceStyle) -> UInt32 {
+        switch paper {
+        case .cineonLog: return 4
+        case .labScan:   return 3
+        case .telecine:  return 2
+        case .screen:
+            switch style {
+            case .referenceExposure: return 1
+            case .gradedPrint:       return 2
+            case .autoLevels:        return 3
+            }
+        default: return 0
+        }
+    }
+
+    public func prepare() throws -> Data {
+        guard profile.negative != nil else {
+            throw WebProfileRequest.Failure(description: "Missing scanned negative reading.")
+        }
+        let (stock, options) = try profile.configured()
+        guard let calibration = options.scanReading else {
+            throw WebProfileRequest.Failure(description: "Missing scanned negative calibration.")
+        }
+
+        let border: [Float] = [
+            calibration.border.count > 0 ? Self.finite(calibration.border[0], fallback: 1) : 1,
+            calibration.border.count > 1 ? Self.finite(calibration.border[1], fallback: 1) : 1,
+            calibration.border.count > 2 ? Self.finite(calibration.border[2], fallback: 1) : 1,
+        ]
+        let flare: [Float] = [
+            calibration.flare.count > 0 ? Self.finite(calibration.flare[0]) : 0,
+            calibration.flare.count > 1 ? Self.finite(calibration.flare[1]) : 0,
+            calibration.flare.count > 2 ? Self.finite(calibration.flare[2]) : 0,
+        ]
+        let gains: [Float] = [
+            calibration.gains.count > 0 ? Self.finite(calibration.gains[0], fallback: 1) : 1,
+            calibration.gains.count > 1 ? Self.finite(calibration.gains[1], fallback: 1) : 1,
+            calibration.gains.count > 2 ? Self.finite(calibration.gains[2], fallback: 1) : 1,
+        ]
+        let minSample: [Float] = [
+            calibration.minimumSample.count > 0 ? Self.finite(calibration.minimumSample[0]) : 0,
+            calibration.minimumSample.count > 1 ? Self.finite(calibration.minimumSample[1]) : 0,
+            calibration.minimumSample.count > 2 ? Self.finite(calibration.minimumSample[2]) : 0,
+        ]
+        let capMax: (Float) -> Float = { v in (v.isFinite && v < 1e30) ? v : 1e30 }
+        let maxSample: [Float] = [
+            calibration.maximumSample.count > 0 ? capMax(calibration.maximumSample[0]) : 1e30,
+            calibration.maximumSample.count > 1 ? capMax(calibration.maximumSample[1]) : 1e30,
+            calibration.maximumSample.count > 2 ? capMax(calibration.maximumSample[2]) : 1e30,
+        ]
+
+        let dyePeaks: [Float] = {
+            if stock.isMonochrome { return [1, 1, 1] }
+            let dyes = stock.spectralProfile.imageDyeDensity
+            func peak(_ ch: Int) -> Float {
+                guard ch < dyes.count, let m = dyes[ch].max(), m.isFinite, m > 1e-6 else { return 1 }
+                return m
+            }
+            return [peak(0), peak(1), peak(2)]
+        }()
+
+        var customResponse: [Float]? = nil
+        var customUnmix: [Float]? = nil
+        var useNonlinearSpectral = false
+        var separation: Float = 1
+        var unmixDensityScale: Float = 1
+        var neutralOut: [Float]? = nil
+        var effectiveBalance = calibration.balance
+
+        if !stock.isMonochrome, let su = calibration.spectralUnmix,
+           su.response.count == 3, su.response.allSatisfy({ $0.count == 81 }) {
+            var flat = [Float]()
+            flat.reserveCapacity(243)
+            for row in su.response { flat.append(contentsOf: row) }
+            customResponse = flat
+            useNonlinearSpectral = true
+            separation = min(max(Self.finite(su.separation, fallback: 1), 0), 1)
+            unmixDensityScale = (su.scale.isFinite && su.scale > 0) ? su.scale : 1
+
+            if let neutral = su.neutral {
+                neutralOut = [neutral.x, neutral.y, neutral.z]
+                if let unmixed = unmixedNeutral, unmixed.count == 3, unmixed.allSatisfy(\.isFinite) {
+                    let nlRead = SIMD3<Float>(
+                        unmixed[0] * unmixDensityScale / dyePeaks[0],
+                        unmixed[1] * unmixDensityScale / dyePeaks[1],
+                        unmixed[2] * unmixDensityScale / dyePeaks[2]
+                    )
+                    let linRead = NegativeScanCrosstalk.apply(calibration.weights, neutral)
+                    let effRead = linRead + separation * (nlRead - linRead)
+                    let gainsVec = SIMD3<Float>(gains[0], gains[1], gains[2])
+                    let expShift = ApproximateNegativeScan.exposure(stock: stock, read: effRead * gainsVec)
+                    effectiveBalance = ApproximateNegativeScan.balanceTable(
+                        stock: stock, gains: gainsVec, exposure: expShift)
+                }
+            }
+        } else if !stock.isMonochrome && calibration.weights.count == 3 {
+            customUnmix = [
+                calibration.weights[0].x, calibration.weights[0].y, calibration.weights[0].z,
+                calibration.weights[1].x, calibration.weights[1].y, calibration.weights[1].z,
+                calibration.weights[2].x, calibration.weights[2].y, calibration.weights[2].z,
+            ]
+        }
+
+        var balanceLut: [Float]? = nil
+        if effectiveBalance.count == 3 && effectiveBalance.allSatisfy({ $0.count == 65 }) {
+            var flat = [Float]()
+            flat.reserveCapacity(195)
+            for row in effectiveBalance { flat.append(contentsOf: row) }
+            if flat.contains(where: { $0 != 0 }) {
+                balanceLut = flat
+            }
+        }
+
+        let paper = options.paper(for: stock)
+        let isCineonLog = (paper == .cineonLog)
+        let safeScreenEV = Self.finite(options.screenExposureEV)
+        let safeExposureEV = Self.finite(options.exposureEV)
+        let safePrintCorrection = min(max(Self.finite(options.printCorrection), -1), 1)
+        let scanEnlarged = Enlarger.illuminates(stock: stock, paper: paper)
+        let isColorPaper = scanEnlarged && !stock.isMonochrome
+        let isVcPaper = scanEnlarged && stock.isMonochrome
+        let scanPrinter = scanEnlarged ? options.printer?.normalized : nil
+        let printerLights: [Float] = [
+            Self.finite(options.printerLights.red, fallback: 25),
+            Self.finite(options.printerLights.green, fallback: 25),
+            Self.finite(options.printerLights.blue, fallback: 25),
+        ]
+        let digitalStyle = Self.digitalReferenceStyle(paper: paper, style: options.digitalReference)
+
+        var printExposureEV: Float = 0
+        var dichroicCMY: [Float] = [0, 0, 0]
+        var printerProfileEnabled = false
+        var printerMagenta: Float = 0.4
+        var printerYellow: Float = 0.5
+        var vcMagenta: Float = 0
+        var vcYellow: Float = 0
+        var labScanLook: Float = 1
+        var labScanScale: [Float] = [1, 1, 1]
+        var labScanShift: [Float] = [0, 0, 0]
+
+        if paper == .labScan && !stock.isReversal && !stock.isReflectionPrint {
+            let setup = LabScanTiming.setup(
+                for: stock,
+                sceneHighlightStops: nil,
+                sceneMedianStops: nil,
+                exposureEV: safeExposureEV,
+                scanExposure: safeScreenEV,
+                keys: options.screenCMY,
+                reexposesFilm: false)
+            labScanLook = min(max(Self.finite(options.labScanLook, fallback: 1), 0), 1)
+            labScanScale = [setup.scale.x, setup.scale.y, setup.scale.z]
+            labScanShift = [setup.print.x, setup.print.y, setup.print.z]
+        } else if let pr = scanPrinter, isColorPaper {
+            printExposureEV = safeScreenEV + pr.exposureEV
+            printerProfileEnabled = true
+            printerMagenta = pr.magenta
+            printerYellow = pr.yellow
+        } else if isColorPaper {
+            printExposureEV = safeScreenEV
+        } else {
+            printExposureEV = safeScreenEV + (scanPrinter?.exposureEV ?? 0)
+            dichroicCMY = [
+                Self.finite(options.screenCMY.x),
+                Self.finite(options.screenCMY.y),
+                Self.finite(options.screenCMY.z),
+            ]
+        }
+        if let pr = scanPrinter, isVcPaper {
+            vcMagenta = pr.magenta
+            vcYellow = pr.yellow
+        }
+
+        let enlargerKelvin = scanPrinter?.lampKelvin ?? 3200
+        let callierBlend: Float = (options.enlarger == .condenser && scanEnlarged) ? 1 : 0
+        let printViewingKelvin = options.printViewingKelvin.flatMap {
+            ($0.isFinite && $0 > 0) ? min(max($0, 1000), 25000) : nil
+        } ?? 0
+        let isPrintPaperOrFilm = scanEnlarged || PrinterLights.applies(stock: stock, paper: paper)
+        let printPreflash: Float = isPrintPaperOrFilm
+            ? min(max(Self.finite(options.printerPreflash), 0), 0.10) : 0
+        let resolvedSurface = options.printSurface.resolved(for: stock, paper: paper)
+        let viewingFlare = resolvedSurface.surfaceReflectance
+        let paperUseSubstrate = (resolvedSurface != .clean)
+        let shadowDetail = min(max(Self.finite(options.shadowDetail), 0), 1)
+        let highlightDetail = min(max(Self.finite(options.highlightDetail), 0), 1)
+        let negativeViewingMode: UInt32 = (paper == .negative)
+            ? ((options.negativeViewing ?? .lightBox) == .scanner ? 2 : 1)
+            : 0
+        let digitalPaperGrade: Float = (digitalStyle == 0)
+            ? max(0.25, Self.finite(options.screenGrade, fallback: 2) / 2)
+            : min(max(Self.finite(options.screenGrade, fallback: 2), 0), 5)
+
+        var digitalBaseRead: Float = 0
+        var receiverBandsNm: [Float] = [0, 0, 0]
+        var digitalAutoShift: [Float] = [0, 0, 0]
+        var digitalHasExternalAuto = false
+
+        if paper == .screen && !stock.isReversal && !stock.isReflectionPrint {
+            if stock.isMonochrome {
+                let dMin = stock.curves.map(\.dMin).reduce(0, +) / Float(max(stock.curves.count, 1))
+                let mid = stock.curves.map { $0.density(logExposure: 0) }.reduce(0, +)
+                    / Float(max(stock.curves.count, 1))
+                digitalBaseRead = max(mid - dMin, 0.05)
+            } else if stock.curves.count >= 2 {
+                digitalBaseRead = max(stock.curves[1].density(logExposure: 0) - stock.curves[1].dMin, 0.05)
+                let clampedBands = options.receiverBands.clamped
+                if clampedBands != .paper {
+                    receiverBandsNm = [clampedBands.red, clampedBands.green, clampedBands.blue]
+                }
+            }
+            if options.digitalReference == .autoLevels {
+                let lv = DigitalReferenceStyle.autoLevels.receiverLevels(
+                    for: stock,
+                    sceneHighlightStops: options.sceneHighlightStops,
+                    exposureEV: safeExposureEV)
+                digitalAutoShift = [lv.shift, lv.shift, lv.shift]
+                digitalHasExternalAuto = true
+            }
+        }
+
+        let plan = Plan(
+            paper: paper.rawValue,
+            isMonochrome: stock.isMonochrome,
+            isCineonLog: isCineonLog,
+            border: border,
+            flare: flare,
+            gains: gains,
+            dyePeaks: dyePeaks,
+            minSample: minSample,
+            maxSample: maxSample,
+            opaqueDensity: ApproximateNegativeScan.opaqueDensity,
+            balanceMaxD: ApproximateNegativeScan.balanceRange.upperBound,
+            useNonlinearSpectral: useNonlinearSpectral,
+            separation: separation,
+            unmixDensityScale: unmixDensityScale,
+            customResponse: customResponse,
+            customUnmix: customUnmix,
+            balanceLut: balanceLut,
+            neutral: neutralOut,
+            printExposureEV: printExposureEV,
+            dichroicCMY: dichroicCMY,
+            printerLights: printerLights,
+            printCorrection: safePrintCorrection,
+            printerProfileEnabled: printerProfileEnabled,
+            printerMagenta: printerMagenta,
+            printerYellow: printerYellow,
+            vcMagenta: vcMagenta,
+            vcYellow: vcYellow,
+            enlargerKelvin: enlargerKelvin,
+            callierBlend: callierBlend,
+            printViewingKelvin: printViewingKelvin,
+            printPreflash: printPreflash,
+            viewingFlare: viewingFlare,
+            paperUseSubstrate: paperUseSubstrate,
+            shadowDetail: shadowDetail,
+            highlightDetail: highlightDetail,
+            negativeViewingMode: negativeViewingMode,
+            digitalReferenceStyle: digitalStyle,
+            digitalPaperGrade: digitalPaperGrade,
+            labScanLook: labScanLook,
+            labScanScale: labScanScale,
+            labScanShift: labScanShift,
+            digitalBaseRead: digitalBaseRead,
+            receiverBandsNm: receiverBandsNm,
+            digitalAutoShift: digitalAutoShift,
+            digitalHasExternalAuto: digitalHasExternalAuto,
+            printFinishGains: [
+                Self.finite(options.printFinish.gains.x, fallback: 1),
+                Self.finite(options.printFinish.gains.y, fallback: 1),
+                Self.finite(options.printFinish.gains.z, fallback: 1),
+            ]
+        )
+        return try JSONEncoder().encode(plan)
+    }
+}

@@ -38,6 +38,8 @@ enum class SessionMediumKind : uint8_t {
     TransmissionPrint    = 2,
     ReflectionPaperColor = 3,
     ReflectionPaperVC    = 4,
+    LabScan              = 5,
+    Telecine             = 6,
 };
 
 struct UnifiedGraphConfig {
@@ -53,6 +55,7 @@ struct UnifiedGraphConfig {
     print::ReflectionPaperColorConfig paper_color{};
     print::ReflectionPaperVcConfig    paper_vc{};
     std::vector<print::VcEnlargerPassConfig> vc_passes{};
+    print::ScanPrintConfig            scan_print{};
 
     bool                         auto_expose = false; // Uses OutputSolvers::solveAutoExposure on canonical proxy FilmStats
     bool                         force_proxy_stats = false; // Always compute canonical proxy FilmStats (e.g. RollSession analysis)
@@ -235,6 +238,7 @@ struct StreamConfig {
     graph::DigitalOutputControls      digital_output{};
     print::TransmissionPrintConfig    transmission_print{};
     print::ReflectionPaperColorConfig paper_color{};
+    print::ScanPrintConfig            scan_print{};
     graph::OutputGradeControls        output_grade{};
     graph::DisplayControls            display{};
 
@@ -378,6 +382,13 @@ private:
     bool                       prepared_norm_clear_base_ = true;
     bool                       prepared_adapt_d65_ = true;
     bool                       prepared_adapt_midgrey_ = false;
+    uint32_t                   prepared_neg_view_mode_ = 0u;
+    bool                       prepared_paper_substrate_ = false;
+    float                      prepared_surface_refl_ = 0.0f;
+    bool                       prepared_printer_profile_ = false;
+    float                      prepared_printer_magenta_ = 0.4f;
+    float                      prepared_printer_yellow_ = 0.5f;
+    std::array<float, 3>       prepared_printer_lights_{25.0f, 25.0f, 25.0f};
     graph::DigitalReferenceStyle prepared_digital_style_ = graph::DigitalReferenceStyle::Legacy;
     float                      prepared_callier_blend_ = 0.0f;
     std::array<float, 3>       prepared_curve_logh_shift_{0.0f, 0.0f, 0.0f};
@@ -385,6 +396,11 @@ private:
     float                      prepared_print_correction_ = 0.0f;
     bool                       prepared_print_pos_working_ = false;
     float                      prepared_paper_mid_logh_ = 0.0f;
+    float                      prepared_lab_scan_look_ = 1.0f;
+    std::array<float, 3>       prepared_lab_scan_scale_{1.0f, 1.0f, 1.0f};
+    float                      prepared_scan_curve_range_ = 3.6f;
+    std::array<float, 3>       prepared_receiver_bands_{0.0f, 0.0f, 0.0f};
+    graph::ScreenShadowToeTable prepared_shadow_toe_{};
     bool                       is_mono_ = false;
     uint64_t                   prepared_grain_key_ = 0;
     std::optional<grain::PitchGrainAtlas> prepared_grain_atlas_{};

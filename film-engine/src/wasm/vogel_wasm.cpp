@@ -210,7 +210,57 @@ enum ParamSlot : uint32_t {
     SLOT_SCENE_VIBRANCE = 103,
     SLOT_VC_MAGENTA = 104,
     SLOT_VC_YELLOW = 105,
-    SLOT_COUNT = 106,
+    SLOT_LEGACY_COUNT = 106,
+    SLOT_PRINTER_PROFILE_ENABLED = 106,
+    SLOT_PRINTER_MAGENTA = 107,
+    SLOT_PRINTER_YELLOW = 108,
+    SLOT_PAPER_USE_SUBSTRATE = 109,
+    SLOT_LAB_SCAN_LOOK = 110,
+    SLOT_LAB_SCAN_SCALE_R = 111,
+    SLOT_LAB_SCAN_SCALE_G = 112,
+    SLOT_LAB_SCAN_SCALE_B = 113,
+    SLOT_LAB_SCAN_SHIFT_R = 114,
+    SLOT_LAB_SCAN_SHIFT_G = 115,
+    SLOT_LAB_SCAN_SHIFT_B = 116,
+    SLOT_RECEIVER_BANDS_R = 117,
+    SLOT_RECEIVER_BANDS_G = 118,
+    SLOT_RECEIVER_BANDS_B = 119,
+    SLOT_DISPLAY_SHOULDER_KNEE = 120,
+    SLOT_V2_COUNT = 121,
+    SLOT_PRODUCER = 121,
+    SLOT_SCANNER_TIER = 122,
+    SLOT_SCANNER_ANCHOR_MODE = 123,
+    SLOT_SCANNER_CLEAR_R = 124,
+    SLOT_SCANNER_CLEAR_G = 125,
+    SLOT_SCANNER_CLEAR_B = 126,
+    SLOT_SCANNER_FLARE_R = 127,
+    SLOT_SCANNER_FLARE_G = 128,
+    SLOT_SCANNER_FLARE_B = 129,
+    SLOT_SCANNER_SEPARATION = 130,
+    SLOT_SCANNER_FORCE_LINEAR = 131,
+    SLOT_SCANNER_UNIFORM_SEP = 132,
+    SLOT_SCANNER_UNMIX_SCALE = 133,
+    SLOT_SCANNER_GAINS_R = 134,
+    SLOT_SCANNER_GAINS_G = 135,
+    SLOT_SCANNER_GAINS_B = 136,
+    SLOT_SCANNER_PEAKS_R = 137,
+    SLOT_SCANNER_PEAKS_G = 138,
+    SLOT_SCANNER_PEAKS_B = 139,
+    SLOT_SCANNER_BALANCE_MAX_D = 140,
+    SLOT_SCANNER_USE_BOUNDS = 141,
+    SLOT_SCANNER_MIN_R = 142,
+    SLOT_SCANNER_MIN_G = 143,
+    SLOT_SCANNER_MIN_B = 144,
+    SLOT_SCANNER_MAX_R = 145,
+    SLOT_SCANNER_MAX_G = 146,
+    SLOT_SCANNER_MAX_B = 147,
+    SLOT_SCANNER_OPAQUE_D = 148,
+    SLOT_DIGITAL_BASE_READ = 149,
+    SLOT_DIGITAL_AUTO_SHIFT_R = 150,
+    SLOT_DIGITAL_AUTO_SHIFT_G = 151,
+    SLOT_DIGITAL_AUTO_SHIFT_B = 152,
+    SLOT_DIGITAL_HAS_EXT_AUTO = 153,
+    SLOT_COUNT = 154,
 };
 
 struct VogelWasmEngine {
@@ -232,6 +282,9 @@ struct VogelWasmEngine {
     ff_graph_desc_t desc{};
     std::string stock_id;
     std::string print_or_paper_id;
+    std::vector<float> scanner_resp;
+    std::vector<float> scanner_unmix;
+    std::vector<float> scanner_balance;
 
     std::vector<uint16_t> f16_scratch;
 
@@ -475,6 +528,59 @@ void vogel_desc_reset(void* handle) {
     ff_graph_desc_init_default(&eng->desc);
     eng->stock_id.clear();
     eng->print_or_paper_id.clear();
+    eng->scanner_resp.clear();
+    eng->scanner_unmix.clear();
+    eng->scanner_balance.clear();
+}
+
+EMSCRIPTEN_KEEPALIVE
+void vogel_desc_set_scanner_arrays(void* handle,
+                                   const float* resp243, int has_resp,
+                                   const float* unmix9, int has_unmix,
+                                   const float* bal195, int has_bal) {
+    auto* eng = static_cast<VogelWasmEngine*>(handle);
+    if (!eng) return;
+    if (has_resp && resp243) {
+        eng->scanner_resp.assign(resp243, resp243 + 243u);
+        eng->desc.scanner_custom_response_3x81 = eng->scanner_resp.data();
+    } else {
+        eng->scanner_resp.clear();
+        eng->desc.scanner_custom_response_3x81 = nullptr;
+    }
+    if (has_unmix && unmix9) {
+        eng->scanner_unmix.assign(unmix9, unmix9 + 9u);
+        eng->desc.scanner_custom_unmix_3x3 = eng->scanner_unmix.data();
+    } else {
+        eng->scanner_unmix.clear();
+        eng->desc.scanner_custom_unmix_3x3 = nullptr;
+    }
+    if (has_bal && bal195) {
+        eng->scanner_balance.assign(bal195, bal195 + 195u);
+        eng->desc.scanner_balance_lut_3x65 = eng->scanner_balance.data();
+    } else {
+        eng->scanner_balance.clear();
+        eng->desc.scanner_balance_lut_3x65 = nullptr;
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE
+int vogel_scanner_unmix_point(void* handle,
+                              const char* stock_id,
+                              const float* resp243,
+                              const float* raw_neutral3,
+                              float* out_anal3) {
+    vogel_js_clear_gpu_error();
+    g_wasm_error.clear();
+    auto* eng = static_cast<VogelWasmEngine*>(handle);
+    if (!eng || !eng->ctx || !stock_id || !resp243 || !raw_neutral3 || !out_anal3) {
+        g_wasm_error = "vogel_scanner_unmix_point: invalid arguments";
+        return 0;
+    }
+    if (ff_scanner_unmix_point(eng->ctx, stock_id, resp243, raw_neutral3, out_anal3) != FF_OK) {
+        captureError("ff_scanner_unmix_point failed");
+        return 0;
+    }
+    return 1;
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -490,7 +596,7 @@ void vogel_desc_set_strings(void* handle, const char* stock_id, const char* prin
 EMSCRIPTEN_KEEPALIVE
 void vogel_desc_apply_slots(void* handle, const double* s, uint32_t count) {
     auto* eng = static_cast<VogelWasmEngine*>(handle);
-    if (!eng || !s || count < SLOT_COUNT) return;
+    if (!eng || !s || count < SLOT_LEGACY_COUNT) return;
     auto& d = eng->desc;
     auto f = [&](uint32_t i) -> float { return static_cast<float>(s[i]); };
     auto u = [&](uint32_t i) -> uint32_t { return static_cast<uint32_t>(std::max(0.0, s[i])); };
@@ -602,6 +708,58 @@ void vogel_desc_apply_slots(void* handle, const double* s, uint32_t count) {
     d.scene_vibrance              = f(SLOT_SCENE_VIBRANCE);
     d.vc_magenta                  = f(SLOT_VC_MAGENTA);
     d.vc_yellow                   = f(SLOT_VC_YELLOW);
+    if (count >= SLOT_V2_COUNT) {
+        d.printer_profile_enabled = b(SLOT_PRINTER_PROFILE_ENABLED);
+        d.printer_magenta         = f(SLOT_PRINTER_MAGENTA);
+        d.printer_yellow          = f(SLOT_PRINTER_YELLOW);
+        d.paper_use_substrate     = b(SLOT_PAPER_USE_SUBSTRATE);
+        d.lab_scan_look           = f(SLOT_LAB_SCAN_LOOK);
+        d.lab_scan_scale[0]       = f(SLOT_LAB_SCAN_SCALE_R);
+        d.lab_scan_scale[1]       = f(SLOT_LAB_SCAN_SCALE_G);
+        d.lab_scan_scale[2]       = f(SLOT_LAB_SCAN_SCALE_B);
+        d.lab_scan_shift[0]       = f(SLOT_LAB_SCAN_SHIFT_R);
+        d.lab_scan_shift[1]       = f(SLOT_LAB_SCAN_SHIFT_G);
+        d.lab_scan_shift[2]       = f(SLOT_LAB_SCAN_SHIFT_B);
+        d.receiver_bands_nm[0]    = f(SLOT_RECEIVER_BANDS_R);
+        d.receiver_bands_nm[1]    = f(SLOT_RECEIVER_BANDS_G);
+        d.receiver_bands_nm[2]    = f(SLOT_RECEIVER_BANDS_B);
+        d.display_shoulder_knee   = f(SLOT_DISPLAY_SHOULDER_KNEE);
+    }
+    if (count >= SLOT_COUNT) {
+        d.producer                    = static_cast<ff_producer_kind_t>(u(SLOT_PRODUCER));
+        d.scanner_tier                = u(SLOT_SCANNER_TIER);
+        d.scanner_anchor_mode         = u(SLOT_SCANNER_ANCHOR_MODE);
+        d.scanner_clear_base_rgb[0]   = f(SLOT_SCANNER_CLEAR_R);
+        d.scanner_clear_base_rgb[1]   = f(SLOT_SCANNER_CLEAR_G);
+        d.scanner_clear_base_rgb[2]   = f(SLOT_SCANNER_CLEAR_B);
+        d.scanner_stray_light_rgb[0]  = f(SLOT_SCANNER_FLARE_R);
+        d.scanner_stray_light_rgb[1]  = f(SLOT_SCANNER_FLARE_G);
+        d.scanner_stray_light_rgb[2]  = f(SLOT_SCANNER_FLARE_B);
+        d.scanner_color_separation    = f(SLOT_SCANNER_SEPARATION);
+        d.scanner_force_linear        = b(SLOT_SCANNER_FORCE_LINEAR);
+        d.scanner_uniform_separation  = b(SLOT_SCANNER_UNIFORM_SEP);
+        d.scanner_unmix_density_scale = f(SLOT_SCANNER_UNMIX_SCALE);
+        d.scanner_record_gains[0]     = f(SLOT_SCANNER_GAINS_R);
+        d.scanner_record_gains[1]     = f(SLOT_SCANNER_GAINS_G);
+        d.scanner_record_gains[2]     = f(SLOT_SCANNER_GAINS_B);
+        d.scanner_dye_peaks[0]        = f(SLOT_SCANNER_PEAKS_R);
+        d.scanner_dye_peaks[1]        = f(SLOT_SCANNER_PEAKS_G);
+        d.scanner_dye_peaks[2]        = f(SLOT_SCANNER_PEAKS_B);
+        d.scanner_balance_max_d       = f(SLOT_SCANNER_BALANCE_MAX_D);
+        d.scanner_use_sample_bounds   = b(SLOT_SCANNER_USE_BOUNDS);
+        d.scanner_min_sample_rgb[0]   = f(SLOT_SCANNER_MIN_R);
+        d.scanner_min_sample_rgb[1]   = f(SLOT_SCANNER_MIN_G);
+        d.scanner_min_sample_rgb[2]   = f(SLOT_SCANNER_MIN_B);
+        d.scanner_max_sample_rgb[0]   = f(SLOT_SCANNER_MAX_R);
+        d.scanner_max_sample_rgb[1]   = f(SLOT_SCANNER_MAX_G);
+        d.scanner_max_sample_rgb[2]   = f(SLOT_SCANNER_MAX_B);
+        d.scanner_opaque_density      = f(SLOT_SCANNER_OPAQUE_D);
+        d.digital_base_read           = f(SLOT_DIGITAL_BASE_READ);
+        d.digital_auto_shift[0]       = f(SLOT_DIGITAL_AUTO_SHIFT_R);
+        d.digital_auto_shift[1]       = f(SLOT_DIGITAL_AUTO_SHIFT_G);
+        d.digital_auto_shift[2]       = f(SLOT_DIGITAL_AUTO_SHIFT_B);
+        d.digital_has_external_auto   = b(SLOT_DIGITAL_HAS_EXT_AUTO);
+    }
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -617,7 +775,8 @@ int vogel_render_still(void* handle,
     }
 
     const bool is16 = (bit_depth == 16u);
-    const ff_pixel_format_t fmt = is16 ? FF_FMT_RGBA16_FLOAT : FF_FMT_RGBA8_UNORM;
+    const bool is32f = (bit_depth == 32u);
+    const ff_pixel_format_t fmt = (is16 || is32f) ? FF_FMT_RGBA16_FLOAT : FF_FMT_RGBA8_UNORM;
     if (!eng->ensureOutputSurface(roi_w, roi_h, fmt)) return 0;
 
     ff_roi_rect_t roi{roi_x, roi_y, roi_w, roi_h};
@@ -631,7 +790,7 @@ int vogel_render_still(void* handle,
         return 0;
     }
 
-    if (!is16) {
+    if (!is16 && !is32f) {
         ff_host_buffer_view_t hv{};
         hv.data = out_ptr;
         hv.width = roi_w;
@@ -657,10 +816,17 @@ int vogel_render_still(void* handle,
         captureError("ff_surface_readback_host(rgba16f) failed");
         return 0;
     }
-    auto* dst16 = reinterpret_cast<uint16_t*>(out_ptr);
-    for (size_t i = 0; i < nVals; ++i) {
-        const float v = std::clamp(float16ToFloat32(eng->f16_scratch[i]), 0.0f, 1.0f);
-        dst16[i] = static_cast<uint16_t>(std::lround(v * 65535.0f));
+    if (is32f) {
+        auto* dst32 = reinterpret_cast<float*>(out_ptr);
+        for (size_t i = 0; i < nVals; ++i) {
+            dst32[i] = float16ToFloat32(eng->f16_scratch[i]);
+        }
+    } else {
+        auto* dst16 = reinterpret_cast<uint16_t*>(out_ptr);
+        for (size_t i = 0; i < nVals; ++i) {
+            const float v = std::clamp(float16ToFloat32(eng->f16_scratch[i]), 0.0f, 1.0f);
+            dst16[i] = static_cast<uint16_t>(std::lround(v * 65535.0f));
+        }
     }
     if (eng->f16_scratch.capacity() > 4u * 1024u * 1024u) {
         std::vector<uint16_t>().swap(eng->f16_scratch);

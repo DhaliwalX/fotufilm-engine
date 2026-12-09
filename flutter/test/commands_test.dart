@@ -3,10 +3,14 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fotufilm_flutter/app/commands.dart';
 import 'package:fotufilm_flutter/app/editor_shortcuts.dart';
+import 'package:fotufilm_flutter/engine/engine.dart';
 import 'package:fotufilm_flutter/model/catalogue.dart';
 import 'package:fotufilm_flutter/model/edit.dart';
 import 'package:fotufilm_flutter/model/editor.dart';
+import 'package:fotufilm_flutter/ui/kit/icons.dart' show IconLibrary;
 import 'package:fotufilm_flutter/ui/kit/popover.dart' show openModals;
+import 'package:fotufilm_flutter/ui/theme/theme.dart';
+import 'package:fotufilm_flutter/ui/workspace/toolbar.dart' show showMoreOptions;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -236,4 +240,97 @@ void main() {
     expect(rows.length, 20);
     expect(rows.last, ('Reset adjustment', 'Double-click slider'));
   });
+
+  testWidgets('More menu offers and toggles Show Negative for a negative stock', (tester) async {
+    await IconLibrary.load();
+    final stock = {
+      'id': 'gold200',
+      'name': 'Kodak Gold 200',
+      'defaultMedium': 'screen',
+      'media': [
+        {'id': 'screen', 'name': 'Digital Reference'},
+        {'id': 'negative', 'name': 'Negative'},
+      ],
+    };
+    await editor.loadStocks(_StockStubEngine(stock));
+    editor.chooseStock('gold200');
+    expect(editor.negatives.canShowNegativeNow, isTrue);
+    expect(editor.negatives.showNegative, isFalse);
+
+    BuildContext? anchor;
+    await tester.binding.setSurfaceSize(const Size(800, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: PaletteScope(
+          palette: Palette.light,
+          child: Overlay(initialEntries: [
+            OverlayEntry(builder: (_) => Stack(children: [
+              Positioned(
+                left: 600,
+                top: 40,
+                width: 40,
+                height: 32,
+                child: Builder(builder: (context) {
+                  anchor = context;
+                  return const SizedBox.expand();
+                }),
+              ),
+            ])),
+          ]),
+        ),
+      ),
+    );
+    showMoreOptions(anchor!, commands);
+    await tester.pumpAndSettle();
+
+    final item = find.text('Show Negative');
+    expect(item, findsOneWidget);
+    await tester.tap(item);
+    await tester.pumpAndSettle();
+    expect(editor.negatives.showNegative, isTrue);
+  });
+}
+
+class _StockStubEngine implements EngineConnection {
+  _StockStubEngine(this.stock);
+  final Map<String, dynamic> stock;
+
+  @override
+  Future<EngineReply> call(String method,
+      [Map<String, dynamic> params = const {}, Uint8List? payload]) async {
+    if (method == 'prepare') {
+      return EngineReply({
+        'stocks': [stock['id']],
+        'catalogue': [stock],
+      }, null);
+    }
+    return EngineReply(const {}, null);
+  }
+
+  @override
+  Future<EngineReply> callWithProgress(String method, Map<String, dynamic> params,
+          void Function(Map<String, dynamic> progress) onProgress) =>
+      call(method, params);
+  @override
+  Future<EngineReply> callInBackground(String method, Map<String, dynamic> params,
+          [void Function(Map<String, dynamic> progress)? onProgress]) =>
+      call(method, params);
+  @override
+  Future<EngineReply> callAside(String method, Map<String, dynamic> params) => call(method, params);
+  @override
+  void cancel() {}
+  @override
+  void cancelBackground() {}
+  @override
+  bool get exportsInBackground => false;
+  @override
+  Map<String, dynamic> get capabilities => const {};
+  @override
+  int? get address => null;
+  @override
+  bool get picturesAreDisplayP3 => true;
+  @override
+  bool get opensPaths => true;
 }

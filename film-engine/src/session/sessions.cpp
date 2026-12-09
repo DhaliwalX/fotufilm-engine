@@ -92,6 +92,7 @@ uint64_t hashUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
         h = hashPod(g.simulate.scene_shadows, h);
         h = hashPod(g.simulate.scene_saturation_offset, h);
         h = hashPod(g.simulate.scene_vibrance, h);
+        h = hashPod(g.simulate.scene_tone_key, h);
         h = hashPod(g.simulate.grain_mottle_share_override, h);
         h = hashPod(g.simulate.grain_mottle_ratio_override, h);
         h = hashPod(g.simulate.grain_size_scale, h);
@@ -143,6 +144,30 @@ uint64_t hashUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
         h = hashPod(g.scanner.color_separation, h);
         h = hashPod(g.scanner.gate_width_mm, h);
         h = hashPod(g.scanner.gate_height_mm, h);
+        h = hashPod(g.scanner.use_custom_effective_response, h);
+        if (g.scanner.use_custom_effective_response) {
+            h = hashPod(g.scanner.custom_effective_response, h);
+        }
+        h = hashPod(g.scanner.use_custom_unmix_matrix, h);
+        if (g.scanner.use_custom_unmix_matrix) {
+            h = hashPod(g.scanner.custom_unmix_matrix, h);
+        }
+        h = hashPod(g.scanner.force_linear_unmix, h);
+        h = hashPod(g.scanner.uniform_separation_blend, h);
+        h = hashPod(g.scanner.unmix_density_scale, h);
+        h = hashPod(g.scanner.record_gains, h);
+        h = hashPod(g.scanner.dye_peaks_scale, h);
+        h = hashPod(g.scanner.has_balance_lut, h);
+        if (g.scanner.has_balance_lut) {
+            h = hashPod(g.scanner.balance_max_d, h);
+            h = hashPod(g.scanner.balance_lut, h);
+        }
+        h = hashPod(g.scanner.use_sample_bounds, h);
+        if (g.scanner.use_sample_bounds) {
+            h = hashPod(g.scanner.min_sample_rgb, h);
+            h = hashPod(g.scanner.max_sample_rgb, h);
+            h = hashPod(g.scanner.opaque_density, h);
+        }
     }
     return h;
 }
@@ -154,6 +179,8 @@ SolverMediumKind toSolverMediumKind(SessionMediumKind m) noexcept {
         case SessionMediumKind::ReflectionPaperVC:    return SolverMediumKind::ReflectionPaper;
         case SessionMediumKind::DigitalOutput:        return SolverMediumKind::DigitalOutput;
         case SessionMediumKind::DirectView:           return SolverMediumKind::DirectView;
+        case SessionMediumKind::LabScan:              return SolverMediumKind::ReflectionPaper;
+        case SessionMediumKind::Telecine:             return SolverMediumKind::ReflectionPaper;
     }
     return SolverMediumKind::DirectView;
 }
@@ -470,10 +497,11 @@ GpuTextureHandle buildCanonicalProxyInput(IGpuDevice& dev,
 }
 
 Spectrum81 viewingLampForKelvin(float kelvin) noexcept {
+    if (kelvin <= 0.0f) return illuminantDaylightNorm(5003.0f);
     if (std::abs(kelvin - 6504.0f) < 5.0f || std::abs(kelvin - 6500.0f) < 5.0f) {
         return illuminantD65Norm();
     }
-    return planckianIlluminantNorm(kelvin);
+    return (kelvin >= 4000.0f) ? illuminantDaylightNorm(kelvin) : planckianIlluminantNorm(kelvin);
 }
 
 } // namespace
@@ -899,6 +927,20 @@ bool StillSession::deliverDeveloped(const DevelopedFilm& dev,
             ok = pr.ok;
             break;
         }
+        case SessionMediumKind::LabScan:
+        case SessionMediumKind::Telecine: {
+            ScanPrintConfig sc = graph.scan_print;
+            sc.is_telecine = (graph.medium == SessionMediumKind::Telecine);
+            sc.exposure_ev += solved_ev;
+            sc.match_working_white_balance = graph.simulate.match_working_white_balance;
+            sc.grade   = graph.output_grade;
+            sc.display = graph.display;
+            auto pr = ctx_.printPipeline().renderScanPrintFast(
+                dev, sc, renderTarget, graph.output_effects, effFullW, effFullH, roiX, roiY, dev_apron_x_, dev_apron_y_);
+            accum_gpu_ms += pr.gpu_ms;
+            ok = pr.ok;
+            break;
+        }
         case SessionMediumKind::ReflectionPaperVC: {
             ReflectionPaperVcConfig vc = graph.paper_vc;
             vc.grade   = graph.output_grade;
@@ -970,7 +1012,8 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
         graph.force_proxy_stats ||
         graph.auto_expose ||
         (graph.medium == SessionMediumKind::DigitalOutput &&
-         graph.digital_output.style == DigitalReferenceStyle::AutoLevels);
+         graph.digital_output.style == DigitalReferenceStyle::AutoLevels &&
+         !graph.digital_output.has_external_auto_shift);
 
     const uint64_t texKey = (input_content_hash != 0) ? 0ull : input_tex.id;
     const uint64_t proxyKey = hashUpstreamKey(texKey, input_content_hash, sd.width, sd.height, 0u, 0u, graph, false, {});
@@ -1078,6 +1121,8 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
                     return res;
                 }
                 break;
+            case SessionMediumKind::LabScan:              medDesc = "LabScan"; break;
+            case SessionMediumKind::Telecine:             medDesc = "Telecine"; break;
         }
         res.error = "deliverDeveloped failed (stock=" + activeStock + ", medium=" + medDesc +
                     ", target=" + std::to_string(td.width) + "x" + std::to_string(td.height) + ")";
@@ -1233,6 +1278,10 @@ StillRenderResult RollSession::renderFrame(const RollFrameInput& frame,
                 break;
             case SessionMediumKind::DirectView:
                 g.direct_view.exposure_gain_ev += cal_.roll_exposure_ev;
+                break;
+            case SessionMediumKind::LabScan:
+            case SessionMediumKind::Telecine:
+                g.scan_print.exposure_ev += cal_.roll_exposure_ev;
                 break;
         }
     }
@@ -1441,7 +1490,9 @@ bool StreamSession::prepare(uint32_t width,
                                                              nullptr,
                                                              adaptLad,
                                                              stock_.material->curves_are_status_a,
-                                                             adapt18);
+                                                             adapt18,
+                                                             0.0f,
+                                                             cfg.direct_view.negative_viewing_mode);
         if (!lut_print_to_xyz_.valid()) return fail("failed to build DirectView XYZ LUT");
         pin_print_to_xyz_ = SpectralLUTCache::ScopedPin(lutCache, lut_print_to_xyz_);
 
@@ -1450,6 +1501,7 @@ bool StreamSession::prepare(uint32_t width,
         prepared_norm_clear_base_  = cfg.direct_view.normalize_to_clear_base;
         prepared_adapt_d65_        = cfg.direct_view.adapt_to_d65;
         prepared_adapt_midgrey_    = cfg.direct_view.adapt_to_midgrey;
+        prepared_neg_view_mode_    = cfg.direct_view.negative_viewing_mode;
         prepared_callier_blend_    = cfg.direct_view.callier_blend;
 
         pso_deliver_ = dev.createFullscreenRenderPipeline(
@@ -1492,7 +1544,8 @@ bool StreamSession::prepare(uint32_t width,
             lut_film_to_recv_ = lutCache.getOrBuildDigitalReferenceLUT(*stock_.material,
                                                                        unpushedStock ? &(*unpushedStock) : nullptr,
                                                                        paperSens, cfg.digital_output.callier_blend,
-                                                                       applyToe);
+                                                                       applyToe, nullptr,
+                                                                       cfg.digital_output.receiver_bands_nm);
             if (!lut_film_to_recv_.valid()) return fail("failed to build DigitalReference receiver LUT");
             pin_film_to_recv_ = SpectralLUTCache::ScopedPin(lutCache, lut_film_to_recv_);
             silver_attn_ = SpectralLUTCache::computeSilverReceiverAttenuation(*stock_.material, paperSens, eqEnergy,
@@ -1516,8 +1569,13 @@ bool StreamSession::prepare(uint32_t width,
                                          d65, recvSens, cfg.digital_output.callier_blend,
                                          digital_anchor_lh_, digital_gamma_);
         }
-        prepared_digital_style_ = cfg.digital_output.style;
-        prepared_callier_blend_ = cfg.digital_output.callier_blend;
+        prepared_digital_style_  = cfg.digital_output.style;
+        prepared_callier_blend_  = cfg.digital_output.callier_blend;
+        prepared_receiver_bands_ = cfg.digital_output.receiver_bands_nm;
+        prepared_shadow_toe_     = (cfg.digital_output.style == DigitalReferenceStyle::AutoLevels &&
+                                    stock_.material->polarity == FilmPolarity::Negative)
+            ? computeScreenShadowToe(unpushedStock ? &(*unpushedStock) : &stock_)
+            : ScreenShadowToeTable{};
 
         pso_deliver_ = dev.createFullscreenRenderPipeline(
             "fullscreen_vs", "fullscreenVS",
@@ -1540,26 +1598,39 @@ bool StreamSession::prepare(uint32_t width,
         prepared_viewing_kelvin_   = cfg.transmission_print.viewing_kelvin;
         prepared_adapt_lad_        = cfg.transmission_print.adapt_to_lad_white;
         prepared_callier_blend_    = cfg.transmission_print.callier_blend;
+        prepared_printer_lights_   = cfg.transmission_print.printer_lights_rgb;
 
-        Spectrum81 printerLamp = resolveTransmissionPrinterLamp(*stock_.material, *printStock, cfg.transmission_print);
-        auto baseTiming = computeSourceToPrintTimingOffset(*stock_.material, *printStock,
-                                                           printerLamp, cfg.transmission_print.callier_blend);
+        std::array<float, 3> baseTiming{};
+        Spectrum81 printerLamp = resolveTransmissionPrinterLamp(*stock_.material, *printStock, cfg.transmission_print, &baseTiming);
         Spectrum81 viewLamp = cfg.transmission_print.use_xenon_viewing_lamp
             ? illuminantXenonProjectionNorm()
             : viewingLampForKelvin(cfg.transmission_print.viewing_kelvin);
 
+        bool useLadW = cfg.transmission_print.adapt_to_lad_white && printStock->has_lad_aim && !printStock->is_intermediate;
+        const float effPc = std::max(cfg.transmission_print.print_correction, cfg.simulate.print_correction);
+        std::array<float, 3> cScale = {1.0f, 1.0f, 1.0f};
+        if (effPc > 1e-5f) {
+            cScale = computeNeutralPrintingBalance(
+                *stock_.material, unpushed_stock_ ? &(*unpushed_stock_) : &stock_,
+                *printStock->material, printStock->hd_curves, printStock->spectral_sensitivities,
+                printerLamp, illuminantXenonProjectionNorm(), {0.0f, 0.0f, 0.0f},
+                cfg.transmission_print.callier_blend, printStock->curves_are_status_a, useLadW, effPc);
+        }
+        std::array<float, 3> effTiming = {cScale[0] * baseTiming[0], cScale[1] * baseTiming[1], cScale[2] * baseTiming[2]};
         lut_film_to_recv_ = lutCache.getOrBuildFilmToReceiverLUT(*stock_.material, printStock->spectral_sensitivities,
-                                                                 printerLamp, baseTiming, cfg.transmission_print.callier_blend);
+                                                                 printerLamp, effTiming, cfg.transmission_print.callier_blend,
+                                                                 nullptr, cScale);
         if (!lut_film_to_recv_.valid()) return fail("failed to build TransmissionPrint film-to-receiver LUT");
         pin_film_to_recv_ = SpectralLUTCache::ScopedPin(lutCache, lut_film_to_recv_);
 
-        bool useLadW = cfg.transmission_print.adapt_to_lad_white && printStock->has_lad_aim && !printStock->is_intermediate;
-        lut_print_to_xyz_ = lutCache.getOrBuildPrintToXYZLUT(*printStock->material, viewLamp, false, true, 0.0f, nullptr, useLadW);
+        lut_print_to_xyz_ = lutCache.getOrBuildPrintToXYZLUT(*printStock->material, viewLamp, false, true, 0.0f, nullptr,
+                                                             useLadW, printStock->curves_are_status_a);
         if (!lut_print_to_xyz_.valid()) return fail("failed to build TransmissionPrint XYZ LUT");
         pin_print_to_xyz_ = SpectralLUTCache::ScopedPin(lutCache, lut_print_to_xyz_);
 
         silver_attn_ = SpectralLUTCache::computeSilverReceiverAttenuation(*stock_.material, printStock->spectral_sensitivities,
                                                                           printerLamp, cfg.transmission_print.callier_blend);
+        for (int i = 0; i < 3; ++i) silver_attn_[i] *= cScale[i];
         prepared_solver_profile_ = makeSolverMediumProfile(*stock_.material, *printStock, cfg.transmission_print);
 
         auto pCurve = buildPrintCurve256(printStock->hd_curves, print_lh_min_, print_lh_max_);
@@ -1580,12 +1651,20 @@ bool StreamSession::prepare(uint32_t width,
             paper->components[0].curves.size() < 3) {
             return fail("color reflection paper '" + cfg.paper_color.paper_id + "' not found or invalid");
         }
-        auto paperMat = buildReflectionPaperMaterial(*paper);
+        const bool useSub = cfg.paper_color.use_paper_substrate || (cfg.paper_color.surface_reflectance > 0.0f);
+        const float effSurfRefl = std::clamp(cfg.paper_color.surface_reflectance, 0.0f, 0.25f);
+        const bool usePr = cfg.paper_color.use_printer_profile;
+        auto paperMat = buildReflectionPaperMaterial(*paper, useSub);
         print_mat_ = paperMat;
         prepared_paper_id_        = cfg.paper_color.paper_id;
         prepared_enlarger_kelvin_ = cfg.paper_color.enlarger_kelvin;
         prepared_viewing_kelvin_  = cfg.paper_color.viewing_kelvin;
         prepared_callier_blend_   = cfg.paper_color.callier_blend;
+        prepared_paper_substrate_ = useSub;
+        prepared_surface_refl_    = effSurfRefl;
+        prepared_printer_profile_ = usePr;
+        prepared_printer_magenta_ = cfg.paper_color.printer_magenta;
+        prepared_printer_yellow_  = cfg.paper_color.printer_yellow;
 
         std::array<Spectrum81, 3> paperSens = {
             paper->components[0].spectral_sensitivities[0],
@@ -1597,23 +1676,47 @@ bool StreamSession::prepare(uint32_t width,
             paper->components[0].curves[1],
             paper->components[0].curves[2]
         };
-        Spectrum81 enlargerLamp = planckianIlluminantNorm(cfg.paper_color.enlarger_kelvin);
+        Spectrum81 enlargerLamp = usePr
+            ? evaluatePrinterProfileSpectrum(cfg.paper_color.enlarger_kelvin, cfg.paper_color.printer_magenta, cfg.paper_color.printer_yellow)
+            : planckianIlluminantNorm(cfg.paper_color.enlarger_kelvin);
+        Spectrum81 timingLamp = usePr
+            ? evaluatePrinterProfileSpectrum(3200.0f, 0.4f, 0.5f)
+            : enlargerLamp;
         Spectrum81 viewLamp     = viewingLampForKelvin(cfg.paper_color.viewing_kelvin);
+        std::array<float, 3> srcMidLogE{0.0f, 0.0f, 0.0f};
+        std::array<float, 3> targetLogH{0.0f, 0.0f, 0.0f};
         auto ra4Timing = computeSourceToRa4TimingOffset(*stock_.material, *paperMat, paperCurves, paperSens,
-                                                        enlargerLamp, viewLamp, cfg.paper_color.callier_blend,
-                                                        paper->curves_are_status_a, &prepared_paper_mid_logh_);
+                                                        timingLamp, viewLamp, cfg.paper_color.callier_blend,
+                                                        paper->curves_are_status_a, &prepared_paper_mid_logh_,
+                                                        &srcMidLogE, &targetLogH);
+        const float effPc = std::max(cfg.paper_color.print_correction, cfg.simulate.print_correction);
+        std::array<float, 3> cScale = {1.0f, 1.0f, 1.0f};
+        if (!usePr && effPc > 1e-5f) {
+            const Spectrum81 refView = paper->curves_are_status_a ? illuminantDaylightNorm(5003.0f) : viewLamp;
+            cScale = computeNeutralPrintingBalance(
+                *stock_.material, unpushed_stock_ ? &(*unpushed_stock_) : &stock_,
+                *paperMat, paperCurves, paperSens,
+                timingLamp, refView, targetLogH, cfg.paper_color.callier_blend,
+                paper->curves_are_status_a, false, effPc);
+            for (int c = 0; c < 3; ++c) {
+                ra4Timing[c] = targetLogH[c] - cScale[c] * srcMidLogE[c];
+            }
+        }
 
         lut_film_to_recv_ = lutCache.getOrBuildFilmToReceiverLUT(*stock_.material, paperSens, enlargerLamp,
-                                                                 ra4Timing, cfg.paper_color.callier_blend);
+                                                                 ra4Timing, cfg.paper_color.callier_blend,
+                                                                 nullptr, cScale);
         if (!lut_film_to_recv_.valid()) return fail("failed to build ReflectionPaperColor film-to-receiver LUT");
         pin_film_to_recv_ = SpectralLUTCache::ScopedPin(lutCache, lut_film_to_recv_);
 
-        lut_print_to_xyz_ = lutCache.getOrBuildPrintToXYZLUT(*paperMat, viewLamp, false, true, 0.0f, nullptr, false, paper->curves_are_status_a);
+        lut_print_to_xyz_ = lutCache.getOrBuildPrintToXYZLUT(*paperMat, viewLamp, false, true, 0.0f, nullptr, false,
+                                                             paper->curves_are_status_a, false, effSurfRefl);
         if (!lut_print_to_xyz_.valid()) return fail("failed to build ReflectionPaperColor XYZ LUT");
         pin_print_to_xyz_ = SpectralLUTCache::ScopedPin(lutCache, lut_print_to_xyz_);
 
         silver_attn_ = SpectralLUTCache::computeSilverReceiverAttenuation(*stock_.material, paperSens,
                                                                           enlargerLamp, cfg.paper_color.callier_blend);
+        for (int i = 0; i < 3; ++i) silver_attn_[i] *= cScale[i];
         prepared_solver_profile_ = makeSolverMediumProfile(*paper, cfg.paper_color);
         auto pCurve = buildPrintCurve256(paperCurves, print_lh_min_, print_lh_max_);
         prepared_print_pos_working_ = (paperCurves[0].density.size() >= 2 &&
@@ -1621,6 +1724,49 @@ bool StreamSession::prepare(uint32_t width,
         buf_print_hd_ = dev.createBuffer({pCurve.size() * sizeof(Float4), BufferUsage::Storage | BufferUsage::CopyDst, "StreamRa4HD256"});
         dev.uploadBuffer(buf_print_hd_, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(pCurve.data()),
                                                                  pCurve.size() * sizeof(Float4)));
+        pso_deliver_ = dev.createFullscreenRenderPipeline(
+            "fullscreen_vs", "fullscreenVS",
+            is_mono_ ? "fused_print_display_mono_frag" : "fused_print_display_frag",
+            is_mono_ ? "fusedPrintDisplayMonoFrag"     : "fusedPrintDisplayFrag",
+            target_format, false);
+    } else if (cfg.medium == SessionMediumKind::LabScan || cfg.medium == SessionMediumKind::Telecine) {
+        ScanPrintConfig sc = cfg.scan_print;
+        sc.is_telecine = (cfg.medium == SessionMediumKind::Telecine);
+        sc.print_correction = std::max(sc.print_correction, cfg.simulate.print_correction);
+        sc.match_working_white_balance = cfg.simulate.match_working_white_balance;
+        prepared_callier_blend_    = sc.callier_blend;
+        prepared_lab_scan_look_    = sc.is_telecine ? 0.0f : std::clamp(sc.lab_scan_look, 0.0f, 1.0f);
+        prepared_lab_scan_scale_   = sc.timing_scale;
+        prepared_print_pos_working_ = false;
+        prepared_paper_mid_logh_   = 0.0f;
+
+        auto setup = resolveScanPrintSetup(*stock_.material,
+                                           unpushed_stock_ ? &(*unpushed_stock_) : &stock_,
+                                           ctx_.pack(), sc);
+        prepared_scan_curve_range_ = setup.curve_range;
+        print_lh_min_ = setup.curve_lh_min;
+        print_lh_max_ = setup.curve_lh_max;
+
+        lut_film_to_recv_ = lutCache.getOrBuildFilmToReceiverLUT(*stock_.material, setup.recv_sens, setup.lamp,
+                                                                 setup.timing_offset, sc.callier_blend, nullptr,
+                                                                 setup.contrast_scale);
+        if (!lut_film_to_recv_.valid()) return fail("failed to build ScanPrint film-to-receiver LUT");
+        pin_film_to_recv_ = SpectralLUTCache::ScopedPin(lutCache, lut_film_to_recv_);
+
+        ResolvedFilmStock calibStock = unpushed_stock_ ? *unpushed_stock_ : stock_;
+        calibStock.material = stock_.material;
+        lut_print_to_xyz_ = lutCache.getOrBuildScanCalibrationLUT(calibStock, sc.is_telecine, sc.lab_scan_look,
+                                                                  sc.callier_blend, sc.match_working_white_balance);
+        if (!lut_print_to_xyz_.valid()) return fail("failed to build ScanOutputCalibration LUT");
+        pin_print_to_xyz_ = SpectralLUTCache::ScopedPin(lutCache, lut_print_to_xyz_);
+
+        silver_attn_ = SpectralLUTCache::computeSilverReceiverAttenuation(*stock_.material, setup.recv_sens,
+                                                                          setup.lamp, sc.callier_blend);
+        for (int i = 0; i < 3; ++i) silver_attn_[i] *= setup.contrast_scale[i];
+
+        buf_print_hd_ = dev.createBuffer({setup.hd_table_256.size() * sizeof(Float4), BufferUsage::Storage | BufferUsage::CopyDst, "StreamScanHD256"});
+        dev.uploadBuffer(buf_print_hd_, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(setup.hd_table_256.data()),
+                                                                 setup.hd_table_256.size() * sizeof(Float4)));
         pso_deliver_ = dev.createFullscreenRenderPipeline(
             "fullscreen_vs", "fullscreenVS",
             is_mono_ ? "fused_print_display_mono_frag" : "fused_print_display_frag",
@@ -1823,14 +1969,18 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             cfg.direct_view.normalize_to_clear_base != prepared_norm_clear_base_ ||
             cfg.direct_view.adapt_to_d65 != prepared_adapt_d65_ ||
             cfg.direct_view.adapt_to_midgrey != prepared_adapt_midgrey_ ||
+            cfg.direct_view.negative_viewing_mode != prepared_neg_view_mode_ ||
             !nearEq(cfg.direct_view.callier_blend, prepared_callier_blend_)) {
             res.error = "stream DirectView config changed prepare-time illuminant/base normalization without re-preparing";
             return res;
         }
     } else if (prepared_medium_ == SessionMediumKind::DigitalOutput) {
         if (!nearEq(cfg.digital_output.callier_blend, prepared_callier_blend_) ||
-            cfg.digital_output.style != prepared_digital_style_) {
-            res.error = "stream DigitalOutput callier_blend or digital style changed without re-preparing";
+            cfg.digital_output.style != prepared_digital_style_ ||
+            !nearEq(cfg.digital_output.receiver_bands_nm[0], prepared_receiver_bands_[0]) ||
+            !nearEq(cfg.digital_output.receiver_bands_nm[1], prepared_receiver_bands_[1]) ||
+            !nearEq(cfg.digital_output.receiver_bands_nm[2], prepared_receiver_bands_[2])) {
+            res.error = "stream DigitalOutput callier_blend, digital style, or receiver bands changed without re-preparing";
             return res;
         }
     } else if (prepared_medium_ == SessionMediumKind::TransmissionPrint) {
@@ -1849,11 +1999,28 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             return res;
         }
     } else if (prepared_medium_ == SessionMediumKind::ReflectionPaperColor) {
+        const bool curSub = cfg.paper_color.use_paper_substrate || (cfg.paper_color.surface_reflectance > 0.0f);
         if (cfg.paper_color.paper_id != prepared_paper_id_ ||
             !nearEq(cfg.paper_color.enlarger_kelvin, prepared_enlarger_kelvin_) ||
             !nearEq(cfg.paper_color.viewing_kelvin, prepared_viewing_kelvin_) ||
-            !nearEq(cfg.paper_color.callier_blend, prepared_callier_blend_)) {
+            !nearEq(cfg.paper_color.callier_blend, prepared_callier_blend_) ||
+            curSub != prepared_paper_substrate_ ||
+            !nearEq(std::clamp(cfg.paper_color.surface_reflectance, 0.0f, 0.25f), prepared_surface_refl_) ||
+            cfg.paper_color.use_printer_profile != prepared_printer_profile_ ||
+            (prepared_printer_profile_ && (!nearEq(cfg.paper_color.printer_magenta, prepared_printer_magenta_) ||
+                                           !nearEq(cfg.paper_color.printer_yellow, prepared_printer_yellow_)))) {
             res.error = "stream ReflectionPaperColor config changed prepare-time paper/lamp without re-preparing";
+            return res;
+        }
+    } else if (prepared_medium_ == SessionMediumKind::LabScan || prepared_medium_ == SessionMediumKind::Telecine) {
+        const float curLook = (prepared_medium_ == SessionMediumKind::Telecine)
+            ? 0.0f : std::clamp(cfg.scan_print.lab_scan_look, 0.0f, 1.0f);
+        if (!nearEq(cfg.scan_print.callier_blend, prepared_callier_blend_) ||
+            !nearEq(curLook, prepared_lab_scan_look_) ||
+            !nearEq(cfg.scan_print.timing_scale[0], prepared_lab_scan_scale_[0]) ||
+            !nearEq(cfg.scan_print.timing_scale[1], prepared_lab_scan_scale_[1]) ||
+            !nearEq(cfg.scan_print.timing_scale[2], prepared_lab_scan_scale_[2])) {
+            res.error = "stream LabScan/Telecine config changed prepare-time calibration/timing scale without re-preparing";
             return res;
         }
     }
@@ -1891,6 +2058,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     for (int i = 0; i < 4; ++i) up.gate_rect[i] = cfg.simulate.gate_rect_px[i];
     up.gate_geom[0]    = cfg.simulate.gate_radius_px;
     up.gate_geom[1]    = std::max(cfg.simulate.gate_corner_px, 0.0f);
+    up.gate_geom[2]    = cfg.simulate.scene_tone_key;
     up.scene_creative[0] = std::clamp(cfg.simulate.scene_highlights, -1.0f, 1.0f);
     up.scene_creative[1] = std::clamp(cfg.simulate.scene_shadows, -1.0f, 1.0f);
     up.scene_creative[2] = std::clamp(cfg.simulate.scene_saturation_offset, -1.0f, 1.0f);
@@ -1916,6 +2084,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         for (int i = 0; i < 4; ++i) hup.gate_rect[i] = up.gate_rect[i];
         hup.gate_geom[0]    = up.gate_geom[0];
         hup.gate_geom[1]    = up.gate_geom[1];
+        hup.gate_geom[2]    = up.gate_geom[2];
         for (int i = 0; i < 4; ++i) hup.scene_creative[i] = up.scene_creative[i];
         uploadExistingPod(dev, slot.ubo_halo_expose, hup);
     }
@@ -2143,7 +2312,10 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
                 if (!activeDigitalRefStyle) {
                     dg.balance_and_grade[c] = cfg.digital_output.cmy_balance_stops[c];
                 } else {
-                    dg.balance_and_grade[c] = cfg.digital_output.cmy_balance_stops[c] * 0.30f + activeDigitalShift[c];
+                    const float extAuto = cfg.digital_output.has_external_auto_shift
+                        ? cfg.digital_output.auto_shift_logh[c]
+                        : (cfg.digital_output.auto_shift_logh[c] + activeDigitalShift[c]);
+                    dg.balance_and_grade[c] = cfg.digital_output.cmy_balance_stops[c] * 0.30f + extAuto;
                 }
             }
             dg.d_max[3]             = is_mono_ ? 1.0f : 0.0f;
@@ -2179,6 +2351,26 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
                     dg.missing_var[i][2] = missGrainVar.var_by_density[2][i];
                 }
             }
+            if (activeDigitalRefStyle && effStyleCode != 4u) {
+                const float effBaseRead = (cfg.digital_output.base_read > 0.01f)
+                    ? cfg.digital_output.base_read
+                    : std::max(is_mono_ ? stock_.material->nominal_midgrey_d[0] : stock_.material->nominal_midgrey_d[1], 0.05f);
+                const float expShiftLogH = computeDigitalReferenceExposureShift(
+                    std::clamp(cfg.digital_output.exposure_ev, -6.0f, 6.0f),
+                    effBaseRead, cfg.digital_output.style, effGrade,
+                    prepared_shadow_toe_.valid ? &prepared_shadow_toe_ : nullptr);
+                dg.shadow_toe_params[0] = (cfg.digital_output.base_read > 0.01f) ? cfg.digital_output.base_read : 0.0f;
+                dg.shadow_toe_params[1] = expShiftLogH;
+                dg.shadow_toe_params[2] = prepared_shadow_toe_.valid ? prepared_shadow_toe_.black_read : 0.73f;
+                dg.shadow_toe_params[3] = prepared_shadow_toe_.valid ? 1.0f : 0.0f;
+                if (prepared_shadow_toe_.valid) {
+                    for (int i = 0; i < 16; ++i) {
+                        for (int c = 0; c < 4; ++c) {
+                            dg.shadow_toe_table[i][c] = prepared_shadow_toe_.table[static_cast<size_t>(i * 4 + c)];
+                        }
+                    }
+                }
+            }
             dg.grade                = makeOutputGradeGPU(cfg.output_grade);
             dg.display              = makeDisplayParamsGPU(cfg.display);
             uploadExistingPod(dev, slot.ubo_deliver, dg);
@@ -2212,9 +2404,14 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             }
             if (prepared_medium_ == SessionMediumKind::TransmissionPrint) {
                 float evLogH = (cfg.transmission_print.print_exposure_ev + activeEvOffset) * kLog10Of2;
-                fp.logh_shift[0] = (cfg.transmission_print.printer_lights_rgb[0] - 25.0f) * 0.025f + evLogH;
-                fp.logh_shift[1] = (cfg.transmission_print.printer_lights_rgb[1] - 25.0f) * 0.025f + evLogH;
-                fp.logh_shift[2] = (cfg.transmission_print.printer_lights_rgb[2] - 25.0f) * 0.025f + evLogH;
+                // Delta from prepare-time additive beam lights (keeps real-time streaming printer-light adjustments zero-rebuild!)
+                const bool beamsCarriedLights = prepared_use_additive_ && !prepared_use_custom_lamp_;
+                const float refR = beamsCarriedLights ? prepared_printer_lights_[0] : 25.0f;
+                const float refG = beamsCarriedLights ? prepared_printer_lights_[1] : 25.0f;
+                const float refB = beamsCarriedLights ? prepared_printer_lights_[2] : 25.0f;
+                fp.logh_shift[0] = (cfg.transmission_print.printer_lights_rgb[0] - refR) * 0.025f + evLogH;
+                fp.logh_shift[1] = (cfg.transmission_print.printer_lights_rgb[1] - refG) * 0.025f + evLogH;
+                fp.logh_shift[2] = (cfg.transmission_print.printer_lights_rgb[2] - refB) * 0.025f + evLogH;
                 fp.logh_shift[3] = std::max(cfg.transmission_print.preflash_linear_h, 0.0f);
                 fp.viewing_flare[0] = cfg.transmission_print.viewing_flare;
                 fp.viewing_flare[1] = std::clamp(cfg.transmission_print.shadow_detail, 0.0f, 1.0f);
@@ -2222,15 +2419,53 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
                 fp.viewing_flare[3] = prepared_print_pos_working_ ? -1.0f : 1.0f;
             } else {
                 float evLogH = (cfg.paper_color.exposure_ev + activeEvOffset) * kLog10Of2;
-                fp.logh_shift[0] = evLogH - cfg.paper_color.dichroic_cmy[0] * 0.003f;
-                fp.logh_shift[1] = evLogH - cfg.paper_color.dichroic_cmy[1] * 0.003f;
-                fp.logh_shift[2] = evLogH - cfg.paper_color.dichroic_cmy[2] * 0.003f;
+                fp.logh_shift[0] = evLogH - (prepared_printer_profile_ ? 0.0f : cfg.paper_color.dichroic_cmy[0] * 0.003f);
+                fp.logh_shift[1] = evLogH - (prepared_printer_profile_ ? 0.0f : cfg.paper_color.dichroic_cmy[1] * 0.003f);
+                fp.logh_shift[2] = evLogH - (prepared_printer_profile_ ? 0.0f : cfg.paper_color.dichroic_cmy[2] * 0.003f);
                 fp.logh_shift[3] = std::max(cfg.paper_color.preflash_linear_h, 0.0f);
-                fp.viewing_flare[0] = cfg.paper_color.viewing_flare;
+                fp.viewing_flare[0] = (prepared_surface_refl_ > 0.0f) ? 0.0f : cfg.paper_color.viewing_flare;
                 fp.viewing_flare[1] = std::clamp(cfg.paper_color.shadow_detail, 0.0f, 1.0f);
                 fp.viewing_flare[2] = std::clamp(cfg.paper_color.highlight_detail, 0.0f, 1.0f);
                 fp.viewing_flare[3] = prepared_print_pos_working_ ? -1.0f : 1.0f;
             }
+            fp.grade   = makeOutputGradeGPU(cfg.output_grade);
+            fp.display = makeDisplayParamsGPU(cfg.display);
+            uploadExistingPod(dev, slot.ubo_deliver, fp);
+        } else if (prepared_medium_ == SessionMediumKind::LabScan ||
+                   prepared_medium_ == SessionMediumKind::Telecine) {
+            const bool useGh = cfg.enable_cholesky_gh && cfg.scan_print.enable_cholesky_gh && missGrainVar.active;
+            FusedPrintParamsGPU fp{};
+            fp.width              = width_;
+            fp.height             = height_;
+            fp.lut_dim            = 33u;
+            fp.curve_n            = 256u;
+            fp.logh_min           = print_lh_min_;
+            fp.logh_max           = print_lh_max_;
+            fp.enable_cholesky_gh = useGh ? 1u : 0u;
+            fp.luma_corr_share    = missGrainVar.luma_corr_share;
+            for (int c = 0; c < 3; ++c) {
+                fp.src_d_max[c]        = stock_.material->nominal_dmax[c];
+                fp.print_d_max[c]      = prepared_scan_curve_range_;
+                fp.silver_recv_attn[c] = silver_attn_[c];
+            }
+            fp.src_d_max[3]        = 1.0f; // Direct linear Rec.2020 ScanOutputCalibration LUT
+            fp.silver_recv_attn[3] = 0.0f;
+            if (useGh) {
+                for (int i = 0; i < 16; ++i) {
+                    fp.missing_var[i][0] = missGrainVar.var_by_density[0][i];
+                    fp.missing_var[i][1] = missGrainVar.var_by_density[1][i];
+                    fp.missing_var[i][2] = missGrainVar.var_by_density[2][i];
+                }
+            }
+            const float evLogH = (cfg.scan_print.exposure_ev + activeEvOffset) * kLog10Of2;
+            for (int c = 0; c < 3; ++c) {
+                fp.logh_shift[c] = cfg.scan_print.timing_shift[c] + evLogH;
+            }
+            fp.logh_shift[3]    = 0.0f;
+            fp.viewing_flare[0] = 0.0f;
+            fp.viewing_flare[1] = std::clamp(cfg.scan_print.shadow_detail, 0.0f, 1.0f);
+            fp.viewing_flare[2] = std::clamp(cfg.scan_print.highlight_detail, 0.0f, 1.0f);
+            fp.viewing_flare[3] = 1.0f;
             fp.grade   = makeOutputGradeGPU(cfg.output_grade);
             fp.display = makeDisplayParamsGPU(cfg.display);
             uploadExistingPod(dev, slot.ubo_deliver, fp);
@@ -2239,7 +2474,8 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
 
     const bool wantsDigitalAutoLevels =
         (prepared_medium_ == SessionMediumKind::DigitalOutput &&
-         cfg.digital_output.style == DigitalReferenceStyle::AutoLevels);
+         cfg.digital_output.style == DigitalReferenceStyle::AutoLevels &&
+         !cfg.digital_output.has_external_auto_shift);
     const bool wantsAutoMeter = cfg.apply_ema_auto_exposure || wantsDigitalAutoLevels;
     const bool singleFrameMeter = wantsAutoMeter && !cfg.enable_temporal_stats;
     const bool needStatsUbo = cfg.enable_temporal_stats || wantsAutoMeter;
@@ -2357,7 +2593,9 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             TextureBinding tD[2] = {{slot.tex_dev}, {lut_film_to_recv_}};
             enc.drawFullscreenFragment(pso_deliver_, target_tex, {bD, tD, {}});
         } else if (prepared_medium_ == SessionMediumKind::TransmissionPrint ||
-                   prepared_medium_ == SessionMediumKind::ReflectionPaperColor) {
+                   prepared_medium_ == SessionMediumKind::ReflectionPaperColor ||
+                   prepared_medium_ == SessionMediumKind::LabScan ||
+                   prepared_medium_ == SessionMediumKind::Telecine) {
             BufferBinding bD[2] = {{slot.ubo_deliver, 0}, {buf_print_hd_, 0}};
             TextureBinding tD[3] = {{slot.tex_dev}, {lut_film_to_recv_}, {lut_print_to_xyz_}};
             enc.drawFullscreenFragment(pso_deliver_, target_tex, {bD, tD, {}});
