@@ -1,5 +1,6 @@
 // The library's grid: square tiles that stretch to fill the width, built only near the view, each
-// with the file's picture, its name and stars, and badges for RAW, video and edited photos.
+// with the file's picture, its name and stars, and badges for RAW, video and edited photos. A photo
+// of a negatives folder shows as it prints once its scan was read small (strip_frames.dart).
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -10,6 +11,7 @@ import 'package:flutter/widgets.dart';
 import '../../../model/editor.dart';
 import '../../../model/host_thumbnails.dart';
 import '../../../model/library_model.dart';
+import '../../../model/strip_frames.dart';
 import '../../kit/kit.dart';
 import '../../theme/theme.dart';
 import '../picture.dart';
@@ -46,6 +48,7 @@ class PhotoGrid extends StatefulWidget {
     required this.records,
     required this.tileSize,
     required this.thumbnails,
+    required this.frames,
     required this.active,
     required this.selected,
     required this.focusKey,
@@ -64,6 +67,9 @@ class PhotoGrid extends StatefulWidget {
   final LibraryRecords records;
   final double tileSize;
   final HostThumbnails thumbnails;
+
+  /// Negatives as they print, for the photos of negatives folders.
+  final StripFrames frames;
 
   /// Shown: hidden, the grid draws no pictures.
   final bool active;
@@ -164,8 +170,14 @@ class _PhotoGridState extends State<PhotoGrid> {
                     selected: widget.selected.contains(photo.key),
                     focused: _keyboard && photo.key == widget.focusKey && widget.focusNode.hasFocus,
                     rating: (record?['rating'] as num?)?.toInt() ?? 0,
-                    edited: record?['edit'] != null,
+                    // A negative open or read says so itself; any other photo's record does.
+                    edited: (photo.negative ? widget.frames.editedAt(photo.file) : null) ??
+                        record?['edit'] != null,
                     thumbnails: widget.active ? widget.thumbnails : null,
+                    frames: widget.active && photo.negative && photo.kind != 'video' &&
+                            widget.frames.available
+                        ? widget.frames
+                        : null,
                     origins: widget.origins,
                     onPress: (range, toggle) {
                       widget.focusNode.requestFocus();
@@ -199,6 +211,7 @@ class PhotoTile extends StatefulWidget {
     required this.rating,
     required this.edited,
     required this.thumbnails,
+    required this.frames,
     required this.origins,
     required this.onPress,
     required this.onOpen,
@@ -211,6 +224,9 @@ class PhotoTile extends StatefulWidget {
   final bool selected, focused, edited;
   final int rating;
   final HostThumbnails? thumbnails;
+
+  /// Where the photo is a negative to show as it prints; null for any other, and while hidden.
+  final StripFrames? frames;
   final TileOrigins origins;
   final void Function(bool range, bool toggle) onPress;
   final VoidCallback onOpen;
@@ -223,7 +239,10 @@ class PhotoTile extends StatefulWidget {
 
 class _PhotoTileState extends State<PhotoTile> {
   final _thumb = GlobalKey();
-  ui.Image? _image;
+
+  /// The engine's picture of the file, and a negative as its edit prints it, which takes its
+  /// place once developed.
+  ui.Image? _image, _positive;
 
   /// The picture arrived while the tile was on show, so it fades in.
   bool _fresh = false;
@@ -236,6 +255,8 @@ class _PhotoTileState extends State<PhotoTile> {
   void initState() {
     super.initState();
     widget.origins[photo.key] = _origin;
+    widget.frames?.changes.addListener(_developed);
+    _develop();
     _load();
   }
 
@@ -244,6 +265,20 @@ class _PhotoTileState extends State<PhotoTile> {
     super.didUpdateWidget(old);
     if (old.photo.key != photo.key) widget.origins.remove(old.photo.key);
     widget.origins[photo.key] = _origin;
+    if (old.frames != widget.frames) {
+      old.frames?.changes.removeListener(_developed);
+      widget.frames?.changes.addListener(_developed);
+    }
+    // Another file under the name: what was read of the old one is not its picture.
+    final replaced = old.photo.file == photo.file &&
+        (old.photo.modified != photo.modified || old.photo.size != photo.size);
+    if (replaced) (widget.frames ?? old.frames)?.forget(photo.file);
+    // No longer a negative, or another file: the picture of its file shows again.
+    if (_positive != null && (replaced || old.photo.file != photo.file || !photo.negative)) {
+      _positive = null;
+      if (_image == null) _load();
+    }
+    _develop();
     if (old.photo.file != photo.file || old.photo.modified != photo.modified ||
         (old.thumbnails == null) != (widget.thumbnails == null)) {
       _load();
@@ -253,12 +288,34 @@ class _PhotoTileState extends State<PhotoTile> {
   @override
   void dispose() {
     if (widget.origins[photo.key] == _origin) widget.origins.remove(photo.key);
+    widget.frames?.changes.removeListener(_developed);
     super.dispose();
+  }
+
+  /// Takes the negative's picture as it prints, and asks for it while the tile is on show: its
+  /// scan read small, then developed with the edit it opens with. It comes again when that
+  /// edit changes with its roll. Answers whether the picture changed.
+  bool _develop() {
+    final frames = widget.frames;
+    if (frames == null) return false;
+    final image = frames.picture(photo.file, edge: PhotoLibrary.thumbnailEdge, wanted: _shown);
+    if (image == null || identical(image, _positive)) return false;
+    _positive = image;
+    return true;
+  }
+
+  /// On show: a tile of the hidden library asks for nothing.
+  bool _shown() => mounted && widget.frames != null;
+
+  /// A frame was read or a picture came, this tile's or another's.
+  void _developed() {
+    if (mounted && _develop()) setState(() {});
   }
 
   void _load() {
     final thumbnails = widget.thumbnails;
-    if (thumbnails == null) return;
+    // A negative already developed needs no picture of its file.
+    if (thumbnails == null || _positive != null) return;
     final edge = PhotoLibrary.thumbnailEdge;
     final kept = thumbnails.peek(photo.file, edge, _stamp);
     if (kept != null) {
@@ -281,7 +338,7 @@ class _PhotoTileState extends State<PhotoTile> {
 
   /// The picture and where it is on screen, for the handoff.
   LibraryHandoff? _origin() {
-    final image = _image;
+    final image = _positive ?? _image;
     final box = _thumb.currentContext?.findRenderObject() as RenderBox?;
     if (image == null || box == null || !box.attached) return null;
     final rect = box.localToGlobal(Offset.zero) & box.size;
@@ -382,7 +439,7 @@ class _PhotoTileState extends State<PhotoTile> {
   }
 
   Widget _picture(Palette palette) {
-    final image = _image;
+    final image = _positive ?? _image;
     if (image == null) {
       return Center(
         child: FractionallySizedBox(

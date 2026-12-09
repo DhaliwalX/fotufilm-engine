@@ -35,6 +35,7 @@ class NegativeScans {
     editor.renderOptionSources.add(_viewOptions);
     editor.renderOptionSources.add(_areaOptions);
     editor.addListener(_settlePanel);
+    editor.editListeners.add(_noteLead);
   }
 
   final EditorModel editor;
@@ -105,14 +106,14 @@ class NegativeScans {
 
   /// A new negative's edit: a new photograph's (`base`), on the film its base looks like, read
   /// against an estimated base with the reading its scan opens with. A frame that joins a roll
-  /// with a frame open (`lead`) starts as its roll reads: on that frame's film, with its Scan
-  /// Setup and what the roll measured.
-  Json startingEdit(Json base, Json? scan, String? scanLight, {PhotoDocument? lead}) {
-    final from = lead?.edit['negative'] as Json?;
+  /// starts as the roll reads, from the edit of the frame that leads it (`lead`): on that
+  /// frame's film, with its Scan Setup and what the roll measured.
+  Json startingEdit(Json base, Json? scan, String? scanLight, {Json? lead}) {
+    final from = lead?['negative'] as Json?;
     final reading = (scan?['reading'] as num?)?.toInt() ?? 1;
     final shares = from != null && readsModel(from) == (reading >= 2);
     final stock = from != null
-        ? lead!.edit['stock'] as String?
+        ? lead!['stock'] as String?
         : negativeStartingStock(scan, editor.stocks, base['stock'] as String?);
     final light = scanLight ?? (shares ? from['scanLight'] as String? : null) ?? 'white';
     var negative = newNegative(light, reading, measuredCamera(scan));
@@ -127,15 +128,46 @@ class NegativeScans {
     };
   }
 
-  /// The open frame a frame at `path` joins on its roll: the shown one, else the first open.
-  PhotoDocument? _leadOf(String path) {
+  /// What the last frame edited on each roll is kept under, in the app's settings: the frame
+  /// that leads the roll while none of it is open, so that the library shows, and a frame
+  /// opens, as the roll was left.
+  static const _leadKey = 'rollLead:';
+
+  void _noteLead(EditChange change) {
+    final doc = change.doc, roll = rollOf(doc.path), identity = doc.identity;
+    if (roll == null || identity == null || doc.edit['negative'] == null) return;
+    if (editor.settings.get<String>('$_leadKey$roll') == identity) return;
+    editor.settings.set('$_leadKey$roll', identity);
+  }
+
+  /// A frame that is not open was read at `path` while nothing led its roll (`led`): it leads
+  /// from here on, kept as it reads, so that the frames read after it, now or another day,
+  /// start as it did and the roll shows on one film.
+  void leadUnopened(String path, String? identity, Json edit) {
+    final roll = rollOf(path);
+    if (roll == null || identity == null || edit['negative'] == null) return;
+    editor.keptEdits.keepEdit(identity, edit);
+    editor.settings.set('$_leadKey$roll', identity);
+  }
+
+  /// Whether a frame leads the roll of the frame at `path`.
+  bool led(String path) => _leadOf(path) != null;
+
+  /// The edit of the frame a frame at `path` joins on its roll: the shown one's, else the first
+  /// open one's, else the one kept for the frame last edited there.
+  Json? _leadOf(String path) {
     final roll = rollOf(path);
     if (roll == null) return null;
     bool onRoll(PhotoDocument d) =>
         d.path != path && d.edit['negative'] != null && rollOf(d.path) == roll;
     final shown = editor.active;
-    if (shown != null && onRoll(shown)) return shown;
-    return editor.documents.where(onRoll).firstOrNull;
+    if (shown != null && onRoll(shown)) return shown.edit;
+    final open = editor.documents.where(onRoll).firstOrNull;
+    if (open != null) return open.edit;
+    final identity = editor.settings.get<String>('$_leadKey$roll');
+    if (identity == null) return null;
+    final kept = editor.keptEdits.startingEdit(identity, null, quiet: true);
+    return kept.saved && kept.edit['negative'] != null ? kept.edit : null;
   }
 
   /// The edit a scan at `path` opens with: the one kept for it (`start.saved`), else a new
@@ -161,8 +193,8 @@ class NegativeScans {
   final Map<String, int> _taken = {};
 
   /// Makes `change` on every negative of `roll`: open frames in their histories (the shown one
-  /// only with `shown`, as an undoable step), frames waiting in the strip in the edits they
-  /// open with, and frames yet to come as they come. `change` answers a frame's whole edit, or
+  /// only with `shown`, as an undoable step), frames read while they wait, in the strip or the
+  /// library, in the edits they open with, and frames yet to come as they come. `change` answers a frame's whole edit, or
   /// null for one it leaves as it is.
   void _changeRoll(String? roll, Json? Function(Json edit) change, {bool shown = false}) {
     if (roll == null) return;

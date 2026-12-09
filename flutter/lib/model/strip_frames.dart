@@ -1,15 +1,20 @@
-// What the photo strip shows of its negatives and knows of its waiting photos.
+// What the photo strip and the library's grid show of negatives that are not open, and know of
+// waiting photos.
 //
-// A negative in the strip shows as it prints: an open one developed small with its edit, a
-// waiting one from a small copy of its scan the engine keeps for it (`importPath` with
-// `proxyEdge`), developed with the edit it will open with: the one kept for it, else a new frame's
-// on its roll (negatives.dart `openingEdit`), so a roll shows on its film before its frames are
-// opened. The copy also tells what the frame's edit is kept under, which says whether it was
-// edited, and lets a waiting frame be exported with the photos chosen beside it. A waiting
-// photograph that is not a negative keeps the engine's picture of its file; its kept edit is
-// looked up by the file's identity.
+// A negative shows as it prints: an open one developed small with its edit, one that waits in the
+// strip or lies in a negatives folder of the library from a small copy of its scan the engine
+// keeps for it (`importPath` with `proxyEdge`), developed with the edit it will open with: the
+// one kept for it, else a new frame's on its roll (negatives.dart `openingEdit`), so a roll shows
+// on its film before its frames are opened. Reading the copy also tells what the frame's edit is
+// kept under, which says whether it was edited, and lets a frame be exported without being opened.
+// What was read of a frame stays while the editor is open; the engine's copy of a frame outside
+// the strip is let go once enough newer ones are held, and read again if its picture is wanted.
+// A waiting photograph that is not a negative keeps the engine's picture of its file; its kept
+// edit is looked up by the file's identity.
 import 'dart:async';
 import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart';
 
 import '../engine/engine.dart';
 import 'edit.dart';
@@ -18,7 +23,7 @@ import 'negative_document.dart';
 import 'renderer.dart' show decodePng;
 import 'saved_edits.dart';
 
-/// A negative waiting in the strip, read small.
+/// A negative that is not open, read small.
 class WaitingFrame {
   WaitingFrame({
     required this.path,
@@ -29,8 +34,8 @@ class WaitingFrame {
   });
   final String path;
 
-  /// The engine's small copy of the scan.
-  final int handle;
+  /// The engine's small copy of the scan; null once it was let go.
+  int? handle;
 
   /// What the frame's edit is kept under.
   final String? identity;
@@ -42,12 +47,12 @@ class WaitingFrame {
   Json edit;
 }
 
-/// A picture of the strip and what it was developed from.
+/// A picture and what it was developed from.
 class _Picture {
-  _Picture(this.image, this.handle, this.edit);
+  _Picture(this.image, this.edit, this.edge);
   final ui.Image? image;
-  final int handle;
   final Json edit;
+  final int edge;
 }
 
 class _Read {
@@ -57,21 +62,41 @@ class _Read {
   final done = Completer<WaitingFrame?>();
 }
 
+class _Changes extends ChangeNotifier {
+  void tell() => notifyListeners();
+}
+
 class StripFrames {
   StripFrames(this.editor);
   final EditorModel editor;
 
-  /// The long edge of a waiting frame's copy, and of a strip picture.
+  /// The long edge of a frame's copy, and of a strip picture.
   static const proxyEdge = 640;
   static const pictureEdge = 256;
 
+  /// The engine's copies held for frames outside the strip, and the pictures kept of them.
+  static const _looseCopies = 48;
+  static const _loosePictures = 300;
+
   EngineConnection? get _engine => editor.engine;
 
-  /// Whether the engine reads waiting frames: one that opens files by their paths.
+  /// Whether the engine reads frames that are not open: one that opens files by their paths.
   bool get available => _engine?.opensPaths == true;
 
-  // ── Waiting frames ──────────────────────────────────────────────────────────────────────
+  /// Tells when a frame was read or a picture came: the library's tiles listen.
+  Listenable get changes => _changes;
+  final _changes = _Changes();
 
+  void _changed(String path) {
+    if (editor.strip.holds(path)) editor.strip.pictured();
+    _changes.tell();
+  }
+
+  PhotoDocument? _open(String path) => editor.documents.where((d) => d.path == path).firstOrNull;
+
+  // ── Frames ──────────────────────────────────────────────────────────────────────────────
+
+  /// What was read, the frame used last at the end.
   final Map<String, WaitingFrame> _frames = {};
   final Map<String, _Read> _reads = {};
   final List<_Read> _queue = [];
@@ -81,26 +106,39 @@ class StripFrames {
   /// Scans decoded at once: each is decoded whole before it is made small.
   static const _parallel = 2;
 
-  /// The waiting frame at `path`, once read.
+  /// The frame at `path` that is not open, once read.
   WaitingFrame? peek(String path) => _frames[path];
 
-  /// The frames read so far that wait on `roll`.
+  /// The frames read so far on `roll`.
   List<WaitingFrame> onRoll(String roll) =>
       [for (final f in _frames.values) if (rollOf(f.path) == roll) f];
 
-  /// Reads the negative waiting at `path` small, the newest ask first; null where it cannot be
-  /// read, is no longer waiting, or nobody `wanted` it by the time its turn came.
-  Future<WaitingFrame?> read(String path, {bool Function()? wanted}) {
-    final frame = _frames[path];
-    if (frame != null) return Future.value(frame);
+  WaitingFrame? _used(String path) {
+    final frame = _frames.remove(path);
+    if (frame != null) _frames[path] = frame;
+    return frame;
+  }
+
+  static bool _always() => true;
+
+  /// Reads the negative at `path` small, the newest ask first; null where it cannot be read,
+  /// was opened meanwhile, or nobody `wanted` it by the time its turn came. With `copy`, the
+  /// engine holds its small copy when this answers; without, what was read before will do.
+  Future<WaitingFrame?> read(String path, {bool Function()? wanted, bool copy = true}) {
+    final frame = _used(path);
+    if (frame != null && (frame.handle != null || !copy)) return Future.value(frame);
     if (!available || _unreadable.contains(path)) return Future.value(null);
+    final ask = wanted ?? _always;
     final waiting = _reads[path];
     if (waiting != null) {
-      waiting.wanted.add(wanted ?? () => true);
-      if (_queue.remove(waiting)) _queue.add(waiting);
+      // One who asks again keeps its place; a new one puts the frame first.
+      if (!waiting.wanted.contains(ask)) {
+        waiting.wanted.add(ask);
+        if (_queue.remove(waiting)) _queue.add(waiting);
+      }
       return waiting.done.future;
     }
-    final next = _reads[path] = _Read(path, wanted ?? () => true);
+    final next = _reads[path] = _Read(path, ask);
     _queue.add(next);
     _pumpReads();
     return next.done.future;
@@ -118,7 +156,10 @@ class StripFrames {
       _read(job.path).then((frame) {
         _reads.remove(job.path);
         job.done.complete(frame);
-        if (frame != null) editor.strip.pictured();
+        if (frame != null) {
+          sync();
+          _changed(job.path);
+        }
       }).whenComplete(() {
         _reading--;
         _pumpReads();
@@ -134,44 +175,81 @@ class StripFrames {
           .callAside('importPath', {'path': path, 'negative': true, 'proxyEdge': proxyEdge});
       final json = answer.json;
       final handle = (json['handle'] as num).toInt();
-      // Opened, closed or renamed while it was read.
-      if (!editor.strip.waits(path) || _frames.containsKey(path)) {
-        await engine.call('release', {'handle': handle});
-        return _frames[path];
-      }
       final identity = json['identity'] as String?;
+      final known = _frames[path];
+      // Opened or forgotten while it was read: the photograph has its edit now.
+      if (_open(path) != null || known?.handle != null) {
+        await engine.call('release', {'handle': handle});
+        return known;
+      }
+      // Read before, and the same file still: its copy is back.
+      if (known != null && known.identity == identity) {
+        known.handle = handle;
+        return _used(path);
+      }
       final scan = json['negative'] as Json?;
       final start = editor.keptEdits
           .startingEdit(identity, editor.edit['stock'] as String?, quiet: true);
-      return _frames[path] = WaitingFrame(
+      final led = editor.negatives.led(path);
+      final frame = _frames[path] = WaitingFrame(
         path: path,
         handle: handle,
         identity: identity,
         scan: scan,
         edit: editor.negatives.openingEdit(path, start, scan),
       );
+      // The first frame read of a roll nobody opened leads it.
+      if (!led) editor.negatives.leadUnopened(path, identity, frame.edit);
+      _pictures.remove(path);
+      editor.library.noteEdited(path, edited: _edited(frame.edit, scan));
+      return frame;
     } catch (_) {
       _unreadable.add(path);
       return null;
     }
   }
 
-  /// A waiting frame's edit changed with its roll: kept, as an open frame's is.
+  /// A frame's edit changed with its roll: kept, as an open frame's is.
   void setEdit(WaitingFrame frame, Json edit) {
     frame.edit = edit;
     editor.keptEdits.keepEdit(frame.identity, edit);
+    _changes.tell();
   }
 
-  /// The strip changed: copies of frames that no longer wait are let go, and pictures of photos
-  /// that left it.
+  /// A file was renamed, replaced or moved to the Trash: what was read of it is forgotten.
+  void forget(String path) {
+    final frame = _frames.remove(path);
+    if (frame?.handle case final handle?) _engine?.call('release', {'handle': handle}).ignore();
+    _pictures.remove(path);
+    _identities.remove(path);
+    _keptEdited.remove(path);
+    _unreadable.remove(path);
+  }
+
+  /// The strip changed or a frame was read: a frame since opened is forgotten, for the
+  /// photograph has its edit now; the engine's copies of frames outside the strip are let go
+  /// past the newest few, and pictures of photos outside it past the newest.
   void sync() {
     final engine = _engine;
-    for (final path in [..._frames.keys]) {
-      if (editor.strip.waits(path)) continue;
-      final frame = _frames.remove(path)!;
-      engine?.call('release', {'handle': frame.handle}).ignore();
+    var loose = 0;
+    for (final path in _frames.keys.toList().reversed) {
+      final frame = _frames[path]!;
+      if (_open(path) != null) {
+        forget(path);
+        continue;
+      }
+      final handle = frame.handle;
+      if (handle == null || editor.strip.waits(path)) continue;
+      // One whose picture is still to be developed stays for it.
+      if (++loose <= _looseCopies || _wanted.containsKey(path)) continue;
+      frame.handle = null;
+      engine?.call('release', {'handle': handle}).ignore();
     }
-    _pictures.removeWhere((path, _) => !editor.strip.holds(path));
+    loose = 0;
+    for (final path in _pictures.keys.toList().reversed) {
+      if (editor.strip.holds(path) || ++loose <= _loosePictures) continue;
+      _pictures.remove(path);
+    }
     _identities.removeWhere((path, _) => !editor.strip.holds(path));
     _keptEdited.removeWhere((path, _) => !editor.strip.holds(path));
   }
@@ -179,31 +257,47 @@ class StripFrames {
   // ── Pictures ────────────────────────────────────────────────────────────────────────────
 
   final Map<String, _Picture> _pictures = {};
-  final List<String> _wanted = [];
+
+  /// The pictures to develop and how long each is wanted, the one asked for last at the end.
+  final Map<String, int> _wanted = {};
   bool _developing = false;
 
-  /// What `item`'s picture is developed from: a negative's scan and its edit.
-  (int, Json)? _source(StripItem item) {
-    final doc = item.doc;
+  /// What the picture at `path` is developed from: a negative's scan, or its copy, and its edit.
+  (int, Json)? _source(String path) {
+    final doc = _open(path);
     if (doc != null) {
       return doc.edit['negative'] == null || doc.isMovie ? null : (doc.handle, doc.edit);
     }
-    final frame = _frames[item.path];
-    return frame == null ? null : (frame.handle, frame.edit);
+    final frame = _frames[path];
+    final handle = frame?.handle;
+    return handle == null ? null : (handle, frame!.edit);
   }
 
-  /// The strip's picture of a negative as its edit prints it, without grain or halation; null
-  /// for any other photo, and until the first one is developed. One developed from an edit
-  /// since changed stays until its successor comes, which this asks for.
-  ui.Image? picture(StripItem item) {
-    final source = _source(item);
-    final kept = _pictures[item.path];
-    if (source == null) return null;
-    final (handle, edit) = source;
-    if ((kept == null || kept.handle != handle || !identical(kept.edit, edit)) &&
-        !_wanted.contains(item.path)) {
-      _wanted.add(item.path);
-      _pumpPictures();
+  /// The picture of the negative at `path` as its edit prints it, without grain or halation,
+  /// `edge` long or longer; null for any other photo, and until the first one is developed. One
+  /// developed from an edit since changed, or smaller, stays until its successor comes, which
+  /// this asks for. With `wanted`, a frame not read yet is read while that holds (a tile of the
+  /// library); without, only what was read shows (the strip reads its frames itself).
+  ui.Image? picture(String path, {int edge = pictureEdge, bool Function()? wanted}) {
+    final doc = _open(path);
+    final frame = doc == null ? _used(path) : null;
+    final edit = doc != null
+        ? (doc.edit['negative'] == null || doc.isMovie ? null : doc.edit)
+        : frame?.edit;
+    if (edit == null) {
+      if (doc == null && wanted != null) read(path, wanted: wanted);
+      return null;
+    }
+    var kept = _pictures.remove(path);
+    if (kept != null) _pictures[path] = kept;
+    if (kept == null || !identical(kept.edit, edit) || kept.edge < edge) {
+      if (doc != null || frame!.handle != null) {
+        final asked = _wanted.remove(path) ?? 0;
+        _wanted[path] = edge > asked ? edge : asked;
+        _pumpPictures();
+      } else if (wanted != null) {
+        read(path, wanted: wanted);
+      }
     }
     return kept?.image;
   }
@@ -212,7 +306,7 @@ class StripFrames {
     if (_developing) return;
     _developing = true;
     try {
-      // The strip's frames ask as they are built: the ones asked for last go first.
+      // Frames ask as they are built: the ones asked for last go first.
       await Future<void>.delayed(const Duration(milliseconds: 60));
       while (_wanted.isNotEmpty) {
         // A slider held: the shown picture has the engine.
@@ -220,23 +314,23 @@ class StripFrames {
           await Future<void>.delayed(const Duration(milliseconds: 250));
           continue;
         }
-        final path = _wanted.removeLast();
-        final item = editor.strip.items.where((i) => i.path == path).firstOrNull;
-        final source = item == null ? null : _source(item);
+        final path = _wanted.keys.last;
+        final edge = _wanted.remove(path)!;
+        final source = _source(path);
         if (source == null) continue;
         final (handle, edit) = source;
-        final image = await _develop(handle, edit);
+        final image = await _develop(handle, edit, edge);
         // One that could not be developed keeps what it showed, and is not asked for again
         // until its edit changes.
-        _pictures[path] = _Picture(image ?? _pictures[path]?.image, handle, edit);
-        if (image != null) editor.strip.pictured();
+        _pictures[path] = _Picture(image ?? _pictures[path]?.image, edit, edge);
+        if (image != null) _changed(path);
       }
     } finally {
       _developing = false;
     }
   }
 
-  Future<ui.Image?> _develop(int handle, Json edit) async {
+  Future<ui.Image?> _develop(int handle, Json edit, int edge) async {
     final engine = _engine;
     if (engine == null) return null;
     final stock = edit['stock'] as String?;
@@ -246,7 +340,7 @@ class StripFrames {
         handle: handle,
         edit: thumbnailEdit(edit, stock),
         stock: editor.stockById(stock),
-        maxEdge: pictureEdge,
+        maxEdge: edge,
         draft: true,
       ),
       'original': false,
@@ -273,20 +367,20 @@ class StripFrames {
   final Map<String, bool> _keptEdited = {};
   final Set<String> _identifying = {};
 
+  Future<String?> _identity(String path) async {
+    final answer = await _engine!.callAside('fileIdentities', {'paths': [path]});
+    return ((answer.json['identities'] as List?)?.firstOrNull) as String?;
+  }
+
   /// Asks what a waiting photograph's edit is kept under, so `edited` can say; a negative's
   /// comes with its small copy.
   Future<void> identify(String path) async {
-    final engine = _engine;
-    if (!available || engine == null || _identities.containsKey(path) || !_identifying.add(path)) {
-      return;
-    }
+    if (!available || _identities.containsKey(path) || !_identifying.add(path)) return;
     try {
-      final answer = await engine.callAside('fileIdentities', {'paths': [path]});
-      final identity = ((answer.json['identities'] as List?)?.firstOrNull) as String?;
-      _identities[path] = identity;
+      final identity = _identities[path] = await _identity(path);
       final start = editor.keptEdits.startingEdit(identity, null, quiet: true);
       _keptEdited[path] = start.saved && _edited(start.edit, null);
-      if (_keptEdited[path] == true) editor.strip.pictured();
+      if (_keptEdited[path] == true) _changed(path);
     } catch (_) {
       _identities[path] = null;
     } finally {
@@ -294,15 +388,19 @@ class StripFrames {
     }
   }
 
-  /// Whether a photo of the strip was edited: its edit says more than a new one on its film
-  /// would, and for a negative more than its roll shares (`editedEdit`).
-  bool edited(StripItem item) {
-    final doc = item.doc;
+  /// Whether the photo at `path` was edited: its edit says more than a new one on its film
+  /// would, and for a negative more than its roll shares (`editedEdit`). Null while unknown: a
+  /// photo neither open nor read.
+  bool? editedAt(String path) {
+    final doc = _open(path);
     if (doc != null) return !doc.isMovie && _edited(doc.edit, doc.negativeScan);
-    final frame = _frames[item.path];
+    final frame = _frames[path];
     if (frame != null) return _edited(frame.edit, frame.scan);
-    return _keptEdited[item.path] ?? false;
+    return _keptEdited[path];
   }
+
+  /// Whether a photo of the strip was edited.
+  bool edited(StripItem item) => editedAt(item.path) ?? false;
 
   /// What `_edited` said of each edit, which is never changed in place.
   final _answers = Expando<bool>('edited');
@@ -317,18 +415,24 @@ class StripFrames {
 
   // ── Export ──────────────────────────────────────────────────────────────────────────────
 
-  /// Whether a waiting photo can be exported with the photos chosen beside it: a still, where
-  /// the engine reads files by their paths.
+  /// Whether a photo that is not open can be exported from its file: a still, where the engine
+  /// reads files by their paths.
   bool exports(StripItem item) => item.waiting && available && !isVideoName(item.name);
 
-  /// The edit a waiting photo is exported with, as it would open now: a negative's from its
-  /// small copy, a photograph's the one kept for it, else a new one's on the film shown.
+  /// The edit a photo that is not open is exported with, as it would open now: a negative's
+  /// the one read for it, a photograph's the one kept for it, else a new one's on the film
+  /// shown.
   Future<Json?> exportEdit(StripItem item) async {
     if (!exports(item)) return null;
-    if (item.negative) return (await read(item.path))?.edit;
-    await identify(item.path);
+    if (item.negative) return (await read(item.path, copy: false))?.edit;
+    final String? identity;
+    try {
+      identity = await _identity(item.path);
+    } catch (_) {
+      return null;
+    }
     return editor.keptEdits
-        .startingEdit(_identities[item.path], editor.edit['stock'] as String?, quiet: true)
+        .startingEdit(identity, editor.edit['stock'] as String?, quiet: true)
         .edit;
   }
 }

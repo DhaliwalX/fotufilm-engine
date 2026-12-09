@@ -10,6 +10,7 @@ import '../../../model/library_files.dart';
 import '../../../model/library_model.dart';
 import '../../kit/kit.dart';
 import '../../theme/theme.dart';
+import '../export_dialog.dart';
 import 'library_bar.dart';
 import 'library_dialogs.dart';
 import 'library_folders.dart';
@@ -121,6 +122,22 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
     await library.openPhotos(list, sort: _filters.sort, handoff: _origins[list.first.key]?.call());
   }
 
+  /// What an export of `list` writes: its stills, where the engine exports photos that are not
+  /// open.
+  List<PhotoFile> _exportable(List<LibraryPhoto> list) {
+    final files = [
+      for (final p in list) PhotoFile(p.name, path: p.file, negative: p.negative),
+    ];
+    return widget.editor.exporter.filesCount(files) == 0 ? const [] : files;
+  }
+
+  /// Export…: the chosen photos as they would open, each with its own edit, without opening
+  /// them.
+  void _export(List<LibraryPhoto> list) {
+    final files = _exportable(list);
+    if (files.isNotEmpty) showExportDialog(context, widget.editor, files: files);
+  }
+
   void _rate(String key, int rating) => library
       .rate(_selection.selected.contains(key) ? _selection.selected : {key}, rating);
 
@@ -169,6 +186,10 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
     final single = targets.length == 1;
     showMenuAt(context, position, width: 200, [
       MenuItem(label: single ? 'Open' : 'Open ${targets.length} Photos', onSelected: () => _open(targets)),
+      if (_exportable(targets).isNotEmpty)
+        MenuItem(
+            label: single ? 'Export…' : 'Export ${targets.length} Photos…',
+            onSelected: () => _export(targets)),
       if (HostWindow.showsFiles) ...[
         MenuItem(label: HostWindow.revealLabel, onSelected: () => library.reveal(targets)),
         const MenuItem.divider(),
@@ -337,6 +358,7 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
                   widget.editor.settings.set(_tileSizeKey, size);
                 },
                 onOpen: () => _open(selected),
+                onExport: _exportable(selected).isEmpty ? null : () => _export(selected),
               ),
               if (library.error != null) _Notice(text: library.error!, onDismiss: library.dismissError),
               Expanded(
@@ -345,6 +367,7 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
                   records: library.records,
                   tileSize: _tileSize,
                   thumbnails: library.thumbnails,
+                  frames: widget.editor.strip.frames,
                   active: library.open,
                   selected: _selection.selected,
                   focusKey: _focusKey,

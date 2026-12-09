@@ -168,7 +168,7 @@ class _PhotoStripState extends State<PhotoStrip> {
                   item: item,
                   selected: doc != null && doc == active,
                   chosen: editor.selection.isChosenPath(item.path),
-                  picture: editor.strip.frames.picture(item),
+                  picture: editor.strip.frames.picture(item.path),
                   edited: editor.strip.frames.edited(item),
                   onMenu: (position) => showStripMenu(context, editor, item, position),
                   onTap: () {
