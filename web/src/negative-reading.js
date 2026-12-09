@@ -374,11 +374,17 @@ export function withoutHolder(pixels, width, height, border, limit) {
 // first reading.
 export function readingFlare(negative, border, light, holder) {
   if ((negative?.reading ?? 1) < 2) return [0, 0, 0];
-  const share =
-    negative.flare == null
-      ? null
-      : Math.min(Math.max(negative.flare, FLARE_SHARES[0]), FLARE_SHARES[1]);
-  const stray = share == null ? (holder ?? [0, 0, 0]) : (light ?? [0, 0, 0]).map((v) => v * share);
+  let stray;
+  if (Array.isArray(negative.flareRGB) && negative.flareRGB.length === 3) {
+    stray = (light ?? [0, 0, 0]).map(
+      (v, c) => v * Math.min(Math.max(negative.flareRGB[c], FLARE_SHARES[0]), FLARE_SHARES[1]),
+    );
+  } else if (negative.flare != null) {
+    const share = Math.min(Math.max(negative.flare, FLARE_SHARES[0]), FLARE_SHARES[1]);
+    stray = (light ?? [0, 0, 0]).map((v) => v * share);
+  } else {
+    stray = holder ?? [0, 0, 0];
+  }
   return stray.map((v, c) =>
     Number.isFinite(v) && Number.isFinite(border[c]) && border[c] > 0
       ? Math.min(Math.max(v, 0), FLARE_LIMIT * border[c])
@@ -613,13 +619,377 @@ export function readPlain(
   }
 }
 
+function median5(a, b, c, d, e) {
+  let t;
+  if (a > b) { t = a; a = b; b = t; }
+  if (c > d) { t = c; c = d; d = t; }
+  if (a > c) { t = a; a = c; c = t; t = b; b = d; d = t; }
+  if (b > e) { t = b; b = e; e = t; }
+  return b < c ? Math.min(e, c) : Math.min(b, d);
+}
+
+// Consecutive power-of-2 à-trous octave plan normalized continuously to full-frame physical size.
+// Exact mirror of NegativeScanDenoise.passes in Swift and buildDenoisePasses in C++.
+export function denoisePasses(
+  fullWidth,
+  fullHeight,
+  size = 0.5,
+  chroma = 0,
+  luma = 0,
+  isMonochrome = false,
+) {
+  const chromaNr = isMonochrome ? 0 : Number.isFinite(chroma) ? Math.min(Math.max(chroma, 0), 1) : 0;
+  const lumaNr = Number.isFinite(luma) ? Math.min(Math.max(luma, 0), 1) : 0;
+  if (chromaNr <= 0.001 && lumaNr <= 0.001) return [];
+  const safeSize = Number.isFinite(size) ? Math.min(Math.max(size, 0), 1) : 0.5;
+  const sizeMult = Math.pow(2, (safeSize - 0.5) * 2.0);
+  const fullLong = Math.max(fullWidth || 0, fullHeight || 0, 2000);
+  const scale = fullLong / 2000.0;
+  const maxC = chromaNr > 0.001 ? Math.min(Math.max(4.0 * scale * sizeMult, 1.0), 16.0) : 0;
+  const maxL = lumaNr > 0.001 ? Math.min(Math.max(2.0 * scale * sizeMult, 1.0), 8.0) : 0;
+  const out = [];
+  for (const step of [1, 2, 4, 8, 16]) {
+    const half = step * 0.5;
+    const wc = maxC <= 0 ? 0 : step <= maxC ? 1 : step > 1 ? Math.max(0, (maxC - half) / half) : 1;
+    const wl = maxL <= 0 ? 0 : step <= maxL ? 1 : step > 1 ? Math.max(0, (maxL - half) / half) : 1;
+    if (wc > 0.01 || wl > 0.01) out.push({ step, chromaWeight: wc, lumaWeight: wl });
+  }
+  return out;
+}
+
+// Total spatial halo radius (sum of active octave strides) required for seam-free tiled/strip reads.
+export function denoiseHaloRadius(
+  fullWidth,
+  fullHeight,
+  size = 0.5,
+  chroma = 0,
+  luma = 0,
+  isMonochrome = false,
+) {
+  return denoisePasses(fullWidth, fullHeight, size, chroma, luma, isMonochrome).reduce(
+    (sum, p) => sum + p.step,
+    0,
+  );
+}
+
+// Density-space consecutive-octave à-trous luminance- and chroma-guided joint-bilateral denoiser
+// for linear scan RGBA. Mirrors Sources/FotufilmCore/NegativeScanDenoise.swift and
+// film-engine/shaders/ScanDenoiseDensity*.slang.
+export function denoiseLinearScan(
+  pixels,
+  width,
+  height,
+  {
+    fullWidth = null,
+    fullHeight = null,
+    border,
+    flare = [0, 0, 0],
+    chroma = 0,
+    luma = 0,
+    detail = 0.5,
+    size = 0.5,
+    isMonochrome = false,
+    opaqueLimit = 3.6,
+  } = {},
+) {
+  const chromaNr = isMonochrome ? 0 : Number.isFinite(chroma) ? Math.min(Math.max(chroma, 0), 1) : 0;
+  const lumaNr = Number.isFinite(luma) ? Math.min(Math.max(luma, 0), 1) : 0;
+  const detailNr = Number.isFinite(detail) ? Math.min(Math.max(detail, 0), 1) : 0.5;
+  const sizeNr = Number.isFinite(size) ? Math.min(Math.max(size, 0), 1) : 0.5;
+  const count = width * height;
+  if (!(width > 0 && height > 0) || pixels.length < count * 4) return pixels;
+  const passes = denoisePasses(
+    fullWidth ?? width,
+    fullHeight ?? height,
+    sizeNr,
+    chromaNr,
+    lumaNr,
+    isMonochrome,
+  );
+  if (!passes.length) return pixels;
+
+  const f = [flare?.[0] ?? 0, flare?.[1] ?? 0, flare?.[2] ?? 0];
+  const clear = [0, 1, 2].map((c) => Math.max((border?.[c] ?? 1) - f[c], 1e-6));
+  const safeOpaque = Number.isFinite(opaqueLimit) ? Math.max(opaqueLimit, 1.5) : 3.6;
+  const detailMult = Math.pow(2, (0.5 - detailNr) * 2.0);
+  const lumaBaseBlend = lumaNr > 0.001 ? 0.85 * Math.pow(lumaNr, 0.8) : 0;
+  const smoothstep = (e0, e1, x) => {
+    const t = Math.min(Math.max((x - e0) / (e1 - e0), 0), 1);
+    return t * t * (3 - 2 * t);
+  };
+
+  if (isMonochrome) {
+    // Monochrome scans read green channel density only (mirrors Halide & Vogel mono paths).
+    let src = new Float32Array(count);
+    let dst = new Float32Array(count);
+    const valid = new Uint8Array(count);
+    for (let i = 0; i < count; i++) {
+      const off = i * 4;
+      const nr = pixels[off] - f[0];
+      const ng = pixels[off + 1] - f[1];
+      const nb = pixels[off + 2] - f[2];
+      if (Number.isFinite(nr) && Number.isFinite(ng) && Number.isFinite(nb) && nr > 0 && ng > 0 && nb > 0) {
+        const dg = -Math.log10(ng / clear[1]);
+        if (Number.isFinite(dg) && dg < safeOpaque && dg > -0.34) {
+          src[i] = dg;
+          valid[i] = 1;
+        }
+      }
+    }
+    const lCurve = Math.sqrt(lumaNr);
+    for (let pi = 0; pi < passes.length; pi++) {
+      const pass = passes[pi];
+      const lBlend = lumaBaseBlend * pass.lumaWeight;
+      if (lBlend <= 0.001) continue;
+      const stride = Math.max(pass.step, 1);
+      const passScale = Math.max(0.45, Math.pow(0.8, pi));
+      for (let y = 0; y < height; y++) {
+        const rowOff = y * width;
+        const ny0 = Math.max(0, Math.min(height - 1, y - stride)) * width;
+        const ny1 = rowOff;
+        const ny2 = Math.max(0, Math.min(height - 1, y + stride)) * width;
+        for (let x = 0; x < width; x++) {
+          const idx = rowOff + x;
+          const d0 = src[idx];
+          if (!valid[idx]) {
+            dst[idx] = d0;
+            continue;
+          }
+          const shadowBoost = 1.0 - smoothstep(0.05, 0.48, d0);
+          const denseBoost = smoothstep(1.45, 2.45, d0);
+          const snrL = 1.0 + 0.5 * shadowBoost + 0.35 * denseBoost;
+          const sigmaY = (0.028 + 0.068 * lCurve) * detailMult * snrL * passScale;
+          const inv2Y = 0.5 / (sigmaY * sigmaY);
+          const nx0 = Math.max(0, Math.min(width - 1, x - stride));
+          const nx1 = x;
+          const nx2 = Math.max(0, Math.min(width - 1, x + stride));
+          let sumD = 0;
+          let wSum = 0;
+          for (let r = 0; r < 3; r++) {
+            const rBase = r === 0 ? ny0 : r === 1 ? ny1 : ny2;
+            const wy = r === 1 ? 0.5 : 0.25;
+            for (let col = 0; col < 3; col++) {
+              const ni = rBase + (col === 0 ? nx0 : col === 1 ? nx1 : nx2);
+              if (!valid[ni]) continue;
+              const dn = src[ni];
+              const dd = dn - d0;
+              const wl = wy * (col === 1 ? 0.5 : 0.25) * Math.exp(-(dd * dd * inv2Y));
+              sumD += wl * dn;
+              wSum += wl;
+            }
+          }
+          dst[idx] = wSum > 1e-6 ? d0 + lBlend * (sumD / wSum - d0) : d0;
+        }
+      }
+      [src, dst] = [dst, src];
+    }
+    for (let i = 0; i < count; i++) {
+      if (!valid[i]) continue;
+      pixels[i * 4 + 1] = f[1] + clear[1] * 10 ** -src[i];
+    }
+    return pixels;
+  }
+
+  let srcC = new Float32Array(count);
+  let srcM = new Float32Array(count);
+  let srcY = new Float32Array(count);
+  const valid = new Uint8Array(count);
+  for (let i = 0; i < count; i++) {
+    const off = i * 4;
+    const nr = pixels[off] - f[0];
+    const ng = pixels[off + 1] - f[1];
+    const nb = pixels[off + 2] - f[2];
+    if (Number.isFinite(nr) && Number.isFinite(ng) && Number.isFinite(nb) && nr > 0 && ng > 0 && nb > 0) {
+      const dc = -Math.log10(nr / clear[0]);
+      const dm = -Math.log10(ng / clear[1]);
+      const dy = -Math.log10(nb / clear[2]);
+      const hi = Math.max(dc, dm, dy);
+      const lo = Math.min(dc, dm, dy);
+      if (Number.isFinite(hi) && Number.isFinite(lo) && hi < safeOpaque && lo > -0.34) {
+        srcC[i] = dc;
+        srcM[i] = dm;
+        srcY[i] = dy;
+        valid[i] = 1;
+      }
+    }
+  }
+
+  let dstC = new Float32Array(count);
+  let dstM = new Float32Array(count);
+  let dstY = new Float32Array(count);
+  const cCurve = Math.sqrt(chromaNr);
+  const lCurve = Math.sqrt(lumaNr);
+  const sigmaYGuide = (0.065 + 0.085 * cCurve) * detailMult;
+  const inv2Guide = 0.5 / (sigmaYGuide * sigmaYGuide);
+
+  for (let pi = 0; pi < passes.length; pi++) {
+    const pass = passes[pi];
+    const cBlend = chromaNr * pass.chromaWeight;
+    const lBlend = lumaBaseBlend * pass.lumaWeight;
+    if (cBlend <= 0.001 && lBlend <= 0.001) continue;
+    const stride = Math.max(pass.step, 1);
+    const passScale = Math.max(0.45, Math.pow(0.8, pi));
+    for (let y = 0; y < height; y++) {
+      const rowOff = y * width;
+      const ny0 = Math.max(0, Math.min(height - 1, y - stride)) * width;
+      const ny1 = rowOff;
+      const ny2 = Math.max(0, Math.min(height - 1, y + stride)) * width;
+      for (let x = 0; x < width; x++) {
+        const idx = rowOff + x;
+        const c0 = srcC[idx], m0 = srcM[idx], yv0 = srcY[idx];
+        if (!valid[idx]) {
+          dstC[idx] = c0; dstM[idx] = m0; dstY[idx] = yv0;
+          continue;
+        }
+        const l0 = 0.28 * c0 + 0.56 * m0 + 0.16 * yv0;
+        const u0 = c0 - m0;
+        const v0 = yv0 - m0;
+        const shadowBoost = 1.0 - smoothstep(0.05, 0.48, l0);
+        const denseBoost = smoothstep(1.45, 2.45, l0);
+        const snrC = 1.0 + 0.7 * shadowBoost + 0.55 * denseBoost;
+        const snrL = 1.0 + 0.5 * shadowBoost + 0.35 * denseBoost;
+        const sigmaU = (0.055 + 0.125 * cCurve) * detailMult * snrC;
+        const sigmaV = (0.07 + 0.165 * cCurve) * detailMult * snrC;
+        const sigmaY = (0.028 + 0.068 * lCurve) * detailMult * snrL * passScale;
+        const inv2U = 0.5 / (sigmaU * sigmaU);
+        const inv2V = 0.5 / (sigmaV * sigmaV);
+        const inv2Y = 0.5 / (sigmaY * sigmaY);
+        const nx0 = Math.max(0, Math.min(width - 1, x - stride));
+        const nx1 = x;
+        const nx2 = Math.max(0, Math.min(width - 1, x + stride));
+
+        let uRef = u0;
+        let vRef = v0;
+        if (cBlend > 0.001) {
+          const iN = ny0 + nx1;
+          const iS = ny2 + nx1;
+          const iW = ny1 + nx0;
+          const iE = ny1 + nx2;
+          const uN = valid[iN] ? srcC[iN] - srcM[iN] : u0;
+          const vN = valid[iN] ? srcY[iN] - srcM[iN] : v0;
+          const uS = valid[iS] ? srcC[iS] - srcM[iS] : u0;
+          const vS = valid[iS] ? srcY[iS] - srcM[iS] : v0;
+          const uW = valid[iW] ? srcC[iW] - srcM[iW] : u0;
+          const vW = valid[iW] ? srcY[iW] - srcM[iW] : v0;
+          const uE = valid[iE] ? srcC[iE] - srcM[iE] : u0;
+          const vE = valid[iE] ? srcY[iE] - srcM[iE] : v0;
+          uRef = median5(u0, uN, uS, uW, uE);
+          vRef = median5(v0, vN, vS, vW, vE);
+        }
+
+        let sumU = 0, sumV = 0, wSumC = 0, sumY = 0, wSumL = 0;
+        for (let r = 0; r < 3; r++) {
+          const rBase = r === 0 ? ny0 : r === 1 ? ny1 : ny2;
+          const wy = r === 1 ? 0.5 : 0.25;
+          for (let col = 0; col < 3; col++) {
+            const ni = rBase + (col === 0 ? nx0 : col === 1 ? nx1 : nx2);
+            if (!valid[ni]) continue;
+            const cn = srcC[ni], mn = srcM[ni], yn = srcY[ni];
+            const wSp = wy * (col === 1 ? 0.5 : 0.25);
+            const ln = 0.28 * cn + 0.56 * mn + 0.16 * yn;
+            const dL = ln - l0;
+            if (cBlend > 0.001) {
+              const un = cn - mn;
+              const vn = yn - mn;
+              const du = un - uRef;
+              const dv = vn - vRef;
+              const wc = wSp * Math.exp(-(dL * dL * inv2Guide + du * du * inv2U + dv * dv * inv2V));
+              sumU += wc * un;
+              sumV += wc * vn;
+              wSumC += wc;
+            }
+            if (lBlend > 0.001) {
+              const wl = wSp * Math.exp(-(dL * dL * inv2Y));
+              sumY += wl * ln;
+              wSumL += wl;
+            }
+          }
+        }
+        const lOut = lBlend > 0.001 && wSumL > 1e-6 ? l0 + lBlend * (sumY / wSumL - l0) : l0;
+        const uOut = cBlend > 0.001 && wSumC > 1e-6 ? u0 + cBlend * (sumU / wSumC - u0) : u0;
+        const vOut = cBlend > 0.001 && wSumC > 1e-6 ? v0 + cBlend * (sumV / wSumC - v0) : v0;
+        const mOut = lOut - 0.28 * uOut - 0.16 * vOut;
+        dstC[idx] = mOut + uOut;
+        dstM[idx] = mOut;
+        dstY[idx] = mOut + vOut;
+      }
+    }
+    [srcC, dstC] = [dstC, srcC];
+    [srcM, dstM] = [dstM, srcM];
+    [srcY, dstY] = [dstY, srcY];
+  }
+
+  for (let i = 0; i < count; i++) {
+    if (!valid[i]) continue;
+    const off = i * 4;
+    pixels[off] = f[0] + clear[0] * 10 ** -srcC[i];
+    pixels[off + 1] = f[1] + clear[1] * 10 ** -srcM[i];
+    pixels[off + 2] = f[2] + clear[2] * 10 ** -srcY[i];
+  }
+  return pixels;
+}
+
+// Reads a halo-expanded rectangle from `source`, denoises at full-frame physical scale, and crops
+// the exact requested interior so strip and viewport-tile reads are bit-identical to whole-frame reads.
+export function readDenoisedRect(source, x, y, w, h, options) {
+  const halo = denoiseHaloRadius(
+    source.width,
+    source.height,
+    options.size ?? 0.5,
+    options.chroma ?? 0,
+    options.luma ?? 0,
+    !!options.isMonochrome,
+  );
+  if (halo <= 0) return decodeRGBA(source.read(x, y, w, h));
+  const x0 = Math.max(0, x - halo);
+  const y0 = Math.max(0, y - halo);
+  const x1 = Math.min(source.width, x + w + halo);
+  const y1 = Math.min(source.height, y + h + halo);
+  const exW = x1 - x0;
+  const exH = y1 - y0;
+  const expanded = decodeRGBA(source.read(x0, y0, exW, exH));
+  denoiseLinearScan(expanded, exW, exH, {
+    ...options,
+    fullWidth: source.width,
+    fullHeight: source.height,
+  });
+  if (x0 === x && y0 === y && exW === w && exH === h) return expanded;
+  const cropped = new Float32Array(w * h * 4);
+  const ox = x - x0;
+  const oy = y - y0;
+  for (let row = 0; row < h; row++) {
+    const srcOff = ((oy + row) * exW + ox) * 4;
+    cropped.set(expanded.subarray(srcOff, srcOff + w * 4), row * w * 4);
+  }
+  return cropped;
+}
+
 // The framed scan as the plain reading's scene-linear light.
 export function positiveSource(source, reading, module) {
+  const chroma = reading.chromaDenoise ?? 0;
+  const luma = reading.lumaDenoise ?? 0;
+  const detail = reading.denoiseDetail ?? 0.5;
+  const size = reading.denoiseSize ?? 0.5;
+  const needsDenoise = chroma > 0.001 || luma > 0.001;
+  // Note: WebNegativePlainRequest.Result.border is net of flare; add flare back for denoiseLinearScan.
+  const flare = reading.flare || [0, 0, 0];
+  const fullBorder = [0, 1, 2].map((c) => reading.border[c] + flare[c]);
   return {
     width: source.width,
     height: source.height,
     read(x, y, w, h) {
-      return readPlain(module, decodeRGBA(source.read(x, y, w, h)), w, h, reading);
+      const rgba = needsDenoise
+        ? readDenoisedRect(source, x, y, w, h, {
+            border: fullBorder,
+            flare,
+            chroma,
+            luma,
+            detail,
+            size,
+            isMonochrome: false,
+          })
+        : decodeRGBA(source.read(x, y, w, h));
+      return readPlain(module, rgba, w, h, reading);
     },
   };
 }

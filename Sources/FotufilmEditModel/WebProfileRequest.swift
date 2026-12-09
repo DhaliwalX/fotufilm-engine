@@ -27,8 +27,17 @@ public struct WebProfileRequest: Decodable {
     public let unexposedEdge: UnexposedEdge.Margins?
 
     public struct Negative: Decodable {
-        /// Clear film as linear Rec. 2020 scan RGB.
+        /// Clear film as linear Rec. 2020 scan RGB (already converted from bare backlight when
+        /// `anchorRGB` is present and `borderAnchor == .backlight`).
         public let border: [Float]
+        /// Optional raw sampled anchor RGB before backlight-to-film conversion, when the caller
+        /// already converted `border` to effective clear film and measured against it.
+        public let anchorRGB: [Float]?
+        /// Whether `border` was explicitly sampled (true) vs estimated from film base (false).
+        public let borderSampled: Bool?
+        /// Optional mean linear frame light (`ApproximateNegativeScan.frameLight`) so flare
+        /// diagnostics report shares in exact frame-light slider units.
+        public let frameLight: [Float]?
         /// The framed picture's densest end (`ApproximateNegativeScan.denseEnd`), nil for a frame
         /// too small to read: the reading is then unbalanced. With `roll` it is the frame's own,
         /// before the roll's colour.
@@ -57,10 +66,24 @@ public struct WebProfileRequest: Decodable {
         public let camera: String?
         public let balance: ApproximateNegativeScan.BalanceMode?
         public let neutral: [Float]?
+        public let shadowNeutral: [Float]?
+        public let borderAnchor: ApproximateNegativeScan.BorderAnchor?
+        public let balanceStrength: Float?
+        public let redSlope: Float?
+        public let blueSlope: Float?
+        public let timing: ApproximateNegativeScan.TimingMode?
         public let roll: ApproximateNegativeScan.RollBalance?
         /// How strong the scan's densities read, as the edit keeps it
         /// (`WebNativeEdit.Negative.density`).
         public let density: Float?
+        /// Density-space opponent-chroma noise reduction (`0…1`, nil is 0).
+        public let chromaDenoise: Float?
+        /// Density-space edge-preserving luminance grain smoothing (`0…1`, nil is 0).
+        public let lumaDenoise: Float?
+        /// Edge & texture protection for scan noise cleanup (`0…1`, nil is 0.5).
+        public let denoiseDetail: Float?
+        /// Spatial grain/blotch reach for scan noise cleanup (`0…1`, nil is 0.5).
+        public let denoiseSize: Float?
         /// What the scan's file says of its camera and decoder, which the current reading's
         /// setup is made of.
         public let source: NegativeScanCapture?
@@ -111,10 +134,36 @@ public struct WebProfileRequest: Decodable {
             if let density, !ApproximateNegativeScan.strengthRange.contains(density) {
                 throw Failure(description: "Invalid density strength.")
             }
+            if let chromaDenoise, !NegativeScanDenoise.range.contains(chromaDenoise) {
+                throw Failure(description: "Invalid color noise reduction.")
+            }
+            if let lumaDenoise, !NegativeScanDenoise.range.contains(lumaDenoise) {
+                throw Failure(description: "Invalid grain smoothing.")
+            }
+            if let denoiseDetail, !NegativeScanDenoise.range.contains(denoiseDetail) {
+                throw Failure(description: "Invalid denoise detail preservation.")
+            }
+            if let denoiseSize, !NegativeScanDenoise.range.contains(denoiseSize) {
+                throw Failure(description: "Invalid denoise noise size.")
+            }
             if let neutral {
                 guard neutral.count == 3, neutral.allSatisfy({ $0.isFinite && $0 > 0 }) else {
                     throw Failure(description: "Invalid picked neutral.")
                 }
+            }
+            if let shadowNeutral {
+                guard shadowNeutral.count == 3, shadowNeutral.allSatisfy({ $0.isFinite && $0 > 0 }) else {
+                    throw Failure(description: "Invalid picked shadow neutral.")
+                }
+            }
+            if let balanceStrength, !(0...1).contains(balanceStrength) {
+                throw Failure(description: "Invalid balance strength.")
+            }
+            if let redSlope, !ApproximateNegativeScan.slopeRange.contains(redSlope) {
+                throw Failure(description: "Invalid red slope.")
+            }
+            if let blueSlope, !ApproximateNegativeScan.slopeRange.contains(blueSlope) {
+                throw Failure(description: "Invalid blue slope.")
             }
             let dense = try denseEnd.map { dense -> SIMD3<Float> in
                 guard dense.count == 3 else { throw Failure(description: "Invalid scene measurement.") }
@@ -132,9 +181,15 @@ public struct WebProfileRequest: Decodable {
                 }
                 return SIMD3(midtone[0], midtone[1], midtone[2])
             }
+            let sampled = borderSampled ?? (anchorRGB != nil)
             let edit = WebNativeEdit.Negative(
+                border: sampled ? (anchorRGB ?? border) : nil,
                 roll: roll, crosstalk: crosstalk, scanLight: scanLight, reading: reading,
-                camera: camera, balance: balance, neutral: neutral, density: density)
+                camera: camera, balance: balance, neutral: neutral, shadowNeutral: shadowNeutral,
+                borderAnchor: borderAnchor, balanceStrength: balanceStrength,
+                redSlope: redSlope, blueSlope: blueSlope, timing: timing, density: density,
+                chromaDenoise: chromaDenoise, lumaDenoise: lumaDenoise,
+                denoiseDetail: denoiseDetail, denoiseSize: denoiseSize)
             var flare = SIMD3<Float>.zero
             if let strayLight {
                 guard strayLight.count == 3, (0..<3).allSatisfy({
@@ -231,15 +286,41 @@ public struct WebProfileRequest: Decodable {
         if let negative {
             stock = try NegativeScanPrint.film(stock)
             let measured = try negative.measured()
+            // When the caller already converted sampled bare backlight -> clear film and measured
+            // densities against `border` (matching native), `anchorRGB` carries the raw lamp RGB
+            // and no post-hoc density shift is needed. Never convert an estimated film base.
+            let preConverted = (negative.anchorRGB?.count == 3)
+            let effBorder = preConverted
+                ? measured.border
+                : measured.edit.effectiveBorder(
+                    measured.border, stock: stock, source: negative.source, flare: measured.flare,
+                    fromEstimated: measured.edit.border == nil)
+            let densityShift: SIMD3<Float> = {
+                guard !preConverted, measured.edit.border != nil,
+                      measured.edit.resolvedBorderAnchor == .backlight else { return .zero }
+                var s = SIMD3<Float>.zero
+                for c in 0..<3 {
+                    let num = max(effBorder[c] - measured.flare[c], 1e-6)
+                    let den = max(measured.border[c] - measured.flare[c], 1e-6)
+                    s[c] = log10(num / den)
+                }
+                return s
+            }()
+            let shifted: (SIMD3<Float>?) -> SIMD3<Float>? = { v in v.map { $0 + densityShift } }
             let balance = measured.edit.balance(
-                stock: stock, border: measured.border, denseEnd: measured.denseEnd,
-                average: measured.average, midtone: measured.midtone, source: negative.source,
-                flare: measured.flare)
+                stock: stock, border: effBorder, denseEnd: shifted(measured.denseEnd),
+                average: shifted(measured.average), midtone: shifted(measured.midtone),
+                source: negative.source, flare: measured.flare)
             // Exposure and development, which transport belongs to, already happened to the film.
             stock.layeredTransport = nil
+            let holderShift = (densityShift.x + densityShift.y + densityShift.z) / 3
             options = try NegativeScanPrint.Reading(
-                stock: stock, border: measured.border, balance: balance, flare: measured.flare,
-                holder: measured.edit.readsModel ? negative.holder : nil)
+                stock: stock, border: effBorder, balance: balance, flare: measured.flare,
+                holder: measured.edit.readsModel ? negative.holder.map { $0 + holderShift } : nil,
+                chromaDenoise: measured.edit.resolvedChromaDenoise,
+                lumaDenoise: measured.edit.resolvedLumaDenoise,
+                denoiseDetail: measured.edit.resolvedDenoiseDetail,
+                denoiseSize: measured.edit.resolvedDenoiseSize)
                 .printing(options, stock: stock)
         }
         return (stock, options)

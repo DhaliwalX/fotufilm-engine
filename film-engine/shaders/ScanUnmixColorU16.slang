@@ -81,7 +81,11 @@ void scanUnmixColorU16(uint3 tid : SV_DispatchThreadID)
             float3 outD = (tooDark && !tooBright)
                 ? (float3(gParams.max_sample_rgb.w) * gParams.dye_peaks_scale.xyz)
                 : float3(0.0f);
-            gDevelopedOut.Store(tid.xy, packDensityUint16(float4(outD, 0.0f)));
+            // When denoise runs next, unmix_mat_row1.w > 0.5 signals packing an explicit invalid
+            // flag (-0.25) in alpha so ScanDenoiseDensityU16 excludes holder & bare-light pixels
+            // independently of dye_peaks or negative unmix densities (cleared to 0 on final pass).
+            float invalidAlpha = (gParams.unmix_mat_row1.w > 0.5f) ? -0.25f : 0.0f;
+            gDevelopedOut.Store(tid.xy, packDensityUint16(float4(outD, invalidAlpha)));
             return;
         }
     }

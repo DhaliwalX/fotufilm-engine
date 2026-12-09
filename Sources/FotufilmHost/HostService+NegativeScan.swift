@@ -292,13 +292,24 @@ extension HostService {
             return stock
         }
         // The frame's own clear film, and the one it is read against: on a roll, its own in
-        // the roll's colour of clear film.
+        // the roll's colour of clear film. Never apply backlight mask subtraction to an
+        // estimated film base (`sampledBorder == false`) — `estimatedFilmBase` already returns
+        // film base, not bare lamp light.
+        let sampledBorder = (negative?.border?.count == 3)
         let own = try negative?.border
             ?? scan.estimatedBorder(light: light, filmBase: negative?.readsModel ?? false)
-        var border = own
+        var rawBorder = own
         if let negative, own.count == 3 {
             let film = negative.clearFilm(estimated: SIMD3(own[0], own[1], own[2]))
-            border = [film.x, film.y, film.z]
+            rawBorder = [film.x, film.y, film.z]
+        }
+        let reading = negative ?? .init()
+        var border = rawBorder
+        if sampledBorder, rawBorder.count == 3, reading.resolvedBorderAnchor == .backlight {
+            let eff = reading.effectiveBorder(
+                SIMD3(rawBorder[0], rawBorder[1], rawBorder[2]),
+                stock: stock, source: scan.source, fromEstimated: false)
+            border = [eff.x, eff.y, eff.z]
         }
         // The picture as framed, crop included even while the crop tool shows the whole frame:
         // the reading follows what will print. A picture area picked on the scan is read
@@ -312,7 +323,6 @@ extension HostService {
             return HostNegativeScan.preview(try self.makeScene(image, geometry: framing, sizes: sizes),
                                             width: sizes.output.0, height: sizes.output.1)
         }
-        let reading = negative ?? .init()
         if let stock {
             prepared.edit.negativeReading = try scan.reading(
                 key, stock: stock, border: border, light: light, negative: reading,
@@ -322,12 +332,14 @@ extension HostService {
                                                negative: reading, preview: preview)
         }
         // What this frame measures for its roll, kept from the reading above.
-        let (read, flare, _, measure) = try scan.measure(key, border: border, light: light,
-                                                      negative: reading, preview: preview)
-        prepared.negativeMeasure = [
+        let (read, flare, holderLimit, frameLight, measure) = try scan.measure(
+            key, border: border, light: light, negative: reading, preview: preview)
+        var negMeasure: [String: Any] = [
             "border": (0..<3).map { Double(read[$0]) },
             // Its own clear film, for its roll's colour of it, where a roll shares one.
-            "clear": negative?.sharesClearFilm ?? false ? own.map(Double.init) as Any : NSNull(),
+            "clear": (negative?.sharesClearFilm ?? false)
+                ? (sampledBorder && reading.resolvedBorderAnchor == .backlight ? border : own).map(Double.init) as Any
+                : NSNull(),
             "flare": (0..<3).map { Double(flare[$0]) },
             "denseEnd": measure.denseEnd.map { dense in (0..<3).map { Double(dense[$0]) } as Any }
                 ?? NSNull(),
@@ -338,6 +350,45 @@ extension HostService {
             "average": measure.average.map { tone in (0..<3).map { Double(tone[$0]) } as Any }
                 ?? NSNull(),
         ]
+        if rawBorder.count == 3 {
+            let anchorVec = SIMD3<Float>(rawBorder[0], rawBorder[1], rawBorder[2])
+            let diag: ApproximateNegativeScan.Diagnostics
+            if let stock {
+                var oGains: SIMD3<Float>? = nil
+                var oExp: SIMD3<Float>? = nil
+                var oCross: ApproximateNegativeScan.CrossoverSolve? = nil
+                var oNeutral: SIMD3<Float>? = nil
+                var oShadow: SIMD3<Float>? = nil
+                #if FOTUFILM_VOGEL_ENABLED
+                if let cal = prepared.edit.negativeReading?.calibration,
+                   let vogelSol = engine.solveVogelNegativeBalance(stock: stock, calibration: cal) {
+                    oGains = vogelSol.gains
+                    oExp = vogelSol.exposure
+                    oCross = vogelSol.crossover
+                    oNeutral = vogelSol.neutral
+                    oShadow = vogelSol.shadow
+                }
+                #endif
+                diag = reading.diagnostics(
+                    stock: stock, border: read, anchorRGB: anchorVec,
+                    denseEnd: measure.denseEnd, average: measure.average,
+                    midtone: measure.midtone, source: scan.source,
+                    flare: flare, frameLight: frameLight, holderDetected: holderLimit != nil,
+                    overrideGains: oGains, overrideExposure: oExp, overrideCrossover: oCross,
+                    overrideNeutral: oNeutral, overrideShadow: oShadow)
+            } else {
+                diag = reading.plainDiagnostics(
+                    border: read, anchorRGB: anchorVec,
+                    denseEnd: measure.denseEnd, average: measure.average,
+                    midtone: measure.midtone, source: scan.source,
+                    flare: flare, frameLight: frameLight, holderDetected: holderLimit != nil)
+            }
+            if let data = try? JSONEncoder().encode(diag),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                negMeasure["diagnostics"] = json
+            }
+        }
+        prepared.negativeMeasure = negMeasure
     }
 
     static let pointAtFilmBase = HostEngine.Failure(

@@ -33,7 +33,7 @@ List<Json?> libraryFilms(EditorModel editor) {
   return [
     if (matches(null)) null,
     for (final s in editor.stocks)
-      if (matches(s) && (!negative || readsNegative(s))) s,
+      if (matches(s) && (negative ? readsNegative(s) : s['negativeOnly'] != true)) s,
   ];
 }
 

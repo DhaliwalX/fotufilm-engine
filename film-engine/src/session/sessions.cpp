@@ -168,6 +168,10 @@ uint64_t hashUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
             h = hashPod(g.scanner.max_sample_rgb, h);
             h = hashPod(g.scanner.opaque_density, h);
         }
+        h = hashPod(g.scanner.chroma_denoise, h);
+        h = hashPod(g.scanner.luma_denoise, h);
+        h = hashPod(g.scanner.denoise_detail, h);
+        h = hashPod(g.scanner.denoise_size, h);
     }
     return h;
 }
@@ -622,7 +626,11 @@ bool StillSession::ensureCanonicalProxy(GpuTextureHandle input_tex,
     GpuTextureHandle ownedProxyDevTex{};
 
     if (graph.producer == ProducerKind::Scan) {
-        auto sr = ctx_.scannerPipeline().scanToDevelopedFilm(effectiveIn, graph.scanner);
+        // Keep auto-exposure/timing stats invariant to scan denoise sliders.
+        auto statsScanner = graph.scanner;
+        statsScanner.chroma_denoise = 0.0f;
+        statsScanner.luma_denoise   = 0.0f;
+        auto sr = ctx_.scannerPipeline().scanToDevelopedFilm(effectiveIn, statsScanner);
         accum_gpu_ms += sr.gpu_ms;
         if (sr.ok && sr.developed.density_tex.valid()) {
             proxyDev = sr.developed;
@@ -706,20 +714,29 @@ bool StillSession::ensureDevelopedForTarget(GpuTextureHandle input_tex,
         }
     }
 
-    // Expand ROI by OutputEffects apron (clamped to input bounds) so sharpening/clarity match full-frame crop!
+    // Expand ROI by OutputEffects + ScanDenoise apron (clamped to input bounds) so sharpening
+    // and density-space scan denoise match full-frame export with zero ROI edge seams!
     RoiRect devRoi = roi;
     uint32_t apronX = 0u, apronY = 0u;
-    if (!roi.empty() && graph.output_effects.isActive()) {
-        const float sig = std::isfinite(graph.output_effects.sharpen_sigma_px)
-            ? std::max(graph.output_effects.sharpen_sigma_px, 0.5f) : 0.5f;
-        const uint32_t fxApron = static_cast<uint32_t>(clampCeilToInt(3.0f * sig, 1, 48));
-        const uint32_t dx0 = (roi.x > fxApron) ? (roi.x - fxApron) : 0u;
-        const uint32_t dy0 = (roi.y > fxApron) ? (roi.y - fxApron) : 0u;
-        const uint32_t dx1 = std::min(sd.width,  roi.x + roi.w + fxApron);
-        const uint32_t dy1 = std::min(sd.height, roi.y + roi.h + fxApron);
-        devRoi = {dx0, dy0, dx1 - dx0, dy1 - dy0};
-        apronX = roi.x - dx0;
-        apronY = roi.y - dy0;
+    if (!roi.empty()) {
+        uint32_t totalApron = 0u;
+        if (graph.output_effects.isActive()) {
+            const float sig = std::isfinite(graph.output_effects.sharpen_sigma_px)
+                ? std::max(graph.output_effects.sharpen_sigma_px, 0.5f) : 0.5f;
+            totalApron = std::max(totalApron, static_cast<uint32_t>(clampCeilToInt(3.0f * sig, 1, 48)));
+        }
+        if (graph.producer == ProducerKind::Scan) {
+            totalApron = std::max(totalApron, film::scanner::scannerDenoiseRadiusPx(sd.width, sd.height, graph.scanner, false));
+        }
+        if (totalApron > 0u) {
+            const uint32_t dx0 = (roi.x > totalApron) ? (roi.x - totalApron) : 0u;
+            const uint32_t dy0 = (roi.y > totalApron) ? (roi.y - totalApron) : 0u;
+            const uint32_t dx1 = std::min(sd.width,  roi.x + roi.w + totalApron);
+            const uint32_t dy1 = std::min(sd.height, roi.y + roi.h + totalApron);
+            devRoi = {dx0, dy0, dx1 - dx0, dy1 - dy0};
+            apronX = roi.x - dx0;
+            apronY = roi.y - dy0;
+        }
     }
 
     const uint32_t expectDevW = isPreviewScale ? target_w : (devRoi.empty() ? sd.width  : devRoi.w);

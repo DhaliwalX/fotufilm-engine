@@ -349,6 +349,22 @@ struct alignas(16) ScanUnmixMonoParamsGPU {
 };
 static_assert(sizeof(ScanUnmixMonoParamsGPU) == 80, "ScanUnmixMonoParamsGPU layout mismatch");
 
+struct alignas(16) ScanDenoiseParamsGPU {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t step_px = 1;
+    uint32_t flags = 0;             // bit 0: apply_luma, bit 1: is_final_pass
+    float    chroma_strength = 0.0f;
+    float    luma_strength = 0.0f;
+    float    detail_preserve = 0.5f;
+    float    pass_luma_scale = 1.0f;
+    float    chroma_blend = 0.0f;
+    float    luma_blend = 0.0f;
+    float    opaque_limit = 3.6f;
+    float    pad0 = 0.0f;
+};
+static_assert(sizeof(ScanDenoiseParamsGPU) == 48, "ScanDenoiseParamsGPU layout mismatch");
+
 struct alignas(16) LensPreGateParamsGPU {
     uint32_t width = 0;
     uint32_t height = 0;

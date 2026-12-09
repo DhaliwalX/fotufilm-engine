@@ -23,6 +23,9 @@ import 'catalogue.dart';
 /// was taken with a camera whose colour channels are measured, or under LEDs that light one
 /// channel each, the separation is worked out from what took the scan; for any other camera it
 /// is a guess at its channels, so it starts off, as an earlier reading's did.
+/// Default Color Noise reduction (`0..1`) for newly imported scanned negatives.
+const defaultChromaDenoise = 0.5;
+
 Json newNegative([String scanLight = 'white', int reading = 1, bool separates = false]) => {
       'border': null,
       'lightFrame': null,
@@ -30,6 +33,7 @@ Json newNegative([String scanLight = 'white', int reading = 1, bool separates = 
       'crosstalk': reading >= 2 && (separates || scanLight == 'rgb') ? 1 : 0,
       'scanLight': scanLight,
       if (reading >= 2) 'reading': reading,
+      if (reading >= 2) 'chromaDenoise': defaultChromaDenoise,
     };
 
 /// Whether a scan's descriptor names a camera whose colour channels are measured
@@ -61,6 +65,47 @@ Json? withScanSetup(Json negative, Json from) {
 String balanceOf(Json? negative) =>
     negative?['balance'] as String? ??
     ((negative?['roll'] as Map?)?['average'] != null ? 'roll' : 'frame');
+
+/// What `border` represents: `'filmBase'` (clear unexposed film, default) or `'backlight'`.
+String borderAnchorOf(Json? negative) => negative?['borderAnchor'] as String? ?? 'filmBase';
+
+/// Auto-timing metering mode: `'standard'` (default), `'highlights'`, `'night'`, or `'fixed'`.
+String timingOf(Json? negative) => negative?['timing'] as String? ?? 'standard';
+
+/// Balance strength in `0..1` (default `1`).
+double balanceStrengthOf(Json? negative) =>
+    ((negative?['balanceStrength'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.0);
+
+/// Manual red density slope multiplier relative to green (`0.7..1.3`, default `1`).
+double redSlopeOf(Json? negative) =>
+    ((negative?['redSlope'] as num?)?.toDouble() ?? 1.0).clamp(0.7, 1.3);
+
+/// Manual blue density slope multiplier relative to green (`0.7..1.3`, default `1`).
+double blueSlopeOf(Json? negative) =>
+    ((negative?['blueSlope'] as num?)?.toDouble() ?? 1.0).clamp(0.7, 1.3);
+
+/// Density-space opponent-chroma noise reduction (`0..1`, default `0`).
+double chromaDenoiseOf(Json? negative) =>
+    ((negative?['chromaDenoise'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0);
+
+/// Density-space edge-preserving luminance grain smoothing (`0..1`, default `0`).
+double lumaDenoiseOf(Json? negative) =>
+    ((negative?['lumaDenoise'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0);
+
+/// Noise detail preservation (`0..1`, default `0.5`). Higher values tighten edge protection.
+double denoiseDetailOf(Json? negative) =>
+    ((negative?['denoiseDetail'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0);
+
+/// Noise spatial scale (`0..1`, default `0.5`). Scales physical octave reach from fine to coarse.
+double denoiseSizeOf(Json? negative) =>
+    ((negative?['denoiseSize'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0);
+
+/// Built-in stock-agnostic generic negative ids.
+const genericColorNegativeId = 'generic-c41';
+const genericBwNegativeId = 'generic-bw';
+
+bool isGenericNegativeId(String? id) =>
+    id == genericColorNegativeId || id == genericBwNegativeId;
 
 /// An edit saved with an earlier reading moved to `reading`: where the scan `separates`
 /// (`newNegative`) the dyes separated all the way unless the edit had set how far, and a frame

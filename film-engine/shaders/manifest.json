@@ -32,6 +32,8 @@
     { "file": "FusedPrintDisplayMonoFrag.slang",  "entry": "fusedPrintDisplayMonoFrag",  "stage": "fragment", "stem": "fused_print_display_mono_frag" },
     { "file": "ScanUnmixColorU16.slang",          "entry": "scanUnmixColorU16",          "stage": "compute",  "stem": "scan_unmix_color_u16" },
     { "file": "ScanUnmixMonoR32F.slang",          "entry": "scanUnmixMonoR32F",          "stage": "compute",  "stem": "scan_unmix_mono_r32f" },
+    { "file": "ScanDenoiseDensityU16.slang",      "entry": "scanDenoiseDensityU16",      "stage": "compute",  "stem": "scan_denoise_density_u16" },
+    { "file": "ScanDenoiseDensityMonoR32F.slang", "entry": "scanDenoiseDensityMonoR32F", "stage": "compute",  "stem": "scan_denoise_density_mono_r32f" },
     { "file": "LensPreGate.slang",                "entry": "lensPreGate",                "stage": "compute",  "stem": "lens_pre_gate" },
     { "file": "PrintFinishingFrag.slang",         "entry": "printFinishingFrag",         "stage": "fragment", "stem": "print_finishing_frag" },
     { "file": "ResampleLinear.slang",                  "entry": "resampleLinear",                  "stage": "compute",  "stem": "resample_linear" },

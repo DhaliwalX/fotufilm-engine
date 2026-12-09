@@ -292,6 +292,20 @@ public final class HostEngine {
         return selectedRenderEngine
     }
 
+    #if FOTUFILM_VOGEL_ENABLED
+    func solveVogelNegativeBalance(stock: FilmStock,
+                                   calibration: ApproximateNegativeScan,
+                                   engineOverride: HostRenderEngine? = nil)
+        -> VogelMetalDeveloper.VogelNegativeSolution?
+    {
+        let target = engineOverride ?? renderEngine
+        guard target == .vogel,
+              let vogel = vogelDeveloper as? VogelMetalDeveloper else { return nil }
+        try? vogel.ensureReady()
+        return vogel.solveNegativeBalance(stock: stock, calibration: calibration)
+    }
+    #endif
+
     /// Switches the active rendering engine at runtime. Selecting `"vogel"` verifies the Vogel GPU
     /// engine is ready and throws an explicit `Failure` on any error — never silently falling back.
     @discardableResult
@@ -571,12 +585,14 @@ public final class HostEngine {
                         contentHeadroom: Float) throws -> FotufilmEngine.Options {
         var options = try edit.options(
             for: stock,
-            nativeFormatID: edit.edit.stock.flatMap { FilmStock.presetDefinitions[$0]?.nativeFormatID })
+            nativeFormatID: edit.edit.stock.flatMap { FilmStock.negativeDefinition(id: $0)?.nativeFormatID })
         options.sceneHeadroom = contentHeadroom
         return options
     }
 
-    public func stock(_ id: String?) -> FilmStock? { id.flatMap { stocks[$0] } }
+    public func stock(_ id: String?) -> FilmStock? {
+        id.flatMap { stocks[$0] ?? FilmStock.genericNegativeStocks[$0] }
+    }
 
     /// The develop of a larger piece of film reaching `margins` beyond the photograph `scene`,
     /// on the photograph's own Auto Levels readings (`UnexposedEdge.Develop.metering`). Nil with

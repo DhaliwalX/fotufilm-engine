@@ -475,5 +475,402 @@ final class VogelNegativeColorConversionTests: XCTestCase {
             XCTAssertLessThan(vMean, hMean * 0.50, "Vogel Slang 33^3 nonlinear roundtrip should beat Halide linear 3x3 by >2x on \(lbl)")
         }
     }
+
+    /// Real live render parity verification across Halide CPU, Vogel Metal, and Plain for:
+    /// - Generic C-41 and Generic B&W stocks (Swift <-> C++ `film_scanner.cpp` parity)
+    /// - 2-point crossover neutral, Backlight anchor, Balance Strength 65%, Per-Channel RGB flare,
+    ///   and Night auto-timing
+    func testQuickWinsLiveRenderParityAcrossHalideVogelAndPlain() throws {
+        let engine = try HostEngine()
+        let setup = NegativeScanSetup(light: .white, camera: .scanner)
+
+        // 1. Generic C-41 and Generic B&W: live Halide CPU vs Vogel Metal render parity.
+        for stockID in [FilmStock.genericColorNegativeID, FilmStock.genericMonochromeNegativeID] {
+            let stock = try XCTUnwrap(FilmStock.negativeStock(id: stockID))
+            let model = NegativeScanModel(stock: stock, setup: setup)
+            let backlight = SIMD3<Float>(0.90, 0.89, 0.87)
+            let effBorder = ApproximateNegativeScan.clearFilm(
+                fromBacklight: backlight, stock: stock, setup: setup)
+            let scale = effBorder / model.clear
+
+            // Build a 6x4 synthetic negative scan from the stock's own patches under the backlight.
+            let cols = 6, rows = 4, patch = 8
+            let sw = cols * patch, sh = rows * patch
+            var scanRGBA = [Float](repeating: 1, count: sw * sh * 4)
+            let patches = Array(NegativeScanModel.patches(stock: stock).prefix(cols * rows))
+            var centers: [(Int, Int)] = []
+            for idx in 0..<patches.count {
+                let r = idx / cols, c = idx % cols
+                centers.append((c * patch + patch / 2, r * patch + patch / 2))
+                let s = model.sample(density: patches[idx].density) * scale
+                for py in 0..<patch {
+                    for px in 0..<patch {
+                        let off = ((r * patch + py) * sw + (c * patch + px)) * 4
+                        scanRGBA[off + 0] = s.x
+                        scanRGBA[off + 1] = s.y
+                        scanRGBA[off + 2] = s.z
+                        scanRGBA[off + 3] = 1
+                    }
+                }
+            }
+
+            let bal = ApproximateNegativeScan.balance(
+                stock: stock, setup: setup, separation: 1, mode: .none,
+                tones: ApproximateNegativeScan.Tones(denseEnd: nil))
+            let cal = try ApproximateNegativeScan(
+                stock: stock, border: effBorder, gains: bal.gains, exposure: bal.exposure,
+                weights: bal.weights, spectralUnmix: bal.spectralUnmix)
+            var opts = FotufilmEngine.Options()
+            opts.paper = .screen
+            opts.digitalReference = .gradedPrint
+            opts.grainScale = 0
+            opts.halationScale = 0
+
+            var hOut = [Float](repeating: 0, count: sw * sh * 4)
+            var vOut = [Float](repeating: 0, count: sw * sh * 4)
+            for (eng, isVogel) in [(HostRenderEngine.halide, false), (.vogel, true)] {
+                var buf = [Float](repeating: 0, count: sw * sh * 4)
+                try engine.printScan(
+                    width: sw, height: sh, stock: stock, options: opts,
+                    calibration: cal, engineOverride: eng,
+                    readScan: { r, dst in
+                        scanRGBA.withUnsafeBufferPointer {
+                            dst.baseAddress!.update(from: $0.baseAddress! + r.lowerBound * sw * 4,
+                                                    count: r.count * sw * 4)
+                        }
+                    },
+                    writeRows: { r, src in
+                        buf.withUnsafeMutableBufferPointer {
+                            ($0.baseAddress! + r.lowerBound * sw * 4)
+                                .update(from: src.baseAddress!, count: r.count * sw * 4)
+                        }
+                    })
+                if isVogel { vOut = buf } else { hOut = buf }
+            }
+
+            var deSum = 0.0, deMax = 0.0
+            for (cx, cy) in centers {
+                let off = (cy * sw + cx) * 4
+                let hLab = Self.displayP3LinearToLab(SIMD3(hOut[off], hOut[off + 1], hOut[off + 2]))
+                let vLab = Self.displayP3LinearToLab(SIMD3(vOut[off], vOut[off + 1], vOut[off + 2]))
+                let de = Self.ciede2000(hLab, vLab)
+                deSum += de
+                deMax = max(deMax, de)
+            }
+            let meanDe = deSum / Double(centers.count)
+            print(String(format: "Generic live parity [%@]: Mean dE00 = %.2f, Max dE00 = %.2f",
+                         stockID, meanDe, deMax))
+            XCTAssertLessThan(meanDe, 1.0, "Generic stock \(stockID) Halide vs Vogel parity drifted")
+        }
+
+        // 2. Portra 400 with 2-point crossover + Balance Strength 65% + Backlight + RGB flare + Night timing.
+        let portra = try XCTUnwrap(engine.stock("portra400"))
+        let pModel = NegativeScanModel(stock: portra, setup: setup)
+        let pBacklight = SIMD3<Float>(0.92, 0.90, 0.88)
+        let pFlare = SIMD3<Float>(0.004, 0.002, 0.001)
+        let pEffBorder = ApproximateNegativeScan.clearFilm(
+            fromBacklight: pBacklight, stock: portra, setup: setup, flare: pFlare)
+        let pScale = (pEffBorder - pFlare) / pModel.clear
+
+        // Pick shadow (mid-low) and highlight (+2 EV) neutrals with a warm cast and crossover tilt.
+        let hLo: Float = -0.20, hHi: Float = 0.70
+        let cast = SIMD3<Float>(0.12, 0.0, -0.10)
+        let tilt = SIMD3<Float>(0.90, 1.0, 1.12)
+        let dLo = SIMD3<Float>((0..<3).map {
+            portra.curves[$0].dMin + (portra.curves[$0].density(logExposure: hLo + cast[$0]) - portra.curves[$0].dMin) * tilt[$0]
+        })
+        let dHi = SIMD3<Float>((0..<3).map {
+            portra.curves[$0].dMin + (portra.curves[$0].density(logExposure: hHi + cast[$0]) - portra.curves[$0].dMin) * tilt[$0]
+        })
+        let sLo = pModel.sample(density: [dLo.x, dLo.y, dLo.z]) * pScale + pFlare
+        let sHi = pModel.sample(density: [dHi.x, dHi.y, dHi.z]) * pScale + pFlare
+        func toNetDensity(_ sample: SIMD3<Float>) -> SIMD3<Float> {
+            let rx = max((sample.x - pFlare.x) / (pEffBorder.x - pFlare.x), 1e-4)
+            let ry = max((sample.y - pFlare.y) / (pEffBorder.y - pFlare.y), 1e-4)
+            let rz = max((sample.z - pFlare.z) / (pEffBorder.z - pFlare.z), 1e-4)
+            return SIMD3(-log10(rx), -log10(ry), -log10(rz))
+        }
+        let nLo = toNetDensity(sLo)
+        let nHi = toNetDensity(sHi)
+
+        let tones = ApproximateNegativeScan.Tones(
+            denseEnd: nHi, picked: nHi, shadowPicked: nLo, midtone: (nLo + nHi) * 0.5)
+        let bal65 = ApproximateNegativeScan.balance(
+            stock: portra, setup: setup, separation: 1, mode: .frame, tones: tones,
+            balanceStrength: 0.65, timing: .night)
+        let cal65 = try ApproximateNegativeScan(
+            stock: portra, border: pEffBorder, gains: bal65.gains, exposure: bal65.exposure,
+            weights: bal65.weights, flare: pFlare, spectralUnmix: bal65.spectralUnmix)
+        let vogelSol = try XCTUnwrap(engine.solveVogelNegativeBalance(
+            stock: portra, calibration: cal65, engineOverride: .vogel))
+        XCTAssertEqual(vogelSol.crossover?.locked, true, "Vogel nonlinear solver must lock 2-point crossover")
+        XCTAssertEqual(vogelSol.gains.x, bal65.gains.x, accuracy: 0.08)
+        XCTAssertEqual(vogelSol.gains.z, bal65.gains.z, accuracy: 0.08)
+
+        // Render a 16x16 shadow+highlight swatch buffer on Halide, Vogel Metal, and Plain.
+        let sw = 16, sh = 16
+        var patchRGBA = [Float](repeating: 1, count: sw * sh * 4)
+        for y in 0..<sh {
+            let s = y < sh / 2 ? sLo : sHi
+            for x in 0..<sw {
+                let off = (y * sw + x) * 4
+                patchRGBA[off + 0] = s.x; patchRGBA[off + 1] = s.y; patchRGBA[off + 2] = s.z
+            }
+        }
+        var opts = FotufilmEngine.Options()
+        opts.paper = .screen
+        opts.digitalReference = .gradedPrint
+        opts.grainScale = 0
+        opts.halationScale = 0
+        var hPatch = [Float](repeating: 0, count: sw * sh * 4)
+        var vPatch = [Float](repeating: 0, count: sw * sh * 4)
+        for (eng, isVogel) in [(HostRenderEngine.halide, false), (.vogel, true)] {
+            var buf = [Float](repeating: 0, count: sw * sh * 4)
+            try engine.printScan(
+                width: sw, height: sh, stock: portra, options: opts,
+                calibration: cal65, engineOverride: eng,
+                readScan: { r, dst in
+                    patchRGBA.withUnsafeBufferPointer {
+                        dst.baseAddress!.update(from: $0.baseAddress! + r.lowerBound * sw * 4,
+                                                count: r.count * sw * 4)
+                    }
+                },
+                writeRows: { r, src in
+                    buf.withUnsafeMutableBufferPointer {
+                        ($0.baseAddress! + r.lowerBound * sw * 4)
+                            .update(from: src.baseAddress!, count: r.count * sw * 4)
+                    }
+                })
+            if isVogel { vPatch = buf } else { hPatch = buf }
+        }
+        for (label, cy) in [("shadow", 4), ("highlight", 12)] {
+            let off = (cy * sw + 8) * 4
+            let hLab = Self.displayP3LinearToLab(SIMD3(hPatch[off], hPatch[off + 1], hPatch[off + 2]))
+            let vLab = Self.displayP3LinearToLab(SIMD3(vPatch[off], vPatch[off + 1], vPatch[off + 2]))
+            let de = Self.ciede2000(hLab, vLab)
+            print(String(format: "Portra 2-pt + 65%% + Backlight + Night [%@]: Halide vs Vogel dE00 = %.2f", label, de))
+            XCTAssertLessThan(de, 2.0, "Portra quick-wins \(label) Halide vs Vogel drifted")
+        }
+
+        // 3. Plain live conversion + diagnostics with 2-point crossover & Night timing.
+        let plain = PlainNegativeScan(
+            border: pEffBorder, setup: setup, separation: 1, mode: .frame, tones: tones,
+            flare: pFlare, balanceStrength: 0.65, timing: .night)
+        let plainDiag = PlainNegativeScan.diagnostics(
+            border: pEffBorder, anchorRGB: pBacklight, anchor: .backlight,
+            setup: setup, separation: 1, mode: .frame, tones: tones,
+            flare: pFlare, frameLight: (sLo + sHi) * 0.5, holderDetected: false,
+            balanceStrength: 0.65, timing: .night)
+        XCTAssertTrue(plainDiag.crossoverLocked)
+        XCTAssertEqual(plainDiag.timing, ApproximateNegativeScan.TimingMode.night)
+        let plainLo = plain.light(of: sLo)
+        let plainHi = plain.light(of: sHi)
+        XCTAssertGreaterThan(plainHi.y, plainLo.y)
+        XCTAssertTrue(plainLo.x.isFinite && plainHi.z.isFinite)
+    }
+
+    /// Live Halide vs. Vogel Metal parity test for density-space Color Noise (`chromaDenoise`)
+    /// and Grain Smoothing (`lumaDenoise`) on both noisy color and monochrome scans.
+    func testScanDenoiseHalideVsVogelMetalLiveParity() throws {
+        let engine = try HostEngine()
+        guard let portra = engine.stock("portra400"),
+              let bw = engine.stock(FilmStock.genericMonochromeNegativeID) else {
+            throw XCTSkip("portra400 or generic-bw unavailable")
+        }
+
+        let w = 48, h = 48
+        let setup = NegativeScanSetup(light: .white, camera: .generic)
+        let pModel = NegativeScanModel(stock: portra, setup: setup)
+        let pBorder = pModel.clear * 0.85
+
+        func hashNoise(_ x: Int, _ y: Int, _ c: Int) -> Float {
+            var v = UInt32(truncatingIfNeeded: x &* 374761393 &+ y &* 668265263 &+ c &* 1442695041)
+            v = (v ^ (v >> 13)) &* 1274126177
+            v ^= (v >> 16)
+            return (Float(v & 0xFFFF) / 32767.5) - 1.0
+        }
+
+        // Build noisy synthetic Portra 400 scan: top 2 rows opaque holder, left half dark shadow
+        // (logH -0.6), right half bright midtone (logH +0.4), with realistic chroma & luma grain.
+        var colorScan = [Float](repeating: 1, count: w * h * 4)
+        for y in 0..<h {
+            for x in 0..<w {
+                let off = (y * w + x) * 4
+                if y < 2 {
+                    colorScan[off] = 1e-6; colorScan[off + 1] = 1e-6; colorScan[off + 2] = 1e-6
+                    continue
+                }
+                let logH: Float = x < 24 ? -0.55 : 0.45
+                let nL = 0.025 * hashNoise(x, y, 0)
+                let nU = 0.065 * hashNoise(x, y, 1)
+                let nV = 0.095 * hashNoise(x, y, 2)
+                let d0 = portra.curves[0].density(logExposure: logH) + nL + 0.72 * nU - 0.16 * nV
+                let d1 = portra.curves[1].density(logExposure: logH) + nL - 0.28 * nU - 0.16 * nV
+                let d2 = portra.curves[2].density(logExposure: logH) + nL - 0.28 * nU + 0.84 * nV
+                let s = pModel.sample(density: [max(portra.curves[0].dMin + 0.02, d0),
+                                                max(portra.curves[1].dMin + 0.02, d1),
+                                                max(portra.curves[2].dMin + 0.02, d2)]) * 0.85
+                colorScan[off] = s.x; colorScan[off + 1] = s.y; colorScan[off + 2] = s.z
+            }
+        }
+
+        let weights = NegativeScanModel(stock: portra, setup: setup).weights(separation: 1)
+        let calOff = try ApproximateNegativeScan(
+            stock: portra, border: pBorder, weights: weights,
+            chromaDenoise: 0, lumaDenoise: 0)
+        let calOn = try ApproximateNegativeScan(
+            stock: portra, border: pBorder, weights: weights,
+            chromaDenoise: 0.75, lumaDenoise: 0.35)
+
+        var opts = FotufilmEngine.Options()
+        opts.paper = .screen
+        opts.digitalReference = .gradedPrint
+        opts.grainScale = 0
+        opts.halationScale = 0
+
+        func render(_ scan: [Float], stock: FilmStock, cal: ApproximateNegativeScan,
+                    eng: HostRenderEngine) throws -> [Float] {
+            var out = [Float](repeating: 0, count: w * h * 4)
+            try engine.printScan(
+                width: w, height: h, stock: stock, options: opts,
+                calibration: cal, engineOverride: eng,
+                readScan: { r, dst in
+                    scan.withUnsafeBufferPointer {
+                        dst.baseAddress!.update(from: $0.baseAddress! + r.lowerBound * w * 4,
+                                                count: r.count * w * 4)
+                    }
+                },
+                writeRows: { r, src in
+                    out.withUnsafeMutableBufferPointer {
+                        ($0.baseAddress! + r.lowerBound * w * 4)
+                            .update(from: src.baseAddress!, count: r.count * w * 4)
+                    }
+                })
+            return out
+        }
+
+        let hOff = try render(colorScan, stock: portra, cal: calOff, eng: .halide)
+        let hOn  = try render(colorScan, stock: portra, cal: calOn,  eng: .halide)
+        let vOff = try render(colorScan, stock: portra, cal: calOff, eng: .vogel)
+        let vOn  = try render(colorScan, stock: portra, cal: calOn,  eng: .vogel)
+
+        func chromaStd(_ buf: [Float], xs: Range<Int>, ys: Range<Int>) -> Double {
+            var aVals: [Double] = [], bVals: [Double] = []
+            for y in ys {
+                for x in xs {
+                    let off = (y * w + x) * 4
+                    let lab = Self.displayP3LinearToLab(SIMD3(buf[off], buf[off + 1], buf[off + 2]))
+                    aVals.append(lab.y)
+                    bVals.append(lab.z)
+                }
+            }
+            func std(_ a: [Double]) -> Double {
+                let m = a.reduce(0, +) / Double(a.count)
+                return sqrt(a.reduce(0) { $0 + ($1 - m) * ($1 - m) } / Double(a.count))
+            }
+            return hypot(std(aVals), std(bVals))
+        }
+
+        let hChromaOff = chromaStd(hOff, xs: 4..<20, ys: 6..<44)
+        let hChromaOn  = chromaStd(hOn,  xs: 4..<20, ys: 6..<44)
+        let vChromaOff = chromaStd(vOff, xs: 4..<20, ys: 6..<44)
+        let vChromaOn  = chromaStd(vOn,  xs: 4..<20, ys: 6..<44)
+        print(String(format: "Color Noise (75%%) shadow chroma std: Halide %.2f->%.2f | Vogel %.2f->%.2f",
+                     hChromaOff, hChromaOn, vChromaOff, vChromaOn))
+        XCTAssertLessThan(hChromaOn, hChromaOff * 0.45, "Halide Color Noise must slash shadow chroma std")
+        XCTAssertLessThan(vChromaOn, vChromaOff * 0.45, "Vogel Metal Color Noise must slash shadow chroma std")
+
+        // Halide vs Vogel parity on the denoised print across both shadow & bright interiors.
+        var deSum: Double = 0
+        var deCount = 0
+        for y in 6..<44 {
+            for x in (4..<20).map({ $0 }) + (28..<44).map({ $0 }) {
+                let off = (y * w + x) * 4
+                let hLab = Self.displayP3LinearToLab(SIMD3(hOn[off], hOn[off + 1], hOn[off + 2]))
+                let vLab = Self.displayP3LinearToLab(SIMD3(vOn[off], vOn[off + 1], vOn[off + 2]))
+                deSum += Self.ciede2000(hLab, vLab)
+                deCount += 1
+            }
+        }
+        let meanDE = deSum / Double(deCount)
+        print(String(format: "Denoised Portra 400 (chroma=75%%, luma=35%%) Halide vs Vogel mean dE00 = %.2f", meanDE))
+        XCTAssertLessThan(meanDE, 2.0, "Halide and Vogel Metal denoised outputs must closely agree")
+
+        // Opaque holder row stays white on both engines.
+        XCTAssertGreaterThan(hOn[(0 * w + 12) * 4 + 1], 0.90)
+        XCTAssertGreaterThan(vOn[(0 * w + 12) * 4 + 1], 0.90)
+
+        // Custom Detail Preservation & Noise Size parity between Halide and Vogel Metal.
+        let calTuned = try ApproximateNegativeScan(
+            stock: portra, border: pBorder, weights: weights,
+            chromaDenoise: 0.65, lumaDenoise: 0.40, denoiseDetail: 0.72, denoiseSize: 0.65)
+        let hTuned = try render(colorScan, stock: portra, cal: calTuned, eng: .halide)
+        let vTuned = try render(colorScan, stock: portra, cal: calTuned, eng: .vogel)
+        var tunedDeSum: Double = 0
+        for y in 6..<44 {
+            for x in (4..<20).map({ $0 }) + (28..<44).map({ $0 }) {
+                let off = (y * w + x) * 4
+                let hLab = Self.displayP3LinearToLab(SIMD3(hTuned[off], hTuned[off + 1], hTuned[off + 2]))
+                let vLab = Self.displayP3LinearToLab(SIMD3(vTuned[off], vTuned[off + 1], vTuned[off + 2]))
+                tunedDeSum += Self.ciede2000(hLab, vLab)
+            }
+        }
+        let tunedMeanDE = tunedDeSum / Double(deCount)
+        print(String(format: "Denoised Portra 400 (detail=72%%, size=65%%) Halide vs Vogel mean dE00 = %.2f", tunedMeanDE))
+        XCTAssertLessThan(tunedMeanDE, 2.0, "Tuned detail/size Halide vs Vogel Metal must closely agree")
+
+        // Continuity near 0%: chroma = 0.002 must have zero jump relative to chroma = 0 on Vogel Metal!
+        let calNearZero = try ApproximateNegativeScan(
+            stock: portra, border: pBorder, weights: weights,
+            chromaDenoise: 0.002, lumaDenoise: 0.0)
+        let vNearZero = try render(colorScan, stock: portra, cal: calNearZero, eng: .vogel)
+        var nearZeroDeSum: Double = 0
+        for y in 6..<44 {
+            for x in (4..<20).map({ $0 }) + (28..<44).map({ $0 }) {
+                let off = (y * w + x) * 4
+                let offLab = Self.displayP3LinearToLab(SIMD3(vOff[off], vOff[off + 1], vOff[off + 2]))
+                let nzLab  = Self.displayP3LinearToLab(SIMD3(vNearZero[off], vNearZero[off + 1], vNearZero[off + 2]))
+                nearZeroDeSum += Self.ciede2000(offLab, nzLab)
+            }
+        }
+        let nearZeroMeanDE = nearZeroDeSum / Double(deCount)
+        XCTAssertLessThan(nearZeroMeanDE, 0.35, "0% vs 0.2% denoise must be continuous without a jump (got \(nearZeroMeanDE))")
+
+        // Monochrome scan with Grain Smoothing = 60%.
+        var monoScan = [Float](repeating: 1, count: w * h * 4)
+        let mBorder = SIMD3<Float>(0.7, 0.7, 0.7)
+        for y in 0..<h {
+            for x in 0..<w {
+                let off = (y * w + x) * 4
+                let d: Float = (x < 24 ? 0.35 : 1.05) + 0.045 * hashNoise(x, y, 3)
+                let t = pow(10, -max(0.02, d))
+                monoScan[off] = mBorder.x * t; monoScan[off + 1] = mBorder.y * t; monoScan[off + 2] = mBorder.z * t
+            }
+        }
+        let mCalOff = try ApproximateNegativeScan(stock: bw, border: mBorder, lumaDenoise: 0)
+        let mCalOn  = try ApproximateNegativeScan(stock: bw, border: mBorder, chromaDenoise: 0.8, lumaDenoise: 0.60)
+        XCTAssertEqual(mCalOn.chromaDenoise, 0, "Monochrome calibration must force chromaDenoise to 0")
+        let mhOff = try render(monoScan, stock: bw, cal: mCalOff, eng: .halide)
+        let mhOn  = try render(monoScan, stock: bw, cal: mCalOn,  eng: .halide)
+        let mvOff = try render(monoScan, stock: bw, cal: mCalOff, eng: .vogel)
+        let mvOn  = try render(monoScan, stock: bw, cal: mCalOn,  eng: .vogel)
+
+        func lumaStd(_ buf: [Float], xs: Range<Int>, ys: Range<Int>) -> Float {
+            var ysArr: [Float] = []
+            for y in ys {
+                for x in xs { ysArr.append(buf[(y * w + x) * 4 + 1]) }
+            }
+            let m = ysArr.reduce(0, +) / Float(ysArr.count)
+            return sqrt(ysArr.reduce(0) { $0 + ($1 - m) * ($1 - m) } / Float(ysArr.count))
+        }
+        let mhStdOff = lumaStd(mhOff, xs: 4..<20, ys: 6..<44)
+        let mhStdOn  = lumaStd(mhOn,  xs: 4..<20, ys: 6..<44)
+        let mvStdOff = lumaStd(mvOff, xs: 4..<20, ys: 6..<44)
+        let mvStdOn  = lumaStd(mvOn,  xs: 4..<20, ys: 6..<44)
+        print(String(format: "B&W Grain Smoothing (60%%) luma std: Halide %.4f->%.4f | Vogel %.4f->%.4f",
+                     mhStdOff, mhStdOn, mvStdOff, mvStdOn))
+        XCTAssertLessThan(mhStdOn, mhStdOff * 0.60)
+        XCTAssertLessThan(mvStdOn, mvStdOff * 0.60)
+    }
     #endif
 }

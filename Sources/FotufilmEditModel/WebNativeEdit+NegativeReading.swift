@@ -37,19 +37,28 @@ extension WebNativeEdit.Negative {
             light: scanLight ?? .white, camera: camera.map(NegativeScanSetup.Camera.init(name:)))
     }
 
-    /// The stray light the reading takes off the scan, linear scan RGB like `border`: the
-    /// edit's share of `frameLight`, the framed picture's average light
-    /// (`ApproximateNegativeScan.frameLight`), or where the edit leaves it to be measured what
-    /// the scan's `holder` shows (`ApproximateNegativeScan.strayLight`), none where it shows no
-    /// holder. No more than a reading takes (`ApproximateNegativeScan.flareLimit`), and none on
+    /// The stray light the reading takes off the scan, linear scan RGB like `border`: per-channel
+    /// `flareRGB` shares of `frameLight` when set, else scalar `flare` share of `frameLight`, or
+    /// where the edit leaves both nil what the scan's `holder` shows (`ApproximateNegativeScan.strayLight`),
+    /// none where it shows no holder. No more than `ApproximateNegativeScan.flareLimit`, and none on
     /// the first reading. web/src/negative-reading.js `readingFlare` mirrors this.
     public func strayLight(border: SIMD3<Float>, frameLight: SIMD3<Float>?,
                            holder: SIMD3<Float>?) -> SIMD3<Float> {
         guard readsModel else { return .zero }
         let shares = ApproximateNegativeScan.flareShares
-        let stray = flare.map { share -> SIMD3<Float> in
-            (frameLight ?? .zero) * min(max(share, shares.lowerBound), shares.upperBound)
-        } ?? holder ?? .zero
+        let stray: SIMD3<Float>
+        if let rgb = flareRGB, rgb.count == 3 {
+            let fl = frameLight ?? .zero
+            stray = SIMD3<Float>(
+                fl.x * min(max(rgb[0], shares.lowerBound), shares.upperBound),
+                fl.y * min(max(rgb[1], shares.lowerBound), shares.upperBound),
+                fl.z * min(max(rgb[2], shares.lowerBound), shares.upperBound)
+            )
+        } else if let flare {
+            stray = (frameLight ?? .zero) * min(max(flare, shares.lowerBound), shares.upperBound)
+        } else {
+            stray = holder ?? .zero
+        }
         var held = SIMD3<Float>.zero
         for c in 0..<3 where stray[c].isFinite && border[c].isFinite && border[c] > 0 {
             held[c] = min(max(stray[c], 0), ApproximateNegativeScan.flareLimit * border[c])
@@ -57,26 +66,104 @@ extension WebNativeEdit.Negative {
         return held
     }
 
+    /// Whether flare is left to auto-measurement from the scan's dark holder mask.
+    public var measuresFlare: Bool { flare == nil && flareRGB == nil }
+
+    /// The resolved border anchor mode (defaults to `.filmBase`).
+    public var resolvedBorderAnchor: ApproximateNegativeScan.BorderAnchor {
+        borderAnchor ?? .filmBase
+    }
+
+    /// The resolved auto-timing mode (defaults to `.standard`).
+    public var resolvedTiming: ApproximateNegativeScan.TimingMode {
+        timing ?? .standard
+    }
+
+    /// The resolved balance strength in `0…1` (defaults to `1`).
+    public var resolvedBalanceStrength: Float {
+        guard let v = balanceStrength, v.isFinite else { return 1 }
+        return min(max(v, 0), 1)
+    }
+
+    /// The resolved manual `[redSlope, blueSlope]` density slope multipliers relative to green.
+    public var resolvedSlopes: SIMD2<Float> {
+        let r = ApproximateNegativeScan.slopeRange
+        let rs = redSlope.map { $0.isFinite ? min(max($0, r.lowerBound), r.upperBound) : 1 } ?? 1
+        let bs = blueSlope.map { $0.isFinite ? min(max($0, r.lowerBound), r.upperBound) : 1 } ?? 1
+        return SIMD2(rs, bs)
+    }
+
+    /// The resolved density-space opponent-chroma noise reduction in `0…1` (defaults to `0`).
+    public var resolvedChromaDenoise: Float {
+        guard let v = chromaDenoise, v.isFinite else { return 0 }
+        return min(max(v, 0), 1)
+    }
+
+    /// The resolved density-space luminance grain smoothing in `0…1` (defaults to `0`).
+    public var resolvedLumaDenoise: Float {
+        guard let v = lumaDenoise, v.isFinite else { return 0 }
+        return min(max(v, 0), 1)
+    }
+
+    /// The resolved edge & texture protection for scan noise cleanup in `0…1` (defaults to `0.5`).
+    public var resolvedDenoiseDetail: Float {
+        guard let v = denoiseDetail, v.isFinite else { return NegativeScanDenoise.defaultDetail }
+        return min(max(v, 0), 1)
+    }
+
+    /// The resolved spatial grain/blotch reach for scan noise cleanup in `0…1` (defaults to `0.5`).
+    public var resolvedDenoiseSize: Float {
+        guard let v = denoiseSize, v.isFinite else { return NegativeScanDenoise.defaultSize }
+        return min(max(v, 0), 1)
+    }
+
+    /// Converts a sampled bare backlight `rawBorder` into effective clear-film RGB when
+    /// `borderAnchor == .backlight`. Never converts an already-estimated film base
+    /// (`fromEstimated == true`) so the orange mask is never subtracted twice.
+    public func effectiveBorder(_ rawBorder: SIMD3<Float>, stock: FilmStock?,
+                                source: NegativeScanCapture? = nil,
+                                flare: SIMD3<Float> = .zero,
+                                fromEstimated: Bool = false) -> SIMD3<Float> {
+        guard !fromEstimated, readsModel, resolvedBorderAnchor == .backlight else { return rawBorder }
+        let scanSetup = setup(source: source)
+        if let stock {
+            return ApproximateNegativeScan.clearFilm(fromBacklight: rawBorder, stock: stock,
+                                                     setup: scanSetup, flare: flare)
+        }
+        return ApproximateNegativeScan.plainClearFilm(fromBacklight: rawBorder, setup: scanSetup,
+                                                      flare: flare)
+    }
+
+    /// True when the user explicitly sampled a backlight anchor with at least one clipped channel.
+    public func hasClippedBacklight(_ rawAnchor: SIMD3<Float>) -> Bool {
+        readsModel && resolvedBorderAnchor == .backlight && border != nil
+            && ApproximateNegativeScan.isClippedBacklight(rawAnchor)
+    }
+
     /// The frame's tones over `border` net of the scan's stray light, `flare`: its densest end
-    /// as measured, the neutral picked on it, its average and its mid-tones, each in the scan
-    /// channels' densities over the clear film.
+    /// as measured, the neutral and optional shadow neutral picked on it, its average and its
+    /// mid-tones, each in the scan channels' densities over the clear film.
     public func tones(border: SIMD3<Float>, denseEnd: SIMD3<Float>?,
                       average: SIMD3<Float>? = nil, midtone: SIMD3<Float>? = nil,
                       flare: SIMD3<Float> = .zero) -> ApproximateNegativeScan.Tones {
-        let picked = neutral.flatMap { neutral -> SIMD3<Float>? in
-            guard neutral.count == 3,
-                  (0..<3).allSatisfy({ neutral[$0].isFinite && neutral[$0] > flare[$0]
-                      && border[$0] > flare[$0] })
-            else { return nil }
-            var density = SIMD3<Float>.zero
-            for c in 0..<3 {
-                let sample: Float = neutral[c] - flare[c]
-                let clear: Float = border[c] - flare[c]
-                density[c] = -log10(sample / clear)
+        func sampleDensity(_ rgb: [Float]?) -> SIMD3<Float>? {
+            rgb.flatMap { sample -> SIMD3<Float>? in
+                guard sample.count == 3,
+                      (0..<3).allSatisfy({ sample[$0].isFinite && sample[$0] > flare[$0]
+                          && border[$0] > flare[$0] })
+                else { return nil }
+                var density = SIMD3<Float>.zero
+                for c in 0..<3 {
+                    let netSample: Float = sample[c] - flare[c]
+                    let clear: Float = border[c] - flare[c]
+                    density[c] = -log10(netSample / clear)
+                }
+                return density
             }
-            return density
         }
-        return .init(denseEnd: denseEnd, picked: picked, average: average, midtone: midtone)
+        return .init(denseEnd: denseEnd, picked: sampleDensity(neutral),
+                     shadowPicked: sampleDensity(shadowNeutral),
+                     average: average, midtone: midtone)
     }
 
     /// What the frame is balanced on where its edit does not say: its roll, once one is
@@ -121,7 +208,55 @@ extension WebNativeEdit.Negative {
             mode: balanceMode,
             tones: tones(border: border, denseEnd: denseEnd, average: average, midtone: midtone,
                          flare: flare),
-            roll: roll, strength: density ?? 1)
+            roll: roll, strength: density ?? 1,
+            balanceStrength: resolvedBalanceStrength,
+            timing: resolvedTiming,
+            slopes: resolvedSlopes)
+    }
+
+    /// Computes a live `ApproximateNegativeScan.Diagnostics` snapshot for explanatory UI visuals.
+    public func diagnostics(stock: FilmStock, border: SIMD3<Float>, anchorRGB: SIMD3<Float>,
+                            denseEnd: SIMD3<Float>?, average: SIMD3<Float>? = nil,
+                            midtone: SIMD3<Float>? = nil, source: NegativeScanCapture? = nil,
+                            flare: SIMD3<Float> = .zero, frameLight: SIMD3<Float>? = nil,
+                            holderDetected: Bool = false,
+                            overrideGains: SIMD3<Float>? = nil,
+                            overrideExposure: SIMD3<Float>? = nil,
+                            overrideCrossover: ApproximateNegativeScan.CrossoverSolve? = nil,
+                            overrideNeutral: SIMD3<Float>? = nil,
+                            overrideShadow: SIMD3<Float>? = nil) -> ApproximateNegativeScan.Diagnostics {
+        ApproximateNegativeScan.diagnostics(
+            stock: stock, setup: setup(source: source), separation: separation,
+            mode: balanceMode,
+            tones: tones(border: border, denseEnd: denseEnd, average: average, midtone: midtone,
+                         flare: flare),
+            roll: roll, strength: density ?? 1,
+            balanceStrength: resolvedBalanceStrength,
+            timing: resolvedTiming,
+            slopes: resolvedSlopes,
+            effectiveBorder: border, anchorRGB: anchorRGB, anchor: resolvedBorderAnchor,
+            anchorClipped: hasClippedBacklight(anchorRGB),
+            flare: flare, frameLight: frameLight, holderDetected: holderDetected,
+            overrideGains: overrideGains, overrideExposure: overrideExposure,
+            overrideCrossover: overrideCrossover,
+            overrideNeutral: overrideNeutral, overrideShadow: overrideShadow)
+    }
+
+    /// Computes live `ApproximateNegativeScan.Diagnostics` for a Plain (Normal) scan with no film.
+    public func plainDiagnostics(border: SIMD3<Float>, anchorRGB: SIMD3<Float>,
+                                 denseEnd: SIMD3<Float>?, average: SIMD3<Float>? = nil,
+                                 midtone: SIMD3<Float>? = nil, source: NegativeScanCapture? = nil,
+                                 flare: SIMD3<Float> = .zero, frameLight: SIMD3<Float>? = nil,
+                                 holderDetected: Bool = false) -> ApproximateNegativeScan.Diagnostics {
+        PlainNegativeScan.diagnostics(
+            border: border, anchorRGB: anchorRGB, anchor: resolvedBorderAnchor,
+            anchorClipped: hasClippedBacklight(anchorRGB),
+            setup: setup(source: source), separation: separation, mode: balanceMode,
+            tones: tones(border: border, denseEnd: denseEnd, average: average, midtone: midtone,
+                         flare: flare),
+            roll: roll, flare: flare, frameLight: frameLight, holderDetected: holderDetected,
+            strength: density ?? 1, balanceStrength: resolvedBalanceStrength,
+            timing: resolvedTiming, slopes: resolvedSlopes)
     }
 
     /// The frame read without a film, as Normal reads a negative. Arguments as
@@ -130,15 +265,27 @@ extension WebNativeEdit.Negative {
                       average: SIMD3<Float>? = nil, source: NegativeScanCapture? = nil,
                       flare: SIMD3<Float> = .zero) -> PlainNegativeScan {
         guard readsModel else {
-            return PlainNegativeScan(
+            var plain = PlainNegativeScan(
                 border: border, denseEnd: ApproximateNegativeScan.denseEnd(denseEnd, roll: roll),
                 correction: correction)
+            plain.chromaDenoise = resolvedChromaDenoise
+            plain.lumaDenoise = resolvedLumaDenoise
+            plain.denoiseDetail = resolvedDenoiseDetail
+            plain.denoiseSize = resolvedDenoiseSize
+            return plain
         }
         return PlainNegativeScan(
             border: border, setup: setup(source: source), separation: separation,
             mode: balanceMode,
             tones: tones(border: border, denseEnd: denseEnd, average: average, flare: flare),
-            roll: roll, flare: flare, strength: density ?? 1)
+            roll: roll, flare: flare, strength: density ?? 1,
+            balanceStrength: resolvedBalanceStrength,
+            timing: resolvedTiming,
+            slopes: resolvedSlopes,
+            chromaDenoise: resolvedChromaDenoise,
+            lumaDenoise: resolvedLumaDenoise,
+            denoiseDetail: resolvedDenoiseDetail,
+            denoiseSize: resolvedDenoiseSize)
     }
 
     /// Everything of the edit a reading turns on, for keeping one made before: two edits with
@@ -155,14 +302,27 @@ extension WebNativeEdit.Negative {
         let readingPart = "\(reading ?? 1)"
         let balancePart: String = balance?.rawValue ?? ""
         let neutralPart = "\(neutral ?? [])"
+        let shadowNeutralPart = "\(shadowNeutral ?? [])"
+        let anchorPart: String = borderAnchor?.rawValue ?? ""
+        let strengthPart: String = balanceStrength.map { "\($0)" } ?? ""
+        let redSlopePart: String = redSlope.map { "\($0)" } ?? ""
+        let blueSlopePart: String = blueSlope.map { "\($0)" } ?? ""
+        let timingPart: String = timing?.rawValue ?? ""
         let crosstalkPart: String = crosstalk.map { "\($0)" } ?? ""
         let lightPart: String = scanLight?.rawValue ?? ""
         let flarePart: String = flare.map { "\($0)" } ?? ""
+        let flareRGBPart = "\(flareRGB ?? [])"
         let areaPart = "\(pictureArea ?? [])"
         let densityPart: String = density.map { "\($0)" } ?? ""
+        let chromaNrPart: String = chromaDenoise.map { "\($0)" } ?? ""
+        let lumaNrPart: String = lumaDenoise.map { "\($0)" } ?? ""
+        let denoiseDetailPart: String = denoiseDetail.map { "\($0)" } ?? ""
+        let denoiseSizePart: String = denoiseSize.map { "\($0)" } ?? ""
         let parts: [String] = [
-            readingPart, camera ?? "", balancePart, neutralPart, roll ?? "", crosstalkPart,
-            lightPart, flarePart, areaPart, densityPart,
+            readingPart, camera ?? "", balancePart, neutralPart, shadowNeutralPart, anchorPart,
+            strengthPart, redSlopePart, blueSlopePart, timingPart, roll ?? "", crosstalkPart,
+            lightPart, flarePart, flareRGBPart, areaPart, densityPart, chromaNrPart, lumaNrPart,
+            denoiseDetailPart, denoiseSizePart,
         ]
         return parts.joined(separator: "|")
     }

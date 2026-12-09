@@ -189,6 +189,7 @@ void main() {
     final fresh = newNegative('screen', 2, true);
     expect(fresh['reading'], 2);
     expect(fresh['crosstalk'], 1);
+    expect(fresh['chromaDenoise'], 0.5);
     // A camera nobody measured starts with the dyes unseparated; LED exposures separate.
     expect(newNegative('white', 2)['crosstalk'], 0);
     expect(newNegative('rgb', 2)['crosstalk'], 1);

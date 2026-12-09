@@ -260,7 +260,13 @@ enum ParamSlot : uint32_t {
     SLOT_DIGITAL_AUTO_SHIFT_G = 151,
     SLOT_DIGITAL_AUTO_SHIFT_B = 152,
     SLOT_DIGITAL_HAS_EXT_AUTO = 153,
-    SLOT_COUNT = 154,
+    SLOT_V3_COUNT = 154,
+    SLOT_SCANNER_CHROMA_DENOISE = 154,
+    SLOT_SCANNER_LUMA_DENOISE = 155,
+    SLOT_V4_COUNT = 156,
+    SLOT_SCANNER_DENOISE_DETAIL = 156,
+    SLOT_SCANNER_DENOISE_SIZE = 157,
+    SLOT_COUNT = 158,
 };
 
 struct VogelWasmEngine {
@@ -725,7 +731,7 @@ void vogel_desc_apply_slots(void* handle, const double* s, uint32_t count) {
         d.receiver_bands_nm[2]    = f(SLOT_RECEIVER_BANDS_B);
         d.display_shoulder_knee   = f(SLOT_DISPLAY_SHOULDER_KNEE);
     }
-    if (count >= SLOT_COUNT) {
+    if (count >= SLOT_V3_COUNT) {
         d.producer                    = static_cast<ff_producer_kind_t>(u(SLOT_PRODUCER));
         d.scanner_tier                = u(SLOT_SCANNER_TIER);
         d.scanner_anchor_mode         = u(SLOT_SCANNER_ANCHOR_MODE);
@@ -760,6 +766,19 @@ void vogel_desc_apply_slots(void* handle, const double* s, uint32_t count) {
         d.digital_auto_shift[2]       = f(SLOT_DIGITAL_AUTO_SHIFT_B);
         d.digital_has_external_auto   = b(SLOT_DIGITAL_HAS_EXT_AUTO);
     }
+    if (count >= SLOT_V4_COUNT) {
+        d.scanner_chroma_denoise      = f(SLOT_SCANNER_CHROMA_DENOISE);
+        d.scanner_luma_denoise        = f(SLOT_SCANNER_LUMA_DENOISE);
+    }
+    if (count >= SLOT_COUNT) {
+        d.scanner_denoise_detail      = f(SLOT_SCANNER_DENOISE_DETAIL);
+        d.scanner_denoise_size        = f(SLOT_SCANNER_DENOISE_SIZE);
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE
+uint32_t vogel_slot_count() {
+    return static_cast<uint32_t>(SLOT_COUNT);
 }
 
 EMSCRIPTEN_KEEPALIVE

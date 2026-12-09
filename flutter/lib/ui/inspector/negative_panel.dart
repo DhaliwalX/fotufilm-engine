@@ -9,6 +9,7 @@ import 'package:flutter/widgets.dart';
 import '../../model/negatives.dart';
 import '../kit/kit.dart';
 import 'controls.dart';
+import 'negative_visuals.dart';
 import 'scan_controls.dart';
 
 // The lights a scan can be made under (NegativeScanCrosstalk.Light), and the two an earlier
@@ -53,6 +54,26 @@ const _densityDetail =
     'light the reading only guesses at can; lower it where it prints hard. 100% is the scan '
     'as it measures.';
 
+const _chromaDenoiseDetail =
+    'Removes dye-cloud colour speckle and blue-channel shadow blotches in negative density space '
+    'before printing. Uses a luminance-guided bilateral filter with a 5-tap median chroma guard '
+    'so isolated colour speckles clear without smearing luminance grain or sharp colour edges.';
+
+const _lumaDenoiseDetail =
+    'Gently smooths harsh luminance grain clumping in density space using an edge-preserving '
+    'filter (strongest in thin shadows and dense highlights), capped at ~70% RMS reduction at '
+    '100% so film stays organic. Keep at 0% for unaltered grain or try 15–35% on pushed scans.';
+
+const _denoiseDetailDetail =
+    'Controls how strictly the noise filter protects fine edges and micro-texture. Higher values '
+    '(50–100%) tighten edge thresholds to keep intricate detail crisp; lower values (0–50%) allow '
+    'stronger cleanup on heavy high-ISO noise.';
+
+const _denoiseSizeDetail =
+    'Tunes the physical spatial reach of noise cleanup from fine pixel-level grain speckle (0%) '
+    'to coarse pushed-film blotches (100%). Automatically scaled to full-frame film dimensions so '
+    'previews and full exports match.';
+
 const _balanceDetail =
     'What the frame\'s colour is balanced on. Roll uses what the roll\'s frames come to taken '
     'together, measured in the Roll panel, so a frame filled by one colour keeps it and an '
@@ -76,58 +97,154 @@ List<Widget> negativePanel(InspectorControls c) {
     if (c.editor.negatives.readsCurrent) ...[
       scanSetupSection(c),
       scanCorrectionSection(c),
+      noiseSection(c),
     ] else ...[
       scanColourSection(c),
+      noiseSection(c),
       ?lightSourceSection(c),
       ?updateReadingSection(c),
     ],
   ];
 }
 
-/// The film the scan is read as, and the films its base looks like.
+const _timingOptions = [
+  PickerOption('standard', 'Standard'),
+  PickerOption('highlights', 'Protect Highlights'),
+  PickerOption('night', 'Night / Low-Key'),
+  PickerOption('fixed', 'Fixed Exposure'),
+];
+
+const _plainTimingOptions = [
+  PickerOption('standard', 'Standard'),
+  PickerOption('night', 'Night / Low-Key'),
+  PickerOption('fixed', 'Fixed Exposure'),
+];
+
+const _genericFilmDetail =
+    'General-purpose colour (C-41) or black-and-white silver reading for unknown, expired, or '
+    'unlisted films. Works with Lab Scan, RA-4 optical papers, VC multigrade, Vision 2383, '
+    'Telecine, and Cineon Log.';
+
+const _filmBaseDetail =
+    'Clear Film measures unexposed film base on a rebate or gap between frames (dragging an area '
+    'takes the clearest film inside it; keep sprocket holes and bare light outside)—best for '
+    'expired or heat-fogged rolls. Backlight samples bare unobstructed lamp light (empty carrier '
+    'or sprocket hole) and subtracts the film\'s standard orange base mask automatically.';
+
+const _pictureAreaDetail =
+    'Drag the four corners to the picture\'s own corners, inside the film\'s edge and the holder. '
+    'The frame is measured on all of that area and nothing around it, whatever it is cropped to. '
+    'Without a picked area, measurement uses the middle of the cropped frame (10% inset per edge). '
+    'Re-measure the roll after changing it.';
+
+const _timingDetail =
+    'How the print\'s white point is timed from the negative\'s tones (diffuse white = +2.3 EV).\n'
+    '• Standard: balances highlights & midtones (4-stop cap for lamps/windows).\n'
+    '• Protect Highlights: anchors strictly on densest highlights to preserve bright skies & clouds.\n'
+    '• Night / Low-Key: like Standard on bright frames, but holds print white ≥ +2.3 EV so dark scenes stay rich.\n'
+    '• Fixed Exposure: locks +0.0 EV auto-timing for panoramas & series.';
+
+const _balanceStrengthDetail =
+    'Scales the automatic white-balance colour shift between 0% (unbalanced film reading) and '
+    '100% (full neutral balance) while keeping crossover slopes intact. Lower it to preserve warm '
+    'golden-hour or tungsten atmosphere without re-introducing colour crossover.';
+
+const _slopeDetail =
+    'Adjusts Red or Blue density contrast relative to Green to correct shadow/highlight colour '
+    'crossover (e.g., green shadows with magenta highlights from expired film or dev drift).';
+
+const _updateReadingDetail =
+    'This negative was saved with an earlier reading of its scan and prints as it did. Update it '
+    'to read the film through the scan\'s light and camera: its colours will change, and Undo '
+    'brings them back.';
+
+/// The film the scan is read as, generic film options, and base suggestions.
 Section negativeFilmSection(InspectorControls c) {
   final editor = c.editor;
   final suggestions = editor.negatives.suggestions;
+  final hasGenericColor = editor.stockById(genericColorNegativeId) != null;
+  final hasGenericBw = editor.stockById(genericBwNegativeId) != null;
+  final currentStock = c.edit['stock'] as String?;
   return Section(title: 'Negative', children: [
     ?rollScope(editor.negatives, editor.negatives.filmOnWholeRoll,
         editor.negatives.setFilmOnWholeRoll),
     InfoRow('Film', c.stock?['name'] as String? ?? 'Normal'),
+    if (hasGenericColor || hasGenericBw) ...[
+      const FieldLabel('Generic Film', detail: _genericFilmDetail),
+      Row(children: [
+        if (hasGenericColor)
+          Expanded(
+            child: ScanButton(
+              'Generic Color',
+              selected: currentStock == genericColorNegativeId,
+              onPressed: currentStock == genericColorNegativeId
+                  ? null
+                  : () => editor.chooseStock(genericColorNegativeId),
+            ),
+          ),
+        if (hasGenericColor && hasGenericBw) const SizedBox(width: 6),
+        if (hasGenericBw)
+          Expanded(
+            child: ScanButton(
+              'Generic B&W',
+              selected: currentStock == genericBwNegativeId,
+              onPressed: currentStock == genericBwNegativeId
+                  ? null
+                  : () => editor.chooseStock(genericBwNegativeId),
+            ),
+          ),
+      ]),
+    ],
     if (suggestions.isNotEmpty) const InfoRow('Base looks like', ''),
     for (final s in suggestions)
       ScanButton(
         suggestionName(s),
-        quiet: true,
-        onPressed: c.edit['stock'] == ((s['films'] as List).first as Map)['id']
+        selected: currentStock == ((s['films'] as List).first as Map)['id'],
+        onPressed: currentStock == ((s['films'] as List).first as Map)['id']
             ? null
             : () => editor.chooseStock(((s['films'] as List).first as Map)['id'] as String),
       ),
   ]);
 }
 
-/// The clear film the scan is measured against.
+/// The clear film (or bare backlight) the scan is measured against.
 Section filmBaseSection(InspectorControls c) {
   final scans = c.editor.negatives;
   final negative = scans.negative ?? const {};
-  return Section(title: 'Film Base', children: [
-    InfoRow('Clear film', negative['border'] != null ? 'Sampled' : 'Estimated'),
+  final anchor = borderAnchorOf(negative);
+  final isBacklight = anchor == 'backlight';
+  final sampled = negative['border'] != null;
+  return Section(title: 'Film Base', detail: _filmBaseDetail, children: [
+    if (scans.readsCurrent)
+      Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: SegmentedControl<String>(
+          items: const [('filmBase', 'Clear Film'), ('backlight', 'Backlight')],
+          selected: anchor,
+          onChanged: scans.setBorderAnchor,
+        ),
+      ),
+    FilmBaseAnchorVisual(
+      anchor: anchor,
+      sampled: sampled,
+      diagnostics: scans.diagnostics,
+    ),
+    InfoRow(isBacklight ? 'Backlight' : 'Clear film', sampled ? 'Sampled' : 'Estimated'),
     ScanButton(
-      'Pick Clear Film',
+      isBacklight ? 'Pick Backlight' : 'Pick Clear Film',
       selected: scans.picking == 'border',
       onPressed: () => scans.setSampling(scans.picking != 'border'),
     ),
-    ScanButton(
-      'Pick Clear Film Area',
-      selected: scans.pickingArea,
-      onPressed: () => scans.setPicking(scans.pickingArea ? null : 'borderArea'),
-    ),
+    if (!isBacklight)
+      ScanButton(
+        'Pick Clear Film Area',
+        selected: scans.pickingArea,
+        onPressed: () => scans.setPicking(scans.pickingArea ? null : 'borderArea'),
+      ),
     ScanButton(
       'Estimate',
-      onPressed: negative['border'] == null ? null : () => scans.read({'border': null}),
+      onPressed: !sampled ? null : () => scans.read({'border': null}),
     ),
-    if (scans.pickingArea)
-      const ScanHint('Draw a rectangle over clear film: the film\'s edge, or the gap between two '
-          'frames. The clearest film in it is taken, so it need not keep the picture or the '
-          'edge print out. Keep sprocket holes and the bare light past the film outside it.'),
   ]);
 }
 
@@ -136,7 +253,7 @@ Section pictureAreaSection(InspectorControls c) {
   final scans = c.editor.negatives;
   final picked = scans.pickedArea != null;
   final selecting = scans.selectingArea;
-  return Section(title: 'Picture Area', children: [
+  return Section(title: 'Picture Area', detail: _pictureAreaDetail, children: [
     InfoRow('Measured on', picked ? 'Picked area' : 'Middle of the frame'),
     ScanButton(
       selecting ? 'Done' : (picked ? 'Adjust Picture Area' : 'Select Picture Area'),
@@ -145,13 +262,9 @@ Section pictureAreaSection(InspectorControls c) {
     ),
     ScanButton('Clear Picture Area', onPressed: picked ? scans.clearArea : null),
     ScanButton(
-      'Use on Every Frame of the Roll',
+      'Use on Whole Roll',
       onPressed: picked && !selecting && scans.rollFrameCount >= 2 ? scans.areaOnRoll : null,
     ),
-    const ScanHint('Drag the four corners to the picture\'s own corners, inside the film\'s '
-        'edge and the holder. The frame is then measured on all of that and nothing around it, '
-        'whatever it is cropped to. Without an area it is measured on the middle of the cropped '
-        'frame, a tenth left out at each edge. Measure the roll again after changing it.'),
   ]);
 }
 
@@ -162,17 +275,13 @@ List<Widget> pictureAreaPage(InspectorControls c) {
   final scans = c.editor.negatives;
   final picked = scans.pickedArea != null;
   return [
-    Section(title: 'Picture Area', children: [
+    Section(title: 'Picture Area', detail: _pictureAreaDetail, children: [
       InfoRow('Measured on', picked ? 'Picked area' : 'Middle of the frame'),
-      const ScanHint('Drag the four corners to the picture\'s own corners, inside the film\'s '
-          'edge and the holder. The frame is then measured on all of that and nothing around '
-          'it, whatever it is cropped to.'),
     ]),
     Section(title: 'Roll', children: [
-      PillButton('Use on Every Frame of the Roll',
+      PillButton('Use on Whole Roll',
           expand: true,
           onPressed: picked && scans.rollFrameCount >= 2 ? scans.areaOnRoll : null),
-      const ScanHint('Measure the roll again after changing the area.'),
     ]),
     Section(title: 'Finish', children: [
       PillButton('Clear Picture Area', expand: true, onPressed: picked ? scans.clearArea : null),
@@ -217,6 +326,10 @@ Section scanCorrectionSection(InspectorControls c) {
   final scans = c.editor.negatives;
   final negative = scans.negative ?? const {};
   final flare = negative['flare'] as num?;
+  final flareRGB = negative['flareRGB'] as List?;
+  final autoFlare = flare == null && flareRGB == null;
+  final perChannelFlare = flareRGB != null && flareRGB.length == 3;
+  final isMono = c.stock?['monochrome'] == true;
   return Section(title: 'Scan Correction', children: [
     AdjustmentRow(
       label: 'Colour Separation',
@@ -233,38 +346,158 @@ Section scanCorrectionSection(InspectorControls c) {
       range: const SliderRange(min: .5, max: 1.5, step: .01, def: 1),
       unit: '%',
       readoutScale: 100,
+      displayUnitOnDesktop: true,
       onChanged: scans.setDensity,
       onEnd: c.editor.endEdit,
     ),
+    FlareMaskVisual(diagnostics: scans.diagnostics, autoMeasured: autoFlare),
     SwitchRow(
       label: 'Measure Flare',
       detail: _flareDetail,
-      value: flare == null,
-      onChanged: (measured) => scans.read({'flare': measured ? null : 0.0}),
+      value: autoFlare,
+      onChanged: scans.setMeasureFlare,
     ),
-    if (flare != null)
+    if (!autoFlare && !isMono)
+      SwitchRow(
+        label: 'Per-Channel RGB Flare',
+        detail: 'Trim Red, Green and Blue stray light independently for orange-mask veiling glare.',
+        value: perChannelFlare,
+        onChanged: scans.setPerChannelFlare,
+      ),
+    if (!autoFlare && !perChannelFlare)
       AdjustmentRow(
         label: 'Flare',
         detail: _flareDetail,
-        value: flare.toDouble(),
+        value: (flare ?? 0).toDouble(),
         range: const SliderRange(min: 0, max: .02, step: .0005, def: 0),
         unit: '%',
         readoutScale: 100,
+        displayUnitOnDesktop: true,
         onChanged: scans.setFlare,
         onEnd: c.editor.endEdit,
       ),
+    if (perChannelFlare) ...[
+      for (final (ch, label) in const [(0, 'Red Flare'), (1, 'Green Flare'), (2, 'Blue Flare')])
+        AdjustmentRow(
+          label: label,
+          detail: _flareDetail,
+          value: ((flareRGB[ch] as num?)?.toDouble() ?? 0).clamp(0.0, 0.02),
+          range: const SliderRange(min: 0, max: .02, step: .0005, def: 0),
+          unit: '%',
+          readoutScale: 100,
+          displayUnitOnDesktop: true,
+          onChanged: (v) => scans.setFlareChannel(ch, v),
+          onEnd: c.editor.endEdit,
+        ),
+    ],
   ]);
 }
 
-/// What the frame is balanced on and a neutral picked on it, above the light's white balance:
-/// only a negative read with the current reading has them.
+/// Dedicated density-space grain and colour-noise cleanup controls.
+Section noiseSection(InspectorControls c) {
+  final scans = c.editor.negatives;
+  final negative = scans.negative ?? const {};
+  final isMono = c.stock?['monochrome'] == true;
+  final chroma = isMono ? 0.0 : chromaDenoiseOf(negative);
+  final luma = lumaDenoiseOf(negative);
+  final active = chroma > 0.001 || luma > 0.001;
+  return Section(title: 'Noise', children: [
+    if (!isMono)
+      AdjustmentRow(
+        label: 'Color Noise',
+        detail: _chromaDenoiseDetail,
+        value: chroma,
+        range: const SliderRange(min: 0, max: 1, step: .01, def: defaultChromaDenoise),
+        unit: '%',
+        readoutScale: 100,
+        displayUnitOnDesktop: true,
+        onChanged: scans.setChromaDenoise,
+        onEnd: c.editor.endEdit,
+      ),
+    AdjustmentRow(
+      label: 'Grain Smoothing',
+      detail: _lumaDenoiseDetail,
+      value: luma,
+      range: const SliderRange(min: 0, max: 1, step: .01, def: 0),
+      unit: '%',
+      readoutScale: 100,
+      displayUnitOnDesktop: true,
+      onChanged: scans.setLumaDenoise,
+      onEnd: c.editor.endEdit,
+    ),
+    if (active) ...[
+      AdjustmentRow(
+        label: 'Detail Preservation',
+        detail: _denoiseDetailDetail,
+        value: denoiseDetailOf(negative),
+        range: const SliderRange(min: 0, max: 1, step: .01, def: .5),
+        unit: '%',
+        readoutScale: 100,
+        displayUnitOnDesktop: true,
+        onChanged: scans.setDenoiseDetail,
+        onEnd: c.editor.endEdit,
+      ),
+      AdjustmentRow(
+        label: 'Noise Size',
+        detail: _denoiseSizeDetail,
+        value: denoiseSizeOf(negative),
+        range: const SliderRange(min: 0, max: 1, step: .01, def: .5),
+        unit: '%',
+        readoutScale: 100,
+        displayUnitOnDesktop: true,
+        onChanged: scans.setDenoiseSize,
+        onEnd: c.editor.endEdit,
+      ),
+    ],
+  ]);
+}
+
+/// Auto-timing metering strategy and live tonal zone bar: shown under Light so exposure
+/// metering lives next to Exposure instead of under White Balance.
+List<Widget> negativeTimingControls(InspectorControls c) {
+  final scans = c.editor.negatives;
+  final negative = scans.negative;
+  if (negative == null || !scans.readsCurrent) return const [];
+  final isPlain = c.stock == null;
+  final rawTiming = timingOf(negative);
+  final timing = (isPlain && rawTiming == 'highlights') ? 'standard' : rawTiming;
+  return [
+    PickerField<String>(
+      label: 'Auto-Timing',
+      detail: _timingDetail,
+      value: timing,
+      options: isPlain ? _plainTimingOptions : _timingOptions,
+      onChanged: (v) => scans.read({'timing': v == 'standard' ? null : v}),
+    ),
+    TimingMeterVisual(timing: timing, diagnostics: scans.diagnostics),
+  ];
+}
+
+/// What the frame is balanced on, 2-point crossover neutral & slopes, and balance strength:
+/// shown above white balance for the current reading.
 List<Widget> negativeBalanceControls(InspectorControls c) {
   final scans = c.editor.negatives;
   final negative = scans.negative;
   if (negative == null || !scans.readsCurrent) return const [];
   final balance = balanceOf(negative);
+  final strength = balanceStrengthOf(negative);
+  final redSlope = redSlopeOf(negative);
+  final blueSlope = blueSlopeOf(negative);
   final picked = negative['neutral'] != null;
+  final pickedShadow = negative['shadowNeutral'] != null;
+  final isMono = c.stock?['monochrome'] == true;
+  final slopesMoved = (redSlope - 1.0).abs() > 0.001 || (blueSlope - 1.0).abs() > 0.001;
   return [
+    if (!isMono)
+      CrossoverCurveVisual(
+        redSlope: redSlope,
+        blueSlope: blueSlope,
+        balanceStrength: strength,
+        balanceMode: balance,
+        hasNeutral: picked,
+        hasShadowNeutral: pickedShadow,
+        diagnostics: scans.diagnostics,
+      ),
     PickerField<String>(
       label: 'Balance',
       detail: _balanceDetail,
@@ -279,16 +512,66 @@ List<Widget> negativeBalanceControls(InspectorControls c) {
     if (balance == 'roll' && negative['roll'] == null)
       const ScanHint('This roll is not measured yet, so the frame is balanced on its own. '
           'Measure it in the Roll panel.'),
-    if (balance != 'none') ...[
-      ScanButton(
-        'Pick Neutral',
-        selected: scans.picking == 'neutral',
-        onPressed: () => scans.setPicking(scans.picking == 'neutral' ? null : 'neutral'),
+    if (balance != 'none' && !isMono) ...[
+      AdjustmentRow(
+        label: 'Balance Strength',
+        detail: _balanceStrengthDetail,
+        value: strength,
+        range: const SliderRange(min: 0, max: 1, step: .01, def: 1),
+        unit: '%',
+        readoutScale: 100,
+        displayUnitOnDesktop: true,
+        onChanged: scans.setBalanceStrength,
+        onEnd: c.editor.endEdit,
       ),
-      ScanButton(
-        'Clear Picked Neutral',
-        onPressed: picked ? scans.clearNeutral : null,
+      Row(children: [
+        Expanded(
+          child: ScanButton(
+            picked ? 'Neutral ✓' : 'Pick Neutral',
+            selected: scans.picking == 'neutral',
+            onPressed: () => scans.setPicking(scans.picking == 'neutral' ? null : 'neutral'),
+          ),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: ScanButton(
+            pickedShadow ? 'Shadow ✓' : 'Shadow Neutral',
+            selected: scans.picking == 'shadowNeutral',
+            onPressed: () =>
+                scans.setPicking(scans.picking == 'shadowNeutral' ? null : 'shadowNeutral'),
+          ),
+        ),
+      ]),
+      if (picked || pickedShadow)
+        ScanButton(
+          picked && pickedShadow ? 'Clear Neutrals' : 'Clear Neutral',
+          onPressed: scans.clearNeutral,
+        ),
+    ],
+    if (!isMono) ...[
+      AdjustmentRow(
+        label: 'Red Slope',
+        detail: _slopeDetail,
+        value: redSlope,
+        range: const SliderRange(min: 0.7, max: 1.3, step: .01, def: 1),
+        unit: '%',
+        readoutScale: 100,
+        displayUnitOnDesktop: true,
+        onChanged: scans.setRedSlope,
+        onEnd: c.editor.endEdit,
       ),
+      AdjustmentRow(
+        label: 'Blue Slope',
+        detail: _slopeDetail,
+        value: blueSlope,
+        range: const SliderRange(min: 0.7, max: 1.3, step: .01, def: 1),
+        unit: '%',
+        readoutScale: 100,
+        displayUnitOnDesktop: true,
+        onChanged: scans.setBlueSlope,
+        onEnd: c.editor.endEdit,
+      ),
+      if (slopesMoved) ScanButton('Reset Slopes', quiet: true, onPressed: scans.resetSlopes),
     ],
   ];
 }
@@ -297,11 +580,8 @@ List<Widget> negativeBalanceControls(InspectorControls c) {
 Section? updateReadingSection(InspectorControls c) {
   final scans = c.editor.negatives;
   if (!scans.canUpdateReading) return null;
-  return Section(title: 'Reading', children: [
+  return Section(title: 'Reading', detail: _updateReadingDetail, children: [
     ScanButton('Update Reading', onPressed: scans.updateReading),
-    const ScanHint('This negative was saved with an earlier reading of its scan and prints as it '
-        'did. Update it to read the film through the scan\'s light and camera: its colours will '
-        'change, and Undo brings them back.'),
   ]);
 }
 

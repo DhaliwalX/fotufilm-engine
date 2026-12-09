@@ -99,7 +99,16 @@ struct ScannerConfig {
     std::array<float, 3> min_sample_rgb{0.0f, 0.0f, 0.0f};
     std::array<float, 3> max_sample_rgb{1e30f, 1e30f, 1e30f};
     float                opaque_density = 4.0f;
+
+    // Density-space scanned negative noise reduction (0 chroma & 0 luma = off, zero GPU cost).
+    float                chroma_denoise  = 0.0f;
+    float                luma_denoise    = 0.0f;
+    float                denoise_detail  = 0.5f; // [0..1] edge & texture protection (default 0.5)
+    float                denoise_size    = 0.5f; // [0..1] spatial grain/blotch reach (default 0.5)
 };
+
+// Total spatial halo radius (in full-frame pixels) required by active scan denoise passes.
+uint32_t scannerDenoiseRadiusPx(uint32_t full_w, uint32_t full_h, const ScannerConfig& cfg, bool is_mono = false) noexcept;
 
 struct PictureAreaRect {
     uint32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0;
@@ -174,6 +183,8 @@ private:
     assets::AssetPackView             pack_;
     compute::GpuComputePipelineHandle pso_scan_color_{};
     compute::GpuComputePipelineHandle pso_scan_mono_{};
+    compute::GpuComputePipelineHandle pso_denoise_color_{};
+    compute::GpuComputePipelineHandle pso_denoise_mono_{};
     std::unordered_map<uint64_t, CachedColorUnmix> color_unmix_cache_;
 };
 

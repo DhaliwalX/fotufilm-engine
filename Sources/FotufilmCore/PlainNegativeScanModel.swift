@@ -80,9 +80,20 @@ extension PlainNegativeScan {
     public init(border: SIMD3<Float>, setup: NegativeScanSetup, separation: Float,
                 mode: ApproximateNegativeScan.BalanceMode, tones: ApproximateNegativeScan.Tones,
                 roll: ApproximateNegativeScan.RollBalance? = nil, flare: SIMD3<Float> = .zero,
-                strength: Float = 1) {
+                strength: Float = 1, balanceStrength: Float = 1,
+                timing: ApproximateNegativeScan.TimingMode = .standard,
+                slopes manualSlopes: SIMD2<Float> = .one,
+                chromaDenoise: Float = 0, lumaDenoise: Float = 0,
+                denoiseDetail: Float = NegativeScanDenoise.defaultDetail,
+                denoiseSize: Float = NegativeScanDenoise.defaultSize) {
         let range = ApproximateNegativeScan.strengthRange
         let scale = strength.isFinite ? min(max(strength, range.lowerBound), range.upperBound) : 1
+        let amt = balanceStrength.isFinite ? min(max(balanceStrength, 0), 1) : 1
+        let slopeRange = ApproximateNegativeScan.slopeRange
+        let clampedSlopes = SIMD2<Float>(
+            manualSlopes.x.isFinite ? min(max(manualSlopes.x, slopeRange.lowerBound), slopeRange.upperBound) : 1,
+            manualSlopes.y.isFinite ? min(max(manualSlopes.y, slopeRange.lowerBound), slopeRange.upperBound) : 1
+        )
         let weights = setup.weights(Self.weights(setup: setup, separation: separation),
                                     green: Self.weights(setup: setup, separation: 0)[1].y)
             .map { $0 * scale }
@@ -91,36 +102,59 @@ extension PlainNegativeScan {
         }
         let dense = readable(tones.denseEnd)
         var reference = Self.defaultReference
-        if let dense, case let green = NegativeScanCrosstalk.apply(weights, dense).y, green > 0.05 {
-            reference = green
+        if timing == .fixed {
+            reference = Self.defaultReference
+        } else if let dense, case let green = NegativeScanCrosstalk.apply(weights, dense).y, green > 0.05 {
+            reference = timing == .night ? max(green, Self.defaultReference) : green
         }
-        var gains = SIMD3<Float>.one
-        // A roll's tonal steps say how steep red and blue read against green: with no film to
-        // say otherwise, a grey's records are as steep as each other.
+        var autoGains = SIMD3<Float>.one
+        let rollNeutral = mode == .roll ? roll?.neutral(green: dense?.y) : nil
+        // 2-point crossover neutral or roll tonal slopes say how steep red and blue read against green.
         var steepened = false
-        if mode != .none, let slopes = roll?.slopes, slopes.count == 2 {
+        var chosenTwoPointHi: SIMD3<Float>? = nil
+        if mode != .none, rollNeutral == nil, let a = readable(tones.picked), let b = readable(tones.shadowPicked) {
+            let ra = NegativeScanCrosstalk.apply(weights, a)
+            let rb = NegativeScanCrosstalk.apply(weights, b)
+            let lo = ra.y <= rb.y ? ra : rb
+            let hi = ra.y <= rb.y ? rb : ra
+            let sep = hi.y - lo.y
+            if lo.y >= ApproximateNegativeScan.crossoverMinShadowDensity,
+               sep >= ApproximateNegativeScan.crossoverMinSeparation {
+                let reliability = min(max((sep - 0.10) / 0.25, 0), 1)
+                let cRange = ApproximateNegativeScan.contrastRange
+                for channel in [0, 2] where hi[channel] - lo[channel] >= 0.10 {
+                    let solved = min(max(sep / (hi[channel] - lo[channel]),
+                                         cRange.lowerBound), cRange.upperBound)
+                    autoGains[channel] = 1 + reliability * (solved - 1)
+                }
+                chosenTwoPointHi = ra.y >= rb.y ? a : b
+                steepened = true
+            }
+        }
+        if !steepened, mode != .none, let slopes = roll?.slopes, slopes.count == 2 {
             let read = NegativeScanCrosstalk.apply(weights, SIMD3(slopes[0], 1, slopes[1]))
             if read.y.isFinite, read.y > 0 {
-                let range = ApproximateNegativeScan.contrastRange
+                let cRange = ApproximateNegativeScan.contrastRange
                 for channel in [0, 2] where read[channel].isFinite && read[channel] > 0 {
-                    gains[channel] = min(max(read.y / read[channel], range.lowerBound),
-                                         range.upperBound)
+                    autoGains[channel] = min(max(read.y / read[channel], cRange.lowerBound),
+                                             cRange.upperBound)
                 }
                 steepened = true
             }
         }
         var balance = SIMD3<Float>.one
         let toeLight = Self.modelToe * pow(10, -reference / Self.gamma)
-        // As a known film's balance takes its neutral
-        // (`ApproximateNegativeScan.balance(stock:setup:separation:mode:tones:roll:)`).
         let neutrals = mode == .none ? [] : [
-            mode == .roll ? roll?.neutral(green: dense?.y) : nil, readable(tones.picked),
+            rollNeutral,
+            chosenTwoPointHi,
+            readable(tones.picked), readable(tones.shadowPicked),
             readable(tones.average), dense,
         ]
+        // Keep calibration slope gains intact across balanceStrength; only scale colour cast by amt.
+        var gains = steepened ? autoGains : SIMD3<Float>.one
         if let neutral = neutrals.lazy.compactMap({ $0 }).map({
             NegativeScanCrosstalk.apply(weights, $0) }).first(where: { $0.y > 0.05 }) {
             if steepened {
-                // The exposure that made each channel's density there, brought onto green's.
                 let exposure = { (channel: Int) -> Float in
                     pow(10, (gains[channel] * neutral[channel] - reference) / Self.gamma) - toeLight
                 }
@@ -128,17 +162,23 @@ extension PlainNegativeScan {
                 for channel in [0, 2] where neutral[channel] > 0.05 {
                     let own = exposure(channel)
                     guard green > 0, own > 0 else { continue }
-                    balance[channel] = min(max(green / own, Self.balanceRange.lowerBound),
-                                           Self.balanceRange.upperBound)
+                    let full = min(max(green / own, Self.balanceRange.lowerBound),
+                                   Self.balanceRange.upperBound)
+                    balance[channel] = pow(full, amt)
                 }
             } else {
                 for channel in [0, 2] where neutral[channel] > 0.05 {
-                    gains[channel] = min(max(neutral.y / neutral[channel],
-                                             ApproximateNegativeScan.gainRange.lowerBound),
-                                         ApproximateNegativeScan.gainRange.upperBound)
+                    let full = min(max(neutral.y / neutral[channel],
+                                       ApproximateNegativeScan.gainRange.lowerBound),
+                                   ApproximateNegativeScan.gainRange.upperBound)
+                    gains[channel] = 1 + amt * (full - 1)
                 }
             }
         }
+        gains.x = min(max(gains.x * clampedSlopes.x, ApproximateNegativeScan.gainRange.lowerBound),
+                      ApproximateNegativeScan.gainRange.upperBound)
+        gains.z = min(max(gains.z * clampedSlopes.y, ApproximateNegativeScan.gainRange.lowerBound),
+                      ApproximateNegativeScan.gainRange.upperBound)
         self.border = border
         self.gains = gains
         self.weights = weights
@@ -146,5 +186,145 @@ extension PlainNegativeScan {
         self.flare = flare
         self.toe = Self.modelToe
         self.balance = balance
+        self.chromaDenoise = chromaDenoise.isFinite ? min(max(chromaDenoise, 0), 1) : 0
+        self.lumaDenoise = lumaDenoise.isFinite ? min(max(lumaDenoise, 0), 1) : 0
+        self.denoiseDetail = denoiseDetail.isFinite ? min(max(denoiseDetail, 0), 1) : NegativeScanDenoise.defaultDetail
+        self.denoiseSize = denoiseSize.isFinite ? min(max(denoiseSize, 0), 1) : NegativeScanDenoise.defaultSize
+    }
+
+    /// Computes live `ApproximateNegativeScan.Diagnostics` for a Plain (Normal, no-film) reading
+    /// so every darkroom visual works identically with or without a film stock selected.
+    public static func diagnostics(border: SIMD3<Float>, anchorRGB: SIMD3<Float>,
+                                   anchor: ApproximateNegativeScan.BorderAnchor,
+                                   anchorClipped: Bool = false,
+                                   setup: NegativeScanSetup, separation: Float,
+                                   mode: ApproximateNegativeScan.BalanceMode,
+                                   tones: ApproximateNegativeScan.Tones,
+                                   roll: ApproximateNegativeScan.RollBalance? = nil,
+                                   flare: SIMD3<Float> = .zero,
+                                   frameLight: SIMD3<Float>? = nil,
+                                   holderDetected: Bool = false,
+                                   strength: Float = 1, balanceStrength: Float = 1,
+                                   timing: ApproximateNegativeScan.TimingMode = .standard,
+                                   slopes manualSlopes: SIMD2<Float> = .one)
+        -> ApproximateNegativeScan.Diagnostics
+    {
+        let plain = PlainNegativeScan(
+            border: border, setup: setup, separation: separation, mode: mode, tones: tones,
+            roll: roll, flare: flare, strength: strength, balanceStrength: balanceStrength,
+            timing: timing, slopes: manualSlopes)
+        let amt = balanceStrength.isFinite ? min(max(balanceStrength, 0), 1) : 1
+        let slopeRange = ApproximateNegativeScan.slopeRange
+        let clampedSlopes = SIMD2<Float>(
+            manualSlopes.x.isFinite ? min(max(manualSlopes.x, slopeRange.lowerBound), slopeRange.upperBound) : 1,
+            manualSlopes.y.isFinite ? min(max(manualSlopes.y, slopeRange.lowerBound), slopeRange.upperBound) : 1
+        )
+        let readable = { (d: SIMD3<Float>?) -> SIMD3<Float>? in
+            d.flatMap { v in (0..<3).allSatisfy({ v[$0].isFinite }) ? v : nil }
+        }
+        let dense = readable(tones.denseEnd)
+        let rollNeutral = mode == .roll ? roll?.neutral(green: dense?.y) : nil
+        var crossoverLocked = false
+        var crossoverClamped = false
+        var crossoverRejected: String? = nil
+        var neutralDensity: [Float]? = nil
+        var shadowDensity: [Float]? = nil
+        if mode != .none, rollNeutral == nil, let a = readable(tones.picked), let b = readable(tones.shadowPicked) {
+            let ra = NegativeScanCrosstalk.apply(plain.weights, a)
+            let rb = NegativeScanCrosstalk.apply(plain.weights, b)
+            let lo = ra.y <= rb.y ? ra : rb
+            let hi = ra.y <= rb.y ? rb : ra
+            neutralDensity = [hi.x, hi.y, hi.z]
+            shadowDensity = [lo.x, lo.y, lo.z]
+            let sep = hi.y - lo.y
+            if lo.y < ApproximateNegativeScan.crossoverMinShadowDensity {
+                crossoverRejected = "tooThin"
+            } else if sep < ApproximateNegativeScan.crossoverMinSeparation {
+                crossoverRejected = "tooClose"
+            } else {
+                crossoverLocked = true
+                let cRange = ApproximateNegativeScan.contrastRange
+                for ch in [0, 2] where hi[ch] - lo[ch] >= 0.10 {
+                    let raw = sep / (hi[ch] - lo[ch])
+                    if raw <= cRange.lowerBound || raw >= cRange.upperBound { crossoverClamped = true }
+                }
+            }
+        } else if mode != .none, let p = readable(tones.picked) {
+            let rp = NegativeScanCrosstalk.apply(plain.weights, p)
+            neutralDensity = [rp.x, rp.y, rp.z]
+        }
+        let stopsFromDensity: (Float) -> Float = { d in
+            ApproximateNegativeScan.diffuseWhiteStops + (d - Self.defaultReference) / (Self.gamma * log10(2))
+        }
+        let hiStops = dense.flatMap { d -> Float? in
+            let g = NegativeScanCrosstalk.apply(plain.weights, d).y
+            return g > 0.05 ? stopsFromDensity(g) : nil
+        }
+        let midStops = readable(tones.midtone).flatMap { d -> Float? in
+            let g = NegativeScanCrosstalk.apply(plain.weights, d).y
+            return g > 0.01 ? stopsFromDensity(g) : nil
+        }
+        let timedStops = stopsFromDensity(plain.reference)
+        let sampleCount = 17
+        var curves = [[Float]](repeating: [Float](repeating: 0, count: sampleCount), count: 3)
+        var refCurve = [Float](repeating: 0, count: sampleCount)
+        var rawRes = [[Float]](repeating: [Float](repeating: 0, count: sampleCount), count: 2)
+        var corrRes = [[Float]](repeating: [Float](repeating: 0, count: sampleCount), count: 2)
+        let expShift = SIMD3<Float>(
+            plain.balance.x > 0 ? Self.gamma * log10(plain.balance.x) : 0,
+            0,
+            plain.balance.z > 0 ? Self.gamma * log10(plain.balance.z) : 0
+        )
+        let autoGains = SIMD3<Float>(plain.gains.x / max(clampedSlopes.x, 0.25), 1,
+                                     plain.gains.z / max(clampedSlopes.y, 0.25))
+        let fullExp = amt > 1e-4 ? expShift / amt : .zero
+        for i in 0..<sampleCount {
+            let d = 2.0 * Float(i) / Float(sampleCount - 1)
+            refCurve[i] = d
+            for c in 0..<3 { curves[c][i] = max(0, plain.gains[c] * d + expShift[c]) }
+            let dG = 1.8 * Float(i) / Float(sampleCount - 1)
+            for (row, c) in [0, 2].enumerated() {
+                let dRaw = (dG - fullExp[c]) / max(autoGains[c], 0.25)
+                let dAfter = plain.gains[c] * dRaw + expShift[c]
+                rawRes[row][i] = dRaw - dG
+                corrRes[row][i] = dAfter - dG
+            }
+        }
+        let flareShares: [Float] = (0..<3).map { c in
+            if let fl = frameLight, fl[c] > 1e-6 { return max(0, flare[c] / fl[c]) }
+            return border[c] > 1e-6 ? max(0, flare[c] / border[c]) : 0
+        }
+        let baseDensities: [Float] = (0..<3).map { c in
+            if anchor == .backlight, anchorRGB[c] > 1e-6, border[c] > 1e-6, border[c] < anchorRGB[c] * 0.999 {
+                return max(0, -log10(border[c] / anchorRGB[c]))
+            }
+            return [Float(0.20), 0.60, 0.85][c]
+        }
+        let invLog2 = 1 / log10(Float(2))
+        return ApproximateNegativeScan.Diagnostics(
+            effectiveBorder: [border.x, border.y, border.z],
+            anchorRGB: [anchorRGB.x, anchorRGB.y, anchorRGB.z],
+            anchor: anchor,
+            anchorClipped: anchorClipped,
+            baseDensities: baseDensities,
+            flareSharesRGB: flareShares,
+            holderDetected: holderDetected,
+            gains: [plain.gains.x, plain.gains.y, plain.gains.z],
+            exposureStops: [expShift.x / Self.gamma * invLog2, 0, expShift.z / Self.gamma * invLog2],
+            balanceStrength: amt,
+            crossoverLocked: crossoverLocked,
+            crossoverClamped: crossoverClamped,
+            crossoverRejected: crossoverRejected,
+            neutralDensity: neutralDensity,
+            shadowNeutralDensity: shadowDensity,
+            midtoneStops: midStops,
+            highlightStops: hiStops,
+            timedHighlightStops: timedStops,
+            timing: timing,
+            rawResiduals: rawRes,
+            correctedResiduals: corrRes,
+            curveSamples: curves,
+            referenceCurve: refCurve
+        )
     }
 }

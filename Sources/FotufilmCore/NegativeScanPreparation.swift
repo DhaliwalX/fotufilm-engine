@@ -25,6 +25,23 @@ public enum NegativeScanPreparation {
             $0.width > 0 && $0.height > 0 && $0.gains.count == $0.width * $0.height * 3 ? $0 : nil
         }
         guard light != nil || plain != nil else { return }
+        if let plain, plain.needsDenoise {
+            // Apply flat-field light correction first (if present) so the density-space denoiser
+            // sees an even illumination field before the Plain positive conversion.
+            if let light {
+                try prepare(rgba, width: width, height: height, light: light, plain: nil)
+            }
+            NegativeScanDenoise.filterLinearScanRGBA(
+                rgba, width: width, height: height,
+                border: plain.border, flare: plain.flare,
+                chroma: plain.chromaDenoise, luma: plain.lumaDenoise,
+                detail: plain.denoiseDetail, size: plain.denoiseSize)
+            var denoisedPlain = plain
+            denoisedPlain.chromaDenoise = 0
+            denoisedPlain.lumaDenoise = 0
+            try prepare(rgba, width: width, height: height, light: nil, plain: denoisedPlain)
+            return
+        }
         var parameters: [Float] = [light == nil ? 0 : 1, plain == nil ? 0 : 1, 1, 1, 1, 1, 1, 1, 0,
                                    1, 0, 0, 0, 1, 0, 0, 0, 1]
         parameters += plain.map(Self.packedLight) ?? [0, 0, 0, 0, 1, 1, 1]

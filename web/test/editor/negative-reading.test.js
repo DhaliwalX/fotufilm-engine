@@ -8,6 +8,10 @@ import {
   average,
   pictureAreaFrame,
   denseEnd,
+  denoiseLinearScan,
+  denoisePasses,
+  denoiseHaloRadius,
+  readDenoisedRect,
   channelEnds,
   midtone,
   estimatedBorder,
@@ -28,6 +32,7 @@ import {
   tonalSlopes,
 } from "../../src/negative-reading.js";
 import {
+  effectiveBacklightBorder,
   newNegative,
   parseNegative,
   pictureArea,
@@ -470,6 +475,7 @@ test("a new negative is read with the current reading, an older one as it was", 
   const fresh = newNegative("screen");
   assert.equal(fresh.reading, NEGATIVE.currentReading);
   assert.equal(fresh.crosstalk, 1);
+  assert.equal(fresh.chromaDenoise, 0.5);
   assert.ok(readsModel(fresh));
   assert.deepEqual(parseNegative(fresh), fresh);
   const first = { border: null, lightFrame: null, roll: null, crosstalk: 0.4, scanLight: "rgb" };
@@ -548,6 +554,7 @@ test("a request says of a reading what its edit keeps and its frame measures", (
     balance: "roll",
     neutral: [0.2, 0.1, 0.05],
     roll,
+    chromaDenoise: 0.5,
     source,
   });
   // Density strength goes with the current reading, and never with the first.
@@ -592,4 +599,158 @@ test("a frame on its roll keeps its own green and takes the roll's colour", () =
   assert.ok(Math.abs(plain.gains[0] - 1 / 0.9) < 1e-6);
   assert.ok(Math.abs(plain.gains[2] - 1 / 1.2) < 1e-6);
   assert.equal(plain.reference, 1);
+});
+
+test("quick wins: 2-point shadow neutral, slopes, balance strength, timing, backlight anchor and RGB flare", () => {
+  const extended = {
+    ...newNegative("white", 2),
+    border: [0.9, 0.88, 0.85],
+    borderAnchor: "backlight",
+    neutral: [0.22, 0.12, 0.06],
+    shadowNeutral: [0.58, 0.3, 0.16],
+    balanceStrength: 0.7,
+    redSlope: 1.08,
+    blueSlope: 0.92,
+    timing: "night",
+    flareRGB: [0.012, 0.006, 0.002],
+  };
+  assert.deepEqual(parseNegative(extended), extended);
+  const req = readingRequest(extended, {
+    border,
+    anchorRGB: [0.9, 0.88, 0.85],
+    borderSampled: true,
+    frameLight: [0.5, 0.4, 0.3],
+    dense: [1.1, 1.0, 0.9],
+  });
+  assert.equal(req.borderAnchor, "backlight");
+  assert.deepEqual(req.anchorRGB, [0.9, 0.88, 0.85]);
+  assert.equal(req.borderSampled, true);
+  assert.deepEqual(req.frameLight, [0.5, 0.4, 0.3]);
+  assert.deepEqual(req.shadowNeutral, extended.shadowNeutral);
+  assert.equal(req.balanceStrength, 0.7);
+  assert.equal(req.redSlope, 1.08);
+  assert.equal(req.blueSlope, 0.92);
+  assert.equal(req.timing, "night");
+
+  // Backlight border conversion subtracts standard orange base mask for color stocks and 0.15 D for monochrome.
+  const colorEff = effectiveBacklightBorder([0.9, 0.9, 0.9], { monochrome: false });
+  assert.ok(colorEff[0] > colorEff[1] && colorEff[1] > colorEff[2], String(colorEff));
+  const bwEff = effectiveBacklightBorder([0.9, 0.9, 0.9], { monochrome: true });
+  assert.ok(Math.abs(bwEff[0] - 0.9 * 10 ** -0.15) < 1e-6);
+  assert.ok(Math.abs(bwEff[0] - bwEff[2]) < 1e-9);
+
+  const stray = readingFlare(extended, [0.9, 0.88, 0.85], [0.5, 0.4, 0.3], null);
+  assert.ok(Math.abs(stray[0] - 0.5 * 0.012) < 1e-6);
+  assert.ok(Math.abs(stray[1] - 0.4 * 0.006) < 1e-6);
+  assert.ok(Math.abs(stray[2] - 0.3 * 0.002) < 1e-6);
+
+  for (const bad of [
+    { borderAnchor: "lamp" },
+    { timing: "sunrise" },
+    { balanceStrength: 1.5 },
+    { redSlope: 0.4 },
+    { blueSlope: 2.0 },
+    { shadowNeutral: [0.2, 0, 0.1] },
+    { flareRGB: [0.05, 0, 0] },
+    { chromaDenoise: 1.2 },
+    { lumaDenoise: -0.2 },
+    { denoiseDetail: 1.5 },
+    { denoiseSize: -0.1 },
+  ])
+    assert.throws(() => parseNegative({ ...extended, ...bad }), /Invalid negative reading/);
+
+  // Color Noise, Grain Smoothing, Detail Preservation & Noise Size round-trip + JS denoiser verification.
+  const denoisedEdit = {
+    ...extended,
+    chromaDenoise: 0.75,
+    lumaDenoise: 0.3,
+    denoiseDetail: 0.65,
+    denoiseSize: 0.4,
+  };
+  assert.deepEqual(parseNegative(denoisedEdit), denoisedEdit);
+  const denoisedReq = readingRequest(denoisedEdit, { border, dense: [1.1, 1.0, 0.9] });
+  assert.equal(denoisedReq.chromaDenoise, 0.75);
+  assert.equal(denoisedReq.lumaDenoise, 0.3);
+  assert.equal(denoisedReq.denoiseDetail, 0.65);
+  assert.equal(denoisedReq.denoiseSize, 0.4);
+
+  // Consecutive octaves at 4000 px have zero skipped step=4 octave.
+  const passes4k = denoisePasses(4000, 3000, 0.5, 0.75, 0.3, false);
+  assert.deepEqual(passes4k.map((p) => p.step), [1, 2, 4, 8]);
+  assert.ok(denoiseHaloRadius(4000, 3000, 1.0, 0.5, 0, false) > denoiseHaloRadius(4000, 3000, 0.0, 0.5, 0, false));
+
+  const w = 32, h = 32;
+  const noisy = new Float32Array(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      const baseD = x < 16 ? 0.35 : 1.05;
+      const sign = ((x * 7 + y * 13) % 2 === 0 ? 1 : -1);
+      const du = 0.08 * sign;
+      const dv = -0.10 * ((x * 11 + y * 5) % 2 === 0 ? 1 : -1);
+      const m = baseD - 0.28 * du - 0.16 * dv;
+      const d = [m + du, m, m + dv];
+      noisy[i] = border[0] * 10 ** -d[0];
+      noisy[i + 1] = border[1] * 10 ** -d[1];
+      noisy[i + 2] = border[2] * 10 ** -d[2];
+      noisy[i + 3] = 1;
+    }
+  }
+  const out = new Float32Array(noisy);
+  denoiseLinearScan(out, w, h, { border, chroma: 0.85, luma: 0 });
+  let uBefore = 0, uAfter = 0, n = 0;
+  for (let y = 4; y < 28; y++) {
+    for (let x = 4; x < 12; x++) {
+      const i = (y * w + x) * 4;
+      const db = [0, 1, 2].map((c) => -Math.log10(noisy[i + c] / border[c]));
+      const da = [0, 1, 2].map((c) => -Math.log10(out[i + c] / border[c]));
+      uBefore += Math.abs(db[0] - db[1]);
+      uAfter += Math.abs(da[0] - da[1]);
+      // Luminance density preserved!
+      const yb = 0.28 * db[0] + 0.56 * db[1] + 0.16 * db[2];
+      const ya = 0.28 * da[0] + 0.56 * da[1] + 0.16 * da[2];
+      assert.ok(Math.abs(ya - yb) < 1e-4, `luma drifted: ${ya} vs ${yb}`);
+      n++;
+    }
+  }
+  assert.ok(uAfter < uBefore * 0.35, `chroma noise did not drop enough: ${uAfter / n} vs ${uBefore / n}`);
+
+  // Halo-padded strip read (5-row strips) must be bit-identical to whole-frame read (ZERO seams!).
+  const srcObj = {
+    width: w,
+    height: h,
+    read(rx, ry, rw, rh) {
+      const rect = new Float32Array(rw * rh * 4);
+      for (let row = 0; row < rh; row++) {
+        const off = ((ry + row) * w + rx) * 4;
+        rect.set(noisy.subarray(off, off + rw * 4), row * rw * 4);
+      }
+      return rect;
+    },
+  };
+  const opts = { border, chroma: 0.75, luma: 0.35, detail: 0.6, size: 0.55 };
+  const wholeRead = readDenoisedRect(srcObj, 0, 0, w, h, opts);
+  let maxStripDiff = 0;
+  for (let sy = 0; sy < h; sy += 5) {
+    const sh = Math.min(5, h - sy);
+    const strip = readDenoisedRect(srcObj, 0, sy, w, sh, opts);
+    for (let i = 0; i < strip.length; i++) {
+      maxStripDiff = Math.max(maxStripDiff, Math.abs(strip[i] - wholeRead[sy * w * 4 + i]));
+    }
+  }
+  assert.ok(maxStripDiff < 1e-6, `strip halo mismatch: ${maxStripDiff}`);
+
+  // Monochrome denoise filters green channel only and leaves R/B untouched!
+  const monoOut = new Float32Array(noisy);
+  denoiseLinearScan(monoOut, w, h, { border, chroma: 0.9, luma: 0.65, isMonochrome: true });
+  let rChanged = 0, bChanged = 0, gChanged = 0;
+  for (let i = 0; i < w * h; i++) {
+    const off = i * 4;
+    if (monoOut[off] !== noisy[off]) rChanged++;
+    if (monoOut[off + 2] !== noisy[off + 2]) bChanged++;
+    if (Math.abs(monoOut[off + 1] - noisy[off + 1]) > 1e-6) gChanged++;
+  }
+  assert.equal(rChanged, 0, "mono denoise must not alter R channel");
+  assert.equal(bChanged, 0, "mono denoise must not alter B channel");
+  assert.ok(gChanged > w * h * 0.5, "mono denoise must smooth G channel");
 });

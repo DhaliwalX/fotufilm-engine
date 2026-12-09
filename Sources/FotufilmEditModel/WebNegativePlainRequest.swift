@@ -22,8 +22,13 @@ public struct WebNegativePlainRequest: Decodable {
         let flare: [Float]
         let toe: Float
         let scale: [Float]
+        let chromaDenoise: Float?
+        let lumaDenoise: Float?
+        let denoiseDetail: Float?
+        let denoiseSize: Float?
+        let diagnostics: ApproximateNegativeScan.Diagnostics?
 
-        init(_ plain: PlainNegativeScan) {
+        init(_ plain: PlainNegativeScan, diagnostics: ApproximateNegativeScan.Diagnostics? = nil) {
             let values = { (v: SIMD3<Float>) in [v.x, v.y, v.z] }
             border = values(plain.border - plain.flare)
             gains = values(plain.gains)
@@ -32,14 +37,56 @@ public struct WebNegativePlainRequest: Decodable {
             flare = values(plain.flare)
             toe = plain.toeLight
             scale = values(plain.lightScales)
+            chromaDenoise = plain.chromaDenoise > 0.001 ? plain.chromaDenoise : nil
+            lumaDenoise = plain.lumaDenoise > 0.001 ? plain.lumaDenoise : nil
+            denoiseDetail = plain.needsDenoise ? plain.denoiseDetail : nil
+            denoiseSize = plain.needsDenoise ? plain.denoiseSize : nil
+            self.diagnostics = diagnostics
         }
     }
 
     public func prepare() throws -> Data {
         let measured = try negative.measured()
+        let preConverted = (negative.anchorRGB?.count == 3)
+        let effBorder = preConverted
+            ? measured.border
+            : measured.edit.effectiveBorder(
+                measured.border, stock: nil, source: negative.source, flare: measured.flare,
+                fromEstimated: measured.edit.border == nil)
+        let densityShift: SIMD3<Float> = {
+            guard !preConverted, measured.edit.border != nil,
+                  measured.edit.resolvedBorderAnchor == .backlight else { return .zero }
+            var s = SIMD3<Float>.zero
+            for c in 0..<3 {
+                let num = max(effBorder[c] - measured.flare[c], 1e-6)
+                let den = max(measured.border[c] - measured.flare[c], 1e-6)
+                s[c] = log10(num / den)
+            }
+            return s
+        }()
+        let shifted: (SIMD3<Float>?) -> SIMD3<Float>? = { v in v.map { $0 + densityShift } }
         let plain = measured.edit.plain(
-            border: measured.border, denseEnd: measured.denseEnd, average: measured.average,
+            border: effBorder, denseEnd: shifted(measured.denseEnd),
+            average: shifted(measured.average),
             source: negative.source, flare: measured.flare)
-        return try JSONEncoder().encode(Result(plain))
+        let anchorVec: SIMD3<Float> = {
+            if let a = negative.anchorRGB, a.count == 3, a.allSatisfy(\.isFinite) {
+                return SIMD3(a[0], a[1], a[2])
+            }
+            return measured.border
+        }()
+        let frameLightVec: SIMD3<Float>? = {
+            if let fl = negative.frameLight, fl.count == 3, fl.allSatisfy(\.isFinite) {
+                return SIMD3(fl[0], fl[1], fl[2])
+            }
+            return nil
+        }()
+        let diag = measured.edit.plainDiagnostics(
+            border: effBorder, anchorRGB: anchorVec,
+            denseEnd: shifted(measured.denseEnd), average: shifted(measured.average),
+            midtone: shifted(measured.midtone), source: negative.source,
+            flare: measured.flare, frameLight: frameLightVec,
+            holderDetected: negative.holder != nil)
+        return try JSONEncoder().encode(Result(plain, diagnostics: diag))
     }
 }
