@@ -65,8 +65,13 @@ extension ApproximateNegativeScan {
         let model = NegativeScanModel(stock: stock, setup: setup)
         let scale = strength.isFinite
             ? min(max(strength, strengthRange.lowerBound), strengthRange.upperBound) : 1
+        let clampedSep = separation.isFinite
+            ? min(max(separation, NegativeScanCrosstalk.range.lowerBound),
+                  NegativeScanCrosstalk.range.upperBound) : 0
+        let greenOwn = model.weights(separation: 0)[1].y
+        let scaleFactor = scale / ((!setup.keepsFittedScale && greenOwn.isFinite && greenOwn > 0) ? greenOwn : 1)
         let weights = setup.weights(model.weights(separation: separation),
-                                    green: model.weights(separation: 0)[1].y).map { $0 * scale }
+                                    green: greenOwn).map { $0 * scale }
         var balance = Balance(gains: .one, highlightStops: nil, weights: weights)
         let dense = readable(tones.denseEnd)
         if let dense {
@@ -83,19 +88,27 @@ extension ApproximateNegativeScan {
                 }
             }
         }
-        guard mode != .none else { return balance }
-        if let slopes = roll?.slopes, slopes.count == 2 {
-            balance.gains = contrast(stock: stock, weights: weights,
-                                     slopes: SIMD2(slopes[0], slopes[1]))
+        var chosenNeutral: SIMD3<Float>? = nil
+        if mode != .none {
+            if let slopes = roll?.slopes, slopes.count == 2 {
+                balance.gains = contrast(stock: stock, weights: weights,
+                                         slopes: SIMD2(slopes[0], slopes[1]))
+            }
+            // The roll's neutral when the frame is on its roll; else one picked on the frame; else
+            // its average; else its densest end. One too thin to tell a colour from is passed over.
+            let neutrals = [mode == .roll ? roll?.neutral(green: dense?.y) : nil,
+                            readable(tones.picked), readable(tones.average), dense]
+            if let neutral = neutrals.lazy.compactMap({ $0 }).first(
+                where: { NegativeScanCrosstalk.apply(weights, $0).y > 0.05 }) {
+                chosenNeutral = neutral
+                balance.exposure = exposure(stock: stock, weights: weights, gains: balance.gains,
+                                            neutral: neutral)
+            }
         }
-        // The roll's neutral when the frame is on its roll; else one picked on the frame; else
-        // its average; else its densest end. One too thin to tell a colour from is passed over.
-        let neutrals = [mode == .roll ? roll?.neutral(green: dense?.y) : nil,
-                        readable(tones.picked), readable(tones.average), dense]
-        if let neutral = neutrals.lazy.compactMap({ $0 }).first(
-            where: { NegativeScanCrosstalk.apply(weights, $0).y > 0.05 }) {
-            balance.exposure = exposure(stock: stock, weights: weights, gains: balance.gains,
-                                        neutral: neutral)
+        if !stock.isMonochrome {
+            balance.spectralUnmix = SpectralUnmix(
+                response: model.response, separation: clampedSep,
+                scale: scaleFactor, neutral: chosenNeutral)
         }
         return balance
     }
@@ -129,8 +142,13 @@ extension ApproximateNegativeScan {
     /// reads too thin to place on its curve, or on a black-and-white film.
     static func exposure(stock: FilmStock, weights: [SIMD3<Float>], gains: SIMD3<Float>,
                          neutral: SIMD3<Float>) -> SIMD3<Float> {
+        exposure(stock: stock, read: NegativeScanCrosstalk.apply(weights, neutral) * gains)
+    }
+
+    /// The log exposure shift putting a neutral already unmixed to record net density `read`
+    /// (with gains applied) onto the film's grey scale along each record's characteristic curve.
+    public static func exposure(stock: FilmStock, read: SIMD3<Float>) -> SIMD3<Float> {
         guard !stock.isMonochrome else { return .zero }
-        let read = NegativeScanCrosstalk.apply(weights, neutral) * gains
         let green = stock.curves[1].logExposure(density: stock.curves[1].dMin + read.y)
         let slopes = greySlopes(stock)
         var exposure = SIMD3<Float>.zero
@@ -147,6 +165,27 @@ extension ApproximateNegativeScan {
                                    exposureRange.upperBound)
         }
         return exposure
+    }
+
+    /// Tabulates the 3×65 curve-based exposure balance LUT for `stock` given `gains` and `exposure`
+    /// (identical to `ApproximateNegativeScan.balance`).
+    public static func balanceTable(stock: FilmStock, gains: SIMD3<Float>,
+                                    exposure: SIMD3<Float>) -> [[Float]] {
+        let recordGains = stock.isMonochrome ? SIMD3<Float>.one : gains
+        return (0..<3).map { record in
+            let moved = stock.isMonochrome ? 0 : exposure[record]
+            guard moved != 0 else { return [Float](repeating: 0, count: Self.balanceSamples) }
+            let curve = stock.curves[record]
+            return (0..<Self.balanceSamples).map { sample in
+                let read = Self.balanceRange.lowerBound
+                    + (Self.balanceRange.upperBound - Self.balanceRange.lowerBound)
+                    * Float(sample) / Float(Self.balanceSamples - 1)
+                let density = curve.dMin + recordGains[record] * read
+                guard density > curve.dMin else { return 0 }
+                let made = curve.logExposure(density: density)
+                return curve.density(logExposure: made + moved) - curve.density(logExposure: made)
+            }
+        }
     }
 
     private static func readable(_ density: SIMD3<Float>?) -> SIMD3<Float>? {

@@ -39,7 +39,13 @@ const std::array<Spectrum81, 3>& releasePrinterBeams() noexcept;
 // Solve non-negative additive cinema release printer lamp hitting target receiver exposures through mid-grey film
 Spectrum81 solveAdditiveReleasePrinterLamp(const Spectrum81& midgrey_transmittance,
                                            const std::array<Spectrum81, 3>& print_sens,
-                                           const std::array<double, 3>& target_relative_e) noexcept;
+                                           const std::array<double, 3>& target_relative_e,
+                                           const std::array<double, 3>& beam_gain = {1.0, 1.0, 1.0},
+                                           double* out_untimed_peak = nullptr) noexcept;
+
+// Optical enlarger filtered tungsten spectrum matching PrinterProfile.filteredSpectrum:
+// Planckian lamp (normalized at 560 nm) attenuated by synthetic Gaussian magenta (550 nm) and logistic yellow (500 nm).
+Spectrum81 evaluatePrinterProfileSpectrum(float kelvin, float magenta, float yellow) noexcept;
 
 // D65 white point tristimulus XYZ (Y == 1.0)
 std::array<double, 3> whitePointD65XYZ() noexcept;
@@ -86,9 +92,52 @@ const Spectrum81& visualDiffuseWeights() noexcept;
 // (peaks at 670/530/430 nm), normalized so sum_i W_c[i] == 1.0 per channel (Red=0, Green=1, Blue=2).
 const std::array<Spectrum81, 3>& smpteRp180TelecineWeights() noexcept;
 
-// Standard 3x3 color matrices (Rec.2020 <-> XYZ <-> AP0-D65, plus Bradford chromatic adaptation)
+// Minilab LED scanner sensitivities (630/545/465 nm Gaussians, sigma 8.5/14/9.5 nm), normalized under D65.
+const std::array<Spectrum81, 3>& labScanSensitivities() noexcept;
+
+// SMPTE RP 180-1999 telecine sensitivities normalized under D65 (matches SpectralGrid.telecineSensitivity).
+const std::array<Spectrum81, 3>& telecineSensitivities() noexcept;
+
+// Shift measured RA-4 paper sensitivity curves to custom Digital Reference ReceiverBands peaks (nm),
+// normalized under D65 (matches DigitalReferenceReceiver ReceiverBands.sensitivity).
+std::array<Spectrum81, 3> shiftReceiverBands(const std::array<Spectrum81, 3>& paper_sens,
+                                             const std::array<float, 3>& peaks_nm) noexcept;
+
+// Analytical softplus H&D curves for Lab Scan and Telecine (net density above D-min)
+inline constexpr float kLabScanRange                 = 3.6f;
+inline constexpr float kTelecineRange                = 2.0463f; // 5.7 * (-1.182 - (-1.541))
+inline constexpr float kLabScanCastCeiling           = 0.029f;
+inline constexpr std::array<float, 2> kLabScanReferenceMidRatio = {0.5609019f, -0.444564f};
+inline constexpr std::array<float, 3> kLabScanReferenceBalance  = {1.0579212f, 1.0f, 0.880968f};
+
+float evalSoftplusCurveNetDensity(float log_h, float gamma, float toe, float toe_w,
+                                  float shoulder, float shoulder_w) noexcept;
+float invertSoftplusCurveNetDensity(float target_net_d, float gamma, float toe, float toe_w,
+                                    float shoulder, float shoulder_w) noexcept;
+float evalLabScanCurveNetDensity(float log_h) noexcept;
+float labScanCurveMidpoint() noexcept;
+float evalTelecineCurveNetDensity(float log_h) noexcept;
+float telecineCurveMidpoint() noexcept;
+
+// Lab Scan reference-anchored cast offset (clamped to kLabScanCastCeiling) and Oklab minilab finish
+std::array<float, 3> computeLabScanReferenceCastOffset(const std::array<double, 3>& mid_energy,
+                                                       bool is_monochrome) noexcept;
+std::array<float, 3> heldToGamut(const std::array<float, 3>& rgb, float luminance) noexcept;
+std::array<float, 3> compressedToDisplayGamut(const std::array<float, 3>& rgb, float luminance) noexcept;
+std::array<float, 3> applyLabScanFinish(const std::array<float, 3>& p3,
+                                        float strength = 1.0f,
+                                        bool chromatic = true,
+                                        float floor_luma = 0.0f) noexcept;
+
+// Standard 3x3 color matrices (Rec.2020 <-> XYZ <-> Display P3 <-> sRGB <-> AP0-D65, plus Bradford)
 std::array<double, 3> rec2020ToXYZ(const std::array<double, 3>& rgb) noexcept;
 std::array<double, 3> xyzToRec2020(const std::array<double, 3>& xyz) noexcept;
+std::array<double, 3> xyzToDisplayP3(const std::array<double, 3>& xyz) noexcept;
+std::array<double, 3> displayP3ToXYZ(const std::array<double, 3>& rgb) noexcept;
+std::array<float, 3>  linearDisplayP3ToSRGB(const std::array<float, 3>& p3) noexcept;
+std::array<float, 3>  linearSRGBToDisplayP3(const std::array<float, 3>& srgb) noexcept;
+std::array<float, 3>  linearRec2020ToDisplayP3(const std::array<float, 3>& r2020) noexcept;
+std::array<float, 3>  linearDisplayP3ToRec2020(const std::array<float, 3>& p3) noexcept;
 std::array<double, 3> rec2020ToAP0D65(const std::array<double, 3>& rgb) noexcept;
 std::array<double, 3> ap0D65ToRec2020(const std::array<double, 3>& ap0) noexcept;
 std::array<double, 3> bradfordAdaptXYZ(const std::array<double, 3>& xyz,

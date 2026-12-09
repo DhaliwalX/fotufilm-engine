@@ -418,6 +418,14 @@ void showMoreOptions(BuildContext anchor, EditorCommands commands) {
         icon: 'crop',
         onSelected: imageOnlyDisabled ? null : () => open(Panel.crop),
       ),
+      if (editor.negatives.canShowNegativeNow)
+        MenuItem(
+          label: 'Show Negative',
+          icon: 'negative',
+          selection: MenuSelection.multiple,
+          checked: editor.negatives.showNegative,
+          onSelected: noPhoto ? null : editor.negatives.toggleShowNegative,
+        ),
       MenuItem(label: 'Inspect pipeline', icon: 'pipeline', onSelected: () => open(Panel.pipeline)),
     ],
     [

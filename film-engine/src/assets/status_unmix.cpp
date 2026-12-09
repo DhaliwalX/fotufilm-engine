@@ -122,17 +122,19 @@ BaseAwareDyeUnmixer::BaseAwareDyeUnmixer(const std::array<Spectrum81, 3>& unit_d
             dyes_[c][i] = static_cast<double>(unit_dyes[c][i]);
         }
     }
+    has_negative_weights_ = false;
     for (int c = 0; c < 3; ++c) {
         double sum = 0.0;
         for (size_t i = 0; i < core::kSpectralBands; ++i) sum += static_cast<double>(filter_weights[c][i]);
-        double inv = (sum > 1e-18) ? (1.0 / sum) : 0.0;
+        double inv = (std::abs(sum) > 1e-18) ? (1.0 / sum) : 0.0;
         for (size_t i = 0; i < core::kSpectralBands; ++i) {
             weights_[c][i] = static_cast<double>(filter_weights[c][i]) * inv;
+            if (weights_[c][i] < -1e-12) has_negative_weights_ = true;
         }
     }
     active_count_ = 0;
     for (size_t i = 0; i < core::kSpectralBands; ++i) {
-        if (weights_[0][i] > 0.0 || weights_[1][i] > 0.0 || weights_[2][i] > 0.0) {
+        if (std::abs(weights_[0][i]) > 1e-12 || std::abs(weights_[1][i]) > 1e-12 || std::abs(weights_[2][i]) > 1e-12) {
             active_bands_[active_count_++] = static_cast<uint8_t>(i);
         }
     }
@@ -153,7 +155,7 @@ BaseAwareDyeUnmixer BaseAwareDyeUnmixer::forBasis(const std::array<Spectrum81, 3
     return BaseAwareDyeUnmixer(unit_dyes, base_mask, isoStatusMWeights());
 }
 
-void BaseAwareDyeUnmixer::evalWithJacobian(const std::array<double, 3>& d,
+bool BaseAwareDyeUnmixer::evalWithJacobian(const std::array<double, 3>& d,
                                            std::array<double, 3>& out_gross_d,
                                            std::array<std::array<double, 3>, 3>& out_jac) const noexcept
 {
@@ -165,7 +167,8 @@ void BaseAwareDyeUnmixer::evalWithJacobian(const std::array<double, 3>& d,
         const double e0 = dyes_[0][i];
         const double e1 = dyes_[1][i];
         const double e2 = dyes_[2][i];
-        const double T = base_t_[i] * std::exp(-(d0 * e0 + d1 * e1 + d2 * e2) * kLn10);
+        const double exponent = std::clamp(-(d0 * e0 + d1 * e1 + d2 * e2) * kLn10, -80.0, 40.0);
+        const double T = base_t_[i] * std::exp(exponent);
         const double w0 = weights_[0][i] * T;
         const double w1 = weights_[1][i] * T;
         const double w2 = weights_[2][i] * T;
@@ -173,32 +176,48 @@ void BaseAwareDyeUnmixer::evalWithJacobian(const std::array<double, 3>& d,
         sum[1] += w1; num[1][0] += w1 * e0; num[1][1] += w1 * e1; num[1][2] += w1 * e2;
         sum[2] += w2; num[2][0] += w2 * e0; num[2][1] += w2 * e1; num[2][2] += w2 * e2;
     }
+    bool valid = true;
     for (int c = 0; c < 3; ++c) {
+        if (!(sum[c] > 1e-12) || !std::isfinite(sum[c])) valid = false;
         double s = std::max(sum[c], 1e-30);
         out_gross_d[c] = -std::log10(s);
         double invS = 1.0 / s;
         for (int k = 0; k < 3; ++k) {
-            // Exact derivative: d/dd_k [ -log10(sum W_c * 10^(-D_base - sum d_m eps_m)) ] = (sum W_c T eps_k) / (sum W_c T)
+            // Exact derivative (valid for signed filter weights whenever sum[c] > 0):
+            // d/dd_k [ -log10(sum W_c * 10^(-D_base - sum d_m eps_m)) ] = (sum W_c T eps_k) / (sum W_c T)
             out_jac[c][k] = num[c][k] * invS;
         }
     }
+    return valid;
 }
 
-std::array<double, 3> BaseAwareDyeUnmixer::forwardGrossDensity(const std::array<double, 3>& net_d) const noexcept {
+bool BaseAwareDyeUnmixer::evalForwardGrossDensity(const std::array<double, 3>& net_d,
+                                                  std::array<double, 3>& out_gross_d) const noexcept
+{
     double sum[3] = {0.0, 0.0, 0.0};
     const double d0 = net_d[0], d1 = net_d[1], d2 = net_d[2];
     for (size_t k = 0; k < active_count_; ++k) {
         const size_t i = active_bands_[k];
-        const double T = base_t_[i] * std::exp(-(d0 * dyes_[0][i] + d1 * dyes_[1][i] + d2 * dyes_[2][i]) * kLn10);
+        const double exponent = std::clamp(-(d0 * dyes_[0][i] + d1 * dyes_[1][i] + d2 * dyes_[2][i]) * kLn10, -80.0, 40.0);
+        const double T = base_t_[i] * std::exp(exponent);
         sum[0] += weights_[0][i] * T;
         sum[1] += weights_[1][i] * T;
         sum[2] += weights_[2][i] * T;
     }
-    return {
+    const bool valid = (sum[0] > 1e-12 && sum[1] > 1e-12 && sum[2] > 1e-12 &&
+                        std::isfinite(sum[0]) && std::isfinite(sum[1]) && std::isfinite(sum[2]));
+    out_gross_d = {
         -std::log10(std::max(sum[0], 1e-30)),
         -std::log10(std::max(sum[1], 1e-30)),
         -std::log10(std::max(sum[2], 1e-30))
     };
+    return valid;
+}
+
+std::array<double, 3> BaseAwareDyeUnmixer::forwardGrossDensity(const std::array<double, 3>& net_d) const noexcept {
+    std::array<double, 3> g{};
+    evalForwardGrossDensity(net_d, g);
+    return g;
 }
 
 std::array<double, 3> BaseAwareDyeUnmixer::forwardNetDensity(const std::array<double, 3>& net_d) const noexcept {
@@ -217,6 +236,118 @@ UnmixResult BaseAwareDyeUnmixer::unmixNetDensity(const std::array<double, 3>& ta
         base_integral_d_[2] + target_net_integral_d[2]
     };
     return unmixGrossDensity(target_gross, allow_negative_d, initial_guess, tol);
+}
+
+UnmixResult BaseAwareDyeUnmixer::unmixNetDensityBounded(const std::array<double, 3>& target_net_integral_d,
+                                                        double min_d,
+                                                        double max_d,
+                                                        const std::array<double, 3>* initial_guess,
+                                                        double tol) const noexcept
+{
+    std::array<double, 3> target_gross = {
+        base_integral_d_[0] + target_net_integral_d[0],
+        base_integral_d_[1] + target_net_integral_d[1],
+        base_integral_d_[2] + target_net_integral_d[2]
+    };
+    std::array<double, 3> d = {0.0, 0.0, 0.0};
+    if (initial_guess) {
+        for (int c = 0; c < 3; ++c) {
+            double v = (*initial_guess)[c];
+            d[c] = std::isfinite(v) ? std::clamp(v, min_d, max_d) : 0.0;
+        }
+    }
+    std::array<double, 3> cur_d{};
+    if (!evalForwardGrossDensity(d, cur_d)) {
+        // Clear base (0,0,0) always transmits positive light; start there if guess landed in a signed negative lobe.
+        d = {0.0, 0.0, 0.0};
+        evalForwardGrossDensity(d, cur_d);
+    }
+
+    std::array<std::array<double, 3>, 3> J{};
+    const double kTol = std::max(tol, 1e-12);
+    const double kStepTol = std::max(kTol * 0.1, 1e-11);
+    double reg = 1e-9;
+    int iter = 0;
+
+    for (; iter < 40; ++iter) {
+        if (!evalWithJacobian(d, cur_d, J)) {
+            break;
+        }
+        std::array<double, 3> res = {
+            cur_d[0] - target_gross[0],
+            cur_d[1] - target_gross[1],
+            cur_d[2] - target_gross[2]
+        };
+        double maxRes = std::max({std::abs(res[0]), std::abs(res[1]), std::abs(res[2])});
+        if (maxRes < kTol) {
+            return {d, maxRes, iter};
+        }
+        double curErr2 = res[0] * res[0] + res[1] * res[1] + res[2] * res[2];
+
+        // Normal equations (J^T J + reg * I) step = -J^T res with adaptive Levenberg-Marquardt damping.
+        double JTJ[3][3] = {};
+        double negJTr[3] = {};
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                double s = 0.0;
+                for (int k = 0; k < 3; ++k) s += J[k][r] * J[k][c];
+                JTJ[r][c] = s;
+            }
+            double sr = 0.0;
+            for (int k = 0; k < 3; ++k) sr -= J[k][r] * res[k];
+            negJTr[r] = sr;
+        }
+
+        bool accepted = false;
+        for (int lm = 0; lm < 6 && !accepted; ++lm) {
+            double N[3][3] = {};
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 3; ++c)
+                    N[r][c] = JTJ[r][c] + ((r == c) ? reg : 0.0);
+            double step[3] = {};
+            if (!solve3x3(N, negJTr, step)) {
+                reg = std::min(reg * 10.0, 1.0);
+                continue;
+            }
+            double alpha = 1.0;
+            for (int ls = 0; ls < 12; ++ls) {
+                std::array<double, 3> trial = {
+                    std::clamp(d[0] + alpha * step[0], min_d, max_d),
+                    std::clamp(d[1] + alpha * step[1], min_d, max_d),
+                    std::clamp(d[2] + alpha * step[2], min_d, max_d)
+                };
+                double move = std::max({std::abs(trial[0] - d[0]), std::abs(trial[1] - d[1]), std::abs(trial[2] - d[2])});
+                if (move < kStepTol) break;
+                std::array<double, 3> td{};
+                if (evalForwardGrossDensity(trial, td)) {
+                    double r0 = td[0] - target_gross[0];
+                    double r1 = td[1] - target_gross[1];
+                    double r2 = td[2] - target_gross[2];
+                    double err2 = r0 * r0 + r1 * r1 + r2 * r2;
+                    if (err2 < curErr2) {
+                        d = trial;
+                        reg = std::max(reg * 0.25, 1e-10);
+                        accepted = true;
+                        break;
+                    }
+                }
+                alpha *= 0.5;
+            }
+            if (!accepted) {
+                reg = std::min(reg * 10.0, 1.0);
+            }
+        }
+        if (!accepted) break;
+    }
+
+    std::array<double, 3> final_d{};
+    evalForwardGrossDensity(d, final_d);
+    double maxRes = std::max({
+        std::abs(final_d[0] - target_gross[0]),
+        std::abs(final_d[1] - target_gross[1]),
+        std::abs(final_d[2] - target_gross[2])
+    });
+    return {d, maxRes, iter};
 }
 
 UnmixResult BaseAwareDyeUnmixer::unmixGrossDensity(const std::array<double, 3>& target_gross_integral_d,

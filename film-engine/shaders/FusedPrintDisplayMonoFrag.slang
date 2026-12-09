@@ -73,9 +73,16 @@ float3 evalSinglePrintMonoPointRec2020(float dMono)
 
     float3 dPrint = evalPrintHd(logH);
     float3 uvw2 = clamp(dPrint / max(gParams.print_d_max.xyz, float3(1e-4f)), float3(0.0f), float3(1.0f));
+    if (gParams.src_d_max.w > 0.5f) {
+        return sampleLut3DTetrahedral(gPrintToXyzLut, uvw2, int(gParams.lut_dim)).xyz;
+    }
     float3 logXYZ = sampleLut3DTetrahedral(gPrintToXyzLut, uvw2, int(gParams.lut_dim)).xyz;
-    float3 xyz = exp(logXYZ * kLn10) + float3(gParams.viewing_flare.x);
-    return max(xyzToRec2020(xyz), float3(0.0f));
+    float3 xyz = exp(logXYZ * kLn10);
+    if (gParams.viewing_flare.x > 0.0f) {
+        float fl = clamp(gParams.viewing_flare.x, 0.0f, 0.25f);
+        xyz = xyz * (1.0f - fl) + float3(0.95045593f, 1.0f, 1.08905775f) * fl;
+    }
+    return xyzToRec2020(xyz);
 }
 
 float lookupMissingSigmaMono(float dMono)

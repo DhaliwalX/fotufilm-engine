@@ -72,6 +72,7 @@ struct FilmSimulateParams {
     float                scene_shadows               = 0.0f; // [-1..1] pre-emulsion shadow tone (+/-3 EV smoothstep)
     float                scene_saturation_offset     = 0.0f; // [-1..1] pre-emulsion chroma offset (sat = 1 + offset)
     float                scene_vibrance              = 0.0f; // [-1..1] pre-emulsion selective chroma boost
+    float                scene_tone_key              = 0.0f; // Stops pivot for pre-emulsion highlight/shadow masks (0 = mid-grey)
     float                grain_mottle_share_override = -1.0f; // < 0 => stock default, else [0..0.9]
     float                grain_mottle_ratio_override =  0.0f; // <= 0 => stock default, else [1..8]
     float                grain_size_scale            =  1.0f; // scales clump radius / emulsion magnification (default 1.0)
@@ -121,8 +122,9 @@ struct DirectViewControls {
     float viewing_flare           = 0.0f;
     bool  invert_for_inspection   = false;
     float callier_blend           = 0.0f;
-    float shadow_detail           = 0.0f;
-    float highlight_detail        = 0.0f;
+    float    shadow_detail         = 0.0f;
+    float    highlight_detail      = 0.0f;
+    uint32_t negative_viewing_mode = 0u; // 0 = standard/slide, 1 = lightBox (D65 0.9 peak), 2 = scanner (per-channel clear base)
 };
 
 enum class DigitalReferenceStyle : uint32_t {
@@ -144,7 +146,10 @@ struct DigitalOutputControls {
     float                callier_blend         = 0.0f;
     bool                 enable_cholesky_gh    = true;  // Adaptive Cholesky 6-pt 3D GH when DevelopedFilm::missing_grain_var.active
     DigitalReferenceStyle style                = DigitalReferenceStyle::Legacy;
-    std::array<float, 3> auto_shift_logh{0.0f, 0.0f, 0.0f}; // Populated by Still/Stream sessions for AutoLevels
+    std::array<float, 3> auto_shift_logh{0.0f, 0.0f, 0.0f}; // Populated by Still/Stream sessions or Host for AutoLevels
+    bool                 has_external_auto_shift = false;   // True => host supplied metered AutoLevels shift (skip density solver)
+    float                base_read             = 0.0f;      // >0 => stock green baseRead (d(0)-dMin) matching DigitalReferenceReceiver
+    std::array<float, 3> receiver_bands_nm{0.0f, 0.0f, 0.0f}; // Optional custom Digital Reference ReceiverBands peaks (nm; 0 = paper default)
     float                shadow_detail         = 0.0f;
     float                highlight_detail      = 0.0f;
 };
@@ -205,10 +210,11 @@ enum class DisplayTransfer : uint32_t {
 };
 
 struct DisplayControls {
-    DisplayGamut    gamut       = DisplayGamut::SRGB;
-    DisplayTransfer transfer    = DisplayTransfer::SRGB;
-    uint32_t        dither_bits = 0; // 0 = off (deterministic tests), 8 or 10 for display
-    float           white_scale = 1.0f;
+    DisplayGamut    gamut         = DisplayGamut::SRGB;
+    DisplayTransfer transfer      = DisplayTransfer::SRGB;
+    uint32_t        dither_bits   = 0; // 0 = off (deterministic tests), 8 or 10 for display
+    float           white_scale   = 1.0f;
+    float           shoulder_knee = 0.0f; // >0 and <1 => rational SDR display shoulder (e.g. 0.7 for slides)
 };
 
 struct RenderRequest {

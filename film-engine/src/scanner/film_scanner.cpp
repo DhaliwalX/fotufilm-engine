@@ -5,6 +5,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#ifndef __EMSCRIPTEN__
+#include <thread>
+#endif
 
 namespace film::scanner {
 
@@ -47,7 +50,8 @@ bool invert3x3(const double A[3][3], double inv[3][3]) noexcept {
 void buildRegularizedLinearUnmix(const BaseAwareDyeUnmixer& unmixer,
                                  const std::array<double, 3>& dMid,
                                  float color_separation,
-                                 std::array<float, 9>& out_mat) noexcept
+                                 std::array<float, 9>& out_mat,
+                                 double min_reg = 0.002) noexcept
 {
     double J[3][3] = {};
     const double eps = 1e-4;
@@ -59,7 +63,7 @@ void buildRegularizedLinearUnmix(const BaseAwareDyeUnmixer& unmixer,
     }
 
     double sep = std::clamp(static_cast<double>(color_separation), 0.0, 1.0);
-    double reg = 0.002 + (1.0 - sep) * (1.0 - sep) * 0.45;
+    double reg = min_reg + (1.0 - sep) * (1.0 - sep) * 0.45;
     double JTJ[3][3] = {};
     for (int r = 0; r < 3; ++r)
         for (int c = 0; c < 3; ++c) {
@@ -92,35 +96,92 @@ void buildRegularizedLinearUnmix(const BaseAwareDyeUnmixer& unmixer,
             out_mat[r * 3 + c] = static_cast<float>(M[r][c]);
 }
 
+void buildOwnDiagGreyUnmix(const BaseAwareDyeUnmixer& unmixer,
+                           const std::array<double, 3>& dMid,
+                           std::array<float, 9>& out_mat) noexcept
+{
+    out_mat = {1,0,0, 0,1,0, 0,0,1};
+    double mom[3] = {0.0, 0.0, 0.0};
+    double prod[3] = {0.0, 0.0, 0.0};
+    constexpr double kScales[7] = {0.25, 0.50, 0.75, 1.0, 1.25, 1.50, 2.0};
+    for (double s : kScales) {
+        std::array<double, 3> u = {dMid[0] * s, dMid[1] * s, dMid[2] * s};
+        std::array<double, 3> g{};
+        if (!unmixer.evalForwardGrossDensity(u, g)) continue;
+        auto baseD = unmixer.baseIntegralDensity();
+        for (int c = 0; c < 3; ++c) {
+            double dScan = g[c] - baseD[c];
+            mom[c]  += dScan * dScan;
+            prod[c] += dScan * u[c];
+        }
+    }
+    for (int c = 0; c < 3; ++c) {
+        out_mat[c * 3 + c] = (mom[c] > 1e-6) ? static_cast<float>(prod[c] / mom[c]) : 1.0f;
+    }
+}
+
+Spectrum81 mixedD65Emitters(const std::array<std::pair<float, float>, 3>& bands) noexcept {
+    std::array<Spectrum81, 3> em{};
+    std::array<std::array<double, 3>, 3> prim{};
+    const auto& xbar = cieXBar();
+    const auto& ybar = cieYBar();
+    const auto& zbar = cieZBar();
+    const auto& d65  = illuminantD65Norm();
+    std::array<double, 3> white{0.0, 0.0, 0.0};
+    for (int k = 0; k < 3; ++k) {
+        em[k] = gaussianSpectrum(bands[k].first, bands[k].second, 1.0f);
+    }
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        white[0] += d65[i] * xbar[i];
+        white[1] += d65[i] * ybar[i];
+        white[2] += d65[i] * zbar[i];
+        for (int k = 0; k < 3; ++k) {
+            prim[k][0] += em[k][i] * xbar[i];
+            prim[k][1] += em[k][i] * ybar[i];
+            prim[k][2] += em[k][i] * zbar[i];
+        }
+    }
+    auto det3 = [](const std::array<double, 3>& a, const std::array<double, 3>& b, const std::array<double, 3>& c) {
+        return a[0] * (b[1] * c[2] - b[2] * c[1])
+             - b[0] * (a[1] * c[2] - a[2] * c[1])
+             + c[0] * (a[1] * b[2] - a[2] * b[1]);
+    };
+    double whole = det3(prim[0], prim[1], prim[2]);
+    std::array<double, 3> lvl{1.0, 1.0, 1.0};
+    if (std::abs(whole) > 1e-12) {
+        lvl[0] = std::max(det3(white, prim[1], prim[2]) / whole, 0.0);
+        lvl[1] = std::max(det3(prim[0], white, prim[2]) / whole, 0.0);
+        lvl[2] = std::max(det3(prim[0], prim[1], white) / whole, 0.0);
+    }
+    Spectrum81 out{};
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        out[i] = static_cast<float>(lvl[0] * em[0][i] + lvl[1] * em[1][i] + lvl[2] * em[2][i]);
+    }
+    return out;
+}
+
 } // namespace
 
 Spectrum81 scannerBacklightSpectrum(ScannerBacklightKind kind) noexcept {
     switch (kind) {
         case ScannerBacklightKind::WhiteLED: {
-            auto blue = gaussianSpectrum(452.0f, 22.0f, 1.0f);
-            auto phos = gaussianSpectrum(570.0f, 125.0f, 0.85f);
+            // High-CRI ~5500K white LED panel: 452 nm blue pump + broad asymmetric 550 nm phosphor.
+            auto pump = gaussianSpectrum(452.0f, 22.0f, 1.7f);
             Spectrum81 out{};
-            for (size_t i = 0; i < kSpectralBands; ++i) out[i] = blue[i] + phos[i];
+            for (size_t i = 0; i < kSpectralBands; ++i) {
+                float wl = kSpectralMinNm + kSpectralStepNm * static_cast<float>(i);
+                float sig = (wl < 550.0f) ? 45.0f : 85.0f;
+                float phos = std::exp(-0.5f * std::pow((wl - 550.0f) / sig, 2.0f));
+                out[i] = pump[i] + phos;
+            }
             return out;
         }
-        case ScannerBacklightKind::RGB_LED: {
-            auto r = gaussianSpectrum(632.0f, 20.0f, 1.0f);
-            auto g = gaussianSpectrum(528.0f, 24.0f, 1.0f);
-            auto b = gaussianSpectrum(455.0f, 20.0f, 1.0f);
-            Spectrum81 out{};
-            for (size_t i = 0; i < kSpectralBands; ++i) out[i] = r[i] + g[i] + b[i];
-            return out;
-        }
+        case ScannerBacklightKind::RGB_LED:
+            return mixedD65Emitters({{{625.0f, 18.0f}, {522.0f, 30.0f}, {455.0f, 22.0f}}});
         case ScannerBacklightKind::Halogen3200K:
             return planckianIlluminantNorm(3200.0f);
-        case ScannerBacklightKind::DisplayScreen: {
-            auto r = gaussianSpectrum(618.0f, 38.0f, 1.0f);
-            auto g = gaussianSpectrum(535.0f, 42.0f, 1.0f);
-            auto b = gaussianSpectrum(452.0f, 28.0f, 1.0f);
-            Spectrum81 out{};
-            for (size_t i = 0; i < kSpectralBands; ++i) out[i] = r[i] + g[i] + b[i];
-            return out;
-        }
+        case ScannerBacklightKind::DisplayScreen:
+            return mixedD65Emitters({{{626.0f, 36.0f}, {528.0f, 30.0f}, {460.0f, 20.0f}}});
         default:
             return illuminantD65Norm();
     }
@@ -129,16 +190,46 @@ Spectrum81 scannerBacklightSpectrum(ScannerBacklightKind kind) noexcept {
 std::array<Spectrum81, 3> scannerSensorSensitivities(ScannerSensorKind kind) noexcept {
     if (kind == ScannerSensorKind::NarrowbandFilmScanner) {
         return {
-            gaussianSpectrum(635.0f, 36.0f, 1.0f),
-            gaussianSpectrum(540.0f, 34.0f, 1.0f),
-            gaussianSpectrum(455.0f, 32.0f, 1.0f)
+            gaussianSpectrum(645.0f, 30.0f, 1.0f),
+            gaussianSpectrum(535.0f, 30.0f, 1.0f),
+            gaussianSpectrum(450.0f, 25.0f, 1.0f)
         };
     }
-    return {
-        gaussianSpectrum(605.0f, 75.0f, 1.0f),
-        gaussianSpectrum(535.0f, 80.0f, 1.0f),
-        gaussianSpectrum(460.0f, 65.0f, 1.0f)
+    // Wavelength-wise median relative spectral sensitivity across Academy rawtoaces Bayer CMOS profiles (380-780 nm @ 5 nm).
+    static constexpr Spectrum81 kGenericCmosR = {
+        0.00033f, 0.00065f, 0.00098f, 0.00174f, 0.00317f, 0.00444f, 0.00792f, 0.01732f, 0.02892f,
+        0.04461f, 0.05835f, 0.05054f, 0.04709f, 0.03905f, 0.03561f, 0.03553f, 0.03391f, 0.03851f,
+        0.04120f, 0.04437f, 0.05279f, 0.06105f, 0.06103f, 0.06528f, 0.07345f, 0.08448f, 0.09740f,
+        0.11980f, 0.14198f, 0.15434f, 0.16584f, 0.16581f, 0.13824f, 0.11018f, 0.08812f, 0.08208f,
+        0.07866f, 0.10487f, 0.20348f, 0.42992f, 0.67028f, 0.85180f, 1.00000f, 0.99002f, 0.97346f,
+        0.92904f, 0.87627f, 0.78356f, 0.69861f, 0.62108f, 0.54858f, 0.49330f, 0.44966f, 0.39700f,
+        0.34353f, 0.29612f, 0.25398f, 0.21761f, 0.17399f, 0.12337f, 0.07730f, 0.04837f, 0.02085f,
+        0.01276f, 0.00442f, 0.00373f, 0.00304f, 0.00236f, 0.00177f, 0.00101f, 0.00032f, 0.00032f,
+        0.00032f, 0.00032f, 0.00031f, 0.00031f, 0.00030f, 0.00030f, 0.00030f, 0.00030f, 0.00030f,
     };
+    static constexpr Spectrum81 kGenericCmosG = {
+        0.00029f, 0.00058f, 0.00086f, 0.00142f, 0.00269f, 0.00374f, 0.01097f, 0.02715f, 0.05677f,
+        0.07127f, 0.08112f, 0.09905f, 0.11763f, 0.12753f, 0.14227f, 0.16206f, 0.18837f, 0.28247f,
+        0.38602f, 0.45590f, 0.49904f, 0.51920f, 0.55409f, 0.61465f, 0.71036f, 0.80385f, 0.90351f,
+        0.93294f, 0.97674f, 0.98916f, 1.00000f, 0.99674f, 0.97769f, 0.94632f, 0.92351f, 0.86853f,
+        0.81175f, 0.74998f, 0.68559f, 0.61526f, 0.54488f, 0.46610f, 0.39258f, 0.32326f, 0.25347f,
+        0.19763f, 0.14069f, 0.10482f, 0.07290f, 0.05811f, 0.04642f, 0.03928f, 0.03396f, 0.02903f,
+        0.02422f, 0.02147f, 0.01840f, 0.01647f, 0.01560f, 0.01306f, 0.00969f, 0.00664f, 0.00372f,
+        0.00261f, 0.00114f, 0.00100f, 0.00084f, 0.00067f, 0.00053f, 0.00037f, 0.00021f, 0.00021f,
+        0.00021f, 0.00021f, 0.00020f, 0.00020f, 0.00020f, 0.00020f, 0.00020f, 0.00020f, 0.00020f,
+    };
+    static constexpr Spectrum81 kGenericCmosB = {
+        0.00077f, 0.00141f, 0.00211f, 0.00497f, 0.01433f, 0.02270f, 0.10072f, 0.26711f, 0.51079f,
+        0.64499f, 0.77923f, 0.83929f, 0.90817f, 0.93530f, 0.96497f, 0.98113f, 1.00000f, 0.98808f,
+        0.98324f, 0.95403f, 0.92622f, 0.84904f, 0.77508f, 0.69118f, 0.59996f, 0.50941f, 0.42198f,
+        0.34512f, 0.26885f, 0.22148f, 0.17469f, 0.14466f, 0.12407f, 0.10006f, 0.07507f, 0.05930f,
+        0.04360f, 0.03305f, 0.02509f, 0.02141f, 0.01809f, 0.01607f, 0.01425f, 0.01262f, 0.01083f,
+        0.00989f, 0.00894f, 0.00856f, 0.00805f, 0.00846f, 0.00892f, 0.00910f, 0.00897f, 0.00976f,
+        0.01040f, 0.01027f, 0.00985f, 0.00911f, 0.00836f, 0.00663f, 0.00378f, 0.00266f, 0.00138f,
+        0.00090f, 0.00046f, 0.00041f, 0.00035f, 0.00028f, 0.00022f, 0.00015f, 0.00008f, 0.00008f,
+        0.00008f, 0.00008f, 0.00008f, 0.00008f, 0.00008f, 0.00008f, 0.00008f, 0.00008f, 0.00008f,
+    };
+    return {kGenericCmosR, kGenericCmosG, kGenericCmosB};
 }
 
 std::shared_ptr<FilmMaterial> buildGenericFilmMaterial(GenericFilmFamily family) noexcept {
@@ -364,6 +455,33 @@ bool FilmScanner::initPipelines(bool fail_on_archive_miss) {
     return pso_scan_color_.valid() && pso_scan_mono_.valid();
 }
 
+std::array<float, 3> FilmScanner::unmixSignedNetDensity(
+    const FilmMaterial& mat,
+    const std::array<Spectrum81, 3>& effective_response,
+    const std::array<float, 3>& raw_net_d) noexcept
+{
+    if (mat.layout == DensityLayout::MonoSilver) {
+        return {raw_net_d[1], raw_net_d[1], raw_net_d[1]};
+    }
+    std::array<Spectrum81, 3> dyes3 = {mat.unit_dyes[0], mat.unit_dyes[1], mat.unit_dyes[2]};
+    BaseAwareDyeUnmixer unmixer(dyes3, mat.base_mask_spectrum, effective_response);
+    std::array<float, 9> mInit{};
+    buildRegularizedLinearUnmix(unmixer,
+                                {mat.nominal_midgrey_d[0], mat.nominal_midgrey_d[1], mat.nominal_midgrey_d[2]},
+                                1.0f, mInit, 1e-6);
+    std::array<double, 3> guess = {
+        mInit[0] * raw_net_d[0] + mInit[1] * raw_net_d[1] + mInit[2] * raw_net_d[2],
+        mInit[3] * raw_net_d[0] + mInit[4] * raw_net_d[1] + mInit[5] * raw_net_d[2],
+        mInit[6] * raw_net_d[0] + mInit[7] * raw_net_d[1] + mInit[8] * raw_net_d[2]
+    };
+    auto r = unmixer.unmixNetDensityBounded({raw_net_d[0], raw_net_d[1], raw_net_d[2]}, -0.35, 5.0, &guess, 1e-10);
+    return {
+        static_cast<float>(r.analytical_net_d[0]),
+        static_cast<float>(r.analytical_net_d[1]),
+        static_cast<float>(r.analytical_net_d[2])
+    };
+}
+
 ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
                                             const ScannerConfig& cfg,
                                             RoiRect roi)
@@ -392,23 +510,33 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
         mat = stockOpt->material;
     }
 
-    // 2. Resolve lamp & sensor spectral curves (custom lamp/sensor honored across ALL tiers!)
-    Spectrum81 lamp = (cfg.backlight_kind == ScannerBacklightKind::CustomSpectrum)
-        ? cfg.custom_lamp
-        : scannerBacklightSpectrum(cfg.backlight_kind);
-    auto sensor = (cfg.sensor_kind == ScannerSensorKind::CustomSensitivities)
-        ? cfg.custom_sensor
-        : scannerSensorSensitivities(cfg.sensor_kind);
-
+    // 2. Resolve effective channel spectral response (signed camera+decoder+lamp response OR lamp*sensor)
     std::array<Spectrum81, 3> weights{};
-    for (int c = 0; c < 3; ++c) {
-        double sum = 0.0;
-        for (size_t w = 0; w < kSpectralBands; ++w) {
-            weights[c][w] = std::max(lamp[w], 0.0f) * std::max(sensor[c][w], 0.0f);
-            sum += weights[c][w];
+    if (cfg.use_custom_effective_response) {
+        for (int c = 0; c < 3; ++c) {
+            double sum = 0.0;
+            for (size_t w = 0; w < kSpectralBands; ++w) sum += static_cast<double>(cfg.custom_effective_response[c][w]);
+            double inv = (std::abs(sum) > 1e-18) ? (1.0 / sum) : 0.0;
+            for (size_t w = 0; w < kSpectralBands; ++w) {
+                weights[c][w] = static_cast<float>(static_cast<double>(cfg.custom_effective_response[c][w]) * inv);
+            }
         }
-        if (sum > 1e-18) {
-            for (size_t w = 0; w < kSpectralBands; ++w) weights[c][w] = static_cast<float>(weights[c][w] / sum);
+    } else {
+        Spectrum81 lamp = (cfg.backlight_kind == ScannerBacklightKind::CustomSpectrum)
+            ? cfg.custom_lamp
+            : scannerBacklightSpectrum(cfg.backlight_kind);
+        auto sensor = (cfg.sensor_kind == ScannerSensorKind::CustomSensitivities)
+            ? cfg.custom_sensor
+            : scannerSensorSensitivities(cfg.sensor_kind);
+        for (int c = 0; c < 3; ++c) {
+            double sum = 0.0;
+            for (size_t w = 0; w < kSpectralBands; ++w) {
+                weights[c][w] = std::max(lamp[w], 0.0f) * std::max(sensor[c][w], 0.0f);
+                sum += weights[c][w];
+            }
+            if (sum > 1e-18) {
+                for (size_t w = 0; w < kSpectralBands; ++w) weights[c][w] = static_cast<float>(weights[c][w] / sum);
+            }
         }
     }
 
@@ -430,7 +558,7 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
     const bool preCalibrated = (cfg.anchor_mode == BaseAnchorMode::PreCalibratedNetDensity);
     if (isMono) {
         constexpr uint32_t kN = 256;
-        const float dMaxRaw = 3.5f;
+        const float dMaxRaw = 3.6f;
         const auto& Wg = weights[1];
         double baseG = 0.0;
         for (size_t w = 0; w < kSpectralBands; ++w) {
@@ -476,6 +604,10 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
         p.luma_and_callier[1] = 1.0f;
         p.luma_and_callier[2] = 0.0f;
         p.luma_and_callier[3] = invQ0;
+        p.sample_bounds[0] = cfg.min_sample_rgb[1];
+        p.sample_bounds[1] = cfg.max_sample_rgb[1];
+        p.sample_bounds[2] = cfg.opaque_density;
+        p.sample_bounds[3] = cfg.use_sample_bounds ? 1.0f : 0.0f;
         p.roi_x = effRoi.x;
         p.roi_y = effRoi.y;
         p.pad0  = preCalibrated ? 1u : 0u;
@@ -492,8 +624,8 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
         }, &st);
         device_.destroyBuffer(ubo);
         device_.destroyBuffer(bufLut);
-    } else if (preCalibrated) {
-        // Host-calibrated analytical net dye densities (ApproximateNegativeScan): bypass broadband unmix LUT build.
+    } else if (preCalibrated || (cfg.force_linear_unmix && cfg.use_custom_unmix_matrix)) {
+        // Direct pass-through OR GPU 3x3 linear unmix (no 33^3 LUT needed; uses cached 1x1x1 dummy 3D tex).
         constexpr uint64_t kDummyLutKey = 0x5CA00001ull;
         auto it = color_unmix_cache_.find(kDummyLutKey);
         if (it == color_unmix_cache_.end()) {
@@ -510,11 +642,42 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
         p.width         = effRoi.w;
         p.height        = effRoi.h;
         p.lut_dim       = 1u;
-        p.use_lut_unmix = 2u;
-        p.roi_x         = effRoi.x;
-        p.roi_y         = effRoi.y;
+        p.use_lut_unmix = preCalibrated ? 2u : 0u;
+        for (int c = 0; c < 3; ++c) {
+            p.flat_field_gain[c]  = cfg.flat_field_gain[c];
+            p.stray_light_rgb[c]  = cfg.stray_light_rgb[c];
+            p.clear_base_rgb[c]   = cfg.clear_base_rgb[c];
+            p.base_density_sub[c] = 0.0f;
+            p.inv_callier_q[c]    = 1.0f / (1.0f + alpha * (mat->callier_q[c] - 1.0f));
+            p.lut_d_max[c]        = 3.6f;
+            p.record_gains[c]     = cfg.record_gains[c];
+            p.dye_peaks_scale[c]  = cfg.dye_peaks_scale[c];
+            p.min_sample_rgb[c]   = cfg.min_sample_rgb[c];
+            p.max_sample_rgb[c]   = cfg.max_sample_rgb[c];
+        }
+        p.inv_callier_q[3]   = 1.0f;
+        p.lut_d_max[3]       = cfg.unmix_density_scale;
+        p.record_gains[3]    = cfg.has_balance_lut ? 1.0f : 0.0f;
+        p.dye_peaks_scale[3] = std::max(cfg.balance_max_d, 1e-4f);
+        p.min_sample_rgb[3]  = cfg.use_sample_bounds ? 1.0f : 0.0f;
+        p.max_sample_rgb[3]  = cfg.opaque_density;
+        if (cfg.use_custom_unmix_matrix) {
+            p.unmix_mat_row0[0] = cfg.custom_unmix_matrix[0]; p.unmix_mat_row0[1] = cfg.custom_unmix_matrix[1]; p.unmix_mat_row0[2] = cfg.custom_unmix_matrix[2];
+            p.unmix_mat_row1[0] = cfg.custom_unmix_matrix[3]; p.unmix_mat_row1[1] = cfg.custom_unmix_matrix[4]; p.unmix_mat_row1[2] = cfg.custom_unmix_matrix[5];
+            p.unmix_mat_row2[0] = cfg.custom_unmix_matrix[6]; p.unmix_mat_row2[1] = cfg.custom_unmix_matrix[7]; p.unmix_mat_row2[2] = cfg.custom_unmix_matrix[8];
+        }
+        if (cfg.has_balance_lut) {
+            for (int i = 0; i < 65; ++i) {
+                p.balance_lut[i][0] = cfg.balance_lut[0][i];
+                p.balance_lut[i][1] = cfg.balance_lut[1][i];
+                p.balance_lut[i][2] = cfg.balance_lut[2][i];
+                p.balance_lut[i][3] = 0.0f;
+            }
+        }
+        p.roi_x = effRoi.x;
+        p.roi_y = effRoi.y;
 
-        auto ubo = device_.createBuffer({sizeof(p), BufferUsage::Uniform | BufferUsage::CopyDst, "ScanPreCalUBO"});
+        auto ubo = device_.createBuffer({sizeof(p), BufferUsage::Uniform | BufferUsage::CopyDst, "ScanLinUBO"});
         device_.uploadBuffer(ubo, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&p), sizeof(p)));
         ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
             BufferBinding bufs[1] = {{ubo, 0}};
@@ -523,55 +686,100 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
         }, &st);
         device_.destroyBuffer(ubo);
     } else {
-        // Cache 33^3 nonlinear broadband unmix LUT on GPU keyed by (material hash, scanner spectral weights, separation, alpha)!
+        // Cache 33^3 signed-lobe nonlinear broadband unmix LUT on GPU keyed ONLY by (material hash, effective response)!
+        // Moving separation, strength, gains, flare, border, or exposure balance never rebuilds the 33^3 LUT.
         constexpr uint32_t kDim = 33;
         float sepClamped = std::clamp(cfg.color_separation, 0.0f, 1.0f);
-        uint64_t cacheKey = fnv1a(&mat->content_hash, sizeof(mat->content_hash), 0x5CA03333ull);
+        uint64_t cacheKey = fnv1a(&mat->content_hash, sizeof(mat->content_hash), 0x5CA03335ull);
         cacheKey = fnv1a(weights.data(), sizeof(weights), cacheKey);
-        cacheKey = fnv1a(&sepClamped, sizeof(sepClamped), cacheKey);
-        cacheKey = fnv1a(&alpha, sizeof(alpha), cacheKey);
+
+        std::array<Spectrum81, 3> dyes3 = {mat->unit_dyes[0], mat->unit_dyes[1], mat->unit_dyes[2]};
+        const std::array<double, 3> dMid = {
+            mat->nominal_midgrey_d[0], mat->nominal_midgrey_d[1], mat->nominal_midgrey_d[2]
+        };
 
         auto it = color_unmix_cache_.find(cacheKey);
         if (it == color_unmix_cache_.end()) {
-            // Bounded LRU-like cap (evict oldest if > 16 distinct scanner profiles cached)
+            // Bounded LRU-like cap (evict oldest non-dummy entry if > 16 distinct scanner profiles cached)
             if (color_unmix_cache_.size() >= 16) {
-                auto first = color_unmix_cache_.begin();
-                if (first->second.lut_tex.valid()) device_.destroyTexture(first->second.lut_tex);
-                color_unmix_cache_.erase(first);
+                for (auto victim = color_unmix_cache_.begin(); victim != color_unmix_cache_.end(); ++victim) {
+                    if (victim->first != 0x5CA00001ull) {
+                        if (victim->second.lut_tex.valid()) device_.destroyTexture(victim->second.lut_tex);
+                        color_unmix_cache_.erase(victim);
+                        break;
+                    }
+                }
             }
 
-            std::array<Spectrum81, 3> dyes3 = {mat->unit_dyes[0], mat->unit_dyes[1], mat->unit_dyes[2]};
             BaseAwareDyeUnmixer unmixer(dyes3, mat->base_mask_spectrum, weights);
             auto baseD = unmixer.baseIntegralDensity();
 
             CachedColorUnmix entry{};
-            entry.lut_d_max = {3.2f, 3.2f, 3.2f};
+            entry.lut_d_max = {3.6f, 3.6f, 3.6f};
             entry.base_d_sub = {static_cast<float>(baseD[0]), static_cast<float>(baseD[1]), static_cast<float>(baseD[2])};
-            for (int c = 0; c < 3; ++c) {
-                entry.inv_callier_q[c] = 1.0f / (1.0f + alpha * (mat->callier_q[c] - 1.0f));
-            }
-            buildRegularizedLinearUnmix(unmixer,
-                                        {mat->nominal_midgrey_d[0], mat->nominal_midgrey_d[1], mat->nominal_midgrey_d[2]},
-                                        sepClamped,
-                                        entry.unmix_mat);
+            buildRegularizedLinearUnmix(unmixer, dMid, 1.0f, entry.extrap_mat, 1e-6);
+            buildOwnDiagGreyUnmix(unmixer, dMid, entry.own_diag_mat);
 
             std::vector<Float4> lutData(kDim * kDim * kDim);
-            for (uint32_t z = 0; z < kDim; ++z) {
-                double dz = (static_cast<double>(z) / (kDim - 1)) * entry.lut_d_max[2];
-                for (uint32_t y = 0; y < kDim; ++y) {
-                    double dy = (static_cast<double>(y) / (kDim - 1)) * entry.lut_d_max[1];
-                    for (uint32_t x = 0; x < kDim; ++x) {
-                        double dx = (static_cast<double>(x) / (kDim - 1)) * entry.lut_d_max[0];
-                        auto u = unmixer.unmixNetDensity({dx, dy, dz}, false);
-                        lutData[(z * kDim + y) * kDim + x] = {
-                            static_cast<float>(u.analytical_net_d[0]),
-                            static_cast<float>(u.analytical_net_d[1]),
-                            static_cast<float>(u.analytical_net_d[2]),
-                            0.0f
-                        };
+            auto fillSlices = [&](uint32_t zBegin, uint32_t zEnd) {
+                for (uint32_t z = zBegin; z < zEnd; ++z) {
+                    double dz = (static_cast<double>(z) / (kDim - 1)) * entry.lut_d_max[2];
+                    for (uint32_t y = 0; y < kDim; ++y) {
+                        double dy = (static_cast<double>(y) / (kDim - 1)) * entry.lut_d_max[1];
+                        std::array<double, 3> prev = {0.0, 0.0, 0.0};
+                        bool hasPrev = false;
+                        for (uint32_t x = 0; x < kDim; ++x) {
+                            double dx = (static_cast<double>(x) / (kDim - 1)) * entry.lut_d_max[0];
+                            if (x == 0 && y == 0 && z == 0) {
+                                lutData[0] = {0.0f, 0.0f, 0.0f, 0.0f};
+                                prev = {0.0, 0.0, 0.0};
+                                hasPrev = true;
+                                continue;
+                            }
+                            std::array<double, 3> linGuess = {
+                                entry.extrap_mat[0] * dx + entry.extrap_mat[1] * dy + entry.extrap_mat[2] * dz,
+                                entry.extrap_mat[3] * dx + entry.extrap_mat[4] * dy + entry.extrap_mat[5] * dz,
+                                entry.extrap_mat[6] * dx + entry.extrap_mat[7] * dy + entry.extrap_mat[8] * dz
+                            };
+                            const auto* guessPtr = hasPrev ? &prev : &linGuess;
+                            // Box bounds [-0.35, 5.0] keep signed-lobe cube corners smooth & finite while
+                            // avoiding positive bias near D=0 and matching exact physical Beer-Lambert everywhere inside gamut.
+                            auto u = unmixer.unmixNetDensityBounded({dx, dy, dz}, -0.35, 5.0, guessPtr, 1e-9);
+                            if (u.max_residual_d > 1e-4 && hasPrev) {
+                                // Retry from linear estimate in case previous corner drifted onto a boundary face.
+                                auto u2 = unmixer.unmixNetDensityBounded({dx, dy, dz}, -0.35, 5.0, &linGuess, 1e-9);
+                                if (u2.max_residual_d < u.max_residual_d) u = u2;
+                            }
+                            prev = u.analytical_net_d;
+                            hasPrev = (u.max_residual_d < 1e-3);
+                            lutData[(z * kDim + y) * kDim + x] = {
+                                static_cast<float>(u.analytical_net_d[0]),
+                                static_cast<float>(u.analytical_net_d[1]),
+                                static_cast<float>(u.analytical_net_d[2]),
+                                0.0f
+                            };
+                        }
                     }
                 }
+            };
+
+#ifndef __EMSCRIPTEN__
+            unsigned int nThreads = std::min<unsigned int>(std::max<unsigned int>(1u, std::thread::hardware_concurrency()), 8u);
+            if (nThreads > 1u) {
+                std::vector<std::thread> workers;
+                workers.reserve(nThreads);
+                for (unsigned int t = 0; t < nThreads; ++t) {
+                    uint32_t zb = (kDim * t) / nThreads;
+                    uint32_t ze = (kDim * (t + 1u)) / nThreads;
+                    if (zb < ze) workers.emplace_back(fillSlices, zb, ze);
+                }
+                for (auto& th : workers) th.join();
+            } else {
+                fillSlices(0, kDim);
             }
+#else
+            fillSlices(0, kDim);
+#endif
 
             auto lutStage = device_.createBuffer({lutData.size() * sizeof(Float4), BufferUsage::CopySrc | BufferUsage::CopyDst, "UnmixLutStage"});
             device_.uploadBuffer(lutStage, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(lutData.data()), lutData.size() * sizeof(Float4)));
@@ -591,6 +799,12 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
         }
 
         const auto& entry = it->second;
+        std::array<float, 9> fallbackMat = entry.own_diag_mat;
+        if (!cfg.uniform_separation_blend) {
+            BaseAwareDyeUnmixer unmixer(dyes3, mat->base_mask_spectrum, weights);
+            buildRegularizedLinearUnmix(unmixer, dMid, sepClamped, fallbackMat);
+        }
+
         ScanUnmixColorParamsGPU p{};
         p.width         = effRoi.w;
         p.height        = effRoi.h;
@@ -601,13 +815,37 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
             p.stray_light_rgb[c]  = cfg.stray_light_rgb[c];
             p.clear_base_rgb[c]   = cfg.clear_base_rgb[c];
             p.base_density_sub[c] = (cfg.anchor_mode == BaseAnchorMode::ClearBacklight) ? entry.base_d_sub[c] : 0.0f;
-            p.inv_callier_q[c]    = entry.inv_callier_q[c];
+            p.inv_callier_q[c]    = 1.0f / (1.0f + alpha * (mat->callier_q[c] - 1.0f));
             p.lut_d_max[c]        = entry.lut_d_max[c];
+            p.record_gains[c]     = cfg.record_gains[c];
+            p.dye_peaks_scale[c]  = cfg.dye_peaks_scale[c];
+            p.min_sample_rgb[c]   = cfg.min_sample_rgb[c];
+            p.max_sample_rgb[c]   = cfg.max_sample_rgb[c];
         }
-        p.inv_callier_q[3] = sepClamped;
-        p.unmix_mat_row0[0] = entry.unmix_mat[0]; p.unmix_mat_row0[1] = entry.unmix_mat[1]; p.unmix_mat_row0[2] = entry.unmix_mat[2];
-        p.unmix_mat_row1[0] = entry.unmix_mat[3]; p.unmix_mat_row1[1] = entry.unmix_mat[4]; p.unmix_mat_row1[2] = entry.unmix_mat[5];
-        p.unmix_mat_row2[0] = entry.unmix_mat[6]; p.unmix_mat_row2[1] = entry.unmix_mat[7]; p.unmix_mat_row2[2] = entry.unmix_mat[8];
+        p.inv_callier_q[3]   = sepClamped;
+        p.lut_d_max[3]       = cfg.unmix_density_scale;
+        p.record_gains[3]    = cfg.has_balance_lut ? 1.0f : 0.0f;
+        p.dye_peaks_scale[3] = std::max(cfg.balance_max_d, 1e-4f);
+        p.min_sample_rgb[3]  = cfg.use_sample_bounds ? 1.0f : 0.0f;
+        p.max_sample_rgb[3]  = cfg.opaque_density;
+
+        p.unmix_mat_row0[0] = fallbackMat[0]; p.unmix_mat_row0[1] = fallbackMat[1]; p.unmix_mat_row0[2] = fallbackMat[2];
+        p.unmix_mat_row0[3] = cfg.uniform_separation_blend ? 1.0f : 0.0f;
+        p.unmix_mat_row1[0] = fallbackMat[3]; p.unmix_mat_row1[1] = fallbackMat[4]; p.unmix_mat_row1[2] = fallbackMat[5];
+        p.unmix_mat_row2[0] = fallbackMat[6]; p.unmix_mat_row2[1] = fallbackMat[7]; p.unmix_mat_row2[2] = fallbackMat[8];
+
+        p.extrap_mat_row0[0] = entry.extrap_mat[0]; p.extrap_mat_row0[1] = entry.extrap_mat[1]; p.extrap_mat_row0[2] = entry.extrap_mat[2];
+        p.extrap_mat_row1[0] = entry.extrap_mat[3]; p.extrap_mat_row1[1] = entry.extrap_mat[4]; p.extrap_mat_row1[2] = entry.extrap_mat[5];
+        p.extrap_mat_row2[0] = entry.extrap_mat[6]; p.extrap_mat_row2[1] = entry.extrap_mat[7]; p.extrap_mat_row2[2] = entry.extrap_mat[8];
+
+        if (cfg.has_balance_lut) {
+            for (int i = 0; i < 65; ++i) {
+                p.balance_lut[i][0] = cfg.balance_lut[0][i];
+                p.balance_lut[i][1] = cfg.balance_lut[1][i];
+                p.balance_lut[i][2] = cfg.balance_lut[2][i];
+                p.balance_lut[i][3] = 0.0f;
+            }
+        }
         p.roi_x = effRoi.x;
         p.roi_y = effRoi.y;
 

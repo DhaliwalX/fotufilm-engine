@@ -623,11 +623,6 @@ export class RenderSession {
           'Vogel WebGPU engine only supports full-pipeline rendering; switch to Legacy in Settings for Pipeline Walk inspection.',
         )
       }
-      if (negative) {
-        throw new Error(
-          'Vogel WebGPU engine does not yet support browser scanned-negative printing; switch to Legacy in Settings.',
-        )
-      }
       if (!this.vogelDeveloper) {
         this.vogelDeveloper = await VogelWebGpuDeveloper.create()
       }
@@ -854,6 +849,55 @@ export class RenderSession {
         )
           output.toneGrid = await measuredTone(meterSource, controls)
         if (!useVogel) developer?.usePack(pack)
+        let vogelNegativePlan = null
+        if (useVogel && negative) {
+          this.catalog ??= loadStockIndex().catch((error) => {
+            this.catalog = null
+            throw error
+          })
+          const stockMeta = (await this.catalog).find((item) => item.id === stock)
+          if (stale()) return null
+          const negReq = {
+            kind: 'negative-vogel',
+            stock,
+            width: film.width,
+            height: film.height,
+            format: edit.format,
+            medium: edit.medium,
+            filters: edit.filters,
+            filterMetering: edit.filterMetering,
+            negative: { ...asked, light: negativeLight(edit.params) },
+            controls: {
+              ...(stockMeta ? profileRequestControls(edit, stockMeta) : {}),
+              digitalReference: edit.digitalReference || 'auto-levels',
+              halationModel: edit.halationModel || 'legacy',
+            },
+          }
+          const planKey = JSON.stringify(negReq)
+          this.vogelNegativePlans ??= new Map()
+          vogelNegativePlan = this.vogelNegativePlans.get(planKey) || null
+          if (!vogelNegativePlan) {
+            const dec = new TextDecoder()
+            let plan = JSON.parse(dec.decode(await loadFilmProfile(negReq, report)))
+            if (stale()) return null
+            if (plan.useNonlinearSpectral && plan.customResponse && plan.neutral) {
+              const unmixed = vogel.unmixPoint(edit.stock, plan.customResponse, plan.neutral)
+              if (unmixed) {
+                plan = JSON.parse(
+                  dec.decode(
+                    await loadFilmProfile({ ...negReq, unmixedNeutral: unmixed }, report),
+                  ),
+                )
+                if (stale()) return null
+              }
+            }
+            if (this.vogelNegativePlans.size >= 16) {
+              this.vogelNegativePlans.delete(this.vogelNegativePlans.keys().next().value)
+            }
+            this.vogelNegativePlans.set(planKey, plan)
+            vogelNegativePlan = plan
+          }
+        }
         const vogelExtras = useVogel
           ? {
               profile: edit.profile || {},
@@ -862,6 +906,7 @@ export class RenderSession {
               filterMetering: edit.filterMetering || 'throughTheLens',
               halationModel: edit.halationModel || 'legacy',
               unexposedEdge: strip || null,
+              negativeVogel: vogelNegativePlan,
             }
           : null
         if (toneCurve) {

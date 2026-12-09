@@ -37,6 +37,11 @@ public:
                                         const Spectrum81& base_mask,
                                         IntegralBasis basis);
 
+    // Evaluate broadband gross integral density D_integral(d) through (base_mask + sum d_k * unit_dyes[k]).
+    // Returns false if any signed channel integral becomes non-positive (<= 1e-12).
+    bool evalForwardGrossDensity(const std::array<double, 3>& net_d,
+                                 std::array<double, 3>& out_gross_d) const noexcept;
+
     // Evaluate broadband gross integral density D_integral(d) through (base_mask + sum d_k * unit_dyes[k])
     std::array<double, 3> forwardGrossDensity(const std::array<double, 3>& net_d) const noexcept;
 
@@ -53,6 +58,15 @@ public:
                                 const std::array<double, 3>* initial_guess = nullptr,
                                 double tol = 1e-10) const noexcept;
 
+    // Solve for box-bounded analytical dye amounts d in [min_d, max_d]^3 matching target NET integral density.
+    // Supports signed camera-decoder filter weights (negative lobes) with Levenberg-Marquardt damping and
+    // positive-transmittance line-search guards so non-physical cube corners stay smooth and finite.
+    UnmixResult unmixNetDensityBounded(const std::array<double, 3>& target_net_integral_d,
+                                       double min_d,
+                                       double max_d,
+                                       const std::array<double, 3>* initial_guess = nullptr,
+                                       double tol = 1e-10) const noexcept;
+
     // Solve for analytical dye amounts matching target GROSS integral density D_integral(d) == target_gross_d.
     UnmixResult unmixGrossDensity(const std::array<double, 3>& target_gross_integral_d,
                                   bool allow_negative_d = false,
@@ -64,6 +78,7 @@ public:
     double baseTransmittance(size_t band) const noexcept { return base_t_[band]; }
     double normalizedWeight(int ch, size_t band) const noexcept { return weights_[ch][band]; }
     double unitDye(int ch, size_t band) const noexcept { return dyes_[ch][band]; }
+    bool hasNegativeWeights() const noexcept { return has_negative_weights_; }
 
 private:
     std::array<std::array<double, core::kSpectralBands>, 3> dyes_{};
@@ -72,9 +87,10 @@ private:
     std::array<std::array<double, core::kSpectralBands>, 3> weights_{};
     std::array<uint8_t, core::kSpectralBands>               active_bands_{};
     size_t                                                  active_count_ = 0;
+    bool                                                    has_negative_weights_ = false;
     std::array<double, 3>                                   base_integral_d_{0.0, 0.0, 0.0};
 
-    void evalWithJacobian(const std::array<double, 3>& d,
+    bool evalWithJacobian(const std::array<double, 3>& d,
                           std::array<double, 3>& out_gross_d,
                           std::array<std::array<double, 3>, 3>& out_jac) const noexcept;
 };

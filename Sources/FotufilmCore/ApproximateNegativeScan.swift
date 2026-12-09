@@ -35,6 +35,34 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
     /// that moves nothing.
     public let balance: [[Float]]
 
+    /// Optional spectral camera+lamp+decoder response metadata for nonlinear 3D spectral unmixing
+    /// (omitted from Encodable representation so serialized scan calibrations remain unchanged).
+    public struct SpectralUnmix: Equatable, Sendable {
+        /// Effective 3×81 signed channel spectral response (`NegativeScanSetup.response()`).
+        public let response: [[Float]]
+        /// Separation strength in `[0, 1]` (0 = diagonal grey-matched, 1 = full spectral unmix).
+        public let separation: Float
+        /// Scalar density scale (product of user strength and any `!setup.keepsFittedScale` factor).
+        public let scale: Float
+        /// Scan-channel net density over clear film of the frame/roll balancing neutral, or nil when unbalanced.
+        public let neutral: SIMD3<Float>?
+
+        public init(response: [[Float]], separation: Float = 1, scale: Float = 1,
+                    neutral: SIMD3<Float>? = nil) {
+            self.response = response
+            self.separation = separation
+            self.scale = scale
+            self.neutral = neutral
+        }
+    }
+
+    public let spectralUnmix: SpectralUnmix?
+
+    private enum CodingKeys: String, CodingKey {
+        case border, flare, baseDensity, recordChannels, gains, weights,
+             minimumSample, maximumSample, balance
+    }
+
     public static let gainRange: ClosedRange<Float> = 0.5...2
     /// How far a balance can move a record, in log exposure.
     public static let exposureRange: ClosedRange<Float> = -1.5...1.5
@@ -59,7 +87,8 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
     /// without it the holder's edge reads as film of whatever density its blur gives it.
     public init(stock: FilmStock, border: SIMD3<Float>, gains: SIMD3<Float> = .one,
                 exposure: SIMD3<Float> = .zero, weights: [SIMD3<Float>]? = nil,
-                flare: SIMD3<Float> = .zero, holder: Float? = nil) throws {
+                flare: SIMD3<Float> = .zero, holder: Float? = nil,
+                spectralUnmix: SpectralUnmix? = nil) throws {
         guard !stock.isReversal else { throw ScannedNegativeError.positiveOutputRequired }
         _ = try ScannedNegativeConverter(dark: .zero, light: border, reference: .filmBase)
         guard (0..<3).allSatisfy({ gains[$0].isFinite && Self.gainRange.contains(gains[$0]) }),
@@ -118,6 +147,7 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
                 return curve.density(logExposure: made + moved) - curve.density(logExposure: made)
             }
         }
+        self.spectralUnmix = stock.isMonochrome ? nil : spectralUnmix
     }
 
     /// The density `balance` adds to `record` where the scan reads `read` of it over the clear
@@ -312,6 +342,8 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
         /// less than the straight line does, and the straight line by no more than the neutral
         /// is off.
         public var exposure: SIMD3<Float> = .zero
+        /// Optional spectral response metadata for GPU nonlinear 33³ signed-lobe unmixing.
+        public var spectralUnmix: SpectralUnmix? = nil
 
         public static let neutral = Balance(gains: .one, highlightStops: nil)
     }

@@ -38,6 +38,7 @@ class _Engine implements EngineConnection {
           'naturalWidth': 600,
           'naturalHeight': 400,
           'identity': digests ? File(path).readAsStringSync() : 'file:$path',
+          if (params['negative'] == true) 'negative': {'reading': 2},
           if (path.endsWith('.mov')) 'video': {'start': 0, 'duration': 2, 'frameRate': 24},
           // The picture shown while the photograph first develops.
           'payloads': {
@@ -51,6 +52,15 @@ class _Engine implements EngineConnection {
         }
         renders++;
         return EngineReply(<String, dynamic>{
+          if ((params['edit'] as Map?)?['negative'] != null)
+            'negativeMeasure': {
+              'border': [0.45, 0.58, 0.25],
+              'clear': [0.45, 0.58, 0.25],
+              'flare': [0.0, 0.0, 0.0],
+              'denseEnd': [1.05, 1.0, 0.92],
+              'midtone': [0.52, 0.56, 0.48],
+              'average': [0.54, 0.58, 0.50],
+            },
           'payloads': {
             'preview': [0, _png.length]
           }
@@ -449,5 +459,52 @@ void main() {
     await gallery().closeEditor();
     expect(gallery().entries, isEmpty);
     expect(editor.documents, hasLength(1));
+  });
+
+  test('phone roll actions work when only one frame of the roll is open', () async {
+    final first = await keepScan('1.dng');
+    final second = await keepScan('2.dng');
+    final roll = gallery().createRoll('Portra 400', DateTime(2026, 11, 5));
+    await gallery().fileIn(first, roll);
+    await gallery().fileIn(second, roll);
+
+    // Open a single frame from the 2-frame gallery roll.
+    await gallery().open(first);
+    expect(editor.documents, hasLength(1));
+    expect(editor.negatives.rollFrames, hasLength(1));
+    expect(editor.negatives.rollFrameCount, 2);
+
+    // Measure Roll measures both the open frame and the closed sibling, releasing the temp handle.
+    final releasedBefore = engine.released.length;
+    await editor.negatives.measureRoll();
+    expect(editor.error, isNull);
+    expect(engine.released.length, releasedBefore + 1);
+    final openRoll = (editor.edit['negative'] as Map)['roll'] as Map?;
+    expect(openRoll, isNotNull);
+    expect(openRoll!['frames'], 2);
+
+    // Apply a picture area to every frame of the roll, including the closed sibling.
+    editor.negatives.setArea(const [
+      Offset(0.1, 0.1),
+      Offset(0.9, 0.1),
+      Offset(0.9, 0.9),
+      Offset(0.1, 0.9),
+    ]);
+    editor.negatives.areaOnRoll();
+
+    // Closing the first frame and opening the second confirms both roll balance and picture area persisted.
+    await gallery().closeEditor();
+    await gallery().open(second);
+    final secondNeg = editor.edit['negative'] as Map;
+    expect((secondNeg['roll'] as Map?)?['frames'], 2);
+    expect(secondNeg['area'], isNotNull);
+
+    // Clear Roll Measurement clears both the open frame and the closed sibling.
+    editor.negatives.clearRoll();
+    expect((editor.edit['negative'] as Map)['roll'], isNull);
+    await gallery().closeEditor();
+    await gallery().open(first);
+    expect((editor.edit['negative'] as Map)['roll'], isNull);
+    await gallery().closeEditor();
   });
 }

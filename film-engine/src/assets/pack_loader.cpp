@@ -1015,7 +1015,11 @@ std::optional<ResolvedTransmissionPrint> AssetPackView::resolveTransmissionPrint
         return std::nullopt;
     }
     DensityBasis resolvedBasis = basis.value_or(DensityBasis::AnalyticalNet);
-    if (resolvedBasis != DensityBasis::AnalyticalNet) {
+    if (!out.is_intermediate && resolvedBasis == DensityBasis::StatusA) {
+        // Keep exact net Status-A release print curves so PrintToXYZLUT performs full 3D nonnegative
+        // Status-A dye unmixing across saturated dye combinations (eliminating 1D neutral chroma crush!).
+        out.curves_are_status_a = true;
+    } else if (resolvedBasis != DensityBasis::AnalyticalNet) {
         if (!unmixCurveTripleInPlace(out.hd_curves, resolvedBasis, unitDyes, baseSpec)) {
             return std::nullopt;
         }
@@ -1025,7 +1029,7 @@ std::optional<ResolvedTransmissionPrint> AssetPackView::resolveTransmissionPrint
         for (int c = 0; c < 3; ++c) out.timing_offset_logh[c] = recipe->timing_offset_logh()->Get(c);
     }
 
-    std::optional<std::array<float, 3>> ladAnalytical;
+    std::optional<std::array<float, 3>> ladOverride;
     if (recipe->nominal_lad_status_a() && recipe->nominal_lad_status_a()->size() == 3) {
         out.has_lad_aim = true;
         std::array<double, 3> ladGross{};
@@ -1033,19 +1037,33 @@ std::optional<ResolvedTransmissionPrint> AssetPackView::resolveTransmissionPrint
             out.nominal_lad_status_a[c] = recipe->nominal_lad_status_a()->Get(c);
             ladGross[c] = static_cast<double>(out.nominal_lad_status_a[c]);
         }
-        auto unmixer = BaseAwareDyeUnmixer::forBasis(unitDyes, baseSpec, IntegralBasis::StatusA);
-        auto res = unmixer.unmixGrossDensity(ladGross, false);
-        if (!std::isfinite(res.max_residual_d) || res.max_residual_d > 1e-3) {
-            return std::nullopt;
+        if (out.curves_are_status_a) {
+            // Net Status-A LAD aim is evaluated directly at logH = 0 (where ffpack centers the release curves).
+            ladOverride = std::array<float, 3>{
+                out.hd_curves[0].evaluate(0.0f),
+                out.hd_curves[1].evaluate(0.0f),
+                out.hd_curves[2].evaluate(0.0f)
+            };
+        } else {
+            auto unmixer = BaseAwareDyeUnmixer::forBasis(unitDyes, baseSpec, IntegralBasis::StatusA);
+            auto res = unmixer.unmixGrossDensity(ladGross, false);
+            if (!std::isfinite(res.max_residual_d) || res.max_residual_d > 1e-3) {
+                return std::nullopt;
+            }
+            ladOverride = std::array<float, 3>{
+                static_cast<float>(res.analytical_net_d[0]),
+                static_cast<float>(res.analytical_net_d[1]),
+                static_cast<float>(res.analytical_net_d[2])
+            };
         }
-        ladAnalytical = std::array<float, 3>{
-            static_cast<float>(res.analytical_net_d[0]),
-            static_cast<float>(res.analytical_net_d[1]),
-            static_cast<float>(res.analytical_net_d[2])
-        };
     }
 
-    out.material = buildFilmMaterial(out.id, ds, bs, out.hd_curves, false, ladAnalytical);
+    out.material = buildFilmMaterial(out.id, ds, out.curves_are_status_a ? nullptr : bs, out.hd_curves, false, ladOverride);
+    if (out.curves_are_status_a && out.material) {
+        out.material->curves_are_status_a = true;
+        uint8_t flag = 2;
+        out.material->content_hash = fnv1aHashBytes(&flag, sizeof(flag), out.material->content_hash);
+    }
     return out;
 }
 

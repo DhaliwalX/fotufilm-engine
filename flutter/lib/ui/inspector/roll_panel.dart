@@ -14,14 +14,15 @@ List<Widget> rollPanel(InspectorControls c) {
   final negative = scans.negative;
   if (negative == null) return const [];
   final roll = negative['roll'] as Map?;
-  final frames = scans.rollFrames;
+  final count = scans.rollFrameCount;
   final measuring = scans.measuring;
   final disabled = measuring != null;
-  final enough = frames.length >= 2;
+  final enough = count >= 2;
   final current = scans.readsCurrent;
+  final inGallery = c.editor.gallery.available;
   return [
     Section(title: 'Roll', children: [
-      InfoRow('Frames', frames.isEmpty ? 'Not in a folder' : '${frames.length}'),
+      InfoRow('Frames', count == 0 ? (inGallery ? 'Not in a roll' : 'Not in a folder') : '$count'),
     ]),
     Section(title: 'Colour Balance', children: [
       if (current)
@@ -48,8 +49,10 @@ List<Widget> rollPanel(InspectorControls c) {
             onPressed: disabled || !enough ? null : scans.clearRoll),
       ],
       ScanHint(!enough
-          ? 'Open a frame from a library folder of negatives: its roll is every negative in that '
-              'folder.'
+          ? (inGallery
+              ? 'Add at least two frames to a roll in the gallery to measure the roll together.'
+              : 'Open a frame from a library folder of negatives: its roll is every negative in that '
+                  'folder.')
           : current
               ? 'Frames shot on one roll share its clear film, what its pictures come to '
                   'taken together, and how steep its colours read against each other. Each '

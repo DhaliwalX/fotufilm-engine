@@ -12,6 +12,7 @@ struct FilmToReceiverBuildParams {
     float4 d_max;             // xyz = nominal_dmax[0..2]
     float4 callier_q;         // xyzw = callier_q[0..3]
     float4 timing_offset;     // xyz = receiver timing bias in log10(H)
+    float4 contrast_scale;    // xyz = per-channel printing contrast scale (1,1,1 = none)
     float4 base_and_lamp[81]; // x = D_base, y = lamp * filter, z = silver_unit_dye, w = unused
     float4 unit_dyes[81];     // xyz = unit_dyes[0..2](lambda) (signed coupler depletion allowed!)
     float4 recv_sens[81];     // xyz = receiver spectral sensitivities [R, G, B]
@@ -45,7 +46,7 @@ void buildFilmToReceiverLUT(uint3 tid : SV_DispatchThreadID)
         sumE += (bl.y * T) * gParams.recv_sens[w].xyz;
     }
 
-    float3 logH = log(max(sumE, float3(1e-12f))) * kInvLn10 + gParams.timing_offset.xyz;
+    float3 logH = log(max(sumE, float3(1e-12f))) * kInvLn10 * gParams.contrast_scale.xyz + gParams.timing_offset.xyz;
     uint outIdx = (tid.z * N + tid.y) * N + tid.x;
     gOutLut[outIdx] = float4(logH, 0.0f);
 }

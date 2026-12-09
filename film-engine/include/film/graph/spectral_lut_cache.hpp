@@ -53,16 +53,18 @@ public:
                                                           const core::Spectrum81& lamp,
                                                           const std::array<float, 3>& timing_offset,
                                                           float callier_blend = 0.0f,
-                                                          compute::DispatchStats* out_build_stats = nullptr);
+                                                          compute::DispatchStats* out_build_stats = nullptr,
+                                                          const std::array<float, 3>& contrast_scale = {1.0f, 1.0f, 1.0f});
 
-    // 33^3 DevelopedFilm -> Digital Reference unmixed receiver read LUT (RA-4 paper bands + Equal-Energy
-    // + DigitalReferenceUnmixer + optional Auto-Levels ScreenToeBalance; 0 at nominal_midgrey_d)
+    // 33^3 DevelopedFilm -> Digital Reference unmixed receiver read LUT (RA-4 paper bands or custom ReceiverBands
+    // + Equal-Energy + DigitalReferenceUnmixer + optional ReceiverNeutralCalibration + Auto-Levels ScreenToeBalance)
     compute::GpuTextureHandle getOrBuildDigitalReferenceLUT(const core::FilmMaterial& mat,
                                                             const assets::ResolvedFilmStock* opt_stock,
                                                             const std::array<core::Spectrum81, 3>& paper_sens,
                                                             float callier_blend = 0.0f,
                                                             bool apply_toe_balance = false,
-                                                            compute::DispatchStats* out_build_stats = nullptr);
+                                                            compute::DispatchStats* out_build_stats = nullptr,
+                                                            const std::array<float, 3>& custom_bands_nm = {0.0f, 0.0f, 0.0f});
 
     // 33^3 DevelopedFilm / Print -> log10(XYZ_D65) Bradford-adapted viewing LUT (RGBA32Float Texture3D)
     // When adapt_to_lad_white == true, adapts to projected LAD patch white XYZ(viewing_lamp * T(nominal_midgrey_d))
@@ -76,7 +78,19 @@ public:
                                                       compute::DispatchStats* out_build_stats = nullptr,
                                                       bool adapt_to_lad_white = false,
                                                       bool unmix_status_a_3d = false,
-                                                      bool adapt_to_midgrey_18pct = false);
+                                                      bool adapt_to_midgrey_18pct = false,
+                                                      float surface_reflectance = 0.0f,
+                                                      uint32_t negative_viewing_mode = 0u);
+
+    // 33^3 Lab Scan / Telecine ScanOutputCalibration LUT -> linear Rec.2020 (RGBA32Float Texture3D)
+    // Characterizes the scanner's full response via regularized Gauss-Newton SpectralResponseInverse,
+    // reapplies stock neutral balance, applies LabScanFinish / Rec.709 gamut hold, and caches in LRU.
+    compute::GpuTextureHandle getOrBuildScanCalibrationLUT(const assets::ResolvedFilmStock& stock,
+                                                           bool is_telecine,
+                                                           float lab_scan_look = 1.0f,
+                                                           float callier_blend = 0.0f,
+                                                           bool match_working_white_balance = true,
+                                                           compute::DispatchStats* out_build_stats = nullptr);
 
     // Compute per-unit-silver log10 attenuation vector (used for multiplicative 4th-channel silver factorization)
     static std::array<float, 3> computeSilverReceiverAttenuation(const core::FilmMaterial& mat,

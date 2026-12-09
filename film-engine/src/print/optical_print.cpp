@@ -60,10 +60,11 @@ GpuBufferHandle uploadPod(IGpuDevice& dev, const T& pod, const char* label) {
 }
 
 Spectrum81 viewingLampForKelvin(float kelvin) noexcept {
+    if (kelvin <= 0.0f) return illuminantDaylightNorm(5003.0f); // CIE Daylight D50 default
     if (std::abs(kelvin - 6504.0f) < 5.0f || std::abs(kelvin - 6500.0f) < 5.0f) {
         return illuminantD65Norm();
     }
-    return planckianIlluminantNorm(kelvin);
+    return (kelvin >= 4000.0f) ? illuminantDaylightNorm(kelvin) : planckianIlluminantNorm(kelvin);
 }
 
 std::vector<Float4> buildCurveTable256(const std::array<SampledCurve1D, 3>& curves,
@@ -99,13 +100,19 @@ std::vector<Float4> buildVcCurveTable256(const SampledCurve1D& soft_c,
 
 } // namespace
 
-std::shared_ptr<FilmMaterial> buildReflectionPaperMaterial(const ResolvedReflectionPaper& paper) {
+std::shared_ptr<FilmMaterial> buildReflectionPaperMaterial(const ResolvedReflectionPaper& paper,
+                                                           bool include_substrate) {
     auto mat = std::make_shared<FilmMaterial>();
     mat->id       = "paper_" + paper.id;
     mat->polarity = FilmPolarity::Positive;
     mat->layout   = paper.is_monochrome ? DensityLayout::MonoSilver : DensityLayout::ColorCMY;
-    for (size_t w = 0; w < kSpectralBands; ++w) {
-        mat->base_mask_spectrum[w] = -std::log10(std::max(paper.substrate_reflectance[w], 1e-6f));
+    const bool useSub = include_substrate || !paper.curves_are_status_a;
+    if (useSub) {
+        for (size_t w = 0; w < kSpectralBands; ++w) {
+            mat->base_mask_spectrum[w] = -std::log10(std::max(paper.substrate_reflectance[w], 1e-6f));
+        }
+    } else {
+        mat->base_mask_spectrum.fill(0.0f);
     }
     for (int c = 0; c < 3; ++c) mat->unit_dyes[c] = paper.unit_dyes[c];
     mat->callier_q = {1.0f, 1.0f, 1.0f, 1.0f};
@@ -124,6 +131,7 @@ std::shared_ptr<FilmMaterial> buildReflectionPaperMaterial(const ResolvedReflect
     uint64_t h = fnv1a(mat->id.data(), mat->id.size());
     h = fnv1a(&mat->layout, sizeof(mat->layout), h);
     h = fnv1a(&paper.curves_are_status_a, sizeof(paper.curves_are_status_a), h);
+    h = fnv1a(&useSub, sizeof(useSub), h);
     h = fnv1a(mat->base_mask_spectrum.data(), sizeof(mat->base_mask_spectrum), h);
     h = fnv1a(mat->unit_dyes.data(), sizeof(mat->unit_dyes), h);
     h = fnv1a(mat->nominal_dmax.data(), sizeof(mat->nominal_dmax), h);
@@ -133,10 +141,24 @@ std::shared_ptr<FilmMaterial> buildReflectionPaperMaterial(const ResolvedReflect
 
 Spectrum81 resolveTransmissionPrinterLamp(const FilmMaterial& source_mat,
                                           const ResolvedTransmissionPrint& print_stock,
-                                          const TransmissionPrintConfig& cfg)
+                                          const TransmissionPrintConfig& cfg,
+                                          std::array<float, 3>* out_reference_timing_offset)
 {
-    if (cfg.use_custom_printer_lamp) return cfg.custom_printer_lamp;
-    if (!cfg.use_additive_printer) return planckianIlluminantNorm(3200.0f);
+    if (cfg.use_custom_printer_lamp) {
+        if (out_reference_timing_offset) {
+            *out_reference_timing_offset = computeSourceToPrintTimingOffset(
+                source_mat, print_stock, cfg.custom_printer_lamp, cfg.callier_blend);
+        }
+        return cfg.custom_printer_lamp;
+    }
+    if (!cfg.use_additive_printer) {
+        auto lamp = planckianIlluminantNorm(3200.0f);
+        if (out_reference_timing_offset) {
+            *out_reference_timing_offset = computeSourceToPrintTimingOffset(
+                source_mat, print_stock, lamp, cfg.callier_blend);
+        }
+        return lamp;
+    }
 
     Spectrum81 mgTrans{};
     const int kMax = (source_mat.layout == DensityLayout::MonoSilver) ? 1 : 3;
@@ -151,13 +173,6 @@ Spectrum81 resolveTransmissionPrinterLamp(const FilmMaterial& source_mat,
 
     std::array<double, 3> targetRelE = {1.0, 1.0, 1.0};
     if (print_stock.has_lad_aim && print_stock.material) {
-        std::array<Spectrum81, 3> dPrint = {
-            print_stock.material->unit_dyes[0],
-            print_stock.material->unit_dyes[1],
-            print_stock.material->unit_dyes[2]
-        };
-        auto sa = BaseAwareDyeUnmixer::forBasis(dPrint, print_stock.material->base_mask_spectrum, IntegralBasis::StatusA);
-        auto refAnal = sa.unmixGrossDensity({1.0, 1.0, 1.0}, false).analytical_net_d;
         auto invCurve = [&](int c, double targetD) {
             double lo = -1.5, hi = 1.5;
             for (int it = 0; it < 48; ++it) {
@@ -167,13 +182,52 @@ Spectrum81 resolveTransmissionPrinterLamp(const FilmMaterial& source_mat,
             }
             return 0.5 * (lo + hi);
         };
-        for (int c = 0; c < 3; ++c) {
-            double ladLh = invCurve(c, print_stock.material->nominal_midgrey_d[c]);
-            double refLh = invCurve(c, refAnal[c]);
-            targetRelE[c] = std::pow(10.0, ladLh - refLh);
+        if (print_stock.curves_are_status_a) {
+            const bool sensAboveMin = (print_stock.id.find("eterna") != std::string::npos);
+            for (int c = 0; c < 3; ++c) {
+                const double netLad = static_cast<double>(print_stock.hd_curves[c].evaluate(0.0f));
+                const double dMin = std::max(static_cast<double>(print_stock.nominal_lad_status_a[c]) - netLad, 0.0);
+                const double refNetD = sensAboveMin ? 1.0 : std::max(1.0 - dMin, 0.05);
+                const double ladLh = 0.0; // ffpack centers release curves at lad_lh
+                const double refLh = invCurve(c, refNetD);
+                targetRelE[c] = std::pow(10.0, ladLh - refLh);
+            }
+        } else {
+            std::array<Spectrum81, 3> dPrint = {
+                print_stock.material->unit_dyes[0],
+                print_stock.material->unit_dyes[1],
+                print_stock.material->unit_dyes[2]
+            };
+            auto sa = BaseAwareDyeUnmixer::forBasis(dPrint, print_stock.material->base_mask_spectrum, IntegralBasis::StatusA);
+            auto refAnal = sa.unmixGrossDensity({1.0, 1.0, 1.0}, false).analytical_net_d;
+            for (int c = 0; c < 3; ++c) {
+                double ladLh = invCurve(c, print_stock.material->nominal_midgrey_d[c]);
+                double refLh = invCurve(c, refAnal[c]);
+                targetRelE[c] = std::pow(10.0, ladLh - refLh);
+            }
         }
     }
-    return solveAdditiveReleasePrinterLamp(mgTrans, print_stock.spectral_sensitivities, targetRelE);
+    const std::array<double, 3> beamGain = {
+        std::pow(10.0, static_cast<double>(cfg.printer_lights_rgb[0] - 25.0f) * 0.025),
+        std::pow(10.0, static_cast<double>(cfg.printer_lights_rgb[1] - 25.0f) * 0.025),
+        std::pow(10.0, static_cast<double>(cfg.printer_lights_rgb[2] - 25.0f) * 0.025)
+    };
+    double untimedPeak = 1.0;
+    auto lamp = solveAdditiveReleasePrinterLamp(mgTrans, print_stock.spectral_sensitivities,
+                                                targetRelE, beamGain, &untimedPeak);
+    if (out_reference_timing_offset) {
+        if (print_stock.has_lad_aim && !print_stock.is_intermediate && untimedPeak > 1e-18) {
+            for (int c = 0; c < 3; ++c) {
+                (*out_reference_timing_offset)[c] = static_cast<float>(
+                    -std::log10(std::max(targetRelE[c] / untimedPeak, 1e-12)));
+            }
+        } else {
+            auto untimedLamp = solveAdditiveReleasePrinterLamp(mgTrans, print_stock.spectral_sensitivities, targetRelE);
+            *out_reference_timing_offset = computeSourceToPrintTimingOffset(
+                source_mat, print_stock, untimedLamp, cfg.callier_blend);
+        }
+    }
+    return lamp;
 }
 
 std::array<float, 3> computeSourceToPrintTimingOffset(const FilmMaterial& source_mat,
@@ -209,20 +263,27 @@ std::array<float, 3> computeSourceToRa4TimingOffset(const FilmMaterial& source_m
                                                     const Spectrum81& view_lamp,
                                                     float callier_blend,
                                                     bool paper_curves_are_status_a,
-                                                    float* out_paper_mid_logh) noexcept
+                                                    float* out_paper_mid_logh,
+                                                    std::array<float, 3>* out_src_mid_log_e,
+                                                    std::array<float, 3>* out_target_log_h) noexcept
 {
     const auto& xBar = cieXBar();
     const auto& yBar = cieYBar();
     const auto& zBar = cieZBar();
+    // Measured Status-A reflection papers always solve their visual 18% grey setup once under CIE D50
+    // on clean unit reflectance (matching Halide solveReflectionPrintSetup); viewing lamp & surface
+    // reflectance remain physical changes rather than re-timing the darkroom enlarger.
+    const Spectrum81 setupLamp = paper_curves_are_status_a ? illuminantDaylightNorm(5003.0f) : view_lamp;
+    const bool useBaseInSetup  = !paper_curves_are_status_a;
     auto evalPaperXYZ = [&](const std::array<double, 3>& d) {
         double X = 0.0, Y = 0.0, Z = 0.0, Yw = 0.0;
         for (size_t w = 0; w < kSpectralBands; ++w) {
-            double D = paper_mat.base_mask_spectrum[w]
+            double D = (useBaseInSetup ? static_cast<double>(paper_mat.base_mask_spectrum[w]) : 0.0)
                      + d[0] * paper_mat.unit_dyes[0][w]
                      + d[1] * paper_mat.unit_dyes[1][w]
                      + d[2] * paper_mat.unit_dyes[2][w];
             double R = std::exp(-D * kLn10);
-            double L = view_lamp[w];
+            double L = setupLamp[w];
             X  += L * R * xBar[w];
             Y  += L * R * yBar[w];
             Z  += L * R * zBar[w];
@@ -232,15 +293,17 @@ std::array<float, 3> computeSourceToRa4TimingOffset(const FilmMaterial& source_m
         return std::array<double, 3>{X * inv, Y * inv, Z * inv};
     };
 
-    // White point of view_lamp (matches Bradford target white in BuildPrintToXYZLUT)
+    // White point of setupLamp (matches Bradford target white in BuildPrintToXYZLUT)
     double Xn = 0.0, Yn = 0.0, Zn = 0.0;
     for (size_t w = 0; w < kSpectralBands; ++w) {
-        Xn += view_lamp[w] * xBar[w];
-        Yn += view_lamp[w] * yBar[w];
-        Zn += view_lamp[w] * zBar[w];
+        Xn += setupLamp[w] * xBar[w];
+        Yn += setupLamp[w] * yBar[w];
+        Zn += setupLamp[w] * zBar[w];
     }
     const double invYn = 1.0 / std::max(Yn, 1e-12);
-    const std::array<double, 3> targetXYZ = {0.18 * Xn * invYn, 0.18, 0.18 * Zn * invYn};
+    // For Status-A papers, Halide targets pow(10, -0.744) (~0.18030); analytical uses 0.18.
+    const double midY = paper_curves_are_status_a ? std::pow(10.0, -0.744) : 0.18;
+    const std::array<double, 3> targetXYZ = {midY * Xn * invYn, midY, midY * Zn * invYn};
 
     // Solve 3x3 Gauss-Newton for paper analytical dye densities yielding achromatic 18% grey under view_lamp
     std::array<double, 3> dPaper = {0.65, 0.65, 0.65};
@@ -282,7 +345,8 @@ std::array<float, 3> computeSourceToRa4TimingOffset(const FilmMaterial& source_m
     std::array<double, 3> targetCurveD = dPaper;
     if (paper_curves_are_status_a) {
         std::array<Spectrum81, 3> dyes = {paper_mat.unit_dyes[0], paper_mat.unit_dyes[1], paper_mat.unit_dyes[2]};
-        auto unmixer = BaseAwareDyeUnmixer::forBasis(dyes, paper_mat.base_mask_spectrum, IntegralBasis::StatusA);
+        Spectrum81 zeroBase{};
+        auto unmixer = BaseAwareDyeUnmixer::forBasis(dyes, zeroBase, IntegralBasis::StatusA);
         targetCurveD = unmixer.forwardNetDensity(dPaper);
     }
 
@@ -317,12 +381,218 @@ std::array<float, 3> computeSourceToRa4TimingOffset(const FilmMaterial& source_m
         }
         double srcLogH = std::log10(std::max(e, 1e-12));
         off[c] = static_cast<float>(targetLogH - srcLogH);
+        if (out_src_mid_log_e) (*out_src_mid_log_e)[c] = static_cast<float>(srcLogH);
+        if (out_target_log_h)  (*out_target_log_h)[c]  = static_cast<float>(targetLogH);
     }
     if (out_paper_mid_logh) {
         *out_paper_mid_logh = static_cast<float>(
             0.25 * targetLogHVec[0] + 0.65 * targetLogHVec[1] + 0.10 * targetLogHVec[2]);
     }
     return off;
+}
+
+std::array<float, 3> computeNeutralPrintingBalance(const FilmMaterial& source_mat,
+                                                   const ResolvedFilmStock* opt_stock,
+                                                   const FilmMaterial& print_mat,
+                                                   const std::array<SampledCurve1D, 3>& print_curves,
+                                                   const std::array<Spectrum81, 3>& print_sens,
+                                                   const Spectrum81& printer_lamp,
+                                                   const Spectrum81& ref_view_lamp,
+                                                   const std::array<float, 3>& print_x_mids,
+                                                   float callier_blend,
+                                                   bool print_curves_are_status_a,
+                                                   bool adapt_to_lad_white,
+                                                   float print_correction) noexcept
+{
+    const float pc = std::clamp(print_correction, 0.0f, 1.0f);
+    if (pc <= 1e-5f || source_mat.polarity != FilmPolarity::Negative ||
+        source_mat.layout == DensityLayout::MonoSilver ||
+        print_mat.layout == DensityLayout::MonoSilver) {
+        return {1.0f, 1.0f, 1.0f};
+    }
+    if (print_curves[0].density.size() >= 2 &&
+        print_curves[0].density.back() < print_curves[0].density.front()) {
+        return {1.0f, 1.0f, 1.0f};
+    }
+
+    const double q0 = 1.0 + std::clamp(static_cast<double>(callier_blend), 0.0, 1.0) * (source_mat.callier_q[0] - 1.0);
+    const double q1 = 1.0 + std::clamp(static_cast<double>(callier_blend), 0.0, 1.0) * (source_mat.callier_q[1] - 1.0);
+    const double q2 = 1.0 + std::clamp(static_cast<double>(callier_blend), 0.0, 1.0) * (source_mat.callier_q[2] - 1.0);
+
+    auto evalSrcE = [&](const std::array<double, 3>& d) -> std::array<double, 3> {
+        std::array<double, 3> e{0.0, 0.0, 0.0};
+        for (size_t w = 0; w < kSpectralBands; ++w) {
+            const double D = static_cast<double>(source_mat.base_mask_spectrum[w])
+                           + q0 * d[0] * static_cast<double>(source_mat.unit_dyes[0][w])
+                           + q1 * d[1] * static_cast<double>(source_mat.unit_dyes[1][w])
+                           + q2 * d[2] * static_cast<double>(source_mat.unit_dyes[2][w]);
+            const double t = static_cast<double>(printer_lamp[w]) * std::exp(-D * kLn10);
+            e[0] += t * static_cast<double>(print_sens[0][w]);
+            e[1] += t * static_cast<double>(print_sens[1][w]);
+            e[2] += t * static_cast<double>(print_sens[2][w]);
+        }
+        return e;
+    };
+
+    const auto midE = evalSrcE({
+        static_cast<double>(source_mat.nominal_midgrey_d[0]),
+        static_cast<double>(source_mat.nominal_midgrey_d[1]),
+        static_cast<double>(source_mat.nominal_midgrey_d[2])
+    });
+
+    const bool hasCurves = (opt_stock != nullptr) && !opt_stock->hd_curves[0].log_h.empty();
+    std::array<std::array<double, 3>, 41> relatives{};
+    for (int i = 0; i < 41; ++i) {
+        const double stops = -5.0 + 0.25 * static_cast<double>(i);
+        const float lh = static_cast<float>(stops * static_cast<double>(kLog10Of2));
+        std::array<double, 3> d{};
+        for (int c = 0; c < 3; ++c) {
+            if (hasCurves) {
+                d[c] = std::max(static_cast<double>(opt_stock->hd_curves[c].evaluate(lh)), 0.0);
+            } else {
+                d[c] = std::clamp(static_cast<double>(source_mat.nominal_midgrey_d[c]) +
+                                  static_cast<double>(source_mat.nominal_midtone_gamma) * static_cast<double>(lh),
+                                  0.0, static_cast<double>(source_mat.nominal_dmax[c]));
+            }
+        }
+        const auto e = evalSrcE(d);
+        for (int c = 0; c < 3; ++c) {
+            relatives[i][c] = std::log10(std::max(e[c], 1e-12) / std::max(midE[c], 1e-12));
+        }
+    }
+
+    const auto& xBar = cieXBar();
+    const auto& yBar = cieYBar();
+    const auto& zBar = cieZBar();
+
+    std::optional<BaseAwareDyeUnmixer> statusA;
+    if (print_curves_are_status_a) {
+        std::array<Spectrum81, 3> dyes = {print_mat.unit_dyes[0], print_mat.unit_dyes[1], print_mat.unit_dyes[2]};
+        Spectrum81 zeroBase{};
+        statusA.emplace(BaseAwareDyeUnmixer::forBasis(dyes, zeroBase, IntegralBasis::StatusA));
+    }
+
+    auto evalRawXYZ = [&](const std::array<double, 3>& dIn) -> std::array<double, 3> {
+        std::array<double, 3> d = statusA ? statusA->unmixNetDensity(dIn, false).analytical_net_d : dIn;
+        double X = 0.0, Y = 0.0, Z = 0.0;
+        for (size_t w = 0; w < kSpectralBands; ++w) {
+            const double D = (print_curves_are_status_a ? 0.0 : static_cast<double>(print_mat.base_mask_spectrum[w]))
+                           + d[0] * static_cast<double>(print_mat.unit_dyes[0][w])
+                           + d[1] * static_cast<double>(print_mat.unit_dyes[1][w])
+                           + d[2] * static_cast<double>(print_mat.unit_dyes[2][w]);
+            const double s = static_cast<double>(ref_view_lamp[w]) * std::exp(-D * kLn10);
+            X += s * static_cast<double>(xBar[w]);
+            Y += s * static_cast<double>(yBar[w]);
+            Z += s * static_cast<double>(zBar[w]);
+        }
+        return {X, Y, Z};
+    };
+
+    std::array<double, 3> srcW = whitePointD65XYZ();
+    double normScale = 1.0;
+    if (adapt_to_lad_white) {
+        auto rawLad = evalRawXYZ({print_mat.nominal_midgrey_d[0], print_mat.nominal_midgrey_d[1], print_mat.nominal_midgrey_d[2]});
+        double ny = std::max(rawLad[1], 1e-12);
+        srcW = {rawLad[0] / ny, 1.0, rawLad[2] / ny};
+        normScale = 1.0 / ny;
+    } else {
+        double wx = 0.0, wy = 0.0, wz = 0.0;
+        for (size_t w = 0; w < kSpectralBands; ++w) {
+            wx += static_cast<double>(ref_view_lamp[w]) * static_cast<double>(xBar[w]);
+            wy += static_cast<double>(ref_view_lamp[w]) * static_cast<double>(yBar[w]);
+            wz += static_cast<double>(ref_view_lamp[w]) * static_cast<double>(zBar[w]);
+        }
+        double ny = std::max(wy, 1e-12);
+        srcW = {wx / ny, 1.0, wz / ny};
+        normScale = 1.0 / ny;
+    }
+
+    auto col0 = bradfordAdaptXYZ({1.0, 0.0, 0.0}, srcW, whitePointD65XYZ());
+    auto col1 = bradfordAdaptXYZ({0.0, 1.0, 0.0}, srcW, whitePointD65XYZ());
+    auto col2 = bradfordAdaptXYZ({0.0, 0.0, 1.0}, srcW, whitePointD65XYZ());
+    auto xyzD65ToP3 = [](const std::array<double, 3>& xyz) -> std::array<double, 3> {
+        return {
+             2.4934969119 * xyz[0] - 0.9313836179 * xyz[1] - 0.4027107845 * xyz[2],
+            -0.8294889696 * xyz[0] + 1.7626640603 * xyz[1] + 0.0236246858 * xyz[2],
+             0.0358458302 * xyz[0] - 0.0761723893 * xyz[1] + 0.9568845240 * xyz[2]
+        };
+    };
+
+    auto evalViewedP3 = [&](const std::array<double, 3>& rel, const std::array<double, 3>& scale) -> std::array<double, 3> {
+        std::array<double, 3> dPrint{};
+        for (int c = 0; c < 3; ++c) {
+            const float x = print_x_mids[c] + static_cast<float>(scale[c] * rel[c]);
+            dPrint[c] = std::max(static_cast<double>(print_curves[c].evaluate(x)), 0.0);
+        }
+        const auto raw = evalRawXYZ(dPrint);
+        const std::array<double, 3> adapted = {
+            (col0[0] * raw[0] + col1[0] * raw[1] + col2[0] * raw[2]) * normScale,
+            (col0[1] * raw[0] + col1[1] * raw[1] + col2[1] * raw[2]) * normScale,
+            (col0[2] * raw[0] + col1[2] * raw[1] + col2[2] * raw[2]) * normScale
+        };
+        return xyzD65ToP3(adapted);
+    };
+
+    auto cost = [&](const std::array<double, 3>& scale) -> double {
+        double total = 0.0;
+        for (const auto& rel : relatives) {
+            const auto rgb = evalViewedP3(rel, scale);
+            const double g  = std::log10(std::max(rgb[1], 1e-6));
+            const double dr = std::log10(std::max(rgb[0], 1e-6)) - g;
+            const double db = std::log10(std::max(rgb[2], 1e-6)) - g;
+            total += dr * dr + db * db;
+        }
+        return total;
+    };
+
+    std::array<double, 3> solved = {1.0, 1.0, 1.0};
+    auto minimise = [&](int channel, double centre, double span) {
+        auto at = [&](double s) -> double {
+            auto trial = solved;
+            trial[channel] = s;
+            return cost(trial);
+        };
+        double bestScale = centre;
+        double bestCost  = 1e30;
+        const double loSweep = std::max(centre - span, 0.2);
+        const double hiSweep = centre + span;
+        for (double s = loSweep; s <= hiSweep + 1e-9; s += 0.01) {
+            const double c = at(s);
+            if (c < bestCost) { bestCost = c; bestScale = s; }
+        }
+        double lo = std::max(bestScale - 0.01, 0.2);
+        double hi = bestScale + 0.01;
+        constexpr double kPhi = 0.6180339887498949;
+        double c1 = hi - kPhi * (hi - lo);
+        double c2 = lo + kPhi * (hi - lo);
+        double f1 = at(c1);
+        double f2 = at(c2);
+        for (int it = 0; it < 48; ++it) {
+            if (f1 < f2) {
+                hi = c2; c2 = c1; f2 = f1;
+                c1 = hi - kPhi * (hi - lo);
+                f1 = at(c1);
+            } else {
+                lo = c1; c1 = c2; f1 = f2;
+                c2 = lo + kPhi * (hi - lo);
+                f2 = at(c2);
+            }
+        }
+        solved[channel] = 0.5 * (lo + hi);
+    };
+
+    minimise(0, 1.0, 0.6);
+    minimise(2, 1.0, 0.6);
+    for (int pass = 0; pass < 2; ++pass) {
+        minimise(0, solved[0], 0.1);
+        minimise(2, solved[2], 0.1);
+    }
+
+    return {
+        static_cast<float>(1.0 + static_cast<double>(pc) * (solved[0] - 1.0)),
+        1.0f,
+        static_cast<float>(1.0 + static_cast<double>(pc) * (solved[2] - 1.0))
+    };
 }
 
 OpticalPrintPipeline::OpticalPrintPipeline(IGpuDevice& device,
@@ -670,27 +940,45 @@ PrintRenderResult OpticalPrintPipeline::renderTransmissionPrintFast(const Develo
     auto printStock = pack_.resolveTransmissionPrint(cfg.print_id);
     if (!printStock || !printStock->material) return res;
 
-    Spectrum81 printerLamp = resolveTransmissionPrinterLamp(*source_film.material, *printStock, cfg);
+    std::array<float, 3> baseTiming{};
+    Spectrum81 printerLamp = resolveTransmissionPrinterLamp(*source_film.material, *printStock, cfg, &baseTiming);
     Spectrum81 viewLamp = cfg.use_xenon_viewing_lamp
         ? illuminantXenonProjectionNorm()
         : viewingLampForKelvin(cfg.viewing_kelvin);
 
-    auto baseTiming = computeSourceToPrintTimingOffset(*source_film.material, *printStock, printerLamp, cfg.callier_blend);
+    bool useLadWhite = cfg.adapt_to_lad_white && printStock->has_lad_aim && !printStock->is_intermediate;
+    std::array<float, 3> contrastScale = {1.0f, 1.0f, 1.0f};
+    if (cfg.print_correction > 1e-5f) {
+        auto optStock = pack_.resolveFilmStock(source_film.material->id, 0.0f);
+        const auto refViewLamp = illuminantXenonProjectionNorm();
+        contrastScale = computeNeutralPrintingBalance(
+            *source_film.material, optStock ? &(*optStock) : nullptr,
+            *printStock->material, printStock->hd_curves, printStock->spectral_sensitivities,
+            printerLamp, refViewLamp, {0.0f, 0.0f, 0.0f}, cfg.callier_blend,
+            printStock->curves_are_status_a, useLadWhite, cfg.print_correction);
+    }
+    std::array<float, 3> effTiming = {
+        contrastScale[0] * baseTiming[0],
+        contrastScale[1] * baseTiming[1],
+        contrastScale[2] * baseTiming[2]
+    };
     auto lutFilmToRecv = lut_cache_.getOrBuildFilmToReceiverLUT(*source_film.material,
                                                                 printStock->spectral_sensitivities,
                                                                 printerLamp,
-                                                                baseTiming,
-                                                                cfg.callier_blend);
+                                                                effTiming,
+                                                                cfg.callier_blend,
+                                                                nullptr,
+                                                                contrastScale);
     if (!lutFilmToRecv.valid()) return res;
     SpectralLUTCache::ScopedPin pin1(lut_cache_, lutFilmToRecv);
-    bool useLadWhite = cfg.adapt_to_lad_white && printStock->has_lad_aim && !printStock->is_intermediate;
     auto lutPrintToXYZ = lut_cache_.getOrBuildPrintToXYZLUT(*printStock->material,
                                                             viewLamp,
                                                             false,
                                                             true,
                                                             0.0f,
                                                             nullptr,
-                                                            useLadWhite);
+                                                            useLadWhite,
+                                                            printStock->curves_are_status_a);
     if (!lutPrintToXYZ.valid()) return res;
     SpectralLUTCache::ScopedPin pin2(lut_cache_, lutPrintToXYZ);
 
@@ -701,6 +989,7 @@ PrintRenderResult OpticalPrintPipeline::renderTransmissionPrintFast(const Develo
                                                                          printStock->spectral_sensitivities,
                                                                          printerLamp,
                                                                          cfg.callier_blend);
+    for (int i = 0; i < 3; ++i) silverAttn[i] *= contrastScale[i];
 
     FusedPrintParamsGPU fp{};
     fp.width              = outDesc.width;
@@ -717,9 +1006,10 @@ PrintRenderResult OpticalPrintPipeline::renderTransmissionPrintFast(const Develo
         fp.silver_recv_attn[i] = silverAttn[i];
     }
     float evLogH = cfg.print_exposure_ev * kLog10Of2;
-    fp.logh_shift[0] = (cfg.printer_lights_rgb[0] - 25.0f) * 0.025f + evLogH;
-    fp.logh_shift[1] = (cfg.printer_lights_rgb[1] - 25.0f) * 0.025f + evLogH;
-    fp.logh_shift[2] = (cfg.printer_lights_rgb[2] - 25.0f) * 0.025f + evLogH;
+    const bool beamsCarriedLights = cfg.use_additive_printer && !cfg.use_custom_printer_lamp;
+    fp.logh_shift[0] = (beamsCarriedLights ? 0.0f : (cfg.printer_lights_rgb[0] - 25.0f) * 0.025f) + evLogH;
+    fp.logh_shift[1] = (beamsCarriedLights ? 0.0f : (cfg.printer_lights_rgb[1] - 25.0f) * 0.025f) + evLogH;
+    fp.logh_shift[2] = (beamsCarriedLights ? 0.0f : (cfg.printer_lights_rgb[2] - 25.0f) * 0.025f) + evLogH;
     fp.logh_shift[3] = std::max(cfg.preflash_linear_h, 0.0f);
     fp.viewing_flare[0] = cfg.viewing_flare;
     fp.viewing_flare[1] = std::clamp(cfg.shadow_detail, 0.0f, 1.0f);
@@ -791,13 +1081,30 @@ IntermediateDevelopResult OpticalPrintPipeline::developTransmissionPrintSpatial(
     auto printStock = pack_.resolveTransmissionPrint(cfg.print_id);
     if (!printStock || !printStock->material) return res;
 
-    Spectrum81 printerLamp = resolveTransmissionPrinterLamp(*source_film.material, *printStock, cfg);
-    auto baseTiming = computeSourceToPrintTimingOffset(*source_film.material, *printStock, printerLamp, cfg.callier_blend);
+    std::array<float, 3> baseTiming{};
+    Spectrum81 printerLamp = resolveTransmissionPrinterLamp(*source_film.material, *printStock, cfg, &baseTiming);
+    std::array<float, 3> contrastScale = {1.0f, 1.0f, 1.0f};
+    if (cfg.print_correction > 1e-5f) {
+        auto optStock = pack_.resolveFilmStock(source_film.material->id, 0.0f);
+        const bool useLadW = cfg.adapt_to_lad_white && printStock->has_lad_aim && !printStock->is_intermediate;
+        contrastScale = computeNeutralPrintingBalance(
+            *source_film.material, optStock ? &(*optStock) : nullptr,
+            *printStock->material, printStock->hd_curves, printStock->spectral_sensitivities,
+            printerLamp, illuminantXenonProjectionNorm(), {0.0f, 0.0f, 0.0f}, cfg.callier_blend,
+            printStock->curves_are_status_a, useLadW, cfg.print_correction);
+    }
+    std::array<float, 3> effTiming = {
+        contrastScale[0] * baseTiming[0],
+        contrastScale[1] * baseTiming[1],
+        contrastScale[2] * baseTiming[2]
+    };
     auto lutFilmToRecv = lut_cache_.getOrBuildFilmToReceiverLUT(*source_film.material,
                                                                 printStock->spectral_sensitivities,
                                                                 printerLamp,
-                                                                baseTiming,
-                                                                cfg.callier_blend);
+                                                                effTiming,
+                                                                cfg.callier_blend,
+                                                                nullptr,
+                                                                contrastScale);
     if (!lutFilmToRecv.valid()) return res;
     SpectralLUTCache::ScopedPin pin1(lut_cache_, lutFilmToRecv);
 
@@ -819,6 +1126,7 @@ IntermediateDevelopResult OpticalPrintPipeline::developTransmissionPrintSpatial(
                                                                          printStock->spectral_sensitivities,
                                                                          printerLamp,
                                                                          cfg.callier_blend);
+    for (int i = 0; i < 3; ++i) silverAttn[i] *= contrastScale[i];
     float evLogH = cfg.print_exposure_ev * kLog10Of2;
     PrintExposeParamsGPU ep{};
     ep.width            = sd.width;
@@ -827,10 +1135,11 @@ IntermediateDevelopResult OpticalPrintPipeline::developTransmissionPrintSpatial(
     ep.d_max            = {source_film.material->nominal_dmax[0], source_film.material->nominal_dmax[1],
                            source_film.material->nominal_dmax[2], 0.0f};
     ep.silver_recv_attn = {silverAttn[0], silverAttn[1], silverAttn[2], 0.0f};
+    const bool beamsCarriedLights = cfg.use_additive_printer && !cfg.use_custom_printer_lamp;
     ep.logh_shift       = {
-        (cfg.printer_lights_rgb[0] - 25.0f) * 0.025f + evLogH,
-        (cfg.printer_lights_rgb[1] - 25.0f) * 0.025f + evLogH,
-        (cfg.printer_lights_rgb[2] - 25.0f) * 0.025f + evLogH,
+        (beamsCarriedLights ? 0.0f : (cfg.printer_lights_rgb[0] - 25.0f) * 0.025f) + evLogH,
+        (beamsCarriedLights ? 0.0f : (cfg.printer_lights_rgb[1] - 25.0f) * 0.025f) + evLogH,
+        (beamsCarriedLights ? 0.0f : (cfg.printer_lights_rgb[2] - 25.0f) * 0.025f) + evLogH,
         std::max(cfg.preflash_linear_h, 0.0f)
     };
     auto uboExp = uploadPod(device_, ep, "PrintExposeUBO");
@@ -930,7 +1239,8 @@ PrintRenderResult OpticalPrintPipeline::renderDevelopedDirectView(const Develope
                                                                   uint32_t dev_apron_x,
                                                                   uint32_t dev_apron_y,
                                                                   float shadow_detail,
-                                                                  float highlight_detail)
+                                                                  float highlight_detail,
+                                                                  float surface_reflectance)
 {
     PrintRenderResult res{};
     if (!film.density_tex.valid() || !film.material || !out_display_tex.valid()) return res;
@@ -948,7 +1258,9 @@ PrintRenderResult OpticalPrintPipeline::renderDevelopedDirectView(const Develope
 
     const bool isMonoR32F = (film.material->layout == DensityLayout::MonoSilver && devDesc.format == PixelFormat::R32Float);
     auto lutXYZ = lut_cache_.getOrBuildPrintToXYZLUT(*film.material, viewing_lamp,
-                                                     normalize_to_clear_base, true, callier_blend, nullptr, adapt_to_lad_white);
+                                                     normalize_to_clear_base, true, callier_blend, nullptr,
+                                                     adapt_to_lad_white, film.material->curves_are_status_a,
+                                                     false, surface_reflectance);
     if (!lutXYZ.valid()) return res;
     SpectralLUTCache::ScopedPin pinXYZ(lut_cache_, lutXYZ);
 
@@ -1056,35 +1368,66 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperColorFast(const Dev
         paper->components[0].curves[2]
     };
 
-    Spectrum81 enlargerLamp = planckianIlluminantNorm(cfg.enlarger_kelvin);
-    Spectrum81 viewLamp     = viewingLampForKelvin(cfg.viewing_kelvin);
+    const bool usePrinter = cfg.use_printer_profile;
+    Spectrum81 enlargerLamp = usePrinter
+        ? evaluatePrinterProfileSpectrum(cfg.enlarger_kelvin, cfg.printer_magenta, cfg.printer_yellow)
+        : planckianIlluminantNorm(cfg.enlarger_kelvin);
+    Spectrum81 timingLamp = usePrinter
+        ? evaluatePrinterProfileSpectrum(3200.0f, 0.4f, 0.5f)
+        : enlargerLamp;
+    Spectrum81 viewLamp = viewingLampForKelvin(cfg.viewing_kelvin);
+    const bool useSubstrate = cfg.use_paper_substrate || (cfg.surface_reflectance > 0.0f);
+    const float effSurfaceRefl = std::clamp(cfg.surface_reflectance, 0.0f, 0.25f);
 
-    uint64_t calKey = fnv1a(&source_film.material->content_hash, sizeof(source_film.material->content_hash), 0x8A41C0DEull);
+    uint64_t calKey = fnv1a(&source_film.material->content_hash, sizeof(source_film.material->content_hash), 0x8A41C0E1ull);
     calKey = fnv1a(cfg.paper_id.data(), cfg.paper_id.size(), calKey);
     calKey = fnv1a(&cfg.enlarger_kelvin, sizeof(cfg.enlarger_kelvin), calKey);
     calKey = fnv1a(&cfg.viewing_kelvin, sizeof(cfg.viewing_kelvin), calKey);
     calKey = fnv1a(&cfg.callier_blend, sizeof(cfg.callier_blend), calKey);
+    calKey = fnv1a(&cfg.print_correction, sizeof(cfg.print_correction), calKey);
+    calKey = fnv1a(&useSubstrate, sizeof(useSubstrate), calKey);
+    calKey = fnv1a(&usePrinter, sizeof(usePrinter), calKey);
 
     std::shared_ptr<FilmMaterial> paperMat;
     std::array<float, 3> ra4BaseTiming{};
+    std::array<float, 3> contrastScale{1.0f, 1.0f, 1.0f};
     float paperMidLogH = 0.0f;
     if (auto it = ra4_cal_cache_.find(calKey); it != ra4_cal_cache_.end()) {
         paperMat      = it->second.paper_mat;
         ra4BaseTiming = it->second.base_timing;
+        contrastScale = it->second.contrast_scale;
         paperMidLogH  = it->second.paper_mid_logh;
     } else {
-        paperMat = buildReflectionPaperMaterial(*paper);
-        ra4BaseTiming = computeSourceToRa4TimingOffset(*source_film.material, *paperMat, paperCurves, paperSens,
-                                                       enlargerLamp, viewLamp, cfg.callier_blend,
-                                                       paper->curves_are_status_a, &paperMidLogH);
+        paperMat = buildReflectionPaperMaterial(*paper, useSubstrate);
+        std::array<float, 3> srcMidLogE{0.0f, 0.0f, 0.0f};
+        std::array<float, 3> targetLogH{0.0f, 0.0f, 0.0f};
+        auto rawTiming = computeSourceToRa4TimingOffset(*source_film.material, *paperMat, paperCurves, paperSens,
+                                                        timingLamp, viewLamp, cfg.callier_blend,
+                                                        paper->curves_are_status_a, &paperMidLogH,
+                                                        &srcMidLogE, &targetLogH);
+        if (!usePrinter && cfg.print_correction > 1e-5f) {
+            auto optStock = pack_.resolveFilmStock(source_film.material->id, 0.0f);
+            const Spectrum81 refView = paper->curves_are_status_a ? illuminantDaylightNorm(5003.0f) : viewLamp;
+            contrastScale = computeNeutralPrintingBalance(
+                *source_film.material, optStock ? &(*optStock) : nullptr,
+                *paperMat, paperCurves, paperSens,
+                timingLamp, refView, targetLogH, cfg.callier_blend,
+                paper->curves_are_status_a, false, cfg.print_correction);
+        }
+        for (int c = 0; c < 3; ++c) {
+            ra4BaseTiming[c] = targetLogH[c] - contrastScale[c] * srcMidLogE[c];
+        }
+        (void)rawTiming;
         if (ra4_cal_cache_.size() >= 64) ra4_cal_cache_.clear();
-        ra4_cal_cache_.emplace(calKey, CachedRa4Calibration{paperMat, ra4BaseTiming, paperMidLogH});
+        ra4_cal_cache_.emplace(calKey, CachedRa4Calibration{paperMat, ra4BaseTiming, contrastScale, paperMidLogH});
     }
     auto lutFilmToRecv = lut_cache_.getOrBuildFilmToReceiverLUT(*source_film.material, paperSens, enlargerLamp,
-                                                                ra4BaseTiming, cfg.callier_blend);
+                                                                ra4BaseTiming, cfg.callier_blend,
+                                                                nullptr, contrastScale);
     if (!lutFilmToRecv.valid()) return res;
     SpectralLUTCache::ScopedPin pin1(lut_cache_, lutFilmToRecv);
-    auto lutPaperToXYZ = lut_cache_.getOrBuildPrintToXYZLUT(*paperMat, viewLamp, false, true, 0.0f, nullptr, false, paper->curves_are_status_a);
+    auto lutPaperToXYZ = lut_cache_.getOrBuildPrintToXYZLUT(*paperMat, viewLamp, false, true, 0.0f, nullptr, false,
+                                                            paper->curves_are_status_a, false, effSurfaceRefl);
     if (!lutPaperToXYZ.valid()) return res;
     SpectralLUTCache::ScopedPin pin2(lut_cache_, lutPaperToXYZ);
 
@@ -1093,6 +1436,7 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperColorFast(const Dev
 
     auto silverAttn = SpectralLUTCache::computeSilverReceiverAttenuation(*source_film.material, paperSens,
                                                                          enlargerLamp, cfg.callier_blend);
+    for (int i = 0; i < 3; ++i) silverAttn[i] *= contrastScale[i];
 
     float evLogH = cfg.exposure_ev * kLog10Of2;
     FusedPrintParamsGPU fp{};
@@ -1110,11 +1454,11 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperColorFast(const Dev
         fp.silver_recv_attn[i] = silverAttn[i];
     }
     fp.silver_recv_attn[3] = paperMidLogH;
-    fp.logh_shift[0] = evLogH - cfg.dichroic_cmy[0] * 0.003f;
-    fp.logh_shift[1] = evLogH - cfg.dichroic_cmy[1] * 0.003f;
-    fp.logh_shift[2] = evLogH - cfg.dichroic_cmy[2] * 0.003f;
+    fp.logh_shift[0] = evLogH - (usePrinter ? 0.0f : cfg.dichroic_cmy[0] * 0.003f);
+    fp.logh_shift[1] = evLogH - (usePrinter ? 0.0f : cfg.dichroic_cmy[1] * 0.003f);
+    fp.logh_shift[2] = evLogH - (usePrinter ? 0.0f : cfg.dichroic_cmy[2] * 0.003f);
     fp.logh_shift[3] = std::max(cfg.preflash_linear_h, 0.0f);
-    fp.viewing_flare[0] = cfg.viewing_flare;
+    fp.viewing_flare[0] = (effSurfaceRefl > 0.0f) ? 0.0f : cfg.viewing_flare;
     fp.viewing_flare[1] = std::clamp(cfg.shadow_detail, 0.0f, 1.0f);
     fp.viewing_flare[2] = std::clamp(cfg.highlight_detail, 0.0f, 1.0f);
     const bool paperPosWorking = (paperCurves[0].density.size() >= 2 &&
@@ -1270,7 +1614,7 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperSplitGradeVC(const 
     dp.full_height = (source_mono_film.domain.full_height_px > 0) ? source_mono_film.domain.full_height_px : sd.height;
     auto uboDev = uploadPod(device_, dp, "VcDevUBO");
 
-    auto paperMat = buildReflectionPaperMaterial(*paper);
+    auto paperMat = buildReflectionPaperMaterial(*paper, cfg.use_paper_substrate || cfg.surface_reflectance > 0.0f);
     Spectrum81 viewLamp = viewingLampForKelvin(cfg.viewing_kelvin);
 
     GpuTextureHandle paperDevTex{};
@@ -1351,11 +1695,13 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperSplitGradeVC(const 
     paperDev.density_tex = {paperDevTex.id};
     paperDev.material    = paperMat;
     paperDev.domain      = source_mono_film.domain;
-    auto viewRes = renderDevelopedDirectView(paperDev, viewLamp, false, false, cfg.viewing_flare,
+    const float effVcRefl = std::clamp(cfg.surface_reflectance, 0.0f, 0.25f);
+    auto viewRes = renderDevelopedDirectView(paperDev, viewLamp, false, false,
+                                             effVcRefl > 0.0f ? 0.0f : cfg.viewing_flare,
                                              cfg.grade, cfg.display, out_display_tex,
                                              0.0f, false, 0.0f, effects, full_w, full_h, roi_x, roi_y,
                                              dev_apron_x, dev_apron_y,
-                                             cfg.shadow_detail, cfg.highlight_detail);
+                                             cfg.shadow_detail, cfg.highlight_detail, effVcRefl);
 
     res.ok     = viewRes.ok;
     res.gpu_ms = st.gpu_ms + viewRes.gpu_ms;
@@ -1367,6 +1713,232 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperSplitGradeVC(const 
             *out_paper_density_tex = {};
         }
     }
+    return res;
+}
+
+ScanPrintResolvedSetup resolveScanPrintSetup(const FilmMaterial& source_mat,
+                                             const ResolvedFilmStock* opt_stock,
+                                             const AssetPackView& pack,
+                                             const ScanPrintConfig& cfg)
+{
+    ScanPrintResolvedSetup out{};
+    const bool isMono = (source_mat.layout == DensityLayout::MonoSilver);
+    out.recv_sens = cfg.is_telecine ? telecineSensitivities() : labScanSensitivities();
+    out.lamp.fill(1.0f);
+    out.curve_range = cfg.is_telecine ? kTelecineRange : kLabScanRange;
+    const float midPt = cfg.is_telecine ? telecineCurveMidpoint() : labScanCurveMidpoint();
+
+    // Build 256-sample net density table centered at xMid (logH = 0 => 0.744 D mid-grey)
+    out.curve_lh_min = cfg.is_telecine ? -1.5f : -2.5f;
+    out.curve_lh_max = cfg.is_telecine ?  1.5f :  2.5f;
+    out.hd_table_256.resize(256);
+    for (int i = 0; i < 256; ++i) {
+        const float u  = out.curve_lh_min + (out.curve_lh_max - out.curve_lh_min) * (static_cast<float>(i) / 255.0f);
+        const float dn = cfg.is_telecine
+            ? evalTelecineCurveNetDensity(midPt + u)
+            : evalLabScanCurveNetDensity(midPt + u);
+        out.hd_table_256[i] = {dn, dn, dn, 0.0f};
+    }
+
+    // Compute equal-energy mid-grey receiver energy for timing & Lab Scan cast offset
+    const float cb = std::clamp(cfg.callier_blend, 0.0f, 1.0f);
+    const int kMax = isMono ? 1 : 3;
+    std::array<double, 3> midE = {0.0, 0.0, 0.0};
+    for (size_t w = 0; w < kSpectralBands; ++w) {
+        double D = static_cast<double>(source_mat.base_mask_spectrum[w]);
+        for (int k = 0; k < kMax; ++k) {
+            const double qk = 1.0 + static_cast<double>(cb) * (static_cast<double>(source_mat.callier_q[k]) - 1.0);
+            D += qk * static_cast<double>(source_mat.nominal_midgrey_d[k]) * static_cast<double>(source_mat.unit_dyes[k][w]);
+        }
+        const double T = std::exp(-D * kLn10);
+        for (int c = 0; c < 3; ++c) midE[c] += T * static_cast<double>(out.recv_sens[c][w]);
+    }
+    const std::array<float, 3> castOffset = cfg.is_telecine
+        ? std::array<float, 3>{0.0f, 0.0f, 0.0f}
+        : computeLabScanReferenceCastOffset(midE, isMono);
+
+    // Printing contrast scale (masking) from print_correction + per-frame LabScanTiming.scale
+    std::array<float, 3> masking = {1.0f, 1.0f, 1.0f};
+    const float pc = std::clamp(cfg.print_correction, 0.0f, 1.0f);
+    if (!isMono && pc > 1e-5f) {
+        if (!cfg.is_telecine) {
+            for (int c = 0; c < 3; ++c) {
+                masking[c] = 1.0f + pc * (kLabScanReferenceBalance[c] - 1.0f);
+            }
+        } else {
+            // Telecine neutralPrintingBalance uses RA-4 paper dyes + telecine curve under D50
+            SampledCurve1D tcCurve{};
+            tcCurve.log_h.resize(129);
+            tcCurve.density.resize(129);
+            for (int i = 0; i <= 128; ++i) {
+                const float x = -3.0f + 6.0f * (static_cast<float>(i) / 128.0f);
+                tcCurve.log_h[i]   = x;
+                tcCurve.density[i] = evalTelecineCurveNetDensity(x);
+            }
+            const std::array<SampledCurve1D, 3> tcCurves = {tcCurve, tcCurve, tcCurve};
+            FilmMaterial proxyPaperMat{};
+            proxyPaperMat.polarity = FilmPolarity::Positive;
+            proxyPaperMat.layout   = DensityLayout::ColorCMY;
+            if (auto edge = pack.resolveReflectionPaper("ektacolor-edge")) {
+                auto pm = buildReflectionPaperMaterial(*edge, false);
+                if (pm) proxyPaperMat = *pm;
+            }
+            masking = computeNeutralPrintingBalance(
+                source_mat, opt_stock, proxyPaperMat, tcCurves, out.recv_sens,
+                out.lamp, illuminantDaylightNorm(5003.0f), {midPt, midPt, midPt},
+                cb, false, false, pc);
+        }
+    }
+
+    for (int c = 0; c < 3; ++c) {
+        const float sc = std::isfinite(cfg.timing_scale[c]) ? cfg.timing_scale[c] : 1.0f;
+        out.contrast_scale[c] = masking[c] * sc;
+        out.timing_offset[c]  = out.contrast_scale[c] * (static_cast<float>(-std::log10(std::max(midE[c], 1e-12))) + castOffset[c]);
+    }
+    return out;
+}
+
+PrintRenderResult OpticalPrintPipeline::renderScanPrintFast(const DevelopedFilm& source_film,
+                                                            const ScanPrintConfig& cfg,
+                                                            GpuTextureHandle out_display_tex,
+                                                            const OutputEffectsControls& effects,
+                                                            uint32_t full_w,
+                                                            uint32_t full_h,
+                                                            uint32_t roi_x,
+                                                            uint32_t roi_y,
+                                                            uint32_t dev_apron_x,
+                                                            uint32_t dev_apron_y)
+{
+    PrintRenderResult res{};
+    if (!source_film.density_tex.valid() || !source_film.material || !out_display_tex.valid()) return res;
+    if (!pso_print_expose_color_.valid() && !initPipelines(false)) return res;
+
+    GpuTextureHandle srcTex{source_film.density_tex.id};
+    TextureDesc srcDesc = device_.textureDesc(srcTex);
+    TextureDesc outDesc = device_.textureDesc(out_display_tex);
+    const bool isMonoR32F = (source_film.material->layout == DensityLayout::MonoSilver && srcDesc.format == PixelFormat::R32Float);
+    if (!isMonoR32F && (source_film.material->layout == DensityLayout::MonoSilver || srcDesc.format != PixelFormat::RGBA16Uint)) return res;
+    if (srcDesc.width == 0 || outDesc.width == 0) return res;
+    if (!effects.isActive()) {
+        if (srcDesc.width != outDesc.width || srcDesc.height != outDesc.height) return res;
+    } else {
+        if (dev_apron_x + outDesc.width > srcDesc.width || dev_apron_y + outDesc.height > srcDesc.height) return res;
+    }
+
+    auto optStock = pack_.resolveFilmStock(source_film.material->id, 0.0f);
+    ResolvedFilmStock calibStock{};
+    if (optStock && optStock->material) {
+        calibStock = *optStock;
+        // Preserve caller's actual DevelopedFilm material (e.g. pushed/pulled or scanned stock)
+        calibStock.material = std::const_pointer_cast<FilmMaterial>(source_film.material);
+    } else if (isMonoR32F) {
+        calibStock.id       = source_film.material->id;
+        calibStock.material = std::const_pointer_cast<FilmMaterial>(source_film.material);
+    } else if (auto refPortra = pack_.resolveFilmStock("portra400", 0.0f); refPortra && refPortra->material) {
+        calibStock = *refPortra;
+    } else {
+        return res;
+    }
+
+    auto setup = resolveScanPrintSetup(*source_film.material,
+                                       optStock ? &(*optStock) : nullptr,
+                                       pack_, cfg);
+
+    auto lutFilmToRecv = lut_cache_.getOrBuildFilmToReceiverLUT(*source_film.material,
+                                                                setup.recv_sens,
+                                                                setup.lamp,
+                                                                setup.timing_offset,
+                                                                cfg.callier_blend,
+                                                                nullptr,
+                                                                setup.contrast_scale);
+    if (!lutFilmToRecv.valid()) return res;
+    SpectralLUTCache::ScopedPin pin1(lut_cache_, lutFilmToRecv);
+
+    auto lutScanCalib = lut_cache_.getOrBuildScanCalibrationLUT(calibStock,
+                                                                cfg.is_telecine,
+                                                                cfg.lab_scan_look,
+                                                                cfg.callier_blend,
+                                                                cfg.match_working_white_balance);
+    if (!lutScanCalib.valid()) return res;
+    SpectralLUTCache::ScopedPin pin2(lut_cache_, lutScanCalib);
+
+    auto silverAttn = SpectralLUTCache::computeSilverReceiverAttenuation(*source_film.material,
+                                                                         setup.recv_sens,
+                                                                         setup.lamp,
+                                                                         cfg.callier_blend);
+    for (int i = 0; i < 3; ++i) silverAttn[i] *= setup.contrast_scale[i];
+
+    FusedPrintParamsGPU fp{};
+    fp.width              = outDesc.width;
+    fp.height             = outDesc.height;
+    fp.lut_dim            = 33u;
+    fp.curve_n            = 256u;
+    fp.logh_min           = setup.curve_lh_min;
+    fp.logh_max           = setup.curve_lh_max;
+    fp.enable_cholesky_gh = (cfg.enable_cholesky_gh && source_film.missing_grain_var.active) ? 1u : 0u;
+    fp.luma_corr_share    = source_film.missing_grain_var.luma_corr_share;
+    for (int i = 0; i < 3; ++i) {
+        fp.src_d_max[i]        = source_film.material->nominal_dmax[i];
+        fp.print_d_max[i]      = setup.curve_range;
+        fp.silver_recv_attn[i] = silverAttn[i];
+    }
+    // src_d_max.w = 1.0f signals direct linear-Rec.2020 3D LUT output in FusedPrintDisplay* / PrintDisplayToLinear!
+    fp.src_d_max[3] = 1.0f;
+    fp.silver_recv_attn[3] = 0.0f; // curve table is already centered on xMid (logH == 0 => mid-grey)
+    const float evLogH = cfg.exposure_ev * kLog10Of2;
+    for (int i = 0; i < 3; ++i) {
+        const float sh = std::isfinite(cfg.timing_shift[i]) ? cfg.timing_shift[i] : 0.0f;
+        fp.logh_shift[i] = sh + evLogH;
+    }
+    fp.logh_shift[3]    = 0.0f;
+    fp.viewing_flare[0] = 0.0f;
+    fp.viewing_flare[1] = std::clamp(cfg.shadow_detail, 0.0f, 1.0f);
+    fp.viewing_flare[2] = std::clamp(cfg.highlight_detail, 0.0f, 1.0f);
+    fp.viewing_flare[3] = 1.0f;
+    for (int i = 0; i < 16; ++i) {
+        fp.missing_var[i][0] = source_film.missing_grain_var.var_by_density[0][i];
+        fp.missing_var[i][1] = source_film.missing_grain_var.var_by_density[1][i];
+        fp.missing_var[i][2] = source_film.missing_grain_var.var_by_density[2][i];
+    }
+    fp.grade   = makeOutputGradeGPU(cfg.grade);
+    fp.display = makeDisplayParamsGPU(cfg.display, roi_x, roi_y);
+
+    double gpuMs = 0.0;
+    const BufferBinding hdBind = BufferBinding::inlineBytes(
+        setup.hd_table_256.data(), static_cast<uint32_t>(setup.hd_table_256.size() * sizeof(Float4)));
+
+    if (!effects.isActive()) {
+        std::string fsStem  = isMonoR32F ? "fused_print_display_mono_frag" : "fused_print_display_frag";
+        std::string fsEntry = isMonoR32F ? "fusedPrintDisplayMonoFrag"     : "fusedPrintDisplayFrag";
+        auto pso = getOrCreateRenderPipeline(fsStem, fsEntry, outDesc.format, false);
+        if (!pso.valid()) return res;
+        DispatchStats st{};
+        res.ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+            BufferBinding bufs[2] = {BufferBinding::inlineBytes(&fp, sizeof(fp)), hdBind};
+            TextureBinding texs[3] = {{srcTex}, {lutFilmToRecv}, {lutScanCalib}};
+            enc.drawFullscreenFragment(pso, out_display_tex, {bufs, texs, {}});
+        }, &st);
+        gpuMs = st.gpu_ms;
+    } else {
+        auto ubo = uploadPod(device_, fp, "FusedScanPrintUBO");
+        auto linPso = isMonoR32F ? pso_print_display_mono_linear_ : pso_print_display_linear_;
+        res.ok = runEffectsDelivery(
+            srcTex, out_display_tex, linPso,
+            [&](uint32_t w, uint32_t h) {
+                fp.width  = w;
+                fp.height = h;
+                device_.uploadBuffer(ubo, {reinterpret_cast<const uint8_t*>(&fp), sizeof(fp)});
+            },
+            [&](IGpuCommandEncoder& enc, GpuTextureHandle devIn, GpuTextureHandle linOut, uint32_t w, uint32_t h) {
+                BufferBinding bL[2] = {{ubo, 0}, hdBind};
+                TextureBinding tL[4] = {{devIn}, {lutFilmToRecv}, {lutScanCalib}, {linOut}};
+                enc.dispatchCompute(linPso, {bL, tL, {}}, w, h, 1, 16, 16, 1);
+            },
+            effects, cfg.display, full_w, full_h, roi_x, roi_y, dev_apron_x, dev_apron_y, gpuMs);
+        device_.destroyBuffer(ubo);
+    }
+
+    res.gpu_ms = gpuMs;
     return res;
 }
 

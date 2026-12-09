@@ -15,7 +15,8 @@ struct PrintToXYZBuildParams {
     float4 bradford_row0;           // Precomputed 3x3 Bradford adaptation matrix rows (identity if !adapt)
     float4 bradford_row1;
     float4 bradford_row2;
-    float4 base_and_lamp[81];       // x = D_base (or -log10(R_sub)), y = viewing_lamp, z = silver_dye, w = 0
+    float4 surface_glare_xyz;       // xyz = surface_reflectance * sum(view_lamp * cmf)
+    float4 base_and_lamp[81];       // x = D_base (or -log10(R_sub)), y = (1-glare)*viewing_lamp, z = silver_dye, w = 0
     float4 unit_dyes[81];           // xyz = unit_dyes[0..2](lambda)
     float4 cie_cmf[81];             // xyz = xBar, yBar, zBar
 };
@@ -48,7 +49,7 @@ void buildPrintToXYZLUT(uint3 tid : SV_DispatchThreadID)
         xyz += (bl.y * T) * gParams.cie_cmf[w].xyz;
     }
 
-    xyz *= gParams.norm_and_flare.x;
+    xyz = (xyz + gParams.surface_glare_xyz.xyz) * gParams.norm_and_flare.x;
     if (gParams.adapt_to_d65 != 0u) {
         xyz = float3(
             dot(gParams.bradford_row0.xyz, xyz),

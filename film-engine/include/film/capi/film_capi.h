@@ -66,7 +66,9 @@ typedef enum ff_medium_kind {
     FF_MEDIUM_DIGITAL_OUTPUT         = 1,
     FF_MEDIUM_TRANSMISSION_PRINT     = 2,
     FF_MEDIUM_REFLECTION_PAPER_COLOR = 3,
-    FF_MEDIUM_REFLECTION_PAPER_VC    = 4
+    FF_MEDIUM_REFLECTION_PAPER_VC    = 4,
+    FF_MEDIUM_LAB_SCAN               = 5,
+    FF_MEDIUM_TELECINE               = 6
 } ff_medium_kind_t;
 
 typedef enum ff_display_gamut {
@@ -274,6 +276,34 @@ typedef struct ff_graph_desc {
     float                 scene_vibrance;               /* [-1..1] pre-emulsion selective chroma boost */
     float                 grain_softness;               /* Optical scanner/enlarger PSF softness [0..3], default 1.0 */
     float                 grain_colour_scale;           /* Chromatic grain independence scale [0..1], default 1.0 (stock default) */
+    int32_t               printer_profile_enabled;      /* Non-zero => exact spectral PrinterProfile enlarger filtration */
+    float                 printer_magenta;              /* PrinterProfile synthetic M density [0..1.2], default 0.4 */
+    float                 printer_yellow;               /* PrinterProfile synthetic Y density [0..1.2], default 0.5 */
+    int32_t               paper_use_substrate;          /* Non-zero => include physical paper substrate reflectance (non-clean surface) */
+    float                 lab_scan_look;                /* Lab Scan Oklab minilab finish strength [0..1], default 1.0 */
+    float                 lab_scan_scale[3];            /* LabScanTiming per-record contrast scale, default {1,1,1} */
+    float                 lab_scan_shift[3];            /* LabScanTiming per-record log10 receiver shift, default {0,0,0} */
+    float                 scene_tone_key;               /* Stops pivot for pre-emulsion highlight/shadow masks (default 0) */
+    float                 digital_base_read;            /* >0 => stock green baseRead (d(0)-dMin) for Digital Reference */
+    float                 digital_auto_shift[3];        /* Optional host-metered Auto Levels log10 receiver shift */
+    int32_t               digital_has_external_auto;    /* Non-zero => use digital_auto_shift directly (skip density solver) */
+    float                 receiver_bands_nm[3];         /* Optional custom Digital Reference ReceiverBands peaks (nm; 0 = default) */
+    float                 display_shoulder_knee;        /* >0 and <1 => rational SDR display shoulder knee (e.g. 0.7 for slides) */
+
+    /* Extended FilmScanner nonlinear signed-lobe & calibrated scan reading controls */
+    const float*          scanner_custom_response_3x81; /* Optional 3*81 signed channel spectral response (NULL = preset) */
+    const float*          scanner_custom_unmix_3x3;     /* Optional 3*3 linear unmix matrix in caller units (NULL = unused) */
+    const float*          scanner_balance_lut_3x65;     /* Optional 3*65 curve-based exposure balance LUT (NULL = none) */
+    int32_t               scanner_force_linear;         /* Non-zero => linear 3x3 GPU unmix instead of 33^3 nonlinear LUT */
+    int32_t               scanner_uniform_separation;   /* Non-zero => uniform [0..1] blend; 0 => density-adaptive high-D reg */
+    float                 scanner_unmix_density_scale;  /* Scalar multiplier on unmixed density (default 1.0) */
+    float                 scanner_record_gains[3];      /* Per-record density gains (default [1, 1, 1]) */
+    float                 scanner_dye_peaks[3];         /* Caller->Vogel dye peak scale (default [1, 1, 1]) */
+    float                 scanner_balance_max_d;        /* Upper density bound of scanner_balance_lut_3x65 (default 4.0) */
+    int32_t               scanner_use_sample_bounds;    /* Non-zero => classify opaque holder vs bare light on GPU */
+    float                 scanner_min_sample_rgb[3];    /* Lower usable sample bound net of flare (default [0, 0, 0]) */
+    float                 scanner_max_sample_rgb[3];    /* Upper usable sample bound net of flare (default [1e30, 1e30, 1e30]) */
+    float                 scanner_opaque_density;       /* Opaque holder net density above base (default 4.0) */
 } ff_graph_desc_t;
 
 typedef struct ff_still_render_result {
@@ -385,6 +415,19 @@ typedef struct ff_stream_desc {
     int32_t               ofx_fit_gamut;                /* Non-zero => luminance-preserving gamut fit on OFX output */
     float                 grain_softness;               /* Optical scanner/enlarger PSF softness [0..3], default 1.0 */
     float                 grain_colour_scale;           /* Chromatic grain independence scale [0..1], default 1.0 (stock default) */
+    int32_t               printer_profile_enabled;      /* Non-zero => exact spectral PrinterProfile enlarger filtration */
+    float                 printer_magenta;              /* PrinterProfile synthetic M density [0..1.2], default 0.4 */
+    float                 printer_yellow;               /* PrinterProfile synthetic Y density [0..1.2], default 0.5 */
+    int32_t               paper_use_substrate;          /* Non-zero => include physical paper substrate reflectance (non-clean surface) */
+    float                 lab_scan_look;                /* Lab Scan Oklab minilab finish strength [0..1], default 1.0 */
+    float                 lab_scan_scale[3];            /* LabScanTiming per-record contrast scale, default {1,1,1} */
+    float                 lab_scan_shift[3];            /* LabScanTiming per-record log10 receiver shift, default {0,0,0} */
+    float                 scene_tone_key;               /* Stops pivot for pre-emulsion highlight/shadow masks (default 0) */
+    float                 digital_base_read;            /* >0 => stock green baseRead (d(0)-dMin) for Digital Reference */
+    float                 digital_auto_shift[3];        /* Optional host-metered Auto Levels log10 receiver shift */
+    int32_t               digital_has_external_auto;    /* Non-zero => use digital_auto_shift directly (skip density solver) */
+    float                 receiver_bands_nm[3];         /* Optional custom Digital Reference ReceiverBands peaks (nm; 0 = default) */
+    float                 display_shoulder_knee;        /* >0 and <1 => rational SDR display shoulder knee (e.g. 0.7 for slides) */
 } ff_stream_desc_t;
 
 typedef struct ff_stream_frame_result {
@@ -462,6 +505,14 @@ ff_status_t ff_still_render_external(ff_session_still_t session,
                                      const ff_roi_rect_t* optional_roi,
                                      const ff_external_gpu_surface_t* output_ext,
                                      ff_still_render_result_t* out_result);
+
+/* Exact FP64 signed-lobe nonlinear broadband unmix of a single net scan density triplet for stock_id.
+ * Writes canonical Vogel unit-peak analytical net dye densities into out_analytical_d[3]. */
+ff_status_t ff_scanner_unmix_point(ff_context_t ctx,
+                                   const char* stock_id,
+                                   const float response_3x81[243],
+                                   const float raw_net_d[3],
+                                   float out_analytical_d[3]);
 
 /* StreamSession (Zero-Alloc Real-Time Ring Buffers) */
 ff_status_t ff_session_stream_create(ff_context_t ctx, ff_session_stream_t* out_session);

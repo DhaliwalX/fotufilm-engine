@@ -67,6 +67,8 @@ bool toMediumKind(const ff_medium_kind_t& m, film::session::SessionMediumKind& o
         case FF_MEDIUM_TRANSMISSION_PRINT:     out = SessionMediumKind::TransmissionPrint;    return true;
         case FF_MEDIUM_REFLECTION_PAPER_COLOR: out = SessionMediumKind::ReflectionPaperColor; return true;
         case FF_MEDIUM_REFLECTION_PAPER_VC:    out = SessionMediumKind::ReflectionPaperVC;    return true;
+        case FF_MEDIUM_LAB_SCAN:               out = SessionMediumKind::LabScan;              return true;
+        case FF_MEDIUM_TELECINE:               out = SessionMediumKind::Telecine;             return true;
         default:                               return false;
     }
 }
@@ -183,7 +185,22 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
                     d.carrier_filing_depth_px, d.carrier_filing_cell_px,
                     d.scene_highlights, d.scene_shadows,
                     d.scene_saturation_offset, d.scene_vibrance,
-                    d.grain_softness, d.grain_colour_scale})) {
+                    d.grain_softness, d.grain_colour_scale,
+                    d.printer_magenta, d.printer_yellow,
+                    d.lab_scan_look,
+                    d.lab_scan_scale[0], d.lab_scan_scale[1], d.lab_scan_scale[2],
+                    d.lab_scan_shift[0], d.lab_scan_shift[1], d.lab_scan_shift[2],
+                    d.scene_tone_key, d.digital_base_read,
+                    d.digital_auto_shift[0], d.digital_auto_shift[1], d.digital_auto_shift[2],
+                    d.receiver_bands_nm[0], d.receiver_bands_nm[1], d.receiver_bands_nm[2],
+                    d.display_shoulder_knee,
+                    d.scanner_unmix_density_scale,
+                    d.scanner_record_gains[0], d.scanner_record_gains[1], d.scanner_record_gains[2],
+                    d.scanner_dye_peaks[0], d.scanner_dye_peaks[1], d.scanner_dye_peaks[2],
+                    d.scanner_balance_max_d,
+                    d.scanner_min_sample_rgb[0], d.scanner_min_sample_rgb[1], d.scanner_min_sample_rgb[2],
+                    d.scanner_max_sample_rgb[0], d.scanner_max_sample_rgb[1], d.scanner_max_sample_rgb[2],
+                    d.scanner_opaque_density})) {
         err = "ff_graph_desc_t contains non-finite float (NaN/Inf)";
         return false;
     }
@@ -305,6 +322,7 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
     g.simulate.scene_shadows               = d.scene_shadows;
     g.simulate.scene_saturation_offset     = d.scene_saturation_offset;
     g.simulate.scene_vibrance              = d.scene_vibrance;
+    g.simulate.scene_tone_key              = d.scene_tone_key;
 
     if (g.producer == film::session::ProducerKind::Scan) {
         if (d.scanner_tier < 1u || d.scanner_tier > 3u) { err = "scanner_tier must be 1..3"; return false; }
@@ -326,8 +344,57 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
     for (int c = 0; c < 3; ++c) {
         g.scanner.clear_base_rgb[c]  = (d.scanner_clear_base_rgb[c] > 0.0f) ? d.scanner_clear_base_rgb[c] : 1.0f;
         g.scanner.stray_light_rgb[c] = d.scanner_stray_light_rgb[c];
+        g.scanner.record_gains[c]    = (d.scanner_record_gains[c] > 0.0f) ? d.scanner_record_gains[c] : 1.0f;
+        g.scanner.dye_peaks_scale[c] = (d.scanner_dye_peaks[c] > 0.0f) ? d.scanner_dye_peaks[c] : 1.0f;
+        g.scanner.min_sample_rgb[c]  = d.scanner_min_sample_rgb[c];
+        g.scanner.max_sample_rgb[c]  = (d.scanner_max_sample_rgb[c] > 0.0f) ? d.scanner_max_sample_rgb[c] : 1e30f;
     }
-    g.scanner.color_separation = (d.scanner_color_separation > 0.0f) ? d.scanner_color_separation : 1.0f;
+    g.scanner.uniform_separation_blend = (d.scanner_uniform_separation != 0);
+    g.scanner.color_separation = g.scanner.uniform_separation_blend
+        ? std::clamp(d.scanner_color_separation, 0.0f, 1.0f)
+        : ((d.scanner_color_separation > 0.0f) ? std::clamp(d.scanner_color_separation, 0.0f, 1.0f) : 1.0f);
+    g.scanner.force_linear_unmix  = (d.scanner_force_linear != 0);
+    g.scanner.unmix_density_scale = (d.scanner_unmix_density_scale > 0.0f) ? d.scanner_unmix_density_scale : 1.0f;
+    g.scanner.use_sample_bounds   = (d.scanner_use_sample_bounds != 0);
+    g.scanner.opaque_density      = (d.scanner_opaque_density > 0.0f) ? d.scanner_opaque_density : 4.0f;
+    g.scanner.balance_max_d       = (d.scanner_balance_max_d > 0.0f) ? d.scanner_balance_max_d : 4.0f;
+
+    if (d.scanner_custom_response_3x81) {
+        for (int c = 0; c < 3; ++c) {
+            for (size_t i = 0; i < film::core::kSpectralBands; ++i) {
+                float v = d.scanner_custom_response_3x81[c * 81 + i];
+                if (!std::isfinite(v)) {
+                    err = "scanner_custom_response_3x81 contains non-finite float";
+                    return false;
+                }
+                g.scanner.custom_effective_response[c][i] = v;
+            }
+        }
+        g.scanner.use_custom_effective_response = true;
+    }
+    if (d.scanner_custom_unmix_3x3) {
+        for (int i = 0; i < 9; ++i) {
+            if (!std::isfinite(d.scanner_custom_unmix_3x3[i])) {
+                err = "scanner_custom_unmix_3x3 contains non-finite float";
+                return false;
+            }
+            g.scanner.custom_unmix_matrix[i] = d.scanner_custom_unmix_3x3[i];
+        }
+        g.scanner.use_custom_unmix_matrix = true;
+    }
+    if (d.scanner_balance_lut_3x65) {
+        for (int c = 0; c < 3; ++c) {
+            for (int i = 0; i < 65; ++i) {
+                float v = d.scanner_balance_lut_3x65[c * 65 + i];
+                if (!std::isfinite(v)) {
+                    err = "scanner_balance_lut_3x65 contains non-finite float";
+                    return false;
+                }
+                g.scanner.balance_lut[c][i] = v;
+            }
+        }
+        g.scanner.has_balance_lut = true;
+    }
 
     g.auto_expose = (d.auto_expose != 0);
 
@@ -342,6 +409,8 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
         }
     }
     g.transmission_print.print_exposure_ev = d.print_exposure_ev;
+    g.transmission_print.print_correction  = std::clamp(d.print_correction, 0.0f, 1.0f);
+    g.paper_color.print_correction         = std::clamp(d.print_correction, 0.0f, 1.0f);
     for (int c = 0; c < 3; ++c) {
         g.transmission_print.printer_lights_rgb[c] = d.printer_lights_rgb[c];
         g.paper_color.dichroic_cmy[c]              = d.dichroic_cmy[c];
@@ -369,20 +438,27 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
         g.transmission_print.viewing_kelvin         = std::clamp(d.print_viewing_kelvin, 1000.0f, 25000.0f);
     }
 
-    g.paper_color.exposure_ev       = d.print_exposure_ev;
-    g.paper_color.enlarger_kelvin   = effEnlarger;
-    g.paper_color.callier_blend     = effCallier;
-    g.paper_color.preflash_linear_h = effPreflash;
-    g.paper_color.viewing_flare     = effFlare;
-    g.paper_color.shadow_detail     = effShadowD;
-    g.paper_color.highlight_detail  = effHiD;
+    g.paper_color.exposure_ev         = d.print_exposure_ev;
+    g.paper_color.enlarger_kelvin     = effEnlarger;
+    g.paper_color.callier_blend       = effCallier;
+    g.paper_color.preflash_linear_h   = effPreflash;
+    g.paper_color.use_paper_substrate = (d.paper_use_substrate != 0) || (effFlare > 0.0f);
+    g.paper_color.surface_reflectance = effFlare;
+    g.paper_color.viewing_flare       = 0.0f;
+    g.paper_color.use_printer_profile = (d.printer_profile_enabled != 0);
+    g.paper_color.printer_magenta     = std::clamp(d.printer_magenta, 0.0f, 1.2f);
+    g.paper_color.printer_yellow      = std::clamp(d.printer_yellow,  0.0f, 1.2f);
+    g.paper_color.shadow_detail       = effShadowD;
+    g.paper_color.highlight_detail    = effHiD;
     if (d.print_viewing_kelvin > 0.0f) {
         g.paper_color.viewing_kelvin = std::clamp(d.print_viewing_kelvin, 1000.0f, 25000.0f);
     }
 
-    g.paper_vc.viewing_flare    = effFlare;
-    g.paper_vc.shadow_detail    = effShadowD;
-    g.paper_vc.highlight_detail = effHiD;
+    g.paper_vc.use_paper_substrate = (d.paper_use_substrate != 0) || (effFlare > 0.0f);
+    g.paper_vc.surface_reflectance = effFlare;
+    g.paper_vc.viewing_flare       = 0.0f;
+    g.paper_vc.shadow_detail       = effShadowD;
+    g.paper_vc.highlight_detail    = effHiD;
     if (d.print_viewing_kelvin > 0.0f) {
         g.paper_vc.viewing_kelvin = std::clamp(d.print_viewing_kelvin, 1000.0f, 25000.0f);
     }
@@ -412,6 +488,21 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
     g.digital_output.callier_blend         = effCallier;
     g.digital_output.shadow_detail         = effShadowD;
     g.digital_output.highlight_detail      = effHiD;
+    g.digital_output.base_read             = d.digital_base_read;
+    g.digital_output.auto_shift_logh       = {d.digital_auto_shift[0], d.digital_auto_shift[1], d.digital_auto_shift[2]};
+    g.digital_output.has_external_auto_shift = (d.digital_has_external_auto != 0);
+    g.digital_output.receiver_bands_nm     = {d.receiver_bands_nm[0], d.receiver_bands_nm[1], d.receiver_bands_nm[2]};
+    g.display.shoulder_knee                = std::clamp(d.display_shoulder_knee, 0.0f, 1.0f);
+
+    g.scan_print.is_telecine      = (g.medium == film::session::SessionMediumKind::Telecine);
+    g.scan_print.lab_scan_look    = std::clamp(d.lab_scan_look, 0.0f, 1.0f);
+    g.scan_print.print_correction = std::clamp(d.print_correction, 0.0f, 1.0f);
+    g.scan_print.timing_scale     = {d.lab_scan_scale[0], d.lab_scan_scale[1], d.lab_scan_scale[2]};
+    g.scan_print.timing_shift     = {d.lab_scan_shift[0], d.lab_scan_shift[1], d.lab_scan_shift[2]};
+    g.scan_print.exposure_ev      = (g.medium == film::session::SessionMediumKind::Telecine) ? d.print_exposure_ev : 0.0f;
+    g.scan_print.callier_blend    = effCallier;
+    g.scan_print.shadow_detail    = effShadowD;
+    g.scan_print.highlight_detail = effHiD;
 
     g.direct_view.exposure_gain_ev = d.print_exposure_ev;
     g.direct_view.viewing_flare    = effFlare;
@@ -424,10 +515,11 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
     if (d.negative_viewing_mode == 1u) {
         g.direct_view.normalize_to_clear_base = false;
         g.direct_view.adapt_to_midgrey        = false;
-        if (d.print_viewing_kelvin <= 0.0f) g.direct_view.backlight_kelvin = 5000.0f;
+        g.direct_view.negative_viewing_mode   = 1u;
     } else if (d.negative_viewing_mode == 2u) {
         g.direct_view.normalize_to_clear_base = true;
         g.direct_view.adapt_to_midgrey        = false;
+        g.direct_view.negative_viewing_mode   = 2u;
     } else if (digitalStyle == film::graph::DigitalReferenceStyle::ReferenceExposure) {
         g.direct_view.normalize_to_clear_base = false;
         g.direct_view.adapt_to_midgrey        = true;
@@ -527,7 +619,15 @@ bool translateStream(const ff_stream_desc_t& d, film::session::StreamConfig& sc,
                     d.carrier_filing_depth_px, d.carrier_filing_cell_px,
                     d.scene_highlights, d.scene_shadows,
                     d.scene_saturation_offset, d.scene_vibrance,
-                    d.grain_softness, d.grain_colour_scale})) {
+                    d.grain_softness, d.grain_colour_scale,
+                    d.printer_magenta, d.printer_yellow,
+                    d.lab_scan_look,
+                    d.lab_scan_scale[0], d.lab_scan_scale[1], d.lab_scan_scale[2],
+                    d.lab_scan_shift[0], d.lab_scan_shift[1], d.lab_scan_shift[2],
+                    d.scene_tone_key, d.digital_base_read,
+                    d.digital_auto_shift[0], d.digital_auto_shift[1], d.digital_auto_shift[2],
+                    d.receiver_bands_nm[0], d.receiver_bands_nm[1], d.receiver_bands_nm[2],
+                    d.display_shoulder_knee})) {
         err = "ff_stream_desc_t contains non-finite float (NaN/Inf)";
         return false;
     }
@@ -598,7 +698,9 @@ bool translateStream(const ff_stream_desc_t& d, film::session::StreamConfig& sc,
     sc.simulate.scene_shadows               = d.scene_shadows;
     sc.simulate.scene_saturation_offset     = d.scene_saturation_offset;
     sc.simulate.scene_vibrance              = d.scene_vibrance;
+    sc.simulate.scene_tone_key              = d.scene_tone_key;
     sc.display.dither_bits                  = d.display_dither_bits;
+    sc.display.shoulder_knee                = std::clamp(d.display_shoulder_knee, 0.0f, 1.0f);
 
     if (d.print_id && d.print_id[0] != '\0') {
         if (sc.medium == film::session::SessionMediumKind::TransmissionPrint) {
@@ -608,6 +710,8 @@ bool translateStream(const ff_stream_desc_t& d, film::session::StreamConfig& sc,
         }
     }
     sc.transmission_print.print_exposure_ev = d.print_exposure_ev;
+    sc.transmission_print.print_correction  = std::clamp(d.print_correction, 0.0f, 1.0f);
+    sc.paper_color.print_correction         = std::clamp(d.print_correction, 0.0f, 1.0f);
     for (int c = 0; c < 3; ++c) {
         sc.transmission_print.printer_lights_rgb[c] = d.printer_lights_rgb[c];
         sc.paper_color.dichroic_cmy[c]              = d.dichroic_cmy[c];
@@ -635,13 +739,18 @@ bool translateStream(const ff_stream_desc_t& d, film::session::StreamConfig& sc,
         sc.transmission_print.viewing_kelvin         = std::clamp(d.print_viewing_kelvin, 1000.0f, 25000.0f);
     }
 
-    sc.paper_color.exposure_ev       = d.print_exposure_ev;
-    sc.paper_color.enlarger_kelvin   = sEnlarger;
-    sc.paper_color.callier_blend     = sCallier;
-    sc.paper_color.preflash_linear_h = sPreflash;
-    sc.paper_color.viewing_flare     = sFlare;
-    sc.paper_color.shadow_detail     = sShadowD;
-    sc.paper_color.highlight_detail  = sHiD;
+    sc.paper_color.exposure_ev         = d.print_exposure_ev;
+    sc.paper_color.enlarger_kelvin     = sEnlarger;
+    sc.paper_color.callier_blend       = sCallier;
+    sc.paper_color.preflash_linear_h   = sPreflash;
+    sc.paper_color.use_paper_substrate = (d.paper_use_substrate != 0) || (sFlare > 0.0f);
+    sc.paper_color.surface_reflectance = sFlare;
+    sc.paper_color.viewing_flare       = 0.0f;
+    sc.paper_color.use_printer_profile = (d.printer_profile_enabled != 0);
+    sc.paper_color.printer_magenta     = std::clamp(d.printer_magenta, 0.0f, 1.2f);
+    sc.paper_color.printer_yellow      = std::clamp(d.printer_yellow,  0.0f, 1.2f);
+    sc.paper_color.shadow_detail       = sShadowD;
+    sc.paper_color.highlight_detail    = sHiD;
     if (d.print_viewing_kelvin > 0.0f) {
         sc.paper_color.viewing_kelvin = std::clamp(d.print_viewing_kelvin, 1000.0f, 25000.0f);
     }
@@ -657,10 +766,11 @@ bool translateStream(const ff_stream_desc_t& d, film::session::StreamConfig& sc,
     if (d.negative_viewing_mode == 1u) {
         sc.direct_view.normalize_to_clear_base = false;
         sc.direct_view.adapt_to_midgrey        = false;
-        if (d.print_viewing_kelvin <= 0.0f) sc.direct_view.backlight_kelvin = 5000.0f;
+        sc.direct_view.negative_viewing_mode   = 1u;
     } else if (d.negative_viewing_mode == 2u) {
         sc.direct_view.normalize_to_clear_base = true;
         sc.direct_view.adapt_to_midgrey        = false;
+        sc.direct_view.negative_viewing_mode   = 2u;
     } else if (streamDigitalStyle == film::graph::DigitalReferenceStyle::ReferenceExposure) {
         sc.direct_view.normalize_to_clear_base = false;
         sc.direct_view.adapt_to_midgrey        = true;
@@ -681,6 +791,20 @@ bool translateStream(const ff_stream_desc_t& d, film::session::StreamConfig& sc,
     sc.digital_output.callier_blend    = sCallier;
     sc.digital_output.shadow_detail    = sShadowD;
     sc.digital_output.highlight_detail = sHiD;
+    sc.digital_output.base_read        = d.digital_base_read;
+    sc.digital_output.auto_shift_logh  = {d.digital_auto_shift[0], d.digital_auto_shift[1], d.digital_auto_shift[2]};
+    sc.digital_output.has_external_auto_shift = (d.digital_has_external_auto != 0);
+    sc.digital_output.receiver_bands_nm = {d.receiver_bands_nm[0], d.receiver_bands_nm[1], d.receiver_bands_nm[2]};
+
+    sc.scan_print.is_telecine      = (sc.medium == film::session::SessionMediumKind::Telecine);
+    sc.scan_print.lab_scan_look    = std::clamp(d.lab_scan_look, 0.0f, 1.0f);
+    sc.scan_print.print_correction = std::clamp(d.print_correction, 0.0f, 1.0f);
+    sc.scan_print.timing_scale     = {d.lab_scan_scale[0], d.lab_scan_scale[1], d.lab_scan_scale[2]};
+    sc.scan_print.timing_shift     = {d.lab_scan_shift[0], d.lab_scan_shift[1], d.lab_scan_shift[2]};
+    sc.scan_print.exposure_ev      = (sc.medium == film::session::SessionMediumKind::Telecine) ? d.print_exposure_ev : 0.0f;
+    sc.scan_print.callier_blend    = sCallier;
+    sc.scan_print.shadow_detail    = sShadowD;
+    sc.scan_print.highlight_detail = sHiD;
     sc.digital_output.paper_grade      = (streamDigitalStyle == film::graph::DigitalReferenceStyle::Legacy)
         ? ((d.digital_paper_grade > 0.0f) ? d.digital_paper_grade : 1.0f)
         : std::clamp(d.digital_paper_grade, 0.0f, 5.0f);
@@ -914,6 +1038,24 @@ void ff_graph_desc_init_default(ff_graph_desc_t* desc) {
     desc->carrier_filing_cell_px      = 1.0f;
     desc->grain_softness              = 1.0f;
     desc->grain_colour_scale          = 1.0f;
+    desc->printer_magenta             = 0.4f;
+    desc->printer_yellow              = 0.5f;
+    desc->lab_scan_look               = 1.0f;
+    desc->lab_scan_scale[0]           = 1.0f;
+    desc->lab_scan_scale[1]           = 1.0f;
+    desc->lab_scan_scale[2]           = 1.0f;
+    desc->scanner_unmix_density_scale = 1.0f;
+    desc->scanner_record_gains[0]     = 1.0f;
+    desc->scanner_record_gains[1]     = 1.0f;
+    desc->scanner_record_gains[2]     = 1.0f;
+    desc->scanner_dye_peaks[0]        = 1.0f;
+    desc->scanner_dye_peaks[1]        = 1.0f;
+    desc->scanner_dye_peaks[2]        = 1.0f;
+    desc->scanner_balance_max_d       = 4.0f;
+    desc->scanner_max_sample_rgb[0]   = 1e30f;
+    desc->scanner_max_sample_rgb[1]   = 1e30f;
+    desc->scanner_max_sample_rgb[2]   = 1e30f;
+    desc->scanner_opaque_density      = 4.0f;
 }
 
 void ff_stream_desc_init_default(ff_stream_desc_t* desc) {
@@ -966,6 +1108,12 @@ void ff_stream_desc_init_default(ff_stream_desc_t* desc) {
     desc->carrier_filing_cell_px      = 1.0f;
     desc->grain_softness              = 1.0f;
     desc->grain_colour_scale          = 1.0f;
+    desc->printer_magenta             = 0.4f;
+    desc->printer_yellow              = 0.5f;
+    desc->lab_scan_look               = 1.0f;
+    desc->lab_scan_scale[0]           = 1.0f;
+    desc->lab_scan_scale[1]           = 1.0f;
+    desc->lab_scan_scale[2]           = 1.0f;
 }
 
 ff_status_t ff_context_create_metal(const ff_context_desc_t* desc,
@@ -1622,6 +1770,44 @@ ff_status_t ff_stream_render_metal_buffers(ff_session_stream_t session,
         return setError(FF_ERR_INTERNAL, e.what());
     } catch (...) {
         return setError(FF_ERR_INTERNAL, "Exception in ff_stream_render_metal_buffers");
+    }
+}
+
+ff_status_t ff_scanner_unmix_point(ff_context_t ctx,
+                                   const char* stock_id,
+                                   const float response_3x81[243],
+                                   const float raw_net_d[3],
+                                   float out_analytical_d[3])
+{
+    if (!ctx || !ctx->pack_state || !ctx->pack_state->render_ctx || !stock_id || !response_3x81 || !raw_net_d || !out_analytical_d) {
+        return setError(FF_ERR_INVALID_ARG, "ff_scanner_unmix_point: invalid arg");
+    }
+    try {
+        auto stockOpt = ctx->pack_state->render_ctx->pack().resolveFilmStock(stock_id);
+        if (!stockOpt || !stockOpt->material) {
+            return setError(FF_ERR_NOT_READY, "ff_scanner_unmix_point: stock not found");
+        }
+        std::array<film::core::Spectrum81, 3> resp{};
+        for (int c = 0; c < 3; ++c) {
+            for (size_t i = 0; i < film::core::kSpectralBands; ++i) {
+                float v = response_3x81[c * 81 + i];
+                if (!std::isfinite(v)) return setError(FF_ERR_INVALID_ARG, "ff_scanner_unmix_point: non-finite response");
+                resp[c][i] = v;
+            }
+        }
+        if (!std::isfinite(raw_net_d[0]) || !std::isfinite(raw_net_d[1]) || !std::isfinite(raw_net_d[2])) {
+            return setError(FF_ERR_INVALID_ARG, "ff_scanner_unmix_point: non-finite density");
+        }
+        auto res = film::scanner::FilmScanner::unmixSignedNetDensity(
+            *stockOpt->material, resp, {raw_net_d[0], raw_net_d[1], raw_net_d[2]});
+        out_analytical_d[0] = res[0];
+        out_analytical_d[1] = res[1];
+        out_analytical_d[2] = res[2];
+        return FF_OK;
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Exception in ff_scanner_unmix_point");
     }
 }
 

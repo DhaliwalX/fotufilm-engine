@@ -123,7 +123,55 @@ const SLOT = {
   SCENE_VIBRANCE: 103,
   VC_MAGENTA: 104,
   VC_YELLOW: 105,
-  COUNT: 106,
+  PRINTER_PROFILE_ENABLED: 106,
+  PRINTER_MAGENTA: 107,
+  PRINTER_YELLOW: 108,
+  PAPER_USE_SUBSTRATE: 109,
+  LAB_SCAN_LOOK: 110,
+  LAB_SCAN_SCALE_R: 111,
+  LAB_SCAN_SCALE_G: 112,
+  LAB_SCAN_SCALE_B: 113,
+  LAB_SCAN_SHIFT_R: 114,
+  LAB_SCAN_SHIFT_G: 115,
+  LAB_SCAN_SHIFT_B: 116,
+  RECEIVER_BANDS_R: 117,
+  RECEIVER_BANDS_G: 118,
+  RECEIVER_BANDS_B: 119,
+  DISPLAY_SHOULDER_KNEE: 120,
+  PRODUCER: 121,
+  SCANNER_TIER: 122,
+  SCANNER_ANCHOR_MODE: 123,
+  SCANNER_CLEAR_R: 124,
+  SCANNER_CLEAR_G: 125,
+  SCANNER_CLEAR_B: 126,
+  SCANNER_FLARE_R: 127,
+  SCANNER_FLARE_G: 128,
+  SCANNER_FLARE_B: 129,
+  SCANNER_SEPARATION: 130,
+  SCANNER_FORCE_LINEAR: 131,
+  SCANNER_UNIFORM_SEP: 132,
+  SCANNER_UNMIX_SCALE: 133,
+  SCANNER_GAINS_R: 134,
+  SCANNER_GAINS_G: 135,
+  SCANNER_GAINS_B: 136,
+  SCANNER_PEAKS_R: 137,
+  SCANNER_PEAKS_G: 138,
+  SCANNER_PEAKS_B: 139,
+  SCANNER_BALANCE_MAX_D: 140,
+  SCANNER_USE_BOUNDS: 141,
+  SCANNER_MIN_R: 142,
+  SCANNER_MIN_G: 143,
+  SCANNER_MIN_B: 144,
+  SCANNER_MAX_R: 145,
+  SCANNER_MAX_G: 146,
+  SCANNER_MAX_B: 147,
+  SCANNER_OPAQUE_D: 148,
+  DIGITAL_BASE_READ: 149,
+  DIGITAL_AUTO_SHIFT_R: 150,
+  DIGITAL_AUTO_SHIFT_G: 151,
+  DIGITAL_AUTO_SHIFT_B: 152,
+  DIGITAL_HAS_EXT_AUTO: 153,
+  COUNT: 154,
 };
 
 const MEDIUM_DIRECT = 0;
@@ -131,6 +179,8 @@ const MEDIUM_DIGITAL = 1;
 const MEDIUM_PRINT = 2;
 const MEDIUM_PAPER_COLOR = 3;
 const MEDIUM_PAPER_VC = 4;
+const MEDIUM_LAB_SCAN = 5;
+const MEDIUM_TELECINE = 6;
 
 const CINE_NEGATIVES = new Set([
   "vision500t",
@@ -171,9 +221,69 @@ function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+const SRGB_SLOPE_AT_WHITE = 1.055 / 2.4;
+const P3_TO_SRGB = [
+  1.2249401, -0.2249404, 0.0,
+  -0.0420569, 1.0420571, 0.0,
+  -0.0196376, -0.0786361, 1.0982735,
+];
+
 function linearToSrgb(v) {
   const c = clamp(v, 0, 1);
   return c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+}
+
+function gradingEncode(linear) {
+  if (linear <= 0.0031308) return linear * 12.92;
+  if (linear >= 1) return 1 + (linear - 1) * SRGB_SLOPE_AT_WHITE;
+  return 1.055 * Math.pow(linear, 1 / 2.4) - 0.055;
+}
+
+function gradingDecode(coded) {
+  if (coded <= 0.04045) return coded / 12.92;
+  if (coded >= 1) return 1 + (coded - 1) / SRGB_SLOPE_AT_WHITE;
+  return Math.pow((coded + 0.055) / 1.055, 2.4);
+}
+
+function ease01(t) {
+  const x = clamp(t, 0, 1);
+  return x * x * (3 - 2 * x);
+}
+
+// Exact mirror of PrintFinish.swift on display-linear Display P3.
+function applyPrintFinishP3(r, g, b, gains, highlights, shadows, saturation, vibrance) {
+  let lr = r * gains[0];
+  let lg = g * gains[1];
+  let lb = b * gains[2];
+  const y = 0.2289746 * lr + 0.6917385 * lg + 0.0792869 * lb;
+  if (y > 1e-6) {
+    const stops = Math.log2(y / 0.18);
+    const moved =
+      highlights * 0.75 * ease01(stops / 3.0) +
+      shadows * 0.75 * ease01(-stops / 4.0);
+    const mult = Math.pow(2, moved);
+    lr *= mult;
+    lg *= mult;
+    lb *= mult;
+  }
+  const luma = 0.2289746 * lr + 0.6917385 * lg + 0.0792869 * lb;
+  const peak = Math.max(lr, lg, lb);
+  const valley = Math.min(lr, lg, lb);
+  const colourfulness = clamp((peak - valley) / Math.max(peak, 1e-6), 0, 1);
+  const chroma = saturation * (1 + vibrance * (1 - colourfulness));
+  return [
+    luma + chroma * (lr - luma),
+    luma + chroma * (lg - luma),
+    luma + chroma * (lb - luma),
+  ];
+}
+
+// Exact mirror of ColorGrade.swift:apply on display-linear Display P3.
+function applyColorGradeChannel(v, lift, gain, invGamma, encoded) {
+  const working = encoded ? gradingEncode(v) : v;
+  const lifted = working * (gain - lift) + lift;
+  const graded = invGamma === 1 ? lifted : Math.pow(Math.max(lifted, 0), invGamma);
+  return encoded ? gradingDecode(graded) : graded;
 }
 
 function lensFilterGains(filters, metering) {
@@ -467,6 +577,41 @@ export class VogelWebGpuDeveloper {
     return this._withCString(id, (p) => this.mod._vogel_has_vc_paper(this.handle, p) !== 0);
   }
 
+  unmixPoint(stockId, resp243, rawNeutral3) {
+    this._checkDeviceHealth();
+    if (!stockId || !Array.isArray(resp243) || resp243.length !== 243 ||
+        !Array.isArray(rawNeutral3) || rawNeutral3.length !== 3) {
+      return null;
+    }
+    const respPtr = this.mod._malloc(243 * 4);
+    const rawPtr = this.mod._malloc(3 * 4);
+    const outPtr = this.mod._malloc(3 * 4);
+    if (!respPtr || !rawPtr || !outPtr) {
+      if (respPtr) this.mod._free(respPtr);
+      if (rawPtr) this.mod._free(rawPtr);
+      if (outPtr) this.mod._free(outPtr);
+      throw new Error("Vogel WebGPU: WASM out of memory for scanner unmix point");
+    }
+    try {
+      this.mod.HEAPF32.set(resp243, respPtr >> 2);
+      this.mod.HEAPF32.set(rawNeutral3, rawPtr >> 2);
+      const ok = this._withCString(stockId, (sPtr) =>
+        this.mod._vogel_scanner_unmix_point(this.handle, sPtr, respPtr, rawPtr, outPtr),
+      );
+      if (!ok) return null;
+      const base = outPtr >> 2;
+      return [
+        this.mod.HEAPF32[base + 0],
+        this.mod.HEAPF32[base + 1],
+        this.mod.HEAPF32[base + 2],
+      ];
+    } finally {
+      this.mod._free(respPtr);
+      this.mod._free(rawPtr);
+      this.mod._free(outPtr);
+    }
+  }
+
   _resolveMedium(stock, mediumId) {
     if (mediumId === "negative") return { kind: MEDIUM_DIRECT, id: "" };
 
@@ -495,7 +640,15 @@ export class VogelWebGpuDeveloper {
       return { kind: MEDIUM_DIGITAL, id: "" };
     }
 
-    if (mediumId === "screen" || mediumId === "lab-scan" || mediumId === "telecine" || mediumId === "cineon-log") {
+    if (mediumId === "lab-scan") {
+      return stock.polarity === 1 ? { kind: MEDIUM_DIRECT, id: "" } : { kind: MEDIUM_LAB_SCAN, id: "" };
+    }
+
+    if (mediumId === "telecine") {
+      return stock.polarity === 1 ? { kind: MEDIUM_DIRECT, id: "" } : { kind: MEDIUM_TELECINE, id: "" };
+    }
+
+    if (mediumId === "screen" || mediumId === "cineon-log") {
       return stock.polarity === 1 ? { kind: MEDIUM_DIRECT, id: "" } : { kind: MEDIUM_DIGITAL, id: "" };
     }
 
@@ -585,16 +738,18 @@ export class VogelWebGpuDeveloper {
       return this._developNoFilm(source, controls, output, region);
     }
 
+    const scanPlan = controls.negativeVogel || null;
     const stock = this._queryStock(stockId);
     if (!stock) {
       throw new Error(
         `Vogel WebGPU: film stock '${stockId}' is not present in AssetPack (no fallback to CPU).`,
       );
     }
-    const medium = this._resolveMedium(stock, mediumId);
+    const effectiveMediumId = scanPlan ? scanPlan.paper : mediumId;
+    const medium = this._resolveMedium(stock, effectiveMediumId);
 
     const t0 = performance.now();
-    report("Developing on Vogel WebGPU");
+    report(scanPlan ? "Printing scanned negative on Vogel WebGPU" : "Developing on Vogel WebGPU");
 
     const fullW = source.width;
     const fullH = source.height;
@@ -636,7 +791,7 @@ export class VogelWebGpuDeveloper {
     }
 
     const isMono = stock.is_mono;
-    const isCineonLog = mediumId === "cineon-log" && stock.polarity === 0;
+    const isCineonLog = effectiveMediumId === "cineon-log" && stock.polarity === 0;
     const profile = controls.profile || {};
     const pushStops = Number.isFinite(profile.push) ? profile.push : (controls.push ?? 0);
     const expiredYears = clamp(profile.expired ?? controls.expired ?? 0, 0, 100);
@@ -789,23 +944,17 @@ export class VogelWebGpuDeveloper {
       profile.screenMagenta ?? controls.screenMagenta ?? controls.screenCMY?.[1] ?? 0,
       profile.screenYellow ?? controls.screenYellow ?? controls.screenCMY?.[2] ?? 0,
     ];
-    let shadowDetail = clamp(Number(profile.shadowDetail ?? controls.shadowDetail ?? 0), 0, 1);
-    let highlightDetail = clamp(Number(profile.highlightDetail ?? controls.highlightDetail ?? 0), 0, 1);
-    let labContrastDelta = 0;
-    let labSatDelta = 0;
-    if (mediumId === "lab-scan") {
-      const dodging = clamp(Number(profile.labScanDodging ?? controls.labScanDodging ?? 1.0), 0, 2);
-      const look = clamp(Number(profile.labScanLook ?? controls.labScanLook ?? 1.0), 0, 1);
-      shadowDetail = clamp(shadowDetail + (dodging - 1.0) * 0.25, 0, 1);
-      highlightDetail = clamp(highlightDetail + (dodging - 1.0) * 0.15, 0, 1);
-      labContrastDelta = (look - 1.0) * 0.14;
-      if (!isMono) labSatDelta = (look - 1.0) * 0.12;
-    }
+    const shadowDetail = clamp(Number(profile.shadowDetail ?? controls.shadowDetail ?? 0), 0, 1);
+    const highlightDetail = clamp(Number(profile.highlightDetail ?? controls.highlightDetail ?? 0), 0, 1);
+    const labScanLook = medium.kind === MEDIUM_LAB_SCAN
+      ? clamp(Number(profile.labScanLook ?? controls.labScanLook ?? 1.0), 0, 1)
+      : 1.0;
 
     const isEnlarged = medium.kind === MEDIUM_PAPER_COLOR || medium.kind === MEDIUM_PAPER_VC;
     const surfaceReflMap = { clean: 0, glossy: 0.004, lustre: 0.010, matte: 0.022 };
     const printSurface = profile.printSurface ?? controls.printSurface ?? "clean";
     const viewingFlare = isEnlarged ? (surfaceReflMap[printSurface] ?? 0) : 0;
+    const paperUseSubstrate = isEnlarged && printSurface !== "clean" ? 1 : 0;
     const callierBlend =
       isEnlarged && (profile.enlarger === "condenser" || controls.enlarger === "condenser")
         ? 1.0
@@ -821,14 +970,19 @@ export class VogelWebGpuDeveloper {
       clamp(Number(profile.printerGreen ?? controls.printerGreen ?? 25), 1, 50),
       clamp(Number(profile.printerBlue ?? controls.printerBlue ?? 25), 1, 50),
     ];
-    let effectiveCMY = medium.kind === MEDIUM_DIGITAL ? screenCMY : [0, 0, 0];
+    const effectiveCMY = medium.kind === MEDIUM_DIGITAL ? screenCMY : [0, 0, 0];
     let vcMagenta = 0;
     let vcYellow = 0;
+    let printerProfileEnabled = 0;
+    let printerMagenta = 0.4;
+    let printerYellow = 0.5;
     if (printerEnabled) {
       const pM = Number(profile.printerMagenta ?? controls.printerMagenta ?? 0.4);
       const pY = Number(profile.printerYellow ?? controls.printerYellow ?? 0.5);
       if (medium.kind === MEDIUM_PAPER_COLOR) {
-        effectiveCMY = [0, (pM - 0.4) / 0.003, (pY - 0.5) / 0.003];
+        printerProfileEnabled = 1;
+        printerMagenta = Number.isFinite(pM) ? clamp(pM, 0, 1.2) : 0.4;
+        printerYellow = Number.isFinite(pY) ? clamp(pY, 0, 1.2) : 0.5;
       } else if (medium.kind === MEDIUM_PAPER_VC) {
         vcMagenta = Number.isFinite(pM) ? clamp(pM, 0, 1.2) : 0;
         vcYellow = Number.isFinite(pY) ? clamp(pY, 0, 1.2) : 0;
@@ -872,8 +1026,7 @@ export class VogelWebGpuDeveloper {
     const gradeMode = hasColorGrade
       ? (controls.gradeSpace === true || controls.gradeSpace === "encoded" ? 2 : 1)
       : 0;
-    const enableOutputGrade =
-      !isCineonLog && (hasColorGrade || Math.abs(labContrastDelta) > 1e-4 || Math.abs(labSatDelta) > 1e-4);
+    const enableOutputGrade = !isCineonLog && hasColorGrade;
 
     // Pack flat double slots -> C++ ff_graph_desc_t
     const slots = new Float64Array(SLOT.COUNT);
@@ -896,8 +1049,8 @@ export class VogelWebGpuDeveloper {
     slots[SLOT.DIGITAL_PAPER_GRADE] = rawGrade;
     slots[SLOT.AUTO_EXPOSE] = digitalStyleCode === 3 ? 1 : 0;
     slots[SLOT.ENABLE_OUTPUT_GRADE] = enableOutputGrade ? 1 : 0;
-    slots[SLOT.GRADE_CONTRAST] = labContrastDelta;
-    slots[SLOT.GRADE_SATURATION] = labSatDelta;
+    slots[SLOT.GRADE_CONTRAST] = 0;
+    slots[SLOT.GRADE_SATURATION] = 0;
     slots[SLOT.DISPLAY_GAMUT] = isCineonLog ? 2 : output.colorSpace === "display-p3" ? 1 : 0;
     slots[SLOT.DISPLAY_TRANSFER] = isCineonLog ? 1 : 0; // Linear for Cineon Log, sRGB otherwise
     slots[SLOT.DISPLAY_DITHER_BITS] = 0;
@@ -983,6 +1136,175 @@ export class VogelWebGpuDeveloper {
     slots[SLOT.SCENE_VIBRANCE] = clamp(Number.isFinite(controls.vibrance) ? controls.vibrance : 0, -1, 1);
     slots[SLOT.VC_MAGENTA] = vcMagenta;
     slots[SLOT.VC_YELLOW] = vcYellow;
+    slots[SLOT.PRINTER_PROFILE_ENABLED] = printerProfileEnabled;
+    slots[SLOT.PRINTER_MAGENTA] = printerMagenta;
+    slots[SLOT.PRINTER_YELLOW] = printerYellow;
+    slots[SLOT.PAPER_USE_SUBSTRATE] = paperUseSubstrate;
+    slots[SLOT.LAB_SCAN_LOOK] = labScanLook;
+    slots[SLOT.LAB_SCAN_SCALE_R] = 1.0;
+    slots[SLOT.LAB_SCAN_SCALE_G] = 1.0;
+    slots[SLOT.LAB_SCAN_SCALE_B] = 1.0;
+    slots[SLOT.LAB_SCAN_SHIFT_R] = 0.0;
+    slots[SLOT.LAB_SCAN_SHIFT_G] = 0.0;
+    slots[SLOT.LAB_SCAN_SHIFT_B] = 0.0;
+    slots[SLOT.RECEIVER_BANDS_R] = 0.0;
+    slots[SLOT.RECEIVER_BANDS_G] = 0.0;
+    slots[SLOT.RECEIVER_BANDS_B] = 0.0;
+    slots[SLOT.DISPLAY_SHOULDER_KNEE] = (!isCineonLog && stock.polarity === 1 && mediumId !== "negative") ? 0.7 : 0.0;
+
+    const bitDepth = output.bitDepth === 16 ? 16 : 8;
+    const isP3 = output.colorSpace === "display-p3";
+
+    // Scanned-negative overrides from single-source WebNegativeVogelRequest plan
+    let hasPrintFinish = false;
+    let pfGains = [1, 1, 1];
+    let pfHighlights = 0;
+    let pfShadows = 0;
+    let pfSaturation = 1;
+    let pfVibrance = 0;
+    let invalidBlack = null;
+
+    if (scanPlan) {
+      pfGains = scanPlan.printFinishGains || [1, 1, 1];
+      pfHighlights = Number.isFinite(controls.highlights) ? clamp(controls.highlights, -1, 1) : 0;
+      pfShadows = Number.isFinite(controls.shadows) ? clamp(controls.shadows, -1, 1) : 0;
+      pfSaturation = Number.isFinite(controls.saturation) ? Math.max(controls.saturation, 0) : 1;
+      pfVibrance = Number.isFinite(controls.vibrance) ? clamp(controls.vibrance, -1, 1) : 0;
+      hasPrintFinish =
+        !isCineonLog &&
+        (Math.abs(pfGains[0] - 1) > 1e-5 ||
+          Math.abs(pfGains[1] - 1) > 1e-5 ||
+          Math.abs(pfGains[2] - 1) > 1e-5 ||
+          Math.abs(pfHighlights) > 1e-5 ||
+          Math.abs(pfShadows) > 1e-5 ||
+          Math.abs(pfSaturation - 1) > 1e-5 ||
+          Math.abs(pfVibrance) > 1e-5);
+
+      // Identify bare-light / non-finite pixels inside ROI (painted black after print stage, matching HostDeveloper+Vogel.swift).
+      const linFull = rawFull instanceof Float32Array ? rawFull : decodeRGBA(rawFull);
+      const flare = scanPlan.flare || [0, 0, 0];
+      const maxS = scanPlan.maxSample || [1e30, 1e30, 1e30];
+      if (maxS[0] < 1e29 || maxS[1] < 1e29 || maxS[2] < 1e29) {
+        for (let y = 0; y < height; y++) {
+          const srcRow = (roiY + y) * fullW + roiX;
+          const dstRow = y * width;
+          for (let x = 0; x < width; x++) {
+            const si = (srcRow + x) * 4;
+            const r = linFull[si + 0] - flare[0];
+            const g = linFull[si + 1] - flare[1];
+            const b = linFull[si + 2] - flare[2];
+            if (!(r < maxS[0]) || !(g < maxS[1]) || !(b < maxS[2]) ||
+                !Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) {
+              if (!invalidBlack) invalidBlack = new Uint8Array(width * height);
+              invalidBlack[dstRow + x] = 1;
+            }
+          }
+        }
+      }
+
+      slots[SLOT.PRODUCER] = 1; // FF_PRODUCER_SCAN
+      slots[SLOT.SCANNER_TIER] = 2;
+      slots[SLOT.SCANNER_ANCHOR_MODE] = 0; // FilmBorderRebate
+      slots[SLOT.SCANNER_CLEAR_R] = scanPlan.border[0];
+      slots[SLOT.SCANNER_CLEAR_G] = scanPlan.border[1];
+      slots[SLOT.SCANNER_CLEAR_B] = scanPlan.border[2];
+      slots[SLOT.SCANNER_FLARE_R] = scanPlan.flare[0];
+      slots[SLOT.SCANNER_FLARE_G] = scanPlan.flare[1];
+      slots[SLOT.SCANNER_FLARE_B] = scanPlan.flare[2];
+      slots[SLOT.SCANNER_SEPARATION] = scanPlan.separation;
+      slots[SLOT.SCANNER_FORCE_LINEAR] = (!scanPlan.isMonochrome && !scanPlan.useNonlinearSpectral) ? 1 : 0;
+      slots[SLOT.SCANNER_UNIFORM_SEP] = scanPlan.useNonlinearSpectral ? 1 : 0;
+      slots[SLOT.SCANNER_UNMIX_SCALE] = scanPlan.unmixDensityScale;
+      slots[SLOT.SCANNER_GAINS_R] = scanPlan.gains[0];
+      slots[SLOT.SCANNER_GAINS_G] = scanPlan.gains[1];
+      slots[SLOT.SCANNER_GAINS_B] = scanPlan.gains[2];
+      slots[SLOT.SCANNER_PEAKS_R] = scanPlan.dyePeaks[0];
+      slots[SLOT.SCANNER_PEAKS_G] = scanPlan.dyePeaks[1];
+      slots[SLOT.SCANNER_PEAKS_B] = scanPlan.dyePeaks[2];
+      slots[SLOT.SCANNER_BALANCE_MAX_D] = scanPlan.balanceMaxD;
+      slots[SLOT.SCANNER_USE_BOUNDS] = 1;
+      slots[SLOT.SCANNER_MIN_R] = scanPlan.minSample[0];
+      slots[SLOT.SCANNER_MIN_G] = scanPlan.minSample[1];
+      slots[SLOT.SCANNER_MIN_B] = scanPlan.minSample[2];
+      slots[SLOT.SCANNER_MAX_R] = scanPlan.maxSample[0];
+      slots[SLOT.SCANNER_MAX_G] = scanPlan.maxSample[1];
+      slots[SLOT.SCANNER_MAX_B] = scanPlan.maxSample[2];
+      slots[SLOT.SCANNER_OPAQUE_D] = scanPlan.opaqueDensity;
+
+      slots[SLOT.PRINT_EXPOSURE_EV] = scanPlan.printExposureEV;
+      slots[SLOT.DICHROIC_C] = scanPlan.dichroicCMY[0];
+      slots[SLOT.DICHROIC_M] = scanPlan.dichroicCMY[1];
+      slots[SLOT.DICHROIC_Y] = scanPlan.dichroicCMY[2];
+      slots[SLOT.PRINTER_LIGHTS_R] = scanPlan.printerLights[0];
+      slots[SLOT.PRINTER_LIGHTS_G] = scanPlan.printerLights[1];
+      slots[SLOT.PRINTER_LIGHTS_B] = scanPlan.printerLights[2];
+      slots[SLOT.PRINT_CORRECTION] = scanPlan.printCorrection;
+      slots[SLOT.PRINTER_PROFILE_ENABLED] = scanPlan.printerProfileEnabled ? 1 : 0;
+      slots[SLOT.PRINTER_MAGENTA] = scanPlan.printerMagenta;
+      slots[SLOT.PRINTER_YELLOW] = scanPlan.printerYellow;
+      slots[SLOT.VC_MAGENTA] = scanPlan.vcMagenta;
+      slots[SLOT.VC_YELLOW] = scanPlan.vcYellow;
+      slots[SLOT.ENLARGER_KELVIN] = scanPlan.enlargerKelvin;
+      slots[SLOT.CALLIER_BLEND] = scanPlan.callierBlend;
+      slots[SLOT.PRINT_VIEWING_KELVIN] = scanPlan.printViewingKelvin;
+      slots[SLOT.PRINT_PREFLASH] = scanPlan.printPreflash;
+      slots[SLOT.VIEWING_FLARE] = scanPlan.viewingFlare;
+      slots[SLOT.PAPER_USE_SUBSTRATE] = scanPlan.paperUseSubstrate ? 1 : 0;
+      slots[SLOT.SHADOW_DETAIL] = scanPlan.shadowDetail;
+      slots[SLOT.HIGHLIGHT_DETAIL] = scanPlan.highlightDetail;
+      slots[SLOT.NEG_VIEWING_MODE] = scanPlan.negativeViewingMode;
+      slots[SLOT.DIGITAL_REF_STYLE] = scanPlan.digitalReferenceStyle;
+      slots[SLOT.DIGITAL_PAPER_GRADE] = scanPlan.digitalPaperGrade;
+      slots[SLOT.LAB_SCAN_LOOK] = scanPlan.labScanLook;
+      slots[SLOT.LAB_SCAN_SCALE_R] = scanPlan.labScanScale[0];
+      slots[SLOT.LAB_SCAN_SCALE_G] = scanPlan.labScanScale[1];
+      slots[SLOT.LAB_SCAN_SCALE_B] = scanPlan.labScanScale[2];
+      slots[SLOT.LAB_SCAN_SHIFT_R] = scanPlan.labScanShift[0];
+      slots[SLOT.LAB_SCAN_SHIFT_G] = scanPlan.labScanShift[1];
+      slots[SLOT.LAB_SCAN_SHIFT_B] = scanPlan.labScanShift[2];
+      slots[SLOT.DIGITAL_BASE_READ] = scanPlan.digitalBaseRead;
+      slots[SLOT.RECEIVER_BANDS_R] = scanPlan.receiverBandsNm[0];
+      slots[SLOT.RECEIVER_BANDS_G] = scanPlan.receiverBandsNm[1];
+      slots[SLOT.RECEIVER_BANDS_B] = scanPlan.receiverBandsNm[2];
+      slots[SLOT.DIGITAL_AUTO_SHIFT_R] = scanPlan.digitalAutoShift[0];
+      slots[SLOT.DIGITAL_AUTO_SHIFT_G] = scanPlan.digitalAutoShift[1];
+      slots[SLOT.DIGITAL_AUTO_SHIFT_B] = scanPlan.digitalAutoShift[2];
+      slots[SLOT.DIGITAL_HAS_EXT_AUTO] = scanPlan.digitalHasExternalAuto ? 1 : 0;
+      slots[SLOT.AUTO_EXPOSE] = 0;
+      slots[SLOT.DISPLAY_SHOULDER_KNEE] = 0.0;
+      slots[SLOT.SCENE_HIGHLIGHTS] = 0.0;
+      slots[SLOT.SCENE_SHADOWS] = 0.0;
+      slots[SLOT.SCENE_SAT_OFFSET] = 0.0;
+      slots[SLOT.SCENE_VIBRANCE] = 0.0;
+      if (hasPrintFinish) {
+        // PrintFinish runs on display-linear Display P3 before ColorGrade.
+        slots[SLOT.ENABLE_OUTPUT_GRADE] = 0;
+        slots[SLOT.DISPLAY_GAMUT] = 1; // Display P3
+        slots[SLOT.DISPLAY_TRANSFER] = 1; // Linear
+      }
+    } else {
+      slots[SLOT.PRODUCER] = 0; // FF_PRODUCER_SIMULATE
+      slots[SLOT.SCANNER_TIER] = 2;
+      slots[SLOT.SCANNER_ANCHOR_MODE] = 0;
+      slots[SLOT.SCANNER_CLEAR_R] = 1;
+      slots[SLOT.SCANNER_CLEAR_G] = 1;
+      slots[SLOT.SCANNER_CLEAR_B] = 1;
+      slots[SLOT.SCANNER_SEPARATION] = 1;
+      slots[SLOT.SCANNER_UNMIX_SCALE] = 1;
+      slots[SLOT.SCANNER_GAINS_R] = 1;
+      slots[SLOT.SCANNER_GAINS_G] = 1;
+      slots[SLOT.SCANNER_GAINS_B] = 1;
+      slots[SLOT.SCANNER_PEAKS_R] = 1;
+      slots[SLOT.SCANNER_PEAKS_G] = 1;
+      slots[SLOT.SCANNER_PEAKS_B] = 1;
+      slots[SLOT.SCANNER_BALANCE_MAX_D] = 4;
+      slots[SLOT.SCANNER_MAX_R] = 1e30;
+      slots[SLOT.SCANNER_MAX_G] = 1e30;
+      slots[SLOT.SCANNER_MAX_B] = 1e30;
+      slots[SLOT.SCANNER_OPAQUE_D] = 4;
+      slots[SLOT.DIGITAL_BASE_READ] = 0;
+      slots[SLOT.DIGITAL_HAS_EXT_AUTO] = 0;
+    }
 
     this.mod._vogel_desc_reset(this.handle);
     this._withCString(stockId, (sPtr) =>
@@ -990,6 +1312,29 @@ export class VogelWebGpuDeveloper {
         this.mod._vogel_desc_set_strings(this.handle, sPtr, mPtr),
       ),
     );
+    if (scanPlan) {
+      const hasResp = Array.isArray(scanPlan.customResponse) && scanPlan.customResponse.length === 243;
+      const hasUnmix = Array.isArray(scanPlan.customUnmix) && scanPlan.customUnmix.length === 9;
+      const hasBal = Array.isArray(scanPlan.balanceLut) && scanPlan.balanceLut.length === 195;
+      const respPtr = hasResp ? this.mod._malloc(243 * 4) : 0;
+      const unmixPtr = hasUnmix ? this.mod._malloc(9 * 4) : 0;
+      const balPtr = hasBal ? this.mod._malloc(195 * 4) : 0;
+      try {
+        if (hasResp) this.mod.HEAPF32.set(scanPlan.customResponse, respPtr >> 2);
+        if (hasUnmix) this.mod.HEAPF32.set(scanPlan.customUnmix, unmixPtr >> 2);
+        if (hasBal) this.mod.HEAPF32.set(scanPlan.balanceLut, balPtr >> 2);
+        this.mod._vogel_desc_set_scanner_arrays(
+          this.handle,
+          respPtr, hasResp ? 1 : 0,
+          unmixPtr, hasUnmix ? 1 : 0,
+          balPtr, hasBal ? 1 : 0,
+        );
+      } finally {
+        if (respPtr) this.mod._free(respPtr);
+        if (unmixPtr) this.mod._free(unmixPtr);
+        if (balPtr) this.mod._free(balPtr);
+      }
+    }
     const slotPtr = this.mod._malloc(SLOT.COUNT * 8);
     if (!slotPtr) throw new Error("Vogel WebGPU: WASM out of memory for graph descriptor");
     try {
@@ -999,8 +1344,8 @@ export class VogelWebGpuDeveloper {
       this.mod._free(slotPtr);
     }
 
-    const bitDepth = output.bitDepth === 16 ? 16 : 8;
-    const outBytes = width * height * (bitDepth === 16 ? 8 : 4);
+    const renderBitDepth = hasPrintFinish ? 32 : bitDepth;
+    const outBytes = width * height * (renderBitDepth === 32 ? 16 : renderBitDepth === 16 ? 8 : 4);
     const outPtr = this.mod._malloc(outBytes);
     if (!outPtr) throw new Error("Vogel WebGPU: WASM out of memory for output frame readback");
     try {
@@ -1008,7 +1353,7 @@ export class VogelWebGpuDeveloper {
         "vogel_render_still",
         "number",
         ["number", "number", "number", "number", "number", "number", "number"],
-        [this.handle, roiX, roiY, width, height, bitDepth, outPtr],
+        [this.handle, roiX, roiY, width, height, renderBitDepth, outPtr],
         { async: true },
       );
       if (!ok) {
@@ -1019,12 +1364,82 @@ export class VogelWebGpuDeveloper {
       if (stale()) return null;
 
       let pixels;
-      if (bitDepth === 8) {
+      const scale = bitDepth === 16 ? 65535 : 255;
+      if (renderBitDepth === 32) {
+        const linP3 = this.mod.HEAPF32.subarray(outPtr >> 2, (outPtr >> 2) + width * height * 4);
+        pixels = bitDepth === 16
+          ? new Uint16Array(width * height * 4)
+          : new Uint8ClampedArray(width * height * 4);
+        const applyGradePost = hasColorGrade;
+        const gradeEncoded = gradeMode === 2;
+        const nPix = width * height;
+        for (let i = 0; i < nPix; i++) {
+          const base = i * 4;
+          if (invalidBlack && invalidBlack[i]) {
+            pixels[base + 0] = 0;
+            pixels[base + 1] = 0;
+            pixels[base + 2] = 0;
+            pixels[base + 3] = scale;
+            continue;
+          }
+          let [pr, pgVal, pb] = applyPrintFinishP3(
+            linP3[base + 0],
+            linP3[base + 1],
+            linP3[base + 2],
+            pfGains,
+            pfHighlights,
+            pfShadows,
+            pfSaturation,
+            pfVibrance,
+          );
+          if (applyGradePost) {
+            pr = applyColorGradeChannel(pr, pg[0], pg[3], pg[6], gradeEncoded);
+            pgVal = applyColorGradeChannel(pgVal, pg[1], pg[4], pg[7], gradeEncoded);
+            pb = applyColorGradeChannel(pb, pg[2], pg[5], pg[8], gradeEncoded);
+          }
+          let dr, dg, db;
+          if (isP3) {
+            dr = pr;
+            dg = pgVal;
+            db = pb;
+          } else {
+            dr = P3_TO_SRGB[0] * pr + P3_TO_SRGB[1] * pgVal + P3_TO_SRGB[2] * pb;
+            dg = P3_TO_SRGB[3] * pr + P3_TO_SRGB[4] * pgVal + P3_TO_SRGB[5] * pb;
+            db = P3_TO_SRGB[6] * pr + P3_TO_SRGB[7] * pgVal + P3_TO_SRGB[8] * pb;
+          }
+          pixels[base + 0] = Math.round(linearToSrgb(dr) * scale);
+          pixels[base + 1] = Math.round(linearToSrgb(dg) * scale);
+          pixels[base + 2] = Math.round(linearToSrgb(db) * scale);
+          pixels[base + 3] = scale;
+        }
+      } else if (bitDepth === 8) {
         pixels = new Uint8ClampedArray(width * height * 4);
         pixels.set(this.mod.HEAPU8.subarray(outPtr, outPtr + outBytes));
+        if (invalidBlack) {
+          for (let i = 0; i < invalidBlack.length; i++) {
+            if (invalidBlack[i]) {
+              const base = i * 4;
+              pixels[base + 0] = 0;
+              pixels[base + 1] = 0;
+              pixels[base + 2] = 0;
+              pixels[base + 3] = 255;
+            }
+          }
+        }
       } else {
         pixels = new Uint16Array(width * height * 4);
         pixels.set(this.mod.HEAPU16.subarray(outPtr >> 1, (outPtr >> 1) + width * height * 4));
+        if (invalidBlack) {
+          for (let i = 0; i < invalidBlack.length; i++) {
+            if (invalidBlack[i]) {
+              const base = i * 4;
+              pixels[base + 0] = 0;
+              pixels[base + 1] = 0;
+              pixels[base + 2] = 0;
+              pixels[base + 3] = 65535;
+            }
+          }
+        }
       }
       return { pixels, width, height, elapsed: performance.now() - t0 };
     } finally {

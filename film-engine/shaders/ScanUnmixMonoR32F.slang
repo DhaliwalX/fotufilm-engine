@@ -11,6 +11,7 @@ struct ScanUnmixMonoParams {
     float  lut_d_max;        // Max raw scanner density in 1D unmix table
     float4 flat_and_flare;   // x = flat_field_gain, y = stray_light, z = clear_base_ref, w = base_density_sub
     float4 luma_and_callier; // xyz = RGB->mono channel weights, w = inv_callier_q
+    float4 sample_bounds;    // x = min_sample_g, y = max_sample_g, z = opaque_density, w = use_sample_bounds
     uint   roi_x;
     uint   roi_y;
     uint   pad0;
@@ -28,20 +29,33 @@ void scanUnmixMonoR32F(uint3 tid : SV_DispatchThreadID)
 {
     if (tid.x >= gParams.width || tid.y >= gParams.height) return;
     float3 rgb = gScanLinearIn.Load(int3(int(tid.x + gParams.roi_x), int(tid.y + gParams.roi_y), 0)).xyz;
-    // Direct pass-through mode for host-calibrated net silver density (e.g. ApproximateNegativeScan).
+    // Direct pass-through mode for host-calibrated net silver density.
     if (gParams.pad0 == 1u) {
         gDevelopedMonoOut.Store(tid.xy, rgb.x);
         return;
     }
     float raw = dot(rgb, gParams.luma_and_callier.xyz);
-    float corr = max(raw * gParams.flat_and_flare.x - gParams.flat_and_flare.y, 1e-6f);
+    float net = raw * gParams.flat_and_flare.x - gParams.flat_and_flare.y;
+    if (gParams.sample_bounds.w > 0.5f) {
+        bool tooDark = !(net > gParams.sample_bounds.x);
+        bool tooBright = !(net < gParams.sample_bounds.y) || !(net > -1e30f);
+        if (tooDark || tooBright) {
+            gDevelopedMonoOut.Store(tid.xy, (tooDark && !tooBright) ? gParams.sample_bounds.z : 0.0f);
+            return;
+        }
+    }
+    float corr = max(net, 1e-6f);
     float ref  = max(gParams.flat_and_flare.z - gParams.flat_and_flare.y, 1e-5f);
-    float dRawNet = -log(clamp(corr / ref, 1e-6f, 4.0f)) * kInvLn10 - gParams.flat_and_flare.w;
+    float dRawNet = -log(clamp(corr / ref, 1e-6f, 16.0f)) * kInvLn10 - gParams.flat_and_flare.w;
 
     float dAnal = 0.0f;
     if (dRawNet < 0.0f) {
         float slope0 = (gMonoUnmixLut[1] - gMonoUnmixLut[0]) * float(gParams.lut_n - 1u) / max(gParams.lut_d_max, 1e-4f);
         dAnal = (gMonoUnmixLut[0] + dRawNet * slope0) * gParams.luma_and_callier.w;
+    } else if (dRawNet > gParams.lut_d_max) {
+        int last = int(gParams.lut_n) - 1;
+        float slope1 = (gMonoUnmixLut[last] - gMonoUnmixLut[last - 1]) * float(gParams.lut_n - 1u) / max(gParams.lut_d_max, 1e-4f);
+        dAnal = (gMonoUnmixLut[last] + (dRawNet - gParams.lut_d_max) * slope1) * gParams.luma_and_callier.w;
     } else {
         float t = clamp(dRawNet / max(gParams.lut_d_max, 1e-4f), 0.0f, 1.0f) * float(gParams.lut_n - 1u);
         int i0 = min(int(floor(t)), int(gParams.lut_n) - 2);
