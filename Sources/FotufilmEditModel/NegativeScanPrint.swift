@@ -140,7 +140,7 @@ public enum NegativeScanPrint {
             calibration = try ApproximateNegativeScan(
                 stock: stock, border: border, gains: balance.gains, exposure: balance.exposure,
                 weights: balance.weights, flare: flare, holder: holder,
-                spectralUnmix: balance.spectralUnmix)
+                spectralUnmix: balance.spectralUnmix, grey: balance.grey)
             highlightStops = balance.highlightStops
         }
 

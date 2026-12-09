@@ -153,7 +153,7 @@ final class NegativeScanContrastTests: XCTestCase {
                 tones: .init(denseEnd: highlight), roll: roll)
             let reading = try ApproximateNegativeScan(
                 stock: stock, border: model.clear, gains: balance.gains, exposure: balance.exposure,
-                weights: balance.weights)
+                weights: balance.weights, grey: balance.grey)
             var worst: Float = 0
             for exposure in stride(from: Float(-1.2), through: 0.6, by: 0.3) {
                 let read = try XCTUnwrap(reading.density(of: model.sample(density: developed(exposure))))

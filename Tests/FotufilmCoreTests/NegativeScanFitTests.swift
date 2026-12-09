@@ -47,6 +47,86 @@ final class NegativeScanFitTests: XCTestCase {
         }
     }
 
+    /// Three weights per record read the film's greys along one straight line, a hundredth or
+    /// two of a density off at one tone or another. With what the model's own greys add, they
+    /// read as the film made them, at any separation, and the colours read no worse.
+    func testTheGreyScaleReadsTheFilmsGreysAsItMadeThem() throws {
+        for stock in negatives {
+            for setup in setups {
+                let model = NegativeScanModel(stock: stock, setup: setup)
+                for separation: Float in [0, 1] {
+                    let weights = model.weights(separation: separation)
+                    let grey = try XCTUnwrap(model.greyScale(weights: weights))
+                    // What the greys add stays small past the tones the fit took, on the film's
+                    // shoulder, where the model's own far ends would move a record by a density.
+                    XCTAssertLessThan(grey.flatMap { $0.map(abs) }.max() ?? 1, 0.1,
+                                      "\(stock.name) \(setup) \(separation)")
+                    let patches = NegativeScanModel.patches(stock: stock)
+                    let straight = try error(model, weights: weights)
+                    let read = model.error(
+                        of: try ApproximateNegativeScan(stock: stock, border: model.clear,
+                                                        weights: weights, grey: grey),
+                        patches: patches)
+                    let name = "\(stock.name) \(setup) \(separation)"
+                    XCTAssertEqual(read.unread, straight.unread, name)
+                    XCTAssertLessThan(read.greys, 0.003, name)
+                    XCTAssertLessThanOrEqual(read.colours, straight.colours + 0.002, name)
+                }
+            }
+        }
+    }
+
+    /// A reading that scales the fit, by its setup or its density strength, reads greys that
+    /// many times as dense, and what the greys add follows.
+    func testTheGreyScaleFollowsTheReadingsScale() throws {
+        let stock = try XCTUnwrap(FilmStock.presets["portra400"])
+        let model = NegativeScanModel(stock: stock, setup: setups[1])
+        let weights = model.weights(separation: 1)
+        let scale: Float = 1.25
+        let grey = try XCTUnwrap(model.greyScale(weights: weights, scale: scale))
+        let reading = try ApproximateNegativeScan(
+            stock: stock, border: model.clear, weights: weights.map { $0 * scale }, grey: grey)
+        for exposure in stride(from: Float(-1.5), through: 0.9, by: 0.3) {
+            let made = NegativeScanModel.density(stock: stock, logExposure: exposure)
+            let read = try XCTUnwrap(reading.density(of: model.sample(density: made)))
+            for record in 0..<3 {
+                XCTAssertEqual(read[record] - model.base[record],
+                               scale * (made[record] - model.base[record]), accuracy: 0.004,
+                               "\(exposure) \(record)")
+            }
+        }
+        XCTAssertNil(NegativeScanModel(stock: try XCTUnwrap(FilmStock.presets["trix400"]),
+                                       setup: setups[0]).greyScale(weights: weights))
+    }
+
+    /// The balance of a frame read on the scan model carries the greys, so a neutral of the
+    /// film balanced on itself moves nothing and reads back as made.
+    func testABalancedReadingKeepsTheFilmsGreys() throws {
+        for id in ["gold200", "portra400"] {
+            let stock = try XCTUnwrap(FilmStock.presets[id])
+            for setup in [setups[0], setups[1]] {
+                let model = NegativeScanModel(stock: stock, setup: setup)
+                let scan = { (exposure: Float) in
+                    model.scannerDensity(
+                        density: NegativeScanModel.density(stock: stock, logExposure: exposure))
+                }
+                let balance = ApproximateNegativeScan.balance(
+                    stock: stock, setup: setup, separation: 1, mode: .frame,
+                    tones: .init(denseEnd: scan(0.9), average: scan(0)))
+                XCTAssertNotNil(balance.grey)
+                for record in 0..<3 {
+                    XCTAssertEqual(balance.exposure[record], 0, accuracy: 0.01, "\(id) \(setup)")
+                }
+                let reading = try ApproximateNegativeScan(
+                    stock: stock, border: model.clear, gains: balance.gains,
+                    exposure: balance.exposure, weights: balance.weights, grey: balance.grey)
+                let read = model.error(of: reading, patches: NegativeScanModel.patches(stock: stock)
+                    .filter(\.isNeutral))
+                XCTAssertLessThan(read.greys, 0.006, "\(id) \(setup)")
+            }
+        }
+    }
+
     /// The frame's balance on today's reading scales red and blue to the film at one grey, which
     /// leaves green's contrast and every other tone where the scan put them. The fit holds them.
     func testTheFitHoldsTheGreysABalancedReadingLeavesOff() throws {

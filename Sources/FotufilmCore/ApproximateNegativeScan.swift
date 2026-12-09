@@ -31,7 +31,8 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
     /// `balanceSamples` values per record, across `balanceRange` of the record's weighted
     /// density over the clear film, read linearly between them and held past the ends. An
     /// exposure moves a record along the film's curve, so the gain is none at the clear film,
-    /// grows through the toe and is one density on the straight line. All zero for a reading
+    /// grows through the toe and is one density on the straight line. It also carries what
+    /// puts the film's greys on its own grey scale (`Balance.grey`). All zero for a reading
     /// that moves nothing.
     public let balance: [[Float]]
 
@@ -85,10 +86,12 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
     /// sample `holderMargin` past it in any channel is the holder's, which a print gets no
     /// light through and leaves white (`isOpaque`), as the paper under a negative carrier is;
     /// without it the holder's edge reads as film of whatever density its blur gives it.
+    /// `grey` is what the film's greys add to each record's weighted density (`Balance.grey`),
+    /// before the gains and the exposure: none when nil.
     public init(stock: FilmStock, border: SIMD3<Float>, gains: SIMD3<Float> = .one,
                 exposure: SIMD3<Float> = .zero, weights: [SIMD3<Float>]? = nil,
                 flare: SIMD3<Float> = .zero, holder: Float? = nil,
-                spectralUnmix: SpectralUnmix? = nil) throws {
+                spectralUnmix: SpectralUnmix? = nil, grey: [[Float]]? = nil) throws {
         guard !stock.isReversal else { throw ScannedNegativeError.positiveOutputRequired }
         _ = try ScannedNegativeConverter(dark: .zero, light: border, reference: .filmBase)
         guard (0..<3).allSatisfy({ gains[$0].isFinite && Self.gainRange.contains(gains[$0]) }),
@@ -97,7 +100,10 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
               (0..<3).allSatisfy({ flare[$0].isFinite && flare[$0] >= 0
                   && flare[$0] <= Self.flareLimit * border[$0] }),
               weights.map({ $0.count == 3 && $0.allSatisfy { row in
-                  (0..<3).allSatisfy { row[$0].isFinite } } }) ?? true else {
+                  (0..<3).allSatisfy { row[$0].isFinite } } }) ?? true,
+              grey.map({ $0.count == 3 && $0.allSatisfy { record in
+                  record.count == Self.balanceSamples && record.allSatisfy(\.isFinite) } })
+                  ?? true else {
             throw ScannedNegativeError.invalidCalibration
         }
         self.border = [border.x, border.y, border.z]
@@ -131,23 +137,49 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
         minimumSample = minimum
         maximumSample = maximum
         let recordGains = self.gains
+        // A black-and-white film reads one channel by itself: nothing to straighten.
+        let greys = stock.isMonochrome ? nil : grey
         balance = (0..<3).map { record in
             let moved = stock.isMonochrome ? 0 : exposure[record]
-            guard moved != 0 else { return [Float](repeating: 0, count: Self.balanceSamples) }
+            guard moved != 0 || greys != nil else {
+                return [Float](repeating: 0, count: Self.balanceSamples)
+            }
             let curve = stock.curves[record]
             return (0..<Self.balanceSamples).map { sample in
                 let read = Self.balanceRange.lowerBound
                     + (Self.balanceRange.upperBound - Self.balanceRange.lowerBound)
                     * Float(sample) / Float(Self.balanceSamples - 1)
-                // What the scan reads of the record, and where the film's curve puts that
-                // density: the clear film, which no exposure made, stays as it is.
-                let density = curve.dMin + recordGains[record] * read
-                guard density > curve.dMin else { return 0 }
+                // What the scan reads of the record, put on the film's grey scale, and where
+                // the film's curve puts that density: the clear film, which no exposure made,
+                // stays as it is.
+                let straightened = recordGains[record] * (greys?[record][sample] ?? 0)
+                let density = curve.dMin + recordGains[record] * read + straightened
+                guard moved != 0, density > curve.dMin else { return straightened }
                 let made = curve.logExposure(density: density)
-                return curve.density(logExposure: made + moved) - curve.density(logExposure: made)
+                return straightened
+                    + curve.density(logExposure: made + moved) - curve.density(logExposure: made)
             }
         }
         self.spectralUnmix = stock.isMonochrome ? nil : spectralUnmix
+    }
+
+    /// `read`, each record's weighted density over the clear film, with what `grey` adds to
+    /// put the film's greys on its own grey scale (`Balance.grey`): read as `balance` is.
+    static func straightened(_ read: SIMD3<Float>, grey: [[Float]]?) -> SIMD3<Float> {
+        guard let grey, grey.count == 3,
+              grey.allSatisfy({ $0.count == balanceSamples }) else { return read }
+        let span = balanceRange.upperBound - balanceRange.lowerBound
+        var result = read
+        for record in 0..<3 {
+            let position = min(max((read[record] - balanceRange.lowerBound) / span
+                                   * Float(balanceSamples - 1), 0), Float(balanceSamples - 1))
+            guard position.isFinite else { continue }
+            let index = min(Int(position), balanceSamples - 2)
+            let between = position - Float(index)
+            result[record] += grey[record][index] * (1 - between)
+                + grey[record][index + 1] * between
+        }
+        return result
     }
 
     /// The density `balance` adds to `record` where the scan reads `read` of it over the clear
@@ -344,6 +376,11 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
         public var exposure: SIMD3<Float> = .zero
         /// Optional spectral response metadata for GPU nonlinear 33³ signed-lobe unmixing.
         public var spectralUnmix: SpectralUnmix? = nil
+        /// What puts the film's greys on its own grey scale: for each record, the density to
+        /// add to its weighted density over the clear film, `balanceSamples` values across
+        /// `balanceRange` of it (`NegativeScanModel.greyScale`). Added before the gains and the
+        /// exposure. Nil adds nothing.
+        public var grey: [[Float]]? = nil
 
         public static let neutral = Balance(gains: .one, highlightStops: nil)
     }
