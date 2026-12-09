@@ -30,6 +30,68 @@ extension NegativeScanModel {
         })
     }
 
+    /// How far a reading by `weights` is off the film's own grey scale: for each record, what to
+    /// add to its weighted density over the clear film so a grey of the film reads the density
+    /// that made it. `ApproximateNegativeScan.balanceSamples` values per record across
+    /// `ApproximateNegativeScan.balanceRange` of that weighted density, read as
+    /// `ApproximateNegativeScan.balance` is.
+    ///
+    /// Three weights per record are one straight line through the greys, and a channel does
+    /// not read a dye along a straight line: it is broader than the dye, so light the dye
+    /// passes fills it more the denser the dye gets, and the film's other dyes rise beside it
+    /// at their own rates. The line misses the greys by a hundredth or two of density, a
+    /// different way in each record, which a print's contrast turns into a tint that changes
+    /// with tone. The greys the model scans say how far, record by record.
+    ///
+    /// The greys run from the clear film to the densest the fit took (`fittedExposures`). Past
+    /// it, on the film's shoulder, a channel sees so little light through its own dye that what
+    /// it reads is the lamp's and the camera's far ends, which the model knows least: what the
+    /// densest fitted grey adds is held from there on.
+    ///
+    /// `scale` is what the reading multiplies the fitted weights by (`NegativeScanSetup
+    /// .weights(_:green:)`, and a reading's density strength): the densities it reads are that
+    /// many times the fit's, and so are what the greys add. Nil for a black-and-white film, or
+    /// where the model reads too few greys to tell.
+    public func greyScale(weights: [SIMD3<Float>], scale: Float = 1) -> [[Float]]? {
+        guard !stock.isMonochrome, weights.count == 3, scale.isFinite, scale > 0 else {
+            return nil
+        }
+        // The film's greys from its clear base to its densest, as the model scans them.
+        var reads: [SIMD3<Float>] = [.zero], made: [SIMD3<Float>] = [.zero]
+        for exposure in stride(from: Float(-4), through: Self.fittedExposures.upperBound,
+                               by: 0.05) {
+            let density = Self.density(stock: stock, logExposure: exposure)
+            guard let scanner = scannerDensity(density: density) else { continue }
+            reads.append(NegativeScanCrosstalk.apply(weights, scanner))
+            made.append(SIMD3((0..<3).map { density[$0] - base[$0] }))
+        }
+        guard reads.count > 8 else { return nil }
+        let samples = ApproximateNegativeScan.balanceSamples
+        let range = ApproximateNegativeScan.balanceRange
+        return (0..<3).map { record in
+            // The record's greys in rising order of what the reading reads of them.
+            var points: [(read: Float, made: Float)] = [(0, 0)]
+            for index in 1..<reads.count
+            where reads[index][record] > points.last!.read + 1e-4
+                && made[index][record] >= points.last!.made {
+                points.append((reads[index][record], made[index][record]))
+            }
+            var segment = 0
+            return (0..<samples).map { sample in
+                let read = (range.lowerBound + (range.upperBound - range.lowerBound)
+                    * Float(sample) / Float(samples - 1)) / scale
+                // Past the densest fitted grey what it adds stays.
+                guard read < points.last!.read else {
+                    return scale * (points.last!.made - points.last!.read)
+                }
+                while points[segment + 1].read < read { segment += 1 }
+                let low = points[segment], high = points[segment + 1]
+                let between = (read - low.read) / (high.read - low.read)
+                return scale * (low.made + between * (high.made - low.made) - read)
+            }
+        }
+    }
+
     /// One patch as a fit takes it: the scan channels' densities over the clear film, and the
     /// densities over the clear film that made them.
     struct Reading {

@@ -76,11 +76,16 @@ public struct NegativeScanModel: Sendable {
         public var isNeutral: Bool
     }
 
+    /// The log exposures a fit's patches span, about the film's mid-grey: from deep shadow to
+    /// highlights more than three stops over, where a picture's tones lie.
+    static let fittedExposures: ClosedRange<Float> = -1.8...1.2
+
     /// The tones a picture holds: greys from deep shadow to bright highlight, and colours about
     /// each of them, one record exposed a stop or two either way. The greys count for half, so a
     /// reading fitted on these holds the film's grey scale first.
     public static func patches(stock: FilmStock) -> [Patch] {
-        let exposures = stride(from: Float(-1.8), through: 1.2, by: 0.15).map { $0 }
+        let exposures = stride(from: fittedExposures.lowerBound,
+                               through: fittedExposures.upperBound, by: 0.15).map { $0 }
         var shifts: [SIMD3<Float>] = []
         for amount in [Float(0.3), 0.6] {
             for sign in [Float(-1), 1] {

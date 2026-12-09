@@ -134,6 +134,15 @@ in one place (`WebNativeEdit.Negative.balance`, `.plain` and `.strayLight`):
   so the densities read are the ones that made the scan: within 0.025 of a density on the
   greys and 0.035 on the colours in the model, under every lamp and camera. Colour Separation
   (`crosstalk`) runs from one channel per record, scaled to hold the greys, to the full fit.
+- **The grey scale.** Three weights per record are one straight line through the film's greys,
+  and a channel does not read a dye along a straight line: it is broader than the dye, so light
+  the dye passes fills it more the denser the dye gets, and the film's other dyes rise beside
+  it at their own rates. The line misses the greys by up to two hundredths of a density, a
+  different way in each record, which a print's contrast shows as a tint that changes with
+  tone. The reading adds what the model's own greys say is missing, record by record
+  (`NegativeScanModel.greyScale`, carried in the balance table with the frame's exposure
+  shift), so a grey of the film reads the densities that made it, within a thousandth, at any
+  Colour Separation. The colours about the greys read as the fit left them.
 - **What the model knows.** A measured camera, a film scanner's bands and LEDs that light one
   channel each say how much density a channel reads of a dye (`NegativeScanSetup.knowsScale`).
   A camera nobody measured is modelled with the median spectral sensitivity of the bundled Bayer
