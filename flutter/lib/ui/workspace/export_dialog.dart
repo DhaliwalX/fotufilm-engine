@@ -135,9 +135,13 @@ class _ExportDialogState extends State<ExportDialog> {
                       ? 'Export $count Photos'
                       : 'Export',
           variant: ButtonVariant.accent,
-          onPressed: held || count == 0 || (!original && unavailable.contains(sizeId))
-              ? null
-              : () => _export(batch),
+          // Photos chosen in the library can all turn out to be movies, which leaves nothing to
+          // write. The shown photograph is always there to export, also where the engine has
+          // no Export All and so counts none.
+          onPressed:
+              held || (files != null && count == 0) || (!original && unavailable.contains(sizeId))
+                  ? null
+                  : () => _export(batch),
         ),
       ],
       children: [

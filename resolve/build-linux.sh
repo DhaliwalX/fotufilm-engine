@@ -39,7 +39,9 @@ mkdir -p "$OBJ" "$BUNDLE/Contents/$PLATFORM_DIR" "$BUNDLE/Contents/Resources"
   Sources/FotufilmHalide/FotufilmHalideLinux.cpp \
   -o "$OBJ/FotufilmHalideLinux.o"
 
-for source in FotufilmPlugin WorkingSpace; do
+# VogelOfxRenderer is the plug-in's door to the Vogel engine. Linux has no Vogel build, so it
+# compiles to the stand-in that says the engine is not here.
+for source in FotufilmPlugin WorkingSpace VogelOfxRenderer; do
   "$CXX" -std=c++17 -O2 -g1 -fPIC -ffunction-sections -fdata-sections -c \
     -ffile-prefix-map="$PWD"=Fotufilm "${VERSION_DEFINES[@]}" \
     -Iresolve "resolve/$source.cpp" -o "$OBJ/$source.o"
@@ -61,7 +63,7 @@ cat > "$OBJ/exports.map" <<'MAP'
 { global: OfxGetPlugin; OfxGetNumberOfPlugins; local: *; };
 MAP
 ENGINE_OBJECTS=("$OBJ/FotufilmSwift.o" "$OBJ/FotufilmHalideLinux.o" "$OBJ/FotufilmPlugin.o"
-                "$OBJ/WorkingSpace.o")
+                "$OBJ/WorkingSpace.o" "$OBJ/VogelOfxRenderer.o")
 LINK_LIBS=(-lFoundationNetworking -l_CFURLSessionInterface -lCoreFoundation
            -l_FoundationCollections -lswiftSynchronization -l_FoundationICU -l_FoundationCShims
            -lcurl -lstdc++ -ldl -lpthread)
