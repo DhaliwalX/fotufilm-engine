@@ -83,7 +83,12 @@ self.onmessage = async ({ data }) => {
       await cpuFor(pack);
       self.postMessage({ kind: "ready", backend: cpu.backend });
       if (preferGpu) void warm();
-      else self.postMessage({ kind: "gpu-ready", available: false });
+      else
+        self.postMessage({
+          kind: "gpu-ready",
+          available: false,
+          reason: data.cpuReason ?? "the GPU was not asked for",
+        });
     } else if (data.kind === "develop") {
       cancelled = false;
       if (data.packChanged) pack = data.pack || normalPack();

@@ -1405,8 +1405,6 @@ export class SimdDeveloper extends Developer {
   }
 }
 
-/// Builds the fastest developer this browser will actually run: WebGPU when the adapter can
-/// create the kernel's pipelines, and the SIMD path otherwise.
 /** Why the WebGPU kernels cannot develop `pack`, in words, or null when they can. */
 export function gpuShortfall(pack) {
   if (pack?.transport) return 'it uses Layered halation (a transport pack), which has no WebGPU kernels'
@@ -1415,6 +1413,8 @@ export function gpuShortfall(pack) {
   return null
 }
 
+/// Builds the fastest developer this browser will actually run: WebGPU when the adapter can
+/// create the kernel's pipelines, and the SIMD path otherwise.
 export async function createDeveloper(
   pack,
   onProgress = () => {},

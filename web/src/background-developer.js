@@ -96,7 +96,7 @@ export async function createBackgroundDeveloper(
         console.info(
           data.available
             ? "[engine] the GPU is ready: frames develop on WebGPU from here"
-            : `[engine] developing on the CPU: ${data.reason ?? "the GPU was not asked for"}`,
+            : `[engine] developing on the CPU: ${data.reason}`,
         );
       if (!closed && data.available) onRendererReady();
       return;
@@ -168,13 +168,13 @@ export async function createBackgroundDeveloper(
   const shortfall = webgpuRuntimeShortfall(navigator.gpu, WebAssembly);
   const preferGpu =
     !options.previewOnly && options.preferGpu !== false && !shortfall;
-  if (!options.previewOnly && options.preferGpu !== false && shortfall)
-    console.info(`[engine] developing on the CPU: ${shortfall}`);
   worker.start({
     kind: "initialize",
     pack,
     previewOnly: options.previewOnly === true,
     preferGpu,
+    // Why the GPU is not asked for; the worker hands it back with gpu-ready, the one line said.
+    cpuReason: options.preferGpu !== false ? shortfall : null,
   });
   return ready;
 }
