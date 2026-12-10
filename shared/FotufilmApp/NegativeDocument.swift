@@ -525,11 +525,13 @@ extension EditState {
     /// A scanned negative's first edit: the reading starts estimated, as scanned, on `stockID`,
     /// made with the current reading as the desktop makes a new negative's. `separates` is
     /// whether its dyes start separated all the way (`NegativeDocument.separates`).
-    static func negativeDocument(stockID: String, separates: Bool = false) -> EditState {
+    static func negativeDocument(stockID: String, separates: Bool = false, vogel: Bool = false) -> EditState {
         var edit = EditState()
         edit.stockID = stockID
         edit.negative = WebNativeEdit.Negative(
-            crosstalk: separates ? 1 : 0, reading: WebNativeEdit.Negative.currentReading,
+            crosstalk: separates ? (vogel ? 0.25 : 1) : 0,
+            reading: WebNativeEdit.Negative.currentReading,
+            balanceStrength: vogel ? 0.68 : nil,
             chromaDenoise: NegativeScanDenoise.defaultChroma)
         // A scan opens on the print the scan editor and the desktop open on: the display
         // conversion, each frame timed on its own highlights as a lab times a negative, whatever

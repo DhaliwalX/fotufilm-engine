@@ -147,7 +147,10 @@ extension EditorControlField {
                             write: { $0.printerProfile.lampKelvin = Float($1) })
         case .printerExposure:
             return .derived(read: { Double($0.printerProfile.exposureEV) },
-                            write: { $0.printerProfile.exposureEV = Float($1) })
+                            write: {
+                                $0.printerProfile.exposureEV = Float($1)
+                                if !$0.printerEnabled { $0.printerEnabled = true }
+                            })
         case .printerMagenta:
             return .derived(read: { Double($0.printerProfile.magenta) },
                             write: { $0.printerProfile.magenta = Float($1) })

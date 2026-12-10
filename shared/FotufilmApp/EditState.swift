@@ -763,22 +763,34 @@ struct EditState: Equatable {
     var canAutoExposePrint: Bool { printTimingTarget != nil }
     var canPickPrintNeutral: Bool { printTimingTarget?.supportsColourBalance == true }
 
+    /// Whether this edit's film and output medium support Vogel Stage 1 `PrintMeterGrid` region
+    /// metering (Digital Reference on negatives, RA-4 enlarger colour paper, or cinema print).
+    /// Callers must additionally gate UI on `PhotoRenderer.active == .vogel`.
+    var supportsVogelMeterRegion: Bool {
+        guard hasFilm, let stock, !stock.isReversal, !stock.isReflectionPrint else { return false }
+        let paper = resolvedPaper
+        guard paper != .labScan, paper != .cineonLog, paper != .negative else { return false }
+        if paper == .screen || PrinterLights.applies(stock: stock, paper: paper) { return true }
+        if Enlarger.illuminates(stock: stock, paper: paper) && !stock.isMonochrome { return true }
+        return false
+    }
+
     /// Applies solved print colour balance (`PrintTiming.balanceNeutral`) without touching film
     /// exposure or tone controls.
     mutating func apply(_ solution: PrintTiming.ColourSolution) {
         if let cmy = solution.screenCMY {
-            screenCyan = Double(cmy.x)
-            screenMagenta = Double(cmy.y)
-            screenYellow = Double(cmy.z)
+            screenCyan = min(max(Double(cmy.x), -1), 1)
+            screenMagenta = min(max(Double(cmy.y), -1), 1)
+            screenYellow = min(max(Double(cmy.z), -1), 1)
         }
         if let printer = solution.printer {
             printerEnabled = true
-            printerProfile = printer
+            printerProfile = printer.normalized
         }
         if let lights = solution.printerLights {
-            printerRed = Double(lights.red)
-            printerGreen = Double(lights.green)
-            printerBlue = Double(lights.blue)
+            printerRed = min(max(Double(lights.red), 1), 50)
+            printerGreen = min(max(Double(lights.green), 1), 50)
+            printerBlue = min(max(Double(lights.blue), 1), 50)
         }
     }
 
@@ -786,16 +798,16 @@ struct EditState: Equatable {
     /// exposure, highlights, or shadows.
     mutating func apply(_ solution: PrintTiming.ExposureSolution) {
         if let ev = solution.screenExposureEV {
-            screenExposure = Double(ev)
+            screenExposure = min(max(Double(ev), -3), 3)
         }
         if let printer = solution.printer {
             printerEnabled = true
-            printerProfile = printer
+            printerProfile = printer.normalized
         }
         if let lights = solution.printerLights {
-            printerRed = Double(lights.red)
-            printerGreen = Double(lights.green)
-            printerBlue = Double(lights.blue)
+            printerRed = min(max(Double(lights.red), 1), 50)
+            printerGreen = min(max(Double(lights.green), 1), 50)
+            printerBlue = min(max(Double(lights.blue), 1), 50)
         }
     }
 
