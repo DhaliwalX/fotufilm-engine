@@ -32,7 +32,10 @@ class PrintTimingTool {
     if (_busyMessage != null) return _busyMessage;
     if (pickingBalance) return 'Click something grey or white on the print';
     if (selectingMeterRegion) {
-      return 'Drag to select or adjust the meter region — press Return when done';
+      final r = meterRegion;
+      if (r == null) return 'Drag over subject to meter exposure';
+      final pct = (r.width * r.height * 100).round().clamp(1, 100);
+      return 'Meter region ($pct% of frame) · Drag to adjust · Return when done';
     }
     return _notice;
   }

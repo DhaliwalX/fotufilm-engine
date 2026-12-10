@@ -6,7 +6,6 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 
 import '../../model/editor.dart';
-import '../theme/theme.dart';
 
 enum _DragMode { none, draw, move, tl, tr, br, bl, top, bottom, left, right }
 
@@ -161,10 +160,6 @@ class _MeterRegionOverlayState extends State<MeterRegionOverlay> {
   @override
   Widget build(BuildContext context) {
     final active = _activeUnit;
-    final pct = active == null ? null : (active.width * active.height * 100).round().clamp(1, 100);
-    final guide = pct == null
-        ? 'Drag over subject to meter exposure'
-        : 'Meter region ($pct% of frame) · Drag to adjust · Return when done';
     return LayoutBuilder(builder: (context, constraints) {
       final size = Size(constraints.maxWidth, constraints.maxHeight);
       return MouseRegion(
@@ -182,39 +177,10 @@ class _MeterRegionOverlayState extends State<MeterRegionOverlay> {
           onPanUpdate: (d) => _onPanUpdate(d, size),
           onPanEnd: (_) => _onPanEnd(),
           onPanCancel: _onPanEnd,
-          child: Stack(fit: StackFit.expand, children: [
-            CustomPaint(
-              size: Size.infinite,
-              painter: _MeterRegionPainter(active == null ? null : _toPx(active, size)),
-            ),
-            Positioned(
-              top: 12,
-              left: 16,
-              right: 16,
-              child: IgnorePointer(
-                child: Center(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: const Color(0xDD1E2025),
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(color: const Color(0x40FFFFFF)),
-                    ),
-                    child: Text(
-                      guide,
-                      textAlign: TextAlign.center,
-                      style: editorText(
-                        context,
-                        size: TextSizes.label,
-                        color: const Color(0xFFFFFFFF),
-                        weight: FontWeight.w500,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ]),
+          child: CustomPaint(
+            size: Size.infinite,
+            painter: _MeterRegionPainter(active == null ? null : _toPx(active, size)),
+          ),
         ),
       );
     });
