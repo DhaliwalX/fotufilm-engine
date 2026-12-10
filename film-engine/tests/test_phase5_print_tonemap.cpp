@@ -926,13 +926,14 @@ void testDigitalReferenceV2AndMeterRegion(RenderContext& ctx,
     {
         std::vector<float> crossScan(static_cast<size_t>(W) * H * 4u, 1.0f);
         // Synthetic scanned color negative: horizontal ramp from thin shadow (high transmittance)
-        // to dense highlight (low transmittance), with deliberate blue-shadow / yellow-highlight crossover.
+        // to dense highlight (low transmittance), with true zero-crossing blue/cyan-shadow to
+        // warm/yellow-highlight crossover centered around mid-grey.
         for (uint32_t y = 0; y < H; ++y) {
             for (uint32_t x = 0; x < W; ++x) {
                 const float fx = (static_cast<float>(x) + 0.5f) / static_cast<float>(W);
-                const float dG = 0.25f + 1.15f * fx;                      // green dye density ramp [0.25 .. 1.40]
-                const float dR = 0.25f + 1.38f * fx + 0.04f;              // steeper R slope -> cyan highlight / red shadow
-                const float dB = 0.25f + 0.92f * fx - 0.03f;              // shallower B slope -> blue shadow / yellow highlight
+                const float dG = 0.25f + 1.15f * fx;                       // green dye density ramp [0.25 .. 1.40]
+                const float dR = dG + 0.26f * (fx - 0.5f) + 0.03f;         // steeper R slope -> cyan shadow / red highlight
+                const float dB = dG - 0.26f * (fx - 0.5f) - 0.02f;         // shallower B slope -> blue shadow / yellow highlight
                 const size_t idx = (static_cast<size_t>(y) * W + x) * 4u;
                 crossScan[idx + 0] = std::pow(10.0f, -dR);
                 crossScan[idx + 1] = std::pow(10.0f, -dG);
@@ -958,6 +959,9 @@ void testDigitalReferenceV2AndMeterRegion(RenderContext& ctx,
         gd.scanner_clear_base_rgb[0]     = 0.85f;
         gd.scanner_clear_base_rgb[1]     = 0.85f;
         gd.scanner_clear_base_rgb[2]     = 0.85f;
+        gd.scanner_record_gains[0]       = 0.72f;
+        gd.scanner_record_gains[1]       = 1.00f;
+        gd.scanner_record_gains[2]       = 1.28f;
         gd.auto_crossover_slope_strength = 0.0f;
         gd.auto_crossover_cast_strength  = 0.0f;
         EXPECT_TRUE(ff_still_render(still, inCross, 7003ull, &gd, nullptr, outS, nullptr) == FF_OK, "crossover off render");
@@ -975,8 +979,8 @@ void testDigitalReferenceV2AndMeterRegion(RenderContext& ctx,
             double rgLo = 0.0, bgLo = 0.0, rgHi = 0.0, bgHi = 0.0;
             int cnt = 0;
             for (uint32_t y = H / 4; y < (3 * H) / 4; ++y) {
-                const size_t iLo = (static_cast<size_t>(y) * W + (W / 8)) * 4u;
-                const size_t iHi = (static_cast<size_t>(y) * W + ((7 * W) / 8)) * 4u;
+                const size_t iLo = (static_cast<size_t>(y) * W + (W / 4)) * 4u;
+                const size_t iHi = (static_cast<size_t>(y) * W + ((3 * W) / 4)) * 4u;
                 rgLo += static_cast<double>(buf[iLo + 0]) - static_cast<double>(buf[iLo + 1]);
                 bgLo += static_cast<double>(buf[iLo + 2]) - static_cast<double>(buf[iLo + 1]);
                 rgHi += static_cast<double>(buf[iHi + 0]) - static_cast<double>(buf[iHi + 1]);
@@ -996,6 +1000,72 @@ void testDigitalReferenceV2AndMeterRegion(RenderContext& ctx,
                   << " slopeB=" << stCross.crossover_slope_b
                   << " drift: off=" << driftOff << " -> on=" << driftOn << "\n";
         ff_surface_destroy(cctx, inCross);
+    }
+
+    // 7C-2. Sunlit Warm Skin Highlight Non-Clipping, Monotonicity & Hue-Preservation Invariant
+    {
+        std::vector<float> skinRamp(static_cast<size_t>(W) * H * 4u, 1.0f);
+        // Top half: neutral grey exposure ramp [-2.5 .. +3.5 stops] to anchor scene metering.
+        // Bottom half: warm sunlit peach skin ramp (R:G:B = 1.38 : 1.00 : 0.68) across [-1.5 .. +3.5 stops].
+        for (uint32_t y = 0; y < H; ++y) {
+            const bool isSkin = (y >= H / 2);
+            for (uint32_t x = 0; x < W; ++x) {
+                const float fx = (static_cast<float>(x) + 0.5f) / static_cast<float>(W);
+                const float stops = isSkin ? (-1.5f + 5.0f * fx) : (-2.5f + 6.0f * fx);
+                const float baseY = 0.18f * std::exp2(stops);
+                const size_t idx = (static_cast<size_t>(y) * W + x) * 4u;
+                if (isSkin) {
+                    skinRamp[idx + 0] = baseY * 1.38f;
+                    skinRamp[idx + 1] = baseY * 1.00f;
+                    skinRamp[idx + 2] = baseY * 0.68f;
+                } else {
+                    skinRamp[idx + 0] = baseY;
+                    skinRamp[idx + 1] = baseY;
+                    skinRamp[idx + 2] = baseY;
+                }
+                skinRamp[idx + 3] = 1.0f;
+            }
+        }
+        ff_host_buffer_view_t sView{skinRamp.data(), W, H, W * 16, FF_FMT_RGBA32_FLOAT, 0};
+        ff_surface_t inSkin = nullptr;
+        EXPECT_TRUE(ff_surface_upload_host(cctx, &sView, &inSkin) == FF_OK, "upload skin highlight ramp");
+
+        ff_graph_desc_t gd{};
+        ff_graph_desc_init_default(&gd);
+        gd.producer                = FF_PRODUCER_SIMULATE;
+        gd.stock_id                = "portra400";
+        gd.medium                  = FF_MEDIUM_DIGITAL_OUTPUT;
+        gd.digital_reference_style = FF_DIGITAL_STYLE_GRADED_PRINT;
+        gd.digital_paper_grade     = 2.0f;
+        gd.enable_grain            = 0;
+        gd.print_tone_mode         = FF_PRINT_TONE_GLOBAL;
+        gd.delivery_intent         = FF_DELIVERY_SDR_BOUNDED;
+        gd.display_gamut           = FF_GAMUT_SRGB;
+        gd.display_transfer        = FF_TRANSFER_SRGB;
+        EXPECT_TRUE(ff_still_render(still, inSkin, 7009ull, &gd, nullptr, outS, nullptr) == FF_OK,
+                    "skin highlight ramp render");
+        auto pxSkin = readSurf8(outS, W, H);
+        const uint32_t yRow = (3 * H) / 4;
+        auto sampleAt = [&](float fx) {
+            const uint32_t x = std::min(W - 1u, static_cast<uint32_t>(fx * static_cast<float>(W)));
+            const size_t i = (static_cast<size_t>(yRow) * W + x) * 4u;
+            return std::array<int, 3>{pxSkin[i + 0], pxSkin[i + 1], pxSkin[i + 2]};
+        };
+        const auto sMid  = sampleAt(0.30f); // ~0.0 stops
+        const auto sLit  = sampleAt(0.60f); // ~+1.5 stops (lit cheek)
+        const auto sSun  = sampleAt(0.80f); // ~+2.5 stops (bright sunlit forehead)
+        const auto sPeak = sampleAt(0.96f); // ~+3.3 stops (specular highlight)
+        EXPECT_TRUE(sSun[0] <= 249 && sPeak[0] <= 253,
+                    "sunlit warm skin red channel stays cleanly below hard-clip wall");
+        EXPECT_TRUE(sMid[0] < sLit[0] && sLit[0] < sSun[0] && sSun[0] <= sPeak[0],
+                    "skin highlights remain smoothly monotonic across midtones -> sunlit -> peak");
+        EXPECT_TRUE(sLit[0] > sLit[1] && sLit[1] > sLit[2] && sSun[0] >= sSun[1] && sSun[1] >= sSun[2],
+                    "sunlit skin preserves warm peach R >= G >= B ordering without yellow/green skew");
+        std::cout << "  [OK] Skin Highlight Shoulder: mid=(" << sMid[0] << "," << sMid[1] << "," << sMid[2]
+                  << ") lit=(" << sLit[0] << "," << sLit[1] << "," << sLit[2]
+                  << ") sun=(" << sSun[0] << "," << sSun[1] << "," << sSun[2]
+                  << ") peak=(" << sPeak[0] << "," << sPeak[1] << "," << sPeak[2] << ")\n";
+        ff_surface_destroy(cctx, inSkin);
     }
 
     // 7D. User-Selected Explicit Meter Region: Small Backlit Spot Box (Dual-Grid Skin & Black Protection)

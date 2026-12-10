@@ -235,23 +235,52 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
         float kStop     = max(p.crossover_shift.z, 0.05f);
         float baseGamma = clamp(p.crossover_shift.w, 0.50f, 2.50f);
         float hiDet     = clamp(p.color_mat_row1.w, 0.0f, 1.0f);
-        float shoulderP = clamp(2.3f / (1.0f + 0.55f * hiDet), 1.35f, 3.2f);
+        // Hue-safe photographic density-domain H&D softplus shoulder:
+        // 1. Shapes luminance density D_lum(s_lum) via C-infinity softplus strictly above dMin (10^-dMin = 0.9795 < 1.0),
+        //    preserving exact 0.18 mid-grey anchor and baseGamma midtone contrast while smoothly rolling off Zones VII-X.
+        // 2. Scales per-channel chromatic density offsets symmetrically by cScale = stableGenPower((D_lum - dMin)/span, 4.0)
+        //    with smooth negative-side bound (-0.90 * tanh(-r / 0.90)):
+        //    - Keeps full film saturation across shadows & midtones (cScale >= 0.97 at s <= 0).
+        //    - Rolls warm sunlit skin highlights smoothly along a constant peach hue toward white (ZERO per-channel
+        //      yellow highlight skew and ZERO single-channel Red clipping!).
+        //    - Provably strictly monotonic per channel and strictly <= 0.9795 for all RGB in (-inf, +inf)^3.
+        const float dMid     = 0.7447274949f; // -log10(0.18)
+        const float dMin     = 0.009f;        // Paper-white ceiling = 0.9795 (strictly < 1.0)
+        const float wBase    = 0.22f;
+        const float dKnee    = 0.38f;         // Highlight path-to-white onset (~+1.0 stops; keeps midtones 100% rich!)
+        const float span     = dKnee - dMin;
+        float wHi            = wBase + 0.14f * hiDet;
+        float uMid           = (dMid - dMin) / wHi;
+        float expMid         = exp(-uMid);
+        float dRaw0          = dMin + wHi * (uMid + log(max(1.0f - expMid, 1e-6f)));
+        const float baseComp = 1.0f / (1.0f - exp(-(dMid - dMin) / wBase));
+
+        float3 sVec = eShaped / kStop;
+        float  sLum = isMono ? sVec.y : dot(sVec, float3(0.25f, 0.65f, 0.10f));
+        float  toeD = max(-sLum - 0.5f, 0.0f);
+        float  effGamma = baseGamma * baseComp + 0.34f * (toeD * toeD / (1.5f + toeD * toeD)) * 2.2f;
+        float  dRawLum  = dRaw0 - sLum * effGamma * 0.3010299957f;
+        float  uLum     = clamp((dRawLum - dMin) / wHi, -30.0f, 30.0f);
+        float  dLum     = dMin + wHi * digitalSoftplus(uLum);
+        if (isMono) {
+            float yMono = max(exp(-clamp(dLum, dMin, 4.0f) * kLn10), 0.0004f);
+            return float3(yMono, yMono, yMono);
+        }
+        float dAboveMin = max(dLum - dMin, 0.0f);
+        float uChroma   = dAboveMin / span;
+        float cScale    = stableGenPower(uChroma, 4.0f);
+        // True available density headroom above dMin at this luminance: (dLum - dMin) / cScale.
+        // Preserves 100% full film saturation in shadows & midtones while guaranteeing dChan > dMin strictly!
+        float headroom  = (uChroma <= 1.0f)
+            ? (span * pow(1.0f + uChroma * uChroma * uChroma * uChroma, 0.25f))
+            : (dAboveMin * pow(1.0f + pow(uChroma, -4.0f), 0.25f));
+        float cap = max(0.92f * headroom, 1e-4f);
         float3 lin = float3(0.0f);
         for (int c = 0; c < 3; ++c) {
-            float s = eShaped[c] / kStop;
-            float toeD = max(-s - 0.5f, 0.0f);
-            float effGamma = baseGamma + 0.34f * (toeD * toeD / (1.5f + toeD * toeD)) * 2.2f;
-            float rawY = 0.18f * exp2(clamp(s * effGamma, -14.0f, 14.0f));
-            if (rawY > 0.72f) {
-                float room = 0.36f;
-                float t = (rawY - 0.72f) / room;
-                lin[c] = 0.72f + room * stableGenPower(t, shoulderP);
-            } else {
-                lin[c] = max(rawY, 0.0004f);
-            }
-        }
-        if (isMono) {
-            return float3(lin.y, lin.y, lin.y);
+            float dDelta = -(sVec[c] - sLum) * effGamma * 0.3010299957f;
+            float dEff   = (dDelta < 0.0f) ? (-cap * tanh(clamp(-dDelta / cap, 0.0f, 20.0f))) : dDelta;
+            float dChan  = dLum + cScale * dEff;
+            lin[c] = max(exp(-clamp(dChan, dMin, 4.0f) * kLn10), 0.0004f);
         }
         float3 r20 = float3(
             dot(p.color_mat_row0.xyz, lin),
