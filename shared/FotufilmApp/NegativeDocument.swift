@@ -529,8 +529,7 @@ extension EditState {
         var edit = EditState()
         edit.stockID = stockID
         edit.negative = WebNativeEdit.Negative(
-            crosstalk: separates ? 0.25 : 0, reading: WebNativeEdit.Negative.currentReading,
-            balanceStrength: 0.68,
+            crosstalk: separates ? 1 : 0, reading: WebNativeEdit.Negative.currentReading,
             chromaDenoise: NegativeScanDenoise.defaultChroma)
         // A scan opens on the print the scan editor and the desktop open on: the display
         // conversion, each frame timed on its own highlights as a lab times a negative, whatever

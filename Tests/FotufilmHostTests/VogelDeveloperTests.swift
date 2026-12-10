@@ -969,7 +969,7 @@ final class VogelDeveloperTests: XCTestCase {
             }
         }
 
-        func renderEdit(_ meterRegion: [Double]?) throws -> [UInt8] {
+        func renderEdit(_ meterRegion: [Double]?, engine eng: HostRenderEngine = .vogel) throws -> [UInt8] {
             var editDict: [String: Any] = ["stock": "gold200"]
             if let meterRegion { editDict["meterRegion"] = meterRegion }
             let req: [String: Any] = [
@@ -984,13 +984,19 @@ final class VogelDeveloperTests: XCTestCase {
                     maxEdge: max(w, h), format: .rgba8DisplayP3,
                     pixels: buf.baseAddress!, rowBytes: w * 4, capacity: buf.count)
                 try engine.develop(scene, width: w, height: h, contentHeadroom: 1,
-                                   edit: decoded, engineOverride: .vogel, into: target)
+                                   edit: decoded, engineOverride: eng, into: target)
             }
             return rgba
         }
 
-        let pxFull = try renderEdit(nil)
-        let pxSpot = try renderEdit([0.40, 0.4667, 0.20, 0.20])
+        let pxFull = try renderEdit(nil, engine: .vogel)
+        let pxSpot = try renderEdit([0.40, 0.4667, 0.20, 0.20], engine: .vogel)
+
+        // Halide must be 100% unaffected by meterRegion (strict Vogel gating).
+        let pxHalideFull = try renderEdit(nil, engine: .halide)
+        let pxHalideSpot = try renderEdit([0.40, 0.4667, 0.20, 0.20], engine: .halide)
+        XCTAssertEqual(pxHalideFull, pxHalideSpot,
+                       "Halide must ignore Vogel-only meterRegion and remain bit-exact unchanged")
 
         func faceMean(_ buf: [UInt8]) -> (Double, Double, Double) {
             var r = 0.0, g = 0.0, b = 0.0, n = 0.0

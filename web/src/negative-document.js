@@ -27,14 +27,22 @@ export const DEFAULT_CHROMA_DENOISE = 0.5;
 export const DEFAULT_BALANCE_STRENGTH = 0.68;
 // A new negative is read with the current reading (`reading`, engine-constants.js NEGATIVE):
 // through the scan's light and camera. An edit saved before keeps the first reading until updated.
-export const newNegative = (scanLight = "white", reading = NEGATIVE.currentReading) => ({
+export const newNegative = (
+  scanLight = "white",
+  reading = NEGATIVE.currentReading,
+  vogel = false,
+) => ({
   border: null,
   lightFrame: null,
   roll: null,
-  crosstalk: reading >= 2 ? (scanLight === "rgb" ? 1 : 0.25) : 0,
+  crosstalk: reading >= 2 ? (scanLight === "rgb" ? 1 : vogel ? 0.25 : 1) : 0,
   scanLight,
   ...(reading >= 2
-    ? { reading, balanceStrength: DEFAULT_BALANCE_STRENGTH, chromaDenoise: DEFAULT_CHROMA_DENOISE }
+    ? {
+        reading,
+        ...(vogel ? { balanceStrength: DEFAULT_BALANCE_STRENGTH } : {}),
+        chromaDenoise: DEFAULT_CHROMA_DENOISE,
+      }
     : {}),
 });
 

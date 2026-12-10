@@ -116,15 +116,18 @@ class NegativeScans {
         ? lead!['stock'] as String?
         : negativeStartingStock(scan, editor.stocks, base['stock'] as String?);
     final light = scanLight ?? (shares ? from['scanLight'] as String? : null) ?? 'white';
-    var negative = newNegative(light, reading, measuredCamera(scan));
+    final vogel = editor.isVogelEngine;
+    var negative = newNegative(light, reading, measuredCamera(scan), vogel);
     if (shares) {
       negative = {...(withScanSetup(negative, {...from, 'scanLight': light}) ?? negative), 'roll': from['roll']};
     }
     return {
       ...base,
       'stock': stock,
-      'medium': stock != null ? 'screen' : null,
-      'mediumFollowsFilm': false,
+      'medium': (vogel && stock != null)
+          ? 'screen'
+          : mediumOnFilm(base, editor.stockById(stock)),
+      if (vogel && stock != null) 'mediumFollowsFilm': false,
       'negative': negative,
     };
   }

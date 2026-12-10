@@ -213,8 +213,29 @@ void main() {
     expect(editor.printTiming.status, contains('range limit'));
   });
 
-  test('meter region selection updates edit, clamps bounds, and clears to full frame', () async {
-    final editor = await makeEditor([colourStock], stockID: 'portra400', medium: 'screen');
+  test('meter region selection is gated on Vogel engine, updates edit, clamps bounds, and clears',
+      () async {
+    final editor = await makeEditor(
+      [colourStock],
+      stockID: 'portra400',
+      medium: 'screen',
+      handler: (method, params) {
+        if (method == 'setRenderEngine') {
+          return EngineReply({'renderEngine': params['engine']}, null);
+        }
+        return EngineReply(const <String, dynamic>{}, null);
+      },
+    );
+
+    // Strictly hidden/disabled when active engine is Halide.
+    expect(editor.isVogelEngine, isFalse);
+    expect(editor.printTiming.canSelectMeterRegion, isFalse);
+    editor.printTiming.toggleMeterRegion();
+    expect(editor.printTiming.selectingMeterRegion, isFalse);
+
+    // Switching to Vogel unlocks Meter Region selection.
+    await editor.setRenderEngine('vogel');
+    expect(editor.isVogelEngine, isTrue);
     expect(editor.printTiming.canSelectMeterRegion, isTrue);
     expect(editor.printTiming.meterRegion, isNull);
 
@@ -226,10 +247,13 @@ void main() {
     expect(editor.edit['meterRegion'], [0.25, 0.3, 0.4, 0.35]);
     expect(editor.printTiming.meterRegionSummary, contains('14%'));
 
-    editor.printTiming.finishMeterRegion();
+    // Switching back to Halide immediately closes the active overlay and hides the control.
+    await editor.setRenderEngine('halide');
+    expect(editor.isVogelEngine, isFalse);
     expect(editor.printTiming.selectingMeterRegion, isFalse);
-    expect(editor.edit['meterRegion'], [0.25, 0.3, 0.4, 0.35]);
+    expect(editor.printTiming.canSelectMeterRegion, isFalse);
 
+    await editor.setRenderEngine('vogel');
     editor.printTiming.clearMeterRegion();
     expect(editor.edit['meterRegion'], isNull);
     expect(editor.printTiming.meterRegion, isNull);

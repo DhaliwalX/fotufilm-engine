@@ -74,10 +74,11 @@ class PrintTimingTool {
         medium['printerLights'] == true;
   }
 
-  /// Whether the active film and output medium support PrintMeterGrid region metering
+  /// Whether the active film and output medium support Vogel PrintMeterGrid region metering
   /// (Digital Reference on color/mono negatives, RA-4 color paper, or cinema release print).
+  /// Strictly gated on the Vogel engine so Halide never exposes an inactive control.
   bool get canSelectMeterRegion {
-    if (!_hasEditablePhoto) return false;
+    if (!editor.isVogelEngine || !_hasEditablePhoto) return false;
     final stock = editor.selectedStock;
     final medium = _medium;
     if (stock == null || medium == null) return false;

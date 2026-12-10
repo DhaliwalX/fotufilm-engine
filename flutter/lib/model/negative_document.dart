@@ -30,14 +30,20 @@ const defaultChromaDenoise = 0.5;
 /// scene lighting while neutralizing scanner/mask cast).
 const defaultBalanceStrength = 0.68;
 
-Json newNegative([String scanLight = 'white', int reading = 1, bool separates = false]) => {
+Json newNegative(
+        [String scanLight = 'white', int reading = 1, bool separates = false, bool vogel = false]) =>
+    {
       'border': null,
       'lightFrame': null,
       'roll': null,
-      'crosstalk': reading >= 2 ? (scanLight == 'rgb' ? 1 : (separates ? 0.25 : 0)) : 0,
+      'crosstalk': reading >= 2
+          ? (scanLight == 'rgb'
+              ? 1
+              : (separates ? (vogel ? 0.25 : 1) : 0))
+          : 0,
       'scanLight': scanLight,
       if (reading >= 2) 'reading': reading,
-      if (reading >= 2) 'balanceStrength': defaultBalanceStrength,
+      if (reading >= 2 && vogel) 'balanceStrength': defaultBalanceStrength,
       if (reading >= 2) 'chromaDenoise': defaultChromaDenoise,
     };
 
@@ -156,14 +162,14 @@ const _sharedReading = {...scanSetupKeys, 'roll', 'reading', 'border', 'area'};
 /// read as a negative, as a new reading of its scan starts (`newNegative`, `separates` as
 /// there) with what `_sharedReading` names kept, so the frame stays on its roll's Scan Setup
 /// and measurement. A photograph that is not a negative takes `blank` as it is.
-Json resetPhotoEdit(Json blank, Json edit, {bool separates = false}) {
+Json resetPhotoEdit(Json blank, Json edit, {bool separates = false, bool vogel = false}) {
   final negative = edit['negative'] as Json?;
   if (negative == null) return blank;
   final start = newNegative(negative['scanLight'] as String? ?? 'white',
-      (negative['reading'] as num?)?.toInt() ?? 1, separates);
+      (negative['reading'] as num?)?.toInt() ?? 1, separates, vogel);
   return {
     ...blank,
-    if (blank['stock'] != null) ...const {
+    if (vogel && blank['stock'] != null) ...const {
       'medium': 'screen',
       'mediumFollowsFilm': false,
     },
@@ -180,14 +186,14 @@ Json resetPhotoEdit(Json blank, Json edit, {bool separates = false}) {
 /// difference but in how a negative is read, and there any but what its roll shares
 /// (`_sharedReading`). `separates` is whether a new reading of its scan starts with the dyes
 /// separated (`newNegative`).
-bool editedEdit(Json edit, Json fresh, {bool separates = false}) {
+bool editedEdit(Json edit, Json fresh, {bool separates = false, bool vogel = false}) {
   for (final key in {...edit.keys, ...fresh.keys}) {
     if (key != 'negative' && !_sameValue(edit[key], fresh[key])) return true;
   }
   final negative = edit['negative'] as Json?;
   if (negative == null) return false;
   final start = newNegative(negative['scanLight'] as String? ?? 'white',
-      (negative['reading'] as num?)?.toInt() ?? 1, separates);
+      (negative['reading'] as num?)?.toInt() ?? 1, separates, vogel);
   for (final key in {...negative.keys, ...start.keys}) {
     if (!_sharedReading.contains(key) && !_sameValue(negative[key], start[key])) return true;
   }
