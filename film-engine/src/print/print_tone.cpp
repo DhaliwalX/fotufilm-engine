@@ -157,7 +157,10 @@ PaperCalibration PaperCalibration::fromProbe256(std::span<const graph::Float4> p
     // paperHiStops past 6+ stops and delay shoulder protection!
     cal.k_white   = solveKForY(yMinPost + 0.945f * ySpan);
     cal.k_sh_knee = solveKForY(std::max(0.085f, yMinPost + 0.05f * ySpan));
-    cal.k_black   = solveKForY(yMinPost + 0.0018f * ySpan);
+    // Anchor k_black at the deepest sculpted shadow floor (~0.65% above paper Dmax, L* ~ 5-7)
+    // instead of deep on the flat Dmax asymptote (0.18%), so wide-toe papers like Endura Premier
+    // report their real usable shadow latitude and activate shadow protection before black crush!
+    cal.k_black   = solveKForY(yMinPost + 0.0065f * ySpan);
     cal.k_per_stop = std::max((cal.k_hi_knee - cal.k_sh_knee) * 0.5f, 0.05f);
 
     // Ensure k_white stays strictly inside the probe's [logh_min, logh_max] domain!
@@ -194,7 +197,9 @@ graph::ViewingBpcParamsGPU PaperCalibration::buildViewingBpc(int32_t bpc_mode,
         kS[c]    = std::max(black_xyz[c] - glare[c], 1e-6f);
     }
     const float yKs = std::max(kS[1], 1e-6f);
-    constexpr float kTargetBlackY = 0.0020f;
+    // Velvety darkroom black target (L* ~ 2.9, sRGB ~ 10) instead of pitch-black crush (0.0020)
+    // so papers like Endura Premier retain smooth Zone I-II shadow detail!
+    constexpr float kTargetBlackY = 0.0032f;
     const float effTargetY = std::min(kTargetBlackY, yKs);
     const float kRatio = effTargetY / yKs;
 
@@ -368,19 +373,20 @@ PrintToneState PrintToneSolver::solveFromMetrics(const PrintToneSceneMetrics& m,
     float rawShiftStops = targetKey - sKey;
 
     // Continuous low-key / night preservation (gated on actual bright highlights so thin scans still lift!)
-    // + thin-scan lift headroom + sky-highlight budget (all smooth!)
+    // + thin-scan lift headroom + sky-highlight budget (scaled cleanly to paper highlight latitude so
+    // wide-shoulder RA-4 papers like Endura Premier aren't choked dark on high-DR backlit scenes!).
     const float lowKeyInd    = smoothStep(-0.8f, -2.0f, sKey)
                              * smoothStep(2.6f, 4.0f, hiSpan995)
                              * smoothStep(0.4f, 2.0f, m.s995);
     const float thinHeadroom = is_scan ? smoothStep(0.5f, -3.5f, m.s995) : 0.0f;
-    const float maxUpwardLift = (3.4f + 3.4f * thinHeadroom) - 1.4f * lowKeyInd;
-    // When a bright upper sky (s98 > 1.5 stops) sits over a darker foreground, cap upward lift smoothly
-    // around the textured-cloud ceiling (~3.6 stops above midgrey) so backlit subjects brighten gently
-    // (+0.6..+0.9 EV) without washing blue sky/clouds flat white.
+    const float baseMaxLift  = clampf(paperHiStops * 0.90f, 3.4f, 4.9f);
+    const float maxUpwardLift = (baseMaxLift + 3.0f * thinHeadroom) - 1.2f * lowKeyInd;
+    // When a bright upper sky sits over a darker foreground, cap upward lift smoothly around the
+    // paper's textured-cloud ceiling so backlit subjects open naturally without washing clouds white.
     const float skyBrightInd = ctrl.explicit_meter_rect ? 0.0f
                              : (smoothStep(0.55f, 0.90f, m.sky_bias) * smoothStep(1.5f, 3.0f, m.s98));
-    const float skyCloudCeil = std::min(paperHiStops, 3.6f);
-    const float skyLiftCap   = clampf(skyCloudCeil - m.s98, 0.60f, maxUpwardLift);
+    const float skyCloudCeil = std::min(paperHiStops * 0.85f, 4.6f);
+    const float skyLiftCap   = clampf(skyCloudCeil - m.s98, 0.75f, maxUpwardLift);
     const float effMaxLift   = maxUpwardLift + skyBrightInd * (skyLiftCap - maxUpwardLift);
     rawShiftStops = std::min(rawShiftStops, effMaxLift);
 
@@ -400,7 +406,7 @@ PrintToneState PrintToneSolver::solveFromMetrics(const PrintToneSceneMetrics& m,
     rawShiftStops = clampf(rawShiftStops, -2.5f, 6.8f);
 
     // Total effective shift includes user's manual trim AFTER solving (so sliders always respond 1:1!)
-    const float userTrimStops = clampf(ctrl.user_trim_ev, -4.0f, 4.0f);
+    const float userTrimStops = clampf(ctrl.user_trim_ev, -6.0f, 6.0f);
     const float totalShiftStops = rawShiftStops + userTrimStops;
     const float shiftK = totalShiftStops * cal.k_per_stop;
 
@@ -420,22 +426,24 @@ PrintToneState PrintToneSolver::solveFromMetrics(const PrintToneSceneMetrics& m,
     // When shoulder_protect < 1, blend stiffness smoothly toward crisp 5.5
     const float hiPower    = clampf(5.5f + shProt * (adaptiveP - 5.5f), 1.15f, 6.0f);
 
-    // 4. Film-Base Low-Key Slope Gain g (Fable Q5) mutually exclusive with single merged shadow opener!
+    // 4. Film-Base Low-Key Slope Gain g + Monotonic Shadow-Toe Protection (prevents steep RA-4
+    //    papers like Endura Premier from crushing deep shadows while keeping Shadow Detail responsive!).
     const float postBase        = m.s_base + totalShiftStops;
-    const float sceneDarkSpan   = std::max(0.0f - postBase, 0.55f);
-    const float baseLiftDeficit = std::max(0.0f, postBase - (-paperShStops * 0.88f));
-    const float lowKeySlopeStr  = smoothStep(0.08f, 0.65f, baseLiftDeficit);
-    const float rawG            = clampf(paperShStops / sceneDarkSpan, 1.0f, 1.60f);
+    const float targetShStops   = std::min(paperShStops, 3.25f);
+    const float sceneDarkSpan   = std::max(0.0f - postBase, 0.65f);
+    const float baseLiftDeficit = std::max(0.0f, postBase - (-targetShStops * 0.78f));
+    const float lowKeySlopeStr  = smoothStep(0.10f, 0.75f, baseLiftDeficit);
+    const float rawG            = clampf(targetShStops / sceneDarkSpan, 1.0f, 1.32f);
     const float shSlopeG        = 1.0f + lowKeySlopeStr * (rawG - 1.0f);
 
     const float shOpenScale  = clampf(ctrl.shadow_open, 0.0f, 1.0f);
-    const float autoOpen     = clampf(0.05f + 0.07f * std::min(overflowSh, 1.8f), 0.0f, 0.17f) * shOpenScale;
-    const float manualOpen   = clampf(manual_shadow_detail, 0.0f, 1.0f) * 0.22f;
-    // Merged & strictly capped at <= 0.22 (prevents mid-shadow shelf & 3x grain spike!)
-    const float mergedOpen   = std::min(autoOpen + manualOpen, 0.22f) * (1.0f - lowKeySlopeStr);
+    const float autoOpen     = clampf(0.12f + 0.14f * std::min(overflowSh, 1.6f), 0.0f, 0.30f) * shOpenScale;
+    const float manualOpen   = clampf(manual_shadow_detail, 0.0f, 1.0f) * 0.35f;
+    // Attenuate auto-open only when pulling up lifted film bases; NEVER disable user's manual Shadow Detail!
+    const float mergedOpen   = std::min(autoOpen * (1.0f - 0.85f * lowKeySlopeStr) + manualOpen, 0.45f);
 
-    const float shSpanK  = std::max(cal.k_mid - cal.k_black, 0.25f);
-    const float shFloorK = cal.k_black - 0.15f * cal.k_per_stop;
+    const float shSpanK  = std::max(std::min(cal.k_mid - cal.k_black, 3.2f * cal.k_per_stop), 0.20f);
+    const float shFloorK = cal.k_black - 0.25f * cal.k_per_stop;
 
     st.tone.flags_and_pad[0]  = 1u; // kPrintToneFlagCurve
     st.tone.flags_and_pad[1]  = 0u;
@@ -760,41 +768,43 @@ PrintToneState PrintToneSolver::solveDigitalReferenceTone(const PrintToneSceneMe
     }
     rawShiftStops = clampf(rawShiftStops, -2.5f, 6.2f);
 
-    const float userTrimStops   = clampf(ctrl.user_trim_ev, -4.0f, 4.0f);
+    const float userTrimStops   = clampf(ctrl.user_trim_ev, -6.0f, 6.0f);
     const float totalShiftStops = rawShiftStops + userTrimStops;
     const float shiftE          = totalShiftStops * kStop;
 
-    // Adaptive Highlight Shoulder (Digital Reference S-curve spans -3.15..+3.10 stops)
-    constexpr float kPaperHiStops = 3.10f;
-    constexpr float kPaperShStops = 3.15f;
+    // Adaptive Highlight Shoulder aligned with Endura-grade Digital Reference v2 (spans -3.4..+4.2 stops)
+    constexpr float kPaperHiStops = 3.80f;
+    constexpr float kPaperShStops = 3.35f;
     const float post995 = m.s995 + totalShiftStops;
     const float post01  = m.s01  + totalShiftStops;
     const float post10  = m.s10  + totalShiftStops;
     const float overHi  = std::max(0.0f, post995 - kPaperHiStops);
-    const float overSh  = std::max(0.0f, (-kPaperShStops * 0.85f) - post10);
+    const float overSh  = std::max(0.0f, (-kPaperShStops * 0.78f) - post10);
 
     const float shProt      = clampf(ctrl.shoulder_protect, 0.0f, 1.0f);
-    const float hiKneeStops = 1.25f - std::min(0.28f, 0.10f * overHi) * shProt;
-    constexpr float kHiWhiteStops = 3.45f;
+    const float hiKneeStops = 1.45f - std::min(0.32f, 0.11f * overHi) * shProt;
+    constexpr float kHiWhiteStops = 4.45f;
     const float hiKneeE     = hiKneeStops * kStop;
     const float hiRoomE     = std::max((kHiWhiteStops - hiKneeStops) * kStop, 0.08f);
-    const float hiRatio     = overHi / std::max(kPaperHiStops - 1.1f, 0.5f);
+    const float hiRatio     = overHi / std::max(kPaperHiStops - 1.2f, 0.5f);
     const float adaptiveP   = 1.25f + 3.0f / (1.0f + 2.2f * hiRatio);
     const float hiPower     = clampf(5.5f + shProt * (adaptiveP - 5.5f), 1.25f, 6.0f);
 
-    // Per-frame black-point anchor (anchors s01 cleanly to crisp velvety black while keeping fog airy!)
-    constexpr float kTargetBlackStops = -3.15f;
+    // Per-frame velvety black-point anchor: pulls lifted thin scans (post01 > -2.95) cleanly
+    // toward rich darkroom black (L* ~ 4-7) without crushing normal shadow detail, and keeps
+    // manual Shadow Detail always responsive!
+    constexpr float kTargetBlackStops = -3.45f;
     const float drSpan        = std::max(m.s98 - m.s01, 0.5f);
-    const float drReliability = smoothStep(1.6f, 3.4f, drSpan);
-    const float blackDeficit  = std::max(0.0f, post01 - (kTargetBlackStops + 0.15f));
-    const float anchorShare   = smoothStep(0.05f, 0.65f, blackDeficit) * drReliability;
-    const float rawG          = clampf(std::abs(kTargetBlackStops) / std::max(-post01, 0.65f), 1.0f, 1.85f);
+    const float drReliability = smoothStep(1.5f, 3.2f, drSpan);
+    const float blackDeficit  = std::max(0.0f, post01 - (-2.95f));
+    const float anchorShare   = smoothStep(0.06f, 0.70f, blackDeficit) * drReliability;
+    const float rawG          = clampf(std::abs(kTargetBlackStops) / std::max(-post01, 0.75f), 1.0f, 1.62f);
     const float shSlopeG      = 1.0f + anchorShare * (rawG - 1.0f);
 
     const float shOpenScale = clampf(ctrl.shadow_open, 0.0f, 1.0f);
-    const float autoOpen    = clampf(0.02f + 0.05f * std::min(overSh, 1.8f), 0.0f, 0.11f) * shOpenScale;
-    const float manualOpen  = clampf(manual_shadow_detail, 0.0f, 1.0f) * 0.22f;
-    const float mergedOpen  = std::min(autoOpen + manualOpen, 0.22f) * (1.0f - anchorShare);
+    const float autoOpen    = clampf(0.03f + 0.08f * std::min(overSh, 1.8f), 0.0f, 0.18f) * shOpenScale;
+    const float manualOpen  = clampf(manual_shadow_detail, 0.0f, 1.0f) * 0.35f;
+    const float mergedOpen  = std::min(autoOpen * (1.0f - 0.85f * anchorShare) + manualOpen, 0.42f);
 
     const float shSpanE  = kPaperShStops * kStop;
     const float shBlackE = -kPaperShStops * kStop;

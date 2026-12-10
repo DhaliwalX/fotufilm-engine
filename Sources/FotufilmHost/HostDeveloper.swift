@@ -56,6 +56,14 @@ protocol HostDeveloper {
                    calibration: ApproximateNegativeScan, shouldContinue: @escaping () -> Bool,
                    readScan: (Range<Int>, UnsafeMutableBufferPointer<Float>) -> Void,
                    writeRows: (Range<Int>, UnsafeBufferPointer<Float>) -> Void) throws
+
+    /// Prints a scanned negative directly into an 8-bit sRGB-encoded Display P3 RGBA buffer,
+    /// avoiding float32 GPU readback and CPU quantization when supported. Returns `true` if the
+    /// target was filled, or `false` to fall back to `printScan`.
+    func printScanEncoded8(width: Int, height: Int, stock: FilmStock, options: FotufilmEngine.Options,
+                           calibration: ApproximateNegativeScan, shouldContinue: @escaping () -> Bool,
+                           readScan: (Range<Int>, UnsafeMutableBufferPointer<Float>) -> Void,
+                           targetPixels: UnsafeMutableRawPointer, targetRowBytes: Int) throws -> Bool
 }
 
 extension HostDeveloper {
@@ -67,6 +75,13 @@ extension HostDeveloper {
                          options: FotufilmEngine.Options, frameIndex: UInt64,
                          keepsCodes: Bool) -> (developed: [UInt8], original: [UInt8]?)? {
         nil
+    }
+
+    func printScanEncoded8(width: Int, height: Int, stock: FilmStock, options: FotufilmEngine.Options,
+                           calibration: ApproximateNegativeScan, shouldContinue: @escaping () -> Bool,
+                           readScan: (Range<Int>, UnsafeMutableBufferPointer<Float>) -> Void,
+                           targetPixels: UnsafeMutableRawPointer, targetRowBytes: Int) throws -> Bool {
+        false
     }
 }
 

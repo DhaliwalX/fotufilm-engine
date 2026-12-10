@@ -172,21 +172,24 @@ public:
                                               const PrintToneControls& tone_ctrl,
                                               bool is_scan,
                                               float opaque_density = 4.0f,
-                                              PrintToneSceneMetrics* out_metrics = nullptr);
+                                              PrintToneSceneMetrics* out_metrics = nullptr,
+                                              PaperCalibration* out_cal = nullptr);
 
     PrintToneState solveReflectionPaperColorTone(const core::DevelopedFilm& meter_film,
                                                  const ReflectionPaperColorConfig& cfg,
                                                  const PrintToneControls& tone_ctrl,
                                                  bool is_scan,
                                                  float opaque_density = 4.0f,
-                                                 PrintToneSceneMetrics* out_metrics = nullptr);
+                                                 PrintToneSceneMetrics* out_metrics = nullptr,
+                                                 PaperCalibration* out_cal = nullptr);
 
     PrintToneState solveDigitalReferenceTone(const core::DevelopedFilm& meter_film,
                                              const graph::DigitalOutputControls& cfg,
                                              const PrintToneControls& tone_ctrl,
                                              bool is_scan,
                                              float opaque_density = 4.0f,
-                                             PrintToneSceneMetrics* out_metrics = nullptr);
+                                             PrintToneSceneMetrics* out_metrics = nullptr,
+                                             float* out_k_per_stop = nullptr);
 
     // Convenience: build ViewingBpcParamsGPU for DirectView of a developed reflection/VC paper
     graph::ViewingBpcParamsGPU resolveDirectViewPaperBpc(const core::FilmMaterial& paper_mat,

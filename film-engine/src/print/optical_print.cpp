@@ -1102,7 +1102,8 @@ PrintToneState OpticalPrintPipeline::solveTransmissionPrintTone(const DevelopedF
                                                                 const PrintToneControls& tone_ctrl,
                                                                 bool is_scan,
                                                                 float opaque_density,
-                                                                PrintToneSceneMetrics* out_metrics)
+                                                                PrintToneSceneMetrics* out_metrics,
+                                                                PaperCalibration* out_cal)
 {
     if (!meter_film.density_tex.valid() || !meter_film.material) return {};
     auto printStock = pack_.resolveTransmissionPrint(cfg.print_id);
@@ -1191,6 +1192,7 @@ PrintToneState OpticalPrintPipeline::solveTransmissionPrintTone(const DevelopedF
                                  tone_ctrl.explicit_meter_rect);
     }
     if (out_metrics) *out_metrics = metrics;
+    if (out_cal) *out_cal = cal;
     return PrintToneSolver::solveFromMetrics(metrics, cal, tone_ctrl,
                                              cfg.shadow_detail, cfg.highlight_detail,
                                              0.0f, false, is_scan);
@@ -1201,7 +1203,8 @@ PrintToneState OpticalPrintPipeline::solveReflectionPaperColorTone(const Develop
                                                                    const PrintToneControls& tone_ctrl,
                                                                    bool is_scan,
                                                                    float opaque_density,
-                                                                   PrintToneSceneMetrics* out_metrics)
+                                                                   PrintToneSceneMetrics* out_metrics,
+                                                                   PaperCalibration* out_cal)
 {
     if (!meter_film.density_tex.valid() || !meter_film.material) return {};
     auto paper = pack_.resolveReflectionPaper(cfg.paper_id);
@@ -1323,6 +1326,7 @@ PrintToneState OpticalPrintPipeline::solveReflectionPaperColorTone(const Develop
                                  tone_ctrl.explicit_meter_rect);
     }
     if (out_metrics) *out_metrics = metrics;
+    if (out_cal) *out_cal = cal;
     return PrintToneSolver::solveFromMetrics(metrics, cal, tone_ctrl,
                                              cfg.shadow_detail, cfg.highlight_detail,
                                              effSurfaceRefl, true, is_scan);
@@ -1333,7 +1337,8 @@ PrintToneState OpticalPrintPipeline::solveDigitalReferenceTone(const DevelopedFi
                                                                const PrintToneControls& tone_ctrl,
                                                                bool is_scan,
                                                                float opaque_density,
-                                                               PrintToneSceneMetrics* out_metrics)
+                                                               PrintToneSceneMetrics* out_metrics,
+                                                               float* out_k_per_stop)
 {
     if (!meter_film.density_tex.valid() || !meter_film.material) return {};
     const auto& mat = *meter_film.material;
@@ -1531,6 +1536,7 @@ PrintToneState OpticalPrintPipeline::solveDigitalReferenceTone(const DevelopedFi
         tone_ctrl.auto_crossover_cast_strength,
         globalGrid, ggw, ggh);
     if (out_metrics) *out_metrics = metrics;
+    if (out_k_per_stop) *out_k_per_stop = kPerStop;
     return PrintToneSolver::solveDigitalReferenceTone(
         metrics, kPerStop, tone_ctrl, cfg.shadow_detail, cfg.highlight_detail, is_scan, isMono);
 }

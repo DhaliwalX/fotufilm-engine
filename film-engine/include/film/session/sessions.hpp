@@ -190,6 +190,12 @@ private:
     core::DevelopedFilm  meter_dev_{};
     uint32_t             meter_input_w_ = 0;
     uint32_t             meter_input_h_ = 0;
+    uint64_t             tone_metrics_key_ = 0;
+    print::PrintToneSceneMetrics cached_tone_metrics_{};
+    print::PaperCalibration      cached_tone_cal_{};
+    float                        cached_digital_k_per_stop_ = 0.18f;
+    float                        cached_tone_surface_refl_  = 0.0f;
+    bool                         cached_tone_is_mono_       = false;
     print::PrintToneState last_tone_state_{};
 
     uint64_t             dev_key_ = 0;

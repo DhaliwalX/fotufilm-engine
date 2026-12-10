@@ -194,13 +194,15 @@ public enum NegativeScanPrint {
                     printViewingKelvin: options.printViewingKelvin)
             } else {
                 // Stage 1 print tone owns density timing; keep optical color filtration only and
-                // forward user's exposure slider as post-solver visual trim.
+                // forward user's exposure slider + manual Paper Exposure as post-solver visual trim.
+                let manualPaperEV = edit.printer?.normalized.exposureEV ?? 0
                 options.printer = printer.normalized.timed(
                     exposureStops: 0, whiteBalanceGains: balance,
                     stock: stock, paper: paper, enlarger: options.enlarger,
                     bleachBypass: options.bleachBypass,
                     printViewingKelvin: options.printViewingKelvin)
-                options.printUserTrimEV += edit.exposureEV
+                options.printer?.exposureEV = 0
+                options.printUserTrimEV += edit.exposureEV + (paper.isPositivePaper ? manualPaperEV : -manualPaperEV)
             }
         } else if PrinterLights.applies(stock: stock, paper: paper) {
             if options.printToneMode == .off {

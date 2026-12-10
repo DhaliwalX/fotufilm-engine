@@ -707,15 +707,29 @@ public final class HostEngine {
         let knee = options.sdrShoulderKnee(for: stock)
         let seed = UInt32(truncatingIfNeeded: options.seed)
         let codeValues = options.paper(for: stock).deliversCodeValues
+        let readRows: (Range<Int>, UnsafeMutableBufferPointer<Float>) -> Void = { rows, into in
+            scan.withUnsafeBufferPointer {
+                into.baseAddress!.update(from: $0.baseAddress! + rows.lowerBound * width * 4,
+                                         count: rows.count * width * 4)
+            }
+        }
+        if target.format == .rgba8DisplayP3 && !codeValues {
+            let shouldContinue = continuation()
+            takeRenderLock()
+            defer { renderLock.unlock() }
+            guard shouldContinue() else { throw Failure(description: "Cancelled.", cancelled: true) }
+            let dev = try developer(for: engineOverride)
+            if try dev.printScanEncoded8(width: width, height: height, stock: stock, options: options,
+                                         calibration: reading.calibration, shouldContinue: shouldContinue,
+                                         readScan: readRows,
+                                         targetPixels: target.pixels, targetRowBytes: target.rowBytes) {
+                return
+            }
+        }
         try printScan(width: width, height: height, stock: stock, options: options,
                       calibration: reading.calibration,
                       engineOverride: engineOverride,
-                      readScan: { rows, into in
-                          scan.withUnsafeBufferPointer {
-                              into.baseAddress!.update(from: $0.baseAddress! + rows.lowerBound * width * 4,
-                                                       count: rows.count * width * 4)
-                          }
-                      },
+                      readScan: readRows,
                       writeRows: { range, rows in
                           self.deliver(rows, rows: range, width: width, encoded: codeValues,
                                        knee: knee, seed: seed, target: target)

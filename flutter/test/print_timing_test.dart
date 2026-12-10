@@ -1,11 +1,16 @@
 import 'dart:typed_data';
 import 'dart:ui' show Rect;
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fotufilm_flutter/engine/engine.dart';
 import 'package:fotufilm_flutter/model/catalogue.dart';
 import 'package:fotufilm_flutter/model/edit.dart';
 import 'package:fotufilm_flutter/model/editor.dart';
+import 'package:fotufilm_flutter/model/phone_decks.dart' show printAdjustFields, printExposureFields;
+import 'package:fotufilm_flutter/ui/inspector/controls.dart';
+import 'package:fotufilm_flutter/ui/inspector/print_panel.dart';
+import 'package:fotufilm_flutter/ui/kit/kit.dart';
 
 class _FakeEngine implements EngineConnection {
   _FakeEngine(this.handler);
@@ -257,5 +262,74 @@ void main() {
     editor.printTiming.clearMeterRegion();
     expect(editor.edit['meterRegion'], isNull);
     expect(editor.printTiming.meterRegion, isNull);
+  });
+
+  test('scan and paper exposure lead top-level print controls and paper exposure auto-enables printer',
+      () async {
+    expect(printExposureFields, ['screenExposure', 'printerExposure']);
+    expect(printAdjustFields.take(2).toList(), ['screenExposure', 'printerExposure']);
+
+    final richStock = <String, Object?>{
+      'id': 'portra400',
+      'name': 'Portra 400',
+      'monochrome': false,
+      'defaultMedium': 'screen',
+      'available': [
+        'printLight',
+        'printSurface',
+        'printCorrection',
+        'screenGrade',
+        'screenExposure',
+        'screenCyan',
+        'screenMagenta',
+        'screenYellow',
+        'enlarger',
+        'printerEnabled',
+        'printerLamp',
+        'printerExposure',
+        'printerMagenta',
+        'printerYellow',
+        'printerPreflash',
+      ],
+      'profile': {
+        'media': {
+          'screen': {'screenConversion': true, 'screenCMY': true, 'screenGrade': true},
+          'ektacolor-edge': {
+            'enlarger': true,
+            'surface': true,
+            'correction': true,
+            'viewingLights': [
+              {'id': 'd50', 'name': 'D50'},
+              {'id': 'd65', 'name': 'D65'},
+            ],
+          },
+        },
+      },
+    };
+
+    // Digital Reference: Scan Exposure is the first adjustment row above Grade & CMY.
+    final screenEditor = await makeEditor([richStock], stockID: 'portra400', medium: 'screen');
+    final screenWidgets = printAdjustControls(InspectorControls(screenEditor));
+    final firstScreenRow = screenWidgets.whereType<AdjustmentRow>().first;
+    expect(firstScreenRow.key, const ValueKey('screenExposure'));
+
+    // Optical paper: Paper Exposure is the first adjustment row, enabled even with printer off,
+    // and omitted from the folded Lamp section.
+    final paperEditor =
+        await makeEditor([richStock], stockID: 'portra400', medium: 'ektacolor-edge');
+    final paperControls = InspectorControls(paperEditor);
+    final paperWidgets = printAdjustControls(paperControls);
+    final firstPaperRow = paperWidgets.whereType<AdjustmentRow>().first;
+    expect(firstPaperRow.key, const ValueKey('printerExposure'));
+    expect(firstPaperRow.enabled, isTrue);
+
+    final lamp = lampSection(paperControls)!;
+    expect(lamp.children.any((w) => w.key == const ValueKey('printerExposure')), isFalse);
+
+    // Moving Paper Exposure enables Simulated Printer automatically.
+    paperEditor.setProfile('printerExposure', -0.5);
+    final profile = paperEditor.edit['profile'] as Map;
+    expect(profile['printerExposure'], -0.5);
+    expect(profile['printerEnabled'], isTrue);
   });
 }

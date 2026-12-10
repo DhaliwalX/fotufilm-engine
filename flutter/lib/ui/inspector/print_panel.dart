@@ -3,7 +3,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../../model/catalogue.dart';
-import '../../model/phone_decks.dart' show printAdjustFields;
+import '../../model/phone_decks.dart' show printExposureFields, printSecondaryAdjustFields;
 import '../../model/video.dart' show MovieDocument;
 import '../kit/kit.dart';
 import '../workspace/export_dialog.dart';
@@ -125,7 +125,8 @@ List<Widget> printAdjustControls(InspectorControls c) {
       ),
     if (!c.fixedSettings && timing.canSelectMeterRegion && hasMeterRegion)
       InfoRow('Metering', timing.meterRegionSummary),
-    ...c.profileControls(printAdjustFields),
+    ...c.profileControls(printExposureFields),
+    ...c.profileControls(printSecondaryAdjustFields),
     if (!c.fixedSettings && printMedium?['screenCMY'] == true)
       Align(
         alignment: Alignment.centerLeft,
@@ -152,7 +153,6 @@ Section? lampSection(InspectorControls c) =>
               'enlarger',
               'printerEnabled',
               'printerLamp',
-              'printerExposure',
               'printerMagenta',
               'printerYellow',
               'printerPreflash',

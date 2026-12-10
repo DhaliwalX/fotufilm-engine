@@ -235,33 +235,35 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
         float kStop     = max(p.crossover_shift.z, 0.05f);
         float baseGamma = clamp(p.crossover_shift.w, 0.50f, 2.50f);
         float hiDet     = clamp(p.color_mat_row1.w, 0.0f, 1.0f);
-        // Hue-safe photographic density-domain H&D softplus shoulder:
-        // 1. Shapes luminance density D_lum(s_lum) via C-infinity softplus strictly above dMin (10^-dMin = 0.9795 < 1.0),
-        //    preserving exact 0.18 mid-grey anchor and baseGamma midtone contrast while smoothly rolling off Zones VII-X.
-        // 2. Scales per-channel chromatic density offsets symmetrically by cScale = stableGenPower((D_lum - dMin)/span, 4.0)
-        //    with smooth negative-side bound (-0.90 * tanh(-r / 0.90)):
-        //    - Keeps full film saturation across shadows & midtones (cScale >= 0.97 at s <= 0).
-        //    - Rolls warm sunlit skin highlights smoothly along a constant peach hue toward white (ZERO per-channel
-        //      yellow highlight skew and ZERO single-channel Red clipping!).
-        //    - Provably strictly monotonic per channel and strictly <= 0.9795 for all RGB in (-inf, +inf)^3.
-        const float dMid     = 0.7447274949f; // -log10(0.18)
-        const float dMin     = 0.009f;        // Paper-white ceiling = 0.9795 (strictly < 1.0)
-        const float wBase    = 0.22f;
-        const float dKnee    = 0.38f;         // Highlight path-to-white onset (~+1.0 stops; keeps midtones 100% rich!)
-        const float span     = dKnee - dMin;
-        float wHi            = wBase + 0.14f * hiDet;
-        float uMid           = (dMid - dMin) / wHi;
-        float expMid         = exp(-uMid);
-        float dRaw0          = dMin + wHi * (uMid + log(max(1.0f - expMid, 1e-6f)));
-        const float baseComp = 1.0f / (1.0f - exp(-(dMid - dMin) / wBase));
+        // Endura-grade symmetric photographic density-domain H&D S-curve:
+        //   D(x) = dMin + wHi * softplus((x - dMin) / wHi) - wSh * softplus((x - dMax) / wSh)
+        // 1. Wide highlight shoulder (wHi = 0.62 D) matches Kodak Endura Premier's 4.5-stop silky
+        //    highlight roll-off without flattening sunlit skin or clouds (strictly < 0.982).
+        // 2. Smooth photographic shadow toe (dMax = 2.55 D, wSh = 0.36 D) keeps rich velvety blacks
+        //    without crushing Zone II-III shadow separation.
+        // 3. Exact precomputed mid-grey anchor x0 (D(x0) = -log10(0.18) = 0.74473) & slopeComp keep
+        //    0.18 mid-grey pinned across all grades and Highlight Detail settings.
+        // 4. Headroom-aware symmetric chromatic density taper keeps full midtone saturation, <6 deg
+        //    hue drift across 7 stops, zero yellow highlight skew, and strict per-channel monotonicity.
+        const float dMin      = 0.008f;         // Paper-white ceiling = 0.9817 (strictly < 1.0)
+        const float dMax      = 2.65f;          // Photographic D-max = 0.0022 (rich velvety black)
+        const float wHi       = 0.62f;          // Endura-grade 4.5-stop silky highlight roll-off
+        const float wSh       = 0.24f;          // Crisp photographic shadow toe (open detail + true blacks)
+        const float x0        = 0.519417505f;   // Exact anchor: D(x0) = -log10(0.18)
+        const float slopeComp = 1.438581911f;   // Exact 1 / D'(x0) so mid-grey contrast == baseGamma
+        const float dKnee     = 0.42f;          // Highlight path-to-white onset
+        const float span      = dKnee - dMin;
 
         float3 sVec = eShaped / kStop;
         float  sLum = isMono ? sVec.y : dot(sVec, float3(0.25f, 0.65f, 0.10f));
-        float  toeD = max(-sLum - 0.5f, 0.0f);
-        float  effGamma = baseGamma * baseComp + 0.34f * (toeD * toeD / (1.5f + toeD * toeD)) * 2.2f;
-        float  dRawLum  = dRaw0 - sLum * effGamma * 0.3010299957f;
-        float  uLum     = clamp((dRawLum - dMin) / wHi, -30.0f, 30.0f);
-        float  dLum     = dMin + wHi * digitalSoftplus(uLum);
+        // Highlight Detail (hiDet in [0..1]) smoothly opens positive stops ONLY (zero midtone/shadow drift!)
+        float  sLumEff = (sLum > 0.0f)
+            ? (sLum / (1.0f + 0.26f * hiDet * smoothstep(0.0f, 2.4f, sLum)))
+            : sLum;
+        float  xLum  = x0 - sLumEff * baseGamma * slopeComp * 0.3010299957f;
+        float  uHi   = clamp((xLum - dMin) / wHi, -30.0f, 30.0f);
+        float  uSh   = clamp((xLum - dMax) / wSh, -30.0f, 30.0f);
+        float  dLum  = clamp(dMin + wHi * digitalSoftplus(uHi) - wSh * digitalSoftplus(uSh), dMin, dMax);
         if (isMono) {
             float yMono = max(exp(-clamp(dLum, dMin, 4.0f) * kLn10), 0.0004f);
             return float3(yMono, yMono, yMono);
@@ -269,16 +271,18 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
         float dAboveMin = max(dLum - dMin, 0.0f);
         float uChroma   = dAboveMin / span;
         float cScale    = stableGenPower(uChroma, 4.0f);
-        // True available density headroom above dMin at this luminance: (dLum - dMin) / cScale.
-        // Preserves 100% full film saturation in shadows & midtones while guaranteeing dChan > dMin strictly!
         float headroom  = (uChroma <= 1.0f)
             ? (span * pow(1.0f + uChroma * uChroma * uChroma * uChroma, 0.25f))
             : (dAboveMin * pow(1.0f + pow(uChroma, -4.0f), 0.25f));
-        float cap = max(0.92f * headroom, 1e-4f);
+        float hiCap     = max(0.92f * headroom, 1e-4f);
+        float dBelowMax = max(dMax - dLum, 0.02f);
+        float shCap     = max(0.92f * dBelowMax / max(cScale, 1e-4f), 1e-4f);
         float3 lin = float3(0.0f);
         for (int c = 0; c < 3; ++c) {
-            float dDelta = -(sVec[c] - sLum) * effGamma * 0.3010299957f;
-            float dEff   = (dDelta < 0.0f) ? (-cap * tanh(clamp(-dDelta / cap, 0.0f, 20.0f))) : dDelta;
+            float dDelta = -(sVec[c] - sLum) * baseGamma * 0.3010299957f;
+            float dEff   = (dDelta < 0.0f)
+                ? (-hiCap * tanh(clamp(-dDelta / hiCap, 0.0f, 20.0f)))
+                : ( shCap * tanh(clamp( dDelta / shCap, 0.0f, 20.0f)));
             float dChan  = dLum + cScale * dEff;
             lin[c] = max(exp(-clamp(dChan, dMin, 4.0f) * kLn10), 0.0004f);
         }

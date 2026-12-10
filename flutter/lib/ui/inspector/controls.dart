@@ -51,8 +51,9 @@ class InspectorControls {
         onChanged: (v) => editor.change({field: v}),
       );
 
-  // The printer's lights only act with the printer on, and the print correction only without.
-  static const _printerLights = ['printerLamp', 'printerExposure', 'printerMagenta', 'printerYellow'];
+  // The enlarger lamp and colour filters only act with the printer on (Paper Exposure lives at the
+  // top level of Print and enables the printer automatically when moved); print correction acts off.
+  static const _printerLights = ['printerLamp', 'printerMagenta', 'printerYellow'];
 
   bool _inactive(String field) =>
       (_printerLights.contains(field) && profile['printerEnabled'] != true) ||

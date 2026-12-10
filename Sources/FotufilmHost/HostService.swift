@@ -1078,19 +1078,22 @@ public final class HostService {
         } catch {
             throw HostEngine.Failure(description: error.localizedDescription)
         }
+        func clamped(_ v: Float, _ range: ClosedRange<Double>) -> Double {
+            min(max(Double(v), range.lowerBound), range.upperBound)
+        }
         var profile: [String: Any] = [:]
-        if let ev = solution.screenExposureEV { profile["screenExposure"] = Double(ev) }
+        if let ev = solution.screenExposureEV { profile["screenExposure"] = clamped(ev, -3...3) }
         if let printer = solution.printer {
             profile["printerEnabled"] = true
-            profile["printerLamp"] = Double(printer.lampKelvin)
-            profile["printerExposure"] = Double(printer.exposureEV)
-            profile["printerMagenta"] = Double(printer.magenta)
-            profile["printerYellow"] = Double(printer.yellow)
+            profile["printerLamp"] = clamped(printer.lampKelvin, 2800...3600)
+            profile["printerExposure"] = clamped(printer.exposureEV, -6...6)
+            profile["printerMagenta"] = clamped(printer.magenta, 0...1.2)
+            profile["printerYellow"] = clamped(printer.yellow, 0...1.2)
         }
         if let lights = solution.printerLights {
-            profile["printerRed"] = Double(lights.red)
-            profile["printerGreen"] = Double(lights.green)
-            profile["printerBlue"] = Double(lights.blue)
+            profile["printerRed"] = clamped(lights.red, 1...50)
+            profile["printerGreen"] = clamped(lights.green, 1...50)
+            profile["printerBlue"] = clamped(lights.blue, 1...50)
         }
         return ["profile": profile, "limited": solution.limited]
     }
@@ -1153,23 +1156,26 @@ public final class HostService {
         } catch {
             throw HostEngine.Failure(description: error.localizedDescription)
         }
+        func clamped(_ v: Float, _ range: ClosedRange<Double>) -> Double {
+            min(max(Double(v), range.lowerBound), range.upperBound)
+        }
         var profile: [String: Any] = [:]
         if let cmy = solution.screenCMY {
-            profile["screenCyan"] = Double(cmy.x)
-            profile["screenMagenta"] = Double(cmy.y)
-            profile["screenYellow"] = Double(cmy.z)
+            profile["screenCyan"] = clamped(cmy.x, -1...1)
+            profile["screenMagenta"] = clamped(cmy.y, -1...1)
+            profile["screenYellow"] = clamped(cmy.z, -1...1)
         }
         if let printer = solution.printer {
             profile["printerEnabled"] = true
-            profile["printerLamp"] = Double(printer.lampKelvin)
-            profile["printerExposure"] = Double(printer.exposureEV)
-            profile["printerMagenta"] = Double(printer.magenta)
-            profile["printerYellow"] = Double(printer.yellow)
+            profile["printerLamp"] = clamped(printer.lampKelvin, 2800...3600)
+            profile["printerExposure"] = clamped(printer.exposureEV, -6...6)
+            profile["printerMagenta"] = clamped(printer.magenta, 0...1.2)
+            profile["printerYellow"] = clamped(printer.yellow, 0...1.2)
         }
         if let lights = solution.printerLights {
-            profile["printerRed"] = Double(lights.red)
-            profile["printerGreen"] = Double(lights.green)
-            profile["printerBlue"] = Double(lights.blue)
+            profile["printerRed"] = clamped(lights.red, 1...50)
+            profile["printerGreen"] = clamped(lights.green, 1...50)
+            profile["printerBlue"] = clamped(lights.blue, 1...50)
         }
         return ["profile": profile, "limited": solution.limited]
     }

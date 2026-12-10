@@ -52,7 +52,7 @@ float3 shapePrintLogExposureCurve(float3 logH, PrintToneParams tp, bool applyShi
     } else if (k1 < kMid) {
         float shSpanK  = max(tp.sh_curve.y, 0.10f);
         float shSlopeG = clamp(tp.sh_curve.z, 1.0f, 1.90f);
-        float shOpen   = clamp(tp.sh_curve.x, 0.0f, 0.22f);
+        float shOpen   = clamp(tp.sh_curve.x, 0.0f, 0.45f);
         float shBlackK = tp.sh_curve.w;
         float shFloorK = tp.sh_guard_dodge.x;
 
@@ -68,13 +68,15 @@ float3 shapePrintLogExposureCurve(float3 logH, PrintToneParams tp, bool applyShi
                 : (0.5f * knee + (d - knee));
             kOut = kMid - (d + (shSlopeG - 1.0f) * extra);
         }
-        // Apply shadow opener smoothly on kOut (no hard else jump as shSlopeG crosses 1.001!)
+        // Monotonic soft shadow-toe compression: lifts shadows smoothly past knee without
+        // ever collapsing back to zero and re-crushing deep shadows (min slope >= 0.50!).
         if (shOpen > 1e-4f) {
-            float u = (kMid - kOut) / shSpanK;
-            if (u > 0.0f && u < 1.08f) {
-                float rise = smoothstep(0.0f, 0.70f, u);
-                float fall = 1.0f - smoothstep(0.75f, 1.05f, u);
-                kOut = kOut + shOpen * shSpanK * rise * fall;
+            float d = kMid - kOut;
+            float u = d / shSpanK;
+            if (u > 0.0f) {
+                float t = smoothstep(0.0f, 0.85f, u);
+                float liftU = shOpen * (u * t / (1.0f + 0.55f * u));
+                kOut = kOut + min(liftU * shSpanK, 0.55f * d);
             }
         }
 

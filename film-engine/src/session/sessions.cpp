@@ -701,6 +701,12 @@ void StillSession::invalidateCache() {
     meter_key_         = 0;
     meter_input_w_     = 0;
     meter_input_h_     = 0;
+    tone_metrics_key_  = 0;
+    cached_tone_metrics_ = {};
+    cached_tone_cal_     = {};
+    cached_digital_k_per_stop_ = 0.18f;
+    cached_tone_surface_refl_  = 0.0f;
+    cached_tone_is_mono_       = false;
     last_tone_state_   = {};
     proxy_key_         = 0;
     skipped_proxy_key_ = 0;
@@ -1434,15 +1440,104 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
                 scaledTone.explicit_meter_rect = false;
             }
         }
+        // Fast tone-metrics & paper-calibration cache: dragging Exposure, Grade, CMY, Highlight/Shadow
+        // Detail, or Color Grade skips PrintMeterGrid + PrintCalibProbe GPU sync stalls completely!
+        uint64_t toneKey = 0x57A6E1001ull;
+        auto mixT = [&](const auto& v) { toneKey = fnv1a(&v, sizeof(v), toneKey); };
+        mixT(meter_key_);
+        const uint32_t medCode = static_cast<uint32_t>(graph.medium);
+        mixT(medCode);
+        mixT(isScanProducer);
+        mixT(opaqueD);
+        mixT(scaledTone.meter_rect_px);
+        mixT(scaledTone.explicit_meter_rect);
+        mixT(scaledTone.auto_crossover_slope_strength);
+        mixT(scaledTone.auto_crossover_cast_strength);
         if (graph.medium == SessionMediumKind::TransmissionPrint) {
-            activeToneState = ctx_.printPipeline().solveTransmissionPrintTone(
-                meter_dev_, graph.transmission_print, scaledTone, isScanProducer, opaqueD);
+            toneKey = fnv1a(graph.transmission_print.print_id.data(), graph.transmission_print.print_id.size(), toneKey);
+            mixT(graph.transmission_print.callier_blend);
+            mixT(graph.transmission_print.print_correction);
+            mixT(graph.transmission_print.use_additive_printer);
+            mixT(graph.transmission_print.use_custom_printer_lamp);
+            if (graph.transmission_print.use_custom_printer_lamp) {
+                toneKey = fnv1a(graph.transmission_print.custom_printer_lamp.data(),
+                                sizeof(graph.transmission_print.custom_printer_lamp), toneKey);
+            }
+            mixT(graph.transmission_print.use_xenon_viewing_lamp);
+            mixT(graph.transmission_print.adapt_to_lad_white);
+            mixT(graph.transmission_print.viewing_kelvin);
+            mixT(graph.transmission_print.viewing_flare);
+            mixT(graph.transmission_print.printer_lights_rgb);
         } else if (graph.medium == SessionMediumKind::DigitalOutput) {
-            activeToneState = ctx_.printPipeline().solveDigitalReferenceTone(
-                meter_dev_, graph.digital_output, scaledTone, isScanProducer, opaqueD);
+            const uint32_t stCode = static_cast<uint32_t>(graph.digital_output.style);
+            mixT(stCode);
+            mixT(graph.digital_output.callier_blend);
+            mixT(graph.digital_output.receiver_bands_nm);
         } else {
-            activeToneState = ctx_.printPipeline().solveReflectionPaperColorTone(
-                meter_dev_, graph.paper_color, scaledTone, isScanProducer, opaqueD);
+            toneKey = fnv1a(graph.paper_color.paper_id.data(), graph.paper_color.paper_id.size(), toneKey);
+            mixT(graph.paper_color.enlarger_kelvin);
+            mixT(graph.paper_color.viewing_kelvin);
+            mixT(graph.paper_color.callier_blend);
+            mixT(graph.paper_color.print_correction);
+            mixT(graph.paper_color.use_paper_substrate);
+            mixT(graph.paper_color.surface_reflectance);
+            mixT(graph.paper_color.viewing_flare);
+            mixT(graph.paper_color.use_printer_profile);
+            if (graph.paper_color.use_printer_profile) {
+                mixT(graph.paper_color.printer_magenta);
+                mixT(graph.paper_color.printer_yellow);
+            } else {
+                mixT(graph.paper_color.dichroic_cmy);
+            }
+        }
+
+        const bool toneCacheHit = (input_content_hash != 0 &&
+                                   tone_metrics_key_ == toneKey &&
+                                   cached_tone_metrics_.valid &&
+                                   (graph.medium == SessionMediumKind::DigitalOutput || cached_tone_cal_.valid));
+        if (toneCacheHit) {
+            if (graph.medium == SessionMediumKind::TransmissionPrint) {
+                activeToneState = PrintToneSolver::solveFromMetrics(
+                    cached_tone_metrics_, cached_tone_cal_, scaledTone,
+                    graph.transmission_print.shadow_detail, graph.transmission_print.highlight_detail,
+                    0.0f, false, isScanProducer);
+            } else if (graph.medium == SessionMediumKind::DigitalOutput) {
+                activeToneState = PrintToneSolver::solveDigitalReferenceTone(
+                    cached_tone_metrics_, cached_digital_k_per_stop_, scaledTone,
+                    graph.digital_output.shadow_detail, graph.digital_output.highlight_detail,
+                    isScanProducer, cached_tone_is_mono_);
+            } else {
+                activeToneState = PrintToneSolver::solveFromMetrics(
+                    cached_tone_metrics_, cached_tone_cal_, scaledTone,
+                    graph.paper_color.shadow_detail, graph.paper_color.highlight_detail,
+                    cached_tone_surface_refl_, true, isScanProducer);
+            }
+        } else {
+            PrintToneSceneMetrics freshMetrics{};
+            PaperCalibration freshCal{};
+            float freshK = 0.18f;
+            if (graph.medium == SessionMediumKind::TransmissionPrint) {
+                activeToneState = ctx_.printPipeline().solveTransmissionPrintTone(
+                    meter_dev_, graph.transmission_print, scaledTone, isScanProducer, opaqueD,
+                    &freshMetrics, &freshCal);
+            } else if (graph.medium == SessionMediumKind::DigitalOutput) {
+                activeToneState = ctx_.printPipeline().solveDigitalReferenceTone(
+                    meter_dev_, graph.digital_output, scaledTone, isScanProducer, opaqueD,
+                    &freshMetrics, &freshK);
+            } else {
+                activeToneState = ctx_.printPipeline().solveReflectionPaperColorTone(
+                    meter_dev_, graph.paper_color, scaledTone, isScanProducer, opaqueD,
+                    &freshMetrics, &freshCal);
+            }
+            if (activeToneState.valid && freshMetrics.valid) {
+                tone_metrics_key_          = toneKey;
+                cached_tone_metrics_       = freshMetrics;
+                cached_tone_cal_           = freshCal;
+                cached_digital_k_per_stop_ = freshK;
+                cached_tone_surface_refl_  = std::clamp(graph.paper_color.surface_reflectance, 0.0f, 0.25f);
+                cached_tone_is_mono_       = (meter_dev_.material &&
+                                              meter_dev_.material->layout == DensityLayout::MonoSilver);
+            }
         }
     } else {
         // Legacy-safe rule: when tone mode is OFF, only probe paper BPC / medium white tint when
