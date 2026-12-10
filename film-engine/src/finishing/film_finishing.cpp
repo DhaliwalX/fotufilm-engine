@@ -45,7 +45,8 @@ bool FilmFinishingPipeline::apply(GpuTextureHandle display_in,
                                   uint32_t full_w,
                                   uint32_t full_h,
                                   uint32_t roi_x,
-                                  uint32_t roi_y)
+                                  uint32_t roi_y,
+                                  bool bounded_sdr)
 {
     if (!display_in.valid() || !display_out.valid() || display_in.id == display_out.id) return false;
     TextureDesc id = device_.textureDesc(display_in);
@@ -80,6 +81,7 @@ bool FilmFinishingPipeline::apply(GpuTextureHandle display_in,
     params.surface_matte_lift  = std::clamp(matteLift, 0.0f, 0.25f);
     params.surface_texture_amp = std::clamp(texAmp, 0.0f, 0.05f);
     params.frame_seed          = cfg.frame_seed;
+    params.pad0                = bounded_sdr ? 1u : 0u;
     params.border_color[0]     = cfg.border_color[0];
     params.border_color[1]     = cfg.border_color[1];
     params.border_color[2]     = cfg.border_color[2];

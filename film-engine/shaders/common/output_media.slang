@@ -3,6 +3,7 @@
 // Includes zero-overhead adaptive Cholesky 6-point 3D Gauss-Hermite preview-vs-export grain expectation correction.
 
 #include "common/spectral_math.slang"
+#include "common/viewing.slang"
 
 struct DirectViewParams {
     uint   width;
@@ -11,7 +12,8 @@ struct DirectViewParams {
     uint   invert_for_inspection;  // 0 = physical lightbox/projector, 1 = quick negative inspection invert
     float4 d_max;                  // xyz = nominal_dmax[0..2]
     float4 silver_xyz_attn;        // xyz = per-unit-silver log10 attenuation in XYZ
-    float4 exposure_and_flare;     // x = 2^exposure_gain_ev, y = viewing_flare, z = is_mono, w = pad
+    float4 exposure_and_flare;     // x = 2^exposure_gain_ev, y = viewing_flare, z = is_mono, w = highlight_detail
+    ViewingBpcParams  bpc;         // 48 B Per-component affine XYZ BPC (spatial prints & VC B&W!)
     OutputGradeParams grade;
     DisplayParams     display;
 };
@@ -25,6 +27,7 @@ float3 evaluateDirectViewLinear(float4 d, Texture3D<float4> viewLut, DirectViewP
         logXYZ -= d.w * p.silver_xyz_attn.xyz;
     }
     float3 xyz = exp(logXYZ * kLn10) * p.exposure_and_flare.x;
+    xyz = applyViewingBpcXYZ(xyz, p.bpc);
     if (p.exposure_and_flare.y > 0.0f) {
         float fl = clamp(p.exposure_and_flare.y, 0.0f, 0.25f);
         xyz = xyz * (1.0f - fl) + float3(0.95045593f, 1.0f, 1.08905775f) * fl;

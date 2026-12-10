@@ -4,6 +4,7 @@
 // Canonical bindings: buffer(0) Uniform, buffer(1) HdCurve256, texture(0) LinearExpIn, texture(1) WTexture2D<uint4>.
 
 #include "common/spectral_math.slang"
+#include "common/print_tone.slang"
 
 struct PrintDevelopParams {
     uint   width;
@@ -19,6 +20,8 @@ struct PrintDevelopParams {
     uint   origin_y;
     uint   full_width;    // Full frame width for global seed indexing
     uint   full_height;
+    uint4  flags_and_pad; // x = is_final_print_generation (1 => shape logH, 0 => optical intermediate unshaped!)
+    PrintToneParams tone; // 80 B Stage 1 print log-exposure shaping (applied with applyShift = false!)
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<PrintDevelopParams>     gParams;
@@ -46,6 +49,11 @@ void printDevelopU16(uint3 tid : SV_DispatchThreadID)
     if (tid.x >= gParams.width || tid.y >= gParams.height) return;
     float4 H = gLinearExpIn.Load(int3(int(tid.x), int(tid.y), 0));
     float3 logH = log(max(H.xyz, float3(1e-12f))) * kInvLn10;
+    if (gParams.mode == 0u && gParams.flags_and_pad.x != 0u) {
+        // Final-generation release print ONLY (never shapes IP/IN optical intermediates).
+        // Shift was already applied in PrintExposeColor prior to MTF blur, so applyShift = false.
+        logH = shapePrintLogExposureCurve(logH, gParams.tone, false, 0.0f);
+    }
     float3 dCurve = evalCurve3(logH);
 
     float4 dOut = float4(0.0f);

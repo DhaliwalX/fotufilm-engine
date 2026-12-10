@@ -2604,6 +2604,24 @@ public extension EngineOptionCoverage {
         "sceneIlluminantSpectrum": .derived(
             "capture metadata when a source supplies a measured illuminant spectrum; its CCT "
             + "is the fallback when only a correlated temperature is available"),
+        "printToneMode": .derived(
+            "Vogel GPU Stage 1 optical print tone-mapping mode selected by the host or export pipeline"),
+        "printToneMidtoneBiasEV": .derived(
+            "Vogel GPU Stage 1 midtone brightness bias around the luminous print target"),
+        "printToneShoulderProtect": .derived(
+            "Vogel GPU Stage 1 generalized-power highlight shoulder protection strength"),
+        "printToneShadowOpen": .derived(
+            "Vogel GPU Stage 1 capped shadow opener strength for wide-range scenes"),
+        "printToneBPCMode": .derived(
+            "Vogel GPU viewing black-point compensation mode derived from paper surface or host override"),
+        "printUserTrimEV": .derived(
+            "Vogel GPU user visual print brightness trim applied after Stage 1 auto-timing"),
+        "meterRectPx": .derived(
+            "Vogel GPU full-frame print metering rectangle excluding scan borders or frames"),
+        "deliveryIntent": .derived(
+            "Vogel GPU Stage 2 display delivery intent (Legacy, SDRBounded, or HDR) set by the host/export target"),
+        "deliveryLimitGamut": .derived(
+            "Vogel GPU Stage 2 gamut-compression limit gamut set by the host/export target"),
     ]
 
     static var byOptionName: [String: EngineOptionCoverage] {

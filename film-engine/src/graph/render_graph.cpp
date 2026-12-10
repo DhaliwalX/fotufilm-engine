@@ -1189,6 +1189,16 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
     double totalGpuMs = 0.0;
     bool ok = false;
 
+    const bool hullActive = isSDRBoundedDeliveryActive(req.display);
+    const DisplayGamut limGamut = resolveEffectiveLimitGamut(req.display);
+    auto gamutHullTex = lut_cache_.getOrBuildGamutHullTexture(
+        static_cast<uint32_t>(limGamut), req.display.code_lo, req.display.code_hi, hullActive);
+    if (!gamutHullTex.valid()) {
+        if (uboMedium.valid()) device_.destroyBuffer(uboMedium);
+        return false;
+    }
+    SpectralLUTCache::ScopedPin pinHull(lut_cache_, gamutHullTex);
+
     if (!useEffects) {
         std::string fsStem, fsEntry;
         if (req.medium == OutputMediumKind::DirectView) {
@@ -1208,7 +1218,7 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
         DispatchStats st{};
         ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
             BufferBinding bufs[1] = {inlineUbo};
-            TextureBinding texs[2] = {{devTex}, {lutTex}};
+            TextureBinding texs[3] = {{devTex}, {lutTex}, {gamutHullTex}};
             enc.drawFullscreenFragment(rpso, target_tex, {bufs, texs, {}});
         }, &st);
         totalGpuMs = st.gpu_ms;
@@ -1276,7 +1286,7 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
                 enc.dispatchCompute(pso_effects_, {bFx, tFx, {}}, td.width, td.height, 1, 16, 16, 1);
 
                 BufferBinding bDP[1] = {{uboDP, 0}};
-                TextureBinding tDP[1] = {{blurTmp.handle()}};
+                TextureBinding tDP[2] = {{blurTmp.handle()}, {gamutHullTex}};
                 enc.drawFullscreenFragment(packPso, target_tex, {bDP, tDP, {}});
             }, &st);
             totalGpuMs = st.gpu_ms;
@@ -1381,7 +1391,7 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
                         enc.dispatchCompute(pso_effects_, {bFx, tFx, {}}, tw, th, 1, 16, 16, 1);
 
                         BufferBinding bDP[1] = {{uboDP, 0}};
-                        TextureBinding tDP[1] = {{blurTmp.handle()}};
+                        TextureBinding tDP[2] = {{blurTmp.handle()}, {gamutHullTex}};
                         enc.drawSubrectFragment(packPso, target_tex, tx, ty, tw, th, {bDP, tDP, {}});
                     }, &st);
                     totalGpuMs += st.gpu_ms;
@@ -1414,6 +1424,39 @@ bool FilmEngineRuntime::deliverDevelopedFilm(const DevelopedFilm& dev,
 {
     return deliverRegion(dev, req, full_w, full_h, roi_x, roi_y, target_tex, out_used_fused, out_gpu_ms,
                          dev_apron_x, dev_apron_y);
+}
+
+bool FilmEngineRuntime::packDisplayLinear(GpuTextureHandle linear_rec2020_in,
+                                          const DisplayControls& display,
+                                          GpuTextureHandle target_out,
+                                          uint32_t roi_x,
+                                          uint32_t roi_y,
+                                          double* out_gpu_ms)
+{
+    if (!linear_rec2020_in.valid() || !target_out.valid()) return false;
+    TextureDesc id = device_.textureDesc(linear_rec2020_in);
+    TextureDesc od = device_.textureDesc(target_out);
+    if (id.width == 0 || od.width == 0 || id.width != od.width || id.height != od.height) return false;
+
+    auto packPso = getOrCreateRenderPipeline("display_pack_frag", "displayPackFrag", od.format, false);
+    if (!packPso.valid()) return false;
+
+    const bool hullActive = isSDRBoundedDeliveryActive(display);
+    const DisplayGamut limGamut = resolveEffectiveLimitGamut(display);
+    auto gamutHullTex = lut_cache_.getOrBuildGamutHullTexture(
+        static_cast<uint32_t>(limGamut), display.code_lo, display.code_hi, hullActive);
+    if (!gamutHullTex.valid()) return false;
+    SpectralLUTCache::ScopedPin pinHull(lut_cache_, gamutHullTex);
+
+    DisplayPackParamsGPU dp{od.width, od.height, 0u, 0u, makeDisplayParamsGPU(display, roi_x, roi_y)};
+    DispatchStats st{};
+    bool ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+        BufferBinding bDP[1] = {BufferBinding::inlineBytes(&dp, sizeof(dp))};
+        TextureBinding tDP[2] = {{linear_rec2020_in}, {gamutHullTex}};
+        enc.drawFullscreenFragment(packPso, target_out, {bDP, tDP, {}});
+    }, &st);
+    if (out_gpu_ms) *out_gpu_ms = st.gpu_ms;
+    return ok;
 }
 
 RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {

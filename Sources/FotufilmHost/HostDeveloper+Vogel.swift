@@ -351,8 +351,25 @@ final class VogelMetalDeveloper: HostDeveloper {
             guard clamped != .paper else { return (0, 0, 0) }
             return (clamped.red, clamped.green, clamped.blue)
         }()
-        let displayShoulderKnee: Float = (encode && paper.supportsHDRDelivery(for: stock))
+        let deliveryIntent: UInt32 = isCineonLog ? UInt32(FF_DELIVERY_LEGACY.rawValue) : options.deliveryIntent.rawValue
+        let deliveryLimitGamut: UInt32 = options.deliveryLimitGamut.rawValue
+        let isSDRBounded = (deliveryIntent == UInt32(FF_DELIVERY_SDR_BOUNDED.rawValue))
+        let displayShoulderKnee: Float = (encode && !isSDRBounded && paper.supportsHDRDelivery(for: stock))
             ? FilmSDRDelivery.transparencyShoulderKnee : 0.0
+        let printToneMode: UInt32 = (!isCineonLog && (medium == FF_MEDIUM_TRANSMISSION_PRINT || medium == FF_MEDIUM_REFLECTION_PAPER_COLOR))
+            ? options.printToneMode.rawValue : UInt32(FF_PRINT_TONE_OFF.rawValue)
+        let printToneMidtoneBias: Float = min(max(Self.finite(options.printToneMidtoneBiasEV), -2.0), 2.0)
+        let printToneShoulderProtect: Float = min(max(Self.finite(options.printToneShoulderProtect, fallback: 1.0), 0.0), 1.0)
+        let printToneShadowOpen: Float = min(max(Self.finite(options.printToneShadowOpen, fallback: 1.0), 0.0), 1.0)
+        let printToneBpcMode: Int32 = options.printToneBPCMode.rawValue
+        // Timing authority: when Stage 1 print tone is active, drop static printer.exposureEV and carry only
+        // explicit user trim (printUserTrimEV + manual screenExposureEV slider).
+        let isPrintToneActive = (printToneMode != UInt32(FF_PRINT_TONE_OFF.rawValue))
+        let printUserTrimEV: Float = min(max(Self.finite(options.printUserTrimEV) + (isPrintToneActive ? safeScreenEV : 0.0), -4.0), 4.0)
+        let meterRectPx: (Float, Float, Float, Float) = (
+            Self.finite(options.meterRectPx.x), Self.finite(options.meterRectPx.y),
+            Self.finite(options.meterRectPx.z), Self.finite(options.meterRectPx.w)
+        )
 
         var digitalAutoShift: (Float, Float, Float) = (0.0, 0.0, 0.0)
         var digitalHasExternalAuto: Int32 = 0
@@ -495,7 +512,7 @@ final class VogelMetalDeveloper: HostDeveloper {
             sdesc.medium = medium
             sdesc.exposure_ev = effExposureEV
             sdesc.push_pull_stops = safeDevEV
-            sdesc.print_exposure_ev = effPrintExposureEV
+            sdesc.print_exposure_ev = isPrintToneActive ? 0.0 : effPrintExposureEV
             sdesc.printer_lights_rgb = safeLights
             sdesc.dichroic_cmy = effectiveCMY
             sdesc.digital_paper_grade = digitalPaperGrade
@@ -591,8 +608,17 @@ final class VogelMetalDeveloper: HostDeveloper {
             sdesc.carrier_shadow_radius_px = carrierShadowPx
             sdesc.carrier_filing_depth_px = carrierFilingPx
             sdesc.carrier_filing_cell_px = carrierCellPx
+            sdesc.print_tone_mode = printToneMode
+            sdesc.print_tone_midtone_bias_ev = printToneMidtoneBias
+            sdesc.print_tone_shoulder_protect = printToneShoulderProtect
+            sdesc.print_tone_shadow_open = printToneShadowOpen
+            sdesc.print_tone_bpc_mode = printToneBpcMode
+            sdesc.print_user_trim_ev = printUserTrimEV
+            sdesc.meter_rect_px = meterRectPx
+            sdesc.delivery_intent = deliveryIntent
+            sdesc.delivery_limit_gamut = deliveryLimitGamut
 
-            let prepKey = "\(stockID)|\(medium.rawValue)|\(printOrPaperID ?? "")|\(safeDevEV)|\(transfer.rawValue)|\(digitalStyle)|\(callierBlend)|\(enlargerKelvin)|\(printViewingKelvin)|\(negViewingMode)|\(effCurveShift.0),\(effCurveShift.1),\(effCurveShift.2)|\(curveFog.0),\(curveFog.1),\(curveFog.2)|\(safePrintCorrection)|\(printerEnabled),\(printerMagenta),\(printerYellow)|\(paperUseSubstrate),\(viewingFlare)|\(labScanLook),\(labScanScale.0),\(labScanScale.1),\(labScanScale.2)|\(receiverBandsNm.0),\(receiverBandsNm.1),\(receiverBandsNm.2)"
+            let prepKey = "\(stockID)|\(medium.rawValue)|\(printOrPaperID ?? "")|\(safeDevEV)|\(transfer.rawValue)|\(digitalStyle)|\(callierBlend)|\(enlargerKelvin)|\(printViewingKelvin)|\(negViewingMode)|\(effCurveShift.0),\(effCurveShift.1),\(effCurveShift.2)|\(curveFog.0),\(curveFog.1),\(curveFog.2)|\(safePrintCorrection)|\(printerEnabled),\(printerMagenta),\(printerYellow)|\(paperUseSubstrate),\(viewingFlare)|\(labScanLook),\(labScanScale.0),\(labScanScale.1),\(labScanScale.2)|\(receiverBandsNm.0),\(receiverBandsNm.1),\(receiverBandsNm.2)|\(deliveryIntent),\(deliveryLimitGamut)"
             var streamRes = ff_stream_frame_result_t()
             let renderStatus: ff_status_t = stockID.withCString { stockCStr in
                 withOptionalCString(printOrPaperID) { printCStr in
@@ -631,7 +657,7 @@ final class VogelMetalDeveloper: HostDeveloper {
             gdesc.bleach_bypass = safeBleach
             gdesc.frame_seed = frameSeed
             gdesc.medium = medium
-            gdesc.print_exposure_ev = effPrintExposureEV
+            gdesc.print_exposure_ev = isPrintToneActive ? 0.0 : effPrintExposureEV
             gdesc.printer_lights_rgb = safeLights
             gdesc.dichroic_cmy = effectiveCMY
             gdesc.digital_paper_grade = digitalPaperGrade
@@ -719,6 +745,15 @@ final class VogelMetalDeveloper: HostDeveloper {
             gdesc.carrier_shadow_radius_px = carrierShadowPx
             gdesc.carrier_filing_depth_px = carrierFilingPx
             gdesc.carrier_filing_cell_px = carrierCellPx
+            gdesc.print_tone_mode = printToneMode
+            gdesc.print_tone_midtone_bias_ev = printToneMidtoneBias
+            gdesc.print_tone_shoulder_protect = printToneShoulderProtect
+            gdesc.print_tone_shadow_open = printToneShadowOpen
+            gdesc.print_tone_bpc_mode = printToneBpcMode
+            gdesc.print_user_trim_ev = printUserTrimEV
+            gdesc.meter_rect_px = meterRectPx
+            gdesc.delivery_intent = deliveryIntent
+            gdesc.delivery_limit_gamut = deliveryLimitGamut
             gdesc.lens_veiling_glare = totalVeilingGlare
             gdesc.lens_bloom_strength = diffusionBloomStrength
             gdesc.lens_bloom_sigma_px = diffusionBloomSigmaPx
@@ -1042,12 +1077,22 @@ final class VogelMetalDeveloper: HostDeveloper {
             ? ((options.negativeViewing ?? .lightBox) == .scanner ? 2 : 1)
             : 0
 
-        // W8: NegativeScanPrint moves highlights/shadows/saturation/vibrance/fallback-gains into
-        // options.printFinish, which runs on linear Display P3 BEFORE options.grade (matching Frame.h).
+        // Move scanned-negative PrintFinish + ColorGrade onto Vogel GPU strictly BEFORE Stage 2 delivery!
         // Cineon Log delivers ungraded code values, so printFinish and grade must never touch it.
         let hasPrintFinish = !isCineonLog && !options.printFinish.isNeutral
         let scanGrade = Self.packedColorGrade(options.grade, space: options.gradeSpace)
-        if !isCineonLog && !hasPrintFinish {
+        if !isCineonLog {
+            if hasPrintFinish {
+                let pf = options.printFinish
+                gdesc.print_finish_enable = 1
+                gdesc.print_finish_gains = (Self.finite(pf.gains.x, fallback: 1),
+                                            Self.finite(pf.gains.y, fallback: 1),
+                                            Self.finite(pf.gains.z, fallback: 1))
+                gdesc.print_finish_highlights = Self.finite(pf.highlights)
+                gdesc.print_finish_shadows = Self.finite(pf.shadows)
+                gdesc.print_finish_saturation = Self.finite(pf.saturation, fallback: 1)
+                gdesc.print_finish_vibrance = Self.finite(pf.vibrance)
+            }
             gdesc.grade_mode = scanGrade.mode
             gdesc.grade_lift_rgb = scanGrade.lift
             gdesc.grade_gamma_rgb = scanGrade.gamma
@@ -1087,10 +1132,29 @@ final class VogelMetalDeveloper: HostDeveloper {
                 gdesc.digital_has_external_auto = 1
             }
         }
-        // Scanned negatives are timed explicitly by NegativeScanPrint / calibration; never overwrite with auto_expose!
+        // Scanned negatives are timed explicitly by NegativeScanPrint / calibration unless Stage 1 print tone is enabled.
         gdesc.auto_expose = 0
         gdesc.display_gamut = isCineonLog ? FF_GAMUT_REC2020 : FF_GAMUT_DISPLAY_P3
         gdesc.display_transfer = FF_TRANSFER_LINEAR
+        gdesc.delivery_intent = isCineonLog ? UInt32(FF_DELIVERY_LEGACY.rawValue) : options.deliveryIntent.rawValue
+        gdesc.delivery_limit_gamut = options.deliveryLimitGamut.rawValue
+        if !isCineonLog && (medium == FF_MEDIUM_TRANSMISSION_PRINT || medium == FF_MEDIUM_REFLECTION_PAPER_COLOR) {
+            gdesc.print_tone_mode = options.printToneMode.rawValue
+            if options.printToneMode != .off {
+                gdesc.print_exposure_ev = 0.0
+            }
+            gdesc.print_tone_midtone_bias_ev = min(max(Self.finite(options.printToneMidtoneBiasEV), -2.0), 2.0)
+            gdesc.print_tone_shoulder_protect = min(max(Self.finite(options.printToneShoulderProtect, fallback: 1.0), 0.0), 1.0)
+            gdesc.print_tone_shadow_open = min(max(Self.finite(options.printToneShadowOpen, fallback: 1.0), 0.0), 1.0)
+            gdesc.print_tone_bpc_mode = options.printToneBPCMode.rawValue
+            gdesc.print_user_trim_ev = min(max(Self.finite(options.printUserTrimEV) + (options.printToneMode != .off ? safeScreenEV : 0.0), -4.0), 4.0)
+            gdesc.meter_rect_px = (
+                Self.finite(options.meterRectPx.x), Self.finite(options.meterRectPx.y),
+                Self.finite(options.meterRectPx.z), Self.finite(options.meterRectPx.w)
+            )
+        } else {
+            gdesc.print_tone_bpc_mode = options.printToneBPCMode.rawValue
+        }
 
         var stillRes = ff_still_render_result_t()
         let renderStatus: ff_status_t = stockID.withCString { stockCStr in
@@ -1150,26 +1214,13 @@ final class VogelMetalDeveloper: HostDeveloper {
             )
         }
 
-        // Apply printFinish -> grade in exact Frame.h order on linear Display P3, and paint bare-light samples black.
-        let applyGradePost = hasPrintFinish && !options.grade.isNeutral
-        if hasPrintFinish || invalidBlack != nil {
-            for i in 0..<count {
-                if invalidBlack?[i] == true {
-                    outputBuffer[i * 4 + 0] = 0
-                    outputBuffer[i * 4 + 1] = 0
-                    outputBuffer[i * 4 + 2] = 0
-                    outputBuffer[i * 4 + 3] = 1
-                } else if hasPrintFinish {
-                    var p3 = SIMD3<Float>(outputBuffer[i * 4], outputBuffer[i * 4 + 1], outputBuffer[i * 4 + 2])
-                    p3 = options.printFinish.apply(p3)
-                    if applyGradePost {
-                        p3 = options.grade.apply(p3, in: options.gradeSpace)
-                    }
-                    outputBuffer[i * 4 + 0] = p3.x
-                    outputBuffer[i * 4 + 1] = p3.y
-                    outputBuffer[i * 4 + 2] = p3.z
-                    outputBuffer[i * 4 + 3] = 1
-                }
+        // Paint explicit bare-light mask samples black (PrintFinish -> ColorGrade already ran on Vogel GPU!).
+        if let invalidMask = invalidBlack {
+            for i in 0..<count where invalidMask[i] {
+                outputBuffer[i * 4 + 0] = 0
+                outputBuffer[i * 4 + 1] = 0
+                outputBuffer[i * 4 + 2] = 0
+                outputBuffer[i * 4 + 3] = 1
             }
         }
 

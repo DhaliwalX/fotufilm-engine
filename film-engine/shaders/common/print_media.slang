@@ -1,0 +1,241 @@
+// Shared Single-Source Print Media Evaluation (Color & MonoSilver)
+// Used identically by FusedPrintDisplayFrag, PrintDisplayToLinear,
+// FusedPrintDisplayMonoFrag, and PrintDisplayMonoToLinear.
+//
+// Stage Order (matches Spatial Optical Print at zero blur!):
+//   FilmToRecvLUT -> silver_recv_attn -> shift (auto + user) -> preflash
+//   -> shapePrintLogExposure (or legacy PrintDetail when tone curve off)
+//   -> Print H&D -> PrintToXYZ -> Per-Component Affine XYZ BPC -> viewing_flare -> Rec.2020.
+
+#include "spectral_math.slang"
+#include "viewing.slang"
+#include "print_tone.slang"
+
+struct FusedPrintParams {
+    uint   width;
+    uint   height;
+    uint   lut_dim;            // 33
+    uint   curve_n;            // 256
+    float  logh_min;
+    float  logh_max;
+    uint   enable_cholesky_gh; // 0 = off, 1 = 6-pt Cholesky 3D GH (color) or 1D 3-pt GH (mono)
+    float  luma_corr_share;    // rho in [0, 1)
+    float4 src_d_max;          // xyz = source FilmMaterial nominal_dmax[0..2], w > 0.5 => linear Rec.2020 LUT (LabScan/Telecine)
+    float4 print_d_max;        // xyz = print/paper nominal_dmax[0..2]
+    float4 silver_recv_attn;   // xyz = per-unit-silver log10 receiver attenuation, w = paper midBase log10(H)
+    float4 logh_shift;         // xyz = timing / printer lights / dichroic filter log10(H) offset, w = preflash
+    float4 viewing_flare;      // x = transmission flare, y = shadow_detail, z = highlight_detail, w = sign_dir (+1/-1)
+    float4 missing_var[16];    // Per-channel missing sub-pixel grain variance Delta sigma^2_k(D) over [0, src_d_max]
+    uint4  full_and_roi;       // x = full_width, y = full_height, z = roi_x, w = roi_y (for tiled export & future Mode D)
+    PrintToneParams   tone;    // 80 B Stage 1 print log-exposure shaping
+    ViewingBpcParams  bpc;     // 48 B Per-component affine XYZ BPC (dye body only, preserves glare)
+    OutputGradeParams grade;   // 192 B PrintFinish + OutputGrade
+    DisplayParams     display; // 64 B Stage 2 Display Delivery
+};
+
+float3 evalPrintHdTable(StructuredBuffer<float4> hdCurve, float3 logH, float loghMin, float loghMax, uint curveN)
+{
+    float span = max(loghMax - loghMin, 1e-6f);
+    float3 t = clamp((logH - float3(loghMin)) / span, float3(0.0f), float3(1.0f)) * float(curveN - 1u);
+    int3 i0 = min(int3(floor(t)), int3(int(curveN) - 2));
+    float3 f = t - float3(i0);
+    return float3(
+        lerp(hdCurve[i0.x].x, hdCurve[i0.x + 1].x, f.x),
+        lerp(hdCurve[i0.y].y, hdCurve[i0.y + 1].y, f.y),
+        lerp(hdCurve[i0.z].z, hdCurve[i0.z + 1].z, f.z)
+    );
+}
+
+float3 evalSinglePrintPointRec2020Shared(float3 dFilm,
+                                         float silverD,
+                                         FusedPrintParams p,
+                                         StructuredBuffer<float4> hdCurve,
+                                         Texture3D<float4> filmToRecvLut,
+                                         Texture3D<float4> printToXyzLut)
+{
+    float3 uvw1 = clamp(dFilm / max(p.src_d_max.xyz, float3(1e-4f)), float3(0.0f), float3(1.0f));
+    float3 logH = sampleLut3DTetrahedral(filmToRecvLut, uvw1, int(p.lut_dim)).xyz;
+    if (silverD > 0.0f) {
+        logH -= silverD * p.silver_recv_attn.xyz;
+    }
+    logH += p.logh_shift.xyz;
+
+    float midBase = p.silver_recv_attn.w;
+    bool toneActive = ((p.tone.flags_and_pad.x & kPrintToneFlagCurve) != 0u) && (p.src_d_max.w <= 0.5f);
+
+    // Order matches spatial path (Fable Q4): shift(auto+user) -> preflash -> shape/PrintDetail -> H&D!
+    if (toneActive) {
+        float signDir = (p.tone.anchors.y < 0.0f) ? -1.0f : 1.0f;
+        logH += float3(-signDir * p.tone.anchors.x);
+    }
+
+    if (p.logh_shift.w > 0.0f) {
+        float preflashAbs = p.logh_shift.w * exp(clamp(midBase, -6.0f, 6.0f) * kLn10);
+        float3 H = exp(clamp(logH, float3(-12.0f), float3(12.0f)) * kLn10) + float3(preflashAbs);
+        logH = log(max(H, float3(1e-12f))) * kInvLn10;
+    }
+
+    if (toneActive) {
+        // Shift was already applied before preflash above, so pass applyShift = false!
+        logH = shapePrintLogExposureCurve(logH, p.tone, false, 0.0f);
+    } else {
+        // Legacy PrintDetail dodge/burn (bit-exact legacy mode when Stage 1 tone mode is OFF!)
+        float shDet = p.viewing_flare.y;
+        float hiDet = p.viewing_flare.z;
+        if (shDet > 1e-5f || hiDet > 1e-5f) {
+            float signDir = (p.viewing_flare.w < 0.0f) ? -1.0f : 1.0f;
+            float3 baseLH = filmToRecvLut.Load(int4(0, 0, 0, 0)).xyz + p.logh_shift.xyz;
+            float3 maxLH  = filmToRecvLut.Load(int4(int(p.lut_dim) - 1, int(p.lut_dim) - 1, int(p.lut_dim) - 1, 0)).xyz + p.logh_shift.xyz;
+            float3 blackLH = (signDir > 0.0f) ? baseLH : maxLH;
+            float at = dot(logH, float3(0.25f, 0.65f, 0.10f)) * signDir;
+            float blackAt = dot(blackLH, float3(0.25f, 0.65f, 0.10f)) * signDir;
+            float midAt = (midBase + dot(p.logh_shift.xyz, float3(0.25f, 0.65f, 0.10f))) * signDir;
+            float hold = evalPrintDetailHold(at, midAt, max(blackAt, midAt + 0.60f),
+                                             midAt - 0.30103f, midAt - 0.70f, shDet, hiDet);
+            logH -= float3(signDir * hold);
+        }
+    }
+
+    float3 dPrint = evalPrintHdTable(hdCurve, logH, p.logh_min, p.logh_max, p.curve_n);
+    float3 uvw2 = clamp(dPrint / max(p.print_d_max.xyz, float3(1e-4f)), float3(0.0f), float3(1.0f));
+    if (p.src_d_max.w > 0.5f) {
+        // Lab Scan / Telecine: LUT outputs linear Rec.2020 directly; tone & BPC are disabled.
+        return sampleLut3DTetrahedral(printToXyzLut, uvw2, int(p.lut_dim)).xyz;
+    }
+    float3 logXYZ = sampleLut3DTetrahedral(printToXyzLut, uvw2, int(p.lut_dim)).xyz;
+    float3 xyz = exp(logXYZ * kLn10);
+    xyz = applyViewingBpcXYZ(xyz, p.bpc);
+    if (p.viewing_flare.x > 0.0f) {
+        float fl = clamp(p.viewing_flare.x, 0.0f, 0.25f);
+        xyz = xyz * (1.0f - fl) + float3(0.95045593f, 1.0f, 1.08905775f) * fl;
+    }
+    return xyzToRec2020(xyz);
+}
+
+float3 evalSinglePrintMonoPointRec2020Shared(float dMono,
+                                             FusedPrintParams p,
+                                             StructuredBuffer<float4> hdCurve,
+                                             Texture3D<float4> filmToRecvLut,
+                                             Texture3D<float4> printToXyzLut)
+{
+    float u = clamp(dMono / max(p.src_d_max.x, 1e-4f), 0.0f, 1.0f);
+    float3 logH = sampleLut3DTetrahedral(filmToRecvLut, float3(u, 0.0f, 0.0f), int(p.lut_dim)).xyz;
+    logH += p.logh_shift.xyz;
+
+    float midBase = p.silver_recv_attn.w;
+    bool toneActive = ((p.tone.flags_and_pad.x & kPrintToneFlagCurve) != 0u) && (p.src_d_max.w <= 0.5f);
+
+    if (toneActive) {
+        float signDir = (p.tone.anchors.y < 0.0f) ? -1.0f : 1.0f;
+        logH += float3(-signDir * p.tone.anchors.x);
+    }
+
+    if (p.logh_shift.w > 0.0f) {
+        float preflashAbs = p.logh_shift.w * exp(clamp(midBase, -6.0f, 6.0f) * kLn10);
+        float3 H = exp(clamp(logH, float3(-12.0f), float3(12.0f)) * kLn10) + float3(preflashAbs);
+        logH = log(max(H, float3(1e-12f))) * kInvLn10;
+    }
+
+    if (toneActive) {
+        logH = shapePrintLogExposureCurve(logH, p.tone, false, 0.0f);
+    } else {
+        float shDet = p.viewing_flare.y;
+        float hiDet = p.viewing_flare.z;
+        if (shDet > 1e-5f || hiDet > 1e-5f) {
+            float signDir = (p.viewing_flare.w < 0.0f) ? -1.0f : 1.0f;
+            float3 baseLH = filmToRecvLut.Load(int4(0, 0, 0, 0)).xyz + p.logh_shift.xyz;
+            float3 maxLH  = filmToRecvLut.Load(int4(int(p.lut_dim) - 1, 0, 0, 0)).xyz + p.logh_shift.xyz;
+            float3 blackLH = (signDir > 0.0f) ? baseLH : maxLH;
+            float at = dot(logH, float3(0.25f, 0.65f, 0.10f)) * signDir;
+            float blackAt = dot(blackLH, float3(0.25f, 0.65f, 0.10f)) * signDir;
+            float midAt = (midBase + dot(p.logh_shift.xyz, float3(0.25f, 0.65f, 0.10f))) * signDir;
+            float hold = evalPrintDetailHold(at, midAt, max(blackAt, midAt + 0.60f),
+                                             midAt - 0.30103f, midAt - 0.70f, shDet, hiDet);
+            logH -= float3(signDir * hold);
+        }
+    }
+
+    float3 dPrint = evalPrintHdTable(hdCurve, logH, p.logh_min, p.logh_max, p.curve_n);
+    float3 uvw2 = clamp(dPrint / max(p.print_d_max.xyz, float3(1e-4f)), float3(0.0f), float3(1.0f));
+    if (p.src_d_max.w > 0.5f) {
+        return sampleLut3DTetrahedral(printToXyzLut, uvw2, int(p.lut_dim)).xyz;
+    }
+    float3 logXYZ = sampleLut3DTetrahedral(printToXyzLut, uvw2, int(p.lut_dim)).xyz;
+    float3 xyz = exp(logXYZ * kLn10);
+    xyz = applyViewingBpcXYZ(xyz, p.bpc);
+    if (p.viewing_flare.x > 0.0f) {
+        float fl = clamp(p.viewing_flare.x, 0.0f, 0.25f);
+        xyz = xyz * (1.0f - fl) + float3(0.95045593f, 1.0f, 1.08905775f) * fl;
+    }
+    return xyzToRec2020(xyz);
+}
+
+float3 lookupMissingSigmaColor(float3 dFilm, FusedPrintParams p)
+{
+    float3 u = clamp(dFilm / max(p.src_d_max.xyz, float3(1e-4f)), float3(0.0f), float3(1.0f)) * 15.0f;
+    int3 i0 = min(int3(floor(u)), int3(14));
+    float3 f = u - float3(i0);
+    float vr = lerp(p.missing_var[i0.x].x, p.missing_var[i0.x + 1].x, f.x);
+    float vg = lerp(p.missing_var[i0.y].y, p.missing_var[i0.y + 1].y, f.y);
+    float vb = lerp(p.missing_var[i0.z].z, p.missing_var[i0.z + 1].z, f.z);
+    return sqrt(max(float3(vr, vg, vb), float3(0.0f)));
+}
+
+float lookupMissingSigmaMonoShared(float dMono, FusedPrintParams p)
+{
+    float u = clamp(dMono / max(p.src_d_max.x, 1e-4f), 0.0f, 1.0f) * 15.0f;
+    int i0 = min(int(floor(u)), 14);
+    float f = u - float(i0);
+    float v = lerp(p.missing_var[i0].x, p.missing_var[i0 + 1].x, f);
+    return sqrt(max(v, 0.0f));
+}
+
+float3 evalPrintColorWithGH(float4 d,
+                            FusedPrintParams p,
+                            StructuredBuffer<float4> hdCurve,
+                            Texture3D<float4> filmToRecvLut,
+                            Texture3D<float4> printToXyzLut)
+{
+    if (p.enable_cholesky_gh == 0u) {
+        return evalSinglePrintPointRec2020Shared(d.xyz, d.w, p, hdCurve, filmToRecvLut, printToXyzLut);
+    }
+    float3 sig = lookupMissingSigmaColor(d.xyz, p);
+    float rho = clamp(p.luma_corr_share, 0.0f, 0.99f);
+    float l00 = 1.0f;
+    float l10 = rho;
+    float l11 = sqrt(max(1.0f - rho * rho, 1e-6f));
+    float l20 = rho;
+    float l21 = (rho - rho * rho) / l11;
+    float l22 = sqrt(max(1.0f - l20 * l20 - l21 * l21, 1e-6f));
+
+    const float s3 = 1.73205080757f;
+    float3 col0 = s3 * float3(sig.x * l00, sig.y * l10, sig.z * l20);
+    float3 col1 = s3 * float3(0.0f,        sig.y * l11, sig.z * l21);
+    float3 col2 = s3 * float3(0.0f,        0.0f,        sig.z * l22);
+
+    return (
+        evalSinglePrintPointRec2020Shared(d.xyz + col0, d.w, p, hdCurve, filmToRecvLut, printToXyzLut) +
+        evalSinglePrintPointRec2020Shared(d.xyz - col0, d.w, p, hdCurve, filmToRecvLut, printToXyzLut) +
+        evalSinglePrintPointRec2020Shared(d.xyz + col1, d.w, p, hdCurve, filmToRecvLut, printToXyzLut) +
+        evalSinglePrintPointRec2020Shared(d.xyz - col1, d.w, p, hdCurve, filmToRecvLut, printToXyzLut) +
+        evalSinglePrintPointRec2020Shared(d.xyz + col2, d.w, p, hdCurve, filmToRecvLut, printToXyzLut) +
+        evalSinglePrintPointRec2020Shared(d.xyz - col2, d.w, p, hdCurve, filmToRecvLut, printToXyzLut)
+    ) * (1.0f / 6.0f);
+}
+
+float3 evalPrintMonoWithGH(float dm,
+                           FusedPrintParams p,
+                           StructuredBuffer<float4> hdCurve,
+                           Texture3D<float4> filmToRecvLut,
+                           Texture3D<float4> printToXyzLut)
+{
+    if (p.enable_cholesky_gh == 0u) {
+        return evalSinglePrintMonoPointRec2020Shared(dm, p, hdCurve, filmToRecvLut, printToXyzLut);
+    }
+    float sig = lookupMissingSigmaMonoShared(dm, p);
+    float s3 = 1.73205080757f * sig;
+    float3 c0 = evalSinglePrintMonoPointRec2020Shared(dm,      p, hdCurve, filmToRecvLut, printToXyzLut);
+    float3 cp = evalSinglePrintMonoPointRec2020Shared(dm + s3, p, hdCurve, filmToRecvLut, printToXyzLut);
+    float3 cm = evalSinglePrintMonoPointRec2020Shared(dm - s3, p, hdCurve, filmToRecvLut, printToXyzLut);
+    return (4.0f * c0 + cp + cm) * (1.0f / 6.0f);
+}

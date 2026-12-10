@@ -184,17 +184,35 @@ public enum NegativeScanPrint {
         let paper = options.paper(for: stock)
         if Enlarger.illuminates(stock: stock, paper: paper) {
             var printer = options.printer ?? .simulatedTungsten
-            printer.exposureEV += NegativeScanRecipe.printerTiming(
-                for: stock, highlightStops: highlightStops)
-            options.printer = printer.normalized.timed(
-                exposureStops: edit.exposureEV, whiteBalanceGains: balance,
-                stock: stock, paper: paper, enlarger: options.enlarger,
-                bleachBypass: options.bleachBypass,
-                printViewingKelvin: options.printViewingKelvin)
+            if options.printToneMode == .off {
+                printer.exposureEV += NegativeScanRecipe.printerTiming(
+                    for: stock, highlightStops: highlightStops)
+                options.printer = printer.normalized.timed(
+                    exposureStops: edit.exposureEV, whiteBalanceGains: balance,
+                    stock: stock, paper: paper, enlarger: options.enlarger,
+                    bleachBypass: options.bleachBypass,
+                    printViewingKelvin: options.printViewingKelvin)
+            } else {
+                // Stage 1 print tone owns density timing; keep optical color filtration only and
+                // forward user's exposure slider as post-solver visual trim.
+                options.printer = printer.normalized.timed(
+                    exposureStops: 0, whiteBalanceGains: balance,
+                    stock: stock, paper: paper, enlarger: options.enlarger,
+                    bleachBypass: options.bleachBypass,
+                    printViewingKelvin: options.printViewingKelvin)
+                options.printUserTrimEV += edit.exposureEV
+            }
         } else if PrinterLights.applies(stock: stock, paper: paper) {
-            options.printerLights = options.printerLights.timed(
-                exposureStops: edit.exposureEV, whiteBalanceGains: balance,
-                stock: stock, paper: paper)
+            if options.printToneMode == .off {
+                options.printerLights = options.printerLights.timed(
+                    exposureStops: edit.exposureEV, whiteBalanceGains: balance,
+                    stock: stock, paper: paper)
+            } else {
+                options.printerLights = options.printerLights.timed(
+                    exposureStops: 0, whiteBalanceGains: balance,
+                    stock: stock, paper: paper)
+                options.printUserTrimEV += edit.exposureEV
+            }
         } else if paper == .screen || paper == .labScan {
             options.screenExposureEV += edit.exposureEV
             let cmy = SpectralRuntime.screenCMY(

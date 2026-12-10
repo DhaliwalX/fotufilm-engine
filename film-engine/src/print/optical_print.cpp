@@ -106,6 +106,7 @@ std::shared_ptr<FilmMaterial> buildReflectionPaperMaterial(const ResolvedReflect
     mat->id       = "paper_" + paper.id;
     mat->polarity = FilmPolarity::Positive;
     mat->layout   = paper.is_monochrome ? DensityLayout::MonoSilver : DensityLayout::ColorCMY;
+    mat->curves_are_status_a = paper.curves_are_status_a;
     const bool useSub = include_substrate || !paper.curves_are_status_a;
     if (useSub) {
         for (size_t w = 0; w < kSpectralBands; ++w) {
@@ -609,6 +610,12 @@ OpticalPrintPipeline::~OpticalPrintPipeline() {
     if (stats_hist_buf_.valid()) {
         device_.destroyBuffer(stats_hist_buf_);
     }
+    if (calib_probe_buf_.valid()) {
+        device_.destroyBuffer(calib_probe_buf_);
+    }
+    if (meter_grid_buf_.valid()) {
+        device_.destroyBuffer(meter_grid_buf_);
+    }
 }
 
 GpuRenderPipelineHandle OpticalPrintPipeline::getOrCreateRenderPipeline(const std::string& fs_stem,
@@ -639,12 +646,16 @@ bool OpticalPrintPipeline::initPipelines(bool fail_on_archive_miss) {
     pso_print_display_linear_      = device_.createComputePipeline("print_display_to_linear",      "printDisplayToLinear",     fail_on_archive_miss);
     pso_print_display_mono_linear_ = device_.createComputePipeline("print_display_mono_to_linear", "printDisplayMonoToLinear", fail_on_archive_miss);
     pso_effects_                   = device_.createComputePipeline("output_effects",               "outputEffects",            fail_on_archive_miss);
+    pso_calib_probe_               = device_.createComputePipeline("print_calib_probe",            "printCalibProbe",          fail_on_archive_miss);
+    pso_meter_grid_                = device_.createComputePipeline("print_meter_grid",             "printMeterGrid",           fail_on_archive_miss);
+    pso_meter_grid_mono_           = device_.createComputePipeline("print_meter_grid_mono",        "printMeterGridMono",       fail_on_archive_miss);
 
     bool ok = pso_stats_u16_.valid() && pso_stats_mono_.valid() &&
               pso_print_expose_color_.valid() && pso_print_expose_vc_.valid() &&
               pso_linear_sum_.valid() && pso_print_develop_u16_.valid() && pso_blur_.valid() &&
               pso_dv_linear_.valid() && pso_dv_mono_linear_.valid() &&
-              pso_print_display_linear_.valid() && pso_print_display_mono_linear_.valid() && pso_effects_.valid();
+              pso_print_display_linear_.valid() && pso_print_display_mono_linear_.valid() && pso_effects_.valid() &&
+              pso_calib_probe_.valid() && pso_meter_grid_.valid() && pso_meter_grid_mono_.valid();
     for (PixelFormat fmt : {PixelFormat::RGBA8Unorm, PixelFormat::RGBA16Unorm, PixelFormat::RGBA16Float}) {
         if (fmt == PixelFormat::RGBA16Unorm && device_.backendKind() == GpuBackendKind::WebGPU) continue;
         ok &= getOrCreateRenderPipeline("fused_print_display_frag",      "fusedPrintDisplayFrag",     fmt, fail_on_archive_miss).valid();
@@ -679,6 +690,13 @@ bool OpticalPrintPipeline::runEffectsDelivery(
 
     auto packPso = getOrCreateRenderPipeline("display_pack_frag", "displayPackFrag", outDesc.format, false);
     if (!packPso.valid() || !lin_pso.valid()) return false;
+
+    const bool hullActive = isSDRBoundedDeliveryActive(display);
+    const DisplayGamut limGamut = resolveEffectiveLimitGamut(display);
+    auto gamutHullTex = lut_cache_.getOrBuildGamutHullTexture(
+        static_cast<uint32_t>(limGamut), display.code_lo, display.code_hi, hullActive);
+    if (!gamutHullTex.valid()) return false;
+    SpectralLUTCache::ScopedPin pinHull(lut_cache_, gamutHullTex);
 
     const float sig = std::isfinite(effects.sharpen_sigma_px) ? std::max(effects.sharpen_sigma_px, 0.5f) : 0.5f;
     const int rad = clampCeilToInt(3.0f * sig, 1, 48);
@@ -739,7 +757,7 @@ bool OpticalPrintPipeline::runEffectsDelivery(
             enc.dispatchCompute(pso_effects_, {bFx, tFx, {}}, outDesc.width, outDesc.height, 1, 16, 16, 1);
 
             BufferBinding bDP[1] = {{uboDP, 0}};
-            TextureBinding tDP[1] = {{blurTmp.handle()}};
+            TextureBinding tDP[2] = {{blurTmp.handle()}, {gamutHullTex}};
             enc.drawFullscreenFragment(packPso, out_display_tex, {bDP, tDP, {}});
         }, &st);
         out_gpu_ms = st.gpu_ms;
@@ -834,7 +852,7 @@ bool OpticalPrintPipeline::runEffectsDelivery(
                 enc.dispatchCompute(pso_effects_, {bFx, tFx, {}}, tw, th, 1, 16, 16, 1);
 
                 BufferBinding bDP[1] = {{uboDP, 0}};
-                TextureBinding tDP[1] = {{blurTmp.handle()}};
+                TextureBinding tDP[2] = {{blurTmp.handle()}, {gamutHullTex}};
                 enc.drawSubrectFragment(packPso, out_display_tex, tx, ty, tw, th, {bDP, tDP, {}});
             }, &st);
             totalMs += st.gpu_ms;
@@ -907,6 +925,433 @@ bool OpticalPrintPipeline::computeFilmStats(const DevelopedFilm& film,
     out_stats = finalizeFilmStatsFromHistogram(hist, raw[1024], td.width * td.height,
                                                params.bin_min_d, params.bin_max_d);
     return true;
+}
+
+PaperCalibration OpticalPrintPipeline::probePaperCalibration(GpuTextureHandle lut_print_to_xyz,
+                                                             std::span<const Float4> hd_table_256,
+                                                             const std::array<float, 3>& print_d_max,
+                                                             float k_origin,
+                                                             float sign_dir,
+                                                             float logh_min,
+                                                             float logh_max,
+                                                             float viewing_flare,
+                                                             bool is_linear_rec2020_lut)
+{
+    if (!lut_print_to_xyz.valid() || hd_table_256.size() < 256u) return {};
+    if (!pso_calib_probe_.valid() && !initPipelines(false)) return {};
+
+    uint64_t key = fnv1a(&lut_print_to_xyz.id, sizeof(lut_print_to_xyz.id), 0xCA11B001ull);
+    key = fnv1a(hd_table_256.data(), 256u * sizeof(Float4), key);
+    key = fnv1a(print_d_max.data(), sizeof(print_d_max), key);
+    key = fnv1a(&k_origin, sizeof(k_origin), key);
+    key = fnv1a(&sign_dir, sizeof(sign_dir), key);
+    key = fnv1a(&logh_min, sizeof(logh_min), key);
+    key = fnv1a(&logh_max, sizeof(logh_max), key);
+    key = fnv1a(&viewing_flare, sizeof(viewing_flare), key);
+    key = fnv1a(&is_linear_rec2020_lut, sizeof(is_linear_rec2020_lut), key);
+
+    if (auto it = paper_calib_cache_.find(key); it != paper_calib_cache_.end()) {
+        return it->second;
+    }
+
+    constexpr uint64_t kProbeBytes = 256u * sizeof(Float4);
+    if (!calib_probe_buf_.valid()) {
+        calib_probe_buf_ = device_.createBuffer({kProbeBytes,
+                                                 BufferUsage::Storage | BufferUsage::CopySrc,
+                                                 "PaperCalibProbe256"});
+        if (!calib_probe_buf_.valid()) return {};
+    }
+
+    PrintCalibProbeParamsGPU params{};
+    params.curve_n          = 256u;
+    params.lut_dim          = 33u;
+    params.logh_min         = logh_min;
+    params.logh_max         = logh_max;
+    params.print_d_max[0]   = print_d_max[0];
+    params.print_d_max[1]   = print_d_max[1];
+    params.print_d_max[2]   = print_d_max[2];
+    params.print_d_max[3]   = is_linear_rec2020_lut ? 1.0f : 0.0f;
+    params.viewing_flare[0] = viewing_flare;
+
+    const BufferBinding hdBind = BufferBinding::inlineBytes(
+        hd_table_256.data(), static_cast<uint32_t>(256u * sizeof(Float4)));
+
+    bool ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+        BufferBinding bufs[3] = {
+            BufferBinding::inlineBytes(&params, sizeof(params)),
+            hdBind,
+            {calib_probe_buf_, 0}
+        };
+        TextureBinding texs[1] = {{lut_print_to_xyz}};
+        enc.dispatchCompute(pso_calib_probe_, {bufs, texs, {}}, 256u, 1u, 1u, 256u, 1u, 1u);
+    });
+    if (!ok) return {};
+
+    std::array<Float4, 256> probe{};
+    if (!device_.readbackBuffer(calib_probe_buf_,
+                                std::span<uint8_t>(reinterpret_cast<uint8_t*>(probe.data()), kProbeBytes))) {
+        return {};
+    }
+
+    PaperCalibration cal = PaperCalibration::fromProbe256(probe, k_origin, sign_dir, logh_min, logh_max, viewing_flare);
+    if (cal.valid) {
+        if (paper_calib_cache_.size() >= 128) paper_calib_cache_.clear();
+        paper_calib_cache_.emplace(key, cal);
+    }
+    return cal;
+}
+
+PrintToneSceneMetrics OpticalPrintPipeline::meterPrintGrid(const DevelopedFilm& source_film,
+                                                           GpuTextureHandle lut_film_to_recv,
+                                                           const std::array<float, 3>& silver_recv_attn,
+                                                           const std::array<float, 3>& base_logh_shift,
+                                                           const PaperCalibration& cal,
+                                                           bool is_scan,
+                                                           float opaque_density,
+                                                           const std::array<float, 4>& meter_rect_px)
+{
+    if (!source_film.density_tex.valid() || !source_film.material || !lut_film_to_recv.valid() || !cal.valid) {
+        return {};
+    }
+    if (!pso_meter_grid_.valid() && !initPipelines(false)) return {};
+
+    GpuTextureHandle srcTex{source_film.density_tex.id};
+    TextureDesc td = device_.textureDesc(srcTex);
+    if (td.width < 2u || td.height < 2u) return {};
+
+    const bool isMono = (source_film.material->layout == DensityLayout::MonoSilver && td.format == PixelFormat::R32Float);
+    if (!isMono && (source_film.material->layout == DensityLayout::MonoSilver || td.format != PixelFormat::RGBA16Uint)) {
+        return {};
+    }
+
+    uint32_t rx0 = 0u, ry0 = 0u, rx1 = td.width, ry1 = td.height;
+    if (meter_rect_px[2] > 1.0f && meter_rect_px[3] > 1.0f &&
+        std::isfinite(meter_rect_px[0]) && std::isfinite(meter_rect_px[1]) &&
+        std::isfinite(meter_rect_px[2]) && std::isfinite(meter_rect_px[3])) {
+        rx0 = static_cast<uint32_t>(std::clamp(std::floor(meter_rect_px[0]), 0.0f, static_cast<float>(td.width - 2u)));
+        ry0 = static_cast<uint32_t>(std::clamp(std::floor(meter_rect_px[1]), 0.0f, static_cast<float>(td.height - 2u)));
+        rx1 = static_cast<uint32_t>(std::clamp(std::ceil(meter_rect_px[0] + meter_rect_px[2]),
+                                               static_cast<float>(rx0 + 2u), static_cast<float>(td.width)));
+        ry1 = static_cast<uint32_t>(std::clamp(std::ceil(meter_rect_px[1] + meter_rect_px[3]),
+                                               static_cast<float>(ry0 + 2u), static_cast<float>(td.height)));
+    }
+    const uint32_t rw = rx1 - rx0;
+    const uint32_t rh = ry1 - ry0;
+
+    uint32_t gridW = 64u, gridH = 64u;
+    if (rw >= rh) {
+        gridW = std::clamp(rw, 2u, 64u);
+        gridH = std::clamp(static_cast<uint32_t>(std::lround(
+            static_cast<double>(gridW) * static_cast<double>(rh) / std::max<double>(rw, 1.0))), 2u, 64u);
+    } else {
+        gridH = std::clamp(rh, 2u, 64u);
+        gridW = std::clamp(static_cast<uint32_t>(std::lround(
+            static_cast<double>(gridH) * static_cast<double>(rw) / std::max<double>(rh, 1.0))), 2u, 64u);
+    }
+
+    constexpr uint64_t kMaxGridBytes = (64u * 64u + 1u) * sizeof(Float4);
+    if (!meter_grid_buf_.valid()) {
+        meter_grid_buf_ = device_.createBuffer({kMaxGridBytes,
+                                                BufferUsage::Storage | BufferUsage::CopySrc,
+                                                "PrintMeterGrid64"});
+        if (!meter_grid_buf_.valid()) return {};
+    }
+
+    PrintMeterGridParamsGPU params{};
+    params.width    = td.width;
+    params.height   = td.height;
+    params.grid_w   = gridW;
+    params.grid_h   = gridH;
+    params.rect_x0  = rx0;
+    params.rect_y0  = ry0;
+    params.rect_x1  = rx1;
+    params.rect_y1  = ry1;
+    params.lut_dim  = 33u;
+    params.is_scan  = is_scan ? 1u : 0u;
+    params.opaque_d = (opaque_density > 1.0f) ? opaque_density : 4.0f;
+    for (int i = 0; i < 3; ++i) {
+        params.src_d_max[i]        = source_film.material->nominal_dmax[i];
+        params.silver_recv_attn[i] = silver_recv_attn[i];
+        params.base_logh_shift[i]  = base_logh_shift[i];
+    }
+
+    auto pso = isMono ? pso_meter_grid_mono_ : pso_meter_grid_;
+    bool ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+        BufferBinding bufs[2] = {
+            BufferBinding::inlineBytes(&params, sizeof(params)),
+            {meter_grid_buf_, 0}
+        };
+        TextureBinding texs[2] = {{srcTex}, {lut_film_to_recv}};
+        enc.dispatchCompute(pso, {bufs, texs, {}}, gridW * 8u, gridH * 8u, 1u, 8u, 8u, 1u);
+    });
+    if (!ok) return {};
+
+    const size_t nFloats4 = static_cast<size_t>(gridW) * static_cast<size_t>(gridH) + 1u;
+    std::vector<Float4> grid(nFloats4);
+    if (!device_.readbackBuffer(meter_grid_buf_,
+                                std::span<uint8_t>(reinterpret_cast<uint8_t*>(grid.data()),
+                                                   nFloats4 * sizeof(Float4)))) {
+        return {};
+    }
+    return PrintToneSolver::extractMetricsFromGrid(grid, gridW, gridH, cal, is_scan);
+}
+
+PrintToneState OpticalPrintPipeline::solveTransmissionPrintTone(const DevelopedFilm& meter_film,
+                                                                const TransmissionPrintConfig& cfg,
+                                                                const PrintToneControls& tone_ctrl,
+                                                                bool is_scan,
+                                                                float opaque_density,
+                                                                PrintToneSceneMetrics* out_metrics)
+{
+    if (!meter_film.density_tex.valid() || !meter_film.material) return {};
+    auto printStock = pack_.resolveTransmissionPrint(cfg.print_id);
+    if (!printStock || !printStock->material) return {};
+
+    std::array<float, 3> baseTiming{};
+    Spectrum81 printerLamp = resolveTransmissionPrinterLamp(*meter_film.material, *printStock, cfg, &baseTiming);
+    Spectrum81 viewLamp = cfg.use_xenon_viewing_lamp
+        ? illuminantXenonProjectionNorm()
+        : viewingLampForKelvin(cfg.viewing_kelvin);
+
+    const bool useLadWhite = cfg.adapt_to_lad_white && printStock->has_lad_aim && !printStock->is_intermediate;
+    std::array<float, 3> contrastScale = {1.0f, 1.0f, 1.0f};
+    if (cfg.print_correction > 1e-5f) {
+        auto optStock = pack_.resolveFilmStock(meter_film.material->id, 0.0f);
+        const auto refViewLamp = illuminantXenonProjectionNorm();
+        contrastScale = computeNeutralPrintingBalance(
+            *meter_film.material, optStock ? &(*optStock) : nullptr,
+            *printStock->material, printStock->hd_curves, printStock->spectral_sensitivities,
+            printerLamp, refViewLamp, {0.0f, 0.0f, 0.0f}, cfg.callier_blend,
+            printStock->curves_are_status_a, useLadWhite, cfg.print_correction);
+    }
+    std::array<float, 3> effTiming = {
+        contrastScale[0] * baseTiming[0],
+        contrastScale[1] * baseTiming[1],
+        contrastScale[2] * baseTiming[2]
+    };
+    auto lutFilmToRecv = lut_cache_.getOrBuildFilmToReceiverLUT(*meter_film.material,
+                                                                printStock->spectral_sensitivities,
+                                                                printerLamp,
+                                                                effTiming,
+                                                                cfg.callier_blend,
+                                                                nullptr,
+                                                                contrastScale);
+    if (!lutFilmToRecv.valid()) return {};
+    SpectralLUTCache::ScopedPin pin1(lut_cache_, lutFilmToRecv);
+    auto lutPrintToXYZ = lut_cache_.getOrBuildPrintToXYZLUT(*printStock->material,
+                                                            viewLamp,
+                                                            false,
+                                                            true,
+                                                            0.0f,
+                                                            nullptr,
+                                                            useLadWhite,
+                                                            printStock->curves_are_status_a);
+    if (!lutPrintToXYZ.valid()) return {};
+    SpectralLUTCache::ScopedPin pin2(lut_cache_, lutPrintToXYZ);
+
+    float lhMin = -1.5f, lhMax = 1.5f;
+    auto hdTable = buildCurveTable256(printStock->hd_curves, lhMin, lhMax);
+    const bool printPosWorking = (printStock->hd_curves[0].density.size() >= 2 &&
+                                  printStock->hd_curves[0].density.back() < printStock->hd_curves[0].density.front());
+    const float signDir = printPosWorking ? -1.0f : 1.0f;
+
+    std::array<float, 3> printDMax = {
+        printStock->material->nominal_dmax[0],
+        printStock->material->nominal_dmax[1],
+        printStock->material->nominal_dmax[2]
+    };
+    PaperCalibration cal = probePaperCalibration(lutPrintToXYZ, hdTable, printDMax,
+                                                 0.0f, signDir, lhMin, lhMax,
+                                                 cfg.viewing_flare, false);
+    if (!cal.valid) return {};
+
+    // Timing Authority (Blocker 3): when Stage 1 print tone is active, the solver is the sole base
+    // exposure authority (legacy print_exposure_ev is ignored; user trim arrives exclusively via user_trim_ev).
+    PrintToneSceneMetrics metrics{};
+    if (tone_ctrl.mode != PrintToneMode::Off) {
+        auto silverAttn = SpectralLUTCache::computeSilverReceiverAttenuation(*meter_film.material,
+                                                                             printStock->spectral_sensitivities,
+                                                                             printerLamp,
+                                                                             cfg.callier_blend);
+        for (int i = 0; i < 3; ++i) silverAttn[i] *= contrastScale[i];
+
+        // Trim-neutral metering shift: preserve color balance while excluding luminance exposure trim!
+        const bool beamsCarriedLights = cfg.use_additive_printer && !cfg.use_custom_printer_lamp;
+        const float dR = (cfg.printer_lights_rgb[0] - 25.0f) * 0.025f;
+        const float dG = (cfg.printer_lights_rgb[1] - 25.0f) * 0.025f;
+        const float dB = (cfg.printer_lights_rgb[2] - 25.0f) * 0.025f;
+        const float lumaLightShift = 0.25f * dR + 0.65f * dG + 0.10f * dB;
+        std::array<float, 3> baseShift = beamsCarriedLights
+            ? std::array<float, 3>{-lumaLightShift, -lumaLightShift, -lumaLightShift}
+            : std::array<float, 3>{dR - lumaLightShift, dG - lumaLightShift, dB - lumaLightShift};
+
+        metrics = meterPrintGrid(meter_film, lutFilmToRecv, silverAttn, baseShift, cal,
+                                 is_scan, opaque_density, tone_ctrl.meter_rect_px);
+    }
+    if (out_metrics) *out_metrics = metrics;
+    return PrintToneSolver::solveFromMetrics(metrics, cal, tone_ctrl,
+                                             cfg.shadow_detail, cfg.highlight_detail,
+                                             0.0f, false, is_scan);
+}
+
+PrintToneState OpticalPrintPipeline::solveReflectionPaperColorTone(const DevelopedFilm& meter_film,
+                                                                   const ReflectionPaperColorConfig& cfg,
+                                                                   const PrintToneControls& tone_ctrl,
+                                                                   bool is_scan,
+                                                                   float opaque_density,
+                                                                   PrintToneSceneMetrics* out_metrics)
+{
+    if (!meter_film.density_tex.valid() || !meter_film.material) return {};
+    auto paper = pack_.resolveReflectionPaper(cfg.paper_id);
+    if (!paper || paper->is_monochrome || paper->components.empty() ||
+        paper->components[0].spectral_sensitivities.size() < 3 ||
+        paper->components[0].curves.size() < 3) {
+        return {};
+    }
+
+    std::array<Spectrum81, 3> paperSens = {
+        paper->components[0].spectral_sensitivities[0],
+        paper->components[0].spectral_sensitivities[1],
+        paper->components[0].spectral_sensitivities[2]
+    };
+    std::array<SampledCurve1D, 3> paperCurves = {
+        paper->components[0].curves[0],
+        paper->components[0].curves[1],
+        paper->components[0].curves[2]
+    };
+
+    const bool usePrinter = cfg.use_printer_profile;
+    Spectrum81 enlargerLamp = usePrinter
+        ? evaluatePrinterProfileSpectrum(cfg.enlarger_kelvin, cfg.printer_magenta, cfg.printer_yellow)
+        : planckianIlluminantNorm(cfg.enlarger_kelvin);
+    Spectrum81 timingLamp = usePrinter
+        ? evaluatePrinterProfileSpectrum(3200.0f, 0.4f, 0.5f)
+        : enlargerLamp;
+    Spectrum81 viewLamp = viewingLampForKelvin(cfg.viewing_kelvin);
+    const bool useSubstrate = cfg.use_paper_substrate || (cfg.surface_reflectance > 0.0f);
+    const float effSurfaceRefl = std::clamp(cfg.surface_reflectance, 0.0f, 0.25f);
+
+    uint64_t calKey = fnv1a(&meter_film.material->content_hash, sizeof(meter_film.material->content_hash), 0x8A41C0E1ull);
+    calKey = fnv1a(cfg.paper_id.data(), cfg.paper_id.size(), calKey);
+    calKey = fnv1a(&cfg.enlarger_kelvin, sizeof(cfg.enlarger_kelvin), calKey);
+    calKey = fnv1a(&cfg.viewing_kelvin, sizeof(cfg.viewing_kelvin), calKey);
+    calKey = fnv1a(&cfg.callier_blend, sizeof(cfg.callier_blend), calKey);
+    calKey = fnv1a(&cfg.print_correction, sizeof(cfg.print_correction), calKey);
+    calKey = fnv1a(&useSubstrate, sizeof(useSubstrate), calKey);
+    calKey = fnv1a(&usePrinter, sizeof(usePrinter), calKey);
+
+    std::shared_ptr<FilmMaterial> paperMat;
+    std::array<float, 3> ra4BaseTiming{};
+    std::array<float, 3> contrastScale{1.0f, 1.0f, 1.0f};
+    float paperMidLogH = 0.0f;
+    if (auto it = ra4_cal_cache_.find(calKey); it != ra4_cal_cache_.end()) {
+        paperMat      = it->second.paper_mat;
+        ra4BaseTiming = it->second.base_timing;
+        contrastScale = it->second.contrast_scale;
+        paperMidLogH  = it->second.paper_mid_logh;
+    } else {
+        paperMat = buildReflectionPaperMaterial(*paper, useSubstrate);
+        std::array<float, 3> srcMidLogE{0.0f, 0.0f, 0.0f};
+        std::array<float, 3> targetLogH{0.0f, 0.0f, 0.0f};
+        (void)computeSourceToRa4TimingOffset(*meter_film.material, *paperMat, paperCurves, paperSens,
+                                             timingLamp, viewLamp, cfg.callier_blend,
+                                             paper->curves_are_status_a, &paperMidLogH,
+                                             &srcMidLogE, &targetLogH);
+        if (!usePrinter && cfg.print_correction > 1e-5f) {
+            auto optStock = pack_.resolveFilmStock(meter_film.material->id, 0.0f);
+            const Spectrum81 refView = paper->curves_are_status_a ? illuminantDaylightNorm(5003.0f) : viewLamp;
+            contrastScale = computeNeutralPrintingBalance(
+                *meter_film.material, optStock ? &(*optStock) : nullptr,
+                *paperMat, paperCurves, paperSens,
+                timingLamp, refView, targetLogH, cfg.callier_blend,
+                paper->curves_are_status_a, false, cfg.print_correction);
+        }
+        for (int c = 0; c < 3; ++c) {
+            ra4BaseTiming[c] = targetLogH[c] - contrastScale[c] * srcMidLogE[c];
+        }
+        if (ra4_cal_cache_.size() >= 64) ra4_cal_cache_.clear();
+        ra4_cal_cache_.emplace(calKey, CachedRa4Calibration{paperMat, ra4BaseTiming, contrastScale, paperMidLogH});
+    }
+
+    auto lutFilmToRecv = lut_cache_.getOrBuildFilmToReceiverLUT(*meter_film.material, paperSens, enlargerLamp,
+                                                                ra4BaseTiming, cfg.callier_blend,
+                                                                nullptr, contrastScale);
+    if (!lutFilmToRecv.valid()) return {};
+    SpectralLUTCache::ScopedPin pin1(lut_cache_, lutFilmToRecv);
+    auto lutPaperToXYZ = lut_cache_.getOrBuildPrintToXYZLUT(*paperMat, viewLamp, false, true, 0.0f, nullptr, false,
+                                                            paper->curves_are_status_a, false, effSurfaceRefl);
+    if (!lutPaperToXYZ.valid()) return {};
+    SpectralLUTCache::ScopedPin pin2(lut_cache_, lutPaperToXYZ);
+
+    float lhMin = -3.0f, lhMax = 3.0f;
+    auto hdTable = buildCurveTable256(paperCurves, lhMin, lhMax);
+    const bool paperPosWorking = (paperCurves[0].density.size() >= 2 &&
+                                  paperCurves[0].density.back() < paperCurves[0].density.front());
+    const float signDir = paperPosWorking ? -1.0f : 1.0f;
+
+    std::array<float, 3> paperDMax = {
+        paperMat->nominal_dmax[0],
+        paperMat->nominal_dmax[1],
+        paperMat->nominal_dmax[2]
+    };
+    const float effViewingFlare = (effSurfaceRefl > 0.0f) ? 0.0f : cfg.viewing_flare;
+    PaperCalibration cal = probePaperCalibration(lutPaperToXYZ, hdTable, paperDMax,
+                                                 paperMidLogH, signDir, lhMin, lhMax,
+                                                 effViewingFlare, false);
+    if (!cal.valid) return {};
+
+    // Timing Authority (Blocker 3): when Stage 1 print tone is active, the solver is the sole base
+    // exposure authority (legacy exposure_ev / printerTiming is ignored; user trim arrives via user_trim_ev).
+    PrintToneSceneMetrics metrics{};
+    if (tone_ctrl.mode != PrintToneMode::Off) {
+        auto silverAttn = SpectralLUTCache::computeSilverReceiverAttenuation(*meter_film.material, paperSens,
+                                                                             enlargerLamp, cfg.callier_blend);
+        for (int i = 0; i < 3; ++i) silverAttn[i] *= contrastScale[i];
+
+        std::array<float, 3> baseShift{0.0f, 0.0f, 0.0f};
+        if (!usePrinter) {
+            const float c0 = -cfg.dichroic_cmy[0] * 0.003f;
+            const float c1 = -cfg.dichroic_cmy[1] * 0.003f;
+            const float c2 = -cfg.dichroic_cmy[2] * 0.003f;
+            const float lumaCmy = 0.25f * c0 + 0.65f * c1 + 0.10f * c2;
+            baseShift = {c0 - lumaCmy, c1 - lumaCmy, c2 - lumaCmy};
+        }
+        metrics = meterPrintGrid(meter_film, lutFilmToRecv, silverAttn, baseShift, cal,
+                                 is_scan, opaque_density, tone_ctrl.meter_rect_px);
+    }
+    if (out_metrics) *out_metrics = metrics;
+    return PrintToneSolver::solveFromMetrics(metrics, cal, tone_ctrl,
+                                             cfg.shadow_detail, cfg.highlight_detail,
+                                             effSurfaceRefl, true, is_scan);
+}
+
+ViewingBpcParamsGPU OpticalPrintPipeline::resolveDirectViewPaperBpc(const FilmMaterial& paper_mat,
+                                                                    const Spectrum81& view_lamp,
+                                                                    float surface_reflectance,
+                                                                    int32_t bpc_mode,
+                                                                    std::array<float, 2>* out_white_oklab)
+{
+    const float effSurfaceRefl = std::clamp(surface_reflectance, 0.0f, 0.25f);
+    auto lutXYZ = lut_cache_.getOrBuildPrintToXYZLUT(paper_mat, view_lamp, false, true, 0.0f, nullptr, false,
+                                                     paper_mat.curves_are_status_a, false, effSurfaceRefl);
+    if (!lutXYZ.valid()) return {};
+    SpectralLUTCache::ScopedPin pinXYZ(lut_cache_, lutXYZ);
+
+    std::array<Float4, 256> linearRamp{};
+    for (int i = 0; i < 256; ++i) {
+        const float u = static_cast<float>(i) / 255.0f;
+        linearRamp[i] = {
+            u * paper_mat.nominal_dmax[0],
+            u * paper_mat.nominal_dmax[1],
+            u * paper_mat.nominal_dmax[2],
+            0.0f
+        };
+    }
+    std::array<float, 3> dMax = {paper_mat.nominal_dmax[0], paper_mat.nominal_dmax[1], paper_mat.nominal_dmax[2]};
+    PaperCalibration cal = probePaperCalibration(lutXYZ, linearRamp, dMax, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, false);
+    if (!cal.valid) return {};
+    if (out_white_oklab) *out_white_oklab = cal.white_oklab_ab;
+    return cal.buildViewingBpc(bpc_mode, effSurfaceRefl, true);
 }
 
 PrintRenderResult OpticalPrintPipeline::renderTransmissionPrintFast(const DevelopedFilm& source_film,
@@ -1005,7 +1450,8 @@ PrintRenderResult OpticalPrintPipeline::renderTransmissionPrintFast(const Develo
         fp.print_d_max[i]      = printStock->material->nominal_dmax[i];
         fp.silver_recv_attn[i] = silverAttn[i];
     }
-    float evLogH = cfg.print_exposure_ev * kLog10Of2;
+    const bool toneActive = cfg.tone_state.valid && ((cfg.tone_state.tone.flags_and_pad[0] & 1u) != 0u);
+    float evLogH = toneActive ? 0.0f : (cfg.print_exposure_ev * kLog10Of2);
     const bool beamsCarriedLights = cfg.use_additive_printer && !cfg.use_custom_printer_lamp;
     fp.logh_shift[0] = (beamsCarriedLights ? 0.0f : (cfg.printer_lights_rgb[0] - 25.0f) * 0.025f) + evLogH;
     fp.logh_shift[1] = (beamsCarriedLights ? 0.0f : (cfg.printer_lights_rgb[1] - 25.0f) * 0.025f) + evLogH;
@@ -1022,8 +1468,21 @@ PrintRenderResult OpticalPrintPipeline::renderTransmissionPrintFast(const Develo
         fp.missing_var[i][1] = source_film.missing_grain_var.var_by_density[1][i];
         fp.missing_var[i][2] = source_film.missing_grain_var.var_by_density[2][i];
     }
+    fp.full_and_roi[0] = (full_w > 0u) ? full_w : outDesc.width;
+    fp.full_and_roi[1] = (full_h > 0u) ? full_h : outDesc.height;
+    fp.full_and_roi[2] = roi_x;
+    fp.full_and_roi[3] = roi_y;
+    DisplayControls effDisplay = cfg.display;
+    if (cfg.tone_state.valid) {
+        fp.tone = cfg.tone_state.tone;
+        fp.bpc  = cfg.tone_state.bpc;
+        if (effDisplay.medium_white_a == 0.0f && effDisplay.medium_white_b == 0.0f) {
+            effDisplay.medium_white_a = cfg.tone_state.medium_white_oklab[0];
+            effDisplay.medium_white_b = cfg.tone_state.medium_white_oklab[1];
+        }
+    }
     fp.grade   = makeOutputGradeGPU(cfg.grade);
-    fp.display = makeDisplayParamsGPU(cfg.display, roi_x, roi_y);
+    fp.display = makeDisplayParamsGPU(effDisplay, roi_x, roi_y);
 
     double gpuMs = 0.0;
     const BufferBinding hdBind = BufferBinding::inlineBytes(hdTable.data(),
@@ -1036,10 +1495,16 @@ PrintRenderResult OpticalPrintPipeline::renderTransmissionPrintFast(const Develo
         if (!pso.valid()) {
             return res;
         }
+        const bool hullActive = isSDRBoundedDeliveryActive(effDisplay);
+        auto gamutHullTex = lut_cache_.getOrBuildGamutHullTexture(
+            static_cast<uint32_t>(resolveEffectiveLimitGamut(effDisplay)),
+            effDisplay.code_lo, effDisplay.code_hi, hullActive);
+        if (!gamutHullTex.valid()) return res;
+        SpectralLUTCache::ScopedPin pinHull(lut_cache_, gamutHullTex);
         DispatchStats st{};
         res.ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
             BufferBinding bufs[2] = {BufferBinding::inlineBytes(&fp, sizeof(fp)), hdBind};
-            TextureBinding texs[3] = {{srcTex}, {lutFilmToRecv}, {lutPrintToXYZ}};
+            TextureBinding texs[4] = {{srcTex}, {lutFilmToRecv}, {lutPrintToXYZ}, {gamutHullTex}};
             enc.drawFullscreenFragment(pso, out_display_tex, {bufs, texs, {}});
         }, &st);
         gpuMs = st.gpu_ms;
@@ -1058,7 +1523,7 @@ PrintRenderResult OpticalPrintPipeline::renderTransmissionPrintFast(const Develo
                 TextureBinding tL[4] = {{devIn}, {lutFilmToRecv}, {lutPrintToXYZ}, {linOut}};
                 enc.dispatchCompute(linPso, {bL, tL, {}}, w, h, 1, 16, 16, 1);
             },
-            effects, cfg.display, full_w, full_h, roi_x, roi_y, dev_apron_x, dev_apron_y, gpuMs);
+            effects, effDisplay, full_w, full_h, roi_x, roi_y, dev_apron_x, dev_apron_y, gpuMs);
         device_.destroyBuffer(ubo);
     }
 
@@ -1127,7 +1592,14 @@ IntermediateDevelopResult OpticalPrintPipeline::developTransmissionPrintSpatial(
                                                                          printerLamp,
                                                                          cfg.callier_blend);
     for (int i = 0; i < 3; ++i) silverAttn[i] *= contrastScale[i];
-    float evLogH = cfg.print_exposure_ev * kLog10Of2;
+    const bool isFinalGen = !printStock->is_intermediate;
+    const bool toneActive = isFinalGen && cfg.tone_state.valid && ((cfg.tone_state.tone.flags_and_pad[0] & 1u) != 0u);
+    float evLogH = toneActive ? 0.0f : (cfg.print_exposure_ev * kLog10Of2);
+    float toneShiftLogH = 0.0f;
+    if (toneActive) {
+        const float signDir = (cfg.tone_state.tone.anchors[1] < 0.0f) ? -1.0f : 1.0f;
+        toneShiftLogH = -signDir * cfg.tone_state.tone.anchors[0];
+    }
     PrintExposeParamsGPU ep{};
     ep.width            = sd.width;
     ep.height           = sd.height;
@@ -1137,9 +1609,9 @@ IntermediateDevelopResult OpticalPrintPipeline::developTransmissionPrintSpatial(
     ep.silver_recv_attn = {silverAttn[0], silverAttn[1], silverAttn[2], 0.0f};
     const bool beamsCarriedLights = cfg.use_additive_printer && !cfg.use_custom_printer_lamp;
     ep.logh_shift       = {
-        (beamsCarriedLights ? 0.0f : (cfg.printer_lights_rgb[0] - 25.0f) * 0.025f) + evLogH,
-        (beamsCarriedLights ? 0.0f : (cfg.printer_lights_rgb[1] - 25.0f) * 0.025f) + evLogH,
-        (beamsCarriedLights ? 0.0f : (cfg.printer_lights_rgb[2] - 25.0f) * 0.025f) + evLogH,
+        (beamsCarriedLights ? 0.0f : (cfg.printer_lights_rgb[0] - 25.0f) * 0.025f) + evLogH + toneShiftLogH,
+        (beamsCarriedLights ? 0.0f : (cfg.printer_lights_rgb[1] - 25.0f) * 0.025f) + evLogH + toneShiftLogH,
+        (beamsCarriedLights ? 0.0f : (cfg.printer_lights_rgb[2] - 25.0f) * 0.025f) + evLogH + toneShiftLogH,
         std::max(cfg.preflash_linear_h, 0.0f)
     };
     auto uboExp = uploadPod(device_, ep, "PrintExposeUBO");
@@ -1175,6 +1647,10 @@ IntermediateDevelopResult OpticalPrintPipeline::developTransmissionPrintSpatial(
     dp.origin_y      = source_film.domain.roi_y;
     dp.full_width    = (source_film.domain.full_width_px  > 0) ? source_film.domain.full_width_px  : sd.width;
     dp.full_height   = (source_film.domain.full_height_px > 0) ? source_film.domain.full_height_px : sd.height;
+    if (toneActive) {
+        dp.flags_and_pad[0] = 1u;
+        dp.tone             = cfg.tone_state.tone;
+    }
     auto uboDev = uploadPod(device_, dp, "PrintDevUBO");
 
     DispatchStats st{};
@@ -1240,7 +1716,8 @@ PrintRenderResult OpticalPrintPipeline::renderDevelopedDirectView(const Develope
                                                                   uint32_t dev_apron_y,
                                                                   float shadow_detail,
                                                                   float highlight_detail,
-                                                                  float surface_reflectance)
+                                                                  float surface_reflectance,
+                                                                  const ViewingBpcParamsGPU* optional_bpc)
 {
     PrintRenderResult res{};
     if (!film.density_tex.valid() || !film.material || !out_display_tex.valid()) return res;
@@ -1279,6 +1756,9 @@ PrintRenderResult OpticalPrintPipeline::renderDevelopedDirectView(const Develope
     dv.exposure_and_flare[1] = viewing_flare;
     dv.exposure_and_flare[2] = isMonoR32F ? 1.0f : 0.0f;
     dv.exposure_and_flare[3] = std::clamp(highlight_detail, 0.0f, 1.0f);
+    if (optional_bpc) {
+        dv.bpc = *optional_bpc;
+    }
     dv.grade                 = makeOutputGradeGPU(grade);
     dv.display               = makeDisplayParamsGPU(display, roi_x, roi_y);
 
@@ -1293,10 +1773,19 @@ PrintRenderResult OpticalPrintPipeline::renderDevelopedDirectView(const Develope
             device_.destroyBuffer(ubo);
             return res;
         }
+        const bool hullActive = isSDRBoundedDeliveryActive(display);
+        auto gamutHullTex = lut_cache_.getOrBuildGamutHullTexture(
+            static_cast<uint32_t>(resolveEffectiveLimitGamut(display)),
+            display.code_lo, display.code_hi, hullActive);
+        if (!gamutHullTex.valid()) {
+            device_.destroyBuffer(ubo);
+            return res;
+        }
+        SpectralLUTCache::ScopedPin pinHull(lut_cache_, gamutHullTex);
         DispatchStats st{};
         res.ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
             BufferBinding bufs[1] = {{ubo, 0}};
-            TextureBinding texs[2] = {{devTex}, {lutXYZ}};
+            TextureBinding texs[3] = {{devTex}, {lutXYZ}, {gamutHullTex}};
             enc.drawFullscreenFragment(pso, out_display_tex, {bufs, texs, {}});
         }, &st);
         gpuMs = st.gpu_ms;
@@ -1438,7 +1927,8 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperColorFast(const Dev
                                                                          enlargerLamp, cfg.callier_blend);
     for (int i = 0; i < 3; ++i) silverAttn[i] *= contrastScale[i];
 
-    float evLogH = cfg.exposure_ev * kLog10Of2;
+    const bool toneActive = cfg.tone_state.valid && ((cfg.tone_state.tone.flags_and_pad[0] & 1u) != 0u);
+    float evLogH = toneActive ? 0.0f : (cfg.exposure_ev * kLog10Of2);
     FusedPrintParamsGPU fp{};
     fp.width              = outDesc.width;
     fp.height             = outDesc.height;
@@ -1469,8 +1959,21 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperColorFast(const Dev
         fp.missing_var[i][1] = source_film.missing_grain_var.var_by_density[1][i];
         fp.missing_var[i][2] = source_film.missing_grain_var.var_by_density[2][i];
     }
+    fp.full_and_roi[0] = (full_w > 0u) ? full_w : outDesc.width;
+    fp.full_and_roi[1] = (full_h > 0u) ? full_h : outDesc.height;
+    fp.full_and_roi[2] = roi_x;
+    fp.full_and_roi[3] = roi_y;
+    DisplayControls effDisplay = cfg.display;
+    if (cfg.tone_state.valid) {
+        fp.tone = cfg.tone_state.tone;
+        fp.bpc  = cfg.tone_state.bpc;
+        if (effDisplay.medium_white_a == 0.0f && effDisplay.medium_white_b == 0.0f) {
+            effDisplay.medium_white_a = cfg.tone_state.medium_white_oklab[0];
+            effDisplay.medium_white_b = cfg.tone_state.medium_white_oklab[1];
+        }
+    }
     fp.grade   = makeOutputGradeGPU(cfg.grade);
-    fp.display = makeDisplayParamsGPU(cfg.display, roi_x, roi_y);
+    fp.display = makeDisplayParamsGPU(effDisplay, roi_x, roi_y);
 
     double gpuMs = 0.0;
     const BufferBinding hdBind = BufferBinding::inlineBytes(hdTable.data(),
@@ -1483,10 +1986,16 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperColorFast(const Dev
         if (!pso.valid()) {
             return res;
         }
+        const bool hullActive = isSDRBoundedDeliveryActive(effDisplay);
+        auto gamutHullTex = lut_cache_.getOrBuildGamutHullTexture(
+            static_cast<uint32_t>(resolveEffectiveLimitGamut(effDisplay)),
+            effDisplay.code_lo, effDisplay.code_hi, hullActive);
+        if (!gamutHullTex.valid()) return res;
+        SpectralLUTCache::ScopedPin pinHull(lut_cache_, gamutHullTex);
         DispatchStats st{};
         res.ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
             BufferBinding bufs[2] = {BufferBinding::inlineBytes(&fp, sizeof(fp)), hdBind};
-            TextureBinding texs[3] = {{srcTex}, {lutFilmToRecv}, {lutPaperToXYZ}};
+            TextureBinding texs[4] = {{srcTex}, {lutFilmToRecv}, {lutPaperToXYZ}, {gamutHullTex}};
             enc.drawFullscreenFragment(pso, out_display_tex, {bufs, texs, {}});
         }, &st);
         gpuMs = st.gpu_ms;
@@ -1505,7 +2014,7 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperColorFast(const Dev
                 TextureBinding tL[4] = {{devIn}, {lutFilmToRecv}, {lutPaperToXYZ}, {linOut}};
                 enc.dispatchCompute(linPso, {bL, tL, {}}, w, h, 1, 16, 16, 1);
             },
-            effects, cfg.display, full_w, full_h, roi_x, roi_y, dev_apron_x, dev_apron_y, gpuMs);
+            effects, effDisplay, full_w, full_h, roi_x, roi_y, dev_apron_x, dev_apron_y, gpuMs);
         device_.destroyBuffer(ubo);
     }
 
@@ -1696,12 +2205,21 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperSplitGradeVC(const 
     paperDev.material    = paperMat;
     paperDev.domain      = source_mono_film.domain;
     const float effVcRefl = std::clamp(cfg.surface_reflectance, 0.0f, 0.25f);
+    DisplayControls effVcDisplay = cfg.display;
+    const ViewingBpcParamsGPU* optVcBpc = nullptr;
+    if (cfg.tone_state.valid) {
+        optVcBpc = &cfg.tone_state.bpc;
+        if (effVcDisplay.medium_white_a == 0.0f && effVcDisplay.medium_white_b == 0.0f) {
+            effVcDisplay.medium_white_a = cfg.tone_state.medium_white_oklab[0];
+            effVcDisplay.medium_white_b = cfg.tone_state.medium_white_oklab[1];
+        }
+    }
     auto viewRes = renderDevelopedDirectView(paperDev, viewLamp, false, false,
                                              effVcRefl > 0.0f ? 0.0f : cfg.viewing_flare,
-                                             cfg.grade, cfg.display, out_display_tex,
+                                             cfg.grade, effVcDisplay, out_display_tex,
                                              0.0f, false, 0.0f, effects, full_w, full_h, roi_x, roi_y,
                                              dev_apron_x, dev_apron_y,
-                                             cfg.shadow_detail, cfg.highlight_detail, effVcRefl);
+                                             cfg.shadow_detail, cfg.highlight_detail, effVcRefl, optVcBpc);
 
     res.ok     = viewRes.ok;
     res.gpu_ms = st.gpu_ms + viewRes.gpu_ms;
@@ -1912,10 +2430,16 @@ PrintRenderResult OpticalPrintPipeline::renderScanPrintFast(const DevelopedFilm&
         std::string fsEntry = isMonoR32F ? "fusedPrintDisplayMonoFrag"     : "fusedPrintDisplayFrag";
         auto pso = getOrCreateRenderPipeline(fsStem, fsEntry, outDesc.format, false);
         if (!pso.valid()) return res;
+        const bool hullActive = isSDRBoundedDeliveryActive(cfg.display);
+        auto gamutHullTex = lut_cache_.getOrBuildGamutHullTexture(
+            static_cast<uint32_t>(resolveEffectiveLimitGamut(cfg.display)),
+            cfg.display.code_lo, cfg.display.code_hi, hullActive);
+        if (!gamutHullTex.valid()) return res;
+        SpectralLUTCache::ScopedPin pinHull(lut_cache_, gamutHullTex);
         DispatchStats st{};
         res.ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
             BufferBinding bufs[2] = {BufferBinding::inlineBytes(&fp, sizeof(fp)), hdBind};
-            TextureBinding texs[3] = {{srcTex}, {lutFilmToRecv}, {lutScanCalib}};
+            TextureBinding texs[4] = {{srcTex}, {lutFilmToRecv}, {lutScanCalib}, {gamutHullTex}};
             enc.drawFullscreenFragment(pso, out_display_tex, {bufs, texs, {}});
         }, &st);
         gpuMs = st.gpu_ms;
