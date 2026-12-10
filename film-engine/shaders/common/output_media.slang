@@ -4,6 +4,7 @@
 
 #include "common/spectral_math.slang"
 #include "common/viewing.slang"
+#include "common/print_tone.slang"
 
 struct DirectViewParams {
     uint   width;
@@ -69,6 +70,9 @@ struct DigitalOutputParams {
     float4 missing_var[16];        // Per-channel missing sub-pixel grain variance Delta sigma^2_k(D) over [0, d_max]
     float4 shadow_toe_params;      // x = base_read (>0 overrides recvLut(0,0,0)), y = exact exposure_shift_logh, z = toe_black_read, w = use_screen_shadow_toe
     float4 shadow_toe_table[16];   // 64 uniform FP32 samples of ScreenShadowToe transmittance over [0, toe_black_read]
+    PrintToneParams   tone;        // 80 B Stage 1 luminous print tone (bit0 activates Lab-Grade Digital Reference v2)
+    float4 crossover_params;       // x = slope_r, y = slope_b, z = pivot_g, w = color_finish_strength [0..1]
+    float4 crossover_shift;        // x = shift_r, y = shift_b, z = k_per_stop, w = base_gamma
     OutputGradeParams grade;
     DisplayParams     display;
 };
@@ -146,6 +150,52 @@ float sampleShadowToe64(float relative, float blackRead, float4 table[16])
     return a + f * (b - a);
 }
 
+float digitalHueDistDeg(float a, float b)
+{
+    float d = a - b;
+    d -= 360.0f * floor((d + 180.0f) * (1.0f / 360.0f));
+    return d;
+}
+
+float3 applyDigitalRefColorFinishRec2020(float3 rec2020, float strength)
+{
+    float finStr = clamp(strength, 0.0f, 1.0f);
+    if (finStr <= 1e-4f) {
+        return rec2020;
+    }
+    float3 xyz = float3(
+        0.6369580483f * rec2020.x + 0.1446169036f * rec2020.y + 0.1688809752f * rec2020.z,
+        0.2627002120f * rec2020.x + 0.6779980715f * rec2020.y + 0.0593017165f * rec2020.z,
+        0.0000000000f * rec2020.x + 0.0280726930f * rec2020.y + 1.0609850577f * rec2020.z
+    );
+    float3 lab = xyzToOklabSafe(xyz);
+    float C = length(lab.yz);
+    if (C > 1e-5f) {
+        float hueDeg = atan2(lab.z, lab.y) * 57.2957795131f;
+        float dSkin   = digitalHueDistDeg(hueDeg, 50.0f) * (1.0f / 22.0f);
+        float dMagRed = digitalHueDistDeg(hueDeg, 5.0f)  * (1.0f / 26.0f);
+        float dTeal   = digitalHueDistDeg(hueDeg, 165.0f) * (1.0f / 32.0f);
+
+        float skinMask   = exp(-0.5f * dSkin * dSkin);
+        float magRedMask = exp(-0.5f * dMagRed * dMagRed);
+        float tealMask   = exp(-0.5f * dTeal * dTeal);
+
+        float satTaper = 1.0f - smoothstep(0.11f, 0.23f, C);
+        float lMask    = smoothstep(0.10f, 0.28f, lab.x) * (1.0f - smoothstep(0.88f, 0.97f, lab.x));
+        float cRamp    = smoothstep(0.008f, 0.035f, C);
+
+        float vibGain     = 1.0f + finStr * (0.13f - 0.08f * skinMask) * satTaper * lMask;
+        float hueShiftDeg = finStr * (10.0f * magRedMask - 9.0f * tealMask) * lMask * cRamp;
+
+        float newC   = C * vibGain;
+        float newRad = (hueDeg + hueShiftDeg) * 0.01745329252f;
+        lab.y = newC * cos(newRad);
+        lab.z = newC * sin(newRad);
+    }
+    float3 outXyz = oklabToXYZ(lab);
+    return max(xyzToRec2020(outXyz), float3(0.0f));
+}
+
 float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOutputParams p)
 {
     float3 d3 = (p.d_max.w > 0.5f) ? float3(d.x, 0.0f, 0.0f) : d.xyz;
@@ -165,6 +215,51 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
             sig = float3(sig.y);
         }
         return sig;
+    }
+
+    // Lab-Grade Digital Reference v2 (Stage 1 PrintMeterGrid luminous timing + auto-crossover +
+    // photographic S-curve + calibrated 3x3 + skin-safe Oklab color finish; mono-safe!).
+    if ((p.tone.flags_and_pad.x & kPrintToneFlagCurve) != 0u && p.polarity == 0u) {
+        float3 e = -(logH - p.anchor_log_h.xyz);
+        bool isMono = (p.d_max.w > 0.5f);
+        if (!isMono) {
+            float pivotG = p.crossover_params.z;
+            e.x = pivotG + (e.x - pivotG) * p.crossover_params.x + p.crossover_shift.x;
+            e.z = pivotG + (e.z - pivotG) * p.crossover_params.y + p.crossover_shift.y;
+            // Apply user CMY / warmth / tint after auto-crossover (matching legacy sign: +CMY darkens channel)
+            e -= p.balance_and_grade.xyz;
+        }
+        // Shared Stage 1 C1 luminance curve shaping (preserves film hue ratios!)
+        float3 eShaped = -shapePrintLogExposureCurve(-e, p.tone, true, 0.0f);
+
+        float kStop     = max(p.crossover_shift.z, 0.05f);
+        float baseGamma = clamp(p.crossover_shift.w, 0.50f, 2.50f);
+        float hiDet     = clamp(p.color_mat_row1.w, 0.0f, 1.0f);
+        float shoulderP = clamp(2.3f / (1.0f + 0.55f * hiDet), 1.35f, 3.2f);
+        float3 lin = float3(0.0f);
+        for (int c = 0; c < 3; ++c) {
+            float s = eShaped[c] / kStop;
+            float toeD = max(-s - 0.5f, 0.0f);
+            float effGamma = baseGamma + 0.34f * (toeD * toeD / (1.5f + toeD * toeD)) * 2.2f;
+            float rawY = 0.18f * exp2(clamp(s * effGamma, -14.0f, 14.0f));
+            if (rawY > 0.72f) {
+                float room = 0.36f;
+                float t = (rawY - 0.72f) / room;
+                lin[c] = 0.72f + room * stableGenPower(t, shoulderP);
+            } else {
+                lin[c] = max(rawY, 0.0004f);
+            }
+        }
+        if (isMono) {
+            return float3(lin.y, lin.y, lin.y);
+        }
+        float3 r20 = float3(
+            dot(p.color_mat_row0.xyz, lin),
+            dot(p.color_mat_row1.xyz, lin),
+            dot(p.color_mat_row2.xyz, lin)
+        );
+        r20 = max(r20, float3(0.0f));
+        return applyDigitalRefColorFinishRec2020(r20, p.crossover_params.w);
     }
     if (style >= 1 && p.polarity == 0u) {
         // Digital Reference Styles: 1 = Reference Exposure, 2 = Graded Print, 3 = Auto Levels.

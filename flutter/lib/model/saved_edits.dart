@@ -181,6 +181,23 @@ Json parseEdit(String text, Catalogue catalogue, Iterable<String?> stocks) {
   if (lens != null && (lens is! Map || lens['enabled'] is! bool)) {
     throw const EditProblem('Invalid lens correction.');
   }
+  final rawMeter = edit['meterRegion'];
+  List<double>? meterRegion;
+  if (rawMeter != null) {
+    if (rawMeter is! List ||
+        rawMeter.length != 4 ||
+        !rawMeter.every(_finite)) {
+      throw const EditProblem('Invalid meter region.');
+    }
+    final x = (rawMeter[0] as num).toDouble().clamp(0.0, 1.0);
+    final y = (rawMeter[1] as num).toDouble().clamp(0.0, 1.0);
+    final w = (rawMeter[2] as num).toDouble().clamp(0.0, 1.0 - x);
+    final h = (rawMeter[3] as num).toDouble().clamp(0.0, 1.0 - y);
+    if (w < 0.02 || h < 0.02) {
+      throw const EditProblem('Invalid meter region.');
+    }
+    meterRegion = [x, y, w, h];
+  }
   return {
     ...base,
     for (final key in base.keys)
@@ -201,6 +218,7 @@ Json parseEdit(String text, Catalogue catalogue, Iterable<String?> stocks) {
     'sceneLight': edit['sceneLight'] ?? 'unspecified',
     'selective': selective,
     'params': {for (final s in catalogue.sliders) s.key: (params[s.key] as num?) ?? s.def},
+    'meterRegion': meterRegion,
     'negative': edit['negative'],
   };
 }

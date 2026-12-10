@@ -198,7 +198,10 @@ const SLOT = {
   PRINT_FINISH_SHADOWS: 178,
   PRINT_FINISH_SATURATION: 179,
   PRINT_FINISH_VIBRANCE: 180,
-  COUNT: 181,
+  METER_RECT_EXPLICIT: 181,
+  AUTO_CROSSOVER_SLOPE: 182,
+  AUTO_CROSSOVER_CAST: 183,
+  COUNT: 184,
 };
 
 const MEDIUM_DIRECT = 0;
@@ -1187,7 +1190,7 @@ export class VogelWebGpuDeveloper {
     const isP3 = output.colorSpace === "display-p3";
     const supportedSlots =
       typeof this.mod._vogel_slot_count === "function" ? this.mod._vogel_slot_count() : 154;
-    const supportsGpuV5 = supportedSlots >= SLOT.COUNT;
+    const supportsGpuV5 = supportedSlots >= 181;
 
     // Stage 1 print tone & Stage 2 SDR bounded delivery slots (v5+)
     slots[SLOT.PRINT_TONE_MODE] = !isCineonLog ? Number(controls.printToneMode ?? 0) : 0;
@@ -1204,7 +1207,7 @@ export class VogelWebGpuDeveloper {
     slots[SLOT.DELIVERY_LIMIT_GAMUT] = Number(controls.deliveryLimitGamut ?? 0);
     slots[SLOT.DELIVERY_FLAGS] = Number(controls.deliveryFlags ?? 0);
     slots[SLOT.DELIVERY_CODE_LO] = -1.0;
-    slots[SLOT.DELIVERY_CODE_HI] = 0.0;
+    slots[SLOT.DELIVERY_CODE_HI] = -1.0;
     slots[SLOT.PRINT_FINISH_ENABLE] = 0;
     slots[SLOT.PRINT_FINISH_GAIN_R] = 1;
     slots[SLOT.PRINT_FINISH_GAIN_G] = 1;
@@ -1213,6 +1216,25 @@ export class VogelWebGpuDeveloper {
     slots[SLOT.PRINT_FINISH_SHADOWS] = 0;
     slots[SLOT.PRINT_FINISH_SATURATION] = 1;
     slots[SLOT.PRINT_FINISH_VIBRANCE] = 0;
+    slots[SLOT.METER_RECT_EXPLICIT] = controls.meterRectExplicit ? 1 : 0;
+    slots[SLOT.AUTO_CROSSOVER_SLOPE] = clamp(Number(controls.autoCrossoverSlopeStrength ?? 0), 0, 1);
+    slots[SLOT.AUTO_CROSSOVER_CAST] = clamp(Number(controls.autoCrossoverCastStrength ?? 0), 0, 1);
+    if (Array.isArray(controls.meterRegion) && controls.meterRegion.length === 4 &&
+        controls.meterRegion[2] > 0.01 && controls.meterRegion[3] > 0.01) {
+      slots[SLOT.METER_RECT_X] = clamp(Number(controls.meterRegion[0]), 0, 1) * width;
+      slots[SLOT.METER_RECT_Y] = clamp(Number(controls.meterRegion[1]), 0, 1) * height;
+      slots[SLOT.METER_RECT_W] = clamp(Number(controls.meterRegion[2]), 0.02, 1) * width;
+      slots[SLOT.METER_RECT_H] = clamp(Number(controls.meterRegion[3]), 0.02, 1) * height;
+      slots[SLOT.METER_RECT_EXPLICIT] = 1;
+      const meterEligible = !isCineonLog && stock.polarity === 0 &&
+        (medium.kind === 1 || medium.kind === 2 || medium.kind === 3);
+      if (meterEligible && slots[SLOT.PRINT_TONE_MODE] === 0) {
+        slots[SLOT.PRINT_TONE_MODE] = 1;
+      }
+      if (meterEligible && slots[SLOT.DELIVERY_INTENT] === 0) {
+        slots[SLOT.DELIVERY_INTENT] = 1;
+      }
+    }
     if (slots[SLOT.DELIVERY_INTENT] === 1) {
       slots[SLOT.DISPLAY_SHOULDER_KNEE] = 0.0;
     }
@@ -1337,6 +1359,25 @@ export class VogelWebGpuDeveloper {
       slots[SLOT.DIGITAL_AUTO_SHIFT_G] = scanPlan.digitalAutoShift[1];
       slots[SLOT.DIGITAL_AUTO_SHIFT_B] = scanPlan.digitalAutoShift[2];
       slots[SLOT.DIGITAL_HAS_EXT_AUTO] = scanPlan.digitalHasExternalAuto ? 1 : 0;
+      if (scanPlan.printToneMode != null && !isCineonLog) {
+        slots[SLOT.PRINT_TONE_MODE] = Number(scanPlan.printToneMode);
+      }
+      if (scanPlan.deliveryIntent != null && !isCineonLog) {
+        slots[SLOT.DELIVERY_INTENT] = Number(scanPlan.deliveryIntent);
+      }
+      if (scanPlan.printUserTrimEV != null) {
+        slots[SLOT.PRINT_USER_TRIM_EV] = clamp(Number(scanPlan.printUserTrimEV), -6, 6);
+      }
+      if (scanPlan.autoCrossoverSlopeStrength != null) {
+        slots[SLOT.AUTO_CROSSOVER_SLOPE] = clamp(Number(scanPlan.autoCrossoverSlopeStrength), 0, 1);
+      }
+      if (scanPlan.autoCrossoverCastStrength != null) {
+        slots[SLOT.AUTO_CROSSOVER_CAST] = clamp(Number(scanPlan.autoCrossoverCastStrength), 0, 1);
+      }
+      if (slots[SLOT.PRINT_TONE_MODE] !== 0) {
+        slots[SLOT.PRINT_EXPOSURE_EV] = 0.0;
+        slots[SLOT.DIGITAL_HAS_EXT_AUTO] = 0;
+      }
       slots[SLOT.AUTO_EXPOSE] = 0;
       slots[SLOT.DISPLAY_SHOULDER_KNEE] = 0.0;
       slots[SLOT.SCENE_HIGHLIGHTS] = 0.0;

@@ -152,6 +152,21 @@ struct DigitalOutputControls {
     std::array<float, 3> receiver_bands_nm{0.0f, 0.0f, 0.0f}; // Optional custom Digital Reference ReceiverBands peaks (nm; 0 = paper default)
     float                shadow_detail         = 0.0f;
     float                highlight_detail      = 0.0f;
+
+    // Optional Stage 1 Lab-Grade Digital Reference v2 tone + crossover payload (populated by Still/StreamSession)
+    bool                 lab_tone_active          = false;
+    uint32_t             lab_tone_flags           = 0u;
+    std::array<float, 4> lab_tone_anchors{0.0f, 1.0f, 0.0f, 0.0f};
+    std::array<float, 4> lab_tone_hi_curve{0.20f, 0.50f, 4.2f, 0.18f};
+    std::array<float, 4> lab_tone_sh_curve{0.0f, 0.50f, 1.0f, -0.50f};
+    std::array<float, 4> lab_tone_sh_guard{-0.55f, 0.0f, 0.0f, 0.0f};
+    float                lab_crossover_slope_r    = 1.0f;
+    float                lab_crossover_slope_b    = 1.0f;
+    float                lab_crossover_pivot_g    = 0.0f;
+    float                lab_crossover_shift_r    = 0.0f;
+    float                lab_crossover_shift_b    = 0.0f;
+    float                lab_k_per_stop           = 0.18f;
+    float                lab_color_finish_str     = 1.0f;
 };
 
 struct OutputGradeControls {

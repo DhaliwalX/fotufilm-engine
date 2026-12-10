@@ -290,7 +290,11 @@ enum ParamSlot : uint32_t {
     SLOT_PRINT_FINISH_SHADOWS = 178,
     SLOT_PRINT_FINISH_SATURATION = 179,
     SLOT_PRINT_FINISH_VIBRANCE = 180,
-    SLOT_COUNT = 181,
+    SLOT_V5_COUNT = 181,
+    SLOT_METER_RECT_EXPLICIT = 181,
+    SLOT_AUTO_CROSSOVER_SLOPE = 182,
+    SLOT_AUTO_CROSSOVER_CAST = 183,
+    SLOT_COUNT = 184,
 };
 
 struct VogelWasmEngine {
@@ -798,7 +802,7 @@ void vogel_desc_apply_slots(void* handle, const double* s, uint32_t count) {
         d.scanner_denoise_detail      = f(SLOT_SCANNER_DENOISE_DETAIL);
         d.scanner_denoise_size        = f(SLOT_SCANNER_DENOISE_SIZE);
     }
-    if (count >= SLOT_COUNT) {
+    if (count >= SLOT_V5_COUNT) {
         d.print_tone_mode             = u(SLOT_PRINT_TONE_MODE);
         d.print_tone_midtone_bias_ev  = f(SLOT_PRINT_TONE_MIDTONE_BIAS_EV);
         d.print_tone_shoulder_protect = f(SLOT_PRINT_TONE_SHOULDER_PROTECT);
@@ -822,6 +826,11 @@ void vogel_desc_apply_slots(void* handle, const double* s, uint32_t count) {
         d.print_finish_shadows        = f(SLOT_PRINT_FINISH_SHADOWS);
         d.print_finish_saturation     = f(SLOT_PRINT_FINISH_SATURATION);
         d.print_finish_vibrance       = f(SLOT_PRINT_FINISH_VIBRANCE);
+    }
+    if (count >= SLOT_COUNT) {
+        d.meter_rect_explicit           = b(SLOT_METER_RECT_EXPLICIT);
+        d.auto_crossover_slope_strength = f(SLOT_AUTO_CROSSOVER_SLOPE);
+        d.auto_crossover_cast_strength  = f(SLOT_AUTO_CROSSOVER_CAST);
     }
 }
 

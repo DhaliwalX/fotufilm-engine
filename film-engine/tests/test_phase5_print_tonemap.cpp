@@ -792,6 +792,380 @@ void testSpatialVsFusedPrintParity(RenderContext& ctx) {
     dev.destroyTexture(sceneTex);
 }
 
+// ============================================================================
+// Test 7: Lab-Grade Digital Reference v2, Auto-Crossover, Explicit Meter Region
+//         (Dual-Grid Spot Protection + Border Exclusion) & Zero-Alloc Stream Soak
+// ============================================================================
+void testDigitalReferenceV2AndMeterRegion(RenderContext& ctx,
+                                          const std::string& pack_path,
+                                          const std::string& shader_dir)
+{
+    std::cout << "--- Test 7: Lab-Grade Digital Reference v2, Auto-Crossover & Meter Region ---\n";
+
+    ff_context_desc_t cdesc{};
+    cdesc.backend             = FF_GPU_METAL;
+    cdesc.compiled_shader_dir = shader_dir.c_str();
+    cdesc.initial_pack_path   = pack_path.c_str();
+    ff_context_t cctx = nullptr;
+    EXPECT_TRUE(ff_context_create(&cdesc, &cctx) == FF_OK && cctx != nullptr, "digref ff_context_create");
+    if (!cctx) return;
+
+    ff_session_still_t still = nullptr;
+    EXPECT_TRUE(ff_session_still_create(cctx, 512u, &still) == FF_OK && still != nullptr, "digref still create");
+
+    const uint32_t W = 160, H = 120;
+    auto scenePix = makePhotographicScene(W, H, 1.0f, false);
+    ff_host_buffer_view_t inView{scenePix.data(), W, H, W * 16, FF_FMT_RGBA32_FLOAT, 0};
+    ff_surface_t inS = nullptr, outS = nullptr;
+    EXPECT_TRUE(ff_surface_upload_host(cctx, &inView, &inS) == FF_OK, "digref upload scene");
+    EXPECT_TRUE(ff_surface_create(cctx, W, H, FF_FMT_RGBA8_UNORM,
+                                  FF_USAGE_RENDER_TARGET | FF_USAGE_COPY_SRC, &outS) == FF_OK, "digref outS");
+
+    auto readSurf8 = [&](ff_surface_t s, uint32_t w, uint32_t h) {
+        std::vector<uint8_t> buf(static_cast<size_t>(w) * h * 4u, 0u);
+        ff_host_buffer_view_t dst{buf.data(), w, h, w * 4, FF_FMT_RGBA8_UNORM, 1};
+        EXPECT_TRUE(ff_surface_readback_host(cctx, s, &dst) == FF_OK, "digref readback");
+        return buf;
+    };
+
+    // 7A. Color & Mono Lab-Grade Digital Reference v2 + Controls
+    {
+        ff_graph_desc_t gd{};
+        ff_graph_desc_init_default(&gd);
+        gd.stock_id                      = "vision500t";
+        gd.medium                        = FF_MEDIUM_DIGITAL_OUTPUT;
+        gd.digital_reference_style       = FF_DIGITAL_STYLE_GRADED_PRINT;
+        gd.digital_paper_grade           = 2.0f;
+        gd.enable_grain                  = 0;
+        gd.print_tone_mode               = FF_PRINT_TONE_GLOBAL;
+        gd.delivery_intent               = FF_DELIVERY_SDR_BOUNDED;
+        gd.display_gamut                 = FF_GAMUT_SRGB;
+        gd.display_transfer              = FF_TRANSFER_SRGB;
+        gd.auto_crossover_slope_strength = 0.0f;
+        gd.auto_crossover_cast_strength  = 0.0f;
+        EXPECT_TRUE(ff_still_render(still, inS, 7001ull, &gd, nullptr, outS, nullptr) == FF_OK, "digref v2 color render");
+        ff_print_tone_state_t st{};
+        EXPECT_TRUE(ff_still_get_print_tone_state(still, &st) == FF_OK, "digref v2 get tone state");
+        EXPECT_TRUE(st.valid == 1u && st.is_digital_ref_lab == 1u, "digref v2 sets is_digital_ref_lab == 1");
+        EXPECT_TRUE(st.digital_k_per_stop > 0.08f && st.digital_k_per_stop < 0.45f, "digref v2 k_per_stop in physical bounds");
+
+        auto px = readSurf8(outS, W, H);
+        uint32_t hiClip = 0, loCrush = 0;
+        uint8_t minC = 255, maxC = 0;
+        double sumL = 0.0;
+        for (size_t i = 0; i < static_cast<size_t>(W) * H; ++i) {
+            uint8_t r = px[i * 4 + 0], g = px[i * 4 + 1], b = px[i * 4 + 2];
+            minC = std::min(minC, std::min(r, std::min(g, b)));
+            maxC = std::max(maxC, std::max(r, std::max(g, b)));
+            if (r == 255 && g == 255 && b == 255) ++hiClip;
+            if (r == 0 && g == 0 && b == 0) ++loCrush;
+            sumL += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        }
+        const double meanL = sumL / static_cast<double>(W * H);
+        EXPECT_TRUE(hiClip == 0, "digref v2 SDRBounded: 0 highlight-clipped white pixels");
+        EXPECT_TRUE(loCrush == 0, "digref v2 SDRBounded: 0 hard-crushed black pixels");
+        EXPECT_TRUE(minC <= 22, "digref v2 velvety black floor (minC <= 22/255)");
+        EXPECT_TRUE(meanL >= 70.0 && meanL <= 195.0, "digref v2 luminous placement in pleasant midtone range");
+
+        // +1.0 EV print_user_trim_ev brightens cleanly
+        gd.print_user_trim_ev = 1.0f;
+        EXPECT_TRUE(ff_still_render(still, inS, 7001ull, &gd, nullptr, outS, nullptr) == FF_OK, "digref v2 trim +1 EV");
+        auto pxPlus = readSurf8(outS, W, H);
+        double sumPlus = 0.0;
+        for (size_t i = 0; i < static_cast<size_t>(W) * H; ++i) {
+            sumPlus += 0.2126 * pxPlus[i * 4 + 0] + 0.7152 * pxPlus[i * 4 + 1] + 0.0722 * pxPlus[i * 4 + 2];
+        }
+        EXPECT_TRUE(sumPlus / static_cast<double>(W * H) > meanL + 15.0, "digref v2 print_user_trim_ev lifts luminance");
+
+        // Monochrome negative stock stays strictly achromatic
+        std::string monoStock;
+        for (const auto& sid : ctx.pack().listFilmStockIds()) {
+            if (auto s = ctx.pack().resolveFilmStock(sid);
+                s && s->material && s->material->layout == DensityLayout::MonoSilver &&
+                s->material->polarity == FilmPolarity::Negative) {
+                monoStock = sid;
+                break;
+            }
+        }
+        if (!monoStock.empty()) {
+            gd.stock_id           = monoStock.c_str();
+            gd.print_user_trim_ev = 0.0f;
+            EXPECT_TRUE(ff_still_render(still, inS, 7001ull, &gd, nullptr, outS, nullptr) == FF_OK, "digref v2 mono render");
+            ff_print_tone_state_t stM{};
+            EXPECT_TRUE(ff_still_get_print_tone_state(still, &stM) == FF_OK && stM.is_digital_ref_lab == 1u,
+                        "digref v2 mono is_digital_ref_lab == 1");
+            auto pxM = readSurf8(outS, W, H);
+            int maxChromaDiff = 0;
+            for (size_t i = 0; i < static_cast<size_t>(W) * H; ++i) {
+                int r = pxM[i * 4 + 0], g = pxM[i * 4 + 1], b = pxM[i * 4 + 2];
+                maxChromaDiff = std::max(maxChromaDiff, std::max(std::abs(r - g), std::abs(b - g)));
+            }
+            EXPECT_TRUE(maxChromaDiff <= 1, "digref v2 mono stays strictly achromatic");
+            std::cout << "  [OK] DigRef v2 Color & Mono (" << monoStock << "): meanL=" << meanL
+                      << " minC=" << int(minC) << " maxC=" << int(maxC) << " monoSpread=" << maxChromaDiff << "\n";
+        }
+    }
+
+    // 7B. Legacy FF_PRINT_TONE_OFF remains untouched (is_digital_ref_lab == 0)
+    {
+        ff_graph_desc_t gd{};
+        ff_graph_desc_init_default(&gd);
+        gd.stock_id                = "vision500t";
+        gd.medium                  = FF_MEDIUM_DIGITAL_OUTPUT;
+        gd.digital_reference_style = FF_DIGITAL_STYLE_GRADED_PRINT;
+        gd.enable_grain            = 0;
+        gd.print_tone_mode         = FF_PRINT_TONE_OFF;
+        gd.delivery_intent         = FF_DELIVERY_LEGACY;
+        EXPECT_TRUE(ff_still_render(still, inS, 7002ull, &gd, nullptr, outS, nullptr) == FF_OK, "digref legacy render");
+        ff_print_tone_state_t st{};
+        EXPECT_TRUE(ff_still_get_print_tone_state(still, &st) == FF_OK && st.is_digital_ref_lab == 0u,
+                    "digref legacy print_tone_mode=OFF leaves is_digital_ref_lab == 0");
+    }
+
+    // 7C. Neutral-Weighted Auto-Crossover Elimination on Synthetic Crossover Scan
+    {
+        std::vector<float> crossScan(static_cast<size_t>(W) * H * 4u, 1.0f);
+        // Synthetic scanned color negative: horizontal ramp from thin shadow (high transmittance)
+        // to dense highlight (low transmittance), with deliberate blue-shadow / yellow-highlight crossover.
+        for (uint32_t y = 0; y < H; ++y) {
+            for (uint32_t x = 0; x < W; ++x) {
+                const float fx = (static_cast<float>(x) + 0.5f) / static_cast<float>(W);
+                const float dG = 0.25f + 1.15f * fx;                      // green dye density ramp [0.25 .. 1.40]
+                const float dR = 0.25f + 1.38f * fx + 0.04f;              // steeper R slope -> cyan highlight / red shadow
+                const float dB = 0.25f + 0.92f * fx - 0.03f;              // shallower B slope -> blue shadow / yellow highlight
+                const size_t idx = (static_cast<size_t>(y) * W + x) * 4u;
+                crossScan[idx + 0] = std::pow(10.0f, -dR);
+                crossScan[idx + 1] = std::pow(10.0f, -dG);
+                crossScan[idx + 2] = std::pow(10.0f, -dB);
+                crossScan[idx + 3] = 1.0f;
+            }
+        }
+        ff_host_buffer_view_t cView{crossScan.data(), W, H, W * 16, FF_FMT_RGBA32_FLOAT, 0};
+        ff_surface_t inCross = nullptr;
+        EXPECT_TRUE(ff_surface_upload_host(cctx, &cView, &inCross) == FF_OK, "upload crossover scan");
+
+        ff_graph_desc_t gd{};
+        ff_graph_desc_init_default(&gd);
+        gd.producer                      = FF_PRODUCER_SCAN;
+        gd.stock_id                      = "vision500t";
+        gd.medium                        = FF_MEDIUM_DIGITAL_OUTPUT;
+        gd.digital_reference_style       = FF_DIGITAL_STYLE_GRADED_PRINT;
+        gd.enable_grain                  = 0;
+        gd.print_tone_mode               = FF_PRINT_TONE_GLOBAL;
+        gd.delivery_intent               = FF_DELIVERY_SDR_BOUNDED;
+        gd.display_gamut                 = FF_GAMUT_SRGB;
+        gd.display_transfer              = FF_TRANSFER_SRGB;
+        gd.scanner_clear_base_rgb[0]     = 0.85f;
+        gd.scanner_clear_base_rgb[1]     = 0.85f;
+        gd.scanner_clear_base_rgb[2]     = 0.85f;
+        gd.auto_crossover_slope_strength = 0.0f;
+        gd.auto_crossover_cast_strength  = 0.0f;
+        EXPECT_TRUE(ff_still_render(still, inCross, 7003ull, &gd, nullptr, outS, nullptr) == FF_OK, "crossover off render");
+        auto pxOff = readSurf8(outS, W, H);
+
+        gd.auto_crossover_slope_strength = 0.85f;
+        gd.auto_crossover_cast_strength  = 0.70f;
+        EXPECT_TRUE(ff_still_render(still, inCross, 7003ull, &gd, nullptr, outS, nullptr) == FF_OK, "crossover on render");
+        ff_print_tone_state_t stCross{};
+        EXPECT_TRUE(ff_still_get_print_tone_state(still, &stCross) == FF_OK, "crossover get tone state");
+        auto pxOn = readSurf8(outS, W, H);
+
+        auto measureCrossoverDrift = [&](const std::vector<uint8_t>& buf) {
+            // Measure shadow-to-highlight color crossover: |(R-G)_hi - (R-G)_lo| + |(B-G)_hi - (B-G)_lo|
+            double rgLo = 0.0, bgLo = 0.0, rgHi = 0.0, bgHi = 0.0;
+            int cnt = 0;
+            for (uint32_t y = H / 4; y < (3 * H) / 4; ++y) {
+                const size_t iLo = (static_cast<size_t>(y) * W + (W / 8)) * 4u;
+                const size_t iHi = (static_cast<size_t>(y) * W + ((7 * W) / 8)) * 4u;
+                rgLo += static_cast<double>(buf[iLo + 0]) - static_cast<double>(buf[iLo + 1]);
+                bgLo += static_cast<double>(buf[iLo + 2]) - static_cast<double>(buf[iLo + 1]);
+                rgHi += static_cast<double>(buf[iHi + 0]) - static_cast<double>(buf[iHi + 1]);
+                bgHi += static_cast<double>(buf[iHi + 2]) - static_cast<double>(buf[iHi + 1]);
+                ++cnt;
+            }
+            const double inv = 1.0 / std::max(cnt, 1);
+            return std::abs((rgHi - rgLo) * inv) + std::abs((bgHi - bgLo) * inv);
+        };
+        const double driftOff = measureCrossoverDrift(pxOff);
+        const double driftOn  = measureCrossoverDrift(pxOn);
+        EXPECT_TRUE(std::abs(stCross.crossover_slope_r - 1.0f) > 0.03f ||
+                    std::abs(stCross.crossover_slope_b - 1.0f) > 0.03f,
+                    "auto-crossover solves non-unit R/B slopes on skewed scan");
+        EXPECT_TRUE(driftOn < driftOff * 0.45, "auto-crossover cuts shadow-to-highlight crossover drift by > 55%");
+        std::cout << "  [OK] Auto-Crossover: slopeR=" << stCross.crossover_slope_r
+                  << " slopeB=" << stCross.crossover_slope_b
+                  << " drift: off=" << driftOff << " -> on=" << driftOn << "\n";
+        ff_surface_destroy(cctx, inCross);
+    }
+
+    // 7D. User-Selected Explicit Meter Region: Small Backlit Spot Box (Dual-Grid Skin & Black Protection)
+    //     + Large Box Border Exclusion
+    {
+        std::vector<float> backlit(static_cast<size_t>(W) * H * 4u, 1.0f);
+        const uint32_t spotX0 = 64, spotY0 = 56, spotW = 32, spotH = 24; // 4% area (< 40%)
+        for (uint32_t y = 0; y < H; ++y) {
+            for (uint32_t x = 0; x < W; ++x) {
+                const size_t idx = (static_cast<size_t>(y) * W + x) * 4u;
+                float r, g, b;
+                if (x >= spotX0 && x < spotX0 + spotW && y >= spotY0 && y < spotY0 + spotH) {
+                    // Dark warm backlit skin-toned face patch
+                    r = 0.075f; g = 0.042f; b = 0.024f;
+                } else if (y < H / 2) {
+                    // Very bright HDR sky dominating frame luminance
+                    r = 6.0f; g = 6.5f; b = 7.5f;
+                } else {
+                    // Deep neutral shadow backdrop with subtle tonal variation
+                    const float t = 0.008f + 0.035f * (static_cast<float>(x) / static_cast<float>(W));
+                    r = t; g = t; b = t;
+                }
+                backlit[idx + 0] = r; backlit[idx + 1] = g; backlit[idx + 2] = b; backlit[idx + 3] = 1.0f;
+            }
+        }
+        ff_host_buffer_view_t bView{backlit.data(), W, H, W * 16, FF_FMT_RGBA32_FLOAT, 0};
+        ff_surface_t inBacklit = nullptr;
+        EXPECT_TRUE(ff_surface_upload_host(cctx, &bView, &inBacklit) == FF_OK, "upload backlit scene");
+
+        ff_graph_desc_t gd{};
+        ff_graph_desc_init_default(&gd);
+        gd.stock_id                      = "vision500t";
+        gd.medium                        = FF_MEDIUM_DIGITAL_OUTPUT;
+        gd.digital_reference_style       = FF_DIGITAL_STYLE_GRADED_PRINT;
+        gd.enable_grain                  = 0;
+        gd.print_tone_mode               = FF_PRINT_TONE_GLOBAL;
+        gd.delivery_intent               = FF_DELIVERY_SDR_BOUNDED;
+        gd.display_gamut                 = FF_GAMUT_SRGB;
+        gd.display_transfer              = FF_TRANSFER_SRGB;
+        gd.auto_crossover_slope_strength = 0.70f;
+        gd.auto_crossover_cast_strength  = 0.65f;
+
+        // Full-frame meter
+        EXPECT_TRUE(ff_still_render(still, inBacklit, 7004ull, &gd, nullptr, outS, nullptr) == FF_OK, "backlit full meter");
+        ff_print_tone_state_t stFull{};
+        EXPECT_TRUE(ff_still_get_print_tone_state(still, &stFull) == FF_OK, "backlit full tone state");
+        auto pxFull = readSurf8(outS, W, H);
+
+        // Explicit spot-box meter on the dark warm face
+        gd.meter_rect_px[0]    = static_cast<float>(spotX0);
+        gd.meter_rect_px[1]    = static_cast<float>(spotY0);
+        gd.meter_rect_px[2]    = static_cast<float>(spotW);
+        gd.meter_rect_px[3]    = static_cast<float>(spotH);
+        gd.meter_rect_explicit = 1u;
+        EXPECT_TRUE(ff_still_render(still, inBacklit, 7004ull, &gd, nullptr, outS, nullptr) == FF_OK, "backlit spot meter");
+        ff_print_tone_state_t stSpot{};
+        EXPECT_TRUE(ff_still_get_print_tone_state(still, &stSpot) == FF_OK, "backlit spot tone state");
+        auto pxSpot = readSurf8(outS, W, H);
+
+        auto patchMeanRGB = [&](const std::vector<uint8_t>& buf, uint32_t x0, uint32_t y0, uint32_t pw, uint32_t ph) {
+            std::array<double, 3> s{0.0, 0.0, 0.0};
+            for (uint32_t y = y0; y < y0 + ph; ++y) {
+                for (uint32_t x = x0; x < x0 + pw; ++x) {
+                    const size_t i = (static_cast<size_t>(y) * W + x) * 4u;
+                    s[0] += buf[i + 0]; s[1] += buf[i + 1]; s[2] += buf[i + 2];
+                }
+            }
+            const double n = static_cast<double>(pw * ph);
+            return std::array<double, 3>{s[0] / n, s[1] / n, s[2] / n};
+        };
+        const auto faceFull = patchMeanRGB(pxFull, spotX0 + 4, spotY0 + 4, spotW - 8, spotH - 8);
+        const auto faceSpot = patchMeanRGB(pxSpot, spotX0 + 4, spotY0 + 4, spotW - 8, spotH - 8);
+        const auto bgDark   = patchMeanRGB(pxSpot, 8, H - 24, 24, 16);
+
+        EXPECT_TRUE(stSpot.solved_shift_ev > stFull.solved_shift_ev + 0.5f,
+                    "explicit spot box shifts exposure brighter on backlit subject");
+        EXPECT_TRUE(faceSpot[1] > faceFull[1] + 25.0,
+                    "explicit spot box visibly lifts backlit subject luminance");
+        EXPECT_TRUE(faceSpot[0] > faceSpot[1] + 12.0 && faceSpot[1] > faceSpot[2] + 8.0,
+                    "dual-grid spot meter preserves warm skin hue (does NOT pull face grey)");
+        EXPECT_TRUE(bgDark[1] < 55.0,
+                    "dual-grid spot meter keeps global background shadows grounded (not washed out)");
+        std::cout << "  [OK] Spot Meter Region (4% area): shift " << stFull.solved_shift_ev
+                  << " -> " << stSpot.solved_shift_ev << " EV | faceG " << faceFull[1]
+                  << " -> " << faceSpot[1] << " | faceRGB=(" << faceSpot[0] << ","
+                  << faceSpot[1] << "," << faceSpot[2] << ") | bgDarkG=" << bgDark[1] << "\n";
+        ff_surface_destroy(cctx, inBacklit);
+
+        // Large explicit meter box (>= 40% area) excludes bright scanner border cleanly
+        auto borderPix = makePhotographicScene(W, H, 1.0f, true);
+        ff_host_buffer_view_t brdView{borderPix.data(), W, H, W * 16, FF_FMT_RGBA32_FLOAT, 0};
+        ff_surface_t inBrd = nullptr;
+        EXPECT_TRUE(ff_surface_upload_host(cctx, &brdView, &inBrd) == FF_OK, "upload bordered scene");
+        gd.meter_rect_px[0]    = W * 0.17f;
+        gd.meter_rect_px[1]    = H * 0.17f;
+        gd.meter_rect_px[2]    = W * 0.66f;
+        gd.meter_rect_px[3]    = H * 0.66f; // 43.6% area
+        gd.meter_rect_explicit = 1u;
+        gd.auto_crossover_slope_strength = 0.0f;
+        gd.auto_crossover_cast_strength  = 0.0f;
+        EXPECT_TRUE(ff_still_render(still, inBrd, 7005ull, &gd, nullptr, outS, nullptr) == FF_OK, "bordered interior explicit render");
+        ff_print_tone_state_t stBrdIn{};
+        EXPECT_TRUE(ff_still_get_print_tone_state(still, &stBrdIn) == FF_OK, "bordered interior tone state");
+        gd.meter_rect_px[0] = gd.meter_rect_px[1] = gd.meter_rect_px[2] = gd.meter_rect_px[3] = 0.0f;
+        gd.meter_rect_explicit = 0u;
+        EXPECT_TRUE(ff_still_render(still, inBrd, 7005ull, &gd, nullptr, outS, nullptr) == FF_OK, "bordered full render");
+        ff_print_tone_state_t stBrdAll{};
+        EXPECT_TRUE(ff_still_get_print_tone_state(still, &stBrdAll) == FF_OK, "bordered full tone state");
+        EXPECT_TRUE(stBrdIn.solved_shift_ev > stBrdAll.solved_shift_ev + 0.5f,
+                    "large explicit meter box cleanly excludes bright 25.0 scanner border");
+        std::cout << "  [OK] Large Meter Region (44% area, border exclusion): full=" << stBrdAll.solved_shift_ev
+                  << " EV vs interior=" << stBrdIn.solved_shift_ev << " EV\n";
+        ff_surface_destroy(cctx, inBrd);
+    }
+
+    // 7E. StreamSession 60-Frame Zero-Alloc Soak for DigitalOutput Lab-Grade v2
+    {
+        auto& dev = ctx.device();
+        const uint32_t SW = 128, SH = 96;
+        auto scA = uploadRGBA32F(dev, SW, SH, makePhotographicScene(SW, SH, 0.35f), "DigRefStreamA");
+        auto scB = uploadRGBA32F(dev, SW, SH, makePhotographicScene(SW, SH, 3.00f), "DigRefStreamB");
+        auto outTex = dev.createTexture({SW, SH, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
+                                         TextureUsage::RenderTarget | TextureUsage::CopySrc, "DigRefStreamOut"});
+        StreamSession stream(ctx);
+        StreamConfig sc{};
+        sc.simulate.stock_id         = "vision500t";
+        sc.simulate.enable_grain     = true;
+        sc.medium                    = SessionMediumKind::DigitalOutput;
+        sc.digital_output.style      = DigitalReferenceStyle::GradedPrint;
+        sc.print_tone.mode           = PrintToneMode::Global;
+        sc.display.gamut             = DisplayGamut::SRGB;
+        sc.display.transfer          = DisplayTransfer::SRGB;
+        sc.display.delivery_intent   = DisplayDeliveryIntent::SDRBounded;
+        sc.enable_temporal_stats     = true;
+        sc.ema_alpha                 = 0.15f;
+        sc.ring_depth                = 2u;
+
+        EXPECT_TRUE(stream.prepare(SW, SH, PixelFormat::RGBA8Unorm, sc), "StreamSession::prepare DigRef v2");
+        dev.resetPeakTextureBytes();
+        const uint64_t steadyTex  = dev.allocatedTextureBytes();
+        const uint64_t steadyBuf  = dev.allocatedBufferBytes();
+        const uint64_t steadyPeak = dev.peakTextureBytes();
+        const uint64_t steadyPool = ctx.runtime().transientPoolAllocations();
+        bool sawLabFlag = false;
+        for (int f = 0; f < 60; ++f) {
+            auto r = stream.renderFrame((f < 30) ? scA : scB, sc, outTex);
+            if (!r.ok || !r.print_tone_state.valid) {
+                EXPECT_TRUE(r.ok && r.print_tone_state.valid, "DigRef v2 stream frame");
+                break;
+            }
+            if (r.print_tone_state.is_digital_ref_lab) sawLabFlag = true;
+        }
+        EXPECT_TRUE(sawLabFlag, "StreamSession DigRef v2 activates is_digital_ref_lab");
+        EXPECT_TRUE(dev.allocatedTextureBytes() == steadyTex, "ZERO tex allocs in 60-frame DigRef v2 soak");
+        EXPECT_TRUE(dev.allocatedBufferBytes() == steadyBuf, "ZERO buf allocs in 60-frame DigRef v2 soak");
+        EXPECT_TRUE(dev.peakTextureBytes() == steadyPeak, "ZERO peak spikes in 60-frame DigRef v2 soak");
+        EXPECT_TRUE(ctx.runtime().transientPoolAllocations() == steadyPool, "ZERO pool allocs in 60-frame DigRef v2 soak");
+        std::cout << "  [OK] DigRef v2 60-frame StreamSession soak: 0 allocs, is_digital_ref_lab=1\n";
+
+        dev.destroyTexture(outTex);
+        dev.destroyTexture(scB);
+        dev.destroyTexture(scA);
+    }
+
+    ff_surface_destroy(cctx, outS);
+    ff_surface_destroy(cctx, inS);
+    ff_session_still_destroy(still);
+    ff_context_destroy(cctx);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -822,6 +1196,7 @@ int main(int argc, char** argv) {
     testStillSessionPrintToneInvariants(packPath, shaderDir);
     testStreamSessionZeroAllocAndCutReset(ctx);
     testSpatialVsFusedPrintParity(ctx);
+    testDigitalReferenceV2AndMeterRegion(ctx, packPath, shaderDir);
 
     if (g_failures > 0) {
         std::cerr << "\n[PHASE 5 FAILED] " << g_failures << " assertion(s) failed.\n";

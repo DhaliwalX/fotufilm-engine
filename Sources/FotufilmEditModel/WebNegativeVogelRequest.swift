@@ -84,6 +84,13 @@ public struct WebNegativeVogelRequest: Decodable {
 
         // PrintFinish gains resolved for fallback media (live tone/chroma sliders come from controls).
         public let printFinishGains: [Float]
+
+        // Stage 1 Lab-Grade Digital Reference v2 + Stage 2 SDRBounded delivery authority
+        public let printToneMode: UInt32
+        public let deliveryIntent: UInt32
+        public let printUserTrimEV: Float
+        public let autoCrossoverSlopeStrength: Float
+        public let autoCrossoverCastStrength: Float
     }
 
     private static func finite(_ value: Float, fallback: Float = 0) -> Float {
@@ -319,12 +326,31 @@ public struct WebNegativeVogelRequest: Decodable {
             ? max(0.25, Self.finite(options.screenGrade, fallback: 2) / 2)
             : min(max(Self.finite(options.screenGrade, fallback: 2), 0), 5)
 
+        let negEdit = try? profile.negative?.measured().edit
+        let useLabDigitalRefV2 = (paper == .screen && !stock.isReversal && !stock.isReflectionPrint
+                                  && !isCineonLog && (negEdit?.readsModel == true))
+        let planPrintToneMode: UInt32 = useLabDigitalRefV2
+            ? FotufilmEngine.Options.PrintToneMode.global.rawValue
+            : options.printToneMode.rawValue
+        let planDeliveryIntent: UInt32 = useLabDigitalRefV2
+            ? FotufilmEngine.Options.DeliveryIntent.sdrBounded.rawValue
+            : options.deliveryIntent.rawValue
+        let planPrintUserTrimEV: Float = useLabDigitalRefV2
+            ? min(max(Self.finite(options.printUserTrimEV) + safeScreenEV, -4), 4)
+            : min(max(Self.finite(options.printUserTrimEV), -4), 4)
+        let crossStrengths: (slope: Float, cast: Float) = useLabDigitalRefV2
+            ? (negEdit?.digitalRefAutoCrossoverStrengths(for: stock) ?? (0, 0))
+            : (0, 0)
+
         var digitalBaseRead: Float = 0
         var receiverBandsNm: [Float] = [0, 0, 0]
         var digitalAutoShift: [Float] = [0, 0, 0]
         var digitalHasExternalAuto = false
 
         if paper == .screen && !stock.isReversal && !stock.isReflectionPrint {
+            if useLabDigitalRefV2 {
+                printExposureEV = 0
+            }
             if stock.isMonochrome {
                 let dMin = stock.curves.map(\.dMin).reduce(0, +) / Float(max(stock.curves.count, 1))
                 let mid = stock.curves.map { $0.density(logExposure: 0) }.reduce(0, +)
@@ -337,7 +363,7 @@ public struct WebNegativeVogelRequest: Decodable {
                     receiverBandsNm = [clampedBands.red, clampedBands.green, clampedBands.blue]
                 }
             }
-            if options.digitalReference == .autoLevels {
+            if options.digitalReference == .autoLevels && !useLabDigitalRefV2 {
                 let lv = DigitalReferenceStyle.autoLevels.receiverLevels(
                     for: stock,
                     sceneHighlightStops: options.sceneHighlightStops,
@@ -445,7 +471,12 @@ public struct WebNegativeVogelRequest: Decodable {
                 Self.finite(options.printFinish.gains.x, fallback: 1),
                 Self.finite(options.printFinish.gains.y, fallback: 1),
                 Self.finite(options.printFinish.gains.z, fallback: 1),
-            ]
+            ],
+            printToneMode: planPrintToneMode,
+            deliveryIntent: planDeliveryIntent,
+            printUserTrimEV: planPrintUserTrimEV,
+            autoCrossoverSlopeStrength: crossStrengths.slope,
+            autoCrossoverCastStrength: crossStrengths.cast
         )
         return try JSONEncoder().encode(plan)
     }

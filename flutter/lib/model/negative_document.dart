@@ -26,13 +26,18 @@ import 'catalogue.dart';
 /// Default Color Noise reduction (`0..1`) for newly imported scanned negatives.
 const defaultChromaDenoise = 0.5;
 
+/// Default balance strength (`0..1`) for newly imported scanned negatives (preserves natural
+/// scene lighting while neutralizing scanner/mask cast).
+const defaultBalanceStrength = 0.68;
+
 Json newNegative([String scanLight = 'white', int reading = 1, bool separates = false]) => {
       'border': null,
       'lightFrame': null,
       'roll': null,
-      'crosstalk': reading >= 2 && (separates || scanLight == 'rgb') ? 1 : 0,
+      'crosstalk': reading >= 2 ? (scanLight == 'rgb' ? 1 : (separates ? 0.25 : 0)) : 0,
       'scanLight': scanLight,
       if (reading >= 2) 'reading': reading,
+      if (reading >= 2) 'balanceStrength': defaultBalanceStrength,
       if (reading >= 2) 'chromaDenoise': defaultChromaDenoise,
     };
 
@@ -158,6 +163,11 @@ Json resetPhotoEdit(Json blank, Json edit, {bool separates = false}) {
       (negative['reading'] as num?)?.toInt() ?? 1, separates);
   return {
     ...blank,
+    if (blank['stock'] != null) ...const {
+      'medium': 'screen',
+      'mediumFollowsFilm': false,
+    },
+    'meterRegion': null,
     'negative': {
       ...start,
       for (final key in _sharedReading)

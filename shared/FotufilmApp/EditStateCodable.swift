@@ -30,7 +30,7 @@ extension EditState: Codable {
         "stockID", "chosenFormatID", "captureIlluminantKelvin",
         "filmLightKelvin", "sourceLightIndex", "halationReturnRatio", "grainMottleShare", "grainModel", "couplerGapReach", "paper", "paperFollowsStock",
         "seed", "shutterSeconds", "printLightKelvin", "printSurface", "printFrame", "printFrameNumber", "printFrameFraming", "printFrameCount", "printFrameCamera", "negativeViewing", "digitalReference", "enlarger", "printerProfile", "rotation", "crop", "cornerCrop", "framingZoom",
-        "grade", "lensProfileID", "lensAdjustment", "lensFilterIDs", "lensFilterMetering", "selective", "negative",
+        "grade", "lensProfileID", "lensAdjustment", "lensFilterIDs", "lensFilterMetering", "selective", "negative", "meterRegion",
     ]
 
     init(from decoder: Decoder) throws {
@@ -126,6 +126,12 @@ extension EditState: Codable {
         grade = try c.decodeIfPresent(ColorGrade.self, forKey: EditKey("grade")) ?? grade
         selective = try c.decodeIfPresent(SelectiveState.self, forKey: EditKey("selective"))?.saved
         negative = try c.decodeIfPresent(WebNativeEdit.Negative.self, forKey: EditKey("negative"))
+        if let mr = try c.decodeIfPresent(CGRect.self, forKey: EditKey("meterRegion")),
+           mr.origin.x.isFinite, mr.origin.y.isFinite,
+           mr.size.width.isFinite, mr.size.height.isFinite,
+           mr.size.width >= 0.02, mr.size.height >= 0.02 {
+            meterRegion = mr
+        }
         lensProfileID = try c.decodeIfPresent(String.self, forKey: EditKey("lensProfileID"))
         lensAdjustment = try c.decodeIfPresent(LensAdjustment.self, forKey: EditKey("lensAdjustment"))
             ?? lensAdjustment
@@ -138,6 +144,7 @@ extension EditState: Codable {
         var c = encoder.container(keyedBy: EditKey.self)
         try c.encodeIfPresent(selective?.saved, forKey: EditKey("selective"))
         try c.encodeIfPresent(negative, forKey: EditKey("negative"))
+        try c.encodeIfPresent(meterRegion, forKey: EditKey("meterRegion"))
         for (control, key) in Self.cataloguedKeys {
             let coding = EditKey(key)
             switch control.field.access {

@@ -439,6 +439,17 @@ public struct FotufilmEngine {
         public var printUserTrimEV: Float = 0
         /// Optional metering rectangle `[x, y, w, h]` in input pixels; zero meters the full frame.
         public var meterRectPx: SIMD4<Float> = .zero
+        /// Optional normalized metering rectangle `[x, y, w, h]` in `0...1` of the framed image;
+        /// overrides `meterRectPx` when non-nil so draft, preview, and export meter identically.
+        public var meterRegion: SIMD4<Float>? = nil
+        /// True when `meterRectPx` / `meterRegion` was explicitly chosen by the user (disables
+        /// inner border inset, center weighting, and sky bias, and enables dual-grid spot
+        /// protection for small regions under 40% area).
+        public var meterRectExplicit: Bool = false
+        /// Lab-Grade Digital Reference v2 auto-crossover slope correction strength `[0...1]`.
+        public var autoCrossoverSlopeStrength: Float = 0
+        /// Lab-Grade Digital Reference v2 auto-crossover residual color cast pull `[0...1]`.
+        public var autoCrossoverCastStrength: Float = 0
         public var deliveryIntent: DeliveryIntent = .legacy
         public var deliveryLimitGamut: DeliveryLimitGamut = .matchContainer
 

@@ -162,10 +162,11 @@ public:
                                          const PaperCalibration& cal,
                                          bool is_scan,
                                          float opaque_density = 4.0f,
-                                         const std::array<float, 4>& meter_rect_px = {0.0f, 0.0f, 0.0f, 0.0f});
+                                         const std::array<float, 4>& meter_rect_px = {0.0f, 0.0f, 0.0f, 0.0f},
+                                         bool explicit_meter_rect = false);
 
-    // High-level helper: resolve TransmissionPrint or ReflectionPaperColor calibration + meter + PrintToneState
-    // on a canonical grain-off DevelopedFilm (also sets medium_white_oklab for Stage 2 delivery!).
+    // High-level helper: resolve TransmissionPrint, ReflectionPaperColor, or DigitalReference v2
+    // calibration + meter + PrintToneState on a canonical grain-off DevelopedFilm.
     PrintToneState solveTransmissionPrintTone(const core::DevelopedFilm& meter_film,
                                               const TransmissionPrintConfig& cfg,
                                               const PrintToneControls& tone_ctrl,
@@ -179,6 +180,13 @@ public:
                                                  bool is_scan,
                                                  float opaque_density = 4.0f,
                                                  PrintToneSceneMetrics* out_metrics = nullptr);
+
+    PrintToneState solveDigitalReferenceTone(const core::DevelopedFilm& meter_film,
+                                             const graph::DigitalOutputControls& cfg,
+                                             const PrintToneControls& tone_ctrl,
+                                             bool is_scan,
+                                             float opaque_density = 4.0f,
+                                             PrintToneSceneMetrics* out_metrics = nullptr);
 
     // Convenience: build ViewingBpcParamsGPU for DirectView of a developed reflection/VC paper
     graph::ViewingBpcParamsGPU resolveDirectViewPaperBpc(const core::FilmMaterial& paper_mat,

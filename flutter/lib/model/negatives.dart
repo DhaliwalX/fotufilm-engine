@@ -123,7 +123,8 @@ class NegativeScans {
     return {
       ...base,
       'stock': stock,
-      'medium': mediumOnFilm(base, editor.stockById(stock)),
+      'medium': stock != null ? 'screen' : null,
+      'mediumFollowsFilm': false,
       'negative': negative,
     };
   }
@@ -521,10 +522,13 @@ class NegativeScans {
     if (picking == what) return;
     final wasBase = _pickingBase;
     // One tool has the photograph at a time.
-    if (what != null && selectingArea) {
-      selectingArea = false;
-      _areaDoc = null;
-      editor.renderer?.schedule();
+    if (what != null) {
+      if (editor.printTiming.activeTool) editor.printTiming.cancel();
+      if (selectingArea) {
+        selectingArea = false;
+        _areaDoc = null;
+        editor.renderer?.schedule();
+      }
     }
     picking = what;
     // Picking Clear Film or Backlight reveals the uncropped negative scan so rebates, sprocket
@@ -645,6 +649,7 @@ class NegativeScans {
     if (negative == null) return;
     if (selectingArea) return finishArea();
     if (editor.crop.showing) editor.crop.leave();
+    if (editor.printTiming.activeTool) editor.printTiming.cancel();
     picking = null;
     selectingArea = true;
     _areaDoc = editor.active;

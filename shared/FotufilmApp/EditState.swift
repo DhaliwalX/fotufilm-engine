@@ -262,6 +262,9 @@ struct EditState: Equatable {
     /// Set on a scanned negative opened as a document: how the scan is read. The film is the
     /// edit's own (`stockID`); Normal reads the scan as a plain positive. Nil for a photograph.
     var negative: WebNativeEdit.Negative?
+    /// Optional user-selected normalized metering box `[x, y, w, h]` in `0...1` of the framed
+    /// output image for Vogel PrintMeterGrid.
+    var meterRegion: CGRect? = nil
     /// Returns an openable copy, substituting the default stock when current purchase access does
     /// not allow the stored stock. The persisted record remains unchanged.
     func openableByPurchase() -> EditState {
@@ -728,6 +731,17 @@ struct EditState: Equatable {
         }
         o.format = FilmFormat.preset(id: formatID) ?? .still35
         o.seed = seed
+        if let mr = meterRegion,
+           mr.origin.x.isFinite, mr.origin.y.isFinite,
+           mr.size.width.isFinite, mr.size.height.isFinite,
+           mr.size.width >= 0.02, mr.size.height >= 0.02 {
+            let x = Float(min(max(mr.origin.x, 0), 1))
+            let y = Float(min(max(mr.origin.y, 0), 1))
+            let w = Float(min(max(mr.size.width, 0.02), 1 - Double(x)))
+            let h = Float(min(max(mr.size.height, 0.02), 1 - Double(y)))
+            o.meterRegion = SIMD4<Float>(x, y, w, h)
+            o.meterRectExplicit = true
+        }
         return o
     }
 

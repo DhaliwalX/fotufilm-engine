@@ -414,8 +414,11 @@ public final class HostService {
         /// A render request's body read again after the host changed it (a print frame's
         /// settings), developed on this photograph and framing.
         func edit(_ body: [String: Any]) throws -> WebNativeEdit {
-            developing(try JSONDecoder().decode(WebNativeEdit.self,
+            var next = developing(try JSONDecoder().decode(WebNativeEdit.self,
                                                 from: JSONSerialization.data(withJSONObject: body)))
+            next.negativeReading = edit.negativeReading
+            next.pictureAreaInCrop = edit.pictureAreaInCrop
+            return next
         }
     }
 

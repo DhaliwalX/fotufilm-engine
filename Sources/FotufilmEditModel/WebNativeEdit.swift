@@ -33,6 +33,20 @@ public struct WebNativeEdit: Decodable {
         public var halationModel: String?
         /// Set on a scanned negative: how the scan is read as the edit's film.
         public var negative: Negative?
+        /// Optional user-selected normalized metering box `[x, y, w, h]` in `0...1` of the framed
+        /// output picture (`w >= 0.02`, `h >= 0.02`), driving Vogel Stage 1 `PrintMeterGrid`.
+        public var meterRegion: [Double]?
+
+        /// Validated normalized metering box `[x, y, w, h]` in `0...1`, or nil if unset/invalid.
+        public var validatedMeterRegion: SIMD4<Float>? {
+            guard let r = meterRegion, r.count == 4, r.allSatisfy(\.isFinite) else { return nil }
+            let x = min(max(r[0], 0), 1)
+            let y = min(max(r[1], 0), 1)
+            let w = min(max(r[2], 0), 1 - x)
+            let h = min(max(r[3], 0), 1 - y)
+            guard w >= 0.02, h >= 0.02 else { return nil }
+            return SIMD4<Float>(Float(x), Float(y), Float(w), Float(h))
+        }
     }
 
     /// A scanned negative's reading the editor keeps: the clear film it is measured against and
@@ -303,6 +317,10 @@ public struct WebNativeEdit: Decodable {
     /// A scanned negative's reading, resolved by the host that holds the scan: the scene it
     /// develops is then the framed scan, printed as the edit's film.
     public var negativeReading: NegativeScanPrint.Reading?
+    /// A scanned negative's explicit `pictureArea` projected into normalized `[x, y, w, h]`
+    /// coordinates of the cropped output frame by the host, used as a non-explicit metering
+    /// window when the user has not selected a custom `meterRegion`.
+    public var pictureAreaInCrop: SIMD4<Float>?
 
     private enum CodingKeys: String, CodingKey { case edit, profileRequest }
 
@@ -359,6 +377,13 @@ public struct WebNativeEdit: Decodable {
         var options = try document.options(for: stock, nativeFormatID: nativeFormatID)
         if let seed = edit.seed, seed != 0 { options.seed &+= UInt64(seed) }
         if let frameCoverage { options.frameCoverage = frameCoverage }
+        if let region = edit.validatedMeterRegion {
+            options.meterRegion = region
+            options.meterRectExplicit = true
+        } else if let area = pictureAreaInCrop {
+            options.meterRegion = area
+            options.meterRectExplicit = false
+        }
         return options
     }
 }

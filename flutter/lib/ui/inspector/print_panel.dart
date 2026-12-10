@@ -83,12 +83,14 @@ List<Widget> printOutputControls(InspectorControls c) {
 }
 
 /// The print's or the screen conversion's own controls, with Auto Exposure, Pick Neutral
-/// eyedropper, and Reset CMY.
+/// eyedropper, Meter Region selection, and Reset CMY.
 List<Widget> printAdjustControls(InspectorControls c) {
   final printMedium = Catalogue.profileMedium(c.edit, c.stock);
   final cmyChanged = _screenCMY.any((f) => (c.profile[f] as num? ?? 0) != 0);
   final timing = c.editor.printTiming;
-  final showActions = !c.fixedSettings && (timing.canAutoExpose || timing.canPickBalance);
+  final showActions = !c.fixedSettings &&
+      (timing.canAutoExpose || timing.canPickBalance || timing.canSelectMeterRegion);
+  final hasMeterRegion = timing.meterRegion != null;
   return [
     if (showActions)
       Wrap(
@@ -106,8 +108,23 @@ List<Widget> printAdjustControls(InspectorControls c) {
               variant: timing.pickingBalance ? ButtonVariant.accent : ButtonVariant.secondary,
               onPressed: timing.busy ? null : timing.togglePicking,
             ),
+          if (timing.canSelectMeterRegion)
+            PillButton(
+              timing.selectingMeterRegion
+                  ? 'Done Metering'
+                  : (hasMeterRegion ? 'Adjust Meter Region' : 'Select Meter Region'),
+              variant: timing.selectingMeterRegion ? ButtonVariant.accent : ButtonVariant.secondary,
+              onPressed: timing.busy ? null : timing.toggleMeterRegion,
+            ),
+          if (timing.canSelectMeterRegion && hasMeterRegion)
+            PillButton(
+              'Full Frame',
+              onPressed: timing.busy ? null : timing.clearMeterRegion,
+            ),
         ],
       ),
+    if (!c.fixedSettings && timing.canSelectMeterRegion && hasMeterRegion)
+      InfoRow('Metering', timing.meterRegionSummary),
     ...c.profileControls(printAdjustFields),
     if (!c.fixedSettings && printMedium?['screenCMY'] == true)
       Align(

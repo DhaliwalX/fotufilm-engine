@@ -1145,8 +1145,28 @@ bool StillSession::deliverDeveloped(const DevelopedFilm& dev,
             if (graph.producer == ProducerKind::Simulate) {
                 req.simulate.bleach_bypass = graph.simulate.bleach_bypass;
             }
-            if (req.digital_output.style == DigitalReferenceStyle::AutoLevels &&
-                dev.material->polarity == FilmPolarity::Negative) {
+            const bool labToneOn = tone_state.valid && tone_state.is_digital_ref_lab &&
+                ((tone_state.tone.flags_and_pad[0] & 1u) != 0u) &&
+                (req.digital_output.style != DigitalReferenceStyle::CineonLog) &&
+                (dev.material->polarity == FilmPolarity::Negative);
+            if (labToneOn) {
+                req.digital_output.lab_tone_active = true;
+                req.digital_output.lab_tone_flags  = tone_state.tone.flags_and_pad[0];
+                for (int c = 0; c < 4; ++c) {
+                    req.digital_output.lab_tone_anchors[c]  = tone_state.tone.anchors[c];
+                    req.digital_output.lab_tone_hi_curve[c] = tone_state.tone.hi_curve[c];
+                    req.digital_output.lab_tone_sh_curve[c] = tone_state.tone.sh_curve[c];
+                    req.digital_output.lab_tone_sh_guard[c] = tone_state.tone.sh_guard_dodge[c];
+                }
+                req.digital_output.lab_crossover_slope_r = tone_state.crossover_slope_r;
+                req.digital_output.lab_crossover_slope_b = tone_state.crossover_slope_b;
+                req.digital_output.lab_crossover_pivot_g = tone_state.crossover_pivot_g;
+                req.digital_output.lab_crossover_shift_r = tone_state.crossover_shift_r;
+                req.digital_output.lab_crossover_shift_b = tone_state.crossover_shift_b;
+                req.digital_output.lab_k_per_stop        = tone_state.digital_k_per_stop;
+                req.digital_output.lab_color_finish_str  = 1.0f;
+            } else if (req.digital_output.style == DigitalReferenceStyle::AutoLevels &&
+                       dev.material->polarity == FilmPolarity::Negative) {
                 for (int c = 0; c < 3; ++c) {
                     req.digital_output.auto_shift_logh[c] += digital_auto_shift[c];
                 }
@@ -1270,9 +1290,19 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
         ? graph.scanner.target_stock_id
         : graph.simulate.stock_id;
 
+    bool isDigitalNegTone = false;
+    if (graph.medium == SessionMediumKind::DigitalOutput &&
+        graph.digital_output.style != DigitalReferenceStyle::CineonLog &&
+        graph.print_tone.mode != PrintToneMode::Off) {
+        if (auto st = ctx_.pack().resolveFilmStock(activeStock, 0.0f);
+            st && st->material && st->material->polarity == FilmPolarity::Negative) {
+            isDigitalNegTone = true;
+        }
+    }
     const bool isPrintToneMedium =
         (graph.medium == SessionMediumKind::TransmissionPrint ||
-         graph.medium == SessionMediumKind::ReflectionPaperColor);
+         graph.medium == SessionMediumKind::ReflectionPaperColor ||
+         isDigitalNegTone);
     const bool wantsPrintTone = isPrintToneMedium && (graph.print_tone.mode != PrintToneMode::Off);
     // Timing authority contract: when Stage 1 print tone is active, legacy auto_expose NEVER double-times!
     const bool effectiveAutoExpose = graph.auto_expose && !wantsPrintTone;
@@ -1280,7 +1310,8 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
     const bool needsProxyStats =
         graph.force_proxy_stats ||
         effectiveAutoExpose ||
-        (graph.medium == SessionMediumKind::DigitalOutput &&
+        (!wantsPrintTone &&
+         graph.medium == SessionMediumKind::DigitalOutput &&
          graph.digital_output.style == DigitalReferenceStyle::AutoLevels &&
          !graph.digital_output.has_external_auto_shift);
 
@@ -1400,11 +1431,15 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
             const float gy1 = graph.simulate.gate_rect_px[3] * sy;
             if (gx1 > gx0 + 2.0f && gy1 > gy0 + 2.0f) {
                 scaledTone.meter_rect_px = {gx0, gy0, gx1 - gx0, gy1 - gy0};
+                scaledTone.explicit_meter_rect = false;
             }
         }
         if (graph.medium == SessionMediumKind::TransmissionPrint) {
             activeToneState = ctx_.printPipeline().solveTransmissionPrintTone(
                 meter_dev_, graph.transmission_print, scaledTone, isScanProducer, opaqueD);
+        } else if (graph.medium == SessionMediumKind::DigitalOutput) {
+            activeToneState = ctx_.printPipeline().solveDigitalReferenceTone(
+                meter_dev_, graph.digital_output, scaledTone, isScanProducer, opaqueD);
         } else {
             activeToneState = ctx_.printPipeline().solveReflectionPaperColorTone(
                 meter_dev_, graph.paper_color, scaledTone, isScanProducer, opaqueD);
@@ -1615,7 +1650,7 @@ StillRenderResult RollSession::renderFrame(const RollFrameInput& frame,
                 }
                 break;
             case SessionMediumKind::DigitalOutput:
-                g.digital_output.exposure_ev += cal_.roll_exposure_ev;
+                if (!toneOwnsTiming) g.digital_output.exposure_ev += cal_.roll_exposure_ev;
                 break;
             case SessionMediumKind::DirectView:
                 g.direct_view.exposure_gain_ev += cal_.roll_exposure_ev;
@@ -1862,8 +1897,12 @@ bool StreamSession::prepare(uint32_t width,
         auto unpushedStock = ctx_.pack().resolveFilmStock(stock_.material->id, 0.0f);
         const bool isCineonLog = (cfg.digital_output.style == DigitalReferenceStyle::CineonLog)
             && (stock_.material->polarity == FilmPolarity::Negative);
-        const bool useDigitalRef = (cfg.digital_output.style != DigitalReferenceStyle::Legacy)
+        const bool useLabRefV2 = (cfg.print_tone.mode != PrintToneMode::Off)
+            && !isCineonLog && (stock_.material->polarity == FilmPolarity::Negative);
+        const bool useDigitalRef = (useLabRefV2 || cfg.digital_output.style != DigitalReferenceStyle::Legacy)
             && !isCineonLog && (stock_.material->polarity == FilmPolarity::Negative) && !is_mono_;
+        prepared_digital_lab_tone_   = useLabRefV2;
+        prepared_digital_k_per_stop_ = 0.18f;
         if (isCineonLog) {
             const auto& recvSens = smpteRp180TelecineWeights();
             Spectrum81 eqEnergy{};
@@ -1889,7 +1928,7 @@ bool StreamSession::prepare(uint32_t width,
             }
             Spectrum81 eqEnergy{};
             eqEnergy.fill(1.0f);
-            const bool applyToe = (cfg.digital_output.style == DigitalReferenceStyle::AutoLevels);
+            const bool applyToe = !useLabRefV2 && (cfg.digital_output.style == DigitalReferenceStyle::AutoLevels);
             lut_film_to_recv_ = lutCache.getOrBuildDigitalReferenceLUT(*stock_.material,
                                                                        unpushedStock ? &(*unpushedStock) : nullptr,
                                                                        paperSens, cfg.digital_output.callier_blend,
@@ -1904,6 +1943,48 @@ bool StreamSession::prepare(uint32_t width,
             computeDigitalAnchorAndGamma(*stock_.material, unpushedStock ? &(*unpushedStock) : nullptr,
                                          eqEnergy, paperSens, cfg.digital_output.callier_blend,
                                          unusedAnchor, digital_gamma_);
+            prepared_digital_k_per_stop_ = std::clamp(digital_gamma_ * 0.30103f, 0.12f, 0.32f);
+            if (useLabRefV2 && unpushedStock && !unpushedStock->hd_curves[1].log_h.empty()) {
+                const bool hasCustomBands = (cfg.digital_output.receiver_bands_nm[0] > 0.0f ||
+                                             cfg.digital_output.receiver_bands_nm[1] > 0.0f ||
+                                             cfg.digital_output.receiver_bands_nm[2] > 0.0f);
+                const auto activeSens = hasCustomBands
+                    ? shiftReceiverBands(paperSens, cfg.digital_output.receiver_bands_nm)
+                    : paperSens;
+                const auto& m = *stock_.material;
+                const double q0 = 1.0 + std::clamp(static_cast<double>(cfg.digital_output.callier_blend), 0.0, 1.0) * (m.callier_q[0] - 1.0);
+                const double q1 = 1.0 + std::clamp(static_cast<double>(cfg.digital_output.callier_blend), 0.0, 1.0) * (m.callier_q[1] - 1.0);
+                const double q2 = 1.0 + std::clamp(static_cast<double>(cfg.digital_output.callier_blend), 0.0, 1.0) * (m.callier_q[2] - 1.0);
+                auto evalE = [&](double d0, double d1, double d2) -> std::array<double, 3> {
+                    std::array<double, 3> e{0.0, 0.0, 0.0};
+                    for (size_t w = 0; w < kSpectralBands; ++w) {
+                        const double D = static_cast<double>(m.base_mask_spectrum[w])
+                                       + q0 * d0 * static_cast<double>(m.unit_dyes[0][w])
+                                       + q1 * d1 * static_cast<double>(m.unit_dyes[1][w])
+                                       + q2 * d2 * static_cast<double>(m.unit_dyes[2][w]);
+                        const double t = std::exp(-D * 2.30258509299404568402);
+                        e[0] += t * static_cast<double>(activeSens[0][w]);
+                        e[1] += t * static_cast<double>(activeSens[1][w]);
+                        e[2] += t * static_cast<double>(activeSens[2][w]);
+                    }
+                    return e;
+                };
+                const auto midE = evalE(m.nominal_midgrey_d[0], m.nominal_midgrey_d[1], m.nominal_midgrey_d[2]);
+                DigitalReferenceUnmixer unmix(activeSens);
+                auto readRec = [&](float lh) -> std::array<float, 3> {
+                    const auto e = evalE(unpushedStock->hd_curves[0].evaluate(lh),
+                                         unpushedStock->hd_curves[1].evaluate(lh),
+                                         unpushedStock->hd_curves[2].evaluate(lh));
+                    return unmix.read({
+                        static_cast<float>(std::log10(std::max(e[0], 1e-12) / std::max(midE[0], 1e-12))),
+                        static_cast<float>(std::log10(std::max(e[1], 1e-12) / std::max(midE[1], 1e-12))),
+                        static_cast<float>(std::log10(std::max(e[2], 1e-12) / std::max(midE[2], 1e-12)))
+                    });
+                };
+                const auto rPlus  = readRec( 0.30103f);
+                const auto rMinus = readRec(-0.30103f);
+                prepared_digital_k_per_stop_ = std::clamp(0.5f * std::abs(rPlus[1] - rMinus[1]), 0.12f, 0.32f);
+            }
         } else {
             const auto& d65 = illuminantD65Norm();
             auto recvSens = canonicalDigitalReceiverSens(stock_.material->polarity);
@@ -1917,11 +1998,18 @@ bool StreamSession::prepare(uint32_t width,
             computeDigitalAnchorAndGamma(*stock_.material, unpushedStock ? &(*unpushedStock) : nullptr,
                                          d65, recvSens, cfg.digital_output.callier_blend,
                                          digital_anchor_lh_, digital_gamma_);
+            prepared_digital_k_per_stop_ = std::clamp(digital_gamma_ * 0.30103f, 0.12f, 0.32f);
+        }
+        if (useLabRefV2) {
+            stream_paper_cal_            = {};
+            stream_paper_cal_.valid      = true;
+            stream_paper_cal_.sign_dir   = 1.0f;
+            stream_paper_cal_.k_per_stop = prepared_digital_k_per_stop_;
         }
         prepared_digital_style_  = cfg.digital_output.style;
         prepared_callier_blend_  = cfg.digital_output.callier_blend;
         prepared_receiver_bands_ = cfg.digital_output.receiver_bands_nm;
-        prepared_shadow_toe_     = (cfg.digital_output.style == DigitalReferenceStyle::AutoLevels &&
+        prepared_shadow_toe_     = (!useLabRefV2 && cfg.digital_output.style == DigitalReferenceStyle::AutoLevels &&
                                     stock_.material->polarity == FilmPolarity::Negative)
             ? computeScreenShadowToe(unpushedStock ? &(*unpushedStock) : &stock_)
             : ScreenShadowToeTable{};
@@ -2359,12 +2447,16 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             return res;
         }
     } else if (prepared_medium_ == SessionMediumKind::DigitalOutput) {
+        const bool wantLab = (cfg.print_tone.mode != PrintToneMode::Off) &&
+            (cfg.digital_output.style != DigitalReferenceStyle::CineonLog) &&
+            (stock_.material->polarity == FilmPolarity::Negative);
         if (!nearEq(cfg.digital_output.callier_blend, prepared_callier_blend_) ||
             cfg.digital_output.style != prepared_digital_style_ ||
+            wantLab != prepared_digital_lab_tone_ ||
             !nearEq(cfg.digital_output.receiver_bands_nm[0], prepared_receiver_bands_[0]) ||
             !nearEq(cfg.digital_output.receiver_bands_nm[1], prepared_receiver_bands_[1]) ||
             !nearEq(cfg.digital_output.receiver_bands_nm[2], prepared_receiver_bands_[2])) {
-            res.error = "stream DigitalOutput callier_blend, digital style, or receiver bands changed without re-preparing";
+            res.error = "stream DigitalOutput callier_blend, digital style, print_tone_mode, or receiver bands changed without re-preparing";
             return res;
         }
     } else if (prepared_medium_ == SessionMediumKind::TransmissionPrint) {
@@ -2691,11 +2783,16 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
                     0.7152f * stock_.material->nominal_midgrey_d[1] +
                     0.0722f * stock_.material->nominal_midgrey_d[2]))
                 : 0.0f;
+            const bool labToneOn = activeToneState.valid && activeToneState.is_digital_ref_lab &&
+                ((activeToneState.tone.flags_and_pad[0] & 1u) != 0u) &&
+                (effStyleCode != 4u) && (stock_.material->polarity == FilmPolarity::Negative);
             for (int c = 0; c < 3; ++c) {
                 dg.d_max[c]            = stock_.material->nominal_dmax[c];
                 dg.anchor_log_h[c]     = digital_anchor_lh_[c] - midSilverAdj * silver_attn_[c];
                 dg.silver_recv_attn[c] = silver_attn_[c];
-                if (!activeDigitalRefStyle) {
+                if (labToneOn) {
+                    dg.balance_and_grade[c] = cfg.digital_output.cmy_balance_stops[c] * 0.30f;
+                } else if (!activeDigitalRefStyle) {
                     dg.balance_and_grade[c] = cfg.digital_output.cmy_balance_stops[c];
                 } else {
                     const float extAuto = cfg.digital_output.has_external_auto_shift
@@ -2706,7 +2803,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             }
             dg.d_max[3]             = is_mono_ ? 1.0f : 0.0f;
             dg.anchor_log_h[3]      = digital_gamma_;
-            dg.balance_and_grade[3] = (!activeDigitalRefStyle)
+            dg.balance_and_grade[3] = (!activeDigitalRefStyle && !labToneOn)
                 ? (cfg.digital_output.exposure_ev + activeEvOffset)
                 : cfg.digital_output.exposure_ev;
             float effGrade = cfg.digital_output.paper_grade;
@@ -2724,9 +2821,29 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             dg.hdr_and_gh[2]        = missGrainVar.luma_corr_share;
             dg.hdr_and_gh[3]        = static_cast<float>(effStyleCode);
             if (!is_mono_) {
-                dg.color_mat_row0[0] =  0.7538330f; dg.color_mat_row0[1] = 0.1985974f; dg.color_mat_row0[2] = 0.0475696f;
-                dg.color_mat_row1[0] =  0.0457438f; dg.color_mat_row1[1] = 0.9417772f; dg.color_mat_row1[2] = 0.0124789f;
-                dg.color_mat_row2[0] = -0.0012103f; dg.color_mat_row2[1] = 0.0176017f; dg.color_mat_row2[2] = 0.9836086f;
+                if (labToneOn) {
+                    dg.color_mat_row0[0] =  0.8040695f; dg.color_mat_row0[1] =  0.1680516f; dg.color_mat_row0[2] =  0.0278789f;
+                    dg.color_mat_row1[0] =  0.0764922f; dg.color_mat_row1[1] =  0.9487413f; dg.color_mat_row1[2] = -0.0252335f;
+                    dg.color_mat_row2[0] = -0.0204270f; dg.color_mat_row2[1] = -0.0313543f; dg.color_mat_row2[2] =  1.0517813f;
+                } else {
+                    dg.color_mat_row0[0] =  0.7538330f; dg.color_mat_row0[1] = 0.1985974f; dg.color_mat_row0[2] = 0.0475696f;
+                    dg.color_mat_row1[0] =  0.0457438f; dg.color_mat_row1[1] = 0.9417772f; dg.color_mat_row1[2] = 0.0124789f;
+                    dg.color_mat_row2[0] = -0.0012103f; dg.color_mat_row2[1] = 0.0176017f; dg.color_mat_row2[2] = 0.9836086f;
+                }
+            }
+            if (labToneOn) {
+                dg.tone = activeToneState.tone;
+                const float grade05 = (rawStyleCode == 0u)
+                    ? std::clamp(cfg.digital_output.paper_grade * 2.0f, 0.0f, 5.0f)
+                    : std::clamp(cfg.digital_output.paper_grade, 0.0f, 5.0f);
+                dg.crossover_params[0] = activeToneState.crossover_slope_r;
+                dg.crossover_params[1] = activeToneState.crossover_slope_b;
+                dg.crossover_params[2] = activeToneState.crossover_pivot_g;
+                dg.crossover_params[3] = is_mono_ ? 0.0f : 1.0f;
+                dg.crossover_shift[0]  = activeToneState.crossover_shift_r;
+                dg.crossover_shift[1]  = activeToneState.crossover_shift_b;
+                dg.crossover_shift[2]  = std::clamp(activeToneState.digital_k_per_stop, 0.08f, 0.45f);
+                dg.crossover_shift[3]  = 1.18f * std::exp(0.18f * (grade05 - 2.0f));
             }
             dg.color_mat_row0[3] = std::clamp(cfg.digital_output.shadow_detail, 0.0f, 1.0f);
             dg.color_mat_row1[3] = std::clamp(cfg.digital_output.highlight_detail, 0.0f, 1.0f);
@@ -2874,7 +2991,8 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
 
     const bool isPrintToneMedium =
         (prepared_medium_ == SessionMediumKind::TransmissionPrint ||
-         prepared_medium_ == SessionMediumKind::ReflectionPaperColor);
+         prepared_medium_ == SessionMediumKind::ReflectionPaperColor ||
+         (prepared_medium_ == SessionMediumKind::DigitalOutput && prepared_digital_lab_tone_));
     const bool wantsPrintTone = isPrintToneMedium &&
         (cfg.print_tone.mode != PrintToneMode::Off) && stream_paper_cal_.valid;
     const bool wantsLivePrintMeter = wantsPrintTone &&
@@ -2882,6 +3000,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     const bool effectiveApplyEmaAuto = cfg.apply_ema_auto_exposure && !wantsPrintTone;
 
     const bool wantsDigitalAutoLevels =
+        !wantsPrintTone &&
         (prepared_medium_ == SessionMediumKind::DigitalOutput &&
          cfg.digital_output.style == DigitalReferenceStyle::AutoLevels &&
          !cfg.digital_output.has_external_auto_shift);
@@ -2934,7 +3053,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
                 (cfg.transmission_print.printer_lights_rgb[1] - refG) * 0.025f - lumaLight,
                 (cfg.transmission_print.printer_lights_rgb[2] - refB) * 0.025f - lumaLight
             };
-        } else if (!prepared_printer_profile_) {
+        } else if (prepared_medium_ == SessionMediumKind::ReflectionPaperColor && !prepared_printer_profile_) {
             const float c0 = -cfg.paper_color.dichroic_cmy[0] * 0.003f;
             const float c1 = -cfg.paper_color.dichroic_cmy[1] * 0.003f;
             const float c2 = -cfg.paper_color.dichroic_cmy[2] * 0.003f;
@@ -3189,10 +3308,22 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
                                                    nCellsPlus1 * sizeof(Float4)))) {
             return {};
         }
+        const float smoothAlpha = cfg.enable_temporal_stats ? std::clamp(cfg.ema_alpha, 0.02f, 1.0f) : 1.0f;
+        if (prepared_medium_ == SessionMediumKind::DigitalOutput && prepared_digital_lab_tone_) {
+            auto rawMetrics = PrintToneSolver::extractDigitalRefMetricsFromGrid(
+                std::span<const Float4>(meter_grid_scratch_.data(), nCellsPlus1),
+                meterGridW, meterGridH, digital_anchor_lh_, prepared_digital_k_per_stop_,
+                false, is_mono_, cfg.print_tone.explicit_meter_rect,
+                0.0f, 0.0f);
+            auto smoothMetrics = tone_smoother_.update(rawMetrics, smoothAlpha);
+            return PrintToneSolver::solveDigitalReferenceTone(
+                smoothMetrics, prepared_digital_k_per_stop_, cfg.print_tone,
+                cfg.digital_output.shadow_detail, cfg.digital_output.highlight_detail,
+                false, is_mono_);
+        }
         auto rawMetrics = PrintToneSolver::extractMetricsFromGrid(
             std::span<const Float4>(meter_grid_scratch_.data(), nCellsPlus1),
-            meterGridW, meterGridH, stream_paper_cal_, false);
-        const float smoothAlpha = cfg.enable_temporal_stats ? std::clamp(cfg.ema_alpha, 0.02f, 1.0f) : 1.0f;
+            meterGridW, meterGridH, stream_paper_cal_, false, cfg.print_tone.explicit_meter_rect);
         auto smoothMetrics = tone_smoother_.update(rawMetrics, smoothAlpha);
 
         // Timing Authority (Blocker 3): solver owns base exposure; user trim arrives via cfg.print_tone.user_trim_ev.

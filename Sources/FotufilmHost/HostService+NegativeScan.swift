@@ -316,7 +316,34 @@ extension HostService {
         // instead, whatever the frame is cropped to.
         let image = prepared.image
         var framing = prepared.request.edit.snapped(width: image.width, height: image.height)
-        if let area = negative?.pictureArea { framing.crop = area }
+        if let area = negative?.pictureArea {
+            framing.crop = area
+            // Project the picked picture area into normalized [x, y, w, h] coordinates of the
+            // active output crop so Vogel PrintMeterGrid excludes borders automatically.
+            let cropPts = prepared.geometry.crop
+            if cropPts.count == 4, area.count == 4 {
+                let cx0 = cropPts.map { $0[0] }.min() ?? 0
+                let cx1 = cropPts.map { $0[0] }.max() ?? 1
+                let cy0 = cropPts.map { $0[1] }.min() ?? 0
+                let cy1 = cropPts.map { $0[1] }.max() ?? 1
+                let cw = cx1 - cx0, ch = cy1 - cy0
+                if cw > 1e-4, ch > 1e-4 {
+                    let ax0 = area.map { $0[0] }.min() ?? 0
+                    let ax1 = area.map { $0[0] }.max() ?? 1
+                    let ay0 = area.map { $0[1] }.min() ?? 0
+                    let ay1 = area.map { $0[1] }.max() ?? 1
+                    let ix0 = max(cx0, ax0), ix1 = min(cx1, ax1)
+                    let iy0 = max(cy0, ay0), iy1 = min(cy1, ay1)
+                    let nx = Float(min(max((ix0 - cx0) / cw, 0), 1))
+                    let ny = Float(min(max((iy0 - cy0) / ch, 0), 1))
+                    let nw = Float(min(max((ix1 - ix0) / cw, 0), 1))
+                    let nh = Float(min(max((iy1 - iy0) / ch, 0), 1))
+                    if nw >= 0.04, nh >= 0.04 {
+                        prepared.edit.pictureAreaInCrop = SIMD4<Float>(nx, ny, nw, nh)
+                    }
+                }
+            }
+        }
         let key = "\(framing)|\(border)|\(light ?? "")"
         let preview = {
             let sizes = framing.sizes(width: image.width, height: image.height, maxEdge: nil)

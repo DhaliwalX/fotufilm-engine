@@ -68,7 +68,7 @@ class EditorViewer extends StatelessWidget {
                 StatusPill(
                   text: editor.printTiming.status!,
                   onCancel:
-                      editor.printTiming.pickingBalance ? editor.printTiming.cancel : null,
+                      editor.printTiming.activeTool ? editor.printTiming.cancel : null,
                 ),
               if (editor.error != null)
                 ErrorBanner(
@@ -136,7 +136,7 @@ class _PhotoCanvasState extends State<PhotoCanvas> {
     if (editor.framing ||
         editor.selective.sampling ||
         editor.negatives.sampling ||
-        editor.printTiming.pickingBalance) {
+        editor.printTiming.activeTool) {
       return;
     }
     if (editor.engineCompare) {
@@ -226,7 +226,7 @@ class _PhotoCanvasState extends State<PhotoCanvas> {
       editor.framing ||
       editor.selective.sampling ||
       editor.negatives.sampling ||
-      editor.printTiming.pickingBalance;
+      editor.printTiming.activeTool;
 
   @override
   Widget build(BuildContext context) {

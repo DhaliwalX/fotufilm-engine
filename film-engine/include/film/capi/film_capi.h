@@ -154,6 +154,13 @@ typedef struct ff_print_tone_state {
     float    scene_key_stops;
     float    scene_p01_stops;
     float    scene_p995_stops;
+    float    crossover_slope_r;
+    float    crossover_slope_b;
+    float    crossover_pivot_g;
+    float    crossover_shift_r;
+    float    crossover_shift_b;
+    float    digital_k_per_stop;
+    uint32_t is_digital_ref_lab;
 } ff_print_tone_state_t;
 
 typedef struct ff_roi_rect {
@@ -385,6 +392,9 @@ typedef struct ff_graph_desc {
 
     int32_t               use_supplied_tone_state;      /* Non-zero => reuse supplied_tone_state (preview->export/tiled) */
     ff_print_tone_state_t supplied_tone_state;
+    int32_t               meter_rect_explicit;          /* Non-zero => user-selected meter region (0% inset, no sky heuristic) */
+    float                 auto_crossover_slope_strength;/* [0..1] neutral-weighted R/B slope crossover removal (scans) */
+    float                 auto_crossover_cast_strength; /* [0..1] neutral-weighted asymmetric cast stabilization (scans) */
 } ff_graph_desc_t;
 
 typedef struct ff_still_render_result {
@@ -538,6 +548,9 @@ typedef struct ff_stream_desc {
 
     int32_t               use_supplied_tone_state;
     ff_print_tone_state_t supplied_tone_state;
+    int32_t               meter_rect_explicit;
+    float                 auto_crossover_slope_strength;
+    float                 auto_crossover_cast_strength;
 } ff_stream_desc_t;
 
 typedef struct ff_stream_frame_result {

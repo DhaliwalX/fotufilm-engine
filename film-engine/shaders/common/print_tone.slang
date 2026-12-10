@@ -51,7 +51,7 @@ float3 shapePrintLogExposureCurve(float3 logH, PrintToneParams tp, bool applyShi
         kOut = hiKneeK + hiRoomK * stableGenPower(t, effPower);
     } else if (k1 < kMid) {
         float shSpanK  = max(tp.sh_curve.y, 0.10f);
-        float shSlopeG = clamp(tp.sh_curve.z, 1.0f, 1.65f);
+        float shSlopeG = clamp(tp.sh_curve.z, 1.0f, 1.90f);
         float shOpen   = clamp(tp.sh_curve.x, 0.0f, 0.22f);
         float shBlackK = tp.sh_curve.w;
         float shFloorK = tp.sh_guard_dodge.x;

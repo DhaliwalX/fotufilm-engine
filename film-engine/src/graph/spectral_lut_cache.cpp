@@ -1691,14 +1691,14 @@ GpuTextureHandle SpectralLUTCache::getOrBuildGamutHullTexture(uint32_t limit_gam
     const uint32_t loQ = static_cast<uint32_t>(std::lround(lo * 10000.0f));
     const uint32_t hiQ = static_cast<uint32_t>(std::lround(hi * 10000.0f));
 
-    uint64_t key = 0x6A407B0000000000ull;
+    uint64_t key = 0x6A407B0100000000ull;
     key = hashPod(gMode, key);
     key = hashPod(loQ, key);
     key = hashPod(hiQ, key);
     if (auto hit = lookupLru(key); hit.valid()) return hit;
 
     constexpr int kW = 256; // Hue bins [0..2pi)
-    constexpr int kH = 64;  // Lightness bins [0..1]
+    constexpr int kH = 128; // Non-uniform lightness bins L = (y / (kH - 1))^1.5 (high shadow precision!)
 
     auto oklabToTargetRGB = [gMode](double L, double a, double b) noexcept -> std::array<double, 3> {
         const double l_ = L + 0.3963377774 * a + 0.2158037573 * b;
@@ -1750,7 +1750,8 @@ GpuTextureHandle SpectralLUTCache::getOrBuildGamutHullTexture(uint32_t limit_gam
         double bestL = 0.6;
 
         for (int y = 0; y < kH; ++y) {
-            const double L = static_cast<double>(y) / static_cast<double>(kH - 1);
+            const double v = static_cast<double>(y) / static_cast<double>(kH - 1);
+            const double L = std::pow(v, 1.5);
             if (!insideBox(oklabToTargetRGB(L, 0.0, 0.0))) {
                 rawC[y * kW + x] = 0.0f;
                 continue;
@@ -1811,9 +1812,9 @@ GpuTextureHandle SpectralLUTCache::getOrBuildGamutHullTexture(uint32_t limit_gam
     td.dim    = TextureDim::Tex2D;
     td.format = PixelFormat::RGBA32Float;
     td.usage  = TextureUsage::Sampled | TextureUsage::CopyDst;
-    td.debug_label = (gMode == 0u) ? "GamutHullSRGB_256x64"
-                   : (gMode == 1u) ? "GamutHullP3_256x64"
-                                   : "GamutHullRec2020_256x64";
+    td.debug_label = (gMode == 0u) ? "GamutHullSRGB_256x128"
+                   : (gMode == 1u) ? "GamutHullP3_256x128"
+                                   : "GamutHullRec2020_256x128";
     auto tex = device_.createTexture(td);
     if (!tex.valid()) return {};
 

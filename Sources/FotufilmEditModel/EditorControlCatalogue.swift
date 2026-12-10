@@ -2618,6 +2618,14 @@ public extension EngineOptionCoverage {
             "Vogel GPU user visual print brightness trim applied after Stage 1 auto-timing"),
         "meterRectPx": .derived(
             "Vogel GPU full-frame print metering rectangle excluding scan borders or frames"),
+        "meterRegion": .derived(
+            "Normalized user-selected or picture-area print metering rectangle [x, y, w, h] in 0...1"),
+        "meterRectExplicit": .derived(
+            "Whether the print metering rectangle was explicitly chosen by the user"),
+        "autoCrossoverSlopeStrength": .derived(
+            "Vogel GPU Lab-Grade Digital Reference v2 auto-crossover slope strength derived from negative balance authority"),
+        "autoCrossoverCastStrength": .derived(
+            "Vogel GPU Lab-Grade Digital Reference v2 auto-crossover residual cast pull derived from negative balance authority"),
         "deliveryIntent": .derived(
             "Vogel GPU Stage 2 display delivery intent (Legacy, SDRBounded, or HDR) set by the host/export target"),
         "deliveryLimitGamut": .derived(

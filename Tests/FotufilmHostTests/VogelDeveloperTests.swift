@@ -2,6 +2,7 @@ import Foundation
 import XCTest
 @testable import FotufilmHost
 import FotufilmCore
+import FotufilmEditModel
 
 final class VogelDeveloperTests: XCTestCase {
     #if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
@@ -942,6 +943,72 @@ final class VogelDeveloperTests: XCTestCase {
                              "W8: PrintFinish highlights should visibly lift highlight pixel")
         XCTAssertGreaterThan(abs(scanGained[hiIdx] - scanNeutral[hiIdx]) + abs(scanGained[hiIdx + 2] - scanNeutral[hiIdx + 2]), 0.02,
                              "W8: Negative scan print must apply calibration.gains")
+    }
+
+    func testVogelDigitalRefV2DefaultAndUserMeterRegionEndToEnd() throws {
+        let engine = try HostEngine()
+        try engine.setRenderEngine("vogel")
+        guard engine.stock("gold200") != nil else {
+            throw XCTSkip("gold200 stock unavailable")
+        }
+
+        // Synthetic backlit scene: bright HDR sky top half, dark warm face patch center, dark shadow bottom
+        let w = 160, h = 120
+        var scene = [Float](repeating: 1, count: w * h * 4)
+        for y in 0..<h {
+            for x in 0..<w {
+                let i = (y * w + x) * 4
+                if x >= 64 && x < 96 && y >= 56 && y < 80 {
+                    scene[i] = 0.075; scene[i + 1] = 0.042; scene[i + 2] = 0.024
+                } else if y < h / 2 {
+                    scene[i] = 6.0; scene[i + 1] = 6.5; scene[i + 2] = 7.5
+                } else {
+                    let t = 0.008 + 0.035 * Float(x) / Float(w)
+                    scene[i] = t; scene[i + 1] = t; scene[i + 2] = t
+                }
+            }
+        }
+
+        func renderEdit(_ meterRegion: [Double]?) throws -> [UInt8] {
+            var editDict: [String: Any] = ["stock": "gold200"]
+            if let meterRegion { editDict["meterRegion"] = meterRegion }
+            let req: [String: Any] = [
+                "edit": editDict,
+                "profileRequest": ["medium": "screen"],
+            ]
+            let decoded = try JSONDecoder().decode(
+                WebNativeEdit.self, from: JSONSerialization.data(withJSONObject: req))
+            var rgba = [UInt8](repeating: 0, count: w * h * 4)
+            try rgba.withUnsafeMutableBytes { buf in
+                let target = HostEngine.Target(
+                    maxEdge: max(w, h), format: .rgba8DisplayP3,
+                    pixels: buf.baseAddress!, rowBytes: w * 4, capacity: buf.count)
+                try engine.develop(scene, width: w, height: h, contentHeadroom: 1,
+                                   edit: decoded, engineOverride: .vogel, into: target)
+            }
+            return rgba
+        }
+
+        let pxFull = try renderEdit(nil)
+        let pxSpot = try renderEdit([0.40, 0.4667, 0.20, 0.20])
+
+        func faceMean(_ buf: [UInt8]) -> (Double, Double, Double) {
+            var r = 0.0, g = 0.0, b = 0.0, n = 0.0
+            for y in 60..<76 {
+                for x in 68..<92 {
+                    let i = (y * w + x) * 4
+                    r += Double(buf[i]); g += Double(buf[i + 1]); b += Double(buf[i + 2]); n += 1
+                }
+            }
+            return (r / n, g / n, b / n)
+        }
+        let mFull = faceMean(pxFull)
+        let mSpot = faceMean(pxSpot)
+        XCTAssertGreaterThan(mSpot.1, mFull.1 + 20.0,
+                             "User-selected meterRegion on backlit subject must visibly lift subject exposure")
+        XCTAssertGreaterThan(mSpot.0, mSpot.1 + 10.0,
+                             "Spot meterRegion must preserve warm skin colour via dual-grid protection")
+        XCTAssertGreaterThan(mSpot.1, mSpot.2 + 6.0)
     }
     #endif
 }

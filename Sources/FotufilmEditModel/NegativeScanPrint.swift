@@ -214,7 +214,11 @@ public enum NegativeScanPrint {
                 options.printUserTrimEV += edit.exposureEV
             }
         } else if paper == .screen || paper == .labScan {
-            options.screenExposureEV += edit.exposureEV
+            if paper == .screen && options.printToneMode != .off {
+                options.printUserTrimEV += edit.exposureEV
+            } else {
+                options.screenExposureEV += edit.exposureEV
+            }
             let cmy = SpectralRuntime.screenCMY(
                 forWhiteBalanceGains: balance, stock: stock, paper: paper,
                 digitalReference: options.digitalReference, screenGrade: options.screenGrade)

@@ -20,7 +20,7 @@ static const uint kDeliveryFlagOklabCeiling = 1u << 1u;
 static const uint kDeliveryFlagBlackFloor   = 1u << 2u;
 
 static const int  kGamutHullWidthH = 256;
-static const int  kGamutHullHeightL = 64;
+static const int  kGamutHullHeightL = 128;
 
 struct DisplayParams {
     uint  gamut_mode;      // Container gamut: 0 = sRGB, 1 = DisplayP3, 2 = Rec2020
@@ -124,14 +124,15 @@ float3 oklabToDisplayP3(float3 lab)
     );
 }
 
-// 4-texel manual bilinear lookup into 256 (H) x 64 (L) min-filtered first-exit hull table.
+// 4-texel manual bilinear lookup into 256 (H) x 128 (non-uniform L = v^1.5) min-filtered first-exit hull table.
 // Returns float2(C_max(L, h), L_cusp(h)).
 float2 sampleGamutHull(Texture2D<float4> hullTex, float L, float hUnit)
 {
-    float fl = clamp(L, 0.0f, 1.0f) * float(kGamutHullHeightL - 1);
+    float v = pow(clamp(L, 0.0f, 1.0f), 2.0f / 3.0f);
+    float fl = v * float(kGamutHullHeightL - 1);
     int y0 = min(kGamutHullHeightL - 2, max(0, int(floor(fl))));
     int y1 = y0 + 1;
-    float tl = fl - float(y0);
+    float tl = clamp(fl - float(y0), 0.0f, 1.0f);
 
     float fh = frac(hUnit) * float(kGamutHullWidthH);
     int x0 = int(floor(fh)) & (kGamutHullWidthH - 1);

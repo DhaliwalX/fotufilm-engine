@@ -356,7 +356,12 @@ final class VogelMetalDeveloper: HostDeveloper {
         let isSDRBounded = (deliveryIntent == UInt32(FF_DELIVERY_SDR_BOUNDED.rawValue))
         let displayShoulderKnee: Float = (encode && !isSDRBounded && paper.supportsHDRDelivery(for: stock))
             ? FilmSDRDelivery.transparencyShoulderKnee : 0.0
-        let printToneMode: UInt32 = (!isCineonLog && (medium == FF_MEDIUM_TRANSMISSION_PRINT || medium == FF_MEDIUM_REFLECTION_PAPER_COLOR))
+        let printToneEligible = !isCineonLog && (
+            medium == FF_MEDIUM_TRANSMISSION_PRINT
+            || medium == FF_MEDIUM_REFLECTION_PAPER_COLOR
+            || (medium == FF_MEDIUM_DIGITAL_OUTPUT && !stock.isReversal && !stock.isReflectionPrint)
+        )
+        let printToneMode: UInt32 = printToneEligible
             ? options.printToneMode.rawValue : UInt32(FF_PRINT_TONE_OFF.rawValue)
         let printToneMidtoneBias: Float = min(max(Self.finite(options.printToneMidtoneBiasEV), -2.0), 2.0)
         let printToneShoulderProtect: Float = min(max(Self.finite(options.printToneShoulderProtect, fallback: 1.0), 0.0), 1.0)
@@ -366,16 +371,17 @@ final class VogelMetalDeveloper: HostDeveloper {
         // explicit user trim (printUserTrimEV + manual screenExposureEV slider).
         let isPrintToneActive = (printToneMode != UInt32(FF_PRINT_TONE_OFF.rawValue))
         let printUserTrimEV: Float = min(max(Self.finite(options.printUserTrimEV) + (isPrintToneActive ? safeScreenEV : 0.0), -4.0), 4.0)
-        let meterRectPx: (Float, Float, Float, Float) = (
-            Self.finite(options.meterRectPx.x), Self.finite(options.meterRectPx.y),
-            Self.finite(options.meterRectPx.z), Self.finite(options.meterRectPx.w)
-        )
+        let (meterRectPx, meterRectExplicit) = Self.resolvedMeterRectPx(
+            options: options, width: width, height: height)
+        let autoCrossoverSlopeStrength: Float = min(max(Self.finite(options.autoCrossoverSlopeStrength), 0.0), 1.0)
+        let autoCrossoverCastStrength: Float = min(max(Self.finite(options.autoCrossoverCastStrength), 0.0), 1.0)
 
         var digitalAutoShift: (Float, Float, Float) = (0.0, 0.0, 0.0)
         var digitalHasExternalAuto: Int32 = 0
 
         let wantsLabScanMeter = (paper == .labScan && !stock.isReversal && !stock.isReflectionPrint)
         let wantsAutoLevelsMeter = (paper == .screen && options.digitalReference == .autoLevels
+                                    && !isPrintToneActive
                                     && !stock.isReversal && !stock.isReflectionPrint)
         if wantsLabScanMeter || wantsAutoLevelsMeter {
             var measuredScene: AutoAdjustment.SceneStops? = nil
@@ -615,10 +621,13 @@ final class VogelMetalDeveloper: HostDeveloper {
             sdesc.print_tone_bpc_mode = printToneBpcMode
             sdesc.print_user_trim_ev = printUserTrimEV
             sdesc.meter_rect_px = meterRectPx
+            sdesc.meter_rect_explicit = meterRectExplicit
+            sdesc.auto_crossover_slope_strength = autoCrossoverSlopeStrength
+            sdesc.auto_crossover_cast_strength = autoCrossoverCastStrength
             sdesc.delivery_intent = deliveryIntent
             sdesc.delivery_limit_gamut = deliveryLimitGamut
 
-            let prepKey = "\(stockID)|\(medium.rawValue)|\(printOrPaperID ?? "")|\(safeDevEV)|\(transfer.rawValue)|\(digitalStyle)|\(callierBlend)|\(enlargerKelvin)|\(printViewingKelvin)|\(negViewingMode)|\(effCurveShift.0),\(effCurveShift.1),\(effCurveShift.2)|\(curveFog.0),\(curveFog.1),\(curveFog.2)|\(safePrintCorrection)|\(printerEnabled),\(printerMagenta),\(printerYellow)|\(paperUseSubstrate),\(viewingFlare)|\(labScanLook),\(labScanScale.0),\(labScanScale.1),\(labScanScale.2)|\(receiverBandsNm.0),\(receiverBandsNm.1),\(receiverBandsNm.2)|\(deliveryIntent),\(deliveryLimitGamut)"
+            let prepKey = "\(stockID)|\(medium.rawValue)|\(printOrPaperID ?? "")|\(safeDevEV)|\(transfer.rawValue)|\(digitalStyle)|\(callierBlend)|\(enlargerKelvin)|\(printViewingKelvin)|\(negViewingMode)|\(effCurveShift.0),\(effCurveShift.1),\(effCurveShift.2)|\(curveFog.0),\(curveFog.1),\(curveFog.2)|\(safePrintCorrection)|\(printerEnabled),\(printerMagenta),\(printerYellow)|\(paperUseSubstrate),\(viewingFlare)|\(labScanLook),\(labScanScale.0),\(labScanScale.1),\(labScanScale.2)|\(receiverBandsNm.0),\(receiverBandsNm.1),\(receiverBandsNm.2)|\(printToneMode),\(deliveryIntent),\(deliveryLimitGamut)"
             var streamRes = ff_stream_frame_result_t()
             let renderStatus: ff_status_t = stockID.withCString { stockCStr in
                 withOptionalCString(printOrPaperID) { printCStr in
@@ -752,6 +761,9 @@ final class VogelMetalDeveloper: HostDeveloper {
             gdesc.print_tone_bpc_mode = printToneBpcMode
             gdesc.print_user_trim_ev = printUserTrimEV
             gdesc.meter_rect_px = meterRectPx
+            gdesc.meter_rect_explicit = meterRectExplicit
+            gdesc.auto_crossover_slope_strength = autoCrossoverSlopeStrength
+            gdesc.auto_crossover_cast_strength = autoCrossoverCastStrength
             gdesc.delivery_intent = deliveryIntent
             gdesc.delivery_limit_gamut = deliveryLimitGamut
             gdesc.lens_veiling_glare = totalVeilingGlare
@@ -1111,6 +1123,13 @@ final class VogelMetalDeveloper: HostDeveloper {
             ? max(0.25, Self.finite(options.screenGrade, fallback: 2.0) / 2.0)
             : min(max(Self.finite(options.screenGrade, fallback: 2.0), 0.0), 5.0)
 
+        let scanPrintToneEligible = !isCineonLog && (
+            medium == FF_MEDIUM_TRANSMISSION_PRINT
+            || medium == FF_MEDIUM_REFLECTION_PAPER_COLOR
+            || (medium == FF_MEDIUM_DIGITAL_OUTPUT && !stock.isReversal && !stock.isReflectionPrint)
+        )
+        let scanPrintToneActive = scanPrintToneEligible && (options.printToneMode != .off)
+
         if paper == .screen && !stock.isReversal && !stock.isReflectionPrint {
             if stock.isMonochrome {
                 let dMin = stock.curves.map(\.dMin).reduce(0, +) / Float(max(stock.curves.count, 1))
@@ -1123,7 +1142,7 @@ final class VogelMetalDeveloper: HostDeveloper {
                     gdesc.receiver_bands_nm = (clampedBands.red, clampedBands.green, clampedBands.blue)
                 }
             }
-            if options.digitalReference == .autoLevels {
+            if options.digitalReference == .autoLevels && !scanPrintToneActive {
                 let lv = DigitalReferenceStyle.autoLevels.receiverLevels(
                     for: stock,
                     sceneHighlightStops: options.sceneHighlightStops,
@@ -1138,7 +1157,7 @@ final class VogelMetalDeveloper: HostDeveloper {
         gdesc.display_transfer = FF_TRANSFER_LINEAR
         gdesc.delivery_intent = isCineonLog ? UInt32(FF_DELIVERY_LEGACY.rawValue) : options.deliveryIntent.rawValue
         gdesc.delivery_limit_gamut = options.deliveryLimitGamut.rawValue
-        if !isCineonLog && (medium == FF_MEDIUM_TRANSMISSION_PRINT || medium == FF_MEDIUM_REFLECTION_PAPER_COLOR) {
+        if scanPrintToneEligible {
             gdesc.print_tone_mode = options.printToneMode.rawValue
             if options.printToneMode != .off {
                 gdesc.print_exposure_ev = 0.0
@@ -1148,10 +1167,12 @@ final class VogelMetalDeveloper: HostDeveloper {
             gdesc.print_tone_shadow_open = min(max(Self.finite(options.printToneShadowOpen, fallback: 1.0), 0.0), 1.0)
             gdesc.print_tone_bpc_mode = options.printToneBPCMode.rawValue
             gdesc.print_user_trim_ev = min(max(Self.finite(options.printUserTrimEV) + (options.printToneMode != .off ? safeScreenEV : 0.0), -4.0), 4.0)
-            gdesc.meter_rect_px = (
-                Self.finite(options.meterRectPx.x), Self.finite(options.meterRectPx.y),
-                Self.finite(options.meterRectPx.z), Self.finite(options.meterRectPx.w)
-            )
+            let (scanMeterPx, scanMeterExplicit) = Self.resolvedMeterRectPx(
+                options: options, width: width, height: height)
+            gdesc.meter_rect_px = scanMeterPx
+            gdesc.meter_rect_explicit = scanMeterExplicit
+            gdesc.auto_crossover_slope_strength = min(max(Self.finite(options.autoCrossoverSlopeStrength), 0.0), 1.0)
+            gdesc.auto_crossover_cast_strength = min(max(Self.finite(options.autoCrossoverCastStrength), 0.0), 1.0)
         } else {
             gdesc.print_tone_bpc_mode = options.printToneBPCMode.rawValue
         }
@@ -1887,6 +1908,41 @@ final class VogelMetalDeveloper: HostDeveloper {
             }
         }
         return nil
+    }
+
+    /// Resolves `options.meterRegion` (normalized `[x, y, w, h]` inside the framed picture, excluding
+    /// any `unexposedEdge` border margins) or falls back to explicit pixel `options.meterRectPx`.
+    private static func resolvedMeterRectPx(options: FotufilmEngine.Options,
+                                            width: Int,
+                                            height: Int)
+        -> ((Float, Float, Float, Float), Int32)
+    {
+        if let r = options.meterRegion,
+           r.x.isFinite, r.y.isFinite, r.z.isFinite, r.w.isFinite,
+           r.z >= 0.01, r.w >= 0.01 {
+            let mLeft = options.unexposedEdge?.margins.left ?? 0
+            let mRight = options.unexposedEdge?.margins.right ?? 0
+            let mTop = options.unexposedEdge?.margins.top ?? 0
+            let mBottom = options.unexposedEdge?.margins.bottom ?? 0
+            let hasInner = (mLeft > 0 || mRight > 0 || mTop > 0 || mBottom > 0)
+                && (mLeft + mRight < width) && (mTop + mBottom < height)
+            let baseX = Float(hasInner ? mLeft : 0)
+            let baseY = Float(hasInner ? mTop : 0)
+            let spanW = Float(max(hasInner ? (width - mLeft - mRight) : width, 1))
+            let spanH = Float(max(hasInner ? (height - mTop - mBottom) : height, 1))
+            let nx = min(max(r.x, 0), 1)
+            let ny = min(max(r.y, 0), 1)
+            let nw = min(max(r.z, 0.01), 1 - nx)
+            let nh = min(max(r.w, 0.01), 1 - ny)
+            return ((baseX + nx * spanW, baseY + ny * spanH, nw * spanW, nh * spanH),
+                    options.meterRectExplicit ? 1 : 0)
+        }
+        let px = (
+            Self.finite(options.meterRectPx.x), Self.finite(options.meterRectPx.y),
+            Self.finite(options.meterRectPx.z), Self.finite(options.meterRectPx.w)
+        )
+        let hasPx = px.2 > 1.0 && px.3 > 1.0
+        return (px, (hasPx && options.meterRectExplicit) ? 1 : 0)
     }
 
     static func locateReflectancePriorPath() -> String? {

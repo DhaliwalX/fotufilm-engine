@@ -211,4 +211,26 @@ void main() {
     expect(editor.printTiming.pickingBalance, isFalse);
     expect(editor.printTiming.status, contains('range limit'));
   });
+
+  test('meter region selection updates edit, clamps bounds, and clears to full frame', () async {
+    final editor = await makeEditor([colourStock], stockID: 'portra400', medium: 'screen');
+    expect(editor.printTiming.canSelectMeterRegion, isTrue);
+    expect(editor.printTiming.meterRegion, isNull);
+
+    editor.printTiming.toggleMeterRegion();
+    expect(editor.printTiming.selectingMeterRegion, isTrue);
+
+    editor.printTiming.setMeterRegion(const Rect.fromLTWH(0.25, 0.30, 0.40, 0.35), grouped: true);
+    editor.printTiming.endMeterRegionEdit();
+    expect(editor.edit['meterRegion'], [0.25, 0.3, 0.4, 0.35]);
+    expect(editor.printTiming.meterRegionSummary, contains('14%'));
+
+    editor.printTiming.finishMeterRegion();
+    expect(editor.printTiming.selectingMeterRegion, isFalse);
+    expect(editor.edit['meterRegion'], [0.25, 0.3, 0.4, 0.35]);
+
+    editor.printTiming.clearMeterRegion();
+    expect(editor.edit['meterRegion'], isNull);
+    expect(editor.printTiming.meterRegion, isNull);
+  });
 }

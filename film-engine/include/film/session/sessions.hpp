@@ -475,6 +475,8 @@ private:
     std::array<float, 3>       silver_attn_{0.0f, 0.0f, 0.0f};
     std::array<float, 3>       digital_anchor_lh_{0.0f, 0.0f, 0.0f};
     float                      digital_gamma_ = 0.65f;
+    bool                       prepared_digital_lab_tone_ = false;
+    float                      prepared_digital_k_per_stop_ = 0.18f;
 
     uint32_t                   frame_index_ = 0;
     bool                       has_ema_ = false;

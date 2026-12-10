@@ -93,6 +93,34 @@ extension WebNativeEdit.Negative {
         return SIMD2(rs, bs)
     }
 
+    /// Lab-Grade Digital Reference v2 auto-crossover strengths (`slope`, `cast`), respecting user
+    /// balance authority:
+    /// - Off for v1 readings (`!readsModel`), monochrome stocks, or `balanceMode == .none`.
+    /// - `slope` is disabled when 2-point `shadowNeutral`, manual `redSlope`/`blueSlope`, or
+    ///   measured roll crossover slopes already govern channel gamma.
+    /// - `cast` is disabled when the user picked an explicit `neutral` or chose `balanceMode == .roll`
+    ///   so manual neutral picks and roll-wide sunset/tungsten color are never overridden.
+    public func digitalRefAutoCrossoverStrengths(for stock: FilmStock) -> (slope: Float, cast: Float) {
+        guard readsModel, !stock.isMonochrome else { return (0, 0) }
+        let mode = balanceMode
+        if mode == .none { return (0, 0) }
+        let strength = resolvedBalanceStrength
+        guard strength > 1e-3 else { return (0, 0) }
+
+        let slopes = resolvedSlopes
+        let hasManualSlope = abs(slopes.x - 1) > 1e-3 || abs(slopes.y - 1) > 1e-3
+        let hasRollSlopes = (mode == .roll && roll?.slopes != nil)
+        let hasShadowPick = (shadowNeutral?.count == 3)
+        let slopeStr: Float = (hasManualSlope || hasShadowPick || hasRollSlopes)
+            ? 0 : min(max(0.75 * strength, 0), 1)
+
+        let hasPickedNeutral = (neutral?.count == 3)
+        let castStr: Float = (hasPickedNeutral || mode == .roll)
+            ? 0 : min(max(0.65 * strength, 0), 1)
+
+        return (slopeStr, castStr)
+    }
+
     /// The resolved density-space opponent-chroma noise reduction in `0…1` (defaults to `0`).
     public var resolvedChromaDenoise: Float {
         guard let v = chromaDenoise, v.isFinite else { return 0 }

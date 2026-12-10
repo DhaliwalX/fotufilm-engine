@@ -1008,7 +1008,8 @@ PrintToneSceneMetrics OpticalPrintPipeline::meterPrintGrid(const DevelopedFilm& 
                                                            const PaperCalibration& cal,
                                                            bool is_scan,
                                                            float opaque_density,
-                                                           const std::array<float, 4>& meter_rect_px)
+                                                           const std::array<float, 4>& meter_rect_px,
+                                                           bool explicit_meter_rect)
 {
     if (!source_film.density_tex.valid() || !source_film.material || !lut_film_to_recv.valid() || !cal.valid) {
         return {};
@@ -1093,7 +1094,7 @@ PrintToneSceneMetrics OpticalPrintPipeline::meterPrintGrid(const DevelopedFilm& 
                                                    nFloats4 * sizeof(Float4)))) {
         return {};
     }
-    return PrintToneSolver::extractMetricsFromGrid(grid, gridW, gridH, cal, is_scan);
+    return PrintToneSolver::extractMetricsFromGrid(grid, gridW, gridH, cal, is_scan, explicit_meter_rect);
 }
 
 PrintToneState OpticalPrintPipeline::solveTransmissionPrintTone(const DevelopedFilm& meter_film,
@@ -1186,7 +1187,8 @@ PrintToneState OpticalPrintPipeline::solveTransmissionPrintTone(const DevelopedF
             : std::array<float, 3>{dR - lumaLightShift, dG - lumaLightShift, dB - lumaLightShift};
 
         metrics = meterPrintGrid(meter_film, lutFilmToRecv, silverAttn, baseShift, cal,
-                                 is_scan, opaque_density, tone_ctrl.meter_rect_px);
+                                 is_scan, opaque_density, tone_ctrl.meter_rect_px,
+                                 tone_ctrl.explicit_meter_rect);
     }
     if (out_metrics) *out_metrics = metrics;
     return PrintToneSolver::solveFromMetrics(metrics, cal, tone_ctrl,
@@ -1317,12 +1319,220 @@ PrintToneState OpticalPrintPipeline::solveReflectionPaperColorTone(const Develop
             baseShift = {c0 - lumaCmy, c1 - lumaCmy, c2 - lumaCmy};
         }
         metrics = meterPrintGrid(meter_film, lutFilmToRecv, silverAttn, baseShift, cal,
-                                 is_scan, opaque_density, tone_ctrl.meter_rect_px);
+                                 is_scan, opaque_density, tone_ctrl.meter_rect_px,
+                                 tone_ctrl.explicit_meter_rect);
     }
     if (out_metrics) *out_metrics = metrics;
     return PrintToneSolver::solveFromMetrics(metrics, cal, tone_ctrl,
                                              cfg.shadow_detail, cfg.highlight_detail,
                                              effSurfaceRefl, true, is_scan);
+}
+
+PrintToneState OpticalPrintPipeline::solveDigitalReferenceTone(const DevelopedFilm& meter_film,
+                                                               const DigitalOutputControls& cfg,
+                                                               const PrintToneControls& tone_ctrl,
+                                                               bool is_scan,
+                                                               float opaque_density,
+                                                               PrintToneSceneMetrics* out_metrics)
+{
+    if (!meter_film.density_tex.valid() || !meter_film.material) return {};
+    const auto& mat = *meter_film.material;
+    if (mat.polarity != FilmPolarity::Negative || cfg.style == DigitalReferenceStyle::CineonLog) {
+        return {};
+    }
+    if (!pso_meter_grid_.valid() && !initPipelines(false)) return {};
+
+    GpuTextureHandle srcTex{meter_film.density_tex.id};
+    TextureDesc td = device_.textureDesc(srcTex);
+    if (td.width < 2u || td.height < 2u) return {};
+    const bool isMono = (mat.layout == DensityLayout::MonoSilver && td.format == PixelFormat::R32Float);
+    if (!isMono && (mat.layout == DensityLayout::MonoSilver || td.format != PixelFormat::RGBA16Uint)) {
+        return {};
+    }
+
+    auto optStock = pack_.resolveFilmStock(mat.id, 0.0f);
+    GpuTextureHandle lutRecv{};
+    SpectralLUTCache::ScopedPin lutPin;
+    std::array<float, 3> anchorLH{0.0f, 0.0f, 0.0f};
+    std::array<float, 3> agAttn{0.0f, 0.0f, 0.0f};
+    float kPerStop = 0.18f;
+
+    if (!isMono) {
+        std::array<Spectrum81, 3> paperSens = isoStatusMWeights();
+        if (auto edge = pack_.resolveReflectionPaper("ektacolor-edge");
+            edge && !edge->components.empty() && edge->components[0].spectral_sensitivities.size() == 3) {
+            paperSens = {
+                edge->components[0].spectral_sensitivities[0],
+                edge->components[0].spectral_sensitivities[1],
+                edge->components[0].spectral_sensitivities[2]
+            };
+        }
+        Spectrum81 eqEnergy{};
+        eqEnergy.fill(1.0f);
+        // Lab-Grade Digital Reference v2 owns its analytical S-curve toe; build clean receiver LUT (applyToe = false).
+        lutRecv = lut_cache_.getOrBuildDigitalReferenceLUT(mat, optStock ? &(*optStock) : nullptr,
+                                                           paperSens, cfg.callier_blend,
+                                                           false, nullptr, cfg.receiver_bands_nm);
+        if (!lutRecv.valid()) return {};
+        lutPin = SpectralLUTCache::ScopedPin(lut_cache_, lutRecv);
+        agAttn = SpectralLUTCache::computeSilverReceiverAttenuation(mat, paperSens, eqEnergy, cfg.callier_blend);
+        anchorLH = {0.0f, 0.0f, 0.0f};
+
+        // Measure exact green receiver delta per 1 scene stop around mid-grey through the active DigitalReference receiver!
+        const bool hasCustomBands = (cfg.receiver_bands_nm[0] > 0.0f || cfg.receiver_bands_nm[1] > 0.0f || cfg.receiver_bands_nm[2] > 0.0f);
+        const auto activeSens = hasCustomBands ? shiftReceiverBands(paperSens, cfg.receiver_bands_nm) : paperSens;
+        if (optStock && !optStock->hd_curves[1].log_h.empty()) {
+            const double q0 = 1.0 + std::clamp(static_cast<double>(cfg.callier_blend), 0.0, 1.0) * (mat.callier_q[0] - 1.0);
+            const double q1 = 1.0 + std::clamp(static_cast<double>(cfg.callier_blend), 0.0, 1.0) * (mat.callier_q[1] - 1.0);
+            const double q2 = 1.0 + std::clamp(static_cast<double>(cfg.callier_blend), 0.0, 1.0) * (mat.callier_q[2] - 1.0);
+            auto evalE = [&](double d0, double d1, double d2) -> std::array<double, 3> {
+                std::array<double, 3> e{0.0, 0.0, 0.0};
+                for (size_t w = 0; w < kSpectralBands; ++w) {
+                    const double D = static_cast<double>(mat.base_mask_spectrum[w])
+                                   + q0 * d0 * static_cast<double>(mat.unit_dyes[0][w])
+                                   + q1 * d1 * static_cast<double>(mat.unit_dyes[1][w])
+                                   + q2 * d2 * static_cast<double>(mat.unit_dyes[2][w]);
+                    const double t = std::exp(-D * kLn10);
+                    e[0] += t * static_cast<double>(activeSens[0][w]);
+                    e[1] += t * static_cast<double>(activeSens[1][w]);
+                    e[2] += t * static_cast<double>(activeSens[2][w]);
+                }
+                return e;
+            };
+            const auto midE = evalE(mat.nominal_midgrey_d[0], mat.nominal_midgrey_d[1], mat.nominal_midgrey_d[2]);
+            DigitalReferenceUnmixer unmix(activeSens);
+            auto readRec = [&](float lh) -> std::array<float, 3> {
+                const auto e = evalE(optStock->hd_curves[0].evaluate(lh),
+                                     optStock->hd_curves[1].evaluate(lh),
+                                     optStock->hd_curves[2].evaluate(lh));
+                return unmix.read({
+                    static_cast<float>(std::log10(std::max(e[0], 1e-12) / std::max(midE[0], 1e-12))),
+                    static_cast<float>(std::log10(std::max(e[1], 1e-12) / std::max(midE[1], 1e-12))),
+                    static_cast<float>(std::log10(std::max(e[2], 1e-12) / std::max(midE[2], 1e-12)))
+                });
+            };
+            const auto rPlus  = readRec( 0.30103f);
+            const auto rMinus = readRec(-0.30103f);
+            kPerStop = std::clamp(0.5f * std::abs(rPlus[1] - rMinus[1]), 0.12f, 0.32f);
+        }
+    } else {
+        auto recvSens = canonicalDigitalReceiverSens(mat.polarity);
+        const auto& lamp = illuminantD65Norm();
+        lutRecv = lut_cache_.getOrBuildFilmToReceiverLUT(mat, recvSens, lamp, {0.0f, 0.0f, 0.0f}, cfg.callier_blend);
+        if (!lutRecv.valid()) return {};
+        lutPin = SpectralLUTCache::ScopedPin(lut_cache_, lutRecv);
+        agAttn = SpectralLUTCache::computeSilverReceiverAttenuation(mat, recvSens, lamp, cfg.callier_blend);
+        float gamma = 0.65f;
+        computeDigitalAnchorAndGamma(mat, optStock ? &(*optStock) : nullptr, lamp, recvSens,
+                                     cfg.callier_blend, anchorLH, gamma);
+        kPerStop = std::clamp(gamma * kLog10Of2, 0.12f, 0.32f);
+    }
+
+    if (tone_ctrl.mode == PrintToneMode::Off) {
+        PrintToneState idle{};
+        idle.digital_k_per_stop = kPerStop;
+        idle.valid = true;
+        return idle;
+    }
+
+    constexpr uint64_t kMaxGridBytes = (64u * 64u + 1u) * sizeof(Float4);
+    if (!meter_grid_buf_.valid()) {
+        meter_grid_buf_ = device_.createBuffer({kMaxGridBytes,
+                                                BufferUsage::Storage | BufferUsage::CopySrc,
+                                                "PrintMeterGrid64"});
+        if (!meter_grid_buf_.valid()) return {};
+    }
+
+    auto dispatchRaw = [&](const std::array<float, 4>& rect,
+                           std::vector<Float4>& outGrid,
+                           uint32_t& outGW,
+                           uint32_t& outGH,
+                           float& outAreaFrac) -> bool {
+        uint32_t rx0 = 0u, ry0 = 0u, rx1 = td.width, ry1 = td.height;
+        if (rect[2] > 1.0f && rect[3] > 1.0f &&
+            std::isfinite(rect[0]) && std::isfinite(rect[1]) &&
+            std::isfinite(rect[2]) && std::isfinite(rect[3])) {
+            rx0 = static_cast<uint32_t>(std::clamp(std::floor(rect[0]), 0.0f, static_cast<float>(td.width - 2u)));
+            ry0 = static_cast<uint32_t>(std::clamp(std::floor(rect[1]), 0.0f, static_cast<float>(td.height - 2u)));
+            rx1 = static_cast<uint32_t>(std::clamp(std::ceil(rect[0] + rect[2]),
+                                                   static_cast<float>(rx0 + 2u), static_cast<float>(td.width)));
+            ry1 = static_cast<uint32_t>(std::clamp(std::ceil(rect[1] + rect[3]),
+                                                   static_cast<float>(ry0 + 2u), static_cast<float>(td.height)));
+        }
+        const uint32_t rw = rx1 - rx0;
+        const uint32_t rh = ry1 - ry0;
+        outAreaFrac = static_cast<float>(static_cast<double>(rw) * static_cast<double>(rh) /
+                                         std::max<double>(static_cast<double>(td.width) * static_cast<double>(td.height), 1.0));
+        if (rw >= rh) {
+            outGW = std::clamp(rw, 2u, 64u);
+            outGH = std::clamp(static_cast<uint32_t>(std::lround(
+                static_cast<double>(outGW) * static_cast<double>(rh) / std::max<double>(rw, 1.0))), 2u, 64u);
+        } else {
+            outGH = std::clamp(rh, 2u, 64u);
+            outGW = std::clamp(static_cast<uint32_t>(std::lround(
+                static_cast<double>(outGH) * static_cast<double>(rw) / std::max<double>(rh, 1.0))), 2u, 64u);
+        }
+
+        PrintMeterGridParamsGPU params{};
+        params.width    = td.width;
+        params.height   = td.height;
+        params.grid_w   = outGW;
+        params.grid_h   = outGH;
+        params.rect_x0  = rx0;
+        params.rect_y0  = ry0;
+        params.rect_x1  = rx1;
+        params.rect_y1  = ry1;
+        params.lut_dim  = 33u;
+        params.is_scan  = is_scan ? 1u : 0u;
+        params.opaque_d = (opaque_density > 1.0f) ? opaque_density : 4.0f;
+        for (int i = 0; i < 3; ++i) {
+            params.src_d_max[i]        = mat.nominal_dmax[i];
+            params.silver_recv_attn[i] = agAttn[i];
+            params.base_logh_shift[i]  = 0.0f; // Meter raw receiver logH BEFORE user CMY/warmth/trim!
+        }
+
+        auto pso = isMono ? pso_meter_grid_mono_ : pso_meter_grid_;
+        const bool ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+            BufferBinding bufs[2] = {
+                BufferBinding::inlineBytes(&params, sizeof(params)),
+                {meter_grid_buf_, 0}
+            };
+            TextureBinding texs[2] = {{srcTex}, {lutRecv}};
+            enc.dispatchCompute(pso, {bufs, texs, {}}, outGW * 8u, outGH * 8u, 1u, 8u, 8u, 1u);
+        });
+        if (!ok) return false;
+        const size_t nFloats4 = static_cast<size_t>(outGW) * static_cast<size_t>(outGH) + 1u;
+        outGrid.resize(nFloats4);
+        return device_.readbackBuffer(meter_grid_buf_,
+                                      std::span<uint8_t>(reinterpret_cast<uint8_t*>(outGrid.data()),
+                                                         nFloats4 * sizeof(Float4)));
+    };
+
+    std::vector<Float4> primaryGrid;
+    uint32_t gw = 0u, gh = 0u;
+    float areaFrac = 1.0f;
+    if (!dispatchRaw(tone_ctrl.meter_rect_px, primaryGrid, gw, gh, areaFrac)) {
+        return {};
+    }
+
+    // For tiny spot meter boxes (<40% of frame), also sample full frame for crossover + global black anchor
+    // so spot metering on a subject's face keeps natural skin color and velvety global blacks!
+    std::vector<Float4> globalGrid;
+    uint32_t ggw = 0u, ggh = 0u;
+    if (tone_ctrl.explicit_meter_rect && areaFrac < 0.40f) {
+        float unusedFrac = 1.0f;
+        (void)dispatchRaw({0.0f, 0.0f, 0.0f, 0.0f}, globalGrid, ggw, ggh, unusedFrac);
+    }
+
+    PrintToneSceneMetrics metrics = PrintToneSolver::extractDigitalRefMetricsFromGrid(
+        primaryGrid, gw, gh, anchorLH, kPerStop, is_scan, isMono,
+        tone_ctrl.explicit_meter_rect,
+        tone_ctrl.auto_crossover_slope_strength,
+        tone_ctrl.auto_crossover_cast_strength,
+        globalGrid, ggw, ggh);
+    if (out_metrics) *out_metrics = metrics;
+    return PrintToneSolver::solveDigitalReferenceTone(
+        metrics, kPerStop, tone_ctrl, cfg.shadow_detail, cfg.highlight_detail, is_scan, isMono);
 }
 
 ViewingBpcParamsGPU OpticalPrintPipeline::resolveDirectViewPaperBpc(const FilmMaterial& paper_mat,

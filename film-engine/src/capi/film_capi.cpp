@@ -157,6 +157,7 @@ void applyV2DisplayAndFinish(const uint32_t delivery_intent,
                              const float print_finish_shadows,
                              const float print_finish_saturation,
                              const float print_finish_vibrance,
+                             const bool is_lab_digital_ref,
                              film::graph::DisplayControls& disp,
                              film::graph::OutputGradeControls& grade) noexcept
 {
@@ -171,12 +172,17 @@ void applyV2DisplayAndFinish(const uint32_t delivery_intent,
         case FF_LIMIT_GAMUT_REC2020:    disp.limit_gamut = film::graph::DisplayLimitGamut::Rec2020; break;
         default:                        disp.limit_gamut = film::graph::DisplayLimitGamut::MatchContainer; break;
     }
+    const float defCodeLo   = is_lab_digital_ref ? 0.0005f : 0.0020f;
+    const float defCodeHi   = is_lab_digital_ref ? 0.9890f : 0.9900f;
+    const float defCeilKnee = is_lab_digital_ref ? 0.9680f : 0.9650f;
+    const float defCeilMax  = is_lab_digital_ref ? 0.9945f : 0.9950f;
+    const float defFloorL   = is_lab_digital_ref ? 0.0880f : 0.1260f;
     disp.delivery_flags  = (delivery_flags != 0u) ? delivery_flags : 7u;
-    disp.code_lo         = (delivery_code_lo >= 0.0f) ? delivery_code_lo : 0.0020f;
-    disp.code_hi         = (delivery_code_hi > 0.0f) ? delivery_code_hi : 0.990f;
-    disp.ceiling_knee_l  = (delivery_ceiling_knee_l > 0.0f) ? delivery_ceiling_knee_l : 0.965f;
-    disp.ceiling_max_l   = (delivery_ceiling_max_l > 0.0f) ? delivery_ceiling_max_l : 0.995f;
-    disp.black_floor_l   = (delivery_black_floor_l >= 0.0f) ? delivery_black_floor_l : 0.126f;
+    disp.code_lo         = (delivery_code_lo >= 0.0f) ? delivery_code_lo : defCodeLo;
+    disp.code_hi         = (delivery_code_hi > 0.0f) ? delivery_code_hi : defCodeHi;
+    disp.ceiling_knee_l  = (delivery_ceiling_knee_l > 0.0f) ? delivery_ceiling_knee_l : defCeilKnee;
+    disp.ceiling_max_l   = (delivery_ceiling_max_l > 0.0f) ? delivery_ceiling_max_l : defCeilMax;
+    disp.black_floor_l   = (delivery_black_floor_l >= 0.0f) ? delivery_black_floor_l : defFloorL;
     disp.gamut_knee_frac = (delivery_gamut_knee > 0.0f) ? delivery_gamut_knee : 0.80f;
 
     grade.enable_print_finish     = (print_finish_enable != 0);
@@ -197,7 +203,9 @@ bool suppliedToneStateFinite(const ff_print_tone_state_t& s) noexcept {
         s.bpc_glare_xyz[0], s.bpc_glare_xyz[1], s.bpc_glare_xyz[2],
         s.bpc_strength,
         s.medium_white_oklab[0], s.medium_white_oklab[1],
-        s.solved_shift_ev, s.sky_bias, s.scene_key_stops, s.scene_p01_stops, s.scene_p995_stops
+        s.solved_shift_ev, s.sky_bias, s.scene_key_stops, s.scene_p01_stops, s.scene_p995_stops,
+        s.crossover_slope_r, s.crossover_slope_b, s.crossover_pivot_g,
+        s.crossover_shift_r, s.crossover_shift_b, s.digital_k_per_stop
     });
 }
 
@@ -233,6 +241,13 @@ film::print::PrintToneState toCppPrintToneState(const ff_print_tone_state_t& in,
     out.scene_key_stops    = in.scene_key_stops;
     out.scene_p01_stops    = in.scene_p01_stops;
     out.scene_p995_stops   = in.scene_p995_stops;
+    out.crossover_slope_r  = (in.crossover_slope_r > 0.1f) ? in.crossover_slope_r : 1.0f;
+    out.crossover_slope_b  = (in.crossover_slope_b > 0.1f) ? in.crossover_slope_b : 1.0f;
+    out.crossover_pivot_g  = in.crossover_pivot_g;
+    out.crossover_shift_r  = in.crossover_shift_r;
+    out.crossover_shift_b  = in.crossover_shift_b;
+    out.digital_k_per_stop = (in.digital_k_per_stop > 0.05f) ? in.digital_k_per_stop : 0.18f;
+    out.is_digital_ref_lab = (in.is_digital_ref_lab != 0u);
     return out;
 }
 
@@ -266,6 +281,13 @@ ff_print_tone_state_t toCPrintToneState(const film::print::PrintToneState& in) n
     out.scene_key_stops       = in.scene_key_stops;
     out.scene_p01_stops       = in.scene_p01_stops;
     out.scene_p995_stops      = in.scene_p995_stops;
+    out.crossover_slope_r     = in.crossover_slope_r;
+    out.crossover_slope_b     = in.crossover_slope_b;
+    out.crossover_pivot_g     = in.crossover_pivot_g;
+    out.crossover_shift_r     = in.crossover_shift_r;
+    out.crossover_shift_b     = in.crossover_shift_b;
+    out.digital_k_per_stop    = in.digital_k_per_stop;
+    out.is_digital_ref_lab    = in.is_digital_ref_lab ? 1u : 0u;
     return out;
 }
 
@@ -276,6 +298,9 @@ bool applyV2PrintTone(const uint32_t print_tone_mode,
                       const int32_t bpc_mode,
                       const float user_trim_ev,
                       const float meter_rect_px[4],
+                      const int32_t meter_rect_explicit,
+                      const float auto_crossover_slope_strength,
+                      const float auto_crossover_cast_strength,
                       const int32_t use_supplied_tone_state,
                       const ff_print_tone_state_t& supplied_tone_state,
                       const float highlight_detail,
@@ -296,13 +321,16 @@ bool applyV2PrintTone(const uint32_t print_tone_mode,
     } else {
         out.mode = film::print::PrintToneMode::Global;
     }
-    out.midtone_bias_ev    = std::clamp(midtone_bias_ev, -2.0f, 2.0f);
-    out.shoulder_protect   = std::clamp(shoulder_protect, 0.0f, 1.0f);
-    out.shadow_open        = std::clamp(shadow_open, 0.0f, 1.0f);
-    out.bpc_mode           = (bpc_mode < 0) ? -1 : ((bpc_mode == 0) ? 0 : 1);
-    out.user_trim_ev       = std::clamp(user_trim_ev, -6.0f, 6.0f);
-    out.meter_rect_px      = {meter_rect_px[0], meter_rect_px[1], meter_rect_px[2], meter_rect_px[3]};
-    out.use_supplied_state = (use_supplied_tone_state != 0) && !isScanMedium;
+    out.midtone_bias_ev               = std::clamp(midtone_bias_ev, -2.0f, 2.0f);
+    out.shoulder_protect              = std::clamp(shoulder_protect, 0.0f, 1.0f);
+    out.shadow_open                   = std::clamp(shadow_open, 0.0f, 1.0f);
+    out.bpc_mode                      = (bpc_mode < 0) ? -1 : ((bpc_mode == 0) ? 0 : 1);
+    out.user_trim_ev                  = std::clamp(user_trim_ev, -6.0f, 6.0f);
+    out.meter_rect_px                 = {meter_rect_px[0], meter_rect_px[1], meter_rect_px[2], meter_rect_px[3]};
+    out.explicit_meter_rect           = (meter_rect_explicit != 0) && (meter_rect_px[2] > 1.0f && meter_rect_px[3] > 1.0f);
+    out.auto_crossover_slope_strength = std::clamp(auto_crossover_slope_strength, 0.0f, 1.0f);
+    out.auto_crossover_cast_strength  = std::clamp(auto_crossover_cast_strength, 0.0f, 1.0f);
+    out.use_supplied_state            = (use_supplied_tone_state != 0) && !isScanMedium;
     if (out.use_supplied_state) {
         out.supplied_state = toCppPrintToneState(supplied_tone_state, highlight_detail);
     }
@@ -380,7 +408,8 @@ bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConf
                     d.delivery_code_lo, d.delivery_code_hi, d.delivery_ceiling_knee_l, d.delivery_ceiling_max_l,
                     d.delivery_black_floor_l, d.delivery_gamut_knee,
                     d.print_finish_gains[0], d.print_finish_gains[1], d.print_finish_gains[2],
-                    d.print_finish_highlights, d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance})) {
+                    d.print_finish_highlights, d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance,
+                    d.auto_crossover_slope_strength, d.auto_crossover_cast_strength})) {
         err = "ff_graph_desc_t contains non-finite float (NaN/Inf)";
         return false;
     }
@@ -758,15 +787,20 @@ bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConf
     g.output_effects.vignette_amount = d.effects_vignette;
 
     g.display.dither_bits       = d.display_dither_bits;
+    const bool isLabDigitalRef  = (g.medium == film::session::SessionMediumKind::DigitalOutput)
+                               && (digitalStyle != film::graph::DigitalReferenceStyle::CineonLog)
+                               && (d.print_tone_mode != FF_PRINT_TONE_OFF);
     applyV2DisplayAndFinish(d.delivery_intent, d.delivery_limit_gamut, d.delivery_flags,
                             d.delivery_code_lo, d.delivery_code_hi, d.delivery_ceiling_knee_l,
                             d.delivery_ceiling_max_l, d.delivery_black_floor_l, d.delivery_gamut_knee,
                             d.print_finish_enable, d.print_finish_gains, d.print_finish_highlights,
                             d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance,
-                            g.display, g.output_grade);
+                            isLabDigitalRef, g.display, g.output_grade);
     if (!applyV2PrintTone(d.print_tone_mode, d.print_tone_midtone_bias_ev,
                           d.print_tone_shoulder_protect, d.print_tone_shadow_open,
                           d.print_tone_bpc_mode, d.print_user_trim_ev, d.meter_rect_px,
+                          d.meter_rect_explicit, d.auto_crossover_slope_strength,
+                          d.auto_crossover_cast_strength,
                           d.use_supplied_tone_state, d.supplied_tone_state,
                           effHiD, g.medium, g.print_tone, err)) {
         return false;
@@ -853,7 +887,8 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
                     d.delivery_code_lo, d.delivery_code_hi, d.delivery_ceiling_knee_l, d.delivery_ceiling_max_l,
                     d.delivery_black_floor_l, d.delivery_gamut_knee,
                     d.print_finish_gains[0], d.print_finish_gains[1], d.print_finish_gains[2],
-                    d.print_finish_highlights, d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance})) {
+                    d.print_finish_highlights, d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance,
+                    d.auto_crossover_slope_strength, d.auto_crossover_cast_strength})) {
         err = "ff_stream_desc_t contains non-finite float (NaN/Inf)";
         return false;
     }
@@ -1060,15 +1095,20 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
     sc.ema_alpha               = (d.ema_alpha > 0.0f) ? d.ema_alpha : 0.20f;
     sc.apply_ema_auto_exposure = (d.apply_ema_auto_exposure != 0);
     sc.ofx_io_flags            = ((d.ofx_premultiplied != 0) ? 1u : 0u) | ((d.ofx_fit_gamut != 0) ? 2u : 0u);
+    const bool isStreamLabDig  = (sc.medium == film::session::SessionMediumKind::DigitalOutput)
+                              && (streamDigitalStyle != film::graph::DigitalReferenceStyle::CineonLog)
+                              && (d.print_tone_mode != FF_PRINT_TONE_OFF);
     applyV2DisplayAndFinish(d.delivery_intent, d.delivery_limit_gamut, d.delivery_flags,
                             d.delivery_code_lo, d.delivery_code_hi, d.delivery_ceiling_knee_l,
                             d.delivery_ceiling_max_l, d.delivery_black_floor_l, d.delivery_gamut_knee,
                             d.print_finish_enable, d.print_finish_gains, d.print_finish_highlights,
                             d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance,
-                            sc.display, sc.output_grade);
+                            isStreamLabDig, sc.display, sc.output_grade);
     if (!applyV2PrintTone(d.print_tone_mode, d.print_tone_midtone_bias_ev,
                           d.print_tone_shoulder_protect, d.print_tone_shadow_open,
                           d.print_tone_bpc_mode, d.print_user_trim_ev, d.meter_rect_px,
+                          d.meter_rect_explicit, d.auto_crossover_slope_strength,
+                          d.auto_crossover_cast_strength,
                           d.use_supplied_tone_state, d.supplied_tone_state,
                           sHiD, sc.medium, sc.print_tone, err)) {
         return false;
@@ -1310,11 +1350,11 @@ void ff_graph_desc_init_default(ff_graph_desc_t* desc) {
     desc->delivery_intent             = FF_DELIVERY_LEGACY;
     desc->delivery_limit_gamut        = FF_LIMIT_GAMUT_MATCH_CONTAINER;
     desc->delivery_flags              = 7u;
-    desc->delivery_code_lo            = 0.0020f;
-    desc->delivery_code_hi            = 0.990f;
-    desc->delivery_ceiling_knee_l     = 0.965f;
-    desc->delivery_ceiling_max_l      = 0.995f;
-    desc->delivery_black_floor_l      = 0.126f;
+    desc->delivery_code_lo            = -1.0f;
+    desc->delivery_code_hi            = -1.0f;
+    desc->delivery_ceiling_knee_l     = -1.0f;
+    desc->delivery_ceiling_max_l      = -1.0f;
+    desc->delivery_black_floor_l      = -1.0f;
     desc->delivery_gamut_knee         = 0.80f;
     desc->print_finish_gains[0]       = 1.0f;
     desc->print_finish_gains[1]       = 1.0f;
@@ -1385,11 +1425,11 @@ void ff_stream_desc_init_default(ff_stream_desc_t* desc) {
     desc->delivery_intent             = FF_DELIVERY_LEGACY;
     desc->delivery_limit_gamut        = FF_LIMIT_GAMUT_MATCH_CONTAINER;
     desc->delivery_flags              = 7u;
-    desc->delivery_code_lo            = 0.0020f;
-    desc->delivery_code_hi            = 0.990f;
-    desc->delivery_ceiling_knee_l     = 0.965f;
-    desc->delivery_ceiling_max_l      = 0.995f;
-    desc->delivery_black_floor_l      = 0.126f;
+    desc->delivery_code_lo            = -1.0f;
+    desc->delivery_code_hi            = -1.0f;
+    desc->delivery_ceiling_knee_l     = -1.0f;
+    desc->delivery_ceiling_max_l      = -1.0f;
+    desc->delivery_black_floor_l      = -1.0f;
     desc->delivery_gamut_knee         = 0.80f;
     desc->print_finish_gains[0]       = 1.0f;
     desc->print_finish_gains[1]       = 1.0f;
