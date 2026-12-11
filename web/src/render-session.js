@@ -158,6 +158,8 @@ export class RenderSession {
     this.activeWork = null
     this.packs = new Map()
     this.developer = null
+    // Whether the developer has a canvas to draw `present` previews into (presentTo).
+    this.presenting = false
     this.renderEngine = 'halide'
     this.vogelDeveloper = null
     this.sources = []
@@ -304,6 +306,14 @@ export class RenderSession {
         throw error
       })
     return this.developerReady
+  }
+  /** Hands `canvas`, an OffscreenCanvas, to the developer to draw `present` previews into. */
+  async presentTo(canvas) {
+    const developer = await this.renderer(null)
+    if (!developer?.presentTo) return false
+    developer.presentTo(canvas)
+    this.presenting = true
+    return true
   }
   async prepare(onProgress) {
     this.onWarmupProgress = onProgress
@@ -589,6 +599,11 @@ export class RenderSession {
     viewport = null,
     // Develops the grey ramp of tone-curve.js as this photograph would develop, for its curve.
     toneCurve = false,
+    // Draws a plain preview into the canvas given to presentTo, on the GPU, rather than reading it
+    // back: the result then has no canvas, and its printPixels are a small sample of the frame.
+    // A frame the developer cannot draw there (on the CPU, in tiles, a print frame, a selection) is
+    // read back as before.
+    present = false,
     // Optional per-request render engine override ('halide' | 'vogel') for side-by-side comparison.
     renderEngine = null,
     stale = () => false,
@@ -1057,6 +1072,10 @@ export class RenderSession {
           if (!developed || stale()) return null
           return { toneCurve: rampCurve(developed.pixels) }
         }
+        const presentable =
+          present && this.presenting && !useVogel && bitDepth === 8 && !viewport && !cropMode &&
+          stage === null && !difference && !encode && !comparison && !framePlan && !negative &&
+          !edit.selective?.sample
         const developed = useVogel
           ? await vogel.develop({
               source: film,
@@ -1070,9 +1089,36 @@ export class RenderSession {
               stale,
             })
           : developer
-            ? await developer.develop(film, controls, rendering, stale, output)
+            ? await developer.develop(film, controls, rendering, stale, { ...output, present: presentable })
             : await developNormal(film, controls, rendering, stale, output)
         if (!developed || stale()) return null
+        if (developed.presented) {
+          return {
+            viewport,
+            framePlan,
+            colorSpace,
+            presented: true,
+            sceneSource: frameCrop ? scene(whole) : source,
+            scanSource: whole,
+            // A small sample of the frame on the canvas, for what reads its pixels.
+            printPixels: developed.pixels,
+            printWidth: developed.presented.width,
+            printHeight: developed.presented.height,
+            printInset: null,
+            edit,
+            negativeRequest: null,
+            negativeMeasure,
+            canvas: null,
+            blob: null,
+            original: null,
+            elapsed: developed.elapsed,
+            renderMilliseconds: performance.now() - started,
+            delta: null,
+            backend: developer.backend,
+            width: outputWidth,
+            height: outputHeight,
+          }
+        }
         let { pixels, elapsed } = developed
         if (edit.selective?.sample && !cropMode && stage === null && !negative) {
           report('Developing selection')
