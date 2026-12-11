@@ -899,6 +899,54 @@ void testPhase34AuditBlockers(RenderContext& ctx) {
             dev.destroyTexture(sc);
         }
 
+        // B-H: StreamSession pinned grain atlas MUST survive sibling StillSession renders (>2-slot pitch LRU eviction)
+        // and clearCache() calls without dangling handles or GPU submit failures.
+        {
+            StreamConfig sc{};
+            sc.simulate.stock_id = "vision500t";
+            sc.simulate.enable_grain = true;
+            sc.simulate.grain_scale = 1.0f;
+            sc.medium = SessionMediumKind::DigitalOutput;
+            sc.enable_temporal_stats = false;
+            sc.freeze_grain = true;
+            sc.base_frame_seed = 777u;
+
+            StreamSession strPin(ctx);
+            EXPECT_TRUE(strPin.prepare(W, H, PixelFormat::RGBA8Unorm, sc), "B-H: Stream prepare with grain");
+            auto f0 = strPin.renderFrame(quadTex, sc, outFull);
+            EXPECT_TRUE(f0.ok, "B-H: Stream frame 0 ok");
+            auto px0 = readbackRGBA8(dev, outFull, W, H);
+
+            const uint64_t buildsBeforeSibling = ctx.runtime().grainEngine().pitchBuilds();
+            // Render 3 distinct grain pitches via sibling StillSession to churn the 2-slot pitch LRU,
+            // plus clearCache() as in memory-trim paths.
+            StillSession siblingStill(ctx);
+            for (float sz : {0.5f, 1.5f, 2.5f}) {
+                UnifiedGraphConfig sg{};
+                sg.simulate.stock_id = "vision500t";
+                sg.simulate.enable_grain = true;
+                sg.simulate.grain_size_scale = sz;
+                sg.medium = SessionMediumKind::DigitalOutput;
+                auto sr = siblingStill.render(quadTex, 0xB8000000ull + static_cast<uint64_t>(sz * 100.0f), sg, outFull);
+                EXPECT_TRUE(sr.ok, "B-H: sibling StillSession grain render ok");
+            }
+            ctx.runtime().grainEngine().clearCache();
+            const uint64_t buildsBeforeResume = ctx.runtime().grainEngine().pitchBuilds();
+
+            auto f1 = strPin.renderFrame(quadTex, sc, outFull);
+            EXPECT_TRUE(f1.ok, "B-H: Stream frame 1 survives sibling LRU churn & clearCache without GPU submit failure");
+            auto px1 = readbackRGBA8(dev, outFull, W, H);
+            uint32_t maxDiff = 0;
+            for (size_t i = 0; i < px0.size(); ++i) {
+                maxDiff = std::max<uint32_t>(maxDiff, static_cast<uint32_t>(std::abs(int(px0[i]) - int(px1[i]))));
+            }
+            EXPECT_TRUE(maxDiff == 0u, "B-H: Stream frame 1 is bit-exact with frame 0 after sibling eviction pressure");
+            EXPECT_TRUE(ctx.runtime().grainEngine().pitchBuilds() == buildsBeforeResume &&
+                        buildsBeforeResume > buildsBeforeSibling,
+                        "B-H: Pinned stream grain atlas required 0 rebuilds on resume");
+            strPin.releaseResources();
+        }
+
         // N1: Extreme downscale (2048x2048 -> 1x1) chains bounded <= 16x ResampleLinear passes accurately
         {
             const uint32_t DW = 2048u, DH = 2048u;

@@ -431,6 +431,7 @@ private:
     bool                       is_mono_ = false;
     uint64_t                   prepared_grain_key_ = 0;
     std::optional<grain::PitchGrainAtlas> prepared_grain_atlas_{};
+    grain::EmulsionGrainEngine::ScopedPitchPin pin_grain_atlas_{};
 
     // Shared 100% WebGPU-valid RGBA32Float scratch textures (0 steady-state allocs, zero FP16 clipping!)
     compute::GpuTextureHandle  tex_exp_{};

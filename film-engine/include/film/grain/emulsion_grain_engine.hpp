@@ -86,8 +86,44 @@ public:
     // Lightweight 1x1x1 dummy atlas + zero table for grain-disabled DevelopFinalizeEmulsion dispatches.
     std::optional<PitchGrainAtlas> dummyPitchAtlas();
 
-    // Release all cached fine & pitch atlases (e.g. when clearing caches or reclaiming VRAM).
+    // Release all cached fine & pitch atlases (leaving pinned pitch atlases intact until unpinned).
     void clearCache();
+
+    // Pin a pitch atlas handle so LRU eviction or clearCache() cannot destroy it while referenced
+    // by a long-lived session (e.g. StreamSession running alongside StillSession strip renders).
+    void pinPitch(compute::GpuTextureHandle atlas_tex) noexcept;
+    void unpinPitch(compute::GpuTextureHandle atlas_tex) noexcept;
+    bool isPitchAlive(compute::GpuTextureHandle atlas_tex) const noexcept;
+
+    class ScopedPitchPin {
+    public:
+        ScopedPitchPin() = default;
+        ScopedPitchPin(EmulsionGrainEngine& engine, compute::GpuTextureHandle atlas_tex) noexcept
+            : engine_(&engine), tex_(atlas_tex) { engine_->pinPitch(tex_); }
+        ~ScopedPitchPin() { release(); }
+        ScopedPitchPin(ScopedPitchPin&& o) noexcept : engine_(o.engine_), tex_(o.tex_) {
+            o.engine_ = nullptr; o.tex_ = {};
+        }
+        ScopedPitchPin& operator=(ScopedPitchPin&& o) noexcept {
+            if (this != &o) {
+                release();
+                engine_ = o.engine_;
+                tex_ = o.tex_;
+                o.engine_ = nullptr;
+                o.tex_ = {};
+            }
+            return *this;
+        }
+        ScopedPitchPin(const ScopedPitchPin&) = delete;
+        ScopedPitchPin& operator=(const ScopedPitchPin&) = delete;
+        compute::GpuTextureHandle handle() const noexcept { return tex_; }
+        void release() noexcept {
+            if (engine_ && tex_.valid()) { engine_->unpinPitch(tex_); tex_ = {}; engine_ = nullptr; }
+        }
+    private:
+        EmulsionGrainEngine*      engine_ = nullptr;
+        compute::GpuTextureHandle tex_{};
+    };
 
     uint64_t fineBuilds() const noexcept { return fine_builds_; }
     uint64_t pitchBuilds() const noexcept { return pitch_builds_; }
@@ -104,7 +140,10 @@ private:
     struct PitchEntry {
         uint64_t        key = 0;
         PitchGrainAtlas atlas{};
+        uint32_t        pin_count = 0;
     };
+
+    void evictUnpinnedPitchLocked(size_t target_max);
 
     bool ensurePipelines(bool fail_on_archive_miss = false);
     uint64_t hashFineKey(const EmulsionGrainRequest& req) const noexcept;
@@ -130,7 +169,7 @@ private:
     size_t               max_fine_entries_  = 1;
     size_t               max_pitch_entries_ = 2;
 
-    std::mutex                        mtx_;
+    mutable std::mutex                mtx_;
     bool                              pipelines_ready_ = false;
     compute::GpuComputePipelineHandle pso_deposit_dye_{};
     compute::GpuComputePipelineHandle pso_fft_512_{};

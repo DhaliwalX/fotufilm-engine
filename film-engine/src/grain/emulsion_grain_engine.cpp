@@ -332,7 +332,22 @@ EmulsionGrainEngine::EmulsionGrainEngine(compute::IGpuDevice& device,
     , max_pitch_entries_(std::max<size_t>(max_pitch_entries, 1)) {}
 
 EmulsionGrainEngine::~EmulsionGrainEngine() {
-    clearCache();
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        for (auto& p : pitch_lru_) destroyPitchEntry(p);
+        pitch_lru_.clear();
+        for (auto& f : fine_lru_) destroyFineEntry(f);
+        fine_lru_.clear();
+        if (dummy_atlas_.atlas_tex.valid()) {
+            device_.destroyTexture(dummy_atlas_.atlas_tex);
+            dummy_atlas_.atlas_tex = {};
+        }
+        if (dummy_atlas_.table_buf.valid()) {
+            device_.destroyBuffer(dummy_atlas_.table_buf);
+            dummy_atlas_.table_buf = {};
+        }
+        dummy_atlas_ = {};
+    }
     if (repeat_linear_sampler_.valid()) {
         device_.destroySampler(repeat_linear_sampler_);
         repeat_linear_sampler_ = {};
@@ -357,21 +372,67 @@ void EmulsionGrainEngine::destroyPitchEntry(PitchEntry& e) {
     }
 }
 
+void EmulsionGrainEngine::evictUnpinnedPitchLocked(size_t target_max) {
+    while (pitch_lru_.size() > target_max) {
+        auto victim = pitch_lru_.end();
+        for (auto it = pitch_lru_.end(); it != pitch_lru_.begin(); ) {
+            --it;
+            if (it->pin_count == 0) {
+                victim = it;
+                break;
+            }
+        }
+        if (victim == pitch_lru_.end()) break;
+        destroyPitchEntry(*victim);
+        pitch_lru_.erase(victim);
+    }
+}
+
+void EmulsionGrainEngine::pinPitch(compute::GpuTextureHandle atlas_tex) noexcept {
+    if (!atlas_tex.valid()) return;
+    std::lock_guard<std::mutex> lk(mtx_);
+    for (auto& e : pitch_lru_) {
+        if (e.atlas.atlas_tex == atlas_tex) {
+            ++e.pin_count;
+            return;
+        }
+    }
+}
+
+void EmulsionGrainEngine::unpinPitch(compute::GpuTextureHandle atlas_tex) noexcept {
+    if (!atlas_tex.valid()) return;
+    std::lock_guard<std::mutex> lk(mtx_);
+    for (auto& e : pitch_lru_) {
+        if (e.atlas.atlas_tex == atlas_tex) {
+            if (e.pin_count > 0) --e.pin_count;
+            break;
+        }
+    }
+    evictUnpinnedPitchLocked(max_pitch_entries_);
+}
+
+bool EmulsionGrainEngine::isPitchAlive(compute::GpuTextureHandle atlas_tex) const noexcept {
+    if (!atlas_tex.valid()) return false;
+    std::lock_guard<std::mutex> lk(mtx_);
+    if (dummy_atlas_.valid() && dummy_atlas_.atlas_tex == atlas_tex) return true;
+    for (const auto& e : pitch_lru_) {
+        if (e.atlas.atlas_tex == atlas_tex && e.atlas.valid()) return true;
+    }
+    return false;
+}
+
 void EmulsionGrainEngine::clearCache() {
     std::lock_guard<std::mutex> lk(mtx_);
-    for (auto& p : pitch_lru_) destroyPitchEntry(p);
-    pitch_lru_.clear();
+    for (auto it = pitch_lru_.begin(); it != pitch_lru_.end(); ) {
+        if (it->pin_count == 0) {
+            destroyPitchEntry(*it);
+            it = pitch_lru_.erase(it);
+        } else {
+            ++it;
+        }
+    }
     for (auto& f : fine_lru_) destroyFineEntry(f);
     fine_lru_.clear();
-    if (dummy_atlas_.atlas_tex.valid()) {
-        device_.destroyTexture(dummy_atlas_.atlas_tex);
-        dummy_atlas_.atlas_tex = {};
-    }
-    if (dummy_atlas_.table_buf.valid()) {
-        device_.destroyBuffer(dummy_atlas_.table_buf);
-        dummy_atlas_.table_buf = {};
-    }
-    dummy_atlas_ = {};
 }
 
 std::optional<PitchGrainAtlas> EmulsionGrainEngine::dummyPitchAtlas() {
@@ -1189,11 +1250,9 @@ std::optional<PitchGrainAtlas> EmulsionGrainEngine::preparePitchAtlas(const Emul
     FineEntry* fine = getOrBuildFine(req, fineHit);
     if (!fine) return std::nullopt;
 
-    // Evict oldest pitch entry BEFORE allocating new pitch scratch so peak VRAM stays strictly bounded!
-    while (pitch_lru_.size() >= max_pitch_entries_) {
-        destroyPitchEntry(pitch_lru_.back());
-        pitch_lru_.pop_back();
-    }
+    // Evict oldest unpinned pitch entry BEFORE allocating new pitch scratch so peak VRAM stays bounded
+    // without destroying an atlas currently pinned by a live StreamSession!
+    evictUnpinnedPitchLocked(max_pitch_entries_ > 0 ? max_pitch_entries_ - 1 : 0);
 
     PitchEntry pe{};
     pe.key = pKey;
