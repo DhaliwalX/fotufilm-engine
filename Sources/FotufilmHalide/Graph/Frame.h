@@ -278,9 +278,19 @@ inline Developed build_develop(Backend &b, const Inputs &in, Var x, Var y, Var c
         return preserve_windowed_fma ? Expr((in.features & mask) != 0) : Expr();
     };
 
+    const int max_donors = use_donor ? (in.extra_donor_lut && !in.record_in ? 3 : 1) : 0;
     Func curves;
+    // With a donor layer the donor curves follow the film's in the same table (layer 3 + m), so
+    // a kernel that develops both reads one table.
+    int donor_table_layer = 0;
     if (b.tabulated_curves()) {
-        curves = film_curve_table(configuration, name("curve_table"), b.device(), approximate);
+        if (use_donor) {
+            curves = film_and_donor_curve_table(configuration, max_donors, name("curve_table"),
+                                                b.device(), approximate);
+            donor_table_layer = 3;
+        } else {
+            curves = film_curve_table(configuration, name("curve_table"), b.device(), approximate);
+        }
     }
     auto film_curve = [&](Expr channel, Expr log_exposure) {
         return b.film_curve(configuration, curves, channel, log_exposure);
@@ -489,15 +499,15 @@ inline Developed build_develop(Backend &b, const Inputs &in, Var x, Var y, Var c
 
     Func effective_log = log_exposure;
     Expr adjacency_residual = 0.0f;
-    const int max_donors = use_donor ? (in.extra_donor_lut && !in.record_in ? 3 : 1) : 0;
     Expr forward_model = configuration(FOTUFILM_CONFIG_COUPLER_MODEL) > 0.5f;
     Func log_view;
-    Func donor_curve_tbl;
+    Func donor_curve_tbl = curves;
     Func donor_log_view;
     Func donor_released(name("donor_released"));
     Func donor_pointwise = donor_released;
     auto donor_curve_at = [&](Expr donor_index, Expr log_exp) {
-        return b.donor_curve(configuration, donor_curve_tbl, donor_index, log_exp);
+        return b.donor_curve(configuration, donor_curve_tbl, donor_index + donor_table_layer,
+                             log_exp);
     };
     if (use_couplers || use_adjacency || use_donor) {
         const bool fuse_log_released = !in.runtime_gates && (use_couplers || use_donor)
@@ -509,13 +519,27 @@ inline Developed build_develop(Backend &b, const Inputs &in, Var x, Var y, Var c
         } else {
             log_view = store_light(log_exposure, Store::LogExposure, 3);
         }
+        // A single donor's released value travels as a fourth channel of `released`, which
+        // computes it inline, rather than as a frame of its own: inhibition, which reads both,
+        // binds one buffer for them (WebGPU allows eight per kernel).
+        const bool donor_in_released =
+            use_donor && max_donors == 1 && !fuse_log_released && !in.texture;
+        // The donor's released value, decimated and diffused as the couplers' is.
+        auto diffuse_donor = [&](Func donor_released_view) {
+            if (!use_coupler_diffusion) return donor_released_view;
+            Func diffused = b.gaussian_decimated(
+                donor_released_view, p.coupler_sigma_, p.coupler_radius_, p.origin_x_,
+                p.origin_y_, p.width_, p.height_, name("donor_diffused"), 1);
+            Func selected(name("donor_diffused_selected"));
+            selected(x, y, c) = gated(
+                on_donor && on_coupler_diffusion && !forward_model,
+                diffused(x, y, c),
+                gated(on_donor, donor_released_view(x, y, c), 0.0f));
+            return selected;
+        };
 
         Func donor_diffused;
         if (use_donor) {
-            if (b.tabulated_curves()) {
-                donor_curve_tbl = donor_curve_table(
-                    configuration, max_donors, name("donor_curve"), b.device(), approximate);
-            }
             Expr donor_count = Halide::clamp(
                 Halide::cast<int32_t>(configuration(FOTUFILM_CONFIG_DONOR_COUNT)), 0, max_donors);
             auto gate_ratio = [&](int m) -> Expr {
@@ -581,19 +605,14 @@ inline Developed build_develop(Backend &b, const Inputs &in, Var x, Var y, Var c
             Func donor_view = b.store(donor_act, Store::DonorActivation, max_donors);
             donor_released(x, y, c) = donor_release(
                 configuration, d_idx, donor_view(x, y, d_idx));
-            Func donor_released_view = b.store(donor_released, Store::DonorReleased, max_donors);
-            donor_pointwise = donor_released_view;
-            donor_diffused = donor_released_view;
-            if (use_coupler_diffusion) {
-                Func diffused = b.gaussian_decimated(
-                    donor_released_view, p.coupler_sigma_, p.coupler_radius_, p.origin_x_,
-                    p.origin_y_, p.width_, p.height_, name("donor_diffused"), 1);
-                Func selected(name("donor_diffused_selected"));
-                selected(x, y, c) = gated(
-                    on_donor && on_coupler_diffusion && !forward_model,
-                    diffused(x, y, c),
-                    gated(on_donor, donor_released_view(x, y, c), 0.0f));
-                donor_diffused = selected;
+            if (donor_in_released) {
+                // `released`'s channel 3, diffused once `released` is defined (below).
+                donor_pointwise = donor_released;
+            } else {
+                Func donor_released_view =
+                    b.store(donor_released, Store::DonorReleased, max_donors);
+                donor_pointwise = donor_released_view;
+                donor_diffused = diffuse_donor(donor_released_view);
             }
         }
 
@@ -679,9 +698,23 @@ inline Developed build_develop(Backend &b, const Inputs &in, Var x, Var y, Var c
             activation_view = b.store(activation, Store::Activation, 3);
             raw_release(x, y, c) = coupler_release(configuration, c, activation_view(x, y, c));
             Func released(name("released"));
-            released(x, y, c) = release_expr_from(raw_release);
+            if (donor_in_released) {
+                // Channels 0-2 as before and the donor's in 3; the unrolled channel folds each
+                // select, so every channel is the expression it was.
+                Func released_rgb(name("released_rgb"));
+                released_rgb(x, y, c) = release_expr_from(raw_release);
+                released(x, y, c) = Halide::select(
+                    c < 3, released_rgb(x, y, Halide::min(c, 2)), donor_released(x, y, 0));
+            } else {
+                released(x, y, c) = release_expr_from(raw_release);
+            }
             released_view = (use_couplers || use_donor)
-                ? b.store(released, Store::Released, 3) : released;
+                ? b.store(released, Store::Released, donor_in_released ? 4 : 3) : released;
+            if (donor_in_released) {
+                Func donor_carried(name("donor_carried"));
+                donor_carried(x, y, c) = released_view(x, y, 3);
+                donor_diffused = diffuse_donor(donor_carried);
+            }
         }
         Expr u_norm = Halide::max(configuration(FOTUFILM_CONFIG_COUPLER_ROW_NORM + c), 1.0e-6f);
 
