@@ -536,6 +536,12 @@ struct VogelOfxSession::Impl {
             // W18: screenCMY belongs only to Digital Reference / Lab Scan, never reflection color paper.
             desc.dichroic_cmy[c] = (medium == FF_MEDIUM_REFLECTION_PAPER_COLOR) ? 0.0f : req.screenCMY[c];
         }
+        if (req.printerProfileEnabled && medium == FF_MEDIUM_REFLECTION_PAPER_COLOR) {
+            desc.printer_profile_enabled = 1;
+            desc.printer_magenta = std::clamp(req.printerMagenta, 0.0f, 1.2f);
+            desc.printer_yellow = std::clamp(req.printerYellow, 0.0f, 1.2f);
+            if (req.printerLampKelvin > 0.0f) desc.enlarger_kelvin = req.printerLampKelvin;
+        }
         const bool isCineonLog = (req.paperID == "cineon-log" && !isReversalStockID(stockIDHold));
         uint32_t digitalStyle = static_cast<uint32_t>(FF_DIGITAL_STYLE_LEGACY);
         if (isCineonLog) {

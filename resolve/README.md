@@ -133,14 +133,18 @@ starts closed. Start with these settings:
   <tr><td>Green–Blue Reach</td><td>Colour Separation</td><td>Additional multiplier on Separation for the green–blue interlayer.</td></tr>
   <tr><td>Output Medium</td><td>Output</td><td>Choose where the finished image lives.</td></tr>
   <tr><td>Viewing Illuminant</td><td>Output</td><td>Choose the light used to judge a physical print.</td></tr>
+  <tr><td>Print Exposure</td><td>Output</td><td>The print's own exposure in stops on any timed medium: positive prints lighter.</td></tr>
+  <tr><td>Print Cyan / Red</td><td>Output</td><td>The print's own cyan/red in CC filter units on any colour print: positive prints more cyan, negative more red.</td></tr>
+  <tr><td>Print Magenta / Green</td><td>Output</td><td>The print's own magenta/green in CC filter units on any colour print: positive prints more magenta, negative more green.</td></tr>
+  <tr><td>Print Yellow / Blue</td><td>Output</td><td>The print's own yellow/blue in CC filter units on any colour print: positive prints more yellow, negative more blue.</td></tr>
   <tr><td>Enlarger</td><td>Output</td><td>The lamp house a reflection print is enlarged under.</td></tr>
   <tr><td>Screen Conversion</td><td>Output</td><td>Reference Exposure holds calibrated exposure; Graded Print softens highlights; Auto Levels meters frame highlights.</td></tr>
   <tr><td>Paper Grade</td><td>Output</td><td>Variable-contrast paper grade 0–5 for Graded Print and Auto Levels on Digital Reference: grade 2 is the calibrated curve, softer grades lower contrast in the highlights and shadows, harder grades raise it.</td></tr>
   <tr><td>Scan Exposure</td><td>Output</td><td>Exposure of the Digital Reference conversion in stops on top of the chosen style, or of a Lab Scan at mid-grey; positive lightens.</td></tr>
-  <tr><td>Cyan / Red</td><td>Output</td><td>Digital Reference and Lab Scan colour negatives: positive adds cyan, negative adds red.</td></tr>
+  <tr><td>Scan Cyan / Red</td><td>Output</td><td>Digital Reference and Lab Scan colour negatives: positive adds cyan, negative adds red.</td></tr>
   <tr><td>Channel Contrast Match</td><td>Output</td><td>Digital correction of channel-contrast mismatch, not physical printer timing.</td></tr>
-  <tr><td>Magenta / Green</td><td>Output</td><td>Digital Reference and Lab Scan colour negatives: positive adds magenta, negative adds green.</td></tr>
-  <tr><td>Yellow / Blue</td><td>Output</td><td>Digital Reference and Lab Scan colour negatives: positive adds yellow, negative adds blue.</td></tr>
+  <tr><td>Scan Magenta / Green</td><td>Output</td><td>Digital Reference and Lab Scan colour negatives: positive adds magenta, negative adds green.</td></tr>
+  <tr><td>Scan Yellow / Blue</td><td>Output</td><td>Digital Reference and Lab Scan colour negatives: positive adds yellow, negative adds blue.</td></tr>
   <tr><td>Dodging</td><td>Output</td><td>Lab Scan negatives: the scanner's regional dodging, 0 off, 1 its own, 2 double.</td></tr>
   <tr><td>Scanner Look</td><td>Output</td><td>Lab Scan negatives: 0 is the neutral scan, 1 the minilab scanner's finish.</td></tr>
   <tr><td>Red Light</td><td>Output</td><td>Cinema print film only: the release printer's red light in printer points, 25 at the stock's aim.</td></tr>
