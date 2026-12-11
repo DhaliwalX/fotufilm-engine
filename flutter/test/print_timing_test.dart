@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
@@ -508,5 +509,24 @@ void main() {
     final profile = paperEditor.edit['profile'] as Map;
     expect(profile['printerExposure'], -0.5);
     expect(profile['printerEnabled'], isTrue);
+  });
+
+  test('each Screen Conversion shows its curve glyph, in the field and in the menu', () async {
+    final stock = {
+      ...colourStock,
+      'media': [
+        {'id': 'screen', 'name': 'Digital Reference', 'screenConversions': true},
+      ],
+    };
+    final editor = await makeEditor([stock], stockID: 'portra400', medium: 'screen');
+    final picker =
+        printOutputControls(InspectorControls(editor)).whereType<PickerField<String>>().single;
+    final choices = (catalogue.screenConversion['choices'] as List).cast<Json>();
+    expect(picker.options.map((o) => o.icon),
+        [for (final c in choices) 'fotu.conversion.${c['id']}']);
+    for (final c in choices) {
+      expect(File('assets/generated/glyphs/fotu.conversion.${c['id']}.svg').existsSync(), isTrue,
+          reason: 'no glyph drawn for ${c['id']}');
+    }
   });
 }

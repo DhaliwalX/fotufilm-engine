@@ -60,7 +60,8 @@ class IconLibrary {
   String? symbol(String name) => _symbols[name];
 }
 
-/// An editor icon by its app name (`undo`, `film`, `histogram`, …).
+/// An editor icon by its app name (`undo`, `film`, `histogram`, …), or a glyph of Fotufilm's set
+/// by its own name (`fotu.conversion.graded-print`).
 class AppIcon extends StatelessWidget {
   const AppIcon(this.name, {super.key, this.size = 20, this.color});
   final String name;
@@ -69,7 +70,7 @@ class AppIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final glyph = IconLibrary.iconGlyphs[name];
+    final glyph = name.startsWith('fotu.') ? name : IconLibrary.iconGlyphs[name];
     if (glyph != null) return Glyph(glyph, size: size, color: color);
     final svg = IconLibrary.shared.symbol(name) ?? IconLibrary.shared.symbol('film')!;
     final tint = color ?? DefaultTextStyle.of(context).style.color ?? Palette.of(context).text;

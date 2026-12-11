@@ -85,7 +85,8 @@ List<Widget> printOutputControls(InspectorControls c) {
         value: c.edit['digitalReference'] as String? ?? conversion['default'] as String,
         options: [
           for (final choice in (conversion['choices'] as List).cast<Json>())
-            PickerOption(choice['id'] as String, choice['name'] as String),
+            PickerOption(choice['id'] as String, choice['name'] as String,
+                icon: 'fotu.conversion.${choice['id']}'),
         ],
         onChanged: (v) => editor.change({'digitalReference': v}),
       ),
