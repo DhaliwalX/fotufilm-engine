@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
@@ -508,5 +509,28 @@ void main() {
     final profile = paperEditor.edit['profile'] as Map;
     expect(profile['printerExposure'], -0.5);
     expect(profile['printerEnabled'], isTrue);
+  });
+
+  test('Screen Conversion shows every choice at once, each as its curve', () async {
+    final stock = {
+      ...colourStock,
+      'media': [
+        {'id': 'screen', 'name': 'Digital Reference', 'screenConversions': true},
+      ],
+    };
+    final editor = await makeEditor([stock], stockID: 'portra400', medium: 'screen');
+    final tiles = printOutputControls(InspectorControls(editor))
+        .whereType<Column>()
+        .expand((column) => column.children)
+        .whereType<TileSelector<String>>()
+        .single;
+    final choices = (catalogue.screenConversion['choices'] as List).cast<Json>();
+    expect(tiles.items.map((t) => t.$1), [for (final c in choices) c['id']]);
+    expect(tiles.items.map((t) => t.$3), [for (final c in choices) 'fotu.conversion.${c['id']}']);
+    expect(tiles.selected, 'auto-levels');
+    for (final c in choices) {
+      expect(File('assets/generated/glyphs/fotu.conversion.${c['id']}.svg').existsSync(), isTrue,
+          reason: 'no glyph drawn for ${c['id']}');
+    }
   });
 }

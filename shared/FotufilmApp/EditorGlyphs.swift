@@ -121,6 +121,13 @@ enum Glyph {
         "fotu.format.\(id ?? "stock")"
     }
 
+    /// Each Screen Conversion as its curve over faint axes: Reference Exposure the film's own line
+    /// and Graded Print a paper's S-curve, both pinned at mid-grey because their exposure is fixed;
+    /// Auto Levels the same S-curve unpinned, with a faint copy where another frame would put it.
+    static func conversion(_ style: DigitalReferenceStyle) -> String {
+        "fotu.conversion.\(style.rawValue)"
+    }
+
     /// The symbols at a slider's low and high ends. The glyph set draws a pair for every
     /// catalogue slider; the print's own exposure and colour borrow the Scan pairs, which draw
     /// the same ends.

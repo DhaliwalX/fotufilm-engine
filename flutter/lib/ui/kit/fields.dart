@@ -142,9 +142,12 @@ class SwitchRow extends StatelessWidget {
 }
 
 class PickerOption<T> {
-  const PickerOption(this.value, this.label, {this.enabled = true});
+  const PickerOption(this.value, this.label, {this.enabled = true, this.icon});
   final T value;
   final String label;
+
+  /// Drawn before the label, in the field and in the menu: an icon's app name or a glyph's name.
+  final String? icon;
 
   /// Listed but greyed out (Spectrum's `disabledKeys`).
   final bool enabled;
@@ -190,6 +193,7 @@ class PickerField<T> extends StatelessWidget {
                     for (final o in options)
                       MenuItem(
                         label: o.label,
+                        icon: o.icon,
                         checked: o.value == value,
                         onSelected: o.enabled ? () => onChanged(o.value) : null,
                       ),
@@ -207,6 +211,10 @@ class PickerField<T> extends StatelessWidget {
               decoration: BoxDecoration(
                   color: palette.gray100, borderRadius: BorderRadius.circular(Metrics.radius)),
               child: Row(children: [
+                if (current?.icon != null) ...[
+                  AppIcon(current!.icon!, size: 18),
+                  const SizedBox(width: 6),
+                ],
                 Expanded(
                   child: Text(current?.label ?? placeholder ?? '',
                       overflow: TextOverflow.ellipsis, style: editorText(context)),

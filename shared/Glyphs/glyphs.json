@@ -20,6 +20,18 @@
       "colours": [],
       "rendering": "hierarchical"
     },
+    "fotu.conversion.auto-levels": {
+      "colours": [],
+      "rendering": "hierarchical"
+    },
+    "fotu.conversion.graded-print": {
+      "colours": [],
+      "rendering": "hierarchical"
+    },
+    "fotu.conversion.reference-exposure": {
+      "colours": [],
+      "rendering": "hierarchical"
+    },
     "fotu.deck.controls": {
       "colours": [],
       "rendering": "hierarchical"
