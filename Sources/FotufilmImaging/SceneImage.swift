@@ -59,9 +59,11 @@ public struct SceneImage {
     /// `targetLongEdge` demosaics a RAW no larger than needed for that size (`RawDecode`), as
     /// the Mac app's previews do; other files decode whole.
     /// `correctsLens` false leaves out Core Image's lens correction of a camera RAW; nil keeps
-    /// Core Image's own choice.
+    /// Core Image's own choice. `lensStack` replaces that correction of a camera RAW with the
+    /// given one.
     public static func decode(url: URL, targetLongEdge: Int? = nil,
-                              correctsLens: Bool? = nil) throws -> SceneImage {
+                              correctsLens: Bool? = nil,
+                              lensStack: LensCorrectionStack? = nil) throws -> SceneImage {
         let path = url.path
         let isRaw = RawDecode.isRaw(url: url)
         let declaredHeadroom = isRaw ? nil : GainMapHeadroom.declared(url: url)
@@ -90,11 +92,18 @@ public struct SceneImage {
             }
             sceneKelvin = raw.neutralTemperature > 0 ? raw.neutralTemperature : nil
             RawDecode.configure(raw, recipe: RawDecode.Recipe(targetLongEdge: targetLongEdge,
-                                                              correctsLens: correctsLens))
+                                                              correctsLens: lensStack == nil
+                                                                  ? correctsLens : false))
             profileCorrection = CameraProfileCorrection.resolve(
                 camera: RawDecode.cameraIdentity(url: url),
                 sceneKelvin: sceneKelvin)
             image = raw.outputImage
+            if let lensStack, let decoded = image {
+                guard LensCorrectionFilter.isAvailable else {
+                    throw Failure(description: "Lens correction is unavailable on this system")
+                }
+                image = LensCorrectionFilter.apply(decoded, stack: lensStack)
+            }
         } else {
             associatedEXRColor = associatedOpenEXRColor(url: url)
             if #available(macOS 14.0, *) {

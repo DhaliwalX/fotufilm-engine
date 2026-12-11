@@ -36,6 +36,11 @@ public enum DNGOpcodes {
         data.withUnsafeBytes { read($0, deliveredSize: deliveredSize) }
     }
 
+    /// A SSHORT tag from the first directory of TIFF bytes that holds it, root or SubIFD.
+    static func signedShorts(_ tag: UInt16, in data: Data) -> [Int16]? {
+        data.withUnsafeBytes { TIFFFile($0)?.signedShorts(tag) }
+    }
+
     private static func read(_ bytes: UnsafeRawBufferPointer, deliveredSize: SIMD2<Float>?) -> Embedded? {
         guard let file = TIFFFile(bytes) else { return nil }
         guard let directory = file.lensDirectory() else { return nil }
@@ -84,8 +89,9 @@ public enum DNGOpcodes {
         // the default crop inside it. Both radii are normalized to their own half-diagonal, so the
         // polynomials have to be re-expressed against the smaller frame.
         let scale = file.deliveredRadiusScale(in: directory, deliveredSize: deliveredSize)
-        var correction = LensCorrection(vignetting: vignetting.rescalingRadius(by: scale))
-        correction.planeWarp = warp?.rescalingRadius(by: scale)
+        let geometry = warp.map { LensCorrection.Geometry.planeWarp($0.rescalingRadius(by: scale)) }
+        let correction = LensCorrection(geometry: geometry ?? LensCorrection.Geometry.none,
+                                        vignetting: vignetting.rescalingRadius(by: scale))
         guard !correction.isIdentity else { return nil }
         return Embedded(correction: correction, hasGeometry: warp != nil,
                         hasVignetting: !vignetting.isIdentity, declined: declined)
@@ -318,28 +324,38 @@ private struct TIFFFile {
         }
     }
 
+    /// The first directory and its SubIFDs.
+    private func directories() -> [Directory] {
+        guard let root = directory(at: firstDirectory) else { return [] }
+        var found = [root]
+        if let subs = root[Tag.subIFDs] {
+            for i in 0..<min(Int(subs.count), 16) {
+                let offset = subs.type == 3
+                    ? Int(word(subs.valueOffset + i * 2))
+                    : Int(long(subs.valueOffset + i * 4))
+                if let sub = directory(at: offset) { found.append(sub) }
+            }
+        }
+        return found
+    }
+
     /// The directory that describes the lens: whichever one carries the opcodes.
     ///
     /// The first directory of a DNG is usually a preview, with the real frame in a SubIFD, so both
     /// are looked at. Where several qualify, the full-resolution image wins — a reduced-resolution
     /// preview can carry its own copy of the opcodes fitted to a different frame.
     func lensDirectory() -> Directory? {
-        var candidates: [Directory] = []
-        guard let root = directory(at: firstDirectory) else { return nil }
-        candidates.append(root)
-        if let subs = root[Tag.subIFDs] {
-            for i in 0..<min(Int(subs.count), 16) {
-                let offset = subs.type == 3
-                    ? Int(word(subs.valueOffset + i * 2))
-                    : Int(long(subs.valueOffset + i * 4))
-                if let sub = directory(at: offset) { candidates.append(sub) }
-            }
-        }
-        let carrying = candidates.filter {
+        let carrying = directories().filter {
             $0[Tag.opcodeList2] != nil || $0[Tag.opcodeList3] != nil
         }
         return carrying.first { unsigned($0[Tag.newSubFileType], at: 0) == 0 }
             ?? carrying.first
+    }
+
+    func signedShorts(_ tag: UInt16) -> [Int16]? {
+        guard let entry = directories().lazy.compactMap({ $0[tag] }).first, entry.type == 8
+        else { return nil }
+        return (0..<Int(entry.count)).map { Int16(bitPattern: word(entry.valueOffset + $0 * 2)) }
     }
 
     /// The bytes of an UNDEFINED-typed tag.

@@ -139,11 +139,10 @@ final class LensCorrectionFilterTests: XCTestCase {
     }
 
     func testAFilesOwnWarpMovesThePixelsItSaysItDoes() {
-        var correction = LensCorrection()
-        correction.planeWarp = LensCorrection.PlaneWarp(
+        let correction = LensCorrection(geometry: .planeWarp(.init(
             red: .init(k0: 1, k1: 0.05),
             green: .init(k0: 1, k1: 0.04),
-            blue: .init(k0: 1, k1: 0.03))
+            blue: .init(k0: 1, k1: 0.03))))
         let stack = LensCorrectionStack([correction])
         let pixels = render(LensCorrectionFilter.apply(radiusRamp(),
                                                        stack: stack))

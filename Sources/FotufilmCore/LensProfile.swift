@@ -323,21 +323,23 @@ public struct LensAdjustment: Equatable, Sendable, Codable {
     static let chromaTravel: Float = 0.005
 
     public var correction: LensCorrection {
-        var out = LensCorrection()
+        var curve = LensCorrection.Distortion.none
+        var falloff = LensCorrection.Vignetting.none
+        var chroma = LensCorrection.LateralChroma.none
         if distortion != 0 {
-            out.distortion = .poly3(k1: Float(distortion) * Self.distortionTravel)
+            curve = .poly3(k1: Float(distortion) * Self.distortionTravel)
         }
         if vignetting != 0 {
             // The sign is read the way the slider is labelled: pushing left says the corners are
             // dark and should come up, which is a transmission below one for the model to undo.
-            out.vignetting = .radial(k1: Float(vignetting) * Self.vignetteTravel,
+            falloff = .radial(k1: Float(vignetting) * Self.vignetteTravel,
                                      k2: 0, k3: 0)
         }
         if redCyan != 0 || blueYellow != 0 {
-            out.lateralChroma = .linear(
+            chroma = .linear(
                 red: 1 + Float(redCyan) * Self.chromaTravel,
                 blue: 1 + Float(blueYellow) * Self.chromaTravel)
         }
-        return out
+        return LensCorrection(distortion: curve, vignetting: falloff, lateralChroma: chroma)
     }
 }

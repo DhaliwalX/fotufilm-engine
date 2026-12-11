@@ -554,9 +554,13 @@ if let path = flags["--open-pack"] {
 /// supplies alpha; this image supplies only the RGB that must survive until scene compositing.
 /// Loads any supported image as associated scene-referred linear Rec.2020 RGBA (`SceneImage`),
 /// reporting a camera profile match.
-func loadLinear(path: String) -> SceneImage {
+func loadLinear(path: String, correctsLens: Bool? = nil,
+                lensStack: LensCorrectionStack? = nil) -> SceneImage {
     let image: SceneImage
-    do { image = try SceneImage.decode(url: URL(fileURLWithPath: path)) }
+    do {
+        image = try SceneImage.decode(url: URL(fileURLWithPath: path),
+                                      correctsLens: correctsLens, lensStack: lensStack)
+    }
     catch { fail(String(describing: error)) }
     if let profile = image.cameraProfile {
         print(String(format: "Camera profile: %@ at %.0f K, max deviation %.4f",
@@ -1402,7 +1406,24 @@ let balance = WhiteBalance(
     tint: flags["--tint"].flatMap { Float($0) } ?? 0)
 let background = parseLinearBackground(flags["--background"])
 
-let scene = loadLinear(path: positional[0])
+let rawCorrections = flags["--raw-corrections"] ?? "1"
+guard ["0", "1"].contains(rawCorrections) else { fail("--raw-corrections takes 0 or 1") }
+var lensStack: LensCorrectionStack?
+if flags["--lens-correction"] != nil {
+    let url = URL(fileURLWithPath: positional[0])
+    let data = RawDecode.isRaw(url: url)
+        ? try? Data(contentsOf: url, options: .mappedIfSafe) : nil
+    let embedded = data.flatMap(EmbeddedLensCorrection.read)
+    for refusal in embedded?.declined ?? [] { print(refusal) }
+    if let correction = embedded?.correction, !correction.isIdentity {
+        lensStack = LensCorrectionStack([correction])
+        print("Lens correction: the one stored in the file")
+    } else {
+        print("Lens correction: the file stores none that can be applied")
+    }
+}
+let scene = loadLinear(path: positional[0], correctsLens: rawCorrections == "1" ? nil : false,
+                       lensStack: lensStack)
 var rgba = scene.rgba
 var width = scene.width, height = scene.height
 let contentHeadroom = scene.contentHeadroom
