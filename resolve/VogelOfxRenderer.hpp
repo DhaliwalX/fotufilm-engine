@@ -37,6 +37,11 @@ struct VogelOfxRequest {
     int digitalReference = 2; // 0 = Reference Exposure, 1 = Graded Print, 2 = Auto Levels
     float screenCMY[3] = {0.0f, 0.0f, 0.0f};
     float printerLights[3] = {25.0f, 25.0f, 25.0f};
+    // A simulated printer filtering an enlarged colour paper, which Print Colour switches on.
+    bool printerProfileEnabled = false;
+    float printerMagenta = 0.4f;
+    float printerYellow = 0.5f;
+    float printerLampKelvin = 0.0f; // 0 = the renderer's default enlarger lamp
     bool grainFrozen = false;
     int negativeViewingMode = 0; // 0 = off/default, 1 = lightBox, 2 = scanner
 

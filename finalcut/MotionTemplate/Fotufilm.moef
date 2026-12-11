@@ -106,14 +106,18 @@
       <target object="9001001" channel="./87/90" name="Fringe Radius (µm)"/>
       <target object="9001001" channel="./36/4" name="Output Medium"/>
       <target object="9001001" channel="./36/25" name="Viewing Illuminant"/>
+      <target object="9001001" channel="./36/110" name="Print Exposure"/>
+      <target object="9001001" channel="./36/111" name="Print Cyan / Red"/>
+      <target object="9001001" channel="./36/112" name="Print Magenta / Green"/>
+      <target object="9001001" channel="./36/113" name="Print Yellow / Blue"/>
       <target object="9001001" channel="./36/91" name="Enlarger"/>
       <target object="9001001" channel="./36/95" name="Screen Conversion"/>
       <target object="9001001" channel="./36/96" name="Paper Grade"/>
       <target object="9001001" channel="./36/97" name="Scan Exposure"/>
-      <target object="9001001" channel="./36/100" name="Cyan / Red"/>
+      <target object="9001001" channel="./36/100" name="Scan Cyan / Red"/>
       <target object="9001001" channel="./36/20" name="Channel Contrast Match"/>
-      <target object="9001001" channel="./36/101" name="Magenta / Green"/>
-      <target object="9001001" channel="./36/102" name="Yellow / Blue"/>
+      <target object="9001001" channel="./36/101" name="Scan Magenta / Green"/>
+      <target object="9001001" channel="./36/102" name="Scan Yellow / Blue"/>
       <target object="9001001" channel="./36/103" name="Dodging"/>
       <target object="9001001" channel="./36/104" name="Scanner Look"/>
       <target object="9001001" channel="./36/105" name="Red Light"/>
@@ -257,14 +261,18 @@
             <foldFlags>4</foldFlags>
             <parameter name="Output Medium" id="4" flags="12901744656" default="16" value="16"/>
             <parameter name="Viewing Illuminant" id="25" flags="12901744656" default="0" value="0"/>
+            <parameter name="Print Exposure" id="110" flags="12901679120" default="0" value="0"/>
+            <parameter name="Print Cyan / Red" id="111" flags="12901679120" default="0" value="0"/>
+            <parameter name="Print Magenta / Green" id="112" flags="12901679120" default="0" value="0"/>
+            <parameter name="Print Yellow / Blue" id="113" flags="12901679120" default="0" value="0"/>
             <parameter name="Enlarger" id="91" flags="12901744656" default="0" value="0"/>
             <parameter name="Screen Conversion" id="95" flags="12901744656" default="2" value="2"/>
             <parameter name="Paper Grade" id="96" flags="12901679120" default="2" value="2"/>
             <parameter name="Scan Exposure" id="97" flags="12901679120" default="0" value="0"/>
-            <parameter name="Cyan / Red" id="100" flags="12901679120" default="0" value="0"/>
+            <parameter name="Scan Cyan / Red" id="100" flags="12901679120" default="0" value="0"/>
             <parameter name="Channel Contrast Match" id="20" flags="12901679120" default="0" value="0"/>
-            <parameter name="Magenta / Green" id="101" flags="12901679120" default="0" value="0"/>
-            <parameter name="Yellow / Blue" id="102" flags="12901679120" default="0" value="0"/>
+            <parameter name="Scan Magenta / Green" id="101" flags="12901679120" default="0" value="0"/>
+            <parameter name="Scan Yellow / Blue" id="102" flags="12901679120" default="0" value="0"/>
             <parameter name="Dodging" id="103" flags="12901679120" default="1" value="1"/>
             <parameter name="Scanner Look" id="104" flags="12901679120" default="1" value="1"/>
             <parameter name="Red Light" id="105" flags="12901679120" default="25" value="25"/>

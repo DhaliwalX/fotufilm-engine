@@ -3733,6 +3733,12 @@ int testPlugin() {
                 {"printerRed", 31, "paper", static_cast<double>(releasePrint)},
                 {"printerGreen", 31, "paper", static_cast<double>(releasePrint)},
                 {"printerBlue", 31, "paper", static_cast<double>(releasePrint)},
+                // The print's own exposure and colour, on the film's own print: Match Film's paper
+                // takes the colour on the simulated printer it switches on.
+                {"printExposure", 1.0, nullptr, 0},
+                {"printCyan", 20, nullptr, 0},
+                {"printMagenta", 20, nullptr, 0},
+                {"printYellow", 20, nullptr, 0},
                 // The print's dodging and burning, at full strength on the film's own print.
                 {"highlightDetail", 1, nullptr, 0},
                 {"shadowDetail", 1, nullptr, 0},

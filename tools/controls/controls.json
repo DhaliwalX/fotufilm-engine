@@ -228,7 +228,7 @@
       "text" : "Not yet examined"
     }
   ],
-  "bridgeSlotCount" : 74,
+  "bridgeSlotCount" : 78,
   "bridgeSlots" : [
     "EXPOSURE_EV",
     "TEMPERATURE",
@@ -303,7 +303,11 @@
     "PRINTER_GREEN",
     "PRINTER_BLUE",
     "HIGHLIGHT_DETAIL",
-    "SHADOW_DETAIL"
+    "SHADOW_DETAIL",
+    "PRINT_EXPOSURE",
+    "PRINT_CYAN",
+    "PRINT_MAGENTA",
+    "PRINT_YELLOW"
   ],
   "controls" : [
     {
@@ -5414,10 +5418,33 @@
       ],
       "field" : "printExposure",
       "group" : "print",
+      "host" : {
+        "animates" : true,
+        "bridge" : "identity",
+        "clampMax" : 6,
+        "clampMin" : -6,
+        "composed" : false,
+        "delta" : 0.01,
+        "fxplugID" : 110,
+        "group" : "output",
+        "hint" : "The print's own exposure in stops on any timed medium: positive prints lighter. It moves the scan's exposure, a release print's three lights alike or an enlarged paper's printing light, and leaves the negative as it is.",
+        "kind" : "double",
+        "label" : "Print Exposure",
+        "max" : 6,
+        "min" : -6,
+        "ofxName" : "printExposure",
+        "order" : 21,
+        "paramOffset" : 0,
+        "paramScale" : 1,
+        "secret" : false,
+        "slot" : 74,
+        "slotSymbol" : "PRINT_EXPOSURE",
+        "value" : 0,
+        "zeroLeavesEngineDefault" : false
+      },
       "kind" : "slider",
       "omitted" : {
-        "finalcut" : "The plugin bridge does not yet expose the print's own exposure; Scan Exposure and the printer lights time the print there.",
-        "resolve" : "The plugin bridge does not yet expose the print's own exposure; Scan Exposure and the printer lights time the print there."
+
       },
       "persistedKey" : "printExposure",
       "scale" : {
@@ -5439,6 +5466,8 @@
         "app",
         "desktop",
         "android",
+        "resolve",
+        "finalcut",
         "web",
         "cli"
       ],
@@ -5459,11 +5488,33 @@
       ],
       "field" : "printCyan",
       "group" : "print",
+      "host" : {
+        "animates" : true,
+        "bridge" : "identity",
+        "clampMax" : 30,
+        "clampMin" : -30,
+        "composed" : false,
+        "delta" : 0.01,
+        "fxplugID" : 111,
+        "group" : "output",
+        "hint" : "The print's own cyan/red in CC filter units on any colour print: positive prints more cyan, negative more red. Ten CC is a CC10 filter in the printing light.",
+        "kind" : "double",
+        "label" : "Print Cyan / Red",
+        "max" : 30,
+        "min" : -30,
+        "ofxName" : "printCyan",
+        "order" : 22,
+        "paramOffset" : 0,
+        "paramScale" : 1,
+        "secret" : false,
+        "slot" : 75,
+        "slotSymbol" : "PRINT_CYAN",
+        "value" : 0,
+        "zeroLeavesEngineDefault" : false
+      },
       "kind" : "slider",
       "omitted" : {
-        "android" : "The Android photo editor does not yet carry the print's own colour; it keeps the screen conversion's colour controls.",
-        "finalcut" : "The plugin bridge does not yet expose the print's own colour; the screen conversion's Cyan, Magenta and Yellow colour the print there.",
-        "resolve" : "The plugin bridge does not yet expose the print's own colour; the screen conversion's Cyan, Magenta and Yellow and the printer lights colour the print there."
+        "android" : "The Android photo editor does not yet carry the print's own colour; it keeps the screen conversion's colour controls."
       },
       "persistedKey" : "printCyan",
       "scale" : {
@@ -5484,6 +5535,8 @@
       "surfaces" : [
         "app",
         "desktop",
+        "resolve",
+        "finalcut",
         "web",
         "cli"
       ],
@@ -5504,11 +5557,33 @@
       ],
       "field" : "printMagenta",
       "group" : "print",
+      "host" : {
+        "animates" : true,
+        "bridge" : "identity",
+        "clampMax" : 30,
+        "clampMin" : -30,
+        "composed" : false,
+        "delta" : 0.01,
+        "fxplugID" : 112,
+        "group" : "output",
+        "hint" : "The print's own magenta/green in CC filter units on any colour print: positive prints more magenta, negative more green. Ten CC is a CC10 filter in the printing light.",
+        "kind" : "double",
+        "label" : "Print Magenta / Green",
+        "max" : 30,
+        "min" : -30,
+        "ofxName" : "printMagenta",
+        "order" : 23,
+        "paramOffset" : 0,
+        "paramScale" : 1,
+        "secret" : false,
+        "slot" : 76,
+        "slotSymbol" : "PRINT_MAGENTA",
+        "value" : 0,
+        "zeroLeavesEngineDefault" : false
+      },
       "kind" : "slider",
       "omitted" : {
-        "android" : "The Android photo editor does not yet carry the print's own colour; it keeps the screen conversion's colour controls.",
-        "finalcut" : "The plugin bridge does not yet expose the print's own colour; the screen conversion's Cyan, Magenta and Yellow colour the print there.",
-        "resolve" : "The plugin bridge does not yet expose the print's own colour; the screen conversion's Cyan, Magenta and Yellow and the printer lights colour the print there."
+        "android" : "The Android photo editor does not yet carry the print's own colour; it keeps the screen conversion's colour controls."
       },
       "persistedKey" : "printMagenta",
       "scale" : {
@@ -5529,6 +5604,8 @@
       "surfaces" : [
         "app",
         "desktop",
+        "resolve",
+        "finalcut",
         "web",
         "cli"
       ],
@@ -5549,11 +5626,33 @@
       ],
       "field" : "printYellow",
       "group" : "print",
+      "host" : {
+        "animates" : true,
+        "bridge" : "identity",
+        "clampMax" : 30,
+        "clampMin" : -30,
+        "composed" : false,
+        "delta" : 0.01,
+        "fxplugID" : 113,
+        "group" : "output",
+        "hint" : "The print's own yellow/blue in CC filter units on any colour print: positive prints more yellow, negative more blue. Ten CC is a CC10 filter in the printing light.",
+        "kind" : "double",
+        "label" : "Print Yellow / Blue",
+        "max" : 30,
+        "min" : -30,
+        "ofxName" : "printYellow",
+        "order" : 24,
+        "paramOffset" : 0,
+        "paramScale" : 1,
+        "secret" : false,
+        "slot" : 77,
+        "slotSymbol" : "PRINT_YELLOW",
+        "value" : 0,
+        "zeroLeavesEngineDefault" : false
+      },
       "kind" : "slider",
       "omitted" : {
-        "android" : "The Android photo editor does not yet carry the print's own colour; it keeps the screen conversion's colour controls.",
-        "finalcut" : "The plugin bridge does not yet expose the print's own colour; the screen conversion's Cyan, Magenta and Yellow colour the print there.",
-        "resolve" : "The plugin bridge does not yet expose the print's own colour; the screen conversion's Cyan, Magenta and Yellow and the printer lights colour the print there."
+        "android" : "The Android photo editor does not yet carry the print's own colour; it keeps the screen conversion's colour controls."
       },
       "persistedKey" : "printYellow",
       "scale" : {
@@ -5574,6 +5673,8 @@
       "surfaces" : [
         "app",
         "desktop",
+        "resolve",
+        "finalcut",
         "web",
         "cli"
       ],
@@ -6445,7 +6546,7 @@
         "group" : "output",
         "hint" : "Digital Reference and Lab Scan colour negatives: positive adds cyan, negative adds red. Manual correction after Auto Levels; relative units, not scanner steps.",
         "kind" : "double",
-        "label" : "Cyan / Red",
+        "label" : "Scan Cyan / Red",
         "max" : 1,
         "min" : -1,
         "ofxName" : "screenCyan",
@@ -6515,7 +6616,7 @@
         "group" : "output",
         "hint" : "Digital Reference and Lab Scan colour negatives: positive adds magenta, negative adds green. Manual correction after Auto Levels; relative units, not scanner steps.",
         "kind" : "double",
-        "label" : "Magenta / Green",
+        "label" : "Scan Magenta / Green",
         "max" : 1,
         "min" : -1,
         "ofxName" : "screenMagenta",
@@ -6585,7 +6686,7 @@
         "group" : "output",
         "hint" : "Digital Reference and Lab Scan colour negatives: positive adds yellow, negative adds blue. Manual correction after Auto Levels; relative units, not scanner steps.",
         "kind" : "double",
-        "label" : "Yellow / Blue",
+        "label" : "Scan Yellow / Blue",
         "max" : 1,
         "min" : -1,
         "ofxName" : "screenYellow",

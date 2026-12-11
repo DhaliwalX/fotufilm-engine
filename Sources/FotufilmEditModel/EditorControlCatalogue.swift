@@ -186,7 +186,7 @@ public enum EditorControlCatalogue {
 
     public static let retiredFxplugIDs: [Int] = [33]
     public static let fxplugTextureStageIDs: ClosedRange<Int> = 40...71
-    public static let bridgeSlotCount = 74
+    public static let bridgeSlotCount = 78
 
     static let hostOnly: [EditorSurface: String] = [
         .app: "a plugin host's own setting, with no meaning on a photograph",
@@ -1686,13 +1686,15 @@ public enum EditorControlCatalogue {
             kind: .slider(EditorControlScale(printExposureRange, neutral: 0, unit: .stops)),
             availability: .printStage,
             binding: .printExposureStops,
-            surfaces: [.app, .desktop, .android, .cli, .web],
-            omitted: [
-                .resolve: "The plugin bridge does not yet expose the print's own exposure; "
-                    + "Scan Exposure and the printer lights time the print there.",
-                .finalcut: "The plugin bridge does not yet expose the print's own exposure; "
-                    + "Scan Exposure and the printer lights time the print there.",
-            ],
+            surfaces: [.app, .desktop, .android, .resolve, .finalcut, .cli, .web],
+            host: HostParameter(
+                slot: 74, slotSymbol: "PRINT_EXPOSURE", ofxName: "printExposure",
+                fxplugID: 110, group: .output, label: "Print Exposure",
+                hint: "The print's own exposure in stops on any timed medium: positive prints lighter. "
+                    + "It moves the scan's exposure, a release print's three lights alike or an enlarged "
+                    + "paper's printing light, and leaves the negative as it is.",
+                kind: .double(min: printExposureRange.lowerBound, max: printExposureRange.upperBound, value: 0),
+                clamp: printExposureRange, order: 21),
             web: .profile,
             commandLine: CommandLineFlag("--print-exposure", placeholder: "<ev>",
                                          help: "Print exposure on any timed output medium, -6...6 stops "
@@ -1714,8 +1716,15 @@ public enum EditorControlCatalogue {
             kind: .slider(EditorControlScale(printColourRange, neutral: 0, unit: .colourCompensating)),
             availability: .printStage,
             binding: .printColourCC(0),
-            surfaces: [.app, .desktop, .cli, .web],
+            surfaces: [.app, .desktop, .resolve, .finalcut, .cli, .web],
             omitted: printColourOmissions,
+            host: HostParameter(
+                slot: 75, slotSymbol: "PRINT_CYAN", ofxName: "printCyan",
+                fxplugID: 111, group: .output, label: "Print Cyan / Red",
+                hint: "The print's own cyan/red in CC filter units on any colour print: positive "
+                    + "prints more cyan, negative more red. Ten CC is a CC10 filter in the printing light.",
+                kind: .double(min: printColourRange.lowerBound, max: printColourRange.upperBound, value: 0),
+                clamp: printColourRange, order: 22),
             web: .profile,
             commandLine: CommandLineFlag("--print-cyan", placeholder: "<cc>",
                                          help: "Print colour cyan/red on any colour print, -30...30 CC "
@@ -1733,8 +1742,15 @@ public enum EditorControlCatalogue {
             kind: .slider(EditorControlScale(printColourRange, neutral: 0, unit: .colourCompensating)),
             availability: .printStage,
             binding: .printColourCC(1),
-            surfaces: [.app, .desktop, .cli, .web],
+            surfaces: [.app, .desktop, .resolve, .finalcut, .cli, .web],
             omitted: printColourOmissions,
+            host: HostParameter(
+                slot: 76, slotSymbol: "PRINT_MAGENTA", ofxName: "printMagenta",
+                fxplugID: 112, group: .output, label: "Print Magenta / Green",
+                hint: "The print's own magenta/green in CC filter units on any colour print: positive "
+                    + "prints more magenta, negative more green. Ten CC is a CC10 filter in the printing light.",
+                kind: .double(min: printColourRange.lowerBound, max: printColourRange.upperBound, value: 0),
+                clamp: printColourRange, order: 23),
             web: .profile,
             commandLine: CommandLineFlag("--print-magenta", placeholder: "<cc>",
                                          help: "Print colour magenta/green on any colour print, -30...30 CC "
@@ -1752,8 +1768,15 @@ public enum EditorControlCatalogue {
             kind: .slider(EditorControlScale(printColourRange, neutral: 0, unit: .colourCompensating)),
             availability: .printStage,
             binding: .printColourCC(2),
-            surfaces: [.app, .desktop, .cli, .web],
+            surfaces: [.app, .desktop, .resolve, .finalcut, .cli, .web],
             omitted: printColourOmissions,
+            host: HostParameter(
+                slot: 77, slotSymbol: "PRINT_YELLOW", ofxName: "printYellow",
+                fxplugID: 113, group: .output, label: "Print Yellow / Blue",
+                hint: "The print's own yellow/blue in CC filter units on any colour print: positive "
+                    + "prints more yellow, negative more blue. Ten CC is a CC10 filter in the printing light.",
+                kind: .double(min: printColourRange.lowerBound, max: printColourRange.upperBound, value: 0),
+                clamp: printColourRange, order: 24),
             web: .profile,
             commandLine: CommandLineFlag("--print-yellow", placeholder: "<cc>",
                                          help: "Print colour yellow/blue on any colour print, -30...30 CC "
@@ -2061,7 +2084,7 @@ public enum EditorControlCatalogue {
             surfaces: [.app, .desktop, .android, .resolve, .finalcut, .web, .cli],
             host: HostParameter(
                 slot: 64, slotSymbol: "SCREEN_CYAN", ofxName: "screenCyan",
-                fxplugID: 100, group: .output, label: "Cyan / Red",
+                fxplugID: 100, group: .output, label: "Scan Cyan / Red",
                 hint: "Digital Reference and Lab Scan colour negatives: positive adds cyan, negative adds red. "
                     + "Manual correction after Auto Levels; relative units, not scanner steps.",
                 kind: .double(min: -1, max: 1, value: 0), clamp: -1...1, order: 29),
@@ -2081,7 +2104,7 @@ public enum EditorControlCatalogue {
             surfaces: [.app, .desktop, .android, .resolve, .finalcut, .web, .cli],
             host: HostParameter(
                 slot: 65, slotSymbol: "SCREEN_MAGENTA", ofxName: "screenMagenta",
-                fxplugID: 101, group: .output, label: "Magenta / Green",
+                fxplugID: 101, group: .output, label: "Scan Magenta / Green",
                 hint: "Digital Reference and Lab Scan colour negatives: positive adds magenta, negative adds green. "
                     + "Manual correction after Auto Levels; relative units, not scanner steps.",
                 kind: .double(min: -1, max: 1, value: 0), clamp: -1...1, order: 30),
@@ -2101,7 +2124,7 @@ public enum EditorControlCatalogue {
             surfaces: [.app, .desktop, .android, .resolve, .finalcut, .web, .cli],
             host: HostParameter(
                 slot: 66, slotSymbol: "SCREEN_YELLOW", ofxName: "screenYellow",
-                fxplugID: 102, group: .output, label: "Yellow / Blue",
+                fxplugID: 102, group: .output, label: "Scan Yellow / Blue",
                 hint: "Digital Reference and Lab Scan colour negatives: positive adds yellow, negative adds blue. "
                     + "Manual correction after Auto Levels; relative units, not scanner steps.",
                 kind: .double(min: -1, max: 1, value: 0), clamp: -1...1, order: 31),
@@ -2319,10 +2342,6 @@ public enum EditorControlCatalogue {
     private static let printColourOmissions: [EditorSurface: String] = [
         .android: "The Android photo editor does not yet carry the print's own colour; it keeps "
             + "the screen conversion's colour controls.",
-        .resolve: "The plugin bridge does not yet expose the print's own colour; the screen "
-            + "conversion's Cyan, Magenta and Yellow and the printer lights colour the print there.",
-        .finalcut: "The plugin bridge does not yet expose the print's own colour; the screen "
-            + "conversion's Cyan, Magenta and Yellow colour the print there.",
     ]
     private static let printerLightRange =
         Double(PrinterLights.range.lowerBound)...Double(PrinterLights.range.upperBound)

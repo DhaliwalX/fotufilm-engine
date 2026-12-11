@@ -630,7 +630,51 @@ func fotufilm_bridge_control_capabilities(_ stockIndex: Int32, _ paperIndex: Int
         flags |= 8192
     }
     if EditorControlAvailability.interlayerInhibition.admits(stock: stock) { flags |= 256 }
+    if PrintExposure.applies(stock: stock, paper: paper) { flags |= 16384 }
+    if PrintColour.applies(stock: stock, paper: paper) { flags |= 32768 }
     return flags
+}
+
+/// Print Exposure and Print Colour carried onto what times the print of a stock on a paper, as
+/// the engine carries them (`Options.printTimed`), for a renderer that takes those controls
+/// itself rather than through `Options`: Resolve's Vogel path. `out` takes eleven floats:
+/// stops to add to the print's exposure (`print_exposure_ev`, the conversion's on Digital
+/// Reference and Lab Scan, the paper's on an enlarged paper); the conversion's cyan, magenta and
+/// yellow; the three printer lights; then 1 when a simulated printer filters an enlarged paper,
+/// its magenta and yellow and its lamp in kelvin. Returns 1 when the print is retimed, 0 when
+/// both controls rest or the medium takes neither, and `out` then holds the untimed controls.
+@_cdecl("fotufilm_bridge_print_timing")
+func fotufilm_bridge_print_timing(_ stockIndex: Int32, _ paperIndex: Int32,
+                                  _ parameters: UnsafePointer<Float>?,
+                                  _ out: UnsafeMutablePointer<Float>?) -> Int32 {
+    guard let parameters, let out, let stock = stock(at: stockIndex) else { return 0 }
+    let paper = resolvedPaper(stock: stock, index: paperIndex)
+    var untimed = FotufilmEngine.Options()
+    untimed.paper = paper
+    BridgeOptions.apply(parameters, to: &untimed)
+    let timed = untimed.printTimed(for: stock)
+    untimed.printExposureEV = 0
+    untimed.printColourCC = .zero
+    let enlarged = Enlarger.illuminates(stock: stock, paper: paper)
+    func exposure(_ options: FotufilmEngine.Options) -> Float {
+        let screen = options.screenExposureEV.isFinite ? options.screenExposureEV : 0
+        guard enlarged else { return screen }
+        return screen + (options.printer?.normalized.exposureEV
+            ?? options.resolvedPaperExposureEV(stock: stock, paper: paper))
+    }
+    let printer = enlarged ? timed.printer?.normalized : nil
+    let values: [Float] = [
+        exposure(timed) - exposure(untimed),
+        timed.screenCMY.x, timed.screenCMY.y, timed.screenCMY.z,
+        timed.printerLights.red, timed.printerLights.green, timed.printerLights.blue,
+        printer == nil ? 0 : 1,
+        printer?.magenta ?? 0, printer?.yellow ?? 0, printer?.lampKelvin ?? 0,
+    ]
+    for (index, value) in values.enumerated() { out[index] = value.isFinite ? value : 0 }
+    let retimed = values[0] != 0 || printer != nil
+        || timed.screenCMY != untimed.screenCMY
+        || timed.printerLights.normalized != untimed.printerLights.normalized
+    return retimed ? 1 : 0
 }
 
 private func resolvedPaper(stock: FilmStock, index: Int32) -> PrintPaper {

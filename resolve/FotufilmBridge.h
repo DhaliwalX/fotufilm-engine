@@ -99,8 +99,17 @@ enum {
     FOTUFILM_CONTROL_LAB_SCAN = 2048,
     FOTUFILM_CONTROL_PRINTER_LIGHTS = 4096,
     FOTUFILM_CONTROL_PRINT_DETAIL = 8192,
+    FOTUFILM_CONTROL_PRINT_EXPOSURE = 16384,
+    FOTUFILM_CONTROL_PRINT_COLOUR = 32768,
 };
 int32_t fotufilm_bridge_control_capabilities(int32_t stock, int32_t paper);
+/* Print Exposure and Print Colour carried onto what times the print (Options.printTimed), for a
+   renderer that takes the medium's controls itself. `out` takes eleven floats: stops to add to
+   the print's exposure; the conversion's cyan, magenta and yellow; the three printer lights;
+   then 1 when a simulated printer filters an enlarged paper, its magenta, yellow and lamp kelvin.
+   Returns 1 when the print is retimed. */
+#define FOTUFILM_BRIDGE_PRINT_TIMING_COUNT 11
+int32_t fotufilm_bridge_print_timing(int32_t stock, int32_t paper, const float *parameters, float *out);
 
 enum {
     FOTUFILM_HOST_RESOLVE = 0,

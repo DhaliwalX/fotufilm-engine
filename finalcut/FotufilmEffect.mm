@@ -1513,6 +1513,15 @@ static NSString *FotufilmHostString(int32_t (*read)(int32_t, int32_t, char *, in
         [setting setParameterFlags:printDetail ? kFxParameterFlag_DEFAULT : kFxParameterFlag_DISABLED
                        toParameter:parameter];
     }
+    [setting setParameterFlags:(gating.prints && (capabilities & FOTUFILM_CONTROL_PRINT_EXPOSURE))
+                                   ? kFxParameterFlag_DEFAULT : kFxParameterFlag_DISABLED
+                   toParameter:kFotufilmParam_PrintExposure];
+    const BOOL printColour = gating.prints && (capabilities & FOTUFILM_CONTROL_PRINT_COLOUR);
+    for (UInt32 parameter : {(UInt32)kFotufilmParam_PrintCyan, (UInt32)kFotufilmParam_PrintMagenta,
+                             (UInt32)kFotufilmParam_PrintYellow}) {
+        [setting setParameterFlags:printColour ? kFxParameterFlag_DEFAULT : kFxParameterFlag_DISABLED
+                       toParameter:parameter];
+    }
     const BOOL screenCMY = (screen || labScan) && (capabilities & FOTUFILM_CONTROL_COLOUR_NEGATIVE);
     for (UInt32 parameter : {(UInt32)kFotufilmParam_ScreenCyan, (UInt32)kFotufilmParam_ScreenMagenta,
                              (UInt32)kFotufilmParam_ScreenYellow}) {

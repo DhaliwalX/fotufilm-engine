@@ -1278,6 +1278,9 @@ void updateContextControls(Instance *instance, OfxTime time) {
         enable(slot, print && (capabilities & FOTUFILM_CONTROL_PRINTER_LIGHTS) != 0);
     for (int slot : {FOTUFILM_BRIDGE_HIGHLIGHT_DETAIL, FOTUFILM_BRIDGE_SHADOW_DETAIL})
         enable(slot, print && (capabilities & FOTUFILM_CONTROL_PRINT_DETAIL) != 0);
+    enable(FOTUFILM_BRIDGE_PRINT_EXPOSURE, print && (capabilities & FOTUFILM_CONTROL_PRINT_EXPOSURE) != 0);
+    for (int slot : {FOTUFILM_BRIDGE_PRINT_CYAN, FOTUFILM_BRIDGE_PRINT_MAGENTA, FOTUFILM_BRIDGE_PRINT_YELLOW})
+        enable(slot, print && (capabilities & FOTUFILM_CONTROL_PRINT_COLOUR) != 0);
     enable(FOTUFILM_BRIDGE_SCREEN_GRADE, screen && (capabilities & FOTUFILM_CONTROL_SCREEN_GRADE) != 0
            && controlValue(instance, FOTUFILM_BRIDGE_DIGITAL_REFERENCE, time) != 0);
     enable(FOTUFILM_BRIDGE_ENLARGER, print && (capabilities & FOTUFILM_CONTROL_ENLARGER) != 0);
@@ -2858,6 +2861,21 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         req.printerLights[0] = parameters[FOTUFILM_BRIDGE_PRINTER_RED];
         req.printerLights[1] = parameters[FOTUFILM_BRIDGE_PRINTER_GREEN];
         req.printerLights[2] = parameters[FOTUFILM_BRIDGE_PRINTER_BLUE];
+        // Print Exposure and Print Colour, carried onto what times this medium's print as the
+        // engine carries them: the conversion's exposure and colour, the printer lights, or an
+        // enlarged paper's exposure and, for colour, the simulated printer's filters.
+        float timing[FOTUFILM_BRIDGE_PRINT_TIMING_COUNT] = {};
+        if (fotufilm_bridge_print_timing(stock, paper, parameters, timing) == 1) {
+            req.screenExposureEV += timing[0];
+            for (int c = 0; c < 3; ++c) {
+                req.screenCMY[c] = timing[1 + c];
+                req.printerLights[c] = timing[4 + c];
+            }
+            req.printerProfileEnabled = timing[7] != 0.0f;
+            req.printerMagenta = timing[8];
+            req.printerYellow = timing[9];
+            req.printerLampKelvin = timing[10];
+        }
         req.grainFrozen = parameters[FOTUFILM_BRIDGE_GRAIN_FROZEN] >= 0.5f;
         req.negativeViewingMode = static_cast<int>(std::lround(parameters[FOTUFILM_BRIDGE_NEGATIVE_VIEWING]));
         req.sceneIlluminantKelvin = parameters[FOTUFILM_BRIDGE_SCENE_ILLUMINANT];
