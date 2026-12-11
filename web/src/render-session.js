@@ -1028,6 +1028,7 @@ export class RenderSession {
               filterMetering: edit.filterMetering || 'throughTheLens',
               halationModel: edit.halationModel || 'legacy',
               unexposedEdge: strip || null,
+              meterRegion: edit.meterRegion || null,
               negativeVogel: vogelNegativePlan,
             }
           : null

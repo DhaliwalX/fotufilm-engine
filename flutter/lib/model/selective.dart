@@ -128,6 +128,7 @@ class SelectiveTool extends ChangeNotifier {
 
   void setSampling(bool on) {
     if (sampling == on) return;
+    if (on && editor.printTiming.activeTool) editor.printTiming.cancel();
     sampling = on;
     _generation++;
     notifyListeners();

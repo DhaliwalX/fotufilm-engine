@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import '../../model/editor.dart';
 import 'crop_overlay.dart';
 import 'film_base_sampler.dart';
+import 'meter_region_overlay.dart';
 import 'print_balance_sampler.dart';
 import 'selective_sampling.dart';
 
@@ -18,5 +19,7 @@ List<Widget> viewerToolOverlays(EditorModel editor, Rect photo) => [
         Positioned.fromRect(rect: photo, child: FilmBaseSampler(editor: editor)),
       if (editor.printTiming.pickingBalance)
         Positioned.fromRect(rect: photo, child: PrintBalanceSampler(editor: editor)),
+      if (editor.printTiming.selectingMeterRegion)
+        Positioned.fromRect(rect: photo, child: MeterRegionOverlay(editor: editor)),
       ...cropOverlays(editor, photo),
     ];

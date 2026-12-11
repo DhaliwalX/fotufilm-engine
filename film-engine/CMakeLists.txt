@@ -173,6 +173,7 @@ if(APPLE OR EMSCRIPTEN)
         src/graph/spectral_lut_cache.cpp
         src/graph/render_graph.cpp
         src/scanner/film_scanner.cpp
+        src/print/print_tone.cpp
         src/print/optical_print.cpp
     )
     target_include_directories(FilmGraph PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -360,6 +361,17 @@ if(APPLE AND TARGET FilmGraph AND SLANGC_EXECUTABLE)
     add_dependencies(test_phase4_emulsion_grain film_test_pack)
     add_test(NAME phase4_emulsion_grain
         COMMAND test_phase4_emulsion_grain
+            "${TEST_PACK_PATH}"
+            "${SHADER_METAL_OUT}"
+    )
+
+    # Phase 5 Stage 1 Print Tone Mapping + Stage 2 SDR Bounded Delivery Verification Suite
+    add_executable(test_phase5_print_tonemap tests/test_phase5_print_tonemap.cpp)
+    target_link_libraries(test_phase5_print_tonemap PRIVATE FilmCAPI)
+    target_compile_options(test_phase5_print_tonemap PRIVATE -Wall -Wextra -Wpedantic)
+    add_dependencies(test_phase5_print_tonemap film_test_pack)
+    add_test(NAME phase5_print_tonemap
+        COMMAND test_phase5_print_tonemap
             "${TEST_PACK_PATH}"
             "${SHADER_METAL_OUT}"
     )

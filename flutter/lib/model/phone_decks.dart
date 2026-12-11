@@ -82,8 +82,14 @@ const separationFields = [
   'chromaticFringeRadius',
 ];
 
-/// The print's or the screen conversion's own controls.
-const printAdjustFields = [
+/// Top-level scan/paper exposure controls shown first in the Print Output section.
+const printExposureFields = [
+  'screenExposure',
+  'printerExposure',
+];
+
+/// Secondary print or screen conversion controls shown below exposure.
+const printSecondaryAdjustFields = [
   'printLight',
   'printSurface',
   'printCorrection',
@@ -92,7 +98,6 @@ const printAdjustFields = [
   'printerBlue',
   'negativeViewing',
   'screenGrade',
-  'screenExposure',
   'screenCyan',
   'screenMagenta',
   'screenYellow',
@@ -100,6 +105,12 @@ const printAdjustFields = [
   'labScanDodging',
   'highlightDetail',
   'shadowDetail',
+];
+
+/// The print's or the screen conversion's own controls (scan/paper exposure first).
+const printAdjustFields = [
+  ...printExposureFields,
+  ...printSecondaryAdjustFields,
 ];
 
 /// Which decks and pages the shown photograph offers, and which is open.

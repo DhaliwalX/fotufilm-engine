@@ -410,11 +410,22 @@ class StripFrames {
         final stock = edit['stock'] as String?;
         final fresh = newPhotoEdit(editor.catalogue, editor.settings, stock, editor.stocks)
           ..['stock'] = stock;
-        fresh['medium'] = mediumOnFilm(fresh, editor.stockById(stock));
+        final vogel = editor.isVogelEngine;
+        if (vogel && edit['negative'] != null && stock != null) {
+          fresh['medium'] = 'screen';
+          fresh['mediumFollowsFilm'] = false;
+        } else {
+          fresh['medium'] = mediumOnFilm(fresh, editor.stockById(stock));
+        }
         final separates = measuredCamera(scan);
+        final blank = editor.blankEdit(stock);
+        if (vogel && edit['negative'] != null && stock != null) {
+          blank['medium'] = 'screen';
+          blank['mediumFollowsFilm'] = false;
+        }
         // A new photograph starts as the settings say; a reset one is on the plain defaults.
-        return editedEdit(edit, fresh, separates: separates) &&
-            editedEdit(edit, editor.blankEdit(stock), separates: separates);
+        return editedEdit(edit, fresh, separates: separates, vogel: vogel) &&
+            editedEdit(edit, blank, separates: separates, vogel: vogel);
       }();
 
   // ── Export ──────────────────────────────────────────────────────────────────────────────

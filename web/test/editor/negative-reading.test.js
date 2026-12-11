@@ -475,7 +475,14 @@ test("a new negative is read with the current reading, an older one as it was", 
   const fresh = newNegative("screen");
   assert.equal(fresh.reading, NEGATIVE.currentReading);
   assert.equal(fresh.crosstalk, 1);
+  assert.equal(fresh.balanceStrength, undefined);
   assert.equal(fresh.chromaDenoise, 0.5);
+
+  const vogelFresh = newNegative("screen", NEGATIVE.currentReading, true);
+  assert.equal(vogelFresh.crosstalk, 0.25);
+  assert.equal(vogelFresh.balanceStrength, 0.68);
+  assert.equal(vogelFresh.chromaDenoise, 0.5);
+  assert.equal(newNegative("rgb", NEGATIVE.currentReading, true).crosstalk, 1);
   assert.ok(readsModel(fresh));
   assert.deepEqual(parseNegative(fresh), fresh);
   const first = { border: null, lightFrame: null, roll: null, crosstalk: 0.4, scanLight: "rgb" };

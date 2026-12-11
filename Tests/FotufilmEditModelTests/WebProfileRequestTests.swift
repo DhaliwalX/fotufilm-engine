@@ -80,6 +80,20 @@ final class WebProfileRequestTests: XCTestCase {
         XCTAssertNil(try request(values).configured().1.printer)
         values["printerLamp"] = 3700
         XCTAssertThrowsError(try request(values).configured())
+
+        // IEEE-754 Float32 -> Double endpoint rounding (Double(Float(1.2)) == 1.2000000476837158)
+        // must be accepted and clamped to 1.2 instead of throwing "outside its supported range".
+        let floatEdge: [String: Any] = [
+            "printerEnabled": true,
+            "printerMagenta": Double(PrinterProfile.filterRange.upperBound),
+            "printerYellow": Double(PrinterProfile.filterRange.upperBound),
+            "printerPreflash": Double(Float(0.1)),
+        ]
+        let edgeOpts = try request(floatEdge).configured().1
+        XCTAssertEqual(edgeOpts.printer?.magenta, Float(1.2))
+        XCTAssertEqual(edgeOpts.printer?.yellow, Float(1.2))
+        XCTAssertEqual(edgeOpts.printerPreflash, Float(0.1))
+        XCTAssertThrowsError(try request(["printerEnabled": true, "printerMagenta": 1.25]).configured())
     }
 
     /// Each interlayer keeps its own reach, as the Mac app's edit does; a pair left unset follows

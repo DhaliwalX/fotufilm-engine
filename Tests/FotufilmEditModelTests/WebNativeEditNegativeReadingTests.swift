@@ -295,4 +295,71 @@ final class WebNativeEditNegativeReadingTests: XCTestCase {
         }
         XCTAssertEqual(Set(changes.map(\.readingKey) + [base.readingKey]).count, changes.count + 1)
     }
+
+    func testDigitalRefAutoCrossoverRespectsBalanceAuthority() throws {
+        let colorStock = try XCTUnwrap(FilmStock.presets["gold200"])
+        let monoStock = try XCTUnwrap(
+            FilmStock.presets.values.first { $0.isMonochrome && !$0.isReversal && !$0.isReflectionPrint }
+        )
+
+        // Reading 1 (legacy) -> disabled
+        let v1 = Negative(reading: 1)
+        XCTAssertEqual(v1.digitalRefAutoCrossoverStrengths(for: colorStock).slope, 0)
+        XCTAssertEqual(v1.digitalRefAutoCrossoverStrengths(for: colorStock).cast, 0)
+
+        // Reading 2 default frame balance -> both slope and cast active
+        let v2 = Negative(reading: 2, balanceStrength: 0.68)
+        let s2 = v2.digitalRefAutoCrossoverStrengths(for: colorStock)
+        XCTAssertEqual(s2.slope, 0.75 * 0.68, accuracy: 1e-4)
+        XCTAssertEqual(s2.cast, 0.65 * 0.68, accuracy: 1e-4)
+
+        // Monochrome -> disabled
+        XCTAssertEqual(v2.digitalRefAutoCrossoverStrengths(for: monoStock).slope, 0)
+        XCTAssertEqual(v2.digitalRefAutoCrossoverStrengths(for: monoStock).cast, 0)
+
+        // Picked neutral -> cast must be 0 so eyedropper wins; slope stays active
+        var picked = v2
+        picked.neutral = [0.2, 0.15, 0.1]
+        XCTAssertEqual(picked.digitalRefAutoCrossoverStrengths(for: colorStock).cast, 0)
+        XCTAssertGreaterThan(picked.digitalRefAutoCrossoverStrengths(for: colorStock).slope, 0.4)
+
+        // Picked shadowNeutral or manual slopes -> slope must be 0
+        var twoPt = picked
+        twoPt.shadowNeutral = [0.5, 0.4, 0.3]
+        XCTAssertEqual(twoPt.digitalRefAutoCrossoverStrengths(for: colorStock).slope, 0)
+        var manualSlope = v2
+        manualSlope.redSlope = 1.1
+        XCTAssertEqual(manualSlope.digitalRefAutoCrossoverStrengths(for: colorStock).slope, 0)
+
+        // Roll mode -> cast must be 0 to preserve roll lighting consistency
+        var rollMode = v2
+        rollMode.balance = .roll
+        XCTAssertEqual(rollMode.digitalRefAutoCrossoverStrengths(for: colorStock).cast, 0)
+
+        // Balance none -> both disabled
+        var noBal = v2
+        noBal.balance = ApproximateNegativeScan.BalanceMode.none
+        XCTAssertEqual(noBal.digitalRefAutoCrossoverStrengths(for: colorStock).slope, 0)
+        XCTAssertEqual(noBal.digitalRefAutoCrossoverStrengths(for: colorStock).cast, 0)
+    }
+
+    func testMeterRegionDecodesAndTakesPrecedenceOverPictureArea() throws {
+        let json = """
+        {
+          "edit": { "stock": "gold200", "meterRegion": [0.25, 0.30, 0.40, 0.35] },
+          "profileRequest": { "medium": "screen" }
+        }
+        """
+        var decoded = try JSONDecoder().decode(WebNativeEdit.self, from: Data(json.utf8))
+        decoded.pictureAreaInCrop = SIMD4<Float>(0.1, 0.1, 0.8, 0.8)
+        let stock = try XCTUnwrap(FilmStock.presets["gold200"])
+        let opts = try decoded.options(for: stock)
+        XCTAssertEqual(opts.meterRegion, SIMD4<Float>(0.25, 0.30, 0.40, 0.35))
+        XCTAssertTrue(opts.meterRectExplicit)
+
+        decoded.edit.meterRegion = nil
+        let fallbackOpts = try decoded.options(for: stock)
+        XCTAssertEqual(fallbackOpts.meterRegion, SIMD4<Float>(0.1, 0.1, 0.8, 0.8))
+        XCTAssertFalse(fallbackOpts.meterRectExplicit)
+    }
 }

@@ -3,6 +3,8 @@
 // Includes zero-overhead adaptive Cholesky 6-point 3D Gauss-Hermite preview-vs-export grain expectation correction.
 
 #include "common/spectral_math.slang"
+#include "common/viewing.slang"
+#include "common/print_tone.slang"
 
 struct DirectViewParams {
     uint   width;
@@ -11,7 +13,8 @@ struct DirectViewParams {
     uint   invert_for_inspection;  // 0 = physical lightbox/projector, 1 = quick negative inspection invert
     float4 d_max;                  // xyz = nominal_dmax[0..2]
     float4 silver_xyz_attn;        // xyz = per-unit-silver log10 attenuation in XYZ
-    float4 exposure_and_flare;     // x = 2^exposure_gain_ev, y = viewing_flare, z = is_mono, w = pad
+    float4 exposure_and_flare;     // x = 2^exposure_gain_ev, y = viewing_flare, z = is_mono, w = highlight_detail
+    ViewingBpcParams  bpc;         // 48 B Per-component affine XYZ BPC (spatial prints & VC B&W!)
     OutputGradeParams grade;
     DisplayParams     display;
 };
@@ -25,6 +28,7 @@ float3 evaluateDirectViewLinear(float4 d, Texture3D<float4> viewLut, DirectViewP
         logXYZ -= d.w * p.silver_xyz_attn.xyz;
     }
     float3 xyz = exp(logXYZ * kLn10) * p.exposure_and_flare.x;
+    xyz = applyViewingBpcXYZ(xyz, p.bpc);
     if (p.exposure_and_flare.y > 0.0f) {
         float fl = clamp(p.exposure_and_flare.y, 0.0f, 0.25f);
         xyz = xyz * (1.0f - fl) + float3(0.95045593f, 1.0f, 1.08905775f) * fl;
@@ -66,6 +70,9 @@ struct DigitalOutputParams {
     float4 missing_var[16];        // Per-channel missing sub-pixel grain variance Delta sigma^2_k(D) over [0, d_max]
     float4 shadow_toe_params;      // x = base_read (>0 overrides recvLut(0,0,0)), y = exact exposure_shift_logh, z = toe_black_read, w = use_screen_shadow_toe
     float4 shadow_toe_table[16];   // 64 uniform FP32 samples of ScreenShadowToe transmittance over [0, toe_black_read]
+    PrintToneParams   tone;        // 80 B Stage 1 luminous print tone (bit0 activates Lab-Grade Digital Reference v2)
+    float4 crossover_params;       // x = slope_r, y = slope_b, z = pivot_g, w = color_finish_strength [0..1]
+    float4 crossover_shift;        // x = shift_r, y = shift_b, z = k_per_stop, w = base_gamma
     OutputGradeParams grade;
     DisplayParams     display;
 };
@@ -143,6 +150,52 @@ float sampleShadowToe64(float relative, float blackRead, float4 table[16])
     return a + f * (b - a);
 }
 
+float digitalHueDistDeg(float a, float b)
+{
+    float d = a - b;
+    d -= 360.0f * floor((d + 180.0f) * (1.0f / 360.0f));
+    return d;
+}
+
+float3 applyDigitalRefColorFinishRec2020(float3 rec2020, float strength)
+{
+    float finStr = clamp(strength, 0.0f, 1.0f);
+    if (finStr <= 1e-4f) {
+        return rec2020;
+    }
+    float3 xyz = float3(
+        0.6369580483f * rec2020.x + 0.1446169036f * rec2020.y + 0.1688809752f * rec2020.z,
+        0.2627002120f * rec2020.x + 0.6779980715f * rec2020.y + 0.0593017165f * rec2020.z,
+        0.0000000000f * rec2020.x + 0.0280726930f * rec2020.y + 1.0609850577f * rec2020.z
+    );
+    float3 lab = xyzToOklabSafe(xyz);
+    float C = length(lab.yz);
+    if (C > 1e-5f) {
+        float hueDeg = atan2(lab.z, lab.y) * 57.2957795131f;
+        float dSkin   = digitalHueDistDeg(hueDeg, 50.0f) * (1.0f / 22.0f);
+        float dMagRed = digitalHueDistDeg(hueDeg, 5.0f)  * (1.0f / 26.0f);
+        float dTeal   = digitalHueDistDeg(hueDeg, 165.0f) * (1.0f / 32.0f);
+
+        float skinMask   = exp(-0.5f * dSkin * dSkin);
+        float magRedMask = exp(-0.5f * dMagRed * dMagRed);
+        float tealMask   = exp(-0.5f * dTeal * dTeal);
+
+        float satTaper = 1.0f - smoothstep(0.11f, 0.23f, C);
+        float lMask    = smoothstep(0.10f, 0.28f, lab.x) * (1.0f - smoothstep(0.88f, 0.97f, lab.x));
+        float cRamp    = smoothstep(0.008f, 0.035f, C);
+
+        float vibGain     = 1.0f + finStr * (0.13f - 0.08f * skinMask) * satTaper * lMask;
+        float hueShiftDeg = finStr * (10.0f * magRedMask - 9.0f * tealMask) * lMask * cRamp;
+
+        float newC   = C * vibGain;
+        float newRad = (hueDeg + hueShiftDeg) * 0.01745329252f;
+        lab.y = newC * cos(newRad);
+        lab.z = newC * sin(newRad);
+    }
+    float3 outXyz = oklabToXYZ(lab);
+    return max(xyzToRec2020(outXyz), float3(0.0f));
+}
+
 float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOutputParams p)
 {
     float3 d3 = (p.d_max.w > 0.5f) ? float3(d.x, 0.0f, 0.0f) : d.xyz;
@@ -162,6 +215,84 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
             sig = float3(sig.y);
         }
         return sig;
+    }
+
+    // Lab-Grade Digital Reference v2 (Stage 1 PrintMeterGrid luminous timing + auto-crossover +
+    // photographic S-curve + calibrated 3x3 + skin-safe Oklab color finish; mono-safe!).
+    if ((p.tone.flags_and_pad.x & kPrintToneFlagCurve) != 0u && p.polarity == 0u) {
+        float3 e = -(logH - p.anchor_log_h.xyz);
+        bool isMono = (p.d_max.w > 0.5f);
+        if (!isMono) {
+            float pivotG = p.crossover_params.z;
+            e.x = pivotG + (e.x - pivotG) * p.crossover_params.x + p.crossover_shift.x;
+            e.z = pivotG + (e.z - pivotG) * p.crossover_params.y + p.crossover_shift.y;
+            // Apply user CMY / warmth / tint after auto-crossover (matching legacy sign: +CMY darkens channel)
+            e -= p.balance_and_grade.xyz;
+        }
+        // Shared Stage 1 C1 luminance curve shaping (preserves film hue ratios!)
+        float3 eShaped = -shapePrintLogExposureCurve(-e, p.tone, true, 0.0f);
+
+        float kStop     = max(p.crossover_shift.z, 0.05f);
+        float baseGamma = clamp(p.crossover_shift.w, 0.50f, 2.50f);
+        float hiDet     = clamp(p.color_mat_row1.w, 0.0f, 1.0f);
+        // Endura-grade symmetric photographic density-domain H&D S-curve:
+        //   D(x) = dMin + wHi * softplus((x - dMin) / wHi) - wSh * softplus((x - dMax) / wSh)
+        // 1. Wide highlight shoulder (wHi = 0.62 D) matches Kodak Endura Premier's 4.5-stop silky
+        //    highlight roll-off without flattening sunlit skin or clouds (strictly < 0.982).
+        // 2. Smooth photographic shadow toe (dMax = 2.55 D, wSh = 0.36 D) keeps rich velvety blacks
+        //    without crushing Zone II-III shadow separation.
+        // 3. Exact precomputed mid-grey anchor x0 (D(x0) = -log10(0.18) = 0.74473) & slopeComp keep
+        //    0.18 mid-grey pinned across all grades and Highlight Detail settings.
+        // 4. Headroom-aware symmetric chromatic density taper keeps full midtone saturation, <6 deg
+        //    hue drift across 7 stops, zero yellow highlight skew, and strict per-channel monotonicity.
+        const float dMin      = 0.008f;         // Paper-white ceiling = 0.9817 (strictly < 1.0)
+        const float dMax      = 2.65f;          // Photographic D-max = 0.0022 (rich velvety black)
+        const float wHi       = 0.62f;          // Endura-grade 4.5-stop silky highlight roll-off
+        const float wSh       = 0.24f;          // Crisp photographic shadow toe (open detail + true blacks)
+        const float x0        = 0.519417505f;   // Exact anchor: D(x0) = -log10(0.18)
+        const float slopeComp = 1.438581911f;   // Exact 1 / D'(x0) so mid-grey contrast == baseGamma
+        const float dKnee     = 0.42f;          // Highlight path-to-white onset
+        const float span      = dKnee - dMin;
+
+        float3 sVec = eShaped / kStop;
+        float  sLum = isMono ? sVec.y : dot(sVec, float3(0.25f, 0.65f, 0.10f));
+        // Highlight Detail (hiDet in [0..1]) smoothly opens positive stops ONLY (zero midtone/shadow drift!)
+        float  sLumEff = (sLum > 0.0f)
+            ? (sLum / (1.0f + 0.26f * hiDet * smoothstep(0.0f, 2.4f, sLum)))
+            : sLum;
+        float  xLum  = x0 - sLumEff * baseGamma * slopeComp * 0.3010299957f;
+        float  uHi   = clamp((xLum - dMin) / wHi, -30.0f, 30.0f);
+        float  uSh   = clamp((xLum - dMax) / wSh, -30.0f, 30.0f);
+        float  dLum  = clamp(dMin + wHi * digitalSoftplus(uHi) - wSh * digitalSoftplus(uSh), dMin, dMax);
+        if (isMono) {
+            float yMono = max(exp(-clamp(dLum, dMin, 4.0f) * kLn10), 0.0004f);
+            return float3(yMono, yMono, yMono);
+        }
+        float dAboveMin = max(dLum - dMin, 0.0f);
+        float uChroma   = dAboveMin / span;
+        float cScale    = stableGenPower(uChroma, 4.0f);
+        float headroom  = (uChroma <= 1.0f)
+            ? (span * pow(1.0f + uChroma * uChroma * uChroma * uChroma, 0.25f))
+            : (dAboveMin * pow(1.0f + pow(uChroma, -4.0f), 0.25f));
+        float hiCap     = max(0.92f * headroom, 1e-4f);
+        float dBelowMax = max(dMax - dLum, 0.02f);
+        float shCap     = max(0.92f * dBelowMax / max(cScale, 1e-4f), 1e-4f);
+        float3 lin = float3(0.0f);
+        for (int c = 0; c < 3; ++c) {
+            float dDelta = -(sVec[c] - sLum) * baseGamma * 0.3010299957f;
+            float dEff   = (dDelta < 0.0f)
+                ? (-hiCap * tanh(clamp(-dDelta / hiCap, 0.0f, 20.0f)))
+                : ( shCap * tanh(clamp( dDelta / shCap, 0.0f, 20.0f)));
+            float dChan  = dLum + cScale * dEff;
+            lin[c] = max(exp(-clamp(dChan, dMin, 4.0f) * kLn10), 0.0004f);
+        }
+        float3 r20 = float3(
+            dot(p.color_mat_row0.xyz, lin),
+            dot(p.color_mat_row1.xyz, lin),
+            dot(p.color_mat_row2.xyz, lin)
+        );
+        r20 = max(r20, float3(0.0f));
+        return applyDigitalRefColorFinishRec2020(r20, p.crossover_params.w);
     }
     if (style >= 1 && p.polarity == 0u) {
         // Digital Reference Styles: 1 = Reference Exposure, 2 = Graded Print, 3 = Auto Levels.

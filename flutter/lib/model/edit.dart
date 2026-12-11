@@ -51,6 +51,7 @@ Json defaultEdit(Catalogue catalogue, [String? stock, String? filmMedium]) => {
         [0, 1],
       ],
       'ratio': 'free',
+      'meterRegion': null,
       'negative': null,
     };
 

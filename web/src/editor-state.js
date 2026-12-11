@@ -148,6 +148,8 @@ export const defaultEdit = (stock = null) => ({
   cropShape: "rectangle",
   crop: fullCrop(),
   ratio: "free",
+  // Optional normalized [x, y, w, h] metering box in [0..1] for Vogel PrintMeterGrid.
+  meterRegion: null,
   // Set on a scanned negative (negative-document.js).
   negative: null,
 });
@@ -260,6 +262,22 @@ export function parseEdit(json, stockIDs) {
   if (edit.stock !== null && !stockIDs.includes(edit.stock))
     throw new Error("The film in this edit is not installed.");
   const negative = parseNegative(edit.negative);
+  let meterRegion = null;
+  if (edit.meterRegion != null) {
+    if (
+      !Array.isArray(edit.meterRegion) ||
+      edit.meterRegion.length !== 4 ||
+      !edit.meterRegion.every((v) => typeof v === "number" && Number.isFinite(v))
+    ) {
+      throw new Error("Invalid meter region.");
+    }
+    const x = Math.min(Math.max(edit.meterRegion[0], 0), 1);
+    const y = Math.min(Math.max(edit.meterRegion[1], 0), 1);
+    const w = Math.min(Math.max(edit.meterRegion[2], 0), 1 - x);
+    const h = Math.min(Math.max(edit.meterRegion[3], 0), 1 - y);
+    if (w < 0.02 || h < 0.02) throw new Error("Invalid meter region.");
+    meterRegion = [x, y, w, h];
+  }
   if (
     !edit.params ||
     !SLIDERS.every(
@@ -425,6 +443,7 @@ export function parseEdit(json, stockIDs) {
     params: Object.fromEntries(
       SLIDERS.map((s) => [s.key, edit.params[s.key] ?? s.def]),
     ),
+    meterRegion,
     negative,
   };
 }

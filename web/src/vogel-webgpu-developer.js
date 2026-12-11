@@ -175,7 +175,33 @@ const SLOT = {
   SCANNER_LUMA_DENOISE: 155,
   SCANNER_DENOISE_DETAIL: 156,
   SCANNER_DENOISE_SIZE: 157,
-  COUNT: 158,
+  PRINT_TONE_MODE: 158,
+  PRINT_TONE_MIDTONE_BIAS_EV: 159,
+  PRINT_TONE_SHOULDER_PROTECT: 160,
+  PRINT_TONE_SHADOW_OPEN: 161,
+  PRINT_TONE_BPC_MODE: 162,
+  PRINT_USER_TRIM_EV: 163,
+  METER_RECT_X: 164,
+  METER_RECT_Y: 165,
+  METER_RECT_W: 166,
+  METER_RECT_H: 167,
+  DELIVERY_INTENT: 168,
+  DELIVERY_LIMIT_GAMUT: 169,
+  DELIVERY_FLAGS: 170,
+  DELIVERY_CODE_LO: 171,
+  DELIVERY_CODE_HI: 172,
+  PRINT_FINISH_ENABLE: 173,
+  PRINT_FINISH_GAIN_R: 174,
+  PRINT_FINISH_GAIN_G: 175,
+  PRINT_FINISH_GAIN_B: 176,
+  PRINT_FINISH_HIGHLIGHTS: 177,
+  PRINT_FINISH_SHADOWS: 178,
+  PRINT_FINISH_SATURATION: 179,
+  PRINT_FINISH_VIBRANCE: 180,
+  METER_RECT_EXPLICIT: 181,
+  AUTO_CROSSOVER_SLOPE: 182,
+  AUTO_CROSSOVER_CAST: 183,
+  COUNT: 184,
 };
 
 const MEDIUM_DIRECT = 0;
@@ -1162,9 +1188,60 @@ export class VogelWebGpuDeveloper {
 
     const bitDepth = output.bitDepth === 16 ? 16 : 8;
     const isP3 = output.colorSpace === "display-p3";
+    const supportedSlots =
+      typeof this.mod._vogel_slot_count === "function" ? this.mod._vogel_slot_count() : 154;
+    const supportsGpuV5 = supportedSlots >= 181;
+
+    // Stage 1 print tone & Stage 2 SDR bounded delivery slots (v5+)
+    slots[SLOT.PRINT_TONE_MODE] = !isCineonLog ? Number(controls.printToneMode ?? 0) : 0;
+    slots[SLOT.PRINT_TONE_MIDTONE_BIAS_EV] = clamp(Number(controls.printToneMidtoneBiasEV ?? 0), -2, 2);
+    slots[SLOT.PRINT_TONE_SHOULDER_PROTECT] = clamp(Number(controls.printToneShoulderProtect ?? 1), 0, 1);
+    slots[SLOT.PRINT_TONE_SHADOW_OPEN] = clamp(Number(controls.printToneShadowOpen ?? 1), 0, 1);
+    slots[SLOT.PRINT_TONE_BPC_MODE] = Number.isFinite(controls.printToneBpcMode) ? controls.printToneBpcMode : -1;
+    slots[SLOT.PRINT_USER_TRIM_EV] = clamp(Number(controls.printUserTrimEV ?? 0), -6, 6);
+    slots[SLOT.METER_RECT_X] = Number(controls.meterRectPx?.[0] ?? 0);
+    slots[SLOT.METER_RECT_Y] = Number(controls.meterRectPx?.[1] ?? 0);
+    slots[SLOT.METER_RECT_W] = Number(controls.meterRectPx?.[2] ?? 0);
+    slots[SLOT.METER_RECT_H] = Number(controls.meterRectPx?.[3] ?? 0);
+    slots[SLOT.DELIVERY_INTENT] = !isCineonLog ? Number(controls.deliveryIntent ?? 0) : 0;
+    slots[SLOT.DELIVERY_LIMIT_GAMUT] = Number(controls.deliveryLimitGamut ?? 0);
+    slots[SLOT.DELIVERY_FLAGS] = Number(controls.deliveryFlags ?? 0);
+    slots[SLOT.DELIVERY_CODE_LO] = -1.0;
+    slots[SLOT.DELIVERY_CODE_HI] = -1.0;
+    slots[SLOT.PRINT_FINISH_ENABLE] = 0;
+    slots[SLOT.PRINT_FINISH_GAIN_R] = 1;
+    slots[SLOT.PRINT_FINISH_GAIN_G] = 1;
+    slots[SLOT.PRINT_FINISH_GAIN_B] = 1;
+    slots[SLOT.PRINT_FINISH_HIGHLIGHTS] = 0;
+    slots[SLOT.PRINT_FINISH_SHADOWS] = 0;
+    slots[SLOT.PRINT_FINISH_SATURATION] = 1;
+    slots[SLOT.PRINT_FINISH_VIBRANCE] = 0;
+    slots[SLOT.METER_RECT_EXPLICIT] = controls.meterRectExplicit ? 1 : 0;
+    slots[SLOT.AUTO_CROSSOVER_SLOPE] = clamp(Number(controls.autoCrossoverSlopeStrength ?? 0), 0, 1);
+    slots[SLOT.AUTO_CROSSOVER_CAST] = clamp(Number(controls.autoCrossoverCastStrength ?? 0), 0, 1);
+    if (Array.isArray(controls.meterRegion) && controls.meterRegion.length === 4 &&
+        controls.meterRegion[2] > 0.01 && controls.meterRegion[3] > 0.01) {
+      slots[SLOT.METER_RECT_X] = clamp(Number(controls.meterRegion[0]), 0, 1) * width;
+      slots[SLOT.METER_RECT_Y] = clamp(Number(controls.meterRegion[1]), 0, 1) * height;
+      slots[SLOT.METER_RECT_W] = clamp(Number(controls.meterRegion[2]), 0.02, 1) * width;
+      slots[SLOT.METER_RECT_H] = clamp(Number(controls.meterRegion[3]), 0.02, 1) * height;
+      slots[SLOT.METER_RECT_EXPLICIT] = 1;
+      const meterEligible = !isCineonLog && stock.polarity === 0 &&
+        (medium.kind === 1 || medium.kind === 2 || medium.kind === 3);
+      if (meterEligible && slots[SLOT.PRINT_TONE_MODE] === 0) {
+        slots[SLOT.PRINT_TONE_MODE] = 1;
+      }
+      if (meterEligible && slots[SLOT.DELIVERY_INTENT] === 0) {
+        slots[SLOT.DELIVERY_INTENT] = 1;
+      }
+    }
+    if (slots[SLOT.DELIVERY_INTENT] === 1) {
+      slots[SLOT.DISPLAY_SHOULDER_KNEE] = 0.0;
+    }
 
     // Scanned-negative overrides from single-source WebNegativeVogelRequest plan
     let hasPrintFinish = false;
+    let useCpuPrintFinish = false;
     let pfGains = [1, 1, 1];
     let pfHighlights = 0;
     let pfShadows = 0;
@@ -1282,6 +1359,25 @@ export class VogelWebGpuDeveloper {
       slots[SLOT.DIGITAL_AUTO_SHIFT_G] = scanPlan.digitalAutoShift[1];
       slots[SLOT.DIGITAL_AUTO_SHIFT_B] = scanPlan.digitalAutoShift[2];
       slots[SLOT.DIGITAL_HAS_EXT_AUTO] = scanPlan.digitalHasExternalAuto ? 1 : 0;
+      if (scanPlan.printToneMode != null && !isCineonLog) {
+        slots[SLOT.PRINT_TONE_MODE] = Number(scanPlan.printToneMode);
+      }
+      if (scanPlan.deliveryIntent != null && !isCineonLog) {
+        slots[SLOT.DELIVERY_INTENT] = Number(scanPlan.deliveryIntent);
+      }
+      if (scanPlan.printUserTrimEV != null) {
+        slots[SLOT.PRINT_USER_TRIM_EV] = clamp(Number(scanPlan.printUserTrimEV), -6, 6);
+      }
+      if (scanPlan.autoCrossoverSlopeStrength != null) {
+        slots[SLOT.AUTO_CROSSOVER_SLOPE] = clamp(Number(scanPlan.autoCrossoverSlopeStrength), 0, 1);
+      }
+      if (scanPlan.autoCrossoverCastStrength != null) {
+        slots[SLOT.AUTO_CROSSOVER_CAST] = clamp(Number(scanPlan.autoCrossoverCastStrength), 0, 1);
+      }
+      if (slots[SLOT.PRINT_TONE_MODE] !== 0) {
+        slots[SLOT.PRINT_EXPOSURE_EV] = 0.0;
+        slots[SLOT.DIGITAL_HAS_EXT_AUTO] = 0;
+      }
       slots[SLOT.AUTO_EXPOSE] = 0;
       slots[SLOT.DISPLAY_SHOULDER_KNEE] = 0.0;
       slots[SLOT.SCENE_HIGHLIGHTS] = 0.0;
@@ -1289,10 +1385,23 @@ export class VogelWebGpuDeveloper {
       slots[SLOT.SCENE_SAT_OFFSET] = 0.0;
       slots[SLOT.SCENE_VIBRANCE] = 0.0;
       if (hasPrintFinish) {
-        // PrintFinish runs on display-linear Display P3 before ColorGrade.
-        slots[SLOT.ENABLE_OUTPUT_GRADE] = 0;
-        slots[SLOT.DISPLAY_GAMUT] = 1; // Display P3
-        slots[SLOT.DISPLAY_TRANSFER] = 1; // Linear
+        if (supportsGpuV5) {
+          // Run PrintFinish -> ColorGrade -> Stage 2 delivery strictly on WebGPU!
+          slots[SLOT.PRINT_FINISH_ENABLE] = 1;
+          slots[SLOT.PRINT_FINISH_GAIN_R] = pfGains[0];
+          slots[SLOT.PRINT_FINISH_GAIN_G] = pfGains[1];
+          slots[SLOT.PRINT_FINISH_GAIN_B] = pfGains[2];
+          slots[SLOT.PRINT_FINISH_HIGHLIGHTS] = pfHighlights;
+          slots[SLOT.PRINT_FINISH_SHADOWS] = pfShadows;
+          slots[SLOT.PRINT_FINISH_SATURATION] = pfSaturation;
+          slots[SLOT.PRINT_FINISH_VIBRANCE] = pfVibrance;
+        } else {
+          // Fallback for pre-v5 vogel.wasm: PrintFinish runs on display-linear Display P3 in JS.
+          useCpuPrintFinish = true;
+          slots[SLOT.ENABLE_OUTPUT_GRADE] = 0;
+          slots[SLOT.DISPLAY_GAMUT] = 1; // Display P3
+          slots[SLOT.DISPLAY_TRANSFER] = 1; // Linear
+        }
       }
     } else {
       slots[SLOT.PRODUCER] = 0; // FF_PRODUCER_SIMULATE
@@ -1349,18 +1458,16 @@ export class VogelWebGpuDeveloper {
         if (balPtr) this.mod._free(balPtr);
       }
     }
-    const supportedSlots =
-      typeof this.mod._vogel_slot_count === "function" ? this.mod._vogel_slot_count() : 154;
     const applyCount = Math.min(SLOT.COUNT, supportedSlots);
     if (
       scanPlan &&
       ((scanPlan.chromaDenoise ?? 0) > 0.001 || (scanPlan.lumaDenoise ?? 0) > 0.001) &&
-      supportedSlots < SLOT.COUNT &&
+      supportedSlots < 158 &&
       !this._warnedOldVogelDenoiseSlots
     ) {
       this._warnedOldVogelDenoiseSlots = true;
       console.warn(
-        `Vogel WebGPU: loaded vogel.wasm supports ${supportedSlots} descriptor slots (need ${SLOT.COUNT} for full negative noise controls); rebuild vogel.wasm to enable GPU denoise.`,
+        `Vogel WebGPU: loaded vogel.wasm supports ${supportedSlots} descriptor slots (need 158 for full negative noise controls); rebuild vogel.wasm to enable GPU denoise.`,
       );
     }
     const slotPtr = this.mod._malloc(applyCount * 8);
@@ -1372,7 +1479,7 @@ export class VogelWebGpuDeveloper {
       this.mod._free(slotPtr);
     }
 
-    const renderBitDepth = hasPrintFinish ? 32 : bitDepth;
+    const renderBitDepth = useCpuPrintFinish ? 32 : bitDepth;
     const outBytes = width * height * (renderBitDepth === 32 ? 16 : renderBitDepth === 16 ? 8 : 4);
     const outPtr = this.mod._malloc(outBytes);
     if (!outPtr) throw new Error("Vogel WebGPU: WASM out of memory for output frame readback");

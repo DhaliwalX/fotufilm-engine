@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-#define FF_CAPI_VERSION 1u
+#define FF_CAPI_VERSION 2u
 
 typedef struct ff_context_s*        ff_context_t;
 typedef struct ff_surface_s*        ff_surface_t;
@@ -107,6 +107,61 @@ typedef enum ff_surface_finish {
     FF_FINISH_LUSTRE    = 1,
     FF_FINISH_MATTE_RAG = 2
 } ff_surface_finish_t;
+
+typedef enum ff_print_tone_mode {
+    FF_PRINT_TONE_OFF      = 0, /* Legacy physical print timing / auto_expose */
+    FF_PRINT_TONE_GLOBAL   = 1, /* Luminous key-aware print auto-timing + clip-proof shoulder + shadow curve */
+    FF_PRINT_TONE_REGIONAL = 2  /* Reserved for future regional dodge/burn */
+} ff_print_tone_mode_t;
+
+typedef enum ff_delivery_intent {
+    FF_DELIVERY_LEGACY      = 0, /* Bit-exact legacy display transform */
+    FF_DELIVERY_SDR_BOUNDED = 1, /* Stage 2 Oklab ceiling + cusp hull compression + monotonic safety floor */
+    FF_DELIVERY_HDR         = 2  /* Unbounded HDR passthrough (Stage 2 bypassed) */
+} ff_delivery_intent_t;
+
+typedef enum ff_delivery_limit_gamut {
+    FF_LIMIT_GAMUT_MATCH_CONTAINER = 0,
+    FF_LIMIT_GAMUT_SRGB            = 1,
+    FF_LIMIT_GAMUT_DISPLAY_P3      = 2,
+    FF_LIMIT_GAMUT_REC2020         = 3
+} ff_delivery_limit_gamut_t;
+
+/* Serializable print tone + viewing BPC state (preview <-> export, tiled, roll & video parity) */
+typedef struct ff_print_tone_state {
+    uint32_t valid;                 /* Non-zero => populated state */
+    uint32_t flags;                 /* bit0=curve, bit1=merged_detail, bit2=regional_dodge */
+    float    shift_k;               /* Solved auto print-light shift in log10(H) */
+    float    sign_dir;              /* +1 neg-working print, -1 pos-working print */
+    float    k_mid;
+    float    k_origin;
+    float    hi_knee_k;
+    float    hi_room_k;
+    float    hi_power;
+    float    k_per_stop;
+    float    sh_open_amt;
+    float    sh_span_k;
+    float    sh_slope_g;
+    float    sh_black_k;
+    float    sh_floor_k;
+    float    bpc_white_xyz[3];
+    float    bpc_scale_xyz[3];
+    float    bpc_glare_xyz[3];
+    float    bpc_strength;
+    float    medium_white_oklab[2]; /* Oklab (a_w, b_w) of active paper/medium white */
+    float    solved_shift_ev;
+    float    sky_bias;
+    float    scene_key_stops;
+    float    scene_p01_stops;
+    float    scene_p995_stops;
+    float    crossover_slope_r;
+    float    crossover_slope_b;
+    float    crossover_pivot_g;
+    float    crossover_shift_r;
+    float    crossover_shift_b;
+    float    digital_k_per_stop;
+    uint32_t is_digital_ref_lab;
+} ff_print_tone_state_t;
 
 typedef struct ff_roi_rect {
     uint32_t x;
@@ -308,6 +363,38 @@ typedef struct ff_graph_desc {
     float                 scanner_luma_denoise;         /* Density-space edge-preserving luminance grain smoothing [0..1] (default 0.0) */
     float                 scanner_denoise_detail;       /* Edge & texture protection [0..1] (default 0.5) */
     float                 scanner_denoise_size;         /* Spatial grain/blotch reach [0..1] (default 0.5) */
+
+    /* ---- CAPI v2 appended fields (prefix-copy backward compatible with v1 struct_size) ---- */
+    uint32_t              print_tone_mode;              /* ff_print_tone_mode_t (0 = Off/Legacy, 1 = Global) */
+    float                 print_tone_midtone_bias_ev;   /* User brightness trim around luminous target (default 0.0) */
+    float                 print_tone_shoulder_protect;  /* Highlight shoulder protection [0..1] (default 1.0) */
+    float                 print_tone_shadow_open;       /* Shadow opener strength [0..1] (default 1.0) */
+    int32_t               print_tone_bpc_mode;          /* -1 = auto by surface, 0 = off, 1 = force on */
+    float                 print_user_trim_ev;           /* User manual print exposure trim added after solver */
+    float                 meter_rect_px[4];             /* Optional metering rect [x, y, w, h] in input px (0 => full) */
+
+    uint32_t              delivery_intent;              /* ff_delivery_intent_t (0 = Legacy, 1 = SDRBounded, 2 = HDR) */
+    uint32_t              delivery_limit_gamut;         /* ff_delivery_limit_gamut_t (soft-proof / compression target) */
+    uint32_t              delivery_flags;               /* 0 => default 7 (hull|ceiling|floor) when SDRBounded */
+    float                 delivery_code_lo;             /* Inner SDR linear box lower bound (< 0 => default 0.0020) */
+    float                 delivery_code_hi;             /* Inner SDR linear box upper bound (<= 0 => default 0.990) */
+    float                 delivery_ceiling_knee_l;      /* Oklab L ceiling knee (<= 0 => default 0.965) */
+    float                 delivery_ceiling_max_l;       /* Oklab L ceiling max (<= 0 => default 0.995) */
+    float                 delivery_black_floor_l;       /* Monotonic power-norm floor L (< 0 => default 0.126) */
+    float                 delivery_gamut_knee;          /* Soft hull knee fraction (<= 0 => default 0.80) */
+
+    int32_t               print_finish_enable;          /* Non-zero => run scanned-negative PrintFinish before grade */
+    float                 print_finish_gains[3];        /* Linear Display P3 gains (default [1, 1, 1]) */
+    float                 print_finish_highlights;      /* [-1..1] highlight luminance curve */
+    float                 print_finish_shadows;         /* [-1..1] shadow luminance curve */
+    float                 print_finish_saturation;      /* Chroma multiplier (default 1.0) */
+    float                 print_finish_vibrance;        /* [-1..1] selective vibrance */
+
+    int32_t               use_supplied_tone_state;      /* Non-zero => reuse supplied_tone_state (preview->export/tiled) */
+    ff_print_tone_state_t supplied_tone_state;
+    int32_t               meter_rect_explicit;          /* Non-zero => user-selected meter region (0% inset, no sky heuristic) */
+    float                 auto_crossover_slope_strength;/* [0..1] neutral-weighted R/B slope crossover removal (scans) */
+    float                 auto_crossover_cast_strength; /* [0..1] neutral-weighted asymmetric cast stabilization (scans) */
 } ff_graph_desc_t;
 
 typedef struct ff_still_render_result {
@@ -432,6 +519,38 @@ typedef struct ff_stream_desc {
     int32_t               digital_has_external_auto;    /* Non-zero => use digital_auto_shift directly (skip density solver) */
     float                 receiver_bands_nm[3];         /* Optional custom Digital Reference ReceiverBands peaks (nm; 0 = default) */
     float                 display_shoulder_knee;        /* >0 and <1 => rational SDR display shoulder knee (e.g. 0.7 for slides) */
+
+    /* ---- CAPI v2 appended fields (prefix-copy backward compatible with v1 struct_size) ---- */
+    uint32_t              print_tone_mode;              /* ff_print_tone_mode_t (0 = Off/Legacy, 1 = Global) */
+    float                 print_tone_midtone_bias_ev;
+    float                 print_tone_shoulder_protect;
+    float                 print_tone_shadow_open;
+    int32_t               print_tone_bpc_mode;          /* -1 = auto, 0 = off, 1 = on */
+    float                 print_user_trim_ev;
+    float                 meter_rect_px[4];
+
+    uint32_t              delivery_intent;              /* ff_delivery_intent_t */
+    uint32_t              delivery_limit_gamut;         /* ff_delivery_limit_gamut_t */
+    uint32_t              delivery_flags;
+    float                 delivery_code_lo;
+    float                 delivery_code_hi;
+    float                 delivery_ceiling_knee_l;
+    float                 delivery_ceiling_max_l;
+    float                 delivery_black_floor_l;
+    float                 delivery_gamut_knee;
+
+    int32_t               print_finish_enable;
+    float                 print_finish_gains[3];
+    float                 print_finish_highlights;
+    float                 print_finish_shadows;
+    float                 print_finish_saturation;
+    float                 print_finish_vibrance;
+
+    int32_t               use_supplied_tone_state;
+    ff_print_tone_state_t supplied_tone_state;
+    int32_t               meter_rect_explicit;
+    float                 auto_crossover_slope_strength;
+    float                 auto_crossover_cast_strength;
 } ff_stream_desc_t;
 
 typedef struct ff_stream_frame_result {
@@ -509,6 +628,8 @@ ff_status_t ff_still_render_external(ff_session_still_t session,
                                      const ff_roi_rect_t* optional_roi,
                                      const ff_external_gpu_surface_t* output_ext,
                                      ff_still_render_result_t* out_result);
+ff_status_t ff_still_get_print_tone_state(ff_session_still_t session,
+                                          ff_print_tone_state_t* out_state);
 
 /* Exact FP64 signed-lobe nonlinear broadband unmix of a single net scan density triplet for stock_id.
  * Writes canonical Vogel unit-peak analytical net dye densities into out_analytical_d[3]. */
@@ -536,6 +657,8 @@ ff_status_t ff_stream_render_external(ff_session_stream_t session,
                                       const ff_stream_desc_t* desc,
                                       const ff_external_gpu_surface_t* output_ext,
                                       ff_stream_frame_result_t* out_result);
+ff_status_t ff_stream_get_print_tone_state(ff_session_stream_t session,
+                                           ff_print_tone_state_t* out_state);
 
 /* Zero-copy Resolve OFX Metal buffer render (single MTLCommandBuffer on Resolve's MTLCommandQueue).
  * transfer_mode: 0=Linear, 1=Gamma2.4, 2=sRGB, 3=DaVinciIntermediate, 4=ACEScct

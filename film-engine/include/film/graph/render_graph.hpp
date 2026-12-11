@@ -152,6 +152,21 @@ struct DigitalOutputControls {
     std::array<float, 3> receiver_bands_nm{0.0f, 0.0f, 0.0f}; // Optional custom Digital Reference ReceiverBands peaks (nm; 0 = paper default)
     float                shadow_detail         = 0.0f;
     float                highlight_detail      = 0.0f;
+
+    // Optional Stage 1 Lab-Grade Digital Reference v2 tone + crossover payload (populated by Still/StreamSession)
+    bool                 lab_tone_active          = false;
+    uint32_t             lab_tone_flags           = 0u;
+    std::array<float, 4> lab_tone_anchors{0.0f, 1.0f, 0.0f, 0.0f};
+    std::array<float, 4> lab_tone_hi_curve{0.20f, 0.50f, 4.2f, 0.18f};
+    std::array<float, 4> lab_tone_sh_curve{0.0f, 0.50f, 1.0f, -0.50f};
+    std::array<float, 4> lab_tone_sh_guard{-0.55f, 0.0f, 0.0f, 0.0f};
+    float                lab_crossover_slope_r    = 1.0f;
+    float                lab_crossover_slope_b    = 1.0f;
+    float                lab_crossover_pivot_g    = 0.0f;
+    float                lab_crossover_shift_r    = 0.0f;
+    float                lab_crossover_shift_b    = 0.0f;
+    float                lab_k_per_stop           = 0.18f;
+    float                lab_color_finish_str     = 1.0f;
 };
 
 struct OutputGradeControls {
@@ -178,6 +193,13 @@ struct OutputGradeControls {
                                          0.0f, 1.0f, 0.0f,
                                          0.0f, 0.0f, 1.0f};
     uint32_t             grade_mode = 0u; // 0 = legacy 3-way, 1 = ColorGrade linear, 2 = ColorGrade encoded
+    // Optional Scanned-Negative PrintFinish in linear Display P3 strictly before OutputGrade
+    bool                 enable_print_finish     = false;
+    std::array<float, 3> print_finish_gains{1.0f, 1.0f, 1.0f};
+    float                print_finish_highlights = 0.0f;
+    float                print_finish_shadows    = 0.0f;
+    float                print_finish_saturation = 1.0f;
+    float                print_finish_vibrance   = 0.0f;
 };
 
 struct OutputEffectsControls {
@@ -209,13 +231,53 @@ enum class DisplayTransfer : uint32_t {
     HLG      = 4,
 };
 
-struct DisplayControls {
-    DisplayGamut    gamut         = DisplayGamut::SRGB;
-    DisplayTransfer transfer      = DisplayTransfer::SRGB;
-    uint32_t        dither_bits   = 0; // 0 = off (deterministic tests), 8 or 10 for display
-    float           white_scale   = 1.0f;
-    float           shoulder_knee = 0.0f; // >0 and <1 => rational SDR display shoulder (e.g. 0.7 for slides)
+enum class DisplayDeliveryIntent : uint32_t {
+    Legacy     = 0,
+    SDRBounded = 1,
+    HDR        = 2,
 };
+
+enum class DisplayLimitGamut : uint32_t {
+    MatchContainer = 0,
+    SRGB           = 1,
+    DisplayP3      = 2,
+    Rec2020        = 3,
+};
+
+struct DisplayControls {
+    DisplayGamut          gamut           = DisplayGamut::SRGB;
+    DisplayTransfer       transfer        = DisplayTransfer::SRGB;
+    uint32_t              dither_bits     = 0; // 0 = off (deterministic tests), 8 or 10 for display
+    float                 white_scale     = 1.0f;
+    float                 shoulder_knee   = 0.0f; // >0 and <1 => legacy rational SDR shoulder (intent == Legacy)
+    DisplayDeliveryIntent delivery_intent = DisplayDeliveryIntent::Legacy;
+    DisplayLimitGamut     limit_gamut     = DisplayLimitGamut::MatchContainer;
+    uint32_t              delivery_flags  = 7u;   // bit0=hull_compress, bit1=oklab_ceiling, bit2=black_floor
+    float                 ceiling_knee_l  = 0.965f;
+    float                 ceiling_max_l   = 0.995f;
+    float                 black_floor_l   = 0.126f;
+    float                 gamut_knee_frac = 0.80f;
+    float                 code_lo         = 0.0020f; // Inner 8-bit SDR/JPEG linear survival lower bound
+    float                 code_hi         = 0.990f;  // Inner 8-bit SDR/JPEG linear survival upper bound
+    float                 medium_white_a  = 0.0f;    // Oklab 'a' of active paper/medium white
+    float                 medium_white_b  = 0.0f;    // Oklab 'b' of active paper/medium white
+};
+
+inline DisplayGamut resolveEffectiveLimitGamut(const DisplayControls& d) noexcept {
+    switch (d.limit_gamut) {
+        case DisplayLimitGamut::SRGB:      return DisplayGamut::SRGB;
+        case DisplayLimitGamut::DisplayP3: return DisplayGamut::DisplayP3;
+        case DisplayLimitGamut::Rec2020:   return DisplayGamut::Rec2020;
+        case DisplayLimitGamut::MatchContainer:
+        default:                           return d.gamut;
+    }
+}
+
+inline bool isSDRBoundedDeliveryActive(const DisplayControls& d) noexcept {
+    return d.delivery_intent == DisplayDeliveryIntent::SDRBounded &&
+           d.transfer != DisplayTransfer::PQ &&
+           d.transfer != DisplayTransfer::HLG;
+}
 
 struct RenderRequest {
     compute::GpuTextureHandle scene_tex;           // Linear Rec.2020 RGBA32Float or RGBA16Float
@@ -285,6 +347,14 @@ public:
                               double& out_gpu_ms,
                               uint32_t dev_apron_x = 0,
                               uint32_t dev_apron_y = 0);
+
+    // Final Stage 2 display pack pass from linear Rec.2020 texture (used after linear FilmFinishing)
+    bool packDisplayLinear(compute::GpuTextureHandle linear_rec2020_in,
+                           const DisplayControls& display,
+                           compute::GpuTextureHandle target_out,
+                           uint32_t roi_x = 0,
+                           uint32_t roi_y = 0,
+                           double* out_gpu_ms = nullptr);
 
     void clearDevelopedCache();
     SpectralLUTCache& lutCache() noexcept { return lut_cache_; }

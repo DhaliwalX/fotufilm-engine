@@ -399,6 +399,60 @@ public struct FotufilmEngine {
         /// the grade numbering on a filter's ring is calibrated around.
         public var focalLengthMM: Float? = nil
 
+        /// Stage 1 optical print tone mapping mode (Vogel GPU engine).
+        /// `.off` preserves bit-exact legacy print timing; `.global` enables luminous key-aware
+        /// auto-timing, generalized-power highlight shoulder protection, and film-base shadow control.
+        public enum PrintToneMode: UInt32, Sendable, Equatable {
+            case off = 0
+            case global = 1
+        }
+
+        /// Stage 2 display delivery contract (Vogel GPU engine).
+        /// `.legacy` preserves bit-exact legacy display encoding; `.sdrBounded` applies Oklab
+        /// ceiling rolloff, cusp-directed gamut hull compression, and a strictly monotonic floor.
+        public enum DeliveryIntent: UInt32, Sendable, Equatable {
+            case legacy = 0
+            case sdrBounded = 1
+            case hdr = 2
+        }
+
+        /// Soft-proof / gamut compression limit gamut for `.sdrBounded` delivery.
+        public enum DeliveryLimitGamut: UInt32, Sendable, Equatable {
+            case matchContainer = 0
+            case srgb = 1
+            case displayP3 = 2
+            case rec2020 = 3
+        }
+
+        /// Viewing black-point compensation mode for reflection paper dye-body elevation.
+        public enum ViewingBPCMode: Int32, Sendable, Equatable {
+            case auto = -1
+            case off = 0
+            case forceOn = 1
+        }
+
+        public var printToneMode: PrintToneMode = .off
+        public var printToneMidtoneBiasEV: Float = 0
+        public var printToneShoulderProtect: Float = 1
+        public var printToneShadowOpen: Float = 1
+        public var printToneBPCMode: ViewingBPCMode = .auto
+        public var printUserTrimEV: Float = 0
+        /// Optional metering rectangle `[x, y, w, h]` in input pixels; zero meters the full frame.
+        public var meterRectPx: SIMD4<Float> = .zero
+        /// Optional normalized metering rectangle `[x, y, w, h]` in `0...1` of the framed image;
+        /// overrides `meterRectPx` when non-nil so draft, preview, and export meter identically.
+        public var meterRegion: SIMD4<Float>? = nil
+        /// True when `meterRectPx` / `meterRegion` was explicitly chosen by the user (disables
+        /// inner border inset, center weighting, and sky bias, and enables dual-grid spot
+        /// protection for small regions under 40% area).
+        public var meterRectExplicit: Bool = false
+        /// Lab-Grade Digital Reference v2 auto-crossover slope correction strength `[0...1]`.
+        public var autoCrossoverSlopeStrength: Float = 0
+        /// Lab-Grade Digital Reference v2 auto-crossover residual color cast pull `[0...1]`.
+        public var autoCrossoverCastStrength: Float = 0
+        public var deliveryIntent: DeliveryIntent = .legacy
+        public var deliveryLimitGamut: DeliveryLimitGamut = .matchContainer
+
         public init() {}
 
         /// The medium this stock actually develops onto under these options: the stated request
@@ -418,10 +472,14 @@ public struct FotufilmEngine {
                 && !medium.levelsPositive(for: stock, digitalReference: digitalReference)
         }
 
-        /// The SDR delivery knee: at display white for everything bounded by its own white;
+        /// The SDR delivery knee: at display white for everything bounded by its own white
+        /// (or when Vogel Stage 2 `.sdrBounded` delivery already bounded the signal);
         /// only a directly viewed transparency rolls its extended highlight range off earlier.
         public func sdrShoulderKnee(for stock: FilmStock) -> Float {
-            FilmSDRDelivery.shoulderKnee(carriesHeadroom: supportsHDRDelivery(for: stock))
+            if deliveryIntent == .sdrBounded {
+                return FilmSDRDelivery.boundedShoulderKnee
+            }
+            return FilmSDRDelivery.shoulderKnee(carriesHeadroom: supportsHDRDelivery(for: stock))
         }
     }
 

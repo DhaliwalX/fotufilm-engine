@@ -82,13 +82,16 @@ class EditorShortcuts {
       LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter
           when editor.negatives.selectingArea =>
         handled(editor.negatives.finishArea),
+      LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter
+          when editor.printTiming.selectingMeterRegion =>
+        handled(editor.printTiming.finishMeterRegion),
       LogicalKeyboardKey.escape => handled(() {
           editor.selection.clear();
           editor.setComparing(false);
           if (active) editor.setZoom(null);
           if (crop.showing) crop.leave();
           editor.negatives.leaveArea();
-          if (editor.printTiming.pickingBalance) editor.printTiming.cancel();
+          if (editor.printTiming.activeTool) editor.printTiming.cancel();
         }),
       LogicalKeyboardKey.keyH when alone => handled(editor.toggleHistogram),
       LogicalKeyboardKey.keyC when alone && active => handled(() => editor.setPanel(Panel.crop)),

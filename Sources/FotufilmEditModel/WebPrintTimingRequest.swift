@@ -48,22 +48,25 @@ public struct WebPrintBalanceRequest: Decodable {
         public var limited: Bool
 
         public init(from solution: PrintTiming.ColourSolution) {
+            func clamped(_ v: Float, _ range: ClosedRange<Double>) -> Double {
+                min(max(Double(v), range.lowerBound), range.upperBound)
+            }
             if let cmy = solution.screenCMY {
-                self.screenCyan = Double(cmy.x)
-                self.screenMagenta = Double(cmy.y)
-                self.screenYellow = Double(cmy.z)
+                self.screenCyan = clamped(cmy.x, -1...1)
+                self.screenMagenta = clamped(cmy.y, -1...1)
+                self.screenYellow = clamped(cmy.z, -1...1)
             }
             if let printer = solution.printer {
                 self.printerEnabled = true
-                self.printerLamp = Double(printer.lampKelvin)
-                self.printerExposure = Double(printer.exposureEV)
-                self.printerMagenta = Double(printer.magenta)
-                self.printerYellow = Double(printer.yellow)
+                self.printerLamp = clamped(printer.lampKelvin, 2800...3600)
+                self.printerExposure = clamped(printer.exposureEV, -6...6)
+                self.printerMagenta = clamped(printer.magenta, 0...1.2)
+                self.printerYellow = clamped(printer.yellow, 0...1.2)
             }
             if let lights = solution.printerLights {
-                self.printerRed = Double(lights.red)
-                self.printerGreen = Double(lights.green)
-                self.printerBlue = Double(lights.blue)
+                self.printerRed = clamped(lights.red, 1...50)
+                self.printerGreen = clamped(lights.green, 1...50)
+                self.printerBlue = clamped(lights.blue, 1...50)
             }
             self.limited = solution.limited
         }
@@ -157,20 +160,23 @@ public struct WebPrintAutoExposureRequest: Decodable {
         public var limited: Bool
 
         public init(from solution: PrintTiming.ExposureSolution) {
+            func clamped(_ v: Float, _ range: ClosedRange<Double>) -> Double {
+                min(max(Double(v), range.lowerBound), range.upperBound)
+            }
             if let ev = solution.screenExposureEV {
-                self.screenExposure = Double(ev)
+                self.screenExposure = clamped(ev, -3...3)
             }
             if let printer = solution.printer {
                 self.printerEnabled = true
-                self.printerLamp = Double(printer.lampKelvin)
-                self.printerExposure = Double(printer.exposureEV)
-                self.printerMagenta = Double(printer.magenta)
-                self.printerYellow = Double(printer.yellow)
+                self.printerLamp = clamped(printer.lampKelvin, 2800...3600)
+                self.printerExposure = clamped(printer.exposureEV, -6...6)
+                self.printerMagenta = clamped(printer.magenta, 0...1.2)
+                self.printerYellow = clamped(printer.yellow, 0...1.2)
             }
             if let lights = solution.printerLights {
-                self.printerRed = Double(lights.red)
-                self.printerGreen = Double(lights.green)
-                self.printerBlue = Double(lights.blue)
+                self.printerRed = clamped(lights.red, 1...50)
+                self.printerGreen = clamped(lights.green, 1...50)
+                self.printerBlue = clamped(lights.blue, 1...50)
             }
             self.limited = solution.limited
         }

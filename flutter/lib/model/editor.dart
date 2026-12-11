@@ -122,6 +122,10 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   String get activeRenderEngine => _activeRenderEngine;
   String _activeRenderEngine = 'halide';
 
+  /// Whether the Vogel GPU engine is currently active (gates Vogel-only features such as
+  /// Lab-Grade Digital Reference v2 defaults and interactive PrintMeterGrid Meter Region).
+  bool get isVogelEngine => _activeRenderEngine == 'vogel';
+
   /// Active engine backend label reported by the host (e.g. `Halide/Metal`, `Vogel/Metal`, `Vogel/WebGPU`).
   String? backendName;
 
@@ -402,6 +406,9 @@ class EditorModel extends ChangeNotifier implements RenderHost {
       final reply = await engine.call('setRenderEngine', {'engine': id});
       _activeRenderEngine = reply.json['renderEngine'] as String? ?? id;
       backendName = reply.json['backendName'] as String? ?? reply.json['backend'] as String?;
+      if (!isVogelEngine && printTiming.selectingMeterRegion) {
+        printTiming.cancel();
+      }
       error = null;
       for (final doc in documents) {
         doc.preview = null;
@@ -561,7 +568,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   /// negative still read as one, on its roll's Scan Setup and measurement (`resetPhotoEdit`).
   Json resetOf(PhotoDocument doc) => resetPhotoEdit(
       blankEdit(doc.edit['stock'] as String?), doc.edit,
-      separates: measuredCamera(doc.negativeScan));
+      separates: measuredCamera(doc.negativeScan), vogel: isVogelEngine);
 
   /// Told of each change to a photograph's history, so features follow edits (kept edits, Auto
   /// Adjust).
@@ -631,6 +638,11 @@ class EditorModel extends ChangeNotifier implements RenderHost {
       profile.remove(field);
     } else {
       profile[field] = value;
+      // Moving top-level Paper Exposure activates the simulated enlarger so the slider responds
+      // immediately without opening the folded Lamp section (matching Auto Exposure).
+      if (field == 'printerExposure' && profile['printerEnabled'] != true) {
+        profile['printerEnabled'] = true;
+      }
     }
     // Reach sets the pair couplings, so explicit ones give way (profile-settings.js).
     if (field == 'couplerReach') {

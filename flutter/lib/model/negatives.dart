@@ -116,14 +116,18 @@ class NegativeScans {
         ? lead!['stock'] as String?
         : negativeStartingStock(scan, editor.stocks, base['stock'] as String?);
     final light = scanLight ?? (shares ? from['scanLight'] as String? : null) ?? 'white';
-    var negative = newNegative(light, reading, measuredCamera(scan));
+    final vogel = editor.isVogelEngine;
+    var negative = newNegative(light, reading, measuredCamera(scan), vogel);
     if (shares) {
       negative = {...(withScanSetup(negative, {...from, 'scanLight': light}) ?? negative), 'roll': from['roll']};
     }
     return {
       ...base,
       'stock': stock,
-      'medium': mediumOnFilm(base, editor.stockById(stock)),
+      'medium': (vogel && stock != null)
+          ? 'screen'
+          : mediumOnFilm(base, editor.stockById(stock)),
+      if (vogel && stock != null) 'mediumFollowsFilm': false,
       'negative': negative,
     };
   }
@@ -521,10 +525,13 @@ class NegativeScans {
     if (picking == what) return;
     final wasBase = _pickingBase;
     // One tool has the photograph at a time.
-    if (what != null && selectingArea) {
-      selectingArea = false;
-      _areaDoc = null;
-      editor.renderer?.schedule();
+    if (what != null) {
+      if (editor.printTiming.activeTool) editor.printTiming.cancel();
+      if (selectingArea) {
+        selectingArea = false;
+        _areaDoc = null;
+        editor.renderer?.schedule();
+      }
     }
     picking = what;
     // Picking Clear Film or Backlight reveals the uncropped negative scan so rebates, sprocket
@@ -645,6 +652,7 @@ class NegativeScans {
     if (negative == null) return;
     if (selectingArea) return finishArea();
     if (editor.crop.showing) editor.crop.leave();
+    if (editor.printTiming.activeTool) editor.printTiming.cancel();
     picking = null;
     selectingArea = true;
     _areaDoc = editor.active;

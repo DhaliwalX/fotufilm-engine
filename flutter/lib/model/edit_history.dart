@@ -102,6 +102,7 @@ _Kind _stepKind(Json? before, Json? after) {
       return 'Grade';
     }
     if (_changed(before, after, const ['medium'])) return 'Output Medium';
+    if (_changed(before, after, const ['meterRegion'])) return 'Meter Region';
     if (_profileChanged(before, after, (f) => f == 'printLight')) return 'Viewing Illuminant';
     if (_profileChanged(before, after, (f) => f == 'printSurface')) return 'Paper Surface';
     if (_changed(before, after, const ['digitalReference'])) return 'Screen Conversion';

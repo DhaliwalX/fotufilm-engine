@@ -59,6 +59,7 @@ struct UnifiedGraphConfig {
 
     bool                         auto_expose = false; // Uses OutputSolvers::solveAutoExposure on canonical proxy FilmStats
     bool                         force_proxy_stats = false; // Always compute canonical proxy FilmStats (e.g. RollSession analysis)
+    print::PrintToneControls     print_tone{}; // Stage 1 luminous print auto-timing + adaptive tone curve + viewing BPC
     graph::OutputGradeControls   output_grade{};
     graph::OutputEffectsControls output_effects{};
     graph::DisplayControls       display{};
@@ -118,6 +119,7 @@ struct StillRenderResult {
     double               total_gpu_ms          = 0.0;
     float                solved_exposure_ev    = 0.0f;
     core::FilmStats      canonical_proxy_stats{};
+    print::PrintToneState print_tone_state{}; // Solved or supplied Stage 1 print tone + viewing BPC state
     core::DevelopedFilm  developed{}; // Non-owning reference valid until next upstream cache invalidation
     std::string          error;       // Non-empty diagnostic reason when ok == false
 };
@@ -139,6 +141,7 @@ public:
 
     // Explicitly access the cached canonical full-frame proxy FilmStats (valid after first render)
     const core::FilmStats& canonicalProxyStats() const noexcept { return proxy_stats_; }
+    const print::PrintToneState& lastPrintToneState() const noexcept { return last_tone_state_; }
     void invalidateCache();
 
 private:
@@ -147,6 +150,11 @@ private:
                               const UnifiedGraphConfig& graph,
                               bool& out_hit,
                               double& accum_gpu_ms);
+
+    bool ensureCanonicalMeterFilm(compute::GpuTextureHandle input_tex,
+                                  uint64_t input_content_hash,
+                                  const UnifiedGraphConfig& graph,
+                                  double& accum_gpu_ms);
 
     bool ensureDevelopedForTarget(compute::GpuTextureHandle input_tex,
                                   uint64_t input_content_hash,
@@ -161,6 +169,7 @@ private:
                           const UnifiedGraphConfig& graph,
                           float solved_ev,
                           const std::array<float, 3>& digital_auto_shift,
+                          const print::PrintToneState& tone_state,
                           compute::GpuTextureHandle target_tex,
                           graph::RoiRect roi,
                           uint32_t full_w,
@@ -175,6 +184,19 @@ private:
     core::FilmStats      proxy_stats_{};
     std::shared_ptr<const core::FilmMaterial> proxy_mat_;
     core::ExposureReference proxy_exp_ref_ = core::ExposureReference::KnownCalibrated;
+
+    uint64_t             meter_key_ = 0;
+    compute::GpuTextureHandle owned_meter_tex_{}; // Canonical <=1024px grain-off proxy for Stage 1 metering
+    core::DevelopedFilm  meter_dev_{};
+    uint32_t             meter_input_w_ = 0;
+    uint32_t             meter_input_h_ = 0;
+    uint64_t             tone_metrics_key_ = 0;
+    print::PrintToneSceneMetrics cached_tone_metrics_{};
+    print::PaperCalibration      cached_tone_cal_{};
+    float                        cached_digital_k_per_stop_ = 0.18f;
+    float                        cached_tone_surface_refl_  = 0.0f;
+    bool                         cached_tone_is_mono_       = false;
+    print::PrintToneState last_tone_state_{};
 
     uint64_t             dev_key_ = 0;
     uint32_t             dev_apron_x_ = 0;
@@ -239,6 +261,7 @@ struct StreamConfig {
     print::TransmissionPrintConfig    transmission_print{};
     print::ReflectionPaperColorConfig paper_color{};
     print::ScanPrintConfig            scan_print{};
+    print::PrintToneControls          print_tone{}; // Stage 1 temporal luminous print tone + viewing BPC
     graph::OutputGradeControls        output_grade{};
     graph::DisplayControls            display{};
 
@@ -260,9 +283,10 @@ struct StreamFrameResult {
     uint32_t        effective_seed      = 0;
     double          gpu_ms              = 0.0;
     float           smoothed_ev_offset  = 0.0f;
-    core::FilmStats current_stats{};
-    core::FilmStats ema_stats{};
-    std::string     error;              // Non-empty diagnostic reason when ok == false
+    core::FilmStats       current_stats{};
+    core::FilmStats       ema_stats{};
+    print::PrintToneState print_tone_state{};
+    std::string           error;              // Non-empty diagnostic reason when ok == false
 };
 
 class StreamSession {
@@ -309,6 +333,7 @@ public:
     compute::PixelFormat preparedTargetFormat() const noexcept { return target_format_; }
     uint32_t frameCount() const noexcept { return frame_index_; }
     uint32_t ringDepth() const noexcept { return static_cast<uint32_t>(slots_.size()); }
+    const print::PrintToneState& lastPrintToneState() const noexcept { return last_stream_tone_state_; }
     const std::string& lastError() const noexcept { return last_error_; }
 
 private:
@@ -328,6 +353,8 @@ private:
         compute::GpuBufferHandle  ubo_deliver{};
         compute::GpuBufferHandle  ubo_stats{};
         compute::GpuBufferHandle  buf_stats_hist{};
+        compute::GpuBufferHandle  ubo_meter_grid{};
+        compute::GpuBufferHandle  buf_meter_grid{};
     };
 
     struct OfxMetalIoParams {
@@ -436,6 +463,8 @@ private:
     compute::GpuComputePipelineHandle pso_dev_emulsion_mono_{};
     compute::GpuComputePipelineHandle pso_stats_u16_{};
     compute::GpuComputePipelineHandle pso_stats_mono_{};
+    compute::GpuComputePipelineHandle pso_meter_grid_{};
+    compute::GpuComputePipelineHandle pso_meter_grid_mono_{};
     compute::GpuRenderPipelineHandle  pso_deliver_{};
 
     compute::GpuTextureHandle  lut_exposure_{};
@@ -452,12 +481,18 @@ private:
     std::array<float, 3>       silver_attn_{0.0f, 0.0f, 0.0f};
     std::array<float, 3>       digital_anchor_lh_{0.0f, 0.0f, 0.0f};
     float                      digital_gamma_ = 0.65f;
+    bool                       prepared_digital_lab_tone_ = false;
+    float                      prepared_digital_k_per_stop_ = 0.18f;
 
     uint32_t                   frame_index_ = 0;
     bool                       has_ema_ = false;
     core::FilmStats            ema_stats_{};
     float                      ema_ev_offset_ = 0.0f;
     std::array<float, 3>       ema_digital_shift_{0.0f, 0.0f, 0.0f};
+    print::PaperCalibration    stream_paper_cal_{};
+    print::PrintToneTemporalSmoother tone_smoother_{};
+    print::PrintToneState      last_stream_tone_state_{};
+    std::array<graph::Float4, 64u * 64u + 1u> meter_grid_scratch_{};
     std::string                last_error_;
 };
 

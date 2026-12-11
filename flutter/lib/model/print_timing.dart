@@ -2,7 +2,7 @@
 // Acts strictly on print controls (Scan Exposure / Screen CMY, enlarger Paper Exposure / M / Y,
 // or cinema Printer Lights), leaving camera/film exposure untouched.
 import 'dart:async';
-import 'dart:ui' show Offset;
+import 'dart:ui' show Offset, Rect;
 
 import '../engine/engine.dart';
 import 'catalogue.dart';
@@ -19,15 +19,24 @@ class PrintTimingTool {
   final EditorModel editor;
 
   bool pickingBalance = false;
+  bool selectingMeterRegion = false;
   bool busy = false;
   String? _busyMessage;
   String? _notice;
   int _generation = 0;
   PhotoDocument? _shown;
 
+  bool get activeTool => pickingBalance || selectingMeterRegion;
+
   String? get status {
     if (_busyMessage != null) return _busyMessage;
     if (pickingBalance) return 'Click something grey or white on the print';
+    if (selectingMeterRegion) {
+      final r = meterRegion;
+      if (r == null) return 'Drag over subject to meter exposure';
+      final pct = (r.width * r.height * 100).round().clamp(1, 100);
+      return 'Meter region ($pct% of frame) · Drag to adjust · Return when done';
+    }
     return _notice;
   }
 
@@ -65,6 +74,49 @@ class PrintTimingTool {
         medium['printerLights'] == true;
   }
 
+  /// Whether the active film and output medium support Vogel PrintMeterGrid region metering
+  /// (Digital Reference on color/mono negatives, RA-4 color paper, or cinema release print).
+  /// Strictly gated on the Vogel engine so Halide never exposes an inactive control.
+  bool get canSelectMeterRegion {
+    if (!editor.isVogelEngine || !_hasEditablePhoto) return false;
+    final stock = editor.selectedStock;
+    final medium = _medium;
+    if (stock == null || medium == null) return false;
+    if (stock['reversal'] == true || stock['reflectionPrint'] == true) return false;
+    final mediumId = (editor.edit['medium'] ?? stock['defaultMedium'] ?? 'screen') as String?;
+    if (mediumId == 'lab-scan' || mediumId == 'cineon-log' || mediumId == 'negative') {
+      return false;
+    }
+    if (medium['screenConversion'] == true || medium['printerLights'] == true) return true;
+    if (medium['enlarger'] == true && stock['monochrome'] != true) return true;
+    return false;
+  }
+
+  /// Normalized `[0..1]` meter region currently saved on the active edit, or null for full frame.
+  Rect? get meterRegion {
+    final raw = editor.edit['meterRegion'];
+    if (raw is! List || raw.length != 4) return null;
+    final x = (raw[0] as num?)?.toDouble();
+    final y = (raw[1] as num?)?.toDouble();
+    final w = (raw[2] as num?)?.toDouble();
+    final h = (raw[3] as num?)?.toDouble();
+    if (x == null || y == null || w == null || h == null) return null;
+    if (!x.isFinite || !y.isFinite || !w.isFinite || !h.isFinite) return null;
+    if (w < 0.02 || h < 0.02) return null;
+    final cx = x.clamp(0.0, 1.0 - 0.02);
+    final cy = y.clamp(0.0, 1.0 - 0.02);
+    final cw = w.clamp(0.02, 1.0 - cx);
+    final ch = h.clamp(0.02, 1.0 - cy);
+    return Rect.fromLTWH(cx, cy, cw, ch);
+  }
+
+  String get meterRegionSummary {
+    final r = meterRegion;
+    if (r == null) return 'Full frame';
+    final pct = (r.width * r.height * 100).round().clamp(1, 100);
+    return 'Region ($pct% of frame)';
+  }
+
   void _followShown() {
     final shown = editor.active;
     final switched = !identical(shown, _shown);
@@ -76,6 +128,10 @@ class PrintTimingTool {
     }
     if ((switched || !canPickBalance) && pickingBalance) {
       pickingBalance = false;
+      changed = true;
+    }
+    if ((switched || !canSelectMeterRegion) && selectingMeterRegion) {
+      selectingMeterRegion = false;
       changed = true;
     }
     if (changed) scheduleMicrotask(editor.notify);
@@ -90,16 +146,77 @@ class PrintTimingTool {
     if (editor.crop.showing) editor.crop.leave();
     if (editor.selective.sampling) editor.selective.setSampling(false);
     if (editor.negatives.sampling) editor.negatives.setPicking(null);
+    if (editor.negatives.selectingArea) editor.negatives.leaveArea();
     _shown = editor.active;
     _notice = null;
+    selectingMeterRegion = false;
     pickingBalance = true;
     editor.notify();
   }
 
+  void toggleMeterRegion() {
+    if (selectingMeterRegion) {
+      finishMeterRegion();
+      return;
+    }
+    if (!canSelectMeterRegion || busy) return;
+    if (editor.crop.showing) editor.crop.leave();
+    if (editor.selective.sampling) editor.selective.setSampling(false);
+    if (editor.negatives.sampling) editor.negatives.setPicking(null);
+    if (editor.negatives.selectingArea) editor.negatives.leaveArea();
+    _shown = editor.active;
+    _notice = null;
+    pickingBalance = false;
+    selectingMeterRegion = true;
+    editor.notify();
+  }
+
+  void finishMeterRegion() {
+    if (!selectingMeterRegion) return;
+    editor.endEdit();
+    selectingMeterRegion = false;
+    editor.notify();
+  }
+
+  /// Updates the active edit's normalized meter region (`[x, y, w, h]` in `0..1`). Pass
+  /// `grouped: true` while dragging so the entire gesture coalesces into one Undo step.
+  void setMeterRegion(Rect? region, {bool grouped = false}) {
+    if (editor.active == null) return;
+    List<double>? encoded;
+    if (region != null) {
+      final left = region.left.clamp(0.0, 1.0 - 0.02);
+      final top = region.top.clamp(0.0, 1.0 - 0.02);
+      final right = region.right.clamp(left + 0.02, 1.0);
+      final bottom = region.bottom.clamp(top + 0.02, 1.0);
+      final w = right - left;
+      final h = bottom - top;
+      if (w >= 0.02 && h >= 0.02) {
+        double round4(double v) => (v * 10000).round() / 10000;
+        encoded = [round4(left), round4(top), round4(w), round4(h)];
+      }
+    }
+    if (grouped) {
+      editor.patch({'meterRegion': encoded}, group: 'meterRegion');
+    } else {
+      editor.change({'meterRegion': encoded});
+    }
+  }
+
+  void endMeterRegionEdit() => editor.endEdit();
+
+  void clearMeterRegion() {
+    if (meterRegion == null && !selectingMeterRegion) return;
+    selectingMeterRegion = false;
+    editor.change({'meterRegion': null});
+  }
+
   void cancel() {
     _generation++;
-    final changed = pickingBalance || busy || _busyMessage != null || _notice != null;
+    final changed =
+        pickingBalance || selectingMeterRegion || busy || _busyMessage != null || _notice != null;
+    if (selectingMeterRegion) editor.endEdit();
     pickingBalance = false;
+    selectingMeterRegion = false;
     busy = false;
     _busyMessage = null;
     _notice = null;
@@ -113,6 +230,7 @@ class PrintTimingTool {
     final generation = ++_generation;
     final edit = doc.edit;
     pickingBalance = false;
+    selectingMeterRegion = false;
     busy = true;
     _busyMessage = 'Auto-exposing print';
     _notice = null;

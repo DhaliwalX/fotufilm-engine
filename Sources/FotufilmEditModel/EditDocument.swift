@@ -117,13 +117,29 @@ public struct EditDocument: Equatable, Sendable {
         }
     }
 
+    private static func clampedToAdmitted(_ number: Double, scale: EditorControlScale) -> Double? {
+        guard number.isFinite else { return nil }
+        if scale.admitted.contains(number) { return number }
+        // Accept IEEE-754 Float32 -> Double endpoint rounding (e.g. Double(Float(1.2)) == 1.2000000476837158)
+        // while still rejecting genuinely out-of-range values.
+        let lo = scale.admitted.lowerBound
+        let hi = scale.admitted.upperBound
+        let eps = max(1e-6, abs(hi - lo) * 1e-6)
+        if number >= lo - eps && number <= hi + eps {
+            return min(max(number, lo), hi)
+        }
+        return nil
+    }
+
     private func number(_ field: EditorControlField) throws -> Double? {
         switch values[field] {
         case nil: return nil
         case .number(let number) where number.isFinite:
-            if let control = EditorControlCatalogue.control(field), case .slider(let scale) = control.kind,
-               !scale.admitted.contains(number) {
-                throw Failure(description: "\(control.title) is outside its supported range.")
+            if let control = EditorControlCatalogue.control(field), case .slider(let scale) = control.kind {
+                guard let admitted = Self.clampedToAdmitted(number, scale: scale) else {
+                    throw Failure(description: "\(control.title) is outside its supported range.")
+                }
+                return admitted
             }
             return number
         default: throw invalid(field)
@@ -159,10 +175,10 @@ public struct EditDocument: Equatable, Sendable {
         switch (control.kind, input) {
         case (.slider(let scale), .number(let number)),
              (.chips(let scale, _), .number(let number)):
-            guard number.isFinite, scale.admitted.contains(number) else {
+            guard let admitted = Self.clampedToAdmitted(number, scale: scale) else {
                 throw Failure(description: "\(control.title) is outside its supported range.")
             }
-            return .number(number)
+            return .number(admitted)
         case (.toggle, .flag(let flag)):
             return .flag(flag)
         case (.menu, .choice(let id)):

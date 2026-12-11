@@ -14,7 +14,7 @@ struct PrintFinishingParams {
     float  surface_matte_lift;   // Diffuse surface glare floor (0.0 glossy, ~0.015 lustre, ~0.035 matte rag)
     float  surface_texture_amp;  // Subtle paper fiber texture amplitude (0 = off)
     uint   frame_seed;
-    uint   pad0;
+    uint   bounded_sdr;          // Non-zero => keep surface texture noise inside SDR interior bounds (before border!)
     float4 border_color;         // Border RGB (e.g. warm fiber white [0.96, 0.95, 0.92] or rebate black [0.02, 0.02, 0.02])
     uint   full_width;           // Full frame width for ROI-aware easel border & paper texture
     uint   full_height;          // Full frame height
@@ -57,7 +57,13 @@ float4 printFinishingFrag(float4 svPos : SV_Position) : SV_Target0
         float v01 = (float(pcgHash((c0.x)      * 1973u ^ (c0.y + 1u) * 9277u ^ s) & 0xFFFFu) / 65535.0f) * 2.0f - 1.0f;
         float v11 = (float(pcgHash((c0.x + 1u) * 1973u ^ (c0.y + 1u) * 9277u ^ s) & 0xFFFFu) / 65535.0f) * 2.0f - 1.0f;
         float n = lerp(lerp(v00, v10, tf.x), lerp(v01, v11, tf.x), tf.y) * 1.5f;
+        float3 origRgb = rgb;
         rgb = max(rgb + float3(n * gParams.surface_texture_amp), float3(0.0f));
+        if (gParams.bounded_sdr != 0u) {
+            float loCap = min(min(origRgb.r, min(origRgb.g, origRgb.b)), 0.012f);
+            float hiCap = max(max(origRgb.r, max(origRgb.g, origRgb.b)), 0.994f);
+            rgb = clamp(rgb, float3(loCap), float3(hiCap));
+        }
     }
 
     // 3. Darkroom easel / film rebate border framing in global full-frame coordinates (ROI-invariant!)

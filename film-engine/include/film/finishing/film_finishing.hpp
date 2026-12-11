@@ -48,7 +48,8 @@ public:
                uint32_t full_w = 0,
                uint32_t full_h = 0,
                uint32_t roi_x = 0,
-               uint32_t roi_y = 0);
+               uint32_t roi_y = 0,
+               bool bounded_sdr = false);
 
 private:
     compute::GpuRenderPipelineHandle getOrCreatePipeline(compute::PixelFormat fmt, bool fail_on_archive_miss);

@@ -266,7 +266,35 @@ enum ParamSlot : uint32_t {
     SLOT_V4_COUNT = 156,
     SLOT_SCANNER_DENOISE_DETAIL = 156,
     SLOT_SCANNER_DENOISE_SIZE = 157,
-    SLOT_COUNT = 158,
+    SLOT_V4B_COUNT = 158,
+    SLOT_PRINT_TONE_MODE = 158,
+    SLOT_PRINT_TONE_MIDTONE_BIAS_EV = 159,
+    SLOT_PRINT_TONE_SHOULDER_PROTECT = 160,
+    SLOT_PRINT_TONE_SHADOW_OPEN = 161,
+    SLOT_PRINT_TONE_BPC_MODE = 162,
+    SLOT_PRINT_USER_TRIM_EV = 163,
+    SLOT_METER_RECT_X = 164,
+    SLOT_METER_RECT_Y = 165,
+    SLOT_METER_RECT_W = 166,
+    SLOT_METER_RECT_H = 167,
+    SLOT_DELIVERY_INTENT = 168,
+    SLOT_DELIVERY_LIMIT_GAMUT = 169,
+    SLOT_DELIVERY_FLAGS = 170,
+    SLOT_DELIVERY_CODE_LO = 171,
+    SLOT_DELIVERY_CODE_HI = 172,
+    SLOT_PRINT_FINISH_ENABLE = 173,
+    SLOT_PRINT_FINISH_GAIN_R = 174,
+    SLOT_PRINT_FINISH_GAIN_G = 175,
+    SLOT_PRINT_FINISH_GAIN_B = 176,
+    SLOT_PRINT_FINISH_HIGHLIGHTS = 177,
+    SLOT_PRINT_FINISH_SHADOWS = 178,
+    SLOT_PRINT_FINISH_SATURATION = 179,
+    SLOT_PRINT_FINISH_VIBRANCE = 180,
+    SLOT_V5_COUNT = 181,
+    SLOT_METER_RECT_EXPLICIT = 181,
+    SLOT_AUTO_CROSSOVER_SLOPE = 182,
+    SLOT_AUTO_CROSSOVER_CAST = 183,
+    SLOT_COUNT = 184,
 };
 
 struct VogelWasmEngine {
@@ -770,9 +798,39 @@ void vogel_desc_apply_slots(void* handle, const double* s, uint32_t count) {
         d.scanner_chroma_denoise      = f(SLOT_SCANNER_CHROMA_DENOISE);
         d.scanner_luma_denoise        = f(SLOT_SCANNER_LUMA_DENOISE);
     }
-    if (count >= SLOT_COUNT) {
+    if (count >= SLOT_V4B_COUNT) {
         d.scanner_denoise_detail      = f(SLOT_SCANNER_DENOISE_DETAIL);
         d.scanner_denoise_size        = f(SLOT_SCANNER_DENOISE_SIZE);
+    }
+    if (count >= SLOT_V5_COUNT) {
+        d.print_tone_mode             = u(SLOT_PRINT_TONE_MODE);
+        d.print_tone_midtone_bias_ev  = f(SLOT_PRINT_TONE_MIDTONE_BIAS_EV);
+        d.print_tone_shoulder_protect = f(SLOT_PRINT_TONE_SHOULDER_PROTECT);
+        d.print_tone_shadow_open      = f(SLOT_PRINT_TONE_SHADOW_OPEN);
+        d.print_tone_bpc_mode         = static_cast<int32_t>(std::lround(s[SLOT_PRINT_TONE_BPC_MODE]));
+        d.print_user_trim_ev          = f(SLOT_PRINT_USER_TRIM_EV);
+        d.meter_rect_px[0]            = f(SLOT_METER_RECT_X);
+        d.meter_rect_px[1]            = f(SLOT_METER_RECT_Y);
+        d.meter_rect_px[2]            = f(SLOT_METER_RECT_W);
+        d.meter_rect_px[3]            = f(SLOT_METER_RECT_H);
+        d.delivery_intent             = u(SLOT_DELIVERY_INTENT);
+        d.delivery_limit_gamut        = u(SLOT_DELIVERY_LIMIT_GAMUT);
+        d.delivery_flags              = u(SLOT_DELIVERY_FLAGS);
+        d.delivery_code_lo            = f(SLOT_DELIVERY_CODE_LO);
+        d.delivery_code_hi            = f(SLOT_DELIVERY_CODE_HI);
+        d.print_finish_enable         = b(SLOT_PRINT_FINISH_ENABLE);
+        d.print_finish_gains[0]       = f(SLOT_PRINT_FINISH_GAIN_R);
+        d.print_finish_gains[1]       = f(SLOT_PRINT_FINISH_GAIN_G);
+        d.print_finish_gains[2]       = f(SLOT_PRINT_FINISH_GAIN_B);
+        d.print_finish_highlights     = f(SLOT_PRINT_FINISH_HIGHLIGHTS);
+        d.print_finish_shadows        = f(SLOT_PRINT_FINISH_SHADOWS);
+        d.print_finish_saturation     = f(SLOT_PRINT_FINISH_SATURATION);
+        d.print_finish_vibrance       = f(SLOT_PRINT_FINISH_VIBRANCE);
+    }
+    if (count >= SLOT_COUNT) {
+        d.meter_rect_explicit           = b(SLOT_METER_RECT_EXPLICIT);
+        d.auto_crossover_slope_strength = f(SLOT_AUTO_CROSSOVER_SLOPE);
+        d.auto_crossover_cast_strength  = f(SLOT_AUTO_CROSSOVER_CAST);
     }
 }
 

@@ -24,16 +24,26 @@ export const BALANCES = ["frame", "roll", "none"];
 export const BORDER_ANCHORS = ["filmBase", "backlight"];
 export const TIMING_MODES = ["standard", "highlights", "night", "fixed"];
 export const DEFAULT_CHROMA_DENOISE = 0.5;
+export const DEFAULT_BALANCE_STRENGTH = 0.68;
 // A new negative is read with the current reading (`reading`, engine-constants.js NEGATIVE):
-// through the scan's light and camera, the dyes separated all the way. An edit saved before
-// keeps the first reading until it is updated.
-export const newNegative = (scanLight = "white", reading = NEGATIVE.currentReading) => ({
+// through the scan's light and camera. An edit saved before keeps the first reading until updated.
+export const newNegative = (
+  scanLight = "white",
+  reading = NEGATIVE.currentReading,
+  vogel = false,
+) => ({
   border: null,
   lightFrame: null,
   roll: null,
-  crosstalk: reading >= 2 ? 1 : 0,
+  crosstalk: reading >= 2 ? (scanLight === "rgb" ? 1 : vogel ? 0.25 : 1) : 0,
   scanLight,
-  ...(reading >= 2 ? { reading, chromaDenoise: DEFAULT_CHROMA_DENOISE } : {}),
+  ...(reading >= 2
+    ? {
+        reading,
+        ...(vogel ? { balanceStrength: DEFAULT_BALANCE_STRENGTH } : {}),
+        chromaDenoise: DEFAULT_CHROMA_DENOISE,
+      }
+    : {}),
 });
 
 // The inspector panels a negative read as a film offers: the reading, the light controls (which

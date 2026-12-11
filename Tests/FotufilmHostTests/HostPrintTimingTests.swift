@@ -111,5 +111,61 @@ final class HostPrintTimingTests: XCTestCase {
         XCTAssertNotNil(paperProfile["printerExposure"] as? Double)
         XCTAssertNotNil(paperProfile["printerMagenta"] as? Double)
         XCTAssertNotNil(paperProfile["printerYellow"] as? Double)
+
+        // 4. Strong magenta cast pushing enlarger magenta filter to its Float(1.2) ceiling must
+        //    serialize strictly within 0...1.2 and render cleanly without "Magenta Filter is outside its supported range."
+        let magentaHandle = service.register(HostImage(
+            rgba: makeScene(tint: SIMD3(1.20, 0.65, 1.20)), width: 32, height: 32, contentHeadroom: 1))
+        let extremePaperRender: [String: Any] = [
+            "handle": magentaHandle,
+            "maxEdge": 64,
+            "edit": [
+                "stock": "example-negative-400",
+                "medium": "ektacolor-edge",
+                "params": [:],
+                "profile": [
+                    "printerEnabled": true,
+                    "printerMagenta": 0.90,
+                ] as [String: Any],
+            ] as [String: Any],
+            "profileRequest": [
+                "medium": "ektacolor-edge",
+                "controls": [
+                    "printerEnabled": true,
+                    "printerMagenta": 0.90,
+                ] as [String: Any],
+            ] as [String: Any],
+        ]
+        let extremeBal = try call(service, "balancePrintNeutral", [
+            "render": extremePaperRender,
+            "point": [0.55, 0.5],
+        ])
+        let extremeProfile = try XCTUnwrap(extremeBal["profile"] as? [String: Any])
+        let solvedMagenta = try XCTUnwrap(extremeProfile["printerMagenta"] as? Double)
+        let solvedYellow = try XCTUnwrap(extremeProfile["printerYellow"] as? Double)
+        XCTAssertLessThanOrEqual(solvedMagenta, 1.2)
+        XCTAssertGreaterThanOrEqual(solvedMagenta, 0.0)
+        XCTAssertLessThanOrEqual(solvedYellow, 1.2)
+        XCTAssertGreaterThanOrEqual(solvedYellow, 0.0)
+
+        // Re-rendering with the returned profile (and after switching to optical paper carrying
+        // Digital Reference CMY + enlarger filter values) must succeed with zero range error.
+        var mergedProfile = balProfile
+        for (k, v) in extremeProfile { mergedProfile[k] = v }
+        let switchRender: [String: Any] = [
+            "handle": magentaHandle,
+            "maxEdge": 64,
+            "edit": [
+                "stock": "example-negative-400",
+                "medium": "ektacolor-edge",
+                "params": [:],
+                "profile": mergedProfile,
+            ] as [String: Any],
+            "profileRequest": [
+                "medium": "ektacolor-edge",
+                "controls": extremeProfile,
+            ] as [String: Any],
+        ]
+        _ = try call(service, "render", switchRender)
     }
 }

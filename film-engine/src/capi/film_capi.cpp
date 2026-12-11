@@ -139,11 +139,212 @@ bool allFinite(std::initializer_list<float> vals) noexcept {
     return true;
 }
 
-bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig& g, std::string& err) {
-    if (d.struct_size != sizeof(ff_graph_desc_t)) {
+constexpr size_t kGraphDescV1Size  = offsetof(ff_graph_desc_t, print_tone_mode);
+constexpr size_t kStreamDescV1Size = offsetof(ff_stream_desc_t, print_tone_mode);
+
+void applyV2DisplayAndFinish(const uint32_t delivery_intent,
+                             const uint32_t delivery_limit_gamut,
+                             const uint32_t delivery_flags,
+                             const float delivery_code_lo,
+                             const float delivery_code_hi,
+                             const float delivery_ceiling_knee_l,
+                             const float delivery_ceiling_max_l,
+                             const float delivery_black_floor_l,
+                             const float delivery_gamut_knee,
+                             const int32_t print_finish_enable,
+                             const float print_finish_gains[3],
+                             const float print_finish_highlights,
+                             const float print_finish_shadows,
+                             const float print_finish_saturation,
+                             const float print_finish_vibrance,
+                             const bool is_lab_digital_ref,
+                             film::graph::DisplayControls& disp,
+                             film::graph::OutputGradeControls& grade) noexcept
+{
+    disp.delivery_intent = (delivery_intent == FF_DELIVERY_SDR_BOUNDED)
+        ? film::graph::DisplayDeliveryIntent::SDRBounded
+        : (delivery_intent == FF_DELIVERY_HDR)
+            ? film::graph::DisplayDeliveryIntent::HDR
+            : film::graph::DisplayDeliveryIntent::Legacy;
+    switch (delivery_limit_gamut) {
+        case FF_LIMIT_GAMUT_SRGB:       disp.limit_gamut = film::graph::DisplayLimitGamut::SRGB; break;
+        case FF_LIMIT_GAMUT_DISPLAY_P3: disp.limit_gamut = film::graph::DisplayLimitGamut::DisplayP3; break;
+        case FF_LIMIT_GAMUT_REC2020:    disp.limit_gamut = film::graph::DisplayLimitGamut::Rec2020; break;
+        default:                        disp.limit_gamut = film::graph::DisplayLimitGamut::MatchContainer; break;
+    }
+    const float defCodeLo   = is_lab_digital_ref ? 0.0005f : 0.0020f;
+    const float defCodeHi   = is_lab_digital_ref ? 0.9890f : 0.9900f;
+    const float defCeilKnee = is_lab_digital_ref ? 0.9680f : 0.9650f;
+    const float defCeilMax  = is_lab_digital_ref ? 0.9945f : 0.9950f;
+    const float defFloorL   = is_lab_digital_ref ? 0.0880f : 0.1260f;
+    disp.delivery_flags  = (delivery_flags != 0u) ? delivery_flags : 7u;
+    disp.code_lo         = (delivery_code_lo >= 0.0f) ? delivery_code_lo : defCodeLo;
+    disp.code_hi         = (delivery_code_hi > 0.0f) ? delivery_code_hi : defCodeHi;
+    disp.ceiling_knee_l  = (delivery_ceiling_knee_l > 0.0f) ? delivery_ceiling_knee_l : defCeilKnee;
+    disp.ceiling_max_l   = (delivery_ceiling_max_l > 0.0f) ? delivery_ceiling_max_l : defCeilMax;
+    disp.black_floor_l   = (delivery_black_floor_l >= 0.0f) ? delivery_black_floor_l : defFloorL;
+    disp.gamut_knee_frac = (delivery_gamut_knee > 0.0f) ? delivery_gamut_knee : 0.80f;
+
+    grade.enable_print_finish     = (print_finish_enable != 0);
+    grade.print_finish_gains      = {print_finish_gains[0], print_finish_gains[1], print_finish_gains[2]};
+    grade.print_finish_highlights = print_finish_highlights;
+    grade.print_finish_shadows    = print_finish_shadows;
+    grade.print_finish_saturation = print_finish_saturation;
+    grade.print_finish_vibrance   = print_finish_vibrance;
+}
+
+bool suppliedToneStateFinite(const ff_print_tone_state_t& s) noexcept {
+    return allFinite({
+        s.shift_k, s.sign_dir, s.k_mid, s.k_origin,
+        s.hi_knee_k, s.hi_room_k, s.hi_power, s.k_per_stop,
+        s.sh_open_amt, s.sh_span_k, s.sh_slope_g, s.sh_black_k, s.sh_floor_k,
+        s.bpc_white_xyz[0], s.bpc_white_xyz[1], s.bpc_white_xyz[2],
+        s.bpc_scale_xyz[0], s.bpc_scale_xyz[1], s.bpc_scale_xyz[2],
+        s.bpc_glare_xyz[0], s.bpc_glare_xyz[1], s.bpc_glare_xyz[2],
+        s.bpc_strength,
+        s.medium_white_oklab[0], s.medium_white_oklab[1],
+        s.solved_shift_ev, s.sky_bias, s.scene_key_stops, s.scene_p01_stops, s.scene_p995_stops,
+        s.crossover_slope_r, s.crossover_slope_b, s.crossover_pivot_g,
+        s.crossover_shift_r, s.crossover_shift_b, s.digital_k_per_stop
+    });
+}
+
+film::print::PrintToneState toCppPrintToneState(const ff_print_tone_state_t& in,
+                                                float highlight_detail) noexcept
+{
+    film::print::PrintToneState out{};
+    out.valid = (in.valid != 0u);
+    out.tone.flags_and_pad[0]  = in.flags;
+    out.tone.anchors[0]        = in.shift_k;
+    out.tone.anchors[1]        = (in.sign_dir < 0.0f) ? -1.0f : 1.0f;
+    out.tone.anchors[2]        = in.k_mid;
+    out.tone.anchors[3]        = in.k_origin;
+    out.tone.hi_curve[0]       = in.hi_knee_k;
+    out.tone.hi_curve[1]       = in.hi_room_k;
+    out.tone.hi_curve[2]       = in.hi_power;
+    out.tone.hi_curve[3]       = in.k_per_stop;
+    out.tone.sh_curve[0]       = in.sh_open_amt;
+    out.tone.sh_curve[1]       = in.sh_span_k;
+    out.tone.sh_curve[2]       = in.sh_slope_g;
+    out.tone.sh_curve[3]       = in.sh_black_k;
+    out.tone.sh_guard_dodge[0] = in.sh_floor_k;
+    out.tone.sh_guard_dodge[1] = std::clamp(highlight_detail, 0.0f, 1.0f);
+    for (int c = 0; c < 3; ++c) {
+        out.bpc.white_xyz_and_strength[c] = in.bpc_white_xyz[c];
+        out.bpc.scale_xyz_and_pad[c]      = in.bpc_scale_xyz[c];
+        out.bpc.glare_xyz_and_pad[c]      = in.bpc_glare_xyz[c];
+    }
+    out.bpc.white_xyz_and_strength[3] = in.bpc_strength;
+    out.medium_white_oklab = {in.medium_white_oklab[0], in.medium_white_oklab[1]};
+    out.solved_shift_ev    = in.solved_shift_ev;
+    out.sky_bias           = in.sky_bias;
+    out.scene_key_stops    = in.scene_key_stops;
+    out.scene_p01_stops    = in.scene_p01_stops;
+    out.scene_p995_stops   = in.scene_p995_stops;
+    out.crossover_slope_r  = (in.crossover_slope_r > 0.1f) ? in.crossover_slope_r : 1.0f;
+    out.crossover_slope_b  = (in.crossover_slope_b > 0.1f) ? in.crossover_slope_b : 1.0f;
+    out.crossover_pivot_g  = in.crossover_pivot_g;
+    out.crossover_shift_r  = in.crossover_shift_r;
+    out.crossover_shift_b  = in.crossover_shift_b;
+    out.digital_k_per_stop = (in.digital_k_per_stop > 0.05f) ? in.digital_k_per_stop : 0.18f;
+    out.is_digital_ref_lab = (in.is_digital_ref_lab != 0u);
+    return out;
+}
+
+ff_print_tone_state_t toCPrintToneState(const film::print::PrintToneState& in) noexcept {
+    ff_print_tone_state_t out{};
+    out.valid       = in.valid ? 1u : 0u;
+    out.flags       = in.tone.flags_and_pad[0];
+    out.shift_k     = in.tone.anchors[0];
+    out.sign_dir    = in.tone.anchors[1];
+    out.k_mid       = in.tone.anchors[2];
+    out.k_origin    = in.tone.anchors[3];
+    out.hi_knee_k   = in.tone.hi_curve[0];
+    out.hi_room_k   = in.tone.hi_curve[1];
+    out.hi_power    = in.tone.hi_curve[2];
+    out.k_per_stop  = in.tone.hi_curve[3];
+    out.sh_open_amt = in.tone.sh_curve[0];
+    out.sh_span_k   = in.tone.sh_curve[1];
+    out.sh_slope_g  = in.tone.sh_curve[2];
+    out.sh_black_k  = in.tone.sh_curve[3];
+    out.sh_floor_k  = in.tone.sh_guard_dodge[0];
+    for (int c = 0; c < 3; ++c) {
+        out.bpc_white_xyz[c] = in.bpc.white_xyz_and_strength[c];
+        out.bpc_scale_xyz[c] = in.bpc.scale_xyz_and_pad[c];
+        out.bpc_glare_xyz[c] = in.bpc.glare_xyz_and_pad[c];
+    }
+    out.bpc_strength          = in.bpc.white_xyz_and_strength[3];
+    out.medium_white_oklab[0] = in.medium_white_oklab[0];
+    out.medium_white_oklab[1] = in.medium_white_oklab[1];
+    out.solved_shift_ev       = in.solved_shift_ev;
+    out.sky_bias              = in.sky_bias;
+    out.scene_key_stops       = in.scene_key_stops;
+    out.scene_p01_stops       = in.scene_p01_stops;
+    out.scene_p995_stops      = in.scene_p995_stops;
+    out.crossover_slope_r     = in.crossover_slope_r;
+    out.crossover_slope_b     = in.crossover_slope_b;
+    out.crossover_pivot_g     = in.crossover_pivot_g;
+    out.crossover_shift_r     = in.crossover_shift_r;
+    out.crossover_shift_b     = in.crossover_shift_b;
+    out.digital_k_per_stop    = in.digital_k_per_stop;
+    out.is_digital_ref_lab    = in.is_digital_ref_lab ? 1u : 0u;
+    return out;
+}
+
+bool applyV2PrintTone(const uint32_t print_tone_mode,
+                      const float midtone_bias_ev,
+                      const float shoulder_protect,
+                      const float shadow_open,
+                      const int32_t bpc_mode,
+                      const float user_trim_ev,
+                      const float meter_rect_px[4],
+                      const int32_t meter_rect_explicit,
+                      const float auto_crossover_slope_strength,
+                      const float auto_crossover_cast_strength,
+                      const int32_t use_supplied_tone_state,
+                      const ff_print_tone_state_t& supplied_tone_state,
+                      const float highlight_detail,
+                      const film::session::SessionMediumKind medium,
+                      film::print::PrintToneControls& out,
+                      std::string& err) noexcept
+{
+    if (use_supplied_tone_state != 0 && !suppliedToneStateFinite(supplied_tone_state)) {
+        err = "supplied_tone_state contains non-finite float";
+        return false;
+    }
+    const bool isScanMedium = (medium == film::session::SessionMediumKind::LabScan ||
+                               medium == film::session::SessionMediumKind::Telecine);
+    if (isScanMedium || print_tone_mode == FF_PRINT_TONE_OFF) {
+        out.mode = film::print::PrintToneMode::Off;
+    } else if (print_tone_mode == FF_PRINT_TONE_REGIONAL) {
+        out.mode = film::print::PrintToneMode::Regional;
+    } else {
+        out.mode = film::print::PrintToneMode::Global;
+    }
+    out.midtone_bias_ev               = std::clamp(midtone_bias_ev, -2.0f, 2.0f);
+    out.shoulder_protect              = std::clamp(shoulder_protect, 0.0f, 1.0f);
+    out.shadow_open                   = std::clamp(shadow_open, 0.0f, 1.0f);
+    out.bpc_mode                      = (bpc_mode < 0) ? -1 : ((bpc_mode == 0) ? 0 : 1);
+    out.user_trim_ev                  = std::clamp(user_trim_ev, -6.0f, 6.0f);
+    out.meter_rect_px                 = {meter_rect_px[0], meter_rect_px[1], meter_rect_px[2], meter_rect_px[3]};
+    out.explicit_meter_rect           = (meter_rect_explicit != 0) && (meter_rect_px[2] > 1.0f && meter_rect_px[3] > 1.0f);
+    out.auto_crossover_slope_strength = std::clamp(auto_crossover_slope_strength, 0.0f, 1.0f);
+    out.auto_crossover_cast_strength  = std::clamp(auto_crossover_cast_strength, 0.0f, 1.0f);
+    out.use_supplied_state            = (use_supplied_tone_state != 0) && !isScanMedium;
+    if (out.use_supplied_state) {
+        out.supplied_state = toCppPrintToneState(supplied_tone_state, highlight_detail);
+    }
+    return true;
+}
+
+bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConfig& g, std::string& err) {
+    if (in_d.struct_size < kGraphDescV1Size || in_d.struct_size > sizeof(ff_graph_desc_t)) {
         err = "ff_graph_desc_t::struct_size mismatch (call ff_graph_desc_init_default)";
         return false;
     }
+    ff_graph_desc_t d{};
+    ff_graph_desc_init_default(&d);
+    std::memcpy(&d, &in_d, in_d.struct_size);
     if (!allFinite({d.lens_bloom_strength, d.lens_bloom_sigma_px, d.lens_veiling_glare, d.lens_vignette_cos4,
                     d.exposure_ev, d.push_pull_stops, d.bleach_bypass,
                     d.scanner_clear_base_rgb[0], d.scanner_clear_base_rgb[1], d.scanner_clear_base_rgb[2],
@@ -201,7 +402,14 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
                     d.scanner_min_sample_rgb[0], d.scanner_min_sample_rgb[1], d.scanner_min_sample_rgb[2],
                     d.scanner_max_sample_rgb[0], d.scanner_max_sample_rgb[1], d.scanner_max_sample_rgb[2],
                     d.scanner_opaque_density, d.scanner_chroma_denoise, d.scanner_luma_denoise,
-                    d.scanner_denoise_detail, d.scanner_denoise_size})) {
+                    d.scanner_denoise_detail, d.scanner_denoise_size,
+                    d.print_tone_midtone_bias_ev, d.print_tone_shoulder_protect, d.print_tone_shadow_open,
+                    d.print_user_trim_ev, d.meter_rect_px[0], d.meter_rect_px[1], d.meter_rect_px[2], d.meter_rect_px[3],
+                    d.delivery_code_lo, d.delivery_code_hi, d.delivery_ceiling_knee_l, d.delivery_ceiling_max_l,
+                    d.delivery_black_floor_l, d.delivery_gamut_knee,
+                    d.print_finish_gains[0], d.print_finish_gains[1], d.print_finish_gains[2],
+                    d.print_finish_highlights, d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance,
+                    d.auto_crossover_slope_strength, d.auto_crossover_cast_strength})) {
         err = "ff_graph_desc_t contains non-finite float (NaN/Inf)";
         return false;
     }
@@ -579,6 +787,24 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
     g.output_effects.vignette_amount = d.effects_vignette;
 
     g.display.dither_bits       = d.display_dither_bits;
+    const bool isLabDigitalRef  = (g.medium == film::session::SessionMediumKind::DigitalOutput)
+                               && (digitalStyle != film::graph::DigitalReferenceStyle::CineonLog)
+                               && (d.print_tone_mode != FF_PRINT_TONE_OFF);
+    applyV2DisplayAndFinish(d.delivery_intent, d.delivery_limit_gamut, d.delivery_flags,
+                            d.delivery_code_lo, d.delivery_code_hi, d.delivery_ceiling_knee_l,
+                            d.delivery_ceiling_max_l, d.delivery_black_floor_l, d.delivery_gamut_knee,
+                            d.print_finish_enable, d.print_finish_gains, d.print_finish_highlights,
+                            d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance,
+                            isLabDigitalRef, g.display, g.output_grade);
+    if (!applyV2PrintTone(d.print_tone_mode, d.print_tone_midtone_bias_ev,
+                          d.print_tone_shoulder_protect, d.print_tone_shadow_open,
+                          d.print_tone_bpc_mode, d.print_user_trim_ev, d.meter_rect_px,
+                          d.meter_rect_explicit, d.auto_crossover_slope_strength,
+                          d.auto_crossover_cast_strength,
+                          d.use_supplied_tone_state, d.supplied_tone_state,
+                          effHiD, g.medium, g.print_tone, err)) {
+        return false;
+    }
     g.finishing.border_fraction = d.finishing_border_fraction;
     for (int c = 0; c < 3; ++c) g.finishing.border_color[c] = d.finishing_border_rgb[c];
 
@@ -587,6 +813,8 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
         // Cineon Log delivers ungraded RP-180 printing-density code values; timing, grade,
         // print correction, detail holds, effects, and display encoding cannot move them.
         g.auto_expose                    = false;
+        g.print_tone                     = {};
+        g.print_tone.bpc_mode            = 0;
         g.simulate.print_correction      = 0.0f;
         g.digital_output.exposure_ev     = 0.0f;
         g.digital_output.cmy_balance_stops = {0.0f, 0.0f, 0.0f};
@@ -595,19 +823,24 @@ bool translateGraph(const ff_graph_desc_t& d, film::session::UnifiedGraphConfig&
         g.output_grade                   = {};
         g.output_effects                 = {};
         g.finishing                      = {};
+        g.display                        = {};
         g.display.gamut                  = film::graph::DisplayGamut::Rec2020;
         g.display.transfer               = film::graph::DisplayTransfer::Linear;
         g.display.dither_bits            = 0;
         g.display.white_scale            = 1.0f;
+        g.display.delivery_intent        = film::graph::DisplayDeliveryIntent::Legacy;
     }
     return true;
 }
 
-bool translateStream(const ff_stream_desc_t& d, film::session::StreamConfig& sc, std::string& err) {
-    if (d.struct_size != sizeof(ff_stream_desc_t)) {
+bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& sc, std::string& err) {
+    if (in_d.struct_size < kStreamDescV1Size || in_d.struct_size > sizeof(ff_stream_desc_t)) {
         err = "ff_stream_desc_t::struct_size mismatch (call ff_stream_desc_init_default)";
         return false;
     }
+    ff_stream_desc_t d{};
+    ff_stream_desc_init_default(&d);
+    std::memcpy(&d, &in_d, in_d.struct_size);
     if (!allFinite({d.exposure_ev, d.bleach_bypass, d.print_exposure_ev,
                     d.printer_lights_rgb[0], d.printer_lights_rgb[1], d.printer_lights_rgb[2],
                     d.ema_alpha, d.push_pull_stops, d.gate_width_mm, d.gate_height_mm,
@@ -648,7 +881,14 @@ bool translateStream(const ff_stream_desc_t& d, film::session::StreamConfig& sc,
                     d.scene_tone_key, d.digital_base_read,
                     d.digital_auto_shift[0], d.digital_auto_shift[1], d.digital_auto_shift[2],
                     d.receiver_bands_nm[0], d.receiver_bands_nm[1], d.receiver_bands_nm[2],
-                    d.display_shoulder_knee})) {
+                    d.display_shoulder_knee,
+                    d.print_tone_midtone_bias_ev, d.print_tone_shoulder_protect, d.print_tone_shadow_open,
+                    d.print_user_trim_ev, d.meter_rect_px[0], d.meter_rect_px[1], d.meter_rect_px[2], d.meter_rect_px[3],
+                    d.delivery_code_lo, d.delivery_code_hi, d.delivery_ceiling_knee_l, d.delivery_ceiling_max_l,
+                    d.delivery_black_floor_l, d.delivery_gamut_knee,
+                    d.print_finish_gains[0], d.print_finish_gains[1], d.print_finish_gains[2],
+                    d.print_finish_highlights, d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance,
+                    d.auto_crossover_slope_strength, d.auto_crossover_cast_strength})) {
         err = "ff_stream_desc_t contains non-finite float (NaN/Inf)";
         return false;
     }
@@ -855,9 +1095,29 @@ bool translateStream(const ff_stream_desc_t& d, film::session::StreamConfig& sc,
     sc.ema_alpha               = (d.ema_alpha > 0.0f) ? d.ema_alpha : 0.20f;
     sc.apply_ema_auto_exposure = (d.apply_ema_auto_exposure != 0);
     sc.ofx_io_flags            = ((d.ofx_premultiplied != 0) ? 1u : 0u) | ((d.ofx_fit_gamut != 0) ? 2u : 0u);
+    const bool isStreamLabDig  = (sc.medium == film::session::SessionMediumKind::DigitalOutput)
+                              && (streamDigitalStyle != film::graph::DigitalReferenceStyle::CineonLog)
+                              && (d.print_tone_mode != FF_PRINT_TONE_OFF);
+    applyV2DisplayAndFinish(d.delivery_intent, d.delivery_limit_gamut, d.delivery_flags,
+                            d.delivery_code_lo, d.delivery_code_hi, d.delivery_ceiling_knee_l,
+                            d.delivery_ceiling_max_l, d.delivery_black_floor_l, d.delivery_gamut_knee,
+                            d.print_finish_enable, d.print_finish_gains, d.print_finish_highlights,
+                            d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance,
+                            isStreamLabDig, sc.display, sc.output_grade);
+    if (!applyV2PrintTone(d.print_tone_mode, d.print_tone_midtone_bias_ev,
+                          d.print_tone_shoulder_protect, d.print_tone_shadow_open,
+                          d.print_tone_bpc_mode, d.print_user_trim_ev, d.meter_rect_px,
+                          d.meter_rect_explicit, d.auto_crossover_slope_strength,
+                          d.auto_crossover_cast_strength,
+                          d.use_supplied_tone_state, d.supplied_tone_state,
+                          sHiD, sc.medium, sc.print_tone, err)) {
+        return false;
+    }
 
     if (sc.medium == film::session::SessionMediumKind::DigitalOutput &&
         streamDigitalStyle == film::graph::DigitalReferenceStyle::CineonLog) {
+        sc.print_tone                      = {};
+        sc.print_tone.bpc_mode             = 0;
         sc.simulate.print_correction       = 0.0f;
         sc.digital_output.exposure_ev      = 0.0f;
         sc.digital_output.cmy_balance_stops = {0.0f, 0.0f, 0.0f};
@@ -866,10 +1126,12 @@ bool translateStream(const ff_stream_desc_t& d, film::session::StreamConfig& sc,
         sc.output_grade                    = {};
         sc.enable_temporal_stats           = false;
         sc.apply_ema_auto_exposure         = false;
+        sc.display                         = {};
         sc.display.gamut                   = film::graph::DisplayGamut::Rec2020;
         sc.display.transfer                = film::graph::DisplayTransfer::Linear;
         sc.display.dither_bits             = 0;
         sc.display.white_scale             = 1.0f;
+        sc.display.delivery_intent         = film::graph::DisplayDeliveryIntent::Legacy;
     }
     return true;
 }
@@ -1081,6 +1343,23 @@ void ff_graph_desc_init_default(ff_graph_desc_t* desc) {
     desc->scanner_luma_denoise        = 0.0f;
     desc->scanner_denoise_detail      = 0.5f;
     desc->scanner_denoise_size        = 0.5f;
+    desc->print_tone_mode             = FF_PRINT_TONE_OFF;
+    desc->print_tone_shoulder_protect = 1.0f;
+    desc->print_tone_shadow_open      = 1.0f;
+    desc->print_tone_bpc_mode         = -1;
+    desc->delivery_intent             = FF_DELIVERY_LEGACY;
+    desc->delivery_limit_gamut        = FF_LIMIT_GAMUT_MATCH_CONTAINER;
+    desc->delivery_flags              = 7u;
+    desc->delivery_code_lo            = -1.0f;
+    desc->delivery_code_hi            = -1.0f;
+    desc->delivery_ceiling_knee_l     = -1.0f;
+    desc->delivery_ceiling_max_l      = -1.0f;
+    desc->delivery_black_floor_l      = -1.0f;
+    desc->delivery_gamut_knee         = 0.80f;
+    desc->print_finish_gains[0]       = 1.0f;
+    desc->print_finish_gains[1]       = 1.0f;
+    desc->print_finish_gains[2]       = 1.0f;
+    desc->print_finish_saturation     = 1.0f;
 }
 
 void ff_stream_desc_init_default(ff_stream_desc_t* desc) {
@@ -1139,6 +1418,23 @@ void ff_stream_desc_init_default(ff_stream_desc_t* desc) {
     desc->lab_scan_scale[0]           = 1.0f;
     desc->lab_scan_scale[1]           = 1.0f;
     desc->lab_scan_scale[2]           = 1.0f;
+    desc->print_tone_mode             = FF_PRINT_TONE_OFF;
+    desc->print_tone_shoulder_protect = 1.0f;
+    desc->print_tone_shadow_open      = 1.0f;
+    desc->print_tone_bpc_mode         = -1;
+    desc->delivery_intent             = FF_DELIVERY_LEGACY;
+    desc->delivery_limit_gamut        = FF_LIMIT_GAMUT_MATCH_CONTAINER;
+    desc->delivery_flags              = 7u;
+    desc->delivery_code_lo            = -1.0f;
+    desc->delivery_code_hi            = -1.0f;
+    desc->delivery_ceiling_knee_l     = -1.0f;
+    desc->delivery_ceiling_max_l      = -1.0f;
+    desc->delivery_black_floor_l      = -1.0f;
+    desc->delivery_gamut_knee         = 0.80f;
+    desc->print_finish_gains[0]       = 1.0f;
+    desc->print_finish_gains[1]       = 1.0f;
+    desc->print_finish_gains[2]       = 1.0f;
+    desc->print_finish_saturation     = 1.0f;
 }
 
 ff_status_t ff_context_create_metal(const ff_context_desc_t* desc,
@@ -1592,6 +1888,16 @@ ff_status_t ff_still_render_external(ff_session_still_t session,
     return st;
 }
 
+ff_status_t ff_still_get_print_tone_state(ff_session_still_t session,
+                                          ff_print_tone_state_t* out_state)
+{
+    if (!session || !session->session || !out_state) {
+        return setError(FF_ERR_INVALID_ARG, "ff_still_get_print_tone_state: null arg");
+    }
+    *out_state = toCPrintToneState(session->session->lastPrintToneState());
+    return FF_OK;
+}
+
 ff_status_t ff_session_stream_create(ff_context_t ctx, ff_session_stream_t* out_session) {
     if (!ctx || !out_session) {
         return setError(FF_ERR_INVALID_ARG, "ff_session_stream_create: null ctx or out_session");
@@ -1753,6 +2059,16 @@ ff_status_t ff_stream_render_external(ff_session_stream_t session,
     ff_surface_destroy(nullptr, outSurf);
     ff_surface_destroy(nullptr, inSurf);
     return st;
+}
+
+ff_status_t ff_stream_get_print_tone_state(ff_session_stream_t session,
+                                           ff_print_tone_state_t* out_state)
+{
+    if (!session || !session->session || !out_state) {
+        return setError(FF_ERR_INVALID_ARG, "ff_stream_get_print_tone_state: null arg");
+    }
+    *out_state = toCPrintToneState(session->session->lastPrintToneState());
+    return FF_OK;
 }
 
 ff_status_t ff_stream_render_metal_buffers(ff_session_stream_t session,

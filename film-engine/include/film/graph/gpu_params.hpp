@@ -56,20 +56,30 @@ struct alignas(16) OutputGradeParamsGPU {
     float    mixer_row0[4] = {1.0f, 0.0f, 0.0f, 0.0f};
     float    mixer_row1[4] = {0.0f, 1.0f, 0.0f, 0.0f};
     float    mixer_row2[4] = {0.0f, 0.0f, 1.0f, 0.0f};
+    float    print_finish_gains_sat[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    float    print_finish_tone_vib[4]  = {0.0f, 0.0f, 0.0f, 0.0f};
 };
-static_assert(sizeof(OutputGradeParamsGPU) == 160, "OutputGradeParamsGPU layout mismatch");
+static_assert(sizeof(OutputGradeParamsGPU) == 192, "OutputGradeParamsGPU layout mismatch");
 
 struct alignas(16) DisplayParamsGPU {
-    uint32_t gamut_mode = 0;
-    uint32_t transfer_mode = 0;
-    uint32_t dither_bits = 0;
-    float    white_scale = 1.0f;
-    uint32_t origin_x = 0;
-    uint32_t origin_y = 0;
-    float    shoulder_knee = 0.0f;
-    uint32_t pad1 = 0;
+    uint32_t gamut_mode      = 0;
+    uint32_t transfer_mode   = 0;
+    uint32_t dither_bits     = 0;
+    float    white_scale     = 1.0f;
+    uint32_t origin_x        = 0;
+    uint32_t origin_y        = 0;
+    float    shoulder_knee   = 0.0f;
+    uint32_t delivery_intent = 0;
+    uint32_t limit_gamut     = 0;
+    uint32_t delivery_flags  = 7;
+    float    ceiling_knee_l  = 0.965f;
+    float    ceiling_max_l   = 0.995f;
+    float    black_floor_l   = 0.126f;
+    float    gamut_knee_frac = 0.80f;
+    float    medium_white_a  = 0.0f;
+    float    medium_white_b  = 0.0f;
 };
-static_assert(sizeof(DisplayParamsGPU) == 32, "DisplayParamsGPU layout mismatch");
+static_assert(sizeof(DisplayParamsGPU) == 64, "DisplayParamsGPU layout mismatch");
 
 struct alignas(16) UpstreamExposeParamsGPU {
     uint32_t width = 0;
@@ -204,6 +214,51 @@ struct alignas(16) DevelopFinalizeEmulsionMonoParamsGPU {
 };
 static_assert(sizeof(DevelopFinalizeEmulsionMonoParamsGPU) == 176, "DevelopFinalizeEmulsionMonoParamsGPU layout mismatch");
 
+struct alignas(16) ViewingBpcParamsGPU {
+    float white_xyz_and_strength[4] = {0.95045593f, 1.0f, 1.08905775f, 0.0f};
+    float scale_xyz_and_pad[4]      = {1.0f, 1.0f, 1.0f, 0.0f};
+    float glare_xyz_and_pad[4]      = {0.0f, 0.0f, 0.0f, 0.0f};
+};
+static_assert(sizeof(ViewingBpcParamsGPU) == 48, "ViewingBpcParamsGPU layout mismatch");
+
+struct alignas(16) PrintToneParamsGPU {
+    uint32_t flags_and_pad[4]  = {0u, 0u, 0u, 0u};
+    float    anchors[4]        = {0.0f, 1.0f, 0.0f, 0.0f};
+    float    hi_curve[4]       = {0.20f, 0.50f, 4.2f, 0.18f};
+    float    sh_curve[4]       = {0.0f, 0.50f, 1.0f, -0.50f};
+    float    sh_guard_dodge[4] = {-0.55f, 0.0f, 0.0f, 0.0f};
+};
+static_assert(sizeof(PrintToneParamsGPU) == 80, "PrintToneParamsGPU layout mismatch");
+
+struct alignas(16) PrintCalibProbeParamsGPU {
+    uint32_t curve_n = 256u;
+    uint32_t lut_dim = 33u;
+    float    logh_min = -3.0f;
+    float    logh_max = 1.0f;
+    float    print_d_max[4]   = {4.0f, 4.0f, 4.0f, 0.0f};
+    float    viewing_flare[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+};
+static_assert(sizeof(PrintCalibProbeParamsGPU) == 48, "PrintCalibProbeParamsGPU layout mismatch");
+
+struct alignas(16) PrintMeterGridParamsGPU {
+    uint32_t width    = 0u;
+    uint32_t height   = 0u;
+    uint32_t grid_w   = 64u;
+    uint32_t grid_h   = 43u;
+    uint32_t rect_x0  = 0u;
+    uint32_t rect_y0  = 0u;
+    uint32_t rect_x1  = 0u;
+    uint32_t rect_y1  = 0u;
+    uint32_t lut_dim  = 33u;
+    uint32_t is_scan  = 0u;
+    float    opaque_d = 4.0f;
+    float    pad0     = 0.0f;
+    float    src_d_max[4]        = {4.0f, 4.0f, 4.0f, 0.0f};
+    float    silver_recv_attn[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    base_logh_shift[4]  = {0.0f, 0.0f, 0.0f, 0.0f};
+};
+static_assert(sizeof(PrintMeterGridParamsGPU) == 96, "PrintMeterGridParamsGPU layout mismatch");
+
 struct alignas(16) DirectViewParamsGPU {
     uint32_t             width = 0;
     uint32_t             height = 0;
@@ -212,10 +267,11 @@ struct alignas(16) DirectViewParamsGPU {
     float                d_max[4] = {4.0f, 4.0f, 4.0f, 0.0f};
     float                silver_xyz_attn[4] = {1.0f, 1.0f, 1.0f, 0.0f};
     float                exposure_and_flare[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+    ViewingBpcParamsGPU  bpc{};
     OutputGradeParamsGPU grade{};
     DisplayParamsGPU     display{};
 };
-static_assert(sizeof(DirectViewParamsGPU) == 256, "DirectViewParamsGPU layout mismatch");
+static_assert(sizeof(DirectViewParamsGPU) == 368, "DirectViewParamsGPU layout mismatch");
 
 struct alignas(16) DigitalOutputParamsGPU {
     uint32_t             width = 0;
@@ -234,10 +290,13 @@ struct alignas(16) DigitalOutputParamsGPU {
     float                missing_var[16][4] = {};
     float                shadow_toe_params[4] = {0.0f, 0.0f, 0.73f, 0.0f};
     float                shadow_toe_table[16][4] = {};
+    PrintToneParamsGPU   tone{};
+    float                crossover_params[4] = {1.0f, 1.0f, 0.0f, 0.0f};
+    float                crossover_shift[4]  = {0.0f, 0.0f, 0.18f, 1.18f};
     OutputGradeParamsGPU grade{};
     DisplayParamsGPU     display{};
 };
-static_assert(sizeof(DigitalOutputParamsGPU) == 880, "DigitalOutputParamsGPU layout mismatch");
+static_assert(sizeof(DigitalOutputParamsGPU) == 1056, "DigitalOutputParamsGPU layout mismatch");
 
 struct alignas(16) OutputEffectsParamsGPU {
     uint32_t width = 0;
@@ -266,7 +325,7 @@ struct alignas(16) DisplayPackParamsGPU {
     uint32_t         dst_offset_y = 0;
     DisplayParamsGPU display{};
 };
-static_assert(sizeof(DisplayPackParamsGPU) == 48, "DisplayPackParamsGPU layout mismatch");
+static_assert(sizeof(DisplayPackParamsGPU) == 80, "DisplayPackParamsGPU layout mismatch");
 
 struct alignas(16) FusedPrintParamsGPU {
     uint32_t             width = 0;
@@ -283,27 +342,32 @@ struct alignas(16) FusedPrintParamsGPU {
     float                logh_shift[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float                viewing_flare[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float                missing_var[16][4] = {};
+    uint32_t             full_and_roi[4] = {0u, 0u, 0u, 0u};
+    PrintToneParamsGPU   tone{};
+    ViewingBpcParamsGPU  bpc{};
     OutputGradeParamsGPU grade{};
     DisplayParamsGPU     display{};
 };
-static_assert(sizeof(FusedPrintParamsGPU) == 560, "FusedPrintParamsGPU layout mismatch");
+static_assert(sizeof(FusedPrintParamsGPU) == 768, "FusedPrintParamsGPU layout mismatch");
 
 struct alignas(16) PrintDevelopParamsGPU {
-    uint32_t width = 0;
-    uint32_t height = 0;
-    uint32_t curve_n = 256;
-    uint32_t mode = 0;
-    float    logh_min = -3.0f;
-    float    logh_max = 1.0f;
-    uint32_t frame_seed = 101;
-    float    grain_sigma48 = 0.0f;
-    float    grain_geom[4] = {1.0f, 1.0f, 0.0f, 0.0f};
-    uint32_t origin_x = 0;
-    uint32_t origin_y = 0;
-    uint32_t full_width = 0;
-    uint32_t full_height = 0;
+    uint32_t           width = 0;
+    uint32_t           height = 0;
+    uint32_t           curve_n = 256;
+    uint32_t           mode = 0;
+    float              logh_min = -3.0f;
+    float              logh_max = 1.0f;
+    uint32_t           frame_seed = 101;
+    float              grain_sigma48 = 0.0f;
+    float              grain_geom[4] = {1.0f, 1.0f, 0.0f, 0.0f};
+    uint32_t           origin_x = 0;
+    uint32_t           origin_y = 0;
+    uint32_t           full_width = 0;
+    uint32_t           full_height = 0;
+    uint32_t           flags_and_pad[4] = {0u, 0u, 0u, 0u};
+    PrintToneParamsGPU tone{};
 };
-static_assert(sizeof(PrintDevelopParamsGPU) == 64, "PrintDevelopParamsGPU layout mismatch");
+static_assert(sizeof(PrintDevelopParamsGPU) == 160, "PrintDevelopParamsGPU layout mismatch");
 
 struct alignas(16) ScanUnmixColorParamsGPU {
     uint32_t width = 0;
@@ -425,6 +489,14 @@ inline OutputGradeParamsGPU makeOutputGradeGPU(const OutputGradeControls& g) noe
     p.mixer_row0[3] = g.enable_color_mixer ? 1.0f : 0.0f;
     p.mixer_row1[0] = g.color_mixer_3x3[3]; p.mixer_row1[1] = g.color_mixer_3x3[4]; p.mixer_row1[2] = g.color_mixer_3x3[5];
     p.mixer_row2[0] = g.color_mixer_3x3[6]; p.mixer_row2[1] = g.color_mixer_3x3[7]; p.mixer_row2[2] = g.color_mixer_3x3[8];
+    p.print_finish_gains_sat[0] = g.print_finish_gains[0];
+    p.print_finish_gains_sat[1] = g.print_finish_gains[1];
+    p.print_finish_gains_sat[2] = g.print_finish_gains[2];
+    p.print_finish_gains_sat[3] = g.print_finish_saturation;
+    p.print_finish_tone_vib[0]  = g.print_finish_highlights;
+    p.print_finish_tone_vib[1]  = g.print_finish_shadows;
+    p.print_finish_tone_vib[2]  = g.print_finish_vibrance;
+    p.print_finish_tone_vib[3]  = g.enable_print_finish ? 1.0f : 0.0f;
     return p;
 }
 
@@ -432,13 +504,22 @@ inline DisplayParamsGPU makeDisplayParamsGPU(const DisplayControls& d,
                                              uint32_t origin_x = 0,
                                              uint32_t origin_y = 0) noexcept {
     DisplayParamsGPU p{};
-    p.gamut_mode    = static_cast<uint32_t>(d.gamut);
-    p.transfer_mode = static_cast<uint32_t>(d.transfer);
-    p.dither_bits   = d.dither_bits;
-    p.white_scale   = d.white_scale;
-    p.origin_x      = origin_x;
-    p.origin_y      = origin_y;
-    p.shoulder_knee = d.shoulder_knee;
+    p.gamut_mode      = static_cast<uint32_t>(d.gamut);
+    p.transfer_mode   = static_cast<uint32_t>(d.transfer);
+    p.dither_bits     = d.dither_bits;
+    p.white_scale     = d.white_scale;
+    p.origin_x        = origin_x;
+    p.origin_y        = origin_y;
+    p.shoulder_knee   = d.shoulder_knee;
+    p.delivery_intent = static_cast<uint32_t>(d.delivery_intent);
+    p.limit_gamut     = static_cast<uint32_t>(resolveEffectiveLimitGamut(d));
+    p.delivery_flags  = d.delivery_flags;
+    p.ceiling_knee_l  = d.ceiling_knee_l;
+    p.ceiling_max_l   = d.ceiling_max_l;
+    p.black_floor_l   = d.black_floor_l;
+    p.gamut_knee_frac = d.gamut_knee_frac;
+    p.medium_white_a  = d.medium_white_a;
+    p.medium_white_b  = d.medium_white_b;
     return p;
 }
 

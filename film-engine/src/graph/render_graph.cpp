@@ -1039,7 +1039,10 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
         auto optStock = pack_.resolveFilmStock(mat.id, 0.0f);
         const bool isCineonLog = (req.digital_output.style == DigitalReferenceStyle::CineonLog)
             && (mat.polarity == FilmPolarity::Negative);
-        const bool useDigitalRef = (req.digital_output.style != DigitalReferenceStyle::Legacy)
+        const bool isLabRefV2 = req.digital_output.lab_tone_active
+            && ((req.digital_output.lab_tone_flags & 1u) != 0u)
+            && !isCineonLog && (mat.polarity == FilmPolarity::Negative);
+        const bool useDigitalRef = (isLabRefV2 || req.digital_output.style != DigitalReferenceStyle::Legacy)
             && !isCineonLog && (mat.polarity == FilmPolarity::Negative) && !isMono;
         std::array<float, 3> anchorLH{0.0f, 0.0f, 0.0f};
         float gamma = 1.0f;
@@ -1073,7 +1076,7 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
             }
             Spectrum81 eqEnergy{};
             eqEnergy.fill(1.0f);
-            const bool applyToe = (req.digital_output.style == DigitalReferenceStyle::AutoLevels);
+            const bool applyToe = !isLabRefV2 && (req.digital_output.style == DigitalReferenceStyle::AutoLevels);
             lutTex = lut_cache_.getOrBuildDigitalReferenceLUT(mat, optStock ? &(*optStock) : nullptr,
                                                               paperSens, req.digital_output.callier_blend,
                                                               applyToe, nullptr,
@@ -1116,7 +1119,12 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
         const uint32_t rawStyleCode = static_cast<uint32_t>(req.digital_output.style);
         const bool activeDigitalRefStyle = (rawStyleCode != 0u) && (mat.polarity == FilmPolarity::Negative);
         const uint32_t effStyleCode = activeDigitalRefStyle ? rawStyleCode : 0u;
-        if (!activeDigitalRefStyle) {
+        if (isLabRefV2) {
+            // Lab-Grade Digital Reference v2: timing/crossover owns auto-balance; user CMY/warmth applies post-crossover.
+            dgP.balance_and_grade[0] = req.digital_output.cmy_balance_stops[0] * 0.30f;
+            dgP.balance_and_grade[1] = req.digital_output.cmy_balance_stops[1] * 0.30f;
+            dgP.balance_and_grade[2] = req.digital_output.cmy_balance_stops[2] * 0.30f;
+        } else if (!activeDigitalRefStyle) {
             dgP.balance_and_grade[0] = req.digital_output.cmy_balance_stops[0];
             dgP.balance_and_grade[1] = req.digital_output.cmy_balance_stops[1];
             dgP.balance_and_grade[2] = req.digital_output.cmy_balance_stops[2];
@@ -1144,11 +1152,40 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
         dgP.hdr_and_gh[2]        = dev.missing_grain_var.luma_corr_share;
         dgP.hdr_and_gh[3]        = static_cast<float>(effStyleCode);
         if (!isMono) {
-            // Map calibrated Display P3 receiver channels cleanly into working linear Rec.2020
-            // (exact row sums = 1.0 preserve achromatic grey identically while eliminating Rec.2020 gamut over-stretch)
-            dgP.color_mat_row0[0] =  0.7538330f; dgP.color_mat_row0[1] = 0.1985974f; dgP.color_mat_row0[2] = 0.0475696f;
-            dgP.color_mat_row1[0] =  0.0457438f; dgP.color_mat_row1[1] = 0.9417772f; dgP.color_mat_row1[2] = 0.0124789f;
-            dgP.color_mat_row2[0] = -0.0012103f; dgP.color_mat_row2[1] = 0.0176017f; dgP.color_mat_row2[2] = 0.9836086f;
+            if (isLabRefV2) {
+                // Pre-multiplied (Display P3 -> Rec.2020) * (Calibrated Film-to-P3 3x3) with exact unit row sums
+                // preserving neutrals identically while rendering rich crimson/burgundy & natural leaf greens!
+                dgP.color_mat_row0[0] =  0.8040695f; dgP.color_mat_row0[1] =  0.1680516f; dgP.color_mat_row0[2] =  0.0278789f;
+                dgP.color_mat_row1[0] =  0.0764922f; dgP.color_mat_row1[1] =  0.9487413f; dgP.color_mat_row1[2] = -0.0252335f;
+                dgP.color_mat_row2[0] = -0.0204270f; dgP.color_mat_row2[1] = -0.0313543f; dgP.color_mat_row2[2] =  1.0517813f;
+            } else {
+                // Map calibrated Display P3 receiver channels cleanly into working linear Rec.2020
+                // (exact row sums = 1.0 preserve achromatic grey identically while eliminating Rec.2020 gamut over-stretch)
+                dgP.color_mat_row0[0] =  0.7538330f; dgP.color_mat_row0[1] = 0.1985974f; dgP.color_mat_row0[2] = 0.0475696f;
+                dgP.color_mat_row1[0] =  0.0457438f; dgP.color_mat_row1[1] = 0.9417772f; dgP.color_mat_row1[2] = 0.0124789f;
+                dgP.color_mat_row2[0] = -0.0012103f; dgP.color_mat_row2[1] = 0.0176017f; dgP.color_mat_row2[2] = 0.9836086f;
+            }
+        }
+        if (isLabRefV2) {
+            dgP.tone.flags_and_pad[0] = req.digital_output.lab_tone_flags;
+            for (int c = 0; c < 4; ++c) {
+                dgP.tone.anchors[c]        = req.digital_output.lab_tone_anchors[c];
+                dgP.tone.hi_curve[c]       = req.digital_output.lab_tone_hi_curve[c];
+                dgP.tone.sh_curve[c]       = req.digital_output.lab_tone_sh_curve[c];
+                dgP.tone.sh_guard_dodge[c] = req.digital_output.lab_tone_sh_guard[c];
+            }
+            const float grade05 = (rawStyleCode == 0u)
+                ? std::clamp(req.digital_output.paper_grade * 2.0f, 0.0f, 5.0f)
+                : std::clamp(req.digital_output.paper_grade, 0.0f, 5.0f);
+            const float baseGamma = 1.18f * std::exp(0.18f * (grade05 - 2.0f));
+            dgP.crossover_params[0] = req.digital_output.lab_crossover_slope_r;
+            dgP.crossover_params[1] = req.digital_output.lab_crossover_slope_b;
+            dgP.crossover_params[2] = req.digital_output.lab_crossover_pivot_g;
+            dgP.crossover_params[3] = isMono ? 0.0f : std::clamp(req.digital_output.lab_color_finish_str, 0.0f, 1.0f);
+            dgP.crossover_shift[0]  = req.digital_output.lab_crossover_shift_r;
+            dgP.crossover_shift[1]  = req.digital_output.lab_crossover_shift_b;
+            dgP.crossover_shift[2]  = std::clamp(req.digital_output.lab_k_per_stop, 0.08f, 0.45f);
+            dgP.crossover_shift[3]  = baseGamma;
         }
         dgP.color_mat_row0[3] = std::clamp(req.digital_output.shadow_detail, 0.0f, 1.0f);
         dgP.color_mat_row1[3] = std::clamp(req.digital_output.highlight_detail, 0.0f, 1.0f);
@@ -1189,6 +1226,16 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
     double totalGpuMs = 0.0;
     bool ok = false;
 
+    const bool hullActive = isSDRBoundedDeliveryActive(req.display);
+    const DisplayGamut limGamut = resolveEffectiveLimitGamut(req.display);
+    auto gamutHullTex = lut_cache_.getOrBuildGamutHullTexture(
+        static_cast<uint32_t>(limGamut), req.display.code_lo, req.display.code_hi, hullActive);
+    if (!gamutHullTex.valid()) {
+        if (uboMedium.valid()) device_.destroyBuffer(uboMedium);
+        return false;
+    }
+    SpectralLUTCache::ScopedPin pinHull(lut_cache_, gamutHullTex);
+
     if (!useEffects) {
         std::string fsStem, fsEntry;
         if (req.medium == OutputMediumKind::DirectView) {
@@ -1208,7 +1255,7 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
         DispatchStats st{};
         ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
             BufferBinding bufs[1] = {inlineUbo};
-            TextureBinding texs[2] = {{devTex}, {lutTex}};
+            TextureBinding texs[3] = {{devTex}, {lutTex}, {gamutHullTex}};
             enc.drawFullscreenFragment(rpso, target_tex, {bufs, texs, {}});
         }, &st);
         totalGpuMs = st.gpu_ms;
@@ -1276,7 +1323,7 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
                 enc.dispatchCompute(pso_effects_, {bFx, tFx, {}}, td.width, td.height, 1, 16, 16, 1);
 
                 BufferBinding bDP[1] = {{uboDP, 0}};
-                TextureBinding tDP[1] = {{blurTmp.handle()}};
+                TextureBinding tDP[2] = {{blurTmp.handle()}, {gamutHullTex}};
                 enc.drawFullscreenFragment(packPso, target_tex, {bDP, tDP, {}});
             }, &st);
             totalGpuMs = st.gpu_ms;
@@ -1381,7 +1428,7 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
                         enc.dispatchCompute(pso_effects_, {bFx, tFx, {}}, tw, th, 1, 16, 16, 1);
 
                         BufferBinding bDP[1] = {{uboDP, 0}};
-                        TextureBinding tDP[1] = {{blurTmp.handle()}};
+                        TextureBinding tDP[2] = {{blurTmp.handle()}, {gamutHullTex}};
                         enc.drawSubrectFragment(packPso, target_tex, tx, ty, tw, th, {bDP, tDP, {}});
                     }, &st);
                     totalGpuMs += st.gpu_ms;
@@ -1414,6 +1461,39 @@ bool FilmEngineRuntime::deliverDevelopedFilm(const DevelopedFilm& dev,
 {
     return deliverRegion(dev, req, full_w, full_h, roi_x, roi_y, target_tex, out_used_fused, out_gpu_ms,
                          dev_apron_x, dev_apron_y);
+}
+
+bool FilmEngineRuntime::packDisplayLinear(GpuTextureHandle linear_rec2020_in,
+                                          const DisplayControls& display,
+                                          GpuTextureHandle target_out,
+                                          uint32_t roi_x,
+                                          uint32_t roi_y,
+                                          double* out_gpu_ms)
+{
+    if (!linear_rec2020_in.valid() || !target_out.valid()) return false;
+    TextureDesc id = device_.textureDesc(linear_rec2020_in);
+    TextureDesc od = device_.textureDesc(target_out);
+    if (id.width == 0 || od.width == 0 || id.width != od.width || id.height != od.height) return false;
+
+    auto packPso = getOrCreateRenderPipeline("display_pack_frag", "displayPackFrag", od.format, false);
+    if (!packPso.valid()) return false;
+
+    const bool hullActive = isSDRBoundedDeliveryActive(display);
+    const DisplayGamut limGamut = resolveEffectiveLimitGamut(display);
+    auto gamutHullTex = lut_cache_.getOrBuildGamutHullTexture(
+        static_cast<uint32_t>(limGamut), display.code_lo, display.code_hi, hullActive);
+    if (!gamutHullTex.valid()) return false;
+    SpectralLUTCache::ScopedPin pinHull(lut_cache_, gamutHullTex);
+
+    DisplayPackParamsGPU dp{od.width, od.height, 0u, 0u, makeDisplayParamsGPU(display, roi_x, roi_y)};
+    DispatchStats st{};
+    bool ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+        BufferBinding bDP[1] = {BufferBinding::inlineBytes(&dp, sizeof(dp))};
+        TextureBinding tDP[2] = {{linear_rec2020_in}, {gamutHullTex}};
+        enc.drawFullscreenFragment(packPso, target_out, {bDP, tDP, {}});
+    }, &st);
+    if (out_gpu_ms) *out_gpu_ms = st.gpu_ms;
+    return ok;
 }
 
 RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {

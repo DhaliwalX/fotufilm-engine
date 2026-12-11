@@ -102,6 +102,15 @@ public:
                                                             const core::Spectrum81& viewing_lamp,
                                                             float callier_blend = 0.0f) noexcept;
 
+    // 256 (H) x 64 (L) RGBA32Float precomputed 3x3-min-filtered Oklab gamut hull table:
+    //   .x = C_max(L, h) first-exit chroma inside [box_lo, box_hi] for limit_gamut (0=sRGB, 1=DisplayP3, 2=Rec2020)
+    //   .y = L_cusp(h) peak chroma lightness along hue h
+    // When active == false, returns a cached 1x1 dummy texture with zero CPU build work.
+    compute::GpuTextureHandle getOrBuildGamutHullTexture(uint32_t limit_gamut,
+                                                         float box_lo,
+                                                         float box_hi,
+                                                         bool active);
+
     // Pin a LUT handle so LRU eviction cannot destroy it while referenced in an active multi-pass command batch.
     void pin(compute::GpuTextureHandle tex) noexcept;
     void unpin(compute::GpuTextureHandle tex) noexcept;

@@ -78,6 +78,15 @@ float3 rec2020ToDisplayP3(float3 rgb)
     );
 }
 
+float3 displayP3ToRec2020(float3 rgb)
+{
+    return float3(
+        0.7538330344f * rgb.x + 0.1985973691f * rgb.y + 0.0475695966f * rgb.z,
+        0.0457438490f * rgb.x + 0.9417772198f * rgb.y + 0.0124789312f * rgb.z,
+       -0.0012103404f * rgb.x + 0.0176017173f * rgb.y + 0.9836086231f * rgb.z
+    );
+}
+
 float linearToSRGBChannel(float c)
 {
     c = clamp(c, 0.0f, 1.0f);
@@ -306,9 +315,11 @@ struct OutputGradeParams {
     float4 gamma_rgb;        // Midtone 3-way wheel tint
     float4 gain_rgb;         // Highlight 3-way wheel tint
     float4 tone_curve_knots; // xyz = Y values at perceptual X = (0.25, 0.50, 0.75), w = strength [0=off..1]
-    float4 mixer_row0;       // 3x3 Color Mixer matrix rows in Rec.2020 (mixer_row0.w > 0.5 enables)
+    float4 mixer_row0;            // 3x3 Color Mixer matrix rows in Rec.2020 (mixer_row0.w > 0.5 enables)
     float4 mixer_row1;
     float4 mixer_row2;
+    float4 print_finish_gains_sat; // xyz = linear Display P3 PrintFinish gains (1,1,1), w = saturation (1)
+    float4 print_finish_tone_vib;  // x = highlights, y = shadows, z = vibrance, w = enable (> 0.5 => active)
 };
 
 float evalToneCurveScalar(float x, float3 knots)
@@ -378,8 +389,35 @@ float evalPrintDetailHold(float at, float mid, float black, float knee, float wh
 
 float3 applyPointwiseOutputGrade(float3 rgb, OutputGradeParams g)
 {
+    float3 cIn = rgb;
+
+    // 0. Optional Scanned-Negative PrintFinish on linear Display P3 strictly BEFORE OutputGrade
+    //    (mirrors PrintFinish.apply in PrintFinish.swift so Stage 2 remains the true final pass!)
+    if (g.print_finish_tone_vib.w > 0.5f) {
+        float3 light = rec2020ToDisplayP3(cIn) * g.print_finish_gains_sat.xyz;
+        const float3 p3Luma = float3(0.2289746f, 0.6917385f, 0.0792869f);
+        float y = dot(light, p3Luma);
+        if (y > 1e-6f) {
+            float stops = log2(y / 0.18f);
+            float tHi = clamp(stops / 3.0f, 0.0f, 1.0f);
+            float eHi = tHi * tHi * (3.0f - 2.0f * tHi);
+            float tSh = clamp(-stops / 4.0f, 0.0f, 1.0f);
+            float eSh = tSh * tSh * (3.0f - 2.0f * tSh);
+            float moved = g.print_finish_tone_vib.x * 0.75f * eHi
+                        + g.print_finish_tone_vib.y * 0.75f * eSh;
+            light *= exp2(moved);
+        }
+        float luma = dot(light, p3Luma);
+        float peak = max(light.x, max(light.y, light.z));
+        float low  = min(light.x, min(light.y, light.z));
+        float colourfulness = clamp((peak - low) / max(peak, 1e-6f), 0.0f, 1.0f);
+        float chroma = g.print_finish_gains_sat.w * (1.0f + g.print_finish_tone_vib.z * (1.0f - colourfulness));
+        float3 finishedP3 = float3(luma) + chroma * (light - float3(luma));
+        cIn = displayP3ToRec2020(finishedP3);
+    }
+
     if (g.enable_output_grade == 0u) {
-        return rgb;
+        return cIn;
     }
 
     // 1. Exposure + Temperature/Tint white balance in linear Rec.2020
@@ -388,7 +426,7 @@ float3 applyPointwiseOutputGrade(float3 rgb, OutputGradeParams g)
         exp2(-g.tint * 0.25f),
         exp2(-g.temperature * 0.35f + g.tint * 0.15f)
     );
-    float3 c = max(rgb, float3(0.0f)) * exp2(g.exposure_ev) * wb;
+    float3 c = max(cIn, float3(0.0f)) * exp2(g.exposure_ev) * wb;
 
     // 2. Highlights / Shadows / Whites / Blacks tone shaping around 18% mid-grey
     float lum = dot(c, float3(0.2627f, 0.6780f, 0.0593f));
@@ -472,42 +510,31 @@ float3 linearToHLG(float3 rgb)
     );
 }
 
-// FilmDisplay gamut mapping, transfer encoding (sRGB/Linear/Gamma2.2/PQ/HLG),
-// and global-coordinate quasi-blue-noise (R2 + interleaved gradient) triangular dithering.
-struct DisplayParams {
-    uint  gamut_mode;    // 0 = sRGB, 1 = DisplayP3, 2 = Rec2020
-    uint  transfer_mode; // 0 = sRGB, 1 = Linear, 2 = Gamma2.2, 3 = PQ, 4 = HLG
-    uint  dither_bits;   // 0 = off, 8 = 8-bit, 10 = 10-bit
-    float white_scale;
-    uint  origin_x;      // Global ROI/tile X offset for tile-invariant dithering
-    uint  origin_y;      // Global ROI/tile Y offset for tile-invariant dithering
-    float shoulder_knee; // >0 and <1 => rational SDR display shoulder (ColorScience.displayShoulder, e.g. 0.7 for slides)
-    uint  pad1;
-};
+#include "display_delivery.slang"
 
-float interleavedGradientBlueNoise(float2 gp)
+float3 applyDisplayTransform(float3 rec2020, DisplayParams d, uint2 pixelCoord, Texture2D<float4> gamutHull)
 {
-    // High-frequency spatial blue-noise-like low-discrepancy sequence (tile-invariant in global coords!)
-    float n = frac(52.9829189f * frac(dot(gp, float2(0.06711056f, 0.00583715f))));
-    return n;
-}
-
-float3 applyDisplayTransform(float3 rec2020, DisplayParams d, uint2 pixelCoord)
-{
-    float3 c = rec2020 * d.white_scale;
-    if (d.gamut_mode == 0u) {
-        c = rec2020ToLinearSRGB(c);
-    } else if (d.gamut_mode == 1u) {
-        c = rec2020ToDisplayP3(c);
-    }
-    c = max(c, float3(0.0f));
-    if (d.shoulder_knee > 1e-4f && d.shoulder_knee < 0.9999f) {
-        float k = clamp(d.shoulder_knee, 0.0f, 1.0f);
-        float room = 1.0f - k;
-        for (int ch = 0; ch < 3; ++ch) {
-            if (c[ch] > k) {
-                float over = c[ch] - k;
-                c[ch] = k + room * over / (over + room);
+    float3 c;
+    if (d.delivery_intent == kDeliveryIntentSDRBounded && d.transfer_mode != 3u && d.transfer_mode != 4u) {
+        // Stage 2 Safe SDR/JPEG Delivery (runs identically on LINEAR & SRGB/Gamma2.2 transfers!)
+        c = applySDRBoundedDeliveryLinear(rec2020 * d.white_scale, d, gamutHull);
+    } else {
+        // Legacy / Passthrough / HDR path (bit-exact golden match at delivery_intent == 0!)
+        c = rec2020 * d.white_scale;
+        if (d.gamut_mode == 0u) {
+            c = rec2020ToLinearSRGB(c);
+        } else if (d.gamut_mode == 1u) {
+            c = rec2020ToDisplayP3(c);
+        }
+        c = max(c, float3(0.0f));
+        if (d.shoulder_knee > 1e-4f && d.shoulder_knee < 0.9999f) {
+            float k = clamp(d.shoulder_knee, 0.0f, 1.0f);
+            float room = 1.0f - k;
+            for (int ch = 0; ch < 3; ++ch) {
+                if (c[ch] > k) {
+                    float over = c[ch] - k;
+                    c[ch] = k + room * over / (over + room);
+                }
             }
         }
     }
@@ -522,7 +549,7 @@ float3 applyDisplayTransform(float3 rec2020, DisplayParams d, uint2 pixelCoord)
         c = linearToHLG(c);
     }
 
-    if (d.dither_bits > 0u) {
+    if (d.dither_bits > 0u && (d.delivery_intent == 0u || d.transfer_mode != 1u)) {
         float2 gp = float2(float(pixelCoord.x + d.origin_x), float(pixelCoord.y + d.origin_y));
         float u0 = interleavedGradientBlueNoise(gp);
         float u1 = interleavedGradientBlueNoise(gp + float2(17.0f, 31.0f));

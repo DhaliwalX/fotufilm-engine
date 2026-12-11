@@ -14,6 +14,7 @@
 #include "film/graph/gpu_params.hpp"
 #include "film/graph/render_graph.hpp"
 #include "film/graph/spectral_lut_cache.hpp"
+#include "film/print/print_tone.hpp"
 
 #include <array>
 #include <cstdint>
@@ -47,6 +48,7 @@ struct TransmissionPrintConfig {
     uint32_t              frame_seed             = 101u;
     graph::OutputGradeControls grade{};
     graph::DisplayControls     display{};
+    PrintToneState             tone_state{}; // Optional resolved Stage 1 print tone + viewing BPC state
 };
 
 struct ReflectionPaperColorConfig {
@@ -69,6 +71,7 @@ struct ReflectionPaperColorConfig {
     bool                  enable_cholesky_gh  = true;
     graph::OutputGradeControls grade{};
     graph::DisplayControls     display{};
+    PrintToneState             tone_state{}; // Optional resolved Stage 1 print tone + viewing BPC state
 };
 
 struct VcEnlargerPassConfig {
@@ -90,6 +93,7 @@ struct ReflectionPaperVcConfig {
     float                    surface_reflectance = 0.0f;
     graph::OutputGradeControls grade{};
     graph::DisplayControls     display{};
+    PrintToneState             tone_state{}; // Optional resolved Stage 1 print tone + viewing BPC state
 };
 
 struct ScanPrintConfig {
@@ -106,6 +110,7 @@ struct ScanPrintConfig {
     bool                 enable_cholesky_gh          = true;
     graph::OutputGradeControls grade{};
     graph::DisplayControls     display{};
+    PrintToneState             tone_state{}; // Optional resolved Stage 1 print tone + viewing BPC state
 };
 
 struct PrintRenderResult {
@@ -137,6 +142,61 @@ public:
                           core::FilmStats& out_stats,
                           uint32_t valid_x0 = 0, uint32_t valid_y0 = 0,
                           uint32_t valid_x1 = 0, uint32_t valid_y1 = 0);
+
+    // Real-path 256-sample GPU paper calibration probe through active H&D + PrintToXYZLUT (cached by full LUT+H&D key!)
+    PaperCalibration probePaperCalibration(compute::GpuTextureHandle lut_print_to_xyz,
+                                           std::span<const graph::Float4> hd_table_256,
+                                           const std::array<float, 3>& print_d_max,
+                                           float k_origin,
+                                           float sign_dir,
+                                           float logh_min,
+                                           float logh_max,
+                                           float viewing_flare = 0.0f,
+                                           bool is_linear_rec2020_lut = false);
+
+    // Resolution-independent <= 64-cell long-edge GPU print-light meter (zero atomics, meter_rect_px + bare-light mask)
+    PrintToneSceneMetrics meterPrintGrid(const core::DevelopedFilm& source_film,
+                                         compute::GpuTextureHandle lut_film_to_recv,
+                                         const std::array<float, 3>& silver_recv_attn,
+                                         const std::array<float, 3>& base_logh_shift,
+                                         const PaperCalibration& cal,
+                                         bool is_scan,
+                                         float opaque_density = 4.0f,
+                                         const std::array<float, 4>& meter_rect_px = {0.0f, 0.0f, 0.0f, 0.0f},
+                                         bool explicit_meter_rect = false);
+
+    // High-level helper: resolve TransmissionPrint, ReflectionPaperColor, or DigitalReference v2
+    // calibration + meter + PrintToneState on a canonical grain-off DevelopedFilm.
+    PrintToneState solveTransmissionPrintTone(const core::DevelopedFilm& meter_film,
+                                              const TransmissionPrintConfig& cfg,
+                                              const PrintToneControls& tone_ctrl,
+                                              bool is_scan,
+                                              float opaque_density = 4.0f,
+                                              PrintToneSceneMetrics* out_metrics = nullptr,
+                                              PaperCalibration* out_cal = nullptr);
+
+    PrintToneState solveReflectionPaperColorTone(const core::DevelopedFilm& meter_film,
+                                                 const ReflectionPaperColorConfig& cfg,
+                                                 const PrintToneControls& tone_ctrl,
+                                                 bool is_scan,
+                                                 float opaque_density = 4.0f,
+                                                 PrintToneSceneMetrics* out_metrics = nullptr,
+                                                 PaperCalibration* out_cal = nullptr);
+
+    PrintToneState solveDigitalReferenceTone(const core::DevelopedFilm& meter_film,
+                                             const graph::DigitalOutputControls& cfg,
+                                             const PrintToneControls& tone_ctrl,
+                                             bool is_scan,
+                                             float opaque_density = 4.0f,
+                                             PrintToneSceneMetrics* out_metrics = nullptr,
+                                             float* out_k_per_stop = nullptr);
+
+    // Convenience: build ViewingBpcParamsGPU for DirectView of a developed reflection/VC paper
+    graph::ViewingBpcParamsGPU resolveDirectViewPaperBpc(const core::FilmMaterial& paper_mat,
+                                                         const core::Spectrum81& view_lamp,
+                                                         float surface_reflectance,
+                                                         int32_t bpc_mode,
+                                                         std::array<float, 2>* out_white_oklab = nullptr);
 
     // Fast single-pass TransmissionPrint (Vision 2383 release print w/ optional Cholesky 6-pt 3D GH & OutputEffects)
     PrintRenderResult renderTransmissionPrintFast(const core::DevelopedFilm& source_film,
@@ -177,7 +237,8 @@ public:
                                                 uint32_t dev_apron_y = 0,
                                                 float shadow_detail = 0.0f,
                                                 float highlight_detail = 0.0f,
-                                                float surface_reflectance = 0.0f);
+                                                float surface_reflectance = 0.0f,
+                                                const graph::ViewingBpcParamsGPU* optional_bpc = nullptr);
 
     // Fast single-pass Color RA-4 ReflectionPaper
     PrintRenderResult renderReflectionPaperColorFast(const core::DevelopedFilm& source_film,
@@ -262,9 +323,15 @@ private:
     compute::GpuComputePipelineHandle pso_print_display_linear_{};
     compute::GpuComputePipelineHandle pso_print_display_mono_linear_{};
     compute::GpuComputePipelineHandle pso_effects_{};
+    compute::GpuComputePipelineHandle pso_calib_probe_{};
+    compute::GpuComputePipelineHandle pso_meter_grid_{};
+    compute::GpuComputePipelineHandle pso_meter_grid_mono_{};
     compute::GpuBufferHandle          stats_hist_buf_{};
+    compute::GpuBufferHandle          calib_probe_buf_{};
+    compute::GpuBufferHandle          meter_grid_buf_{};
     std::unordered_map<uint64_t, compute::GpuRenderPipelineHandle> render_psos_;
     std::unordered_map<uint64_t, CachedRa4Calibration>             ra4_cal_cache_;
+    std::unordered_map<uint64_t, PaperCalibration>                 paper_calib_cache_;
 };
 
 // Shared optical print & reflection paper calibration helpers (single source of truth for Still & Stream!)

@@ -551,7 +551,28 @@ public final class HostEngine {
             film = nil
         }
         var options = try options(edit, stock: film ?? .noFilm, contentHeadroom: contentHeadroom)
-        if film != nil { options.unexposedEdge = unexposedEdge }
+        if let film {
+            options.unexposedEdge = unexposedEdge
+            let targetEngine = engineOverride ?? renderEngine
+            let paper = options.paper(for: film)
+            // When the user explicitly selects a Meter Region on a Vogel photograph printed to an
+            // eligible medium (Digital Reference, RA-4 paper, or cinema print), activate Stage 1
+            // PrintMeterGrid + Stage 2 SDRBounded so the selected region actively meters the print.
+            if targetEngine == .vogel,
+               options.meterRectExplicit,
+               options.meterRegion != nil,
+               !film.isReversal, !film.isReflectionPrint,
+               paper != .cineonLog,
+               (paper == .screen || Enlarger.illuminates(stock: film, paper: paper)
+                || PrinterLights.applies(stock: film, paper: paper)) {
+                if options.printToneMode == .off {
+                    options.printToneMode = .global
+                }
+                if options.deliveryIntent == .legacy {
+                    options.deliveryIntent = .sdrBounded
+                }
+            }
+        }
         try develop(scene, width: width, height: height, film: film, options: options,
                     frameIndex: frameIndex, realtime: realtime, exactMath: exactMath,
                     engineOverride: engineOverride, into: target)
@@ -659,20 +680,56 @@ public final class HostEngine {
         guard let stock = stock(edit.edit.stock) else {
             throw Failure(description: "Choose the film this negative was shot on.")
         }
-        let options = reading.printing(try options(edit, stock: stock, contentHeadroom: 1),
-                                       stock: stock)
+        var baseOptions = try options(edit, stock: stock, contentHeadroom: 1)
+        let targetEngine = engineOverride ?? renderEngine
+        let paper = baseOptions.paper(for: stock)
+        // Default v2+ scanned negatives on Vogel to Lab-Grade Digital Reference v2 / PrintMeterGrid
+        // (and Stage 1 + Stage 2 optical print tone mapping for RA-4 & cinema prints).
+        if targetEngine == .vogel,
+           edit.edit.negative?.readsModel == true,
+           !stock.isReversal, !stock.isReflectionPrint,
+           paper != .cineonLog,
+           (paper == .screen || Enlarger.illuminates(stock: stock, paper: paper)
+            || PrinterLights.applies(stock: stock, paper: paper)) {
+            if baseOptions.printToneMode == .off {
+                baseOptions.printToneMode = .global
+            }
+            if baseOptions.deliveryIntent == .legacy {
+                baseOptions.deliveryIntent = .sdrBounded
+            }
+            if paper == .screen, let neg = edit.edit.negative {
+                let strengths = neg.digitalRefAutoCrossoverStrengths(for: stock)
+                baseOptions.autoCrossoverSlopeStrength = strengths.slope
+                baseOptions.autoCrossoverCastStrength = strengths.cast
+            }
+        }
+        let options = reading.printing(baseOptions, stock: stock)
         let knee = options.sdrShoulderKnee(for: stock)
         let seed = UInt32(truncatingIfNeeded: options.seed)
         let codeValues = options.paper(for: stock).deliversCodeValues
+        let readRows: (Range<Int>, UnsafeMutableBufferPointer<Float>) -> Void = { rows, into in
+            scan.withUnsafeBufferPointer {
+                into.baseAddress!.update(from: $0.baseAddress! + rows.lowerBound * width * 4,
+                                         count: rows.count * width * 4)
+            }
+        }
+        if target.format == .rgba8DisplayP3 && !codeValues {
+            let shouldContinue = continuation()
+            takeRenderLock()
+            defer { renderLock.unlock() }
+            guard shouldContinue() else { throw Failure(description: "Cancelled.", cancelled: true) }
+            let dev = try developer(for: engineOverride)
+            if try dev.printScanEncoded8(width: width, height: height, stock: stock, options: options,
+                                         calibration: reading.calibration, shouldContinue: shouldContinue,
+                                         readScan: readRows,
+                                         targetPixels: target.pixels, targetRowBytes: target.rowBytes) {
+                return
+            }
+        }
         try printScan(width: width, height: height, stock: stock, options: options,
                       calibration: reading.calibration,
                       engineOverride: engineOverride,
-                      readScan: { rows, into in
-                          scan.withUnsafeBufferPointer {
-                              into.baseAddress!.update(from: $0.baseAddress! + rows.lowerBound * width * 4,
-                                                       count: rows.count * width * 4)
-                          }
-                      },
+                      readScan: readRows,
                       writeRows: { range, rows in
                           self.deliver(rows, rows: range, width: width, encoded: codeValues,
                                        knee: knee, seed: seed, target: target)

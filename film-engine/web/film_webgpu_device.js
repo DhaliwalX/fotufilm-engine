@@ -464,16 +464,20 @@ export class WebGpuFilmPipeline {
     const bufHist = g.createBufferFromBytes(new Uint8Array(histBytes), GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC, "StatsHist");
     bufsToDestroy.push(bufHist);
 
-    // DirectViewParamsGPU (256 B: 64 B header + 160 B OutputGrade + 32 B DisplayParams)
-    const dvAb = new ArrayBuffer(256);
+    // DirectViewParamsGPU (368 B: 64 B header + 48 B ViewingBPC + 192 B OutputGrade + 64 B DisplayParams)
+    const dvAb = new ArrayBuffer(368);
     const dvU = new Uint32Array(dvAb), dvF = new Float32Array(dvAb);
     dvU[0] = width; dvU[1] = height; dvU[2] = 33; dvU[3] = 0;
     dvF.set([dMax[0], dMax[1], dMax[2], 0], 4);
     dvF.set([0, 0, 0, 0], 8);
     dvF.set([1.0, 0.0, 0.0, 0.0], 12);
-    // DisplayParams starts at byte offset 224 (float index 56)
-    dvU[56] = 0; dvU[57] = 0; dvU[58] = 0; dvF[59] = 1.0;
+    // DisplayParams starts at byte offset 304 (uint/float index 76)
+    dvU[76] = 0; dvU[77] = 0; dvU[78] = 0; dvF[79] = 1.0;
     const uboDv = mkUbo(dvAb, "DvUbo");
+
+    // 1x1 dummy gamut hull texture for legacy delivery bindings
+    const texDummyHull = g.createTexture({ width: 1, height: 1, format: "rgba32float", usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST, label: "DummyHull1x1" });
+    g.uploadTexture2D(texDummyHull, new Float32Array([0, 0.5, 0, 0]), 16);
 
     // Optional OutputEffects + DisplayPack + PrintFinishing
     const fxAb = new ArrayBuffer(64);
@@ -482,7 +486,8 @@ export class WebGpuFilmPipeline {
     fxF[8] = 0.4; fxF[9] = 0.2; fxF[10] = -0.3; fxF[11] = 0.5; fxF[12] = 0.5;
     const uboFx = mkUbo(fxAb, "FxUbo");
 
-    const dpAb = new ArrayBuffer(48);
+    // DisplayPackParamsGPU (80 B: 16 B header + 64 B DisplayParams)
+    const dpAb = new ArrayBuffer(80);
     const dpU = new Uint32Array(dpAb), dpF = new Float32Array(dpAb);
     dpU[0] = width; dpU[1] = height; dpU[4] = 0; dpU[5] = 0; dpU[6] = 0; dpF[7] = 1.0;
     const uboDp = mkUbo(dpAb, "DpUbo");
@@ -529,13 +534,13 @@ export class WebGpuFilmPipeline {
 
       const deliverTarget = enableFinishing ? texStage : texOut;
       if (!enableEffects) {
-        g.drawFullscreenFragment(enc, "fused_direct_view_frag", deliverTarget, "rgba8unorm", { buffers: [uboDv], textures: [texDev, texViewLut] });
+        g.drawFullscreenFragment(enc, "fused_direct_view_frag", deliverTarget, "rgba8unorm", { buffers: [uboDv], textures: [texDev, texViewLut, texDummyHull] });
       } else {
         g.dispatchCompute(enc, "direct_view_to_linear", { buffers: [uboDv], textures: [texDev, texViewLut, texFxLin] }, width, height);
         g.dispatchCompute(enc, "separable_blur", { buffers: [uboMtfH], textures: [texFxLin, texFxTmpA] }, width, height);
         g.dispatchCompute(enc, "separable_blur", { buffers: [uboMtfV], textures: [texFxTmpA, texFxTmpB] }, width, height);
         g.dispatchCompute(enc, "output_effects", { buffers: [uboFx], textures: [texFxLin, texFxTmpB, texFxTmpA] }, width, height);
-        g.drawFullscreenFragment(enc, "display_pack_frag", deliverTarget, "rgba8unorm", { buffers: [uboDp], textures: [texFxTmpA] });
+        g.drawFullscreenFragment(enc, "display_pack_frag", deliverTarget, "rgba8unorm", { buffers: [uboDp], textures: [texFxTmpA, texDummyHull] });
       }
       if (enableFinishing) {
         g.drawFullscreenFragment(enc, "print_finishing_frag", texOut, "rgba8unorm", { buffers: [uboFinish], textures: [texStage] });
@@ -546,7 +551,7 @@ export class WebGpuFilmPipeline {
     const histRaw = new Uint32Array((await g.readbackBuffer(bufHist, histBytes)).buffer);
     const validPixels = histRaw[1024];
 
-    for (const t of [texScene, texLensOut, texExp, texTmpA, texTmpB, texHaloA, texHaloB, texFxLin, texFxTmpA, texFxTmpB, texGrainAtlas, texDev, texStage, texOut]) {
+    for (const t of [texScene, texLensOut, texExp, texTmpA, texTmpB, texHaloA, texHaloB, texFxLin, texFxTmpA, texFxTmpB, texGrainAtlas, texDev, texStage, texOut, texDummyHull]) {
       if (t) g.destroyTexture(t);
     }
     for (const b of bufsToDestroy) g.destroyBuffer(b);

@@ -1657,4 +1657,176 @@ std::array<float, 3> SpectralLUTCache::computeSilverXYZAttenuation(const FilmMat
     return computeSilverReceiverAttenuation(mat, cmfs, viewing_lamp, callier_blend);
 }
 
+GpuTextureHandle SpectralLUTCache::getOrBuildGamutHullTexture(uint32_t limit_gamut,
+                                                              float box_lo,
+                                                              float box_hi,
+                                                              bool active)
+{
+    if (!active) {
+        constexpr uint64_t kDummyKey = 0x6A407D0000000001ull;
+        if (auto hit = lookupLru(kDummyKey); hit.valid()) return hit;
+        TextureDesc td{};
+        td.width  = 1;
+        td.height = 1;
+        td.depth  = 1;
+        td.dim    = TextureDim::Tex2D;
+        td.format = PixelFormat::RGBA32Float;
+        td.usage  = TextureUsage::Sampled | TextureUsage::CopyDst;
+        td.debug_label = "GamutHullDummy1x1";
+        auto tex = device_.createTexture(td);
+        if (!tex.valid()) return {};
+        const Float4 zero{0.0f, 0.5f, 0.0f, 0.0f};
+        if (!device_.uploadTexture2D(tex, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&zero), sizeof(zero)), sizeof(zero))) {
+            device_.destroyTexture(tex);
+            return {};
+        }
+        insertLru(kDummyKey, tex);
+        return tex;
+    }
+
+    const uint32_t gMode = std::min(limit_gamut, 2u);
+    const float lo = std::isfinite(box_lo) ? std::clamp(box_lo, 0.0f, 0.05f) : 0.0020f;
+    const float hi = std::isfinite(box_hi) ? std::clamp(box_hi, 0.85f, 1.0f) : 0.990f;
+    // Quantize box bounds to 1e-4 so tiny float drift still hits cache
+    const uint32_t loQ = static_cast<uint32_t>(std::lround(lo * 10000.0f));
+    const uint32_t hiQ = static_cast<uint32_t>(std::lround(hi * 10000.0f));
+
+    uint64_t key = 0x6A407B0100000000ull;
+    key = hashPod(gMode, key);
+    key = hashPod(loQ, key);
+    key = hashPod(hiQ, key);
+    if (auto hit = lookupLru(key); hit.valid()) return hit;
+
+    constexpr int kW = 256; // Hue bins [0..2pi)
+    constexpr int kH = 128; // Non-uniform lightness bins L = (y / (kH - 1))^1.5 (high shadow precision!)
+
+    auto oklabToTargetRGB = [gMode](double L, double a, double b) noexcept -> std::array<double, 3> {
+        const double l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+        const double m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+        const double s_ = L - 0.0894841775 * a - 1.2914855480 * b;
+        const double l = l_ * l_ * l_;
+        const double m = m_ * m_ * m_;
+        const double s = s_ * s_ * s_;
+        const double X =  1.2270138511 * l - 0.5577999807 * m + 0.2812561490 * s;
+        const double Y = -0.0405801784 * l + 1.1122568696 * m - 0.0716766787 * s;
+        const double Z = -0.0763812845 * l - 0.4214819784 * m + 1.5861632204 * s;
+        if (gMode == 0u) {
+            return {
+                 3.2409699419 * X - 1.5373831776 * Y - 0.4986107603 * Z,
+                -0.9692436363 * X + 1.8759675015 * Y + 0.0415550574 * Z,
+                 0.0556300797 * X - 0.2039769589 * Y + 1.0569715142 * Z
+            };
+        }
+        if (gMode == 1u) {
+            return {
+                 2.4934969119 * X - 0.9313836179 * Y - 0.4027107845 * Z,
+                -0.8294889696 * X + 1.7626640603 * Y + 0.0236246858 * Z,
+                 0.0358458302 * X - 0.0761723893 * Y + 0.9568845240 * Z
+            };
+        }
+        return {
+             1.7166511880 * X - 0.3556707838 * Y - 0.2533662814 * Z,
+            -0.6666843518 * X + 1.6164812366 * Y + 0.0157685458 * Z,
+             0.0176398574 * X - 0.0427706133 * Y + 0.9421031212 * Z
+        };
+    };
+
+    const double dLo = static_cast<double>(lo);
+    const double dHi = static_cast<double>(hi);
+    auto insideBox = [dLo, dHi](const std::array<double, 3>& rgb) noexcept -> bool {
+        return rgb[0] >= dLo && rgb[1] >= dLo && rgb[2] >= dLo &&
+               rgb[0] <= dHi && rgb[1] <= dHi && rgb[2] <= dHi;
+    };
+
+    std::vector<float> rawC(kW * kH, 0.0f);
+    std::vector<float> cuspL(kW, 0.6f);
+    constexpr double kTwoPi = 6.28318530717958647692;
+
+    for (int x = 0; x < kW; ++x) {
+        const double angle = (static_cast<double>(x) / static_cast<double>(kW)) * kTwoPi;
+        const double cosH = std::cos(angle);
+        const double sinH = std::sin(angle);
+        double bestC = -1.0;
+        double bestL = 0.6;
+
+        for (int y = 0; y < kH; ++y) {
+            const double v = static_cast<double>(y) / static_cast<double>(kH - 1);
+            const double L = std::pow(v, 1.5);
+            if (!insideBox(oklabToTargetRGB(L, 0.0, 0.0))) {
+                rawC[y * kW + x] = 0.0f;
+                continue;
+            }
+            // Dense coarse march (step 0.004 up to 0.50) to find exact FIRST exit even if cubic re-enters!
+            constexpr double kStep = 0.004;
+            constexpr double kMaxC = 0.50;
+            double cPrev = 0.0;
+            double cCurr = kStep;
+            bool exited = false;
+            while (cCurr <= kMaxC) {
+                if (!insideBox(oklabToTargetRGB(L, cCurr * cosH, cCurr * sinH))) {
+                    exited = true;
+                    break;
+                }
+                cPrev = cCurr;
+                cCurr += kStep;
+            }
+            double cLo = cPrev;
+            double cHi = exited ? cCurr : kMaxC;
+            for (int it = 0; it < 12; ++it) {
+                const double mid = 0.5 * (cLo + cHi);
+                if (insideBox(oklabToTargetRGB(L, mid * cosH, mid * sinH))) {
+                    cLo = mid;
+                } else {
+                    cHi = mid;
+                }
+            }
+            rawC[y * kW + x] = static_cast<float>(cLo);
+            if (cLo > bestC) {
+                bestC = cLo;
+                bestL = L;
+            }
+        }
+        cuspL[x] = static_cast<float>(bestL);
+    }
+
+    // 3x3 min-filter (periodic in H, clamped in L) so manual bilinear .Load NEVER overestimates!
+    std::vector<Float4> texData(kW * kH);
+    for (int y = 0; y < kH; ++y) {
+        for (int x = 0; x < kW; ++x) {
+            float m = rawC[y * kW + x];
+            for (int dy = -1; dy <= 1; ++dy) {
+                const int yy = std::clamp(y + dy, 0, kH - 1);
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const int xx = (x + dx + kW) & (kW - 1);
+                    m = std::min(m, rawC[yy * kW + xx]);
+                }
+            }
+            texData[y * kW + x] = {m, cuspL[x], 0.0f, 0.0f};
+        }
+    }
+
+    TextureDesc td{};
+    td.width  = static_cast<uint32_t>(kW);
+    td.height = static_cast<uint32_t>(kH);
+    td.depth  = 1;
+    td.dim    = TextureDim::Tex2D;
+    td.format = PixelFormat::RGBA32Float;
+    td.usage  = TextureUsage::Sampled | TextureUsage::CopyDst;
+    td.debug_label = (gMode == 0u) ? "GamutHullSRGB_256x128"
+                   : (gMode == 1u) ? "GamutHullP3_256x128"
+                                   : "GamutHullRec2020_256x128";
+    auto tex = device_.createTexture(td);
+    if (!tex.valid()) return {};
+
+    const uint32_t rowBytes = static_cast<uint32_t>(kW) * sizeof(Float4);
+    const auto spanBytes = std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(texData.data()),
+                                                    texData.size() * sizeof(Float4));
+    if (!device_.uploadTexture2D(tex, spanBytes, rowBytes)) {
+        device_.destroyTexture(tex);
+        return {};
+    }
+    insertLru(key, tex);
+    return tex;
+}
+
 } // namespace film::graph
