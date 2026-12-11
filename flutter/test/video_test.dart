@@ -65,6 +65,19 @@ void main() {
       expect(isVideoName('a.mkv'), isTrue);
       expect(isVideoName('a.jpg'), isFalse);
     });
+
+    test('video input encodings include D-Log, D-Log 2, and N-Log with unique ids', () {
+      final ids = [for (final (id, _) in videoEncodings) id];
+      expect(ids.toSet().length, ids.length);
+      expect(
+        videoEncodings,
+        containsAll([
+          ('dlog', 'D-Log · D-Gamut'),
+          ('dlog2', 'D-Log 2 · D-Gamut 2'),
+          ('nlog', 'N-Log · Rec.2020'),
+        ]),
+      );
+    });
   });
 
   group('movie export sizes', () {

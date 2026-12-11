@@ -43,6 +43,26 @@ export const decodeCurve = (code, curve) => {
       return code >= 0.181
         ? 10 ** ((code - 0.598206) / 0.241514) - 0.00873
         : (code - 0.125) / 5.6
+    case 'dLog':
+      return code > 0.14
+        ? (10 ** (3.89616 * code - 2.27752) - 0.0108) / 0.9892
+        : (code - 0.0929) / 6.025
+    case 'dLog2': {
+      const a = 16.285770761945304,
+        b1 = 0.304985337243402,
+        b2 = 0.148314799066323
+      if (code >= b1) return (475 / (2 ** a - 1)) * (2 ** (a * code) - 1)
+      if (code >= b2) return 2 ** ((code - b1) / 0.059439938321493) * 0.18
+      return (code - b2) / 2.96093524549225 + 0.028961695254132
+    }
+    case 'nLog': {
+      const c = code * 1023
+      if (c < 452) {
+        const t = c / 650
+        return t * t * t - 0.0075
+      }
+      return Math.exp((c - 619) / 150)
+    }
     case 'hlg':
       return (hlg(Math.max(0, Math.min(1, code))) * 0.9) / hlg(0.75)
     default:

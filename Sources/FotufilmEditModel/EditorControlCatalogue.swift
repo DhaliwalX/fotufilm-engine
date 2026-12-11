@@ -28,6 +28,9 @@ public enum EditorControlCatalogue {
         (.flog2C, "F-Log2 C / F-Gamut C"),
         (.hlg, "HLG / Rec.2020"),
         (.vlog, "V-Log / V-Gamut"),
+        (.dlog, "D-Log / D-Gamut"),
+        (.dlog2, "D-Log 2 / D-Gamut 2"),
+        (.nlog, "N-Log / Rec.2020"),
     ]
     public static let pluginInputSpaces: [EditorMenuChoice] = pluginWorkingSpaces
         + pluginCameraInputs.enumerated().map { index, item in

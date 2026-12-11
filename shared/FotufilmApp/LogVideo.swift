@@ -22,6 +22,9 @@ enum VideoSourceEncoding: String, CaseIterable, Identifiable {
     case flog2C
     case hlg
     case vlog
+    case dlog
+    case dlog2
+    case nlog
 
     var id: String { rawValue }
 
@@ -38,6 +41,9 @@ enum VideoSourceEncoding: String, CaseIterable, Identifiable {
         case .flog2C: return "F-Log2 C · F-Gamut C"
         case .hlg: return "HLG · Rec.2020"
         case .vlog: return "V-Log · V-Gamut"
+        case .dlog: return "D-Log · D-Gamut"
+        case .dlog2: return "D-Log 2 · D-Gamut 2"
+        case .nlog: return "N-Log · Rec.2020"
         }
     }
 
@@ -60,6 +66,9 @@ enum VideoSourceEncoding: String, CaseIterable, Identifiable {
         case .flog2C: return .flog2C
         case .hlg: return .hlg
         case .vlog: return .vlog
+        case .dlog: return .dlog
+        case .dlog2: return .dlog2
+        case .nlog: return .nlog
         }
     }
 

@@ -5105,6 +5105,82 @@ int runVogelOfxTests(bool benchmarkOnly) {
                   "Vogel OFX renders Cineon Log code values cleanly");
             setChoice(plugin, instanceHandle, instance.params, "paper", 0);
         }
+        // Verify Vogel OFX camera log inputs (including D-Log, D-Log 2, and N-Log):
+        // direct camera log input must match externally decoded Linear Rec.2020 on CPU and Metal.
+        {
+            setChoice(plugin, instanceHandle, instance.params, "colorManagement", 1); // Fotufilm
+            setChoice(plugin, instanceHandle, instance.params, "outputColorSpace", 7); // Linear Rec.2020
+            setParam(instance.params, "grainFrozen", 1.0);
+            std::vector<float> camFrame(static_cast<size_t>(w) * h * 4);
+            std::vector<float> linFrame(camFrame.size());
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    const size_t i = (static_cast<size_t>(y) * w + x) * 4;
+                    camFrame[i + 0] = 0.22f + 0.35f * static_cast<float>(x) / static_cast<float>(w);
+                    camFrame[i + 1] = 0.25f + 0.30f * static_cast<float>(y) / static_cast<float>(h);
+                    camFrame[i + 2] = 0.20f + 0.28f * static_cast<float>((x + y) % w) / static_cast<float>(w);
+                    camFrame[i + 3] = 1.0f;
+                }
+            }
+            const char *vogelCamNeedles[] = {"D-Log / D-Gamut", "D-Log 2 / D-Gamut 2", "N-Log / Rec.2020"};
+            for (const char *needle : vogelCamNeedles) {
+                const int inputChoiceIdx = optionIndexContaining("inputColorSpace", needle);
+                check(inputChoiceIdx >= 8, (std::string("inputColorSpace lists ") + needle).c_str());
+                if (inputChoiceIdx < 8) continue;
+                const int camIdx = inputChoiceIdx - 8;
+                check(fotufilm_bridge_decode_camera(camIdx, camFrame.data(), linFrame.data(), w * h, 0) == 1,
+                      (std::string("bridge decodes ") + needle + " cleanly").c_str());
+
+                source->pixels = linFrame;
+                setChoice(plugin, instanceHandle, instance.params, "inputColorSpace", 7); // Linear Rec.2020
+                check(renderOnce(w, h, 0.0) == kOfxStatOK,
+                      (std::string("Vogel CPU renders external ") + needle + " linear reference").c_str());
+                const auto refCpu = output->pixels;
+
+                source->pixels = camFrame;
+                setChoice(plugin, instanceHandle, instance.params, "inputColorSpace", inputChoiceIdx);
+                check(renderOnce(w, h, 0.0) == kOfxStatOK,
+                      (std::string("Vogel CPU renders direct ") + needle).c_str());
+                double cpuDiff = 0.0;
+                for (size_t i = 0; i < refCpu.size(); i += 4) {
+                    for (int c = 0; c < 3; ++c) cpuDiff += std::fabs(output->pixels[i + c] - refCpu[i + c]);
+                }
+                cpuDiff /= static_cast<double>(w) * h * 3.0;
+                check(cpuDiff < 1e-4,
+                      (std::string("Vogel CPU direct ") + needle + " matches external decode").c_str());
+#ifdef __APPLE__
+                if (HostMetal::queue()) {
+                    void *srcBuf = HostMetal::buffer(camFrame.size() * sizeof(float));
+                    void *dstBuf = HostMetal::buffer(camFrame.size() * sizeof(float));
+                    std::memcpy(HostMetal::contents(srcBuf), camFrame.data(), camFrame.size() * sizeof(float));
+                    propSetPointer(handleOf(source->image), kOfxImagePropData, 0, srcBuf);
+                    propSetPointer(handleOf(output->image), kOfxImagePropData, 0, dstBuf);
+                    propSetInt(handleOf(renderArgs), kOfxImageEffectPropMetalEnabled, 0, 1);
+                    propSetPointer(handleOf(renderArgs), kOfxImageEffectPropMetalCommandQueue, 0,
+                                   HostMetal::queue());
+                    const OfxStatus stMtl = renderOnce(w, h, 0.0);
+                    HostMetal::sync();
+                    std::vector<float> mtlOut(camFrame.size());
+                    std::memcpy(mtlOut.data(), HostMetal::contents(dstBuf), mtlOut.size() * sizeof(float));
+                    propSetInt(handleOf(renderArgs), kOfxImageEffectPropMetalEnabled, 0, 0);
+                    propSetPointer(handleOf(source->image), kOfxImagePropData, 0, source->pixels.data());
+                    propSetPointer(handleOf(output->image), kOfxImagePropData, 0, output->pixels.data());
+                    HostMetal::release(srcBuf);
+                    HostMetal::release(dstBuf);
+                    double mtlDiff = 0.0;
+                    for (size_t i = 0; i < refCpu.size(); i += 4) {
+                        for (int c = 0; c < 3; ++c) mtlDiff += std::fabs(mtlOut[i + c] - refCpu[i + c]);
+                    }
+                    mtlDiff /= static_cast<double>(w) * h * 3.0;
+                    check(stMtl == kOfxStatOK && mtlDiff < 0.015,
+                          (std::string("Vogel Metal OFX direct ") + needle + " matches CPU reference").c_str());
+                }
+#endif
+            }
+            setChoice(plugin, instanceHandle, instance.params, "colorManagement", 0); // Timeline
+            setParam(instance.params, "grainFrozen", 0.0);
+        }
+
         // Strict no-fallback check: split stage MUST fail explicitly.
         setChoice(plugin, instanceHandle, instance.params, "stage", 1); // Negative Only
         OfxStatus stSplit = renderOnce(w, h, 0.0);

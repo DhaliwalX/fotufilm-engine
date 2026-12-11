@@ -518,12 +518,111 @@ final class BridgeHostFrames {
                     atomic_store_explicit(repairedOut, 1u, memory_order_relaxed);
                 }
             }
+
+            static inline float dlog2_to_linear_exact(float code) {
+                const float h = 475.0f;
+                const float a = 16.285770761945304f;
+                const float k1 = 0.059439938321493f;
+                const float b1 = 0.304985337243402f;
+                const float k2 = 2.960935245492250f;
+                const float b2 = 0.148314799066323f;
+                const float in_limit2 = 0.028961695254132f;
+                if (code >= b1) {
+                    return ieee_fdiv(h, exp2f_df(a) - 1.0f) * (exp2f_df(a * code) - 1.0f);
+                }
+                if (code >= b2) {
+                    return exp2f_df(ieee_fdiv(code - b1, k1)) * 0.18f;
+                }
+                return ieee_fdiv(code - b2, k2) + in_limit2;
+            }
+
+            kernel void fotufilm_decode_dlog2(device const float4 *source [[buffer(0)]],
+                                              device float4 *destination [[buffer(1)]],
+                                              constant AppleLogDecodeArgs &args [[buffer(2)]],
+                                              device atomic_uint *repairedOut [[buffer(3)]],
+                                              uint2 at [[thread_position_in_grid]]) {
+                if (at.x >= args.width || at.y >= args.rows) return;
+                float4 px = source[args.sourceBase + args.sourceStep * int(at.y) + int(at.x)];
+                uint repaired = 0u;
+                float alpha = msl_finite(px.w, repaired, 1.0f);
+                uint32_t ua = as_type<uint32_t>(alpha);
+                bool need_unpremul = (args.premultiplied != 0u && ua > 0u && ua < 0x7f800000u && ua != 0x3f800000u);
+                float scale = need_unpremul ? ieee_fdiv(1.0f, alpha) : 1.0f;
+                float inR = msl_finite(px.x, repaired);
+                float inG = msl_finite(px.y, repaired);
+                float inB = msl_finite(px.z, repaired);
+                if (need_unpremul) {
+                    inR = msl_finite(inR * scale, repaired);
+                    inG = msl_finite(inG * scale, repaired);
+                    inB = msl_finite(inB * scale, repaired);
+                }
+                float r = msl_finite(dlog2_to_linear_exact(inR), repaired);
+                float g = msl_finite(dlog2_to_linear_exact(inG), repaired);
+                float b = msl_finite(dlog2_to_linear_exact(inB), repaired);
+                float outR = msl_finite(((args.m0 * r) + (args.m1 * g)) + (args.m2 * b), repaired);
+                float outG = msl_finite(((args.m3 * r) + (args.m4 * g)) + (args.m5 * b), repaired);
+                float outB = msl_finite(((args.m6 * r) + (args.m7 * g)) + (args.m8 * b), repaired);
+                destination[args.destBase + args.destStep * int(at.y) + int(at.x)] = float4(outR, outG, outB, alpha);
+                if (repaired != 0u && args.trackRepaired != 0u) {
+                    atomic_store_explicit(repairedOut, 1u, memory_order_relaxed);
+                }
+            }
+
+            static inline float nlog_to_linear_exact(float code) {
+                float c = code * 1023.0f;
+                if (c < 452.0f) {
+                    float t = ieee_fdiv(c, 650.0f);
+                    return (t * t) * t - 0.0075f;
+                }
+                return expf_df(ieee_fdiv(c - 619.0f, 150.0f));
+            }
+
+            kernel void fotufilm_decode_nlog(device const float4 *source [[buffer(0)]],
+                                             device float4 *destination [[buffer(1)]],
+                                             constant AppleLogDecodeArgs &args [[buffer(2)]],
+                                             device atomic_uint *repairedOut [[buffer(3)]],
+                                             uint2 at [[thread_position_in_grid]]) {
+                if (at.x >= args.width || at.y >= args.rows) return;
+                float4 px = source[args.sourceBase + args.sourceStep * int(at.y) + int(at.x)];
+                uint repaired = 0u;
+                float alpha = msl_finite(px.w, repaired, 1.0f);
+                uint32_t ua = as_type<uint32_t>(alpha);
+                bool need_unpremul = (args.premultiplied != 0u && ua > 0u && ua < 0x7f800000u && ua != 0x3f800000u);
+                float scale = need_unpremul ? ieee_fdiv(1.0f, alpha) : 1.0f;
+                float inR = msl_finite(px.x, repaired);
+                float inG = msl_finite(px.y, repaired);
+                float inB = msl_finite(px.z, repaired);
+                if (need_unpremul) {
+                    inR = msl_finite(inR * scale, repaired);
+                    inG = msl_finite(inG * scale, repaired);
+                    inB = msl_finite(inB * scale, repaired);
+                }
+                float r = msl_finite(nlog_to_linear_exact(inR), repaired);
+                float g = msl_finite(nlog_to_linear_exact(inG), repaired);
+                float b = msl_finite(nlog_to_linear_exact(inB), repaired);
+                float outR = msl_finite(((args.m0 * r) + (args.m1 * g)) + (args.m2 * b), repaired);
+                float outG = msl_finite(((args.m3 * r) + (args.m4 * g)) + (args.m5 * b), repaired);
+                float outB = msl_finite(((args.m6 * r) + (args.m7 * g)) + (args.m8 * b), repaired);
+                destination[args.destBase + args.destStep * int(at.y) + int(at.x)] = float4(outR, outG, outB, alpha);
+                if (repaired != 0u && args.trackRepaired != 0u) {
+                    atomic_store_explicit(repairedOut, 1u, memory_order_relaxed);
+                }
+            }
             """
     }()
+
+    enum CameraGPUDecodeKind {
+        case appleLog
+        case hlg
+        case dlog2
+        case nlog
+    }
 
     private struct AppleLogDeviceState {
         let pipeline: MTLComputePipelineState
         let hlgPipeline: MTLComputePipelineState
+        let dlog2Pipeline: MTLComputePipelineState
+        let nlogPipeline: MTLComputePipelineState
         let queue: MTLCommandQueue
         let dummyRepaired: MTLBuffer
     }
@@ -565,14 +664,19 @@ final class BridgeHostFrames {
         guard let library = try? device.makeLibrary(source: appleLogSource, options: opts),
               let function = library.makeFunction(name: "fotufilm_decode_apple_log"),
               let hlgFunction = library.makeFunction(name: "fotufilm_decode_hlg"),
+              let dlog2Function = library.makeFunction(name: "fotufilm_decode_dlog2"),
+              let nlogFunction = library.makeFunction(name: "fotufilm_decode_nlog"),
               let pipeline = try? device.makeComputePipelineState(function: function),
               let hlgPipeline = try? device.makeComputePipelineState(function: hlgFunction),
+              let dlog2Pipeline = try? device.makeComputePipelineState(function: dlog2Function),
+              let nlogPipeline = try? device.makeComputePipelineState(function: nlogFunction),
               let queue = device.makeCommandQueue(),
               let dummyRepaired = device.makeBuffer(length: 4, options: .storageModeShared)
         else { return nil }
         dummyRepaired.contents().storeBytes(of: UInt32(0), as: UInt32.self)
-        let built = AppleLogDeviceState(pipeline: pipeline, hlgPipeline: hlgPipeline, queue: queue,
-                                        dummyRepaired: dummyRepaired)
+        let built = AppleLogDeviceState(pipeline: pipeline, hlgPipeline: hlgPipeline,
+                                        dlog2Pipeline: dlog2Pipeline, nlogPipeline: nlogPipeline,
+                                        queue: queue, dummyRepaired: dummyRepaired)
         appleLogStates[ObjectIdentifier(device)] = built
         return built
     }
@@ -586,11 +690,11 @@ final class BridgeHostFrames {
         return created
     }
 
-    /// Dispatches the GPU camera decode kernel (Apple Log, Apple Log 2, or BT.2100 HLG).
+    /// Dispatches the GPU camera decode kernel (Apple Log, Apple Log 2, BT.2100 HLG, D-Log 2, or N-Log).
     /// Encodes onto the open host Metal compute encoder when active; otherwise executes
     /// synchronously on a cached command queue (for CPU OFX host staged frames).
     /// Returns 1 on success, 0 on failure.
-    static func decodeAppleLog(
+    static func decodeCameraGPU(
         hostFrames: BridgeHostFrames?,
         source sourcePointer: UnsafeMutableRawPointer?,
         sourceBase: Int, sourceStep: Int,
@@ -601,7 +705,7 @@ final class BridgeHostFrames {
         matrix: [Float],
         repairedOut: UnsafeMutablePointer<UInt32>?,
         repairedLater: DecodeReportSink? = nil,
-        isHLG: Bool = false
+        kind: CameraGPUDecodeKind
     ) -> Int32 {
         // Whatever happens below, a sink that was handed over is called exactly once.
         var pendingSink = repairedLater
@@ -623,7 +727,13 @@ final class BridgeHostFrames {
               let state = appleLogState(device)
         else { return 0 }
 
-        let pipeline = isHLG ? state.hlgPipeline : state.pipeline
+        let pipeline: MTLComputePipelineState
+        switch kind {
+        case .appleLog: pipeline = state.pipeline
+        case .hlg: pipeline = state.hlgPipeline
+        case .dlog2: pipeline = state.dlog2Pipeline
+        case .nlog: pipeline = state.nlogPipeline
+        }
         let across = min(width, pipeline.threadExecutionWidth)
         let threadgroup = MTLSize(
             width: across,

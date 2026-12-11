@@ -80,6 +80,42 @@ fn vlog_to_linear(code: f32) -> f32
     return (code - 0.125) / 5.6;
 }
 
+fn dlog_to_linear(code: f32) -> f32
+{
+    if (code > 0.14) {
+        return (pow(10.0, 3.89616 * code - 2.27752) - 0.0108) / 0.9892;
+    }
+    return (code - 0.0929) / 6.025;
+}
+
+fn dlog2_to_linear(code: f32) -> f32
+{
+    var h: f32 = 475.0;
+    var a: f32 = 16.285770761945304;
+    var k1: f32 = 0.059439938321493;
+    var b1: f32 = 0.304985337243402;
+    var k2: f32 = 2.960935245492250;
+    var b2: f32 = 0.148314799066323;
+    var in_limit2: f32 = 0.028961695254132;
+    if (code >= b1) {
+        return (h / (exp2(a) - 1.0)) * (exp2(a * code) - 1.0);
+    }
+    if (code >= b2) {
+        return exp2((code - b1) / k1) * 0.18;
+    }
+    return (code - b2) / k2 + in_limit2;
+}
+
+fn nlog_to_linear(code: f32) -> f32
+{
+    var c: f32 = code * 1023.0;
+    if (c < 452.0) {
+        var t: f32 = c / 650.0;
+        return t * t * t - 0.0075;
+    }
+    return exp((c - 619.0) / 150.0);
+}
+
 fn decode_curve(code: f32, curve: u32) -> f32
 {
     switch (curve) {
@@ -89,6 +125,9 @@ fn decode_curve(code: f32, curve: u32) -> f32
     case 3u: { return hlg_to_linear(code); }
     case 4u: { return flog_to_linear(code); }
     case 5u: { return flog2_to_linear(code); }
-    default: { return vlog_to_linear(code); }
+    case 6u: { return vlog_to_linear(code); }
+    case 7u: { return dlog_to_linear(code); }
+    case 8u: { return dlog2_to_linear(code); }
+    default: { return nlog_to_linear(code); }
     }
 }
