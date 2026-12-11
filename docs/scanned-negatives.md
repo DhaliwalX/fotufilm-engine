@@ -425,7 +425,7 @@ In the Film panel, **Picture Area** says what part of the scan the frame is meas
 picture's own corner, inside the film's edge and the holder, and press Done or Return. The
 frame's colour and exposure are then measured on all of that area and nothing around it,
 whatever the frame is cropped to; rotating or flipping the frame turns the area with it.
-The Print panel's **Auto Exposure** meters the print inside the same area
+**Auto** beside the Print panel's **Print Exposure** meters the print inside the same area
 (`PrintTiming.autoPrintExposure`): the desktop and browser editors print the area by itself for
 it, and the native apps read it where the shown print shows it (`PictureAreaFraming`).
 **Use on Every Frame of the Roll** gives the same area to every frame of the roll turned the
@@ -466,7 +466,7 @@ are saved with the edit; the scan itself is never changed.
 
 **Print Exposure** in the Print panel (`FotufilmEngine.Options.printExposureEV`,
 `PrintExposure`) is the print's own exposure on every timed medium, for a scan and a simulated
-photograph alike, and what **Auto Exposure** sets; on a scan it joins the light's exposure below.
+photograph alike, and what **Auto** beside it sets; on a scan it joins the light's exposure below.
 
 The light controls act on the print (`NegativeScanPrint.printing`). On an enlarged paper,
 exposure and white balance are the enlarger's (`PrinterMatching`): exposure scales printing light

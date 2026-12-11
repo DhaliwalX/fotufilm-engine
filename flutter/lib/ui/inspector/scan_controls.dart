@@ -8,9 +8,12 @@ import '../theme/theme.dart';
 
 class ScanButton extends StatefulWidget {
   const ScanButton(this.label,
-      {super.key, this.onPressed, this.quiet = false, this.selected = false});
+      {super.key, this.onPressed, this.quiet = false, this.selected = false, this.icon});
   final String label;
   final VoidCallback? onPressed;
+
+  /// An icon before the label, for a tool that acts on the photograph (the eyedropper).
+  final String? icon;
 
   /// Transparent at rest, as Spectrum's `isQuiet`.
   final bool quiet;
@@ -35,8 +38,14 @@ class _ScanButtonState extends State<ScanButton> with PointerTint {
             : hovered && enabled
                 ? Color.alphaBlend(palette.hover, rest ?? const Color(0x00000000))
                 : rest;
+    final fg = widget.selected ? palette.onSelected : palette.text;
+    final text = Text(widget.label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: editorText(context, weight: FontWeight.w500, color: fg));
     return tinted(
       onTap: widget.onPressed,
+      label: widget.label,
       selected: widget.selected ? true : null,
       child: Opacity(
         opacity: enabled ? 1 : .45,
@@ -46,12 +55,13 @@ class _ScanButtonState extends State<ScanButton> with PointerTint {
           alignment: Alignment.center,
           decoration:
               BoxDecoration(color: bg, borderRadius: BorderRadius.circular(Metrics.radius)),
-          child: Text(widget.label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: editorText(context,
-                  weight: FontWeight.w500,
-                  color: widget.selected ? palette.onSelected : palette.text)),
+          child: widget.icon == null
+              ? text
+              : Row(mainAxisSize: MainAxisSize.min, children: [
+                  AppIcon(widget.icon!, size: 16, color: fg),
+                  const SizedBox(width: 6),
+                  Flexible(child: text),
+                ]),
         ),
       ),
     );

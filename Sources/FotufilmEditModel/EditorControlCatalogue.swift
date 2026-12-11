@@ -1708,6 +1708,63 @@ public enum EditorControlCatalogue {
                 + "they are. Auto Exposure sets it. A viewed negative, Cineon Log, Telecine and "
                 + "instant prints are not timed and ignore it."),
         EditorControl(
+            .printCyan, title: "Cyan / Red",
+            detail: "Print more cyan or more red, in CC filter units.",
+            section: .printPaper,
+            kind: .slider(EditorControlScale(printColourRange, neutral: 0, unit: .colourCompensating)),
+            availability: .printStage,
+            binding: .printColourCC(0),
+            surfaces: [.app, .desktop, .cli, .web],
+            omitted: printColourOmissions,
+            web: .profile,
+            commandLine: CommandLineFlag("--print-cyan", placeholder: "<cc>",
+                                         help: "Print colour cyan/red on any colour print, -30...30 CC "
+                                             + "(default: 0); positive prints more cyan"),
+            documentation: "The print's own cyan/red, in CC (colour-compensating) filter units, on every "
+                + "medium a colour print is timed on: positive prints more cyan, negative more red. "
+                + "Ten CC is the printing light a CC10 filter makes, 0.10 log exposure of that colour's "
+                + "record; on Digital Reference and Lab Scan 30 is a full step of the conversion's own "
+                + "correction, on a release print a point is 2.5, and an enlarged paper takes it on the "
+                + "Simulated Printer's dichroic filters, switching the printer on. Balance on Grey sets it."),
+        EditorControl(
+            .printMagenta, title: "Magenta / Green",
+            detail: "Print more magenta or more green, in CC filter units.",
+            section: .printPaper,
+            kind: .slider(EditorControlScale(printColourRange, neutral: 0, unit: .colourCompensating)),
+            availability: .printStage,
+            binding: .printColourCC(1),
+            surfaces: [.app, .desktop, .cli, .web],
+            omitted: printColourOmissions,
+            web: .profile,
+            commandLine: CommandLineFlag("--print-magenta", placeholder: "<cc>",
+                                         help: "Print colour magenta/green on any colour print, -30...30 CC "
+                                             + "(default: 0); positive prints more magenta"),
+            documentation: "The print's own magenta/green, in CC (colour-compensating) filter units, on every "
+                + "medium a colour print is timed on: positive prints more magenta, negative more green. "
+                + "Ten CC is the printing light a CC10 filter makes, 0.10 log exposure of that colour's "
+                + "record; on Digital Reference and Lab Scan 30 is a full step of the conversion's own "
+                + "correction, on a release print a point is 2.5, and an enlarged paper takes it on the "
+                + "Simulated Printer's dichroic filters, switching the printer on. Balance on Grey sets it."),
+        EditorControl(
+            .printYellow, title: "Yellow / Blue",
+            detail: "Print more yellow or more blue, in CC filter units.",
+            section: .printPaper,
+            kind: .slider(EditorControlScale(printColourRange, neutral: 0, unit: .colourCompensating)),
+            availability: .printStage,
+            binding: .printColourCC(2),
+            surfaces: [.app, .desktop, .cli, .web],
+            omitted: printColourOmissions,
+            web: .profile,
+            commandLine: CommandLineFlag("--print-yellow", placeholder: "<cc>",
+                                         help: "Print colour yellow/blue on any colour print, -30...30 CC "
+                                             + "(default: 0); positive prints more yellow"),
+            documentation: "The print's own yellow/blue, in CC (colour-compensating) filter units, on every "
+                + "medium a colour print is timed on: positive prints more yellow, negative more blue. "
+                + "Ten CC is the printing light a CC10 filter makes, 0.10 log exposure of that colour's "
+                + "record; on Digital Reference and Lab Scan 30 is a full step of the conversion's own "
+                + "correction, on a release print a point is 2.5, and an enlarged paper takes it on the "
+                + "Simulated Printer's dichroic filters, switching the printer on. Balance on Grey sets it."),
+        EditorControl(
             .printLight, title: "Viewing Illuminant",
             detail: "Choose the light used to view the print.",
             section: .printPaper, kind: .menu(.dynamic(.viewingLights)), availability: .printStage,
@@ -1996,7 +2053,7 @@ public enum EditorControlCatalogue {
                 + "receiver band's peak; its measured paper shape moves with it, and the neutral "
                 + "axis is held. Black-and-white silver reads the same through any band."),
         EditorControl(
-            .screenCyan, title: "Cyan / Red",
+            .screenCyan, title: "Scan Cyan / Red",
             detail: "Positive adds cyan by reducing red; negative adds red.",
             section: .printPaper,
             kind: .slider(EditorControlScale(-1...1, neutral: 0, unit: .signed)),
@@ -2016,7 +2073,7 @@ public enum EditorControlCatalogue {
                 + "light the film's red-sensitive layer receives, so a correction is the same from shadows to "
                 + "highlights. Relative units -1 to +1, not scanner steps."),
         EditorControl(
-            .screenMagenta, title: "Magenta / Green",
+            .screenMagenta, title: "Scan Magenta / Green",
             detail: "Positive adds magenta by reducing green; negative adds green.",
             section: .printPaper,
             kind: .slider(EditorControlScale(-1...1, neutral: 0, unit: .signed)),
@@ -2036,7 +2093,7 @@ public enum EditorControlCatalogue {
                 + "light the film's green-sensitive layer receives, so a correction is the same from shadows to "
                 + "highlights. Relative units -1 to +1, not scanner steps."),
         EditorControl(
-            .screenYellow, title: "Yellow / Blue",
+            .screenYellow, title: "Scan Yellow / Blue",
             detail: "Positive adds yellow by reducing blue; negative adds blue.",
             section: .printPaper,
             kind: .slider(EditorControlScale(-1...1, neutral: 0, unit: .signed)),
@@ -2257,6 +2314,16 @@ public enum EditorControlCatalogue {
         "The Android photo editor does not yet carry the screen conversion's grade and exposure."
     private static let printExposureRange =
         Double(PrintExposure.range.lowerBound)...Double(PrintExposure.range.upperBound)
+    private static let printColourRange =
+        Double(PrintColour.range.lowerBound)...Double(PrintColour.range.upperBound)
+    private static let printColourOmissions: [EditorSurface: String] = [
+        .android: "The Android photo editor does not yet carry the print's own colour; it keeps "
+            + "the screen conversion's colour controls.",
+        .resolve: "The plugin bridge does not yet expose the print's own colour; the screen "
+            + "conversion's Cyan, Magenta and Yellow and the printer lights colour the print there.",
+        .finalcut: "The plugin bridge does not yet expose the print's own colour; the screen "
+            + "conversion's Cyan, Magenta and Yellow colour the print there.",
+    ]
     private static let printerLightRange =
         Double(PrinterLights.range.lowerBound)...Double(PrinterLights.range.upperBound)
     private static let printerLightCentre = Double(PrinterLights.centre)

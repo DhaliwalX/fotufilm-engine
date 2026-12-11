@@ -434,6 +434,11 @@ struct EditState: Equatable {
     /// The print's own exposure, in stops of what mid-grey prints at, on whatever times the
     /// print (`PrintExposure`). Auto Exposure in the Print panel sets it.
     var printExposure = Double(FotufilmEngine.Options().printExposureEV)
+    /// The print's own colour, cyan/red, magenta/green and yellow/blue in CC as the print looks,
+    /// on whatever makes a colour print's colour (`PrintColour`). Balance on Grey sets it.
+    var printCyan = 0.0
+    var printMagenta = 0.0
+    var printYellow = 0.0
     var screenCyan = 0.0
     var screenMagenta = 0.0
     var screenYellow = 0.0
@@ -778,8 +783,17 @@ struct EditState: Equatable {
         return false
     }
 
-    /// Applies solved print colour balance (`PrintTiming.balanceNeutral`) without touching film
-    /// exposure or tone controls.
+    /// Applies Balance on Grey as the print's own colour (`PrintTiming.balancePrintColour`),
+    /// without touching film exposure, tone, or the medium's own colour controls.
+    mutating func apply(_ solution: PrintTiming.PrintColourSolution) {
+        let cc = PrintColour.held(solution.cc)
+        printCyan = Double(cc.x)
+        printMagenta = Double(cc.y)
+        printYellow = Double(cc.z)
+    }
+
+    /// Applies solved print colour balance (`PrintTiming.balanceNeutral`) on the medium's own
+    /// colour controls, without touching film exposure or tone controls.
     mutating func apply(_ solution: PrintTiming.ColourSolution) {
         if let cmy = solution.screenCMY {
             screenCyan = min(max(Double(cmy.x), -1), 1)

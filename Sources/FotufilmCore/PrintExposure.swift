@@ -98,8 +98,9 @@ extension FotufilmEngine.Options {
     /// print that something else times: Vogel's Stage 1 print tone solves the print's density
     /// itself and takes the edit's exposure controls as a trim after it (`printUserTrimEV`, in
     /// stops, positive lighter), the units Print Exposure is in. A medium nothing times drops it.
+    /// The print's colour (`printColourCC`) is carried onto the medium as `printColoured` does.
     public func printTrimmed(for stock: FilmStock) -> FotufilmEngine.Options {
-        var options = self
+        var options = printColoured(for: stock)
         if PrintExposure.applies(stock: stock, paper: paper(for: stock)) {
             options.printUserTrimEV += PrintExposure.held(printExposureEV)
         }
@@ -112,10 +113,13 @@ extension FotufilmEngine.Options {
     /// Reference and Lab Scan, each of a release printer's lights alike on print film, and on an
     /// enlarged paper the simulated printer's exposure, or without one the paper's own
     /// (`paperExposureEV`), which leaves the calibrated setup and its colour where they are.
-    /// A medium nothing times drops it. Carrying it twice changes nothing.
+    /// A medium nothing times drops it. Carrying it twice changes nothing. The print's colour
+    /// (`printColourCC`) is carried first (`printColoured`), so an enlarged paper it puts under
+    /// the simulated printer takes the exposure on the printer.
     public func printTimed(for stock: FilmStock) -> FotufilmEngine.Options {
-        guard printExposureEV != 0 else { return self }
-        var options = self
+        let coloured = printColoured(for: stock)
+        guard printExposureEV != 0 else { return coloured }
+        var options = coloured
         options.printExposureEV = 0
         let stops = PrintExposure.held(printExposureEV)
         let paper = paper(for: stock)
@@ -124,20 +128,20 @@ extension FotufilmEngine.Options {
         }
         switch target {
         case .digitalReference, .labScan:
-            let screen = screenExposureEV.isFinite ? screenExposureEV : 0
+            let screen = coloured.screenExposureEV.isFinite ? coloured.screenExposureEV : 0
             options.screenExposureEV = min(max(screen + stops, -6), 6)
         case .printerLights:
-            options.printerLights = printerLights.timed(
+            options.printerLights = coloured.printerLights.timed(
                 exposureStops: stops, whiteBalanceGains: .one, stock: stock, paper: paper)
         case .enlarger:
             let light = PrintExposure.paperLightStops(
                 pictureStops: stops, stock: stock, paper: paper,
                 printViewingKelvin: printViewingKelvin)
-            if var printer = printer?.normalized {
+            if var printer = coloured.printer?.normalized {
                 printer.exposureEV += light
                 options.printer = printer.normalized
             } else {
-                let own = paperExposureEV.isFinite ? paperExposureEV : 0
+                let own = coloured.paperExposureEV.isFinite ? coloured.paperExposureEV : 0
                 options.paperExposureEV = min(max(own + light, PrinterProfile.exposureRange.lowerBound),
                                               PrinterProfile.exposureRange.upperBound)
             }

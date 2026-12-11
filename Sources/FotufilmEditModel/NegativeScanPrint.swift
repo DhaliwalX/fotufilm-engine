@@ -169,7 +169,8 @@ public enum NegativeScanPrint {
     /// print films, or pre-curve exposure and CMY balance on Digital Reference and Lab Scan. What
     /// the receiver cannot carry, and highlights, shadows, saturation and vibrance, finish the
     /// printed picture (`PrintFinish`). The print's own exposure (`printExposureEV`) joins the
-    /// edit's exposure on whatever times the print, and is cleared.
+    /// edit's exposure on whatever times the print, and the print's own colour (`printColourCC`)
+    /// goes onto what makes its colour; both are cleared.
     public static func printing(_ edit: FotufilmEngine.Options, stock: FilmStock,
                                 highlightStops: Float?) -> FotufilmEngine.Options {
         var options = edit
@@ -236,6 +237,9 @@ public enum NegativeScanPrint {
         } else {
             finish.gains = balance * exp2(edit.exposureEV)
         }
+        // The print's own colour on what makes the print's colour, after the timing has set it
+        // up: Stage 1 clears the printer's exposure, which a cyan correction rides.
+        options = options.printColoured(for: stock)
         options.printFinish = finish
         // Every light control is on the print now; the scene they would shape is not in this span.
         options.exposureEV = 0

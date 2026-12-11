@@ -23,9 +23,14 @@ final class WebPrintTimingRequestTests: XCTestCase {
         let screenRes = try JSONDecoder().decode(
             WebPrintBalanceRequest.Result.self,
             from: try WebRenderRequest.prepare(screenReq))
-        XCTAssertLessThan(try XCTUnwrap(screenRes.screenCyan), 0)
-        XCTAssertEqual(try XCTUnwrap(screenRes.screenMagenta), 0, accuracy: 1e-6)
-        XCTAssertGreaterThan(try XCTUnwrap(screenRes.screenYellow), 0)
+        // Every medium answers the print's own colour, in the same sense: a blue print takes
+        // yellow and gives up cyan, green held.
+        func assertCoolCorrected(_ result: WebPrintBalanceRequest.Result, _ medium: String) {
+            XCTAssertLessThan(result.printCyan, 0, medium)
+            XCTAssertEqual(result.printMagenta, 0, accuracy: 1e-4, medium)
+            XCTAssertGreaterThan(result.printYellow, 0, medium)
+        }
+        assertCoolCorrected(screenRes, "screen")
 
         // 2. Lab Scan
         let labReq = try JSONSerialization.data(withJSONObject: [
@@ -37,9 +42,7 @@ final class WebPrintTimingRequestTests: XCTestCase {
         let labRes = try JSONDecoder().decode(
             WebPrintBalanceRequest.Result.self,
             from: try WebRenderRequest.prepare(labReq))
-        XCTAssertLessThan(try XCTUnwrap(labRes.screenCyan), 0)
-        XCTAssertEqual(try XCTUnwrap(labRes.screenMagenta), 0, accuracy: 1e-6)
-        XCTAssertGreaterThan(try XCTUnwrap(labRes.screenYellow), 0)
+        assertCoolCorrected(labRes, "lab-scan")
 
         // 3. Optical enlarger paper
         let paperReq = try JSONSerialization.data(withJSONObject: [
@@ -51,10 +54,11 @@ final class WebPrintTimingRequestTests: XCTestCase {
         let paperRes = try JSONDecoder().decode(
             WebPrintBalanceRequest.Result.self,
             from: try WebRenderRequest.prepare(paperReq))
-        XCTAssertEqual(paperRes.printerEnabled, true)
-        XCTAssertNotNil(paperRes.printerExposure)
-        XCTAssertNotNil(paperRes.printerMagenta)
-        XCTAssertNotNil(paperRes.printerYellow)
+        assertCoolCorrected(paperRes, "ektacolor-edge")
+        // Nothing about the medium's own controls comes back: no printer to switch on.
+        let paperKeys = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: try WebRenderRequest.prepare(paperReq)) as? [String: Any])
+        XCTAssertEqual(Set(paperKeys.keys), ["printCyan", "printMagenta", "printYellow", "limited"])
 
         // 4. Cinema release print
         let cineReq = try JSONSerialization.data(withJSONObject: [
@@ -66,9 +70,7 @@ final class WebPrintTimingRequestTests: XCTestCase {
         let cineRes = try JSONDecoder().decode(
             WebPrintBalanceRequest.Result.self,
             from: try WebRenderRequest.prepare(cineReq))
-        XCTAssertEqual(try XCTUnwrap(cineRes.printerGreen), 25, accuracy: 1e-4)
-        XCTAssertNotNil(cineRes.printerRed)
-        XCTAssertNotNil(cineRes.printerBlue)
+        assertCoolCorrected(cineRes, "vision-2383")
     }
 
     func testPrintAutoExposureRequestRecoversUnderexposedPrintWithoutChangingFilmEV() throws {
@@ -160,9 +162,9 @@ final class WebPrintTimingRequestTests: XCTestCase {
         let labRes = try JSONDecoder().decode(
             WebPrintBalanceRequest.Result.self,
             from: try WebRenderRequest.prepare(labReq))
-        XCTAssertLessThan(try XCTUnwrap(labRes.screenCyan), 0)
-        XCTAssertEqual(try XCTUnwrap(labRes.screenMagenta), 0, accuracy: 1e-6)
-        XCTAssertGreaterThan(try XCTUnwrap(labRes.screenYellow), 0)
+        XCTAssertLessThan(labRes.printCyan, 0)
+        XCTAssertEqual(labRes.printMagenta, 0, accuracy: 1e-4)
+        XCTAssertGreaterThan(labRes.printYellow, 0)
 
         // 2. Balance with active grade in params/gradeSpace inverts the grade cleanly.
         let grade = ColorGrade(
@@ -188,8 +190,9 @@ final class WebPrintTimingRequestTests: XCTestCase {
         let gradedRes = try JSONDecoder().decode(
             WebPrintBalanceRequest.Result.self,
             from: try WebRenderRequest.prepare(gradedReq))
-        XCTAssertEqual(try XCTUnwrap(gradedRes.screenCyan), 0, accuracy: 0.01)
-        XCTAssertEqual(try XCTUnwrap(gradedRes.screenYellow), 0, accuracy: 0.01)
+        // A hundredth of the screen's key, as before, is 0.3 CC.
+        XCTAssertEqual(gradedRes.printCyan, 0, accuracy: 0.3)
+        XCTAssertEqual(gradedRes.printYellow, 0, accuracy: 0.3)
 
         // 3. A scanned negative's request prints through NegativeScanPrint.printing and answers
         // the print exposure that, with the scan's own exposure, makes the solved print.

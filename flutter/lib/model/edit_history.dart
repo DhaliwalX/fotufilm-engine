@@ -111,6 +111,10 @@ _Kind _stepKind(Json? before, Json? after) {
     if (_profileChanged(before, after, (f) => f == 'printExposure')) return 'Print Exposure';
     if (_profileChanged(before, after, (f) => f == 'screenExposure')) return 'Screen Exposure';
     if (_profileChanged(
+        before, after, (f) => const ['printCyan', 'printMagenta', 'printYellow'].contains(f))) {
+      return 'Print Colour';
+    }
+    if (_profileChanged(
         before, after, (f) => const ['screenCyan', 'screenMagenta', 'screenYellow'].contains(f))) {
       return 'Print Colour Balance';
     }

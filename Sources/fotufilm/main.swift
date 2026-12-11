@@ -1583,20 +1583,12 @@ if let pick = balancePrintPoint {
         fail("Print colour balance failed: could not sample neutral patch")
     }
     do {
-        let solved = try PrintTiming.balanceNeutral(sampledRGB: sampled, stock: stock, options: balanceOptions)
-        if let cmy = solved.screenCMY {
-            options.screenCMY = cmy
-            print(String(format: "Print colour balance: --screen-cyan %+.2f --screen-magenta %+.2f --screen-yellow %+.2f",
-                         cmy.x, cmy.y, cmy.z))
-        } else if let printer = solved.printer {
-            options.printer = printer
-            print(String(format: "Print colour balance: --printer simulated-tungsten --printer-ev %+.2f --printer-m %.2f --printer-y %.2f",
-                         printer.exposureEV, printer.magenta, printer.yellow))
-        } else if let lights = solved.printerLights {
-            options.printerLights = lights
-            print(String(format: "Print colour balance: --printer-red %.1f --printer-green %.1f --printer-blue %.1f",
-                         lights.red, lights.green, lights.blue))
-        }
+        let solved = try PrintTiming.balancePrintColour(sampledRGB: sampled, stock: stock,
+                                                        printed: balanceOptions)
+        options.printColourCC = solved.cc
+        print(String(format: "Print colour balance: --print-cyan %+.0f --print-magenta %+.0f --print-yellow %+.0f%@",
+                     solved.cc.x, solved.cc.y, solved.cc.z,
+                     solved.limited ? " (at the end of the range)" : ""))
     } catch {
         fail("Print colour balance failed: \(error.localizedDescription)")
     }

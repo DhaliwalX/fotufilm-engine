@@ -616,7 +616,8 @@ public struct ControlsExport {
         }
         lines += ["}", "", "enum class ControlUnit {"]
         for unit in [EditorControlUnit.multiplier, .stops, .stopsFromOff, .signed, .percent, .years, .seconds,
-                     .degrees, .kelvin, .micrometers, .millimetres, .nanometres, .printerPoints, .opticalDensity, .none] {
+                     .degrees, .kelvin, .micrometers, .millimetres, .nanometres, .printerPoints,
+                     .colourCompensating, .opticalDensity, .none] {
             lines.append("    \(upperSnake(unit.rawValue)),")
         }
         lines += ["}", "", "enum class ControlAvailability {"]
@@ -968,6 +969,7 @@ public struct ControlsExport {
             "        ControlUnit.MILLIMETRES -> String.format(\"%.0f mm\", value)",
             "        ControlUnit.NANOMETRES -> String.format(\"%.0f nm\", value)",
             "        ControlUnit.PRINTER_POINTS -> String.format(\"%.0f\", value)",
+            "        ControlUnit.COLOUR_COMPENSATING -> String.format(\"%+.0f CC\", value)",
             "        ControlUnit.OPTICAL_DENSITY -> String.format(\"%.2f OD\", value)",
             "        ControlUnit.NONE -> \"\"",
             "    }",

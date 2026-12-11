@@ -1935,14 +1935,15 @@ enum FilmRender {
     }
 
     /// Eyedropper print-stage colour balance at unit coordinate `point` (`0...1` from top-left)
-    /// of the unframed rendered print `renderedPrint`.
+    /// of the unframed rendered print `renderedPrint`, answered as the print's own colour
+    /// (`PrintTiming.balancePrintColour`) on every medium.
     static func balancePrintNeutral(
         scene: Scene,
         state: EditState,
         renderedPrint: CGImage,
         at point: CGPoint,
         cachedRegionStops: [Float]? = nil
-    ) throws -> (solution: PrintTiming.ColourSolution, regionStops: [Float]?) {
+    ) throws -> (solution: PrintTiming.PrintColourSolution, regionStops: [Float]?) {
         guard let stock = state.stock else { throw PrintTiming.Error.unsupportedMedium }
         guard let sampled = samplePrintLinearPatch(from: renderedPrint, at: point) else {
             throw PrintTiming.Error.clippedSample
@@ -1953,12 +1954,10 @@ enum FilmRender {
         if printsScan(scene, state: state), let measure = scene.scanMeasure {
             let scanStock = try NegativeScanPrint.film(stock)
             let reading = try NegativeDocument.reading(measure, state: state, stock: stock)
-            let printedOptions = reading.printing(editOptions, stock: scanStock)
-            let raw = try PrintTiming.balanceNeutral(sampledRGB: sampled, stock: scanStock,
-                                                     options: printedOptions)
-            let mapped = PrintTiming.mapScannedColourSolution(
-                raw, editOptions: editOptions, printedOptions: printedOptions)
-            return (mapped, cachedRegionStops)
+            let solution = try PrintTiming.balancePrintColour(
+                sampledRGB: sampled, stock: scanStock,
+                printed: reading.printing(editOptions, stock: scanStock), edit: editOptions)
+            return (solution, cachedRegionStops)
         }
         var stopsOut = cachedRegionStops
         // Only Lab Scan needs scene metering for print colour balance; Digital Reference inverts
@@ -1974,8 +1973,8 @@ enum FilmRender {
                 editOptions.sceneHighlightStops = LabScanTiming.highlight(exposed)
             }
         }
-        let solution = try PrintTiming.balanceNeutral(sampledRGB: sampled, stock: stock,
-                                                      options: editOptions)
+        let solution = try PrintTiming.balancePrintColour(sampledRGB: sampled, stock: stock,
+                                                          printed: editOptions)
         return (solution, stopsOut)
     }
 

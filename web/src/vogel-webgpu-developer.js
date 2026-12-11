@@ -985,11 +985,23 @@ export class VogelWebGpuDeveloper {
     const screenEv =
       (Number(profile.screenExposure ?? controls.screenExposure ?? 0) || 0) + printScreenEv;
     const rawGrade = clamp(profile.screenGrade ?? controls.screenGrade ?? 2.0, 0.0, 5.0);
+    // Print Colour, the print's own colour in CC as the print looks (PrintColour in the Swift
+    // engine): a CC is 0.01 log exposure of its record's printing light, more light making more
+    // dye on a negative-working medium. A full step of the screen conversion's keys is 30 CC, a
+    // release printer's point 2.5, and an enlarged colour paper takes it on the printer's
+    // magenta and yellow filters, red on its exposure. A black-and-white print has none.
+    const printCC = stock.is_mono
+      ? [0, 0, 0]
+      : ["printCyan", "printMagenta", "printYellow"].map((key) =>
+          clamp(Number(profile[key] ?? controls[key] ?? 0) || 0, -30, 30));
+    const colourLight = printCC.map((cc) => cc * 0.01 * (stock.polarity === 1 ? -1 : 1));
+    const screenKeys =
+      medium.kind === MEDIUM_DIGITAL && stock.polarity === 0 ? printCC.map((cc) => cc / 30) : [0, 0, 0];
     const screenCMY = [
       profile.screenCyan ?? controls.screenCyan ?? controls.screenCMY?.[0] ?? 0,
       profile.screenMagenta ?? controls.screenMagenta ?? controls.screenCMY?.[1] ?? 0,
       profile.screenYellow ?? controls.screenYellow ?? controls.screenCMY?.[2] ?? 0,
-    ];
+    ].map((own, channel) => clamp((Number(own) || 0) + screenKeys[channel], -1, 1));
     const shadowDetail = clamp(Number(profile.shadowDetail ?? controls.shadowDetail ?? 0), 0, 1);
     const highlightDetail = clamp(Number(profile.highlightDetail ?? controls.highlightDetail ?? 0), 0, 1);
     const labScanLook = medium.kind === MEDIUM_LAB_SCAN
@@ -1006,6 +1018,9 @@ export class VogelWebGpuDeveloper {
         ? 1.0
         : 0.0;
     const printerEnabled = isEnlarged && !!(profile.printerEnabled ?? controls.printerEnabled);
+    // Print Colour puts a colour paper under the printer's reference setup.
+    const colourOnPrinter =
+      medium.kind === MEDIUM_PAPER_COLOR && colourLight.some((light) => light !== 0);
     const enlargerKelvin = printerEnabled
       ? clamp(Number(profile.printerLamp ?? controls.printerLamp ?? 3200), 2000, 10000)
       : 3200;
@@ -1016,7 +1031,8 @@ export class VogelWebGpuDeveloper {
     const effPrintExposureEV =
       screenEv +
       (printerEnabled ? (Number(profile.printerExposure ?? controls.printerExposure ?? 0) || 0) : 0) +
-      (isEnlarged ? printLightStops : 0);
+      (isEnlarged ? printLightStops : 0) +
+      (colourOnPrinter ? colourLight[0] / Math.log10(2) : 0);
     // A release printer takes it on all three lights alike, a point being 0.025 log exposure.
     const printLightPoints =
       medium.kind === MEDIUM_PRINT ? (printLightStops * Math.log10(2)) / 0.025 : 0;
@@ -1024,7 +1040,8 @@ export class VogelWebGpuDeveloper {
       Number(profile.printerRed ?? controls.printerRed ?? 25),
       Number(profile.printerGreen ?? controls.printerGreen ?? 25),
       Number(profile.printerBlue ?? controls.printerBlue ?? 25),
-    ];
+    ].map((light, channel) =>
+      medium.kind === MEDIUM_PRINT ? light + colourLight[channel] / 0.025 : light);
     const printerLights = untimedLights.map((light) => clamp(light + printLightPoints, 1, 50));
     const effectiveCMY = medium.kind === MEDIUM_DIGITAL ? screenCMY : [0, 0, 0];
     let vcMagenta = 0;
@@ -1032,13 +1049,15 @@ export class VogelWebGpuDeveloper {
     let printerProfileEnabled = 0;
     let printerMagenta = 0.4;
     let printerYellow = 0.5;
-    if (printerEnabled) {
-      const pM = Number(profile.printerMagenta ?? controls.printerMagenta ?? 0.4);
-      const pY = Number(profile.printerYellow ?? controls.printerYellow ?? 0.5);
+    if (printerEnabled || colourOnPrinter) {
+      const pM = printerEnabled ? Number(profile.printerMagenta ?? controls.printerMagenta ?? 0.4) : 0.4;
+      const pY = printerEnabled ? Number(profile.printerYellow ?? controls.printerYellow ?? 0.5) : 0.5;
       if (medium.kind === MEDIUM_PAPER_COLOR) {
         printerProfileEnabled = 1;
-        printerMagenta = Number.isFinite(pM) ? clamp(pM, 0, 1.2) : 0.4;
-        printerYellow = Number.isFinite(pY) ? clamp(pY, 0, 1.2) : 0.5;
+        printerMagenta = clamp(
+          (Number.isFinite(pM) ? pM : 0.4) + colourLight[0] - colourLight[1], 0, 1.2);
+        printerYellow = clamp(
+          (Number.isFinite(pY) ? pY : 0.5) + colourLight[0] - colourLight[2], 0, 1.2);
       } else if (medium.kind === MEDIUM_PAPER_VC) {
         vcMagenta = Number.isFinite(pM) ? clamp(pM, 0, 1.2) : 0;
         vcYellow = Number.isFinite(pY) ? clamp(pY, 0, 1.2) : 0;

@@ -99,6 +99,19 @@ public enum PrintTiming {
         }
     }
 
+    /// Balance on Grey as the print's own colour (`FotufilmEngine.Options.printColourCC`).
+    public struct PrintColourSolution: Equatable, Sendable {
+        /// Cyan/red, magenta/green and yellow/blue to set, in CC as the print looks.
+        public var cc: SIMD3<Float>
+        /// True when the print wanted more than the control's range, or its medium's, holds.
+        public var limited: Bool
+
+        public init(cc: SIMD3<Float>, limited: Bool = false) {
+            self.cc = cc
+            self.limited = limited
+        }
+    }
+
     /// Standard editor range for `screenExposureEV` (stops).
     public static let screenExposureRange: ClosedRange<Float> = -3...3
     /// What the engine holds `screenExposureEV` to, which auto-exposure solves over: the
@@ -465,6 +478,27 @@ public enum PrintTiming {
             solution.printerLights = lights.normalized
         }
         return solution
+    }
+
+    /// Balance on Grey as the print's own colour (`FotufilmEngine.Options.printColourCC`), the one
+    /// control every colour print shares: the CC that, on top of `edit`'s, prints the grey
+    /// `sampledRGB` (read from the current print made with `printed`) neutral, green held. A
+    /// photograph's `printed` options are its edit's; a scanned negative's are the edit made into
+    /// its print (`NegativeScanPrint.Reading.printing`), and `edit` is the edit itself.
+    public static func balancePrintColour(
+        sampledRGB: SIMD3<Float>,
+        stock: FilmStock,
+        printed: FotufilmEngine.Options,
+        edit: FotufilmEngine.Options? = nil
+    ) throws -> PrintColourSolution {
+        let stock = try resolvedStock(stock, options: printed)
+        let timed = printed.printTimed(for: stock)
+        let solved = try balanceNeutralTimed(sampledRGB: sampledRGB, stock: stock, options: timed)
+        let wanted = PrintColour.held((edit ?? printed).printColourCC)
+            + PrintColour.change(from: timed, to: solved, stock: stock)
+        let cc = PrintColour.held(wanted)
+        let limited = solved.limited || (0..<3).contains { abs(cc[$0] - wanted[$0]) > 1e-3 }
+        return PrintColourSolution(cc: cc, limited: limited)
     }
 
     /// `balanceNeutral` on options whose print exposure is already on the medium's own.

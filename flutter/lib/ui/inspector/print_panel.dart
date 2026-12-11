@@ -3,16 +3,26 @@
 import 'package:flutter/widgets.dart';
 
 import '../../model/catalogue.dart';
-import '../../model/phone_decks.dart' show printExposureFields, printSecondaryAdjustFields;
+import '../../model/phone_decks.dart'
+    show
+        legacyColourFields,
+        legacyExposureFields,
+        legacyViewingFields,
+        printColourFields,
+        printContrastFields,
+        printExposureFields,
+        printToneFields,
+        printViewingFields;
 import '../../model/video.dart' show MovieDocument;
 import '../kit/kit.dart';
+import '../theme/theme.dart';
 import '../workspace/export_dialog.dart';
 import 'controls.dart';
 import 'print_frame_section.dart';
+import 'scan_controls.dart' show ScanButton;
 import 'receiver_bands.dart';
 
 const _matchFilm = 'match-film';
-const _screenCMY = ['screenCyan', 'screenMagenta', 'screenYellow'];
 
 List<Widget> printPanel(InspectorControls c) {
   final editor = c.editor;
@@ -82,65 +92,120 @@ List<Widget> printOutputControls(InspectorControls c) {
   ];
 }
 
-/// The print's or the screen conversion's own controls, with Auto Exposure, Pick Neutral
-/// eyedropper, Meter Region selection, and Reset CMY.
+/// The print's or the screen conversion's own controls, in the order a printer works and the
+/// same on every medium: where to meter, the print's exposure with Auto beside it, its colour with
+/// a grey to balance on, then its contrast, its tone at the ends and how it is viewed.
 List<Widget> printAdjustControls(InspectorControls c) {
-  final printMedium = Catalogue.profileMedium(c.edit, c.stock);
-  final cmyChanged = _screenCMY.any((f) => (c.profile[f] as num? ?? 0) != 0);
   final timing = c.editor.printTiming;
-  final showActions = !c.fixedSettings &&
-      (timing.canAutoExpose || timing.canPickBalance || timing.canSelectMeterRegion);
-  final hasMeterRegion = timing.meterRegion != null;
+  final tools = !c.fixedSettings;
+  final subjectArea = timing.meterRegion != null || timing.selectingMeterRegion;
+  final auto = InlineButton(
+    'Auto',
+    tooltip: subjectArea
+        ? 'Set Print Exposure from the subject area, as a meter would. Camera exposure stays.'
+        : 'Set Print Exposure for this photograph, as a meter would. Camera exposure stays.',
+    onPressed: timing.busy ? null : timing.autoExpose,
+  );
+  final printExposureShown =
+      c.catalogue.profileFields(printExposureFields, c.edit, c.stock).isNotEmpty;
+  final printColourShown = c.catalogue.profileFields(printColourFields, c.edit, c.stock).isNotEmpty;
+  // An older edit's controls that the print's own took over stay in view until they are back at
+  // rest, and while they are being dragged there.
+  bool atRest(String field) {
+    final value = c.profile[field];
+    return value == null || value == Catalogue.profileDefault(c.catalogue.control(field));
+  }
+
+  List<String> setOnly(List<String> fields) => [
+        for (final f in fields)
+          if (!atRest(f) || c.editor.active?.history.group == 'profile-$f') f,
+      ];
+  final colourFields = [...printColourFields, ...legacyColourFields];
+  final colourChanged = colourFields.any((f) => !atRest(f));
   return [
-    if (showActions)
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          if (timing.canAutoExpose)
-            PillButton(
-              'Auto Exposure',
-              onPressed: timing.busy ? null : timing.autoExpose,
+    if (tools && timing.canSelectMeterRegion)
+      _labelled(
+        'Metering',
+        _meteringDetail,
+        Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          SegmentedControl<bool>(
+            items: const [(false, 'Whole Frame'), (true, 'Subject Area')],
+            selected: subjectArea,
+            onChanged: (area) {
+              if (timing.busy || area == subjectArea) return;
+              area ? timing.toggleMeterRegion() : timing.clearMeterRegion();
+            },
+          ),
+          if (subjectArea)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Row(children: [
+                Expanded(child: Note(timing.meterRegionSummary)),
+                ScanButton(
+                  timing.selectingMeterRegion ? 'Done' : 'Adjust',
+                  quiet: !timing.selectingMeterRegion,
+                  onPressed: timing.busy ? null : timing.toggleMeterRegion,
+                ),
+              ]),
             ),
-          if (timing.canPickBalance)
-            PillButton(
-              timing.pickingBalance ? 'Cancel Pick' : 'Pick Neutral',
-              variant: timing.pickingBalance ? ButtonVariant.accent : ButtonVariant.secondary,
-              onPressed: timing.busy ? null : timing.togglePicking,
-            ),
-          if (timing.canSelectMeterRegion)
-            PillButton(
-              timing.selectingMeterRegion
-                  ? 'Done Metering'
-                  : (hasMeterRegion ? 'Adjust Meter Region' : 'Select Meter Region'),
-              variant: timing.selectingMeterRegion ? ButtonVariant.accent : ButtonVariant.secondary,
-              onPressed: timing.busy ? null : timing.toggleMeterRegion,
-            ),
-          if (timing.canSelectMeterRegion && hasMeterRegion)
-            PillButton(
-              'Full Frame',
-              onPressed: timing.busy ? null : timing.clearMeterRegion,
-            ),
-        ],
+        ]),
       ),
-    if (!c.fixedSettings && timing.canSelectMeterRegion && hasMeterRegion)
-      InfoRow('Metering', timing.meterRegionSummary),
-    ...c.profileControls(printExposureFields),
-    ...c.profileControls(printSecondaryAdjustFields),
-    if (!c.fixedSettings && printMedium?['screenCMY'] == true)
-      Align(
-        alignment: Alignment.centerLeft,
-        child: PillButton(
-          'Reset CMY',
-          onPressed: cmyChanged
+    // Exposure.
+    ...c.profileControls(printExposureFields,
+        accessories: {if (tools && timing.canAutoExpose) 'printExposure': auto}),
+    // A film without Print Exposure still times its print: Auto on its own line.
+    if (tools && timing.canAutoExpose && !printExposureShown)
+      Align(alignment: Alignment.centerLeft, child: auto),
+    ...c.profileControls(setOnly(legacyExposureFields)),
+    // Colour: a grey to balance on, then the print's own colour in CC on every medium.
+    if (tools && (timing.canPickBalance || printColourShown))
+      _labelled(
+        'Print Colour',
+        _colourDetail,
+        ScanButton(
+          'Balance on Grey',
+          icon: 'eyedropper',
+          selected: timing.pickingBalance,
+          onPressed: timing.busy || !timing.canPickBalance ? null : timing.togglePicking,
+        ),
+        accessory: InlineButton(
+          'Reset',
+          tooltip: 'Print the colour as the medium times it, with no correction.',
+          onPressed: colourChanged
               ? () => c.editor.change({
-                    'profile': Map.of(c.profile)..removeWhere((k, _) => _screenCMY.contains(k)),
+                    'profile': Map.of(c.profile)..removeWhere((k, _) => colourFields.contains(k)),
                   })
               : null,
         ),
       ),
+    ...c.profileControls(printColourFields),
+    ...c.profileControls(setOnly(legacyColourFields)),
+    // Contrast, tone at the ends, and how the print is viewed, each in turn (a group's own
+    // controls come in the catalogue's order).
+    ...c.profileControls(printContrastFields),
+    ...c.profileControls(printToneFields),
+    ...c.profileControls(printViewingFields),
+    ...c.profileControls(setOnly(legacyViewingFields)),
   ];
 }
+
+const _meteringDetail = 'What Auto reads, and what the Vogel engine times the print on: the whole '
+    'frame, or an area you drag over the subject, as a spot or area meter would.';
+const _colourDetail = 'The print\'s colour in CC filter units, the same on every medium: ten is '
+    'what a CC10 filter does to the printing light. Balance on Grey sets it: click something that '
+    'should print neutral, a grey card, a white wall, concrete.';
+
+/// A control under its name and help, as a slider's row has them, with an action at the end of
+/// the name's line.
+Widget _labelled(String label, String detail, Widget control, {Widget? accessory}) =>
+    Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (accessory == null)
+        FieldLabel(label, detail: detail)
+      else
+        Row(children: [Expanded(child: FieldLabel(label, detail: detail)), accessory]),
+      const SizedBox(height: Metrics.labelGap),
+      control,
+    ]);
 
 /// The enlarger's lamp, for a medium printed under one.
 Section? lampSection(InspectorControls c) =>
@@ -153,6 +218,7 @@ Section? lampSection(InspectorControls c) =>
               'enlarger',
               'printerEnabled',
               'printerLamp',
+              'printerExposure',
               'printerMagenta',
               'printerYellow',
               'printerPreflash',

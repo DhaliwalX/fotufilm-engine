@@ -142,6 +142,54 @@ class _QuietButtonState extends State<QuietButton> with PointerTint {
   }
 }
 
+/// A small text action in the accent colour, on the line of the control it acts on: Auto beside
+/// Print Exposure, as a camera's or a raw developer's Auto sits beside its exposure.
+class InlineButton extends StatefulWidget {
+  const InlineButton(this.label, {super.key, this.onPressed, this.tooltip});
+  final String label;
+  final String? tooltip;
+  final VoidCallback? onPressed;
+
+  @override
+  State<InlineButton> createState() => _InlineButtonState();
+}
+
+class _InlineButtonState extends State<InlineButton> with PointerTint {
+  @override
+  Widget build(BuildContext context) {
+    final palette = Palette.of(context);
+    final enabled = widget.onPressed != null;
+    return HoverTip(
+      message: widget.tooltip,
+      child: tinted(
+        onTap: widget.onPressed,
+        label: widget.label,
+        radius: 5,
+        child: Container(
+          height: 20,
+          padding: const EdgeInsets.symmetric(horizontal: 7),
+          decoration: BoxDecoration(
+            color: pressed && enabled
+                ? palette.pressed
+                : hovered && enabled
+                    ? palette.hover
+                    : null,
+            borderRadius: BorderRadius.circular(5),
+          ),
+          child: Center(
+            widthFactor: 1,
+            child: Text(widget.label,
+                style: editorText(context,
+                    size: TextSizes.label,
+                    weight: FontWeight.w600,
+                    color: enabled ? palette.accent : palette.text.withValues(alpha: .35))),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 enum ButtonVariant { secondary, accent, negative }
 
 /// A filled pill: secondary grey, the accent blue, or the negative red.

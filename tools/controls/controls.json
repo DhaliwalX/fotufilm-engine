@@ -5447,6 +5447,141 @@
     },
     {
       "availability" : "printStage",
+      "binding" : "printColourCC(0)",
+      "commandLineFlag" : "--print-cyan",
+      "commandLineGeneric" : true,
+      "commandLineHelp" : "Print colour cyan/red on any colour print, -30...30 CC (default: 0); positive prints more cyan",
+      "commandLinePlaceholder" : "<cc>",
+      "detail" : "Print more cyan or more red, in CC filter units.",
+      "documentation" : "The print's own cyan/red, in CC (colour-compensating) filter units, on every medium a colour print is timed on: positive prints more cyan, negative more red. Ten CC is the printing light a CC10 filter makes, 0.10 log exposure of that colour's record; on Digital Reference and Lab Scan 30 is a full step of the conversion's own correction, on a release print a point is 2.5, and an enlarged paper takes it on the Simulated Printer's dichroic filters, switching the printer on. Balance on Grey sets it.",
+      "drives" : [
+
+      ],
+      "field" : "printCyan",
+      "group" : "print",
+      "kind" : "slider",
+      "omitted" : {
+        "android" : "The Android photo editor does not yet carry the print's own colour; it keeps the screen conversion's colour controls.",
+        "finalcut" : "The plugin bridge does not yet expose the print's own colour; the screen conversion's Cyan, Magenta and Yellow colour the print there.",
+        "resolve" : "The plugin bridge does not yet expose the print's own colour; the screen conversion's Cyan, Magenta and Yellow and the printer lights colour the print there."
+      },
+      "persistedKey" : "printCyan",
+      "scale" : {
+        "admittedMax" : 30,
+        "admittedMin" : -30,
+        "max" : 30,
+        "min" : -30,
+        "neutral" : 0,
+        "stops" : [
+
+        ],
+        "unit" : "colourCompensating"
+      },
+      "scope" : "edit",
+      "section" : "printPaper",
+      "storedEncoding" : "same",
+      "storedNeutral" : 0,
+      "surfaces" : [
+        "app",
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "title" : "Cyan / Red",
+      "webTransform" : "profile"
+    },
+    {
+      "availability" : "printStage",
+      "binding" : "printColourCC(1)",
+      "commandLineFlag" : "--print-magenta",
+      "commandLineGeneric" : true,
+      "commandLineHelp" : "Print colour magenta/green on any colour print, -30...30 CC (default: 0); positive prints more magenta",
+      "commandLinePlaceholder" : "<cc>",
+      "detail" : "Print more magenta or more green, in CC filter units.",
+      "documentation" : "The print's own magenta/green, in CC (colour-compensating) filter units, on every medium a colour print is timed on: positive prints more magenta, negative more green. Ten CC is the printing light a CC10 filter makes, 0.10 log exposure of that colour's record; on Digital Reference and Lab Scan 30 is a full step of the conversion's own correction, on a release print a point is 2.5, and an enlarged paper takes it on the Simulated Printer's dichroic filters, switching the printer on. Balance on Grey sets it.",
+      "drives" : [
+
+      ],
+      "field" : "printMagenta",
+      "group" : "print",
+      "kind" : "slider",
+      "omitted" : {
+        "android" : "The Android photo editor does not yet carry the print's own colour; it keeps the screen conversion's colour controls.",
+        "finalcut" : "The plugin bridge does not yet expose the print's own colour; the screen conversion's Cyan, Magenta and Yellow colour the print there.",
+        "resolve" : "The plugin bridge does not yet expose the print's own colour; the screen conversion's Cyan, Magenta and Yellow and the printer lights colour the print there."
+      },
+      "persistedKey" : "printMagenta",
+      "scale" : {
+        "admittedMax" : 30,
+        "admittedMin" : -30,
+        "max" : 30,
+        "min" : -30,
+        "neutral" : 0,
+        "stops" : [
+
+        ],
+        "unit" : "colourCompensating"
+      },
+      "scope" : "edit",
+      "section" : "printPaper",
+      "storedEncoding" : "same",
+      "storedNeutral" : 0,
+      "surfaces" : [
+        "app",
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "title" : "Magenta / Green",
+      "webTransform" : "profile"
+    },
+    {
+      "availability" : "printStage",
+      "binding" : "printColourCC(2)",
+      "commandLineFlag" : "--print-yellow",
+      "commandLineGeneric" : true,
+      "commandLineHelp" : "Print colour yellow/blue on any colour print, -30...30 CC (default: 0); positive prints more yellow",
+      "commandLinePlaceholder" : "<cc>",
+      "detail" : "Print more yellow or more blue, in CC filter units.",
+      "documentation" : "The print's own yellow/blue, in CC (colour-compensating) filter units, on every medium a colour print is timed on: positive prints more yellow, negative more blue. Ten CC is the printing light a CC10 filter makes, 0.10 log exposure of that colour's record; on Digital Reference and Lab Scan 30 is a full step of the conversion's own correction, on a release print a point is 2.5, and an enlarged paper takes it on the Simulated Printer's dichroic filters, switching the printer on. Balance on Grey sets it.",
+      "drives" : [
+
+      ],
+      "field" : "printYellow",
+      "group" : "print",
+      "kind" : "slider",
+      "omitted" : {
+        "android" : "The Android photo editor does not yet carry the print's own colour; it keeps the screen conversion's colour controls.",
+        "finalcut" : "The plugin bridge does not yet expose the print's own colour; the screen conversion's Cyan, Magenta and Yellow colour the print there.",
+        "resolve" : "The plugin bridge does not yet expose the print's own colour; the screen conversion's Cyan, Magenta and Yellow and the printer lights colour the print there."
+      },
+      "persistedKey" : "printYellow",
+      "scale" : {
+        "admittedMax" : 30,
+        "admittedMin" : -30,
+        "max" : 30,
+        "min" : -30,
+        "neutral" : 0,
+        "stops" : [
+
+        ],
+        "unit" : "colourCompensating"
+      },
+      "scope" : "edit",
+      "section" : "printPaper",
+      "storedEncoding" : "same",
+      "storedNeutral" : 0,
+      "surfaces" : [
+        "app",
+        "desktop",
+        "web",
+        "cli"
+      ],
+      "title" : "Yellow / Blue",
+      "webTransform" : "profile"
+    },
+    {
+      "availability" : "printStage",
       "binding" : "printViewingKelvin",
       "commandLineFlag" : "--print-light",
       "commandLineGeneric" : false,
@@ -6352,7 +6487,7 @@
         "web",
         "cli"
       ],
-      "title" : "Cyan / Red",
+      "title" : "Scan Cyan / Red",
       "webTransform" : "profile"
     },
     {
@@ -6422,7 +6557,7 @@
         "web",
         "cli"
       ],
-      "title" : "Magenta / Green",
+      "title" : "Scan Magenta / Green",
       "webTransform" : "profile"
     },
     {
@@ -6492,7 +6627,7 @@
         "web",
         "cli"
       ],
-      "title" : "Yellow / Blue",
+      "title" : "Scan Yellow / Blue",
       "webTransform" : "profile"
     },
     {

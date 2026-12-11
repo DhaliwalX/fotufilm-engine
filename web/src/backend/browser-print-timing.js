@@ -126,6 +126,9 @@ export function extractProfile(result) {
   const profile = {};
   for (const key of [
     "printExposure",
+    "printCyan",
+    "printMagenta",
+    "printYellow",
     "screenExposure",
     "screenCyan",
     "screenMagenta",

@@ -3,8 +3,10 @@ import Foundation
 import FotufilmCore
 #endif
 
-/// Neutral-patch print colour balance for the browser's WASI settings worker (`kind: "print-balance"`).
-/// Only the sampled linear Display P3 RGB triplet enters the worker, never photograph pixels.
+/// Neutral-patch print colour balance for the browser's WASI settings worker (`kind: "print-balance"`),
+/// answered as the print's own colour (`printCyan`, `printMagenta`, `printYellow`, in CC), whatever
+/// makes the print's colour. Only the sampled linear Display P3 RGB triplet enters the worker,
+/// never photograph pixels.
 public struct WebPrintBalanceRequest: Decodable {
     public var stock: FilmStockDefinition
     public var width: Int?
@@ -34,40 +36,18 @@ public struct WebPrintBalanceRequest: Decodable {
     public var sampledRGB: [Float]
 
     public struct Result: Codable, Equatable {
-        public var screenCyan: Double?
-        public var screenMagenta: Double?
-        public var screenYellow: Double?
-        public var printerEnabled: Bool?
-        public var printerLamp: Double?
-        public var printerExposure: Double?
-        public var printerMagenta: Double?
-        public var printerYellow: Double?
-        public var printerRed: Double?
-        public var printerGreen: Double?
-        public var printerBlue: Double?
+        /// Print Colour to set, in CC as the print looks; positive prints more cyan, magenta,
+        /// yellow.
+        public var printCyan: Double
+        public var printMagenta: Double
+        public var printYellow: Double
         public var limited: Bool
 
-        public init(from solution: PrintTiming.ColourSolution) {
-            func clamped(_ v: Float, _ range: ClosedRange<Double>) -> Double {
-                min(max(Double(v), range.lowerBound), range.upperBound)
-            }
-            if let cmy = solution.screenCMY {
-                self.screenCyan = clamped(cmy.x, -1...1)
-                self.screenMagenta = clamped(cmy.y, -1...1)
-                self.screenYellow = clamped(cmy.z, -1...1)
-            }
-            if let printer = solution.printer {
-                self.printerEnabled = true
-                self.printerLamp = clamped(printer.lampKelvin, 2800...3600)
-                self.printerExposure = clamped(printer.exposureEV, -6...6)
-                self.printerMagenta = clamped(printer.magenta, 0...1.2)
-                self.printerYellow = clamped(printer.yellow, 0...1.2)
-            }
-            if let lights = solution.printerLights {
-                self.printerRed = clamped(lights.red, 1...50)
-                self.printerGreen = clamped(lights.green, 1...50)
-                self.printerBlue = clamped(lights.blue, 1...50)
-            }
+        public init(from solution: PrintTiming.PrintColourSolution) {
+            let cc = PrintColour.held(solution.cc)
+            self.printCyan = Double(cc.x)
+            self.printMagenta = Double(cc.y)
+            self.printYellow = Double(cc.z)
             self.limited = solution.limited
         }
     }
@@ -108,13 +88,10 @@ public struct WebPrintBalanceRequest: Decodable {
             }
         }
         do {
-            let raw = try PrintTiming.balanceNeutral(
+            let solution = try PrintTiming.balancePrintColour(
                 sampledRGB: SIMD3(sampledRGB[0], sampledRGB[1], sampledRGB[2]),
-                stock: cfg.stock, options: cfg.printedOptions)
-            let solution = cfg.isScanned
-                ? PrintTiming.mapScannedColourSolution(raw, editOptions: cfg.editOptions,
-                                                       printedOptions: cfg.printedOptions)
-                : raw
+                stock: cfg.stock, printed: cfg.printedOptions,
+                edit: cfg.isScanned ? cfg.editOptions : nil)
             return try JSONEncoder().encode(Result(from: solution))
         } catch {
             throw WebProfileRequest.Failure(description: error.localizedDescription)

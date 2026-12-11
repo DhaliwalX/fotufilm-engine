@@ -31,6 +31,7 @@ SYMBOLS = {
     'refresh': 'refresh', 'star': 'star', 'starFilled': 'star_fill1',
     'edited': 'edit', 'copySettings': 'content_copy', 'pasteSettings': 'content_paste',
     'presets': 'bookmarks', 'delete': 'delete', 'locate': 'my_location',
+    'eyedropper': 'colorize',
 }
 ROOT = Path(__file__).resolve().parents[1]
 

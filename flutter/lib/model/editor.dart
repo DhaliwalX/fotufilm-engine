@@ -638,8 +638,8 @@ class EditorModel extends ChangeNotifier implements RenderHost {
       profile.remove(field);
     } else {
       profile[field] = value;
-      // Moving top-level Paper Exposure activates the simulated enlarger so the slider responds
-      // immediately without opening the folded Lamp section (matching Auto Exposure).
+      // Moving Paper Exposure turns the simulated printer on, so the slider responds without
+      // first flipping Simulated Printer above it.
       if (field == 'printerExposure' && profile['printerEnabled'] != true) {
         profile['printerEnabled'] = true;
       }

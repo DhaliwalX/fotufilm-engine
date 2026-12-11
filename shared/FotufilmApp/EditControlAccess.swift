@@ -131,6 +131,9 @@ extension EditorControlField {
             return .bespoke { $0.digitalReference != EditState.defaultDigitalReference }
         case .screenGrade: return .number(\.screenGrade)
         case .printExposure: return .number(\.printExposure)
+        case .printCyan: return .number(\.printCyan)
+        case .printMagenta: return .number(\.printMagenta)
+        case .printYellow: return .number(\.printYellow)
         case .screenExposure: return .number(\.screenExposure)
         case .screenCyan: return .number(\.screenCyan)
         case .screenMagenta: return .number(\.screenMagenta)

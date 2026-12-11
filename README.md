@@ -101,12 +101,14 @@ and add `--screen-grade 3` or `--screen-exposure -0.5` to it.
 For print-stage timing without altering camera/film exposure (`--ev`), **Print Exposure** in
 the Print panel (CLI `--print-exposure`) prints lighter or darker on Digital Reference, Lab Scan,
 optical enlarger papers, or cinema release prints alike, in stops (−6 to 6, positive lighter).
-**Auto Exposure** (CLI `--auto-print-exposure`) sets it for the photograph, metering a scanned
-negative inside its selected picture area, and **Pick Neutral**
-(CLI `--balance-print <x,y>`) to eyedropper-balance a neutral grey or white patch on the print
-(green-anchored Cyan/Yellow on Digital Reference and Lab Scan, dichroic Magenta/Yellow with
-exposure compensation on optical enlargers, and green-anchored Red/Blue printer lights on cinema
-release prints).
+**Auto** beside it (CLI `--auto-print-exposure`) sets it for the photograph, metering a scanned
+negative inside its selected picture area (or, on the Vogel engine, the **Metering** Subject
+Area). **Print Colour** (CLI `--print-cyan`, `--print-magenta`, `--print-yellow`) is the print's
+own cyan/red, magenta/green and yellow/blue on every colour medium, in CC filter units (−30 to 30,
+ten being what a CC10 filter does to the printing light), carried onto the screen conversion's
+correction, an enlarger's dichroic filters or a release printer's lights. **Balance on Grey**
+(CLI `--balance-print <x,y>`) is an eyedropper: click a neutral grey or white patch on the print
+and Print Colour is set so it prints neutral, green held.
 The Mac editor saves the choice with each photograph. Auto Levels measures each frame;
 for consistent exposure across a video or a batch, use one of the fixed modes. Engine
 hosts can supply a temporally smoothed `sceneHighlightStops` measurement for video.

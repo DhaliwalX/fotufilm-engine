@@ -1,7 +1,7 @@
 // Print-stage colour balance eyedropper and one-shot print auto-exposure.
-// Auto Exposure sets the print's own exposure (Print Exposure), whatever times the print, and
+// Auto (beside Print Exposure) sets the print's own exposure, whatever times the print, and
 // meters a scanned negative on its picture alone: its picked picture area, or the frame as
-// cropped. Pick Neutral acts on the medium's colour controls (Screen CMY, enlarger M / Y, or
+// cropped. Balance on Grey acts on the medium's colour controls (Screen CMY, enlarger M / Y, or
 // cinema Printer Lights). Camera/film exposure is left untouched.
 import 'dart:async';
 import 'dart:ui' show Offset, Rect;
@@ -32,12 +32,12 @@ class PrintTimingTool {
 
   String? get status {
     if (_busyMessage != null) return _busyMessage;
-    if (pickingBalance) return 'Click something grey or white on the print';
+    if (pickingBalance) return 'Click something that should print grey or white';
     if (selectingMeterRegion) {
       final r = meterRegion;
-      if (r == null) return 'Drag over subject to meter exposure';
+      if (r == null) return 'Drag over your subject to meter it';
       final pct = (r.width * r.height * 100).round().clamp(1, 100);
-      return 'Meter region ($pct% of frame) · Drag to adjust · Return when done';
+      return 'Metering $pct% of the frame · Drag to adjust · Return when done';
     }
     return _notice;
   }
@@ -112,11 +112,12 @@ class PrintTimingTool {
     return Rect.fromLTWH(cx, cy, cw, ch);
   }
 
+  /// What the Metering control reads out under Subject Area.
   String get meterRegionSummary {
     final r = meterRegion;
-    if (r == null) return 'Full frame';
+    if (r == null) return selectingMeterRegion ? 'Drag over your subject' : 'Whole frame';
     final pct = (r.width * r.height * 100).round().clamp(1, 100);
-    return 'Region ($pct% of frame)';
+    return 'Metering $pct% of the frame';
   }
 
   void _followShown() {
