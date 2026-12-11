@@ -68,20 +68,42 @@ public enum PrintTiming {
         public var screenExposureEV: Float?
         public var printer: PrinterProfile?
         public var printerLights: PrinterLights?
+        /// An enlarged paper's exposure without a simulated printer
+        /// (`FotufilmEngine.Options.paperExposureEV`).
+        public var paperExposureEV: Float?
         /// True when the solved exposure reached the control's range limit.
         public var limited: Bool
 
         public init(screenExposureEV: Float? = nil, printer: PrinterProfile? = nil,
-                    printerLights: PrinterLights? = nil, limited: Bool = false) {
+                    printerLights: PrinterLights? = nil, paperExposureEV: Float? = nil,
+                    limited: Bool = false) {
             self.screenExposureEV = screenExposureEV
             self.printer = printer
             self.printerLights = printerLights
+            self.paperExposureEV = paperExposureEV
+            self.limited = limited
+        }
+    }
+
+    /// Print-stage auto-exposure as the print's own exposure
+    /// (`FotufilmEngine.Options.printExposureEV`), the one control every timed medium shares.
+    public struct PrintExposureSolution: Equatable, Sendable {
+        /// The print exposure to set, in stops; positive prints lighter.
+        public var stops: Float
+        /// True when the print wanted more than the control's range holds.
+        public var limited: Bool
+
+        public init(stops: Float, limited: Bool = false) {
+            self.stops = stops
             self.limited = limited
         }
     }
 
     /// Standard editor range for `screenExposureEV` (stops).
     public static let screenExposureRange: ClosedRange<Float> = -3...3
+    /// What the engine holds `screenExposureEV` to, which auto-exposure solves over: the
+    /// editor's own range with the print's exposure on top.
+    private static let screenExposureSolveRange: ClosedRange<Float> = -6...6
     /// Standard CMY range for `screenCMY`.
     public static let screenCMYRange: ClosedRange<Float> = -1...1
     /// Digital Reference CMY scale: one unit is 0.30 log10 receiver-exposure units.
@@ -113,6 +135,98 @@ public enum PrintTiming {
             return .printerLights(supportsColourBalance: !stock.isMonochrome)
         }
         return nil
+    }
+
+    // MARK: - The Print's Own Exposure
+
+    /// The print exposure (`FotufilmEngine.Options.printExposureEV`) that makes the print
+    /// `solution` asks for, whatever times it: the stops at which `edit`, made into the print
+    /// by `printed`, has its medium's exposure where the solution put it.
+    ///
+    /// `printed` is the identity for a photograph, whose print exposure the engine carries
+    /// itself, and a scanned negative's `NegativeScanPrint.Reading.printing`. `limited` says the
+    /// solution, or the control's range, stopped short of the print asked for.
+    public static func printExposure(
+        reproducing solution: ExposureSolution,
+        edit: FotufilmEngine.Options,
+        stock: FilmStock,
+        printed: (FotufilmEngine.Options) -> FotufilmEngine.Options = { $0 }
+    ) -> PrintExposureSolution {
+        // The medium's own exposure the solution moved, read off timed options.
+        let read: (FotufilmEngine.Options) -> Float?
+        let wanted: Float
+        if let ev = solution.screenExposureEV {
+            wanted = ev
+            read = { $0.screenExposureEV }
+        } else if let printer = solution.printer {
+            wanted = printer.exposureEV
+            read = { $0.printer?.exposureEV }
+        } else if let ev = solution.paperExposureEV {
+            wanted = ev
+            read = { $0.paperExposureEV }
+        } else if let lights = solution.printerLights {
+            wanted = lights.green
+            read = { $0.printerLights.normalized.green }
+        } else {
+            return PrintExposureSolution(stops: PrintExposure.held(edit.printExposureEV),
+                                         limited: solution.limited)
+        }
+        func exposure(at stops: Float) -> Float? {
+            var candidate = edit
+            candidate.printExposureEV = stops
+            return read(printed(candidate).printTimed(for: stock))
+        }
+        let range = PrintExposure.range
+        guard let low = exposure(at: range.lowerBound), let high = exposure(at: range.upperBound),
+              low.isFinite, high.isFinite, low != high else {
+            return PrintExposureSolution(stops: PrintExposure.held(edit.printExposureEV),
+                                         limited: true)
+        }
+        let rising = high > low
+        if wanted <= min(low, high) + 1e-4 {
+            return PrintExposureSolution(
+                stops: rising ? range.lowerBound : range.upperBound,
+                limited: solution.limited || wanted < min(low, high) - 2e-3)
+        }
+        if wanted >= max(low, high) - 1e-4 {
+            return PrintExposureSolution(
+                stops: rising ? range.upperBound : range.lowerBound,
+                limited: solution.limited || wanted > max(low, high) + 2e-3)
+        }
+        var lo = range.lowerBound, hi = range.upperBound
+        for _ in 0..<28 {
+            let mid = (lo + hi) / 2
+            guard let value = exposure(at: mid) else { break }
+            if (value < wanted) == rising { lo = mid } else { hi = mid }
+        }
+        // To the editors' hundredth of a stop.
+        let stops = ((lo + hi) / 2 * 100).rounded() / 100
+        return PrintExposureSolution(stops: stops, limited: solution.limited)
+    }
+
+    /// One-shot print auto-exposure for a photograph, as its print exposure: `autoExposure`
+    /// on the scene, read back onto the one control. Camera exposure is left alone.
+    public static func autoPrintExposure(
+        scene: AutoAdjustment.SceneStops,
+        stock: FilmStock,
+        options: FotufilmEngine.Options
+    ) throws -> PrintExposureSolution {
+        let solved = try autoExposure(scene: scene, stock: stock, options: options)
+        return printExposure(reproducing: solved, edit: options, stock: stock)
+    }
+
+    /// One-shot print auto-exposure for a scanned negative, as its print exposure.
+    /// `printLuminances` are the regions of the print `printed(edit)` makes, pooled over the
+    /// picture alone: its picked picture area, or the frame as cropped.
+    public static func autoPrintExposure(
+        printLuminances: [Float],
+        stock: FilmStock,
+        edit: FotufilmEngine.Options,
+        printed: (FotufilmEngine.Options) -> FotufilmEngine.Options
+    ) throws -> PrintExposureSolution {
+        let solved = try autoExposure(printLuminances: printLuminances, stock: stock,
+                                      options: printed(edit))
+        return printExposure(reproducing: solved, edit: edit, stock: stock, printed: printed)
     }
 
     // MARK: - Scanned-Negative Solution Mapping
@@ -257,10 +371,32 @@ public enum PrintTiming {
     /// Computes regional Display P3 linear luminances using log-domain spatial pooling on an
     /// aspect-preserving grid up to 64 cells on the long edge (matching `ToneBaseMeasurement`
     /// spatial pooling) from a rendered print RGBA float buffer.
+    ///
+    /// `area` keeps the pooling to the pixels inside four corners of the print, unit points
+    /// from its top left: a scanned negative's picture area on a print that shows more than
+    /// the picture (`PictureAreaFraming`). A region none of it reaches is left out; nil, or an
+    /// area that holds no pixel, pools the whole print.
     public static func regionLuminances(
         rgba: UnsafeBufferPointer<Float>,
         width: Int,
-        height: Int
+        height: Int,
+        within area: [SIMD2<Double>]? = nil
+    ) -> [Float] {
+        if let area, area.count == 4 {
+            let inside = regionLuminances(rgba: rgba, width: width, height: height) { x, y in
+                PictureAreaFraming.contains(
+                    area, SIMD2((Double(x) + 0.5) / Double(width), (Double(y) + 0.5) / Double(height)))
+            }
+            if !inside.isEmpty { return inside }
+        }
+        return regionLuminances(rgba: rgba, width: width, height: height) { _, _ in true }
+    }
+
+    private static func regionLuminances(
+        rgba: UnsafeBufferPointer<Float>,
+        width: Int,
+        height: Int,
+        counts pixel: (_ x: Int, _ y: Int) -> Bool
     ) -> [Float] {
         guard width > 0, height > 0, rgba.count >= width * height * 4 else { return [] }
         let long = max(width, height)
@@ -279,7 +415,7 @@ public enum PrintTiming {
                 let gx = min(cols - 1, x * cols / width)
                 let i = (rowOffset + x) * 4
                 let r = Double(rgba[i]), g = Double(rgba[i + 1]), b = Double(rgba[i + 2])
-                guard r.isFinite, g.isFinite, b.isFinite else { continue }
+                guard r.isFinite, g.isFinite, b.isFinite, pixel(x, y) else { continue }
                 let luma = max(wr * r + wg * g + wb * b, 1e-6)
                 let cell = gridRow + gx
                 logSums[cell] += log2(luma)
@@ -312,6 +448,31 @@ public enum PrintTiming {
         options: FotufilmEngine.Options
     ) throws -> ColourSolution {
         let stock = try resolvedStock(stock, options: options)
+        // The sampled print carries the print's own exposure, so the balance is solved with it
+        // on the medium's exposure, and handed back without it: it is applied again on top.
+        let edit = options
+        let options = edit.printTimed(for: stock)
+        var solution = try balanceNeutralTimed(sampledRGB: sampledRGB, stock: stock,
+                                               options: options)
+        if var printer = solution.printer, let timed = options.printer?.normalized,
+           let own = edit.printer?.normalized {
+            printer.exposureEV -= timed.exposureEV - own.exposureEV
+            solution.printer = printer.normalized
+        }
+        if var lights = solution.printerLights {
+            let timed = options.printerLights.normalized, own = edit.printerLights.normalized
+            for channel in 0..<3 { lights[channel] -= timed[channel] - own[channel] }
+            solution.printerLights = lights.normalized
+        }
+        return solution
+    }
+
+    /// `balanceNeutral` on options whose print exposure is already on the medium's own.
+    private static func balanceNeutralTimed(
+        sampledRGB: SIMD3<Float>,
+        stock: FilmStock,
+        options: FotufilmEngine.Options
+    ) throws -> ColourSolution {
         let paper = options.paper(for: stock)
         guard let target = target(for: stock, paper: paper) else {
             throw Error.unsupportedMedium
@@ -823,6 +984,7 @@ public enum PrintTiming {
         options: FotufilmEngine.Options
     ) throws -> ExposureSolution {
         let stock = try resolvedStock(stock, options: options)
+        let options = options.printTimed(for: stock)
         let paper = options.paper(for: stock)
         guard let target = target(for: stock, paper: paper) else {
             throw Error.unsupportedMedium
@@ -936,6 +1098,7 @@ public enum PrintTiming {
         options: FotufilmEngine.Options
     ) throws -> ExposureSolution {
         let stock = try resolvedStock(stock, options: options)
+        let options = options.printTimed(for: stock)
         let paper = options.paper(for: stock)
         guard let target = target(for: stock, paper: paper) else {
             throw Error.unsupportedMedium
@@ -1023,9 +1186,13 @@ public enum PrintTiming {
         referenceOptions.sceneToneStops = nil
         referenceOptions.sceneChannelMedians = nil
         if case .enlarger = target {
-            var refPrinter = (referenceSourceOptions.printer ?? .simulatedTungsten).normalized
-            refPrinter.exposureEV = 0
-            referenceOptions.printer = refPrinter
+            // A simulated printer's exposure, or without one the paper's own.
+            if var refPrinter = referenceSourceOptions.printer?.normalized {
+                refPrinter.exposureEV = 0
+                referenceOptions.printer = refPrinter
+            } else {
+                referenceOptions.paperExposureEV = 0
+            }
         } else if case .printerLights = target {
             // Preserve the user's colour balance offsets while anchoring green at centre 25.
             let p = referenceSourceOptions.printerLights.normalized
@@ -1059,10 +1226,7 @@ public enum PrintTiming {
 
         // Hoist the candidate forward model once so bisection performs zero 33^3 table rebuilds
         // and zero cache evictions across all four media.
-        var solveOptions = meteredOptions
-        if case .enlarger = target {
-            solveOptions.printer = (meteredOptions.printer ?? .simulatedTungsten).normalized
-        }
+        let solveOptions = meteredOptions
         let solveModel = NeutralPrintModel(stock: stock, paper: paper, options: solveOptions)
 
         // Evaluate reference target luminance: on cinema printer lights, reuse `solveModel`'s
@@ -1145,13 +1309,19 @@ public enum PrintTiming {
 
         switch target {
         case .digitalReference, .labScan:
-            let (ev, limited) = bisectControl(range: screenExposureRange) { val in
+            let (ev, limited) = bisectControl(range: screenExposureSolveRange) { val in
                 model.luminance(filmStop: anchorStop, screenExposureEV: val)
             }
             return ExposureSolution(screenExposureEV: ev, limited: limited)
 
         case .enlarger:
-            let base = (options.printer ?? .simulatedTungsten).normalized
+            guard let base = options.printer?.normalized else {
+                // No simulated printer: the calibrated setup's own exposure.
+                let (ev, limited) = bisectControl(range: PrinterProfile.exposureRange) { val in
+                    model.luminance(filmStop: anchorStop, paperExposureEV: val)
+                }
+                return ExposureSolution(paperExposureEV: ev, limited: limited)
+            }
             let (ev, limited) = bisectControl(range: PrinterProfile.exposureRange) { val in
                 var p = base
                 p.exposureEV = val
@@ -1416,7 +1586,8 @@ public enum PrintTiming {
             filmStop: Float,
             screenExposureEV: Float? = nil,
             printer: PrinterProfile? = nil,
-            printerLights: PrinterLights? = nil
+            printerLights: PrinterLights? = nil,
+            paperExposureEV: Float? = nil
         ) -> Float {
             let lumaWeights = ColorScience.displayP3LuminanceWeights
             func luma(_ rgb: SIMD3<Float>) -> Float {
@@ -1558,8 +1729,12 @@ public enum PrintTiming {
                     log10(max(sampleEnergy.z, 1e-12) / max(midEnergy.z, 1e-12))) + castOffset
 
                 var xMids = baseMids
-                if let activePrinter, activePrinter.exposureEV != 0 {
-                    let shift = paper.exposureDirection * activePrinter.exposureEV * perStop
+                // A simulated printer's exposure, or without one the paper's own, as
+                // `FilmEngine` shifts the same mid-points.
+                let paperExposure = activePrinter?.exposureEV ?? paperExposureEV
+                    ?? options.resolvedPaperExposureEV(stock: stock, paper: paper)
+                if paperExposure != 0 {
+                    let shift = paper.exposureDirection * paperExposure * perStop
                     xMids = xMids.map { $0 + shift }
                 }
                 let act = SIMD3<Float>((0..<3).map { c in

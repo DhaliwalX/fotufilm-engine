@@ -1680,6 +1680,34 @@ public enum EditorControlCatalogue {
                                          generic: false),
             documentation: "Selects the print paper, projection print, scan, display reference or the negative itself."),
         EditorControl(
+            .printExposure, title: "Print Exposure",
+            detail: "Print lighter or darker on any output medium, measured in stops.",
+            section: .printPaper,
+            kind: .slider(EditorControlScale(printExposureRange, neutral: 0, unit: .stops)),
+            availability: .printStage,
+            binding: .printExposureStops,
+            surfaces: [.app, .desktop, .android, .cli, .web],
+            omitted: [
+                .resolve: "The plugin bridge does not yet expose the print's own exposure; "
+                    + "Scan Exposure and the printer lights time the print there.",
+                .finalcut: "The plugin bridge does not yet expose the print's own exposure; "
+                    + "Scan Exposure and the printer lights time the print there.",
+            ],
+            web: .profile,
+            commandLine: CommandLineFlag("--print-exposure", placeholder: "<ev>",
+                                         help: "Print exposure on any timed output medium, -6...6 stops "
+                                             + "(default: 0); positive prints lighter. Camera exposure "
+                                             + "(--ev) is untouched"),
+            documentation: "The print's own exposure, one control on every medium a print is timed on: "
+                + "positive prints lighter. On paper and a release print a stop moves what mid-grey "
+                + "prints at by about a stop; on Digital Reference and Lab Scan it is a stop of the "
+                + "conversion's exposure, as Scan Exposure is. An enlarged paper takes it as printing "
+                + "light, less to print a negative lighter, with or without the Simulated Printer; a "
+                + "cinema release print as all three printer lights alike. It adds to that "
+                + "medium's own exposure control and leaves camera Exposure, and so the negative, as "
+                + "they are. Auto Exposure sets it. A viewed negative, Cineon Log, Telecine and "
+                + "instant prints are not timed and ignore it."),
+        EditorControl(
             .printLight, title: "Viewing Illuminant",
             detail: "Choose the light used to view the print.",
             section: .printPaper, kind: .menu(.dynamic(.viewingLights)), availability: .printStage,
@@ -2227,6 +2255,8 @@ public enum EditorControlCatalogue {
 
     private static let screenCurveOmission =
         "The Android photo editor does not yet carry the screen conversion's grade and exposure."
+    private static let printExposureRange =
+        Double(PrintExposure.range.lowerBound)...Double(PrintExposure.range.upperBound)
     private static let printerLightRange =
         Double(PrinterLights.range.lowerBound)...Double(PrinterLights.range.upperBound)
     private static let printerLightCentre = Double(PrinterLights.centre)
@@ -2588,6 +2618,9 @@ public extension EngineOptionCoverage {
         "unexposedEdge": .derived(
             "set by the host on the piece of film larger than the aperture it develops for Emulsion Border"),
         "sceneHeadroom": .derived("the range the source declares above diffuse white"),
+        "paperExposureEV": .derived(
+            "an enlarged paper's exposure without a simulated printer, which Print Exposure "
+            + "comes to there (Options.printTimed)"),
         "printFinish": .derived(
             "a scanned negative's light controls, carried onto its print by NegativeScanPrint.printing"),
         "scanReading": .derived(

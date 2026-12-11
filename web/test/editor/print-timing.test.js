@@ -143,4 +143,9 @@ test("extractProfile preserves solved print timing fields, printerLamp, and limi
     profile: { screenCyan: -0.22, screenMagenta: 0, screenYellow: 0.35, printerLamp: 3200 },
     limited: true,
   });
+  // Auto Exposure answers the print's own exposure, whatever times the print.
+  assert.deepEqual(extractProfile({ printExposure: 1.25, limited: false }), {
+    profile: { printExposure: 1.25 },
+    limited: false,
+  });
 });

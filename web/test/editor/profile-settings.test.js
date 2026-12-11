@@ -88,16 +88,24 @@ test("retained controls follow the selected stock and medium without losing save
       negativeViewing: "scanner",
       screenGrade: 3,
       screenExposure: 1,
+      printExposure: 0.5,
       printLight: "tungsten",
     },
   };
   assert.deepEqual(profileRequestControls(edit, stock), {
     push: 0,
     shutter: "off",
+    printExposure: 0.5,
     screenGrade: 3,
     screenExposure: 1,
   });
   const paper = profileRequestControls({ ...edit, medium: "paper" }, stock);
+  // The print's own exposure goes wherever a print is timed, not to a viewed negative.
+  assert.equal(paper.printExposure, 0.5);
+  assert.equal(
+    profileRequestControls({ ...edit, medium: "negative" }, stock).printExposure,
+    undefined,
+  );
   assert.equal(paper.printerEnabled, true);
   assert.equal(paper.printerExposure, 1);
   assert.equal(paper.printLight, "tungsten");

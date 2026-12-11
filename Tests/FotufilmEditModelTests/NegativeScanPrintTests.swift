@@ -87,4 +87,27 @@ final class NegativeScanPrintTests: XCTestCase {
         XCTAssertEqual(options.screenCMY, .zero)
         XCTAssertEqual(options.printFinish.gains, .one)
     }
+
+    /// The print's own exposure joins the scan's on whatever times the print: the medium's own
+    /// exposure, or where Stage 1 print tone times it, the trim on the solved print.
+    func testPrintExposureJoinsTheScansExposureOnThePrintAndOnTheStage1Trim() throws {
+        let stock = try NegativeScanPrint.film("gold200")
+        var screen = edit(.screen, ev: 0.5)
+        screen.printExposureEV = 0.75
+        let timed = NegativeScanPrint.printing(screen, stock: stock, highlightStops: 1)
+        XCTAssertEqual(timed.screenExposureEV, 1.25, accuracy: 1e-6)
+        XCTAssertEqual(timed.printExposureEV, 0, "carried, not carried again")
+        XCTAssertEqual(timed.printUserTrimEV, 0)
+
+        for paper in [PrintPaper.screen, .ektacolorEdge] {
+            var toned = edit(paper, ev: 0.5)
+            toned.printExposureEV = 0.75
+            toned.printToneMode = .global
+            let trimmed = NegativeScanPrint.printing(toned, stock: stock, highlightStops: 1)
+            XCTAssertEqual(trimmed.printUserTrimEV, 1.25, accuracy: 1e-6, paper.rawValue)
+            XCTAssertEqual(trimmed.printExposureEV, 0, paper.rawValue)
+            XCTAssertEqual(trimmed.screenExposureEV, 0, paper.rawValue)
+            XCTAssertEqual(trimmed.printer?.exposureEV ?? 0, 0, paper.rawValue)
+        }
+    }
 }

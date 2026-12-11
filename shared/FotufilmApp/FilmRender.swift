@@ -1848,8 +1848,11 @@ enum FilmRender {
 
     /// Pools a rendered print `CGImage` into log-averaged linear Display P3 regional luminances
     /// on an aspect-preserving grid up to 64 cells on the long edge (matching `ToneBaseMeasurement`
-    /// spatial pooling) for `PrintTiming.autoExposure(printLuminances:...)`.
-    static func printRegionLuminances(from image: CGImage) -> [Float] {
+    /// spatial pooling) for `PrintTiming.autoExposure(printLuminances:...)`. `area` keeps the
+    /// pooling inside four corners of the print, unit points from its top left: a scanned
+    /// negative's picture area (`EditState.pictureAreaOnPrint`).
+    static func printRegionLuminances(from image: CGImage,
+                                      within area: [SIMD2<Double>]? = nil) -> [Float] {
         guard image.width > 0, image.height > 0,
               let linearP3 = CGColorSpace(name: CGColorSpace.linearDisplayP3) else {
             return []
@@ -1883,18 +1886,22 @@ enum FilmRender {
             floats[i * 4 + 2] = max(floats[i * 4 + 2] / a, 0)
         }
         return floats.withUnsafeBufferPointer {
-            PrintTiming.regionLuminances(rgba: $0, width: w, height: h)
+            PrintTiming.regionLuminances(rgba: $0, width: w, height: h, within: area)
         }
     }
 
-    /// One-shot print-stage auto-exposure for the native Apple editors. Leaves camera/film
-    /// `exposure`, `highlights`, and `shadows` untouched.
+    /// One-shot print-stage auto-exposure for the native Apple editors, as the print's own
+    /// exposure (`EditState.printExposure`). Leaves camera/film `exposure`, `highlights`, and
+    /// `shadows` untouched. A scanned negative is metered inside its picked picture area, where
+    /// `renderedPrint`, the upright print of `state`'s framing, shows it; `photoRect` is where
+    /// the photograph sits in a framed print (`Rendered.photoRect`), nil for the photograph alone.
     static func autoPrintExposure(
         scene: Scene,
         state: EditState,
         cachedRegionStops: [Float]? = nil,
-        renderedPrint: CGImage? = nil
-    ) throws -> (solution: PrintTiming.ExposureSolution, regionStops: [Float]?) {
+        renderedPrint: CGImage? = nil,
+        photoRect: CGRect? = nil
+    ) throws -> (solution: PrintTiming.PrintExposureSolution, regionStops: [Float]?) {
         guard let stock = state.stock else { throw PrintTiming.Error.unsupportedMedium }
         var editOptions = state.options(sensor: scene.sensorFrame)
         editOptions.paper = state.resolvedPaper
@@ -1902,20 +1909,28 @@ enum FilmRender {
             guard let renderedPrint else { throw PrintTiming.Error.emptyScene }
             let scanStock = try NegativeScanPrint.film(stock)
             let reading = try NegativeDocument.reading(measure, state: state, stock: stock)
-            let printedOptions = reading.printing(editOptions, stock: scanStock)
-            let lumas = printRegionLuminances(from: renderedPrint)
-            let raw = try PrintTiming.autoExposure(printLuminances: lumas, stock: scanStock,
-                                                   options: printedOptions)
-            let mapped = PrintTiming.mapScannedExposureSolution(
-                raw, editOptions: editOptions, printedOptions: printedOptions)
-            return (mapped, cachedRegionStops)
+            var area = state.pictureAreaOnPrint
+            if let photoRect, let corners = area, renderedPrint.width > 0, renderedPrint.height > 0 {
+                // The photograph inside its border, from the print's top left.
+                let width = Double(renderedPrint.width), height = Double(renderedPrint.height)
+                area = corners.map { corner in
+                    SIMD2((Double(photoRect.minX) + corner.x * Double(photoRect.width)) / width,
+                          (height - Double(photoRect.maxY) + corner.y * Double(photoRect.height))
+                            / height)
+                }
+            }
+            let lumas = printRegionLuminances(from: renderedPrint, within: area)
+            let solution = try PrintTiming.autoPrintExposure(
+                printLuminances: lumas, stock: scanStock, edit: editOptions,
+                printed: { reading.printing($0, stock: scanStock) })
+            return (solution, cachedRegionStops)
         }
         let stops = cachedRegionStops ?? regionStops(of: scene)
         guard let sceneStops = AutoAdjustment.SceneStops(regionStops: stops) else {
             throw PrintTiming.Error.emptyScene
         }
-        let solution = try PrintTiming.autoExposure(scene: sceneStops, stock: stock,
-                                                    options: editOptions)
+        let solution = try PrintTiming.autoPrintExposure(scene: sceneStops, stock: stock,
+                                                         options: editOptions)
         return (solution, stops)
     }
 

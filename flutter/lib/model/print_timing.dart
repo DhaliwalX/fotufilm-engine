@@ -1,6 +1,8 @@
 // Print-stage colour balance eyedropper and one-shot print auto-exposure.
-// Acts strictly on print controls (Scan Exposure / Screen CMY, enlarger Paper Exposure / M / Y,
-// or cinema Printer Lights), leaving camera/film exposure untouched.
+// Auto Exposure sets the print's own exposure (Print Exposure), whatever times the print, and
+// meters a scanned negative on its picture alone: its picked picture area, or the frame as
+// cropped. Pick Neutral acts on the medium's colour controls (Screen CMY, enlarger M / Y, or
+// cinema Printer Lights). Camera/film exposure is left untouched.
 import 'dart:async';
 import 'dart:ui' show Offset, Rect;
 
@@ -223,7 +225,8 @@ class PrintTimingTool {
     if (changed) editor.notify();
   }
 
-  /// One-shot print-stage auto-exposure. Leaves camera/film exposure untouched.
+  /// One-shot print-stage auto-exposure, onto Print Exposure. Leaves camera/film exposure
+  /// untouched. The engine meters a scanned negative inside its picked picture area.
   Future<void> autoExpose() async {
     final doc = editor.active, engine = editor.engine;
     if (doc == null || engine == null || !canAutoExpose || busy) return;

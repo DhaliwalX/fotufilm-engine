@@ -5402,6 +5402,51 @@
     },
     {
       "availability" : "printStage",
+      "binding" : "printExposureStops",
+      "commandLineFlag" : "--print-exposure",
+      "commandLineGeneric" : true,
+      "commandLineHelp" : "Print exposure on any timed output medium, -6...6 stops (default: 0); positive prints lighter. Camera exposure (--ev) is untouched",
+      "commandLinePlaceholder" : "<ev>",
+      "detail" : "Print lighter or darker on any output medium, measured in stops.",
+      "documentation" : "The print's own exposure, one control on every medium a print is timed on: positive prints lighter. On paper and a release print a stop moves what mid-grey prints at by about a stop; on Digital Reference and Lab Scan it is a stop of the conversion's exposure, as Scan Exposure is. An enlarged paper takes it as printing light, less to print a negative lighter, with or without the Simulated Printer; a cinema release print as all three printer lights alike. It adds to that medium's own exposure control and leaves camera Exposure, and so the negative, as they are. Auto Exposure sets it. A viewed negative, Cineon Log, Telecine and instant prints are not timed and ignore it.",
+      "drives" : [
+
+      ],
+      "field" : "printExposure",
+      "group" : "print",
+      "kind" : "slider",
+      "omitted" : {
+        "finalcut" : "The plugin bridge does not yet expose the print's own exposure; Scan Exposure and the printer lights time the print there.",
+        "resolve" : "The plugin bridge does not yet expose the print's own exposure; Scan Exposure and the printer lights time the print there."
+      },
+      "persistedKey" : "printExposure",
+      "scale" : {
+        "admittedMax" : 6,
+        "admittedMin" : -6,
+        "max" : 6,
+        "min" : -6,
+        "neutral" : 0,
+        "stops" : [
+
+        ],
+        "unit" : "stops"
+      },
+      "scope" : "edit",
+      "section" : "printPaper",
+      "storedEncoding" : "same",
+      "storedNeutral" : 0,
+      "surfaces" : [
+        "app",
+        "desktop",
+        "android",
+        "web",
+        "cli"
+      ],
+      "title" : "Print Exposure",
+      "webTransform" : "profile"
+    },
+    {
+      "availability" : "printStage",
       "binding" : "printViewingKelvin",
       "commandLineFlag" : "--print-light",
       "commandLineGeneric" : false,

@@ -82,8 +82,10 @@ const separationFields = [
   'chromaticFringeRadius',
 ];
 
-/// Top-level scan/paper exposure controls shown first in the Print Output section.
+/// Top-level exposure controls shown first in the Print Output section: the print's own
+/// exposure on every timed medium, then the scan's and the paper's.
 const printExposureFields = [
+  'printExposure',
   'screenExposure',
   'printerExposure',
 ];

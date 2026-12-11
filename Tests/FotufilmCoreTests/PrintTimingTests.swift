@@ -507,16 +507,16 @@ final class PrintTimingTests: XCTestCase {
         XCTAssertEqual(after.z, after.y, accuracy: 0.012)
         XCTAssertEqual(after.y, before.y, accuracy: 0.015)
 
-        // Auto-exposure from disabled printer with printCorrection != 0
+        // Auto-exposure from disabled printer with printCorrection != 0 times the calibrated
+        // setup itself, on the paper's own exposure, and switches no printer on.
         let (_, stops) = buildSyntheticScene(minStop: -3.0, maxStop: 2.47)
-        var refOpts = options
-        refOpts.printer = .simulatedTungsten
-        let refMid = try renderPatch(SIMD3(repeating: 0.18), stock: stock, options: refOpts).y
+        let refMid = try renderPatch(SIMD3(repeating: 0.18), stock: stock, options: options).y
         var underOpts = options
         underOpts.exposureEV = -1.5
         let expSol = try PrintTiming.autoExposure(scene: stops, stock: stock, options: underOpts)
+        XCTAssertNil(expSol.printer)
         var timed = underOpts
-        timed.printer = try XCTUnwrap(expSol.printer)
+        timed.paperExposureEV = try XCTUnwrap(expSol.paperExposureEV)
         let timedMid = try renderPatch(SIMD3(repeating: 0.18), stock: stock, options: timed).y
         XCTAssertEqual(timedMid, refMid, accuracy: 0.03)
     }

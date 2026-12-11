@@ -158,6 +158,9 @@ class Catalogue {
         return ((medium?['viewingLights'] as List?)?.length ?? 0) > 1;
       case 'printSurface':
         return flag('surface');
+      case 'printExposure':
+        // The print's own exposure, wherever a print is timed (`PrintExposure.applies`).
+        return flag('screenConversion') || flag('enlarger') || flag('printerLights');
       case 'screenExposure':
         return flag('screenConversion');
       case 'screenCyan' || 'screenMagenta' || 'screenYellow':
@@ -224,7 +227,12 @@ class Catalogue {
 
   // ── Slider glyphs ───────────────────────────────────────────────────────────────────────
 
-  static const _sliderFields = {'ev': 'exposure', 'temperature': 'warmth'};
+  // Print Exposure lightens and darkens as Scan Exposure does, and shares its ends.
+  static const _sliderFields = {
+    'ev': 'exposure',
+    'temperature': 'warmth',
+    'printExposure': 'screenExposure',
+  };
   static final _withoutEnds = RegExp(
       r'^grade(Shadows|Midtones|Highlights)|^(straighten|halationHaze|antiHalation|baseThickness|pressurePlate|screen(Red|Green|Blue)Band)$');
 

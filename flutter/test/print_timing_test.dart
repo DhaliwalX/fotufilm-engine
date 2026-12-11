@@ -93,7 +93,7 @@ void main() {
     'name': 'Portra 400',
     'monochrome': false,
     'defaultMedium': 'screen',
-    'available': ['screenExposure', 'screenCyan', 'screenMagenta', 'screenYellow'],
+    'available': ['printExposure', 'screenExposure', 'screenCyan', 'screenMagenta', 'screenYellow'],
     'profile': {
       'media': {
         'screen': {'screenConversion': true, 'screenCMY': true},
@@ -152,14 +152,30 @@ void main() {
       handler: (method, _) {
         expect(method, 'autoPrintExposure');
         return EngineReply(
-            const <String, dynamic>{'profile': <String, dynamic>{'screenExposure': 1.75}, 'limited': false},
+            const <String, dynamic>{'profile': <String, dynamic>{'printExposure': 1.75}, 'limited': false},
             null);
       },
     );
     editor.setParam('ev', -2.0);
     await editor.printTiming.autoExpose();
     expect((editor.edit['params'] as Map)['ev'], -2.0);
-    expect((editor.edit['profile'] as Map)['screenExposure'], 1.75);
+    expect((editor.edit['profile'] as Map)['printExposure'], 1.75);
+    expect((editor.edit['profile'] as Map).containsKey('screenExposure'), isFalse);
+  });
+
+  test('Print Exposure is offered wherever a print is timed', () {
+    const control = <String, Object?>{'field': 'printExposure', 'section': 'printPaper'};
+    bool offered(String medium) => Catalogue.profileControlAvailable(
+        control, <String, Object?>{'stock': 'portra400', 'medium': medium}, colourStock);
+    expect(offered('screen'), isTrue);
+    expect(offered('ektacolor-edge'), isTrue);
+    expect(offered('vision-2383'), isTrue);
+    expect(offered('negative'), isFalse);
+    // A film that does not carry the control does not offer it.
+    expect(
+        Catalogue.profileControlAvailable(
+            control, <String, Object?>{'stock': 'trix400', 'medium': 'screen'}, monoStock),
+        isFalse);
   });
 
   test('sampleBalance applies green-anchored CMY and exits picking mode', () async {
@@ -264,10 +280,10 @@ void main() {
     expect(editor.printTiming.meterRegion, isNull);
   });
 
-  test('scan and paper exposure lead top-level print controls and paper exposure auto-enables printer',
+  test('print, scan and paper exposure lead top-level print controls and paper exposure auto-enables printer',
       () async {
-    expect(printExposureFields, ['screenExposure', 'printerExposure']);
-    expect(printAdjustFields.take(2).toList(), ['screenExposure', 'printerExposure']);
+    expect(printExposureFields, ['printExposure', 'screenExposure', 'printerExposure']);
+    expect(printAdjustFields.take(3).toList(), ['printExposure', 'screenExposure', 'printerExposure']);
 
     final richStock = <String, Object?>{
       'id': 'portra400',

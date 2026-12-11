@@ -367,6 +367,51 @@ final class HostNegativeScanTests: XCTestCase {
         XCTAssertEqual(try tone(try measure(["area": folded])), try tone(whole), accuracy: 1e-6)
     }
 
+    /// The Print panel's Auto Exposure meters a scan's print inside its picked picture area,
+    /// whatever the frame is cropped to; without one it meters the frame as cropped.
+    func testAutoPrintExposureMetersInsideThePickedPictureArea() throws {
+        let (service, engine) = try service()
+        defer { fotufilm_engine_destroy(engine) }
+        let handle = open(service, width: 300, height: 200)
+        let border = self.border
+        // A manual reading, so the picture area moves the metering and not the reading itself.
+        let sampled: [String: Any] = ["border": border.indices.map { Double(border[$0]) },
+                                      "denseEnd": [0.03, 0.012, 0.004]]
+        func auto(area: [[Double]]? = nil, crop: [[Double]]? = nil) throws -> Double {
+            var negative = sampled
+            if let area { negative["area"] = area }
+            var body = request(handle, maxEdge: 150, negative: negative, medium: "screen",
+                               controls: ["digitalReference": "graded-print"])
+            if let crop {
+                var edit = try XCTUnwrap(body["edit"] as? [String: Any])
+                edit["crop"] = crop
+                body["edit"] = edit
+            }
+            let profile = try XCTUnwrap(
+                try call(service, "autoPrintExposure", body).json["profile"] as? [String: Any])
+            XCTAssertEqual(Array(profile.keys), ["printExposure"])
+            return try XCTUnwrap(profile["printExposure"] as? Double)
+        }
+        // The strip's picture, its density rising left to right, and its two halves.
+        let picture: [[Double]] = [[0.12, 0.2], [0.88, 0.2], [0.88, 0.8], [0.12, 0.8]]
+        let left: [[Double]] = [[0.12, 0.2], [0.5, 0.2], [0.5, 0.8], [0.12, 0.8]]
+        let right: [[Double]] = [[0.5, 0.2], [0.88, 0.2], [0.88, 0.8], [0.5, 0.8]]
+
+        // The area is what is metered, wherever the crop is.
+        let inPicture = try auto(area: picture)
+        XCTAssertEqual(try auto(area: picture, crop: right), inPicture, accuracy: 0.02)
+        XCTAssertEqual(try auto(area: picture, crop: picture), inPicture, accuracy: 0.02)
+        // A different area is a different print to time: the thin half of the negative prints
+        // dark and is timed lighter than the dense half.
+        let thin = try auto(area: left), dense = try auto(area: right)
+        XCTAssertGreaterThan(thin, dense + 0.3)
+        XCTAssertEqual(try auto(area: left, crop: right), thin, accuracy: 0.02)
+        // Without an area the crop is what is metered, as it was.
+        XCTAssertGreaterThan(try auto(crop: left), try auto(crop: right) + 0.3)
+        // The rebate and the holder around the picture time the whole frame's print otherwise.
+        XCTAssertNotEqual(try auto(), inPicture, accuracy: 0.05)
+    }
+
     /// An edit made with the current reading is read through the scan's light and camera and
     /// balanced as it says, from what its frame measures; one made before keeps its reading.
     func testAnEditMadeWithTheCurrentReadingIsReadAsItSays() throws {

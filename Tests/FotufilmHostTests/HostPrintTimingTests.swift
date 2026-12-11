@@ -45,7 +45,7 @@ final class HostPrintTimingTests: XCTestCase {
         let handle = service.register(HostImage(rgba: makeScene(), width: 32, height: 32, contentHeadroom: 1))
 
         // 1. Print auto-exposure on -2 EV underexposed Graded Print leaves film EV untouched
-        //    and returns positive screenExposure.
+        //    and returns a positive Print Exposure, the one control it sets on every medium.
         let autoAnswer = try call(service, "autoPrintExposure", [
             "handle": handle,
             "edit": [
@@ -57,9 +57,25 @@ final class HostPrintTimingTests: XCTestCase {
             ] as [String: Any],
         ])
         let autoProfile = try XCTUnwrap(autoAnswer["profile"] as? [String: Any])
-        let screenExposure = try XCTUnwrap(autoProfile["screenExposure"] as? Double)
-        XCTAssertGreaterThan(screenExposure, 1.4)
-        XCTAssertLessThan(screenExposure, 2.8)
+        let printExposure = try XCTUnwrap(autoProfile["printExposure"] as? Double)
+        XCTAssertGreaterThan(printExposure, 1.4)
+        XCTAssertLessThan(printExposure, 2.8)
+        XCTAssertEqual(Array(autoProfile.keys), ["printExposure"])
+
+        // On an enlarged paper it is the same control in the same sense, and the Simulated
+        // Printer is not switched on to carry it.
+        let paperAuto = try call(service, "autoPrintExposure", [
+            "handle": handle,
+            "edit": [
+                "stock": "example-negative-400",
+                "medium": "ektacolor-edge",
+                "params": ["ev": -2.0],
+                "profile": [:],
+            ] as [String: Any],
+        ])
+        let paperAutoProfile = try XCTUnwrap(paperAuto["profile"] as? [String: Any])
+        XCTAssertGreaterThan(try XCTUnwrap(paperAutoProfile["printExposure"] as? Double), 0.5)
+        XCTAssertEqual(Array(paperAutoProfile.keys), ["printExposure"])
 
         // 2. Eyedropper print colour balance on the cool-tinted center patch solves negative
         //    screenCyan, zero screenMagenta, and positive screenYellow.

@@ -1020,8 +1020,11 @@ public final class HostService {
         render["edit"] = edit
     }
 
-    /// Print-stage auto-exposure (`PrintTiming.autoExposure`), solving Scan Exposure, enlarger
-    /// Paper Exposure, or cinema Printer Lights while leaving camera/film exposure untouched.
+    /// Print-stage auto-exposure (`PrintTiming.autoPrintExposure`), solving the print's own
+    /// exposure (Print Exposure) on whatever times the print, while leaving camera/film exposure
+    /// untouched. A scanned negative is metered on its picture alone: its picked picture area in
+    /// place of the crop, so a rebate, a holder or the edge of a frame printed around the
+    /// picture does not time the print.
     private func autoPrintExposure(_ params: Data) throws -> [String: Any] {
         var body = (try? JSONSerialization.jsonObject(with: params)) as? [String: Any] ?? [:]
         if let render = body["render"] as? [String: Any] {
@@ -1030,6 +1033,14 @@ public final class HostService {
         body["viewport"] = nil
         body["printFrame"] = nil
         body["maxEdge"] = 1024
+        if var edit = body["edit"] as? [String: Any], negativeScans.scan(body["handle"]) != nil,
+           let area = Self.pictureArea(of: edit) {
+            // The area's four corners frame the scan as a four-corner crop does, whatever the
+            // frame is cropped to (`readNegative` reads the frame's measures the same way).
+            edit["crop"] = area
+            body["edit"] = edit
+            body["cropMode"] = nil
+        }
         if body["profileRequest"] == nil {
             let edit = body["edit"] as? [String: Any] ?? [:]
             var controls = edit["profile"] as? [String: Any] ?? [:]
@@ -1046,22 +1057,20 @@ public final class HostService {
         }
         let scene = try sceneFor(prepared.image, geometry: prepared.geometry, sizes: prepared.sizes)
         let (width, height) = prepared.sizes.output
-        let solution: PrintTiming.ExposureSolution
+        let solution: PrintTiming.PrintExposureSolution
         do {
             if let reading = prepared.edit.negativeReading {
                 let scanFilm = try NegativeScanPrint.film(film)
                 let editOptions = try engine.options(prepared.edit, stock: scanFilm,
                                                      contentHeadroom: 1)
-                let printedOptions = reading.printing(editOptions, stock: scanFilm)
                 let linear = try developLinear(scene, width: width, height: height,
                                                image: prepared.image, edit: prepared.edit)
                 let lumas = linear.withUnsafeBufferPointer {
                     PrintTiming.regionLuminances(rgba: $0, width: width, height: height)
                 }
-                let raw = try PrintTiming.autoExposure(printLuminances: lumas, stock: scanFilm,
-                                                       options: printedOptions)
-                solution = PrintTiming.mapScannedExposureSolution(
-                    raw, editOptions: editOptions, printedOptions: printedOptions)
+                solution = try PrintTiming.autoPrintExposure(
+                    printLuminances: lumas, stock: scanFilm, edit: editOptions,
+                    printed: { reading.printing($0, stock: scanFilm) })
             } else {
                 let options = try engine.options(prepared.edit, stock: film,
                                                  contentHeadroom: prepared.image.contentHeadroom)
@@ -1073,29 +1082,24 @@ public final class HostService {
                 guard let stops = AutoAdjustment.SceneStops(regionStops: measurement.regionStops()) else {
                     throw PrintTiming.Error.emptyScene
                 }
-                solution = try PrintTiming.autoExposure(scene: stops, stock: film, options: options)
+                solution = try PrintTiming.autoPrintExposure(scene: stops, stock: film,
+                                                             options: options)
             }
         } catch {
             throw HostEngine.Failure(description: error.localizedDescription)
         }
-        func clamped(_ v: Float, _ range: ClosedRange<Double>) -> Double {
-            min(max(Double(v), range.lowerBound), range.upperBound)
-        }
-        var profile: [String: Any] = [:]
-        if let ev = solution.screenExposureEV { profile["screenExposure"] = clamped(ev, -3...3) }
-        if let printer = solution.printer {
-            profile["printerEnabled"] = true
-            profile["printerLamp"] = clamped(printer.lampKelvin, 2800...3600)
-            profile["printerExposure"] = clamped(printer.exposureEV, -6...6)
-            profile["printerMagenta"] = clamped(printer.magenta, 0...1.2)
-            profile["printerYellow"] = clamped(printer.yellow, 0...1.2)
-        }
-        if let lights = solution.printerLights {
-            profile["printerRed"] = clamped(lights.red, 1...50)
-            profile["printerGreen"] = clamped(lights.green, 1...50)
-            profile["printerBlue"] = clamped(lights.blue, 1...50)
-        }
-        return ["profile": profile, "limited": solution.limited]
+        let range = PrintExposure.range
+        let stops = Double(min(max(solution.stops, range.lowerBound), range.upperBound))
+        return ["profile": ["printExposure": stops], "limited": solution.limited]
+    }
+
+    /// The picture area picked on a render request's scanned negative, where it is one a frame
+    /// can be read on (`WebNativeEdit.Negative.pictureArea`); nil without one.
+    private static func pictureArea(of edit: [String: Any]) -> [[Double]]? {
+        guard let negative = edit["negative"] as? [String: Any],
+              let corners = negative["area"] as? [[Any]] else { return nil }
+        let area = corners.map { $0.compactMap { ($0 as? NSNumber)?.doubleValue } }
+        return WebNativeEdit.Negative(area: area).pictureArea
     }
 
     /// Eyedropper print colour balance (`PrintTiming.balanceNeutral`) at a unit point of the

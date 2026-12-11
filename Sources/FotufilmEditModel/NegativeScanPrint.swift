@@ -168,7 +168,8 @@ public enum NegativeScanPrint {
     /// enlarger's exposure and filtration on optical papers, additive printer lights on release
     /// print films, or pre-curve exposure and CMY balance on Digital Reference and Lab Scan. What
     /// the receiver cannot carry, and highlights, shadows, saturation and vibrance, finish the
-    /// printed picture (`PrintFinish`).
+    /// printed picture (`PrintFinish`). The print's own exposure (`printExposureEV`) joins the
+    /// edit's exposure on whatever times the print, and is cleared.
     public static func printing(_ edit: FotufilmEngine.Options, stock: FilmStock,
                                 highlightStops: Float?) -> FotufilmEngine.Options {
         var options = edit
@@ -182,19 +183,23 @@ public enum NegativeScanPrint {
         var finish = PrintFinish(highlights: edit.highlights, shadows: edit.shadows,
                                  saturation: edit.saturation, vibrance: edit.vibrance)
         let paper = options.paper(for: stock)
+        // The print's own exposure times the print with the edit's, where a print is timed.
+        let timing = edit.exposureEV + (PrintExposure.applies(stock: stock, paper: paper)
+            ? PrintExposure.held(edit.printExposureEV) : 0)
+        options.printExposureEV = 0
         if Enlarger.illuminates(stock: stock, paper: paper) {
             var printer = options.printer ?? .simulatedTungsten
             if options.printToneMode == .off {
                 printer.exposureEV += NegativeScanRecipe.printerTiming(
                     for: stock, highlightStops: highlightStops)
                 options.printer = printer.normalized.timed(
-                    exposureStops: edit.exposureEV, whiteBalanceGains: balance,
+                    exposureStops: timing, whiteBalanceGains: balance,
                     stock: stock, paper: paper, enlarger: options.enlarger,
                     bleachBypass: options.bleachBypass,
                     printViewingKelvin: options.printViewingKelvin)
             } else {
                 // Stage 1 print tone owns density timing; keep optical color filtration only and
-                // forward user's exposure slider + manual Paper Exposure as post-solver visual trim.
+                // forward the exposure, the print's own and manual Paper Exposure as post-solver visual trim.
                 let manualPaperEV = edit.printer?.normalized.exposureEV ?? 0
                 options.printer = printer.normalized.timed(
                     exposureStops: 0, whiteBalanceGains: balance,
@@ -202,24 +207,24 @@ public enum NegativeScanPrint {
                     bleachBypass: options.bleachBypass,
                     printViewingKelvin: options.printViewingKelvin)
                 options.printer?.exposureEV = 0
-                options.printUserTrimEV += edit.exposureEV + (paper.isPositivePaper ? manualPaperEV : -manualPaperEV)
+                options.printUserTrimEV += timing + (paper.isPositivePaper ? manualPaperEV : -manualPaperEV)
             }
         } else if PrinterLights.applies(stock: stock, paper: paper) {
             if options.printToneMode == .off {
                 options.printerLights = options.printerLights.timed(
-                    exposureStops: edit.exposureEV, whiteBalanceGains: balance,
+                    exposureStops: timing, whiteBalanceGains: balance,
                     stock: stock, paper: paper)
             } else {
                 options.printerLights = options.printerLights.timed(
                     exposureStops: 0, whiteBalanceGains: balance,
                     stock: stock, paper: paper)
-                options.printUserTrimEV += edit.exposureEV
+                options.printUserTrimEV += timing
             }
         } else if paper == .screen || paper == .labScan {
             if paper == .screen && options.printToneMode != .off {
-                options.printUserTrimEV += edit.exposureEV
+                options.printUserTrimEV += timing
             } else {
-                options.screenExposureEV += edit.exposureEV
+                options.screenExposureEV += timing
             }
             let cmy = SpectralRuntime.screenCMY(
                 forWhiteBalanceGains: balance, stock: stock, paper: paper,
