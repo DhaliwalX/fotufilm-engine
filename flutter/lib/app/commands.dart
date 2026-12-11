@@ -343,6 +343,7 @@ const textCommands = {'undo', 'redo', 'cut', 'copy', 'paste', 'selectAll'};
 bool textFieldFocused() {
   final focus = FocusManager.instance.primaryFocus?.context;
   return focus != null &&
+      focus.mounted &&
       (focus.widget is EditableText || focus.findAncestorWidgetOfExactType<EditableText>() != null);
 }
 

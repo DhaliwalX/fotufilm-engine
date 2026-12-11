@@ -86,6 +86,9 @@ public enum CameraLogCurve: UInt32, CaseIterable, Codable, Sendable {
     case fLog = 4
     case fLog2 = 5
     case vLog = 6
+    case dLog = 7
+    case dLog2 = 8
+    case nLog = 9
 
     /// Code value (full-scale 0…1) to scene reflectance, 0.18 = mid grey.
     public func linear(_ code: Float) -> Float {
@@ -97,6 +100,9 @@ public enum CameraLogCurve: UInt32, CaseIterable, Codable, Sendable {
         case .fLog: return Self.flogToLinear(code)
         case .fLog2: return Self.flog2ToLinear(code)
         case .vLog: return Self.vlogToLinear(code)
+        case .dLog: return Self.dlogToLinear(code)
+        case .dLog2: return Self.dlog2ToLinear(code)
+        case .nLog: return Self.nlogToLinear(code)
         }
     }
 
@@ -130,7 +136,10 @@ public enum CameraLogCurve: UInt32, CaseIterable, Codable, Sendable {
         case .vLog:
             coefficients = [1 / 5.6, ln10 / 0.241514, ln10 * 0.598206 / 0.241514, 0.125, 0.181,
                             0.00873]
-        case .appleLog, .hlg:
+        case .dLog:
+            coefficients = [1 / 6.025, ln10 * 3.89616, ln10 * 2.27752 + log(0.9892), 0.0929, 0.14,
+                            0.0108 / 0.9892]
+        case .appleLog, .hlg, .dLog2, .nLog:
             return nil
         }
         return coefficients.map(Float.init)
@@ -215,6 +224,46 @@ public enum CameraLogCurve: UInt32, CaseIterable, Codable, Sendable {
         return (code - 0.125) / 5.6
     }
 
+    /// DJI D-Log, from DJI's White Paper on D-Log and D-Gamut of DJI Cinema Color System: a linear
+    /// toe below 0.14 meeting a base-10 log segment reaching 4200% reflection at full code.
+    public static func dlogToLinear(_ code: Float) -> Float {
+        if code > 0.14 {
+            return (pow(10, 3.89616 * code - 2.27752) - 0.0108) / 0.9892
+        }
+        return (code - 0.0929) / 6.025
+    }
+
+    /// DJI D-Log 2, from DJI's official D-Log 2 / D-Gamut 2 ACES transform specification: a linear
+    /// shadow toe below 0.148315, a base-2 log mid-region anchored at 18% grey (0.304985), and an
+    /// extended highlight segment reaching 47,500% reflection at full code.
+    public static func dlog2ToLinear(_ code: Float) -> Float {
+        let h: Float = 475.0
+        let a: Float = 16.285770761945304
+        let k1: Float = 0.059439938321493
+        let b1: Float = 0.304985337243402
+        let k2: Float = 2.960935245492250
+        let b2: Float = 0.148314799066323
+        let inLimit2: Float = 0.028961695254132
+        if code >= b1 {
+            return (h / (exp2(a) - 1.0)) * (exp2(a * code) - 1.0)
+        }
+        if code >= b2 {
+            return exp2((code - b1) / k1) * 0.18
+        }
+        return (code - b2) / k2 + inLimit2
+    }
+
+    /// Nikon N-Log, from Nikon's N-Log Specification Document (Version 1.0.0): a cubic toe below
+    /// 10-bit code 452 meeting a natural-log segment above it.
+    public static func nlogToLinear(_ code: Float) -> Float {
+        let c = code * 1023
+        if c < 452 {
+            let t = c / 650
+            return t * t * t - 0.0075
+        }
+        return exp((c - 619) / 150)
+    }
+
     /// All the curves plus the `decode_curve(code, curve)` dispatcher, as Metal source, indexed
     /// by this enum's raw values.
     public static var metalSource: String { """
@@ -290,6 +339,42 @@ public enum CameraLogCurve: UInt32, CaseIterable, Codable, Sendable {
         return (code - 0.125f) / 5.6f;
     }
 
+    static float dlog_to_linear(float code)
+    {
+        if (code > 0.14f) {
+            return (pow(10.0f, 3.89616f * code - 2.27752f) - 0.0108f) / 0.9892f;
+        }
+        return (code - 0.0929f) / 6.025f;
+    }
+
+    static float dlog2_to_linear(float code)
+    {
+        const float h = 475.0f;
+        const float a = 16.285770761945304f;
+        const float k1 = 0.059439938321493f;
+        const float b1 = 0.304985337243402f;
+        const float k2 = 2.960935245492250f;
+        const float b2 = 0.148314799066323f;
+        const float in_limit2 = 0.028961695254132f;
+        if (code >= b1) {
+            return (h / (exp2(a) - 1.0f)) * (exp2(a * code) - 1.0f);
+        }
+        if (code >= b2) {
+            return exp2((code - b1) / k1) * 0.18f;
+        }
+        return (code - b2) / k2 + in_limit2;
+    }
+
+    static float nlog_to_linear(float code)
+    {
+        float c = code * 1023.0f;
+        if (c < 452.0f) {
+            float t = c / 650.0f;
+            return t * t * t - 0.0075f;
+        }
+        return exp((c - 619.0f) / 150.0f);
+    }
+
     static float decode_curve(float code, uint curve)
     {
         switch (curve) {
@@ -299,7 +384,10 @@ public enum CameraLogCurve: UInt32, CaseIterable, Codable, Sendable {
         case 3: return hlg_to_linear(code);
         case 4: return flog_to_linear(code);
         case 5: return flog2_to_linear(code);
-        default: return vlog_to_linear(code);
+        case 6: return vlog_to_linear(code);
+        case 7: return dlog_to_linear(code);
+        case 8: return dlog2_to_linear(code);
+        default: return nlog_to_linear(code);
         }
     }
     """ }
@@ -349,6 +437,15 @@ public struct CameraGamut: Equatable, Sendable {
     /// Panasonic V-Gamut (V-Log/V-Gamut Reference Manual, D65).
     public static let vGamut = CameraGamut(primaries: Primaries(
         r: (0.73000, 0.28000), g: (0.16500, 0.84000), b: (0.10000, -0.03000)))
+
+    /// DJI D-Gamut (White Paper on D-Log and D-Gamut of DJI Cinema Color System, D65).
+    public static let dGamut = CameraGamut(primaries: Primaries(
+        r: (0.71000, 0.31000), g: (0.21000, 0.88000), b: (0.09000, -0.08000)))
+
+    /// DJI D-Gamut 2 (DJI D-Log 2 / D-Gamut 2 ACES specification, D65): covers BT.2020 with
+    /// ACES AP0 red alignment and extended spectral blue.
+    public static let dGamut2 = CameraGamut(primaries: Primaries(
+        r: (0.73470, 0.26530), g: (0.16000, 0.84000), b: (0.09000, -0.08000)))
 
     public static let displayP3 = CameraGamut(primaries: Primaries(
         r: (0.680, 0.320), g: (0.265, 0.690), b: (0.150, 0.060)))
@@ -437,6 +534,9 @@ public enum CameraLogEncoding: String, CaseIterable, Codable, Sendable, Identifi
     case flog2C
     case hlg
     case vlog
+    case dlog
+    case dlog2
+    case nlog
 
     public var id: String { rawValue }
 
@@ -449,18 +549,23 @@ public enum CameraLogEncoding: String, CaseIterable, Codable, Sendable, Identifi
         case .flog2, .flog2C: return .fLog2
         case .hlg: return .hlg
         case .vlog: return .vLog
+        case .dlog: return .dLog
+        case .dlog2: return .dLog2
+        case .nlog: return .nLog
         }
     }
 
     public var gamut: CameraGamut {
         switch self {
-        case .appleLog, .hlg: return .rec2020
+        case .appleLog, .hlg, .nlog: return .rec2020
         case .appleLog2: return .appleWideGamut
         case .slog3Cine: return .sGamut3Cine
         case .slog3, .slog2: return .sGamut
         case .flog, .flog2: return .fGamut
         case .flog2C: return .fGamutC
         case .vlog: return .vGamut
+        case .dlog: return .dGamut
+        case .dlog2: return .dGamut2
         }
     }
 
@@ -475,6 +580,9 @@ public enum CameraLogEncoding: String, CaseIterable, Codable, Sendable, Identifi
         case .flog2, .flog2C: return .fLog2
         case .hlg: return .hlg
         case .vlog: return .vLog
+        case .dlog: return .dLog
+        case .dlog2: return .dLog2
+        case .nlog: return .nLog
         }
     }
 
@@ -487,7 +595,7 @@ public enum CameraLogEncoding: String, CaseIterable, Codable, Sendable, Identifi
     public var declaredHeadroom: Float? {
         switch self {
         case .appleLog, .appleLog2, .slog3Cine, .slog3, .slog2,
-             .flog, .flog2, .flog2C, .vlog: return nil
+             .flog, .flog2, .flog2C, .vlog, .dlog, .dlog2, .nlog: return nil
         case .hlg: return HLGSceneTransfer.headroom
         }
     }

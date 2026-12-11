@@ -20,7 +20,7 @@ labels = dict(re.findall(r'case \.(\w+): return "([^"]+)"', mac.split('var title
 expressions=[]
 for key, curve in curves.items():
     expressions.append(f'"{key}": ["curve": "{curve}", "curveIndex": CameraLogCurve.{curve}.rawValue, "matrix": CameraGamut.{gamuts[key]}.toRec2020, "reference": codes.map {{ CameraLogCurve.{curve}.linear($0) }}]')
-source += '\nlet codes: [Float] = [-0.02, 0, 0.05, 0.092864, 0.10053777, 0.10068668, 0.16736099, 0.20855531, 0.3, 0.41, 0.5, 0.75, 0.9, 1, 1.05]\n'
+source += '\nlet codes: [Float] = [-0.02, 0, 0.05, 0.092864, 0.10053777, 0.10068668, 0.14, 0.148315, 0.16736099, 0.20855531, 0.3, 0.304985, 0.41, 0.441838, 0.5, 0.75, 0.9, 1, 1.05]\n'
 source += 'let rows: [String: Any] = [' + ',\n'.join(expressions) + ']\n'
 source += 'let data = try JSONSerialization.data(withJSONObject: ["codes": codes, "encodings": rows, "metal": CameraLogCurve.metalSource], options: [.sortedKeys])\nprint(String(data: data, encoding: .utf8)!)\n'
 with tempfile.TemporaryDirectory() as tmp:

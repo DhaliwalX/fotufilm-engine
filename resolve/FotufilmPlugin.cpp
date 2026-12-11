@@ -2814,10 +2814,12 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
                  "(no fallback to Halide). Switch Render Engine to Halide for split stages.");
             return kOfxStatFailed;
         }
-        if (cameraInput >= 0) {
+        int32_t vogelCameraCurve = -1;
+        float vogelCameraMatrix[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        if (cameraInput >= 0 &&
+            fotufilm_bridge_camera_input_spec(cameraInput, &vogelCameraCurve, vogelCameraMatrix) != 1) {
             post(kOfxMessageError, effect,
-                 "Fotufilm Vogel engine does not yet support camera log inputs directly "
-                 "(no fallback to Halide). Convert via CST or switch Render Engine to Halide.");
+                 "Fotufilm Vogel engine could not resolve the selected camera log input.");
             return kOfxStatFailed;
         }
         if (processWidth != width) {
@@ -2902,6 +2904,9 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         req.outputEncoding = outputEncoding;
         req.inputTransform = transform;
         req.outputTransform = outputBasis;
+        req.cameraInput = cameraInput;
+        req.cameraCurve = vogelCameraCurve;
+        std::memcpy(req.cameraToWorking, vogelCameraMatrix, sizeof(req.cameraToWorking));
         req.premultiplied = premultiplied;
         req.fitGamut = !codeValues && fotufilm::deliveryLeavesGamut(outputEncoding);
 

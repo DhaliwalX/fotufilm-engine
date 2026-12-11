@@ -7506,6 +7506,24 @@
           "id" : "vlog",
           "label" : "V-Log / V-Gamut",
           "value" : 17
+        },
+        {
+          "detail" : "",
+          "id" : "dlog",
+          "label" : "D-Log / D-Gamut",
+          "value" : 18
+        },
+        {
+          "detail" : "",
+          "id" : "dlog2",
+          "label" : "D-Log 2 / D-Gamut 2",
+          "value" : 19
+        },
+        {
+          "detail" : "",
+          "id" : "nlog",
+          "label" : "N-Log / Rec.2020",
+          "value" : 20
         }
       ],
       "detail" : "The encoding arriving at the Fotufilm node.",
@@ -7625,6 +7643,24 @@
             "id" : "vlog",
             "label" : "V-Log / V-Gamut",
             "value" : 17
+          },
+          {
+            "detail" : "",
+            "id" : "dlog",
+            "label" : "D-Log / D-Gamut",
+            "value" : 18
+          },
+          {
+            "detail" : "",
+            "id" : "dlog2",
+            "label" : "D-Log 2 / D-Gamut 2",
+            "value" : 19
+          },
+          {
+            "detail" : "",
+            "id" : "nlog",
+            "label" : "N-Log / Rec.2020",
+            "value" : 20
           }
         ],
         "composed" : false,

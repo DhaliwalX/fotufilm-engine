@@ -75,6 +75,9 @@ struct VogelOfxRequest {
     Encoding outputEncoding = Encoding::DaVinciIntermediate;
     Transform inputTransform{};
     Transform outputTransform{};
+    int cameraInput = -1;
+    int cameraCurve = -1;
+    float cameraToWorking[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     bool premultiplied = false;
     bool fitGamut = false;
 };

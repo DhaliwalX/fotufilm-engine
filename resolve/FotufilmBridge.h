@@ -26,6 +26,9 @@ void fotufilm_bridge_context_destroy(FotufilmBridgeContext context);
 /// Shared core curves decode full-range RGB to scene-linear Rec.2020 (grey = 0.18).
 int32_t fotufilm_bridge_camera_input_count(void);
 int32_t fotufilm_bridge_camera_input_name(int32_t index, char *out, int32_t capacity);
+/// Writes `CameraLogCurve.rawValue` into `*out_curve` and the row-major 3x3 gamut-to-Rec.2020
+/// matrix into `out_matrix[9]`. Returns 1 on success, 0 on invalid index/arguments.
+int32_t fotufilm_bridge_camera_input_spec(int32_t index, int32_t *out_curve, float *out_matrix);
 /// 1 = clean, 0 = repaired non-finite pixels, -1 = invalid arguments. Rows may be decoded concurrently.
 int32_t fotufilm_bridge_decode_camera(int32_t index, const float *input, float *output,
                                     int32_t count, int32_t premultiplied);
@@ -536,10 +539,12 @@ void fotufilm_bridge_decode_report_later(
     void (*sink)(void *context, float peak, int32_t repaired), void *context);
 
 /// Returns 1 on arm64 macOS when the bridge has a Metal device and `cameraIndex` names a camera
-/// log format that the 0-ULP GPU Apple Log kernel supports (Apple Log or Apple Log 2), 0 otherwise.
+/// log format that the dedicated GPU camera decode kernels support (Apple Log, Apple Log 2, HLG,
+/// DJI D-Log 2, or Nikon N-Log), 0 otherwise.
 int32_t fotufilm_bridge_camera_gpu_decode_supported(int32_t cameraIndex);
 
-/// GPU Apple Log / Apple Log 2 decode using the context's current frame staging buffers.
+/// GPU camera log decode (Apple Log, Apple Log 2, HLG, D-Log 2, or N-Log) using the context's
+/// current frame staging buffers.
 /// Reads from staging.developedBuffer (which must be filled by the caller via copyRows into
 /// stagedOutput before this call) and writes the decoded scene-linear result to staging.sceneBuffer.
 /// For CPU OFX host paths (no open host Metal encoder required; uses its own cached queue + CB).
@@ -550,7 +555,8 @@ int32_t fotufilm_bridge_camera_gpu_decode_staged(
     int32_t premultiplied, int32_t cameraIndex,
     uint32_t *repairedOut);
 
-/// Dispatches the fused 0-ULP GPU Apple Log / Apple Log 2 decode kernel between `MTLBuffer*`s.
+/// Dispatches the fused GPU camera log decode kernel (Apple Log, Apple Log 2, HLG, D-Log 2, or
+/// N-Log) between `MTLBuffer*`s.
 /// `sourceBuffer` and `destinationBuffer` are unretained `MTLBuffer*` pointers of float4 RGBA.
 /// `sourceBase + sourceStep * row + x` addresses source pixel (x, row) -- use a negative
 /// `sourceStep` with `sourceBase = (height - 1) * |step|` to flip bottom-up rows top-down.

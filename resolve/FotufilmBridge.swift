@@ -23,6 +23,19 @@ func fotufilm_bridge_camera_input_name(_ index: Int32, _ out: UnsafeMutablePoint
     return copyOut(EditorControlCatalogue.pluginCameraInputs[Int(index)].label, out, capacity)
 }
 
+@_cdecl("fotufilm_bridge_camera_input_spec")
+func fotufilm_bridge_camera_input_spec(_ index: Int32, _ outCurve: UnsafeMutablePointer<Int32>?,
+                                       _ outMatrix: UnsafeMutablePointer<Float>?) -> Int32 {
+    let idx = Int(index)
+    guard cameraInputMatrices.indices.contains(idx), let outCurve, let outMatrix else { return 0 }
+    let encoding = EditorControlCatalogue.pluginCameraInputs[idx].encoding
+    let matrix = cameraInputMatrices[idx]
+    guard matrix.count == 9 else { return 0 }
+    outCurve.pointee = Int32(encoding.curve.rawValue)
+    for i in 0..<9 { outMatrix[i] = matrix[i] }
+    return 1
+}
+
 @_cdecl("fotufilm_bridge_decode_camera")
 func fotufilm_bridge_decode_camera(_ index: Int32, _ input: UnsafePointer<Float>?,
                                    _ output: UnsafeMutablePointer<Float>?, _ count: Int32,
@@ -1063,8 +1076,21 @@ func fotufilm_bridge_host_metal_end(_ opaque: UnsafeMutableRawPointer?) -> Int32
 #endif
 }
 
-/// Returns 1 on arm64 macOS when `cameraIndex` names an Apple Log, Apple Log 2, or BT.2100 HLG
-/// camera input that the GPU camera decode kernel supports, and a Metal device is available.
+#if !os(Linux) && arch(arm64)
+private func cameraGPUDecodeKind(for encoding: CameraLogEncoding) -> BridgeHostFrames.CameraGPUDecodeKind? {
+    switch encoding {
+    case .appleLog, .appleLog2: return .appleLog
+    case .hlg: return .hlg
+    case .dlog2: return .dlog2
+    case .nlog: return .nlog
+    default: return nil
+    }
+}
+#endif
+
+/// Returns 1 on arm64 macOS when `cameraIndex` names a non-exponential camera input
+/// (Apple Log, Apple Log 2, BT.2100 HLG, DJI D-Log 2, or Nikon N-Log) that the dedicated
+/// GPU camera decode kernel supports, and a Metal device is available.
 @_cdecl("fotufilm_bridge_camera_gpu_decode_supported")
 func fotufilm_bridge_camera_gpu_decode_supported(_ cameraIndex: Int32) -> Int32 {
 #if !os(Linux) && arch(arm64)
@@ -1072,14 +1098,14 @@ func fotufilm_bridge_camera_gpu_decode_supported(_ cameraIndex: Int32) -> Int32 
     guard cameraInputDecoders.indices.contains(idx),
           MTLCreateSystemDefaultDevice() != nil else { return 0 }
     let encoding = EditorControlCatalogue.pluginCameraInputs[idx].encoding
-    return (encoding == .appleLog || encoding == .appleLog2 || encoding == .hlg) ? 1 : 0
+    return cameraGPUDecodeKind(for: encoding) != nil ? 1 : 0
 #else
     return 0
 #endif
 }
 
-/// Dispatches the GPU camera log decode kernel (Apple Log, Apple Log 2, or BT.2100 HLG) on the
-/// open host Metal compute encoder (or synchronously on a cached command queue when no host
+/// Dispatches the GPU camera log decode kernel (Apple Log, Apple Log 2, BT.2100 HLG, D-Log 2, or N-Log)
+/// on the open host Metal compute encoder (or synchronously on a cached command queue when no host
 /// encoder is open).
 @_cdecl("fotufilm_bridge_camera_gpu_decode")
 func fotufilm_bridge_camera_gpu_decode(
@@ -1106,12 +1132,12 @@ func fotufilm_bridge_camera_gpu_decode(
           let dstStep = Int(exactly: destinationStep)
     else { return 0 }
     let encoding = EditorControlCatalogue.pluginCameraInputs[idx].encoding
-    guard encoding == .appleLog || encoding == .appleLog2 || encoding == .hlg else { return 0 }
+    guard let kind = cameraGPUDecodeKind(for: encoding) else { return 0 }
     let ctx = context(opaque)
     ctx?.lock.lock()
     defer { ctx?.lock.unlock() }
     delivered = true
-    return BridgeHostFrames.decodeAppleLog(
+    return BridgeHostFrames.decodeCameraGPU(
         hostFrames: ctx?.hostFrames,
         source: sourceBuffer, sourceBase: srcBase, sourceStep: srcStep,
         destination: destinationBuffer,
@@ -1121,14 +1147,14 @@ func fotufilm_bridge_camera_gpu_decode(
         matrix: cameraInputMatrices[idx],
         repairedOut: repairedOut,
         repairedLater: sink,
-        isHLG: encoding == .hlg)
+        kind: kind)
 #else
     repairedLater?(laterContext, 0, 0)
     return 0
 #endif
 }
 
-/// GPU Apple Log / Apple Log 2 / BT.2100 HLG decode using the context's current frame staging.
+/// GPU Apple Log / Apple Log 2 / BT.2100 HLG / D-Log 2 / N-Log decode using the context's current frame staging.
 /// Reads from staging.developedBuffer (CPU-filled via copyRows) and writes to staging.sceneBuffer.
 /// Uses a standalone command buffer + waitUntilCompleted (CPU OFX host path, no open encoder).
 @_cdecl("fotufilm_bridge_camera_gpu_decode_staged")
@@ -1145,13 +1171,13 @@ func fotufilm_bridge_camera_gpu_decode_staged(
           cameraInputMatrices.indices.contains(idx)
     else { return 0 }
     let encoding = EditorControlCatalogue.pluginCameraInputs[idx].encoding
-    guard encoding == .appleLog || encoding == .appleLog2 || encoding == .hlg else { return 0 }
+    guard let kind = cameraGPUDecodeKind(for: encoding) else { return 0 }
     context.lock.lock()
     defer { context.lock.unlock() }
     guard let staging = context.frameStaging,
           staging.capacityPixels >= Int(width) * Int(height)
     else { return 0 }
-    return BridgeHostFrames.decodeAppleLog(
+    return BridgeHostFrames.decodeCameraGPU(
         hostFrames: context.hostFrames,
         source: BridgeHostFrames.handle(staging.developedBuffer),
         sourceBase: 0, sourceStep: Int(width),
@@ -1161,7 +1187,7 @@ func fotufilm_bridge_camera_gpu_decode_staged(
         premultiplied: premultiplied != 0,
         matrix: cameraInputMatrices[idx],
         repairedOut: repairedOut,
-        isHLG: encoding == .hlg)
+        kind: kind)
 #else
     return 0
 #endif

@@ -38,6 +38,9 @@ public enum SourceTransferFunction: String, CaseIterable, Codable, Sendable {
     case fLog
     case fLog2
     case vLog
+    case dLog
+    case dLog2
+    case nLog
 }
 
 /// The camera behind a frame, as far as the file says.

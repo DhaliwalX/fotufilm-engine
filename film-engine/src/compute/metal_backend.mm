@@ -600,6 +600,7 @@ public:
             record(enc);
             enc.endActiveComputeEncoder();
             if (enc.hadError()) {
+                std::cerr << "[FilmCompute/Metal] submitOnQueue aborted: command encoder recorded invalid resource/pipeline binding\n";
                 return false;
             }
             [cb commit];
@@ -612,7 +613,14 @@ public:
                     double ge = cb.GPUEndTime;
                     out_stats->gpu_ms = (ge > gs) ? ((ge - gs) * 1000.0) : 0.0;
                 }
-                return cb.status == MTLCommandBufferStatusCompleted;
+                if (cb.status != MTLCommandBufferStatusCompleted) {
+                    NSError* err = cb.error;
+                    std::cerr << "[FilmCompute/Metal] command buffer failed (status="
+                              << static_cast<long>(cb.status) << "): "
+                              << (err ? [[err localizedDescription] UTF8String] : "unknown") << "\n";
+                    return false;
+                }
+                return true;
             }
             if (out_stats) {
                 out_stats->cpu_submit_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -657,6 +665,65 @@ static inline float toLin(uint mode, float v) {
     if (mode == 2u) return s * ((a <= 0.04045f) ? (a / 12.92f) : pow((a + 0.055f) / 1.055f, 2.4f));
     if (mode == 3u) return (v <= 0.02740668f) ? (v / 10.44426855f) : (exp2(v / 0.07329248f - 7.0f) - 0.0075f);
     if (mode == 4u) return (v <= 0.155251141552511f) ? ((v - 0.0729055341958355f) / 10.5402377416545f) : exp2(v * 17.52f - 9.72f);
+    // Camera log curves (10u + CameraLogCurve.rawValue, scene reflectance with 18% grey = 0.18).
+    if (mode == 10u) { // Apple Log / Apple Log 2
+        if (v >= 0.20855531595f) return exp2((v - 0.69336945f) / 0.08550479f) - 0.00964052f;
+        return (v >= 0.0f) ? (sqrt(v / 47.28711236f) - 0.05641088f) : -0.05641088f;
+    }
+    if (mode == 11u) { // Sony S-Log3
+        float c = v * 1023.0f;
+        if (c >= 171.2102946929f) return pow(10.0f, (c - 420.0f) / 261.5f) * 0.19f - 0.01f;
+        return (c - 95.0f) * 0.01125f / (171.2102946929f - 95.0f);
+    }
+    if (mode == 12u) { // Sony S-Log2
+        float y = (v * 1023.0f - 64.0f) / 876.0f;
+        const float toe = 0.030001222851889303f;
+        float x = (y >= toe) ? (pow(10.0f, (y - 0.616596f - 0.03f) / 0.432699f) - 0.037584f) : ((y - toe) / 5.0f);
+        return x * 0.9f * (219.0f / 155.0f);
+    }
+    if (mode == 13u) { // BT.2100 HLG
+        float sig = clamp(v, 0.0f, 1.0f);
+        float scene = (sig <= 0.5f)
+            ? (sig * sig / 3.0f)
+            : ((exp((sig - 0.55991073f) / 0.17883277f) + 0.28466892f) / 12.0f);
+        return scene * 3.39670586f;
+    }
+    if (mode == 14u) { // Fujifilm F-Log
+        if (v >= 0.100537775223865f) return (pow(10.0f, (v - 0.790453f) / 0.344676f) - 0.009468f) / 0.555556f;
+        return (v - 0.092864f) / 8.735631f;
+    }
+    if (mode == 15u) { // Fujifilm F-Log2 / F-Log2 C
+        if (v >= 0.100686685370811f) return (pow(10.0f, (v - 0.384316f) / 0.245281f) - 0.064829f) / 5.555556f;
+        return (v - 0.092864f) / 8.799461f;
+    }
+    if (mode == 16u) { // Panasonic V-Log
+        if (v >= 0.181f) return pow(10.0f, (v - 0.598206f) / 0.241514f) - 0.00873f;
+        return (v - 0.125f) / 5.6f;
+    }
+    if (mode == 17u) { // DJI D-Log
+        if (v > 0.14f) return (pow(10.0f, 3.89616f * v - 2.27752f) - 0.0108f) / 0.9892f;
+        return (v - 0.0929f) / 6.025f;
+    }
+    if (mode == 18u) { // DJI D-Log 2
+        const float h = 475.0f;
+        const float ca = 16.285770761945304f;
+        const float k1 = 0.059439938321493f;
+        const float b1 = 0.304985337243402f;
+        const float k2 = 2.960935245492250f;
+        const float b2 = 0.148314799066323f;
+        const float in_limit2 = 0.028961695254132f;
+        if (v >= b1) return (h / (exp2(ca) - 1.0f)) * (exp2(ca * v) - 1.0f);
+        if (v >= b2) return exp2((v - b1) / k1) * 0.18f;
+        return (v - b2) / k2 + in_limit2;
+    }
+    if (mode == 19u) { // Nikon N-Log
+        float c = v * 1023.0f;
+        if (c < 452.0f) {
+            float t = c / 650.0f;
+            return t * t * t - 0.0075f;
+        }
+        return exp((c - 619.0f) / 150.0f);
+    }
     return v;
 }
 static inline float fromLin(uint mode, float v) {
@@ -682,7 +749,9 @@ kernel void ofx_buf_to_tex(device const float4* src [[buffer(0)]],
         rgb = (a > 1e-6f) ? (rgb / a) : float3(0.0f);
     }
     float3 lin = float3(toLin(p.transfer_mode, rgb.x), toLin(p.transfer_mode, rgb.y), toLin(p.transfer_mode, rgb.z));
+    lin = select(float3(0.0f), lin, isfinite(lin));
     float3 out = float3(dot(p.m0.xyz, lin), dot(p.m1.xyz, lin), dot(p.m2.xyz, lin));
+    out = select(float3(0.0f), out, isfinite(out));
     dst.write(float4(out, a), gid);
 }
 kernel void ofx_tex_to_buf(texture2d<float, access::read> src [[texture(0)]],
@@ -715,7 +784,13 @@ kernel void ofx_tex_to_buf(texture2d<float, access::read> src [[texture(0)]],
 }
 )";
         NSError* err = nil;
-        id<MTLLibrary> lib = [device_ newLibraryWithSource:kSrc options:nil error:&err];
+        MTLCompileOptions* opts = [MTLCompileOptions new];
+        if (@available(macOS 15.0, *)) {
+            opts.mathMode = MTLMathModeSafe;
+        } else {
+            opts.fastMathEnabled = NO;
+        }
+        id<MTLLibrary> lib = [device_ newLibraryWithSource:kSrc options:opts error:&err];
         if (!lib || err) return false;
         ofx_in_pso_  = [device_ newComputePipelineStateWithFunction:[lib newFunctionWithName:@"ofx_buf_to_tex"] error:&err];
         ofx_out_pso_ = [device_ newComputePipelineStateWithFunction:[lib newFunctionWithName:@"ofx_tex_to_buf"] error:&err];

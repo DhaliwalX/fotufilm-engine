@@ -1830,7 +1830,9 @@ void StreamSession::releaseResources() {
     if (buf_film_hd_.valid())    { dev.destroyBuffer(buf_film_hd_);    buf_film_hd_ = {}; }
     if (buf_print_hd_.valid())   { dev.destroyBuffer(buf_print_hd_);   buf_print_hd_ = {}; }
     if (linear_sampler_.valid()) { dev.destroySampler(linear_sampler_); linear_sampler_ = {}; }
+    pin_grain_atlas_ = {};
     prepared_grain_atlas_.reset();
+    prepared_grain_key_ = 0;
     print_mat_.reset();
     stream_paper_cal_ = {};
     prepared_ = false;
@@ -1915,6 +1917,7 @@ bool StreamSession::prepare(uint32_t width,
         h = hashPod(bleachSilver, h);
         return h;
     };
+    pin_grain_atlas_ = {};
     prepared_grain_atlas_.reset();
     prepared_grain_key_ = 0;
     {
@@ -1923,6 +1926,8 @@ bool StreamSession::prepare(uint32_t width,
         if (grainSim.grain_scale <= 0.0f) grainSim.grain_scale = 1.0f;
         prepared_grain_atlas_ = ctx_.runtime().prepareEmulsionPitchAtlas(stock_, grainSim, width, height);
         if (prepared_grain_atlas_ && prepared_grain_atlas_->valid()) {
+            pin_grain_atlas_    = grain::EmulsionGrainEngine::ScopedPitchPin(
+                ctx_.runtime().grainEngine(), prepared_grain_atlas_->atlas_tex);
             prepared_grain_key_ = computeGrainKey(grainSim);
         }
     }
@@ -2704,14 +2709,25 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         gKey = hashPod(cfg.simulate.grain_mottle_share_override, gKey);
         gKey = hashPod(cfg.simulate.grain_mottle_ratio_override, gKey);
         gKey = hashPod(bleachSilver, gKey);
-        if (gKey != prepared_grain_key_ || !prepared_grain_atlas_ || !prepared_grain_atlas_->valid()) {
+        const bool atlasAlive = prepared_grain_atlas_ && prepared_grain_atlas_->valid()
+            && ctx_.runtime().grainEngine().isPitchAlive(prepared_grain_atlas_->atlas_tex);
+        if (gKey != prepared_grain_key_ || !atlasAlive) {
+            pin_grain_atlas_ = {};
             prepared_grain_atlas_ = ctx_.runtime().prepareEmulsionPitchAtlas(stock_, cfg.simulate, width_, height_);
-            prepared_grain_key_   = (prepared_grain_atlas_ && prepared_grain_atlas_->valid()) ? gKey : 0ull;
+            if (prepared_grain_atlas_ && prepared_grain_atlas_->valid()) {
+                pin_grain_atlas_    = grain::EmulsionGrainEngine::ScopedPitchPin(
+                    ctx_.runtime().grainEngine(), prepared_grain_atlas_->atlas_tex);
+                prepared_grain_key_ = gKey;
+            } else {
+                prepared_grain_key_ = 0ull;
+            }
         }
     }
-    const bool applyGrain = grainActive && prepared_grain_atlas_.has_value() && prepared_grain_atlas_->valid();
+    const bool preparedAlive = prepared_grain_atlas_.has_value() && prepared_grain_atlas_->valid()
+        && ctx_.runtime().grainEngine().isPitchAlive(prepared_grain_atlas_->atlas_tex);
+    const bool applyGrain = grainActive && preparedAlive;
     std::optional<grain::PitchGrainAtlas> dummyAtlas;
-    const grain::PitchGrainAtlas* boundAtlas = (prepared_grain_atlas_ && prepared_grain_atlas_->valid())
+    const grain::PitchGrainAtlas* boundAtlas = preparedAlive
         ? &(*prepared_grain_atlas_)
         : nullptr;
     if (!boundAtlas) {

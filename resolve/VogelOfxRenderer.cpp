@@ -1,4 +1,5 @@
 #include "VogelOfxRenderer.hpp"
+#include "FotufilmBridge.h"
 
 #include <algorithm>
 #include <cmath>
@@ -775,8 +776,13 @@ bool VogelOfxSession::renderMetal(const std::string &resourcesPath,
     io.dst_mtl_buffer = dstMtlBuffer;
     io.dst_row_stride_bytes = static_cast<uint32_t>(dstRowBytes);
     io.flip_y = 1;
-    io.input_transfer_mode = transferModeFor(req.inputEncoding);
-    io.input_mat3x3 = req.inputTransform.toWorking;
+    if (req.cameraInput >= 0 && req.cameraCurve >= 0) {
+        io.input_transfer_mode = 10u + static_cast<uint32_t>(req.cameraCurve);
+        io.input_mat3x3 = req.cameraToWorking;
+    } else {
+        io.input_transfer_mode = transferModeFor(req.inputEncoding);
+        io.input_mat3x3 = req.inputTransform.toWorking;
+    }
     io.output_transfer_mode = transferModeFor(req.outputEncoding);
     io.output_mat3x3 = req.outputTransform.fromWorking;
     io.wait_for_completion = waitForCompletion ? 1 : 0;
@@ -818,7 +824,12 @@ bool VogelOfxSession::renderCpu(const std::string &resourcesPath,
         const auto *srcRow = reinterpret_cast<const float *>(
             reinterpret_cast<const uint8_t *>(srcPixels) + static_cast<ptrdiff_t>(srcY) * srcRowBytes);
         float *dstRow = impl_->cpuWork.data() + static_cast<size_t>(y) * static_cast<size_t>(req.width) * 4u;
-        decodePixels(req.inputEncoding, req.inputTransform, srcRow, dstRow, req.width, req.premultiplied, false);
+        if (req.cameraInput >= 0) {
+            (void)fotufilm_bridge_decode_camera(req.cameraInput, srcRow, dstRow, req.width,
+                                                req.premultiplied ? 1 : 0);
+        } else {
+            decodePixels(req.inputEncoding, req.inputTransform, srcRow, dstRow, req.width, req.premultiplied, false);
+        }
     }
 
     ff_host_buffer_view_t inView{};

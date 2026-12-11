@@ -67,6 +67,33 @@ final class CameraSourceDecodeTests: XCTestCase {
             : 5.6 * reflectance + 0.125
     }
 
+    private func dlogEncode(_ reflectance: Double) -> Double {
+        reflectance <= 0.0078
+            ? 6.025 * reflectance + 0.0929
+            : log10(reflectance * 0.9892 + 0.0108) * 0.256663 + 0.584555
+    }
+
+    private func dlog2Encode(_ reflectance: Double) -> Double {
+        let h = 475.0, a = 16.285770761945304
+        let k1 = 0.059439938321493, b1 = 0.304985337243402
+        let k2 = 2.960935245492250, b2 = 0.148314799066323
+        let inLimit1 = 0.18, inLimit2 = 0.028961695254132
+        if reflectance >= inLimit1 {
+            return log2(reflectance * (exp2(a) - 1.0) / h + 1.0) / a
+        }
+        if reflectance >= inLimit2 {
+            return k1 * log2(reflectance / inLimit1) + b1
+        }
+        return k2 * (reflectance - inLimit2) + b2
+    }
+
+    private func nlogEncode(_ reflectance: Double) -> Double {
+        let code = reflectance < 0.328
+            ? 650.0 * cbrt(reflectance + 0.0075)
+            : 150.0 * log(reflectance) + 619.0
+        return code / 1023.0
+    }
+
     private func encode(_ curve: CameraLogCurve, _ reflectance: Double) -> Float {
         switch curve {
         case .appleLog: return Float(appleLogEncode(reflectance))
@@ -76,6 +103,9 @@ final class CameraSourceDecodeTests: XCTestCase {
         case .fLog: return Float(flogEncode(reflectance))
         case .fLog2: return Float(flog2Encode(reflectance))
         case .vLog: return Float(vlogEncode(reflectance))
+        case .dLog: return Float(dlogEncode(reflectance))
+        case .dLog2: return Float(dlog2Encode(reflectance))
+        case .nLog: return Float(nlogEncode(reflectance))
         }
     }
 
@@ -188,6 +218,44 @@ final class CameraSourceDecodeTests: XCTestCase {
                        "the toe and the log segment meet")
     }
 
+    /// Published DJI D-Log anchors (0% -> code 95, 18% -> code 408, 90% -> code 586, peak 1.0 -> 42.0)
+    /// and continuity across the 0.14 junction.
+    func testDJIDLogPublishedAnchors() {
+        XCTAssertEqual(CameraLogCurve.dlogToLinear(0.0929), 0, accuracy: 1e-6)
+        XCTAssertEqual(CameraLogCurve.dlogToLinear(408.0 / 1023.0), 0.18, accuracy: 5e-4)
+        XCTAssertEqual(CameraLogCurve.dlogToLinear(586.0 / 1023.0), 0.9, accuracy: 3e-3)
+        XCTAssertEqual(CameraLogCurve.dlogToLinear(1.0), 42.0, accuracy: 1e-2)
+        XCTAssertEqual(CameraLogCurve.dlogToLinear(0.14),
+                       CameraLogCurve.dlogToLinear(Float(0.14).nextUp), accuracy: 1e-6,
+                       "the toe and the log segment meet")
+    }
+
+    /// Published DJI D-Log 2 anchors (18% at 0.30498534, peak 1.0 -> 475.0 = 47,500%) and
+    /// continuity across both piecewise boundaries.
+    func testDJIDLog2PublishedAnchors() {
+        let b1: Float = 0.304985337243402
+        let b2: Float = 0.148314799066323
+        XCTAssertEqual(CameraLogCurve.dlog2ToLinear(Float(dlog2Encode(0))), 0, accuracy: 1e-6)
+        XCTAssertEqual(CameraLogCurve.dlog2ToLinear(b1), 0.18, accuracy: 1e-6)
+        XCTAssertEqual(CameraLogCurve.dlog2ToLinear(b1.nextDown), 0.18, accuracy: 1e-5,
+                       "mid and upper segments meet at 18% grey")
+        XCTAssertEqual(CameraLogCurve.dlog2ToLinear(b2), 0.028961695, accuracy: 1e-6)
+        XCTAssertEqual(CameraLogCurve.dlog2ToLinear(b2.nextDown), 0.028961695, accuracy: 1e-6,
+                       "linear toe and mid segment meet")
+        XCTAssertEqual(CameraLogCurve.dlog2ToLinear(1.0), 475.0, accuracy: 1e-3)
+    }
+
+    /// Published Nikon N-Log anchors (0% -> ~127.2, 18% -> ~372, 90% -> ~603, junction at code 452).
+    func testNikonNLogPublishedAnchors() {
+        XCTAssertEqual(CameraLogCurve.nlogToLinear(Float(nlogEncode(0))), 0, accuracy: 1e-6)
+        XCTAssertEqual(CameraLogCurve.nlogToLinear(372.0 / 1023.0), 0.18, accuracy: 5e-4)
+        XCTAssertEqual(CameraLogCurve.nlogToLinear(603.0 / 1023.0), 0.9, accuracy: 3e-3)
+        XCTAssertEqual(CameraLogCurve.nlogToLinear(452.0 / 1023.0), 0.328462, accuracy: 1e-4)
+        XCTAssertEqual(CameraLogCurve.nlogToLinear(Float(452.0 / 1023.0).nextDown), 0.328760, accuracy: 1e-4)
+        // Negative codes stay finite without NaN from fractional powers.
+        XCTAssertTrue(CameraLogCurve.nlogToLinear(-0.02).isFinite)
+    }
+
     func testDecodeInvertsPublishedEncode() {
         let reflectances = [0.02, 0.05, 0.09, 0.18, 0.45, 0.9, 1.8, 3.0, 6.0]
         for curve in CameraLogCurve.allCases {
@@ -208,7 +276,8 @@ final class CameraSourceDecodeTests: XCTestCase {
         var restated = 0
         for curve in CameraLogCurve.allCases {
             guard let c = curve.exponentialTransfer else {
-                XCTAssertTrue(curve == .appleLog || curve == .hlg, "\(curve) has the shape")
+                XCTAssertTrue(curve == .appleLog || curve == .hlg || curve == .dLog2 || curve == .nLog,
+                              "\(curve) has the shape")
                 continue
             }
             restated += 1
@@ -221,7 +290,7 @@ final class CameraSourceDecodeTests: XCTestCase {
                                "\(curve) at code \(code)")
             }
         }
-        XCTAssertEqual(restated, 5, "S-Log3, S-Log2, F-Log, F-Log2 and V-Log")
+        XCTAssertEqual(restated, 6, "S-Log3, S-Log2, F-Log, F-Log2, V-Log and D-Log")
     }
 
     func testHLGAnchorsAndDeclaredHeadroom() {
@@ -237,6 +306,9 @@ final class CameraSourceDecodeTests: XCTestCase {
         XCTAssertNil(CameraLogEncoding.flog2.declaredHeadroom)
         XCTAssertNil(CameraLogEncoding.flog2C.declaredHeadroom)
         XCTAssertNil(CameraLogEncoding.vlog.declaredHeadroom)
+        XCTAssertNil(CameraLogEncoding.dlog.declaredHeadroom)
+        XCTAssertNil(CameraLogEncoding.dlog2.declaredHeadroom)
+        XCTAssertNil(CameraLogEncoding.nlog.declaredHeadroom)
         XCTAssertEqual(CameraLogEncoding.hlg.declaredHeadroom,
                        HLGSceneTransfer.headroom)
     }
@@ -247,6 +319,7 @@ final class CameraSourceDecodeTests: XCTestCase {
         let gamuts: [(String, CameraGamut)] = [
             ("Rec.2020", .rec2020), ("S-Gamut3.Cine", .sGamut3Cine),
             ("S-Gamut", .sGamut), ("F-Gamut C", .fGamutC), ("V-Gamut", .vGamut),
+            ("D-Gamut", .dGamut), ("D-Gamut 2", .dGamut2),
             ("Display P3", .displayP3),
         ]
         for (name, gamut) in gamuts {
@@ -321,6 +394,34 @@ final class CameraSourceDecodeTests: XCTestCase {
         XCTAssertEqual(CameraLogEncoding.vlog.curve, .vLog)
         XCTAssertEqual(CameraLogEncoding.vlog.gamut, .vGamut)
         XCTAssertEqual(CameraLogEncoding.vlog.transferFunction, .vLog)
+        XCTAssertEqual(CameraLogEncoding.dlog.curve, .dLog)
+        XCTAssertEqual(CameraLogEncoding.dlog.gamut, .dGamut)
+        XCTAssertEqual(CameraLogEncoding.dlog.transferFunction, .dLog)
+        XCTAssertEqual(CameraLogEncoding.dlog2.curve, .dLog2)
+        XCTAssertEqual(CameraLogEncoding.dlog2.gamut, .dGamut2)
+        XCTAssertEqual(CameraLogEncoding.dlog2.transferFunction, .dLog2)
+        XCTAssertEqual(CameraLogEncoding.nlog.curve, .nLog)
+        XCTAssertEqual(CameraLogEncoding.nlog.gamut, .rec2020)
+        XCTAssertEqual(CameraLogEncoding.nlog.transferFunction, .nLog)
+    }
+
+    func testDJIDGamutAndDGamut2MatchPublishedMatrices() {
+        let dGamutExpected: [Double] = [
+            1.016654744, 0.064971985, -0.081626729,
+            0.025057710, 1.183829200, -0.208886910,
+            -0.017871885, -0.109710360, 1.127582244,
+        ]
+        for (index, value) in dGamutExpected.enumerated() {
+            XCTAssertEqual(CameraGamut.dGamut.toRec2020[index], value, accuracy: 1e-8, "D-Gamut element \(index)")
+        }
+        let dGamut2Expected: [Double] = [
+            1.098719915, -0.024047571, -0.074672344,
+            -0.057400459, 1.248490745, -0.191090286,
+            0.001518764, -0.033033922, 1.031515158,
+        ]
+        for (index, value) in dGamut2Expected.enumerated() {
+            XCTAssertEqual(CameraGamut.dGamut2.toRec2020[index], value, accuracy: 1e-8, "D-Gamut 2 element \(index)")
+        }
     }
 
     /// V-Gamut solved against Rec.2020, D65 on both sides. The expected values come from the
