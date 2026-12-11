@@ -1,4 +1,10 @@
-import { assetUrl, loadPack, normalPack, createDeveloper } from "./engine.js";
+import {
+  assetUrl,
+  loadPack,
+  normalPack,
+  createDeveloper,
+  gpuShortfall,
+} from "./engine.js";
 
 export const GPU_WARMUP_GROUPS = 11;
 
@@ -12,8 +18,7 @@ export const gpuFamily = (pack) =>
       : pack.featureMask & (1 << 7)
         ? "monochrome"
         : "color";
-export const gpuCompatible = (pack) =>
-  !pack.transport && !(pack.featureMask & (1 << 28));
+export const gpuCompatible = (pack) => !gpuShortfall(pack);
 
 function printPack(pack) {
   const featureMask = pack.featureMask | (1 << 14);
@@ -39,8 +44,11 @@ export async function prepareFilmGpu(report, readyFamilies) {
     progress("Loading image engine");
     gpu = await createDeveloper(normalPack());
     if (gpu.backend !== "webgpu") {
+      // The CPU developer createDeveloper fell back to says why (gpuFallback).
+      const reason = gpu.gpuFallback ?? "the WebGPU engine could not start";
       gpu.dispose();
-      return null;
+      gpu = null;
+      throw Object.assign(new Error(reason), { gpuFallback: reason });
     }
     const color = await loadPack(assetUrl("packs/gold200.pack"));
     const mono = await loadPack(assetUrl("packs/trix400.pack"));

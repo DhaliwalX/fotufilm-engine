@@ -1,4 +1,4 @@
-import { supportsWebgpuRuntime } from "./runtime-assets.js";
+import { webgpuRuntimeShortfall } from "./runtime-assets.js";
 import { yieldToBrowser } from "./yield.js";
 import { createDeveloperConnection } from "./developer-connection.js";
 
@@ -91,7 +91,21 @@ export async function createBackgroundDeveloper(
     }
     if (data.kind === "gpu-ready") {
       gpuReadyResolve(data.available);
+      // Said on the page, where it is seen: the GPU took over, or why not.
+      if (!closed && !options.previewOnly)
+        console.info(
+          data.available
+            ? "[engine] the GPU is ready: frames develop on WebGPU from here"
+            : `[engine] developing on the CPU: ${data.reason}`,
+        );
       if (!closed && data.available) onRendererReady();
+      return;
+    }
+    if (data.kind === "gpu-skipped") {
+      if (!closed)
+        console.info(
+          `[engine] ${data.stock ?? "this film"} develops on the CPU: ${data.reason}`,
+        );
       return;
     }
     const job = active;
@@ -151,14 +165,16 @@ export async function createBackgroundDeveloper(
       }
     }
   };
+  const shortfall = webgpuRuntimeShortfall(navigator.gpu, WebAssembly);
+  const preferGpu =
+    !options.previewOnly && options.preferGpu !== false && !shortfall;
   worker.start({
     kind: "initialize",
     pack,
     previewOnly: options.previewOnly === true,
-    preferGpu:
-      !options.previewOnly &&
-      options.preferGpu !== false &&
-      supportsWebgpuRuntime(navigator.gpu, WebAssembly),
+    preferGpu,
+    // Why the GPU is not asked for; the worker hands it back with gpu-ready, the one line said.
+    cpuReason: options.preferGpu !== false ? shortfall : null,
   });
   return ready;
 }
