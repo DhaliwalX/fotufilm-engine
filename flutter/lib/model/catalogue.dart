@@ -59,6 +59,7 @@ class Catalogue {
     'kelvin': 'K',
     'multiplier': '×',
     'degrees': '°',
+    'colourCompensating': 'CC',
   };
 
   /// What a value in a catalogue `unit` is written with: `EV`, `K`, `×`; nothing for most.
@@ -158,6 +159,12 @@ class Catalogue {
         return ((medium?['viewingLights'] as List?)?.length ?? 0) > 1;
       case 'printSurface':
         return flag('surface');
+      case 'printExposure':
+        // The print's own exposure, wherever a print is timed (`PrintExposure.applies`).
+        return flag('screenConversion') || flag('enlarger') || flag('printerLights');
+      case 'printCyan' || 'printMagenta' || 'printYellow':
+        // The print's own colour, wherever a colour print is timed (`PrintColour.applies`).
+        return flag('printColour');
       case 'screenExposure':
         return flag('screenConversion');
       case 'screenCyan' || 'screenMagenta' || 'screenYellow':
@@ -224,7 +231,16 @@ class Catalogue {
 
   // ── Slider glyphs ───────────────────────────────────────────────────────────────────────
 
-  static const _sliderFields = {'ev': 'exposure', 'temperature': 'warmth'};
+  // Print Exposure lightens and darkens as Scan Exposure does, and Print Colour colours as the
+  // scan's Cyan, Magenta and Yellow do: they share their ends.
+  static const _sliderFields = {
+    'ev': 'exposure',
+    'temperature': 'warmth',
+    'printExposure': 'screenExposure',
+    'printCyan': 'screenCyan',
+    'printMagenta': 'screenMagenta',
+    'printYellow': 'screenYellow',
+  };
   static final _withoutEnds = RegExp(
       r'^grade(Shadows|Midtones|Highlights)|^(straighten|halationHaze|antiHalation|baseThickness|pressurePlate|screen(Red|Green|Blue)Band)$');
 

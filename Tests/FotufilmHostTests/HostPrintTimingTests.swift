@@ -45,7 +45,7 @@ final class HostPrintTimingTests: XCTestCase {
         let handle = service.register(HostImage(rgba: makeScene(), width: 32, height: 32, contentHeadroom: 1))
 
         // 1. Print auto-exposure on -2 EV underexposed Graded Print leaves film EV untouched
-        //    and returns positive screenExposure.
+        //    and returns a positive Print Exposure, the one control it sets on every medium.
         let autoAnswer = try call(service, "autoPrintExposure", [
             "handle": handle,
             "edit": [
@@ -57,12 +57,28 @@ final class HostPrintTimingTests: XCTestCase {
             ] as [String: Any],
         ])
         let autoProfile = try XCTUnwrap(autoAnswer["profile"] as? [String: Any])
-        let screenExposure = try XCTUnwrap(autoProfile["screenExposure"] as? Double)
-        XCTAssertGreaterThan(screenExposure, 1.4)
-        XCTAssertLessThan(screenExposure, 2.8)
+        let printExposure = try XCTUnwrap(autoProfile["printExposure"] as? Double)
+        XCTAssertGreaterThan(printExposure, 1.4)
+        XCTAssertLessThan(printExposure, 2.8)
+        XCTAssertEqual(Array(autoProfile.keys), ["printExposure"])
 
-        // 2. Eyedropper print colour balance on the cool-tinted center patch solves negative
-        //    screenCyan, zero screenMagenta, and positive screenYellow.
+        // On an enlarged paper it is the same control in the same sense, and the Simulated
+        // Printer is not switched on to carry it.
+        let paperAuto = try call(service, "autoPrintExposure", [
+            "handle": handle,
+            "edit": [
+                "stock": "example-negative-400",
+                "medium": "ektacolor-edge",
+                "params": ["ev": -2.0],
+                "profile": [:],
+            ] as [String: Any],
+        ])
+        let paperAutoProfile = try XCTUnwrap(paperAuto["profile"] as? [String: Any])
+        XCTAssertGreaterThan(try XCTUnwrap(paperAutoProfile["printExposure"] as? Double), 0.5)
+        XCTAssertEqual(Array(paperAutoProfile.keys), ["printExposure"])
+
+        // 2. Eyedropper print colour balance on the cool-tinted center patch answers the print's
+        //    own colour: less cyan, green held, more yellow.
         let renderReq: [String: Any] = [
             "handle": handle,
             "maxEdge": 64,
@@ -83,11 +99,12 @@ final class HostPrintTimingTests: XCTestCase {
             "point": [0.55, 0.5],
         ])
         let balProfile = try XCTUnwrap(balAnswer["profile"] as? [String: Any])
-        XCTAssertLessThan(try XCTUnwrap(balProfile["screenCyan"] as? Double), 0)
-        XCTAssertEqual(try XCTUnwrap(balProfile["screenMagenta"] as? Double), 0, accuracy: 1e-6)
-        XCTAssertGreaterThan(try XCTUnwrap(balProfile["screenYellow"] as? Double), 0)
+        XCTAssertLessThan(try XCTUnwrap(balProfile["printCyan"] as? Double), 0)
+        XCTAssertEqual(try XCTUnwrap(balProfile["printMagenta"] as? Double), 0, accuracy: 1e-4)
+        XCTAssertGreaterThan(try XCTUnwrap(balProfile["printYellow"] as? Double), 0)
 
-        // 3. Optical enlarger paper returns printerEnabled + printerExposure + M/Y filtration.
+        // 3. Optical enlarger paper answers the same control in the same sense, and nothing about
+        //    the printer it is carried on.
         let paperRender: [String: Any] = [
             "handle": handle,
             "maxEdge": 64,
@@ -107,13 +124,12 @@ final class HostPrintTimingTests: XCTestCase {
             "point": [0.55, 0.5],
         ])
         let paperProfile = try XCTUnwrap(paperBal["profile"] as? [String: Any])
-        XCTAssertEqual(paperProfile["printerEnabled"] as? Bool, true)
-        XCTAssertNotNil(paperProfile["printerExposure"] as? Double)
-        XCTAssertNotNil(paperProfile["printerMagenta"] as? Double)
-        XCTAssertNotNil(paperProfile["printerYellow"] as? Double)
+        XCTAssertEqual(Set(paperProfile.keys), ["printCyan", "printMagenta", "printYellow"])
+        XCTAssertLessThan(try XCTUnwrap(paperProfile["printCyan"] as? Double), 0)
+        XCTAssertGreaterThan(try XCTUnwrap(paperProfile["printYellow"] as? Double), 0)
 
-        // 4. Strong magenta cast pushing enlarger magenta filter to its Float(1.2) ceiling must
-        //    serialize strictly within 0...1.2 and render cleanly without "Magenta Filter is outside its supported range."
+        // 4. A strong magenta cast on a printer already heavy in magenta answers Print Colour
+        //    within its range, and the print renders with it without a range error.
         let magentaHandle = service.register(HostImage(
             rgba: makeScene(tint: SIMD3(1.20, 0.65, 1.20)), width: 32, height: 32, contentHeadroom: 1))
         let extremePaperRender: [String: Any] = [
@@ -141,12 +157,11 @@ final class HostPrintTimingTests: XCTestCase {
             "point": [0.55, 0.5],
         ])
         let extremeProfile = try XCTUnwrap(extremeBal["profile"] as? [String: Any])
-        let solvedMagenta = try XCTUnwrap(extremeProfile["printerMagenta"] as? Double)
-        let solvedYellow = try XCTUnwrap(extremeProfile["printerYellow"] as? Double)
-        XCTAssertLessThanOrEqual(solvedMagenta, 1.2)
-        XCTAssertGreaterThanOrEqual(solvedMagenta, 0.0)
-        XCTAssertLessThanOrEqual(solvedYellow, 1.2)
-        XCTAssertGreaterThanOrEqual(solvedYellow, 0.0)
+        for key in ["printCyan", "printMagenta", "printYellow"] {
+            let cc = try XCTUnwrap(extremeProfile[key] as? Double, key)
+            XCTAssertLessThanOrEqual(cc, 30, key)
+            XCTAssertGreaterThanOrEqual(cc, -30, key)
+        }
 
         // Re-rendering with the returned profile (and after switching to optical paper carrying
         // Digital Reference CMY + enlarger filter values) must succeed with zero range error.

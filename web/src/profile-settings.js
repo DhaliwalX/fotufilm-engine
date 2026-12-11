@@ -52,6 +52,14 @@ export function profileControlAvailable(c, edit, stock) {
       return (medium?.viewingLights.length || 0) > 1;
     case "printSurface":
       return !!medium?.surface;
+    case "printExposure":
+      // The print's own exposure, wherever a print is timed (PrintExposure.applies).
+      return !!(medium?.screenConversion || medium?.enlarger || medium?.printerLights);
+    case "printCyan":
+    case "printMagenta":
+    case "printYellow":
+      // The print's own colour, wherever a colour print is timed (PrintColour.applies).
+      return !!medium?.printColour;
     case "screenExposure":
       return !!medium?.screenConversion;
     case "screenCyan":

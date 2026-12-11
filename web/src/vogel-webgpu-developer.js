@@ -211,6 +211,8 @@ const MEDIUM_PAPER_COLOR = 3;
 const MEDIUM_PAPER_VC = 4;
 const MEDIUM_LAB_SCAN = 5;
 const MEDIUM_TELECINE = 6;
+// Picture stops per stop of printing light on a paper or print film, about three.
+const PRINT_CONTRAST = 3;
 
 const CINE_NEGATIVES = new Set([
   "vision500t",
@@ -971,13 +973,35 @@ export class VogelWebGpuDeveloper {
     const digitalStyleCode = isDigitalScreen
       ? resolveDigitalStyleCode(effectiveDigitalMediumId, digitalReference)
       : 0;
-    const screenEv = profile.screenExposure ?? controls.screenExposure ?? 0;
+    // Print Exposure, the print's own exposure in stops of mid-grey (PrintExposure in the Swift
+    // engine): on a screen conversion it joins Scan Exposure; an enlarged paper and a release
+    // print take it as printing light below.
+    const printEv =
+      clamp(Number(profile.printExposure ?? controls.printExposure ?? 0) || 0, -6, 6);
+    const printScreenEv =
+      isDigitalScreen || medium.kind === MEDIUM_DIGITAL || medium.kind === MEDIUM_LAB_SCAN
+        ? printEv
+        : 0;
+    const screenEv =
+      (Number(profile.screenExposure ?? controls.screenExposure ?? 0) || 0) + printScreenEv;
     const rawGrade = clamp(profile.screenGrade ?? controls.screenGrade ?? 2.0, 0.0, 5.0);
+    // Print Colour, the print's own colour in CC as the print looks (PrintColour in the Swift
+    // engine): a CC is 0.01 log exposure of its record's printing light, more light making more
+    // dye on a negative-working medium. A full step of the screen conversion's keys is 30 CC, a
+    // release printer's point 2.5, and an enlarged colour paper takes it on the printer's
+    // magenta and yellow filters, red on its exposure. A black-and-white print has none.
+    const printCC = stock.is_mono
+      ? [0, 0, 0]
+      : ["printCyan", "printMagenta", "printYellow"].map((key) =>
+          clamp(Number(profile[key] ?? controls[key] ?? 0) || 0, -30, 30));
+    const colourLight = printCC.map((cc) => cc * 0.01 * (stock.polarity === 1 ? -1 : 1));
+    const screenKeys =
+      medium.kind === MEDIUM_DIGITAL && stock.polarity === 0 ? printCC.map((cc) => cc / 30) : [0, 0, 0];
     const screenCMY = [
       profile.screenCyan ?? controls.screenCyan ?? controls.screenCMY?.[0] ?? 0,
       profile.screenMagenta ?? controls.screenMagenta ?? controls.screenCMY?.[1] ?? 0,
       profile.screenYellow ?? controls.screenYellow ?? controls.screenCMY?.[2] ?? 0,
-    ];
+    ].map((own, channel) => clamp((Number(own) || 0) + screenKeys[channel], -1, 1));
     const shadowDetail = clamp(Number(profile.shadowDetail ?? controls.shadowDetail ?? 0), 0, 1);
     const highlightDetail = clamp(Number(profile.highlightDetail ?? controls.highlightDetail ?? 0), 0, 1);
     const labScanLook = medium.kind === MEDIUM_LAB_SCAN
@@ -994,29 +1018,46 @@ export class VogelWebGpuDeveloper {
         ? 1.0
         : 0.0;
     const printerEnabled = isEnlarged && !!(profile.printerEnabled ?? controls.printerEnabled);
+    // Print Colour puts a colour paper under the printer's reference setup.
+    const colourOnPrinter =
+      medium.kind === MEDIUM_PAPER_COLOR && colourLight.some((light) => light !== 0);
     const enlargerKelvin = printerEnabled
       ? clamp(Number(profile.printerLamp ?? controls.printerLamp ?? 3200), 2000, 10000)
       : 3200;
+    // Less light prints a negative lighter: a stop of mid-grey is about a third of a stop of
+    // printing light through a paper or print film of contrast three (NegativeScanPrint
+    // .paperContrast), which the Swift engine solves on each paper's own curves.
+    const printLightStops = -printEv / PRINT_CONTRAST;
     const effPrintExposureEV =
-      screenEv + (printerEnabled ? (Number(profile.printerExposure ?? controls.printerExposure ?? 0) || 0) : 0);
-    const printerLights = [
-      clamp(Number(profile.printerRed ?? controls.printerRed ?? 25), 1, 50),
-      clamp(Number(profile.printerGreen ?? controls.printerGreen ?? 25), 1, 50),
-      clamp(Number(profile.printerBlue ?? controls.printerBlue ?? 25), 1, 50),
-    ];
+      screenEv +
+      (printerEnabled ? (Number(profile.printerExposure ?? controls.printerExposure ?? 0) || 0) : 0) +
+      (isEnlarged ? printLightStops : 0) +
+      (colourOnPrinter ? colourLight[0] / Math.log10(2) : 0);
+    // A release printer takes it on all three lights alike, a point being 0.025 log exposure.
+    const printLightPoints =
+      medium.kind === MEDIUM_PRINT ? (printLightStops * Math.log10(2)) / 0.025 : 0;
+    const untimedLights = [
+      Number(profile.printerRed ?? controls.printerRed ?? 25),
+      Number(profile.printerGreen ?? controls.printerGreen ?? 25),
+      Number(profile.printerBlue ?? controls.printerBlue ?? 25),
+    ].map((light, channel) =>
+      medium.kind === MEDIUM_PRINT ? light + colourLight[channel] / 0.025 : light);
+    const printerLights = untimedLights.map((light) => clamp(light + printLightPoints, 1, 50));
     const effectiveCMY = medium.kind === MEDIUM_DIGITAL ? screenCMY : [0, 0, 0];
     let vcMagenta = 0;
     let vcYellow = 0;
     let printerProfileEnabled = 0;
     let printerMagenta = 0.4;
     let printerYellow = 0.5;
-    if (printerEnabled) {
-      const pM = Number(profile.printerMagenta ?? controls.printerMagenta ?? 0.4);
-      const pY = Number(profile.printerYellow ?? controls.printerYellow ?? 0.5);
+    if (printerEnabled || colourOnPrinter) {
+      const pM = printerEnabled ? Number(profile.printerMagenta ?? controls.printerMagenta ?? 0.4) : 0.4;
+      const pY = printerEnabled ? Number(profile.printerYellow ?? controls.printerYellow ?? 0.5) : 0.5;
       if (medium.kind === MEDIUM_PAPER_COLOR) {
         printerProfileEnabled = 1;
-        printerMagenta = Number.isFinite(pM) ? clamp(pM, 0, 1.2) : 0.4;
-        printerYellow = Number.isFinite(pY) ? clamp(pY, 0, 1.2) : 0.5;
+        printerMagenta = clamp(
+          (Number.isFinite(pM) ? pM : 0.4) + colourLight[0] - colourLight[1], 0, 1.2);
+        printerYellow = clamp(
+          (Number.isFinite(pY) ? pY : 0.5) + colourLight[0] - colourLight[2], 0, 1.2);
       } else if (medium.kind === MEDIUM_PAPER_VC) {
         vcMagenta = Number.isFinite(pM) ? clamp(pM, 0, 1.2) : 0;
         vcYellow = Number.isFinite(pY) ? clamp(pY, 0, 1.2) : 0;
@@ -1237,6 +1278,17 @@ export class VogelWebGpuDeveloper {
     }
     if (slots[SLOT.DELIVERY_INTENT] === 1) {
       slots[SLOT.DISPLAY_SHOULDER_KNEE] = 0.0;
+    }
+    // Where Stage 1 print tone times a photograph's print, Print Exposure is a trim on the
+    // solved print, as the Swift host carries it (Options.printTrimmed), not light before it.
+    // A scanned negative's plan below brings its own.
+    if (!scanPlan && slots[SLOT.PRINT_TONE_MODE] !== 0 && printEv !== 0) {
+      slots[SLOT.PRINT_EXPOSURE_EV] =
+        effPrintExposureEV - printScreenEv - (isEnlarged ? printLightStops : 0);
+      slots[SLOT.PRINTER_LIGHTS_R] = clamp(untimedLights[0], 1, 50);
+      slots[SLOT.PRINTER_LIGHTS_G] = clamp(untimedLights[1], 1, 50);
+      slots[SLOT.PRINTER_LIGHTS_B] = clamp(untimedLights[2], 1, 50);
+      slots[SLOT.PRINT_USER_TRIM_EV] = clamp(slots[SLOT.PRINT_USER_TRIM_EV] + printEv, -6, 6);
     }
 
     // Scanned-negative overrides from single-source WebNegativeVogelRequest plan

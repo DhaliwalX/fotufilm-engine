@@ -51,22 +51,25 @@ class InspectorControls {
         onChanged: (v) => editor.change({field: v}),
       );
 
-  // The enlarger lamp and colour filters only act with the printer on (Paper Exposure lives at the
-  // top level of Print and enables the printer automatically when moved); print correction acts off.
+  // The enlarger lamp and colour filters only act with the printer on (Paper Exposure turns the
+  // printer on when moved, so it stays live); print correction acts with it off.
   static const _printerLights = ['printerLamp', 'printerMagenta', 'printerYellow'];
 
   bool _inactive(String field) =>
       (_printerLights.contains(field) && profile['printerEnabled'] != true) ||
       (field == 'printCorrection' && profile['printerEnabled'] == true);
 
-  /// The film's profile controls among `fields`, those this film and medium have. A fixed
-  /// profile has none.
-  List<Widget> profileControls(List<String> fields) => [
+  /// The film's profile controls among `fields`, those this film and medium have, each slider
+  /// with its action from `accessories` on its label line. A fixed profile has none.
+  List<Widget> profileControls(List<String> fields,
+          {Map<String, Widget> accessories = const {}}) =>
+      [
         if (!fixedSettings)
-          for (final c in catalogue.profileFields(fields, edit, stock)) _profileControl(c),
+          for (final c in catalogue.profileFields(fields, edit, stock))
+            _profileControl(c, accessories[c['field']]),
       ];
 
-  Widget _profileControl(Json c) {
+  Widget _profileControl(Json c, [Widget? accessory]) {
     final field = c['field'] as String;
     final value = profile[field] ?? Catalogue.profileDefault(c);
     final title = c['title'] as String;
@@ -112,7 +115,7 @@ class InspectorControls {
       );
     }
     if (c['scale'] case final Json scale) {
-      final slider = _scaleControl(c, scale, value as num, enabled);
+      final slider = _scaleControl(c, scale, value as num, enabled, accessory);
       if (field != 'halationReturn') return slider;
       // The return follows the film until it is moved; this gives it back to the film.
       return Column(
@@ -143,7 +146,7 @@ class InspectorControls {
   }
 
   /// A slider over a profile scale: percentages shown ×100, and scales with stops snap to them.
-  Widget _scaleControl(Json c, Json scale, num value, bool enabled) {
+  Widget _scaleControl(Json c, Json scale, num value, bool enabled, [Widget? accessory]) {
     final field = c['field'] as String;
     final percent = scale['unit'] == 'percent';
     final factor = percent ? 100.0 : 1.0;
@@ -151,7 +154,8 @@ class InspectorControls {
     final neutral = (scale['neutral'] as num).toDouble();
     var current = value.toDouble();
     if (field == 'push' && !stops.contains(current)) current = neutral;
-    final step = percent || scale['unit'] == 'printerPoints' || stops.isNotEmpty ? 1.0 : 0.01;
+    final whole = const {'printerPoints', 'colourCompensating'}.contains(scale['unit']);
+    final step = percent || whole || stops.isNotEmpty ? 1.0 : 0.01;
     return AdjustmentRow(
       key: ValueKey(field),
       label: c['title'] as String,
@@ -166,6 +170,7 @@ class InspectorControls {
       ends: catalogue.sliderEnds(field),
       unit: percent ? '%' : Catalogue.unitSymbol(scale['unit']),
       enabled: enabled,
+      accessory: accessory,
       onChanged: (next) {
         final v = next / factor;
         editor.setProfile(

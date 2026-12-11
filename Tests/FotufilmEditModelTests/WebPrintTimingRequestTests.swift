@@ -23,9 +23,14 @@ final class WebPrintTimingRequestTests: XCTestCase {
         let screenRes = try JSONDecoder().decode(
             WebPrintBalanceRequest.Result.self,
             from: try WebRenderRequest.prepare(screenReq))
-        XCTAssertLessThan(try XCTUnwrap(screenRes.screenCyan), 0)
-        XCTAssertEqual(try XCTUnwrap(screenRes.screenMagenta), 0, accuracy: 1e-6)
-        XCTAssertGreaterThan(try XCTUnwrap(screenRes.screenYellow), 0)
+        // Every medium answers the print's own colour, in the same sense: a blue print takes
+        // yellow and gives up cyan, green held.
+        func assertCoolCorrected(_ result: WebPrintBalanceRequest.Result, _ medium: String) {
+            XCTAssertLessThan(result.printCyan, 0, medium)
+            XCTAssertEqual(result.printMagenta, 0, accuracy: 1e-4, medium)
+            XCTAssertGreaterThan(result.printYellow, 0, medium)
+        }
+        assertCoolCorrected(screenRes, "screen")
 
         // 2. Lab Scan
         let labReq = try JSONSerialization.data(withJSONObject: [
@@ -37,9 +42,7 @@ final class WebPrintTimingRequestTests: XCTestCase {
         let labRes = try JSONDecoder().decode(
             WebPrintBalanceRequest.Result.self,
             from: try WebRenderRequest.prepare(labReq))
-        XCTAssertLessThan(try XCTUnwrap(labRes.screenCyan), 0)
-        XCTAssertEqual(try XCTUnwrap(labRes.screenMagenta), 0, accuracy: 1e-6)
-        XCTAssertGreaterThan(try XCTUnwrap(labRes.screenYellow), 0)
+        assertCoolCorrected(labRes, "lab-scan")
 
         // 3. Optical enlarger paper
         let paperReq = try JSONSerialization.data(withJSONObject: [
@@ -51,10 +54,11 @@ final class WebPrintTimingRequestTests: XCTestCase {
         let paperRes = try JSONDecoder().decode(
             WebPrintBalanceRequest.Result.self,
             from: try WebRenderRequest.prepare(paperReq))
-        XCTAssertEqual(paperRes.printerEnabled, true)
-        XCTAssertNotNil(paperRes.printerExposure)
-        XCTAssertNotNil(paperRes.printerMagenta)
-        XCTAssertNotNil(paperRes.printerYellow)
+        assertCoolCorrected(paperRes, "ektacolor-edge")
+        // Nothing about the medium's own controls comes back: no printer to switch on.
+        let paperKeys = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: try WebRenderRequest.prepare(paperReq)) as? [String: Any])
+        XCTAssertEqual(Set(paperKeys.keys), ["printCyan", "printMagenta", "printYellow", "limited"])
 
         // 4. Cinema release print
         let cineReq = try JSONSerialization.data(withJSONObject: [
@@ -66,9 +70,7 @@ final class WebPrintTimingRequestTests: XCTestCase {
         let cineRes = try JSONDecoder().decode(
             WebPrintBalanceRequest.Result.self,
             from: try WebRenderRequest.prepare(cineReq))
-        XCTAssertEqual(try XCTUnwrap(cineRes.printerGreen), 25, accuracy: 1e-4)
-        XCTAssertNotNil(cineRes.printerRed)
-        XCTAssertNotNil(cineRes.printerBlue)
+        assertCoolCorrected(cineRes, "vision-2383")
     }
 
     func testPrintAutoExposureRequestRecoversUnderexposedPrintWithoutChangingFilmEV() throws {
@@ -86,10 +88,25 @@ final class WebPrintTimingRequestTests: XCTestCase {
         let screenRes = try JSONDecoder().decode(
             WebPrintAutoExposureRequest.Result.self,
             from: try WebRenderRequest.prepare(screenReq))
-        XCTAssertGreaterThan(try XCTUnwrap(screenRes.screenExposure), 1.4)
+        XCTAssertGreaterThan(screenRes.printExposure, 1.4)
 
-        // Enlarger paper returns full printer profile (including lamp, M, Y) so enabling
-        // Simulated Printer never pulls in stale hidden filtration.
+        // Asked again with the print exposure it answered, it answers the same print.
+        let settledReq = try JSONSerialization.data(withJSONObject: [
+            "kind": "print-auto-exposure",
+            "stock": stock,
+            "medium": "screen",
+            "digitalReference": "graded-print",
+            "exposureEV": -2.0,
+            "controls": ["printExposure": screenRes.printExposure],
+            "regionStops": stops,
+        ] as [String: Any])
+        let settledRes = try JSONDecoder().decode(
+            WebPrintAutoExposureRequest.Result.self,
+            from: try WebRenderRequest.prepare(settledReq))
+        XCTAssertEqual(settledRes.printExposure, screenRes.printExposure, accuracy: 0.03)
+
+        // An enlarged paper answers the same control, in the same sense: a thin negative prints
+        // lighter. Nothing about a simulated printer comes back to be switched on.
         let paperReq = try JSONSerialization.data(withJSONObject: [
             "kind": "print-auto-exposure",
             "stock": stock,
@@ -100,11 +117,10 @@ final class WebPrintTimingRequestTests: XCTestCase {
         let paperRes = try JSONDecoder().decode(
             WebPrintAutoExposureRequest.Result.self,
             from: try WebRenderRequest.prepare(paperReq))
-        XCTAssertEqual(paperRes.printerEnabled, true)
-        XCTAssertEqual(try XCTUnwrap(paperRes.printerLamp), Double(PrinterProfile.simulatedTungsten.lampKelvin), accuracy: 1)
-        XCTAssertEqual(try XCTUnwrap(paperRes.printerMagenta), Double(PrinterProfile.simulatedTungsten.magenta), accuracy: 1e-4)
-        XCTAssertEqual(try XCTUnwrap(paperRes.printerYellow), Double(PrinterProfile.simulatedTungsten.yellow), accuracy: 1e-4)
-        XCTAssertLessThan(try XCTUnwrap(paperRes.printerExposure), -0.5)
+        XCTAssertGreaterThan(paperRes.printExposure, 0.5)
+        let paperKeys = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: try WebRenderRequest.prepare(paperReq)) as? [String: Any])
+        XCTAssertEqual(Set(paperKeys.keys), ["printExposure", "limited"])
 
         // Monochrome rejects colour balance but allows print auto-exposure
         let mono = try stockJSON("example-monochrome-100")
@@ -127,7 +143,7 @@ final class WebPrintTimingRequestTests: XCTestCase {
         let monoRes = try JSONDecoder().decode(
             WebPrintAutoExposureRequest.Result.self,
             from: try WebRenderRequest.prepare(monoAuto))
-        XCTAssertGreaterThan(try XCTUnwrap(monoRes.screenExposure), 1.0)
+        XCTAssertGreaterThan(monoRes.printExposure, 1.0)
     }
 
     func testPrintTimingRequestsHandleGradeLabScanRegionStopsAndScannedNegative() throws {
@@ -146,9 +162,9 @@ final class WebPrintTimingRequestTests: XCTestCase {
         let labRes = try JSONDecoder().decode(
             WebPrintBalanceRequest.Result.self,
             from: try WebRenderRequest.prepare(labReq))
-        XCTAssertLessThan(try XCTUnwrap(labRes.screenCyan), 0)
-        XCTAssertEqual(try XCTUnwrap(labRes.screenMagenta), 0, accuracy: 1e-6)
-        XCTAssertGreaterThan(try XCTUnwrap(labRes.screenYellow), 0)
+        XCTAssertLessThan(labRes.printCyan, 0)
+        XCTAssertEqual(labRes.printMagenta, 0, accuracy: 1e-4)
+        XCTAssertGreaterThan(labRes.printYellow, 0)
 
         // 2. Balance with active grade in params/gradeSpace inverts the grade cleanly.
         let grade = ColorGrade(
@@ -174,18 +190,21 @@ final class WebPrintTimingRequestTests: XCTestCase {
         let gradedRes = try JSONDecoder().decode(
             WebPrintBalanceRequest.Result.self,
             from: try WebRenderRequest.prepare(gradedReq))
-        XCTAssertEqual(try XCTUnwrap(gradedRes.screenCyan), 0, accuracy: 0.01)
-        XCTAssertEqual(try XCTUnwrap(gradedRes.screenYellow), 0, accuracy: 0.01)
+        // A hundredth of the screen's key, as before, is 0.3 CC.
+        XCTAssertEqual(gradedRes.printCyan, 0, accuracy: 0.3)
+        XCTAssertEqual(gradedRes.printYellow, 0, accuracy: 0.3)
 
-        // 3. Scanned negative request folds NegativeScanPrint.printing and maps solved exposure back.
+        // 3. A scanned negative's request prints through NegativeScanPrint.printing and answers
+        // the print exposure that, with the scan's own exposure, makes the solved print.
         let darkLumas = (0..<64).map { Float(0.01 + 0.08 * Float($0) / 63.0) }
-        func solveScan(ev: Double) throws -> Double {
+        func solveScan(ev: Double, printExposure: Double = 0) throws -> Double {
             let scanReq = try JSONSerialization.data(withJSONObject: [
                 "kind": "print-auto-exposure",
                 "stock": stock,
                 "medium": "screen",
                 "digitalReference": "auto-levels",
                 "params": ["ev": ev, "highlights": -0.2, "shadows": 0.2],
+                "controls": ["printExposure": printExposure],
                 "negative": [
                     "border": [0.90, 0.55, 0.28],
                     "denseEnd": [0.025, 0.015, 0.008],
@@ -196,15 +215,21 @@ final class WebPrintTimingRequestTests: XCTestCase {
             let scanRes = try JSONDecoder().decode(
                 WebPrintAutoExposureRequest.Result.self,
                 from: try WebRenderRequest.prepare(scanReq))
-            return try XCTUnwrap(scanRes.screenExposure)
+            return scanRes.printExposure
         }
         let scanEV0 = try solveScan(ev: 0)
         XCTAssertGreaterThan(scanEV0, 0.8,
-                             "Dark scanned negative on Auto Levels must lift screenExposure")
-        // With edit.ev = +0.5 folded into the same printed luminances, mapping back preserves
-        // `edit.screenExposure + edit.ev == solvedPrintedEV`.
+                             "Dark scanned negative on Auto Levels must lift Print Exposure")
+        // The scan's own exposure is not the print's: the same luminances metered with it half
+        // a stop up ask for the same step of print exposure.
         let scanEVPlusHalf = try solveScan(ev: 0.5)
-        XCTAssertGreaterThan(scanEVPlusHalf + 0.5, 0.8)
+        XCTAssertEqual(scanEVPlusHalf, scanEV0, accuracy: 0.05)
+        // The answer is the whole print exposure, not a step from the one in force. The same
+        // print, half a stop down on the scan's exposure or on the print's own, is timed to
+        // the same print: the print's own exposure answers the half stop it already holds less.
+        XCTAssertEqual(try solveScan(ev: 0, printExposure: -0.5),
+                       try solveScan(ev: -0.5) - 0.5, accuracy: 0.02)
+        XCTAssertLessThan(try solveScan(ev: 0, printExposure: -0.5), scanEV0)
     }
 
     func testScannedNegativeEyedropperWithWarmthAndTintRePrintsStrictlyNeutral() throws {

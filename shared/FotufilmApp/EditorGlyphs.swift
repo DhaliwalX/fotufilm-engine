@@ -122,8 +122,17 @@ enum Glyph {
     }
 
     /// The symbols at a slider's low and high ends. The glyph set draws a pair for every
-    /// catalogue slider.
+    /// catalogue slider; the print's own exposure and colour borrow the Scan pairs, which draw
+    /// the same ends.
     static func sliderEndNames(_ field: EditorControlField) -> (low: String, high: String) {
-        ("fotu.slider.\(field.rawValue).low", "fotu.slider.\(field.rawValue).high")
+        let drawn: EditorControlField
+        switch field {
+        case .printExposure: drawn = .screenExposure
+        case .printCyan: drawn = .screenCyan
+        case .printMagenta: drawn = .screenMagenta
+        case .printYellow: drawn = .screenYellow
+        default: drawn = field
+        }
+        return ("fotu.slider.\(drawn.rawValue).low", "fotu.slider.\(drawn.rawValue).high")
     }
 }

@@ -67,8 +67,8 @@ Options:
 @CONTROL_FLAGS@
   --autoexpose       Anchor the log-average scene luminance on mid-gray
   --auto-print-exposure
-                     Auto-expose the print stage (Scan Exposure, enlarger Paper
-                     Exposure, or cinema Printer Lights) without changing film --ev
+                     Auto-expose the print: solves --print-exposure on any timed
+                     output medium without changing film --ev
   --balance-print <x,y>
                      Eyedropper print colour balance at normalized x,y (0...1,0...1)
                      from top-left: solves green-anchored screen CMY, enlarger M/Y,
@@ -1464,19 +1464,11 @@ if flags["--auto-print-exposure"] != nil {
         fail("Auto print exposure failed: image has no measurable tones")
     }
     do {
-        let solved = try PrintTiming.autoExposure(scene: sceneStops, stock: stock, options: options)
-        if let ev = solved.screenExposureEV {
-            options.screenExposureEV = ev
-            print(String(format: "Auto print exposure: --screen-exposure %+.2f", ev))
-        } else if let printer = solved.printer {
-            options.printer = printer
-            print(String(format: "Auto print exposure: --printer simulated-tungsten --printer-ev %+.2f",
-                         printer.exposureEV))
-        } else if let lights = solved.printerLights {
-            options.printerLights = lights
-            print(String(format: "Auto print exposure: --printer-red %.1f --printer-green %.1f --printer-blue %.1f",
-                         lights.red, lights.green, lights.blue))
-        }
+        let solved = try PrintTiming.autoPrintExposure(scene: sceneStops, stock: stock,
+                                                       options: options)
+        options.printExposureEV = solved.stops
+        print(String(format: "Auto print exposure: --print-exposure %+.2f%@", solved.stops,
+                     solved.limited ? " (at the end of its range)" : ""))
     } catch {
         fail("Auto print exposure failed: \(error.localizedDescription)")
     }
@@ -1591,20 +1583,12 @@ if let pick = balancePrintPoint {
         fail("Print colour balance failed: could not sample neutral patch")
     }
     do {
-        let solved = try PrintTiming.balanceNeutral(sampledRGB: sampled, stock: stock, options: balanceOptions)
-        if let cmy = solved.screenCMY {
-            options.screenCMY = cmy
-            print(String(format: "Print colour balance: --screen-cyan %+.2f --screen-magenta %+.2f --screen-yellow %+.2f",
-                         cmy.x, cmy.y, cmy.z))
-        } else if let printer = solved.printer {
-            options.printer = printer
-            print(String(format: "Print colour balance: --printer simulated-tungsten --printer-ev %+.2f --printer-m %.2f --printer-y %.2f",
-                         printer.exposureEV, printer.magenta, printer.yellow))
-        } else if let lights = solved.printerLights {
-            options.printerLights = lights
-            print(String(format: "Print colour balance: --printer-red %.1f --printer-green %.1f --printer-blue %.1f",
-                         lights.red, lights.green, lights.blue))
-        }
+        let solved = try PrintTiming.balancePrintColour(sampledRGB: sampled, stock: stock,
+                                                        printed: balanceOptions)
+        options.printColourCC = solved.cc
+        print(String(format: "Print colour balance: --print-cyan %+.0f --print-magenta %+.0f --print-yellow %+.0f%@",
+                     solved.cc.x, solved.cc.y, solved.cc.z,
+                     solved.limited ? " (at the end of the range)" : ""))
     } catch {
         fail("Print colour balance failed: \(error.localizedDescription)")
     }

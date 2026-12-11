@@ -125,6 +125,10 @@ function buildControls(edit, stock) {
 export function extractProfile(result) {
   const profile = {};
   for (const key of [
+    "printExposure",
+    "printCyan",
+    "printMagenta",
+    "printYellow",
     "screenExposure",
     "screenCyan",
     "screenMagenta",
@@ -185,6 +189,8 @@ export async function solveAutoPrintExposure({
     controls: buildControls(effectiveEdit, stock),
   };
   if (effectiveEdit.negative) {
+    // `shownResult` is the print of the picture alone: the caller frames a picked picture area
+    // in place of the crop, so a rebate or a holder printed around it does not time the print.
     const lumas = regionPrintLuminances(shownResult);
     if (!lumas.length) {
       throw new Error("Wait for the scanned negative print to render before auto-exposing.");

@@ -82,35 +82,79 @@ const separationFields = [
   'chromaticFringeRadius',
 ];
 
-/// Top-level scan/paper exposure controls shown first in the Print Output section.
+/// The one exposure control shown first in the Print Output section: the print's own exposure,
+/// on every timed medium. Paper Exposure is the enlarger lamp's light and lives with the lamp;
+/// Scan Exposure does on a screen conversion what Print Exposure does, so the panel shows it only
+/// on an edit that sets it ([legacyExposureFields]).
 const printExposureFields = [
-  'screenExposure',
-  'printerExposure',
+  'printExposure',
 ];
 
-/// Secondary print or screen conversion controls shown below exposure.
-const printSecondaryAdjustFields = [
-  'printLight',
-  'printSurface',
-  'printCorrection',
-  'printerRed',
-  'printerGreen',
-  'printerBlue',
-  'negativeViewing',
-  'screenGrade',
+/// Exposure controls Print Exposure took over, shown only while an edit sets them away from
+/// their rest, so an older edit's value stays visible and can be reset.
+const legacyExposureFields = [
+  'screenExposure',
+];
+
+/// The print's own colour, in CC, on every medium a colour print is timed on: one set of
+/// sliders where a screen conversion, an enlarger and a release printer each had their own.
+const printColourFields = [
+  'printCyan',
+  'printMagenta',
+  'printYellow',
+];
+
+/// Colour controls Print Colour took over: the screen conversion's keys and the release
+/// printer's lights, shown only while an edit sets them away from their rest.
+const legacyColourFields = [
   'screenCyan',
   'screenMagenta',
   'screenYellow',
+  'printerRed',
+  'printerGreen',
+  'printerBlue',
+];
+
+/// What each medium does to the print's contrast, its tone at the ends, and how it is viewed:
+/// in that order on every medium, after exposure and colour.
+const printContrastFields = [
+  'screenGrade',
   'labScanLook',
   'labScanDodging',
+  'printCorrection',
+];
+const printToneFields = [
   'highlightDetail',
   'shadowDetail',
 ];
+const printViewingFields = [
+  'printSurface',
+  'negativeViewing',
+];
 
-/// The print's or the screen conversion's own controls (scan/paper exposure first).
+/// The lamp a print is viewed under. The viewer adapts to it, so only the dyes' metamerism
+/// shows (under 2 ΔE between D50 and D65): shown only while an edit sets it away from the
+/// medium's reference light.
+const legacyViewingFields = [
+  'printLight',
+];
+
+/// The print's own controls after its exposure and colour.
+const printSecondaryAdjustFields = [
+  ...printContrastFields,
+  ...printToneFields,
+  ...printViewingFields,
+];
+
+/// The print's or the screen conversion's own controls, in the order every medium shows them:
+/// exposure, colour, contrast, tone, viewing.
 const printAdjustFields = [
   ...printExposureFields,
+  ...legacyExposureFields,
+  ...printColourFields,
+  ...legacyColourFields,
   ...printSecondaryAdjustFields,
+  ...legacyViewingFields,
 ];
 
 /// Which decks and pages the shown photograph offers, and which is open.

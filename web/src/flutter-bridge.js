@@ -17,6 +17,7 @@ import {
   listFolder,
 } from "./photo-library/browser-folders.js";
 import { libraryThumbnail } from "./photo-library/library-thumbnails.js";
+import { pictureArea } from "./negative-document.js";
 
 const backend = createBrowserBackend();
 const session = backend.createSession();
@@ -231,7 +232,16 @@ async function fullPrint(request, targetEdit) {
 async function autoPrintExposure({ handle, edit }) {
   const full = editOf({ edit });
   let shownResult = shownFull.get(handle) ?? null;
-  if (full.negative && !matchesPrintMedium(shownResult, full)) {
+  const area = full.negative ? pictureArea(full.negative) : null;
+  if (area) {
+    // A scanned negative's print is metered on its picture alone: the picked picture area
+    // framed in place of the crop, whatever the frame is cropped to, as its reading is
+    // measured. Developed for this alone, and kept out of what the viewer shows.
+    shownResult = await develop(
+      { handle, edit: { ...full, crop: area, cropShape: "corners" }, viewport: null, maxEdge: 1024 },
+      { encode: false, comparison: false, background: false },
+    );
+  } else if (full.negative && !matchesPrintMedium(shownResult, full)) {
     shownResult = await fullPrint({ handle, edit: full, maxEdge: 1024 }, full);
   }
   const activeEdit = full.negative && shownResult?.edit ? shownResult.edit : full;

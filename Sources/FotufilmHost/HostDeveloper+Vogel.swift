@@ -169,6 +169,15 @@ final class VogelMetalDeveloper: HostDeveloper {
 
         let stockID = try resolveStockIDLocked(for: stock, ctx: ctx)
         let (medium, printOrPaperID) = try resolveMediumLocked(paper: paper, stock: stock, ctx: ctx)
+        let printToneEligible = !isCineonLog && (
+            medium == FF_MEDIUM_TRANSMISSION_PRINT
+            || medium == FF_MEDIUM_REFLECTION_PAPER_COLOR
+            || (medium == FF_MEDIUM_DIGITAL_OUTPUT && !stock.isReversal && !stock.isReflectionPrint)
+        )
+        // The print's own exposure rides what times this medium's print, as Halide carries it;
+        // where Stage 1 print tone times the print it is a trim on the solved print instead.
+        let options = printToneEligible && options.printToneMode != .off
+            ? options.printTrimmed(for: stock) : options.printTimed(for: stock)
         let outSurf = try ensureOutputSurfaceLocked(ctx: ctx, width: width, height: height)
 
         // Reuse GPU input surface when pixels haven't changed so StillSession developed cache hits (W12).
@@ -330,7 +339,9 @@ final class VogelMetalDeveloper: HostDeveloper {
         let callierBlend: Float = (options.enlarger == .condenser && enlarged) ? 1.0 : 0.0
         let activePrinter: PrinterProfile? = enlarged ? options.printer?.normalized : nil
         let enlargerKelvin: Float = activePrinter?.lampKelvin ?? 3200.0
-        let effPrintExposureEV: Float = safeScreenEV + (activePrinter?.exposureEV ?? 0.0)
+        // A simulated printer's exposure, or without one the paper's own (`paperExposureEV`).
+        let effPrintExposureEV: Float = safeScreenEV + (activePrinter?.exposureEV
+            ?? options.resolvedPaperExposureEV(stock: stock, paper: paper))
         let effectiveCMY: (Float, Float, Float) = (medium == FF_MEDIUM_REFLECTION_PAPER_COLOR)
             ? (0.0, 0.0, 0.0)
             : (Self.finite(options.screenCMY.x), Self.finite(options.screenCMY.y), Self.finite(options.screenCMY.z))
@@ -407,11 +418,6 @@ final class VogelMetalDeveloper: HostDeveloper {
         let isSDRBounded = (deliveryIntent == UInt32(FF_DELIVERY_SDR_BOUNDED.rawValue))
         let displayShoulderKnee: Float = (encode && !isSDRBounded && paper.supportsHDRDelivery(for: stock))
             ? FilmSDRDelivery.transparencyShoulderKnee : 0.0
-        let printToneEligible = !isCineonLog && (
-            medium == FF_MEDIUM_TRANSMISSION_PRINT
-            || medium == FF_MEDIUM_REFLECTION_PAPER_COLOR
-            || (medium == FF_MEDIUM_DIGITAL_OUTPUT && !stock.isReversal && !stock.isReflectionPrint)
-        )
         let printToneMode: UInt32 = printToneEligible
             ? options.printToneMode.rawValue : UInt32(FF_PRINT_TONE_OFF.rawValue)
         let printToneMidtoneBias: Float = min(max(Self.finite(options.printToneMidtoneBiasEV), -2.0), 2.0)

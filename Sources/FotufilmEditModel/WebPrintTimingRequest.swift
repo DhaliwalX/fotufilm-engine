@@ -3,8 +3,10 @@ import Foundation
 import FotufilmCore
 #endif
 
-/// Neutral-patch print colour balance for the browser's WASI settings worker (`kind: "print-balance"`).
-/// Only the sampled linear Display P3 RGB triplet enters the worker, never photograph pixels.
+/// Neutral-patch print colour balance for the browser's WASI settings worker (`kind: "print-balance"`),
+/// answered as the print's own colour (`printCyan`, `printMagenta`, `printYellow`, in CC), whatever
+/// makes the print's colour. Only the sampled linear Display P3 RGB triplet enters the worker,
+/// never photograph pixels.
 public struct WebPrintBalanceRequest: Decodable {
     public var stock: FilmStockDefinition
     public var width: Int?
@@ -34,40 +36,18 @@ public struct WebPrintBalanceRequest: Decodable {
     public var sampledRGB: [Float]
 
     public struct Result: Codable, Equatable {
-        public var screenCyan: Double?
-        public var screenMagenta: Double?
-        public var screenYellow: Double?
-        public var printerEnabled: Bool?
-        public var printerLamp: Double?
-        public var printerExposure: Double?
-        public var printerMagenta: Double?
-        public var printerYellow: Double?
-        public var printerRed: Double?
-        public var printerGreen: Double?
-        public var printerBlue: Double?
+        /// Print Colour to set, in CC as the print looks; positive prints more cyan, magenta,
+        /// yellow.
+        public var printCyan: Double
+        public var printMagenta: Double
+        public var printYellow: Double
         public var limited: Bool
 
-        public init(from solution: PrintTiming.ColourSolution) {
-            func clamped(_ v: Float, _ range: ClosedRange<Double>) -> Double {
-                min(max(Double(v), range.lowerBound), range.upperBound)
-            }
-            if let cmy = solution.screenCMY {
-                self.screenCyan = clamped(cmy.x, -1...1)
-                self.screenMagenta = clamped(cmy.y, -1...1)
-                self.screenYellow = clamped(cmy.z, -1...1)
-            }
-            if let printer = solution.printer {
-                self.printerEnabled = true
-                self.printerLamp = clamped(printer.lampKelvin, 2800...3600)
-                self.printerExposure = clamped(printer.exposureEV, -6...6)
-                self.printerMagenta = clamped(printer.magenta, 0...1.2)
-                self.printerYellow = clamped(printer.yellow, 0...1.2)
-            }
-            if let lights = solution.printerLights {
-                self.printerRed = clamped(lights.red, 1...50)
-                self.printerGreen = clamped(lights.green, 1...50)
-                self.printerBlue = clamped(lights.blue, 1...50)
-            }
+        public init(from solution: PrintTiming.PrintColourSolution) {
+            let cc = PrintColour.held(solution.cc)
+            self.printCyan = Double(cc.x)
+            self.printMagenta = Double(cc.y)
+            self.printYellow = Double(cc.z)
             self.limited = solution.limited
         }
     }
@@ -108,13 +88,10 @@ public struct WebPrintBalanceRequest: Decodable {
             }
         }
         do {
-            let raw = try PrintTiming.balanceNeutral(
+            let solution = try PrintTiming.balancePrintColour(
                 sampledRGB: SIMD3(sampledRGB[0], sampledRGB[1], sampledRGB[2]),
-                stock: cfg.stock, options: cfg.printedOptions)
-            let solution = cfg.isScanned
-                ? PrintTiming.mapScannedColourSolution(raw, editOptions: cfg.editOptions,
-                                                       printedOptions: cfg.printedOptions)
-                : raw
+                stock: cfg.stock, printed: cfg.printedOptions,
+                edit: cfg.isScanned ? cfg.editOptions : nil)
             return try JSONEncoder().encode(Result(from: solution))
         } catch {
             throw WebProfileRequest.Failure(description: error.localizedDescription)
@@ -122,9 +99,11 @@ public struct WebPrintBalanceRequest: Decodable {
     }
 }
 
-/// Print-stage auto-exposure for the browser's WASI settings worker (`kind: "print-auto-exposure"`).
+/// Print-stage auto-exposure for the browser's WASI settings worker (`kind: "print-auto-exposure"`),
+/// answered as the print's own exposure (`printExposure`), whatever times the print.
 /// Takes either neutral 64-cell scene `regionStops` (same as `WebAutoAdjustmentRequest`) or
-/// regional linear Display P3 `printLuminances` (for scanned negatives without a scene).
+/// regional linear Display P3 `printLuminances` (for scanned negatives without a scene), pooled
+/// over the picture alone: a negative's picked picture area, or the frame as cropped.
 public struct WebPrintAutoExposureRequest: Decodable {
     public var stock: FilmStockDefinition
     public var width: Int?
@@ -148,36 +127,13 @@ public struct WebPrintAutoExposureRequest: Decodable {
     public var printLuminances: [Float]?
 
     public struct Result: Codable, Equatable {
-        public var screenExposure: Double?
-        public var printerEnabled: Bool?
-        public var printerLamp: Double?
-        public var printerExposure: Double?
-        public var printerMagenta: Double?
-        public var printerYellow: Double?
-        public var printerRed: Double?
-        public var printerGreen: Double?
-        public var printerBlue: Double?
+        /// Print Exposure to set, in stops; positive prints lighter.
+        public var printExposure: Double
         public var limited: Bool
 
-        public init(from solution: PrintTiming.ExposureSolution) {
-            func clamped(_ v: Float, _ range: ClosedRange<Double>) -> Double {
-                min(max(Double(v), range.lowerBound), range.upperBound)
-            }
-            if let ev = solution.screenExposureEV {
-                self.screenExposure = clamped(ev, -3...3)
-            }
-            if let printer = solution.printer {
-                self.printerEnabled = true
-                self.printerLamp = clamped(printer.lampKelvin, 2800...3600)
-                self.printerExposure = clamped(printer.exposureEV, -6...6)
-                self.printerMagenta = clamped(printer.magenta, 0...1.2)
-                self.printerYellow = clamped(printer.yellow, 0...1.2)
-            }
-            if let lights = solution.printerLights {
-                self.printerRed = clamped(lights.red, 1...50)
-                self.printerGreen = clamped(lights.green, 1...50)
-                self.printerBlue = clamped(lights.blue, 1...50)
-            }
+        public init(from solution: PrintTiming.PrintExposureSolution) {
+            let range = PrintExposure.range
+            self.printExposure = Double(min(max(solution.stops, range.lowerBound), range.upperBound))
             self.limited = solution.limited
         }
     }
@@ -192,29 +148,32 @@ public struct WebPrintAutoExposureRequest: Decodable {
             params: params, gradeSpace: gradeSpace,
             controls: controls ?? [:], negative: negative)
         do {
-            let raw: PrintTiming.ExposureSolution
+            let solution: PrintTiming.PrintExposureSolution
             if let regionStops, !regionStops.isEmpty {
                 guard regionStops.count <= 4096,
                       regionStops.allSatisfy({ $0.isFinite && (-256...256).contains($0) }),
                       let scene = AutoAdjustment.SceneStops(regionStops: regionStops) else {
                     throw WebProfileRequest.Failure(description: "Invalid scene exposure measurement.")
                 }
-                raw = try PrintTiming.autoExposure(scene: scene, stock: cfg.stock,
-                                                   options: cfg.printedOptions)
+                // A photograph's print exposure is the engine's to carry; a scan's edit prints
+                // through its reading.
+                solution = try PrintTiming.printExposure(
+                    reproducing: PrintTiming.autoExposure(scene: scene, stock: cfg.stock,
+                                                          options: cfg.printedOptions),
+                    edit: cfg.editOptions, stock: cfg.stock, printed: cfg.printed)
             } else if let printLuminances, !printLuminances.isEmpty {
                 guard printLuminances.count <= 4096,
                       printLuminances.allSatisfy({ $0.isFinite && $0 >= 0 }) else {
                     throw WebProfileRequest.Failure(description: "Invalid print luminance measurement.")
                 }
-                raw = try PrintTiming.autoExposure(printLuminances: printLuminances,
-                                                   stock: cfg.stock, options: cfg.printedOptions)
+                solution = try PrintTiming.printExposure(
+                    reproducing: PrintTiming.autoExposure(printLuminances: printLuminances,
+                                                          stock: cfg.stock,
+                                                          options: cfg.printedOptions),
+                    edit: cfg.editOptions, stock: cfg.stock, printed: cfg.printed)
             } else {
                 throw PrintTiming.Error.emptyScene
             }
-            let solution = cfg.isScanned
-                ? PrintTiming.mapScannedExposureSolution(raw, editOptions: cfg.editOptions,
-                                                         printedOptions: cfg.printedOptions)
-                : raw
             return try JSONEncoder().encode(Result(from: solution))
         } catch let failure as WebProfileRequest.Failure {
             throw failure
@@ -230,6 +189,9 @@ private enum WebPrintTimingSupport {
         var editOptions: FotufilmEngine.Options
         var printedOptions: FotufilmEngine.Options
         var isScanned: Bool
+        /// An edit's options as they print: a scanned negative's through its reading
+        /// (`NegativeScanPrint.Reading.printing`), a photograph's as they are.
+        var printed: (FotufilmEngine.Options) -> FotufilmEngine.Options = { $0 }
     }
 
     static func configured(
@@ -309,12 +271,14 @@ private enum WebPrintTimingSupport {
                 average: measured.average, midtone: measured.midtone, source: negative.source,
                 flare: measured.flare)
             resolvedStock.layeredTransport = nil
-            let printedOptions = try NegativeScanPrint.Reading(
+            let reading = try NegativeScanPrint.Reading(
                 stock: resolvedStock, border: measured.border, balance: balance,
                 flare: measured.flare, holder: measured.edit.readsModel ? negative.holder : nil)
-                .printing(editOptions, stock: resolvedStock)
+            let scanStock = resolvedStock
             return Configured(stock: resolvedStock, editOptions: editOptions,
-                              printedOptions: printedOptions, isScanned: true)
+                              printedOptions: reading.printing(editOptions, stock: scanStock),
+                              isScanned: true,
+                              printed: { reading.printing($0, stock: scanStock) })
         }
 
         var sceneOptions = editOptions

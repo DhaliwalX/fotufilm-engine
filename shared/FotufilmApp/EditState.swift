@@ -431,6 +431,14 @@ struct EditState: Equatable {
     var digitalReference = EditState.defaultDigitalReference
     var screenGrade = Double(FotufilmEngine.Options().screenGrade)
     var screenExposure = Double(FotufilmEngine.Options().screenExposureEV)
+    /// The print's own exposure, in stops of what mid-grey prints at, on whatever times the
+    /// print (`PrintExposure`). Auto Exposure in the Print panel sets it.
+    var printExposure = Double(FotufilmEngine.Options().printExposureEV)
+    /// The print's own colour, cyan/red, magenta/green and yellow/blue in CC as the print looks,
+    /// on whatever makes a colour print's colour (`PrintColour`). Balance on Grey sets it.
+    var printCyan = 0.0
+    var printMagenta = 0.0
+    var printYellow = 0.0
     var screenCyan = 0.0
     var screenMagenta = 0.0
     var screenYellow = 0.0
@@ -775,8 +783,17 @@ struct EditState: Equatable {
         return false
     }
 
-    /// Applies solved print colour balance (`PrintTiming.balanceNeutral`) without touching film
-    /// exposure or tone controls.
+    /// Applies Balance on Grey as the print's own colour (`PrintTiming.balancePrintColour`),
+    /// without touching film exposure, tone, or the medium's own colour controls.
+    mutating func apply(_ solution: PrintTiming.PrintColourSolution) {
+        let cc = PrintColour.held(solution.cc)
+        printCyan = Double(cc.x)
+        printMagenta = Double(cc.y)
+        printYellow = Double(cc.z)
+    }
+
+    /// Applies solved print colour balance (`PrintTiming.balanceNeutral`) on the medium's own
+    /// colour controls, without touching film exposure or tone controls.
     mutating func apply(_ solution: PrintTiming.ColourSolution) {
         if let cmy = solution.screenCMY {
             screenCyan = min(max(Double(cmy.x), -1), 1)
@@ -809,6 +826,35 @@ struct EditState: Equatable {
             printerGreen = min(max(Double(lights.green), 1), 50)
             printerBlue = min(max(Double(lights.blue), 1), 50)
         }
+    }
+
+    /// Applies solved print auto-exposure as the print's own exposure
+    /// (`PrintTiming.autoPrintExposure`), without touching camera/film exposure, highlights,
+    /// shadows, or the medium's own exposure controls.
+    mutating func apply(_ solution: PrintTiming.PrintExposureSolution) {
+        let range = PrintExposure.range
+        printExposure = Double(min(max(solution.stops, range.lowerBound), range.upperBound))
+    }
+
+    /// A scanned negative's picked picture area on a print of this edit's framing: its four
+    /// corners as unit points of the print from its top left, carried through the four-corner
+    /// crop and the crop the print is framed by (`PictureAreaFraming`). Nil without an area.
+    var pictureAreaOnPrint: [SIMD2<Double>]? {
+        guard let area = negative?.pictureArea else { return nil }
+        var corners: [SIMD2<Double>]? = area.map { SIMD2($0[0], $0[1]) }
+        if let quad = cornerCrop {
+            let frame = quad.points.map { SIMD2(Double($0.x), Double($0.y)) }
+            corners = corners.flatMap { PictureAreaFraming.framed($0, by: frame) }
+        }
+        if let crop {
+            // The crop is kept from the frame's bottom left, as Core Image cuts it.
+            let left = Double(crop.minX), right = Double(crop.maxX)
+            let top = 1 - Double(crop.maxY), bottom = 1 - Double(crop.minY)
+            let frame = [SIMD2(left, top), SIMD2(right, top), SIMD2(right, bottom),
+                         SIMD2(left, bottom)]
+            corners = corners.flatMap { PictureAreaFraming.framed($0, by: frame) }
+        }
+        return corners
     }
 
     /// A scanned negative's picked picture area as the four-corner crop that frames it for

@@ -21,12 +21,14 @@ const stock = {
         screenGrade: true,
         screenCMY: true,
         printDetail: true,
+        printColour: true,
         viewingLights: [{ id: "reference" }],
       },
       paper: {
         enlarger: true,
         correction: true,
         printDetail: true,
+        printColour: true,
         viewingLights: [{ id: "reference" }, { id: "tungsten" }],
       },
       negative: {
@@ -88,16 +90,24 @@ test("retained controls follow the selected stock and medium without losing save
       negativeViewing: "scanner",
       screenGrade: 3,
       screenExposure: 1,
+      printExposure: 0.5,
       printLight: "tungsten",
     },
   };
   assert.deepEqual(profileRequestControls(edit, stock), {
     push: 0,
     shutter: "off",
+    printExposure: 0.5,
     screenGrade: 3,
     screenExposure: 1,
   });
   const paper = profileRequestControls({ ...edit, medium: "paper" }, stock);
+  // The print's own exposure goes wherever a print is timed, not to a viewed negative.
+  assert.equal(paper.printExposure, 0.5);
+  assert.equal(
+    profileRequestControls({ ...edit, medium: "negative" }, stock).printExposure,
+    undefined,
+  );
   assert.equal(paper.printerEnabled, true);
   assert.equal(paper.printerExposure, 1);
   assert.equal(paper.printLight, "tungsten");
@@ -163,4 +173,20 @@ test("CMY edits round trip, remain saved on paper, and resume on Digital Referen
     delete edit.profile[field];
   }
   assert.equal(hasProfileSettings(edit), false);
+});
+
+test("print colour goes to every medium a colour print is timed on, and nowhere else", () => {
+  const edit = {
+    ...defaultEdit("gold200"),
+    profile: { printCyan: -6, printMagenta: 0, printYellow: 12 },
+  };
+  for (const medium of ["screen", "paper"]) {
+    const controls = profileRequestControls({ ...edit, medium }, stock);
+    assert.deepEqual(
+      [controls.printCyan, controls.printMagenta, controls.printYellow],
+      [-6, 0, 12],
+      medium,
+    );
+  }
+  assert.equal(profileRequestControls({ ...edit, medium: "negative" }, stock).printCyan, undefined);
 });

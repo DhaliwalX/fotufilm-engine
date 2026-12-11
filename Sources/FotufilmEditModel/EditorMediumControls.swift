@@ -30,6 +30,13 @@ extension EditorControlCatalogue {
         case .digitalReference:
             guard let stock else { return false }
             return paper == .screen && !stock.isReflectionPrint
+        case .printExposure:
+            // The print's own exposure, wherever a print is timed: an enlarged paper, a release
+            // print, Digital Reference and a negative's Lab Scan.
+            return stock.map { PrintExposure.applies(stock: $0, paper: paper) } ?? false
+        case .printCyan, .printMagenta, .printYellow:
+            // The print's own colour, wherever a colour print is timed.
+            return stock.map { PrintColour.applies(stock: $0, paper: paper) } ?? false
         case .screenExposure:
             // Digital Reference's exposure, and Lab Scan's density key for a negative's scan.
             guard let stock, !stock.isReflectionPrint else { return false }

@@ -108,7 +108,12 @@ _Kind _stepKind(Json? before, Json? after) {
     if (_changed(before, after, const ['digitalReference'])) return 'Screen Conversion';
     if (_profileChanged(before, after, (f) => f == 'screenGrade')) return 'Paper Grade';
     if (_profileChanged(before, after, _bands.hasMatch)) return 'Receiver Bands';
+    if (_profileChanged(before, after, (f) => f == 'printExposure')) return 'Print Exposure';
     if (_profileChanged(before, after, (f) => f == 'screenExposure')) return 'Screen Exposure';
+    if (_profileChanged(
+        before, after, (f) => const ['printCyan', 'printMagenta', 'printYellow'].contains(f))) {
+      return 'Print Colour';
+    }
     if (_profileChanged(
         before, after, (f) => const ['screenCyan', 'screenMagenta', 'screenYellow'].contains(f))) {
       return 'Print Colour Balance';

@@ -213,6 +213,10 @@ public enum EngineBinding: Equatable, Sendable {
     case digitalReferenceIndex
     case screenGrade
     case screenExposureStops
+    /// The print's own exposure, on whatever times the print (`PrintExposure`).
+    case printExposureStops
+    /// The print's own colour in CC (`PrintColour`): 0 cyan/red, 1 magenta/green, 2 yellow/blue.
+    case printColourCC(Int)
     case screenCMY(Int)
     /// One of the release printer's lights: 0 red, 1 green, 2 blue.
     case printerLight(Int)
@@ -282,6 +286,8 @@ public enum EngineBinding: Equatable, Sendable {
         case .digitalReferenceIndex: return ["digitalReference"]
         case .screenGrade: return ["screenGrade"]
         case .screenExposureStops: return ["screenExposureEV"]
+        case .printExposureStops: return ["printExposureEV"]
+        case .printColourCC: return ["printColourCC"]
         case .screenCMY: return ["screenCMY"]
         case .printerLight: return ["printerLights"]
         case .receiverBand: return ["receiverBands"]
@@ -426,6 +432,10 @@ public enum EngineBinding: Equatable, Sendable {
             if let number = value.number { options.screenGrade = Float(number) }
         case .screenExposureStops:
             if let number = value.number { options.screenExposureEV = Float(number) }
+        case .printExposureStops:
+            if let number = value.number { options.printExposureEV = Float(number) }
+        case .printColourCC(let channel):
+            if let number = value.number { options.printColourCC[channel] = Float(number) }
         case .screenCMY(let channel):
             if let number = value.number { options.screenCMY[channel] = Float(number) }
         case .printerLight(let channel):

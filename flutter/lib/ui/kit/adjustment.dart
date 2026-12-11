@@ -47,6 +47,7 @@ class AdjustmentRow extends StatelessWidget {
     this.displayUnitOnDesktop = false,
     this.reciprocal = false,
     this.enabled = true,
+    this.accessory,
   });
 
   final String label;
@@ -72,6 +73,9 @@ class AdjustmentRow extends StatelessWidget {
   /// Temperature runs on a reciprocal (mired) scale along the track.
   final bool reciprocal;
   final bool enabled;
+
+  /// An action on the label's line, at its end: Auto beside Print Exposure.
+  final Widget? accessory;
 
   @override
   Widget build(BuildContext context) {
@@ -102,7 +106,10 @@ class AdjustmentRow extends StatelessWidget {
       child: IgnorePointer(
         ignoring: !enabled,
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          FieldLabel(label, detail: detail),
+          if (accessory == null)
+            FieldLabel(label, detail: detail)
+          else
+            Row(children: [Expanded(child: FieldLabel(label, detail: detail)), accessory!]),
           const SizedBox(height: Metrics.labelGap),
           Row(children: [
             if (ends != null) _End(ends!.$1),
@@ -145,6 +152,7 @@ class AdjustmentRow extends StatelessWidget {
                 HelpButton(detail: detail, size: 12),
               ]),
             ),
+            if (accessory != null) ...[accessory!, const SizedBox(width: 6)],
             Text(readout(value, range, unit, scale: readoutScale),
                 style: editorText(context,
                     size: TextSizes.label,

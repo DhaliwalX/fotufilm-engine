@@ -976,6 +976,8 @@ public struct FilmEngineInvocation {
         // picture actually lands on rather than the request, which may name one this stock
         // cannot reach or may name none at all.
         let printMedium = options.paper(for: stock)
+        // The print's own exposure rides what times this medium's print from here on.
+        options = options.printTimed(for: stock)
         let printer = !noFilm && options.stage.writesPrint && options.negativeViewing == nil
             ? PrinterProfile.resolved(options.printer, stock: stock, paper: printMedium) : nil
         let printerLights = !noFilm && options.stage.writesPrint && options.negativeViewing == nil
@@ -1320,8 +1322,12 @@ public struct FilmEngineInvocation {
         for channel in 0..<3 { xMids[channel] += colourShift[channel] }
         // Paper exposure shifts log light after film transmission, before the paper curves.
         // Reuse the midpoint slots to preserve the packed ABI and avoid rebuilding spectral LUTs.
-        if let printer, printer.exposureEV != 0 {
-            let shift = printMedium.exposureDirection * printer.exposureEV * log10(Float(2))
+        // Without a simulated printer the paper's own exposure rides them the same way.
+        let paperExposure = printer?.exposureEV
+            ?? (!noFilm && options.stage.writesPrint && options.negativeViewing == nil
+                ? options.resolvedPaperExposureEV(stock: stock, paper: printMedium) : 0)
+        if paperExposure != 0 {
+            let shift = printMedium.exposureDirection * paperExposure * log10(Float(2))
             xMids = xMids.map { $0 + shift }
         }
         let xMid = xMids[1]

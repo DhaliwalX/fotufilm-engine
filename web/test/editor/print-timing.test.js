@@ -143,4 +143,14 @@ test("extractProfile preserves solved print timing fields, printerLamp, and limi
     profile: { screenCyan: -0.22, screenMagenta: 0, screenYellow: 0.35, printerLamp: 3200 },
     limited: true,
   });
+  // Balance on Grey answers the print's own colour, whatever makes it.
+  assert.deepEqual(
+    extractProfile({ printCyan: -6, printMagenta: 0, printYellow: 12, limited: false }),
+    { profile: { printCyan: -6, printMagenta: 0, printYellow: 12 }, limited: false },
+  );
+  // Auto Exposure answers the print's own exposure, whatever times the print.
+  assert.deepEqual(extractProfile({ printExposure: 1.25, limited: false }), {
+    profile: { printExposure: 1.25 },
+    limited: false,
+  });
 });

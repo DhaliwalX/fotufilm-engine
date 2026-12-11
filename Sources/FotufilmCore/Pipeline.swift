@@ -278,6 +278,22 @@ public struct FotufilmEngine {
         /// is the scanner's density key, lightening a negative's scan at mid-grey. Other media
         /// ignore it.
         public var screenExposureEV: Float = 0
+        /// The print's own exposure, in stops of what mid-grey prints at: positive prints lighter
+        /// on every medium a print is timed on, a paper or print film through its printing light
+        /// and a screen conversion through its exposure. The engine carries it onto that medium's
+        /// own exposure (`printTimed(for:)`); media nothing times ignore it. Camera exposure
+        /// (`exposureEV`) is untouched.
+        public var printExposureEV: Float = 0
+        /// An enlarged paper's exposure on its calibrated setup, in stops of printing light: more
+        /// light prints a negative darker and a positive paper lighter. It is what
+        /// `printExposureEV` comes to where no simulated printer carries the exposure; with one,
+        /// `printer.exposureEV` does and this is not read.
+        public var paperExposureEV: Float = 0
+        /// The print's own colour, cyan/red, magenta/green and yellow/blue in CC filter units as
+        /// the print looks (positive prints more cyan, magenta, yellow), on every medium a colour
+        /// print is timed on. The engine carries it onto that medium's own colour controls
+        /// (`printColoured(for:)`, `PrintColour`); media without a colour print ignore it.
+        public var printColourCC: SIMD3<Float> = .zero
 
         /// Lab Scan's dodging, as a share of the scanner's own: 0 turns it off, 2 doubles it.
         public var labScanDodging: Float = 1
