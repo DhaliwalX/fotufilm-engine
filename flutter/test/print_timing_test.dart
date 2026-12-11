@@ -511,7 +511,7 @@ void main() {
     expect(profile['printerEnabled'], isTrue);
   });
 
-  test('each Screen Conversion shows its curve glyph, in the field and in the menu', () async {
+  test('Screen Conversion shows every choice at once, each as its curve', () async {
     final stock = {
       ...colourStock,
       'media': [
@@ -519,11 +519,15 @@ void main() {
       ],
     };
     final editor = await makeEditor([stock], stockID: 'portra400', medium: 'screen');
-    final picker =
-        printOutputControls(InspectorControls(editor)).whereType<PickerField<String>>().single;
+    final tiles = printOutputControls(InspectorControls(editor))
+        .whereType<Column>()
+        .expand((column) => column.children)
+        .whereType<TileSelector<String>>()
+        .single;
     final choices = (catalogue.screenConversion['choices'] as List).cast<Json>();
-    expect(picker.options.map((o) => o.icon),
-        [for (final c in choices) 'fotu.conversion.${c['id']}']);
+    expect(tiles.items.map((t) => t.$1), [for (final c in choices) c['id']]);
+    expect(tiles.items.map((t) => t.$3), [for (final c in choices) 'fotu.conversion.${c['id']}']);
+    expect(tiles.selected, 'auto-levels');
     for (final c in choices) {
       expect(File('assets/generated/glyphs/fotu.conversion.${c['id']}.svg').existsSync(), isTrue,
           reason: 'no glyph drawn for ${c['id']}');

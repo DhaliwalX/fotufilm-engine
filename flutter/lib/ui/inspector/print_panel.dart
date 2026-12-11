@@ -78,18 +78,22 @@ List<Widget> printOutputControls(InspectorControls c) {
             : {'medium': choice, 'mediumFollowsFilm': false}),
       ),
     ),
+    // All three at once, each as its curve: they are told apart by what they do to the tone.
     if (medium == 'screen' && screen?['screenConversions'] != null)
-      PickerField<String>(
-        label: conversion['title'] as String,
-        detail: c.catalogue.detail('digitalReference'),
-        value: c.edit['digitalReference'] as String? ?? conversion['default'] as String,
-        options: [
-          for (final choice in (conversion['choices'] as List).cast<Json>())
-            PickerOption(choice['id'] as String, choice['name'] as String,
-                icon: 'fotu.conversion.${choice['id']}'),
-        ],
-        onChanged: (v) => editor.change({'digitalReference': v}),
-      ),
+      Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        FieldLabel(conversion['title'] as String, detail: c.catalogue.detail('digitalReference')),
+        const SizedBox(height: 3),
+        TileSelector<String>(
+          key: const ValueKey('digitalReference'),
+          selected: c.edit['digitalReference'] as String? ?? conversion['default'] as String,
+          items: [
+            for (final choice in (conversion['choices'] as List).cast<Json>())
+              (choice['id'] as String, choice['name'] as String,
+                  'fotu.conversion.${choice['id']}'),
+          ],
+          onChanged: (v) => editor.change({'digitalReference': v}),
+        ),
+      ]),
   ];
 }
 
