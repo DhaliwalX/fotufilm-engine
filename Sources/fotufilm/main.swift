@@ -66,6 +66,9 @@ shoulder and drive halation the way they do on real film.
 Options:
 @CONTROL_FLAGS@
   --autoexpose       Anchor the log-average scene luminance on mid-gray
+  --auto-tone        Set exposure, highlights and shadows from a small render
+                     through the chosen film and medium. --ev, --highlights
+                     and --shadows are added to the result
   --auto-print-exposure
                      Auto-expose the print: solves --print-exposure on any timed
                      output medium without changing film --ev
@@ -138,7 +141,7 @@ while !args.isEmpty {
     if a == "--list-web-media" || a == "--list-stocks" || a == "--list-stock-capabilities" || a == "--list-formats" || a == "--dump-curves"
         || a == "--list-film-bases" || a == "--merge-trichromatic"
         || a == "--dump-spectra" || a == "--help" || a == "-h"
-        || a == "--autoexpose" || a == "--auto-print-exposure" || a == "--check-stocks" || a == "--make-pack-key"
+        || a == "--autoexpose" || a == "--auto-tone" || a == "--auto-print-exposure" || a == "--check-stocks" || a == "--make-pack-key"
         || a == "--stages" || a == "--hlg" || a == "--edge" || valuelessControlFlags.contains(a) {
         flags[a] = ""
     } else if a.hasPrefix("--") {
@@ -1432,6 +1435,22 @@ if flags["--autoexpose"] != nil {
     let ev = autoExposureEV(rgba: rgba, width: width, height: height)
     options.exposureEV += ev
     print(String(format: "Auto exposure: %+.2f stops", ev))
+}
+if flags["--auto-tone"] != nil {
+    if let flag = ["--autoexpose", "--edge"].first(where: { flags[$0] != nil }) {
+        fail("--auto-tone cannot be combined with \(flag)")
+    }
+    do {
+        let auto = try AutoTone.solve(linearRGBA: rgba, width: width, height: height,
+                                      stock: stock, options: options)
+        options.exposureEV += auto.exposureEV
+        options.highlights = max(-1, min(1, options.highlights + auto.highlights))
+        options.shadows = max(-1, min(1, options.shadows + auto.shadows))
+        print(String(format: "Auto tone: --ev %+.2f --highlights %+.2f --shadows %+.2f",
+                     options.exposureEV, options.highlights, options.shadows))
+    } catch {
+        fail("Auto tone failed: \(error.localizedDescription)")
+    }
 }
 if flags["--auto-print-exposure"] != nil {
     let margins = options.unexposedEdge?.margins
