@@ -103,6 +103,10 @@ test('white balance and grade preserve neutral and have expected directions', ()
   assert.deepEqual(packedGrade({}), [0, 0, 0, 1, 1, 1, 1, 1, 1])
   const warm = packedGrade({ gradeHighlightsWarmth: 1 })
   assert.ok(warm[3] > 1 && warm[5] < 1)
+  // The shadows pad adds colour and takes none out: its lowest channel stays on black.
+  const pushed = packedGrade({ gradeShadowsWarmth: 0.7, gradeShadowsTint: 1 }).slice(0, 3)
+  assert.ok(Math.min(...pushed) >= 0 && Math.min(...pushed) < 0.01)
+  assert.ok(pushed[1] > pushed[0] && pushed[0] > pushed[2])
 })
 test('regional masks preserve a uniform field and box means clip at the edge', async () => {
   assert.deepEqual(Array.from(boxMean([1, 2, 3, 4], 2, 2, 1)), [2.5, 2.5, 2.5, 2.5])

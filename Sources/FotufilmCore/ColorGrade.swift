@@ -93,7 +93,8 @@ public struct ColorGrade: Equatable, Sendable, Codable {
 
     /// Lift at full shadow travel, as a fraction of paper white.
     static let shadowLift: Float = 0.04
-    /// Colour in the shadows is half the reach of level.
+    /// Colour in the shadows, per unit of the pad's tilt: a full push toward warm or cool sets
+    /// red and blue apart by the reach of level.
     static let shadowTilt: Float = 0.02
     /// Midtone gamma at full travel, in stops of the exponent: 2^-0.5, so the middle of the scale
     /// opens by about a third and closes by a quarter.
@@ -103,10 +104,17 @@ public struct ColorGrade: Equatable, Sendable, Codable {
     static let highlightGain: Float = 0.6
     static let highlightTilt: Float = 0.3
 
-    /// Per-channel lift: the value black is carried to.
+    /// Per-channel lift: the value black is carried to. The pad's colour is added to the shadows
+    /// and never taken out of them: its tilt is raised, every channel alike, until the lowest
+    /// rests at zero, so the channels keep the differences the pad asks for and none is carried
+    /// under black, where the foot of its scale would clip to nothing. The lowest is taken over
+    /// the print as it is delivered, in Display P3 and carried on to sRGB, whose gamut a colour
+    /// at the edge of Display P3 leaves. Only a lowered level takes black down.
     public var lift: SIMD3<Float> {
-        SIMD3(repeating: Self.shadowLift * shadows.clampedLevel)
-            + Self.shadowTilt * shadows.tilt
+        let tilt = shadows.tilt
+        let floor = min(tilt.min(), ColorScience.linearDisplayP3ToSRGB(tilt).min())
+        return SIMD3(repeating: Self.shadowLift * shadows.clampedLevel)
+            + Self.shadowTilt * (tilt - SIMD3(repeating: floor))
     }
 
     /// Per-channel gain: the multiplier white is carried by.
