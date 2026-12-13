@@ -109,7 +109,7 @@ class _ScanButton extends StatelessWidget {
       label: scan.open ? 'Scan' : 'Scan…',
       tooltip: scan.open
           ? 'End the scan session'
-          : 'Scan film with a camera connected over USB',
+          : 'Scan film with a camera connected over USB or Wi-Fi',
       selected: scan.open,
       onPressed: editor.exporting ? null : (scan.open ? scan.close : scan.start),
     );

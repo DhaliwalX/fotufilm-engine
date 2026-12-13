@@ -4,6 +4,7 @@
 //   {"scan": "/path/to/folder"}        opens a session on a folder (null ends it)
 //   {"scan": true}                     logs where the session stands
 //   {"scanConnect": "Simulated"}       connects the listed camera whose name holds the text
+//   {"scanAddress": "192.168.1.20"}    says where a camera on the network is (null forgets it)
 //   {"scanFocus": -8}                  drives the lens by its steps, farther when positive
 //   {"scanStep": "medium"}             chooses the step of Near and Far
 //   {"scanNudge": 1}                   presses Far (1) or Near (-1)
@@ -29,8 +30,8 @@ Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function
     if (c['scan'] case final String folder) {
       if (!editor.library.open) editor.library.setOpen(true);
       scan.begin(folder);
-      // The only camera connected is taken by itself.
-      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      // The only camera connected is taken by itself; one on the network takes longer to find.
+      final deadline = DateTime.now().add(const Duration(seconds: 15));
       while (scan.open && scan.camera != ScanCamera.failed && scan.frame.value == null &&
           scan.cameras.length < 2 && DateTime.now().isBefore(deadline)) {
         await Future<void>.delayed(const Duration(milliseconds: 50));
@@ -39,6 +40,7 @@ Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function
       await scan.close();
     }
   }
+  if (c.containsKey('scanAddress')) scan.setCameraAddress(c['scanAddress'] as String?);
   if (c['scanConnect'] case final String name) {
     final camera = scan.cameras.where((camera) => camera.name.contains(name)).firstOrNull;
     if (camera != null) {
@@ -70,7 +72,7 @@ Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function
   if (c.keys.any((key) => key.startsWith('scan'))) {
     final frame = scan.frame.value;
     log('scan available ${scan.available} open ${scan.open} folder ${scan.folder} '
-        'camera ${scan.camera.name} ${scan.cameraName} cameras ${[for (final c in scan.cameras) c.name]} '
+        'camera ${scan.camera.name} ${scan.cameraName} over ${scan.connection} cameras ${[for (final c in scan.cameras) c.name]} '
         'picture ${frame == null ? null : '${frame.image.width}x${frame.image.height}'} '
         'sharpness ${frame?.sharpness?.toStringAsFixed(2)} best ${frame?.best?.toStringAsFixed(2)} '
         'position ${scan.position} limit ${scan.limit} step ${scan.step.name} '

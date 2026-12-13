@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart' show DefaultMaterialLocalizations;
 import 'package:fotufilm_flutter/app/commands.dart';
 import 'package:fotufilm_flutter/engine/engine.dart';
 import 'package:fotufilm_flutter/model/catalogue.dart';
@@ -14,8 +15,9 @@ import 'package:fotufilm_flutter/ui/theme/theme.dart';
 import 'package:fotufilm_flutter/ui/workspace/scan/scan_session_view.dart';
 import 'package:fotufilm_flutter/ui/workspace/toolbar.dart';
 
-/// An engine with cameras on its USB ports. A connected camera shows a picture each time the
-/// test says so ([show]), and moves its lens as it is told.
+/// An engine with cameras on its USB ports, or on the network when the test puts one there. A
+/// connected camera shows a picture each time the test says so ([show]), and moves its lens as
+/// it is told.
 class _Engine implements EngineConnection, CameraCalls {
   _Engine({this.tethers = true});
   final bool tethers;
@@ -73,9 +75,10 @@ class _Engine implements EngineConnection, CameraCalls {
         return EngineReply(<String, dynamic>{'cameras': cameras}, null);
       case 'cameraOpen':
         if (openProblem != null) throw FotufilmException(openProblem!);
-        final name = cameras.firstWhere((c) => c['id'] == params['id'])['name'];
+        final camera = cameras.firstWhere((c) => c['id'] == params['id']);
         return EngineReply(<String, dynamic>{
-          'name': name,
+          'name': camera['name'],
+          'connection': camera['connection'] ?? 'usb',
           'magnifications': 2,
           'focusPoint': true,
           'point': ?point,
@@ -467,14 +470,98 @@ void main() {
     });
   });
 
+  group('a camera on the network', () {
+    const wireless = {'id': 'net:10.0.0.7:15740', 'name': 'Nikon Z6III', 'connection': 'network'};
+
+    test('is taken like one on USB, and the session says how it is reached', () async {
+      final scan = session();
+      engine.cameras = [wireless];
+      scan.begin('/rolls');
+      await settle();
+      expect(engine.calls, ['cameraList', 'cameraOpen(net:10.0.0.7:15740)']);
+      expect((scan.camera, scan.cameraName, scan.connection, scan.overNetwork),
+          (ScanCamera.live, 'Nikon Z6III', 'network', true));
+      await scan.close();
+      expect((scan.connection, scan.overNetwork), (null, false));
+    });
+
+    test('on USB is not said to be on the network', () async {
+      final scan = await live();
+      expect((scan.connection, scan.overNetwork), ('usb', false));
+      await scan.close();
+    });
+
+    test('is looked for where the person said it is', () async {
+      final scan = session();
+      engine.cameras = [];
+      scan.begin('/rolls');
+      await settle();
+      expect(engine.calls, ['cameraList']);
+      expect(scan.cameraAddress, isNull);
+
+      // Saying where it is looks there at once, and at every look after.
+      scan.setCameraAddress('  10.0.0.7 ');
+      await settle();
+      expect(scan.cameraAddress, '10.0.0.7');
+      expect(editor.settings.get<String>('scan.cameraAddress'), '10.0.0.7');
+      expect(engine.calls.last, 'cameraList(10.0.0.7)');
+      expect(scan.camera, ScanCamera.searching);
+
+      engine.cameras = [wireless];
+      scan.setCameraAddress('10.0.0.7');
+      await settle();
+      expect(engine.count('cameraOpen'), 0, reason: 'the same address asks nothing new');
+
+      // Emptied, it is forgotten.
+      engine.cameras = [];
+      scan.setCameraAddress('');
+      await settle();
+      expect(scan.cameraAddress, isNull);
+      expect(engine.calls.last, 'cameraList');
+      await scan.close();
+    });
+
+    testWidgets('that leaves the network fails with why, and is taken again when it is back',
+        (tester) async {
+      final scan = session();
+      engine.cameras = [wireless];
+      scan.begin('/rolls');
+      await tester.pump();
+      expect(scan.camera, ScanCamera.live);
+      engine.viewProblem = "The camera's network connection was lost.";
+      engine.show(1);
+      await tester.pump();
+      expect((scan.camera, scan.problem), (ScanCamera.failed, engine.viewProblem));
+      await tester.pump(ScanSession.searchEvery * 3);
+      expect(engine.count('cameraOpen'), 1, reason: 'a camera that failed is not tried by itself');
+
+      // Out of the list and in again, it is taken without being asked.
+      engine.viewProblem = null;
+      engine.cameras = [];
+      await tester.pump(ScanSession.searchEvery);
+      engine.cameras = [wireless];
+      await tester.pump(ScanSession.searchEvery);
+      await tester.pump();
+      expect((scan.camera, scan.overNetwork, scan.problem), (ScanCamera.live, true, null));
+      await scan.close();
+    });
+  });
+
   group('on screen', () {
-    Widget host(Widget child) => Directionality(
-          textDirection: TextDirection.ltr,
-          child: MediaQuery(
-            data: const MediaQueryData(size: Size(1200, 800)),
-            child: PaletteScope(
-              palette: Palette.darkPalette,
-              child: Overlay(initialEntries: [OverlayEntry(builder: (_) => child)]),
+    Widget host(Widget child) => Localizations(
+          locale: const Locale('en'),
+          delegates: const [
+            DefaultMaterialLocalizations.delegate,
+            DefaultWidgetsLocalizations.delegate,
+          ],
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: MediaQuery(
+              data: const MediaQueryData(size: Size(1200, 800)),
+              child: PaletteScope(
+                palette: Palette.darkPalette,
+                child: Overlay(initialEntries: [OverlayEntry(builder: (_) => child)]),
+              ),
             ),
           ),
         );
@@ -612,6 +699,60 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(scan.camera, ScanCamera.live);
+      await scan.close();
+    });
+
+    testWidgets('a camera on the network is found by itself or where its address says', (tester) async {
+      await window(tester);
+      final scan = session();
+      engine.cameras = [];
+      await tester.pumpWidget(host(ScanSessionView(editor: editor)));
+      scan.begin('/rolls');
+      await tester.pump();
+      expect(find.textContaining('Wi-Fi network'), findsOneWidget);
+      expect(find.text('Camera Address…'), findsOneWidget);
+
+      await tester.tap(find.byKey(cameraAddressButtonKey));
+      await tester.pump();
+      expect(find.text('Camera Address'), findsOneWidget);
+      await tester.enterText(find.byType(EditableText), '10.0.0.7');
+      // The arrow keys are the field's while it is open, not the lens's.
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.tap(find.text('Done').last);
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Camera Address'), findsNothing);
+      expect(find.text('Camera Address: 10.0.0.7'), findsOneWidget);
+      expect(engine.calls.last, 'cameraList(10.0.0.7)');
+      expect(engine.count('cameraFocus'), 0);
+
+      // Found, it connects like any camera and the header says how it is reached.
+      engine.cameras = [
+        {'id': 'net:10.0.0.7:15740', 'name': 'Nikon Z6III', 'connection': 'network'},
+      ];
+      await tester.pump(ScanSession.searchEvery);
+      await tester.pump();
+      expect(find.text('Nikon Z6III · Network'), findsOneWidget);
+      expect(find.text('Starting the live view…'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await scan.close();
+    });
+
+    testWidgets('Camera Address… is left as it was by Cancel', (tester) async {
+      await window(tester);
+      final scan = session();
+      engine.cameras = [];
+      await tester.pumpWidget(host(ScanSessionView(editor: editor)));
+      scan.begin('/rolls');
+      await tester.pump();
+      await tester.tap(find.byKey(cameraAddressButtonKey));
+      await tester.pump();
+      await tester.enterText(find.byType(EditableText), '10.0.0.9');
+      await tester.tap(find.text('Cancel'));
+      await tester.pump();
+      expect(scan.cameraAddress, isNull);
+      expect(find.text('Camera Address…'), findsOneWidget);
+      expect(tester.takeException(), isNull);
       await scan.close();
     });
   });

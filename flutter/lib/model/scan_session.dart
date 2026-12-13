@@ -1,6 +1,7 @@
-// A scan session: a camera tethered over USB, its live view, and its focus driven a step at a
-// time, for scanning rolls of film into a folder the person chose. It starts from the library's
-// Scan button and covers the library while it is open. The camera is the engine's
+// A scan session: a camera tethered over USB, or over the network when none is on USB, its live
+// view, and its focus driven a step at a time, for scanning rolls of film into a folder the
+// person chose. It starts from the library's Scan button and covers the library while it is
+// open. The camera is the engine's
 // (`cameraList`, `cameraOpen`, `cameraFrame`, `cameraFocus`, `cameraMagnify`,
 // `cameraFocusPoint`, `cameraClose`); this keeps what the view shows and what the person asked.
 import 'dart:async';
@@ -59,6 +60,7 @@ class ScanSession extends ChangeNotifier {
   final EditorModel editor;
 
   static const _folderKey = 'scan.folder';
+  static const _addressKey = 'scan.cameraAddress';
 
   /// How often the cameras are looked for while none is connected.
   static const searchEvery = Duration(seconds: 1);
@@ -76,10 +78,30 @@ class ScanSession extends ChangeNotifier {
   /// The cameras connected now, while none is chosen.
   List<({String id, String name})> cameras = const [];
 
-  /// The connected camera's name, and what its live view can do.
+  /// The connected camera's name, how it is reached ('usb' or 'network'), and what its live
+  /// view can do.
   String? cameraName;
+  String? connection;
   int magnifications = 0;
   bool movesFocusPoint = false;
+
+  /// Whether the connected camera is reached over the network: Wi-Fi or Ethernet.
+  bool get overNetwork => connection == 'network';
+
+  /// Where the person said a camera on the network is, for one that is not found by itself.
+  String? get cameraAddress {
+    final said = editor.settings.get<String>(_addressKey)?.trim() ?? '';
+    return said.isEmpty ? null : said;
+  }
+
+  /// Says where a camera on the network is; nothing forgets it.
+  void setCameraAddress(String? address) {
+    final said = address?.trim() ?? '';
+    if (said == (cameraAddress ?? '')) return;
+    editor.settings.set(_addressKey, said.isEmpty ? null : said);
+    _set(() {});
+    _look();
+  }
 
   /// Why the camera is not showing its live view.
   String? problem;
@@ -183,6 +205,7 @@ class ScanSession extends ChangeNotifier {
       open = false;
       camera = ScanCamera.searching;
       cameraName = null;
+      connection = null;
       cameras = const [];
       problem = null;
     });
@@ -216,7 +239,10 @@ class ScanSession extends ChangeNotifier {
     _looking = true;
     final run = _run;
     try {
-      final reply = await _call('cameraList');
+      // Cameras on the network are listed only while none is on USB; an address the person
+      // gave is one more place they are looked for.
+      final address = cameraAddress;
+      final reply = await _call('cameraList', {'address': ?address});
       if (run != _run) return;
       final found = [
         for (final item in (reply.json['cameras'] as List?) ?? const [])
@@ -240,6 +266,7 @@ class ScanSession extends ChangeNotifier {
     _set(() {
       camera = ScanCamera.connecting;
       cameraName = cameras.where((c) => c.id == id).firstOrNull?.name;
+      connection = null;
       problem = null;
     });
     try {
@@ -254,6 +281,7 @@ class ScanSession extends ChangeNotifier {
       _set(() {
         camera = ScanCamera.live;
         cameraName = reply.json['name'] as String? ?? cameraName;
+        connection = reply.json['connection'] as String?;
         magnifications = (reply.json['magnifications'] as num?)?.toInt() ?? 0;
         movesFocusPoint = reply.json['focusPoint'] == true;
         magnification = 0;

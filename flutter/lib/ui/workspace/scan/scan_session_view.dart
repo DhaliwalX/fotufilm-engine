@@ -8,6 +8,8 @@ import '../../../model/editor.dart';
 import '../../../model/scan_session.dart';
 import '../../kit/kit.dart';
 import '../../theme/theme.dart';
+import '../dialogs.dart';
+import '../editing_dialogs.dart' show NameField;
 
 class ScanSessionView extends StatefulWidget {
   const ScanSessionView({super.key, required this.editor});
@@ -115,7 +117,8 @@ class _Header extends StatelessWidget {
     final palette = Palette.of(context);
     final live = scan.camera == ScanCamera.live;
     final camera = switch (scan.camera) {
-      ScanCamera.live => scan.cameraName ?? 'Camera',
+      // A camera over the network says so: its live view is the slower of the two.
+      ScanCamera.live => '${scan.cameraName ?? 'Camera'}${scan.overNetwork ? ' · Network' : ''}',
       ScanCamera.connecting => 'Connecting…',
       ScanCamera.failed => 'Camera not ready',
       ScanCamera.searching => 'No camera',
@@ -230,10 +233,82 @@ class _LiveView extends StatelessWidget {
                     title: 'Connect a camera',
                     detail:
                         scan.problem ??
-                        'Plug the camera in with a USB cable and switch it on. '
-                            'Its live view shows here as soon as it is found.',
+                        'Plug the camera in with a USB cable and switch it on, or join it to '
+                            'this computer\'s Wi-Fi network. Its live view shows here as soon '
+                            'as it is found.',
+                    action: InlineButton(
+                      key: cameraAddressButtonKey,
+                      scan.cameraAddress == null
+                          ? 'Camera Address…'
+                          : 'Camera Address: ${scan.cameraAddress}',
+                      tooltip: 'Say where a camera on the network is, if it is not found by itself',
+                      onPressed: () =>
+                          showModal(context, (close) => _AddressDialog(scan: scan, onClose: close)),
+                    ),
                   ),
         },
+      ),
+    );
+  }
+}
+
+/// Camera Address…, for tests to press.
+final cameraAddressButtonKey = GlobalKey(debugLabel: 'camera address');
+
+/// Camera Address…: where a camera on the network is, for one that does not announce itself.
+class _AddressDialog extends StatefulWidget {
+  const _AddressDialog({required this.scan, required this.onClose});
+  final ScanSession scan;
+  final VoidCallback onClose;
+
+  @override
+  State<_AddressDialog> createState() => _AddressDialogState();
+}
+
+class _AddressDialogState extends State<_AddressDialog> {
+  late final _address = TextEditingController(text: widget.scan.cameraAddress ?? '');
+  final _focus = FocusNode();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _focus.requestFocus());
+  }
+
+  @override
+  void dispose() {
+    _address.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  void _confirm() {
+    widget.scan.setCameraAddress(_address.text);
+    widget.onClose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = Palette.of(context);
+    return CallbackShortcuts(
+      bindings: {const SingleActivator(LogicalKeyboardKey.escape): widget.onClose},
+      child: DialogCard(
+        title: 'Camera Address',
+        width: 400,
+        actions: [
+          const Spacer(),
+          PillButton('Cancel', onPressed: widget.onClose),
+          PillButton('Done', variant: ButtonVariant.accent, onPressed: _confirm),
+        ],
+        children: [
+          Text(
+            'A camera on this network is found by itself. If yours is not, enter the IP address '
+            'its network menu shows, such as 192.168.1.20. Leave this empty to forget it.',
+            style: editorText(context, color: palette.muted, height: 1.4),
+          ),
+          const SizedBox(height: 12),
+          NameField(controller: _address, focusNode: _focus, onSubmitted: (_) => _confirm()),
+        ],
       ),
     );
   }
