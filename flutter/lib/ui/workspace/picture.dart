@@ -44,7 +44,8 @@ class EnginePicture extends StatelessWidget {
 }
 
 /// A layer of the native presenter, which the platform draws in the engine's Display P3, with
-/// EDR where the screen has it; the gestures over it stay the editor's.
+/// EDR where the screen has it; the gestures over it stay the editor's. Comparing blends with
+/// the matching `.original` frame inside the same platform view so no view is torn down.
 class PresentedLayer extends StatelessWidget {
   const PresentedLayer(this.layer, {super.key});
 
@@ -52,7 +53,6 @@ class PresentedLayer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => AppKitView(
-        // Comparing shows another layer: its own view.
         key: ValueKey(layer),
         viewType: NativePresenter.viewType,
         creationParams: {'layer': layer},

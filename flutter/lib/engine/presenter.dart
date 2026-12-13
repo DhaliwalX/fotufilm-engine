@@ -3,7 +3,8 @@
 // and only frame ids cross to Dart. The platform answers this channel:
 //
 //   attach {engine: address} → {layers: [name]}
-//   show {frame} → {width, height}   places a presented frame on its layer
+//   show {frame, original?} → {width, height}   places a presented frame (and its original)
+//   compare {comparing, durationMs}             smoothly blends each layer with its original
 //   clear {layer}
 //   headroomChanged (from the platform)   the screen can show more or less light above white
 //
@@ -42,9 +43,28 @@ class NativePresenter {
     }
   }
 
-  /// Puts a presented frame on its layer once its geometry is known; false if it is gone.
-  Future<bool> show(int frame) async =>
-      await _channel.invokeMethod<Object?>('show', {'frame': frame}) != null;
+  /// Puts a presented frame (and optionally its matching original) on its layer once its geometry
+  /// is known; false if it is gone. Passing [original] updates both atomically before redrawing so
+  /// comparing never flashes a stale frame.
+  Future<bool> show(int frame, {int original = 0}) async =>
+      await _channel.invokeMethod<Object?>('show', {
+        'frame': frame,
+        if (original != 0) 'original': original,
+      }) !=
+      null;
+
+  /// Smoothly transitions presented layers between developed (`comparing == false`) and original
+  /// (`comparing == true`) over [duration] on the platform compositor without recreating views.
+  Future<void> setComparing(bool comparing, {Duration duration = Duration.zero}) async {
+    try {
+      await _channel.invokeMethod<void>('compare', {
+        'comparing': comparing,
+        'durationMs': duration.inMilliseconds,
+      });
+    } on MissingPluginException {
+      // Hosts without a presenter transition in Dart instead.
+    }
+  }
 
   Future<void> clear(String layer) => _channel.invokeMethod('clear', {'layer': layer});
 }

@@ -449,3 +449,55 @@ export async function renderPrintFrame(
   if (!developed && !exposed) placePhoto();
   return canvas;
 }
+
+/** Places `original` inside the aperture of a finished `framed` canvas for press-to-compare,
+ * keeping the finished border, developed emulsion strip and edge markings steady. */
+export async function comparePrintFrame(
+  original,
+  framed,
+  plan,
+  stale = () => false,
+  { colorSpace = canvasColorSpace(framed), rawColors = false } = {},
+) {
+  if (!plan || plan.configuration.frame === "none" || !framed) return original;
+  const c = plan.configuration,
+    p = plan.placement,
+    m = plan.materialSize,
+    palette = framePalette(plan, colorSpace);
+  if (framed.width !== p.size.width || framed.height !== p.size.height) {
+    return renderPrintFrame(original, plan, stale, { colorSpace, rawColors });
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = p.size.width;
+  canvas.height = p.size.height;
+  const ctx = colorContext(canvas, rawColors ? "srgb" : colorSpace);
+  if (!ctx) return renderPrintFrame(original, plan, stale, { colorSpace, rawColors });
+  ctx.drawImage(framed, 0, 0);
+  const top = canvas.height - p.image.y - p.image.height;
+  ctx.drawImage(original, p.image.x, top, p.image.width, p.image.height);
+  if (c.geometry?.exposesEdges === true) {
+    const color = (rgb) =>
+      colorSpace === "display-p3" && !rawColors
+        ? `color(display-p3 ${rgb.join(" ")})`
+        : `rgb(${rgb.map((v) => v * 255).join(" ")})`;
+    ctx.save();
+    ctx.translate(0, canvas.height);
+    ctx.scale(p.scale, -p.scale);
+    if (p.rotated) {
+      ctx.translate(m.height, 0);
+      ctx.rotate(Math.PI / 2);
+    }
+    ctx.fillStyle = color(palette.edge);
+    ctx.globalCompositeOperation = palette.edgeTransmission ? "darken" : "lighten";
+    edgePrinting(ctx, c.geometry, c.edgePrinting);
+    ctx.fillStyle = color(palette.barcode || [0, 0, 0]);
+    ctx.globalCompositeOperation = palette.barcodeTransmission ? "darken" : "lighten";
+    edgeBars(ctx, c.geometry, c.edgeBars);
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = color(palette.cutout);
+    perforations(ctx, c.geometry, plan.perforation);
+    ctx.restore();
+  }
+  if (stale()) return null;
+  return canvas;
+}

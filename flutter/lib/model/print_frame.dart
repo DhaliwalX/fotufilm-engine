@@ -56,6 +56,29 @@ List<double> framingAfterDrag(List<double> start, ui.Offset drag, Map plan, doub
 /// Whether an edit asks for a frame around its picture.
 bool framesPicture(Json edit) => (edit['printFrame'] ?? 'none') != 'none';
 
+/// Full-resolution framed size for the rendered picture described by `framePlan` (from a render
+/// answer), scaled to `unframed` photograph pixels so 100% zoom stays 1:1. Null when unframed.
+ui.Size? framedSizeFromPlan(Json? framePlan, ui.Size unframed) {
+  if (framePlan == null) return null;
+  final configuration = framePlan['configuration'] as Map?;
+  if (configuration?['frame'] == 'none') return null;
+  final placement = framePlan['placement'] as Map?;
+  final size = placement?['size'] as Map?;
+  final image = placement?['image'] as Map?;
+  if (size == null || image == null) return null;
+  final fw = (size['width'] as num?)?.toDouble() ?? 0;
+  final fh = (size['height'] as num?)?.toDouble() ?? 0;
+  final iw = (image['width'] as num?)?.toDouble() ?? 0;
+  final ih = (image['height'] as num?)?.toDouble() ?? 0;
+  if (fw <= 0 || fh <= 0 || iw <= 0 || ih <= 0) return null;
+  final cropFraction = framePlan['cropFraction'] as Map?;
+  final cfw = (cropFraction?['width'] as num?)?.toDouble() ?? 1;
+  final cfh = (cropFraction?['height'] as num?)?.toDouble() ?? 1;
+  final scale = ((unframed.width * cfw) / iw + (unframed.height * cfh) / ih) * 0.5;
+  if (!scale.isFinite || scale <= 0) return null;
+  return ui.Size(fw * scale, fh * scale);
+}
+
 class PrintFrame extends ChangeNotifier {
   PrintFrame(this.editor) {
     editor.renderOptionSources.add(_options);
@@ -167,6 +190,15 @@ class PrintFrame extends ChangeNotifier {
     if (_framingStart == null) return;
     _framingStart = null;
     editor.endEdit();
+  }
+
+  /// The shown picture's size: follows the frame actually rendered on screen (so toggling a print
+  /// frame never stretches the previous picture before its render lands), falling back to the
+  /// planned frame before the first render arrives.
+  ui.Size shown(PhotoDocument doc, ui.Size unframed) {
+    if (framesPicture(doc.edit) && _options(doc).isNotEmpty) follow();
+    if (doc.shownSize != null) return doc.shownFramedSize ?? doc.shownSize!;
+    return framed(unframed);
   }
 
   /// The shown picture's size: `photo` itself, or with a frame around the finished picture, the
