@@ -13,9 +13,13 @@
 //   {"scanMark": true}                 counts the lens's steps from here
 //   {"scanCapture": true}              takes a picture, saves it and waits for its positive
 //   {"scanRetake": true}               takes the last frame again, in its place
+//   {"scanFilm": "portra-400"}         reads the session's frames as a film (null: Automatic)
+//   {"scanMove": [0, "left"]}          turns or flips a frame: left, right, mirror, upsideDown
+//   {"scanPreview": 0}                 shows a frame large over the strip (null hides it)
 //   {"scanEdit": 0}                    opens a captured frame in the editor; the session waits
 //   {"scanBack": true}                 comes back to the session from the editor
 //   {"scanStrip": 220}                 makes the strip of captured frames this tall (null resets)
+import '../model/crop.dart' show FrameMove;
 import '../model/editor.dart';
 import '../model/scan_session.dart';
 
@@ -80,6 +84,29 @@ Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function
     while (scan.captures.any((capture) => capture.developing) && DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
+  }
+  /// Waits for the positives being developed again.
+  Future<void> developed() async {
+    final deadline = DateTime.now().add(const Duration(seconds: 60));
+    while (scan.captures.any((capture) => capture.developing || capture.refreshing) &&
+        DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  }
+
+  if (c.containsKey('scanFilm')) {
+    scan.setFilm(c['scanFilm'] as String?);
+    await developed();
+    log('scan film=${scan.film} frames=${scan.captures.map((capture) => capture.film).join(',')}');
+  }
+  if (c['scanMove'] case [final int at, final String move] when at >= 0 && at < scan.captures.length) {
+    scan.move(scan.captures[at], FrameMove.values.byName(move));
+    await developed();
+  }
+  if (c.containsKey('scanPreview')) {
+    final at = c['scanPreview'];
+    scan.preview(at is int && at >= 0 && at < scan.captures.length ? scan.captures[at] : null);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
   }
   if (c['scanEdit'] case final int at when at >= 0 && at < scan.captures.length) {
     await scan.edit(scan.captures[at]);

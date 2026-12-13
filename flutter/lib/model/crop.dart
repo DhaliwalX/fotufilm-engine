@@ -79,30 +79,10 @@ class CropTool {
     leave();
   }
 
-  /// A scanned negative's reading with its picked picture area carried through a move of the
-  /// frame, which its corners turn with as a four-corner crop's do. Null without one.
-  Json? _areaThrough(List<Offset> Function(List<Offset> area) move) {
-    final negative = _edit['negative'] as Json?;
-    final area = negative?['area'];
-    if (negative == null || area == null) return null;
-    return {...negative, 'area': cropJson(move(cropPoints(area)))};
-  }
-
   /// A quarter turn left. A rectangle starts over on the turned frame; four corners turn with it.
-  void rotateLeft() => editor.change({
-        'rotation': (((_edit['rotation'] as num?) ?? 0).toInt() + 1) % 4,
-        'ratio': 'free',
-        'crop': shape == 'corners'
-            ? cropJson(rotatedCrop(points, mirrored: _edit['flip'] == true))
-            : fullCrop(),
-        'negative': ?_areaThrough((area) => rotatedCrop(area, mirrored: _edit['flip'] == true)),
-      });
+  void rotateLeft() => editor.change(turnedLeft(_edit));
 
-  void flip() => editor.change({
-        'flip': _edit['flip'] != true,
-        if (shape == 'corners') 'crop': cropJson(flippedCrop(points)),
-        'negative': ?_areaThrough(flippedCrop),
-      });
+  void flip() => editor.change(flipped(_edit));
 
   /// Four-Corner Crop: each corner moves on its own, to correct a keystoned frame.
   void fourCorners() => editor.change({'cropShape': 'corners', 'ratio': 'free'});
@@ -128,7 +108,7 @@ class CropTool {
   /// Reset Crop: the whole frame, upright, unturned and unflipped.
   void reset() => editor.change({
         // A picked picture area turns back with the frame.
-        'negative': ?_areaThrough((area) {
+        'negative': ?areaThrough(_edit, (area) {
           final flipped = _edit['flip'] == true;
           for (var turn = ((_edit['rotation'] as num?) ?? 0).toInt() % 4; turn % 4 != 0; turn++) {
             area = rotatedCrop(area, mirrored: flipped);
@@ -144,4 +124,63 @@ class CropTool {
         'perspectiveV': 0,
         'perspectiveH': 0,
       });
+}
+
+/// A scanned negative's reading with its picked picture area carried through a move of the
+/// frame, which its corners turn with as a four-corner crop's do. Null without one.
+Json? areaThrough(Json edit, List<Offset> Function(List<Offset> area) move) {
+  final negative = edit['negative'] as Json?;
+  final area = negative?['area'];
+  if (negative == null || area == null) return null;
+  return {...negative, 'area': cropJson(move(cropPoints(area)))};
+}
+
+/// What the crop tool's quarter turn changes of `edit`: a turn left of a frame that is not
+/// flipped, and right of one that is, since the frame is turned before it is flipped.
+Json turnedLeft(Json edit) {
+  final mirrored = edit['flip'] == true;
+  return {
+    'rotation': (((edit['rotation'] as num?) ?? 0).toInt() + 1) % 4,
+    'ratio': 'free',
+    'crop': (edit['cropShape'] as String? ?? 'rectangle') == 'corners'
+        ? cropJson(rotatedCrop(cropPoints(edit['crop']), mirrored: mirrored))
+        : fullCrop(),
+    'negative': ?areaThrough(edit, (area) => rotatedCrop(area, mirrored: mirrored)),
+  };
+}
+
+/// What a flip changes of `edit`: the picture as shown, left for right.
+Json flipped(Json edit) => {
+      'flip': edit['flip'] != true,
+      if ((edit['cropShape'] as String? ?? 'rectangle') == 'corners')
+        'crop': cropJson(flippedCrop(cropPoints(edit['crop']))),
+      'negative': ?areaThrough(edit, flippedCrop),
+    };
+
+/// A move of the picture as it is shown, whichever way its edit has it turned and flipped.
+enum FrameMove { left, right, mirror, upsideDown }
+
+/// `edit` with the picture moved as it shows: a quarter turn left or right, left for right
+/// (`mirror`), or top for bottom (`upsideDown`).
+Json movedEdit(Json edit, FrameMove move) {
+  var next = Map<String, dynamic>.of(edit);
+  void turn(int times) {
+    for (var i = 0; i < times; i++) {
+      next = {...next, ...turnedLeft(next)};
+    }
+  }
+
+  final mirrored = edit['flip'] == true;
+  switch (move) {
+    case FrameMove.left:
+      turn(mirrored ? 3 : 1);
+    case FrameMove.right:
+      turn(mirrored ? 1 : 3);
+    case FrameMove.mirror:
+      next = {...next, ...flipped(next)};
+    case FrameMove.upsideDown:
+      next = {...next, ...flipped(next)};
+      turn(2);
+  }
+  return next;
 }

@@ -3,10 +3,15 @@
 // The arrow keys step the focus while it is shown, and Space captures the frame, which is saved
 // into the folder and joins the strip along the bottom as a positive. A click on a frame of the
 // strip opens it in the editor, where Back to Scanning comes back here.
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../../model/crop.dart' show FrameMove;
 import '../../../model/editor.dart';
+import '../../../model/negative_document.dart' show isGenericNegativeId;
 import '../../../model/scan_session.dart';
 import '../../kit/kit.dart';
 import '../../theme/theme.dart';
@@ -274,6 +279,7 @@ class _FrameStrip extends StatefulWidget {
 
 class _FrameStripState extends State<_FrameStrip> {
   final _scroll = ScrollController();
+  late final _hover = _PreviewHover(widget.scan);
   int _shown = 0;
   bool _overEdge = false;
   double _dragged = 0;
@@ -281,7 +287,15 @@ class _FrameStripState extends State<_FrameStrip> {
   ScanSession get scan => widget.scan;
 
   @override
+  void initState() {
+    super.initState();
+    // The large picture stands over its frame: it goes as the frames move under it.
+    _scroll.addListener(_hover.away);
+  }
+
+  @override
   void dispose() {
+    _hover.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -333,6 +347,7 @@ class _FrameStripState extends State<_FrameStrip> {
                       separatorBuilder: (_, _) => const SizedBox(width: 10),
                       itemBuilder: (context, index) => _StripFrame(
                         scan: scan,
+                        hover: _hover,
                         capture: scan.captures[index],
                         // What the strip's edge, padding and the name leave the picture; a
                         // short strip is all picture.
@@ -358,7 +373,10 @@ class _FrameStripState extends State<_FrameStrip> {
               child: GestureDetector(
                 key: frameStripEdgeKey,
                 behavior: HitTestBehavior.opaque,
-                onVerticalDragStart: (_) => _dragged = height,
+                onVerticalDragStart: (_) {
+                  _hover.away();
+                  _dragged = height;
+                },
                 onVerticalDragUpdate: (drag) {
                   _dragged -= drag.delta.dy;
                   scan.setStripHeight(
@@ -384,16 +402,73 @@ class _FrameStripState extends State<_FrameStrip> {
   }
 }
 
+/// When the large picture of a strip frame shows: a moment after the pointer rests on the
+/// frame, and until a moment after it has left both the frame and the picture, so the pointer
+/// can cross from one to the other.
+class _PreviewHover {
+  _PreviewHover(this.scan);
+  final ScanSession scan;
+  Timer? _timer;
+
+  static const _rest = Duration(milliseconds: 220), _leave = Duration(milliseconds: 260);
+
+  /// The pointer is on a frame. With a picture already showing, the next shows sooner.
+  void over(ScanCapture frame) {
+    _timer?.cancel();
+    if (identical(scan.previewed, frame)) return;
+    _timer = Timer(scan.previewed == null ? _rest : const Duration(milliseconds: 90), () {
+      scan.preview(frame);
+    });
+  }
+
+  /// The pointer is on the picture showing.
+  void stay() => _timer?.cancel();
+
+  /// The pointer left a frame or the picture.
+  void left() {
+    _timer?.cancel();
+    _timer = Timer(_leave, () => scan.preview(null));
+  }
+
+  /// The picture goes now: its frame moved, or was opened.
+  void away() {
+    _timer?.cancel();
+    scan.preview(null);
+  }
+
+  void dispose() => _timer?.cancel();
+}
+
+/// A captured frame's positive as it shows: with the turn or flip its next develop brings
+/// already made on the picture it has.
+class _Positive extends StatelessWidget {
+  const _Positive(this.capture, {this.fit = BoxFit.cover});
+  final ScanCapture capture;
+  final BoxFit fit;
+
+  @override
+  Widget build(BuildContext context) => RotatedBox(
+    // The frame's turns are to the left; the box turns to the right.
+    quarterTurns: (4 - capture.turns) % 4,
+    child: Transform.flip(
+      flipX: capture.mirrored,
+      child: RawImage(image: capture.positive, fit: fit, filterQuality: FilterQuality.medium),
+    ),
+  );
+}
+
 /// One captured frame in the strip: its positive as tall as the strip allows, and under it its
-/// name where there is room.
+/// name where there is room. The pointer resting on it shows it large ([_FramePreview]).
 class _StripFrame extends StatefulWidget {
   const _StripFrame({
     required this.scan,
+    required this.hover,
     required this.capture,
     required this.height,
     required this.named,
   });
   final ScanSession scan;
+  final _PreviewHover hover;
   final ScanCapture capture;
 
   /// The picture's height; its width follows from its shape.
@@ -408,26 +483,55 @@ class _StripFrame extends StatefulWidget {
 }
 
 class _StripFrameState extends State<_StripFrame> {
+  final _portal = OverlayPortalController();
   bool _over = false;
+
+  /// The large picture shows for the frame the session says, whoever said so.
+  void _follow() {
+    final wanted = identical(widget.scan.previewed, widget.capture);
+    if (wanted == _portal.isShowing) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final wanted = identical(widget.scan.previewed, widget.capture);
+      if (wanted == _portal.isShowing) return;
+      wanted ? _portal.show() : _portal.hide();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
+    _follow();
     final palette = Palette.of(context);
     final capture = widget.capture;
     final positive = capture.positive;
-    final shape = positive == null ? 3 / 2 : positive.width / positive.height;
+    final shape = capture.shape ?? 3 / 2;
+    final lit = _over || identical(widget.scan.previewed, capture);
     final picture = SizedBox(
       width: widget.height * shape,
       height: widget.height,
       child: DecoratedBox(
         decoration: BoxDecoration(
           color: palette.canvas,
-          border: Border.all(color: _over ? palette.accent : palette.border, width: _over ? 2 : 1),
+          border: Border.all(color: lit ? palette.accent : palette.border, width: lit ? 2 : 1),
         ),
         child: Padding(
-          padding: EdgeInsets.all(_over ? 2 : 1),
+          padding: EdgeInsets.all(lit ? 2 : 1),
           child: positive != null
-              ? RawImage(image: positive, fit: BoxFit.cover, filterQuality: FilterQuality.medium)
+              ? Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    _Positive(capture),
+                    // Its edit changed: the picture on show is being developed again.
+                    if (capture.refreshing)
+                      Align(
+                        alignment: Alignment.topRight,
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Spinner(color: palette.onSelected, size: 12),
+                        ),
+                      ),
+                  ],
+                )
               : Center(
                   child: capture.developing
                       ? Spinner(color: palette.muted, size: 16)
@@ -436,21 +540,42 @@ class _StripFrameState extends State<_StripFrame> {
         ),
       ),
     );
-    return HoverTip(
-      message: capture.developing
-          ? '${capture.name}: developing the positive…'
-          : positive == null
-          ? '${capture.name}: ${capture.problem ?? 'its positive could not be developed'}. '
-                'Click to open it in the editor.'
-          : '${capture.name}: click to open it in the editor',
+    return OverlayPortal(
+      controller: _portal,
+      overlayChildBuilder: (overlay) {
+        // Where the frame is in the window, which the large picture stands over.
+        final box = context.findRenderObject() as RenderBox?;
+        final within = Overlay.of(context).context.findRenderObject() as RenderBox?;
+        if (box == null || within == null || !box.attached || !box.hasSize) {
+          return const SizedBox.shrink();
+        }
+        final frame = box.localToGlobal(Offset.zero, ancestor: within) & box.size;
+        return Positioned.fill(
+          child: _FramePreview(
+            scan: widget.scan,
+            hover: widget.hover,
+            capture: capture,
+            frame: frame,
+          ),
+        );
+      },
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _over = true),
-        onExit: (_) => setState(() => _over = false),
+        onEnter: (_) {
+          setState(() => _over = true);
+          widget.hover.over(capture);
+        },
+        onExit: (_) {
+          setState(() => _over = false);
+          widget.hover.left();
+        },
         child: GestureDetector(
           key: ValueKey('strip frame ${capture.path}'),
           behavior: HitTestBehavior.opaque,
-          onTap: () => widget.scan.edit(capture),
+          onTap: () {
+            widget.hover.away();
+            widget.scan.edit(capture);
+          },
           child: SizedBox(
             width: widget.height * shape,
             child: Column(
@@ -475,6 +600,180 @@ class _StripFrameState extends State<_StripFrame> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// The large picture of a strip frame, for tests to find, and its buttons to press.
+final framePreviewKey = GlobalKey(debugLabel: 'frame preview');
+final previewEditKey = GlobalKey(debugLabel: 'preview edit');
+final previewMoveKeys = {
+  for (final move in FrameMove.values) move: GlobalKey(debugLabel: 'preview ${move.name}'),
+};
+
+/// A strip frame shown large over the strip while the pointer is on it: along its top what
+/// can be done to it at once (turn it left or right, flip it left for right or top for
+/// bottom) and Edit, which opens it in the editor; under them its positive.
+class _FramePreview extends StatelessWidget {
+  const _FramePreview({
+    required this.scan,
+    required this.hover,
+    required this.capture,
+    required this.frame,
+  });
+  final ScanSession scan;
+  final _PreviewHover hover;
+  final ScanCapture capture;
+
+  /// The strip frame's place in the overlay.
+  final Rect frame;
+
+  /// The room its bar takes, the gap to its frame, and the room it leaves at the window's edge.
+  static const _bar = 44.0, _gap = 6.0, _margin = 8.0;
+
+  /// The longest its picture is, and the narrowest the bar can be.
+  static const _longest = 560.0, _narrowest = 320.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = Palette.of(context);
+    final muted = editorText(context, color: palette.muted);
+    final positive = capture.positive;
+    return LayoutBuilder(
+      builder: (context, window) {
+        // As large as the room over the strip allows, in the picture's own shape.
+        final shape = capture.shape ?? 3 / 2;
+        final roomHigh = math.max(120.0, frame.top - _gap - _margin - _bar);
+        final roomWide = math.max(_narrowest, window.maxWidth - 2 * _margin);
+        var high = math.min(roomHigh, shape >= 1 ? _longest / shape : _longest);
+        var wide = high * shape;
+        if (wide > roomWide) {
+          wide = roomWide;
+          high = wide / shape;
+        }
+        final width = math.max(wide, math.min(_narrowest, roomWide));
+        final left = (frame.center.dx - width / 2).clamp(
+          _margin,
+          math.max(_margin, window.maxWidth - _margin - width),
+        );
+        final top = math.max(_margin, frame.top - _gap - _bar - high);
+
+        Widget move(FrameMove move, String tip, Widget Function(Widget icon) turned) => HoverTip(
+          message: tip,
+          child: turned(
+            QuietButton(
+              key: previewMoveKeys[move],
+              icon: move == FrameMove.left || move == FrameMove.right ? 'rotate' : 'flip',
+              onPressed: capture.edit == null ? null : () => scan.move(capture, move),
+            ),
+          ),
+        );
+
+        return Stack(
+          children: [
+            Positioned(
+              left: left.toDouble(),
+              top: top,
+              width: width,
+              child: MouseRegion(
+                onEnter: (_) => hover.stay(),
+                onExit: (_) => hover.left(),
+                child: Appear(
+                  rise: 4,
+                  duration: const Duration(milliseconds: 120),
+                  child: PopoverSurface(
+                    key: framePreviewKey,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        SizedBox(
+                          height: _bar,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            child: Row(
+                              children: [
+                                move(FrameMove.left, 'Turn left', (icon) => icon),
+                                move(
+                                  FrameMove.right,
+                                  'Turn right',
+                                  (icon) => Transform.flip(flipX: true, child: icon),
+                                ),
+                                move(FrameMove.mirror, 'Flip left for right', (icon) => icon),
+                                move(
+                                  FrameMove.upsideDown,
+                                  'Flip top for bottom',
+                                  (icon) => RotatedBox(quarterTurns: 1, child: icon),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    capture.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: muted,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                HoverTip(
+                                  message: 'Open the frame in the editor',
+                                  child: PillButton(
+                                    'Edit',
+                                    key: previewEditKey,
+                                    variant: ButtonVariant.accent,
+                                    onPressed: () {
+                                      hover.away();
+                                      scan.edit(capture);
+                                    },
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () {
+                            hover.away();
+                            scan.edit(capture);
+                          },
+                          child: ColoredBox(
+                            color: palette.canvas,
+                            child: SizedBox(
+                              height: high,
+                              child: positive != null
+                                  ? Center(
+                                      child: SizedBox(
+                                        width: wide,
+                                        height: high,
+                                        child: _Positive(capture, fit: BoxFit.contain),
+                                      ),
+                                    )
+                                  : Center(
+                                      child: capture.developing
+                                          ? Spinner(color: palette.muted, size: 18)
+                                          : Padding(
+                                              padding: const EdgeInsets.all(16),
+                                              child: Text(
+                                                capture.problem ??
+                                                    'Its positive could not be developed.',
+                                                textAlign: TextAlign.center,
+                                                style: muted,
+                                              ),
+                                            ),
+                                    ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }
@@ -569,6 +868,58 @@ class _CapturePanel extends StatelessWidget {
             style: muted,
           ),
         ],
+      ],
+    );
+  }
+}
+
+/// The film picker, for tests to find.
+final scanFilmKey = GlobalKey(debugLabel: 'scan film');
+
+/// The film the session's frames are read as: Automatic, or one of the films that have a
+/// negative. Choosing one develops the frames captured again as that film, and reads those to
+/// come as it.
+class _FilmPicker extends StatelessWidget {
+  const _FilmPicker({required this.scan});
+  final ScanSession scan;
+
+  /// Automatic, in the picker.
+  static const automatic = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = Palette.of(context);
+    final muted = editorText(context, color: palette.muted, height: 1.4);
+    String name(Json film) => film['name'] as String? ?? film['id'] as String;
+    final films = scan.films;
+    // The stock-agnostic readings first, then the films as the catalogue has them.
+    final listed = [
+      ...films.where((film) => isGenericNegativeId(film['id'] as String?)),
+      ...films.where((film) => !isGenericNegativeId(film['id'] as String?)),
+    ];
+    final newest = scan.captures.isEmpty ? null : scan.captures.last.film;
+    final read = films.where((film) => film['id'] == newest).firstOrNull;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        PickerField<String>(
+          key: scanFilmKey,
+          value: scan.film ?? automatic,
+          options: [
+            const PickerOption(automatic, 'Automatic'),
+            for (final film in listed) PickerOption(film['id'] as String, name(film)),
+          ],
+          onChanged: (id) => scan.setFilm(id == automatic ? null : id),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          scan.film != null
+              ? 'The frames are developed as this film.'
+              : read != null
+              ? 'Read as ${name(read)}, as the film\'s clear base looks.'
+              : 'Each frame is read as the film its clear base looks like.',
+          style: muted,
+        ),
       ],
     );
   }
@@ -774,6 +1125,9 @@ class _FocusPanel extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               _CapturePanel(scan: scan),
+              const SizedBox(height: 20),
+              title('Film'),
+              _FilmPicker(scan: scan),
               const SizedBox(height: 20),
               title('Sharpness'),
               ValueListenableBuilder(

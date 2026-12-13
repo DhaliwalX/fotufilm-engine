@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart' show DefaultMaterialLocalizations;
 import 'package:fotufilm_flutter/app/commands.dart';
 import 'package:fotufilm_flutter/engine/engine.dart';
 import 'package:fotufilm_flutter/model/catalogue.dart';
+import 'package:fotufilm_flutter/model/crop.dart' show FrameMove, movedEdit;
 import 'package:fotufilm_flutter/model/editor.dart';
 import 'package:fotufilm_flutter/model/scan_session.dart';
 import 'package:fotufilm_flutter/ui/kit/icons.dart' show IconLibrary;
@@ -658,6 +659,127 @@ void main() {
       await scan.close();
     });
 
+    test('is read as the film chosen for the session, the frames captured and those to come',
+        () async {
+      final scan = await live();
+      editor.stocks = [
+        {'id': 'gold-200', 'name': 'Gold 200', 'readsNegative': true},
+        {'id': 'portra-400', 'name': 'Portra 400', 'readsNegative': true},
+        {'id': 'velvia-50', 'name': 'Velvia 50'},
+      ];
+      expect([for (final film in scan.films) film['id']], ['gold-200', 'portra-400'],
+          reason: 'a slide film has no negative to read');
+      expect(scan.film, isNull, reason: 'Automatic until a film is chosen');
+      String? developedAs() => (engine.askedFor('render').last['edit'] as Map)['stock'] as String?;
+
+      await scan.capture();
+      await settle();
+      final first = scan.captures.single;
+      expect((first.film, developedAs()), ('gold-200', 'gold-200'));
+      final old = first.positive;
+
+      // The frame captured is developed again as the film, and kept so for the editor.
+      scan.setFilm('velvia-50');
+      expect(scan.film, isNull, reason: 'not a film a negative is read as');
+      engine.developGate = Completer<void>();
+      scan.setFilm('portra-400');
+      await settle();
+      expect((scan.film, first.film, first.refreshing), ('portra-400', 'portra-400', true));
+      expect(first.positive, same(old), reason: 'the picture stays until the new one is in');
+      engine.developGate!.complete();
+      engine.developGate = null;
+      await settle();
+      expect((first.refreshing, developedAs()), (false, 'portra-400'));
+      expect(first.positive, isNot(same(old)));
+      final kept = editor.keptEdits.startingEdit(first.identity, null, quiet: true);
+      expect((kept.saved, kept.edit['stock']), (true, 'portra-400'));
+
+      // The next frame is read as it from the first.
+      engine.shot = ['DSC_0043.NEF'];
+      await scan.capture();
+      await settle();
+      expect((scan.captures.last.film, developedAs()), ('portra-400', 'portra-400'));
+      expect(engine.askedFor('render').length, 3, reason: 'developed once, on the film');
+
+      // Automatic leaves the frames as they are.
+      scan.setFilm(null);
+      await settle();
+      expect(scan.captures.map((frame) => frame.film), ['portra-400', 'portra-400']);
+      expect(engine.askedFor('render').length, 3);
+
+      // Another folder is another roll, read afresh; the same folder keeps its film.
+      scan.setFilm('portra-400');
+      await scan.close();
+      scan.begin('/rolls');
+      expect(scan.film, 'portra-400');
+      await scan.close();
+      scan.begin('/rolls/next');
+      expect(scan.film, isNull);
+      await scan.close();
+    });
+
+    test('is turned and flipped at once, and developed as it was moved', () async {
+      final scan = await live();
+      await scan.capture();
+      final frame = scan.captures.single;
+      scan.move(frame, FrameMove.left);
+      expect(frame.turns, 0, reason: 'a frame not yet read has nothing to turn');
+      await settle();
+      expect(frame.shape, closeTo(6 / 4, 1e-9));
+      Map edit() => engine.askedFor('render').last['edit'] as Map;
+      expect((edit()['rotation'], edit()['flip']), (0, false));
+
+      // The picture it has shows turned while the turned one is developed.
+      engine.developGate = Completer<void>();
+      scan.move(frame, FrameMove.left);
+      expect((frame.turns, frame.mirrored, frame.refreshing), (1, false, true));
+      expect(frame.shape, closeTo(4 / 6, 1e-9));
+      await settle();
+      // Turned again meanwhile: the develop under way is not the picture that stays.
+      scan.move(frame, FrameMove.left);
+      expect(frame.turns, 2);
+      final renders = engine.askedFor('render').length;
+      engine.developGate!.complete();
+      engine.developGate = null;
+      await settle();
+      expect(engine.askedFor('render').length, renders + 1);
+      expect((edit()['rotation'], edit()['flip']), (2, false));
+      expect((frame.turns, frame.mirrored, frame.refreshing), (0, false, false));
+      expect(frame.shape, closeTo(6 / 4, 1e-9));
+      final kept = editor.keptEdits.startingEdit(frame.identity, null, quiet: true);
+      expect((kept.saved, kept.edit['rotation']), (true, 2), reason: 'the editor opens it so');
+
+      // Moves are of the picture as it shows, whichever way its edit has it.
+      Json at(int rotation, bool flip) => {...frame.edit!, 'rotation': rotation, 'flip': flip};
+      (Object?, Object?) moved(Json from, FrameMove move) {
+        final next = movedEdit(from, move);
+        return (next['rotation'], next['flip']);
+      }
+
+      expect(moved(at(0, false), FrameMove.left), (1, false));
+      expect(moved(at(0, false), FrameMove.right), (3, false));
+      expect(moved(at(0, false), FrameMove.mirror), (0, true));
+      expect(moved(at(0, false), FrameMove.upsideDown), (2, true));
+      // A flipped frame is turned before it is flipped: its turn is counted the other way.
+      expect(moved(at(0, true), FrameMove.left), (3, true));
+      expect(moved(at(1, true), FrameMove.right), (2, true));
+      expect(moved(at(1, true), FrameMove.mirror), (1, false));
+      expect(moved(at(1, true), FrameMove.upsideDown), (3, false));
+
+      // What shows meanwhile is the same move: flipped first, then turned.
+      engine.developGate = Completer<void>();
+      scan.move(frame, FrameMove.left);
+      scan.move(frame, FrameMove.mirror);
+      expect((frame.turns, frame.mirrored), (3, true));
+      scan.move(frame, FrameMove.upsideDown);
+      expect((frame.turns, frame.mirrored), (3, false));
+      engine.developGate!.complete();
+      engine.developGate = null;
+      await settle();
+      expect((frame.turns, frame.mirrored), (0, false));
+      await scan.close();
+    });
+
     test('is not asked of a camera that takes no pictures from a computer', () async {
       final scan = session();
       engine.takesPictures = false;
@@ -1229,6 +1351,120 @@ void main() {
       await tester.tap(find.text('Done'));
       await tester.pump();
       expect(scan.open, isFalse);
+    });
+
+    testWidgets('the pointer on a strip frame shows it large, with Edit, turns and flips; the '
+        'film is chosen at the side', (tester) async {
+      await window(tester);
+      final scan = session();
+      editor.stocks = [
+        {'id': 'gold-200', 'name': 'Gold 200', 'readsNegative': true},
+        {'id': 'generic-c41', 'name': 'Generic Color', 'readsNegative': true},
+        {'id': 'portra-400', 'name': 'Portra 400', 'readsNegative': true},
+      ];
+      await tester.pumpWidget(host(ListenableBuilder(
+        listenable: Listenable.merge([editor, editor.library, scan]),
+        builder: (_, _) => ScanSessionView(editor: editor),
+      )));
+      scan.begin('/rolls');
+      await tester.pump();
+      await tester.pump();
+      engine.show(4);
+      await tester.pump();
+      await tester.pump();
+      Future<void> wait([int milliseconds = 300]) async {
+        await tester.pump();
+        await tester.pump();
+        await tester.pump(Duration(milliseconds: milliseconds));
+        await tester.pump();
+      }
+
+      for (final name in ['DSC_0042.NEF', 'DSC_0043.NEF']) {
+        engine.shot = [name];
+        await tester.tap(find.byKey(captureButtonKey));
+        await wait();
+      }
+      final first = scan.captures.first, second = scan.captures.last;
+      Finder frame(ScanCapture capture) => find.byKey(ValueKey('strip frame ${capture.path}'));
+      expect(find.text('Read as Gold 200, as the film\'s clear base looks.'), findsOneWidget);
+
+      // The pointer rests on a frame: its picture shows large over the strip, inside the window.
+      final mouse = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+      await mouse.addPointer(location: const Offset(600, 300));
+      addTearDown(mouse.removePointer);
+      await mouse.moveTo(tester.getCenter(frame(first)));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(framePreviewKey), findsNothing, reason: 'not for a pointer passing by');
+      await wait();
+      expect(scan.previewed, same(first));
+      final large = tester.getRect(find.byKey(framePreviewKey));
+      final strip = tester.getRect(find.byKey(frameStripKey));
+      expect(large.bottom, lessThanOrEqualTo(strip.top + 12));
+      expect((large.left >= 0, large.top >= 0, large.right <= 1200), (true, true, true));
+      final picture = tester.getRect(
+          find.descendant(of: find.byKey(framePreviewKey), matching: find.byType(RawImage)));
+      expect(picture.height, greaterThan(3 * tester.getRect(frame(first)).height),
+          reason: 'large');
+      expect(picture.width / picture.height, closeTo(6 / 4, .02));
+
+      // Its buttons are reached without it going, and turn the frame at once.
+      await mouse.moveTo(tester.getCenter(find.byKey(previewMoveKeys[FrameMove.left]!)));
+      await wait(400);
+      expect(find.byKey(framePreviewKey), findsOneWidget);
+      engine.developGate = Completer<void>();
+      await tester.tap(find.byKey(previewMoveKeys[FrameMove.left]!));
+      await tester.pump();
+      expect((first.turns, first.refreshing), (1, true));
+      final turned = tester.getRect(
+          find.descendant(of: find.byKey(framePreviewKey), matching: find.byType(RawImage)));
+      expect(turned.width / turned.height, closeTo(4 / 6, .02), reason: 'upright at once');
+      final thumbnail = tester.getRect(frame(first));
+      expect(thumbnail.width, lessThan(thumbnail.height), reason: 'and in the strip');
+      engine.developGate!.complete();
+      engine.developGate = null;
+      await wait();
+      expect((first.turns, first.refreshing, first.edit!['rotation']), (0, false, 1));
+      for (final (move, rotation, flip) in [
+        (FrameMove.right, 0, false),
+        (FrameMove.mirror, 0, true),
+        (FrameMove.upsideDown, 2, false),
+      ]) {
+        await tester.tap(find.byKey(previewMoveKeys[move]!));
+        await wait();
+        expect((first.edit!['rotation'], first.edit!['flip']), (rotation, flip), reason: move.name);
+      }
+
+      // On another frame the picture is that frame's; off both, it goes.
+      await mouse.moveTo(tester.getCenter(frame(second)));
+      await wait();
+      expect(scan.previewed, same(second));
+      expect(find.byKey(framePreviewKey), findsOneWidget);
+      await mouse.moveTo(const Offset(600, 60));
+      await wait(400);
+      expect(scan.previewed, isNull);
+      expect(find.byKey(framePreviewKey), findsNothing);
+
+      // The film, at the side: the frames are developed again as it.
+      await tester.tap(find.byKey(scanFilmKey));
+      await wait();
+      expect(find.text('Automatic'), findsWidgets);
+      expect(find.text('Generic Color'), findsOneWidget);
+      await tester.tap(find.text('Portra 400'));
+      await wait();
+      expect(scan.film, 'portra-400');
+      expect(scan.captures.map((capture) => capture.film), ['portra-400', 'portra-400']);
+      expect(find.text('The frames are developed as this film.'), findsOneWidget);
+
+      // Edit, at the top of the large picture, opens the frame in the editor.
+      await mouse.moveTo(tester.getCenter(frame(second)));
+      await wait();
+      await tester.tap(find.byKey(previewEditKey));
+      await wait();
+      expect((scan.editing, scan.previewed), (true, null));
+      expect(find.byKey(framePreviewKey), findsNothing);
+      expect(tester.takeException(), isNull);
+      await scan.close();
+      await tester.pump(const Duration(milliseconds: 500));
     });
 
     testWidgets('a click on a frame of the strip opens it in the editor, and Back to Scanning '

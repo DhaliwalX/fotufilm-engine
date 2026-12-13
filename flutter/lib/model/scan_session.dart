@@ -14,6 +14,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 
 import '../engine/engine.dart';
+import 'crop.dart' show FrameMove, movedEdit;
 import 'edit.dart';
 import 'editor.dart';
 import 'library_files.dart' show isFolder;
@@ -67,6 +68,51 @@ class ScanCapture {
 
   /// Why there is no positive.
   String? problem;
+
+  /// What the editor keeps the frame's edit under, and how the engine read its scan.
+  String? identity;
+  Json? scan;
+
+  /// The edit its positive is developed with, as the editor opens the frame: null until the
+  /// frame is first read.
+  Json? edit;
+
+  /// The film it is read as, once it is read.
+  String? get film => edit?['stock'] as String?;
+
+  /// Whether its positive is being developed again, for an edit that changed.
+  bool refreshing = false;
+
+  /// How the positive showing is yet to be moved, for a turn or a flip its next develop
+  /// brings: flipped left for right (`mirrored`), then turned `turns` quarters to the left.
+  int turns = 0;
+  bool mirrored = false;
+
+  /// The positive's shape as it shows, width over height; null without one.
+  double? get shape {
+    final image = positive;
+    if (image == null) return null;
+    return turns.isOdd ? image.height / image.width : image.width / image.height;
+  }
+
+  void _moved(FrameMove move) {
+    switch (move) {
+      case FrameMove.left:
+        turns = (turns + 1) % 4;
+      case FrameMove.right:
+        turns = (turns + 3) % 4;
+      case FrameMove.mirror:
+        turns = (4 - turns) % 4;
+        mirrored = !mirrored;
+      case FrameMove.upsideDown:
+        turns = (4 - turns + 2) % 4;
+        mirrored = !mirrored;
+    }
+  }
+
+  /// Counts the changes to [edit], so a develop knows the edit it developed is still the one.
+  int _version = 0;
+  bool _inDevelop = false;
 }
 
 /// How far one press of Near or Far drives the lens, in the lens's own smallest steps.
@@ -246,6 +292,8 @@ class ScanSession extends ChangeNotifier {
     final normal = path.length > 1 && path.endsWith('/') ? path.substring(0, path.length - 1) : path;
     editor.settings.set(_folderKey, normal);
     _run++;
+    // Another folder is another roll: its film is found afresh.
+    if (normal != folder) _film = null;
     _set(() {
       open = true;
       folder = normal;
@@ -285,6 +333,7 @@ class ScanSession extends ChangeNotifier {
       canCapture = false;
       _capturing = false;
       captures = const [];
+      previewed = null;
       editing = false;
     });
     _showNothing();
@@ -623,6 +672,8 @@ class ScanSession extends ChangeNotifier {
         final old = replace.positive;
         replace.positive = null;
         scheduleMicrotask(() => old?.dispose());
+        if (identical(previewed, replace)) previewed = frame;
+        _replaced(replace.path);
       }
       unawaited(_develop(frame, run));
     } catch (e) {
@@ -657,6 +708,7 @@ class ScanSession extends ChangeNotifier {
     _set(() => editing = false);
     // The library closed means the session ended: it is opened before anything asks.
     editor.library.setOpen(true);
+    _followEdits();
     if (run == _run && camera == ScanCamera.live && _cameraId != null) unawaited(_view(run));
   }
 
@@ -689,9 +741,162 @@ class ScanSession extends ChangeNotifier {
     };
   }
 
-  /// Develops a captured frame's positive: the engine reads the file small as a negative, and
-  /// prints it as a new frame of its roll would open, without grain or halation.
+  // ── The roll's film, and a frame's edit ──────────────────────────────────────────────────
+
+  /// The film the session's frames are read as; null for Automatic: the film the roll is on
+  /// already, else the first one its clear film looks like.
+  String? get film => _film;
+  String? _film;
+
+  /// The films a negative can be read as, in the catalogue's order.
+  List<Json> get films => [
+        for (final stock in editor.stocks)
+          if (readsNegative(stock)) stock,
+      ];
+
+  /// Reads the session's frames as `id`: those captured, which are developed again, and those
+  /// to come. Null is Automatic, which leaves the frames captured as they are.
+  void setFilm(String? id) {
+    if (id != null && !films.any((film) => film['id'] == id)) return;
+    if (_film == id) return;
+    _film = id;
+    if (id != null) {
+      for (final frame in captures) {
+        final edit = frame.edit;
+        if (edit != null && edit['stock'] != id) _setEdit(frame, _onFilm(edit, id));
+      }
+    }
+    notifyListeners();
+  }
+
+  Json _onFilm(Json edit, String id) => copyEdit(edit)
+    ..['stock'] = id
+    ..['medium'] = mediumOnFilm(edit, editor.stockById(id));
+
+  /// Turns or flips a captured frame as it shows: at once on the positive it has, and in its
+  /// edit, which the editor opens it with.
+  void move(ScanCapture frame, FrameMove move) {
+    final edit = frame.edit;
+    if (!open || edit == null || !captures.contains(frame)) return;
+    if (frame.positive != null) frame._moved(move);
+    _setEdit(frame, movedEdit(edit, move));
+    notifyListeners();
+  }
+
+  /// The frame the strip shows large, with what can be done to it: the one the pointer is on.
+  ScanCapture? previewed;
+
+  void preview(ScanCapture? frame) {
+    if (frame != null && !captures.contains(frame)) frame = null;
+    if (identical(previewed, frame)) return;
+    _set(() => previewed = frame);
+  }
+
+  /// A frame's edit as the editor has it: an open frame's own, one waiting in the editor's
+  /// strip, the one kept for it, else a new frame's on its roll.
+  Json _editOf(ScanCapture frame) {
+    final open = editor.documents.where((doc) => doc.path == frame.path).firstOrNull;
+    if (open != null) return open.edit;
+    final waiting = editor.strip.frames.peek(frame.path);
+    if (waiting != null) return waiting.edit;
+    final start = editor.keptEdits
+        .startingEdit(frame.identity, editor.edit['stock'] as String?, quiet: true);
+    return editor.negatives.openingEdit(frame.path, start, frame.scan, look: true);
+  }
+
+  /// Gives a frame an edit, where the editor has the frame: in an open frame's history as a
+  /// step Undo takes back, on one waiting in its strip, else kept for when it opens. Its
+  /// positive is developed again.
+  void _setEdit(ScanCapture frame, Json edit) {
+    final open = editor.documents.where((doc) => doc.path == frame.path).firstOrNull;
+    final waiting = editor.strip.frames.peek(frame.path);
+    if (open != null && open == editor.active) {
+      editor.change(edit);
+    } else if (open != null) {
+      final history = open.history;
+      history.past.add(history.present);
+      history.future.clear();
+      history.present = edit;
+      history.group = null;
+      editor.keptEdits.keep(open);
+    } else if (waiting != null) {
+      editor.strip.frames.setEdit(waiting, edit);
+    } else {
+      // Kept as the roll's lead, so the frames read after it start on its film.
+      editor.negatives.leadUnopened(frame.path, frame.identity, edit);
+    }
+    _changed(frame, edit);
+  }
+
+  /// A frame's edit is `edit` from here on: its positive is developed again.
+  void _changed(ScanCapture frame, Json edit) {
+    frame.edit = edit;
+    frame._version++;
+    frame.refreshing = true;
+    unawaited(_develop(frame, _run));
+  }
+
+  /// The file at `path` is another picture now (a retake): what the editor read of the one
+  /// before is forgotten, and a frame open on it is closed.
+  void _replaced(String path) {
+    editor.strip.frames.forget(path);
+    final at = editor.documents.indexWhere((doc) => doc.path == path);
+    if (at >= 0) unawaited(editor.closeDocument(at));
+  }
+
+  /// Frames edited in the editor show in the session as they were left.
+  void _followEdits() {
+    for (final frame in captures) {
+      final before = frame.edit;
+      if (before == null) continue;
+      final now = _editOf(frame);
+      if (sameEdit(before, now)) continue;
+      _changed(frame, now);
+    }
+  }
+
+  /// Develops a captured frame's positive, and again while its edit changes under the develop:
+  /// the positive that stays is the one of the edit the frame has.
   Future<void> _develop(ScanCapture frame, int run) async {
+    if (frame._inDevelop) return;
+    frame._inDevelop = true;
+    try {
+      while (run == _run && captures.contains(frame)) {
+        final version = frame._version;
+        final (image, why) = await _positive(frame, run);
+        if (run != _run || !captures.contains(frame)) {
+          image?.dispose();
+          return;
+        }
+        if (version != frame._version) {
+          image?.dispose();
+          continue;
+        }
+        if (image != null) {
+          // The picture showing is drawn once more before the new one takes its place.
+          final old = frame.positive;
+          scheduleMicrotask(() => old?.dispose());
+          frame
+            ..positive = image
+            ..turns = 0
+            ..mirrored = false;
+        }
+        frame
+          ..problem = image == null ? why : null
+          ..developing = false
+          ..refreshing = false;
+        notifyListeners();
+        return;
+      }
+    } finally {
+      frame._inDevelop = false;
+    }
+  }
+
+  /// A frame's positive as its edit stands: the engine reads the file small as a negative, and
+  /// prints it as the editor opens the frame, without grain or halation. The first time, the
+  /// frame takes the edit a new frame of its roll opens with, on the session's film.
+  Future<(ui.Image?, String?)> _positive(ScanCapture frame, int run) async {
     final engine = editor.engine!;
     int? handle;
     String? why;
@@ -703,12 +908,21 @@ class ScanSession extends ChangeNotifier {
       final read = await engine.callAside(
           'importPath', {'path': frame.path, 'negative': true, 'proxyEdge': positiveEdge});
       handle = (read.json['handle'] as num).toInt();
-      if (run != _run) return;
+      if (run != _run) return (null, null);
       final scan = read.json['negative'] as Json?;
-      final start = editor.keptEdits
-          .startingEdit(read.json['identity'] as String?, editor.edit['stock'] as String?, quiet: true);
-      final edit =
-          _onVogel(editor.negatives.openingEdit(frame.path, start, scan, look: true), scan);
+      if (frame.edit == null) {
+        frame
+          ..identity = read.json['identity'] as String?
+          ..scan = scan;
+        var first = _editOf(frame);
+        final film = _film;
+        if (film != null && first['stock'] != film && films.any((f) => f['id'] == film)) {
+          first = _onFilm(first, film);
+          editor.negatives.leadUnopened(frame.path, frame.identity, first);
+        }
+        frame.edit = first;
+      }
+      final edit = _onVogel(frame.edit!, scan);
       final stock = edit['stock'] as String?;
       final request = {
         ...renderRequest(
@@ -741,15 +955,7 @@ class ScanSession extends ChangeNotifier {
             engine.call('release', {'handle': handle}).catchError((_) => EngineReply(null, null)));
       }
     }
-    if (run != _run) {
-      image?.dispose();
-      return;
-    }
-    frame
-      ..positive = image
-      ..problem = image == null ? why : null
-      ..developing = false;
-    notifyListeners();
+    return (image, why);
   }
 
   @override
