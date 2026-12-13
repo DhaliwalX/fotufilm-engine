@@ -652,8 +652,9 @@ class _FramePreview extends StatelessWidget {
   /// The room its bar takes, the gap to its frame, and the room it leaves at the window's edge.
   static const _bar = 44.0, _gap = 6.0, _margin = 8.0;
 
-  /// The longest its picture is, and the narrowest the bar can be.
-  static const _longest = 560.0, _narrowest = 320.0;
+  /// The longest its picture is in a small window and in the largest, and the narrowest the
+  /// bar can be.
+  static const _long = 560.0, _longMost = 1200.0, _narrowest = 320.0;
 
   @override
   Widget build(BuildContext context) {
@@ -664,9 +665,14 @@ class _FramePreview extends StatelessWidget {
       builder: (context, window) {
         // As large as the room over the strip allows, in the picture's own shape.
         final shape = capture.shape ?? 3 / 2;
+        // Large for the window it is in: a share of a large window's room.
+        final longest = math
+            .min(window.maxWidth * .45, window.maxHeight * .6)
+            .clamp(_long, _longMost)
+            .toDouble();
         final roomHigh = math.max(120.0, frame.top - _gap - _margin - _bar);
         final roomWide = math.max(_narrowest, window.maxWidth - 2 * _margin);
-        var high = math.min(roomHigh, shape >= 1 ? _longest / shape : _longest);
+        var high = math.min(roomHigh, shape >= 1 ? longest / shape : longest);
         var wide = high * shape;
         if (wide > roomWide) {
           wide = roomWide;
@@ -806,8 +812,15 @@ final frameStripEdgeKey = GlobalKey(debugLabel: 'frame strip edge');
 /// Capture, for tests to press.
 final captureButtonKey = GlobalKey(debugLabel: 'capture');
 
-/// What the capture panel says of the pictures the folder already had, for tests to find.
-final earlierNoteKey = GlobalKey(debugLabel: 'earlier pictures');
+const _captureDetail =
+    'Capture (Space) takes the picture as the camera is set and saves it into the folder as '
+    'the roll\'s next frame. Its positive joins the strip along the bottom, after the pictures '
+    'the folder already had.\n\n'
+    'Retake (R) takes the last frame captured again in its place; the frame it replaces goes '
+    'to the Trash.\n\n'
+    'Pixel shift: turn on Pixel shift shooting in the camera\'s photo shooting menu, with 4 '
+    'shots. Capture then takes the whole series, which takes a few seconds longer, keeps its '
+    'frames in the folder\'s Pixel Shift Frames, and saves the merged picture as the frame.';
 
 /// Retake, for tests to press.
 final retakeButtonKey = GlobalKey(debugLabel: 'retake');
@@ -827,7 +840,6 @@ class _CapturePanel extends StatelessWidget {
     final captured = scan.captured;
     final newest = captured.isEmpty ? null : captured.last;
     final count = captured.length;
-    final earlier = scan.captures.length - count;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -852,27 +864,13 @@ class _CapturePanel extends StatelessWidget {
                 ),
               ),
             ),
+            const SizedBox(width: 4),
+            HelpButton(key: captureHelpKey, detail: _captureDetail),
           ],
         ),
         if (live && !scan.canCapture) ...[
           const SizedBox(height: 6),
           Text('This camera does not take pictures from a computer.', style: muted),
-        ],
-        if (live && scan.canCapture) ...[
-          const SizedBox(height: 6),
-          HoverTip(
-            message:
-                'Turn on Pixel shift shooting in the camera\'s photo shooting menu, with 4 '
-                'shots. Capture then takes the series, keeps its frames in the folder\'s '
-                'Pixel Shift Frames, and saves the merged picture as the frame.',
-            child: Text(
-              scan.capturing
-                  ? 'A pixel shift series takes a few seconds longer.'
-                  : 'A pixel shift series is merged into one picture.',
-              key: pixelShiftNoteKey,
-              style: muted,
-            ),
-          ),
         ],
         if (newest != null) ...[
           const SizedBox(height: 8),
@@ -882,8 +880,7 @@ class _CapturePanel extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: editorText(context),
           ),
-          if (newest.merged > 0)
-            Text('Merged from ${newest.merged} pixel shift frames', style: muted),
+          if (newest.merged > 0) Text('Merged from ${newest.merged} frames', style: muted),
           Text(
             newest.developing
                 ? 'Developing the positive…'
@@ -892,16 +889,6 @@ class _CapturePanel extends StatelessWidget {
                 : count == 1
                 ? '1 frame captured'
                 : '$count frames captured',
-            style: muted,
-          ),
-        ],
-        if (earlier > 0) ...[
-          if (newest == null) const SizedBox(height: 8),
-          Text(
-            earlier == 1
-                ? '1 picture was in the folder already'
-                : '$earlier pictures were in the folder already',
-            key: earlierNoteKey,
             style: muted,
           ),
         ],
@@ -925,8 +912,6 @@ class _FilmPicker extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final palette = Palette.of(context);
-    final muted = editorText(context, color: palette.muted, height: 1.4);
     String name(Json film) => film['name'] as String? ?? film['id'] as String;
     final films = scan.films;
     // The stock-agnostic readings first, then the films as the catalogue has them.
@@ -943,27 +928,19 @@ class _FilmPicker extends StatelessWidget {
           key: scanFilmKey,
           value: scan.film ?? automatic,
           options: [
-            const PickerOption(automatic, 'Automatic'),
+            // Automatic says what it read the newest frame as.
+            PickerOption(automatic, read == null ? 'Automatic' : 'Automatic: ${name(read)}'),
             for (final film in listed) PickerOption(film['id'] as String, name(film)),
           ],
           onChanged: (id) => scan.setFilm(id == automatic ? null : id),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          scan.film != null
-              ? 'The frames are developed as this film.'
-              : read != null
-              ? 'Read as ${name(read)}, as the film\'s clear base looks.'
-              : 'Each frame is read as the film its clear base looks like.',
-          style: muted,
         ),
       ],
     );
   }
 }
 
-/// What the capture panel says of pixel shift, for tests to find.
-final pixelShiftNoteKey = GlobalKey(debugLabel: 'pixel shift note');
+/// The capture panel's help, for tests to open.
+final captureHelpKey = GlobalKey(debugLabel: 'capture help');
 
 /// Camera Address…, for tests to press.
 final cameraAddressButtonKey = GlobalKey(debugLabel: 'camera address');
@@ -1145,9 +1122,15 @@ class _FocusPanel extends StatelessWidget {
     final palette = Palette.of(context);
     final live = scan.camera == ScanCamera.live;
     final muted = editorText(context, color: palette.muted, height: 1.4);
-    Widget title(String text) => Padding(
+    // A section's name, with a small "?" that says the rest: the panel itself stays short.
+    Widget title(String text, {String? detail}) => Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: Text(text, style: editorText(context, weight: FontWeight.w700)),
+      child: Row(
+        children: [
+          Text(text, style: editorText(context, weight: FontWeight.w700)),
+          HelpButton(detail: detail),
+        ],
+      ),
     );
     final position = scan.position == 0
         ? 'At the mark'
@@ -1163,17 +1146,37 @@ class _FocusPanel extends StatelessWidget {
             children: [
               _CapturePanel(scan: scan),
               const SizedBox(height: 20),
-              title('Film'),
+              title(
+                'Film',
+                detail:
+                    'The film the frames are read as. Automatic reads a roll as the film it is on '
+                    'already, else as the first film its clear base looks like. Choosing a film '
+                    'develops the frames in the strip again as that film, reads the frames to '
+                    'come as it, and is what the editor opens them with.',
+              ),
               _FilmPicker(scan: scan),
               const SizedBox(height: 20),
-              title('Sharpness'),
+              title(
+                'Sharpness',
+                detail:
+                    'The meter reads the detail in the middle of the live view against the '
+                    'sharpest it has been, and turns green there: step through focus once to '
+                    'find the peak, then step back to it. Reset measures from now on.',
+              ),
               ValueListenableBuilder(
                 valueListenable: scan.frame,
                 builder: (context, frame, _) =>
                     _SharpnessMeter(frame: live ? frame : null, onClear: scan.clearBest),
               ),
               const SizedBox(height: 20),
-              title('Focus'),
+              title(
+                'Focus',
+                detail:
+                    'One step is the smallest the lens moves: ${FocusStep.medium.label} is '
+                    '${FocusStep.medium.steps} of them and ${FocusStep.coarse.label} '
+                    '${FocusStep.coarse.steps}. ← and → step the focus, five steps with Shift. '
+                    'Mark here counts the steps from where the lens is now.',
+              ),
               SegmentedControl<FocusStep>(
                 items: [for (final step in FocusStep.values) (step, step.label)],
                 selected: scan.step,
@@ -1224,16 +1227,17 @@ class _FocusPanel extends StatelessWidget {
                 const SizedBox(height: 10),
                 _Problem(message: scan.problem!, onDismiss: scan.dismissProblem),
               ],
-              const SizedBox(height: 10),
-              Text(
-                'One step is the smallest the lens moves: ${FocusStep.medium.label} is '
-                '${FocusStep.medium.steps} of them and ${FocusStep.coarse.label} '
-                '${FocusStep.coarse.steps}. ← and → step the focus, five steps with Shift.',
-                style: muted,
-              ),
               if (scan.magnifications > 0) ...[
                 const SizedBox(height: 20),
-                title('Magnify'),
+                title(
+                  'Magnify',
+                  detail: scan.movesFocusPoint
+                      ? 'The camera magnifies its own live view, so the grain shows at full '
+                            'detail (+ and −). With the whole picture showing, click it to choose '
+                            'where the magnifier looks.'
+                      : 'The camera magnifies its own live view, so the grain shows at full '
+                            'detail (+ and −).',
+                ),
                 Row(
                   children: [
                     QuietButton(
@@ -1265,14 +1269,6 @@ class _FocusPanel extends StatelessWidget {
                       onPressed: live && scan.magnification > 0 ? () => scan.magnify(0) : null,
                     ),
                   ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  scan.movesFocusPoint
-                      ? 'The camera magnifies its own live view, so the grain shows at full '
-                            'detail. With the whole picture showing, click it to choose where.'
-                      : 'The camera magnifies its own live view, so the grain shows at full detail.',
-                  style: muted,
                 ),
               ],
             ],

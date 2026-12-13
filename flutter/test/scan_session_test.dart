@@ -1297,8 +1297,16 @@ void main() {
       expect(tester.widget<QuietButton>(find.byKey(retakeButtonKey)).onPressed, isNull,
           reason: 'no frame to retake yet');
       expect(find.byKey(frameStripKey), findsNothing, reason: 'no frames, no strip');
-      expect(tester.widget<Text>(find.byKey(pixelShiftNoteKey)).data,
-          'A pixel shift series is merged into one picture.');
+      // What Capture, Retake and pixel shift do is behind the small help beside them.
+      expect(find.textContaining('Pixel shift'), findsNothing);
+      await tester.tap(find.byKey(captureHelpKey));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.textContaining('Pixel shift: turn on Pixel shift shooting'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.textContaining('Pixel shift'), findsNothing);
       final liveAlone = tester.getRect(find.byType(RawImage)).height;
 
       // The button, while the camera works.
@@ -1371,7 +1379,7 @@ void main() {
       await tester.pump();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('Merged from 4 pixel shift frames'), findsOneWidget);
+      expect(find.text('Merged from 4 frames'), findsOneWidget);
       expect(find.text('3 frames captured'), findsOneWidget);
       expect(frame('rolls 003.tif'), findsOneWidget);
       engine.merged = 0;
@@ -1447,7 +1455,7 @@ void main() {
       }
       final first = scan.captures.first, second = scan.captures.last;
       Finder frame(ScanCapture capture) => find.byKey(ValueKey('strip frame ${capture.path}'));
-      expect(find.text('Read as Gold 200, as the film\'s clear base looks.'), findsOneWidget);
+      expect(find.text('Automatic: Gold 200'), findsOneWidget);
 
       // The pointer rests on a frame: its picture shows large over the strip, inside the window.
       final mouse = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
@@ -1508,13 +1516,13 @@ void main() {
       // The film, at the side: the frames are developed again as it.
       await tester.tap(find.byKey(scanFilmKey));
       await wait();
-      expect(find.text('Automatic'), findsWidgets);
+      expect(find.text('Automatic: Gold 200'), findsWidgets);
       expect(find.text('Generic Color'), findsOneWidget);
       await tester.tap(find.text('Portra 400'));
       await wait();
       expect(scan.film, 'portra-400');
       expect(scan.captures.map((capture) => capture.film), ['portra-400', 'portra-400']);
-      expect(find.text('The frames are developed as this film.'), findsOneWidget);
+      expect(find.text('Portra 400'), findsOneWidget, reason: 'the picker says the film');
 
       // Edit, at the top of the large picture, opens the frame in the editor.
       await mouse.moveTo(tester.getCenter(frame(second)));
@@ -1550,8 +1558,6 @@ void main() {
         expect(find.descendant(of: frame, matching: find.byType(RawImage)), findsOneWidget,
             reason: '$name is developed once the strip shows it');
       }
-      expect(tester.widget<Text>(find.byKey(earlierNoteKey)).data,
-          '2 pictures were in the folder already');
       expect(find.textContaining('captured'), findsNothing);
       expect(tester.widget<QuietButton>(find.byKey(retakeButtonKey)).onPressed, isNull,
           reason: 'nothing captured in this session to take again');
