@@ -25,6 +25,7 @@ import 'crop_geometry.dart';
 import 'document.dart';
 import 'edit.dart';
 import 'histogram.dart';
+import 'print_frame.dart' show framedSizeFromPlan;
 import 'view.dart';
 
 /// What the renderer reads from the editor and tells it.
@@ -249,7 +250,7 @@ class Renderer {
       final original = answer.bytes('original');
       if (original != null) doc.originalImage = await decodePng(original);
       doc.originalKey = answer.json['originalKey'] as String? ?? doc.originalKey;
-      shown.apply(doc);
+      shown.apply(doc, answer.json);
       doc.previewSignature = interactive ? null : signature;
       doc.previewEdge = interactive ? 0 : edge;
       lastPreview = answer.json;
@@ -306,8 +307,7 @@ class Renderer {
     if (presented == null) return;
     final frame = (presented['frame'] as num).toInt();
     final original = (presented['original'] as num?)?.toInt() ?? 0;
-    await presenter!.show(frame);
-    if (original != 0) await presenter!.show(original);
+    await presenter!.show(frame, original: original);
     _layerOwner[layer] = doc.handle;
     if (original != 0) _layerOwner['$layer.original'] = doc.handle;
     final placed = PresentedFrame(
@@ -321,7 +321,7 @@ class Renderer {
     if (layer == 'preview') {
       lastPreview = answer.json;
       doc.preview = placed;
-      shown?.apply(doc);
+      shown?.apply(doc, answer.json);
     } else {
       doc.detail = placed;
     }
@@ -393,7 +393,7 @@ class Renderer {
         ..compareDetailRegion = null
         ..compareDetailScale = null;
     }
-    shown.apply(doc);
+    shown.apply(doc, vogelAnswer.json);
     lastPreview = vogelAnswer.json;
     developed++;
     host.rendered();
@@ -594,9 +594,10 @@ class _Shown {
   final ui.Size size;
   final bool uncropped;
 
-  void apply(PhotoDocument doc) {
+  void apply(PhotoDocument doc, [Json? answer]) {
     doc.shownSize = size;
     doc.shownUncropped = uncropped;
+    doc.shownFramedSize = framedSizeFromPlan(answer?['framePlan'] as Json?, size);
   }
 }
 

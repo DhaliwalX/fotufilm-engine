@@ -2,6 +2,7 @@ import CoreImage
 import CoreVideo
 import FlutterMacOS
 import Foundation
+import QuartzCore
 
 /// The editor's image layer on macOS: the engine develops straight into IOSurface-backed pixel buffers this presenter lends
 /// (`fotufilm_engine_set_presenter`), and each layer's view draws them in Display P3, or in
@@ -13,6 +14,7 @@ import Foundation
 /// geometry and its pixels reach the screen in the same frame.
 final class EnginePresenter: NSObject {
   static let layers = ["preview", "preview.original", "detail", "detail.original"]
+  private static let compareSlots = ["preview", "detail"]
 
   private let lock = NSLock()
   private var nextFrame: UInt64 = 1
@@ -25,6 +27,20 @@ final class EnginePresenter: NSObject {
   private var shown: [String: Frame] = [:]
   private var views: [String: NSHashTable<PhotoLayerView>] = [:]
   let drawer = PhotoLayerDrawer()
+
+  /// Main-thread compare transition state: linear progress [0, 1] eased to GPU blend factor.
+  private var compareTarget: Double = 0
+  private var compareProgress: Double = 0
+  private(set) var compareMix: Double = 0
+  private var compareDuration: Double = 0
+  private var compareDisplayLink: CADisplayLink?
+  private var compareLastTimestamp: CFTimeInterval?
+
+  private final class DisplayLinkProxy: NSObject {
+    weak var presenter: EnginePresenter?
+    init(presenter: EnginePresenter) { self.presenter = presenter }
+    @objc func tick(_ link: CADisplayLink) { presenter?.tickCompare(link) }
+  }
 
   /// How far above SDR white the window's screen can show light; 1 without EDR. The engine reads
   /// it from its own thread.
@@ -48,6 +64,19 @@ final class EnginePresenter: NSObject {
       NotificationCenter.default.addObserver(self, selector: #selector(screenChanged),
                                              name: name, object: nil)
     }
+  }
+
+  deinit {
+    NotificationCenter.default.removeObserver(self)
+    compareDisplayLink?.invalidate()
+  }
+
+  /// Symmetric ease-in-out cubic curve matching Flutter's `Curves.easeInOutCubic`.
+  static func easeInOutCubic(_ t: Double) -> Double {
+    let clamped = min(max(t, 0), 1)
+    if clamped < 0.5 { return 4 * clamped * clamped * clamped }
+    let u = -2 * clamped + 2
+    return 1 - (u * u * u) / 2
   }
 
   /// The potential headroom of the editor's screen, which the system grants once a layer
@@ -77,8 +106,10 @@ final class EnginePresenter: NSObject {
     table.add(view)
     views[layer] = table
     let frame = shown[layer]
+    let original = layer.hasSuffix(".original") ? nil : matchingOriginalLocked(for: layer, edited: frame)
     lock.unlock()
-    view.show(frame?.buffer)
+    view.show(edited: frame?.buffer, original: original,
+              mix: layer.hasSuffix(".original") ? 0 : Float(compareMix))
     return view
   }
 
@@ -175,13 +206,17 @@ final class EnginePresenter: NSObject {
     CVPixelBufferUnlockBaseAddress(buffer, [])
   }
 
-  /// Puts a presented frame on its layer; Dart calls this once it has laid the frame out.
-  func show(frame id: UInt64) -> [String: Int]? {
+  /// Puts a presented frame (and optionally its matching original) on its layer atomically; Dart
+  /// calls this once it has laid the frame out.
+  func show(frame id: UInt64, original originalId: UInt64 = 0) -> [String: Int]? {
     lock.lock()
     let frame = frames[id]
+    let original = originalId != 0 ? frames[originalId] : nil
+    if let original { shown[original.layer] = original }
+    if let frame { shown[frame.layer] = frame }
     lock.unlock()
     guard let frame else { return nil }
-    show(frame)
+    draw(frame.layer)
     return ["width": frame.width, "height": frame.height]
   }
 
@@ -190,25 +225,152 @@ final class EnginePresenter: NSObject {
     lock.lock()
     shown[layer] = nil
     lock.unlock()
-    draw(layer, nil)
+    draw(layer)
+  }
+
+  /// Smoothly transitions all displayed slots between developed (0) and original (1) over
+  /// `duration` seconds on a display-linked timer without recreating any NSView.
+  func setComparing(_ comparing: Bool, duration: Double) {
+    guard Thread.isMainThread else {
+      DispatchQueue.main.async { self.setComparing(comparing, duration: duration) }
+      return
+    }
+    let target: Double = comparing ? 1 : 0
+    compareTarget = target
+    if duration <= 0 || abs(compareProgress - target) < 1e-4 {
+      stopCompareAnimation()
+      compareProgress = target
+      let nextMix = Self.easeInOutCubic(compareProgress)
+      if compareMix != nextMix {
+        compareMix = nextMix
+        redrawCompareSlots()
+      }
+      return
+    }
+    compareDuration = duration
+    startCompareAnimation()
+  }
+
+  /// Advances the compare transition by `dt` seconds and redraws; returns true once settled.
+  @discardableResult
+  func stepCompare(dt: Double) -> Bool {
+    let step = compareDuration > 0 ? max(0, dt) / compareDuration : 1.0
+    if compareTarget > compareProgress {
+      compareProgress = min(compareTarget, compareProgress + step)
+    } else {
+      compareProgress = max(compareTarget, compareProgress - step)
+    }
+    let reached = abs(compareProgress - compareTarget) < 1e-4
+    if reached { compareProgress = compareTarget }
+    compareMix = Self.easeInOutCubic(compareProgress)
+    redrawCompareSlots()
+    return reached
+  }
+
+  private func startCompareAnimation() {
+    if compareDisplayLink != nil { return }
+    guard let link = makeDisplayLink() else {
+      compareProgress = compareTarget
+      compareMix = Self.easeInOutCubic(compareProgress)
+      redrawCompareSlots()
+      return
+    }
+    compareLastTimestamp = nil
+    compareDisplayLink = link
+    // `.common` keeps ticks firing smoothly during mouse-down / tracking loops on macOS.
+    link.add(to: .main, forMode: .common)
+  }
+
+  private func stopCompareAnimation() {
+    compareDisplayLink?.invalidate()
+    compareDisplayLink = nil
+    compareLastTimestamp = nil
+  }
+
+  private func makeDisplayLink() -> CADisplayLink? {
+    let proxy = DisplayLinkProxy(presenter: self)
+    lock.lock()
+    let anchorView = Self.compareSlots
+      .compactMap { views[$0]?.allObjects.first(where: { $0.window != nil }) }
+      .first
+    lock.unlock()
+    if let anchorView {
+      return anchorView.displayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:)))
+    }
+    if let window = NSApp?.mainWindow ?? NSApp?.windows.first, let content = window.contentView {
+      return content.displayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:)))
+    }
+    return NSScreen.main?.displayLink(target: proxy, selector: #selector(DisplayLinkProxy.tick(_:)))
+  }
+
+  private func tickCompare(_ link: CADisplayLink) {
+    let now = link.timestamp
+    let dt: Double
+    if let last = compareLastTimestamp {
+      dt = min(max(now - last, 1.0 / 240.0), 0.05)
+    } else {
+      let frameInterval = link.targetTimestamp > now ? (link.targetTimestamp - now) : (1.0 / 60.0)
+      dt = min(max(frameInterval, 1.0 / 240.0), 0.05)
+    }
+    compareLastTimestamp = now
+    if stepCompare(dt: dt) {
+      stopCompareAnimation()
+    }
+  }
+
+  private func redrawCompareSlots() {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    defer { CATransaction.commit() }
+    for slot in Self.compareSlots {
+      drawSlotOnMain(slot)
+    }
   }
 
   private func show(_ frame: Frame) {
     lock.lock()
     shown[frame.layer] = frame
     lock.unlock()
-    draw(frame.layer, frame.buffer)
+    draw(frame.layer)
   }
 
-  private func draw(_ layer: String, _ buffer: CVPixelBuffer?) {
+  private func matchingOriginalLocked(for slot: String, edited: Frame?) -> CVPixelBuffer? {
+    guard let edited, let original = shown["\(slot).original"],
+          original.scope == edited.scope else { return nil }
+    return original.buffer
+  }
+
+  private func draw(_ layer: String) {
     guard Thread.isMainThread else {
-      DispatchQueue.main.async { self.draw(layer, buffer) }
+      DispatchQueue.main.async { self.draw(layer) }
       return
     }
+    if layer.hasSuffix(".original") {
+      lock.lock()
+      let directViews = views[layer]?.allObjects ?? []
+      let directBuffer = shown[layer]?.buffer
+      lock.unlock()
+      for view in directViews { view.show(edited: directBuffer) }
+      if compareMix > 0 {
+        let base = String(layer.dropLast(".original".count))
+        drawSlotOnMain(base)
+      }
+      return
+    }
+    drawSlotOnMain(layer)
+  }
+
+  private func drawSlotOnMain(_ slot: String) {
     lock.lock()
-    let drawing = views[layer]?.allObjects ?? []
+    let drawing = views[slot]?.allObjects ?? []
+    let edited = shown[slot]
+    let original = matchingOriginalLocked(for: slot, edited: edited)
     lock.unlock()
-    for view in drawing { view.show(buffer) }
+    guard !drawing.isEmpty else { return }
+    let mix = Float(compareMix)
+    for view in drawing {
+      view.show(edited: edited?.buffer, original: original, mix: mix)
+    }
   }
 
   /// For the development driver: each view's place in the window (points from the top left),
@@ -273,9 +435,9 @@ final class EnginePresenter: NSObject {
   }
 }
 
-/// The presenter's channel: `attach` {engine} → {layers}, `show` {frame} → size, `clear`; it
-/// calls `headroomChanged` when the screen's headroom does. The layers' views are the platform
-/// view "fotufilm/photo-layer".
+/// The presenter's channel: `attach` {engine} → {layers}, `show` {frame, original?} → size,
+/// `compare` {comparing, durationMs}, `clear`; it calls `headroomChanged` when the screen's
+/// headroom does. The layers' views are the platform view "fotufilm/photo-layer".
 enum PresenterChannel {
   static func register(with controller: FlutterViewController) {
     let presenter = EnginePresenter()
@@ -292,7 +454,13 @@ enum PresenterChannel {
         result(presenter.attach(engine: address) ? ["layers": EnginePresenter.layers] : nil)
       case "show":
         let frame = (arguments["frame"] as? NSNumber)?.uint64Value ?? 0
-        result(presenter.show(frame: frame))
+        let original = (arguments["original"] as? NSNumber)?.uint64Value ?? 0
+        result(presenter.show(frame: frame, original: original))
+      case "compare":
+        let comparing = arguments["comparing"] as? Bool ?? false
+        let durationMs = (arguments["durationMs"] as? NSNumber)?.doubleValue ?? 0
+        presenter.setComparing(comparing, duration: max(0, durationMs) / 1000.0)
+        result(nil)
       case "clear":
         presenter.clear(layer: arguments["layer"] as? String ?? "")
         result(nil)

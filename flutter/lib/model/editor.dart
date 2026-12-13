@@ -208,7 +208,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   /// Until one is on show, the one asked for.
   ui.Size get photoSize => active == null
       ? ui.Size.zero
-      : printFrame.framed(active!.shownSize ?? developedSize(active!, renderOptions(active!)));
+      : printFrame.shown(active!, developedSize(active!, renderOptions(active!)));
 
   // ── Workspace ─────────────────────────────────────────────────────────────────────────────
 
@@ -547,6 +547,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     final doc = documents.removeAt(index);
     if (index < activeIndex || activeIndex >= documents.length) activeIndex--;
     if (activeIndex < 0 && documents.isNotEmpty) activeIndex = 0;
+    comparing = false;
     roundTrips.closed(doc.path);
     notifyListeners();
     // A photograph an export still develops stays loaded until it is done.

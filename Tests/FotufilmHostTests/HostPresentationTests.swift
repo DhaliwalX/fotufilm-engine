@@ -200,6 +200,87 @@ final class HostPresentationTests: XCTestCase {
         XCTAssertGreaterThan(try call("render", film).payload, 0)
     }
 
+    func testCroppedAndFramedOriginalsMatchGeometryAndKeepBorderSteady() throws {
+        var error: UnsafeMutablePointer<CChar>?
+        guard let engine = fotufilm_engine_create(&error) else {
+            defer { fotufilm_free(error) }
+            throw XCTSkip(error.map { String(cString: $0) } ?? "no engine")
+        }
+        defer { fotufilm_engine_destroy(engine) }
+        let presenter = MemoryPresenter()
+        var callbacks = presenter.callbacks
+        fotufilm_engine_set_presenter(engine, &callbacks)
+
+        func call(_ method: String, _ params: String) throws -> [String: Any] {
+            var answer = fotufilm_answer()
+            var error: UnsafeMutablePointer<CChar>?
+            defer { fotufilm_answer_free(&answer); fotufilm_free(error) }
+            guard fotufilm_host_call(engine, method, params, nil, 0, &answer, &error)
+                    == Int32(FOTUFILM_OK) else {
+                throw XCTSkip(error.map { String(cString: $0) } ?? method)
+            }
+            return try JSONSerialization.jsonObject(
+                with: Data(String(cString: answer.json).utf8)) as? [String: Any] ?? [:]
+        }
+
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fotufilm-crop-frame-\(UUID().uuidString).png")
+        try writeRamp(to: url, width: 120, height: 80)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let handle = try XCTUnwrap(call("importPath", #"{"path": "\#(url.path)"}"#)["handle"])
+
+        // 1. Cropped photograph: preview and preview.original match size and scope identically.
+        _ = try call("render", """
+        {"handle": \(handle), "maxEdge": null, "present": {"slot": "preview", "scope": "crop-check"},
+         "edit": {"stock": "gold200", "params": {"ev": 0.5},
+                  "crop": [[0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.75]]},
+         "profileRequest": {"controls": {}}}
+        """)
+        let croppedPreview = try XCTUnwrap(presenter.shown.last { $0.layer == "preview" })
+        let croppedOriginal = try XCTUnwrap(presenter.shown.last { $0.layer == "preview.original" })
+        XCTAssertEqual([croppedPreview.width, croppedPreview.height], [60, 40])
+        XCTAssertEqual([croppedOriginal.width, croppedOriginal.height],
+                       [croppedPreview.width, croppedPreview.height])
+        XCTAssertEqual(croppedOriginal.info["scope"] as? String, "crop-check")
+
+        // 2. Film Border: original keeps the exact developed film strip border around the aperture
+        // so holding to compare never shifts grain, base tone or markings outside the image.
+        let framedJson = try call("render", """
+        {"handle": \(handle), "maxEdge": null, "present": {"slot": "preview", "scope": "film-frame"},
+         "printFrame": {"kind": "print-frame", "stock": "gold200", "frame": "film", "width": 1, "height": 1},
+         "edit": {"stock": "gold200", "params": {"ev": 1.0}},
+         "profileRequest": {"controls": {}}}
+        """)
+        let framedPreview = try XCTUnwrap(presenter.shown.last { $0.layer == "preview" })
+        let framedOriginal = try XCTUnwrap(presenter.shown.last { $0.layer == "preview.original" })
+        XCTAssertEqual([framedOriginal.width, framedOriginal.height],
+                       [framedPreview.width, framedPreview.height])
+        XCTAssertEqual(framedOriginal.info["scope"] as? String, "film-frame")
+        let placement = try XCTUnwrap((framedJson["framePlan"] as? [String: Any])?["placement"] as? [String: Any])
+        let aperture = try XCTUnwrap(placement["image"] as? [String: Any])
+        let apY = Int((aperture["y"] as? Double) ?? 0)
+        let apH = Int((aperture["height"] as? Double) ?? 0)
+        // Top border rows outside the aperture (top-down row 0 ..< topBorder) must be identical.
+        let topBorder = framedPreview.height - apY - apH
+        XCTAssertGreaterThan(topBorder, 2)
+        let topBytes = topBorder * framedPreview.width * 4
+        XCTAssertEqual(Array(framedOriginal.bytes[0..<topBytes]),
+                       Array(framedPreview.bytes[0..<topBytes]),
+                       "Film border strip outside the aperture must stay identical while comparing")
+
+        // Changing frame number refreshes the framed original rather than returning a stale border.
+        let beforeCount = presenter.shown.filter { $0.layer == "preview.original" }.count
+        _ = try call("render", """
+        {"handle": \(handle), "maxEdge": null, "present": {"slot": "preview", "scope": "film-frame"},
+         "printFrame": {"kind": "print-frame", "stock": "gold200", "frame": "film", "width": 1, "height": 1,
+                        "frameNumber": 12},
+         "edit": {"stock": "gold200", "params": {"ev": 1.0}},
+         "profileRequest": {"controls": {}}}
+        """)
+        let afterCount = presenter.shown.filter { $0.layer == "preview.original" }.count
+        XCTAssertEqual(afterCount, beforeCount + 1, "new frame number presents an updated framed original")
+    }
+
     private func writeRamp(to url: URL, width: Int, height: Int) throws {
         var bytes = [UInt8](repeating: 255, count: width * height * 4)
         for y in 0..<height {

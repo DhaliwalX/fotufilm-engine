@@ -184,8 +184,32 @@ async function render(params) {
     shown.set(params.handle, result);
     if (!result.viewport) shownFull.set(params.handle, result);
   }
-  // The original only changes with the photograph, so it is sent once per handle.
-  const key = `photo:${params.handle}`;
+  // The original follows geometry (crop, orientation, lens), frame borders, video time and size,
+  // so it is resent whenever any of those change and skipped across colour-only slider drags.
+  const e = params.edit || {};
+  const key = JSON.stringify([
+    params.handle,
+    result.width,
+    result.height,
+    params.cropMode === true,
+    params.videoTime ?? null,
+    e.rotation ?? 0,
+    e.flip === true,
+    e.straighten ?? 0,
+    e.perspectiveV ?? 0,
+    e.perspectiveH ?? 0,
+    e.crop ?? null,
+    e.cropShape ?? null,
+    e.lens ?? null,
+    result.framePlan
+      ? [
+          result.framePlan.configuration,
+          result.framePlan.placement,
+          result.framePlan.crop ?? null,
+          result.framePlan.strip ? e : null,
+        ]
+      : null,
+  ]);
   const sendOriginal = params.original === true && params.haveOriginal !== key;
   return answer(
     {

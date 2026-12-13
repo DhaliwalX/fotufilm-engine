@@ -155,6 +155,13 @@ protocol HostFrameCompositor {
     /// The framed picture from 8-bit Display P3 pixels, in the same form.
     func frame(_ pixels: [UInt8], width: Int, height: Int, configuration: PrintFrameConfiguration,
                edge: UnexposedEdge.Margins?) -> (pixels: [UInt8], width: Int, height: Int)?
+
+    /// Places an undeveloped `original` into the aperture of a finished `framed` print so
+    /// press-to-compare keeps the border, emulsion strip and markings steady.
+    func compare(_ original: [UInt8], width: Int, height: Int,
+                 in framed: [UInt8], framedWidth: Int, framedHeight: Int,
+                 configuration: PrintFrameConfiguration,
+                 edge: UnexposedEdge.Margins?) -> (pixels: [UInt8], width: Int, height: Int)?
 }
 
 extension HostImage {

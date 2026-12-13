@@ -526,7 +526,10 @@ public final class HostService {
             withJSONObject: keyed, options: [.sortedKeys])) ?? Data(), as: UTF8.self)
             + (ceiling.map { "|edr \($0)" } ?? "")
         let draft = body["draft"] as? Bool == true
-        let frameKey = sceneKey + "|" + String(describing: plan?.json["placement"] ?? "")
+        let strip = plan.flatMap { HostFrames.strip($0, width: width, height: height) }
+        // A framed original composites the undeveloped photograph inside the finished frame so
+        // borders, developed emulsion strips and markings never shift while comparing.
+        let frameKey = (plan != nil ? "\(developKey)|framed" : sceneKey)
             + (crop.map { "|crop \($0)" } ?? "")
             + (draft ? "|draft" : "")
 
@@ -583,7 +586,7 @@ public final class HostService {
                 pixels = try developStage(stage, difference: body["difference"] as? Bool ?? false,
                                           scene: scene, width: width, height: height,
                                           image: image, edit: edit, engineOverride: engineOverride)
-            } else if let plan, let strip = HostFrames.strip(plan, width: width, height: height) {
+            } else if plan != nil, let strip {
                 pixels = try developStrip(scene, width: width, height: height, margins: strip,
                                           image: image, edit: edit, body: body,
                                           cropMode: request.cropMode == true,
@@ -617,19 +620,28 @@ public final class HostService {
                     Double(DispatchTime.now().uptimeNanoseconds - originalStart) / 1e6).utf8))
             }
         }
+        let developedFrame = developedByEngine[activeEngine]!
+        developed = developedFrame
         if let index = originals.firstIndex(where: { $0.key == frameKey }) {
             originals.append(originals.remove(at: index))
         } else if !withoutOriginal {
             var frame = (pixels: image.display(try scene(), width: width, height: height),
                          width: width, height: height)
-            if let plan, let framed = HostFrames.frame(frame.pixels, width: width, height: height,
-                                                       plan: plan) {
-                frame = framed
+            if let plan {
+                if developedFrame.format == .rgba8DisplayP3,
+                   let compared = HostFrames.compare(frame.pixels, width: width, height: height,
+                                                     in: developedFrame.pixels,
+                                                     framedWidth: developedFrame.width,
+                                                     framedHeight: developedFrame.height,
+                                                     plan: plan, edge: strip) {
+                    frame = compared
+                } else if let framed = HostFrames.frame(frame.pixels, width: width, height: height,
+                                                        plan: plan) {
+                    frame = framed
+                }
             }
             remember(original: (frameKey, frame.width, frame.height, frame.pixels))
         }
-        let developedFrame = developedByEngine[activeEngine]!
-        developed = developedFrame
         // A frame developed for an EDR layer is shown to the page in standard range.
         if presentation == nil, developedFrame.format != .rgba8DisplayP3 {
             throw HostEngine.Failure(description: "The develop is not in standard range.")

@@ -73,6 +73,17 @@ enum HostFrames {
                                            configuration: plan.configuration, edge: edge)
     }
 
+    /// Places `original` inside the aperture of a finished `framed` picture so comparing keeps
+    /// the frame, emulsion strip and edge markings unchanged.
+    static func compare(_ original: [UInt8], width: Int, height: Int,
+                        in framed: [UInt8], framedWidth: Int, framedHeight: Int,
+                        plan: Plan, edge: UnexposedEdge.Margins? = nil) -> (pixels: [UInt8], width: Int, height: Int)? {
+        HostPlatform.current.frames?.compare(original, width: width, height: height,
+                                             in: framed, framedWidth: framedWidth,
+                                             framedHeight: framedHeight,
+                                             configuration: plan.configuration, edge: edge)
+    }
+
     /// The film a Film Border develops around a photograph of this size: its whole strip, on a
     /// platform that draws frames (`PrintFramePlacement.filmStrip`). Nil keeps the drawn rebate.
     /// A develop request for the part of a `width` × `height` photograph `crop` keeps: its subject

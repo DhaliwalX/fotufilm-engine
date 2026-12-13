@@ -36,26 +36,51 @@ class EmptyCanvas extends StatelessWidget {
 }
 
 class OriginalBadge extends StatelessWidget {
-  const OriginalBadge({super.key});
+  const OriginalBadge({super.key, this.visible = true});
+
+  final bool visible;
+
+  static const fadeIn = Duration(milliseconds: 180);
+  static const fadeOut = Duration(milliseconds: 150);
 
   @override
-  Widget build(BuildContext context) => Positioned(
-        bottom: 12,
-        left: 0,
-        right: 0,
-        child: Center(
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-            decoration: BoxDecoration(
-              color: const Color(0xCC25272C),
-              border: Border.all(color: const Color(0x35FFFFFF)),
-              borderRadius: BorderRadius.circular(5),
+  Widget build(BuildContext context) {
+    final still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    final duration = still ? Duration.zero : (visible ? fadeIn : fadeOut);
+    return Positioned(
+      bottom: 12,
+      left: 0,
+      right: 0,
+      child: IgnorePointer(
+        child: ExcludeSemantics(
+          excluding: !visible,
+          child: Center(
+            child: AnimatedOpacity(
+              opacity: visible ? 1 : 0,
+              duration: duration,
+              curve: Curves.easeInOutCubic,
+              child: AnimatedSlide(
+                offset: visible || still ? Offset.zero : const Offset(0, 0.25),
+                duration: duration,
+                curve: Curves.easeInOutCubic,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: const Color(0xCC25272C),
+                    border: Border.all(color: const Color(0x35FFFFFF)),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text('Original',
+                      style: editorText(context,
+                          size: TextSizes.label, color: const Color(0xFFFFFFFF))),
+                ),
+              ),
             ),
-            child: Text('Original',
-                style: editorText(context, size: TextSizes.label, color: const Color(0xFFFFFFFF))),
           ),
         ),
-      );
+      ),
+    );
+  }
 }
 
 class StatusPill extends StatelessWidget {
