@@ -17,8 +17,10 @@ import '../engine/engine.dart';
 import 'crop.dart' show FrameMove, movedEdit;
 import 'edit.dart';
 import 'editor.dart';
-import 'library_files.dart' show isFolder;
+import 'library_files.dart' show isFolder, listFolder;
+import 'library_model.dart' show naturalKey, rawExtensions;
 import 'negative_document.dart';
+import 'negatives.dart' show negativeExtensions;
 import 'renderer.dart' show decodePng;
 
 /// Where the session stands with its camera.
@@ -46,9 +48,14 @@ class ScanFrame {
   final double? best;
 }
 
-/// A frame captured in this session: its file in the folder, and its positive once developed.
+/// A frame of the session's folder: one captured in this session, or a picture that was in the
+/// folder already (`earlier`). Its file, and its positive once developed.
 class ScanCapture {
-  ScanCapture(this.path, {this.merged = 0});
+  ScanCapture(this.path, {this.merged = 0, this.earlier = false});
+
+  /// Whether the picture was in the folder before the session: its positive is developed when
+  /// the strip first shows it.
+  final bool earlier;
 
   /// The camera's file, saved into the session's folder; of a pixel shift series, the picture
   /// merged from its frames.
@@ -113,6 +120,9 @@ class ScanCapture {
   /// Counts the changes to [edit], so a develop knows the edit it developed is still the one.
   int _version = 0;
   bool _inDevelop = false;
+
+  /// Whether its positive has been asked for.
+  bool _asked = false;
 }
 
 /// How far one press of Near or Far drives the lens, in the lens's own smallest steps.
@@ -250,6 +260,10 @@ class ScanSession extends ChangeNotifier {
   /// Counts the sessions and connections, so a loop of an older one stops; and the times the
   /// live view was put to rest and woken, so a live view of before the rest stops.
   int _run = 0, _viewRun = 0;
+
+  /// Counts the strips of frames shown: a session's, and another folder's within it. Work on a
+  /// frame is dropped once its strip is gone; a camera that connects again leaves it be.
+  int _strip = 0;
   Timer? _search;
   bool _driving = false;
   int _owed = 0;
@@ -292,8 +306,12 @@ class ScanSession extends ChangeNotifier {
     final normal = path.length > 1 && path.endsWith('/') ? path.substring(0, path.length - 1) : path;
     editor.settings.set(_folderKey, normal);
     _run++;
-    // Another folder is another roll: its film is found afresh.
-    if (normal != folder) _film = null;
+    _strip++;
+    // Another folder is another roll: its frames are the strip's, and its film is found afresh.
+    if (normal != folder) {
+      _leaveFolder();
+      _film = null;
+    }
     _set(() {
       open = true;
       folder = normal;
@@ -304,20 +322,117 @@ class ScanSession extends ChangeNotifier {
     });
     _look();
     _search = Timer.periodic(searchEvery, (_) => _look());
+    unawaited(_showFolder(normal, _strip));
   }
 
-  /// Chooses another folder for the rolls; the camera stays as it is.
+  /// Chooses another folder for the rolls; the camera stays as it is. The strip shows the
+  /// frames of the folder chosen.
   Future<void> chooseFolder() async {
     final chosen = await getDirectoryPath(confirmButtonText: 'Scan Here', initialDirectory: folder);
-    if (chosen == null || !open) return;
+    if (chosen == null || !open || chosen == folder) return;
     editor.settings.set(_folderKey, chosen);
+    _leaveFolder();
     _set(() => folder = chosen);
+    await _showFolder(chosen, _strip);
+  }
+
+  /// The strip's frames go, for another folder's: a folder the session added frames to is in
+  /// the library from here on.
+  void _leaveFolder() {
+    final shown = captures, from = folder;
+    _strip++;
+    _waiting.clear();
+    captures = const [];
+    previewed = null;
+    if (from != null && shown.any((capture) => !capture.earlier)) _shelve(from);
+    // The files stay in the folder; their pictures are the session's.
+    scheduleMicrotask(() {
+      for (final capture in shown) {
+        capture.positive?.dispose();
+        capture.positive = null;
+      }
+    });
+  }
+
+  /// Lists the pictures a folder holds that can be frames of a roll, in the order of their
+  /// names; tests say what is there.
+  @visibleForTesting
+  Future<List<String>> Function(String folder) listFrames = framesIn;
+
+  /// The scans directly in `folder`, by name as a person counts ("Roll 12 9" before "Roll 12
+  /// 10"): a raw's JPEG is the raw's frame, and the frames of merged pixel shift series, in
+  /// their own folder below, are not the roll's.
+  static Future<List<String>> framesIn(String folder) async {
+    String kind(String name) => name.substring(name.lastIndexOf('.') + 1).toLowerCase();
+    String stem(String name) => name.substring(0, name.lastIndexOf('.'));
+    final names = [
+      for (final row in await listFolder(folder, recursive: false))
+        if (row.$1.contains('.') && negativeExtensions.contains(kind(row.$1))) row.$1,
+    ];
+    final raws = {
+      for (final name in names)
+        if (rawExtensions.contains(kind(name))) stem(name),
+    };
+    final frames = [
+      for (final name in names)
+        if (rawExtensions.contains(kind(name)) || !raws.contains(stem(name))) name,
+    ]..sort((a, b) => naturalKey(a).compareTo(naturalKey(b)));
+    return [for (final name in frames) '$folder/$name'];
+  }
+
+  /// Puts the pictures already in the folder at the start of the strip, before those the
+  /// session captures. Their positives are developed as the strip shows them ([need]).
+  Future<void> _showFolder(String into, int run) async {
+    List<String> found;
+    try {
+      found = await listFrames(into);
+    } catch (_) {
+      // A folder that is not there yet has no frames.
+      return;
+    }
+    if (run != _strip || folder != into || found.isEmpty) return;
+    final have = {for (final capture in captures) capture.path};
+    final earlier = [
+      for (final path in found)
+        if (!have.contains(path)) ScanCapture(path, earlier: true),
+    ];
+    if (earlier.isNotEmpty) _set(() => captures = [...earlier, ...captures]);
+  }
+
+  /// The frames whose positives the strip has asked for, the last asked first: those in view.
+  final _waiting = <ScanCapture>[];
+  bool _working = false;
+
+  /// The strip shows `frame`: a picture that was in the folder is developed now, one at a time
+  /// so the camera's own frames are not kept waiting.
+  void need(ScanCapture frame) {
+    if (!open || frame._asked || !captures.contains(frame)) return;
+    frame._asked = true;
+    _waiting.add(frame);
+    unawaited(_work());
+  }
+
+  Future<void> _work() async {
+    if (_working) return;
+    _working = true;
+    final run = _strip;
+    try {
+      while (_waiting.isNotEmpty && run == _strip) {
+        final frame = _waiting.removeLast();
+        if (captures.contains(frame)) await _develop(frame, run);
+      }
+    } finally {
+      _working = false;
+      // A session begun while this one's last frame was developed has frames waiting too.
+      if (_waiting.isNotEmpty) unawaited(_work());
+    }
   }
 
   /// Ends the session: the live view stops and the camera is let go.
   Future<void> close() async {
     if (!open) return;
     _run++;
+    _strip++;
     _search?.cancel();
     _search = null;
     final connected = _cameraId != null;
@@ -337,7 +452,9 @@ class ScanSession extends ChangeNotifier {
       editing = false;
     });
     _showNothing();
-    if (shown.isNotEmpty && into != null) _shelve(into);
+    _waiting.clear();
+    // A folder the session added frames to is in the library from here on.
+    if (shown.any((capture) => !capture.earlier) && into != null) _shelve(into);
     // The files stay in the folder; their pictures are the session's.
     scheduleMicrotask(() {
       for (final capture in shown) {
@@ -632,8 +749,16 @@ class ScanSession extends ChangeNotifier {
   /// the folder, and develops its positive. The live view comes back by itself.
   Future<void> capture() => _take();
 
-  /// Whether the last frame can be taken again ([retake]).
-  bool get canRetake => _live && canCapture && !_capturing && captures.isNotEmpty;
+  /// Whether the last frame can be taken again ([retake]): one captured in this session, not
+  /// a picture the folder already had.
+  bool get canRetake =>
+      _live && canCapture && !_capturing && captures.isNotEmpty && !captures.last.earlier;
+
+  /// The frames captured in this session, without the pictures the folder already had.
+  List<ScanCapture> get captured => [
+        for (final capture in captures)
+          if (!capture.earlier) capture,
+      ];
 
   /// Takes the picture again in the place of the last frame: the frame's file goes to the
   /// Trash once the camera has taken the new one, which has its name and its place in the
@@ -652,7 +777,8 @@ class ScanSession extends ChangeNotifier {
     });
     try {
       final reply = await _call('cameraCapture', {'folder': into, 'replace': ?replace?.path});
-      if (run != _run) return;
+      // A picture taken as the folder was changed is in the folder it was taken for.
+      if (run != _run || folder != into) return;
       final files = [for (final file in (reply.json['files'] as List?) ?? const []) file as String];
       if (files.isEmpty) throw FotufilmException('The camera sent no picture.');
       // A camera set to shift its sensor took a series, which came back merged into one picture.
@@ -661,7 +787,8 @@ class ScanSession extends ChangeNotifier {
       // A raw with a JPEG is one frame: the raw is the one developed.
       final frame = ScanCapture(
           files.firstWhere((file) => !_isJpeg(file), orElse: () => files.first),
-          merged: merged);
+          merged: merged)
+        .._asked = true;
       // A frame that could not be moved out of the way stays, with the retake after it.
       final replaced = replace != null && reply.json['replaced'] == true && captures.contains(replace);
       _set(() => captures = replaced
@@ -675,7 +802,7 @@ class ScanSession extends ChangeNotifier {
         if (identical(previewed, replace)) previewed = frame;
         _replaced(replace.path);
       }
-      unawaited(_develop(frame, run));
+      unawaited(_develop(frame, _strip));
     } catch (e) {
       if (run == _run) _set(() => problem = '$e');
     } finally {
@@ -833,7 +960,7 @@ class ScanSession extends ChangeNotifier {
     frame.edit = edit;
     frame._version++;
     frame.refreshing = true;
-    unawaited(_develop(frame, _run));
+    unawaited(_develop(frame, _strip));
   }
 
   /// The file at `path` is another picture now (a retake): what the editor read of the one
@@ -861,10 +988,10 @@ class ScanSession extends ChangeNotifier {
     if (frame._inDevelop) return;
     frame._inDevelop = true;
     try {
-      while (run == _run && captures.contains(frame)) {
+      while (run == _strip && captures.contains(frame)) {
         final version = frame._version;
         final (image, why) = await _positive(frame, run);
-        if (run != _run || !captures.contains(frame)) {
+        if (run != _strip || !captures.contains(frame)) {
           image?.dispose();
           return;
         }
@@ -908,7 +1035,7 @@ class ScanSession extends ChangeNotifier {
       final read = await engine.callAside(
           'importPath', {'path': frame.path, 'negative': true, 'proxyEdge': positiveEdge});
       handle = (read.json['handle'] as num).toInt();
-      if (run != _run) return (null, null);
+      if (run != _strip) return (null, null);
       final scan = read.json['negative'] as Json?;
       if (frame.edit == null) {
         frame
@@ -937,7 +1064,7 @@ class ScanSession extends ChangeNotifier {
         'renderEngine': 'vogel',
       };
       // A develop the editor's own renderer cancelled for a newer one is asked for again.
-      for (var attempt = 0; attempt < 6 && image == null && run == _run; attempt++) {
+      for (var attempt = 0; attempt < 6 && image == null && run == _strip; attempt++) {
         try {
           final bytes = (await engine.call('render', request)).bytes('preview');
           if (bytes == null) throw FotufilmException('The engine developed no picture.');
@@ -946,7 +1073,7 @@ class ScanSession extends ChangeNotifier {
           await Future<void>.delayed(const Duration(milliseconds: 120));
         }
       }
-      if (image == null && run == _run) why = 'The positive could not be developed just now.';
+      if (image == null && run == _strip) why = 'The positive could not be developed just now.';
     } catch (e) {
       why = '$e';
     } finally {
@@ -961,6 +1088,7 @@ class ScanSession extends ChangeNotifier {
   @override
   void dispose() {
     _run++;
+    _strip++;
     _search?.cancel();
     for (final capture in captures) {
       capture.positive?.dispose();

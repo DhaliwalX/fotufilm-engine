@@ -780,6 +780,67 @@ void main() {
       await scan.close();
     });
 
+    test('joins the pictures the folder already had, which are developed as the strip shows them',
+        () async {
+      final folder = Directory.systemTemp.createTempSync('fotufilm-scan-');
+      addTearDown(() => folder.deleteSync(recursive: true));
+      final roll = Directory('${folder.path}/Roll 12')..createSync();
+      for (final name in [
+        'Roll 12 010.NEF', 'Roll 12 002.NEF', 'Roll 12 002.JPG', 'Roll 12 009.tif',
+        'notes.txt', '.hidden.NEF', 'clip.mov', 'card.jpg',
+      ]) {
+        File('${roll.path}/$name').writeAsBytesSync([1]);
+      }
+      Directory('${roll.path}/Pixel Shift Frames').createSync();
+      File('${roll.path}/Pixel Shift Frames/Roll 12 009-1.NEF').writeAsBytesSync([1]);
+      // By name as a person counts, a raw's JPEG with its raw, and nothing below the folder.
+      expect([for (final path in await ScanSession.framesIn(roll.path)) path.split('/').last],
+          ['card.jpg', 'Roll 12 002.NEF', 'Roll 12 009.tif', 'Roll 12 010.NEF']);
+
+      final scan = session()..listFrames = ScanSession.framesIn;
+      scan.begin(roll.path);
+      await settle();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await settle();
+      expect([for (final frame in scan.captures) (frame.name, frame.earlier)], [
+        ('card.jpg', true), ('Roll 12 002.NEF', true), ('Roll 12 009.tif', true),
+        ('Roll 12 010.NEF', true),
+      ]);
+      expect(scan.captured, isEmpty);
+      expect(scan.canRetake, isFalse, reason: 'a retake is of a frame the session captured');
+      expect(engine.askedFor('importPath'), isEmpty, reason: 'none developed until one is shown');
+
+      // The strip shows three of them: those are developed one at a time, the first at once
+      // and then the last asked first.
+      final second = scan.captures[1], ninth = scan.captures[2], tenth = scan.captures[3];
+      scan.need(second);
+      scan.need(ninth);
+      scan.need(tenth);
+      scan.need(tenth);
+      await settle();
+      expect([for (final read in engine.askedFor('importPath')) (read['path'] as String).split('/').last],
+          ['Roll 12 002.NEF', 'Roll 12 010.NEF', 'Roll 12 009.tif']);
+      expect((ninth.positive != null, tenth.positive != null, scan.captures.first.positive),
+          (true, true, null));
+
+      // A frame captured joins them at the end, and is the one a retake takes again.
+      engine.shot = ['Roll 12 011.NEF'];
+      await scan.capture();
+      await settle();
+      expect(scan.captures.last.name, 'Roll 12 011.NEF');
+      expect((scan.captures.length, scan.captured.length, scan.canRetake), (5, 1, true));
+
+      // The frames of another folder take their place.
+      final next = Directory('${folder.path}/Roll 13')..createSync();
+      File('${next.path}/Roll 13 001.NEF').writeAsBytesSync([1]);
+      scan.begin(next.path);
+      await settle();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await settle();
+      expect([for (final frame in scan.captures) frame.name], ['Roll 13 001.NEF']);
+      await scan.close();
+    });
+
     test('is not asked of a camera that takes no pictures from a computer', () async {
       final scan = session();
       engine.takesPictures = false;
@@ -1462,6 +1523,48 @@ void main() {
       await wait();
       expect((scan.editing, scan.previewed), (true, null));
       expect(find.byKey(framePreviewKey), findsNothing);
+      expect(tester.takeException(), isNull);
+      await scan.close();
+      await tester.pump(const Duration(milliseconds: 500));
+    });
+
+    testWidgets('the strip shows the pictures the folder already had, before any is captured',
+        (tester) async {
+      await window(tester);
+      final scan = session()
+        ..listFrames = (folder) async => ['$folder/Roll 12 001.NEF', '$folder/Roll 12 002.NEF'];
+      await tester.pumpWidget(host(ListenableBuilder(
+        listenable: scan,
+        builder: (_, _) => ScanSessionView(editor: editor),
+      )));
+      scan.begin('/rolls/Roll 12');
+      await tester.pump();
+      await tester.pump();
+      engine.show(4);
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.byKey(frameStripKey), findsOneWidget);
+      for (final name in ['Roll 12 001.NEF', 'Roll 12 002.NEF']) {
+        final frame = find.byKey(ValueKey('strip frame /rolls/Roll 12/$name'));
+        expect(find.descendant(of: frame, matching: find.byType(RawImage)), findsOneWidget,
+            reason: '$name is developed once the strip shows it');
+      }
+      expect(tester.widget<Text>(find.byKey(earlierNoteKey)).data,
+          '2 pictures were in the folder already');
+      expect(find.textContaining('captured'), findsNothing);
+      expect(tester.widget<QuietButton>(find.byKey(retakeButtonKey)).onPressed, isNull,
+          reason: 'nothing captured in this session to take again');
+
+      engine.shot = ['Roll 12 003.NEF'];
+      await tester.tap(find.byKey(captureButtonKey));
+      for (var i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(find.text('1 frame captured'), findsOneWidget);
+      expect(scan.captures.map((capture) => capture.name),
+          ['Roll 12 001.NEF', 'Roll 12 002.NEF', 'Roll 12 003.NEF']);
+      expect(tester.widget<QuietButton>(find.byKey(retakeButtonKey)).onPressed, isNotNull);
       expect(tester.takeException(), isNull);
       await scan.close();
       await tester.pump(const Duration(milliseconds: 500));

@@ -486,6 +486,27 @@ class _StripFrameState extends State<_StripFrame> {
   final _portal = OverlayPortalController();
   bool _over = false;
 
+  @override
+  void initState() {
+    super.initState();
+    _need();
+  }
+
+  @override
+  void didUpdateWidget(_StripFrame old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.capture, widget.capture)) _need();
+  }
+
+  /// The frame is in view: a picture the folder already had is developed now.
+  void _need() {
+    final capture = widget.capture;
+    // After this frame: asking changes nothing on screen, but the session may tell its listeners.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.scan.need(capture);
+    });
+  }
+
   /// The large picture shows for the frame the session says, whoever said so.
   void _follow() {
     final wanted = identical(widget.scan.previewed, widget.capture);
@@ -785,6 +806,9 @@ final frameStripEdgeKey = GlobalKey(debugLabel: 'frame strip edge');
 /// Capture, for tests to press.
 final captureButtonKey = GlobalKey(debugLabel: 'capture');
 
+/// What the capture panel says of the pictures the folder already had, for tests to find.
+final earlierNoteKey = GlobalKey(debugLabel: 'earlier pictures');
+
 /// Retake, for tests to press.
 final retakeButtonKey = GlobalKey(debugLabel: 'retake');
 
@@ -799,8 +823,11 @@ class _CapturePanel extends StatelessWidget {
     final palette = Palette.of(context);
     final muted = editorText(context, color: palette.muted, height: 1.4);
     final live = scan.camera == ScanCamera.live;
-    final newest = scan.captures.isEmpty ? null : scan.captures.last;
-    final count = scan.captures.length;
+    // Of the frames captured in this session; the folder's earlier pictures are in the strip.
+    final captured = scan.captured;
+    final newest = captured.isEmpty ? null : captured.last;
+    final count = captured.length;
+    final earlier = scan.captures.length - count;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -865,6 +892,16 @@ class _CapturePanel extends StatelessWidget {
                 : count == 1
                 ? '1 frame captured'
                 : '$count frames captured',
+            style: muted,
+          ),
+        ],
+        if (earlier > 0) ...[
+          if (newest == null) const SizedBox(height: 8),
+          Text(
+            earlier == 1
+                ? '1 picture was in the folder already'
+                : '$earlier pictures were in the folder already',
+            key: earlierNoteKey,
             style: muted,
           ),
         ],
