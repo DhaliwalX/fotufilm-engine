@@ -19,7 +19,7 @@ import 'fotufilm_ffi.dart';
 
 Future<EngineConnection> connect() => NativeEngine.start();
 
-class NativeEngine implements EngineConnection, CameraCalls {
+class NativeEngine implements EngineConnection, CameraCalls, LiveViewCalls {
   NativeEngine._(this._commands, this._address, this.capabilities, this.description);
 
   final SendPort _commands;
@@ -159,6 +159,22 @@ class NativeEngine implements EngineConnection, CameraCalls {
     final completer = _pending[id] = Completer<EngineReply>();
     if (onProgress != null) _progress[id] = onProgress;
     lane.send((id, method, jsonEncode(params), null, onProgress != null));
+    return completer.future;
+  }
+
+  @override
+  Future<EngineReply> callLiveView(String method,
+      [Map<String, dynamic> params = const {}, Uint8List? payload]) async {
+    final lane = await (_liveView ??= _startLane('fotufilm-live-view'));
+    final id = _next++;
+    final completer = _pending[id] = Completer<EngineReply>();
+    lane.send((
+      id,
+      method,
+      jsonEncode(params),
+      payload == null ? null : TransferableTypedData.fromList([payload]),
+      false,
+    ));
     return completer.future;
   }
 

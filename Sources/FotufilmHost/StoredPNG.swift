@@ -42,7 +42,8 @@ enum StoredPNG {
     }
 
     /// `pixels` is RGBA8, `rowBytes` apart; alpha is dropped.
-    static func encode(_ pixels: UnsafeRawPointer, width: Int, height: Int, rowBytes: Int) -> [UInt8] {
+    static func encode(_ pixels: UnsafeRawPointer, width: Int, height: Int, rowBytes: Int,
+                       displayP3: Bool = true) -> [UInt8] {
         let row = width * 3 + 1, raw = row * height
         let blockSize = 65535
         let blocks = max(1, (raw + blockSize - 1) / blockSize)
@@ -68,8 +69,9 @@ enum StoredPNG {
                 put32(UInt32(width), p); put32(UInt32(height), p + 4)
                 out[p + 8] = 8; out[p + 9] = 2
             }
-            // P3-D65 primaries, sRGB transfer, RGB, full range.
-            chunk("cICP", 4) { p in out[p] = 12; out[p + 1] = 13; out[p + 2] = 0; out[p + 3] = 1 }
+            // Display P3 (12) or sRGB (1) primaries, sRGB transfer (13), RGB (0), full range (1).
+            let primaries: UInt8 = displayP3 ? 12 : 1
+            chunk("cICP", 4) { p in out[p] = primaries; out[p + 1] = 13; out[p + 2] = 0; out[p + 3] = 1 }
             chunk("IDAT", idat) { p in
                 out[p] = 0x78; out[p + 1] = 0x01
                 // The filtered stream: a zero filter byte, then the row's RGB.

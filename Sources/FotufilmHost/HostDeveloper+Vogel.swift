@@ -1410,7 +1410,7 @@ final class VogelMetalDeveloper: HostDeveloper {
 
     // MARK: - Internals
 
-    private static func finite(_ value: Float, fallback: Float = 0) -> Float {
+    static func finite(_ value: Float, fallback: Float = 0) -> Float {
         value.isFinite ? value : fallback
     }
 
@@ -1515,7 +1515,7 @@ final class VogelMetalDeveloper: HostDeveloper {
 
     /// Packs `ColorGrade` + `ColorGrade.Space` into the exact levelled `(lift, gain, inverseGamma)`
     /// payload consumed by `applyPointwiseOutputGrade` when `grade_mode` is 1 (linear) or 2 (encoded).
-    private static func packedColorGrade(_ grade: ColorGrade, space: ColorGrade.Space)
+    static func packedColorGrade(_ grade: ColorGrade, space: ColorGrade.Space)
         -> (mode: UInt32, lift: (Float, Float, Float), gamma: (Float, Float, Float), gain: (Float, Float, Float)) {
         if grade.isNeutral {
             return (0, (0, 0, 0), (0, 0, 0), (0, 0, 0))
@@ -1543,7 +1543,7 @@ final class VogelMetalDeveloper: HostDeveloper {
                 (finite(gain.x, fallback: 1), finite(gain.y, fallback: 1), finite(gain.z, fallback: 1)))
     }
 
-    private static func digitalReferenceStyle(paper: PrintPaper, style: DigitalReferenceStyle) -> UInt32 {
+    static func digitalReferenceStyle(paper: PrintPaper, style: DigitalReferenceStyle) -> UInt32 {
         switch paper {
         case .screen:
             switch style {
@@ -2032,7 +2032,7 @@ final class VogelMetalDeveloper: HostDeveloper {
         return body(nil)
     }
 
-    private static func lastError(fallback: String) -> String {
+    static func lastError(fallback: String) -> String {
         if let cstr = ff_last_error_message() {
             let msg = String(cString: cstr)
             if !msg.isEmpty { return msg }
@@ -2159,7 +2159,7 @@ final class VogelMetalDeveloper: HostDeveloper {
 
     /// Resolves `options.meterRegion` (normalized `[x, y, w, h]` inside the framed picture, excluding
     /// any `unexposedEdge` border margins) or falls back to explicit pixel `options.meterRectPx`.
-    private static func resolvedMeterRectPx(options: FotufilmEngine.Options,
+    static func resolvedMeterRectPx(options: FotufilmEngine.Options,
                                             width: Int,
                                             height: Int)
         -> ((Float, Float, Float, Float), Int32)

@@ -62,6 +62,15 @@ abstract interface class CameraCalls {
       {bool view = false, void Function(Map<String, dynamic> progress)? onProgress});
 }
 
+/// An engine that runs live-view negative-to-positive host calls (`negativeLiveConfigure`,
+/// `negativeLiveCalibrate`, `negativeLiveFrame`, `negativeLiveClose`) on the dedicated live-view
+/// isolate with an optional binary payload, so live conversion neither waits behind nor stalls the
+/// editor's develops, thumbnails or exports.
+abstract interface class LiveViewCalls {
+  Future<EngineReply> callLiveView(String method,
+      [Map<String, dynamic> params = const {}, Uint8List? payload]);
+}
+
 /// Starts this platform's engine.
 Future<EngineConnection> connectEngine() => platform.connect();
 
