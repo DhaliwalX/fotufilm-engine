@@ -7,6 +7,7 @@ import CFotufilmHost
 final class HostCameraTests: XCTestCase {
     private final class Camera: HostCamera {
         let name: String
+        let connectionName: String
         let magnifications = 2
         let movesFocusPoint = true
         let focusPoint: (x: Double, y: Double)? = (0.25, 0.75)
@@ -16,7 +17,10 @@ final class HostCameraTests: XCTestCase {
         var closed = false
         var sequence = 0
 
-        init(name: String) { self.name = name }
+        init(name: String, connection: String) {
+            self.name = name
+            connectionName = connection
+        }
 
         func frame(after sequence: Int, timeout: TimeInterval) throws -> HostCameraFrame? {
             if closed { throw HostEngine.Failure(description: "\(name) is no longer connected.") }
@@ -37,12 +41,19 @@ final class HostCameraTests: XCTestCase {
 
     private final class Tether: HostCameraTether {
         var made: [Camera] = []
-        func cameras() -> [(id: String, name: String)] { [("usb:1", "Nikon Z6_3"), ("usb:2", "Other")] }
+        /// With no camera on USB, the one at the address the person gave is listed.
+        var plugged = true
+        func cameras(address: String?) -> [(id: String, name: String, connection: String)] {
+            if plugged { return [("usb:1", "Nikon Z6_3", "usb"), ("usb:2", "Other", "usb")] }
+            return address.map { [("net:\($0):15740", "Camera at \($0)", "network")] } ?? []
+        }
+
         func connect(_ id: String) throws -> HostCamera {
-            guard let name = cameras().first(where: { $0.id == id })?.name else {
+            let known = cameras(address: "10.0.0.7")
+            guard let camera = known.first(where: { $0.id == id }) else {
                 throw HostEngine.Failure(description: "That camera is no longer connected.")
             }
-            made.append(Camera(name: name))
+            made.append(Camera(name: camera.name, connection: camera.connection))
             return made.last!
         }
     }
@@ -78,11 +89,25 @@ final class HostCameraTests: XCTestCase {
     func testCamerasAreListedAndOneOpensWithWhatItCanDo() throws {
         let cameras = try XCTUnwrap(call("cameraList").json["cameras"] as? [[String: String]])
         XCTAssertEqual(cameras.map { $0["name"] }, ["Nikon Z6_3", "Other"])
+        XCTAssertEqual(cameras.map { $0["connection"] }, ["usb", "usb"])
         let opened = try call("cameraOpen", ["id": "usb:1"]).json
         XCTAssertEqual(opened["name"] as? String, "Nikon Z6_3")
+        XCTAssertEqual(opened["connection"] as? String, "usb")
         XCTAssertEqual(opened["magnifications"] as? Int, 2)
         XCTAssertEqual(opened["focusPoint"] as? Bool, true)
         XCTAssertEqual(opened["point"] as? [Double], [0.25, 0.75])
+    }
+
+    func testCameraOnTheNetworkIsListedWhereThePersonSaidAndSaysHowItIsReached() throws {
+        tether.plugged = false
+        XCTAssertEqual(try call("cameraList").json["cameras"] as? [[String: String]], [])
+        XCTAssertEqual(try call("cameraList", ["address": ""]).json["cameras"] as? [[String: String]], [])
+        let cameras = try XCTUnwrap(call("cameraList", ["address": "10.0.0.7"]).json["cameras"]
+            as? [[String: String]])
+        XCTAssertEqual(cameras, [["id": "net:10.0.0.7:15740", "name": "Camera at 10.0.0.7",
+                                  "connection": "network"]])
+        let opened = try call("cameraOpen", ["id": "net:10.0.0.7:15740"]).json
+        XCTAssertEqual(opened["connection"] as? String, "network")
     }
 
     func testFrameCarriesItsPictureOnceThereIsANewOne() throws {

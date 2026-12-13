@@ -17,6 +17,8 @@ struct HostCameraFrame {
 /// A camera connected for a scan session: its live view and its focus drive.
 protocol HostCamera: AnyObject {
     var name: String { get }
+    /// How the camera is reached: "usb" or "network".
+    var connectionName: String { get }
     /// The live view's steps of magnification beyond the whole picture.
     var magnifications: Int { get }
     /// Whether the magnified area can be moved about the picture.
@@ -37,7 +39,8 @@ protocol HostCamera: AnyObject {
 
 /// Finds and connects cameras (`HostCameras+Tether.swift`).
 protocol HostCameraTether {
-    func cameras() -> [(id: String, name: String)]
+    /// The cameras connected now; `address` is where the person said a network camera is.
+    func cameras(address: String?) -> [(id: String, name: String, connection: String)]
     func connect(_ id: String) throws -> HostCamera
 }
 
@@ -96,8 +99,9 @@ extension HostService {
         do {
             switch method {
             case "cameraList":
-                return try answer(["cameras": (cameras.tether?.cameras() ?? []).map {
-                    ["id": $0.id, "name": $0.name]
+                let address = (parameters["address"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                return try answer(["cameras": (cameras.tether?.cameras(address: address) ?? []).map {
+                    ["id": $0.id, "name": $0.name, "connection": $0.connection]
                 }])
             case "cameraOpen":
                 guard let id = parameters["id"] as? String else {
@@ -105,6 +109,7 @@ extension HostService {
                 }
                 let camera = try cameras.connect(id)
                 var opened: [String: Any] = ["name": camera.name,
+                                             "connection": camera.connectionName,
                                              "magnifications": camera.magnifications,
                                              "focusPoint": camera.movesFocusPoint]
                 if let point = camera.focusPoint { opened["point"] = [point.x, point.y] }

@@ -4,10 +4,10 @@ import Foundation
 import FotufilmTether
 #endif
 
-/// Cameras tethered over USB (`FotufilmTether`).
+/// Cameras tethered over USB, or over the network when none is on USB (`FotufilmTether`).
 struct USBCameraTether: HostCameraTether {
-    func cameras() -> [(id: String, name: String)] {
-        TetherCameras.list().map { ($0.id, $0.name) }
+    func cameras(address: String?) -> [(id: String, name: String, connection: String)] {
+        TetherCameras.list(address: address).map { ($0.id, $0.name, $0.connection.rawValue) }
     }
 
     func connect(_ id: String) throws -> HostCamera {
@@ -16,6 +16,8 @@ struct USBCameraTether: HostCameraTether {
 }
 
 extension TetherCamera: HostCamera {
+    var connectionName: String { connection.rawValue }
+
     func frame(after sequence: Int, timeout: TimeInterval) throws -> HostCameraFrame? {
         let frame: TetherFrame? = try self.frame(after: sequence, timeout: timeout)
         return frame.map {

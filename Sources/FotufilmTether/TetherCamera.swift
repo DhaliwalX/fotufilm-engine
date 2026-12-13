@@ -1,10 +1,18 @@
 import Foundation
 
+/// How a camera is reached.
+public enum TetherConnection: String, Equatable {
+    case usb
+    /// Wi-Fi or Ethernet: the camera is on this computer's network.
+    case network
+}
+
 /// A camera a scan session can connect to.
 public struct TetherCameraDescription: Equatable {
-    /// Names the camera for `TetherCameras.open`, for as long as it stays plugged in.
+    /// Names the camera for `TetherCameras.open`, for as long as it stays connected.
     public var id: String
     public var name: String
+    public var connection = TetherConnection.usb
 }
 
 /// One live-view picture.
@@ -25,6 +33,7 @@ public struct TetherFrame {
 /// between the pictures. Every method may be called from any thread.
 public final class TetherCamera {
     public let name: String
+    public let connection: TetherConnection
     public let magnifications: Int
     public let movesFocusPoint: Bool
     /// Where the camera's focus area was when it was connected, 0 to 1 across and down the
@@ -47,8 +56,10 @@ public final class TetherCamera {
     /// The fewest seconds between pictures: a camera's live view is 30 a second at most.
     private static let interval = 1.0 / 30
 
-    init(name: String, driver: TetherDriver, release: @escaping () -> Void) throws {
+    init(name: String, connection: TetherConnection = .usb, driver: TetherDriver,
+         release: @escaping () -> Void) throws {
         self.name = name
+        self.connection = connection
         self.driver = driver
         self.release = release
         do {
@@ -241,8 +252,9 @@ public enum TetherCameras {
         #endif
     }
 
-    /// The cameras connected now.
-    public static func list() -> [TetherCameraDescription] {
+    /// The cameras connected now: those on USB, and only when there is none, those found on the
+    /// network. `address` is where the person said a network camera is, if they did.
+    public static func list(address: String? = nil) -> [TetherCameraDescription] {
         var cameras: [TetherCameraDescription] = []
         #if canImport(IOUSBHost)
         cameras += USBStillImageTransport.ports().map { TetherCameraDescription(id: $0.id, name: $0.name) }
@@ -253,6 +265,9 @@ public enum TetherCameras {
                                                    name: SimulatedDriver.cameraName))
         }
         #endif
+        #if os(macOS)
+        if cameras.isEmpty { cameras = NetworkCameraFinder.shared.cameras(address: address) }
+        #endif
         return cameras
     }
 
@@ -262,6 +277,9 @@ public enum TetherCameras {
         if id == SimulatedDriver.cameraID, simulated {
             return try TetherCamera(name: SimulatedDriver.cameraName, driver: SimulatedDriver(), release: {})
         }
+        #endif
+        #if os(macOS)
+        if let address = NetworkCameraAddress(id: id) { return try NetworkCameras.open(address) }
         #endif
         #if canImport(IOUSBHost)
         guard let port = USBStillImageTransport.ports().first(where: { $0.id == id }) else {
@@ -274,11 +292,19 @@ public enum TetherCameras {
     }
 
     /// Opens a session over `transport` and hands the camera to the driver for its make.
-    static func open(transport: PTPTransport, fallbackName: String) throws -> TetherCamera {
-        let session = PTPSession(transport: transport)
+    static func open(transport: PTPTransport, fallbackName: String,
+                     connection: TetherConnection = .usb) throws -> TetherCamera {
+        try open(session: PTPSession(transport: transport), fallbackName: fallbackName,
+                 connection: connection)
+    }
+
+    /// Hands the camera of `session` to the driver for its make. `begun` says the session is
+    /// already open.
+    static func open(session: PTPSession, begun: Bool = false, fallbackName: String,
+                     connection: TetherConnection = .usb) throws -> TetherCamera {
         let info: PTPDeviceInfo
         do {
-            info = try session.start()
+            info = try begun ? session.describe() : session.start()
         } catch {
             session.close()
             throw error
@@ -289,8 +315,8 @@ public enum TetherCameras {
             throw TetherError(.unsupported, "\(name) is connected, but Fotufilm cannot show its live "
                 + "view yet. Nikon cameras are supported.")
         }
-        return try TetherCamera(name: name, driver: NikonDriver(session: session, info: info),
-                                release: session.close)
+        return try TetherCamera(name: name, connection: connection,
+                                driver: NikonDriver(session: session, info: info), release: session.close)
     }
 
     /// The maker's short name before the model, as a camera is spoken of: "Nikon Z6III", which

@@ -2,7 +2,8 @@ import XCTest
 @testable import FotufilmTether
 
 /// A check against the camera plugged into this computer, run only when asked for
-/// (`FOTUFILM_TETHER_LIVE=1 swift test --filter LiveCameraTests`): its live view for a second,
+/// (`FOTUFILM_TETHER_LIVE=1 swift test --filter LiveCameraTests`), or with
+/// `FOTUFILM_TETHER_LIVE_ADDRESS` the camera at that address on the network: its live view for a second,
 /// with `FOTUFILM_TETHER_LIVE_ZOOM=1` each magnification, and with `FOTUFILM_TETHER_LIVE_FOCUS=1` its
 /// lens a few steps out and back (`FOTUFILM_TETHER_LIVE_STEPS`, 8 unless said).
 final class LiveCameraTests: XCTestCase {
@@ -11,12 +12,20 @@ final class LiveCameraTests: XCTestCase {
         guard environment["FOTUFILM_TETHER_LIVE"] == "1" else {
             throw XCTSkip("Set FOTUFILM_TETHER_LIVE=1 with a camera attached.")
         }
-        let listed = TetherCameras.list().filter { $0.id.hasPrefix("usb:") }
-        print("cameras:", listed.map { "\($0.id) \($0.name)" })
-        let first = try XCTUnwrap(listed.first, "no camera is attached")
-        let camera = try TetherCameras.open(first.id)
+        let id: String
+        if let address = environment["FOTUFILM_TETHER_LIVE_ADDRESS"] {
+            id = try XCTUnwrap(NetworkCameraAddress(address), "not an address").id
+            #if os(macOS)
+            print("this computer is \(PTPIPInitiator.thisComputer.name) to the camera")
+            #endif
+        } else {
+            let listed = TetherCameras.list().filter { $0.id.hasPrefix("usb:") }
+            print("cameras:", listed.map { "\($0.id) \($0.name)" })
+            id = try XCTUnwrap(listed.first, "no camera is attached").id
+        }
+        let camera = try TetherCameras.open(id)
         defer { camera.close() }
-        print("opened \(camera.name): \(camera.magnifications) magnifications, "
+        print("opened \(camera.name) over \(camera.connection.rawValue): \(camera.magnifications) magnifications, "
             + "focus point \(camera.movesFocusPoint)")
         var sequence = 0
         var sharpness: [Double] = []

@@ -1,7 +1,7 @@
 import Foundation
 
-/// What carries operations to a camera: the USB still-image class's bulk pipes, or the
-/// operating system's camera service.
+/// What carries operations to a camera: the USB still-image class's bulk pipes, a network
+/// connection, or the operating system's camera service.
 public protocol PTPTransport: AnyObject {
     /// Whether the transport's owner has already opened the camera's session, so OpenSession and
     /// CloseSession are not this side's to send.
@@ -63,7 +63,7 @@ public final class PTPSession {
         case PTP.Response.accessDenied:
             return TetherError(.notReady, "The camera refused to \(what). Switch it on and wake it.")
         case PTP.Response.operationNotSupported:
-            return TetherError(.unsupported, "This camera cannot \(what) over USB.")
+            return TetherError(.unsupported, "This camera cannot \(what).")
         default:
             return TetherError(.transport, String(format: "The camera could not \(what) (code %04X).", code))
         }
@@ -72,6 +72,15 @@ public final class PTPSession {
     /// Opens the session and reads what the camera is. A session another program left open is
     /// closed and opened again.
     public func start() throws -> PTPDeviceInfo {
+        lock.lock()
+        defer { lock.unlock() }
+        try begin()
+        return try describe()
+    }
+
+    /// Opens the session: the first half of `start`, for a camera that is asked something
+    /// before it will describe itself.
+    func begin() throws {
         lock.lock()
         defer { lock.unlock() }
         if !transport.holdsSession {
@@ -85,7 +94,11 @@ public final class PTPSession {
             guard answer.isOK else { throw Self.refusal(answer.code, doing: "open a session") }
         }
         open = true
-        return try PTPDeviceInfo(expect(PTP.Operation.getDeviceInfo, doing: "describe itself").data)
+    }
+
+    /// What the camera is: the second half of `start`.
+    func describe() throws -> PTPDeviceInfo {
+        try PTPDeviceInfo(expect(PTP.Operation.getDeviceInfo, doing: "describe itself").data)
     }
 
     public func propertyValue(_ property: UInt16, type: UInt16) throws -> PTP.PropertyValue? {
