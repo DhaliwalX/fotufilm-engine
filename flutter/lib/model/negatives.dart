@@ -176,7 +176,10 @@ class NegativeScans {
 
   /// The edit a scan at `path` opens with: the one kept for it (`start.saved`), else a new
   /// negative's on its roll, and then whatever was changed on its whole roll before it came.
-  Json openingEdit(String path, ({Json edit, bool saved}) start, Json? scan, {String? scanLight}) {
+  /// With `look` the frame is only shown as it would open: it is not opening, and takes its
+  /// roll's changes again when it does.
+  Json openingEdit(String path, ({Json edit, bool saved}) start, Json? scan,
+      {String? scanLight, bool look = false}) {
     var edit = start.saved
         ? start.edit
         : startingEdit(start.edit, scan, scanLight, lead: _leadOf(path));
@@ -195,7 +198,7 @@ class NegativeScans {
     for (final change in changes.skip(_taken[path] ?? 0)) {
       if (edit['negative'] != null) edit = change(edit) ?? edit;
     }
-    _taken[path] = changes.length;
+    if (!look) _taken[path] = changes.length;
     return edit;
   }
 

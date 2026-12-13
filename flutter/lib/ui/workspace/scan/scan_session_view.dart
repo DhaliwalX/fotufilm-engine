@@ -1,6 +1,7 @@
 // The scan session over the library: the folder the rolls go into and the camera across the top,
 // the camera's live view, and beside it the sharpness meter, the magnifier and the focus steps.
-// The arrow keys step the focus while it is shown.
+// The arrow keys step the focus while it is shown, and Space captures the frame, which is saved
+// into the folder and shown as a positive.
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -10,6 +11,7 @@ import '../../kit/kit.dart';
 import '../../theme/theme.dart';
 import '../dialogs.dart';
 import '../editing_dialogs.dart' show NameField;
+import '../library/library_folders.dart' show Spinner;
 
 class ScanSessionView extends StatefulWidget {
   const ScanSessionView({super.key, required this.editor});
@@ -49,7 +51,8 @@ class _ScanSessionViewState extends State<ScanSessionView> {
   }
 
   /// Left and Right step the focus nearer and farther, five steps with Shift; minus and plus
-  /// change the magnification.
+  /// change the magnification; Space captures. With a captured frame showing, Left and Right
+  /// go through the captured frames and Escape goes back to the live view.
   KeyEventResult _key(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     final keys = HardwareKeyboard.instance;
@@ -57,6 +60,24 @@ class _ScanSessionViewState extends State<ScanSessionView> {
       return KeyEventResult.ignored;
     }
     final times = keys.isShiftPressed ? 5 : 1;
+    if (event.logicalKey == LogicalKeyboardKey.space) {
+      // One press, one frame: a key held down does not fill the folder.
+      if (event is KeyDownEvent) scan.capture();
+      return KeyEventResult.handled;
+    }
+    if (scan.viewing != null) {
+      switch (event.logicalKey) {
+        case LogicalKeyboardKey.arrowLeft:
+          scan.browse(-1);
+        case LogicalKeyboardKey.arrowRight:
+          scan.browse(1);
+        case LogicalKeyboardKey.escape:
+          scan.view(null);
+        default:
+          return KeyEventResult.ignored;
+      }
+      return KeyEventResult.handled;
+    }
     switch (event.logicalKey) {
       case LogicalKeyboardKey.arrowLeft:
         scan.nudge(-1, times: times);
@@ -197,57 +218,212 @@ class _LiveView extends StatelessWidget {
       color: palette.canvas,
       child: Padding(
         padding: const EdgeInsets.all(16),
-        child: switch (scan.camera) {
-          ScanCamera.live => ValueListenableBuilder(
-            valueListenable: scan.frame,
-            builder: (context, frame, _) => frame == null
-                ? const _Notice(title: 'Starting the live view…')
-                : _Picture(scan: scan, frame: frame),
-          ),
-          ScanCamera.connecting => _Notice(
-            title: 'Connecting to ${scan.cameraName ?? 'the camera'}…',
-          ),
-          ScanCamera.failed => _Notice(
-            title: scan.problem ?? 'The camera could not be connected.',
-            action: PillButton('Try Again', onPressed: scan.retry),
-          ),
-          ScanCamera.searching =>
-            scan.cameras.length > 1
-                ? _Notice(
-                    title: 'Choose a camera',
-                    action: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        for (final camera in scan.cameras)
-                          Padding(
-                            padding: const EdgeInsets.only(bottom: 8),
-                            child: PillButton(
-                              camera.name,
-                              onPressed: () => scan.connect(camera.id),
-                            ),
-                          ),
-                      ],
+        child: scan.viewing != null
+            ? _Captured(scan: scan, capture: scan.viewing!)
+            : _camera(context),
+      ),
+    );
+  }
+
+  Widget _camera(BuildContext context) => switch (scan.camera) {
+    ScanCamera.live => ValueListenableBuilder(
+      valueListenable: scan.frame,
+      builder: (context, frame, _) => frame == null
+          ? const _Notice(title: 'Starting the live view…')
+          : _Picture(scan: scan, frame: frame),
+    ),
+    ScanCamera.connecting => _Notice(title: 'Connecting to ${scan.cameraName ?? 'the camera'}…'),
+    ScanCamera.failed => _Notice(
+      title: scan.problem ?? 'The camera could not be connected.',
+      action: PillButton('Try Again', onPressed: scan.retry),
+    ),
+    ScanCamera.searching =>
+      scan.cameras.length > 1
+          ? _Notice(
+              title: 'Choose a camera',
+              action: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final camera in scan.cameras)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: PillButton(camera.name, onPressed: () => scan.connect(camera.id)),
                     ),
-                  )
-                : _Notice(
-                    title: 'Connect a camera',
-                    detail:
-                        scan.problem ??
-                        'Plug the camera in with a USB cable and switch it on, or join it to '
-                            'this computer\'s Wi-Fi network. Its live view shows here as soon '
-                            'as it is found.',
-                    action: InlineButton(
-                      key: cameraAddressButtonKey,
-                      scan.cameraAddress == null
-                          ? 'Camera Address…'
-                          : 'Camera Address: ${scan.cameraAddress}',
-                      tooltip: 'Say where a camera on the network is, if it is not found by itself',
-                      onPressed: () =>
-                          showModal(context, (close) => _AddressDialog(scan: scan, onClose: close)),
+                ],
+              ),
+            )
+          : _Notice(
+              title: 'Connect a camera',
+              detail:
+                  scan.problem ??
+                  'Plug the camera in with a USB cable and switch it on, or join it to '
+                      'this computer\'s Wi-Fi network. Its live view shows here as soon '
+                      'as it is found.',
+              action: InlineButton(
+                key: cameraAddressButtonKey,
+                scan.cameraAddress == null
+                    ? 'Camera Address…'
+                    : 'Camera Address: ${scan.cameraAddress}',
+                tooltip: 'Say where a camera on the network is, if it is not found by itself',
+                onPressed: () =>
+                    showModal(context, (close) => _AddressDialog(scan: scan, onClose: close)),
+              ),
+            ),
+  };
+}
+
+/// A captured frame in place of the live view: its positive, its name and place among the
+/// frames captured, and the way back.
+class _Captured extends StatelessWidget {
+  const _Captured({required this.scan, required this.capture});
+  final ScanSession scan;
+  final ScanCapture capture;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = Palette.of(context);
+    final at = scan.captures.indexOf(capture);
+    final positive = capture.positive;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            PillButton('Live View', key: liveViewButtonKey, onPressed: () => scan.view(null)),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                '${capture.name} · ${at + 1} of ${scan.captures.length}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: editorText(context, color: palette.muted),
+              ),
+            ),
+            QuietButton(
+              icon: 'chevronLeft',
+              tooltip: 'The frame before (←)',
+              onPressed: at > 0 ? () => scan.browse(-1) : null,
+            ),
+            // The frame after: the same arrow, turned.
+            Transform.flip(
+              flipX: true,
+              child: QuietButton(
+                icon: 'chevronLeft',
+                tooltip: 'The frame after (→)',
+                onPressed: at < scan.captures.length - 1 ? () => scan.browse(1) : null,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Expanded(
+          child: positive != null
+              ? RawImage(image: positive, fit: BoxFit.contain, filterQuality: FilterQuality.medium)
+              : capture.developing
+              ? const _Notice(title: 'Developing the positive…')
+              : _Notice(
+                  title: 'No positive for this frame',
+                  detail:
+                      '${capture.problem ?? 'It could not be developed.'} '
+                      'The file is saved in the folder.',
+                ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Live View, for tests to press.
+final liveViewButtonKey = GlobalKey(debugLabel: 'live view');
+
+/// Capture and the newest captured frame, for tests to press.
+final captureButtonKey = GlobalKey(debugLabel: 'capture');
+final capturedFrameKey = GlobalKey(debugLabel: 'captured frame');
+
+/// Capture, and under it the newest frame captured: its positive small, which a click shows
+/// large in place of the live view.
+class _CapturePanel extends StatelessWidget {
+  const _CapturePanel({required this.scan});
+  final ScanSession scan;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = Palette.of(context);
+    final muted = editorText(context, color: palette.muted, height: 1.4);
+    final live = scan.camera == ScanCamera.live;
+    final newest = scan.captures.isEmpty ? null : scan.captures.last;
+    final count = scan.captures.length;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        HoverTip(
+          message: 'Take the picture and save it into the folder (Space)',
+          child: PillButton(
+            scan.capturing ? 'Capturing…' : 'Capture',
+            key: captureButtonKey,
+            variant: ButtonVariant.accent,
+            expand: true,
+            onPressed: live && scan.canCapture && !scan.capturing ? scan.capture : null,
+          ),
+        ),
+        if (live && !scan.canCapture) ...[
+          const SizedBox(height: 6),
+          Text('This camera does not take pictures from a computer.', style: muted),
+        ],
+        if (newest != null) ...[
+          const SizedBox(height: 10),
+          HoverTip(
+            message: identical(scan.viewing, newest) ? 'Back to the live view' : 'Show it large',
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                key: capturedFrameKey,
+                behavior: HitTestBehavior.opaque,
+                onTap: () => scan.view(identical(scan.viewing, newest) ? null : newest),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(Metrics.radius),
+                  child: AspectRatio(
+                    aspectRatio: newest.positive == null
+                        ? 3 / 2
+                        : newest.positive!.width / newest.positive!.height,
+                    child: ColoredBox(
+                      color: palette.canvas,
+                      child: newest.positive != null
+                          ? RawImage(
+                              image: newest.positive,
+                              fit: BoxFit.cover,
+                              filterQuality: FilterQuality.medium,
+                            )
+                          : Center(
+                              child: newest.developing
+                                  ? Spinner(color: palette.muted, size: 16)
+                                  : AppIcon('negative', size: 20, color: palette.muted),
+                            ),
                     ),
                   ),
-        },
-      ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            newest.name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: editorText(context),
+          ),
+          Text(
+            newest.developing
+                ? 'Developing the positive…'
+                : newest.positive == null
+                ? 'Saved. ${newest.problem ?? 'Its positive could not be developed.'}'
+                : count == 1
+                ? '1 frame captured'
+                : '$count frames captured',
+            style: muted,
+          ),
+        ],
+      ],
     );
   }
 }
@@ -390,11 +566,20 @@ class _Picture extends StatelessWidget {
                         top: scan.point.y * size.height - _mark / 2,
                         width: _mark,
                         height: _mark,
+                        // A white frame with a dark edge, which shows on a thin negative and
+                        // a dense one, and leaves the picture inside it as it is.
                         child: IgnorePointer(
                           child: DecoratedBox(
                             decoration: BoxDecoration(
-                              border: Border.all(color: const Color(0xFFFFFFFF), width: 1.5),
-                              boxShadow: const [BoxShadow(color: Color(0x99000000), blurRadius: 2)],
+                              border: Border.all(color: const Color(0x99000000), width: 2.5),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.all(.5),
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  border: Border.all(color: const Color(0xFFFFFFFF), width: 1.5),
+                                ),
+                              ),
                             ),
                           ),
                         ),
@@ -412,7 +597,8 @@ class _Picture extends StatelessWidget {
   static const _mark = 44.0;
 }
 
-/// Beside the live view: how sharp it is, the magnifier, and the focus steps.
+/// Beside the live view: Capture and the newest frame, how sharp the live view is, the focus
+/// steps, and the magnifier.
 class _FocusPanel extends StatelessWidget {
   const _FocusPanel({required this.scan});
   final ScanSession scan;
@@ -438,6 +624,8 @@ class _FocusPanel extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              _CapturePanel(scan: scan),
+              const SizedBox(height: 20),
               title('Sharpness'),
               ValueListenableBuilder(
                 valueListenable: scan.frame,

@@ -57,10 +57,15 @@ public struct TetherPicture: Equatable {
     /// The file's name as the camera gave it: "DSC_0042.NEF".
     public var name: String
     public var data: Data
+    /// Whether the name is one the camera counts its pictures by. A picture a camera keeps in
+    /// its memory for the computer has the name every such picture has ("DSC_0000.NEF"), which
+    /// tells one frame from the next no better than no name.
+    public var counted: Bool
 
-    public init(name: String, data: Data) {
+    public init(name: String, data: Data, counted: Bool = true) {
         self.name = name
         self.data = data
+        self.counted = counted
     }
 }
 

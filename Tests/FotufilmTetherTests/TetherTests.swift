@@ -270,7 +270,8 @@ final class NikonDriverTests: XCTestCase {
         try driver.start()
         XCTAssertTrue(driver.captures)
         let pictures = try driver.capture()
-        XCTAssertEqual(pictures, [TetherPicture(name: "DSC_0042.NEF", data: camera.files[0].data)])
+        // A picture kept in the camera's memory has a name the camera does not count by.
+        XCTAssertEqual(pictures, [TetherPicture(name: "DSC_0042.NEF", data: camera.files[0].data, counted: false)])
         // No autofocus, and into the camera's memory rather than onto its card.
         XCTAssertEqual(camera.operations(NikonDriver.Operation.initiateCaptureRecInMedia),
                        Array(repeating: [0xFFFF_FFFF, 1], count: 3))
@@ -297,7 +298,7 @@ final class NikonDriverTests: XCTestCase {
         camera.recordsToCard = true
         let (_, driver) = try open(camera)
         try driver.start()
-        XCTAssertEqual(try driver.capture().map(\.name), ["DSC_0042.NEF"])
+        XCTAssertEqual(try driver.capture(), [TetherPicture(name: "DSC_0042.NEF", data: camera.files[0].data)])
         XCTAssertEqual(camera.released, [])
         XCTAssertEqual(camera.operations(PTP.Operation.deleteObject).count, 0)
     }

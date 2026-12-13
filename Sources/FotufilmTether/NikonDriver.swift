@@ -365,7 +365,7 @@ final class NikonDriver: TetherDriver {
             // A folder the camera made on its card for the picture is not a picture.
             guard description.format != 0x3001 else { continue }
             let picture = try session.expect(PTP.Operation.getObject, [handle], doing: "send the picture")
-            pictures.append(TetherPicture(name: description.filename, data: picture.data))
+            pictures.append(TetherPicture(name: description.filename, data: picture.data, counted: !inMemory))
             // Its memory is the camera's to use again. A picture on a card stays there.
             if inMemory { _ = try? session.send(PTP.Operation.deleteObject, [handle, 0]) }
         }

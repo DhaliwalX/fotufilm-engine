@@ -37,8 +37,16 @@ protocol HostCamera: AnyObject {
     func setMagnification(_ level: Int) throws
     func setFocusPoint(x: Double, y: Double) throws
     /// Takes a picture and answers its file, or files, each with the name the camera gave it.
-    func capture() throws -> [(name: String, data: Data)]
+    func capture() throws -> [HostCameraPicture]
     func close()
+}
+
+/// A picture a camera took: its file, the name the camera gave it, and whether that name is one
+/// the camera counts its pictures by (one kept in a camera's memory has the same name each time).
+struct HostCameraPicture {
+    var name: String
+    var data: Data
+    var counted = true
 }
 
 /// Finds and connects cameras (`HostCameras+Tether.swift`).
@@ -88,10 +96,10 @@ final class HostCameras {
         camera?.close()
     }
 
-    /// Saves a picture into `folder` under the camera's name for it, or that name with a number
-    /// when the folder has one already: a camera starts its numbers again, and nothing in the
-    /// folder is written over. Answers where it was saved.
-    static func save(_ picture: (name: String, data: Data), into folder: URL) throws -> URL {
+    /// Saves a picture into `folder` under its name, or that name with a number when the folder
+    /// has one already: a camera starts its numbers again, and nothing in the folder is written
+    /// over. Answers where it was saved.
+    static func save(_ picture: HostCameraPicture, into folder: URL) throws -> URL {
         let manager = FileManager.default
         try manager.createDirectory(at: folder, withIntermediateDirectories: true)
         // The camera's name, with nothing in it that leaves the folder.
@@ -117,6 +125,29 @@ final class HostCameras {
             }
         }
         return file
+    }
+
+    /// Names the pictures of one capture the camera did not count as frames of `folder`, after
+    /// the folder and the next number in it: "Roll 12 007.NEF", a raw and its JPEG alike. The
+    /// number follows the highest there, so a frame thrown away does not give its number to
+    /// another.
+    static func numbered(_ pictures: [HostCameraPicture], in folder: URL) -> [HostCameraPicture] {
+        guard pictures.contains(where: { !$0.counted }) else { return pictures }
+        var roll = folder.lastPathComponent
+        if roll.isEmpty || roll == "/" || roll.hasPrefix(".") { roll = "Frame" }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        let last = names.compactMap { name -> Int? in
+            let stem = (name as NSString).deletingPathExtension
+            guard stem.hasPrefix(roll + " ") else { return nil }
+            let digits = stem.dropFirst(roll.count + 1)
+            return digits.allSatisfy(\.isASCII) ? Int(digits) : nil
+        }.max() ?? 0
+        let stem = roll + " " + String(format: "%03d", last + 1)
+        return pictures.map { picture in
+            guard !picture.counted else { return picture }
+            let kind = (picture.name as NSString).pathExtension
+            return HostCameraPicture(name: kind.isEmpty ? stem : "\(stem).\(kind)", data: picture.data)
+        }
     }
 }
 
@@ -171,7 +202,7 @@ extension HostService {
                     throw HostEngine.Failure(description: "A picture needs a folder to be saved into.")
                 }
                 let directory = URL(fileURLWithPath: folder, isDirectory: true)
-                let files = try cameras.camera().capture().map {
+                let files = try HostCameras.numbered(cameras.camera().capture(), in: directory).map {
                     try HostCameras.save($0, into: directory).path
                 }
                 return try answer(["files": files])

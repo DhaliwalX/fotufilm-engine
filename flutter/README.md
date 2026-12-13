@@ -91,7 +91,8 @@ beside it. `FOTUFILM_EXPORT_DIR` saves exports there without asking. `FOTUFILM_P
 window the phone's layout, and `FOTUFILM_GALLERY_DIR` names a folder for its gallery, so both can
 be checked on a desk.
 `FOTUFILM_TETHER_SIMULATOR=1` adds a simulated camera to a scan session's cameras, with a live
-view that sharpens and blurs as its focus is driven, so the session can be checked without one.
+view that sharpens and blurs as its focus is driven and a picture to capture, so the session can
+be checked without one.
 `FOTUFILM_TETHER_ADDRESS=host[:port]` names the one place a camera on the network is looked for,
 instead of the cameras that announce themselves; the engine's tether tests have a camera that
 answers on a port of this computer (`NetworkNikon`).

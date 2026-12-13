@@ -11,6 +11,8 @@
 //   {"scanMagnify": 2}                 magnifies the live view (0 the whole picture)
 //   {"scanPoint": [0.25, 0.5]}         centres the magnifier on a point of the picture
 //   {"scanMark": true}                 counts the lens's steps from here
+//   {"scanCapture": true}              takes a picture, saves it and waits for its positive
+//   {"scanView": 0}                    shows a captured frame large (null the live view again)
 import '../model/editor.dart';
 import '../model/scan_session.dart';
 
@@ -69,6 +71,17 @@ Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function
     await settle();
   }
   if (c['scanMark'] == true) scan.markPosition();
+  if (c['scanCapture'] == true) {
+    await scan.capture();
+    final deadline = DateTime.now().add(const Duration(seconds: 60));
+    while (scan.captures.any((capture) => capture.developing) && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  }
+  if (c.containsKey('scanView')) {
+    final at = c['scanView'];
+    scan.view(at is int && at >= 0 && at < scan.captures.length ? scan.captures[at] : null);
+  }
   if (c.keys.any((key) => key.startsWith('scan'))) {
     final frame = scan.frame.value;
     log('scan available ${scan.available} open ${scan.open} folder ${scan.folder} '
@@ -78,6 +91,10 @@ Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function
         'position ${scan.position} limit ${scan.limit} step ${scan.step.name} '
         'magnification ${scan.magnification}/${scan.magnifications} '
         'point ${scan.point.x.toStringAsFixed(2)},${scan.point.y.toStringAsFixed(2)} '
-        'problem ${scan.problem}');
+        'problem ${scan.problem} '
+        'captures ${[
+      for (final capture in scan.captures)
+        '${capture.name} ${capture.developing ? 'developing' : capture.positive == null ? 'no positive: ${capture.problem}' : '${capture.positive!.width}x${capture.positive!.height}'}'
+    ]} viewing ${scan.viewing?.name}');
   }
 }

@@ -3,7 +3,9 @@
 // person chose. It starts from the library's Scan button and covers the library while it is
 // open. The camera is the engine's
 // (`cameraList`, `cameraOpen`, `cameraFrame`, `cameraFocus`, `cameraMagnify`,
-// `cameraFocusPoint`, `cameraClose`); this keeps what the view shows and what the person asked.
+// `cameraFocusPoint`, `cameraCapture`, `cameraClose`); this keeps what the view shows and what
+// the person asked. A frame that is captured is saved into the folder as the camera's own file
+// and shown as the positive the engine's negative reading makes of it, developed on Vogel.
 import 'dart:async';
 import 'dart:ui' as ui;
 
@@ -11,7 +13,11 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 
 import '../engine/engine.dart';
+import 'edit.dart';
 import 'editor.dart';
+import 'library_files.dart' show isFolder;
+import 'negative_document.dart';
+import 'renderer.dart' show decodePng;
 
 /// Where the session stands with its camera.
 enum ScanCamera {
@@ -36,6 +42,25 @@ class ScanFrame {
 
   /// The sharpest the live view has been since the mark was last cleared.
   final double? best;
+}
+
+/// A frame captured in this session: its file in the folder, and its positive once developed.
+class ScanCapture {
+  ScanCapture(this.path);
+
+  /// The camera's file, saved into the session's folder.
+  final String path;
+
+  String get name => path.substring(path.lastIndexOf('/') + 1);
+
+  /// The frame as a positive: null while it is developed, and when it could not be.
+  ui.Image? positive;
+
+  /// Whether the positive is still being developed.
+  bool developing = true;
+
+  /// Why there is no positive.
+  String? problem;
 }
 
 /// How far one press of Near or Far drives the lens, in the lens's own smallest steps.
@@ -105,6 +130,22 @@ class ScanSession extends ChangeNotifier {
 
   /// Why the camera is not showing its live view.
   String? problem;
+
+  /// Whether the connected camera takes pictures when told to.
+  bool canCapture = false;
+
+  /// Whether a picture is being taken and fetched.
+  bool get capturing => _capturing;
+  bool _capturing = false;
+
+  /// The frames captured in this session, the newest last.
+  List<ScanCapture> captures = const [];
+
+  /// The captured frame shown large in place of the live view; null for the live view.
+  ScanCapture? viewing;
+
+  /// The long edge of a captured frame's positive.
+  static const positiveEdge = 1600;
 
   /// The newest live-view picture; it changes thirty times a second, so the picture and the
   /// sharpness meter listen here rather than to the session.
@@ -201,6 +242,7 @@ class ScanSession extends ChangeNotifier {
     _search = null;
     final connected = _cameraId != null;
     _cameraId = null;
+    final shown = captures, into = folder;
     _set(() {
       open = false;
       camera = ScanCamera.searching;
@@ -208,8 +250,20 @@ class ScanSession extends ChangeNotifier {
       connection = null;
       cameras = const [];
       problem = null;
+      canCapture = false;
+      _capturing = false;
+      captures = const [];
+      viewing = null;
     });
     _showNothing();
+    if (shown.isNotEmpty && into != null) _shelve(into);
+    // The files stay in the folder; their pictures are the session's.
+    scheduleMicrotask(() {
+      for (final capture in shown) {
+        capture.positive?.dispose();
+        capture.positive = null;
+      }
+    });
     if (connected) {
       try {
         await _call('cameraClose');
@@ -284,6 +338,7 @@ class ScanSession extends ChangeNotifier {
         connection = reply.json['connection'] as String?;
         magnifications = (reply.json['magnifications'] as num?)?.toInt() ?? 0;
         movesFocusPoint = reply.json['focusPoint'] == true;
+        canCapture = reply.json['capture'] == true;
         magnification = 0;
         // Where the camera's focus area is, which is where its magnifier looks.
         point = switch (reply.json['point']) {
@@ -472,10 +527,169 @@ class ScanSession extends ChangeNotifier {
     }
   }
 
+  // ── Capture ───────────────────────────────────────────────────────────────────────────────
+
+  /// Puts the frames captured into `folder` in the library, which the session gives way to:
+  /// the library folder that holds them is read again, and a folder the library does not have
+  /// is added to it as negatives.
+  void _shelve(String into) {
+    if (!isFolder(into)) return;
+    final library = editor.library;
+    final holder = library.folders
+        .where((folder) => into == folder.path || into.startsWith('${folder.path}/'))
+        .firstOrNull;
+    if (holder == null) {
+      library.addFolder(into, negative: true);
+    } else {
+      if (holder.path == into) library.markNegative(holder.id, true);
+      unawaited(library.scan(holder));
+    }
+  }
+
+  /// Takes a picture as the camera is set and the lens stands, saves the camera's file into
+  /// the folder, and develops its positive. The live view comes back by itself.
+  Future<void> capture() async {
+    final into = folder;
+    if (!_live || !canCapture || _capturing || into == null) return;
+    final run = _run;
+    _set(() {
+      _capturing = true;
+      viewing = null;
+      problem = null;
+    });
+    try {
+      final reply = await _call('cameraCapture', {'folder': into});
+      if (run != _run) return;
+      final files = [for (final file in (reply.json['files'] as List?) ?? const []) file as String];
+      if (files.isEmpty) throw FotufilmException('The camera sent no picture.');
+      // A raw with a JPEG is one frame: the raw is the one developed.
+      final frame =
+          ScanCapture(files.firstWhere((file) => !_isJpeg(file), orElse: () => files.first));
+      _set(() => captures = [...captures, frame]);
+      unawaited(_develop(frame, run));
+    } catch (e) {
+      if (run == _run) _set(() => problem = '$e');
+    } finally {
+      if (run == _run) _set(() => _capturing = false);
+    }
+  }
+
+  static bool _isJpeg(String path) {
+    final lower = path.toLowerCase();
+    return lower.endsWith('.jpg') || lower.endsWith('.jpeg');
+  }
+
+  /// Shows a captured frame large in place of the live view, or the live view again (null).
+  void view(ScanCapture? capture) {
+    if (capture != null && !captures.contains(capture)) return;
+    if (!identical(viewing, capture)) _set(() => viewing = capture);
+  }
+
+  /// Shows the captured frame before (-1) or after (1) the one shown.
+  void browse(int by) {
+    final at = viewing == null ? -1 : captures.indexOf(viewing!);
+    if (at >= 0) view(captures[(at + by).clamp(0, captures.length - 1)]);
+  }
+
+  /// Decodes a developed positive; tests draw their own.
+  @visibleForTesting
+  Future<ui.Image> Function(Uint8List png) decodePositive = decodePng;
+
+  /// Whether this build has the Vogel renderer, which develops the positives.
+  bool get _hasVogel => editor.renderEngines.any((engine) => engine['id'] == 'vogel');
+
+  /// A negative's edit as Vogel reads one, whichever renderer the editor is on: printed for
+  /// the screen, with the balance and the separation Vogel starts a measured scan with.
+  Json _onVogel(Json edit, Json? scan) {
+    if (editor.isVogelEngine) return edit;
+    final negative = edit['negative'] as Json?;
+    if (negative == null || edit['stock'] == null) return edit;
+    final measured = readsModel(negative);
+    // A frame read by itself separates its colours as Vogel starts one; a roll's is the roll's.
+    final alone = negative['roll'] == null && negative['crosstalk'] == 1;
+    return {
+      ...edit,
+      'medium': 'screen',
+      'mediumFollowsFilm': false,
+      'negative': {
+        ...negative,
+        if (measured && alone && negative['scanLight'] != 'rgb' && measuredCamera(scan))
+          'crosstalk': 0.25,
+        if (measured) 'balanceStrength': negative['balanceStrength'] ?? defaultBalanceStrength,
+      },
+    };
+  }
+
+  /// Develops a captured frame's positive: the engine reads the file small as a negative, and
+  /// prints it as a new frame of its roll would open, without grain or halation.
+  Future<void> _develop(ScanCapture frame, int run) async {
+    final engine = editor.engine!;
+    int? handle;
+    String? why;
+    ui.Image? image;
+    try {
+      if (!_hasVogel) {
+        throw FotufilmException('This build has no Vogel renderer to develop a positive with.');
+      }
+      final read = await engine.callAside(
+          'importPath', {'path': frame.path, 'negative': true, 'proxyEdge': positiveEdge});
+      handle = (read.json['handle'] as num).toInt();
+      if (run != _run) return;
+      final scan = read.json['negative'] as Json?;
+      final start = editor.keptEdits
+          .startingEdit(read.json['identity'] as String?, editor.edit['stock'] as String?, quiet: true);
+      final edit =
+          _onVogel(editor.negatives.openingEdit(frame.path, start, scan, look: true), scan);
+      final stock = edit['stock'] as String?;
+      final request = {
+        ...renderRequest(
+          catalogue: editor.catalogue,
+          handle: handle,
+          edit: thumbnailEdit(edit, stock),
+          stock: editor.stockById(stock),
+          maxEdge: positiveEdge,
+          draft: true,
+        ),
+        'original': false,
+        'renderEngine': 'vogel',
+      };
+      // A develop the editor's own renderer cancelled for a newer one is asked for again.
+      for (var attempt = 0; attempt < 6 && image == null && run == _run; attempt++) {
+        try {
+          final bytes = (await engine.call('render', request)).bytes('preview');
+          if (bytes == null) throw FotufilmException('The engine developed no picture.');
+          image = await decodePositive(bytes);
+        } on FotufilmCancelled {
+          await Future<void>.delayed(const Duration(milliseconds: 120));
+        }
+      }
+      if (image == null && run == _run) why = 'The positive could not be developed just now.';
+    } catch (e) {
+      why = '$e';
+    } finally {
+      if (handle != null) {
+        unawaited(
+            engine.call('release', {'handle': handle}).catchError((_) => EngineReply(null, null)));
+      }
+    }
+    if (run != _run) {
+      image?.dispose();
+      return;
+    }
+    frame
+      ..positive = image
+      ..problem = image == null ? why : null
+      ..developing = false;
+    notifyListeners();
+  }
+
   @override
   void dispose() {
     _run++;
     _search?.cancel();
+    for (final capture in captures) {
+      capture.positive?.dispose();
+    }
     frame.value?.image.dispose();
     frame.dispose();
     super.dispose();

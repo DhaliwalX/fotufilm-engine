@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
@@ -11,16 +12,36 @@ import 'package:fotufilm_flutter/model/catalogue.dart';
 import 'package:fotufilm_flutter/model/editor.dart';
 import 'package:fotufilm_flutter/model/scan_session.dart';
 import 'package:fotufilm_flutter/ui/kit/icons.dart' show IconLibrary;
+import 'package:fotufilm_flutter/ui/kit/kit.dart' show PillButton;
 import 'package:fotufilm_flutter/ui/theme/theme.dart';
 import 'package:fotufilm_flutter/ui/workspace/scan/scan_session_view.dart';
 import 'package:fotufilm_flutter/ui/workspace/toolbar.dart';
 
 /// An engine with cameras on its USB ports, or on the network when the test puts one there. A
-/// connected camera shows a picture each time the test says so ([show]), and moves its lens as
-/// it is told.
+/// connected camera shows a picture each time the test says so ([show]), moves its lens as it
+/// is told, and takes a picture when asked, which the engine reads and develops like any scan.
 class _Engine implements EngineConnection, CameraCalls {
-  _Engine({this.tethers = true});
+  _Engine({this.tethers = true, this.vogel = true});
   final bool tethers;
+
+  /// Whether this build has the Vogel renderer.
+  final bool vogel;
+
+  /// Whether the camera takes pictures when told to, and the files one picture makes.
+  bool takesPictures = true;
+  List<String> shot = ['DSC_0042.NEF'];
+
+  /// Holds each capture, and each develop, until the test lets it finish.
+  Completer<void>? captureGate, developGate;
+
+  /// Why the next develops fail, and how many are first cancelled for another render.
+  String? developProblem;
+  int cancels = 0;
+
+  /// What the engine was asked outside the camera: `importPath`, `render` and `release`.
+  final asked = <(String, Map<String, dynamic>)>[];
+  Iterable<Map<String, dynamic>> askedFor(String method) =>
+      asked.where((call) => call.$1 == method).map((call) => call.$2);
 
   List<Map<String, String>> cameras = [
     {'id': 'usb:1', 'name': 'Nikon Z6III'},
@@ -81,7 +102,13 @@ class _Engine implements EngineConnection, CameraCalls {
           'connection': camera['connection'] ?? 'usb',
           'magnifications': 2,
           'focusPoint': true,
+          'capture': takesPictures,
           'point': ?point,
+        }, null);
+      case 'cameraCapture':
+        await captureGate?.future;
+        return EngineReply(<String, dynamic>{
+          'files': [for (final name in shot) '${params['folder']}/$name'],
         }, null);
       case 'cameraFrame':
         if (!view) offLane++;
@@ -106,8 +133,30 @@ class _Engine implements EngineConnection, CameraCalls {
 
   @override
   Future<EngineReply> call(String method,
-          [Map<String, dynamic> params = const {}, Uint8List? payload]) async =>
-      EngineReply(<String, dynamic>{}, null);
+      [Map<String, dynamic> params = const {}, Uint8List? payload]) async {
+    if (const ['importPath', 'render', 'release'].contains(method)) asked.add((method, params));
+    switch (method) {
+      case 'importPath':
+        return EngineReply(<String, dynamic>{
+          'handle': 7,
+          'identity': 'frame-${askedFor('importPath').length}',
+          'negative': <String, dynamic>{'reading': 2},
+        }, null);
+      case 'render':
+        await developGate?.future;
+        if (cancels > 0) {
+          cancels--;
+          throw const FotufilmCancelled();
+        }
+        if (developProblem != null) throw FotufilmException(developProblem!);
+        return EngineReply(<String, dynamic>{
+          'payloads': {
+            'preview': [0, 4]
+          }
+        }, Uint8List.fromList([0x89, 0x50, 0x4E, 0x47]));
+    }
+    return EngineReply(<String, dynamic>{}, null);
+  }
   @override
   Future<EngineReply> callWithProgress(String method, Map<String, dynamic> params,
           void Function(Map<String, dynamic> progress) onProgress) =>
@@ -126,7 +175,13 @@ class _Engine implements EngineConnection, CameraCalls {
   @override
   bool get exportsInBackground => false;
   @override
-  Map<String, dynamic> get capabilities => {'cameraScan': tethers};
+  Map<String, dynamic> get capabilities => {
+        'cameraScan': tethers,
+        'renderEngines': [
+          {'id': 'halide'},
+          if (vogel) {'id': 'vogel'},
+        ],
+      };
   @override
   int? get address => null;
   @override
@@ -147,6 +202,18 @@ Future<ui.Image> _picture(Uint8List jpeg) async {
   }
 }
 
+/// A positive the shape of a frame, without a decoder.
+Future<ui.Image> _positive(Uint8List png) async {
+  final recorder = ui.PictureRecorder();
+  Canvas(recorder).drawPaint(Paint()..color = const Color(0xFFC08040));
+  final picture = recorder.endRecording();
+  try {
+    return picture.toImageSync(6, 4);
+  } finally {
+    picture.dispose();
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Catalogue catalogue;
@@ -162,7 +229,9 @@ void main() {
     engine = on ?? _Engine();
     editor = EditorModel(catalogue, settings: AppSettings.memory())..engine = engine;
     editor.library.setOpen(true);
-    return editor.scan..decode = _picture;
+    return editor.scan
+      ..decode = _picture
+      ..decodePositive = _positive;
   }
 
   /// Lets the calls in flight be answered.
@@ -470,6 +539,197 @@ void main() {
     });
   });
 
+  group('A captured frame', () {
+    test('is saved into the folder and shown as a positive developed on Vogel', () async {
+      final scan = await live();
+      expect(scan.canCapture, isTrue);
+      engine.shot = ['DSC_0042.JPG', 'DSC_0042.NEF'];
+
+      await scan.capture();
+      expect(engine.calls.last, 'cameraCapture(/rolls)');
+      expect(scan.capturing, isFalse);
+      final frame = scan.captures.single;
+      expect((frame.path, frame.name), ('/rolls/DSC_0042.NEF', 'DSC_0042.NEF'),
+          reason: 'a raw with a JPEG is one frame, and the raw is developed');
+      expect(frame.developing, isTrue);
+
+      await settle();
+      expect((frame.developing, frame.problem), (false, null));
+      expect((frame.positive!.width, frame.positive!.height), (6, 4));
+      final read = engine.askedFor('importPath').single;
+      expect((read['path'], read['negative'], read['proxyEdge']),
+          ('/rolls/DSC_0042.NEF', true, ScanSession.positiveEdge));
+      final render = engine.askedFor('render').single;
+      expect((render['renderEngine'], render['original'], render['handle']), ('vogel', false, 7));
+      expect((render['edit'] as Map)['negative'], isNotNull, reason: 'it is read as a negative');
+      expect(engine.askedFor('release').single['handle'], 7, reason: 'the engine lets the read go');
+      expect(scan.camera, ScanCamera.live);
+      expect(scan.viewing, isNull, reason: 'the live view stays until the frame is asked for');
+      await scan.close();
+    });
+
+    test('is not asked of a camera that takes no pictures from a computer', () async {
+      final scan = session();
+      engine.takesPictures = false;
+      scan.begin('/rolls');
+      await settle();
+      expect((scan.camera, scan.canCapture), (ScanCamera.live, false));
+      await scan.capture();
+      expect(engine.count('cameraCapture'), 0);
+      await scan.close();
+    });
+
+    test('is taken one at a time', () async {
+      final scan = await live();
+      engine.captureGate = Completer<void>();
+      final first = scan.capture();
+      await settle();
+      expect(scan.capturing, isTrue);
+      await scan.capture();
+      expect(engine.count('cameraCapture'), 1, reason: 'a second press waits for the first');
+      engine.captureGate!.complete();
+      await first;
+      expect((scan.capturing, scan.captures.length), (false, 1));
+      await scan.close();
+    });
+
+    test('the camera refuses is reported, and the live view goes on', () async {
+      final scan = await live();
+      engine.nextProblem = 'The camera is busy. Try again in a moment.';
+      await scan.capture();
+      expect(scan.problem, 'The camera is busy. Try again in a moment.');
+      expect((scan.captures.length, scan.capturing, scan.camera), (0, false, ScanCamera.live));
+      expect(engine.askedFor('importPath'), isEmpty);
+      scan.dismissProblem();
+      await scan.capture();
+      expect((scan.problem, scan.captures.length), (null, 1));
+      await scan.close();
+    });
+
+    test('that cannot be developed is still saved, and says why', () async {
+      final scan = await live();
+      engine.developProblem = 'This file is not a picture the engine reads.';
+      await scan.capture();
+      await settle();
+      final frame = scan.captures.single;
+      expect((frame.developing, frame.positive), (false, null));
+      expect(frame.problem, 'This file is not a picture the engine reads.');
+      expect(scan.problem, isNull, reason: 'the capture itself went well');
+      expect(engine.askedFor('release'), hasLength(1));
+      await scan.close();
+    });
+
+    test('has no positive where the build has no Vogel renderer', () async {
+      final scan = session(on: _Engine(vogel: false))..begin('/rolls');
+      await settle();
+      await scan.capture();
+      await settle();
+      final frame = scan.captures.single;
+      expect(frame.positive, isNull);
+      expect(frame.problem, contains('Vogel'));
+      expect(engine.askedFor('render'), isEmpty, reason: 'nothing is developed on another renderer');
+      await scan.close();
+    });
+
+    testWidgets('is developed again when its render was cancelled for another', (tester) async {
+      final scan = session()..begin('/rolls');
+      await tester.pump();
+      await tester.pump();
+      expect(scan.camera, ScanCamera.live);
+      engine.cancels = 2;
+      await scan.capture();
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 150));
+      }
+      expect(engine.askedFor('render'), hasLength(3));
+      expect(scan.captures.single.positive, isNotNull);
+      await scan.close();
+      await tester.pump();
+    });
+
+    test('is shown large on request, and the frames are gone through in order', () async {
+      final scan = await live();
+      await scan.capture();
+      engine.shot = ['DSC_0043.NEF'];
+      await scan.capture();
+      await settle();
+      expect([for (final frame in scan.captures) frame.name], ['DSC_0042.NEF', 'DSC_0043.NEF']);
+
+      scan.view(scan.captures.last);
+      expect(scan.viewing!.name, 'DSC_0043.NEF');
+      scan.browse(-1);
+      expect(scan.viewing!.name, 'DSC_0042.NEF');
+      scan.browse(-1);
+      expect(scan.viewing!.name, 'DSC_0042.NEF', reason: 'the first frame has none before it');
+      scan.browse(5);
+      expect(scan.viewing!.name, 'DSC_0043.NEF');
+
+      // The next capture is taken on the live view.
+      engine.shot = ['DSC_0044.NEF'];
+      await scan.capture();
+      expect((scan.viewing, scan.captures.length), (null, 3));
+      await scan.close();
+    });
+
+    test('is in the library when the session ends, its folder added as negatives', () async {
+      final folder = Directory.systemTemp.createTempSync('scan-session-test').resolveSymbolicLinksSync();
+      addTearDown(() => Directory(folder).deleteSync(recursive: true));
+      Future<void> read() async {
+        while (editor.library.folders.any((f) => f.status == 'scanning')) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+      }
+
+      // A session that captured nothing leaves the library as it was.
+      final scan = session()..begin(folder);
+      await settle();
+      await scan.close();
+      expect(editor.library.folders, isEmpty);
+
+      scan.begin(folder);
+      await settle();
+      await scan.capture();
+      await settle();
+      File('$folder/DSC_0042.NEF').writeAsBytesSync([0]);
+      await scan.close();
+      await read();
+      final added = editor.library.folders.single;
+      expect((added.path, added.negative), (folder, true));
+      expect([for (final photo in added.photos) photo.path], ['DSC_0042.NEF']);
+
+      // Scanned into again, the folder is read again and not added twice.
+      scan.begin(folder);
+      await settle();
+      await scan.capture();
+      await settle();
+      File('$folder/DSC_0043.NEF').writeAsBytesSync([0]);
+      await scan.close();
+      await read();
+      expect(editor.library.folders, hasLength(1));
+      expect(editor.library.folders.single.photos, hasLength(2));
+    });
+
+    test('still developing when the session ends is let go', () async {
+      final scan = await live();
+      engine.developGate = Completer<void>();
+      await scan.capture();
+      await settle();
+      final frame = scan.captures.single;
+      await scan.close();
+      expect((scan.captures.length, scan.viewing, scan.canCapture), (0, null, false));
+      engine.developGate!.complete();
+      await settle();
+      expect(frame.positive, isNull, reason: 'a positive nothing shows is not kept');
+      expect(engine.askedFor('release'), hasLength(1));
+
+      // Another session starts without the frames of the last.
+      scan.begin('/rolls');
+      await settle();
+      expect((scan.camera, scan.captures.length), (ScanCamera.live, 0));
+      await scan.close();
+    });
+  });
+
   group('a camera on the network', () {
     const wireless = {'id': 'net:10.0.0.7:15740', 'name': 'Nikon Z6III', 'connection': 'network'};
 
@@ -680,6 +940,123 @@ void main() {
       await tester.pump();
       expect(scan.open, isFalse);
       expect(find.text('Done'), findsNothing);
+    });
+
+    testWidgets('Capture saves the frame and shows its positive, small and then large',
+        (tester) async {
+      await window(tester);
+      final scan = session();
+      await tester.pumpWidget(host(ScanSessionView(editor: editor)));
+      engine.cameras = [];
+      scan.begin('/rolls');
+      await tester.pump();
+      RenderBox box(Finder finder) => tester.renderObject<RenderBox>(finder);
+      bool pressable(Finder finder) =>
+          tester.widget<PillButton>(finder).onPressed != null;
+      expect(pressable(find.byKey(captureButtonKey)), isFalse, reason: 'no camera, no capture');
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+      expect(engine.count('cameraCapture'), 0);
+
+      engine.cameras = [
+        {'id': 'usb:1', 'name': 'Nikon Z6III'},
+      ];
+      await tester.pump(ScanSession.searchEvery);
+      await tester.pump();
+      engine.show(4);
+      await tester.pump();
+      await tester.pump();
+      expect(pressable(find.byKey(captureButtonKey)), isTrue);
+      expect(find.byKey(capturedFrameKey), findsNothing);
+
+      // The button, while the camera works.
+      engine.captureGate = Completer<void>();
+      await tester.tap(find.byKey(captureButtonKey));
+      await tester.pump();
+      expect(find.text('Capturing…'), findsOneWidget);
+      expect(pressable(find.byKey(captureButtonKey)), isFalse);
+      engine.developGate = Completer<void>();
+      engine.captureGate!.complete();
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Capture'), findsOneWidget);
+      expect(find.text('DSC_0042.NEF'), findsOneWidget);
+      expect(find.text('Developing the positive…'), findsOneWidget);
+      engine.developGate!.complete();
+      engine.developGate = null;
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('1 frame captured'), findsOneWidget);
+      expect(box(find.byKey(capturedFrameKey)).size.aspectRatio, closeTo(6 / 4, .01));
+
+      // Space captures too, once for a key held down.
+      engine.shot = ['DSC_0043.NEF'];
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.space);
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.space);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(engine.count('cameraCapture'), 2);
+      expect(find.text('2 frames captured'), findsOneWidget);
+      expect(find.text('DSC_0043.NEF'), findsOneWidget);
+
+      // The newest frame large, in place of the live view; the arrows go through the frames
+      // and leave the lens alone.
+      final drives = engine.count('cameraFocus');
+      await tester.tap(find.byKey(capturedFrameKey));
+      await tester.pump();
+      expect(find.text('DSC_0043.NEF · 2 of 2'), findsOneWidget);
+      expect(find.byKey(liveViewButtonKey), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await tester.pump();
+      expect(find.text('DSC_0042.NEF · 1 of 2'), findsOneWidget);
+      expect(engine.count('cameraFocus'), drives);
+      expect(find.text('Nikon Z6III'), findsOneWidget, reason: 'the camera stays connected');
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(find.byKey(liveViewButtonKey), findsNothing);
+      await tester.tap(find.byKey(capturedFrameKey));
+      await tester.pump();
+      await tester.tap(find.byKey(liveViewButtonKey));
+      await tester.pump();
+      expect(scan.viewing, isNull);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(engine.count('cameraFocus'), drives + 1, reason: 'the arrows are the lens\'s again');
+
+      // A frame without a positive says so, in the panel and large.
+      engine.developProblem = 'This file is not a picture the engine reads.';
+      engine.shot = ['DSC_0044.NEF'];
+      await tester.tap(find.byKey(captureButtonKey));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Saved. This file is not a picture the engine reads.'), findsOneWidget);
+      await tester.tap(find.byKey(capturedFrameKey));
+      await tester.pump();
+      expect(find.text('No positive for this frame'), findsOneWidget);
+      expect(find.textContaining('The file is saved in the folder.'), findsOneWidget);
+
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.text('Done'));
+      await tester.pump();
+      expect(scan.open, isFalse);
+    });
+
+    testWidgets('a camera that takes no pictures from a computer says so', (tester) async {
+      await window(tester);
+      final scan = session();
+      engine.takesPictures = false;
+      await tester.pumpWidget(host(ScanSessionView(editor: editor)));
+      scan.begin('/rolls');
+      await tester.pump();
+      await tester.pump();
+      expect(scan.camera, ScanCamera.live);
+      expect(find.text('This camera does not take pictures from a computer.'), findsOneWidget);
+      expect(tester.widget<PillButton>(find.byKey(captureButtonKey)).onPressed, isNull);
+      await scan.close();
     });
 
     testWidgets('a camera that is not ready says why and offers Try Again', (tester) async {

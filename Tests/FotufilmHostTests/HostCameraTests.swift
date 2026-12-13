@@ -38,9 +38,17 @@ final class HostCameraTests: XCTestCase {
 
         func setMagnification(_ level: Int) throws { self.level = level }
         func setFocusPoint(x: Double, y: Double) throws { point = (x, y) }
-        func capture() throws -> [(name: String, data: Data)] {
+        /// Whether the camera keeps its pictures in its memory, where each has the same name.
+        var keepsInMemory = false
+
+        func capture() throws -> [HostCameraPicture] {
             taken += 1
-            return [("DSC_0042.NEF", Data([UInt8(taken)])), ("../DSC_0042.JPG", Data([9]))]
+            guard !keepsInMemory else {
+                return [HostCameraPicture(name: "DSC_0000.NEF", data: Data([UInt8(taken)]), counted: false),
+                        HostCameraPicture(name: "DSC_0000.JPG", data: Data([9]), counted: false)]
+            }
+            return [HostCameraPicture(name: "DSC_0042.NEF", data: Data([UInt8(taken)])),
+                    HostCameraPicture(name: "../DSC_0042.JPG", data: Data([9]))]
         }
 
         func close() { closed = true }
@@ -138,6 +146,33 @@ final class HostCameraTests: XCTestCase {
                        ["DSC_0042 2.NEF", "DSC_0042 2.JPG"])
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: first[0])), Data([1]))
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: second[0])), Data([2]))
+    }
+
+    func testPictureTheCameraDidNotCountIsNumberedAsAFrameOfTheFolder() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fotufilm-capture-\(UUID().uuidString)/Roll 12")
+        defer { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
+        _ = try call("cameraOpen", ["id": "usb:1"])
+        tether.made[0].keepsInMemory = true
+        func names() throws -> [String] {
+            try XCTUnwrap(call("cameraCapture", ["folder": folder.path]).json["files"] as? [String])
+                .map { URL(fileURLWithPath: $0).lastPathComponent }
+        }
+        // A raw and its JPEG are one frame, and share its number.
+        XCTAssertEqual(try names(), ["Roll 12 001.NEF", "Roll 12 001.JPG"])
+        XCTAssertEqual(try names(), ["Roll 12 002.NEF", "Roll 12 002.JPG"])
+        XCTAssertEqual(try names(), ["Roll 12 003.NEF", "Roll 12 003.JPG"])
+        // A frame thrown away does not give its number to the next, and other files do not count.
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("Roll 12 002.NEF"))
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("Roll 12 003.NEF"))
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("Roll 12 003.JPG"))
+        try Data().write(to: folder.appendingPathComponent("Roll 12 notes.txt"))
+        try Data().write(to: folder.appendingPathComponent("Roll 120 044.NEF"))
+        XCTAssertEqual(try names(), ["Roll 12 003.NEF", "Roll 12 003.JPG"])
+        // The session's folder changed: the numbers are that folder's.
+        let other = folder.deletingLastPathComponent().appendingPathComponent("Roll 13")
+        let files = try XCTUnwrap(call("cameraCapture", ["folder": other.path]).json["files"] as? [String])
+        XCTAssertEqual(files.map { URL(fileURLWithPath: $0).lastPathComponent }, ["Roll 13 001.NEF", "Roll 13 001.JPG"])
     }
 
     func testFrameCarriesItsPictureOnceThereIsANewOne() throws {
