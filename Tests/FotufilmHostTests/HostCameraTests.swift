@@ -41,8 +41,21 @@ final class HostCameraTests: XCTestCase {
         /// Whether the camera keeps its pictures in its memory, where each has the same name.
         var keepsInMemory = false
 
-        func capture() throws -> [HostCameraPicture] {
+        /// The frames of a series the camera takes at one release, sent one after another.
+        var series: [Data] = []
+        var asked: [Int] = []
+
+        func capture(more: (([HostCameraPicture]) -> Bool)?) throws -> [HostCameraPicture] {
             taken += 1
+            if !series.isEmpty {
+                var sent: [HostCameraPicture] = []
+                for frame in series {
+                    sent.append(HostCameraPicture(name: "DSC_0000.NEF", data: frame, counted: false))
+                    asked.append(sent.count)
+                    guard more?(sent) == true else { break }
+                }
+                return sent
+            }
             guard !keepsInMemory else {
                 return [HostCameraPicture(name: "DSC_0000.NEF", data: Data([UInt8(taken)]), counted: false),
                         HostCameraPicture(name: "DSC_0000.JPG", data: Data([9]), counted: false)]
@@ -173,6 +186,81 @@ final class HostCameraTests: XCTestCase {
         let other = folder.deletingLastPathComponent().appendingPathComponent("Roll 13")
         let files = try XCTUnwrap(call("cameraCapture", ["folder": other.path]).json["files"] as? [String])
         XCTAssertEqual(files.map { URL(fileURLWithPath: $0).lastPathComponent }, ["Roll 13 001.NEF", "Roll 13 001.JPG"])
+    }
+
+    /// The frames a camera set to shift its sensor takes at one release.
+    private func seriesFrames(_ count: Int = 4, id: UInt32 = 41) -> [Data] {
+        (1...count).map { number in
+            var file = NikonRawFile(width: 16, height: 12)
+            file.samples = (0..<16 * 12).map { UInt16(1100 + $0 * 7 + number) }
+            file.shift = .init(series: id, frame: number)
+            return file.data
+        }
+    }
+
+    func testPixelShiftSeriesIsWaitedForAndMergedIntoOneFrameOfTheRoll() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fotufilm-capture-\(UUID().uuidString)/Roll 12")
+        defer { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
+        let merge = HostCameras.mergeSeries
+        defer { HostCameras.mergeSeries = merge }
+        var merged: [[String]] = []
+        HostCameras.mergeSeries = { frames, picture in
+            merged.append(frames.map(\.lastPathComponent))
+            try Data("merged".utf8).write(to: picture)
+        }
+        _ = try call("cameraOpen", ["id": "usb:1"])
+        let camera = tether.made[0]
+        camera.series = seriesFrames()
+
+        let reply = try call("cameraCapture", ["folder": folder.path]).json
+        // The camera was asked for the rest of the series as each frame came.
+        XCTAssertEqual(camera.asked, [1, 2, 3, 4])
+        // The session is shown one picture: the merged one, a frame of the roll.
+        XCTAssertEqual((reply["files"] as? [String])?.map { URL(fileURLWithPath: $0).lastPathComponent },
+                       ["Roll 12 001.tif"])
+        let frames = try XCTUnwrap((reply["pixelShift"] as? [String: Any])?["frames"] as? [String])
+        XCTAssertEqual(frames.map { URL(fileURLWithPath: $0).lastPathComponent },
+                       ["Roll 12 001-1.NEF", "Roll 12 001-2.NEF", "Roll 12 001-3.NEF", "Roll 12 001-4.NEF"])
+        XCTAssertTrue(frames.allSatisfy {
+            URL(fileURLWithPath: $0).deletingLastPathComponent().path
+                == folder.appendingPathComponent("Pixel Shift Frames").path
+        })
+        // The frames are kept as the camera made them.
+        XCTAssertEqual(try frames.map { try Data(contentsOf: URL(fileURLWithPath: $0)) }, camera.series)
+        XCTAssertEqual(merged, [["Roll 12 001-1.NEF", "Roll 12 001-2.NEF", "Roll 12 001-3.NEF",
+                                 "Roll 12 001-4.NEF"]])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted(),
+                       ["Pixel Shift Frames", "Roll 12 001.tif"])
+
+        // The next series is the roll's next frame, and a picture after it the one after.
+        camera.series = seriesFrames(id: 42)
+        let next = try call("cameraCapture", ["folder": folder.path]).json
+        XCTAssertEqual((next["files"] as? [String])?.map { URL(fileURLWithPath: $0).lastPathComponent },
+                       ["Roll 12 002.tif"])
+        camera.series = []
+        camera.keepsInMemory = true
+        let plain = try call("cameraCapture", ["folder": folder.path]).json
+        XCTAssertEqual((plain["files"] as? [String])?.map { URL(fileURLWithPath: $0).lastPathComponent },
+                       ["Roll 12 003.NEF", "Roll 12 003.JPG"])
+        XCTAssertNil(plain["pixelShift"])
+    }
+
+    func testSeriesThatCannotBeMergedKeepsItsFramesAndSaysWhere() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fotufilm-capture-\(UUID().uuidString)/Roll 3")
+        defer { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
+        _ = try call("cameraOpen", ["id": "usb:1"])
+        // A series the camera stopped sending after three frames.
+        tether.made[0].series = seriesFrames(3)
+        XCTAssertThrowsError(try call("cameraCapture", ["folder": folder.path])) { error in
+            XCTAssertTrue("\(error)".contains("3 of its 4 frames"), "\(error)")
+            XCTAssertTrue("\(error)".contains("Pixel Shift Frames"), "\(error)")
+        }
+        let kept = folder.appendingPathComponent("Pixel Shift Frames")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: kept.path).sorted(),
+                       ["Roll 3 001-1.NEF", "Roll 3 001-2.NEF", "Roll 3 001-3.NEF"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["Pixel Shift Frames"])
     }
 
     func testFrameCarriesItsPictureOnceThereIsANewOne() throws {

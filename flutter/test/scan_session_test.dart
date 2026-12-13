@@ -31,6 +31,10 @@ class _Engine implements EngineConnection, CameraCalls {
   bool takesPictures = true;
   List<String> shot = ['DSC_0042.NEF'];
 
+  /// How many frames of a pixel shift series the camera took at the release, which come back
+  /// merged into the one picture [shot] names; 0 for a picture taken as one.
+  int merged = 0;
+
   /// Holds each capture, and each develop, until the test lets it finish.
   Completer<void>? captureGate, developGate;
 
@@ -109,6 +113,13 @@ class _Engine implements EngineConnection, CameraCalls {
         await captureGate?.future;
         return EngineReply(<String, dynamic>{
           'files': [for (final name in shot) '${params['folder']}/$name'],
+          if (merged > 0)
+            'pixelShift': {
+              'frames': [
+                for (var frame = 1; frame <= merged; frame++)
+                  '${params['folder']}/Pixel Shift Frames/frame-$frame.NEF',
+              ],
+            },
         }, null);
       case 'cameraFrame':
         if (!view) offLane++;
@@ -568,6 +579,33 @@ void main() {
       await scan.close();
     });
 
+    test('of a pixel shift series is the one picture merged from it', () async {
+      final scan = session();
+      scan.begin('/rolls/Roll 12');
+      await settle();
+      engine.show(4);
+      await settle();
+      engine.shot = ['Roll 12 001.tif'];
+      engine.merged = 4;
+
+      await scan.capture();
+      final frame = scan.captures.single;
+      expect((frame.name, frame.merged), ('Roll 12 001.tif', 4));
+      await settle();
+      // The merged picture is read and developed as any frame of a negative is.
+      final read = engine.askedFor('importPath').single;
+      expect((read['path'], read['negative']), ('/rolls/Roll 12/Roll 12 001.tif', true));
+      expect((frame.developing, frame.problem, frame.positive != null), (false, null, true));
+
+      // A picture taken as one after it says so.
+      engine.shot = ['Roll 12 002.NEF'];
+      engine.merged = 0;
+      await scan.capture();
+      expect(scan.captures.map((capture) => capture.merged), [4, 0]);
+      await settle();
+      await scan.close();
+    });
+
     test('is not asked of a camera that takes no pictures from a computer', () async {
       final scan = session();
       engine.takesPictures = false;
@@ -1022,6 +1060,8 @@ void main() {
       await tester.pump();
       expect(pressable(find.byKey(captureButtonKey)), isTrue);
       expect(find.byKey(frameStripKey), findsNothing, reason: 'no frames, no strip');
+      expect(tester.widget<Text>(find.byKey(pixelShiftNoteKey)).data,
+          'A pixel shift series is merged into one picture.');
       final liveAlone = tester.getRect(find.byType(RawImage)).height;
 
       // The button, while the camera works.
@@ -1042,6 +1082,7 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(find.text('1 frame captured'), findsOneWidget);
+      expect(find.textContaining('Merged from'), findsNothing);
 
       // The strip is along the bottom, the window wide, and the live view gives it room.
       final strip = tester.getRect(find.byKey(frameStripKey));
@@ -1065,6 +1106,18 @@ void main() {
       expect(tester.getRect(frame('DSC_0043.NEF')).left,
           greaterThan(tester.getRect(frame('DSC_0042.NEF')).right),
           reason: 'the newest frame is at the right');
+
+      // A pixel shift series is one frame of the strip: the picture merged from it.
+      engine.shot = ['rolls 003.tif'];
+      engine.merged = 4;
+      await tester.tap(find.byKey(captureButtonKey));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Merged from 4 pixel shift frames'), findsOneWidget);
+      expect(find.text('3 frames captured'), findsOneWidget);
+      expect(frame('rolls 003.tif'), findsOneWidget);
+      engine.merged = 0;
 
       // Dragging the strip's edge up makes the frames larger; the height is kept, and a
       // double click puts it back.

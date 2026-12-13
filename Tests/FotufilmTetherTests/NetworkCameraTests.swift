@@ -139,7 +139,7 @@ final class NetworkCameraTests: XCTestCase {
         let driver = NikonDriver(session: session, info: try session.start())
         try driver.start()
         session.timeout = 0.4
-        let pictures = try driver.capture()
+        let pictures = try driver.capture(more: nil)
         XCTAssertEqual(pictures, [TetherPicture(name: "DSC_0001.NEF", data: nikon.body.files[0].data, counted: false)])
         session.close()
     }

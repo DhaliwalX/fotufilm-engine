@@ -38,6 +38,12 @@ final class ScriptedNikon: PTPTransport {
     /// or a raw and a JPEG.
     var takesPictures = true
     var files: [(name: String, data: Data)] = [("DSC_0042.NEF", Data(repeating: 0x4E, count: 3000))]
+    /// A body set to take a series at each release, a pixel shift series: its frames, which it
+    /// holds in its memory one at a time, the next once the last was let go. `completesFrames`
+    /// is a body that says the capture is complete after each frame rather than after the last.
+    var series: [(name: String, data: Data)] = []
+    var completesFrames = false
+    private var coming: [(name: String, data: Data)] = []
     /// Times the body says it is busy before it takes the picture.
     var busyBeforeCapture = 0
     /// A body that records to its card whatever it is asked.
@@ -176,6 +182,14 @@ final class ScriptedNikon: PTPTransport {
             framesSent += 1
             return PTPAnswer(code: PTP.Response.ok, data: header() + Self.picture)
         case NikonDriver.Operation.getEvent where takesPictures:
+            if !coming.isEmpty, held[NikonDriver.pictureInMemory] == nil {
+                let frame = coming.removeFirst()
+                held[NikonDriver.pictureInMemory] = (frame.name, frame.data, 0)
+                events.append((NikonDriver.Event.objectAddedInSdram, 0))
+                if coming.isEmpty || completesFrames {
+                    events.append((NikonDriver.Event.captureCompleteRecInSdram, 0))
+                }
+            }
             var writer = PTP.Writer()
             writer.u16(UInt16(events.count))
             for (code, parameter) in events {
@@ -194,6 +208,10 @@ final class ScriptedNikon: PTPTransport {
             // The body ends its live view to take the picture.
             liveView = false
             guard !silentAfterCapture else { return ok }
+            guard series.isEmpty else {
+                coming = series
+                return ok
+            }
             for (index, file) in files.enumerated() {
                 let handle: UInt32 = recordsToCard ? 0x0001_0000 + UInt32(taken * 10 + index)
                     : (files.count == 1 ? 0 : 0xFFFF_0001 + UInt32(index))

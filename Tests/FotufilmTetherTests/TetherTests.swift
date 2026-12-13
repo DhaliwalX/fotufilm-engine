@@ -269,7 +269,7 @@ final class NikonDriverTests: XCTestCase {
         let (_, driver) = try open(camera)
         try driver.start()
         XCTAssertTrue(driver.captures)
-        let pictures = try driver.capture()
+        let pictures = try driver.capture(more: nil)
         // A picture kept in the camera's memory has a name the camera does not count by.
         XCTAssertEqual(pictures, [TetherPicture(name: "DSC_0042.NEF", data: camera.files[0].data, counted: false)])
         // No autofocus, and into the camera's memory rather than onto its card.
@@ -289,8 +289,56 @@ final class NikonDriverTests: XCTestCase {
         camera.files = [("DSC_0007.NEF", Data([1, 2, 3])), ("DSC_0007.JPG", Data([4, 5]))]
         let (_, driver) = try open(camera)
         try driver.start()
-        XCTAssertEqual(try driver.capture().map(\.name), ["DSC_0007.NEF", "DSC_0007.JPG"])
+        XCTAssertEqual(try driver.capture(more: nil).map(\.name), ["DSC_0007.NEF", "DSC_0007.JPG"])
         XCTAssertEqual(camera.released.count, 2)
+    }
+
+    func testSeriesIsWaitedForFrameByFrameWhileMoreAreToCome() throws {
+        for completesFrames in [false, true] {
+            let camera = ScriptedNikon()
+            camera.series = (1...4).map { ("DSC_0000.NEF", Data([UInt8($0), 7, 7])) }
+            camera.completesFrames = completesFrames
+            let (_, driver) = try open(camera)
+            try driver.start()
+            var asked: [Int] = []
+            let pictures = try driver.capture { pictures in
+                asked.append(pictures.count)
+                return pictures.count < 4
+            }
+            XCTAssertEqual(pictures.map(\.data), camera.series.map(\.data), "\(completesFrames)")
+            XCTAssertTrue(pictures.allSatisfy { !$0.counted })
+            // Each frame was let go before the next was asked for: the camera holds one.
+            XCTAssertEqual(camera.released, Array(repeating: NikonDriver.pictureInMemory, count: 4))
+            XCTAssertEqual(camera.taken, 1, "one release takes the series")
+            XCTAssertEqual(asked.last, 4)
+            XCTAssertEqual(asked, asked.sorted(), "asked once of each number of pictures")
+        }
+    }
+
+    func testSeriesNobodyWaitsForIsNotLeftInTheCamerasMemory() throws {
+        let camera = ScriptedNikon()
+        camera.series = (1...4).map { ("DSC_0000.NEF", Data([UInt8($0)])) }
+        camera.completesFrames = true
+        let (_, driver) = try open(camera)
+        try driver.start()
+        // Without a say on what is to come, a capture is its first picture.
+        XCTAssertEqual(try driver.capture(more: nil).map(\.data), [Data([1])])
+        // The frame that came meanwhile is let go when the next picture is taken.
+        camera.series = [("DSC_0000.NEF", Data([9]))]
+        let next = try driver.capture(more: nil)
+        XCTAssertEqual(next.map(\.data), [Data([9])])
+    }
+
+    func testSeriesThatStopsComingIsNotWaitedForForever() throws {
+        let camera = ScriptedNikon()
+        camera.series = (1...2).map { ("DSC_0000.NEF", Data([UInt8($0)])) }
+        let (_, driver) = try open(camera)
+        try driver.start()
+        driver.seriesWait = 0.3
+        let began = Date()
+        let pictures = try driver.capture { _ in true }
+        XCTAssertEqual(pictures.count, 2)
+        XCTAssertLessThan(Date().timeIntervalSince(began), 3)
     }
 
     func testPictureTheCameraPutOnItsCardIsFetchedAndLeftThere() throws {
@@ -298,7 +346,7 @@ final class NikonDriverTests: XCTestCase {
         camera.recordsToCard = true
         let (_, driver) = try open(camera)
         try driver.start()
-        XCTAssertEqual(try driver.capture(), [TetherPicture(name: "DSC_0042.NEF", data: camera.files[0].data)])
+        XCTAssertEqual(try driver.capture(more: nil), [TetherPicture(name: "DSC_0042.NEF", data: camera.files[0].data)])
         XCTAssertEqual(camera.released, [])
         XCTAssertEqual(camera.operations(PTP.Operation.deleteObject).count, 0)
     }
@@ -309,7 +357,7 @@ final class NikonDriverTests: XCTestCase {
         let (_, driver) = try open(camera)
         try driver.start()
         driver.captureWait = 0.3
-        XCTAssertThrowsError(try driver.capture()) { error in
+        XCTAssertThrowsError(try driver.capture(more: nil)) { error in
             XCTAssertEqual((error as? TetherError)?.kind, .transport)
             XCTAssertTrue("\(error)".contains("took no picture"), "\(error)")
         }
@@ -321,7 +369,7 @@ final class NikonDriverTests: XCTestCase {
         let (_, driver) = try open(camera)
         try driver.start()
         XCTAssertFalse(driver.captures)
-        XCTAssertThrowsError(try driver.capture()) { error in
+        XCTAssertThrowsError(try driver.capture(more: nil)) { error in
             XCTAssertEqual((error as? TetherError)?.kind, .unsupported)
         }
         XCTAssertEqual(camera.taken, 0)

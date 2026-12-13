@@ -45,7 +45,12 @@ protocol TetherDriver: AnyObject {
     /// Takes a picture as the camera is set, without focusing first, and answers it: the file
     /// as the camera made it, or the files when it makes a raw and a JPEG of each. The picture
     /// goes to the computer, not to the camera's card.
-    func capture() throws -> [TetherPicture]
+    ///
+    /// A camera set to take a series of exposures at one release, a pixel shift series, sends
+    /// them one after another. `more` is asked, of the pictures that have come, whether the
+    /// series has others to come, and those are waited for; nil when one picture is all that is
+    /// wanted.
+    func capture(more: (([TetherPicture]) -> Bool)?) throws -> [TetherPicture]
 
     /// Ends the live view and puts back what `start` changed. Never throws: the camera may
     /// already be gone.

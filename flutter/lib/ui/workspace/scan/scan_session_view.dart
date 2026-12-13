@@ -512,6 +512,22 @@ class _CapturePanel extends StatelessWidget {
           const SizedBox(height: 6),
           Text('This camera does not take pictures from a computer.', style: muted),
         ],
+        if (live && scan.canCapture) ...[
+          const SizedBox(height: 6),
+          HoverTip(
+            message:
+                'Turn on Pixel shift shooting in the camera\'s photo shooting menu, with 4 '
+                'shots. Capture then takes the series, keeps its frames in the folder\'s '
+                'Pixel Shift Frames, and saves the merged picture as the frame.',
+            child: Text(
+              scan.capturing
+                  ? 'A pixel shift series takes a few seconds longer.'
+                  : 'A pixel shift series is merged into one picture.',
+              key: pixelShiftNoteKey,
+              style: muted,
+            ),
+          ),
+        ],
         if (newest != null) ...[
           const SizedBox(height: 8),
           Text(
@@ -520,6 +536,8 @@ class _CapturePanel extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: editorText(context),
           ),
+          if (newest.merged > 0)
+            Text('Merged from ${newest.merged} pixel shift frames', style: muted),
           Text(
             newest.developing
                 ? 'Developing the positive…'
@@ -535,6 +553,9 @@ class _CapturePanel extends StatelessWidget {
     );
   }
 }
+
+/// What the capture panel says of pixel shift, for tests to find.
+final pixelShiftNoteKey = GlobalKey(debugLabel: 'pixel shift note');
 
 /// Camera Address…, for tests to press.
 final cameraAddressButtonKey = GlobalKey(debugLabel: 'camera address');

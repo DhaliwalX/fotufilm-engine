@@ -305,13 +305,19 @@ final class NikonDriver: TetherDriver {
 
     /// How long a picture may take to arrive: the exposure, and what the camera does to it.
     var captureWait: TimeInterval = 60
+    /// How long after one frame of a series its next may take to arrive.
+    var seriesWait: TimeInterval = 20
 
-    func capture() throws -> [TetherPicture] {
+    func capture(more: (([TetherPicture]) -> Bool)?) throws -> [TetherPicture] {
         guard captures else {
             throw TetherError(.unsupported, "\(info.model) does not take pictures from a computer.")
         }
-        // What happened before is not this picture's.
-        _ = try events()
+        // What happened before is not this picture's, and a picture left in the camera's memory
+        // by a series that was not waited out is let go, or the memory fills.
+        for event in try events() where event.code == Event.objectAddedInSdram {
+            _ = try? session.send(PTP.Operation.deleteObject,
+                                  [event.parameter == 0 ? Self.pictureInMemory : event.parameter, 0])
+        }
         // The picture is taken as the lens stands, and kept in the camera's memory for the
         // computer rather than on its card.
         var answer: PTPAnswer
@@ -331,19 +337,23 @@ final class NikonDriver: TetherDriver {
                     + "mode dial, its lens and that it is not showing a menu.")
                 : PTPSession.refusal(answer.code, doing: "take a picture")
         }
-        // The exposure, then the picture: the camera says when each is in its memory.
-        var handles: [(handle: UInt32, inMemory: Bool)] = []
+        // The exposure, then the picture: the camera says when each is in its memory, and each
+        // is fetched as it comes, which frees the memory for the next.
+        var pictures: [TetherPicture] = []
+        var arrived = 0
         var complete = false
         var lastArrival = Date()
-        let deadline = Date().addingTimeInterval(captureWait)
+        // What `more` said of the pictures there were when it was last asked.
+        var asked: (count: Int, more: Bool)?
+        var deadline = Date().addingTimeInterval(captureWait)
         while Date() < deadline {
             for event in try events() {
                 switch event.code {
-                case Event.objectAddedInSdram:
-                    handles.append((event.parameter == 0 ? Self.pictureInMemory : event.parameter, true))
-                    lastArrival = Date()
-                case Event.objectAdded:
-                    handles.append((event.parameter, false))
+                case Event.objectAddedInSdram, Event.objectAdded:
+                    let inMemory = event.code == Event.objectAddedInSdram
+                    let handle = inMemory && event.parameter == 0 ? Self.pictureInMemory : event.parameter
+                    if let picture = try fetch(handle, inMemory: inMemory) { pictures.append(picture) }
+                    arrived += 1
                     lastArrival = Date()
                 case Event.captureComplete, Event.captureCompleteRecInSdram:
                     complete = true
@@ -352,27 +362,43 @@ final class NikonDriver: TetherDriver {
                 }
             }
             // A raw with a JPEG is two pictures; the second follows the first closely.
-            if !handles.isEmpty, complete || Date().timeIntervalSince(lastArrival) > 2 { break }
+            if arrived > 0, complete || Date().timeIntervalSince(lastArrival) > 2 {
+                guard let more, !pictures.isEmpty else { break }
+                // A series is more exposures, each as long in coming as a picture is.
+                if asked?.count != pictures.count { asked = (pictures.count, more(pictures)) }
+                guard asked?.more == true, Date().timeIntervalSince(lastArrival) < seriesWait else { break }
+                deadline = max(deadline, lastArrival.addingTimeInterval(seriesWait))
+            }
             Thread.sleep(forTimeInterval: 0.05)
-        }
-        guard !handles.isEmpty else {
-            throw TetherError(.transport, "\(info.model) took no picture, or did not send it.")
-        }
-        var pictures: [TetherPicture] = []
-        for (handle, inMemory) in handles {
-            let described = try session.expect(PTP.Operation.getObjectInfo, [handle], doing: "describe the picture")
-            let description = try PTPObjectInfo(described.data)
-            // A folder the camera made on its card for the picture is not a picture.
-            guard description.format != 0x3001 else { continue }
-            let picture = try session.expect(PTP.Operation.getObject, [handle], doing: "send the picture")
-            pictures.append(TetherPicture(name: description.filename, data: picture.data, counted: !inMemory))
-            // Its memory is the camera's to use again. A picture on a card stays there.
-            if inMemory { _ = try? session.send(PTP.Operation.deleteObject, [handle, 0]) }
         }
         guard !pictures.isEmpty else {
             throw TetherError(.transport, "\(info.model) took no picture, or did not send it.")
         }
         return pictures
+    }
+
+    /// One picture the camera holds, or nil for what is not a picture. A camera in the middle
+    /// of a series may be busy with its next exposure, and is asked again.
+    private func fetch(_ handle: UInt32, inMemory: Bool) throws -> TetherPicture? {
+        var described = try session.send(PTP.Operation.getObjectInfo, [handle])
+        let began = Date()
+        while described.code == PTP.Response.deviceBusy, Date().timeIntervalSince(began) < 5 {
+            Thread.sleep(forTimeInterval: 0.05)
+            described = try session.send(PTP.Operation.getObjectInfo, [handle])
+        }
+        guard described.isOK else { throw PTPSession.refusal(described.code, doing: "describe the picture") }
+        let description = try PTPObjectInfo(described.data)
+        // A folder the camera made on its card for the picture is not a picture.
+        guard description.format != 0x3001 else { return nil }
+        var picture = try session.send(PTP.Operation.getObject, [handle])
+        while picture.code == PTP.Response.deviceBusy, Date().timeIntervalSince(began) < 5 {
+            Thread.sleep(forTimeInterval: 0.05)
+            picture = try session.send(PTP.Operation.getObject, [handle])
+        }
+        guard picture.isOK else { throw PTPSession.refusal(picture.code, doing: "send the picture") }
+        // Its memory is the camera's to use again. A picture on a card stays there.
+        if inMemory { _ = try? session.send(PTP.Operation.deleteObject, [handle, 0]) }
+        return TetherPicture(name: description.filename, data: picture.data, counted: !inMemory)
     }
 
     func stop() {

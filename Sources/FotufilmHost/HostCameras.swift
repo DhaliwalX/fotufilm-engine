@@ -37,7 +37,9 @@ protocol HostCamera: AnyObject {
     func setMagnification(_ level: Int) throws
     func setFocusPoint(x: Double, y: Double) throws
     /// Takes a picture and answers its file, or files, each with the name the camera gave it.
-    func capture() throws -> [HostCameraPicture]
+    /// A camera set to take a series at one release sends its frames one after another: `more`
+    /// is asked, of those that have come, whether others are to come, and they are waited for.
+    func capture(more: (([HostCameraPicture]) -> Bool)?) throws -> [HostCameraPicture]
     func close()
 }
 
@@ -133,6 +135,17 @@ final class HostCameras {
     /// another.
     static func numbered(_ pictures: [HostCameraPicture], in folder: URL) -> [HostCameraPicture] {
         guard pictures.contains(where: { !$0.counted }) else { return pictures }
+        let stem = nextFrame(in: folder)
+        return pictures.map { picture in
+            guard !picture.counted else { return picture }
+            let kind = (picture.name as NSString).pathExtension
+            return HostCameraPicture(name: kind.isEmpty ? stem : "\(stem).\(kind)", data: picture.data)
+        }
+    }
+
+    /// The name of the next frame of `folder`, without a kind: the folder's own and the number
+    /// after the highest in it.
+    static func nextFrame(in folder: URL) -> String {
         var roll = folder.lastPathComponent
         if roll.isEmpty || roll == "/" || roll.hasPrefix(".") { roll = "Frame" }
         let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
@@ -142,18 +155,14 @@ final class HostCameras {
             let digits = stem.dropFirst(roll.count + 1)
             return digits.allSatisfy(\.isASCII) ? Int(digits) : nil
         }.max() ?? 0
-        let stem = roll + " " + String(format: "%03d", last + 1)
-        return pictures.map { picture in
-            guard !picture.counted else { return picture }
-            let kind = (picture.name as NSString).pathExtension
-            return HostCameraPicture(name: kind.isEmpty ? stem : "\(stem).\(kind)", data: picture.data)
-        }
+        return roll + " " + String(format: "%03d", last + 1)
     }
 }
 
 /// The scan session's camera calls: `cameraList`, `cameraOpen`, `cameraFrame` (a live-view
 /// picture, waited for), `cameraFocus`, `cameraMagnify`, `cameraFocusPoint`, `cameraCapture` (a
-/// picture taken and saved into a folder) and `cameraClose`.
+/// picture taken and saved into a folder, a pixel shift series merged into one:
+/// `HostCameras+PixelShift.swift`) and `cameraClose`.
 /// They hold no engine state, so a host may make them beside its develops, and `cameraFrame`
 /// beside the others.
 extension HostService {
@@ -202,10 +211,8 @@ extension HostService {
                     throw HostEngine.Failure(description: "A picture needs a folder to be saved into.")
                 }
                 let directory = URL(fileURLWithPath: folder, isDirectory: true)
-                let files = try HostCameras.numbered(cameras.camera().capture(), in: directory).map {
-                    try HostCameras.save($0, into: directory).path
-                }
-                return try answer(["files": files])
+                let pictures = try cameras.camera().capture(more: HostCameras.awaitsSeries)
+                return try answer(HostCameras.store(pictures, in: directory))
             case "cameraMagnify":
                 try cameras.camera().setMagnification(parameters["level"] as? Int ?? 0)
                 return try answer([:])

@@ -8,8 +8,40 @@ import XCTest
 /// lens a few steps out and back (`FOTUFILM_TETHER_LIVE_STEPS`, 8 unless said). With
 /// `FOTUFILM_TETHER_LIVE_CAPTURE=1` it takes a picture, which trips the shutter, and with
 /// `FOTUFILM_TETHER_LIVE_SAVE` naming a folder saves what the camera made there; the live view
-/// is looked at again afterwards.
+/// is looked at again afterwards. `FOTUFILM_TETHER_LIVE_SERIES` is how many frames a release is
+/// waited for, of a camera set to take a pixel shift series.
+/// `FOTUFILM_TETHER_LIVE_PIXEL_SHIFT=1` reads what the camera on USB says of its pixel shift
+/// settings, and changes nothing.
 final class LiveCameraTests: XCTestCase {
+    #if canImport(IOUSBHost)
+    func testAttachedCameraSaysItsPixelShiftSettings() throws {
+        guard ProcessInfo.processInfo.environment["FOTUFILM_TETHER_LIVE_PIXEL_SHIFT"] == "1" else {
+            throw XCTSkip("Set FOTUFILM_TETHER_LIVE_PIXEL_SHIFT=1 with a camera on USB.")
+        }
+        let port = try XCTUnwrap(USBStillImageTransport.ports().first, "no camera is attached")
+        let session = PTPSession(transport: try USBStillImageTransport(port: port))
+        defer { session.close() }
+        let info = try session.start()
+        print("opened \(info.model); vendor codes operation:", info.operations.contains(0x9439))
+        func hex(_ data: Data) -> String { data.prefix(64).map { String(format: "%02x", $0) }.joined(separator: " ") }
+        // The settings a camera numbers beyond 16 bits, which it lists when asked.
+        let listed = try session.send(0x9439, [0xD])
+        print(String(format: "vendor codes: %04X,", listed.code), listed.data.count, "bytes:", hex(listed.data))
+        var reader = PTP.Reader(listed.data)
+        let count = Int(reader.u32())
+        let codes = (0..<min(count, 4096)).map { _ in reader.u32() }
+        print("pixel shift codes listed:", codes.filter { (0x1D045...0x1D051).contains($0) }
+            .map { String(format: "%05X", $0) })
+        for (name, code) in [("mode", 0x1D045), ("number of shots", 0x1D04E), ("delay", 0x1D04F),
+                             ("interval", 0x1D050), ("status", 0x1D051)] as [(String, UInt32)] {
+            let described = try session.send(PTP.Operation.getDevicePropDesc, [code])
+            let value = try session.send(PTP.Operation.getDevicePropValue, [code])
+            print(String(format: "%@ %05X: description %04X [%@], value %04X [%@]", name, code,
+                         described.code, hex(described.data), value.code, hex(value.data)))
+        }
+    }
+    #endif
+
     func testAttachedCameraShowsItsLiveView() throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["FOTUFILM_TETHER_LIVE"] == "1" else {
@@ -69,7 +101,11 @@ final class LiveCameraTests: XCTestCase {
         if environment["FOTUFILM_TETHER_LIVE_CAPTURE"] == "1" {
             XCTAssertTrue(camera.captures, "the camera does not take pictures from a computer")
             let asked = Date()
-            let pictures = try camera.capture()
+            let series = Int(environment["FOTUFILM_TETHER_LIVE_SERIES"] ?? "") ?? 1
+            let pictures = try camera.capture { pictures in
+                print("\(pictures.count) of \(series) after \(Date().timeIntervalSince(asked)) s")
+                return pictures.count < series
+            }
             print("captured in \(Date().timeIntervalSince(asked)) s:", pictures.map { "\($0.name) \($0.data.count) bytes" })
             XCTAssertFalse(pictures.isEmpty)
             if let folder = environment["FOTUFILM_TETHER_LIVE_SAVE"] {

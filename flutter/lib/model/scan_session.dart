@@ -47,10 +47,15 @@ class ScanFrame {
 
 /// A frame captured in this session: its file in the folder, and its positive once developed.
 class ScanCapture {
-  ScanCapture(this.path);
+  ScanCapture(this.path, {this.merged = 0});
 
-  /// The camera's file, saved into the session's folder.
+  /// The camera's file, saved into the session's folder; of a pixel shift series, the picture
+  /// merged from its frames.
   final String path;
+
+  /// How many frames of a pixel shift series the picture was merged from; 0 for a picture the
+  /// camera took as one.
+  final int merged;
 
   String get name => path.substring(path.lastIndexOf('/') + 1);
 
@@ -589,9 +594,13 @@ class ScanSession extends ChangeNotifier {
       if (run != _run) return;
       final files = [for (final file in (reply.json['files'] as List?) ?? const []) file as String];
       if (files.isEmpty) throw FotufilmException('The camera sent no picture.');
+      // A camera set to shift its sensor took a series, which came back merged into one picture.
+      final series = reply.json['pixelShift'];
+      final merged = series is Map && series['frames'] is List ? (series['frames'] as List).length : 0;
       // A raw with a JPEG is one frame: the raw is the one developed.
-      final frame =
-          ScanCapture(files.firstWhere((file) => !_isJpeg(file), orElse: () => files.first));
+      final frame = ScanCapture(
+          files.firstWhere((file) => !_isJpeg(file), orElse: () => files.first),
+          merged: merged);
       _set(() => captures = [...captures, frame]);
       unawaited(_develop(frame, run));
     } catch (e) {

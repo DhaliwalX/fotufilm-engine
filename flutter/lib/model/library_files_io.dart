@@ -17,10 +17,15 @@ Future<String?> chooseFolder() => getDirectoryPath(confirmButtonText: 'Add Folde
 /// Nothing is held for a folder on the desktop.
 Future<void> forgetFolder(String folder) async {}
 
+/// The folder, inside a roll's, where a scan session keeps the frames of the pixel shift series
+/// it merged. The library shows the merged pictures, not the four frames each was made from.
+const pixelShiftFramesFolder = 'Pixel Shift Frames';
+
 /// Every file under `folder` the library shows, depth first, as [FileRow]s relative to it.
-/// Hidden files and folders are left out, and an entry that vanishes or cannot be read is
-/// skipped; a folder that cannot be read at all throws. With `recursive` false, only the files
-/// directly in `folder` (`listOpenedFolder`).
+/// Hidden files and folders are left out, as are the frames of merged pixel shift series
+/// ([pixelShiftFramesFolder]), and an entry that vanishes or cannot be read is skipped; a
+/// folder that cannot be read at all throws. With `recursive` false, only the files directly
+/// in `folder` (`listOpenedFolder`).
 Future<List<FileRow>> listFolder(String folder, {bool recursive = true}) =>
     Isolate.run(() => _list(folder, recursive));
 
@@ -36,7 +41,7 @@ List<FileRow> _list(String folder, bool recursive) {
       final type = entry is Link ? FileSystemEntity.typeSync(entry.path) : entry.statSync().type;
       if (type == FileSystemEntityType.directory) {
         // Links to folders are not followed, so a loop cannot trap the walk.
-        if (recursive && entry is Directory) {
+        if (recursive && entry is Directory && name != pixelShiftFramesFolder) {
           try {
             walk(entry, path);
           } on FileSystemException {
