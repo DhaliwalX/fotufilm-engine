@@ -1,0 +1,143 @@
+import XCTest
+import CFotufilmHost
+@testable import FotufilmHost
+
+/// The scan session's camera calls, against a camera that is not there: what the editor is
+/// told, and that one camera is connected at a time.
+final class HostCameraTests: XCTestCase {
+    private final class Camera: HostCamera {
+        let name: String
+        let magnifications = 2
+        let movesFocusPoint = true
+        var lens = 0
+        var level = 0
+        var point: (Double, Double)?
+        var closed = false
+        var sequence = 0
+
+        init(name: String) { self.name = name }
+
+        func frame(after sequence: Int, timeout: TimeInterval) throws -> HostCameraFrame? {
+            if closed { throw HostEngine.Failure(description: "\(name) is no longer connected.") }
+            guard self.sequence > sequence else { return nil }
+            return HostCameraFrame(sequence: self.sequence, jpeg: Data([0xFF, 0xD8, 0xFF, 0xD9]),
+                                   width: 640, height: 424, sharpness: 12.5)
+        }
+
+        func focus(steps: Int) throws -> Bool {
+            lens += steps
+            return abs(lens) > 100
+        }
+
+        func setMagnification(_ level: Int) throws { self.level = level }
+        func setFocusPoint(x: Double, y: Double) throws { point = (x, y) }
+        func close() { closed = true }
+    }
+
+    private final class Tether: HostCameraTether {
+        var made: [Camera] = []
+        func cameras() -> [(id: String, name: String)] { [("usb:1", "Nikon Z6_3"), ("usb:2", "Other")] }
+        func connect(_ id: String) throws -> HostCamera {
+            guard let name = cameras().first(where: { $0.id == id })?.name else {
+                throw HostEngine.Failure(description: "That camera is no longer connected.")
+            }
+            made.append(Camera(name: name))
+            return made.last!
+        }
+    }
+
+    private var engine: OpaquePointer!
+    private var service: HostService!
+    private let tether = Tether()
+
+    override func setUpWithError() throws {
+        var error: UnsafeMutablePointer<CChar>?
+        guard let engine = fotufilm_engine_create(&error) else {
+            defer { fotufilm_free(error) }
+            throw XCTSkip(error.map { String(cString: $0) } ?? "no engine")
+        }
+        self.engine = engine
+        service = Unmanaged<HostEngine>.fromOpaque(UnsafeRawPointer(engine)).takeUnretainedValue().service
+        service.cameras.tether = tether
+    }
+
+    override func tearDown() {
+        service = nil
+        if let engine { fotufilm_engine_destroy(engine) }
+    }
+
+    private func call(_ method: String, _ params: [String: Any] = [:]) throws
+        -> (json: [String: Any], payload: [UInt8])
+    {
+        let answer = try service.call(method, params: JSONSerialization.data(withJSONObject: params),
+                                      payload: nil)
+        return (try JSONSerialization.jsonObject(with: answer.json) as? [String: Any] ?? [:], answer.payload)
+    }
+
+    func testCamerasAreListedAndOneOpensWithWhatItCanDo() throws {
+        let cameras = try XCTUnwrap(call("cameraList").json["cameras"] as? [[String: String]])
+        XCTAssertEqual(cameras.map { $0["name"] }, ["Nikon Z6_3", "Other"])
+        let opened = try call("cameraOpen", ["id": "usb:1"]).json
+        XCTAssertEqual(opened["name"] as? String, "Nikon Z6_3")
+        XCTAssertEqual(opened["magnifications"] as? Int, 2)
+        XCTAssertEqual(opened["focusPoint"] as? Bool, true)
+    }
+
+    func testFrameCarriesItsPictureOnceThereIsANewOne() throws {
+        _ = try call("cameraOpen", ["id": "usb:1"])
+        let none = try call("cameraFrame", ["after": 0, "waitMs": 0])
+        XCTAssertEqual(none.json["sequence"] as? Int, 0)
+        XCTAssertNil(none.json["payloads"])
+        tether.made[0].sequence = 3
+        let frame = try call("cameraFrame", ["after": 0, "waitMs": 0])
+        XCTAssertEqual(frame.json["sequence"] as? Int, 3)
+        XCTAssertEqual(frame.json["width"] as? Int, 640)
+        XCTAssertEqual(frame.json["sharpness"] as? Double, 12.5)
+        let range = try XCTUnwrap((frame.json["payloads"] as? [String: [Int]])?["jpeg"])
+        XCTAssertEqual(Array(frame.payload[range[0]..<(range[0] + range[1])]), [0xFF, 0xD8, 0xFF, 0xD9])
+    }
+
+    func testFocusMagnifyAndFocusPointReachTheCamera() throws {
+        _ = try call("cameraOpen", ["id": "usb:1"])
+        XCTAssertEqual(try call("cameraFocus", ["steps": -40]).json["limit"] as? Bool, false)
+        XCTAssertEqual(try call("cameraFocus", ["steps": -100]).json["limit"] as? Bool, true)
+        _ = try call("cameraMagnify", ["level": 2])
+        _ = try call("cameraFocusPoint", ["x": 0.25, "y": 1])
+        let camera = tether.made[0]
+        XCTAssertEqual(camera.lens, -140)
+        XCTAssertEqual(camera.level, 2)
+        XCTAssertEqual(camera.point?.0, 0.25)
+        XCTAssertEqual(camera.point?.1, 1)
+        XCTAssertThrowsError(try call("cameraFocus"))
+    }
+
+    func testOneCameraIsConnectedAtATime() throws {
+        _ = try call("cameraOpen", ["id": "usb:1"])
+        _ = try call("cameraOpen", ["id": "usb:2"])
+        XCTAssertTrue(tether.made[0].closed)
+        XCTAssertFalse(tether.made[1].closed)
+        _ = try call("cameraClose")
+        XCTAssertTrue(tether.made[1].closed)
+        XCTAssertThrowsError(try call("cameraFrame", ["after": 0])) { error in
+            XCTAssertEqual("\(error)", "No camera is connected.")
+        }
+    }
+
+    func testCameraThatIsGoneSaysSo() {
+        XCTAssertThrowsError(try call("cameraOpen", ["id": "usb:9"])) { error in
+            XCTAssertEqual("\(error)", "That camera is no longer connected.")
+        }
+    }
+
+    func testWithoutATetherThereIsNoScan() throws {
+        service.cameras.tether = nil
+        XCTAssertEqual(try call("cameraList").json["cameras"] as? [[String: String]], [])
+        XCTAssertThrowsError(try call("cameraOpen", ["id": "usb:1"]))
+        var platform = HostPlatform.current
+        platform.cameras = nil
+        XCTAssertEqual(platform.capabilities["cameraScan"] as? Bool, false)
+        #if os(macOS)
+        XCTAssertEqual(HostPlatform.current.capabilities["cameraScan"] as? Bool, true)
+        #endif
+    }
+}

@@ -1,0 +1,27 @@
+#if os(macOS)
+import Foundation
+#if canImport(FotufilmTether)
+import FotufilmTether
+#endif
+
+/// Cameras tethered over USB (`FotufilmTether`).
+struct USBCameraTether: HostCameraTether {
+    func cameras() -> [(id: String, name: String)] {
+        TetherCameras.list().map { ($0.id, $0.name) }
+    }
+
+    func connect(_ id: String) throws -> HostCamera {
+        try TetherCameras.open(id)
+    }
+}
+
+extension TetherCamera: HostCamera {
+    func frame(after sequence: Int, timeout: TimeInterval) throws -> HostCameraFrame? {
+        let frame: TetherFrame? = try self.frame(after: sequence, timeout: timeout)
+        return frame.map {
+            HostCameraFrame(sequence: $0.sequence, jpeg: $0.jpeg, width: $0.width, height: $0.height,
+                            sharpness: $0.sharpness)
+        }
+    }
+}
+#endif

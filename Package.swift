@@ -126,6 +126,7 @@ let package = Package(
         .library(name: "FotufilmImaging", targets: ["FotufilmImaging"]),
         .library(name: "FotufilmStockMatch", targets: ["FotufilmStockMatch"]),
         .library(name: "FotufilmEditModel", targets: ["FotufilmEditModel"]),
+        .library(name: "FotufilmTether", targets: ["FotufilmTether"]),
         // The engine behind `fotufilm.h`, for hosts in other languages.
         .library(name: "FotufilmHost", type: .dynamic, targets: ["FotufilmHost"]),
         .executable(name: "fotufilm", targets: ["fotufilm"]),
@@ -164,6 +165,10 @@ let package = Package(
         // Installing the Resolve and Final Cut plug-ins, shared by the Mac app and Fotufilm Desktop.
         .target(name: "FotufilmPlugins"),
         .target(name: "CFotufilmHost"),
+        // Cameras tethered over USB for a scan session: live view and focus drive.
+        .target(name: "FotufilmTether",
+                linkerSettings: [.linkedFramework("IOKit", .when(platforms: [.macOS])),
+                                 .linkedFramework("IOUSBHost", .when(platforms: [.macOS]))]),
         // Still images where there is no ImageIO (Linux), through the system's libraries.
         .systemLibrary(name: "COpenEXR", pkgConfig: "OpenEXR",
                        providers: [.apt(["libopenexr-dev"])]),
@@ -182,6 +187,7 @@ let package = Package(
                 dependencies: ["CFotufilmHost", "FotufilmCore", "FotufilmImaging",
                                "FotufilmEditModel", "FotufilmStockMatch", "FotufilmPlugins",
                                "FotufilmUpdate",
+                               .target(name: "FotufilmTether", condition: .when(platforms: [.macOS])),
                                .target(name: "FotufilmMetal",
                                        condition: .when(platforms: [.macOS, .iOS])),
                                // Linux develops through the graph's CUDA and Vulkan entry points.
@@ -222,6 +228,10 @@ let package = Package(
         .testTarget(
             name: "FotufilmUpdateTests",
             dependencies: ["FotufilmUpdate"]
+        ),
+        .testTarget(
+            name: "FotufilmTetherTests",
+            dependencies: ["FotufilmTether"]
         ),
     ] + vogelTargetList + benchmarkTargets
 )

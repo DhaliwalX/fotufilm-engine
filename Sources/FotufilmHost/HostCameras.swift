@@ -1,0 +1,138 @@
+import Foundation
+
+/// One live-view picture from a tethered camera.
+struct HostCameraFrame {
+    /// Counts the pictures since the camera was connected, from 1.
+    var sequence: Int
+    var jpeg: Data
+    var width: Int
+    var height: Int
+    /// How sharp the middle of the picture is; it peaks where the lens is focused.
+    var sharpness: Double?
+}
+
+/// A camera connected for a scan session: its live view and its focus drive.
+protocol HostCamera: AnyObject {
+    var name: String { get }
+    /// The live view's steps of magnification beyond the whole picture.
+    var magnifications: Int { get }
+    /// Whether the magnified area can be moved about the picture.
+    var movesFocusPoint: Bool { get }
+    /// The newest picture once it is newer than `sequence`, waiting up to `timeout` seconds;
+    /// nil when none came.
+    func frame(after sequence: Int, timeout: TimeInterval) throws -> HostCameraFrame?
+    /// Drives the lens by its smallest steps, towards infinity when positive; answers whether it
+    /// reached the end of its travel.
+    func focus(steps: Int) throws -> Bool
+    func setMagnification(_ level: Int) throws
+    func setFocusPoint(x: Double, y: Double) throws
+    func close()
+}
+
+/// Finds and connects cameras (`HostCameras+Tether.swift`).
+protocol HostCameraTether {
+    func cameras() -> [(id: String, name: String)]
+    func connect(_ id: String) throws -> HostCamera
+}
+
+/// The camera a scan session has connected: one at a time.
+final class HostCameras {
+    /// Where cameras come from; tests connect one of their own.
+    var tether: HostCameraTether?
+    private let lock = NSLock()
+    private var connected: HostCamera?
+
+    init(tether: HostCameraTether?) {
+        self.tether = tether
+    }
+
+    deinit {
+        connected?.close()
+    }
+
+    func connect(_ id: String) throws -> HostCamera {
+        guard let tether else {
+            throw HostEngine.Failure(description: "This host cannot connect to cameras.")
+        }
+        disconnect()
+        let camera = try tether.connect(id)
+        lock.withLock { connected = camera }
+        return camera
+    }
+
+    func camera() throws -> HostCamera {
+        guard let camera = lock.withLock({ connected }) else {
+            throw HostEngine.Failure(description: "No camera is connected.")
+        }
+        return camera
+    }
+
+    func disconnect() {
+        let camera = lock.withLock { () -> HostCamera? in
+            defer { connected = nil }
+            return connected
+        }
+        camera?.close()
+    }
+}
+
+/// The scan session's camera calls: `cameraList`, `cameraOpen`, `cameraFrame` (a live-view
+/// picture, waited for), `cameraFocus`, `cameraMagnify`, `cameraFocusPoint` and `cameraClose`.
+/// They hold no engine state, so a host may make them beside its develops, and `cameraFrame`
+/// beside the others.
+extension HostService {
+    static let cameraMethods: Set<String> = [
+        "cameraList", "cameraOpen", "cameraFrame", "cameraFocus", "cameraMagnify", "cameraFocusPoint",
+        "cameraClose",
+    ]
+
+    func camera(_ method: String, parameters: [String: Any]) throws -> Answer {
+        do {
+            switch method {
+            case "cameraList":
+                return try answer(["cameras": (cameras.tether?.cameras() ?? []).map {
+                    ["id": $0.id, "name": $0.name]
+                }])
+            case "cameraOpen":
+                guard let id = parameters["id"] as? String else {
+                    throw HostEngine.Failure(description: "No camera was named.")
+                }
+                let camera = try cameras.connect(id)
+                return try answer(["name": camera.name, "magnifications": camera.magnifications,
+                                   "focusPoint": camera.movesFocusPoint])
+            case "cameraFrame":
+                let after = parameters["after"] as? Int ?? 0
+                let wait = min(max(parameters["waitMs"] as? Double ?? 250, 0), 2000) / 1000
+                guard let frame = try cameras.camera().frame(after: after, timeout: wait) else {
+                    return try answer(["sequence": after])
+                }
+                var body: [String: Any] = ["sequence": frame.sequence, "width": frame.width,
+                                           "height": frame.height]
+                if let sharpness = frame.sharpness, sharpness.isFinite { body["sharpness"] = sharpness }
+                return try answer(body, images: ["jpeg": [UInt8](frame.jpeg)])
+            case "cameraFocus":
+                guard let steps = parameters["steps"] as? Int, abs(steps) <= 1_000_000 else {
+                    throw HostEngine.Failure(description: "A focus drive needs a number of steps.")
+                }
+                return try answer(["limit": try cameras.camera().focus(steps: steps)])
+            case "cameraMagnify":
+                try cameras.camera().setMagnification(parameters["level"] as? Int ?? 0)
+                return try answer([:])
+            case "cameraFocusPoint":
+                guard let x = parameters["x"] as? Double, let y = parameters["y"] as? Double else {
+                    throw HostEngine.Failure(description: "A focus point needs a place in the picture.")
+                }
+                try cameras.camera().setFocusPoint(x: x, y: y)
+                return try answer([:])
+            default:
+                cameras.disconnect()
+                return try answer([:])
+            }
+        } catch let failure as HostEngine.Failure {
+            throw failure
+        } catch {
+            // A camera's own words for what went wrong.
+            throw HostEngine.Failure(description: "\(error)")
+        }
+    }
+}

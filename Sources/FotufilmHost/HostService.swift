@@ -47,6 +47,9 @@ public final class HostService {
     var negativeScans = HostNegativeScans(lights: HostNegativeLightFrames(
         directory: HostNegativeLightFrames.defaultDirectory))
 
+    /// The camera a scan session has connected (`HostCameras.swift`).
+    let cameras = HostCameras(tether: HostPlatform.current.cameras)
+
     /// Where Copy Photo puts the picture, when the platform has a clipboard; tests use a private
     /// one.
     var clipboard: HostClipboard? = HostPlatform.current.clipboard
@@ -171,6 +174,8 @@ public final class HostService {
             return Answer(json: try JSONEncoder().encode(lensPlan(image, lens)), payload: [])
         case let method where Self.negativeScanMethods.contains(method):
             return try negativeScan(method, parameters: parameters, payload: payload)
+        case let method where Self.cameraMethods.contains(method):
+            return try camera(method, parameters: parameters)
         case "stages":
             return try answer(value: stages(parameters))
         case "printFrame":

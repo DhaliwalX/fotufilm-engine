@@ -55,6 +55,9 @@ struct HostPlatform {
     /// The app's own releases (`HostUpdates.swift`): without it the editor offers no Check for
     /// Updates.
     var updates: HostUpdateChannel?
+    /// Cameras tethered for a scan session (`HostCameras.swift`); without it the editor offers
+    /// no Scan.
+    var cameras: HostCameraTether?
 
     static let current: HostPlatform = {
         #if canImport(ImageIO) && canImport(CoreImage)
@@ -107,6 +110,8 @@ struct HostPlatform {
             // editor's plug-ins dialog; their state is asked for with `plugins`.
             "plugins": plugins?.catalogue.map { ["id": $0.id, "name": $0.name] } ?? [],
             "filmPacks": filmPacks != nil,
+            // A scan session: a tethered camera's live view and focus drive (`cameraOpen`).
+            "cameraScan": cameras != nil,
             "renderEngines": renderEngines,
         ].merging(developer == nil && vogelDeveloper == nil ? [:] : [
             // A GPU developer answers a full preview within a frame or two: the editor may keep

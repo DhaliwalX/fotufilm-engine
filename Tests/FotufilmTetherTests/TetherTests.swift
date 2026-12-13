@@ -1,0 +1,280 @@
+import XCTest
+@testable import FotufilmTether
+
+final class PTPCodingTests: XCTestCase {
+    func testCommandContainerIsLittleEndianWithItsLength() {
+        let bytes = [UInt8](PTP.commandContainer(code: 0x9204, transaction: 7, parameters: [2, 300]))
+        XCTAssertEqual(bytes, [20, 0, 0, 0, 1, 0, 0x04, 0x92, 7, 0, 0, 0, 2, 0, 0, 0, 0x2C, 1, 0, 0])
+    }
+
+    func testDataContainerCarriesItsPayload() {
+        let bytes = [UInt8](PTP.dataContainer(code: 0x1016, transaction: 3, payload: Data([9, 8])))
+        XCTAssertEqual(bytes, [14, 0, 0, 0, 2, 0, 0x16, 0x10, 3, 0, 0, 0, 9, 8])
+    }
+
+    func testShortAnswerNeverTraps() {
+        var reader = PTP.Reader(Data([1, 2]))
+        XCTAssertEqual(reader.u32(), 0)
+        XCTAssertTrue(reader.truncated)
+        var arrays = PTP.Reader(Data([0xFF, 0xFF, 0xFF, 0x7F, 1, 0]))
+        XCTAssertEqual(arrays.array16(), [])
+        XCTAssertTrue(arrays.truncated)
+    }
+
+    func testDeviceInfoReadsWhatTheCameraIs() throws {
+        let info = try PTPDeviceInfo(ScriptedNikon().transact(
+            code: PTP.Operation.getDeviceInfo, transaction: 0, parameters: [], dataOut: nil, timeout: 1).data)
+        XCTAssertEqual(info.manufacturer, "Nikon Corporation")
+        XCTAssertEqual(info.model, "Z6_3")
+        XCTAssertTrue(info.operations.contains(NikonDriver.Operation.mfDrive))
+        XCTAssertThrowsError(try PTPDeviceInfo(Data([1, 2, 3])))
+    }
+
+    func testLiveViewPictureIsCutFromItsHeader() {
+        let jpeg = ScriptedNikon.picture
+        // A header that happens to hold the two bytes of a start-of-image marker.
+        let answer = Data([0x00, 0xFF, 0xD8, 0x00, 0x01]) + jpeg + Data([0, 0, 0])
+        XCTAssertEqual(JPEGStream.picture(in: answer), jpeg)
+        XCTAssertNil(JPEGStream.picture(in: Data([0, 1, 2, 3, 4, 5])))
+    }
+}
+
+final class NikonDriverTests: XCTestCase {
+    private func open(_ camera: ScriptedNikon) throws -> (PTPSession, NikonDriver) {
+        let session = PTPSession(transport: camera)
+        let info = try session.start()
+        return (session, NikonDriver(session: session, info: info))
+    }
+
+    func testSessionOpensWithNumberedTransactions() throws {
+        let camera = ScriptedNikon()
+        _ = try open(camera)
+        XCTAssertEqual(camera.transactions, [0, 1])
+    }
+
+    func testSessionAnotherProgramLeftOpenIsReopened() throws {
+        let camera = ScriptedNikon()
+        camera.staleSession = true
+        _ = try open(camera)
+        XCTAssertEqual(camera.operations(PTP.Operation.openSession).count, 2)
+        XCTAssertEqual(camera.operations(PTP.Operation.closeSession).count, 1)
+    }
+
+    func testLiveViewStartsAndSendsPictures() throws {
+        let camera = ScriptedNikon()
+        let (_, driver) = try open(camera)
+        try driver.start()
+        XCTAssertTrue(camera.liveView)
+        XCTAssertEqual(try driver.frame(), ScriptedNikon.picture)
+        XCTAssertTrue(driver.movesFocusPoint)
+    }
+
+    func testLiveViewAlreadyOnIsLeftOn() throws {
+        let camera = ScriptedNikon()
+        camera.liveView = true
+        let (_, driver) = try open(camera)
+        try driver.start()
+        XCTAssertEqual(camera.operations(NikonDriver.Operation.startLiveView).count, 0)
+    }
+
+    func testWithoutACardPicturesAreSentToTheComputerAndPutBack() throws {
+        let camera = ScriptedNikon()
+        camera.prohibitCondition = 1 << 14
+        let (_, driver) = try open(camera)
+        try driver.start()
+        XCTAssertEqual(camera.recordingMedia, 1)
+        XCTAssertTrue(camera.liveView)
+        driver.stop()
+        XCTAssertEqual(camera.recordingMedia, 0)
+        XCTAssertFalse(camera.liveView)
+    }
+
+    func testWhatForbidsTheLiveViewIsSaid() throws {
+        let camera = ScriptedNikon()
+        camera.prohibitCondition = 1 << 17
+        let (_, driver) = try open(camera)
+        XCTAssertThrowsError(try driver.start()) { error in
+            XCTAssertEqual((error as? TetherError)?.kind, .notReady)
+            XCTAssertTrue("\(error)".contains("too hot"), "\(error)")
+        }
+    }
+
+    func testCameraSwitchedOffIsNotReady() throws {
+        let camera = ScriptedNikon()
+        camera.awake = false
+        let (_, driver) = try open(camera)
+        XCTAssertThrowsError(try driver.start()) { error in
+            XCTAssertEqual((error as? TetherError)?.kind, .notReady)
+            XCTAssertTrue("\(error)".contains("Switch the camera on"), "\(error)")
+        }
+    }
+
+    func testLiveViewTheCameraEndedIsStartedAgain() throws {
+        let camera = ScriptedNikon()
+        let (_, driver) = try open(camera)
+        try driver.start()
+        camera.dropLiveViewAfter = 1
+        XCTAssertNotNil(try driver.frame())
+        XCTAssertNil(try driver.frame())
+        XCTAssertTrue(camera.liveView)
+        XCTAssertNotNil(try driver.frame())
+    }
+
+    func testFocusDrivesTowardsInfinityWhenPositive() throws {
+        let camera = ScriptedNikon()
+        let (_, driver) = try open(camera)
+        try driver.start()
+        XCTAssertFalse(try driver.focus(steps: 12))
+        XCTAssertFalse(try driver.focus(steps: -5))
+        XCTAssertEqual(camera.operations(NikonDriver.Operation.mfDrive), [[2, 12], [1, 5]])
+        XCTAssertEqual(camera.lens, 7)
+    }
+
+    func testLongDriveIsSentInPartsTheCameraTakes() throws {
+        let camera = ScriptedNikon()
+        let (_, driver) = try open(camera)
+        try driver.start()
+        XCTAssertFalse(try driver.focus(steps: 40_000))
+        XCTAssertEqual(camera.operations(NikonDriver.Operation.mfDrive), [[2, 32767], [2, 7233]])
+    }
+
+    func testEndOfTheLensIsReported() throws {
+        let camera = ScriptedNikon()
+        camera.travel = -10...10
+        let (_, driver) = try open(camera)
+        try driver.start()
+        XCTAssertTrue(try driver.focus(steps: 50))
+        XCTAssertEqual(camera.lens, 10)
+    }
+
+    func testZoomAreaMagnifiesFromWidestToNarrowest() throws {
+        let camera = ScriptedNikon()
+        let (_, driver) = try open(camera)
+        try driver.start()
+        XCTAssertEqual(driver.magnifications, 3)
+        try driver.setMagnification(1)
+        XCTAssertEqual(camera.zoom, 1440)
+        try driver.setMagnification(3)
+        XCTAssertEqual(camera.zoom, 360)
+        XCTAssertThrowsError(try driver.setMagnification(4))
+        driver.stop()
+        XCTAssertEqual(camera.zoom, 0)
+    }
+
+    func testZoomRatioMagnifiesWithItsValue() throws {
+        let camera = ScriptedNikon()
+        camera.zoomProperty = NikonDriver.Property.liveViewImageZoomRatio
+        camera.zoomChoices = [0, 2, 4, 6]
+        let (_, driver) = try open(camera)
+        try driver.start()
+        try driver.setMagnification(2)
+        XCTAssertEqual(camera.zoom, 4)
+    }
+
+    func testFocusPointIsPlacedInTheLiveViewsCoordinates() throws {
+        let camera = ScriptedNikon()
+        let (_, driver) = try open(camera)
+        try driver.start()
+        XCTAssertThrowsError(try driver.setFocusPoint(x: 0.5, y: 0.5), "no picture has said its size yet")
+        _ = try driver.frame()
+        try driver.setFocusPoint(x: 1, y: 0)
+        XCTAssertEqual(camera.focusPoint?.0, 639)
+        XCTAssertEqual(camera.focusPoint?.1, 0)
+    }
+
+    func testOtherMakesAreRefusedByName() {
+        let camera = ScriptedNikon()
+        camera.manufacturer = "Acme Optical"
+        camera.model = "A1"
+        XCTAssertThrowsError(try TetherCameras.open(transport: camera, fallbackName: "Camera")) { error in
+            XCTAssertEqual((error as? TetherError)?.kind, .unsupported)
+            XCTAssertTrue("\(error)".contains("Acme A1"), "\(error)")
+        }
+        XCTAssertTrue(camera.closed)
+    }
+}
+
+final class TetherCameraTests: XCTestCase {
+    func testLiveViewRunsBetweenCommandsAndEndsWithTheCamera() throws {
+        let scripted = ScriptedNikon()
+        let camera = try TetherCameras.open(transport: scripted, fallbackName: "Camera")
+        XCTAssertEqual(camera.name, "Nikon Z6_3")
+        let first = try XCTUnwrap(camera.frame(after: 0, timeout: 2))
+        XCTAssertEqual(first.jpeg, ScriptedNikon.picture)
+        XCTAssertFalse(try camera.focus(steps: 3))
+        let later = try XCTUnwrap(camera.frame(after: first.sequence, timeout: 2))
+        XCTAssertGreaterThan(later.sequence, first.sequence)
+        camera.close()
+        XCTAssertFalse(scripted.liveView)
+        XCTAssertTrue(scripted.closed)
+        XCTAssertThrowsError(try camera.focus(steps: 1))
+        XCTAssertThrowsError(try camera.frame(after: later.sequence, timeout: 0.1))
+    }
+
+    func testCameraNobodyKeepsIsLetGo() throws {
+        let scripted = ScriptedNikon()
+        do {
+            let camera = try TetherCameras.open(transport: scripted, fallbackName: "Camera")
+            _ = try camera.frame(after: 0, timeout: 2)
+        }
+        let deadline = Date().addingTimeInterval(2)
+        while !scripted.closed, Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
+        XCTAssertTrue(scripted.closed)
+    }
+
+    func testCameraThatWillNotStartIsLetGo() {
+        let scripted = ScriptedNikon()
+        scripted.awake = false
+        XCTAssertThrowsError(try TetherCameras.open(transport: scripted, fallbackName: "Camera"))
+        XCTAssertTrue(scripted.closed)
+    }
+}
+
+final class FocusMeasureTests: XCTestCase {
+    private func sharpness(period: Int, contrast: Int, brightness: Int = 128) -> Double {
+        let width = 256, height = 192
+        var luma = [UInt8](repeating: 0, count: width * height)
+        for y in 0..<height {
+            for x in 0..<width {
+                let high = (x / period + y / period) % 2 == 0
+                luma[y * width + x] = UInt8(min(255, max(0, brightness + (high ? contrast : -contrast))))
+            }
+        }
+        return luma.withUnsafeBufferPointer {
+            FocusMeasure.sharpness(luma: $0, width: width, height: height, rowBytes: width)
+        }
+    }
+
+    func testFineDetailReadsSharperThanCoarse() {
+        XCTAssertGreaterThan(sharpness(period: 2, contrast: 60), sharpness(period: 16, contrast: 60) * 4)
+        XCTAssertEqual(sharpness(period: 4, contrast: 0), 0)
+    }
+
+    func testExposureAloneDoesNotMoveIt() {
+        // Twice the light doubles the contrast with the brightness.
+        let dim = sharpness(period: 2, contrast: 20, brightness: 60)
+        let bright = sharpness(period: 2, contrast: 40, brightness: 120)
+        XCTAssertEqual(dim, bright, accuracy: dim * 0.02)
+    }
+
+    #if canImport(ImageIO)
+    func testSimulatedLensIsSharpestAtItsFocus() throws {
+        let driver = SimulatedDriver()
+        try driver.start()
+        func measured() throws -> Double {
+            try XCTUnwrap(FocusMeasure.measure(jpeg: XCTUnwrap(driver.frame()))).sharpness
+        }
+        let away = try measured()
+        XCTAssertFalse(try driver.focus(steps: SimulatedDriver.focused - 4))
+        let near = try measured()
+        XCTAssertFalse(try driver.focus(steps: 4))
+        let focused = try measured()
+        XCTAssertFalse(try driver.focus(steps: 4))
+        let past = try measured()
+        XCTAssertGreaterThan(near, away)
+        XCTAssertGreaterThan(focused, near)
+        XCTAssertGreaterThan(focused, past)
+        XCTAssertTrue(try driver.focus(steps: 5000), "the lens has an end")
+    }
+    #endif
+}

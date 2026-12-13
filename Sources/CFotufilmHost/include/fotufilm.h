@@ -64,7 +64,7 @@ int32_t fotufilm_api_version(void);
 void fotufilm_free(char *string);
 /* JSON: what this build's platform services let the editor offer, known without an engine
    ({"importPath", "subjectSelection", "copyImage", "printFrames", "imageExportTypes",
-   "hdrExport", ...}). Free with fotufilm_free. */
+   "hdrExport", "cameraScan", ...}). Free with fotufilm_free. */
 char *fotufilm_capabilities(void);
 
 fotufilm_engine *fotufilm_engine_create(char **error);
