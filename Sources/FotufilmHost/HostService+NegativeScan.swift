@@ -255,12 +255,12 @@ extension HostService {
         let lights = negativeScans.lights
         var descriptor = image.descriptor
         let handle = register(image)
-        negativeScans.add(
-            HostNegativeScan(scan: image, source: source) { lights.frame($0)?.measured },
-            handle: handle)
+        let scan = HostNegativeScan(scan: image, source: source) { lights.frame($0)?.measured }
+        negativeScans.add(scan, handle: handle)
         descriptor["handle"] = handle
+        let wholePreview = (try? scan.wholePreview(light: nil)) ?? HostNegativeScan.preview(image)
         descriptor["negative"] = [
-            "suggestions": negativeFilmSuggestions(image, source: source),
+            "suggestions": negativeFilmSuggestions(preview: wholePreview, source: source),
             "lightFrames": lights.all().map { ["id": $0.id, "name": $0.name] },
             "reading": WebNativeEdit.Negative.currentReading,
             "camera": Self.readCamera(source),
@@ -345,6 +345,7 @@ extension HostService {
             }
         }
         let key = "\(framing)|\(border)|\(light ?? "")"
+        let wholeIdentity = framing.isIdentity
         let preview = {
             let sizes = framing.sizes(width: image.width, height: image.height, maxEdge: nil)
             return HostNegativeScan.preview(try self.makeScene(image, geometry: framing, sizes: sizes),
@@ -353,14 +354,15 @@ extension HostService {
         if let stock {
             prepared.edit.negativeReading = try scan.reading(
                 key, stock: stock, border: border, light: light, negative: reading,
-                preview: preview)
+                wholeIdentity: wholeIdentity, preview: preview)
         } else {
             prepared.image = try scan.positive(key, border: border, light: light,
                                                negative: reading, preview: preview)
         }
         // What this frame measures for its roll, kept from the reading above.
         let (read, flare, holderLimit, frameLight, measure) = try scan.measure(
-            key, border: border, light: light, negative: reading, preview: preview)
+            key, border: border, light: light, negative: reading,
+            wholeIdentity: wholeIdentity, preview: preview)
         var negMeasure: [String: Any] = [
             "border": (0..<3).map { Double(read[$0]) },
             // Its own clear film, for its roll's colour of it, where a roll shares one.
@@ -467,16 +469,57 @@ extension HostService {
         return sampled.map(Double.init)
     }
 
+    /// Cached clear-film spectral transmittances for installed negative stocks, projected per scan
+    /// setup without rebuilding 40+ `NegativeScanModel`s on every import.
+    private static let cachedBaseTransmittances = NegativeBaseTransmittanceCache()
+
     /// Up to three readings of the film base, each naming the films it could be.
     func negativeFilmSuggestions(_ image: HostImage,
                                  source: NegativeScanCapture? = nil) -> [[String: Any]] {
+        negativeFilmSuggestions(preview: HostNegativeScan.preview(image), source: source)
+    }
+
+    func negativeFilmSuggestions(preview: ImageBuffer,
+                                 source: NegativeScanCapture? = nil) -> [[String: Any]] {
         let setup = (source ?? NegativeScanCapture()).setup(light: .white)
-        let catalogue = NegativeFilmSuggestions(stocks: FilmStock.presets, setup: setup)
-        let suggestions = NegativeFilmSuggestions.read(preview: HostNegativeScan.preview(image))
+        let response = setup.response()
+        let entries = Self.cachedBaseTransmittances.entries(for: FilmStock.presets)
+        let films = entries.map {
+            NegativeFilmSuggestions.Film(
+                id: $0.id, name: $0.name,
+                base: NegativeFilmSuggestions.base(transmittance: $0.transmittance, response: response))
+        }
+        let catalogue = NegativeFilmSuggestions(films: films, setup: setup)
+        let suggestions = NegativeFilmSuggestions.read(preview: preview)
             .map { catalogue.suggest($0, limit: 3) } ?? []
         return suggestions.map { suggestion in
             ["films": suggestion.films.map { ["id": $0.id, "name": $0.name] },
              "likelihood": suggestion.likelihood]
+        }
+    }
+}
+
+private final class NegativeBaseTransmittanceCache: @unchecked Sendable {
+    struct Entry {
+        let id: String
+        let name: String
+        let transmittance: [Float]
+    }
+    private let lock = NSLock()
+    private var keys: [String] = []
+    private var cached: [Entry] = []
+
+    func entries(for stocks: [String: FilmStock]) -> [Entry] {
+        let currentKeys = stocks.keys.sorted()
+        return lock.withLock {
+            if currentKeys == keys && !cached.isEmpty { return cached }
+            keys = currentKeys
+            cached = currentKeys.compactMap { id in
+                guard let stock = stocks[id], !stock.isReversal, !stock.isReflectionPrint else { return nil }
+                return Entry(id: id, name: stock.name,
+                             transmittance: NegativeFilmSuggestions.baseTransmittance(of: stock))
+            }
+            return cached
         }
     }
 }

@@ -25,38 +25,67 @@ extension ApproximateNegativeScan {
     /// over the clear film. Nil for a frame with too few steps to tell.
     public static func tonalSlopes(border: SIMD3<Float>, preview: ImageBuffer) -> SIMD2<Float>? {
         guard preview.width >= 2, preview.height >= 2,
-              (0..<3).allSatisfy({ border[$0].isFinite && border[$0] > 0 }) else { return nil }
+              border.x.isFinite && border.x > 0 && border.y.isFinite && border.y > 0
+                  && border.z.isFinite && border.z > 0 else { return nil }
         let mx = preview.width / 10, my = preview.height / 10
         let width = preview.width - 2 * mx, height = preview.height - 2 * my
-        var density = [[Float]](repeating: [Float](repeating: .nan, count: width * height),
-                                count: 3)
-        for y in 0..<height { for x in 0..<width {
-            let i = (y + my) * preview.width + x + mx
-            let pixel = (0..<3).map { preview.planes[$0][i] }
-            guard pixel.allSatisfy({ $0.isFinite && $0 > 0 }) else { continue }
-            for c in 0..<3 { density[c][y * width + x] = -log10(pixel[c] / border[c]) }
-        } }
-        // Far enough apart to span an edge the preview has softened.
-        let apart = max(1, max(preview.width, preview.height) / 170)
-        var red: [Float] = [], blue: [Float] = []
-        func step(_ from: Int, _ to: Int) {
-            let green = density[1][to] - density[1][from]
-            guard abs(green) >= tonalStep,
-                  min(density[1][to], density[1][from]) >= tonalFloor else { return }
-            let rises = SIMD2(density[0][to] - density[0][from],
-                              density[2][to] - density[2][from]) / green
-            guard rises.x.isFinite, rises.y.isFinite else { return }
-            red.append(rises.x)
-            blue.append(rises.y)
+        let gridCount = width * height
+        var d0 = [Float](repeating: .nan, count: gridCount)
+        var d1 = [Float](repeating: .nan, count: gridCount)
+        var d2 = [Float](repeating: .nan, count: gridCount)
+        let p0 = preview.planes[0], p1 = preview.planes[1], p2 = preview.planes[2]
+        let invB0 = 1 / border.x, invB1 = 1 / border.y, invB2 = 1 / border.z
+        let srcW = preview.width
+        for y in 0..<height {
+            let srcRow = (y + my) * srcW + mx
+            let dstRow = y * width
+            for x in 0..<width {
+                let si = srcRow + x
+                let r = p0[si], g = p1[si], b = p2[si]
+                if r.isFinite && r > 0 && g.isFinite && g > 0 && b.isFinite && b > 0 {
+                    let di = dstRow + x
+                    d0[di] = -log10(r * invB0)
+                    d1[di] = -log10(g * invB1)
+                    d2[di] = -log10(b * invB2)
+                }
+            }
         }
-        for y in 0..<height { for x in 0..<width {
-            if x + apart < width { step(y * width + x, y * width + x + apart) }
-            if y + apart < height { step(y * width + x, (y + apart) * width + x) }
-        } }
+        return tonalSlopesFromGrid(d0: d0, d1: d1, d2: d2, width: width, height: height,
+                                   previewLongEdge: max(preview.width, preview.height))
+    }
+
+    static func tonalSlopesFromGrid(d0: [Float], d1: [Float], d2: [Float],
+                                    width: Int, height: Int,
+                                    previewLongEdge: Int) -> SIMD2<Float>? {
+        // Far enough apart to span an edge the preview has softened.
+        let apart = max(1, previewLongEdge / 170)
+        var red: [Float] = [], blue: [Float] = []
+        red.reserveCapacity(width * height / 2)
+        blue.reserveCapacity(width * height / 2)
+        @inline(__always)
+        func step(_ from: Int, _ to: Int) {
+            let g0 = d1[from], g1 = d1[to]
+            let green = g1 - g0
+            guard abs(green) >= tonalStep && (g0 < g1 ? g0 : g1) >= tonalFloor else { return }
+            let invG = 1 / green
+            let rr = (d0[to] - d0[from]) * invG
+            let br = (d2[to] - d2[from]) * invG
+            guard rr.isFinite && br.isFinite else { return }
+            red.append(rr)
+            blue.append(br)
+        }
+        for y in 0..<height {
+            let row = y * width
+            let hasDown = y + apart < height
+            let downRow = (y + apart) * width
+            for x in 0..<width {
+                let idx = row + x
+                if x + apart < width { step(idx, idx + apart) }
+                if hasDown { step(idx, downRow + x) }
+            }
+        }
         guard red.count >= tonalStepCount else { return nil }
-        red.sort()
-        blue.sort()
-        return SIMD2(red[red.count / 2], blue[blue.count / 2])
+        return SIMD2(selectNth(&red, red.count / 2), selectNth(&blue, blue.count / 2))
     }
 
     /// How far a roll's steepness moves a record's gain.

@@ -66,10 +66,12 @@ public struct NegativeFilmSuggestions: Sendable {
     /// The films a scan can be read as, each base predicted directly through `setup`'s lamp,
     /// camera sensor and decoding matrix (`NegativeScanModel.clear`).
     public init(stocks: [String: FilmStock], setup: NegativeScanSetup) {
+        let response = setup.response()
         films = stocks.filter { !$0.value.isReversal && !$0.value.isReflectionPrint }
             .sorted { $0.key < $1.key }
             .map { Film(id: $0.key, name: $0.value.name,
-                        base: Self.base(of: $0.value, setup: setup)) }
+                        base: Self.base(transmittance: Self.baseTransmittance(of: $0.value),
+                                        response: response)) }
         saturationPrior = setup.knowsScale ? (1.0, 0.08) : (1.0, 0.15)
     }
 
@@ -138,24 +140,42 @@ public struct NegativeFilmSuggestions: Sendable {
     /// lamp, so there the thinnest plateau stays the border. A scan white-balanced on the film
     /// border shows no orange at all and reads as black-and-white film.
     public static func read(preview: ImageBuffer) -> Reading? {
-        var levels: [Float] = [], colours: [SIMD3<Float>] = []
-        for i in 0..<preview.pixelCount {
-            let p = SIMD3(preview.planes[0][i], preview.planes[1][i], preview.planes[2][i])
-            guard p.x > 0, p.y > 0, p.z > 0, p.x.isFinite, p.y.isFinite, p.z.isFinite else { continue }
-            levels.append(mean(SIMD3(density(p.x), density(p.y), density(p.z))))
-            colours.append(p)
+        let n = preview.pixelCount
+        let p0 = preview.planes[0], p1 = preview.planes[1], p2 = preview.planes[2]
+        var levels: [Float] = [], indices: [Int] = []
+        levels.reserveCapacity(n)
+        indices.reserveCapacity(n)
+        for i in 0..<n {
+            let r = p0[i], g = p1[i], b = p2[i]
+            guard r > 0 && g > 0 && b > 0 && r.isFinite && g.isFinite && b.isFinite else { continue }
+            let cr = r > 1e-6 ? r : 1e-6
+            let cg = g > 1e-6 ? g : 1e-6
+            let cb = b > 1e-6 ? b : 1e-6
+            levels.append(Float(-log10(Double(cr) * Double(cg) * Double(cb)) / 3.0))
+            indices.append(i)
         }
         let plateaus = plateauLevels(levels)
         guard let thinnest = plateaus.first else { return nil }
-        let at = { (level: Float) -> SIMD3<Float> in
-            median(zip(levels, colours).filter { abs($0.0 - level) <= plateauWidth }.map(\.1))
+        func at(_ level: Float) -> SIMD3<Float> {
+            var v0: [Float] = [], v1: [Float] = [], v2: [Float] = []
+            for k in 0..<levels.count where abs(levels[k] - level) <= plateauWidth {
+                let idx = indices[k]
+                v0.append(p0[idx]); v1.append(p1[idx]); v2.append(p2[idx])
+            }
+            guard !v0.isEmpty else { return .zero }
+            let mid = v0.count / 2
+            return SIMD3(
+                ApproximateNegativeScan.selectNth(&v0, mid),
+                ApproximateNegativeScan.selectNth(&v1, mid),
+                ApproximateNegativeScan.selectNth(&v2, mid)
+            )
         }
         let first = at(thinnest)
         if let next = plateaus.first(where: { $0 >= thinnest + lampGap }) {
             let base = at(next), lampColour = colour(first), baseColour = colour(base)
             let neutralLamp = max(abs(lampColour.x), abs(lampColour.y), abs(lampColour.z)) < neutral
             let orangeBase = baseColour.z - baseColour.x > maskContrast
-            if neutralLamp, orangeBase, (0..<3).allSatisfy({ base[$0] < first[$0] }) {
+            if neutralLamp, orangeBase, base.x < first.x && base.y < first.y && base.z < first.z {
                 return Reading(border: base, lamp: first)
             }
         }

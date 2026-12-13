@@ -338,21 +338,132 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
     /// The median, channel by channel, of the one in `share` pixels of `preview` that pass the
     /// most light across all three channels.
     private static func clearest(preview: ImageBuffer, share: Int) -> SIMD3<Float>? {
-        let film = (0..<preview.pixelCount).filter { i in
-            (0..<3).allSatisfy { c in preview.planes[c][i].isFinite && preview.planes[c][i] > 0 }
+        let n = preview.pixelCount
+        guard n > 0 else { return nil }
+        let p0 = preview.planes[0], p1 = preview.planes[1], p2 = preview.planes[2]
+        var film: [(index: Int, key: Double)] = []
+        film.reserveCapacity(n)
+        for i in 0..<n {
+            let r = p0[i], g = p1[i], b = p2[i]
+            if r.isFinite && r > 0 && g.isFinite && g > 0 && b.isFinite && b > 0 {
+                // Double product is strictly monotonic with log10(r) + log10(g) + log10(b)
+                // and cannot overflow or underflow for any finite positive Float triple.
+                film.append((i, Double(r) * Double(g) * Double(b)))
+            }
         }
         guard !film.isEmpty else { return nil }
-        let transmission = { (i: Int) -> Float in
-            (0..<3).reduce(0) { $0 + log10(preview.planes[$1][i]) }
-        }
-        let brightest = film.sorted { transmission($0) > transmission($1) }
-            .prefix(max(1, film.count / share))
+        let k = max(1, film.count / share)
+        partitionTopK(&film, k: k, descending: true)
+        var scratch = [Float](repeating: 0, count: k)
         var border = SIMD3<Float>()
         for c in 0..<3 {
-            let values = brightest.map { preview.planes[c][$0] }.sorted()
-            border[c] = values[values.count / 2]
+            let plane = preview.planes[c]
+            for j in 0..<k { scratch[j] = plane[film[j].index] }
+            border[c] = selectNth(&scratch, k / 2)
         }
         return border
+    }
+
+    /// In-place 3-way quickselect returning the `k`-th smallest finite element (0-based).
+    static func selectNth(_ values: inout [Float], _ k: Int) -> Float {
+        precondition(k >= 0 && k < values.count)
+        var lo = 0, hi = values.count - 1
+        values.withUnsafeMutableBufferPointer { a in
+            while hi - lo > 16 {
+                let mid = lo + ((hi - lo) >> 1)
+                if a[mid] < a[lo] { a.swapAt(lo, mid) }
+                if a[hi] < a[lo] { a.swapAt(lo, hi) }
+                if a[hi] < a[mid] { a.swapAt(mid, hi) }
+                let pivot = a[mid]
+                var lt = lo, i = lo, gt = hi
+                while i <= gt {
+                    let v = a[i]
+                    if v < pivot {
+                        a.swapAt(lt, i)
+                        lt += 1
+                        i += 1
+                    } else if v > pivot {
+                        a.swapAt(i, gt)
+                        gt -= 1
+                    } else {
+                        i += 1
+                    }
+                }
+                if k < lt {
+                    hi = lt - 1
+                } else if k > gt {
+                    lo = gt + 1
+                } else {
+                    return
+                }
+            }
+            if lo < hi {
+                for i in (lo + 1)...hi {
+                    let v = a[i]
+                    var j = i - 1
+                    while j >= lo && a[j] > v {
+                        a[j + 1] = a[j]
+                        j -= 1
+                    }
+                    a[j + 1] = v
+                }
+            }
+        }
+        return values[k]
+    }
+
+    /// Partitions `items` in-place so `items[0..<k]` holds the exact first `k` items under a
+    /// stable key sort (ties broken by ascending `index`).
+    static func partitionTopK(_ items: inout [(index: Int, key: Double)], k: Int, descending: Bool) {
+        guard k > 0 && k < items.count else { return }
+        let target = k - 1
+        @inline(__always)
+        func precedes(_ a: (index: Int, key: Double), _ b: (index: Int, key: Double)) -> Bool {
+            if a.key != b.key { return descending ? (a.key > b.key) : (a.key < b.key) }
+            return a.index < b.index
+        }
+        var lo = 0, hi = items.count - 1
+        items.withUnsafeMutableBufferPointer { a in
+            while hi - lo > 16 {
+                let mid = lo + ((hi - lo) >> 1)
+                if precedes(a[mid], a[lo]) { a.swapAt(lo, mid) }
+                if precedes(a[hi], a[lo]) { a.swapAt(lo, hi) }
+                if precedes(a[hi], a[mid]) { a.swapAt(mid, hi) }
+                let pivot = a[mid]
+                var lt = lo, i = lo, gt = hi
+                while i <= gt {
+                    let v = a[i]
+                    if precedes(v, pivot) {
+                        a.swapAt(lt, i)
+                        lt += 1
+                        i += 1
+                    } else if precedes(pivot, v) {
+                        a.swapAt(i, gt)
+                        gt -= 1
+                    } else {
+                        i += 1
+                    }
+                }
+                if target < lt {
+                    hi = lt - 1
+                } else if target > gt {
+                    lo = gt + 1
+                } else {
+                    return
+                }
+            }
+            if lo < hi {
+                for i in (lo + 1)...hi {
+                    let v = a[i]
+                    var j = i - 1
+                    while j >= lo && precedes(v, a[j]) {
+                        a[j + 1] = a[j]
+                        j -= 1
+                    }
+                    a[j + 1] = v
+                }
+            }
+        }
     }
 
     /// The clear film a reading through the scan's light and camera is measured against until
@@ -372,22 +483,25 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
         guard let read = NegativeFilmSuggestions.read(preview: preview) else { return brightest }
         if read.lamp != nil { return read.border }
         let base = read.border
-        let density = { (v: SIMD3<Float>) in SIMD3((0..<3).map { -log10(v[$0]) }) }
+        let baseD = SIMD3(-log10(base.x), -log10(base.y), -log10(base.z))
+        let brightD = SIMD3(-log10(brightest.x), -log10(brightest.y), -log10(brightest.z))
         let light = NegativeFilmSuggestions.colour(brightest)
         let mask = NegativeFilmSuggestions.colour(base)
         guard max(abs(light.x), abs(light.y), abs(light.z)) < NegativeFilmSuggestions.neutral,
               mask.z - mask.x > NegativeFilmSuggestions.maskContrast,
-              (0..<3).allSatisfy({ base[$0] < brightest[$0] }),
-              (density(base) - density(brightest)).sum() / 3 >= NegativeFilmSuggestions.lampGap
+              base.x < brightest.x && base.y < brightest.y && base.z < brightest.z,
+              (baseD - brightD).sum() / 3 >= NegativeFilmSuggestions.lampGap
         else { return brightest }
         // How much of the scan passes more light than the base: holes and gaps, not a picture.
-        let level = density(base).sum() / 3 - NegativeFilmSuggestions.plateauWidth
+        let level = baseD.sum() / 3 - NegativeFilmSuggestions.plateauWidth
+        let prodThreshold = pow(10.0, -3.0 * Double(level))
         var brighter = 0, film = 0
+        let p0 = preview.planes[0], p1 = preview.planes[1], p2 = preview.planes[2]
         for i in 0..<preview.pixelCount {
-            let pixel = SIMD3((0..<3).map { preview.planes[$0][i] })
-            guard (0..<3).allSatisfy({ pixel[$0].isFinite && pixel[$0] > 0 }) else { continue }
+            let r = p0[i], g = p1[i], b = p2[i]
+            guard r.isFinite && r > 0 && g.isFinite && g > 0 && b.isFinite && b > 0 else { continue }
             film += 1
-            if density(pixel).sum() / 3 < level { brighter += 1 }
+            if Double(r) * Double(g) * Double(b) > prodThreshold { brighter += 1 }
         }
         return brighter * Self.bareLightShare <= film ? base : brightest
     }
@@ -452,25 +566,41 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
     /// a frame too small to read.
     public static func denseEnd(border: SIMD3<Float>, preview: ImageBuffer) -> SIMD3<Float>? {
         guard let densities = framedDensities(border: border, preview: preview) else { return nil }
+        return denseEnd(from: densities)
+    }
+
+    private static func denseEnd(from densities: [SIMD3<Float>]) -> SIMD3<Float> {
         let thinnest = densities.map { $0.min() }
-        let level = thinnest.sorted()[Int(Float(thinnest.count - 1) * 0.99)]
-        let densest = densities.indices.filter { thinnest[$0] >= level }
-        var dense = SIMD3<Float>.zero
-        for c in 0..<3 {
-            let values = densest.map { densities[$0][c] }.sorted()
-            dense[c] = values[values.count / 2]
+        var copy = thinnest
+        let level = selectNth(&copy, Int(Float(thinnest.count - 1) * 0.99))
+        var vals0: [Float] = [], vals1: [Float] = [], vals2: [Float] = []
+        let est = max(16, densities.count / 90)
+        vals0.reserveCapacity(est); vals1.reserveCapacity(est); vals2.reserveCapacity(est)
+        for i in 0..<densities.count where thinnest[i] >= level {
+            let d = densities[i]
+            vals0.append(d.x); vals1.append(d.y); vals2.append(d.z)
         }
-        return dense
+        return SIMD3(
+            selectNth(&vals0, vals0.count / 2),
+            selectNth(&vals1, vals1.count / 2),
+            selectNth(&vals2, vals2.count / 2)
+        )
     }
 
     /// The densest end as the first reading takes it, which an edit made with it keeps: each
     /// channel's own density over `border` at the 99.5th percentile of the central 80%.
     public static func channelEnds(border: SIMD3<Float>, preview: ImageBuffer) -> SIMD3<Float>? {
         guard let densities = framedDensities(border: border, preview: preview) else { return nil }
+        return channelEnds(from: densities)
+    }
+
+    private static func channelEnds(from densities: [SIMD3<Float>]) -> SIMD3<Float> {
+        let k = Int(Float(densities.count - 1) * 0.995)
         var dense = SIMD3<Float>.zero
+        var values = [Float](repeating: 0, count: densities.count)
         for c in 0..<3 {
-            let values = densities.map { $0[c] }.sorted()
-            dense[c] = values[Int(Float(values.count - 1) * 0.995)]
+            for i in 0..<densities.count { values[i] = densities[i][c] }
+            dense[c] = selectNth(&values, k)
         }
         return dense
     }
@@ -482,7 +612,9 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
     /// read.
     public static func midtone(border: SIMD3<Float>, preview: ImageBuffer) -> SIMD3<Float>? {
         guard let densities = framedDensities(border: border, preview: preview) else { return nil }
-        return densities.reduce(SIMD3<Float>.zero, +) / Float(densities.count)
+        var sum = SIMD3<Float>.zero
+        for d in densities { sum += d }
+        return sum / Float(densities.count)
     }
 
     /// The green density over the clear film a pixel has to count toward a frame's average:
@@ -499,12 +631,77 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
     /// one pixel in 128 counts, a night with a few lamps.
     public static func average(border: SIMD3<Float>, preview: ImageBuffer) -> SIMD3<Float>? {
         guard let densities = framedDensities(border: border, preview: preview) else { return nil }
-        let counted = densities.filter { averageRange.contains($0.y) }
-        guard counted.count >= max(16, densities.count / 128) else { return nil }
-        let median = { (values: [Float]) -> Float in values.sorted()[values.count / 2] }
-        let green = median(counted.map(\.y))
-        return SIMD3(green + median(counted.map { $0.x - $0.y }), green,
-                     green + median(counted.map { $0.z - $0.y }))
+        return average(from: densities)
+    }
+
+    private static func average(from densities: [SIMD3<Float>]) -> SIMD3<Float>? {
+        var gs: [Float] = [], rgs: [Float] = [], bgs: [Float] = []
+        gs.reserveCapacity(densities.count)
+        rgs.reserveCapacity(densities.count)
+        bgs.reserveCapacity(densities.count)
+        let lo = averageRange.lowerBound, hi = averageRange.upperBound
+        for d in densities where d.y >= lo && d.y <= hi {
+            gs.append(d.y)
+            rgs.append(d.x - d.y)
+            bgs.append(d.z - d.y)
+        }
+        guard gs.count >= max(16, densities.count / 128) else { return nil }
+        let mid = gs.count / 2
+        let green = selectNth(&gs, mid)
+        return SIMD3(green + selectNth(&rgs, mid), green, green + selectNth(&bgs, mid))
+    }
+
+    /// Computes all frame measures (`denseEnd`/`channelEnds`, `tonalSlopes`, `midtone`, `average`)
+    /// from a single log-density pass over the central 80% of `preview`.
+    public static func measureFrame(border: SIMD3<Float>, preview: ImageBuffer,
+                                    readsModel: Bool) -> RollBalance.Measure {
+        guard preview.width >= 2, preview.height >= 2,
+              border.x.isFinite && border.x > 0 && border.y.isFinite && border.y > 0
+                  && border.z.isFinite && border.z > 0 else {
+            return RollBalance.Measure()
+        }
+        let mx = preview.width / 10, my = preview.height / 10
+        let width = preview.width - 2 * mx, height = preview.height - 2 * my
+        let gridCount = width * height
+        guard gridCount > 0 else { return RollBalance.Measure() }
+
+        var d0 = [Float](repeating: .nan, count: gridCount)
+        var d1 = [Float](repeating: .nan, count: gridCount)
+        var d2 = [Float](repeating: .nan, count: gridCount)
+        var densities: [SIMD3<Float>] = []
+        densities.reserveCapacity(gridCount)
+        var sum = SIMD3<Float>.zero
+
+        let p0 = preview.planes[0], p1 = preview.planes[1], p2 = preview.planes[2]
+        let invB0 = 1 / border.x, invB1 = 1 / border.y, invB2 = 1 / border.z
+        let srcW = preview.width
+        for y in 0..<height {
+            let srcRow = (y + my) * srcW + mx
+            let dstRow = y * width
+            for x in 0..<width {
+                let si = srcRow + x
+                let r = p0[si], g = p1[si], b = p2[si]
+                if r.isFinite && r > 0 && g.isFinite && g > 0 && b.isFinite && b > 0 {
+                    let dr = -log10(r * invB0)
+                    let dg = -log10(g * invB1)
+                    let db = -log10(b * invB2)
+                    let di = dstRow + x
+                    d0[di] = dr; d1[di] = dg; d2[di] = db
+                    let v = SIMD3(dr, dg, db)
+                    densities.append(v)
+                    sum += v
+                }
+            }
+        }
+        let slopes = tonalSlopesFromGrid(d0: d0, d1: d1, d2: d2, width: width, height: height,
+                                         previewLongEdge: max(preview.width, preview.height))
+        guard densities.count >= 16 else {
+            return RollBalance.Measure(denseEnd: nil, slopes: slopes, midtone: nil, average: nil)
+        }
+        let end = readsModel ? denseEnd(from: densities) : channelEnds(from: densities)
+        let mid = sum / Float(densities.count)
+        let avg = average(from: densities)
+        return RollBalance.Measure(denseEnd: end, slopes: slopes, midtone: mid, average: avg)
     }
 
     /// A picture area picked on the scan, for what a frame measures: `preview`, the area drawn
@@ -537,14 +734,20 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
     private static func framedDensities(border: SIMD3<Float>,
                                         preview: ImageBuffer) -> [SIMD3<Float>]? {
         guard preview.width >= 2, preview.height >= 2 else { return nil }
-        var densities: [SIMD3<Float>] = []
         let mx = preview.width / 10, my = preview.height / 10
-        for y in my..<(preview.height - my) { for x in mx..<(preview.width - mx) {
-            let i = y * preview.width + x
-            let pixel = SIMD3((0..<3).map { preview.planes[$0][i] })
-            guard (0..<3).allSatisfy({ pixel[$0].isFinite && pixel[$0] > 0 }) else { continue }
-            densities.append(SIMD3((0..<3).map { -log10(pixel[$0] / border[$0]) }))
-        } }
+        let p0 = preview.planes[0], p1 = preview.planes[1], p2 = preview.planes[2]
+        let invB0 = 1 / border.x, invB1 = 1 / border.y, invB2 = 1 / border.z
+        var densities: [SIMD3<Float>] = []
+        densities.reserveCapacity((preview.height - 2 * my) * (preview.width - 2 * mx))
+        for y in my..<(preview.height - my) {
+            let row = y * preview.width
+            for x in mx..<(preview.width - mx) {
+                let i = row + x
+                let r = p0[i], g = p1[i], b = p2[i]
+                guard r.isFinite && r > 0 && g.isFinite && g > 0 && b.isFinite && b > 0 else { continue }
+                densities.append(SIMD3(-log10(r * invB0), -log10(g * invB1), -log10(b * invB2)))
+            }
+        }
         return densities.count >= 16 ? densities : nil
     }
 

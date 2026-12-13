@@ -24,6 +24,8 @@ final class HostNegativeScan {
     private let lock = NSLock()
     /// The scan evened under the newest light frame it was asked for.
     private var lit: (id: String, image: HostImage)?
+    /// The whole scan drawn down to 512 px for readings, by light frame id.
+    private var wholePreviews: [String: ImageBuffer] = [:]
     private var estimates: [String: [Float]] = [:]
     /// Framings drawn down for their readings, with their average light, by their keys.
     private var frames: [(key: String, planes: ImageBuffer, light: SIMD3<Float>?)] = []
@@ -63,6 +65,18 @@ final class HostNegativeScan {
         return HostImage(rgba: rgba, width: width, height: height, contentHeadroom: 1)
     }
 
+    /// The whole scan drawn down to 512 px for readings, cached per light frame.
+    func wholePreview(light id: String? = nil) throws -> ImageBuffer {
+        let key = id ?? ""
+        if let kept = lock.withLock({ wholePreviews[key] }) { return kept }
+        let built = Self.preview(try image(light: id))
+        lock.withLock {
+            if wholePreviews.count >= 4 { wholePreviews.removeAll() }
+            wholePreviews[key] = built
+        }
+        return built
+    }
+
     /// A stand-in for the film border until one is sampled: the thinnest film of the whole scan
     /// (`ApproximateNegativeScan.estimatedBorder`), or with `filmBase`, as a reading through the
     /// scan's light and camera takes it, the film's base where the scan shows its bare light
@@ -70,7 +84,7 @@ final class HostNegativeScan {
     func estimatedBorder(light id: String?, filmBase: Bool = false) throws -> [Float] {
         let key = "\(id ?? "")|\(filmBase)"
         if let estimate = lock.withLock({ estimates[key] }) { return estimate }
-        let preview = Self.preview(try image(light: id))
+        let preview = try wholePreview(light: id)
         guard let estimate = filmBase
             ? ApproximateNegativeScan.estimatedFilmBase(preview: preview)
             : ApproximateNegativeScan.estimatedBorder(preview: preview)
@@ -88,7 +102,7 @@ final class HostNegativeScan {
         let key = "\(id ?? "")|\(border)"
         if let kept = lock.withLock({ holders[key] }) { return kept }
         let found = ApproximateNegativeScan.holder(
-            border: border, preview: Self.preview(try image(light: id)))
+            border: border, preview: try wholePreview(light: id))
         lock.withLock {
             if holders.count >= 8 { holders.removeAll() }
             holders[key] = .some(found)
@@ -103,10 +117,11 @@ final class HostNegativeScan {
     /// `id` the light frame the scan is evened under.
     func reading(_ key: String, stock: FilmStock, border: [Float], light id: String? = nil,
                  negative: WebNativeEdit.Negative = .init(),
+                 wholeIdentity: Bool = false,
                  preview: () throws -> (rgba: [Float], width: Int, height: Int)) throws
         -> NegativeScanPrint.Reading {
         let read = try measure(key, border: border, light: id, negative: negative,
-                               preview: preview)
+                               wholeIdentity: wholeIdentity, preview: preview)
         return try NegativeScanPrint.Reading(
             stock: stock, border: read.border,
             balance: negative.balance(stock: stock, border: read.border,
@@ -127,6 +142,7 @@ final class HostNegativeScan {
     /// its mid-tones and its average. Arguments as `reading`.
     func measure(_ key: String, border: [Float], light id: String? = nil,
                  negative: WebNativeEdit.Negative = .init(),
+                 wholeIdentity: Bool = false,
                  preview: () throws -> (rgba: [Float], width: Int, height: Int)) throws
         -> (border: SIMD3<Float>, flare: SIMD3<Float>, holder: Float?,
             frameLight: SIMD3<Float>?,
@@ -143,8 +159,13 @@ final class HostNegativeScan {
         if let kept = lock.withLock({ frames.first { $0.key == frameKey } }) {
             frame = (kept.planes, kept.light)
         } else {
-            let framed = try preview()
-            var planes = Self.planes(framed.rgba, width: framed.width, height: framed.height)
+            var planes: ImageBuffer
+            if wholeIdentity {
+                planes = try wholePreview(light: id)
+            } else {
+                let framed = try preview()
+                planes = Self.planes(framed.rgba, width: framed.width, height: framed.height)
+            }
             if let holder {
                 planes = ApproximateNegativeScan.withoutHolder(planes, border: border,
                                                                limit: holder.limit)
@@ -169,16 +190,16 @@ final class HostNegativeScan {
         }
         var planes = frame.planes
         if flare != .zero {
-            for c in 0..<3 { for i in planes.planes[c].indices { planes.planes[c][i] -= flare[c] } }
+            for c in 0..<3 {
+                let f = flare[c]
+                planes.planes[c].withUnsafeMutableBufferPointer { buf in
+                    for i in 0..<buf.count { buf[i] -= f }
+                }
+            }
         }
         let clear = border - flare
-        let measure = ApproximateNegativeScan.RollBalance.Measure(
-            denseEnd: negative.readsModel
-                ? ApproximateNegativeScan.denseEnd(border: clear, preview: planes)
-                : ApproximateNegativeScan.channelEnds(border: clear, preview: planes),
-            slopes: ApproximateNegativeScan.tonalSlopes(border: clear, preview: planes),
-            midtone: ApproximateNegativeScan.midtone(border: clear, preview: planes),
-            average: ApproximateNegativeScan.average(border: clear, preview: planes))
+        let measure = ApproximateNegativeScan.measureFrame(
+            border: clear, preview: planes, readsModel: negative.readsModel)
         lock.withLock {
             measures.removeAll { $0.key == measured }
             measures.append((measured, measure))
