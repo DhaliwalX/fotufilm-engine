@@ -581,7 +581,19 @@ class ScanSession extends ChangeNotifier {
 
   /// Takes a picture as the camera is set and the lens stands, saves the camera's file into
   /// the folder, and develops its positive. The live view comes back by itself.
-  Future<void> capture() async {
+  Future<void> capture() => _take();
+
+  /// Whether the last frame can be taken again ([retake]).
+  bool get canRetake => _live && canCapture && !_capturing && captures.isNotEmpty;
+
+  /// Takes the picture again in the place of the last frame: the frame's file goes to the
+  /// Trash once the camera has taken the new one, which has its name and its place in the
+  /// strip. Of a pixel shift series, the merged picture and its frames.
+  Future<void> retake() async {
+    if (canRetake) await _take(replace: captures.last);
+  }
+
+  Future<void> _take({ScanCapture? replace}) async {
     final into = folder;
     if (!_live || !canCapture || _capturing || into == null) return;
     final run = _run;
@@ -590,7 +602,7 @@ class ScanSession extends ChangeNotifier {
       problem = null;
     });
     try {
-      final reply = await _call('cameraCapture', {'folder': into});
+      final reply = await _call('cameraCapture', {'folder': into, 'replace': ?replace?.path});
       if (run != _run) return;
       final files = [for (final file in (reply.json['files'] as List?) ?? const []) file as String];
       if (files.isEmpty) throw FotufilmException('The camera sent no picture.');
@@ -601,7 +613,17 @@ class ScanSession extends ChangeNotifier {
       final frame = ScanCapture(
           files.firstWhere((file) => !_isJpeg(file), orElse: () => files.first),
           merged: merged);
-      _set(() => captures = [...captures, frame]);
+      // A frame that could not be moved out of the way stays, with the retake after it.
+      final replaced = replace != null && reply.json['replaced'] == true && captures.contains(replace);
+      _set(() => captures = replaced
+          ? [for (final capture in captures) identical(capture, replace) ? frame : capture]
+          : [...captures, frame]);
+      if (replaced) {
+        // The frame's picture is the session's, like those of a session that ends.
+        final old = replace.positive;
+        replace.positive = null;
+        scheduleMicrotask(() => old?.dispose());
+      }
       unawaited(_develop(frame, run));
     } catch (e) {
       if (run == _run) _set(() => problem = '$e');

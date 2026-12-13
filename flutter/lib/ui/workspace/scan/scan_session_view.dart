@@ -53,7 +53,7 @@ class _ScanSessionViewState extends State<ScanSessionView> {
   }
 
   /// Left and Right step the focus nearer and farther, five steps with Shift; minus and plus
-  /// change the magnification; Space captures.
+  /// change the magnification; Space captures and R takes the last frame again.
   KeyEventResult _key(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     final keys = HardwareKeyboard.instance;
@@ -64,6 +64,10 @@ class _ScanSessionViewState extends State<ScanSessionView> {
     if (event.logicalKey == LogicalKeyboardKey.space) {
       // One press, one frame: a key held down does not fill the folder.
       if (event is KeyDownEvent) scan.capture();
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.keyR) {
+      if (event is KeyDownEvent && !keys.isShiftPressed) scan.retake();
       return KeyEventResult.handled;
     }
     switch (event.logicalKey) {
@@ -482,7 +486,10 @@ final frameStripEdgeKey = GlobalKey(debugLabel: 'frame strip edge');
 /// Capture, for tests to press.
 final captureButtonKey = GlobalKey(debugLabel: 'capture');
 
-/// Capture, and under it what became of the newest frame captured. The frames themselves are in
+/// Retake, for tests to press.
+final retakeButtonKey = GlobalKey(debugLabel: 'retake');
+
+/// Retake and Capture, and under them what became of the newest frame captured. The frames themselves are in
 /// the strip along the bottom.
 class _CapturePanel extends StatelessWidget {
   const _CapturePanel({required this.scan});
@@ -498,15 +505,28 @@ class _CapturePanel extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        HoverTip(
-          message: 'Take the picture and save it into the folder (Space)',
-          child: PillButton(
-            scan.capturing ? 'Capturing…' : 'Capture',
-            key: captureButtonKey,
-            variant: ButtonVariant.accent,
-            expand: true,
-            onPressed: live && scan.canCapture && !scan.capturing ? scan.capture : null,
-          ),
+        Row(
+          children: [
+            QuietButton(
+              key: retakeButtonKey,
+              icon: 'refresh',
+              tooltip: 'Retake: take the picture again in place of the last frame (R)',
+              onPressed: scan.canRetake ? scan.retake : null,
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: HoverTip(
+                message: 'Take the picture and save it into the folder (Space)',
+                child: PillButton(
+                  scan.capturing ? 'Capturing…' : 'Capture',
+                  key: captureButtonKey,
+                  variant: ButtonVariant.accent,
+                  expand: true,
+                  onPressed: live && scan.canCapture && !scan.capturing ? scan.capture : null,
+                ),
+              ),
+            ),
+          ],
         ),
         if (live && !scan.canCapture) ...[
           const SizedBox(height: 6),

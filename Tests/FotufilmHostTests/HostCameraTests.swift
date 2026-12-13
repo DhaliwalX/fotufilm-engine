@@ -45,7 +45,11 @@ final class HostCameraTests: XCTestCase {
         var series: [Data] = []
         var asked: [Int] = []
 
+        /// A camera that takes no picture.
+        var fails = false
+
         func capture(more: (([HostCameraPicture]) -> Bool)?) throws -> [HostCameraPicture] {
+            if fails { throw HostEngine.Failure(description: "The camera took no picture.") }
             taken += 1
             if !series.isEmpty {
                 var sent: [HostCameraPicture] = []
@@ -244,6 +248,74 @@ final class HostCameraTests: XCTestCase {
         XCTAssertEqual((plain["files"] as? [String])?.map { URL(fileURLWithPath: $0).lastPathComponent },
                        ["Roll 12 003.NEF", "Roll 12 003.JPG"])
         XCTAssertNil(plain["pixelShift"])
+    }
+
+    func testRetakeTakesThePlaceOfAFrameWhichLeavesOnlyOnceThereIsAPicture() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fotufilm-capture-\(UUID().uuidString)/Roll 12")
+        defer { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
+        let discard = HostCameras.discard, merge = HostCameras.mergeSeries
+        defer { HostCameras.discard = discard; HostCameras.mergeSeries = merge }
+        var discarded: [String] = []
+        var refuses = false
+        HostCameras.discard = { file in
+            if refuses { throw CocoaError(.fileWriteNoPermission) }
+            discarded.append(file.lastPathComponent)
+            try FileManager.default.removeItem(at: file)
+        }
+        HostCameras.mergeSeries = { _, picture in try Data("merged".utf8).write(to: picture) }
+        _ = try call("cameraOpen", ["id": "usb:1"])
+        let camera = tether.made[0]
+        camera.keepsInMemory = true
+        func capture(replace: String? = nil) throws -> [String: Any] {
+            var parameters: [String: Any] = ["folder": folder.path]
+            if let replace { parameters["replace"] = folder.appendingPathComponent(replace).path }
+            return try call("cameraCapture", parameters).json
+        }
+        func names(_ reply: [String: Any]) -> [String]? {
+            (reply["files"] as? [String])?.map { URL(fileURLWithPath: $0).lastPathComponent }
+        }
+        XCTAssertEqual(names(try capture()), ["Roll 12 001.NEF", "Roll 12 001.JPG"])
+        XCTAssertEqual(names(try capture()), ["Roll 12 002.NEF", "Roll 12 002.JPG"])
+        XCTAssertNil(try capture()["replaced"])
+
+        // The retake has the frame's number, and the frame's raw and JPEG are both gone.
+        let retake = try capture(replace: "Roll 12 003.NEF")
+        XCTAssertEqual(retake["replaced"] as? Bool, true)
+        XCTAssertEqual(names(retake), ["Roll 12 003.NEF", "Roll 12 003.JPG"])
+        XCTAssertEqual(discarded, ["Roll 12 003.NEF", "Roll 12 003.JPG"])
+        XCTAssertEqual(try Data(contentsOf: folder.appendingPathComponent("Roll 12 003.NEF")), Data([4]))
+
+        // A pixel shift series retaken as one: the merged picture and its frames leave.
+        camera.series = seriesFrames()
+        XCTAssertEqual(names(try capture()), ["Roll 12 004.tif"])
+        discarded = []
+        camera.series = seriesFrames(id: 43)
+        let again = try capture(replace: "Roll 12 004.tif")
+        XCTAssertEqual(names(again), ["Roll 12 004.tif"])
+        XCTAssertEqual(discarded, ["Roll 12 004.tif", "Roll 12 004-1.NEF", "Roll 12 004-2.NEF",
+                                   "Roll 12 004-3.NEF", "Roll 12 004-4.NEF"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(
+            atPath: folder.appendingPathComponent("Pixel Shift Frames").path).count, 4)
+
+        // A camera that takes no picture leaves the frame where it is.
+        discarded = []
+        camera.series = []
+        camera.fails = true
+        XCTAssertThrowsError(try capture(replace: "Roll 12 004.tif"))
+        XCTAssertEqual(discarded, [])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent("Roll 12 004.tif").path))
+        camera.fails = false
+
+        // A frame that cannot be moved stays, and the picture is the roll's next frame.
+        refuses = true
+        let beside = try capture(replace: "Roll 12 004.tif")
+        XCTAssertEqual(beside["replaced"] as? Bool, false)
+        XCTAssertEqual(names(beside), ["Roll 12 005.NEF", "Roll 12 005.JPG"])
+        // A frame of another folder is nobody's to retake.
+        XCTAssertThrowsError(try call("cameraCapture", [
+            "folder": folder.path, "replace": folder.deletingLastPathComponent().appendingPathComponent("x.NEF").path,
+        ]))
     }
 
     func testSeriesThatCannotBeMergedKeepsItsFramesAndSaysWhere() throws {

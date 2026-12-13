@@ -143,6 +143,44 @@ final class HostCameras {
         }
     }
 
+    /// Puts a file out of the roll: in the Trash, where it can be had back. Tests remove theirs.
+    nonisolated(unsafe) static var discard: (URL) throws -> Void = {
+        try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
+    }
+
+    /// The files one frame of a roll is: `file`, the others of its name beside it (a raw's
+    /// JPEG), and the frames a merged pixel shift picture was made from.
+    static func frameFiles(_ file: URL) -> [URL] {
+        let folder = file.deletingLastPathComponent()
+        let stem = file.deletingPathExtension().lastPathComponent
+        let manager = FileManager.default
+        func files(in folder: URL, where belongs: (String) -> Bool) -> [URL] {
+            ((try? manager.contentsOfDirectory(atPath: folder.path)) ?? []).sorted()
+                .filter { !$0.hasPrefix(".") && belongs(($0 as NSString).deletingPathExtension) }
+                .map(folder.appendingPathComponent)
+        }
+        let beside = files(in: folder) { $0 == stem }.filter { $0.lastPathComponent != file.lastPathComponent }
+        let merged = files(in: folder.appendingPathComponent(pixelShiftFolder, isDirectory: true)) { name in
+            guard name.hasPrefix(stem + "-") else { return false }
+            let number = name.dropFirst(stem.count + 1)
+            return !number.isEmpty && number.allSatisfy(\.isNumber)
+        }
+        return [file] + beside + merged
+    }
+
+    /// Discards a frame for its retake, and answers whether it left: one that could not be
+    /// moved stays, and the retake is saved as the roll's next frame beside it.
+    static func discardFrame(_ file: URL) -> Bool {
+        let files = frameFiles(file)
+        do {
+            try discard(files[0])
+        } catch {
+            return false
+        }
+        for other in files.dropFirst() { try? discard(other) }
+        return true
+    }
+
     /// The name of the next frame of `folder`, without a kind: the folder's own and the number
     /// after the highest in it.
     static func nextFrame(in folder: URL) -> String {
@@ -162,7 +200,8 @@ final class HostCameras {
 /// The scan session's camera calls: `cameraList`, `cameraOpen`, `cameraFrame` (a live-view
 /// picture, waited for), `cameraFocus`, `cameraMagnify`, `cameraFocusPoint`, `cameraCapture` (a
 /// picture taken and saved into a folder, a pixel shift series merged into one:
-/// `HostCameras+PixelShift.swift`) and `cameraClose`.
+/// `HostCameras+PixelShift.swift`; with `replace`, in the place of a frame of the folder, which
+/// goes to the Trash) and `cameraClose`.
 /// They hold no engine state, so a host may make them beside its develops, and `cameraFrame`
 /// beside the others.
 extension HostService {
@@ -211,8 +250,18 @@ extension HostService {
                     throw HostEngine.Failure(description: "A picture needs a folder to be saved into.")
                 }
                 let directory = URL(fileURLWithPath: folder, isDirectory: true)
+                // A retake: the picture takes the place of a frame of the folder.
+                let retaken = (parameters["replace"] as? String).map { URL(fileURLWithPath: $0) }
+                if let retaken, retaken.deletingLastPathComponent().standardizedFileURL.path
+                    != directory.standardizedFileURL.path {
+                    throw HostEngine.Failure(description: "The frame to retake is not in the folder.")
+                }
                 let pictures = try cameras.camera().capture(more: HostCameras.awaitsSeries)
-                return try answer(HostCameras.store(pictures, in: directory))
+                // The frame leaves only once there is a picture to take its place.
+                let replaced = retaken.map(HostCameras.discardFrame)
+                var reply = try HostCameras.store(pictures, in: directory)
+                if let replaced { reply["replaced"] = replaced }
+                return try answer(reply)
             case "cameraMagnify":
                 try cameras.camera().setMagnification(parameters["level"] as? Int ?? 0)
                 return try answer([:])

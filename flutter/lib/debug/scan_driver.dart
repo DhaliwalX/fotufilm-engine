@@ -12,6 +12,7 @@
 //   {"scanPoint": [0.25, 0.5]}         centres the magnifier on a point of the picture
 //   {"scanMark": true}                 counts the lens's steps from here
 //   {"scanCapture": true}              takes a picture, saves it and waits for its positive
+//   {"scanRetake": true}               takes the last frame again, in its place
 //   {"scanEdit": 0}                    opens a captured frame in the editor; the session waits
 //   {"scanBack": true}                 comes back to the session from the editor
 //   {"scanStrip": 220}                 makes the strip of captured frames this tall (null resets)
@@ -73,8 +74,8 @@ Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function
     await settle();
   }
   if (c['scanMark'] == true) scan.markPosition();
-  if (c['scanCapture'] == true) {
-    await scan.capture();
+  if (c['scanCapture'] == true || c['scanRetake'] == true) {
+    await (c['scanRetake'] == true ? scan.retake() : scan.capture());
     final deadline = DateTime.now().add(const Duration(seconds: 60));
     while (scan.captures.any((capture) => capture.developing) && DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 50));

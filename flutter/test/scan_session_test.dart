@@ -12,7 +12,7 @@ import 'package:fotufilm_flutter/model/catalogue.dart';
 import 'package:fotufilm_flutter/model/editor.dart';
 import 'package:fotufilm_flutter/model/scan_session.dart';
 import 'package:fotufilm_flutter/ui/kit/icons.dart' show IconLibrary;
-import 'package:fotufilm_flutter/ui/kit/kit.dart' show PillButton;
+import 'package:fotufilm_flutter/ui/kit/kit.dart' show PillButton, QuietButton;
 import 'package:fotufilm_flutter/ui/theme/theme.dart';
 import 'package:fotufilm_flutter/ui/workspace/scan/scan_session_view.dart';
 import 'package:fotufilm_flutter/ui/workspace/toolbar.dart';
@@ -34,6 +34,9 @@ class _Engine implements EngineConnection, CameraCalls {
   /// How many frames of a pixel shift series the camera took at the release, which come back
   /// merged into the one picture [shot] names; 0 for a picture taken as one.
   int merged = 0;
+
+  /// Whether a frame asked to be retaken leaves the folder for its retake.
+  bool replaces = true;
 
   /// Holds each capture, and each develop, until the test lets it finish.
   Completer<void>? captureGate, developGate;
@@ -113,6 +116,7 @@ class _Engine implements EngineConnection, CameraCalls {
         await captureGate?.future;
         return EngineReply(<String, dynamic>{
           'files': [for (final name in shot) '${params['folder']}/$name'],
+          if (params['replace'] != null) 'replaced': replaces,
           if (merged > 0)
             'pixelShift': {
               'frames': [
@@ -606,6 +610,54 @@ void main() {
       await scan.close();
     });
 
+    test('is retaken in its place, the last one, and stays if it cannot be moved', () async {
+      final scan = await live();
+      expect(scan.canRetake, isFalse, reason: 'no frame, nothing to retake');
+      await scan.retake();
+      expect(engine.count('cameraCapture'), 0);
+
+      engine.shot = ['rolls 001.NEF'];
+      await scan.capture();
+      engine.shot = ['rolls 002.JPG', 'rolls 002.NEF'];
+      await scan.capture();
+      await settle();
+      final first = scan.captures.first, old = scan.captures.last;
+      expect((scan.canRetake, old.positive != null), (true, true));
+
+      // The camera is told which frame the picture replaces, and the picture has its place.
+      engine.captureGate = Completer<void>();
+      final retake = scan.retake();
+      await settle();
+      expect((scan.capturing, scan.canRetake), (true, false));
+      expect(scan.captures.last, same(old), reason: 'the frame stays until its retake is in');
+      engine.captureGate!.complete();
+      engine.captureGate = null;
+      await retake;
+      expect(engine.calls.last, 'cameraCapture(/rolls, /rolls/rolls 002.NEF)');
+      expect(scan.captures.length, 2);
+      expect(scan.captures.first, same(first));
+      final again = scan.captures.last;
+      expect(again, isNot(same(old)));
+      expect((again.path, again.developing), ('/rolls/rolls 002.NEF', true));
+      await settle();
+      expect((again.developing, again.positive != null, old.positive), (false, true, null));
+
+      // A frame the folder would not let go stays, and the picture is the next frame.
+      engine.replaces = false;
+      engine.shot = ['rolls 003.NEF'];
+      await scan.retake();
+      expect(scan.captures.map((capture) => capture.name),
+          ['rolls 001.NEF', 'rolls 002.NEF', 'rolls 003.NEF']);
+      expect(scan.captures[1], same(again));
+      await settle();
+
+      // A camera that takes no picture leaves the frames as they are.
+      engine.nextProblem = 'The camera is busy.';
+      await scan.retake();
+      expect((scan.captures.length, scan.problem), (3, 'The camera is busy.'));
+      await scan.close();
+    });
+
     test('is not asked of a camera that takes no pictures from a computer', () async {
       final scan = session();
       engine.takesPictures = false;
@@ -1059,6 +1111,8 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(pressable(find.byKey(captureButtonKey)), isTrue);
+      expect(tester.widget<QuietButton>(find.byKey(retakeButtonKey)).onPressed, isNull,
+          reason: 'no frame to retake yet');
       expect(find.byKey(frameStripKey), findsNothing, reason: 'no frames, no strip');
       expect(tester.widget<Text>(find.byKey(pixelShiftNoteKey)).data,
           'A pixel shift series is merged into one picture.');
@@ -1106,6 +1160,26 @@ void main() {
       expect(tester.getRect(frame('DSC_0043.NEF')).left,
           greaterThan(tester.getRect(frame('DSC_0042.NEF')).right),
           reason: 'the newest frame is at the right');
+
+      // Retake, in front of Capture, takes the last frame again in its place: R does too.
+      final retake = tester.getRect(find.byKey(retakeButtonKey));
+      expect(retake.right, lessThanOrEqualTo(tester.getRect(find.byKey(captureButtonKey)).left));
+      expect(tester.widget<QuietButton>(find.byKey(retakeButtonKey)).onPressed, isNotNull);
+      await tester.tap(find.byKey(retakeButtonKey));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(engine.calls.last, 'cameraCapture(/rolls, /rolls/DSC_0043.NEF)');
+      expect(find.text('2 frames captured'), findsOneWidget);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyR);
+      await tester.sendKeyRepeatEvent(LogicalKeyboardKey.keyR);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyR);
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(engine.count('cameraCapture'), 4);
+      expect(find.text('2 frames captured'), findsOneWidget);
+      expect(frame('DSC_0043.NEF'), findsOneWidget);
 
       // A pixel shift series is one frame of the strip: the picture merged from it.
       engine.shot = ['rolls 003.tif'];
