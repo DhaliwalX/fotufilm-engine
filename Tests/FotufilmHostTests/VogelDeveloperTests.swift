@@ -1016,5 +1016,57 @@ final class VogelDeveloperTests: XCTestCase {
                              "Spot meterRegion must preserve warm skin colour via dual-grid protection")
         XCTAssertGreaterThan(mSpot.1, mSpot.2 + 6.0)
     }
+
+    /// The colour grade is the print's, on display-linear Display P3: a shadows pad lifts the
+    /// channels the Halide kernel lifts, by the same amount, and no channel it does not ask for
+    /// is carried under black on the way to the display.
+    func testShadowsPadLiftsTheChannelsHalideLifts() throws {
+        let engine = try HostEngine()
+        let width = 64, height = 48
+        var scene = [Float](repeating: 0, count: width * height * 4)
+        for i in stride(from: 3, to: scene.count, by: 4) { scene[i] = 1 }
+
+        func black(_ stockID: String, _ grade: ColorGrade, on renderer: String) throws
+            -> SIMD3<Double> {
+            _ = try engine.setRenderEngine(renderer)
+            let stock = try XCTUnwrap(engine.stock(stockID))
+            var options = FotufilmEngine.Options()
+            options.paper = .screen
+            // A black frame has no highlight to meter, and the engines' Auto Levels part ways on
+            // one before any grade: the fixed print keeps the comparison to the grade.
+            options.digitalReference = .gradedPrint
+            options.grainScale = 0
+            options.grade = grade
+            var out = [UInt8](repeating: 0, count: width * height * 4)
+            try out.withUnsafeMutableBytes { buffer in
+                try engine.develop(
+                    scene, width: width, height: height, film: stock, options: options,
+                    into: .init(maxEdge: 0, format: .rgba8DisplayP3, pixels: buffer.baseAddress!,
+                                rowBytes: width * 4, capacity: buffer.count))
+            }
+            var sum = SIMD3<Double>(repeating: 0)
+            for i in stride(from: 0, to: out.count, by: 4) {
+                sum += SIMD3(Double(out[i]), Double(out[i + 1]), Double(out[i + 2]))
+            }
+            return sum / Double(width * height)
+        }
+
+        let pads: [(x: Float, y: Float)] = [(1, 0), (-1, 0), (0, 1), (0, -1), (0.7, 1)]
+        for stockID in ["provia100f", "portra400"] {
+            let rest = try black(stockID, .neutral, on: "vogel")
+            for pad in pads {
+                var grade = ColorGrade.neutral
+                grade.shadows = .init(balanceX: pad.x, balanceY: pad.y)
+                let halide = try black(stockID, grade, on: "halide")
+                let vogel = try black(stockID, grade, on: "vogel")
+                for channel in 0..<3 {
+                    XCTAssertEqual(vogel[channel], halide[channel], accuracy: 3,
+                                   "\(stockID), pad \(pad), channel \(channel)")
+                    XCTAssertGreaterThanOrEqual(vogel[channel], rest[channel] - 1,
+                                                "\(stockID), pad \(pad), channel \(channel)")
+                }
+            }
+        }
+    }
     #endif
 }

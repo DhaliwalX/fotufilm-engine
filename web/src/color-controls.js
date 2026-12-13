@@ -78,6 +78,10 @@ export function whiteBalanceGains(temperature = 6504, tint = 0) {
   return [f(gains[0] / gains[1]), 1, f(gains[2] / gains[1])]
 }
 
+const P3_TO_SRGB = [
+  1.22494018, -0.224940176, 0, -0.042056955, 1.04205695, 0, -0.019637555, -0.078636046, 1.0982736,
+]
+
 // ColorGrade.swift: lift, gain, and inverse gamma in the engine's own working space, with the
 // output levels folded into lift and gain before the power (`ColorGrade.levelled(in:)`).
 export function packedGrade(controls) {
@@ -86,8 +90,16 @@ export function packedGrade(controls) {
       y = controls[`${band}Tint`] || 0
     return [x - 0.5 * y, y, -x - 0.5 * y]
   }
-  const lift = tilt('gradeShadows').map(
-    (v) => 0.04 * (controls.gradeShadowsLevel || 0) + 0.02 * v,
+  // The shadows' colour is added, never taken out: the tilt rests its lowest channel at zero,
+  // as the print is delivered in Display P3 and in sRGB (ColorScience.linearDisplayP3ToSRGB).
+  const shadows = tilt('gradeShadows')
+  const delivered = [0, 3, 6].map(
+    (i) =>
+      P3_TO_SRGB[i] * shadows[0] + P3_TO_SRGB[i + 1] * shadows[1] + P3_TO_SRGB[i + 2] * shadows[2],
+  )
+  const floor = Math.min(...shadows, ...delivered)
+  const lift = shadows.map(
+    (v) => 0.04 * (controls.gradeShadowsLevel || 0) + 0.02 * (v - floor),
   )
   const gain = tilt('gradeHighlights').map(
     (v) => 2 ** (0.6 * (controls.gradeHighlightsLevel || 0) + 0.3 * v),

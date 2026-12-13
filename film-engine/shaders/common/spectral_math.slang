@@ -449,12 +449,20 @@ float3 applyPointwiseOutputGrade(float3 rgb, OutputGradeParams g)
         float3 liftV = g.lift_rgb.xyz;
         float3 gainV = g.gain_rgb.xyz;
         float3 invG  = max(g.gamma_rgb.xyz, float3(1e-4f));
+        // ColorGrade works on the display-linear Display P3 print, the basis the Halide kernel
+        // grades (`color_grade`), so a pad moves the same channels by the same amount in both
+        // engines. Graded in Rec.2020, a lift on one channel lands on the others as well once
+        // the picture is carried to the display. What a colour holds outside Display P3 rides
+        // around the grade untouched, for the delivery's gamut mapping to place.
+        float3 p3 = rec2020ToDisplayP3(c);
+        float3 beyond = min(p3, float3(0.0f));
         for (int ch = 0; ch < 3; ++ch) {
-            float w = encodedSpace ? gradingEncodeChannel(max(c[ch], 0.0f)) : c[ch];
+            float w = encodedSpace ? gradingEncodeChannel(max(p3[ch], 0.0f)) : max(p3[ch], 0.0f);
             float lifted = w * (gainV[ch] - liftV[ch]) + liftV[ch];
             float graded = pow(max(lifted, 0.0f), invG[ch]);
-            c[ch] = max(encodedSpace ? gradingDecodeChannel(graded) : graded, 0.0f);
+            p3[ch] = max(encodedSpace ? gradingDecodeChannel(graded) : graded, 0.0f);
         }
+        c = max(displayP3ToRec2020(p3 + beyond), float3(0.0f));
     } else {
         c = max(c * (float3(1.0f) + g.gain_rgb.xyz * 0.25f) + g.lift_rgb.xyz * 0.03f, float3(0.0f));
         float3 gammaExp = max(float3(1.0f) - g.gamma_rgb.xyz * 0.35f, float3(0.25f));

@@ -201,6 +201,52 @@ final class ColorGradeTests: XCTestCase {
         }
     }
 
+    /// The shadows pad adds its colour to black and takes none out: wherever it rests, no channel
+    /// is carried under black, where the foot of its scale would clip to nothing, and the
+    /// channels keep the differences the pad asks for.
+    func testShadowsColourNeverCarriesAChannelUnderBlack() {
+        for x in stride(from: Float(-1), through: 1, by: 0.25) {
+            for y in stride(from: Float(-1), through: 1, by: 0.25) {
+                var grade = ColorGrade.neutral
+                grade.shadows = .init(balanceX: x, balanceY: y)
+                let lift = grade.lift, tilt = grade.shadows.tilt
+                // Black rests on zero in the tighter of the two deliveries, and under it in neither.
+                let lowest = min(lift.min(), ColorScience.linearDisplayP3ToSRGB(lift).min())
+                XCTAssertEqual(lowest, 0, accuracy: 1e-6, "pad at \(x), \(y)")
+                XCTAssertEqual(lift.x - lift.z, ColorGrade.shadowTilt * (tilt.x - tilt.z),
+                               accuracy: 1e-6, "pad at \(x), \(y)")
+                XCTAssertEqual(lift.y - lift.z, ColorGrade.shadowTilt * (tilt.y - tilt.z),
+                               accuracy: 1e-6, "pad at \(x), \(y)")
+                XCTAssertGreaterThanOrEqual(grade.apply(.zero).min(), -1e-7, "pad at \(x), \(y)")
+            }
+        }
+        var lowered = ColorGrade.neutral
+        lowered.shadows = .init(balanceX: 1, balanceY: 0, level: -1)
+        XCTAssertLessThan(lowered.lift.min(), 0, "only a lowered level takes black down")
+    }
+
+    /// A pad pushed to its edge leaves the foot of every channel the film's own: the deep
+    /// shadows of a graded print are nowhere darker than the ungraded print's.
+    func testAShadowsPushKeepsEveryChannelsFoot() {
+        var pushed = ColorGrade.neutral
+        pushed.shadows = .init(balanceX: 0.7, balanceY: 1)
+        for stock in TestStocks.all {
+            for level: UInt8 in [0, 12, 24, 40] {
+                let base = channelMeans(render(.neutral, stock, level: level))
+                let graded = channelMeans(render(pushed, stock, level: level))
+                for (plain, tinted, name) in [(base.0, graded.0, "red"), (base.1, graded.1, "green"),
+                                              (base.2, graded.2, "blue")] {
+                    XCTAssertGreaterThanOrEqual(tinted, plain - 0.75,
+                                                "\(stock.name) \(name) at \(level)")
+                }
+                if !stock.isMonochrome {
+                    XCTAssertGreaterThan(graded.1 - graded.2, base.1 - base.2 + 4,
+                                         "\(stock.name) at \(level): the push still tints")
+                }
+            }
+        }
+    }
+
     func testAMonochromeStockCanStillBeToned() {
         var warm = ColorGrade.neutral
         warm.midtones.balanceX = 1
