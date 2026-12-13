@@ -130,78 +130,89 @@ public struct NikonRawFrame: Sendable {
                 symbol += 1
             }
         }
-        guard let source = strip.bindMemory(to: UInt8.self).baseAddress else {
-            throw Failure.damaged
-        }
+        guard let source = strip.baseAddress else { throw Failure.damaged }
         let end = strip.count
-        var samples = [UInt16](repeating: 0, count: width * height)
-        var failed = false
-        samples.withUnsafeMutableBufferPointer { out in
-            table.withUnsafeBufferPointer { table in
+        let count = width * height
+        var taken = 0
+        let samples = [UInt16](unsafeUninitializedCapacity: count) { out, filled in
+            let out = out.baseAddress!
+            taken = table.withUnsafeBufferPointer { table -> Int in
+                let table = table.baseAddress!
                 // Bits wait at the top of `window`; `held` of them are the file's.
                 var window: UInt64 = 0
                 var held = 0
                 var position = 0
-                var above: (Int, Int, Int, Int) = (Int(predictors[0]), Int(predictors[1]),
-                                                   Int(predictors[2]), Int(predictors[3]))
-                @inline(__always) func difference() -> Int {
-                    if held < 32 {
-                        while held <= 56 {
-                            // Past the end the file is read as zeros, and counted below.
-                            let byte = position < end ? source[position] : 0
-                            position += 1
-                            window |= UInt64(byte) << UInt64(56 - held)
-                            held += 8
-                        }
-                    }
-                    let code = table[Int(window >> 56)]
-                    let length = Int(code >> 8), wide = Int(code & 15)
-                    window <<= UInt64(length)
-                    held -= length
-                    guard wide > 0 else { return 0 }
-                    let read = Int(window >> UInt64(64 - wide))
-                    window <<= UInt64(wide)
-                    held -= wide
-                    // A difference whose first bit is clear is a negative one.
-                    return read & (1 << (wide - 1)) == 0 ? read - (1 << wide) + 1 : read
-                }
-                @inline(__always) func sample(_ value: Int) -> UInt16 {
-                    let signed = Int(Int16(truncatingIfNeeded: value))
-                    return UInt16(min(max(signed, 0), 0x3FFF))
-                }
+                var above0 = Int(predictors[0]), above1 = Int(predictors[1])
+                var above2 = Int(predictors[2]), above3 = Int(predictors[3])
                 var index = 0
                 for row in 0..<height {
-                    var first: Int, second: Int
-                    if row & 1 == 0 {
-                        above.0 = (above.0 + difference()) & 0xFFFF
-                        above.1 = (above.1 + difference()) & 0xFFFF
-                        (first, second) = (above.0, above.1)
-                    } else {
-                        above.2 = (above.2 + difference()) & 0xFFFF
-                        above.3 = (above.3 + difference()) & 0xFFFF
-                        (first, second) = (above.2, above.3)
+                    var first = row & 1 == 0 ? above0 : above2
+                    var second = row & 1 == 0 ? above1 : above3
+                    var column = 0
+                    while column < width {
+                        // Two samples take at most 44 bits; the window is kept above that.
+                        if held < 44 {
+                            if position &+ 8 <= end {
+                                let word = UInt64(bigEndian: (source + position)
+                                    .loadUnaligned(as: UInt64.self))
+                                window |= word &>> UInt64(held)
+                                position &+= (63 &- held) &>> 3
+                                held |= 56
+                            } else {
+                                while held <= 56 {
+                                    // Past the end the file is read as zeros, and counted.
+                                    let byte = position < end
+                                        ? source.load(fromByteOffset: position, as: UInt8.self) : 0
+                                    position &+= 1
+                                    window |= UInt64(byte) &<< UInt64(56 &- held)
+                                    held &+= 8
+                                }
+                            }
+                        }
+                        var code = Int(table[Int(window &>> 56)])
+                        var wide = code & 15
+                        window &<<= UInt64(code &>> 8)
+                        held &-= (code &>> 8) &+ wide
+                        if wide > 0 {
+                            let read = Int(window &>> UInt64(64 &- wide))
+                            window &<<= UInt64(wide)
+                            // A difference whose first bit is clear is a negative one.
+                            first &+= read &>> (wide &- 1) == 0 ? read &- (1 &<< wide) &+ 1 : read
+                        }
+                        first &= 0xFFFF
+                        let one = Int(Int16(truncatingIfNeeded: first))
+                        out[index &+ column] = UInt16(truncatingIfNeeded: min(max(one, 0), 0x3FFF))
+                        guard column &+ 1 < width else {
+                            column &+= 1
+                            break
+                        }
+                        code = Int(table[Int(window &>> 56)])
+                        wide = code & 15
+                        window &<<= UInt64(code &>> 8)
+                        held &-= (code &>> 8) &+ wide
+                        if wide > 0 {
+                            let read = Int(window &>> UInt64(64 &- wide))
+                            window &<<= UInt64(wide)
+                            second &+= read &>> (wide &- 1) == 0 ? read &- (1 &<< wide) &+ 1 : read
+                        }
+                        second &= 0xFFFF
+                        let other = Int(Int16(truncatingIfNeeded: second))
+                        out[index &+ column &+ 1] = UInt16(truncatingIfNeeded: min(max(other, 0), 0x3FFF))
+                        // A row's first two samples are what the row two below counts from.
+                        if column == 0 {
+                            if row & 1 == 0 { above0 = first; above1 = second }
+                            else { above2 = first; above3 = second }
+                        }
+                        column &+= 2
                     }
-                    out[index] = sample(first)
-                    out[index + 1] = sample(second)
-                    var column = 2
-                    while column + 1 < width {
-                        first = (first + difference()) & 0xFFFF
-                        second = (second + difference()) & 0xFFFF
-                        out[index + column] = sample(first)
-                        out[index + column + 1] = sample(second)
-                        column += 2
-                    }
-                    if column < width {
-                        first = (first + difference()) & 0xFFFF
-                        out[index + column] = sample(first)
-                    }
-                    index += width
+                    index &+= width
                 }
-                // More bits were taken than the strip holds: it stops short of its picture.
-                failed = position * 8 - held > end * 8
+                return position &* 8 &- held
             }
+            filled = count
         }
-        if failed { throw Failure.damaged }
+        // More bits were taken than the strip holds: it stops short of its picture.
+        if taken > end * 8 { throw Failure.damaged }
         return samples
     }
 

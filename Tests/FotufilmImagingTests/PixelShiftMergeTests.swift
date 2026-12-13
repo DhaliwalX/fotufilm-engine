@@ -262,7 +262,8 @@ final class PixelShiftMergeTests: XCTestCase {
         let url = try scratch().appendingPathComponent("Roll 001.tif")
         var pixels: [UInt16] = []
         for index in 0..<(8 * 6) { pixels += [UInt16(index * 1000), 30000, UInt16(65535 - index * 900)] }
-        try PixelShiftMerge.write(pixels, width: 8, height: 6, to: url, orientation: 6)
+        try PixelShiftMerge.write(pixels, width: 8, height: 6, to: url, make: "NIKON CORPORATION",
+                                  model: "NIKON Z 0", orientation: 6)
 
         let data = try Data(contentsOf: url)
         XCTAssertTrue(NegativeScanImport.statesEncoding(data))
@@ -274,6 +275,9 @@ final class PixelShiftMergeTests: XCTestCase {
         let properties = try XCTUnwrap(
             CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
         XCTAssertEqual(properties[kCGImagePropertyOrientation] as? Int, 6)
+        // The camera is named, as the library and the editor show it.
+        XCTAssertEqual(RawDecode.cameraIdentity(data: data)?.model, "NIKON Z 0")
+        XCTAssertFalse(RawDecode.isRaw(data: data, identifierHint: "public.tiff"))
 
         // Read as a scan, it is the values that were saved, turned as the file says.
         let scan = try NegativeScanImport.decode(data: data, identifierHint: "public.tiff")
@@ -305,8 +309,16 @@ final class PixelShiftMergeTests: XCTestCase {
         }
         let files = named.split(separator: ":").map { URL(fileURLWithPath: String($0)) }
         let url = try scratch().appendingPathComponent("merged.tif")
-        let began = Date()
-        try PixelShiftMerge.save(series: files, to: url)
+        var began = Date()
+        for round in 0..<3 {
+            try? FileManager.default.removeItem(at: url)
+            began = Date()
+            var stages: [String] = []
+            try PixelShiftMerge.save(series: files, to: url) { done in
+                stages.append(String(format: "%.2f at %.0f ms", done, Date().timeIntervalSince(began) * 1000))
+            }
+            print("round", round, stages.joined(separator: ", "))
+        }
         print("merged and saved in", Date().timeIntervalSince(began), "s,",
               try FileManager.default.attributesOfItem(atPath: url.path)[.size] ?? 0, "bytes")
         if let keep = ProcessInfo.processInfo.environment["FOTUFILM_PIXEL_SHIFT_KEEP"] {

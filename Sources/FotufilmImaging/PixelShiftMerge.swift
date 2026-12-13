@@ -227,26 +227,37 @@ public enum PixelShiftMerge {
         var clipped = [Bool](repeating: false, count: columns * rows)
         let limit = Int(Double(picture.white) * 0.9), black = Double(picture.black)
         picture.samples.withUnsafeBufferPointer { samples in
-            for row in 0..<rows {
-                let top = row * picture.height / rows, bottom = (row + 1) * picture.height / rows
-                for column in 0..<columns {
-                    let left = column * picture.width / columns
-                    let right = (column + 1) * picture.width / columns
-                    var sum = SIMD3<Int>(repeating: 0)
-                    var peak = 0
-                    for y in top..<bottom {
-                        var at = (y * picture.width + left) * 3
-                        for _ in left..<right {
-                            let pixel = SIMD3(Int(samples[at]), Int(samples[at + 1]),
-                                              Int(samples[at + 2]))
-                            sum &+= pixel
-                            peak = max(peak, pixel.max())
-                            at += 3
+            means.withUnsafeMutableBufferPointer { means in
+                clipped.withUnsafeMutableBufferPointer { clipped in
+                    let samples = UncheckedSendable(samples), means = UncheckedSendable(means)
+                    let clipped = UncheckedSendable(clipped)
+                    DispatchQueue.concurrentPerform(iterations: rows) { row in
+                        let top = row * picture.height / rows
+                        let bottom = (row + 1) * picture.height / rows
+                        for column in 0..<columns {
+                            let left = column * picture.width / columns
+                            let right = (column + 1) * picture.width / columns
+                            var sum = SIMD3<Int>(repeating: 0)
+                            var peak = 0, count = 0
+                            var y = top
+                            while y < bottom {
+                                var x = left
+                                while x < right {
+                                    let at = (y * picture.width + x) * 3
+                                    let pixel = SIMD3(Int(samples.value[at]), Int(samples.value[at + 1]),
+                                                      Int(samples.value[at + 2]))
+                                    sum &+= pixel
+                                    peak = max(peak, pixel.max())
+                                    count += 1
+                                    x += 1
+                                }
+                                y += 1
+                            }
+                            means.value[row * columns + column]
+                                = SIMD3<Double>(sum) / Double(max(1, count)) - black
+                            clipped.value[row * columns + column] = peak >= limit
                         }
                     }
-                    let count = Double(max(1, (bottom - top) * (right - left)))
-                    means[row * columns + column] = SIMD3<Double>(sum) / count - black
-                    clipped[row * columns + column] = peak >= limit
                 }
             }
         }
