@@ -1,0 +1,440 @@
+// A scan session: a camera tethered over USB, its live view, and its focus driven a step at a
+// time, for scanning rolls of film into a folder the person chose. It starts from the library's
+// Scan button and covers the library while it is open. The camera is the engine's
+// (`cameraList`, `cameraOpen`, `cameraFrame`, `cameraFocus`, `cameraMagnify`,
+// `cameraFocusPoint`, `cameraClose`); this keeps what the view shows and what the person asked.
+import 'dart:async';
+import 'dart:ui' as ui;
+
+import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart';
+
+import '../engine/engine.dart';
+import 'editor.dart';
+
+/// Where the session stands with its camera.
+enum ScanCamera {
+  /// Looking for one: none is connected, or several are and none is chosen.
+  searching,
+  connecting,
+
+  /// Its live view is showing.
+  live,
+
+  /// It could not be connected or it stopped; [ScanSession.problem] says why.
+  failed,
+}
+
+/// A live-view picture with how sharp it is.
+class ScanFrame {
+  const ScanFrame(this.image, this.sharpness, this.best);
+  final ui.Image image;
+
+  /// How sharp the middle of the picture is, in the engine's measure; null when not measured.
+  final double? sharpness;
+
+  /// The sharpest the live view has been since the mark was last cleared.
+  final double? best;
+}
+
+/// How far one press of Near or Far drives the lens, in the lens's own smallest steps.
+enum FocusStep {
+  fine(1, 'Fine'),
+  medium(8, 'Medium'),
+  coarse(64, 'Coarse');
+
+  const FocusStep(this.steps, this.label);
+  final int steps;
+  final String label;
+}
+
+class ScanSession extends ChangeNotifier {
+  ScanSession(this.editor) {
+    // The session lives over the library: leaving the library ends it.
+    editor.library.addListener(() {
+      if (open && !editor.library.open) close();
+    });
+  }
+
+  final EditorModel editor;
+
+  static const _folderKey = 'scan.folder';
+
+  /// How often the cameras are looked for while none is connected.
+  static const searchEvery = Duration(seconds: 1);
+
+  /// Whether this build's engine tethers cameras.
+  bool get available => !kIsWeb && editor.engine?.capabilities['cameraScan'] == true;
+
+  bool open = false;
+
+  /// The folder the rolls are scanned into.
+  String? folder;
+
+  ScanCamera camera = ScanCamera.searching;
+
+  /// The cameras connected now, while none is chosen.
+  List<({String id, String name})> cameras = const [];
+
+  /// The connected camera's name, and what its live view can do.
+  String? cameraName;
+  int magnifications = 0;
+  bool movesFocusPoint = false;
+
+  /// Why the camera is not showing its live view.
+  String? problem;
+
+  /// The newest live-view picture; it changes thirty times a second, so the picture and the
+  /// sharpness meter listen here rather than to the session.
+  final frame = ValueNotifier<ScanFrame?>(null);
+
+  FocusStep step = FocusStep.fine;
+
+  /// The lens's place in its own steps from where the session found it, or from where it was
+  /// last marked: negative nearer, positive farther.
+  int position = 0;
+
+  /// The end of the lens's travel it last reached: -1 near, 1 far, 0 neither.
+  int limit = 0;
+
+  /// Whether the lens is being driven.
+  bool get driving => _driving;
+
+  /// The live view's magnification, 0 the whole picture, and where it is centred.
+  int magnification = 0;
+  ({double x, double y}) point = (x: .5, y: .5);
+
+  /// The camera the session is on, and one that failed and is not tried again by itself.
+  String? _cameraId, _refused;
+
+  /// Counts the sessions and connections, so a loop of an older one stops.
+  int _run = 0;
+  Timer? _search;
+  bool _driving = false;
+  int _owed = 0;
+  double? _best;
+
+  void _set(VoidCallback change) {
+    change();
+    notifyListeners();
+  }
+
+  Future<EngineReply> _call(String method, [Map<String, dynamic> params = const {}, bool view = false]) {
+    final engine = editor.engine!;
+    return engine is CameraCalls
+        ? (engine as CameraCalls).callCamera(method, params, view: view)
+        : engine.callAside(method, params);
+  }
+
+  // ── Starting and ending ───────────────────────────────────────────────────────────────────
+
+  /// Scan…: asks for the folder to scan the rolls into, then opens the session there.
+  Future<void> start() async {
+    if (!available || open) return;
+    final String? chosen;
+    try {
+      chosen = await getDirectoryPath(
+          confirmButtonText: 'Scan Here', initialDirectory: editor.settings.get<String>(_folderKey));
+    } catch (e) {
+      editor.library.showError('The folder could not be chosen: $e');
+      return;
+    }
+    if (chosen != null) begin(chosen);
+  }
+
+  /// Opens the session on `path`, and looks for a camera.
+  void begin(String path) {
+    if (!available) return;
+    final normal = path.length > 1 && path.endsWith('/') ? path.substring(0, path.length - 1) : path;
+    editor.settings.set(_folderKey, normal);
+    _run++;
+    _set(() {
+      open = true;
+      folder = normal;
+      camera = ScanCamera.searching;
+      cameras = const [];
+      problem = null;
+      _refused = null;
+    });
+    _look();
+    _search = Timer.periodic(searchEvery, (_) => _look());
+  }
+
+  /// Chooses another folder for the rolls; the camera stays as it is.
+  Future<void> chooseFolder() async {
+    final chosen = await getDirectoryPath(confirmButtonText: 'Scan Here', initialDirectory: folder);
+    if (chosen == null || !open) return;
+    editor.settings.set(_folderKey, chosen);
+    _set(() => folder = chosen);
+  }
+
+  /// Ends the session: the live view stops and the camera is let go.
+  Future<void> close() async {
+    if (!open) return;
+    _run++;
+    _search?.cancel();
+    _search = null;
+    final connected = _cameraId != null;
+    _cameraId = null;
+    _set(() {
+      open = false;
+      camera = ScanCamera.searching;
+      cameraName = null;
+      cameras = const [];
+      problem = null;
+    });
+    _showNothing();
+    if (connected) {
+      try {
+        await _call('cameraClose');
+      } catch (_) {
+        // The camera was already gone.
+      }
+    }
+  }
+
+  void _showNothing() {
+    final shown = frame.value;
+    frame.value = null;
+    _best = null;
+    // After this frame: the picture may be painted once more.
+    if (shown != null) scheduleMicrotask(shown.image.dispose);
+  }
+
+  // ── The camera ────────────────────────────────────────────────────────────────────────────
+
+  bool _looking = false;
+
+  /// Lists the cameras while none is connected. The only one connected is taken at once;
+  /// with several, the person chooses.
+  Future<void> _look() async {
+    if (!open || _looking || camera == ScanCamera.connecting || camera == ScanCamera.live) return;
+    _looking = true;
+    final run = _run;
+    try {
+      final reply = await _call('cameraList');
+      if (run != _run) return;
+      final found = [
+        for (final item in (reply.json['cameras'] as List?) ?? const [])
+          (id: (item as Map)['id'] as String, name: item['name'] as String),
+      ];
+      // A camera that was refused is tried again once it has been unplugged or switched over.
+      if (_refused != null && !found.any((c) => c.id == _refused)) _refused = null;
+      if (!listEquals(found, cameras)) _set(() => cameras = found);
+      if (found.length == 1 && found.first.id != _refused) await connect(found.first.id);
+    } catch (e) {
+      if (run == _run) _set(() => problem = '$e');
+    } finally {
+      _looking = false;
+    }
+  }
+
+  /// Connects a listed camera and shows its live view.
+  Future<void> connect(String id) async {
+    if (!open || camera == ScanCamera.connecting) return;
+    final run = ++_run;
+    _set(() {
+      camera = ScanCamera.connecting;
+      cameraName = cameras.where((c) => c.id == id).firstOrNull?.name;
+      problem = null;
+    });
+    try {
+      final reply = await _call('cameraOpen', {'id': id});
+      if (run != _run) {
+        // The session ended while the camera was answering.
+        if (!open) unawaited(_call('cameraClose').catchError((_) => EngineReply(null, null)));
+        return;
+      }
+      _cameraId = id;
+      _refused = null;
+      _set(() {
+        camera = ScanCamera.live;
+        cameraName = reply.json['name'] as String? ?? cameraName;
+        magnifications = (reply.json['magnifications'] as num?)?.toInt() ?? 0;
+        movesFocusPoint = reply.json['focusPoint'] == true;
+        magnification = 0;
+        point = (x: .5, y: .5);
+        position = 0;
+        limit = 0;
+      });
+      unawaited(_view(run));
+    } catch (e) {
+      if (run == _run) _fail(id, '$e');
+    }
+  }
+
+  /// Try Again, after a camera failed.
+  void retry() {
+    final id = _refused;
+    _refused = null;
+    _set(() {
+      camera = ScanCamera.searching;
+      problem = null;
+    });
+    if (id != null && cameras.any((c) => c.id == id)) {
+      connect(id);
+    } else {
+      _look();
+    }
+  }
+
+  void _fail(String id, String why) {
+    _refused = id;
+    _cameraId = null;
+    _showNothing();
+    _set(() {
+      camera = ScanCamera.failed;
+      problem = why;
+    });
+  }
+
+  /// Decodes a live-view picture; tests draw their own.
+  @visibleForTesting
+  Future<ui.Image> Function(Uint8List jpeg) decode = _decode;
+
+  static Future<ui.Image> _decode(Uint8List jpeg) async {
+    final codec = await ui.instantiateImageCodec(jpeg);
+    try {
+      return (await codec.getNextFrame()).image;
+    } finally {
+      codec.dispose();
+    }
+  }
+
+  /// The live view: each picture as the camera has a new one, until the session or the camera
+  /// ends.
+  Future<void> _view(int run) async {
+    var sequence = 0;
+    final id = _cameraId!;
+    while (run == _run) {
+      final EngineReply reply;
+      try {
+        reply = await _call('cameraFrame', {'after': sequence, 'waitMs': 250}, true);
+      } catch (e) {
+        if (run == _run) {
+          unawaited(_call('cameraClose').catchError((_) => EngineReply(null, null)));
+          _fail(id, '$e');
+        }
+        return;
+      }
+      if (run != _run) return;
+      final jpeg = reply.bytes('jpeg');
+      sequence = (reply.json['sequence'] as num?)?.toInt() ?? sequence;
+      if (jpeg == null) continue;
+      final ui.Image image;
+      try {
+        image = await decode(jpeg);
+      } catch (_) {
+        continue;
+      }
+      if (run != _run) {
+        image.dispose();
+        return;
+      }
+      final sharpness = (reply.json['sharpness'] as num?)?.toDouble();
+      if (sharpness != null && sharpness > (_best ?? 0)) _best = sharpness;
+      final shown = frame.value;
+      frame.value = ScanFrame(image, sharpness, _best);
+      shown?.image.dispose();
+    }
+  }
+
+  // ── Focus ─────────────────────────────────────────────────────────────────────────────────
+
+  bool get _live => open && camera == ScanCamera.live;
+
+  void setStep(FocusStep value) => _set(() => step = value);
+
+  /// Near and Far: one press drives the lens the chosen step, `times` over, nearer when
+  /// `direction` is negative.
+  void nudge(int direction, {int times = 1}) => drive(direction.sign * step.steps * times);
+
+  /// Drives the lens by its own steps, farther when positive. Presses made while it moves are
+  /// added up and driven together.
+  Future<void> drive(int steps) async {
+    if (!_live || steps == 0) return;
+    _owed += steps;
+    if (_driving) return;
+    _driving = true;
+    notifyListeners();
+    final run = _run;
+    try {
+      while (_owed != 0 && run == _run) {
+        final now = _owed;
+        _owed = 0;
+        final reply = await _call('cameraFocus', {'steps': now});
+        if (run != _run) return;
+        final ended = reply.json['limit'] == true;
+        _set(() {
+          position += now;
+          limit = ended ? now.sign : 0;
+        });
+        // Nothing more that way: what was pressed meanwhile is dropped.
+        if (ended && _owed.sign == now.sign) _owed = 0;
+      }
+    } catch (e) {
+      _owed = 0;
+      if (run == _run) _set(() => problem = '$e');
+    } finally {
+      _driving = false;
+      if (run == _run) notifyListeners();
+    }
+  }
+
+  /// Marks where the lens is as zero, to count steps from here.
+  void markPosition() => _set(() => position = 0);
+
+  /// Forgets the sharpest reading, so the meter measures against what comes next.
+  void clearBest() {
+    _best = null;
+    final shown = frame.value;
+    if (shown != null) frame.value = ScanFrame(shown.image, shown.sharpness, shown.sharpness);
+  }
+
+  /// Dismisses a focus drive's message.
+  void dismissProblem() {
+    if (camera == ScanCamera.live) _set(() => problem = null);
+  }
+
+  /// Shows the whole picture (0) or magnifies the live view in the camera.
+  Future<void> magnify(int level) async {
+    if (!_live || level < 0 || level > magnifications || level == magnification) return;
+    final before = magnification;
+    _set(() => magnification = level);
+    // Sharpness reads differently at each magnification.
+    clearBest();
+    try {
+      await _call('cameraMagnify', {'level': level});
+    } catch (e) {
+      _set(() {
+        magnification = before;
+        problem = '$e';
+      });
+    }
+  }
+
+  /// Centres the magnified view on a point of the whole picture, 0 to 1 across and down.
+  Future<void> focusOn(double x, double y) async {
+    if (!_live || !movesFocusPoint) return;
+    final before = point;
+    _set(() => point = (x: x.clamp(0.0, 1.0), y: y.clamp(0.0, 1.0)));
+    clearBest();
+    try {
+      await _call('cameraFocusPoint', {'x': point.x, 'y': point.y});
+    } catch (e) {
+      _set(() {
+        point = before;
+        problem = '$e';
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _run++;
+    _search?.cancel();
+    frame.value?.image.dispose();
+    frame.dispose();
+    super.dispose();
+  }
+}

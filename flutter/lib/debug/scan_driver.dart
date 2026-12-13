@@ -1,0 +1,81 @@
+// The driver's commands for a scan session (driver.dart). With FOTUFILM_TETHER_SIMULATOR=1 the
+// engine lists a simulated camera, so a session can be checked without one:
+//
+//   {"scan": "/path/to/folder"}        opens a session on a folder (null ends it)
+//   {"scan": true}                     logs where the session stands
+//   {"scanConnect": "Simulated"}       connects the listed camera whose name holds the text
+//   {"scanFocus": -8}                  drives the lens by its steps, farther when positive
+//   {"scanStep": "medium"}             chooses the step of Near and Far
+//   {"scanNudge": 1}                   presses Far (1) or Near (-1)
+//   {"scanMagnify": 2}                 magnifies the live view (0 the whole picture)
+//   {"scanPoint": [0.25, 0.5]}         centres the magnifier on a point of the picture
+//   {"scanMark": true}                 counts the lens's steps from here
+import '../model/editor.dart';
+import '../model/scan_session.dart';
+
+Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function(String) log) async {
+  final scan = editor.scan;
+
+  /// Waits for the live view to show a picture newer than the one showing.
+  Future<void> settle() async {
+    final shown = scan.frame.value;
+    final deadline = DateTime.now().add(const Duration(seconds: 3));
+    while (identical(scan.frame.value, shown) && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+  }
+
+  if (c.containsKey('scan') && c['scan'] != true) {
+    if (c['scan'] case final String folder) {
+      if (!editor.library.open) editor.library.setOpen(true);
+      scan.begin(folder);
+      // The only camera connected is taken by itself.
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (scan.open && scan.camera != ScanCamera.failed && scan.frame.value == null &&
+          scan.cameras.length < 2 && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+      }
+    } else {
+      await scan.close();
+    }
+  }
+  if (c['scanConnect'] case final String name) {
+    final camera = scan.cameras.where((camera) => camera.name.contains(name)).firstOrNull;
+    if (camera != null) {
+      await scan.connect(camera.id);
+      await settle();
+    }
+  }
+  if (c['scanStep'] case final String step) scan.setStep(FocusStep.values.byName(step));
+  if (c['scanFocus'] case final int steps) {
+    await scan.drive(steps);
+    await settle();
+  }
+  if (c['scanNudge'] case final int direction) {
+    scan.nudge(direction);
+    while (scan.driving) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    await settle();
+  }
+  if (c['scanMagnify'] case final int level) {
+    await scan.magnify(level);
+    await settle();
+  }
+  if (c['scanPoint'] case [final num x, final num y]) {
+    await scan.focusOn(x.toDouble(), y.toDouble());
+    await settle();
+  }
+  if (c['scanMark'] == true) scan.markPosition();
+  if (c.keys.any((key) => key.startsWith('scan'))) {
+    final frame = scan.frame.value;
+    log('scan available ${scan.available} open ${scan.open} folder ${scan.folder} '
+        'camera ${scan.camera.name} ${scan.cameraName} cameras ${[for (final c in scan.cameras) c.name]} '
+        'picture ${frame == null ? null : '${frame.image.width}x${frame.image.height}'} '
+        'sharpness ${frame?.sharpness?.toStringAsFixed(2)} best ${frame?.best?.toStringAsFixed(2)} '
+        'position ${scan.position} limit ${scan.limit} step ${scan.step.name} '
+        'magnification ${scan.magnification}/${scan.magnifications} '
+        'point ${scan.point.x.toStringAsFixed(2)},${scan.point.y.toStringAsFixed(2)} '
+        'problem ${scan.problem}');
+  }
+}

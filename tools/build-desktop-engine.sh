@@ -78,6 +78,7 @@ python3 tools/compile-if-needed.py xcrun swiftc ${SOURCE_BUILD_FLAGS[@]+"${SOURC
   Sources/FotufilmStockMatch/*.swift \
   Sources/FotufilmPlugins/*.swift \
   Sources/FotufilmUpdate/*.swift \
+  Sources/FotufilmTether/*.swift \
   Sources/FotufilmHost/*.swift \
   -o "$OBJ/FotufilmHost.o"
 
@@ -89,6 +90,7 @@ xcrun swiftc -sdk "$SDK" -target arm64-apple-macos14.0 -emit-library \
   -Xlinker -install_name -Xlinker @rpath/libfotufilm.dylib \
   -framework Metal -framework CoreImage -framework Accelerate -framework QuartzCore \
   -framework ImageIO -framework CoreGraphics -framework CoreVideo -framework AVFoundation \
+  -framework IOKit -framework IOUSBHost \
   -o "$LIBRARY"
 
 # Symbols for crash reports stay beside the library, never in it: the shipped copy keeps only the

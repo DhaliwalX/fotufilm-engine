@@ -51,6 +51,15 @@ abstract interface class EngineConnection {
   bool get opensPaths;
 }
 
+/// An engine that makes a scan session's camera calls (`cameraOpen`, `cameraFrame`, ...) on
+/// threads of their own, so the live view waits behind neither a develop nor a thumbnail, and a
+/// focus step does not wait behind the live view. An engine without it takes them through
+/// [EngineConnection.callAside].
+abstract interface class CameraCalls {
+  /// A camera call; `view` is the live view's own (`cameraFrame`), which waits for a picture.
+  Future<EngineReply> callCamera(String method, Map<String, dynamic> params, {bool view = false});
+}
+
 /// Starts this platform's engine.
 Future<EngineConnection> connectEngine() => platform.connect();
 

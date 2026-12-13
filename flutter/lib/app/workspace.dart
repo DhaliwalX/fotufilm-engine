@@ -28,6 +28,7 @@ import '../ui/workspace/library/library_handoff.dart';
 import '../ui/workspace/library/photo_library_view.dart';
 import '../ui/workspace/panel_layout.dart';
 import '../ui/workspace/saved_export_notice.dart';
+import '../ui/workspace/scan/scan_session_view.dart';
 import '../ui/workspace/toolbar.dart';
 import '../ui/workspace/video_controls.dart' show VideoKeys;
 import '../ui/workspace/viewer.dart';
@@ -77,6 +78,7 @@ class _WorkspaceState extends State<Workspace> {
     super.initState();
     editor.addListener(_changed);
     editor.library.addListener(_libraryChanged);
+    editor.scan.addListener(_changed);
     editor.layout.addListener(_changed);
     editor.gallery
       ..phone = widget.phone
@@ -121,6 +123,7 @@ class _WorkspaceState extends State<Workspace> {
   void dispose() {
     editor.removeListener(_changed);
     editor.library.removeListener(_libraryChanged);
+    editor.scan.removeListener(_changed);
     editor.layout.removeListener(_changed);
     editor.gallery.removeListener(_changed);
     openOverlays.removeListener(_changed);
@@ -262,6 +265,8 @@ class _WorkspaceState extends State<Workspace> {
                               child: LayoutBuilder(
                                   builder: widget.phone ? _phonePanels : _panels)),
                           Positioned.fill(child: PhotoLibraryView(editor: editor)),
+                          // A scan session covers the library it was started from.
+                          Positioned.fill(child: ScanSessionView(editor: editor)),
                           // A phone's gallery covers its editor until a photograph is opened.
                           if (widget.phone)
                             Positioned.fill(
