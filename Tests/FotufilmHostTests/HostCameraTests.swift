@@ -9,6 +9,8 @@ final class HostCameraTests: XCTestCase {
         let name: String
         let connectionName: String
         let magnifications = 2
+        let captures = true
+        var taken = 0
         let movesFocusPoint = true
         let focusPoint: (x: Double, y: Double)? = (0.25, 0.75)
         var lens = 0
@@ -36,6 +38,11 @@ final class HostCameraTests: XCTestCase {
 
         func setMagnification(_ level: Int) throws { self.level = level }
         func setFocusPoint(x: Double, y: Double) throws { point = (x, y) }
+        func capture() throws -> [(name: String, data: Data)] {
+            taken += 1
+            return [("DSC_0042.NEF", Data([UInt8(taken)])), ("../DSC_0042.JPG", Data([9]))]
+        }
+
         func close() { closed = true }
     }
 
@@ -108,6 +115,29 @@ final class HostCameraTests: XCTestCase {
                                   "connection": "network"]])
         let opened = try call("cameraOpen", ["id": "net:10.0.0.7:15740"]).json
         XCTAssertEqual(opened["connection"] as? String, "network")
+    }
+
+    func testPictureIsSavedIntoTheFolderUnderTheCamerasNameAndNothingIsWrittenOver() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fotufilm-capture-\(UUID().uuidString)/roll 1")
+        defer { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
+        let opened = try call("cameraOpen", ["id": "usb:1"]).json
+        XCTAssertEqual(opened["capture"] as? Bool, true)
+        XCTAssertThrowsError(try call("cameraCapture"))
+        XCTAssertThrowsError(try call("cameraCapture", ["folder": "relative"]))
+
+        let first = try XCTUnwrap(call("cameraCapture", ["folder": folder.path]).json["files"] as? [String])
+        XCTAssertEqual(first.map { URL(fileURLWithPath: $0).lastPathComponent }, ["DSC_0042.NEF", "DSC_0042.JPG"])
+        // A name that points out of the folder is kept in it.
+        XCTAssertTrue(first.allSatisfy { URL(fileURLWithPath: $0).deletingLastPathComponent().path == folder.path })
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: first[0])), Data([1]))
+
+        // The camera's numbers starting again write over nothing.
+        let second = try XCTUnwrap(call("cameraCapture", ["folder": folder.path]).json["files"] as? [String])
+        XCTAssertEqual(second.map { URL(fileURLWithPath: $0).lastPathComponent },
+                       ["DSC_0042 2.NEF", "DSC_0042 2.JPG"])
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: first[0])), Data([1]))
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: second[0])), Data([2]))
     }
 
     func testFrameCarriesItsPictureOnceThereIsANewOne() throws {

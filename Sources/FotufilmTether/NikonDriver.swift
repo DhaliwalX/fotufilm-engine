@@ -3,13 +3,27 @@ import Foundation
 /// Nikon's live view and manual focus drive, as its Z and D bodies take them over PTP.
 final class NikonDriver: TetherDriver {
     enum Operation {
+        static let initiateCaptureRecInSdram: UInt16 = 0x90C0
+        static let getEvent: UInt16 = 0x90C7
         static let deviceReady: UInt16 = 0x90C8
         static let startLiveView: UInt16 = 0x9201
         static let endLiveView: UInt16 = 0x9202
         static let getLiveViewImage: UInt16 = 0x9203
         static let mfDrive: UInt16 = 0x9204
         static let changeAfArea: UInt16 = 0x9205
+        static let initiateCaptureRecInMedia: UInt16 = 0x9207
     }
+
+    /// What the camera says has happened, when asked (`getEvent`).
+    enum Event {
+        static let objectAdded: UInt16 = 0x4002
+        static let captureComplete: UInt16 = 0x400D
+        static let objectAddedInSdram: UInt16 = 0xC101
+        static let captureCompleteRecInSdram: UInt16 = 0xC102
+    }
+
+    /// The picture in the camera's memory, when the camera does not number it.
+    static let pictureInMemory: UInt32 = 0xFFFF_0001
 
     enum Response {
         static let invalidStatus: UInt16 = 0xA004
@@ -256,7 +270,7 @@ final class NikonDriver: TetherDriver {
 
     func setMagnification(_ level: Int) throws {
         guard let zoom, zoom.values.indices.contains(level) else {
-            throw TetherError(.unsupported, "\(info.model) does not magnify its live view over USB.")
+            throw TetherError(.unsupported, "\(info.model) does not magnify its live view from a computer.")
         }
         let code = try session.setProperty(zoom.property, to: zoom.values[level], type: zoom.type)
         guard code == PTP.Response.ok else {
@@ -266,11 +280,99 @@ final class NikonDriver: TetherDriver {
 
     func setFocusPoint(x: Double, y: Double) throws {
         guard movesFocusPoint, let whole = header?.whole else {
-            throw TetherError(.unsupported, "\(info.model) does not move its focus area over USB.")
+            throw TetherError(.unsupported, "\(info.model) does not move its focus area from a computer.")
         }
         let column = UInt32((min(max(x, 0), 1) * Double(whole.width - 1)).rounded())
         let row = UInt32((min(max(y, 0), 1) * Double(whole.height - 1)).rounded())
         try session.expect(Operation.changeAfArea, [column, row], doing: "move its focus area")
+    }
+
+    var captures: Bool {
+        info.operations.contains(Operation.getEvent)
+            && (info.operations.contains(Operation.initiateCaptureRecInMedia)
+                || info.operations.contains(Operation.initiateCaptureRecInSdram))
+    }
+
+    /// What the camera says has happened since it was last asked: each a code and a number.
+    private func events() throws -> [(code: UInt16, parameter: UInt32)] {
+        let answer = try session.send(Operation.getEvent)
+        guard answer.isOK else { return [] }
+        var reader = PTP.Reader(answer.data)
+        let count = Int(reader.u16())
+        guard count <= reader.remaining / 6 else { return [] }
+        return (0..<count).map { _ in (reader.u16(), reader.u32()) }
+    }
+
+    /// How long a picture may take to arrive: the exposure, and what the camera does to it.
+    var captureWait: TimeInterval = 60
+
+    func capture() throws -> [TetherPicture] {
+        guard captures else {
+            throw TetherError(.unsupported, "\(info.model) does not take pictures from a computer.")
+        }
+        // What happened before is not this picture's.
+        _ = try events()
+        // The picture is taken as the lens stands, and kept in the camera's memory for the
+        // computer rather than on its card.
+        var answer: PTPAnswer
+        let began = Date()
+        repeat {
+            if info.operations.contains(Operation.initiateCaptureRecInMedia) {
+                answer = try session.send(Operation.initiateCaptureRecInMedia, [0xFFFF_FFFF, 1])
+            } else {
+                answer = try session.send(Operation.initiateCaptureRecInSdram, [0xFFFF_FFFF])
+            }
+            guard answer.code == PTP.Response.deviceBusy || answer.code == Response.invalidStatus else { break }
+            Thread.sleep(forTimeInterval: 0.05)
+        } while Date().timeIntervalSince(began) < 3
+        guard answer.isOK else {
+            throw answer.code == Response.invalidStatus
+                ? TetherError(.notReady, "\(info.model) is not ready to take a picture. Check its "
+                    + "mode dial, its lens and that it is not showing a menu.")
+                : PTPSession.refusal(answer.code, doing: "take a picture")
+        }
+        // The exposure, then the picture: the camera says when each is in its memory.
+        var handles: [(handle: UInt32, inMemory: Bool)] = []
+        var complete = false
+        var lastArrival = Date()
+        let deadline = Date().addingTimeInterval(captureWait)
+        while Date() < deadline {
+            for event in try events() {
+                switch event.code {
+                case Event.objectAddedInSdram:
+                    handles.append((event.parameter == 0 ? Self.pictureInMemory : event.parameter, true))
+                    lastArrival = Date()
+                case Event.objectAdded:
+                    handles.append((event.parameter, false))
+                    lastArrival = Date()
+                case Event.captureComplete, Event.captureCompleteRecInSdram:
+                    complete = true
+                default:
+                    break
+                }
+            }
+            // A raw with a JPEG is two pictures; the second follows the first closely.
+            if !handles.isEmpty, complete || Date().timeIntervalSince(lastArrival) > 2 { break }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        guard !handles.isEmpty else {
+            throw TetherError(.transport, "\(info.model) took no picture, or did not send it.")
+        }
+        var pictures: [TetherPicture] = []
+        for (handle, inMemory) in handles {
+            let described = try session.expect(PTP.Operation.getObjectInfo, [handle], doing: "describe the picture")
+            let description = try PTPObjectInfo(described.data)
+            // A folder the camera made on its card for the picture is not a picture.
+            guard description.format != 0x3001 else { continue }
+            let picture = try session.expect(PTP.Operation.getObject, [handle], doing: "send the picture")
+            pictures.append(TetherPicture(name: description.filename, data: picture.data))
+            // Its memory is the camera's to use again. A picture on a card stays there.
+            if inMemory { _ = try? session.send(PTP.Operation.deleteObject, [handle, 0]) }
+        }
+        guard !pictures.isEmpty else {
+            throw TetherError(.transport, "\(info.model) took no picture, or did not send it.")
+        }
+        return pictures
     }
 
     func stop() {

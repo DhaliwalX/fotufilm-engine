@@ -23,6 +23,8 @@ protocol HostCamera: AnyObject {
     var magnifications: Int { get }
     /// Whether the magnified area can be moved about the picture.
     var movesFocusPoint: Bool { get }
+    /// Whether the camera takes pictures when told to.
+    var captures: Bool { get }
     /// Where the camera's focus area was when it was connected, 0 to 1 across and down the
     /// whole picture; nil when the camera does not say.
     var focusPoint: (x: Double, y: Double)? { get }
@@ -34,6 +36,8 @@ protocol HostCamera: AnyObject {
     func focus(steps: Int) throws -> Bool
     func setMagnification(_ level: Int) throws
     func setFocusPoint(x: Double, y: Double) throws
+    /// Takes a picture and answers its file, or files, each with the name the camera gave it.
+    func capture() throws -> [(name: String, data: Data)]
     func close()
 }
 
@@ -83,16 +87,48 @@ final class HostCameras {
         }
         camera?.close()
     }
+
+    /// Saves a picture into `folder` under the camera's name for it, or that name with a number
+    /// when the folder has one already: a camera starts its numbers again, and nothing in the
+    /// folder is written over. Answers where it was saved.
+    static func save(_ picture: (name: String, data: Data), into folder: URL) throws -> URL {
+        let manager = FileManager.default
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        // The camera's name, with nothing in it that leaves the folder.
+        var name = (picture.name as NSString).lastPathComponent
+        if name.isEmpty || name.hasPrefix(".") { name = "Frame" }
+        let stem = (name as NSString).deletingPathExtension, kind = (name as NSString).pathExtension
+        // Whole or not at all: the picture is written beside its place, then moved into it, and a
+        // move never takes the place of a file that is there.
+        let part = folder.appendingPathComponent(".\(UUID().uuidString).part")
+        try picture.data.write(to: part)
+        var file = folder.appendingPathComponent(name)
+        var number = 2
+        while true {
+            do {
+                try manager.moveItem(at: part, to: file)
+                break
+            } catch CocoaError.fileWriteFileExists where number < 10_000 {
+                file = folder.appendingPathComponent(kind.isEmpty ? "\(stem) \(number)" : "\(stem) \(number).\(kind)")
+                number += 1
+            } catch {
+                try? manager.removeItem(at: part)
+                throw error
+            }
+        }
+        return file
+    }
 }
 
 /// The scan session's camera calls: `cameraList`, `cameraOpen`, `cameraFrame` (a live-view
-/// picture, waited for), `cameraFocus`, `cameraMagnify`, `cameraFocusPoint` and `cameraClose`.
+/// picture, waited for), `cameraFocus`, `cameraMagnify`, `cameraFocusPoint`, `cameraCapture` (a
+/// picture taken and saved into a folder) and `cameraClose`.
 /// They hold no engine state, so a host may make them beside its develops, and `cameraFrame`
 /// beside the others.
 extension HostService {
     static let cameraMethods: Set<String> = [
         "cameraList", "cameraOpen", "cameraFrame", "cameraFocus", "cameraMagnify", "cameraFocusPoint",
-        "cameraClose",
+        "cameraCapture", "cameraClose",
     ]
 
     func camera(_ method: String, parameters: [String: Any]) throws -> Answer {
@@ -111,7 +147,8 @@ extension HostService {
                 var opened: [String: Any] = ["name": camera.name,
                                              "connection": camera.connectionName,
                                              "magnifications": camera.magnifications,
-                                             "focusPoint": camera.movesFocusPoint]
+                                             "focusPoint": camera.movesFocusPoint,
+                                             "capture": camera.captures]
                 if let point = camera.focusPoint { opened["point"] = [point.x, point.y] }
                 return try answer(opened)
             case "cameraFrame":
@@ -129,6 +166,15 @@ extension HostService {
                     throw HostEngine.Failure(description: "A focus drive needs a number of steps.")
                 }
                 return try answer(["limit": try cameras.camera().focus(steps: steps)])
+            case "cameraCapture":
+                guard let folder = parameters["folder"] as? String, folder.hasPrefix("/") else {
+                    throw HostEngine.Failure(description: "A picture needs a folder to be saved into.")
+                }
+                let directory = URL(fileURLWithPath: folder, isDirectory: true)
+                let files = try cameras.camera().capture().map {
+                    try HostCameras.save($0, into: directory).path
+                }
+                return try answer(["files": files])
             case "cameraMagnify":
                 try cameras.camera().setMagnification(parameters["level"] as? Int ?? 0)
                 return try answer([:])

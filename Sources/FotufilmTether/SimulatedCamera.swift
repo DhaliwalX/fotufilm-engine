@@ -24,6 +24,35 @@ final class SimulatedDriver: TetherDriver {
     private var level = 0
     private var point = (x: 0.5, y: 0.5)
     private var live = false
+    private var taken = 0
+    let captures = true
+
+    /// The whole chart as the lens stands, as a camera's JPEG.
+    func capture() throws -> [TetherPicture] {
+        guard live, let scene else {
+            throw TetherError(.notReady, "The simulated camera is not showing its live view.")
+        }
+        let blur = 1 + Double(abs(position - Self.focused)) * 0.06
+        guard let soft = Self.draw(scene, width: max(8, Int(Double(scene.width) / blur)),
+                                   height: max(8, Int(Double(scene.height) / blur))),
+              let picture = Self.draw(soft, width: scene.width, height: scene.height),
+              let jpeg = Self.jpeg(picture) else {
+            throw TetherError(.transport, "The simulated camera could not make its picture.")
+        }
+        taken += 1
+        return [TetherPicture(name: String(format: "SIM_%04d.JPG", taken), data: jpeg)]
+    }
+
+    private static func jpeg(_ picture: CGImage) -> Data? {
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil)
+        else { return nil }
+        CGImageDestinationAddImage(destination, picture, [
+            kCGImageDestinationLossyCompressionQuality: 0.85,
+        ] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return data as Data
+    }
 
     func start() throws {
         live = true
@@ -44,14 +73,7 @@ final class SimulatedDriver: TetherDriver {
         guard let soft = Self.draw(shown, width: max(8, Int(Double(width) / blur)),
                                    height: max(8, Int(Double(height) / blur))),
               let picture = Self.draw(soft, width: width, height: height) else { return nil }
-        let data = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil)
-        else { return nil }
-        CGImageDestinationAddImage(destination, picture, [
-            kCGImageDestinationLossyCompressionQuality: 0.85,
-        ] as CFDictionary)
-        guard CGImageDestinationFinalize(destination) else { return nil }
-        return data as Data
+        return Self.jpeg(picture)
     }
 
     func focus(steps: Int) throws -> Bool {

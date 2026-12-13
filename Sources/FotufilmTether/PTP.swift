@@ -8,7 +8,9 @@ public enum PTP {
         public static let getDeviceInfo: UInt16 = 0x1001
         public static let openSession: UInt16 = 0x1002
         public static let closeSession: UInt16 = 0x1003
+        public static let getObjectInfo: UInt16 = 0x1008
         public static let getObject: UInt16 = 0x1009
+        public static let deleteObject: UInt16 = 0x100B
         public static let getDevicePropDesc: UInt16 = 0x1014
         public static let getDevicePropValue: UInt16 = 0x1015
         public static let setDevicePropValue: UInt16 = 0x1016
@@ -199,6 +201,30 @@ public struct TetherError: Error, CustomStringConvertible, Equatable {
     public init(_ kind: Kind, _ description: String) {
         self.kind = kind
         self.description = description
+    }
+}
+
+/// What a camera says of a picture it holds (GetObjectInfo): what is needed to save it.
+public struct PTPObjectInfo: Equatable {
+    public var format: UInt16
+    public var size: UInt32
+    /// The folder the picture is in on a card; zero for one held in the camera's memory.
+    public var parent: UInt32
+    public var filename: String
+
+    public init(_ data: Data) throws {
+        var reader = PTP.Reader(data)
+        reader.skip(4)  // storage
+        format = reader.u16()
+        reader.skip(2)  // protection
+        size = reader.u32()
+        reader.skip(2 + 4 + 4 + 4 + 4 + 4 + 4)  // thumbnail and picture sizes, bit depth
+        parent = reader.u32()
+        reader.skip(2 + 4 + 4)  // association, sequence number
+        filename = reader.string()
+        if reader.truncated {
+            throw TetherError(.transport, "The camera's description of the picture could not be read.")
+        }
     }
 }
 

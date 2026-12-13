@@ -38,9 +38,30 @@ protocol TetherDriver: AnyObject {
     /// across and down.
     func setFocusPoint(x: Double, y: Double) throws
 
+    /// Whether the camera takes pictures when told to (`capture`). Known once `start` has
+    /// returned.
+    var captures: Bool { get }
+
+    /// Takes a picture as the camera is set, without focusing first, and answers it: the file
+    /// as the camera made it, or the files when it makes a raw and a JPEG of each. The picture
+    /// goes to the computer, not to the camera's card.
+    func capture() throws -> [TetherPicture]
+
     /// Ends the live view and puts back what `start` changed. Never throws: the camera may
     /// already be gone.
     func stop()
+}
+
+/// A picture a camera took, as the camera's own file.
+public struct TetherPicture: Equatable {
+    /// The file's name as the camera gave it: "DSC_0042.NEF".
+    public var name: String
+    public var data: Data
+
+    public init(name: String, data: Data) {
+        self.name = name
+        self.data = data
+    }
 }
 
 enum JPEGStream {

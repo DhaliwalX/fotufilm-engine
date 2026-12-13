@@ -36,6 +36,8 @@ public final class TetherCamera {
     public let connection: TetherConnection
     public let magnifications: Int
     public let movesFocusPoint: Bool
+    /// Whether the camera takes pictures when told to.
+    public let captures: Bool
     /// Where the camera's focus area was when it was connected, 0 to 1 across and down the
     /// whole picture; nil when the camera does not say.
     public let focusPoint: (x: Double, y: Double)?
@@ -71,6 +73,7 @@ public final class TetherCamera {
         }
         magnifications = driver.magnifications
         movesFocusPoint = driver.movesFocusPoint
+        captures = driver.captures
         focusPoint = driver.focusPoint
         // The thread holds the camera only while it fetches, so a camera nobody keeps is let go.
         let thread = Thread { [weak self] in
@@ -206,6 +209,12 @@ public final class TetherCamera {
     /// across and down.
     public func setFocusPoint(x: Double, y: Double) throws {
         try command { try driver.setFocusPoint(x: x, y: y) }
+    }
+
+    /// Takes a picture as the camera is set and answers its file, or files when the camera
+    /// makes more than one of each picture. The live view waits meanwhile.
+    public func capture() throws -> [TetherPicture] {
+        try command { try driver.capture() }
     }
 
     /// Ends the live view and lets the camera go. Safe to call twice.

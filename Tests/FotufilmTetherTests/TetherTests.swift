@@ -263,6 +263,69 @@ final class NikonDriverTests: XCTestCase {
         XCTAssertTrue(plain.liveView)
     }
 
+    func testPictureIsTakenAsTheLensStandsAndComesAsTheCamerasFile() throws {
+        let camera = ScriptedNikon()
+        camera.busyBeforeCapture = 2
+        let (_, driver) = try open(camera)
+        try driver.start()
+        XCTAssertTrue(driver.captures)
+        let pictures = try driver.capture()
+        XCTAssertEqual(pictures, [TetherPicture(name: "DSC_0042.NEF", data: camera.files[0].data)])
+        // No autofocus, and into the camera's memory rather than onto its card.
+        XCTAssertEqual(camera.operations(NikonDriver.Operation.initiateCaptureRecInMedia),
+                       Array(repeating: [0xFFFF_FFFF, 1], count: 3))
+        XCTAssertEqual(camera.taken, 1)
+        // Its memory is given back; the live view the picture ended starts again.
+        XCTAssertEqual(camera.released, [NikonDriver.pictureInMemory])
+        XCTAssertFalse(camera.liveView)
+        Thread.sleep(forTimeInterval: 1.05)
+        _ = try driver.frame()
+        XCTAssertEqual(try driver.frame(), ScriptedNikon.picture)
+    }
+
+    func testRawWithAJPEGIsTwoFiles() throws {
+        let camera = ScriptedNikon()
+        camera.files = [("DSC_0007.NEF", Data([1, 2, 3])), ("DSC_0007.JPG", Data([4, 5]))]
+        let (_, driver) = try open(camera)
+        try driver.start()
+        XCTAssertEqual(try driver.capture().map(\.name), ["DSC_0007.NEF", "DSC_0007.JPG"])
+        XCTAssertEqual(camera.released.count, 2)
+    }
+
+    func testPictureTheCameraPutOnItsCardIsFetchedAndLeftThere() throws {
+        let camera = ScriptedNikon()
+        camera.recordsToCard = true
+        let (_, driver) = try open(camera)
+        try driver.start()
+        XCTAssertEqual(try driver.capture().map(\.name), ["DSC_0042.NEF"])
+        XCTAssertEqual(camera.released, [])
+        XCTAssertEqual(camera.operations(PTP.Operation.deleteObject).count, 0)
+    }
+
+    func testPictureThatNeverComesIsNotWaitedForForever() throws {
+        let camera = ScriptedNikon()
+        camera.silentAfterCapture = true
+        let (_, driver) = try open(camera)
+        try driver.start()
+        driver.captureWait = 0.3
+        XCTAssertThrowsError(try driver.capture()) { error in
+            XCTAssertEqual((error as? TetherError)?.kind, .transport)
+            XCTAssertTrue("\(error)".contains("took no picture"), "\(error)")
+        }
+    }
+
+    func testBodyThatTakesNoPicturesFromAComputerSaysSo() throws {
+        let camera = ScriptedNikon()
+        camera.takesPictures = false
+        let (_, driver) = try open(camera)
+        try driver.start()
+        XCTAssertFalse(driver.captures)
+        XCTAssertThrowsError(try driver.capture()) { error in
+            XCTAssertEqual((error as? TetherError)?.kind, .unsupported)
+        }
+        XCTAssertEqual(camera.taken, 0)
+    }
+
     func testOtherMakesAreRefusedByName() {
         let camera = ScriptedNikon()
         camera.manufacturer = "Acme Optical"
@@ -292,6 +355,17 @@ final class TetherCameraTests: XCTestCase {
         XCTAssertTrue(scripted.closed)
         XCTAssertThrowsError(try camera.focus(steps: 1))
         XCTAssertThrowsError(try camera.frame(after: later.sequence, timeout: 0.1))
+    }
+
+    func testPictureIsTakenBetweenTheLiveViewsPicturesWhichGoOnAfter() throws {
+        let scripted = ScriptedNikon()
+        let camera = try TetherCameras.open(transport: scripted, fallbackName: "Camera")
+        XCTAssertTrue(camera.captures)
+        let before = try XCTUnwrap(camera.frame(after: 0, timeout: 2))
+        XCTAssertEqual(try camera.capture().map(\.name), ["DSC_0042.NEF"])
+        let after = try XCTUnwrap(camera.frame(after: before.sequence + 2, timeout: 4))
+        XCTAssertGreaterThan(after.sequence, before.sequence)
+        camera.close()
     }
 
     func testCameraNobodyKeepsIsLetGo() throws {

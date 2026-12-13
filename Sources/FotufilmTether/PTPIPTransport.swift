@@ -106,17 +106,20 @@ final class TetherSocket {
         }
     }
 
-    /// Exactly `count` bytes.
-    func read(_ count: Int, until deadline: Date) throws -> Data {
+    /// Exactly `count` bytes. With `idle`, the time allowed starts again whenever some arrive,
+    /// so a long answer that keeps coming is waited for.
+    func read(_ count: Int, until deadline: Date, idle: TimeInterval? = nil) throws -> Data {
         let socket = try open
         var bytes = Data(count: count)
         var got = 0
+        var deadline = deadline
         while got < count {
             let read = bytes.withUnsafeMutableBytes { buffer in
                 Darwin.recv(socket, buffer.baseAddress! + got, count - got, 0)
             }
             if read > 0 {
                 got += read
+                if let idle { deadline = max(deadline, Date().addingTimeInterval(idle)) }
             } else if read == 0 {
                 throw Failure.closed
             } else if errno == EAGAIN || errno == EWOULDBLOCK {
@@ -138,13 +141,13 @@ final class TetherSocket {
     }
 
     /// One PTP/IP packet: its type and payload.
-    func packet(until deadline: Date) throws -> (type: UInt32, payload: Data) {
+    func packet(until deadline: Date, idle: TimeInterval? = nil) throws -> (type: UInt32, payload: Data) {
         var header = PTP.Reader(try read(PTPIP.headerLength, until: deadline))
         let length = Int(header.u32()), type = header.u32()
         guard length >= PTPIP.headerLength, length <= PTPIP.longestPacket else {
             throw Failure.failed(EPROTO)
         }
-        return (type, try read(length - PTPIP.headerLength, until: deadline))
+        return (type, try read(length - PTPIP.headerLength, until: deadline, idle: idle))
     }
 
     /// Safe to call twice, and from another thread than one that is reading.
@@ -249,8 +252,12 @@ final class PTPIPTransport: PTPTransport {
                 }
             }
             var data = Data()
+            // A picture takes longer than one operation is given: the time starts again with
+            // each part of the answer.
+            var deadline = deadline
             while true {
-                let packet = try command.packet(until: deadline)
+                let packet = try command.packet(until: deadline, idle: timeout)
+                deadline = max(deadline, Date().addingTimeInterval(timeout))
                 switch PTPIP.PacketType(rawValue: packet.type) {
                 case .startData:
                     var reader = PTP.Reader(packet.payload)

@@ -129,6 +129,21 @@ final class NetworkCameraTests: XCTestCase {
         XCTAssertEqual(memory.addresses, [nikon.address])
     }
 
+    func testPictureComesOverTheNetworkHoweverLongItTakes() throws {
+        let nikon = NetworkNikon()
+        // A raw file in many packets, slower in all than one operation is given.
+        nikon.body.files = [("DSC_0001.NEF", Data((0..<400_000).map { UInt8(truncatingIfNeeded: $0) }))]
+        nikon.chunk = 20_000
+        nikon.pause = 0.05
+        let session = PTPSession(transport: try PTPIPTransport(address: nikon.address, initiator: initiator))
+        let driver = NikonDriver(session: session, info: try session.start())
+        try driver.start()
+        session.timeout = 0.4
+        let pictures = try driver.capture()
+        XCTAssertEqual(pictures, [TetherPicture(name: "DSC_0001.NEF", data: nikon.body.files[0].data)])
+        session.close()
+    }
+
     func testCameraUsedBeforeIsNotAskedAboutPairing() throws {
         let nikon = NetworkNikon()
         try open(nikon).close()

@@ -29,8 +29,9 @@ final class NetworkNikon {
     var hangsUpOnComplete = false
     /// A body that will not describe itself to a computer it is not paired with.
     var deniesStrangers = false
-    /// Sends its data a few bytes to a packet.
+    /// Sends its data a few bytes to a packet, with a wait between packets.
     var chunk = 1 << 16
+    var pause: TimeInterval = 0
     /// Operations to answer before the connection is dropped, or before it goes silent.
     var dropAfter: Int?
     var silentAfter: Int?
@@ -245,6 +246,7 @@ final class NetworkNikon {
                     part.u32(transaction)
                     part.data.append(answer.data.subdata(in: (answer.data.startIndex + offset)..<(answer.data.startIndex + offset + count)))
                     offset += count
+                    if pause > 0 { Thread.sleep(forTimeInterval: pause) }
                     write(socket, offset >= answer.data.count ? .endData : .data, part.data)
                 }
             }

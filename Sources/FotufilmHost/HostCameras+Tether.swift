@@ -18,6 +18,11 @@ struct USBCameraTether: HostCameraTether {
 extension TetherCamera: HostCamera {
     var connectionName: String { connection.rawValue }
 
+    func capture() throws -> [(name: String, data: Data)] {
+        let pictures: [TetherPicture] = try self.capture()
+        return pictures.map { ($0.name, $0.data) }
+    }
+
     func frame(after sequence: Int, timeout: TimeInterval) throws -> HostCameraFrame? {
         let frame: TetherFrame? = try self.frame(after: sequence, timeout: timeout)
         return frame.map {

@@ -34,6 +34,21 @@ final class ScriptedNikon: PTPTransport {
     var dropLiveViewAfter: Int?
     var framesSent = 0
     var closed = false
+    /// Whether the body takes pictures from a computer, and the files it makes of each: a raw,
+    /// or a raw and a JPEG.
+    var takesPictures = true
+    var files: [(name: String, data: Data)] = [("DSC_0042.NEF", Data(repeating: 0x4E, count: 3000))]
+    /// Times the body says it is busy before it takes the picture.
+    var busyBeforeCapture = 0
+    /// A body that records to its card whatever it is asked.
+    var recordsToCard = false
+    /// A body that takes the picture and never says so.
+    var silentAfterCapture = false
+    /// The pictures taken, and those the computer told the body to let go.
+    var taken = 0
+    var released: [UInt32] = []
+    private var events: [(UInt16, UInt32)] = [(0x4006, 0x5001)]
+    private var held: [UInt32: (name: String, data: Data, parent: UInt32)] = [:]
     private(set) var log: [(code: UInt16, parameters: [UInt32])] = []
     private(set) var transactions: [UInt32] = []
     private var sessionOpen = false
@@ -160,6 +175,63 @@ final class ScriptedNikon: PTPTransport {
             guard liveView else { return refuse(NikonDriver.Response.notLiveView) }
             framesSent += 1
             return PTPAnswer(code: PTP.Response.ok, data: header() + Self.picture)
+        case NikonDriver.Operation.getEvent where takesPictures:
+            var writer = PTP.Writer()
+            writer.u16(UInt16(events.count))
+            for (code, parameter) in events {
+                writer.u16(code)
+                writer.u32(parameter)
+            }
+            events = []
+            return PTPAnswer(code: PTP.Response.ok, data: writer.data)
+        case NikonDriver.Operation.initiateCaptureRecInMedia where takesPictures:
+            guard parameters == [0xFFFF_FFFF, 1] else { return refuse(0x201D) }
+            if busyBeforeCapture > 0 {
+                busyBeforeCapture -= 1
+                return refuse(PTP.Response.deviceBusy)
+            }
+            taken += 1
+            // The body ends its live view to take the picture.
+            liveView = false
+            guard !silentAfterCapture else { return ok }
+            for (index, file) in files.enumerated() {
+                let handle: UInt32 = recordsToCard ? 0x0001_0000 + UInt32(taken * 10 + index)
+                    : (files.count == 1 ? 0 : 0xFFFF_0001 + UInt32(index))
+                held[handle == 0 ? NikonDriver.pictureInMemory : handle]
+                    = (file.name, file.data, recordsToCard ? 0x0001_0001 : 0)
+                events.append((recordsToCard ? NikonDriver.Event.objectAdded
+                                   : NikonDriver.Event.objectAddedInSdram, handle))
+            }
+            events.append((NikonDriver.Event.captureCompleteRecInSdram, 0))
+            return ok
+        case PTP.Operation.getObjectInfo where takesPictures:
+            guard let picture = held[parameters[0]] else { return refuse(PTP.Response.invalidObjectHandle) }
+            var writer = PTP.Writer()
+            writer.u32(recordsToCard ? 0x0001_0001 : 0)
+            writer.u16(0x3000)
+            writer.u16(0)
+            writer.u32(UInt32(picture.data.count))
+            writer.u16(0x3801)
+            for _ in 0..<6 { writer.u32(0) }
+            writer.u32(picture.parent)
+            writer.u16(0)
+            writer.u32(0)
+            writer.u32(0)
+            for text in [picture.name, "20261213T120000", "20261213T120000", ""] {
+                let units = text.isEmpty ? [] : Array(text.utf16) + [0]
+                writer.u8(UInt8(units.count))
+                units.forEach { writer.u16($0) }
+            }
+            return PTPAnswer(code: PTP.Response.ok, data: writer.data)
+        case PTP.Operation.getObject where takesPictures:
+            guard let picture = held[parameters[0]] else { return refuse(PTP.Response.invalidObjectHandle) }
+            return PTPAnswer(code: PTP.Response.ok, data: picture.data)
+        case PTP.Operation.deleteObject where takesPictures:
+            guard held.removeValue(forKey: parameters[0]) != nil else {
+                return refuse(PTP.Response.invalidObjectHandle)
+            }
+            released.append(parameters[0])
+            return ok
         case NikonDriver.Operation.mfDrive:
             guard liveView else { return refuse(NikonDriver.Response.notLiveView) }
             guard focusMode != 4 else { return refuse(NikonDriver.Response.invalidStatus) }
@@ -225,6 +297,7 @@ final class ScriptedNikon: PTPTransport {
         writer.u16(0)
         array(awake
             ? [0x1001, 0x1002, 0x1003, 0x9201, 0x9202, 0x9203, 0x9204] + (movesFocusArea ? [0x9205] : [])
+                + (takesPictures ? [0x1008, 0x1009, 0x100B, 0x90C7, 0x9207] : [])
             : [0x1001, 0x1002, 0x1003])
         array([0x4002])
         array([0x5001])
