@@ -98,6 +98,26 @@ float3 linearToSRGB(float3 rgb)
     return float3(linearToSRGBChannel(rgb.x), linearToSRGBChannel(rgb.y), linearToSRGBChannel(rgb.z));
 }
 
+float srgbToLinearChannel(float c)
+{
+    c = clamp(c, 0.0f, 1.0f);
+    return (c <= 0.04045f) ? (c / 12.92f) : pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
+float3 srgbToLinearRec2020(float3 srgb)
+{
+    float3 lin = float3(
+        srgbToLinearChannel(srgb.x),
+        srgbToLinearChannel(srgb.y),
+        srgbToLinearChannel(srgb.z)
+    );
+    return float3(
+        0.627403896f * lin.x + 0.329283038f * lin.y + 0.043313066f * lin.z,
+        0.069097289f * lin.x + 0.919540395f * lin.y + 0.011362316f * lin.z,
+        0.016391439f * lin.x + 0.088013308f * lin.y + 0.895595253f * lin.z
+    );
+}
+
 float3 linearToPQ(float3 rgb)
 {
     // SMPTE ST 2084 PQ OETF (input 1.0 = 100 nits reference white -> scaled by 100/10000 = 0.01)

@@ -18,8 +18,9 @@ extern "C" {
 
 typedef struct ff_context_s*        ff_context_t;
 typedef struct ff_surface_s*        ff_surface_t;
-typedef struct ff_session_still_s*  ff_session_still_t;
-typedef struct ff_session_stream_s* ff_session_stream_t;
+typedef struct ff_session_still_s*     ff_session_still_t;
+typedef struct ff_session_stream_s*    ff_session_stream_t;
+typedef struct ff_session_live_scan_s* ff_session_live_scan_t;
 
 typedef enum ff_status {
     FF_OK               = 0,
@@ -562,6 +563,12 @@ typedef struct ff_stream_frame_result {
     float    ema_p50_d[3];
 } ff_stream_frame_result_t;
 
+typedef struct ff_live_scan_result {
+    uint32_t frame_index;
+    double   gpu_ms;
+    float    solved_exposure_ev;
+} ff_live_scan_result_t;
+
 /* Version & thread-local last error diagnostic */
 uint32_t    ff_capi_version(void);
 const char* ff_last_error_message(void);
@@ -682,6 +689,25 @@ ff_status_t ff_stream_render_metal_buffers(ff_session_stream_t session,
                                            const ff_ofx_metal_buffer_io_t* io,
                                            const ff_stream_desc_t* desc,
                                            ff_stream_frame_result_t* out_result);
+
+/* LiveScanSession (Zero-Alloc Real-Time Negative/Scan Live Preview) */
+ff_status_t ff_session_live_scan_create(ff_context_t ctx, ff_session_live_scan_t* out_session);
+void        ff_session_live_scan_destroy(ff_session_live_scan_t session);
+void        ff_session_live_scan_reset_tone(ff_session_live_scan_t session);
+ff_status_t ff_live_scan_prepare(ff_session_live_scan_t session,
+                                 uint32_t width,
+                                 uint32_t height,
+                                 ff_pixel_format_t input_format,
+                                 ff_pixel_format_t output_format,
+                                 const ff_graph_desc_t* graph);
+ff_status_t ff_live_scan_render_host(ff_session_live_scan_t session,
+                                     const ff_host_buffer_view_t* src,
+                                     const ff_graph_desc_t* graph,
+                                     float ema_alpha,
+                                     ff_host_buffer_view_t* dst,
+                                     ff_live_scan_result_t* out_result);
+ff_status_t ff_live_scan_get_print_tone_state(ff_session_live_scan_t session,
+                                              ff_print_tone_state_t* out_state);
 
 #ifdef __cplusplus
 }

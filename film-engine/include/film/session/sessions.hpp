@@ -497,4 +497,131 @@ private:
     std::string                last_error_;
 };
 
+// ============================================================================
+// LiveScanSession: Zero-Alloc Real-Time Negative/Scan Live Preview
+// ============================================================================
+struct LiveScanResult {
+    bool                  ok                 = false;
+    uint32_t              frame_index        = 0;
+    double                gpu_ms             = 0.0;
+    float                 solved_exposure_ev = 0.0f;
+    print::PrintToneState print_tone_state{};
+    std::string           error;
+};
+
+class LiveScanSession {
+public:
+    explicit LiveScanSession(RenderContext& ctx);
+    ~LiveScanSession();
+
+    LiveScanSession(const LiveScanSession&) = delete;
+    LiveScanSession& operator=(const LiveScanSession&) = delete;
+
+    // Pre-allocate persistent UMA HostVisible input/output textures, developed ping-pong textures,
+    // UBOs, and pinned delivery LUTs for (width x height).
+    // Calling prepare() with matching dimensions, formats, and immutable delivery config is an O(1)
+    // no-op that preserves all GPU allocations and temporal PrintTone state.
+    bool prepare(uint32_t width,
+                 uint32_t height,
+                 compute::PixelFormat input_format,
+                 compute::PixelFormat output_format,
+                 const UnifiedGraphConfig& graph);
+
+    // Execute one live scan frame directly from/to host pixel buffers (ZERO steady-state GPU allocs!).
+    // When input_format is RGBA8Unorm or BGRA8Unorm, ScanUnmix converts sRGB -> linear Rec.2020 on GPU.
+    // ema_alpha == 0.0f locks Stage 1 PrintToneState after initial solve (skips per-frame metering);
+    // ema_alpha in (0, 0.999) smoothly updates PrintToneState for frame N+1 inside the SAME single
+    // command buffer while holding state across empty-backlight / sprocket-gap frames;
+    // ema_alpha >= 0.999 solves exact same-frame Stage 1 PrintToneState (matches StillSession).
+    LiveScanResult renderHostFrame(std::span<const uint8_t> input_bytes,
+                                   uint32_t input_row_stride,
+                                   const UnifiedGraphConfig& graph,
+                                   float ema_alpha,
+                                   std::span<uint8_t> output_bytes,
+                                   uint32_t output_row_stride);
+
+    void resetToneState() noexcept;
+    void releaseResources();
+
+    bool                 isPrepared() const noexcept { return prepared_; }
+    uint32_t             preparedWidth() const noexcept { return width_; }
+    uint32_t             preparedHeight() const noexcept { return height_; }
+    compute::PixelFormat preparedInputFormat() const noexcept { return input_format_; }
+    compute::PixelFormat preparedOutputFormat() const noexcept { return output_format_; }
+    uint32_t             frameCount() const noexcept { return frame_index_; }
+    const print::PrintToneState& lastPrintToneState() const noexcept { return last_tone_state_; }
+    const std::string&   lastError() const noexcept { return last_error_; }
+
+private:
+    RenderContext&       ctx_;
+    bool                 prepared_ = false;
+    uint64_t             prep_key_ = 0;
+    uint32_t             width_ = 0;
+    uint32_t             height_ = 0;
+    compute::PixelFormat input_format_ = compute::PixelFormat::RGBA8Unorm;
+    compute::PixelFormat output_format_ = compute::PixelFormat::RGBA8Unorm;
+    SessionMediumKind    prepared_medium_ = SessionMediumKind::DigitalOutput;
+    bool                 is_mono_ = false;
+
+    std::shared_ptr<core::FilmMaterial>       material_;
+    std::optional<assets::ResolvedFilmStock>  resolved_stock_;
+    std::shared_ptr<const core::FilmMaterial> print_mat_;
+
+    std::array<float, 3>         silver_attn_{0.0f, 0.0f, 0.0f};
+    std::array<float, 3>         digital_anchor_lh_{0.0f, 0.0f, 0.0f};
+    float                        digital_gamma_ = 0.65f;
+    bool                         prepared_digital_lab_tone_ = false;
+    float                        prepared_digital_k_per_stop_ = 0.18f;
+    graph::ScreenShadowToeTable  prepared_shadow_toe_{};
+    bool                         prepared_use_additive_ = true;
+    bool                         prepared_use_custom_lamp_ = false;
+    std::array<float, 3>         prepared_printer_lights_{25.0f, 25.0f, 25.0f};
+    bool                         prepared_printer_profile_ = false;
+    float                        prepared_surface_refl_ = 0.0f;
+    bool                         prepared_print_pos_working_ = false;
+    float                        prepared_paper_mid_logh_ = 0.0f;
+    float                        prepared_scan_curve_range_ = 3.6f;
+    float                        print_lh_min_ = -1.5f;
+    float                        print_lh_max_ = 1.5f;
+
+    // Persistent GPU resources (0 steady-state allocations!)
+    compute::GpuTextureHandle              tex_in_{};
+    compute::GpuTextureHandle              tex_dev_a_{};
+    compute::GpuTextureHandle              tex_dev_b_{};
+    compute::GpuTextureHandle              tex_out_{};
+    compute::GpuBufferHandle               ubo_unmix_{};
+    compute::GpuBufferHandle               buf_mono_lut_{};
+    std::array<compute::GpuBufferHandle, 5> ubo_denoise_{};
+    compute::GpuBufferHandle               ubo_meter_grid_{};
+    compute::GpuBufferHandle               buf_meter_grid_{};
+    compute::GpuBufferHandle               ubo_deliver_{};
+    compute::GpuBufferHandle               buf_print_hd_{};
+
+    // Cached pipelines & pinned LUTs
+    compute::GpuComputePipelineHandle pso_meter_grid_{};
+    compute::GpuComputePipelineHandle pso_meter_grid_mono_{};
+    compute::GpuRenderPipelineHandle  pso_deliver_{};
+
+    compute::GpuTextureHandle            lut_film_to_recv_{};
+    compute::GpuTextureHandle            lut_print_to_xyz_{};
+    compute::GpuTextureHandle            lut_gamut_hull_{};
+    graph::SpectralLUTCache::ScopedPin   pin_film_to_recv_{};
+    graph::SpectralLUTCache::ScopedPin   pin_print_to_xyz_{};
+    graph::SpectralLUTCache::ScopedPin   pin_gamut_hull_{};
+
+    // Cached CPU scan unmix setup (re-uploaded only when scanner params change!)
+    uint64_t                    cached_scan_key_ = 0;
+    scanner::PreparedScanUnmix  cached_scan_{};
+
+    // Stage 1 temporal tone state
+    uint32_t                                  frame_index_ = 0;
+    bool                                      has_tone_state_ = false;
+    print::PaperCalibration                   paper_cal_{};
+    print::PrintToneTemporalSmoother          tone_smoother_{};
+    print::PrintToneSceneMetrics              last_smooth_metrics_{};
+    print::PrintToneState                     last_tone_state_{};
+    std::array<graph::Float4, 64u * 64u + 1u> meter_grid_scratch_{};
+    std::string                               last_error_;
+};
+
 } // namespace film::session

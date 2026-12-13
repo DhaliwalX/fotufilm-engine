@@ -7,6 +7,7 @@
 #include "film/assets/spectral.hpp"
 #include "film/compute/backend.hpp"
 #include "film/core/types.hpp"
+#include "film/graph/gpu_params.hpp"
 #include "film/graph/render_graph.hpp"
 
 #include <array>
@@ -147,6 +148,20 @@ struct ScanResult {
     core::DevelopedFilm  developed{}; // Caller owns developed.density_tex (destroy via IGpuDevice)
 };
 
+// Precomputed scan unmix & optional denoise dispatch state for zero-alloc LiveScanSession frames.
+struct PreparedScanUnmix {
+    bool                                     ok = false;
+    bool                                     is_mono = false;
+    std::shared_ptr<core::FilmMaterial>      material{};
+    compute::GpuComputePipelineHandle        pso_unmix{};
+    compute::GpuTextureHandle                lut_3d_tex{}; // Cached 33^3 or 1x1x1 dummy LUT (owned by FilmScanner)
+    std::vector<float>                       mono_lut_1d;  // 256-sample 1D LUT when is_mono == true
+    graph::ScanUnmixColorParamsGPU           color_params{};
+    graph::ScanUnmixMonoParamsGPU            mono_params{};
+    compute::GpuComputePipelineHandle        pso_denoise{};
+    std::vector<graph::ScanDenoiseParamsGPU> denoise_params;
+};
+
 class FilmScanner {
 public:
     FilmScanner(compute::IGpuDevice& device, const assets::AssetPackView& pack);
@@ -156,6 +171,15 @@ public:
     FilmScanner& operator=(const FilmScanner&) = delete;
 
     bool initPipelines(bool fail_on_archive_miss = false);
+
+    // Resolves material, builds/fetches cached 33^3 unmix LUT, and populates GPU uniform payloads
+    // without allocating per-frame textures or submitting GPU work.
+    // srgb_input == true sets input_transfer = 1 (sRGB RGBA8Unorm -> linear Rec.2020 on GPU).
+    PreparedScanUnmix prepareScanUnmix(uint32_t src_width,
+                                       uint32_t src_height,
+                                       const ScannerConfig& cfg,
+                                       graph::RoiRect roi = {},
+                                       bool srgb_input = false);
 
     // Unmix a linear RGBA32Float physical scan texture on GPU into canonical DevelopedFilm
     // (RGBA16Uint for color, R32Float for mono; ExposureReference::UnknownUncalibrated).
