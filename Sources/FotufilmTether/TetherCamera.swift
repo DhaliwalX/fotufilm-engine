@@ -16,6 +16,9 @@ public struct TetherFrame {
     public var height: Int
     /// How sharp the middle of the picture is (`FocusMeasure`); nil where it is not measured.
     public var sharpness: Double?
+    /// Names what the picture shows, the part of the frame and its size: sharpness compares only
+    /// between pictures of one view.
+    public var view = ""
 }
 
 /// A connected camera: its live view fetched on a thread of its own, and its focus driven
@@ -24,6 +27,9 @@ public final class TetherCamera {
     public let name: String
     public let magnifications: Int
     public let movesFocusPoint: Bool
+    /// Where the camera's focus area was when it was connected, 0 to 1 across and down the
+    /// whole picture; nil when the camera does not say.
+    public let focusPoint: (x: Double, y: Double)?
 
     private let driver: TetherDriver
     private let release: () -> Void
@@ -54,6 +60,7 @@ public final class TetherCamera {
         }
         magnifications = driver.magnifications
         movesFocusPoint = driver.movesFocusPoint
+        focusPoint = driver.focusPoint
         // The thread holds the camera only while it fetches, so a camera nobody keeps is let go.
         let thread = Thread { [weak self] in
             var misses = 0
@@ -94,8 +101,10 @@ public final class TetherCamera {
         do {
             wire.lock()
             let jpeg: Data?
+            let view: String
             do {
                 jpeg = try driver.frame()
+                view = driver.view
             } catch {
                 wire.unlock()
                 throw error
@@ -110,7 +119,7 @@ public final class TetherCamera {
                 return true
             }
             misses = 0
-            var frame = TetherFrame(sequence: 0, jpeg: jpeg, width: 0, height: 0, sharpness: nil)
+            var frame = TetherFrame(sequence: 0, jpeg: jpeg, width: 0, height: 0, sharpness: nil, view: view)
             #if canImport(ImageIO)
             if let measured = FocusMeasure.measure(jpeg: jpeg) {
                 frame.width = measured.width
@@ -284,10 +293,15 @@ public enum TetherCameras {
                                 release: session.close)
     }
 
-    /// The maker's short name before the model, as a camera is spoken of: "Nikon Z6_3".
+    /// The maker's short name before the model, as a camera is spoken of: "Nikon Z6III", which
+    /// the camera itself calls "Z6_3".
     static func displayName(_ info: PTPDeviceInfo) -> String {
+        var model = info.model
+        for (suffix, numeral) in [("_2", "II"), ("_3", "III")] where model.hasSuffix(suffix) {
+            model = model.dropLast(suffix.count) + numeral
+        }
         let maker = info.manufacturer.split(separator: " ").first.map(String.init) ?? ""
-        if maker.isEmpty || info.model.lowercased().hasPrefix(maker.lowercased()) { return info.model }
-        return "\(maker.prefix(1).uppercased())\(maker.dropFirst().lowercased()) \(info.model)"
+        if maker.isEmpty || model.lowercased().hasPrefix(maker.lowercased()) { return model }
+        return "\(maker.prefix(1).uppercased())\(maker.dropFirst().lowercased()) \(model)"
     }
 }

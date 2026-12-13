@@ -20,7 +20,16 @@ final class ScriptedNikon: PTPTransport {
     var zoomProperty: UInt16 = NikonDriver.Property.liveViewZoomArea
     var zoomChoices: [UInt16] = [0, 360, 720, 1440]
     var zoom: UInt16 = 0
-    var focusPoint: (UInt32, UInt32)?
+    /// Where the focus area is, in the sensor's pixels; a Z6III's when it is first switched on.
+    var focusPoint: (UInt32, UInt32) = (3284, 2016)
+    /// The live view's size: 1 small, 2 medium, 3 large. Zero for a body without the choice.
+    var imageSize: UInt8 = 2
+    /// An older body, whose header begins at the sizes.
+    var oldHeader = false
+    var movesFocusArea = true
+    /// How the body focuses, 0 single autofocus and 4 manual, and what it lets a computer choose.
+    var focusMode: UInt8 = 0
+    var focusModes: [UInt8] = [0, 1, 4]
     /// Live-view answers that end the view by themselves, as a body does after a while.
     var dropLiveViewAfter: Int?
     var framesSent = 0
@@ -71,6 +80,30 @@ final class ScriptedNikon: PTPTransport {
             }
             return PTPAnswer(code: PTP.Response.ok, data: writer.data)
         case PTP.Operation.getDevicePropDesc:
+            if UInt16(parameters[0]) == NikonDriver.Property.liveViewImageSize, imageSize != 0 {
+                var writer = PTP.Writer()
+                writer.u16(NikonDriver.Property.liveViewImageSize)
+                writer.u16(0x0002)
+                writer.u8(1)
+                writer.u8(2)
+                writer.u8(imageSize)
+                writer.u8(2)
+                writer.u16(3)
+                [1, 2, 3].forEach { writer.u8($0) }
+                return PTPAnswer(code: PTP.Response.ok, data: writer.data)
+            }
+            if UInt16(parameters[0]) == NikonDriver.Property.focusMode {
+                var writer = PTP.Writer()
+                writer.u16(NikonDriver.Property.focusMode)
+                writer.u16(0x0002)
+                writer.u8(focusModes.count > 1 ? 1 : 0)
+                writer.u8(0)
+                writer.u8(focusMode)
+                writer.u8(2)
+                writer.u16(UInt16(focusModes.count))
+                focusModes.forEach { writer.u8($0) }
+                return PTPAnswer(code: PTP.Response.ok, data: writer.data)
+            }
             guard UInt16(parameters[0]) == zoomProperty else {
                 return refuse(PTP.Response.devicePropNotSupported)
             }
@@ -93,6 +126,12 @@ final class ScriptedNikon: PTPTransport {
                 recordingMedia = reader.u8()
                 // Sent to the computer, pictures need no card.
                 if recordingMedia == 1 { prohibitCondition &= ~(1 << 14) }
+            case NikonDriver.Property.liveViewImageSize where imageSize != 0:
+                imageSize = reader.u8()
+            case NikonDriver.Property.focusMode:
+                let wanted = reader.u8()
+                guard focusModes.contains(wanted) else { return refuse(PTP.Response.accessDenied) }
+                focusMode = wanted
             case zoomProperty:
                 zoom = zoomProperty == NikonDriver.Property.liveViewZoomArea ? reader.u16() : UInt16(reader.u8())
             default:
@@ -115,12 +154,10 @@ final class ScriptedNikon: PTPTransport {
             }
             guard liveView else { return refuse(NikonDriver.Response.notLiveView) }
             framesSent += 1
-            // The header of a 640 x 424 picture of a 640 x 424 frame, then padding, then the JPEG.
-            var header = Data([0x02, 0x80, 0x01, 0xA8, 0x02, 0x80, 0x01, 0xA8])
-            header.append(Data(count: 376))
-            return PTPAnswer(code: PTP.Response.ok, data: header + Self.picture)
+            return PTPAnswer(code: PTP.Response.ok, data: header() + Self.picture)
         case NikonDriver.Operation.mfDrive:
             guard liveView else { return refuse(NikonDriver.Response.notLiveView) }
+            guard focusMode != 4 else { return refuse(NikonDriver.Response.invalidStatus) }
             let wanted = lens + (parameters[0] == 2 ? 1 : -1) * Int(parameters[1])
             lens = min(max(wanted, travel.lowerBound), travel.upperBound)
             return lens == wanted ? ok : refuse(NikonDriver.Response.mfDriveStepEnd)
@@ -134,6 +171,35 @@ final class ScriptedNikon: PTPTransport {
 
     func close() {
         closed = true
+    }
+
+    /// The header before a picture, as a Z6III sends it: its own length and the picture's, then
+    /// the picture's size, the frame's, the area shown and its centre, and the focus area's size
+    /// and centre, in 384 bytes. Magnified, the area shown is centred on the focus area, which
+    /// is then left out.
+    private func header() -> Data {
+        var bytes: [UInt8] = []
+        func pair(_ a: UInt32, _ b: UInt32) {
+            bytes += [UInt8(a >> 8 & 0xFF), UInt8(a & 0xFF), UInt8(b >> 8 & 0xFF), UInt8(b & 0xFF)]
+        }
+        if !oldHeader {
+            bytes += [0, 0, 0x01, 0x78]
+            pair(0, UInt32(Self.picture.count))
+        }
+        pair(640, 424)
+        pair(6048, 4032)
+        if zoom == 0 {
+            pair(6048, 4032)
+            pair(3024, 2016)
+            pair(293, 316)
+            pair(focusPoint.0, focusPoint.1)
+        } else {
+            pair(UInt32(zoom), UInt32(zoom) * 2 / 3)
+            pair(focusPoint.0, focusPoint.1)
+            pair(0, 0)
+            pair(0, 0)
+        }
+        return Data(bytes + [UInt8](repeating: 0, count: 384 - bytes.count))
     }
 
     private func deviceInfo() -> Data {
@@ -152,7 +218,9 @@ final class ScriptedNikon: PTPTransport {
         writer.u16(110)
         string("Microsoft.com/DeviceServices: 1.0")
         writer.u16(0)
-        array(awake ? [0x1001, 0x1002, 0x1003, 0x9201, 0x9202, 0x9203, 0x9204] : [0x1001, 0x1002, 0x1003])
+        array(awake
+            ? [0x1001, 0x1002, 0x1003, 0x9201, 0x9202, 0x9203, 0x9204] + (movesFocusArea ? [0x9205] : [])
+            : [0x1001, 0x1002, 0x1003])
         array([0x4002])
         array([0x5001])
         array([0x3801])

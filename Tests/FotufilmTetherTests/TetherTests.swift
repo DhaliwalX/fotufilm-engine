@@ -113,7 +113,8 @@ final class NikonDriverTests: XCTestCase {
         let camera = ScriptedNikon()
         let (_, driver) = try open(camera)
         try driver.start()
-        camera.dropLiveViewAfter = 1
+        // `start` has already taken a picture, for its header.
+        camera.dropLiveViewAfter = camera.framesSent + 1
         XCTAssertNotNil(try driver.frame())
         XCTAssertNil(try driver.frame())
         XCTAssertTrue(camera.liveView)
@@ -171,15 +172,95 @@ final class NikonDriverTests: XCTestCase {
         XCTAssertEqual(camera.zoom, 4)
     }
 
-    func testFocusPointIsPlacedInTheLiveViewsCoordinates() throws {
+    func testFocusPointIsReadAndPlacedInTheSensorsPixels() throws {
         let camera = ScriptedNikon()
         let (_, driver) = try open(camera)
         try driver.start()
-        XCTAssertThrowsError(try driver.setFocusPoint(x: 0.5, y: 0.5), "no picture has said its size yet")
-        _ = try driver.frame()
+        // Known with the first picture, which `start` waits for.
+        XCTAssertTrue(driver.movesFocusPoint)
+        let point = try XCTUnwrap(driver.focusPoint)
+        XCTAssertEqual(point.x, 3284.0 / 6047, accuracy: 1e-9)
+        XCTAssertEqual(point.y, 2016.0 / 4031, accuracy: 1e-9)
+
         try driver.setFocusPoint(x: 1, y: 0)
-        XCTAssertEqual(camera.focusPoint?.0, 639)
-        XCTAssertEqual(camera.focusPoint?.1, 0)
+        XCTAssertEqual(camera.focusPoint.0, 6047)
+        XCTAssertEqual(camera.focusPoint.1, 0)
+        // Magnified, the header gives the focus area as the centre of what is shown.
+        try driver.setMagnification(2)
+        _ = try driver.frame()
+        XCTAssertEqual(driver.focusPoint?.x, 1)
+        XCTAssertEqual(driver.focusPoint?.y, 0)
+    }
+
+    func testCameraSetToManualFocusIsDrivenAndPutBack() throws {
+        let camera = ScriptedNikon()
+        camera.focusMode = 4
+        let (_, driver) = try open(camera)
+        try driver.start()
+        XCTAssertEqual(camera.focusMode, 4, "left alone until the lens is driven")
+        XCTAssertFalse(try driver.focus(steps: 8))
+        XCTAssertEqual(camera.lens, 8)
+        XCTAssertEqual(camera.focusMode, 0)
+
+        // Set back to manual on the camera meanwhile, it is taken out again.
+        camera.focusMode = 4
+        XCTAssertFalse(try driver.focus(steps: -3))
+        XCTAssertEqual(camera.lens, 5)
+
+        driver.stop()
+        XCTAssertEqual(camera.focusMode, 4)
+        XCTAssertEqual(camera.lens, 5)
+    }
+
+    func testLensSwitchedToManualFocusSaysSo() throws {
+        let camera = ScriptedNikon()
+        camera.focusMode = 4
+        camera.focusModes = [4]
+        let (_, driver) = try open(camera)
+        try driver.start()
+        XCTAssertThrowsError(try driver.focus(steps: 8)) { error in
+            XCTAssertEqual((error as? TetherError)?.kind, .unsupported)
+            XCTAssertTrue("\(error)".contains("focus switch on autofocus"), "\(error)")
+        }
+        XCTAssertEqual(camera.lens, 0)
+    }
+
+    func testHeaderOfAnOlderBodyBeginsAtTheSizes() throws {
+        let camera = ScriptedNikon()
+        camera.oldHeader = true
+        let (_, driver) = try open(camera)
+        try driver.start()
+        XCTAssertEqual(try XCTUnwrap(driver.focusPoint).x, 3284.0 / 6047, accuracy: 1e-9)
+    }
+
+    func testHeaderThatReadsAsNoPictureIsNotTrusted() {
+        XCTAssertNil(LiveViewHeader(Data(count: 384)))
+        XCTAssertNil(LiveViewHeader(Data([0xFF, 0xD8, 0xFF, 0xD9])))
+    }
+
+    func testBodyThatDoesNotMoveItsFocusAreaSaysSo() throws {
+        let camera = ScriptedNikon()
+        camera.movesFocusArea = false
+        let (_, driver) = try open(camera)
+        try driver.start()
+        XCTAssertFalse(driver.movesFocusPoint)
+        XCTAssertThrowsError(try driver.setFocusPoint(x: 0.5, y: 0.5))
+    }
+
+    func testLiveViewIsAskedForAtItsLargestAndPutBack() throws {
+        let camera = ScriptedNikon()
+        let (_, driver) = try open(camera)
+        try driver.start()
+        XCTAssertEqual(camera.imageSize, 3)
+        driver.stop()
+        XCTAssertEqual(camera.imageSize, 2)
+
+        // A body without the choice is left alone.
+        let plain = ScriptedNikon()
+        plain.imageSize = 0
+        let (_, other) = try open(plain)
+        try other.start()
+        XCTAssertTrue(plain.liveView)
     }
 
     func testOtherMakesAreRefusedByName() {
@@ -198,9 +279,11 @@ final class TetherCameraTests: XCTestCase {
     func testLiveViewRunsBetweenCommandsAndEndsWithTheCamera() throws {
         let scripted = ScriptedNikon()
         let camera = try TetherCameras.open(transport: scripted, fallbackName: "Camera")
-        XCTAssertEqual(camera.name, "Nikon Z6_3")
+        XCTAssertEqual(camera.name, "Nikon Z6III")
+        XCTAssertEqual(try XCTUnwrap(camera.focusPoint).x, 3284.0 / 6047, accuracy: 1e-9)
         let first = try XCTUnwrap(camera.frame(after: 0, timeout: 2))
         XCTAssertEqual(first.jpeg, ScriptedNikon.picture)
+        XCTAssertEqual(first.view, "640x424 of 6048x4032 at 3024,2016")
         XCTAssertFalse(try camera.focus(steps: 3))
         let later = try XCTUnwrap(camera.frame(after: first.sequence, timeout: 2))
         XCTAssertGreaterThan(later.sequence, first.sequence)
@@ -278,3 +361,18 @@ final class FocusMeasureTests: XCTestCase {
     }
     #endif
 }
+
+#if canImport(IOUSBHost)
+final class USBTransportTests: XCTestCase {
+    func testACameraAnotherProgramHoldsNamesIt() {
+        XCTAssertEqual(USBStillImageTransport.programName(ofOwner: "pid 123, Tether App"), "Tether App")
+        XCTAssertNil(USBStillImageTransport.programName(ofOwner: "pid 123"))
+        XCTAssertNil(USBStillImageTransport.programName(ofOwner: ""))
+
+        let held = USBStillImageTransport.heldBy("Tether App")
+        XCTAssertEqual(held.kind, .inUse)
+        XCTAssertEqual(held.description, "Tether App is using the camera. Quit Tether App, then try again.")
+        XCTAssertTrue(USBStillImageTransport.heldBy("ptpcamerad").description.hasPrefix("macOS is using the camera."))
+    }
+}
+#endif

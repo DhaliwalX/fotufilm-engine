@@ -21,10 +21,13 @@ final class NikonDriver: TetherDriver {
     }
 
     enum Property {
+        /// How the camera focuses while its live view is on: 0 single autofocus, 4 manual.
+        static let focusMode: UInt16 = 0xD061
         static let recordingMedia: UInt16 = 0xD10B
         static let liveViewStatus: UInt16 = 0xD1A2
         static let liveViewImageZoomRatio: UInt16 = 0xD1A3
         static let liveViewProhibitCondition: UInt16 = 0xD1A4
+        static let liveViewImageSize: UInt16 = 0xD1AC
         static let liveViewZoomArea: UInt16 = 0xD1BD
     }
 
@@ -41,8 +44,13 @@ final class NikonDriver: TetherDriver {
     private var zoom: (property: UInt16, type: UInt16, values: [Int64])?
     /// Where pictures were recorded before `start` sent them to the computer, to put back.
     private var recordingMedia: Int64?
-    /// The live view's own coordinates, read from the header of its pictures.
-    private var whole: (width: Int, height: Int)?
+    /// The size of the live view's pictures before `start` asked for the largest, to put back.
+    private var imageSize: (type: UInt16, value: Int64)?
+    /// The camera's focus mode before a drive changed it from manual, to put back.
+    private var focusMode: (type: UInt16, value: Int64)?
+    private var checkedFocusMode = false
+    /// What the header of the newest picture said.
+    private var header: LiveViewHeader?
     private var lastRestart = Date.distantPast
 
     init(session: PTPSession, info: PTPDeviceInfo) {
@@ -51,11 +59,36 @@ final class NikonDriver: TetherDriver {
     }
 
     var magnifications: Int { max(0, (zoom?.values.count ?? 1) - 1) }
-    var movesFocusPoint: Bool { whole != nil }
+    var movesFocusPoint: Bool {
+        header != nil && info.operations.contains(Operation.changeAfArea)
+    }
+    var focusPoint: (x: Double, y: Double)? { header?.focusPoint }
+    var view: String {
+        guard let header else { return "" }
+        return "\(header.picture.width)x\(header.picture.height) of \(header.shown.width)x\(header.shown.height)"
+            + " at \(header.shownCentre.width),\(header.shownCentre.height)"
+    }
 
     func start() throws {
+        askForLargestPictures()
         try startLiveView()
         zoom = try readZoom()
+        // The first picture's header says where the focus area is and how the camera counts it.
+        let deadline = Date().addingTimeInterval(1)
+        while header == nil, Date() < deadline {
+            if try frame() == nil { Thread.sleep(forTimeInterval: 0.03) }
+        }
+    }
+
+    /// The live view comes in a few sizes; focus is judged best on the largest. Not every body
+    /// has the choice, and one that refuses keeps the size it had.
+    private func askForLargestPictures() {
+        guard let description = try? session.propertyDescription(Property.liveViewImageSize),
+              description.writable, let largest = description.choices.max(),
+              let current = description.current.integer, current != largest,
+              (try? session.setProperty(Property.liveViewImageSize, to: largest, type: description.type))
+                == PTP.Response.ok else { return }
+        imageSize = imageSize ?? (description.type, current)
     }
 
     private func startLiveView() throws {
@@ -147,7 +180,7 @@ final class NikonDriver: TetherDriver {
         switch answer.code {
         case PTP.Response.ok:
             guard let picture = JPEGStream.picture(in: answer.data) else { return nil }
-            readHeader(answer.data)
+            if let read = LiveViewHeader(answer.data) { header = read }
             return picture
         case PTP.Response.deviceBusy, Response.invalidStatus:
             return nil
@@ -163,27 +196,40 @@ final class NikonDriver: TetherDriver {
         }
     }
 
-    /// The header before each picture gives the live view's own coordinates, big-endian: the
-    /// picture's size, then the whole frame's. It is trusted only when it reads as a picture no
-    /// larger than its frame, since its layout differs between bodies.
-    private func readHeader(_ data: Data) {
-        guard whole == nil, data.count >= 8 else { return }
-        let bytes = [UInt8](data.prefix(8))
-        func value(_ offset: Int) -> Int { Int(bytes[offset]) << 8 | Int(bytes[offset + 1]) }
-        let width = value(0), height = value(2), wholeWidth = value(4), wholeHeight = value(6)
-        let plausible = (160...8192).contains(width) && (120...8192).contains(height)
-            && (width...16384).contains(wholeWidth) && (height...16384).contains(wholeHeight)
-        if plausible { whole = (wholeWidth, wholeHeight) }
+    /// The camera drives the lens only while it is set to autofocus. One set to manual focus,
+    /// as for scanning it often is, is set to single autofocus until the session ends: nothing
+    /// focuses by itself meanwhile, since nothing presses the shutter release.
+    private func leaveManualFocus() {
+        guard !checkedFocusMode else { return }
+        checkedFocusMode = true
+        guard let description = try? session.propertyDescription(Property.focusMode),
+              description.writable, description.current.integer == Self.manualFocus,
+              let automatic = description.choices.sorted().first(where: { $0 != Self.manualFocus }),
+              (try? session.setProperty(Property.focusMode, to: automatic, type: description.type))
+                == PTP.Response.ok else { return }
+        focusMode = focusMode ?? (description.type, Self.manualFocus)
+        _ = try? waitUntilReady(for: 2)
     }
 
+    private static let manualFocus: Int64 = 4
+
     func focus(steps: Int) throws -> Bool {
+        leaveManualFocus()
         var remaining = abs(steps)
         // 1 drives towards the camera, 2 towards infinity.
         let direction: UInt32 = steps < 0 ? 1 : 2
+        var retried = false
         while remaining > 0 {
             let amount = min(remaining, Self.largestDrive)
+            var answer = try session.send(Operation.mfDrive, [direction, UInt32(amount)])
+            if answer.code == Response.invalidStatus, !retried {
+                // Set to manual focus on the camera since the last drive.
+                retried = true
+                checkedFocusMode = false
+                leaveManualFocus()
+                answer = try session.send(Operation.mfDrive, [direction, UInt32(amount)])
+            }
             remaining -= amount
-            let answer = try session.send(Operation.mfDrive, [direction, UInt32(amount)])
             switch answer.code {
             case PTP.Response.ok:
                 break
@@ -194,7 +240,7 @@ final class NikonDriver: TetherDriver {
             default:
                 throw TetherError(.unsupported, String(
                     format: "\(info.model) did not drive the focus (code %04X). It needs an autofocus "
-                        + "lens, with the lens and the camera set to autofocus.", answer.code))
+                        + "lens, with the lens's focus switch on autofocus.", answer.code))
             }
             switch try waitUntilReady(for: 5) {
             case PTP.Response.ok:
@@ -219,7 +265,7 @@ final class NikonDriver: TetherDriver {
     }
 
     func setFocusPoint(x: Double, y: Double) throws {
-        guard let whole else {
+        guard movesFocusPoint, let whole = header?.whole else {
             throw TetherError(.unsupported, "\(info.model) does not move its focus area over USB.")
         }
         let column = UInt32((min(max(x, 0), 1) * Double(whole.width - 1)).rounded())
@@ -231,9 +277,72 @@ final class NikonDriver: TetherDriver {
         if let zoom, zoom.values.count > 1 {
             _ = try? session.setProperty(zoom.property, to: 0, type: zoom.type)
         }
+        if let focusMode {
+            // Back to manual focus, with the lens where it was driven to.
+            _ = try? session.setProperty(Property.focusMode, to: focusMode.value, type: focusMode.type)
+        }
         _ = try? session.send(Operation.endLiveView)
+        if let imageSize {
+            _ = try? session.setProperty(Property.liveViewImageSize, to: imageSize.value, type: imageSize.type)
+        }
         if let recordingMedia {
             _ = try? session.setProperty(Property.recordingMedia, to: recordingMedia, type: 0x0002)
         }
+    }
+}
+
+/// What a Nikon says before each live-view picture, in the live view's own coordinates (the
+/// sensor's pixels), big-endian: the picture's size, the whole frame's, the area shown and its
+/// centre, then the focus area's size and centre. Z bodies lead it with the header's own length
+/// and the picture's; D bodies begin at the sizes.
+struct LiveViewHeader: Equatable {
+    var picture: Size
+    var whole: Size
+    /// The part of the whole frame the picture shows: all of it, or less when magnified.
+    var shown: Size
+    var shownCentre: Size
+    var focusCentre: Size
+
+    struct Size: Equatable {
+        var width: Int
+        var height: Int
+    }
+
+    /// Reads the header at the start of a live-view answer; nil unless it reads as a picture of a
+    /// frame, since bodies differ.
+    init?(_ data: Data) {
+        let bytes = [UInt8](data.prefix(40))
+        func pair(_ offset: Int) -> Size? {
+            guard offset + 4 <= bytes.count else { return nil }
+            return Size(width: Int(bytes[offset]) << 8 | Int(bytes[offset + 1]),
+                        height: Int(bytes[offset + 2]) << 8 | Int(bytes[offset + 3]))
+        }
+        for base in [8, 0] {
+            guard let picture = pair(base), let whole = pair(base + 4), let shown = pair(base + 8),
+                  let shownCentre = pair(base + 12), let focusCentre = pair(base + 20),
+                  (160...8192).contains(picture.width), (120...8192).contains(picture.height),
+                  (picture.width...16384).contains(whole.width),
+                  (picture.height...16384).contains(whole.height),
+                  (1...whole.width).contains(shown.width), (1...whole.height).contains(shown.height),
+                  shownCentre.width < whole.width, shownCentre.height < whole.height,
+                  focusCentre.width < whole.width, focusCentre.height < whole.height else { continue }
+            self.picture = picture
+            self.whole = whole
+            self.shown = shown
+            self.shownCentre = shownCentre
+            self.focusCentre = focusCentre
+            return
+        }
+        return nil
+    }
+
+    var magnified: Bool { shown.width < whole.width }
+
+    /// The focus area's centre, 0 to 1 across and down the whole frame. Magnified, the picture is
+    /// centred on it and the header says the focus area no more.
+    var focusPoint: (x: Double, y: Double) {
+        let centre = magnified ? shownCentre : focusCentre
+        return (Double(centre.width) / Double(max(1, whole.width - 1)),
+                Double(centre.height) / Double(max(1, whole.height - 1)))
     }
 }

@@ -16,6 +16,8 @@ final class SimulatedDriver: TetherDriver {
 
     let magnifications = 3
     let movesFocusPoint = true
+    var focusPoint: (x: Double, y: Double)? { point }
+    var view: String { "\(level) at \(point.x),\(point.y)" }
 
     private let scene = SimulatedDriver.makeScene(width: 1920, height: 1280)
     private var position = 0

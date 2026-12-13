@@ -71,10 +71,10 @@ final class USBStillImageTransport: PTPTransport {
                 found = try IOUSBHostInterface(__ioService: service, options: [], queue: nil,
                                                interestHandler: nil)
             } catch {
-                failure = error
+                failure = Self.holder(of: service).map(Self.heldBy) ?? Self.problem(error, opening: true)
             }
         }
-        if let failure { throw Self.problem(failure, opening: true) }
+        if let failure { throw failure }
         guard let interface = found else {
             throw TetherError(.disconnected, "\(port.name) is no longer connected.")
         }
@@ -192,6 +192,33 @@ final class USBStillImageTransport: PTPTransport {
 
     func close() {
         interface.destroy()
+    }
+
+    /// The program holding the camera's connection for itself, as the registry names it
+    /// ("pid 123, Name"): the camera's interface, or the camera it belongs to.
+    private static func holder(of service: io_service_t) -> String? {
+        let options = IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)
+        guard let owner = IORegistryEntrySearchCFProperty(service, kIOServicePlane,
+                                                          "UsbExclusiveOwner" as CFString,
+                                                          kCFAllocatorDefault, options) as? String
+        else { return nil }
+        return programName(ofOwner: owner)
+    }
+
+    /// "Name" from the registry's "pid 123, Name"; nil when it names no program.
+    static func programName(ofOwner owner: String) -> String? {
+        let name = owner.split(separator: ",", maxSplits: 1).last
+            .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        return name.isEmpty || name.hasPrefix("pid ") ? nil : name
+    }
+
+    /// A camera another program holds: only one can have it at a time.
+    static func heldBy(_ program: String) -> TetherError {
+        // macOS's own camera service, which Image Capture and Photos read cameras through.
+        program == "ptpcamerad"
+            ? TetherError(.inUse, "macOS is using the camera. Quit Image Capture, Photos and other "
+                + "camera programs, then try again.")
+            : TetherError(.inUse, "\(program) is using the camera. Quit \(program), then try again.")
     }
 
     private static func problem(_ error: Error, opening: Bool) -> TetherError {

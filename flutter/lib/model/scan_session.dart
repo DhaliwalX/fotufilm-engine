@@ -114,6 +114,9 @@ class ScanSession extends ChangeNotifier {
   int _owed = 0;
   double? _best;
 
+  /// What the picture showing shows, as the camera names it, with its size.
+  String? _showing;
+
   void _set(VoidCallback change) {
     change();
     notifyListeners();
@@ -197,6 +200,7 @@ class ScanSession extends ChangeNotifier {
     final shown = frame.value;
     frame.value = null;
     _best = null;
+    _showing = null;
     // After this frame: the picture may be painted once more.
     if (shown != null) scheduleMicrotask(shown.image.dispose);
   }
@@ -253,7 +257,11 @@ class ScanSession extends ChangeNotifier {
         magnifications = (reply.json['magnifications'] as num?)?.toInt() ?? 0;
         movesFocusPoint = reply.json['focusPoint'] == true;
         magnification = 0;
-        point = (x: .5, y: .5);
+        // Where the camera's focus area is, which is where its magnifier looks.
+        point = switch (reply.json['point']) {
+          [final num x, final num y] => (x: x.toDouble().clamp(0.0, 1.0), y: y.toDouble().clamp(0.0, 1.0)),
+          _ => (x: .5, y: .5),
+        };
         position = 0;
         limit = 0;
       });
@@ -332,6 +340,13 @@ class ScanSession extends ChangeNotifier {
         return;
       }
       final sharpness = (reply.json['sharpness'] as num?)?.toDouble();
+      // Sharpness compares only between pictures of one view: magnified, moved or at another
+      // size, the sharpest is looked for afresh.
+      final view = '${reply.json['view']} ${image.width}x${image.height}';
+      if (view != _showing) {
+        _showing = view;
+        _best = null;
+      }
       if (sharpness != null && sharpness > (_best ?? 0)) _best = sharpness;
       final shown = frame.value;
       frame.value = ScanFrame(image, sharpness, _best);

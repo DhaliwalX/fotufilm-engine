@@ -3,7 +3,8 @@ import XCTest
 
 /// A check against the camera plugged into this computer, run only when asked for
 /// (`FOTUFILM_TETHER_LIVE=1 swift test --filter LiveCameraTests`): its live view for a second,
-/// and with `FOTUFILM_TETHER_LIVE_FOCUS=1` its lens a few steps out and back.
+/// with `FOTUFILM_TETHER_LIVE_ZOOM=1` each magnification, and with `FOTUFILM_TETHER_LIVE_FOCUS=1` its
+/// lens a few steps out and back (`FOTUFILM_TETHER_LIVE_STEPS`, 8 unless said).
 final class LiveCameraTests: XCTestCase {
     func testAttachedCameraShowsItsLiveView() throws {
         let environment = ProcessInfo.processInfo.environment
@@ -28,9 +29,30 @@ final class LiveCameraTests: XCTestCase {
         }
         print("\(sequence) pictures in 1.5 s, sharpness \(sharpness.min() ?? 0) to \(sharpness.max() ?? 0)")
         XCTAssertGreaterThan(sequence, 5)
+        /// The sharpness of the next few pictures, once the lens or the view has settled.
+        func reading() throws -> Double {
+            Thread.sleep(forTimeInterval: 0.3)
+            var values: [Double] = []
+            while values.count < 5 {
+                guard let frame = try camera.frame(after: sequence, timeout: 1) else { break }
+                sequence = frame.sequence
+                if let value = frame.sharpness { values.append(value) }
+            }
+            return values.sorted()[values.count / 2]
+        }
+        if let point = camera.focusPoint { print("focus area at \(point.x), \(point.y)") }
+        if environment["FOTUFILM_TETHER_LIVE_ZOOM"] == "1" {
+            for level in 0...camera.magnifications {
+                try camera.setMagnification(level)
+                print("magnification \(level): sharpness \(try reading())")
+            }
+            try camera.setMagnification(0)
+        }
         if environment["FOTUFILM_TETHER_LIVE_FOCUS"] == "1" {
-            print("towards infinity, limit:", try camera.focus(steps: 8))
-            print("and back, limit:", try camera.focus(steps: -8))
+            let steps = Int(environment["FOTUFILM_TETHER_LIVE_STEPS"] ?? "") ?? 8
+            print("at rest: sharpness \(try reading())")
+            print("towards infinity, limit:", try camera.focus(steps: steps), "sharpness \(try reading())")
+            print("and back, limit:", try camera.focus(steps: -steps), "sharpness \(try reading())")
         }
     }
 }

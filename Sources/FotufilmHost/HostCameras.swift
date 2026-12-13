@@ -9,6 +9,9 @@ struct HostCameraFrame {
     var height: Int
     /// How sharp the middle of the picture is; it peaks where the lens is focused.
     var sharpness: Double?
+    /// Names what the picture shows, the part of the frame and its size: sharpness compares only
+    /// between pictures of one view.
+    var view = ""
 }
 
 /// A camera connected for a scan session: its live view and its focus drive.
@@ -18,6 +21,9 @@ protocol HostCamera: AnyObject {
     var magnifications: Int { get }
     /// Whether the magnified area can be moved about the picture.
     var movesFocusPoint: Bool { get }
+    /// Where the camera's focus area was when it was connected, 0 to 1 across and down the
+    /// whole picture; nil when the camera does not say.
+    var focusPoint: (x: Double, y: Double)? { get }
     /// The newest picture once it is newer than `sequence`, waiting up to `timeout` seconds;
     /// nil when none came.
     func frame(after sequence: Int, timeout: TimeInterval) throws -> HostCameraFrame?
@@ -98,8 +104,11 @@ extension HostService {
                     throw HostEngine.Failure(description: "No camera was named.")
                 }
                 let camera = try cameras.connect(id)
-                return try answer(["name": camera.name, "magnifications": camera.magnifications,
-                                   "focusPoint": camera.movesFocusPoint])
+                var opened: [String: Any] = ["name": camera.name,
+                                             "magnifications": camera.magnifications,
+                                             "focusPoint": camera.movesFocusPoint]
+                if let point = camera.focusPoint { opened["point"] = [point.x, point.y] }
+                return try answer(opened)
             case "cameraFrame":
                 let after = parameters["after"] as? Int ?? 0
                 let wait = min(max(parameters["waitMs"] as? Double ?? 250, 0), 2000) / 1000
@@ -107,7 +116,7 @@ extension HostService {
                     return try answer(["sequence": after])
                 }
                 var body: [String: Any] = ["sequence": frame.sequence, "width": frame.width,
-                                           "height": frame.height]
+                                           "height": frame.height, "view": frame.view]
                 if let sharpness = frame.sharpness, sharpness.isFinite { body["sharpness"] = sharpness }
                 return try answer(body, images: ["jpeg": [UInt8](frame.jpeg)])
             case "cameraFocus":

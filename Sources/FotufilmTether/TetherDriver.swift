@@ -7,8 +7,18 @@ protocol TetherDriver: AnyObject {
     /// when it has none. Known once `start` has returned.
     var magnifications: Int { get }
 
-    /// Whether the magnified area can be moved (`setFocusPoint`).
+    /// Whether the magnified area can be moved (`setFocusPoint`). Known once `start` has
+    /// returned.
     var movesFocusPoint: Bool { get }
+
+    /// Where the camera's focus area is now, 0 to 1 across and down the whole picture; nil when
+    /// the camera does not say.
+    var focusPoint: (x: Double, y: Double)? { get }
+
+    /// Names what the newest picture shows, which part of the frame and at what size, so that
+    /// the sharpness of one view is not held against another's. Empty when the camera does not
+    /// say.
+    var view: String { get }
 
     /// Starts the live view.
     func start() throws

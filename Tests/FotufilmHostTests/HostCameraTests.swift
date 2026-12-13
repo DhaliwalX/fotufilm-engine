@@ -9,6 +9,7 @@ final class HostCameraTests: XCTestCase {
         let name: String
         let magnifications = 2
         let movesFocusPoint = true
+        let focusPoint: (x: Double, y: Double)? = (0.25, 0.75)
         var lens = 0
         var level = 0
         var point: (Double, Double)?
@@ -21,7 +22,7 @@ final class HostCameraTests: XCTestCase {
             if closed { throw HostEngine.Failure(description: "\(name) is no longer connected.") }
             guard self.sequence > sequence else { return nil }
             return HostCameraFrame(sequence: self.sequence, jpeg: Data([0xFF, 0xD8, 0xFF, 0xD9]),
-                                   width: 640, height: 424, sharpness: 12.5)
+                                   width: 640, height: 424, sharpness: 12.5, view: "whole")
         }
 
         func focus(steps: Int) throws -> Bool {
@@ -81,6 +82,7 @@ final class HostCameraTests: XCTestCase {
         XCTAssertEqual(opened["name"] as? String, "Nikon Z6_3")
         XCTAssertEqual(opened["magnifications"] as? Int, 2)
         XCTAssertEqual(opened["focusPoint"] as? Bool, true)
+        XCTAssertEqual(opened["point"] as? [Double], [0.25, 0.75])
     }
 
     func testFrameCarriesItsPictureOnceThereIsANewOne() throws {
@@ -93,6 +95,7 @@ final class HostCameraTests: XCTestCase {
         XCTAssertEqual(frame.json["sequence"] as? Int, 3)
         XCTAssertEqual(frame.json["width"] as? Int, 640)
         XCTAssertEqual(frame.json["sharpness"] as? Double, 12.5)
+        XCTAssertEqual(frame.json["view"] as? String, "whole")
         let range = try XCTUnwrap((frame.json["payloads"] as? [String: [Int]])?["jpeg"])
         XCTAssertEqual(Array(frame.payload[range[0]..<(range[0] + range[1])]), [0xFF, 0xD8, 0xFF, 0xD9])
     }

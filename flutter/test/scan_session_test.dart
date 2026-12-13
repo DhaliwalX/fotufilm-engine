@@ -39,6 +39,12 @@ class _Engine implements EngineConnection, CameraCalls {
   /// Pictures asked for on the lane the focus drives use, where each would wait for the other.
   int offLane = 0;
 
+  /// What the camera's pictures show: it changes as the camera magnifies or moves its view.
+  String showing = 'whole';
+
+  /// Where the camera's focus area is when it is connected.
+  List<double>? point;
+
   int _sequence = 0;
   Completer<double?>? _picture;
 
@@ -68,8 +74,12 @@ class _Engine implements EngineConnection, CameraCalls {
       case 'cameraOpen':
         if (openProblem != null) throw FotufilmException(openProblem!);
         final name = cameras.firstWhere((c) => c['id'] == params['id'])['name'];
-        return EngineReply(
-            <String, dynamic>{'name': name, 'magnifications': 2, 'focusPoint': true}, null);
+        return EngineReply(<String, dynamic>{
+          'name': name,
+          'magnifications': 2,
+          'focusPoint': true,
+          'point': ?point,
+        }, null);
       case 'cameraFrame':
         if (!view) offLane++;
         if (viewProblem != null) throw FotufilmException(viewProblem!);
@@ -79,6 +89,7 @@ class _Engine implements EngineConnection, CameraCalls {
           'width': 4,
           'height': 3,
           'sharpness': ?sharpness,
+          'view': showing,
           'payloads': {
             'jpeg': [0, 2]
           }
@@ -205,6 +216,31 @@ void main() {
       engine.show(2);
       await settle();
       expect((scan.frame.value!.sharpness, scan.frame.value!.best), (2, 2));
+      await scan.close();
+    });
+
+    test('looks for the sharpest afresh when the camera shows another view', () async {
+      final scan = await live();
+      engine.show(8);
+      await settle();
+      // A picture the camera sent before it magnified is still of the old view.
+      engine.show(7);
+      await settle();
+      expect(scan.frame.value!.best, 8);
+
+      engine.showing = 'magnified';
+      engine.show(2);
+      await settle();
+      expect((scan.frame.value!.sharpness, scan.frame.value!.best), (2, 2));
+      await scan.close();
+    });
+
+    test('starts its mark where the camera\'s focus area is', () async {
+      final scan = session();
+      engine.point = [0.543, 0.5];
+      scan.begin('/rolls');
+      await settle();
+      expect(scan.point, (x: 0.543, y: 0.5));
       await scan.close();
     });
 

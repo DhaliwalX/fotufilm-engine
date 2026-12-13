@@ -20,7 +20,7 @@ extension TetherCamera: HostCamera {
         let frame: TetherFrame? = try self.frame(after: sequence, timeout: timeout)
         return frame.map {
             HostCameraFrame(sequence: $0.sequence, jpeg: $0.jpeg, width: $0.width, height: $0.height,
-                            sharpness: $0.sharpness)
+                            sharpness: $0.sharpness, view: $0.view)
         }
     }
 }
