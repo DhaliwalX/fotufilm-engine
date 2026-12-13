@@ -44,9 +44,12 @@ export function createDeveloperConnection({
     console.warn(
       "GPU preparation stalled; restarting the image engine on the CPU.",
     );
-    connect(false);
+    connect(
+      false,
+      `the GPU did not get ready within ${Math.round(warmupTimeoutMs / 1000)} s`,
+    );
   }
-  function connect(preferGpu) {
+  function connect(preferGpu, cpuReason = initialization.cpuReason) {
     worker?.terminate();
     const current = new Worker(
       new URL("./developer-worker.js", import.meta.url),
@@ -90,7 +93,7 @@ export function createDeveloperConnection({
       }
       connection.onmessage?.({ data, reply });
     };
-    reply({ ...initialization, pack, preferGpu });
+    reply({ ...initialization, pack, preferGpu, cpuReason });
   }
   return connection;
 }

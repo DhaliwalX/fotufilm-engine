@@ -1,6 +1,7 @@
 import {
   createCpuDeveloper,
   developNormalReference,
+  gpuShortfall,
   normalPack,
 } from "./engine.js";
 
@@ -23,19 +24,24 @@ const readyFamilies = new Set(),
 // WASM heap and can continue while the GPU awaits asynchronous compilation.
 async function warm() {
   warming = true;
+  let reason = null;
   try {
     gpu = await prepareFilmGpu(
       (state) => self.postMessage({ kind: "warmup-progress", ...state }),
       readyFamilies,
     );
   } catch (error) {
-    console.warn("GPU warm-up failed; continuing on the CPU:", error);
+    reason = error?.gpuFallback ?? `the GPU warm-up failed (${error?.message ?? error})`;
+    if (!error?.gpuFallback) console.warn("GPU warm-up failed; continuing on the CPU:", error);
   } finally {
     preferGpu = !!gpu;
     warming = false;
-    self.postMessage({ kind: "gpu-ready", available: !!gpu });
+    // The page says which: the GPU took over, or why not.
+    self.postMessage({ kind: "gpu-ready", available: !!gpu, reason });
   }
 }
+// The packs the page has been told develop on the CPU although the GPU is ready.
+const toldCpu = new WeakSet();
 async function cpuFor(next) {
   if (cpu && !!cpu.pack?.transport !== !!next.transport) {
     cpu.dispose?.();
@@ -77,7 +83,12 @@ self.onmessage = async ({ data }) => {
       await cpuFor(pack);
       self.postMessage({ kind: "ready", backend: cpu.backend });
       if (preferGpu) void warm();
-      else self.postMessage({ kind: "gpu-ready", available: false });
+      else
+        self.postMessage({
+          kind: "gpu-ready",
+          available: false,
+          reason: data.cpuReason ?? "the GPU was not asked for",
+        });
     } else if (data.kind === "develop") {
       cancelled = false;
       if (data.packChanged) pack = data.pack || normalPack();
@@ -103,6 +114,12 @@ self.onmessage = async ({ data }) => {
         developer.usePack(pack);
       } else {
         developer = await cpuFor(pack);
+        // The GPU is ready but cannot develop this film: say so once, and why.
+        const reason = gpu && !warming ? gpuShortfall(pack) : null;
+        if (reason && !toldCpu.has(pack)) {
+          toldCpu.add(pack);
+          self.postMessage({ kind: "gpu-skipped", stock: pack.stockId ?? null, reason });
+        }
       }
       let result;
       try {

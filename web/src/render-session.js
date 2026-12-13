@@ -277,6 +277,8 @@ export class RenderSession {
       stagesUrl = choice.stages ? assetUrl(`packs/${choice.stages}`) : null
       if (choice.meter) pack = { ...pack, screenMeter: choice.meter }
     }
+    // The stock it is, for what the developer says of it (a film it develops on the CPU).
+    pack = { ...pack, stockId: id }
     const entry = { pack, stages: null, stagesUrl, stock: stockMetadata }
     this.packs.set(key, entry)
     if (this.packs.size > 4) this.packs.delete(this.packs.keys().next().value)

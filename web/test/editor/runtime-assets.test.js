@@ -1,6 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { runtimeAssetUrl, relatedAssetUrl, createRuntimeLoader, supportsWebgpuRuntime } from '../../src/runtime-assets.js'
+import {
+  runtimeAssetUrl,
+  relatedAssetUrl,
+  createRuntimeLoader,
+  supportsWebgpuRuntime,
+  webgpuAdapterShortfall,
+  webgpuRuntimeShortfall,
+} from '../../src/runtime-assets.js'
 
 test('runtime files and relative worker assets keep the same release revision', () => {
   const module = runtimeAssetUrl('fotufilm.mjs', '/demo/', 'https://fotufilm.com/demo/', 'new-build')
@@ -37,4 +44,32 @@ test('WebGPU requires JSPI as well as an adapter API', () => {
   assert.equal(supportsWebgpuRuntime({}, { Suspending() {} }), false)
   assert.equal(supportsWebgpuRuntime(null, { Suspending() {}, promising() {} }), false)
   assert.equal(supportsWebgpuRuntime({}, { Suspending() {}, promising() {} }), true)
+})
+
+test('the WebGPU runtime shortfall names what is missing, and nothing when nothing is', () => {
+  const jspi = { Suspending() {}, promising() {} }
+  const noGpu = webgpuRuntimeShortfall(null, jspi)
+  const noJspi = webgpuRuntimeShortfall({}, { Suspending() {} })
+  assert.ok(noGpu && noJspi)
+  assert.notEqual(noGpu, noJspi)
+  assert.equal(webgpuRuntimeShortfall({}, jspi), null)
+})
+
+test('a software adapter is refused, and a failed adapter request is asked again', async () => {
+  const adapter = info => ({ requestAdapter: async () => ({ info }) })
+  assert.equal(await webgpuAdapterShortfall(adapter({ isFallbackAdapter: false })), null)
+  assert.ok(await webgpuAdapterShortfall(adapter({ isFallbackAdapter: true })))
+  assert.ok(await webgpuAdapterShortfall({ requestAdapter: async () => null }))
+
+  let requests = 0
+  const flaky = {
+    async requestAdapter() {
+      if (++requests === 1) throw new Error('device lost')
+      return { info: {} }
+    },
+  }
+  assert.ok(await webgpuAdapterShortfall(flaky))
+  assert.equal(await webgpuAdapterShortfall(flaky), null)
+  assert.equal(await webgpuAdapterShortfall(flaky), null)
+  assert.equal(requests, 2)
 })
