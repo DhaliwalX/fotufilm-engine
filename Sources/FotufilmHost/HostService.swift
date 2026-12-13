@@ -524,7 +524,7 @@ public final class HostService {
         // developed frame, and the range it is delivered in.
         let sceneKey = "\(request.handle ?? 0)|\(ObjectIdentifier(image).hashValue)|\(image.frameKey)|\(maxEdge ?? 0)|\(request.cropMode == true)|\(geometry)"
         var keyed = body
-        for name in ["viewport", "maxEdge", "handle", "haveOriginal", "present", "renderEngine"] {
+        for name in ["viewport", "maxEdge", "handle", "haveOriginal", "present", "renderEngine", "original"] {
             keyed[name] = nil
         }
         let developKey = sceneKey + "|" + activeEngine.rawValue + "|" + String(decoding: (try? JSONSerialization.data(
@@ -549,13 +549,13 @@ public final class HostService {
         // framed, in standard range — develops from the decoder's codes in one pass, as the Mac
         // app plays a movie. Its original is those codes, kept only while the page may show it:
         // like the Mac app, a movie played without the comparison leaves its original alone.
-        var withoutOriginal = false
+        let showsOriginal = body["original"] as? Bool != false
+        var withoutOriginal = !showsOriginal
         if developedByEngine[activeEngine]?.key != developKey, image.pace.realtime, presentation != nil, ceiling == nil,
            plan == nil, body["stage"] as? Int == nil, !hasSelection(body),
            request.cropMode != true, geometry.isIdentity, sizes.frame == sizes.output,
            let codes = image.video?.displayCodes(width: width, height: height) {
             let developStart = DispatchTime.now().uptimeNanoseconds
-            let showsOriginal = body["original"] as? Bool != false
             let kept = originals.contains(where: { $0.key == frameKey })
             if let frame = try engine.developDisplay8(
                 codes, width: width, height: height, contentHeadroom: image.contentHeadroom,
@@ -666,7 +666,7 @@ public final class HostService {
             if let subjects = subjectCount(body, cropMode: request.cropMode == true) {
                 presented["subjects"] = subjects
             }
-            return try present(developedFrame, original: withoutOriginal ? nil : originals.last!,
+            return try present(developedFrame, original: withoutOriginal ? nil : originals.last,
                                region: region,
                                to: presentation.presenter, request: presentation.request,
                                body: presented, headroom: ceiling, motion: image.pace.realtime)
@@ -691,12 +691,13 @@ public final class HostService {
         if let measure = prepared.negativeMeasure { answerBody["negativeMeasure"] = measure }
         // The undeveloped picture changes only with the photograph, geometry and region: the
         // page names the one it holds and it crosses again only when it differs.
-        let originalFrame = originals.last!
-        let originalKey = "\(originalFrame.key)|\(region)"
-        answerBody["originalKey"] = originalKey
         var images = ["preview": png((developedFrame.key, developedFrame.width,
                                      developedFrame.height, developedFrame.pixels))]
-        if body["haveOriginal"] as? String != originalKey { images["original"] = png(originalFrame) }
+        if !withoutOriginal, let originalFrame = originals.last {
+            let originalKey = "\(originalFrame.key)|\(region)"
+            answerBody["originalKey"] = originalKey
+            if body["haveOriginal"] as? String != originalKey { images["original"] = png(originalFrame) }
+        }
         return try answer(answerBody, images: images)
     }
 

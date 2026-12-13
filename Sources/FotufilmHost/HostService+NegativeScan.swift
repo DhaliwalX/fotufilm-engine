@@ -240,7 +240,7 @@ extension HostService {
     func importNegative(_ url: URL, proxyEdge: Int? = nil) throws -> Answer {
         var image: HostImage
         if let scans = HostPlatform.current.scans {
-            image = try scans.decodeScan(url)
+            image = try scans.decodeScan(url, maxEdge: proxyEdge.map { max(64, $0) })
         } else {
             image = try HostImage.open(url)
         }
