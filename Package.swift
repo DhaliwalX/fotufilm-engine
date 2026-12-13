@@ -233,5 +233,9 @@ let package = Package(
             name: "FotufilmTetherTests",
             dependencies: ["FotufilmTether"]
         ),
+        .testTarget(
+            name: "FotufilmImagingTests",
+            dependencies: ["FotufilmImaging"]
+        ),
     ] + vogelTargetList + benchmarkTargets
 )
