@@ -12,7 +12,9 @@
 //   {"scanPoint": [0.25, 0.5]}         centres the magnifier on a point of the picture
 //   {"scanMark": true}                 counts the lens's steps from here
 //   {"scanCapture": true}              takes a picture, saves it and waits for its positive
-//   {"scanView": 0}                    shows a captured frame large (null the live view again)
+//   {"scanEdit": 0}                    opens a captured frame in the editor; the session waits
+//   {"scanBack": true}                 comes back to the session from the editor
+//   {"scanStrip": 220}                 makes the strip of captured frames this tall (null resets)
 import '../model/editor.dart';
 import '../model/scan_session.dart';
 
@@ -78,10 +80,14 @@ Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
   }
-  if (c.containsKey('scanView')) {
-    final at = c['scanView'];
-    scan.view(at is int && at >= 0 && at < scan.captures.length ? scan.captures[at] : null);
+  if (c['scanEdit'] case final int at when at >= 0 && at < scan.captures.length) {
+    await scan.edit(scan.captures[at]);
   }
+  if (c['scanBack'] == true) {
+    scan.resume();
+    await settle();
+  }
+  if (c.containsKey('scanStrip')) scan.setStripHeight((c['scanStrip'] as num?)?.toDouble());
   if (c.keys.any((key) => key.startsWith('scan'))) {
     final frame = scan.frame.value;
     log('scan available ${scan.available} open ${scan.open} folder ${scan.folder} '
@@ -95,6 +101,6 @@ Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function
         'captures ${[
       for (final capture in scan.captures)
         '${capture.name} ${capture.developing ? 'developing' : capture.positive == null ? 'no positive: ${capture.problem}' : '${capture.positive!.width}x${capture.positive!.height}'}'
-    ]} viewing ${scan.viewing?.name}');
+    ]} editing ${scan.editing} strip ${scan.stripHeight.round()}');
   }
 }

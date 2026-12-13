@@ -564,7 +564,7 @@ void main() {
       expect((render['edit'] as Map)['negative'], isNotNull, reason: 'it is read as a negative');
       expect(engine.askedFor('release').single['handle'], 7, reason: 'the engine lets the read go');
       expect(scan.camera, ScanCamera.live);
-      expect(scan.viewing, isNull, reason: 'the live view stays until the frame is asked for');
+      expect(scan.editing, isFalse, reason: 'the session stays on its live view');
       await scan.close();
     });
 
@@ -647,27 +647,81 @@ void main() {
       await tester.pump();
     });
 
-    test('is shown large on request, and the frames are gone through in order', () async {
+    test('opens in the editor with its roll, and the session waits to be come back to', () async {
       final scan = await live();
       await scan.capture();
       engine.shot = ['DSC_0043.NEF'];
       await scan.capture();
       await settle();
       expect([for (final frame in scan.captures) frame.name], ['DSC_0042.NEF', 'DSC_0043.NEF']);
+      engine.show(4);
+      await settle();
+      final shown = scan.frame.value;
+      expect(shown, isNotNull);
+      engine.asked.clear();
 
-      scan.view(scan.captures.last);
-      expect(scan.viewing!.name, 'DSC_0043.NEF');
-      scan.browse(-1);
-      expect(scan.viewing!.name, 'DSC_0042.NEF');
-      scan.browse(-1);
-      expect(scan.viewing!.name, 'DSC_0042.NEF', reason: 'the first frame has none before it');
-      scan.browse(5);
-      expect(scan.viewing!.name, 'DSC_0043.NEF');
+      await scan.edit(scan.captures.first);
+      await settle();
+      expect((scan.open, scan.editing, editor.library.open), (true, true, false),
+          reason: 'leaving the library for a frame does not end the session');
+      // The frame opens as any negative does, whole, and its roll waits in the editor's strip.
+      final opened = engine.askedFor('importPath').single;
+      expect((opened['path'], opened['negative'], opened['proxyEdge']),
+          ('/rolls/DSC_0042.NEF', true, null));
+      expect([for (final item in editor.strip.items) item.path],
+          ['/rolls/DSC_0042.NEF', '/rolls/DSC_0043.NEF']);
+      expect(engine.count('cameraClose'), 0, reason: 'the camera stays connected');
 
-      // The next capture is taken on the live view.
+      // The live view rests, and so do the lens and the shutter.
+      engine.show(9);
+      await settle();
+      expect(identical(scan.frame.value, shown), isTrue);
+      final asked = engine.calls.length;
+      scan.nudge(1);
+      await scan.magnify(1);
+      await scan.capture();
+      await scan.edit(scan.captures.last);
+      expect(engine.calls.length, asked);
+
+      scan.resume();
+      await settle();
+      expect((scan.open, scan.editing, editor.library.open), (true, false, true));
+      expect(scan.captures, hasLength(2), reason: 'the frames are as they were left');
+      engine.show(7);
+      await settle();
+      expect(identical(scan.frame.value, shown), isFalse, reason: 'the live view is awake');
+      expect(scan.frame.value!.sharpness, 7);
       engine.shot = ['DSC_0044.NEF'];
       await scan.capture();
-      expect((scan.viewing, scan.captures.length), (null, 3));
+      expect(scan.captures, hasLength(3));
+      await scan.close();
+      expect(engine.count('cameraClose'), 1);
+    });
+
+    test('left for the editor still ends when it is told to', () async {
+      final scan = await live();
+      await scan.capture();
+      await settle();
+      await scan.edit(scan.captures.single);
+      await settle();
+      await scan.close();
+      expect((scan.open, scan.editing), (false, false));
+      expect(engine.count('cameraClose'), 1);
+      scan.resume();
+      expect(scan.open, isFalse, reason: 'there is nothing to come back to');
+    });
+
+    test('keeps the height its strip was dragged to', () async {
+      final scan = await live();
+      expect(scan.stripHeight, ScanSession.stripHeightAtFirst);
+      scan.setStripHeight(240, keep: false);
+      expect((scan.stripHeightDragged, scan.stripHeight), (240, ScanSession.stripHeightAtFirst));
+      scan.setStripHeight(240);
+      expect((scan.stripHeightDragged, scan.stripHeight), (null, 240));
+      scan.setStripHeight(10);
+      expect(scan.stripHeight, ScanSession.stripHeightLeast);
+      scan.setStripHeight(null);
+      expect(scan.stripHeight, ScanSession.stripHeightAtFirst);
       await scan.close();
     });
 
@@ -716,7 +770,7 @@ void main() {
       await settle();
       final frame = scan.captures.single;
       await scan.close();
-      expect((scan.captures.length, scan.viewing, scan.canCapture), (0, null, false));
+      expect((scan.captures.length, scan.editing, scan.canCapture), (0, false, false));
       engine.developGate!.complete();
       await settle();
       expect(frame.positive, isNull, reason: 'a positive nothing shows is not kept');
@@ -942,7 +996,7 @@ void main() {
       expect(find.text('Done'), findsNothing);
     });
 
-    testWidgets('Capture saves the frame and shows its positive, small and then large',
+    testWidgets('Capture saves the frame, and its positive joins the strip along the bottom',
         (tester) async {
       await window(tester);
       final scan = session();
@@ -950,9 +1004,9 @@ void main() {
       engine.cameras = [];
       scan.begin('/rolls');
       await tester.pump();
-      RenderBox box(Finder finder) => tester.renderObject<RenderBox>(finder);
       bool pressable(Finder finder) =>
           tester.widget<PillButton>(finder).onPressed != null;
+      Finder frame(String name) => find.byKey(ValueKey('strip frame /rolls/$name'));
       expect(pressable(find.byKey(captureButtonKey)), isFalse, reason: 'no camera, no capture');
       await tester.sendKeyEvent(LogicalKeyboardKey.space);
       await tester.pump();
@@ -967,7 +1021,8 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(pressable(find.byKey(captureButtonKey)), isTrue);
-      expect(find.byKey(capturedFrameKey), findsNothing);
+      expect(find.byKey(frameStripKey), findsNothing, reason: 'no frames, no strip');
+      final liveAlone = tester.getRect(find.byType(RawImage)).height;
 
       // The button, while the camera works.
       engine.captureGate = Completer<void>();
@@ -980,14 +1035,22 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(find.text('Capture'), findsOneWidget);
-      expect(find.text('DSC_0042.NEF'), findsOneWidget);
       expect(find.text('Developing the positive…'), findsOneWidget);
+      expect(frame('DSC_0042.NEF'), findsOneWidget);
       engine.developGate!.complete();
       engine.developGate = null;
       await tester.pump();
       await tester.pump();
       expect(find.text('1 frame captured'), findsOneWidget);
-      expect(box(find.byKey(capturedFrameKey)).size.aspectRatio, closeTo(6 / 4, .01));
+
+      // The strip is along the bottom, the window wide, and the live view gives it room.
+      final strip = tester.getRect(find.byKey(frameStripKey));
+      expect((strip.left, strip.right, strip.bottom), (0, 1200, 800));
+      expect(strip.height, ScanSession.stripHeightAtFirst);
+      expect(tester.getRect(find.byType(RawImage).first).height, lessThan(liveAlone));
+      final positive = tester.getRect(
+          find.descendant(of: frame('DSC_0042.NEF'), matching: find.byType(RawImage)));
+      expect(positive.width / positive.height, closeTo(6 / 4, .05));
 
       // Space captures too, once for a key held down.
       engine.shot = ['DSC_0043.NEF'];
@@ -996,53 +1059,119 @@ void main() {
       await tester.sendKeyUpEvent(LogicalKeyboardKey.space);
       await tester.pump();
       await tester.pump();
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
       expect(engine.count('cameraCapture'), 2);
       expect(find.text('2 frames captured'), findsOneWidget);
-      expect(find.text('DSC_0043.NEF'), findsOneWidget);
+      expect(tester.getRect(frame('DSC_0043.NEF')).left,
+          greaterThan(tester.getRect(frame('DSC_0042.NEF')).right),
+          reason: 'the newest frame is at the right');
 
-      // The newest frame large, in place of the live view; the arrows go through the frames
-      // and leave the lens alone.
-      final drives = engine.count('cameraFocus');
-      await tester.tap(find.byKey(capturedFrameKey));
+      // Dragging the strip's edge up makes the frames larger; the height is kept, and a
+      // double click puts it back.
+      final small = tester.getRect(frame('DSC_0042.NEF')).height;
+      await tester.drag(find.byKey(frameStripEdgeKey), const Offset(0, -100));
       await tester.pump();
-      expect(find.text('DSC_0043.NEF · 2 of 2'), findsOneWidget);
-      expect(find.byKey(liveViewButtonKey), findsOneWidget);
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      expect(tester.getRect(find.byKey(frameStripKey)).height,
+          closeTo(ScanSession.stripHeightAtFirst + 100, 20));
+      expect(scan.stripHeightDragged, isNull);
+      expect(scan.stripHeight, tester.getRect(find.byKey(frameStripKey)).height);
+      expect(tester.getRect(frame('DSC_0042.NEF')).height, greaterThan(small + 60));
+      // It does not take the window from the live view.
+      await tester.drag(find.byKey(frameStripEdgeKey), const Offset(0, -700));
       await tester.pump();
-      expect(find.text('DSC_0042.NEF · 1 of 2'), findsOneWidget);
-      expect(engine.count('cameraFocus'), drives);
-      expect(find.text('Nikon Z6III'), findsOneWidget, reason: 'the camera stays connected');
+      expect(tester.getRect(find.byKey(frameStripKey)).height, lessThanOrEqualTo(800 * .45));
+      // Nor does it shut.
+      await tester.drag(find.byKey(frameStripEdgeKey), const Offset(0, 700));
+      await tester.pump();
+      expect(tester.getRect(find.byKey(frameStripKey)).height, ScanSession.stripHeightLeast);
+      expect(find.text('DSC_0042.NEF'), findsNothing, reason: 'a short strip is all picture');
+      scan.setStripHeight(null);
+      await tester.pump();
 
-      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-      await tester.pump();
-      expect(find.byKey(liveViewButtonKey), findsNothing);
-      await tester.tap(find.byKey(capturedFrameKey));
-      await tester.pump();
-      await tester.tap(find.byKey(liveViewButtonKey));
-      await tester.pump();
-      expect(scan.viewing, isNull);
-      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
-      await tester.pump();
-      expect(engine.count('cameraFocus'), drives + 1, reason: 'the arrows are the lens\'s again');
-
-      // A frame without a positive says so, in the panel and large.
+      // A frame without a positive says so, and is in the strip all the same.
       engine.developProblem = 'This file is not a picture the engine reads.';
       engine.shot = ['DSC_0044.NEF'];
       await tester.tap(find.byKey(captureButtonKey));
       await tester.pump();
       await tester.pump();
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('Saved. This file is not a picture the engine reads.'), findsOneWidget);
-      await tester.tap(find.byKey(capturedFrameKey));
-      await tester.pump();
-      expect(find.text('No positive for this frame'), findsOneWidget);
-      expect(find.textContaining('The file is saved in the folder.'), findsOneWidget);
+      expect(frame('DSC_0044.NEF'), findsOneWidget);
 
       expect(tester.takeException(), isNull);
       await tester.tap(find.text('Done'));
       await tester.pump();
       expect(scan.open, isFalse);
+    });
+
+    testWidgets('a click on a frame of the strip opens it in the editor, and Back to Scanning '
+        'returns', (tester) async {
+      await window(tester);
+      final scan = session();
+      void none() {}
+      final commands = EditorCommands(
+        editor,
+        CommandActions(
+            open: none,
+            export: none,
+            copySettings: none,
+            savePreset: none,
+            managePresets: none,
+            importLooks: none),
+      );
+      await tester.pumpWidget(host(ListenableBuilder(
+        listenable: Listenable.merge([editor, editor.library, scan]),
+        builder: (_, _) => Column(children: [
+          EditorToolbar(commands: commands),
+          Expanded(child: ScanSessionView(editor: editor)),
+        ]),
+      )));
+      scan.begin('/rolls');
+      await tester.pump();
+      await tester.pump();
+      engine.show(4);
+      await tester.pump();
+      await tester.pump();
+      await tester.tap(find.byKey(captureButtonKey));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byKey(backToScanningKey), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('strip frame /rolls/DSC_0042.NEF')));
+      await tester.pump();
+      await tester.pump();
+      expect((scan.open, scan.editing, editor.library.open), (true, true, false));
+      expect(find.text('Done'), findsNothing, reason: 'the session is out of sight');
+      expect(find.text('Back to Scanning'), findsOneWidget);
+      expect(find.byKey(scanButtonKey), findsNothing);
+
+      // From the library too, should the person go there instead.
+      editor.library.setOpen(true);
+      await tester.pump();
+      expect((scan.open, scan.editing), (true, true));
+      expect(find.text('Done'), findsNothing);
+      expect(find.text('Back to Scanning'), findsOneWidget);
+      editor.library.setOpen(false);
+      await tester.pump();
+
+      await tester.tap(find.byKey(backToScanningKey));
+      await tester.pump();
+      expect((scan.open, scan.editing, editor.library.open), (true, false, true));
+      expect(find.text('Done'), findsOneWidget);
+      expect(find.text('Back to Scanning'), findsNothing);
+      expect(find.byKey(const ValueKey('strip frame /rolls/DSC_0042.NEF')), findsOneWidget);
+      // The keys are the session's again.
+      engine.show(5);
+      await tester.pump();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pump();
+      expect(engine.calls.last, 'cameraFocus(1)');
+
+      expect(tester.takeException(), isNull);
+      await scan.close();
+      await tester.pump();
     });
 
     testWidgets('a camera that takes no pictures from a computer says so', (tester) async {

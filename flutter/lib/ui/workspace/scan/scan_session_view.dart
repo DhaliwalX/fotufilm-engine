@@ -1,7 +1,8 @@
 // The scan session over the library: the folder the rolls go into and the camera across the top,
 // the camera's live view, and beside it the sharpness meter, the magnifier and the focus steps.
 // The arrow keys step the focus while it is shown, and Space captures the frame, which is saved
-// into the folder and shown as a positive.
+// into the folder and joins the strip along the bottom as a positive. A click on a frame of the
+// strip opens it in the editor, where Back to Scanning comes back here.
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -41,18 +42,18 @@ class _ScanSessionViewState extends State<ScanSessionView> {
 
   void _changed() {
     setState(() {});
-    // Shown, the session takes the keyboard.
-    if (scan.open && !_wasOpen) {
+    // Shown, the session takes the keyboard: as it opens, and as it is come back to.
+    final shown = scan.open && !scan.editing;
+    if (shown && !_wasOpen) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && scan.open) _keys.requestFocus();
+        if (mounted && scan.open && !scan.editing) _keys.requestFocus();
       });
     }
-    _wasOpen = scan.open;
+    _wasOpen = shown;
   }
 
   /// Left and Right step the focus nearer and farther, five steps with Shift; minus and plus
-  /// change the magnification; Space captures. With a captured frame showing, Left and Right
-  /// go through the captured frames and Escape goes back to the live view.
+  /// change the magnification; Space captures.
   KeyEventResult _key(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     final keys = HardwareKeyboard.instance;
@@ -63,19 +64,6 @@ class _ScanSessionViewState extends State<ScanSessionView> {
     if (event.logicalKey == LogicalKeyboardKey.space) {
       // One press, one frame: a key held down does not fill the folder.
       if (event is KeyDownEvent) scan.capture();
-      return KeyEventResult.handled;
-    }
-    if (scan.viewing != null) {
-      switch (event.logicalKey) {
-        case LogicalKeyboardKey.arrowLeft:
-          scan.browse(-1);
-        case LogicalKeyboardKey.arrowRight:
-          scan.browse(1);
-        case LogicalKeyboardKey.escape:
-          scan.view(null);
-        default:
-          return KeyEventResult.ignored;
-      }
       return KeyEventResult.handled;
     }
     switch (event.logicalKey) {
@@ -95,7 +83,8 @@ class _ScanSessionViewState extends State<ScanSessionView> {
 
   @override
   Widget build(BuildContext context) {
-    if (!scan.open) return const SizedBox.shrink();
+    // Left for the editor, the session waits out of sight.
+    if (!scan.open || scan.editing) return const SizedBox.shrink();
     final palette = Palette.of(context);
     return Focus(
       focusNode: _keys,
@@ -120,6 +109,7 @@ class _ScanSessionViewState extends State<ScanSessionView> {
                   ],
                 ),
               ),
+              if (scan.captures.isNotEmpty) _FrameStrip(scan: scan),
             ],
           ),
         ),
@@ -216,12 +206,7 @@ class _LiveView extends StatelessWidget {
     final palette = Palette.of(context);
     return ColoredBox(
       color: palette.canvas,
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: scan.viewing != null
-            ? _Captured(scan: scan, capture: scan.viewing!)
-            : _camera(context),
-      ),
+      child: Padding(padding: const EdgeInsets.all(16), child: _camera(context)),
     );
   }
 
@@ -272,76 +257,233 @@ class _LiveView extends StatelessWidget {
   };
 }
 
-/// A captured frame in place of the live view: its positive, its name and place among the
-/// frames captured, and the way back.
-class _Captured extends StatelessWidget {
-  const _Captured({required this.scan, required this.capture});
+/// The frames captured in this session along the bottom, each as its positive, the newest at
+/// the right and in view. A click opens a frame in the editor. The strip's top edge drags to make
+/// the frames larger or smaller; a double click puts it back.
+class _FrameStrip extends StatefulWidget {
+  const _FrameStrip({required this.scan});
   final ScanSession scan;
-  final ScanCapture capture;
+
+  @override
+  State<_FrameStrip> createState() => _FrameStripState();
+}
+
+class _FrameStripState extends State<_FrameStrip> {
+  final _scroll = ScrollController();
+  int _shown = 0;
+  bool _overEdge = false;
+  double _dragged = 0;
+
+  ScanSession get scan => widget.scan;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  /// A frame that has just come is brought into view.
+  void _follow() {
+    if (scan.captures.length == _shown) return;
+    final came = scan.captures.length > _shown;
+    _shown = scan.captures.length;
+    if (!came) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      _scroll.animateTo(
+        _scroll.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOut,
+      );
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
+    _follow();
     final palette = Palette.of(context);
-    final at = scan.captures.indexOf(capture);
-    final positive = capture.positive;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Row(
-          children: [
-            PillButton('Live View', key: liveViewButtonKey, onPressed: () => scan.view(null)),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                '${capture.name} · ${at + 1} of ${scan.captures.length}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: editorText(context, color: palette.muted),
-              ),
-            ),
-            QuietButton(
-              icon: 'chevronLeft',
-              tooltip: 'The frame before (←)',
-              onPressed: at > 0 ? () => scan.browse(-1) : null,
-            ),
-            // The frame after: the same arrow, turned.
-            Transform.flip(
-              flipX: true,
-              child: QuietButton(
-                icon: 'chevronLeft',
-                tooltip: 'The frame after (→)',
-                onPressed: at < scan.captures.length - 1 ? () => scan.browse(1) : null,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 12),
-        Expanded(
-          child: positive != null
-              ? RawImage(image: positive, fit: BoxFit.contain, filterQuality: FilterQuality.medium)
-              : capture.developing
-              ? const _Notice(title: 'Developing the positive…')
-              : _Notice(
-                  title: 'No positive for this frame',
-                  detail:
-                      '${capture.problem ?? 'It could not be developed.'} '
-                      'The file is saved in the folder.',
+    // The strip leaves the live view the better half of the window.
+    final most = MediaQuery.sizeOf(context).height * .45;
+    final height = (scan.stripHeightDragged ?? scan.stripHeight).clamp(
+      ScanSession.stripHeightLeast,
+      most < ScanSession.stripHeightLeast ? ScanSession.stripHeightLeast : most,
+    );
+    return SizedBox(
+      key: frameStripKey,
+      height: height,
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Container(height: 1, color: palette.border),
+                Expanded(
+                  child: ColoredBox(
+                    color: palette.panel,
+                    child: ListView.separated(
+                      controller: _scroll,
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+                      itemCount: scan.captures.length,
+                      separatorBuilder: (_, _) => const SizedBox(width: 10),
+                      itemBuilder: (context, index) => _StripFrame(
+                        scan: scan,
+                        capture: scan.captures[index],
+                        // What the strip's edge, padding and the name leave the picture; a
+                        // short strip is all picture.
+                        height: height - 19 - (height >= 104 ? _StripFrame.nameHeight : 0),
+                        named: height >= 104,
+                      ),
+                    ),
+                  ),
                 ),
-        ),
-      ],
+              ],
+            ),
+          ),
+          // The edge that resizes the strip, with the accent line while the pointer is on it.
+          Positioned(
+            left: 0,
+            right: 0,
+            top: 0,
+            height: Metrics.resizerHit,
+            child: MouseRegion(
+              cursor: SystemMouseCursors.resizeUpDown,
+              onEnter: (_) => setState(() => _overEdge = true),
+              onExit: (_) => setState(() => _overEdge = false),
+              child: GestureDetector(
+                key: frameStripEdgeKey,
+                behavior: HitTestBehavior.opaque,
+                onVerticalDragStart: (_) => _dragged = height,
+                onVerticalDragUpdate: (drag) {
+                  _dragged -= drag.delta.dy;
+                  scan.setStripHeight(
+                    _dragged.clamp(ScanSession.stripHeightLeast, most),
+                    keep: false,
+                  );
+                },
+                onVerticalDragEnd: (_) => scan.setStripHeight(scan.stripHeightDragged ?? height),
+                onDoubleTap: () => scan.setStripHeight(null),
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: Container(
+                    height: 2,
+                    color: _overEdge ? palette.accent : const Color(0x00000000),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
 
-/// Live View, for tests to press.
-final liveViewButtonKey = GlobalKey(debugLabel: 'live view');
+/// One captured frame in the strip: its positive as tall as the strip allows, and under it its
+/// name where there is room.
+class _StripFrame extends StatefulWidget {
+  const _StripFrame({
+    required this.scan,
+    required this.capture,
+    required this.height,
+    required this.named,
+  });
+  final ScanSession scan;
+  final ScanCapture capture;
 
-/// Capture and the newest captured frame, for tests to press.
+  /// The picture's height; its width follows from its shape.
+  final double height;
+  final bool named;
+
+  /// The room the name takes under the picture.
+  static const nameHeight = 18.0;
+
+  @override
+  State<_StripFrame> createState() => _StripFrameState();
+}
+
+class _StripFrameState extends State<_StripFrame> {
+  bool _over = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = Palette.of(context);
+    final capture = widget.capture;
+    final positive = capture.positive;
+    final shape = positive == null ? 3 / 2 : positive.width / positive.height;
+    final picture = SizedBox(
+      width: widget.height * shape,
+      height: widget.height,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: palette.canvas,
+          border: Border.all(color: _over ? palette.accent : palette.border, width: _over ? 2 : 1),
+        ),
+        child: Padding(
+          padding: EdgeInsets.all(_over ? 2 : 1),
+          child: positive != null
+              ? RawImage(image: positive, fit: BoxFit.cover, filterQuality: FilterQuality.medium)
+              : Center(
+                  child: capture.developing
+                      ? Spinner(color: palette.muted, size: 16)
+                      : AppIcon('negative', size: 20, color: palette.muted),
+                ),
+        ),
+      ),
+    );
+    return HoverTip(
+      message: capture.developing
+          ? '${capture.name}: developing the positive…'
+          : positive == null
+          ? '${capture.name}: ${capture.problem ?? 'its positive could not be developed'}. '
+                'Click to open it in the editor.'
+          : '${capture.name}: click to open it in the editor',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _over = true),
+        onExit: (_) => setState(() => _over = false),
+        child: GestureDetector(
+          key: ValueKey('strip frame ${capture.path}'),
+          behavior: HitTestBehavior.opaque,
+          onTap: () => widget.scan.edit(capture),
+          child: SizedBox(
+            width: widget.height * shape,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                picture,
+                if (widget.named)
+                  SizedBox(
+                    height: _StripFrame.nameHeight,
+                    child: Align(
+                      alignment: Alignment.bottomCenter,
+                      child: Text(
+                        capture.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: editorText(context, size: TextSizes.label, color: palette.muted),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The strip of captured frames and the edge that resizes it, for tests.
+final frameStripKey = GlobalKey(debugLabel: 'frame strip');
+final frameStripEdgeKey = GlobalKey(debugLabel: 'frame strip edge');
+
+/// Capture, for tests to press.
 final captureButtonKey = GlobalKey(debugLabel: 'capture');
-final capturedFrameKey = GlobalKey(debugLabel: 'captured frame');
 
-/// Capture, and under it the newest frame captured: its positive small, which a click shows
-/// large in place of the live view.
+/// Capture, and under it what became of the newest frame captured. The frames themselves are in
+/// the strip along the bottom.
 class _CapturePanel extends StatelessWidget {
   const _CapturePanel({required this.scan});
   final ScanSession scan;
@@ -371,41 +513,7 @@ class _CapturePanel extends StatelessWidget {
           Text('This camera does not take pictures from a computer.', style: muted),
         ],
         if (newest != null) ...[
-          const SizedBox(height: 10),
-          HoverTip(
-            message: identical(scan.viewing, newest) ? 'Back to the live view' : 'Show it large',
-            child: MouseRegion(
-              cursor: SystemMouseCursors.click,
-              child: GestureDetector(
-                key: capturedFrameKey,
-                behavior: HitTestBehavior.opaque,
-                onTap: () => scan.view(identical(scan.viewing, newest) ? null : newest),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(Metrics.radius),
-                  child: AspectRatio(
-                    aspectRatio: newest.positive == null
-                        ? 3 / 2
-                        : newest.positive!.width / newest.positive!.height,
-                    child: ColoredBox(
-                      color: palette.canvas,
-                      child: newest.positive != null
-                          ? RawImage(
-                              image: newest.positive,
-                              fit: BoxFit.cover,
-                              filterQuality: FilterQuality.medium,
-                            )
-                          : Center(
-                              child: newest.developing
-                                  ? Spinner(color: palette.muted, size: 16)
-                                  : AppIcon('negative', size: 20, color: palette.muted),
-                            ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 8),
           Text(
             newest.name,
             maxLines: 1,

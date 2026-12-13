@@ -54,6 +54,8 @@ class EditorToolbar extends StatelessWidget {
         ),
         // The library hides the photograph's controls.
         Expanded(child: _whileEditing(_ViewGroup(editor: editor))),
+        // A scan session waits while one of its frames is looked at in the editor.
+        if (editor.scan.editing && !editor.library.open) _BackToScanning(editor: editor),
         _overLibrary(_EditGroup(commands: commands)),
       ]),
     );
@@ -104,6 +106,8 @@ class _ScanButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scan = editor.scan;
+    // A session left for the editor is come back to from the library too.
+    if (scan.editing) return _BackToScanning(editor: editor);
     return QuietButton(
       key: scanButtonKey,
       label: scan.open ? 'Scan' : 'Scan…',
@@ -115,6 +119,30 @@ class _ScanButton extends StatelessWidget {
     );
   }
 }
+
+/// Back to Scanning: returns to the scan session a captured frame was opened from, which has
+/// waited with its camera connected.
+class _BackToScanning extends StatelessWidget {
+  const _BackToScanning({required this.editor});
+  final EditorModel editor;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: HoverTip(
+          message: 'Return to the scan session and its live view',
+          child: PillButton(
+            'Back to Scanning',
+            key: backToScanningKey,
+            variant: ButtonVariant.accent,
+            onPressed: editor.exporting ? null : editor.scan.resume,
+          ),
+        ),
+      );
+}
+
+/// Back to Scanning, for tests to press.
+final backToScanningKey = GlobalKey(debugLabel: 'back to scanning');
 
 /// The Scan button, for tests to press.
 final scanButtonKey = GlobalKey(debugLabel: 'scan');
@@ -132,6 +160,7 @@ extension on EditorToolbar {
           if (libraryFilesAvailable) _LibraryButton(editor: editor, size: Metrics.compactTouch),
           ImportMenu(editor: editor, onImage: commands.actions.open, size: Metrics.compactTouch),
           const Spacer(),
+          if (editor.scan.editing && !editor.library.open) _BackToScanning(editor: editor),
           _overLibrary(_EditGroup(commands: commands, compact: true)),
         ]),
       );

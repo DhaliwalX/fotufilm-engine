@@ -7,6 +7,7 @@
 // the person asked. A frame that is captured is saved into the folder as the camera's own file
 // and shown as the positive the engine's negative reading makes of it, developed on Vogel.
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:file_selector/file_selector.dart';
@@ -76,9 +77,10 @@ enum FocusStep {
 
 class ScanSession extends ChangeNotifier {
   ScanSession(this.editor) {
-    // The session lives over the library: leaving the library ends it.
+    // The session lives over the library: leaving the library ends it, unless it was left to
+    // look at a captured frame in the editor, which the session waits for.
     editor.library.addListener(() {
-      if (open && !editor.library.open) close();
+      if (open && !editing && !editor.library.open) close();
     });
   }
 
@@ -86,6 +88,29 @@ class ScanSession extends ChangeNotifier {
 
   static const _folderKey = 'scan.folder';
   static const _addressKey = 'scan.cameraAddress';
+  static const _stripKey = 'scan.stripHeight';
+
+  /// The height of the strip of captured frames: as it starts, and the least it is dragged to.
+  static const stripHeightAtFirst = 132.0, stripHeightLeast = 72.0;
+
+  /// How tall the person made the strip of captured frames. The view keeps it within its room.
+  double get stripHeight =>
+      math.max(stripHeightLeast, editor.settings.get<num>(_stripKey)?.toDouble() ?? stripHeightAtFirst);
+
+  /// Sets the strip's height as it is dragged, and keeps it once the drag ends (`keep`); null
+  /// is the height it starts with.
+  void setStripHeight(double? height, {bool keep = true}) {
+    _stripDragged = height == null ? null : math.max(stripHeightLeast, height);
+    if (keep) {
+      editor.settings.set(_stripKey, _stripDragged);
+      _stripDragged = null;
+    }
+    notifyListeners();
+  }
+
+  /// The strip's height while it is being dragged.
+  double? get stripHeightDragged => _stripDragged;
+  double? _stripDragged;
 
   /// How often the cameras are looked for while none is connected.
   static const searchEvery = Duration(seconds: 1);
@@ -141,8 +166,9 @@ class ScanSession extends ChangeNotifier {
   /// The frames captured in this session, the newest last.
   List<ScanCapture> captures = const [];
 
-  /// The captured frame shown large in place of the live view; null for the live view.
-  ScanCapture? viewing;
+  /// Whether the person has gone to the editor to look at a captured frame. The session waits
+  /// for them with its camera connected, its live view at rest.
+  bool editing = false;
 
   /// The long edge of a captured frame's positive.
   static const positiveEdge = 1600;
@@ -170,8 +196,9 @@ class ScanSession extends ChangeNotifier {
   /// The camera the session is on, and one that failed and is not tried again by itself.
   String? _cameraId, _refused;
 
-  /// Counts the sessions and connections, so a loop of an older one stops.
-  int _run = 0;
+  /// Counts the sessions and connections, so a loop of an older one stops; and the times the
+  /// live view was put to rest and woken, so a live view of before the rest stops.
+  int _run = 0, _viewRun = 0;
   Timer? _search;
   bool _driving = false;
   int _owed = 0;
@@ -253,7 +280,7 @@ class ScanSession extends ChangeNotifier {
       canCapture = false;
       _capturing = false;
       captures = const [];
-      viewing = null;
+      editing = false;
     });
     _showNothing();
     if (shown.isNotEmpty && into != null) _shelve(into);
@@ -397,7 +424,8 @@ class ScanSession extends ChangeNotifier {
   Future<void> _view(int run) async {
     var sequence = 0;
     final id = _cameraId!;
-    while (run == _run) {
+    final viewRun = ++_viewRun;
+    while (run == _run && viewRun == _viewRun) {
       final EngineReply reply;
       try {
         reply = await _call('cameraFrame', {'after': sequence, 'waitMs': 250}, true);
@@ -408,7 +436,7 @@ class ScanSession extends ChangeNotifier {
         }
         return;
       }
-      if (run != _run) return;
+      if (run != _run || viewRun != _viewRun) return;
       final jpeg = reply.bytes('jpeg');
       sequence = (reply.json['sequence'] as num?)?.toInt() ?? sequence;
       if (jpeg == null) continue;
@@ -418,7 +446,7 @@ class ScanSession extends ChangeNotifier {
       } catch (_) {
         continue;
       }
-      if (run != _run) {
+      if (run != _run || viewRun != _viewRun) {
         image.dispose();
         return;
       }
@@ -439,7 +467,7 @@ class ScanSession extends ChangeNotifier {
 
   // ── Focus ─────────────────────────────────────────────────────────────────────────────────
 
-  bool get _live => open && camera == ScanCamera.live;
+  bool get _live => open && !editing && camera == ScanCamera.live;
 
   void setStep(FocusStep value) => _set(() => step = value);
 
@@ -554,7 +582,6 @@ class ScanSession extends ChangeNotifier {
     final run = _run;
     _set(() {
       _capturing = true;
-      viewing = null;
       problem = null;
     });
     try {
@@ -579,16 +606,27 @@ class ScanSession extends ChangeNotifier {
     return lower.endsWith('.jpg') || lower.endsWith('.jpeg');
   }
 
-  /// Shows a captured frame large in place of the live view, or the live view again (null).
-  void view(ScanCapture? capture) {
-    if (capture != null && !captures.contains(capture)) return;
-    if (!identical(viewing, capture)) _set(() => viewing = capture);
+  /// Opens a captured frame in the editor, with the session's other frames in the editor's
+  /// strip as its roll. The session waits: its camera stays connected and its live view rests
+  /// until [resume].
+  Future<void> edit(ScanCapture frame) async {
+    if (!open || editing || editor.exporting || !captures.contains(frame)) return;
+    _viewRun++;
+    _set(() => editing = true);
+    editor.library.setOpen(false);
+    await editor.strip.openRoll([
+      for (final capture in captures) PhotoFile(capture.name, path: capture.path, negative: true),
+    ], shown: frame.path);
   }
 
-  /// Shows the captured frame before (-1) or after (1) the one shown.
-  void browse(int by) {
-    final at = viewing == null ? -1 : captures.indexOf(viewing!);
-    if (at >= 0) view(captures[(at + by).clamp(0, captures.length - 1)]);
+  /// Back to scanning: the session shows again as it was left, and its live view wakes.
+  void resume() {
+    if (!open || !editing || editor.exporting) return;
+    final run = _run;
+    _set(() => editing = false);
+    // The library closed means the session ended: it is opened before anything asks.
+    editor.library.setOpen(true);
+    if (run == _run && camera == ScanCamera.live && _cameraId != null) unawaited(_view(run));
   }
 
   /// Decodes a developed positive; tests draw their own.
