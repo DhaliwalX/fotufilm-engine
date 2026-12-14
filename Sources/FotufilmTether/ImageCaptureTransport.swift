@@ -44,6 +44,10 @@ final class ImageCaptureCameras: NSObject, ICDeviceBrowserDelegate {
     }
 
     private func start() {
+        // The Simulator has no USB port, and its ImageCaptureCore does not ask about cameras.
+        #if targetEnvironment(simulator)
+        return
+        #else
         guard lock.withLock({ browser == nil }) else { return }
         // The browser lives on the main thread, where it also answers.
         DispatchQueue.main.async { [self] in
@@ -53,11 +57,16 @@ final class ImageCaptureCameras: NSObject, ICDeviceBrowserDelegate {
             browser.browsedDeviceTypeMask = ICDeviceTypeMask(
                 rawValue: ICDeviceTypeMask.camera.rawValue | ICDeviceLocationTypeMask.local.rawValue) ?? .camera
             lock.withLock { self.browser = browser }
+            guard browser.responds(to: #selector(ICDeviceBrowser.requestControlAuthorization(completion:))) else {
+                browser.start()
+                return
+            }
             browser.requestControlAuthorization { [self] status in
                 lock.withLock { refused = status == .denied }
                 DispatchQueue.main.async { browser.start() }
             }
         }
+        #endif
     }
 
     func deviceBrowser(_ browser: ICDeviceBrowser, didAdd device: ICDevice, moreComing: Bool) {
