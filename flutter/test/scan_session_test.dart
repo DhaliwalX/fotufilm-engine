@@ -1935,8 +1935,123 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
     });
 
-    testWidgets('a click on a frame of the strip opens it in the editor, and Back to Scanning '
-        'returns', (tester) async {
+    testWidgets('a click on a frame of the strip shows it in the live view\'s place, over a bar '
+        'of what can be done to it', (tester) async {
+      await window(tester);
+      final scan = session();
+      await tester.pumpWidget(host(ListenableBuilder(
+        listenable: Listenable.merge([editor, editor.library, scan]),
+        builder: (_, _) => ScanSessionView(editor: editor),
+      )));
+      scan.begin('/rolls');
+      await tester.pump();
+      await tester.pump();
+      engine.show(4);
+      await tester.pump();
+      await tester.pump();
+      Future<void> wait([int milliseconds = 300]) async {
+        await tester.pump();
+        await tester.pump();
+        await tester.pump(Duration(milliseconds: milliseconds));
+        await tester.pump();
+      }
+
+      for (final name in ['DSC_0042.NEF', 'DSC_0043.NEF']) {
+        engine.shot = [name];
+        await tester.tap(find.byKey(captureButtonKey));
+        await wait();
+      }
+      final first = scan.captures.first, second = scan.captures.last;
+      Finder frame(ScanCapture capture) => find.byKey(ValueKey('strip frame ${capture.path}'));
+      expect(find.byKey(shownBarKey), findsNothing);
+
+      // A click: the frame is in the live view's place, large, with its bar under it.
+      await tester.tap(frame(first));
+      await wait();
+      expect(scan.shown, same(first));
+      expect(scan.editing, isFalse);
+      final picture = tester.getRect(find.byKey(shownFrameKey));
+      final bar = tester.getRect(find.byKey(shownBarKey));
+      final strip = tester.getRect(find.byKey(frameStripKey));
+      expect(picture.height, greaterThan(3 * tester.getRect(frame(first)).height), reason: 'large');
+      expect(picture.width / picture.height, closeTo(6 / 4, .02));
+      expect((bar.top >= picture.bottom, bar.bottom <= strip.top), (true, true),
+          reason: 'the bar floats under the picture, over the strip');
+      expect(find.descendant(of: find.byKey(shownBarKey), matching: find.text('DSC_0042.NEF')),
+          findsOneWidget);
+      expect(find.byKey(shownRetakeKey), findsNothing, reason: 'only the last frame is taken again');
+      expect(tester.widget<QuietButton>(find.byKey(shownBeforeKey)).onPressed, isNull);
+
+      // The pointer on the frame showing brings no second large picture.
+      final mouse = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+      await mouse.addPointer(location: const Offset(600, 60));
+      addTearDown(mouse.removePointer);
+      await mouse.moveTo(tester.getCenter(frame(first)));
+      await wait(400);
+      expect((scan.previewed, find.byKey(framePreviewKey).evaluate().length), (null, 0));
+      await mouse.moveTo(const Offset(600, 60));
+      await wait(400);
+
+      // Its turns and flips act at once, as the strip's do.
+      engine.developGate = Completer<void>();
+      await tester.tap(find.byKey(shownMoveKeys[FrameMove.left]!));
+      await tester.pump();
+      final turned = tester.getRect(find.byKey(shownFrameKey));
+      expect(turned.width / turned.height, closeTo(4 / 6, .02), reason: 'upright at once');
+      engine.developGate!.complete();
+      engine.developGate = null;
+      await wait();
+      expect(first.edit!['rotation'], 1);
+      await tester.tap(find.byKey(shownMoveKeys[FrameMove.mirror]!));
+      await wait();
+      expect(first.edit!['flip'], true);
+
+      // The frames beside it, by the bar and by the arrow keys, which leave the focus alone.
+      final drives = engine.calls.where((call) => call.startsWith('cameraFocus(')).length;
+      await tester.tap(find.byKey(shownAfterKey));
+      await wait();
+      expect(scan.shown, same(second));
+      expect(find.byKey(shownRetakeKey), findsOneWidget);
+      expect(tester.widget<QuietButton>(find.byKey(shownAfterKey)).onPressed, isNull);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+      await wait();
+      expect(scan.shown, same(first));
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await wait();
+      expect(scan.shown, same(second));
+      expect(engine.calls.where((call) => call.startsWith('cameraFocus(')).length, drives);
+
+      // Escape, the bar's close and a click on the frame showing all bring the live view back.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await wait();
+      expect((scan.shown, find.byKey(shownBarKey).evaluate().length), (null, 0));
+      await tester.tap(frame(second));
+      await wait();
+      expect(scan.shown, same(second));
+      await tester.tap(frame(second));
+      await wait();
+      expect(scan.shown, isNull);
+      await tester.tap(frame(first));
+      await wait();
+      await tester.tap(find.byKey(shownLiveKey));
+      await wait();
+      expect(scan.shown, isNull);
+
+      // A capture is set up on the live view: the frame showing gives way to it.
+      await tester.tap(frame(first));
+      await wait();
+      engine.shot = ['DSC_0044.NEF'];
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await wait();
+      expect((scan.shown, scan.captures.length), (null, 3));
+
+      expect(tester.takeException(), isNull);
+      await scan.close();
+      await tester.pump(const Duration(milliseconds: 500));
+    });
+
+    testWidgets('Edit on the bar of the frame showing opens it in the editor, and Back to Scanning '
+        'returns to the live view', (tester) async {
       await window(tester);
       final scan = session();
       void none() {}
@@ -1972,7 +2087,13 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('strip frame /rolls/DSC_0042.NEF')));
       await tester.pump();
       await tester.pump();
+      expect(scan.shown, same(scan.captures.single), reason: 'a click shows the frame in the session');
+      expect(scan.editing, isFalse);
+      await tester.tap(find.byKey(shownEditKey));
+      await tester.pump();
+      await tester.pump();
       expect((scan.open, scan.editing, editor.library.open), (true, true, false));
+      expect(scan.shown, isNull);
       expect(find.text('Done'), findsNothing, reason: 'the session is out of sight');
       expect(find.text('Back to Scanning'), findsOneWidget);
       expect(find.byKey(scanButtonKey), findsNothing);

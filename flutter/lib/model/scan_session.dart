@@ -394,6 +394,7 @@ class ScanSession extends ChangeNotifier {
     _waiting.clear();
     captures = const [];
     previewed = null;
+    this.shown = null;
     if (from != null && shown.any((capture) => !capture.earlier)) _shelve(from);
     // The files stay in the folder; their pictures are the session's.
     scheduleMicrotask(() {
@@ -501,6 +502,7 @@ class ScanSession extends ChangeNotifier {
       _capturing = false;
       captures = const [];
       previewed = null;
+      this.shown = null;
       editing = false;
     });
     _showNothing();
@@ -990,6 +992,8 @@ class ScanSession extends ChangeNotifier {
       captureProblem = null;
       // The camera shows the whole picture again once it has taken one.
       magnification = 0;
+      // A frame being looked at gives way to the live view: the next frame is to be set up.
+      shown = null;
     });
     try {
       final reply = await _call('cameraCapture', {'folder': into, 'replace': ?replace?.path}, false,
@@ -1019,6 +1023,7 @@ class ScanSession extends ChangeNotifier {
         replace.positive = null;
         scheduleMicrotask(() => old?.dispose());
         if (identical(previewed, replace)) previewed = frame;
+        if (identical(shown, replace)) shown = frame;
         _replaced(replace.path);
       }
       unawaited(_develop(frame, _strip));
@@ -1048,7 +1053,11 @@ class ScanSession extends ChangeNotifier {
   Future<void> edit(ScanCapture frame) async {
     if (!open || editing || editor.exporting || !captures.contains(frame)) return;
     _viewRun++;
-    _set(() => editing = true);
+    _set(() {
+      editing = true;
+      // Back to Scanning is back to the live view.
+      shown = null;
+    });
     editor.library.setOpen(false);
     await editor.strip.openRoll([
       for (final capture in captures) PhotoFile(capture.name, path: capture.path, negative: true),
@@ -1205,9 +1214,34 @@ class ScanSession extends ChangeNotifier {
   ScanCapture? previewed;
 
   void preview(ScanCapture? frame) {
-    if (frame != null && !captures.contains(frame)) frame = null;
+    // The frame shown in the live view's place is large already.
+    if (frame != null && (!captures.contains(frame) || identical(frame, shown))) frame = null;
     if (identical(previewed, frame)) return;
     _set(() => previewed = frame);
+  }
+
+  /// The frame shown in the live view's place, to look at with what can be done to it at once;
+  /// null while the live view shows. The camera stays as it is, and its live view goes on
+  /// behind the frame: the sharpness meter and the focus steps work as before.
+  ScanCapture? shown;
+
+  /// Shows a frame of the strip in the live view's place; with null, the live view again.
+  void show(ScanCapture? frame) {
+    if (frame != null && !captures.contains(frame)) frame = null;
+    if (identical(shown, frame)) return;
+    _set(() {
+      shown = frame;
+      if (frame != null && identical(previewed, frame)) previewed = null;
+    });
+  }
+
+  /// Shows the frame `by` places along the strip from the one shown, where there is one.
+  void showBeside(int by) {
+    final from = shown;
+    final at = from == null ? -1 : captures.indexOf(from);
+    if (at < 0) return;
+    final next = at + by;
+    if (next >= 0 && next < captures.length) show(captures[next]);
   }
 
   /// A frame's edit as the editor has it: an open frame's own, one waiting in the editor's

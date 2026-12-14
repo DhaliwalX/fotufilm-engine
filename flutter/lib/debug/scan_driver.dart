@@ -23,6 +23,7 @@
 //   {"scanFilm": "portra-400"}         reads the session's frames as a film (null: Automatic)
 //   {"scanMove": [0, "left"]}          turns or flips a frame: left, right, mirror, upsideDown
 //   {"scanPreview": 0}                 shows a frame large over the strip (null hides it)
+//   {"scanShow": 0}                    shows a frame in the live view's place (null: the live view)
 //   {"scanEdit": 0}                    opens a captured frame in the editor; the session waits
 //   {"scanBack": true}                 comes back to the session from the editor
 //   {"scanStrip": 220}                 makes the strip of captured frames this tall (null resets)
@@ -164,6 +165,11 @@ Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function
     scan.preview(at is int && at >= 0 && at < scan.captures.length ? scan.captures[at] : null);
     await Future<void>.delayed(const Duration(milliseconds: 300));
   }
+  if (c.containsKey('scanShow')) {
+    final at = c['scanShow'];
+    scan.show(at is int && at >= 0 && at < scan.captures.length ? scan.captures[at] : null);
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+  }
   if (c['scanEdit'] case final int at when at >= 0 && at < scan.captures.length) {
     await scan.edit(scan.captures[at]);
   }
@@ -188,6 +194,6 @@ Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function
         'captures ${[
       for (final capture in scan.captures)
         '${capture.name} ${capture.developing ? 'developing' : capture.positive == null ? 'no positive: ${capture.problem}' : '${capture.positive!.width}x${capture.positive!.height}'}'
-    ]} editing ${scan.editing} strip ${scan.stripHeight.round()}');
+    ]} shown ${scan.shown?.name} editing ${scan.editing} strip ${scan.stripHeight.round()}');
   }
 }

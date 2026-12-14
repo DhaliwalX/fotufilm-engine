@@ -2,7 +2,8 @@
 // the camera's live view, and beside it the sharpness meter, the magnifier and the focus steps.
 // The arrow keys step the focus while it is shown, and Space captures the frame, which is saved
 // into the folder and joins the strip along the bottom as a positive. A click on a frame of the
-// strip opens it in the editor, where Back to Scanning comes back here.
+// strip shows it in the live view's place, over a floating bar of what can be done to it at
+// once; the bar's Edit opens it in the editor, where Back to Scanning comes back here.
 import 'dart:async';
 import 'dart:math' as math;
 
@@ -63,12 +64,31 @@ class _ScanSessionViewState extends State<ScanSessionView> {
   }
 
   /// Left and Right step the focus nearer and farther, five steps with Shift; minus and plus
-  /// change the magnification; Space captures and R takes the last frame again.
+  /// change the magnification; Space captures and R takes the last frame again. While a frame
+  /// is shown in the live view's place, Left and Right go to the frames beside it, Return opens
+  /// it in the editor and Escape goes back to the live view.
   KeyEventResult _key(FocusNode node, KeyEvent event) {
     if (event is KeyUpEvent) return KeyEventResult.ignored;
     final keys = HardwareKeyboard.instance;
     if (keys.isMetaPressed || keys.isControlPressed || keys.isAltPressed) {
       return KeyEventResult.ignored;
+    }
+    final shown = scan.shown;
+    if (shown != null) {
+      switch (event.logicalKey) {
+        case LogicalKeyboardKey.escape:
+          scan.show(null);
+          return KeyEventResult.handled;
+        case LogicalKeyboardKey.arrowLeft:
+          scan.showBeside(-1);
+          return KeyEventResult.handled;
+        case LogicalKeyboardKey.arrowRight:
+          scan.showBeside(1);
+          return KeyEventResult.handled;
+        case LogicalKeyboardKey.enter || LogicalKeyboardKey.numpadEnter:
+          if (event is KeyDownEvent) scan.edit(shown);
+          return KeyEventResult.handled;
+      }
     }
     final times = keys.isShiftPressed ? 5 : 1;
     if (event.logicalKey == LogicalKeyboardKey.space) {
@@ -214,7 +234,8 @@ class _Header extends StatelessWidget {
 }
 
 /// The camera's live view, or what stands in for it: how to connect one, the cameras to choose
-/// from, or why one is not showing.
+/// from, or why one is not showing. A frame of the strip that was clicked shows in its place
+/// ([_ShownFrame]).
 class _LiveView extends StatelessWidget {
   const _LiveView({required this.scan});
   final ScanSession scan;
@@ -222,9 +243,12 @@ class _LiveView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = Palette.of(context);
+    final shown = scan.shown;
     return ColoredBox(
       color: palette.canvas,
-      child: Padding(padding: const EdgeInsets.all(16), child: _camera(context)),
+      child: shown != null
+          ? _ShownFrame(scan: scan, capture: shown)
+          : Padding(padding: const EdgeInsets.all(16), child: _camera(context)),
     );
   }
 
@@ -283,8 +307,9 @@ class _LiveView extends StatelessWidget {
 }
 
 /// The frames captured in this session along the bottom, each as its positive, the newest at
-/// the right and in view. A click opens a frame in the editor. The strip's top edge drags to make
-/// the frames larger or smaller; a double click puts it back.
+/// the right and in view. A click shows a frame in the live view's place, and a click on the
+/// frame showing brings the live view back. The strip's top edge drags to make the frames larger
+/// or smaller; a double click puts it back.
 class _FrameStrip extends StatefulWidget {
   const _FrameStrip({required this.scan});
   final ScanSession scan;
@@ -544,6 +569,9 @@ class _StripFrameState extends State<_StripFrame> {
         capture.edit == null ? null : () => scan.move(capture, move);
     final last = scan.captures.isNotEmpty && identical(scan.captures.last, capture);
     showMenuAt(context, position, width: 200, [
+      identical(scan.shown, capture)
+          ? MenuItem(label: 'Live View', onSelected: () => scan.show(null))
+          : MenuItem(label: 'Show', onSelected: () => scan.show(capture)),
       MenuItem(label: 'Edit', onSelected: () => scan.edit(capture)),
       const MenuItem.divider(),
       MenuItem(label: 'Turn Left', onSelected: move(FrameMove.left)),
@@ -580,7 +608,8 @@ class _StripFrameState extends State<_StripFrame> {
     final capture = widget.capture;
     final positive = capture.positive;
     final shape = capture.shape ?? 3 / 2;
-    final lit = _over || identical(widget.scan.previewed, capture);
+    final lit =
+        _over || identical(widget.scan.previewed, capture) || identical(widget.scan.shown, capture);
     final picture = SizedBox(
       width: widget.height * shape,
       height: widget.height,
@@ -656,7 +685,8 @@ class _StripFrameState extends State<_StripFrame> {
               // A press that asked for the menu is not also a click.
               if (_menuPress) return;
               widget.hover.away();
-              widget.scan.edit(capture);
+              // The frame showing gives the live view back.
+              widget.scan.show(identical(widget.scan.shown, capture) ? null : capture);
             },
             child: SizedBox(
               width: widget.height * shape,
@@ -696,7 +726,8 @@ final previewMoveKeys = {
 
 /// A strip frame shown large over the strip while the pointer is on it: along its top what
 /// can be done to it at once (turn it left or right, flip it left for right or top for
-/// bottom) and Edit, which opens it in the editor; under them its positive.
+/// bottom) and Edit, which opens it in the editor; under them its positive, which a click
+/// shows in the live view's place.
 class _FramePreview extends StatelessWidget {
   const _FramePreview({
     required this.scan,
@@ -824,7 +855,7 @@ class _FramePreview extends StatelessWidget {
                           behavior: HitTestBehavior.opaque,
                           onTap: () {
                             hover.away();
-                            scan.edit(capture);
+                            scan.show(capture);
                           },
                           child: ColoredBox(
                             color: palette.canvas,
@@ -863,6 +894,195 @@ class _FramePreview extends StatelessWidget {
           ],
         );
       },
+    );
+  }
+}
+
+/// The frame shown in the live view's place and its bar, for tests to find, and the bar's
+/// buttons to press.
+final shownFrameKey = GlobalKey(debugLabel: 'shown frame');
+final shownBarKey = GlobalKey(debugLabel: 'shown frame bar');
+final shownEditKey = GlobalKey(debugLabel: 'shown edit');
+final shownLiveKey = GlobalKey(debugLabel: 'shown live view');
+final shownBeforeKey = GlobalKey(debugLabel: 'shown before');
+final shownAfterKey = GlobalKey(debugLabel: 'shown after');
+final shownRetakeKey = GlobalKey(debugLabel: 'shown retake');
+final shownMoveKeys = {
+  for (final move in FrameMove.values) move: GlobalKey(debugLabel: 'shown ${move.name}'),
+};
+
+/// A frame of the strip in the live view's place: its positive as large as the room allows,
+/// and floating under it a bar of what can be done to it at once: the frames beside it, its
+/// turns and flips, Retake where it is the last captured, its file in the Finder, Edit, which
+/// opens it in the editor, and the live view again.
+class _ShownFrame extends StatelessWidget {
+  const _ShownFrame({required this.scan, required this.capture});
+  final ScanSession scan;
+  final ScanCapture capture;
+
+  /// The room the bar takes under the picture, and the room around both.
+  static const _bar = 44.0, _gap = 10.0, _margin = 16.0;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = Palette.of(context);
+    final muted = editorText(context, color: palette.muted);
+    final positive = capture.positive;
+    final at = scan.captures.indexOf(capture);
+    final last = at == scan.captures.length - 1;
+
+    Widget move(FrameMove move, String tip, Widget Function(Widget icon) turned) => HoverTip(
+      message: tip,
+      child: turned(
+        QuietButton(
+          key: shownMoveKeys[move],
+          icon: move == FrameMove.left || move == FrameMove.right ? 'rotate' : 'flip',
+          onPressed: capture.edit == null ? null : () => scan.move(capture, move),
+        ),
+      ),
+    );
+    Widget rule() => Container(
+      width: 1,
+      height: 20,
+      margin: const EdgeInsets.symmetric(horizontal: 6),
+      color: palette.border,
+    );
+
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(_margin, _margin, _margin, _margin + _bar + _gap),
+            child: positive != null
+                ? Center(
+                    child: AspectRatio(
+                      key: shownFrameKey,
+                      aspectRatio: capture.shape ?? 3 / 2,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          _Positive(capture, fit: BoxFit.contain),
+                          // Its edit changed: the picture on show is being developed again.
+                          if (capture.refreshing)
+                            Align(
+                              alignment: Alignment.topRight,
+                              child: Padding(
+                                padding: const EdgeInsets.all(8),
+                                child: Spinner(color: palette.onSelected, size: 16),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  )
+                : Center(
+                    key: shownFrameKey,
+                    child: capture.developing
+                        ? Spinner(color: palette.muted, size: 20)
+                        : Text(
+                            capture.problem ?? 'Its positive could not be developed.',
+                            textAlign: TextAlign.center,
+                            style: muted,
+                          ),
+                  ),
+          ),
+        ),
+        Positioned(
+          left: _margin,
+          right: _margin,
+          bottom: _margin,
+          height: _bar,
+          child: Center(
+            child: PopoverSurface(
+              key: shownBarKey,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                // A narrow window scrolls the bar rather than cutting its end off.
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: SizedBox(
+                    height: _bar,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        QuietButton(
+                          key: shownBeforeKey,
+                          icon: 'chevronLeft',
+                          tooltip: 'The frame before (Left)',
+                          onPressed: at > 0 ? () => scan.showBeside(-1) : null,
+                        ),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(minWidth: 96, maxWidth: 220),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            child: Text(
+                              capture.name,
+                              maxLines: 1,
+                              textAlign: TextAlign.center,
+                              overflow: TextOverflow.ellipsis,
+                              style: muted,
+                            ),
+                          ),
+                        ),
+                        QuietButton(
+                          key: shownAfterKey,
+                          icon: 'chevronRight',
+                          tooltip: 'The frame after (Right)',
+                          onPressed: last ? null : () => scan.showBeside(1),
+                        ),
+                        rule(),
+                        move(FrameMove.left, 'Turn left', (icon) => icon),
+                        move(
+                          FrameMove.right,
+                          'Turn right',
+                          (icon) => Transform.flip(flipX: true, child: icon),
+                        ),
+                        move(FrameMove.mirror, 'Flip left for right', (icon) => icon),
+                        move(
+                          FrameMove.upsideDown,
+                          'Flip top for bottom',
+                          (icon) => RotatedBox(quarterTurns: 1, child: icon),
+                        ),
+                        if ((last && !capture.earlier) || HostWindow.showsFiles) rule(),
+                        if (last && !capture.earlier)
+                          QuietButton(
+                            key: shownRetakeKey,
+                            icon: 'refresh',
+                            tooltip: 'Retake: take the picture again in place of this frame (R)',
+                            onPressed: scan.canRetake ? scan.retake : null,
+                          ),
+                        if (HostWindow.showsFiles)
+                          QuietButton(
+                            icon: 'locate',
+                            tooltip: HostWindow.revealLabel,
+                            onPressed: () => HostWindow.reveal([capture.path]),
+                          ),
+                        rule(),
+                        HoverTip(
+                          message: 'Open the frame in the editor (Return)',
+                          child: PillButton(
+                            'Edit',
+                            key: shownEditKey,
+                            variant: ButtonVariant.accent,
+                            onPressed: () => scan.edit(capture),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        QuietButton(
+                          key: shownLiveKey,
+                          icon: 'close',
+                          tooltip: 'Back to the live view (Esc)',
+                          onPressed: () => scan.show(null),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -1059,10 +1279,7 @@ class _ScanSetup extends StatelessWidget {
           label: 'Scanned With',
           detail: scannedWithDetail,
           value: scan.scannedWith ?? auto,
-          options: const [
-            PickerOption(auto, 'Auto'),
-            PickerOption('generic', 'Generic Camera'),
-          ],
+          options: const [PickerOption(auto, 'Auto'), PickerOption('generic', 'Generic Camera')],
           onChanged: (camera) => scan.setScannedWith(camera == auto ? null : camera),
         ),
         const SizedBox(height: 8),
