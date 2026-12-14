@@ -249,10 +249,24 @@ public final class TetherCamera {
 public enum TetherCameras {
     /// Whether this build can reach cameras at all.
     public static var isAvailable: Bool {
-        #if canImport(IOUSBHost)
+        #if canImport(IOUSBHost) || os(iOS)
         return true
         #else
         return simulated
+        #endif
+    }
+
+    /// What this device calls itself to a camera on the network, where the system does not
+    /// say: an app sets it once, before cameras are looked for.
+    public static var computerName = "Fotufilm"
+
+    /// Whether the person has refused this app the control of cameras on USB, which an iPhone
+    /// or iPad asks them for the first time cameras are listed.
+    public static var controlRefused: Bool {
+        #if os(iOS) && canImport(ImageCaptureCore)
+        return ImageCaptureCameras.shared.controlRefused
+        #else
+        return false
         #endif
     }
 
@@ -274,13 +288,18 @@ public enum TetherCameras {
             (TetherCameraDescription(id: $0.id, name: $0.name), $0.vendorID == nikon)
         }
         #endif
+        #if os(iOS) && canImport(ImageCaptureCore)
+        cameras += ImageCaptureCameras.shared.ports().map {
+            (TetherCameraDescription(id: $0.id, name: $0.name), $0.vendorID == nikon || $0.vendorID == 0)
+        }
+        #endif
         #if canImport(ImageIO)
         if simulated {
             cameras.append((TetherCameraDescription(id: SimulatedDriver.cameraID,
                                                     name: SimulatedDriver.cameraName), true))
         }
         #endif
-        #if os(macOS)
+        #if os(macOS) || os(iOS)
         // With something on USB, the network's first look is waited for: the person is to choose
         // among all the cameras, not to be given the one that was found soonest, and a phone
         // is not to be taken for the camera because the one on the network was not found yet.
@@ -307,17 +326,23 @@ public enum TetherCameras {
         return cameras.isEmpty ? attached.map(\.camera) : cameras
     }
 
-    /// Connects to a listed camera and starts its live view.
+    /// Connects to a listed camera and starts its live view. It waits for the camera, so it is
+    /// not to be called on the main thread: an iPhone's or iPad's USB cameras answer there.
     public static func open(_ id: String) throws -> TetherCamera {
         #if canImport(ImageIO)
         if id == SimulatedDriver.cameraID, simulated {
             return try TetherCamera(name: SimulatedDriver.cameraName, driver: SimulatedDriver(), release: {})
         }
         #endif
-        #if os(macOS)
+        #if os(macOS) || os(iOS)
         if let address = NetworkCameraAddress(id: id) { return try NetworkCameras.open(address) }
         #endif
-        #if canImport(IOUSBHost)
+        #if os(iOS) && canImport(ImageCaptureCore)
+        guard let port = ImageCaptureCameras.shared.port(id) else {
+            throw TetherError(.disconnected, "That camera is no longer connected.")
+        }
+        return try open(transport: ImageCaptureTransport(device: port.device), fallbackName: port.name)
+        #elseif canImport(IOUSBHost)
         guard let port = USBStillImageTransport.ports().first(where: { $0.id == id }) else {
             throw TetherError(.disconnected, "That camera is no longer connected.")
         }

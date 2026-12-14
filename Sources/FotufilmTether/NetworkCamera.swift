@@ -1,8 +1,10 @@
-#if os(macOS)
+#if os(macOS) || os(iOS)
 import CryptoKit
 import Foundation
+#if os(macOS)
 import IOKit
 import SystemConfiguration
+#endif
 
 /// What is kept of network cameras between sessions: which have been paired with this
 /// computer, and where the last ones were.
@@ -42,16 +44,13 @@ struct NetworkCameraMemory {
 }
 
 extension PTPIPInitiator {
+    #if os(macOS)
     /// This computer: its name, and an identifier made from its hardware's so it stays the
     /// same, without being the hardware's own.
     static let thisComputer: PTPIPInitiator = {
         let name = SCDynamicStoreCopyComputerName(nil, nil) as String? ?? ""
         return PTPIPInitiator(guid: guid(ofMachine: machine() ?? name), name: name)
     }()
-
-    static func guid(ofMachine machine: String) -> [UInt8] {
-        Array(SHA256.hash(data: Data("fotufilm-tether:\(machine)".utf8)).prefix(16))
-    }
 
     private static func machine() -> String? {
         let service = IOServiceGetMatchingService(kIOMainPortDefault,
@@ -60,6 +59,24 @@ extension PTPIPInitiator {
         defer { IOObjectRelease(service) }
         return IORegistryEntryCreateCFProperty(service, "IOPlatformUUID" as CFString,
                                                kCFAllocatorDefault, 0)?.takeRetainedValue() as? String
+    }
+    #else
+    /// This device, as a camera knows it: the name the app gave (`TetherCameras.computerName`),
+    /// and an identifier made once and kept, so a camera paired with the app lets it in again.
+    static var thisComputer: PTPIPInitiator {
+        let defaults = UserDefaults.standard
+        let key = "tether.initiator"
+        let machine = defaults.string(forKey: key) ?? {
+            let made = UUID().uuidString
+            defaults.set(made, forKey: key)
+            return made
+        }()
+        return PTPIPInitiator(guid: guid(ofMachine: machine), name: TetherCameras.computerName)
+    }
+    #endif
+
+    static func guid(ofMachine machine: String) -> [UInt8] {
+        Array(SHA256.hash(data: Data("fotufilm-tether:\(machine)".utf8)).prefix(16))
     }
 }
 

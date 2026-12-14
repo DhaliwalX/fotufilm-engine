@@ -1,7 +1,9 @@
-#if os(macOS)
+#if os(macOS) || os(iOS)
 import Darwin
 import Foundation
+#if os(macOS)
 import SystemConfiguration
+#endif
 import dnssd
 
 /// Finds cameras on the network while a scan session looks for one and none is on USB. A
@@ -144,11 +146,39 @@ final class NetworkCameraFinder {
         lock.withLock { found = found.filter { !$0.value.announced } }
     }
 
+    #if os(macOS)
     /// The address of the network's router, as the system has it.
     static func router() -> String? {
         let state = SCDynamicStoreCopyValue(nil, "State:/Network/Global/IPv4" as CFString) as? [String: Any]
         return state?["Router"] as? String
     }
+    #else
+    /// The address of the network's router. The system does not say it here: it is taken to be
+    /// the first address of the Wi-Fi network this device is on, which is where a camera that
+    /// makes its own network is.
+    static func router() -> String? {
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let first = list else { return nil }
+        defer { freeifaddrs(list) }
+        for entry in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let interface = entry.pointee
+            guard String(cString: interface.ifa_name) == "en0",
+                  interface.ifa_flags & UInt32(IFF_UP) != 0,
+                  let address = interface.ifa_addr, address.pointee.sa_family == sa_family_t(AF_INET),
+                  let mask = interface.ifa_netmask else { continue }
+            let here = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                UInt32(bigEndian: $0.pointee.sin_addr.s_addr)
+            }
+            let net = mask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                UInt32(bigEndian: $0.pointee.sin_addr.s_addr)
+            }
+            let router = (here & net) + 1
+            guard net != 0, net != .max, router != here else { continue }
+            return "\(router >> 24).\((router >> 16) & 255).\((router >> 8) & 255).\(router & 255)"
+        }
+        return nil
+    }
+    #endif
 
     // ── Cameras that announce themselves ──────────────────────────────────────────────────────
 
