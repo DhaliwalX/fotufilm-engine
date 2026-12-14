@@ -2152,9 +2152,21 @@ void main() {
       Finder frame(ScanCapture capture) => find.byKey(ValueKey('strip frame ${capture.path}'));
       expect(find.byKey(shownBarKey), findsNothing);
 
-      // A click: the frame is in the live view's place, large, with its bar under it.
+      // A click: the frame is in the live view's place, large, with its bar under it. The bar
+      // rises into its place, fading in.
+      double barShows() => tester
+          .widget<FadeTransition>(
+              find.ancestor(of: find.byKey(shownBarKey), matching: find.byType(FadeTransition)).first)
+          .opacity
+          .value;
       await tester.tap(frame(first));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      final rising = tester.getRect(find.byKey(shownBarKey));
+      expect(barShows(), allOf(greaterThan(0), lessThan(1)));
       await wait();
+      expect(barShows(), 1);
+      expect(tester.getRect(find.byKey(shownBarKey)).top, lessThan(rising.top));
       expect(scan.shown, same(first));
       expect(scan.editing, isFalse);
       final picture = tester.getRect(find.byKey(shownFrameKey));
@@ -2210,6 +2222,12 @@ void main() {
 
       // Escape, the bar's close and a click on the frame showing all bring the live view back.
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(scan.shown, isNull);
+      expect(barShows(), allOf(greaterThan(0), lessThan(1)), reason: 'the bar sinks away');
+      await tester.tap(find.byKey(shownEditKey), warnIfMissed: false);
+      expect(scan.editing, isFalse, reason: 'and is not pressed while it goes');
       await wait();
       expect((scan.shown, find.byKey(shownBarKey).evaluate().length), (null, 0));
       await tester.tap(frame(second));
@@ -2405,10 +2423,18 @@ void main() {
       await wait();
       expect(editor.zoomed, isTrue);
 
-      // The crop is the editor's tool, on the whole frame, with the bar its own.
+      // The crop is the editor's tool, on the whole frame, with the bar its own: the bar eases
+      // to the width of what the crop needs.
+      final whole = tester.getSize(find.byKey(shownBarKey)).width;
       await tester.tap(find.byKey(shownCropKey));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      final easing = tester.getSize(find.byKey(shownBarKey)).width;
       await wait();
       expect((editor.crop.showing, editor.zoomed), (true, false));
+      final cropBar = tester.getSize(find.byKey(shownBarKey)).width;
+      expect(cropBar, lessThan(whole));
+      expect(easing, allOf(lessThan(whole), greaterThan(cropBar)));
       expect(find.byKey(shownCropDoneKey), findsOneWidget);
       expect(find.byKey(shownBeforeKey), findsNothing);
       expect(find.byKey(shownEditKey), findsNothing);
@@ -2456,6 +2482,12 @@ void main() {
       final tile = tester.getRect(find.byKey(liveTileKey));
       expect(tile.left >= tester.getRect(frame(second)).right, isTrue);
       expect(find.text('Live View'), findsOneWidget);
+      // Its border is the live view's own: red, and heavier than a frame's.
+      final edge = (tester.widget<DecoratedBox>(find.byKey(liveTileBorderKey)).decoration
+              as BoxDecoration)
+          .border! as Border;
+      expect(edge.top.width, 2);
+      expect((edge.top.color.r > .8, edge.top.color.g < .4), (true, true));
       final before = scan.frame.value;
       engine.show(5);
       await wait();

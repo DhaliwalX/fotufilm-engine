@@ -310,9 +310,23 @@ class _LiveView extends StatelessWidget {
     final shown = scan.shown;
     return ColoredBox(
       color: palette.canvas,
-      child: shown != null
-          ? _ShownFrame(scan: scan, capture: shown)
-          : Padding(padding: const EdgeInsets.all(16), child: _camera(context)),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: shown != null
+                ? _ShownFrame(scan: scan, capture: shown)
+                : Padding(padding: const EdgeInsets.all(16), child: _camera(context)),
+          ),
+          // The bar of the frame showing; it outlasts the frame by the moment it takes to go.
+          Positioned(
+            left: _ShownFrame._margin,
+            right: _ShownFrame._margin,
+            bottom: _ShownFrame._margin,
+            height: _ShownFrame._bar,
+            child: _ShownBarHost(scan: scan),
+          ),
+        ],
+      ),
     );
   }
 
@@ -591,19 +605,68 @@ class _FrameStripState extends State<_FrameStrip> with SingleTickerProviderState
 
 /// The live view at the end of the strip, for tests to find and press.
 final liveTileKey = GlobalKey(debugLabel: 'live view tile');
+final liveTileBorderKey = GlobalKey(debugLabel: 'live view tile border');
 
 /// The camera's live view as the strip's last picture, while a frame is shown in its place:
 /// the next frame can be set up, or seen to have moved, without leaving the one looked at. A
 /// click brings the live view back.
-class _LiveTile extends StatelessWidget {
+///
+/// It is told from the frames by its border: red while the camera's picture is live, breathing
+/// slowly, with a red dot before its name.
+class _LiveTile extends StatefulWidget {
   const _LiveTile({required this.scan, required this.height, required this.named});
   final ScanSession scan;
   final double height;
   final bool named;
 
   @override
+  State<_LiveTile> createState() => _LiveTileState();
+}
+
+class _LiveTileState extends State<_LiveTile> with SingleTickerProviderStateMixin {
+  /// The border's breath, in and out.
+  late final _breath = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1400),
+    value: 1,
+  );
+
+  bool get _live => widget.scan.camera == ScanCamera.live;
+
+  void _sync() {
+    final breathes = _live && !MediaQuery.disableAnimationsOf(context);
+    if (breathes && !_breath.isAnimating) {
+      _breath.repeat(reverse: true);
+    } else if (!breathes && _breath.isAnimating) {
+      _breath.stop();
+      _breath.value = 1;
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(_LiveTile old) {
+    super.didUpdateWidget(old);
+    _sync();
+  }
+
+  @override
+  void dispose() {
+    _breath.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final palette = Palette.of(context);
+    final scan = widget.scan, height = widget.height;
+    final live = _live;
+    final red = palette.systemColors['Red'] ?? palette.accent;
     return HoverTip(
       message: 'Back to the live view (Esc)',
       child: MouseRegion(
@@ -615,8 +678,15 @@ class _LiveTile extends StatelessWidget {
           child: ValueListenableBuilder(
             valueListenable: scan.frame,
             builder: (context, frame, _) {
-              final image = scan.camera == ScanCamera.live ? frame?.image : null;
+              final image = live ? frame?.image : null;
               final width = height * (image == null ? 3 / 2 : image.width / image.height);
+              final picture = image != null
+                  ? RawImage(image: image, fit: BoxFit.cover, filterQuality: FilterQuality.medium)
+                  : Center(
+                      child: live || scan.camera == ScanCamera.connecting
+                          ? Spinner(color: palette.muted, size: 16)
+                          : AppIcon('negatives', size: 20, color: palette.muted),
+                    );
               return SizedBox(
                 width: width,
                 child: Column(
@@ -625,39 +695,53 @@ class _LiveTile extends StatelessWidget {
                     SizedBox(
                       width: width,
                       height: height,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: palette.canvas,
-                          border: Border.all(color: palette.border),
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.all(1),
-                          child: image != null
-                              ? RawImage(
-                                  image: image,
-                                  fit: BoxFit.cover,
-                                  filterQuality: FilterQuality.medium,
-                                )
-                              : Center(
-                                  child:
-                                      scan.camera == ScanCamera.live ||
-                                          scan.camera == ScanCamera.connecting
-                                      ? Spinner(color: palette.muted, size: 16)
-                                      : AppIcon('negatives', size: 20, color: palette.muted),
-                                ),
+                      child: AnimatedBuilder(
+                        animation: _breath,
+                        // A gap inside the red sets it off from the picture.
+                        child: Padding(padding: EdgeInsets.all(live ? 3 : 1), child: picture),
+                        builder: (context, child) => DecoratedBox(
+                          key: liveTileBorderKey,
+                          decoration: BoxDecoration(
+                            color: palette.canvas,
+                            border: live
+                                ? Border.all(
+                                    color: red.withValues(alpha: .4 + .6 * _breath.value),
+                                    width: 2,
+                                  )
+                                : Border.all(color: palette.border),
+                          ),
+                          child: child,
                         ),
                       ),
                     ),
-                    if (named)
+                    if (widget.named)
                       SizedBox(
                         height: _StripFrame.nameHeight,
                         child: Align(
                           alignment: Alignment.bottomCenter,
-                          child: Text(
-                            'Live View',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: editorText(context, size: TextSizes.label, color: palette.muted),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (live)
+                                Container(
+                                  width: 5,
+                                  height: 5,
+                                  margin: const EdgeInsets.only(right: 4, bottom: 3),
+                                  decoration: BoxDecoration(color: red, shape: BoxShape.circle),
+                                ),
+                              Flexible(
+                                child: Text(
+                                  'Live View',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: editorText(
+                                    context,
+                                    size: TextSizes.label,
+                                    color: palette.muted,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
@@ -1276,6 +1360,173 @@ class _ShownFrame extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) =>
+      // The editor tells when it has the frame open, and a picture of it.
+      ListenableBuilder(listenable: scan.editor, builder: (context, _) => _build(context));
+
+  Widget _build(BuildContext context) {
+    final editor = scan.editor;
+    final doc = scan.lookedAt;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: _bar + _margin),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final size = box.biggest;
+          final dpr = MediaQuery.devicePixelRatioOf(context);
+          // The room the frame has here is what the editor develops it for; layout may
+          // not notify, so after it.
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (scan.looking) editor.updateViewer(size, dpr);
+          });
+          // The editor's canvas once it has a picture of the frame to show.
+          if (doc != null &&
+              (doc.preview != null || doc.previewImage != null || doc.importPicture != null)) {
+            return PhotoCanvas(key: shownCanvasKey, editor: editor, doc: doc);
+          }
+          // Where the canvas will fit it.
+          return Padding(padding: const EdgeInsets.all(_margin), child: _standIn(context));
+        },
+      ),
+    );
+  }
+
+  /// The frame's positive from the strip, until the editor has the frame open.
+  Widget _standIn(BuildContext context) {
+    final palette = Palette.of(context);
+    if (capture.positive == null) {
+      return Center(
+        key: shownFrameKey,
+        child: capture.developing
+            ? Spinner(color: palette.muted, size: 20)
+            : Text(
+                capture.problem ?? 'Its positive could not be developed.',
+                textAlign: TextAlign.center,
+                style: editorText(context, color: palette.muted),
+              ),
+      );
+    }
+    return Center(
+      child: AspectRatio(
+        key: shownFrameKey,
+        aspectRatio: capture.shape ?? 3 / 2,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            _Positive(capture, fit: BoxFit.contain),
+            // Its edit changed: the picture on show is being developed again.
+            if (capture.refreshing)
+              Align(
+                alignment: Alignment.topRight,
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Spinner(color: palette.onSelected, size: 16),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Keeps the bar of the frame showing under it: the bar rises into place as a frame comes on
+/// show, stays as one frame gives way to another, and sinks away as the live view comes back.
+class _ShownBarHost extends StatefulWidget {
+  const _ShownBarHost({required this.scan});
+  final ScanSession scan;
+
+  @override
+  State<_ShownBarHost> createState() => _ShownBarHostState();
+}
+
+class _ShownBarHostState extends State<_ShownBarHost> with SingleTickerProviderStateMixin {
+  late final _in = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 220),
+    reverseDuration: const Duration(milliseconds: 160),
+  )..addStatusListener(_settled);
+  late final _eased = CurvedAnimation(
+    parent: _in,
+    curve: Curves.easeOutCubic,
+    reverseCurve: Curves.easeInCubic,
+  );
+  late final _rise = Tween(begin: const Offset(0, .4), end: Offset.zero).animate(_eased);
+
+  /// The frame the bar is of, kept while the bar goes.
+  ScanCapture? _last;
+  bool _syncing = false;
+
+  void _settled(AnimationStatus status) {
+    // Gone: nothing is left of it.
+    if (status == AnimationStatus.dismissed && mounted && !_syncing) setState(() {});
+  }
+
+  void _sync() {
+    _syncing = true;
+    final shown = widget.scan.shown;
+    final still = MediaQuery.disableAnimationsOf(context);
+    if (shown != null) {
+      _last = shown;
+      if (still) {
+        _in.value = 1;
+      } else if (_in.status != AnimationStatus.forward && !_in.isCompleted) {
+        _in.forward();
+      }
+    } else if (still || _last == null) {
+      _in.value = 0;
+    } else if (_in.status != AnimationStatus.reverse && !_in.isDismissed) {
+      _in.reverse();
+    }
+    _syncing = false;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _sync();
+  }
+
+  @override
+  void didUpdateWidget(_ShownBarHost old) {
+    super.didUpdateWidget(old);
+    _sync();
+  }
+
+  @override
+  void dispose() {
+    _eased.dispose();
+    _in.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final shown = widget.scan.shown;
+    final of = shown ?? (_in.isDismissed ? null : _last);
+    if (of == null) return const SizedBox.shrink();
+    return IgnorePointer(
+      // Going, it is no longer pressed.
+      ignoring: shown == null,
+      child: FadeTransition(
+        opacity: _eased,
+        child: SlideTransition(
+          position: _rise,
+          child: _ShownBar(scan: widget.scan, capture: of),
+        ),
+      ),
+    );
+  }
+}
+
+/// The bar floating under the frame showing: what can be done to the frame at once, or, with
+/// the crop open, the crop's shape, the turns, Reset and Done. It eases to the width of what
+/// it holds, which fades in.
+class _ShownBar extends StatelessWidget {
+  const _ShownBar({required this.scan, required this.capture});
+  final ScanSession scan;
+  final ScanCapture capture;
+
+  @override
+  Widget build(BuildContext context) =>
       // The magnification, the crop and the medium are the editor's to tell of.
       ListenableBuilder(listenable: scan.editor, builder: (context, _) => _build(context));
 
@@ -1479,96 +1730,70 @@ class _ShownFrame extends StatelessWidget {
       ];
     }
 
-    return Stack(
-      children: [
-        Positioned.fill(
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: _bar + _margin),
-            child: LayoutBuilder(
-              builder: (context, box) {
-                final size = box.biggest;
-                final dpr = MediaQuery.devicePixelRatioOf(context);
-                // The room the frame has here is what the editor develops it for; layout may
-                // not notify, so after it.
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (scan.looking) editor.updateViewer(size, dpr);
-                });
-                // The editor's canvas once it has a picture of the frame to show.
-                if (doc != null &&
-                    (doc.preview != null ||
-                        doc.previewImage != null ||
-                        doc.importPicture != null)) {
-                  return PhotoCanvas(key: shownCanvasKey, editor: editor, doc: doc);
-                }
-                // Where the canvas will fit it.
-                return Padding(padding: const EdgeInsets.all(_margin), child: _standIn(context));
-              },
-            ),
-          ),
-        ),
-        Positioned(
-          left: _margin,
-          right: _margin,
-          bottom: _margin,
-          height: _bar,
-          child: Center(
-            child: PopoverSurface(
-              key: shownBarKey,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                // A narrow window scrolls the bar rather than cutting its end off.
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: SizedBox(
-                    height: _bar,
-                    child: Row(mainAxisSize: MainAxisSize.min, children: actions),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ],
+    // The crop's bar takes the place of the frame's: the new one fades in as the bar
+    // eases to its width.
+    final Widget held = KeyedSubtree(
+      key: ValueKey(cropping),
+      child: _FadeIn(
+        child: Row(mainAxisSize: MainAxisSize.min, children: actions),
+      ),
     );
-  }
-
-  /// The frame's positive from the strip, until the editor has the frame open.
-  Widget _standIn(BuildContext context) {
-    final palette = Palette.of(context);
-    if (capture.positive == null) {
-      return Center(
-        key: shownFrameKey,
-        child: capture.developing
-            ? Spinner(color: palette.muted, size: 20)
-            : Text(
-                capture.problem ?? 'Its positive could not be developed.',
-                textAlign: TextAlign.center,
-                style: editorText(context, color: palette.muted),
-              ),
-      );
-    }
     return Center(
-      child: AspectRatio(
-        key: shownFrameKey,
-        aspectRatio: capture.shape ?? 3 / 2,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            _Positive(capture, fit: BoxFit.contain),
-            // Its edit changed: the picture on show is being developed again.
-            if (capture.refreshing)
-              Align(
-                alignment: Alignment.topRight,
-                child: Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: Spinner(color: palette.onSelected, size: 16),
-                ),
-              ),
-          ],
+      child: PopoverSurface(
+        key: shownBarKey,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          // A narrow window scrolls the bar rather than cutting its end off.
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: SizedBox(
+              height: _ShownFrame._bar,
+              child: MediaQuery.disableAnimationsOf(context)
+                  ? held
+                  : AnimatedSize(
+                      duration: const Duration(milliseconds: 200),
+                      curve: Curves.easeOutCubic,
+                      child: held,
+                    ),
+            ),
+          ),
         ),
       ),
     );
   }
+}
+
+/// What it holds fades in once, when it is first there.
+class _FadeIn extends StatefulWidget {
+  const _FadeIn({required this.child});
+  final Widget child;
+
+  @override
+  State<_FadeIn> createState() => _FadeInState();
+}
+
+class _FadeInState extends State<_FadeIn> with SingleTickerProviderStateMixin {
+  late final _in = AnimationController(vsync: this, duration: const Duration(milliseconds: 200));
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_in.value < 1 && !_in.isAnimating) {
+      MediaQuery.disableAnimationsOf(context) ? _in.value = 1 : _in.forward();
+    }
+  }
+
+  @override
+  void dispose() {
+    _in.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FadeTransition(
+    opacity: CurvedAnimation(parent: _in, curve: Curves.easeOut),
+    child: widget.child,
+  );
 }
 
 /// The strip of captured frames and the edge that resizes it, for tests.
