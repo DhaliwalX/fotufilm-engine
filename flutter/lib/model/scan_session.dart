@@ -224,6 +224,28 @@ class ScanSession extends ChangeNotifier {
   bool get capturing => _capturing;
   bool _capturing = false;
 
+  /// Of a capture that is a pixel shift series: how many of its frames have come from the
+  /// camera, 0 while the capture is not known to be one.
+  int get seriesFrames => _seriesFrames;
+  int _seriesFrames = 0;
+
+  /// How far along the merge of the series' frames is, 0 to 1; null while they are coming.
+  double? get merging => _merging;
+  double? _merging;
+
+  /// What the host says of a series as it is captured: `{stage: "frames", frames}` as each
+  /// frame comes, then `{stage: "merging", frames, progress}`.
+  void _series(Map<String, dynamic> report) {
+    final frames = (report['frames'] as num?)?.toInt() ?? _seriesFrames;
+    final merging =
+        report['stage'] == 'merging' ? ((report['progress'] as num?)?.toDouble() ?? 0).clamp(0.0, 1.0) : null;
+    if (frames == _seriesFrames && merging == _merging) return;
+    _set(() {
+      _seriesFrames = frames;
+      _merging = merging;
+    });
+  }
+
   /// The frames captured in this session, the newest last.
   List<ScanCapture> captures = const [];
 
@@ -277,10 +299,13 @@ class ScanSession extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<EngineReply> _call(String method, [Map<String, dynamic> params = const {}, bool view = false]) {
+  Future<EngineReply> _call(String method,
+      [Map<String, dynamic> params = const {},
+      bool view = false,
+      void Function(Map<String, dynamic> progress)? onProgress]) {
     final engine = editor.engine!;
     return engine is CameraCalls
-        ? (engine as CameraCalls).callCamera(method, params, view: view)
+        ? (engine as CameraCalls).callCamera(method, params, view: view, onProgress: onProgress)
         : engine.callAside(method, params);
   }
 
@@ -773,10 +798,15 @@ class ScanSession extends ChangeNotifier {
     final run = _run;
     _set(() {
       _capturing = true;
+      _seriesFrames = 0;
+      _merging = null;
       problem = null;
     });
     try {
-      final reply = await _call('cameraCapture', {'folder': into, 'replace': ?replace?.path});
+      final reply = await _call('cameraCapture', {'folder': into, 'replace': ?replace?.path}, false,
+          (report) {
+        if (run == _run && _capturing) _series(report);
+      });
       // A picture taken as the folder was changed is in the folder it was taken for.
       if (run != _run || folder != into) return;
       final files = [for (final file in (reply.json['files'] as List?) ?? const []) file as String];
@@ -806,7 +836,13 @@ class ScanSession extends ChangeNotifier {
     } catch (e) {
       if (run == _run) _set(() => problem = '$e');
     } finally {
-      if (run == _run) _set(() => _capturing = false);
+      if (run == _run) {
+        _set(() {
+          _capturing = false;
+          _seriesFrames = 0;
+          _merging = null;
+        });
+      }
     }
   }
 

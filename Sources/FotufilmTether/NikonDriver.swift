@@ -307,8 +307,11 @@ final class NikonDriver: TetherDriver {
     var captureWait: TimeInterval = 60
     /// How long after one frame of a series its next may take to arrive.
     var seriesWait: TimeInterval = 20
+    /// The least a camera is given to begin a longer series' next frame, when the frames that
+    /// have come could be all of a shorter one.
+    var seriesPause: TimeInterval = 3
 
-    func capture(more: (([TetherPicture]) -> Bool)?) throws -> [TetherPicture] {
+    func capture(more: (([TetherPicture]) -> TetherSeries)?) throws -> [TetherPicture] {
         guard captures else {
             throw TetherError(.unsupported, "\(info.model) does not take pictures from a computer.")
         }
@@ -343,8 +346,12 @@ final class NikonDriver: TetherDriver {
         var arrived = 0
         var complete = false
         var lastArrival = Date()
+        // The longest one picture has been in coming after another.
+        var slowest: TimeInterval = 0
+        // How many pictures there were when the camera first said its capture was complete.
+        var completedAt: Int?
         // What `more` said of the pictures there were when it was last asked.
-        var asked: (count: Int, more: Bool)?
+        var asked: (count: Int, next: TetherSeries)?
         var deadline = Date().addingTimeInterval(captureWait)
         while Date() < deadline {
             for event in try events() {
@@ -353,21 +360,35 @@ final class NikonDriver: TetherDriver {
                     let inMemory = event.code == Event.objectAddedInSdram
                     let handle = inMemory && event.parameter == 0 ? Self.pictureInMemory : event.parameter
                     if let picture = try fetch(handle, inMemory: inMemory) { pictures.append(picture) }
+                    if arrived > 0 { slowest = max(slowest, Date().timeIntervalSince(lastArrival)) }
                     arrived += 1
                     lastArrival = Date()
                 case Event.captureComplete, Event.captureCompleteRecInSdram:
                     complete = true
+                    if completedAt == nil { completedAt = pictures.count }
                 default:
                     break
                 }
             }
+            // Each picture is told of as it comes.
+            if let more, !pictures.isEmpty, asked?.count != pictures.count {
+                asked = (pictures.count, more(pictures))
+            }
             // A raw with a JPEG is two pictures; the second follows the first closely.
-            if arrived > 0, complete || Date().timeIntervalSince(lastArrival) > 2 {
-                guard let more, !pictures.isEmpty else { break }
-                // A series is more exposures, each as long in coming as a picture is.
-                if asked?.count != pictures.count { asked = (pictures.count, more(pictures)) }
-                guard asked?.more == true, Date().timeIntervalSince(lastArrival) < seriesWait else { break }
-                deadline = max(deadline, lastArrival.addingTimeInterval(seriesWait))
+            let quiet = Date().timeIntervalSince(lastArrival)
+            if arrived > 0, complete || quiet > 2 {
+                guard !pictures.isEmpty, let next = asked?.next, next != .over else { break }
+                // A series is more exposures, each as long in coming as a picture is. Where
+                // the frames may be all of a shorter series, a camera that says its capture is
+                // complete only now, and did not after each frame, has said the series is
+                // over; another is given a few times as long as its frames have taken.
+                var wait = seriesWait
+                if next == .perhaps {
+                    if completedAt == pictures.count { break }
+                    wait = min(seriesWait, max(seriesPause, 4 * slowest))
+                }
+                guard quiet < wait else { break }
+                deadline = max(deadline, lastArrival.addingTimeInterval(wait))
             }
             Thread.sleep(forTimeInterval: 0.05)
         }

@@ -12,7 +12,8 @@ import FotufilmEditModel
 extension HostService {
     /// `call` for hosts that show progress: a movie export reports `{progress, frames,
     /// finalizing}`, Export All `{progress, done, total, name?, current?}`, Merge Trichromatic
-    /// Scans `{progress, status}`.
+    /// Scans `{progress, status}`, a capture that is a pixel shift series `{stage, frames,
+    /// progress?}`.
     public func call(_ method: String, params: Data, payload: UnsafeRawBufferPointer?,
                      progress: @escaping ([String: Any]) -> Void) throws -> Answer {
         // An export the host runs beside the editor's develops answers only `cancelBackground`.
@@ -32,6 +33,9 @@ extension HostService {
         case "mergeTrichromatic":
             let parameters = (try? JSONSerialization.jsonObject(with: params)) as? [String: Any] ?? [:]
             return try answer(mergeTrichromatic(parameters, progress: progress))
+        case "cameraCapture":
+            let parameters = (try? JSONSerialization.jsonObject(with: params)) as? [String: Any] ?? [:]
+            return try camera(method, parameters: parameters, progress: progress)
         default:
             return try call(method, params: params, payload: payload)
         }

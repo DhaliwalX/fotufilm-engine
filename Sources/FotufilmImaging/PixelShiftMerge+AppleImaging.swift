@@ -39,39 +39,40 @@ extension PixelShiftMerge {
         let order = try series(headers, names: files.map(\.lastPathComponent))
         progress(0.05)
 
-        // The frames are read side by side, and beside them the first is decoded as a scan:
-        // what the merged picture's colours follow.
+        // The frames are merged, and beside them the first is decoded as a scan: what the
+        // merged picture's colours follow.
         let first = order[0]
         let hint = UTType(filenameExtension: files[first].pathExtension)?.identifier
-        var frames = [Result<NikonRawFrame, Error>?](repeating: nil, count: data.count)
-        var decoded: Decoded?
-        let lock = NSLock()
-        DispatchQueue.concurrentPerform(iterations: data.count + 1) { index in
-            if index == data.count {
-                let scan = Self.decoded(data[first], identifierHint: hint)
-                lock.lock()
-                decoded = scan
-                lock.unlock()
-                return
-            }
-            let read = Result { try NikonRawFrame.read(data[index]) }
-            lock.lock()
-            frames[index] = read
-            lock.unlock()
+        let scan = Scan()
+        let decoding = DispatchGroup()
+        DispatchQueue.global(qos: .userInitiated).async(group: decoding) {
+            scan.decoded = Self.decoded(data[first], identifierHint: hint)
         }
-        let picture = try merge(try frames.map { try $0!.get() })
-        frames = []
-        progress(0.5)
+        var picture: Picture
+        do {
+            picture = try merge(headers, progress: { progress(0.05 + 0.55 * $0) }) {
+                try NikonRawFrame.read(data[$0])
+            }
+        } catch {
+            decoding.wait()
+            throw error
+        }
+        decoding.wait()
 
-        guard let decoded, let matrix = colour(of: picture, decoded: decoded)
+        guard let decoded = scan.decoded, let matrix = colour(of: picture, decoded: decoded)
         else { throw SaveFailure.colour }
-        progress(0.6)
-        let pixels = rendered(picture, matrix: matrix)
-        progress(0.75)
-        try write(pixels, width: picture.width, height: picture.height, to: url,
+        progress(0.65)
+        render(&picture.samples, width: picture.width, black: picture.black, matrix: matrix)
+        progress(0.8)
+        try write(picture.samples, width: picture.width, height: picture.height, to: url,
                   describedBy: data[first], identifierHint: hint, make: headers[first].make,
                   model: headers[first].model, orientation: headers[first].orientation)
         progress(1)
+    }
+
+    /// The first frame's decode, made beside the merge.
+    private final class Scan: @unchecked Sendable {
+        var decoded: Decoded?
     }
 
     /// A frame decoded as a scan (`NegativeScanImport.decode`), small and unturned: interleaved

@@ -13,7 +13,7 @@ import 'package:fotufilm_flutter/model/crop.dart' show FrameMove, movedEdit;
 import 'package:fotufilm_flutter/model/editor.dart';
 import 'package:fotufilm_flutter/model/scan_session.dart';
 import 'package:fotufilm_flutter/ui/kit/icons.dart' show IconLibrary;
-import 'package:fotufilm_flutter/ui/kit/kit.dart' show PillButton, QuietButton;
+import 'package:fotufilm_flutter/ui/kit/kit.dart' show PillButton, ProgressBar, QuietButton;
 import 'package:fotufilm_flutter/ui/theme/theme.dart';
 import 'package:fotufilm_flutter/ui/workspace/scan/scan_session_view.dart';
 import 'package:fotufilm_flutter/ui/workspace/toolbar.dart';
@@ -41,6 +41,9 @@ class _Engine implements EngineConnection, CameraCalls {
 
   /// Holds each capture, and each develop, until the test lets it finish.
   Completer<void>? captureGate, developGate;
+
+  /// What a capture that is waiting at its gate reports its progress to.
+  void Function(Map<String, dynamic> progress)? captureProgress;
 
   /// Why the next develops fail, and how many are first cancelled for another render.
   String? developProblem;
@@ -90,7 +93,7 @@ class _Engine implements EngineConnection, CameraCalls {
 
   @override
   Future<EngineReply> callCamera(String method, Map<String, dynamic> params,
-      {bool view = false}) async {
+      {bool view = false, void Function(Map<String, dynamic> progress)? onProgress}) async {
     if (method != 'cameraFrame') {
       calls.add(params.isEmpty ? method : '$method(${params.values.join(', ')})');
     }
@@ -114,7 +117,9 @@ class _Engine implements EngineConnection, CameraCalls {
           'point': ?point,
         }, null);
       case 'cameraCapture':
+        captureProgress = onProgress;
         await captureGate?.future;
+        captureProgress = null;
         return EngineReply(<String, dynamic>{
           'files': [for (final name in shot) '${params['folder']}/$name'],
           if (params['replace'] != null) 'replaced': replaces,
@@ -609,6 +614,42 @@ void main() {
       expect(scan.captures.map((capture) => capture.merged), [4, 0]);
       await settle();
       await scan.close();
+    });
+
+    test('says how far along a pixel shift series is, frame by frame and then its merge', () async {
+      final scan = await live();
+      var told = 0;
+      scan.addListener(() => told++);
+      engine.merged = 16;
+      engine.shot = ['rolls 001.tif'];
+      engine.captureGate = Completer<void>();
+      final capture = scan.capture();
+      await settle();
+      expect((scan.capturing, scan.seriesFrames, scan.merging), (true, 0, null));
+
+      told = 0;
+      engine.captureProgress!({'stage': 'frames', 'frames': 1});
+      expect((scan.seriesFrames, scan.merging, told), (1, null, 1));
+      engine.captureProgress!({'stage': 'frames', 'frames': 1});
+      expect(told, 1, reason: 'nothing new, nothing told');
+      engine.captureProgress!({'stage': 'frames', 'frames': 16});
+      engine.captureProgress!({'stage': 'merging', 'frames': 16, 'progress': 0});
+      expect((scan.seriesFrames, scan.merging), (16, 0.0));
+      engine.captureProgress!({'stage': 'merging', 'frames': 16, 'progress': 0.45});
+      expect(scan.merging, 0.45);
+      engine.captureProgress!({'stage': 'merging', 'frames': 16, 'progress': 7});
+      expect(scan.merging, 1.0);
+
+      // The series is over with the capture, and a late word of it changes nothing.
+      final late = engine.captureProgress!;
+      engine.captureGate!.complete();
+      engine.captureGate = null;
+      await capture;
+      expect((scan.capturing, scan.seriesFrames, scan.merging), (false, 0, null));
+      expect(scan.captures.single.merged, 16);
+      late({'stage': 'merging', 'frames': 16, 'progress': 0.5});
+      expect((scan.seriesFrames, scan.merging), (0, null));
+      engine.merged = 0;
     });
 
     test('is retaken in its place, the last one, and stays if it cannot be moved', () async {
@@ -1315,10 +1356,24 @@ void main() {
       await tester.pump();
       expect(find.text('Capturing…'), findsOneWidget);
       expect(pressable(find.byKey(captureButtonKey)), isFalse);
+      // One picture has nothing to show of a series; a series shows its frames as they come,
+      // then how far along their merge is.
+      expect(find.byKey(seriesProgressKey), findsNothing);
+      engine.captureProgress!({'stage': 'frames', 'frames': 5});
+      await tester.pump();
+      expect(find.text('Frame 5'), findsOneWidget);
+      expect(tester.widget<ProgressBar>(find.byKey(seriesProgressKey)).value, isNull);
+      engine.captureProgress!({'stage': 'merging', 'frames': 16, 'progress': 0.25});
+      await tester.pump();
+      expect(find.text('Merging 16 frames'), findsOneWidget);
+      expect(find.text('Frame 5'), findsNothing);
+      expect(tester.widget<ProgressBar>(find.byKey(seriesProgressKey)).value, 0.25);
       engine.developGate = Completer<void>();
       engine.captureGate!.complete();
       await tester.pump();
       await tester.pump();
+      expect(find.byKey(seriesProgressKey), findsNothing);
+      expect(find.textContaining('Merging'), findsNothing);
       expect(find.text('Capture'), findsOneWidget);
       expect(find.text('Developing the positive…'), findsOneWidget);
       expect(frame('DSC_0042.NEF'), findsOneWidget);

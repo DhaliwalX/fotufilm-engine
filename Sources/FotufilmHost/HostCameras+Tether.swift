@@ -18,11 +18,19 @@ struct USBCameraTether: HostCameraTether {
 extension TetherCamera: HostCamera {
     var connectionName: String { connection.rawValue }
 
-    func capture(more: (([HostCameraPicture]) -> Bool)?) throws -> [HostCameraPicture] {
+    func capture(more: (([HostCameraPicture]) -> HostCameraSeries)?) throws -> [HostCameraPicture] {
         let host = { (pictures: [TetherPicture]) in
             pictures.map { HostCameraPicture(name: $0.name, data: $0.data, counted: $0.counted) }
         }
-        let pictures: [TetherPicture] = try self.capture(more: more.map { more in { more(host($0)) } })
+        let pictures: [TetherPicture] = try self.capture(more: more.map { more in
+            { pictures -> TetherSeries in
+                switch more(host(pictures)) {
+                case .over: return .over
+                case .perhaps: return .perhaps
+                case .more: return .more
+                }
+            }
+        })
         return host(pictures)
     }
 

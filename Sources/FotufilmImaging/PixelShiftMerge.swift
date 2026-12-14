@@ -9,26 +9,33 @@ public enum PixelShiftMerge {
     public enum Failure: LocalizedError, Equatable {
         case notASeries(String)
         case frames(Int)
-        case incomplete(have: Int)
+        case incomplete(have: Int, of: Int)
         case mixed
+        case unaligned
 
         public var errorDescription: String? {
             switch self {
             case .notASeries(let name):
                 return "\(name) is not a frame of a pixel shift series."
             case .frames(let count):
-                return "A pixel shift series of \(count) frames cannot be merged yet. "
-                    + "Set the camera's number of shots to 4."
-            case .incomplete(let have):
-                return "This pixel shift series has \(have) of its 4 frames."
+                return "A pixel shift series of \(count) frames cannot be merged. "
+                    + "Set the camera's number of shots to 4, 8, 16 or 32."
+            case .incomplete(let have, let of):
+                return "This pixel shift series has \(have) of its \(of) frames."
             case .mixed:
                 return "These frames are not of one pixel shift series."
+            case .unaligned:
+                return "The frames of this pixel shift series do not line up. The camera or "
+                    + "the film moved between them, or the picture has too little detail to tell."
             }
         }
     }
 
-    /// How many frames a series this merges has.
+    /// How many frames the shortest series has: one frame through each filter of the pattern.
     public static let frames = 4
+    /// How many frames a series may have. Eight are four taken twice; sixteen and thirty-two
+    /// stop half a photosite apart as well, and make a picture twice as wide and as high.
+    public static let lengths = [4, 8, 16, 32]
 
     /// Where the sensor stood for each frame of a series of four, as photosites right and down
     /// of where it stood for the first: a point of the subject that frame 1 records at a
@@ -60,18 +67,23 @@ public enum PixelShiftMerge {
             else { throw Failure.mixed }
             places[shift.frame] = index
         }
-        let highest = places.keys.max() ?? 0
-        guard highest <= Self.frames, frames.count <= Self.frames else {
-            throw Failure.frames(max(highest, frames.count))
+        let highest = max(places.keys.max() ?? 0, frames.count)
+        guard let length = lengths.first(where: { $0 >= highest }), places.keys.allSatisfy({ $0 >= 1 })
+        else { throw Failure.frames(highest) }
+        guard places.count == length else {
+            throw Failure.incomplete(have: places.count, of: length)
         }
-        guard places.count == Self.frames else { throw Failure.incomplete(have: places.count) }
-        return (1...Self.frames).map { places[$0]! }
+        return (1...length).map { places[$0]! }
     }
 
-    /// The picture of a series' four frames, in any order. Red and blue are the one frame's
-    /// that recorded them at each point, and green the mean of the two that did.
+    /// The picture of a series' frames, in any order. Of four, red and blue are the one frame's
+    /// that recorded them at each point, and green the mean of the two that did; a longer
+    /// series is laid out by where its frames are found to stand.
     public static func merge(_ frames: [NikonRawFrame]) throws -> Picture {
         let order = try series(frames.map(\.header))
+        guard order.count == Self.frames else {
+            return try merge(frames.map(\.header)) { frames[$0] }
+        }
         let first = frames[0].header
         // A frame is read up to one photosite left of and above each pixel.
         var crop = first.crop
@@ -160,7 +172,7 @@ public enum PixelShiftMerge {
         open(0)
     }
 
-    @inline(__always) private static func level(_ value: Int) -> UInt16 {
+    @inline(__always) static func level(_ value: Int) -> UInt16 {
         UInt16(min(max(value, 0), 0xFFFF))
     }
 
@@ -267,31 +279,36 @@ public enum PixelShiftMerge {
     /// A picture's samples mixed by `matrix` above black into 16-bit values of another space,
     /// where 1 is 65535: interleaved red, green and blue.
     public static func rendered(_ picture: Picture, matrix: [SIMD3<Double>]) -> [UInt16] {
-        var out = [UInt16](repeating: 0, count: picture.samples.count)
+        var out = picture.samples
+        render(&out, width: picture.width, black: picture.black, matrix: matrix)
+        return out
+    }
+
+    /// `rendered`, of samples that become the mixed values where they are: a picture of a
+    /// long series is too large to keep twice.
+    static func render(_ samples: inout [UInt16], width: Int, black: UInt16,
+                       matrix: [SIMD3<Double>]) {
         let rows = matrix.map { SIMD3<Float>($0) * 65535 }
-        let black = Float(picture.black)
-        picture.samples.withUnsafeBufferPointer { samples in
-            out.withUnsafeMutableBufferPointer { out in
-                let out = UncheckedSendable(out), samples = UncheckedSendable(samples)
-                let band = 64 * picture.width
-                let pixels = picture.width * picture.height
-                DispatchQueue.concurrentPerform(iterations: (pixels + band - 1) / band) { index in
-                    for pixel in (index * band)..<min(pixels, (index + 1) * band) {
-                        let at = pixel * 3
-                        let camera = SIMD3(Float(samples.value[at]), Float(samples.value[at + 1]),
-                                           Float(samples.value[at + 2])) - black
-                        for channel in 0..<3 {
-                            let value = (rows[channel] * camera).sum() + 0.5
-                            out.value[at + channel] = UInt16(min(max(value, 0), 65535))
-                        }
+        let black = Float(black)
+        let pixels = samples.count / 3
+        samples.withUnsafeMutableBufferPointer { samples in
+            let samples = UncheckedSendable(samples)
+            let band = 64 * max(1, width)
+            DispatchQueue.concurrentPerform(iterations: (pixels + band - 1) / band) { index in
+                for pixel in (index * band)..<min(pixels, (index + 1) * band) {
+                    let at = pixel * 3
+                    let camera = SIMD3(Float(samples.value[at]), Float(samples.value[at + 1]),
+                                       Float(samples.value[at + 2])) - black
+                    for channel in 0..<3 {
+                        let value = (rows[channel] * camera).sum() + 0.5
+                        samples.value[at + channel] = UInt16(min(max(value, 0), 65535))
                     }
                 }
             }
         }
-        return out
     }
 
-    private struct UncheckedSendable<Value>: @unchecked Sendable {
+    struct UncheckedSendable<Value>: @unchecked Sendable {
         var value: Value
         init(_ value: Value) { self.value = value }
     }

@@ -47,10 +47,10 @@ protocol TetherDriver: AnyObject {
     /// goes to the computer, not to the camera's card.
     ///
     /// A camera set to take a series of exposures at one release, a pixel shift series, sends
-    /// them one after another. `more` is asked, of the pictures that have come, whether the
-    /// series has others to come, and those are waited for; nil when one picture is all that is
+    /// them one after another. `more` is asked, as each picture comes, what is to come after
+    /// the pictures there are, and that is waited for; nil when one picture is all that is
     /// wanted.
-    func capture(more: (([TetherPicture]) -> Bool)?) throws -> [TetherPicture]
+    func capture(more: (([TetherPicture]) -> TetherSeries)?) throws -> [TetherPicture]
 
     /// Ends the live view and puts back what `start` changed. Never throws: the camera may
     /// already be gone.
@@ -99,4 +99,15 @@ enum JPEGStream {
         guard last > first else { return nil }
         return Data(bytes[first..<(last + 2)])
     }
+}
+
+/// What is to come of a capture after the pictures it has brought.
+public enum TetherSeries: Sendable {
+    /// Nothing: the pictures are all of it.
+    case over
+    /// The pictures may be a whole series or the beginning of a longer one. The camera is
+    /// given a little while, by how its pictures have been coming, to send another.
+    case perhaps
+    /// The series has frames still to come.
+    case more
 }

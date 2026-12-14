@@ -28,7 +28,7 @@ final class SimulatedDriver: TetherDriver {
     let captures = true
 
     /// The whole chart as the lens stands, as a camera's JPEG.
-    func capture(more: (([TetherPicture]) -> Bool)?) throws -> [TetherPicture] {
+    func capture(more: (([TetherPicture]) -> TetherSeries)?) throws -> [TetherPicture] {
         guard live, let scene else {
             throw TetherError(.notReady, "The simulated camera is not showing its live view.")
         }

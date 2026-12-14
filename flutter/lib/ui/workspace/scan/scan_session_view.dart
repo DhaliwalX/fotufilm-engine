@@ -818,9 +818,14 @@ const _captureDetail =
     'the folder already had.\n\n'
     'Retake (R) takes the last frame captured again in its place; the frame it replaces goes '
     'to the Trash.\n\n'
-    'Pixel shift: turn on Pixel shift shooting in the camera\'s photo shooting menu, with 4 '
-    'shots. Capture then takes the whole series, which takes a few seconds longer, keeps its '
-    'frames in the folder\'s Pixel Shift Frames, and saves the merged picture as the frame.';
+    'Pixel shift: turn on Pixel shift shooting in the camera\'s photo shooting menu, with 4, 8, '
+    '16 or 32 shots. Capture then takes the whole series, keeps its frames in the folder\'s '
+    'Pixel Shift Frames, and saves the merged picture as the frame. 8 shots are 4 taken twice, '
+    'for less noise; 16 and 32 make a picture twice as wide and as high. Keep the camera and '
+    'the film still until the last frame: a series whose frames do not line up is not merged.';
+
+/// How far along a pixel shift series is, for tests to find.
+final seriesProgressKey = GlobalKey(debugLabel: 'series progress');
 
 /// Retake, for tests to press.
 final retakeButtonKey = GlobalKey(debugLabel: 'retake');
@@ -871,6 +876,18 @@ class _CapturePanel extends StatelessWidget {
         if (live && !scan.canCapture) ...[
           const SizedBox(height: 6),
           Text('This camera does not take pictures from a computer.', style: muted),
+        ],
+        // A pixel shift series: its frames as they come, then their merge.
+        if (scan.capturing && scan.seriesFrames > 0) ...[
+          const SizedBox(height: 10),
+          ProgressBar(key: seriesProgressKey, value: scan.merging),
+          const SizedBox(height: 4),
+          Text(
+            scan.merging == null
+                ? 'Frame ${scan.seriesFrames}'
+                : 'Merging ${scan.seriesFrames} frames',
+            style: muted,
+          ),
         ],
         if (newest != null) ...[
           const SizedBox(height: 8),

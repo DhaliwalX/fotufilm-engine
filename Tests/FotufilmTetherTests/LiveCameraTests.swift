@@ -104,7 +104,7 @@ final class LiveCameraTests: XCTestCase {
             let series = Int(environment["FOTUFILM_TETHER_LIVE_SERIES"] ?? "") ?? 1
             let pictures = try camera.capture { pictures in
                 print("\(pictures.count) of \(series) after \(Date().timeIntervalSince(asked)) s")
-                return pictures.count < series
+                return pictures.count < series ? .more : .over
             }
             print("captured in \(Date().timeIntervalSince(asked)) s:", pictures.map { "\($0.name) \($0.data.count) bytes" })
             XCTAssertFalse(pictures.isEmpty)

@@ -3,9 +3,9 @@ import Foundation
 import FotufilmImaging
 #endif
 
-/// A capture that is a pixel shift series: a camera set to shift its sensor takes four frames
-/// at one release, which are kept as the camera made them and merged into one picture of the
-/// roll (`PixelShiftMerge`).
+/// A capture that is a pixel shift series: a camera set to shift its sensor takes four, eight,
+/// sixteen or thirty-two frames at one release, which are kept as the camera made them and
+/// merged into one picture of the roll (`PixelShiftMerge`).
 extension HostCameras {
     /// The folder, inside a roll's, where the frames of its merged pictures are kept.
     static let pixelShiftFolder = "Pixel Shift Frames"
@@ -15,36 +15,43 @@ extension HostCameras {
         pictures.map { (try? NikonRawFrame.header(of: $0.data))?.shift }
     }
 
-    /// Whether the pictures that have come of a capture begin a series whose other frames are
-    /// to come (`HostCamera.capture`).
-    static func awaitsSeries(_ pictures: [HostCameraPicture]) -> Bool {
-        guard let last = shifts(pictures).compactMap({ $0 }).last else { return false }
-        return last.frame < PixelShiftMerge.frames
+    /// What is to come after the pictures a capture has brought (`HostCamera.capture`), and
+    /// how many frames of a series they are. A frame does not say how long its series is:
+    /// four, eight and sixteen frames may be all of one or the beginning of a longer.
+    static func awaitsSeries(_ pictures: [HostCameraPicture]) -> (next: HostCameraSeries, frames: Int) {
+        let frames = shifts(pictures).compactMap { $0 }
+        guard let last = frames.last else { return (.over, 0) }
+        guard last.frame < PixelShiftMerge.lengths.last! else { return (.over, frames.count) }
+        return (PixelShiftMerge.lengths.contains(last.frame) ? .perhaps : .more, frames.count)
     }
 
     /// Saves one capture's pictures into `folder` and answers `cameraCapture`'s reply: `files`,
     /// what the session shows of the capture. A picture is its file, or files; a pixel shift
     /// series is the one picture merged from it, with `pixelShift.frames` the frames it was
     /// merged from, kept in a folder of their own.
-    static func store(_ pictures: [HostCameraPicture], in folder: URL) throws -> [String: Any] {
+    /// `merging` is told how many frames a series being merged has, and how far along it is.
+    static func store(_ pictures: [HostCameraPicture], in folder: URL,
+                      merging: (Int, Double) -> Void = { _, _ in }) throws -> [String: Any] {
         let shifts = shifts(pictures)
         #if canImport(CoreImage)
         if let series = shifts.compactMap({ $0 }).first?.series {
-            return try store(series: series, of: pictures, shifts: shifts, in: folder)
+            return try store(series: series, of: pictures, shifts: shifts, in: folder,
+                             merging: merging)
         }
         #endif
         return ["files": try numbered(pictures, in: folder).map { try save($0, into: folder).path }]
     }
 
     #if canImport(CoreImage)
-    /// Merges the series its frames' files hold into a picture saved at a place. Tests merge
-    /// their own way.
-    nonisolated(unsafe) static var mergeSeries: ([URL], URL) throws -> Void = {
-        try PixelShiftMerge.save(series: $0, to: $1)
+    /// Merges the series its frames' files hold into a picture saved at a place, and says how
+    /// far along it is. Tests merge their own way.
+    nonisolated(unsafe) static var mergeSeries: ([URL], URL, (Double) -> Void) throws -> Void = {
+        try PixelShiftMerge.save(series: $0, to: $1, progress: $2)
     }
 
     private static func store(series: UInt32, of pictures: [HostCameraPicture],
-                              shifts: [NikonRawFrame.Shift?], in folder: URL) throws -> [String: Any] {
+                              shifts: [NikonRawFrame.Shift?], in folder: URL,
+                              merging: (Int, Double) -> Void) throws -> [String: Any] {
         // The series is one frame of the roll, named as a picture would be.
         var stem = nextFrame(in: folder)
         if let first = zip(pictures, shifts).first(where: { $0.1 != nil })?.0, first.counted {
@@ -76,7 +83,8 @@ extension HostCameras {
         }
         do {
             try HostActivity.during("Merging a pixel shift series") {
-                try mergeSeries(frames, merged)
+                merging(frames.count, 0)
+                try mergeSeries(frames, merged) { merging(frames.count, $0) }
             }
         } catch {
             let why = (error as? LocalizedError)?.errorDescription ?? "\(error)"

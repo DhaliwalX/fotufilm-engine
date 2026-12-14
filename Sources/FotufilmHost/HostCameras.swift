@@ -38,9 +38,15 @@ protocol HostCamera: AnyObject {
     func setFocusPoint(x: Double, y: Double) throws
     /// Takes a picture and answers its file, or files, each with the name the camera gave it.
     /// A camera set to take a series at one release sends its frames one after another: `more`
-    /// is asked, of those that have come, whether others are to come, and they are waited for.
-    func capture(more: (([HostCameraPicture]) -> Bool)?) throws -> [HostCameraPicture]
+    /// is asked, as each comes, what is to come after those there are, and that is waited for.
+    func capture(more: (([HostCameraPicture]) -> HostCameraSeries)?) throws -> [HostCameraPicture]
     func close()
+}
+
+/// What is to come of a capture after the pictures it has brought: nothing, perhaps the frames
+/// of a longer series than the one they could be all of, or frames for certain.
+enum HostCameraSeries {
+    case over, perhaps, more
 }
 
 /// A picture a camera took: its file, the name the camera gave it, and whether that name is one
@@ -210,7 +216,10 @@ extension HostService {
         "cameraCapture", "cameraClose",
     ]
 
-    func camera(_ method: String, parameters: [String: Any]) throws -> Answer {
+    /// `progress` is told of a capture that is a pixel shift series: `{stage: "frames", frames}`
+    /// as each frame comes from the camera, then `{stage: "merging", frames, progress}`, 0 to 1.
+    func camera(_ method: String, parameters: [String: Any],
+                progress: (([String: Any]) -> Void)? = nil) throws -> Answer {
         do {
             switch method {
             case "cameraList":
@@ -256,10 +265,16 @@ extension HostService {
                     != directory.standardizedFileURL.path {
                     throw HostEngine.Failure(description: "The frame to retake is not in the folder.")
                 }
-                let pictures = try cameras.camera().capture(more: HostCameras.awaitsSeries)
+                let pictures = try cameras.camera().capture { pictures in
+                    let (next, frames) = HostCameras.awaitsSeries(pictures)
+                    if frames > 0 { progress?(["stage": "frames", "frames": frames]) }
+                    return next
+                }
                 // The frame leaves only once there is a picture to take its place.
                 let replaced = retaken.map(HostCameras.discardFrame)
-                var reply = try HostCameras.store(pictures, in: directory)
+                var reply = try HostCameras.store(pictures, in: directory) { frames, done in
+                    progress?(["stage": "merging", "frames": frames, "progress": done])
+                }
                 if let replaced { reply["replaced"] = replaced }
                 return try answer(reply)
             case "cameraMagnify":

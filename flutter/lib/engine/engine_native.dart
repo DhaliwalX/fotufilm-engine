@@ -151,13 +151,14 @@ class NativeEngine implements EngineConnection, CameraCalls {
 
   @override
   Future<EngineReply> callCamera(String method, Map<String, dynamic> params,
-      {bool view = false}) async {
+      {bool view = false, void Function(Map<String, dynamic> progress)? onProgress}) async {
     final lane = await (view
         ? _liveView ??= _startLane('fotufilm-live-view')
         : _camera ??= _startLane('fotufilm-camera'));
     final id = _next++;
     final completer = _pending[id] = Completer<EngineReply>();
-    lane.send((id, method, jsonEncode(params), null, false));
+    if (onProgress != null) _progress[id] = onProgress;
+    lane.send((id, method, jsonEncode(params), null, onProgress != null));
     return completer.future;
   }
 

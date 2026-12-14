@@ -167,7 +167,7 @@ final class PixelShiftMergeTests: XCTestCase {
         let scene = Scene(width: 8, height: 6)
         let frames = try series(of: scene)
         XCTAssertThrowsError(try PixelShiftMerge.merge(Array(frames.prefix(3)))) { error in
-            XCTAssertEqual(error as? PixelShiftMerge.Failure, .incomplete(have: 3))
+            XCTAssertEqual(error as? PixelShiftMerge.Failure, .incomplete(have: 3, of: 4))
         }
         let other = try series(of: scene, id: 78)
         XCTAssertThrowsError(try PixelShiftMerge.merge(Array(frames.prefix(3)) + [other[3]])) { error in
@@ -182,11 +182,17 @@ final class PixelShiftMergeTests: XCTestCase {
                                                         names: ["a", "b", "c", "d"])) { error in
             XCTAssertEqual(error as? PixelShiftMerge.Failure, .notASeries("b"))
         }
+        // A frame numbered past four is of a longer series, the rest of which is not here.
         var long = frames
         long[3].header.shift?.frame = 7
         XCTAssertThrowsError(try PixelShiftMerge.merge(long)) { error in
-            XCTAssertEqual(error as? PixelShiftMerge.Failure, .frames(7))
-            XCTAssertTrue(error.localizedDescription.contains("4"))
+            XCTAssertEqual(error as? PixelShiftMerge.Failure, .incomplete(have: 4, of: 8))
+            XCTAssertTrue(error.localizedDescription.contains("4 of its 8"))
+        }
+        long[3].header.shift?.frame = 40
+        XCTAssertThrowsError(try PixelShiftMerge.merge(long)) { error in
+            XCTAssertEqual(error as? PixelShiftMerge.Failure, .frames(40))
+            XCTAssertTrue(error.localizedDescription.contains("32"))
         }
     }
 

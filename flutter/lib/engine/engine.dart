@@ -57,7 +57,9 @@ abstract interface class EngineConnection {
 /// [EngineConnection.callAside].
 abstract interface class CameraCalls {
   /// A camera call; `view` is the live view's own (`cameraFrame`), which waits for a picture.
-  Future<EngineReply> callCamera(String method, Map<String, dynamic> params, {bool view = false});
+  /// `onProgress` hears of a capture that is a series as it goes: `{stage, frames, progress?}`.
+  Future<EngineReply> callCamera(String method, Map<String, dynamic> params,
+      {bool view = false, void Function(Map<String, dynamic> progress)? onProgress});
 }
 
 /// Starts this platform's engine.

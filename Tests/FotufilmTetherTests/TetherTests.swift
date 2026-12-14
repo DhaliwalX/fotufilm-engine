@@ -303,7 +303,7 @@ final class NikonDriverTests: XCTestCase {
             var asked: [Int] = []
             let pictures = try driver.capture { pictures in
                 asked.append(pictures.count)
-                return pictures.count < 4
+                return pictures.count < 4 ? .more : .over
             }
             XCTAssertEqual(pictures.map(\.data), camera.series.map(\.data), "\(completesFrames)")
             XCTAssertTrue(pictures.allSatisfy { !$0.counted })
@@ -312,6 +312,35 @@ final class NikonDriverTests: XCTestCase {
             XCTAssertEqual(camera.taken, 1, "one release takes the series")
             XCTAssertEqual(asked.last, 4)
             XCTAssertEqual(asked, asked.sorted(), "asked once of each number of pictures")
+        }
+    }
+
+    func testFramesThatMayBeAllOfASeriesAreGivenAWhileForMore() throws {
+        // Four frames may be a series of four or the beginning of one of eight. A camera that
+        // says its capture is complete once, after the last frame, has said which; one that
+        // says so after every frame is given a while to send another.
+        for (frames, completesFrames) in [(4, false), (4, true), (8, false), (8, true)] {
+            let camera = ScriptedNikon()
+            camera.series = (1...frames).map { ("DSC_0000.NEF", Data([UInt8($0), 7, 7])) }
+            camera.completesFrames = completesFrames
+            let (_, driver) = try open(camera)
+            try driver.start()
+            driver.seriesPause = 0.4
+            var asked: [Int] = []
+            let began = Date()
+            let pictures = try driver.capture { pictures in
+                asked.append(pictures.count)
+                return pictures.count == 8 ? .over : pictures.count % 4 == 0 ? .perhaps : .more
+            }
+            let took = Date().timeIntervalSince(began)
+            XCTAssertEqual(pictures.map(\.data), camera.series.map(\.data), "\(frames) \(completesFrames)")
+            XCTAssertEqual(asked, Array(1...frames), "told of each frame as it came")
+            if frames == 4, completesFrames {
+                XCTAssertGreaterThan(took, 0.4)
+            } else if !completesFrames {
+                XCTAssertLessThan(took, 0.4, "\(frames): the camera said the series was over")
+            }
+            XCTAssertLessThan(took, 3)
         }
     }
 
@@ -336,7 +365,7 @@ final class NikonDriverTests: XCTestCase {
         try driver.start()
         driver.seriesWait = 0.3
         let began = Date()
-        let pictures = try driver.capture { _ in true }
+        let pictures = try driver.capture { _ in .more }
         XCTAssertEqual(pictures.count, 2)
         XCTAssertLessThan(Date().timeIntervalSince(began), 3)
     }

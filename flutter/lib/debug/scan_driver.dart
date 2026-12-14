@@ -13,12 +13,17 @@
 //   {"scanMark": true}                 counts the lens's steps from here
 //   {"scanCapture": true}              takes a picture, saves it and waits for its positive
 //   {"scanRetake": true}               takes the last frame again, in its place
+//   {"scanCapture": "begin"}           takes a picture without waiting for it
+//   {"scanSeries": 3}                  waits for a pixel shift series being captured to have this
+//                                      many frames; "merging" for its merge, "done" for its end
 //   {"scanFilm": "portra-400"}         reads the session's frames as a film (null: Automatic)
 //   {"scanMove": [0, "left"]}          turns or flips a frame: left, right, mirror, upsideDown
 //   {"scanPreview": 0}                 shows a frame large over the strip (null hides it)
 //   {"scanEdit": 0}                    opens a captured frame in the editor; the session waits
 //   {"scanBack": true}                 comes back to the session from the editor
 //   {"scanStrip": 220}                 makes the strip of captured frames this tall (null resets)
+import 'dart:async';
+
 import '../model/crop.dart' show FrameMove;
 import '../model/editor.dart';
 import '../model/scan_session.dart';
@@ -78,8 +83,45 @@ Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function
     await settle();
   }
   if (c['scanMark'] == true) scan.markPosition();
+  // A capture begun and not waited for, so that a series can be looked at as it comes.
+  if (c['scanCapture'] == 'begin') {
+    unawaited(scan.capture());
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+  }
+  if (c['scanSeries'] case final Object wanted) {
+    final deadline = DateTime.now().add(const Duration(seconds: 120));
+    bool short() => wanted == 'merging'
+        ? scan.merging == null
+        : wanted == 'done'
+            ? true
+            : scan.seriesFrames < (wanted as num);
+    while (scan.capturing && short() && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    while (wanted == 'done' &&
+        scan.captures.any((capture) => capture.developing) &&
+        DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    log('scan series capturing ${scan.capturing} frames ${scan.seriesFrames} merging ${scan.merging}');
+  }
   if (c['scanCapture'] == true || c['scanRetake'] == true) {
-    await (c['scanRetake'] == true ? scan.retake() : scan.capture());
+    // A pixel shift series says how far along it is.
+    var said = '';
+    void series() {
+      if (!scan.capturing || scan.seriesFrames == 0) return;
+      final now = scan.merging == null
+          ? 'frame ${scan.seriesFrames}'
+          : 'merging ${scan.seriesFrames} frames ${(scan.merging! * 100).round()}%';
+      if (now != said) log('scan series ${said = now}');
+    }
+
+    scan.addListener(series);
+    try {
+      await (c['scanRetake'] == true ? scan.retake() : scan.capture());
+    } finally {
+      scan.removeListener(series);
+    }
     final deadline = DateTime.now().add(const Duration(seconds: 60));
     while (scan.captures.any((capture) => capture.developing) && DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 50));

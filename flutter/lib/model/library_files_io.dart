@@ -18,7 +18,7 @@ Future<String?> chooseFolder() => getDirectoryPath(confirmButtonText: 'Add Folde
 Future<void> forgetFolder(String folder) async {}
 
 /// The folder, inside a roll's, where a scan session keeps the frames of the pixel shift series
-/// it merged. The library shows the merged pictures, not the four frames each was made from.
+/// it merged. The library shows the merged pictures, not the frames each was made from.
 const pixelShiftFramesFolder = 'Pixel Shift Frames';
 
 /// Every file under `folder` the library shows, depth first, as [FileRow]s relative to it.

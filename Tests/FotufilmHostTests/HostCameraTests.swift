@@ -44,11 +44,13 @@ final class HostCameraTests: XCTestCase {
         /// The frames of a series the camera takes at one release, sent one after another.
         var series: [Data] = []
         var asked: [Int] = []
+        /// What the camera was told is to come, each time it asked.
+        var told: [HostCameraSeries] = []
 
         /// A camera that takes no picture.
         var fails = false
 
-        func capture(more: (([HostCameraPicture]) -> Bool)?) throws -> [HostCameraPicture] {
+        func capture(more: (([HostCameraPicture]) -> HostCameraSeries)?) throws -> [HostCameraPicture] {
             if fails { throw HostEngine.Failure(description: "The camera took no picture.") }
             taken += 1
             if !series.isEmpty {
@@ -56,7 +58,9 @@ final class HostCameraTests: XCTestCase {
                 for frame in series {
                     sent.append(HostCameraPicture(name: "DSC_0000.NEF", data: frame, counted: false))
                     asked.append(sent.count)
-                    guard more?(sent) == true else { break }
+                    guard let next = more?(sent) else { break }
+                    told.append(next)
+                    if next == .over { break }
                 }
                 return sent
             }
@@ -209,7 +213,7 @@ final class HostCameraTests: XCTestCase {
         let merge = HostCameras.mergeSeries
         defer { HostCameras.mergeSeries = merge }
         var merged: [[String]] = []
-        HostCameras.mergeSeries = { frames, picture in
+        HostCameras.mergeSeries = { frames, picture, _ in
             merged.append(frames.map(\.lastPathComponent))
             try Data("merged".utf8).write(to: picture)
         }
@@ -263,7 +267,7 @@ final class HostCameraTests: XCTestCase {
             discarded.append(file.lastPathComponent)
             try FileManager.default.removeItem(at: file)
         }
-        HostCameras.mergeSeries = { _, picture in try Data("merged".utf8).write(to: picture) }
+        HostCameras.mergeSeries = { _, picture, _ in try Data("merged".utf8).write(to: picture) }
         _ = try call("cameraOpen", ["id": "usb:1"])
         let camera = tether.made[0]
         camera.keepsInMemory = true
@@ -316,6 +320,53 @@ final class HostCameraTests: XCTestCase {
         XCTAssertThrowsError(try call("cameraCapture", [
             "folder": folder.path, "replace": folder.deletingLastPathComponent().appendingPathComponent("x.NEF").path,
         ]))
+    }
+
+    func testLongerSeriesIsWaitedForAndSaysHowFarAlongItIs() throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("fotufilm-capture-\(UUID().uuidString)/Roll 7")
+        defer { try? FileManager.default.removeItem(at: folder.deletingLastPathComponent()) }
+        let merge = HostCameras.mergeSeries
+        defer { HostCameras.mergeSeries = merge }
+        HostCameras.mergeSeries = { _, picture, progress in
+            progress(0.5)
+            try Data("merged".utf8).write(to: picture)
+            progress(1)
+        }
+        _ = try call("cameraOpen", ["id": "usb:1"])
+        let camera = tether.made[0]
+        camera.series = seriesFrames(32)
+
+        var reports: [[String: Any]] = []
+        let answer = try service.call(
+            "cameraCapture", params: JSONSerialization.data(withJSONObject: ["folder": folder.path]),
+            payload: nil, progress: { reports.append($0) })
+        let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: answer.json) as? [String: Any])
+        // Four, eight and sixteen frames may be all of a series; thirty-two are.
+        XCTAssertEqual(camera.asked, Array(1...32))
+        XCTAssertEqual(camera.told.enumerated().filter { $0.element != .more }.map { $0.offset + 1 },
+                       [4, 8, 16, 32])
+        XCTAssertEqual(camera.told.last, .over)
+        XCTAssertEqual(Array(camera.told.prefix(4)), [.more, .more, .more, .perhaps])
+        let frames = try XCTUnwrap((reply["pixelShift"] as? [String: Any])?["frames"] as? [String])
+        XCTAssertEqual(frames.count, 32)
+        XCTAssertEqual(URL(fileURLWithPath: frames[31]).lastPathComponent, "Roll 7 001-32.NEF")
+        // Each frame is told of as it comes, then the merge as it goes.
+        let coming = reports.filter { $0["stage"] as? String == "frames" }
+        XCTAssertEqual(coming.compactMap { $0["frames"] as? Int }, Array(1...32))
+        let merging = reports.filter { $0["stage"] as? String == "merging" }
+        XCTAssertEqual(merging.compactMap { $0["progress"] as? Double }, [0, 0.5, 1])
+        XCTAssertTrue(merging.allSatisfy { $0["frames"] as? Int == 32 })
+        XCTAssertEqual(reports.count, 35)
+        XCTAssertEqual(reports.last?["stage"] as? String, "merging")
+
+        // A picture that is not a frame of a series is told of by its answer alone.
+        camera.series = []
+        reports = []
+        _ = try service.call(
+            "cameraCapture", params: JSONSerialization.data(withJSONObject: ["folder": folder.path]),
+            payload: nil, progress: { reports.append($0) })
+        XCTAssertTrue(reports.isEmpty)
     }
 
     func testSeriesThatCannotBeMergedKeepsItsFramesAndSaysWhere() throws {

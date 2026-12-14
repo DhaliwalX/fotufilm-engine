@@ -213,9 +213,9 @@ public final class TetherCamera {
 
     /// Takes a picture as the camera is set and answers its file, or files when the camera
     /// makes more than one of each picture. The live view waits meanwhile. Of a camera set to
-    /// take a series at one release, `more` is asked whether the pictures that have come are
-    /// all of it, and the rest are waited for.
-    public func capture(more: (([TetherPicture]) -> Bool)? = nil) throws -> [TetherPicture] {
+    /// take a series at one release, `more` is asked as each picture comes whether the pictures
+    /// there are are all of it, and the rest are waited for.
+    public func capture(more: (([TetherPicture]) -> TetherSeries)? = nil) throws -> [TetherPicture] {
         try command { try driver.capture(more: more) }
     }
 
