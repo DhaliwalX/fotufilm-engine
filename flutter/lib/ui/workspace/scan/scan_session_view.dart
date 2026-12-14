@@ -6,9 +6,11 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart' show kPrimaryButton, kSecondaryButton;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../../app/host_window.dart';
 import '../../../model/crop.dart' show FrameMove;
 import '../../../model/editor.dart';
 import '../../../model/negative_document.dart' show isGenericNegativeId;
@@ -17,6 +19,7 @@ import '../../kit/kit.dart';
 import '../../theme/theme.dart';
 import '../dialogs.dart';
 import '../editing_dialogs.dart' show NameField;
+import '../library/library_dialogs.dart' show showMenuAt;
 import '../library/library_folders.dart' show Spinner;
 
 class ScanSessionView extends StatefulWidget {
@@ -519,6 +522,44 @@ class _StripFrameState extends State<_StripFrame> {
     });
   }
 
+  /// The frame's menu, at the pointer: what its large picture offers, and what is the
+  /// frame's alone.
+  void _menu(Offset position) {
+    final scan = widget.scan, capture = widget.capture;
+    widget.hover.away();
+    void Function()? move(FrameMove move) =>
+        capture.edit == null ? null : () => scan.move(capture, move);
+    final last = scan.captures.isNotEmpty && identical(scan.captures.last, capture);
+    showMenuAt(context, position, width: 200, [
+      MenuItem(label: 'Edit', onSelected: () => scan.edit(capture)),
+      const MenuItem.divider(),
+      MenuItem(label: 'Turn Left', onSelected: move(FrameMove.left)),
+      MenuItem(label: 'Turn Right', onSelected: move(FrameMove.right)),
+      MenuItem(label: 'Flip Left for Right', onSelected: move(FrameMove.mirror)),
+      MenuItem(label: 'Flip Top for Bottom', onSelected: move(FrameMove.upsideDown)),
+      if (last && !capture.earlier) ...[
+        const MenuItem.divider(),
+        MenuItem(label: 'Retake', detail: 'R', onSelected: scan.canRetake ? scan.retake : null),
+      ],
+      if (HostWindow.showsFiles) ...[
+        const MenuItem.divider(),
+        MenuItem(
+          label: HostWindow.revealLabel,
+          onSelected: () => HostWindow.reveal([capture.path]),
+        ),
+      ],
+    ]);
+  }
+
+  /// A press with the secondary button, or with Control held, asks for the menu.
+  static bool _asksForMenu(int buttons) {
+    final keys = HardwareKeyboard.instance;
+    return buttons == kSecondaryButton ||
+        (buttons == kPrimaryButton && keys.isControlPressed && !keys.isMetaPressed);
+  }
+
+  bool _menuPress = false;
+
   @override
   Widget build(BuildContext context) {
     _follow();
@@ -590,33 +631,41 @@ class _StripFrameState extends State<_StripFrame> {
           setState(() => _over = false);
           widget.hover.left();
         },
-        child: GestureDetector(
-          key: ValueKey('strip frame ${capture.path}'),
-          behavior: HitTestBehavior.opaque,
-          onTap: () {
-            widget.hover.away();
-            widget.scan.edit(capture);
+        child: Listener(
+          onPointerDown: (event) {
+            _menuPress = _asksForMenu(event.buttons);
+            if (_menuPress) _menu(event.position);
           },
-          child: SizedBox(
-            width: widget.height * shape,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                picture,
-                if (widget.named)
-                  SizedBox(
-                    height: _StripFrame.nameHeight,
-                    child: Align(
-                      alignment: Alignment.bottomCenter,
-                      child: Text(
-                        capture.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: editorText(context, size: TextSizes.label, color: palette.muted),
+          child: GestureDetector(
+            key: ValueKey('strip frame ${capture.path}'),
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              // A press that asked for the menu is not also a click.
+              if (_menuPress) return;
+              widget.hover.away();
+              widget.scan.edit(capture);
+            },
+            child: SizedBox(
+              width: widget.height * shape,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  picture,
+                  if (widget.named)
+                    SizedBox(
+                      height: _StripFrame.nameHeight,
+                      child: Align(
+                        alignment: Alignment.bottomCenter,
+                        child: Text(
+                          capture.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: editorText(context, size: TextSizes.label, color: palette.muted),
+                        ),
                       ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
         ),

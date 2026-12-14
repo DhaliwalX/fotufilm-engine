@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1567,6 +1568,35 @@ void main() {
       await wait(400);
       expect(scan.previewed, isNull);
       expect(find.byKey(framePreviewKey), findsNothing);
+
+      // A right click on a frame: its menu at the pointer, in place of the large picture.
+      await mouse.moveTo(tester.getCenter(frame(first)));
+      await wait();
+      expect(find.byKey(framePreviewKey), findsOneWidget);
+      await tester.tap(frame(first), buttons: kSecondaryButton);
+      await wait();
+      expect(find.byKey(framePreviewKey), findsNothing);
+      expect(scan.editing, isFalse, reason: 'a right click is not a click');
+      for (final label in ['Edit', 'Turn Left', 'Turn Right', 'Flip Left for Right', 'Flip Top for Bottom']) {
+        expect(find.text(label), findsOneWidget, reason: label);
+      }
+      expect(find.text('Retake'), findsNothing, reason: 'only the last frame is taken again');
+      expect((first.edit!['rotation'], first.edit!['flip']), (2, false));
+      await tester.tap(find.text('Turn Right'));
+      await wait();
+      expect(find.text('Turn Right'), findsNothing, reason: 'the menu goes with the choice');
+      expect((first.edit!['rotation'], first.edit!['flip']), (1, false));
+      // The last frame's also offers Retake; a press elsewhere puts the menu away.
+      await tester.tap(frame(second), buttons: kSecondaryButton);
+      await wait();
+      expect(find.text('Retake'), findsOneWidget);
+      await tester.tapAt(const Offset(600, 60));
+      await wait();
+      expect(find.text('Retake'), findsNothing);
+      expect(scan.editing, isFalse);
+      expect(scan.captures.last, same(second));
+      await mouse.moveTo(const Offset(600, 60));
+      await wait(400);
 
       // The film, at the side: the frames are developed again as it.
       await tester.tap(find.byKey(scanFilmKey));
