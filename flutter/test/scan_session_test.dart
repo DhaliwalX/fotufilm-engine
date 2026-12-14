@@ -15,7 +15,8 @@ import 'package:fotufilm_flutter/model/crop_geometry.dart' show cropJson, rectan
 import 'package:fotufilm_flutter/model/editor.dart';
 import 'package:fotufilm_flutter/model/scan_session.dart';
 import 'package:fotufilm_flutter/ui/kit/icons.dart' show IconLibrary;
-import 'package:fotufilm_flutter/ui/kit/kit.dart' show PillButton, ProgressBar, QuietButton;
+import 'package:fotufilm_flutter/ui/kit/kit.dart'
+    show PickerField, PillButton, ProgressBar, QuietButton;
 import 'package:fotufilm_flutter/ui/theme/theme.dart';
 import 'package:fotufilm_flutter/ui/workspace/scan/scan_session_view.dart';
 import 'package:fotufilm_flutter/ui/workspace/toolbar.dart';
@@ -819,6 +820,80 @@ void main() {
       scan.begin('/rolls/next');
       expect(scan.film, isNull);
       await scan.close();
+    });
+
+    test('is printed on the output medium kept for the session, the frames captured and those '
+        'to come', () async {
+      final scan = await live();
+      editor.stocks = [
+        {
+          'id': 'gold-200',
+          'name': 'Gold 200',
+          'readsNegative': true,
+          'filmMedium': 'endura',
+          'media': [
+            {'id': 'screen', 'name': 'Digital Reference'},
+            {'id': 'endura', 'name': 'Endura'},
+            {'id': 'crystal', 'name': 'Crystal Archive'},
+          ],
+        },
+        {'id': 'portra-400', 'name': 'Portra 400', 'readsNegative': true},
+      ];
+      Map developed() => engine.askedFor('render').last['edit'] as Map;
+      expect(scan.sessionMedium, isNull, reason: 'none kept until one is chosen');
+
+      await scan.capture();
+      await settle();
+      final first = scan.captures.single;
+      expect(first.film, 'gold-200');
+      expect([for (final medium in scan.sessionMedia) medium.id], ['screen', 'endura', 'crystal']);
+      expect(scan.sessionCanMatchFilm, isTrue);
+      final renders = engine.askedFor('render').length;
+
+      // A medium the film does not offer is not kept.
+      scan.setSessionMedium('papyrus');
+      await settle();
+      expect((scan.sessionMedium, engine.askedFor('render').length), (null, renders));
+
+      // The frame captured is printed on it again, and kept so for the editor.
+      scan.setSessionMedium('crystal');
+      await settle();
+      expect(scan.sessionMedium, 'crystal');
+      expect((first.edit!['medium'], first.edit!['mediumFollowsFilm']), ('crystal', false));
+      expect(developed()['medium'], 'crystal');
+      expect(engine.askedFor('render').length, renders + 1);
+      final kept = editor.keptEdits.startingEdit(first.identity, null, quiet: true);
+      expect((kept.saved, kept.edit['medium']), (true, 'crystal'));
+
+      // The next frame starts on it.
+      engine.shot = ['DSC_0043.NEF'];
+      await scan.capture();
+      await settle();
+      final second = scan.captures.last;
+      expect((second.edit!['medium'], developed()['medium']), ('crystal', 'crystal'));
+      expect(engine.askedFor('render').length, renders + 2, reason: 'developed once, on it');
+
+      // Match Film: each frame on its own film's medium.
+      scan.setSessionMedium(ScanSession.matchFilm);
+      await settle();
+      for (final frame in scan.captures) {
+        expect((frame.edit!['medium'], frame.edit!['mediumFollowsFilm']), ('endura', true));
+      }
+      expect(developed()['medium'], 'endura');
+
+      // A film without that medium leaves its frames as they are; the session keeps its choice.
+      scan.setSessionMedium('crystal');
+      await settle();
+      scan.setFilm('portra-400');
+      await settle();
+      expect(scan.sessionMedium, 'crystal');
+      expect([for (final medium in scan.sessionMedia) medium.id], ['screen']);
+      expect(first.edit!['medium'], isNot('crystal'));
+
+      // It is kept for the next session.
+      await scan.close();
+      scan.begin('/rolls');
+      expect(scan.sessionMedium, 'crystal');
     });
 
     test('is read with the session\'s Scan Setup, the frames captured and those to come', () async {
@@ -1970,6 +2045,67 @@ void main() {
       await wait();
       expect((scan.editing, scan.previewed), (true, null));
       expect(find.byKey(framePreviewKey), findsNothing);
+      expect(tester.takeException(), isNull);
+      await scan.close();
+      await tester.pump(const Duration(milliseconds: 500));
+    });
+
+    testWidgets('the output medium the session keeps is chosen at the side, under the film',
+        (tester) async {
+      await window(tester);
+      final scan = session();
+      editor.stocks = [
+        {
+          'id': 'gold-200',
+          'name': 'Gold 200',
+          'readsNegative': true,
+          'filmMedium': 'endura',
+          'media': [
+            {'id': 'screen', 'name': 'Digital Reference'},
+            {'id': 'endura', 'name': 'Endura'},
+            {'id': 'crystal', 'name': 'Crystal Archive'},
+          ],
+        },
+      ];
+      await tester.pumpWidget(host(ListenableBuilder(
+        listenable: Listenable.merge([editor, editor.library, scan]),
+        builder: (_, _) => ScanSessionView(editor: editor),
+      )));
+      scan.begin('/rolls');
+      await tester.pump();
+      await tester.pump();
+      engine.show(4);
+      await tester.pump();
+      await tester.pump();
+      Future<void> wait() async {
+        await tester.pump();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 800));
+        await tester.pump();
+      }
+
+      await tester.tap(find.byKey(captureButtonKey));
+      await wait();
+      final frame = scan.captures.single;
+      PickerField<String> picker() => tester.widget(find.byKey(scanMediumKey));
+      expect(find.text('Output Medium'), findsOneWidget);
+      expect(picker().value, 'screen', reason: 'for the screen until one is chosen');
+
+      await tester.ensureVisible(find.byKey(scanMediumKey));
+      await tester.tap(find.byKey(scanMediumKey));
+      await wait();
+      expect(find.text('Match Film'), findsOneWidget);
+      await tester.tap(find.text('Crystal Archive').last);
+      await wait();
+      expect((scan.sessionMedium, picker().value), ('crystal', 'crystal'));
+      expect(frame.edit!['medium'], 'crystal', reason: 'the frame in the strip is printed on it');
+
+      await tester.tap(find.byKey(scanMediumKey));
+      await wait();
+      await tester.tap(find.text('Match Film').last);
+      await wait();
+      expect((scan.sessionMedium, picker().value), (ScanSession.matchFilm, ScanSession.matchFilm));
+      expect((frame.edit!['medium'], frame.edit!['mediumFollowsFilm']), ('endura', true));
       expect(tester.takeException(), isNull);
       await scan.close();
       await tester.pump(const Duration(milliseconds: 500));

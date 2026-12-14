@@ -1117,10 +1117,12 @@ class ScanSession extends ChangeNotifier {
     final measured = readsModel(negative);
     // A frame read by itself separates its colours as Vogel starts one; a roll's is the roll's.
     final alone = negative['roll'] == null && negative['crosstalk'] == 1;
+    // Printed for the screen, unless the session keeps a medium, which the edit then has.
+    final kept = sessionMedium != null;
     return {
       ...edit,
-      'medium': 'screen',
-      'mediumFollowsFilm': false,
+      'medium': kept ? edit['medium'] : 'screen',
+      'mediumFollowsFilm': kept && edit['mediumFollowsFilm'] == true,
       'negative': {
         ...negative,
         if (measured && alone && negative['scanLight'] != 'rgb' && measuredCamera(scan))
@@ -1152,7 +1154,10 @@ class ScanSession extends ChangeNotifier {
     if (id != null) {
       for (final frame in captures) {
         final edit = frame.edit;
-        if (edit != null && edit['stock'] != id) _setEdit(frame, _onFilm(edit, id));
+        if (edit != null && edit['stock'] != id) {
+          final next = _onFilm(edit, id);
+          _setEdit(frame, _onMedium(next) ?? next);
+        }
       }
     }
     notifyListeners();
@@ -1161,6 +1166,85 @@ class ScanSession extends ChangeNotifier {
   Json _onFilm(Json edit, String id) => copyEdit(edit)
     ..['stock'] = id
     ..['medium'] = mediumOnFilm(edit, editor.stockById(id));
+
+  // ── Output medium ────────────────────────────────────────────────────────────────────────
+  //
+  // What the session's frames are printed on, kept from one session to the next: a paper, a
+  // print film, the screen, or each frame's own film (Match Film). The frames captured are
+  // printed on it again and those to come start on it; a frame can still be printed on another
+  // from its own bar, until the session's medium is chosen again.
+
+  static const _mediumKey = 'scan.medium';
+
+  /// The session's medium when it is each frame's own film's.
+  static const matchFilm = 'film';
+
+  /// The medium kept for the session: a medium's id, [matchFilm], or null while none was
+  /// chosen, when a frame is printed as it starts (for the screen).
+  String? get sessionMedium => editor.settings.get<String>(_mediumKey);
+
+  /// The film whose media the session offers: the one chosen, else the newest frame's.
+  Json? get _sessionStock {
+    final id = _film ?? captures.reversed.map((frame) => frame.film).nonNulls.firstOrNull;
+    return id == null ? null : editor.stocks.where((stock) => stock['id'] == id).firstOrNull;
+  }
+
+  static List<({String id, String name})> _mediaOf(Json? stock) {
+    final media = (stock?['media'] as List?) ?? const [];
+    if (media.isEmpty) return const [(id: 'screen', name: 'Digital Reference')];
+    return [
+      for (final medium in media.cast<Map>())
+        (id: medium['id'] as String, name: medium['name'] as String),
+    ];
+  }
+
+  static bool _matchesFilm(Json? stock) =>
+      stock?['filmMedium'] != null && stock?['reflectionPrint'] != true;
+
+  /// The media the session can keep, as the editor's Output Medium lists them for its film.
+  List<({String id, String name})> get sessionMedia => _mediaOf(_sessionStock);
+
+  /// Whether the session's film has a medium of its own to follow (Match Film).
+  bool get sessionCanMatchFilm => _matchesFilm(_sessionStock);
+
+  /// Keeps `choice` as the session's medium (a medium's id or [matchFilm]): the frames
+  /// captured are printed on it again, and those to come start on it.
+  void setSessionMedium(String choice) {
+    final offered = choice == matchFilm
+        ? sessionCanMatchFilm
+        : sessionMedia.any((medium) => medium.id == choice);
+    if (!offered) return;
+    editor.settings.set(_mediumKey, choice);
+    for (final frame in captures) {
+      final edit = frame.edit;
+      final next = edit == null ? null : _onMedium(edit);
+      if (next != null) _setEdit(frame, next);
+    }
+    notifyListeners();
+  }
+
+  /// `edit` printed on the session's medium; null where it is already, where none is kept, or
+  /// where the edit's film does not offer it, when the frame keeps its own.
+  Json? _onMedium(Json edit) {
+    final choice = sessionMedium;
+    if (choice == null) return null;
+    final stock = editor.stocks.where((stock) => stock['id'] == edit['stock']).firstOrNull;
+    final String medium;
+    final bool follows;
+    if (choice == matchFilm) {
+      if (!_matchesFilm(stock)) return null;
+      medium = stock!['filmMedium'] as String;
+      follows = true;
+    } else {
+      if (!_mediaOf(stock).any((entry) => entry.id == choice)) return null;
+      medium = choice;
+      follows = false;
+    }
+    if (edit['medium'] == medium && (edit['mediumFollowsFilm'] == true) == follows) return null;
+    return copyEdit(edit)
+      ..['medium'] = medium
+      ..['mediumFollowsFilm'] = follows;
+  }
 
   // ── Scan Setup ───────────────────────────────────────────────────────────────────────────
 
@@ -1624,6 +1708,12 @@ class ScanSession extends ChangeNotifier {
         final setup = frame.earlier ? null : _onSetup(first);
         if (setup != null) {
           first = setup;
+          leads = true;
+        }
+        // And printed on the medium the session keeps.
+        final printed = frame.earlier ? null : _onMedium(first);
+        if (printed != null) {
+          first = printed;
           leads = true;
         }
         if (leads) editor.negatives.leadUnopened(frame.path, frame.identity, first);

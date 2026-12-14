@@ -1945,6 +1945,46 @@ class _FilmPicker extends StatelessWidget {
   }
 }
 
+/// The session's output medium, for tests to find.
+final scanMediumKey = GlobalKey(debugLabel: 'scan medium');
+
+/// The output medium the session keeps: what its frames are printed on, those in the strip and
+/// those to come, from one session to the next.
+class _MediumPicker extends StatelessWidget {
+  const _MediumPicker({required this.scan});
+  final ScanSession scan;
+
+  @override
+  Widget build(BuildContext context) {
+    final media = scan.sessionMedia;
+    final kept = scan.sessionMedium;
+    final matches = kept == ScanSession.matchFilm && scan.sessionCanMatchFilm;
+    return PickerField<String>(
+      key: scanMediumKey,
+      label: 'Output Medium',
+      detail:
+          'What the frames are printed on: a paper, a print film or the screen, or each '
+          'film\'s own with Match Film. The frames in the strip are printed on it again and '
+          'the frames to come start on it, in this session and the next. One frame can still '
+          'be printed on another from its own bar.',
+      // Until one is chosen a frame is printed for the screen.
+      value: matches
+          ? ScanSession.matchFilm
+          : media.any((medium) => medium.id == kept)
+          ? kept!
+          : media.any((medium) => medium.id == 'screen')
+          ? 'screen'
+          : '',
+      placeholder: 'Output medium',
+      options: [
+        if (scan.sessionCanMatchFilm) const PickerOption(ScanSession.matchFilm, 'Match Film'),
+        for (final medium in media) PickerOption(medium.id, medium.name),
+      ],
+      onChanged: scan.setSessionMedium,
+    );
+  }
+}
+
 /// Scan Setup's two pickers, for tests to find.
 final scannedWithKey = GlobalKey(debugLabel: 'scanned with');
 final scannedUnderKey = GlobalKey(debugLabel: 'scanned under');
@@ -2431,6 +2471,8 @@ class _FocusPanel extends StatelessWidget {
                 const SizedBox(height: 10),
                 _Problem(message: scan.positiveProblem!, onDismiss: scan.dismissPositiveProblem),
               ],
+              const SizedBox(height: 8),
+              _MediumPicker(scan: scan),
               const SizedBox(height: 20),
               title(
                 'Scan Setup',

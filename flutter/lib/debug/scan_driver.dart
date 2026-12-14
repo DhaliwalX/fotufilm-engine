@@ -31,6 +31,8 @@
 //   {"scanCrop": true}                 opens the crop on the frame shown, false closes it, and
 //                                      a shape ("1:1") opens it with that shape
 //   {"scanMedium": "screen"}           prints the frame shown on a medium (null: its film's own)
+//   {"scanKeepMedium": "screen"}       keeps a medium for the session's frames ("film": each
+//                                      film's own)
 //   {"scanWatch": "crop"}              toggles the crop on the frame shown ("show" shows the
 //                                      first frame, "live" the live view) and logs, for each
 //                                      picture the window draws in the next second, when it
@@ -218,6 +220,11 @@ Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function
     await Future<void>.delayed(const Duration(milliseconds: 600));
     await developed();
   }
+  if (c['scanKeepMedium'] case final String medium) {
+    scan.setSessionMedium(medium);
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    await developed();
+  }
   if (c.containsKey('scanMedium') && scan.lookedAt != null) {
     scan.setMedium(c['scanMedium'] as String?);
     await Future<void>.delayed(const Duration(milliseconds: 600));
@@ -274,6 +281,7 @@ Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function
         'problem ${scan.problem} '
         'positive ${scan.livePositive ? 'on' : 'off'} ${scan.showsPositive ? 'shown' : 'not shown'} '
         'light ${scan.scanLight} with ${scan.scannedWith ?? 'auto'} '
+        'kept medium ${scan.sessionMedium} on ${[for (final c in scan.captures) c.edit?['medium']]} '
         'area ${scan.selectingArea ? 'picking ' : ''}${scan.area == null ? null : [for (final p in scan.area!) '${p.dx.toStringAsFixed(3)},${p.dy.toStringAsFixed(3)}']} '
         'in ${scan.positiveTook?.inMilliseconds} ms problem ${scan.positiveProblem} '
         'captures ${[
