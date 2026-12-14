@@ -62,7 +62,7 @@ class EditorViewer extends StatelessWidget {
                         : EmptyCanvas(
                             onOpen: onOpen, ready: editor.ready, error: editor.startupError),
               ),
-              if (editor.comparing) const OriginalBadge(),
+              OriginalBadge(visible: doc != null && editor.comparing),
               if (editor.status != null)
                 StatusPill(
                     text: editor.status!, onCancel: editor.importing ? editor.cancelImport : null),
@@ -118,10 +118,28 @@ class PhotoCanvas extends StatefulWidget {
   State<PhotoCanvas> createState() => _PhotoCanvasState();
 }
 
-class _PhotoCanvasState extends State<PhotoCanvas> {
+class _PhotoCanvasState extends State<PhotoCanvas> with SingleTickerProviderStateMixin {
+  static const _compareIn = Duration(milliseconds: 180);
+  static const _compareOut = Duration(milliseconds: 150);
+  static const _mouseHoldDelay = Duration(milliseconds: 100);
+  static const _dragHoldDelay = Duration(milliseconds: 180);
+
   double? _pinchStart;
 
   EditorModel get editor => widget.editor;
+
+  late final AnimationController _compare = AnimationController(
+    vsync: this,
+    value: widget.editor.comparing ? 1 : 0,
+    duration: _compareIn,
+    reverseDuration: _compareOut,
+  );
+  late final CurvedAnimation _compareMix = CurvedAnimation(
+    parent: _compare,
+    curve: Curves.easeInOutCubic,
+  );
+  late final Animation<double> _compareInverse = ReverseAnimation(_compareMix);
+  bool _lastComparing = false;
 
   // ── Press to compare ──────────────────────────────────────────────────────────────────────
 
@@ -130,22 +148,72 @@ class _PhotoCanvasState extends State<PhotoCanvas> {
   Timer? _hold;
 
   @override
+  void initState() {
+    super.initState();
+    _lastComparing = editor.comparing;
+    widget.editor.addListener(_editorChanged);
+    widget.editor.presenter?.setComparing(_lastComparing, duration: Duration.zero);
+  }
+
+  @override
+  void didUpdateWidget(PhotoCanvas old) {
+    super.didUpdateWidget(old);
+    if (old.editor != widget.editor) {
+      old.editor.removeListener(_editorChanged);
+      widget.editor.addListener(_editorChanged);
+    }
+    if (old.doc != widget.doc) {
+      _hold?.cancel();
+      _pressed.clear();
+      _syncCompare(immediate: true);
+    } else {
+      _syncCompare();
+    }
+  }
+
+  @override
   void dispose() {
+    widget.editor.removeListener(_editorChanged);
     _hold?.cancel();
+    if (_lastComparing) {
+      widget.editor.presenter?.setComparing(false, duration: Duration.zero);
+    }
+    _compareMix.dispose();
+    _compare.dispose();
     super.dispose();
   }
 
-  /// A press shows the original at any zoom, a touch once it has been held a moment; a drag or a
-  /// second finger ends it. The crop and the samplers take the pointer for themselves.
+  void _editorChanged() => _syncCompare();
+
+  void _syncCompare({bool immediate = false}) {
+    if (!mounted) return;
+    final comparing = editor.comparing;
+    if (!immediate && comparing == _lastComparing) return;
+    _lastComparing = comparing;
+    final still = immediate || (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
+    final duration = still ? Duration.zero : (comparing ? _compareIn : _compareOut);
+    editor.presenter?.setComparing(comparing, duration: duration);
+    if (still) {
+      _compare.value = comparing ? 1 : 0;
+    } else if (comparing) {
+      _compare.forward();
+    } else {
+      _compare.reverse();
+    }
+  }
+
+  /// Whether a single-pointer drag moves the photograph (panning while magnified, framing a
+  /// cropping film border, or touch scrolling/pinching).
+  bool _canDragPointer(PointerDeviceKind kind) =>
+      kind == PointerDeviceKind.touch || editor.zoomed || editor.printFrame.framable;
+
+  /// Holding a press shows the original at any zoom; quick clicks and double-clicks do not flash
+  /// it, and a drag or a second finger takes over cleanly. The crop and the samplers take the
+  /// pointer for themselves.
   void _pressDown(PointerDownEvent event) {
     final touch = event.kind == PointerDeviceKind.touch;
     if (!touch && event.buttons != kPrimaryButton) return;
-    if (editor.framing ||
-        editor.selective.sampling ||
-        editor.negatives.sampling ||
-        editor.printTiming.activeTool) {
-      return;
-    }
+    if (_tooled) return;
     if (editor.engineCompare) {
       final rect = editor.view.photoRect(editor.photoSize);
       final dividerX = engineCompareDividerX(editor, rect, editor.view.viewer);
@@ -157,17 +225,18 @@ class _PhotoCanvasState extends State<PhotoCanvas> {
     _hold?.cancel();
     if (_pressed.length > 1) {
       editor.setComparing(false);
-    } else if (touch || editor.printFrame.framable) {
-      // On a film border that crops the photograph a press may be the start of a drag.
-      _hold = Timer(const Duration(milliseconds: 180), () => editor.setComparing(true));
     } else {
-      editor.setComparing(true);
+      final delay = _canDragPointer(event.kind) ? _dragHoldDelay : _mouseHoldDelay;
+      _hold = Timer(delay, () {
+        if (mounted && _pressed.length == 1) editor.setComparing(true);
+      });
     }
   }
 
   void _pressMove(PointerMoveEvent event) {
     final start = _pressed[event.pointer];
-    if (start == null || (event.localPosition - start).distance <= 6) return;
+    if (start == null || !_canDragPointer(event.kind)) return;
+    if ((event.localPosition - start).distance <= 6) return;
     _hold?.cancel();
     editor.setComparing(false);
   }
@@ -176,6 +245,16 @@ class _PhotoCanvasState extends State<PhotoCanvas> {
     if (_pressed.remove(event.pointer) == null) return;
     _hold?.cancel();
     editor.setComparing(false);
+  }
+
+  void _doubleTapDown(TapDownDetails details) {
+    _hold?.cancel();
+    editor.setComparing(false);
+    if (editor.zoomed) {
+      editor.setZoom(null);
+    } else {
+      editor.zoomAround(1, details.localPosition);
+    }
   }
 
   void _scroll(PointerSignalEvent event) {
@@ -204,6 +283,15 @@ class _PhotoCanvasState extends State<PhotoCanvas> {
 
   void _fingers(ScaleUpdateDetails details) {
     final start = _fingersStart;
+    if (details.pointerCount > 1) {
+      _hold?.cancel();
+      editor.setComparing(false);
+    } else if (details.focalPointDelta != Offset.zero) {
+      // Once comparing on a zoomed or framable photo, tiny mouse jitter does not pan or reframe;
+      // dragging past 6 px cancels comparing in `_pressMove` and hands off to pan/framing.
+      if (editor.comparing) return;
+      _hold?.cancel();
+    }
     if (_framing && details.pointerCount == 1) {
       editor.printFrame
           .dragFraming(details.focalPointDelta, editor.view.photoRect(editor.photoSize).size);
@@ -262,8 +350,7 @@ class _PhotoCanvasState extends State<PhotoCanvas> {
         onScaleStart: editor.zoomed || !_tooled ? _fingersBegin : null,
         onScaleUpdate: editor.zoomed || !_tooled ? _fingers : null,
         onScaleEnd: _fingersEnd,
-        onDoubleTapDown: (d) =>
-            editor.zoomed ? editor.setZoom(null) : editor.zoomAround(1, d.localPosition),
+        onDoubleTapDown: _doubleTapDown,
         onDoubleTap: () {},
         child: MouseRegion(
           cursor: !editor.zoomed && !_tooled && editor.printFrame.framable
@@ -271,7 +358,7 @@ class _PhotoCanvasState extends State<PhotoCanvas> {
               : MouseCursor.defer,
           child: ClipRect(
           child: Stack(children: [
-            if (editor.engineCompare && !editor.comparing) ...[
+            if (editor.engineCompare) ...[
               Positioned.fill(
                 child: EngineCompareCanvas(
                   editor: editor,
@@ -280,12 +367,30 @@ class _PhotoCanvasState extends State<PhotoCanvas> {
                   viewerSize: editor.view.viewer,
                 ),
               ),
+              if ((doc.originalImage ??
+                      (doc.compareHalideImage == null && doc.compareVogelImage == null
+                          ? doc.importPicture
+                          : null))
+                  case final original?)
+                Positioned.fromRect(
+                  rect: rect,
+                  child: FadeTransition(
+                    opacity: _compareMix,
+                    child: EnginePicture(original),
+                  ),
+                ),
               Positioned.fill(
-                child: EngineCompareOverlay(
-                  editor: editor,
-                  doc: doc,
-                  photoRect: rect,
-                  viewerSize: editor.view.viewer,
+                child: IgnorePointer(
+                  ignoring: editor.comparing,
+                  child: FadeTransition(
+                    opacity: _compareInverse,
+                    child: EngineCompareOverlay(
+                      editor: editor,
+                      doc: doc,
+                      photoRect: rect,
+                      viewerSize: editor.view.viewer,
+                    ),
+                  ),
                 ),
               ),
             ] else ...[
@@ -299,7 +404,10 @@ class _PhotoCanvasState extends State<PhotoCanvas> {
                 ),
               ),
               if (detail != null)
-                Positioned.fromRect(rect: detail.region!.shift(rect.topLeft), child: _layer('detail')),
+                Positioned.fromRect(
+                  rect: detail.region!.shift(rect.topLeft),
+                  child: const PresentedLayer('detail'),
+                ),
             ],
             ...viewerToolOverlays(editor, rect),
           ]),
@@ -315,25 +423,33 @@ class _PhotoCanvasState extends State<PhotoCanvas> {
     final renderer = editor.renderer;
     if (detail == null || renderer == null || !editor.view.magnified(photo)) return null;
     if (detail.scale != editor.scale || !renderer.shows('detail', widget.doc)) return null;
-    if (editor.comparing && !renderer.shows('detail.original', widget.doc)) return null;
     return detail;
   }
 
   Widget _preview(PhotoDocument doc) {
     final renderer = editor.renderer;
-    final layer = editor.comparing ? 'preview.original' : 'preview';
-    if (doc.preview != null && renderer != null && renderer.shows(layer, doc)) {
-      return _layer('preview');
+    if (doc.preview != null && renderer != null && renderer.shows('preview', doc)) {
+      return const PresentedLayer('preview');
     }
-    final image = editor.comparing
-        ? (doc.originalImage ?? doc.importPicture)
-        : (doc.previewImage ?? doc.importPicture);
-    if (image == null) return ColoredBox(color: Palette.of(context).panel);
-    return EnginePicture(image);
-  }
-
-  /// A presenter layer, or its original while comparing.
-  Widget _layer(String name) {
-    return PresentedLayer(editor.comparing ? '$name.original' : name);
+    final preview = doc.previewImage ?? doc.importPicture;
+    // Never fall back to the uncropped/unframed import picture once a developed preview exists,
+    // or comparing would stretch the wrong geometry over a cropped or framed photograph.
+    final original = doc.originalImage ?? (doc.previewImage == null ? doc.importPicture : null);
+    if (preview == null && original == null) {
+      return ColoredBox(color: Palette.of(context).panel);
+    }
+    if (preview == null) return EnginePicture(original!);
+    if (original == null || identical(preview, original)) {
+      return EnginePicture(preview);
+    }
+    return ColourConversion.apply(
+      Stack(fit: StackFit.expand, children: [
+        RawImage(image: preview, fit: BoxFit.fill, filterQuality: FilterQuality.medium),
+        FadeTransition(
+          opacity: _compareMix,
+          child: RawImage(image: original, fit: BoxFit.fill, filterQuality: FilterQuality.medium),
+        ),
+      ]),
+    );
   }
 }

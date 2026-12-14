@@ -132,6 +132,58 @@ public enum PrintFrameRenderer {
         return context.makeImage()
     }
 
+    /// Places `original` in the photograph's aperture inside `framed` for press-to-compare,
+    /// keeping the finished border, developed emulsion strip, paper texture and markings steady so
+    /// only the picture transitions.
+    public static func compare(_ original: CGImage, in framed: CGImage,
+                               configuration: PrintFrameConfiguration,
+                               edge: UnexposedEdge.Margins? = nil) -> CGImage? {
+        guard configuration.frame != .none else { return original }
+        let band = configuration.frame == .emulsion
+            ? edge
+            : (configuration.frame.showsFilmStrip ? edge : nil)
+        let placement = layout(width: original.width, height: original.height,
+                               configuration: configuration, edge: band)
+        guard Int(placement.size.width) == framed.width,
+              Int(placement.size.height) == framed.height,
+              let space = framed.colorSpace, space.model == .rgb,
+              let context = CGContext(data: nil, width: framed.width, height: framed.height,
+                                      bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        let whole = CGRect(x: 0, y: 0, width: framed.width, height: framed.height)
+        context.interpolationQuality = .none
+        context.draw(framed, in: whole)
+        context.interpolationQuality = .high
+        context.draw(original, in: placement.imageRect)
+        // When the picture runs under the perforations and edge lettering, punch and letter them
+        // back over `original` so they stay steady across the transition too.
+        if configuration.geometry?.exposesEdges == true, let geometry = configuration.geometry {
+            let material = materialGeometry(configuration)
+            context.saveGState()
+            context.scaleBy(x: placement.pixelsPerMM, y: placement.pixelsPerMM)
+            if placement.rotated {
+                context.translateBy(x: material.size.height, y: 0)
+                context.rotate(by: .pi / 2)
+            }
+            if let printing = configuration.edgePrinting {
+                let color = baseColor(configuration.edgeRGB)
+                let blend: CGBlendMode = configuration.edgeTransmission == nil ? .lighten : .darken
+                drawEdgePrinting(in: context, geometry: geometry, printing: printing,
+                                 color: color, blend: blend)
+            }
+            if !configuration.edgeBars.isEmpty {
+                let color = baseColor(configuration.barcodeRGB)
+                let blend: CGBlendMode = configuration.barcodeTransmission == nil ? .lighten : .darken
+                drawEdgeBars(in: context, geometry: geometry, bars: configuration.edgeBars,
+                             color: color, blend: blend)
+            }
+            drawPerforations(in: context, geometry: geometry, cutout: baseColor(configuration.cutoutRGB))
+            context.restoreGState()
+        }
+        return context.makeImage()
+    }
+
     /// Copies the develop at integer pixel coordinates, the photograph at `photo`. The original
     /// profile, 16-bit depth and every developed pixel survive, including P3 and HLG delivery.
     private static func drawDeveloped(_ image: CGImage, into context: CGContext, at photo: CGRect,

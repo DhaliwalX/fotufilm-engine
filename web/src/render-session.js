@@ -10,7 +10,7 @@ import { loadPerspective } from './perspective.js'
 import { cropSource, frameRenderEdit, stripSource } from './print-frame.js'
 import { loadPrintFrame } from './backend/browser-print-frame.js'
 import { renderPrintFrame16 } from './print-frame-16.js'
-import { renderPrintFrame } from './print-frame-renderer.js'
+import { comparePrintFrame, renderPrintFrame } from './print-frame-renderer.js'
 import { lensIsActive } from './lens-correction.js'
 import { resolveLensPlan } from './lens-plan.js'
 import { loadLensCatalogue } from './lens-catalogue.js'
@@ -1246,10 +1246,12 @@ export class RenderSession {
           baseline.height = bitmap.height
           colorContext(baseline, colorSpace).drawImage(bitmap, 0, 0)
           bitmap.close()
-          const framedOriginal = await renderPrintFrame(
+          const framedOriginal = await comparePrintFrame(
             baseline,
+            canvas,
             framePlan,
             () => this.closed || stale(),
+            { colorSpace },
           )
           if (!framedOriginal || stale()) return null
           original = await canvasBlob(framedOriginal)

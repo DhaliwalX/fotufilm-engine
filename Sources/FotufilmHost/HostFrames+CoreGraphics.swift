@@ -13,15 +13,33 @@ struct CoreGraphicsFrameCompositor: HostFrameCompositor {
     func frame(_ pixels: [UInt8], width: Int, height: Int, configuration: PrintFrameConfiguration,
                edge: UnexposedEdge.Margins?) -> (pixels: [UInt8], width: Int, height: Int)? {
         let space = CGColorSpace(name: CGColorSpace.displayP3)!
-        guard let provider = CGDataProvider(data: Data(pixels) as CFData),
-              let image = CGImage(width: width, height: height, bitsPerComponent: 8,
-                                  bitsPerPixel: 32, bytesPerRow: width * 4, space: space,
-                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
-                                  provider: provider, decode: nil, shouldInterpolate: false,
-                                  intent: .defaultIntent),
+        guard let image = Self.makeImage(pixels, width: width, height: height, space: space),
               let framed = PrintFrameRenderer.render(image, configuration: configuration, edge: edge)
         else { return nil }
         return Self.flatten(framed, space: space)
+    }
+
+    func compare(_ original: [UInt8], width: Int, height: Int,
+                 in framed: [UInt8], framedWidth: Int, framedHeight: Int,
+                 configuration: PrintFrameConfiguration,
+                 edge: UnexposedEdge.Margins?) -> (pixels: [UInt8], width: Int, height: Int)? {
+        let space = CGColorSpace(name: CGColorSpace.displayP3)!
+        guard let originalImage = Self.makeImage(original, width: width, height: height, space: space),
+              let framedImage = Self.makeImage(framed, width: framedWidth, height: framedHeight, space: space),
+              let compared = PrintFrameRenderer.compare(originalImage, in: framedImage,
+                                                        configuration: configuration, edge: edge)
+        else { return nil }
+        return Self.flatten(compared, space: space)
+    }
+
+    private static func makeImage(_ pixels: [UInt8], width: Int, height: Int,
+                                  space: CGColorSpace) -> CGImage? {
+        guard let provider = CGDataProvider(data: Data(pixels) as CFData) else { return nil }
+        return CGImage(width: width, height: height, bitsPerComponent: 8,
+                       bitsPerPixel: 32, bytesPerRow: width * 4, space: space,
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                       provider: provider, decode: nil, shouldInterpolate: false,
+                       intent: .defaultIntent)
     }
 
     static func flatten(_ image: CGImage, space: CGColorSpace) -> (pixels: [UInt8], width: Int, height: Int)? {

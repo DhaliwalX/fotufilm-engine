@@ -84,9 +84,11 @@ class PhotoDocument {
   PresentedFrame? preview;
   PresentedFrame? detail;
 
-  /// The full-size picture the preview on show is of, and whether it is the crop tool's whole
-  /// frame, so the viewer lays out what is there while a develop for a new geometry is on its way.
+  /// The full-size picture the preview on show is of (and its framed size when a print frame is
+  /// rendered around it), plus whether it is the crop tool's whole frame, so the viewer lays out
+  /// what is actually on screen while a develop for a new crop or frame is on its way.
   ui.Size? shownSize;
+  ui.Size? shownFramedSize;
   bool shownUncropped = false;
 
   // ── Encoded fallback (a host without a presenter) ──────────────────────────────────────────

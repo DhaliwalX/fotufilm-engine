@@ -11,6 +11,7 @@ final class PhotoLayerView: NSView {
   let layerName: String
   private let metal = CAMetalLayer()
   private let drawer: PhotoLayerDrawer
+  private var lastMix: Float = 0
 
   init(layer: String, drawer: PhotoLayerDrawer) {
     layerName = layer
@@ -37,13 +38,22 @@ final class PhotoLayerView: NSView {
 
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
-  /// Draws `buffer`, or hides the layer for nil. Main thread.
-  func show(_ buffer: CVPixelBuffer?) {
-    guard let buffer else {
+  /// Draws `edited` blended with `original` by `mix` (0 = edited, 1 = original), or hides the
+  /// layer for nil. Main thread.
+  func show(edited: CVPixelBuffer?, original: CVPixelBuffer? = nil, mix: Float = 0) {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    defer { CATransaction.commit() }
+    guard let edited else {
       metal.isHidden = true
+      lastMix = 0
       return
     }
-    if drawer.draw(buffer, into: metal) { metal.isHidden = false }
+    let effectiveMix: Float = original != nil ? min(max(mix, 0), 1) : 0
+    if drawer.draw(edited: edited, original: original, mix: effectiveMix, into: metal) {
+      metal.isHidden = false
+      lastMix = effectiveMix
+    }
   }
 
   /// For the development driver.
@@ -56,6 +66,7 @@ final class PhotoLayerView: NSView {
     return [
       "layer": layerName,
       "hidden": metal.isHidden || isHiddenOrHasHiddenAncestor,
+      "compare": Double(lastMix),
       "rect": place,
       "drawable": [Double(metal.drawableSize.width), Double(metal.drawableSize.height)],
       "format": metal.pixelFormat == .rgba16Float ? "rgba16Float" : metal.pixelFormat == .bgra8Unorm ? "bgra8Unorm" : "\(metal.pixelFormat.rawValue)",
@@ -66,10 +77,15 @@ final class PhotoLayerView: NSView {
   }
 }
 
-/// Copies a frame the engine wrote into a layer's drawable, choosing the drawable's format and
-/// colour space by the frame's: 8-bit Display P3, or half-float extended-linear Display P3 with
-/// EDR.
+/// Copies a frame the engine wrote into a layer's drawable — blending smoothly with its matching
+/// original frame on the GPU when comparing — choosing the drawable's format and colour space by
+/// the developed frame's: 8-bit Display P3, or half-float extended-linear Display P3 with EDR.
 final class PhotoLayerDrawer {
+  private struct BlendParams {
+    var mixAmount: Float
+    var originalIsSrgb: UInt32
+  }
+
   let device: MTLDevice
   private let queue: MTLCommandQueue
   private let standard: MTLRenderPipelineState
@@ -99,26 +115,45 @@ final class PhotoLayerDrawer {
   }
 
   /// Main thread: the drawable is presented with the transaction that places the view.
-  func draw(_ buffer: CVPixelBuffer, into layer: CAMetalLayer) -> Bool {
-    guard let surface = CVPixelBufferGetIOSurface(buffer)?.takeUnretainedValue() else {
+  func draw(edited: CVPixelBuffer, original: CVPixelBuffer? = nil, mix: Float = 0,
+            into layer: CAMetalLayer) -> Bool {
+    guard let editedSurface = CVPixelBufferGetIOSurface(edited)?.takeUnretainedValue() else {
       return false
     }
-    let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
-    let deep = CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_64RGBAHalf
+    let width = CVPixelBufferGetWidth(edited), height = CVPixelBufferGetHeight(edited)
+    let deep = CVPixelBufferGetPixelFormatType(edited) == kCVPixelFormatType_64RGBAHalf
     let format: MTLPixelFormat = deep ? .rgba16Float : .bgra8Unorm
     if layer.pixelFormat != format || layer.colorspace == nil {
       layer.pixelFormat = format
       layer.colorspace = deep ? extendedLinearP3 : displayP3
       layer.wantsExtendedDynamicRangeContent = deep
     }
-    layer.drawableSize = CGSize(width: width, height: height)
-    let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-      pixelFormat: deep ? .rgba16Float : .rgba8Unorm, width: width, height: height,
-      mipmapped: false)
-    descriptor.usage = .shaderRead
-    descriptor.storageMode = .shared
-    guard let texture = device.makeTexture(descriptor: descriptor, iosurface: surface, plane: 0),
-          let drawable = layer.nextDrawable(), let commands = queue.makeCommandBuffer() else {
+    let drawableSize = CGSize(width: width, height: height)
+    if layer.drawableSize != drawableSize {
+      layer.drawableSize = drawableSize
+    }
+    guard let editedTexture = makeTexture(from: editedSurface, width: width, height: height,
+                                          deep: deep) else {
+      return false
+    }
+    var secondTexture = editedTexture
+    var effectiveMix: Float = 0
+    var originalIsSrgb: UInt32 = 0
+    if mix > 0, let original,
+       let originalSurface = CVPixelBufferGetIOSurface(original)?.takeUnretainedValue() {
+      let originalDeep = CVPixelBufferGetPixelFormatType(original) == kCVPixelFormatType_64RGBAHalf
+      if let originalTexture = makeTexture(from: originalSurface,
+                                           width: CVPixelBufferGetWidth(original),
+                                           height: CVPixelBufferGetHeight(original),
+                                           deep: originalDeep) {
+        secondTexture = originalTexture
+        effectiveMix = min(max(mix, 0), 1)
+        // Extended-range drawables store linear Display P3 while originals are sRGB-encoded P3;
+        // decoding original to linear keeps EDR drawables flicker-free across the whole transition.
+        originalIsSrgb = (deep && !originalDeep) ? 1 : 0
+      }
+    }
+    guard let drawable = layer.nextDrawable(), let commands = queue.makeCommandBuffer() else {
       return false
     }
     let pass = MTLRenderPassDescriptor()
@@ -127,7 +162,10 @@ final class PhotoLayerDrawer {
     pass.colorAttachments[0].storeAction = .store
     guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return false }
     encoder.setRenderPipelineState(deep ? extended : standard)
-    encoder.setFragmentTexture(texture, index: 0)
+    encoder.setFragmentTexture(editedTexture, index: 0)
+    encoder.setFragmentTexture(secondTexture, index: 1)
+    var params = BlendParams(mixAmount: effectiveMix, originalIsSrgb: originalIsSrgb)
+    encoder.setFragmentBytes(&params, length: MemoryLayout<BlendParams>.stride, index: 0)
     encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
     encoder.endEncoding()
     commands.commit()
@@ -136,20 +174,64 @@ final class PhotoLayerDrawer {
     return true
   }
 
-  // One triangle over the drawable; each pixel reads its own texel, the two being one size.
+  private func makeTexture(from surface: IOSurfaceRef, width: Int, height: Int,
+                           deep: Bool) -> MTLTexture? {
+    let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+      pixelFormat: deep ? .rgba16Float : .rgba8Unorm, width: width, height: height,
+      mipmapped: false)
+    descriptor.usage = .shaderRead
+    descriptor.storageMode = .shared
+    return device.makeTexture(descriptor: descriptor, iosurface: surface, plane: 0)
+  }
+
+  // One triangle over the drawable; reads texels 1:1 when sizes match and blends smoothly into
+  // the original when comparing (with exact sRGB→linear decode when drawing into an EDR layer).
   private static let source = """
   #include <metal_stdlib>
   using namespace metal;
 
-  struct Position { float4 at [[position]]; };
+  struct VertexOut {
+    float4 position [[position]];
+    float2 uv;
+  };
 
-  vertex Position frame_vertex(uint index [[vertex_id]]) {
+  struct BlendParams {
+    float mixAmount;
+    uint originalIsSrgb;
+  };
+
+  vertex VertexOut frame_vertex(uint index [[vertex_id]]) {
     float2 corner = float2((index << 1) & 2, index & 2);
-    return Position { float4(corner * 2.0 - 1.0, 0.0, 1.0) };
+    return VertexOut {
+      float4(corner * 2.0 - 1.0, 0.0, 1.0),
+      float2(corner.x, 1.0 - corner.y)
+    };
   }
 
-  fragment float4 frame_fragment(Position in [[stage_in]], texture2d<float> frame [[texture(0)]]) {
-    return frame.read(uint2(in.at.xy));
+  inline float3 srgb_to_linear(float3 c) {
+    float3 lo = c / 12.92f;
+    float3 hi = pow(max((c + 0.055f) / 1.055f, 0.0f), float3(2.4f));
+    return select(hi, lo, c <= 0.04045f);
+  }
+
+  fragment float4 frame_fragment(
+      VertexOut in [[stage_in]],
+      texture2d<float> edited [[texture(0)]],
+      texture2d<float> original [[texture(1)]],
+      constant BlendParams& params [[buffer(0)]]) {
+    constexpr sampler linearSampler(coord::normalized, filter::linear, address::clamp_to_edge);
+    uint2 coord = uint2(in.position.xy);
+    float4 a = edited.read(coord);
+    if (params.mixAmount <= 0.0f) {
+      return a;
+    }
+    bool sameSize = (original.get_width() == edited.get_width()) &&
+                    (original.get_height() == edited.get_height());
+    float4 b = sameSize ? original.read(coord) : original.sample(linearSampler, in.uv);
+    if (params.originalIsSrgb != 0u) {
+      b.rgb = srgb_to_linear(b.rgb);
+    }
+    return mix(a, b, params.mixAmount);
   }
   """
 }
