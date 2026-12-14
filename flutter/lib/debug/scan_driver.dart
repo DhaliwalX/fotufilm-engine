@@ -24,6 +24,11 @@
 //   {"scanMove": [0, "left"]}          turns or flips a frame: left, right, mirror, upsideDown
 //   {"scanPreview": 0}                 shows a frame large over the strip (null hides it)
 //   {"scanShow": 0}                    shows a frame in the live view's place (null: the live view)
+//                                      and waits for the editor to have it open
+//   {"scanZoom": 1}                    magnifies the frame shown (null fits it)
+//   {"scanCrop": true}                 opens the crop on the frame shown, false closes it, and
+//                                      a shape ("1:1") opens it with that shape
+//   {"scanMedium": "screen"}           prints the frame shown on a medium (null: its film's own)
 //   {"scanEdit": 0}                    opens a captured frame in the editor; the session waits
 //   {"scanBack": true}                 comes back to the session from the editor
 //   {"scanStrip": 220}                 makes the strip of captured frames this tall (null resets)
@@ -169,6 +174,29 @@ Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function
     final at = c['scanShow'];
     scan.show(at is int && at >= 0 && at < scan.captures.length ? scan.captures[at] : null);
     await Future<void>.delayed(const Duration(milliseconds: 300));
+    // The frame is opened behind the session, and its picture developed for the room it has.
+    final deadline = DateTime.now().add(const Duration(seconds: 30));
+    while (scan.shown != null &&
+        scan.lookedAt?.preview == null &&
+        DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  }
+  if (c.containsKey('scanZoom') && scan.lookedAt != null) {
+    editor.setZoom((c['scanZoom'] as num?)?.toDouble());
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+  }
+  if (c.containsKey('scanCrop') && scan.lookedAt != null) {
+    final wanted = c['scanCrop'];
+    if ((wanted != false) != editor.crop.showing) scan.toggleCrop();
+    if (wanted is String) editor.crop.setRatio(wanted);
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    await developed();
+  }
+  if (c.containsKey('scanMedium') && scan.lookedAt != null) {
+    scan.setMedium(c['scanMedium'] as String?);
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    await developed();
   }
   if (c['scanEdit'] case final int at when at >= 0 && at < scan.captures.length) {
     await scan.edit(scan.captures[at]);
@@ -195,5 +223,15 @@ Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function
       for (final capture in scan.captures)
         '${capture.name} ${capture.developing ? 'developing' : capture.positive == null ? 'no positive: ${capture.problem}' : '${capture.positive!.width}x${capture.positive!.height}'}'
     ]} shown ${scan.shown?.name} editing ${scan.editing} strip ${scan.stripHeight.round()}');
+    final looked = scan.lookedAt;
+    if (scan.shown != null) {
+      log('scan looking at ${looked == null ? 'nothing yet' : looked.path.split('/').last} '
+          'picture ${looked?.preview != null} of ${looked?.shownSize} '
+          'viewer ${editor.view.viewer.width.round()}x${editor.view.viewer.height.round()} '
+          'zoom ${editor.view.zoom ?? 'fit'} scale ${editor.scale.toStringAsFixed(3)} '
+          'crop ${editor.crop.showing ? 'open' : 'closed'} ${looked?.edit['ratio']} ${looked?.edit['crop']} '
+          'medium ${scan.medium}${scan.mediumMatchesFilm ? ' (film)' : ''} of ${[for (final m in scan.media) m.id]} '
+          'documents ${[for (final doc in editor.documents) doc.path.split('/').last]}');
+    }
   }
 }

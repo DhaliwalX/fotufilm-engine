@@ -161,7 +161,10 @@ class _Engine implements EngineConnection, CameraCalls {
       case 'importPath':
         return EngineReply(<String, dynamic>{
           'handle': 7,
-          'identity': 'frame-${askedFor('importPath').length}',
+          'naturalWidth': 6000,
+          'naturalHeight': 4000,
+          // A file is the same photograph each time it is read.
+          'identity': 'file:${params['path']}',
           'negative': <String, dynamic>{'reading': 2},
         }, null);
       case 'render':
@@ -2123,7 +2126,195 @@ void main() {
 
       expect(tester.takeException(), isNull);
       await scan.close();
+      await tester.pump(const Duration(milliseconds: 500));
+    });
+
+    testWidgets('the frame showing is the editor\'s own picture of it: magnified, cropped and printed '
+        'on another medium from its bar, with the live view at the strip\'s end', (tester) async {
+      await window(tester);
+      final scan = session();
+      editor.stocks = [
+        {
+          'id': 'gold-200',
+          'name': 'Gold 200',
+          'readsNegative': true,
+          'defaultMedium': 'screen',
+          'filmMedium': 'endura',
+          'media': [
+            {'id': 'screen', 'name': 'Digital Reference'},
+            {'id': 'endura', 'name': 'Endura Paper'},
+            {'id': 'crystal', 'name': 'Crystal Archive'},
+          ],
+        },
+      ];
+      await tester.pumpWidget(host(ListenableBuilder(
+        listenable: Listenable.merge([editor, editor.library, scan]),
+        builder: (_, _) => ScanSessionView(editor: editor),
+      )));
+      scan.begin('/rolls');
       await tester.pump();
+      await tester.pump();
+      engine.show(4);
+      await tester.pump();
+      await tester.pump();
+      Future<void> wait([int milliseconds = 400]) async {
+        await tester.pump();
+        await tester.pump();
+        await tester.pump(Duration(milliseconds: milliseconds));
+        await tester.pump();
+        await tester.pump();
+      }
+
+      for (final name in ['DSC_0042.NEF', 'DSC_0043.NEF']) {
+        engine.shot = [name];
+        await tester.tap(find.byKey(captureButtonKey));
+        await wait();
+      }
+      final first = scan.captures.first, second = scan.captures.last;
+      Finder frame(ScanCapture capture) => find.byKey(ValueKey('strip frame ${capture.path}'));
+      scan.setFilm('gold-200');
+      await wait();
+      expect(find.byKey(liveTileKey), findsNothing, reason: 'the live view has its own place');
+      expect(editor.documents, isEmpty);
+
+      // Shown, the frame is opened behind the session, which stays as it is.
+      await tester.tap(frame(first));
+      await tester.pump();
+      expect((scan.looking, scan.lookedAt), (true, null));
+      expect(find.byKey(shownFrameKey), findsOneWidget, reason: 'its positive stands in meanwhile');
+      expect(tester.widget<QuietButton>(find.byKey(shownCropKey)).onPressed, isNull);
+      await wait();
+      expect([for (final doc in editor.documents) doc.path], [first.path]);
+      expect(scan.lookedAt, same(editor.active));
+      expect((scan.open, scan.editing, editor.library.open), (true, false, true));
+
+      // Once the editor has a picture of it, its canvas has the place, with the room it has here.
+      final image = (await tester.runAsync(() => _positive(Uint8List(0))))!;
+      addTearDown(image.dispose);
+      editor.active!.importPicture = image;
+      editor.setZoom(null);
+      await wait();
+      expect(find.byKey(shownCanvasKey), findsOneWidget);
+      expect(find.byKey(shownFrameKey), findsNothing);
+      final canvas = tester.getRect(find.byKey(shownCanvasKey));
+      final bar = tester.getRect(find.byKey(shownBarKey));
+      expect(editor.view.viewer, canvas.size);
+      expect(canvas.bottom <= bar.top, isTrue);
+
+      // The magnification: the scan's pixels and back, by the bar and by the keys.
+      String zoom() => tester.widget<QuietButton>(find.byKey(shownZoomKey)).label!;
+      expect((editor.zoomed, zoom()), (false, 'Fit'));
+      expect(tester.widget<QuietButton>(find.byKey(shownZoomOutKey)).onPressed, isNull);
+      await tester.tap(find.byKey(shownZoomKey));
+      await wait();
+      expect((editor.view.zoom, zoom()), (1, '100%'));
+      await tester.tap(find.byKey(shownZoomInKey));
+      await wait();
+      expect((editor.view.zoom, zoom()), (1.5, '150%'));
+      await tester.tap(find.byKey(shownZoomOutKey));
+      await wait();
+      expect(editor.view.zoom, 1);
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit0);
+      await wait();
+      expect((editor.zoomed, zoom()), (false, 'Fit'));
+      await tester.sendKeyEvent(LogicalKeyboardKey.equal);
+      await wait();
+      expect(editor.zoomed, isTrue);
+
+      // The crop is the editor's tool, on the whole frame, with the bar its own.
+      await tester.tap(find.byKey(shownCropKey));
+      await wait();
+      expect((editor.crop.showing, editor.zoomed), (true, false));
+      expect(find.byKey(shownCropDoneKey), findsOneWidget);
+      expect(find.byKey(shownBeforeKey), findsNothing);
+      expect(find.byKey(shownEditKey), findsNothing);
+      await tester.tap(find.byKey(shownCropRatioKey));
+      await wait();
+      await tester.tap(find.text('1:1').last);
+      await wait();
+      expect(editor.active!.edit['ratio'], '1:1');
+      // Escape leaves the crop, not the frame.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await wait();
+      expect(editor.crop.showing, isFalse);
+      expect(scan.shown, same(first));
+      expect(first.edit!['ratio'], '1:1', reason: 'the strip follows');
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await wait();
+      expect(editor.crop.showing, isTrue);
+      await tester.tap(find.byKey(shownCropDoneKey));
+      await wait();
+      expect(editor.crop.showing, isFalse);
+
+      // The output medium, as the editor lists it for the frame's film.
+      expect(scan.medium, 'screen');
+      expect([for (final medium in scan.media) medium.id], ['screen', 'endura', 'crystal']);
+      await tester.tap(find.byKey(shownMediumKey));
+      await wait();
+      expect(find.text('Match Film'), findsWidgets);
+      await tester.tap(find.text('Crystal Archive').last);
+      await wait();
+      expect((editor.active!.edit['medium'], editor.active!.edit['mediumFollowsFilm']),
+          ('crystal', false));
+      expect(first.edit!['medium'], 'crystal');
+      // Undo is the frame's while the session has the keys.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyZ);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await wait();
+      expect(editor.active!.edit['medium'], isNot('crystal'));
+      scan.setMedium('crystal');
+      scan.setMedium(null);
+      await wait();
+      expect((scan.mediumMatchesFilm, editor.active!.edit['medium']), (true, 'endura'));
+
+      // The camera goes on at the strip's end, after the last frame.
+      final tile = tester.getRect(find.byKey(liveTileKey));
+      expect(tile.left >= tester.getRect(frame(second)).right, isTrue);
+      expect(find.text('Live View'), findsOneWidget);
+      final before = scan.frame.value;
+      engine.show(5);
+      await wait();
+      expect(identical(scan.frame.value, before), isFalse, reason: 'the live view goes on');
+
+      // The frame beside it: the one the session opened is closed, the next opened, fitted.
+      editor.setZoom(2);
+      final released = engine.askedFor('release').length;
+      await tester.tap(find.byKey(shownAfterKey));
+      await tester.pump();
+      expect(editor.zoomed, isFalse);
+      await wait();
+      expect([for (final doc in editor.documents) doc.path], [second.path]);
+      expect(engine.askedFor('release').length, greaterThan(released), reason: 'let go');
+      expect(first.edit!['medium'], 'endura', reason: 'its edit is kept');
+      expect(first.edit!['ratio'], '1:1');
+
+      // The tile brings the live view back, and the editor is left with nothing open.
+      await tester.tap(find.byKey(liveTileKey));
+      await wait();
+      expect((scan.shown, scan.looking), (null, false));
+      expect(find.byKey(liveTileKey), findsNothing);
+      expect(editor.documents, isEmpty);
+
+      // Edit hands the frame to the editor, which keeps it open when the session is come back to.
+      await tester.tap(frame(first));
+      await wait();
+      await tester.tap(find.byKey(shownEditKey));
+      await wait();
+      expect((scan.editing, editor.active?.path, editor.documents.length), (true, first.path, 1));
+      scan.resume();
+      await wait();
+      expect((scan.editing, scan.shown, editor.documents.length), (false, null, 1));
+      // Shown again and left, a frame the editor had open stays open.
+      await tester.tap(frame(first));
+      await wait();
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await wait();
+      expect([for (final doc in editor.documents) doc.path], [first.path]);
+
+      expect(tester.takeException(), isNull);
+      await scan.close();
+      await tester.pump(const Duration(milliseconds: 500));
     });
 
     testWidgets('a camera that takes no pictures from a computer says so', (tester) async {

@@ -143,6 +143,7 @@ class ScanSession extends ChangeNotifier {
     editor.library.addListener(() {
       if (open && !editing && !editor.library.open) close();
     });
+    editor.editListeners.add(_edited);
   }
 
   final EditorModel editor;
@@ -399,6 +400,7 @@ class ScanSession extends ChangeNotifier {
     captures = const [];
     previewed = null;
     this.shown = null;
+    _lookChanged();
     if (from != null && shown.any((capture) => !capture.earlier)) _shelve(from);
     // The files stay in the folder; their pictures are the session's.
     scheduleMicrotask(() {
@@ -509,6 +511,8 @@ class ScanSession extends ChangeNotifier {
       this.shown = null;
       editing = false;
     });
+    _editedSoon?.cancel();
+    _lookChanged();
     _showNothing();
     if (_liveFilm != null) _closeLive();
     _waiting.clear();
@@ -999,6 +1003,7 @@ class ScanSession extends ChangeNotifier {
       // A frame being looked at gives way to the live view: the next frame is to be set up.
       shown = null;
     });
+    _lookChanged();
     try {
       final reply = await _call('cameraCapture', {'folder': into, 'replace': ?replace?.path}, false,
           (report) {
@@ -1057,15 +1062,22 @@ class ScanSession extends ChangeNotifier {
   Future<void> edit(ScanCapture frame) async {
     if (!open || editing || editor.exporting || !captures.contains(frame)) return;
     _viewRun++;
+    _lookSoon?.cancel();
+    if (editor.crop.showing) editor.crop.done();
     _set(() {
       editing = true;
       // Back to Scanning is back to the live view.
       shown = null;
     });
+    // A frame the session opened to show is the editor's from here on.
+    _lookOpened = null;
     editor.library.setOpen(false);
-    await editor.strip.openRoll([
+    final files = [
       for (final capture in captures) PhotoFile(capture.name, path: capture.path, negative: true),
-    ], shown: frame.path);
+    ];
+    // After an opening the session had begun, so the same frame is not opened twice.
+    _lookWork = _lookWork.then((_) => editor.strip.openRoll(files, shown: frame.path));
+    await _lookWork;
   }
 
   /// Back to scanning: the session shows again as it was left, and its live view wakes.
@@ -1237,6 +1249,138 @@ class ScanSession extends ChangeNotifier {
       shown = frame;
       if (frame != null && identical(previewed, frame)) previewed = null;
     });
+    _lookChanged();
+  }
+
+  // ── Looking at a frame ────────────────────────────────────────────────────────────────────
+  //
+  // The frame shown is opened in the editor behind the session, and the session shows the
+  // editor's own canvas of it: magnified to the scan's pixels, cropped with the crop tool, on
+  // the output medium chosen for it, as the editor would show it. The editor's viewer rests
+  // meanwhile (`looking`). A frame the session opened for this is closed again when another
+  // is shown or the live view comes back; its edit is kept as the editor keeps any.
+
+  /// Whether a frame is shown in the live view's place.
+  bool get looking => open && !editing && shown != null;
+
+  /// The frame shown as the editor has it open, once it has: what the session's canvas shows.
+  /// Until then the frame's positive stands in for it.
+  PhotoDocument? get lookedAt {
+    final frame = shown, doc = editor.active;
+    return looking && frame != null && doc != null && doc.path == frame.path ? doc : null;
+  }
+
+  /// How long a frame is shown before it is opened: frames gone through with the arrow keys
+  /// are not each opened.
+  static const lookAfter = Duration(milliseconds: 200);
+
+  Timer? _lookSoon;
+  Future<void> _lookWork = Future.value();
+
+  /// The document the session opened to show a frame, which it closes again.
+  String? _lookOpened;
+
+  /// The frame shown changed: the crop tool and the magnification were the last frame's, and
+  /// the editor is brought to the frame showing now.
+  void _lookChanged() {
+    _lookSoon?.cancel();
+    if (editor.crop.showing) editor.crop.done();
+    if (editor.zoomed) editor.setZoom(null);
+    if (shown == null) {
+      _bringSoon();
+    } else {
+      _lookSoon = Timer(lookAfter, _bringSoon);
+    }
+  }
+
+  /// One after another: an opening is not overtaken by the closing of what it opens.
+  void _bringSoon() {
+    _lookWork = _lookWork.then((_) => _bring()).catchError((Object e) {
+      editor.showError('The frame could not be opened: $e');
+    });
+  }
+
+  /// Brings the editor to the frame the session shows now: the frame it opened for the one
+  /// before is closed, and this one opened.
+  Future<void> _bring() async {
+    if (editing) return;
+    final frame = open ? shown : null;
+    final path = frame?.path;
+    final opened = _lookOpened;
+    if (opened != null && opened != path) {
+      _lookOpened = null;
+      final at = editor.documents.indexWhere((doc) => doc.path == opened);
+      if (at >= 0) await editor.closeDocument(at);
+      if (open && !editing) _followEdits();
+    }
+    if (frame == null || path == null || !captures.contains(frame)) return;
+    if (!editor.documents.any((doc) => doc.path == path)) _lookOpened = path;
+    await editor.strip.openRoll([
+      for (final capture in captures) PhotoFile(capture.name, path: capture.path, negative: true),
+    ], shown: path);
+    if (open && !editing) _followEdits();
+    notifyListeners();
+  }
+
+  /// An edit made on the session's canvas, or by the editor, shows in the strip soon after.
+  Timer? _editedSoon;
+  void _edited(EditChange change) {
+    if (!open || editing || !captures.any((capture) => capture.path == change.doc.path)) return;
+    _editedSoon?.cancel();
+    _editedSoon = Timer(const Duration(milliseconds: 300), () {
+      if (open && !editing) _followEdits();
+    });
+  }
+
+  /// The film of the frame shown, once it is open.
+  Json? get _lookedStock {
+    final id = lookedAt?.edit['stock'];
+    return id == null ? null : editor.stocks.where((stock) => stock['id'] == id).firstOrNull;
+  }
+
+  /// The output media the frame shown can be printed on, as the editor's Output Medium lists
+  /// them; empty until the frame is open.
+  List<({String id, String name})> get media {
+    if (lookedAt == null) return const [];
+    final media = (_lookedStock?['media'] as List?) ?? const [];
+    if (media.isEmpty) return const [(id: 'screen', name: 'Digital Reference')];
+    return [
+      for (final medium in media.cast<Map>())
+        (id: medium['id'] as String, name: medium['name'] as String),
+    ];
+  }
+
+  /// The medium the frame shown is printed on.
+  String? get medium {
+    final doc = lookedAt;
+    if (doc == null) return null;
+    return (doc.edit['medium'] ?? _lookedStock?['defaultMedium'] ?? 'screen') as String;
+  }
+
+  /// Whether the frame's film has a medium of its own to follow (Match Film), and whether the
+  /// frame follows it.
+  bool get canMatchFilm {
+    final stock = _lookedStock;
+    return stock?['filmMedium'] != null && stock?['reflectionPrint'] != true;
+  }
+
+  bool get mediumMatchesFilm => canMatchFilm && lookedAt?.edit['mediumFollowsFilm'] == true;
+
+  /// Prints the frame shown on another output medium; with null, on its film's own.
+  void setMedium(String? id) {
+    if (lookedAt == null) return;
+    if (id == null) {
+      if (!canMatchFilm || mediumMatchesFilm) return;
+      editor.change({'medium': _lookedStock!['filmMedium'], 'mediumFollowsFilm': true});
+    } else if (media.any((entry) => entry.id == id) && (id != medium || mediumMatchesFilm)) {
+      editor.change({'medium': id, 'mediumFollowsFilm': false});
+    }
+  }
+
+  /// Opens the crop tool on the frame shown, or closes it with the crop made.
+  void toggleCrop() {
+    if (lookedAt == null) return;
+    editor.crop.showing ? editor.crop.done() : editor.setPanel(Panel.crop);
   }
 
   /// Shows the frame `by` places along the strip from the one shown, where there is one.
