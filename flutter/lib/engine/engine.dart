@@ -51,6 +51,26 @@ abstract interface class EngineConnection {
   bool get opensPaths;
 }
 
+/// An engine that makes a scan session's camera calls (`cameraOpen`, `cameraFrame`, ...) on
+/// threads of their own, so the live view waits behind neither a develop nor a thumbnail, and a
+/// focus step does not wait behind the live view. An engine without it takes them through
+/// [EngineConnection.callAside].
+abstract interface class CameraCalls {
+  /// A camera call; `view` is the live view's own (`cameraFrame`), which waits for a picture.
+  /// `onProgress` hears of a capture that is a series as it goes: `{stage, frames, progress?}`.
+  Future<EngineReply> callCamera(String method, Map<String, dynamic> params,
+      {bool view = false, void Function(Map<String, dynamic> progress)? onProgress});
+}
+
+/// An engine that runs live-view negative-to-positive host calls (`negativeLiveConfigure`,
+/// `negativeLiveCalibrate`, `negativeLiveFrame`, `negativeLiveClose`) on the dedicated live-view
+/// isolate with an optional binary payload, so live conversion neither waits behind nor stalls the
+/// editor's develops, thumbnails or exports.
+abstract interface class LiveViewCalls {
+  Future<EngineReply> callLiveView(String method,
+      [Map<String, dynamic> params = const {}, Uint8List? payload]);
+}
+
 /// Starts this platform's engine.
 Future<EngineConnection> connectEngine() => platform.connect();
 

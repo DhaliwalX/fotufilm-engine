@@ -35,6 +35,7 @@ extension HostPlatform {
         #if os(macOS)
         platform.plugins = MacPluginInstaller()
         platform.updates = BundleUpdateChannel()
+        platform.cameras = USBCameraTether()
         #endif
         #if canImport(AVFoundation)
         platform.videoSource = AVFoundationVideoSources()

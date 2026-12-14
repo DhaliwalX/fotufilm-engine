@@ -3530,4 +3530,1259 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     return res;
 }
 
+// ============================================================================
+// LiveScanSession (Zero-Alloc Real-Time Negative/Scan Live Preview)
+// ============================================================================
+namespace {
+
+uint64_t computeLivePrepKey(uint32_t width,
+                            uint32_t height,
+                            PixelFormat input_format,
+                            PixelFormat output_format,
+                            const UnifiedGraphConfig& g) noexcept
+{
+    uint64_t h = 0x11FE5CA01ull;
+    auto mix = [&](const auto& v) { h = hashPod(v, h); };
+    mix(width);
+    mix(height);
+    mix(input_format);
+    mix(output_format);
+    mix(g.scanner.tier);
+    h = fnv1a(g.scanner.target_stock_id.data(), g.scanner.target_stock_id.size(), h);
+    mix(g.scanner.generic_family);
+    mix(g.scanner.backlight_kind);
+    mix(g.scanner.sensor_kind);
+    if (g.scanner.backlight_kind == ScannerBacklightKind::CustomSpectrum) {
+        mix(g.scanner.custom_lamp);
+    }
+    if (g.scanner.sensor_kind == ScannerSensorKind::CustomSensitivities) {
+        mix(g.scanner.custom_sensor);
+    }
+    mix(g.scanner.use_custom_effective_response);
+    if (g.scanner.use_custom_effective_response) {
+        mix(g.scanner.custom_effective_response);
+    }
+    mix(g.scanner.force_linear_unmix);
+    mix(g.scanner.use_custom_unmix_matrix);
+
+    mix(g.medium);
+    const bool toneEnabled = (g.print_tone.mode != PrintToneMode::Off);
+    const bool forceBpc = (g.print_tone.bpc_mode == 1);
+    const bool sdrHull = isSDRBoundedDeliveryActive(g.display);
+    const uint32_t limGamut = static_cast<uint32_t>(resolveEffectiveLimitGamut(g.display));
+    mix(toneEnabled);
+    mix(forceBpc);
+    mix(sdrHull);
+    mix(limGamut);
+    mix(g.display.code_lo);
+    mix(g.display.code_hi);
+
+    if (g.medium == SessionMediumKind::DirectView) {
+        mix(g.direct_view.backlight_kelvin);
+        mix(g.direct_view.normalize_to_clear_base);
+        mix(g.direct_view.adapt_to_d65);
+        mix(g.direct_view.adapt_to_midgrey);
+        mix(g.direct_view.negative_viewing_mode);
+        mix(g.direct_view.callier_blend);
+    } else if (g.medium == SessionMediumKind::DigitalOutput) {
+        mix(g.digital_output.style);
+        mix(g.digital_output.callier_blend);
+        mix(g.digital_output.receiver_bands_nm);
+    } else if (g.medium == SessionMediumKind::TransmissionPrint) {
+        h = fnv1a(g.transmission_print.print_id.data(), g.transmission_print.print_id.size(), h);
+        mix(g.transmission_print.callier_blend);
+        mix(g.transmission_print.print_correction);
+        mix(g.transmission_print.use_additive_printer);
+        mix(g.transmission_print.use_custom_printer_lamp);
+        if (g.transmission_print.use_custom_printer_lamp) {
+            mix(g.transmission_print.custom_printer_lamp);
+        }
+        mix(g.transmission_print.use_xenon_viewing_lamp);
+        mix(g.transmission_print.viewing_kelvin);
+        mix(g.transmission_print.adapt_to_lad_white);
+        mix(g.transmission_print.viewing_flare);
+        if (g.transmission_print.use_additive_printer && !g.transmission_print.use_custom_printer_lamp) {
+            mix(g.transmission_print.printer_lights_rgb);
+        }
+    } else if (g.medium == SessionMediumKind::ReflectionPaperColor) {
+        h = fnv1a(g.paper_color.paper_id.data(), g.paper_color.paper_id.size(), h);
+        mix(g.paper_color.enlarger_kelvin);
+        mix(g.paper_color.viewing_kelvin);
+        mix(g.paper_color.callier_blend);
+        mix(g.paper_color.print_correction);
+        const bool useSub = g.paper_color.use_paper_substrate || (g.paper_color.surface_reflectance > 0.0f);
+        const float effRefl = std::clamp(g.paper_color.surface_reflectance, 0.0f, 0.25f);
+        mix(useSub);
+        mix(effRefl);
+        mix(g.paper_color.viewing_flare);
+        mix(g.paper_color.use_printer_profile);
+        if (g.paper_color.use_printer_profile) {
+            mix(g.paper_color.printer_magenta);
+            mix(g.paper_color.printer_yellow);
+        }
+    } else if (g.medium == SessionMediumKind::LabScan || g.medium == SessionMediumKind::Telecine) {
+        const float curLook = (g.medium == SessionMediumKind::Telecine)
+            ? 0.0f : std::clamp(g.scan_print.lab_scan_look, 0.0f, 1.0f);
+        mix(g.scan_print.callier_blend);
+        mix(curLook);
+        mix(g.scan_print.print_correction);
+        mix(g.scan_print.timing_scale);
+        mix(g.simulate.match_working_white_balance);
+    }
+    return h;
+}
+
+uint64_t computeLiveScannerKey(uint32_t width,
+                               uint32_t height,
+                               bool srgb_input,
+                               const ScannerConfig& s) noexcept
+{
+    uint64_t h = 0x5CA011FEull;
+    auto mix = [&](const auto& v) { h = hashPod(v, h); };
+    mix(width);
+    mix(height);
+    mix(srgb_input);
+    mix(s.tier);
+    h = fnv1a(s.target_stock_id.data(), s.target_stock_id.size(), h);
+    mix(s.generic_family);
+    mix(s.backlight_kind);
+    mix(s.sensor_kind);
+    if (s.backlight_kind == ScannerBacklightKind::CustomSpectrum) mix(s.custom_lamp);
+    if (s.sensor_kind == ScannerSensorKind::CustomSensitivities) mix(s.custom_sensor);
+    mix(s.anchor_mode);
+    mix(s.flat_field_gain);
+    mix(s.stray_light_rgb);
+    mix(s.clear_base_rgb);
+    mix(s.scanner_callier_alpha);
+    mix(s.color_separation);
+    mix(s.use_custom_effective_response);
+    if (s.use_custom_effective_response) mix(s.custom_effective_response);
+    mix(s.use_custom_unmix_matrix);
+    if (s.use_custom_unmix_matrix) mix(s.custom_unmix_matrix);
+    mix(s.force_linear_unmix);
+    mix(s.uniform_separation_blend);
+    mix(s.unmix_density_scale);
+    mix(s.record_gains);
+    mix(s.dye_peaks_scale);
+    mix(s.has_balance_lut);
+    if (s.has_balance_lut) {
+        mix(s.balance_max_d);
+        mix(s.balance_lut);
+    }
+    mix(s.use_sample_bounds);
+    if (s.use_sample_bounds) {
+        mix(s.min_sample_rgb);
+        mix(s.max_sample_rgb);
+        mix(s.opaque_density);
+    }
+    mix(s.chroma_denoise);
+    mix(s.luma_denoise);
+    mix(s.denoise_detail);
+    mix(s.denoise_size);
+    return h;
+}
+
+} // namespace
+
+LiveScanSession::LiveScanSession(RenderContext& ctx)
+    : ctx_(ctx)
+{}
+
+LiveScanSession::~LiveScanSession() {
+    releaseResources();
+}
+
+void LiveScanSession::resetToneState() noexcept {
+    has_tone_state_      = false;
+    tone_smoother_.reset();
+    last_smooth_metrics_ = {};
+    last_tone_state_     = {};
+}
+
+void LiveScanSession::releaseResources() {
+    auto& dev = ctx_.device();
+    pin_film_to_recv_ = {};
+    pin_print_to_xyz_ = {};
+    pin_gamut_hull_   = {};
+    lut_film_to_recv_ = {};
+    lut_print_to_xyz_ = {};
+    lut_gamut_hull_   = {};
+
+    if (tex_in_.valid())         { dev.destroyTexture(tex_in_);         tex_in_ = {}; }
+    if (tex_dev_a_.valid())      { dev.destroyTexture(tex_dev_a_);      tex_dev_a_ = {}; }
+    if (tex_dev_b_.valid())      { dev.destroyTexture(tex_dev_b_);      tex_dev_b_ = {}; }
+    if (tex_out_.valid())        { dev.destroyTexture(tex_out_);        tex_out_ = {}; }
+    if (ubo_unmix_.valid())      { dev.destroyBuffer(ubo_unmix_);       ubo_unmix_ = {}; }
+    if (buf_mono_lut_.valid())   { dev.destroyBuffer(buf_mono_lut_);    buf_mono_lut_ = {}; }
+    for (auto& b : ubo_denoise_) {
+        if (b.valid()) { dev.destroyBuffer(b); b = {}; }
+    }
+    if (ubo_meter_grid_.valid()) { dev.destroyBuffer(ubo_meter_grid_);  ubo_meter_grid_ = {}; }
+    if (buf_meter_grid_.valid()) { dev.destroyBuffer(buf_meter_grid_);  buf_meter_grid_ = {}; }
+    if (ubo_deliver_.valid())    { dev.destroyBuffer(ubo_deliver_);     ubo_deliver_ = {}; }
+    if (buf_print_hd_.valid())   { dev.destroyBuffer(buf_print_hd_);    buf_print_hd_ = {}; }
+
+    material_.reset();
+    resolved_stock_.reset();
+    print_mat_.reset();
+    cached_scan_ = {};
+    cached_scan_key_ = 0;
+    paper_cal_ = {};
+    prepared_ = false;
+    prep_key_ = 0;
+    frame_index_ = 0;
+    resetToneState();
+}
+
+bool LiveScanSession::prepare(uint32_t width,
+                              uint32_t height,
+                              PixelFormat input_format,
+                              PixelFormat output_format,
+                              const UnifiedGraphConfig& graph)
+{
+    last_error_.clear();
+    if (width == 0 || height == 0 || width > 16384u || height > 16384u) {
+        last_error_ = "invalid dimensions " + std::to_string(width) + "x" + std::to_string(height);
+        return false;
+    }
+    if (graph.medium == SessionMediumKind::ReflectionPaperVC) {
+        last_error_ = "ReflectionPaperVC is not supported in LiveScanSession";
+        return false;
+    }
+    if (input_format != PixelFormat::RGBA8Unorm &&
+        input_format != PixelFormat::BGRA8Unorm &&
+        input_format != PixelFormat::RGBA16Float &&
+        input_format != PixelFormat::RGBA32Float) {
+        last_error_ = "unsupported live scan input pixel format";
+        return false;
+    }
+    if (output_format != PixelFormat::RGBA8Unorm &&
+        output_format != PixelFormat::BGRA8Unorm &&
+        output_format != PixelFormat::RGB10A2Unorm &&
+        output_format != PixelFormat::RGBA16Float &&
+        output_format != PixelFormat::RGBA32Float) {
+        last_error_ = "unsupported live scan output pixel format";
+        return false;
+    }
+
+    const uint64_t newKey = computeLivePrepKey(width, height, input_format, output_format, graph);
+    if (prepared_ && prep_key_ == newKey) {
+        return true;
+    }
+
+    releaseResources();
+    auto fail = [&](std::string msg) {
+        releaseResources();
+        last_error_ = std::move(msg);
+        return false;
+    };
+
+    const bool srgbInput = (input_format == PixelFormat::RGBA8Unorm || input_format == PixelFormat::BGRA8Unorm);
+    auto prepScan = ctx_.scannerPipeline().prepareScanUnmix(width, height, graph.scanner, {}, srgbInput);
+    if (!prepScan.ok || !prepScan.material) {
+        return fail("failed to prepare scanner unmix for stock '" + graph.scanner.target_stock_id + "'");
+    }
+
+    material_       = prepScan.material;
+    is_mono_        = prepScan.is_mono;
+    resolved_stock_ = ctx_.pack().resolveFilmStock(material_->id, 0.0f);
+    prepared_medium_ = graph.medium;
+
+    auto& dev = ctx_.device();
+    auto& lutCache = ctx_.runtime().lutCache();
+
+    pso_meter_grid_      = dev.createComputePipeline("print_meter_grid",      "printMeterGrid",     false);
+    pso_meter_grid_mono_ = dev.createComputePipeline("print_meter_grid_mono", "printMeterGridMono", false);
+    if (!pso_meter_grid_.valid() || !pso_meter_grid_mono_.valid()) {
+        return fail("failed to load print_meter_grid compute pipelines");
+    }
+
+    const ResolvedFilmStock* optStock = resolved_stock_ ? &(*resolved_stock_) : nullptr;
+
+    if (graph.medium == SessionMediumKind::DirectView) {
+        Spectrum81 lamp = (graph.direct_view.backlight_kelvin <= 0.0f)
+            ? illuminantD65Norm()
+            : planckianIlluminantNorm(graph.direct_view.backlight_kelvin);
+        const bool useSlideMidgrey = graph.direct_view.adapt_to_midgrey
+            && (material_->polarity == FilmPolarity::Positive) && !is_mono_;
+        const bool adaptLad = useSlideMidgrey && graph.direct_view.normalize_to_clear_base;
+        const bool adapt18  = useSlideMidgrey && !graph.direct_view.normalize_to_clear_base;
+        lut_print_to_xyz_ = lutCache.getOrBuildPrintToXYZLUT(*material_, lamp,
+                                                             graph.direct_view.normalize_to_clear_base,
+                                                             graph.direct_view.adapt_to_d65,
+                                                             graph.direct_view.callier_blend,
+                                                             nullptr,
+                                                             adaptLad,
+                                                             material_->curves_are_status_a,
+                                                             adapt18,
+                                                             0.0f,
+                                                             graph.direct_view.negative_viewing_mode);
+        if (!lut_print_to_xyz_.valid()) return fail("failed to build DirectView XYZ LUT");
+        pin_print_to_xyz_ = SpectralLUTCache::ScopedPin(lutCache, lut_print_to_xyz_);
+        silver_attn_ = SpectralLUTCache::computeSilverXYZAttenuation(*material_, lamp, graph.direct_view.callier_blend);
+        pso_deliver_ = dev.createFullscreenRenderPipeline(
+            "fullscreen_vs", "fullscreenVS",
+            is_mono_ ? "fused_direct_view_mono_frag" : "fused_direct_view_frag",
+            is_mono_ ? "fusedDirectViewMonoFrag"     : "fusedDirectViewFrag",
+            output_format, false);
+    } else if (graph.medium == SessionMediumKind::DigitalOutput) {
+        const bool isCineonLog = (graph.digital_output.style == DigitalReferenceStyle::CineonLog)
+            && (material_->polarity == FilmPolarity::Negative);
+        const bool useLabRefV2 = (graph.print_tone.mode != PrintToneMode::Off)
+            && !isCineonLog && (material_->polarity == FilmPolarity::Negative);
+        const bool useDigitalRef = (useLabRefV2 || graph.digital_output.style != DigitalReferenceStyle::Legacy)
+            && !isCineonLog && (material_->polarity == FilmPolarity::Negative) && !is_mono_;
+        prepared_digital_lab_tone_   = useLabRefV2;
+        prepared_digital_k_per_stop_ = 0.18f;
+
+        if (isCineonLog) {
+            const auto& recvSens = smpteRp180TelecineWeights();
+            Spectrum81 eqEnergy{};
+            eqEnergy.fill(1.0f);
+            lut_film_to_recv_ = lutCache.getOrBuildFilmToReceiverLUT(*material_, recvSens, eqEnergy,
+                                                                     {0.0f, 0.0f, 0.0f}, graph.digital_output.callier_blend);
+            if (!lut_film_to_recv_.valid()) return fail("failed to build CineonLog receiver LUT");
+            pin_film_to_recv_ = SpectralLUTCache::ScopedPin(lutCache, lut_film_to_recv_);
+            silver_attn_ = SpectralLUTCache::computeSilverReceiverAttenuation(*material_, recvSens, eqEnergy,
+                                                                              graph.digital_output.callier_blend);
+            computeDigitalAnchorAndGamma(*material_, optStock, eqEnergy, recvSens,
+                                         graph.digital_output.callier_blend, digital_anchor_lh_, digital_gamma_);
+        } else if (useDigitalRef) {
+            std::array<Spectrum81, 3> paperSens = isoStatusMWeights();
+            if (auto edge = ctx_.pack().resolveReflectionPaper("ektacolor-edge");
+                edge && !edge->components.empty() && edge->components[0].spectral_sensitivities.size() == 3) {
+                paperSens = {
+                    edge->components[0].spectral_sensitivities[0],
+                    edge->components[0].spectral_sensitivities[1],
+                    edge->components[0].spectral_sensitivities[2]
+                };
+            }
+            Spectrum81 eqEnergy{};
+            eqEnergy.fill(1.0f);
+            const bool applyToe = !useLabRefV2 && (graph.digital_output.style == DigitalReferenceStyle::AutoLevels);
+            lut_film_to_recv_ = lutCache.getOrBuildDigitalReferenceLUT(*material_, optStock,
+                                                                       paperSens, graph.digital_output.callier_blend,
+                                                                       applyToe, nullptr,
+                                                                       graph.digital_output.receiver_bands_nm);
+            if (!lut_film_to_recv_.valid()) return fail("failed to build DigitalReference receiver LUT");
+            pin_film_to_recv_ = SpectralLUTCache::ScopedPin(lutCache, lut_film_to_recv_);
+            silver_attn_ = SpectralLUTCache::computeSilverReceiverAttenuation(*material_, paperSens, eqEnergy,
+                                                                              graph.digital_output.callier_blend);
+            digital_anchor_lh_ = {0.0f, 0.0f, 0.0f};
+            std::array<float, 3> unusedAnchor{};
+            computeDigitalAnchorAndGamma(*material_, optStock, eqEnergy, paperSens,
+                                         graph.digital_output.callier_blend, unusedAnchor, digital_gamma_);
+            prepared_digital_k_per_stop_ = std::clamp(digital_gamma_ * 0.30103f, 0.12f, 0.32f);
+            if (useLabRefV2 && optStock && !optStock->hd_curves[1].log_h.empty()) {
+                const bool hasCustomBands = (graph.digital_output.receiver_bands_nm[0] > 0.0f ||
+                                             graph.digital_output.receiver_bands_nm[1] > 0.0f ||
+                                             graph.digital_output.receiver_bands_nm[2] > 0.0f);
+                const auto activeSens = hasCustomBands
+                    ? shiftReceiverBands(paperSens, graph.digital_output.receiver_bands_nm)
+                    : paperSens;
+                const auto& m = *material_;
+                const double q0 = 1.0 + std::clamp(static_cast<double>(graph.digital_output.callier_blend), 0.0, 1.0) * (m.callier_q[0] - 1.0);
+                const double q1 = 1.0 + std::clamp(static_cast<double>(graph.digital_output.callier_blend), 0.0, 1.0) * (m.callier_q[1] - 1.0);
+                const double q2 = 1.0 + std::clamp(static_cast<double>(graph.digital_output.callier_blend), 0.0, 1.0) * (m.callier_q[2] - 1.0);
+                auto evalE = [&](double d0, double d1, double d2) -> std::array<double, 3> {
+                    std::array<double, 3> e{0.0, 0.0, 0.0};
+                    for (size_t w = 0; w < kSpectralBands; ++w) {
+                        const double D = static_cast<double>(m.base_mask_spectrum[w])
+                                       + q0 * d0 * static_cast<double>(m.unit_dyes[0][w])
+                                       + q1 * d1 * static_cast<double>(m.unit_dyes[1][w])
+                                       + q2 * d2 * static_cast<double>(m.unit_dyes[2][w]);
+                        const double t = std::exp(-D * 2.30258509299404568402);
+                        e[0] += t * static_cast<double>(activeSens[0][w]);
+                        e[1] += t * static_cast<double>(activeSens[1][w]);
+                        e[2] += t * static_cast<double>(activeSens[2][w]);
+                    }
+                    return e;
+                };
+                const auto midE = evalE(m.nominal_midgrey_d[0], m.nominal_midgrey_d[1], m.nominal_midgrey_d[2]);
+                DigitalReferenceUnmixer unmix(activeSens);
+                auto readRec = [&](float lh) -> std::array<float, 3> {
+                    const auto e = evalE(optStock->hd_curves[0].evaluate(lh),
+                                         optStock->hd_curves[1].evaluate(lh),
+                                         optStock->hd_curves[2].evaluate(lh));
+                    return unmix.read({
+                        static_cast<float>(std::log10(std::max(e[0], 1e-12) / std::max(midE[0], 1e-12))),
+                        static_cast<float>(std::log10(std::max(e[1], 1e-12) / std::max(midE[1], 1e-12))),
+                        static_cast<float>(std::log10(std::max(e[2], 1e-12) / std::max(midE[2], 1e-12)))
+                    });
+                };
+                const auto rPlus  = readRec( 0.30103f);
+                const auto rMinus = readRec(-0.30103f);
+                prepared_digital_k_per_stop_ = std::clamp(0.5f * std::abs(rPlus[1] - rMinus[1]), 0.12f, 0.32f);
+            }
+        } else {
+            const auto& d65 = illuminantD65Norm();
+            auto recvSens = canonicalDigitalReceiverSens(material_->polarity);
+            lut_film_to_recv_ = lutCache.getOrBuildFilmToReceiverLUT(*material_, recvSens, d65,
+                                                                     {0.0f, 0.0f, 0.0f}, graph.digital_output.callier_blend);
+            if (!lut_film_to_recv_.valid()) return fail("failed to build DigitalOutput receiver LUT");
+            pin_film_to_recv_ = SpectralLUTCache::ScopedPin(lutCache, lut_film_to_recv_);
+            silver_attn_ = SpectralLUTCache::computeSilverReceiverAttenuation(*material_, recvSens, d65,
+                                                                              graph.digital_output.callier_blend);
+            computeDigitalAnchorAndGamma(*material_, optStock, d65, recvSens,
+                                         graph.digital_output.callier_blend, digital_anchor_lh_, digital_gamma_);
+            prepared_digital_k_per_stop_ = std::clamp(digital_gamma_ * 0.30103f, 0.12f, 0.32f);
+        }
+        if (useLabRefV2) {
+            paper_cal_            = {};
+            paper_cal_.valid      = true;
+            paper_cal_.sign_dir   = 1.0f;
+            paper_cal_.k_per_stop = prepared_digital_k_per_stop_;
+        }
+        prepared_shadow_toe_ = (!useLabRefV2 && graph.digital_output.style == DigitalReferenceStyle::AutoLevels &&
+                                material_->polarity == FilmPolarity::Negative)
+            ? computeScreenShadowToe(optStock)
+            : ScreenShadowToeTable{};
+        pso_deliver_ = dev.createFullscreenRenderPipeline(
+            "fullscreen_vs", "fullscreenVS",
+            is_mono_ ? "fused_digital_mono_frag" : "fused_digital_frag",
+            is_mono_ ? "fusedDigitalMonoFrag"    : "fusedDigitalFrag",
+            output_format, false);
+    } else if (graph.medium == SessionMediumKind::TransmissionPrint) {
+        auto printStock = ctx_.pack().resolveTransmissionPrint(graph.transmission_print.print_id);
+        if (!printStock || !printStock->material) {
+            return fail("transmission print '" + graph.transmission_print.print_id + "' not found in pack");
+        }
+        print_mat_               = printStock->material;
+        prepared_use_additive_   = graph.transmission_print.use_additive_printer;
+        prepared_use_custom_lamp_ = graph.transmission_print.use_custom_printer_lamp;
+        prepared_printer_lights_ = graph.transmission_print.printer_lights_rgb;
+
+        std::array<float, 3> baseTiming{};
+        Spectrum81 printerLamp = resolveTransmissionPrinterLamp(*material_, *printStock, graph.transmission_print, &baseTiming);
+        Spectrum81 viewLamp = graph.transmission_print.use_xenon_viewing_lamp
+            ? illuminantXenonProjectionNorm()
+            : viewingLampForKelvin(graph.transmission_print.viewing_kelvin);
+        bool useLadW = graph.transmission_print.adapt_to_lad_white && printStock->has_lad_aim && !printStock->is_intermediate;
+        std::array<float, 3> cScale = {1.0f, 1.0f, 1.0f};
+        if (graph.transmission_print.print_correction > 1e-5f) {
+            cScale = computeNeutralPrintingBalance(
+                *material_, optStock,
+                *printStock->material, printStock->hd_curves, printStock->spectral_sensitivities,
+                printerLamp, illuminantXenonProjectionNorm(), {0.0f, 0.0f, 0.0f},
+                graph.transmission_print.callier_blend, printStock->curves_are_status_a, useLadW,
+                graph.transmission_print.print_correction);
+        }
+        std::array<float, 3> effTiming = {cScale[0] * baseTiming[0], cScale[1] * baseTiming[1], cScale[2] * baseTiming[2]};
+        lut_film_to_recv_ = lutCache.getOrBuildFilmToReceiverLUT(*material_, printStock->spectral_sensitivities,
+                                                                 printerLamp, effTiming,
+                                                                 graph.transmission_print.callier_blend,
+                                                                 nullptr, cScale);
+        if (!lut_film_to_recv_.valid()) return fail("failed to build TransmissionPrint film-to-receiver LUT");
+        pin_film_to_recv_ = SpectralLUTCache::ScopedPin(lutCache, lut_film_to_recv_);
+
+        lut_print_to_xyz_ = lutCache.getOrBuildPrintToXYZLUT(*printStock->material, viewLamp, false, true, 0.0f,
+                                                             nullptr, useLadW, printStock->curves_are_status_a);
+        if (!lut_print_to_xyz_.valid()) return fail("failed to build TransmissionPrint XYZ LUT");
+        pin_print_to_xyz_ = SpectralLUTCache::ScopedPin(lutCache, lut_print_to_xyz_);
+
+        silver_attn_ = SpectralLUTCache::computeSilverReceiverAttenuation(*material_, printStock->spectral_sensitivities,
+                                                                          printerLamp, graph.transmission_print.callier_blend);
+        for (int i = 0; i < 3; ++i) silver_attn_[i] *= cScale[i];
+
+        auto pCurve = buildPrintCurve256(printStock->hd_curves, print_lh_min_, print_lh_max_);
+        prepared_print_pos_working_ = (printStock->hd_curves[0].density.size() >= 2 &&
+                                       printStock->hd_curves[0].density.back() < printStock->hd_curves[0].density.front());
+        prepared_paper_mid_logh_ = 0.0f;
+        buf_print_hd_ = dev.createBuffer({pCurve.size() * sizeof(Float4), BufferUsage::Storage | BufferUsage::CopyDst, "LiveScanPrintHD256"});
+        dev.uploadBuffer(buf_print_hd_, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(pCurve.data()),
+                                                                 pCurve.size() * sizeof(Float4)));
+        const bool needCal = (graph.print_tone.mode != PrintToneMode::Off) ||
+                             isSDRBoundedDeliveryActive(graph.display) ||
+                             (graph.print_tone.bpc_mode == 1);
+        if (needCal) {
+            std::array<float, 3> pDMax = {printStock->material->nominal_dmax[0], printStock->material->nominal_dmax[1], printStock->material->nominal_dmax[2]};
+            paper_cal_ = ctx_.printPipeline().probePaperCalibration(
+                lut_print_to_xyz_, pCurve, pDMax, 0.0f, prepared_print_pos_working_ ? -1.0f : 1.0f,
+                print_lh_min_, print_lh_max_, graph.transmission_print.viewing_flare, false);
+        }
+        pso_deliver_ = dev.createFullscreenRenderPipeline(
+            "fullscreen_vs", "fullscreenVS",
+            is_mono_ ? "fused_print_display_mono_frag" : "fused_print_display_frag",
+            is_mono_ ? "fusedPrintDisplayMonoFrag"     : "fusedPrintDisplayFrag",
+            output_format, false);
+    } else if (graph.medium == SessionMediumKind::ReflectionPaperColor) {
+        auto paper = ctx_.pack().resolveReflectionPaper(graph.paper_color.paper_id);
+        if (!paper || paper->is_monochrome || paper->components.empty() ||
+            paper->components[0].spectral_sensitivities.size() < 3 ||
+            paper->components[0].curves.size() < 3) {
+            return fail("color reflection paper '" + graph.paper_color.paper_id + "' not found or invalid");
+        }
+        const bool useSub = graph.paper_color.use_paper_substrate || (graph.paper_color.surface_reflectance > 0.0f);
+        const float effSurfRefl = std::clamp(graph.paper_color.surface_reflectance, 0.0f, 0.25f);
+        const bool usePr = graph.paper_color.use_printer_profile;
+        auto paperMat = buildReflectionPaperMaterial(*paper, useSub);
+        print_mat_                = paperMat;
+        prepared_surface_refl_    = effSurfRefl;
+        prepared_printer_profile_ = usePr;
+
+        std::array<Spectrum81, 3> paperSens = {
+            paper->components[0].spectral_sensitivities[0],
+            paper->components[0].spectral_sensitivities[1],
+            paper->components[0].spectral_sensitivities[2]
+        };
+        std::array<SampledCurve1D, 3> paperCurves = {
+            paper->components[0].curves[0],
+            paper->components[0].curves[1],
+            paper->components[0].curves[2]
+        };
+        Spectrum81 enlargerLamp = usePr
+            ? evaluatePrinterProfileSpectrum(graph.paper_color.enlarger_kelvin, graph.paper_color.printer_magenta, graph.paper_color.printer_yellow)
+            : planckianIlluminantNorm(graph.paper_color.enlarger_kelvin);
+        Spectrum81 timingLamp = usePr
+            ? evaluatePrinterProfileSpectrum(3200.0f, 0.4f, 0.5f)
+            : enlargerLamp;
+        Spectrum81 viewLamp = viewingLampForKelvin(graph.paper_color.viewing_kelvin);
+        std::array<float, 3> srcMidLogE{0.0f, 0.0f, 0.0f};
+        std::array<float, 3> targetLogH{0.0f, 0.0f, 0.0f};
+        auto ra4Timing = computeSourceToRa4TimingOffset(*material_, *paperMat, paperCurves, paperSens,
+                                                        timingLamp, viewLamp, graph.paper_color.callier_blend,
+                                                        paper->curves_are_status_a, &prepared_paper_mid_logh_,
+                                                        &srcMidLogE, &targetLogH);
+        std::array<float, 3> cScale = {1.0f, 1.0f, 1.0f};
+        if (!usePr && graph.paper_color.print_correction > 1e-5f) {
+            const Spectrum81 refView = paper->curves_are_status_a ? illuminantDaylightNorm(5003.0f) : viewLamp;
+            cScale = computeNeutralPrintingBalance(
+                *material_, optStock,
+                *paperMat, paperCurves, paperSens,
+                timingLamp, refView, targetLogH, graph.paper_color.callier_blend,
+                paper->curves_are_status_a, false, graph.paper_color.print_correction);
+            for (int c = 0; c < 3; ++c) {
+                ra4Timing[c] = targetLogH[c] - cScale[c] * srcMidLogE[c];
+            }
+        }
+        lut_film_to_recv_ = lutCache.getOrBuildFilmToReceiverLUT(*material_, paperSens, enlargerLamp,
+                                                                 ra4Timing, graph.paper_color.callier_blend,
+                                                                 nullptr, cScale);
+        if (!lut_film_to_recv_.valid()) return fail("failed to build ReflectionPaperColor film-to-receiver LUT");
+        pin_film_to_recv_ = SpectralLUTCache::ScopedPin(lutCache, lut_film_to_recv_);
+
+        lut_print_to_xyz_ = lutCache.getOrBuildPrintToXYZLUT(*paperMat, viewLamp, false, true, 0.0f, nullptr, false,
+                                                             paper->curves_are_status_a, false, effSurfRefl);
+        if (!lut_print_to_xyz_.valid()) return fail("failed to build ReflectionPaperColor XYZ LUT");
+        pin_print_to_xyz_ = SpectralLUTCache::ScopedPin(lutCache, lut_print_to_xyz_);
+
+        silver_attn_ = SpectralLUTCache::computeSilverReceiverAttenuation(*material_, paperSens,
+                                                                          enlargerLamp, graph.paper_color.callier_blend);
+        for (int i = 0; i < 3; ++i) silver_attn_[i] *= cScale[i];
+
+        auto pCurve = buildPrintCurve256(paperCurves, print_lh_min_, print_lh_max_);
+        prepared_print_pos_working_ = (paperCurves[0].density.size() >= 2 &&
+                                       paperCurves[0].density.back() < paperCurves[0].density.front());
+        buf_print_hd_ = dev.createBuffer({pCurve.size() * sizeof(Float4), BufferUsage::Storage | BufferUsage::CopyDst, "LiveScanRa4HD256"});
+        dev.uploadBuffer(buf_print_hd_, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(pCurve.data()),
+                                                                 pCurve.size() * sizeof(Float4)));
+        const bool needCal = (graph.print_tone.mode != PrintToneMode::Off) ||
+                             isSDRBoundedDeliveryActive(graph.display) ||
+                             (graph.print_tone.bpc_mode == 1);
+        if (needCal) {
+            std::array<float, 3> pDMax = {paperMat->nominal_dmax[0], paperMat->nominal_dmax[1], paperMat->nominal_dmax[2]};
+            const float effRa4Flare = (effSurfRefl > 0.0f) ? 0.0f : graph.paper_color.viewing_flare;
+            paper_cal_ = ctx_.printPipeline().probePaperCalibration(
+                lut_print_to_xyz_, pCurve, pDMax, prepared_paper_mid_logh_, prepared_print_pos_working_ ? -1.0f : 1.0f,
+                print_lh_min_, print_lh_max_, effRa4Flare, false);
+        }
+        pso_deliver_ = dev.createFullscreenRenderPipeline(
+            "fullscreen_vs", "fullscreenVS",
+            is_mono_ ? "fused_print_display_mono_frag" : "fused_print_display_frag",
+            is_mono_ ? "fusedPrintDisplayMonoFrag"     : "fusedPrintDisplayFrag",
+            output_format, false);
+    } else if (graph.medium == SessionMediumKind::LabScan || graph.medium == SessionMediumKind::Telecine) {
+        ScanPrintConfig sc = graph.scan_print;
+        sc.is_telecine = (graph.medium == SessionMediumKind::Telecine);
+        sc.match_working_white_balance = graph.simulate.match_working_white_balance;
+
+        ResolvedFilmStock calibStock{};
+        if (optStock) {
+            calibStock = *optStock;
+            calibStock.material = material_;
+        } else if (auto refPortra = ctx_.pack().resolveFilmStock("portra400", 0.0f); refPortra && refPortra->material) {
+            calibStock = *refPortra;
+        } else {
+            return fail("no calibration stock available for LabScan/Telecine");
+        }
+        auto setup = resolveScanPrintSetup(*material_, optStock, ctx_.pack(), sc);
+        prepared_scan_curve_range_ = setup.curve_range;
+        print_lh_min_ = setup.curve_lh_min;
+        print_lh_max_ = setup.curve_lh_max;
+
+        lut_film_to_recv_ = lutCache.getOrBuildFilmToReceiverLUT(*material_, setup.recv_sens, setup.lamp,
+                                                                 setup.timing_offset, sc.callier_blend, nullptr,
+                                                                 setup.contrast_scale);
+        if (!lut_film_to_recv_.valid()) return fail("failed to build ScanPrint film-to-receiver LUT");
+        pin_film_to_recv_ = SpectralLUTCache::ScopedPin(lutCache, lut_film_to_recv_);
+
+        lut_print_to_xyz_ = lutCache.getOrBuildScanCalibrationLUT(calibStock, sc.is_telecine, sc.lab_scan_look,
+                                                                  sc.callier_blend, sc.match_working_white_balance);
+        if (!lut_print_to_xyz_.valid()) return fail("failed to build ScanOutputCalibration LUT");
+        pin_print_to_xyz_ = SpectralLUTCache::ScopedPin(lutCache, lut_print_to_xyz_);
+
+        silver_attn_ = SpectralLUTCache::computeSilverReceiverAttenuation(*material_, setup.recv_sens,
+                                                                          setup.lamp, sc.callier_blend);
+        for (int i = 0; i < 3; ++i) silver_attn_[i] *= setup.contrast_scale[i];
+
+        buf_print_hd_ = dev.createBuffer({setup.hd_table_256.size() * sizeof(Float4), BufferUsage::Storage | BufferUsage::CopyDst, "LiveScanHD256"});
+        dev.uploadBuffer(buf_print_hd_, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(setup.hd_table_256.data()),
+                                                                 setup.hd_table_256.size() * sizeof(Float4)));
+        pso_deliver_ = dev.createFullscreenRenderPipeline(
+            "fullscreen_vs", "fullscreenVS",
+            is_mono_ ? "fused_print_display_mono_frag" : "fused_print_display_frag",
+            is_mono_ ? "fusedPrintDisplayMonoFrag"     : "fusedPrintDisplayFrag",
+            output_format, false);
+    } else {
+        return fail("unsupported live scan medium");
+    }
+
+    if (!pso_deliver_.valid()) {
+        return fail("failed to create live scan delivery pipeline");
+    }
+
+    // Pin GamutHull2D texture (1x1 dummy or active SDR hull) so renderHostFrame does 0 LUT lookups/allocs
+    const bool hullActive = isSDRBoundedDeliveryActive(graph.display);
+    lut_gamut_hull_ = lutCache.getOrBuildGamutHullTexture(
+        static_cast<uint32_t>(resolveEffectiveLimitGamut(graph.display)),
+        graph.display.code_lo, graph.display.code_hi, hullActive);
+    if (!lut_gamut_hull_.valid()) {
+        return fail("failed to build live scan gamut hull texture");
+    }
+    pin_gamut_hull_ = SpectralLUTCache::ScopedPin(lutCache, lut_gamut_hull_);
+
+    // Pre-allocate UMA HostVisible input/output textures + developed ping-pong textures + all UBOs
+    tex_in_ = dev.createTexture({
+        width, height, 1, input_format, TextureDim::Tex2D,
+        TextureUsage::Sampled | TextureUsage::CopyDst | TextureUsage::HostVisible,
+        "LiveScanIn"
+    });
+    const PixelFormat devFmt = is_mono_ ? PixelFormat::R32Float : PixelFormat::RGBA16Uint;
+    tex_dev_a_ = dev.createTexture({
+        width, height, 1, devFmt, TextureDim::Tex2D,
+        TextureUsage::Sampled | TextureUsage::Storage,
+        "LiveScanDevA"
+    });
+    tex_dev_b_ = dev.createTexture({
+        width, height, 1, devFmt, TextureDim::Tex2D,
+        TextureUsage::Sampled | TextureUsage::Storage,
+        "LiveScanDevB"
+    });
+    tex_out_ = dev.createTexture({
+        width, height, 1, output_format, TextureDim::Tex2D,
+        TextureUsage::RenderTarget | TextureUsage::CopySrc | TextureUsage::Sampled | TextureUsage::HostVisible,
+        "LiveScanOut"
+    });
+
+    constexpr size_t kMaxUnmixUbo = std::max(sizeof(ScanUnmixColorParamsGPU), sizeof(ScanUnmixMonoParamsGPU));
+    constexpr size_t kMaxDeliverUbo = std::max({sizeof(DirectViewParamsGPU),
+                                                sizeof(DigitalOutputParamsGPU),
+                                                sizeof(FusedPrintParamsGPU)});
+    constexpr uint64_t kMeterGridBytes = (64u * 64u + 1u) * sizeof(Float4);
+
+    ubo_unmix_ = dev.createBuffer({kMaxUnmixUbo, BufferUsage::Uniform | BufferUsage::CopyDst, "LiveScanUboUnmix"});
+    if (is_mono_) {
+        buf_mono_lut_ = dev.createBuffer({256u * sizeof(float), BufferUsage::Storage | BufferUsage::CopyDst, "LiveScanMonoLut"});
+    }
+    for (auto& b : ubo_denoise_) {
+        b = dev.createBuffer({sizeof(ScanDenoiseParamsGPU), BufferUsage::Uniform | BufferUsage::CopyDst, "LiveScanUboDenoise"});
+    }
+    ubo_meter_grid_ = dev.createBuffer({sizeof(PrintMeterGridParamsGPU), BufferUsage::Uniform | BufferUsage::CopyDst, "LiveScanUboMeter"});
+    buf_meter_grid_ = dev.createBuffer({kMeterGridBytes, BufferUsage::Storage | BufferUsage::CopySrc, "LiveScanMeterGrid64"});
+    ubo_deliver_    = dev.createBuffer({kMaxDeliverUbo, BufferUsage::Uniform | BufferUsage::CopyDst, "LiveScanUboDeliver"});
+
+    bool allocsOk = tex_in_.valid() && tex_dev_a_.valid() && tex_dev_b_.valid() && tex_out_.valid() &&
+                    ubo_unmix_.valid() && ubo_meter_grid_.valid() && buf_meter_grid_.valid() && ubo_deliver_.valid() &&
+                    (!is_mono_ || buf_mono_lut_.valid());
+    for (const auto& b : ubo_denoise_) allocsOk &= b.valid();
+    if (!allocsOk) {
+        return fail("failed to allocate live scan GPU resources");
+    }
+
+    width_         = width;
+    height_        = height;
+    input_format_  = input_format;
+    output_format_ = output_format;
+    prep_key_      = newKey;
+    prepared_      = true;
+
+    // Seed cached scan unmix UBO immediately during prepare()
+    cached_scan_     = std::move(prepScan);
+    cached_scan_key_ = computeLiveScannerKey(width, height, srgbInput, graph.scanner);
+    if (is_mono_) {
+        uploadExistingPod(dev, ubo_unmix_, cached_scan_.mono_params);
+        if (!cached_scan_.mono_lut_1d.empty()) {
+            const size_t n = std::min<size_t>(cached_scan_.mono_lut_1d.size(), 256u);
+            dev.uploadBuffer(buf_mono_lut_, std::span<const uint8_t>(
+                reinterpret_cast<const uint8_t*>(cached_scan_.mono_lut_1d.data()), n * sizeof(float)));
+        }
+    } else {
+        uploadExistingPod(dev, ubo_unmix_, cached_scan_.color_params);
+    }
+    for (size_t i = 0; i < std::min<size_t>(cached_scan_.denoise_params.size(), ubo_denoise_.size()); ++i) {
+        uploadExistingPod(dev, ubo_denoise_[i], cached_scan_.denoise_params[i]);
+    }
+
+    resetToneState();
+    return true;
+}
+
+LiveScanResult LiveScanSession::renderHostFrame(std::span<const uint8_t> input_bytes,
+                                                uint32_t input_row_stride,
+                                                const UnifiedGraphConfig& graph,
+                                                float ema_alpha,
+                                                std::span<uint8_t> output_bytes,
+                                                uint32_t output_row_stride)
+{
+    LiveScanResult res{};
+    if (!prepared_ || !material_) {
+        res.error = "live scan session not prepared";
+        return res;
+    }
+
+    const uint64_t expectedKey = computeLivePrepKey(width_, height_, input_format_, output_format_, graph);
+    if (expectedKey != prep_key_) {
+        res.error = "live scan config changed prepare-time stock/medium/format without re-preparing";
+        return res;
+    }
+
+    const uint64_t inBpp    = bytesPerPixel(input_format_);
+    const uint64_t inMinRow = static_cast<uint64_t>(width_) * inBpp;
+    const uint64_t inBpr    = input_row_stride ? static_cast<uint64_t>(input_row_stride) : inMinRow;
+    if (inBpr < inMinRow || inBpr > 16384ull * inBpp || (inBpr % inBpp) != 0 ||
+        input_bytes.size() < static_cast<size_t>(inBpr * height_)) {
+        res.error = "live scan input host buffer size or stride invalid";
+        return res;
+    }
+
+    const uint64_t outBpp    = bytesPerPixel(output_format_);
+    const uint64_t outMinRow = static_cast<uint64_t>(width_) * outBpp;
+    const uint64_t outBpr    = output_row_stride ? static_cast<uint64_t>(output_row_stride) : outMinRow;
+    if (outBpr < outMinRow || outBpr > 16384ull * outBpp || (outBpr % outBpp) != 0 ||
+        output_bytes.size() < static_cast<size_t>(outBpr * height_)) {
+        res.error = "live scan output host buffer size or stride invalid";
+        return res;
+    }
+
+    auto& dev = ctx_.device();
+    const bool srgbInput = (input_format_ == PixelFormat::RGBA8Unorm || input_format_ == PixelFormat::BGRA8Unorm);
+
+    // 1. Refresh scanner unmix UBO only when scanner parameters changed (0 GPU allocs)
+    const uint64_t scanKey = computeLiveScannerKey(width_, height_, srgbInput, graph.scanner);
+    if (scanKey != cached_scan_key_ || !cached_scan_.ok) {
+        auto prep = ctx_.scannerPipeline().prepareScanUnmix(width_, height_, graph.scanner, {}, srgbInput);
+        if (!prep.ok || !prep.material) {
+            res.error = "live scan prepareScanUnmix failed";
+            return res;
+        }
+        cached_scan_     = std::move(prep);
+        cached_scan_key_ = scanKey;
+        if (is_mono_) {
+            uploadExistingPod(dev, ubo_unmix_, cached_scan_.mono_params);
+            if (!cached_scan_.mono_lut_1d.empty()) {
+                const size_t n = std::min<size_t>(cached_scan_.mono_lut_1d.size(), 256u);
+                dev.uploadBuffer(buf_mono_lut_, std::span<const uint8_t>(
+                    reinterpret_cast<const uint8_t*>(cached_scan_.mono_lut_1d.data()), n * sizeof(float)));
+            }
+        } else {
+            uploadExistingPod(dev, ubo_unmix_, cached_scan_.color_params);
+        }
+        for (size_t i = 0; i < std::min<size_t>(cached_scan_.denoise_params.size(), ubo_denoise_.size()); ++i) {
+            uploadExistingPod(dev, ubo_denoise_[i], cached_scan_.denoise_params[i]);
+        }
+    }
+
+    // 2. Upload host frame directly into UMA HostVisible input texture (zero-blit replaceRegion on Apple Silicon!)
+    if (!dev.uploadTexture2D(tex_in_,
+                             input_bytes.subspan(0, static_cast<size_t>(inBpr * height_)),
+                             static_cast<uint32_t>(inBpr))) {
+        res.error = "live scan input texture upload failed";
+        return res;
+    }
+
+    const size_t denoiseCount = std::min<size_t>(cached_scan_.denoise_params.size(), ubo_denoise_.size());
+    const bool willDenoise = (denoiseCount > 0u) && cached_scan_.pso_denoise.valid();
+    const GpuTextureHandle deliveredDevTex = (willDenoise && (denoiseCount & 1u) != 0u) ? tex_dev_b_ : tex_dev_a_;
+
+    const bool isPrintToneMedium =
+        (prepared_medium_ == SessionMediumKind::TransmissionPrint ||
+         prepared_medium_ == SessionMediumKind::ReflectionPaperColor ||
+         (prepared_medium_ == SessionMediumKind::DigitalOutput && prepared_digital_lab_tone_));
+    const bool wantsPrintTone = isPrintToneMedium &&
+        (graph.print_tone.mode != PrintToneMode::Off) && paper_cal_.valid;
+    const bool usingSuppliedTone =
+        graph.print_tone.use_supplied_state && graph.print_tone.supplied_state.valid;
+    const float clampedAlpha = std::clamp(ema_alpha, 0.0f, 1.0f);
+    const bool wantsLiveMeter = wantsPrintTone && !usingSuppliedTone &&
+        (!has_tone_state_ || clampedAlpha > 0.0f);
+    const bool meterBeforeDeliver = wantsLiveMeter && (!has_tone_state_ || clampedAlpha >= 0.999f);
+
+    // 3. Prepare PrintMeterGrid UBO if metering will run on this frame
+    uint32_t meterGridW = 64u, meterGridH = 64u;
+    if (wantsLiveMeter) {
+        uint32_t rx0 = 0u, ry0 = 0u, rx1 = width_, ry1 = height_;
+        const auto& mr = graph.print_tone.meter_rect_px;
+        if (mr[2] > 1.0f && mr[3] > 1.0f &&
+            std::isfinite(mr[0]) && std::isfinite(mr[1]) && std::isfinite(mr[2]) && std::isfinite(mr[3])) {
+            rx0 = static_cast<uint32_t>(std::clamp(std::floor(mr[0]), 0.0f, static_cast<float>(width_ > 2u ? width_ - 2u : 0u)));
+            ry0 = static_cast<uint32_t>(std::clamp(std::floor(mr[1]), 0.0f, static_cast<float>(height_ > 2u ? height_ - 2u : 0u)));
+            rx1 = static_cast<uint32_t>(std::clamp(std::ceil(mr[0] + mr[2]), static_cast<float>(rx0 + 2u), static_cast<float>(width_)));
+            ry1 = static_cast<uint32_t>(std::clamp(std::ceil(mr[1] + mr[3]), static_cast<float>(ry0 + 2u), static_cast<float>(height_)));
+        }
+        const uint32_t rw = std::max(rx1 - rx0, 2u);
+        const uint32_t rh = std::max(ry1 - ry0, 2u);
+        if (rw >= rh) {
+            meterGridW = std::clamp(rw, 2u, 64u);
+            meterGridH = std::clamp(static_cast<uint32_t>(std::lround(
+                static_cast<double>(meterGridW) * static_cast<double>(rh) / std::max<double>(rw, 1.0))), 2u, 64u);
+        } else {
+            meterGridH = std::clamp(rh, 2u, 64u);
+            meterGridW = std::clamp(static_cast<uint32_t>(std::lround(
+                static_cast<double>(meterGridH) * static_cast<double>(rw) / std::max<double>(rh, 1.0))), 2u, 64u);
+        }
+
+        std::array<float, 3> baseShift{0.0f, 0.0f, 0.0f};
+        if (prepared_medium_ == SessionMediumKind::TransmissionPrint) {
+            const bool beamsCarriedLights = prepared_use_additive_ && !prepared_use_custom_lamp_;
+            const float refR = beamsCarriedLights ? prepared_printer_lights_[0] : 25.0f;
+            const float refG = beamsCarriedLights ? prepared_printer_lights_[1] : 25.0f;
+            const float refB = beamsCarriedLights ? prepared_printer_lights_[2] : 25.0f;
+            const float dR = (graph.transmission_print.printer_lights_rgb[0] - 25.0f) * 0.025f;
+            const float dG = (graph.transmission_print.printer_lights_rgb[1] - 25.0f) * 0.025f;
+            const float dB = (graph.transmission_print.printer_lights_rgb[2] - 25.0f) * 0.025f;
+            const float lumaLight = 0.25f * dR + 0.65f * dG + 0.10f * dB;
+            baseShift = {
+                (graph.transmission_print.printer_lights_rgb[0] - refR) * 0.025f - lumaLight,
+                (graph.transmission_print.printer_lights_rgb[1] - refG) * 0.025f - lumaLight,
+                (graph.transmission_print.printer_lights_rgb[2] - refB) * 0.025f - lumaLight
+            };
+        } else if (prepared_medium_ == SessionMediumKind::ReflectionPaperColor && !prepared_printer_profile_) {
+            const float c0 = -graph.paper_color.dichroic_cmy[0] * 0.003f;
+            const float c1 = -graph.paper_color.dichroic_cmy[1] * 0.003f;
+            const float c2 = -graph.paper_color.dichroic_cmy[2] * 0.003f;
+            const float lumaCmy = 0.25f * c0 + 0.65f * c1 + 0.10f * c2;
+            baseShift = {c0 - lumaCmy, c1 - lumaCmy, c2 - lumaCmy};
+        }
+
+        PrintMeterGridParamsGPU mp{};
+        mp.width    = width_;
+        mp.height   = height_;
+        mp.grid_w   = meterGridW;
+        mp.grid_h   = meterGridH;
+        mp.rect_x0  = rx0;
+        mp.rect_y0  = ry0;
+        mp.rect_x1  = rx1;
+        mp.rect_y1  = ry1;
+        mp.lut_dim  = 33u;
+        mp.is_scan  = 1u;
+        mp.opaque_d = (graph.scanner.opaque_density > 1.0f) ? graph.scanner.opaque_density : 4.0f;
+        for (int i = 0; i < 3; ++i) {
+            mp.src_d_max[i]        = material_->nominal_dmax[i];
+            mp.silver_recv_attn[i] = silver_attn_[i];
+            mp.base_logh_shift[i]  = baseShift[i];
+        }
+        uploadExistingPod(dev, ubo_meter_grid_, mp);
+    }
+
+    auto solveToneFromMetrics = [&](const PrintToneSceneMetrics& m) -> PrintToneState {
+        if (prepared_medium_ == SessionMediumKind::DigitalOutput && prepared_digital_lab_tone_) {
+            return PrintToneSolver::solveDigitalReferenceTone(
+                m, prepared_digital_k_per_stop_, graph.print_tone,
+                graph.digital_output.shadow_detail, graph.digital_output.highlight_detail,
+                true, is_mono_);
+        }
+        const bool isRa4 = (prepared_medium_ == SessionMediumKind::ReflectionPaperColor);
+        const float shDet = isRa4 ? graph.paper_color.shadow_detail : graph.transmission_print.shadow_detail;
+        const float hiDet = isRa4 ? graph.paper_color.highlight_detail : graph.transmission_print.highlight_detail;
+        return PrintToneSolver::solveFromMetrics(
+            m, paper_cal_, graph.print_tone, shDet, hiDet,
+            isRa4 ? prepared_surface_refl_ : 0.0f, isRa4, true);
+    };
+
+    auto updateMetricsFromMeterGrid = [&](float updateAlpha) {
+        const size_t nCells = static_cast<size_t>(meterGridW) * static_cast<size_t>(meterGridH);
+        const size_t nCellsPlus1 = nCells + 1u;
+        if (!dev.readbackBuffer(buf_meter_grid_,
+                                std::span<uint8_t>(reinterpret_cast<uint8_t*>(meter_grid_scratch_.data()),
+                                                   nCellsPlus1 * sizeof(Float4)))) {
+            return;
+        }
+        // Check valid pixel coverage so empty backlight / opaque carrier gaps hold the previous tone state!
+        uint32_t validCells = 0u;
+        for (size_t i = 0; i < nCells; ++i) {
+            if (meter_grid_scratch_[i].w >= 0.25f) ++validCells;
+        }
+        const float validFrac = static_cast<float>(validCells) / static_cast<float>(std::max<size_t>(nCells, 1u));
+        if (has_tone_state_ && (validCells < 4u || validFrac < 0.05f)) {
+            return;
+        }
+
+        PrintToneSceneMetrics rawMetrics{};
+        if (prepared_medium_ == SessionMediumKind::DigitalOutput && prepared_digital_lab_tone_) {
+            rawMetrics = PrintToneSolver::extractDigitalRefMetricsFromGrid(
+                std::span<const Float4>(meter_grid_scratch_.data(), nCellsPlus1),
+                meterGridW, meterGridH, digital_anchor_lh_, prepared_digital_k_per_stop_,
+                true, is_mono_, graph.print_tone.explicit_meter_rect,
+                graph.print_tone.auto_crossover_slope_strength,
+                graph.print_tone.auto_crossover_cast_strength);
+        } else {
+            rawMetrics = PrintToneSolver::extractMetricsFromGrid(
+                std::span<const Float4>(meter_grid_scratch_.data(), nCellsPlus1),
+                meterGridW, meterGridH, paper_cal_, true, graph.print_tone.explicit_meter_rect);
+        }
+        if (!rawMetrics.valid) return;
+
+        // Guard against full bare-backlight frames clamped to d = 0 (zero DR right at film base).
+        if (has_tone_state_ && updateAlpha < 0.999f) {
+            const float drSpan = rawMetrics.s98 - rawMetrics.s01;
+            if (drSpan < 0.20f && std::abs(rawMetrics.s50 - rawMetrics.s_base) < 0.35f) {
+                return;
+            }
+        }
+
+        const float effAlpha = (!has_tone_state_ || updateAlpha >= 0.999f)
+            ? 1.0f
+            : std::clamp(updateAlpha, 0.02f, 1.0f);
+        last_smooth_metrics_ = tone_smoother_.update(rawMetrics, effAlpha);
+        has_tone_state_      = last_smooth_metrics_.valid;
+    };
+
+    auto uploadDeliverUbo = [&](const PrintToneState& activeToneState) {
+        if (prepared_medium_ == SessionMediumKind::DirectView) {
+            DirectViewParamsGPU dv{};
+            dv.width                 = width_;
+            dv.height                = height_;
+            dv.lut_dim               = 33u;
+            dv.invert_for_inspection = graph.direct_view.invert_for_inspection ? 1u : 0u;
+            for (int c = 0; c < 3; ++c) {
+                dv.d_max[c]           = material_->nominal_dmax[c];
+                dv.silver_xyz_attn[c] = silver_attn_[c];
+            }
+            dv.d_max[3]              = std::clamp(graph.direct_view.shadow_detail, 0.0f, 1.0f);
+            dv.exposure_and_flare[0] = std::pow(2.0f, graph.direct_view.exposure_gain_ev);
+            dv.exposure_and_flare[1] = graph.direct_view.viewing_flare;
+            dv.exposure_and_flare[2] = is_mono_ ? 1.0f : 0.0f;
+            dv.exposure_and_flare[3] = std::clamp(graph.direct_view.highlight_detail, 0.0f, 1.0f);
+            dv.grade                 = makeOutputGradeGPU(graph.output_grade);
+            dv.display               = makeDisplayParamsGPU(graph.display);
+            uploadExistingPod(dev, ubo_deliver_, dv);
+        } else if (prepared_medium_ == SessionMediumKind::DigitalOutput) {
+            DigitalOutputParamsGPU dg{};
+            dg.width    = width_;
+            dg.height   = height_;
+            dg.lut_dim  = 33u;
+            dg.polarity = (material_->polarity == FilmPolarity::Positive) ? 1u : 0u;
+            const uint32_t rawStyleCode = static_cast<uint32_t>(graph.digital_output.style);
+            const bool activeDigitalRefStyle = (rawStyleCode != 0u) && (material_->polarity == FilmPolarity::Negative);
+            const uint32_t effStyleCode = activeDigitalRefStyle ? rawStyleCode : 0u;
+            const bool labToneOn = activeToneState.valid && activeToneState.is_digital_ref_lab &&
+                ((activeToneState.tone.flags_and_pad[0] & 1u) != 0u) &&
+                (effStyleCode != 4u) && (material_->polarity == FilmPolarity::Negative);
+            for (int c = 0; c < 3; ++c) {
+                dg.d_max[c]            = material_->nominal_dmax[c];
+                dg.anchor_log_h[c]     = digital_anchor_lh_[c];
+                dg.silver_recv_attn[c] = silver_attn_[c];
+                if (labToneOn) {
+                    dg.balance_and_grade[c] = graph.digital_output.cmy_balance_stops[c] * 0.30f;
+                } else if (!activeDigitalRefStyle) {
+                    dg.balance_and_grade[c] = graph.digital_output.cmy_balance_stops[c];
+                } else {
+                    dg.balance_and_grade[c] = graph.digital_output.cmy_balance_stops[c] * 0.30f
+                                            + graph.digital_output.auto_shift_logh[c];
+                }
+            }
+            dg.d_max[3]             = is_mono_ ? 1.0f : 0.0f;
+            dg.anchor_log_h[3]      = digital_gamma_;
+            dg.balance_and_grade[3] = graph.digital_output.exposure_ev;
+            float effGrade = graph.digital_output.paper_grade;
+            if (!activeDigitalRefStyle && rawStyleCode != 0u) {
+                effGrade = (rawStyleCode == 1u)
+                    ? 1.0f
+                    : std::exp(0.225f * (std::clamp(graph.digital_output.paper_grade, 0.0f, 5.0f) - 2.0f));
+            }
+            dg.tone_controls[0]     = effGrade;
+            dg.tone_controls[1]     = graph.digital_output.highlight_rolloff;
+            dg.tone_controls[2]     = graph.digital_output.shadow_toe;
+            dg.tone_controls[3]     = graph.digital_output.black_anchor;
+            dg.hdr_and_gh[0]        = graph.digital_output.target_headroom_stops;
+            dg.hdr_and_gh[1]        = 0.0f;
+            dg.hdr_and_gh[2]        = 0.0f;
+            dg.hdr_and_gh[3]        = static_cast<float>(effStyleCode);
+            if (!is_mono_) {
+                if (labToneOn) {
+                    dg.color_mat_row0[0] =  0.8040695f; dg.color_mat_row0[1] =  0.1680516f; dg.color_mat_row0[2] =  0.0278789f;
+                    dg.color_mat_row1[0] =  0.0764922f; dg.color_mat_row1[1] =  0.9487413f; dg.color_mat_row1[2] = -0.0252335f;
+                    dg.color_mat_row2[0] = -0.0204270f; dg.color_mat_row2[1] = -0.0313543f; dg.color_mat_row2[2] =  1.0517813f;
+                } else {
+                    dg.color_mat_row0[0] =  0.7538330f; dg.color_mat_row0[1] = 0.1985974f; dg.color_mat_row0[2] = 0.0475696f;
+                    dg.color_mat_row1[0] =  0.0457438f; dg.color_mat_row1[1] = 0.9417772f; dg.color_mat_row1[2] = 0.0124789f;
+                    dg.color_mat_row2[0] = -0.0012103f; dg.color_mat_row2[1] = 0.0176017f; dg.color_mat_row2[2] = 0.9836086f;
+                }
+            }
+            if (labToneOn) {
+                dg.tone = activeToneState.tone;
+                const float grade05 = (rawStyleCode == 0u)
+                    ? std::clamp(graph.digital_output.paper_grade * 2.0f, 0.0f, 5.0f)
+                    : std::clamp(graph.digital_output.paper_grade, 0.0f, 5.0f);
+                dg.crossover_params[0] = activeToneState.crossover_slope_r;
+                dg.crossover_params[1] = activeToneState.crossover_slope_b;
+                dg.crossover_params[2] = activeToneState.crossover_pivot_g;
+                dg.crossover_params[3] = is_mono_ ? 0.0f : 1.0f;
+                dg.crossover_shift[0]  = activeToneState.crossover_shift_r;
+                dg.crossover_shift[1]  = activeToneState.crossover_shift_b;
+                dg.crossover_shift[2]  = std::clamp(activeToneState.digital_k_per_stop, 0.08f, 0.45f);
+                dg.crossover_shift[3]  = 1.18f * std::exp(0.18f * (grade05 - 2.0f));
+            }
+            dg.color_mat_row0[3] = std::clamp(graph.digital_output.shadow_detail, 0.0f, 1.0f);
+            dg.color_mat_row1[3] = std::clamp(graph.digital_output.highlight_detail, 0.0f, 1.0f);
+            if (activeDigitalRefStyle && effStyleCode != 4u) {
+                const float effBaseRead = (graph.digital_output.base_read > 0.01f)
+                    ? graph.digital_output.base_read
+                    : std::max(is_mono_ ? material_->nominal_midgrey_d[0] : material_->nominal_midgrey_d[1], 0.05f);
+                const float expShiftLogH = computeDigitalReferenceExposureShift(
+                    std::clamp(graph.digital_output.exposure_ev, -6.0f, 6.0f),
+                    effBaseRead, graph.digital_output.style, effGrade,
+                    prepared_shadow_toe_.valid ? &prepared_shadow_toe_ : nullptr);
+                dg.shadow_toe_params[0] = (graph.digital_output.base_read > 0.01f) ? graph.digital_output.base_read : 0.0f;
+                dg.shadow_toe_params[1] = expShiftLogH;
+                dg.shadow_toe_params[2] = prepared_shadow_toe_.valid ? prepared_shadow_toe_.black_read : 0.73f;
+                dg.shadow_toe_params[3] = prepared_shadow_toe_.valid ? 1.0f : 0.0f;
+                if (prepared_shadow_toe_.valid) {
+                    for (int i = 0; i < 16; ++i) {
+                        for (int c = 0; c < 4; ++c) {
+                            dg.shadow_toe_table[i][c] = prepared_shadow_toe_.table[static_cast<size_t>(i * 4 + c)];
+                        }
+                    }
+                }
+            }
+            dg.grade   = makeOutputGradeGPU(graph.output_grade);
+            dg.display = makeDisplayParamsGPU(graph.display);
+            uploadExistingPod(dev, ubo_deliver_, dg);
+        } else if ((prepared_medium_ == SessionMediumKind::TransmissionPrint ||
+                    prepared_medium_ == SessionMediumKind::ReflectionPaperColor) && print_mat_) {
+            FusedPrintParamsGPU fp{};
+            fp.width              = width_;
+            fp.height             = height_;
+            fp.lut_dim            = 33u;
+            fp.curve_n            = 256u;
+            fp.logh_min           = print_lh_min_;
+            fp.logh_max           = print_lh_max_;
+            fp.enable_cholesky_gh = 0u;
+            fp.luma_corr_share    = 0.0f;
+            for (int c = 0; c < 3; ++c) {
+                fp.src_d_max[c]        = material_->nominal_dmax[c];
+                fp.print_d_max[c]      = print_mat_->nominal_dmax[c];
+                fp.silver_recv_attn[c] = silver_attn_[c];
+            }
+            fp.silver_recv_attn[3] = prepared_paper_mid_logh_;
+            const bool toneActive = activeToneState.valid && ((activeToneState.tone.flags_and_pad[0] & 1u) != 0u);
+            if (prepared_medium_ == SessionMediumKind::TransmissionPrint) {
+                const float evLogH = toneActive ? 0.0f : (graph.transmission_print.print_exposure_ev * kLog10Of2);
+                const bool beamsCarriedLights = prepared_use_additive_ && !prepared_use_custom_lamp_;
+                const float refR = beamsCarriedLights ? prepared_printer_lights_[0] : 25.0f;
+                const float refG = beamsCarriedLights ? prepared_printer_lights_[1] : 25.0f;
+                const float refB = beamsCarriedLights ? prepared_printer_lights_[2] : 25.0f;
+                fp.logh_shift[0]    = (graph.transmission_print.printer_lights_rgb[0] - refR) * 0.025f + evLogH;
+                fp.logh_shift[1]    = (graph.transmission_print.printer_lights_rgb[1] - refG) * 0.025f + evLogH;
+                fp.logh_shift[2]    = (graph.transmission_print.printer_lights_rgb[2] - refB) * 0.025f + evLogH;
+                fp.logh_shift[3]    = std::max(graph.transmission_print.preflash_linear_h, 0.0f);
+                fp.viewing_flare[0] = graph.transmission_print.viewing_flare;
+                fp.viewing_flare[1] = std::clamp(graph.transmission_print.shadow_detail, 0.0f, 1.0f);
+                fp.viewing_flare[2] = std::clamp(graph.transmission_print.highlight_detail, 0.0f, 1.0f);
+                fp.viewing_flare[3] = prepared_print_pos_working_ ? -1.0f : 1.0f;
+            } else {
+                const float evLogH = toneActive ? 0.0f : (graph.paper_color.exposure_ev * kLog10Of2);
+                fp.logh_shift[0]    = evLogH - (prepared_printer_profile_ ? 0.0f : graph.paper_color.dichroic_cmy[0] * 0.003f);
+                fp.logh_shift[1]    = evLogH - (prepared_printer_profile_ ? 0.0f : graph.paper_color.dichroic_cmy[1] * 0.003f);
+                fp.logh_shift[2]    = evLogH - (prepared_printer_profile_ ? 0.0f : graph.paper_color.dichroic_cmy[2] * 0.003f);
+                fp.logh_shift[3]    = std::max(graph.paper_color.preflash_linear_h, 0.0f);
+                fp.viewing_flare[0] = (prepared_surface_refl_ > 0.0f) ? 0.0f : graph.paper_color.viewing_flare;
+                fp.viewing_flare[1] = std::clamp(graph.paper_color.shadow_detail, 0.0f, 1.0f);
+                fp.viewing_flare[2] = std::clamp(graph.paper_color.highlight_detail, 0.0f, 1.0f);
+                fp.viewing_flare[3] = prepared_print_pos_working_ ? -1.0f : 1.0f;
+            }
+            fp.full_and_roi[0] = width_;
+            fp.full_and_roi[1] = height_;
+            fp.full_and_roi[2] = 0u;
+            fp.full_and_roi[3] = 0u;
+            DisplayControls effDisp = graph.display;
+            if (activeToneState.valid) {
+                fp.tone = activeToneState.tone;
+                fp.bpc  = activeToneState.bpc;
+                if (effDisp.medium_white_a == 0.0f && effDisp.medium_white_b == 0.0f) {
+                    effDisp.medium_white_a = activeToneState.medium_white_oklab[0];
+                    effDisp.medium_white_b = activeToneState.medium_white_oklab[1];
+                }
+            }
+            fp.grade   = makeOutputGradeGPU(graph.output_grade);
+            fp.display = makeDisplayParamsGPU(effDisp);
+            uploadExistingPod(dev, ubo_deliver_, fp);
+        } else if (prepared_medium_ == SessionMediumKind::LabScan ||
+                   prepared_medium_ == SessionMediumKind::Telecine) {
+            FusedPrintParamsGPU fp{};
+            fp.width              = width_;
+            fp.height             = height_;
+            fp.lut_dim            = 33u;
+            fp.curve_n            = 256u;
+            fp.logh_min           = print_lh_min_;
+            fp.logh_max           = print_lh_max_;
+            fp.enable_cholesky_gh = 0u;
+            fp.luma_corr_share    = 0.0f;
+            for (int c = 0; c < 3; ++c) {
+                fp.src_d_max[c]        = material_->nominal_dmax[c];
+                fp.print_d_max[c]      = prepared_scan_curve_range_;
+                fp.silver_recv_attn[c] = silver_attn_[c];
+            }
+            fp.src_d_max[3]        = 1.0f;
+            fp.silver_recv_attn[3] = 0.0f;
+            const float evLogH = graph.scan_print.exposure_ev * kLog10Of2;
+            for (int c = 0; c < 3; ++c) {
+                fp.logh_shift[c] = graph.scan_print.timing_shift[c] + evLogH;
+            }
+            fp.logh_shift[3]    = 0.0f;
+            fp.viewing_flare[0] = 0.0f;
+            fp.viewing_flare[1] = std::clamp(graph.scan_print.shadow_detail, 0.0f, 1.0f);
+            fp.viewing_flare[2] = std::clamp(graph.scan_print.highlight_detail, 0.0f, 1.0f);
+            fp.viewing_flare[3] = 1.0f;
+            fp.grade   = makeOutputGradeGPU(graph.output_grade);
+            fp.display = makeDisplayParamsGPU(graph.display);
+            uploadExistingPod(dev, ubo_deliver_, fp);
+        }
+    };
+
+    auto encodeUnmix = [&](IGpuCommandEncoder& enc) {
+        if (is_mono_) {
+            BufferBinding bufs[2] = {{ubo_unmix_, 0}, {buf_mono_lut_, 0}};
+            TextureBinding texs[2] = {{tex_in_}, {tex_dev_a_}};
+            enc.dispatchCompute(cached_scan_.pso_unmix, {bufs, texs, {}}, width_, height_, 1, 16, 16, 1);
+        } else {
+            BufferBinding bufs[1] = {{ubo_unmix_, 0}};
+            TextureBinding texs[3] = {{tex_in_}, {cached_scan_.lut_3d_tex}, {tex_dev_a_}};
+            enc.dispatchCompute(cached_scan_.pso_unmix, {bufs, texs, {}}, width_, height_, 1, 16, 16, 1);
+        }
+    };
+
+    auto encodeMeter = [&](IGpuCommandEncoder& enc) {
+        BufferBinding bMg[2] = {{ubo_meter_grid_, 0}, {buf_meter_grid_, 0}};
+        TextureBinding tMg[2] = {{tex_dev_a_}, {lut_film_to_recv_}};
+        enc.dispatchCompute(is_mono_ ? pso_meter_grid_mono_ : pso_meter_grid_,
+                            {bMg, tMg, {}}, meterGridW * 8u, meterGridH * 8u, 1u, 8u, 8u, 1u);
+    };
+
+    auto encodeDenoise = [&](IGpuCommandEncoder& enc) {
+        if (!willDenoise) return;
+        GpuTextureHandle curIn = tex_dev_a_;
+        GpuTextureHandle curOut = tex_dev_b_;
+        for (size_t i = 0; i < denoiseCount; ++i) {
+            BufferBinding bufs[1] = {{ubo_denoise_[i], 0}};
+            TextureBinding texs[2] = {{curIn}, {curOut}};
+            enc.dispatchCompute(cached_scan_.pso_denoise, {bufs, texs, {}}, width_, height_, 1, 16, 16, 1);
+            std::swap(curIn, curOut);
+        }
+    };
+
+    auto encodeDeliver = [&](IGpuCommandEncoder& enc) {
+        if (prepared_medium_ == SessionMediumKind::DirectView) {
+            BufferBinding bD[1] = {{ubo_deliver_, 0}};
+            TextureBinding tD[3] = {{deliveredDevTex}, {lut_print_to_xyz_}, {lut_gamut_hull_}};
+            enc.drawFullscreenFragment(pso_deliver_, tex_out_, {bD, tD, {}});
+        } else if (prepared_medium_ == SessionMediumKind::DigitalOutput) {
+            BufferBinding bD[1] = {{ubo_deliver_, 0}};
+            TextureBinding tD[3] = {{deliveredDevTex}, {lut_film_to_recv_}, {lut_gamut_hull_}};
+            enc.drawFullscreenFragment(pso_deliver_, tex_out_, {bD, tD, {}});
+        } else {
+            BufferBinding bD[2] = {{ubo_deliver_, 0}, {buf_print_hd_, 0}};
+            TextureBinding tD[4] = {{deliveredDevTex}, {lut_film_to_recv_}, {lut_print_to_xyz_}, {lut_gamut_hull_}};
+            enc.drawFullscreenFragment(pso_deliver_, tex_out_, {bD, tD, {}});
+        }
+    };
+
+    PrintToneState activeToneState{};
+    if (usingSuppliedTone) {
+        activeToneState = graph.print_tone.supplied_state;
+    } else if (!wantsPrintTone && isPrintToneMedium && paper_cal_.valid) {
+        const bool wantBpcOrWhite =
+            (graph.print_tone.bpc_mode == 1) ||
+            (isSDRBoundedDeliveryActive(graph.display) && graph.print_tone.bpc_mode != 0);
+        if (wantBpcOrWhite) {
+            const bool isRa4 = (prepared_medium_ == SessionMediumKind::ReflectionPaperColor);
+            activeToneState.bpc = paper_cal_.buildViewingBpc(
+                graph.print_tone.bpc_mode, isRa4 ? prepared_surface_refl_ : 0.0f, isRa4);
+            activeToneState.medium_white_oklab = paper_cal_.white_oklab_ab;
+            activeToneState.valid = true;
+        }
+    }
+
+    double totalGpuMs = 0.0;
+    if (meterBeforeDeliver) {
+        // Frame 0 (or exact single-frame mode): meter before delivering so Frame 0 is immediately well-exposed!
+        DispatchStats st1{}, st2{};
+        bool ok = dev.submitAndWait([&](IGpuCommandEncoder& enc) {
+            encodeUnmix(enc);
+            encodeMeter(enc);
+        }, &st1);
+        totalGpuMs += st1.gpu_ms;
+        if (!ok) {
+            res.error = "live scan GPU submit failed during initial unmix/meter";
+            return res;
+        }
+        updateMetricsFromMeterGrid(clampedAlpha);
+        if (has_tone_state_) {
+            activeToneState = solveToneFromMetrics(last_smooth_metrics_);
+        }
+        uploadDeliverUbo(activeToneState);
+
+        ok = dev.submitAndWait([&](IGpuCommandEncoder& enc) {
+            encodeDenoise(enc);
+            encodeDeliver(enc);
+        }, &st2);
+        totalGpuMs += st2.gpu_ms;
+        if (!ok) {
+            res.error = "live scan GPU submit failed during initial delivery";
+            return res;
+        }
+    } else {
+        // Steady state (frames N >= 1): ONE SINGLE command buffer for unmix + optional meter + optional denoise + deliver!
+        if (wantsPrintTone && !usingSuppliedTone && has_tone_state_) {
+            activeToneState = solveToneFromMetrics(last_smooth_metrics_);
+        }
+        uploadDeliverUbo(activeToneState);
+
+        DispatchStats st{};
+        bool ok = dev.submitAndWait([&](IGpuCommandEncoder& enc) {
+            encodeUnmix(enc);
+            if (wantsLiveMeter) {
+                encodeMeter(enc);
+            }
+            encodeDenoise(enc);
+            encodeDeliver(enc);
+        }, &st);
+        totalGpuMs = st.gpu_ms;
+        if (!ok) {
+            res.error = "live scan GPU submit failed";
+            return res;
+        }
+        if (wantsLiveMeter) {
+            updateMetricsFromMeterGrid(clampedAlpha);
+        }
+    }
+
+    // 4. Read back result directly from UMA HostVisible output texture (zero-blit getBytes on Apple Silicon!)
+    if (!dev.readbackTexture2D(tex_out_,
+                               output_bytes.subspan(0, static_cast<size_t>(outBpr * height_)),
+                               static_cast<uint32_t>(outBpr))) {
+        res.error = "live scan output texture readback failed";
+        return res;
+    }
+
+    last_tone_state_       = activeToneState;
+    res.ok                 = true;
+    res.frame_index        = frame_index_;
+    res.gpu_ms             = totalGpuMs;
+    res.solved_exposure_ev = activeToneState.valid ? activeToneState.solved_shift_ev : 0.0f;
+    res.print_tone_state   = activeToneState;
+    ++frame_index_;
+    return res;
+}
+
 } // namespace film::session

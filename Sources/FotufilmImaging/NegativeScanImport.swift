@@ -27,18 +27,57 @@ public enum NegativeScanImport {
     public static let filmSpace = CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020)!
 
     public static func decode(data: Data, identifierHint: String? = nil, linearSamples: Bool = false) throws -> CIImage {
+        try decode(data: data, identifierHint: identifierHint, linearSamples: linearSamples,
+                   targetLongEdge: nil)
+    }
+
+    public static func decode(data: Data, identifierHint: String? = nil, linearSamples: Bool = false,
+                              targetLongEdge: Int?) throws -> CIImage {
+        try decodeWithSource(data: data, identifierHint: identifierHint,
+                             linearSamples: linearSamples, targetLongEdge: targetLongEdge).image
+    }
+
+    /// Decodes a scan and reads its capture source (`source(data:identifierHint:)`) without opening
+    /// a second `CIRAWFilter` for camera RAW files. When `targetLongEdge` is set and smaller than
+    /// the native frame, RAW files decode at `RawDecode.scaleFactor` and downsample in Core Image
+    /// before rasterization.
+    public static func decodeWithSource(
+        data: Data, identifierHint: String? = nil, linearSamples: Bool = false,
+        targetLongEdge: Int? = nil
+    ) throws -> (image: CIImage, source: NegativeScanCapture) {
         if RawDecode.isRaw(data: data, identifierHint: identifierHint) {
-            guard let filter = scanFilter(data: data, identifierHint: identifierHint),
-                  let image = filter.outputImage else { throw Failure.unreadable }
-            return atOrigin(image)
+            guard let filter = scanFilter(data: data, identifierHint: identifierHint) else {
+                throw Failure.unreadable
+            }
+            let capture = source(from: filter, data: data, identifierHint: identifierHint)
+            guard var image = filter.outputImage.map(atOrigin) else { throw Failure.unreadable }
+            if let targetLongEdge, targetLongEdge > 0,
+               max(image.extent.width, image.extent.height) > CGFloat(targetLongEdge) + 0.5 {
+                image = atOrigin(ImageResampling.downsample(image, longEdge: targetLongEdge))
+            }
+            return (image, capture)
         }
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let cg = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw Failure.unreadable }
+        guard let cgSource = CGImageSourceCreateWithData(data as CFData, nil),
+              let cg = CGImageSourceCreateImageAtIndex(cgSource, 0, nil) else { throw Failure.unreadable }
         guard linearSamples || cg.colorSpace != nil else { throw Failure.noProfile }
-        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let properties = CGImageSourceCopyPropertiesAtIndex(cgSource, 0, nil) as? [CFString: Any]
         let orientation = (properties?[kCGImagePropertyOrientation] as? NSNumber)?.int32Value ?? 1
-        let image = CIImage(cgImage: cg, options: linearSamples ? [.colorSpace: linearSpace] : [:])
-        return atOrigin(image.oriented(forExifOrientation: orientation))
+        let capture = NegativeScanCapture(camera: RawDecode.cameraIdentity(data: data,
+                                                                           identifierHint: identifierHint))
+        var image = atOrigin(CIImage(cgImage: cg, options: linearSamples ? [.colorSpace: linearSpace] : [:])
+            .oriented(forExifOrientation: orientation))
+        if let targetLongEdge, targetLongEdge > 0,
+           max(image.extent.width, image.extent.height) > CGFloat(targetLongEdge) + 0.5 {
+            image = atOrigin(ImageResampling.downsample(image, longEdge: targetLongEdge))
+        }
+        return (image, capture)
+    }
+
+    /// Runs `body` with a pooled `CIContext` configured for linear scan rasterization.
+    public static func withContext<T>(_ body: (CIContext) throws -> T) rethrows -> T {
+        let context = ExposureContexts.shared.take()
+        defer { ExposureContexts.shared.give(context) }
+        return try body(context)
     }
 
     /// A camera RAW's filter as a scan is decoded: on the white the camera recorded, every
@@ -63,11 +102,19 @@ public enum NegativeScanImport {
     /// whose channels are measured (`NegativeScanCapture.setup`), and where a decode can show it,
     /// which a DNG's cannot.
     public static func source(data: Data, identifierHint: String? = nil) -> NegativeScanCapture {
-        var source = NegativeScanCapture(
-            camera: RawDecode.cameraIdentity(data: data, identifierHint: identifierHint))
         guard RawDecode.isRaw(data: data, identifierHint: identifierHint),
               let filter = scanFilter(data: data, identifierHint: identifierHint)
-        else { return source }
+        else {
+            return NegativeScanCapture(
+                camera: RawDecode.cameraIdentity(data: data, identifierHint: identifierHint))
+        }
+        return source(from: filter, data: data, identifierHint: identifierHint)
+    }
+
+    private static func source(from filter: CIRAWFilter, data: Data,
+                               identifierHint: String?) -> NegativeScanCapture {
+        var source = NegativeScanCapture(
+            camera: RawDecode.cameraIdentity(data: data, identifierHint: identifierHint))
         let kelvin = filter.neutralTemperature
         if kelvin.isFinite, kelvin > 0 { source.kelvin = kelvin }
         let white = filter.neutralChromaticity
@@ -129,8 +176,7 @@ public enum NegativeScanImport {
     /// temperature, one greener and one pinker (`NegativeScanDecoderMatrix`). Nil where they do
     /// not show one matrix: a DNG's, whose white is adapted after its matrix.
     static func decoderMatrix(data: Data, identifierHint: String? = nil) -> [SIMD3<Float>]? {
-        let context = CIContext(options: [.workingColorSpace: linearSpace,
-                                          .cacheIntermediates: false])
+        withContext { context in
         func pixels(tint: Float) -> [SIMD3<Float>]? {
             guard let filter = scanFilter(data: data, identifierHint: identifierHint)
             else { return nil }
@@ -157,6 +203,7 @@ public enum NegativeScanImport {
               let pinker = pixels(tint: -matrixProbeTint),
               greener.count == before.count, pinker.count == before.count else { return nil }
         return NegativeScanDecoderMatrix.recovered(before: before, tinted: [greener, pinker])
+        }
     }
 
     /// Whether a file says how its samples encode light: an embedded profile, or a PNG's colour

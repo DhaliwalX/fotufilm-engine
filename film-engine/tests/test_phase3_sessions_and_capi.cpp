@@ -1316,6 +1316,202 @@ void testAuditDefectRegressions(RenderContext& ctx, const std::string& packPath,
     std::cout << "  [PASS] All audit defect regressions (Halation, E1-E9, W3, W14) verified!\n";
 }
 
+void testLiveScanSessionParityAndZeroAllocSoak300(RenderContext& ctx) {
+    std::cout << "--- Test 5b: LiveScanSession Parity (Linear & sRGB RGBA8) + 300-Frame 1024x680 Zero-Alloc Soak ---\n";
+    auto& dev = ctx.device();
+
+    auto srgbEncode = [](float u) -> uint8_t {
+        float c = std::clamp(u, 0.0f, 1.0f);
+        float s = (c <= 0.0031308f) ? (12.92f * c) : (1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f);
+        return static_cast<uint8_t>(std::lround(std::clamp(s, 0.0f, 1.0f) * 255.0f));
+    };
+    auto srgbDecode = [](uint8_t b) -> float {
+        float v = static_cast<float>(b) / 255.0f;
+        return (v <= 0.04045f) ? (v / 12.92f) : std::pow((v + 0.055f) / 1.055f, 2.4f);
+    };
+    auto srgbToLinRec2020 = [&](uint8_t r8, uint8_t g8, uint8_t b8) -> std::array<float, 3> {
+        float r = srgbDecode(r8), g = srgbDecode(g8), b = srgbDecode(b8);
+        return {
+            0.627403896f * r + 0.329283038f * g + 0.043313066f * b,
+            0.069097289f * r + 0.919540395f * g + 0.011362316f * b,
+            0.016391439f * r + 0.088013308f * g + 0.895595253f * b
+        };
+    };
+
+    // Build synthetic masked orange color negative scan (sRGB 8-bit) with full tonal ramp + color patches
+    auto makeSynthNegSrgb = [&](uint32_t w, uint32_t h) -> std::vector<uint8_t> {
+        std::vector<uint8_t> buf(static_cast<size_t>(w) * h * 4, 255);
+        // Clear film base (orange mask in linear sRGB: R~0.68, G~0.34, B~0.18)
+        for (uint32_t y = 0; y < h; ++y) {
+            float yf = static_cast<float>(y) / static_cast<float>(std::max(h - 1u, 1u));
+            for (uint32_t x = 0; x < w; ++x) {
+                float xf = static_cast<float>(x) / static_cast<float>(std::max(w - 1u, 1u));
+                float dBase = 0.08f + 1.35f * xf;
+                float dR = dBase + 0.25f * std::sin(yf * 6.28318f);
+                float dG = dBase + 0.15f * std::cos(yf * 6.28318f);
+                float dB = dBase - 0.20f * std::sin(yf * 6.28318f);
+                float linR = 0.68f * std::pow(10.0f, -std::max(dR, 0.0f));
+                float linG = 0.34f * std::pow(10.0f, -std::max(dG, 0.0f));
+                float linB = 0.18f * std::pow(10.0f, -std::max(dB, 0.0f));
+                size_t idx = (static_cast<size_t>(y) * w + x) * 4;
+                buf[idx + 0] = srgbEncode(linR);
+                buf[idx + 1] = srgbEncode(linG);
+                buf[idx + 2] = srgbEncode(linB);
+                buf[idx + 3] = 255;
+            }
+        }
+        return buf;
+    };
+
+    const std::string stockId = ctx.pack().resolveFilmStock("portra400").has_value() ? "portra400" : "vision500t";
+    auto baseRec2020 = srgbToLinRec2020(srgbEncode(0.68f), srgbEncode(0.34f), srgbEncode(0.18f));
+
+    UnifiedGraphConfig cfg{};
+    cfg.producer                        = ProducerKind::Scan;
+    cfg.scanner.tier                    = ScannerCalibrationTier::Tier2_GuidedSetup;
+    cfg.scanner.target_stock_id         = stockId;
+    cfg.scanner.clear_base_rgb          = baseRec2020;
+    cfg.scanner.stray_light_rgb         = {0.0f, 0.0f, 0.0f};
+    cfg.scanner.color_separation        = 1.0f;
+    cfg.scanner.use_sample_bounds       = true;
+    cfg.scanner.min_sample_rgb          = {0.0005f, 0.0005f, 0.0005f};
+    cfg.scanner.max_sample_rgb          = {baseRec2020[0] * 1.15f, baseRec2020[1] * 1.15f, baseRec2020[2] * 1.15f};
+    cfg.scanner.opaque_density          = 4.0f;
+    cfg.scanner.chroma_denoise          = 0.5f;
+    cfg.medium                          = SessionMediumKind::DigitalOutput;
+    cfg.digital_output.style            = DigitalReferenceStyle::AutoLevels;
+    cfg.print_tone.mode                 = PrintToneMode::Global;
+    cfg.print_tone.auto_crossover_slope_strength = 0.5f;
+    cfg.print_tone.auto_crossover_cast_strength  = 0.5f;
+    cfg.display.gamut                   = DisplayGamut::DisplayP3;
+    cfg.display.transfer                = DisplayTransfer::SRGB;
+    cfg.display.delivery_intent         = DisplayDeliveryIntent::SDRBounded;
+    cfg.display.dither_bits             = 0u;
+
+    // 1. Parity vs StillSession at 256x170 (both linear RGBA32F input AND 8-bit sRGB RGBA8 GPU conversion!)
+    {
+        constexpr uint32_t W = 256, H = 170;
+        auto srgbIn = makeSynthNegSrgb(W, H);
+        std::vector<float> linRec2020(static_cast<size_t>(W) * H * 4, 1.0f);
+        for (size_t i = 0; i < static_cast<size_t>(W) * H; ++i) {
+            auto rgb = srgbToLinRec2020(srgbIn[i * 4 + 0], srgbIn[i * 4 + 1], srgbIn[i * 4 + 2]);
+            linRec2020[i * 4 + 0] = rgb[0];
+            linRec2020[i * 4 + 1] = rgb[1];
+            linRec2020[i * 4 + 2] = rgb[2];
+            linRec2020[i * 4 + 3] = 1.0f;
+        }
+        auto linTex = dev.createTexture({W, H, 1, PixelFormat::RGBA32Float, TextureDim::Tex2D,
+                                         TextureUsage::Sampled | TextureUsage::CopyDst, "LiveParityLinIn"});
+        dev.uploadTexture2D(linTex, {reinterpret_cast<const uint8_t*>(linRec2020.data()), linRec2020.size() * 4}, W * 16);
+        auto stillOut = dev.createTexture({W, H, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
+                                           TextureUsage::RenderTarget | TextureUsage::CopySrc, "LiveParityStillOut"});
+
+        StillSession still(ctx);
+        auto rStill = still.render(linTex, 0x11FE0001ull, cfg, stillOut);
+        EXPECT_TRUE(rStill.ok, "LiveScan parity reference StillSession::render ok");
+        auto pxStill = readbackRGBA8(dev, stillOut, W, H);
+
+        // 1a. LiveScanSession with linear RGBA32Float input
+        LiveScanSession liveLin(ctx);
+        EXPECT_TRUE(liveLin.prepare(W, H, PixelFormat::RGBA32Float, PixelFormat::RGBA8Unorm, cfg),
+                    "LiveScanSession::prepare (RGBA32Float) ok");
+        std::vector<uint8_t> pxLiveLin(static_cast<size_t>(W) * H * 4, 0);
+        auto rLin = liveLin.renderHostFrame(
+            std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(linRec2020.data()), linRec2020.size() * 4),
+            W * 16, cfg, 1.0f, pxLiveLin, W * 4);
+        uint32_t maxDiffLin = 0;
+        for (size_t i = 0; i < pxStill.size(); ++i)
+            maxDiffLin = std::max<uint32_t>(maxDiffLin, static_cast<uint32_t>(std::abs(int(pxStill[i]) - int(pxLiveLin[i]))));
+        EXPECT_TRUE(rLin.ok && maxDiffLin <= 1u,
+                    "LiveScanSession (linear RGBA32F) matches StillSession within <= 1/255");
+
+        // 1b. LiveScanSession with 8-bit sRGB RGBA8Unorm input (GPU sRGB->linear Rec.2020)
+        LiveScanSession liveSrgb(ctx);
+        EXPECT_TRUE(liveSrgb.prepare(W, H, PixelFormat::RGBA8Unorm, PixelFormat::RGBA8Unorm, cfg),
+                    "LiveScanSession::prepare (sRGB RGBA8Unorm) ok");
+        std::vector<uint8_t> pxLiveSrgb(static_cast<size_t>(W) * H * 4, 0);
+        auto rSrgb = liveSrgb.renderHostFrame(srgbIn, W * 4, cfg, 1.0f, pxLiveSrgb, W * 4);
+        uint32_t maxDiffSrgb = 0;
+        for (size_t i = 0; i < pxStill.size(); ++i)
+            maxDiffSrgb = std::max<uint32_t>(maxDiffSrgb, static_cast<uint32_t>(std::abs(int(pxStill[i]) - int(pxLiveSrgb[i]))));
+        EXPECT_TRUE(rSrgb.ok && maxDiffSrgb <= 1u,
+                    "LiveScanSession (sRGB RGBA8Unorm GPU decode) matches StillSession within <= 1/255");
+        std::cout << "  [PASS] LiveScanSession parity vs StillSession: linear maxDiff=" << maxDiffLin
+                  << "/255, sRGB RGBA8 maxDiff=" << maxDiffSrgb << "/255\n";
+
+        liveLin.releaseResources();
+        liveSrgb.releaseResources();
+        dev.destroyTexture(linTex);
+        dev.destroyTexture(stillOut);
+    }
+
+    // 2. 300-frame zero-alloc soak at 1024x680 + empty-backlight / opaque-holder gap hold + locked trim test
+    {
+        constexpr uint32_t W = 1024, H = 680;
+        auto srgbIn = makeSynthNegSrgb(W, H);
+        std::vector<uint8_t> bareBacklight(static_cast<size_t>(W) * H * 4, 255); // Pure white > max_sample_rgb
+        std::vector<uint8_t> opaqueHolder(static_cast<size_t>(W) * H * 4, 0);    // Pure black < min_sample_rgb
+        for (size_t i = 3; i < opaqueHolder.size(); i += 4) opaqueHolder[i] = 255;
+        std::vector<uint8_t> outPx(static_cast<size_t>(W) * H * 4, 0);
+
+        LiveScanSession live(ctx);
+        EXPECT_TRUE(live.prepare(W, H, PixelFormat::RGBA8Unorm, PixelFormat::RGBA8Unorm, cfg),
+                    "LiveScanSession::prepare(1024x680) ok");
+        // Second identical prepare() MUST be an O(1) no-op
+        EXPECT_TRUE(live.prepare(W, H, PixelFormat::RGBA8Unorm, PixelFormat::RGBA8Unorm, cfg),
+                    "LiveScanSession::prepare repeat no-op ok");
+
+        dev.resetPeakTextureBytes();
+        const uint64_t steadyTexBytes  = dev.allocatedTextureBytes();
+        const uint64_t steadyBufBytes  = dev.allocatedBufferBytes();
+        const uint64_t steadyPeakBytes = dev.peakTextureBytes();
+        const uint64_t steadyPoolAllocs = ctx.runtime().transientPoolAllocations();
+
+        double sumGpuMs = 0.0;
+        double maxSteadyGpuMs = 0.0;
+        float evBeforeGap = 0.0f;
+        float evAfterGap  = 0.0f;
+
+        for (uint32_t i = 0; i < 300u; ++i) {
+            const auto& frameIn = (i == 150u) ? bareBacklight : ((i == 151u) ? opaqueHolder : srgbIn);
+            auto r = live.renderHostFrame(frameIn, W * 4, cfg, 0.12f, outPx, W * 4);
+            EXPECT_TRUE(r.ok && r.frame_index == i, "LiveScanSession soak frame ok");
+            if (i >= 1u) {
+                sumGpuMs += r.gpu_ms;
+                maxSteadyGpuMs = std::max(maxSteadyGpuMs, r.gpu_ms);
+            }
+            if (i == 149u) evBeforeGap = r.solved_exposure_ev;
+            if (i == 152u) evAfterGap  = r.solved_exposure_ev;
+        }
+
+        EXPECT_TRUE(dev.allocatedTextureBytes() == steadyTexBytes,
+                    "LiveScanSession: ZERO steady-state texture byte growth over 300 frames");
+        EXPECT_TRUE(dev.allocatedBufferBytes() == steadyBufBytes,
+                    "LiveScanSession: ZERO steady-state buffer byte growth over 300 frames");
+        EXPECT_TRUE(dev.peakTextureBytes() == steadyPeakBytes,
+                    "LiveScanSession: ZERO transient texture peak spikes over 300 frames");
+        EXPECT_TRUE(ctx.runtime().transientPoolAllocations() == steadyPoolAllocs,
+                    "LiveScanSession: ZERO TransientTexturePool allocs over 300 frames");
+        EXPECT_TRUE(std::abs(evAfterGap - evBeforeGap) < 0.02f,
+                    "LiveScanSession holds tone state across empty-backlight & opaque-holder gap frames");
+
+        // Locked mode (ema_alpha = 0) + immediate user trim response
+        auto rLock0 = live.renderHostFrame(srgbIn, W * 4, cfg, 0.0f, outPx, W * 4);
+        const uint8_t midBefore = outPx[(static_cast<size_t>(H / 2) * W + W / 2) * 4 + 1];
+        UnifiedGraphConfig cfgBright = cfg;
+        cfgBright.print_tone.user_trim_ev = 1.0f;
+        auto rLock1 = live.renderHostFrame(srgbIn, W * 4, cfgBright, 0.0f, outPx, W * 4);
+        const uint8_t midAfter = outPx[(static_cast<size_t>(H / 2) * W + W / 2) * 4 + 1];
+        EXPECT_TRUE(rLock0.ok && rLock1.ok && midAfter > midBefore + 10,
+                    "LiveScanSession locked mode applies user_trim_ev immediately without re-metering");
+
+        std::cout << "  [PASS] 300-frame 1024x680 zero-alloc soak: avg GPU="
+                  << (sumGpuMs / 299.0) << " ms (max=" << maxSteadyGpuMs
+                  << " ms) | gap EV delta=" << std::abs(evAfterGap - evBeforeGap) << " EV\n";
+        live.releaseResources();
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1343,6 +1539,7 @@ int main(int argc, char** argv) {
     testStillSessionProxyInvariance(ctx);
     testRollSessionConsistency(ctx);
     testStreamSessionZeroAllocSoak120(ctx);
+    testLiveScanSessionParityAndZeroAllocSoak300(ctx);
     testPhase34AuditBlockers(ctx);
     testAuditDefectRegressions(ctx, argv[1], argv[2]);
 

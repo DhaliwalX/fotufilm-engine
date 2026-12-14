@@ -2,7 +2,8 @@
 // editor's host calls in order, so the UI isolate never waits for a develop. A second isolate,
 // started at the first export, makes the background calls on the same engine, so an export runs
 // beside the editor's develops; a few more, started at the first thumbnail, draw thumbnails
-// side by side.
+// side by side. A scan session's camera has two of its own, one for the live view and one for
+// what is asked of the camera between its pictures.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
@@ -18,13 +19,16 @@ import 'fotufilm_ffi.dart';
 
 Future<EngineConnection> connect() => NativeEngine.start();
 
-class NativeEngine implements EngineConnection {
+class NativeEngine implements EngineConnection, CameraCalls, LiveViewCalls {
   NativeEngine._(this._commands, this._address, this.capabilities, this.description);
 
   final SendPort _commands;
 
   /// The background calls' isolate, once an export has started it.
   Future<SendPort>? _lane;
+
+  /// The camera calls' isolates, once a scan session has started them.
+  Future<SendPort>? _camera, _liveView;
 
   /// The isolates [callAside] spreads its calls over, with the calls each has in hand.
   Future<List<SendPort>>? _aside;
@@ -143,6 +147,35 @@ class NativeEngine implements EngineConnection {
     } finally {
       _asideBusy[lane]--;
     }
+  }
+
+  @override
+  Future<EngineReply> callCamera(String method, Map<String, dynamic> params,
+      {bool view = false, void Function(Map<String, dynamic> progress)? onProgress}) async {
+    final lane = await (view
+        ? _liveView ??= _startLane('fotufilm-live-view')
+        : _camera ??= _startLane('fotufilm-camera'));
+    final id = _next++;
+    final completer = _pending[id] = Completer<EngineReply>();
+    if (onProgress != null) _progress[id] = onProgress;
+    lane.send((id, method, jsonEncode(params), null, onProgress != null));
+    return completer.future;
+  }
+
+  @override
+  Future<EngineReply> callLiveView(String method,
+      [Map<String, dynamic> params = const {}, Uint8List? payload]) async {
+    final lane = await (_liveView ??= _startLane('fotufilm-live-view'));
+    final id = _next++;
+    final completer = _pending[id] = Completer<EngineReply>();
+    lane.send((
+      id,
+      method,
+      jsonEncode(params),
+      payload == null ? null : TransferableTypedData.fromList([payload]),
+      false,
+    ));
+    return completer.future;
   }
 
   /// Half the cores, two to four: each thumbnail also spreads its own decode over the cores.

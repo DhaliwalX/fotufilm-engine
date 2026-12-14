@@ -14,7 +14,8 @@ import 'scan_controls.dart';
 
 // The lights a scan can be made under (NegativeScanCrosstalk.Light), and the two an earlier
 // reading told apart.
-const _scanLights = [
+/// The lights a negative can be scanned under, as Scan Setup offers them.
+const scanLightOptions = [
   PickerOption('white', 'White LED Panel'),
   PickerOption('screen', 'Phone or Tablet Screen'),
   PickerOption('halogen', 'Halogen Lamp'),
@@ -25,12 +26,13 @@ const _firstScanLights = [
   PickerOption('rgb', 'Red, Green and Blue LEDs'),
 ];
 
-const _scannedWithDetail =
+/// Scan Setup's help, which a scan session shows too.
+const scannedWithDetail =
     'What took the scan. Auto reads a camera RAW through its own camera\'s measured colour '
     'channels where the camera is one of those measured, and any other file as a generic '
     'camera. Choose Film Scanner for a scan from a dedicated film scanner.';
 
-const _scannedUnderDetail =
+const scannedUnderDetail =
     'The light behind the film. A phone or tablet screen and separate red, green and blue LEDs '
     'light the film in narrower bands than a white panel or a halogen lamp, which changes how '
     'much of each dye every channel sees.';
@@ -301,7 +303,7 @@ Section scanSetupSection(InspectorControls c, {bool lightFrames = true}) {
     ?rollScope(scans, scans.setupOnWholeRoll, scans.setSetupOnWholeRoll),
     PickerField<String?>(
       label: 'Scanned With',
-      detail: _scannedWithDetail,
+      detail: scannedWithDetail,
       value: negative['camera'] as String?,
       options: [
         PickerOption(null, found == null ? 'Auto' : 'Auto ($found)'),
@@ -312,9 +314,9 @@ Section scanSetupSection(InspectorControls c, {bool lightFrames = true}) {
     ),
     PickerField<String>(
       label: 'Scanned Under',
-      detail: _scannedUnderDetail,
+      detail: scannedUnderDetail,
       value: negative['scanLight'] as String? ?? 'white',
-      options: _scanLights,
+      options: scanLightOptions,
       onChanged: (v) => scans.readSetup({'scanLight': v}),
     ),
     if (lightFrames) ..._lightFrameControls(c),

@@ -117,6 +117,14 @@
 	<string>$(FOTUFILM_RELEASE_LIST)</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>$(MACOSX_DEPLOYMENT_TARGET)</string>
+	<!-- A scan session with no camera on USB looks for one on the network: cameras that announce
+	     themselves as PTP/IP, and the addresses a camera was at before. -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Fotufilm looks for your camera on the network when none is connected over USB, to show its live view in a scan session.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_ptp._tcp</string>
+	</array>
 	<key>NSHumanReadableCopyright</key>
 	<string>$(PRODUCT_COPYRIGHT)</string>
 	<key>NSMainNibFile</key>

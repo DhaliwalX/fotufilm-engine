@@ -1,6 +1,7 @@
 // The editor's toolbar, compact: 40 px in the panels' colour. The brand, the library and Add media
 // on the left, zoom and the canvas tools in the middle, the histogram, history, export, More and
-// the inspector on the right. On macOS it is the titlebar: its empty space drags the window.
+// the inspector on the right; over the library, Scan stands there instead. On macOS it is the
+// titlebar: its empty space drags the window.
 import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
@@ -53,7 +54,9 @@ class EditorToolbar extends StatelessWidget {
         ),
         // The library hides the photograph's controls.
         Expanded(child: _whileEditing(_ViewGroup(editor: editor))),
-        _whileEditing(_EditGroup(commands: commands)),
+        // A scan session waits while one of its frames is looked at in the editor.
+        if (editor.scan.editing && !editor.library.open) _BackToScanning(editor: editor),
+        _overLibrary(_EditGroup(commands: commands)),
       ]),
     );
     // Under a phone's status bar, the bar's colour runs up behind it.
@@ -86,7 +89,63 @@ class EditorToolbar extends StatelessWidget {
       maintainAnimation: true,
       maintainState: true,
       child: child);
+
+  /// The photograph's controls on the right, and Scan in their place over the library, where
+  /// cameras can be tethered.
+  Widget _overLibrary(Widget controls) => Stack(alignment: Alignment.centerRight, children: [
+        _whileEditing(controls),
+        if (editor.library.open && editor.scan.available) _ScanButton(editor: editor),
+      ]);
 }
+
+/// Scan: starts a scan session on a folder to be chosen, and ends the one that is open.
+class _ScanButton extends StatelessWidget {
+  const _ScanButton({required this.editor});
+  final EditorModel editor;
+
+  @override
+  Widget build(BuildContext context) {
+    final scan = editor.scan;
+    // A session left for the editor is come back to from the library too.
+    if (scan.editing) return _BackToScanning(editor: editor);
+    return QuietButton(
+      key: scanButtonKey,
+      label: scan.open ? 'Scan' : 'Scan…',
+      tooltip: scan.open
+          ? 'End the scan session'
+          : 'Scan film with a camera connected over USB or Wi-Fi',
+      selected: scan.open,
+      onPressed: editor.exporting ? null : (scan.open ? scan.close : scan.start),
+    );
+  }
+}
+
+/// Back to Scanning: returns to the scan session a captured frame was opened from, which has
+/// waited with its camera connected.
+class _BackToScanning extends StatelessWidget {
+  const _BackToScanning({required this.editor});
+  final EditorModel editor;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: HoverTip(
+          message: 'Return to the scan session and its live view',
+          child: PillButton(
+            'Back to Scanning',
+            key: backToScanningKey,
+            variant: ButtonVariant.accent,
+            onPressed: editor.exporting ? null : editor.scan.resume,
+          ),
+        ),
+      );
+}
+
+/// Back to Scanning, for tests to press.
+final backToScanningKey = GlobalKey(debugLabel: 'back to scanning');
+
+/// The Scan button, for tests to press.
+final scanButtonKey = GlobalKey(debugLabel: 'scan');
 
 /// The compact layout's toolbar, one row: the library (where folders can be read) and Add media,
 /// then history, export and More. Zoom gives way to pinching, the panels to the rail below, and the histogram and Reset go
@@ -101,7 +160,8 @@ extension on EditorToolbar {
           if (libraryFilesAvailable) _LibraryButton(editor: editor, size: Metrics.compactTouch),
           ImportMenu(editor: editor, onImage: commands.actions.open, size: Metrics.compactTouch),
           const Spacer(),
-          _whileEditing(_EditGroup(commands: commands, compact: true)),
+          if (editor.scan.editing && !editor.library.open) _BackToScanning(editor: editor),
+          _overLibrary(_EditGroup(commands: commands, compact: true)),
         ]),
       );
 }

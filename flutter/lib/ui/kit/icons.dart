@@ -26,6 +26,7 @@ class IconLibrary {
     'selective': 'fotu.tab.local',
     'crop': 'fotu.tab.geometry',
     'lens': 'fotu.deck.lens',
+    'negatives': 'fotu.tab.films',
   };
 
   static Future<void> load() async {

@@ -359,6 +359,77 @@ int run_pure_c99_capi_test(const char* ffpack_path, const char* shader_dir) {
         }
     }
 
+    /* LiveScanSession via pure C99 ABI */
+    {
+        ff_session_live_scan_t live = NULL;
+        ff_graph_desc_t lg;
+        ff_graph_desc_init_default(&lg);
+        lg.producer                  = FF_PRODUCER_SCAN;
+        lg.stock_id                  = "vision500t";
+        lg.scanner_tier              = 2u;
+        lg.scanner_clear_base_rgb[0] = 0.65f;
+        lg.scanner_clear_base_rgb[1] = 0.35f;
+        lg.scanner_clear_base_rgb[2] = 0.20f;
+        lg.medium                    = FF_MEDIUM_DIGITAL_OUTPUT;
+        lg.digital_reference_style   = FF_DIGITAL_STYLE_AUTO_LEVELS;
+        lg.print_tone_mode           = FF_PRINT_TONE_GLOBAL;
+        lg.delivery_intent           = FF_DELIVERY_SDR_BOUNDED;
+
+        if (ff_session_live_scan_create(ctx, &live) != FF_OK || !live) {
+            fprintf(stderr, "[C99 FAIL] ff_session_live_scan_create: %s\n", ff_last_error_message());
+            ff_session_stream_destroy(stream); ff_session_still_destroy(still);
+            ff_surface_destroy(ctx, out_surf); ff_surface_destroy(ctx, in_surf); ff_context_destroy(ctx);
+            return 37;
+        }
+        /* Non-scan producer must be rejected */
+        ff_graph_desc_t bad_lg = lg;
+        bad_lg.producer = FF_PRODUCER_SIMULATE;
+        if (ff_live_scan_prepare(live, W, H, FF_FMT_RGBA8_UNORM, FF_FMT_RGBA8_UNORM, &bad_lg) != FF_ERR_INVALID_ARG) {
+            fprintf(stderr, "[C99 FAIL] ff_live_scan_prepare did not reject non-scan producer\n");
+            ff_session_live_scan_destroy(live);
+            ff_session_stream_destroy(stream); ff_session_still_destroy(still);
+            ff_surface_destroy(ctx, out_surf); ff_surface_destroy(ctx, in_surf); ff_context_destroy(ctx);
+            return 38;
+        }
+        if (ff_live_scan_prepare(live, W, H, FF_FMT_RGBA8_UNORM, FF_FMT_RGBA8_UNORM, &lg) != FF_OK) {
+            fprintf(stderr, "[C99 FAIL] ff_live_scan_prepare: %s\n", ff_last_error_message());
+            ff_session_live_scan_destroy(live);
+            ff_session_stream_destroy(stream); ff_session_still_destroy(still);
+            ff_surface_destroy(ctx, out_surf); ff_surface_destroy(ctx, in_surf); ff_context_destroy(ctx);
+            return 39;
+        }
+        uint8_t* live_in  = (uint8_t*)malloc((size_t)W * H * 4);
+        uint8_t* live_out = (uint8_t*)malloc((size_t)W * H * 4);
+        for (uint32_t i = 0; i < W * H; ++i) {
+            live_in[i * 4 + 0] = 140;
+            live_in[i * 4 + 1] = 95;
+            live_in[i * 4 + 2] = 65;
+            live_in[i * 4 + 3] = 255;
+        }
+        ff_host_buffer_view_t lsrc, ldst;
+        memset(&lsrc, 0, sizeof(lsrc));
+        memset(&ldst, 0, sizeof(ldst));
+        lsrc.data = live_in;  lsrc.width = W; lsrc.height = H; lsrc.pixel_format = FF_FMT_RGBA8_UNORM;
+        ldst.data = live_out; ldst.width = W; ldst.height = H; ldst.pixel_format = FF_FMT_RGBA8_UNORM;
+        ff_live_scan_result_t lr;
+        ff_print_tone_state_t ts;
+        if (ff_live_scan_render_host(live, &lsrc, &lg, 0.12f, &ldst, &lr) != FF_OK ||
+            lr.frame_index != 0u ||
+            ff_live_scan_get_print_tone_state(live, &ts) != FF_OK ||
+            ts.valid == 0u) {
+            fprintf(stderr, "[C99 FAIL] ff_live_scan_render_host: %s\n", ff_last_error_message());
+            free(live_in); free(live_out);
+            ff_session_live_scan_destroy(live);
+            ff_session_stream_destroy(stream); ff_session_still_destroy(still);
+            ff_surface_destroy(ctx, out_surf); ff_surface_destroy(ctx, in_surf); ff_context_destroy(ctx);
+            return 40;
+        }
+        ff_session_live_scan_reset_tone(live);
+        free(live_in);
+        free(live_out);
+        ff_session_live_scan_destroy(live);
+    }
+
     /* B-D: Destroy ctx BEFORE sessions/surfaces, then verify still/stream & ff_still_render_external have ZERO UAF! */
     ff_context_destroy(ctx);
     ctx = NULL;

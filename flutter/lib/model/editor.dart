@@ -38,6 +38,7 @@ import 'print_timing.dart';
 import 'tone_curve.dart';
 import 'renderer.dart';
 import 'round_trip.dart';
+import 'scan_session.dart';
 import 'selective.dart';
 import 'settings.dart';
 import 'startup.dart';
@@ -297,6 +298,10 @@ class EditorModel extends ChangeNotifier implements RenderHost {
 
   /// Scanned negatives: importing them, their reading, their roll and Show Negative.
   late final negatives = NegativeScans(this);
+
+  /// A scan session: a tethered camera's live view and focus, over the library
+  /// (scan_session.dart).
+  late final scan = ScanSession(this);
 
   // ── RenderHost ────────────────────────────────────────────────────────────────────────────
 

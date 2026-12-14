@@ -198,7 +198,9 @@ public:
             td.depth       = (desc.dim == TextureDim::Tex3D) ? desc.depth : 1;
             td.mipmapLevelCount = 1;
             td.usage       = toMetalUsage(desc.usage);
-            td.storageMode = MTLStorageModePrivate;
+            td.storageMode = (hasUsage(desc.usage, TextureUsage::HostVisible) && [device_ hasUnifiedMemory])
+                ? MTLStorageModeShared
+                : MTLStorageModePrivate;
 
             id<MTLTexture> tex = [device_ newTextureWithDescriptor:td];
             if (!tex) return {};

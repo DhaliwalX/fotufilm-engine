@@ -112,6 +112,25 @@ enum FilmRender {
         backendRegistry.install(backend)
     }
 
+    private static let scanPrintRegistry = BackendRegistry()
+
+    /// A backend for scanned-negative prints alone, used where the installed one does not make
+    /// them (`supportsScanPrint`). It is asked `supportsScanPrint` before each print, so one that
+    /// cannot be set up answers false and the built-in scan print stands. Nil removes it.
+    static func installScanPrintBackend(_ backend: (any FilmRenderBackend)?) {
+        scanPrintRegistry.install(backend)
+    }
+
+    /// The backend that develops a picture: the installed one, or for a scanned negative's print
+    /// one that makes them. Nil is the built-in renderer.
+    private static func backend(printingScan: Bool) -> (any FilmRenderBackend)? {
+        let installed = backendRegistry.current()
+        guard printingScan else { return installed }
+        if let installed, installed.supportsScanPrint { return installed }
+        if let scans = scanPrintRegistry.current(), scans.supportsScanPrint { return scans }
+        return nil
+    }
+
     private static let linearSpace = CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020)!
     fileprivate static let outputSpace = CGColorSpace(name: CGColorSpace.displayP3)!
 
@@ -389,8 +408,7 @@ enum FilmRender {
         report: Reporter? = nil, shouldContinue: (() -> Bool)? = nil
     ) -> RegionOutput? {
         guard let viewport = scene.viewport, shouldContinue?() != false else { return nil }
-        if let backend = backendRegistry.current(),
-           !printsScan(scene, state: state) || backend.supportsScanPrint {
+        if let backend = backend(printingScan: printsScan(scene, state: state)) {
             do {
                 let output = try backend.developRegion(DevelopmentRequest(scene: scene, state: state,
                     detailMeasurements: measurements, collectHistogram: false, hdr: hdr,
@@ -486,6 +504,8 @@ enum FilmRender {
         }
         let plainScan = state.hasFilm ? nil
             : scanMeasure.map { NegativeDocument.plain($0, state: state) }
+        // A scanned negative's print may have a backend of its own (`installScanPrintBackend`).
+        let printingScan = scanMeasure != nil && state.hasFilm
 
         // Adaptive-HDR stills are processed alternate renditions, not calibrated camera
         // radiometry. Keep the expanded, linear pixels and their above-white ratios, but remove
@@ -561,7 +581,7 @@ enum FilmRender {
                 // Layered transport currently solves the complete virtual frame so tails and
                 // reduction-grid phases remain identical while panning and zooming.
                 let support: Int
-                if let backend = backendRegistry.current() {
+                if let backend = backend(printingScan: printingScan) {
                     do { support = try backend.spatialSupport(for: invocation) }
                     catch {
                         print("FilmRender backend region sizing failed: \(error)")
@@ -616,7 +636,8 @@ enum FilmRender {
         let sceneKelvin = source.isRaw ? decodeKelvin : nil
         let rowBytes = width * MemoryLayout<Float>.size * 4
         let sceneBytes = rowBytes * height
-        let sceneStorage = storage ?? backendRegistry.current()?.sceneStorage(byteCount: sceneBytes) ?? .automatic
+        let sceneStorage = storage ?? backend(printingScan: printingScan)?
+            .sceneStorage(byteCount: sceneBytes) ?? .automatic
         guard let buffer = MappedBuffer(byteCount: sceneBytes, storage: sceneStorage) else {
             return nil
         }
@@ -904,9 +925,9 @@ enum FilmRender {
                 negative: negative, report: report, shouldContinue: shouldContinue)
         }
         // Only backends that explicitly opt into `supportsScanPrint` receive scanned-negative
-        // prints; others fall through to the built-in Halide scan-print kernels.
-        if !bypassBackend, let backend = backendRegistry.current(),
-           !printsScan(scene, state: state) || backend.supportsScanPrint {
+        // prints: the installed one, else the one installed for scan prints alone; with neither
+        // they fall through to the built-in Halide scan-print kernels.
+        if !bypassBackend, let backend = backend(printingScan: printsScan(scene, state: state)) {
             guard shouldContinue?() != false else { return nil }
             let request = DevelopmentRequest(scene: scene, state: state,
                 detailMeasurements: printsScan(scene, state: state) ? nil : detailMeasurements,

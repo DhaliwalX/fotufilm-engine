@@ -1175,6 +1175,13 @@ struct ff_session_stream_s {
     std::unique_ptr<film::session::StreamSession> session;
 };
 
+struct ff_session_live_scan_s {
+    ff_gpu_backend_t                                backend = FF_GPU_METAL;
+    std::shared_ptr<film::compute::IGpuDevice>      device;
+    std::shared_ptr<MountedPackState>               pack_state;
+    std::unique_ptr<film::session::LiveScanSession> session;
+};
+
 namespace {
 
 ff_status_t wrapExternalSurface(const std::shared_ptr<film::compute::IGpuDevice>& device,
@@ -2166,6 +2173,166 @@ ff_status_t ff_scanner_unmix_point(ff_context_t ctx,
     } catch (...) {
         return setError(FF_ERR_INTERNAL, "Exception in ff_scanner_unmix_point");
     }
+}
+
+ff_status_t ff_session_live_scan_create(ff_context_t ctx, ff_session_live_scan_t* out_session) {
+    if (!ctx || !out_session) {
+        return setError(FF_ERR_INVALID_ARG, "ff_session_live_scan_create: null ctx or out_session");
+    }
+    *out_session = nullptr;
+    if (!ctx->pack_state || !ctx->pack_state->render_ctx) {
+        return setError(FF_ERR_NOT_READY, "ff_session_live_scan_create: mount an AssetPack first");
+    }
+    try {
+        auto s = std::make_unique<ff_session_live_scan_s>();
+        s->backend    = ctx->backend;
+        s->device     = ctx->device;
+        s->pack_state = ctx->pack_state;
+        s->session    = std::make_unique<film::session::LiveScanSession>(*s->pack_state->render_ctx);
+        *out_session = s.release();
+        return FF_OK;
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Exception in ff_session_live_scan_create");
+    }
+}
+
+void ff_session_live_scan_destroy(ff_session_live_scan_t session) {
+    delete session;
+}
+
+void ff_session_live_scan_reset_tone(ff_session_live_scan_t session) {
+    if (!session || !session->session) return;
+    session->session->resetToneState();
+}
+
+ff_status_t ff_live_scan_prepare(ff_session_live_scan_t session,
+                                 uint32_t width,
+                                 uint32_t height,
+                                 ff_pixel_format_t input_format,
+                                 ff_pixel_format_t output_format,
+                                 const ff_graph_desc_t* graph)
+{
+    if (!session || !session->session || !graph ||
+        width == 0 || height == 0 || width > 16384u || height > 16384u) {
+        return setError(FF_ERR_INVALID_ARG, "ff_live_scan_prepare: invalid arg or dimension > 16384");
+    }
+    film::compute::PixelFormat inPf{}, outPf{};
+    if (!toPixelFormat(input_format, inPf) || !toPixelFormat(output_format, outPf) ||
+        !isValidRenderTargetFormat(outPf)) {
+        return setError(FF_ERR_INVALID_ARG, "ff_live_scan_prepare: unsupported input or output pixel format");
+    }
+    try {
+        film::session::UnifiedGraphConfig cfg{};
+        std::string err;
+        if (!translateGraph(*graph, cfg, err)) {
+            return setError(FF_ERR_INVALID_ARG, err);
+        }
+        if (cfg.producer != film::session::ProducerKind::Scan) {
+            return setError(FF_ERR_INVALID_ARG, "ff_live_scan_prepare requires producer == FF_PRODUCER_SCAN");
+        }
+        if (session->session->prepare(width, height, inPf, outPf, cfg)) {
+            return FF_OK;
+        }
+        const auto& reason = session->session->lastError();
+        return setError(FF_ERR_GPU_FAILURE,
+                        reason.empty() ? "LiveScanSession::prepare failed"
+                                       : ("LiveScanSession::prepare failed: " + reason));
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Exception in ff_live_scan_prepare");
+    }
+}
+
+ff_status_t ff_live_scan_render_host(ff_session_live_scan_t session,
+                                     const ff_host_buffer_view_t* src,
+                                     const ff_graph_desc_t* graph,
+                                     float ema_alpha,
+                                     ff_host_buffer_view_t* dst,
+                                     ff_live_scan_result_t* out_result)
+{
+    if (!session || !session->session || !src || !src->data || !dst || !dst->data || !graph ||
+        !std::isfinite(ema_alpha)) {
+        return setError(FF_ERR_INVALID_ARG, "ff_live_scan_render_host: invalid arg");
+    }
+    try {
+        if (!session->session->isPrepared()) {
+            return setError(FF_ERR_NOT_READY, "ff_live_scan_render_host: session is not prepared");
+        }
+        film::compute::PixelFormat inPf{}, outPf{};
+        if (!toPixelFormat(src->pixel_format, inPf) || !toPixelFormat(dst->pixel_format, outPf)) {
+            return setError(FF_ERR_INVALID_ARG, "ff_live_scan_render_host: unsupported pixel format");
+        }
+        const uint32_t w = session->session->preparedWidth();
+        const uint32_t h = session->session->preparedHeight();
+        if (src->width != w || src->height != h || dst->width != w || dst->height != h ||
+            inPf != session->session->preparedInputFormat() ||
+            outPf != session->session->preparedOutputFormat()) {
+            return setError(FF_ERR_INVALID_ARG, "ff_live_scan_render_host: buffer dimensions or formats do not match prepared session");
+        }
+
+        const uint64_t inBpp    = film::compute::bytesPerPixel(inPf);
+        const uint64_t inMinRow = static_cast<uint64_t>(w) * inBpp;
+        const uint64_t inBpr    = src->row_stride_bytes ? static_cast<uint64_t>(src->row_stride_bytes) : inMinRow;
+        if (inBpr < inMinRow || inBpr > 16384ull * inBpp || (inBpr % inBpp) != 0) {
+            return setError(FF_ERR_INVALID_ARG, "ff_live_scan_render_host: invalid src row_stride_bytes");
+        }
+        const uint64_t outBpp    = film::compute::bytesPerPixel(outPf);
+        const uint64_t outMinRow = static_cast<uint64_t>(w) * outBpp;
+        const uint64_t outBpr    = dst->row_stride_bytes ? static_cast<uint64_t>(dst->row_stride_bytes) : outMinRow;
+        if (outBpr < outMinRow || outBpr > 16384ull * outBpp || (outBpr % outBpp) != 0) {
+            return setError(FF_ERR_INVALID_ARG, "ff_live_scan_render_host: invalid dst row_stride_bytes");
+        }
+        const uint64_t inTotal  = inBpr * static_cast<uint64_t>(h);
+        const uint64_t outTotal = outBpr * static_cast<uint64_t>(h);
+        if (inTotal > (2ull * 1024 * 1024 * 1024) || outTotal > (2ull * 1024 * 1024 * 1024)) {
+            return setError(FF_ERR_INVALID_ARG, "ff_live_scan_render_host: buffer exceeds 2 GB limit");
+        }
+
+        film::session::UnifiedGraphConfig cfg{};
+        std::string err;
+        if (!translateGraph(*graph, cfg, err)) {
+            return setError(FF_ERR_INVALID_ARG, err);
+        }
+        if (cfg.producer != film::session::ProducerKind::Scan) {
+            return setError(FF_ERR_INVALID_ARG, "ff_live_scan_render_host requires producer == FF_PRODUCER_SCAN");
+        }
+
+        auto fr = session->session->renderHostFrame(
+            std::span<const uint8_t>(static_cast<const uint8_t*>(src->data), static_cast<size_t>(inTotal)),
+            static_cast<uint32_t>(inBpr),
+            cfg,
+            ema_alpha,
+            std::span<uint8_t>(static_cast<uint8_t*>(dst->data), static_cast<size_t>(outTotal)),
+            static_cast<uint32_t>(outBpr));
+        if (!fr.ok) {
+            return setError(FF_ERR_GPU_FAILURE,
+                            fr.error.empty() ? "LiveScanSession::renderHostFrame failed"
+                                             : ("LiveScanSession::renderHostFrame failed: " + fr.error));
+        }
+        if (out_result) {
+            out_result->frame_index        = fr.frame_index;
+            out_result->gpu_ms             = fr.gpu_ms;
+            out_result->solved_exposure_ev = fr.solved_exposure_ev;
+        }
+        return FF_OK;
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Exception in ff_live_scan_render_host");
+    }
+}
+
+ff_status_t ff_live_scan_get_print_tone_state(ff_session_live_scan_t session,
+                                              ff_print_tone_state_t* out_state)
+{
+    if (!session || !session->session || !out_state) {
+        return setError(FF_ERR_INVALID_ARG, "ff_live_scan_get_print_tone_state: null arg");
+    }
+    *out_state = toCPrintToneState(session->session->lastPrintToneState());
+    return FF_OK;
 }
 
 } // extern "C"

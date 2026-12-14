@@ -29,10 +29,13 @@ void scanUnmixMonoR32F(uint3 tid : SV_DispatchThreadID)
 {
     if (tid.x >= gParams.width || tid.y >= gParams.height) return;
     float3 rgb = gScanLinearIn.Load(int3(int(tid.x + gParams.roi_x), int(tid.y + gParams.roi_y), 0)).xyz;
-    // Direct pass-through mode for host-calibrated net silver density.
+    // Direct pass-through mode for host-calibrated net silver density (pad0 == 1).
     if (gParams.pad0 == 1u) {
         gDevelopedMonoOut.Store(tid.xy, rgb.x);
         return;
+    }
+    if (gParams.pad0 == 2u) {
+        rgb = srgbToLinearRec2020(rgb);
     }
     float raw = dot(rgb, gParams.luma_and_callier.xyz);
     float net = raw * gParams.flat_and_flare.x - gParams.flat_and_flare.y;

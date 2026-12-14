@@ -56,6 +56,7 @@ enum class TextureUsage : uint32_t {
     RenderTarget = 1u << 2,
     CopySrc      = 1u << 3,
     CopyDst      = 1u << 4,
+    HostVisible  = 1u << 5, // Shared UMA storage where supported (zero-blit replaceRegion/getBytes)
 };
 
 constexpr TextureUsage operator|(TextureUsage a, TextureUsage b) noexcept {

@@ -536,22 +536,21 @@ std::array<float, 3> FilmScanner::unmixSignedNetDensity(
     };
 }
 
-ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
-                                            const ScannerConfig& cfg,
-                                            RoiRect roi)
+PreparedScanUnmix FilmScanner::prepareScanUnmix(uint32_t src_width,
+                                                uint32_t src_height,
+                                                const ScannerConfig& cfg,
+                                                RoiRect roi,
+                                                bool srgb_input)
 {
-    ScanResult res{};
-    if (!scan_linear_tex.valid()) return res;
-    if (!pso_scan_color_.valid() && !initPipelines(false)) return res;
+    PreparedScanUnmix out{};
+    if (src_width == 0 || src_height == 0) return out;
+    if (!pso_scan_color_.valid() && !initPipelines(false)) return out;
 
-    TextureDesc sd = device_.textureDesc(scan_linear_tex);
-    if (sd.width == 0 || sd.height == 0) return res;
-
-    RoiRect effRoi = roi.empty() ? RoiRect{0u, 0u, sd.width, sd.height} : roi;
-    if (effRoi.x >= sd.width || effRoi.y >= sd.height ||
+    RoiRect effRoi = roi.empty() ? RoiRect{0u, 0u, src_width, src_height} : roi;
+    if (effRoi.x >= src_width || effRoi.y >= src_height ||
         effRoi.w == 0 || effRoi.h == 0 ||
-        effRoi.w > sd.width - effRoi.x || effRoi.h > sd.height - effRoi.y) {
-        return res;
+        effRoi.w > src_width - effRoi.x || effRoi.h > src_height - effRoi.y) {
+        return out;
     }
 
     // 1. Resolve target FilmMaterial according to calibration tier (Tier 1/2 stock vs Tier 3 generic fallback)
@@ -560,7 +559,7 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
         mat = buildGenericFilmMaterial(cfg.generic_family);
     } else {
         auto stockOpt = pack_.resolveFilmStock(cfg.target_stock_id);
-        if (!stockOpt || !stockOpt->material) return res;
+        if (!stockOpt || !stockOpt->material) return out;
         mat = stockOpt->material;
     }
 
@@ -597,27 +596,19 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
     const bool isMono = (mat->layout == DensityLayout::MonoSilver);
     const float chromaNr = isMono ? 0.0f : std::clamp(cfg.chroma_denoise, 0.0f, 1.0f);
     const float lumaNr   = std::clamp(cfg.luma_denoise, 0.0f, 1.0f);
-    const auto denoisePasses = buildDenoisePasses(sd.width, sd.height, cfg, isMono);
+    const auto denoisePasses = buildDenoisePasses(src_width, src_height, cfg, isMono);
     const bool willDenoise = !denoisePasses.empty();
     if (willDenoise) {
         auto pso = isMono ? pso_denoise_mono_ : pso_denoise_color_;
-        if (!pso.valid()) return res;
+        if (!pso.valid()) return out;
+        out.pso_denoise = pso;
     }
-    float alpha = std::clamp(cfg.scanner_callier_alpha, 0.0f, 1.0f);
-
-    TextureDesc dd{};
-    dd.width  = effRoi.w;
-    dd.height = effRoi.h;
-    dd.format = isMono ? PixelFormat::R32Float : PixelFormat::RGBA16Uint;
-    dd.usage  = TextureUsage::Sampled | TextureUsage::Storage | TextureUsage::CopySrc;
-    dd.debug_label = "ScannedDevelopedFilm";
-    auto devTex = device_.createTexture(dd);
-    if (!devTex.valid()) return res;
-
-    DispatchStats st{};
-    bool ok = false;
-
+    const float alpha = std::clamp(cfg.scanner_callier_alpha, 0.0f, 1.0f);
     const bool preCalibrated = (cfg.anchor_mode == BaseAnchorMode::PreCalibratedNetDensity);
+
+    out.is_mono  = isMono;
+    out.material = mat;
+
     if (isMono) {
         constexpr uint32_t kN = 256;
         const float dMaxRaw = 3.6f;
@@ -628,7 +619,7 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
         }
         double baseD = -std::log10(std::max(baseG, 1e-30));
 
-        std::vector<float> lut1D(preCalibrated ? 2u : kN, 0.0f);
+        out.mono_lut_1d.assign(preCalibrated ? 2u : kN, 0.0f);
         if (!preCalibrated) {
             for (uint32_t i = 0; i < kN; ++i) {
                 double targetGross = baseD + (static_cast<double>(i) / (kN - 1)) * dMaxRaw;
@@ -648,7 +639,7 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
                     if (slope < 1e-12) break;
                     d = std::max(0.0, d - resD / slope);
                 }
-                lut1D[i] = static_cast<float>(d);
+                out.mono_lut_1d[i] = static_cast<float>(d);
             }
         }
 
@@ -672,33 +663,18 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
         p.sample_bounds[3] = cfg.use_sample_bounds ? 1.0f : 0.0f;
         p.roi_x = effRoi.x;
         p.roi_y = effRoi.y;
-        p.pad0  = preCalibrated ? 1u : 0u;
+        p.pad0  = preCalibrated ? 1u : (srgb_input ? 2u : 0u);
         p.pad1  = willDenoise ? 1u : 0u;
-
-        auto ubo = device_.createBuffer({sizeof(p), BufferUsage::Uniform | BufferUsage::CopyDst, "ScanMonoUBO"});
-        auto bufLut = device_.createBuffer({lut1D.size() * sizeof(float), BufferUsage::Storage | BufferUsage::CopyDst, "ScanMonoLut"});
-        device_.uploadBuffer(ubo, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&p), sizeof(p)));
-        device_.uploadBuffer(bufLut, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(lut1D.data()), lut1D.size() * sizeof(float)));
-
-        ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
-            BufferBinding bufs[2] = {{ubo, 0}, {bufLut, 0}};
-            TextureBinding texs[2] = {{scan_linear_tex}, {devTex}};
-            enc.dispatchCompute(pso_scan_mono_, {bufs, texs, {}}, effRoi.w, effRoi.h, 1, 16, 16, 1);
-        }, &st);
-        device_.destroyBuffer(ubo);
-        device_.destroyBuffer(bufLut);
+        out.mono_params = p;
+        out.pso_unmix   = pso_scan_mono_;
     } else if (preCalibrated || (cfg.force_linear_unmix && cfg.use_custom_unmix_matrix)) {
-        // Direct pass-through OR GPU 3x3 linear unmix (no 33^3 LUT needed; uses cached 1x1x1 dummy 3D tex).
         constexpr uint64_t kDummyLutKey = 0x5CA00001ull;
         auto it = color_unmix_cache_.find(kDummyLutKey);
         if (it == color_unmix_cache_.end()) {
             CachedColorUnmix entry{};
             entry.lut_tex = device_.createTexture({1u, 1u, 1u, PixelFormat::RGBA32Float, TextureDim::Tex3D,
                                                    TextureUsage::Sampled | TextureUsage::CopyDst, "ScanDummyLut1"});
-            if (!entry.lut_tex.valid()) {
-                device_.destroyTexture(devTex);
-                return res;
-            }
+            if (!entry.lut_tex.valid()) return out;
             it = color_unmix_cache_.emplace(kDummyLutKey, entry).first;
         }
         ScanUnmixColorParamsGPU p{};
@@ -740,18 +716,11 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
         }
         p.roi_x = effRoi.x;
         p.roi_y = effRoi.y;
-
-        auto ubo = device_.createBuffer({sizeof(p), BufferUsage::Uniform | BufferUsage::CopyDst, "ScanLinUBO"});
-        device_.uploadBuffer(ubo, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&p), sizeof(p)));
-        ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
-            BufferBinding bufs[1] = {{ubo, 0}};
-            TextureBinding texs[3] = {{scan_linear_tex}, {it->second.lut_tex}, {devTex}};
-            enc.dispatchCompute(pso_scan_color_, {bufs, texs, {}}, effRoi.w, effRoi.h, 1, 16, 16, 1);
-        }, &st);
-        device_.destroyBuffer(ubo);
+        p.pad0  = (!preCalibrated && srgb_input) ? 1u : 0u;
+        out.color_params = p;
+        out.lut_3d_tex   = it->second.lut_tex;
+        out.pso_unmix    = pso_scan_color_;
     } else {
-        // Cache 33^3 signed-lobe nonlinear broadband unmix LUT on GPU keyed ONLY by (material hash, effective response)!
-        // Moving separation, strength, gains, flare, border, or exposure balance never rebuilds the 33^3 LUT.
         constexpr uint32_t kDim = 33;
         float sepClamped = std::clamp(cfg.color_separation, 0.0f, 1.0f);
         uint64_t cacheKey = fnv1a(&mat->content_hash, sizeof(mat->content_hash), 0x5CA03335ull);
@@ -764,7 +733,6 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
 
         auto it = color_unmix_cache_.find(cacheKey);
         if (it == color_unmix_cache_.end()) {
-            // Bounded LRU-like cap (evict oldest non-dummy entry if > 16 distinct scanner profiles cached)
             if (color_unmix_cache_.size() >= 16) {
                 for (auto victim = color_unmix_cache_.begin(); victim != color_unmix_cache_.end(); ++victim) {
                     if (victim->first != 0x5CA00001ull) {
@@ -806,11 +774,8 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
                                 entry.extrap_mat[6] * dx + entry.extrap_mat[7] * dy + entry.extrap_mat[8] * dz
                             };
                             const auto* guessPtr = hasPrev ? &prev : &linGuess;
-                            // Box bounds [-0.35, 5.0] keep signed-lobe cube corners smooth & finite while
-                            // avoiding positive bias near D=0 and matching exact physical Beer-Lambert everywhere inside gamut.
                             auto u = unmixer.unmixNetDensityBounded({dx, dy, dz}, -0.35, 5.0, guessPtr, 1e-9);
                             if (u.max_residual_d > 1e-4 && hasPrev) {
-                                // Retry from linear estimate in case previous corner drifted onto a boundary face.
                                 auto u2 = unmixer.unmixNetDensityBounded({dx, dy, dz}, -0.35, 5.0, &linGuess, 1e-9);
                                 if (u2.max_residual_d < u.max_residual_d) u = u2;
                             }
@@ -856,8 +821,7 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
             device_.destroyBuffer(lutStage);
             if (!uploadOk) {
                 if (entry.lut_tex.valid()) device_.destroyTexture(entry.lut_tex);
-                device_.destroyTexture(devTex);
-                return res;
+                return out;
             }
             it = color_unmix_cache_.emplace(cacheKey, entry).first;
         }
@@ -913,36 +877,18 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
         }
         p.roi_x = effRoi.x;
         p.roi_y = effRoi.y;
+        p.pad0  = srgb_input ? 1u : 0u;
 
-        auto ubo = device_.createBuffer({sizeof(p), BufferUsage::Uniform | BufferUsage::CopyDst, "ScanColorUBO"});
-        device_.uploadBuffer(ubo, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&p), sizeof(p)));
-
-        ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
-            BufferBinding bufs[1] = {{ubo, 0}};
-            TextureBinding texs[3] = {{scan_linear_tex}, {entry.lut_tex}, {devTex}};
-            enc.dispatchCompute(pso_scan_color_, {bufs, texs, {}}, effRoi.w, effRoi.h, 1, 16, 16, 1);
-        }, &st);
-        device_.destroyBuffer(ubo);
+        out.color_params = p;
+        out.lut_3d_tex   = entry.lut_tex;
+        out.pso_unmix    = pso_scan_color_;
     }
 
-    if (!ok) {
-        device_.destroyTexture(devTex);
-        return res;
-    }
-
-    // Optional density-space à-trous chroma & grain smoothing pass (zero cost when off).
     if (willDenoise) {
-        auto scratchTex = device_.createTexture(dd);
-        if (!scratchTex.valid()) {
-            device_.destroyTexture(devTex);
-            return res;
-        }
         const float detailPreserve = std::clamp(cfg.denoise_detail, 0.0f, 1.0f);
         const float opaqueLim = std::max(cfg.opaque_density, 2.0f) * 0.90f;
         const float lumaBaseBlend = (lumaNr > 0.001f) ? (0.85f * std::pow(lumaNr, 0.80f)) : 0.0f;
-
-        std::vector<GpuBufferHandle> ubos;
-        ubos.reserve(denoisePasses.size());
+        out.denoise_params.reserve(denoisePasses.size());
         for (size_t i = 0; i < denoisePasses.size(); ++i) {
             const auto& spec = denoisePasses[i];
             const bool applyLuma = spec.luma_weight > 0.01f && lumaNr > 0.001f;
@@ -959,40 +905,110 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
             dp.chroma_blend    = chromaNr * spec.chroma_weight;
             dp.luma_blend      = lumaBaseBlend * spec.luma_weight;
             dp.opaque_limit    = opaqueLim;
-            auto ubo = device_.createBuffer({sizeof(dp), BufferUsage::Uniform | BufferUsage::CopyDst, "ScanDenoiseUBO"});
-            device_.uploadBuffer(ubo, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&dp), sizeof(dp)));
-            ubos.push_back(ubo);
+            out.denoise_params.push_back(dp);
         }
+    }
 
-        auto pso = isMono ? pso_denoise_mono_ : pso_denoise_color_;
-        GpuTextureHandle curIn = devTex;
-        GpuTextureHandle curOut = scratchTex;
-        DispatchStats denoiseSt{};
-        bool denoiseOk = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
-            for (size_t i = 0; i < denoisePasses.size(); ++i) {
-                BufferBinding bufs[1] = {{ubos[i], 0}};
-                TextureBinding texs[2] = {{curIn}, {curOut}};
-                enc.dispatchCompute(pso, {bufs, texs, {}}, effRoi.w, effRoi.h, 1, 16, 16, 1);
-                std::swap(curIn, curOut);
-            }
-        }, &denoiseSt);
-        for (auto ubo : ubos) device_.destroyBuffer(ubo);
-        if (!denoiseOk) {
+    out.ok = true;
+    return out;
+}
+
+ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
+                                            const ScannerConfig& cfg,
+                                            RoiRect roi)
+{
+    ScanResult res{};
+    if (!scan_linear_tex.valid()) return res;
+    TextureDesc sd = device_.textureDesc(scan_linear_tex);
+    if (sd.width == 0 || sd.height == 0) return res;
+
+    RoiRect effRoi = roi.empty() ? RoiRect{0u, 0u, sd.width, sd.height} : roi;
+    auto prep = prepareScanUnmix(sd.width, sd.height, cfg, effRoi, false);
+    if (!prep.ok || !prep.material) return res;
+
+    TextureDesc dd{};
+    dd.width  = effRoi.w;
+    dd.height = effRoi.h;
+    dd.format = prep.is_mono ? PixelFormat::R32Float : PixelFormat::RGBA16Uint;
+    dd.usage  = TextureUsage::Sampled | TextureUsage::Storage | TextureUsage::CopySrc;
+    dd.debug_label = "ScannedDevelopedFilm";
+    auto devTex = device_.createTexture(dd);
+    if (!devTex.valid()) return res;
+
+    const bool willDenoise = !prep.denoise_params.empty();
+    GpuTextureHandle scratchTex{};
+    if (willDenoise) {
+        scratchTex = device_.createTexture(dd);
+        if (!scratchTex.valid()) {
             device_.destroyTexture(devTex);
-            device_.destroyTexture(scratchTex);
             return res;
         }
-        // `curIn` now holds the final denoised density texture; destroy the unused ping-pong buffer.
-        device_.destroyTexture(curOut);
-        devTex = curIn;
-        st.gpu_ms += denoiseSt.gpu_ms;
     }
+
+    GpuBufferHandle uboUnmix{};
+    GpuBufferHandle bufMonoLut{};
+    if (prep.is_mono) {
+        uboUnmix = device_.createBuffer({sizeof(prep.mono_params), BufferUsage::Uniform | BufferUsage::CopyDst, "ScanMonoUBO"});
+        bufMonoLut = device_.createBuffer({prep.mono_lut_1d.size() * sizeof(float), BufferUsage::Storage | BufferUsage::CopyDst, "ScanMonoLut"});
+        device_.uploadBuffer(uboUnmix, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&prep.mono_params), sizeof(prep.mono_params)));
+        device_.uploadBuffer(bufMonoLut, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(prep.mono_lut_1d.data()), prep.mono_lut_1d.size() * sizeof(float)));
+    } else {
+        uboUnmix = device_.createBuffer({sizeof(prep.color_params), BufferUsage::Uniform | BufferUsage::CopyDst, "ScanColorUBO"});
+        device_.uploadBuffer(uboUnmix, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&prep.color_params), sizeof(prep.color_params)));
+    }
+
+    std::vector<GpuBufferHandle> denoiseUbos;
+    denoiseUbos.reserve(prep.denoise_params.size());
+    for (const auto& dp : prep.denoise_params) {
+        auto ubo = device_.createBuffer({sizeof(dp), BufferUsage::Uniform | BufferUsage::CopyDst, "ScanDenoiseUBO"});
+        device_.uploadBuffer(ubo, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&dp), sizeof(dp)));
+        denoiseUbos.push_back(ubo);
+    }
+
+    // Fused single command buffer: unmix + all denoise octaves in ONE submitAndWait!
+    GpuTextureHandle finalTex = devTex;
+    GpuTextureHandle unusedTex = scratchTex;
+    DispatchStats st{};
+    bool ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+        if (prep.is_mono) {
+            BufferBinding bufs[2] = {{uboUnmix, 0}, {bufMonoLut, 0}};
+            TextureBinding texs[2] = {{scan_linear_tex}, {devTex}};
+            enc.dispatchCompute(prep.pso_unmix, {bufs, texs, {}}, effRoi.w, effRoi.h, 1, 16, 16, 1);
+        } else {
+            BufferBinding bufs[1] = {{uboUnmix, 0}};
+            TextureBinding texs[3] = {{scan_linear_tex}, {prep.lut_3d_tex}, {devTex}};
+            enc.dispatchCompute(prep.pso_unmix, {bufs, texs, {}}, effRoi.w, effRoi.h, 1, 16, 16, 1);
+        }
+        if (willDenoise) {
+            GpuTextureHandle curIn = devTex;
+            GpuTextureHandle curOut = scratchTex;
+            for (size_t i = 0; i < denoiseUbos.size(); ++i) {
+                BufferBinding bufs[1] = {{denoiseUbos[i], 0}};
+                TextureBinding texs[2] = {{curIn}, {curOut}};
+                enc.dispatchCompute(prep.pso_denoise, {bufs, texs, {}}, effRoi.w, effRoi.h, 1, 16, 16, 1);
+                std::swap(curIn, curOut);
+            }
+            finalTex  = curIn;
+            unusedTex = curOut;
+        }
+    }, &st);
+
+    device_.destroyBuffer(uboUnmix);
+    if (bufMonoLut.valid()) device_.destroyBuffer(bufMonoLut);
+    for (auto ubo : denoiseUbos) device_.destroyBuffer(ubo);
+
+    if (!ok) {
+        device_.destroyTexture(devTex);
+        if (scratchTex.valid()) device_.destroyTexture(scratchTex);
+        return res;
+    }
+    if (unusedTex.valid()) device_.destroyTexture(unusedTex);
 
     res.ok = true;
     res.gpu_ms = st.gpu_ms;
-    res.developed.density_tex           = {devTex.id};
-    res.developed.encoding              = isMono ? DensityEncoding{DensityFormat::Float32, -0.34f, 5.10f, 0} : DensityEncoding{};
-    res.developed.material              = std::move(mat);
+    res.developed.density_tex           = {finalTex.id};
+    res.developed.encoding              = prep.is_mono ? DensityEncoding{DensityFormat::Float32, -0.34f, 5.10f, 0} : DensityEncoding{};
+    res.developed.material              = std::move(prep.material);
     res.developed.domain.full_width_px  = sd.width;
     res.developed.domain.full_height_px = sd.height;
     res.developed.domain.roi_x          = effRoi.x;

@@ -88,7 +88,11 @@ void main() {
   test('a folder lists its photos in place, and one is renamed', () async {
     final dir = Directory.systemTemp.createTempSync('library-test');
     addTearDown(() => dir.deleteSync(recursive: true));
-    for (final name in ['a.png', 'b.ARW', 'notes.txt', '.hidden.png', 'sub/c.jpg', '.cache/d.jpg']) {
+    for (final name in [
+      'a.png', 'b.ARW', 'notes.txt', '.hidden.png', 'sub/c.jpg', '.cache/d.jpg',
+      // The frames a merged pixel shift picture was made from are not pictures of the roll.
+      'Pixel Shift Frames/a-1.NEF', 'sub/Pixel Shift Frames/c-1.NEF',
+    ]) {
       File('${dir.path}/$name')
         ..createSync(recursive: true)
         ..writeAsStringSync('x');

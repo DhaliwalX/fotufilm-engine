@@ -14,17 +14,24 @@ extension ApproximateNegativeScan {
     public static func frameLight(preview: ImageBuffer) -> SIMD3<Float>? {
         guard preview.width >= 2, preview.height >= 2 else { return nil }
         let mx = preview.width / 10, my = preview.height / 10
-        var sum = SIMD3<Double>.zero
+        let p0 = preview.planes[0], p1 = preview.planes[1], p2 = preview.planes[2]
+        var sum0 = 0.0, sum1 = 0.0, sum2 = 0.0
         var count = 0
-        for y in my..<(preview.height - my) { for x in mx..<(preview.width - mx) {
-            let i = y * preview.width + x
-            let pixel = SIMD3((0..<3).map { preview.planes[$0][i] })
-            guard (0..<3).allSatisfy({ pixel[$0].isFinite }) else { continue }
-            sum += SIMD3<Double>(pixel.replacing(with: 0, where: pixel .< 0))
-            count += 1
-        } }
+        for y in my..<(preview.height - my) {
+            let row = y * preview.width
+            for x in mx..<(preview.width - mx) {
+                let i = row + x
+                let r = p0[i], g = p1[i], b = p2[i]
+                guard r.isFinite && g.isFinite && b.isFinite else { continue }
+                sum0 += Double(r > 0 ? r : 0)
+                sum1 += Double(g > 0 ? g : 0)
+                sum2 += Double(b > 0 ? b : 0)
+                count += 1
+            }
+        }
         guard count >= 16 else { return nil }
-        return SIMD3<Float>(sum / Double(count))
+        let inv = 1.0 / Double(count)
+        return SIMD3<Float>(Float(sum0 * inv), Float(sum1 * inv), Float(sum2 * inv))
     }
 
     /// The stray light of a whole scan that shows its holder, linear scan RGB: what its
@@ -52,28 +59,53 @@ extension ApproximateNegativeScan {
     public static func withoutHolder(_ preview: ImageBuffer, border: SIMD3<Float>,
                                      limit: Float) -> ImageBuffer {
         let width = preview.width, height = preview.height
-        var holder = [Bool](repeating: false, count: preview.pixelCount)
-        for i in 0..<preview.pixelCount {
-            let pixel = SIMD3((0..<3).map { preview.planes[$0][i] })
-            holder[i] = !((0..<3).allSatisfy({ pixel[$0].isFinite && pixel[$0] > 0 })
-                && (0..<3).reduce(Float(0), { $0 - log10(pixel[$1] / border[$1]) }) / 3 <= limit)
+        let n = preview.pixelCount
+        let p0 = preview.planes[0], p1 = preview.planes[1], p2 = preview.planes[2]
+        let prodThreshold = Double(border.x) * Double(border.y) * Double(border.z)
+            * pow(10.0, -3.0 * Double(limit))
+        var holder = [UInt8](repeating: 0, count: n)
+        for i in 0..<n {
+            let r = p0[i], g = p1[i], b = p2[i]
+            let isFilm = r.isFinite && r > 0 && g.isFinite && g > 0 && b.isFinite && b > 0
+                && (Double(r) * Double(g) * Double(b)) >= prodThreshold
+            if !isFilm { holder[i] = 1 }
         }
         // The holder's edge is blurred into the film beside it: those pixels read denser than
         // any film and off its colour, so the holder is grown over them, by a hundredth of the
-        // frame's long edge.
+        // frame's long edge. O(W*H) sliding-window separable dilation.
         let reach = max(2, max(width, height) / holderEdge)
-        var across = holder
-        for y in 0..<height { for x in 0..<width where !holder[y * width + x] {
-            let from = max(0, x - reach), to = min(width - 1, x + reach)
-            across[y * width + x] = (from...to).contains { holder[y * width + $0] }
-        } }
-        var film = preview
-        for y in 0..<height { for x in 0..<width {
-            let from = max(0, y - reach), to = min(height - 1, y + reach)
-            if (from...to).contains(where: { across[$0 * width + x] }) {
-                for c in 0..<3 { film.planes[c][y * width + x] = .nan }
+        var across = [UInt8](repeating: 0, count: n)
+        for y in 0..<height {
+            let row = y * width
+            var cnt = 0
+            let initTo = min(width - 1, reach)
+            for x in 0...initTo { cnt += Int(holder[row + x]) }
+            for x in 0..<width {
+                if cnt > 0 { across[row + x] = 1 }
+                let leave = x - reach
+                if leave >= 0 { cnt -= Int(holder[row + leave]) }
+                let enter = x + reach + 1
+                if enter < width { cnt += Int(holder[row + enter]) }
             }
-        } }
+        }
+        var film = preview
+        for x in 0..<width {
+            var cnt = 0
+            let initTo = min(height - 1, reach)
+            for y in 0...initTo { cnt += Int(across[y * width + x]) }
+            for y in 0..<height {
+                if cnt > 0 {
+                    let idx = y * width + x
+                    film.planes[0][idx] = .nan
+                    film.planes[1][idx] = .nan
+                    film.planes[2][idx] = .nan
+                }
+                let leave = y - reach
+                if leave >= 0 { cnt -= Int(across[leave * width + x]) }
+                let enter = y + reach + 1
+                if enter < height { cnt += Int(across[enter * width + x]) }
+            }
+        }
         return film
     }
 
@@ -89,64 +121,98 @@ extension ApproximateNegativeScan {
         -> (light: SIMD3<Float>, stray: SIMD3<Float>, limit: Float)? {
         let width = preview.width, height = preview.height
         guard width >= 16, height >= 16,
-              (0..<3).allSatisfy({ border[$0].isFinite && border[$0] > 0 }) else { return nil }
+              border.x.isFinite && border.x > 0 && border.y.isFinite && border.y > 0
+                  && border.z.isFinite && border.z > 0 else { return nil }
+        let p0 = preview.planes[0], p1 = preview.planes[1], p2 = preview.planes[2]
+        let invB0 = 1 / border.x, invB1 = 1 / border.y, invB2 = 1 / border.z
         // Each pixel that is a number, with the light it passes as shares of the clear film's.
-        var pixels: [(index: Int, light: Float)] = []
+        var pixels: [(index: Int, key: Double)] = []
         pixels.reserveCapacity(preview.pixelCount)
-        func sample(_ i: Int) -> SIMD3<Float>? {
-            let pixel = SIMD3((0..<3).map { preview.planes[$0][i] })
-            guard (0..<3).allSatisfy({ pixel[$0].isFinite }) else { return nil }
-            return pixel.replacing(with: 0, where: pixel .< 0)
-        }
         for i in 0..<preview.pixelCount {
-            guard let pixel = sample(i) else { continue }
-            pixels.append((i, (pixel / border).sum()))
+            let r = p0[i], g = p1[i], b = p2[i]
+            guard r.isFinite && g.isFinite && b.isFinite else { continue }
+            let cr = r > 0 ? r : 0, cg = g > 0 ? g : 0, cb = b > 0 ? b : 0
+            pixels.append((i, Double(cr * invB0 + cg * invB1 + cb * invB2)))
         }
         guard pixels.count >= 320 else { return nil }
         let mx = width / 5, my = height / 5
-        func central(_ i: Int) -> Bool {
-            let x = i % width, y = i / width
-            return x >= mx && x < width - mx && y >= my && y < height - my
-        }
         let count = max(16, pixels.count / 20)
-        pixels.sort { $0.light < $1.light || ($0.light == $1.light && $0.index < $1.index) }
-        let dark = pixels.prefix(count)
+        partitionTopK(&pixels, k: count, descending: false)
+        // Sort only the darkest 5% slice (`count` items) to read low/high quantiles cleanly.
+        var dark = Array(pixels[0..<count])
+        dark.sort { $0.key < $1.key || ($0.key == $1.key && $0.index < $1.index) }
         // Around the edge, and even.
-        let outside = dark.reduce(0) { $0 + (central($1.index) ? 0 : 1) }
+        var outside = 0
+        for item in dark {
+            let x = item.index % width, y = item.index / width
+            if !(x >= mx && x < width - mx && y >= my && y < height - my) { outside += 1 }
+        }
         guard outside * 5 >= count * 4 else { return nil }
-        let low = dark[dark.startIndex + (count - 1) / 10].light
-        let high = dark[dark.startIndex + (count - 1) * 9 / 10].light
+        let low = Float(dark[(count - 1) / 10].key)
+        let high = Float(dark[(count - 1) * 9 / 10].key)
         guard low > 0, high <= 2 * low else { return nil }
         // Darker than any film in the middle.
-        var middle = [[Float]](repeating: [], count: 3)
-        for i in 0..<preview.pixelCount where central(i) {
-            guard let pixel = sample(i) else { continue }
-            for c in 0..<3 { middle[c].append(pixel[c]) }
+        let midCap = max(0, (height - 2 * my) * (width - 2 * mx))
+        var mid0: [Float] = [], mid1: [Float] = [], mid2: [Float] = []
+        mid0.reserveCapacity(midCap); mid1.reserveCapacity(midCap); mid2.reserveCapacity(midCap)
+        var sum0 = 0.0, sum1 = 0.0, sum2 = 0.0
+        for y in my..<(height - my) {
+            let row = y * width
+            for x in mx..<(width - mx) {
+                let i = row + x
+                let r = p0[i], g = p1[i], b = p2[i]
+                guard r.isFinite && g.isFinite && b.isFinite else { continue }
+                let cr = r > 0 ? r : 0, cg = g > 0 ? g : 0, cb = b > 0 ? b : 0
+                mid0.append(cr); mid1.append(cg); mid2.append(cb)
+                sum0 += Double(cr); sum1 += Double(cg); sum2 += Double(cb)
+            }
         }
-        guard middle[0].count >= 16 else { return nil }
+        guard mid0.count >= 16 else { return nil }
         var light = SIMD3<Float>.zero, stray = SIMD3<Float>.zero, densest = SIMD3<Float>.zero
+        var darkVals = [Float](repeating: 0, count: count)
+        let darkQ = (count - 1) / 4
+        let midQ = (mid0.count - 1) / 1000
+        let midSums = [sum0, sum1, sum2]
+        let midCountF = Float(mid0.count)
         for c in 0..<3 {
-            let values = dark.map { preview.planes[c][$0.index] }.map { max($0, 0) }.sorted()
-            let holder = values[(count - 1) / 4]
-            let film = middle[c].sorted()
-            densest[c] = film[(film.count - 1) / 1000]
-            guard holder * 2 <= densest[c] else { return nil }
-            let mean = film.reduce(Float(0), +) / Float(film.count)
+            let plane = preview.planes[c]
+            for j in 0..<count {
+                let v = plane[dark[j].index]
+                darkVals[j] = v > 0 ? v : 0
+            }
+            let holder = selectNth(&darkVals, darkQ)
+            let dVal: Float
+            switch c {
+            case 0: dVal = selectNth(&mid0, midQ)
+            case 1: dVal = selectNth(&mid1, midQ)
+            default: dVal = selectNth(&mid2, midQ)
+            }
+            densest[c] = dVal
+            guard holder * 2 <= dVal else { return nil }
+            let mean = Float(midSums[c]) / midCountF
             light[c] = holder
             stray[c] = min(holder, flareShares.upperBound * mean)
         }
         guard light.min() > 0, densest.min() > 0 else { return nil }
         // The fewest pixels between the middle's densest film and the holder.
-        let density = { (v: SIMD3<Float>) -> Float in
-            (0..<3).reduce(Float(0)) { $0 - log10(v[$1] / border[$1]) } / 3
-        }
-        let from = density(densest), to = density(light)
+        let borderProd = Double(border.x) * Double(border.y) * Double(border.z)
+        let invBorderProd = 1.0 / borderProd
+        let from = Float(-log10(Double(densest.x) * Double(densest.y) * Double(densest.z) * invBorderProd) / 3.0)
+        let to = Float(-log10(Double(light.x) * Double(light.y) * Double(light.z) * invBorderProd) / 3.0)
         let bins = Int((to - from) / holderBin)
         guard bins >= 2 else { return (light, stray, (from + to) / 2) }
+        // Only pixels whose density falls in [from, to) affect the histogram (~1% of pixels).
+        let maxProd = borderProd * pow(10.0, -3.0 * Double(from))
+        let minProd = borderProd * pow(10.0, -3.0 * Double(to))
         var counts = [Float](repeating: 0, count: bins)
+        let invBin = 1.0 / Double(holderBin)
         for i in 0..<preview.pixelCount {
-            guard let pixel = sample(i), pixel.min() > 0 else { continue }
-            let bin = Int(((density(pixel) - from) / holderBin).rounded(.down))
+            let r = p0[i], g = p1[i], b = p2[i]
+            guard r.isFinite && r > 0 && g.isFinite && g > 0 && b.isFinite && b > 0 else { continue }
+            let prod = Double(r) * Double(g) * Double(b)
+            if prod > maxProd || prod < minProd { continue }
+            let d = -log10(prod * invBorderProd) / 3.0
+            let bin = Int(((d - Double(from)) * invBin).rounded(.down))
             if bin >= 0, bin < bins { counts[bin] += 1 }
         }
         let smoothed = counts.indices.map { i in

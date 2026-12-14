@@ -34,7 +34,10 @@ class EditorViewer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final doc = editor.active;
+    // A scan session looking at a frame shows it on a canvas of its own, which the view's size
+    // and the picture's layers are then for: this one rests.
+    final looking = editor.scan.looking;
+    final doc = looking ? null : editor.active;
     return ColoredBox(
       color: Palette.of(context).canvas,
       // A movie's keys while the viewer has the keyboard (video_controls.dart).
@@ -44,13 +47,17 @@ class EditorViewer extends StatelessWidget {
             final dpr = MediaQuery.devicePixelRatioOf(context);
             final size = constraints.biggest;
             // The view's size feeds what gets developed; layout may not notify, so after it.
-            WidgetsBinding.instance.addPostFrameCallback((_) => editor.updateViewer(size, dpr));
+            if (!looking) {
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!editor.scan.looking) editor.updateViewer(size, dpr);
+              });
+            }
             return Stack(children: [
               Positioned.fill(
                 child: doc != null
                     ? PhotoCanvas(editor: editor, doc: doc)
                     // A phone's gallery is what there is with nothing open.
-                    : editor.gallery.available && editor.startupError == null
+                    : looking || (editor.gallery.available && editor.startupError == null)
                         ? const SizedBox.shrink()
                         : EmptyCanvas(
                             onOpen: onOpen, ready: editor.ready, error: editor.startupError),

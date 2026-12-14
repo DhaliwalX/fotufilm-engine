@@ -24,7 +24,7 @@ each other.
 | `lib/app/` | The window: workspace layout, commands (one list for the macOS menu bar, its native menu, and Ctrl shortcuts elsewhere), keyboard dispatch, the host window's services |
 | `lib/model/editor.dart` | The open photographs and their histories, the panels, the view, and the features it attaches |
 | `lib/model/renderer.dart` | What the engine develops and when: the shown picture, the magnified detail, and background thumbnails for rows on screen |
-| `lib/model/<feature>.dart` | One file per feature: crop, selective, pipeline, negatives, lens, print frame, band sets, edit history, presets, kept edits, Auto Adjust, film suggestions, export, photos another app sends and takes back (`round_trip.dart`), another app's panel on a photograph (`panel_session.dart`), video, the photo library and strip, the phone's gallery, settings, film packs, plug-ins, updates, panel layout, the previous desktop app's profile brought over once (`cef_profile/`) |
+| `lib/model/<feature>.dart` | One file per feature: crop, selective, pipeline, negatives, lens, print frame, band sets, edit history, presets, kept edits, Auto Adjust, film suggestions, export, photos another app sends and takes back (`round_trip.dart`), another app's panel on a photograph (`panel_session.dart`), video, the photo library and strip, a camera tethered for scanning film (`scan_session.dart`), the phone's gallery, settings, film packs, plug-ins, updates, panel layout, the previous desktop app's profile brought over once (`cef_profile/`) |
 | `lib/engine/` | The engine connection (`engine.dart`): native (`dart:ffi` isolate) and browser (JS bridge); the native presenter channel |
 | `lib/ui/theme/` | Colours, every size and space (`metrics.dart`), type |
 | `lib/ui/kit/` | Spectrum-style controls: buttons, fields, sliders, menus, popovers |
@@ -84,11 +84,18 @@ Firefox run it too, and a browser without what it needs still gets the JavaScrip
 
 With `FOTUFILM_DRIVER_DIR=<dir>` set, the app reads commands from `<dir>/commands`, one JSON object
 a line, and answers in `<dir>/log`. The commands drive every feature (opening, films, panels, the
-canvas tools, negatives, editing, export, the library, the gallery, video, menus and keys), take
+canvas tools, negatives, editing, export, the library, a scan session, the gallery, video, menus
+and keys), take
 snapshots, and time opening, films and slider drags; see `lib/debug/driver.dart` and the files
 beside it. `FOTUFILM_EXPORT_DIR` saves exports there without asking. `FOTUFILM_PHONE=1` gives any
 window the phone's layout, and `FOTUFILM_GALLERY_DIR` names a folder for its gallery, so both can
 be checked on a desk.
+`FOTUFILM_TETHER_SIMULATOR=1` adds a simulated camera to a scan session's cameras, with a live
+view that sharpens and blurs as its focus is driven and a picture to capture, so the session can
+be checked without one.
+`FOTUFILM_TETHER_ADDRESS=host[:port]` names the one place a camera on the network is looked for,
+instead of the cameras that announce themselves; the engine's tether tests have a camera that
+answers on a port of this computer (`NetworkNikon`).
 
 ## Building on Linux
 

@@ -31,7 +31,7 @@ struct ScanUnmixColorParams {
     float4 max_sample_rgb;     // xyz = upper usable sample bound (net of flare), w = opaque_density (4.0)
     uint   roi_x;              // Source ROI origin X in gScanLinearIn
     uint   roi_y;              // Source ROI origin Y in gScanLinearIn
-    uint   pad0;
+    uint   input_transfer;     // 0 = linear Rec.2020 (RGBA32F), 1 = sRGB-encoded (RGBA8Unorm -> linear Rec.2020)
     uint   pad1;
     float4 balance_lut[65];    // xyz = per-record curve-based exposure balance delta over [0, balance_max_d]
 };
@@ -63,6 +63,9 @@ void scanUnmixColorU16(uint3 tid : SV_DispatchThreadID)
     if (gParams.use_lut_unmix == 2u) {
         gDevelopedOut.Store(tid.xy, packDensityUint16(float4(raw * gParams.dye_peaks_scale.xyz, 0.0f)));
         return;
+    }
+    if (gParams.input_transfer == 1u) {
+        raw = srgbToLinearRec2020(raw);
     }
 
     // 1. FlatField + 2. StrayLightSubtract
