@@ -1566,9 +1566,10 @@ class _ShownBar extends StatelessWidget {
       ),
     ];
 
-    final List<Widget> actions;
+    // On each side of the turns and flips, which both bars have and which stay where they are.
+    final List<Widget> before, after;
     if (cropping) {
-      actions = [
+      before = [
         Padding(
           padding: const EdgeInsets.only(left: 4, right: 8),
           child: Text('Crop', style: muted),
@@ -1594,9 +1595,8 @@ class _ShownBar extends StatelessWidget {
             ),
           ),
         ),
-        rule(),
-        ...moves,
-        rule(),
+      ];
+      after = [
         QuietButton(
           key: shownCropResetKey,
           icon: 'reset',
@@ -1616,7 +1616,7 @@ class _ShownBar extends StatelessWidget {
       ];
     } else {
       final media = scan.media;
-      actions = [
+      before = [
         QuietButton(
           key: shownBeforeKey,
           icon: 'chevronLeft',
@@ -1667,9 +1667,8 @@ class _ShownBar extends StatelessWidget {
           tooltip: 'Larger (+)',
           onPressed: doc != null && editor.scale < ViewState.maxZoom ? editor.zoomIn : null,
         ),
-        rule(),
-        ...moves,
-        rule(),
+      ];
+      after = [
         QuietButton(
           key: shownCropKey,
           icon: 'crop',
@@ -1730,13 +1729,12 @@ class _ShownBar extends StatelessWidget {
       ];
     }
 
-    // The crop's bar takes the place of the frame's: the new one fades in as the bar
-    // eases to its width.
-    final Widget held = KeyedSubtree(
-      key: ValueKey(cropping),
-      child: _FadeIn(
-        child: Row(mainAxisSize: MainAxisSize.min, children: actions),
-      ),
+    // The crop's bar takes the frame's place around the turns and flips: each side fades to
+    // what it now holds and eases to its width, the turns and flips moving over between them.
+    Widget side(List<Widget> children, Alignment toward) => _Morph(
+      id: cropping,
+      toward: toward,
+      child: Row(mainAxisSize: MainAxisSize.min, children: children),
     );
     return Center(
       child: PopoverSurface(
@@ -1748,13 +1746,16 @@ class _ShownBar extends StatelessWidget {
             scrollDirection: Axis.horizontal,
             child: SizedBox(
               height: _ShownFrame._bar,
-              child: MediaQuery.disableAnimationsOf(context)
-                  ? held
-                  : AnimatedSize(
-                      duration: const Duration(milliseconds: 200),
-                      curve: Curves.easeOutCubic,
-                      child: held,
-                    ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  side(before, Alignment.centerRight),
+                  rule(),
+                  ...moves,
+                  rule(),
+                  side(after, Alignment.centerLeft),
+                ],
+              ),
             ),
           ),
         ),
@@ -1763,37 +1764,100 @@ class _ShownBar extends StatelessWidget {
   }
 }
 
-/// What it holds fades in once, when it is first there.
-class _FadeIn extends StatefulWidget {
-  const _FadeIn({required this.child});
+/// What it holds gives way to what it holds next, told apart by `id`: the old fades out as the
+/// new fades in, and its width eases from the one to the other, both kept against the side
+/// they are `toward`.
+class _Morph extends StatefulWidget {
+  const _Morph({required this.id, required this.toward, required this.child});
+  final Object id;
+  final Alignment toward;
   final Widget child;
 
   @override
-  State<_FadeIn> createState() => _FadeInState();
+  State<_Morph> createState() => _MorphState();
 }
 
-class _FadeInState extends State<_FadeIn> with SingleTickerProviderStateMixin {
-  late final _in = AnimationController(vsync: this, duration: const Duration(milliseconds: 200));
+class _MorphState extends State<_Morph> with SingleTickerProviderStateMixin {
+  late final _t = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 260),
+    value: 1,
+  )..addStatusListener(_settled);
+  late final _out = CurvedAnimation(
+    parent: ReverseAnimation(_t),
+    curve: const Interval(.5, 1, curve: Curves.easeIn),
+  );
+  late final _in = CurvedAnimation(
+    parent: _t,
+    curve: const Interval(.35, 1, curve: Curves.easeOut),
+  );
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_in.value < 1 && !_in.isAnimating) {
-      MediaQuery.disableAnimationsOf(context) ? _in.value = 1 : _in.forward();
+  /// What it held, while that goes; only ever the one.
+  Widget? _old;
+  Object? _oldId;
+
+  void _settled(AnimationStatus status) {
+    if (status == AnimationStatus.completed && mounted && _old != null) {
+      setState(() => _old = null);
     }
   }
 
   @override
+  void didUpdateWidget(_Morph old) {
+    super.didUpdateWidget(old);
+    if (old.id == widget.id) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _old = null;
+      _t.value = 1;
+      return;
+    }
+    _old = old.child;
+    _oldId = old.id;
+    _t.forward(from: 0);
+  }
+
+  @override
   void dispose() {
+    _out.dispose();
     _in.dispose();
+    _t.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => FadeTransition(
-    opacity: CurvedAnimation(parent: _in, curve: Curves.easeOut),
-    child: widget.child,
-  );
+  Widget build(BuildContext context) {
+    final old = _old;
+    final held = Stack(
+      clipBehavior: Clip.none,
+      alignment: widget.toward,
+      children: [
+        if (old != null)
+          // Out of the layout, at its own width, and no longer pressed.
+          Positioned.fill(
+            key: ValueKey(_oldId),
+            child: IgnorePointer(
+              child: FadeTransition(
+                opacity: _out,
+                child: OverflowBox(
+                  minWidth: 0,
+                  maxWidth: double.infinity,
+                  alignment: widget.toward,
+                  child: old,
+                ),
+              ),
+            ),
+          ),
+        FadeTransition(key: ValueKey(widget.id), opacity: _in, child: widget.child),
+      ],
+    );
+    if (MediaQuery.disableAnimationsOf(context)) return held;
+    return AnimatedSize(
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeInOutCubic,
+      alignment: widget.toward,
+      child: held,
+    );
+  }
 }
 
 /// The strip of captured frames and the edge that resizes it, for tests.

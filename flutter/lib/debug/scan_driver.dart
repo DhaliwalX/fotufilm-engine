@@ -31,15 +31,22 @@
 //   {"scanCrop": true}                 opens the crop on the frame shown, false closes it, and
 //                                      a shape ("1:1") opens it with that shape
 //   {"scanMedium": "screen"}           prints the frame shown on a medium (null: its film's own)
+//   {"scanWatch": "crop"}              toggles the crop on the frame shown ("show" shows the
+//                                      first frame, "live" the live view) and logs, for each
+//                                      picture the window draws in the next second, when it
+//                                      came and how wide and how opaque the frame's bar was
 //   {"scanEdit": 0}                    opens a captured frame in the editor; the session waits
 //   {"scanBack": true}                 comes back to the session from the editor
 //   {"scanStrip": 220}                 makes the strip of captured frames this tall (null resets)
 import 'dart:async';
-import 'dart:ui' show Offset;
+
+import 'package:flutter/scheduler.dart';
+import 'package:flutter/widgets.dart';
 
 import '../model/crop.dart' show FrameMove;
 import '../model/editor.dart';
 import '../model/scan_session.dart';
+import '../ui/workspace/scan/scan_session_view.dart' show shownBarKey;
 
 Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function(String) log) async {
   final scan = editor.scan;
@@ -215,6 +222,37 @@ Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function
     scan.setMedium(c['scanMedium'] as String?);
     await Future<void>.delayed(const Duration(milliseconds: 600));
     await developed();
+  }
+  if (c['scanWatch'] case final String what) {
+    final clock = Stopwatch()..start();
+    final seen = <String>[];
+    var watching = true;
+    void note(Duration _) {
+      if (!watching) return;
+      final context = shownBarKey.currentContext;
+      final box = context?.findRenderObject() as RenderBox?;
+      final shows = context?.findAncestorWidgetOfExactType<FadeTransition>()?.opacity.value;
+      seen.add(box == null || !box.hasSize
+          ? '${clock.elapsedMilliseconds}:-'
+          : '${clock.elapsedMilliseconds}:${box.size.width.round()}'
+              '@${shows?.toStringAsFixed(2)}');
+      SchedulerBinding.instance.addPostFrameCallback(note);
+      SchedulerBinding.instance.scheduleFrame();
+    }
+
+    SchedulerBinding.instance.addPostFrameCallback(note);
+    switch (what) {
+      case 'crop':
+        scan.toggleCrop();
+      case 'show':
+        if (scan.captures.isNotEmpty) scan.show(scan.captures.first);
+      default:
+        scan.show(null);
+    }
+    SchedulerBinding.instance.scheduleFrame();
+    await Future<void>.delayed(const Duration(milliseconds: 1000));
+    watching = false;
+    log('scan watch $what ${seen.join(' ')}');
   }
   if (c['scanEdit'] case final int at when at >= 0 && at < scan.captures.length) {
     await scan.edit(scan.captures[at]);

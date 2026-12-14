@@ -2430,11 +2430,30 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
       final easing = tester.getSize(find.byKey(shownBarKey)).width;
+      // What the frame's bar held fades out as the crop's fades in, around the turns and flips
+      // both have.
+      expect(find.byKey(shownBeforeKey), findsOneWidget);
+      expect(find.byKey(shownCropDoneKey), findsOneWidget);
+      expect(find.byKey(shownMoveKeys[FrameMove.left]!), findsOneWidget);
+      await tester.tap(find.byKey(shownEditKey), warnIfMissed: false);
+      expect(scan.editing, isFalse, reason: 'what is going is not pressed');
       await wait();
       expect((editor.crop.showing, editor.zoomed), (true, false));
       final cropBar = tester.getSize(find.byKey(shownBarKey)).width;
       expect(cropBar, lessThan(whole));
       expect(easing, allOf(lessThan(whole), greaterThan(cropBar)));
+      // Out and back in before the bar has finished changing: it follows without a stumble.
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(editor.crop.showing, isFalse);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(tester.takeException(), isNull);
+      await wait();
+      expect(editor.crop.showing, isTrue);
+      expect(tester.getSize(find.byKey(shownBarKey)).width, cropBar);
       expect(find.byKey(shownCropDoneKey), findsOneWidget);
       expect(find.byKey(shownBeforeKey), findsNothing);
       expect(find.byKey(shownEditKey), findsNothing);
