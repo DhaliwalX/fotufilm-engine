@@ -8,6 +8,7 @@
 // Back to Scanning comes back here.
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui show Image;
 
 import 'package:flutter/gestures.dart' show kPrimaryButton, kSecondaryButton;
 import 'package:flutter/services.dart';
@@ -41,6 +42,9 @@ class _ScanSessionViewState extends State<ScanSessionView> {
   ScanSession get scan => widget.editor.scan;
   final _keys = FocusNode(debugLabel: 'scan session');
   bool _wasOpen = false;
+
+  /// The strip is the same one whether it is eased to its height or put there.
+  final _strip = GlobalKey(debugLabel: 'scan strip');
 
   @override
   void initState() {
@@ -166,6 +170,9 @@ class _ScanSessionViewState extends State<ScanSessionView> {
     // Left for the editor, the session waits out of sight.
     if (!scan.open || scan.editing) return const SizedBox.shrink();
     final palette = Palette.of(context);
+    final Widget strip = scan.captures.isNotEmpty
+        ? _FrameStrip(key: _strip, scan: scan)
+        : const SizedBox(width: double.infinity);
     return Focus(
       focusNode: _keys,
       onKeyEvent: _key,
@@ -189,7 +196,17 @@ class _ScanSessionViewState extends State<ScanSessionView> {
                   ],
                 ),
               ),
-              if (scan.captures.isNotEmpty) _FrameStrip(scan: scan),
+              // The strip comes up from the bottom with the first frame, and eases to another
+              // height; a drag of its edge moves it with the pointer.
+              if (scan.stripHeightDragged != null || MediaQuery.disableAnimationsOf(context))
+                strip
+              else
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 240),
+                  curve: Curves.easeOutCubic,
+                  alignment: Alignment.topCenter,
+                  child: strip,
+                ),
             ],
           ),
         ),
@@ -197,6 +214,11 @@ class _ScanSessionViewState extends State<ScanSessionView> {
     );
   }
 }
+
+/// How long a change in the session takes to show, in milliseconds; none where the system
+/// asks for less motion.
+Duration _motion(BuildContext context, int milliseconds) =>
+    MediaQuery.disableAnimationsOf(context) ? Duration.zero : Duration(milliseconds: milliseconds);
 
 /// The folder the rolls are scanned into, the camera, and Done.
 class _Header extends StatelessWidget {
@@ -353,15 +375,20 @@ class _LiveView extends StatelessWidget {
 /// frame showing brings the live view back. The strip's top edge drags to make the frames larger
 /// or smaller; a double click puts it back.
 class _FrameStrip extends StatefulWidget {
-  const _FrameStrip({required this.scan});
+  const _FrameStrip({super.key, required this.scan});
   final ScanSession scan;
 
   @override
   State<_FrameStrip> createState() => _FrameStripState();
 }
 
-class _FrameStripState extends State<_FrameStrip> {
+class _FrameStripState extends State<_FrameStrip> with SingleTickerProviderStateMixin {
   final _scroll = ScrollController();
+
+  /// The strip going to its end as a frame comes in there, from where it was.
+  late final _toEnd = AnimationController(vsync: this, duration: const Duration(milliseconds: 300))
+    ..addListener(_followEnd);
+  double _from = 0;
   late final _hover = _PreviewHover(widget.scan);
   int _shown = 0;
   bool _overEdge = false;
@@ -378,24 +405,52 @@ class _FrameStripState extends State<_FrameStrip> {
 
   @override
   void dispose() {
+    _toEnd.dispose();
     _hover.dispose();
     _scroll.dispose();
     super.dispose();
   }
 
+  /// The end moves out as the frame opens, so each step goes to where the end now is.
+  void _followEnd() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      final end = _scroll.position.maxScrollExtent;
+      final along = Curves.easeOutCubic.transform(_toEnd.value);
+      _scroll.jumpTo(_from + (end - _from) * along);
+    });
+  }
+
+  /// The frames the strip has shown, and those that came since it first showed, which come in
+  /// with a move; the ones the folder already had are there at once.
+  final _seen = <ScanCapture>{};
+  final _entering = <ScanCapture>{};
+  bool _first = true;
+
+  void _note() {
+    final now = scan.captures.toSet();
+    _seen.removeWhere((capture) => !now.contains(capture));
+    _entering.removeWhere((capture) => !now.contains(capture));
+    final came = [
+      for (final capture in scan.captures)
+        if (_seen.add(capture)) capture,
+    ];
+    // One frame comes from the camera; many at once are another folder's, there as they are.
+    if (!_first && came.length == 1) _entering.add(came.single);
+    _first = false;
+  }
+
   /// A frame that has just come is brought into view.
   void _follow() {
+    _note();
     if (scan.captures.length == _shown) return;
     final came = scan.captures.length > _shown;
     _shown = scan.captures.length;
     if (!came) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients) return;
-      _scroll.animateTo(
-        _scroll.position.maxScrollExtent,
-        duration: const Duration(milliseconds: 180),
-        curve: Curves.easeOut,
-      );
+      _from = _scroll.position.pixels;
+      _toEnd.forward(from: 0);
     });
   }
 
@@ -435,24 +490,56 @@ class _FrameStripState extends State<_FrameStrip> {
                             padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
                             itemCount: scan.captures.length,
                             separatorBuilder: (_, _) => const SizedBox(width: 10),
-                            itemBuilder: (context, index) => _StripFrame(
-                              scan: scan,
-                              hover: _hover,
-                              capture: scan.captures[index],
-                              height: pictureHeight,
-                              named: named,
-                            ),
+                            itemBuilder: (context, index) {
+                              final capture = scan.captures[index];
+                              return _StripFrame(
+                                scan: scan,
+                                hover: _hover,
+                                capture: capture,
+                                height: pictureHeight,
+                                named: named,
+                                // Once: a frame scrolled away and back is there at once.
+                                enters: _entering.remove(capture),
+                              );
+                            },
                           ),
                         ),
                         // While a frame has the live view's place, the camera goes on at the
-                        // strip's end, after the last frame and always in view.
-                        if (scan.shown != null) ...[
-                          Container(width: 1, color: palette.border),
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(10, 10, 12, 8),
-                            child: _LiveTile(scan: scan, height: pictureHeight, named: named),
+                        // strip's end, after the last frame and always in view. It opens out
+                        // from the end and closes back into it.
+                        AnimatedSwitcher(
+                          duration: _motion(context, 220),
+                          switchInCurve: Curves.easeOutCubic,
+                          switchOutCurve: Curves.easeInCubic,
+                          layoutBuilder: (current, previous) => Stack(
+                            alignment: Alignment.centerRight,
+                            children: [...previous, ?current],
                           ),
-                        ],
+                          transitionBuilder: (child, animation) => SizeTransition(
+                            axis: Axis.horizontal,
+                            alignment: Alignment.centerLeft,
+                            sizeFactor: animation,
+                            child: FadeTransition(opacity: animation, child: child),
+                          ),
+                          child: scan.shown == null
+                              ? const SizedBox.shrink(key: ValueKey('no live tile'))
+                              : Row(
+                                  key: const ValueKey('live tile'),
+                                  mainAxisSize: MainAxisSize.min,
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    Container(width: 1, color: palette.border),
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(10, 10, 12, 8),
+                                      child: _LiveTile(
+                                        scan: scan,
+                                        height: pictureHeight,
+                                        named: named,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                        ),
                       ],
                     ),
                   ),
@@ -624,18 +711,68 @@ class _PreviewHover {
 
 /// A captured frame's positive as it shows: with the turn or flip its next develop brings
 /// already made on the picture it has.
-class _Positive extends StatelessWidget {
-  const _Positive(this.capture, {this.fit = BoxFit.cover});
+class _Positive extends StatefulWidget {
+  const _Positive(this.capture, {super.key, this.fit = BoxFit.cover});
   final ScanCapture capture;
   final BoxFit fit;
+
+  /// What tells one picture of a frame from the next: the positive, and how it is turned.
+  static Key keyOf(ScanCapture capture) =>
+      ValueKey((identityHashCode(capture.positive), capture.turns, capture.mirrored));
+
+  @override
+  State<_Positive> createState() => _PositiveState();
+}
+
+/// The positive as it was when this was built, held by a handle of its own: the session lets
+/// its picture go as soon as the frame has another, and this one fades out after that.
+class _PositiveState extends State<_Positive> {
+  ui.Image? _image;
+  ui.Image? _from;
+  late int _turns;
+  late bool _mirrored;
+
+  @override
+  void initState() {
+    super.initState();
+    _take();
+  }
+
+  void _take() {
+    final capture = widget.capture;
+    _image?.dispose();
+    _from = capture.positive;
+    _image = capture.positive?.clone();
+    _turns = capture.turns;
+    _mirrored = capture.mirrored;
+  }
+
+  @override
+  void didUpdateWidget(_Positive old) {
+    super.didUpdateWidget(old);
+    // Under a key of its picture this stays as it is; without one it follows the frame.
+    if (widget.key != null) return;
+    final capture = widget.capture;
+    if (!identical(capture.positive, _from) ||
+        capture.turns != _turns ||
+        capture.mirrored != _mirrored) {
+      _take();
+    }
+  }
+
+  @override
+  void dispose() {
+    _image?.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) => RotatedBox(
     // The frame's turns are to the left; the box turns to the right.
-    quarterTurns: (4 - capture.turns) % 4,
+    quarterTurns: (4 - _turns) % 4,
     child: Transform.flip(
-      flipX: capture.mirrored,
-      child: RawImage(image: capture.positive, fit: fit, filterQuality: FilterQuality.medium),
+      flipX: _mirrored,
+      child: RawImage(image: _image, fit: widget.fit, filterQuality: FilterQuality.medium),
     ),
   );
 }
@@ -649,10 +786,14 @@ class _StripFrame extends StatefulWidget {
     required this.capture,
     required this.height,
     required this.named,
+    this.enters = false,
   });
   final ScanSession scan;
   final _PreviewHover hover;
   final ScanCapture capture;
+
+  /// Whether the frame has just come: it opens out of the strip's end and fades in.
+  final bool enters;
 
   /// The picture's height; its width follows from its shape.
   final double height;
@@ -665,14 +806,35 @@ class _StripFrame extends StatefulWidget {
   State<_StripFrame> createState() => _StripFrameState();
 }
 
-class _StripFrameState extends State<_StripFrame> {
+class _StripFrameState extends State<_StripFrame> with SingleTickerProviderStateMixin {
   final _portal = OverlayPortalController();
   bool _over = false;
+
+  /// The frame coming into the strip: 0 not there yet, 1 in its place.
+  late final _enter = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 260),
+    value: widget.enters ? 0 : 1,
+  );
 
   @override
   void initState() {
     super.initState();
     _need();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_enter.value < 1 && !_enter.isAnimating) {
+      MediaQuery.disableAnimationsOf(context) ? _enter.value = 1 : _enter.forward();
+    }
+  }
+
+  @override
+  void dispose() {
+    _enter.dispose();
+    super.dispose();
   }
 
   @override
@@ -752,40 +914,63 @@ class _StripFrameState extends State<_StripFrame> {
     final shape = capture.shape ?? 3 / 2;
     final lit =
         _over || identical(widget.scan.previewed, capture) || identical(widget.scan.shown, capture);
-    final picture = SizedBox(
-      width: widget.height * shape,
-      height: widget.height,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: palette.canvas,
-          border: Border.all(color: lit ? palette.accent : palette.border, width: lit ? 2 : 1),
-        ),
-        child: Padding(
-          padding: EdgeInsets.all(lit ? 2 : 1),
-          child: positive != null
-              ? Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    _Positive(capture),
-                    // Its edit changed: the picture on show is being developed again.
-                    if (capture.refreshing)
-                      Align(
-                        alignment: Alignment.topRight,
-                        child: Padding(
-                          padding: const EdgeInsets.all(4),
-                          child: Spinner(color: palette.onSelected, size: 12),
-                        ),
-                      ),
-                  ],
-                )
-              : Center(
-                  child: capture.developing
-                      ? Spinner(color: palette.muted, size: 16)
-                      : AppIcon('negatives', size: 20, color: palette.muted),
-                ),
-        ),
+    // The border takes the accent, and the picture comes and changes, with a fade.
+    final picture = AnimatedContainer(
+      duration: _motion(context, 140),
+      curve: Curves.easeOut,
+      decoration: BoxDecoration(
+        color: palette.canvas,
+        border: Border.all(color: lit ? palette.accent : palette.border, width: lit ? 2 : 1),
+      ),
+      padding: EdgeInsets.all(lit ? 2 : 1),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          AnimatedSwitcher(
+            duration: _motion(context, 240),
+            switchInCurve: Curves.easeOut,
+            switchOutCurve: Curves.easeIn,
+            layoutBuilder: (current, previous) =>
+                Stack(fit: StackFit.expand, children: [...previous, ?current]),
+            child: positive != null
+                ? _Positive(capture, key: _Positive.keyOf(capture))
+                : Center(
+                    key: ValueKey(capture.developing),
+                    child: capture.developing
+                        ? Spinner(color: palette.muted, size: 16)
+                        : AppIcon('negatives', size: 20, color: palette.muted),
+                  ),
+          ),
+          // Its edit changed: the picture on show is being developed again.
+          Align(
+            alignment: Alignment.topRight,
+            child: Padding(
+              padding: const EdgeInsets.all(4),
+              child: AnimatedOpacity(
+                duration: _motion(context, 160),
+                opacity: positive != null && capture.refreshing ? 1 : 0,
+                child: positive != null && capture.refreshing
+                    ? Spinner(color: palette.onSelected, size: 12)
+                    : const SizedBox(width: 12, height: 12),
+              ),
+            ),
+          ),
+        ],
       ),
     );
+    final curved = CurvedAnimation(parent: _enter, curve: Curves.easeOutCubic);
+    // A frame just taken opens out of the strip's end, its picture fading in.
+    return SizeTransition(
+      axis: Axis.horizontal,
+      alignment: Alignment.centerLeft,
+      sizeFactor: curved,
+      child: FadeTransition(opacity: curved, child: _frame(context, picture, shape)),
+    );
+  }
+
+  Widget _frame(BuildContext context, Widget picture, double shape) {
+    final palette = Palette.of(context);
+    final capture = widget.capture;
     return OverlayPortal(
       controller: _portal,
       overlayChildBuilder: (overlay) {
@@ -830,26 +1015,33 @@ class _StripFrameState extends State<_StripFrame> {
               // The frame showing gives the live view back.
               widget.scan.show(identical(widget.scan.shown, capture) ? null : capture);
             },
-            child: SizedBox(
-              width: widget.height * shape,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  picture,
-                  if (widget.named)
-                    SizedBox(
-                      height: _StripFrame.nameHeight,
-                      child: Align(
-                        alignment: Alignment.bottomCenter,
-                        child: Text(
-                          capture.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: editorText(context, size: TextSizes.label, color: palette.muted),
+            // A frame turned, cropped or read at last takes its new shape with an ease, and
+            // the frames after it move over as it does.
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(end: shape),
+              duration: _motion(context, 240),
+              curve: Curves.easeOutCubic,
+              builder: (context, shape, _) => SizedBox(
+                width: widget.height * shape,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(width: widget.height * shape, height: widget.height, child: picture),
+                    if (widget.named)
+                      SizedBox(
+                        height: _StripFrame.nameHeight,
+                        child: Align(
+                          alignment: Alignment.bottomCenter,
+                          child: Text(
+                            capture.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: editorText(context, size: TextSizes.label, color: palette.muted),
+                          ),
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),

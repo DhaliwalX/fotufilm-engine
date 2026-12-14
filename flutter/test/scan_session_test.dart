@@ -1721,6 +1721,7 @@ void main() {
       expect(find.textContaining('Merged from'), findsNothing);
 
       // The strip is along the bottom, the window wide, and the live view gives it room.
+      await tester.pump(const Duration(milliseconds: 300));
       final strip = tester.getRect(find.byKey(frameStripKey));
       expect((strip.left, strip.right, strip.bottom), (0, 1200, 800));
       expect(strip.height, ScanSession.stripHeightAtFirst);
@@ -1878,6 +1879,13 @@ void main() {
       final turned = tester.getRect(
           find.descendant(of: find.byKey(framePreviewKey), matching: find.byType(RawImage)));
       expect(turned.width / turned.height, closeTo(4 / 6, .02), reason: 'upright at once');
+      // In the strip the frame eases to its new shape, the next one moving over with it.
+      final wide = tester.getRect(frame(first)), next = tester.getRect(frame(second));
+      await tester.pump(const Duration(milliseconds: 80));
+      final easing = tester.getRect(frame(first));
+      expect(easing.width, allOf(lessThan(wide.width), greaterThan(wide.height * 4 / 6)));
+      expect(tester.getRect(frame(second)).left, lessThan(next.left));
+      await tester.pump(const Duration(milliseconds: 300));
       final thumbnail = tester.getRect(frame(first));
       expect(thumbnail.width, lessThan(thumbnail.height), reason: 'and in the strip');
       engine.developGate!.complete();
@@ -2002,6 +2010,113 @@ void main() {
       expect(scan.captures.map((capture) => capture.name),
           ['Roll 12 001.NEF', 'Roll 12 002.NEF', 'Roll 12 003.NEF']);
       expect(tester.widget<QuietButton>(find.byKey(retakeButtonKey)).onPressed, isNotNull);
+      expect(tester.takeException(), isNull);
+      await scan.close();
+      await tester.pump(const Duration(milliseconds: 500));
+    });
+
+    testWidgets('the strip moves: it comes up from the window\'s edge, a frame taken opens out at '
+        'its end, and the live view\'s tile opens beside the frames', (tester) async {
+      await window(tester);
+      final scan = session();
+      await tester.pumpWidget(host(ListenableBuilder(
+        listenable: scan,
+        builder: (_, _) => ScanSessionView(editor: editor),
+      )));
+      scan.begin('/rolls');
+      await tester.pump();
+      await tester.pump();
+      engine.show(4);
+      await tester.pump();
+      await tester.pump();
+      Future<void> until(Finder finder) async {
+        for (var i = 0; i < 60 && finder.evaluate().isEmpty; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(finder, findsOneWidget);
+      }
+
+      Finder frame(String name) => find.byKey(ValueKey('strip frame /rolls/$name'));
+      // What a frame, or the tile, takes of the strip while it opens out.
+      double room(Finder of) => tester
+          .getSize(find.ancestor(of: of, matching: find.byType(SizeTransition)).first)
+          .width;
+
+      // The first frame comes with the strip, which rises from under the window's edge.
+      engine.shot = ['DSC_0042.NEF'];
+      await tester.tap(find.byKey(captureButtonKey));
+      await until(find.byKey(frameStripKey));
+      Rect strip() => tester.getRect(find.byKey(frameStripKey));
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(strip().bottom, greaterThan(800), reason: 'still coming up');
+      expect(strip().top, lessThan(800));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(strip().bottom, 800);
+      final had = tester.getSize(frame('DSC_0042.NEF')).width;
+      expect(room(frame('DSC_0042.NEF')), had, reason: 'all there, risen with the strip');
+
+      // The next opens out at the end, and is all there a moment later.
+      engine.shot = ['DSC_0043.NEF'];
+      await tester.tap(find.byKey(captureButtonKey));
+      await until(frame('DSC_0043.NEF'));
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(room(frame('DSC_0043.NEF')), allOf(greaterThan(0), lessThan(had)));
+      expect(strip().bottom, 800, reason: 'the strip itself stays where it is');
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(room(frame('DSC_0043.NEF')), tester.getSize(frame('DSC_0043.NEF')).width);
+      expect(find.text('2 frames captured'), findsOneWidget);
+
+      // A frame shown: the live view's tile opens out at the strip's end, and closes back.
+      scan.show(scan.captures.first);
+      await until(find.byKey(liveTileKey));
+      await tester.pump(const Duration(milliseconds: 60));
+      final tile = tester.getSize(find.byKey(liveTileKey)).width;
+      expect(room(find.byKey(liveTileKey)), allOf(greaterThan(0), lessThan(tile)));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(room(find.byKey(liveTileKey)), greaterThan(tile));
+      scan.show(null);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(find.byKey(liveTileKey), findsOneWidget, reason: 'closing, not gone at once');
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(find.byKey(liveTileKey), findsNothing);
+      expect(tester.takeException(), isNull);
+      await scan.close();
+      await tester.pump(const Duration(milliseconds: 500));
+    });
+
+    testWidgets('the strip is there at once where the system asks for less motion', (tester) async {
+      await window(tester);
+      final scan = session();
+      await tester.pumpWidget(host(MediaQuery(
+        data: const MediaQueryData(size: Size(1200, 800), disableAnimations: true),
+        child: ListenableBuilder(
+          listenable: scan,
+          builder: (_, _) => ScanSessionView(editor: editor),
+        ),
+      )));
+      scan.begin('/rolls');
+      await tester.pump();
+      await tester.pump();
+      engine.show(4);
+      await tester.pump();
+      await tester.pump();
+      Finder frame(String name) => find.byKey(ValueKey('strip frame /rolls/$name'));
+      for (final name in ['DSC_0042.NEF', 'DSC_0043.NEF']) {
+        engine.shot = [name];
+        await tester.tap(find.byKey(captureButtonKey));
+        for (var i = 0; i < 60 && frame(name).evaluate().isEmpty; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        await tester.pump();
+        expect(tester.getRect(find.byKey(frameStripKey)).bottom, 800);
+        expect(
+            tester
+                .getSize(find.ancestor(of: frame(name), matching: find.byType(SizeTransition)).first)
+                .width,
+            tester.getSize(frame(name)).width);
+      }
+      await tester.pump(const Duration(milliseconds: 600));
       expect(tester.takeException(), isNull);
       await scan.close();
       await tester.pump(const Duration(milliseconds: 500));
