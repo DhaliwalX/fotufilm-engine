@@ -248,6 +248,26 @@ extension PixelShiftSeriesTests {
     /// A real series of four, which is not kept with the tests (`FOTUFILM_PIXEL_SHIFT_SERIES`
     /// names its frames, separated by colons): its frames are found where the camera is known
     /// to put them, and longer series made of it merge to the picture they should.
+    /// Where the frames of a camera's own series stand, by the frames themselves: for a look at
+    /// the order a camera takes a longer series in. `FOTUFILM_PIXEL_SHIFT_PLACES` names the
+    /// frames, with colons between; they need not be a whole series.
+    func testRealFramesSayWhereTheyStand() throws {
+        guard let named = ProcessInfo.processInfo.environment["FOTUFILM_PIXEL_SHIFT_PLACES"] else {
+            throw XCTSkip("Set FOTUFILM_PIXEL_SHIFT_PLACES to the frames of a series.")
+        }
+        var frames = try named.split(separator: ":").map {
+            try NikonRawFrame.read(Data(contentsOf: URL(fileURLWithPath: String($0)), options: .mappedIfSafe))
+        }
+        frames.sort { ($0.header.shift?.frame ?? 0) < ($1.header.shift?.frame ?? 0) }
+        let first = try XCTUnwrap(PixelShiftMerge.detail(of: XCTUnwrap(frames.first)))
+        for frame in frames {
+            let place = PixelShiftMerge.detail(of: frame).flatMap { PixelShiftMerge.place(of: $0, against: first) }
+            print("frame", frame.header.shift?.frame ?? 0, "stands at",
+                  place.map { "\($0.x),\($0.y) half photosites" } ?? "nowhere that can be told")
+            XCTAssertNotNil(place)
+        }
+    }
+
     func testRealSeriesIsPlacedAndMergesAsALongerOne() throws {
         guard let named = ProcessInfo.processInfo.environment["FOTUFILM_PIXEL_SHIFT_SERIES"] else {
             throw XCTSkip("Set FOTUFILM_PIXEL_SHIFT_SERIES to four frames of a series.")
