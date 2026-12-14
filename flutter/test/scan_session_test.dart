@@ -229,6 +229,9 @@ class _LiveEngine extends _Engine implements LiveViewCalls {
   /// What was asked of the live conversion, each with the film it named, if any.
   final live = <String>[];
 
+  /// The Scan Setup the live conversion was last set up with.
+  Map? liveSetup;
+
   /// Why the next picture cannot be made a positive.
   String? liveProblem;
 
@@ -236,6 +239,7 @@ class _LiveEngine extends _Engine implements LiveViewCalls {
   Future<EngineReply> callLiveView(String method,
       [Map<String, dynamic> params = const {}, Uint8List? payload]) async {
     live.add(params['stock'] == null ? method : '$method(${params['stock']})');
+    if (method == 'negativeLiveConfigure') liveSetup = (params['edit'] as Map?)?['negative'] as Map?;
     if (method != 'negativeLiveFrame') return EngineReply(<String, dynamic>{}, null);
     final problem = liveProblem;
     if (problem != null) {
@@ -813,6 +817,47 @@ void main() {
       await scan.close();
     });
 
+    test('is read with the session\'s Scan Setup, the frames captured and those to come', () async {
+      final scan = await live();
+      expect((scan.scanLight, scan.scannedWith), ('white', null));
+      Map setup() => (engine.askedFor('render').last['edit'] as Map)['negative'] as Map;
+
+      await scan.capture();
+      await settle();
+      final first = scan.captures.single;
+      expect((setup()['scanLight'] ?? 'white', setup()['camera']), ('white', null));
+
+      // The frame captured is developed again under the light, and kept so for the editor.
+      scan.setScanLight('candle');
+      expect(scan.scanLight, 'white', reason: 'not a light a roll is scanned under');
+      scan.setScanLight('screen');
+      await settle();
+      expect((scan.scanLight, setup()['scanLight']), ('screen', 'screen'));
+      expect((first.edit!['negative'] as Map)['scanLight'], 'screen');
+      final kept = editor.keptEdits.startingEdit(first.identity, null, quiet: true);
+      expect((kept.saved, (kept.edit['negative'] as Map)['scanLight']), (true, 'screen'));
+      scan.setScannedWith('generic');
+      await settle();
+      expect((scan.scannedWith, setup()['camera']), ('generic', 'generic'));
+
+      // The next frame is read with it from the first.
+      final renders = engine.askedFor('render').length;
+      engine.shot = ['DSC_0043.NEF'];
+      await scan.capture();
+      await settle();
+      expect((setup()['scanLight'], setup()['camera']), ('screen', 'generic'));
+      expect(engine.askedFor('render').length, renders + 1, reason: 'developed once, with it');
+
+      // Auto takes the camera off again; the setup is the next session's too.
+      scan.setScannedWith(null);
+      await settle();
+      expect((scan.scannedWith, setup().containsKey('camera')), (null, false));
+      await scan.close();
+      scan.begin('/rolls/next');
+      expect((scan.scanLight, scan.scannedWith), ('screen', null));
+      await scan.close();
+    });
+
     test('is turned and flipped at once, and developed as it was moved', () async {
       final scan = await live();
       await scan.capture();
@@ -1003,6 +1048,18 @@ void main() {
         'negativeLiveCalibrate',
         'negativeLiveFrame',
       ]);
+      // The film is read under the session's light, and again when the light changes.
+      expect(camera.liveSetup, {'scanLight': 'white'});
+      scan.setScanLight('halogen');
+      scan.setScannedWith('generic');
+      camera.live.clear();
+      camera.show(41);
+      await settle();
+      expect(camera.live.take(3),
+          ['negativeLiveClose', 'negativeLiveConfigure($film)', 'negativeLiveCalibrate']);
+      expect(camera.liveSetup, {'scanLight': 'halogen', 'camera': 'generic'});
+      camera.show(42);
+      await settle();
       scan.readFilmAgain();
       camera.live.clear();
       camera.show(5);
@@ -1814,6 +1871,17 @@ void main() {
       expect(scan.film, 'portra-400');
       expect(scan.captures.map((capture) => capture.film), ['portra-400', 'portra-400']);
       expect(find.text('Portra 400'), findsOneWidget, reason: 'the picker says the film');
+
+      // Scan Setup, under it: what the roll is scanned with and under.
+      expect(find.text('Scan Setup'), findsOneWidget);
+      expect(find.byKey(scannedWithKey), findsOneWidget);
+      await tester.ensureVisible(find.byKey(scannedUnderKey));
+      await tester.tap(find.byKey(scannedUnderKey));
+      await wait();
+      await tester.tap(find.text('Phone or Tablet Screen'));
+      await wait();
+      expect(scan.scanLight, 'screen');
+      expect(find.text('Phone or Tablet Screen'), findsOneWidget, reason: 'the picker says the light');
 
       // Edit, at the top of the large picture, opens the frame in the editor.
       await mouse.moveTo(tester.getCenter(frame(second)));

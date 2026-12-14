@@ -15,6 +15,8 @@ import '../../../model/crop.dart' show FrameMove;
 import '../../../model/editor.dart';
 import '../../../model/negative_document.dart' show isGenericNegativeId;
 import '../../../model/scan_session.dart';
+import '../../inspector/negative_panel.dart'
+    show scanLightOptions, scannedUnderDetail, scannedWithDetail;
 import '../../kit/kit.dart';
 import '../../theme/theme.dart';
 import '../dialogs.dart';
@@ -1034,6 +1036,49 @@ class _FilmPicker extends StatelessWidget {
   }
 }
 
+/// Scan Setup's two pickers, for tests to find.
+final scannedWithKey = GlobalKey(debugLabel: 'scanned with');
+final scannedUnderKey = GlobalKey(debugLabel: 'scanned under');
+
+/// How the roll is being scanned: what takes the scan, which here is a camera, and the light
+/// behind the film.
+class _ScanSetup extends StatelessWidget {
+  const _ScanSetup({required this.scan});
+  final ScanSession scan;
+
+  /// The camera's own measured colour, in the picker.
+  static const auto = '';
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        PickerField<String>(
+          key: scannedWithKey,
+          label: 'Scanned With',
+          detail: scannedWithDetail,
+          value: scan.scannedWith ?? auto,
+          options: const [
+            PickerOption(auto, 'Auto'),
+            PickerOption('generic', 'Generic Camera'),
+          ],
+          onChanged: (camera) => scan.setScannedWith(camera == auto ? null : camera),
+        ),
+        const SizedBox(height: 8),
+        PickerField<String>(
+          key: scannedUnderKey,
+          label: 'Scanned Under',
+          detail: scannedUnderDetail,
+          value: scan.scanLight,
+          options: scanLightOptions,
+          onChanged: scan.setScanLight,
+        ),
+      ],
+    );
+  }
+}
+
 /// The capture panel's help, for tests to open.
 final captureHelpKey = GlobalKey(debugLabel: 'capture help');
 
@@ -1279,6 +1324,15 @@ class _FocusPanel extends StatelessWidget {
                 const SizedBox(height: 10),
                 _Problem(message: scan.positiveProblem!, onDismiss: scan.dismissPositiveProblem),
               ],
+              const SizedBox(height: 20),
+              title(
+                'Scan Setup',
+                detail:
+                    'What the roll is scanned with and under. The frames to come are read with '
+                    'it, the frames in the strip are developed again with it, and the live view '
+                    'reads the film again. It is the Scan Setup the editor opens the frames with.',
+              ),
+              _ScanSetup(scan: scan),
               const SizedBox(height: 20),
               title(
                 'Sharpness',

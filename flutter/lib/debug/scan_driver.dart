@@ -11,6 +11,8 @@
 //   {"scanMagnify": 2}                 magnifies the live view (0 the whole picture)
 //   {"scanPositive": true}             shows the live view as a positive, or as the camera sends it
 //   {"scanReadFilm": true}             reads the film's colour again from the live view
+//   {"scanLight": "screen"}            says what light is behind the film: white, screen, halogen, rgb
+//   {"scanWith": "generic"}            says what takes the scan: generic, or null for the camera's own
 //   {"scanPoint": [0.25, 0.5]}         centres the magnifier on a point of the picture
 //   {"scanMark": true}                 counts the lens's steps from here
 //   {"scanCapture": true}              takes a picture, saves it and waits for its positive
@@ -87,6 +89,8 @@ Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function
   if (c['scanMark'] == true) scan.markPosition();
   if (c['scanPositive'] case final bool on) scan.setLivePositive(on);
   if (c['scanReadFilm'] == true) scan.readFilmAgain();
+  if (c['scanLight'] case final String light) scan.setScanLight(light);
+  if (c.containsKey('scanWith')) scan.setScannedWith(c['scanWith'] as String?);
   // A capture begun and not waited for, so that a series can be looked at as it comes.
   if (c['scanCapture'] == 'begin') {
     unawaited(scan.capture());
@@ -179,6 +183,7 @@ Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function
         'point ${scan.point.x.toStringAsFixed(2)},${scan.point.y.toStringAsFixed(2)} '
         'problem ${scan.problem} '
         'positive ${scan.livePositive ? 'on' : 'off'} ${scan.showsPositive ? 'shown' : 'not shown'} '
+        'light ${scan.scanLight} with ${scan.scannedWith ?? 'auto'} '
         'in ${scan.positiveTook?.inMilliseconds} ms problem ${scan.positiveProblem} '
         'captures ${[
       for (final capture in scan.captures)

@@ -786,6 +786,10 @@ class ScanSession extends ChangeNotifier {
         'format': 'rgba8',
         'colorSpace': 'srgb',
         'toneMode': 'smooth',
+        // Read under the session's light, as its frames are.
+        'edit': {
+          'negative': {'scanLight': scanLight, 'camera': ?scannedWith},
+        },
         if (film.isNotEmpty) 'stock': film,
       });
       await live.callLiveView('negativeLiveCalibrate', const {}, jpeg);
@@ -1123,6 +1127,70 @@ class ScanSession extends ChangeNotifier {
     ..['stock'] = id
     ..['medium'] = mediumOnFilm(edit, editor.stockById(id));
 
+  // ── Scan Setup ───────────────────────────────────────────────────────────────────────────
+
+  static const _lightKey = 'scan.light', _scannedWithKey = 'scan.scannedWith';
+
+  /// The lights a roll can be scanned under, as an edit names them (`negative.scanLight`).
+  static const scanLights = ['white', 'screen', 'halogen', 'rgb'];
+
+  /// The light behind the film, which changes how much of each dye every channel sees.
+  String get scanLight {
+    final kept = editor.settings.get<String>(_lightKey);
+    return scanLights.contains(kept) ? kept! : scanLights.first;
+  }
+
+  /// What takes the scan (`negative.camera`): null reads the camera's file through that
+  /// camera's own measured colour where it is one of those measured, 'generic' as any camera's.
+  String? get scannedWith =>
+      editor.settings.get<String>(_scannedWithKey) == 'generic' ? 'generic' : null;
+
+  /// Says what light is behind the film: the frames captured are developed again under it, the
+  /// frames to come are read under it, and the live view's film is read again.
+  void setScanLight(String light) {
+    if (!scanLights.contains(light) || light == scanLight) return;
+    editor.settings.set(_lightKey, light);
+    _setupChanged();
+  }
+
+  /// Says what takes the scan: null for the camera's own measured colour, 'generic' for any
+  /// camera's.
+  void setScannedWith(String? camera) {
+    final next = camera == 'generic' ? 'generic' : null;
+    if (next == scannedWith) return;
+    editor.settings.set(_scannedWithKey, next ?? 'auto');
+    _setupChanged();
+  }
+
+  void _setupChanged() {
+    for (final frame in captures) {
+      final edit = frame.edit;
+      final next = edit == null ? null : _onSetup(edit);
+      if (next != null) _setEdit(frame, next);
+    }
+    // The live view's film is another colour under another light.
+    _liveFilm = null;
+    notifyListeners();
+  }
+
+  /// `edit` with the session's Scan Setup; null where it has it already, or is not a negative
+  /// read through its scan's light and camera.
+  Json? _onSetup(Json edit) {
+    final negative = edit['negative'] as Json?;
+    if (negative == null || !readsModel(negative)) return null;
+    final light = scanLight, camera = scannedWith;
+    if ((negative['scanLight'] ?? scanLights.first) == light && negative['camera'] == camera) {
+      return null;
+    }
+    return copyEdit(edit)
+      ..['negative'] = {
+        for (final entry in negative.entries)
+          if (entry.key != 'camera') entry.key: entry.value,
+        'scanLight': light,
+        'camera': ?camera,
+      };
+  }
+
   /// Turns or flips a captured frame as it shows: at once on the positive it has, and in its
   /// edit, which the editor opens it with.
   void move(ScanCapture frame, FrameMove move) {
@@ -1265,11 +1333,20 @@ class ScanSession extends ChangeNotifier {
           ..identity = read.json['identity'] as String?
           ..scan = scan;
         var first = _editOf(frame);
+        var leads = false;
         final film = _film;
         if (film != null && first['stock'] != film && films.any((f) => f['id'] == film)) {
           first = _onFilm(first, film);
-          editor.negatives.leadUnopened(frame.path, frame.identity, first);
+          leads = true;
         }
+        // A frame this session captured was scanned as the session's Scan Setup says; one the
+        // folder had already keeps what it was read with, until the setup is changed.
+        final setup = frame.earlier ? null : _onSetup(first);
+        if (setup != null) {
+          first = setup;
+          leads = true;
+        }
+        if (leads) editor.negatives.leadUnopened(frame.path, frame.identity, first);
         frame.edit = first;
       }
       final edit = _onVogel(frame.edit!, scan);
