@@ -224,6 +224,46 @@ Future<ui.Image> _picture(Uint8List jpeg) async {
   }
 }
 
+/// An engine that also makes a positive of each live-view picture it is given.
+class _LiveEngine extends _Engine implements LiveViewCalls {
+  /// What was asked of the live conversion, each with the film it named, if any.
+  final live = <String>[];
+
+  /// Why the next picture cannot be made a positive.
+  String? liveProblem;
+
+  @override
+  Future<EngineReply> callLiveView(String method,
+      [Map<String, dynamic> params = const {}, Uint8List? payload]) async {
+    live.add(params['stock'] == null ? method : '$method(${params['stock']})');
+    if (method != 'negativeLiveFrame') return EngineReply(<String, dynamic>{}, null);
+    final problem = liveProblem;
+    if (problem != null) {
+      liveProblem = null;
+      throw FotufilmException(problem);
+    }
+    return EngineReply(<String, dynamic>{
+      'width': 8,
+      'height': 5,
+      'payloads': {
+        'frame': [0, 160],
+      },
+    }, Uint8List(160));
+  }
+}
+
+/// The engine's pixels as a picture of their size, without a decoder.
+Future<ui.Image> _pixels(Uint8List rgba, int width, int height) async {
+  final recorder = ui.PictureRecorder();
+  Canvas(recorder).drawPaint(Paint()..color = const Color(0xFF4080C0));
+  final picture = recorder.endRecording();
+  try {
+    return picture.toImageSync(width, height);
+  } finally {
+    picture.dispose();
+  }
+}
+
 /// A positive the shape of a frame, without a decoder.
 Future<ui.Image> _positive(Uint8List png) async {
   final recorder = ui.PictureRecorder();
@@ -253,6 +293,7 @@ void main() {
     editor.library.setOpen(true);
     return editor.scan
       ..decode = _picture
+      ..decodePixels = _pixels
       ..decodePositive = _positive;
   }
 
@@ -920,6 +961,98 @@ void main() {
       await scan.close();
     });
 
+    test('the live view is shown as a positive, read as the session\'s film', () async {
+      // An engine without the live conversion offers none.
+      final plain = await live();
+      expect((plain.canShowPositive, plain.livePositive), (false, false));
+      await plain.close();
+
+      final camera = _LiveEngine();
+      final scan = session(on: camera)..begin('/rolls');
+      await settle();
+      expect((scan.canShowPositive, scan.livePositive), (true, true));
+      (int, int) shown() => (scan.frame.value!.image.width, scan.frame.value!.image.height);
+      camera.show(1);
+      await settle();
+      // The film is read off the first picture, with no film named: the engine picks the one
+      // the film looks like. That picture shows as the camera sent it, and waits for nothing.
+      expect(shown(), (4, 3));
+      expect(camera.live, ['negativeLiveClose', 'negativeLiveConfigure', 'negativeLiveCalibrate']);
+      camera.live.clear();
+      camera.show(2);
+      await settle();
+      expect(shown(), (8, 5), reason: 'the engine\'s positive, not the camera\'s picture');
+      expect(camera.live, ['negativeLiveFrame']);
+      expect(scan.frame.value!.sharpness, 2, reason: 'the sharpness is the camera picture\'s');
+
+      // Another film, or the film read again, sets the conversion up afresh.
+      editor.stocks = [
+        {'id': 'gold-200', 'name': 'Gold 200', 'readsNegative': true},
+      ];
+      const film = 'gold-200';
+      expect(scan.films, isNotEmpty);
+      scan.setFilm(film);
+      camera.live.clear();
+      camera.show(3);
+      await settle();
+      camera.show(4);
+      await settle();
+      expect(camera.live, [
+        'negativeLiveClose',
+        'negativeLiveConfigure($film)',
+        'negativeLiveCalibrate',
+        'negativeLiveFrame',
+      ]);
+      scan.readFilmAgain();
+      camera.live.clear();
+      camera.show(5);
+      await settle();
+      camera.show(6);
+      await settle();
+      expect(camera.live, [
+        'negativeLiveClose',
+        'negativeLiveConfigure($film)',
+        'negativeLiveCalibrate',
+        'negativeLiveFrame',
+      ]);
+
+      // A picture the engine cannot convert is shown as the camera sent it, and says why;
+      // the positive is tried again once that is dismissed.
+      camera.liveProblem = 'The Vogel live context is unavailable.';
+      camera.show(2);
+      await settle();
+      expect((shown(), scan.positiveProblem), ((4, 3), 'The Vogel live context is unavailable.'));
+      camera.live.clear();
+      camera.show(2);
+      await settle();
+      expect(shown(), (4, 3));
+      expect(camera.live, isEmpty);
+      scan.dismissPositiveProblem();
+      camera.show(2);
+      await settle();
+      camera.show(2);
+      await settle();
+      expect((shown(), scan.positiveProblem), ((8, 5), null));
+
+      // Turned off, the live view is the camera's, the conversion is let go, and it stays off.
+      camera.live.clear();
+      scan.setLivePositive(false);
+      camera.show(2);
+      await settle();
+      expect((shown(), scan.livePositive), ((4, 3), false));
+      expect(camera.live, ['negativeLiveClose']);
+      expect(editor.settings.get<bool>('scan.livePositive'), isFalse);
+      scan.setLivePositive(true);
+      camera.show(2);
+      await settle();
+      camera.show(2);
+      await settle();
+      expect(shown(), (8, 5));
+      camera.live.clear();
+      await scan.close();
+      expect(camera.live, ['negativeLiveClose'], reason: 'the session lets the conversion go');
+    });
+
     test('a capture leaves the live view showing the whole picture', () async {
       final scan = await live();
       await scan.magnify(2);
@@ -1076,7 +1209,7 @@ void main() {
       await scan.close();
     });
 
-    test('is in the library when the session ends, its folder added as negatives', () async {
+    test('is in the library when the session ends, in the folder its session added as negatives', () async {
       final folder = Directory.systemTemp.createTempSync('scan-session-test').resolveSymbolicLinksSync();
       addTearDown(() => Directory(folder).deleteSync(recursive: true));
       Future<void> read() async {
@@ -1085,11 +1218,14 @@ void main() {
         }
       }
 
-      // A session that captured nothing leaves the library as it was.
+      // The folder chosen to scan into is in the library's list at once, before any capture.
       final scan = session()..begin(folder);
       await settle();
+      final added = editor.library.folders.single;
+      expect((added.path, added.negative), (folder, true));
       await scan.close();
-      expect(editor.library.folders, isEmpty);
+      await read();
+      expect(editor.library.folders.single.photos, isEmpty);
 
       scan.begin(folder);
       await settle();
@@ -1098,9 +1234,16 @@ void main() {
       File('$folder/DSC_0042.NEF').writeAsBytesSync([0]);
       await scan.close();
       await read();
-      final added = editor.library.folders.single;
-      expect((added.path, added.negative), (folder, true));
+      expect(editor.library.folders.single, same(added));
       expect([for (final photo in added.photos) photo.path], ['DSC_0042.NEF']);
+
+      // A folder inside one the library has is not listed beside it.
+      final inside = Directory('$folder/Roll 2')..createSync();
+      scan.begin(inside.path);
+      await settle();
+      await scan.close();
+      await read();
+      expect(editor.library.folders, hasLength(1));
 
       // Scanned into again, the folder is read again and not added twice.
       scan.begin(folder);
@@ -1825,6 +1968,30 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(scan.camera, ScanCamera.live);
+      await scan.close();
+    });
+
+    testWidgets('several cameras, on USB and on the network, are listed to choose from', (tester) async {
+      await window(tester);
+      final scan = session();
+      engine.cameras = [
+        {'id': 'usb:1', 'name': 'Nikon Z6III', 'connection': 'usb'},
+        {'id': 'net:10.0.0.7:15740', 'name': 'Nikon Z6III', 'connection': 'network'},
+      ];
+      await tester.pumpWidget(host(ScanSessionView(editor: editor)));
+      scan.begin('/rolls');
+      await tester.pump();
+      await tester.pump();
+      // None is taken before the person says which; each says where it is.
+      expect((scan.camera, engine.count('cameraOpen')), (ScanCamera.searching, 0));
+      expect(find.text('Choose a camera'), findsOneWidget);
+      expect(find.text('Nikon Z6III · USB'), findsOneWidget);
+
+      await tester.tap(find.text('Nikon Z6III · Network'));
+      await tester.pump();
+      await tester.pump();
+      expect((scan.camera, scan.overNetwork), (ScanCamera.live, true));
+      expect(engine.calls.last, 'cameraOpen(net:10.0.0.7:15740)');
       await scan.close();
     });
 

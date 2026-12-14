@@ -187,7 +187,7 @@ class ScanSession extends ChangeNotifier {
   ScanCamera camera = ScanCamera.searching;
 
   /// The cameras connected now, while none is chosen.
-  List<({String id, String name})> cameras = const [];
+  List<({String id, String name, String? connection})> cameras = const [];
 
   /// The connected camera's name, how it is reached ('usb' or 'network'), and what its live
   /// view can do.
@@ -370,6 +370,7 @@ class ScanSession extends ChangeNotifier {
     });
     _look();
     _search = Timer.periodic(searchEvery, (_) => _look());
+    _list(normal);
     unawaited(_showFolder(normal, _strip));
   }
 
@@ -381,6 +382,7 @@ class ScanSession extends ChangeNotifier {
     editor.settings.set(_folderKey, chosen);
     _leaveFolder();
     _set(() => folder = chosen);
+    _list(chosen);
     await _showFolder(chosen, _strip);
   }
 
@@ -494,6 +496,7 @@ class ScanSession extends ChangeNotifier {
       cameras = const [];
       problem = null;
       captureProblem = null;
+      positiveProblem = null;
       canCapture = false;
       _capturing = false;
       captures = const [];
@@ -501,6 +504,7 @@ class ScanSession extends ChangeNotifier {
       editing = false;
     });
     _showNothing();
+    if (_liveFilm != null) _closeLive();
     _waiting.clear();
     // A folder the session added frames to is in the library from here on.
     if (shown.any((capture) => !capture.earlier) && into != null) _shelve(into);
@@ -525,6 +529,7 @@ class ScanSession extends ChangeNotifier {
     frame.value = null;
     _best = null;
     _showing = null;
+    showsPositive = false;
     // After this frame: the picture may be painted once more.
     if (shown != null) scheduleMicrotask(shown.image.dispose);
   }
@@ -540,14 +545,18 @@ class ScanSession extends ChangeNotifier {
     _looking = true;
     final run = _run;
     try {
-      // Cameras on the network are listed only while no camera that tethers is on USB; an
-      // address the person gave is one more place they are looked for.
+      // The cameras on USB and those on the network; an address the person gave is one more
+      // place they are looked for.
       final address = cameraAddress;
       final reply = await _call('cameraList', {'address': ?address});
       if (run != _run) return;
       final found = [
         for (final item in (reply.json['cameras'] as List?) ?? const [])
-          (id: (item as Map)['id'] as String, name: item['name'] as String),
+          (
+            id: (item as Map)['id'] as String,
+            name: item['name'] as String,
+            connection: item['connection'] as String?,
+          ),
       ];
       // A camera that was refused is tried again once it has been unplugged or switched over.
       if (_refused != null && !found.any((c) => c.id == _refused)) _refused = null;
@@ -645,6 +654,8 @@ class ScanSession extends ChangeNotifier {
     var sequence = 0;
     final id = _cameraId!;
     final viewRun = ++_viewRun;
+    // The film is read anew for a view that begins: it may be another roll by now.
+    _liveFilm = null;
     while (run == _run && viewRun == _viewRun) {
       final EngineReply reply;
       try {
@@ -660,11 +671,24 @@ class ScanSession extends ChangeNotifier {
       final jpeg = reply.bytes('jpeg');
       sequence = (reply.json['sequence'] as num?)?.toInt() ?? sequence;
       if (jpeg == null) continue;
-      final ui.Image image;
-      try {
-        image = await decode(jpeg);
-      } catch (_) {
-        continue;
+      // As a positive where that is wanted and can be had, else as the camera sends it.
+      // The engine is some while in reading a film for the first time: until it has, the
+      // pictures show as the camera sends them, and none waits for it.
+      ui.Image? image;
+      if (livePositive && positiveProblem == null) {
+        if (_liveFilm == _liveFilmWanted) {
+          image = await _livePositiveOf(jpeg);
+        } else {
+          unawaited(_readFilm(jpeg));
+        }
+      }
+      showsPositive = image != null;
+      if (image == null) {
+        try {
+          image = await decode(jpeg);
+        } catch (_) {
+          continue;
+        }
       }
       if (run != _run || viewRun != _viewRun) {
         image.dispose();
@@ -682,6 +706,129 @@ class ScanSession extends ChangeNotifier {
       final shown = frame.value;
       frame.value = ScanFrame(image, sharpness, _best);
       shown?.image.dispose();
+    }
+  }
+
+  // ── The live view as a positive ──────────────────────────────────────────────────────────
+
+  static const _positiveKey = 'scan.livePositive';
+
+  /// Whether this build can show the live view as a positive: the engine converts each of
+  /// the camera's pictures as it comes, on Vogel (`negativeLiveConfigure`, `negativeLiveFrame`,
+  /// `negativeLiveClose`).
+  bool get canShowPositive => editor.engine is LiveViewCalls && _hasVogel;
+
+  /// Whether the live view shows the film as a positive rather than as the camera sees it.
+  bool get livePositive => canShowPositive && (editor.settings.get<bool>(_positiveKey) ?? true);
+
+  void setLivePositive(bool on) {
+    if (!canShowPositive || on == livePositive) return;
+    editor.settings.set(_positiveKey, on);
+    _liveFilm = null;
+    positiveProblem = null;
+    if (!on) _closeLive();
+    notifyListeners();
+  }
+
+  /// Why the live view is not the positive that was asked for; it then shows as the camera
+  /// sends it, until the positive is asked for again.
+  String? positiveProblem;
+
+  void dismissPositiveProblem() => _set(() => positiveProblem = null);
+
+  /// Reads the film's colour again from the live view as it stands: after the film was put
+  /// in, or changed for another.
+  void readFilmAgain() {
+    if (!livePositive) return;
+    _liveFilm = null;
+    if (positiveProblem != null) _set(() => positiveProblem = null);
+  }
+
+  /// The film the live view is read as: the session's, else the one its roll is on.
+  String get _liveFilmWanted =>
+      _film ?? captures.where((capture) => capture.film != null).lastOrNull?.film ?? '';
+
+  /// The film the engine's live conversion was last set up for; null before it is, and when
+  /// the film is to be read again. The engine reads the film's colour from the first picture
+  /// it is given after it is set up, and keeps it for the pictures that follow.
+  String? _liveFilm;
+
+  /// How long the engine took over the last positive it made; null before the first.
+  Duration? positiveTook;
+
+  /// Whether the picture now shown is the engine's positive.
+  bool showsPositive = false;
+
+  /// Makes a picture of the engine's pixels; tests draw their own.
+  @visibleForTesting
+  Future<ui.Image> Function(Uint8List rgba, int width, int height) decodePixels = _decodePixels;
+
+  static Future<ui.Image> _decodePixels(Uint8List rgba, int width, int height) {
+    final done = Completer<ui.Image>();
+    ui.decodeImageFromPixels(rgba, width, height, ui.PixelFormat.rgba8888, done.complete);
+    return done.future;
+  }
+
+  /// Whether the engine is being set up for a film, which one picture at a time does.
+  bool _readingFilm = false;
+
+  /// Sets the engine's live conversion up for the film wanted and has it read the film's
+  /// colour from `jpeg`; the pictures after are its positives.
+  Future<void> _readFilm(Uint8List jpeg) async {
+    final engine = editor.engine;
+    if (_readingFilm || engine is! LiveViewCalls) return;
+    final live = engine as LiveViewCalls;
+    final film = _liveFilmWanted, run = _run;
+    _readingFilm = true;
+    try {
+      await live.callLiveView('negativeLiveClose');
+      await live.callLiveView('negativeLiveConfigure', {
+        'format': 'rgba8',
+        'colorSpace': 'srgb',
+        'toneMode': 'smooth',
+        if (film.isNotEmpty) 'stock': film,
+      });
+      await live.callLiveView('negativeLiveCalibrate', const {}, jpeg);
+      // Asked for again or ended meanwhile, it is read again or let go.
+      if (run == _run && open && livePositive && film == _liveFilmWanted) _liveFilm = film;
+    } catch (e) {
+      if (run == _run && open) _set(() => positiveProblem = '$e');
+    } finally {
+      _readingFilm = false;
+    }
+  }
+
+  /// A live-view picture as a positive; null when the engine could not make one, which
+  /// [positiveProblem] then says.
+  Future<ui.Image?> _livePositiveOf(Uint8List jpeg) async {
+    final engine = editor.engine;
+    if (engine is! LiveViewCalls) return null;
+    try {
+      final began = Stopwatch()..start();
+      final reply = await (engine as LiveViewCalls).callLiveView('negativeLiveFrame', const {}, jpeg);
+      positiveTook = began.elapsed;
+      final pixels = reply.bytes('frame');
+      final width = (reply.json['width'] as num?)?.toInt() ?? 0;
+      final height = (reply.json['height'] as num?)?.toInt() ?? 0;
+      if (pixels == null || width <= 0 || height <= 0 || pixels.length < width * height * 4) {
+        throw FotufilmException('The engine made no positive of the live view.');
+      }
+      return await decodePixels(pixels, width, height);
+    } catch (e) {
+      _liveFilm = null;
+      if (open) _set(() => positiveProblem = '$e');
+      return null;
+    }
+  }
+
+  /// Lets the engine's live conversion go; it is set up again when a picture next needs it.
+  void _closeLive() {
+    _liveFilm = null;
+    final engine = editor.engine;
+    if (engine is LiveViewCalls) {
+      unawaited((engine as LiveViewCalls)
+          .callLiveView('negativeLiveClose')
+          .catchError((_) => EngineReply(null, null)));
     }
   }
 
@@ -776,6 +923,15 @@ class ScanSession extends ChangeNotifier {
   }
 
   // ── Capture ───────────────────────────────────────────────────────────────────────────────
+
+  /// A folder chosen to scan into is in the library's list from then on, as negatives, unless
+  /// a folder of the library already holds it.
+  void _list(String folder) {
+    if (!isFolder(folder)) return;
+    final library = editor.library;
+    if (library.folders.any((held) => folder == held.path || folder.startsWith('${held.path}/'))) return;
+    library.addFolder(folder, negative: true);
+  }
 
   /// Puts the frames captured into `folder` in the library, which the session gives way to:
   /// the library folder that holds them is read again, and a folder the library does not have

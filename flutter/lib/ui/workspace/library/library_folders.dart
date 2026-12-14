@@ -1,6 +1,6 @@
 // The library's folders: All Photos, each folder with its count or its state, and its subfolders
-// under a disclosure. A folder's menu rescans it, opens it as negatives or photos, or removes it
-// from the library.
+// under a disclosure; a folder of scanned negatives has a strip of film for its icon. A folder's
+// menu rescans it, opens it as negatives or photos, or removes it from the library.
 import 'package:flutter/widgets.dart';
 
 import '../../../model/editor.dart';
@@ -81,7 +81,7 @@ class _LibraryFoldersState extends State<LibraryFolders> {
       final id = _node(folder.id, '');
       final open = _expanded.contains(id);
       rows.add(_FolderRow(
-        icon: 'folder',
+        icon: folder.negative ? 'negatives' : 'folder',
         name: folder.name,
         tooltip: [stripPath(folder.path), if (folder.negative) 'scanned negatives'].join(' · '),
         trailing: _FolderStatus(folder),
@@ -147,7 +147,7 @@ class _LibraryFoldersState extends State<LibraryFolders> {
       final id = _node(folder.id, child.path);
       final open = _expanded.contains(id);
       rows.add(_FolderRow(
-        icon: 'folder',
+        icon: folder.negative ? 'negatives' : 'folder',
         name: child.name,
         tooltip: '${folder.name}/${child.path}',
         trailing: _Count(child.count),

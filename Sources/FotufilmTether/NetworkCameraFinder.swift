@@ -68,18 +68,32 @@ final class NetworkCameraFinder {
     }
 
     /// The cameras found on the network so far. `address` is where the person said one is.
-    func cameras(address: String? = nil) -> [TetherCameraDescription] {
+    /// The addresses are looked at behind the answer, which so comes at once; `patient`, the
+    /// first look after a while is waited for instead, so that a camera on the network is in
+    /// the same answer as the ones the caller already has.
+    func cameras(address: String? = nil, patient: Bool = false) -> [TetherCameraDescription] {
         let now = Date()
         lock.lock()
         asked = now
         said = address.flatMap { NetworkCameraAddress($0) }
         let due = !looking && now.timeIntervalSince(looked) >= options.every
+        let stale = now.timeIntervalSince(looked) > options.hold
         if due { looking = true }
-        let listed = found.filter { $0.value.announced || now.timeIntervalSince($0.value.seen) <= options.hold }
-            .sorted { ($0.key.host, $0.key.port) < ($1.key.host, $1.key.port) }
+        var listed = listedLocked(now)
         lock.unlock()
-        if due { queue.async { self.look() } }
-        return listed.map { TetherCameraDescription(id: $0.key.id, name: $0.value.name, connection: .network) }
+        if due, patient, stale {
+            queue.sync { self.look() }
+            listed = lock.withLock { listedLocked(Date()) }
+        } else if due {
+            queue.async { self.look() }
+        }
+        return listed
+    }
+
+    private func listedLocked(_ now: Date) -> [TetherCameraDescription] {
+        found.filter { $0.value.announced || now.timeIntervalSince($0.value.seen) <= options.hold }
+            .sorted { ($0.key.host, $0.key.port) < ($1.key.host, $1.key.port) }
+            .map { TetherCameraDescription(id: $0.key.id, name: $0.value.name, connection: .network) }
     }
 
     private func look() {

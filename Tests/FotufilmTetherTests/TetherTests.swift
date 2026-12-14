@@ -346,23 +346,20 @@ final class NikonDriverTests: XCTestCase {
         }
     }
 
-    func testPhoneOnUSBDoesNotHideACameraOnTheNetwork() {
+    func testCamerasOnUSBAndOnTheNetworkAreOfferedTogether() {
         let phone = TetherCameraDescription(id: "usb:00000001", name: "Phone")
         let body = TetherCameraDescription(id: "usb:00000002", name: "Z6_3")
-        let wireless = TetherCameraDescription(id: "ip:192.168.1.1", name: "Z6_3")
-        var looked = 0
-        func network() -> [TetherCameraDescription] {
-            looked += 1
-            return [wireless]
-        }
-        // A camera on USB is the one to use; the network is not looked at.
+        let wireless = TetherCameraDescription(id: "ip:192.168.1.1", name: "Z8", connection: .network)
+        let network = { [wireless] }
+        // Every camera that can be tethered is offered, for the person to choose among; a phone
+        // charging beside them is not one of them.
         XCTAssertEqual(TetherCameras.offered(attached: [(phone, false), (body, true)], network: network),
-                       [phone, body])
-        XCTAssertEqual(looked, 0)
+                       [body, wireless])
+        XCTAssertEqual(TetherCameras.offered(attached: [(body, true)], network: { [] }), [body])
         // A phone alone is no camera to tether: the one on the network is offered.
         XCTAssertEqual(TetherCameras.offered(attached: [(phone, false)], network: network), [wireless])
         XCTAssertEqual(TetherCameras.offered(attached: [], network: network), [wireless])
-        // With none on the network, what is attached is listed and says why it cannot be used.
+        // With nothing else, what is attached is listed and says why it cannot be used.
         XCTAssertEqual(TetherCameras.offered(attached: [(phone, false)], network: { [] }), [phone])
     }
 

@@ -78,6 +78,10 @@ class _ScanSessionViewState extends State<ScanSessionView> {
       if (event is KeyDownEvent && !keys.isShiftPressed) scan.retake();
       return KeyEventResult.handled;
     }
+    if (event.logicalKey == LogicalKeyboardKey.keyP && scan.canShowPositive) {
+      if (event is KeyDownEvent) scan.setLivePositive(!scan.livePositive);
+      return KeyEventResult.handled;
+    }
     switch (event.logicalKey) {
       case LogicalKeyboardKey.arrowLeft:
         scan.nudge(-1, times: times);
@@ -244,7 +248,14 @@ class _LiveView extends StatelessWidget {
                   for (final camera in scan.cameras)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 8),
-                      child: PillButton(camera.name, onPressed: () => scan.connect(camera.id)),
+                      child: PillButton(
+                        // Where each is, when they are not all in one place: the same camera
+                        // may be both on its cable and on the network.
+                        scan.cameras.any((other) => other.connection != camera.connection)
+                            ? '${camera.name} · ${camera.connection == 'network' ? 'Network' : 'USB'}'
+                            : camera.name,
+                        onPressed: () => scan.connect(camera.id),
+                      ),
                     ),
                 ],
               ),
@@ -597,7 +608,7 @@ class _StripFrameState extends State<_StripFrame> {
               : Center(
                   child: capture.developing
                       ? Spinner(color: palette.muted, size: 16)
-                      : AppIcon('negative', size: 20, color: palette.muted),
+                      : AppIcon('negatives', size: 20, color: palette.muted),
                 ),
         ),
       ),
@@ -875,6 +886,10 @@ const _captureDetail =
 
 /// How far along a pixel shift series is, for tests to find.
 final captureProgressKey = GlobalKey(debugLabel: 'capture progress');
+
+/// The live view as a positive, and the film read again, for tests to press.
+final livePositiveKey = GlobalKey(debugLabel: 'live positive');
+final readFilmKey = GlobalKey(debugLabel: 'read film again');
 
 /// Retake, for tests to press.
 final retakeButtonKey = GlobalKey(debugLabel: 'retake');
@@ -1232,9 +1247,38 @@ class _FocusPanel extends StatelessWidget {
                     'The film the frames are read as. Automatic reads a roll as the film it is on '
                     'already, else as the first film its clear base looks like. Choosing a film '
                     'develops the frames in the strip again as that film, reads the frames to '
-                    'come as it, and is what the editor opens them with.',
+                    'come as it, and is what the editor opens them with.\n\n'
+                    'The button beside it shows the live view as a positive (P), read as the '
+                    'same film: the film\'s colour is taken from the live view when it starts, so '
+                    'have the film in place, or press the button after it to read it again.',
               ),
-              _FilmPicker(scan: scan),
+              Row(
+                children: [
+                  Expanded(child: _FilmPicker(scan: scan)),
+                  if (scan.canShowPositive) ...[
+                    const SizedBox(width: 6),
+                    QuietButton(
+                      key: livePositiveKey,
+                      icon: 'negative',
+                      selected: scan.livePositive,
+                      tooltip: scan.livePositive
+                          ? 'The live view is shown as a positive. Click to see the negative (P)'
+                          : 'Show the live view as a positive (P)',
+                      onPressed: () => scan.setLivePositive(!scan.livePositive),
+                    ),
+                    QuietButton(
+                      key: readFilmKey,
+                      icon: 'reset',
+                      tooltip: 'Read the film\'s colour again from the live view as it is now',
+                      onPressed: live && scan.livePositive ? scan.readFilmAgain : null,
+                    ),
+                  ],
+                ],
+              ),
+              if (scan.positiveProblem != null) ...[
+                const SizedBox(height: 10),
+                _Problem(message: scan.positiveProblem!, onDismiss: scan.dismissPositiveProblem),
+              ],
               const SizedBox(height: 20),
               title(
                 'Sharpness',

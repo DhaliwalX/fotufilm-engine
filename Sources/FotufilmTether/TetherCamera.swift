@@ -265,8 +265,8 @@ public enum TetherCameras {
         #endif
     }
 
-    /// The cameras connected now: those on USB, and only when there is none, those found on the
-    /// network. `address` is where the person said a network camera is, if they did.
+    /// The cameras connected now: those on USB and those found on the network. `address` is
+    /// where the person said a network camera is, if they did.
     public static func list(address: String? = nil) -> [TetherCameraDescription] {
         var cameras: [(camera: TetherCameraDescription, tethers: Bool)] = []
         #if canImport(IOUSBHost)
@@ -281,7 +281,13 @@ public enum TetherCameras {
         }
         #endif
         #if os(macOS)
-        return offered(attached: cameras) { NetworkCameraFinder.shared.cameras(address: address) }
+        // With something on USB, the network's first look is waited for: the person is to choose
+        // among all the cameras, not to be given the one that was found soonest, and a phone
+        // is not to be taken for the camera because the one on the network was not found yet.
+        let patient = !cameras.isEmpty
+        return offered(attached: cameras) {
+            NetworkCameraFinder.shared.cameras(address: address, patient: patient)
+        }
         #else
         return cameras.map(\.camera)
         #endif
@@ -290,16 +296,15 @@ public enum TetherCameras {
     /// Nikon's USB vendor number.
     static let nikon: UInt16 = 0x04B0
 
-    /// The cameras to offer, of those attached and those on the network. A camera on USB is
-    /// the one to use, and the network is not looked at. But a phone plugged in to charge is on
-    /// USB as a camera too: while nothing attached is of a make that can be tethered, the
-    /// cameras on the network are offered instead, and what is attached only when there are
-    /// none, where it says for itself why it cannot be used.
+    /// The cameras to offer, of those attached and those on the network: every one that can be
+    /// tethered, on USB first, for the person to choose among when there are several. A phone
+    /// plugged in to charge is on USB as a camera too: what is attached and of no make that can
+    /// be tethered is listed only when there is nothing else, where it says for itself why it
+    /// cannot be used.
     static func offered(attached: [(camera: TetherCameraDescription, tethers: Bool)],
                         network: () -> [TetherCameraDescription]) -> [TetherCameraDescription] {
-        if attached.contains(where: \.tethers) { return attached.map(\.camera) }
-        let found = network()
-        return found.isEmpty ? attached.map(\.camera) : found
+        let cameras = attached.filter(\.tethers).map(\.camera) + network()
+        return cameras.isEmpty ? attached.map(\.camera) : cameras
     }
 
     /// Connects to a listed camera and starts its live view.

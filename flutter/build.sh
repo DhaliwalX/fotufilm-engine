@@ -3,7 +3,9 @@
 # Classic plug-ins it installs, and the Flutter editor around them.
 #   flutter/build.sh               build build/flutter-host/Fotufilm.app
 #   flutter/build.sh --no-plugins  leave the plug-ins out (the Plugins menu then says none are bundled)
-# FLUTTER names the flutter tool (default: the one on PATH). An official build
+# FLUTTER names the flutter tool (default: the one on PATH). FOTUFILM_APP_OUT names the folder
+# the app is built into (default: build/flutter-host), so a build need not replace an app that
+# is running. An official build
 # (FOTUFILM_SOURCE_BUILD=0) takes the Mac app's identity and release feed, so it replaces the
 # installed app in place; a source build is an app of its own, with no feed.
 set -euo pipefail
@@ -62,7 +64,8 @@ xcconfig_url() { printf '%s' "$1" | sed 's#//#/$()/#g'; }
     --build-name "$version" --build-number "$build"
 )
 
-mkdir -p build/flutter-host
-rm -rf build/flutter-host/Fotufilm.app
-ditto "$stage/flutter/build/macos/Build/Products/Release/Fotufilm.app" build/flutter-host/Fotufilm.app
-echo "Built build/flutter-host/Fotufilm.app ($version build $build)"
+out="${FOTUFILM_APP_OUT:-build/flutter-host}"
+mkdir -p "$out"
+rm -rf "$out/Fotufilm.app"
+ditto "$stage/flutter/build/macos/Build/Products/Release/Fotufilm.app" "$out/Fotufilm.app"
+echo "Built $out/Fotufilm.app ($version build $build)"

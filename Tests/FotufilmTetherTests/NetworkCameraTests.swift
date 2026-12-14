@@ -347,6 +347,19 @@ final class NetworkCameraFinderTests: XCTestCase {
         XCTAssertEqual(nikon.commandConnections, 0)
     }
 
+    func testAskingPatientlyHasTheCameraInTheFirstAnswer() {
+        // Beside something on USB, the first answer already has the camera on the network: a
+        // phone is then not taken for the camera, and the person chooses among all of them.
+        let nikon = NetworkNikon()
+        let finder = finder(only: nikon.address)
+        XCTAssertEqual(finder.cameras(patient: true).map(\.id), [nikon.address.id])
+        XCTAssertEqual(nikon.commandConnections, 0)
+        // Only the first look after a while is waited for.
+        let began = Date()
+        XCTAssertEqual(finder.cameras(patient: true).count, 1)
+        XCTAssertLessThan(Date().timeIntervalSince(began), 0.1)
+    }
+
     func testCameraThatIsSwitchedOffLeavesTheList() {
         let nikon = NetworkNikon()
         let finder = finder(only: nikon.address)
