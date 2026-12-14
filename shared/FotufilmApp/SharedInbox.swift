@@ -4,11 +4,23 @@ import Foundation
 enum SharedInbox {
     static let groupIdentifier = "group.com.muastudio.fotufilm"
 
-    /// What the sender chose in the extension. Both fields are optional so a handoff written by
+    /// Several pictures shared together, to be filed as one roll or album. `index` is the
+    /// picture's place in the selection and `count` the size of the whole selection, so the app
+    /// can tell a roll still being written from one that has fully arrived.
+    struct Roll: Codable, Equatable, Sendable {
+        let id: String
+        let index: Int
+        let count: Int
+    }
+
+    /// What the sender chose in the extension. Every field is optional so a handoff written by
     /// an older extension, which only ever carried a film, still reads.
     private struct Metadata: Codable {
         var preferredStockID: String?
         var opensAsNegative: Bool?
+        var roll: Roll?
+        /// The picture's name in the sending app, such as `IMG_0412`.
+        var name: String?
     }
 
     private static let metadataSuffix = ".fotufilm-share.json"
@@ -33,15 +45,17 @@ enum SharedInbox {
     /// drain a half-published handoff. `asNegative` asks the app to open an image as a scanned
     /// negative rather than as a photograph.
     static func stage(_ url: URL, preferredStockID: String? = nil,
-                      asNegative: Bool = false) -> URL? {
+                      asNegative: Bool = false, roll: Roll? = nil,
+                      name: String? = nil) -> URL? {
         guard let directory else { return nil }
         let filename = stagedFilename(extension: url.pathExtension)
         let destination = directory.appendingPathComponent(filename)
         let pending = directory.appendingPathComponent(".\(filename).incoming")
         do {
             try FileManager.default.copyItem(at: url, to: pending)
-            return try publish(pending, as: destination,
-                               preferredStockID: preferredStockID, asNegative: asNegative)
+            return try publish(pending, as: destination, metadata: Metadata(
+                preferredStockID: preferredStockID, opensAsNegative: asNegative,
+                roll: roll, name: name))
         } catch {
             try? FileManager.default.removeItem(at: pending)
             try? FileManager.default.removeItem(at: metadataURL(for: destination))
@@ -52,15 +66,17 @@ enum SharedInbox {
     /// Writes bytes the extension was given in memory rather than as a file — an item provider is
     /// entitled to hand over either.
     static func stage(_ data: Data, extension pathExtension: String,
-                      preferredStockID: String? = nil, asNegative: Bool = false) -> URL? {
+                      preferredStockID: String? = nil, asNegative: Bool = false,
+                      roll: Roll? = nil, name: String? = nil) -> URL? {
         guard let directory else { return nil }
         let filename = stagedFilename(extension: pathExtension)
         let destination = directory.appendingPathComponent(filename)
         let pending = directory.appendingPathComponent(".\(filename).incoming")
         do {
             try data.write(to: pending, options: .atomic)
-            return try publish(pending, as: destination,
-                               preferredStockID: preferredStockID, asNegative: asNegative)
+            return try publish(pending, as: destination, metadata: Metadata(
+                preferredStockID: preferredStockID, opensAsNegative: asNegative,
+                roll: roll, name: name))
         } catch {
             try? FileManager.default.removeItem(at: pending)
             try? FileManager.default.removeItem(at: metadataURL(for: destination))
@@ -74,12 +90,15 @@ enum SharedInbox {
     }
 
     private static func publish(_ pending: URL, as destination: URL,
-                                preferredStockID: String?, asNegative: Bool) throws -> URL {
-        let stockID = preferredStockID.flatMap { $0.isEmpty ? nil : $0 }
-        if stockID != nil || asNegative {
-            let metadata = try JSONEncoder().encode(
-                Metadata(preferredStockID: stockID, opensAsNegative: asNegative ? true : nil))
-            try metadata.write(to: metadataURL(for: destination), options: .atomic)
+                                metadata: Metadata) throws -> URL {
+        var metadata = metadata
+        if metadata.preferredStockID?.isEmpty == true { metadata.preferredStockID = nil }
+        if metadata.opensAsNegative == false { metadata.opensAsNegative = nil }
+        if metadata.name?.isEmpty == true { metadata.name = nil }
+        if metadata.preferredStockID != nil || metadata.opensAsNegative != nil
+            || metadata.roll != nil || metadata.name != nil {
+            try JSONEncoder().encode(metadata)
+                .write(to: metadataURL(for: destination), options: .atomic)
         }
         try FileManager.default.moveItem(at: pending, to: destination)
         return destination
@@ -102,6 +121,16 @@ enum SharedInbox {
     /// Whether the sender asked for this image to open as a scanned negative.
     static func opensAsNegative(_ media: URL) -> Bool {
         metadata(for: media)?.opensAsNegative ?? false
+    }
+
+    /// The roll this picture was shared in, when it was one of several.
+    static func roll(of media: URL) -> Roll? {
+        metadata(for: media)?.roll
+    }
+
+    /// The picture's name in the app it was shared from, when that app gave one.
+    static func name(of media: URL) -> String? {
+        metadata(for: media)?.name
     }
 
     /// Everything waiting, oldest first, so a share of several files opens in
