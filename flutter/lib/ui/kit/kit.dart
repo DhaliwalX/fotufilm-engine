@@ -12,5 +12,6 @@ export 'progress_bar.dart';
 export 'scroll.dart';
 export 'section.dart';
 export 'segmented_control.dart';
+export 'spring.dart';
 export 'tile_selector.dart';
 export 'tooltip.dart';

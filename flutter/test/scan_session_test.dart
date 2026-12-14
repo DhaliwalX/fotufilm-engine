@@ -1721,7 +1721,7 @@ void main() {
       expect(find.textContaining('Merged from'), findsNothing);
 
       // The strip is along the bottom, the window wide, and the live view gives it room.
-      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 800));
       final strip = tester.getRect(find.byKey(frameStripKey));
       expect((strip.left, strip.right, strip.bottom), (0, 1200, 800));
       expect(strip.height, ScanSession.stripHeightAtFirst);
@@ -1833,7 +1833,7 @@ void main() {
       engine.show(4);
       await tester.pump();
       await tester.pump();
-      Future<void> wait([int milliseconds = 300]) async {
+      Future<void> wait([int milliseconds = 800]) async {
         await tester.pump();
         await tester.pump();
         await tester.pump(Duration(milliseconds: milliseconds));
@@ -1885,7 +1885,7 @@ void main() {
       final easing = tester.getRect(frame(first));
       expect(easing.width, allOf(lessThan(wide.width), greaterThan(wide.height * 4 / 6)));
       expect(tester.getRect(frame(second)).left, lessThan(next.left));
-      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pump(const Duration(milliseconds: 800));
       final thumbnail = tester.getRect(frame(first));
       expect(thumbnail.width, lessThan(thumbnail.height), reason: 'and in the strip');
       engine.developGate!.complete();
@@ -2136,7 +2136,7 @@ void main() {
       engine.show(4);
       await tester.pump();
       await tester.pump();
-      Future<void> wait([int milliseconds = 300]) async {
+      Future<void> wait([int milliseconds = 800]) async {
         await tester.pump();
         await tester.pump();
         await tester.pump(Duration(milliseconds: milliseconds));
@@ -2294,6 +2294,8 @@ void main() {
       await tester.pump();
       expect(scan.shown, same(scan.captures.single), reason: 'a click shows the frame in the session');
       expect(scan.editing, isFalse);
+      // Once its bar has come up.
+      await tester.pump(const Duration(milliseconds: 800));
       await tester.tap(find.byKey(shownEditKey));
       await tester.pump();
       await tester.pump();
@@ -2359,7 +2361,7 @@ void main() {
       engine.show(4);
       await tester.pump();
       await tester.pump();
-      Future<void> wait([int milliseconds = 400]) async {
+      Future<void> wait([int milliseconds = 800]) async {
         await tester.pump();
         await tester.pump();
         await tester.pump(Duration(milliseconds: milliseconds));

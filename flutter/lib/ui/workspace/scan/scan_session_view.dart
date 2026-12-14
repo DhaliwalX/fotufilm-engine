@@ -11,6 +11,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui show Image;
 
 import 'package:flutter/gestures.dart' show kPrimaryButton, kSecondaryButton;
+import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -42,9 +43,6 @@ class _ScanSessionViewState extends State<ScanSessionView> {
   ScanSession get scan => widget.editor.scan;
   final _keys = FocusNode(debugLabel: 'scan session');
   bool _wasOpen = false;
-
-  /// The strip is the same one whether it is eased to its height or put there.
-  final _strip = GlobalKey(debugLabel: 'scan strip');
 
   @override
   void initState() {
@@ -171,7 +169,7 @@ class _ScanSessionViewState extends State<ScanSessionView> {
     if (!scan.open || scan.editing) return const SizedBox.shrink();
     final palette = Palette.of(context);
     final Widget strip = scan.captures.isNotEmpty
-        ? _FrameStrip(key: _strip, scan: scan)
+        ? _FrameStrip(scan: scan)
         : const SizedBox(width: double.infinity);
     return Focus(
       focusNode: _keys,
@@ -196,17 +194,13 @@ class _ScanSessionViewState extends State<ScanSessionView> {
                   ],
                 ),
               ),
-              // The strip comes up from the bottom with the first frame, and eases to another
+              // The strip springs up from the bottom with the first frame, and to another
               // height; a drag of its edge moves it with the pointer.
-              if (scan.stripHeightDragged != null || MediaQuery.disableAnimationsOf(context))
-                strip
-              else
-                AnimatedSize(
-                  duration: const Duration(milliseconds: 240),
-                  curve: Curves.easeOutCubic,
-                  alignment: Alignment.topCenter,
-                  child: strip,
-                ),
+              SpringSize(
+                alignment: Alignment.topCenter,
+                animate: scan.stripHeightDragged == null,
+                child: strip,
+              ),
             ],
           ),
         ),
@@ -215,10 +209,10 @@ class _ScanSessionViewState extends State<ScanSessionView> {
   }
 }
 
-/// How long a change in the session takes to show, in milliseconds; none where the system
-/// asks for less motion.
-Duration _motion(BuildContext context, int milliseconds) =>
-    MediaQuery.disableAnimationsOf(context) ? Duration.zero : Duration(milliseconds: milliseconds);
+/// How long a fade takes on the smooth spring's path; none where the system asks for less
+/// motion.
+Duration _fade(BuildContext context) =>
+    MediaQuery.disableAnimationsOf(context) ? Duration.zero : Springs.smooth.settle;
 
 /// The folder the rolls are scanned into, the camera, and Done.
 class _Header extends StatelessWidget {
@@ -389,7 +383,7 @@ class _LiveView extends StatelessWidget {
 /// frame showing brings the live view back. The strip's top edge drags to make the frames larger
 /// or smaller; a double click puts it back.
 class _FrameStrip extends StatefulWidget {
-  const _FrameStrip({super.key, required this.scan});
+  const _FrameStrip({required this.scan});
   final ScanSession scan;
 
   @override
@@ -400,8 +394,7 @@ class _FrameStripState extends State<_FrameStrip> with SingleTickerProviderState
   final _scroll = ScrollController();
 
   /// The strip going to its end as a frame comes in there, from where it was.
-  late final _toEnd = AnimationController(vsync: this, duration: const Duration(milliseconds: 300))
-    ..addListener(_followEnd);
+  late final _toEnd = AnimationController.unbounded(vsync: this)..addListener(_followEnd);
   double _from = 0;
   late final _hover = _PreviewHover(widget.scan);
   int _shown = 0;
@@ -430,8 +423,7 @@ class _FrameStripState extends State<_FrameStrip> with SingleTickerProviderState
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients) return;
       final end = _scroll.position.maxScrollExtent;
-      final along = Curves.easeOutCubic.transform(_toEnd.value);
-      _scroll.jumpTo(_from + (end - _from) * along);
+      _scroll.jumpTo(_from + (end - _from) * _toEnd.value);
     });
   }
 
@@ -464,7 +456,8 @@ class _FrameStripState extends State<_FrameStrip> with SingleTickerProviderState
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients) return;
       _from = _scroll.position.pixels;
-      _toEnd.forward(from: 0);
+      _toEnd.value = 0;
+      _toEnd.springTo(1);
     });
   }
 
@@ -519,26 +512,18 @@ class _FrameStripState extends State<_FrameStrip> with SingleTickerProviderState
                           ),
                         ),
                         // While a frame has the live view's place, the camera goes on at the
-                        // strip's end, after the last frame and always in view. It opens out
-                        // from the end and closes back into it.
-                        AnimatedSwitcher(
-                          duration: _motion(context, 220),
-                          switchInCurve: Curves.easeOutCubic,
-                          switchOutCurve: Curves.easeInCubic,
-                          layoutBuilder: (current, previous) => Stack(
-                            alignment: Alignment.centerRight,
-                            children: [...previous, ?current],
-                          ),
-                          transitionBuilder: (child, animation) => SizeTransition(
+                        // strip's end, after the last frame and always in view. It springs
+                        // out from the end and back into it.
+                        SpringPresence(
+                          builder: (context, shown, child) => SizeTransition(
                             axis: Axis.horizontal,
                             alignment: Alignment.centerLeft,
-                            sizeFactor: animation,
-                            child: FadeTransition(opacity: animation, child: child),
+                            sizeFactor: shown,
+                            child: FadeTransition(opacity: shown.drive(springUnit), child: child),
                           ),
                           child: scan.shown == null
-                              ? const SizedBox.shrink(key: ValueKey('no live tile'))
+                              ? null
                               : Row(
-                                  key: const ValueKey('live tile'),
                                   mainAxisSize: MainAxisSize.min,
                                   crossAxisAlignment: CrossAxisAlignment.stretch,
                                   children: [
@@ -624,11 +609,13 @@ class _LiveTile extends StatefulWidget {
 }
 
 class _LiveTileState extends State<_LiveTile> with SingleTickerProviderStateMixin {
-  /// The border's breath, in and out.
-  late final _breath = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1400),
-    value: 1,
+  /// The border's breath, in and out: a spring with nothing to slow it, let go from all the
+  /// way in, swings about its middle for as long as it is left to.
+  late final _breath = AnimationController.unbounded(vsync: this, value: 1);
+  static final _swing = SpringDescription(
+    mass: 1,
+    stiffness: math.pow(2 * math.pi / 2.8, 2).toDouble(),
+    damping: 0,
   );
 
   bool get _live => widget.scan.camera == ScanCamera.live;
@@ -636,7 +623,7 @@ class _LiveTileState extends State<_LiveTile> with SingleTickerProviderStateMixi
   void _sync() {
     final breathes = _live && !MediaQuery.disableAnimationsOf(context);
     if (breathes && !_breath.isAnimating) {
-      _breath.repeat(reverse: true);
+      _breath.animateWith(SpringSimulation(_swing, 1, .5, 0));
     } else if (!breathes && _breath.isAnimating) {
       _breath.stop();
       _breath.value = 1;
@@ -705,7 +692,9 @@ class _LiveTileState extends State<_LiveTile> with SingleTickerProviderStateMixi
                             color: palette.canvas,
                             border: live
                                 ? Border.all(
-                                    color: red.withValues(alpha: .4 + .6 * _breath.value),
+                                    color: red.withValues(
+                                      alpha: .4 + .6 * _breath.value.clamp(0, 1),
+                                    ),
                                     width: 2,
                                   )
                                 : Border.all(color: palette.border),
@@ -895,11 +884,7 @@ class _StripFrameState extends State<_StripFrame> with SingleTickerProviderState
   bool _over = false;
 
   /// The frame coming into the strip: 0 not there yet, 1 in its place.
-  late final _enter = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 260),
-    value: widget.enters ? 0 : 1,
-  );
+  late final _enter = AnimationController.unbounded(vsync: this, value: widget.enters ? 0 : 1);
 
   @override
   void initState() {
@@ -911,7 +896,9 @@ class _StripFrameState extends State<_StripFrame> with SingleTickerProviderState
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (_enter.value < 1 && !_enter.isAnimating) {
-      MediaQuery.disableAnimationsOf(context) ? _enter.value = 1 : _enter.forward();
+      MediaQuery.disableAnimationsOf(context)
+          ? _enter.value = 1
+          : _enter.springTo(1, spring: Springs.lively);
     }
   }
 
@@ -1000,8 +987,8 @@ class _StripFrameState extends State<_StripFrame> with SingleTickerProviderState
         _over || identical(widget.scan.previewed, capture) || identical(widget.scan.shown, capture);
     // The border takes the accent, and the picture comes and changes, with a fade.
     final picture = AnimatedContainer(
-      duration: _motion(context, 140),
-      curve: Curves.easeOut,
+      duration: _fade(context),
+      curve: Springs.smooth.curve,
       decoration: BoxDecoration(
         color: palette.canvas,
         border: Border.all(color: lit ? palette.accent : palette.border, width: lit ? 2 : 1),
@@ -1011,9 +998,9 @@ class _StripFrameState extends State<_StripFrame> with SingleTickerProviderState
         fit: StackFit.expand,
         children: [
           AnimatedSwitcher(
-            duration: _motion(context, 240),
-            switchInCurve: Curves.easeOut,
-            switchOutCurve: Curves.easeIn,
+            duration: _fade(context),
+            switchInCurve: Springs.smooth.curve,
+            switchOutCurve: Springs.smooth.curve.flipped,
             layoutBuilder: (current, previous) =>
                 Stack(fit: StackFit.expand, children: [...previous, ?current]),
             child: positive != null
@@ -1031,7 +1018,8 @@ class _StripFrameState extends State<_StripFrame> with SingleTickerProviderState
             child: Padding(
               padding: const EdgeInsets.all(4),
               child: AnimatedOpacity(
-                duration: _motion(context, 160),
+                duration: _fade(context),
+                curve: Springs.smooth.curve,
                 opacity: positive != null && capture.refreshing ? 1 : 0,
                 child: positive != null && capture.refreshing
                     ? Spinner(color: palette.onSelected, size: 12)
@@ -1042,13 +1030,15 @@ class _StripFrameState extends State<_StripFrame> with SingleTickerProviderState
         ],
       ),
     );
-    final curved = CurvedAnimation(parent: _enter, curve: Curves.easeOutCubic);
-    // A frame just taken opens out of the strip's end, its picture fading in.
+    // A frame just taken springs out of the strip's end, its picture fading in.
     return SizeTransition(
       axis: Axis.horizontal,
       alignment: Alignment.centerLeft,
-      sizeFactor: curved,
-      child: FadeTransition(opacity: curved, child: _frame(context, picture, shape)),
+      sizeFactor: _enter,
+      child: FadeTransition(
+        opacity: _enter.drive(springUnit),
+        child: _frame(context, picture, shape),
+      ),
     );
   }
 
@@ -1099,12 +1089,11 @@ class _StripFrameState extends State<_StripFrame> with SingleTickerProviderState
               // The frame showing gives the live view back.
               widget.scan.show(identical(widget.scan.shown, capture) ? null : capture);
             },
-            // A frame turned, cropped or read at last takes its new shape with an ease, and
-            // the frames after it move over as it does.
-            child: TweenAnimationBuilder<double>(
-              tween: Tween(end: shape),
-              duration: _motion(context, 240),
-              curve: Curves.easeOutCubic,
+            // A frame turned, cropped or read at last springs to its new shape, and the
+            // frames after it move over as it does.
+            child: SpringBuilder(
+              value: shape,
+              spring: Springs.lively,
               builder: (context, shape, _) => SizedBox(
                 width: widget.height * shape,
                 child: Column(
@@ -1428,91 +1417,24 @@ class _ShownFrame extends StatelessWidget {
   }
 }
 
-/// Keeps the bar of the frame showing under it: the bar rises into place as a frame comes on
-/// show, stays as one frame gives way to another, and sinks away as the live view comes back.
-class _ShownBarHost extends StatefulWidget {
+/// Keeps the bar of the frame showing under it: the bar springs up into place as a frame
+/// comes on show, stays as one frame gives way to another, and sinks away as the live view
+/// comes back.
+class _ShownBarHost extends StatelessWidget {
   const _ShownBarHost({required this.scan});
   final ScanSession scan;
 
-  @override
-  State<_ShownBarHost> createState() => _ShownBarHostState();
-}
-
-class _ShownBarHostState extends State<_ShownBarHost> with SingleTickerProviderStateMixin {
-  late final _in = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 220),
-    reverseDuration: const Duration(milliseconds: 160),
-  )..addStatusListener(_settled);
-  late final _eased = CurvedAnimation(
-    parent: _in,
-    curve: Curves.easeOutCubic,
-    reverseCurve: Curves.easeInCubic,
-  );
-  late final _rise = Tween(begin: const Offset(0, .4), end: Offset.zero).animate(_eased);
-
-  /// The frame the bar is of, kept while the bar goes.
-  ScanCapture? _last;
-  bool _syncing = false;
-
-  void _settled(AnimationStatus status) {
-    // Gone: nothing is left of it.
-    if (status == AnimationStatus.dismissed && mounted && !_syncing) setState(() {});
-  }
-
-  void _sync() {
-    _syncing = true;
-    final shown = widget.scan.shown;
-    final still = MediaQuery.disableAnimationsOf(context);
-    if (shown != null) {
-      _last = shown;
-      if (still) {
-        _in.value = 1;
-      } else if (_in.status != AnimationStatus.forward && !_in.isCompleted) {
-        _in.forward();
-      }
-    } else if (still || _last == null) {
-      _in.value = 0;
-    } else if (_in.status != AnimationStatus.reverse && !_in.isDismissed) {
-      _in.reverse();
-    }
-    _syncing = false;
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _sync();
-  }
-
-  @override
-  void didUpdateWidget(_ShownBarHost old) {
-    super.didUpdateWidget(old);
-    _sync();
-  }
-
-  @override
-  void dispose() {
-    _eased.dispose();
-    _in.dispose();
-    super.dispose();
-  }
+  static final _rise = Tween(begin: const Offset(0, .6), end: Offset.zero);
 
   @override
   Widget build(BuildContext context) {
-    final shown = widget.scan.shown;
-    final of = shown ?? (_in.isDismissed ? null : _last);
-    if (of == null) return const SizedBox.shrink();
-    return IgnorePointer(
-      // Going, it is no longer pressed.
-      ignoring: shown == null,
-      child: FadeTransition(
-        opacity: _eased,
-        child: SlideTransition(
-          position: _rise,
-          child: _ShownBar(scan: widget.scan, capture: of),
-        ),
+    final shown = scan.shown;
+    return SpringPresence(
+      builder: (context, there, child) => FadeTransition(
+        opacity: there.drive(springUnit),
+        child: SlideTransition(position: there.drive(_rise), child: child),
       ),
+      child: shown == null ? null : _ShownBar(scan: scan, capture: shown),
     );
   }
 }
@@ -1765,7 +1687,7 @@ class _ShownBar extends StatelessWidget {
 }
 
 /// What it holds gives way to what it holds next, told apart by `id`: the old fades out as the
-/// new fades in, and its width eases from the one to the other, both kept against the side
+/// new fades in, and its width springs from the one to the other, both kept against the side
 /// they are `toward`.
 class _Morph extends StatefulWidget {
   const _Morph({required this.id, required this.toward, required this.child});
@@ -1778,29 +1700,15 @@ class _Morph extends StatefulWidget {
 }
 
 class _MorphState extends State<_Morph> with SingleTickerProviderStateMixin {
-  late final _t = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 260),
-    value: 1,
-  )..addStatusListener(_settled);
-  late final _out = CurvedAnimation(
-    parent: ReverseAnimation(_t),
-    curve: const Interval(.5, 1, curve: Curves.easeIn),
-  );
-  late final _in = CurvedAnimation(
-    parent: _t,
-    curve: const Interval(.35, 1, curve: Curves.easeOut),
-  );
+  /// How far the new has taken the old's place: 0 the old, 1 the new.
+  late final _t = AnimationController.unbounded(vsync: this, value: 1);
+
+  /// The old is gone by half way, and the new begins a little before that.
+  static final _out = _Ramp(.5, 0), _in = _Ramp(.3, 1);
 
   /// What it held, while that goes; only ever the one.
   Widget? _old;
   Object? _oldId;
-
-  void _settled(AnimationStatus status) {
-    if (status == AnimationStatus.completed && mounted && _old != null) {
-      setState(() => _old = null);
-    }
-  }
 
   @override
   void didUpdateWidget(_Morph old) {
@@ -1813,13 +1721,14 @@ class _MorphState extends State<_Morph> with SingleTickerProviderStateMixin {
     }
     _old = old.child;
     _oldId = old.id;
-    _t.forward(from: 0);
+    _t.value = 0;
+    _t.springTo(1).whenComplete(() {
+      if (mounted && !_t.isAnimating && _old != null) setState(() => _old = null);
+    });
   }
 
   @override
   void dispose() {
-    _out.dispose();
-    _in.dispose();
     _t.dispose();
     super.dispose();
   }
@@ -1827,37 +1736,44 @@ class _MorphState extends State<_Morph> with SingleTickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     final old = _old;
-    final held = Stack(
-      clipBehavior: Clip.none,
+    return SpringSize(
       alignment: widget.toward,
-      children: [
-        if (old != null)
-          // Out of the layout, at its own width, and no longer pressed.
-          Positioned.fill(
-            key: ValueKey(_oldId),
-            child: IgnorePointer(
-              child: FadeTransition(
-                opacity: _out,
-                child: OverflowBox(
-                  minWidth: 0,
-                  maxWidth: double.infinity,
-                  alignment: widget.toward,
-                  child: old,
+      child: Stack(
+        clipBehavior: Clip.none,
+        alignment: widget.toward,
+        children: [
+          if (old != null)
+            // Out of the layout, at its own width, and no longer pressed.
+            Positioned.fill(
+              key: ValueKey(_oldId),
+              child: IgnorePointer(
+                child: FadeTransition(
+                  opacity: _t.drive(_out),
+                  child: OverflowBox(
+                    minWidth: 0,
+                    maxWidth: double.infinity,
+                    alignment: widget.toward,
+                    child: old,
+                  ),
                 ),
               ),
             ),
-          ),
-        FadeTransition(key: ValueKey(widget.id), opacity: _in, child: widget.child),
-      ],
-    );
-    if (MediaQuery.disableAnimationsOf(context)) return held;
-    return AnimatedSize(
-      duration: const Duration(milliseconds: 260),
-      curve: Curves.easeInOutCubic,
-      alignment: widget.toward,
-      child: held,
+          FadeTransition(key: ValueKey(widget.id), opacity: _t.drive(_in), child: widget.child),
+        ],
+      ),
     );
   }
+}
+
+/// An opacity along a spring's way. Fading in (`to` 1) it is nothing until `edge` and all
+/// there at the way's end; fading out (`to` 0) it is all there at the start and gone by `edge`.
+class _Ramp extends Animatable<double> {
+  const _Ramp(this.edge, this.to);
+  final double edge, to;
+
+  @override
+  double transform(double t) =>
+      to == 1 ? ((t - edge) / (1 - edge)).clamp(0.0, 1.0) : (1 - t / edge).clamp(0.0, 1.0);
 }
 
 /// The strip of captured frames and the edge that resizes it, for tests.
