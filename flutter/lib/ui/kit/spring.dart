@@ -66,7 +66,7 @@ abstract final class Springs {
   static final smooth = Spring(period: const Duration(milliseconds: 300));
 
   /// Passes its mark a little and comes back: what arrives.
-  static final lively = Spring(period: const Duration(milliseconds: 380), bounce: .22);
+  static final lively = Spring(period: const Duration(milliseconds: 380), bounce: .3);
 }
 
 /// A spring's value kept between nothing and all, for an opacity: a spring may pass its mark.

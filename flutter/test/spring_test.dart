@@ -87,9 +87,10 @@ void main() {
             },
             child: there
                 ? GestureDetector(
+                    key: const ValueKey('it'),
                     behavior: HitTestBehavior.opaque,
                     onTap: () => pressed++,
-                    child: const SizedBox(key: ValueKey('it'), width: 50, height: 50),
+                    child: const SizedBox(width: 50, height: 50),
                   )
                 : null,
           ),

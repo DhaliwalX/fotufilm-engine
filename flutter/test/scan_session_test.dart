@@ -2050,7 +2050,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 60));
       expect(strip().bottom, greaterThan(800), reason: 'still coming up');
       expect(strip().top, lessThan(800));
-      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump(const Duration(milliseconds: 1000));
       expect(strip().bottom, 800);
       final had = tester.getSize(frame('DSC_0042.NEF')).width;
       expect(room(frame('DSC_0042.NEF')), had, reason: 'all there, risen with the strip');
@@ -2062,7 +2062,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 60));
       expect(room(frame('DSC_0043.NEF')), allOf(greaterThan(0), lessThan(had)));
       expect(strip().bottom, 800, reason: 'the strip itself stays where it is');
-      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump(const Duration(milliseconds: 1000));
       expect(room(frame('DSC_0043.NEF')), tester.getSize(frame('DSC_0043.NEF')).width);
       expect(find.text('2 frames captured'), findsOneWidget);
 
@@ -2072,13 +2072,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 60));
       final tile = tester.getSize(find.byKey(liveTileKey)).width;
       expect(room(find.byKey(liveTileKey)), allOf(greaterThan(0), lessThan(tile)));
-      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump(const Duration(milliseconds: 1000));
       expect(room(find.byKey(liveTileKey)), greaterThan(tile));
       scan.show(null);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 60));
       expect(find.byKey(liveTileKey), findsOneWidget, reason: 'closing, not gone at once');
-      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump(const Duration(milliseconds: 1000));
       expect(find.byKey(liveTileKey), findsNothing);
       expect(tester.takeException(), isNull);
       await scan.close();
@@ -2116,7 +2116,7 @@ void main() {
                 .width,
             tester.getSize(frame(name)).width);
       }
-      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump(const Duration(milliseconds: 1000));
       expect(tester.takeException(), isNull);
       await scan.close();
       await tester.pump(const Duration(milliseconds: 500));
