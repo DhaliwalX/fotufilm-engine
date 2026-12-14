@@ -159,8 +159,13 @@ final class HostCameras {
     }
 
     /// Puts a file out of the roll: in the Trash, where it can be had back. Tests remove theirs.
+    /// Foundation has a Trash only on Apple's systems; elsewhere the file is refused, not deleted.
     nonisolated(unsafe) static var discard: (URL) throws -> Void = {
+        #if canImport(Darwin)
         try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
+        #else
+        throw CocoaError(.featureUnsupported, userInfo: [NSFilePathErrorKey: $0.path])
+        #endif
     }
 
     /// The files one frame of a roll is: `file`, the others of its name beside it (a raw's
