@@ -215,8 +215,10 @@ public final class TetherCamera {
     /// makes more than one of each picture. The live view waits meanwhile. Of a camera set to
     /// take a series at one release, `more` is asked as each picture comes whether the pictures
     /// there are are all of it, and the rest are waited for.
-    public func capture(more: (([TetherPicture]) -> TetherSeries)? = nil) throws -> [TetherPicture] {
-        try command { try driver.capture(more: more) }
+    /// `told` hears how far along it is, on the thread that asked for the picture.
+    public func capture(told: ((TetherCaptureStep) -> Void)? = nil,
+                        more: (([TetherPicture]) -> TetherSeries)? = nil) throws -> [TetherPicture] {
+        try command { try driver.capture(told: told, more: more) }
     }
 
     /// Ends the live view and lets the camera go. Safe to call twice.
@@ -266,20 +268,38 @@ public enum TetherCameras {
     /// The cameras connected now: those on USB, and only when there is none, those found on the
     /// network. `address` is where the person said a network camera is, if they did.
     public static func list(address: String? = nil) -> [TetherCameraDescription] {
-        var cameras: [TetherCameraDescription] = []
+        var cameras: [(camera: TetherCameraDescription, tethers: Bool)] = []
         #if canImport(IOUSBHost)
-        cameras += USBStillImageTransport.ports().map { TetherCameraDescription(id: $0.id, name: $0.name) }
+        cameras += USBStillImageTransport.ports().map {
+            (TetherCameraDescription(id: $0.id, name: $0.name), $0.vendorID == nikon)
+        }
         #endif
         #if canImport(ImageIO)
         if simulated {
-            cameras.append(TetherCameraDescription(id: SimulatedDriver.cameraID,
-                                                   name: SimulatedDriver.cameraName))
+            cameras.append((TetherCameraDescription(id: SimulatedDriver.cameraID,
+                                                    name: SimulatedDriver.cameraName), true))
         }
         #endif
         #if os(macOS)
-        if cameras.isEmpty { cameras = NetworkCameraFinder.shared.cameras(address: address) }
+        return offered(attached: cameras) { NetworkCameraFinder.shared.cameras(address: address) }
+        #else
+        return cameras.map(\.camera)
         #endif
-        return cameras
+    }
+
+    /// Nikon's USB vendor number.
+    static let nikon: UInt16 = 0x04B0
+
+    /// The cameras to offer, of those attached and those on the network. A camera on USB is
+    /// the one to use, and the network is not looked at. But a phone plugged in to charge is on
+    /// USB as a camera too: while nothing attached is of a make that can be tethered, the
+    /// cameras on the network are offered instead, and what is attached only when there are
+    /// none, where it says for itself why it cannot be used.
+    static func offered(attached: [(camera: TetherCameraDescription, tethers: Bool)],
+                        network: () -> [TetherCameraDescription]) -> [TetherCameraDescription] {
+        if attached.contains(where: \.tethers) { return attached.map(\.camera) }
+        let found = network()
+        return found.isEmpty ? attached.map(\.camera) : found
     }
 
     /// Connects to a listed camera and starts its live view.

@@ -874,10 +874,21 @@ const _captureDetail =
     'the film still until the last frame: a series whose frames do not line up is not merged.';
 
 /// How far along a pixel shift series is, for tests to find.
-final seriesProgressKey = GlobalKey(debugLabel: 'series progress');
+final captureProgressKey = GlobalKey(debugLabel: 'capture progress');
 
 /// Retake, for tests to press.
 final retakeButtonKey = GlobalKey(debugLabel: 'retake');
+
+/// Where a capture has got to, in a few words.
+String _captureStep(ScanSession scan) {
+  final picture = scan.receiving, frames = scan.seriesFrames;
+  if (scan.merging != null) return 'Merging $frames frames';
+  if (picture == 0) return 'Taking the picture';
+  // A frame that has all come, while the camera is waited on for the next.
+  if (frames >= picture) return 'Frame $frames received';
+  if (frames > 0) return 'Receiving frame $picture';
+  return picture == 1 ? 'Receiving the picture' : 'Receiving picture $picture';
+}
 
 /// Retake and Capture, and under them what became of the newest frame captured. The frames themselves are in
 /// the strip along the bottom.
@@ -926,17 +937,20 @@ class _CapturePanel extends StatelessWidget {
           const SizedBox(height: 6),
           Text('This camera does not take pictures from a computer.', style: muted),
         ],
-        // A pixel shift series: its frames as they come, then their merge.
-        if (scan.capturing && scan.seriesFrames > 0) ...[
+        // The capture as it goes: the exposure, each picture as it comes from the camera, and of
+        // a pixel shift series the merge of its frames.
+        if (scan.capturing) ...[
           const SizedBox(height: 10),
-          ProgressBar(key: seriesProgressKey, value: scan.merging),
-          const SizedBox(height: 4),
-          Text(
-            scan.merging == null
-                ? 'Frame ${scan.seriesFrames}'
-                : 'Merging ${scan.seriesFrames} frames',
-            style: muted,
+          ProgressBar(
+            key: captureProgressKey,
+            value: scan.merging ?? (scan.receiving > 0 ? scan.received : null),
           ),
+          const SizedBox(height: 4),
+          Text(_captureStep(scan), style: muted),
+        ],
+        if (scan.captureProblem != null) ...[
+          const SizedBox(height: 10),
+          _Problem(message: scan.captureProblem!, onDismiss: scan.dismissCaptureProblem),
         ],
         if (newest != null) ...[
           const SizedBox(height: 8),

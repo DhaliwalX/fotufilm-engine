@@ -43,6 +43,8 @@ final class ScriptedNikon: PTPTransport {
     /// is a body that says the capture is complete after each frame rather than after the last.
     var series: [(name: String, data: Data)] = []
     var completesFrames = false
+    /// How long each picture is in coming: a body on a slow network.
+    var pictureDelay: TimeInterval = 0
     private var coming: [(name: String, data: Data)] = []
     /// Times the body says it is busy before it takes the picture.
     var busyBeforeCapture = 0
@@ -68,6 +70,18 @@ final class ScriptedNikon: PTPTransport {
 
     func operations(_ code: UInt16) -> [[UInt32]] {
         log.filter { $0.code == code }.map(\.parameters)
+    }
+
+    /// A picture comes in two halves.
+    func transact(code: UInt16, transaction: UInt32, parameters: [UInt32], dataOut: Data?,
+                  timeout: TimeInterval, received: ((Int) -> Void)?) throws -> PTPAnswer {
+        let answer = try transact(code: code, transaction: transaction, parameters: parameters,
+                                  dataOut: dataOut, timeout: timeout)
+        if code == PTP.Operation.getObject, answer.isOK {
+            received?(answer.data.count / 2)
+            received?(answer.data.count)
+        }
+        return answer
     }
 
     func transact(code: UInt16, transaction: UInt32, parameters: [UInt32], dataOut: Data?,
@@ -243,6 +257,7 @@ final class ScriptedNikon: PTPTransport {
             return PTPAnswer(code: PTP.Response.ok, data: writer.data)
         case PTP.Operation.getObject where takesPictures:
             guard let picture = held[parameters[0]] else { return refuse(PTP.Response.invalidObjectHandle) }
+            if pictureDelay > 0 { Thread.sleep(forTimeInterval: pictureDelay) }
             return PTPAnswer(code: PTP.Response.ok, data: picture.data)
         case PTP.Operation.deleteObject where takesPictures:
             guard held.removeValue(forKey: parameters[0]) != nil else {

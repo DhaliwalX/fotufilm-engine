@@ -28,10 +28,13 @@ final class SimulatedDriver: TetherDriver {
     let captures = true
 
     /// The whole chart as the lens stands, as a camera's JPEG.
-    func capture(more: (([TetherPicture]) -> TetherSeries)?) throws -> [TetherPicture] {
+    func capture(told: ((TetherCaptureStep) -> Void)?,
+                 more: (([TetherPicture]) -> TetherSeries)?) throws -> [TetherPicture] {
         guard live, let scene else {
             throw TetherError(.notReady, "The simulated camera is not showing its live view.")
         }
+        level = 0
+        told?(.exposing)
         let blur = 1 + Double(abs(position - Self.focused)) * 0.06
         guard let soft = Self.draw(scene, width: max(8, Int(Double(scene.width) / blur)),
                                    height: max(8, Int(Double(scene.height) / blur))),
@@ -40,6 +43,7 @@ final class SimulatedDriver: TetherDriver {
             throw TetherError(.transport, "The simulated camera could not make its picture.")
         }
         taken += 1
+        told?(.receiving(picture: 1, fraction: 1))
         return [TetherPicture(name: String(format: "SIM_%04d.JPG", taken), data: jpeg)]
     }
 

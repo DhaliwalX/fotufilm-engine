@@ -13,7 +13,21 @@ public protocol PTPTransport: AnyObject {
     func transact(code: UInt16, transaction: UInt32, parameters: [UInt32], dataOut: Data?,
                   timeout: TimeInterval) throws -> PTPAnswer
 
+    /// The same, with `received` told how many bytes of the camera's data have come, as they
+    /// come: a picture is a while in coming.
+    func transact(code: UInt16, transaction: UInt32, parameters: [UInt32], dataOut: Data?,
+                  timeout: TimeInterval, received: ((Int) -> Void)?) throws -> PTPAnswer
+
     func close()
+}
+
+extension PTPTransport {
+    /// A transport that does not say how its data comes answers once it has all come.
+    func transact(code: UInt16, transaction: UInt32, parameters: [UInt32], dataOut: Data?,
+                  timeout: TimeInterval, received: ((Int) -> Void)?) throws -> PTPAnswer {
+        try transact(code: code, transaction: transaction, parameters: parameters, dataOut: dataOut,
+                     timeout: timeout)
+    }
 }
 
 /// A camera's open session: its operations one at a time, each with the next transaction number.
@@ -37,12 +51,14 @@ public final class PTPSession {
         return try body()
     }
 
-    /// One operation; the answer may be a refusal.
-    public func send(_ code: UInt16, _ parameters: [UInt32] = [], dataOut: Data? = nil) throws -> PTPAnswer {
+    /// One operation; the answer may be a refusal. `received` is told how many bytes of the
+    /// answer's data have come, as they come.
+    public func send(_ code: UInt16, _ parameters: [UInt32] = [], dataOut: Data? = nil,
+                     received: ((Int) -> Void)? = nil) throws -> PTPAnswer {
         lock.lock()
         defer { lock.unlock() }
         let answer = try transport.transact(code: code, transaction: transaction, parameters: parameters,
-                                            dataOut: dataOut, timeout: timeout)
+                                            dataOut: dataOut, timeout: timeout, received: received)
         transaction &+= 1
         return answer
     }

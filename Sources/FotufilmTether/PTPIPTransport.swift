@@ -240,6 +240,12 @@ final class PTPIPTransport: PTPTransport {
 
     func transact(code: UInt16, transaction: UInt32, parameters: [UInt32], dataOut: Data?,
                   timeout: TimeInterval) throws -> PTPAnswer {
+        try transact(code: code, transaction: transaction, parameters: parameters, dataOut: dataOut,
+                     timeout: timeout, received: nil)
+    }
+
+    func transact(code: UInt16, transaction: UInt32, parameters: [UInt32], dataOut: Data?,
+                  timeout: TimeInterval, received: ((Int) -> Void)?) throws -> PTPAnswer {
         guard !broken else { throw TetherError(.disconnected, "The camera's network connection was lost.") }
         let deadline = Date().addingTimeInterval(timeout)
         do {
@@ -252,6 +258,7 @@ final class PTPIPTransport: PTPTransport {
                 }
             }
             var data = Data()
+            var reported = 0
             // A picture takes longer than one operation is given: the time starts again with
             // each part of the answer.
             var deadline = deadline
@@ -269,6 +276,11 @@ final class PTPIPTransport: PTPTransport {
                         throw TetherSocket.Failure.failed(EPROTO)
                     }
                     data.append(packet.payload.dropFirst(4))
+                    // Not of every packet of it.
+                    if let received, data.count - reported >= 1 << 18 {
+                        reported = data.count
+                        received(data.count)
+                    }
                 case .commandResponse:
                     guard let (answered, answer) = PTPIP.response(packet.payload) else {
                         throw TetherSocket.Failure.failed(EPROTO)

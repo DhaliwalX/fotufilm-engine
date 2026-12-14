@@ -50,12 +50,16 @@ final class HostCameraTests: XCTestCase {
         /// A camera that takes no picture.
         var fails = false
 
-        func capture(more: (([HostCameraPicture]) -> HostCameraSeries)?) throws -> [HostCameraPicture] {
+        func capture(told step: ((HostCameraStep) -> Void)?,
+                     more: (([HostCameraPicture]) -> HostCameraSeries)?) throws -> [HostCameraPicture] {
             if fails { throw HostEngine.Failure(description: "The camera took no picture.") }
             taken += 1
+            level = 0
+            step?(.exposing)
             if !series.isEmpty {
                 var sent: [HostCameraPicture] = []
                 for frame in series {
+                    step?(.receiving(picture: sent.count + 1, fraction: 0.5))
                     sent.append(HostCameraPicture(name: "DSC_0000.NEF", data: frame, counted: false))
                     asked.append(sent.count)
                     guard let next = more?(sent) else { break }
@@ -64,6 +68,7 @@ final class HostCameraTests: XCTestCase {
                 }
                 return sent
             }
+            step?(.receiving(picture: 1, fraction: 1))
             guard !keepsInMemory else {
                 return [HostCameraPicture(name: "DSC_0000.NEF", data: Data([UInt8(taken)]), counted: false),
                         HostCameraPicture(name: "DSC_0000.JPG", data: Data([9]), counted: false)]
@@ -351,22 +356,30 @@ final class HostCameraTests: XCTestCase {
         let frames = try XCTUnwrap((reply["pixelShift"] as? [String: Any])?["frames"] as? [String])
         XCTAssertEqual(frames.count, 32)
         XCTAssertEqual(URL(fileURLWithPath: frames[31]).lastPathComponent, "Roll 7 001-32.NEF")
-        // Each frame is told of as it comes, then the merge as it goes.
+        // The exposure, each frame as it is coming and once it has come, then the merge as it goes.
+        XCTAssertEqual(reports.first?["stage"] as? String, "exposing")
+        let receiving = reports.filter { $0["stage"] as? String == "receiving" }
+        XCTAssertEqual(receiving.compactMap { $0["picture"] as? Int }, Array(1...32))
+        XCTAssertTrue(receiving.allSatisfy { $0["progress"] as? Double == 0.5 })
         let coming = reports.filter { $0["stage"] as? String == "frames" }
         XCTAssertEqual(coming.compactMap { $0["frames"] as? Int }, Array(1...32))
         let merging = reports.filter { $0["stage"] as? String == "merging" }
         XCTAssertEqual(merging.compactMap { $0["progress"] as? Double }, [0, 0.5, 1])
         XCTAssertTrue(merging.allSatisfy { $0["frames"] as? Int == 32 })
-        XCTAssertEqual(reports.count, 35)
+        XCTAssertEqual(reports.count, 68)
         XCTAssertEqual(reports.last?["stage"] as? String, "merging")
 
-        // A picture that is not a frame of a series is told of by its answer alone.
+        // A picture that is not a frame of a series is told of as it is taken.
         camera.series = []
         reports = []
         _ = try service.call(
             "cameraCapture", params: JSONSerialization.data(withJSONObject: ["folder": folder.path]),
             payload: nil, progress: { reports.append($0) })
-        XCTAssertTrue(reports.isEmpty)
+        XCTAssertEqual(reports.compactMap { $0["stage"] as? String }, ["exposing", "receiving"])
+        // A camera left magnifying shows the whole picture again.
+        try camera.setMagnification(2)
+        _ = try call("cameraCapture", ["folder": folder.path])
+        XCTAssertEqual(camera.level, 0)
     }
 
     func testSeriesThatCannotBeMergedKeepsItsFramesAndSaysWhere() throws {

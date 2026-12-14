@@ -627,10 +627,20 @@ void main() {
       final capture = scan.capture();
       await settle();
       expect((scan.capturing, scan.seriesFrames, scan.merging), (true, 0, null));
+      expect((scan.receiving, scan.received), (0, 0.0));
+
+      // The exposure, then each picture as it comes from the camera.
+      told = 0;
+      engine.captureProgress!({'stage': 'exposing'});
+      expect((scan.receiving, told), (0, 0), reason: 'nothing new, nothing told');
+      engine.captureProgress!({'stage': 'receiving', 'picture': 1, 'progress': 0});
+      engine.captureProgress!({'stage': 'receiving', 'picture': 1, 'progress': 0.4});
+      expect((scan.receiving, scan.received, told), (1, 0.4, 2));
 
       told = 0;
       engine.captureProgress!({'stage': 'frames', 'frames': 1});
       expect((scan.seriesFrames, scan.merging, told), (1, null, 1));
+      expect((scan.receiving, scan.received), (1, 0.4), reason: 'the frame it is of');
       engine.captureProgress!({'stage': 'frames', 'frames': 1});
       expect(told, 1, reason: 'nothing new, nothing told');
       engine.captureProgress!({'stage': 'frames', 'frames': 16});
@@ -647,9 +657,11 @@ void main() {
       engine.captureGate = null;
       await capture;
       expect((scan.capturing, scan.seriesFrames, scan.merging), (false, 0, null));
+      expect((scan.receiving, scan.received), (0, 0.0));
       expect(scan.captures.single.merged, 16);
       late({'stage': 'merging', 'frames': 16, 'progress': 0.5});
-      expect((scan.seriesFrames, scan.merging), (0, null));
+      late({'stage': 'receiving', 'picture': 3, 'progress': 0.5});
+      expect((scan.seriesFrames, scan.merging, scan.receiving), (0, null, 0));
       engine.merged = 0;
     });
 
@@ -697,7 +709,7 @@ void main() {
       // A camera that takes no picture leaves the frames as they are.
       engine.nextProblem = 'The camera is busy.';
       await scan.retake();
-      expect((scan.captures.length, scan.problem), (3, 'The camera is busy.'));
+      expect((scan.captures.length, scan.captureProblem), (3, 'The camera is busy.'));
       await scan.close();
     });
 
@@ -908,16 +920,40 @@ void main() {
       await scan.close();
     });
 
+    test('a capture leaves the live view showing the whole picture', () async {
+      final scan = await live();
+      await scan.magnify(2);
+      expect(scan.magnification, 2);
+      engine.captureGate = Completer<void>();
+      final capture = scan.capture();
+      await settle();
+      // The camera shows the whole picture as it takes one; the magnifier follows at once.
+      expect((scan.capturing, scan.magnification), (true, 0));
+      engine.captureGate!.complete();
+      engine.captureGate = null;
+      await capture;
+      expect(scan.magnification, 0);
+      await scan.magnify(1);
+      expect((scan.magnification, engine.calls.last), (1, 'cameraMagnify(1)'));
+      await scan.close();
+    });
+
     test('the camera refuses is reported, and the live view goes on', () async {
       final scan = await live();
       engine.nextProblem = 'The camera is busy. Try again in a moment.';
       await scan.capture();
-      expect(scan.problem, 'The camera is busy. Try again in a moment.');
+      // Of the capture, not of the focus: it is shown where Capture is.
+      expect((scan.captureProblem, scan.problem), ('The camera is busy. Try again in a moment.', null));
       expect((scan.captures.length, scan.capturing, scan.camera), (0, false, ScanCamera.live));
       expect(engine.askedFor('importPath'), isEmpty);
-      scan.dismissProblem();
+      scan.dismissCaptureProblem();
+      expect(scan.captureProblem, isNull);
+      // The next capture takes the last one's failure away.
+      engine.nextProblem = 'The camera is busy.';
       await scan.capture();
-      expect((scan.problem, scan.captures.length), (null, 1));
+      expect(scan.captureProblem, 'The camera is busy.');
+      await scan.capture();
+      expect((scan.captureProblem, scan.captures.length), (null, 1));
       await scan.close();
     });
 
@@ -1351,29 +1387,56 @@ void main() {
       expect(find.textContaining('Pixel shift'), findsNothing);
       final liveAlone = tester.getRect(find.byType(RawImage)).height;
 
+      // A capture that fails says why under Capture, until it is dismissed.
+      engine.nextProblem = 'This pixel shift series has 6 of its 8 frames.';
+      await tester.tap(find.byKey(captureButtonKey));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('This pixel shift series has 6 of its 8 frames.'), findsOneWidget);
+      expect(find.text('Capture'), findsOneWidget);
+      expect(find.byKey(captureProgressKey), findsNothing);
+      scan.dismissCaptureProblem();
+      await tester.pump();
+      expect(find.text('This pixel shift series has 6 of its 8 frames.'), findsNothing);
+
       // The button, while the camera works.
       engine.captureGate = Completer<void>();
       await tester.tap(find.byKey(captureButtonKey));
       await tester.pump();
       expect(find.text('Capturing…'), findsOneWidget);
       expect(pressable(find.byKey(captureButtonKey)), isFalse);
-      // One picture has nothing to show of a series; a series shows its frames as they come,
-      // then how far along their merge is.
-      expect(find.byKey(seriesProgressKey), findsNothing);
+      // Where the capture has got to, from the press: the exposure, each picture as it comes
+      // from the camera, and of a series its frames and then how far along their merge is.
+      double? bar() => tester.widget<ProgressBar>(find.byKey(captureProgressKey)).value;
+      expect(find.text('Taking the picture'), findsOneWidget);
+      expect(bar(), isNull);
+      engine.captureProgress!({'stage': 'exposing'});
+      engine.captureProgress!({'stage': 'receiving', 'picture': 1, 'progress': 0.5});
+      await tester.pump();
+      expect(find.text('Receiving the picture'), findsOneWidget);
+      expect(bar(), 0.5);
+      engine.captureProgress!({'stage': 'receiving', 'picture': 2, 'progress': 0.1});
+      await tester.pump();
+      expect(find.text('Receiving picture 2'), findsOneWidget);
+      engine.captureProgress!({'stage': 'frames', 'frames': 4});
+      engine.captureProgress!({'stage': 'receiving', 'picture': 5, 'progress': 0.75});
+      await tester.pump();
+      expect(find.text('Receiving frame 5'), findsOneWidget);
+      expect(bar(), 0.75);
+      engine.captureProgress!({'stage': 'receiving', 'picture': 5, 'progress': 1});
       engine.captureProgress!({'stage': 'frames', 'frames': 5});
       await tester.pump();
-      expect(find.text('Frame 5'), findsOneWidget);
-      expect(tester.widget<ProgressBar>(find.byKey(seriesProgressKey)).value, isNull);
+      expect(find.text('Frame 5 received'), findsOneWidget);
       engine.captureProgress!({'stage': 'merging', 'frames': 16, 'progress': 0.25});
       await tester.pump();
       expect(find.text('Merging 16 frames'), findsOneWidget);
-      expect(find.text('Frame 5'), findsNothing);
-      expect(tester.widget<ProgressBar>(find.byKey(seriesProgressKey)).value, 0.25);
+      expect(find.textContaining('Frame 5'), findsNothing);
+      expect(bar(), 0.25);
       engine.developGate = Completer<void>();
       engine.captureGate!.complete();
       await tester.pump();
       await tester.pump();
-      expect(find.byKey(seriesProgressKey), findsNothing);
+      expect(find.byKey(captureProgressKey), findsNothing);
       expect(find.textContaining('Merging'), findsNothing);
       expect(find.text('Capture'), findsOneWidget);
       expect(find.text('Developing the positive…'), findsOneWidget);
@@ -1402,7 +1465,7 @@ void main() {
       await tester.pump();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      expect(engine.count('cameraCapture'), 2);
+      expect(engine.count('cameraCapture'), 3);
       expect(find.text('2 frames captured'), findsOneWidget);
       expect(tester.getRect(frame('DSC_0043.NEF')).left,
           greaterThan(tester.getRect(frame('DSC_0042.NEF')).right),
@@ -1424,7 +1487,7 @@ void main() {
       await tester.pump();
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      expect(engine.count('cameraCapture'), 4);
+      expect(engine.count('cameraCapture'), 5);
       expect(find.text('2 frames captured'), findsOneWidget);
       expect(frame('DSC_0043.NEF'), findsOneWidget);
 

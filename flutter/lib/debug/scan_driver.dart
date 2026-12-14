@@ -106,13 +106,18 @@ Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function
     log('scan series capturing ${scan.capturing} frames ${scan.seriesFrames} merging ${scan.merging}');
   }
   if (c['scanCapture'] == true || c['scanRetake'] == true) {
-    // A pixel shift series says how far along it is.
+    // A capture says how far along it is: each picture at each quarter of it, a pixel shift
+    // series by its frames and then its merge.
     var said = '';
     void series() {
-      if (!scan.capturing || scan.seriesFrames == 0) return;
-      final now = scan.merging == null
-          ? 'frame ${scan.seriesFrames}'
-          : 'merging ${scan.seriesFrames} frames ${(scan.merging! * 100).round()}%';
+      if (!scan.capturing) return;
+      final now = scan.merging != null
+          ? 'merging ${scan.seriesFrames} frames ${(scan.merging! * 100).round()}%'
+          : scan.seriesFrames >= scan.receiving && scan.receiving > 0
+              ? 'frame ${scan.seriesFrames}'
+              : scan.receiving > 0
+                  ? 'receiving ${scan.receiving} ${(scan.received * 4).floor() * 25}%'
+                  : 'taking';
       if (now != said) log('scan series ${said = now}');
     }
 
@@ -122,6 +127,7 @@ Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function
     } finally {
       scan.removeListener(series);
     }
+    if (scan.captureProblem != null) log('scan capture failed: ${scan.captureProblem}');
     final deadline = DateTime.now().add(const Duration(seconds: 60));
     while (scan.captures.any((capture) => capture.developing) && DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 50));

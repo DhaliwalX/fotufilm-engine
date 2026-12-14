@@ -102,10 +102,21 @@ final class LiveCameraTests: XCTestCase {
             XCTAssertTrue(camera.captures, "the camera does not take pictures from a computer")
             let asked = Date()
             let series = Int(environment["FOTUFILM_TETHER_LIVE_SERIES"] ?? "") ?? 1
-            let pictures = try camera.capture { pictures in
+            var said = ""
+            let pictures = try camera.capture(told: { step in
+                // Each step once, and a picture at each tenth of it.
+                let saying: String
+                switch step {
+                case .exposing: saying = "exposing"
+                case let .receiving(picture, fraction): saying = "picture \(picture) \(Int(fraction * 10) * 10)%"
+                }
+                guard saying != said else { return }
+                said = saying
+                print("\(saying) after \(Date().timeIntervalSince(asked)) s")
+            }, more: { pictures in
                 print("\(pictures.count) of \(series) after \(Date().timeIntervalSince(asked)) s")
                 return pictures.count < series ? .more : .over
-            }
+            })
             print("captured in \(Date().timeIntervalSince(asked)) s:", pictures.map { "\($0.name) \($0.data.count) bytes" })
             XCTAssertFalse(pictures.isEmpty)
             if let folder = environment["FOTUFILM_TETHER_LIVE_SAVE"] {

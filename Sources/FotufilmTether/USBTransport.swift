@@ -119,6 +119,12 @@ final class USBStillImageTransport: PTPTransport {
 
     func transact(code: UInt16, transaction: UInt32, parameters: [UInt32], dataOut: Data?,
                   timeout: TimeInterval) throws -> PTPAnswer {
+        try transact(code: code, transaction: transaction, parameters: parameters, dataOut: dataOut,
+                     timeout: timeout, received: nil)
+    }
+
+    func transact(code: UInt16, transaction: UInt32, parameters: [UInt32], dataOut: Data?,
+                  timeout: TimeInterval, received: ((Int) -> Void)?) throws -> PTPAnswer {
         do {
             try write(PTP.commandContainer(code: code, transaction: transaction, parameters: parameters),
                       timeout: timeout)
@@ -129,7 +135,7 @@ final class USBStillImageTransport: PTPTransport {
             var data = Data()
             // An answer left over from a transaction another program abandoned is passed over.
             for _ in 0..<8 {
-                let container = try readContainer(timeout: timeout)
+                let container = try readContainer(timeout: timeout, received: received)
                 var reader = PTP.Reader(container.prefix(PTP.headerLength))
                 reader.skip(4)
                 let type = reader.u16(), answerCode = reader.u16(), answerTransaction = reader.u32()
@@ -167,10 +173,11 @@ final class USBStillImageTransport: PTPTransport {
     }
 
     /// One whole container, however many transfers the camera splits it over.
-    private func readContainer(timeout: TimeInterval) throws -> Data {
+    private func readContainer(timeout: TimeInterval, received told: ((Int) -> Void)?) throws -> Data {
         var container = Data()
         var declared = PTP.headerLength
         var empty = 0
+        var reported = 0
         while container.count < declared {
             var received = 0
             try input.__sendIORequest(with: buffer, bytesTransferred: &received,
@@ -185,6 +192,11 @@ final class USBStillImageTransport: PTPTransport {
             if container.count >= PTP.headerLength {
                 var reader = PTP.Reader(container.prefix(4))
                 declared = max(PTP.headerLength, Int(reader.u32()))
+            }
+            // Only of data that is a while in coming, and not of every packet of it.
+            if let told, container.count - reported >= 1 << 20 {
+                reported = container.count
+                told(container.count - PTP.headerLength)
             }
         }
         return container.prefix(declared)

@@ -233,16 +233,39 @@ class ScanSession extends ChangeNotifier {
   double? get merging => _merging;
   double? _merging;
 
-  /// What the host says of a series as it is captured: `{stage: "frames", frames}` as each
-  /// frame comes, then `{stage: "merging", frames, progress}`.
-  void _series(Map<String, dynamic> report) {
+  /// Which of a capture's pictures is coming from the camera, from 1; 0 before the first, as
+  /// the camera exposes.
+  int get receiving => _receiving;
+  int _receiving = 0;
+
+  /// How much of that picture has come, 0 to 1.
+  double get received => _received;
+  double _received = 0;
+
+  /// Why the last capture failed, until it is dismissed or the next is taken.
+  String? captureProblem;
+
+  void dismissCaptureProblem() => _set(() => captureProblem = null);
+
+  /// What the host says of a capture as it goes: `{stage: "exposing"}`, `{stage: "receiving",
+  /// picture, progress}` as each picture comes from the camera, and of a pixel shift series
+  /// `{stage: "frames", frames}` as each frame has come, then `{stage: "merging", frames,
+  /// progress}`.
+  void _progress(Map<String, dynamic> report) {
+    double part() => ((report['progress'] as num?)?.toDouble() ?? 0).clamp(0.0, 1.0);
+    final stage = report['stage'];
     final frames = (report['frames'] as num?)?.toInt() ?? _seriesFrames;
-    final merging =
-        report['stage'] == 'merging' ? ((report['progress'] as num?)?.toDouble() ?? 0).clamp(0.0, 1.0) : null;
-    if (frames == _seriesFrames && merging == _merging) return;
+    final merging = stage == 'merging' ? part() : null;
+    final receiving = stage == 'receiving' ? (report['picture'] as num?)?.toInt() ?? _receiving : _receiving;
+    final received = stage == 'receiving' ? part() : _received;
+    if (frames == _seriesFrames && merging == _merging && receiving == _receiving && received == _received) {
+      return;
+    }
     _set(() {
       _seriesFrames = frames;
       _merging = merging;
+      _receiving = receiving;
+      _received = received;
     });
   }
 
@@ -470,6 +493,7 @@ class ScanSession extends ChangeNotifier {
       connection = null;
       cameras = const [];
       problem = null;
+      captureProblem = null;
       canCapture = false;
       _capturing = false;
       captures = const [];
@@ -516,8 +540,8 @@ class ScanSession extends ChangeNotifier {
     _looking = true;
     final run = _run;
     try {
-      // Cameras on the network are listed only while none is on USB; an address the person
-      // gave is one more place they are looked for.
+      // Cameras on the network are listed only while no camera that tethers is on USB; an
+      // address the person gave is one more place they are looked for.
       final address = cameraAddress;
       final reply = await _call('cameraList', {'address': ?address});
       if (run != _run) return;
@@ -800,12 +824,17 @@ class ScanSession extends ChangeNotifier {
       _capturing = true;
       _seriesFrames = 0;
       _merging = null;
+      _receiving = 0;
+      _received = 0;
       problem = null;
+      captureProblem = null;
+      // The camera shows the whole picture again once it has taken one.
+      magnification = 0;
     });
     try {
       final reply = await _call('cameraCapture', {'folder': into, 'replace': ?replace?.path}, false,
           (report) {
-        if (run == _run && _capturing) _series(report);
+        if (run == _run && _capturing) _progress(report);
       });
       // A picture taken as the folder was changed is in the folder it was taken for.
       if (run != _run || folder != into) return;
@@ -834,13 +863,15 @@ class ScanSession extends ChangeNotifier {
       }
       unawaited(_develop(frame, _strip));
     } catch (e) {
-      if (run == _run) _set(() => problem = '$e');
+      if (run == _run) _set(() => captureProblem = '$e');
     } finally {
       if (run == _run) {
         _set(() {
           _capturing = false;
           _seriesFrames = 0;
           _merging = null;
+          _receiving = 0;
+          _received = 0;
         });
       }
     }

@@ -317,15 +317,17 @@ final class NikonDriverTests: XCTestCase {
 
     func testFramesThatMayBeAllOfASeriesAreGivenAWhileForMore() throws {
         // Four frames may be a series of four or the beginning of one of eight. A camera that
-        // says its capture is complete once, after the last frame, has said which; one that
-        // says so after every frame is given a while to send another.
+        // says its capture is complete once, after the last frame, has all but said which, and
+        // is listened to a moment longer; one that says so after every frame is given a while
+        // to send another.
         for (frames, completesFrames) in [(4, false), (4, true), (8, false), (8, true)] {
             let camera = ScriptedNikon()
             camera.series = (1...frames).map { ("DSC_0000.NEF", Data([UInt8($0), 7, 7])) }
             camera.completesFrames = completesFrames
             let (_, driver) = try open(camera)
             try driver.start()
-            driver.seriesPause = 0.4
+            driver.seriesPause = 0.6
+            driver.seriesSettle = 0.1
             var asked: [Int] = []
             let began = Date()
             let pictures = try driver.capture { pictures in
@@ -336,12 +338,75 @@ final class NikonDriverTests: XCTestCase {
             XCTAssertEqual(pictures.map(\.data), camera.series.map(\.data), "\(frames) \(completesFrames)")
             XCTAssertEqual(asked, Array(1...frames), "told of each frame as it came")
             if frames == 4, completesFrames {
-                XCTAssertGreaterThan(took, 0.4)
+                XCTAssertGreaterThan(took, 0.6)
             } else if !completesFrames {
-                XCTAssertLessThan(took, 0.4, "\(frames): the camera said the series was over")
+                XCTAssertLessThan(took, 0.6, "\(frames): the camera said the series was over")
             }
             XCTAssertLessThan(took, 3)
         }
+    }
+
+    func testPhoneOnUSBDoesNotHideACameraOnTheNetwork() {
+        let phone = TetherCameraDescription(id: "usb:00000001", name: "Phone")
+        let body = TetherCameraDescription(id: "usb:00000002", name: "Z6_3")
+        let wireless = TetherCameraDescription(id: "ip:192.168.1.1", name: "Z6_3")
+        var looked = 0
+        func network() -> [TetherCameraDescription] {
+            looked += 1
+            return [wireless]
+        }
+        // A camera on USB is the one to use; the network is not looked at.
+        XCTAssertEqual(TetherCameras.offered(attached: [(phone, false), (body, true)], network: network),
+                       [phone, body])
+        XCTAssertEqual(looked, 0)
+        // A phone alone is no camera to tether: the one on the network is offered.
+        XCTAssertEqual(TetherCameras.offered(attached: [(phone, false)], network: network), [wireless])
+        XCTAssertEqual(TetherCameras.offered(attached: [], network: network), [wireless])
+        // With none on the network, what is attached is listed and says why it cannot be used.
+        XCTAssertEqual(TetherCameras.offered(attached: [(phone, false)], network: { [] }), [phone])
+    }
+
+    func testSeriesThatIsLongInComingIsWaitedForToItsEnd() throws {
+        // Over a network each frame is seconds in coming, and a series many times that: only
+        // the camera's silence ends the wait, never how long the pictures have taken.
+        let camera = ScriptedNikon()
+        camera.series = (1...8).map { ("DSC_0000.NEF", Data([UInt8($0), 7, 7])) }
+        camera.pictureDelay = 0.15
+        let (_, driver) = try open(camera)
+        try driver.start()
+        driver.captureWait = 0.4
+        driver.seriesWait = 0.3
+        driver.seriesPause = 0.2
+        let pictures = try driver.capture { pictures in
+            pictures.count == 8 ? .over : pictures.count % 4 == 0 ? .perhaps : .more
+        }
+        XCTAssertEqual(pictures.map(\.data), camera.series.map(\.data))
+    }
+
+    func testCaptureSaysHowFarAlongItIs() throws {
+        let camera = ScriptedNikon()
+        camera.series = (1...2).map { ("DSC_0000.NEF", Data([UInt8($0), 7, 7, 7])) }
+        let (_, driver) = try open(camera)
+        try driver.start()
+        var steps: [TetherCaptureStep] = []
+        _ = try driver.capture(told: { steps.append($0) }, more: { $0.count < 2 ? .more : .over })
+        XCTAssertEqual(steps, [
+            .exposing,
+            .receiving(picture: 1, fraction: 0), .receiving(picture: 1, fraction: 0.5),
+            .receiving(picture: 1, fraction: 1), .receiving(picture: 1, fraction: 1),
+            .receiving(picture: 2, fraction: 0), .receiving(picture: 2, fraction: 0.5),
+            .receiving(picture: 2, fraction: 1), .receiving(picture: 2, fraction: 1),
+        ])
+    }
+
+    func testCaptureLeavesTheLiveViewShowingTheWholePicture() throws {
+        let camera = ScriptedNikon()
+        let (_, driver) = try open(camera)
+        try driver.start()
+        try driver.setMagnification(2)
+        XCTAssertEqual(camera.zoom, camera.zoomChoices[2])
+        _ = try driver.capture(more: nil)
+        XCTAssertEqual(camera.zoom, 0)
     }
 
     func testSeriesNobodyWaitsForIsNotLeftInTheCamerasMemory() throws {
