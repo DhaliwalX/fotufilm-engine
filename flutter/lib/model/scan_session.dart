@@ -339,8 +339,11 @@ class ScanSession extends ChangeNotifier {
     if (!available || open) return;
     final String? chosen;
     try {
+      // A roll is scanned into a folder of its own, often one made there and then.
       chosen = await getDirectoryPath(
-          confirmButtonText: 'Scan Here', initialDirectory: editor.settings.get<String>(_folderKey));
+          confirmButtonText: 'Scan Here',
+          initialDirectory: editor.settings.get<String>(_folderKey),
+          canCreateDirectories: true);
     } catch (e) {
       editor.library.showError('The folder could not be chosen: $e');
       return;
@@ -377,7 +380,8 @@ class ScanSession extends ChangeNotifier {
   /// Chooses another folder for the rolls; the camera stays as it is. The strip shows the
   /// frames of the folder chosen.
   Future<void> chooseFolder() async {
-    final chosen = await getDirectoryPath(confirmButtonText: 'Scan Here', initialDirectory: folder);
+    final chosen = await getDirectoryPath(
+        confirmButtonText: 'Scan Here', initialDirectory: folder, canCreateDirectories: true);
     if (chosen == null || !open || chosen == folder) return;
     editor.settings.set(_folderKey, chosen);
     _leaveFolder();
