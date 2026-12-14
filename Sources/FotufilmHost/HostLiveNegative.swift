@@ -438,8 +438,9 @@ final class HostLiveNegative {
             if let holder {
                 planes = ApproximateNegativeScan.withoutHolder(planes, border: borderVec, limit: holder.limit)
             }
-            if negative.pictureArea != nil {
-                planes = ApproximateNegativeScan.pictureArea(planes)
+            if let area = negative.pictureArea {
+                // The live view is measured inside the area picked on it, as a frame is.
+                planes = ApproximateNegativeScan.pictureArea(Self.bounded(planes, by: area))
             }
             let frameLight = ApproximateNegativeScan.frameLight(preview: planes)
             if let explicitFlare {
@@ -592,6 +593,27 @@ final class HostLiveNegative {
             unmixDensityScale: unmixDensityScale,
             medium: medium, printOrPaperID: printOrPaperID,
             holderDetected: holderLimit != nil)
+    }
+
+    /// The part of `preview` inside the upright box around a picked picture area's corners
+    /// (unit points of the picture): the live view is held square to its holder, so the box
+    /// is the area but for a pixel at its edges.
+    static func bounded(_ preview: ImageBuffer, by area: [[Double]]) -> ImageBuffer {
+        guard preview.width > 0, preview.height > 0, area.count == 4,
+              area.allSatisfy({ $0.count == 2 }) else { return preview }
+        let xs = area.map { $0[0] }, ys = area.map { $0[1] }
+        let left = min(max(Int((xs.min()! * Double(preview.width)).rounded(.up)), 0), preview.width - 1)
+        let top = min(max(Int((ys.min()! * Double(preview.height)).rounded(.up)), 0), preview.height - 1)
+        let right = min(max(Int((xs.max()! * Double(preview.width)).rounded(.down)), left + 1), preview.width)
+        let bottom = min(max(Int((ys.max()! * Double(preview.height)).rounded(.down)), top + 1), preview.height)
+        let width = right - left, height = bottom - top
+        var part = ImageBuffer(width: width, height: height)
+        for c in 0..<3 { for y in 0..<height {
+            let from = (y + top) * preview.width + left
+            part.planes[c].replaceSubrange(
+                (y * width)..<((y + 1) * width), with: preview.planes[c][from..<(from + width)])
+        } }
+        return part
     }
 
     // MARK: - Per-Frame GPU Execution

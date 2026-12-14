@@ -11,6 +11,7 @@ import 'package:fotufilm_flutter/app/commands.dart';
 import 'package:fotufilm_flutter/engine/engine.dart';
 import 'package:fotufilm_flutter/model/catalogue.dart';
 import 'package:fotufilm_flutter/model/crop.dart' show FrameMove, movedEdit;
+import 'package:fotufilm_flutter/model/crop_geometry.dart' show cropJson, rectangleCrop, rotatedCrop;
 import 'package:fotufilm_flutter/model/editor.dart';
 import 'package:fotufilm_flutter/model/scan_session.dart';
 import 'package:fotufilm_flutter/ui/kit/icons.dart' show IconLibrary;
@@ -861,6 +862,64 @@ void main() {
       await scan.close();
     });
 
+    test('is measured inside the picture area picked on the live view, the frames captured and '
+        'those to come', () async {
+      final scan = await live();
+      Object? measured() => ((engine.askedFor('render').last['edit'] as Map)['negative'] as Map)['area'];
+      await scan.capture();
+      await settle();
+      final first = scan.captures.single;
+      expect((scan.area, measured()), (null, null), reason: 'a frame measures its middle');
+
+      // Opened and closed as they stand, the corners on show are the area.
+      scan.toggleArea();
+      expect((scan.selectingArea, scan.area), (true, null));
+      expect(scan.areaPoints, rectangleCrop(.1, .1, .9, .9));
+      scan.toggleArea();
+      await settle();
+      expect(scan.selectingArea, isFalse);
+      expect(scan.area, rectangleCrop(.1, .1, .9, .9));
+      expect(measured(), cropJson(rectangleCrop(.1, .1, .9, .9)));
+
+      // Moved, the frame captured is developed again inside it, and kept so for the editor.
+      final picked = rectangleCrop(.2, .15, .8, .85);
+      scan.setArea(picked);
+      await settle();
+      expect(measured(), cropJson(picked));
+      expect((first.edit!['negative'] as Map)['area'], cropJson(picked));
+      final kept = editor.keptEdits.startingEdit(first.identity, null, quiet: true);
+      expect((kept.edit['negative'] as Map)['area'], cropJson(picked));
+      // Corners that cross are no area.
+      scan.setArea([picked[0], picked[2], picked[1], picked[3]]);
+      expect(scan.area, picked);
+
+      // A frame turned keeps the area on its picture, and takes a new one as it is turned.
+      scan.move(first, FrameMove.left);
+      await settle();
+      expect(measured(), cropJson(rotatedCrop(picked)));
+      final wider = rectangleCrop(.12, .15, .8, .85);
+      scan.setArea(wider);
+      await settle();
+      expect(measured(), cropJson(rotatedCrop(wider)));
+
+      // The next frame is measured inside it from the first.
+      final renders = engine.askedFor('render').length;
+      engine.shot = ['DSC_0043.NEF'];
+      await scan.capture();
+      await settle();
+      expect(measured(), cropJson(wider));
+      expect(engine.askedFor('render').length, renders + 1, reason: 'developed once, with it');
+
+      // The area is the next session's too, until it is cleared.
+      await scan.close();
+      scan.begin('/rolls/next');
+      expect(scan.area, wider);
+      scan.toggleArea();
+      scan.clearArea();
+      expect((scan.area, scan.selectingArea), (null, false));
+      await scan.close();
+    });
+
     test('is turned and flipped at once, and developed as it was moved', () async {
       final scan = await live();
       await scan.capture();
@@ -1062,6 +1121,16 @@ void main() {
           ['negativeLiveClose', 'negativeLiveConfigure($film)', 'negativeLiveCalibrate']);
       expect(camera.liveSetup, {'scanLight': 'halogen', 'camera': 'generic'});
       camera.show(42);
+      await settle();
+      // And inside the picture area picked on it.
+      scan.setArea(rectangleCrop(.2, .15, .8, .85));
+      camera.live.clear();
+      camera.show(43);
+      await settle();
+      expect(camera.live.take(3),
+          ['negativeLiveClose', 'negativeLiveConfigure($film)', 'negativeLiveCalibrate']);
+      expect(camera.liveSetup!['area'], cropJson(rectangleCrop(.2, .15, .8, .85)));
+      camera.show(44);
       await settle();
       scan.readFilmAgain();
       camera.live.clear();
@@ -2311,6 +2380,73 @@ void main() {
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await wait();
       expect([for (final doc in editor.documents) doc.path], [first.path]);
+
+      expect(tester.takeException(), isNull);
+      await scan.close();
+      await tester.pump(const Duration(milliseconds: 500));
+    });
+
+    testWidgets('the picture area is picked on the live view: its corners and sides drag, and '
+        'Done keeps them', (tester) async {
+      await window(tester);
+      final scan = session();
+      await tester.pumpWidget(host(ListenableBuilder(
+        listenable: Listenable.merge([editor, editor.library, scan]),
+        builder: (_, _) => ScanSessionView(editor: editor),
+      )));
+      scan.begin('/rolls');
+      await tester.pump();
+      await tester.pump();
+      engine.show(4);
+      await tester.pump();
+      await tester.pump();
+      String button() => tester.widget<PillButton>(find.byKey(pictureAreaKey)).label;
+      expect((button(), find.byKey(pictureAreaOverlayKey).evaluate().length), ('Select', 0));
+      expect(find.byKey(pictureAreaClearKey), findsNothing);
+
+      await tester.tap(find.byKey(pictureAreaKey));
+      await tester.pump();
+      expect((scan.selectingArea, button()), (true, 'Done'));
+      final picture = tester.getRect(find.byKey(pictureAreaOverlayKey));
+      Offset at(double x, double y) =>
+          picture.topLeft + Offset(x * picture.width, y * picture.height);
+      void near(List<Offset>? area, List<Offset> wanted) {
+        expect(area, isNotNull);
+        for (var i = 0; i < 4; i++) {
+          expect((area![i] - wanted[i]).distance, lessThan(.02), reason: 'corner $i of $area');
+        }
+      }
+
+      // A corner by itself.
+      await tester.dragFrom(at(.1, .1), Offset(.1 * picture.width, .05 * picture.height));
+      await tester.pump();
+      near(scan.area, const [Offset(.2, .15), Offset(.9, .1), Offset(.9, .9), Offset(.1, .9)]);
+      // A side, square to itself, with both its corners.
+      await tester.dragFrom(at(.9, .5), Offset(-.1 * picture.width, .2 * picture.height));
+      await tester.pump();
+      near(scan.area, const [Offset(.2, .15), Offset(.8, .1), Offset(.8, .9), Offset(.1, .9)]);
+      // The whole of it from inside, which stops at the picture's edge.
+      await tester.dragFrom(at(.5, .5), Offset(.5 * picture.width, 0));
+      await tester.pump();
+      near(scan.area, const [Offset(.4, .15), Offset(1, .1), Offset(1, .9), Offset(.3, .9)]);
+      // The focus point stays where it was: the clicks are the area's.
+      expect(engine.count('cameraFocusPoint'), 0);
+
+      // Done keeps it, drawn over the live view; the keys open and close it too.
+      await tester.tap(find.byKey(pictureAreaKey));
+      await tester.pump();
+      expect((scan.selectingArea, button()), (false, 'Adjust'));
+      expect(find.byKey(pictureAreaOverlayKey), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+      await tester.pump();
+      expect(scan.selectingArea, isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect((scan.selectingArea, scan.open), (false, true));
+
+      await tester.tap(find.byKey(pictureAreaClearKey));
+      await tester.pump();
+      expect((scan.area, button()), (null, 'Select'));
 
       expect(tester.takeException(), isNull);
       await scan.close();

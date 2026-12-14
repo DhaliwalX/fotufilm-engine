@@ -15,6 +15,7 @@ import 'package:flutter/widgets.dart';
 
 import '../../../app/host_window.dart';
 import '../../../model/crop.dart' show FrameMove;
+import '../../../model/crop_geometry.dart' show validCrop;
 import '../../../model/editor.dart';
 import '../../../model/negative_document.dart' show isGenericNegativeId;
 import '../../../model/scan_session.dart';
@@ -119,6 +120,17 @@ class _ScanSessionViewState extends State<ScanSessionView> {
           if (event is KeyDownEvent) scan.toggleCrop();
           return KeyEventResult.handled;
       }
+    }
+    if (event.logicalKey == LogicalKeyboardKey.keyA) {
+      if (event is KeyDownEvent) scan.toggleArea();
+      return KeyEventResult.handled;
+    }
+    if (scan.selectingArea &&
+        (event.logicalKey == LogicalKeyboardKey.escape ||
+            event.logicalKey == LogicalKeyboardKey.enter ||
+            event.logicalKey == LogicalKeyboardKey.numpadEnter)) {
+      if (event is KeyDownEvent) scan.toggleArea();
+      return KeyEventResult.handled;
     }
     final times = keys.isShiftPressed ? 5 : 1;
     if (event.logicalKey == LogicalKeyboardKey.space) {
@@ -1122,6 +1134,8 @@ class _ShownFrame extends StatelessWidget {
           message: 'The crop\'s shape',
           child: SizedBox(
             width: 116,
+            // The field alone, in the bar's middle.
+            height: Metrics.control,
             child: PickerField<String>(
               key: shownCropRatioKey,
               value: editor.crop.ratio,
@@ -1224,6 +1238,8 @@ class _ShownFrame extends StatelessWidget {
           message: 'Output medium: what the frame is printed on',
           child: SizedBox(
             width: 176,
+            // The field alone, in the bar's middle.
+            height: Metrics.control,
             child: PickerField<String>(
               key: shownMediumKey,
               enabled: doc != null,
@@ -1567,10 +1583,49 @@ class _ScanSetup extends StatelessWidget {
           options: scanLightOptions,
           onChanged: scan.setScanLight,
         ),
+        const SizedBox(height: 8),
+        const FieldLabel('Picture Area', detail: _areaDetail),
+        const SizedBox(height: 3),
+        Row(
+          children: [
+            Expanded(
+              child: PillButton(
+                scan.selectingArea
+                    ? 'Done'
+                    : scan.area == null
+                    ? 'Select'
+                    : 'Adjust',
+                key: pictureAreaKey,
+                variant: scan.selectingArea ? ButtonVariant.accent : ButtonVariant.secondary,
+                onPressed: scan.toggleArea,
+              ),
+            ),
+            if (scan.area != null || scan.selectingArea) ...[
+              const SizedBox(width: 6),
+              QuietButton(
+                key: pictureAreaClearKey,
+                icon: 'reset',
+                tooltip: 'Clear the picture area: frames are measured over their middle again',
+                onPressed: scan.clearArea,
+              ),
+            ],
+          ],
+        ),
       ],
     );
   }
 }
+
+/// The picture area's buttons and its corners on the live view, for tests.
+final pictureAreaKey = GlobalKey(debugLabel: 'picture area');
+final pictureAreaClearKey = GlobalKey(debugLabel: 'picture area clear');
+final pictureAreaOverlayKey = GlobalKey(debugLabel: 'picture area overlay');
+
+const _areaDetail =
+    'Where the picture is in what the camera sees. Frames and the live view are measured '
+    'inside it, so the holder, bare light beside the film or the rebate do not darken or '
+    'tint the positives. Drag its corners or sides on the live view, or the whole of it '
+    'from inside (A). The holder keeps it for every frame; the frames in the strip follow.';
 
 /// The capture panel's help, for tests to open.
 final captureHelpKey = GlobalKey(debugLabel: 'capture help');
@@ -1686,7 +1741,11 @@ class _Picture extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final image = frame.image;
-    final places = scan.movesFocusPoint && scan.magnification == 0;
+    final whole = scan.magnification == 0;
+    // The picture area is picked, and shown, on the whole picture.
+    final picking = scan.selectingArea && whole;
+    final area = whole && !picking ? scan.area : null;
+    final places = scan.movesFocusPoint && whole && !picking;
     return Center(
       child: AspectRatio(
         aspectRatio: image.width / image.height,
@@ -1731,6 +1790,12 @@ class _Picture extends StatelessWidget {
                           ),
                         ),
                       ),
+                    // Where the frames are measured, as a reminder of where the film goes.
+                    if (area != null)
+                      IgnorePointer(
+                        child: CustomPaint(painter: _AreaPainter(area, picking: false)),
+                      ),
+                    if (picking) _AreaPicker(key: pictureAreaOverlayKey, scan: scan, size: size),
                   ],
                 ),
               ),
@@ -1742,6 +1807,158 @@ class _Picture extends StatelessWidget {
   }
 
   static const _mark = 44.0;
+}
+
+/// The picture area's four corners over the live view, each dragged on its own; a side moves
+/// its two corners, and a drag from inside moves the whole of it. Let go, the corners are
+/// the session's picture area.
+class _AreaPicker extends StatefulWidget {
+  const _AreaPicker({super.key, required this.scan, required this.size});
+  final ScanSession scan;
+  final Size size;
+
+  @override
+  State<_AreaPicker> createState() => _AreaPickerState();
+}
+
+class _AreaPickerState extends State<_AreaPicker> {
+  /// How near the pointer takes a corner, and a side.
+  static const _cornerReach = 22.0, _sideReach = 12.0;
+
+  /// The corners while a drag moves them, before the session has them.
+  List<Offset>? _draft;
+
+  /// What the drag moves: a corner (0 to 3), a side (4 to 7, from its first corner), the
+  /// whole (8); null for a press outside.
+  int? _grip;
+
+  List<Offset> get _points => _draft ?? widget.scan.areaPoints;
+
+  Offset _toView(Offset unit) => Offset(unit.dx * widget.size.width, unit.dy * widget.size.height);
+
+  int? _gripAt(Offset at) {
+    final corners = [for (final point in _points) _toView(point)];
+    var nearest = -1, distance = _cornerReach;
+    for (var i = 0; i < 4; i++) {
+      final d = (corners[i] - at).distance;
+      if (d <= distance) (nearest, distance) = (i, d);
+    }
+    if (nearest >= 0) return nearest;
+    for (var i = 0; i < 4; i++) {
+      final a = corners[i], b = corners[(i + 1) % 4];
+      final along = b - a, length = along.distance;
+      if (length < 1) continue;
+      final t = ((at - a).dx * along.dx + (at - a).dy * along.dy) / (length * length);
+      if (t < 0 || t > 1) continue;
+      if ((a + along * t - at).distance <= _sideReach) return 4 + i;
+    }
+    return (Path()..addPolygon(corners, true)).contains(at) ? 8 : null;
+  }
+
+  void _move(Offset by) {
+    final grip = _grip;
+    if (grip == null) return;
+    final size = widget.size;
+    final points = [..._points];
+    Offset unit(Offset view) => Offset(view.dx / size.width, view.dy / size.height);
+    Offset kept(Offset point) => Offset(point.dx.clamp(0.0, 1.0), point.dy.clamp(0.0, 1.0));
+    if (grip < 4) {
+      points[grip] = kept(points[grip] + unit(by));
+    } else if (grip < 8) {
+      // A side moves square to itself.
+      final i = grip - 4, j = (i + 1) % 4;
+      final along = _toView(points[j]) - _toView(points[i]);
+      final normal = Offset(-along.dy, along.dx) / along.distance;
+      final across = unit(normal * (by.dx * normal.dx + by.dy * normal.dy));
+      points[i] = kept(points[i] + across);
+      points[j] = kept(points[j] + across);
+    } else {
+      // The whole of it stops at the picture's edges, its shape kept.
+      var step = unit(by);
+      for (final point in points) {
+        step = Offset(
+          step.dx.clamp(-point.dx, 1 - point.dx),
+          step.dy.clamp(-point.dy, 1 - point.dy),
+        );
+      }
+      for (var i = 0; i < 4; i++) {
+        points[i] += step;
+      }
+    }
+    if (validCrop(points)) setState(() => _draft = points);
+  }
+
+  void _end() {
+    final draft = _draft;
+    _grip = null;
+    if (draft != null) widget.scan.setArea(draft);
+    setState(() => _draft = null);
+  }
+
+  @override
+  Widget build(BuildContext context) => MouseRegion(
+    cursor: SystemMouseCursors.move,
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onPanStart: (drag) => _grip = _gripAt(drag.localPosition),
+      onPanUpdate: (drag) => _move(drag.delta),
+      onPanEnd: (_) => _end(),
+      onPanCancel: _end,
+      child: CustomPaint(painter: _AreaPainter(_points, picking: true)),
+    ),
+  );
+}
+
+/// The picture area over the live view: its outline, and while it is picked what lies outside
+/// it dimmed and a handle at each corner.
+class _AreaPainter extends CustomPainter {
+  _AreaPainter(this.points, {required this.picking});
+  final List<Offset> points;
+  final bool picking;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final corners = [for (final p in points) Offset(p.dx * size.width, p.dy * size.height)];
+    final area = Path()..addPolygon(corners, true);
+    if (picking) {
+      canvas.drawPath(
+        Path.combine(PathOperation.difference, Path()..addRect(Offset.zero & size), area),
+        Paint()..color = const Color(0x8C000000),
+      );
+    }
+    // A light line with a dark edge shows on a thin negative and on a dense one.
+    canvas.drawPath(
+      area,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = picking ? 3 : 2
+        ..color = Color(picking ? 0x99000000 : 0x59000000),
+    );
+    canvas.drawPath(
+      area,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1
+        ..color = Color(picking ? 0xFFFFFFFF : 0xB3FFFFFF),
+    );
+    if (!picking) return;
+    for (final corner in corners) {
+      final handle = Rect.fromCenter(center: corner, width: 13, height: 13);
+      canvas.drawRect(handle.inflate(1), Paint()..color = const Color(0x99000000));
+      canvas.drawRect(handle, Paint()..color = const Color(0xFFFFFFFF));
+    }
+  }
+
+  @override
+  bool shouldRepaint(_AreaPainter old) => old.picking != picking || !_same(old.points, points);
+
+  static bool _same(List<Offset> a, List<Offset> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
 }
 
 /// Beside the live view: Capture and the newest frame, how sharp the live view is, the focus

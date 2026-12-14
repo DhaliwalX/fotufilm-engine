@@ -488,5 +488,26 @@ final class HostLiveNegativeTests: XCTestCase {
 
         _ = try call(service, "negativeLiveClose", [:])
     }
+
+    /// A picture area picked on the live view is measured as the upright box around its corners.
+    func testLivePictureAreaIsTheBoxAroundItsCorners() {
+        var preview = ImageBuffer(width: 10, height: 8)
+        for c in 0..<3 { for i in 0..<80 { preview.planes[c][i] = Float(i + 100 * c) } }
+        let part = HostLiveNegative.bounded(
+            preview, by: [[0.2, 0.25], [0.8, 0.25], [0.8, 0.75], [0.2, 0.75]])
+        XCTAssertEqual(part.width, 6)
+        XCTAssertEqual(part.height, 4)
+        XCTAssertEqual(part.planes[0].first, 22)
+        XCTAssertEqual(part.planes[0].last, 57)
+        XCTAssertEqual(part.planes[2].first, 222)
+        // Corners at the picture's edge, and a sliver of an area, still give a picture.
+        let whole = HostLiveNegative.bounded(preview, by: [[0, 0], [1, 0], [1, 1], [0, 1]])
+        XCTAssertEqual(whole.width, 10)
+        XCTAssertEqual(whole.height, 8)
+        let sliver = HostLiveNegative.bounded(
+            preview, by: [[0.99, 0.99], [1, 0.99], [1, 1], [0.99, 1]])
+        XCTAssertGreaterThan(sliver.width, 0)
+        XCTAssertGreaterThan(sliver.height, 0)
+    }
 }
 #endif

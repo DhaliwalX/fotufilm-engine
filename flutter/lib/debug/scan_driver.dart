@@ -15,6 +15,8 @@
 //   {"scanWith": "generic"}            says what takes the scan: generic, or null for the camera's own
 //   {"scanPoint": [0.25, 0.5]}         centres the magnifier on a point of the picture
 //   {"scanMark": true}                 counts the lens's steps from here
+//   {"scanArea": [[.1,.1],[.9,.1],[.9,.9],[.1,.9]]}  sets the picture area picked on the live
+//                                      view (null clears it; true opens or closes its corners)
 //   {"scanCapture": true}              takes a picture, saves it and waits for its positive
 //   {"scanRetake": true}               takes the last frame again, in its place
 //   {"scanCapture": "begin"}           takes a picture without waiting for it
@@ -33,6 +35,7 @@
 //   {"scanBack": true}                 comes back to the session from the editor
 //   {"scanStrip": 220}                 makes the strip of captured frames this tall (null resets)
 import 'dart:async';
+import 'dart:ui' show Offset;
 
 import '../model/crop.dart' show FrameMove;
 import '../model/editor.dart';
@@ -156,6 +159,21 @@ Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function
     }
   }
 
+  if (c.containsKey('scanArea')) {
+    final area = c['scanArea'];
+    if (area == true) {
+      scan.toggleArea();
+    } else if (area is List && area.length == 4) {
+      scan.setArea([
+        for (final point in area)
+          Offset(((point as List)[0] as num).toDouble(), (point[1] as num).toDouble()),
+      ]);
+    } else {
+      scan.clearArea();
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    await developed();
+  }
   if (c.containsKey('scanFilm')) {
     scan.setFilm(c['scanFilm'] as String?);
     await developed();
@@ -218,6 +236,7 @@ Future<void> driveScan(EditorModel editor, Map<String, dynamic> c, void Function
         'problem ${scan.problem} '
         'positive ${scan.livePositive ? 'on' : 'off'} ${scan.showsPositive ? 'shown' : 'not shown'} '
         'light ${scan.scanLight} with ${scan.scannedWith ?? 'auto'} '
+        'area ${scan.selectingArea ? 'picking ' : ''}${scan.area == null ? null : [for (final p in scan.area!) '${p.dx.toStringAsFixed(3)},${p.dy.toStringAsFixed(3)}']} '
         'in ${scan.positiveTook?.inMilliseconds} ms problem ${scan.positiveProblem} '
         'captures ${[
       for (final capture in scan.captures)

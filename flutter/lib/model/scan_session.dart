@@ -7,6 +7,7 @@
 // the person asked. A frame that is captured is saved into the folder as the camera's own file
 // and shown as the positive the engine's negative reading makes of it, developed on Vogel.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -15,6 +16,7 @@ import 'package:flutter/foundation.dart';
 
 import '../engine/engine.dart';
 import 'crop.dart' show FrameMove, movedEdit;
+import 'crop_geometry.dart';
 import 'edit.dart';
 import 'editor.dart';
 import 'library_files.dart' show isFolder, listFolder;
@@ -510,6 +512,7 @@ class ScanSession extends ChangeNotifier {
       previewed = null;
       this.shown = null;
       editing = false;
+      selectingArea = false;
     });
     _editedSoon?.cancel();
     _lookChanged();
@@ -798,7 +801,12 @@ class ScanSession extends ChangeNotifier {
         'toneMode': 'smooth',
         // Read under the session's light, as its frames are.
         'edit': {
-          'negative': {'scanLight': scanLight, 'camera': ?scannedWith},
+          'negative': {
+            'scanLight': scanLight,
+            'camera': ?scannedWith,
+            // Measured inside the picture area picked on it, as its frames are.
+            'area': ?(area == null ? null : cropJson(area!)),
+          },
         },
         if (film.isNotEmpty) 'stock': film,
       });
@@ -989,6 +997,8 @@ class ScanSession extends ChangeNotifier {
   Future<void> _take({ScanCapture? replace}) async {
     final into = folder;
     if (!_live || !canCapture || _capturing || into == null) return;
+    // The corners on show are the picture area the frame is measured in.
+    if (selectingArea) toggleArea();
     final run = _run;
     _set(() {
       _capturing = true;
@@ -1187,33 +1197,119 @@ class ScanSession extends ChangeNotifier {
     _setupChanged();
   }
 
-  void _setupChanged() {
+  void _setupChanged({bool areaCleared = false}) {
     for (final frame in captures) {
       final edit = frame.edit;
-      final next = edit == null ? null : _onSetup(edit);
+      final next = edit == null ? null : _onSetup(edit, areaCleared: areaCleared);
       if (next != null) _setEdit(frame, next);
     }
-    // The live view's film is another colour under another light.
+    // The live view's film is another colour under another light, and is measured again.
     _liveFilm = null;
     notifyListeners();
   }
 
-  /// `edit` with the session's Scan Setup; null where it has it already, or is not a negative
-  /// read through its scan's light and camera.
-  Json? _onSetup(Json edit) {
+  /// `edit` with the session's Scan Setup and picture area; null where it has them already, or
+  /// is not a negative read through its scan's light and camera. A frame keeps a picture area
+  /// of its own while the session has none, unless the session's was just cleared.
+  Json? _onSetup(Json edit, {bool areaCleared = false}) {
     final negative = edit['negative'] as Json?;
     if (negative == null || !readsModel(negative)) return null;
     final light = scanLight, camera = scannedWith;
-    if ((negative['scanLight'] ?? scanLights.first) == light && negative['camera'] == camera) {
+    final picked = area;
+    final wanted = picked != null
+        ? cropJson(_areaOn(edit, picked))
+        : areaCleared
+        ? null
+        : negative['area'];
+    if ((negative['scanLight'] ?? scanLights.first) == light &&
+        negative['camera'] == camera &&
+        jsonEncode(negative['area']) == jsonEncode(wanted)) {
       return null;
     }
     return copyEdit(edit)
       ..['negative'] = {
         for (final entry in negative.entries)
-          if (entry.key != 'camera') entry.key: entry.value,
+          if (entry.key != 'camera' && entry.key != 'area') entry.key: entry.value,
         'scanLight': light,
         'camera': ?camera,
+        'area': ?wanted,
       };
+  }
+
+  // ── Picture area ─────────────────────────────────────────────────────────────────────────
+  //
+  // Where the picture is in what the camera sees, picked once on the live view: four corners,
+  // which the holder and the camera keep for every frame of the session. The frames are
+  // measured inside it (`negative.area`, the editor's Picture Area), so a holder, bare light
+  // beside the film or the rebate does not set how a frame is printed; so is the live view.
+
+  static const _areaKey = 'scan.area';
+
+  /// The picture area picked on the live view: four corners as unit points of the camera's
+  /// picture, top left first; null where the frames are measured over their middle.
+  List<ui.Offset>? get area {
+    final kept = editor.settings.get<String>(_areaKey);
+    if (kept == null || kept.isEmpty) return null;
+    try {
+      final corners = jsonDecode(kept);
+      if (corners is! List || corners.length != 4) return null;
+      final points = cropPoints(corners);
+      return validCrop(points) ? points : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The corners the live view shows to be moved: the area picked, else where picking starts,
+  /// the picture less a tenth at each edge, which is what a frame without an area measures.
+  List<ui.Offset> get areaPoints => area ?? rectangleCrop(.1, .1, .9, .9);
+
+  /// Whether the picture area is being picked on the live view.
+  bool selectingArea = false;
+
+  /// Select Picture Area, and Done: leaving keeps the corners as they stand.
+  void toggleArea() {
+    if (!open) return;
+    if (selectingArea) {
+      // Shown and left as they were, the corners are the area.
+      if (area == null) setArea(areaPoints);
+      _set(() => selectingArea = false);
+      return;
+    }
+    // The area is picked on the whole picture of the live view.
+    if (shown != null) show(null);
+    if (magnification != 0) unawaited(magnify(0));
+    _set(() => selectingArea = true);
+  }
+
+  /// The corners the live view's overlay was let go at: the frames captured are developed
+  /// again measured inside them, the frames to come are, and the live view is read again.
+  void setArea(List<ui.Offset> corners) {
+    if (!validCrop(corners)) return;
+    final next = jsonEncode(cropJson(corners));
+    if (next == editor.settings.get<String>(_areaKey)) return;
+    editor.settings.set(_areaKey, next);
+    _setupChanged();
+  }
+
+  /// Clear Picture Area: the frames measure their middle again.
+  void clearArea() {
+    if (area == null && !selectingArea) return;
+    selectingArea = false;
+    if (editor.settings.get<String>(_areaKey) == null) return notifyListeners();
+    editor.settings.set(_areaKey, null);
+    _setupChanged(areaCleared: true);
+  }
+
+  /// The session's picture area on a frame as `edit` has it turned and flipped: an area is of
+  /// the oriented frame, which is turned before it is flipped.
+  static List<ui.Offset> _areaOn(Json edit, List<ui.Offset> area) {
+    var corners = area;
+    final turns = ((edit['rotation'] as num?) ?? 0).toInt() % 4;
+    for (var turn = 0; turn < turns; turn++) {
+      corners = rotatedCrop(corners);
+    }
+    return edit['flip'] == true ? flippedCrop(corners) : corners;
   }
 
   /// Turns or flips a captured frame as it shows: at once on the positive it has, and in its
@@ -1245,6 +1341,8 @@ class ScanSession extends ChangeNotifier {
   void show(ScanCapture? frame) {
     if (frame != null && !captures.contains(frame)) frame = null;
     if (identical(shown, frame)) return;
+    // The picture area is picked on the live view.
+    if (frame != null && selectingArea) toggleArea();
     _set(() {
       shown = frame;
       if (frame != null && identical(previewed, frame)) previewed = null;
