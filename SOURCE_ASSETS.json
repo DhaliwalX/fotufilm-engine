@@ -407,6 +407,14 @@
     "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Contains rendering parameters and spectral samples only. See licenses/FILM-PROFILES.txt. Sheet-notch metadata follows Ilford Notch Codes Guide; see sheetNotches.source. Edge inscriptions and approximate physical placement follow the manufacturer documents and developed-film photographs in edgePrinting.sources; see docs/print-frame-model.md. The DX edge barcode encodes the DX number cited in edgePrinting.dx.source.",
     "sha256": "74c290df23889fbfaf118d161f4ec61665d4626a0f43812f3bf62d3dabeba0f1"
   },
+  "Sources/FotufilmCore/Stocks/fuji200.json": {
+    "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Sampled characteristic curves preserve digitized Fujifilm AF3-0261E density records with C1 interpolation. The first and last 12 points of each record provide monotonic extrapolation outside the published range. Runtime rendering data only. See licenses/FILM-PROFILES.txt. Edge inscriptions and approximate physical placement follow the manufacturer document in edgePrinting.sources; see docs/print-frame-model.md.",
+    "sha256": "27c23d22bf418b044fb1b90f527a413b61a407780b65c0dc22a89a171156e03c"
+  },
+  "Sources/FotufilmCore/Stocks/fuji400.json": {
+    "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Sampled characteristic curves preserve digitized Fujifilm AF3-0262E density records with C1 interpolation. The first and last 12 points of each record provide monotonic extrapolation outside the published range. Runtime rendering data only. See licenses/FILM-PROFILES.txt. Edge inscriptions and approximate physical placement follow the manufacturer document and developed-film photographs in edgePrinting.sources; see docs/print-frame-model.md.",
+    "sha256": "30a3538d5abebcebc64874750ab9c3daa9218a8d31ff0fb015acf9fa903aea49"
+  },
   "Sources/FotufilmCore/Stocks/hp5plus400.json": {
     "provenance": "Fotufilm runtime film profile by MUAStudio Inc.; released under CC BY-SA 4.0. Sampled characteristic curves preserve digitized Ilford HP5 Plus TI (Nov 2018) density records with C1 interpolation. The first and last 12 points of each record provide monotonic extrapolation outside the published range. Runtime rendering data only. See licenses/FILM-PROFILES.txt. Edge inscriptions and approximate physical placement follow the manufacturer references in edgePrinting.sources; see docs/print-frame-model.md. Sheet-notch metadata follows Ilford Notch Codes Guide; see sheetNotches.source. The DX edge barcode encodes the DX number cited in edgePrinting.dx.source.",
     "sha256": "c6a9db0f138409eccc86f2fd019bafd3df57e491e43eaff54f84b828b03f8cec"

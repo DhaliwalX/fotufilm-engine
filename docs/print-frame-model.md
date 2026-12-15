@@ -156,6 +156,8 @@ up for notch identification; sheet lettering has not been verified and is omitte
 | PRO 400H | 135, 120 | PRO400H / FUJI |
 | PRO 160NS | 120 | FUJI / PN160NS |
 | C200 | 135 | 200 / FUJI / CA24 |
+| Fuji 200 | 135 | FUJI 200 |
+| Fuji 400 | 135 | FUJI 400 |
 | Superia X-TRA 400 | 135 | S-400 / FUJI / CH23 |
 | Superia 200 | 135 | S-200 / FUJI |
 | Reala 100 | 135, 120 | REALA / FUJI |

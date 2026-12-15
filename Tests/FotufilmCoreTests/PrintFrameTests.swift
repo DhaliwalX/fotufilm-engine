@@ -403,7 +403,8 @@ final class PrintFrameTests: XCTestCase {
         for (stock, format, text) in [("gold200", "35mm", "KODAK GB 200-7"), ("gold200", "120", "KODAK 200"),
                                       ("ektachromee100", "120", "KODAK E100"), ("provia100f", "35mm", "FUJI RDPIII"),
                                       ("pro400h", "120", "FUJI"), ("delta3200", "120", "ILFORD DELTA 3200 PRO"),
-                                      ("eterna500", "16mm", "FN73"), ("verita200d", "super35", "5206")] {
+                                      ("eterna500", "16mm", "FN73"), ("verita200d", "super35", "5206"),
+                                      ("fuji200", "35mm", "FUJI 200"), ("fuji400", "35mm", "FUJI 400")] {
             XCTAssertEqual(configuration(.film, format: format, stock: stock).edgePrinting?.marks.first?.text, text)
         }
         // Stocks without a documented inscription, and respools sold without one, stay unlettered.
