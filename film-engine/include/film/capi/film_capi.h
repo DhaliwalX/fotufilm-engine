@@ -131,14 +131,14 @@ typedef enum ff_delivery_limit_gamut {
 /* Serializable print tone + viewing BPC state (preview <-> export, tiled, roll & video parity) */
 typedef struct ff_print_tone_state {
     uint32_t valid;                 /* Non-zero => populated state */
-    uint32_t flags;                 /* bit0=curve, bit1=merged_detail, bit2=regional_dodge */
+    uint32_t flags;                 /* bit0=curve, bit1=merged_detail, bit2=regional_dodge, bit3=scan shoulder */
     float    shift_k;               /* Solved auto print-light shift in log10(H) */
     float    sign_dir;              /* +1 neg-working print, -1 pos-working print */
     float    k_mid;
     float    k_origin;
     float    hi_knee_k;
     float    hi_room_k;
-    float    hi_power;
+    float    hi_power;             /* Bit 3 set: upper slope after the transition. */
     float    k_per_stop;
     float    sh_open_amt;
     float    sh_span_k;
@@ -376,7 +376,9 @@ typedef struct ff_graph_desc {
 
     uint32_t              delivery_intent;              /* ff_delivery_intent_t (0 = Legacy, 1 = SDRBounded, 2 = HDR) */
     uint32_t              delivery_limit_gamut;         /* ff_delivery_limit_gamut_t (soft-proof / compression target) */
-    uint32_t              delivery_flags;               /* 0 => default 7 (hull|ceiling|floor) when SDRBounded */
+    uint32_t              delivery_flags;               /* 0 => default 7 (hull|ceiling|floor) when SDRBounded.
+                                                         * Bit 7 adds scan neutral. Bytes 1, 2, 3 then store
+                                                         * shadow, mid and light corrections in 0.1 a* units. */
     float                 delivery_code_lo;             /* Inner SDR linear box lower bound (< 0 => default 0.0020) */
     float                 delivery_code_hi;             /* Inner SDR linear box upper bound (<= 0 => default 0.990) */
     float                 delivery_ceiling_knee_l;      /* Oklab L ceiling knee (<= 0 => default 0.965) */

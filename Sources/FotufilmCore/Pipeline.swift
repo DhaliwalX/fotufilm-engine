@@ -466,6 +466,9 @@ public struct FotufilmEngine {
         public var autoCrossoverSlopeStrength: Float = 0
         /// Lab-Grade Digital Reference v2 auto-crossover residual color cast pull `[0...1]`.
         public var autoCrossoverCastStrength: Float = 0
+        /// Residual green correction for a scanned positive, in CIE a* units
+        /// at shadow, midtone and light values. Derived from the current frame.
+        public var vogelScanNeutral: SIMD3<Float> = .zero
         public var deliveryIntent: DeliveryIntent = .legacy
         public var deliveryLimitGamut: DeliveryLimitGamut = .matchContainer
 

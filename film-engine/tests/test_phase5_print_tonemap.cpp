@@ -249,6 +249,10 @@ void testStage2SdrBoundedDelivery(RenderContext& ctx) {
         }
     }
 
+    // A low-chroma green patch and a saturated green control.
+    const size_t neutral = (H - 1) * W * 4u;
+    stress[neutral] = stress[neutral + 2] = 0.08f;
+    stress[neutral + 1] = 0.09f;
     auto srcTex = uploadRGBA32F(dev, W, H, stress, "Stage2StressIn");
     auto outLin = dev.createTexture({W, H, 1, PixelFormat::RGBA32Float, TextureDim::Tex2D,
                                      TextureUsage::RenderTarget | TextureUsage::CopySrc, "Stage2LinOut"});
@@ -271,6 +275,21 @@ void testStage2SdrBoundedDelivery(RenderContext& ctx) {
 
         auto linPx = readbackRGBA32F(dev, outLin, W, H);
         auto u8Px  = readbackRGBA8(dev, outU8, W, H);
+
+        DisplayControls corrected = dLin;
+        corrected.delivery_flags |= 0x28282880u; // +4 a* per band
+        EXPECT_TRUE(ctx.runtime().packDisplayLinear(srcTex, corrected, outLin), "scan neutral display");
+        const auto neutralPx = readbackRGBA32F(dev, outLin, W, H);
+        EXPECT_TRUE(neutralPx[neutral] > linPx[neutral] && neutralPx[neutral+1] < linPx[neutral+1],
+                    "near-neutral green shifts towards magenta");
+        for (int c = 0; c < 3; ++c)
+            EXPECT_TRUE(neutralPx[neutral+4+c] == linPx[neutral+4+c], "saturated green stays unchanged");
+        if (g == DisplayGamut::DisplayP3) {
+            auto Y = [&](const auto& p) {
+                return 0.2289746f*p[neutral] + 0.6917385f*p[neutral+1] + 0.0792869f*p[neutral+2];
+            };
+            EXPECT_TRUE(std::abs(Y(neutralPx)-Y(linPx)) < 0.0001f, "neutral correction preserves Y");
+        }
 
         int leaksLo = 0, leaksHi = 0, nonFinite = 0, maxCodeDiff = 0;
         for (size_t p = 0; p < static_cast<size_t>(W) * H; ++p) {
@@ -973,6 +992,25 @@ void testDigitalReferenceV2AndMeterRegion(RenderContext& ctx,
         ff_print_tone_state_t stCross{};
         EXPECT_TRUE(ff_still_get_print_tone_state(still, &stCross) == FF_OK, "crossover get tone state");
         auto pxOn = readSurf8(outS, W, H);
+        EXPECT_TRUE((stCross.flags & 8u) != 0 && stCross.hi_power >= 0.34f && stCross.hi_power <= 1.0f,
+                    "automatic scan meter fits a positive highlight slope");
+
+        // Neutral correction is applied at delivery and must not feed back into metering.
+        gd.delivery_flags |= 0x28282880u; // +4 a* in each band
+        EXPECT_TRUE(ff_still_render(still, inCross, 7003ull, &gd, nullptr, outS, nullptr) == FF_OK,
+                    "auto neutral delivery");
+        ff_print_tone_state_t stNeutral{};
+        EXPECT_TRUE(ff_still_get_print_tone_state(still, &stNeutral) == FF_OK &&
+                    stNeutral.solved_shift_ev == stCross.solved_shift_ev, "auto neutral preserves metering");
+
+        gd.meter_rect_explicit = 1u;
+        gd.meter_rect_px[2] = static_cast<float>(W / 2);
+        gd.meter_rect_px[3] = static_cast<float>(H / 2);
+        EXPECT_TRUE(ff_still_render(still, inCross, 7003ull, &gd, nullptr, outS, nullptr) == FF_OK,
+                    "explicit scan meter");
+        ff_print_tone_state_t stExplicit{};
+        EXPECT_TRUE(ff_still_get_print_tone_state(still, &stExplicit) == FF_OK &&
+                    (stExplicit.flags & 8u) == 0, "explicit metering retains the spot response");
 
         auto measureCrossoverDrift = [&](const std::vector<uint8_t>& buf) {
             // Measure shadow-to-highlight color crossover: |(R-G)_hi - (R-G)_lo| + |(B-G)_hi - (B-G)_lo|

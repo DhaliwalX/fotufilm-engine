@@ -12,6 +12,7 @@
 //   (combined auto + manual PrintDetail shadow hold strictly capped at <= 0.22 to prevent shelves/grain spikes).
 // - Output logH offset stays strictly finite and monotonic.
 
+static const uint kPrintToneScanShoulder = 1u << 3u;
 static const uint kPrintToneFlagCurve         = 1u << 0u;
 static const uint kPrintToneFlagRegionalDodge = 1u << 1u;
 
@@ -19,7 +20,7 @@ struct PrintToneParams {
     uint4  flags_and_pad;   // x = flags (bit0:curve, bit1:regional), y = pad, z = pad, w = pad
     float4 anchors;         // x = shift_k (already applied in exposure shift on spatial path; 0 there, active on fused),
                             // y = sign_dir (+1 neg-working, -1 pos-working), z = k_mid, w = k_origin (scalar)
-    float4 hi_curve;        // x = hi_knee_k, y = hi_room_k (>=0.05), z = hi_power (1.15..6.0), w = k_per_stop
+    float4 hi_curve;        // x = hi_knee_k, y = hi_room_k (>=0.05), z = hi_power (scan shoulder: slope), w = k_per_stop
     float4 sh_curve;        // x = sh_open_amt (merged & capped <=0.22), y = sh_span_k, z = sh_slope_g (1.0..1.6), w = sh_black_k
     float4 sh_guard_dodge;  // x = sh_floor_k, y = hi_detail_extra, z = dodge_scale (reserved Mode D), w = pad
 };
@@ -44,7 +45,20 @@ float3 shapePrintLogExposureCurve(float3 logH, PrintToneParams tp, bool applyShi
     float hiRoomK  = max(tp.hi_curve.y, 0.05f);
     float hiPower  = clamp(tp.hi_curve.z, 1.15f, 6.0f);
 
-    if (k1 > hiKneeK) {
+    if (k1 > hiKneeK && (tp.flags_and_pad.x & kPrintToneScanShoulder) != 0u) {
+        // Integrate a positive slope from 1 to the fitted value. Keep texture
+        // through diffuse whites and reserve final compression for peaks.
+        float slope = clamp(tp.hi_curve.z, 0.34f, 1.0f);
+        slope /= 1.0f + 0.32f * clamp(tp.sh_guard_dodge.y, 0.0f, 1.0f);
+        float width = max(tp.hi_curve.w, 0.05f);
+        float distance = k1 - hiKneeK;
+        float u = min(distance / width, 1.0f);
+        float integral = (distance < width)
+            ? width * u * u * u * (1.0f - 0.5f * u)
+            : distance - 0.5f * width;
+        float mapped = distance - (1.0f - slope) * integral;
+        kOut = hiKneeK + hiRoomK * stableGenPower(mapped / hiRoomK, 7.0f);
+    } else if (k1 > hiKneeK) {
         // Optional manual highlight detail softly reduces shoulder stiffness within safe bounds
         float effPower = clamp(hiPower / (1.0f + 0.65f * clamp(tp.sh_guard_dodge.y, 0.0f, 1.0f)), 1.10f, 6.0f);
         float t = (k1 - hiKneeK) / hiRoomK;
@@ -61,7 +75,7 @@ float3 shapePrintLogExposureCurve(float3 logH, PrintToneParams tp, bool applyShi
             // Exact analytical integral of slope(x) = 1 + (g - 1) * smoothstep(0, knee, x):
             // C1 continuous at d = 0 (slope 1) and d = knee (slope g), ZERO local slope overshoot!
             float d = kMid - k1;
-            float knee = max(0.22f * shSpanK, 0.02f);
+            float knee = max(((tp.flags_and_pad.x & kPrintToneScanShoulder) != 0u ? 0.38f : 0.22f) * shSpanK, 0.02f);
             float t = clamp(d / knee, 0.0f, 1.0f);
             float extra = (d <= knee)
                 ? (knee * (t * t * t - 0.5f * t * t * t * t))

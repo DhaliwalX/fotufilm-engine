@@ -38,10 +38,39 @@ inline std::array<float, 3> xyzToOklab(const std::array<float, 3>& xyz) noexcept
     };
 }
 
+// Round off the transition into shoulder protection while keeping the raw p99.5 statistic.
+float shoulderStop(const PrintToneSceneMetrics& m) noexcept {
+    if (!m.integrate_tail) return m.s995;
+    float sum = 0.0f;
+    for (size_t i = 32; i < m.upper_tail.size(); ++i) sum += m.upper_tail[i];
+    return sum / 16.0f;
+}
+
+constexpr uint32_t kScanShoulder = 1u << 3; // kPrintToneScanShoulder in print_tone.slang
+
+// Hold print exposure fixed. Use a gentler, nearly linear upper segment before
+// the white limit so bright texture still has a slope. Slope and knee travel
+// through the existing tone state, including preview-to-export reuse.
+void fitScanShoulder(PrintToneState& st, const PrintToneSceneMetrics& m,
+                     float autoShift, float whiteStops, float protect, float target, bool digital) noexcept {
+    if (!m.integrate_tail || protect <= 0.0f) return;
+    const float stop = st.tone.hi_curve[3];
+    const float brightest = autoShift + 0.70f * m.s98 + 0.30f * shoulderStop(m);
+    const float knee = digital ? 0.75f : 0.35f;
+    const float pivot = knee + 0.50f; // Integral of the shader's one-stop slope transition.
+    const float slope = clampf((target - pivot) / std::max(brightest - pivot, 0.1f), 0.34f, 1.0f);
+    st.tone.flags_and_pad[0] |= kScanShoulder;
+    st.tone.hi_curve[0] = st.tone.anchors[2] + knee * stop;
+    st.tone.hi_curve[1] = std::max(0.05f, (whiteStops - knee) * stop);
+    st.tone.hi_curve[2] = 1.0f - protect * (1.0f - slope);
+}
+
 struct WeightedVal {
     float val;
     float wt;
 };
+
+bool cmpVal(const WeightedVal& a, const WeightedVal& b) noexcept { return a.val < b.val; }
 
 float weightedPercentileSorted(const std::vector<WeightedVal>& items, double total, float q) noexcept {
     if (items.empty()) return 0.0f;
@@ -74,6 +103,55 @@ float weightedTrimmedMeanSorted(const std::vector<WeightedVal>& items, double to
         acc = next;
     }
     return (den > 1e-12) ? static_cast<float>(num / den) : items[items.size() / 2].val;
+}
+
+void measureTones(PrintToneSceneMetrics& out, std::vector<WeightedVal>& allW,
+                  std::vector<WeightedVal>& subjectW, float skyBias, bool automaticScan) noexcept {
+    std::sort(allW.begin(), allW.end(), cmpVal);
+    std::sort(subjectW.begin(), subjectW.end(), cmpVal);
+    double allTot = 0.0, subjTot = 0.0;
+    for (const auto& it : allW) allTot += static_cast<double>(it.wt);
+    for (const auto& it : subjectW) subjTot += static_cast<double>(it.wt);
+
+    out.s005         = weightedPercentileSorted(allW, allTot, 0.005f);
+    out.s01          = weightedPercentileSorted(allW, allTot, 0.01f);
+    out.s10          = weightedPercentileSorted(subjectW, subjTot, 0.10f);
+    out.s25          = weightedPercentileSorted(subjectW, subjTot, 0.25f);
+    out.s75          = weightedPercentileSorted(subjectW, subjTot, 0.75f);
+    out.s995         = weightedPercentileSorted(allW, allTot, 0.995f);
+    out.trimmed_mean = weightedTrimmedMeanSorted(subjectW, subjTot, 0.15f, 0.85f);
+    out.sky_bias     = skyBias;
+    if (automaticScan) {
+        out.integrate_tail = true;
+        out.body_span = weightedTrimmedMeanSorted(allW, allTot, 0.80f, 0.95f)
+                      - weightedTrimmedMeanSorted(allW, allTot, 0.05f, 0.20f);
+        out.s98 = weightedTrimmedMeanSorted(allW, allTot, 0.96f, 0.995f);
+        out.s50 = weightedTrimmedMeanSorted(subjectW, subjTot, 0.40f, 0.60f);
+        // Integrate over the brightest 1.6% so one changing grid cell cannot
+        // abruptly switch the entire frame between two exposure solutions.
+        size_t j = 0;
+        double accumulated = allW[0].wt;
+        for (size_t i = 0; i < out.upper_tail.size(); ++i) {
+            const double rank = 0.984 + 0.0155 * (i + 0.5) / out.upper_tail.size();
+            while (j + 1 < allW.size() && accumulated < rank * allTot)
+                accumulated += allW[++j].wt;
+            out.upper_tail[i] = allW[j].val;
+        }
+    } else {
+        out.s50 = weightedPercentileSorted(subjectW, subjTot, 0.50f);
+        out.s98 = weightedPercentileSorted(allW, allTot, 0.98f);
+    }
+}
+
+template <typename Meter>
+float scanShift(const PrintToneSceneMetrics& m, Meter meter, float shadowLimit, float maxShift) noexcept {
+    if (!m.integrate_tail) return meter(m.s995);
+    double sum = 0.0;
+    for (float tail : m.upper_tail) sum += meter(tail);
+    const float mean = static_cast<float>(sum / m.upper_tail.size());
+    const float span = smoothStep(4.5f, 6.5f, m.s98 - m.s10);
+    const float under = std::max(0.0f, -shadowLimit - (m.s10 + mean));
+    return clampf(mean + span * std::min(under, 1.25f), -2.5f, maxShift);
 }
 
 } // namespace
@@ -302,23 +380,7 @@ PrintToneSceneMetrics PrintToneSolver::extractMetricsFromGrid(std::span<const gr
     }
     if (allW.empty()) return out;
 
-    auto cmpVal = [](const WeightedVal& a, const WeightedVal& b) { return a.val < b.val; };
-    std::sort(allW.begin(), allW.end(), cmpVal);
-    std::sort(subjectW.begin(), subjectW.end(), cmpVal);
-    double allTot = 0.0, subjTot = 0.0;
-    for (const auto& it : allW) allTot += static_cast<double>(it.wt);
-    for (const auto& it : subjectW) subjTot += static_cast<double>(it.wt);
-
-    out.s005         = weightedPercentileSorted(allW, allTot, 0.005f);
-    out.s01          = weightedPercentileSorted(allW, allTot, 0.01f);
-    out.s10          = weightedPercentileSorted(subjectW, subjTot, 0.10f);
-    out.s25          = weightedPercentileSorted(subjectW, subjTot, 0.25f);
-    out.s50          = weightedPercentileSorted(subjectW, subjTot, 0.50f);
-    out.s75          = weightedPercentileSorted(subjectW, subjTot, 0.75f);
-    out.s98          = weightedPercentileSorted(allW, allTot, 0.98f);
-    out.s995         = weightedPercentileSorted(allW, allTot, 0.995f);
-    out.trimmed_mean = weightedTrimmedMeanSorted(subjectW, subjTot, 0.15f, 0.85f);
-    out.sky_bias     = skyBias;
+    measureTones(out, allW, subjectW, skyBias, is_scan && !explicit_meter_rect);
 
     float sBaseModel = out.s005 - 0.50f;
     if (grid_and_base.size() > nCells && grid_and_base[nCells].w > 0.5f) {
@@ -356,54 +418,58 @@ PrintToneState PrintToneSolver::solveFromMetrics(const PrintToneSceneMetrics& m,
     const float bimodalShare = smoothStep(1.8f, 4.2f, m.s75 - m.s25);
     const float sKey         = medKey + (0.65f * bimodalShare) * (m.trimmed_mean - medKey);
     const float hiSpan98     = std::max(m.s98 - sKey, 0.2f);
-    const float hiSpan995    = std::max(m.s995 - sKey, 0.2f);
-
-    // 2. Luminous key-aware placement with smooth high-key preservation
     const float paperHiStops = std::max((cal.k_white - cal.k_mid) / cal.k_per_stop, 0.5f);
     const float paperShStops = std::max((cal.k_mid - cal.k_black) / cal.k_per_stop, 0.5f);
 
-    float targetKey = 0.14f + clampf(ctrl.midtone_bias_ev, -2.0f, 2.0f);
-    const float narrowHk = smoothStep(2.6f, 1.2f, hiSpan98) * smoothStep(-0.3f, 0.45f, sKey) * smoothStep(-1.1f, -0.2f, m.s25);
-    const float airyHk   = smoothStep(0.35f, 1.35f, sKey) * smoothStep(-0.5f, 0.35f, m.s25) * smoothStep(5.0f, 2.8f, hiSpan995);
-    const float hkShare  = std::max(narrowHk, 0.75f * airyHk);
-    const float hkTarget = clampf(std::max(0.55f, 2.45f - hiSpan98), 0.14f, 0.85f) + clampf(ctrl.midtone_bias_ev, -2.0f, 2.0f);
-    targetKey = targetKey + hkShare * (hkTarget - targetKey);
-    targetKey -= 0.22f * smoothStep(2.8f, 4.8f, hiSpan995) * (1.0f - 0.5f * airyHk);
+    auto meterShift = [&](float tail) {
+        const float hiSpan995    = std::max(tail - sKey, 0.2f);
 
-    float rawShiftStops = targetKey - sKey;
+        // 2. Luminous key-aware placement with smooth high-key preservation
+        float targetKey = 0.14f + clampf(ctrl.midtone_bias_ev, -2.0f, 2.0f);
+        const float narrowHk = smoothStep(2.6f, 1.2f, hiSpan98) * smoothStep(-0.3f, 0.45f, sKey) * smoothStep(-1.1f, -0.2f, m.s25);
+        const float airyHk   = smoothStep(0.35f, 1.35f, sKey) * smoothStep(-0.5f, 0.35f, m.s25) * smoothStep(5.0f, 2.8f, hiSpan995);
+        const float hkShare  = std::max(narrowHk, 0.75f * airyHk);
+        const float hkTarget = clampf(std::max(0.55f, 2.45f - hiSpan98), 0.14f, 0.85f) + clampf(ctrl.midtone_bias_ev, -2.0f, 2.0f);
+        targetKey = targetKey + hkShare * (hkTarget - targetKey);
+        targetKey -= 0.22f * smoothStep(2.8f, 4.8f, hiSpan995) * (1.0f - 0.5f * airyHk);
 
-    // Continuous low-key / night preservation (gated on actual bright highlights so thin scans still lift!)
-    // + thin-scan lift headroom + sky-highlight budget (scaled cleanly to paper highlight latitude so
-    // wide-shoulder RA-4 papers like Endura Premier aren't choked dark on high-DR backlit scenes!).
-    const float lowKeyInd    = smoothStep(-0.8f, -2.0f, sKey)
-                             * smoothStep(2.6f, 4.0f, hiSpan995)
-                             * smoothStep(0.4f, 2.0f, m.s995);
-    const float thinHeadroom = is_scan ? smoothStep(0.5f, -3.5f, m.s995) : 0.0f;
-    const float baseMaxLift  = clampf(paperHiStops * 0.90f, 3.4f, 4.9f);
-    const float maxUpwardLift = (baseMaxLift + 3.0f * thinHeadroom) - 1.2f * lowKeyInd;
-    // When a bright upper sky sits over a darker foreground, cap upward lift smoothly around the
-    // paper's textured-cloud ceiling so backlit subjects open naturally without washing clouds white.
-    const float skyBrightInd = ctrl.explicit_meter_rect ? 0.0f
-                             : (smoothStep(0.55f, 0.90f, m.sky_bias) * smoothStep(1.5f, 3.0f, m.s98));
-    const float skyCloudCeil = std::min(paperHiStops * 0.85f, 4.6f);
-    const float skyLiftCap   = clampf(skyCloudCeil - m.s98, 0.75f, maxUpwardLift);
-    const float effMaxLift   = maxUpwardLift + skyBrightInd * (skyLiftCap - maxUpwardLift);
-    rawShiftStops = std::min(rawShiftStops, effMaxLift);
+        float rawShiftStops = targetKey - sKey;
 
-    // Smooth guard against darkening scenes whose highlights aren't overflowing
-    const float negShare    = smoothStep(0.0f, -0.35f, rawShiftStops);
-    const float hiUnderRoom = smoothStep(2.3f, 1.7f, m.s98 + rawShiftStops);
-    const float guardedNeg  = std::max(rawShiftStops, std::min(0.0f, 2.15f - m.s98));
-    rawShiftStops = rawShiftStops + negShare * hiUnderRoom * (guardedNeg - rawShiftStops);
+        // Continuous low-key / night preservation (gated on actual bright highlights so thin scans still lift!)
+        // + thin-scan lift headroom + sky-highlight budget (scaled cleanly to paper highlight latitude so
+        // wide-shoulder RA-4 papers like Endura Premier aren't choked dark on high-DR backlit scenes!).
+        const float lowKeyInd    = smoothStep(-0.8f, -2.0f, sKey)
+                                 * smoothStep(2.6f, 4.0f, hiSpan995)
+                                 * smoothStep(0.4f, 2.0f, tail);
+        const float thinHeadroom = is_scan ? smoothStep(0.5f, -3.5f, tail) : 0.0f;
+        const float baseMaxLift  = clampf(paperHiStops * 0.90f, 3.4f, 4.9f);
+        const float maxUpwardLift = (baseMaxLift + 3.0f * thinHeadroom) - 1.2f * lowKeyInd;
+        // When a bright upper sky sits over a darker foreground, cap upward lift smoothly around the
+        // paper's textured-cloud ceiling so backlit subjects open naturally without washing clouds white.
+        const float skyBrightInd = ctrl.explicit_meter_rect ? 0.0f
+                                 : (smoothStep(0.55f, 0.90f, m.sky_bias) * smoothStep(1.5f, 3.0f, m.s98));
+        const float skyCloudCeil = std::min(paperHiStops * 0.85f, 4.6f);
+        const float skyLiftCap   = clampf(skyCloudCeil - m.s98, 0.75f, maxUpwardLift);
+        const float effMaxLift   = maxUpwardLift + skyBrightInd * (skyLiftCap - maxUpwardLift);
+        rawShiftStops = std::min(rawShiftStops, effMaxLift);
 
-    // Smooth backlit bimodal sky guard (releases when sky s98 already overflows paper white!)
-    const float skyNotOverflow = smoothStep(paperHiStops + 1.5f, paperHiStops - 0.3f, m.s98);
-    const float bimodalGuard = smoothStep(0.0f, -0.15f, rawShiftStops)
-                             * smoothStep(0.45f, 0.85f, m.sky_bias)
-                             * smoothStep(-1.0f, -2.0f, m.s25)
-                             * skyNotOverflow;
-    rawShiftStops *= (1.0f - 0.45f * bimodalGuard);
-    rawShiftStops = clampf(rawShiftStops, -2.5f, 6.8f);
+        // Smooth guard against darkening scenes whose highlights aren't overflowing
+        const float negShare    = smoothStep(0.0f, -0.35f, rawShiftStops);
+        const float hiUnderRoom = smoothStep(2.3f, 1.7f, m.s98 + rawShiftStops);
+        const float guardedNeg  = std::max(rawShiftStops, std::min(0.0f, 2.15f - m.s98));
+        rawShiftStops = rawShiftStops + negShare * hiUnderRoom * (guardedNeg - rawShiftStops);
+
+        // Smooth backlit bimodal sky guard (releases when sky s98 already overflows paper white!)
+        const float skyNotOverflow = smoothStep(paperHiStops + 1.5f, paperHiStops - 0.3f, m.s98);
+        const float bimodalGuard = smoothStep(0.0f, -0.15f, rawShiftStops)
+                                 * smoothStep(0.45f, 0.85f, m.sky_bias)
+                                 * smoothStep(-1.0f, -2.0f, m.s25)
+                                 * skyNotOverflow;
+        rawShiftStops *= (1.0f - 0.45f * bimodalGuard);
+        rawShiftStops = clampf(rawShiftStops, -2.5f, 6.8f);
+        return rawShiftStops;
+    };
+    const float rawShiftStops = scanShift(m, meterShift, std::min(3.2f, 0.75f * paperShStops), 6.8f);
 
     // Total effective shift includes user's manual trim AFTER solving (so sliders always respond 1:1!)
     const float userTrimStops = clampf(ctrl.user_trim_ev, -6.0f, 6.0f);
@@ -412,7 +478,7 @@ PrintToneState PrintToneSolver::solveFromMetrics(const PrintToneSceneMetrics& m,
 
     // 3. Adaptive Pre-Paper Highlight Shoulder (asymptote strictly inside [logh_min, logh_max]!)
 
-    const float post995    = m.s995 + totalShiftStops;
+    const float post995    = shoulderStop(m) + totalShiftStops;
     const float post10     = m.s10  + totalShiftStops;
     const float overflowHi = std::max(0.0f, post995 - paperHiStops);
     const float overflowSh = std::max(0.0f, (-paperShStops * 0.72f) - post10);
@@ -440,7 +506,10 @@ PrintToneState PrintToneSolver::solveFromMetrics(const PrintToneSceneMetrics& m,
     const float autoOpen     = clampf(0.12f + 0.14f * std::min(overflowSh, 1.6f), 0.0f, 0.30f) * shOpenScale;
     const float manualOpen   = clampf(manual_shadow_detail, 0.0f, 1.0f) * 0.35f;
     // Attenuate auto-open only when pulling up lifted film bases; NEVER disable user's manual Shadow Detail!
-    const float mergedOpen   = std::min(autoOpen * (1.0f - 0.85f * lowKeySlopeStr) + manualOpen, 0.45f);
+    // Reduce automatic paper dodge for wide scans. Leave manual detail intact.
+    const float paperOpen = m.integrate_tail
+        ? autoOpen * (1.0f - 0.38f * smoothStep(1.2f, 3.0f, m.body_span)) : autoOpen;
+    const float mergedOpen   = std::min(paperOpen * (1.0f - 0.85f * lowKeySlopeStr) + manualOpen, 0.45f);
 
     const float shSpanK  = std::max(std::min(cal.k_mid - cal.k_black, 3.2f * cal.k_per_stop), 0.20f);
     const float shFloorK = cal.k_black - 0.25f * cal.k_per_stop;
@@ -457,6 +526,7 @@ PrintToneState PrintToneSolver::solveFromMetrics(const PrintToneSceneMetrics& m,
     st.tone.hi_curve[1]       = hiRoomK;
     st.tone.hi_curve[2]       = hiPower;
     st.tone.hi_curve[3]       = cal.k_per_stop;
+    fitScanShoulder(st, m, rawShiftStops, paperHiStops, shProt, 0.76f * paperHiStops, false);
     st.tone.sh_curve[0]       = mergedOpen;
     st.tone.sh_curve[1]       = shSpanK;
     st.tone.sh_curve[2]       = shSlopeG;
@@ -557,7 +627,6 @@ PrintToneSceneMetrics PrintToneSolver::extractDigitalRefMetricsFromGrid(
             dbVals.push_back({c.ez - c.ey, c.w});
             totW += static_cast<double>(c.w);
         }
-        auto cmpVal = [](const WeightedVal& a, const WeightedVal& b) { return a.val < b.val; };
         std::sort(drVals.begin(), drVals.end(), cmpVal);
         std::sort(dbVals.begin(), dbVals.end(), cmpVal);
         const float drMed = weightedPercentileSorted(drVals, totW, 0.50f);
@@ -653,23 +722,7 @@ PrintToneSceneMetrics PrintToneSolver::extractDigitalRefMetricsFromGrid(
         subjectW.push_back({st, centerW * skyDw * c.w});
         allW.push_back({st, c.w});
     }
-    auto cmpVal = [](const WeightedVal& a, const WeightedVal& b) { return a.val < b.val; };
-    std::sort(allW.begin(), allW.end(), cmpVal);
-    std::sort(subjectW.begin(), subjectW.end(), cmpVal);
-    double allTot = 0.0, subjTot = 0.0;
-    for (const auto& it : allW) allTot += static_cast<double>(it.wt);
-    for (const auto& it : subjectW) subjTot += static_cast<double>(it.wt);
-
-    out.s005         = weightedPercentileSorted(allW, allTot, 0.005f);
-    out.s01          = weightedPercentileSorted(allW, allTot, 0.01f);
-    out.s10          = weightedPercentileSorted(subjectW, subjTot, 0.10f);
-    out.s25          = weightedPercentileSorted(subjectW, subjTot, 0.25f);
-    out.s50          = weightedPercentileSorted(subjectW, subjTot, 0.50f);
-    out.s75          = weightedPercentileSorted(subjectW, subjTot, 0.75f);
-    out.s98          = weightedPercentileSorted(allW, allTot, 0.98f);
-    out.s995         = weightedPercentileSorted(allW, allTot, 0.995f);
-    out.trimmed_mean = weightedTrimmedMeanSorted(subjectW, subjTot, 0.15f, 0.85f);
-    out.sky_bias     = skyBias;
+    measureTones(out, allW, subjectW, skyBias, is_scan && !explicit_meter_rect);
 
     // On tiny spot meter boxes (<40% of frame), anchor global shadow/highlight black-point DR
     // to the full frame so metering on a face keeps rich global blacks instead of crushing or lifting.
@@ -726,47 +779,51 @@ PrintToneState PrintToneSolver::solveDigitalReferenceTone(const PrintToneSceneMe
     const float bimodalShare = smoothStep(1.8f, 4.2f, m.s75 - m.s25);
     const float sKey         = medKey + (0.65f * bimodalShare) * (m.trimmed_mean - medKey);
     const float hiSpan98     = std::max(m.s98  - sKey, 0.2f);
-    const float hiSpan995    = std::max(m.s995 - sKey, 0.2f);
+    auto meterShift = [&](float tail) {
+        const float hiSpan995    = std::max(tail - sKey, 0.2f);
 
-    const float biasEv = clampf(ctrl.midtone_bias_ev, -2.0f, 2.0f);
-    float targetKey = 0.16f + biasEv;
-    if (!ctrl.explicit_meter_rect) {
-        const float narrowHk = smoothStep(2.6f, 1.2f, hiSpan98) * smoothStep(-0.3f, 0.45f, sKey) * smoothStep(-1.1f, -0.2f, m.s25);
-        const float airyHk   = smoothStep(0.35f, 1.35f, sKey) * smoothStep(-0.5f, 0.35f, m.s25) * smoothStep(5.0f, 2.8f, hiSpan995);
-        const float hkShare  = std::max(narrowHk, 0.75f * airyHk);
-        const float hkTarget = clampf(std::max(0.55f, 2.45f - hiSpan98), 0.16f, 0.85f) + biasEv;
-        targetKey = targetKey + hkShare * (hkTarget - targetKey);
-        targetKey -= 0.20f * smoothStep(2.8f, 4.8f, hiSpan995) * (1.0f - 0.5f * airyHk);
-    }
-
-    float rawShiftStops = targetKey - sKey;
-
-    if (!ctrl.explicit_meter_rect) {
-        const float lowKeyInd = smoothStep(-0.8f, -2.0f, sKey)
-                              * smoothStep(2.6f, 4.0f, hiSpan995)
-                              * smoothStep(0.4f, 2.0f, m.s995);
-        const float thinRoom  = is_scan ? smoothStep(1.0f, -2.5f, m.s995) : 0.0f;
-        const float maxUpLift = (3.4f + 3.2f * thinRoom) - 1.4f * lowKeyInd;
-        const float skyBright = smoothStep(0.55f, 0.90f, m.sky_bias) * smoothStep(1.2f, 2.2f, m.s98);
-        const float skyCap    = clampf(2.45f - m.s98, 0.45f, maxUpLift);
-        const float effMaxUp  = maxUpLift + skyBright * (skyCap - maxUpLift);
-        rawShiftStops = std::min(rawShiftStops, effMaxUp);
-
-        const float negShare = smoothStep(0.0f, -0.35f, rawShiftStops);
-        const float hiUnder  = smoothStep(2.3f, 1.7f, m.s98 + rawShiftStops);
-        const float guardNeg = std::max(rawShiftStops, std::min(0.0f, 2.15f - m.s98));
-        rawShiftStops = rawShiftStops + negShare * hiUnder * (guardNeg - rawShiftStops);
-    } else {
-        // Explicit user meter box: allow full spot-metering response on backlit subjects,
-        // while gently preventing extreme shadow-only boxes on high-DR frames from lifting
-        // the global black floor (m.s01) above -1.15 stops into milky mid-grey washout.
-        const float highDr = smoothStep(2.0f, 3.6f, m.s98 - m.s01);
-        const float maxNonWash = -1.15f - m.s01;
-        if (highDr > 1e-4f && rawShiftStops > maxNonWash) {
-            rawShiftStops = rawShiftStops + highDr * (maxNonWash - rawShiftStops);
+        const float biasEv = clampf(ctrl.midtone_bias_ev, -2.0f, 2.0f);
+        float targetKey = 0.16f + biasEv;
+        if (!ctrl.explicit_meter_rect) {
+            const float narrowHk = smoothStep(2.6f, 1.2f, hiSpan98) * smoothStep(-0.3f, 0.45f, sKey) * smoothStep(-1.1f, -0.2f, m.s25);
+            const float airyHk   = smoothStep(0.35f, 1.35f, sKey) * smoothStep(-0.5f, 0.35f, m.s25) * smoothStep(5.0f, 2.8f, hiSpan995);
+            const float hkShare  = std::max(narrowHk, 0.75f * airyHk);
+            const float hkTarget = clampf(std::max(0.55f, 2.45f - hiSpan98), 0.16f, 0.85f) + biasEv;
+            targetKey = targetKey + hkShare * (hkTarget - targetKey);
+            targetKey -= 0.20f * smoothStep(2.8f, 4.8f, hiSpan995) * (1.0f - 0.5f * airyHk);
         }
-    }
-    rawShiftStops = clampf(rawShiftStops, -2.5f, 6.2f);
+
+        float rawShiftStops = targetKey - sKey;
+
+        if (!ctrl.explicit_meter_rect) {
+            const float lowKeyInd = smoothStep(-0.8f, -2.0f, sKey)
+                                  * smoothStep(2.6f, 4.0f, hiSpan995)
+                                  * smoothStep(0.4f, 2.0f, tail);
+            const float thinRoom  = is_scan ? smoothStep(1.0f, -2.5f, tail) : 0.0f;
+            const float maxUpLift = (3.4f + 3.2f * thinRoom) - 1.4f * lowKeyInd;
+            const float skyBright = smoothStep(0.55f, 0.90f, m.sky_bias) * smoothStep(1.2f, 2.2f, m.s98);
+            const float skyCap    = clampf(2.45f - m.s98, 0.45f, maxUpLift);
+            const float effMaxUp  = maxUpLift + skyBright * (skyCap - maxUpLift);
+            rawShiftStops = std::min(rawShiftStops, effMaxUp);
+
+            const float negShare = smoothStep(0.0f, -0.35f, rawShiftStops);
+            const float hiUnder  = smoothStep(2.3f, 1.7f, m.s98 + rawShiftStops);
+            const float guardNeg = std::max(rawShiftStops, std::min(0.0f, 2.15f - m.s98));
+            rawShiftStops = rawShiftStops + negShare * hiUnder * (guardNeg - rawShiftStops);
+        } else {
+            // Explicit user meter box: allow full spot-metering response on backlit subjects,
+            // while gently preventing extreme shadow-only boxes on high-DR frames from lifting
+            // the global black floor (m.s01) above -1.15 stops into milky mid-grey washout.
+            const float highDr = smoothStep(2.0f, 3.6f, m.s98 - m.s01);
+            const float maxNonWash = -1.15f - m.s01;
+            if (highDr > 1e-4f && rawShiftStops > maxNonWash) {
+                rawShiftStops = rawShiftStops + highDr * (maxNonWash - rawShiftStops);
+            }
+        }
+        rawShiftStops = clampf(rawShiftStops, -2.5f, 6.2f);
+        return rawShiftStops;
+    };
+    const float rawShiftStops = scanShift(m, meterShift, 2.65f, 6.2f);
 
     const float userTrimStops   = clampf(ctrl.user_trim_ev, -6.0f, 6.0f);
     const float totalShiftStops = rawShiftStops + userTrimStops;
@@ -775,7 +832,7 @@ PrintToneState PrintToneSolver::solveDigitalReferenceTone(const PrintToneSceneMe
     // Adaptive Highlight Shoulder aligned with Endura-grade Digital Reference v2 (spans -3.4..+4.2 stops)
     constexpr float kPaperHiStops = 3.80f;
     constexpr float kPaperShStops = 3.35f;
-    const float post995 = m.s995 + totalShiftStops;
+    const float post995 = shoulderStop(m) + totalShiftStops;
     const float post01  = m.s01  + totalShiftStops;
     const float post10  = m.s10  + totalShiftStops;
     const float overHi  = std::max(0.0f, post995 - kPaperHiStops);
@@ -795,10 +852,17 @@ PrintToneState PrintToneSolver::solveDigitalReferenceTone(const PrintToneSceneMe
     // manual Shadow Detail always responsive!
     constexpr float kTargetBlackStops = -3.45f;
     const float drSpan        = std::max(m.s98 - m.s01, 0.5f);
-    const float drReliability = smoothStep(1.5f, 3.2f, drSpan);
-    const float blackDeficit  = std::max(0.0f, post01 - (-2.95f));
+    const float drReliability = m.integrate_tail
+        ? std::max(smoothStep(0.9f, 2.4f, m.s75 - m.s25),
+                   0.90f * smoothStep(1.0f, 2.5f, m.body_span))
+        : smoothStep(1.5f, 3.2f, drSpan);
+    const float blackDeficit  = std::max(0.0f, post01 + (m.integrate_tail ? 3.24f : 2.95f));
     const float anchorShare   = smoothStep(0.06f, 0.70f, blackDeficit) * drReliability;
-    const float rawG          = clampf(std::abs(kTargetBlackStops) / std::max(-post01, 0.75f), 1.0f, 1.62f);
+    // The shader starts steepening below middle grey. Account for the
+    // integrated knee when estimating the gain needed for a rich black.
+    const float rawG = m.integrate_tail
+        ? clampf(1.0f + (3.15f + post01) / std::max(-post01 - 0.65f, 0.75f), 1.0f, 1.74f)
+        : clampf(std::abs(kTargetBlackStops) / std::max(-post01, 0.75f), 1.0f, 1.62f);
     const float shSlopeG      = 1.0f + anchorShare * (rawG - 1.0f);
 
     const float shOpenScale = clampf(ctrl.shadow_open, 0.0f, 1.0f);
@@ -822,6 +886,7 @@ PrintToneState PrintToneSolver::solveDigitalReferenceTone(const PrintToneSceneMe
     st.tone.hi_curve[1]       = hiRoomE;
     st.tone.hi_curve[2]       = hiPower;
     st.tone.hi_curve[3]       = kStop;
+    fitScanShoulder(st, m, rawShiftStops, kHiWhiteStops, shProt, 3.24f, true);
     st.tone.sh_curve[0]       = mergedOpen;
     st.tone.sh_curve[1]       = shSpanE;
     st.tone.sh_curve[2]       = shSlopeG;
@@ -856,7 +921,7 @@ PrintToneSceneMetrics PrintToneTemporalSmoother::update(const PrintToneSceneMetr
         std::abs(raw.s995 - ema_.s995) > 2.5f ||
         std::abs(raw.s01  - ema_.s01)  > 2.5f
     );
-    if (!has_state_ || sceneCut || alpha >= 0.999f) {
+    if (!has_state_ || sceneCut || raw.integrate_tail != ema_.integrate_tail || alpha >= 0.999f) {
         ema_ = raw;
         has_state_ = true;
         return ema_;
@@ -867,6 +932,11 @@ PrintToneSceneMetrics PrintToneTemporalSmoother::update(const PrintToneSceneMetr
             dst = (1.0f - alpha) * dst + alpha * src;
         }
     };
+    if (raw.integrate_tail) {
+        for (size_t i = 0; i < raw.upper_tail.size(); ++i)
+            blend(ema_.upper_tail[i], raw.upper_tail[i]);
+    }
+    blend(ema_.body_span, raw.body_span);
     blend(ema_.s005,     raw.s005);
     blend(ema_.s01,      raw.s01);
     blend(ema_.s10,      raw.s10);

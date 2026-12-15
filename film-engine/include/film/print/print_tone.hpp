@@ -86,6 +86,9 @@ struct PaperCalibration {
 
 // Smooth scene descriptors computed from the <= 64-cell GPU PrintMeterGrid readback
 struct PrintToneSceneMetrics {
+    std::array<float, 48> upper_tail{};
+    bool integrate_tail = false;
+    float body_span = 0.0f; // Range between robust shadow and light bands, in stops.
     bool  valid    = false;
     float s005     = -3.0f;
     float s01      = -2.8f;

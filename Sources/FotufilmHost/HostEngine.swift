@@ -703,7 +703,29 @@ public final class HostEngine {
                 baseOptions.autoCrossoverCastStrength = strengths.cast
             }
         }
-        let options = reading.printing(baseOptions, stock: stock)
+        var options = reading.printing(baseOptions, stock: stock)
+        if targetEngine == .vogel, !stock.isMonochrome, !stock.isReversal, !stock.isReflectionPrint,
+           let neg = edit.edit.negative, VogelScanNeutral.applies(to: neg, paper: paper),
+           min(width, height) >= 64 {
+            let shouldContinue = continuation()
+            // Meter without manual print filters so picking a print colour stays authoritative.
+            var meter = baseOptions
+            meter.printColourCC = .zero
+            meter.screenCMY = .zero
+            let probe = reading.printing(meter, stock: stock)
+            options.vogelScanNeutral = try VogelScanNeutral.measure(
+                scan, width: width, height: height, strength: neg.resolvedBalanceStrength
+            ) { w, h, source, pixels in
+                self.takeRenderLock()
+                defer { self.renderLock.unlock() }
+                let dev = try self.developer(for: .vogel)
+                return try dev.printScanEncoded8(
+                    width: w, height: h, stock: stock, options: probe,
+                    calibration: reading.calibration, shouldContinue: shouldContinue,
+                    readScan: source, targetPixels: pixels, targetRowBytes: w * 4)
+            }
+            guard shouldContinue() else { throw Failure(description: "Cancelled.", cancelled: true) }
+        }
         let knee = options.sdrShoulderKnee(for: stock)
         let seed = UInt32(truncatingIfNeeded: options.seed)
         let codeValues = options.paper(for: stock).deliversCodeValues

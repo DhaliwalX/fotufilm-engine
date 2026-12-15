@@ -2748,6 +2748,8 @@ public extension EngineOptionCoverage {
             "Vogel GPU Lab-Grade Digital Reference v2 auto-crossover slope strength derived from negative balance authority"),
         "autoCrossoverCastStrength": .derived(
             "Vogel GPU Lab-Grade Digital Reference v2 auto-crossover residual cast pull derived from negative balance authority"),
+        "vogelScanNeutral": .derived(
+            "Vogel residual green correction measured from the scanned frame and output medium"),
         "deliveryIntent": .derived(
             "Vogel GPU Stage 2 display delivery intent (Legacy, SDRBounded, or HDR) set by the host/export target"),
         "deliveryLimitGamut": .derived(

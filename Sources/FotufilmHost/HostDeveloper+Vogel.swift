@@ -1246,6 +1246,7 @@ final class VogelMetalDeveloper: HostDeveloper {
         gdesc.display_dither_bits = encode8 ? 8 : 0
         gdesc.delivery_intent = isCineonLog ? UInt32(FF_DELIVERY_LEGACY.rawValue) : options.deliveryIntent.rawValue
         gdesc.delivery_limit_gamut = options.deliveryLimitGamut.rawValue
+        gdesc.delivery_flags |= VogelScanNeutral.deliveryFlags(options.vogelScanNeutral)
         let isScanSDRBounded = (gdesc.delivery_intent == UInt32(FF_DELIVERY_SDR_BOUNDED.rawValue))
         gdesc.display_shoulder_knee = (encode8 && !isScanSDRBounded && paper.supportsHDRDelivery(for: stock))
             ? FilmSDRDelivery.transparencyShoulderKnee : 0.0

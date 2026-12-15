@@ -15,6 +15,7 @@ static const uint kDeliveryIntentLegacy     = 0u;
 static const uint kDeliveryIntentSDRBounded = 1u;
 static const uint kDeliveryIntentHDR        = 2u;
 
+static const uint kDeliveryFlagScanNeutral = 1u << 7u;
 static const uint kDeliveryFlagHullCompress = 1u << 0u;
 static const uint kDeliveryFlagOklabCeiling = 1u << 1u;
 static const uint kDeliveryFlagBlackFloor   = 1u << 2u;
@@ -149,6 +150,34 @@ float2 sampleGamutHull(Texture2D<float4> hullTex, float L, float hUnit)
     return lerp(top, bot, tl);
 }
 
+float3 applyScanNeutral(float3 xyz, uint flags)
+{
+    // Scan neutral meter. Bit 7 opts in, followed by three
+    // unsigned tenths of a CIE a* unit. Retain Y and Z exactly.
+    if ((flags & kDeliveryFlagScanNeutral) != 0u && xyz.y > 0.0f) {
+        float3 q = xyz / float3(0.95045593f, 1.0f, 1.08905775f);
+        float3 f = float3(
+            q.x > 0.008856452f ? pow(max(q.x, 0.0f), 1.0f/3.0f) : 7.787037f*q.x + 0.13793103f,
+            q.y > 0.008856452f ? pow(max(q.y, 0.0f), 1.0f/3.0f) : 7.787037f*q.y + 0.13793103f,
+            q.z > 0.008856452f ? pow(max(q.z, 0.0f), 1.0f/3.0f) : 7.787037f*q.z + 0.13793103f);
+        float L = 116.0f*f.y - 16.0f;
+        float2 ab = float2(500.0f*(f.x-f.y), 200.0f*(f.y-f.z));
+        float dark = float((flags >> 8u) & 255u) * 0.1f;
+        float mid = float((flags >> 16u) & 255u) * 0.1f;
+        float light = float((flags >> 24u) & 255u) * 0.1f;
+        float correction = lerp(dark, mid, smoothstep(14.0f, 35.0f, L));
+        correction = lerp(correction, light, smoothstep(35.0f, 62.0f, L));
+        correction *= smoothstep(0.0f, 7.0f, L) * (1.0f - smoothstep(62.0f, 93.0f, L));
+        correction *= 1.0f - smoothstep(10.0f, 24.0f, length(ab));
+        correction *= 1.0f - smoothstep(-0.5f * correction, 3.0f, ab.x);
+        if (correction > 0.0f) {
+            float fx = f.x + correction / 500.0f;
+            xyz.x = 0.95045593f * (fx > 0.20689655f ? fx*fx*fx : (fx-0.13793103f)/7.787037f);
+        }
+    }
+    return xyz;
+}
+
 float3 applySDRBoundedDeliveryLinear(float3 rec2020, DisplayParams d, Texture2D<float4> gamutHull)
 {
     float3 xyz = float3(
@@ -156,6 +185,7 @@ float3 applySDRBoundedDeliveryLinear(float3 rec2020, DisplayParams d, Texture2D<
         0.2627002120f * rec2020.x + 0.6779980715f * rec2020.y + 0.0593017165f * rec2020.z,
         0.0000000000f * rec2020.x + 0.0280726930f * rec2020.y + 1.0609850577f * rec2020.z
     );
+    xyz = applyScanNeutral(xyz, d.delivery_flags);
     float3 lab = xyzToOklabSafe(xyz);
 
     float ceilKnee = clamp(d.ceiling_knee_l, 0.80f, 0.99f);
