@@ -135,7 +135,7 @@ swift sdk install \
       <section id="custom-builds" tabindex="-1">
         <h2>Custom builds &amp; pack manifests</h2>
         <ul>
-          <li><strong>Source identity &amp; flat builds:</strong> All source builds bundle the complete 47-film catalog. Set <code>FOTUFILM_USE_SOURCE_IDENTITY=1</code> if an official build should retain the source bundle identifier and keychain service. Flat <code>swiftc</code> invocations outside SwiftPM must pass <code>-ISources/FotufilmHalide/include</code>.</li>
+          <li><strong>Source identity &amp; flat builds:</strong> All source builds bundle the complete 49-film catalog. Set <code>FOTUFILM_USE_SOURCE_IDENTITY=1</code> if an official build should retain the source bundle identifier and keychain service. Flat <code>swiftc</code> invocations outside SwiftPM must pass <code>-ISources/FotufilmHalide/include</code>.</li>
           <li><strong>Asset provenance:</strong> Record the provenance and SHA-256 of any new image, dataset, or third-party header in <code>SOURCE_ASSETS.json</code>, and update the profile manifest alongside any modified stock files under CC BY-SA 4.0.</li>
           <li><strong>Custom stock schema &amp; pack versions:</strong> Custom authored JSON stocks use schema version 1 with 81 spectral samples (380–780 nm at 5 nm spacing) and explicit <code>interlayerTransmission</code> pairs. Sealed packs may declare optional <code>--pack-version</code> and <code>--minimum-mac-app-version</code> tags. See <a href="../LICENSING.md">LICENSING.md</a>.</li>
         </ul>
