@@ -16,7 +16,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show TargetPlatform, defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show TargetPlatform, ValueNotifier, defaultTargetPlatform;
 
 import '../engine/engine.dart';
 import '../engine/presenter.dart';
@@ -103,6 +103,15 @@ class Renderer {
 
   bool get busy => _running || _dirty;
 
+  /// Reactive indicator of active render work (foreground or background) so the toolbar
+  /// loader updates without rebuilding the full editor tree.
+  final ValueNotifier<bool> working = ValueNotifier(false);
+
+  void _syncWorking() {
+    final active = _running || _dirty;
+    if (working.value != active) working.value = active;
+  }
+
   /// Rows came into view while the background was past the film rows.
   bool _moreShown = false;
 
@@ -136,6 +145,7 @@ class Renderer {
     if (off) return;
     _interactive = interactive;
     _dirty = true;
+    _syncWorking();
     _background?.cancel();
     if (_running) {
       if ((!_foreground || !_draft) && !holdCancel && !playing) engine.cancel();
@@ -146,6 +156,7 @@ class Renderer {
 
   Future<void> _run() async {
     _running = true;
+    _syncWorking();
     try {
       while (_dirty) {
         _dirty = false;
@@ -168,6 +179,7 @@ class Renderer {
       }
     } finally {
       _running = false;
+      _syncWorking();
     }
     _background = Timer(const Duration(milliseconds: 110), _runBackground);
   }
@@ -539,6 +551,7 @@ class Renderer {
     final doc = host.active;
     if (doc == null || _running || playing) return;
     _running = true;
+    _syncWorking();
     _moreShown = false;
     try {
       if (host.histogramShown) {
@@ -557,6 +570,7 @@ class Renderer {
       // Small pictures are a convenience; the next settle tries again.
     } finally {
       _running = false;
+      _syncWorking();
     }
     if (_dirty) {
       _run();
