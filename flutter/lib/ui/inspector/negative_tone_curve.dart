@@ -7,7 +7,7 @@
 // - Fluid 120fps drag state: click-and-drag directly on the curve to insert & move a point in one
 //   stroke, hold Shift for 0.25× precision fine-tuning, drag an interior point off-canvas (or
 //   double-click / right-click / Delete) to remove it, double-click endpoints to snap to corners,
-//   arrow keys to nudge the selected handle, and one-click contrast/fade presets.
+//   and arrow keys to nudge the selected handle.
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart';
@@ -21,95 +21,6 @@ import '../theme/theme.dart';
 const _kRed = Color(0xFFE05A4F);
 const _kGreen = Color(0xFF4FB86A);
 const _kBlue = Color(0xFF4D94F0);
-
-/// Built-in Lightroom-style point curve presets.
-const toneCurvePresets = <({String id, String label, List<List<double>> points})>[
-  (
-    id: 'linear',
-    label: 'Linear',
-    points: [
-      [0.0, 0.0],
-      [1.0, 1.0],
-    ],
-  ),
-  (
-    id: 'medium',
-    label: 'Medium Contrast',
-    points: [
-      [0.0, 0.0],
-      [0.25, 0.21],
-      [0.50, 0.50],
-      [0.75, 0.79],
-      [1.0, 1.0],
-    ],
-  ),
-  (
-    id: 'strong',
-    label: 'Strong Contrast',
-    points: [
-      [0.0, 0.0],
-      [0.25, 0.16],
-      [0.50, 0.50],
-      [0.75, 0.84],
-      [1.0, 1.0],
-    ],
-  ),
-  (
-    id: 'soft',
-    label: 'Soft Contrast',
-    points: [
-      [0.0, 0.0],
-      [0.25, 0.28],
-      [0.50, 0.50],
-      [0.75, 0.72],
-      [1.0, 1.0],
-    ],
-  ),
-  (
-    id: 'fade',
-    label: 'Fade Blacks',
-    points: [
-      [0.0, 0.08],
-      [0.25, 0.25],
-      [0.55, 0.56],
-      [1.0, 1.0],
-    ],
-  ),
-  (
-    id: 'brightMid',
-    label: 'Bright Midtones',
-    points: [
-      [0.0, 0.0],
-      [0.50, 0.62],
-      [1.0, 1.0],
-    ],
-  ),
-  (
-    id: 'deepMid',
-    label: 'Deep Midtones',
-    points: [
-      [0.0, 0.0],
-      [0.50, 0.38],
-      [1.0, 1.0],
-    ],
-  ),
-];
-
-String _matchPresetId(List<List<double>> pts) {
-  for (final preset in toneCurvePresets) {
-    if (preset.points.length != pts.length) continue;
-    var same = true;
-    for (var i = 0; i < pts.length; i++) {
-      if ((pts[i][0] - preset.points[i][0]).abs() > 0.004 ||
-          (pts[i][1] - preset.points[i][1]).abs() > 0.004) {
-        same = false;
-        break;
-      }
-    }
-    if (same) return preset.id;
-  }
-  return 'custom';
-}
 
 class NegativeToneCurveEditor extends StatefulWidget {
   const NegativeToneCurveEditor({
@@ -560,7 +471,6 @@ class _NegativeToneCurveEditorState extends State<NegativeToneCurveEditor> {
     final pts = _activePoints;
     final channelColor = _channelColor(_channel, palette);
     final activeModified = !isIdentityCurve(pts);
-    final presetId = _matchPresetId(pts);
     final selected = (_selectedIndex != null && _selectedIndex! < pts.length)
         ? pts[_selectedIndex!]
         : null;
@@ -766,27 +676,6 @@ class _NegativeToneCurveEditorState extends State<NegativeToneCurveEditor> {
               ),
             ),
         ]),
-      ),
-      const SizedBox(height: 6),
-
-      // Curve Preset picker
-      PickerField<String>(
-        label: 'Curve Preset',
-        value: presetId,
-        options: [
-          for (final p in toneCurvePresets) PickerOption(p.id, p.label),
-          if (presetId == 'custom') const PickerOption('custom', 'Custom'),
-        ],
-        onChanged: (id) {
-          if (id == 'custom') return;
-          final preset = toneCurvePresets.firstWhere((p) => p.id == id);
-          setState(() => _selectedIndex = null);
-          widget.onChanged(
-            _channel,
-            [for (final pt in preset.points) [...pt]],
-            commit: true,
-          );
-        },
       ),
     ]);
   }

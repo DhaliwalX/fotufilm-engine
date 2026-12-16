@@ -410,7 +410,11 @@ public struct WebNegativeVogelRequest: Decodable {
             : min(max(Self.finite(options.printUserTrimEV), -4), 4)
 
         let densityWindowBase: Plan.DensityWindowBase? = {
-            guard baseBalance.count == 3 && baseBalance.allSatisfy({ $0.count == 65 }) else { return nil }
+            guard !stock.curves.isEmpty else { return nil }
+            let resolvedBase: [[Float]] =
+                (baseBalance.count == 3 && baseBalance.allSatisfy({ $0.count == 65 }))
+                    ? baseBalance
+                    : Array(repeating: Array(repeating: Float(0), count: 65), count: 3)
             let targetBlack = ApproximateNegativeScan.DensityWindow.targetBlackDensity(for: stock)
             let targetWhite = ApproximateNegativeScan.DensityWindow.targetWhiteDensity(for: stock)
             let hTop: Float = 7.0 * log10(2)
@@ -429,7 +433,7 @@ public struct WebNegativeVogelRequest: Decodable {
             for r in 0..<3 {
                 let cCurve = stock.curves[min(r, stock.curves.count - 1)]
                 for s in 0..<65 {
-                    let delta = baseBalance[r][s]
+                    let delta = resolvedBase[r][s]
                     flatBase.append(delta)
                     let read = maxD * Float(s) / 64.0
                     let dPos = max(0, gains[r] * read + delta)

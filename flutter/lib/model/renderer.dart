@@ -138,7 +138,7 @@ class Renderer {
     _dirty = true;
     _background?.cancel();
     if (_running) {
-      if (_foreground && !_draft && !holdCancel && !playing) engine.cancel();
+      if ((!_foreground || !_draft) && !holdCancel && !playing) engine.cancel();
       return;
     }
     _run();
@@ -248,11 +248,25 @@ class Renderer {
       doc..shownRequest = request..shownAnswer = answer.json;
       final preview = answer.bytes('preview');
       if (preview != null) {
+        final fmt = answer.json['previewFormat'] as String?;
+        final w = (answer.json['width'] as num?)?.toInt();
+        final h = (answer.json['height'] as num?)?.toInt();
+        if (fmt == 'rgba8' && w != null && h != null && preview.length >= w * h * 4) {
+          doc
+            ..previewRgba = preview
+            ..previewRgbaWidth = w
+            ..previewRgbaHeight = h;
+        } else {
+          doc
+            ..previewRgba = null
+            ..previewRgbaWidth = 0
+            ..previewRgbaHeight = 0;
+        }
         doc.previewImage = await decodeImagePayload(
           preview,
-          format: answer.json['previewFormat'] as String?,
-          width: (answer.json['width'] as num?)?.toInt(),
-          height: (answer.json['height'] as num?)?.toInt(),
+          format: fmt,
+          width: w,
+          height: h,
         );
       }
       final original = answer.bytes('original');
@@ -554,6 +568,15 @@ class Renderer {
   bool _stale(PhotoDocument doc) => _dirty || host.active != doc;
 
   Future<void> _histogram(PhotoDocument doc) async {
+    if (!host.engineCompare && presenter == null && doc.previewRgba != null) {
+      host.measured(HistogramData.measureRgba(
+        doc.previewRgba!,
+        doc.previewRgbaWidth,
+        doc.previewRgbaHeight,
+        displayP3: engine.picturesAreDisplayP3,
+      ));
+      return;
+    }
     ui.Image? image;
     if (host.engineCompare && doc.compareVogelImage != null) {
       image = doc.compareVogelImage;
