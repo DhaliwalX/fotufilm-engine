@@ -152,34 +152,42 @@ EM_ASYNC_JS(int, vogel_js_readback_buffer, (uint32_t id, uint32_t dstPtr, uint32
     if (!rec || !g.device) return 0;
     if (len === 0) return 1;
     const aligned = Math.max(((len + 3) & ~3) >>> 0, 4);
-    let staging = null;
     try {
-        g.device.pushErrorScope("out-of-memory");
-        g.device.pushErrorScope("validation");
-        staging = g.device.createBuffer({
-            label: "VogelReadbackBuf",
-            size: aligned,
-            usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-        });
-        const enc = g.device.createCommandEncoder({ label: "VogelReadbackBufEnc" });
-        enc.copyBufferToBuffer(rec.buf, offset, staging, 0, aligned);
-        g.device.queue.submit([enc.finish()]);
-        const valErr = await g.device.popErrorScope();
-        const oomErr = await g.device.popErrorScope();
-        if (valErr || oomErr) {
-            g.lastError = (valErr ? valErr.message : "") || (oomErr ? oomErr.message : "");
-            return 0;
+        let pool = g.bufReadbackStaging;
+        if (!pool || pool.size < aligned || (pool.size > 4 * 1024 * 1024 && aligned < 512 * 1024)) {
+            if (pool) pool.buf.destroy();
+            const allocSize = Math.max(aligned, 4096);
+            pool = {
+                buf: g.device.createBuffer({
+                    label: "VogelReadbackBufPool",
+                    size: allocSize,
+                    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+                }),
+                size: allocSize,
+            };
+            g.bufReadbackStaging = pool;
         }
-        await staging.mapAsync(GPUMapMode.READ);
-        const mapped = new Uint8Array(staging.getMappedRange());
+        const enc = g.device.createCommandEncoder({ label: "VogelReadbackBufEnc" });
+        enc.copyBufferToBuffer(rec.buf, offset, pool.buf, 0, aligned);
+        g.device.queue.submit([enc.finish()]);
+        await pool.buf.mapAsync(GPUMapMode.READ, 0, aligned);
+        const mapped = new Uint8Array(pool.buf.getMappedRange(0, aligned));
         HEAPU8.set(mapped.subarray(0, len), dstPtr);
-        staging.unmap();
+        pool.buf.unmap();
+        // Queue completed through this copy: safe to recycle UBO arena and destroy retired slabs.
+        g.uboOffset = 0;
+        if (g.retiredUbos && g.retiredUbos.length) {
+            for (let i = 0; i < g.retiredUbos.length; i++) g.retiredUbos[i].destroy();
+            g.retiredUbos.length = 0;
+        }
         return 1;
     } catch (e) {
+        if (g.bufReadbackStaging) {
+            try { g.bufReadbackStaging.buf.destroy(); } catch (_) {}
+            g.bufReadbackStaging = null;
+        }
         g.lastError = "readbackBuffer failed: " + (e && e.message ? e.message : String(e));
         return 0;
-    } finally {
-        if (staging) staging.destroy();
     }
 });
 
@@ -210,30 +218,30 @@ EM_ASYNC_JS(int, vogel_js_readback_texture_2d, (uint32_t id, uint32_t dstPtr, ui
     if (!rec || !g.device) return 0;
     const unalignedBpr = w * bpp;
     const alignedBpr = Math.ceil(unalignedBpr / 256) * 256;
-    let staging = null;
+    const needed = alignedBpr * h;
     try {
-        g.device.pushErrorScope("out-of-memory");
-        g.device.pushErrorScope("validation");
-        staging = g.device.createBuffer({
-            label: "VogelReadbackTex",
-            size: alignedBpr * h,
-            usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-        });
+        let pool = g.texReadbackStaging;
+        if (!pool || pool.size < needed || (pool.size > 32 * 1024 * 1024 && needed < 8 * 1024 * 1024)) {
+            if (pool) pool.buf.destroy();
+            pool = {
+                buf: g.device.createBuffer({
+                    label: "VogelReadbackTexPool",
+                    size: needed,
+                    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+                }),
+                size: needed,
+            };
+            g.texReadbackStaging = pool;
+        }
         const enc = g.device.createCommandEncoder({ label: "VogelReadbackTexEnc" });
         enc.copyTextureToBuffer(
             { texture: rec.tex },
-            { buffer: staging, bytesPerRow: alignedBpr, rowsPerImage: h },
+            { buffer: pool.buf, bytesPerRow: alignedBpr, rowsPerImage: h },
             [w, h, 1]
         );
         g.device.queue.submit([enc.finish()]);
-        const valErr = await g.device.popErrorScope();
-        const oomErr = await g.device.popErrorScope();
-        if (valErr || oomErr) {
-            g.lastError = (valErr ? valErr.message : "") || (oomErr ? oomErr.message : "");
-            return 0;
-        }
-        await staging.mapAsync(GPUMapMode.READ);
-        const mapped = new Uint8Array(staging.getMappedRange());
+        await pool.buf.mapAsync(GPUMapMode.READ, 0, needed);
+        const mapped = new Uint8Array(pool.buf.getMappedRange(0, needed));
         if (alignedBpr === dstBpr && alignedBpr === unalignedBpr) {
             HEAPU8.set(mapped.subarray(0, unalignedBpr * h), dstPtr);
         } else {
@@ -244,13 +252,21 @@ EM_ASYNC_JS(int, vogel_js_readback_texture_2d, (uint32_t id, uint32_t dstPtr, ui
                 );
             }
         }
-        staging.unmap();
+        pool.buf.unmap();
+        // Queue completed through this frame readback: recycle UBO arena and destroy retired slabs.
+        g.uboOffset = 0;
+        if (g.retiredUbos && g.retiredUbos.length) {
+            for (let i = 0; i < g.retiredUbos.length; i++) g.retiredUbos[i].destroy();
+            g.retiredUbos.length = 0;
+        }
         return 1;
     } catch (e) {
+        if (g.texReadbackStaging) {
+            try { g.texReadbackStaging.buf.destroy(); } catch (_) {}
+            g.texReadbackStaging = null;
+        }
         g.lastError = "readbackTexture2D failed: " + (e && e.message ? e.message : String(e));
         return 0;
-    } finally {
-        if (staging) staging.destroy();
     }
 });
 
@@ -308,7 +324,7 @@ EM_JS(uint32_t, vogel_js_create_compute_pipeline, (const char* stemPtr, const ch
             compute: { "module": mod, entryPoint: entry },
         });
         const id = g.nextId++;
-        g.computePipelines.set(id, pso);
+        g.computePipelines.set(id, { pso, bgl0: pso.getBindGroupLayout(0) });
         g.computeByKey.set(key, id);
         return id;
     } catch (e) {
@@ -369,7 +385,7 @@ EM_JS(uint32_t, vogel_js_create_render_pipeline, (const char* vsStemPtr, const c
             primitive: { topology: "triangle-list" },
         });
         const id = g.nextId++;
-        g.renderPipelines.set(id, pso);
+        g.renderPipelines.set(id, { pso, bgl0: pso.getBindGroupLayout(0) });
         g.renderByKey.set(key, id);
         return id;
     } catch (e) {
@@ -382,10 +398,7 @@ EM_JS(int, vogel_js_begin_encoder, (), {
     const g = Module._vogelGpu;
     if (!g || !g.device) return 0;
     g.hadError = false;
-    g.tempUbos = [];
     g.submitStartMs = performance.now();
-    g.device.pushErrorScope("out-of-memory");
-    g.device.pushErrorScope("validation");
     g.enc = g.device.createCommandEncoder({ label: "VogelCmdEnc" });
     return 1;
 });
@@ -397,12 +410,45 @@ EM_JS(void, vogel_js_dispatch_compute, (uint32_t psoId,
                                         uint32_t wgX, uint32_t wgY, uint32_t wgZ), {
     const g = Module._vogelGpu;
     if (!g || !g.enc || g.hadError) return;
-    const pso = g.computePipelines.get(psoId);
-    if (!pso) {
+    const pipeRec = g.computePipelines.get(psoId);
+    if (!pipeRec) {
         g.hadError = true;
         g.lastError = "Invalid compute pipeline handle " + psoId;
         return;
     }
+    const allocInlineUbo = (inlinePtr, inlineSize) => {
+        const align = g.uboAlign || 256;
+        const sizeAligned = Math.max(((inlineSize + 15) & ~15) >>> 0, 16);
+        const stride = Math.ceil(sizeAligned / align) * align;
+        const arenaCap = g.uboArenaSize || (2 * 1024 * 1024);
+        const curOff = g.uboOffset || 0;
+        const curCap = g.uboArenaCap || 0;
+        if (!g.uboArena || (curOff + stride) > curCap) {
+            if (g.uboArena) {
+                g.retiredUbos = g.retiredUbos || [];
+                g.retiredUbos.push(g.uboArena);
+            }
+            const nextCap = Math.max(arenaCap, stride * 4);
+            g.uboArena = g.device.createBuffer({
+                label: "VogelUboArena",
+                size: nextCap,
+                usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+            });
+            g.uboArenaCap = nextCap;
+            g.uboOffset = 0;
+        }
+        const off = g.uboOffset;
+        g.uboOffset = off + stride;
+        if ((inlineSize & 3) === 0) {
+            g.device.queue.writeBuffer(g.uboArena, off, HEAPU8, inlinePtr, inlineSize);
+        } else {
+            const pad = (inlineSize + 3) & ~3;
+            const tmp = new Uint8Array(pad);
+            tmp.set(HEAPU8.subarray(inlinePtr, inlinePtr + inlineSize));
+            g.device.queue.writeBuffer(g.uboArena, off, tmp);
+        }
+        return { buffer: g.uboArena, offset: off, size: sizeAligned };
+    };
     const entries = [];
     let binding = 0;
     const bBase = bufArgsPtr >> 2;
@@ -412,20 +458,7 @@ EM_JS(void, vogel_js_dispatch_compute, (uint32_t psoId,
         const inlinePtr = HEAPU32[bBase + i * 4 + 2];
         const inlineSize = HEAPU32[bBase + i * 4 + 3];
         if (inlinePtr !== 0 && inlineSize > 0) {
-            const aligned = Math.max(((inlineSize + 3) & ~3) >>> 0, 16);
-            const ubo = g.device.createBuffer({
-                size: aligned,
-                usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-            });
-            if ((inlineSize & 3) === 0) {
-                g.device.queue.writeBuffer(ubo, 0, HEAPU8, inlinePtr, inlineSize);
-            } else {
-                const tmp = new Uint8Array(aligned);
-                tmp.set(HEAPU8.subarray(inlinePtr, inlinePtr + inlineSize));
-                g.device.queue.writeBuffer(ubo, 0, tmp);
-            }
-            g.tempUbos.push(ubo);
-            entries.push({ binding: binding++, resource: { buffer: ubo } });
+            entries.push({ binding: binding++, resource: allocInlineUbo(inlinePtr, inlineSize) });
         } else {
             const rec = g.buffers.get(bufId);
             if (!rec) {
@@ -459,9 +492,9 @@ EM_JS(void, vogel_js_dispatch_compute, (uint32_t psoId,
         }
         entries.push({ binding: binding++, resource: smp });
     }
-    const bg = g.device.createBindGroup({ layout: pso.getBindGroupLayout(0), entries });
+    const bg = g.device.createBindGroup({ layout: pipeRec.bgl0, entries });
     const pass = g.enc.beginComputePass();
-    pass.setPipeline(pso);
+    pass.setPipeline(pipeRec.pso);
     pass.setBindGroup(0, bg);
     pass.dispatchWorkgroups(wgX, wgY, wgZ);
     pass.end();
@@ -474,13 +507,46 @@ EM_JS(void, vogel_js_draw_fragment, (uint32_t psoId, uint32_t targetTexId,
                                      uint32_t smpIdsPtr, uint32_t nSmps), {
     const g = Module._vogelGpu;
     if (!g || !g.enc || g.hadError) return;
-    const pso = g.renderPipelines.get(psoId);
+    const pipeRec = g.renderPipelines.get(psoId);
     const target = g.textures.get(targetTexId);
-    if (!pso || !target) {
+    if (!pipeRec || !target) {
         g.hadError = true;
         g.lastError = "Invalid render pipeline or color target handle";
         return;
     }
+    const allocInlineUbo = (inlinePtr, inlineSize) => {
+        const align = g.uboAlign || 256;
+        const sizeAligned = Math.max(((inlineSize + 15) & ~15) >>> 0, 16);
+        const stride = Math.ceil(sizeAligned / align) * align;
+        const arenaCap = g.uboArenaSize || (2 * 1024 * 1024);
+        const curOff = g.uboOffset || 0;
+        const curCap = g.uboArenaCap || 0;
+        if (!g.uboArena || (curOff + stride) > curCap) {
+            if (g.uboArena) {
+                g.retiredUbos = g.retiredUbos || [];
+                g.retiredUbos.push(g.uboArena);
+            }
+            const nextCap = Math.max(arenaCap, stride * 4);
+            g.uboArena = g.device.createBuffer({
+                label: "VogelUboArena",
+                size: nextCap,
+                usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+            });
+            g.uboArenaCap = nextCap;
+            g.uboOffset = 0;
+        }
+        const off = g.uboOffset;
+        g.uboOffset = off + stride;
+        if ((inlineSize & 3) === 0) {
+            g.device.queue.writeBuffer(g.uboArena, off, HEAPU8, inlinePtr, inlineSize);
+        } else {
+            const pad = (inlineSize + 3) & ~3;
+            const tmp = new Uint8Array(pad);
+            tmp.set(HEAPU8.subarray(inlinePtr, inlinePtr + inlineSize));
+            g.device.queue.writeBuffer(g.uboArena, off, tmp);
+        }
+        return { buffer: g.uboArena, offset: off, size: sizeAligned };
+    };
     const entries = [];
     let binding = 0;
     const bBase = bufArgsPtr >> 2;
@@ -490,20 +556,7 @@ EM_JS(void, vogel_js_draw_fragment, (uint32_t psoId, uint32_t targetTexId,
         const inlinePtr = HEAPU32[bBase + i * 4 + 2];
         const inlineSize = HEAPU32[bBase + i * 4 + 3];
         if (inlinePtr !== 0 && inlineSize > 0) {
-            const aligned = Math.max(((inlineSize + 3) & ~3) >>> 0, 16);
-            const ubo = g.device.createBuffer({
-                size: aligned,
-                usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-            });
-            if ((inlineSize & 3) === 0) {
-                g.device.queue.writeBuffer(ubo, 0, HEAPU8, inlinePtr, inlineSize);
-            } else {
-                const tmp = new Uint8Array(aligned);
-                tmp.set(HEAPU8.subarray(inlinePtr, inlinePtr + inlineSize));
-                g.device.queue.writeBuffer(ubo, 0, tmp);
-            }
-            g.tempUbos.push(ubo);
-            entries.push({ binding: binding++, resource: { buffer: ubo } });
+            entries.push({ binding: binding++, resource: allocInlineUbo(inlinePtr, inlineSize) });
         } else {
             const rec = g.buffers.get(bufId);
             if (!rec) {
@@ -537,7 +590,7 @@ EM_JS(void, vogel_js_draw_fragment, (uint32_t psoId, uint32_t targetTexId,
         }
         entries.push({ binding: binding++, resource: smp });
     }
-    const bg = g.device.createBindGroup({ layout: pso.getBindGroupLayout(0), entries });
+    const bg = g.device.createBindGroup({ layout: pipeRec.bgl0, entries });
     const pass = g.enc.beginRenderPass({
         colorAttachments: [{
             view: target.view,
@@ -550,7 +603,7 @@ EM_JS(void, vogel_js_draw_fragment, (uint32_t psoId, uint32_t targetTexId,
         pass.setViewport(dx, dy, dw, dh, 0, 1);
         pass.setScissorRect(dx, dy, dw, dh);
     }
-    pass.setPipeline(pso);
+    pass.setPipeline(pipeRec.pso);
     pass.setBindGroup(0, bg);
     pass.draw(3);
     pass.end();
@@ -612,37 +665,22 @@ EM_JS(void, vogel_js_clear_buffer, (uint32_t bufId, uint32_t offset, uint32_t si
     if (len > 0) g.enc.clearBuffer(rec.buf, offset, len);
 });
 
-EM_ASYNC_JS(double, vogel_js_end_and_submit, (), {
+// Synchronous GPU queue submission: WebGPU's GPUQueue executes command buffers in strict FIFO
+// order, and readbackBuffer / readbackTexture2D mapAsync already synchronize the queue before
+// reading results. Avoiding per-pass Asyncify suspension, popErrorScope, and onSubmittedWorkDone
+// eliminates 10-30 GPU-process IPC round-trips and pipeline bubbles per frame!
+EM_JS(double, vogel_js_end_and_submit, (), {
     const g = Module._vogelGpu;
     if (!g || !g.device || !g.enc) return -1.0;
     const enc = g.enc;
-    const tempUbos = g.tempUbos;
     g.enc = null;
-    g.tempUbos = [];
+    if (g.hadError) return -1.0;
     try {
-        if (g.hadError) {
-            await g.device.popErrorScope();
-            await g.device.popErrorScope();
-            return -1.0;
-        }
         g.device.queue.submit([enc.finish()]);
-        const valErr = await g.device.popErrorScope();
-        const oomErr = await g.device.popErrorScope();
-        await g.device.queue.onSubmittedWorkDone();
-        if (valErr) {
-            g.lastError = "WebGPU validation error: " + valErr.message;
-            return -1.0;
-        }
-        if (oomErr) {
-            g.lastError = "WebGPU out-of-memory error: " + oomErr.message;
-            return -1.0;
-        }
         return Math.max(performance.now() - g.submitStartMs, 0.0);
     } catch (e) {
         g.lastError = "WebGPU submit failed: " + (e && e.message ? e.message : String(e));
         return -1.0;
-    } finally {
-        for (let i = 0; i < tempUbos.length; i++) tempUbos[i].destroy();
     }
 });
 

@@ -70,11 +70,12 @@ List<Widget> selectivePanel(InspectorControls c) {
             }, group: 'selective-${s.key}'),
             onEnd: c.editor.endEdit,
           ),
-      SwitchRow(
-        label: 'Regional',
-        value: selection['localTone'] == true,
-        onChanged: (v) => tool.change({'localTone': v}),
-      ),
+      if (!c.vogelOnly)
+        SwitchRow(
+          label: 'Regional',
+          value: selection['localTone'] == true,
+          onChanged: (v) => tool.change({'localTone': v}),
+        ),
       button(spec['match'] as String, tool.matchPhotograph),
     ]),
   ];

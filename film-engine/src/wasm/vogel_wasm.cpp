@@ -295,16 +295,42 @@ enum ParamSlot : uint32_t {
     SLOT_COUNT = 182,
 };
 
+struct CachedInput {
+    ff_surface_t surface = nullptr;
+    uint32_t w = 0;
+    uint32_t h = 0;
+    uint64_t hash = 0;
+    uint64_t last_used = 0;
+    // Compact RGBA16F copy kept for preview-sized sources so scanned-negative bare-light
+    // (`max_sample_rgb`) masking can run once in C++ WASM without re-reading pixels in JS.
+    std::vector<uint16_t> f16_copy;
+};
+
 struct VogelWasmEngine {
     ff_context_t ctx = nullptr;
     ff_session_still_t still = nullptr;
     std::vector<uint8_t> pack_bytes;
     std::unique_ptr<film::assets::AssetPackView> pack_view;
 
+    static constexpr size_t kMaxCachedInputs = 4;
+    static constexpr size_t kMaxCachedF16Pixels = 4u * 1024u * 1024u;
+    std::vector<CachedInput> input_cache;
+    uint64_t cache_clock = 0;
+
     ff_surface_t in_surface = nullptr;
     uint32_t in_w = 0;
     uint32_t in_h = 0;
     uint64_t in_hash = 0;
+
+    // Cached bare-light invalid-pixel mask for the active scanned negative input.
+    uint64_t invalid_mask_hash = 0;
+    uint32_t invalid_mask_w = 0;
+    uint32_t invalid_mask_h = 0;
+    std::array<float, 3> invalid_mask_flare{0, 0, 0};
+    std::array<float, 3> invalid_mask_max{1e30f, 1e30f, 1e30f};
+    bool invalid_mask_valid = false;
+    bool invalid_mask_has_any = false;
+    std::vector<uint8_t> invalid_mask;
 
     ff_surface_t out_surface = nullptr;
     uint32_t out_w = 0;
@@ -322,23 +348,132 @@ struct VogelWasmEngine {
 
     ~VogelWasmEngine() {
         if (out_surface) ff_surface_destroy(ctx, out_surface);
-        if (in_surface) ff_surface_destroy(ctx, in_surface);
+        for (auto& entry : input_cache) {
+            if (entry.surface) ff_surface_destroy(ctx, entry.surface);
+        }
+        input_cache.clear();
+        in_surface = nullptr;
         if (still) ff_session_still_destroy(still);
         if (ctx) ff_context_destroy(ctx);
     }
 
-    bool replaceInputFromHost(const ff_host_buffer_view_t& hv, uint64_t hash) {
+    CachedInput* findCachedInput(uint32_t w, uint32_t h, uint64_t hash) {
+        for (auto& entry : input_cache) {
+            if (entry.w == w && entry.h == h && entry.hash == hash && entry.surface) {
+                entry.last_used = ++cache_clock;
+                return &entry;
+            }
+        }
+        return nullptr;
+    }
+
+    bool selectCachedInput(uint32_t w, uint32_t h, uint64_t hash) {
+        if (auto* hit = findCachedInput(w, h, hash)) {
+            in_surface = hit->surface;
+            in_w = hit->w;
+            in_h = hit->h;
+            in_hash = hit->hash;
+            return true;
+        }
+        return false;
+    }
+
+    bool replaceInputFromHost(const ff_host_buffer_view_t& hv, uint64_t hash,
+                              const std::vector<uint16_t>* f16_source) {
+        if (selectCachedInput(hv.width, hv.height, hash)) return true;
         ff_surface_t nextSurf = nullptr;
         if (ff_surface_upload_host(ctx, &hv, &nextSurf) != FF_OK || !nextSurf) {
             captureError("ff_surface_upload_host failed");
             return false;
         }
-        if (in_surface) ff_surface_destroy(ctx, in_surface);
+        // Evict LRU entry (or oversized cache) before inserting so VRAM stays tightly bounded.
+        const uint64_t maxCacheBytes = 48ull * 1024ull * 1024ull;
+        auto totalBytes = [&]() {
+            uint64_t sum = 0;
+            for (const auto& e : input_cache) sum += uint64_t(e.w) * uint64_t(e.h) * 8ull;
+            return sum;
+        };
+        const uint64_t newBytes = uint64_t(hv.width) * uint64_t(hv.height) * 8ull;
+        while (!input_cache.empty() &&
+               (input_cache.size() >= kMaxCachedInputs || totalBytes() + newBytes > maxCacheBytes)) {
+            auto victim = std::min_element(
+                input_cache.begin(), input_cache.end(),
+                [](const CachedInput& a, const CachedInput& b) { return a.last_used < b.last_used; });
+            if (victim->surface) ff_surface_destroy(ctx, victim->surface);
+            input_cache.erase(victim);
+        }
+        CachedInput entry;
+        entry.surface = nextSurf;
+        entry.w = hv.width;
+        entry.h = hv.height;
+        entry.hash = hash;
+        entry.last_used = ++cache_clock;
+        if (f16_source && uint64_t(hv.width) * uint64_t(hv.height) <= kMaxCachedF16Pixels) {
+            entry.f16_copy = *f16_source;
+        }
+        input_cache.push_back(std::move(entry));
         in_surface = nextSurf;
         in_w = hv.width;
         in_h = hv.height;
         in_hash = hash;
         return true;
+    }
+
+    void updateInvalidMaskForActiveDesc() {
+        const bool isScan = (desc.producer == FF_PRODUCER_SCAN);
+        const bool bounded = isScan && (desc.scanner_max_sample_rgb[0] < 1e29f ||
+                                        desc.scanner_max_sample_rgb[1] < 1e29f ||
+                                        desc.scanner_max_sample_rgb[2] < 1e29f);
+        if (!bounded) {
+            invalid_mask_has_any = false;
+            return;
+        }
+        if (invalid_mask_valid &&
+            invalid_mask_hash == in_hash &&
+            invalid_mask_w == in_w &&
+            invalid_mask_h == in_h &&
+            invalid_mask_flare[0] == desc.scanner_stray_light_rgb[0] &&
+            invalid_mask_flare[1] == desc.scanner_stray_light_rgb[1] &&
+            invalid_mask_flare[2] == desc.scanner_stray_light_rgb[2] &&
+            invalid_mask_max[0] == desc.scanner_max_sample_rgb[0] &&
+            invalid_mask_max[1] == desc.scanner_max_sample_rgb[1] &&
+            invalid_mask_max[2] == desc.scanner_max_sample_rgb[2]) {
+            return;
+        }
+        invalid_mask_hash = in_hash;
+        invalid_mask_w = in_w;
+        invalid_mask_h = in_h;
+        invalid_mask_flare = {desc.scanner_stray_light_rgb[0],
+                              desc.scanner_stray_light_rgb[1],
+                              desc.scanner_stray_light_rgb[2]};
+        invalid_mask_max = {desc.scanner_max_sample_rgb[0],
+                            desc.scanner_max_sample_rgb[1],
+                            desc.scanner_max_sample_rgb[2]};
+        invalid_mask_valid = true;
+        invalid_mask_has_any = false;
+
+        auto* cached = findCachedInput(in_w, in_h, in_hash);
+        if (!cached || cached->f16_copy.empty()) return;
+        const size_t nPix = static_cast<size_t>(in_w) * static_cast<size_t>(in_h);
+        const uint16_t* src = cached->f16_copy.data();
+        const float f0 = invalid_mask_flare[0], f1 = invalid_mask_flare[1], f2 = invalid_mask_flare[2];
+        const float m0 = invalid_mask_max[0], m1 = invalid_mask_max[1], m2 = invalid_mask_max[2];
+        for (size_t i = 0; i < nPix; ++i) {
+            const float r = float16ToFloat32(src[i * 4u + 0u]) - f0;
+            const float g = float16ToFloat32(src[i * 4u + 1u]) - f1;
+            const float b = float16ToFloat32(src[i * 4u + 2u]) - f2;
+            if (!(r < m0) || !(g < m1) || !(b < m2) ||
+                !std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b)) {
+                if (!invalid_mask_has_any) {
+                    invalid_mask.assign(nPix, 0u);
+                    invalid_mask_has_any = true;
+                }
+                invalid_mask[i] = 1u;
+            }
+        }
+        if (!invalid_mask_has_any) {
+            invalid_mask.clear();
+        }
     }
 
     bool ensureOutputSurface(uint32_t w, uint32_t h, ff_pixel_format_t fmt) {
@@ -471,6 +606,14 @@ int vogel_has_vc_paper(void* handle, const char* paper_id) {
 }
 
 EMSCRIPTEN_KEEPALIVE
+int vogel_select_input(void* handle, uint32_t w, uint32_t h, uint32_t hash_lo, uint32_t hash_hi) {
+    auto* eng = static_cast<VogelWasmEngine*>(handle);
+    if (!eng || w == 0 || h == 0) return 0;
+    const uint64_t hash = (static_cast<uint64_t>(hash_hi) << 32u) | static_cast<uint64_t>(hash_lo);
+    return eng->selectCachedInput(w, h, hash) ? 1 : 0;
+}
+
+EMSCRIPTEN_KEEPALIVE
 int vogel_set_input_rgba8(void* handle, const uint8_t* rgba8,
                           uint32_t w, uint32_t h, uint32_t hash_lo, uint32_t hash_hi) {
     vogel_js_clear_gpu_error();
@@ -480,7 +623,7 @@ int vogel_set_input_rgba8(void* handle, const uint8_t* rgba8,
         return 0;
     }
     const uint64_t hash = (static_cast<uint64_t>(hash_hi) << 32u) | static_cast<uint64_t>(hash_lo);
-    if (eng->in_surface && eng->in_w == w && eng->in_h == h && eng->in_hash == hash) {
+    if (eng->selectCachedInput(w, h, hash)) {
         return 1;
     }
 
@@ -509,7 +652,7 @@ int vogel_set_input_rgba8(void* handle, const uint8_t* rgba8,
     hv.height = h;
     hv.row_stride_bytes = w * 8u;
     hv.pixel_format = FF_FMT_RGBA16_FLOAT;
-    const bool ok = eng->replaceInputFromHost(hv, hash);
+    const bool ok = eng->replaceInputFromHost(hv, hash, &eng->f16_scratch);
     if (eng->f16_scratch.capacity() > 4u * 1024u * 1024u) {
         std::vector<uint16_t>().swap(eng->f16_scratch);
     }
@@ -526,7 +669,7 @@ int vogel_set_input_rgba32f(void* handle, const float* rgba32f,
         return 0;
     }
     const uint64_t hash = (static_cast<uint64_t>(hash_hi) << 32u) | static_cast<uint64_t>(hash_lo);
-    if (eng->in_surface && eng->in_w == w && eng->in_h == h && eng->in_hash == hash) {
+    if (eng->selectCachedInput(w, h, hash)) {
         return 1;
     }
 
@@ -546,7 +689,7 @@ int vogel_set_input_rgba32f(void* handle, const float* rgba32f,
     hv.height = h;
     hv.row_stride_bytes = w * 8u;
     hv.pixel_format = FF_FMT_RGBA16_FLOAT;
-    const bool ok = eng->replaceInputFromHost(hv, hash);
+    const bool ok = eng->replaceInputFromHost(hv, hash, &eng->f16_scratch);
     if (eng->f16_scratch.capacity() > 4u * 1024u * 1024u) {
         std::vector<uint16_t>().swap(eng->f16_scratch);
     }
@@ -874,6 +1017,22 @@ int vogel_render_still(void* handle,
             captureError("ff_surface_readback_host(rgba8) failed");
             return 0;
         }
+        eng->updateInvalidMaskForActiveDesc();
+        if (eng->invalid_mask_has_any && eng->invalid_mask.size() == size_t(eng->in_w) * eng->in_h) {
+            const uint8_t* mask = eng->invalid_mask.data();
+            for (uint32_t y = 0; y < roi_h; ++y) {
+                const size_t srcRow = size_t(roi_y + y) * eng->in_w + roi_x;
+                uint8_t* dstRow = out_ptr + size_t(y) * roi_w * 4u;
+                for (uint32_t x = 0; x < roi_w; ++x) {
+                    if (mask[srcRow + x]) {
+                        dstRow[x * 4u + 0u] = 0u;
+                        dstRow[x * 4u + 1u] = 0u;
+                        dstRow[x * 4u + 2u] = 0u;
+                        dstRow[x * 4u + 3u] = 255u;
+                    }
+                }
+            }
+        }
         return 1;
     }
 
@@ -889,16 +1048,49 @@ int vogel_render_still(void* handle,
         captureError("ff_surface_readback_host(rgba16f) failed");
         return 0;
     }
+    eng->updateInvalidMaskForActiveDesc();
+    const bool applyMask = eng->invalid_mask_has_any &&
+                           eng->invalid_mask.size() == size_t(eng->in_w) * eng->in_h;
     if (is32f) {
         auto* dst32 = reinterpret_cast<float*>(out_ptr);
         for (size_t i = 0; i < nVals; ++i) {
             dst32[i] = float16ToFloat32(eng->f16_scratch[i]);
+        }
+        if (applyMask) {
+            const uint8_t* mask = eng->invalid_mask.data();
+            for (uint32_t y = 0; y < roi_h; ++y) {
+                const size_t srcRow = size_t(roi_y + y) * eng->in_w + roi_x;
+                float* dstRow = dst32 + size_t(y) * roi_w * 4u;
+                for (uint32_t x = 0; x < roi_w; ++x) {
+                    if (mask[srcRow + x]) {
+                        dstRow[x * 4u + 0u] = 0.0f;
+                        dstRow[x * 4u + 1u] = 0.0f;
+                        dstRow[x * 4u + 2u] = 0.0f;
+                        dstRow[x * 4u + 3u] = 1.0f;
+                    }
+                }
+            }
         }
     } else {
         auto* dst16 = reinterpret_cast<uint16_t*>(out_ptr);
         for (size_t i = 0; i < nVals; ++i) {
             const float v = std::clamp(float16ToFloat32(eng->f16_scratch[i]), 0.0f, 1.0f);
             dst16[i] = static_cast<uint16_t>(std::lround(v * 65535.0f));
+        }
+        if (applyMask) {
+            const uint8_t* mask = eng->invalid_mask.data();
+            for (uint32_t y = 0; y < roi_h; ++y) {
+                const size_t srcRow = size_t(roi_y + y) * eng->in_w + roi_x;
+                uint16_t* dstRow = dst16 + size_t(y) * roi_w * 4u;
+                for (uint32_t x = 0; x < roi_w; ++x) {
+                    if (mask[srcRow + x]) {
+                        dstRow[x * 4u + 0u] = 0u;
+                        dstRow[x * 4u + 1u] = 0u;
+                        dstRow[x * 4u + 2u] = 0u;
+                        dstRow[x * 4u + 3u] = 65535u;
+                    }
+                }
+            }
         }
     }
     if (eng->f16_scratch.capacity() > 4u * 1024u * 1024u) {

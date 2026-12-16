@@ -21,7 +21,7 @@ import 'phone_films.dart';
 
 List<Widget> deckPage(DeckPage page, InspectorControls c) => switch (page) {
       DeckPage.films => [PhoneFilms(editor: c.editor)],
-      DeckPage.halation => [halationSection(c)],
+      DeckPage.halation => [?halationSection(c)],
       DeckPage.emulsion => [?colourSeparationSection(c)],
       DeckPage.lab => [developmentSection(c), ?filmConditionSection(c), ?longExposureSection(c)],
       DeckPage.format => [?filmFormatSection(c)],

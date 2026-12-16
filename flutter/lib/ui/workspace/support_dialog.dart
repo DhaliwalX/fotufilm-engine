@@ -13,18 +13,19 @@ class SupportDialog extends StatelessWidget {
   final VoidCallback onClose;
 
   static const _copy = [
-    'Photos and videos are processed on this device. WebGPU is used when available, with '
-        'WebAssembly CPU fallback.',
-    'A smaller overview keeps movement smooth. Once movement settles, the visible image is '
-        'developed at the display’s pixel resolution. Export develops the entire image at the '
+    'Photos and videos are processed locally on your GPU via WebGPU (Slang/Vogel engine). '
+        'A WebGPU-capable browser is required; your images never leave your device.',
+    'A responsive preview keeps movement smooth. Once movement settles, the visible image is '
+        'developed at display pixel resolution. Export develops the entire image at the '
         'selected size.',
-    'The browser supports film selection and format, ageing, halation, grain models, push/pull, '
-        'bleach bypass, colour separation, print viewing, a simulated printer, an ordered '
-        'lens-filter stack, automatic and manual lens correction, Auto Adjust, photo frames, '
-        'light and color adjustments, three-way grading, color and light selections, crop, '
-        'rotation and flip. Camera RAW files use as-shot white balance. RAW, linear EXR and '
-        'supported HDR JPEG gain maps preserve decoded highlight detail before film exposure.',
-    'Scanned-negative conversion, automatic subject selections, custom packs, and HDR export are '
+    'The browser supports film selection and format, ageing, halation, physical emulsion grain, '
+        'push/pull, bleach bypass, colour separation, scanned-negative conversion, print viewing, '
+        'a simulated printer, an ordered lens-filter stack, automatic and manual lens correction, '
+        'Auto Adjust, photo frames, light and color adjustments, three-way grading, color and '
+        'light selections, crop, rotation and flip. Camera RAW files use as-shot white balance. '
+        'RAW, linear EXR and supported HDR JPEG gain maps preserve decoded highlight detail before '
+        'film exposure.',
+    'Automatic subject selections, custom film packs, tethered scanning, and HEIC HDR export are '
         'available in the Mac app. Still previews and exports use Display P3 where supported; '
         'TIFF preserves 16-bit Display P3 precision. Other browsers use sRGB for canvas output.',
   ];

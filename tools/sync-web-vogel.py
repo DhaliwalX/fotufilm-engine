@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Sync single-source Vogel WebGPU runtime assets (WASM + full_catalog.ffpack + WGSL) into web/public/vogel/."""
 import argparse
+import json
 import shutil
 import sys
 from pathlib import Path
@@ -59,9 +60,15 @@ def main() -> int:
     if not wgsl_files:
         print(f"error: no .wgsl files found in {wgsl_src}", file=sys.stderr)
         return 1
+    wgsl_bundle = {}
     for wf in wgsl_files:
         shutil.copy2(wf, wgsl_dst / wf.name)
+        wgsl_bundle[wf.stem] = wf.read_text(encoding="utf-8")
     shutil.copy2(manifest_src, args.out_dir / "shaders" / "manifest.json")
+    (args.out_dir / "shaders" / "wgsl-bundle.json").write_text(
+        json.dumps(wgsl_bundle, separators=(",", ":")),
+        encoding="utf-8",
+    )
     shutil.copy2(pack_src, args.out_dir / "full_catalog.ffpack")
     shutil.copy2(prior_src, args.out_dir / "rec2020-reflectance-prior.coeff")
     shutil.copy2(wasm_mjs, args.out_dir / "vogel.mjs")

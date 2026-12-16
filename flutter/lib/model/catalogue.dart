@@ -147,14 +147,19 @@ class Catalogue {
     };
   }
 
-  static bool profileControlAvailable(Json c, Json edit, Json? stock) {
+  static bool profileControlAvailable(Json c, Json edit, Json? stock, {bool vogelOnly = false}) {
     if (c['section'] == 'hdrHighlights') return true;
     final available = (stock?['available'] as List?) ?? const [];
     if (!available.contains(c['field'])) return false;
+    final field = c['field'] as String?;
+    if (vogelOnly &&
+        (field == 'estimatedHalation' || field == 'grainModel' || field == 'labScanDodging')) {
+      return false;
+    }
     final medium = profileMedium(edit, stock);
     bool flag(String key) => medium?[key] == true;
     if (c['section'] == 'printLamp') return flag('enlarger');
-    switch (c['field']) {
+    switch (field) {
       case 'printLight':
         return ((medium?['viewingLights'] as List?)?.length ?? 0) > 1;
       case 'printSurface':
@@ -185,7 +190,9 @@ class Catalogue {
         return flag('printDetail');
       case 'filmGrainSize' || 'filmColourGrain' || 'filmRedLayer' || 'filmGreenLayer' ||
             'filmBlueLayer' || 'filmScanSoftness':
-        return (edit['profile'] as Map?)?['grainModel'] == 'film';
+        // Slang/Vogel always runs the physical micro-emulsion crystal grain engine, so expose
+        // its crystal controls directly without requiring a Halide grainModel toggle.
+        return vogelOnly || (edit['profile'] as Map?)?['grainModel'] == 'film';
       default:
         return true;
     }
@@ -213,9 +220,10 @@ class Catalogue {
   }
 
   /// The controls of `fields` this film and medium offer, in catalogue order.
-  List<Json> profileFields(List<String> fields, Json edit, Json? stock) => [
+  List<Json> profileFields(List<String> fields, Json edit, Json? stock, {bool vogelOnly = false}) => [
         for (final c in profileControls)
-          if (fields.contains(c['field']) && profileControlAvailable(c, edit, stock))
+          if (fields.contains(c['field']) &&
+              profileControlAvailable(c, edit, stock, vogelOnly: vogelOnly))
             profileControl(c, edit, stock),
       ];
 

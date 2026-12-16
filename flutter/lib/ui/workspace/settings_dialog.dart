@@ -171,30 +171,38 @@ class _SettingsDialogState extends State<SettingsDialog> {
   // ── Output ──────────────────────────────────────────────────────────────────────────────
 
   List<Widget> _output() {
+    final editor = widget.editor;
     final exports =
-        ((widget.editor.engine?.capabilities['imageExportTypes'] as List?) ?? const []).isNotEmpty;
-    if (!exports) {
+        ((editor.engine?.capabilities['imageExportTypes'] as List?) ?? const []).isNotEmpty;
+    final hasPhotoControls = exports && (editor.supportsPhotoHDR || editor.supportsPhotoQuality);
+    if (!hasPhotoControls) {
       return [
         const PaneHeading('Photos'),
-        const PaneNote('This engine exports photos in standard dynamic range.'),
+        PaneNote(exports
+            ? 'Photos export in standard dynamic range at full precision.'
+            : 'This engine exports photos in standard dynamic range.'),
         ..._video(),
       ];
     }
     return [
       const PaneHeading('Photos'),
-      const SizedBox(height: 4),
-      _SettingSwitch(label: 'HDR', setting: 'photoHDR', settings: _settings),
-      const PaneNote('HDR preserves brighter highlights on compatible displays. Choose Standard '
-          'for wider compatibility. It applies to HEIC exports of films that deliver HDR, '
-          'without a print frame.'),
-      _SettingPicker(
-        label: 'Photo Quality',
-        setting: 'photoQuality',
-        settings: _settings,
-        options: const [PickerOption('accurate', 'Accurate'), PickerOption('fast', 'Fast')],
-      ),
-      const PaneNote('Accurate uses exact film curves. Fast uses an approximation to reduce '
-          'processing time.'),
+      if (editor.supportsPhotoHDR) ...[
+        const SizedBox(height: 4),
+        _SettingSwitch(label: 'HDR', setting: 'photoHDR', settings: _settings),
+        const PaneNote('HDR preserves brighter highlights on compatible displays. Choose Standard '
+            'for wider compatibility. It applies to HEIC exports of films that deliver HDR, '
+            'without a print frame.'),
+      ],
+      if (editor.supportsPhotoQuality) ...[
+        _SettingPicker(
+          label: 'Photo Quality',
+          setting: 'photoQuality',
+          settings: _settings,
+          options: const [PickerOption('accurate', 'Accurate'), PickerOption('fast', 'Fast')],
+        ),
+        const PaneNote('Accurate uses exact film curves. Fast uses an approximation to reduce '
+            'processing time.'),
+      ],
       ..._video(),
     ];
   }
@@ -252,38 +260,41 @@ class _SettingsDialogState extends State<SettingsDialog> {
 
   List<Widget> _filmModel() {
     final editor = widget.editor;
+    final vogelOnly = editor.isVogelOnly;
     String title(String field) => editor.catalogue.control(field)['title'] as String;
     return [
-      const PaneHeading('Grain'),
-      _SettingPicker(
-        label: title('grainModel'),
-        setting: 'grainModel',
-        settings: _settings,
-        options: _choices('grainModel'),
-      ),
-      const PaneNote('Standard uses fast calibrated RMS noise, and Film lays the stock’s crystals '
-          'at fixed places on the emulsion.'),
-      const PaneHeading('Halation'),
-      _SettingPicker(
-        label: title('halationModel'),
-        setting: 'halationModel',
-        settings: _settings,
-        options: _choices('halationModel'),
-        onSet: (model) {
-          if (_modelled) editor.change({'halationModel': model});
-        },
-      ),
-      _SettingSwitch(
-        label: title('estimatedHalation'),
-        setting: 'estimatedHalation',
-        settings: _settings,
-        onSet: (on) {
-          if (_modelled) editor.setProfile('estimatedHalation', on, grouped: false);
-        },
-      ),
-      const PaneNote('Layered Transport simulates light moving through the film layers. In the '
-          'browser, films with donor layers use Legacy. Estimated Halation Shape only affects '
-          'Legacy.'),
+      if (!vogelOnly) ...[
+        const PaneHeading('Grain'),
+        _SettingPicker(
+          label: title('grainModel'),
+          setting: 'grainModel',
+          settings: _settings,
+          options: _choices('grainModel'),
+        ),
+        const PaneNote('Standard uses fast calibrated RMS noise, and Film lays the stock’s crystals '
+            'at fixed places on the emulsion.'),
+        const PaneHeading('Halation'),
+        _SettingPicker(
+          label: title('halationModel'),
+          setting: 'halationModel',
+          settings: _settings,
+          options: _choices('halationModel'),
+          onSet: (model) {
+            if (_modelled) editor.change({'halationModel': model});
+          },
+        ),
+        _SettingSwitch(
+          label: title('estimatedHalation'),
+          setting: 'estimatedHalation',
+          settings: _settings,
+          onSet: (on) {
+            if (_modelled) editor.setProfile('estimatedHalation', on, grouped: false);
+          },
+        ),
+        const PaneNote('Layered Transport simulates light moving through the film layers. In the '
+            'browser, films with donor layers use Legacy. Estimated Halation Shape only affects '
+            'Legacy.'),
+      ],
       const PaneHeading('Color Separation'),
       _SettingSlider(label: title('couplerReach'), setting: 'couplerReach', settings: _settings),
       _SettingSlider(
@@ -294,8 +305,10 @@ class _SettingsDialogState extends State<SettingsDialog> {
       const PaneNote('Separation sets how strongly neighboring film layers affect each other '
           'during development, for both color pairs together. Red–Green and Green–Blue adjust '
           'each pair separately. Edge Contrast controls sharpening caused by development.'),
-      const PaneNote('Halation settings also change the open photo. The others apply to photos '
-          'you open from now on; each open photo keeps its own.'),
+      PaneNote(vogelOnly
+          ? 'These defaults apply to photos you open from now on; each open photo keeps its own.'
+          : 'Halation settings also change the open photo. The others apply to photos '
+              'you open from now on; each open photo keeps its own.'),
       const SizedBox(height: 8),
       Align(
         alignment: Alignment.centerLeft,

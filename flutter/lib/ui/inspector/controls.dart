@@ -22,6 +22,9 @@ class InspectorControls {
   /// A film whose profile cannot be changed (stock-settings.js `fixedStockSettings`).
   bool get fixedSettings => (stock?['profile'] as Map?)?['settings'] == 'fixed';
 
+  /// True on Slang/Vogel-only builds (e.g. WebGPU browser app).
+  bool get vogelOnly => editor.isVogelOnly;
+
   /// The editor's own sliders of a group. Without a film, the film-only ones are left out, as
   /// they are with `film` false (a scanned negative's light, which acts on its print).
   List<Widget> sliders(String group, {bool film = true}) => [
@@ -65,7 +68,7 @@ class InspectorControls {
           {Map<String, Widget> accessories = const {}}) =>
       [
         if (!fixedSettings)
-          for (final c in catalogue.profileFields(fields, edit, stock))
+          for (final c in catalogue.profileFields(fields, edit, stock, vogelOnly: vogelOnly))
             _profileControl(c, accessories[c['field']]),
       ];
 

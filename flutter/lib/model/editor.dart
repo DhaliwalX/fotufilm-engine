@@ -129,6 +129,22 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   /// Lab-Grade Digital Reference v2 defaults and interactive PrintMeterGrid Meter Region).
   bool get isVogelEngine => _activeRenderEngine == 'vogel';
 
+  /// True on platforms locked exclusively to Slang/Vogel (e.g. WebGPU browser app), where
+  /// Halide-only controls (Halation Model, Grain Model, Estimated Halation, Regional tone,
+  /// Lab Scan Dodging, Inspect pipeline, HEIC HDR / Photo Quality) are hidden.
+  bool get isVogelOnly => renderEngines.length == 1 && isVogelEngine;
+
+  /// Whether per-stage pipeline inspection sidecars are supported by the active engine.
+  bool get supportsPipelineStages => !isVogelOnly && engine?.capabilities['pipelineStages'] != false;
+
+  /// Whether photo exports support HDR (HEIC) on this host.
+  bool get supportsPhotoHDR =>
+      !isVogelOnly &&
+      ((engine?.capabilities['imageExportTypes'] as List?) ?? const []).contains('image/heic');
+
+  /// Whether Accurate / Fast photo quality selection applies to this engine.
+  bool get supportsPhotoQuality => !isVogelOnly;
+
   /// Active engine backend label reported by the host (e.g. `Halide/Metal`, `Vogel/Metal`, `Vogel/WebGPU`).
   String? backendName;
 
@@ -345,20 +361,27 @@ class EditorModel extends ChangeNotifier implements RenderHost {
       startup.value = StartupState.connecting;
       final engine = await connectEngine();
       final offered = ((engine.capabilities['renderEngines'] as List?) ?? const []).cast<Json>();
-      final wantedEngine = settings.get<String>('renderEngine');
-      if (wantedEngine != null && wantedEngine != 'halide') {
-        if (!offered.any((entry) => entry['id'] == wantedEngine)) {
-          // Strict no-fallback (§4.5): surface explicit error instead of silently running Halide.
-          error =
-              "Selected render engine '$wantedEngine' is not available in this build (no fallback to Halide).";
-        } else {
-          try {
-            final switched = await engine.call('setRenderEngine', {'engine': wantedEngine});
-            _activeRenderEngine = switched.json['renderEngine'] as String? ?? wantedEngine;
-            backendName = switched.json['backendName'] as String? ?? backendName;
-          } catch (e) {
-            // Strict no-fallback: keep the user's choice and surface the exact engine failure.
-            error = '$e';
+      if (offered.length == 1) {
+        // Single-engine host (e.g., Slang/Vogel-only browser build): adopt it directly and
+        // ignore any legacy persisted engine preference so existing sessions migrate seamlessly.
+        final only = offered.first['id'] as String?;
+        if (only != null && only.isNotEmpty) _activeRenderEngine = only;
+      } else {
+        final wantedEngine = settings.get<String>('renderEngine');
+        if (wantedEngine != null && wantedEngine != 'halide') {
+          if (!offered.any((entry) => entry['id'] == wantedEngine)) {
+            // Strict no-fallback (§4.5): surface explicit error instead of silently running Halide.
+            error =
+                "Selected render engine '$wantedEngine' is not available in this build (no fallback to Halide).";
+          } else {
+            try {
+              final switched = await engine.call('setRenderEngine', {'engine': wantedEngine});
+              _activeRenderEngine = switched.json['renderEngine'] as String? ?? wantedEngine;
+              backendName = switched.json['backendName'] as String? ?? backendName;
+            } catch (e) {
+              // Strict no-fallback: keep the user's choice and surface the exact engine failure.
+              error = '$e';
+            }
           }
         }
       }
@@ -728,6 +751,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   }
 
   void setPanel(Panel next) {
+    if (next == Panel.pipeline && !supportsPipelineStages) return;
     if (next == panel && inspectorOpen) return;
     final leaving = panel;
     _set(() {

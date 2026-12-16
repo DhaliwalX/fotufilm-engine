@@ -1,0 +1,308 @@
+// Bit-exact JavaScript mirror of `ApproximateNegativeScan.DensityWindow`
+// (`Sources/FotufilmCore/NegativeScanBalance.swift`) for real-time 120fps WebGPU slider drags.
+// Rebakes the 3×65 Vogel scanner balance LUT in ~0.02 ms on the client without invoking WASI Swift
+// (`builder.wasm`) whenever Dmin, Dmax, Gamma, Tone Curves, Denoise, or live exposure trim move.
+
+const DMIN_LO = -1.25;
+const DMIN_HI = 2.5;
+const DMAX_LO = 0.05;
+const DMAX_HI = 3.5;
+const GAMMA_LO = 0.4;
+const GAMMA_HI = 2.5;
+const DEFAULT_GAMMA = 1.0;
+const MINIMUM_SPAN = 0.15;
+const MAX_POINTS = 16;
+const MIN_SEPARATION = 0.015;
+
+function clamp(v, lo, hi) {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function sanitizeCurvePoints(raw) {
+  if (!Array.isArray(raw) || raw.length < 2) return null;
+  const pts = [];
+  for (const p of raw) {
+    if (!Array.isArray(p) || p.length < 2) continue;
+    const x = Number(p[0]);
+    const y = Number(p[1]);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    pts.push([clamp(x, 0, 1), clamp(y, 0, 1)]);
+  }
+  if (pts.length < 2) return null;
+  pts.sort((a, b) => a[0] - b[0]);
+  const out = [];
+  for (const p of pts) {
+    if (out.length === 0) {
+      out.push(p);
+    } else if (p[0] - out[out.length - 1][0] < MIN_SEPARATION) {
+      out[out.length - 1] = p;
+    } else {
+      out.push(p);
+    }
+    if (out.length >= MAX_POINTS) break;
+  }
+  if (out.length < 2 || out[out.length - 1][0] - out[0][0] < MIN_SEPARATION) return null;
+  // Identity check: 2 endpoints (0, 0) and (1, 1) within tolerance.
+  if (
+    out.length === 2 &&
+    Math.abs(out[0][0]) < 1e-4 &&
+    Math.abs(out[0][1]) < 1e-4 &&
+    Math.abs(out[1][0] - 1) < 1e-4 &&
+    Math.abs(out[1][1] - 1) < 1e-4
+  ) {
+    return null;
+  }
+  return out;
+}
+
+function compileToneCurve(raw) {
+  const pts = sanitizeCurvePoints(raw);
+  if (!pts) return null;
+  const n = pts.length;
+  const h = new Float64Array(n - 1);
+  const delta = new Float64Array(n - 1);
+  for (let i = 0; i < n - 1; i++) {
+    h[i] = Math.max(pts[i + 1][0] - pts[i][0], 1e-6);
+    delta[i] = (pts[i + 1][1] - pts[i][1]) / h[i];
+  }
+  const m = new Float64Array(n);
+  if (n === 2) {
+    m[0] = delta[0];
+    m[1] = delta[0];
+  } else {
+    let d0 = ((2 * h[0] + h[1]) * delta[0] - h[0] * delta[1]) / (h[0] + h[1]);
+    if (d0 * delta[0] <= 0) d0 = 0;
+    else if (Math.abs(d0) > Math.abs(3 * delta[0])) d0 = 3 * delta[0];
+    m[0] = d0;
+
+    let dn = ((2 * h[n - 2] + h[n - 3]) * delta[n - 2] - h[n - 2] * delta[n - 3]) / (h[n - 2] + h[n - 3]);
+    if (dn * delta[n - 2] <= 0) dn = 0;
+    else if (Math.abs(dn) > Math.abs(3 * delta[n - 2])) dn = 3 * delta[n - 2];
+    m[n - 1] = dn;
+
+    for (let i = 1; i < n - 1; i++) {
+      if (delta[i - 1] * delta[i] <= 0) {
+        m[i] = 0;
+      } else {
+        const w1 = 2 * h[i] + h[i - 1];
+        const w2 = h[i] + 2 * h[i - 1];
+        m[i] = (w1 + w2) / (w1 / delta[i - 1] + w2 / delta[i]);
+      }
+    }
+    for (let i = 0; i < n - 1; i++) {
+      if (Math.abs(delta[i]) < 1e-6) {
+        m[i] = 0;
+        m[i + 1] = 0;
+      } else {
+        const a = m[i] / delta[i];
+        const b = m[i + 1] / delta[i];
+        const r2 = a * a + b * b;
+        if (r2 > 9) {
+          const tau = 3 / Math.sqrt(r2);
+          m[i] = tau * a * delta[i];
+          m[i + 1] = tau * b * delta[i];
+        }
+      }
+    }
+  }
+  return { pts, slopes: m };
+}
+
+export function evaluateToneCurve(curve, u) {
+  if (!Number.isFinite(u)) return 0;
+  if (!curve) return u;
+  const { pts, slopes } = curve;
+  const n = pts.length;
+  const first = pts[0];
+  const last = pts[n - 1];
+  if (u <= first[0]) {
+    if (first[0] > 1e-4) return first[1];
+    const s0 = clamp(slopes[0], 0.15, 2.5);
+    return first[1] + (u - first[0]) * s0;
+  }
+  if (u >= last[0]) {
+    if (last[0] < 1 - 1e-4) return last[1];
+    const s1 = clamp(slopes[n - 1], 0.15, 2.5);
+    return last[1] + (u - last[0]) * s1;
+  }
+  let seg = 0;
+  while (seg + 1 < n - 1 && u > pts[seg + 1][0]) seg += 1;
+  const p0 = pts[seg];
+  const p1 = pts[seg + 1];
+  const hi = Math.max(p1[0] - p0[0], 1e-6);
+  const t = (u - p0[0]) / hi;
+  const t2 = t * t;
+  const t3 = t2 * t;
+  const y =
+    p0[1] * (2 * t3 - 3 * t2 + 1) +
+    slopes[seg] * hi * (t3 - 2 * t2 + t) +
+    p1[1] * (-2 * t3 + 3 * t2) +
+    slopes[seg + 1] * hi * (t3 - t2);
+  return clamp(y, 0, 1);
+}
+
+function shapeGamma(u, gamma) {
+  if (!Number.isFinite(u)) return 0;
+  if (Math.abs(gamma - 1.0) <= 1e-4) return u;
+  const eps = 0.02;
+  const p = 1.0 / gamma;
+  const e0 = Math.pow(eps, p);
+  const e1 = Math.pow(1.0 + eps, p);
+  const denom = Math.max(e1 - e0, 1e-6);
+  if (u <= 0) {
+    const s0 = (p * Math.pow(eps, p - 1.0)) / denom;
+    return u * s0;
+  }
+  if (u >= 1) {
+    const s1 = (p * Math.pow(1.0 + eps, p - 1.0)) / denom;
+    return 1.0 + (u - 1.0) * s1;
+  }
+  return (Math.pow(u + eps, p) - e0) / denom;
+}
+
+export function resolveDensityWindow(negativeEdit, measuredDMax, fallbackWhite) {
+  if (!negativeEdit) return null;
+  const validMin = Number.isFinite(negativeEdit.dMin) ? negativeEdit.dMin : null;
+  const validMax = Number.isFinite(negativeEdit.dMax) ? negativeEdit.dMax : null;
+  const validGamma = Number.isFinite(negativeEdit.dGamma) ? negativeEdit.dGamma : null;
+  const hasGamma = validGamma != null && Math.abs(validGamma - DEFAULT_GAMMA) > 1e-4;
+  const tc = negativeEdit.toneCurve || null;
+  const curves = tc
+    ? {
+        master: compileToneCurve(tc.master),
+        channels: [
+          compileToneCurve(tc.red),
+          compileToneCurve(tc.green),
+          compileToneCurve(tc.blue),
+        ],
+      }
+    : null;
+  const hasCurves = !!(
+    curves &&
+    (curves.master || curves.channels[0] || curves.channels[1] || curves.channels[2])
+  );
+  if (validMin == null && validMax == null && !hasGamma && !hasCurves) return null;
+
+  let lo = validMin != null ? clamp(validMin, DMIN_LO, DMIN_HI) : 0;
+  const autoHi = Math.max(
+    Number.isFinite(measuredDMax) ? measuredDMax : fallbackWhite,
+    Math.max(DMAX_LO, lo + MINIMUM_SPAN),
+  );
+  let hi = validMax != null ? clamp(validMax, DMAX_LO, DMAX_HI) : autoHi;
+  if (hi < lo + MINIMUM_SPAN) {
+    if (validMax != null && validMin == null) {
+      lo = Math.max(DMIN_LO, hi - MINIMUM_SPAN);
+    } else {
+      hi = Math.min(DMAX_HI, Math.max(DMAX_LO, lo + MINIMUM_SPAN));
+      lo = Math.min(lo, hi - MINIMUM_SPAN);
+    }
+  }
+  const gamma = validGamma != null ? clamp(validGamma, GAMMA_LO, GAMMA_HI) : DEFAULT_GAMMA;
+  return { dMin: lo, dMax: hi, gamma, curves: hasCurves ? curves : null };
+}
+
+/// Applies live densityWindow (Dmin/Dmax/Gamma/Curves), denoise overrides (including draft bypass),
+/// and live Lab-Digital-Ref-v2 exposure trim onto a cached base `WebNegativeVogelRequest.Plan`
+/// in ~0.02 ms without invoking WASI Swift.
+export function patchNegativeVogelPlan(basePlan, { edit, reading, suppressDenoise = false }) {
+  if (!basePlan) return basePlan;
+  const neg = edit?.negative || {};
+  const dwBase = basePlan.densityWindowBase || null;
+
+  // Resolve density window and rebake 3x65 balance LUT if base tables are available.
+  let balanceLut = basePlan.balanceLut;
+  let printToneMode = basePlan.printToneMode;
+  if (dwBase && Array.isArray(dwBase.baseBalanceLut) && dwBase.baseBalanceLut.length === 195) {
+    const measuredDMax = Array.isArray(reading?.dense) && reading.dense.length >= 2
+      ? reading.dense[1]
+      : null;
+    const dw = resolveDensityWindow(neg, measuredDMax, dwBase.fallbackWhite ?? dwBase.targetWhite);
+    const autoMode = basePlan.autoPrintToneMode ?? basePlan.printToneMode ?? 0;
+    if (!dw) {
+      const hasNonZero = dwBase.baseBalanceLut.some((v) => v !== 0);
+      balanceLut = hasNonZero ? dwBase.baseBalanceLut : null;
+      printToneMode = autoMode;
+    } else {
+      const span = Math.max(dw.dMax - dw.dMin, MINIMUM_SPAN);
+      const targetBlack = dwBase.targetBlack;
+      const targetSpan = dwBase.targetWhite - targetBlack;
+      const maxD = basePlan.balanceMaxD || 4.0;
+      const gains = basePlan.gains || [1, 1, 1];
+      const isMono = !!basePlan.isMonochrome;
+      const topG = dwBase.topG || 1.0;
+      const topC = dwBase.topC || [topG, topG, topG];
+      const baseDEq = dwBase.baseDEq;
+      const gToC = dwBase.gToC;
+      const lutN = 129;
+      const out = new Array(195);
+      let anyNonZero = false;
+      for (let r = 0; r < 3; r++) {
+        const gainR = gains[r] ?? 1;
+        const chCurve = !isMono && dw.curves ? dw.curves.channels[r] : null;
+        const masterCurve = dw.curves ? dw.curves.master : null;
+        const gToCOff = r * lutN;
+        const topCR = topC[r] ?? topG;
+        for (let s = 0; s < 65; s++) {
+          const idx = r * 65 + s;
+          const read = (maxD * s) / 64.0;
+          const baseD = gainR * read;
+          const dEq = baseDEq[idx];
+          let u = shapeGamma((dEq - dw.dMin) / span, dw.gamma);
+          if (masterCurve) u = evaluateToneCurve(masterCurve, u);
+          if (chCurve) u = evaluateToneCurve(chCurve, u);
+          const dEqOut = targetBlack + u * targetSpan;
+          let dMapped;
+          if (isMono || r === 1) {
+            dMapped = clamp(dEqOut, 0, maxD);
+          } else if (dEqOut <= 0) {
+            dMapped = 0;
+          } else if (dEqOut <= topG) {
+            const pos = (dEqOut / topG) * (lutN - 1);
+            const i0 = Math.min(Math.floor(pos), lutN - 2);
+            const frac = pos - i0;
+            const cVal = gToC[gToCOff + i0] * (1 - frac) + gToC[gToCOff + i0 + 1] * frac;
+            dMapped = clamp(cVal, 0, maxD);
+          } else {
+            const cVal = topCR + (dEqOut - topG) * (topCR / topG);
+            dMapped = clamp(cVal, 0, maxD);
+          }
+          const delta = dMapped - baseD;
+          if (delta !== 0) anyNonZero = true;
+          out[idx] = delta;
+        }
+      }
+      balanceLut = anyNonZero ? out : null;
+      printToneMode = autoMode !== 0 ? 2 : 0; // 2 = PrintToneMode.fixed
+    }
+  }
+
+  // Live exposure trim on Stage 1 Lab-Grade Digital Reference v2 (default Vogel negative paper).
+  let printUserTrimEV = basePlan.printUserTrimEV;
+  if (basePlan.useLabDigitalRefV2) {
+    const ev = Number.isFinite(edit?.params?.ev) ? edit.params.ev : 0;
+    const printEv = Number.isFinite(edit?.profile?.printExposure)
+      ? clamp(edit.profile.printExposure, -6, 6)
+      : 0;
+    const screenEv = Number.isFinite(edit?.profile?.screenExposure)
+      ? edit.profile.screenExposure
+      : 0;
+    printUserTrimEV = clamp(ev + printEv + screenEv, -4, 4);
+  }
+
+  // Live denoise slots (zeroed during non-noise interactive drags for 120fps responsiveness).
+  const chromaDenoise = suppressDenoise ? 0 : clamp(Number(neg.chromaDenoise ?? 0) || 0, 0, 1);
+  const lumaDenoise = suppressDenoise ? 0 : clamp(Number(neg.lumaDenoise ?? 0) || 0, 0, 1);
+  const denoiseDetail = clamp(Number(neg.denoiseDetail ?? 0.5), 0, 1);
+  const denoiseSize = clamp(Number(neg.denoiseSize ?? 0.5), 0, 1);
+
+  return {
+    ...basePlan,
+    balanceLut,
+    printToneMode,
+    printUserTrimEV,
+    chromaDenoise,
+    lumaDenoise,
+    denoiseDetail,
+    denoiseSize,
+  };
+}

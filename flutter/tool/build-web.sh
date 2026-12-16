@@ -33,9 +33,14 @@ fi
 (cd ../web && FOTUFILM_BASE="$base" FOTUFILM_ASSETS="$assets" \
   npx vite build --config vite.flutter.config.js --logLevel warn)
 if [[ -n "$assets" ]]; then
-  # The engine's modules, packs and decoders; not its parity fixtures, tests or the sample scene.
+  # The browser editor runs exclusively on Slang/Vogel WebGPU, so exclude legacy Halide WASM
+  # binaries, Halide packs/deltas, static fallback images, parity fixtures, tests and dev files.
   rsync -a --exclude /parity --exclude /test --exclude /demo-scene.exr \
     --exclude /robots.txt --exclude /sitemap.xml --exclude /site.webmanifest \
+    --exclude /fotufilm.mjs --exclude /fotufilm.wasm \
+    --exclude /fotufilm-webgpu.mjs --exclude /fotufilm-webgpu.wasm \
+    --exclude /fallback --exclude /scene.png \
+    --exclude '/packs/*.pack' --exclude '/packs/*.stages' --exclude /packs/media \
     "$assets/" build/web/engine/
 fi
 echo "Built build/web${assets:+ with the engine from $assets}."

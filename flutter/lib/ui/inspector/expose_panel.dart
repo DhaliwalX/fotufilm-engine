@@ -44,7 +44,7 @@ Section lightSection(InspectorControls c) {
   return Section(title: 'Light', children: [
     ...negativeTimingControls(c),
     ...c.sliders('Light', film: !negative),
-    if (!negative)
+    if (!negative && !c.vogelOnly)
       SwitchRow(
         label: 'Regional',
         detail: c.catalogue.detail('localTone'),

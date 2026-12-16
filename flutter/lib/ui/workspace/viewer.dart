@@ -2,6 +2,7 @@
 // a press on it is held, and the viewer's overlays, with the photo strip under it.
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
@@ -407,6 +408,16 @@ class _PhotoCanvasState extends State<PhotoCanvas> with SingleTickerProviderStat
                 Positioned.fromRect(
                   rect: detail.region!.shift(rect.topLeft),
                   child: const PresentedLayer('detail'),
+                )
+              else if (_detailImage(photo) case final detailImg?)
+                Positioned.fromRect(
+                  rect: doc.detailImageRegion!.shift(rect.topLeft),
+                  child: IgnorePointer(
+                    child: FadeTransition(
+                      opacity: _compareInverse,
+                      child: EnginePicture(detailImg),
+                    ),
+                  ),
                 ),
             ],
             ...viewerToolOverlays(editor, rect),
@@ -424,6 +435,18 @@ class _PhotoCanvasState extends State<PhotoCanvas> with SingleTickerProviderStat
     if (detail == null || renderer == null || !editor.view.magnified(photo)) return null;
     if (detail.scale != editor.scale || !renderer.shows('detail', widget.doc)) return null;
     return detail;
+  }
+
+  /// Decoded viewport-ROI detail image for non-presenter hosts (Web), when magnified and current.
+  ui.Image? _detailImage(Size photo) {
+    final doc = widget.doc;
+    if (doc.detailImage == null ||
+        doc.detailImageRegion == null ||
+        !editor.view.magnified(photo) ||
+        doc.detailImageScale != editor.scale) {
+      return null;
+    }
+    return doc.detailImage;
   }
 
   Widget _preview(PhotoDocument doc) {
