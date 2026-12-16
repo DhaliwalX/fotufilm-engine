@@ -1,12 +1,18 @@
 import 'dart:typed_data';
 
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fotufilm_flutter/app/commands.dart';
 import 'package:fotufilm_flutter/engine/engine.dart';
 import 'package:fotufilm_flutter/model/catalogue.dart';
 import 'package:fotufilm_flutter/model/edit.dart';
 import 'package:fotufilm_flutter/model/editor.dart';
 import 'package:fotufilm_flutter/model/panel_controls.dart';
 import 'package:fotufilm_flutter/model/phone_decks.dart';
+import 'package:fotufilm_flutter/model/renderer.dart';
+import 'package:fotufilm_flutter/ui/kit/icons.dart';
+import 'package:fotufilm_flutter/ui/theme/theme.dart';
+import 'package:fotufilm_flutter/ui/workspace/toolbar.dart';
 
 class _VogelOnlyEngine implements EngineConnection {
   @override
@@ -111,7 +117,10 @@ Json _stock() => {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Catalogue catalogue;
-  setUpAll(() async => catalogue = await Catalogue.load());
+  setUpAll(() async {
+    catalogue = await Catalogue.load();
+    await IconLibrary.load();
+  });
 
   test('Vogel-only web host gates Halide-only controls and exposes physical crystal grain', () async {
     final editor = EditorModel(catalogue);
@@ -161,5 +170,55 @@ void main() {
     final grainPages = decks.pages(PhoneDeck.grain);
     expect(grainPages, isNot(contains(DeckPage.grainModel)));
     expect(grainPages, contains(DeckPage.grainAdjust));
+  });
+
+  testWidgets('toolbar shows small engine activity loader on right side while working',
+      (tester) async {
+    tester.view.physicalSize = const Size(1200, 600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final editor = EditorModel(catalogue);
+    final engine = _VogelOnlyEngine();
+    editor.engine = engine;
+    editor.renderer = Renderer(engine: engine, catalogue: catalogue, host: editor);
+    await editor.loadStocks();
+    final commands = EditorCommands(
+      editor,
+      CommandActions(
+        open: () {},
+        export: () {},
+        copySettings: () {},
+        savePreset: () {},
+        managePresets: () {},
+        importLooks: () {},
+      ),
+    );
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: PaletteScope(
+          palette: Palette.light,
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: SizedBox(width: 1200, child: EditorToolbar(commands: commands)),
+          ),
+        ),
+      ),
+    );
+
+    // Idle: loader is unmounted so zero tickers run.
+    expect(find.byKey(const ValueKey('engine-activity-loader')), findsNothing);
+
+    // Working: loader appears on the right side of the top bar.
+    editor.renderer!.working.value = true;
+    await tester.pump();
+    expect(find.byKey(const ValueKey('engine-activity-loader')), findsOneWidget);
+    final pos = tester.getCenter(find.byKey(const ValueKey('engine-activity-loader')));
+    expect(pos.dx, greaterThan(700));
+
+    // Done: loader disappears immediately.
+    editor.renderer!.working.value = false;
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(find.byKey(const ValueKey('engine-activity-loader')), findsNothing);
   });
 }

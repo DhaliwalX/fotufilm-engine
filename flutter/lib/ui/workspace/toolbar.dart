@@ -331,10 +331,13 @@ class _EditGroup extends StatelessWidget {
     );
     // The compact row keeps what a phone reaches for; More holds the histogram and Reset, and
     // the rail below opens the panels.
+    final loader = _EngineActivityIndicator(editor: editor, size: size, reserveSpace: !compact);
     if (compact) {
-      return Row(mainAxisSize: MainAxisSize.min, children: [undo, redo, ...progress, export, more]);
+      return Row(mainAxisSize: MainAxisSize.min, children: [loader, undo, redo, ...progress, export, more]);
     }
     return Row(children: [
+      loader,
+      gap,
       histogram,
       Container(
         width: 1,
@@ -360,6 +363,57 @@ class _EditGroup extends StatelessWidget {
         onPressed: editor.layout.toggleInspector,
       ),
     ]);
+  }
+}
+
+/// Small spinning loader on the right side of the top bar whenever the engine is working
+/// (rendering, importing, negative calibration, auto timing, or exporting). Reserving a fixed
+/// slot on desktop avoids horizontal button jitter while unmounting the ring when idle keeps
+/// animation overhead at zero.
+class _EngineActivityIndicator extends StatelessWidget {
+  const _EngineActivityIndicator({
+    required this.editor,
+    required this.size,
+    required this.reserveSpace,
+  });
+
+  final EditorModel editor;
+  final double size;
+  final bool reserveSpace;
+
+  @override
+  Widget build(BuildContext context) {
+    final renderer = editor.renderer;
+    final listenable = Listenable.merge([
+      editor,
+      if (renderer != null) renderer.working,
+    ]);
+    return ListenableBuilder(
+      listenable: listenable,
+      builder: (context, _) {
+        final active = (renderer?.working.value ?? false) ||
+            editor.status != null ||
+            editor.exporting ||
+            editor.auto.busy ||
+            editor.printTiming.busy;
+        if (!active) {
+          return reserveSpace ? SizedBox(width: size, height: size) : const SizedBox.shrink();
+        }
+        return HoverTip(
+          message: editor.status ?? 'Engine working…',
+          child: SizedBox(
+            width: size,
+            height: size,
+            child: const Center(
+              child: ProgressRing(
+                key: ValueKey('engine-activity-loader'),
+                size: 14,
+              ),
+            ),
+          ),
+        );
+      },
+    );
   }
 }
 
