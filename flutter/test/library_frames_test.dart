@@ -143,7 +143,7 @@ void main() {
     for (var n = 0; n < 50; n++) {
       await frames().read('/roll/$n.tif');
     }
-    expect(engine.asked('release').length, 2);
+    expect(engine.asked('release').length, 50 - StripFrames.looseCopiesLimit);
     final first = frames().peek('/roll/0.tif')!;
     expect(first.handle, isNull);
     expect(frames().peek('/roll/49.tif')!.handle, isNotNull);

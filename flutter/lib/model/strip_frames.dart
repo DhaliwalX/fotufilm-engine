@@ -71,12 +71,12 @@ class StripFrames {
   final EditorModel editor;
 
   /// The long edge of a frame's copy, and of a strip picture.
-  static const proxyEdge = 640;
+  static const proxyEdge = 384;
   static const pictureEdge = 256;
 
   /// The engine's copies held for frames outside the strip, and the pictures kept of them.
-  static const _looseCopies = 48;
-  static const _loosePictures = 300;
+  static const looseCopiesLimit = 16;
+  static const _loosePictures = 120;
 
   EngineConnection? get _engine => editor.engine;
 
@@ -241,7 +241,7 @@ class StripFrames {
       final handle = frame.handle;
       if (handle == null || editor.strip.waits(path)) continue;
       // One whose picture is still to be developed stays for it.
-      if (++loose <= _looseCopies || _wanted.containsKey(path)) continue;
+      if (++loose <= looseCopiesLimit || _wanted.containsKey(path)) continue;
       frame.handle = null;
       engine?.call('release', {'handle': handle}).ignore();
     }

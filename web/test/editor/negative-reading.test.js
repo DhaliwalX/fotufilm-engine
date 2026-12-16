@@ -761,3 +761,77 @@ test("quick wins: 2-point shadow neutral, slopes, balance strength, timing, back
   assert.equal(bChanged, 0, "mono denoise must not alter B channel");
   assert.ok(gChanged > w * h * 0.5, "mono denoise must smooth G channel");
 });
+
+test("dMin, dMax, and dGamma density window bounds validate, round-trip, and forward in readingRequest", () => {
+  const parsed = parseNegative({ ...newNegative("white", 2), dMin: 0.08, dMax: 1.45, dGamma: 1.35 });
+  assert.equal(parsed.dMin, 0.08);
+  assert.equal(parsed.dMax, 1.45);
+  assert.equal(parsed.dGamma, 1.35);
+
+  const req = readingRequest(parsed, {
+    border: [0.4, 0.2, 0.1],
+    dense: [1.2, 1.3, 1.1],
+  });
+  assert.equal(req.dMin, 0.08);
+  assert.equal(req.dMax, 1.45);
+  assert.equal(req.dGamma, 1.35);
+
+  const plainReq = readingRequest(
+    parseNegative({ ...newNegative("white", 1), dMin: 0.05, dMax: 1.3, dGamma: 0.8 }),
+    { border: [0.4, 0.2, 0.1], dense: [1.2, 1.3, 1.1] },
+  );
+  assert.equal(plainReq.dMin, 0.05);
+  assert.equal(plainReq.dMax, 1.3);
+  assert.equal(plainReq.dGamma, 0.8);
+
+  const lifted = parseNegative({ ...newNegative("white", 2), dMin: -0.45, dMax: 0.15 });
+  assert.equal(lifted.dMin, -0.45);
+  assert.equal(lifted.dMax, 0.15);
+
+  assert.throws(() => parseNegative({ ...newNegative("white", 2), dMin: -1.5 }));
+  assert.throws(() => parseNegative({ ...newNegative("white", 2), dMin: 3.0 }));
+  assert.throws(() => parseNegative({ ...newNegative("white", 2), dMax: 0.01 }));
+  assert.throws(() => parseNegative({ ...newNegative("white", 2), dMax: 4.0 }));
+  assert.throws(() => parseNegative({ ...newNegative("white", 2), dGamma: 0.2 }));
+  assert.throws(() => parseNegative({ ...newNegative("white", 2), dGamma: 3.0 }));
+
+  // Monotone cubic Tone Curves (`dCurve`, `dRedCurve`, `dGreenCurve`, `dBlueCurve`) validate,
+  // round-trip, and forward in readingRequest.
+  const sCurve = [
+    [0, 0],
+    [0.25, 0.18],
+    [0.75, 0.82],
+    [1, 1],
+  ];
+  const rCurve = [
+    [0, 0.05],
+    [0.5, 0.62],
+    [1, 1],
+  ];
+  const curved = parseNegative({
+    ...newNegative("white", 2),
+    dCurve: sCurve,
+    dRedCurve: rCurve,
+    dGreenCurve: [[0, 0], [0.5, 0.45], [1, 1]],
+    dBlueCurve: [[0, 0], [0.5, 0.55], [1, 0.95]],
+  });
+  assert.deepEqual(curved.dCurve, sCurve);
+  assert.deepEqual(curved.dRedCurve, rCurve);
+  const curvedReq = readingRequest(curved, {
+    border: [0.4, 0.2, 0.1],
+    dense: [1.2, 1.3, 1.1],
+  });
+  assert.deepEqual(curvedReq.dCurve, sCurve);
+  assert.deepEqual(curvedReq.dRedCurve, rCurve);
+  assert.deepEqual(curvedReq.dGreenCurve, [[0, 0], [0.5, 0.45], [1, 1]]);
+  assert.deepEqual(curvedReq.dBlueCurve, [[0, 0], [0.5, 0.55], [1, 0.95]]);
+
+  for (const bad of [
+    { dCurve: [[0, 0]] }, // too few points
+    { dCurve: [[0, 0], [0.5, 0.5], [0.4, 0.6], [1, 1]] }, // non-increasing x
+    { dRedCurve: [[0, -0.1], [1, 1]] }, // out of [0, 1]
+    { dBlueCurve: [[0, 0], [1.2, 1]] }, // out of [0, 1]
+  ]) {
+    assert.throws(() => parseNegative({ ...newNegative("white", 2), ...bad }), /Invalid negative reading/);
+  }
+});

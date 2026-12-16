@@ -14,6 +14,7 @@ enum class PrintToneMode : uint32_t {
     Off      = 0,
     Global   = 1,
     Regional = 2, // Reserved
+    Fixed    = 3, // Lab-grade curve + BPC with 0 EV auto-shift (honors manual Dmin/Dmax window)
 };
 
 struct PrintToneState {
@@ -22,12 +23,7 @@ struct PrintToneState {
     graph::ViewingBpcParamsGPU bpc{};
     std::array<float, 2>       medium_white_oklab{0.0f, 0.0f};
 
-    // Digital Reference v2 auto-crossover & receiver scale (identity for RA-4/2383 and simulated positives)
-    float crossover_slope_r  = 1.0f;
-    float crossover_slope_b  = 1.0f;
-    float crossover_pivot_g  = 0.0f;
-    float crossover_shift_r  = 0.0f;
-    float crossover_shift_b  = 0.0f;
+    // Digital Reference v2 receiver scale (identity for RA-4/2383 and simulated positives)
     float digital_k_per_stop = 0.18f;
     bool  is_digital_ref_lab = false;
 
@@ -48,8 +44,6 @@ struct PrintToneControls {
     float                user_trim_ev                  = 0.0f; // Added AFTER solver so sliders move 1:1
     std::array<float, 4> meter_rect_px{0.0f, 0.0f, 0.0f, 0.0f}; // [x, y, w, h] in input px (0 => full)
     bool                 explicit_meter_rect           = false; // True => user-selected meter region (0% inset, no sky heuristic)
-    float                auto_crossover_slope_strength = 0.0f;  // [0..1] neutral-weighted R/B slope crossover removal (scans)
-    float                auto_crossover_cast_strength  = 0.0f;  // [0..1] neutral-weighted asymmetric cast pull (scans)
     bool                 use_supplied_state            = false;
     PrintToneState       supplied_state{};
 };
@@ -98,11 +92,6 @@ struct PrintToneSceneMetrics {
     float trimmed_mean      = 0.0f; // Weighted trimmed mean [15%..85%] of subjectW (eliminates 50/50 bimodal median cliff!)
     float sky_bias          = 0.0f;
     float s_base            = -3.5f; // Film-base anchor (LUT(d=0), or scan fallback)
-    float crossover_slope_r = 1.0f;
-    float crossover_slope_b = 1.0f;
-    float crossover_pivot_g = 0.0f;
-    float crossover_shift_r = 0.0f;
-    float crossover_shift_b = 0.0f;
 };
 
 class PrintToneSolver {
@@ -115,9 +104,8 @@ public:
                                                         bool is_scan,
                                                         bool explicit_meter_rect = false) noexcept;
 
-    // Digital Reference v2 grid extractor: optional neutral-weighted auto-crossover (scans only)
-    // + weighted exposure/black-point quantiles. Optional separate full-frame grid keeps spot
-    // meter boxes from pulling skin tones grey or washing out global blacks.
+    // Digital Reference v2 grid extractor: weighted exposure/black-point quantiles. Optional
+    // separate full-frame grid keeps spot meter boxes from washing out global blacks.
     static PrintToneSceneMetrics extractDigitalRefMetricsFromGrid(
         std::span<const graph::Float4> grid_and_base,
         uint32_t grid_w,
@@ -127,8 +115,6 @@ public:
         bool is_scan,
         bool is_mono,
         bool explicit_meter_rect,
-        float auto_crossover_slope_strength,
-        float auto_crossover_cast_strength,
         std::span<const graph::Float4> opt_global_grid = {},
         uint32_t opt_global_gw = 0,
         uint32_t opt_global_gh = 0) noexcept;

@@ -2,6 +2,7 @@
 // reading, clear-film sampling, its roll and View › Show Negative. The rules are in
 // negative_document.dart; the host's side is Sources/FotufilmHost/HostService+NegativeScan.swift.
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:ui' show Offset, Rect;
 
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -354,9 +355,194 @@ class NegativeScans {
   /// Resets both manual red and blue crossover slope trims to 100%.
   void resetSlopes() => read({'redSlope': null, 'blueSlope': null});
 
+  /// Auto-measured 1st-percentile luminance net density (`D`) from live diagnostics, if available.
+  double? get measuredDMin {
+    final v = diagnostics?['measuredDMin'];
+    return (v is num && v.isFinite) ? v.toDouble().clamp(dMinMin, dMinMax) : null;
+  }
+
+  /// Auto-measured 99th-percentile luminance net density (`D`) from live diagnostics, or the
+  /// stock's target white net density (`~1.30 D`) when not yet measured.
+  double get measuredDMax {
+    final m = diagnostics?['measuredDMax'];
+    if (m is num && m.isFinite) return m.toDouble().clamp(dMaxMin, dMaxMax);
+    final t = diagnostics?['targetWhiteDensity'];
+    if (t is num && t.isFinite) return t.toDouble().clamp(dMaxMin, dMaxMax);
+    return 1.30;
+  }
+
+  /// Auto-solved `Dmin` (`D`) reproducing the active automatic print-tone timing, cached before
+  /// manual override so switching from Auto to Manual starts seamlessly with zero jump.
+  double get autoDMin {
+    final doc = _doc;
+    final diag = diagnostics;
+    if (!hasDensityWindow(negative)) {
+      final a = diag?['autoDMin'];
+      if (a is num && a.isFinite) return a.toDouble().clamp(dMinMin, dMinMax);
+    } else if (doc != null) {
+      final cached = _lastAutoDensityWindow[doc.handle];
+      if (cached != null) return cached.dMin.clamp(dMinMin, dMinMax);
+      final a = diag?['autoDMin'];
+      if (a is num && a.isFinite) return a.toDouble().clamp(dMinMin, dMinMax);
+    }
+    return 0.0;
+  }
+
+  /// Auto-solved `Dmax` (`D`) reproducing the active automatic print-tone timing.
+  double get autoDMax {
+    final doc = _doc;
+    final diag = diagnostics;
+    final lo = autoDMin;
+    final minHi = math.max(dMaxMin, lo + densityWindowMinSpan);
+    if (!hasDensityWindow(negative)) {
+      final a = diag?['autoDMax'];
+      if (a is num && a.isFinite) return a.toDouble().clamp(minHi, dMaxMax);
+    } else if (doc != null) {
+      final cached = _lastAutoDensityWindow[doc.handle];
+      if (cached != null) return cached.dMax.clamp(minHi, dMaxMax);
+      final a = diag?['autoDMax'];
+      if (a is num && a.isFinite) return a.toDouble().clamp(minHi, dMaxMax);
+    }
+    return measuredDMax.clamp(minHi, dMaxMax);
+  }
+
+  /// Active `Dmin` shown in the slider and density histogram (auto-solved `autoDMin` when unset).
+  double get effectiveDMin => dMinOf(negative) ?? autoDMin;
+
+  /// Active `Dmax` shown in the slider and density histogram (auto-solved `autoDMax` when unset).
+  double get effectiveDMax {
+    final explicit = dMaxOf(negative);
+    if (explicit != null) return explicit;
+    return autoDMax.clamp(math.max(dMaxMin, effectiveDMin + densityWindowMinSpan), dMaxMax);
+  }
+
+  /// Active midtone gamma shown in the slider and density histogram (`1.0` when unset).
+  double get effectiveDGamma => dGammaOf(negative);
+
+  /// Sets the linked luminance `Dmin` floor (`-1.25…2.5 D`) while dragging its slider or handle.
+  /// Seeds `Dmax` from Auto on first manual edit so the image never jumps, and enforces a `0.15 D`
+  /// minimum span below `Dmax`.
+  void setDMin(double value) {
+    final current = negative;
+    if (current == null || !value.isFinite) return;
+    final lo = value.clamp(dMinMin, dMinMax);
+    final hi = (dMaxOf(current) ?? autoDMax)
+        .clamp(math.max(dMaxMin, lo + densityWindowMinSpan), dMaxMax);
+    final next = <String, Object?>{...current, 'dMin': lo, 'dMax': hi};
+    editor.patch({'negative': next}, group: 'negative-dmin');
+  }
+
+  /// Sets the linked luminance `Dmax` ceiling (`0.05…3.5 D`) while dragging its slider or handle.
+  /// Seeds `Dmin` from Auto on first manual edit so the image never jumps, and enforces a `0.15 D`
+  /// minimum span above `Dmin`.
+  void setDMax(double value) {
+    final current = negative;
+    if (current == null || !value.isFinite) return;
+    final hi = value.clamp(dMaxMin, dMaxMax);
+    final lo = (dMinOf(current) ?? autoDMin)
+        .clamp(dMinMin, math.min(dMinMax, hi - densityWindowMinSpan));
+    final next = <String, Object?>{...current, 'dMin': lo, 'dMax': hi};
+    editor.patch({'negative': next}, group: 'negative-dmax');
+  }
+
+  /// Sets the linked luminance midtone gamma (`0.4…2.5`, default `1.0`) inside `[Dmin, Dmax]`.
+  /// Seeds `Dmin` and `Dmax` from Auto on first manual edit so exposure never jumps when moving
+  /// from Auto to Manual.
+  void setDGamma(double value) {
+    final current = negative;
+    if (current == null || !value.isFinite) return;
+    final clamped = value.clamp(dGammaMin, dGammaMax);
+    final isDefault = (clamped - dGammaDefault).abs() < 0.005;
+    final next = <String, Object?>{...current, 'dGamma': isDefault ? null : clamped};
+    if (!isDefault && (dMinOf(current) == null || dMaxOf(current) == null)) {
+      final lo = (dMinOf(current) ?? autoDMin).clamp(dMinMin, dMinMax);
+      final hi = (dMaxOf(current) ?? autoDMax)
+          .clamp(math.max(dMaxMin, lo + densityWindowMinSpan), dMaxMax);
+      next['dMin'] = lo;
+      next['dMax'] = hi;
+    }
+    editor.patch({'negative': next}, group: 'negative-dgamma');
+  }
+
+  /// Active tone curve control points for `channel` (`'rgb'`, `'r'`, `'g'`, `'b'`).
+  List<List<double>> curvePoints([String channel = 'rgb']) =>
+      curvePointsOf(negative, channel) ?? [for (final p in linearCurvePoints) [...p]];
+
+  /// Whether `channel` has non-identity tone curve edits.
+  bool curveModified(String channel) => curvePointsOf(negative, channel) != null;
+
+  /// Whether any tone curve channel (`rgb`, `r`, `g`, `b`) has non-identity edits.
+  bool get anyCurveModified => hasDensityCurve(negative);
+
+  /// Updates control points for `channel` (`'rgb'`, `'r'`, `'g'`, `'b'`). Seeds Auto `Dmin`/`Dmax`
+  /// on first manual curve edit so exposure never jumps when moving from Auto to Manual.
+  void setCurvePoints(String channel, List<List<double>> points, {bool commit = false}) {
+    final current = negative;
+    final key = curveChannelKeys[channel];
+    if (current == null || key == null) return;
+    final sanitized = sanitizeCurvePoints(points);
+    final rounded = [
+      for (final p in sanitized)
+        [(p[0] * 10000).round() / 10000.0, (p[1] * 10000).round() / 10000.0],
+    ];
+    final identity = isIdentityCurve(rounded);
+    final next = <String, Object?>{
+      ...current,
+      key: identity ? null : rounded,
+      if (channel == 'rgb') 'dGamma': null,
+    };
+    if (!identity && (dMinOf(current) == null || dMaxOf(current) == null)) {
+      final lo = (dMinOf(current) ?? autoDMin).clamp(dMinMin, dMinMax);
+      final hi = (dMaxOf(current) ?? autoDMax)
+          .clamp(math.max(dMaxMin, lo + densityWindowMinSpan), dMaxMax);
+      next['dMin'] = lo;
+      next['dMax'] = hi;
+    }
+    if (commit) {
+      editor.change({'negative': next});
+    } else {
+      editor.patch({'negative': next}, group: 'negative-curve-$channel');
+    }
+  }
+
+  /// Resets a single curve channel (`'rgb'`, `'r'`, `'g'`, `'b'`) or all channels when `null`.
+  void resetCurve([String? channel]) {
+    if (channel != null) {
+      final key = curveChannelKeys[channel];
+      if (key == null) return;
+      read({key: null, if (channel == 'rgb') 'dGamma': null});
+    } else {
+      read({
+        'dGamma': null,
+        'dCurve': null,
+        'dRedCurve': null,
+        'dGreenCurve': null,
+        'dBlueCurve': null,
+      });
+    }
+  }
+
+  /// Clears manual `Dmin`, `Dmax`, `Gamma`, and all tone curves back to automatic exposure timing.
+  void resetDensityWindow() {
+    if (!hasDensityWindow(negative)) return;
+    read({
+      'dMin': null,
+      'dMax': null,
+      'dGamma': null,
+      'dCurve': null,
+      'dRedCurve': null,
+      'dGreenCurve': null,
+      'dBlueCurve': null,
+    });
+  }
+
   /// Last auto-measured RGB flare shares cached before turning Measure Flare off, so enabling
   /// Per-Channel RGB Flare seeds real measured values rather than zeros.
   final Map<int, List<double>> _lastAutoFlareRGB = {};
+
+  /// Last auto-solved `(autoDMin, autoDMax)` density window cached while in Auto mode so
+  /// switching from Auto to Manual (or double-clicking a slider) stays seamless with zero jump.
+  final Map<int, ({double dMin, double dMax})> _lastAutoDensityWindow = {};
 
   /// Live diagnostic snapshot from the most recent render of the active negative, if available.
   Map? get diagnostics {
@@ -368,6 +554,16 @@ class NegativeScans {
         _lastAutoFlareRGB[doc.handle] = [
           for (final v in shares) ((v as num?)?.toDouble() ?? 0.0).clamp(0.0, 0.02),
         ];
+      }
+    }
+    if (doc != null && diag != null && !hasDensityWindow(negative)) {
+      final aMin = diag['autoDMin'];
+      final aMax = diag['autoDMax'];
+      if (aMin is num && aMin.isFinite && aMax is num && aMax.isFinite) {
+        _lastAutoDensityWindow[doc.handle] = (
+          dMin: aMin.toDouble().clamp(dMinMin, dMinMax),
+          dMax: aMax.toDouble().clamp(dMaxMin, dMaxMax),
+        );
       }
     }
     return diag;
@@ -499,18 +695,6 @@ class NegativeScans {
   /// name, null for the generic camera.
   String? get scannedWithName => (_doc?.negativeScan?['camera'] as Map?)?['name'] as String?;
 
-  /// The films the scan's base looks like that are installed, up to three.
-  List<Map> get suggestions {
-    final installed = {
-      for (final s in editor.stocks)
-        if (readsNegative(s)) s['id'],
-    };
-    return [
-      for (final s in ((_doc?.negativeScan?['suggestions'] as List?) ?? const []).cast<Map>())
-        if (installed.contains(((s['films'] as List).first as Map)['id'])) s,
-    ].take(3).toList();
-  }
-
   // ── Clear film ──────────────────────────────────────────────────────────────────────────
 
   /// What the pointer picks on the photograph for the reading: with a click, the clear film it
@@ -589,6 +773,29 @@ class NegativeScans {
       'original': true,
     };
     try {
+      final isDensityPick = what == 'dMin' || what == 'dMax';
+      if (isDensityPick) {
+        final answer = await engine.call('negativeSampleDensity', {'render': request, ...where});
+        final rawDensity = answer.json['density'];
+        if (rawDensity is! num || !rawDensity.isFinite) {
+          throw StateError('Could not read negative density at that point.');
+        }
+        final density = rawDensity.toDouble();
+        if (picking != what || editor.active != doc || !identical(doc.edit, edit)) return;
+        picking = null;
+        if (what == 'dMin') {
+          final lo = density.clamp(dMinMin, dMinMax);
+          final hi = (dMaxOf(negative) ?? autoDMax)
+              .clamp(math.max(dMaxMin, lo + densityWindowMinSpan), dMaxMax);
+          read({'dMin': lo, 'dMax': hi});
+        } else {
+          final hi = density.clamp(dMaxMin, dMaxMax);
+          final lo = (dMinOf(negative) ?? autoDMin)
+              .clamp(dMinMin, math.min(dMinMax, hi - densityWindowMinSpan));
+          read({'dMin': lo, 'dMax': hi});
+        }
+        return;
+      }
       final isNeutralPick = what == 'neutral' || what == 'shadowNeutral';
       final answer = await engine.call(
           isNeutralPick ? 'negativeSampleNeutral' : 'negativeSampleFilmBase',

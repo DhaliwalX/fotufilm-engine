@@ -178,23 +178,31 @@ in one place (`WebNativeEdit.Negative.balance`, `.plain` and `.strayLight`):
   bias and are bit-exact zero-cost no-ops at `0`.
 - **Balance.** `balance` is `frame`, `roll` or `none`; left out, it is the roll once one is
   measured and the frame until then. The frame's neutral, or its roll's, is put on the film's
-  own grey scale. A frame's own neutral is one picked on it (`neutral`), else its average: the
-  median of its tones between the toe and its densest highlights
-  (`ApproximateNegativeScan.average`), which leans to no colour far more often than a frame's
-  brightest thing is white. A frame with too little between its shadows and its lamps to
-  average falls back on its densest end. A roll's neutral is the average its frames come to,
-  the median over them (`RollBalance.average`), so a frame filled by one colour keeps it and
-  an evening stays warmer than a noon. Two things move a neutral off the grey scale: how steep
-  each record reads, which the film's age and development and the scan's own light and camera
-  set, and the scene's light, which is one exposure at every tone. One neutral cannot tell them
-  apart, and neither can one frame, whose tonal steps follow its picture. A roll's tonal steps
-  first match red's and blue's steepness to green's; a frame without a measured roll keeps the
-  model's. The neutral then adds a log exposure to red and blue, as a printer's filtration does,
-  so each record moves along the film's own characteristic curve (`ApproximateNegativeScan.balance`,
-  `FOTUFILM_CONFIG_SCAN_BALANCE`): nothing at the clear film, more through the toe, one density
-  on the straight line. That density is no more than the neutral itself is off: a neutral on the
-  film's shoulder, where the curve is flat, would otherwise ask for a much longer exposure and
-  tint the tones below it.
+  own grey scale. A frame's own neutral is one picked on it (`neutral`), else its central
+  neutral-core distribution (`ApproximateNegativeScan.analyzeGrid`), falling back to its average
+  (`ApproximateNegativeScan.average`) or densest end. A roll's neutral is the median of its
+  frames' slope-normalized averages (`RollBalance.average`), so a frame filled by one colour
+  keeps it and an evening stays warmer than a noon. Two things move a neutral off the grey scale:
+  how steep each record reads, which the film's age and development and the scan's own light and
+  camera set, and the scene's light, which is one exposure at every tone. When two neutrals are
+  picked, they lock per-record slope gains directly (`ApproximateNegativeScan.crossoverSolve`);
+  when a roll's tonal steps are measured, curve-aware roll slope gains match red's and blue's
+  steepness to green's in the active unmixer space (`ApproximateNegativeScan.rollSlopeGains`);
+  otherwise, automatic frame balance combines neutral-core inverse-H&D regression with local
+  same-surface shading gradients (`0.78…1.30`) to remove broadband scanner slope deficits
+  upstream of every print medium. The neutral then adds a log exposure to red and blue, as a
+  printer's filtration does, so each record moves along the film's own characteristic curve
+  (`ApproximateNegativeScan.balance`, `FOTUFILM_CONFIG_SCAN_BALANCE`): nothing at the clear film,
+  more through the toe, one density on the straight line. Explicit eyedropper picks scale
+  linearly with `balanceStrength`. Automatic frame and roll balance decouple the shift along each
+  stock's orthonormal Planckian (Warm–Cool) and `Duv` (Green–Magenta) basis derived from its
+  layer sensitivities (`ApproximateNegativeScan.planckianBasis`): Warm–Cool scales linearly with
+  `balanceStrength` to preserve natural golden-hour, tungsten, and shade colour, while
+  Green–Magenta (`Duv`) neutralizes more completely (`1 − (1 − balanceStrength)³`) with a
+  quantile foliage guard so green scenes with neutral sky or highlights are not pushed magenta;
+  roll mode holds the roll's warmth and applies a bounded, foliage-guarded per-frame `Duv` trim.
+  The exposure shift is bounded so a neutral on the film's shoulder, where the curve is flat,
+  never asks for an excessive exposure that tints the tones below it.
 - **The densest end and the print's timing.** The frame's densest end is one set of pixels: the
   hundredth of the framed picture densest in its thinnest channel, each channel read at their
   median (`ApproximateNegativeScan.denseEnd`). A saturated colour is thin in one channel, so a
@@ -245,9 +253,10 @@ in one place (`WebNativeEdit.Negative.balance`, `.plain` and `.strayLight`):
   (`ApproximateNegativeScan.tonalSlopes`). Steps are taken three tenths of a density or more
   over the clear film: under that the film is on its toe, where each record rises by less than
   its contrast. With six frames' steps or more a roll's records are made as steep against green
-  as the film's own across `0.7...1.5`, on every frame balanced on its frame or roll. One
-  frame's steps are not used alone: a sunset's read red twice as steep as a meadow's on the
-  same film.
+  as the film's own across `0.7...1.5`, on every frame balanced on its frame or roll. Without a
+  measured roll or two picked neutrals, automatic frame balance applies a tighter single-frame
+  hybrid neutral-core and local-edge slope solve (`0.78...1.30`) when balance strength is above
+  zero.
 - **Without a film.** Normal's weights are fitted on an ordinary orange-masked colour negative
   through the same setup. Its light follows a negative's curve with a toe, density growing as
   gamma times the logarithm of one plus the exposure over the toe's, so the clear film is no
@@ -278,6 +287,39 @@ in one place (`WebNativeEdit.Negative.balance`, `.plain` and `.strayLight`):
   Normal/Plain mode where it matches `standard`), `night` (like `standard` on bright frames, but
   floors print white at diffuse white `+2.3 EV` so dark scenes stay rich rather than lifting to
   grey), and `fixed` (`+0.0 EV` auto-timing for panoramas and exposure series).
+- **Linked luminance `Dmin` / `Dmax` density window & Lightroom-style Tone Curve.** Optional `dMin`
+  (`-1.25...2.5 D`, where negative values lift clear film shadows above print black), `dMax`
+  (`0.05...3.5 D`, enforced `>= dMin + 0.15 D`), legacy midtone `dGamma` (`0.4...2.5`, default
+  `1.0`), and monotone cubic point curves `dCurve` (Master RGB linked luminance) plus per-channel
+  `dRedCurve`, `dGreenCurve`, and `dBlueCurve` (2–16 control points in `[0, 1]`, C¹ Fritsch–Carlson
+  monotone cubic Hermite splines with PCHIP endpoint tangents and zero overshoot) map `[dMin, dMax]`
+  onto the selected stock's usable print tone span `[D(-3.35 EV), D(+3.0 EV)]` along each record's
+  characteristic curve (`ApproximateNegativeScan.DensityWindow`, folded directly into the 3×65
+  balance LUT for colour films and the 256-sample silver unmix LUT for monochrome B&W, and mapped
+  directly through `PlainNegativeScan`'s toe/reference in Normal mode). Neutral greys stay strictly
+  neutral across every Master curve and gamma setting (including clear film when `dMin < 0`),
+  per-channel R/G/B curves allow creative shadow/midtone/highlight colour grading on colour stocks
+  (ignored on B&W stocks), and automatic colour balance remains completely decoupled from luminance
+  range placement. While in Auto mode, live diagnostics report the equivalent `autoDMin` / `autoDMax`
+  reproducing Vogel's automatic print-tone shift (`DensityWindow.equivalentWindow`), so the sliders
+  reflect Auto's actual density window and transitioning to manual (or adding a curve point) starts
+  seamlessly with zero jump. When any window bound, non-unit gamma, or non-identity curve is set,
+  Vogel locks `PrintToneMode::Fixed` (`0 EV` automatic shift with unit shadow slope, keeping the
+  full Lab-Grade Digital Reference v2 / RA-4 curve and manual exposure/detail sliders intact) and
+  Halide anchors highlights at `+3.0 EV` so auto-exposure never fights manual placement on night,
+  low-key, or high-key frames. Users can select bounds via **Pick Dmin** / **Pick Dmax** eyedroppers
+  on the image (`negativeSampleDensity` RPC, which always reads pre-window unmixed luminance
+  density), draggable `Dmin` and `Dmax` handles on the live 48-bin density histogram
+  (`DensityWindowVisual`), precision sliders, and the interactive `NegativeToneCurveEditor` (click
+  to insert and drag in one stroke, Shift fine precision, drag-off-canvas / double-click /
+  right-click / Delete removal, arrow-key nudging, ghost overlays of inactive channels, and
+  built-in contrast/fade presets). Interactive negative drags reuse cached spectral fits
+  (`NegativeScanModel.fitted`), cached readings/diagnostics (`HostNegativeScan`), and split Vogel
+  balance solutions (`HostDeveloper+Vogel.swift`) while bypassing multi-octave density denoising on
+  non-noise interactive `draft` frames and snapping to full quality and resolution on release. The
+  Darkroom inspector also charts a live RGB tone curve and output histogram (`toneCurve` /
+  `ToneCurveChart`) matching film simulation mode, while the left sidebar shows library directories
+  directly (`NegativeFoldersPanel`) and film selection lives in the **Negative** inspector section.
 - **Backlight anchoring & per-channel RGB flare.** Setting `borderAnchor` to `backlight` allows
   sampling unobstructed bare lamp light (an empty carrier or sprocket hole) when no clear film
   rebate is visible; the chosen stock's modelled base+mask transmittance under the active scan

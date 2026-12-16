@@ -19,14 +19,20 @@ public final class HostImage {
     /// the encoder to carry into exports.
     var captureMetadata: [String: Any]?
     /// Scene-linear RGBA in the engine's working space, alpha flattened over black: the
-    /// photograph, or a working copy of it (`decodeLarger`).
-    private let scene: [Float]
+    /// photograph, or a working copy of it (`decodeLarger`). Empty when purged while idle;
+    /// restored transparently via `reloadWorking` on next access.
+    private var scene: [Float]
     /// The scene's own size: the photograph's, or its working copy's.
     private let sceneWidth: Int, sceneHeight: Int
-    /// Where the scene is a working copy smaller than the photograph, as a phone holds a camera
-    /// RAW and as the iPhone decodes one (`PreviewViewport.baseLongEdgeCeiling`): decodes the file
-    /// again for a size the copy cannot cover, which only an export asks for.
+    /// Where the scene is a working copy smaller than the photograph, as a phone or desktop
+    /// editor holds a large camera RAW: decodes the file again for a size the copy cannot cover
+    /// (full-resolution export or deep desktop zoom).
     var decodeLarger: ((_ longEdge: Int) throws -> (rgba: [Float], width: Int, height: Int))?
+    /// Reloads the working copy from disk after `purgeResidentPixels()` evicted it while idle.
+    var reloadWorking: (() throws -> (rgba: [Float], width: Int, height: Int))?
+    /// True on desktop working copies so magnified 100%–400% detail views can still request full
+    /// resolution via `decodeLarger`, while mobile keeps zoom bounded to `workingLongEdge`.
+    var allowsFullZoom = false
     /// A video's pixels: the frame the current request selected, decoded at the size asked for.
     private let frames: ((_ width: Int, _ height: Int) -> [Float])?
     /// Names the pixels `frames` delivers now, so caches keyed on the image see a new frame.
@@ -95,11 +101,16 @@ public final class HostImage {
         return DisplayEncoding.encode8(display, width: width, height: height, knee: 1, seed: 0)
     }
 
-    public init(rgba: [Float], width: Int, height: Int, contentHeadroom: Float) {
+    public init(rgba: [Float], width: Int, height: Int, contentHeadroom: Float,
+                alreadyOpaque: Bool = false) {
         precondition(rgba.count >= width * height * 4)
-        var scene = rgba
-        PremultipliedAlpha.flatten(&scene, over: .zero)
-        self.scene = scene
+        if alreadyOpaque {
+            self.scene = rgba
+        } else {
+            var scene = rgba
+            PremultipliedAlpha.flatten(&scene, over: .zero)
+            self.scene = scene
+        }
         self.width = width
         self.height = height
         sceneWidth = width
@@ -111,11 +122,16 @@ public final class HostImage {
     /// A photograph of `width` × `height` held as a smaller working copy, `rgba` of `workingWidth`
     /// × `workingHeight`; `decodeLarger` delivers what the copy cannot.
     init(working rgba: [Float], width workingWidth: Int, height workingHeight: Int,
-         naturalWidth width: Int, naturalHeight height: Int, contentHeadroom: Float) {
+         naturalWidth width: Int, naturalHeight height: Int, contentHeadroom: Float,
+         alreadyOpaque: Bool = false) {
         precondition(rgba.count >= workingWidth * workingHeight * 4)
-        var scene = rgba
-        PremultipliedAlpha.flatten(&scene, over: .zero)
-        self.scene = scene
+        if alreadyOpaque {
+            self.scene = rgba
+        } else {
+            var scene = rgba
+            PremultipliedAlpha.flatten(&scene, over: .zero)
+            self.scene = scene
+        }
         self.width = width
         self.height = height
         sceneWidth = workingWidth
@@ -124,9 +140,58 @@ public final class HostImage {
         frames = nil
     }
 
+    /// The dimensions of the resident working copy (equal to `(width, height)` for full images).
+    var workingSize: (width: Int, height: Int) { (sceneWidth, sceneHeight) }
+
     /// The longest edge developed from what is held, without decoding the file again: a working
     /// copy's, so a magnified view stops there rather than decoding the whole photograph.
     var workingLongEdge: Int? { decodeLarger == nil ? nil : max(sceneWidth, sceneHeight) }
+
+    /// Approximate resident pixel bytes currently held by this image.
+    var residentBytes: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        let main = scene.count * 4
+        let red = reductions.reduce(0) { $0 + $1.rgba.count * 4 }
+        let uncorr = uncorrectedImage?.residentBytes ?? 0
+        return main + red + uncorr
+    }
+
+    /// Frees cached reductions and (for disk-backed images with `reloadWorking`) the main working
+    /// pixel array so idle open documents consume near-zero memory while staying seamlessly open.
+    func purgeResidentPixels() {
+        lock.lock()
+        reductions.removeAll(keepingCapacity: false)
+        uncorrectedImage = nil
+        if reloadWorking != nil {
+            scene.removeAll(keepingCapacity: false)
+        }
+        lock.unlock()
+    }
+
+    private func ensureWorkingScene() -> [Float] {
+        lock.lock()
+        if !scene.isEmpty || frames != nil {
+            let current = scene
+            lock.unlock()
+            return current
+        }
+        let reload = reloadWorking
+        lock.unlock()
+        guard let reload, let loaded = try? reload() else {
+            return [Float](repeating: 0, count: sceneWidth * sceneHeight * 4)
+        }
+        var rgba = loaded.rgba
+        if loaded.width != sceneWidth || loaded.height != sceneHeight {
+            rgba = AreaResample.reduce(rgba, width: loaded.width, height: loaded.height,
+                                       to: sceneWidth, sceneHeight)
+        }
+        lock.lock()
+        if scene.isEmpty { scene = rgba }
+        let current = scene
+        lock.unlock()
+        return current
+    }
 
     /// An image whose pixels are produced on demand at the size asked for, as a video's frames.
     init(width: Int, height: Int, contentHeadroom: Float,
@@ -148,32 +213,33 @@ public final class HostImage {
     /// the smallest reduction already made that covers it, where there is one.
     func scene(width targetWidth: Int, height targetHeight: Int, draft: Bool = false) -> [Float] {
         if let frames { return frames(targetWidth, targetHeight) }
-        if targetWidth == sceneWidth && targetHeight == sceneHeight { return scene }
-        // Larger than a working copy: decoded again for this ask (an export) and not kept. A pixel
-        // over is the two sizes' rounding, which the copy covers.
+        if targetWidth == sceneWidth && targetHeight == sceneHeight { return ensureWorkingScene() }
+        // Larger than a working copy: decoded again for this ask (an export or deep zoom) and not
+        // kept on the image. A pixel over is the two sizes' rounding, which the copy covers.
         if let decodeLarger, targetWidth > sceneWidth + 1 || targetHeight > sceneHeight + 1 {
             let larger = (try? decodeLarger(max(targetWidth, targetHeight)))
-                ?? (rgba: scene, width: sceneWidth, height: sceneHeight)
+                ?? (rgba: ensureWorkingScene(), width: sceneWidth, height: sceneHeight)
             if larger.width == targetWidth && larger.height == targetHeight { return larger.rgba }
             return AreaResample.reduce(larger.rgba, width: larger.width, height: larger.height,
                                        to: targetWidth, targetHeight)
         }
         lock.lock()
-        defer { lock.unlock() }
         if let index = reductions.firstIndex(where: {
             $0.width == targetWidth && $0.height == targetHeight && (draft || !$0.draft)
         }) {
             let cached = reductions.remove(at: index)
             reductions.append(cached)
+            lock.unlock()
             return cached.rgba
         }
         let covering = draft
             ? reductions.filter { $0.width >= targetWidth && $0.height >= targetHeight && !$0.draft }
                 .min { $0.width < $1.width }
             : nil
+        lock.unlock()
         let source: (rgba: [Float], width: Int, height: Int) = covering.map { ($0.rgba, $0.width, $0.height) }
             ?? (try? decodeReduced?(max(targetWidth, targetHeight)))
-            ?? (scene, sceneWidth, sceneHeight)
+            ?? (ensureWorkingScene(), sceneWidth, sceneHeight)
         // A draft takes the plain area reduction: the platform's resampler may build a filter for
         // every new ratio, and a moving edit asks for a new size at every step.
         let reduced = source.width == targetWidth && source.height == targetHeight
@@ -183,8 +249,11 @@ public final class HostImage {
                 to: targetWidth, targetHeight)
             ?? AreaResample.reduce(source.rgba, width: source.width, height: source.height,
                                    to: targetWidth, targetHeight)
+        lock.lock()
+        reductions.removeAll { $0.width == targetWidth && $0.height == targetHeight }
         reductions.append((targetWidth, targetHeight, reduced, covering != nil))
-        if reductions.count > 4 { reductions.removeFirst() }
+        if reductions.count > 2 { reductions.removeFirst() }
+        lock.unlock()
         return reduced
     }
 }
@@ -304,7 +373,37 @@ public final class HostEngine {
         try? vogel.ensureReady()
         return vogel.solveNegativeBalance(stock: stock, calibration: calibration)
     }
+
+    func unmixVogelNegativePoint(stock: FilmStock,
+                                 calibration: ApproximateNegativeScan,
+                                 rawNetDensity: SIMD3<Float>,
+                                 engineOverride: HostRenderEngine? = nil) -> SIMD3<Float>? {
+        let target = engineOverride ?? renderEngine
+        guard target == .vogel,
+              let vogel = vogelDeveloper as? VogelMetalDeveloper else { return nil }
+        try? vogel.ensureReady()
+        return vogel.unmixNegativePoint(stock: stock, calibration: calibration,
+                                        rawNetDensity: rawNetDensity)
+    }
+
+    func lastVogelScanPrintTone(engineOverride: HostRenderEngine? = nil)
+        -> VogelMetalDeveloper.VogelPrintToneTelemetry?
+    {
+        let target = engineOverride ?? renderEngine
+        guard target == .vogel,
+              let vogel = vogelDeveloper as? VogelMetalDeveloper else { return nil }
+        return vogel.latestScanPrintTone
+    }
     #endif
+
+    /// Releases idle GPU surfaces and scratch buffers when photographs are closed.
+    func trimMemory() {
+        #if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
+        if let vogel = vogelDeveloper as? VogelMetalDeveloper {
+            vogel.trimMemory()
+        }
+        #endif
+    }
 
     /// Switches the active rendering engine at runtime. Selecting `"vogel"` verifies the Vogel GPU
     /// engine is ready and throws an explicit `Failure` on any error — never silently falling back.
@@ -691,16 +790,13 @@ public final class HostEngine {
            paper != .cineonLog,
            (paper == .screen || Enlarger.illuminates(stock: stock, paper: paper)
             || PrinterLights.applies(stock: stock, paper: paper)) {
-            if baseOptions.printToneMode == .off {
+            if edit.edit.negative?.hasDensityWindow == true {
+                baseOptions.printToneMode = .fixed
+            } else if baseOptions.printToneMode == .off {
                 baseOptions.printToneMode = .global
             }
             if baseOptions.deliveryIntent == .legacy {
                 baseOptions.deliveryIntent = .sdrBounded
-            }
-            if paper == .screen, let neg = edit.edit.negative {
-                let strengths = neg.digitalRefAutoCrossoverStrengths(for: stock)
-                baseOptions.autoCrossoverSlopeStrength = strengths.slope
-                baseOptions.autoCrossoverCastStrength = strengths.cast
             }
         }
         let options = reading.printing(baseOptions, stock: stock)

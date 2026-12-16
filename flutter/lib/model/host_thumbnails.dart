@@ -16,7 +16,7 @@ class HostThumbnails {
   final EngineConnection? Function() _engine;
 
   /// Pictures kept for tiles that scrolled away, the least recently shown dropped first.
-  static const retained = 600;
+  static const retained = 160;
   final _cache = <String, ui.Image>{};
   final Set<String> _none = {};
   final List<_Job> _queue = [];
@@ -67,8 +67,9 @@ class HostThumbnails {
 
   /// Forgets a file's pictures (renamed or trashed).
   void forget(String path) {
-    _cache.removeWhere((key, _) => key.startsWith('$path|'));
-    _none.removeWhere((key) => key.startsWith('$path|'));
+    final prefix = '$path|';
+    _cache.removeWhere((key, _) => key.startsWith(prefix));
+    _none.removeWhere((key) => key.startsWith(prefix));
   }
 
   void _pump() {

@@ -4,6 +4,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../../model/editor.dart';
+import '../../model/negative_document.dart' show isNegative;
 import '../../model/panel_layout.dart';
 import '../kit/kit.dart';
 import '../theme/theme.dart';
@@ -19,7 +20,9 @@ class FilmSidebarToggle extends StatelessWidget {
       ? const SizedBox.shrink()
       : QuietButton(
         icon: 'sidebar',
-        tooltip: editor.filmOpen ? 'Collapse films' : 'Expand films',
+        tooltip: isNegative(editor.edit)
+            ? (editor.filmOpen ? 'Collapse folders' : 'Expand folders')
+            : (editor.filmOpen ? 'Collapse films' : 'Expand films'),
         selected: editor.filmOpen,
         onPressed: () {
           editor.endEdit();

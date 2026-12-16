@@ -333,6 +333,24 @@ async function negativeSampleNeutral({ render: request, point }) {
   return { json: await backend.negativeScans.sampleNeutral(await sampled(request), point) };
 }
 
+async function negativeSampleDensity({ render: request, point }) {
+  const result = await sampled(request);
+  const rgb = await backend.negativeScans.sampleNeutral(result, point);
+  const border =
+    result.negativeMeasure?.border ?? request.edit?.negative?.border ?? [1, 1, 1];
+  const flare = result.negativeMeasure?.flare ?? [0, 0, 0];
+  const d = [0, 1, 2].map((c) => {
+    const net = rgb[c] - (flare[c] ?? 0);
+    const clear = border[c] - (flare[c] ?? 0);
+    if (!(Number.isFinite(net) && Number.isFinite(clear) && net > 1e-6 && clear > 1e-6)) {
+      throw new Error("Pick a shadow or highlight inside the picture, where the scan shows the film.");
+    }
+    return Math.max(0, -Math.log10(net / clear));
+  });
+  const density = Math.min(Math.max(0.25 * d[0] + 0.65 * d[1] + 0.1 * d[2], 0), 3.5);
+  return { json: { density, rgb } };
+}
+
 async function printFrame(request) {
   const plan = new TextDecoder().decode(
     await loadFilmProfile({
@@ -480,6 +498,7 @@ const methods = {
   toneCurve,
   negativeSampleFilmBase,
   negativeSampleNeutral,
+  negativeSampleDensity,
   printFrame,
   stages,
   lensCatalogue,

@@ -22,6 +22,7 @@ import 'export.dart';
 import 'film_packs.dart';
 import 'film_suggestion.dart';
 import 'film_types.dart';
+import 'frame_boundary_debug.dart';
 import 'gallery.dart';
 import 'histogram.dart';
 import 'kept_edits.dart';
@@ -68,7 +69,8 @@ enum Panel {
   roll('roll', 'Roll', 'negative'),
   crop('crop', 'Crop', 'crop'),
   selective('selective', 'Selective', 'selective'),
-  pipeline('pipeline', 'Pipeline', 'pipeline');
+  pipeline('pipeline', 'Pipeline', 'pipeline'),
+  frameDebug('frameDebug', 'Frame Debug', 'crop');
 
   const Panel(this.id, this.title, this.icon);
   final String id, title, icon;
@@ -77,7 +79,7 @@ enum Panel {
   static const tabs = [film, light, develop, print];
 
   /// The canvas tools: they take the inspector over and change what the viewer shows.
-  bool get isTool => this == crop || this == selective || this == pipeline;
+  bool get isTool => this == crop || this == selective || this == pipeline || this == frameDebug;
 }
 
 class EditorModel extends ChangeNotifier implements RenderHost {
@@ -85,7 +87,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
       : settings = settings ?? AppSettings.memory() {
     // The features attach now: they add to the render options before anything develops, and
     // listen to edits before the first one.
-    [crop, selective, pipeline, negatives, printFrame, printTiming, keptEdits, auto, library, video, gallery,
+    [crop, selective, pipeline, frameDebug, negatives, printFrame, printTiming, keptEdits, auto, library, video, gallery,
       roundTrips];
   }
 
@@ -292,6 +294,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
 
   late final selective = SelectiveTool(this)..addListener(notifyListeners);
   late final pipeline = PipelineTool(this)..addListener(notifyListeners);
+  late final frameDebug = FrameBoundaryDebugTool(this)..addListener(notifyListeners);
 
 
   // ── Features ──────────────────────────────────────────────────────────────────────────────
@@ -533,6 +536,11 @@ class EditorModel extends ChangeNotifier implements RenderHost {
 
   void _activate(int index) {
     activeIndex = index;
+    // Free background film/preset/format thumbnail textures on inactive open documents so
+    // browsing multi-frame rolls keeps Flutter GPU texture memory low.
+    for (var i = 0; i < documents.length; i++) {
+      if (i != index) documents[i].clearThumbnails();
+    }
     view
       ..zoom = null
       ..pan = ui.Offset.zero;
@@ -550,6 +558,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
 
   Future<void> closeDocument(int index) async {
     final doc = documents.removeAt(index);
+    doc.disposeImages();
     if (index < activeIndex || activeIndex >= documents.length) activeIndex--;
     if (activeIndex < 0 && documents.isNotEmpty) activeIndex = 0;
     comparing = false;
@@ -568,7 +577,22 @@ class EditorModel extends ChangeNotifier implements RenderHost {
 
   bool get canUndo => active?.history.past.isNotEmpty ?? false;
   bool get canRedo => active?.history.future.isNotEmpty ?? false;
-  bool get edited => active != null && !sameEdit(edit, resetOf(active!));
+  PhotoDocument? _editedCacheDoc;
+  Json? _editedCachePresent;
+  bool _editedCacheValue = false;
+  bool get edited {
+    final doc = active;
+    if (doc == null) return false;
+    final present = doc.edit;
+    if (identical(_editedCacheDoc, doc) && identical(_editedCachePresent, present)) {
+      return _editedCacheValue;
+    }
+    final value = !sameEdit(present, resetOf(doc));
+    _editedCacheDoc = doc;
+    _editedCachePresent = present;
+    _editedCacheValue = value;
+    return value;
+  }
 
   /// What Reset All Edits leaves of `doc`: a new photograph's edit on its film, and a scanned
   /// negative still read as one, on its roll's Scan Setup and measurement (`resetPhotoEdit`).

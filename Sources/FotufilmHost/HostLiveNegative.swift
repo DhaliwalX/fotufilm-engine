@@ -74,6 +74,7 @@ final class HostLiveNegative {
     private var ctx: ff_context_t?
     private var session: ff_session_live_scan_t?
     private var nameToStockID: [String: String] = [:]
+    private var unmixGridCache: [VogelMetalDeveloper.UnmixGridKey: [SIMD3<Float>]] = [:]
 
     // Reusable host decode buffer (sized lazily on resolution change; zero steady-state allocs).
     private var decodeRGBA8: [UInt8] = []
@@ -466,7 +467,7 @@ final class HostLiveNegative {
         let balance = negative.balance(
             stock: stock, border: borderVec,
             denseEnd: measure.denseEnd, average: measure.average, midtone: measure.midtone,
-            source: captureSource, flare: flareVec)
+            source: captureSource, flare: flareVec, grid: measure.grid)
         let reading = try NegativeScanPrint.Reading(
             stock: stock, border: borderVec, balance: balance,
             flare: flareVec, holder: holderLimit,
@@ -477,22 +478,19 @@ final class HostLiveNegative {
 
         var baseOptions = try service.engine.options(webEdit, stock: stock, contentHeadroom: 1)
         let paper = baseOptions.paper(for: stock)
-        // Mirror HostEngine.printNegative Vogel defaults for Stage 1 + Stage 2 + auto crossover.
+        // Mirror HostEngine.printNegative Vogel defaults for Stage 1 + Stage 2 delivery.
         if negative.readsModel,
            !stock.isReversal, !stock.isReflectionPrint,
            paper != .cineonLog,
            (paper == .screen || Enlarger.illuminates(stock: stock, paper: paper)
             || PrinterLights.applies(stock: stock, paper: paper)) {
-            if baseOptions.printToneMode == .off {
+            if negative.hasDensityWindow {
+                baseOptions.printToneMode = .fixed
+            } else if baseOptions.printToneMode == .off {
                 baseOptions.printToneMode = .global
             }
             if baseOptions.deliveryIntent == .legacy {
                 baseOptions.deliveryIntent = .sdrBounded
-            }
-            if paper == .screen {
-                let strengths = negative.digitalRefAutoCrossoverStrengths(for: stock)
-                baseOptions.autoCrossoverSlopeStrength = strengths.slope
-                baseOptions.autoCrossoverCastStrength = strengths.cast
             }
         }
         let options = reading.printing(baseOptions, stock: stock)
@@ -556,13 +554,23 @@ final class HostLiveNegative {
             separation = min(max(VogelMetalDeveloper.finite(su.separation, fallback: 1.0), 0.0), 1.0)
             unmixDensityScale = (su.scale.isFinite && su.scale > 0) ? su.scale : 1.0
 
-            if let neutral = su.neutral,
-               let solved = solveNegativeBalanceLocked(
-                    ctx: ctx, stock: stock, stockID: stockID, calibration: calibration,
-                    su: su, flatResp: flat, separation: separation,
-                    unmixDensityScale: unmixDensityScale, dyePeaks: dyePeaks,
-                    baseGains: gains, neutral: neutral) {
-                gains = solved.gains
+            let ownW = su.ownWeights ?? calibration.weights
+            if ownW.count == 3 {
+                let invScale = unmixDensityScale > 1e-6 ? (1.0 / unmixDensityScale) : 1.0
+                customUnmix9 = [
+                    ownW[0].x * dyePeaks.0 * invScale, ownW[0].y * dyePeaks.0 * invScale, ownW[0].z * dyePeaks.0 * invScale,
+                    ownW[1].x * dyePeaks.1 * invScale, ownW[1].y * dyePeaks.1 * invScale, ownW[1].z * dyePeaks.1 * invScale,
+                    ownW[2].x * dyePeaks.2 * invScale, ownW[2].y * dyePeaks.2 * invScale, ownW[2].z * dyePeaks.2 * invScale,
+                ]
+            }
+
+            if let solved = VogelMetalDeveloper.solveNegativeBalanceCore(
+                ctx: ctx, stock: stock, stockID: stockID, calibration: calibration,
+                su: su, flatResp: flat, respHash: VogelMetalDeveloper.hashFloatArray(flat),
+                gridHash: VogelMetalDeveloper.hashGrid(su.grid),
+                separation: separation, unmixDensityScale: unmixDensityScale,
+                dyePeaks: dyePeaks, baseGains: gains, gridCache: &unmixGridCache) {
+                gains = (solved.solution.gains.x, solved.solution.gains.y, solved.solution.gains.z)
                 balance3x65 = solved.table
             } else if calibration.balance.count == 3 && calibration.balance.allSatisfy({ $0.count == 65 }) {
                 balance3x65.reserveCapacity(195)
@@ -805,8 +813,6 @@ final class HostLiveNegative {
                 options: options, width: width, height: height)
             gdesc.meter_rect_px = scanMeterPx
             gdesc.meter_rect_explicit = scanMeterExplicit
-            gdesc.auto_crossover_slope_strength = min(max(VogelMetalDeveloper.finite(options.autoCrossoverSlopeStrength), 0.0), 1.0)
-            gdesc.auto_crossover_cast_strength = min(max(VogelMetalDeveloper.finite(options.autoCrossoverCastStrength), 0.0), 1.0)
         } else {
             gdesc.print_tone_bpc_mode = options.printToneBPCMode.rawValue
         }
@@ -860,13 +866,16 @@ final class HostLiveNegative {
                     }
                     return invoke(rPtr, uPtr, nil)
                 }
-                if let resp = cal.customResp243 {
-                    return resp.withUnsafeBufferPointer { withBal($0.baseAddress, nil) }
-                } else if let unmix = cal.customUnmix9 {
-                    return unmix.withUnsafeBufferPointer { withBal(nil, $0.baseAddress) }
-                } else {
-                    return withBal(nil, nil)
+                let withUnmix: (UnsafePointer<Float>?) -> ff_status_t = { rPtr in
+                    if let unmix = cal.customUnmix9 {
+                        return unmix.withUnsafeBufferPointer { withBal(rPtr, $0.baseAddress) }
+                    }
+                    return withBal(rPtr, nil)
                 }
+                if let resp = cal.customResp243 {
+                    return resp.withUnsafeBufferPointer { withUnmix($0.baseAddress) }
+                }
+                return withUnmix(nil)
             }
         }
         guard status == FF_OK else {
@@ -1077,58 +1086,6 @@ final class HostLiveNegative {
         }
         ctx = createdCtx
         session = liveSess
-    }
-
-    private func solveNegativeBalanceLocked(
-        ctx: ff_context_t,
-        stock: FilmStock,
-        stockID: String,
-        calibration: ApproximateNegativeScan,
-        su: ApproximateNegativeScan.SpectralUnmix,
-        flatResp: [Float],
-        separation: Float,
-        unmixDensityScale: Float,
-        dyePeaks: (Float, Float, Float),
-        baseGains: (Float, Float, Float),
-        neutral: SIMD3<Float>
-    ) -> (gains: (Float, Float, Float), table: [Float])? {
-        func unmixPoint(_ raw: SIMD3<Float>) -> SIMD3<Float>? {
-            var rawArr: [Float] = [raw.x, raw.y, raw.z]
-            var analArr: [Float] = [0, 0, 0]
-            let st: ff_status_t = stockID.withCString { sPtr in
-                flatResp.withUnsafeBufferPointer { rPtr in
-                    ff_scanner_unmix_point(ctx, sPtr, rPtr.baseAddress, &rawArr, &analArr)
-                }
-            }
-            guard st == FF_OK else { return nil }
-            let nlRead = SIMD3<Float>(
-                analArr[0] * unmixDensityScale / dyePeaks.0,
-                analArr[1] * unmixDensityScale / dyePeaks.1,
-                analArr[2] * unmixDensityScale / dyePeaks.2
-            )
-            let linRead = NegativeScanCrosstalk.apply(calibration.weights, raw)
-            return linRead + separation * (nlRead - linRead)
-        }
-        guard let effRead = unmixPoint(neutral) else { return nil }
-        var gainsVec = SIMD3<Float>(baseGains.0, baseGains.1, baseGains.2)
-        if let shadow = su.shadowNeutral, let unmixedSh = unmixPoint(shadow) {
-            let solve = ApproximateNegativeScan.crossoverSolve(stock: stock, first: effRead, second: unmixedSh)
-            let solvedBase = solve.locked ? solve.gains : SIMD3<Float>.one
-            let gRange = ApproximateNegativeScan.gainRange
-            gainsVec = SIMD3<Float>(
-                min(max(solvedBase.x * su.manualSlopes.x, gRange.lowerBound), gRange.upperBound),
-                1,
-                min(max(solvedBase.z * su.manualSlopes.y, gRange.lowerBound), gRange.upperBound)
-            )
-        }
-        let expShift = ApproximateNegativeScan.exposure(stock: stock, read: effRead * gainsVec) * su.balanceStrength
-        let effectiveBalance = ApproximateNegativeScan.balanceTable(stock: stock, gains: gainsVec, exposure: expShift)
-        var table: [Float] = []
-        if effectiveBalance.count == 3 && effectiveBalance.allSatisfy({ $0.count == 65 }) {
-            table.reserveCapacity(195)
-            for row in effectiveBalance { table.append(contentsOf: row) }
-        }
-        return ((gainsVec.x, gainsVec.y, gainsVec.z), table)
     }
 
     private func resolveStockIDLocked(for stock: FilmStock, ctx: ff_context_t) throws -> String {

@@ -107,8 +107,9 @@ final class HostNegativeLightFrames {
 /// develop of it prints the framed scan through the edit's own print (`HostEngine.printNegative`).
 extension HostService {
     static let negativeScanMethods: Set<String> = [
-        "negativeSampleFilmBase", "negativeSampleNeutral", "negativeLightFrames",
-        "negativeAddLightFrame", "negativeRemoveLightFrame",
+        "negativeSampleFilmBase", "negativeSampleNeutral", "negativeSampleDensity",
+        "negativeLightFrames", "negativeAddLightFrame", "negativeRemoveLightFrame",
+        "negativeFrameBoundary",
     ]
 
     func negativeScan(_ method: String, parameters: [String: Any],
@@ -122,6 +123,8 @@ extension HostService {
             case "negativeSampleNeutral":
                 return try answer(value: sampleScan(parameters, pointing: Self.pointAtNeutral,
                                                     unreadable: Self.pointAtNeutral))
+            case "negativeSampleDensity":
+                return try answer(sampleScanDensity(parameters))
             case "negativeLightFrames":
                 return try answer(value: negativeScans.lights.all().map { ["id": $0.id, "name": $0.name] })
             case "negativeAddLightFrame":
@@ -129,6 +132,8 @@ extension HostService {
                     try negativeScans.lights.add(measureLight(url))
                 }
                 return try answer(["id": frame.id, "name": frame.name])
+            case "negativeFrameBoundary":
+                return try answer(negativeFrameBoundary(parameters))
             default:
                 if let id = parameters["id"] as? String { negativeScans.lights.remove(id) }
                 return try answer([:])
@@ -316,9 +321,22 @@ extension HostService {
         // instead, whatever the frame is cropped to.
         let image = prepared.image
         var framing = prepared.request.edit.snapped(width: image.width, height: image.height)
-        if let area = negative?.pictureArea {
+        // When the scan is still uncropped and has no manual picture area, isolate the detected
+        // exposed picture gate for frame measurement and print metering so holders, bare-backlight
+        // bars and rebates never bias exposure or colour balance.
+        let autoArea: [[Double]]?
+        if negative?.pictureArea == nil,
+           framing.isIdentity,
+           let boundary = try? scan.frameBoundary(light: light),
+           !boundary.alreadyCropped,
+           boundary.hasDarkHolder || boundary.hasBrightSurround || boundary.lampTrim.any {
+            autoArea = boundary.pictureQuad.normalizedPoints
+        } else {
+            autoArea = nil
+        }
+        if let area = negative?.pictureArea ?? autoArea {
             framing.crop = area
-            // Project the picked picture area into normalized [x, y, w, h] coordinates of the
+            // Project the active picture area into normalized [x, y, w, h] coordinates of the
             // active output crop so Vogel PrintMeterGrid excludes borders automatically.
             let cropPts = prepared.geometry.crop
             if cropPts.count == 4, area.count == 4 {
@@ -347,9 +365,11 @@ extension HostService {
         let key = "\(framing)|\(border)|\(light ?? "")"
         let wholeIdentity = framing.isIdentity
         let preview = {
-            let sizes = framing.sizes(width: image.width, height: image.height, maxEdge: nil)
-            return HostNegativeScan.preview(try self.makeScene(image, geometry: framing, sizes: sizes),
-                                            width: sizes.output.0, height: sizes.output.1)
+            let sizes = framing.sizes(width: image.width, height: image.height,
+                                      maxEdge: HostNegativeScan.previewEdge)
+            return HostNegativeScan.preview(
+                try self.makeScene(image, geometry: framing, sizes: sizes, draft: true),
+                width: sizes.output.0, height: sizes.output.1)
         }
         if let stock {
             prepared.edit.negativeReading = try scan.reading(
@@ -380,50 +400,246 @@ extension HostService {
                 ?? NSNull(),
         ]
         if rawBorder.count == 3 {
-            let anchorVec = SIMD3<Float>(rawBorder[0], rawBorder[1], rawBorder[2])
-            let diag: ApproximateNegativeScan.Diagnostics
-            if let stock {
-                var oGains: SIMD3<Float>? = nil
-                var oExp: SIMD3<Float>? = nil
-                var oCross: ApproximateNegativeScan.CrossoverSolve? = nil
-                var oNeutral: SIMD3<Float>? = nil
-                var oShadow: SIMD3<Float>? = nil
-                #if FOTUFILM_VOGEL_ENABLED
-                if let cal = prepared.edit.negativeReading?.calibration,
-                   let vogelSol = engine.solveVogelNegativeBalance(stock: stock, calibration: cal) {
-                    oGains = vogelSol.gains
-                    oExp = vogelSol.exposure
-                    oCross = vogelSol.crossover
-                    oNeutral = vogelSol.neutral
-                    oShadow = vogelSol.shadow
+            let stockKey = stock?.name ?? "__plain__"
+            let diagBaseKey = "\(key)|\(stockKey)|\(rawBorder)|\(reading.baseReadingKey)|\(engine.renderEngine.rawValue)"
+            let diagFullKey = "\(key)|\(stockKey)|\(rawBorder)|\(reading.readingKey)|\(engine.renderEngine.rawValue)"
+            if let cached = scan.cachedDiagnostics(fullKey: diagFullKey, baseKey: diagBaseKey) {
+                if cached.exact {
+                    negMeasure["diagnostics"] = cached.json
+                } else {
+                    // Only Dmin/Dmax/Gamma/Curves changed: upstream balance, residuals, and density
+                    // histogram are invariant, so fast-patch active window fields in <0.01 ms.
+                    var patched = cached.json
+                    let win = prepared.edit.negativeReading?.calibration.densityWindow
+                    if let win {
+                        patched["activeDMin"] = Double(win.dMin)
+                        patched["activeDMax"] = Double(win.dMax)
+                        patched["activeDGamma"] = Double(win.gamma)
+                    } else if stock == nil {
+                        let measuredDMax = (patched["measuredDMax"] as? Double).map(Float.init)
+                        if let plainWin = ApproximateNegativeScan.DensityWindow.resolve(
+                            dMin: reading.dMin, dMax: reading.dMax, gamma: reading.dGamma,
+                            curves: reading.resolvedDensityCurves, measuredDMax: measuredDMax,
+                            fallbackWhite: PlainNegativeScan.defaultReference) {
+                            patched["activeDMin"] = Double(plainWin.dMin)
+                            patched["activeDMax"] = Double(plainWin.dMax)
+                            patched["activeDGamma"] = Double(plainWin.gamma)
+                        } else {
+                            patched.removeValue(forKey: "activeDMin")
+                            patched.removeValue(forKey: "activeDMax")
+                            patched.removeValue(forKey: "activeDGamma")
+                        }
+                    } else {
+                        patched.removeValue(forKey: "activeDMin")
+                        patched.removeValue(forKey: "activeDMax")
+                        patched.removeValue(forKey: "activeDGamma")
+                    }
+                    negMeasure["diagnostics"] = patched
                 }
-                #endif
-                diag = reading.diagnostics(
-                    stock: stock, border: read, anchorRGB: anchorVec,
-                    denseEnd: measure.denseEnd, average: measure.average,
-                    midtone: measure.midtone, source: scan.source,
-                    flare: flare, frameLight: frameLight, holderDetected: holderLimit != nil,
-                    overrideGains: oGains, overrideExposure: oExp, overrideCrossover: oCross,
-                    overrideNeutral: oNeutral, overrideShadow: oShadow)
             } else {
-                diag = reading.plainDiagnostics(
-                    border: read, anchorRGB: anchorVec,
-                    denseEnd: measure.denseEnd, average: measure.average,
-                    midtone: measure.midtone, source: scan.source,
-                    flare: flare, frameLight: frameLight, holderDetected: holderLimit != nil)
-            }
-            if let data = try? JSONEncoder().encode(diag),
-               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                negMeasure["diagnostics"] = json
+                let anchorVec = SIMD3<Float>(rawBorder[0], rawBorder[1], rawBorder[2])
+                let diag: ApproximateNegativeScan.Diagnostics
+                if let stock {
+                    var oGains: SIMD3<Float>? = nil
+                    var oExp: SIMD3<Float>? = nil
+                    var oCross: ApproximateNegativeScan.CrossoverSolve? = nil
+                    var oNeutral: SIMD3<Float>? = nil
+                    var oShadow: SIMD3<Float>? = nil
+                    #if FOTUFILM_VOGEL_ENABLED
+                    if let cal = prepared.edit.negativeReading?.calibration,
+                       let vogelSol = engine.solveVogelNegativeBalance(stock: stock, calibration: cal) {
+                        oGains = vogelSol.gains
+                        oExp = vogelSol.exposure
+                        oCross = vogelSol.crossover
+                        oNeutral = vogelSol.neutral
+                        oShadow = vogelSol.shadow
+                    }
+                    #endif
+                    diag = reading.diagnostics(
+                        stock: stock, border: read, anchorRGB: anchorVec,
+                        denseEnd: measure.denseEnd, average: measure.average,
+                        midtone: measure.midtone, source: scan.source,
+                        flare: flare, frameLight: frameLight, holderDetected: holderLimit != nil,
+                        grid: measure.grid,
+                        overrideGains: oGains, overrideExposure: oExp, overrideCrossover: oCross,
+                        overrideNeutral: oNeutral, overrideShadow: oShadow)
+                } else {
+                    diag = reading.plainDiagnostics(
+                        border: read, anchorRGB: anchorVec,
+                        denseEnd: measure.denseEnd, average: measure.average,
+                        midtone: measure.midtone, source: scan.source,
+                        flare: flare, frameLight: frameLight, holderDetected: holderLimit != nil,
+                        grid: measure.grid)
+                }
+                if let data = try? JSONEncoder().encode(diag),
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    scan.rememberDiagnostics(fullKey: diagFullKey, baseKey: diagBaseKey, json: json)
+                    negMeasure["diagnostics"] = json
+                }
             }
         }
         prepared.negativeMeasure = negMeasure
+    }
+
+    /// Frame boundary and clear-film-base diagnostic snapshot for a scanned negative document
+    /// (`negativeFrameBoundary` {handle, lightFrame?}). Used by the debug-only Frame Debug UI
+    /// panel and developer inspection tools.
+    private func negativeFrameBoundary(_ parameters: [String: Any]) throws -> [String: Any] {
+        guard let scan = negativeScans.scan(parameters["handle"]) else {
+            throw HostEngine.Failure(description: "The document is not a scanned negative.")
+        }
+        let light = parameters["lightFrame"] as? String
+        let preview = try scan.wholePreview(light: light)
+        guard let boundary = try scan.frameBoundary(light: light) else {
+            throw HostEngine.Failure(description: "The scan is too small for frame boundary detection.")
+        }
+        let legacyBase = ApproximateNegativeScan.legacyEstimatedFilmBase(preview: preview)
+        let legacyArea: [Double]? = {
+            #if canImport(FotufilmImaging)
+            guard let lb = legacyBase,
+                  let rect = NegativeFrameDetection.imageArea(of: preview, border: lb) else {
+                return nil
+            }
+            return [Double(rect.minX), Double(rect.minY), Double(rect.maxX), Double(rect.maxY)]
+            #else
+            return nil
+            #endif
+        }()
+        func rgb(_ v: SIMD3<Float>?) -> Any {
+            guard let v else { return NSNull() }
+            return [Double(v.x), Double(v.y), Double(v.z)]
+        }
+        func sides(_ s: NegativeFrameBoundary.SideCounts) -> [String: Int] {
+            ["left": s.left, "right": s.right, "top": s.top, "bottom": s.bottom]
+        }
+        let pb = boundary.pictureBounds
+        return [
+            "width": boundary.workingWidth,
+            "height": boundary.workingHeight,
+            "angleDegrees": Double(boundary.angleDegrees),
+            "hasDarkHolder": boundary.hasDarkHolder,
+            "hasBrightSurround": boundary.hasBrightSurround,
+            "isOrangeFilm": boundary.isOrangeFilm,
+            "coreRBMedian": Double(boundary.coreRBMedian),
+            "alreadyCropped": boundary.alreadyCropped,
+            "windowQuad": boundary.windowQuad.normalizedPoints,
+            "filmQuad": boundary.filmQuad.normalizedPoints,
+            "pictureQuad": boundary.pictureQuad.normalizedPoints,
+            "pictureBounds": [Double(pb.x0), Double(pb.y0), Double(pb.x1), Double(pb.y1)],
+            "rebateQuads": boundary.rebateQuads.map(\.normalizedPoints),
+            "legacyBounds": legacyArea ?? NSNull(),
+            "lampTrim": sides(boundary.lampTrim),
+            "rebateTrim": sides(boundary.rebateTrim),
+            "grooveTrim": sides(boundary.grooveTrim),
+            "baseSource": boundary.baseSource.rawValue,
+            "estimatedBase": rgb(boundary.estimatedBase),
+            "rebateBase": rgb(boundary.rebateBase),
+            "cleanFilmBase": rgb(boundary.cleanFilmBase),
+            "legacyBase": rgb(legacyBase),
+        ]
     }
 
     static let pointAtFilmBase = HostEngine.Failure(
         description: "Point at clear film on the negative.")
     static let pointAtNeutral = HostEngine.Failure(
         description: "Pick something grey or white in the picture, where the scan shows the film.")
+    static let pointAtDensity = HostEngine.Failure(
+        description: "Pick a shadow or highlight inside the picture, where the scan shows the film.")
+
+    /// Samples the scan at `point` and returns its pre-window unmixed luminance net optical
+    /// density (`density`, in `D` above clear film base) plus the raw linear Rec. 2020 `rgb`
+    /// patch, matching `ApproximateNegativeScan.DensityWindow` and live histogram units.
+    private func sampleScanDensity(_ parameters: [String: Any]) throws -> [String: Any] {
+        let sampled = try sampleScan(parameters, pointing: Self.pointAtDensity,
+                                     unreadable: Self.pointAtDensity)
+        guard var render = parameters["render"] as? [String: Any] else {
+            throw Self.pointAtDensity
+        }
+        render["viewport"] = nil
+        render["original"] = false
+        // Always prepare without any active Dmin/Dmax window so sampled densities are invariant
+        // to the current window on both Vogel and Halide (0.0000 D re-sample drift).
+        if var edit = render["edit"] as? [String: Any],
+           var neg = edit["negative"] as? [String: Any] {
+            neg.removeValue(forKey: "dMin")
+            neg.removeValue(forKey: "dMax")
+            neg.removeValue(forKey: "dGamma")
+            neg.removeValue(forKey: "dCurve")
+            neg.removeValue(forKey: "dRedCurve")
+            neg.removeValue(forKey: "dGreenCurve")
+            neg.removeValue(forKey: "dBlueCurve")
+            edit["negative"] = neg
+            render["edit"] = edit
+        }
+        let prepared = try prepare(JSONSerialization.data(withJSONObject: render), readsNegative: true)
+        let borderArr = prepared.edit.negativeReading?.calibration.border
+            ?? (prepared.negativeMeasure?["border"] as? [Double])?.map(Float.init)
+        let flareArr = prepared.edit.negativeReading?.calibration.flare
+            ?? (prepared.negativeMeasure?["flare"] as? [Double])?.map(Float.init)
+            ?? [0, 0, 0]
+        guard let borderArr, borderArr.count == 3, flareArr.count == 3 else {
+            throw Self.pointAtDensity
+        }
+        var dRawNet = SIMD3<Float>.zero
+        for c in 0..<3 {
+            let net = Float(sampled[c]) - flareArr[c]
+            let clear = borderArr[c] - flareArr[c]
+            guard net.isFinite, clear.isFinite, net > 1e-6, clear > 1e-6 else {
+                throw Self.pointAtDensity
+            }
+            dRawNet[c] = -log10(net / clear)
+        }
+
+        let density: Float
+        if let stockID = prepared.edit.edit.stock,
+           let stock = engine.stock(stockID),
+           let cal = prepared.edit.negativeReading?.calibration {
+            if stock.isMonochrome {
+                density = max(0, dRawNet.y)
+            } else {
+                var balanced: SIMD3<Float>? = nil
+                #if FOTUFILM_VOGEL_ENABLED
+                balanced = engine.unmixVogelNegativePoint(
+                    stock: stock, calibration: cal, rawNetDensity: dRawNet)
+                #endif
+                if balanced == nil {
+                    // Halide / CPU fallback: unmix + apply colour balance without densityWindow.
+                    let ownRead = NegativeScanCrosstalk.apply(cal.weights, dRawNet)
+                    let gains = SIMD3<Float>(
+                        cal.gains.count > 0 ? cal.gains[0] : 1,
+                        cal.gains.count > 1 ? cal.gains[1] : 1,
+                        cal.gains.count > 2 ? cal.gains[2] : 1)
+                    if cal.densityWindow == nil {
+                        balanced = SIMD3<Float>(
+                            max(0, gains.x * ownRead.x + cal.balance(record: 0, read: ownRead.x)),
+                            max(0, gains.y * ownRead.y + cal.balance(record: 1, read: ownRead.y)),
+                            max(0, gains.z * ownRead.z + cal.balance(record: 2, read: ownRead.z))
+                        )
+                    } else {
+                        balanced = SIMD3<Float>(
+                            max(0, gains.x * ownRead.x),
+                            max(0, gains.y * ownRead.y),
+                            max(0, gains.z * ownRead.z)
+                        )
+                    }
+                }
+                density = ApproximateNegativeScan.luminanceNetDensity(balanced!, stock: stock)
+            }
+        } else {
+            let neg = prepared.edit.edit.negative ?? .init()
+            let weights = neg.readsModel
+                ? PlainNegativeScan.weights(setup: neg.setup(), separation: neg.separation)
+                : NegativeScanCrosstalk.plainWeights(correction: neg.correction, neutral: nil)
+            let u = NegativeScanCrosstalk.apply(weights, dRawNet)
+            density = max(0, 0.25 * max(0, u.x) + 0.65 * max(0, u.y) + 0.10 * max(0, u.z))
+        }
+        let clamped = min(max(density.isFinite ? density : 0, 0),
+                          ApproximateNegativeScan.DensityWindow.dMaxRange.upperBound)
+        return [
+            "density": Double(clamped),
+            "rgb": sampled,
+        ]
+    }
 
     /// The scan sampled where the page points on the framed scan, as linear Rec. 2020 scan RGB:
     /// the median over a patch a fortieth of the picture's long edge across. Clear film to read

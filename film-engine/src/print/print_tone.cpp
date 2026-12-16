@@ -344,8 +344,49 @@ PrintToneState PrintToneSolver::solveFromMetrics(const PrintToneSceneMetrics& m,
     st.bpc                = cal.buildViewingBpc(ctrl.bpc_mode, surface_reflectance, is_reflection_paper);
     st.medium_white_oklab = cal.white_oklab_ab;
 
-    if (ctrl.mode == PrintToneMode::Off || !m.valid) {
+    if (ctrl.mode == PrintToneMode::Off || (ctrl.mode != PrintToneMode::Fixed && !m.valid)) {
         st.valid = true;
+        return st;
+    }
+
+    if (ctrl.mode == PrintToneMode::Fixed) {
+        const float userTrimStops = clampf(ctrl.user_trim_ev, -6.0f, 6.0f);
+        const float shiftK        = userTrimStops * cal.k_per_stop;
+        const float shProt        = clampf(ctrl.shoulder_protect, 0.0f, 1.0f);
+        const float hiKneeK       = cal.k_hi_knee;
+        const float hiRoomK       = std::max(cal.k_white - hiKneeK, 0.05f);
+        const float hiPower       = clampf(5.5f + shProt * (4.20f - 5.5f), 1.15f, 6.0f);
+        const float manualOpen    = clampf(manual_shadow_detail, 0.0f, 1.0f) * 0.35f;
+        const float shSpanK       = std::max(std::min(cal.k_mid - cal.k_black, 3.2f * cal.k_per_stop), 0.20f);
+        const float shFloorK      = cal.k_black - 0.25f * cal.k_per_stop;
+
+        st.tone.flags_and_pad[0]  = 1u; // kPrintToneFlagCurve
+        st.tone.flags_and_pad[1]  = 0u;
+        st.tone.flags_and_pad[2]  = 0u;
+        st.tone.flags_and_pad[3]  = 0u;
+        st.tone.anchors[0]        = shiftK;
+        st.tone.anchors[1]        = cal.sign_dir;
+        st.tone.anchors[2]        = cal.k_mid;
+        st.tone.anchors[3]        = cal.k_origin;
+        st.tone.hi_curve[0]       = hiKneeK;
+        st.tone.hi_curve[1]       = hiRoomK;
+        st.tone.hi_curve[2]       = hiPower;
+        st.tone.hi_curve[3]       = cal.k_per_stop;
+        st.tone.sh_curve[0]       = manualOpen;
+        st.tone.sh_curve[1]       = shSpanK;
+        st.tone.sh_curve[2]       = 1.0f;
+        st.tone.sh_curve[3]       = cal.k_black;
+        st.tone.sh_guard_dodge[0] = shFloorK;
+        st.tone.sh_guard_dodge[1] = clampf(manual_highlight_detail, 0.0f, 1.0f);
+        st.tone.sh_guard_dodge[2] = 0.0f;
+        st.tone.sh_guard_dodge[3] = 0.0f;
+
+        st.solved_shift_ev  = 0.0f;
+        st.sky_bias         = m.valid ? m.sky_bias : 0.0f;
+        st.scene_key_stops  = m.valid ? m.s50 : 0.0f;
+        st.scene_p01_stops  = m.valid ? m.s01 : -3.0f;
+        st.scene_p995_stops = m.valid ? m.s995 : 2.6f;
+        st.valid            = true;
         return st;
     }
 
@@ -484,8 +525,6 @@ PrintToneSceneMetrics PrintToneSolver::extractDigitalRefMetricsFromGrid(
     bool is_scan,
     bool is_mono,
     bool explicit_meter_rect,
-    float auto_crossover_slope_strength,
-    float auto_crossover_cast_strength,
     std::span<const graph::Float4> opt_global_grid,
     uint32_t opt_global_gw,
     uint32_t opt_global_gh) noexcept
@@ -540,87 +579,10 @@ PrintToneSceneMetrics PrintToneSolver::extractDigitalRefMetricsFromGrid(
     const auto globalCells = hasSeparateGlobal
         ? collectCells(opt_global_grid, opt_global_gw, opt_global_gh, false)
         : std::vector<CellE>{};
-    const auto& crossCells = (hasSeparateGlobal && !globalCells.empty()) ? globalCells : primaryCells;
-
-    // 1. Neutral-Weighted Auto-Crossover & Cast Stabilization (Scans only, color only!)
-    const float slopeStr = clampf(auto_crossover_slope_strength, 0.0f, 1.0f);
-    const float castStr  = clampf(auto_crossover_cast_strength,  0.0f, 1.0f);
-    float slopeR = 1.0f, slopeB = 1.0f, pivotG = 0.0f, shiftR = 0.0f, shiftB = 0.0f;
-
-    if (is_scan && !is_mono && (slopeStr > 1e-4f || castStr > 1e-4f) && crossCells.size() >= 16) {
-        std::vector<WeightedVal> drVals, dbVals;
-        drVals.reserve(crossCells.size());
-        dbVals.reserve(crossCells.size());
-        double totW = 0.0;
-        for (const auto& c : crossCells) {
-            drVals.push_back({c.ex - c.ey, c.w});
-            dbVals.push_back({c.ez - c.ey, c.w});
-            totW += static_cast<double>(c.w);
-        }
-        auto cmpVal = [](const WeightedVal& a, const WeightedVal& b) { return a.val < b.val; };
-        std::sort(drVals.begin(), drVals.end(), cmpVal);
-        std::sort(dbVals.begin(), dbVals.end(), cmpVal);
-        const float drMed = weightedPercentileSorted(drVals, totW, 0.50f);
-        const float dbMed = weightedPercentileSorted(dbVals, totW, 0.50f);
-
-        std::vector<double> wNeut(crossCells.size(), 0.0);
-        double wSum = 0.0, rSum = 0.0, gSum = 0.0, bSum = 0.0;
-        constexpr double kInvTwoSigma2 = 1.0 / (2.0 * 0.12 * 0.12);
-        for (size_t i = 0; i < crossCells.size(); ++i) {
-            const auto& c = crossCells[i];
-            const double dr = static_cast<double>((c.ex - drMed) - c.ey);
-            const double db = static_cast<double>((c.ez - dbMed) - c.ey);
-            const double wn = static_cast<double>(c.w) * std::exp(-(dr * dr + db * db) * kInvTwoSigma2);
-            wNeut[i] = wn;
-            wSum += wn;
-            rSum += wn * static_cast<double>(c.ex);
-            gSum += wn * static_cast<double>(c.ey);
-            bSum += wn * static_cast<double>(c.ez);
-        }
-        if (wSum > 1.0) {
-            const double rBar = rSum / wSum;
-            const double gBar = gSum / wSum;
-            const double bBar = bSum / wSum;
-            double varG = 0.0, covRG = 0.0, covBG = 0.0;
-            for (size_t i = 0; i < crossCells.size(); ++i) {
-                const double w  = wNeut[i];
-                const double dg = static_cast<double>(crossCells[i].ey) - gBar;
-                varG  += w * dg * dg;
-                covRG += w * (static_cast<double>(crossCells[i].ex) - rBar) * dg;
-                covBG += w * (static_cast<double>(crossCells[i].ez) - bBar) * dg;
-            }
-            const float stdG = static_cast<float>(std::sqrt(varG / wSum));
-            pivotG = static_cast<float>(gBar);
-            const float relW = smoothStep(1.5f, 8.0f, static_cast<float>(wSum));
-            const float rel  = smoothStep(0.08f, 0.22f, stdG) * relW;
-            const float castR = static_cast<float>(rBar - gBar);
-            const float castB = static_cast<float>(bBar - gBar);
-            if (slopeStr > 1e-4f && varG > 1e-5) {
-                const float mR = clampf(static_cast<float>(covRG / varG), 0.72f, 1.38f);
-                const float mB = clampf(static_cast<float>(covBG / varG), 0.72f, 1.38f);
-                slopeR = 1.0f / (1.0f + 0.88f * slopeStr * rel * (mR - 1.0f));
-                slopeB = 1.0f / (1.0f + 0.88f * slopeStr * rel * (mB - 1.0f));
-                // Pivot slope correction cleanly around each channel's own centroid (rBar, bBar)
-                // so slope correction never alters mean white balance when castStr == 0 (picked neutral / roll).
-                shiftR = castR * (1.0f - slopeR);
-                shiftB = castB * (1.0f - slopeB);
-            }
-            if (castStr > 1e-4f) {
-                // C1 smooth asymmetric cast pull (strongly clears cyan/cold casts, gently keeps warm sunlight!)
-                const float pullR = 0.40f + 0.25f * smoothStep(0.02f, -0.02f, castR);
-                const float pullB = 0.40f + 0.32f * smoothStep(-0.02f, 0.02f, castB);
-                shiftR += castStr * relW * (-pullR * castR + 0.010f * kStop);
-                shiftB += castStr * relW * (-pullB * castB - 0.016f * kStop);
-            }
-        }
-    }
 
     auto cellStops = [&](const CellE& c) noexcept -> float {
         if (is_mono) return c.ey * invStop;
-        const float r = pivotG + (c.ex - pivotG) * slopeR + shiftR;
-        const float g = c.ey;
-        const float b = pivotG + (c.ez - pivotG) * slopeB + shiftB;
-        return (0.25f * r + 0.65f * g + 0.10f * b) * invStop;
+        return (0.25f * c.ex + 0.65f * c.ey + 0.10f * c.ez) * invStop;
     };
 
     // 2. Sky-bias & weighted subject percentiles on primary meter region
@@ -695,11 +657,6 @@ PrintToneSceneMetrics PrintToneSolver::extractDigitalRefMetricsFromGrid(
         sBaseModel = cellStops(bc);
     }
     out.s_base            = is_scan ? std::max(sBaseModel, out.s005 - 0.50f) : sBaseModel;
-    out.crossover_slope_r = slopeR;
-    out.crossover_slope_b = slopeB;
-    out.crossover_pivot_g = pivotG;
-    out.crossover_shift_r = shiftR;
-    out.crossover_shift_b = shiftB;
     out.valid             = true;
     return out;
 }
@@ -716,8 +673,56 @@ PrintToneState PrintToneSolver::solveDigitalReferenceTone(const PrintToneSceneMe
     const float kStop = clampf(k_per_stop, 0.08f, 0.45f);
     st.digital_k_per_stop = kStop;
     st.medium_white_oklab = {0.0f, 0.0f};
-    if (ctrl.mode == PrintToneMode::Off || !m.valid) {
+    if (ctrl.mode == PrintToneMode::Off || (ctrl.mode != PrintToneMode::Fixed && !m.valid)) {
         st.valid = true;
+        return st;
+    }
+
+    if (ctrl.mode == PrintToneMode::Fixed) {
+        const float userTrimStops = clampf(ctrl.user_trim_ev, -6.0f, 6.0f);
+        const float shiftE        = userTrimStops * kStop;
+        constexpr float kPaperShStops = 3.35f;
+        constexpr float kHiWhiteStops = 4.45f;
+        const float shProt        = clampf(ctrl.shoulder_protect, 0.0f, 1.0f);
+        const float hiKneeStops   = 1.45f;
+        const float hiKneeE       = hiKneeStops * kStop;
+        const float hiRoomE       = std::max((kHiWhiteStops - hiKneeStops) * kStop, 0.08f);
+        const float hiPower       = clampf(5.5f + shProt * (4.25f - 5.5f), 1.25f, 6.0f);
+        const float manualOpen    = clampf(manual_shadow_detail, 0.0f, 1.0f) * 0.35f;
+        const float shSpanE       = kPaperShStops * kStop;
+        const float shBlackE      = -kPaperShStops * kStop;
+        const float shFloorE      = -(kPaperShStops + 0.45f) * kStop;
+
+        st.tone.flags_and_pad[0]  = 1u; // kPrintToneFlagCurve
+        st.tone.flags_and_pad[1]  = 0u;
+        st.tone.flags_and_pad[2]  = 0u;
+        st.tone.flags_and_pad[3]  = 0u;
+        st.tone.anchors[0]        = shiftE;
+        st.tone.anchors[1]        = 1.0f;
+        st.tone.anchors[2]        = 0.0f;
+        st.tone.anchors[3]        = 0.0f;
+        st.tone.hi_curve[0]       = hiKneeE;
+        st.tone.hi_curve[1]       = hiRoomE;
+        st.tone.hi_curve[2]       = hiPower;
+        st.tone.hi_curve[3]       = kStop;
+        st.tone.sh_curve[0]       = manualOpen;
+        st.tone.sh_curve[1]       = shSpanE;
+        st.tone.sh_curve[2]       = 1.0f;
+        st.tone.sh_curve[3]       = shBlackE;
+        st.tone.sh_guard_dodge[0] = shFloorE;
+        st.tone.sh_guard_dodge[1] = clampf(manual_highlight_detail, 0.0f, 1.0f);
+        st.tone.sh_guard_dodge[2] = 0.0f;
+        st.tone.sh_guard_dodge[3] = 0.0f;
+
+        (void)is_mono;
+        st.digital_k_per_stop = kStop;
+        st.is_digital_ref_lab = true;
+        st.solved_shift_ev    = 0.0f;
+        st.sky_bias           = m.valid ? m.sky_bias : 0.0f;
+        st.scene_key_stops    = m.valid ? m.s50 : 0.0f;
+        st.scene_p01_stops    = m.valid ? m.s01 : -3.0f;
+        st.scene_p995_stops   = m.valid ? m.s995 : 2.6f;
+        st.valid              = true;
         return st;
     }
 
@@ -831,11 +836,7 @@ PrintToneState PrintToneSolver::solveDigitalReferenceTone(const PrintToneSceneMe
     st.tone.sh_guard_dodge[2] = 0.0f;
     st.tone.sh_guard_dodge[3] = 0.0f;
 
-    st.crossover_slope_r  = is_mono ? 1.0f : m.crossover_slope_r;
-    st.crossover_slope_b  = is_mono ? 1.0f : m.crossover_slope_b;
-    st.crossover_pivot_g  = is_mono ? 0.0f : m.crossover_pivot_g;
-    st.crossover_shift_r  = is_mono ? 0.0f : m.crossover_shift_r;
-    st.crossover_shift_b  = is_mono ? 0.0f : m.crossover_shift_b;
+    (void)is_mono;
     st.digital_k_per_stop = kStop;
     st.is_digital_ref_lab = true;
     st.solved_shift_ev    = rawShiftStops;
@@ -878,11 +879,6 @@ PrintToneSceneMetrics PrintToneTemporalSmoother::update(const PrintToneSceneMetr
     blend(ema_.trimmed_mean, raw.trimmed_mean);
     blend(ema_.sky_bias,     raw.sky_bias);
     blend(ema_.s_base,       raw.s_base);
-    blend(ema_.crossover_slope_r, raw.crossover_slope_r);
-    blend(ema_.crossover_slope_b, raw.crossover_slope_b);
-    blend(ema_.crossover_pivot_g, raw.crossover_pivot_g);
-    blend(ema_.crossover_shift_r, raw.crossover_shift_r);
-    blend(ema_.crossover_shift_b, raw.crossover_shift_b);
     ema_.valid = true;
     return ema_;
 }

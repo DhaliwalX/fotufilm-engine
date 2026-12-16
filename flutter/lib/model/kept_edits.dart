@@ -33,6 +33,7 @@ class KeptEdits {
   final _baselines = Expando<({String text, bool saved})>('baseline');
   final _last = Expando<String>('kept');
 
+  PhotoDocument? _pendingDoc;
   ({String key, String? text})? _pending;
   Timer? _timer;
 
@@ -43,6 +44,7 @@ class KeptEdits {
     _paused = value;
     if (value) {
       _timer?.cancel();
+      _pendingDoc = null;
       _pending = null;
     }
   }
@@ -95,11 +97,10 @@ class KeptEdits {
     final doc = change.doc, key = doc.identity;
     final baseline = _baselines[doc];
     if (key == null || baseline == null) return;
-    final text = editText(doc.edit);
-    if (_last[doc] == text) return;
-    _last[doc] = text;
-    if (_pending != null && _pending!.key != key) flush();
-    _pending = (key: key, text: text == baseline.text && !baseline.saved ? null : text);
+    if (_pendingDoc != null && !identical(_pendingDoc, doc)) flush();
+    // Defer JSON serialization (`editText`) into the 400ms debounce timer so 120Hz slider and
+    // curve drags perform zero JSON encoding on the UI thread.
+    _pendingDoc = doc;
     _timer?.cancel();
     _timer = Timer(const Duration(milliseconds: 400), flush);
   }
@@ -107,6 +108,19 @@ class KeptEdits {
   /// Keeps what is waiting now (the app is quitting, another photograph was edited).
   void flush() {
     _timer?.cancel();
+    final doc = _pendingDoc;
+    _pendingDoc = null;
+    if (doc != null) {
+      final key = doc.identity;
+      final baseline = _baselines[doc];
+      if (key != null && baseline != null) {
+        final text = editText(doc.edit);
+        if (_last[doc] != text) {
+          _last[doc] = text;
+          _pending = (key: key, text: text == baseline.text && !baseline.saved ? null : text);
+        }
+      }
+    }
     final job = _pending;
     _pending = null;
     if (job != null) _save(job.key, job.text);
@@ -114,6 +128,10 @@ class KeptEdits {
 
   /// Forgets the edit kept under `key` (its photograph was deleted from the gallery).
   void forget(String key) {
+    if (_pendingDoc?.identity == key) {
+      _timer?.cancel();
+      _pendingDoc = null;
+    }
     if (_pending?.key == key) {
       _timer?.cancel();
       _pending = null;

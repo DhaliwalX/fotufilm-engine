@@ -1381,8 +1381,6 @@ void testLiveScanSessionParityAndZeroAllocSoak300(RenderContext& ctx) {
     cfg.medium                          = SessionMediumKind::DigitalOutput;
     cfg.digital_output.style            = DigitalReferenceStyle::AutoLevels;
     cfg.print_tone.mode                 = PrintToneMode::Global;
-    cfg.print_tone.auto_crossover_slope_strength = 0.5f;
-    cfg.print_tone.auto_crossover_cast_strength  = 0.5f;
     cfg.display.gamut                   = DisplayGamut::DisplayP3;
     cfg.display.transfer                = DisplayTransfer::SRGB;
     cfg.display.delivery_intent         = DisplayDeliveryIntent::SDRBounded;

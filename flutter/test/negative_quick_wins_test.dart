@@ -124,60 +124,6 @@ void main() {
     expect(editor.negatives.negative?['denoiseSize'], isNull);
   });
 
-  testWidgets('FilmBaseAnchorVisual renders empty state, Clear Film, Backlight, densities, and clipped warning',
-      (tester) async {
-    // Explicit empty state when diagnostics have not arrived yet (no fake orange swatch).
-    await tester.pumpWidget(_wrap(const FilmBaseAnchorVisual(
-      anchor: 'filmBase',
-      sampled: false,
-      diagnostics: null,
-    )));
-    expect(find.text('Waiting for scan reading…'), findsOneWidget);
-
-    await tester.pumpWidget(_wrap(const FilmBaseAnchorVisual(
-      anchor: 'filmBase',
-      sampled: true,
-      diagnostics: {
-        'anchorRGB': [0.85, 0.42, 0.24],
-        'effectiveBorder': [0.85, 0.42, 0.24],
-        'baseDensities': [0.22, 0.54, 0.86],
-      },
-    )));
-    expect(find.text('Sampled Base'), findsOneWidget);
-    expect(find.text('0.22 D'), findsOneWidget);
-    expect(find.text('0.54 D'), findsOneWidget);
-    expect(find.text('0.86 D'), findsOneWidget);
-    expect(find.byType(HelpButton), findsOneWidget);
-
-    await tester.pumpWidget(_wrap(const FilmBaseAnchorVisual(
-      anchor: 'backlight',
-      sampled: true,
-      diagnostics: {
-        'anchorRGB': [0.998, 0.996, 0.94],
-        'effectiveBorder': [0.62, 0.26, 0.14],
-        'anchorClipped': true,
-        'baseDensities': [0.21, 0.58, 0.83],
-      },
-    )));
-    expect(find.text('Backlight'), findsOneWidget);
-    expect(find.text('− mask'), findsOneWidget);
-    expect(find.text('Base'), findsOneWidget);
-    expect(find.text('Clipped'), findsOneWidget);
-
-    // Backlight with unsampled (estimated) border must NOT claim − mask subtraction happened.
-    await tester.pumpWidget(_wrap(const FilmBaseAnchorVisual(
-      anchor: 'backlight',
-      sampled: false,
-      diagnostics: {
-        'anchorRGB': [0.85, 0.42, 0.24],
-        'effectiveBorder': [0.85, 0.42, 0.24],
-      },
-    )));
-    expect(find.text('Est. Base'), findsOneWidget);
-    expect(find.text('Pick lamp'), findsOneWidget);
-    expect(find.text('− mask'), findsNothing);
-  });
-
   testWidgets('FlareMaskVisual renders empty state, auto vs manual holder status, and 1-decimal %',
       (tester) async {
     await tester.pumpWidget(_wrap(const FlareMaskVisual(autoMeasured: true, diagnostics: null)));

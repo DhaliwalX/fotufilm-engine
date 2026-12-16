@@ -56,6 +56,149 @@ public struct SceneImage {
         return CGImagePropertyOrientation(rawValue: value.uint32Value)
     }
 
+    /// Decodes a working-resolution copy no larger than `workingLongEdge` (when smaller than
+    /// native), also returning the photograph's true upright natural dimensions so desktop editors
+    /// avoid pinning 400–960 MB float32 copies per open photo while preserving exact natural size
+    /// and full-resolution export/zoom on demand.
+    public static func decodeWorking(url: URL, workingLongEdge: Int,
+                                     correctsLens: Bool? = nil) throws
+        -> (scene: SceneImage, naturalWidth: Int, naturalHeight: Int) {
+        try autoreleasepool {
+            let path = url.path
+            let isRaw = RawDecode.isRaw(url: url)
+            let declaredHeadroom = isRaw ? nil : GainMapHeadroom.declared(url: url)
+            let context = isRaw
+                ? CIContext(options: [.workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020)!,
+                                      .workingFormat: CIFormat.RGBAf, .cacheIntermediates: false])
+                : CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
+            defer {
+            context.clearCaches()
+            context.reclaimResources()
+        }
+            var image: CIImage?
+            var sceneKelvin: Float?
+            var sceneChromaticity: SIMD2<Float>?
+            var contentHeadroom: Float = 1
+            var profileCorrection: CameraProfileCorrection.Resolved?
+            var associatedEXRColor: CIImage?
+            var naturalWidth = 0
+            var naturalHeight = 0
+            if isRaw {
+                guard let raw = CIRAWFilter(imageURL: url) else {
+                    throw Failure(description: "Could not read raw file: \(path)")
+                }
+                let white = raw.neutralChromaticity
+                let xy = SIMD2<Float>(Float(white.x), Float(white.y))
+                if xy.x > 0 && xy.y > 0 && xy.x + xy.y < 1 {
+                    sceneChromaticity = xy
+                }
+                sceneKelvin = raw.neutralTemperature > 0 ? raw.neutralTemperature : nil
+                RawDecode.configure(raw, recipe: RawDecode.Recipe(targetLongEdge: nil,
+                                                                  correctsLens: correctsLens))
+                if let nativeOut = raw.outputImage {
+                    naturalWidth = Int(nativeOut.extent.width.rounded())
+                    naturalHeight = Int(nativeOut.extent.height.rounded())
+                }
+                if workingLongEdge > 0, max(naturalWidth, naturalHeight) > workingLongEdge {
+                    RawDecode.configure(raw, recipe: RawDecode.Recipe(targetLongEdge: workingLongEdge,
+                                                                      correctsLens: correctsLens))
+                }
+                profileCorrection = CameraProfileCorrection.resolve(
+                    camera: RawDecode.cameraIdentity(url: url),
+                    sceneKelvin: sceneKelvin)
+                image = raw.outputImage
+            } else {
+                associatedEXRColor = associatedOpenEXRColor(url: url)
+                if #available(macOS 14.0, *) {
+                    image = CIImage(contentsOf: url, options: [.expandToHDR: true])
+                }
+                if image == nil {
+                    image = CIImage(contentsOf: url)
+                }
+                if #available(macOS 14.0, *),
+                   ProcessedHDRExposure.isEligible(isRaw: isRaw, declaredHeadroom: declaredHeadroom),
+                   let hdr = image,
+                   let reference = CIImage(contentsOf: url, options: [.toneMapHDRtoSDR: true]) {
+                    let gain = ProcessedHDRExposure.referenceGain(
+                        expandedHDR: hdr, sdrReference: reference, context: context)
+                    image = ProcessedHDRExposure.applying(gain, to: hdr)
+                }
+                if #available(macOS 15.0, iOS 18.0, *), let decoded = image {
+                    contentHeadroom = max(1, decoded.contentHeadroom)
+                }
+                if contentHeadroom <= 1, let declaredHeadroom {
+                    contentHeadroom = declaredHeadroom
+                }
+            }
+            let hdrTransfer = isRaw ? nil : GainMapHeadroom.transfer(url: url)
+            if let hdrTransfer { contentHeadroom = hdrTransfer.sceneHeadroom }
+            guard var ci = image else {
+                throw Failure(description: "Could not read image: \(path)")
+            }
+            if !isRaw, let orientation = orientation(of: url), orientation != .up {
+                ci = ci.oriented(orientation)
+                ci = ci.transformed(by: CGAffineTransform(translationX: -ci.extent.minX,
+                                                          y: -ci.extent.minY))
+            }
+            if naturalWidth <= 0 || naturalHeight <= 0 {
+                naturalWidth = Int(ci.extent.width.rounded())
+                naturalHeight = Int(ci.extent.height.rounded())
+            }
+            // Don't downsample EXRs with separate associated color channel (rare & keeps exact parity).
+            if associatedEXRColor == nil, workingLongEdge > 0,
+               max(ci.extent.width, ci.extent.height) > CGFloat(workingLongEdge) + 0.5 {
+                ci = ImageResampling.downsample(ci, longEdge: workingLongEdge)
+                if ci.extent.minX != 0 || ci.extent.minY != 0 {
+                    ci = ci.transformed(by: CGAffineTransform(translationX: -ci.extent.minX,
+                                                              y: -ci.extent.minY))
+                }
+            }
+            let width = Int(ci.extent.width.rounded()), height = Int(ci.extent.height.rounded())
+            guard width > 0, height > 0, ci.extent.isInfinite == false else {
+                throw Failure(description: "Image has no finite extent: \(path)")
+            }
+            guard let space = CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020) else {
+                throw Failure(description: "No extended linear Rec.2020 color space available")
+            }
+            var rgba = [Float](repeating: 0, count: width * height * 4)
+            rgba.withUnsafeMutableBytes { buffer in
+                context.render(ci, toBitmap: buffer.baseAddress!, rowBytes: width * 16,
+                               bounds: ci.extent, format: .RGBAf, colorSpace: space)
+            }
+            if let associatedEXRColor,
+               Int(associatedEXRColor.extent.width.rounded()) == width,
+               Int(associatedEXRColor.extent.height.rounded()) == height {
+                var alpha = [Float](repeating: 1, count: width * height)
+                for pixel in 0..<(width * height) { alpha[pixel] = rgba[pixel * 4 + 3] }
+                rgba.withUnsafeMutableBytes { buffer in
+                    context.render(associatedEXRColor, toBitmap: buffer.baseAddress!,
+                                   rowBytes: width * 16, bounds: associatedEXRColor.extent,
+                                   format: .RGBAf, colorSpace: space)
+                }
+                for pixel in 0..<(width * height) { rgba[pixel * 4 + 3] = alpha[pixel] }
+            }
+            if hdrTransfer != nil {
+                for pixel in 0..<(width * height) {
+                    let scene = GainMapHeadroom.Transfer.sceneLight(SIMD3(
+                        rgba[pixel * 4], rgba[pixel * 4 + 1], rgba[pixel * 4 + 2]))
+                    rgba[pixel * 4] = scene.x
+                    rgba[pixel * 4 + 1] = scene.y
+                    rgba[pixel * 4 + 2] = scene.z
+                }
+            }
+            if let corrected = profileCorrection {
+                CameraProfileCorrection.apply(corrected.matrix, toRGBA: &rgba)
+            }
+            return (
+                SceneImage(rgba: rgba, width: width, height: height, sceneKelvin: sceneKelvin,
+                           sceneChromaticity: sceneChromaticity, contentHeadroom: contentHeadroom,
+                           cameraProfile: profileCorrection),
+                naturalWidth,
+                naturalHeight
+            )
+        }
+    }
+
     /// `targetLongEdge` demosaics a RAW no larger than needed for that size (`RawDecode`), as
     /// the Mac app's previews do; other files decode whole.
     /// `correctsLens` false leaves out Core Image's lens correction of a camera RAW; nil keeps
@@ -72,6 +215,10 @@ public struct SceneImage {
             ? CIContext(options: [.workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020)!,
                                   .workingFormat: CIFormat.RGBAf, .cacheIntermediates: false])
             : CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
+        defer {
+            context.clearCaches()
+            context.reclaimResources()
+        }
         var image: CIImage?
         var sceneKelvin: Float?
         var sceneChromaticity: SIMD2<Float>?

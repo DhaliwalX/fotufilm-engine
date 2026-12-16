@@ -84,7 +84,7 @@ public enum NegativeScanPrint {
     public struct Film {
         public let stock: FilmStock
         /// The border calibration that turns scan samples into the film's record densities.
-        public let calibration: ApproximateNegativeScan
+        public var calibration: ApproximateNegativeScan
         /// Engine options for the print stage on the recipe's receiver.
         public let options: FotufilmEngine.Options
         /// Linear gains and tone the receiver does not carry itself.
@@ -125,7 +125,7 @@ public enum NegativeScanPrint {
     /// edit's own print.
     public struct Reading {
         /// The border calibration that turns scan samples into the film's record densities.
-        public let calibration: ApproximateNegativeScan
+        public var calibration: ApproximateNegativeScan
         /// The frame's highlights in stops over the film's mid-grey
         /// (`ApproximateNegativeScan.Balance.highlightStops`).
         public let highlightStops: Float?
@@ -144,6 +144,7 @@ public enum NegativeScanPrint {
                 stock: stock, border: border, gains: balance.gains, exposure: balance.exposure,
                 weights: balance.weights, flare: flare, holder: holder,
                 spectralUnmix: balance.spectralUnmix, grey: balance.grey,
+                densityWindow: balance.densityWindow,
                 chromaDenoise: chromaDenoise, lumaDenoise: lumaDenoise,
                 denoiseDetail: denoiseDetail, denoiseSize: denoiseSize)
             highlightStops = balance.highlightStops

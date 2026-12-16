@@ -536,6 +536,51 @@ std::array<float, 3> FilmScanner::unmixSignedNetDensity(
     };
 }
 
+void FilmScanner::unmixSignedNetDensities(
+    const FilmMaterial& mat,
+    const std::array<Spectrum81, 3>& effective_response,
+    const float* raw_net_d_xyz,
+    float* out_analytical_d_xyz,
+    uint32_t count) noexcept
+{
+    if (count == 0u || !raw_net_d_xyz || !out_analytical_d_xyz) return;
+    if (mat.layout == DensityLayout::MonoSilver) {
+        for (uint32_t i = 0; i < count; ++i) {
+            const float g = raw_net_d_xyz[i * 3u + 1u];
+            out_analytical_d_xyz[i * 3u + 0u] = g;
+            out_analytical_d_xyz[i * 3u + 1u] = g;
+            out_analytical_d_xyz[i * 3u + 2u] = g;
+        }
+        return;
+    }
+    std::array<Spectrum81, 3> dyes3 = {mat.unit_dyes[0], mat.unit_dyes[1], mat.unit_dyes[2]};
+    BaseAwareDyeUnmixer unmixer(dyes3, mat.base_mask_spectrum, effective_response);
+    std::array<float, 9> mInit{};
+    buildRegularizedLinearUnmix(unmixer,
+                                {mat.nominal_midgrey_d[0], mat.nominal_midgrey_d[1], mat.nominal_midgrey_d[2]},
+                                1.0f, mInit, 1e-6);
+    for (uint32_t i = 0; i < count; ++i) {
+        const float r0 = raw_net_d_xyz[i * 3u + 0u];
+        const float r1 = raw_net_d_xyz[i * 3u + 1u];
+        const float r2 = raw_net_d_xyz[i * 3u + 2u];
+        if (!std::isfinite(r0) || !std::isfinite(r1) || !std::isfinite(r2)) {
+            out_analytical_d_xyz[i * 3u + 0u] = 0.0f;
+            out_analytical_d_xyz[i * 3u + 1u] = 0.0f;
+            out_analytical_d_xyz[i * 3u + 2u] = 0.0f;
+            continue;
+        }
+        std::array<double, 3> guess = {
+            mInit[0] * r0 + mInit[1] * r1 + mInit[2] * r2,
+            mInit[3] * r0 + mInit[4] * r1 + mInit[5] * r2,
+            mInit[6] * r0 + mInit[7] * r1 + mInit[8] * r2
+        };
+        auto u = unmixer.unmixNetDensityBounded({r0, r1, r2}, -0.35, 5.0, &guess, 1e-6);
+        out_analytical_d_xyz[i * 3u + 0u] = static_cast<float>(u.analytical_net_d[0]);
+        out_analytical_d_xyz[i * 3u + 1u] = static_cast<float>(u.analytical_net_d[1]);
+        out_analytical_d_xyz[i * 3u + 2u] = static_cast<float>(u.analytical_net_d[2]);
+    }
+}
+
 PreparedScanUnmix FilmScanner::prepareScanUnmix(uint32_t src_width,
                                                 uint32_t src_height,
                                                 const ScannerConfig& cfg,
@@ -639,7 +684,17 @@ PreparedScanUnmix FilmScanner::prepareScanUnmix(uint32_t src_width,
                     if (slope < 1e-12) break;
                     d = std::max(0.0, d - resD / slope);
                 }
-                out.mono_lut_1d[i] = static_cast<float>(d);
+                float dOut = static_cast<float>(d);
+                if (cfg.has_balance_lut) {
+                    const float maxD  = std::max(cfg.balance_max_d, 1e-4f);
+                    const float pos   = std::clamp(dOut / maxD, 0.0f, 1.0f) * 64.0f;
+                    const int   idx   = std::min(static_cast<int>(std::floor(pos)), 63);
+                    const float frac  = pos - static_cast<float>(idx);
+                    const float delta = cfg.balance_lut[1][idx] * (1.0f - frac)
+                                      + cfg.balance_lut[1][idx + 1] * frac;
+                    dOut = std::max(0.0f, cfg.record_gains[1] * dOut + delta);
+                }
+                out.mono_lut_1d[i] = dOut;
             }
         }
 
@@ -828,7 +883,9 @@ PreparedScanUnmix FilmScanner::prepareScanUnmix(uint32_t src_width,
 
         const auto& entry = it->second;
         std::array<float, 9> fallbackMat = entry.own_diag_mat;
-        if (!cfg.uniform_separation_blend) {
+        if (cfg.use_custom_unmix_matrix) {
+            fallbackMat = cfg.custom_unmix_matrix;
+        } else if (!cfg.uniform_separation_blend) {
             BaseAwareDyeUnmixer unmixer(dyes3, mat->base_mask_spectrum, weights);
             buildRegularizedLinearUnmix(unmixer, dMid, sepClamped, fallbackMat);
         }

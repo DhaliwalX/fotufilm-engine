@@ -204,8 +204,7 @@ bool suppliedToneStateFinite(const ff_print_tone_state_t& s) noexcept {
         s.bpc_strength,
         s.medium_white_oklab[0], s.medium_white_oklab[1],
         s.solved_shift_ev, s.sky_bias, s.scene_key_stops, s.scene_p01_stops, s.scene_p995_stops,
-        s.crossover_slope_r, s.crossover_slope_b, s.crossover_pivot_g,
-        s.crossover_shift_r, s.crossover_shift_b, s.digital_k_per_stop
+        s.digital_k_per_stop
     });
 }
 
@@ -241,11 +240,6 @@ film::print::PrintToneState toCppPrintToneState(const ff_print_tone_state_t& in,
     out.scene_key_stops    = in.scene_key_stops;
     out.scene_p01_stops    = in.scene_p01_stops;
     out.scene_p995_stops   = in.scene_p995_stops;
-    out.crossover_slope_r  = (in.crossover_slope_r > 0.1f) ? in.crossover_slope_r : 1.0f;
-    out.crossover_slope_b  = (in.crossover_slope_b > 0.1f) ? in.crossover_slope_b : 1.0f;
-    out.crossover_pivot_g  = in.crossover_pivot_g;
-    out.crossover_shift_r  = in.crossover_shift_r;
-    out.crossover_shift_b  = in.crossover_shift_b;
     out.digital_k_per_stop = (in.digital_k_per_stop > 0.05f) ? in.digital_k_per_stop : 0.18f;
     out.is_digital_ref_lab = (in.is_digital_ref_lab != 0u);
     return out;
@@ -281,11 +275,6 @@ ff_print_tone_state_t toCPrintToneState(const film::print::PrintToneState& in) n
     out.scene_key_stops       = in.scene_key_stops;
     out.scene_p01_stops       = in.scene_p01_stops;
     out.scene_p995_stops      = in.scene_p995_stops;
-    out.crossover_slope_r     = in.crossover_slope_r;
-    out.crossover_slope_b     = in.crossover_slope_b;
-    out.crossover_pivot_g     = in.crossover_pivot_g;
-    out.crossover_shift_r     = in.crossover_shift_r;
-    out.crossover_shift_b     = in.crossover_shift_b;
     out.digital_k_per_stop    = in.digital_k_per_stop;
     out.is_digital_ref_lab    = in.is_digital_ref_lab ? 1u : 0u;
     return out;
@@ -299,8 +288,6 @@ bool applyV2PrintTone(const uint32_t print_tone_mode,
                       const float user_trim_ev,
                       const float meter_rect_px[4],
                       const int32_t meter_rect_explicit,
-                      const float auto_crossover_slope_strength,
-                      const float auto_crossover_cast_strength,
                       const int32_t use_supplied_tone_state,
                       const ff_print_tone_state_t& supplied_tone_state,
                       const float highlight_detail,
@@ -318,6 +305,8 @@ bool applyV2PrintTone(const uint32_t print_tone_mode,
         out.mode = film::print::PrintToneMode::Off;
     } else if (print_tone_mode == FF_PRINT_TONE_REGIONAL) {
         out.mode = film::print::PrintToneMode::Regional;
+    } else if (print_tone_mode == FF_PRINT_TONE_FIXED) {
+        out.mode = film::print::PrintToneMode::Fixed;
     } else {
         out.mode = film::print::PrintToneMode::Global;
     }
@@ -328,8 +317,6 @@ bool applyV2PrintTone(const uint32_t print_tone_mode,
     out.user_trim_ev                  = std::clamp(user_trim_ev, -6.0f, 6.0f);
     out.meter_rect_px                 = {meter_rect_px[0], meter_rect_px[1], meter_rect_px[2], meter_rect_px[3]};
     out.explicit_meter_rect           = (meter_rect_explicit != 0) && (meter_rect_px[2] > 1.0f && meter_rect_px[3] > 1.0f);
-    out.auto_crossover_slope_strength = std::clamp(auto_crossover_slope_strength, 0.0f, 1.0f);
-    out.auto_crossover_cast_strength  = std::clamp(auto_crossover_cast_strength, 0.0f, 1.0f);
     out.use_supplied_state            = (use_supplied_tone_state != 0) && !isScanMedium;
     if (out.use_supplied_state) {
         out.supplied_state = toCppPrintToneState(supplied_tone_state, highlight_detail);
@@ -408,8 +395,7 @@ bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConf
                     d.delivery_code_lo, d.delivery_code_hi, d.delivery_ceiling_knee_l, d.delivery_ceiling_max_l,
                     d.delivery_black_floor_l, d.delivery_gamut_knee,
                     d.print_finish_gains[0], d.print_finish_gains[1], d.print_finish_gains[2],
-                    d.print_finish_highlights, d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance,
-                    d.auto_crossover_slope_strength, d.auto_crossover_cast_strength})) {
+                    d.print_finish_highlights, d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance})) {
         err = "ff_graph_desc_t contains non-finite float (NaN/Inf)";
         return false;
     }
@@ -799,8 +785,7 @@ bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConf
     if (!applyV2PrintTone(d.print_tone_mode, d.print_tone_midtone_bias_ev,
                           d.print_tone_shoulder_protect, d.print_tone_shadow_open,
                           d.print_tone_bpc_mode, d.print_user_trim_ev, d.meter_rect_px,
-                          d.meter_rect_explicit, d.auto_crossover_slope_strength,
-                          d.auto_crossover_cast_strength,
+                          d.meter_rect_explicit,
                           d.use_supplied_tone_state, d.supplied_tone_state,
                           effHiD, g.medium, g.print_tone, err)) {
         return false;
@@ -887,8 +872,7 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
                     d.delivery_code_lo, d.delivery_code_hi, d.delivery_ceiling_knee_l, d.delivery_ceiling_max_l,
                     d.delivery_black_floor_l, d.delivery_gamut_knee,
                     d.print_finish_gains[0], d.print_finish_gains[1], d.print_finish_gains[2],
-                    d.print_finish_highlights, d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance,
-                    d.auto_crossover_slope_strength, d.auto_crossover_cast_strength})) {
+                    d.print_finish_highlights, d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance})) {
         err = "ff_stream_desc_t contains non-finite float (NaN/Inf)";
         return false;
     }
@@ -1107,8 +1091,7 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
     if (!applyV2PrintTone(d.print_tone_mode, d.print_tone_midtone_bias_ev,
                           d.print_tone_shoulder_protect, d.print_tone_shadow_open,
                           d.print_tone_bpc_mode, d.print_user_trim_ev, d.meter_rect_px,
-                          d.meter_rect_explicit, d.auto_crossover_slope_strength,
-                          d.auto_crossover_cast_strength,
+                          d.meter_rect_explicit,
                           d.use_supplied_tone_state, d.supplied_tone_state,
                           sHiD, sc.medium, sc.print_tone, err)) {
         return false;
@@ -2172,6 +2155,52 @@ ff_status_t ff_scanner_unmix_point(ff_context_t ctx,
         return setError(FF_ERR_INTERNAL, e.what());
     } catch (...) {
         return setError(FF_ERR_INTERNAL, "Exception in ff_scanner_unmix_point");
+    }
+}
+
+ff_status_t ff_scanner_unmix_points(ff_context_t ctx,
+                                    const char* stock_id,
+                                    const float response_3x81[243],
+                                    const float* raw_net_d_xyz,
+                                    float* out_analytical_d_xyz,
+                                    uint32_t count)
+{
+    if (!ctx || !ctx->pack_state || !ctx->pack_state->render_ctx || !stock_id || !response_3x81 ||
+        (count > 0u && (!raw_net_d_xyz || !out_analytical_d_xyz))) {
+        return setError(FF_ERR_INVALID_ARG, "ff_scanner_unmix_points: invalid arg");
+    }
+    if (count == 0u) return FF_OK;
+    try {
+        std::shared_ptr<film::core::FilmMaterial> mat;
+        if (std::strcmp(stock_id, "generic-c41") == 0 || std::strcmp(stock_id, "generic_c41_negative") == 0) {
+            static const auto kGenericC41 = film::scanner::buildGenericFilmMaterial(
+                film::scanner::GenericFilmFamily::MaskedColorNegative);
+            mat = kGenericC41;
+        } else if (std::strcmp(stock_id, "generic-bw") == 0 || std::strcmp(stock_id, "generic_bw_silver") == 0) {
+            static const auto kGenericBW = film::scanner::buildGenericFilmMaterial(
+                film::scanner::GenericFilmFamily::MonochromeSilver);
+            mat = kGenericBW;
+        } else {
+            auto stockOpt = ctx->pack_state->render_ctx->pack().resolveFilmStock(stock_id);
+            if (!stockOpt || !stockOpt->material) {
+                return setError(FF_ERR_NOT_READY, "ff_scanner_unmix_points: stock not found");
+            }
+            mat = stockOpt->material;
+        }
+        std::array<film::core::Spectrum81, 3> resp{};
+        for (int c = 0; c < 3; ++c) {
+            for (size_t i = 0; i < film::core::kSpectralBands; ++i) {
+                float v = response_3x81[c * 81 + i];
+                if (!std::isfinite(v)) return setError(FF_ERR_INVALID_ARG, "ff_scanner_unmix_points: non-finite response");
+                resp[c][i] = v;
+            }
+        }
+        film::scanner::FilmScanner::unmixSignedNetDensities(*mat, resp, raw_net_d_xyz, out_analytical_d_xyz, count);
+        return FF_OK;
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Exception in ff_scanner_unmix_points");
     }
 }
 

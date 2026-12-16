@@ -53,10 +53,30 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
         public let balanceStrength: Float
         /// Manual per-channel density slope trims `[redSlope, blueSlope]` applied on top of auto/roll gains.
         public let manualSlopes: SIMD2<Float>
+        /// Separation-0 diagonal grey-matched weights (scaled like `weights`) so GPU & CPU blend
+        /// linearly from `ownWeights` (`sep = 0`) to nonlinear 33³ unmix (`sep = 1`) without double-blending.
+        public let ownWeights: [SIMD3<Float>]?
+        /// Separation-0 greyscale nonlinearity LUT (`NegativeScanModel.greyScale`), folded at
+        /// `(1 - separation)` into the balance LUT so Vogel matches Halide at `sep < 1`.
+        public let ownGrey: [[Float]]?
+        /// Compact frame raw-density grid for density-space slope & neutral-core `Duv` solving.
+        public let grid: DensityGrid?
+        /// Measured roll tonal slopes `[dR/dG, dB/dG]`, if any (re-solved in Vogel's nonlinear space).
+        public let rollSlopes: SIMD2<Float>?
+        /// True when balancing in `.roll` mode (preserves roll warmth, trims only bounded per-frame `Duv`).
+        public let isRollMode: Bool
+        /// True when the user explicitly picked a neutral point with the eyedropper.
+        public let isPickedNeutral: Bool
+        /// Optional user-selected linked luminance density window `[dMin, dMax]` over clear film.
+        public var densityWindow: DensityWindow?
 
         public init(response: [[Float]], separation: Float = 1, scale: Float = 1,
                     neutral: SIMD3<Float>? = nil, shadowNeutral: SIMD3<Float>? = nil,
-                    balanceStrength: Float = 1, manualSlopes: SIMD2<Float> = .one) {
+                    balanceStrength: Float = 1, manualSlopes: SIMD2<Float> = .one,
+                    ownWeights: [SIMD3<Float>]? = nil, ownGrey: [[Float]]? = nil,
+                    grid: DensityGrid? = nil, rollSlopes: SIMD2<Float>? = nil,
+                    isRollMode: Bool = false, isPickedNeutral: Bool = false,
+                    densityWindow: DensityWindow? = nil) {
             self.response = response
             self.separation = separation
             self.scale = scale
@@ -64,14 +84,23 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
             self.shadowNeutral = shadowNeutral
             self.balanceStrength = balanceStrength
             self.manualSlopes = manualSlopes
+            self.ownWeights = ownWeights
+            self.ownGrey = ownGrey
+            self.grid = grid
+            self.rollSlopes = rollSlopes
+            self.isRollMode = isRollMode
+            self.isPickedNeutral = isPickedNeutral
+            self.densityWindow = densityWindow
         }
     }
 
     public let spectralUnmix: SpectralUnmix?
+    /// Active user-selected linked luminance density window `[dMin, dMax]`, or `nil` when auto.
+    public let densityWindow: DensityWindow?
     /// Density-space opponent-chroma noise reduction (`0...1`, forced `0` for monochrome stocks).
-    public let chromaDenoise: Float
+    public var chromaDenoise: Float
     /// Density-space edge-preserving luminance grain smoothing (`0...1`).
-    public let lumaDenoise: Float
+    public var lumaDenoise: Float
     /// Edge & texture protection (`0...1`, default `0.5`).
     public let denoiseDetail: Float
     /// Spatial grain/blotch reach (`0...1`, default `0.5`).
@@ -132,6 +161,7 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
                 exposure: SIMD3<Float> = .zero, weights: [SIMD3<Float>]? = nil,
                 flare: SIMD3<Float> = .zero, holder: Float? = nil,
                 spectralUnmix: SpectralUnmix? = nil, grey: [[Float]]? = nil,
+                densityWindow: DensityWindow? = nil,
                 chromaDenoise: Float = 0, lumaDenoise: Float = 0,
                 denoiseDetail: Float = NegativeScanDenoise.defaultDetail,
                 denoiseSize: Float = NegativeScanDenoise.defaultSize) throws {
@@ -179,30 +209,13 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
         }
         minimumSample = minimum
         maximumSample = maximum
-        let recordGains = self.gains
+        let recordGains = SIMD3<Float>(self.gains[0], self.gains[1], self.gains[2])
         // A black-and-white film reads one channel by itself: nothing to straighten.
         let greys = stock.isMonochrome ? nil : grey
-        balance = (0..<3).map { record in
-            let moved = stock.isMonochrome ? 0 : exposure[record]
-            guard moved != 0 || greys != nil else {
-                return [Float](repeating: 0, count: Self.balanceSamples)
-            }
-            let curve = stock.curves[record]
-            return (0..<Self.balanceSamples).map { sample in
-                let read = Self.balanceRange.lowerBound
-                    + (Self.balanceRange.upperBound - Self.balanceRange.lowerBound)
-                    * Float(sample) / Float(Self.balanceSamples - 1)
-                // What the scan reads of the record, put on the film's grey scale, and where
-                // the film's curve puts that density: the clear film, which no exposure made,
-                // stays as it is.
-                let straightened = recordGains[record] * (greys?[record][sample] ?? 0)
-                let density = curve.dMin + recordGains[record] * read + straightened
-                guard moved != 0, density > curve.dMin else { return straightened }
-                let made = curve.logExposure(density: density)
-                return straightened
-                    + curve.density(logExposure: made + moved) - curve.density(logExposure: made)
-            }
-        }
+        balance = Self.balanceTable(
+            stock: stock, gains: recordGains, exposure: exposure,
+            grey: greys, greyShare: 1, densityWindow: densityWindow)
+        self.densityWindow = densityWindow
         self.spectralUnmix = stock.isMonochrome ? nil : spectralUnmix
         self.chromaDenoise = stock.isMonochrome ? 0
             : (chromaDenoise.isFinite ? min(max(chromaDenoise, 0), 1) : 0)
@@ -212,9 +225,12 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
     }
 
     /// `read`, each record's weighted density over the clear film, with what `grey` adds to
-    /// put the film's greys on its own grey scale (`Balance.grey`): read as `balance` is.
-    static func straightened(_ read: SIMD3<Float>, grey: [[Float]]?) -> SIMD3<Float> {
-        guard let grey, grey.count == 3,
+    /// put the film's greys on its own grey scale (`Balance.grey`), scaled by `share`: read as
+    /// `balance` is.
+    public static func straightened(_ read: SIMD3<Float>, grey: [[Float]]?,
+                                    share: Float = 1) -> SIMD3<Float> {
+        let gShare = share.isFinite ? min(max(share, 0), 1) : 0
+        guard gShare > 1e-5, let grey, grey.count == 3,
               grey.allSatisfy({ $0.count == balanceSamples }) else { return read }
         let span = balanceRange.upperBound - balanceRange.lowerBound
         var result = read
@@ -224,8 +240,8 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
             guard position.isFinite else { continue }
             let index = min(Int(position), balanceSamples - 2)
             let between = position - Float(index)
-            result[record] += grey[record][index] * (1 - between)
-                + grey[record][index + 1] * between
+            result[record] += gShare * (grey[record][index] * (1 - between)
+                + grey[record][index + 1] * between)
         }
         return result
     }
@@ -467,18 +483,20 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
     }
 
     /// The clear film a reading through the scan's light and camera is measured against until
-    /// one is sampled: as `estimatedBorder`, but where the scan shows its bare light past the
-    /// film, through sprocket holes or around a strip, the film's base under that light and not
-    /// the light itself (`NegativeFilmSuggestions.read`). That reading takes a density over the
-    /// clear film as the film's own, so a light taken for film reads the film's mask into every
-    /// tone; the first reading scaled each channel onto the frame's densest end, which hid it.
-    /// The light is told from film as the film suggestions tell it: it is neutral where the
-    /// film's base under it is orange and denser in every channel. It may fill a good part of
-    /// the scan, a plateau of its own, or only its sprocket holes, too few pixels for one: then
-    /// the brightest of the scan is the light, the thinnest plateau the base, and little of the
-    /// scan is brighter than that base, which a picture's own tones under a neutral clear film
-    /// never are.
+    /// one is sampled: first isolates the clean film box and any clear film rebate via
+    /// `NegativeFrameBoundary.detect` (stripping dark holders and one-sided bare-backlight slivers
+    /// before sampling), falling back to `legacyEstimatedFilmBase` where no bare light was trimmed.
     public static func estimatedFilmBase(preview: ImageBuffer) -> SIMD3<Float>? {
+        if let boundary = NegativeFrameBoundary.detect(preview: preview),
+           let base = boundary.estimatedBase {
+            return base
+        }
+        return legacyEstimatedFilmBase(preview: preview)
+    }
+
+    /// Previous whole-scan histogram-plateau film base estimator (retained for fallback and
+    /// debug comparison against `NegativeFrameBoundary`).
+    public static func legacyEstimatedFilmBase(preview: ImageBuffer) -> SIMD3<Float>? {
         guard let brightest = estimatedBorder(preview: preview) else { return nil }
         guard let read = NegativeFilmSuggestions.read(preview: preview) else { return brightest }
         if read.lamp != nil { return read.border }
@@ -543,6 +561,8 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
         /// `balanceRange` of it (`NegativeScanModel.greyScale`). Added before the gains and the
         /// exposure. Nil adds nothing.
         public var grey: [[Float]]? = nil
+        /// Optional user-selected linked luminance density window `[dMin, dMax]` over clear film.
+        public var densityWindow: DensityWindow? = nil
 
         public static let neutral = Balance(gains: .one, highlightStops: nil)
     }
@@ -695,13 +715,16 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
         }
         let slopes = tonalSlopesFromGrid(d0: d0, d1: d1, d2: d2, width: width, height: height,
                                          previewLongEdge: max(preview.width, preview.height))
+        let grid = readsModel ? buildDensityGrid(d0: d0, d1: d1, d2: d2, width: width, height: height) : nil
         guard densities.count >= 16 else {
-            return RollBalance.Measure(denseEnd: nil, slopes: slopes, midtone: nil, average: nil)
+            return RollBalance.Measure(denseEnd: nil, slopes: slopes, midtone: nil, average: nil,
+                                       grid: grid)
         }
         let end = readsModel ? denseEnd(from: densities) : channelEnds(from: densities)
         let mid = sum / Float(densities.count)
         let avg = average(from: densities)
-        return RollBalance.Measure(denseEnd: end, slopes: slopes, midtone: mid, average: avg)
+        return RollBalance.Measure(denseEnd: end, slopes: slopes, midtone: mid, average: avg,
+                                   grid: grid)
     }
 
     /// A picture area picked on the scan, for what a frame measures: `preview`, the area drawn
@@ -921,16 +944,20 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
             /// The clear film its densities are over, where that is not its own: a frame
             /// measured again on a roll is read against the roll's colour of it.
             public var border: SIMD3<Float>?
+            /// Compact area-averaged central-80% raw density grid for density-space slope & `Duv` solving.
+            public var grid: DensityGrid?
 
             public init(denseEnd: SIMD3<Float>? = nil, slopes: SIMD2<Float>? = nil,
                         midtone: SIMD3<Float>? = nil, average: SIMD3<Float>? = nil,
-                        clear: SIMD3<Float>? = nil, border: SIMD3<Float>? = nil) {
+                        clear: SIMD3<Float>? = nil, border: SIMD3<Float>? = nil,
+                        grid: DensityGrid? = nil) {
                 self.denseEnd = denseEnd
                 self.slopes = slopes
                 self.midtone = midtone
                 self.average = average
                 self.clear = clear
                 self.border = border
+                self.grid = grid
             }
         }
 
@@ -978,8 +1005,14 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
             }
             if averages.count >= 2 {
                 let green = median(averages.map(\.y))
-                average = [green + median(averages.map { $0.x - $0.y }), green,
-                           green + median(averages.map { $0.z - $0.y })]
+                // Project each frame's average onto the roll's median green along measured tonal
+                // slopes (defaulting to 1.0 when < contrastFrames measured slopes) so frames at
+                // different exposures don't bias the roll's red/blue average when dR/dG != 1.
+                let sR = slopes.map { min(max($0[0], 0.5), 1.8) } ?? 1
+                let sB = slopes.map { min(max($0[1], 0.5), 1.8) } ?? 1
+                average = [median(averages.map { $0.x + sR * (green - $0.y) }),
+                           green,
+                           median(averages.map { $0.z + sB * (green - $0.y) })]
             }
         }
 

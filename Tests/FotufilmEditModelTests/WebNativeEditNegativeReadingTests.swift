@@ -296,51 +296,61 @@ final class WebNativeEditNegativeReadingTests: XCTestCase {
         XCTAssertEqual(Set(changes.map(\.readingKey) + [base.readingKey]).count, changes.count + 1)
     }
 
-    func testDigitalRefAutoCrossoverRespectsBalanceAuthority() throws {
+    func testDensitySpaceNeutralizerRespectsBalanceAuthority() throws {
         let colorStock = try XCTUnwrap(FilmStock.presets["gold200"])
-        let monoStock = try XCTUnwrap(
-            FilmStock.presets.values.first { $0.isMonochrome && !$0.isReversal && !$0.isReflectionPrint }
-        )
+        let border = SIMD3<Float>(0.52, 0.30, 0.16)
+        let model = NegativeScanModel(stock: colorStock, setup: NegativeScanSetup(light: .white, camera: .generic))
+        let log2Ten = log10(Float(2))
+        // Physically forward-modeled 16x16 neutral density grid with a 0.78x broadband Red slope
+        // deficit + green cast across neutral steps from -1.8 to +1.8 stops.
+        var cells: [SIMD4<Float>] = []
+        var midRaw = SIMD3<Float>(0.5, 0.7, 0.6)
+        var hiRaw = SIMD3<Float>(0.9, 1.2, 1.1)
+        for y in 0..<16 {
+            let stops = Float(-1.8 + 3.6 * Double(y) / 15.0)
+            let filmD = NegativeScanModel.density(
+                stock: colorStock, logExposure: stops * log2Ten,
+                shift: SIMD3(-0.08 * log2Ten, 0.25 * log2Ten, -0.05 * log2Ten))
+            var raw = try XCTUnwrap(model.scannerDensity(density: filmD))
+            raw.x *= 0.78
+            if y == 8 { midRaw = raw }
+            if y == 15 { hiRaw = raw }
+            for _ in 0..<16 {
+                cells.append(SIMD4(raw.x, raw.y, raw.z, 1.0))
+            }
+        }
+        let grid = ApproximateNegativeScan.DensityGrid(width: 16, height: 16, cells: cells)
+        let avg = midRaw
+        let dense = hiRaw
 
-        // Reading 1 (legacy) -> disabled
-        let v1 = Negative(reading: 1)
-        XCTAssertEqual(v1.digitalRefAutoCrossoverStrengths(for: colorStock).slope, 0)
-        XCTAssertEqual(v1.digitalRefAutoCrossoverStrengths(for: colorStock).cast, 0)
-
-        // Reading 2 default frame balance -> both slope and cast active
+        // Default reading 2 frame balance solves upstream red slope gain > 1.1 and neutralizes Duv.
         let v2 = Negative(reading: 2, balanceStrength: 0.68)
-        let s2 = v2.digitalRefAutoCrossoverStrengths(for: colorStock)
-        XCTAssertEqual(s2.slope, 0.75 * 0.68, accuracy: 1e-4)
-        XCTAssertEqual(s2.cast, 0.65 * 0.68, accuracy: 1e-4)
+        let balAuto = v2.balance(stock: colorStock, border: border,
+                                 denseEnd: dense, average: avg, midtone: avg, grid: grid)
+        XCTAssertGreaterThan(balAuto.gains.x, 1.10)
+        XCTAssertGreaterThan(balAuto.exposure.x, 0.02)
 
-        // Monochrome -> disabled
-        XCTAssertEqual(v2.digitalRefAutoCrossoverStrengths(for: monoStock).slope, 0)
-        XCTAssertEqual(v2.digitalRefAutoCrossoverStrengths(for: monoStock).cast, 0)
-
-        // Picked neutral -> cast must be 0 so eyedropper wins; slope stays active
-        var picked = v2
-        picked.neutral = [0.2, 0.15, 0.1]
-        XCTAssertEqual(picked.digitalRefAutoCrossoverStrengths(for: colorStock).cast, 0)
-        XCTAssertGreaterThan(picked.digitalRefAutoCrossoverStrengths(for: colorStock).slope, 0.4)
-
-        // Picked shadowNeutral or manual slopes -> slope must be 0
-        var twoPt = picked
-        twoPt.shadowNeutral = [0.5, 0.4, 0.3]
-        XCTAssertEqual(twoPt.digitalRefAutoCrossoverStrengths(for: colorStock).slope, 0)
-        var manualSlope = v2
-        manualSlope.redSlope = 1.1
-        XCTAssertEqual(manualSlope.digitalRefAutoCrossoverStrengths(for: colorStock).slope, 0)
-
-        // Roll mode -> cast must be 0 to preserve roll lighting consistency
-        var rollMode = v2
-        rollMode.balance = .roll
-        XCTAssertEqual(rollMode.digitalRefAutoCrossoverStrengths(for: colorStock).cast, 0)
-
-        // Balance none -> both disabled
+        // Balance none -> unity gains and zero exposure shift.
         var noBal = v2
         noBal.balance = ApproximateNegativeScan.BalanceMode.none
-        XCTAssertEqual(noBal.digitalRefAutoCrossoverStrengths(for: colorStock).slope, 0)
-        XCTAssertEqual(noBal.digitalRefAutoCrossoverStrengths(for: colorStock).cast, 0)
+        let balNone = noBal.balance(stock: colorStock, border: border,
+                                    denseEnd: dense, average: avg, midtone: avg, grid: grid)
+        XCTAssertEqual(balNone.gains.x, 1, accuracy: 1e-5)
+        XCTAssertEqual(balNone.gains.z, 1, accuracy: 1e-5)
+        XCTAssertEqual(balNone.exposure, .zero)
+
+        // Picked single neutral -> scales linearly with balanceStrength (eyedropper authority).
+        var pickedFull = v2
+        pickedFull.balanceStrength = 1.0
+        pickedFull.neutral = [0.22, 0.14, 0.09]
+        var pickedHalf = pickedFull
+        pickedHalf.balanceStrength = 0.5
+        let bFull = pickedFull.balance(stock: colorStock, border: border,
+                                       denseEnd: dense, average: avg, midtone: avg, grid: grid)
+        let bHalf = pickedHalf.balance(stock: colorStock, border: border,
+                                       denseEnd: dense, average: avg, midtone: avg, grid: grid)
+        XCTAssertEqual(bHalf.exposure.x, bFull.exposure.x * 0.5, accuracy: 1e-4)
+        XCTAssertEqual(bHalf.exposure.z, bFull.exposure.z * 0.5, accuracy: 1e-4)
     }
 
     func testMeterRegionDecodesAndTakesPrecedenceOverPictureArea() throws {

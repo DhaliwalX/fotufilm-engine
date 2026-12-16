@@ -1164,11 +1164,6 @@ bool StillSession::deliverDeveloped(const DevelopedFilm& dev,
                     req.digital_output.lab_tone_sh_curve[c] = tone_state.tone.sh_curve[c];
                     req.digital_output.lab_tone_sh_guard[c] = tone_state.tone.sh_guard_dodge[c];
                 }
-                req.digital_output.lab_crossover_slope_r = tone_state.crossover_slope_r;
-                req.digital_output.lab_crossover_slope_b = tone_state.crossover_slope_b;
-                req.digital_output.lab_crossover_pivot_g = tone_state.crossover_pivot_g;
-                req.digital_output.lab_crossover_shift_r = tone_state.crossover_shift_r;
-                req.digital_output.lab_crossover_shift_b = tone_state.crossover_shift_b;
                 req.digital_output.lab_k_per_stop        = tone_state.digital_k_per_stop;
                 req.digital_output.lab_color_finish_str  = 1.0f;
             } else if (req.digital_output.style == DigitalReferenceStyle::AutoLevels &&
@@ -1451,8 +1446,6 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
         mixT(opaqueD);
         mixT(scaledTone.meter_rect_px);
         mixT(scaledTone.explicit_meter_rect);
-        mixT(scaledTone.auto_crossover_slope_strength);
-        mixT(scaledTone.auto_crossover_cast_strength);
         if (graph.medium == SessionMediumKind::TransmissionPrint) {
             toneKey = fnv1a(graph.transmission_print.print_id.data(), graph.transmission_print.print_id.size(), toneKey);
             mixT(graph.transmission_print.callier_blend);
@@ -2947,14 +2940,10 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
                 const float grade05 = (rawStyleCode == 0u)
                     ? std::clamp(cfg.digital_output.paper_grade * 2.0f, 0.0f, 5.0f)
                     : std::clamp(cfg.digital_output.paper_grade, 0.0f, 5.0f);
-                dg.crossover_params[0] = activeToneState.crossover_slope_r;
-                dg.crossover_params[1] = activeToneState.crossover_slope_b;
-                dg.crossover_params[2] = activeToneState.crossover_pivot_g;
-                dg.crossover_params[3] = is_mono_ ? 0.0f : 1.0f;
-                dg.crossover_shift[0]  = activeToneState.crossover_shift_r;
-                dg.crossover_shift[1]  = activeToneState.crossover_shift_b;
-                dg.crossover_shift[2]  = std::clamp(activeToneState.digital_k_per_stop, 0.08f, 0.45f);
-                dg.crossover_shift[3]  = 1.18f * std::exp(0.18f * (grade05 - 2.0f));
+                dg.digital_ref_params[0] = is_mono_ ? 0.0f : 1.0f;
+                dg.digital_ref_params[1] = std::clamp(activeToneState.digital_k_per_stop, 0.08f, 0.45f);
+                dg.digital_ref_params[2] = 1.18f * std::exp(0.18f * (grade05 - 2.0f));
+                dg.digital_ref_params[3] = 0.0f;
             }
             dg.color_mat_row0[3] = std::clamp(cfg.digital_output.shadow_detail, 0.0f, 1.0f);
             dg.color_mat_row1[3] = std::clamp(cfg.digital_output.highlight_detail, 0.0f, 1.0f);
@@ -3424,8 +3413,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             auto rawMetrics = PrintToneSolver::extractDigitalRefMetricsFromGrid(
                 std::span<const Float4>(meter_grid_scratch_.data(), nCellsPlus1),
                 meterGridW, meterGridH, digital_anchor_lh_, prepared_digital_k_per_stop_,
-                false, is_mono_, cfg.print_tone.explicit_meter_rect,
-                0.0f, 0.0f);
+                false, is_mono_, cfg.print_tone.explicit_meter_rect);
             auto smoothMetrics = tone_smoother_.update(rawMetrics, smoothAlpha);
             return PrintToneSolver::solveDigitalReferenceTone(
                 smoothMetrics, prepared_digital_k_per_stop_, cfg.print_tone,
@@ -4422,9 +4410,7 @@ LiveScanResult LiveScanSession::renderHostFrame(std::span<const uint8_t> input_b
             rawMetrics = PrintToneSolver::extractDigitalRefMetricsFromGrid(
                 std::span<const Float4>(meter_grid_scratch_.data(), nCellsPlus1),
                 meterGridW, meterGridH, digital_anchor_lh_, prepared_digital_k_per_stop_,
-                true, is_mono_, graph.print_tone.explicit_meter_rect,
-                graph.print_tone.auto_crossover_slope_strength,
-                graph.print_tone.auto_crossover_cast_strength);
+                true, is_mono_, graph.print_tone.explicit_meter_rect);
         } else {
             rawMetrics = PrintToneSolver::extractMetricsFromGrid(
                 std::span<const Float4>(meter_grid_scratch_.data(), nCellsPlus1),
@@ -4524,14 +4510,10 @@ LiveScanResult LiveScanSession::renderHostFrame(std::span<const uint8_t> input_b
                 const float grade05 = (rawStyleCode == 0u)
                     ? std::clamp(graph.digital_output.paper_grade * 2.0f, 0.0f, 5.0f)
                     : std::clamp(graph.digital_output.paper_grade, 0.0f, 5.0f);
-                dg.crossover_params[0] = activeToneState.crossover_slope_r;
-                dg.crossover_params[1] = activeToneState.crossover_slope_b;
-                dg.crossover_params[2] = activeToneState.crossover_pivot_g;
-                dg.crossover_params[3] = is_mono_ ? 0.0f : 1.0f;
-                dg.crossover_shift[0]  = activeToneState.crossover_shift_r;
-                dg.crossover_shift[1]  = activeToneState.crossover_shift_b;
-                dg.crossover_shift[2]  = std::clamp(activeToneState.digital_k_per_stop, 0.08f, 0.45f);
-                dg.crossover_shift[3]  = 1.18f * std::exp(0.18f * (grade05 - 2.0f));
+                dg.digital_ref_params[0] = is_mono_ ? 0.0f : 1.0f;
+                dg.digital_ref_params[1] = std::clamp(activeToneState.digital_k_per_stop, 0.08f, 0.45f);
+                dg.digital_ref_params[2] = 1.18f * std::exp(0.18f * (grade05 - 2.0f));
+                dg.digital_ref_params[3] = 0.0f;
             }
             dg.color_mat_row0[3] = std::clamp(graph.digital_output.shadow_detail, 0.0f, 1.0f);
             dg.color_mat_row1[3] = std::clamp(graph.digital_output.highlight_detail, 0.0f, 1.0f);

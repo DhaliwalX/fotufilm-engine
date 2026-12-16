@@ -72,6 +72,13 @@ public struct WebProfileRequest: Decodable {
         public let redSlope: Float?
         public let blueSlope: Float?
         public let timing: ApproximateNegativeScan.TimingMode?
+        public let dMin: Float?
+        public let dMax: Float?
+        public let dGamma: Float?
+        public let dCurve: [[Float]]?
+        public let dRedCurve: [[Float]]?
+        public let dGreenCurve: [[Float]]?
+        public let dBlueCurve: [[Float]]?
         public let roll: ApproximateNegativeScan.RollBalance?
         /// How strong the scan's densities read, as the edit keeps it
         /// (`WebNativeEdit.Negative.density`).
@@ -165,6 +172,20 @@ public struct WebProfileRequest: Decodable {
             if let blueSlope, !ApproximateNegativeScan.slopeRange.contains(blueSlope) {
                 throw Failure(description: "Invalid blue slope.")
             }
+            if let dMin, !ApproximateNegativeScan.DensityWindow.dMinRange.contains(dMin) {
+                throw Failure(description: "Invalid Dmin bound.")
+            }
+            if let dMax, !ApproximateNegativeScan.DensityWindow.dMaxRange.contains(dMax) {
+                throw Failure(description: "Invalid Dmax bound.")
+            }
+            if let dGamma, !ApproximateNegativeScan.DensityWindow.gammaRange.contains(dGamma) {
+                throw Failure(description: "Invalid density gamma.")
+            }
+            for rawCurve in [dCurve, dRedCurve, dGreenCurve, dBlueCurve] {
+                if let rawCurve, ApproximateNegativeScan.DensityWindow.ToneCurve(pairs: rawCurve) == nil {
+                    throw Failure(description: "Invalid density tone curve.")
+                }
+            }
             let dense = try denseEnd.map { dense -> SIMD3<Float> in
                 guard dense.count == 3 else { throw Failure(description: "Invalid scene measurement.") }
                 return SIMD3(dense[0], dense[1], dense[2])
@@ -187,7 +208,10 @@ public struct WebProfileRequest: Decodable {
                 roll: roll, crosstalk: crosstalk, scanLight: scanLight, reading: reading,
                 camera: camera, balance: balance, neutral: neutral, shadowNeutral: shadowNeutral,
                 borderAnchor: borderAnchor, balanceStrength: balanceStrength,
-                redSlope: redSlope, blueSlope: blueSlope, timing: timing, density: density,
+                redSlope: redSlope, blueSlope: blueSlope, timing: timing,
+                dMin: dMin, dMax: dMax, dGamma: dGamma,
+                dCurve: dCurve, dRedCurve: dRedCurve, dGreenCurve: dGreenCurve, dBlueCurve: dBlueCurve,
+                density: density,
                 chromaDenoise: chromaDenoise, lumaDenoise: lumaDenoise,
                 denoiseDetail: denoiseDetail, denoiseSize: denoiseSize)
             var flare = SIMD3<Float>.zero

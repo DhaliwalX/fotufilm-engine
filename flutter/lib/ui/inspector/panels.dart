@@ -8,6 +8,7 @@ import 'crop_panel.dart';
 import 'develop_panel.dart';
 import 'expose_panel.dart';
 import 'film_panel.dart';
+import 'frame_debug_panel.dart';
 import 'negative_panel.dart';
 import 'pipeline_panel.dart';
 import 'print_panel.dart';
@@ -25,4 +26,5 @@ List<Widget> panelSections(Panel panel, InspectorControls controls) => switch (p
       Panel.crop => cropPanel(controls),
       Panel.selective => selectivePanel(controls),
       Panel.pipeline => pipelinePanel(controls),
+      Panel.frameDebug => frameDebugPanel(controls),
     };

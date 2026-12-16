@@ -653,11 +653,14 @@ final class NegativeScanBalanceTests: XCTestCase {
 
     func testARollsContrastHoldsWhicheverNeutralBalancesTheFrame() throws {
         let stock = try stock("gold200")
-        let weights = NegativeScanModel(stock: stock, setup: setup).weights(separation: 1)
+        let model = NegativeScanModel(stock: stock, setup: setup)
+        let weights = model.weights(separation: 1)
+        let grey = model.greyScale(weights: weights, scale: 1)
         let roll = ApproximateNegativeScan.RollBalance(colour: [0.62, 1.2], frames: 8, level: 1.2,
                                                       slopes: [0.5, 1.3])
-        let gains = ApproximateNegativeScan.contrast(stock: stock, weights: weights,
-                                                     slopes: SIMD2(0.5, 1.3))
+        let gains = ApproximateNegativeScan.rollSlopeGains(
+            stock: stock, slopes: SIMD2(0.5, 1.3),
+            unmix: { ApproximateNegativeScan.straightened(NegativeScanCrosstalk.apply(weights, $0), grey: grey) })
         XCTAssertNotEqual(gains.x, 1, accuracy: 0.02)
         let tones = ApproximateNegativeScan.Tones(denseEnd: SIMD3(0.7, 1.1, 1.4))
         for mode in [ApproximateNegativeScan.BalanceMode.frame, .roll] {

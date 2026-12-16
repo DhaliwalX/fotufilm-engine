@@ -194,6 +194,14 @@ public:
         const std::array<core::Spectrum81, 3>& effective_response,
         const std::array<float, 3>& raw_net_d) noexcept;
 
+    // Exact batch FP64 signed-lobe nonlinear unmix (constructs BaseAwareDyeUnmixer once for all points).
+    static void unmixSignedNetDensities(
+        const core::FilmMaterial& mat,
+        const std::array<core::Spectrum81, 3>& effective_response,
+        const float* raw_net_d_xyz,
+        float* out_analytical_d_xyz,
+        uint32_t count) noexcept;
+
 private:
     struct CachedColorUnmix {
         compute::GpuTextureHandle lut_tex{};

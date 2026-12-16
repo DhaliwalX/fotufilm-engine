@@ -32,17 +32,18 @@ class ToneCurve extends ChangeNotifier {
 
   /// How long the edit has to hold still before the curve is asked for: a slider drag develops
   /// many pictures, and the curve follows the one it settles on.
-  static const settle = Duration(milliseconds: 200);
+  static const settle = Duration(milliseconds: 90);
 
   ToneCurveData? _curve;
+  Object? _lastSeenRequest;
   String? _key, _pendingKey;
   Timer? _timer;
 
   /// Whether this engine charts curves at all: one without the call says so once.
   bool _answers = true;
 
-  /// The curve of the picture last shown, or null while there is none to chart: no film, a
-  /// scanned negative, or an engine that does not chart.
+  /// The curve of the picture last shown, or null while there is none to chart: no film, or an
+  /// engine that does not chart.
   ToneCurveData? get curve => _answers ? _curve : null;
 
   /// The charts on screen: counted, since a layout change may build the new one before the old
@@ -67,6 +68,8 @@ class ToneCurve extends ChangeNotifier {
   void follow() {
     final request = editor.active?.shownRequest, engine = editor.engine;
     if (!_answers || request == null || engine == null) return;
+    if (identical(request, _lastSeenRequest)) return;
+    _lastSeenRequest = request;
     final key = jsonEncode(request);
     if (key == _key || key == _pendingKey) return;
     _pendingKey = key;

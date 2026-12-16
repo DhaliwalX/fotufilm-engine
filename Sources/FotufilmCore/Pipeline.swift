@@ -421,6 +421,7 @@ public struct FotufilmEngine {
         public enum PrintToneMode: UInt32, Sendable, Equatable {
             case off = 0
             case global = 1
+            case fixed = 3
         }
 
         /// Stage 2 display delivery contract (Vogel GPU engine).
@@ -462,10 +463,6 @@ public struct FotufilmEngine {
         /// inner border inset, center weighting, and sky bias, and enables dual-grid spot
         /// protection for small regions under 40% area).
         public var meterRectExplicit: Bool = false
-        /// Lab-Grade Digital Reference v2 auto-crossover slope correction strength `[0...1]`.
-        public var autoCrossoverSlopeStrength: Float = 0
-        /// Lab-Grade Digital Reference v2 auto-crossover residual color cast pull `[0...1]`.
-        public var autoCrossoverCastStrength: Float = 0
         public var deliveryIntent: DeliveryIntent = .legacy
         public var deliveryLimitGamut: DeliveryLimitGamut = .matchContainer
 

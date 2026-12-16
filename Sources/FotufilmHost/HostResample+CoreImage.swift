@@ -40,6 +40,7 @@ final class CoreImageResampler: HostResampler {
                                format: .RGBAf, colorSpace: nil)
             }
             context.clearCaches()
+            context.reclaimResources()
         }
         // The scene was flattened over black when it was decoded; Lanczos reads transparency
         // past the edge, which would otherwise come back as coverage.

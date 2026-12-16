@@ -25,6 +25,7 @@ class LibraryFolders extends StatefulWidget {
     required this.onRescan,
     required this.onRemove,
     required this.onMarkNegative,
+    this.headerTrailing,
   });
 
   final List<LibraryFolder> folders;
@@ -34,6 +35,7 @@ class LibraryFolders extends StatefulWidget {
   final void Function({required bool negative}) onAdd;
   final ValueChanged<LibraryFolder> onRescan, onRemove;
   final void Function(LibraryFolder folder, bool negative) onMarkNegative;
+  final Widget? headerTrailing;
 
   @override
   State<LibraryFolders> createState() => _LibraryFoldersState();
@@ -45,11 +47,29 @@ class _LibraryFoldersState extends State<LibraryFolders> {
 
   static String _node(String folderId, String path) => '$folderId/$path';
 
+  void _expandScope(LibraryScope scope) {
+    if (scope.folderId.isEmpty || scope.folderId == allFolders) return;
+    _expanded.add(_node(scope.folderId, ''));
+    if (scope.path.isEmpty) return;
+    final parts = scope.path.split('/');
+    var current = '';
+    for (final part in parts) {
+      current = current.isEmpty ? part : '$current/$part';
+      _expanded.add(_node(scope.folderId, current));
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _expandScope(widget.scope);
+  }
+
   @override
   void didUpdateWidget(LibraryFolders old) {
     super.didUpdateWidget(old);
     // The chosen folder opens to show what is inside it.
-    _expanded.add(_node(widget.scope.folderId, widget.scope.path));
+    _expandScope(widget.scope);
   }
 
   @override
@@ -125,6 +145,7 @@ class _LibraryFoldersState extends State<LibraryFolders> {
                 ]),
               ),
             ),
+            if (widget.headerTrailing != null) widget.headerTrailing!,
           ]),
         ),
         Expanded(

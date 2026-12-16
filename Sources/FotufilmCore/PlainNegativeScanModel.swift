@@ -83,6 +83,8 @@ extension PlainNegativeScan {
                 strength: Float = 1, balanceStrength: Float = 1,
                 timing: ApproximateNegativeScan.TimingMode = .standard,
                 slopes manualSlopes: SIMD2<Float> = .one,
+                dMin: Float? = nil, dMax: Float? = nil, dGamma: Float? = nil,
+                dCurves: ApproximateNegativeScan.DensityWindow.Curves? = nil,
                 chromaDenoise: Float = 0, lumaDenoise: Float = 0,
                 denoiseDetail: Float = NegativeScanDenoise.defaultDetail,
                 denoiseSize: Float = NegativeScanDenoise.defaultSize) {
@@ -179,12 +181,37 @@ extension PlainNegativeScan {
                       ApproximateNegativeScan.gainRange.upperBound)
         gains.z = min(max(gains.z * clampedSlopes.y, ApproximateNegativeScan.gainRange.lowerBound),
                       ApproximateNegativeScan.gainRange.upperBound)
+        let measuredDMax = dense.map { NegativeScanCrosstalk.apply(weights, $0).y }
+        let window = ApproximateNegativeScan.DensityWindow.resolve(
+            dMin: dMin, dMax: dMax, gamma: dGamma, curves: dCurves, measuredDMax: measuredDMax,
+            fallbackWhite: Self.defaultReference)
+        var effectiveReference = reference
+        var effectiveToe = Self.modelToe
+        var effectiveGains = gains
+        if let window {
+            // For Plain (Normal, no-film) mode without a 3x65 LUT, approximate any master curve
+            // via its effective midpoint gamma while preserving exact [dMin, dMax] endpoints.
+            var effGamma = window.gamma
+            if let master = window.curves?.master, !master.isIdentity {
+                let yMid = min(max(master.evaluate(0.5), 0.08), 0.92)
+                let curveGamma = log(0.5) / log(yMid)
+                if curveGamma.isFinite {
+                    effGamma = min(max(effGamma * curveGamma,
+                                       ApproximateNegativeScan.DensityWindow.gammaRange.lowerBound),
+                                   ApproximateNegativeScan.DensityWindow.gammaRange.upperBound)
+                }
+            }
+            let invGamma = 1 / effGamma
+            effectiveGains *= invGamma
+            effectiveReference = window.dMax * invGamma
+            effectiveToe = pow(10, (window.dMin * invGamma) / Self.gamma)
+        }
         self.border = border
-        self.gains = gains
+        self.gains = effectiveGains
         self.weights = weights
-        self.reference = reference
+        self.reference = effectiveReference
         self.flare = flare
-        self.toe = Self.modelToe
+        self.toe = effectiveToe
         self.balance = balance
         self.chromaDenoise = chromaDenoise.isFinite ? min(max(chromaDenoise, 0), 1) : 0
         self.lumaDenoise = lumaDenoise.isFinite ? min(max(lumaDenoise, 0), 1) : 0
@@ -206,13 +233,17 @@ extension PlainNegativeScan {
                                    holderDetected: Bool = false,
                                    strength: Float = 1, balanceStrength: Float = 1,
                                    timing: ApproximateNegativeScan.TimingMode = .standard,
-                                   slopes manualSlopes: SIMD2<Float> = .one)
+                                   slopes manualSlopes: SIMD2<Float> = .one,
+                                   dMin: Float? = nil, dMax: Float? = nil,
+                                   dGamma: Float? = nil,
+                                   dCurves: ApproximateNegativeScan.DensityWindow.Curves? = nil)
         -> ApproximateNegativeScan.Diagnostics
     {
         let plain = PlainNegativeScan(
             border: border, setup: setup, separation: separation, mode: mode, tones: tones,
             roll: roll, flare: flare, strength: strength, balanceStrength: balanceStrength,
-            timing: timing, slopes: manualSlopes)
+            timing: timing, slopes: manualSlopes, dMin: dMin, dMax: dMax, dGamma: dGamma,
+            dCurves: dCurves)
         let amt = balanceStrength.isFinite ? min(max(balanceStrength, 0), 1) : 1
         let slopeRange = ApproximateNegativeScan.slopeRange
         let clampedSlopes = SIMD2<Float>(
@@ -300,6 +331,22 @@ extension PlainNegativeScan {
             }
             return [Float(0.20), 0.60, 0.85][c]
         }
+        let histStats = ApproximateNegativeScan.densityHistogramStats(
+            grid: tones.grid,
+            unmix: { NegativeScanCrosstalk.apply(plain.weights, $0) },
+            stock: nil)
+        let measuredDMin = histStats?.p01
+        let measuredDMax = histStats?.p99 ?? dense.map { NegativeScanCrosstalk.apply(plain.weights, $0).y }
+        let activeWindow = ApproximateNegativeScan.DensityWindow.resolve(
+            dMin: dMin, dMax: dMax, gamma: dGamma, curves: dCurves, measuredDMax: measuredDMax,
+            fallbackWhite: Self.defaultReference)
+        let autoPlain = PlainNegativeScan(
+            border: border, setup: setup, separation: separation, mode: mode, tones: tones,
+            roll: roll, flare: flare, strength: strength, balanceStrength: balanceStrength,
+            timing: timing, slopes: manualSlopes)
+        let plainAutoDMax = min(
+            max(autoPlain.reference, ApproximateNegativeScan.DensityWindow.dMaxRange.lowerBound),
+            ApproximateNegativeScan.DensityWindow.dMaxRange.upperBound)
         let invLog2 = 1 / log10(Float(2))
         return ApproximateNegativeScan.Diagnostics(
             effectiveBorder: [border.x, border.y, border.z],
@@ -324,7 +371,17 @@ extension PlainNegativeScan {
             rawResiduals: rawRes,
             correctedResiduals: corrRes,
             curveSamples: curves,
-            referenceCurve: refCurve
+            referenceCurve: refCurve,
+            measuredDMin: measuredDMin,
+            measuredDMax: measuredDMax,
+            autoDMin: 0,
+            autoDMax: plainAutoDMax,
+            activeDMin: activeWindow?.dMin,
+            activeDMax: activeWindow?.dMax,
+            activeDGamma: activeWindow?.gamma,
+            targetWhiteDensity: Self.defaultReference,
+            densityHistogram: histStats?.histogram,
+            densityHistogramMaxD: histStats?.maxD
         )
     }
 }

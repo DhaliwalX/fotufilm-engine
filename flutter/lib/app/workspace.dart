@@ -13,6 +13,7 @@ import 'package:flutter/widgets.dart';
 import '../model/editor.dart';
 import '../model/file_types.dart';
 import '../model/film_packs.dart';
+import '../model/negative_document.dart' show isNegative;
 import '../model/panel_layout.dart';
 import '../ui/inspector/inspector.dart';
 import '../ui/kit/focus.dart' show KeyTarget, returnGoesPast;
@@ -25,6 +26,7 @@ import '../ui/workspace/editing_dialogs.dart';
 import '../ui/workspace/export_dialog.dart';
 import '../ui/workspace/film_library.dart';
 import '../ui/workspace/library/library_handoff.dart';
+import '../ui/workspace/library/negative_folders_panel.dart';
 import '../ui/workspace/library/photo_library_view.dart';
 import '../ui/workspace/panel_layout.dart';
 import '../ui/workspace/saved_export_notice.dart';
@@ -330,7 +332,12 @@ class _WorkspaceState extends State<Workspace> {
     const hit = Metrics.resizerHit;
     return Stack(children: [
       Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        SizedBox(width: film, child: FilmLibrary(editor: editor)),
+        SizedBox(
+          width: film,
+          child: isNegative(editor.edit)
+              ? NegativeFoldersPanel(editor: editor)
+              : FilmLibrary(editor: editor),
+        ),
         Expanded(child: EditorViewer(editor: editor, onOpen: _open, dropping: _dropping)),
         SizedBox(
           width: inspector,
@@ -392,8 +399,9 @@ class _WorkspaceState extends State<Workspace> {
     final dock =
         math.min(layout.dockHeight ?? fallback, math.max(tallest, Metrics.compactDockMin * .5));
     final open = editor.filmOpen || editor.inspectorOpen;
+    final negative = isNegative(editor.edit);
     // The strip of films keeps its own height; its grabber only closes it.
-    final strip = editor.filmOpen && !editor.presetsTab;
+    final strip = editor.filmOpen && !editor.presetsTab && !negative;
     final palette = Palette.of(context);
     final rail = Container(
       height: Metrics.compactRail + bottom,
@@ -401,7 +409,9 @@ class _WorkspaceState extends State<Workspace> {
       padding: EdgeInsets.only(bottom: bottom),
       child: CompactRail(editor: editor),
     );
-    final docked = editor.filmOpen ? FilmLibrary(editor: editor) : EditorInspector(editor: editor);
+    final docked = editor.filmOpen
+        ? (negative ? NegativeFoldersPanel(editor: editor) : FilmLibrary(editor: editor))
+        : EditorInspector(editor: editor);
     // A phone held sideways: the dock beside the picture, the full height above the rail.
     if (layout.side) {
       final width = (constraints.maxWidth * .45)

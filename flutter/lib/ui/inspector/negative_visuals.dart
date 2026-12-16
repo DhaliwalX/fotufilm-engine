@@ -1,17 +1,18 @@
 // Live explanatory darkroom visuals for scanned negative conversion:
-// 1. FilmBaseAnchorVisual — shows the sampled anchor swatch, backlight->film base subtraction,
-//    clipped-lamp warning, and optical base densities (D).
-// 2. FlareMaskVisual — shows whether the opaque film holder was detected (green dot only when
+// 1. FlareMaskVisual — shows whether the opaque film holder was detected (green dot only when
 //    auto-measuring it) and exact R/G/B flare % (1 decimal, matching sliders).
-// 3. CrossoverCurveVisual — live before-vs-after R-G & B-G colour residual curves along neutral
+// 2. CrossoverCurveVisual — live before-vs-after R-G & B-G colour residual curves along neutral
 //    grey, showing convergence on 0, shadow/neutral markers, and truthful lock/clamped/rejected
 //    diagnostics.
-// 4. TimingMeterVisual — negative tonal zone bar (-4..+5 EV) with exact stop-aligned axis ticks
+// 3. TimingMeterVisual — negative tonal zone bar (-4..+5 EV) with exact stop-aligned axis ticks
 //    (-4, Mid at 44.4%, +2.3 at 70.2%, +5 EV) and the active print white anchor pin.
+// 4. DensityWindowVisual — interactive net-density histogram with draggable Dmin and Dmax
+//    handles plus a live Tone Curve / gamma overlay.
 import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 
+import '../../model/negative_document.dart';
 import '../kit/help.dart';
 import '../theme/theme.dart';
 
@@ -19,24 +20,6 @@ const _kRed = Color(0xFFE05A4F);
 const _kGreen = Color(0xFF4FB86A);
 const _kBlue = Color(0xFF4D94F0);
 const _kAmber = Color(0xFFD99438);
-
-/// Tone-maps a linear Rec. 2020/display RGB triplet into a legible sRGB swatch colour.
-Color _swatchColor(List? rgb, {Color fallback = const Color(0xFF777777)}) {
-  if (rgb == null || rgb.length < 3) return fallback;
-  final r = (rgb[0] as num?)?.toDouble() ?? 0;
-  final g = (rgb[1] as num?)?.toDouble() ?? 0;
-  final b = (rgb[2] as num?)?.toDouble() ?? 0;
-  final peak = math.max(r, math.max(g, b));
-  if (!peak.isFinite || peak <= 1e-6) return fallback;
-  // Normalize brightness so very dim or >1 linear scans still show their true chromaticity cleanly.
-  final scale = peak > 0.95 ? 0.92 / peak : (peak < 0.25 ? 0.65 / peak : 1.0);
-  int enc(double v) {
-    final c = (v * scale).clamp(0.0, 1.0);
-    final srgb = c <= 0.0031308 ? 12.92 * c : 1.055 * math.pow(c, 1.0 / 2.4) - 0.055;
-    return (srgb.clamp(0.0, 1.0) * 255).round();
-  }
-  return Color.fromARGB(255, enc(r), enc(g), enc(b));
-}
 
 Widget _emptyCard(BuildContext context, {required String title, required String message, required String detail}) {
   final palette = Palette.of(context);
@@ -67,115 +50,6 @@ Widget _emptyCard(BuildContext context, {required String title, required String 
   );
 }
 
-/// Visual explanation of the Clear Film / Backlight anchor and orange-mask optical base density.
-class FilmBaseAnchorVisual extends StatelessWidget {
-  const FilmBaseAnchorVisual({
-    super.key,
-    required this.anchor,
-    required this.sampled,
-    this.diagnostics,
-  });
-
-  /// `'filmBase'` or `'backlight'`.
-  final String anchor;
-  final bool sampled;
-  final Map? diagnostics;
-
-  static const _anchorDetail =
-      'Clear Film measures unexposed film base directly on a rebate or gap between frames—best '
-      'for expired or fogged rolls whose real base tint differs from fresh film. '
-      'Backlight measures bare unobstructed lamp light (an empty carrier or sprocket hole) and '
-      'subtracts the chosen film\'s standard orange mask automatically. Avoid sensor-clipped '
-      'lamp highlights. The R, G, and B bars show base optical density (0–1.2 D).';
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = Palette.of(context);
-    final isBacklight = anchor == 'backlight';
-    final diag = diagnostics;
-    if (diag == null) {
-      return _emptyCard(
-        context,
-        title: isBacklight ? 'Backlight' : 'Clear Film',
-        message: 'Waiting for scan reading…',
-        detail: _anchorDetail,
-      );
-    }
-
-    final anchorRGB = diag['anchorRGB'] as List?;
-    final effBorder = diag['effectiveBorder'] as List?;
-    final clipped = diag['anchorClipped'] == true;
-    final showSubtract = isBacklight && sampled;
-    final anchorSwatch = _swatchColor(anchorRGB);
-    final baseSwatch = _swatchColor(effBorder);
-
-    // Prefer true optical base densities (D, 0..1.2 scale) when emitted by the engine.
-    final rawDensities = diag['baseDensities'] as List?;
-    List<double>? densities;
-    if (rawDensities != null && rawDensities.length == 3) {
-      densities = [for (final v in rawDensities) ((v as num?)?.toDouble() ?? 0).clamp(0.0, 3.0)];
-    }
-
-    // Fallback relative transmission bars if legacy diagnostics lack baseDensities.
-    List<double>? fallbackRatios;
-    if (densities == null && effBorder != null && effBorder.length == 3) {
-      final vals = [for (final v in effBorder) ((v as num?)?.toDouble() ?? 0).clamp(0.0, 1e9)];
-      final peak = vals.reduce(math.max);
-      if (peak > 1e-6) fallbackRatios = [for (final v in vals) (v / peak).clamp(0.05, 1.0)];
-    }
-
-    return Container(
-      padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
-      decoration: BoxDecoration(
-        color: palette.page,
-        borderRadius: BorderRadius.circular(Metrics.radius),
-        border: Border.all(
-          color: clipped ? _kAmber.withValues(alpha: 0.7) : palette.gray300.withValues(alpha: 0.45),
-        ),
-      ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Row(children: [
-          _SwatchChip(
-            color: anchorSwatch,
-            title: showSubtract ? 'Backlight' : (sampled ? 'Sampled Base' : 'Est. Base'),
-          ),
-          if (showSubtract) ...[
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                child: Column(children: [
-                  Text('− mask',
-                      style: editorText(context, size: TextSizes.caption, color: palette.muted)),
-                  const SizedBox(height: 2),
-                  Container(height: 1.5, color: palette.border),
-                ]),
-              ),
-            ),
-            _SwatchChip(color: baseSwatch, title: 'Base'),
-          ] else
-            const Spacer(),
-          if (clipped) ...[
-            const SizedBox(width: 6),
-            _StatusBadge(label: 'Clipped', color: _kAmber),
-          ] else if (isBacklight && !sampled) ...[
-            const SizedBox(width: 6),
-            _StatusBadge(label: 'Pick lamp', color: palette.muted, fill: palette.gray100),
-          ],
-          const SizedBox(width: 4),
-          const HelpButton(detail: _anchorDetail, size: 13),
-        ]),
-        if (densities != null) ...[
-          const SizedBox(height: 7),
-          _MiniRgbDensityBars(densities: densities),
-        ] else if (fallbackRatios != null) ...[
-          const SizedBox(height: 7),
-          _MiniRgbBars(values: fallbackRatios),
-        ],
-      ]),
-    );
-  }
-}
-
 class _StatusBadge extends StatelessWidget {
   const _StatusBadge({required this.label, required this.color, this.fill});
   final String label;
@@ -195,107 +69,6 @@ class _StatusBadge extends StatelessWidget {
         style: editorText(context, size: TextSizes.caption, color: color, weight: FontWeight.w600),
       ),
     );
-  }
-}
-
-class _SwatchChip extends StatelessWidget {
-  const _SwatchChip({required this.color, required this.title});
-  final Color color;
-  final String title;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = Palette.of(context);
-    return Row(mainAxisSize: MainAxisSize.min, children: [
-      Container(
-        width: 24,
-        height: 24,
-        decoration: BoxDecoration(
-          color: color,
-          borderRadius: BorderRadius.circular(5),
-          border: Border.all(color: palette.border),
-        ),
-      ),
-      const SizedBox(width: 6),
-      Text(title, style: editorText(context, size: TextSizes.caption, weight: FontWeight.w500)),
-    ]);
-  }
-}
-
-class _MiniRgbDensityBars extends StatelessWidget {
-  const _MiniRgbDensityBars({required this.densities});
-  final List<double> densities;
-
-  @override
-  Widget build(BuildContext context) {
-    const colors = [_kRed, _kGreen, _kBlue];
-    const labels = ['R', 'G', 'B'];
-    final palette = Palette.of(context);
-    return Row(children: [
-      for (var i = 0; i < 3; i++) ...[
-        if (i > 0) const SizedBox(width: 8),
-        Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-              Text(labels[i],
-                  style: editorText(context, size: TextSizes.caption, color: colors[i], weight: FontWeight.w600)),
-              Text('${densities[i].toStringAsFixed(2)} D',
-                  style: editorText(context, size: TextSizes.caption, color: palette.muted)),
-            ]),
-            const SizedBox(height: 2),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(2),
-              child: SizedBox(
-                height: 4,
-                child: Stack(fit: StackFit.expand, children: [
-                  ColoredBox(color: palette.gray300.withValues(alpha: 0.4)),
-                  FractionallySizedBox(
-                    alignment: Alignment.centerLeft,
-                    widthFactor: (densities[i] / 1.2).clamp(0.04, 1.0),
-                    child: ColoredBox(color: colors[i]),
-                  ),
-                ]),
-              ),
-            ),
-          ]),
-        ),
-      ],
-    ]);
-  }
-}
-
-class _MiniRgbBars extends StatelessWidget {
-  const _MiniRgbBars({required this.values});
-  final List<double> values;
-
-  @override
-  Widget build(BuildContext context) {
-    const colors = [_kRed, _kGreen, _kBlue];
-    const labels = ['R', 'G', 'B'];
-    final palette = Palette.of(context);
-    return Row(children: [
-      for (var i = 0; i < 3; i++) ...[
-        if (i > 0) const SizedBox(width: 6),
-        Text(labels[i], style: editorText(context, size: TextSizes.caption, color: palette.muted)),
-        const SizedBox(width: 3),
-        Expanded(
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(2),
-            child: SizedBox(
-              height: 5,
-              child: Stack(fit: StackFit.expand, children: [
-                ColoredBox(color: palette.gray300.withValues(alpha: 0.4)),
-                FractionallySizedBox(
-                  alignment: Alignment.centerLeft,
-                  widthFactor: values[i].clamp(0.0, 1.0),
-                  child: ColoredBox(color: colors[i]),
-                ),
-              ]),
-            ),
-          ),
-        ),
-      ],
-    ]);
   }
 }
 
@@ -959,4 +732,484 @@ class _TimingMeterPainter extends CustomPainter {
   @override
   bool shouldRepaint(_TimingMeterPainter old) =>
       old.midStops != midStops || old.hiStops != hiStops || old.timedStops != timedStops;
+}
+
+/// Interactive negative net-density histogram (-1.25…3.5 D) showing auto-measured frame bounds
+/// (`p01`–`p99`), directly draggable `Dmin` (shadow floor) and `Dmax` (highlight ceiling) handles,
+/// and a live preview of the active Tone Curve / gamma transfer across `[Dmin, Dmax]`.
+class DensityWindowVisual extends StatefulWidget {
+  const DensityWindowVisual({
+    super.key,
+    required this.dMin,
+    required this.dMax,
+    this.gamma = 1.0,
+    this.curvePoints,
+    required this.manual,
+    this.diagnostics,
+    required this.onChangedDMin,
+    required this.onChangedDMax,
+    this.onChangedGamma,
+    this.onEnd,
+  });
+
+  final double dMin;
+  final double dMax;
+  final double gamma;
+  final List<List<double>>? curvePoints;
+  final bool manual;
+  final Map? diagnostics;
+  final ValueChanged<double> onChangedDMin;
+  final ValueChanged<double> onChangedDMax;
+  final ValueChanged<double>? onChangedGamma;
+  final VoidCallback? onEnd;
+
+  static const _detail =
+      'Histogram of the frame\'s luminance net optical density above clear film base (in D). '
+      'Drag the left (Dmin) and right (Dmax) handles, use the sliders, or sample directly on '
+      'the picture to map [Dmin, Dmax] onto the stock\'s usable tone span; shape tones smoothly '
+      'with the Tone Curve editor below while keeping colour balance separate.';
+
+  @override
+  State<DensityWindowVisual> createState() => _DensityWindowVisualState();
+}
+
+/// Smooth soft-toe gamma curve matching `ApproximateNegativeScan.DensityWindow.shapeGamma`.
+double _shapeGamma(double u, double gamma) {
+  if ((gamma - 1.0).abs() < 1e-4) return u;
+  const eps = 0.02;
+  final p = 1.0 / gamma;
+  final b = math.pow(eps, p).toDouble();
+  final denom = math.pow(1.0 + eps, p).toDouble() - b;
+  if (denom <= 1e-9) return u;
+  return ((math.pow(u.clamp(0.0, 1.0) + eps, p).toDouble() - b) / denom).clamp(0.0, 1.0);
+}
+
+class _DensityWindowVisualState extends State<DensityWindowVisual> {
+  /// Which handle is currently being dragged: `'min'`, `'gamma'`, `'max'`, or `null`.
+  String? _dragging;
+  double? _dragAxisMinD;
+  double? _dragAxisMaxD;
+
+  double get _axisMinD {
+    if (_dragAxisMinD != null) return _dragAxisMinD!;
+    if (widget.dMin >= -0.005) return 0.0;
+    return math.max(-1.5, (widget.dMin * 2.0).floor() / 2.0);
+  }
+
+  double get _axisMaxD {
+    if (_dragAxisMaxD != null) return _dragAxisMaxD!;
+    final histMax = (widget.diagnostics?['densityHistogramMaxD'] as num?)?.toDouble() ?? 1.5;
+    if (widget.dMax <= histMax) return math.max(histMax, 1.0);
+    final expanded = (widget.dMax * 2.0).ceil() / 2.0;
+    return math.min(3.5, math.max(histMax, expanded));
+  }
+
+  double _densityAt(double dx, double width) {
+    if (width <= 0) return 0;
+    final minD = _axisMinD;
+    final maxD = _axisMaxD;
+    return minD + (dx / width).clamp(0.0, 1.0) * math.max(maxD - minD, 0.5);
+  }
+
+  double _xOf(double d, double width) {
+    final minD = _axisMinD;
+    final maxD = _axisMaxD;
+    return ((d - minD) / math.max(maxD - minD, 0.5)).clamp(0.0, 1.0) * width;
+  }
+
+  void _startDrag(double dx, double width) {
+    _dragAxisMinD = _axisMinD;
+    _dragAxisMaxD = _axisMaxD;
+    final xMin = _xOf(widget.dMin, width);
+    final xMax = _xOf(widget.dMax, width);
+    final distMin = (dx - xMin).abs();
+    final distMax = (dx - xMax).abs();
+    if (widget.onChangedGamma != null && (xMax - xMin) >= 24.0) {
+      final midFrac = math.pow(0.5, widget.gamma.clamp(0.4, 2.5)).toDouble();
+      final xMid = xMin + midFrac * (xMax - xMin);
+      final distMid = (dx - xMid).abs();
+      if (distMid < distMin && distMid < distMax) {
+        _dragging = 'gamma';
+        _updateDrag(dx, width);
+        return;
+      }
+    }
+    _dragging = distMin <= distMax ? 'min' : 'max';
+    _updateDrag(dx, width);
+  }
+
+  void _updateDrag(double dx, double width) {
+    if (_dragging == 'gamma') {
+      final xMin = _xOf(widget.dMin, width);
+      final xMax = _xOf(widget.dMax, width);
+      final spanPx = xMax - xMin;
+      if (spanPx <= 4.0) return;
+      final t = ((dx - xMin) / spanPx).clamp(0.17, 0.76);
+      final g = ((math.log(t) / math.log(0.5)).clamp(0.4, 2.5) * 100).round() / 100.0;
+      widget.onChangedGamma?.call(g);
+      return;
+    }
+    final d = (_densityAt(dx, width) * 100).round() / 100.0;
+    if (_dragging == 'min') {
+      widget.onChangedDMin(d.clamp(-1.25, 2.5));
+    } else if (_dragging == 'max') {
+      widget.onChangedDMax(d.clamp(0.05, 3.5));
+    }
+  }
+
+  void _endDrag() {
+    if (_dragging == null) return;
+    _dragging = null;
+    _dragAxisMinD = null;
+    _dragAxisMaxD = null;
+    widget.onEnd?.call();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = Palette.of(context);
+    final diag = widget.diagnostics;
+    final rawHist = diag?['densityHistogram'] as List?;
+    final bins = rawHist != null && rawHist.isNotEmpty
+        ? [for (final v in rawHist) ((v as num?)?.toDouble() ?? 0.0).clamp(0.0, 1.0)]
+        : const <double>[];
+    final histMaxD = (diag?['densityHistogramMaxD'] as num?)?.toDouble() ?? 1.5;
+    final measuredMin = (diag?['measuredDMin'] as num?)?.toDouble();
+    final measuredMax = (diag?['measuredDMax'] as num?)?.toDouble();
+    final axisMin = _axisMinD;
+    final axisMax = _axisMaxD;
+    final hasCurve = widget.curvePoints != null && !isIdentityCurve(widget.curvePoints!);
+    final shapeTag = hasCurve
+        ? ' · Curve'
+        : ((widget.gamma - 1.0).abs() >= 0.005 ? ' · γ ${widget.gamma.toStringAsFixed(2)}' : '');
+    final readout = '${widget.dMin.toStringAsFixed(2)} – ${widget.dMax.toStringAsFixed(2)} D$shapeTag';
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
+      decoration: BoxDecoration(
+        color: palette.page,
+        borderRadius: BorderRadius.circular(Metrics.radius),
+        border: Border.all(
+          color: widget.manual
+              ? palette.accent.withValues(alpha: 0.55)
+              : palette.gray300.withValues(alpha: 0.45),
+        ),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          Expanded(
+            child: Row(children: [
+              Flexible(
+                child: Text(
+                  widget.manual ? 'Density Window · Manual' : 'Density Window · Auto',
+                  overflow: TextOverflow.ellipsis,
+                  style: editorText(context, size: TextSizes.caption, weight: FontWeight.w600),
+                ),
+              ),
+              const HelpButton(detail: DensityWindowVisual._detail, size: 13),
+            ]),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            readout,
+            style: editorText(
+              context,
+              size: TextSizes.caption,
+              color: widget.manual ? palette.accent : palette.muted,
+              weight: FontWeight.w600,
+            ),
+          ),
+        ]),
+        const SizedBox(height: 6),
+        SizedBox(
+          height: 54,
+          child: LayoutBuilder(builder: (context, constraints) {
+            final w = constraints.maxWidth;
+            return MouseRegion(
+              cursor: SystemMouseCursors.resizeLeftRight,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onHorizontalDragStart: (d) => _startDrag(d.localPosition.dx, w),
+                onHorizontalDragUpdate: (d) => _updateDrag(d.localPosition.dx, w),
+                onHorizontalDragEnd: (_) => _endDrag(),
+                onHorizontalDragCancel: _endDrag,
+                onTapUp: (d) {
+                  _startDrag(d.localPosition.dx, w);
+                  _endDrag();
+                },
+                child: RepaintBoundary(
+                  child: CustomPaint(
+                    size: Size(w, 54),
+                    painter: _DensityWindowPainter(
+                      bins: bins,
+                      histMaxD: histMaxD,
+                      axisMinD: axisMin,
+                      axisMaxD: axisMax,
+                      dMin: widget.dMin,
+                      dMax: widget.dMax,
+                      gamma: widget.gamma,
+                      curvePoints: widget.curvePoints,
+                      showGammaHandle: widget.onChangedGamma != null,
+                      measuredMin: measuredMin,
+                      measuredMax: measuredMax,
+                      manual: widget.manual,
+                      trackColor: palette.gray300.withValues(alpha: 0.30),
+                      barColor: palette.gray700.withValues(alpha: 0.72),
+                      outsideShade: palette.page.withValues(alpha: 0.58),
+                      accentColor: palette.accent,
+                      minHandleColor: palette.text,
+                      mutedColor: palette.muted,
+                      labelStyle: editorText(context, size: TextSizes.caption, color: palette.muted),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }),
+        ),
+      ]),
+    );
+  }
+}
+
+class _DensityWindowPainter extends CustomPainter {
+  _DensityWindowPainter({
+    required this.bins,
+    required this.histMaxD,
+    required this.axisMinD,
+    required this.axisMaxD,
+    required this.dMin,
+    required this.dMax,
+    required this.gamma,
+    required this.curvePoints,
+    required this.showGammaHandle,
+    required this.measuredMin,
+    required this.measuredMax,
+    required this.manual,
+    required this.trackColor,
+    required this.barColor,
+    required this.outsideShade,
+    required this.accentColor,
+    required this.minHandleColor,
+    required this.mutedColor,
+    required this.labelStyle,
+  });
+
+  final List<double> bins;
+  final double histMaxD;
+  final double axisMinD;
+  final double axisMaxD;
+  final double dMin;
+  final double dMax;
+  final double gamma;
+  final List<List<double>>? curvePoints;
+  final bool showGammaHandle;
+  final double? measuredMin;
+  final double? measuredMax;
+  final bool manual;
+  final Color trackColor;
+  final Color barColor;
+  final Color outsideShade;
+  final Color accentColor;
+  final Color minHandleColor;
+  final Color mutedColor;
+  final TextStyle labelStyle;
+
+  double _x(double d, double w) =>
+      ((d - axisMinD) / math.max(axisMaxD - axisMinD, 0.5)).clamp(0.0, 1.0) * w;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    const plotTop = 4.0;
+    const plotH = 34.0;
+    const plotBottom = plotTop + plotH;
+
+    final plotRect = RRect.fromRectAndRadius(
+      Rect.fromLTWH(0, plotTop, w, plotH),
+      const Radius.circular(4),
+    );
+    canvas.drawRRect(plotRect, Paint()..color = trackColor);
+
+    canvas.save();
+    canvas.clipRRect(plotRect);
+
+    // Subtle vertical density grid at 0.5 D (narrow span) or 1.0 D (wide span).
+    final span = math.max(axisMaxD - axisMinD, 0.5);
+    final gridStep = span <= 2.5 ? 0.5 : 1.0;
+    final gridPaint = Paint()
+      ..color = mutedColor.withValues(alpha: 0.22)
+      ..strokeWidth = 1;
+    final firstGrid = (axisMinD / gridStep).ceil() * gridStep;
+    for (var d = firstGrid; d < axisMaxD - 0.05; d += gridStep) {
+      if (d <= axisMinD + 0.05) continue;
+      final gx = _x(d, w);
+      final isZero = d.abs() < 0.01;
+      canvas.drawLine(
+        Offset(gx, plotTop),
+        Offset(gx, plotBottom),
+        isZero
+            ? (Paint()
+              ..color = mutedColor.withValues(alpha: 0.48)
+              ..strokeWidth = 1.2)
+            : gridPaint,
+      );
+    }
+
+    // Draw 48-bin density histogram silhouette (starting at clear film base 0.0 D).
+    if (bins.isNotEmpty) {
+      final path = Path()..moveTo(_x(0.0, w), plotBottom);
+      final binSpanD = histMaxD / bins.length;
+      for (var i = 0; i < bins.length; i++) {
+        final cx = _x((i + 0.5) * binSpanD, w);
+        final h = math.pow(bins[i], 0.65).toDouble() * (plotH - 4.0);
+        path.lineTo(cx, plotBottom - h);
+      }
+      path
+        ..lineTo(_x(histMaxD, w), plotBottom)
+        ..close();
+      canvas.drawPath(path, Paint()..color = barColor);
+    }
+
+    final xMin = _x(dMin, w);
+    final xMax = _x(dMax, w);
+
+    // Dim areas outside the active [Dmin, Dmax] window when manual window is active.
+    if (manual) {
+      final shadePaint = Paint()..color = outsideShade;
+      if (xMin > 0) {
+        canvas.drawRect(Rect.fromLTRB(0, plotTop, xMin, plotBottom), shadePaint);
+      }
+      if (xMax < w) {
+        canvas.drawRect(Rect.fromLTRB(xMax, plotTop, w, plotBottom), shadePaint);
+      }
+      canvas.drawRect(
+        Rect.fromLTRB(xMin, plotTop, xMax, plotTop + 2),
+        Paint()..color = accentColor.withValues(alpha: 0.7),
+      );
+    }
+
+    // Tone Curve / gamma transfer overlay across [xMin, xMax].
+    if (xMax - xMin > 8.0) {
+      const steps = 32;
+      final curve = Path();
+      final pts = curvePoints;
+      final curveActive = pts != null && !isIdentityCurve(pts);
+      final slopes = curveActive ? toneCurveSlopes(pts) : null;
+      final gammaActive = (gamma - 1.0).abs() >= 0.005;
+      final shaped = curveActive || gammaActive;
+      for (var i = 0; i <= steps; i++) {
+        final u = i / steps;
+        var v = _shapeGamma(u, gamma);
+        if (curveActive && slopes != null) {
+          v = evaluateToneCurve(pts, slopes, v);
+        }
+        final x = xMin + u * (xMax - xMin);
+        final y = (plotBottom - 1.5) - v.clamp(0.0, 1.0) * (plotH - 3.0);
+        if (i == 0) {
+          curve.moveTo(x, y);
+        } else {
+          curve.lineTo(x, y);
+        }
+      }
+      canvas.drawPath(
+        curve,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..color = (shaped ? accentColor : mutedColor)
+              .withValues(alpha: shaped ? 0.85 : 0.42)
+          ..strokeWidth = shaped ? 1.6 : 1.1,
+      );
+    }
+    canvas.restore();
+
+    // Subtle measured p01 / p99 ticks along the bottom border of the plot.
+    final tickPaint = Paint()
+      ..color = mutedColor.withValues(alpha: 0.65)
+      ..strokeWidth = 1.2;
+    if (measuredMin != null) {
+      final tx = _x(measuredMin!, w);
+      canvas.drawLine(Offset(tx, plotBottom - 4), Offset(tx, plotBottom + 2), tickPaint);
+    }
+    if (measuredMax != null) {
+      final tx = _x(measuredMax!, w);
+      canvas.drawLine(Offset(tx, plotBottom - 4), Offset(tx, plotBottom + 2), tickPaint);
+    }
+
+    // Draw draggable Dmin (left), Gamma (center diamond), and Dmax (right) handles.
+    void drawHandle(double x, Color color) {
+      final clampedX = x.clamp(1.5, math.max(1.5, w - 1.5)).toDouble();
+      canvas.drawLine(
+        Offset(clampedX, plotTop - 1),
+        Offset(clampedX, plotBottom + 1),
+        Paint()
+          ..color = color
+          ..strokeWidth = manual ? 2.0 : 1.4,
+      );
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromCenter(center: Offset(clampedX, plotTop + 3), width: 7, height: 7),
+          const Radius.circular(2),
+        ),
+        Paint()..color = color,
+      );
+    }
+
+    if (showGammaHandle && xMax - xMin >= 24.0) {
+      final midFrac = math.pow(0.5, gamma.clamp(0.4, 2.5)).toDouble();
+      final xMid = (xMin + midFrac * (xMax - xMin)).clamp(4.0, math.max(4.0, w - 4.0)).toDouble();
+      final gammaActive = (gamma - 1.0).abs() >= 0.005;
+      final midColor = gammaActive ? accentColor : mutedColor.withValues(alpha: 0.85);
+      canvas.drawLine(
+        Offset(xMid, plotTop + 3),
+        Offset(xMid, plotBottom + 1),
+        Paint()
+          ..color = midColor.withValues(alpha: 0.55)
+          ..strokeWidth = 1.1,
+      );
+      final cy = plotBottom - 3.5;
+      final diamond = Path()
+        ..moveTo(xMid, cy - 4.0)
+        ..lineTo(xMid + 4.0, cy)
+        ..lineTo(xMid, cy + 4.0)
+        ..lineTo(xMid - 4.0, cy)
+        ..close();
+      canvas.drawPath(diamond, Paint()..color = midColor);
+    }
+
+    drawHandle(xMin, manual ? minHandleColor : mutedColor.withValues(alpha: 0.75));
+    drawHandle(xMax, manual ? accentColor : mutedColor.withValues(alpha: 0.75));
+
+    // Axis ticks spanning axisMinD..axisMaxD.
+    const labelY = plotBottom + 4.0;
+    void paintLabel(String text, double x, {double align = 0.5}) {
+      final tp = TextPainter(
+        text: TextSpan(text: text, style: labelStyle),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      final dx = (x - tp.width * align).clamp(0.0, math.max(0.0, w - tp.width)).toDouble();
+      tp.paint(canvas, Offset(dx, labelY));
+    }
+
+    paintLabel(axisMinD.toStringAsFixed(1), 0, align: 0.0);
+    for (var d = firstGrid; d <= axisMaxD - gridStep * 0.45; d += gridStep) {
+      if (d <= axisMinD + gridStep * 0.45) continue;
+      paintLabel(d.abs() < 0.01 ? '0.0' : d.toStringAsFixed(1), _x(d, w), align: 0.5);
+    }
+    paintLabel('${axisMaxD.toStringAsFixed(1)} D', w, align: 1.0);
+  }
+
+  @override
+  bool shouldRepaint(_DensityWindowPainter old) =>
+      old.bins != bins ||
+      old.dMin != dMin ||
+      old.dMax != dMax ||
+      old.gamma != gamma ||
+      old.curvePoints != curvePoints ||
+      old.showGammaHandle != showGammaHandle ||
+      old.manual != manual ||
+      old.measuredMin != measuredMin ||
+      old.measuredMax != measuredMax ||
+      old.axisMinD != axisMinD ||
+      old.axisMaxD != axisMaxD;
 }
