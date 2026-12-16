@@ -268,7 +268,7 @@ void main() {
     expect(find.byKey(const ValueKey('negative-tone-curve-canvas')), findsOneWidget);
     expect(find.byKey(const ValueKey('curve-channel-rgb')), findsOneWidget);
     expect(find.byKey(const ValueKey('curve-channel-r')), findsOneWidget);
-    expect(find.text('Curve Preset'), findsOneWidget);
+    expect(find.text('Curve Preset'), findsNothing);
     expect(find.text('Auto Range'), findsOneWidget);
     expect(find.byType(DensityWindowVisual), findsOneWidget);
 

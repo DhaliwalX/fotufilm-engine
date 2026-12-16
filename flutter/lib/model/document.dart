@@ -1,4 +1,5 @@
 // An open photograph: its engine handle, its edit history, and the pictures on show for it.
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'catalogue.dart';
@@ -93,6 +94,9 @@ class PhotoDocument {
 
   // ── Encoded / raw RGBA fallback (a host without a native presenter) ─────────────────────────
   ui.Image? previewImage;
+  Uint8List? previewRgba;
+  int previewRgbaWidth = 0;
+  int previewRgbaHeight = 0;
   ui.Image? originalImage;
   ui.Image? detailImage;
   ui.Rect? detailImageRegion;

@@ -208,8 +208,9 @@ test('RenderSession routes scanned negatives to Vogel with split cache, draft de
   assert.equal(lastDevelopArgs.controls.negativeVogel.chromaDenoise, 0.5)
   assert.equal(lastDevelopArgs.controls.negativeVogel.printUserTrimEV, 0.75)
 
-  // Interactive draft drag of EV + Dmin/Dmax/Curve: reuses cached base plan (ZERO WASI!),
-  // suppresses unchanged denoise during drag, and rebakes balanceLut + printToneMode = fixed (2).
+  // Interactive draft drag of EV + Dmin/Dmax + Flutter's exact dCurve / dRedCurve / dGreenCurve /
+  // dBlueCurve keys: reuses cached base plan (ZERO WASI!), suppresses unchanged denoise during
+  // drag, and rebakes balanceLut + printToneMode = fixed (2).
   const draggedEdit = {
     ...scanEdit,
     params: { ...scanEdit.params, ev: 1.25 },
@@ -217,8 +218,9 @@ test('RenderSession routes scanned negatives to Vogel with split cache, draft de
       ...scanEdit.negative,
       dMin: 0.1,
       dMax: 1.8,
-      dGamma: 1.3,
-      toneCurve: { master: [[0, 0], [0.5, 0.62], [1, 1]] },
+      dCurve: [[0, 0], [0.5, 0.62], [1, 1]],
+      dRedCurve: [[0, 0], [0.5, 0.58], [1, 1]],
+      dBlueCurve: [[0, 0], [0.5, 0.42], [1, 1]],
     },
   }
   const draftResult = await session.render({
@@ -237,6 +239,9 @@ test('RenderSession routes scanned negatives to Vogel with split cache, draft de
   assert.equal(lastDevelopArgs.controls.negativeVogel.printToneMode, 2)
   assert.equal(lastDevelopArgs.controls.negativeVogel.balanceLut.length, 195)
   assert.ok(lastDevelopArgs.controls.negativeVogel.balanceLut.some((v) => Math.abs(v) > 1e-3))
+  // Red and blue channels must diverge when dRedCurve and dBlueCurve differ!
+  const midLut = lastDevelopArgs.controls.negativeVogel.balanceLut
+  assert.ok(Math.abs(midLut[0 * 65 + 16] - midLut[2 * 65 + 16]) > 0.05)
 
   session.dispose()
 })

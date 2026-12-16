@@ -722,15 +722,20 @@ export class RenderSession {
             (curNoise[0] > 0.001 || curNoise[1] > 0.001)
 
           // Build a split, resolution-independent base calibration request that strips
-          // densityWindow (Dmin/Dmax/Gamma/Curves), denoise sliders, and (on Lab-Digital-Ref-v2
-          // screen prints) live EV/printExposure/screenExposure so dragging any of those makes
-          // ZERO WASI Swift calls — `patchNegativeVogelPlan` updates the plan in ~0.02 ms!
+          // densityWindow (Dmin/Dmax/Gamma/dCurve/dRedCurve/dGreenCurve/dBlueCurve), denoise
+          // sliders, and (on Lab-Digital-Ref-v2 screen prints) live EV/printExposure/screenExposure
+          // so dragging any of those makes ZERO WASI Swift calls — `patchNegativeVogelPlan`
+          // rebakes the 3×65 balance LUT in ~0.02 ms!
           const isScreenLabV2 =
-            edit.medium === 'screen' && readsModel(edit.negative)
+            (edit.medium ?? 'screen') === 'screen' && readsModel(edit.negative)
           const baseAsked = { ...asked }
           delete baseAsked.dMin
           delete baseAsked.dMax
           delete baseAsked.dGamma
+          delete baseAsked.dCurve
+          delete baseAsked.dRedCurve
+          delete baseAsked.dGreenCurve
+          delete baseAsked.dBlueCurve
           delete baseAsked.toneCurve
           delete baseAsked.chromaDenoise
           delete baseAsked.lumaDenoise
@@ -801,6 +806,10 @@ export class RenderSession {
             Number.isFinite(edit.negative?.dMin) ||
             Number.isFinite(edit.negative?.dMax) ||
             (Number.isFinite(edit.negative?.dGamma) && Math.abs(edit.negative.dGamma - 1) > 1e-4) ||
+            !!edit.negative?.dCurve ||
+            !!edit.negative?.dRedCurve ||
+            !!edit.negative?.dGreenCurve ||
+            !!edit.negative?.dBlueCurve ||
             !!edit.negative?.toneCurve
           if (!basePlan.densityWindowBase && hasUserWindow) {
             const exactReq = {

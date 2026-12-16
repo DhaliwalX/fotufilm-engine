@@ -167,16 +167,21 @@ export function resolveDensityWindow(negativeEdit, measuredDMax, fallbackWhite) 
   const validGamma = Number.isFinite(negativeEdit.dGamma) ? negativeEdit.dGamma : null;
   const hasGamma = validGamma != null && Math.abs(validGamma - DEFAULT_GAMMA) > 1e-4;
   const tc = negativeEdit.toneCurve || null;
-  const curves = tc
-    ? {
-        master: compileToneCurve(tc.master),
-        channels: [
-          compileToneCurve(tc.red),
-          compileToneCurve(tc.green),
-          compileToneCurve(tc.blue),
-        ],
-      }
-    : null;
+  const masterRaw = negativeEdit.dCurve ?? tc?.master ?? null;
+  const redRaw = negativeEdit.dRedCurve ?? tc?.red ?? null;
+  const greenRaw = negativeEdit.dGreenCurve ?? tc?.green ?? null;
+  const blueRaw = negativeEdit.dBlueCurve ?? tc?.blue ?? null;
+  const curves =
+    masterRaw || redRaw || greenRaw || blueRaw
+      ? {
+          master: compileToneCurve(masterRaw),
+          channels: [
+            compileToneCurve(redRaw),
+            compileToneCurve(greenRaw),
+            compileToneCurve(blueRaw),
+          ],
+        }
+      : null;
   const hasCurves = !!(
     curves &&
     (curves.master || curves.channels[0] || curves.channels[1] || curves.channels[2])

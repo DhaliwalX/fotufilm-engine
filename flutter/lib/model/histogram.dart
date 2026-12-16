@@ -20,6 +20,63 @@ class HistogramData {
   Uint32List get blue => channels[2];
   Uint32List get luma => channels[3];
 
+  /// Fast zero-GPU-readback histogram directly from raw RGBA8 preview bytes (used on WebGPU Web),
+  /// striding cleanly to at most ~256 px on the long edge.
+  static HistogramData measureRgba(Uint8List rgba, int width, int height,
+      {bool displayP3 = false}) {
+    if (width <= 0 || height <= 0 || rgba.length < width * height * 4) {
+      return HistogramData(List.generate(9, (_) => Uint32List(256)), 0);
+    }
+    final longEdge = math.max(width, height);
+    final stride = math.max(1, (longEdge / 256).ceil());
+    if (stride == 1) return statistics(rgba, displayP3: displayP3);
+    final channels = List.generate(9, (_) => Uint32List(256));
+    final matrix = displayP3 ? _p3To2020 : _srgbTo2020;
+    final weights = [
+      for (var c = 0; c < 3; c++)
+        [for (var r = 0; r < 3; r++) _luminance[r] * matrix[r * 3 + c]].reduce((a, b) => a + b),
+    ];
+    final total = weights.reduce((a, b) => a + b);
+    final kr = weights[0] / total, kb = weights[2] / total;
+    final inv2Kb = 1.0 / (2 * (1 - kb));
+    final inv2Kr = 1.0 / (2 * (1 - kr));
+    final lms = displayP3 ? _p3ToLms : _srgbToLms;
+    final m00 = lms[0][0], m01 = lms[0][1], m02 = lms[0][2];
+    final m10 = lms[1][0], m11 = lms[1][1], m12 = lms[1][2];
+    final m20 = lms[2][0], m21 = lms[2][1], m22 = lms[2][2];
+    final c0 = channels[0], c1 = channels[1], c2 = channels[2], c3 = channels[3];
+    final c4 = channels[4], c5 = channels[5], c6 = channels[6], c7 = channels[7], c8 = channels[8];
+    var count = 0;
+    final rowStrideBytes = width * 4;
+    for (var y = 0; y < height; y += stride) {
+      final rowBase = y * rowStrideBytes;
+      for (var x = 0; x < width; x += stride) {
+        final i = rowBase + x * 4;
+        if (rgba[i + 3] == 0) continue;
+        final r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+        c0[r]++;
+        c1[g]++;
+        c2[b]++;
+        final yv = g + kr * (r - g) + kb * (b - g);
+        c3[yv.round().clamp(0, 255)]++;
+        c4[(127.5 + (b - yv) * inv2Kb).round().clamp(0, 255)]++;
+        c5[(127.5 + (r - yv) * inv2Kr).round().clamp(0, 255)]++;
+        final rr = _linear[r], gg = _linear[g], bb = _linear[b];
+        final l = _fastCbrt(m00 * rr + m01 * gg + m02 * bb);
+        final mm = _fastCbrt(m10 * rr + m11 * gg + m12 * bb);
+        final s = _fastCbrt(m20 * rr + m21 * gg + m22 * bb);
+        final okL = 0.210454268309314 * l + 0.7936177747023054 * mm - 0.0040720430116193 * s;
+        final okA = 1.9779985324311684 * l - 2.42859224204858 * mm + 0.450593709617411 * s;
+        final okB = 0.0259040424655478 * l + 0.7827717124575296 * mm - 0.8086757549230774 * s;
+        c6[(okL * 255).round().clamp(0, 255)]++;
+        c7[okA.abs() < 1e-7 ? 128 : ((okA / 0.8 + 0.5) * 255).round().clamp(0, 255)]++;
+        c8[okB.abs() < 1e-7 ? 128 : ((okB / 0.8 + 0.5) * 255).round().clamp(0, 255)]++;
+        count++;
+      }
+    }
+    return HistogramData(channels, count);
+  }
+
   /// `image`'s counts, in its own RGB space: Display P3 from the desktop engine, else sRGB.
   static Future<HistogramData?> measure(ui.Image image, {bool displayP3 = true}) async {
     const edge = 256;
@@ -122,7 +179,22 @@ class HistogramData {
       i / 255 <= 0.04045 ? i / 255 / 12.92 : math.pow((i / 255 + 0.055) / 1.055, 2.4).toDouble(),
   ]);
 
-  static double _cbrt(double v) => v < 0 ? -math.pow(-v, 1 / 3).toDouble() : math.pow(v, 1 / 3).toDouble();
+  // 4096-entry cube-root LUT for [0, 1] avoids 130k+ Math.pow calls per histogram on Web WASM.
+  static const _cbrtLutSize = 4096;
+  static final _cbrtLut = Float64List.fromList([
+    for (var i = 0; i <= _cbrtLutSize; i++) math.pow(i / _cbrtLutSize, 1 / 3).toDouble(),
+  ]);
+
+  static double _fastCbrt(double v) {
+    if (v <= 0) return v == 0 ? 0.0 : -_fastCbrt(-v);
+    if (v >= 1.0) return math.pow(v, 1 / 3).toDouble();
+    final f = v * _cbrtLutSize;
+    final i = f.toInt();
+    final t = f - i;
+    return _cbrtLut[i] + (_cbrtLut[i + 1] - _cbrtLut[i]) * t;
+  }
+
+  static double _cbrt(double v) => _fastCbrt(v);
 
   static (double, double, double) _okLab(int r, int g, int b, List<List<double>> m) {
     final rr = _linear[r], gg = _linear[g], bb = _linear[b];
