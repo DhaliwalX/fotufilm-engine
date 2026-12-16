@@ -2,17 +2,35 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { RenderSession } from '../../src/render-session.js'
 import { VogelWebGpuDeveloper } from '../../src/vogel-webgpu-developer.js'
+import { patchNegativeVogelPlan } from '../../src/density-window-lut.js'
+import { scaledRawImage } from '../../src/raw-source.js'
 import { defaultEdit } from '../../src/editor-state.js'
 import { readingRequest } from '../../src/negative-document.js'
 
-test('RenderSession defaults to halide and rejects unknown render engine names', async () => {
+test('RenderSession defaults strictly to Vogel/Slang WebGPU and rejects halide or unknown engines', async () => {
   const session = new RenderSession()
-  assert.equal(session.renderEngine, 'halide')
+  assert.equal(session.renderEngine, 'vogel')
+  await assert.rejects(
+    () => session.setRenderEngine('halide'),
+    /Unsupported render engine.*Vogel\/Slang WebGPU/i,
+  )
   await assert.rejects(
     () => session.setRenderEngine('nonexistent'),
-    /Unknown render engine/i,
+    /Unsupported render engine/i,
   )
-  assert.equal(session.renderEngine, 'halide')
+  assert.equal(session.renderEngine, 'vogel')
+  const fakeImage = { naturalWidth: 32, naturalHeight: 32, width: 32, height: 32 }
+  await assert.rejects(
+    () =>
+      session.render({
+        image: fakeImage,
+        edit: defaultEdit('portra400'),
+        stock: 'portra400',
+        renderEngine: 'halide',
+      }),
+    /Unsupported render engine.*Vogel\/Slang WebGPU/i,
+  )
+  session.dispose()
 })
 
 test('Vogel WebGPU fails explicitly with zero fallback when navigator.gpu is unavailable', async () => {
@@ -34,7 +52,7 @@ test('Vogel WebGPU fails explicitly with zero fallback when navigator.gpu is una
       () => session.setRenderEngine('vogel'),
       /navigator\.gpu is unavailable.*no fallback/i,
     )
-    assert.equal(session.renderEngine, 'halide')
+    assert.equal(session.renderEngine, 'vogel')
   } finally {
     if (globalThis.navigator && origGpu !== undefined) {
       Object.defineProperty(globalThis.navigator, 'gpu', {
@@ -45,11 +63,11 @@ test('Vogel WebGPU fails explicitly with zero fallback when navigator.gpu is una
       // Nothing to restore
     }
   }
+  session.dispose()
 })
 
-test('RenderSession with vogel selected rejects Pipeline Walk and routes scanned negatives to Vogel', async () => {
+test('RenderSession routes scanned negatives to Vogel with split cache, draft denoise bypass, and rawPixels fast path', async () => {
   const session = new RenderSession()
-  // Inject a stubbed Vogel developer to test RenderSession routing & strict rejection gates without WebGPU hardware.
   let stubDevelopCalls = 0
   let lastDevelopArgs = null
   session.vogelDeveloper = {
@@ -59,7 +77,7 @@ test('RenderSession with vogel selected rejects Pipeline Walk and routes scanned
       stubDevelopCalls += 1
       lastDevelopArgs = args
       return {
-        pixels: new Uint8ClampedArray(args.source.width * args.source.height * 4),
+        pixels: new Uint8ClampedArray(args.source.width * args.source.height * 4).fill(128),
         width: args.source.width,
         height: args.source.height,
         elapsed: 1,
@@ -85,10 +103,19 @@ test('RenderSession with vogel selected rejects Pipeline Walk and routes scanned
   )
   assert.equal(stubDevelopCalls, 0)
 
-  // Scanned negatives now route directly through Vogel WebGPU with the resolved negativeVogel plan.
+  // Scanned negatives route through Vogel WebGPU with resolution-independent split base plan.
   const scanEdit = {
     ...defaultEdit('portra400'),
-    negative: { border: [0.4, 0.6, 0.2], reading: 2, scanLight: 'white', crosstalk: 1 },
+    medium: 'screen',
+    params: { ...defaultEdit('portra400').params, ev: 0.75 },
+    negative: {
+      border: [0.4, 0.6, 0.2],
+      reading: 2,
+      scanLight: 'white',
+      crosstalk: 1,
+      chromaDenoise: 0.5,
+      lumaDenoise: 0.25,
+    },
   }
   const fakeSource = {
     width: 4,
@@ -108,19 +135,31 @@ test('RenderSession with vogel selected rejects Pipeline Walk and routes scanned
     average: [0.55, 0.62, 0.48],
   }
   session.catalog = Promise.resolve([{ id: 'portra400', available: [], profile: {} }])
-  session.source = async () => ({ source: fakeSource, canvas: null, original: null })
+  session.source = async () => ({
+    source: fakeSource,
+    canvas: null,
+    original: null,
+    originalPixels: null,
+  })
   session.negativeFraming = async () => fakeReading
-  const expectedReq = {
+
+  const asked = readingRequest(scanEdit.negative, fakeReading, undefined)
+  const baseAsked = { ...asked }
+  delete baseAsked.chromaDenoise
+  delete baseAsked.lumaDenoise
+  delete baseAsked.denoiseDetail
+  delete baseAsked.denoiseSize
+  const expectedBaseReq = {
     kind: 'negative-vogel',
     stock: 'portra400',
-    width: 4,
-    height: 4,
+    width: 1024,
+    height: 1024,
     format: scanEdit.format,
-    medium: scanEdit.medium,
+    medium: 'screen',
     filters: scanEdit.filters,
     filterMetering: scanEdit.filterMetering,
     negative: {
-      ...readingRequest(scanEdit.negative, fakeReading, undefined),
+      ...baseAsked,
       light: { ev: 0, temperature: 6504, tint: 0 },
     },
     controls: {
@@ -128,21 +167,141 @@ test('RenderSession with vogel selected rejects Pipeline Walk and routes scanned
       halationModel: 'legacy',
     },
   }
-  const stubPlan = { paper: 'screen', useNonlinearSpectral: true, border: [0.4, 0.6, 0.2] }
-  session.vogelNegativePlans = new Map([[JSON.stringify(expectedReq), stubPlan]])
-  const result = await session.render({
+  const stubPlan = {
+    paper: 'screen',
+    isMonochrome: false,
+    useNonlinearSpectral: true,
+    useLabDigitalRefV2: true,
+    autoPrintToneMode: 1,
+    printToneMode: 1,
+    printUserTrimEV: 0,
+    balanceMaxD: 4.0,
+    gains: [1, 1, 1],
+    border: [0.4, 0.6, 0.2],
+    densityWindowBase: {
+      targetBlack: 0.16,
+      targetWhite: 1.25,
+      topG: 2.5,
+      topC: [2.5, 2.5, 2.5],
+      baseBalanceLut: new Array(195).fill(0),
+      baseDEq: Array.from({ length: 195 }, (_, idx) => (4.0 * (idx % 65)) / 64),
+      gToC: Array.from({ length: 3 * 129 }, (_, idx) => (2.5 * (idx % 129)) / 128),
+      fallbackWhite: 1.25,
+    },
+  }
+  session.vogelNegativePlans = new Map([[JSON.stringify(expectedBaseReq), stubPlan]])
+
+  // First settled render: full denoise + live EV trim + raw RGBA8 fast path (no PNG/canvas!).
+  const settled = await session.render({
     image: fakeImage,
     edit: scanEdit,
     stock: 'portra400',
-    encode: false,
+    rawPixels: true,
+    draft: false,
     comparison: false,
-    bitDepth: 16,
   })
   assert.equal(stubDevelopCalls, 1)
-  assert.equal(lastDevelopArgs.controls.negativeVogel, stubPlan)
-  assert.equal(result.backend, 'Vogel/WebGPU (Test)')
+  assert.equal(settled.rawFormat, 'rgba8')
+  assert.equal(settled.canvas, null)
+  assert.equal(settled.blob, null)
+  assert.equal(settled.rawPixels.length, 4 * 4 * 4)
+  assert.equal(lastDevelopArgs.controls.negativeVogel.chromaDenoise, 0.5)
+  assert.equal(lastDevelopArgs.controls.negativeVogel.printUserTrimEV, 0.75)
 
-  const back = await session.setRenderEngine('halide')
-  assert.equal(back.renderEngine, 'halide')
+  // Interactive draft drag of EV + Dmin/Dmax/Curve: reuses cached base plan (ZERO WASI!),
+  // suppresses unchanged denoise during drag, and rebakes balanceLut + printToneMode = fixed (2).
+  const draggedEdit = {
+    ...scanEdit,
+    params: { ...scanEdit.params, ev: 1.25 },
+    negative: {
+      ...scanEdit.negative,
+      dMin: 0.1,
+      dMax: 1.8,
+      dGamma: 1.3,
+      toneCurve: { master: [[0, 0], [0.5, 0.62], [1, 1]] },
+    },
+  }
+  const draftResult = await session.render({
+    image: fakeImage,
+    edit: draggedEdit,
+    stock: 'portra400',
+    rawPixels: true,
+    draft: true,
+    comparison: false,
+  })
+  assert.equal(stubDevelopCalls, 2)
+  assert.equal(draftResult.rawFormat, 'rgba8')
+  assert.equal(lastDevelopArgs.controls.negativeVogel.chromaDenoise, 0)
+  assert.equal(lastDevelopArgs.controls.negativeVogel.lumaDenoise, 0)
+  assert.equal(lastDevelopArgs.controls.negativeVogel.printUserTrimEV, 1.25)
+  assert.equal(lastDevelopArgs.controls.negativeVogel.printToneMode, 2)
+  assert.equal(lastDevelopArgs.controls.negativeVogel.balanceLut.length, 195)
+  assert.ok(lastDevelopArgs.controls.negativeVogel.balanceLut.some((v) => Math.abs(v) > 1e-3))
+
   session.dispose()
+})
+
+test('patchNegativeVogelPlan identity at stock usable span matches zero delta', () => {
+  const basePlan = {
+    isMonochrome: true,
+    useLabDigitalRefV2: true,
+    autoPrintToneMode: 1,
+    printToneMode: 1,
+    printUserTrimEV: 0,
+    balanceMaxD: 4.0,
+    gains: [1, 1, 1],
+    balanceLut: null,
+    densityWindowBase: {
+      targetBlack: 0.14,
+      targetWhite: 1.25,
+      topG: 2.5,
+      topC: [2.5, 2.5, 2.5],
+      baseBalanceLut: new Array(195).fill(0),
+      baseDEq: Array.from({ length: 195 }, (_, idx) => (4.0 * (idx % 65)) / 64),
+      gToC: Array.from({ length: 3 * 129 }, (_, idx) => (2.5 * (idx % 129)) / 128),
+      fallbackWhite: 1.25,
+    },
+  }
+  const patched = patchNegativeVogelPlan(basePlan, {
+    edit: {
+      params: { ev: 0 },
+      profile: {},
+      negative: { dMin: 0.14, dMax: 1.25, dGamma: 1.0 },
+    },
+    reading: { dense: [1.25, 1.25, 1.25] },
+    suppressDenoise: false,
+  })
+  assert.equal(patched.printToneMode, 2)
+  for (let i = 0; i < 195; i++) {
+    assert.ok(Math.abs((patched.balanceLut?.[i] ?? 0)) < 1e-5, `index ${i} expected ~0`)
+  }
+})
+
+test('scaledRawImage builds a bounded 2048px linear working copy with camera matrix applied', () => {
+  const w = 4096, h = 2048
+  const data = new Uint16Array(w * h * 3)
+  for (let i = 0; i < w * h; i++) {
+    data[i * 3 + 0] = 65535
+    data[i * 3 + 1] = 32768
+    data[i * 3 + 2] = 0
+  }
+  const working = scaledRawImage({
+    naturalWidth: w,
+    naturalHeight: h,
+    width: w,
+    height: h,
+    raw: {
+      data,
+      colors: 3,
+      sceneScale: 1,
+      profile: { matrix: [1, 0, 0, 0, 1, 0, 0, 0, 1] },
+    },
+  }, 2048)
+  assert.equal(working.naturalWidth, 2048)
+  assert.equal(working.naturalHeight, 1024)
+  assert.ok(working.linear.data instanceof Float32Array)
+  assert.ok(Math.abs(working.linear.data[0] - 1.0) < 1e-3)
+  assert.ok(Math.abs(working.linear.data[1] - 0.5) < 1e-3)
+  assert.ok(Math.abs(working.linear.data[2] - 0.0) < 1e-3)
+  assert.equal(working.linear.data[3], 1.0)
 })

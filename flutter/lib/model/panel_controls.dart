@@ -155,7 +155,7 @@ class PanelControls {
           edit['halationModel'] ?? 'legacy', [
         for (final c in ((halationModel['choices'] as List?) ?? const []).cast<Json>())
           (c['id'] as String, c['label'] as String),
-      ], available: hasFilm && !negative && !fixed),
+      ], available: hasFilm && !negative && !fixed && !editor.isVogelOnly),
       ..._profileControls('film', 'Film', sections,
           available: hasFilm && !negative && !fixed, profile: profile),
 
@@ -184,7 +184,7 @@ class PanelControls {
         ),
       _toggle('localTone', control('localTone')['title'] as String, 'Light', 'Light',
           edit['localTone'] == true,
-          available: !printed),
+          available: !printed && !editor.isVogelOnly),
       _toggle('gradeSpace', control('gradeSpace')['title'] as String, 'Light', 'Output Levels',
           edit['gradeSpace'] == true),
       ..._profileControls('light', 'Light', sections,
@@ -217,7 +217,8 @@ class PanelControls {
       if (c['group'] != group) continue;
       final field = c['field'] as String, id = 'profile:$field';
       final active = Catalogue.profileControl(c, edit, stock);
-      final offered = available && Catalogue.profileControlAvailable(c, edit, stock);
+      final offered = available &&
+          Catalogue.profileControlAvailable(c, edit, stock, vogelOnly: editor.isVogelOnly);
       final section = sections[c['section']] ?? c['title'] as String;
       final value = profile[field] ?? Catalogue.profileDefault(active);
       switch (c['kind']) {

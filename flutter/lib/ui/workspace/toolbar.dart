@@ -499,7 +499,8 @@ void showMoreOptions(BuildContext anchor, EditorCommands commands) {
           checked: editor.negatives.showNegative,
           onSelected: noPhoto ? null : editor.negatives.toggleShowNegative,
         ),
-      MenuItem(label: 'Inspect pipeline', icon: 'pipeline', onSelected: () => open(Panel.pipeline)),
+      if (editor.supportsPipelineStages)
+        MenuItem(label: 'Inspect pipeline', icon: 'pipeline', onSelected: () => open(Panel.pipeline)),
       if (kDebugMode && editor.negatives.negative != null)
         MenuItem(
           label: 'Frame Boundary Debug',

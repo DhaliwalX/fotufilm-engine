@@ -258,6 +258,15 @@ const P3_TO_SRGB = [
   -0.0196376, -0.0786361, 1.0982735,
 ];
 
+// 4096-entry linear -> sRGB LUT: ~10x faster than Math.pow(c, 1/2.4) in JS for Normal / original frames.
+const SRGB_LUT_SIZE = 4096;
+const SRGB_LUT_8 = new Uint8Array(SRGB_LUT_SIZE + 1);
+for (let i = 0; i <= SRGB_LUT_SIZE; i++) {
+  const c = i / SRGB_LUT_SIZE;
+  const s = c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+  SRGB_LUT_8[i] = Math.round(s * 255);
+}
+
 function linearToSrgb(v) {
   const c = clamp(v, 0, 1);
   return c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
@@ -369,7 +378,7 @@ function resolveDigitalStyleCode(mediumId, digitalReference) {
   return 3; // auto-levels default
 }
 
-function hashSampledBuffer(buf, w, h) {
+export function hashSampledBuffer(buf, w, h) {
   let lo = (0x811c9dc5 ^ (w * 2654435761)) >>> 0;
   let hi = (0x9e3779b9 ^ (h * 2246822519)) >>> 0;
   const u8 = buf instanceof Uint8Array || buf instanceof Uint8ClampedArray
@@ -397,8 +406,20 @@ export class VogelWebGpuDeveloper {
     this.uncapturedErrorMessage = null;
     this.disposed = false;
     this._stockCache = new Map();
-    this._sourceUploadCache = new WeakMap();
+    this._sourceMeta = new WeakMap();
     this._renderQueue = Promise.resolve();
+    this._hasNativeSelectInput = typeof mod._vogel_select_input === "function";
+
+    // Persistent WASM scratch buffers: zero per-frame _malloc/_free churn during 120fps drags.
+    this._slotPtr = mod._malloc(SLOT.COUNT * 8);
+    this._respPtr = mod._malloc(243 * 4);
+    this._unmixPtr = mod._malloc(9 * 4);
+    this._balPtr = mod._malloc(195 * 4);
+    this._strPtr = mod._malloc(256);
+    this._strCap = 256;
+    this._outPtr = 0;
+    this._outCap = 0;
+    this._slotsBuf = new Float64Array(SLOT.COUNT);
 
     this._onUncapturedError = (event) => {
       this.uncapturedErrorMessage = event.error?.message || "Uncaptured WebGPU error";
@@ -437,56 +458,67 @@ export class VogelWebGpuDeveloper {
       const mjsUrl = baseUrlFn("vogel/vogel.mjs");
       const packUrl = baseUrlFn("vogel/full_catalog.ffpack");
       const priorUrl = baseUrlFn("vogel/rec2020-reflectance-prior.coeff");
-      const manifestUrl = baseUrlFn("vogel/shaders/manifest.json");
+      const bundleUrl = baseUrlFn("vogel/shaders/wgsl-bundle.json");
 
-      const [createModule, packResp, priorResp, manifestResp] = await Promise.all([
+      // Single-request WGSL bundle (1 HTTP fetch instead of 51) with automatic fallback to
+      // manifest + individual .wgsl files for older staged asset directories.
+      const [createModule, packResp, priorResp, bundleResp] = await Promise.all([
         import(/* @vite-ignore */ mjsUrl).then((m) => m.default),
         fetch(packUrl),
         fetch(priorUrl),
-        fetch(manifestUrl),
+        fetch(bundleUrl).catch(() => null),
       ]);
       if (!packResp.ok) throw new Error(`HTTP ${packResp.status} loading ${packUrl}`);
       if (!priorResp.ok) throw new Error(`HTTP ${priorResp.status} loading ${priorUrl}`);
-      if (!manifestResp.ok) throw new Error(`HTTP ${manifestResp.status} loading ${manifestUrl}`);
-
-      const [packBytes, priorBytes, manifest, mod] = await Promise.all([
-        packResp.arrayBuffer().then((ab) => new Uint8Array(ab)),
-        priorResp.arrayBuffer().then((ab) => new Uint8Array(ab)),
-        manifestResp.json(),
-        createModule({ locateFile: (name) => baseUrlFn(`vogel/${name}`) }),
-      ]);
-
-      const stems = new Set();
-      for (const entry of manifest.entries || manifest.shaders || []) {
-        if (entry?.output_stem) stems.add(entry.output_stem);
-        else if (entry?.stem) stems.add(entry.stem);
-        else if (typeof entry === "string") stems.add(entry);
-      }
-      if (stems.size === 0) {
-        throw new Error("Vogel WebGPU: shader manifest contains no WGSL entries");
-      }
 
       const wgslSources = new Map();
+      const loadWgsl = async () => {
+        if (bundleResp && bundleResp.ok) {
+          const bundle = await bundleResp.json();
+          for (const [stem, code] of Object.entries(bundle)) {
+            if (typeof code === "string") wgslSources.set(stem, code);
+          }
+          if (wgslSources.size > 0) return;
+        }
+        const manifestUrl = baseUrlFn("vogel/shaders/manifest.json");
+        const manifestResp = await fetch(manifestUrl);
+        if (!manifestResp.ok) throw new Error(`HTTP ${manifestResp.status} loading ${manifestUrl}`);
+        const manifest = await manifestResp.json();
+        const stems = new Set();
+        for (const entry of manifest.entries || manifest.shaders || []) {
+          if (entry?.output_stem) stems.add(entry.output_stem);
+          else if (entry?.stem) stems.add(entry.stem);
+          else if (typeof entry === "string") stems.add(entry);
+        }
+        if (stems.size === 0) {
+          throw new Error("Vogel WebGPU: shader manifest contains no WGSL entries");
+        }
+        await Promise.all(
+          Array.from(stems).map(async (stem) => {
+            const url = baseUrlFn(`vogel/shaders/wgsl/${stem}.wgsl`);
+            const resp = await fetch(url);
+            if (!resp.ok) {
+              throw new Error(`Vogel WebGPU: failed to fetch WGSL shader '${stem}' (HTTP ${resp.status})`);
+            }
+            wgslSources.set(stem, await resp.text());
+          }),
+        );
+      };
+
+      const [packBytes, priorBytes, mod] = await Promise.all([
+        packResp.arrayBuffer().then((ab) => new Uint8Array(ab)),
+        priorResp.arrayBuffer().then((ab) => new Uint8Array(ab)),
+        createModule({ locateFile: (name) => baseUrlFn(`vogel/${name}`) }),
+        loadWgsl(),
+      ]);
+
+      // Shader modules compile lazily on first pipeline creation inside webgpu_backend.cpp
+      // (avoiding 51 eager getCompilationInfo IPC round-trips at startup).
       const modules = new Map();
-      await Promise.all(
-        Array.from(stems).map(async (stem) => {
-          const url = baseUrlFn(`vogel/shaders/wgsl/${stem}.wgsl`);
-          const resp = await fetch(url);
-          if (!resp.ok) {
-            throw new Error(`Vogel WebGPU: failed to fetch WGSL shader '${stem}' (HTTP ${resp.status})`);
-          }
-          const code = await resp.text();
-          wgslSources.set(stem, code);
-          const shaderMod = device.createShaderModule({ label: stem, code });
-          const ci = await shaderMod.getCompilationInfo();
-          const errs = ci.messages.filter((m) => m.type === "error");
-          if (errs.length > 0) {
-            throw new Error(
-              `Vogel WebGPU: WGSL compile error in ${stem}: ${errs.map((e) => `L${e.lineNum}: ${e.message}`).join("; ")}`,
-            );
-          }
-          modules.set(stem, shaderMod);
-        }),
+      const uboAlign = Math.max(
+        device.limits?.minUniformBufferOffsetAlignment || 256,
+        device.limits?.minStorageBufferOffsetAlignment || 256,
+        256,
       );
 
       mod._vogelGpu = {
@@ -503,7 +535,14 @@ export class VogelWebGpuDeveloper {
         samplers: new Map(),
         nextId: 1,
         enc: null,
-        tempUbos: [],
+        uboAlign,
+        uboArenaSize: 2 * 1024 * 1024,
+        uboArena: null,
+        uboArenaCap: 0,
+        uboOffset: 0,
+        retiredUbos: [],
+        texReadbackStaging: null,
+        bufReadbackStaging: null,
         hadError: false,
         lastError: "",
         submitStartMs: 0,
@@ -711,36 +750,91 @@ export class VogelWebGpuDeveloper {
     const t0 = performance.now();
     const { x, y, width, height } = region;
     const raw = await source.read(x, y, width, height);
-    const lin = decodeRGBA(raw);
+    const lin = raw instanceof Float32Array ? raw : decodeRGBA(raw);
     const evGain = Math.pow(2, controls.ev ?? controls.exposure ?? 0);
     const wb = whiteBalanceGains(controls.temperature, controls.tint);
+    const gR = evGain * wb[0];
+    const gG = evGain * wb[1];
+    const gB = evGain * wb[2];
     const bitDepth = output.bitDepth === 16 ? 16 : 8;
     const isP3 = output.colorSpace === "display-p3";
-    const pixels = bitDepth === 16
-      ? new Uint16Array(width * height * 4)
-      : new Uint8ClampedArray(width * height * 4);
-    const scale = bitDepth === 16 ? 65535 : 255;
+    const nPix = width * height;
+    const m0 = isP3 ? 1.34357825 : 1.66049100;
+    const m1 = isP3 ? -0.28217967 : -0.58764114;
+    const m2 = isP3 ? -0.06139858 : -0.07284986;
+    const m3 = isP3 ? -0.06529745 : -0.12455047;
+    const m4 = isP3 ? 1.07578792 : 1.13289990;
+    const m5 = isP3 ? -0.01049046 : -0.00834942;
+    const m6 = isP3 ? 0.00282179 : -0.01815076;
+    const m7 = isP3 ? -0.01959850 : -0.10057890;
+    const m8 = isP3 ? 1.01677671 : 1.11872966;
 
-    for (let i = 0; i < width * height; i++) {
-      const r = lin[i * 4 + 0] * evGain * wb[0];
-      const g = lin[i * 4 + 1] * evGain * wb[1];
-      const b = lin[i * 4 + 2] * evGain * wb[2];
-      let dr, dg, db;
-      if (isP3) {
-        dr = 1.34357825 * r - 0.28217967 * g - 0.06139858 * b;
-        dg = -0.06529745 * r + 1.07578792 * g - 0.01049046 * b;
-        db = 0.00282179 * r - 0.01959850 * g + 1.01677671 * b;
-      } else {
-        dr = 1.66049100 * r - 0.58764114 * g - 0.07284986 * b;
-        dg = -0.12455047 * r + 1.13289990 * g - 0.00834942 * b;
-        db = -0.01815076 * r - 0.10057890 * g + 1.11872966 * b;
+    if (bitDepth === 8) {
+      const pixels = new Uint8ClampedArray(nPix * 4);
+      const lut = SRGB_LUT_8;
+      const scale = SRGB_LUT_SIZE;
+      for (let i = 0, p = 0; i < nPix; i++, p += 4) {
+        const r = lin[p] * gR;
+        const g = lin[p + 1] * gG;
+        const b = lin[p + 2] * gB;
+        const dr = m0 * r + m1 * g + m2 * b;
+        const dg = m3 * r + m4 * g + m5 * b;
+        const db = m6 * r + m7 * g + m8 * b;
+        pixels[p] = lut[dr <= 0 ? 0 : dr >= 1 ? scale : (dr * scale + 0.5) | 0];
+        pixels[p + 1] = lut[dg <= 0 ? 0 : dg >= 1 ? scale : (dg * scale + 0.5) | 0];
+        pixels[p + 2] = lut[db <= 0 ? 0 : db >= 1 ? scale : (db * scale + 0.5) | 0];
+        pixels[p + 3] = 255;
       }
-      pixels[i * 4 + 0] = Math.round(linearToSrgb(dr) * scale);
-      pixels[i * 4 + 1] = Math.round(linearToSrgb(dg) * scale);
-      pixels[i * 4 + 2] = Math.round(linearToSrgb(db) * scale);
-      pixels[i * 4 + 3] = scale;
+      return { pixels, width, height, elapsed: performance.now() - t0 };
+    }
+
+    const pixels = new Uint16Array(nPix * 4);
+    for (let i = 0, p = 0; i < nPix; i++, p += 4) {
+      const r = lin[p] * gR;
+      const g = lin[p + 1] * gG;
+      const b = lin[p + 2] * gB;
+      const dr = m0 * r + m1 * g + m2 * b;
+      const dg = m3 * r + m4 * g + m5 * b;
+      const db = m6 * r + m7 * g + m8 * b;
+      pixels[p] = Math.round(linearToSrgb(dr) * 65535);
+      pixels[p + 1] = Math.round(linearToSrgb(dg) * 65535);
+      pixels[p + 2] = Math.round(linearToSrgb(db) * 65535);
+      pixels[p + 3] = 65535;
     }
     return { pixels, width, height, elapsed: performance.now() - t0 };
+  }
+
+  /// Fast check + selection of an already-uploaded source on the GPU (zero read/upload when hit).
+  selectUploadedSource(width, height, hashLo, hashHi) {
+    if (!this._hasNativeSelectInput) return false;
+    return this.mod._vogel_select_input(this.handle, width, height, hashLo, hashHi) !== 0;
+  }
+
+  /// Explicitly upload a raw pixel buffer (used by the WebGPU worker on cache miss).
+  uploadSourceBuffer(rawFull, fullW, fullH, hashLo, hashHi) {
+    if (this._hasNativeSelectInput &&
+        this.mod._vogel_select_input(this.handle, fullW, fullH, hashLo, hashHi) !== 0) {
+      return;
+    }
+    const isF32 = rawFull instanceof Float32Array;
+    const byteLen = isF32 ? fullW * fullH * 16 : fullW * fullH * 4;
+    const inPtr = this.mod._malloc(byteLen);
+    if (!inPtr) throw new Error("Vogel WebGPU: WASM out of memory uploading source frame");
+    let okUp = 0;
+    try {
+      if (isF32) {
+        this.mod.HEAPF32.set(rawFull.subarray(0, fullW * fullH * 4), inPtr >> 2);
+        okUp = this.mod._vogel_set_input_rgba32f(this.handle, inPtr, fullW, fullH, hashLo, hashHi);
+      } else {
+        this.mod.HEAPU8.set(rawFull.subarray(0, byteLen), inPtr);
+        okUp = this.mod._vogel_set_input_rgba8(this.handle, inPtr, fullW, fullH, hashLo, hashHi);
+      }
+    } finally {
+      this.mod._free(inPtr);
+    }
+    if (!okUp) {
+      throw new Error(`Vogel WebGPU: ${this.mod.UTF8ToString(this.mod._vogel_last_error())}`);
+    }
   }
 
   develop(args) {
@@ -795,33 +889,31 @@ export class VogelWebGpuDeveloper {
       );
     }
 
-    // Read full source image and upload once per content hash (C++ StillSession caches DevelopedFilm & proxy stats!).
-    const rawFull = await source.read(0, 0, fullW, fullH);
-    if (stale()) return null;
-
-    const [hashLo, hashHi] = hashSampledBuffer(rawFull, fullW, fullH);
-    const cachedKey = `${fullW}x${fullH}:${hashLo}:${hashHi}`;
-    if (this._sourceUploadCache.get(source) !== cachedKey) {
-      const isF32 = rawFull instanceof Float32Array;
-      const byteLen = isF32 ? fullW * fullH * 16 : fullW * fullH * 4;
-      const inPtr = this.mod._malloc(byteLen);
-      if (!inPtr) throw new Error("Vogel WebGPU: WASM out of memory uploading source frame");
-      let okUp = 0;
-      try {
-        if (isF32) {
-          this.mod.HEAPF32.set(rawFull.subarray(0, fullW * fullH * 4), inPtr >> 2);
-          okUp = this.mod._vogel_set_input_rgba32f(this.handle, inPtr, fullW, fullH, hashLo, hashHi);
-        } else {
-          this.mod.HEAPU8.set(rawFull.subarray(0, byteLen), inPtr);
-          okUp = this.mod._vogel_set_input_rgba8(this.handle, inPtr, fullW, fullH, hashLo, hashHi);
-        }
-      } finally {
-        this.mod._free(inPtr);
-      }
-      if (!okUp) {
-        throw new Error(`Vogel WebGPU: ${this.mod.UTF8ToString(this.mod._vogel_last_error())}`);
-      }
-      this._sourceUploadCache.set(source, cachedKey);
+    // Check if this source is already resident on the GPU (C++ 4-slot LRU cache!) BEFORE
+    // calling source.read() — eliminates pixel reads, allocations, hashing, and texture uploads
+    // across all slider drags and drag <-> settle transitions!
+    let rawFull = null;
+    const known = this._sourceMeta.get(source);
+    let selected = false;
+    if (known && known.w === fullW && known.h === fullH &&
+        this._hasNativeSelectInput &&
+        this.mod._vogel_select_input(this.handle, fullW, fullH, known.hashLo, known.hashHi) !== 0) {
+      selected = true;
+    } else if (source._preloaded &&
+               this._hasNativeSelectInput &&
+               this.mod._vogel_select_input(
+                 this.handle, fullW, fullH, source._preloaded.hashLo, source._preloaded.hashHi,
+               ) !== 0) {
+      selected = true;
+    }
+    if (!selected) {
+      rawFull = await source.read(0, 0, fullW, fullH);
+      if (stale()) return null;
+      const [hashLo, hashHi] = source._preloaded
+        ? [source._preloaded.hashLo, source._preloaded.hashHi]
+        : hashSampledBuffer(rawFull, fullW, fullH);
+      this.uploadSourceBuffer(rawFull, fullW, fullH, hashLo, hashHi);
+      this._sourceMeta.set(source, { w: fullW, h: fullH, hashLo, hashHi });
     }
 
     const isMono = stock.is_mono;
@@ -1101,8 +1193,9 @@ export class VogelWebGpuDeveloper {
       : 0;
     const enableOutputGrade = !isCineonLog && hasColorGrade;
 
-    // Pack flat double slots -> C++ ff_graph_desc_t
-    const slots = new Float64Array(SLOT.COUNT);
+    // Pack flat double slots -> C++ ff_graph_desc_t (reuses persistent Float64Array).
+    const slots = this._slotsBuf;
+    slots.fill(0);
     slots[SLOT.MEDIUM] = medium.kind;
     slots[SLOT.EXPOSURE_EV] = exposureEv;
     slots[SLOT.PUSH_PULL_STOPS] = pushStops;
@@ -1220,9 +1313,19 @@ export class VogelWebGpuDeveloper {
     slots[SLOT.LAB_SCAN_SHIFT_R] = 0.0;
     slots[SLOT.LAB_SCAN_SHIFT_G] = 0.0;
     slots[SLOT.LAB_SCAN_SHIFT_B] = 0.0;
-    slots[SLOT.RECEIVER_BANDS_R] = 0.0;
-    slots[SLOT.RECEIVER_BANDS_G] = 0.0;
-    slots[SLOT.RECEIVER_BANDS_B] = 0.0;
+    const hasCustomBands =
+      Number.isFinite(profile.screenRedBand) ||
+      Number.isFinite(profile.screenGreenBand) ||
+      Number.isFinite(profile.screenBlueBand);
+    slots[SLOT.RECEIVER_BANDS_R] = hasCustomBands
+      ? clamp(Number(profile.screenRedBand ?? 695), 400, 740)
+      : 0.0;
+    slots[SLOT.RECEIVER_BANDS_G] = hasCustomBands
+      ? clamp(Number(profile.screenGreenBand ?? 550), 400, 740)
+      : 0.0;
+    slots[SLOT.RECEIVER_BANDS_B] = hasCustomBands
+      ? clamp(Number(profile.screenBlueBand ?? 475), 400, 740)
+      : 0.0;
     slots[SLOT.DISPLAY_SHOULDER_KNEE] = (!isCineonLog && stock.polarity === 1 && mediumId !== "negative") ? 0.7 : 0.0;
 
     const bitDepth = output.bitDepth === 16 ? 16 : 8;
@@ -1313,23 +1416,27 @@ export class VogelWebGpuDeveloper {
           Math.abs(pfSaturation - 1) > 1e-5 ||
           Math.abs(pfVibrance) > 1e-5);
 
-      // Identify bare-light / non-finite pixels inside ROI (painted black after print stage, matching HostDeveloper+Vogel.swift).
-      const linFull = rawFull instanceof Float32Array ? rawFull : decodeRGBA(rawFull);
-      const flare = scanPlan.flare || [0, 0, 0];
-      const maxS = scanPlan.maxSample || [1e30, 1e30, 1e30];
-      if (maxS[0] < 1e29 || maxS[1] < 1e29 || maxS[2] < 1e29) {
-        for (let y = 0; y < height; y++) {
-          const srcRow = (roiY + y) * fullW + roiX;
-          const dstRow = y * width;
-          for (let x = 0; x < width; x++) {
-            const si = (srcRow + x) * 4;
-            const r = linFull[si + 0] - flare[0];
-            const g = linFull[si + 1] - flare[1];
-            const b = linFull[si + 2] - flare[2];
-            if (!(r < maxS[0]) || !(g < maxS[1]) || !(b < maxS[2]) ||
-                !Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) {
-              if (!invalidBlack) invalidBlack = new Uint8Array(width * height);
-              invalidBlack[dstRow + x] = 1;
+      // Native vogel.wasm caches and applies the bare-light `max_sample_rgb` mask in compiled C++
+      // WASM without re-reading pixels in JS. Only run the JS fallback on legacy vogel.wasm builds.
+      if (!this._hasNativeSelectInput) {
+        if (!rawFull) rawFull = await source.read(0, 0, fullW, fullH);
+        const linFull = rawFull instanceof Float32Array ? rawFull : decodeRGBA(rawFull);
+        const flare = scanPlan.flare || [0, 0, 0];
+        const maxS = scanPlan.maxSample || [1e30, 1e30, 1e30];
+        if (maxS[0] < 1e29 || maxS[1] < 1e29 || maxS[2] < 1e29) {
+          for (let y = 0; y < height; y++) {
+            const srcRow = (roiY + y) * fullW + roiX;
+            const dstRow = y * width;
+            for (let x = 0; x < width; x++) {
+              const si = (srcRow + x) * 4;
+              const r = linFull[si + 0] - flare[0];
+              const g = linFull[si + 1] - flare[1];
+              const b = linFull[si + 2] - flare[2];
+              if (!(r < maxS[0]) || !(g < maxS[1]) || !(b < maxS[2]) ||
+                  !Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) {
+                if (!invalidBlack) invalidBlack = new Uint8Array(width * height);
+                invalidBlack[dstRow + x] = 1;
+              }
             }
           }
         }
@@ -1481,24 +1588,15 @@ export class VogelWebGpuDeveloper {
       const hasResp = Array.isArray(scanPlan.customResponse) && scanPlan.customResponse.length === 243;
       const hasUnmix = Array.isArray(scanPlan.customUnmix) && scanPlan.customUnmix.length === 9;
       const hasBal = Array.isArray(scanPlan.balanceLut) && scanPlan.balanceLut.length === 195;
-      const respPtr = hasResp ? this.mod._malloc(243 * 4) : 0;
-      const unmixPtr = hasUnmix ? this.mod._malloc(9 * 4) : 0;
-      const balPtr = hasBal ? this.mod._malloc(195 * 4) : 0;
-      try {
-        if (hasResp) this.mod.HEAPF32.set(scanPlan.customResponse, respPtr >> 2);
-        if (hasUnmix) this.mod.HEAPF32.set(scanPlan.customUnmix, unmixPtr >> 2);
-        if (hasBal) this.mod.HEAPF32.set(scanPlan.balanceLut, balPtr >> 2);
-        this.mod._vogel_desc_set_scanner_arrays(
-          this.handle,
-          respPtr, hasResp ? 1 : 0,
-          unmixPtr, hasUnmix ? 1 : 0,
-          balPtr, hasBal ? 1 : 0,
-        );
-      } finally {
-        if (respPtr) this.mod._free(respPtr);
-        if (unmixPtr) this.mod._free(unmixPtr);
-        if (balPtr) this.mod._free(balPtr);
-      }
+      if (hasResp) this.mod.HEAPF32.set(scanPlan.customResponse, this._respPtr >> 2);
+      if (hasUnmix) this.mod.HEAPF32.set(scanPlan.customUnmix, this._unmixPtr >> 2);
+      if (hasBal) this.mod.HEAPF32.set(scanPlan.balanceLut, this._balPtr >> 2);
+      this.mod._vogel_desc_set_scanner_arrays(
+        this.handle,
+        hasResp ? this._respPtr : 0, hasResp ? 1 : 0,
+        hasUnmix ? this._unmixPtr : 0, hasUnmix ? 1 : 0,
+        hasBal ? this._balPtr : 0, hasBal ? 1 : 0,
+      );
     }
     const applyCount = Math.min(SLOT.COUNT, supportedSlots);
     if (
@@ -1512,20 +1610,19 @@ export class VogelWebGpuDeveloper {
         `Vogel WebGPU: loaded vogel.wasm supports ${supportedSlots} descriptor slots (need 158 for full negative noise controls); rebuild vogel.wasm to enable GPU denoise.`,
       );
     }
-    const slotPtr = this.mod._malloc(applyCount * 8);
-    if (!slotPtr) throw new Error("Vogel WebGPU: WASM out of memory for graph descriptor");
-    try {
-      this.mod.HEAPF64.set(slots.subarray(0, applyCount), slotPtr >> 3);
-      this.mod._vogel_desc_apply_slots(this.handle, slotPtr, applyCount);
-    } finally {
-      this.mod._free(slotPtr);
-    }
+    this.mod.HEAPF64.set(slots.subarray(0, applyCount), this._slotPtr >> 3);
+    this.mod._vogel_desc_apply_slots(this.handle, this._slotPtr, applyCount);
 
     const renderBitDepth = useCpuPrintFinish ? 32 : bitDepth;
     const outBytes = width * height * (renderBitDepth === 32 ? 16 : renderBitDepth === 16 ? 8 : 4);
-    const outPtr = this.mod._malloc(outBytes);
+    if (outBytes > this._outCap || (this._outCap > 32 * 1024 * 1024 && outBytes < 8 * 1024 * 1024)) {
+      if (this._outPtr) this.mod._free(this._outPtr);
+      this._outPtr = this.mod._malloc(outBytes);
+      this._outCap = this._outPtr ? outBytes : 0;
+    }
+    const outPtr = this._outPtr;
     if (!outPtr) throw new Error("Vogel WebGPU: WASM out of memory for output frame readback");
-    try {
+    {
       const ok = await this.mod.ccall(
         "vogel_render_still",
         "number",
@@ -1619,8 +1716,6 @@ export class VogelWebGpuDeveloper {
         }
       }
       return { pixels, width, height, elapsed: performance.now() - t0 };
-    } finally {
-      this.mod._free(outPtr);
     }
   }
 
@@ -1628,6 +1723,14 @@ export class VogelWebGpuDeveloper {
     if (this.disposed) return;
     this.disposed = true;
     this.device.removeEventListener("uncapturederror", this._onUncapturedError);
+    if (this._slotPtr) this.mod._free(this._slotPtr);
+    if (this._respPtr) this.mod._free(this._respPtr);
+    if (this._unmixPtr) this.mod._free(this._unmixPtr);
+    if (this._balPtr) this.mod._free(this._balPtr);
+    if (this._strPtr) this.mod._free(this._strPtr);
+    if (this._outPtr) this.mod._free(this._outPtr);
+    this._slotPtr = this._respPtr = this._unmixPtr = this._balPtr = this._strPtr = this._outPtr = 0;
+    this._outCap = 0;
     if (this.handle) {
       this.mod._vogel_destroy(this.handle);
       this.handle = 0;

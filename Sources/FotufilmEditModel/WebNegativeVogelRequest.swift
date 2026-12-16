@@ -89,6 +89,22 @@ public struct WebNegativeVogelRequest: Decodable {
         public let printToneMode: UInt32
         public let deliveryIntent: UInt32
         public let printUserTrimEV: Float
+
+        // Fast-path data enabling the browser to rebake densityWindow / tone curves and live
+        // exposure trim in JS (<0.02 ms) without re-invoking WASI Swift during slider drags.
+        public struct DensityWindowBase: Encodable {
+            public let targetBlack: Float
+            public let targetWhite: Float
+            public let topG: Float
+            public let topC: [Float]
+            public let baseBalanceLut: [Float]
+            public let baseDEq: [Float]
+            public let gToC: [Float]
+            public let fallbackWhite: Float
+        }
+        public let useLabDigitalRefV2: Bool
+        public let autoPrintToneMode: UInt32
+        public let densityWindowBase: DensityWindowBase?
     }
 
     private static func finite(_ value: Float, fallback: Float = 0) -> Float {
@@ -165,6 +181,7 @@ public struct WebNegativeVogelRequest: Decodable {
         var neutralOut: [Float]? = nil
         var shadowNeutralOut: [Float]? = nil
         var effectiveBalance = calibration.balance
+        var baseBalance = calibration.balance
         var vogelSolvedGains: SIMD3<Float>? = nil
         var vogelSolvedExposure: SIMD3<Float>? = nil
         var vogelSolvedCrossover: ApproximateNegativeScan.CrossoverSolve? = nil
@@ -240,24 +257,46 @@ public struct WebNegativeVogelRequest: Decodable {
                             full: fullExp, stock: stock, balanceStrength: su.balanceStrength)
                     vogelSolvedGains = gainsVec
                     vogelSolvedExposure = expShift
-                    effectiveBalance = ApproximateNegativeScan.balanceTable(
+                    baseBalance = ApproximateNegativeScan.balanceTable(
                         stock: stock, gains: gainsVec, exposure: expShift,
                         grey: su.ownGrey, greyShare: greyShare,
-                        densityWindow: su.densityWindow)
+                        densityWindow: nil)
+                    effectiveBalance = su.densityWindow == nil
+                        ? baseBalance
+                        : ApproximateNegativeScan.balanceTable(
+                            stock: stock, gains: gainsVec, exposure: expShift,
+                            grey: su.ownGrey, greyShare: greyShare,
+                            densityWindow: su.densityWindow)
                 }
             } else {
-                effectiveBalance = ApproximateNegativeScan.balanceTable(
+                baseBalance = ApproximateNegativeScan.balanceTable(
                     stock: stock,
                     gains: SIMD3<Float>(gains[0], gains[1], gains[2]),
                     exposure: .zero, grey: su.ownGrey, greyShare: greyShare,
-                    densityWindow: su.densityWindow)
+                    densityWindow: nil)
+                effectiveBalance = su.densityWindow == nil
+                    ? baseBalance
+                    : ApproximateNegativeScan.balanceTable(
+                        stock: stock,
+                        gains: SIMD3<Float>(gains[0], gains[1], gains[2]),
+                        exposure: .zero, grey: su.ownGrey, greyShare: greyShare,
+                        densityWindow: su.densityWindow)
             }
-        } else if !stock.isMonochrome && calibration.weights.count == 3 {
-            customUnmix = [
-                calibration.weights[0].x, calibration.weights[0].y, calibration.weights[0].z,
-                calibration.weights[1].x, calibration.weights[1].y, calibration.weights[1].z,
-                calibration.weights[2].x, calibration.weights[2].y, calibration.weights[2].z,
-            ]
+        } else {
+            if !stock.isMonochrome && calibration.weights.count == 3 {
+                customUnmix = [
+                    calibration.weights[0].x, calibration.weights[0].y, calibration.weights[0].z,
+                    calibration.weights[1].x, calibration.weights[1].y, calibration.weights[1].z,
+                    calibration.weights[2].x, calibration.weights[2].y, calibration.weights[2].z,
+                ]
+            }
+            if calibration.densityWindow != nil {
+                baseBalance = ApproximateNegativeScan.balanceTable(
+                    stock: stock,
+                    gains: SIMD3<Float>(gains[0], gains[1], gains[2]),
+                    exposure: .zero, grey: nil, greyShare: 1,
+                    densityWindow: nil)
+            }
         }
 
         var balanceLut: [Float]? = nil
@@ -353,6 +392,9 @@ public struct WebNegativeVogelRequest: Decodable {
         let hasDensityWindow = calibration.densityWindow != nil
         let useLabDigitalRefV2 = (paper == .screen && !stock.isReversal && !stock.isReflectionPrint
                                   && !isCineonLog && (negEdit?.readsModel == true))
+        let autoPrintToneMode: UInt32 = useLabDigitalRefV2
+            ? FotufilmEngine.Options.PrintToneMode.global.rawValue
+            : options.printToneMode.rawValue
         let planPrintToneMode: UInt32 = useLabDigitalRefV2
             ? (hasDensityWindow
                 ? FotufilmEngine.Options.PrintToneMode.fixed.rawValue
@@ -366,6 +408,71 @@ public struct WebNegativeVogelRequest: Decodable {
         let planPrintUserTrimEV: Float = useLabDigitalRefV2
             ? min(max(Self.finite(options.printUserTrimEV) + safeScreenEV, -4), 4)
             : min(max(Self.finite(options.printUserTrimEV), -4), 4)
+
+        let densityWindowBase: Plan.DensityWindowBase? = {
+            guard baseBalance.count == 3 && baseBalance.allSatisfy({ $0.count == 65 }) else { return nil }
+            let targetBlack = ApproximateNegativeScan.DensityWindow.targetBlackDensity(for: stock)
+            let targetWhite = ApproximateNegativeScan.DensityWindow.targetWhiteDensity(for: stock)
+            let hTop: Float = 7.0 * log10(2)
+            let gCurve = stock.isMonochrome ? stock.curves[0] : stock.curves[min(1, stock.curves.count - 1)]
+            let topG = max(gCurve.density(logExposure: hTop) - gCurve.dMin, 0.1)
+            let topC: [Float] = (0..<3).map { r in
+                if stock.isMonochrome || r == 1 || r >= stock.curves.count { return topG }
+                let cCurve = stock.curves[r]
+                return max(cCurve.density(logExposure: hTop) - cCurve.dMin, 0.1)
+            }
+            var flatBase = [Float]()
+            flatBase.reserveCapacity(195)
+            var flatDEq = [Float]()
+            flatDEq.reserveCapacity(195)
+            let maxD = ApproximateNegativeScan.balanceRange.upperBound
+            for r in 0..<3 {
+                let cCurve = stock.curves[min(r, stock.curves.count - 1)]
+                for s in 0..<65 {
+                    let delta = baseBalance[r][s]
+                    flatBase.append(delta)
+                    let read = maxD * Float(s) / 64.0
+                    let dPos = max(0, gains[r] * read + delta)
+                    if stock.isMonochrome || r == 1 {
+                        flatDEq.append(dPos)
+                    } else if dPos <= 0 {
+                        flatDEq.append(0)
+                    } else if dPos <= topC[r] {
+                        let h = cCurve.logExposure(density: cCurve.dMin + dPos)
+                        flatDEq.append(max(0, gCurve.density(logExposure: h) - gCurve.dMin))
+                    } else {
+                        flatDEq.append(topG + (dPos - topC[r]) * (topG / topC[r]))
+                    }
+                }
+            }
+            let lutN = 129
+            var gToC = [Float]()
+            gToC.reserveCapacity(3 * lutN)
+            for r in 0..<3 {
+                let cCurve = stock.curves[min(r, stock.curves.count - 1)]
+                for i in 0..<lutN {
+                    let gVal = topG * Float(i) / Float(lutN - 1)
+                    if stock.isMonochrome || r == 1 {
+                        gToC.append(gVal)
+                    } else if gVal <= 0 {
+                        gToC.append(0)
+                    } else {
+                        let hOut = gCurve.logExposure(density: gCurve.dMin + gVal)
+                        gToC.append(max(0, cCurve.density(logExposure: hOut) - cCurve.dMin))
+                    }
+                }
+            }
+            return Plan.DensityWindowBase(
+                targetBlack: targetBlack,
+                targetWhite: targetWhite,
+                topG: topG,
+                topC: topC,
+                baseBalanceLut: flatBase,
+                baseDEq: flatDEq,
+                gToC: gToC,
+                fallbackWhite: targetWhite
+            )
+        }()
 
         var digitalBaseRead: Float = 0
         var receiverBandsNm: [Float] = [0, 0, 0]
@@ -499,7 +606,10 @@ public struct WebNegativeVogelRequest: Decodable {
             ],
             printToneMode: planPrintToneMode,
             deliveryIntent: planDeliveryIntent,
-            printUserTrimEV: planPrintUserTrimEV
+            printUserTrimEV: planPrintUserTrimEV,
+            useLabDigitalRefV2: useLabDigitalRefV2,
+            autoPrintToneMode: autoPrintToneMode,
+            densityWindowBase: densityWindowBase
         )
         return try JSONEncoder().encode(plan)
     }

@@ -42,7 +42,7 @@ List<Widget> filmPanel(InspectorControls c) {
     ]),
     ?filmFormatSection(c),
     ?filmConditionSection(c),
-    halationSection(c),
+    ?halationSection(c),
   ];
 }
 
@@ -65,7 +65,21 @@ Section? filmConditionSection(InspectorControls c) => c.fixedSettings
     ? null
     : Section(title: 'Film Condition', children: c.profileControls(const ['expired']));
 
-Section halationSection(InspectorControls c) => Section(title: 'Halation', children: [
+Section? halationSection(InspectorControls c) {
+  final controls = c.profileControls(const [
+    'halation',
+    'halationReturn',
+    'halationColour',
+    'halationSpectrum',
+    'halationHaze',
+    'antiHalation',
+    'baseThickness',
+    'pressurePlate',
+    'estimatedHalation',
+  ]);
+  if (c.vogelOnly && controls.isEmpty) return null;
+  return Section(title: 'Halation', children: [
+    if (!c.vogelOnly)
       PickerField<String>(
         label: 'Halation Model',
         detail: c.catalogue.detail('halationModel'),
@@ -76,15 +90,6 @@ Section halationSection(InspectorControls c) => Section(title: 'Halation', child
         ],
         onChanged: (v) => c.editor.change({'halationModel': v}),
       ),
-      ...c.profileControls(const [
-        'halation',
-        'halationReturn',
-        'halationColour',
-        'halationSpectrum',
-        'halationHaze',
-        'antiHalation',
-        'baseThickness',
-        'pressurePlate',
-        'estimatedHalation',
-      ]),
-    ]);
+    ...controls,
+  ]);
+}

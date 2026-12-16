@@ -91,9 +91,13 @@ class PhotoDocument {
   ui.Size? shownFramedSize;
   bool shownUncropped = false;
 
-  // ── Encoded fallback (a host without a presenter) ──────────────────────────────────────────
+  // ── Encoded / raw RGBA fallback (a host without a native presenter) ─────────────────────────
   ui.Image? previewImage;
   ui.Image? originalImage;
+  ui.Image? detailImage;
+  ui.Rect? detailImageRegion;
+  double? detailImageScale;
+  String? detailImageSignature;
   String? originalKey;
   String? previewSignature;
   int previewEdge = 0;
@@ -130,6 +134,10 @@ class PhotoDocument {
     importPicture = null;
     previewImage = null;
     originalImage = null;
+    detailImage = null;
+    detailImageRegion = null;
+    detailImageScale = null;
+    detailImageSignature = null;
     compareHalideImage = null;
     compareVogelImage = null;
     compareHalideDetailImage = null;

@@ -470,10 +470,10 @@ class EditorCommands {
     // App-wide, as the Mac app's Film Model items are: available with or without a photo.
     final grainModel = _grainModelShown;
     for (final model in ['clump', 'film']) {
-      enabled['grainModel:$model'] = !e.exporting;
+      enabled['grainModel:$model'] = !e.exporting && !e.isVogelOnly;
       if (grainModel == model) checked.add('grainModel:$model');
     }
-    enabled['estimatedHalation'] = true;
+    enabled['estimatedHalation'] = !e.isVogelOnly;
     if (_estimatedHalationShown) checked.add('estimatedHalation');
 
     // The Edit History of the photograph shown, as the Mac app's Edit menu lists it.

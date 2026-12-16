@@ -196,3 +196,67 @@ export function scaledLinearImage(image, edge) {
     height,
   });
 }
+
+// A 2048px scene-linear Rec. 2020 working copy of a full-resolution camera RAW scan
+// (matching HostImage's 2048px working copy on macOS). Applies the camera matrix and
+// sceneScale once so previews, crops, straightens, and negative readings resample 9x fewer
+// source pixels without per-pixel matrix math. Full-resolution exports bypass this copy.
+export function scaledRawImage(image, maxEdge = 2048) {
+  const raw = image?.raw;
+  if (!raw || !raw.data) return image;
+  const srcW = image.naturalWidth || image.width;
+  const srcH = image.naturalHeight || image.height;
+  const longest = Math.max(srcW, srcH);
+  if (longest <= maxEdge) return image;
+  const scale = maxEdge / longest;
+  const dstW = Math.max(1, Math.round(srcW * scale));
+  const dstH = Math.max(1, Math.round(srcH * scale));
+  const { data, colors = 3, sceneScale = 1, profile } = raw;
+  const sampleScale = sceneScale / 65535;
+  const m = profile?.matrix || null;
+  const pixels = new Float32Array(dstW * dstH * 4);
+  const stepX = srcW / dstW;
+  const stepY = srcH / dstH;
+  const mono = colors === 1;
+  for (let y = 0; y < dstH; y++) {
+    const sy0 = Math.floor(y * stepY);
+    const sy1 = Math.min(srcH, Math.max(sy0 + 1, Math.ceil((y + 1) * stepY)));
+    const rowOut = y * dstW * 4;
+    for (let x = 0; x < dstW; x++) {
+      const sx0 = Math.floor(x * stepX);
+      const sx1 = Math.min(srcW, Math.max(sx0 + 1, Math.ceil((x + 1) * stepX)));
+      let sr = 0, sg = 0, sb = 0, count = 0;
+      for (let sy = sy0; sy < sy1; sy++) {
+        const srcRow = sy * srcW;
+        for (let sx = sx0; sx < sx1; sx++) {
+          const idx = (srcRow + sx) * colors;
+          if (mono) {
+            const v = data[idx];
+            sr += v; sg += v; sb += v;
+          } else {
+            sr += data[idx];
+            sg += data[idx + 1];
+            sb += data[idx + 2];
+          }
+          count++;
+        }
+      }
+      const norm = sampleScale / count;
+      let r = sr * norm;
+      let g = sg * norm;
+      let b = sb * norm;
+      if (m) {
+        const mr = m[0] * r + m[1] * g + m[2] * b;
+        const mg = m[3] * r + m[4] * g + m[5] * b;
+        const mb = m[6] * r + m[7] * g + m[8] * b;
+        r = mr; g = mg; b = mb;
+      }
+      const out = rowOut + x * 4;
+      pixels[out] = r;
+      pixels[out + 1] = g;
+      pixels[out + 2] = b;
+      pixels[out + 3] = 1;
+    }
+  }
+  return new LinearImage({ pixels, width: dstW, height: dstH });
+}

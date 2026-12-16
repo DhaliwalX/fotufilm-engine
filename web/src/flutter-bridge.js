@@ -36,12 +36,12 @@ let generation = 0;
 class Cancelled extends Error {}
 
 async function prepare() {
-  const queryEngine = new URLSearchParams(globalThis.location?.search || "").get("engine");
-  if (queryEngine === "vogel" && session.renderEngine !== "vogel") {
-    await session.setRenderEngine("vogel");
-  }
-  await backend.prepare(session, () => {});
-  stocks ??= await backend.loadStocks();
+  // Fetch the stock catalogue in parallel with Vogel WebGPU initialization for instant startup.
+  const [, loadedStocks] = await Promise.all([
+    backend.prepare(session, () => {}),
+    stocks ? Promise.resolve(stocks) : backend.loadStocks(),
+  ]);
+  stocks = loadedStocks;
   return {
     json: {
       stocks: stocks.map((s) => s.id),
@@ -53,10 +53,12 @@ async function prepare() {
 }
 
 async function setRenderEngine({ engine }) {
-  if (!engine) {
-    throw new Error("setRenderEngine requires an 'engine' identifier ('halide' or 'vogel').");
+  if (engine !== "vogel") {
+    throw new Error(
+      `Unsupported render engine '${engine}'. The browser editor runs exclusively on Vogel/Slang WebGPU.`,
+    );
   }
-  const result = await session.setRenderEngine(engine);
+  const result = await session.setRenderEngine("vogel");
   shown.clear();
   shownFull.clear();
   return { json: result };
@@ -74,10 +76,9 @@ function capabilities() {
         type: `video/${id}`,
         quality: true,
       })),
-      renderEngines: [
-        { id: "halide", label: "Legacy (WebGPU / WASM)" },
-        { id: "vogel", label: "Vogel (WebGPU, Beta)" },
-      ],
+      // Browser editor is 100% Slang/Vogel WebGPU — no legacy Halide option or stage sidecars.
+      renderEngines: [{ id: "vogel", label: "Vogel (WebGPU)" }],
+      pipelineStages: false,
     },
   };
 }
@@ -127,7 +128,7 @@ const libraryFolders = {
 async function thumbnail({ path, maxEdge = 480 }) {
   const drawn = await libraryThumbnail(await folderFile(path), maxEdge);
   if (!drawn) return { json: {} };
-  return answer({ width: drawn.width, height: drawn.height }, { thumbnail: new Blob([drawn.pixels]) });
+  return answer({ width: drawn.width, height: drawn.height }, { thumbnail: drawn.pixels });
 }
 
 /// The app's edit over the browser's defaults: the native host defaults what an edit leaves out
@@ -159,11 +160,13 @@ async function develop(params, extra = {}) {
     stock: params.edit.stock,
     maxEdge: params.maxEdge ?? 1600,
     stage: params.stage ?? null,
-    difference: params.difference === true,
     cropMode: params.cropMode === true,
     showMask: params.showMask === true,
     videoTime: params.videoTime ?? null,
-    comparison: params.original === true,
+    viewport: params.viewport ?? null,
+    draft: params.draft === true,
+    rawPixels: extra.rawPixels ?? true,
+    comparison: extra.comparison ?? params.original === true,
     // The film rows and format tiles are background work: a preview goes ahead of them.
     background: params.original === false,
     renderEngine: params.renderEngine ?? null,
@@ -178,19 +181,10 @@ async function develop(params, extra = {}) {
   return result;
 }
 
-async function render(params) {
-  const result = await develop(params);
-  if (params.original !== false) {
-    shown.set(params.handle, result);
-    if (!result.viewport) shownFull.set(params.handle, result);
-  }
-  // The original follows geometry (crop, orientation, lens), frame borders, video time and size,
-  // so it is resent whenever any of those change and skipped across colour-only slider drags.
+function originalGeometryKey(params, framePlan = null) {
   const e = params.edit || {};
-  const key = JSON.stringify([
+  return JSON.stringify([
     params.handle,
-    result.width,
-    result.height,
     params.cropMode === true,
     params.videoTime ?? null,
     e.rotation ?? 0,
@@ -201,16 +195,32 @@ async function render(params) {
     e.crop ?? null,
     e.cropShape ?? null,
     e.lens ?? null,
-    result.framePlan
+    e.printFrame && e.printFrame !== "none" ? e.printFrame : null,
+    framePlan
       ? [
-          result.framePlan.configuration,
-          result.framePlan.placement,
-          result.framePlan.crop ?? null,
-          result.framePlan.strip ? e : null,
+          framePlan.configuration,
+          framePlan.placement,
+          framePlan.crop ?? null,
+          framePlan.strip ? e : null,
         ]
       : null,
   ]);
+}
+
+async function render(params) {
+  const hasPrintFrame = !!(params.edit?.printFrame && params.edit.printFrame !== "none");
+  const preKey = !hasPrintFrame ? originalGeometryKey(params, null) : null;
+  const needOriginal =
+    params.original === true && (hasPrintFrame || params.haveOriginal !== preKey);
+  const result = await develop(params, { comparison: needOriginal });
+  if (params.original !== false) {
+    shown.set(params.handle, result);
+    if (!result.viewport) shownFull.set(params.handle, result);
+  }
+  const key = originalGeometryKey(params, result.framePlan ?? null);
   const sendOriginal = params.original === true && params.haveOriginal !== key;
+  const isRawPreview = result.rawFormat === "rgba8" && result.rawPixels != null;
+  const isRawOriginal = sendOriginal && result.originalPixels != null;
   return answer(
     {
       width: result.width,
@@ -219,9 +229,24 @@ async function render(params) {
       renderMilliseconds: result.elapsed ?? 0,
       framePlan: result.framePlan ?? null,
       negativeMeasure: result.negativeMeasure ?? null,
-      ...(sendOriginal && result.original ? { originalKey: key } : {}),
+      ...(isRawPreview ? { previewFormat: "rgba8" } : {}),
+      ...(isRawOriginal
+        ? {
+            originalFormat: "rgba8",
+            originalWidth: result.originalPixels.width,
+            originalHeight: result.originalPixels.height,
+          }
+        : {}),
+      ...(sendOriginal && (result.originalPixels || result.original) ? { originalKey: key } : {}),
     },
-    { preview: result.blob, original: sendOriginal ? result.original : null },
+    {
+      preview: isRawPreview ? result.rawPixels : result.blob,
+      original: sendOriginal
+        ? isRawOriginal
+          ? result.originalPixels.pixels
+          : result.original
+        : null,
+    },
   );
 }
 
@@ -461,19 +486,26 @@ function imageFor(handle) {
   return entry;
 }
 
-/// Packs named blobs into one payload with their byte ranges, as the native host answers.
+/// Packs named blobs or raw typed arrays into one payload with their byte ranges, as the native
+/// host answers. Zero-copy passthrough when there is a single typed-array payload (all interactive
+/// preview drags).
 async function answer(json, blobs) {
   const parts = [];
   const payloads = {};
   let offset = 0;
   for (const [name, blob] of Object.entries(blobs)) {
     if (!blob) continue;
-    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const bytes = ArrayBuffer.isView(blob)
+      ? new Uint8Array(blob.buffer, blob.byteOffset, blob.byteLength)
+      : new Uint8Array(await blob.arrayBuffer());
     payloads[name] = [offset, bytes.length];
     parts.push(bytes);
     offset += bytes.length;
   }
   if (!parts.length) return { json };
+  if (parts.length === 1) {
+    return { json: { ...json, payloads }, payload: parts[0] };
+  }
   const payload = new Uint8Array(offset);
   let at = 0;
   for (const part of parts) {

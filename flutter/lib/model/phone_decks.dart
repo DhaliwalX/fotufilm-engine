@@ -177,7 +177,8 @@ class PhoneDecks extends ChangeNotifier {
   List get _available => (_stock?['available'] as List?) ?? const [];
 
   bool _offers(List<String> fields) =>
-      !_fixed && editor.catalogue.profileFields(fields, _edit, _stock).isNotEmpty;
+      !_fixed &&
+      editor.catalogue.profileFields(fields, _edit, _stock, vogelOnly: editor.isVogelOnly).isNotEmpty;
 
   /// The decks along the bottom, in order.
   List<PhoneDeck> get decks {

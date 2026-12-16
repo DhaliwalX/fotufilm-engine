@@ -1,47 +1,18 @@
-import { prepareVideoColor } from "../video-color-client.js";
-import { GPU_WARMUP_GROUPS } from "../gpu-warmup.js";
-
-// Progress counts finished compilation groups, never elapsed time.
-export async function prepareEditor(renderer, report) {
-  let film = {
-    completed: 0,
-    total: GPU_WARMUP_GROUPS,
-    label: "Loading image engine",
-  };
-  let videoDone = false;
-  const update = () =>
+// Startup preparation for the single-source Slang/Vogel WebGPU browser editor.
+// Initializes Vogel WebGPU directly (zero legacy Halide worker or 11-family shader warmup).
+export async function prepareEditor(renderer, report = () => {}) {
+  report({
+    value: 15,
+    label: "Loading Vogel WebGPU engine",
+    done: false,
+  });
+  await renderer.prepare((state) => {
     report({
-      value: Math.round(
-        (100 * (film.completed + Number(videoDone))) / (film.total + 1),
-      ),
-      label:
-        film.completed < film.total
-          ? film.label
-          : "Preparing video conversion",
+      value: Math.min(95, Math.max(20, state?.value ?? 50)),
+      label: state?.label || "Loading Vogel WebGPU engine",
       done: false,
     });
-  update();
-  await Promise.all([
-    prepareVideoColor().then((available) => {
-      videoDone = true;
-      update();
-      return available;
-    }),
-    renderer
-      .prepare((state) => {
-        film = state;
-        update();
-      })
-      .catch((error) => {
-        console.warn("Image engine preparation failed:", error);
-        return false;
-      })
-      .then((available) => {
-        film.completed = film.total;
-        update();
-        return available;
-      }),
-  ]);
+  });
   report({
     value: 100,
     label: "Ready",

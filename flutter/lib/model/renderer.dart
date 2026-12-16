@@ -247,10 +247,31 @@ class Renderer {
       });
       doc..shownRequest = request..shownAnswer = answer.json;
       final preview = answer.bytes('preview');
-      if (preview != null) doc.previewImage = await decodePng(preview);
+      if (preview != null) {
+        doc.previewImage = await decodeImagePayload(
+          preview,
+          format: answer.json['previewFormat'] as String?,
+          width: (answer.json['width'] as num?)?.toInt(),
+          height: (answer.json['height'] as num?)?.toInt(),
+        );
+      }
       final original = answer.bytes('original');
-      if (original != null) doc.originalImage = await decodePng(original);
+      if (original != null) {
+        doc.originalImage = await decodeImagePayload(
+          original,
+          format: answer.json['originalFormat'] as String?,
+          width: (answer.json['originalWidth'] as num?)?.toInt(),
+          height: (answer.json['originalHeight'] as num?)?.toInt(),
+        );
+      }
       doc.originalKey = answer.json['originalKey'] as String? ?? doc.originalKey;
+      if (doc.detailImageSignature != signature) {
+        doc
+          ..detailImage = null
+          ..detailImageRegion = null
+          ..detailImageScale = null
+          ..detailImageSignature = null;
+      }
       shown.apply(doc, answer.json);
       doc.previewSignature = interactive ? null : signature;
       doc.previewEdge = interactive ? 0 : edge;
@@ -270,9 +291,16 @@ class Renderer {
       return;
     }
     // The engine frames only a whole picture, never a region of it.
-    if (presenter == null || !view.magnified(photo) ||
-        host.renderOptions(doc).containsKey('printFrame')) {
+    if (!view.magnified(photo) || host.renderOptions(doc).containsKey('printFrame')) {
       doc.detail = null;
+      if (doc.detailImage != null) {
+        doc
+          ..detailImage = null
+          ..detailImageRegion = null
+          ..detailImageScale = null
+          ..detailImageSignature = null;
+        host.rendered();
+      }
       return;
     }
     final scale = view.scale(photo);
@@ -281,6 +309,40 @@ class Renderer {
     final dpr = view.devicePixelRatio;
     final options = host.renderOptions(doc);
     final signature = _signature(doc, options);
+    if (presenter == null) {
+      if (doc.detailImage != null &&
+          doc.detailImageSignature == signature &&
+          doc.detailImageScale == scale &&
+          doc.detailImageRegion == region) {
+        return;
+      }
+      final px = _PixelRect(region.left * dpr, region.top * dpr, region.width * dpr, region.height * dpr);
+      final answer = await engine.call('render', {
+        ..._request(doc, doc.edit),
+        ...options,
+        'original': false,
+        'viewport': {
+          'width': (photo.width * scale * dpr).round(),
+          'height': (photo.height * scale * dpr).round(),
+          'region': {'x': px.x, 'y': px.y, 'width': px.width, 'height': px.height},
+        },
+      });
+      final bytes = answer.bytes('preview');
+      if (bytes != null) {
+        doc
+          ..detailImage = await decodeImagePayload(
+            bytes,
+            format: answer.json['previewFormat'] as String?,
+            width: (answer.json['width'] as num?)?.toInt(),
+            height: (answer.json['height'] as num?)?.toInt(),
+          )
+          ..detailImageSignature = signature
+          ..detailImageScale = scale
+          ..detailImageRegion = region;
+        host.rendered();
+      }
+      return;
+    }
     final current = doc.detail;
     if (current != null && current.signature == signature && current.scale == scale &&
         current.region == region && shows('detail', doc)) {
@@ -580,7 +642,17 @@ class Renderer {
         'original': false,
       });
       final bytes = answer.bytes('preview');
-      if (bytes != null) set.put(key, await decodePng(bytes));
+      if (bytes != null) {
+        set.put(
+          key,
+          await decodeImagePayload(
+            bytes,
+            format: answer.json['previewFormat'] as String?,
+            width: (answer.json['width'] as num?)?.toInt(),
+            height: (answer.json['height'] as num?)?.toInt(),
+          ),
+        );
+      }
       host.rendered();
     } catch (_) {
       // The row keeps what it showed.
@@ -609,6 +681,33 @@ class _PixelRect {
         width = width.ceil(),
         height = height.ceil();
   final int x, y, width, height;
+}
+
+/// Decodes a render payload: direct zero-PNG RGBA8 upload when the browser engine supplies raw
+/// pixels (`format == 'rgba8'`), falling back to PNG decoding for native hosts / print frames.
+Future<ui.Image> decodeImagePayload(
+  Uint8List bytes, {
+  String? format,
+  int? width,
+  int? height,
+}) {
+  if (format == 'rgba8' &&
+      width != null &&
+      height != null &&
+      width > 0 &&
+      height > 0 &&
+      bytes.length >= width * height * 4) {
+    final completer = Completer<ui.Image>();
+    ui.decodeImageFromPixels(
+      bytes,
+      width,
+      height,
+      ui.PixelFormat.rgba8888,
+      completer.complete,
+    );
+    return completer.future;
+  }
+  return decodePng(bytes);
 }
 
 Future<ui.Image> decodePng(Uint8List bytes) async {

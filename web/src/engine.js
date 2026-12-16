@@ -1648,7 +1648,7 @@ export function linearSource(source) {
 export async function prepareLinearSource(source, stale = () => false) {
   if (source.width * source.height > 4_000_000) return source
   const data = new Float32Array(source.width * source.height * 4)
-  const rows = Math.max(1, Math.floor(32768 / source.width))
+  const rows = Math.max(1, Math.floor(262144 / source.width))
   for (let y = 0; y < source.height; y += rows) {
     if (stale()) return null
     data.set(
