@@ -884,7 +884,7 @@ class Developer {
     controls,
     onProgress = () => {},
     stale = () => false,
-    { bitDepth = 8, colorSpace = 'srgb', region = null, toneGrid = null } = {},
+    { bitDepth = 8, colorSpace = 'srgb', region = null, toneGrid = null, present = false } = {},
   ) {
     validateColorSpace(colorSpace)
     if (
@@ -967,11 +967,18 @@ class Developer {
       )
       if (stale()) return null
       const started = performance.now()
-      const status = await this.run(region, codeValues ? undefined : { bitDepth, colorSpace })
+      // Only a frame developed whole, as one encoded tile, can be drawn on the device.
+      const presenting = present && !codeValues && this.tiles.length === 1 && whole(tile)
+      const status = await this.run(region, codeValues ? undefined : { bitDepth, colorSpace, present: presenting })
       elapsed += performance.now() - started
       if (status === -2)
         throw new Error('no kernel was built for this stock at this size')
       if (status !== 0) throw new Error(`engine returned ${status}`)
+      if (presenting && this.presented) {
+        // On the canvas already: what comes back is the presenter's small sample of it.
+        const sample = await this.presenter.takeSample()
+        return { pixels: sample.pixels, elapsed, presented: { width: sample.width, height: sample.height } }
+      }
       // Read the heap after the call, not before: the module can grow its memory mid-render,
       // which detaches any view taken earlier.
       if (!pixels) {
@@ -1058,9 +1065,17 @@ export class WebgpuDeveloper extends Developer {
     this.renderDisplayCall = module.cwrap(
       'fotufilm_wasm_render_display',
       'number',
-      Array(14).fill('number'),
+      Array(15).fill('number'),
       { async: true },
     )
+    // Where a frame asked to be presented is drawn (canvas-present.js); null draws none.
+    this.presenter = null
+    this.presented = false
+  }
+
+  /** Draws frames asked to be presented with `presenter` (createPresenter()) rather than reading them back. */
+  presentWith(presenter) {
+    this.presenter = presenter
   }
 
   uploadTables(pack) {
@@ -1161,12 +1176,22 @@ export class WebgpuDeveloper extends Developer {
       this.seed,
     ]
     if (!delivery) return this.renderCall(...args)
+    this.presented = false
+    const present = !!delivery.present && !!this.presenter?.ready && delivery.bitDepth === 8
+    this.module.fotufilmPresent = present
+      ? (device, buffer, offset, width, height) => {
+          const status = this.presenter.present(device, buffer, offset, width, height, delivery.colorSpace)
+          this.presented = status === 0
+          return status
+        }
+      : null
     return this.renderDisplayCall(
       ...args,
       this.displayPtr,
       delivery.bitDepth,
       delivery.colorSpace === 'display-p3' ? 1 : 0,
       this.width,
+      present ? 1 : 0,
     )
   }
 

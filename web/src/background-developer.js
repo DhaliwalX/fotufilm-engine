@@ -31,6 +31,10 @@ export async function createBackgroundDeveloper(
     get isAborted() {
       return closed;
     },
+    /** Hands the worker an OffscreenCanvas to draw frames asked to be presented into, on the GPU. */
+    presentTo(canvas) {
+      if (!closed) worker.postMessage({ kind: "canvas", canvas }, [canvas]);
+    },
     develop(
       source,
       controls,
