@@ -211,6 +211,18 @@ class NegativeScans {
   final Map<String, List<Json? Function(Json edit)>> _rollChanges = {};
   final Map<String, int> _taken = {};
 
+  /// Clears roll leadership and pending roll-wide edits for `dirRoot` and every roll below it.
+  void resetRollsUnder(String dirRoot) {
+    final prefix = '$dirRoot/';
+    bool matchesRoll(String roll) => roll == dirRoot || roll.startsWith(prefix);
+    _rollChanges.removeWhere((roll, _) => matchesRoll(roll));
+    _taken.removeWhere((path, _) => path.startsWith(prefix));
+    for (final key in editor.settings.keysWithPrefix(_leadKey).toList()) {
+      final roll = key.substring(_leadKey.length);
+      if (matchesRoll(roll)) editor.settings.set(key, null);
+    }
+  }
+
   /// Makes `change` on every negative of `roll`: open frames in their histories (the shown one
   /// only with `shown`, as an undoable step), frames read while they wait, in the strip or the
   /// library, in the edits they open with, and frames yet to come as they come. `change` answers a frame's whole edit, or

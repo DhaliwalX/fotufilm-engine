@@ -157,3 +157,18 @@ void showConfirmDialog(BuildContext context,
         ),
       ),
     );
+
+/// Confirmation before clearing every saved and open edit inside a directory.
+void showResetDirectoryEditsDialog(
+  BuildContext context, {
+  required String name,
+  required VoidCallback onConfirm,
+}) =>
+    showConfirmDialog(
+      context,
+      title: 'Reset all edits in “$name”?',
+      body: 'Every saved edit in this folder will be cleared and returned to defaults. '
+          'Ratings and the files themselves are not changed.',
+      action: 'Reset Edits',
+      onConfirm: onConfirm,
+    );

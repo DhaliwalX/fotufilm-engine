@@ -221,10 +221,35 @@ class StripFrames {
     final frame = _frames.remove(path);
     if (frame?.handle case final handle?) _engine?.call('release', {'handle': handle}).ignore();
     _pictures.remove(path);
+    _wanted.remove(path);
     _identities.remove(path);
     _keptEdited.remove(path);
     _unreadable.remove(path);
   }
+
+  /// Forgets every cached frame, picture and identity under `dirRoot` (directory edits reset).
+  void forgetUnder(String dirRoot) {
+    final prefix = '$dirRoot/';
+    final paths = <String>{
+      for (final p in _frames.keys) if (p.startsWith(prefix)) p,
+      for (final p in _pictures.keys) if (p.startsWith(prefix)) p,
+      for (final p in _wanted.keys) if (p.startsWith(prefix)) p,
+      for (final p in _identities.keys) if (p.startsWith(prefix)) p,
+      for (final p in _keptEdited.keys) if (p.startsWith(prefix)) p,
+      for (final p in _unreadable) if (p.startsWith(prefix)) p,
+    };
+    if (paths.isEmpty) return;
+    var stripTouched = false;
+    for (final path in paths) {
+      if (editor.strip.holds(path)) stripTouched = true;
+      forget(path);
+    }
+    if (stripTouched) editor.strip.pictured();
+    _changes.tell();
+  }
+
+  /// The file identity already cached for `path`, if any.
+  String? identityOf(String path) => _frames[path]?.identity ?? _identities[path];
 
   /// The strip changed or a frame was read: a frame since opened is forgotten, for the
   /// photograph has its edit now; the engine's copies of frames outside the strip are let go
