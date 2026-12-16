@@ -89,8 +89,6 @@ public struct WebNegativeVogelRequest: Decodable {
         public let printToneMode: UInt32
         public let deliveryIntent: UInt32
         public let printUserTrimEV: Float
-        public let autoCrossoverSlopeStrength: Float
-        public let autoCrossoverCastStrength: Float
     }
 
     private static func finite(_ value: Float, fallback: Float = 0) -> Float {
@@ -183,6 +181,18 @@ public struct WebNegativeVogelRequest: Decodable {
             separation = min(max(Self.finite(su.separation, fallback: 1), 0), 1)
             unmixDensityScale = (su.scale.isFinite && su.scale > 0) ? su.scale : 1
 
+            let ownW = su.ownWeights ?? calibration.weights
+            if ownW.count == 3 {
+                // Pass exact separation-0 own-diagonal weights in Vogel analytical units so GPU
+                // `dLin` matches CPU balance solving at every separation in [0, 1].
+                let invScale = unmixDensityScale > 1e-6 ? (1 / unmixDensityScale) : 1
+                customUnmix = [
+                    ownW[0].x * dyePeaks[0] * invScale, ownW[0].y * dyePeaks[0] * invScale, ownW[0].z * dyePeaks[0] * invScale,
+                    ownW[1].x * dyePeaks[1] * invScale, ownW[1].y * dyePeaks[1] * invScale, ownW[1].z * dyePeaks[1] * invScale,
+                    ownW[2].x * dyePeaks[2] * invScale, ownW[2].y * dyePeaks[2] * invScale, ownW[2].z * dyePeaks[2] * invScale,
+                ]
+            }
+            let greyShare = max(0, 1 - separation)
             if let shadow = su.shadowNeutral {
                 shadowNeutralOut = [shadow.x, shadow.y, shadow.z]
             }
@@ -194,8 +204,9 @@ public struct WebNegativeVogelRequest: Decodable {
                         unmixed[1] * unmixDensityScale / dyePeaks[1],
                         unmixed[2] * unmixDensityScale / dyePeaks[2]
                     )
-                    let linRead = NegativeScanCrosstalk.apply(calibration.weights, neutral)
-                    let effRead = linRead + separation * (nlRead - linRead)
+                    let linRead = NegativeScanCrosstalk.apply(ownW, neutral)
+                    let effRead = ApproximateNegativeScan.straightened(
+                        linRead + separation * (nlRead - linRead), grey: su.ownGrey, share: greyShare)
                     vogelSolvedNeutral = effRead
                     var gainsVec = SIMD3<Float>(gains[0], gains[1], gains[2])
                     if let shadow = su.shadowNeutral,
@@ -206,8 +217,9 @@ public struct WebNegativeVogelRequest: Decodable {
                             unmixedSh[1] * unmixDensityScale / dyePeaks[1],
                             unmixedSh[2] * unmixDensityScale / dyePeaks[2]
                         )
-                        let linSh = NegativeScanCrosstalk.apply(calibration.weights, shadow)
-                        let effSh = linSh + separation * (nlSh - linSh)
+                        let linSh = NegativeScanCrosstalk.apply(ownW, shadow)
+                        let effSh = ApproximateNegativeScan.straightened(
+                            linSh + separation * (nlSh - linSh), grey: su.ownGrey, share: greyShare)
                         vogelSolvedShadow = effSh
                         let solve = ApproximateNegativeScan.crossoverSolve(
                             stock: stock, first: effRead, second: effSh)
@@ -221,13 +233,24 @@ public struct WebNegativeVogelRequest: Decodable {
                         )
                         gains = [gainsVec.x, gainsVec.y, gainsVec.z]
                     }
-                    let expShift = ApproximateNegativeScan.exposure(stock: stock, read: effRead * gainsVec)
-                        * su.balanceStrength
+                    let fullExp = ApproximateNegativeScan.exposure(stock: stock, read: effRead * gainsVec)
+                    let expShift = su.isPickedNeutral
+                        ? fullExp * su.balanceStrength
+                        : ApproximateNegativeScan.decoupledExposure(
+                            full: fullExp, stock: stock, balanceStrength: su.balanceStrength)
                     vogelSolvedGains = gainsVec
                     vogelSolvedExposure = expShift
                     effectiveBalance = ApproximateNegativeScan.balanceTable(
-                        stock: stock, gains: gainsVec, exposure: expShift)
+                        stock: stock, gains: gainsVec, exposure: expShift,
+                        grey: su.ownGrey, greyShare: greyShare,
+                        densityWindow: su.densityWindow)
                 }
+            } else {
+                effectiveBalance = ApproximateNegativeScan.balanceTable(
+                    stock: stock,
+                    gains: SIMD3<Float>(gains[0], gains[1], gains[2]),
+                    exposure: .zero, grey: su.ownGrey, greyShare: greyShare,
+                    densityWindow: su.densityWindow)
             }
         } else if !stock.isMonochrome && calibration.weights.count == 3 {
             customUnmix = [
@@ -327,20 +350,22 @@ public struct WebNegativeVogelRequest: Decodable {
             : min(max(Self.finite(options.screenGrade, fallback: 2), 0), 5)
 
         let negEdit = try? profile.negative?.measured().edit
+        let hasDensityWindow = calibration.densityWindow != nil
         let useLabDigitalRefV2 = (paper == .screen && !stock.isReversal && !stock.isReflectionPrint
                                   && !isCineonLog && (negEdit?.readsModel == true))
         let planPrintToneMode: UInt32 = useLabDigitalRefV2
-            ? FotufilmEngine.Options.PrintToneMode.global.rawValue
-            : options.printToneMode.rawValue
+            ? (hasDensityWindow
+                ? FotufilmEngine.Options.PrintToneMode.fixed.rawValue
+                : FotufilmEngine.Options.PrintToneMode.global.rawValue)
+            : (hasDensityWindow && options.printToneMode != .off
+                ? FotufilmEngine.Options.PrintToneMode.fixed.rawValue
+                : options.printToneMode.rawValue)
         let planDeliveryIntent: UInt32 = useLabDigitalRefV2
             ? FotufilmEngine.Options.DeliveryIntent.sdrBounded.rawValue
             : options.deliveryIntent.rawValue
         let planPrintUserTrimEV: Float = useLabDigitalRefV2
             ? min(max(Self.finite(options.printUserTrimEV) + safeScreenEV, -4), 4)
             : min(max(Self.finite(options.printUserTrimEV), -4), 4)
-        let crossStrengths: (slope: Float, cast: Float) = useLabDigitalRefV2
-            ? (negEdit?.digitalRefAutoCrossoverStrengths(for: stock) ?? (0, 0))
-            : (0, 0)
 
         var digitalBaseRead: Float = 0
         var receiverBandsNm: [Float] = [0, 0, 0]
@@ -474,9 +499,7 @@ public struct WebNegativeVogelRequest: Decodable {
             ],
             printToneMode: planPrintToneMode,
             deliveryIntent: planDeliveryIntent,
-            printUserTrimEV: planPrintUserTrimEV,
-            autoCrossoverSlopeStrength: crossStrengths.slope,
-            autoCrossoverCastStrength: crossStrengths.cast
+            printUserTrimEV: planPrintUserTrimEV
         )
         return try JSONEncoder().encode(plan)
     }

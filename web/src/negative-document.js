@@ -149,19 +149,23 @@ export function rollBalance(measures) {
       return average.map((v, c) => v + Math.log10(film[c] / over[c]));
     });
   const green = averages.length >= 2 ? median(averages.map((tone) => tone[1])) : null;
+  const slopes =
+    stepped.length >= CONTRAST_FRAMES
+      ? [0, 1].map((c) => median(stepped.map((s) => s[c])))
+      : null;
+  const sR = slopes ? Math.min(1.8, Math.max(0.5, slopes[0])) : 1;
+  const sB = slopes ? Math.min(1.8, Math.max(0.5, slopes[1])) : 1;
   return {
     colour: [0, 2].map((c) => median(frames.map((dense) => dense[c] / dense[1]))),
     frames: frames.length,
     level: median(frames.map((dense) => dense[1])),
-    ...(stepped.length >= CONTRAST_FRAMES
-      ? { slopes: [0, 1].map((c) => median(stepped.map((slopes) => slopes[c]))) }
-      : {}),
+    ...(slopes ? { slopes } : {}),
     ...(green !== null
       ? {
           average: [
-            green + median(averages.map((tone) => tone[0] - tone[1])),
+            median(averages.map((tone) => tone[0] + sR * (green - tone[1]))),
             green,
-            green + median(averages.map((tone) => tone[2] - tone[1])),
+            median(averages.map((tone) => tone[2] + sB * (green - tone[1]))),
           ],
         }
       : {}),
@@ -249,6 +253,13 @@ export function readingRequest(
       denseEnd: rolledDenseEnd(dense, negative.roll),
       crosstalk: negative.crosstalk ?? 0,
       scanLight: negative.scanLight ?? "white",
+      ...(negative.dMin != null ? { dMin: negative.dMin } : {}),
+      ...(negative.dMax != null ? { dMax: negative.dMax } : {}),
+      ...(negative.dGamma != null ? { dGamma: negative.dGamma } : {}),
+      ...(negative.dCurve != null ? { dCurve: negative.dCurve } : {}),
+      ...(negative.dRedCurve != null ? { dRedCurve: negative.dRedCurve } : {}),
+      ...(negative.dGreenCurve != null ? { dGreenCurve: negative.dGreenCurve } : {}),
+      ...(negative.dBlueCurve != null ? { dBlueCurve: negative.dBlueCurve } : {}),
       ...(negative.chromaDenoise != null ? { chromaDenoise: negative.chromaDenoise } : {}),
       ...(negative.lumaDenoise != null ? { lumaDenoise: negative.lumaDenoise } : {}),
       ...(negative.denoiseDetail != null ? { denoiseDetail: negative.denoiseDetail } : {}),
@@ -268,6 +279,13 @@ export function readingRequest(
     "redSlope",
     "blueSlope",
     "timing",
+    "dMin",
+    "dMax",
+    "dGamma",
+    "dCurve",
+    "dRedCurve",
+    "dGreenCurve",
+    "dBlueCurve",
     "roll",
     "density",
     "chromaDenoise",
@@ -339,6 +357,13 @@ export function parseNegative(value) {
     redSlope = null,
     blueSlope = null,
     timing = null,
+    dMin = null,
+    dMax = null,
+    dGamma = null,
+    dCurve = null,
+    dRedCurve = null,
+    dGreenCurve = null,
+    dBlueCurve = null,
     flare = null,
     flareRGB = null,
     area = null,
@@ -352,6 +377,22 @@ export function parseNegative(value) {
     Array.isArray(values) &&
     values.length === count &&
     values.every((v) => Number.isFinite(v) && v > 0);
+  const validCurve = (pts) =>
+    Array.isArray(pts) &&
+    pts.length >= 2 &&
+    pts.length <= 16 &&
+    pts.every(
+      (p, idx) =>
+        Array.isArray(p) &&
+        p.length === 2 &&
+        Number.isFinite(p[0]) &&
+        Number.isFinite(p[1]) &&
+        p[0] >= 0 &&
+        p[0] <= 1 &&
+        p[1] >= 0 &&
+        p[1] <= 1 &&
+        (idx === 0 || p[0] > pts[idx - 1][0]),
+    );
   if (
     (border !== null && !positives(border, 3)) ||
     (lightFrame !== null && typeof lightFrame !== "string") ||
@@ -381,6 +422,13 @@ export function parseNegative(value) {
     (redSlope !== null && !(Number.isFinite(redSlope) && redSlope >= 0.7 && redSlope <= 1.3)) ||
     (blueSlope !== null && !(Number.isFinite(blueSlope) && blueSlope >= 0.7 && blueSlope <= 1.3)) ||
     (timing !== null && !TIMING_MODES.includes(timing)) ||
+    (dMin !== null && !(Number.isFinite(dMin) && dMin >= -1.25 && dMin <= 2.5)) ||
+    (dMax !== null && !(Number.isFinite(dMax) && dMax >= 0.05 && dMax <= 3.5)) ||
+    (dGamma !== null && !(Number.isFinite(dGamma) && dGamma >= 0.4 && dGamma <= 2.5)) ||
+    (dCurve !== null && !validCurve(dCurve)) ||
+    (dRedCurve !== null && !validCurve(dRedCurve)) ||
+    (dGreenCurve !== null && !validCurve(dGreenCurve)) ||
+    (dBlueCurve !== null && !validCurve(dBlueCurve)) ||
     (flare !== null && !(Number.isFinite(flare) && flare >= 0 && flare <= 0.02)) ||
     (flareRGB !== null &&
       !(Array.isArray(flareRGB) && flareRGB.length === 3 && flareRGB.every((v) => Number.isFinite(v) && v >= 0 && v <= 0.02))) ||
@@ -415,6 +463,13 @@ export function parseNegative(value) {
     ...(redSlope !== null ? { redSlope } : {}),
     ...(blueSlope !== null ? { blueSlope } : {}),
     ...(timing !== null ? { timing } : {}),
+    ...(dMin !== null ? { dMin } : {}),
+    ...(dMax !== null ? { dMax } : {}),
+    ...(dGamma !== null ? { dGamma } : {}),
+    ...(dCurve !== null ? { dCurve: dCurve.map((p) => [...p]) } : {}),
+    ...(dRedCurve !== null ? { dRedCurve: dRedCurve.map((p) => [...p]) } : {}),
+    ...(dGreenCurve !== null ? { dGreenCurve: dGreenCurve.map((p) => [...p]) } : {}),
+    ...(dBlueCurve !== null ? { dBlueCurve: dBlueCurve.map((p) => [...p]) } : {}),
     ...(flare !== null ? { flare } : {}),
     ...(flareRGB !== null ? { flareRGB: [...flareRGB] } : {}),
     ...(area !== null ? { area: area.map((point) => [...point]) } : {}),

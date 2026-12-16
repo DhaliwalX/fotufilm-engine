@@ -90,6 +90,8 @@ class PhotoLibrary extends ChangeNotifier {
   }
 
   void toggle() => setOpen(!open);
+  /// Loads and scans saved folders if they have not been read yet, without opening the full grid.
+  void ensureLoaded() => _start();
   void dismissError() => _set(() => error = null);
   void showError(String problem) => _set(() => error = problem);
 
@@ -136,6 +138,10 @@ class PhotoLibrary extends ChangeNotifier {
   /// mark it, and an edit taken back clears the mark.
   void _edited(EditChange change) {
     final doc = change.doc;
+    if (doc.history.group != null) {
+      final key = keyOf(doc.path);
+      if (key == null || records[key]?['edit'] == true) return;
+    }
     noteEdited(doc.path,
         edited: doc.edit['negative'] == null || editor.strip.frames.editedAt(doc.path) != false);
   }

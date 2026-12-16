@@ -45,17 +45,42 @@ public enum NegativeScanImport {
         data: Data, identifierHint: String? = nil, linearSamples: Bool = false,
         targetLongEdge: Int? = nil
     ) throws -> (image: CIImage, source: NegativeScanCapture) {
+        let decoded = try decodeWithSourceAndNaturalSize(
+            data: data, identifierHint: identifierHint,
+            linearSamples: linearSamples, targetLongEdge: targetLongEdge)
+        return (decoded.image, decoded.source)
+    }
+
+    /// Same as `decodeWithSource`, also returning the scan's true upright natural dimensions before
+    /// any `targetLongEdge` downsampling so callers can keep a working-resolution copy in memory
+    /// while preserving exact natural coordinates and full-resolution export dimensions.
+    public static func decodeWithSourceAndNaturalSize(
+        data: Data, identifierHint: String? = nil, linearSamples: Bool = false,
+        targetLongEdge: Int? = nil
+    ) throws -> (image: CIImage, naturalWidth: Int, naturalHeight: Int, source: NegativeScanCapture) {
         if RawDecode.isRaw(data: data, identifierHint: identifierHint) {
             guard let filter = scanFilter(data: data, identifierHint: identifierHint) else {
                 throw Failure.unreadable
             }
             let capture = source(from: filter, data: data, identifierHint: identifierHint)
-            guard var image = filter.outputImage.map(atOrigin) else { throw Failure.unreadable }
+            guard let nativeOut = filter.outputImage.map(atOrigin) else { throw Failure.unreadable }
+            let naturalWidth = Int(nativeOut.extent.width.rounded())
+            let naturalHeight = Int(nativeOut.extent.height.rounded())
+            var image = nativeOut
             if let targetLongEdge, targetLongEdge > 0,
-               max(image.extent.width, image.extent.height) > CGFloat(targetLongEdge) + 0.5 {
-                image = atOrigin(ImageResampling.downsample(image, longEdge: targetLongEdge))
+               max(nativeOut.extent.width, nativeOut.extent.height) > CGFloat(targetLongEdge) + 0.5 {
+                let scale = RawDecode.scaleFactor(for: filter, targetLongEdge: targetLongEdge)
+                if scale < 0.999 {
+                    filter.scaleFactor = scale
+                    if let scaled = filter.outputImage.map(atOrigin) {
+                        image = scaled
+                    }
+                }
+                if max(image.extent.width, image.extent.height) > CGFloat(targetLongEdge) + 0.5 {
+                    image = atOrigin(ImageResampling.downsample(image, longEdge: targetLongEdge))
+                }
             }
-            return (image, capture)
+            return (image, naturalWidth, naturalHeight, capture)
         }
         guard let cgSource = CGImageSourceCreateWithData(data as CFData, nil),
               let cg = CGImageSourceCreateImageAtIndex(cgSource, 0, nil) else { throw Failure.unreadable }
@@ -66,11 +91,13 @@ public enum NegativeScanImport {
                                                                            identifierHint: identifierHint))
         var image = atOrigin(CIImage(cgImage: cg, options: linearSamples ? [.colorSpace: linearSpace] : [:])
             .oriented(forExifOrientation: orientation))
+        let naturalWidth = Int(image.extent.width.rounded())
+        let naturalHeight = Int(image.extent.height.rounded())
         if let targetLongEdge, targetLongEdge > 0,
            max(image.extent.width, image.extent.height) > CGFloat(targetLongEdge) + 0.5 {
             image = atOrigin(ImageResampling.downsample(image, longEdge: targetLongEdge))
         }
-        return (image, capture)
+        return (image, naturalWidth, naturalHeight, capture)
     }
 
     /// Runs `body` with a pooled `CIContext` configured for linear scan rasterization.
@@ -270,8 +297,14 @@ public enum NegativeScanImport {
         }
 
         func give(_ context: CIContext) {
+            // Release Core Image's intermediate Metal/RAW demosaic textures and purgeable IOSurface
+            // pools immediately so opening high-megapixel scans never leaves 1+ GB pinned.
+            context.clearCaches()
+            context.reclaimResources()
             lock.lock()
-            idle.append(context)
+            if idle.isEmpty {
+                idle.append(context)
+            }
             lock.unlock()
         }
     }

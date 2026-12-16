@@ -68,8 +68,9 @@ class Renderer {
   final RenderHost host;
   final NativePresenter? presenter;
 
-  /// The edge a slider's develops are held to while it moves.
-  static const interactiveEdge = 1200;
+  /// The edge a slider's develops are held to while it moves (~2x fewer pixels than full
+  /// preview for 120fps drag responsiveness; snaps to full resolution on release).
+  static const interactiveEdge = 860;
 
   /// A phone's: its GPU takes a film's develop at a quarter of the time with a quarter of the
   /// pixels, and a moving picture on a small screen shows the difference least.
@@ -168,7 +169,7 @@ class Renderer {
     } finally {
       _running = false;
     }
-    _background = Timer(const Duration(milliseconds: 250), _runBackground);
+    _background = Timer(const Duration(milliseconds: 110), _runBackground);
   }
 
   // ── Foreground ────────────────────────────────────────────────────────────────────────────
@@ -579,7 +580,7 @@ class Renderer {
         'original': false,
       });
       final bytes = answer.bytes('preview');
-      if (bytes != null) set.images[key] = await decodePng(bytes);
+      if (bytes != null) set.put(key, await decodePng(bytes));
       host.rendered();
     } catch (_) {
       // The row keeps what it showed.

@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
 @testable import FotufilmCore
+@testable import FotufilmEditModel
 @testable import FotufilmHost
 
 /// Quantitative colorimetric benchmark comparing Vogel against Halide (and ground-truth film
@@ -871,6 +872,160 @@ final class VogelNegativeColorConversionTests: XCTestCase {
                      mhStdOff, mhStdOn, mvStdOff, mvStdOn))
         XCTAssertLessThan(mhStdOn, mhStdOff * 0.60)
         XCTAssertLessThan(mvStdOn, mvStdOff * 0.60)
+    }
+
+    func testDensitySpaceGreenTintRemovalAcrossScreenAndRA4PaperAndHalideVogelParity() throws {
+        let engine = try HostEngine()
+        let stock = try XCTUnwrap(FilmStock.presets["gold200"])
+        let w = 64, h = 48
+        let border = SIMD3<Float>(0.55, 0.32, 0.16)
+        let setup = NegativeScanSetup(light: .white, camera: .generic)
+        let model = NegativeScanModel(stock: stock, setup: setup)
+
+        // Build a physically forward-modeled 6-step neutral ramp (-1.75 .. +1.75 EV) through
+        // `model.scannerDensity`, then inject a realistic scanner broadband red-slope deficit
+        // (0.80x red density) and green cast (+0.22 stops G).
+        let log2Ten = log10(Float(2))
+        var scanRGBA = [Float](repeating: 1, count: w * h * 4)
+        for y in 0..<h {
+            for x in 0..<w {
+                let step = Int(Float(x) / Float(w) * 6.0)
+                let stops = Float(-1.75 + 0.70 * Double(min(step, 5)))
+                let filmD = NegativeScanModel.density(
+                    stock: stock, logExposure: stops * log2Ten,
+                    shift: SIMD3(-0.08 * log2Ten, 0.22 * log2Ten, -0.04 * log2Ten))
+                let raw = model.scannerDensity(density: filmD) ?? SIMD3(0.5, 0.5, 0.5)
+                let rawR = max(0.01, raw.x * 0.80)
+                let rawG = max(0.01, raw.y)
+                let rawB = max(0.01, raw.z * 0.96)
+                let off = (y * w + x) * 4
+                scanRGBA[off + 0] = border.x * pow(10, -rawR)
+                scanRGBA[off + 1] = border.y * pow(10, -rawG)
+                scanRGBA[off + 2] = border.z * pow(10, -rawB)
+            }
+        }
+        let preview = HostNegativeScan.planes(scanRGBA, width: w, height: h)
+        let measure = ApproximateNegativeScan.measureFrame(border: border, preview: preview, readsModel: true)
+        XCTAssertNotNil(measure.grid, "readsModel measureFrame must populate central DensityGrid")
+
+        let tones = ApproximateNegativeScan.Tones(
+            denseEnd: measure.denseEnd, average: measure.average,
+            midtone: measure.midtone, grid: measure.grid
+        )
+
+        func renderScan(paper: PrintPaper, separation: Float, mode: ApproximateNegativeScan.BalanceMode,
+                        balanceStrength: Float, eng: HostRenderEngine) throws -> [Float] {
+            let bal = ApproximateNegativeScan.balance(
+                stock: stock, setup: setup, separation: separation, mode: mode,
+                tones: tones, balanceStrength: balanceStrength)
+            let reading = try NegativeScanPrint.Reading(stock: stock, border: border, balance: bal)
+            var base = FotufilmEngine.Options()
+            base.paper = paper
+            base.grainScale = 0
+            base.halationScale = 0
+            base.digitalReference = .autoLevels
+            if eng == .vogel {
+                base.printToneMode = .global
+                base.deliveryIntent = .sdrBounded
+            }
+            let opts = reading.printing(base, stock: stock)
+            var out = [Float](repeating: 0, count: w * h * 4)
+            try engine.printScan(
+                width: w, height: h, stock: stock, options: opts,
+                calibration: reading.calibration, engineOverride: eng,
+                readScan: { rows, into in
+                    scanRGBA.withUnsafeBufferPointer {
+                        into.baseAddress!.update(from: $0.baseAddress! + rows.lowerBound * w * 4,
+                                                 count: rows.count * w * 4)
+                    }
+                },
+                writeRows: { rows, buf in
+                    out.withUnsafeMutableBufferPointer { dst in
+                        dst.baseAddress!.advanced(by: rows.lowerBound * w * 4)
+                            .update(from: buf.baseAddress!, count: rows.count * w * 4)
+                    }
+                }
+            )
+            return out
+        }
+
+        func meanAbsAStar(_ buf: [Float]) -> Double {
+            var sum = 0.0
+            var count = 0
+            for y in (h / 4)..<(3 * h / 4) {
+                for x in (w / 6)..<(5 * w / 6) {
+                    let off = (y * w + x) * 4
+                    let lab = Self.displayP3LinearToLab(SIMD3(buf[off], buf[off + 1], buf[off + 2]))
+                    sum += abs(lab.y)
+                    count += 1
+                }
+            }
+            return sum / Double(max(count, 1))
+        }
+
+        // 1. Both Digital Reference (screen) AND Optical RA-4 Paper (ektacolorEdge) must drop |a*|
+        // dramatically compared to unbalanced (.none) mode — proving neutralization is upstream!
+        for paper in [PrintPaper.screen, PrintPaper.ektacolorEdge] {
+            let unbal = try renderScan(paper: paper, separation: 0.25, mode: .none, balanceStrength: 0, eng: .vogel)
+            let bal   = try renderScan(paper: paper, separation: 0.25, mode: .frame, balanceStrength: 0.68, eng: .vogel)
+            let aUnbal = meanAbsAStar(unbal)
+            let aBal   = meanAbsAStar(bal)
+            print(String(format: "Green-tint neutralizer [%@]: mean |a*| %.2f -> %.2f",
+                         paper.rawValue, aUnbal, aBal))
+            XCTAssertGreaterThan(aUnbal, 8.0, "\(paper) unbalanced synthetic scan should be visibly tinted")
+            XCTAssertLessThan(aBal, 3.5, "\(paper) neutralized scan must be near-neutral (got \(aBal))")
+        }
+
+        // 2. Halide vs Vogel Metal parity at separation = 0.0 (proves own_diag_mat + Balance.grey fix!).
+        func renderDirect(separation: Float, eng: HostRenderEngine) throws -> [Float] {
+            let bal = ApproximateNegativeScan.balance(
+                stock: stock, setup: setup, separation: separation, mode: .frame,
+                tones: tones, balanceStrength: 0.68)
+            let reading = try NegativeScanPrint.Reading(stock: stock, border: border, balance: bal)
+            var base = FotufilmEngine.Options()
+            base.paper = .screen
+            base.grainScale = 0
+            base.halationScale = 0
+            base.digitalReference = .referenceExposure
+            base.printToneMode = .off
+            base.deliveryIntent = .legacy
+            let opts = reading.printing(base, stock: stock)
+            var out = [Float](repeating: 0, count: w * h * 4)
+            try engine.printScan(
+                width: w, height: h, stock: stock, options: opts,
+                calibration: reading.calibration, engineOverride: eng,
+                readScan: { rows, into in
+                    scanRGBA.withUnsafeBufferPointer {
+                        into.baseAddress!.update(from: $0.baseAddress! + rows.lowerBound * w * 4,
+                                                 count: rows.count * w * 4)
+                    }
+                },
+                writeRows: { rows, buf in
+                    out.withUnsafeMutableBufferPointer { dst in
+                        dst.baseAddress!.advanced(by: rows.lowerBound * w * 4)
+                            .update(from: buf.baseAddress!, count: rows.count * w * 4)
+                    }
+                }
+            )
+            return out
+        }
+
+        let hSep0 = try renderDirect(separation: 0.0, eng: .halide)
+        let vSep0 = try renderDirect(separation: 0.0, eng: .vogel)
+        var deSum = 0.0
+        var deCount = 0
+        for y in (h / 4)..<(3 * h / 4) {
+            for x in (w / 6)..<(5 * w / 6) {
+                let off = (y * w + x) * 4
+                let hLab = Self.displayP3LinearToLab(SIMD3(hSep0[off], hSep0[off + 1], hSep0[off + 2]))
+                let vLab = Self.displayP3LinearToLab(SIMD3(vSep0[off], vSep0[off + 1], vSep0[off + 2]))
+                deSum += Self.ciede2000(hLab, vLab)
+                deCount += 1
+            }
+        }
+        let sep0MeanDE = deSum / Double(max(deCount, 1))
+        print(String(format: "Negative scan sep=0.0 Halide vs Vogel mean dE00 = %.2f", sep0MeanDE))
+        XCTAssertLessThan(sep0MeanDE, 1.5, "At sep=0.0 Halide and Vogel must match tightly (got \(sep0MeanDE))")
     }
     #endif
 }

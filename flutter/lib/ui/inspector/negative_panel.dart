@@ -1,5 +1,5 @@
-// A scanned negative's Film panel: what the scan is read as. The film is chosen in the film
-// library; here are the films its base looks like, the clear film it is measured against, what
+// A scanned negative's Film panel: what the scan is read as, the clear film it is measured
+// against, the linked luminance density range (Dmin, Dmax, and Lightroom-style Tone Curve), what
 // the scan was made with and under (Scan Setup), and what the reading takes back out of it (Scan
 // Correction): the dyes' crosstalk and the scan's stray light. An edit saved with an earlier
 // reading keeps that reading's controls until it is updated. The print is the Print panel's, and
@@ -9,6 +9,7 @@ import 'package:flutter/widgets.dart';
 import '../../model/negatives.dart';
 import '../kit/kit.dart';
 import 'controls.dart';
+import 'negative_tone_curve.dart';
 import 'negative_visuals.dart';
 import 'scan_controls.dart';
 
@@ -95,6 +96,7 @@ List<Widget> negativePanel(InspectorControls c) {
   return [
     negativeFilmSection(c),
     filmBaseSection(c),
+    if (c.editor.negatives.readsCurrent) densityWindowSection(c),
     pictureAreaSection(c),
     if (c.editor.negatives.readsCurrent) ...[
       scanSetupSection(c),
@@ -133,6 +135,14 @@ const _filmBaseDetail =
     'expired or heat-fogged rolls. Backlight samples bare unobstructed lamp light (empty carrier '
     'or sprocket hole) and subtracts the film\'s standard orange base mask automatically.';
 
+const _densityWindowDetail =
+    'Maps a linked luminance net-density window [Dmin, Dmax] above clear film base onto the '
+    'stock\'s usable tone span (-3.35 EV black to +3.0 EV paper white) and shapes tones smoothly '
+    'with a Lightroom-style monotone cubic Tone Curve (Master RGB luminance plus per-channel R, G, '
+    'and B curves on colour stocks). Pick Dmin on a deep shadow and Dmax on a bright highlight, '
+    'drag the histogram handles or sliders, and sculpt contrast on the Tone Curve. Auto Range '
+    'resets the window and curves back to automatic timing.';
+
 const _pictureAreaDetail =
     'Drag the four corners to the picture\'s own corners, inside the film\'s edge and the holder. '
     'The frame is measured on all of that area and nothing around it, whatever it is cropped to. '
@@ -160,17 +170,28 @@ const _updateReadingDetail =
     'to read the film through the scan\'s light and camera: its colours will change, and Undo '
     'brings them back.';
 
-/// The film the scan is read as, generic film options, and base suggestions.
+/// The film the scan is read as and generic film shortcuts.
 Section negativeFilmSection(InspectorControls c) {
   final editor = c.editor;
-  final suggestions = editor.negatives.suggestions;
+  final negativeStocks = [for (final s in editor.stocks) if (readsNegative(s)) s];
   final hasGenericColor = editor.stockById(genericColorNegativeId) != null;
   final hasGenericBw = editor.stockById(genericBwNegativeId) != null;
   final currentStock = c.edit['stock'] as String?;
+  final selectedStock =
+      negativeStocks.any((s) => s['id'] == currentStock) ? currentStock : null;
   return Section(title: 'Negative', children: [
     ?rollScope(editor.negatives, editor.negatives.filmOnWholeRoll,
         editor.negatives.setFilmOnWholeRoll),
-    InfoRow('Film', c.stock?['name'] as String? ?? 'Normal'),
+    PickerField<String?>(
+      label: 'Film',
+      value: selectedStock,
+      options: [
+        const PickerOption(null, 'Normal'),
+        for (final s in negativeStocks)
+          PickerOption(s['id'] as String, s['name'] as String),
+      ],
+      onChanged: editor.chooseStock,
+    ),
     if (hasGenericColor || hasGenericBw) ...[
       const FieldLabel('Generic Film', detail: _genericFilmDetail),
       Row(children: [
@@ -197,15 +218,6 @@ Section negativeFilmSection(InspectorControls c) {
           ),
       ]),
     ],
-    if (suggestions.isNotEmpty) const InfoRow('Base looks like', ''),
-    for (final s in suggestions)
-      ScanButton(
-        suggestionName(s),
-        selected: currentStock == ((s['films'] as List).first as Map)['id'],
-        onPressed: currentStock == ((s['films'] as List).first as Map)['id']
-            ? null
-            : () => editor.chooseStock(((s['films'] as List).first as Map)['id'] as String),
-      ),
   ]);
 }
 
@@ -226,11 +238,6 @@ Section filmBaseSection(InspectorControls c) {
           onChanged: scans.setBorderAnchor,
         ),
       ),
-    FilmBaseAnchorVisual(
-      anchor: anchor,
-      sampled: sampled,
-      diagnostics: scans.diagnostics,
-    ),
     InfoRow(isBacklight ? 'Backlight' : 'Clear film', sampled ? 'Sampled' : 'Estimated'),
     ScanButton(
       isBacklight ? 'Pick Backlight' : 'Pick Clear Film',
@@ -246,6 +253,105 @@ Section filmBaseSection(InspectorControls c) {
     ScanButton(
       'Estimate',
       onPressed: !sampled ? null : () => scans.read({'border': null}),
+    ),
+  ]);
+}
+
+/// User-selected linked luminance density window (`Dmin` / `Dmax`) and Lightroom-style monotone
+/// cubic Tone Curve (`Master` + per-channel `R`/`G`/`B`) with live histogram handles, eyedropper
+/// pickers on the scan, and precision sliders.
+Section densityWindowSection(InspectorControls c) {
+  final scans = c.editor.negatives;
+  final negative = scans.negative ?? const {};
+  final explicitMin = dMinOf(negative);
+  final explicitMax = dMaxOf(negative);
+  final manual = hasDensityWindow(negative);
+  final effMin = scans.effectiveDMin;
+  final effMax = scans.effectiveDMax;
+  final effGamma = scans.effectiveDGamma;
+  final isMono = c.stock?['monochrome'] == true;
+  final rgbCurve = scans.curvePoints('rgb');
+  return Section(title: 'Density Range', detail: _densityWindowDetail, children: [
+    DensityWindowVisual(
+      dMin: effMin,
+      dMax: effMax,
+      gamma: effGamma,
+      curvePoints: rgbCurve,
+      manual: manual,
+      diagnostics: scans.diagnostics,
+      onChangedDMin: scans.setDMin,
+      onChangedDMax: scans.setDMax,
+      onEnd: c.editor.endEdit,
+    ),
+    Row(children: [
+      Expanded(
+        child: ScanButton(
+          explicitMin != null ? 'Dmin ✓' : 'Pick Dmin',
+          icon: 'eyedropper',
+          selected: scans.picking == 'dMin',
+          onPressed: () => scans.setPicking(scans.picking == 'dMin' ? null : 'dMin'),
+        ),
+      ),
+      const SizedBox(width: 6),
+      Expanded(
+        child: ScanButton(
+          explicitMax != null ? 'Dmax ✓' : 'Pick Dmax',
+          icon: 'eyedropper',
+          selected: scans.picking == 'dMax',
+          onPressed: () => scans.setPicking(scans.picking == 'dMax' ? null : 'dMax'),
+        ),
+      ),
+    ]),
+    AdjustmentRow(
+      key: const ValueKey('negative-dmin'),
+      label: 'Dmin',
+      detail: 'Net optical density above clear film base mapped to print black (-3.35 EV). '
+          'Negative values lift clear film shadows above black.',
+      value: effMin,
+      range: SliderRange(
+        min: dMinMin,
+        max: dMinMax,
+        step: .01,
+        def: scans.autoDMin.clamp(dMinMin, dMinMax),
+      ),
+      unit: ' D',
+      displayUnitOnDesktop: true,
+      onChanged: scans.setDMin,
+      onEnd: c.editor.endEdit,
+    ),
+    AdjustmentRow(
+      key: const ValueKey('negative-dmax'),
+      label: 'Dmax',
+      detail: 'Maximum net optical density above clear film base mapped to print white (+3.0 EV).',
+      value: effMax,
+      range: SliderRange(
+        min: dMaxMin,
+        max: dMaxMax,
+        step: .01,
+        def: scans.autoDMax.clamp(dMaxMin, dMaxMax),
+      ),
+      unit: ' D',
+      displayUnitOnDesktop: true,
+      onChanged: scans.setDMax,
+      onEnd: c.editor.endEdit,
+    ),
+    NegativeToneCurveEditor(
+      isMonochrome: isMono,
+      dMin: effMin,
+      dMax: effMax,
+      rgbPoints: rgbCurve,
+      redPoints: scans.curvePoints('r'),
+      greenPoints: scans.curvePoints('g'),
+      bluePoints: scans.curvePoints('b'),
+      diagnostics: scans.diagnostics,
+      onChanged: scans.setCurvePoints,
+      onResetChannel: scans.resetCurve,
+      onEnd: c.editor.endEdit,
+    ),
+    ScanButton(
+      'Auto Range',
+      quiet: true,
+      onPressed: manual ? scans.resetDensityWindow : null,
     ),
   ]);
 }
@@ -463,14 +569,18 @@ List<Widget> negativeTimingControls(InspectorControls c) {
   final isPlain = c.stock == null;
   final rawTiming = timingOf(negative);
   final timing = (isPlain && rawTiming == 'highlights') ? 'standard' : rawTiming;
+  final manualWindow = hasDensityWindow(negative);
   return [
     PickerField<String>(
       label: 'Auto-Timing',
       detail: _timingDetail,
       value: timing,
+      enabled: !manualWindow,
       options: isPlain ? _plainTimingOptions : _timingOptions,
       onChanged: (v) => scans.read({'timing': v == 'standard' ? null : v}),
     ),
+    if (manualWindow)
+      const ScanHint('Locked by manual Dmin / Dmax density range in the Film panel.'),
     TimingMeterVisual(timing: timing, diagnostics: scans.diagnostics),
   ];
 }

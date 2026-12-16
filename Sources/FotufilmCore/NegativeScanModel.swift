@@ -143,4 +143,122 @@ public struct NegativeScanModel: Sendable {
                             colours: (squares[1] / max(counts[1], 1)).squareRoot(),
                             worst: worst, unread: unread)
     }
+
+    /// Cached spectral model fit for `(stock, setup, separation, strength)` so repeated renders
+    /// and diagnostics during slider drags reuse the 273-patch spectral integration in <0.01 ms.
+    public struct FittedSetup: Sendable {
+        public let model: NegativeScanModel
+        public let ownFitted: [SIMD3<Float>]
+        public let fitted: [SIMD3<Float>]
+        public let weights: [SIMD3<Float>]
+        public let ownWeights: [SIMD3<Float>]
+        public let grey: [[Float]]?
+        public let ownGrey: [[Float]]?
+        public let scaleFactor: Float
+    }
+
+    private struct FitCacheKey: Equatable {
+        let stockHash: UInt64
+        let setup: NegativeScanSetup
+        let separation: UInt32
+        let strength: UInt32
+    }
+
+    private final class FitCacheBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [(key: FitCacheKey, value: FittedSetup)] = []
+
+        func get(_ key: FitCacheKey) -> FittedSetup? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let idx = entries.firstIndex(where: { $0.key == key }) else { return nil }
+            let entry = entries.remove(at: idx)
+            entries.append(entry)
+            return entry.value
+        }
+
+        func put(_ key: FitCacheKey, value: FittedSetup) {
+            lock.lock()
+            defer { lock.unlock() }
+            entries.removeAll { $0.key == key }
+            entries.append((key, value))
+            if entries.count > 24 { entries.removeFirst() }
+        }
+    }
+
+    private static let fitCache = FitCacheBox()
+
+    private static func stockFingerprint(_ stock: FilmStock) -> UInt64 {
+        var h: UInt64 = 14695981039346656037
+        func mix(_ v: UInt64) {
+            h ^= v
+            h &*= 1099511628211
+        }
+        for byte in stock.name.utf8 { mix(UInt64(byte)) }
+        mix(stock.isMonochrome ? 1 : 0)
+        mix(stock.isReversal ? 1 : 0)
+        for c in stock.curves {
+            mix(UInt64(c.dMin.bitPattern))
+            mix(UInt64(c.dMax.bitPattern))
+            mix(UInt64(c.gamma.bitPattern))
+            mix(UInt64(c.toe.bitPattern))
+            mix(UInt64(c.shoulder.bitPattern))
+            if let s = c.sampled {
+                mix(UInt64(s.density.count))
+                if let first = s.density.first { mix(UInt64(first.bitPattern)) }
+                if let last = s.density.last { mix(UInt64(last.bitPattern)) }
+            }
+        }
+        for row in stock.spectralProfile.imageDyeDensity {
+            mix(UInt64(row.count))
+            if !row.isEmpty {
+                mix(UInt64(row[0].bitPattern))
+                mix(UInt64(row[row.count / 2].bitPattern))
+                mix(UInt64(row[row.count - 1].bitPattern))
+            }
+        }
+        return h
+    }
+
+    /// Returns the cached spectral model fit and greyscale linearization for `(stock, setup,
+    /// separation, strength)`.
+    public static func fitted(stock: FilmStock, setup: NegativeScanSetup,
+                              separation: Float, strength: Float) -> FittedSetup {
+        let range = ApproximateNegativeScan.strengthRange
+        let scale = strength.isFinite
+            ? min(max(strength, range.lowerBound), range.upperBound) : 1
+        let clampedSep = separation.isFinite
+            ? min(max(separation, NegativeScanCrosstalk.range.lowerBound),
+                  NegativeScanCrosstalk.range.upperBound) : 0
+        let key = FitCacheKey(
+            stockHash: stockFingerprint(stock),
+            setup: setup,
+            separation: clampedSep.bitPattern,
+            strength: scale.bitPattern)
+        if let cached = fitCache.get(key) { return cached }
+        let model = NegativeScanModel(stock: stock, setup: setup)
+        let ownFitted = model.weights(separation: 0)
+        let greenOwn = ownFitted[1].y
+        let scaleFactor = scale / ((!setup.keepsFittedScale && greenOwn.isFinite && greenOwn > 0) ? greenOwn : 1)
+        let ownWeights = setup.weights(ownFitted, green: greenOwn).map { $0 * scale }
+        let fitted = model.weights(separation: clampedSep)
+        let weights = setup.weights(fitted, green: greenOwn).map { $0 * scale }
+        let grey = model.greyScale(
+            weights: fitted,
+            scale: (fitted[1].y > 0 ? weights[1].y / fitted[1].y : scale))
+        let ownGrey = model.greyScale(
+            weights: ownFitted,
+            scale: (ownFitted[1].y > 0 ? ownWeights[1].y / ownFitted[1].y : scale))
+        let result = FittedSetup(
+            model: model,
+            ownFitted: ownFitted,
+            fitted: fitted,
+            weights: weights,
+            ownWeights: ownWeights,
+            grey: grey,
+            ownGrey: ownGrey,
+            scaleFactor: scaleFactor)
+        fitCache.put(key, value: result)
+        return result
+    }
 }

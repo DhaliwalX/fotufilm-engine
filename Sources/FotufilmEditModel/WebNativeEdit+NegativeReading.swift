@@ -79,6 +79,24 @@ extension WebNativeEdit.Negative {
         timing ?? .standard
     }
 
+    /// Resolved non-identity tone curves inside the density window, or `nil` when linear.
+    public var resolvedDensityCurves: ApproximateNegativeScan.DensityWindow.Curves? {
+        let curves = ApproximateNegativeScan.DensityWindow.Curves(
+            master: dCurve.flatMap { ApproximateNegativeScan.DensityWindow.ToneCurve(pairs: $0) },
+            red: dRedCurve.flatMap { ApproximateNegativeScan.DensityWindow.ToneCurve(pairs: $0) },
+            green: dGreenCurve.flatMap { ApproximateNegativeScan.DensityWindow.ToneCurve(pairs: $0) },
+            blue: dBlueCurve.flatMap { ApproximateNegativeScan.DensityWindow.ToneCurve(pairs: $0) })
+        return curves.isEmpty ? nil : curves
+    }
+
+    /// True when the user has selected an explicit `dMin`, `dMax`, non-unit `dGamma`, or tone curve.
+    public var hasDensityWindow: Bool {
+        (dMin?.isFinite == true)
+            || (dMax?.isFinite == true)
+            || (dGamma.map { $0.isFinite && abs($0 - ApproximateNegativeScan.DensityWindow.defaultGamma) > 1e-4 } ?? false)
+            || (resolvedDensityCurves != nil)
+    }
+
     /// The resolved balance strength in `0…1` (defaults to `1`).
     public var resolvedBalanceStrength: Float {
         guard let v = balanceStrength, v.isFinite else { return 1 }
@@ -91,34 +109,6 @@ extension WebNativeEdit.Negative {
         let rs = redSlope.map { $0.isFinite ? min(max($0, r.lowerBound), r.upperBound) : 1 } ?? 1
         let bs = blueSlope.map { $0.isFinite ? min(max($0, r.lowerBound), r.upperBound) : 1 } ?? 1
         return SIMD2(rs, bs)
-    }
-
-    /// Lab-Grade Digital Reference v2 auto-crossover strengths (`slope`, `cast`), respecting user
-    /// balance authority:
-    /// - Off for v1 readings (`!readsModel`), monochrome stocks, or `balanceMode == .none`.
-    /// - `slope` is disabled when 2-point `shadowNeutral`, manual `redSlope`/`blueSlope`, or
-    ///   measured roll crossover slopes already govern channel gamma.
-    /// - `cast` is disabled when the user picked an explicit `neutral` or chose `balanceMode == .roll`
-    ///   so manual neutral picks and roll-wide sunset/tungsten color are never overridden.
-    public func digitalRefAutoCrossoverStrengths(for stock: FilmStock) -> (slope: Float, cast: Float) {
-        guard readsModel, !stock.isMonochrome else { return (0, 0) }
-        let mode = balanceMode
-        if mode == .none { return (0, 0) }
-        let strength = resolvedBalanceStrength
-        guard strength > 1e-3 else { return (0, 0) }
-
-        let slopes = resolvedSlopes
-        let hasManualSlope = abs(slopes.x - 1) > 1e-3 || abs(slopes.y - 1) > 1e-3
-        let hasRollSlopes = (mode == .roll && roll?.slopes != nil)
-        let hasShadowPick = (shadowNeutral?.count == 3)
-        let slopeStr: Float = (hasManualSlope || hasShadowPick || hasRollSlopes)
-            ? 0 : min(max(0.75 * strength, 0), 1)
-
-        let hasPickedNeutral = (neutral?.count == 3)
-        let castStr: Float = (hasPickedNeutral || mode == .roll)
-            ? 0 : min(max(0.65 * strength, 0), 1)
-
-        return (slopeStr, castStr)
     }
 
     /// The resolved density-space opponent-chroma noise reduction in `0…1` (defaults to `0`).
@@ -173,7 +163,8 @@ extension WebNativeEdit.Negative {
     /// mid-tones, each in the scan channels' densities over the clear film.
     public func tones(border: SIMD3<Float>, denseEnd: SIMD3<Float>?,
                       average: SIMD3<Float>? = nil, midtone: SIMD3<Float>? = nil,
-                      flare: SIMD3<Float> = .zero) -> ApproximateNegativeScan.Tones {
+                      flare: SIMD3<Float> = .zero,
+                      grid: ApproximateNegativeScan.DensityGrid? = nil) -> ApproximateNegativeScan.Tones {
         func sampleDensity(_ rgb: [Float]?) -> SIMD3<Float>? {
             rgb.flatMap { sample -> SIMD3<Float>? in
                 guard sample.count == 3,
@@ -191,7 +182,7 @@ extension WebNativeEdit.Negative {
         }
         return .init(denseEnd: denseEnd, picked: sampleDensity(neutral),
                      shadowPicked: sampleDensity(shadowNeutral),
-                     average: average, midtone: midtone)
+                     average: average, midtone: midtone, grid: grid)
     }
 
     /// What the frame is balanced on where its edit does not say: its roll, once one is
@@ -225,7 +216,8 @@ extension WebNativeEdit.Negative {
     public func balance(stock: FilmStock, border: SIMD3<Float>, denseEnd: SIMD3<Float>?,
                         average: SIMD3<Float>? = nil, midtone: SIMD3<Float>? = nil,
                         source: NegativeScanCapture? = nil,
-                        flare: SIMD3<Float> = .zero) -> ApproximateNegativeScan.Balance {
+                        flare: SIMD3<Float> = .zero,
+                        grid: ApproximateNegativeScan.DensityGrid? = nil) -> ApproximateNegativeScan.Balance {
         guard readsModel else {
             return ApproximateNegativeScan.balance(
                 stock: stock, denseEnd: ApproximateNegativeScan.denseEnd(denseEnd, roll: roll),
@@ -235,11 +227,12 @@ extension WebNativeEdit.Negative {
             stock: stock, setup: setup(source: source), separation: separation,
             mode: balanceMode,
             tones: tones(border: border, denseEnd: denseEnd, average: average, midtone: midtone,
-                         flare: flare),
+                         flare: flare, grid: grid),
             roll: roll, strength: density ?? 1,
             balanceStrength: resolvedBalanceStrength,
             timing: resolvedTiming,
-            slopes: resolvedSlopes)
+            slopes: resolvedSlopes,
+            dMin: dMin, dMax: dMax, dGamma: dGamma, dCurves: resolvedDensityCurves)
     }
 
     /// Computes a live `ApproximateNegativeScan.Diagnostics` snapshot for explanatory UI visuals.
@@ -248,6 +241,7 @@ extension WebNativeEdit.Negative {
                             midtone: SIMD3<Float>? = nil, source: NegativeScanCapture? = nil,
                             flare: SIMD3<Float> = .zero, frameLight: SIMD3<Float>? = nil,
                             holderDetected: Bool = false,
+                            grid: ApproximateNegativeScan.DensityGrid? = nil,
                             overrideGains: SIMD3<Float>? = nil,
                             overrideExposure: SIMD3<Float>? = nil,
                             overrideCrossover: ApproximateNegativeScan.CrossoverSolve? = nil,
@@ -257,11 +251,12 @@ extension WebNativeEdit.Negative {
             stock: stock, setup: setup(source: source), separation: separation,
             mode: balanceMode,
             tones: tones(border: border, denseEnd: denseEnd, average: average, midtone: midtone,
-                         flare: flare),
+                         flare: flare, grid: grid),
             roll: roll, strength: density ?? 1,
             balanceStrength: resolvedBalanceStrength,
             timing: resolvedTiming,
             slopes: resolvedSlopes,
+            dMin: dMin, dMax: dMax, dGamma: dGamma, dCurves: resolvedDensityCurves,
             effectiveBorder: border, anchorRGB: anchorRGB, anchor: resolvedBorderAnchor,
             anchorClipped: hasClippedBacklight(anchorRGB),
             flare: flare, frameLight: frameLight, holderDetected: holderDetected,
@@ -275,16 +270,18 @@ extension WebNativeEdit.Negative {
                                  denseEnd: SIMD3<Float>?, average: SIMD3<Float>? = nil,
                                  midtone: SIMD3<Float>? = nil, source: NegativeScanCapture? = nil,
                                  flare: SIMD3<Float> = .zero, frameLight: SIMD3<Float>? = nil,
-                                 holderDetected: Bool = false) -> ApproximateNegativeScan.Diagnostics {
+                                 holderDetected: Bool = false,
+                                 grid: ApproximateNegativeScan.DensityGrid? = nil) -> ApproximateNegativeScan.Diagnostics {
         PlainNegativeScan.diagnostics(
             border: border, anchorRGB: anchorRGB, anchor: resolvedBorderAnchor,
             anchorClipped: hasClippedBacklight(anchorRGB),
             setup: setup(source: source), separation: separation, mode: balanceMode,
             tones: tones(border: border, denseEnd: denseEnd, average: average, midtone: midtone,
-                         flare: flare),
+                         flare: flare, grid: grid),
             roll: roll, flare: flare, frameLight: frameLight, holderDetected: holderDetected,
             strength: density ?? 1, balanceStrength: resolvedBalanceStrength,
-            timing: resolvedTiming, slopes: resolvedSlopes)
+            timing: resolvedTiming, slopes: resolvedSlopes,
+            dMin: dMin, dMax: dMax, dGamma: dGamma, dCurves: resolvedDensityCurves)
     }
 
     /// The frame read without a film, as Normal reads a negative. Arguments as
@@ -310,16 +307,17 @@ extension WebNativeEdit.Negative {
             balanceStrength: resolvedBalanceStrength,
             timing: resolvedTiming,
             slopes: resolvedSlopes,
+            dMin: dMin, dMax: dMax, dGamma: dGamma, dCurves: resolvedDensityCurves,
             chromaDenoise: resolvedChromaDenoise,
             lumaDenoise: resolvedLumaDenoise,
             denoiseDetail: resolvedDenoiseDetail,
             denoiseSize: resolvedDenoiseSize)
     }
 
-    /// Everything of the edit a reading turns on, for keeping one made before: two edits with
-    /// the same key read the same frame of the same scan alike.
-    public var readingKey: String {
-        // Taken apart: Swift 6.2 on Linux gives up type-checking these as one interpolation.
+    /// Key covering everything that affects upstream measurement and colour balance (excluding
+    /// density window, tone curves, and density-space denoise), used to reuse solved balance and
+    /// diagnostics during interactive window, curve, and noise slider drags.
+    public var baseReadingKey: String {
         let roll = roll.map { roll -> String in
             let level = roll.level.map { "\($0)" } ?? ""
             let slopes = roll.slopes ?? []
@@ -342,16 +340,34 @@ extension WebNativeEdit.Negative {
         let flareRGBPart = "\(flareRGB ?? [])"
         let areaPart = "\(pictureArea ?? [])"
         let densityPart: String = density.map { "\($0)" } ?? ""
+        let parts: [String] = [
+            readingPart, camera ?? "", balancePart, neutralPart, shadowNeutralPart, anchorPart,
+            strengthPart, redSlopePart, blueSlopePart, timingPart,
+            roll ?? "", crosstalkPart,
+            lightPart, flarePart, flareRGBPart, areaPart, densityPart,
+        ]
+        return parts.joined(separator: "|")
+    }
+
+    /// Everything of the edit a reading turns on, for keeping one made before: two edits with
+    /// the same key read the same frame of the same scan alike.
+    public var readingKey: String {
+        let dMinPart: String = dMin.map { "\($0)" } ?? ""
+        let dMaxPart: String = dMax.map { "\($0)" } ?? ""
+        let dGammaPart: String = dGamma.map { "\($0)" } ?? ""
+        let dCurvePart = "\(dCurve ?? [])"
+        let dRedCurvePart = "\(dRedCurve ?? [])"
+        let dGreenCurvePart = "\(dGreenCurve ?? [])"
+        let dBlueCurvePart = "\(dBlueCurve ?? [])"
         let chromaNrPart: String = chromaDenoise.map { "\($0)" } ?? ""
         let lumaNrPart: String = lumaDenoise.map { "\($0)" } ?? ""
         let denoiseDetailPart: String = denoiseDetail.map { "\($0)" } ?? ""
         let denoiseSizePart: String = denoiseSize.map { "\($0)" } ?? ""
-        let parts: [String] = [
-            readingPart, camera ?? "", balancePart, neutralPart, shadowNeutralPart, anchorPart,
-            strengthPart, redSlopePart, blueSlopePart, timingPart, roll ?? "", crosstalkPart,
-            lightPart, flarePart, flareRGBPart, areaPart, densityPart, chromaNrPart, lumaNrPart,
-            denoiseDetailPart, denoiseSizePart,
+        let windowParts: [String] = [
+            baseReadingKey, dMinPart, dMaxPart, dGammaPart,
+            dCurvePart, dRedCurvePart, dGreenCurvePart, dBlueCurvePart,
+            chromaNrPart, lumaNrPart, denoiseDetailPart, denoiseSizePart,
         ]
-        return parts.joined(separator: "|")
+        return windowParts.joined(separator: "|")
     }
 }

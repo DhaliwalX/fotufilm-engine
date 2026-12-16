@@ -4,6 +4,8 @@
 // the scan reads as a plain positive. These are the rules, without state.
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show kDebugMode;
+
 import 'catalogue.dart';
 
 /// How the scan is read (`WebNativeEdit.Negative`): the clear film it is measured against (null
@@ -83,6 +85,197 @@ String borderAnchorOf(Json? negative) => negative?['borderAnchor'] as String? ??
 /// Auto-timing metering mode: `'standard'` (default), `'highlights'`, `'night'`, or `'fixed'`.
 String timingOf(Json? negative) => negative?['timing'] as String? ?? 'standard';
 
+/// Linked luminance density window (`Dmin` / `Dmax`) bounds in net optical density (`D`) above
+/// clear film base. Mirrors `ApproximateNegativeScan.DensityWindow`. Negative `Dmin` lifts clear
+/// film shadows above print black (matching positive auto-exposure lift on thin scans).
+const dMinMin = -1.25;
+const dMinMax = 2.5;
+const dMaxMin = 0.05;
+const dMaxMax = 3.5;
+const densityWindowMinSpan = 0.15;
+const dGammaMin = 0.4;
+const dGammaMax = 2.5;
+const dGammaDefault = 1.0;
+
+/// User-selected minimum linked luminance net density (`-1.25…2.5 D`), or `null` when auto.
+double? dMinOf(Json? negative) {
+  final raw = negative?['dMin'];
+  if (raw is! num || !raw.isFinite) return null;
+  return raw.toDouble().clamp(dMinMin, dMinMax);
+}
+
+/// User-selected maximum linked luminance net density (`0.05…3.5 D`), or `null` when auto.
+double? dMaxOf(Json? negative) {
+  final raw = negative?['dMax'];
+  if (raw is! num || !raw.isFinite) return null;
+  return raw.toDouble().clamp(dMaxMin, dMaxMax);
+}
+
+/// User-selected linked luminance midtone gamma (`0.4…2.5`, default `1.0`). Values `> 1.0` lift
+/// midtones brighter; values `< 1.0` deepen midtones darker while holding `Dmin` and `Dmax` fixed.
+double dGammaOf(Json? negative) {
+  final raw = negative?['dGamma'];
+  if (raw is! num || !raw.isFinite) return dGammaDefault;
+  return raw.toDouble().clamp(dGammaMin, dGammaMax);
+}
+
+/// JSON keys for the Lightroom-style tone curve channels inside `edit['negative']`.
+const curveChannelKeys = <String, String>{
+  'rgb': 'dCurve',
+  'r': 'dRedCurve',
+  'g': 'dGreenCurve',
+  'b': 'dBlueCurve',
+};
+
+const maxCurvePoints = 16;
+const minCurvePointSeparation = 0.015;
+const linearCurvePoints = <List<double>>[
+  [0.0, 0.0],
+  [1.0, 1.0],
+];
+
+/// Returns true when `points` is absent or describes the linear identity `(0,0) -> (1,1)`.
+bool isIdentityCurve(List<List<double>>? points) {
+  if (points == null || points.length < 2) return true;
+  final first = points.first, last = points.last;
+  if (first[0].abs() > 1e-4 ||
+      first[1].abs() > 1e-4 ||
+      (last[0] - 1.0).abs() > 1e-4 ||
+      (last[1] - 1.0).abs() > 1e-4) {
+    return false;
+  }
+  return points.every((p) => (p[1] - p[0]).abs() < 1e-4);
+}
+
+/// Sanitizes, sorts, clamps to `[0, 1]`, and deduplicates tone curve control points.
+List<List<double>> sanitizeCurvePoints(List<List<double>> raw) {
+  final clamped = <List<double>>[];
+  for (final p in raw) {
+    if (p.length < 2 || !p[0].isFinite || !p[1].isFinite) continue;
+    clamped.add([p[0].clamp(0.0, 1.0), p[1].clamp(0.0, 1.0)]);
+  }
+  clamped.sort((a, b) => a[0].compareTo(b[0]));
+  if (clamped.length < 2) return [for (final p in linearCurvePoints) [...p]];
+  final out = <List<double>>[];
+  for (final p in clamped) {
+    if (out.isNotEmpty && p[0] - out.last[0] < minCurvePointSeparation) {
+      out[out.length - 1] = [out.last[0], p[1]];
+    } else {
+      out.add(p);
+    }
+    if (out.length >= maxCurvePoints) break;
+  }
+  if (out.length < 2 || out.last[0] - out.first[0] < minCurvePointSeparation) {
+    return [for (final p in linearCurvePoints) [...p]];
+  }
+  return out;
+}
+
+/// Validated non-identity control points for `channel` (`'rgb'`, `'r'`, `'g'`, `'b'`), or `null`.
+List<List<double>>? curvePointsOf(Json? negative, [String channel = 'rgb']) {
+  final key = curveChannelKeys[channel];
+  if (key == null) return null;
+  final raw = negative?[key];
+  if (raw is! List || raw.length < 2 || raw.length > maxCurvePoints) return null;
+  final parsed = <List<double>>[];
+  for (final item in raw) {
+    if (item is! List || item.length != 2) return null;
+    final x = item[0], y = item[1];
+    if (x is! num || y is! num || !x.isFinite || !y.isFinite) return null;
+    parsed.add([x.toDouble().clamp(0.0, 1.0), y.toDouble().clamp(0.0, 1.0)]);
+  }
+  final sanitized = sanitizeCurvePoints(parsed);
+  return isIdentityCurve(sanitized) ? null : sanitized;
+}
+
+/// Whether any tone curve channel (`rgb`, `r`, `g`, `b`) has a non-identity edit.
+bool hasDensityCurve(Json? negative) =>
+    curveChannelKeys.keys.any((ch) => curvePointsOf(negative, ch) != null);
+
+/// Computes Fritsch–Carlson monotone cubic Hermite tangents matching
+/// `ApproximateNegativeScan.DensityWindow.ToneCurve` in Swift Core.
+List<double> toneCurveSlopes(List<List<double>> pts) {
+  final n = pts.length;
+  if (n < 2) return const [1.0];
+  final h = List<double>.filled(n - 1, 0.0);
+  final delta = List<double>.filled(n - 1, 0.0);
+  for (var i = 0; i < n - 1; i++) {
+    h[i] = math.max(pts[i + 1][0] - pts[i][0], 1e-6);
+    delta[i] = (pts[i + 1][1] - pts[i][1]) / h[i];
+  }
+  if (n == 2) return [delta[0], delta[0]];
+  final m = List<double>.filled(n, 0.0);
+  var d0 = ((2 * h[0] + h[1]) * delta[0] - h[0] * delta[1]) / (h[0] + h[1]);
+  if (d0 * delta[0] <= 0) {
+    d0 = 0;
+  } else if (d0.abs() > (3 * delta[0]).abs()) {
+    d0 = 3 * delta[0];
+  }
+  m[0] = d0;
+  var dn = ((2 * h[n - 2] + h[n - 3]) * delta[n - 2] - h[n - 2] * delta[n - 3]) /
+      (h[n - 2] + h[n - 3]);
+  if (dn * delta[n - 2] <= 0) {
+    dn = 0;
+  } else if (dn.abs() > (3 * delta[n - 2]).abs()) {
+    dn = 3 * delta[n - 2];
+  }
+  m[n - 1] = dn;
+  for (var i = 1; i < n - 1; i++) {
+    if (delta[i - 1] * delta[i] <= 0) {
+      m[i] = 0;
+    } else {
+      final w1 = 2 * h[i] + h[i - 1];
+      final w2 = h[i] + 2 * h[i - 1];
+      m[i] = (w1 + w2) / (w1 / delta[i - 1] + w2 / delta[i]);
+    }
+  }
+  for (var i = 0; i < n - 1; i++) {
+    if (delta[i].abs() < 1e-6) {
+      m[i] = 0;
+      m[i + 1] = 0;
+    } else {
+      final a = m[i] / delta[i];
+      final b = m[i + 1] / delta[i];
+      final r2 = a * a + b * b;
+      if (r2 > 9) {
+        final tau = 3.0 / math.sqrt(r2);
+        m[i] = tau * a * delta[i];
+        m[i + 1] = tau * b * delta[i];
+      }
+    }
+  }
+  return m;
+}
+
+/// Evaluates a Fritsch–Carlson monotone cubic tone curve on `[0, 1] -> [0, 1]`.
+double evaluateToneCurve(List<List<double>> pts, List<double> slopes, double u) {
+  if (pts.length < 2) return u.clamp(0.0, 1.0);
+  final n = pts.length;
+  if (u <= pts.first[0]) return pts.first[1].clamp(0.0, 1.0);
+  if (u >= pts.last[0]) return pts.last[1].clamp(0.0, 1.0);
+  var seg = 0;
+  while (seg + 1 < n - 1 && u > pts[seg + 1][0]) {
+    seg++;
+  }
+  final p0 = pts[seg], p1 = pts[seg + 1];
+  final hi = math.max(p1[0] - p0[0], 1e-6);
+  final t = (u - p0[0]) / hi;
+  final t2 = t * t;
+  final t3 = t2 * t;
+  final y = p0[1] * (2 * t3 - 3 * t2 + 1) +
+      slopes[seg] * hi * (t3 - 2 * t2 + t) +
+      p1[1] * (-2 * t3 + 3 * t2) +
+      slopes[seg + 1] * hi * (t3 - t2);
+  return y.clamp(0.0, 1.0);
+}
+
+/// Whether the user has set an explicit `Dmin`, `Dmax`, non-unit `Gamma`, or tone curve.
+bool hasDensityWindow(Json? negative) =>
+    dMinOf(negative) != null ||
+    dMaxOf(negative) != null ||
+    (dGammaOf(negative) - dGammaDefault).abs() > 1e-4 ||
+    hasDensityCurve(negative);
+
 /// Balance strength in `0..1` (default `1`).
 double balanceStrengthOf(Json? negative) =>
     ((negative?['balanceStrength'] as num?)?.toDouble() ?? 1.0).clamp(0.0, 1.0);
@@ -140,6 +333,7 @@ bool printsNegative(Json? edit) => isNegative(edit) && edit!['stock'] != null;
 /// roll and framing; any other photograph offers every panel but the roll.
 bool offersPanel(Json? edit, String id) {
   if (id == 'roll') return isNegative(edit);
+  if (id == 'frameDebug') return kDebugMode && isNegative(edit);
   return !printsNegative(edit) || negativePanelIds.contains(id);
 }
 
@@ -344,21 +538,23 @@ Json? rollBalance(List<Map?> measures) {
     averages.add(average);
   }
   final green = averages.length >= 2 ? median([for (final a in averages) a[1]]) : null;
+  final slopes = stepped.length >= _contrastFrames
+      ? [for (final c in const [0, 1]) median([for (final s in stepped) s[c]])]
+      : null;
+  final sR = slopes != null ? slopes[0].clamp(0.5, 1.8) : 1.0;
+  final sB = slopes != null ? slopes[1].clamp(0.5, 1.8) : 1.0;
   return {
     'colour': [
       for (final c in const [0, 2]) median([for (final d in frames) d[c] / d[1]]),
     ],
     'frames': frames.length,
     'level': median([for (final d in frames) d[1]]),
-    if (stepped.length >= _contrastFrames)
-      'slopes': [
-        for (final c in const [0, 1]) median([for (final s in stepped) s[c]]),
-      ],
+    'slopes': ?slopes,
     if (green != null)
       'average': [
-        green + median([for (final a in averages) a[0] - a[1]]),
+        median([for (final a in averages) a[0] + sR * (green - a[1])]),
         green,
-        green + median([for (final a in averages) a[2] - a[1]]),
+        median([for (final a in averages) a[2] + sB * (green - a[1])]),
       ],
     'clear': ?clear,
   };

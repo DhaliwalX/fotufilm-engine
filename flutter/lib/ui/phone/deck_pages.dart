@@ -26,7 +26,10 @@ List<Widget> deckPage(DeckPage page, InspectorControls c) => switch (page) {
       DeckPage.lab => [developmentSection(c), ?filmConditionSection(c), ?longExposureSection(c)],
       DeckPage.format => [?filmFormatSection(c)],
       DeckPage.negative => [negativeFilmSection(c)],
-      DeckPage.filmBase => [filmBaseSection(c)],
+      DeckPage.filmBase => [
+          filmBaseSection(c),
+          if (c.editor.negatives.readsCurrent) densityWindowSection(c),
+        ],
       DeckPage.pictureArea => pictureAreaPage(c),
       DeckPage.scanColour => c.editor.negatives.readsCurrent
           ? [scanSetupSection(c, lightFrames: false), scanCorrectionSection(c), noiseSection(c)]

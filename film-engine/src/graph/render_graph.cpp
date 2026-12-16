@@ -1178,14 +1178,10 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
                 ? std::clamp(req.digital_output.paper_grade * 2.0f, 0.0f, 5.0f)
                 : std::clamp(req.digital_output.paper_grade, 0.0f, 5.0f);
             const float baseGamma = 1.18f * std::exp(0.18f * (grade05 - 2.0f));
-            dgP.crossover_params[0] = req.digital_output.lab_crossover_slope_r;
-            dgP.crossover_params[1] = req.digital_output.lab_crossover_slope_b;
-            dgP.crossover_params[2] = req.digital_output.lab_crossover_pivot_g;
-            dgP.crossover_params[3] = isMono ? 0.0f : std::clamp(req.digital_output.lab_color_finish_str, 0.0f, 1.0f);
-            dgP.crossover_shift[0]  = req.digital_output.lab_crossover_shift_r;
-            dgP.crossover_shift[1]  = req.digital_output.lab_crossover_shift_b;
-            dgP.crossover_shift[2]  = std::clamp(req.digital_output.lab_k_per_stop, 0.08f, 0.45f);
-            dgP.crossover_shift[3]  = baseGamma;
+            dgP.digital_ref_params[0] = isMono ? 0.0f : std::clamp(req.digital_output.lab_color_finish_str, 0.0f, 1.0f);
+            dgP.digital_ref_params[1] = std::clamp(req.digital_output.lab_k_per_stop, 0.08f, 0.45f);
+            dgP.digital_ref_params[2] = baseGamma;
+            dgP.digital_ref_params[3] = 0.0f;
         }
         dgP.color_mat_row0[3] = std::clamp(req.digital_output.shadow_detail, 0.0f, 1.0f);
         dgP.color_mat_row1[3] = std::clamp(req.digital_output.highlight_detail, 0.0f, 1.0f);

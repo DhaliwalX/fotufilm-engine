@@ -112,7 +112,8 @@ typedef enum ff_surface_finish {
 typedef enum ff_print_tone_mode {
     FF_PRINT_TONE_OFF      = 0, /* Legacy physical print timing / auto_expose */
     FF_PRINT_TONE_GLOBAL   = 1, /* Luminous key-aware print auto-timing + clip-proof shoulder + shadow curve */
-    FF_PRINT_TONE_REGIONAL = 2  /* Reserved for future regional dodge/burn */
+    FF_PRINT_TONE_REGIONAL = 2, /* Reserved for future regional dodge/burn */
+    FF_PRINT_TONE_FIXED    = 3  /* Lab-grade curve + BPC with 0 EV auto-shift (honors manual Dmin/Dmax window) */
 } ff_print_tone_mode_t;
 
 typedef enum ff_delivery_intent {
@@ -155,11 +156,6 @@ typedef struct ff_print_tone_state {
     float    scene_key_stops;
     float    scene_p01_stops;
     float    scene_p995_stops;
-    float    crossover_slope_r;
-    float    crossover_slope_b;
-    float    crossover_pivot_g;
-    float    crossover_shift_r;
-    float    crossover_shift_b;
     float    digital_k_per_stop;
     uint32_t is_digital_ref_lab;
 } ff_print_tone_state_t;
@@ -394,8 +390,6 @@ typedef struct ff_graph_desc {
     int32_t               use_supplied_tone_state;      /* Non-zero => reuse supplied_tone_state (preview->export/tiled) */
     ff_print_tone_state_t supplied_tone_state;
     int32_t               meter_rect_explicit;          /* Non-zero => user-selected meter region (0% inset, no sky heuristic) */
-    float                 auto_crossover_slope_strength;/* [0..1] neutral-weighted R/B slope crossover removal (scans) */
-    float                 auto_crossover_cast_strength; /* [0..1] neutral-weighted asymmetric cast stabilization (scans) */
 } ff_graph_desc_t;
 
 typedef struct ff_still_render_result {
@@ -550,8 +544,6 @@ typedef struct ff_stream_desc {
     int32_t               use_supplied_tone_state;
     ff_print_tone_state_t supplied_tone_state;
     int32_t               meter_rect_explicit;
-    float                 auto_crossover_slope_strength;
-    float                 auto_crossover_cast_strength;
 } ff_stream_desc_t;
 
 typedef struct ff_stream_frame_result {
@@ -645,6 +637,15 @@ ff_status_t ff_scanner_unmix_point(ff_context_t ctx,
                                    const float response_3x81[243],
                                    const float raw_net_d[3],
                                    float out_analytical_d[3]);
+
+/* Exact batch FP64 signed-lobe nonlinear broadband unmix of `count` packed RGB net scan density
+ * triplets for stock_id, writing canonical Vogel unit-peak analytical densities to out_analytical_d_xyz. */
+ff_status_t ff_scanner_unmix_points(ff_context_t ctx,
+                                    const char* stock_id,
+                                    const float response_3x81[243],
+                                    const float* raw_net_d_xyz,
+                                    float* out_analytical_d_xyz,
+                                    uint32_t count);
 
 /* StreamSession (Zero-Alloc Real-Time Ring Buffers) */
 ff_status_t ff_session_stream_create(ff_context_t ctx, ff_session_stream_t* out_session);

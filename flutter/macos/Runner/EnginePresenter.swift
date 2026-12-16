@@ -188,8 +188,8 @@ final class EnginePresenter: NSObject {
     let id = nextFrame
     nextFrame += 1
     frames[id] = frame
-    // Keep the newest few of each layer for Dart to place; older ones go back to the pool.
-    let stale = frames.filter { $0.value.layer == layer }.keys.sorted().dropLast(3)
+    // Keep the newest pair of each layer for Dart to place; older ones return to the pool immediately.
+    let stale = frames.filter { $0.value.layer == layer }.keys.sorted().dropLast(2)
     for key in stale { frames[key] = nil }
     let current = shown[layer]
     lock.unlock()
@@ -410,11 +410,17 @@ final class EnginePresenter: NSObject {
                                             format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.displayP3)!)
   }
 
+  private var poolOrder: [String] = []
+
   private func pool(_ width: Int, _ height: Int, deep: Bool) -> CVPixelBufferPool? {
     let key = "\(width)x\(height)\(deep ? "h" : "")"
     lock.lock()
     defer { lock.unlock() }
-    if let pool = pools[key] { return pool }
+    if let pool = pools[key] {
+      poolOrder.removeAll { $0 == key }
+      poolOrder.append(key)
+      return pool
+    }
     // The engine writes RGBA bytes, which the views read as RGBA whatever the buffer calls them;
     // an extended-range frame is RGBA half floats.
     let attributes: [String: Any] = [
@@ -426,11 +432,20 @@ final class EnginePresenter: NSObject {
       kCVPixelBufferMetalCompatibilityKey as String: true,
     ]
     var pool: CVPixelBufferPool?
-    CVPixelBufferPoolCreate(nil, [kCVPixelBufferPoolMinimumBufferCountKey as String: 3] as CFDictionary,
+    CVPixelBufferPoolCreate(nil, [kCVPixelBufferPoolMinimumBufferCountKey as String: 2] as CFDictionary,
                             attributes as CFDictionary, &pool)
-    // A resized viewer leaves sizes it no longer asks for.
-    if pools.count > 6 { pools.removeAll() }
-    pools[key] = pool
+    // Keep at most 4 IOSurface pools (LRU) and flush excess buffers on eviction so resizing or
+    // switching between draft/full edges never accumulates hundreds of MB of IOSurfaces.
+    while poolOrder.count >= 4 {
+      let oldest = poolOrder.removeFirst()
+      if let evicted = pools.removeValue(forKey: oldest) {
+        CVPixelBufferPoolFlush(evicted, .excessBuffers)
+      }
+    }
+    if let pool {
+      pools[key] = pool
+      poolOrder.append(key)
+    }
     return pool
   }
 }

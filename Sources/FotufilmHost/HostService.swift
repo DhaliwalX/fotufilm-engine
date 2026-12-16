@@ -21,6 +21,11 @@ public final class HostService {
     public unowned let engine: HostEngine
     private let lock = NSLock()
     private var images: [Int: HostImage] = [:]
+    /// Recently active disk-backed document handles (LRU order, newest last). Idle handles beyond
+    /// `residentImageLimit` purge their pixel arrays transparently and reload on demand, keeping
+    /// multi-roll memory usage strictly bounded (~210 MB instead of 10+ GB).
+    private var residentHandles: [Int] = []
+    private static let residentImageLimit = (count: 2, bytes: 140 << 20)
     /// The files photographs and movies were opened from in place. Edits never touch them, and
     /// no export may be written over one (`refuseOriginal`).
     private var sourceFiles: [Int: URL] = [:]
@@ -32,6 +37,10 @@ public final class HostService {
     private var developed: DevelopedCacheEntry?
     /// Per-engine cache so side-by-side Halide vs Vogel comparison hits both caches when panning.
     private var developedByEngine: [HostRenderEngine: DevelopedCacheEntry] = [:]
+    /// Cached Vogel Auto PrintTone equivalent `(dMin, dMax)` density window per `developKey`.
+    private var autoDensityWindowByKey: [String: (dMin: Double, dMax: Double)] = [:]
+    /// Latest Auto equivalent `(dMin, dMax)` per document handle for live negative tone curves.
+    private var autoDensityWindowByHandle: [Int: (dMin: Float, dMax: Float)] = [:]
     /// The undeveloped pictures last delivered, least recently used first: the settled preview,
     /// a moving edit's drafts and the detail view each keep theirs.
     private var originals: [(key: String, width: Int, height: Int, pixels: [UInt8])] = []
@@ -40,6 +49,10 @@ public final class HostService {
     /// The undeveloped frame each layer last showed, so it is presented again only when it
     /// changes.
     private var presentedOriginals: [String: (key: String, id: UInt64)] = [:]
+    /// Last negative noise parameters seen per document handle, so interactive `draft` drags of
+    /// non-noise controls (curve, Dmin/Dmax, EV, balance) skip the 5-octave density bilateral pass
+    /// for 120fps responsiveness while keeping full live denoise when dragging noise sliders.
+    private var lastNoiseByHandle: [Int: (Float, Float, Float, Float)] = [:]
     /// Movie uploads in progress (`HostService+Video.swift`).
     let videos = HostVideoLibrary()
     /// Scans open in a negative-scan session (`HostService+NegativeScan.swift`); tests keep their
@@ -156,10 +169,28 @@ public final class HostService {
             return try thumbnail(parameters, payload: payload)
         case "release":
             if let handle = parameters["handle"] as? Int {
+                let prefix = "\(handle)|"
                 lock.lock()
                 images[handle] = nil
                 sourceFiles[handle] = nil
+                residentHandles.removeAll { $0 == handle }
+                lastNoiseByHandle[handle] = nil
+                autoDensityWindowByHandle[handle] = nil
+                let isEmpty = images.isEmpty
                 lock.unlock()
+                scenes.removeAll { $0.image.object == nil }
+                originals.removeAll { $0.key.hasPrefix(prefix) }
+                if developed?.key.hasPrefix(prefix) == true { developed = nil }
+                developedByEngine = developedByEngine.filter { !$0.value.key.hasPrefix(prefix) }
+                if isEmpty {
+                    scenes.removeAll(keepingCapacity: false)
+                    originals.removeAll(keepingCapacity: false)
+                    developed = nil
+                    developedByEngine.removeAll()
+                    autoDensityWindowByKey.removeAll()
+                    presentedOriginals.removeAll()
+                    engine.trimMemory()
+                }
             }
             videos.release(parameters["handle"])
             negativeScans.release(parameters["handle"])
@@ -364,16 +395,49 @@ public final class HostService {
     @discardableResult
     public func register(_ image: HostImage) -> Int {
         lock.lock()
-        defer { lock.unlock() }
         let handle = nextHandle
         nextHandle += 1
         images[handle] = image
+        lock.unlock()
+        if image.reloadWorking != nil {
+            touchResident(handle)
+        }
         return handle
+    }
+
+    /// Marks `handle` as most recently used and purges pixel arrays of older idle disk-backed
+    /// handles once the resident budget is exceeded.
+    private func touchResident(_ handle: Int) {
+        var toPurge: [(handle: Int, image: HostImage)] = []
+        lock.lock()
+        guard let current = images[handle], current.reloadWorking != nil else {
+            lock.unlock()
+            return
+        }
+        residentHandles.removeAll { $0 == handle || images[$0] == nil }
+        residentHandles.append(handle)
+        while residentHandles.count > Self.residentImageLimit.count
+            || (residentHandles.count > 1 && residentHandles.reduce(0) {
+                $0 + (images[$1]?.residentBytes ?? 0)
+            } > Self.residentImageLimit.bytes) {
+            let victim = residentHandles.removeFirst()
+            if victim != handle, let img = images[victim] {
+                toPurge.append((victim, img))
+            }
+        }
+        lock.unlock()
+        for victim in toPurge {
+            if let scan = negativeScans.scan(victim.handle) {
+                scan.purgeHeavyImages()
+            } else {
+                victim.image.purgeResidentPixels()
+            }
+        }
     }
 
     /// The photograph as decoded, bounded for the library and the strip.
     func previewPNG(_ image: HostImage) -> [UInt8] {
-        let size = image.renderSize(maxEdge: 2048)
+        let size = image.renderSize(maxEdge: 512)
         let pixels = image.display(image.scene(width: size.width, height: size.height),
                                    width: size.width, height: size.height)
         return pixels.withUnsafeBytes {
@@ -446,6 +510,9 @@ public final class HostService {
             throw HostEngine.Failure(description: "Unreadable render request: \(error)")
         }
         let opened = try source ?? self.image(request.handle)
+        if source == nil, let handle = request.handle {
+            touchResident(handle)
+        }
         // RAW Corrections off develops the capture as the sensor recorded it.
         let image = request.edit.rawCorrections ? opened : try opened.uncorrected() ?? opened
         image.video?.select(params)
@@ -456,8 +523,10 @@ public final class HostService {
         var maxEdge = request.maxEdge
         let full = geometry.sizes(width: image.width, height: image.height, maxEdge: nil)
         if let viewport = request.viewport {
-            // A working copy (a phone's RAW) is magnified no further than its own pixels.
-            maxEdge = min(max(viewport.width, viewport.height), image.workingLongEdge ?? .max)
+            // Mobile working copies stay within their working edge; desktop working copies decode
+            // full resolution on demand when zoomed in past `workingLongEdge`.
+            let zoomCeiling = image.allowsFullZoom ? Int.max : (image.workingLongEdge ?? .max)
+            maxEdge = min(max(viewport.width, viewport.height), zoomCeiling)
         }
         // A limit at or past the picture's own size is no limit, and keys the same develop.
         if let limit = maxEdge, limit <= 0 || limit >= max(full.output.0, full.output.1) { maxEdge = nil }
@@ -537,6 +606,20 @@ public final class HostService {
             withJSONObject: keyed, options: [.sortedKeys])) ?? Data(), as: UTF8.self)
             + (ceiling.map { "|edr \($0)" } ?? "")
         let draft = body["draft"] as? Bool == true
+        if var reading = edit.negativeReading, let handle = request.handle {
+            let curNoise = (reading.calibration.chromaDenoise,
+                            reading.calibration.lumaDenoise,
+                            reading.calibration.denoiseDetail,
+                            reading.calibration.denoiseSize)
+            let prevNoise = lastNoiseByHandle[handle]
+            lastNoiseByHandle[handle] = curNoise
+            if draft, prevNoise.map({ $0 == curNoise }) == true,
+               reading.calibration.needsDenoise {
+                reading.calibration.chromaDenoise = 0
+                reading.calibration.lumaDenoise = 0
+                edit.negativeReading = reading
+            }
+        }
         let strip = plan.flatMap { HostFrames.strip($0, width: width, height: height) }
         // A framed original composites the undeveloped photograph inside the finished frame so
         // borders, developed emulsion strips and markings never shift while comparing.
@@ -580,7 +663,9 @@ public final class HostService {
                 withoutOriginal = !showsOriginal
             }
         }
+        var didDevelop = false
         if developedByEngine[activeEngine]?.key != developKey {
+            didDevelop = true
             let scene = try scene()
             var pixels = [UInt8](repeating: 0, count: width * height * 4)
             // A Film Border's strip developed around the photograph, larger than it.
@@ -672,6 +757,36 @@ public final class HostService {
                 .rounded(.up)))
             region = (x, y, max(1, right - x), max(1, bottom - y))
         }
+        var negativeMeasure = prepared.negativeMeasure
+        #if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
+        if activeEngine == .vogel,
+           edit.edit.negative != nil,
+           edit.edit.negative?.hasDensityWindow != true,
+           let stock = engine.stock(edit.edit.stock) {
+            if didDevelop, let tone = engine.lastVogelScanPrintTone(engineOverride: engineOverride) {
+                let win = ApproximateNegativeScan.DensityWindow.equivalentWindow(
+                    for: stock,
+                    shiftEV: tone.shiftEV,
+                    shadowSlope: tone.shadowSlope,
+                    keyStops: tone.keyStops,
+                    p01Stops: tone.p01Stops,
+                    p995Stops: tone.p995Stops)
+                if autoDensityWindowByKey.count >= 64 { autoDensityWindowByKey.removeAll() }
+                autoDensityWindowByKey[developKey] = (Double(win.dMin), Double(win.dMax))
+                if let handle = request.handle {
+                    autoDensityWindowByHandle[handle] = (win.dMin, win.dMax)
+                }
+            }
+            if let autoWin = autoDensityWindowByKey[developKey],
+               var measure = negativeMeasure,
+               var diag = measure["diagnostics"] as? [String: Any] {
+                diag["autoDMin"] = autoWin.dMin
+                diag["autoDMax"] = autoWin.dMax
+                measure["diagnostics"] = diag
+                negativeMeasure = measure
+            }
+        }
+        #endif
         let activeBackendName = engine.backendName(for: engineOverride)
         if let presentation {
             var presented: [String: Any] = [
@@ -680,7 +795,7 @@ public final class HostService {
                 "elapsed": Double(DispatchTime.now().uptimeNanoseconds - started) / 1e6,
             ]
             if let plan { presented["framePlan"] = plan.json }
-            if let measure = prepared.negativeMeasure { presented["negativeMeasure"] = measure }
+            if let measure = negativeMeasure { presented["negativeMeasure"] = measure }
             if let subjects = subjectCount(body, cropMode: request.cropMode == true) {
                 presented["subjects"] = subjects
             }
@@ -706,7 +821,7 @@ public final class HostService {
         if let subjects = subjectCount(body, cropMode: request.cropMode == true) {
             answerBody["subjects"] = subjects
         }
-        if let measure = prepared.negativeMeasure { answerBody["negativeMeasure"] = measure }
+        if let measure = negativeMeasure { answerBody["negativeMeasure"] = measure }
         // The undeveloped picture changes only with the photograph, geometry and region: the
         // page names the one it holds and it crosses again only when it differs.
         var images = ["preview": png((developedFrame.key, developedFrame.width,
@@ -723,7 +838,7 @@ public final class HostService {
     private func remember(original: (key: String, width: Int, height: Int, pixels: [UInt8])) {
         originals.append(original)
         while originals.count > Self.sceneLimit.count || originals.count > 1
-            && originals.reduce(0, { $0 + $1.pixels.count }) > Self.sceneLimit.bytes / 2 {
+            && originals.reduce(0, { $0 + $1.pixels.count }) > Self.originalLimitBytes {
             originals.removeFirst()
         }
     }
@@ -1219,14 +1334,18 @@ public final class HostService {
     /// holds them, developed exactly as the shown photograph is — its film, output medium, grade
     /// and output levels, on the photograph's own Auto Levels readings — and read back as the
     /// Display P3 codes the preview shows, 0…1 per channel. Grain, regional tone and veiling glare
-    /// are left off, so the strip shows tone alone. Nil with no film or for a scanned negative,
-    /// which prints its scan rather than a scene.
+    /// are left off, so the strip shows tone alone. For a scanned negative, prints a neutral
+    /// density ramp through the active density window and print pipeline. Nil with no film.
     private func toneCurve(_ parameters: [String: Any]) throws -> Any {
         guard var render = parameters["render"] as? [String: Any] else { return NSNull() }
         render["viewport"] = nil
         let prepared = try prepare(JSONSerialization.data(withJSONObject: render))
-        guard prepared.negativeMeasure == nil,
-              let film = engine.stock(prepared.edit.edit.stock) else { return NSNull() }
+        guard let film = engine.stock(prepared.edit.edit.stock) else { return NSNull() }
+        if let reading = prepared.edit.negativeReading {
+            return try negativeToneCurve(prepared: prepared, reading: reading, film: film,
+                                         handle: render["handle"] as? Int)
+        }
+        guard prepared.negativeMeasure == nil else { return NSNull() }
         let scene = try sceneFor(prepared.image, geometry: prepared.geometry, sizes: prepared.sizes)
         let (sceneWidth, sceneHeight) = prepared.sizes.output
         var options = try engine.options(prepared.edit, stock: film,
@@ -1262,6 +1381,150 @@ public final class HostService {
                                            capacity: buffer.count))
         }
         // Each step's mean, inside its edges, so the dither averages out.
+        var curve = [[Double]](repeating: [Double](repeating: 0, count: steps), count: 3)
+        for step in 0..<steps {
+            var sum = SIMD3<Double>(repeating: 0), count = 0.0
+            for y in 0..<height {
+                for x in (step * stepWidth + 1)..<(step * stepWidth + stepWidth - 1) {
+                    let i = (y * width + x) * 4
+                    sum += SIMD3(Double(pixels[i]), Double(pixels[i + 1]), Double(pixels[i + 2]))
+                    count += 1
+                }
+            }
+            for channel in 0..<3 { curve[channel][step] = sum[channel] / count / 255 }
+        }
+        return ["red": curve[0], "green": curve[1], "blue": curve[2]]
+    }
+
+    /// Computes a 256-step RGB tone curve for a scanned negative printed through `film`, showing
+    /// the combined response of `Dmin`/`Dmax`/`Gamma`, exposure/light trims, output medium curve,
+    /// colour grade, and black/white output levels across the frame's neutral density span.
+    private func negativeToneCurve(prepared: Prepared,
+                                   reading: NegativeScanPrint.Reading,
+                                   film: FilmStock,
+                                   handle: Int?) throws -> Any {
+        let diag = prepared.negativeMeasure?["diagnostics"] as? [String: Any]
+        let measuredDMax = (diag?["measuredDMax"] as? Double).map(Float.init)
+        let targetWhite = ApproximateNegativeScan.DensityWindow.targetWhiteDensity(for: film)
+        let rampMaxD = max((measuredDMax ?? targetWhite) * 1.15, targetWhite)
+
+        let activeWindow: ApproximateNegativeScan.DensityWindow
+        if let explicit = reading.calibration.densityWindow {
+            activeWindow = explicit
+        } else if let handle, let cached = autoDensityWindowByHandle[handle] {
+            activeWindow = ApproximateNegativeScan.DensityWindow(dMin: cached.dMin, dMax: cached.dMax)
+        } else if let aMin = (diag?["autoDMin"] as? Double).map(Float.init),
+                  let aMax = (diag?["autoDMax"] as? Double).map(Float.init) {
+            activeWindow = ApproximateNegativeScan.DensityWindow(dMin: aMin, dMax: aMax)
+        } else {
+            activeWindow = ApproximateNegativeScan.DensityWindow(
+                dMin: ApproximateNegativeScan.DensityWindow.targetBlackDensity(for: film),
+                dMax: targetWhite)
+        }
+
+        let curveCal = try ApproximateNegativeScan(
+            stock: film,
+            border: SIMD3(0.5, 0.5, 0.5),
+            gains: .one,
+            exposure: .zero,
+            weights: nil,
+            flare: .zero,
+            densityWindow: activeWindow)
+
+        var baseOptions = try engine.options(prepared.edit, stock: film, contentHeadroom: 1)
+        let paper = baseOptions.paper(for: film)
+        if engine.renderEngine == .vogel,
+           prepared.edit.edit.negative?.readsModel == true,
+           !film.isReversal, !film.isReflectionPrint,
+           paper != .cineonLog,
+           (paper == .screen || Enlarger.illuminates(stock: film, paper: paper)
+            || PrinterLights.applies(stock: film, paper: paper)) {
+            baseOptions.printToneMode = .fixed
+            if baseOptions.deliveryIntent == .legacy {
+                baseOptions.deliveryIntent = .sdrBounded
+            }
+        }
+        var options = reading.printing(baseOptions, stock: film)
+        options.grainScale = 0
+        options.localTone = false
+        options.flareScale = 0
+        options.unexposedEdge = nil
+        if engine.renderEngine != .vogel {
+            options.sceneHighlightStops = ApproximateNegativeScan.DensityWindow.targetWhiteStops
+        }
+
+        let steps = Self.toneCurveSteps, stepWidth = Self.toneCurveStepWidth
+        let width = steps * stepWidth, height = Self.toneCurveRows
+        var strip = [Float](repeating: 1, count: width * height * 4)
+        let dPeakG: Float
+        let dPeakRGB: SIMD3<Float>
+        if film.isMonochrome {
+            dPeakG = 0
+            dPeakRGB = .zero
+        } else {
+            let green = film.curves[1]
+            let peakG = max(0.5, (green.sampled?.density.max() ?? green.dMax) - green.dMin)
+            let hPeak = green.logExposure(density: green.dMin + peakG)
+            dPeakG = peakG
+            dPeakRGB = SIMD3(
+                max(0, film.curves[0].density(logExposure: hPeak) - film.curves[0].dMin),
+                peakG,
+                max(0, film.curves[2].density(logExposure: hPeak) - film.curves[2].dMin))
+        }
+        for step in 0..<steps {
+            let dG = Float(step) / Float(steps - 1) * rampMaxD
+            var rgb = SIMD3<Float>.zero
+            if film.isMonochrome {
+                let t = 0.5 * pow(10, -dG)
+                rgb = SIMD3(t, t, t)
+            } else if dG <= dPeakG {
+                let h = film.curves[1].logExposure(density: film.curves[1].dMin + dG)
+                for c in 0..<3 {
+                    let dC = max(0, film.curves[c].density(logExposure: h) - film.curves[c].dMin)
+                    rgb[c] = 0.5 * pow(10, -dC)
+                }
+            } else {
+                let extra = dG - dPeakG
+                for c in 0..<3 {
+                    let dC = max(0, dPeakRGB[c] + extra)
+                    rgb[c] = 0.5 * pow(10, -dC)
+                }
+            }
+            for x in (step * stepWidth)..<((step + 1) * stepWidth) {
+                for y in 0..<height {
+                    let i = (y * width + x) * 4
+                    strip[i] = rgb.x; strip[i + 1] = rgb.y; strip[i + 2] = rgb.z
+                }
+            }
+        }
+
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        let codeValues = paper.deliversCodeValues
+        let knee = options.sdrShoulderKnee(for: film)
+        try pixels.withUnsafeMutableBytes { buffer in
+            let dst = buffer.baseAddress!
+            let rowBytes = width * 4
+            try engine.printScan(
+                width: width, height: height, stock: film, options: options,
+                calibration: curveCal,
+                readScan: { rows, into in
+                    strip.withUnsafeBufferPointer {
+                        into.baseAddress!.update(
+                            from: $0.baseAddress! + rows.lowerBound * width * 4,
+                            count: rows.count * width * 4)
+                    }
+                },
+                writeRows: { range, rows in
+                    if codeValues {
+                        DisplayEncoding.quantize8(encoded: rows, rows: range, width: width,
+                                                  into: dst, rowBytes: rowBytes, seed: 0)
+                    } else {
+                        DisplayEncoding.quantize8(linear: rows, rows: range, width: width,
+                                                  knee: knee, into: dst, rowBytes: rowBytes, seed: 0)
+                    }
+                })
+        }
+
         var curve = [[Double]](repeating: [Double](repeating: 0, count: steps), count: 3)
         for step in 0..<steps {
             var sum = SIMD3<Double>(repeating: 0), count = 0.0
@@ -1515,7 +1778,8 @@ public final class HostService {
     private var scenes: [(image: Weak<HostImage>, key: String, scene: [Float])] = []
     /// The newest framed scene's key, which subject detection reads the photograph from.
     private var sceneKey: String?
-    private static let sceneLimit = (count: 4, bytes: 512 << 20)
+    private static let sceneLimit = (count: 3, bytes: 128 << 20)
+    private static let originalLimitBytes = 32 << 20
     final class Weak<Object: AnyObject> {
         weak var object: Object?
         init(_ object: Object) { self.object = object }
@@ -1569,16 +1833,26 @@ public final class HostService {
             .flatMap { $0.identity ? nil : $0.table }
         let scene: [Float]
         if !draft, geometry.crop != SceneGeometry.fullCrop, sizes.frame != oriented {
-            // A crop is cut from the whole photograph and then reduced, as the Mac app cuts it;
-            // a draft is cut from a reduced copy.
-            let native = geometry.sizes(width: image.width, height: image.height, maxEdge: nil)
-            let cut = geometry.apply(image.scene(width: image.width, height: image.height),
-                                     width: image.width, height: image.height,
-                                     orientedSize: oriented, output: native.output,
+            // Cut from the resident working copy whenever it covers the requested frame size (at
+            // least 1x output resolution), avoiding a 400–960 MB full-res decode+crop just to
+            // downsample to a screen preview. Full-res exports and deep zooms still cut from native.
+            let (workW, workH) = image.workingSize
+            let workOriented = swapped ? (workH, workW) : (workW, workH)
+            let useWorking = (workW < image.width || workH < image.height)
+                && sizes.frame.0 <= workOriented.0 && sizes.frame.1 <= workOriented.1
+            let srcW = useWorking ? workW : image.width
+            let srcH = useWorking ? workH : image.height
+            let srcOriented = useWorking ? workOriented : oriented
+            let srcSizes = geometry.sizes(width: srcW, height: srcH, maxEdge: nil)
+            let cut = geometry.apply(image.scene(width: srcW, height: srcH),
+                                     width: srcW, height: srcH,
+                                     orientedSize: srcOriented, output: srcSizes.output,
                                      lensTable: table)
-            let (width, height) = native.output
-            scene = HostPlatform.current.resampler?.reduce(
-                cut, width: width, height: height, to: sizes.output.0, sizes.output.1)
+            let (width, height) = srcSizes.output
+            scene = (width == sizes.output.0 && height == sizes.output.1)
+                ? cut
+                : HostPlatform.current.resampler?.reduce(
+                    cut, width: width, height: height, to: sizes.output.0, sizes.output.1)
                 ?? AreaResample.reduce(cut, width: width, height: height,
                                        to: sizes.output.0, sizes.output.1)
         } else {

@@ -1,7 +1,8 @@
 #!/bin/bash
 # Builds Fotufilm, the desktop app: the engine library, the Resolve, Final Cut and Lightroom
 # Classic plug-ins it installs, and the Flutter editor around them.
-#   flutter/build.sh               build build/flutter-host/Fotufilm.app
+#   flutter/build.sh               build build/flutter-host/Fotufilm.app (Release)
+#   flutter/build.sh --debug       build a Debug bundle (enables debug-only dev panels)
 #   flutter/build.sh --no-plugins  leave the plug-ins out (the Plugins menu then says none are bundled)
 # FLUTTER names the flutter tool (default: the one on PATH). FOTUFILM_APP_OUT names the folder
 # the app is built into (default: build/flutter-host), so a build need not replace an app that
@@ -58,14 +59,21 @@ xcconfig_url() { printf '%s' "$1" | sed 's#//#/$()/#g'; }
     echo "FOTUFILM_RELEASE_LIST = $(xcconfig_url "$list")"
   fi
 } > "$stage/flutter/macos/Runner/Configs/Build.xcconfig"
+if [[ " $* " == *" --debug "* ]]; then
+  flutter_mode="--debug"
+  xcode_config="Debug"
+else
+  flutter_mode="--release"
+  xcode_config="Release"
+fi
 (
   cd "$stage/flutter"
-  "$flutter_tool" --suppress-analytics build macos --release \
+  "$flutter_tool" --suppress-analytics build macos "$flutter_mode" \
     --build-name "$version" --build-number "$build"
 )
 
 out="${FOTUFILM_APP_OUT:-build/flutter-host}"
 mkdir -p "$out"
 rm -rf "$out/Fotufilm.app"
-ditto "$stage/flutter/build/macos/Build/Products/Release/Fotufilm.app" "$out/Fotufilm.app"
-echo "Built $out/Fotufilm.app ($version build $build)"
+ditto "$stage/flutter/build/macos/Build/Products/$xcode_config/Fotufilm.app" "$out/Fotufilm.app"
+echo "Built $out/Fotufilm.app ($version build $build, $xcode_config)"

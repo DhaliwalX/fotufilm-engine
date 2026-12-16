@@ -56,7 +56,8 @@ final class WebNegativeVogelRequestTests: XCTestCase {
         XCTAssertEqual(screenPlan["isCineonLog"] as? Bool, false)
         XCTAssertEqual(screenPlan["useNonlinearSpectral"] as? Bool, true)
         XCTAssertEqual((screenPlan["customResponse"] as? [Any])?.count, 243)
-        XCTAssertNil(screenPlan["customUnmix"])
+        // Own-diagonal separation-0 matrix is passed alongside nonlinear response for exact GPU/CPU parity.
+        XCTAssertEqual((screenPlan["customUnmix"] as? [Any])?.count, 9)
         XCTAssertEqual((screenPlan["neutral"] as? [Any])?.count, 3)
         XCTAssertEqual((screenPlan["dyePeaks"] as? [Any])?.count, 3)
         XCTAssertEqual(screenPlan["digitalReferenceStyle"] as? Int, 3) // Auto Levels
@@ -65,19 +66,19 @@ final class WebNegativeVogelRequestTests: XCTestCase {
         XCTAssertEqual(screenPlan["printExposureEV"] as? Double, 0)
         XCTAssertEqual(screenPlan["printUserTrimEV"] as? Double ?? 0, 0.25, accuracy: 1e-4)
         XCTAssertEqual(screenPlan["digitalHasExternalAuto"] as? Bool, false)
-        XCTAssertGreaterThan(screenPlan["autoCrossoverSlopeStrength"] as? Double ?? 0, 0.5)
-        XCTAssertGreaterThan(screenPlan["autoCrossoverCastStrength"] as? Double ?? 0, 0.4)
+        XCTAssertNil(screenPlan["autoCrossoverSlopeStrength"])
+        XCTAssertNil(screenPlan["autoCrossoverCastStrength"])
         XCTAssertGreaterThan(screenPlan["digitalBaseRead"] as? Double ?? 0, 0.05)
 
-        // Picked neutral on reading 2 must silence autoCrossoverCastStrength so user neutral wins
+        // Picked neutral on reading 2 retains PrintTone v2 exposure without print-stage crossover overrides
         let pickedPlan = try plan(
             stock: "gold200",
             medium: "screen",
             extraNegative: ["neutral": [0.18, 0.14, 0.09]]
         )
         XCTAssertEqual(pickedPlan["printToneMode"] as? Int, 1)
-        XCTAssertEqual(pickedPlan["autoCrossoverCastStrength"] as? Double ?? -1, 0, accuracy: 1e-6)
-        XCTAssertGreaterThan(pickedPlan["autoCrossoverSlopeStrength"] as? Double ?? 0, 0.5)
+        XCTAssertNil(pickedPlan["autoCrossoverCastStrength"])
+        XCTAssertNil(pickedPlan["autoCrossoverSlopeStrength"])
 
         // Lab Scan
         let labPlan = try plan(stock: "gold200", medium: "lab-scan")

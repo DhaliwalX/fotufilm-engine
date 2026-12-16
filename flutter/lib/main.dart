@@ -22,6 +22,10 @@ import 'ui/workspace/picture.dart';
 
 Future<void> main(List<String> arguments) async {
   WidgetsFlutterBinding.ensureInitialized();
+  // Cap Flutter's built-in decoded image cache alongside our explicit thumbnail caches.
+  PaintingBinding.instance.imageCache
+    ..maximumSize = 200
+    ..maximumSizeBytes = 48 << 20;
   final (catalogue, _, _, settings, panel) = await (
     Catalogue.load(),
     IconLibrary.load(),

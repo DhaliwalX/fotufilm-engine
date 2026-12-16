@@ -1532,8 +1532,6 @@ PrintToneState OpticalPrintPipeline::solveDigitalReferenceTone(const DevelopedFi
     PrintToneSceneMetrics metrics = PrintToneSolver::extractDigitalRefMetricsFromGrid(
         primaryGrid, gw, gh, anchorLH, kPerStop, is_scan, isMono,
         tone_ctrl.explicit_meter_rect,
-        tone_ctrl.auto_crossover_slope_strength,
-        tone_ctrl.auto_crossover_cast_strength,
         globalGrid, ggw, ggh);
     if (out_metrics) *out_metrics = metrics;
     if (out_k_per_stop) *out_k_per_stop = kPerStop;

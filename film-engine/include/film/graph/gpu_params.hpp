@@ -291,12 +291,11 @@ struct alignas(16) DigitalOutputParamsGPU {
     float                shadow_toe_params[4] = {0.0f, 0.0f, 0.73f, 0.0f};
     float                shadow_toe_table[16][4] = {};
     PrintToneParamsGPU   tone{};
-    float                crossover_params[4] = {1.0f, 1.0f, 0.0f, 0.0f};
-    float                crossover_shift[4]  = {0.0f, 0.0f, 0.18f, 1.18f};
+    float                digital_ref_params[4] = {0.0f, 0.18f, 1.18f, 0.0f};
     OutputGradeParamsGPU grade{};
     DisplayParamsGPU     display{};
 };
-static_assert(sizeof(DigitalOutputParamsGPU) == 1056, "DigitalOutputParamsGPU layout mismatch");
+static_assert(sizeof(DigitalOutputParamsGPU) == 1040, "DigitalOutputParamsGPU layout mismatch");
 
 struct alignas(16) OutputEffectsParamsGPU {
     uint32_t width = 0;

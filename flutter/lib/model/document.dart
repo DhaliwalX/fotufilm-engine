@@ -116,6 +116,26 @@ class PhotoDocument {
   final filmThumbnails = ThumbnailSet();
   final presetThumbnails = ThumbnailSet();
   final formatThumbnails = ThumbnailSet();
+
+  /// Releases background sidebar/inspector thumbnails (e.g. when switching to another document).
+  void clearThumbnails() {
+    filmThumbnails.clear();
+    presetThumbnails.clear();
+    formatThumbnails.clear();
+  }
+
+  /// Releases references to GPU-backed `ui.Image` instances held by this document on close so
+  /// Dart's finalizer reclaims native textures as soon as no widget paints them.
+  void disposeImages() {
+    importPicture = null;
+    previewImage = null;
+    originalImage = null;
+    compareHalideImage = null;
+    compareVogelImage = null;
+    compareHalideDetailImage = null;
+    compareVogelDetailImage = null;
+    clearThumbnails();
+  }
 }
 
 /// Pictures keyed by what they show, and which of them are current for `signature`.
@@ -129,6 +149,16 @@ class ThumbnailSet {
     if (signature == next) return;
     signature = next;
     fresh.clear();
+  }
+
+  void put(String key, ui.Image image) {
+    images[key] = image;
+  }
+
+  void clear() {
+    images.clear();
+    fresh.clear();
+    signature = null;
   }
 
   ui.Image? operator [](String key) => images[key];

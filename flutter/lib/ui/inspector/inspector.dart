@@ -33,6 +33,7 @@ class _EditorInspectorState extends State<EditorInspector> {
     Panel.selective: 'Adjust a selected colour, area, or subject.',
     Panel.crop: 'Frame and straighten the finished photograph.',
     Panel.pipeline: 'Inspect each stage of the film development pipeline.',
+    Panel.frameDebug: 'Debug-only: inspect detected negative frame boundaries and film base.',
   };
 
   @override
@@ -65,14 +66,17 @@ class _EditorInspectorState extends State<EditorInspector> {
                   switch (editor.panel) {
                     Panel.crop => 'Crop',
                     Panel.selective => 'Selective',
+                    Panel.frameDebug => 'Frame Debug',
                     _ => 'Darkroom',
                   },
                   style: editorText(context, size: TextSizes.heading, weight: FontWeight.w700)),
               const SizedBox(width: 2),
               HelpButton(detail: _help[editor.panel], size: 16),
-              if (editor.panel == Panel.crop || editor.panel == Panel.selective) ...[
+              if (editor.panel == Panel.crop ||
+                  editor.panel == Panel.selective ||
+                  editor.panel == Panel.frameDebug) ...[
                 const SizedBox(width: 6),
-                Text('Canvas tool',
+                Text(editor.panel == Panel.frameDebug ? 'Debug only' : 'Canvas tool',
                     style: editorText(context,
                         size: TextSizes.label, color: Palette.of(context).muted)),
               ],

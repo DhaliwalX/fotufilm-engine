@@ -71,8 +71,7 @@ struct DigitalOutputParams {
     float4 shadow_toe_params;      // x = base_read (>0 overrides recvLut(0,0,0)), y = exact exposure_shift_logh, z = toe_black_read, w = use_screen_shadow_toe
     float4 shadow_toe_table[16];   // 64 uniform FP32 samples of ScreenShadowToe transmittance over [0, toe_black_read]
     PrintToneParams   tone;        // 80 B Stage 1 luminous print tone (bit0 activates Lab-Grade Digital Reference v2)
-    float4 crossover_params;       // x = slope_r, y = slope_b, z = pivot_g, w = color_finish_strength [0..1]
-    float4 crossover_shift;        // x = shift_r, y = shift_b, z = k_per_stop, w = base_gamma
+    float4 digital_ref_params;     // x = color_finish_strength [0..1], y = k_per_stop, z = base_gamma, w = pad
     OutputGradeParams grade;
     DisplayParams     display;
 };
@@ -217,23 +216,20 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
         return sig;
     }
 
-    // Lab-Grade Digital Reference v2 (Stage 1 PrintMeterGrid luminous timing + auto-crossover +
+    // Lab-Grade Digital Reference v2 (Stage 1 PrintMeterGrid luminous timing +
     // photographic S-curve + calibrated 3x3 + skin-safe Oklab color finish; mono-safe!).
     if ((p.tone.flags_and_pad.x & kPrintToneFlagCurve) != 0u && p.polarity == 0u) {
         float3 e = -(logH - p.anchor_log_h.xyz);
         bool isMono = (p.d_max.w > 0.5f);
         if (!isMono) {
-            float pivotG = p.crossover_params.z;
-            e.x = pivotG + (e.x - pivotG) * p.crossover_params.x + p.crossover_shift.x;
-            e.z = pivotG + (e.z - pivotG) * p.crossover_params.y + p.crossover_shift.y;
-            // Apply user CMY / warmth / tint after auto-crossover (matching legacy sign: +CMY darkens channel)
+            // Apply user CMY / warmth / tint (matching legacy sign: +CMY darkens channel)
             e -= p.balance_and_grade.xyz;
         }
         // Shared Stage 1 C1 luminance curve shaping (preserves film hue ratios!)
         float3 eShaped = -shapePrintLogExposureCurve(-e, p.tone, true, 0.0f);
 
-        float kStop     = max(p.crossover_shift.z, 0.05f);
-        float baseGamma = clamp(p.crossover_shift.w, 0.50f, 2.50f);
+        float kStop     = max(p.digital_ref_params.y, 0.05f);
+        float baseGamma = clamp(p.digital_ref_params.z, 0.50f, 2.50f);
         float hiDet     = clamp(p.color_mat_row1.w, 0.0f, 1.0f);
         // Endura-grade symmetric photographic density-domain H&D S-curve:
         //   D(x) = dMin + wHi * softplus((x - dMin) / wHi) - wSh * softplus((x - dMax) / wSh)
@@ -292,7 +288,7 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
             dot(p.color_mat_row2.xyz, lin)
         );
         r20 = max(r20, float3(0.0f));
-        return applyDigitalRefColorFinishRec2020(r20, p.crossover_params.w);
+        return applyDigitalRefColorFinishRec2020(r20, p.digital_ref_params.x);
     }
     if (style >= 1 && p.polarity == 0u) {
         // Digital Reference Styles: 1 = Reference Exposure, 2 = Graded Print, 3 = Auto Levels.

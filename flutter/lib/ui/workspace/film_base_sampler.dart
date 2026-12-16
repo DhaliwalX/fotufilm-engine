@@ -37,6 +37,8 @@ class _FilmBaseSamplerState extends State<FilmBaseSampler> {
     return switch (picking) {
       'border' => isBacklight ? 'Tap bare backlight' : 'Tap clear film base',
       'borderArea' => 'Drag over clear film',
+      'dMin' => 'Tap deepest shadow (Dmin)',
+      'dMax' => 'Tap brightest highlight (Dmax)',
       'neutral' => 'Tap neutral grey or white',
       'shadowNeutral' => 'Tap shadow neutral',
       _ => '',

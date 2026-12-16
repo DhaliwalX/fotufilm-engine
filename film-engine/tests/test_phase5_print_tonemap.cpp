@@ -841,8 +841,6 @@ void testDigitalReferenceV2AndMeterRegion(RenderContext& ctx,
         gd.delivery_intent               = FF_DELIVERY_SDR_BOUNDED;
         gd.display_gamut                 = FF_GAMUT_SRGB;
         gd.display_transfer              = FF_TRANSFER_SRGB;
-        gd.auto_crossover_slope_strength = 0.0f;
-        gd.auto_crossover_cast_strength  = 0.0f;
         EXPECT_TRUE(ff_still_render(still, inS, 7001ull, &gd, nullptr, outS, nullptr) == FF_OK, "digref v2 color render");
         ff_print_tone_state_t st{};
         EXPECT_TRUE(ff_still_get_print_tone_state(still, &st) == FF_OK, "digref v2 get tone state");
@@ -922,87 +920,7 @@ void testDigitalReferenceV2AndMeterRegion(RenderContext& ctx,
                     "digref legacy print_tone_mode=OFF leaves is_digital_ref_lab == 0");
     }
 
-    // 7C. Neutral-Weighted Auto-Crossover Elimination on Synthetic Crossover Scan
-    {
-        std::vector<float> crossScan(static_cast<size_t>(W) * H * 4u, 1.0f);
-        // Synthetic scanned color negative: horizontal ramp from thin shadow (high transmittance)
-        // to dense highlight (low transmittance), with true zero-crossing blue/cyan-shadow to
-        // warm/yellow-highlight crossover centered around mid-grey.
-        for (uint32_t y = 0; y < H; ++y) {
-            for (uint32_t x = 0; x < W; ++x) {
-                const float fx = (static_cast<float>(x) + 0.5f) / static_cast<float>(W);
-                const float dG = 0.25f + 1.15f * fx;                       // green dye density ramp [0.25 .. 1.40]
-                const float dR = dG + 0.26f * (fx - 0.5f) + 0.03f;         // steeper R slope -> cyan shadow / red highlight
-                const float dB = dG - 0.26f * (fx - 0.5f) - 0.02f;         // shallower B slope -> blue shadow / yellow highlight
-                const size_t idx = (static_cast<size_t>(y) * W + x) * 4u;
-                crossScan[idx + 0] = std::pow(10.0f, -dR);
-                crossScan[idx + 1] = std::pow(10.0f, -dG);
-                crossScan[idx + 2] = std::pow(10.0f, -dB);
-                crossScan[idx + 3] = 1.0f;
-            }
-        }
-        ff_host_buffer_view_t cView{crossScan.data(), W, H, W * 16, FF_FMT_RGBA32_FLOAT, 0};
-        ff_surface_t inCross = nullptr;
-        EXPECT_TRUE(ff_surface_upload_host(cctx, &cView, &inCross) == FF_OK, "upload crossover scan");
-
-        ff_graph_desc_t gd{};
-        ff_graph_desc_init_default(&gd);
-        gd.producer                      = FF_PRODUCER_SCAN;
-        gd.stock_id                      = "vision500t";
-        gd.medium                        = FF_MEDIUM_DIGITAL_OUTPUT;
-        gd.digital_reference_style       = FF_DIGITAL_STYLE_GRADED_PRINT;
-        gd.enable_grain                  = 0;
-        gd.print_tone_mode               = FF_PRINT_TONE_GLOBAL;
-        gd.delivery_intent               = FF_DELIVERY_SDR_BOUNDED;
-        gd.display_gamut                 = FF_GAMUT_SRGB;
-        gd.display_transfer              = FF_TRANSFER_SRGB;
-        gd.scanner_clear_base_rgb[0]     = 0.85f;
-        gd.scanner_clear_base_rgb[1]     = 0.85f;
-        gd.scanner_clear_base_rgb[2]     = 0.85f;
-        gd.scanner_record_gains[0]       = 0.72f;
-        gd.scanner_record_gains[1]       = 1.00f;
-        gd.scanner_record_gains[2]       = 1.28f;
-        gd.auto_crossover_slope_strength = 0.0f;
-        gd.auto_crossover_cast_strength  = 0.0f;
-        EXPECT_TRUE(ff_still_render(still, inCross, 7003ull, &gd, nullptr, outS, nullptr) == FF_OK, "crossover off render");
-        auto pxOff = readSurf8(outS, W, H);
-
-        gd.auto_crossover_slope_strength = 0.85f;
-        gd.auto_crossover_cast_strength  = 0.70f;
-        EXPECT_TRUE(ff_still_render(still, inCross, 7003ull, &gd, nullptr, outS, nullptr) == FF_OK, "crossover on render");
-        ff_print_tone_state_t stCross{};
-        EXPECT_TRUE(ff_still_get_print_tone_state(still, &stCross) == FF_OK, "crossover get tone state");
-        auto pxOn = readSurf8(outS, W, H);
-
-        auto measureCrossoverDrift = [&](const std::vector<uint8_t>& buf) {
-            // Measure shadow-to-highlight color crossover: |(R-G)_hi - (R-G)_lo| + |(B-G)_hi - (B-G)_lo|
-            double rgLo = 0.0, bgLo = 0.0, rgHi = 0.0, bgHi = 0.0;
-            int cnt = 0;
-            for (uint32_t y = H / 4; y < (3 * H) / 4; ++y) {
-                const size_t iLo = (static_cast<size_t>(y) * W + (W / 4)) * 4u;
-                const size_t iHi = (static_cast<size_t>(y) * W + ((3 * W) / 4)) * 4u;
-                rgLo += static_cast<double>(buf[iLo + 0]) - static_cast<double>(buf[iLo + 1]);
-                bgLo += static_cast<double>(buf[iLo + 2]) - static_cast<double>(buf[iLo + 1]);
-                rgHi += static_cast<double>(buf[iHi + 0]) - static_cast<double>(buf[iHi + 1]);
-                bgHi += static_cast<double>(buf[iHi + 2]) - static_cast<double>(buf[iHi + 1]);
-                ++cnt;
-            }
-            const double inv = 1.0 / std::max(cnt, 1);
-            return std::abs((rgHi - rgLo) * inv) + std::abs((bgHi - bgLo) * inv);
-        };
-        const double driftOff = measureCrossoverDrift(pxOff);
-        const double driftOn  = measureCrossoverDrift(pxOn);
-        EXPECT_TRUE(std::abs(stCross.crossover_slope_r - 1.0f) > 0.03f ||
-                    std::abs(stCross.crossover_slope_b - 1.0f) > 0.03f,
-                    "auto-crossover solves non-unit R/B slopes on skewed scan");
-        EXPECT_TRUE(driftOn < driftOff * 0.50, "auto-crossover cuts shadow-to-highlight crossover drift by > 50%");
-        std::cout << "  [OK] Auto-Crossover: slopeR=" << stCross.crossover_slope_r
-                  << " slopeB=" << stCross.crossover_slope_b
-                  << " drift: off=" << driftOff << " -> on=" << driftOn << "\n";
-        ff_surface_destroy(cctx, inCross);
-    }
-
-    // 7C-2. Sunlit Warm Skin Highlight Non-Clipping, Monotonicity & Hue-Preservation Invariant
+    // 7C. Sunlit Warm Skin Highlight Non-Clipping, Monotonicity & Hue-Preservation Invariant
     {
         std::vector<float> skinRamp(static_cast<size_t>(W) * H * 4u, 1.0f);
         // Top half: neutral grey exposure ramp [-2.5 .. +3.5 stops] to anchor scene metering.
@@ -1105,8 +1023,6 @@ void testDigitalReferenceV2AndMeterRegion(RenderContext& ctx,
         gd.delivery_intent               = FF_DELIVERY_SDR_BOUNDED;
         gd.display_gamut                 = FF_GAMUT_SRGB;
         gd.display_transfer              = FF_TRANSFER_SRGB;
-        gd.auto_crossover_slope_strength = 0.70f;
-        gd.auto_crossover_cast_strength  = 0.65f;
 
         // Full-frame meter
         EXPECT_TRUE(ff_still_render(still, inBacklit, 7004ull, &gd, nullptr, outS, nullptr) == FF_OK, "backlit full meter");
@@ -1164,8 +1080,6 @@ void testDigitalReferenceV2AndMeterRegion(RenderContext& ctx,
         gd.meter_rect_px[2]    = W * 0.66f;
         gd.meter_rect_px[3]    = H * 0.66f; // 43.6% area
         gd.meter_rect_explicit = 1u;
-        gd.auto_crossover_slope_strength = 0.0f;
-        gd.auto_crossover_cast_strength  = 0.0f;
         EXPECT_TRUE(ff_still_render(still, inBrd, 7005ull, &gd, nullptr, outS, nullptr) == FF_OK, "bordered interior explicit render");
         ff_print_tone_state_t stBrdIn{};
         EXPECT_TRUE(ff_still_get_print_tone_state(still, &stBrdIn) == FF_OK, "bordered interior tone state");
@@ -1278,6 +1192,33 @@ void testDigitalReferenceV2AndMeterRegion(RenderContext& ctx,
             EXPECT_TRUE(maxDiff == 0, isRa4 ? "RA-4 tone-metrics cache is bit-exact" : "DigRef v2 tone-metrics cache is bit-exact");
         }
         std::cout << "  [OK] StillSession tone-metrics cache bit-exact (maxDiff=0/255) on DigRef v2 & RA-4\n";
+    }
+
+    // 7D. FF_PRINT_TONE_FIXED keeps Digital Ref v2 & RA-4 curves active with 0 EV auto-shift
+    //     and shSlopeG == 1.0 across dark and bright scenes (honors manual Dmin/Dmax windows).
+    {
+        PrintToneControls fixedCtrl{};
+        fixedCtrl.mode         = PrintToneMode::Fixed;
+        fixedCtrl.user_trim_ev = 0.5f;
+
+        PrintToneSceneMetrics darkM{};
+        darkM.valid = true;
+        darkM.s01 = -3.2f; darkM.s50 = -2.4f; darkM.s98 = -0.8f; darkM.s995 = -0.4f;
+        auto drDark = PrintToneSolver::solveDigitalReferenceTone(darkM, 0.18f, fixedCtrl, 0.0f, 0.0f, true, false);
+        EXPECT_TRUE(drDark.valid && drDark.is_digital_ref_lab, "Fixed Digital Ref v2 active");
+        EXPECT_TRUE(std::abs(drDark.solved_shift_ev) < 1e-6f, "Fixed Digital Ref v2 zero auto shift");
+        EXPECT_TRUE(std::abs(drDark.tone.sh_curve[2] - 1.0f) < 1e-6f, "Fixed Digital Ref v2 shSlopeG == 1");
+        EXPECT_TRUE(std::abs(drDark.tone.anchors[0] - 0.5f * 0.18f) < 1e-5f, "Fixed Digital Ref v2 1:1 user_trim_ev");
+
+        PaperCalibration fakeCal{};
+        fakeCal.valid = true; fakeCal.k_per_stop = 0.20f; fakeCal.k_mid = 0.0f;
+        fakeCal.k_hi_knee = 0.22f; fakeCal.k_white = 0.60f; fakeCal.k_black = -0.60f;
+        auto ra4Dark = PrintToneSolver::solveFromMetrics(darkM, fakeCal, fixedCtrl, 0.0f, 0.0f, 0.004f, true, true);
+        EXPECT_TRUE(ra4Dark.valid && (ra4Dark.tone.flags_and_pad[0] & 1u) != 0u, "Fixed RA-4 curve active");
+        EXPECT_TRUE(std::abs(ra4Dark.solved_shift_ev) < 1e-6f, "Fixed RA-4 zero auto shift");
+        EXPECT_TRUE(std::abs(ra4Dark.tone.sh_curve[2] - 1.0f) < 1e-6f, "Fixed RA-4 shSlopeG == 1");
+        EXPECT_TRUE(std::abs(ra4Dark.tone.anchors[0] - 0.5f * 0.20f) < 1e-5f, "Fixed RA-4 1:1 user_trim_ev");
+        std::cout << "  [OK] PrintToneMode::Fixed preserves lab curves with 0 EV auto-shift & unit shadow slope\n";
     }
 
     ff_surface_destroy(cctx, outS);

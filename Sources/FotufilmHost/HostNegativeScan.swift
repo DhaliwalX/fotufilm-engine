@@ -27,6 +27,7 @@ final class HostNegativeScan {
     /// The whole scan drawn down to 512 px for readings, by light frame id.
     private var wholePreviews: [String: ImageBuffer] = [:]
     private var estimates: [String: [Float]] = [:]
+    private var boundaries: [String: NegativeFrameBoundary.Result?] = [:]
     /// Framings drawn down for their readings, with their average light, by their keys.
     private var frames: [(key: String, planes: ImageBuffer, light: SIMD3<Float>?)] = []
     /// What framings measure (`Measure`) net of the stray light a reading takes off, which
@@ -37,12 +38,39 @@ final class HostNegativeScan {
     private var holders: [String: (light: SIMD3<Float>, stray: SIMD3<Float>, limit: Float)?] = [:]
     /// The newest plain positive asked for (`positive`), by its framing's key.
     private var plain: (key: String, image: HostImage)?
+    /// Level-1 cached upstream balance (independent of density window, tone curves, and denoise)
+    /// so interactive Dmin/Dmax/Curve/Noise drags skip `analyzeGrid` (~66 ms -> <0.05 ms).
+    private struct BaseBalanceEntry {
+        let key: String
+        let border: SIMD3<Float>
+        let flare: SIMD3<Float>
+        let holder: Float?
+        let balance: ApproximateNegativeScan.Balance
+        let autoHighlightStops: Float?
+        let measuredDMax: Float?
+    }
+    private var baseBalances: [BaseBalanceEntry] = []
+    /// Cached negative readings by `(framing|border|light|stock|readingKey)`.
+    private var readings: [(key: String, reading: NegativeScanPrint.Reading)] = []
+    /// Cached serialized diagnostics JSON by `(fullKey, baseKey)` so print/light/noise drags hit
+    /// immediately and window/curve drags fast-patch `activeDMin`/`activeDMax`/`activeDGamma`.
+    private var diagnosticsEntries: [(fullKey: String, baseKey: String, json: [String: Any])] = []
 
     init(scan: HostImage, source: NegativeScanCapture? = nil,
          lightFrame: @escaping (String) -> NegativeLightFrame?) {
         self.scan = scan
         self.source = source
         self.lightFrame = lightFrame
+    }
+
+    /// Drops heavy pixel buffers (`lit`, `plain`, and the scan's working copy if disk-backed)
+    /// while preserving lightweight 512 px previews, readings, measures, and diagnostics.
+    func purgeHeavyImages() {
+        lock.withLock {
+            lit = nil
+            plain = nil
+        }
+        scan.purgeResidentPixels()
     }
 
     /// The scan with the light source's unevenness divided out, or as decoded when the edit names
@@ -55,14 +83,36 @@ final class HostNegativeScan {
         return image
     }
 
-    /// The scan prepared by the engine (`NegativeScanPreparation`).
+    /// The scan prepared by the engine (`NegativeScanPreparation`), operating at the working
+    /// copy's resolution and re-applying `light`/`plain` on demand if full-resolution decode is
+    /// requested for export or deep zoom.
     private func prepared(light: NegativeLightFrame?, plain: PlainNegativeScan?) throws -> HostImage {
-        let (width, height) = (scan.width, scan.height)
-        var rgba = scan.scene(width: width, height: height)
+        let (workW, workH) = scan.workingSize
+        var rgba = scan.scene(width: workW, height: workH)
         try NegativeScanPreparation.prepare(
-            &rgba, width: width, height: height,
+            &rgba, width: workW, height: workH,
             light: light.map { ($0.width, $0.height, $0.gains) }, plain: plain)
-        return HostImage(rgba: rgba, width: width, height: height, contentHeadroom: 1)
+        let isWorking = workW < scan.width || workH < scan.height
+        let out: HostImage
+        if isWorking {
+            out = HostImage(working: rgba, width: workW, height: workH,
+                            naturalWidth: scan.width, naturalHeight: scan.height,
+                            contentHeadroom: 1, alreadyOpaque: true)
+            out.allowsFullZoom = scan.allowsFullZoom
+            if let decodeLarger = scan.decodeLarger {
+                out.decodeLarger = { longEdge in
+                    var larger = try decodeLarger(longEdge)
+                    try NegativeScanPreparation.prepare(
+                        &larger.rgba, width: larger.width, height: larger.height,
+                        light: light.map { ($0.width, $0.height, $0.gains) }, plain: plain)
+                    return larger
+                }
+            }
+        } else {
+            out = HostImage(rgba: rgba, width: workW, height: workH,
+                            contentHeadroom: 1, alreadyOpaque: true)
+        }
+        return out
     }
 
     /// The whole scan drawn down to 512 px for readings, cached per light frame.
@@ -71,24 +121,44 @@ final class HostNegativeScan {
         if let kept = lock.withLock({ wholePreviews[key] }) { return kept }
         let built = Self.preview(try image(light: id))
         lock.withLock {
-            if wholePreviews.count >= 4 { wholePreviews.removeAll() }
+            if wholePreviews.count >= 2 { wholePreviews.removeAll() }
             wholePreviews[key] = built
         }
         return built
     }
 
+    /// Border-independent, deskew-aware frame boundary detection on the scan's whole preview,
+    /// cached per light frame.
+    func frameBoundary(light id: String?) throws -> NegativeFrameBoundary.Result? {
+        let key = id ?? ""
+        if let kept = lock.withLock({ boundaries[key] }) { return kept }
+        let preview = try wholePreview(light: id)
+        let detected = NegativeFrameBoundary.detect(preview: preview)
+        lock.withLock {
+            if boundaries.count >= 4 { boundaries.removeAll() }
+            boundaries[key] = .some(detected)
+        }
+        return detected
+    }
+
     /// A stand-in for the film border until one is sampled: the thinnest film of the whole scan
     /// (`ApproximateNegativeScan.estimatedBorder`), or with `filmBase`, as a reading through the
     /// scan's light and camera takes it, the film's base where the scan shows its bare light
-    /// past the film (`ApproximateNegativeScan.estimatedFilmBase`).
+    /// past the film (`ApproximateNegativeScan.estimatedFilmBase`, reusing `frameBoundary`).
     func estimatedBorder(light id: String?, filmBase: Bool = false) throws -> [Float] {
         let key = "\(id ?? "")|\(filmBase)"
         if let estimate = lock.withLock({ estimates[key] }) { return estimate }
-        let preview = try wholePreview(light: id)
-        guard let estimate = filmBase
-            ? ApproximateNegativeScan.estimatedFilmBase(preview: preview)
-            : ApproximateNegativeScan.estimatedBorder(preview: preview)
-        else { throw Self.invalidBorder }
+        let estimate: SIMD3<Float>?
+        if filmBase {
+            if let boundary = try frameBoundary(light: id), let base = boundary.estimatedBase {
+                estimate = base
+            } else {
+                estimate = ApproximateNegativeScan.estimatedFilmBase(preview: try wholePreview(light: id))
+            }
+        } else {
+            estimate = ApproximateNegativeScan.estimatedBorder(preview: try wholePreview(light: id))
+        }
+        guard let estimate else { throw Self.invalidBorder }
         let border = [estimate.x, estimate.y, estimate.z]
         lock.withLock { estimates[key] = border }
         return border
@@ -120,20 +190,106 @@ final class HostNegativeScan {
                  wholeIdentity: Bool = false,
                  preview: () throws -> (rgba: [Float], width: Int, height: Int)) throws
         -> NegativeScanPrint.Reading {
-        let read = try measure(key, border: border, light: id, negative: negative,
-                               wholeIdentity: wholeIdentity, preview: preview)
-        return try NegativeScanPrint.Reading(
-            stock: stock, border: read.border,
-            balance: negative.balance(stock: stock, border: read.border,
-                                      denseEnd: read.measure.denseEnd,
-                                      average: read.measure.average,
-                                      midtone: read.measure.midtone, source: source,
-                                      flare: read.flare),
-            flare: read.flare, holder: read.holder,
+        let cacheKey = "\(key)|\(stock.name)|\(negative.readingKey)"
+        if let kept = lock.withLock({ readings.first { $0.key == cacheKey } }) {
+            return kept.reading
+        }
+        let baseKey = "\(key)|\(stock.name)|\(negative.baseReadingKey)"
+        let baseEntry: BaseBalanceEntry
+        if let keptBase = lock.withLock({ baseBalances.first { $0.key == baseKey } }) {
+            baseEntry = keptBase
+        } else {
+            let read = try measure(key, border: border, light: id, negative: negative,
+                                   wholeIdentity: wholeIdentity, preview: preview)
+            // Solve base upstream balance WITHOUT density window so `autoHighlightStops` is true
+            // for Auto mode and `analyzeGrid` only runs once per base configuration.
+            var baseNeg = negative
+            baseNeg.dMin = nil
+            baseNeg.dMax = nil
+            baseNeg.dGamma = nil
+            baseNeg.dCurve = nil
+            baseNeg.dRedCurve = nil
+            baseNeg.dGreenCurve = nil
+            baseNeg.dBlueCurve = nil
+            let baseBal = baseNeg.balance(stock: stock, border: read.border,
+                                          denseEnd: read.measure.denseEnd,
+                                          average: read.measure.average,
+                                          midtone: read.measure.midtone, source: source,
+                                          flare: read.flare, grid: read.measure.grid)
+            let weights = baseBal.weights ?? [SIMD3(1, 0, 0), SIMD3(0, 1, 0), SIMD3(0, 0, 1)]
+            let unmix = { (d: SIMD3<Float>) in
+                stock.isMonochrome ? d
+                    : ApproximateNegativeScan.straightened(
+                        NegativeScanCrosstalk.apply(weights, d), grey: baseBal.grey)
+            }
+            let measuredDMax: Float? = {
+                if let stats = ApproximateNegativeScan.densityHistogramStats(
+                    grid: read.measure.grid, unmix: unmix, stock: stock) {
+                    return stats.p99
+                }
+                return read.measure.denseEnd.map {
+                    ApproximateNegativeScan.luminanceNetDensity(unmix($0), stock: stock)
+                }
+            }()
+            let entry = BaseBalanceEntry(
+                key: baseKey, border: read.border, flare: read.flare, holder: read.holder,
+                balance: baseBal, autoHighlightStops: baseBal.highlightStops,
+                measuredDMax: measuredDMax)
+            lock.withLock {
+                baseBalances.removeAll { $0.key == baseKey }
+                baseBalances.append(entry)
+                if baseBalances.count > 6 { baseBalances.removeFirst() }
+            }
+            baseEntry = entry
+        }
+        var bal = baseEntry.balance
+        let window = ApproximateNegativeScan.DensityWindow.resolve(
+            dMin: negative.dMin, dMax: negative.dMax, gamma: negative.dGamma,
+            curves: negative.resolvedDensityCurves,
+            measuredDMax: baseEntry.measuredDMax,
+            fallbackWhite: ApproximateNegativeScan.DensityWindow.targetWhiteDensity(for: stock))
+        bal.densityWindow = window
+        bal.highlightStops = window != nil
+            ? ApproximateNegativeScan.DensityWindow.targetWhiteStops
+            : baseEntry.autoHighlightStops
+        if var unmix = bal.spectralUnmix {
+            unmix.densityWindow = window
+            bal.spectralUnmix = unmix
+        }
+        let built = try NegativeScanPrint.Reading(
+            stock: stock, border: baseEntry.border,
+            balance: bal,
+            flare: baseEntry.flare, holder: baseEntry.holder,
             chromaDenoise: negative.resolvedChromaDenoise,
             lumaDenoise: negative.resolvedLumaDenoise,
             denoiseDetail: negative.resolvedDenoiseDetail,
             denoiseSize: negative.resolvedDenoiseSize)
+        lock.withLock {
+            readings.removeAll { $0.key == cacheKey }
+            readings.append((cacheKey, built))
+            if readings.count > 8 { readings.removeFirst() }
+        }
+        return built
+    }
+
+    func cachedDiagnostics(fullKey: String, baseKey: String) -> (json: [String: Any], exact: Bool)? {
+        lock.withLock {
+            if let exact = diagnosticsEntries.first(where: { $0.fullKey == fullKey }) {
+                return (exact.json, true)
+            }
+            if let base = diagnosticsEntries.last(where: { $0.baseKey == baseKey }) {
+                return (base.json, false)
+            }
+            return nil
+        }
+    }
+
+    func rememberDiagnostics(fullKey: String, baseKey: String, json: [String: Any]) {
+        lock.withLock {
+            diagnosticsEntries.removeAll { $0.fullKey == fullKey }
+            diagnosticsEntries.append((fullKey, baseKey, json))
+            if diagnosticsEntries.count > 12 { diagnosticsEntries.removeFirst() }
+        }
     }
 
     /// What a framing measures for its reading and its roll: the clear film it is read against,
@@ -178,7 +334,7 @@ final class HostNegativeScan {
             lock.withLock {
                 frames.removeAll { $0.key == frameKey }
                 frames.append((frameKey, frame.planes, frame.light))
-                if frames.count > 8 { frames.removeFirst() }
+                if frames.count > 3 { frames.removeFirst() }
             }
         }
         // The holder's stray light is taken only where the edit leaves it to be measured.
@@ -228,18 +384,22 @@ final class HostNegativeScan {
         return positive
     }
 
+    static let previewEdge = 512
+
     /// `rgba` drawn down to the readings' 512 pixels by area: the readings take a scan's extremes,
     /// which a sharper resampler's ringing at hard edges would push past any pixel of the scan.
     static func preview(_ rgba: [Float], width: Int, height: Int) -> (rgba: [Float], width: Int, height: Int) {
-        let size = AreaResample.size(width: width, height: height, maxEdge: 512)
+        let size = AreaResample.size(width: width, height: height, maxEdge: previewEdge)
         return (AreaResample.reduce(rgba, width: width, height: height, to: size.width, size.height),
                 size.width, size.height)
     }
 
-    /// The whole scan, drawn down for its readings (`preview(_:width:height:)`).
+    /// The whole scan, drawn down for its readings (`preview(_:width:height:)`). Reads from the
+    /// resident working copy (`workingSize`) so opening a high-megapixel scan never triggers a
+    /// full-resolution decode just to build its 512 px measurement preview.
     static func preview(_ image: HostImage) -> ImageBuffer {
-        let reduced = preview(image.scene(width: image.width, height: image.height),
-                              width: image.width, height: image.height)
+        let (w, h) = image.workingSize
+        let reduced = preview(image.scene(width: w, height: h), width: w, height: h)
         return planes(reduced.rgba, width: reduced.width, height: reduced.height)
     }
 

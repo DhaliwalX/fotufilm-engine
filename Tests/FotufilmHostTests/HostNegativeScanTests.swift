@@ -467,10 +467,11 @@ final class HostNegativeScanTests: XCTestCase {
             let read = try prepared(edit)
             // The first reading keeps its own densest end; each reading says the one it took.
             let denseEnd = try vector(try XCTUnwrap(read.negativeMeasure), "denseEnd")
+            let measuredGrid = read.edit.negativeReading?.calibration.spectralUnmix?.grid
             let expected = try NegativeScanPrint.Reading(
                 stock: stock, border: border,
                 balance: negative.balance(stock: stock, border: border, denseEnd: denseEnd,
-                                          average: average, midtone: midtone))
+                                          average: average, midtone: midtone, grid: measuredGrid))
             let calibration = try XCTUnwrap(read.edit.negativeReading?.calibration, "\(edit)")
             XCTAssertEqual(calibration, expected.calibration, "\(edit)")
             XCTAssertEqual(read.edit.negativeReading?.highlightStops, expected.highlightStops, "\(edit)")
@@ -931,6 +932,152 @@ final class HostNegativeScanTests: XCTestCase {
         let rgba = scan.scene(width: width, height: height)
         let expected = ColorScience.linearSRGBToRec2020(SIMD3(sample[0], sample[1], sample[2]))
         for c in 0..<3 { XCTAssertEqual(rgba[c], expected[c], accuracy: 0.002) }
+    }
+
+    /// `negativeSampleDensity` returns the pixel's true pre-window luminance net optical density
+    /// (invariant to any active `dMin`/`dMax` window), and raising `dMax` darkens the rendered
+    /// output monotonically without auto-exposure lifting it back up.
+    func testNegativeSampleDensityAndManualDensityWindow() throws {
+        let (service, engine) = try service()
+        defer { fotufilm_engine_destroy(engine) }
+        let handle = open(service, width: 300, height: 200)
+        let border = self.border
+        let baseNeg: [String: Any] = [
+            "reading": 2,
+            "border": border.indices.map { Double(border[$0]) },
+        ]
+        func sampleDensity(at point: [Double], negative: [String: Any]) throws -> Double {
+            var render = request(handle, maxEdge: 150, negative: negative)
+            render["original"] = true
+            let answer = try call(service, "negativeSampleDensity", [
+                "render": render,
+                "point": point,
+            ])
+            return try XCTUnwrap(answer.json["density"] as? Double)
+        }
+        // The synthetic strip rises in density left-to-right across x in [0.15, 0.85].
+        let dShadow = try sampleDensity(at: [0.20, 0.50], negative: baseNeg)
+        let dHighlight = try sampleDensity(at: [0.80, 0.50], negative: baseNeg)
+        XCTAssertGreaterThan(dHighlight, dShadow + 0.15)
+
+        // Setting a manual density window (including dGamma) must NOT double-remap subsequent picks.
+        var windowed = baseNeg
+        windowed["dMin"] = dShadow
+        windowed["dMax"] = dHighlight
+        windowed["dGamma"] = 1.6
+        let dHighlightAfter = try sampleDensity(at: [0.80, 0.50], negative: windowed)
+        XCTAssertEqual(dHighlightAfter, dHighlight, accuracy: 0.01)
+
+        // Diagnostics emit activeDMin/activeDMax/activeDGamma and a 48-bin histogram.
+        let prepared = try service.prepare(JSONSerialization.data(withJSONObject:
+            request(handle, maxEdge: 150, negative: windowed)))
+        let diag = try XCTUnwrap(prepared.negativeMeasure?["diagnostics"] as? [String: Any])
+        XCTAssertEqual(try XCTUnwrap(diag["activeDMin"] as? Double), dShadow, accuracy: 1e-4)
+        XCTAssertEqual(try XCTUnwrap(diag["activeDMax"] as? Double), dHighlight, accuracy: 1e-4)
+        XCTAssertEqual(try XCTUnwrap(diag["activeDGamma"] as? Double), 1.6, accuracy: 1e-4)
+        XCTAssertEqual((diag["densityHistogram"] as? [Double])?.count,
+                       ApproximateNegativeScan.DensityWindow.histogramBins)
+
+        // Rendering with a higher dMax must monotonically darken midtones (PrintTone::Fixed
+        // does not auto-lift the window back out), and raising dGamma must brighten midtones.
+        func meanLuma(dMin: Double, dMax: Double, dGamma: Double? = nil) throws -> Double {
+            var neg = baseNeg
+            neg["dMin"] = dMin
+            neg["dMax"] = dMax
+            if let dGamma { neg["dGamma"] = dGamma }
+            let body = request(handle, maxEdge: 120, negative: neg, medium: "screen")
+            let (rgba, w, h) = try develop(service, body)
+            var sum = 0.0, count = 0
+            for y in (h / 3)..<(2 * h / 3) {
+                for x in (w / 3)..<(2 * w / 3) {
+                    let i = (y * w + x) * 4
+                    sum += 0.2627 * Double(rgba[i]) + 0.6780 * Double(rgba[i + 1]) + 0.0593 * Double(rgba[i + 2])
+                    count += 1
+                }
+            }
+            return sum / Double(max(count, 1))
+        }
+        let bright = try meanLuma(dMin: 0.05, dMax: 0.85)
+        let dark = try meanLuma(dMin: 0.05, dMax: 2.20)
+        XCTAssertGreaterThan(bright, dark * 1.5 + 0.05)
+
+        let gammaDark = try meanLuma(dMin: 0.05, dMax: 1.50, dGamma: 0.6)
+        let gammaUnit = try meanLuma(dMin: 0.05, dMax: 1.50, dGamma: 1.0)
+        let gammaBright = try meanLuma(dMin: 0.05, dMax: 1.50, dGamma: 1.6)
+        XCTAssertGreaterThan(gammaUnit, gammaDark + 0.04)
+        XCTAssertGreaterThan(gammaBright, gammaUnit + 0.04)
+
+        // Live negative tone curve returns a 256-step rising RGB curve reflecting dGamma.
+        func curveMid(dGamma: Double) throws -> [Double] {
+            var neg = baseNeg
+            neg["dMin"] = 0.05
+            neg["dMax"] = 1.50
+            neg["dGamma"] = dGamma
+            let body = request(handle, maxEdge: 120, negative: neg, medium: "screen")
+            let ans = try call(service, "toneCurve", ["render": body]).json
+            let g = try XCTUnwrap(ans["green"] as? [Double])
+            XCTAssertEqual(g.count, HostService.toneCurveSteps)
+            XCTAssertEqual((ans["red"] as? [Double])?.count, HostService.toneCurveSteps)
+            XCTAssertEqual((ans["blue"] as? [Double])?.count, HostService.toneCurveSteps)
+            XCTAssertGreaterThan(g.last!, g.first! + 0.5)
+            return g
+        }
+        let cDark = try curveMid(dGamma: 0.6)
+        let cBright = try curveMid(dGamma: 1.6)
+        XCTAssertGreaterThan(cBright[110], cDark[110] + 0.08)
+
+        // Lightroom-style monotone cubic Tone Curve (`dCurve` + `dRedCurve`):
+        // - `negativeSampleDensity` remains invariant to active tone curves.
+        // - Raising `dCurve` midtone brightens the rendered print and lifts the live toneCurve.
+        // - Raising `dRedCurve` increases rendered Red relative to Green without shifting Green.
+        let liftedCurve: [[Double]] = [[0.0, 0.0], [0.5, 0.72], [1.0, 1.0]]
+        let loweredCurve: [[Double]] = [[0.0, 0.0], [0.5, 0.28], [1.0, 1.0]]
+        var curvedNeg = baseNeg
+        curvedNeg["dMin"] = dShadow
+        curvedNeg["dMax"] = dHighlight
+        curvedNeg["dCurve"] = liftedCurve
+        curvedNeg["dRedCurve"] = liftedCurve
+        let dHighlightCurved = try sampleDensity(at: [0.80, 0.50], negative: curvedNeg)
+        XCTAssertEqual(dHighlightCurved, dHighlight, accuracy: 0.01)
+
+        func meanRGB(extra: [String: Any]) throws -> (r: Double, g: Double, b: Double) {
+            var neg = baseNeg
+            neg["dMin"] = 0.05
+            neg["dMax"] = 1.50
+            for (k, v) in extra { neg[k] = v }
+            let body = request(handle, maxEdge: 120, negative: neg, medium: "screen")
+            let (rgba, w, h) = try develop(service, body)
+            var sr = 0.0, sg = 0.0, sb = 0.0, count = 0
+            for y in (h / 3)..<(2 * h / 3) {
+                for x in (w / 3)..<(2 * w / 3) {
+                    let i = (y * w + x) * 4
+                    sr += Double(rgba[i])
+                    sg += Double(rgba[i + 1])
+                    sb += Double(rgba[i + 2])
+                    count += 1
+                }
+            }
+            let n = Double(max(count, 1))
+            return (sr / n, sg / n, sb / n)
+        }
+        let rgbLow = try meanRGB(extra: ["dCurve": loweredCurve])
+        let rgbHigh = try meanRGB(extra: ["dCurve": liftedCurve])
+        XCTAssertGreaterThan(rgbHigh.g, rgbLow.g + 0.08)
+
+        let rgbPlain = try meanRGB(extra: [:])
+        let rgbRedBoost = try meanRGB(extra: ["dRedCurve": liftedCurve])
+        XCTAssertGreaterThan(rgbRedBoost.r - rgbRedBoost.g, (rgbPlain.r - rgbPlain.g) + 0.05)
+
+        var tcReq = baseNeg
+        tcReq["dMin"] = 0.05
+        tcReq["dMax"] = 1.50
+        tcReq["dRedCurve"] = liftedCurve
+        let tcAns = try call(service, "toneCurve", [
+            "render": request(handle, maxEdge: 120, negative: tcReq, medium: "screen"),
+        ]).json
+        let tcR = try XCTUnwrap(tcAns["red"] as? [Double])
+        let tcG = try XCTUnwrap(tcAns["green"] as? [Double])
+        XCTAssertGreaterThan(tcR[110], tcG[110] + 0.05)
     }
     #endif
 }

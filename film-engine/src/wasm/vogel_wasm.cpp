@@ -292,9 +292,7 @@ enum ParamSlot : uint32_t {
     SLOT_PRINT_FINISH_VIBRANCE = 180,
     SLOT_V5_COUNT = 181,
     SLOT_METER_RECT_EXPLICIT = 181,
-    SLOT_AUTO_CROSSOVER_SLOPE = 182,
-    SLOT_AUTO_CROSSOVER_CAST = 183,
-    SLOT_COUNT = 184,
+    SLOT_COUNT = 182,
 };
 
 struct VogelWasmEngine {
@@ -828,9 +826,7 @@ void vogel_desc_apply_slots(void* handle, const double* s, uint32_t count) {
         d.print_finish_vibrance       = f(SLOT_PRINT_FINISH_VIBRANCE);
     }
     if (count >= SLOT_COUNT) {
-        d.meter_rect_explicit           = b(SLOT_METER_RECT_EXPLICIT);
-        d.auto_crossover_slope_strength = f(SLOT_AUTO_CROSSOVER_SLOPE);
-        d.auto_crossover_cast_strength  = f(SLOT_AUTO_CROSSOVER_CAST);
+        d.meter_rect_explicit = b(SLOT_METER_RECT_EXPLICIT);
     }
 }
 

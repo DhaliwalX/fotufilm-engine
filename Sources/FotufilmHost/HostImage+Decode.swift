@@ -9,6 +9,10 @@ import FotufilmImaging
 
 /// Decoding through Core Image and ImageIO (`SceneImage`), shared with the CLI.
 struct CoreImageDecoder: HostImageDecoder {
+    /// Working-resolution ceiling for open photographs on desktop so multi-photo sessions stay
+    /// bounded while exports and deep zooms decode full resolution on demand.
+    static let workingLongEdge = 2048
+
     func decode(_ url: URL) throws -> HostImage {
         try Self.decode(url, correctsLens: nil)
     }
@@ -16,17 +20,45 @@ struct CoreImageDecoder: HostImageDecoder {
     /// `correctsLens` false leaves out Core Image's lens correction, for RAW Corrections off;
     /// Core Image always delivers the camera's crop. Nil keeps its own choice.
     private static func decode(_ url: URL, correctsLens: Bool?) throws -> HostImage {
-        let scene = try SceneImage.decode(url: url, correctsLens: correctsLens)
-        let image = HostImage(rgba: scene.rgba, width: scene.width, height: scene.height,
+        let (scene, naturalWidth, naturalHeight) = try SceneImage.decodeWorking(
+            url: url, workingLongEdge: Self.workingLongEdge, correctsLens: correctsLens)
+        let isWorking = scene.width < naturalWidth || scene.height < naturalHeight
+        let image: HostImage
+        if isWorking {
+            image = HostImage(
+                working: scene.rgba, width: scene.width, height: scene.height,
+                naturalWidth: naturalWidth, naturalHeight: naturalHeight,
+                contentHeadroom: scene.contentHeadroom)
+            image.allowsFullZoom = true
+            image.decodeLarger = { longEdge in
+                let fullTarget = longEdge >= max(naturalWidth, naturalHeight) ? nil : longEdge
+                let larger = try autoreleasepool {
+                    try SceneImage.decode(url: url, targetLongEdge: fullTarget,
+                                          correctsLens: correctsLens)
+                }
+                return (larger.rgba, larger.width, larger.height)
+            }
+        } else {
+            image = HostImage(rgba: scene.rgba, width: scene.width, height: scene.height,
                               contentHeadroom: scene.contentHeadroom)
+        }
+        image.reloadWorking = {
+            let (reloaded, _, _) = try SceneImage.decodeWorking(
+                url: url, workingLongEdge: Self.workingLongEdge, correctsLens: correctsLens)
+            var rgba = reloaded.rgba
+            PremultipliedAlpha.flatten(&rgba, over: .zero)
+            return (rgba, reloaded.width, reloaded.height)
+        }
         image.lensShot = LensShot(contentsOf: url)
         image.captureMetadata = HostCaptureMetadata.read(url)
         image.sensorFrame = SensorFrame.read(url: url)
         image.isRAW = RawDecode.isRaw(url: url)
         if image.isRAW {
             image.decodeReduced = { longEdge in
-                let scene = try SceneImage.decode(url: url, targetLongEdge: longEdge,
-                                                  correctsLens: correctsLens)
+                let scene = try autoreleasepool {
+                    try SceneImage.decode(url: url, targetLongEdge: longEdge,
+                                          correctsLens: correctsLens)
+                }
                 return (scene.rgba, scene.width, scene.height)
             }
             if correctsLens == nil {

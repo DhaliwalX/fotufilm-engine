@@ -2,6 +2,7 @@
 // on the left, zoom and the canvas tools in the middle, the histogram, history, export, More and
 // the inspector on the right; over the library, Scan stands there instead. On macOS it is the
 // titlebar: its empty space drags the window.
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
@@ -233,6 +234,18 @@ class _ViewGroup extends StatelessWidget {
         selected: editor.panel == Panel.crop && editor.inspectorOpen,
         onPressed: !photo || editor.exporting ? null : () => open(Panel.crop),
       ),
+      if (kDebugMode &&
+          editor.negatives.negative != null &&
+          !editor.scan.editing &&
+          (editor.layout.window ?? 1200) >= 1100) ...[
+        const SizedBox(width: Metrics.toolbarGap),
+        QuietButton(
+          label: 'Frame Debug',
+          tooltip: 'Debug-only: inspect detected negative frame boundaries and film base',
+          selected: editor.panel == Panel.frameDebug && editor.inspectorOpen,
+          onPressed: !photo || editor.exporting ? null : () => open(Panel.frameDebug),
+        ),
+      ],
       if (editor.canCompareEngines) ...[
         const SizedBox(width: Metrics.toolbarGap),
         QuietButton(
@@ -487,6 +500,12 @@ void showMoreOptions(BuildContext anchor, EditorCommands commands) {
           onSelected: noPhoto ? null : editor.negatives.toggleShowNegative,
         ),
       MenuItem(label: 'Inspect pipeline', icon: 'pipeline', onSelected: () => open(Panel.pipeline)),
+      if (kDebugMode && editor.negatives.negative != null)
+        MenuItem(
+          label: 'Frame Boundary Debug',
+          icon: 'crop',
+          onSelected: noPhoto ? null : () => open(Panel.frameDebug),
+        ),
     ],
     [
       MenuItem(
