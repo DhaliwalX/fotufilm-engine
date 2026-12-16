@@ -11,6 +11,7 @@ import 'editor.dart';
 import 'host_thumbnails.dart';
 import 'library_files.dart';
 import 'library_model.dart';
+import 'saved_edits.dart';
 
 /// A folder in the library and what was read from it.
 class LibraryFolder {
@@ -276,6 +277,135 @@ class PhotoLibrary extends ChangeNotifier {
     records.removeWhere((key, _) => key.startsWith('$id/'));
     _saveFolders();
     _saveRecords();
+    notifyListeners();
+  }
+
+  /// Resets every saved and open edit inside `folderId` (or its subfolder `path` when non-empty):
+  /// clears kept edits, negative roll leadership, library edited markers (keeping ratings), cached
+  /// waiting frames, and resets any open photographs from that directory back to fresh defaults.
+  Future<void> resetDirectoryEdits(String folderId, {String path = ''}) async {
+    if (editor.exporting) return;
+    final folder = folderById(folderId);
+    if (folder == null) return;
+    final clean = path.endsWith('/') ? path.substring(0, path.length - 1) : path;
+    final prefix = clean.isEmpty ? '' : '$clean/';
+    final dirRoot = clean.isEmpty ? folder.path : '${folder.path}/$clean';
+    final filePrefix = '$dirRoot/';
+    bool inDir(String file) => file.startsWith(filePrefix);
+
+    // Flush any debounced edit writes first so a pending timer cannot overwrite the reset.
+    editor.keptEdits.flush();
+
+    final photos = [
+      for (final p in folder.photos)
+        if (prefix.isEmpty || p.path.startsWith(prefix)) p,
+    ];
+    final openByPath = {
+      for (final doc in editor.documents)
+        if (inDir(doc.path)) doc.path: doc,
+    };
+
+    // Gather file identities from open docs, cached strip frames, and parallel host hashing.
+    final identities = <String>{
+      for (final doc in openByPath.values)
+        if (doc.identity != null) doc.identity!,
+    };
+    final missing = <String>[];
+    for (final photo in photos) {
+      final id = openByPath[photo.file]?.identity ?? editor.strip.frames.identityOf(photo.file);
+      if (id != null) {
+        identities.add(id);
+      } else {
+        missing.add(photo.file);
+      }
+    }
+    final engine = editor.engine;
+    if (missing.isNotEmpty && engine != null && engine.opensPaths) {
+      const chunkSize = 500;
+      for (var i = 0; i < missing.length; i += chunkSize) {
+        final end = i + chunkSize > missing.length ? missing.length : i + chunkSize;
+        try {
+          final answer =
+              await engine.callAside('fileIdentities', {'paths': missing.sublist(i, end)});
+          final list = (answer.json['identities'] as List?) ?? const [];
+          for (final item in list) {
+            if (item is String && item.isNotEmpty) identities.add(item);
+          }
+        } catch (_) {
+          // Best effort: open documents, cached frames, and records still reset below.
+        }
+      }
+    }
+
+    editor.keptEdits.flush();
+    for (final doc in editor.documents) {
+      if (inDir(doc.path) && doc.identity != null) identities.add(doc.identity!);
+    }
+    for (final identity in identities) {
+      editor.keptEdits.forget(identity);
+    }
+
+    // Clear negative roll leadership and pending roll-wide changes for this directory tree.
+    editor.negatives.resetRollsUnder(dirRoot);
+
+    // Clear library 'edit' flags while preserving star ratings (across overlapping library roots).
+    _loadRecords();
+    final recordPrefixes = <String>[];
+    for (final f in folders) {
+      if (f.id == folder.id) {
+        recordPrefixes.add('${f.id}/$prefix');
+      } else if (f.path == dirRoot || f.path.startsWith(filePrefix)) {
+        recordPrefixes.add('${f.id}/');
+      } else if (dirRoot.startsWith('${f.path}/')) {
+        recordPrefixes.add('${f.id}/${dirRoot.substring(f.path.length + 1)}/');
+      }
+    }
+    var recordsChanged = false;
+    final nextRecords = {...records};
+    for (final key in records.keys) {
+      if (!recordPrefixes.any(key.startsWith)) continue;
+      final existing = nextRecords[key];
+      if (existing == null || !existing.containsKey('edit')) continue;
+      final updated = {...existing}..remove('edit');
+      updated.isEmpty ? nextRecords.remove(key) : nextRecords[key] = updated;
+      recordsChanged = true;
+    }
+    if (recordsChanged) {
+      records = nextRecords;
+      _saveRecords();
+    }
+
+    // Drop cached waiting frames/pictures so the library grid and strip re-develop cleanly.
+    editor.strip.frames.forgetUnder(dirRoot);
+
+    // Reset any currently open photographs from this directory back to fresh defaults.
+    var activeReset = false;
+    var anyOpenReset = false;
+    for (final doc in editor.documents) {
+      if (!inDir(doc.path)) continue;
+      final base = newPhotoEdit(editor.catalogue, editor.settings, null, editor.stocks);
+      final fresh = doc.edit['negative'] != null
+          ? editor.negatives.startingEdit(base, doc.negativeScan, null)
+          : base;
+      doc.history
+        ..past.clear()
+        ..future.clear()
+        ..present = fresh
+        ..group = null;
+      doc.clearThumbnails();
+      editor.keptEdits.opened(doc, saved: false);
+      anyOpenReset = true;
+      if (doc == editor.active) {
+        activeReset = true;
+        editor.auto.cancel(notify: false);
+        editor.comparing = false;
+      }
+    }
+    if (anyOpenReset) {
+      editor.notify();
+      if (activeReset) editor.renderer?.schedule();
+    }
+
     notifyListeners();
   }
 

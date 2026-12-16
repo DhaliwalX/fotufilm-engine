@@ -66,6 +66,22 @@ else
   flutter_mode="--release"
   xcode_config="Release"
 fi
+
+# Guard against flutter/flutter#198113 (macOS Impeller ContextMTL::UpdateOffscreenLayerPixelFormat
+# frees device_capabilities_ without synchronization on every frame, causing SIGSEGV in concurrent
+# ImageDecoderImpeller::Decode workers). Fixed upstream in flutter/flutter#198657. When building
+# with an unpatched Flutter SDK, disable Impeller in the staged Info.plist before code signing so
+# builds keep working safely; patched SDKs keep Impeller Metal enabled automatically.
+flutter_bin="$(command -v "$flutter_tool")"
+flutter_root="$(cd "$(dirname "$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$flutter_bin")")/.." && pwd -P)"
+context_mtl="$flutter_root/engine/src/flutter/impeller/renderer/backend/metal/context_mtl.mm"
+if [[ "${FOTUFILM_ALLOW_UNPATCHED_IMPELLER:-0}" != 1 && -f "$context_mtl" ]] && \
+   grep -q 'device_capabilities_ = InferMetalCapabilities(device_, format);' "$context_mtl"; then
+  echo "note: disabling Impeller on macOS (FLTEnableImpeller=false) for this unpatched Flutter SDK (flutter/flutter#198113); use a Flutter SDK with PR #198657 to enable Impeller." >&2
+  /usr/libexec/PlistBuddy -c "Add :FLTEnableImpeller bool false" "$stage/flutter/macos/Runner/Info.plist" 2>/dev/null || \
+    /usr/libexec/PlistBuddy -c "Set :FLTEnableImpeller false" "$stage/flutter/macos/Runner/Info.plist"
+fi
+
 (
   cd "$stage/flutter"
   "$flutter_tool" --suppress-analytics build macos "$flutter_mode" \

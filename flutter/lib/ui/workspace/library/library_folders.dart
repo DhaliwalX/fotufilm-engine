@@ -1,12 +1,16 @@
 // The library's folders: All Photos, each folder with its count or its state, and its subfolders
 // under a disclosure; a folder of scanned negatives has a strip of film for its icon. A folder's
-// menu rescans it, opens it as negatives or photos, or removes it from the library.
+// menu rescans it, opens it as negatives or photos, resets all edits in it, or removes it from
+// the library.
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../../model/editor.dart';
 import '../../../model/library_model.dart';
 import '../../kit/kit.dart';
 import '../../theme/theme.dart';
+import 'library_dialogs.dart' show showMenuAt;
 import 'photo_grid.dart' show libraryHover;
 
 /// What the grid shows: all photos, a folder, or one of its subfolders.
@@ -25,6 +29,7 @@ class LibraryFolders extends StatefulWidget {
     required this.onRescan,
     required this.onRemove,
     required this.onMarkNegative,
+    required this.onResetEdits,
     this.headerTrailing,
   });
 
@@ -35,6 +40,7 @@ class LibraryFolders extends StatefulWidget {
   final void Function({required bool negative}) onAdd;
   final ValueChanged<LibraryFolder> onRescan, onRemove;
   final void Function(LibraryFolder folder, bool negative) onMarkNegative;
+  final void Function(LibraryFolder folder, String path) onResetEdits;
   final Widget? headerTrailing;
 
   @override
@@ -116,6 +122,12 @@ class _LibraryFoldersState extends State<LibraryFolders> {
             label: folder.negative ? 'Open as Photos' : 'Open as Negatives',
             onSelected: () => widget.onMarkNegative(folder, !folder.negative),
           ),
+          const MenuItem.divider(),
+          MenuItem(
+            label: 'Reset All Edits…',
+            onSelected: () => widget.onResetEdits(folder, ''),
+          ),
+          const MenuItem.divider(),
           MenuItem(label: 'Remove from Library…', onSelected: () => widget.onRemove(folder)),
         ],
       ));
@@ -178,6 +190,12 @@ class _LibraryFoldersState extends State<LibraryFolders> {
         expanded: child.children.isEmpty ? null : open,
         onToggle: () => _toggle(id),
         onTap: () => widget.onSelect((folderId: folder.id, path: child.path)),
+        menu: [
+          MenuItem(
+            label: 'Reset All Edits…',
+            onSelected: () => widget.onResetEdits(folder, child.path),
+          ),
+        ],
       ));
       if (open) _subfolders(rows, folder, child, depth + 1, nested);
     }
@@ -218,6 +236,16 @@ class _FolderRow extends StatefulWidget {
 class _FolderRowState extends State<_FolderRow> {
   bool _hovered = false;
 
+  void _pointerDown(PointerDownEvent event) {
+    final menu = widget.menu;
+    if (menu == null) return;
+    final keys = HardwareKeyboard.instance;
+    if (event.buttons == kSecondaryButton ||
+        (event.buttons == kPrimaryButton && keys.isControlPressed && !keys.isMetaPressed)) {
+      showMenuAt(context, event.position, menu, width: 200);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = Palette.of(context);
@@ -230,10 +258,16 @@ class _FolderRowState extends State<_FolderRow> {
       selected: widget.current,
       expanded: widget.expanded,
       radius: 6,
-      child: GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: widget.onTap,
-      child: AnimatedContainer(
+      child: Listener(
+        onPointerDown: _pointerDown,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {
+            final keys = HardwareKeyboard.instance;
+            if (widget.menu != null && keys.isControlPressed && !keys.isMetaPressed) return;
+            widget.onTap();
+          },
+          child: AnimatedContainer(
         duration: const Duration(milliseconds: 120),
         height: 34,
         padding: EdgeInsets.only(left: left, right: 10),
@@ -259,7 +293,8 @@ class _FolderRowState extends State<_FolderRow> {
             child: widget.trailing,
           ),
         ]),
-      ),
+          ),
+        ),
       ),
     );
     return MouseRegion(

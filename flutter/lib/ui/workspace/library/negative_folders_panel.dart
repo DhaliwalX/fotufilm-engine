@@ -112,6 +112,15 @@ class _NegativeFoldersPanelState extends State<NegativeFoldersPanel> {
         onConfirm: () => library.removeFolder(folder.id),
       );
 
+  void _confirmResetEdits(LibraryFolder folder, String path) {
+    final name = path.isEmpty ? folder.name : path.split('/').last;
+    showResetDirectoryEditsDialog(
+      context,
+      name: name,
+      onConfirm: () => library.resetDirectoryEdits(folder.id, path: path),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final editor = widget.editor;
@@ -138,6 +147,7 @@ class _NegativeFoldersPanelState extends State<NegativeFoldersPanel> {
       onRescan: library.scan,
       onRemove: _confirmRemove,
       onMarkNegative: (f, negative) => library.markNegative(f.id, negative),
+      onResetEdits: _confirmResetEdits,
       headerTrailing: FilmSidebarToggle(editor: editor),
     );
   }

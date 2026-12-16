@@ -99,6 +99,24 @@ class AppSettings extends ChangeNotifier {
   bool isStored(String key) =>
       _prefs?.containsKey('$prefix$key') ?? (_memory.containsKey(key) && _memory[key] != null);
 
+  /// Stored keys starting with `keyPrefix` (without [prefix]).
+  Iterable<String> keysWithPrefix(String keyPrefix) {
+    final full = '$prefix$keyPrefix';
+    final out = <String>{
+      for (final MapEntry(:key, :value) in _memory.entries)
+        if (key.startsWith(keyPrefix) && value != null) key,
+    };
+    final prefs = _prefs;
+    if (prefs != null) {
+      for (final key in prefs.keys) {
+        if (!key.startsWith(full)) continue;
+        final stripped = key.substring(prefix.length);
+        if (!_memory.containsKey(stripped) || _memory[stripped] != null) out.add(stripped);
+      }
+    }
+    return out;
+  }
+
   void set(String key, Object? value) {
     _memory[key] = value;
     final prefs = _prefs;

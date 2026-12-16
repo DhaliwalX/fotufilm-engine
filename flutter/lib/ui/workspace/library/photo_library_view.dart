@@ -180,6 +180,15 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
         onConfirm: () => library.removeFolder(folder.id),
       );
 
+  void _confirmResetEdits(LibraryFolder folder, String path) {
+    final name = path.isEmpty ? folder.name : path.split('/').last;
+    showResetDirectoryEditsDialog(
+      context,
+      name: name,
+      onConfirm: () => library.resetDirectoryEdits(folder.id, path: path),
+    );
+  }
+
   void _menu(List<LibraryPhoto> photos, String key, Offset position) {
     setState(() => _focusKey = key);
     final targets = menuTargets(photos, _selection.selected, key);
@@ -331,6 +340,7 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
             onRescan: library.scan,
             onRemove: _confirmRemove,
             onMarkNegative: (f, negative) => library.markNegative(f.id, negative),
+            onResetEdits: _confirmResetEdits,
           ),
         ),
         Expanded(
