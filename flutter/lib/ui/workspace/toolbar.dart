@@ -2,6 +2,8 @@
 // on the left, zoom and the canvas tools in the middle, the histogram, history, export, More and
 // the inspector on the right; over the library, Scan stands there instead. On macOS it is the
 // titlebar: its empty space drags the window.
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -195,73 +197,232 @@ class _ViewGroup extends StatelessWidget {
     final photo = doc != null;
     // Where the view stands between fit and the largest zoom.
     final fit = !editor.zoomed;
-    final max = editor.zoomed && editor.scale >= ViewState.maxZoom * .999;
+    final max = editor.zoomed && editor.displayZoom >= ViewState.maxZoom * .999;
     final cropMode = editor.framing;
     // Each tool opens in the inspector.
     void open(Panel panel) => editor.layout.choosePanel(panel);
-    return Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-      QuietButton(
-          icon: 'minus',
-          tooltip: 'Zoom out',
-          onPressed: !photo || fit || cropMode ? null : editor.zoomOut),
-      SizedBox(
-        width: 40,
-        child: Text(fit ? 'Fit' : '${(editor.scale * 100).round()}%',
-            textAlign: TextAlign.center,
-            style: editorText(context,
-                color: doc == null ? palette.text.withValues(alpha: .4) : palette.text)),
-      ),
-      QuietButton(
-          icon: 'plus',
-          tooltip: 'Zoom in',
-          onPressed: !photo || max || cropMode ? null : editor.zoomIn),
-      const SizedBox(width: Metrics.toolbarGap),
-      QuietButton(
-          icon: 'fit',
-          tooltip: 'Zoom to fit (0)',
-          onPressed: !photo || fit ? null : () => editor.setZoom(null)),
-      const SizedBox(width: Metrics.toolbarGap),
-      QuietButton(
-        icon: 'selective',
-        tooltip: 'Selective',
-        selected: editor.panel == Panel.selective && editor.inspectorOpen,
-        onPressed: !photo || editor.exporting || doc.isMovie ? null : () => open(Panel.selective),
-      ),
-      const SizedBox(width: Metrics.toolbarGap),
-      QuietButton(
-        icon: 'crop',
-        tooltip: 'Crop',
-        selected: editor.panel == Panel.crop && editor.inspectorOpen,
-        onPressed: !photo || editor.exporting ? null : () => open(Panel.crop),
-      ),
-      if (kDebugMode &&
+    final showCompare = kDebugMode && editor.canCompareEngines;
+    return LayoutBuilder(builder: (context, constraints) {
+      final avail = constraints.maxWidth;
+      final extraCompare = showCompare ? 102.0 : 0.0;
+      final showFrameDebug = kDebugMode &&
           editor.negatives.negative != null &&
           !editor.scan.editing &&
-          (editor.layout.window ?? 1200) >= 1100) ...[
+          avail >= 395 + extraCompare;
+      final extraDebug = showFrameDebug ? 96.0 : 0.0;
+      final showReadout = !editor.scan.editing &&
+          !_crowded(editor.layout.window) &&
+          avail >= 395 + extraCompare + extraDebug;
+      return Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+        QuietButton(
+            icon: 'minus',
+            tooltip: 'Zoom out',
+            onPressed: !photo || fit || cropMode ? null : editor.zoomOut),
+        SizedBox(
+          width: 40,
+          child: Text(fit ? 'Fit' : '${(editor.displayZoom * 100).round()}%',
+              textAlign: TextAlign.center,
+              style: editorText(context,
+                  color: doc == null ? palette.text.withValues(alpha: .4) : palette.text)),
+        ),
+        QuietButton(
+            icon: 'plus',
+            tooltip: 'Zoom in',
+            onPressed: !photo || max || cropMode ? null : editor.zoomIn),
         const SizedBox(width: Metrics.toolbarGap),
         QuietButton(
-          label: 'Frame Debug',
-          tooltip: 'Debug-only: inspect detected negative frame boundaries and film base',
-          selected: editor.panel == Panel.frameDebug && editor.inspectorOpen,
-          onPressed: !photo || editor.exporting ? null : () => open(Panel.frameDebug),
+            icon: 'fit',
+            tooltip: 'Zoom to fit (0)',
+            onPressed: !photo || fit ? null : () => editor.setZoom(null)),
+        Container(
+          width: 1,
+          height: 16,
+          margin: const EdgeInsets.symmetric(horizontal: 4),
+          color: palette.border,
         ),
-      ],
-      if (editor.canCompareEngines) ...[
+        _SpringOrientationButton(
+          key: const ValueKey('toolbar-rotate-left'),
+          icon: 'rotateLeft',
+          tooltip: 'Rotate Left',
+          kick: _OrientationKick.rotateLeft,
+          onPressed: !photo || editor.exporting ? null : editor.crop.rotateLeft,
+        ),
+        const SizedBox(width: Metrics.toolbarGap),
+        _SpringOrientationButton(
+          key: const ValueKey('toolbar-rotate-right'),
+          icon: 'rotateRight',
+          tooltip: 'Rotate Right',
+          kick: _OrientationKick.rotateRight,
+          onPressed: !photo || editor.exporting ? null : editor.crop.rotateRight,
+        ),
+        const SizedBox(width: Metrics.toolbarGap),
+        _SpringOrientationButton(
+          key: const ValueKey('toolbar-flip-horizontal'),
+          icon: 'flipHorizontal',
+          tooltip: 'Flip Horizontal',
+          kick: _OrientationKick.flipHorizontal,
+          onPressed: !photo || editor.exporting ? null : editor.crop.flipHorizontal,
+        ),
+        const SizedBox(width: Metrics.toolbarGap),
+        _SpringOrientationButton(
+          key: const ValueKey('toolbar-flip-vertical'),
+          icon: 'flipVertical',
+          tooltip: 'Flip Vertical',
+          kick: _OrientationKick.flipVertical,
+          onPressed: !photo || editor.exporting ? null : editor.crop.flipVertical,
+        ),
+        Container(
+          width: 1,
+          height: 16,
+          margin: const EdgeInsets.symmetric(horizontal: 4),
+          color: palette.border,
+        ),
+        QuietButton(
+          icon: 'selective',
+          tooltip: 'Selective',
+          selected: editor.panel == Panel.selective && editor.inspectorOpen,
+          onPressed: !photo || editor.exporting || doc.isMovie ? null : () => open(Panel.selective),
+        ),
         const SizedBox(width: Metrics.toolbarGap),
         QuietButton(
-          label: 'Halide | Vogel',
-          tooltip: 'Temporary side-by-side Halide vs Vogel swipe compare',
-          selected: editor.engineCompare,
-          onPressed: !photo || editor.exporting ? null : editor.toggleEngineCompare,
+          icon: 'crop',
+          tooltip: 'Crop',
+          selected: editor.panel == Panel.crop && editor.inspectorOpen,
+          onPressed: !photo || editor.exporting ? null : () => open(Panel.crop),
         ),
-      ],
-      // A middling window gives the readout's room to the tools.
-      if (!_crowded(editor.layout.window)) PixelReadout(doc: doc),
-    ]);
+        if (showFrameDebug) ...[
+          const SizedBox(width: Metrics.toolbarGap),
+          QuietButton(
+            label: 'Frame Debug',
+            tooltip: 'Debug-only: inspect detected negative frame boundaries and film base',
+            selected: editor.panel == Panel.frameDebug && editor.inspectorOpen,
+            onPressed: !photo || editor.exporting ? null : () => open(Panel.frameDebug),
+          ),
+        ],
+        if (showCompare) ...[
+          const SizedBox(width: Metrics.toolbarGap),
+          QuietButton(
+            label: 'Halide | Vogel',
+            tooltip: 'Temporary side-by-side Halide vs Vogel swipe compare',
+            selected: editor.engineCompare,
+            onPressed: !photo || editor.exporting ? null : editor.toggleEngineCompare,
+          ),
+        ],
+        // A middling window gives the readout's room to the tools.
+        if (showReadout) PixelReadout(doc: doc),
+      ]);
+    });
   }
 }
 
-bool _crowded(double? window) => window != null && window > 833 && window < 1010;
+bool _crowded(double? window) => window != null && window > 833 && window < 1140;
+
+enum _OrientationKick { rotateLeft, rotateRight, flipHorizontal, flipVertical }
+
+/// Lightweight quiet toolbar button with a tactile 120 fps spring micro-animation on the glyph
+/// whenever the user rotates or flips the photo.
+class _SpringOrientationButton extends StatefulWidget {
+  const _SpringOrientationButton({
+    super.key,
+    required this.icon,
+    required this.tooltip,
+    required this.kick,
+    required this.onPressed,
+  });
+
+  final String icon;
+  final String tooltip;
+  final _OrientationKick kick;
+  final VoidCallback? onPressed;
+
+  @override
+  State<_SpringOrientationButton> createState() => _SpringOrientationButtonState();
+}
+
+class _SpringOrientationButtonState extends State<_SpringOrientationButton>
+    with SingleTickerProviderStateMixin, PointerTint {
+  static final _kickSpring = Spring(period: const Duration(milliseconds: 340), bounce: 0.30);
+  late final AnimationController _motion = AnimationController.unbounded(vsync: this, value: 0);
+
+  @override
+  void dispose() {
+    _motion.dispose();
+    super.dispose();
+  }
+
+  void _trigger() {
+    final cb = widget.onPressed;
+    if (cb == null) return;
+    cb();
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) return;
+    switch (widget.kick) {
+      case _OrientationKick.rotateLeft:
+        _motion.animateWith(_kickSpring.from(-0.62, 0, velocity: -1.8, within: 0.002));
+      case _OrientationKick.rotateRight:
+        _motion.animateWith(_kickSpring.from(0.62, 0, velocity: 1.8, within: 0.002));
+      case _OrientationKick.flipHorizontal:
+      case _OrientationKick.flipVertical:
+        _motion.animateWith(_kickSpring.from(-math.pi, 0, velocity: 2.0, within: 0.002));
+    }
+  }
+
+  Matrix4 _glyphTransform(double value) {
+    switch (widget.kick) {
+      case _OrientationKick.rotateLeft:
+      case _OrientationKick.rotateRight:
+        final pop = 1.0 - 0.10 * (value.abs() / 0.62).clamp(0.0, 1.0);
+        return Matrix4.diagonal3Values(pop, pop, 1.0)..rotateZ(value);
+      case _OrientationKick.flipHorizontal:
+        final c = math.cos(value);
+        final sx = c.abs() < 0.08 ? (c < 0 ? -0.08 : 0.08) : c;
+        final sy = 1.0 - 0.08 * math.sin(value).abs();
+        return Matrix4.diagonal3Values(sx, sy, 1.0);
+      case _OrientationKick.flipVertical:
+        final c = math.cos(value);
+        final sy = c.abs() < 0.08 ? (c < 0 ? -0.08 : 0.08) : c;
+        final sx = 1.0 - 0.08 * math.sin(value).abs();
+        return Matrix4.diagonal3Values(sx, sy, 1.0);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = Palette.of(context);
+    final enabled = widget.onPressed != null;
+    final fg = !enabled ? palette.text.withValues(alpha: .3) : palette.text;
+    final bg = pressed && enabled
+        ? palette.pressed
+        : hovered && enabled
+            ? palette.hover
+            : null;
+    return HoverTip(
+      message: widget.tooltip,
+      child: tinted(
+        onTap: enabled ? _trigger : null,
+        label: widget.tooltip,
+        child: Container(
+          height: Metrics.control,
+          width: Metrics.control,
+          decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(Metrics.radius)),
+          child: Center(
+            child: AnimatedBuilder(
+              animation: _motion,
+              child: AppIcon(widget.icon, size: Metrics.icon, color: fg),
+              builder: (context, child) {
+                if (!_motion.isAnimating && _motion.value == 0) return child!;
+                return Transform(
+                  alignment: Alignment.center,
+                  transform: _glyphTransform(_motion.value),
+                  child: child,
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 /// The histogram, history, reset, export, More and the inspector.
 class _EditGroup extends StatelessWidget {
@@ -395,7 +556,8 @@ class _EngineActivityIndicator extends StatelessWidget {
             editor.status != null ||
             editor.exporting ||
             editor.auto.busy ||
-            editor.printTiming.busy;
+            editor.printTiming.busy ||
+            editor.crop.autoCropping;
         if (!active) {
           return reserveSpace ? SizedBox(width: size, height: size) : const SizedBox.shrink();
         }

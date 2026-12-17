@@ -8,11 +8,15 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../model/crop_geometry.dart' show developedSize;
 import '../../model/editor.dart';
+import '../kit/spring.dart';
 import '../theme/theme.dart';
+import 'crop_overlay.dart';
 import 'engine_compare_overlay.dart';
 import 'histogram_panel.dart';
 import 'library/library_handoff.dart';
+import 'orientation_motion.dart';
 import 'overlays.dart';
 import 'photo_strip.dart';
 import 'picture.dart';
@@ -119,11 +123,13 @@ class PhotoCanvas extends StatefulWidget {
   State<PhotoCanvas> createState() => _PhotoCanvasState();
 }
 
-class _PhotoCanvasState extends State<PhotoCanvas> with SingleTickerProviderStateMixin {
+class _PhotoCanvasState extends State<PhotoCanvas> with TickerProviderStateMixin {
   static const _compareIn = Duration(milliseconds: 180);
   static const _compareOut = Duration(milliseconds: 150);
   static const _mouseHoldDelay = Duration(milliseconds: 100);
   static const _dragHoldDelay = Duration(milliseconds: 180);
+  static final _turnSpring = Spring(period: const Duration(milliseconds: 260), bounce: 0.14);
+  static final _scaleSpring = Spring(period: const Duration(milliseconds: 260), bounce: 0.08);
 
   double? _pinchStart;
 
@@ -142,6 +148,26 @@ class _PhotoCanvasState extends State<PhotoCanvas> with SingleTickerProviderStat
   late final Animation<double> _compareInverse = ReverseAnimation(_compareMix);
   bool _lastComparing = false;
 
+  // ── 120 fps spring orientation motion (Rotate Left/Right, Flip H/V) ───────────────────────
+  late final AnimationController _rotAngle = AnimationController.unbounded(vsync: this, value: 0);
+  late final AnimationController _flipX = AnimationController.unbounded(vsync: this, value: 0);
+  late final AnimationController _flipY = AnimationController.unbounded(vsync: this, value: 0);
+  late final AnimationController _orientScale =
+      AnimationController.unbounded(vsync: this, value: 1);
+  late final Listenable _orientMotion =
+      Listenable.merge([_rotAngle, _flipX, _flipY, _orientScale]);
+
+  int _shownRot = 0;
+  bool _shownFlip = false;
+  int _editRot = 0;
+  bool _editFlip = false;
+  int _lastMoveSeq = 0;
+  double _targetAngle = 0;
+  double _targetFlipX = 0;
+  double _targetFlipY = 0;
+  double _targetScale = 1;
+  double _lastShownViewScale = 1;
+
   // ── Press to compare ──────────────────────────────────────────────────────────────────────
 
   /// Where each pointer on the photograph went down.
@@ -152,8 +178,13 @@ class _PhotoCanvasState extends State<PhotoCanvas> with SingleTickerProviderStat
   void initState() {
     super.initState();
     _lastComparing = editor.comparing;
+    _rotAngle.addStatusListener(_onOrientStatus);
+    _flipX.addStatusListener(_onOrientStatus);
+    _flipY.addStatusListener(_onOrientStatus);
+    _orientScale.addStatusListener(_onOrientStatus);
     widget.editor.addListener(_editorChanged);
     widget.editor.presenter?.setComparing(_lastComparing, duration: Duration.zero);
+    _syncOrientation(reset: true);
   }
 
   @override
@@ -167,8 +198,10 @@ class _PhotoCanvasState extends State<PhotoCanvas> with SingleTickerProviderStat
       _hold?.cancel();
       _pressed.clear();
       _syncCompare(immediate: true);
+      _syncOrientation(reset: true);
     } else {
       _syncCompare();
+      _syncOrientation();
     }
   }
 
@@ -179,12 +212,201 @@ class _PhotoCanvasState extends State<PhotoCanvas> with SingleTickerProviderStat
     if (_lastComparing) {
       widget.editor.presenter?.setComparing(false, duration: Duration.zero);
     }
+    _rotAngle.dispose();
+    _flipX.dispose();
+    _flipY.dispose();
+    _orientScale.dispose();
     _compareMix.dispose();
     _compare.dispose();
     super.dispose();
   }
 
-  void _editorChanged() => _syncCompare();
+  void _editorChanged() {
+    _syncCompare();
+    _syncOrientation();
+  }
+
+  Size _shownPhotoSize(PhotoDocument doc) =>
+      doc.shownSize != null ? editor.photoSize : Size(doc.width.toDouble(), doc.height.toDouble());
+
+  Size _targetPhotoSize(PhotoDocument doc) =>
+      editor.printFrame.framed(developedSize(doc, editor.renderOptions(doc)));
+
+  bool get _orientAnimating =>
+      _rotAngle.isAnimating ||
+      _flipX.isAnimating ||
+      _flipY.isAnimating ||
+      _orientScale.isAnimating;
+
+  bool get _orientationMatched =>
+      widget.doc.shownRotation == _editRot && widget.doc.shownFlip == _editFlip;
+
+  bool get _orientActive =>
+      _orientAnimating ||
+      !_orientationMatched ||
+      !OrientationPose(angle: _rotAngle.value, flipX: _flipX.value, flipY: _flipY.value)
+          .isIdentity ||
+      (_orientScale.value - 1.0).abs() > 1e-4;
+
+  void _onOrientStatus(AnimationStatus status) {
+    if (status != AnimationStatus.completed && status != AnimationStatus.dismissed) return;
+    if (_orientAnimating || !_orientationMatched) return;
+    // Normalize completed 2π multiples (e.g. double flip or 360° turn) back to 0 cleanly.
+    const twoPi = 2 * math.pi;
+    double wrap(double v) => v - (v / twoPi).round() * twoPi;
+    if (_rotAngle.value.abs() > 1e-3 && wrap(_rotAngle.value).abs() < 1e-3) {
+      _rotAngle.value = _targetAngle = 0;
+    }
+    if (_flipX.value.abs() > 1e-3 && wrap(_flipX.value).abs() < 1e-3) {
+      _flipX.value = _targetFlipX = 0;
+    }
+    if (_flipY.value.abs() > 1e-3 && wrap(_flipY.value).abs() < 1e-3) {
+      _flipY.value = _targetFlipY = 0;
+    }
+    if ((_orientScale.value - 1.0).abs() < 1e-3) {
+      _orientScale.value = _targetScale = 1.0;
+    }
+    if (mounted) setState(() {});
+  }
+
+  void _springAxis(AnimationController c, double target, {required Spring spring, required bool still}) {
+    if (still || ((c.value - target).abs() < 1e-4 && c.velocity.abs() < 1e-3)) {
+      c.value = target;
+    } else {
+      c.springTo(target, spring: spring, within: 0.0005);
+    }
+  }
+
+  void _springAxisFrom(
+    AnimationController c,
+    double start,
+    double target, {
+    required double velocity,
+    required Spring spring,
+    required bool still,
+  }) {
+    if (still || ((start - target).abs() < 1e-4 && velocity.abs() < 1e-3)) {
+      c.value = target;
+    } else {
+      c.animateWith(spring.from(start, target, velocity: velocity, within: 0.0005));
+    }
+  }
+
+  void _syncOrientation({bool reset = false}) {
+    final doc = widget.doc;
+    final curShownRot = doc.shownRotation;
+    final curShownFlip = doc.shownFlip;
+    final curEditRot = (((doc.edit['rotation'] as num?) ?? 0).toInt() % 4 + 4) % 4;
+    final curEditFlip = doc.edit['flip'] == true;
+    final shownSize = _shownPhotoSize(doc);
+    final targetSize = _targetPhotoSize(doc);
+    final shownViewScale = editor.view.scale(shownSize);
+    final targetViewScale = editor.view.scale(targetSize);
+    final wantedScale =
+        (shownViewScale > 0 && targetViewScale > 0) ? (targetViewScale / shownViewScale) : 1.0;
+
+    if (reset) {
+      final pose = OrientationMotion.relativePose(
+        fromRot: curShownRot,
+        fromFlip: curShownFlip,
+        toRot: curEditRot,
+        toFlip: curEditFlip,
+      );
+      _rotAngle.value = _targetAngle = pose.angle;
+      _flipX.value = _targetFlipX = pose.flipX;
+      _flipY.value = _targetFlipY = pose.flipY;
+      _orientScale.value = _targetScale = wantedScale;
+      _shownRot = curShownRot;
+      _shownFlip = curShownFlip;
+      _editRot = curEditRot;
+      _editFlip = curEditFlip;
+      _lastMoveSeq = editor.crop.moveSequence;
+      _lastShownViewScale = shownViewScale;
+      return;
+    }
+
+    if (!mounted) return;
+    final still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    var changed = false;
+
+    // 1. Atomic rebase when a newly oriented engine buffer replaces the previous buffer on screen.
+    if (curShownRot != _shownRot || curShownFlip != _shownFlip) {
+      final rebased = OrientationMotion.rebase(
+        oldShownRot: _shownRot,
+        oldShownFlip: _shownFlip,
+        newShownRot: curShownRot,
+        newShownFlip: curShownFlip,
+        curAngle: _rotAngle.value,
+        velAngle: _rotAngle.velocity,
+        targetAngle: _targetAngle,
+        curFlipX: _flipX.value,
+        velFlipX: _flipX.velocity,
+        targetFlipX: _targetFlipX,
+        curFlipY: _flipY.value,
+        velFlipY: _flipY.velocity,
+        targetFlipY: _targetFlipY,
+      );
+      _targetAngle = rebased.targetAngle;
+      _targetFlipX = rebased.targetFlipX;
+      _targetFlipY = rebased.targetFlipY;
+      _springAxisFrom(_rotAngle, rebased.curAngle, _targetAngle,
+          velocity: rebased.velAngle, spring: _turnSpring, still: still);
+      _springAxisFrom(_flipX, rebased.curFlipX, _targetFlipX,
+          velocity: rebased.velFlipX, spring: _turnSpring, still: still);
+      _springAxisFrom(_flipY, rebased.curFlipY, _targetFlipY,
+          velocity: rebased.velFlipY, spring: _turnSpring, still: still);
+
+      final ratio =
+          (_lastShownViewScale > 0 && shownViewScale > 0) ? (_lastShownViewScale / shownViewScale) : 1.0;
+      _targetScale = wantedScale;
+      _springAxisFrom(_orientScale, _orientScale.value * ratio, _targetScale,
+          velocity: _orientScale.velocity * ratio, spring: _scaleSpring, still: still);
+
+      _shownRot = curShownRot;
+      _shownFlip = curShownFlip;
+      _lastShownViewScale = shownViewScale;
+      changed = true;
+    }
+
+    // 2. Orientation edit change: direct Rotate/Flip button tap or indirect Undo/Redo/Reset.
+    final directMove = editor.crop.moveSequence != _lastMoveSeq &&
+        editor.crop.lastMoveHandle == doc.handle &&
+        editor.crop.lastMove != null;
+    if (directMove || curEditRot != _editRot || curEditFlip != _editFlip) {
+      final currentPose = OrientationPose(
+        angle: _targetAngle,
+        flipX: _targetFlipX,
+        flipY: _targetFlipY,
+      );
+      final nextPose = directMove
+          ? OrientationMotion.applyMove(currentPose, editor.crop.lastMove!)
+          : OrientationMotion.applyIndirectJump(
+              currentPose,
+              oldEditRot: _editRot,
+              oldEditFlip: _editFlip,
+              newEditRot: curEditRot,
+              newEditFlip: curEditFlip,
+            );
+      _targetAngle = nextPose.angle;
+      _targetFlipX = nextPose.flipX;
+      _targetFlipY = nextPose.flipY;
+      _targetScale = wantedScale;
+      _springAxis(_rotAngle, _targetAngle, spring: _turnSpring, still: still);
+      _springAxis(_flipX, _targetFlipX, spring: _turnSpring, still: still);
+      _springAxis(_flipY, _targetFlipY, spring: _turnSpring, still: still);
+      _springAxis(_orientScale, _targetScale, spring: _scaleSpring, still: still);
+      _editRot = curEditRot;
+      _editFlip = curEditFlip;
+      _lastMoveSeq = editor.crop.moveSequence;
+      changed = true;
+    } else if ((wantedScale - _targetScale).abs() > 1e-3 && _orientActive) {
+      _targetScale = wantedScale;
+      _springAxis(_orientScale, _targetScale, spring: _scaleSpring, still: still);
+    }
+
+    _lastShownViewScale = shownViewScale;
+    if (changed && mounted) setState(() {});
+  }
 
   void _syncCompare({bool immediate = false}) {
     if (!mounted) return;
@@ -262,7 +484,7 @@ class _PhotoCanvasState extends State<PhotoCanvas> with SingleTickerProviderStat
     if (event is! PointerScrollEvent) return;
     final keys = HardwareKeyboard.instance;
     if (keys.isMetaPressed || keys.isControlPressed || keys.isAltPressed) {
-      editor.zoomAround(editor.scale * math.exp(-event.scrollDelta.dy / 300), event.localPosition);
+      editor.zoomAround(editor.displayZoom * math.exp(-event.scrollDelta.dy / 300), event.localPosition);
     } else {
       editor.panBy(-event.scrollDelta);
     }
@@ -277,7 +499,7 @@ class _PhotoCanvasState extends State<PhotoCanvas> with SingleTickerProviderStat
   bool _framing = false;
 
   void _fingersBegin(ScaleStartDetails details) {
-    _fingersStart = editor.scale;
+    _fingersStart = editor.displayZoom;
     _framing = details.pointerCount == 1 && !editor.zoomed && !_tooled && editor.printFrame.framable;
     if (_framing) editor.printFrame.beginFraming();
   }
@@ -327,16 +549,65 @@ class _PhotoCanvasState extends State<PhotoCanvas> with SingleTickerProviderStat
   @override
   Widget build(BuildContext context) {
     final doc = widget.doc;
-    final photo = editor.photoSize;
+    final photo = _shownPhotoSize(doc);
     final rect = editor.view.photoRect(photo);
-    final detail = _detail(photo);
+    final orientActive = _orientActive;
+    final matched = _orientationMatched;
+    final detail = orientActive ? null : _detail(photo);
+
+    final pendingSync = doc.pendingPreviewSyncFrame;
+    if (pendingSync != null) {
+      doc.pendingPreviewSyncFrame = null;
+      final m = orientActive
+          ? OrientationMotion.matrix(
+              angle: _rotAngle.value,
+              flipX: _flipX.value,
+              flipY: _flipY.value,
+              scale: _orientScale.value,
+            )
+          : Matrix4.identity();
+      editor.presenter?.commitStaged(
+        layer: 'preview',
+        frame: pendingSync,
+        width: rect.width,
+        height: rect.height,
+        m11: m.storage[0],
+        m12: m.storage[1],
+        m21: m.storage[4],
+        m22: m.storage[5],
+      );
+    }
+
+    // Always keep the same AnimatedBuilder -> Transform ancestor above `_preview(doc)` so
+    // macOS `AppKitView` (`PresentedLayer`) never detaches or blinks when animations start/stop.
+    // At rest `_orientMotion` never ticks and `Matrix4.identity()` skips pushing a transform layer.
+    Widget oriented(Widget child) => AnimatedBuilder(
+          animation: _orientMotion,
+          child: child,
+          builder: (context, child) {
+            final active = _orientActive;
+            return Transform(
+              alignment: Alignment.center,
+              transform: active
+                  ? OrientationMotion.matrix(
+                      angle: _rotAngle.value,
+                      flipX: _flipX.value,
+                      flipY: _flipY.value,
+                      scale: _orientScale.value,
+                    )
+                  : Matrix4.identity(),
+              child: child,
+            );
+          },
+        );
+
     return Listener(
       onPointerDown: _pressDown,
       onPointerMove: _pressMove,
       onPointerUp: _pressUp,
       onPointerCancel: _pressUp,
       onPointerSignal: _scroll,
-      onPointerPanZoomStart: (_) => _pinchStart = editor.scale,
+      onPointerPanZoomStart: (_) => _pinchStart = editor.displayZoom,
       onPointerPanZoomUpdate: _pinch,
       onPointerPanZoomEnd: (_) => _pinchStart = null,
       child: GestureDetector(
@@ -375,10 +646,10 @@ class _PhotoCanvasState extends State<PhotoCanvas> with SingleTickerProviderStat
                   case final original?)
                 Positioned.fromRect(
                   rect: rect,
-                  child: FadeTransition(
+                  child: oriented(FadeTransition(
                     opacity: _compareMix,
                     child: EnginePicture(original),
-                  ),
+                  )),
                 ),
               Positioned.fill(
                 child: IgnorePointer(
@@ -397,30 +668,46 @@ class _PhotoCanvasState extends State<PhotoCanvas> with SingleTickerProviderStat
             ] else ...[
               Positioned.fromRect(
                 rect: rect,
-                child: DecoratedBox(
+                child: oriented(DecoratedBox(
                   decoration: const BoxDecoration(boxShadow: [
                     BoxShadow(color: Color(0x18000000), blurRadius: 12, offset: Offset(0, 2)),
                   ]),
                   child: _preview(doc),
-                ),
+                )),
               ),
               if (detail != null)
                 Positioned.fromRect(
-                  rect: detail.region!.shift(rect.topLeft),
+                  rect: detail.placedRegion!.shift(rect.topLeft),
                   child: const PresentedLayer('detail'),
                 )
-              else if (_detailImage(photo) case final detailImg?)
-                Positioned.fromRect(
-                  rect: doc.detailImageRegion!.shift(rect.topLeft),
-                  child: IgnorePointer(
-                    child: FadeTransition(
-                      opacity: _compareInverse,
-                      child: EnginePicture(detailImg),
+              else if (!orientActive)
+                if (_detailImage(photo) case final detailImg?)
+                  Positioned.fromRect(
+                    rect: (doc.detailImageDisplayRegion ?? doc.detailImageRegion!).shift(rect.topLeft),
+                    child: IgnorePointer(
+                      child: FadeTransition(
+                        opacity: _compareInverse,
+                        child: EnginePicture(detailImg),
+                      ),
                     ),
                   ),
-                ),
             ],
-            ...viewerToolOverlays(editor, rect),
+            if (matched)
+              if (!orientActive)
+                ...viewerToolOverlays(editor, rect)
+              else if (editor.crop.showing || editor.negatives.selectingArea)
+                if (doc.shownUncropped)
+                  Positioned.fromRect(
+                    rect: rect.inflate(CropOverlay.margin),
+                    child: IgnorePointer(
+                      child: oriented(CropOverlay(
+                        key: CropOverlay.surface,
+                        editor: editor,
+                        photo: rect.size,
+                        area: editor.negatives.selectingArea,
+                      )),
+                    ),
+                  ),
           ]),
         ),
         ),

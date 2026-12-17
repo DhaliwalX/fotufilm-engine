@@ -28,6 +28,39 @@ final class EnginePresenter: NSObject {
   private var views: [String: NSHashTable<PhotoLayerView>] = [:]
   let drawer = PhotoLayerDrawer()
 
+  /// A newly oriented or resized frame held back from `CAMetalLayer` until Flutter's own
+  /// `FlutterMutatorView` commits the matching `(frame.size, sublayerTransform)` inside the exact
+  /// same CoreAnimation `CATransaction`, eliminating any 1-frame double-rotation/flip flash.
+  private struct StagedCommit {
+    let frameId: UInt64
+    let frame: Frame
+    let original: Frame?
+    var expectedWidth: Double?
+    var expectedHeight: Double?
+    var expectedM11: Double?
+    var expectedM12: Double?
+    var expectedM21: Double?
+    var expectedM22: Double?
+    var fallback: DispatchWorkItem?
+
+    func matches(view: PhotoLayerView) -> Bool {
+      guard let ew = expectedWidth, let eh = expectedHeight,
+            let e11 = expectedM11, let e12 = expectedM12,
+            let e21 = expectedM21, let e22 = expectedM22 else { return false }
+      let size = view.frame.size
+      if abs(Double(size.width) - ew) > 2.0 || abs(Double(size.height) - eh) > 2.0 {
+        return false
+      }
+      let t = view.hostLinearTransform
+      let diff = max(
+        max(abs(t.m11 - e11), abs(t.m12 - e12)),
+        max(abs(t.m21 - e21), abs(t.m22 - e22))
+      )
+      return diff < 0.25
+    }
+  }
+  private var staged: [String: StagedCommit] = [:]
+
   /// Main-thread compare transition state: linear progress [0, 1] eased to GPU blend factor.
   private var compareTarget: Double = 0
   private var compareProgress: Double = 0
@@ -100,6 +133,9 @@ final class EnginePresenter: NSObject {
   func makeView(layer: String) -> NSView {
     guard let drawer else { return NSView() }
     let view = PhotoLayerView(layer: layer, drawer: drawer)
+    view.onHostTransaction = { [weak self] view in
+      self?.handleHostTransaction(view)
+    }
     lock.lock()
     // A table read through `default:` is not stored by calling a method on it.
     let table = views[layer] ?? .weakObjects()
@@ -192,8 +228,9 @@ final class EnginePresenter: NSObject {
     let stale = frames.filter { $0.value.layer == layer }.keys.sorted().dropLast(2)
     for key in stale { frames[key] = nil }
     let current = shown[layer]
+    let hasStaged = staged[layer] != nil
     lock.unlock()
-    if let current, current.width == frame.width, current.height == frame.height,
+    if !hasStaged, let current, current.width == frame.width, current.height == frame.height,
        current.scope == scope {
       show(frame)
     }
@@ -212,6 +249,9 @@ final class EnginePresenter: NSObject {
     lock.lock()
     let frame = frames[id]
     let original = originalId != 0 ? frames[originalId] : nil
+    if let frame {
+      staged.removeValue(forKey: frame.layer)?.fallback?.cancel()
+    }
     if let original { shown[original.layer] = original }
     if let frame { shown[frame.layer] = frame }
     lock.unlock()
@@ -220,9 +260,109 @@ final class EnginePresenter: NSObject {
     return ["width": frame.width, "height": frame.height]
   }
 
+  /// Stages a presented frame (and its optional matching original) without redrawing yet so the
+  /// swap waits for Flutter's rebased geometry/transform transaction (`commitStaged`).
+  func stage(frame id: UInt64, original originalId: UInt64 = 0) -> [String: Int]? {
+    lock.lock()
+    let frame = frames[id]
+    let original = originalId != 0 ? frames[originalId] : nil
+    if let frame {
+      staged.removeValue(forKey: frame.layer)?.fallback?.cancel()
+      staged[frame.layer] = StagedCommit(frameId: id, frame: frame, original: original)
+    }
+    lock.unlock()
+    guard let frame else { return nil }
+    return ["width": frame.width, "height": frame.height]
+  }
+
+  /// Arms the staged frame for `layer` with the exact Flutter `(width, height, m11..m22)` that
+  /// `PhotoCanvas` just emitted for the rebased frame. The Metal drawable swaps synchronously
+  /// inside Flutter's `CATransaction` the moment `FlutterMutatorView` applies those bounds and
+  /// `sublayerTransform`, with a short fallback timeout if the view is off-screen.
+  func commitStaged(
+    layer: String,
+    frame id: UInt64,
+    width: Double,
+    height: Double,
+    m11: Double,
+    m12: Double,
+    m21: Double,
+    m22: Double
+  ) {
+    guard Thread.isMainThread else {
+      DispatchQueue.main.async {
+        self.commitStaged(layer: layer, frame: id, width: width, height: height,
+                          m11: m11, m12: m12, m21: m21, m22: m22)
+      }
+      return
+    }
+    lock.lock()
+    guard var pending = staged[layer], pending.frameId == id else {
+      lock.unlock()
+      return
+    }
+    pending.fallback?.cancel()
+    pending.expectedWidth = width
+    pending.expectedHeight = height
+    pending.expectedM11 = m11
+    pending.expectedM12 = m12
+    pending.expectedM21 = m21
+    pending.expectedM22 = m22
+    let activeViews = views[layer]?.allObjects ?? []
+    let alreadyMatched = activeViews.contains { pending.matches(view: $0) }
+    if alreadyMatched {
+      staged.removeValue(forKey: layer)
+      if let original = pending.original { shown[original.layer] = original }
+      shown[layer] = pending.frame
+      lock.unlock()
+      drawSlotOnMain(layer)
+      return
+    }
+    let fallback = DispatchWorkItem { [weak self] in
+      self?.flushStagedFallback(layer: layer, frameId: id)
+    }
+    pending.fallback = fallback
+    staged[layer] = pending
+    lock.unlock()
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.14, execute: fallback)
+  }
+
+  private func handleHostTransaction(_ view: PhotoLayerView) {
+    guard Thread.isMainThread else { return }
+    let layer = view.layerName
+    lock.lock()
+    guard let pending = staged[layer], pending.matches(view: view) else {
+      lock.unlock()
+      return
+    }
+    staged.removeValue(forKey: layer)
+    pending.fallback?.cancel()
+    if let original = pending.original { shown[original.layer] = original }
+    shown[layer] = pending.frame
+    lock.unlock()
+    // Runs synchronously inside Flutter's active `CATransaction`, so the Metal drawable
+    // (`presentsWithTransaction = true`), view frame, and `sublayerTransform` hit the display on
+    // the exact same vsync frame.
+    drawSlotOnMain(layer)
+  }
+
+  private func flushStagedFallback(layer: String, frameId: UInt64) {
+    lock.lock()
+    guard let pending = staged[layer], pending.frameId == frameId else {
+      lock.unlock()
+      return
+    }
+    staged.removeValue(forKey: layer)
+    if let original = pending.original { shown[original.layer] = original }
+    shown[layer] = pending.frame
+    lock.unlock()
+    drawSlotOnMain(layer)
+  }
+
   /// Takes a layer off the screen (another photograph is shown).
   func clear(layer: String) {
     lock.lock()
+    staged.removeValue(forKey: layer)?.fallback?.cancel()
     shown[layer] = nil
     lock.unlock()
     draw(layer)
@@ -471,6 +611,22 @@ enum PresenterChannel {
         let frame = (arguments["frame"] as? NSNumber)?.uint64Value ?? 0
         let original = (arguments["original"] as? NSNumber)?.uint64Value ?? 0
         result(presenter.show(frame: frame, original: original))
+      case "stage":
+        let frame = (arguments["frame"] as? NSNumber)?.uint64Value ?? 0
+        let original = (arguments["original"] as? NSNumber)?.uint64Value ?? 0
+        result(presenter.stage(frame: frame, original: original))
+      case "commitStaged":
+        let layer = arguments["layer"] as? String ?? "preview"
+        let frame = (arguments["frame"] as? NSNumber)?.uint64Value ?? 0
+        let width = (arguments["width"] as? NSNumber)?.doubleValue ?? 0
+        let height = (arguments["height"] as? NSNumber)?.doubleValue ?? 0
+        let m11 = (arguments["m11"] as? NSNumber)?.doubleValue ?? 1
+        let m12 = (arguments["m12"] as? NSNumber)?.doubleValue ?? 0
+        let m21 = (arguments["m21"] as? NSNumber)?.doubleValue ?? 0
+        let m22 = (arguments["m22"] as? NSNumber)?.doubleValue ?? 1
+        presenter.commitStaged(layer: layer, frame: frame, width: width, height: height,
+                               m11: m11, m12: m12, m21: m21, m22: m22)
+        result(nil)
       case "compare":
         let comparing = arguments["comparing"] as? Bool ?? false
         let durationMs = (arguments["durationMs"] as? NSNumber)?.doubleValue ?? 0

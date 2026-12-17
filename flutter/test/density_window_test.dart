@@ -99,8 +99,9 @@ void main() {
       'autoDMax': 0.96,
       'targetWhiteDensity': 1.25,
     });
+    // Auto-range Dmin is strictly bounded below by 0 (max(autoDMin, 0)) while manual Dmin can go negative.
     expect(hasDensityWindow(editor.negatives.negative), isFalse);
-    expect(editor.negatives.effectiveDMin, closeTo(-0.22, 1e-6));
+    expect(editor.negatives.effectiveDMin, closeTo(0.0, 1e-6));
     expect(editor.negatives.effectiveDMax, closeTo(0.96, 1e-6));
 
     // Moving Dmin from Auto seeds Dmax from Auto so the image transitions smoothly with zero jump.
@@ -137,7 +138,7 @@ void main() {
     editor.negatives.setDGamma(1.45);
     expect(hasDensityWindow(editor.negatives.negative), isTrue);
     expect(dGammaOf(editor.negatives.negative), closeTo(1.45, 1e-6));
-    expect(dMinOf(editor.negatives.negative), closeTo(-0.22, 1e-6));
+    expect(dMinOf(editor.negatives.negative), closeTo(0.0, 1e-6));
     expect(dMaxOf(editor.negatives.negative), closeTo(0.96, 1e-6));
 
     // Gamma clamps within [0.4, 2.5] and clears when returned to 1.0.
@@ -161,7 +162,7 @@ void main() {
     editor.negatives.setCurvePoints('rgb', sCurve, commit: true);
     expect(hasDensityWindow(editor.negatives.negative), isTrue);
     expect(editor.negatives.curveModified('rgb'), isTrue);
-    expect(dMinOf(editor.negatives.negative), closeTo(-0.22, 1e-6));
+    expect(dMinOf(editor.negatives.negative), closeTo(0.0, 1e-6));
     expect(dMaxOf(editor.negatives.negative), closeTo(0.96, 1e-6));
 
     editor.negatives.setCurvePoints('r', [

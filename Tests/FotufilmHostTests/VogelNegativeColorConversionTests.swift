@@ -1,4 +1,10 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
+#if canImport(ImageIO)
+import ImageIO
+#endif
 import XCTest
 @testable import FotufilmCore
 @testable import FotufilmEditModel
@@ -1027,5 +1033,91 @@ final class VogelNegativeColorConversionTests: XCTestCase {
         print(String(format: "Negative scan sep=0.0 Halide vs Vogel mean dE00 = %.2f", sep0MeanDE))
         XCTAssertLessThan(sep0MeanDE, 1.5, "At sep=0.0 Halide and Vogel must match tightly (got \(sep0MeanDE))")
     }
+
+    #if canImport(CoreGraphics) && canImport(ImageIO)
+    /// Verifies that Auto-Range uses the unified `DensityWindow.autoWindow` (`autoDMin >= 0`) on
+    /// both colour and monochrome negatives, and that switching from Auto-Range to Manual at the
+    /// reported `(autoDMin, autoDMax)` produces an exact zero-jump handoff (0/255 diff).
+    func testAutoRangeDensityWindowZeroJumpHandoffToManual() throws {
+        let engine = try HostEngine()
+        let service = HostService(engine: engine)
+        let w = 160, h = 112
+        let border = SIMD3<Float>(0.55, 0.30, 0.14)
+        var scanRGBA = [Float](repeating: 1, count: w * h * 4)
+        for y in 0..<h {
+            let fy = Float(y) / Float(h - 1)
+            for x in 0..<w {
+                let fx = Float(x) / Float(w - 1)
+                // Dark shadowed left half near clear film base + bright window right side
+                let dG = fx < 0.55 ? (0.01 + 0.06 * fx + 0.04 * fy) : (0.20 + 0.72 * (fx - 0.55) / 0.45)
+                let off = (y * w + x) * 4
+                scanRGBA[off + 0] = border.x * pow(10, -(dG * 0.96))
+                scanRGBA[off + 1] = border.y * pow(10, -dG)
+                scanRGBA[off + 2] = border.z * pow(10, -(dG * 1.05))
+            }
+        }
+        let scanImage = HostImage(rgba: scanRGBA, width: w, height: h, contentHeadroom: 1)
+        let handle = service.register(scanImage)
+        service.negativeScans.add(HostNegativeScan(scan: scanImage) { _ in nil }, handle: handle)
+
+        func renderPNG(stockID: String, extraNeg: [String: Any]) throws -> (json: [String: Any], rgba: [UInt8]) {
+            var neg: [String: Any] = ["reading": WebNativeEdit.Negative.currentReading]
+            for (k, v) in extraNeg { neg[k] = v }
+            let req: [String: Any] = [
+                "handle": handle,
+                "renderEngine": "vogel",
+                "original": false,
+                "edit": [
+                    "stock": stockID,
+                    "params": ["grain": 0.0],
+                    "negative": neg,
+                ],
+                "profileRequest": ["controls": [String: Any]()],
+            ]
+            let paramsData = try JSONSerialization.data(withJSONObject: req)
+            let ans = try service.call("render", params: paramsData, payload: nil)
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: ans.json) as? [String: Any])
+            let range = try XCTUnwrap((json["payloads"] as? [String: [Int]])?["preview"])
+            let png = Data(ans.payload[range[0]..<(range[0] + range[1])])
+            let src = try XCTUnwrap(CGImageSourceCreateWithData(png as CFData, nil))
+            let cg = try XCTUnwrap(CGImageSourceCreateImageAtIndex(src, 0, nil))
+            var rgba = [UInt8](repeating: 0, count: cg.width * cg.height * 4)
+            let cs = cg.colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3)!
+            let ctx = try XCTUnwrap(CGContext(
+                data: &rgba, width: cg.width, height: cg.height,
+                bitsPerComponent: 8, bytesPerRow: cg.width * 4, space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+            return (json, rgba)
+        }
+
+        for stockID in ["portra400", "trix400"] {
+            let autoRes = try renderPNG(stockID: stockID, extraNeg: [:])
+            let measure = try XCTUnwrap(autoRes.json["negativeMeasure"] as? [String: Any])
+            let diag = try XCTUnwrap(measure["diagnostics"] as? [String: Any])
+            let autoDMin = try XCTUnwrap(diag["autoDMin"] as? Double)
+            let autoDMax = try XCTUnwrap(diag["autoDMax"] as? Double)
+            XCTAssertGreaterThanOrEqual(autoDMin, 0.0, "\(stockID) autoDMin must be >= 0 (got \(autoDMin))")
+            XCTAssertGreaterThan(autoDMax, autoDMin + 0.15, "\(stockID) autoDMax must exceed autoDMin")
+
+            let manualRes = try renderPNG(stockID: stockID, extraNeg: [
+                "dMin": autoDMin,
+                "dMax": autoDMax,
+            ])
+            XCTAssertEqual(autoRes.rgba.count, manualRes.rgba.count)
+            var maxDiff = 0
+            for i in stride(from: 0, to: autoRes.rgba.count, by: 4) {
+                for c in 0..<3 {
+                    let d = abs(Int(autoRes.rgba[i + c]) - Int(manualRes.rgba[i + c]))
+                    if d > maxDiff { maxDiff = d }
+                }
+            }
+            XCTAssertEqual(
+                maxDiff, 0,
+                "\(stockID) Auto-Range -> Manual(\(autoDMin), \(autoDMax)) handoff must be exact 0/255 zero-jump (maxDiff=\(maxDiff)/255)"
+            )
+        }
+    }
+    #endif
     #endif
 }

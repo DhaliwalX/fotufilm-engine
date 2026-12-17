@@ -177,8 +177,9 @@ void main() {
       editor.crop.flip();
       expect(editor.edit['flip'], isTrue);
       expect(editor.edit['ratio'], '1:1');
+      // Visually turning a mirrored frame 90° left increments stored rotation in reverse (0 → 3).
       editor.crop.rotateLeft();
-      expect(editor.edit['rotation'], 1);
+      expect(editor.edit['rotation'], 3);
       expect(editor.edit['crop'], fullCrop());
       expect(editor.edit['ratio'], 'free');
     });

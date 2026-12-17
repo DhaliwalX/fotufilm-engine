@@ -509,6 +509,96 @@ extension ApproximateNegativeScan {
             return DensityWindow(dMin: clampedMin, dMax: clampedMax)
         }
 
+        /// Solves the automatic linked-luminance `[dMin, dMax]` density window directly from a
+        /// frame's interior `DensityGrid` after unmixing and colour balancing (`balancedCell`),
+        /// strictly bounding `dMin >= 0` (`max(autoDMin, 0)`) so clear film base stays anchored
+        /// at print black, protecting backlit foregrounds via the subject key, and guarding
+        /// minimum and maximum tonal span for blank and high-key frames.
+        public static func autoWindow(
+            grid: DensityGrid?,
+            stock: FilmStock,
+            balancedCell: (Int, SIMD3<Float>) -> SIMD3<Float>
+        ) -> DensityWindow? {
+            guard let grid else { return nil }
+            var samples: [(d: Float, w: Float)] = []
+            samples.reserveCapacity(grid.cells.count)
+            for (idx, cell) in grid.cells.enumerated()
+            where cell.w >= 0.25 && cell.x.isFinite && cell.y.isFinite && cell.z.isFinite {
+                let u = balancedCell(idx, SIMD3(cell.x, cell.y, cell.z))
+                let dLum = ApproximateNegativeScan.luminanceNetDensity(u, stock: stock)
+                guard dLum.isFinite else { continue }
+                samples.append((max(0, dLum), cell.w))
+            }
+            guard samples.count >= 8 else { return nil }
+            samples.sort { $0.d < $1.d }
+            var totalW: Float = 0
+            for s in samples { totalW += s.w }
+            guard totalW > 1e-6 else { return nil }
+
+            func weightedPercentile(_ q: Float) -> Float {
+                let target = min(max(q, 0), 1) * totalW
+                var acc: Float = 0
+                for i in 0..<samples.count {
+                    let next = acc + samples[i].w
+                    if next >= target {
+                        if i == 0 || samples[i].w <= 1e-6 { return samples[i].d }
+                        let frac = min(max((target - acc) / samples[i].w, 0), 1)
+                        return samples[i - 1].d + frac * (samples[i].d - samples[i - 1].d)
+                    }
+                    acc = next
+                }
+                return samples[samples.count - 1].d
+            }
+
+            let targetBlack = Self.targetBlackDensity(for: stock)
+            let targetWhite = Self.targetWhiteDensity(for: stock)
+            let targetSpan = max(Float(0.30), targetWhite - targetBlack)
+
+            let d01 = weightedPercentile(0.01)
+            let d25 = weightedPercentile(0.25)
+            let d50 = weightedPercentile(0.50)
+            let d75 = weightedPercentile(0.75)
+            let d90 = weightedPercentile(0.90)
+            let d99 = weightedPercentile(0.99)
+
+            // Robust subject key (70% median + 30% clamped IQR midpoint).
+            let iqrMid = min(max(0.5 * (d25 + d75), d50 - 0.25 * targetSpan), d50 + 0.25 * targetSpan)
+            let dKey = 0.70 * d50 + 0.30 * iqrMid
+
+            // 1. Black floor: gentle shadow cushion below d01, strictly bounded >= 0.00 D so
+            //    clear film base is never lifted into grey shadows.
+            let dMinBlack = max(Float(0), d01 - 0.07 * targetSpan)
+
+            // 2. Highlight ceiling: follow d99 + small shoulder headroom while smoothly capping
+            //    backlit spikes relative to dKey when dKey sits in real subject midtones (above
+            //    clear film); on dark backlit corridors (dKey near d01), let d99 anchor highlights.
+            let dMaxHi = d99 + 0.04 * targetSpan
+            let tKey = min(max((dKey - (d01 + 0.08 * targetSpan)) / max(0.20 * targetSpan, 1e-5), 0), 1)
+            let keyAboveBase = tKey * tKey * (3 - 2 * tKey)
+            let dMaxKey = max(d90 + 0.06 * targetSpan, dKey + 0.54 * targetSpan)
+            var dMax = dMaxHi > dMaxKey ? (dMaxHi + keyAboveBase * (dMaxKey - dMaxHi)) : dMaxHi
+
+            // 3. Minimum & maximum span guards (keep blank frames black and high-key scenes airy).
+            let minSpan = 0.68 * targetSpan
+            let maxSpan = 1.25 * targetSpan
+            let dMin: Float
+            if dMax - dMinBlack < minSpan {
+                dMin = max(Float(0), dMax - minSpan)
+                dMax = max(dMax, dMin + minSpan)
+            } else if dMax - dMinBlack > maxSpan {
+                dMin = dMinBlack
+                dMax = dMin + maxSpan
+            } else {
+                dMin = dMinBlack
+            }
+
+            let clampedMin = min(max(dMin, 0), Self.dMinRange.upperBound)
+            let clampedMax = min(
+                max(dMax, max(Self.dMaxRange.lowerBound, clampedMin + Self.minimumSpan)),
+                Self.dMaxRange.upperBound)
+            return DensityWindow(dMin: clampedMin, dMax: clampedMax)
+        }
+
         /// Applies scalar `gamma` followed by optional master linked-luminance and per-channel
         /// monotone cubic curves in normalized `[0, 1]` density-window space.
         public func shapeTone(_ u: Float, record: Int = 1, isMonochrome: Bool = false) -> Float {
@@ -562,6 +652,29 @@ extension ApproximateNegativeScan {
             }
             return min(max(dOut, 0), ApproximateNegativeScan.balanceRange.upperBound)
         }
+    }
+
+    /// Applies active colour-balance `gains` and log-`exposure` shifts to an already-unmixed
+    /// record net density vector `unmixed` along each record's characteristic curve (pre-window).
+    public static func applyBalance(unmixed: SIMD3<Float>, gains: SIMD3<Float>,
+                                    exposure: SIMD3<Float>, stock: FilmStock) -> SIMD3<Float> {
+        if stock.isMonochrome {
+            let g = unmixed.y.isFinite ? max(0, unmixed.y) : 0
+            return SIMD3(g, g, g)
+        }
+        var out = SIMD3<Float>.zero
+        for c in 0..<3 {
+            let u = unmixed[c]
+            let d0 = u.isFinite ? max(0, gains[c] * u) : 0
+            let curve = stock.curves[c]
+            if exposure[c] != 0 && d0 > 0 {
+                let h = curve.logExposure(density: curve.dMin + d0)
+                out[c] = max(0, curve.density(logExposure: h + exposure[c]) - curve.dMin)
+            } else {
+                out[c] = d0
+            }
+        }
+        return out
     }
 
     /// Equivalent green-curve luminance net density (in `D` over clear film base) for an unmixed
@@ -1041,6 +1154,9 @@ extension ApproximateNegativeScan {
                 }
             }
         }
+        balance.autoDensityWindow = DensityWindow.autoWindow(grid: tones.grid, stock: stock) { _, raw in
+            applyBalance(unmixed: read(raw), gains: balance.gains, exposure: balance.exposure, stock: stock)
+        }
         if !stock.isMonochrome {
             balance.spectralUnmix = SpectralUnmix(
                 response: model.response, separation: clampedSep,
@@ -1050,10 +1166,11 @@ extension ApproximateNegativeScan {
                 manualSlopes: clampedSlopes,
                 ownWeights: ownWeights,
                 ownGrey: ownGrey,
-                grid: mode != .none ? tones.grid : nil,
+                grid: tones.grid,
                 rollSlopes: rollSlopesVec,
                 isRollMode: rollNeutral != nil,
                 isPickedNeutral: isPickedNeutral,
+                isBalanceEnabled: mode != .none,
                 densityWindow: densityWindow)
         }
         return balance
@@ -1080,7 +1197,8 @@ extension ApproximateNegativeScan {
                                    overrideExposure: SIMD3<Float>? = nil,
                                    overrideCrossover: CrossoverSolve? = nil,
                                    overrideNeutral: SIMD3<Float>? = nil,
-                                   overrideShadow: SIMD3<Float>? = nil) -> Diagnostics {
+                                   overrideShadow: SIMD3<Float>? = nil,
+                                   overrideAutoWindow: DensityWindow? = nil) -> Diagnostics {
         let fit = NegativeScanModel.fitted(stock: stock, setup: setup,
                                            separation: separation, strength: strength)
         let model = fit.model
@@ -1207,6 +1325,11 @@ extension ApproximateNegativeScan {
             for: stock,
             shiftEV: DensityWindow.targetWhiteStops - (bal.highlightStops ?? DensityWindow.targetWhiteStops),
             shadowSlope: 1.0)
+        let resolvedAutoWin: DensityWindow = overrideAutoWindow ?? bal.autoDensityWindow ?? {
+            let flooredMin = max(Float(0), defaultAutoWin.dMin)
+            let flooredMax = max(defaultAutoWin.dMax, flooredMin + DensityWindow.minimumSpan)
+            return DensityWindow(dMin: flooredMin, dMax: flooredMax)
+        }()
         let invLog2 = 1 / log10(Float(2))
         return Diagnostics(
             effectiveBorder: [effectiveBorder.x, effectiveBorder.y, effectiveBorder.z],
@@ -1234,8 +1357,8 @@ extension ApproximateNegativeScan {
             referenceCurve: refCurve,
             measuredDMin: measuredDMin,
             measuredDMax: measuredDMax,
-            autoDMin: defaultAutoWin.dMin,
-            autoDMax: defaultAutoWin.dMax,
+            autoDMin: resolvedAutoWin.dMin,
+            autoDMax: resolvedAutoWin.dMax,
             activeDMin: bal.densityWindow?.dMin,
             activeDMax: bal.densityWindow?.dMax,
             activeDGamma: bal.densityWindow?.gamma,

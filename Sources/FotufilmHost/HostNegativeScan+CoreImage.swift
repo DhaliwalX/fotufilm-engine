@@ -13,10 +13,15 @@ import FotufilmImaging
 /// rendering choice off, anything else through its colour profile, or as linear samples where it
 /// has none: an untagged scan is the scanner's raw output.
 struct CoreImageScanDecoder: HostScanDecoder {
-    /// Working-resolution ceiling for open scans on desktop: ~45 MB float32 RGBA instead of
-    /// 390–960 MB for 24–61 MP full-res RAWs, while full-resolution export and deep zoom decode
-    /// transparently from disk via `decodeLarger`.
+    /// Working-resolution ceiling for open scans: desktop keeps 3072 px (~100 MB for the single
+    /// resident active frame; idle frames purge to 0 MB) so Retina viewports and cropped 35 mm
+    /// frames stay razor-sharp without double-resampling, while full-resolution export and deep
+    /// zoom decode transparently from disk via `decodeLarger`.
+    #if os(macOS)
+    static let workingLongEdge = 3072
+    #else
     static let workingLongEdge = 2048
+    #endif
 
     func decodeScan(_ url: URL) throws -> HostImage {
         try decodeScan(url, maxEdge: nil)

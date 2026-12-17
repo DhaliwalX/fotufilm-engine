@@ -63,9 +63,26 @@ List<Offset> rotatedCrop(List<Offset> c, {bool mirrored = false}) => mirrored
     ? [for (final p in [c[3], c[0], c[1], c[2]]) Offset(1 - p.dy, p.dx)]
     : [for (final p in [c[1], c[2], c[3], c[0]]) Offset(p.dy, 1 - p.dx)];
 
-/// A four-corner crop carried through a flip.
+/// A four-corner crop carried through a horizontal flip (left ↔ right).
 List<Offset> flippedCrop(List<Offset> c) =>
     [for (final p in [c[1], c[0], c[3], c[2]]) Offset(1 - p.dx, p.dy)];
+
+/// A crop carried through a vertical flip (top ↔ bottom).
+List<Offset> flippedVerticalCrop(List<Offset> c) =>
+    [for (final p in [c[3], c[2], c[1], c[0]]) Offset(p.dx, 1 - p.dy)];
+
+/// Maps a quad in raw unoriented image coordinates (0..1) into the oriented frame of `edit`.
+List<Offset> orientRawQuad(List<Offset> quad, Json edit) {
+  var q = quad;
+  final turns = (((edit['rotation'] as num?) ?? 0).toInt()) % 4;
+  for (var i = 0; i < turns; i++) {
+    q = rotatedCrop(q);
+  }
+  if (edit['flip'] == true) {
+    q = flippedCrop(q);
+  }
+  return q;
+}
 
 /// A named aspect turned to the frame: 3:2 on a portrait frame is 2:3. Free and Original, and
 /// ratios saved by older editors, stay as they are.

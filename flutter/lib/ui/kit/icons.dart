@@ -29,6 +29,73 @@ class IconLibrary {
     'negatives': 'fotu.tab.films',
   };
 
+  /// Bespoke two-tone 24×24 icons in Fotufilm's rounded-stroke glyph language.
+  /// Entries keyed by glyph id override bundled glyph assets (e.g. `fotu.tab.geometry`);
+  /// entries keyed by app icon name are resolved directly by [AppIcon].
+  static const Map<String, String> _customIcons = {
+    // Interlocking photographic crop blades with subtle framed aperture fill.
+    'fotu.tab.geometry':
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'
+        '<rect x="7.35" y="7.35" width="9.3" height="9.3" rx="0.5" fill="currentColor" opacity="0.16"/>'
+        '<path d="M6.5 3.5V16.25A1.25 1.25 0 0 0 7.75 17.5H20.5" fill="none" '
+        'stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<path d="M3.5 6.5H16.25A1.25 1.25 0 0 1 17.5 7.75V20.5" fill="none" '
+        'stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>'
+        '</svg>',
+    // Auto-crop: corner viewfinder brackets framing a crisp 4-point sparkle.
+    'autoCrop':
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'
+        '<rect x="7.25" y="7.25" width="9.5" height="9.5" rx="1.25" fill="currentColor" opacity="0.14"/>'
+        '<path d="M4.25 9V6.25A2 2 0 0 1 6.25 4.25H9'
+        'M15 4.25H17.75A2 2 0 0 1 19.75 6.25V9'
+        'M19.75 15V17.75A2 2 0 0 1 17.75 19.75H15'
+        'M9 19.75H6.25A2 2 0 0 1 4.25 17.75V15" fill="none" '
+        'stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<path d="M12 7.5L13.15 10.85L16.5 12L13.15 13.15L12 16.5L10.85 13.15L7.5 12L10.85 10.85Z" '
+        'fill="currentColor"/>'
+        '</svg>',
+    // Rotate 90° counter-clockwise (left): rounded photo frame + sweeping CCW arrow.
+    'rotateLeft':
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'
+        '<rect x="4" y="11" width="10.5" height="9" rx="1.75" fill="currentColor" opacity="0.16"/>'
+        '<rect x="4" y="11" width="10.5" height="9" rx="1.75" fill="none" '
+        'stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/>'
+        '<path d="M19.75 15.25V11.25A5 5 0 0 0 14.75 6.25H9.75" fill="none" '
+        'stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<path d="M12.25 3.75L9.5 6.25L12.25 8.75" fill="none" '
+        'stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>'
+        '</svg>',
+    // Rotate 90° clockwise (right): symmetric twin of rotateLeft.
+    'rotateRight':
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'
+        '<rect x="9.5" y="11" width="10.5" height="9" rx="1.75" fill="currentColor" opacity="0.16"/>'
+        '<rect x="9.5" y="11" width="10.5" height="9" rx="1.75" fill="none" '
+        'stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/>'
+        '<path d="M4.25 15.25V11.25A5 5 0 0 1 9.25 6.25H14.25" fill="none" '
+        'stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<path d="M11.75 3.75L14.5 6.25L11.75 8.75" fill="none" '
+        'stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>'
+        '</svg>',
+    // Flip horizontal (left ↔ right): solid + outlined mirrored wings across vertical axis.
+    'flipHorizontal':
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'
+        '<path d="M12 3.75V20.25" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" opacity="0.42"/>'
+        '<path d="M9.25 6.5L4.25 17.5H9.25Z" fill="currentColor" '
+        'stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>'
+        '<path d="M14.75 6.5L19.75 17.5H14.75Z" fill="currentColor" fill-opacity="0.16" '
+        'stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/>'
+        '</svg>',
+    // Flip vertical (top ↔ bottom): solid + outlined mirrored wings across horizontal axis.
+    'flipVertical':
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'
+        '<path d="M3.75 12H20.25" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" opacity="0.42"/>'
+        '<path d="M6.5 9.25L17.5 4.25V9.25Z" fill="currentColor" '
+        'stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>'
+        '<path d="M6.5 14.75L17.5 19.75V14.75Z" fill="currentColor" fill-opacity="0.16" '
+        'stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/>'
+        '</svg>',
+  };
+
   static Future<void> load() async {
     final symbols = jsonDecode(
         await rootBundle.loadString('assets/generated/material-symbols.json')) as Map;
@@ -46,6 +113,13 @@ class IconLibrary {
           rootBundle.loadString(asset).then((svg) =>
               MapEntry(asset.split('/').last.replaceAll(RegExp(r'\.svg$'), ''), svg)),
     ]));
+    for (final MapEntry(:key, :value) in _customIcons.entries) {
+      if (key.startsWith('fotu.')) {
+        glyphs[key] = value;
+      } else {
+        svgs[key] = value;
+      }
+    }
     shared = IconLibrary._(svgs, glyphs);
   }
 

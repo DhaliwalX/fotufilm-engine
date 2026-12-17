@@ -1,12 +1,17 @@
 #if canImport(CoreImage)
+#if canImport(Accelerate)
+import Accelerate
+#endif
 import CoreImage
 import Foundation
 #if canImport(FotufilmImaging)
 import FotufilmImaging
 #endif
 
-/// The Mac app's reduction (`ImageResampling.downsample`: Lanczos, band-limited first where the
-/// reduction is gentle), so a reduced photograph holds the pixels the Mac app's does.
+/// High-quality linear-light reduction for host scenes: uses `vImageScale_ARGBFFFF` with
+/// `kvImageHighQualityResampling` (bandwidth-scaled Lanczos in linear float32 — alias-free at
+/// gentle ratios like `0.75–0.98×` without Gaussian passband blur), falling back to Core Image
+/// only if `vImage` is unavailable.
 final class CoreImageResampler: HostResampler {
     private let context = CIContext(options: [
         .workingColorSpace: NSNull(), .outputColorSpace: NSNull(),
@@ -18,9 +23,45 @@ final class CoreImageResampler: HostResampler {
         guard targetWidth <= width, targetHeight <= height,
               max(targetWidth, targetHeight) < max(width, height) else { return nil }
         var reduced = [Float](repeating: 0, count: targetWidth * targetHeight * 4)
+        #if canImport(Accelerate)
+        let status: vImage_Error = rgba.withUnsafeBytes { srcRaw in
+            reduced.withUnsafeMutableBytes { dstRaw in
+                guard let srcBase = srcRaw.baseAddress, let dstBase = dstRaw.baseAddress else {
+                    return kvImageNullPointerArgument
+                }
+                var srcBuf = vImage_Buffer(
+                    data: UnsafeMutableRawPointer(mutating: srcBase),
+                    height: vImagePixelCount(height),
+                    width: vImagePixelCount(width),
+                    rowBytes: width * 16
+                )
+                var dstBuf = vImage_Buffer(
+                    data: dstBase,
+                    height: vImagePixelCount(targetHeight),
+                    width: vImagePixelCount(targetWidth),
+                    rowBytes: targetWidth * 16
+                )
+                return vImageScale_ARGBFFFF(
+                    &srcBuf, &dstBuf, nil,
+                    vImage_Flags(kvImageHighQualityResampling | kvImageEdgeExtend)
+                )
+            }
+        }
+        if status == kvImageNoError {
+            reduced.withUnsafeMutableBufferPointer { buf in
+                let pixels = targetWidth * targetHeight
+                for i in 0..<pixels {
+                    let o = i * 4
+                    if !buf[o].isFinite { buf[o] = 0 }
+                    if !buf[o + 1].isFinite { buf[o + 1] = 0 }
+                    if !buf[o + 2].isFinite { buf[o + 2] = 0 }
+                    buf[o + 3] = 1
+                }
+            }
+            return reduced
+        }
+        #endif
         rgba.withUnsafeBytes { source in
-            // Read in place rather than copied: a photograph's scene is hundreds of megabytes.
-            // The caches are cleared before the buffer goes, so nothing keeps a view of it.
             let data = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: source.baseAddress!),
                             count: width * height * 16, deallocator: .none)
             let image = CIImage(bitmapData: data, bytesPerRow: width * 16,
@@ -28,8 +69,6 @@ final class CoreImageResampler: HostResampler {
                                 format: .RGBAf, colorSpace: nil)
             let output = ImageResampling.downsample(image,
                                                     longEdge: max(targetWidth, targetHeight))
-            // Its extent rounds outward exactly as the target does; clamping only covers a
-            // target a hair past it.
             let origin = output.extent.origin
             reduced.withUnsafeMutableBytes { target in
                 context.render(output.clampedToExtent(), toBitmap: target.baseAddress!,
@@ -42,8 +81,6 @@ final class CoreImageResampler: HostResampler {
             context.clearCaches()
             context.reclaimResources()
         }
-        // The scene was flattened over black when it was decoded; Lanczos reads transparency
-        // past the edge, which would otherwise come back as coverage.
         for pixel in 0..<(targetWidth * targetHeight) { reduced[pixel * 4 + 3] = 1 }
         return reduced
     }

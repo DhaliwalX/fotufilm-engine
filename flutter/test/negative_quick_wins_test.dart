@@ -4,7 +4,10 @@ import 'package:fotufilm_flutter/model/catalogue.dart';
 import 'package:fotufilm_flutter/model/edit.dart';
 import 'package:fotufilm_flutter/model/editor.dart';
 import 'package:fotufilm_flutter/model/negative_document.dart';
+import 'package:fotufilm_flutter/ui/inspector/controls.dart';
+import 'package:fotufilm_flutter/ui/inspector/expose_panel.dart';
 import 'package:fotufilm_flutter/ui/inspector/negative_visuals.dart';
+import 'package:material_ui/material_ui.dart' show DefaultMaterialLocalizations;
 import 'package:fotufilm_flutter/ui/kit/adjustment.dart';
 import 'package:fotufilm_flutter/ui/kit/help.dart';
 import 'package:fotufilm_flutter/ui/kit/icons.dart';
@@ -152,99 +155,71 @@ void main() {
     expect(find.text('Holder Masked · Manual'), findsOneWidget);
   });
 
-  testWidgets('CrossoverCurveVisual renders truthful locked, clamped, rejected, blended, and empty states',
+  testWidgets('Expose tab omits Auto-Timing, timing meter, and white balance crossover graph',
       (tester) async {
-    await tester.pumpWidget(_wrap(const CrossoverCurveVisual(
-      redSlope: 1.0,
-      blueSlope: 1.0,
-      balanceStrength: 0.65,
-      balanceMode: 'frame',
-      hasNeutral: false,
-      hasShadowNeutral: false,
-      diagnostics: null,
-    )));
-    expect(find.text('Waiting for balance reading…'), findsOneWidget);
+    final editor = EditorModel(catalogue);
+    final doc = PhotoDocument(
+      path: '/roll/frame.nef',
+      handle: 1,
+      width: 600,
+      height: 400,
+      history: History(defaultEdit(catalogue)
+        ..['stock'] = 'portra400'
+        ..['negative'] = {
+          'reading': 2,
+          'scanLight': 'white',
+        }),
+    )..shownAnswer = {
+        'negativeMeasure': {
+          'diagnostics': {
+            'crossoverLocked': true,
+            'gains': [1.08, 1.0, 0.93],
+            'midtoneStops': -1.2,
+            'highlightStops': 1.8,
+            'timedHighlightStops': 2.3219,
+          },
+        },
+      };
+    editor.documents.add(doc);
+    editor.activeIndex = 0;
+    final controls = InspectorControls(editor);
 
-    await tester.pumpWidget(_wrap(const CrossoverCurveVisual(
-      redSlope: 1.08,
-      blueSlope: 0.93,
-      balanceStrength: 1.0,
-      balanceMode: 'frame',
-      hasNeutral: true,
-      hasShadowNeutral: true,
-      diagnostics: {
-        'crossoverLocked': true,
-        'crossoverClamped': false,
-        'gains': [1.08, 1.0, 0.93],
-        'neutralDensity': [0.9, 0.9, 0.9],
-        'shadowNeutralDensity': [0.3, 0.3, 0.3],
-        'rawResiduals': [
-          [0.05, 0.10, 0.14],
-          [-0.08, -0.02, 0.04],
+    await tester.pumpWidget(
+      Localizations(
+        locale: const Locale('en', 'US'),
+        delegates: const [
+          DefaultWidgetsLocalizations.delegate,
+          DefaultMaterialLocalizations.delegate,
         ],
-        'correctedResiduals': [
-          [0.0, 0.0, 0.0],
-          [0.0, 0.0, 0.0],
-        ],
-      },
-    )));
-    expect(find.text('2-pt Crossover'), findsOneWidget);
-    expect(find.text('R +8% · B -7%'), findsOneWidget);
-    expect(find.text('0 = Neutral'), findsOneWidget);
-    expect(find.byType(HelpButton), findsOneWidget);
+        child: Directionality(
+          textDirection: TextDirection.ltr,
+          child: PaletteScope(
+            palette: Palette.darkPalette,
+            child: SingleChildScrollView(
+              child: SizedBox(
+                width: 280,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    lightSection(controls),
+                    whiteBalanceSection(controls),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
 
-    // Truthful rejection: even with both neutrals picked, crossoverLocked == false must NOT show green lock!
-    await tester.pumpWidget(_wrap(const CrossoverCurveVisual(
-      redSlope: 1.0,
-      blueSlope: 1.0,
-      balanceStrength: 1.0,
-      balanceMode: 'frame',
-      hasNeutral: true,
-      hasShadowNeutral: true,
-      diagnostics: {
-        'crossoverLocked': false,
-        'crossoverRejected': 'tooClose',
-        'gains': [1.0, 1.0, 1.0],
-      },
-    )));
-    expect(find.text('Pick wider tones'), findsOneWidget);
-    expect(find.text('Needs 2 tones'), findsOneWidget);
+    expect(find.text('Auto-Timing'), findsNothing);
+    expect(find.textContaining('Timing ·'), findsNothing);
+    expect(find.text('0 = Neutral'), findsNothing);
     expect(find.text('2-pt Crossover'), findsNothing);
-
-    await tester.pumpWidget(_wrap(const CrossoverCurveVisual(
-      redSlope: 1.0,
-      blueSlope: 1.0,
-      balanceStrength: 0.65,
-      balanceMode: 'frame',
-      hasNeutral: false,
-      hasShadowNeutral: false,
-      diagnostics: {
-        'crossoverLocked': false,
-        'gains': [1.0, 1.0, 1.0],
-      },
-    )));
-    expect(find.text('65% Balanced'), findsOneWidget);
-  });
-
-  testWidgets('TimingMeterVisual shows empty state when unread, Fixed +0.0 EV, and live shift',
-      (tester) async {
-    await tester.pumpWidget(_wrap(const TimingMeterVisual(timing: 'standard', diagnostics: null)));
-    expect(find.text('Waiting for tone reading…'), findsOneWidget);
-
-    await tester.pumpWidget(_wrap(const TimingMeterVisual(timing: 'fixed', diagnostics: null)));
-    expect(find.text('Timing · Fixed'), findsOneWidget);
-    expect(find.text('+0.0 EV'), findsOneWidget);
-
-    await tester.pumpWidget(_wrap(const TimingMeterVisual(
-      timing: 'night',
-      diagnostics: {
-        'midtoneStops': -2.1,
-        'highlightStops': 0.7,
-        'timedHighlightStops': 2.3219,
-      },
-    )));
-    expect(find.text('Timing · Night'), findsOneWidget);
-    expect(find.text('+0.0 EV'), findsOneWidget);
-    expect(find.byType(HelpButton), findsOneWidget);
+    expect(find.text('Balance'), findsOneWidget);
+    expect(find.text('Pick Neutral'), findsOneWidget);
+    expect(find.text('Shadow Neutral'), findsOneWidget);
+    expect(find.text('Red Slope'), findsOneWidget);
+    expect(find.text('Blue Slope'), findsOneWidget);
   });
 }

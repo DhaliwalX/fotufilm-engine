@@ -9,9 +9,14 @@ import FotufilmImaging
 
 /// Decoding through Core Image and ImageIO (`SceneImage`), shared with the CLI.
 struct CoreImageDecoder: HostImageDecoder {
-    /// Working-resolution ceiling for open photographs on desktop so multi-photo sessions stay
-    /// bounded while exports and deep zooms decode full resolution on demand.
+    /// Working-resolution ceiling for open photographs so multi-photo sessions stay bounded while
+    /// exports and deep zooms decode full resolution on demand. Desktop keeps 3072 px so Retina
+    /// viewports and cropped 35 mm frames stay crisp without double-resampling or disk reloads.
+    #if os(macOS)
+    static let workingLongEdge = 3072
+    #else
     static let workingLongEdge = 2048
+    #endif
 
     func decode(_ url: URL) throws -> HostImage {
         try Self.decode(url, correctsLens: nil)

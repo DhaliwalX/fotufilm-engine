@@ -285,7 +285,8 @@ extension HostService {
     /// A negative document's develop: the scan evened under the edit's light frame, and its
     /// framing read against the sampled or estimated film base: as the edit's film, or without one
     /// (Normal) as a plain positive developed like any photograph.
-    func readNegative(_ prepared: inout Prepared, scan: HostNegativeScan) throws {
+    func readNegative(_ prepared: inout Prepared, scan: HostNegativeScan,
+                      engineOverride: HostRenderEngine? = nil) throws {
         let negative = prepared.edit.edit.negative
         let light = negative?.lightFrame
         prepared.image = try scan.image(light: light)
@@ -401,8 +402,9 @@ extension HostService {
         ]
         if rawBorder.count == 3 {
             let stockKey = stock?.name ?? "__plain__"
-            let diagBaseKey = "\(key)|\(stockKey)|\(rawBorder)|\(reading.baseReadingKey)|\(engine.renderEngine.rawValue)"
-            let diagFullKey = "\(key)|\(stockKey)|\(rawBorder)|\(reading.readingKey)|\(engine.renderEngine.rawValue)"
+            let activeEngine = engineOverride ?? engine.renderEngine
+            let diagBaseKey = "\(key)|\(stockKey)|\(rawBorder)|\(reading.baseReadingKey)|\(activeEngine.rawValue)"
+            let diagFullKey = "\(key)|\(stockKey)|\(rawBorder)|\(reading.readingKey)|\(activeEngine.rawValue)"
             if let cached = scan.cachedDiagnostics(fullKey: diagFullKey, baseKey: diagBaseKey) {
                 if cached.exact {
                     negMeasure["diagnostics"] = cached.json
@@ -445,14 +447,17 @@ extension HostService {
                     var oCross: ApproximateNegativeScan.CrossoverSolve? = nil
                     var oNeutral: SIMD3<Float>? = nil
                     var oShadow: SIMD3<Float>? = nil
+                    var oAutoWindow: ApproximateNegativeScan.DensityWindow? = nil
                     #if FOTUFILM_VOGEL_ENABLED
                     if let cal = prepared.edit.negativeReading?.calibration,
-                       let vogelSol = engine.solveVogelNegativeBalance(stock: stock, calibration: cal) {
+                       let vogelSol = engine.solveVogelNegativeBalance(
+                        stock: stock, calibration: cal, engineOverride: engineOverride) {
                         oGains = vogelSol.gains
                         oExp = vogelSol.exposure
                         oCross = vogelSol.crossover
                         oNeutral = vogelSol.neutral
                         oShadow = vogelSol.shadow
+                        oAutoWindow = vogelSol.autoWindow
                     }
                     #endif
                     diag = reading.diagnostics(
@@ -462,7 +467,8 @@ extension HostService {
                         flare: flare, frameLight: frameLight, holderDetected: holderLimit != nil,
                         grid: measure.grid,
                         overrideGains: oGains, overrideExposure: oExp, overrideCrossover: oCross,
-                        overrideNeutral: oNeutral, overrideShadow: oShadow)
+                        overrideNeutral: oNeutral, overrideShadow: oShadow,
+                        overrideAutoWindow: oAutoWindow)
                 } else {
                     diag = reading.plainDiagnostics(
                         border: read, anchorRGB: anchorVec,

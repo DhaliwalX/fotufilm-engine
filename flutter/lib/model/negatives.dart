@@ -383,19 +383,20 @@ class NegativeScans {
     return 1.30;
   }
 
-  /// Auto-solved `Dmin` (`D`) reproducing the active automatic print-tone timing, cached before
-  /// manual override so switching from Auto to Manual starts seamlessly with zero jump.
+  /// Auto-solved `Dmin` (`D`) reproducing the active automatic range timing, bounded at `>= 0.0`
+  /// (`max(auto_range_Dmin, 0)`) so clear film base stays anchored at print black while switching
+  /// from Auto to Manual starts seamlessly with zero jump.
   double get autoDMin {
     final doc = _doc;
     final diag = diagnostics;
     if (!hasDensityWindow(negative)) {
       final a = diag?['autoDMin'];
-      if (a is num && a.isFinite) return a.toDouble().clamp(dMinMin, dMinMax);
+      if (a is num && a.isFinite) return a.toDouble().clamp(0.0, dMinMax);
     } else if (doc != null) {
-      final cached = _lastAutoDensityWindow[doc.handle];
-      if (cached != null) return cached.dMin.clamp(dMinMin, dMinMax);
       final a = diag?['autoDMin'];
-      if (a is num && a.isFinite) return a.toDouble().clamp(dMinMin, dMinMax);
+      if (a is num && a.isFinite) return a.toDouble().clamp(0.0, dMinMax);
+      final cached = _lastAutoDensityWindow[doc.handle];
+      if (cached != null) return cached.dMin.clamp(0.0, dMinMax);
     }
     return 0.0;
   }
@@ -410,10 +411,10 @@ class NegativeScans {
       final a = diag?['autoDMax'];
       if (a is num && a.isFinite) return a.toDouble().clamp(minHi, dMaxMax);
     } else if (doc != null) {
-      final cached = _lastAutoDensityWindow[doc.handle];
-      if (cached != null) return cached.dMax.clamp(minHi, dMaxMax);
       final a = diag?['autoDMax'];
       if (a is num && a.isFinite) return a.toDouble().clamp(minHi, dMaxMax);
+      final cached = _lastAutoDensityWindow[doc.handle];
+      if (cached != null) return cached.dMax.clamp(minHi, dMaxMax);
     }
     return measuredDMax.clamp(minHi, dMaxMax);
   }
@@ -573,7 +574,7 @@ class NegativeScans {
       final aMax = diag['autoDMax'];
       if (aMin is num && aMin.isFinite && aMax is num && aMax.isFinite) {
         _lastAutoDensityWindow[doc.handle] = (
-          dMin: aMin.toDouble().clamp(dMinMin, dMinMax),
+          dMin: aMin.toDouble().clamp(0.0, dMinMax),
           dMax: aMax.toDouble().clamp(dMaxMin, dMaxMax),
         );
       }
