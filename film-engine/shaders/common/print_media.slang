@@ -21,7 +21,7 @@ struct FusedPrintParams {
     uint   enable_cholesky_gh; // 0 = off, 1 = 6-pt Cholesky 3D GH (color) or 1D 3-pt GH (mono)
     float  luma_corr_share;    // rho in [0, 1)
     float4 src_d_max;          // xyz = source FilmMaterial nominal_dmax[0..2], w > 0.5 => linear Rec.2020 LUT (LabScan/Telecine)
-    float4 print_d_max;        // xyz = print/paper nominal_dmax[0..2]
+    float4 print_d_max;        // xyz = print/paper nominal_dmax[0..2], w > 0.5 => variable-contrast paper (mono)
     float4 silver_recv_attn;   // xyz = per-unit-silver log10 receiver attenuation, w = paper midBase log10(H)
     float4 logh_shift;         // xyz = timing / printer lights / dichroic filter log10(H) offset, w = preflash
     float4 viewing_flare;      // x = transmission flare, y = shadow_detail, z = highlight_detail, w = sign_dir (+1/-1)
@@ -112,12 +112,61 @@ float3 evalSinglePrintPointRec2020Shared(float3 dFilm,
     return xyzToRec2020(xyz);
 }
 
+// Variable-contrast paper (print_d_max.w > 0.5): the film's light exposes the paper's soft (.x)
+// and hard (.y) emulsions, their silver adds, and the paper is viewed like a developed VC print in
+// the still path (PrintExposeMonoVC -> PrintDevelopU16 mode 1 -> DirectView). Preflash adds linear
+// exposure as in PrintExposeMonoVC. Print tone does not shape VC paper.
+float3 evalVcPaperPointRec2020Shared(float dMono,
+                                     FusedPrintParams p,
+                                     StructuredBuffer<float4> hdCurve,
+                                     Texture3D<float4> filmToRecvLut,
+                                     Texture3D<float4> printToXyzLut)
+{
+    float u = clamp(dMono / max(p.src_d_max.x, 1e-4f), 0.0f, 1.0f);
+    float2 logH = sampleLut3DTetrahedral(filmToRecvLut, float3(u, 0.0f, 0.0f), int(p.lut_dim)).xy;
+    logH += p.logh_shift.xy;
+    float2 H = exp(clamp(logH, float2(-12.0f), float2(12.0f)) * kLn10) + float2(max(p.logh_shift.w, 0.0f));
+    logH = log(max(H, float2(1e-12f))) * kInvLn10;
+    float3 dEmulsion = evalPrintHdTable(hdCurve, float3(logH, logH.y), p.logh_min, p.logh_max, p.curve_n);
+    float dSilver = dEmulsion.x + dEmulsion.y;
+
+    float uPaper = clamp(dSilver / max(p.print_d_max.x, 1e-4f), 0.0f, 1.0f);
+    float3 logXYZ = sampleLut3DTetrahedral(printToXyzLut, float3(uPaper, 0.0f, 0.0f), int(p.lut_dim)).xyz;
+    float3 xyz = exp(logXYZ * kLn10);
+    xyz = applyViewingBpcXYZ(xyz, p.bpc);
+    if (p.viewing_flare.x > 0.0f) {
+        float fl = clamp(p.viewing_flare.x, 0.0f, 0.25f);
+        xyz = xyz * (1.0f - fl) + float3(0.95045593f, 1.0f, 1.08905775f) * fl;
+    }
+    float3 rec2020 = xyzToRec2020(xyz);
+
+    // Shadow and highlight detail hold in the viewed density, as DirectView does for prints.
+    float shDet = p.viewing_flare.y;
+    float hiDet = p.viewing_flare.z;
+    if (shDet > 1e-5f || hiDet > 1e-5f) {
+        float lum = dot(rec2020, float3(0.2627002120f, 0.6779980715f, 0.0593017165f));
+        float atD = -log(max(lum, 1e-6f)) * kInvLn10;
+        const float viewGrey = 0.7447274949f; // -log10(0.18)
+        int last = int(p.lut_dim) - 1;
+        float3 lightXyz = exp(printToXyzLut.Load(int4(0, 0, 0, 0)).xyz * kLn10);
+        float3 darkXyz  = exp(printToXyzLut.Load(int4(last, last, last, 0)).xyz * kLn10);
+        float lightD = -log(max(lightXyz.y, 1e-6f)) * kInvLn10;
+        float darkD  = -log(max(darkXyz.y, 1e-6f)) * kInvLn10;
+        float hold = evalPrintDetailHold(atD, viewGrey, darkD, viewGrey - 0.30103f, lightD + 0.03f, shDet, hiDet);
+        rec2020 *= exp(hold * kLn10);
+    }
+    return rec2020;
+}
+
 float3 evalSinglePrintMonoPointRec2020Shared(float dMono,
                                              FusedPrintParams p,
                                              StructuredBuffer<float4> hdCurve,
                                              Texture3D<float4> filmToRecvLut,
                                              Texture3D<float4> printToXyzLut)
 {
+    if (p.print_d_max.w > 0.5f) {
+        return evalVcPaperPointRec2020Shared(dMono, p, hdCurve, filmToRecvLut, printToXyzLut);
+    }
     float u = clamp(dMono / max(p.src_d_max.x, 1e-4f), 0.0f, 1.0f);
     float3 logH = sampleLut3DTetrahedral(filmToRecvLut, float3(u, 0.0f, 0.0f), int(p.lut_dim)).xyz;
     logH += p.logh_shift.xyz;

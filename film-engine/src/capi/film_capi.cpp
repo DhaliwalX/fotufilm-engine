@@ -337,6 +337,21 @@ bool applyLightLeak(const ff_light_leak_t* leak, film::graph::FilmSimulateParams
     return true;
 }
 
+// The variable-contrast enlarger's filtration: magenta (hardens) and yellow (softens) densities as
+// spectral transmittance, shared by still and stream descriptors.
+film::core::Spectrum81 vcFilterTransmittance(float magenta, float yellow) {
+    const float vcM = std::clamp(magenta, 0.0f, 1.5f);
+    const float vcY = std::clamp(yellow,  0.0f, 1.5f);
+    film::core::Spectrum81 t{};
+    for (size_t i = 0; i < film::core::kSpectralBands; ++i) {
+        const float wl = 380.0f + 5.0f * static_cast<float>(i);
+        const float m  = std::exp(-0.5f * std::pow((wl - 550.0f) / 45.0f, 2.0f));
+        const float y  = 1.0f / (1.0f + std::exp((wl - 500.0f) / 12.0f));
+        t[i] = std::pow(10.0f, -vcM * m - vcY * y);
+    }
+    return t;
+}
+
 bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConfig& g, std::string& err) {
     if (in_d.struct_size < kGraphDescV1Size || in_d.struct_size > sizeof(ff_graph_desc_t)) {
         err = "ff_graph_desc_t::struct_size mismatch (call ff_graph_desc_init_default)";
@@ -696,14 +711,7 @@ bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConf
         pass.exposure_stops    = d.print_exposure_ev;
         pass.callier_blend     = effCallier;
         pass.preflash_linear_h = effPreflash;
-        const float vcM = std::clamp(d.vc_magenta, 0.0f, 1.5f);
-        const float vcY = std::clamp(d.vc_yellow,  0.0f, 1.5f);
-        for (size_t i = 0; i < film::core::kSpectralBands; ++i) {
-            const float wl = 380.0f + 5.0f * static_cast<float>(i);
-            const float m  = std::exp(-0.5f * std::pow((wl - 550.0f) / 45.0f, 2.0f));
-            const float y  = 1.0f / (1.0f + std::exp((wl - 500.0f) / 12.0f));
-            pass.filter_transmittance[i] = std::pow(10.0f, -vcM * m - vcY * y);
-        }
+        pass.filter_transmittance = vcFilterTransmittance(d.vc_magenta, d.vc_yellow);
         g.vc_passes.push_back(pass);
     }
 
@@ -886,7 +894,8 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
                     d.delivery_code_lo, d.delivery_code_hi, d.delivery_ceiling_knee_l, d.delivery_ceiling_max_l,
                     d.delivery_black_floor_l, d.delivery_gamut_knee,
                     d.print_finish_gains[0], d.print_finish_gains[1], d.print_finish_gains[2],
-                    d.print_finish_highlights, d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance})) {
+                    d.print_finish_highlights, d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance,
+                    d.vc_magenta, d.vc_yellow})) {
         err = "ff_stream_desc_t contains non-finite float (NaN/Inf)";
         return false;
     }
@@ -966,6 +975,8 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
             sc.transmission_print.print_id = d.print_id;
         } else if (sc.medium == film::session::SessionMediumKind::ReflectionPaperColor) {
             sc.paper_color.paper_id = d.print_id;
+        } else if (sc.medium == film::session::SessionMediumKind::ReflectionPaperVC) {
+            sc.paper_vc.paper_id = d.print_id;
         }
     }
     sc.transmission_print.print_exposure_ev = d.print_exposure_ev;
@@ -1013,6 +1024,20 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
     if (d.print_viewing_kelvin > 0.0f) {
         sc.paper_color.viewing_kelvin = std::clamp(d.print_viewing_kelvin, 1000.0f, 25000.0f);
     }
+
+    sc.paper_vc.use_paper_substrate = (d.paper_use_substrate != 0) || (sFlare > 0.0f);
+    sc.paper_vc.surface_reflectance = sFlare;
+    sc.paper_vc.viewing_flare       = 0.0f;
+    sc.paper_vc.shadow_detail       = sShadowD;
+    sc.paper_vc.highlight_detail    = sHiD;
+    if (d.print_viewing_kelvin > 0.0f) {
+        sc.paper_vc.viewing_kelvin = std::clamp(d.print_viewing_kelvin, 1000.0f, 25000.0f);
+    }
+    sc.vc_pass.enlarger_kelvin      = sEnlarger;
+    sc.vc_pass.exposure_stops       = d.print_exposure_ev;
+    sc.vc_pass.callier_blend        = sCallier;
+    sc.vc_pass.preflash_linear_h    = sPreflash;
+    sc.vc_pass.filter_transmittance = vcFilterTransmittance(d.vc_magenta, d.vc_yellow);
 
     sc.direct_view.exposure_gain_ev = d.print_exposure_ev;
     sc.direct_view.viewing_flare    = sFlare;

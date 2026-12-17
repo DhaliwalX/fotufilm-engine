@@ -1870,9 +1870,6 @@ bool StreamSession::prepare(uint32_t width,
     if (width == 0 || height == 0 || width > 16384u || height > 16384u) {
         return fail("invalid dimensions " + std::to_string(width) + "x" + std::to_string(height));
     }
-    if (cfg.medium == SessionMediumKind::ReflectionPaperVC) {
-        return fail("ReflectionPaperVC is not supported in StreamSession");
-    }
     if (target_format != PixelFormat::RGBA8Unorm &&
         target_format != PixelFormat::BGRA8Unorm &&
         target_format != PixelFormat::RGBA16Float &&
@@ -2352,6 +2349,88 @@ bool StreamSession::prepare(uint32_t width,
             is_mono_ ? "fused_print_display_mono_frag" : "fused_print_display_frag",
             is_mono_ ? "fusedPrintDisplayMonoFrag"     : "fusedPrintDisplayFrag",
             target_format, false);
+    } else if (cfg.medium == SessionMediumKind::ReflectionPaperVC) {
+        // Variable-contrast paper prints a black-and-white negative with one filtered enlarger
+        // exposure. The paper's soft and hard emulsions each take the film's light, their silver
+        // adds, and the paper is viewed as the still views a developed VC print. The still's paper
+        // MTF blur and split-grade passes have no place in a single-pass fragment.
+        if (!is_mono_) return fail("variable-contrast paper prints black-and-white film only");
+        auto paper = ctx_.pack().resolveReflectionPaper(cfg.paper_vc.paper_id);
+        if (!paper || !paper->is_monochrome || paper->components.size() < 2 ||
+            paper->components[0].spectral_sensitivities.empty() ||
+            paper->components[1].spectral_sensitivities.empty() ||
+            paper->components[0].curves.empty() || paper->components[1].curves.empty()) {
+            return fail("variable-contrast paper '" + cfg.paper_vc.paper_id + "' not found or invalid");
+        }
+        const bool useSub = cfg.paper_vc.use_paper_substrate || (cfg.paper_vc.surface_reflectance > 0.0f);
+        const float effSurfRefl = std::clamp(cfg.paper_vc.surface_reflectance, 0.0f, 0.25f);
+        auto paperMat = buildReflectionPaperMaterial(*paper, useSub);
+        print_mat_ = paperMat;
+        prepared_paper_id_        = cfg.paper_vc.paper_id;
+        prepared_enlarger_kelvin_ = cfg.vc_pass.enlarger_kelvin;
+        prepared_viewing_kelvin_  = cfg.paper_vc.viewing_kelvin;
+        prepared_callier_blend_   = cfg.vc_pass.callier_blend;
+        prepared_paper_substrate_ = useSub;
+        prepared_surface_refl_    = effSurfRefl;
+
+        // An all-zero filter is the default-constructed pass: unfiltered light.
+        bool filtered = false;
+        for (float t : cfg.vc_pass.filter_transmittance) filtered = filtered || (t > 0.0f);
+        prepared_vc_filter_hash_ = filtered
+            ? fnv1a(cfg.vc_pass.filter_transmittance.data(), sizeof(cfg.vc_pass.filter_transmittance)) : 0ull;
+        Spectrum81 lamp = planckianIlluminantNorm(cfg.vc_pass.enlarger_kelvin);
+        if (filtered) {
+            for (size_t w = 0; w < kSpectralBands; ++w) lamp[w] *= cfg.vc_pass.filter_transmittance[w];
+        }
+        const Spectrum81 zeroSpec{};
+        std::array<Spectrum81, 3> vcSens = {
+            paper->components[0].spectral_sensitivities[0],
+            paper->components[1].spectral_sensitivities[0],
+            zeroSpec
+        };
+        lut_film_to_recv_ = lutCache.getOrBuildFilmToReceiverLUT(*stock_.material, vcSens, lamp,
+                                                                 {0.0f, 0.0f, 0.0f}, cfg.vc_pass.callier_blend);
+        if (!lut_film_to_recv_.valid()) return fail("failed to build ReflectionPaperVC film-to-receiver LUT");
+        pin_film_to_recv_ = SpectralLUTCache::ScopedPin(lutCache, lut_film_to_recv_);
+
+        const Spectrum81 viewLamp = viewingLampForKelvin(cfg.paper_vc.viewing_kelvin);
+        lut_print_to_xyz_ = lutCache.getOrBuildPrintToXYZLUT(*paperMat, viewLamp, false, true, 0.0f, nullptr, false,
+                                                             paperMat->curves_are_status_a, false, effSurfRefl);
+        if (!lut_print_to_xyz_.valid()) return fail("failed to build ReflectionPaperVC XYZ LUT");
+        pin_print_to_xyz_ = SpectralLUTCache::ScopedPin(lutCache, lut_print_to_xyz_);
+
+        silver_attn_ = {0.0f, 0.0f, 0.0f};
+        prepared_solver_profile_ = makeSolverMediumProfile(*paper, cfg.paper_vc);
+
+        // Soft (x) and hard (y) emulsion density over one log-exposure range.
+        const SampledCurve1D& soft = paper->components[0].curves[0];
+        const SampledCurve1D& hard = paper->components[1].curves[0];
+        print_lh_min_ = std::min(soft.log_h.front(), hard.log_h.front());
+        print_lh_max_ = std::max(soft.log_h.back(),  hard.log_h.back());
+        std::vector<Float4> vcCurve(256);
+        for (int i = 0; i < 256; ++i) {
+            const float lh = print_lh_min_ + (print_lh_max_ - print_lh_min_) * (static_cast<float>(i) / 255.0f);
+            vcCurve[i] = {soft.evaluate(lh), hard.evaluate(lh), 0.0f, 0.0f};
+        }
+        prepared_paper_mid_logh_ = 0.0f; // VC preflash adds linear exposure; no mid-exposure reference
+        buf_print_hd_ = dev.createBuffer({vcCurve.size() * sizeof(Float4), BufferUsage::Storage | BufferUsage::CopyDst, "StreamVcHD256"});
+        dev.uploadBuffer(buf_print_hd_, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(vcCurve.data()),
+                                                                 vcCurve.size() * sizeof(Float4)));
+
+        // Print tone does not time VC paper; its viewing black point and white follow the still's rule.
+        vc_tone_state_ = {};
+        const bool wantPaperBpcOrWhite = (cfg.print_tone.bpc_mode == 1) ||
+            (isSDRBoundedDeliveryActive(cfg.display) && cfg.print_tone.bpc_mode != 0);
+        if (wantPaperBpcOrWhite) {
+            vc_tone_state_.bpc = ctx_.printPipeline().resolveDirectViewPaperBpc(
+                *paperMat, viewLamp, cfg.paper_vc.surface_reflectance, cfg.print_tone.bpc_mode,
+                &vc_tone_state_.medium_white_oklab);
+            vc_tone_state_.valid = true;
+        }
+        stream_paper_cal_ = {};
+        pso_deliver_ = dev.createFullscreenRenderPipeline(
+            "fullscreen_vs", "fullscreenVS", "fused_print_display_mono_frag", "fusedPrintDisplayMonoFrag",
+            target_format, false);
     } else {
         return fail("unsupported stream medium");
     }
@@ -2620,6 +2699,22 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             (prepared_printer_profile_ && (!nearEq(cfg.paper_color.printer_magenta, prepared_printer_magenta_) ||
                                            !nearEq(cfg.paper_color.printer_yellow, prepared_printer_yellow_)))) {
             res.error = "stream ReflectionPaperColor config changed prepare-time paper/lamp without re-preparing";
+            return res;
+        }
+    } else if (prepared_medium_ == SessionMediumKind::ReflectionPaperVC) {
+        const bool curSub = cfg.paper_vc.use_paper_substrate || (cfg.paper_vc.surface_reflectance > 0.0f);
+        bool filtered = false;
+        for (float t : cfg.vc_pass.filter_transmittance) filtered = filtered || (t > 0.0f);
+        const uint64_t curFilter = filtered
+            ? fnv1a(cfg.vc_pass.filter_transmittance.data(), sizeof(cfg.vc_pass.filter_transmittance)) : 0ull;
+        if (cfg.paper_vc.paper_id != prepared_paper_id_ ||
+            !nearEq(cfg.vc_pass.enlarger_kelvin, prepared_enlarger_kelvin_) ||
+            !nearEq(cfg.paper_vc.viewing_kelvin, prepared_viewing_kelvin_) ||
+            !nearEq(cfg.vc_pass.callier_blend, prepared_callier_blend_) ||
+            curSub != prepared_paper_substrate_ ||
+            !nearEq(std::clamp(cfg.paper_vc.surface_reflectance, 0.0f, 0.25f), prepared_surface_refl_) ||
+            curFilter != prepared_vc_filter_hash_) {
+            res.error = "stream ReflectionPaperVC config changed prepare-time paper/lamp/filtration without re-preparing";
             return res;
         }
     } else if (prepared_medium_ == SessionMediumKind::LabScan || prepared_medium_ == SessionMediumKind::Telecine) {
@@ -3039,6 +3134,53 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             dg.grade                = makeOutputGradeGPU(cfg.output_grade);
             dg.display              = makeDisplayParamsGPU(cfg.display);
             uploadExistingPod(dev, slot.ubo_deliver, dg);
+        } else if (prepared_medium_ == SessionMediumKind::ReflectionPaperVC && print_mat_) {
+            const bool useGh = cfg.enable_cholesky_gh && missGrainVar.active;
+            FusedPrintParamsGPU fp{};
+            fp.width              = width_;
+            fp.height             = height_;
+            fp.lut_dim            = 33u;
+            fp.curve_n            = 256u;
+            fp.logh_min           = print_lh_min_;
+            fp.logh_max           = print_lh_max_;
+            fp.enable_cholesky_gh = useGh ? 1u : 0u;
+            fp.luma_corr_share    = missGrainVar.luma_corr_share;
+            for (int c = 0; c < 3; ++c) {
+                fp.src_d_max[c]   = stock_.material->nominal_dmax[c];
+                fp.print_d_max[c] = print_mat_->nominal_dmax[c];
+            }
+            fp.print_d_max[3]      = 1.0f; // Variable-contrast paper: soft + hard silver (print_media.slang)
+            if (useGh) {
+                for (int i = 0; i < 16; ++i) {
+                    fp.missing_var[i][0] = missGrainVar.var_by_density[0][i];
+                    fp.missing_var[i][1] = missGrainVar.var_by_density[1][i];
+                    fp.missing_var[i][2] = missGrainVar.var_by_density[2][i];
+                }
+            }
+            const float evLogH = (cfg.vc_pass.exposure_stops + activeEvOffset) * kLog10Of2;
+            fp.logh_shift[0]    = evLogH;
+            fp.logh_shift[1]    = evLogH;
+            fp.logh_shift[2]    = evLogH;
+            fp.logh_shift[3]    = std::max(cfg.vc_pass.preflash_linear_h, 0.0f);
+            fp.viewing_flare[0] = (prepared_surface_refl_ > 0.0f) ? 0.0f : cfg.paper_vc.viewing_flare;
+            fp.viewing_flare[1] = std::clamp(cfg.paper_vc.shadow_detail, 0.0f, 1.0f);
+            fp.viewing_flare[2] = std::clamp(cfg.paper_vc.highlight_detail, 0.0f, 1.0f);
+            fp.viewing_flare[3] = 1.0f;
+            fp.full_and_roi[0]  = width_;
+            fp.full_and_roi[1]  = height_;
+            fp.full_and_roi[2]  = 0u;
+            fp.full_and_roi[3]  = 0u;
+            DisplayControls effDisp = cfg.display;
+            if (vc_tone_state_.valid) {
+                fp.bpc = vc_tone_state_.bpc;
+                if (effDisp.medium_white_a == 0.0f && effDisp.medium_white_b == 0.0f) {
+                    effDisp.medium_white_a = vc_tone_state_.medium_white_oklab[0];
+                    effDisp.medium_white_b = vc_tone_state_.medium_white_oklab[1];
+                }
+            }
+            fp.grade   = makeOutputGradeGPU(cfg.output_grade);
+            fp.display = makeDisplayParamsGPU(effDisp);
+            uploadExistingPod(dev, slot.ubo_deliver, fp);
         } else if ((prepared_medium_ == SessionMediumKind::TransmissionPrint ||
                     prepared_medium_ == SessionMediumKind::ReflectionPaperColor) && print_mat_) {
             const bool cfgGh = (prepared_medium_ == SessionMediumKind::TransmissionPrint)
@@ -3401,6 +3543,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             enc.drawFullscreenFragment(pso_deliver_, target_tex, {bD, tD, {}});
         } else if (prepared_medium_ == SessionMediumKind::TransmissionPrint ||
                    prepared_medium_ == SessionMediumKind::ReflectionPaperColor ||
+                   prepared_medium_ == SessionMediumKind::ReflectionPaperVC ||
                    prepared_medium_ == SessionMediumKind::LabScan ||
                    prepared_medium_ == SessionMediumKind::Telecine) {
             BufferBinding bD[2] = {{slot.ubo_deliver, 0}, {buf_print_hd_, 0}};
