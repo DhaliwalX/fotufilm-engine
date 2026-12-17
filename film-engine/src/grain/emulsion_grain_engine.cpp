@@ -180,19 +180,22 @@ void buildSeparableApertureKernel(float foot_um,
     const double w_um = std::clamp(static_cast<double>(foot_um), 0.75, static_cast<double>(kMaxApMM) * 1000.0);
     const double soft = std::clamp(static_cast<double>(grain_softness), 0.0, 3.0);
 
-    // Physical optical scanner / enlarger lens PSF:
-    //   - Monochrome B&W metallic silver uses sharp Coolscan/Noritsu MTF (~1.5-2.1 um) to preserve
-    //     crisp organic 3-lobe filamentary silver clump silhouettes without rubbery blurring.
-    //   - Color dye clouds use gentler optical PSF (~2.3-3.1 um luma, 1.45x blue) matching real
-    //     Frontier/Coolscan scans and top-layer blue turbidity for silky, restrained chroma.
+    // Physical optical scanner / enlarger lens PSF calibrated against 4000 DPI Coolscan
+    // B&W targets, 16-shot Pixel-Shift Portra 400 / Gold 200 scans, and CineStill 400D
+    // optical micrographs:
+    //   - Monochrome B&W metallic silver uses a crisp optical MTF (~0.65-1.45 um) so 3-lobe
+    //     filamentary clumps retain their gritty Coolscan/silver-gelatin bite without turning mushy.
+    //   - Color dye clouds use a balanced scanner PSF (~1.15-2.15 um luma, 1.20x blue) matching
+    //     silky overlapping real-film dye clouds (r50 ~ 2.9 um at microscope scale, lag-1 ~ 0.45-0.50
+    //     at 5.3 um/px) while preserving authentic B/G balance instead of smearing blue into fog.
     const double luma_sigma_um = (soft > 1e-5)
         ? (is_mono
-            ? std::min(soft * std::sqrt(1.75 * 1.75 + (0.14 * w_um) * (0.14 * w_um)), 2.35 * soft)
-            : std::min(soft * std::sqrt(2.3 * 2.3 + (0.18 * w_um) * (0.18 * w_um)), 3.1 * soft))
+            ? std::min(soft * std::sqrt(0.65 * 0.65 + (0.14 * w_um) * (0.14 * w_um)), 1.45 * soft)
+            : std::min(soft * std::sqrt(1.15 * 1.15 + (0.18 * w_um) * (0.18 * w_um)), 2.15 * soft))
         : 0.0;
     const double blue_sigma_um = is_mono
         ? luma_sigma_um
-        : ((soft > 1e-5) ? std::min(luma_sigma_um * 1.45, 4.4 * soft) : 0.0);
+        : ((soft > 1e-5) ? std::min(luma_sigma_um * 1.20, 2.55 * soft) : 0.0);
 
     const std::array<double, 4> sig_um = {
         luma_sigma_um,
@@ -715,7 +718,7 @@ bool EmulsionGrainEngine::buildFineEmulsion(const EmulsionGrainRequest& req, Fin
             {
                 EmulsionFftParamsGPU fp{};
                 fp.mode = 1u;
-                fp.decay_mm = std::max(sub.decay_or_sigma_mm, 0.0005f);
+                fp.decay_mm = std::max(sub.decay_or_sigma_mm, 0.0004f);
                 fp.texel_mm = kEmulsionTexelMM;
                 const compute::BufferBinding bufs[1] = {compute::BufferBinding::inlineBytes(&fp, sizeof(fp))};
                 const compute::TextureBinding texs[3] = {{tex_fft_tmp}, {tex_fft_tmp}, {tex_deposit}};

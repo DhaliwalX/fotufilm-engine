@@ -14,9 +14,9 @@ constexpr double kInvLn10 = 0.43429448190325182765;
 constexpr double kPoolGain = 0.1;
 constexpr double kMarkDispersion = 0.5;
 constexpr double kMarkSecondMoment = 1.0 + kMarkDispersion * kMarkDispersion; // 1.25
-constexpr float  kSilverGrainEdge    = 12.0f;
+constexpr float  kSilverGrainEdge    = 16.0f;
 constexpr float  kJarvisFastDecayMM  = 0.00105f; // Jarvis (1992/1995) fast dye cloud (r_mean ~ 2.1 um, ~4.5 um diam)
-constexpr float  kJarvisSlowDecayMM  = 0.00062f; // Jarvis (1992) coupler-rich fine slow layer (~2.6 um diam)
+constexpr float  kJarvisSlowDecayMM  = 0.00058f; // Jarvis (1992) coupler-rich fine slow layer (~2.4 um diam)
 constexpr int    kHitThreshold       = 3;
 constexpr size_t kClassCount         = 36; // E0 from -3.0 to +4.0 step 0.2
 constexpr size_t kFitPoints          = 141; // logH from -3.5 to +3.5 step 0.05
@@ -581,8 +581,8 @@ EmulsionRecord buildSingleRecord(const assets::ResolvedFilmStock& stock,
 
     // Stock-scaled Jarvis decay range (coupler-starved fast top sublayer -> coupler-rich slow bottom sublayer).
     const float stockJarvisScale = std::sqrt(std::clamp((stock.grain_clump_radius_mm * grain_size_scale) / 0.0045f, 0.45f, 2.25f));
-    const float kFastMM = std::clamp(kJarvisFastDecayMM * stockJarvisScale, 0.00085f, 0.0022f);
-    const float kSlowMM = std::clamp(kJarvisSlowDecayMM * stockJarvisScale, 0.00065f, 0.0014f);
+    const float kFastMM = std::clamp(kJarvisFastDecayMM * stockJarvisScale, 0.00080f, 0.0020f);
+    const float kSlowMM = std::clamp(kJarvisSlowDecayMM * stockJarvisScale, 0.00055f, 0.00125f);
     const double fastestBinR = (!bins.empty() && bins[0].cloud_radius_mm > 0.0) ? bins[0].cloud_radius_mm : 1.0;
 
     // Single-emulsion B&W metallic silver physics:
@@ -612,7 +612,7 @@ EmulsionRecord buildSingleRecord(const assets::ResolvedFilmStock& stock,
         const float relRadius = static_cast<float>(std::clamp(bins[b].cloud_radius_mm / fastestBinR, 0.1, 1.0));
         if (isSilver) {
             // Projected 3-lobe filamentary silver clump radius anchored to stock `grain_clump_radius_mm`.
-            const float rEffMM = rClumpSilverMM * (0.5f * kSilverClumpLadder[b] + 0.5f * std::clamp(relRadius, 0.22f, 1.0f));
+            const float rEffMM = 0.98f * rClumpSilverMM * (0.5f * kSilverClumpLadder[b] + 0.5f * std::clamp(relRadius, 0.22f, 1.0f));
             const double clumpAreaMM2 = kPi * static_cast<double>(rEffMM) * static_cast<double>(rEffMM);
             const double share = (totalSilverDemand > 1e-12)
                 ? (std::max(bins[b].demand_at_full, 0.0) / totalSilverDemand)
@@ -621,13 +621,13 @@ EmulsionRecord buildSingleRecord(const assets::ResolvedFilmStock& stock,
             sub.coated_per_mm2 = static_cast<float>((silverLamAMax * share) / std::max(clumpAreaMM2, 1e-9));
             sub.capacity = sharedSilverCap;
             sub.edge = kSilverGrainEdge;
-            // 3 overlapping jagged silver lobes whose union has effective area pi * rEffMM^2 (areaFactor(12) ~ 2.523).
-            sub.decay_or_sigma_mm = std::max(0.2838f * rEffMM, 0.00035f);
+            // 3 crisp overlapping jagged silver lobes whose union produces organic metallic silhouettes.
+            sub.decay_or_sigma_mm = std::max(0.255f * rEffMM, 0.00035f);
             sub.smallest_sigma_mm = sub.decay_or_sigma_mm;
-            sub.lobe_offset_mm = 0.42f * rEffMM;
+            sub.lobe_offset_mm = 0.45f * rEffMM;
             sub.dye_per_cloud_mm2 = static_cast<float>(clumpAreaMM2 * static_cast<double>(sharedSilverCap));
-            // Classic cubic-grain emulsions (Tri-X/HP5+) show slightly more jagged filament eccentricity than T-grain.
-            sub.eccentricity_max = (stock.grain_clump_radius_mm >= 0.0065f) ? 1.38f : 1.24f;
+            // Classic cubic-grain emulsions (Tri-X/HP5+) show more jagged filament eccentricity than T-grain.
+            sub.eccentricity_max = (stock.grain_clump_radius_mm >= 0.0065f) ? 1.46f : 1.28f;
 
             const float idealCellMM = std::sqrt(4.5f / std::max(sub.coated_per_mm2, 1.0f));
             const int rawCells = static_cast<int>(std::round(kEmulsionPeriodMM / std::max(idealCellMM, 1e-5f)));

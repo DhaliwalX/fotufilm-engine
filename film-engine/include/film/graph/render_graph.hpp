@@ -76,8 +76,8 @@ struct FilmSimulateParams {
     float                grain_mottle_share_override = -1.0f; // < 0 => stock default, else [0..0.9]
     float                grain_mottle_ratio_override =  0.0f; // <= 0 => stock default, else [1..8]
     float                grain_size_scale            =  1.0f; // scales clump radius / emulsion magnification (default 1.0)
-    float                grain_luma_corr_override    = -1.0f; // < 0 => stock default scaled by grain_colour_scale, else [0..0.999]
-    float                grain_colour_scale          =  1.0f; // [0..1] scales stock chromatic grain independence (1.0 = stock default, 0.0 = luma-locked)
+    float                grain_luma_corr_override    = -1.0f; // < 0 => physical emulsion base rho (~0.15) scaled by grain_colour_scale, else [0..0.999]
+    float                grain_colour_scale          =  1.0f; // [0..1] chromatic grain independence (1.0 = physical C/M/Y dye clouds, 0.0 = luma-locked)
     std::array<float, 3> grain_layer_weights_scale{1.0f, 1.0f, 1.0f};
     float                grain_softness              =  1.0f; // 0 = raw box aperture, 1 = optical scanner/enlarger PSF
     float                halation_return_ratio       = -1.0f; // < 0 => stock default, else [0..1]

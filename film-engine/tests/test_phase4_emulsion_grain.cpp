@@ -359,6 +359,36 @@ void testAntiRepetitionAndChannelIndependence(IGpuDevice& dev, FilmEngineRuntime
                     worstAC, rhoRG, rhoGB);
     }
 
+    // Default grain_colour_scale=1.0 keeps physical C/M/Y dye-cloud independence (~0.15 base rho, never legacy 0.60)
+    {
+        RenderRequest req{};
+        req.scene_tex = scene; req.scene_content_hash = 0;
+        req.simulate.stock_id = "vision500t";
+        req.simulate.enable_mtf = false; req.simulate.enable_halation = false; req.simulate.enable_dir = false;
+        req.simulate.enable_grain = true; req.simulate.frame_seed = 99u;
+        req.simulate.gate_width_mm = 0.006f * W; req.simulate.gate_height_mm = 0.006f * H;
+        req.medium = OutputMediumKind::DirectView; req.target_tex = dummy;
+        auto res = rt.renderStill(req);
+        EXPECT_TRUE(res.ok, "render default chromatic grain_colour_scale=1.0");
+        auto fR = readbackDensityChannel(dev, res.developed, W, H, 0);
+        auto fG = readbackDensityChannel(dev, res.developed, W, H, 1);
+        auto fB = readbackDensityChannel(dev, res.developed, W, H, 2);
+        auto sR = computeFieldStats(fR, W, H);
+        auto sG = computeFieldStats(fG, W, H);
+        auto sB = computeFieldStats(fB, W, H);
+        double covRG = 0.0, covGB = 0.0;
+        for (size_t i = 0; i < static_cast<size_t>(W) * H; ++i) {
+            covRG += (fR[i] - sR.mean) * (fG[i] - sG.mean);
+            covGB += (fG[i] - sG.mean) * (fB[i] - sB.mean);
+        }
+        double rhoRG = (covRG / (static_cast<double>(W) * H)) / (sR.std * sG.std);
+        double rhoGB = (covGB / (static_cast<double>(W) * H)) / (sG.std * sB.std);
+        EXPECT_TRUE(rhoRG > 0.05 && rhoRG < 0.25 && rhoGB > 0.05 && rhoGB < 0.25,
+                    "Default grain_colour_scale=1.0 preserves physical C/M/Y independence (~0.15 rho, not legacy 0.60)");
+        std::printf("  [PASS] Vision3 500T default colour=1.0: corr(R,G)=%+.4f, corr(G,B)=%+.4f (within [0.05, 0.25])\n",
+                    rhoRG, rhoGB);
+    }
+
     dev.destroyTexture(scene);
     dev.destroyTexture(dummy);
 }
