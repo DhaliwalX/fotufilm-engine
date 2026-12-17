@@ -144,9 +144,10 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
     public static let balanceRange: ClosedRange<Float> = 0...4
 
     /// How far past where a scan's holder begins, in density, a channel still counts as film:
-    /// the holder's limit is the mean of a pixel's channels, and the densest film's densest
-    /// channel lies past it.
-    public static let holderMargin: Float = 0.3
+    /// the holder's limit is the mean of a pixel's channels, while a saturated highlight (such as
+    /// a bright blue sky on orange-masked C-41 film) can sit ~0.5–0.6 D denser in its single peak
+    /// dye channel than the 3-channel mean.
+    public static let holderMargin: Float = 0.65
 
     /// Reads `stock` against `border` with the frame's `gains`, its balance as an `exposure`
     /// added to each record in log exposure, crosstalk `weights` (`Balance.weights`), each

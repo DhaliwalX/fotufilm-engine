@@ -206,6 +206,17 @@ extension ApproximateNegativeScan {
             let guardShare = smoothstep(0.35, 0.70, spread) * smoothstep(0.18, -0.05, q.q20)
             let sExcess = sTint + guardShare * (sWarm - sTint)
             adjTint = sTint * tFloor + sExcess * tExcess
+        } else if eTint < 0, let q = tintQuantiles {
+            // Symmetric subject-failure guard for red/orange/magenta-dominant scenes (e.g. torii
+            // gates, brick, sunsets): when the least-magenta 20% of pixels (`q80`) sit near neutral
+            // across a wide spread, damp excess negative Duv so saturated warm subjects never push
+            // neutral stone or shadows cyan-green.
+            let tFloor = max(eTint, min(0, q.q80))
+            let tExcess = min(0, eTint - tFloor)
+            let spread = max(0, q.q80 - q.q20)
+            let guardShare = smoothstep(0.35, 0.70, spread) * smoothstep(-0.18, 0.05, q.q80)
+            let sExcess = sTint + guardShare * (sWarm * 0.5 - sTint)
+            adjTint = sTint * tFloor + sExcess * tExcess
         } else {
             adjTint = sTint * eTint
         }
@@ -322,7 +333,7 @@ extension ApproximateNegativeScan {
         guard validCells >= 16 else { return nil }
 
         let c0 = stock.curves[0], c1 = stock.curves[1], c2 = stock.curves[2]
-        let (_, uTint) = planckianBasis(for: stock)
+        let (uWarm, uTint) = planckianBasis(for: stock)
         let invLog2 = 1 / log10(Float(2))
         let gw = grid.width, gh = grid.height
         let step = max(1, max(gw, gh) / 52)
@@ -400,39 +411,95 @@ extension ApproximateNegativeScan {
                 mREdge = 1; mBEdge = 1; relEdge = 0
             }
 
-            // 2. Neutral-core IRLS in inverse-H&D log-exposure space
+            // 2. Multi-seed Bayesian neutral-core IRLS in inverse-H&D log-exposure space.
+            // Seeding only at the global median suffers classic color subject failure whenever a
+            // large saturated subject (e.g. vermilion torii gates, deep blue sky/ocean, lush
+            // foliage) exceeds ~45% of the frame, locking IRLS onto the subject and shifting true
+            // neutrals toward its complement. Evaluating three seeds (global median, film-base
+            // origin, and Planckian-prior weighted centroid) and selecting the highest-posterior
+            // mode lets real neutral clusters near the physical film base beat saturated subjects
+            // while preserving genuine whole-frame casts (tungsten, fluorescent, expired green).
             var drVals = [Float](repeating: 0, count: castIdx.count)
             var dbVals = [Float](repeating: 0, count: castIdx.count)
             var tintVals = [Float](repeating: 0, count: castIdx.count)
+            var totCastW = 0.0
+            var priorWSum = 0.0, priorRSum = 0.0, priorBSum = 0.0
             for (k, i) in castIdx.enumerated() {
                 let h = hBuf[i]
                 let dr = h.x - h.y
                 let db = h.z - h.y
                 drVals[k] = dr
                 dbVals[k] = db
-                tintVals[k] = (-dr * uTint.x - db * uTint.y) * invLog2
+                let eW = Double(-dr * uWarm.x - db * uWarm.y) * Double(invLog2)
+                let eT = Double(-dr * uTint.x - db * uTint.y) * Double(invLog2)
+                tintVals[k] = Float(eT)
+                let cw = Double(weights[i])
+                totCastW += cw
+                let sigmaTSeed = eT >= 0 ? 1.00 : 0.35
+                let pw = cw * exp(-0.5 * ((eW * eW) / (1.05 * 1.05) + (eT * eT) / (sigmaTSeed * sigmaTSeed)))
+                priorWSum += pw
+                priorRSum += pw * Double(dr)
+                priorBSum += pw * Double(db)
             }
             var drCopy = drVals, dbCopy = dbVals
-            var dR0 = Double(selectNth(&drCopy, drCopy.count / 2))
-            var dB0 = Double(selectNth(&dbCopy, dbCopy.count / 2))
+            let medR = Double(selectNth(&drCopy, drCopy.count / 2))
+            let medB = Double(selectNth(&dbCopy, dbCopy.count / 2))
             let invTwoSigma2 = 1.0 / (2.0 * 0.09 * 0.09)
-            for _ in 0..<3 {
-                var wSum = 0.0, rSum = 0.0, bSum = 0.0
-                for (k, i) in castIdx.enumerated() {
-                    let dr = Double(drVals[k])
-                    let db = Double(dbVals[k])
-                    let er = dr - dR0
-                    let eb = db - dB0
-                    let wn = Double(weights[i]) * exp(-(er * er + eb * eb) * invTwoSigma2)
-                    wSum += wn
-                    rSum += wn * dr
-                    bSum += wn * db
+
+            func runIRLS(seedR: Double, seedB: Double) -> (r: Double, b: Double, mass: Double) {
+                var cR = seedR, cB = seedB
+                for _ in 0..<4 {
+                    var wSum = 0.0, rSum = 0.0, bSum = 0.0
+                    for (k, i) in castIdx.enumerated() {
+                        let dr = Double(drVals[k])
+                        let db = Double(dbVals[k])
+                        let er = dr - cR
+                        let eb = db - cB
+                        let wn = Double(weights[i]) * exp(-(er * er + eb * eb) * invTwoSigma2)
+                        wSum += wn
+                        rSum += wn * dr
+                        bSum += wn * db
+                    }
+                    guard wSum > 1e-9 else { return (cR, cB, 0) }
+                    cR = rSum / wSum
+                    cB = bSum / wSum
                 }
-                if wSum > 1e-9 {
-                    dR0 = rSum / wSum
-                    dB0 = bSum / wSum
+                var finalW = 0.0
+                for (k, i) in castIdx.enumerated() {
+                    let er = Double(drVals[k]) - cR
+                    let eb = Double(dbVals[k]) - cB
+                    finalW += Double(weights[i]) * exp(-(er * er + eb * eb) * invTwoSigma2)
+                }
+                return (cR, cB, totCastW > 1e-9 ? finalW / totCastW : 0)
+            }
+
+            func modeScore(_ m: (r: Double, b: Double, mass: Double)) -> Double {
+                guard m.mass >= 0.05 else { return -.infinity }
+                let eW = (-m.r * Double(uWarm.x) - m.b * Double(uWarm.y)) * Double(invLog2)
+                let eT = (-m.r * Double(uTint.x) - m.b * Double(uTint.y)) * Double(invLog2)
+                let sigmaW = 1.05
+                let sigmaT = eT >= 0 ? 1.20 : 0.35
+                let prior = -0.5 * ((eW * eW) / (sigmaW * sigmaW) + (eT * eT) / (sigmaT * sigmaT))
+                return log(m.mass) + prior
+            }
+
+            let medMode = runIRLS(seedR: medR, seedB: medB)
+            var best = medMode
+            var bestScore = modeScore(medMode)
+            let originMode = runIRLS(seedR: 0, seedB: 0)
+            let originScore = modeScore(originMode)
+            if originScore > bestScore {
+                best = originMode
+                bestScore = originScore
+            }
+            if priorWSum > 1e-9 {
+                let priorMode = runIRLS(seedR: priorRSum / priorWSum, seedB: priorBSum / priorWSum)
+                if modeScore(priorMode) > bestScore {
+                    best = priorMode
                 }
             }
+            let dR0 = best.r
+            let dB0 = best.b
 
             // Compute weighted unmixed neutral-core centroid (for diagnostics)
             var uSum = SIMD3<Double>.zero

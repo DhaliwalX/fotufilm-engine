@@ -1298,6 +1298,54 @@ void testFilmScannerAllTiersAndProducerAgnosticPrint(IGpuDevice& dev, FilmEngine
         dev.destroyTexture({scSepRes.developed.density_tex.id});
     }
 
+    // 4E-b. Sample bounds regression: single dense blue-sky channel below min_sample_rgb MUST NOT
+    // be misclassified as 4.0 D opaque holder, while an all-channel-dark holder pixel MUST be!
+    {
+        constexpr uint32_t SW = 4, SH = 1;
+        std::vector<float> sbPix(SW * SH * 4, 1.0f);
+        // Pixel 0: bright blue sky (R & G healthy film, ONLY B below min_sample = reb * 10^-1.5)
+        sbPix[0] = reb500[0] * 0.25f; sbPix[1] = reb500[1] * 0.12f; sbPix[2] = reb500[2] * 0.015f;
+        // Pixel 1: real opaque holder (all 3 channels dark)
+        sbPix[4] = 0.0f; sbPix[5] = 0.0f; sbPix[6] = 0.0f;
+        // Pixel 2: bare backlight (brighter than max_sample)
+        sbPix[8] = reb500[0] * 5.0f; sbPix[9] = reb500[1] * 5.0f; sbPix[10] = reb500[2] * 5.0f;
+        // Pixel 3: normal mid-grey film
+        sbPix[12] = reb500[0] * 0.25f; sbPix[13] = reb500[1] * 0.25f; sbPix[14] = reb500[2] * 0.25f;
+
+        auto sbTex = dev.createTexture({SW, SH, 1, PixelFormat::RGBA32Float, TextureDim::Tex2D,
+                                        TextureUsage::Sampled | TextureUsage::CopyDst, "ScanSampleBoundsTest"});
+        dev.uploadTexture2D(sbTex, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(sbPix.data()),
+                                                            sbPix.size() * sizeof(float)), SW * 16);
+        ScannerConfig sbCfg = sc500;
+        sbCfg.use_sample_bounds = true;
+        const float minScale = std::pow(10.0f, -1.5f);
+        sbCfg.min_sample_rgb = {reb500[0] * minScale, reb500[1] * minScale, reb500[2] * minScale};
+        sbCfg.max_sample_rgb = {reb500[0] * 2.0f, reb500[1] * 2.0f, reb500[2] * 2.0f};
+        sbCfg.opaque_density = 4.0f;
+        auto sbRes = scanner.scanToDevelopedFilm(sbTex, sbCfg);
+        EXPECT_TRUE(sbRes.ok, "scan sample bounds regression test ok");
+        if (sbRes.ok) {
+            std::vector<uint16_t> u16(SW * SH * 4, 0);
+            dev.readbackTexture2D({sbRes.developed.density_tex.id},
+                                  std::span<uint8_t>(reinterpret_cast<uint8_t*>(u16.data()), u16.size() * 2),
+                                  SW * 8);
+            auto unpackD = [&](uint32_t px, uint32_t ch) {
+                return (static_cast<float>(u16[px * 4 + ch]) - 4369.0f) * (5.10f / 65535.0f);
+            };
+            const float skyR = unpackD(0, 0), skyG = unpackD(0, 1);
+            const float hldR = unpackD(1, 0), hldG = unpackD(1, 1), hldB = unpackD(1, 2);
+            const float bareG = unpackD(2, 1);
+            EXPECT_TRUE(skyR < 1.5f && skyG < 2.0f,
+                        "Single dense blue-sky channel below min_sample_rgb stays film (not 4.0 D opaque white)");
+            EXPECT_TRUE(hldR > 3.0f && hldG > 3.0f && hldB > 3.0f,
+                        "All-channel-dark holder pixel still classifies as opaque white");
+            EXPECT_TRUE(std::abs(bareG) < 0.05f,
+                        "Bare backlight above max_sample_rgb still classifies as 0.0 D black");
+            dev.destroyTexture({sbRes.developed.density_tex.id});
+        }
+        dev.destroyTexture(sbTex);
+    }
+
     // 4F. Also pipe SCANNED HP5+ R32Float Mono -> 2-Pass Split-Grade VC B&W Paper!
     std::vector<float> scanHp5Pix(W * H * 4, 1.0f);
     std::array<float, 3> rebHp5{1.0f, 1.0f, 1.0f};

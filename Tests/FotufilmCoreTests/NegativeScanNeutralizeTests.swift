@@ -197,4 +197,71 @@ final class NegativeScanNeutralizeTests: XCTestCase {
         XCTAssertLessThan(abs(bTiny.gains.x - b0.gains.x), 0.01,
                           "Auto slope gains must ramp smoothly from 0% without a jump")
     }
+
+    func testAnalyzeGridResistsRedOrangeSubjectFailureWhenNeutralClusterExists() throws {
+        let stock = try makeStock("portra400")
+        let (uWarm, uTint) = ApproximateNegativeScan.planckianBasis(for: stock)
+        let log2Ten = log10(Float(2))
+        let gw = 20, gh = 20
+        var cells: [SIMD4<Float>] = []
+        cells.reserveCapacity(gw * gh)
+        // 65% vivid vermilion-orange subject (+1.5 stops R, -0.5 stops B relative to G) +
+        // 35% neutral stone/shadow ramp near (0, 0): solver must lock onto the neutral cluster
+        // instead of shifting stone/shadows cyan-green.
+        for y in 0..<gh {
+            for x in 0..<gw {
+                let stops = Float(-1.2 + 2.4 * Double(x) / Double(gw - 1))
+                let h = stops * log2Ten
+                let isVermilion = y < 13 // 65% of frame
+                let shift = isVermilion
+                    ? SIMD3<Float>(1.50 * log2Ten, 0, -0.50 * log2Ten)
+                    : SIMD3<Float>(0.02 * log2Ten, 0, -0.02 * log2Ten)
+                let filmD = NegativeScanModel.density(stock: stock, logExposure: h, shift: shift)
+                let net = SIMD3(filmD[0] - stock.curves[0].dMin,
+                                filmD[1] - stock.curves[1].dMin,
+                                filmD[2] - stock.curves[2].dMin)
+                cells.append(SIMD4(net.x, net.y, net.z, 1.0))
+            }
+        }
+        let grid = ApproximateNegativeScan.DensityGrid(width: gw, height: gh, cells: cells)
+        let analysis = try XCTUnwrap(
+            ApproximateNegativeScan.analyzeGrid(grid, stock: stock, unmix: { $0 }, solveSlopes: false)
+        )
+        let eR = analysis.fullExposure.x / log2Ten
+        let eB = analysis.fullExposure.z / log2Ten
+        let eWarm = eR * uWarm.x + eB * uWarm.y
+        let eTint = eR * uTint.x + eB * uTint.y
+        XCTAssertLessThan(abs(eTint), 0.20, "Must not push neutral stone cyan-green on vermilion scenes")
+        XCTAssertLessThan(abs(eWarm), 0.25, "Must stay near neutral cluster instead of vermilion subject")
+    }
+
+    func testAnalyzeGridStillNeutralizesWholeFrameGreenCast() throws {
+        let stock = try makeStock("portra400")
+        let (_, uTint) = ApproximateNegativeScan.planckianBasis(for: stock)
+        let log2Ten = log10(Float(2))
+        let gw = 16, gh = 16
+        var cells: [SIMD4<Float>] = []
+        cells.reserveCapacity(gw * gh)
+        // Uniform +1.0 stop green cast across the whole frame (fluorescent / mercury floodlights).
+        let greenShift = SIMD3<Float>(-1.0 * uTint.x * log2Ten, 0, -1.0 * uTint.y * log2Ten)
+        for y in 0..<gh {
+            for x in 0..<gw {
+                let stops = Float(-1.2 + 2.4 * Double(x) / Double(gw - 1))
+                    + Float(-0.2 + 0.4 * Double(y) / Double(gh - 1))
+                let filmD = NegativeScanModel.density(stock: stock, logExposure: stops * log2Ten, shift: greenShift)
+                let net = SIMD3(filmD[0] - stock.curves[0].dMin,
+                                filmD[1] - stock.curves[1].dMin,
+                                filmD[2] - stock.curves[2].dMin)
+                cells.append(SIMD4(net.x, net.y, net.z, 1.0))
+            }
+        }
+        let grid = ApproximateNegativeScan.DensityGrid(width: gw, height: gh, cells: cells)
+        let analysis = try XCTUnwrap(
+            ApproximateNegativeScan.analyzeGrid(grid, stock: stock, unmix: { $0 }, solveSlopes: false)
+        )
+        let eR = analysis.fullExposure.x / log2Ten
+        let eB = analysis.fullExposure.z / log2Ten
+        let eTint = eR * uTint.x + eB * uTint.y
+        XCTAssertGreaterThan(eTint, 0.85, "Uniform whole-frame green cast must still neutralize fully")
+    }
 }

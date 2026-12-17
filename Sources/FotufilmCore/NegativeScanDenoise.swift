@@ -484,7 +484,7 @@ public enum NegativeScanDenoise {
                                             let nb = src[off + 2] - flare.z
                                             let bright = !(nr < maxS.x) || !(ng < maxS.y) || !(nb < maxS.z)
                                                 || !nr.isFinite || !ng.isFinite || !nb.isFinite
-                                            let dark = !(nr > minS.x) || !(ng > minS.y) || !(nb > minS.z)
+                                            let dark = !(nr > minS.x) && !(ng > minS.y) && !(nb > minS.z)
                                             if bright {
                                                 bm[i] = 1
                                                 vm[i] = 0
@@ -496,9 +496,9 @@ public enum NegativeScanDenoise {
                                                 p1[i] = opaqueVal * dyePeaks.y
                                                 p2[i] = opaqueVal * dyePeaks.z
                                             } else {
-                                                let s0 = -log10(nr / clear.x)
-                                                let s1 = -log10(ng / clear.y)
-                                                let s2 = -log10(nb / clear.z)
+                                                let s0 = -log10(max(nr, clear.x * 1e-6) / clear.x)
+                                                let s1 = -log10(max(ng, clear.y * 1e-6) / clear.y)
+                                                let s2 = -log10(max(nb, clear.z * 1e-6) / clear.z)
                                                 let r0 = w0.x * s0 + w0.y * s1 + w0.z * s2
                                                 let r1 = w1.x * s0 + w1.y * s1 + w1.z * s2
                                                 let r2 = w2.x * s0 + w2.y * s1 + w2.z * s2
