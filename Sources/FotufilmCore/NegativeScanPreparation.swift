@@ -59,7 +59,67 @@ public enum NegativeScanPreparation {
                                   gains.baseAddress, Int32(light?.width ?? 1),
                                   Int32(light?.height ?? 1), parameters)
         }
+        // A build without the scan kernels (-3) reads the scan with their Swift references.
+        if status == -3 {
+            prepareWithoutKernels(rgba, width: width, height: height, light: light, plain: plain)
+            return
+        }
         guard status == 0 else { throw Failure.unprepared }
+    }
+
+    /// `prepare` without the kernels, as their Swift references read the scan: the light source
+    /// divided out in linear sRGB as `NegativeLightFrame.gain` interpolates it, then the plain
+    /// reading `PlainNegativeScan.light(of:)`. Denoise is `prepare`'s and is not repeated here.
+    public static func prepareWithoutKernels(_ rgba: UnsafeMutableBufferPointer<Float>,
+                                             width: Int, height: Int,
+                                             light: (width: Int, height: Int, gains: [Float])?,
+                                             plain: PlainNegativeScan?) {
+        guard width > 0, height > 0, rgba.count >= width * height * 4,
+              let base = rgba.baseAddress else { return }
+        let light = light.flatMap {
+            $0.width > 0 && $0.height > 0 && $0.gains.count == $0.width * $0.height * 3 ? $0 : nil
+        }
+        guard light != nil || plain != nil else { return }
+        let pixels = UncheckedPointer(base)
+        DispatchQueue.concurrentPerform(iterations: height) { y in
+            let row = pixels.base + y * width * 4
+            for x in 0..<width {
+                let p = row + x * 4
+                var sample = SIMD3(p[0], p[1], p[2])
+                if let light {
+                    let gain = lightGain(light, x: (Float(x) + 0.5) / Float(width),
+                                         y: (Float(y) + 0.5) / Float(height))
+                    sample = ColorScience.linearSRGBToRec2020(
+                        AutomaticNegativeScan.rec2020ToSRGB(sample) / gain)
+                }
+                if let plain { sample = plain.light(of: sample) }
+                p[0] = sample.x; p[1] = sample.y; p[2] = sample.z
+            }
+        }
+    }
+
+    /// The light's gains at a unit point of the frame: bilinear between cell centres, the edges
+    /// holding their outermost cell (`NegativeLightFrame.gain`).
+    private static func lightGain(_ light: (width: Int, height: Int, gains: [Float]),
+                                  x: Float, y: Float) -> SIMD3<Float> {
+        let fx = min(max(x * Float(light.width) - 0.5, 0), Float(light.width - 1))
+        let fy = min(max(y * Float(light.height) - 0.5, 0), Float(light.height - 1))
+        let x0 = Int(fx), y0 = Int(fy)
+        let x1 = min(x0 + 1, light.width - 1), y1 = min(y0 + 1, light.height - 1)
+        let tx = fx - Float(x0), ty = fy - Float(y0)
+        func cell(_ cx: Int, _ cy: Int) -> SIMD3<Float> {
+            let i = (cy * light.width + cx) * 3
+            return SIMD3(light.gains[i], light.gains[i + 1], light.gains[i + 2])
+        }
+        let top = cell(x0, y0) * (1 - tx) + cell(x1, y0) * tx
+        let bottom = cell(x0, y1) * (1 - tx) + cell(x1, y1) * tx
+        return top * (1 - ty) + bottom * ty
+    }
+
+    /// Rows written from concurrent iterations, each its own.
+    private struct UncheckedPointer: @unchecked Sendable {
+        let base: UnsafeMutablePointer<Float>
+        init(_ base: UnsafeMutablePointer<Float>) { self.base = base }
     }
 
     /// The last seven of the kernel's parameters for `plain`: the scan's stray light, the toe's

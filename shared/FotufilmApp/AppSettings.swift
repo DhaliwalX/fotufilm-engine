@@ -617,10 +617,8 @@ final class AppSettings: ObservableObject {
     }
     #endif
 
-    /// Default estimated-halation setting derived from the stored 1080p30 capability measurement.
-    nonisolated static var defaultEstimatedHalationEnabled: Bool {
-        HalationCapability.capableDefault
-    }
+    /// Estimated halation is off unless chosen.
+    nonisolated static var defaultEstimatedHalationEnabled: Bool { false }
 
     nonisolated static var storedEstimatedHalationEnabled: Bool {
         if UserDefaults.standard.object(forKey: Key.estimatedHalation) != nil {
@@ -784,7 +782,6 @@ final class AppSettings: ObservableObject {
         couplerBarrierGreenBlue = Self.storedCouplerBarrierGreenBlue
         shareCrashReports = Self.storedShareCrashReports
         debugInspector = Self.storedDebugInspector
-        HalationCapability.probeSoon()
     }
 
     /// Back to the house choices.

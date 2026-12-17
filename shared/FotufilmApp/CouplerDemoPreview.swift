@@ -7,16 +7,13 @@ import FotufilmCore
 #if canImport(FotufilmImaging)
 import FotufilmImaging
 #endif
-#if canImport(FotufilmMetal)
-import FotufilmMetal
-#endif
+import Metal
 
 /// Develops `SpectrumScene` so the Film Model screen can show what its controls do.
 ///
-/// This goes through `HalideMetalFilmRenderer`, which is the engine a photograph goes through, not
-/// a drawing of what the engine would do. `FotufilmEngine`'s CPU path is not an option here:
-/// `fotufilm_halide_available()` returns 0 in the iOS AOT build, so on a phone that path develops
-/// nothing at all.
+/// This goes through the app's frame renderer (`VideoPipeline.previewRendererFactory`), the engine
+/// a photograph goes through, not a drawing of what the engine would do. Without one installed
+/// there is no picture.
 ///
 /// Everything except the coupler controls is left at the stock's own calibrated values — no
 /// exposure, no grade, no grain. The screen is showing the film model, so anything the user has
@@ -89,26 +86,17 @@ enum CouplerDemoPreview {
     /// thread and let the cache absorb the repeats.
     static func image(for settings: Settings) -> CGImage? {
         if let hit = cacheLock.withLock({ cache[settings] }) { return hit }
-        guard let stock = stock(for: settings.stockID),
-              let engine = HalideMetalFilmRenderer.shared else { return nil }
-
+        guard let stock = stock(for: settings.stockID) else { return nil }
         let width = sceneSize.width, height = sceneSize.height
         let scene = SpectrumScene.make(width: width, height: height)
-
         var options = FotufilmEngine.Options()
         options.grainScale = 0
         options.halationModel = settings.halationModel
         options.useEstimatedHalationProfile = settings.estimatedHalation
         options.couplerGapReachScales = settings.gapReach.map(Float.init)
         options.couplerSelfScale = Float(settings.selfScale)
-
-        var developed = [Float](repeating: 0, count: width * height * 4)
-        engine.prepare(stock: stock, options: options,
-                       frameWidth: width, frameHeight: height)
-        guard engine.processLinearFloat(scene.interleavedRGBA(), into: &developed,
-                                        width: width, height: height,
-                                        stock: stock, options: options) else { return nil }
-
+        guard let developed = develop(scene.interleavedRGBA(), stock: stock, options: options,
+                                      width: width, height: height) else { return nil }
         let pixels = UnsafeMutableBufferPointer<UInt16>
             .allocate(capacity: width * height * 4)
         pixels.initialize(repeating: 0)
@@ -130,6 +118,42 @@ enum CouplerDemoPreview {
             cache[settings] = image
         }
         return image
+    }
+
+    /// The renderer the strips develop through, made on first use and kept: the screen asks for a
+    /// strip on every slider step.
+    private static let rendererLock = NSLock()
+    private nonisolated(unsafe) static var renderer: (device: MTLDevice,
+                                                      frames: any VideoPipeline.PreviewFrameRenderer)?
+
+    /// The scene (linear Rec.2020 RGBA) developed into linear Display P3 RGBA, or nil.
+    private static func develop(_ scene: [Float], stock: FilmStock, options: FotufilmEngine.Options,
+                                width: Int, height: Int) -> [Float]? {
+        rendererLock.withLock {
+            if renderer == nil, let factory = VideoPipeline.previewRendererFactory,
+               let device = MTLCreateSystemDefaultDevice(),
+               let made = try? factory(device) {
+                renderer = (device, made)
+            }
+            guard let renderer else { return nil }
+            let bytes = width * height * 16
+            guard scene.count == width * height * 4,
+                  let input = scene.withUnsafeBytes({
+                      renderer.device.makeBuffer(bytes: $0.baseAddress!, length: bytes,
+                                                 options: .storageModeShared)
+                  }),
+                  let output = renderer.device.makeBuffer(length: bytes, options: .storageModeShared)
+            else { return nil }
+            do {
+                try renderer.frames.prepare(stock: stock, options: options, width: width, height: height)
+            } catch {
+                print("CouplerDemoPreview: \(error.localizedDescription)")
+                return nil
+            }
+            guard renderer.frames.process(input: input, output: output, frameIndex: 0) else { return nil }
+            return Array(UnsafeBufferPointer(start: output.contents().assumingMemoryBound(to: Float.self),
+                                             count: width * height * 4))
+        }
     }
 
     private static let displaySpace =
