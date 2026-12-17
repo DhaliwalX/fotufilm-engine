@@ -97,8 +97,15 @@ add_library(FilmAssets STATIC
     src/assets/spectral.cpp
     src/assets/status_unmix.cpp
     src/assets/reflectance_prior.cpp
+    src/assets/json_value.cpp
+    src/assets/stock_json_import.cpp
     src/assets/pack_loader.cpp
 )
+# The run-time stock importer mirrors the offline Python importer's double arithmetic operation for
+# operation; fused multiply-add contraction would change its results in the last bit.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    set_source_files_properties(src/assets/stock_json_import.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
 add_dependencies(FilmAssets film_assets_schema)
 target_include_directories(FilmAssets
     PUBLIC
