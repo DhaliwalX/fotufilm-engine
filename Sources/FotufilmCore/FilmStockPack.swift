@@ -493,9 +493,11 @@ public extension FilmStockDefinition {
             useForwardCouplerModel: schemaVersion >= Self.dirChemistrySchemaVersion)
     }
 
-    /// Capture a stock in its exact rendered form.
-    init(id: String, stock: FilmStock, subtitle: String? = nil,
-         nativeFormatID: String? = nil) {
+    /// Capture a stock in its exact rendered form. A host uses this to hand a stock that is not in
+    /// a compiled asset pack (a film from a user's pack, or a draft still being edited) to a
+    /// renderer that takes stock documents, such as Vogel's run-time stock registration.
+    public init(id: String, stock: FilmStock, subtitle: String? = nil,
+                nativeFormatID: String? = nil) {
         let usesDirChemistrySchema = stock.useForwardCouplerModel
             || stock.donorLayers.count > 1
             || stock.couplerReleaseKappa != [1, 1, 1]
