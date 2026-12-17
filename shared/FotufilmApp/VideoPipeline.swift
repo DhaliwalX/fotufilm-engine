@@ -9,9 +9,6 @@ import VideoToolbox
 #if canImport(FotufilmCore)
 import FotufilmCore
 #endif
-#if canImport(FotufilmMetal)
-import FotufilmMetal
-#endif
 #if canImport(FotufilmImaging)
 import FotufilmImaging
 #endif
@@ -748,79 +745,6 @@ enum VideoPipeline {
                                        colorSpace: space)
     }
 
-    /// Develops one already-decoded frame with the exact stock and adjustment configuration used by
-    /// the eventual movie export, through the engine's host-pointer entry point.
-    static func developPreview(
-        _ image: CGImage,
-        stock: FilmStock,
-        options: FotufilmEngine.Options,
-        frameIndex: UInt64
-    ) -> CGImage? {
-        guard let engine = HalideMetalFilmRenderer.shared,
-              let device = MTLCreateSystemDefaultDevice() else { return nil }
-        // An explicit mixture takes the delivery ratio; the film's own field stands.
-        var options = options
-        options.completeDeliveryMottle()
-        let width = image.width
-        let height = image.height
-        guard width > 0, height > 0,
-              let colorSpace = CGColorSpace(name: CGColorSpace.displayP3)
-        else { return nil }
-
-        let rowBytes = width * 4
-        let byteCount = rowBytes * height
-        guard let input = device.makeBuffer(length: byteCount,
-                                            options: .storageModeShared),
-              let output = device.makeBuffer(length: byteCount,
-                                             options: .storageModeShared)
-        else { return nil }
-        // Drawn into Display P3, which is what `processRGBA8` is contracted to take — the same
-        // encoded-P3 bytes the live path hands the engine. Naming sRGB here instead would spend a
-        // gamut expand on the way in and a contraction on the way out, and the paused frame would
-        // part company with the playing one.
-        guard let context = CGContext(
-            data: input.contents(),
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: rowBytes,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-        ) else { return nil }
-        context.interpolationQuality = .high
-        context.draw(image, in: CGRect(x: 0, y: 0,
-                                       width: width, height: height))
-
-        engine.prepare(stock: stock, options: options,
-                       frameWidth: width, frameHeight: height)
-        guard engine.processRGBA8(
-            input: input,
-            output: output,
-            width: width,
-            height: height,
-            stock: stock,
-            options: options,
-            frameIndex: frameIndex
-        ) else { return nil }
-
-        let data = Data(bytes: output.contents(), count: byteCount)
-        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
-        return CGImage(
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bitsPerPixel: 32,
-            bytesPerRow: rowBytes,
-            space: colorSpace,
-            bitmapInfo: CGBitmapInfo(
-                rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
-            provider: provider,
-            decode: nil,
-            shouldInterpolate: true,
-            intent: .defaultIntent
-        )
-    }
-
     /// Develops `asset` into `outputURL` with the selected native Apple codec.
     /// `FOTUFILM_EXPORT_SERIAL=1` holds the export to the relay it was: one frame in flight, each
     /// stage waiting on the last. The seam a proof is taken across — see `FilmRender.serialExport`.
@@ -865,14 +789,6 @@ enum VideoPipeline {
                 frames, decode * 1000 / n, convert * 1000 / n,
                 develop * 1000 / n, append * 1000 / n, preview * 1000 / n,
                 total * 1000 / n))
-            // The develop's own two halves, taken from the engine: the whole-frame measurements
-            // are a host pass over the input frame, the kernel is the device's work. Which of the
-            // two dominates decides whether overlapping the loop buys anything at all.
-            let engine = HalideMetalFilmRenderer.FrameClock.take()
-            guard engine.measure + engine.kernel > 0 else { return }
-            print(String(
-                format: "  VideoDevelop split (ms/frame): measure %.2f · kernel %.2f",
-                engine.measure * 1000 / n, engine.kernel * 1000 / n))
         }
     }
 
@@ -885,15 +801,15 @@ enum VideoPipeline {
 
     /// A develop that follows the edit, for the live preview: `prepare` is called again whenever
     /// the stock, the adjustments or the frame size change, and throws for an edit it cannot
-    /// develop, which then takes the Halide develop.
+    /// develop.
     protocol PreviewFrameRenderer: FrameRenderer {
         func prepare(stock: FilmStock, options: FotufilmEngine.Options,
                      width: Int, height: Int) throws
     }
 
-    /// Set by an app whose clips develop on another engine: the preview then decodes deep and
-    /// develops its live and paused frames through the renderer this makes, called once per
-    /// preview on its queue. Nil keeps the Halide develop.
+    /// Set by the app: the preview decodes deep and develops its live and paused frames through
+    /// the renderer this makes, called once per preview on its queue. Nil shows the clip
+    /// undeveloped.
     nonisolated(unsafe) static var previewRendererFactory: ((MTLDevice) throws -> any PreviewFrameRenderer)?
 
     typealias FrameRendererFactory = @Sendable (
@@ -905,8 +821,7 @@ enum VideoPipeline {
         from asset: AVAsset, to outputURL: URL,
         stock: FilmStock, options: FotufilmEngine.Options,
         longEdge: Int? = nil,
-        developLongEdge: Int? = nil,
-        frameRendererFactory: FrameRendererFactory? = nil,
+        frameRendererFactory: FrameRendererFactory,
         frameRate: Int? = nil,
         fileType: AVFileType = .mov,
         codec: ExportCodec? = nil,
@@ -923,9 +838,6 @@ enum VideoPipeline {
         isCancelled: @escaping @Sendable () -> Bool = { false }
     ) async throws {
         let hdr = hdr && options.supportsHDRDelivery(for: stock)
-        guard let engine = HalideMetalFilmRenderer.shared else {
-            throw Failure.engineUnavailable
-        }
 
         guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
             throw Failure.noVideoTrack
@@ -966,12 +878,6 @@ enum VideoPipeline {
         let sourceColor = sourceEncoding.requiresExplicitDecode
             ? VideoSourceColor.colorManagedSDR
             : VideoSourceColor.tagged(in: sourceFormats)
-        let road = VideoDecodeDepth.road(
-            hdr: hdr || outputCodec.isProRes || outputCodec.usesTenBit420
-                || frameRendererFactory != nil,
-            log: sourceEncoding.requiresExplicitDecode,
-            sourceHDR: sourceColor.isHDR, sourceFormats: sourceFormats)
-        let deepInput = road.deepInput
         let sourceExposureGain = sourceEncoding == .standard && sourceColor.isHDR
             ? await standardHDRExposureGain(of: asset, sourceColor: sourceColor)
             : 1
@@ -1002,42 +908,12 @@ enum VideoPipeline {
             ?? (sourceEncoding == .standard ? sourceColor.sceneHeadroom : 1)
         let sdrShoulderKnee = options.sdrShoulderKnee(for: stock)
 
-        let developScale = deepInput ? 1.0 : (developLongEdge.map {
-            min(1, Double($0) / Double(max(width, height)))
-        } ?? 1)
-        var developWidth = width
-        var developHeight = height
-        if developScale < 1 {
-            developWidth = max(2, Int((Double(width) * developScale)
-                .rounded()) / 2 * 2)
-            developHeight = max(2, Int((Double(height) * developScale)
-                .rounded()) / 2 * 2)
-            if outputWidth < developWidth || outputHeight < developHeight {
-                developWidth = outputWidth
-                developHeight = outputHeight
-            }
-        }
-
-        if frameRendererFactory == nil {
-            engine.prepare(stock: stock, options: options,
-                           frameWidth: developWidth, frameHeight: developHeight)
-        }
+        // Frames develop at the source size and are scaled to the output's on delivery.
+        let developWidth = width
+        let developHeight = height
 
         guard let metal = MTLCreateSystemDefaultDevice() else {
             throw Failure.engineUnavailable
-        }
-        let hybridDevelop = !deepInput && (developWidth < outputWidth
-                                           || developHeight < outputHeight)
-        var densitySmall: MTLBuffer?
-        if hybridDevelop {
-            guard let small = metal.makeBuffer(
-                    length: developWidth * developHeight * 8,
-                    options: .storageModeShared) else {
-                throw Failure.engineUnavailable
-            }
-            densitySmall = small
-            engine.prepare(stock: stock, options: options,
-                           frameWidth: outputWidth, frameHeight: outputHeight)
         }
         // Two slots let the loop decode, convert and append one frame while the engine develops
         // another; one makes it a relay. The phone ran the relay because a second pair of
@@ -1048,10 +924,8 @@ enum VideoPipeline {
         // The overlap is worth much less here than on the Mac, and knowing that is the point:
         // the phone's 4K frame is 92% device time, so this hides about 6 ms of 98. It is taken
         // because it is free and exact, not because it is the answer.
-        let bytesPerPixel = deepInput ? 16 : 4
-        let frameBytesForSlot = developWidth * developHeight * bytesPerPixel
-        let outputFrameBytesForSlot = hybridDevelop
-            ? outputWidth * outputHeight * 4 : frameBytesForSlot
+        let frameBytesForSlot = developWidth * developHeight * 16
+        let outputFrameBytesForSlot = frameBytesForSlot
         // How many frames may be in the air at once, buffers and all. One is a relay: decode,
         // convert, wait out the whole device develop, append, and only then look at the next
         // frame. Two lets the host stages ride inside the device's shadow *and* lets a second
@@ -1070,11 +944,9 @@ enum VideoPipeline {
         #else
         let affordableSlots = max(
             1, ProcessMemory.availableBytes() / (8 * max(1, slotBytes)))
-        let pipelineSlots = hybridDevelop
-            ? max(2, min(wantedSlots, affordableSlots))
-            : min(wantedSlots, affordableSlots)
+        let pipelineSlots = min(wantedSlots, affordableSlots)
         #endif
-        let frameRenderer = try frameRendererFactory?(
+        let frameRenderer = try frameRendererFactory(
             metal, stock, options, developWidth, developHeight, pipelineSlots)
         var gpuInputs: [MTLBuffer] = []
         var gpuOutputs: [MTLBuffer] = []
@@ -1090,19 +962,17 @@ enum VideoPipeline {
             gpuInputs.append(input)
             gpuOutputs.append(output)
         }
-        let developedWidth = hybridDevelop ? outputWidth : developWidth
-        let developedHeight = hybridDevelop ? outputHeight : developHeight
-        // Laid on the developed frame before delivery, so every codec and range carries it. The
-        // deep road develops at the source size in linear float; the shallow one at its own size
-        // in display-encoded bytes.
+        let developedWidth = developWidth
+        let developedHeight = developHeight
+        // Laid on the developed frame before delivery, so every codec and range carries it: in
+        // linear float, at the source size.
         let overlayStamp = try overlay.map {
             try FrameOverlay.Stamp(
-                $0, width: deepInput ? width : developedWidth,
-                height: deepInput ? height : developedHeight,
-                linearFloat: deepInput, naturalSize: naturalSize, transform: transform)
+                $0, width: width, height: height,
+                linearFloat: true, naturalSize: naturalSize, transform: transform)
         }
         let scaledFloatOutput: MTLBuffer?
-        if deepInput && (outputWidth != width || outputHeight != height) {
+        if outputWidth != width || outputHeight != height {
             guard let buffer = metal.makeBuffer(
                 length: outputWidth * outputHeight * 16,
                 options: .storageModeShared) else {
@@ -1126,13 +996,9 @@ enum VideoPipeline {
 
         // `decodeSettings` is where all three paths that decode this file
         // ask for their container and colorimetry.
-        var readerSettings = Self.decodeSettings(
-            deep: deepInput, isLog: sourceEncoding.requiresExplicitDecode,
+        let readerSettings = Self.decodeSettings(
+            deep: true, isLog: sourceEncoding.requiresExplicitDecode,
             sourceColor: sourceColor)
-        if developWidth != width || developHeight != height {
-            readerSettings[kCVPixelBufferWidthKey as String] = developWidth
-            readerSettings[kCVPixelBufferHeightKey as String] = developHeight
-        }
         let videoOutput = AVAssetReaderTrackOutput(
             track: videoTrack, outputSettings: readerSettings)
         videoOutput.alwaysCopiesSampleData = false
@@ -1234,13 +1100,7 @@ enum VideoPipeline {
                 var previewPixels = [UInt8](repeating: 0,
                                             count: previewWidth * previewHeight * 4)
                 var previewFloats = [Float](
-                    repeating: 0,
-                    count: deepInput ? previewWidth * previewHeight * 4 : 0)
-                var outputPixels = [UInt8](
-                    repeating: 0,
-                    count: (outputWidth == developedWidth
-                            && outputHeight == developedHeight)
-                        ? 0 : outputWidth * outputHeight * 4)
+                    repeating: 0, count: previewWidth * previewHeight * 4)
                 var frameIndex: UInt64 = 0
                 var lastPreview = Date.distantPast
                 var lastSlot = Int64(-1)
@@ -1288,27 +1148,15 @@ enum VideoPipeline {
                     overlayStamp?.apply(to: gpuOutputs[entry.slot])
                     while !videoInput.isReadyForMoreMediaData { usleep(1000) }
                     let appendStart = clock.mark()
-                    let appended: Bool
-                    if deepInput {
-                        appended = appendLinearFloatFrame(
-                            from: gpuOutputs[entry.slot],
-                            width: width, height: height,
-                            outputWidth: outputWidth, outputHeight: outputHeight,
-                            scaledOutput: scaledFloatOutput,
-                            adaptor: adaptor, time: entry.presentation,
-                            ordinal: entry.ordinal, hdr: hdr,
-                            codec: outputCodec,
-                            sdrShoulderKnee: sdrShoulderKnee)
-                    } else {
-                        appended = appendFrame(
-                            from: gpuOutputs[entry.slot],
-                            width: developedWidth, height: developedHeight,
-                            outputWidth: outputWidth,
-                            outputHeight: outputHeight,
-                            scratch: &outputPixels,
-                            adaptor: adaptor, time: entry.presentation,
-                            ordinal: entry.ordinal)
-                    }
+                    let appended = appendLinearFloatFrame(
+                        from: gpuOutputs[entry.slot],
+                        width: width, height: height,
+                        outputWidth: outputWidth, outputHeight: outputHeight,
+                        scaledOutput: scaledFloatOutput,
+                        adaptor: adaptor, time: entry.presentation,
+                        ordinal: entry.ordinal, hdr: hdr,
+                        codec: outputCodec,
+                        sdrShoulderKnee: sdrShoulderKnee)
                     clock.charge(\.append, since: appendStart)
                     clock.frames += 1
                     guard appended else {
@@ -1320,21 +1168,14 @@ enum VideoPipeline {
                     let previewStart = clock.mark()
                     defer { clock.charge(\.preview, since: previewStart) }
                     if Date().timeIntervalSince(lastPreview) > 0.15,
-                       let frame = deepInput
-                           ? previewImageFloat(
-                               from: gpuOutputs[entry.slot],
-                               width: developedWidth, height: developedHeight,
-                               previewWidth: previewWidth,
-                               previewHeight: previewHeight,
-                               scaled: &previewFloats,
-                               scratch: &previewPixels,
-                               sdrShoulderKnee: sdrShoulderKnee)
-                           : previewImage(
-                               from: gpuOutputs[entry.slot],
-                               width: developedWidth, height: developedHeight,
-                               previewWidth: previewWidth,
-                               previewHeight: previewHeight,
-                               scratch: &previewPixels) {
+                       let frame = previewImageFloat(
+                           from: gpuOutputs[entry.slot],
+                           width: developedWidth, height: developedHeight,
+                           previewWidth: previewWidth,
+                           previewHeight: previewHeight,
+                           scaled: &previewFloats,
+                           scratch: &previewPixels,
+                           sdrShoulderKnee: sdrShoulderKnee) {
                         lastPreview = Date()
                         preview(frame, previewOrientation)
                     }
@@ -1377,16 +1218,12 @@ enum VideoPipeline {
                         if let logConverter {
                             filled = logConverter.convertLinear(
                                 pixelBuffer, into: gpuInputs[slot])
-                        } else if deepInput {
+                        } else {
                             filled = fillLinearFloatInput(
                                 pixelBuffer, into: gpuInputs[slot],
                                 width: width, height: height,
                                 sourceColor: sourceColor,
                                 exposureGain: sourceExposureGain)
-                        } else {
-                            filled = fillInput(pixelBuffer, into: gpuInputs[slot],
-                                               width: developWidth,
-                                               height: developHeight)
                         }
                         clock.charge(\.convert, since: convertStart)
                         guard filled else {
@@ -1405,31 +1242,9 @@ enum VideoPipeline {
                                 job.cancelled = true
                                 return
                             }
-                            if let frameRenderer {
-                                job.ok = frameRenderer.process(
-                                    input: gpuInputs[slot], output: gpuOutputs[slot],
-                                    frameIndex: index)
-                                return
-                            }
-                            if let densitySmall {
-                                job.ok = engine.processRGBA8Hybrid(
-                                    input: gpuInputs[slot], density: densitySmall,
-                                    output: gpuOutputs[slot], width: outputWidth, height: outputHeight,
-                                    densityWidth: developWidth, densityHeight: developHeight,
-                                    stock: stock, options: options, frameIndex: index)
-                                return
-                            }
-                            job.ok = deepInput
-                                ? engine.processLinearFloat(
-                                    input: gpuInputs[slot], output: gpuOutputs[slot],
-                                    width: width, height: height, stock: stock,
-                                    options: options, frameIndex: index,
-                                    realtime: road.realtimeSchedule)
-                                : engine.processRGBA8(
-                                    input: gpuInputs[slot], output: gpuOutputs[slot],
-                                    width: developWidth, height: developHeight,
-                                    stock: stock,
-                                    options: options, frameIndex: index)
+                            job.ok = frameRenderer.process(
+                                input: gpuInputs[slot], output: gpuOutputs[slot],
+                                frameIndex: index)
                         }
                         engineQueue.async(execute: job.item)
                         let entry = Pending(job: job, slot: slot,
@@ -1483,34 +1298,6 @@ enum VideoPipeline {
             throw Failure.writerFailed(writer.error?.localizedDescription ?? "finalize failed")
         }
         progress(1.0, totalFrames, totalFrames)
-    }
-
-    private static func previewImage(
-        from gpuOutput: MTLBuffer, width: Int, height: Int,
-        previewWidth: Int, previewHeight: Int, scratch: inout [UInt8]
-    ) -> CGImage? {
-        var full = vImage_Buffer(
-            data: gpuOutput.contents(), height: vImagePixelCount(height),
-            width: vImagePixelCount(width), rowBytes: width * 4)
-        let scaled = scratch.withUnsafeMutableBufferPointer { pixels -> Bool in
-            var small = vImage_Buffer(
-                data: pixels.baseAddress, height: vImagePixelCount(previewHeight),
-                width: vImagePixelCount(previewWidth), rowBytes: previewWidth * 4)
-            return vImageScale_ARGB8888(&full, &small, nil,
-                                        vImage_Flags(kvImageNoFlags)) == kvImageNoError
-        }
-        guard scaled else { return nil }
-        let data = Data(scratch)
-        guard let provider = CGDataProvider(data: data as CFData),
-              let space = CGColorSpace(name: CGColorSpace.displayP3)
-        else { return nil }
-        return CGImage(
-            width: previewWidth, height: previewHeight, bitsPerComponent: 8,
-            bitsPerPixel: 32, bytesPerRow: previewWidth * 4, space: space,
-            bitmapInfo: CGBitmapInfo(
-                rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
-            provider: provider, decode: nil,
-            shouldInterpolate: false, intent: .defaultIntent)
     }
 
     /// Display orientation for a track's preferred transform: the writer stores frames in natural
@@ -1760,80 +1547,6 @@ enum VideoPipeline {
             shouldInterpolate: false, intent: .defaultIntent)
     }
 
-    private static func fillInput(
-        _ pixelBuffer: CVPixelBuffer, into gpuInput: MTLBuffer,
-        width: Int, height: Int
-    ) -> Bool {
-        let toRGBA: [UInt8] = [2, 1, 0, 3]
-        CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
-        guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else {
-            CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
-            return false
-        }
-        var source = vImage_Buffer(
-            data: base, height: vImagePixelCount(height),
-            width: vImagePixelCount(width),
-            rowBytes: CVPixelBufferGetBytesPerRow(pixelBuffer))
-        var engineInput = vImage_Buffer(
-            data: gpuInput.contents(), height: vImagePixelCount(height),
-            width: vImagePixelCount(width), rowBytes: width * 4)
-        vImagePermuteChannels_ARGB8888(&source, &engineInput, toRGBA,
-                                       vImage_Flags(kvImageNoFlags))
-        CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly)
-        return true
-    }
-
-    private static func appendFrame(
-        from gpuOutput: MTLBuffer, width: Int, height: Int,
-        outputWidth: Int, outputHeight: Int, scratch: inout [UInt8],
-        adaptor: AVAssetWriterInputPixelBufferAdaptor, time: CMTime,
-        ordinal: Int
-    ) -> Bool {
-        guard let pool = adaptor.pixelBufferPool else { return false }
-        var outBufferOpt: CVPixelBuffer?
-        guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &outBufferOpt) == kCVReturnSuccess,
-              let outBuffer = outBufferOpt else { return false }
-        CVPixelBufferLockBaseAddress(outBuffer, [])
-        defer { CVPixelBufferUnlockBaseAddress(outBuffer, []) }
-        guard let outBase = CVPixelBufferGetBaseAddress(outBuffer) else { return false }
-
-        let toRGBA: [UInt8] = [2, 1, 0, 3]
-        var developed = vImage_Buffer(
-            data: gpuOutput.contents(), height: vImagePixelCount(height),
-            width: vImagePixelCount(width), rowBytes: width * 4)
-        if outputWidth != width || outputHeight != height {
-            let scaledAndPermuted = scratch.withUnsafeMutableBufferPointer {
-                pixels -> Bool in
-                var reduced = vImage_Buffer(
-                    data: pixels.baseAddress, height: vImagePixelCount(outputHeight),
-                    width: vImagePixelCount(outputWidth), rowBytes: outputWidth * 4)
-                guard vImageScale_ARGB8888(
-                    &developed, &reduced, nil,
-                    vImage_Flags(kvImageHighQualityResampling)) == kvImageNoError
-                else { return false }
-                var destination = vImage_Buffer(
-                    data: outBase, height: vImagePixelCount(outputHeight),
-                    width: vImagePixelCount(outputWidth),
-                    rowBytes: CVPixelBufferGetBytesPerRow(outBuffer))
-                vImagePermuteChannels_ARGB8888(
-                    &reduced, &destination, toRGBA,
-                    vImage_Flags(kvImageNoFlags))
-                return true
-            }
-            guard scaledAndPermuted else { return false }
-        } else {
-            var destination = vImage_Buffer(
-                data: outBase, height: vImagePixelCount(outputHeight),
-                width: vImagePixelCount(outputWidth),
-                rowBytes: CVPixelBufferGetBytesPerRow(outBuffer))
-            vImagePermuteChannels_ARGB8888(
-                &developed, &destination, toRGBA,
-                vImage_Flags(kvImageNoFlags))
-        }
-
-        ExportProof.add(key: ordinal, pixelBuffer: outBuffer)
-        return adaptor.append(outBuffer, withPresentationTime: time)
-    }
 }
 
 extension VideoPipeline {

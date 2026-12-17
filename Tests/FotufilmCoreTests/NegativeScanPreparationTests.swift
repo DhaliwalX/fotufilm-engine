@@ -3,8 +3,10 @@ import FotufilmCore
 import FotufilmImaging
 
 /// The kernels prepare a scan as the Swift references read it.
-final class NegativeScanPreparationTests: XCTestCase {
+class NegativeScanPreparationTests: XCTestCase {
     private let width = 37, height = 23
+    /// Prepare without the kernels (`NegativeScanPreparationWithoutKernelsTests`).
+    var withoutKernels: Bool { false }
 
     private func scan() -> [Float] {
         var rgba = [Float](repeating: 1, count: width * height * 4)
@@ -28,8 +30,16 @@ final class NegativeScanPreparationTests: XCTestCase {
 
     private func prepare(_ rgba: [Float], light: NegativeLightFrame?,
                          plain: PlainNegativeScan?) throws -> [Float] {
-        guard FotufilmEngine.isHalideBackendAvailable else { throw XCTSkip("needs Halide") }
         var out = rgba
+        if withoutKernels {
+            out.withUnsafeMutableBufferPointer {
+                NegativeScanPreparation.prepareWithoutKernels(
+                    $0, width: width, height: height,
+                    light: light.map { ($0.width, $0.height, $0.gains) }, plain: plain)
+            }
+            return out
+        }
+        guard FotufilmEngine.isHalideBackendAvailable else { throw XCTSkip("needs Halide") }
         try NegativeScanPreparation.prepare(&out, width: width, height: height,
                                             light: light.map { ($0.width, $0.height, $0.gains) },
                                             plain: plain)
@@ -121,4 +131,9 @@ final class NegativeScanPreparationTests: XCTestCase {
         }
         assertClose(try prepare(rgba, light: light, plain: plain), expected, 1e-4)
     }
+}
+
+/// Every reading again through the Swift path a build without the kernels takes.
+final class NegativeScanPreparationWithoutKernelsTests: NegativeScanPreparationTests {
+    override var withoutKernels: Bool { true }
 }

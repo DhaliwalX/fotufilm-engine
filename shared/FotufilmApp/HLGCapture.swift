@@ -9,9 +9,6 @@ import FotufilmCore
 #if canImport(FotufilmImaging)
 import FotufilmImaging
 #endif
-#if canImport(FotufilmMetal)
-import FotufilmMetal
-#endif
 
 /// Shared x420/x422/HLG/Apple Log capture metadata helpers. Camera pixels are decoded by the
 /// handwritten full-frame graph; the buffer converters below exist only for developer benchmarks.
