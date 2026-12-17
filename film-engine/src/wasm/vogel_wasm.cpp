@@ -16,6 +16,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -578,6 +579,56 @@ int vogel_stock_query(void* handle, const char* stock_id, int32_t* out_info5) {
         out_info5[2] = static_cast<int32_t>(std::lround(sOpt->default_gauge_mm_w * 100.0f));
         out_info5[3] = static_cast<int32_t>(std::lround(sOpt->default_gauge_mm_h * 100.0f));
         out_info5[4] = static_cast<int32_t>(std::lround(sOpt->reference_illuminant_kelvin));
+    }
+    return 1;
+}
+
+// Registers a film stock from its stock JSON document (see ff_pack_add_stock_json); `replace`
+// non-zero supersedes a stock already registered under the id. Returns 1 on success, else 0 with
+// the reason in vogel_last_error().
+EMSCRIPTEN_KEEPALIVE
+int vogel_add_stock_json(void* handle, const char* json_utf8, uint32_t json_len, const char* id_override, int replace) {
+    vogel_js_clear_gpu_error();
+    g_wasm_error.clear();
+    auto* eng = static_cast<VogelWasmEngine*>(handle);
+    if (!eng || !eng->ctx || !eng->pack_view || !json_utf8 || json_len == 0) {
+        g_wasm_error = "vogel_add_stock_json: invalid arguments";
+        return 0;
+    }
+    const ff_status_t st = replace
+        ? ff_pack_replace_stock_json(eng->ctx, json_utf8, json_len, id_override)
+        : ff_pack_add_stock_json(eng->ctx, json_utf8, json_len, id_override);
+    if (st != FF_OK) {
+        captureError("ff_pack_add_stock_json failed");
+        return 0;
+    }
+    // vogel_stock_query reads this engine's own view of the pack, which keeps its own registry:
+    // register the same definition there so both agree.
+    const auto mirrored = eng->pack_view->addFilmStockJson(std::string_view(json_utf8, json_len),
+                                                           id_override ? std::string_view(id_override) : std::string_view(),
+                                                           true);
+    if (!mirrored.ok) {
+        g_wasm_error = "vogel_add_stock_json: " + mirrored.error;
+        if (!mirrored.stock_id.empty()) ff_pack_remove_stock(eng->ctx, mirrored.stock_id.c_str());
+        return 0;
+    }
+    return 1;
+}
+
+// Removes a stock registered with vogel_add_stock_json. Returns 1 on success.
+EMSCRIPTEN_KEEPALIVE
+int vogel_remove_stock(void* handle, const char* stock_id) {
+    vogel_js_clear_gpu_error();
+    g_wasm_error.clear();
+    auto* eng = static_cast<VogelWasmEngine*>(handle);
+    if (!eng || !eng->ctx || !eng->pack_view || !stock_id) {
+        g_wasm_error = "vogel_remove_stock: invalid arguments";
+        return 0;
+    }
+    eng->pack_view->removeFilmStock(stock_id);
+    if (ff_pack_remove_stock(eng->ctx, stock_id) != FF_OK) {
+        captureError("ff_pack_remove_stock failed");
+        return 0;
     }
     return 1;
 }
