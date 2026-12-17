@@ -13,7 +13,9 @@
 // sampled), development.conditions[].{stops, curves, couplerScale}, couplerInhibition,
 // couplerReleaseKappa, couplerReleaseGamma, adjacencyRadiusMM, emulsionDiffusionMM,
 // halationStrength, halationLookScale, halationHazeMM and the grain* / crystalGrainPopulation
-// fields. Every other field of the document is ignored, exactly as the offline importer ignores it.
+// fields. Every other field of the document is ignored, exactly as the offline importer ignores it,
+// and every ignored field that would change a picture elsewhere is named in the result
+// (`ignored_fields` and a warning), so an app can tell its user which edits Vogel does not follow.
 
 #include <cstdint>
 #include <string>
@@ -29,7 +31,19 @@ struct StockJsonImportResult {
     std::string              source_id;   // The document's own "id"
     std::vector<uint8_t>     pack_bytes;  // Finished single-stock AssetPack buffer ("FFPK")
     std::vector<std::string> warnings;    // Accepted, but something was ignored or defaulted
+    // Fields present in the document that this engine does not model, or does not use for this kind
+    // of film ("development.conditions[].x" for a per-condition field), and fields it does not know.
+    std::vector<std::string> ignored_fields;
 };
+
+// How the importer treats a top-level field of a stock document.
+enum class StockJsonField {
+    Read,        // Used (for some kinds of film only, in a few cases)
+    Metadata,    // Describes the film; never changes a picture
+    NotModelled, // Changes the picture in other renderers; this engine does not model it
+    Unknown,     // Not a field of the stock schema this engine knows
+};
+StockJsonField classifyStockJsonField(std::string_view key) noexcept;
 
 // Upper bound on an accepted JSON document, in bytes. The largest open stock profile is under
 // 1 MB; a film made in an app's editor is a few tens of kilobytes.

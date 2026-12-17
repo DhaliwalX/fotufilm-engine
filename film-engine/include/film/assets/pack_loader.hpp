@@ -157,6 +157,7 @@ struct RuntimeStockAddResult {
     std::string              stock_id;
     std::string              error;             // Reason when ok == false
     std::vector<std::string> warnings;          // Accepted, but something was ignored or defaulted
+    std::vector<std::string> ignored_fields;    // See StockJsonImportResult::ignored_fields
 };
 
 // Zero-copy verified view over an mmap'd or memory-backed .ffpack binary buffer

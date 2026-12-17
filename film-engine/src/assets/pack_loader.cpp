@@ -962,6 +962,7 @@ RuntimeStockAddResult AssetPackView::addFilmStockJson(std::string_view json_utf8
     }
     StockJsonImportResult imported = importFilmStockJson(json_utf8, id_override);
     result.warnings = std::move(imported.warnings);
+    result.ignored_fields = std::move(imported.ignored_fields);
     if (!imported.ok) {
         result.error = std::move(imported.error);
         return result;

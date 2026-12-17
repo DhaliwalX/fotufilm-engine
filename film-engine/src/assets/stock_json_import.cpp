@@ -145,6 +145,7 @@ double softplus(double x) noexcept {
 struct Ctx {
     std::string               error;
     std::vector<std::string>* warnings = nullptr;
+    std::vector<std::string>* ignored  = nullptr;
 
     bool ok() const noexcept { return error.empty(); }
     void fail(std::string msg) { if (error.empty()) error = std::move(msg); }
@@ -1087,6 +1088,118 @@ StockSpectral resolveStockSpectral(Ctx& ctx, const JsonValue& stock, const std::
     return out;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Field classification: which parts of a stock document this importer (like the reference) uses
+// ---------------------------------------------------------------------------------------------
+struct FieldClass { const char* key; StockJsonField cls; };
+
+constexpr FieldClass kStockFields[] = {
+    // Read
+    {"schemaVersion", StockJsonField::Read}, {"id", StockJsonField::Read}, {"name", StockJsonField::Read},
+    {"nativeFormatID", StockJsonField::Read}, {"referenceIlluminantKelvin", StockJsonField::Read},
+    {"spectral", StockJsonField::Read}, {"sensitivityFloor", StockJsonField::Read}, {"curves", StockJsonField::Read},
+    {"development", StockJsonField::Read}, {"isMonochrome", StockJsonField::Read}, {"isReversal", StockJsonField::Read},
+    {"isReflectionPrint", StockJsonField::Read}, {"emulsionDiffusionMM", StockJsonField::Read},
+    {"couplerInhibition", StockJsonField::Read}, {"couplerReleaseGamma", StockJsonField::Read},
+    {"couplerReleaseKappa", StockJsonField::Read}, {"adjacencyRadiusMM", StockJsonField::Read},
+    {"grainStrength", StockJsonField::Read}, {"grainSizeMM", StockJsonField::Read},
+    {"grainLayerWeights", StockJsonField::Read}, {"grainLumaCorrelation", StockJsonField::Read},
+    {"grainMottleShare", StockJsonField::Read}, {"grainMottleSizeRatio", StockJsonField::Read},
+    {"grainDensityLaw", StockJsonField::Read}, {"grainDensityProfile", StockJsonField::Read},
+    {"crystalGrainPopulation", StockJsonField::Read}, {"grainReversalProfile", StockJsonField::Read},
+    {"grainFogDensity", StockJsonField::Read}, {"halationStrength", StockJsonField::Read},
+    {"halationLookScale", StockJsonField::Read}, {"halationHazeMM", StockJsonField::Read},
+    // Metadata
+    {"subtitle", StockJsonField::Metadata}, {"sheetNotches", StockJsonField::Metadata},
+    {"edgePrinting", StockJsonField::Metadata}, {"isExample", StockJsonField::Metadata},
+    {"nativePrintMedium", StockJsonField::Metadata}, {"spectralLineage", StockJsonField::Metadata},
+    // Not modelled by this engine
+    {"sensitivity", StockJsonField::NotModelled}, {"donorLayers", StockJsonField::NotModelled},
+    {"flare", StockJsonField::NotModelled}, {"emulsionDiffusionSecondaryMM", StockJsonField::NotModelled},
+    {"emulsionDiffusionPrimaryShare", StockJsonField::NotModelled}, {"mtfLumaShare", StockJsonField::NotModelled},
+    {"lumaDiffusionMM", StockJsonField::NotModelled}, {"couplerGeometry", StockJsonField::NotModelled},
+    {"couplerDiffusionMM", StockJsonField::NotModelled}, {"chromaticFringeAmount", StockJsonField::NotModelled},
+    {"chromaticFringeRadiusMM", StockJsonField::NotModelled}, {"adjacencyStrength", StockJsonField::NotModelled},
+    {"adjacencyModel", StockJsonField::NotModelled}, {"grainLayerSizeRatio", StockJsonField::NotModelled},
+    {"granularityReadDensity", StockJsonField::NotModelled}, {"halationProfile", StockJsonField::NotModelled},
+    {"layeredTransport", StockJsonField::NotModelled}, {"estimatedHalationProfile", StockJsonField::NotModelled},
+    {"halationReturnMatrix", StockJsonField::NotModelled}, {"paperCurve", StockJsonField::NotModelled},
+    {"paperMidDensity", StockJsonField::NotModelled}, {"reciprocityFailure", StockJsonField::NotModelled},
+};
+
+// Per development condition: read, metadata, and not modelled.
+constexpr FieldClass kConditionFields[] = {
+    {"stops", StockJsonField::Read}, {"curves", StockJsonField::Read}, {"couplerScale", StockJsonField::Read},
+    {"label", StockJsonField::Metadata}, {"timeMinutes", StockJsonField::Metadata},
+    {"exposureIndex", StockJsonField::Metadata}, {"basis", StockJsonField::Metadata},
+    {"basisStock", StockJsonField::Metadata},
+    {"donorCurves", StockJsonField::NotModelled}, {"grainStrength", StockJsonField::NotModelled},
+    {"grainSizeMM", StockJsonField::NotModelled}, {"grainLayerWeights", StockJsonField::NotModelled},
+    {"grainFogDensity", StockJsonField::NotModelled}, {"adjacencyStrength", StockJsonField::NotModelled},
+    {"couplerGeometry", StockJsonField::NotModelled},
+};
+
+template <size_t N>
+StockJsonField classify(const FieldClass (&table)[N], std::string_view key) noexcept {
+    for (const FieldClass& f : table) if (key == f.key) return f.cls;
+    return StockJsonField::Unknown;
+}
+
+// Names every present field that cannot affect this film's render here, as the reference ignores it.
+void reportIgnoredFields(Ctx& ctx, const JsonValue& stock, bool isMono, bool isRev) {
+    if (!ctx.ignored || !stock.isObject()) return;
+    std::vector<std::string> notModelled, unknown, unusedForKind;
+    auto note = [](std::vector<std::string>& list, std::string name) {
+        if (std::find(list.begin(), list.end(), name) == list.end()) list.push_back(std::move(name));
+    };
+    for (const auto& [key, value] : stock.members()) {
+        if (value.isNull()) continue;
+        switch (classify(kStockFields, key)) {
+            case StockJsonField::NotModelled: note(notModelled, key); break;
+            case StockJsonField::Unknown:     note(unknown, key); break;
+            default: break;
+        }
+    }
+    // Read only for some kinds of film (the reference's per-kind tables).
+    const bool isNeg = !isMono && !isRev;
+    auto unusedIf = [&](bool unused, const char* key) {
+        if (unused && member(stock, key)) note(unusedForKind, key);
+    };
+    unusedIf(!isNeg, "halationHazeMM");
+    unusedIf(isRev && !isMono, "grainMottleShare");
+    unusedIf(isRev && !isMono, "grainMottleSizeRatio");
+    unusedIf(isMono, "grainLumaCorrelation");
+    unusedIf(isMono, "grainLayerWeights");
+    unusedIf(isMono, "couplerInhibition");
+    unusedIf(isMono, "couplerReleaseGamma");
+    unusedIf(isMono, "couplerReleaseKappa");
+    if (const JsonValue* dev = member(stock, "development"); dev && dev->isObject()) {
+        if (const JsonValue* conds = member(*dev, "conditions"); conds && conds->isArray()) {
+            for (const JsonValue& c : conds->array()) {
+                if (!c.isObject()) continue;
+                for (const auto& [key, value] : c.members()) {
+                    if (value.isNull()) continue;
+                    const StockJsonField cls = classify(kConditionFields, key);
+                    if (cls == StockJsonField::NotModelled) note(notModelled, "development.conditions[]." + key);
+                    if (cls == StockJsonField::Unknown) note(unknown, "development.conditions[]." + key);
+                }
+            }
+        }
+    }
+    auto joined = [](const std::vector<std::string>& list) {
+        std::string out;
+        for (const std::string& k : list) out += (out.empty() ? "" : ", ") + k;
+        return out;
+    };
+    if (!notModelled.empty()) ctx.warn("not modelled by this engine, ignored: " + joined(notModelled));
+    if (!unusedForKind.empty()) ctx.warn("not used for this kind of film, ignored: " + joined(unusedForKind));
+    if (!unknown.empty()) ctx.warn("unknown fields, ignored: " + joined(unknown));
+    for (auto* list : {&notModelled, &unusedForKind, &unknown}) {
+        ctx.ignored->insert(ctx.ignored->end(), list->begin(), list->end());
+    }
+    std::sort(ctx.ignored->begin(), ctx.ignored->end());
+}
+
 struct RawCondition {
     double                 stops = 0.0;
     std::vector<CurveSpec> curves;
@@ -1142,9 +1255,7 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
     if (reflFlag && !isRev) {
         ctx.warn("isReflectionPrint is ignored unless isReversal is also set");
     }
-    if (const JsonValue* donors = member(stock, "donorLayers"); truthy(donors)) {
-        ctx.warn("donorLayers are not modelled by this engine and are ignored");
-    }
+    reportIgnoredFields(ctx, stock, isMono, isRev);
 
     std::string spectralKind;
     const StockSpectral spectral = resolveStockSpectral(ctx, stock, sid, spectralKind);
@@ -1631,6 +1742,10 @@ bool isCleanStockId(std::string_view id) noexcept {
 
 } // namespace
 
+StockJsonField classifyStockJsonField(std::string_view key) noexcept {
+    return classify(kStockFields, key);
+}
+
 StockJsonImportResult importFilmStockJson(std::string_view json_utf8, std::string_view id_override) {
     StockJsonImportResult result;
     if (json_utf8.empty()) {
@@ -1655,6 +1770,7 @@ StockJsonImportResult importFilmStockJson(std::string_view json_utf8, std::strin
 
     Ctx ctx;
     ctx.warnings = &result.warnings;
+    ctx.ignored  = &result.ignored_fields;
     StockOut stock;
     const bool imported = importFilmStock(ctx, doc, id_override, stock, result.source_id);
     if (!imported || !ctx.ok()) {
