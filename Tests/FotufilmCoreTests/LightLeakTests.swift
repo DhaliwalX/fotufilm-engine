@@ -297,7 +297,8 @@ final class LightLeakTests: XCTestCase {
     /// it; FOTUFILM_LEAK_SWEEP=<path> also writes the full sweep (more stocks, formats, cases and points).
     func testVogelReferenceFixture() throws {
         let environment = ProcessInfo.processInfo.environment
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let url = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+            .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("film-engine/tests/light_leak_reference.txt")
         let generated = try vogelReference(compact: true)
         if let sweep = environment["FOTUFILM_LEAK_SWEEP"] {
