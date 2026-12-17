@@ -1132,6 +1132,10 @@ struct MountedPackState {
 struct ff_context_s {
     std::shared_ptr<film::compute::IGpuDevice>              device;
     std::shared_ptr<MountedPackState>                       pack_state;
+    // Film stocks registered at run time. Owned by the context and attached to every pack it
+    // mounts, so they outlive a remount and are visible to sessions created before or after.
+    std::shared_ptr<film::assets::RuntimeStockRegistry>     runtime_stocks =
+        std::make_shared<film::assets::RuntimeStockRegistry>();
     std::shared_ptr<const film::assets::ReflectancePriorRPR1> reflectance_prior;
     ff_gpu_backend_t                                        backend = FF_GPU_METAL;
     size_t                                                  lut_cache_entries = 64;
@@ -1240,6 +1244,41 @@ ff_status_t validateRenderSurfaces(const std::shared_ptr<film::compute::IGpuDevi
         return setError(FF_ERR_INVALID_ARG, "Output surface pixel format is not a renderable display format");
     }
     return FF_OK;
+}
+
+// The pack view registrations go through: the mounted pack's, so an id the pack already defines
+// is refused, or a bare view over the context's registry when nothing is mounted yet.
+film::assets::AssetPackView stockRegistryView(ff_context_t ctx) {
+    if (ctx->pack_state && ctx->pack_state->render_ctx) {
+        return ctx->pack_state->render_ctx->pack();
+    }
+    film::assets::AssetPackView view;
+    view.attachRuntimeStocks(ctx->runtime_stocks);
+    return view;
+}
+
+ff_status_t addStockJson(ff_context_t ctx,
+                         const char* json_utf8,
+                         size_t json_len,
+                         const char* stock_id_override,
+                         bool replace_existing,
+                         const char* fn)
+{
+    if (!ctx || !json_utf8 || json_len == 0) {
+        return setError(FF_ERR_INVALID_ARG, std::string(fn) + ": null context or empty document");
+    }
+    try {
+        const std::string_view idOverride = stock_id_override ? std::string_view(stock_id_override) : std::string_view();
+        const auto result = stockRegistryView(ctx).addFilmStockJson(
+            std::string_view(json_utf8, json_len), idOverride, replace_existing);
+        if (result.ok) return FF_OK;
+        return setError(result.id_conflict ? FF_ERR_INVALID_ARG : FF_ERR_PACK_INVALID,
+                        std::string(fn) + ": " + result.error);
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, std::string("Unknown exception in ") + fn);
+    }
 }
 
 } // namespace
@@ -1479,6 +1518,7 @@ ff_status_t ff_context_create_metal(const ff_context_desc_t* desc,
             if (!pack) {
                 return setError(FF_ERR_PACK_INVALID, "Failed to load initial AssetPack");
             }
+            pack->attachRuntimeStocks(ctx->runtime_stocks);
             auto ps = std::make_shared<MountedPackState>();
             ps->device     = ctx->device;
             ps->render_ctx = std::make_unique<film::session::RenderContext>(
@@ -1508,6 +1548,7 @@ ff_status_t ff_pack_mount_file(ff_context_t ctx, const char* ffpack_path) {
     try {
         auto pack = film::assets::AssetPackView::loadFile(ffpack_path);
         if (!pack) return setError(FF_ERR_PACK_INVALID, "Invalid .ffpack file");
+        pack->attachRuntimeStocks(ctx->runtime_stocks);
         // Atomic swap: existing sessions keep their shared_ptr<MountedPackState> alive (zero UAF!)
         auto ps = std::make_shared<MountedPackState>();
         ps->device     = ctx->device;
@@ -1535,6 +1576,7 @@ ff_status_t ff_pack_mount_mmap(ff_context_t ctx, const void* mmap_bytes, size_t 
                                 static_cast<const uint8_t*>(mmap_bytes) + len);
         auto pack = film::assets::AssetPackView::mountBuffer(ps->mounted_copy);
         if (!pack) return setError(FF_ERR_PACK_INVALID, "FlatBuffers verifier or value validation rejected pack");
+        pack->attachRuntimeStocks(ctx->runtime_stocks);
         ps->render_ctx = std::make_unique<film::session::RenderContext>(
             *ctx->device, std::move(*pack), ctx->lut_cache_entries, ctx->transient_pool_bytes);
         if (ctx->reflectance_prior) {
@@ -2016,6 +2058,44 @@ int32_t ff_pack_has_stock(ff_context_t ctx, const char* stock_id) {
         return 1;
     }
     return ctx->pack_state->render_ctx->pack().resolveFilmStock(stock_id).has_value() ? 1 : 0;
+}
+
+ff_status_t ff_pack_add_stock_json(ff_context_t ctx,
+                                   const char* json_utf8,
+                                   size_t json_len,
+                                   const char* stock_id_override)
+{
+    return addStockJson(ctx, json_utf8, json_len, stock_id_override, false, "ff_pack_add_stock_json");
+}
+
+ff_status_t ff_pack_replace_stock_json(ff_context_t ctx,
+                                       const char* json_utf8,
+                                       size_t json_len,
+                                       const char* stock_id_override)
+{
+    return addStockJson(ctx, json_utf8, json_len, stock_id_override, true, "ff_pack_replace_stock_json");
+}
+
+ff_status_t ff_pack_remove_stock(ff_context_t ctx, const char* stock_id) {
+    if (!ctx || !stock_id) return setError(FF_ERR_INVALID_ARG, "ff_pack_remove_stock: null arg");
+    try {
+        if (stockRegistryView(ctx).removeFilmStock(stock_id)) return FF_OK;
+        return setError(FF_ERR_INVALID_ARG,
+                        std::string("ff_pack_remove_stock: no run-time stock is registered as '") + stock_id + "'");
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Unknown exception in ff_pack_remove_stock");
+    }
+}
+
+int32_t ff_pack_stock_is_runtime(ff_context_t ctx, const char* stock_id) {
+    if (!ctx || !stock_id) return 0;
+    try {
+        return stockRegistryView(ctx).isRuntimeFilmStock(stock_id) ? 1 : 0;
+    } catch (...) {
+        return 0;
+    }
 }
 
 int32_t ff_pack_has_print(ff_context_t ctx, const char* print_id) {

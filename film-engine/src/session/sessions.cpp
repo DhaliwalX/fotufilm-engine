@@ -678,6 +678,7 @@ bool RenderContext::prewarmAllPipelines(bool fail_on_archive_miss) {
 StillSession::StillSession(RenderContext& ctx, uint32_t max_proxy_edge)
     : ctx_(ctx)
     , max_proxy_edge_(std::clamp(max_proxy_edge, 64u, 4096u))
+    , seen_stock_generation_(ctx.pack().runtimeStockGeneration())
 {}
 
 StillSession::~StillSession() {
@@ -1269,6 +1270,13 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
         return res;
     }
 
+    // A run-time film stock was superseded or removed since the last render. The proxy, meter
+    // and developed-film caches are keyed on the stock id, so none of them can be trusted.
+    if (const uint64_t gen = ctx_.pack().runtimeStockGeneration(); gen != seen_stock_generation_) {
+        invalidateCache();
+        seen_stock_generation_ = gen;
+    }
+
     TextureDesc sd = ctx_.device().textureDesc(input_tex);
     TextureDesc td = ctx_.device().textureDesc(target_tex);
     if (sd.width == 0 || sd.height == 0 || td.width == 0 || td.height == 0) {
@@ -1858,12 +1866,15 @@ bool StreamSession::prepare(uint32_t width,
         return fail("unsupported target pixel format");
     }
 
+    const uint64_t stockGeneration = ctx_.pack().runtimeStockGeneration();
     auto resolved = ctx_.pack().resolveFilmStock(cfg.simulate.stock_id, cfg.simulate.push_pull_stops,
                                                  cfg.simulate.preserve_status_a_curves);
     if (!resolved || !resolved->material) {
         return fail("film stock '" + cfg.simulate.stock_id + "' not found in pack");
     }
     stock_ = *resolved;
+    prepared_stock_revision_   = stock_.runtime_revision;
+    prepared_stock_generation_ = stockGeneration;
     is_mono_ = (stock_.material->layout == DensityLayout::MonoSilver);
 
     auto& dev = ctx_.device();
@@ -2510,6 +2521,17 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     if (!prepared_ || !scene_tex.valid() || !target_tex.valid()) {
         res.error = !prepared_ ? "stream session not prepared" : "invalid scene or target texture";
         return res;
+    }
+
+    // The stock is resolved once, at prepare. If a run-time stock registered under the prepared id
+    // has since been superseded or removed, the stream would be rendering a definition that no
+    // longer exists; say so rather than carry on silently.
+    if (const uint64_t gen = ctx_.pack().runtimeStockGeneration(); gen != prepared_stock_generation_) {
+        if (ctx_.pack().filmStockRevision(prepared_stock_id_) != prepared_stock_revision_) {
+            res.error = "film stock '" + prepared_stock_id_ + "' was replaced or removed after prepare; re-prepare the stream";
+            return res;
+        }
+        prepared_stock_generation_ = gen;
     }
 
     // Reject mid-stream changes to prepare-time immutable fields (never silently ignore with ok=true!)
@@ -3754,8 +3776,14 @@ bool LiveScanSession::prepare(uint32_t width,
     }
 
     const uint64_t newKey = computeLivePrepKey(width, height, input_format, output_format, graph);
+    const uint64_t stockGeneration = ctx_.pack().runtimeStockGeneration();
     if (prepared_ && prep_key_ == newKey) {
-        return true;
+        if (stockGeneration == prep_stock_generation_) return true;
+        // The registry changed: still prepared only if the target stock's definition did not.
+        if (ctx_.pack().filmStockRevision(graph.scanner.target_stock_id) == prep_stock_revision_) {
+            prep_stock_generation_ = stockGeneration;
+            return true;
+        }
     }
 
     releaseResources();
@@ -3774,6 +3802,8 @@ bool LiveScanSession::prepare(uint32_t width,
     material_       = prepScan.material;
     is_mono_        = prepScan.is_mono;
     resolved_stock_ = ctx_.pack().resolveFilmStock(material_->id, 0.0f);
+    prep_stock_revision_   = ctx_.pack().filmStockRevision(graph.scanner.target_stock_id);
+    prep_stock_generation_ = stockGeneration;
     prepared_medium_ = graph.medium;
 
     auto& dev = ctx_.device();
@@ -4232,6 +4262,14 @@ LiveScanResult LiveScanSession::renderHostFrame(std::span<const uint8_t> input_b
     if (expectedKey != prep_key_) {
         res.error = "live scan config changed prepare-time stock/medium/format without re-preparing";
         return res;
+    }
+    if (const uint64_t gen = ctx_.pack().runtimeStockGeneration(); gen != prep_stock_generation_) {
+        if (ctx_.pack().filmStockRevision(graph.scanner.target_stock_id) != prep_stock_revision_) {
+            res.error = "film stock '" + graph.scanner.target_stock_id +
+                        "' was replaced or removed after prepare; re-prepare the live scan session";
+            return res;
+        }
+        prep_stock_generation_ = gen;
     }
 
     const uint64_t inBpp    = bytesPerPixel(input_format_);
