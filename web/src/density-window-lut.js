@@ -13,6 +13,9 @@ const DEFAULT_GAMMA = 1.0;
 const MINIMUM_SPAN = 0.15;
 const MAX_POINTS = 16;
 const MIN_SEPARATION = 0.015;
+const HISTOGRAM_BINS = 48;
+// Matches `FF_PRINT_TONE_FIXED` (`film_capi.h`) and `FotufilmEngine.Options.PrintToneMode.fixed`.
+export const PRINT_TONE_FIXED = 3;
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -206,28 +209,175 @@ export function resolveDensityWindow(negativeEdit, measuredDMax, fallbackWhite) 
   return { dMin: lo, dMax: hi, gamma, curves: hasCurves ? curves : null };
 }
 
-/// Applies live densityWindow (Dmin/Dmax/Gamma/Curves), denoise overrides (including draft bypass),
-/// and live Lab-Digital-Ref-v2 exposure trim onto a cached base `WebNegativeVogelRequest.Plan`
-/// in ~0.02 ms without invoking WASI Swift.
+/// Solves the Candidate D automatic linked-luminance `[dMin, dMax]` density window (`dMin >= 0`)
+/// and 48-bin luminance net-density histogram directly from a frame's interior `DensityGrid`
+/// (`negative-reading.js:densityGrid`) using the plan's pre-tabulated `densityWindowBase.baseDEq`.
+/// Mirrors `ApproximateNegativeScan.DensityWindow.autoWindow` (`NegativeScanBalance.swift`).
+export function solveAutoDensityWindow(grid, basePlan) {
+  const dwBase = basePlan?.densityWindowBase;
+  if (!grid?.cells || !dwBase || !Array.isArray(dwBase.baseDEq) || dwBase.baseDEq.length !== 195) {
+    return null;
+  }
+  const { cells } = grid;
+  const maxD = basePlan.balanceMaxD || 4.0;
+  const isMono = !!basePlan.isMonochrome;
+  const baseDEq = dwBase.baseDEq;
+  const customUnmix = Array.isArray(basePlan.customUnmix) && basePlan.customUnmix.length === 9
+    ? basePlan.customUnmix
+    : null;
+  const dyePeaks = Array.isArray(basePlan.dyePeaks) && basePlan.dyePeaks.length === 3
+    ? basePlan.dyePeaks
+    : [1, 1, 1];
+  const scale = Number.isFinite(basePlan.unmixDensityScale) && basePlan.unmixDensityScale > 1e-6
+    ? basePlan.unmixDensityScale
+    : 1.0;
+  const nonlinear = !!basePlan.useNonlinearSpectral;
+  // Convert GPU `customUnmix` (which carries `dyePeaks / scale` when nonlinear) back to record units.
+  let wMat = null;
+  if (!isMono && customUnmix) {
+    wMat = new Float64Array(9);
+    for (let r = 0; r < 3; r++) {
+      const k = nonlinear ? scale / (dyePeaks[r] || 1) : 1;
+      wMat[r * 3 + 0] = customUnmix[r * 3 + 0] * k;
+      wMat[r * 3 + 1] = customUnmix[r * 3 + 1] * k;
+      wMat[r * 3 + 2] = customUnmix[r * 3 + 2] * k;
+    }
+  }
+
+  const evalDEq = (r, read) => {
+    const clamped = clamp(read, 0, maxD);
+    const pos = (clamped / maxD) * 64.0;
+    const i0 = Math.min(Math.floor(pos), 63);
+    const frac = pos - i0;
+    const off = r * 65 + i0;
+    return baseDEq[off] * (1 - frac) + baseDEq[off + 1] * frac;
+  };
+
+  const samples = [];
+  for (let i = 0; i < cells.length; i += 4) {
+    const w = cells[i + 3];
+    if (!(w >= 0.25)) continue;
+    const r0 = cells[i], g0 = cells[i + 1], b0 = cells[i + 2];
+    if (!(Number.isFinite(r0) && Number.isFinite(g0) && Number.isFinite(b0))) continue;
+    let dLum;
+    if (isMono) {
+      dLum = Math.max(0, evalDEq(1, g0));
+    } else {
+      const u0 = wMat ? Math.max(0, wMat[0] * r0 + wMat[1] * g0 + wMat[2] * b0) : Math.max(0, r0);
+      const u1 = wMat ? Math.max(0, wMat[3] * r0 + wMat[4] * g0 + wMat[5] * b0) : Math.max(0, g0);
+      const u2 = wMat ? Math.max(0, wMat[6] * r0 + wMat[7] * g0 + wMat[8] * b0) : Math.max(0, b0);
+      dLum = Math.max(0, 0.25 * evalDEq(0, u0) + 0.65 * evalDEq(1, u1) + 0.10 * evalDEq(2, u2));
+    }
+    if (Number.isFinite(dLum)) samples.push([dLum, w]);
+  }
+  if (samples.length < 8) return null;
+  samples.sort((a, b) => a[0] - b[0]);
+  let totalW = 0;
+  for (let i = 0; i < samples.length; i++) totalW += samples[i][1];
+  if (!(totalW > 1e-6)) return null;
+
+  const pct = (q) => {
+    const target = clamp(q, 0, 1) * totalW;
+    let acc = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const next = acc + samples[i][1];
+      if (next >= target) {
+        if (i === 0 || samples[i][1] <= 1e-6) return samples[i][0];
+        const frac = clamp((target - acc) / samples[i][1], 0, 1);
+        return samples[i - 1][0] + frac * (samples[i][0] - samples[i - 1][0]);
+      }
+      acc = next;
+    }
+    return samples[samples.length - 1][0];
+  };
+
+  const targetBlack = Number.isFinite(dwBase.targetBlack) ? dwBase.targetBlack : 0.16;
+  const targetWhite = Number.isFinite(dwBase.targetWhite) ? dwBase.targetWhite : 1.25;
+  const targetSpan = Math.max(0.30, targetWhite - targetBlack);
+
+  const d01 = pct(0.01);
+  const d25 = pct(0.25);
+  const d50 = pct(0.50);
+  const d75 = pct(0.75);
+  const d90 = pct(0.90);
+  const d99 = pct(0.99);
+
+  const iqrMid = clamp(0.5 * (d25 + d75), d50 - 0.25 * targetSpan, d50 + 0.25 * targetSpan);
+  const dKey = 0.70 * d50 + 0.30 * iqrMid;
+
+  // 1. Black floor: strictly >= 0.00 D (max(auto_range_Dmin, 0)) so clear film base stays black.
+  const dMinBlack = Math.max(0.0, d01 - 0.07 * targetSpan);
+
+  // 2. Highlight ceiling: follow d99 + headroom while smoothly protecting backlit subject midtones.
+  const dMaxHi = d99 + 0.04 * targetSpan;
+  const tKey = clamp((dKey - (d01 + 0.08 * targetSpan)) / Math.max(0.20 * targetSpan, 1e-5), 0, 1);
+  const keyAboveBase = tKey * tKey * (3 - 2 * tKey);
+  const dMaxKey = Math.max(d90 + 0.06 * targetSpan, dKey + 0.54 * targetSpan);
+  let dMax = dMaxHi > dMaxKey ? dMaxHi + keyAboveBase * (dMaxKey - dMaxHi) : dMaxHi;
+
+  // 3. Minimum & maximum tonal span guards (calm black on blank frames, airy on high-key).
+  const minSpan = 0.68 * targetSpan;
+  const maxSpan = 1.25 * targetSpan;
+  let dMin;
+  if (dMax - dMinBlack < minSpan) {
+    dMin = Math.max(0.0, dMax - minSpan);
+    dMax = Math.max(dMax, dMin + minSpan);
+  } else if (dMax - dMinBlack > maxSpan) {
+    dMin = dMinBlack;
+    dMax = dMin + maxSpan;
+  } else {
+    dMin = dMinBlack;
+  }
+
+  dMin = clamp(dMin, 0.0, DMIN_HI);
+  dMax = clamp(dMax, Math.max(DMAX_LO, dMin + MINIMUM_SPAN), DMAX_HI);
+
+  // Build normalized 48-bin density histogram matching `ApproximateNegativeScan.densityHistogramStats`.
+  const maxSample = samples[samples.length - 1][0];
+  const desiredMax = Math.max(d99 * 1.45, maxSample * 1.05);
+  const histogramMaxD = clamp(Math.ceil(desiredMax * 2) * 0.5, 1.5, DMAX_HI);
+  const counts = new Array(HISTOGRAM_BINS).fill(0);
+  let peak = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const pos = clamp(Math.floor((samples[i][0] / histogramMaxD) * HISTOGRAM_BINS), 0, HISTOGRAM_BINS - 1);
+    counts[pos] += samples[i][1];
+    if (counts[pos] > peak) peak = counts[pos];
+  }
+  const histogram = peak > 1e-6 ? counts.map((c) => c / peak) : counts;
+
+  return { dMin, dMax, measuredDMin: d01, measuredDMax: d99, histogram, histogramMaxD };
+}
+
+/// Applies live densityWindow (Dmin/Dmax/Gamma/Curves), automatic Candidate D DensityWindow,
+/// denoise overrides (including draft bypass), and live Lab-Digital-Ref-v2 exposure trim onto a
+/// cached base `WebNegativeVogelRequest.Plan` in ~0.02 ms without invoking WASI Swift.
 export function patchNegativeVogelPlan(basePlan, { edit, reading, suppressDenoise = false }) {
   if (!basePlan) return basePlan;
   const neg = edit?.negative || {};
   const dwBase = basePlan.densityWindowBase || null;
 
-  // Resolve density window and rebake 3x65 balance LUT if base tables are available.
+  // Resolve automatic and user density windows, then rebake 3x65 balance LUT if base tables exist.
   let balanceLut = basePlan.balanceLut;
   let printToneMode = basePlan.printToneMode;
+  let diagnostics = basePlan.diagnostics || null;
   if (dwBase && Array.isArray(dwBase.baseBalanceLut) && dwBase.baseBalanceLut.length === 195) {
-    const measuredDMax = Array.isArray(reading?.dense) && reading.dense.length >= 2
-      ? reading.dense[1]
-      : null;
-    const dw = resolveDensityWindow(neg, measuredDMax, dwBase.fallbackWhite ?? dwBase.targetWhite);
+    const autoStats = reading?.grid ? solveAutoDensityWindow(reading.grid, basePlan) : null;
+    const measuredDMax = autoStats?.measuredDMax ?? (
+      Array.isArray(reading?.dense) && reading.dense.length >= 2 ? reading.dense[1] : null
+    );
+    const userDw = resolveDensityWindow(neg, measuredDMax, dwBase.fallbackWhite ?? dwBase.targetWhite);
     const autoMode = basePlan.autoPrintToneMode ?? basePlan.printToneMode ?? 0;
-    if (!dw) {
+    const effectiveDw = userDw ?? (
+      autoMode !== 0 && autoStats
+        ? { dMin: autoStats.dMin, dMax: autoStats.dMax, gamma: DEFAULT_GAMMA, curves: null }
+        : null
+    );
+    if (!effectiveDw) {
       const hasNonZero = dwBase.baseBalanceLut.some((v) => v !== 0);
       balanceLut = hasNonZero ? dwBase.baseBalanceLut : null;
       printToneMode = autoMode;
     } else {
+      const dw = effectiveDw;
       const span = Math.max(dw.dMax - dw.dMin, MINIMUM_SPAN);
       const targetBlack = dwBase.targetBlack;
       const targetSpan = dwBase.targetWhite - targetBlack;
@@ -277,7 +427,27 @@ export function patchNegativeVogelPlan(basePlan, { edit, reading, suppressDenois
         }
       }
       balanceLut = anyNonZero ? out : null;
-      printToneMode = autoMode !== 0 ? 2 : 0; // 2 = PrintToneMode.fixed
+      printToneMode = autoMode !== 0 ? PRINT_TONE_FIXED : 0;
+    }
+    if (diagnostics || autoStats) {
+      diagnostics = {
+        ...(diagnostics || {}),
+        ...(autoStats
+          ? {
+              measuredDMin: autoStats.measuredDMin,
+              measuredDMax: autoStats.measuredDMax,
+              autoDMin: autoStats.dMin,
+              autoDMax: autoStats.dMax,
+              densityHistogram: autoStats.histogram,
+              densityHistogramMaxD: autoStats.histogramMaxD,
+            }
+          : diagnostics?.autoDMin != null
+            ? { autoDMin: Math.max(0.0, Number(diagnostics.autoDMin)) }
+            : {}),
+        activeDMin: userDw ? userDw.dMin : null,
+        activeDMax: userDw ? userDw.dMax : null,
+        activeDGamma: userDw ? userDw.gamma : null,
+      };
     }
   }
 
@@ -309,5 +479,6 @@ export function patchNegativeVogelPlan(basePlan, { edit, reading, suppressDenois
     lumaDenoise,
     denoiseDetail,
     denoiseSize,
+    ...(diagnostics ? { diagnostics } : {}),
   };
 }

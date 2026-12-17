@@ -2,7 +2,12 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { RenderSession } from '../../src/render-session.js'
 import { VogelWebGpuDeveloper } from '../../src/vogel-webgpu-developer.js'
-import { patchNegativeVogelPlan } from '../../src/density-window-lut.js'
+import {
+  PRINT_TONE_FIXED,
+  patchNegativeVogelPlan,
+  solveAutoDensityWindow,
+} from '../../src/density-window-lut.js'
+import { densityGrid, detectAutoCrop } from '../../src/negative-reading.js'
 import { scaledRawImage } from '../../src/raw-source.js'
 import { defaultEdit } from '../../src/editor-state.js'
 import { readingRequest } from '../../src/negative-document.js'
@@ -210,7 +215,7 @@ test('RenderSession routes scanned negatives to Vogel with split cache, draft de
 
   // Interactive draft drag of EV + Dmin/Dmax + Flutter's exact dCurve / dRedCurve / dGreenCurve /
   // dBlueCurve keys: reuses cached base plan (ZERO WASI!), suppresses unchanged denoise during
-  // drag, and rebakes balanceLut + printToneMode = fixed (2).
+  // drag, and rebakes balanceLut + printToneMode = fixed (3, FF_PRINT_TONE_FIXED).
   const draggedEdit = {
     ...scanEdit,
     params: { ...scanEdit.params, ev: 1.25 },
@@ -236,7 +241,7 @@ test('RenderSession routes scanned negatives to Vogel with split cache, draft de
   assert.equal(lastDevelopArgs.controls.negativeVogel.chromaDenoise, 0)
   assert.equal(lastDevelopArgs.controls.negativeVogel.lumaDenoise, 0)
   assert.equal(lastDevelopArgs.controls.negativeVogel.printUserTrimEV, 1.25)
-  assert.equal(lastDevelopArgs.controls.negativeVogel.printToneMode, 2)
+  assert.equal(lastDevelopArgs.controls.negativeVogel.printToneMode, PRINT_TONE_FIXED)
   assert.equal(lastDevelopArgs.controls.negativeVogel.balanceLut.length, 195)
   assert.ok(lastDevelopArgs.controls.negativeVogel.balanceLut.some((v) => Math.abs(v) > 1e-3))
   // Red and blue channels must diverge when dRedCurve and dBlueCurve differ!
@@ -276,10 +281,95 @@ test('patchNegativeVogelPlan identity at stock usable span matches zero delta', 
     reading: { dense: [1.25, 1.25, 1.25] },
     suppressDenoise: false,
   })
-  assert.equal(patched.printToneMode, 2)
+  assert.equal(patched.printToneMode, PRINT_TONE_FIXED)
   for (let i = 0; i < 195; i++) {
     assert.ok(Math.abs((patched.balanceLut?.[i] ?? 0)) < 1e-5, `index ${i} expected ~0`)
   }
+})
+
+test('solveAutoDensityWindow bounds autoDMin >= 0 and matches Manual LUT bit-for-bit', () => {
+  const basePlan = {
+    isMonochrome: false,
+    useNonlinearSpectral: false,
+    useLabDigitalRefV2: true,
+    autoPrintToneMode: 1,
+    printToneMode: 1,
+    printUserTrimEV: 0,
+    balanceMaxD: 4.0,
+    gains: [1, 1, 1],
+    balanceLut: null,
+    densityWindowBase: {
+      targetBlack: 0.16,
+      targetWhite: 1.25,
+      topG: 2.5,
+      topC: [2.5, 2.5, 2.5],
+      baseBalanceLut: new Array(195).fill(0),
+      baseDEq: Array.from({ length: 195 }, (_, idx) => (4.0 * (idx % 65)) / 64),
+      gToC: Array.from({ length: 3 * 129 }, (_, idx) => (2.5 * (idx % 129)) / 128),
+      fallbackWhite: 1.25,
+    },
+  }
+  const makeGrid = (vals) => {
+    const cells = new Float32Array(vals.length * 4)
+    for (let i = 0; i < vals.length; i++) {
+      cells[i * 4 + 0] = vals[i]
+      cells[i * 4 + 1] = vals[i]
+      cells[i * 4 + 2] = vals[i]
+      cells[i * 4 + 3] = 1.0
+    }
+    return { width: vals.length, height: 1, cells }
+  }
+
+  // Dark backlit corridor: autoDMin strictly == 0.0, never negative.
+  const corridor = Array.from({ length: 100 }, (_, i) =>
+    i < 60 ? 0.01 + i * 0.001 : i < 90 ? 0.08 + (i - 60) * 0.012 : 0.55 + (i - 90) * 0.028,
+  )
+  const grid = makeGrid(corridor)
+  const autoStats = solveAutoDensityWindow(grid, basePlan)
+  assert.ok(autoStats)
+  assert.equal(autoStats.dMin, 0)
+  assert.ok(autoStats.dMax > 0.72 && autoStats.dMax < 0.96)
+  assert.equal(autoStats.histogram.length, 48)
+
+  // Auto-Range vs Manual at (autoDMin, autoDMax) must produce bit-identical balanceLut and Fixed mode.
+  const autoPatched = patchNegativeVogelPlan(basePlan, {
+    edit: { params: { ev: 0 }, profile: {}, negative: {} },
+    reading: { dense: [0.8, 0.8, 0.8], grid },
+    suppressDenoise: false,
+  })
+  const manualPatched = patchNegativeVogelPlan(basePlan, {
+    edit: {
+      params: { ev: 0 },
+      profile: {},
+      negative: { dMin: autoPatched.diagnostics.autoDMin, dMax: autoPatched.diagnostics.autoDMax },
+    },
+    reading: { dense: [0.8, 0.8, 0.8], grid },
+    suppressDenoise: false,
+  })
+  assert.equal(autoPatched.printToneMode, PRINT_TONE_FIXED)
+  assert.equal(manualPatched.printToneMode, PRINT_TONE_FIXED)
+  assert.equal(autoPatched.diagnostics.autoDMin, 0)
+  assert.deepEqual(autoPatched.balanceLut, manualPatched.balanceLut)
+})
+
+test('densityGrid and detectAutoCrop extract interior grid and trim letterbox borders', () => {
+  const w = 64, h = 48
+  const pixels = new Float32Array(w * h * 4)
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4
+      const borderBar = y < 8 || y >= h - 8
+      pixels[i] = borderBar ? 0.02 : 0.35 + (x / w) * 0.2
+      pixels[i + 1] = borderBar ? 0.02 : 0.28 + (y / h) * 0.15
+      pixels[i + 2] = borderBar ? 0.02 : 0.18
+      pixels[i + 3] = 1
+    }
+  }
+  const grid = densityGrid([0.8, 0.6, 0.4], pixels, w, h)
+  assert.ok(grid && grid.cells.length >= 32)
+  const crop = detectAutoCrop(pixels, w, h, { isNegative: false })
+  assert.equal(crop.detected, true)
+  assert.ok(crop.crop[0][1] >= 0.14 && crop.crop[2][1] <= 0.86)
 })
 
 test('scaledRawImage builds a bounded 2048px linear working copy with camera matrix applied', () => {

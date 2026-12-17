@@ -131,6 +131,183 @@ export function midtone(border, pixels, width, height) {
   return [0, 1, 2].map((c) => densities.reduce((sum, density) => sum + density[c], 0) / densities.length);
 }
 
+// Compact interior density grid (up to 48×32 cells over the central 80% of the frame) in net
+// scan optical density over `border`: `[dR, dG, dB, weight]` per cell. Used by the client-side
+// Auto-Range DensityWindow solver and live density histogram without any extra WASI round-trip.
+export function densityGrid(border, pixels, width, height, maxCols = 48, maxRows = 32) {
+  if (width < 4 || height < 4 || !border?.every((v) => Number.isFinite(v) && v > 0)) return null;
+  const mx = Math.floor(width / 10);
+  const my = Math.floor(height / 10);
+  const innerW = width - 2 * mx;
+  const innerH = height - 2 * my;
+  if (innerW < 4 || innerH < 4) return null;
+  const gw = Math.min(maxCols, innerW);
+  const gh = Math.min(maxRows, innerH);
+  const cells = new Float32Array(gw * gh * 4);
+  let validCells = 0;
+  for (let gy = 0; gy < gh; gy++) {
+    const y0 = my + Math.floor((gy * innerH) / gh);
+    const y1 = Math.max(y0 + 1, my + Math.floor(((gy + 1) * innerH) / gh));
+    for (let gx = 0; gx < gw; gx++) {
+      const x0 = mx + Math.floor((gx * innerW) / gw);
+      const x1 = Math.max(x0 + 1, mx + Math.floor(((gx + 1) * innerW) / gw));
+      let s0 = 0, s1 = 0, s2 = 0, valid = 0, total = 0;
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          total++;
+          const i = (y * width + x) * 4;
+          if (!positive(pixels, i)) continue;
+          s0 += pixels[i];
+          s1 += pixels[i + 1];
+          s2 += pixels[i + 2];
+          valid++;
+        }
+      }
+      const out = (gy * gw + gx) * 4;
+      const w = total > 0 ? valid / total : 0;
+      if (w >= 0.25 && valid > 0) {
+        const m0 = s0 / valid;
+        const m1 = s1 / valid;
+        const m2 = s2 / valid;
+        cells[out] = Math.max(0, -Math.log10(m0 / border[0]));
+        cells[out + 1] = Math.max(0, -Math.log10(m1 / border[1]));
+        cells[out + 2] = Math.max(0, -Math.log10(m2 / border[2]));
+        cells[out + 3] = w;
+        validCells++;
+      }
+    }
+  }
+  return validCells >= 8 ? { width: gw, height: gh, cells } : null;
+}
+
+// Lightweight rectangular Auto-Crop detector for the browser bridge: trims dark film holders
+// and clear film rebates on scanned negatives, or uniform matte/letterbox borders on standard
+// photographs, returning the HostAutoCrop JSON schema.
+export function detectAutoCrop(pixels, width, height, { isNegative = false, border = null } = {}) {
+  const full = {
+    detected: false,
+    alreadyCropped: true,
+    cropShape: "rectangle",
+    crop: [[0, 0], [1, 0], [1, 1], [0, 1]],
+    straighten: 0,
+    perspectiveV: 0,
+    perspectiveH: 0,
+  };
+  if (!pixels || width < 24 || height < 24) return full;
+
+  const luma = new Float32Array(width * height);
+  for (let i = 0; i < width * height; i++) {
+    const o = i * 4;
+    const r = Number.isFinite(pixels[o]) ? Math.max(0, pixels[o]) : 0;
+    const g = Number.isFinite(pixels[o + 1]) ? Math.max(0, pixels[o + 1]) : 0;
+    const b = Number.isFinite(pixels[o + 2]) ? Math.max(0, pixels[o + 2]) : 0;
+    luma[i] = 0.2627 * r + 0.678 * g + 0.0593 * b;
+  }
+
+  let left = 0, right = width - 1, top = 0, bottom = height - 1;
+  const maxTrimX = Math.floor(width * 0.32);
+  const maxTrimY = Math.floor(height * 0.32);
+
+  if (isNegative) {
+    const base = border && border.every((v) => Number.isFinite(v) && v > 0)
+      ? border
+      : estimatedBorder(pixels);
+    if (!base) return full;
+    const hInfo = holder(base, pixels, width, height);
+    const baseLum = 0.2627 * base[0] + 0.678 * base[1] + 0.0593 * base[2];
+    const holderLim = hInfo?.limit ?? null;
+    const isEdgeSample = (x, y) => {
+      const o = (y * width + x) * 4;
+      if (!positive(pixels, o)) return true;
+      const dMean =
+        -(Math.log10(pixels[o] / base[0]) +
+          Math.log10(pixels[o + 1] / base[1]) +
+          Math.log10(pixels[o + 2] / base[2])) / 3;
+      if (holderLim != null && dMean >= holderLim) return true;
+      // Clear unexposed film rebate or bare backlight beyond film base.
+      return luma[y * width + x] >= baseLum * 0.90 && dMean <= 0.04;
+    };
+    const rowEdgeFrac = (y) => {
+      let n = 0;
+      for (let x = left; x <= right; x++) if (isEdgeSample(x, y)) n++;
+      return n / Math.max(1, right - left + 1);
+    };
+    const colEdgeFrac = (x) => {
+      let n = 0;
+      for (let y = top; y <= bottom; y++) if (isEdgeSample(x, y)) n++;
+      return n / Math.max(1, bottom - top + 1);
+    };
+    while (top < maxTrimY && rowEdgeFrac(top) > 0.65) top++;
+    while (bottom > height - 1 - maxTrimY && rowEdgeFrac(bottom) > 0.65) bottom--;
+    while (left < maxTrimX && colEdgeFrac(left) > 0.65) left++;
+    while (right > width - 1 - maxTrimX && colEdgeFrac(right) > 0.65) right--;
+  } else {
+    // Standard photograph: trim uniform letterbox / print matte strips matching corner tone.
+    const sampleCorner = (cx, cy) => {
+      let sum = 0, count = 0;
+      for (let dy = 0; dy < 4; dy++) {
+        for (let dx = 0; dx < 4; dx++) {
+          const x = Math.min(width - 1, Math.max(0, cx + dx));
+          const y = Math.min(height - 1, Math.max(0, cy + dy));
+          sum += luma[y * width + x];
+          count++;
+        }
+      }
+      return sum / Math.max(1, count);
+    };
+    const cRef = (
+      sampleCorner(0, 0) +
+      sampleCorner(width - 4, 0) +
+      sampleCorner(0, height - 4) +
+      sampleCorner(width - 4, height - 4)
+    ) * 0.25;
+    const tol = Math.max(0.015, cRef * 0.08);
+    const isUniformRow = (y) => {
+      let match = 0;
+      for (let x = 0; x < width; x++) {
+        if (Math.abs(luma[y * width + x] - cRef) <= tol) match++;
+      }
+      return match / width > 0.92;
+    };
+    const isUniformCol = (x) => {
+      let match = 0;
+      for (let y = 0; y < height; y++) {
+        if (Math.abs(luma[y * width + x] - cRef) <= tol) match++;
+      }
+      return match / height > 0.92;
+    };
+    while (top < maxTrimY && isUniformRow(top)) top++;
+    while (bottom > height - 1 - maxTrimY && isUniformRow(bottom)) bottom--;
+    while (left < maxTrimX && isUniformCol(left)) left++;
+    while (right > width - 1 - maxTrimX && isUniformCol(right)) right--;
+  }
+
+  // Add a small 0.5% inward inset on trimmed edges so blurred carrier edges stay excluded.
+  const insetX = Math.max(1, Math.round(width * 0.005));
+  const insetY = Math.max(1, Math.round(height * 0.005));
+  if (left > 0) left = Math.min(left + insetX, Math.floor(width * 0.35));
+  if (right < width - 1) right = Math.max(right - insetX, Math.ceil(width * 0.65));
+  if (top > 0) top = Math.min(top + insetY, Math.floor(height * 0.35));
+  if (bottom < height - 1) bottom = Math.max(bottom - insetY, Math.ceil(height * 0.65));
+
+  const x0 = left / width;
+  const x1 = (right + 1) / width;
+  const y0 = top / height;
+  const y1 = (bottom + 1) / height;
+  const area = (x1 - x0) * (y1 - y0);
+  const trimmed = x0 > 0.015 || 1 - x1 > 0.015 || y0 > 0.015 || 1 - y1 > 0.015;
+  if (!trimmed || area < 0.36 || x1 - x0 < 0.3 || y1 - y0 < 0.3) return full;
+  return {
+    detected: true,
+    alreadyCropped: false,
+    cropShape: "rectangle",
+    crop: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]],
+    straighten: 0,
+    perspectiveV: 0,
+    perspectiveH: 0,
+  };
+}
+
 // A picture area picked on the scan, for what a frame measures: `pixels`, the area drawn as a
 // picture of its own (RGBA), set in the middle of a frame a quarter larger with nothing around
 // it. The measures read a frame's central 80%, which of a picked area is then all of it; what

@@ -31,6 +31,7 @@ import {
   channelEnds,
   midtone,
   average,
+  densityGrid,
   tonalSlopes,
   rollClearFilm,
   pictureAreaFrame,
@@ -493,6 +494,7 @@ export class RenderSession {
         midtone: midtone(clear, pixels, preview.width, preview.height),
         average: average(clear, pixels, preview.width, preview.height),
         slopes: tonalSlopes(clear, pixels, preview.width, preview.height),
+        grid: model ? densityGrid(clear, pixels, preview.width, preview.height) : null,
       })
     }
     return {
