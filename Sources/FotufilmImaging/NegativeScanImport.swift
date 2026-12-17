@@ -300,7 +300,9 @@ public enum NegativeScanImport {
             // Release Core Image's intermediate Metal/RAW demosaic textures and purgeable IOSurface
             // pools immediately so opening high-megapixel scans never leaves 1+ GB pinned.
             context.clearCaches()
+            #if os(macOS)
             context.reclaimResources()
+            #endif
             lock.lock()
             if idle.isEmpty {
                 idle.append(context)
