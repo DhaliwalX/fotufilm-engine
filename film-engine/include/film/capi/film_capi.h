@@ -327,7 +327,7 @@ typedef struct ff_graph_desc {
     float                 scene_saturation_offset;      /* [-1..1] pre-emulsion chroma offset (sat = 1 + offset) */
     float                 scene_vibrance;               /* [-1..1] pre-emulsion selective chroma boost */
     float                 grain_softness;               /* Optical scanner/enlarger PSF softness [0..3], default 1.0 */
-    float                 grain_colour_scale;           /* Chromatic grain independence scale [0..1], default 1.0 (stock default) */
+    float                 grain_colour_scale;           /* Chromatic grain independence [0..1], default 1.0 (physical C/M/Y dye clouds) */
     int32_t               printer_profile_enabled;      /* Non-zero => exact spectral PrinterProfile enlarger filtration */
     float                 printer_magenta;              /* PrinterProfile synthetic M density [0..1.2], default 0.4 */
     float                 printer_yellow;               /* PrinterProfile synthetic Y density [0..1.2], default 0.5 */
@@ -500,7 +500,7 @@ typedef struct ff_stream_desc {
     int32_t               ofx_premultiplied;            /* Non-zero => unpremultiply OFX input & re-premultiply output */
     int32_t               ofx_fit_gamut;                /* Non-zero => luminance-preserving gamut fit on OFX output */
     float                 grain_softness;               /* Optical scanner/enlarger PSF softness [0..3], default 1.0 */
-    float                 grain_colour_scale;           /* Chromatic grain independence scale [0..1], default 1.0 (stock default) */
+    float                 grain_colour_scale;           /* Chromatic grain independence [0..1], default 1.0 (physical C/M/Y dye clouds) */
     int32_t               printer_profile_enabled;      /* Non-zero => exact spectral PrinterProfile enlarger filtration */
     float                 printer_magenta;              /* PrinterProfile synthetic M density [0..1.2], default 0.4 */
     float                 printer_yellow;               /* PrinterProfile synthetic Y density [0..1.2], default 0.5 */

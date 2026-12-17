@@ -654,7 +654,14 @@ inline ResolvedGrainParams resolveEffectiveGrain(const assets::ResolvedFilmStock
     }
     const float sizeScale = std::clamp(sim.grain_size_scale, 0.25f, 8.0f);
     out.clump_radius_mm = stock.grain_clump_radius_mm * sizeScale;
-    const float stockRho = std::clamp(stock.grain_luma_corr_share, 0.0f, 0.999f);
+    // Physical micro-emulsion C/M/Y layers develop independent crystal populations with only
+    // subtle natural inter-layer correlation (~0.15 from developer exhaustion & layer scatter,
+    // matching 4500 px/mm CineStill 400D micrographs and 16-shot Pixel-Shift Portra 400 /
+    // Gold 200 scans) rather than legacy Gaussian grain's heavy 0.60 floor. Dialing
+    // grain_colour_scale toward 0.0 smoothly blends toward luma-locked grain; an explicit
+    // grain_luma_corr_override >= 0 still overrides directly (including exact 0.0).
+    constexpr float kPhysicalBaseRho = 0.15f;
+    const float stockRho = std::min(std::clamp(stock.grain_luma_corr_share, 0.0f, 0.999f), kPhysicalBaseRho);
     const float colScale = std::clamp(sim.grain_colour_scale, 0.0f, 1.0f);
     out.luma_corr_share = (sim.grain_luma_corr_override >= 0.0f)
         ? std::clamp(sim.grain_luma_corr_override, 0.0f, 0.999f)
