@@ -18,6 +18,7 @@ import {
 } from "./photo-library/browser-folders.js";
 import { libraryThumbnail } from "./photo-library/library-thumbnails.js";
 import { pictureArea } from "./negative-document.js";
+import { detectAutoCrop } from "./negative-reading.js";
 
 const backend = createBrowserBackend();
 const session = backend.createSession();
@@ -248,6 +249,42 @@ async function render(params) {
         : null,
     },
   );
+}
+
+async function autoCrop({ handle }) {
+  const entry = imageFor(handle);
+  const isNegative = !!entry.image?.negative;
+  const prepared = await session.source(
+    entry.image,
+    { ...defaultEdit(), rotation: 0, flip: false, straighten: 0, perspectiveV: 0, perspectiveH: 0 },
+    512,
+    true,
+    null,
+    true,
+    () => {},
+    () => false,
+    null,
+  );
+  if (!prepared?.source) {
+    return {
+      json: {
+        detected: false,
+        alreadyCropped: true,
+        cropShape: "rectangle",
+        crop: [[0, 0], [1, 0], [1, 1], [0, 1]],
+        straighten: 0,
+        perspectiveV: 0,
+        perspectiveH: 0,
+      },
+    };
+  }
+  const { source } = prepared;
+  const pixels = source.read(0, 0, source.width, source.height);
+  const shownMeasure = shownFull.get(handle)?.negativeMeasure ?? shown.get(handle)?.negativeMeasure;
+  const border = Array.isArray(shownMeasure?.border) ? shownMeasure.border : null;
+  return {
+    json: detectAutoCrop(pixels, source.width, source.height, { isNegative, border }),
+  };
 }
 
 async function autoAdjust({ handle, edit }) {
@@ -523,6 +560,7 @@ const methods = {
   ...libraryFolders,
   thumbnail,
   render,
+  autoCrop,
   autoAdjust,
   autoPrintExposure,
   balancePrintNeutral,
