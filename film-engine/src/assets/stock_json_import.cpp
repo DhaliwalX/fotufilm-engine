@@ -882,6 +882,9 @@ struct StockOut {
 
     Spec emulsion_depths_um;
     Spec mtf_sigma_mm;
+    bool has_mtf_two_scale = false; // written only where a layer has a second MTF scale
+    Spec mtf_secondary_sigma_mm;
+    Spec mtf_primary_share;
     bool has_halo_shape = false;
     Spec halo_components_mm;
     Spec halo_weights;
@@ -1115,8 +1118,8 @@ constexpr FieldClass kStockFields[] = {
     {"nativePrintMedium", StockJsonField::Metadata}, {"spectralLineage", StockJsonField::Metadata},
     // Not modelled by this engine
     {"sensitivity", StockJsonField::NotModelled}, {"donorLayers", StockJsonField::NotModelled},
-    {"flare", StockJsonField::NotModelled}, {"emulsionDiffusionSecondaryMM", StockJsonField::NotModelled},
-    {"emulsionDiffusionPrimaryShare", StockJsonField::NotModelled}, {"mtfLumaShare", StockJsonField::NotModelled},
+    {"flare", StockJsonField::NotModelled}, {"emulsionDiffusionSecondaryMM", StockJsonField::Read},
+    {"emulsionDiffusionPrimaryShare", StockJsonField::Read}, {"mtfLumaShare", StockJsonField::NotModelled},
     {"lumaDiffusionMM", StockJsonField::NotModelled}, {"couplerGeometry", StockJsonField::NotModelled},
     {"couplerDiffusionMM", StockJsonField::NotModelled}, {"chromaticFringeAmount", StockJsonField::NotModelled},
     {"chromaticFringeRadiusMM", StockJsonField::NotModelled}, {"adjacencyStrength", StockJsonField::NotModelled},
@@ -1315,6 +1318,24 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
     halStrength.resize(3);
     if (mtfRaw.empty()) { ctx.fail("field 'emulsionDiffusionMM' must not be empty"); return false; }
     const Spec mtfFirst3(mtfRaw.begin(), mtfRaw.begin() + static_cast<std::ptrdiff_t>(std::min(mtfRaw.size(), size_t{3})));
+    // Two-scale emulsion MTF, share * G(primary) + (1 - share) * G(secondary) per layer; mirrors
+    // mtf_two_scale in ffpack_import.py: written only where some layer has a second scale.
+    Spec mtfShareRaw = numberListOr(ctx, stock, "emulsionDiffusionPrimaryShare", {}, "emulsionDiffusionPrimaryShare");
+    Spec mtfSecondaryRaw = numberListOr(ctx, stock, "emulsionDiffusionSecondaryMM", {}, "emulsionDiffusionSecondaryMM");
+    if (!ctx.ok()) return false;
+    for (double& v : mtfShareRaw) v = pyMin(pyMax(v, 0.0), 1.0);
+    for (double& v : mtfSecondaryRaw) v = pyMax(v, 0.0);
+    const auto setMtfTwoScale = [&](size_t layers) {
+        Spec share(layers, 1.0), secondary(layers, 0.0);
+        bool any = false;
+        for (size_t i = 0; i < layers; ++i) {
+            if (i < mtfShareRaw.size()) share[i] = mtfShareRaw[i];
+            if (i < mtfSecondaryRaw.size()) secondary[i] = mtfSecondaryRaw[i];
+            any = any || share[i] < 1.0;
+        }
+        out.has_mtf_two_scale = any;
+        if (any) { out.mtf_primary_share = share; out.mtf_secondary_sigma_mm = secondary; }
+    };
 
     out.id               = id_override.empty() ? sid : std::string(id_override);
     out.display_name     = name;
@@ -1366,6 +1387,7 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
         const double hw = pyMin(halStrength[0], 1.0);
         out.emulsion_depths_um = {8.0};
         out.mtf_sigma_mm       = {mtfRaw[0]};
+        setMtfTwoScale(1);
         out.has_halo_shape     = true;
         out.halo_components_mm = {0.05};
         out.halo_weights       = {pyRound(hw, 6)};
@@ -1511,6 +1533,7 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
         out.base_mask_spectrum = baseSpec;
         out.emulsion_depths_um = {12.0, 7.0, 3.0};
         out.mtf_sigma_mm       = mtfFirst3;
+        setMtfTwoScale(3);
         out.halo_strength_rgb  = {pyRound(halStrength[0], 8), pyRound(halStrength[1], 8), pyRound(halStrength[2], 8)};
         if (pyMaxOf(halStrength) > 0.0) {
             out.has_halo_shape     = true;
@@ -1586,6 +1609,7 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
     const double hw = pyMin(halStrength[0], 1.0);
     out.emulsion_depths_um = {14.0, 8.0, 3.0};
     out.mtf_sigma_mm       = mtfFirst3;
+    setMtfTwoScale(3);
     out.has_halo_shape     = true;
     out.halo_components_mm = {0.035, 0.14};
     out.halo_weights       = {pyRound(pyMin(hw * 0.714, 0.5), 6), pyRound(pyMin(hw * 0.286, 0.25), 6)};
@@ -1662,7 +1686,10 @@ std::vector<uint8_t> serializeStock(const StockOut& s) {
     const auto osComps  = s.has_halo_shape ? floatVector(s.halo_components_mm) : flatbuffers::Offset<flatbuffers::Vector<float>>{};
     const auto osWeights = s.has_halo_shape ? floatVector(s.halo_weights) : flatbuffers::Offset<flatbuffers::Vector<float>>{};
     const auto osStrength = floatVector(s.halo_strength_rgb);
-    const auto opticalStack = CreateOpticalStack(fbb, osId, osDepths, osMtf, osComps, osWeights, osStrength);
+    const auto osMtfSecondary = s.has_mtf_two_scale ? floatVector(s.mtf_secondary_sigma_mm) : flatbuffers::Offset<flatbuffers::Vector<float>>{};
+    const auto osMtfShare = s.has_mtf_two_scale ? floatVector(s.mtf_primary_share) : flatbuffers::Offset<flatbuffers::Vector<float>>{};
+    const auto opticalStack = CreateOpticalStack(fbb, osId, osDepths, osMtf, osComps, osWeights, osStrength,
+                                                 osMtfSecondary, osMtfShare);
 
     // Sensitometry
     std::vector<flatbuffers::Offset<DevelopmentCondition>> condOffs;

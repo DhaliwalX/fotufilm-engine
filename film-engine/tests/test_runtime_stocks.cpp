@@ -214,6 +214,8 @@ public:
 
         vec("optics", oa->emulsion_depths_um(), ob->emulsion_depths_um(), w + "emulsion_depths_um");
         vec("optics", oa->mtf_sigma_mm(), ob->mtf_sigma_mm(), w + "mtf_sigma_mm");
+        vec("optics", oa->mtf_secondary_sigma_mm(), ob->mtf_secondary_sigma_mm(), w + "mtf_secondary_sigma_mm");
+        vec("optics", oa->mtf_primary_share(), ob->mtf_primary_share(), w + "mtf_primary_share");
         vec("optics", oa->halo_components_mm(), ob->halo_components_mm(), w + "halo_components_mm");
         vec("optics", oa->halo_weights(), ob->halo_weights(), w + "halo_weights");
         vec("optics", oa->halo_strength_rgb(), ob->halo_strength_rgb(), w + "halo_strength_rgb");
