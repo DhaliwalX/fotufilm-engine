@@ -71,11 +71,15 @@ void scanUnmixColorU16(uint3 tid : SV_DispatchThreadID)
     // 1. FlatField + 2. StrayLightSubtract
     float3 net = raw * gParams.flat_field_gain.xyz - gParams.stray_light_rgb.xyz;
 
-    // 2b. Optional sample validity bounds (opaque holder -> opaque_density white; bare light -> 0 base)
+    // 2b. Optional sample validity bounds (opaque holder -> opaque_density white; bare light -> 0 base).
+    // An opaque film holder blocks all three channels simultaneously; requiring all three channels
+    // (`&&`) prevents bright blue skies or saturated highlights on orange-masked negative film
+    // (where one dye channel can exceed the 3-channel holder limit while the other two remain
+    // well-exposed) from being misclassified as 4.0 D opaque white speckles.
     if (gParams.min_sample_rgb.w > 0.5f) {
         bool tooDark = !(net.x > gParams.min_sample_rgb.x)
-                    || !(net.y > gParams.min_sample_rgb.y)
-                    || !(net.z > gParams.min_sample_rgb.z);
+                    && !(net.y > gParams.min_sample_rgb.y)
+                    && !(net.z > gParams.min_sample_rgb.z);
         bool tooBright = !(net.x < gParams.max_sample_rgb.x)
                       || !(net.y < gParams.max_sample_rgb.y)
                       || !(net.z < gParams.max_sample_rgb.z)

@@ -137,4 +137,31 @@ final class NegativeScanFlareTests: XCTestCase {
                            accuracy: 0.3 * found[c])
         }
     }
+
+    func testHolderLimitPrefersValleySeparatedFromDenseFilmOverBumpFlushWithFilm() throws {
+        // Film dense sky up to ~1.0 D, opaque black holder at ~3.1 D, and a small holder-bevel /
+        // rebate bump at ~1.5 D splitting the gap into [1.0..1.4] and [1.7..2.1]. The holder limit
+        // must choose the holder-side valley (~1.9 D), not hug the film's dense sky (~1.2 D).
+        let stray = border * pow(10, -3.1)
+        var image = ImageBuffer(width: width, height: height)
+        for y in 0..<height { for x in 0..<width {
+            let u = (Float(x) + 0.5) / Float(width), v = (Float(y) + 0.5) / Float(height)
+            let i = y * width + x
+            let inHolder = !(u > 0.15 && u < 0.85 && v > 0.15 && v < 0.85)
+            let inBevel = !inHolder && !(u > 0.17 && u < 0.83 && v > 0.17 && v < 0.83)
+            for c in 0..<3 {
+                if inHolder {
+                    image.planes[c][i] = stray[c] * (1 + 0.05 * (u - 0.5))
+                } else if inBevel {
+                    image.planes[c][i] = border[c] * pow(10, -1.52)
+                } else {
+                    let d: Float = 0.25 + 0.75 * u
+                    image.planes[c][i] = border[c] * pow(10, -d)
+                }
+            }
+        } }
+        let found = try XCTUnwrap(ApproximateNegativeScan.holder(border: border, preview: image))
+        XCTAssertGreaterThan(found.limit, 1.75, "Holder limit must sit in the holder-side valley above the bevel bump")
+        XCTAssertLessThan(found.limit, 2.9)
+    }
 }

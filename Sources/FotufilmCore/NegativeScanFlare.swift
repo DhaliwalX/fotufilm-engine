@@ -218,15 +218,19 @@ extension ApproximateNegativeScan {
         let smoothed = counts.indices.map { i in
             (counts[max(i - 1, 0)] + 2 * counts[i] + counts[min(i + 1, bins - 1)]) / 4
         }
-        // The middle of the widest stretch as empty as the emptiest step, so film a little
-        // denser than the scan's middle shows stays on the film's side.
+        // The middle of the widest stretch as empty as the emptiest step, preferring a valley
+        // separated from the film's dense tail (`lowerBound > 0`) when a secondary chamfer/DX bump
+        // splits the gap, so dense highlights at the picture's edge stay on the film's side.
         let empty = (smoothed.min() ?? 0) + Float(preview.pixelCount) * 0.0005
         var best = 0..<1, run: Range<Int>? = nil
         for i in 0...bins {
             if i < bins, smoothed[i] <= empty {
                 run = (run?.lowerBound ?? i)..<(i + 1)
             } else if let ended = run {
-                if ended.count > best.count || smoothed[best.lowerBound] > empty { best = ended }
+                let better = smoothed[best.lowerBound] > empty
+                    || (best.lowerBound == 0 && ended.lowerBound > 0 && ended.count >= max(2, best.count / 2))
+                    || (!(best.lowerBound > 0 && ended.lowerBound == 0) && ended.count > best.count)
+                if better { best = ended }
                 run = nil
             }
         }
