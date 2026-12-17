@@ -79,7 +79,9 @@ final class CoreImageResampler: HostResampler {
                                format: .RGBAf, colorSpace: nil)
             }
             context.clearCaches()
+            #if os(macOS)
             context.reclaimResources()
+            #endif
         }
         for pixel in 0..<(targetWidth * targetHeight) { reduced[pixel * 4 + 3] = 1 }
         return reduced

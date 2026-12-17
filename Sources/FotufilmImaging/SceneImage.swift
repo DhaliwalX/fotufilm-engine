@@ -73,7 +73,9 @@ public struct SceneImage {
                 : CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
             defer {
             context.clearCaches()
+            #if os(macOS)
             context.reclaimResources()
+            #endif
         }
             var image: CIImage?
             var sceneKelvin: Float?
@@ -217,7 +219,9 @@ public struct SceneImage {
             : CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
         defer {
             context.clearCaches()
+            #if os(macOS)
             context.reclaimResources()
+            #endif
         }
         var image: CIImage?
         var sceneKelvin: Float?
