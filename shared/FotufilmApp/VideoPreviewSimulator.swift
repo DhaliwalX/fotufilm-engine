@@ -96,6 +96,11 @@ final class VideoPreviewSimulator: NSObject, ObservableObject, @unchecked Sendab
 
     private struct Develop {
         var engine = HalideMetalFilmRenderer.shared
+        /// The app's develop (`VideoPipeline.previewRendererFactory`), made on first use; and the
+        /// prepare identity it last refused, which then takes the Halide develop.
+        var renderer: (any VideoPipeline.PreviewFrameRenderer)?
+        var rendererUnavailable = false
+        var rendererRefused: String?
         var device = MTLCreateSystemDefaultDevice()
         var commandQueue: MTLCommandQueue?
         var input: MTLBuffer?
@@ -174,14 +179,15 @@ final class VideoPreviewSimulator: NSObject, ObservableObject, @unchecked Sendab
                           height: abs(loadedSize.height))
         guard size.width > 0, size.height > 0 else { return }
         let orientation = VideoPipeline.orientation(for: transform)
-        // `hdr: false` because this surface is an SDR one, so the depth here
-        // is the source's alone.
+        // `hdr: false` because this surface is an SDR one, so the depth here is the source's
+        // alone — unless the app's develop takes the frames, which it does deep, as the export
+        // gives them to it.
         let formats = (try? await track.load(.formatDescriptions)) ?? []
         let sourceColor = encoding.requiresExplicitDecode
             ? VideoSourceColor.colorManagedSDR
             : VideoSourceColor.tagged(in: formats)
         let road = VideoDecodeDepth.road(
-            hdr: false, log: encoding.requiresExplicitDecode,
+            hdr: VideoPipeline.previewRendererFactory != nil, log: encoding.requiresExplicitDecode,
             sourceHDR: sourceColor.isHDR, sourceFormats: formats)
         #if targetEnvironment(simulator)
         let composition: AVMutableVideoComposition? = nil
@@ -363,11 +369,13 @@ final class VideoPreviewSimulator: NSObject, ObservableObject, @unchecked Sendab
                 // The same completion the streaming path applied, so the paused
                 // frame is the playing one at either depth.
                 options.completeDeliveryMottle()
-                // A still that arrived deeper than eight bits took the deep decode.
-                if image.bitsPerComponent > 8,
+                // A still that arrived deeper than eight bits took the deep decode; the app's
+                // develop takes every frame deep, as it takes the playing ones.
+                let renderer = self.previewRenderer()
+                if image.bitsPerComponent > 8 || renderer != nil,
                    let developed = Self.developDeepStill(
                        image, stock: stock, options: options,
-                       frameIndex: frameIndex) {
+                       frameIndex: frameIndex, renderer: renderer) {
                     self.develop.preparedKeys.removeAll(keepingCapacity: true)
                     continuation.resume(returning: developed)
                     return
@@ -383,7 +391,8 @@ final class VideoPreviewSimulator: NSObject, ObservableObject, @unchecked Sendab
 
     private static func developDeepStill(
         _ image: CGImage, stock: FilmStock,
-        options: FotufilmEngine.Options, frameIndex: UInt64
+        options: FotufilmEngine.Options, frameIndex: UInt64,
+        renderer: (any VideoPipeline.PreviewFrameRenderer)? = nil
     ) -> (print: CGImage, source: CGImage)? {
         let width = image.width
         let height = image.height
@@ -448,14 +457,18 @@ final class VideoPreviewSimulator: NSObject, ObservableObject, @unchecked Sendab
         }
         guard filled else { return nil }
 
-        engine.prepare(stock: stock, options: options,
-                       frameWidth: width, frameHeight: height)
-        // The reference schedule outright: this path is only taken for a deep source, and a deep
-        // source's export runs the reference schedule.
-        guard engine.processLinearFloat(
-            input: input, output: output, width: width, height: height,
-            stock: stock, options: options, frameIndex: frameIndex,
-            realtime: false) else { return nil }
+        if !developWithRenderer(renderer, input: input, output: output, width: width,
+                                height: height, stock: stock, options: options,
+                                frameIndex: frameIndex) {
+            engine.prepare(stock: stock, options: options,
+                           frameWidth: width, frameHeight: height)
+            // The reference schedule outright: this path is only taken for a deep source, and a
+            // deep source's export runs the reference schedule.
+            guard engine.processLinearFloat(
+                input: input, output: output, width: width, height: height,
+                stock: stock, options: options, frameIndex: frameIndex,
+                realtime: false) else { return nil }
+        }
 
         // The print takes the paper's shoulder; the source held against it takes the plain curve,
         // being the clip and not a print — and it comes back from the same buffer the emulsion was
@@ -511,7 +524,7 @@ final class VideoPreviewSimulator: NSObject, ObservableObject, @unchecked Sendab
                 options.completeDeliveryMottle()
                 let developed = Self.developSceneLinearStill(
                     frame, stock: stock, options: options,
-                    frameIndex: frameIndex)
+                    frameIndex: frameIndex, renderer: self.previewRenderer())
                 self.develop.preparedKeys.removeAll(keepingCapacity: true)
                 continuation.resume(returning: developed)
             }
@@ -520,7 +533,8 @@ final class VideoPreviewSimulator: NSObject, ObservableObject, @unchecked Sendab
 
     private static func developSceneLinearStill(
         _ frame: VideoPipeline.SceneLinearFrame, stock: FilmStock,
-        options: FotufilmEngine.Options, frameIndex: UInt64
+        options: FotufilmEngine.Options, frameIndex: UInt64,
+        renderer: (any VideoPipeline.PreviewFrameRenderer)? = nil
     ) -> (print: CGImage, source: CGImage)? {
         let width = frame.width
         let height = frame.height
@@ -540,14 +554,18 @@ final class VideoPreviewSimulator: NSObject, ObservableObject, @unchecked Sendab
                                         byteCount: components * 4)
         }
 
-        engine.prepare(stock: stock, options: options,
-                       frameWidth: width, frameHeight: height)
-        // The reference schedule outright, as the deep still path runs it: a paused frame is not
-        // paced to the clock, and its export would run the reference schedule too.
-        guard engine.processLinearFloat(
-            input: input, output: output, width: width, height: height,
-            stock: stock, options: options, frameIndex: frameIndex,
-            realtime: false) else { return nil }
+        if !developWithRenderer(renderer, input: input, output: output, width: width,
+                                height: height, stock: stock, options: options,
+                                frameIndex: frameIndex) {
+            engine.prepare(stock: stock, options: options,
+                           frameWidth: width, frameHeight: height)
+            // The reference schedule outright, as the deep still path runs it: a paused frame is
+            // not paced to the clock, and its export would run the reference schedule too.
+            guard engine.processLinearFloat(
+                input: input, output: output, width: width, height: height,
+                stock: stock, options: options, frameIndex: frameIndex,
+                realtime: false) else { return nil }
+        }
 
         guard let printed = encodeDeveloped(
                   output, width: width, height: height,
@@ -557,6 +575,24 @@ final class VideoPreviewSimulator: NSObject, ObservableObject, @unchecked Sendab
                   input, width: width, height: height,
                   transfer: .srgb, colorSpace: sourceSpace) else { return nil }
         return (printed, source)
+    }
+
+    /// Develops a paused frame through the app's develop, prepared afresh at the frame's size;
+    /// false when there is none, it refuses the edit, or the frame fails, leaving it to Halide.
+    /// The caller clears the prepared identities after, so the next live frame re-prepares.
+    private static func developWithRenderer(
+        _ renderer: (any VideoPipeline.PreviewFrameRenderer)?, input: MTLBuffer, output: MTLBuffer,
+        width: Int, height: Int, stock: FilmStock, options: FotufilmEngine.Options,
+        frameIndex: UInt64
+    ) -> Bool {
+        guard let renderer else { return false }
+        do {
+            try renderer.prepare(stock: stock, options: options, width: width, height: height)
+        } catch {
+            print("Video paused frame develops on Halide: \(error.localizedDescription)")
+            return false
+        }
+        return renderer.process(input: input, output: output, frameIndex: frameIndex)
     }
 
     private func developLive(_ pixels: CVPixelBuffer) {
@@ -630,7 +666,11 @@ final class VideoPreviewSimulator: NSObject, ObservableObject, @unchecked Sendab
         let deep = develop.deep
 
         let bypassing = develop.showsSource
-        if !bypassing {
+        if !bypassing, deep, let renderer = preparedRenderer(stock: stock, width: width, height: height) {
+            develop.frameIndex &+= 1
+            guard renderer.process(input: input, output: output,
+                                   frameIndex: develop.frameIndex) else { return }
+        } else if !bypassing {
             let options = develop.options
             prepareIfNeeded(engine, stock: stock, key: develop.stockID,
                             formatID: develop.formatID, options: options,
@@ -700,6 +740,39 @@ final class VideoPreviewSimulator: NSObject, ObservableObject, @unchecked Sendab
         DispatchQueue.main.async {
             if !self.hasFrame { self.hasFrame = true }
         }
+    }
+
+    /// The app's develop, prepared for the current edit at `width`×`height`, or nil when there is
+    /// none or it cannot develop this edit.
+    private func preparedRenderer(stock: FilmStock, width: Int,
+                                  height: Int) -> (any VideoPipeline.PreviewFrameRenderer)? {
+        guard let renderer = previewRenderer() else { return nil }
+        let identity = "app|\(develop.stockID)|\(develop.formatID)|\(width)x\(height)"
+        if develop.preparedKeys.insert(identity).inserted {
+            do {
+                try renderer.prepare(stock: stock, options: develop.options,
+                                     width: width, height: height)
+                develop.rendererRefused = nil
+            } catch {
+                print("Video preview develops on Halide: \(error.localizedDescription)")
+                develop.rendererRefused = identity
+            }
+        }
+        return develop.rendererRefused == identity ? nil : renderer
+    }
+
+    /// The app's develop, made on first use; nil without one.
+    private func previewRenderer() -> (any VideoPipeline.PreviewFrameRenderer)? {
+        if let renderer = develop.renderer { return renderer }
+        guard !develop.rendererUnavailable, let factory = VideoPipeline.previewRendererFactory,
+              let device = develop.device else { return nil }
+        do {
+            develop.renderer = try factory(device)
+        } catch {
+            print("Video preview develop unavailable: \(error.localizedDescription)")
+            develop.rendererUnavailable = true
+        }
+        return develop.renderer
     }
 
     private func prepareIfNeeded(_ engine: HalideMetalFilmRenderer,

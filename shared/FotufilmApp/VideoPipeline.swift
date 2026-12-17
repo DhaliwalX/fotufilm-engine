@@ -883,6 +883,19 @@ enum VideoPipeline {
         func process(input: MTLBuffer, output: MTLBuffer, frameIndex: UInt64) -> Bool
     }
 
+    /// A develop that follows the edit, for the live preview: `prepare` is called again whenever
+    /// the stock, the adjustments or the frame size change, and throws for an edit it cannot
+    /// develop, which then takes the Halide develop.
+    protocol PreviewFrameRenderer: FrameRenderer {
+        func prepare(stock: FilmStock, options: FotufilmEngine.Options,
+                     width: Int, height: Int) throws
+    }
+
+    /// Set by an app whose clips develop on another engine: the preview then decodes deep and
+    /// develops its live and paused frames through the renderer this makes, called once per
+    /// preview on its queue. Nil keeps the Halide develop.
+    nonisolated(unsafe) static var previewRendererFactory: ((MTLDevice) throws -> any PreviewFrameRenderer)?
+
     typealias FrameRendererFactory = @Sendable (
         _ device: MTLDevice, _ stock: FilmStock, _ options: FotufilmEngine.Options,
         _ width: Int, _ height: Int, _ slots: Int
