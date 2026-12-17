@@ -90,6 +90,7 @@ class Renderer {
   bool _dirty = false;
   bool _interactive = false;
   Timer? _background;
+  Timer? _deferred;
 
   /// Set while a long call (an export) has the engine: a cancel would stop it, not a develop.
   bool holdCancel = false;
@@ -142,6 +143,8 @@ class Renderer {
 
   /// Asks for the picture to follow the edit or the view. `interactive` while a control moves.
   void schedule({bool interactive = false}) {
+    _deferred?.cancel();
+    _deferred = null;
     if (off) return;
     _interactive = interactive;
     _dirty = true;
@@ -152,6 +155,26 @@ class Renderer {
       return;
     }
     _run();
+  }
+
+  /// Coalesces rapid discrete orientation changes (rotate / flip clicks) into a single render
+  /// once the burst settles, while the canvas animates immediately at 120 fps. If the edit
+  /// returns to the already-rendered signature (e.g. double flip or full 360° turn), the
+  /// subsequent preview check exits with zero GPU work.
+  void scheduleDeferred(Duration delay) {
+    if (off) return;
+    _background?.cancel();
+    _deferred?.cancel();
+    _deferred = Timer(delay, () {
+      _deferred = null;
+      schedule();
+    });
+  }
+
+  /// Cancels any pending coalesced render timer (e.g. on dispose or shutdown).
+  void cancelDeferred() {
+    _deferred?.cancel();
+    _deferred = null;
   }
 
   Future<void> _run() async {
@@ -194,9 +217,46 @@ class Renderer {
     // The preview is the fitted picture; magnified, the detail layer carries the pixels. A
     // `whole` picture (a print frame's) has no detail layer, so its preview carries them.
     final scale = view.magnified(photo) && !whole ? view.fitScale(photo) : view.scale(photo);
-    final shown = (long * scale * view.devicePixelRatio).round();
+    final (wPx, hPx) = view.pixelSize(photo, atScale: scale);
+    final shown = math.max(wPx, hPx);
     final settled = math.min(long, math.min(maxPreviewEdge, math.max(256, shown)));
     return interactive ? math.min(_draftEdge, settled) : settled;
+  }
+
+  /// Resolves the exact pixel-snapped region on screen covered by the host's integer-cropped
+  /// `detail` tile (`detailBounds = [u, v, uw, vh]`), avoiding sub-pixel shift or stretch.
+  ui.Rect _detailDisplayRegion(
+    EngineReply answer,
+    ui.Size photo,
+    double scale,
+    ui.Rect fallback,
+  ) {
+    final raw = answer.json['detailBounds'];
+    if (raw is List && raw.length == 4) {
+      final u = (raw[0] as num?)?.toDouble();
+      final v = (raw[1] as num?)?.toDouble();
+      final uw = (raw[2] as num?)?.toDouble();
+      final vh = (raw[3] as num?)?.toDouble();
+      if (u != null &&
+          v != null &&
+          uw != null &&
+          vh != null &&
+          u.isFinite &&
+          v.isFinite &&
+          uw > 0 &&
+          vh > 0) {
+        final dpr = host.view.devicePixelRatio > 0 ? host.view.devicePixelRatio : 1.0;
+        final (vpW, vpH) = host.view.pixelSize(photo, atScale: scale);
+        final x0 = (u * vpW).round();
+        final y0 = (v * vpH).round();
+        final x1 = ((u + uw) * vpW).round();
+        final y1 = ((v + vh) * vpH).round();
+        if (x1 > x0 && y1 > y0) {
+          return ui.Rect.fromLTRB(x0 / dpr, y0 / dpr, x1 / dpr, y1 / dpr);
+        }
+      }
+    }
+    return fallback;
   }
 
   Json _request(PhotoDocument doc, Json edit, {int? maxEdge, bool draft = false}) =>
@@ -220,15 +280,26 @@ class Renderer {
     return '${host.activeRenderEngine}|$base';
   }
 
-  /// The presenter's scope: frames for the crop tool or a stage never stand in for the photograph.
-  static String _scope(PhotoDocument doc, Json options) =>
-      'photo:${doc.handle}|${options['cropMode'] == true ? 'crop' : 'photo'}|${options['stage'] ?? ''}';
+  /// The presenter's scope: frames for the crop tool, a stage, or another orientation never
+  /// auto-swap behind Dart's back before layout and spring transforms rebase together.
+  static String _scope(PhotoDocument doc, Json options) {
+    final edit = (options['edit'] as Json?) ?? doc.edit;
+    final rot = (((edit['rotation'] as num?) ?? 0).toInt() % 4 + 4) % 4;
+    final flip = edit['flip'] == true ? 1 : 0;
+    return 'photo:${doc.handle}|${options['cropMode'] == true ? 'crop' : 'photo'}|${options['stage'] ?? ''}|o$rot$flip';
+  }
 
   Future<void> _preview(PhotoDocument doc, bool interactive) async {
     final options = host.renderOptions(doc);
     final signature = _signature(doc, options);
     final edge = _previewEdge(doc, interactive, whole: options.containsKey('printFrame'));
-    final shown = _Shown(developedSize(doc, options), options['cropMode'] == true);
+    final effectiveEdit = (options['edit'] as Json?) ?? doc.edit;
+    final shown = _Shown(
+      developedSize(doc, options),
+      options['cropMode'] == true,
+      ((effectiveEdit['rotation'] as num?) ?? 0).toInt() % 4,
+      effectiveEdit['flip'] == true,
+    );
     if (host.engineCompare) {
       await _previewEngineCompare(doc, interactive, options, signature, edge, shown);
       return;
@@ -295,6 +366,7 @@ class Renderer {
         doc
           ..detailImage = null
           ..detailImageRegion = null
+          ..detailImageDisplayRegion = null
           ..detailImageScale = null
           ..detailImageSignature = null;
       }
@@ -323,6 +395,7 @@ class Renderer {
         doc
           ..detailImage = null
           ..detailImageRegion = null
+          ..detailImageDisplayRegion = null
           ..detailImageScale = null
           ..detailImageSignature = null;
         host.rendered();
@@ -342,14 +415,15 @@ class Renderer {
           doc.detailImageRegion == region) {
         return;
       }
+      final (vpW, vpH) = view.pixelSize(photo, atScale: scale);
       final px = _PixelRect(region.left * dpr, region.top * dpr, region.width * dpr, region.height * dpr);
       final answer = await engine.call('render', {
         ..._request(doc, doc.edit),
         ...options,
         'original': false,
         'viewport': {
-          'width': (photo.width * scale * dpr).round(),
-          'height': (photo.height * scale * dpr).round(),
+          'width': vpW,
+          'height': vpH,
           'region': {'x': px.x, 'y': px.y, 'width': px.width, 'height': px.height},
         },
       });
@@ -364,7 +438,8 @@ class Renderer {
           )
           ..detailImageSignature = signature
           ..detailImageScale = scale
-          ..detailImageRegion = region;
+          ..detailImageRegion = region
+          ..detailImageDisplayRegion = _detailDisplayRegion(answer, photo, scale, region);
         host.rendered();
       }
       return;
@@ -374,29 +449,47 @@ class Renderer {
         current.region == region && shows('detail', doc)) {
       return;
     }
+    final (vpW, vpH) = view.pixelSize(photo, atScale: scale);
     final px = _PixelRect(region.left * dpr, region.top * dpr, region.width * dpr, region.height * dpr);
     final answer = await engine.call('render', {
       ..._request(doc, doc.edit),
       ...options,
       'original': true,
       'viewport': {
-        'width': (photo.width * scale * dpr).round(),
-        'height': (photo.height * scale * dpr).round(),
+        'width': vpW,
+        'height': vpH,
         'region': {'x': px.x, 'y': px.y, 'width': px.width, 'height': px.height},
       },
       'present': {'slot': 'detail', 'scope': '${_scope(doc, options)}|$region@$scale'},
     });
-    await _place(doc, answer, 'detail', signature, region: region, scale: scale);
+    final displayRegion = _detailDisplayRegion(answer, photo, scale, region);
+    await _place(doc, answer, 'detail', signature,
+        region: region, displayRegion: displayRegion, scale: scale);
   }
 
-  /// Shows a presented frame and its original, then lays the frame out.
+  /// Shows a presented frame and its original, then lays the frame out. When a preview frame's
+  /// orientation or size changed on an already-shown photograph, stage it so [PhotoCanvas] commits
+  /// the Metal swap inside Flutter's exact `CATransaction` (zero 1-frame settle flash).
   Future<void> _place(PhotoDocument doc, EngineReply answer, String layer, String signature,
-      {ui.Rect? region, double? scale, _Shown? shown}) async {
+      {ui.Rect? region, ui.Rect? displayRegion, double? scale, _Shown? shown}) async {
     final presented = answer.json['presented'] as Map?;
     if (presented == null) return;
     final frame = (presented['frame'] as num).toInt();
     final original = (presented['original'] as num?)?.toInt() ?? 0;
-    await presenter!.show(frame, original: original);
+    final syncWithLayout = layer == 'preview' &&
+        shown != null &&
+        doc.shownSize != null &&
+        shows('preview', doc) &&
+        (doc.shownRotation != shown.rotation ||
+            doc.shownFlip != shown.flip ||
+            doc.shownSize != shown.size);
+    if (syncWithLayout) {
+      await presenter!.stage(frame, original: original);
+      doc.pendingPreviewSyncFrame = frame;
+    } else {
+      if (layer == 'preview') doc.pendingPreviewSyncFrame = null;
+      await presenter!.show(frame, original: original);
+    }
     _layerOwner[layer] = doc.handle;
     if (original != 0) _layerOwner['$layer.original'] = doc.handle;
     final placed = PresentedFrame(
@@ -405,6 +498,7 @@ class Renderer {
       width: (answer.json['width'] as num).toInt(),
       height: (answer.json['height'] as num).toInt(),
       region: region,
+      displayRegion: displayRegion,
       scale: scale,
     );
     if (layer == 'preview') {
@@ -700,13 +794,17 @@ class Renderer {
 
 /// What a preview is of, noted when it is asked for and put on the document once it shows.
 class _Shown {
-  const _Shown(this.size, this.uncropped);
+  const _Shown(this.size, this.uncropped, this.rotation, this.flip);
   final ui.Size size;
   final bool uncropped;
+  final int rotation;
+  final bool flip;
 
   void apply(PhotoDocument doc, [Json? answer]) {
     doc.shownSize = size;
     doc.shownUncropped = uncropped;
+    doc.shownRotation = rotation;
+    doc.shownFlip = flip;
     doc.shownFramedSize = framedSizeFromPlan(answer?['framePlan'] as Json?, size);
   }
 }

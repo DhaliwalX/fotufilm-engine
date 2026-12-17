@@ -1,24 +1,49 @@
-// The Crop tool's panel: orientation, the crop's shape, aspect and straightening with its size,
-// perspective, and Reset and Done.
+// The Crop tool's panel: Auto Crop, crop shape, aspect and straightening with its size,
+// perspective, and Reset and Done. On desktop, Rotate and Flip live in the top toolbar for
+// instant access; compact (phone) layouts keep them here since the phone toolbar omits them.
 import 'package:flutter/widgets.dart';
 
 import '../kit/kit.dart';
 import '../theme/theme.dart';
+import '../workspace/export_progress.dart' show ProgressRing;
 import 'controls.dart';
 
 List<Widget> cropPanel(InspectorControls c) {
   final editor = c.editor;
   final crop = editor.crop;
   final size = crop.cropSize;
+  final canAutoCrop = editor.active != null && editor.engine != null && !crop.autoCropping;
   return [
-    Section(title: 'Orientation', children: [
-      Row(children: [
-        Expanded(child: _ActionButton(icon: 'rotate', label: 'Rotate Left', onPressed: crop.rotateLeft)),
-        const SizedBox(width: 8),
-        Expanded(child: _ActionButton(icon: 'flip', label: 'Flip', onPressed: crop.flip)),
+    if (editor.layout.compact)
+      Section(title: 'Orientation', children: [
+        Row(children: [
+          Expanded(
+              child: _ActionButton(
+                  icon: 'rotateLeft', label: 'Left', onPressed: crop.rotateLeft)),
+          const SizedBox(width: 6),
+          Expanded(
+              child: _ActionButton(
+                  icon: 'rotateRight', label: 'Right', onPressed: crop.rotateRight)),
+        ]),
+        Row(children: [
+          Expanded(
+              child: _ActionButton(
+                  icon: 'flipHorizontal', label: 'Flip H', onPressed: crop.flipHorizontal)),
+          const SizedBox(width: 6),
+          Expanded(
+              child: _ActionButton(
+                  icon: 'flipVertical', label: 'Flip V', onPressed: crop.flipVertical)),
+        ]),
       ]),
-    ]),
     Section(title: 'Crop', children: [
+      _ActionButton(
+        key: const ValueKey('crop-auto-crop'),
+        icon: 'autoCrop',
+        label: crop.autoCropping ? 'Detecting…' : 'Auto Crop',
+        busy: crop.autoCropping,
+        onPressed: canAutoCrop ? crop.autoCrop : null,
+      ),
+      if (crop.autoCropNote case final note?) Note(note),
       _ToggleButton(
         label: 'Four-Corner Crop',
         selected: crop.shape == 'corners',
@@ -63,11 +88,18 @@ Widget _geometry(InspectorControls c, String field, [String? key]) {
   );
 }
 
-/// Spectrum's secondary Button at size S with an icon, as the orientation row has them.
+/// Spectrum's secondary Button at size S with an icon (Auto Crop, and compact orientation actions).
 class _ActionButton extends StatefulWidget {
-  const _ActionButton({required this.icon, required this.label, required this.onPressed});
+  const _ActionButton({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+    this.busy = false,
+  });
   final String icon, label;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
+  final bool busy;
 
   @override
   State<_ActionButton> createState() => _ActionButtonState();
@@ -77,28 +109,36 @@ class _ActionButtonState extends State<_ActionButton> with PointerTint {
   @override
   Widget build(BuildContext context) {
     final palette = Palette.of(context);
+    final enabled = widget.onPressed != null;
     final bg = palette.gray100;
+    final fg = enabled ? palette.text : palette.text.withValues(alpha: .45);
     return tinted(
       onTap: widget.onPressed,
+      label: widget.label,
       child: Container(
         height: Metrics.control,
-        padding: const EdgeInsets.symmetric(horizontal: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 8),
         decoration: BoxDecoration(
-          color: pressed
-              ? Color.lerp(bg, palette.text, .12)
-              : hovered
-                  ? Color.lerp(bg, palette.text, .06)
-                  : bg,
+          color: !enabled
+              ? bg
+              : pressed
+                  ? Color.lerp(bg, palette.text, .12)
+                  : hovered
+                      ? Color.lerp(bg, palette.text, .06)
+                      : bg,
           borderRadius: BorderRadius.circular(Metrics.control / 2),
         ),
         child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-          AppIcon(widget.icon, size: 16, color: palette.text),
-          const SizedBox(width: 4),
+          if (widget.busy)
+            ProgressRing(size: 13)
+          else
+            AppIcon(widget.icon, size: 16, color: fg),
+          const SizedBox(width: 5),
           Flexible(
             child: Text(widget.label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: editorText(context, size: TextSizes.label, weight: FontWeight.w700)),
+                style: editorText(context, size: TextSizes.label, weight: FontWeight.w700, color: fg)),
           ),
         ]),
       ),

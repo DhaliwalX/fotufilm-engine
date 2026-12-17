@@ -85,6 +85,7 @@ final class VogelMetalDeveloper: HostDeveloper {
         let rollSlopes: (UInt32, UInt32)
         let isRollMode: Bool
         let isPickedNeutral: Bool
+        let isBalanceEnabled: Bool
         let gains: (UInt32, UInt32, UInt32)
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.stockID == rhs.stockID
@@ -105,6 +106,7 @@ final class VogelMetalDeveloper: HostDeveloper {
                 && lhs.rollSlopes == rhs.rollSlopes
                 && lhs.isRollMode == rhs.isRollMode
                 && lhs.isPickedNeutral == rhs.isPickedNeutral
+                && lhs.isBalanceEnabled == rhs.isBalanceEnabled
                 && lhs.gains == rhs.gains
         }
     }
@@ -112,6 +114,7 @@ final class VogelMetalDeveloper: HostDeveloper {
     /// Level-2 cache key for the tabulated 3×65 balance LUT (includes `densityWindow` & curves).
     private struct NegBalanceCacheKey: Equatable {
         let solutionKey: NegSolutionCacheKey
+        let useAutoDensityWindow: Bool
         let hasDensityWindow: Bool
         let dMin: UInt32, dMax: UInt32, dGamma: UInt32
         let curvesHash: UInt64
@@ -1080,6 +1083,16 @@ final class VogelMetalDeveloper: HostDeveloper {
         let inSurf = try ensureInputSurfaceLocked(ctx: ctx, rgba: scanScratchBuffer, width: width, height: height,
                                                   contentHash: contentHash)
 
+        let scanPrintToneEligible = !isCineonLog && (
+            medium == FF_MEDIUM_TRANSMISSION_PRINT
+            || medium == FF_MEDIUM_REFLECTION_PAPER_COLOR
+            || (medium == FF_MEDIUM_DIGITAL_OUTPUT && !stock.isReversal && !stock.isReflectionPrint)
+        )
+        let scanPrintToneActive = scanPrintToneEligible && (options.printToneMode != .off)
+        let scanAutoWindowEligible = !isCineonLog && options.printToneMode != .off
+            && !options.meterRectExplicit
+            && (scanPrintToneEligible || medium == FF_MEDIUM_REFLECTION_PAPER_VC)
+
         // Determine nonlinear 33^3 signed-lobe spectral unmix vs exact 3x3 linear GPU unmix.
         var customResp243: [Float]? = nil
         var customUnmix9: [Float]? = nil
@@ -1087,6 +1100,7 @@ final class VogelMetalDeveloper: HostDeveloper {
         var useNonlinearSpectral = false
         var separation: Float = 1.0
         var unmixDensityScale: Float = 1.0
+        var appliedAutoWindow = false
 
         if !stock.isMonochrome, let su = calibration.spectralUnmix,
            su.response.count == 3, su.response.allSatisfy({ $0.count == 81 }) {
@@ -1110,15 +1124,19 @@ final class VogelMetalDeveloper: HostDeveloper {
                 ]
             }
 
-            // Compute (and cache) density-space slope gains, decoupled exposure shift, and
-            // `(1 - separation) * ownGrey` linearization on Vogel's exact unmixed space.
+            // Compute (and cache) density-space slope gains, decoupled exposure shift,
+            // `(1 - separation) * ownGrey` linearization, and automatic/manual DensityWindow
+            // on Vogel's exact unmixed space.
             if let cached = resolveNegativeBalanceLocked(
                 ctx: ctx, stock: stock, stockID: stockID, calibration: calibration,
                 su: su, flatResp: flat, separation: separation,
                 unmixDensityScale: unmixDensityScale, dyePeaks: dyePeaks,
-                baseGains: gains) {
+                baseGains: gains, useAutoDensityWindow: scanAutoWindowEligible) {
                 gains = (cached.solution.gains.x, cached.solution.gains.y, cached.solution.gains.z)
                 balance3x65 = cached.table
+                if su.densityWindow == nil && scanAutoWindowEligible && cached.solution.autoWindow != nil {
+                    appliedAutoWindow = true
+                }
             } else if calibration.balance.count == 3 && calibration.balance.allSatisfy({ $0.count == 65 }) {
                 balance3x65.reserveCapacity(195)
                 for row in calibration.balance { balance3x65.append(contentsOf: row) }
@@ -1131,7 +1149,17 @@ final class VogelMetalDeveloper: HostDeveloper {
                     calibration.weights[2].x, calibration.weights[2].y, calibration.weights[2].z,
                 ]
             }
-            if calibration.balance.count == 3 && calibration.balance.allSatisfy({ $0.count == 65 }) {
+            if calibration.densityWindow == nil && scanAutoWindowEligible,
+               let autoWin = calibration.autoDensityWindow {
+                let tbl = ApproximateNegativeScan.balanceTable(
+                    stock: stock, gains: SIMD3(gains.0, gains.1, gains.2),
+                    exposure: .zero, densityWindow: autoWin)
+                if tbl.count == 3 && tbl.allSatisfy({ $0.count == 65 }) {
+                    balance3x65.reserveCapacity(195)
+                    for row in tbl { balance3x65.append(contentsOf: row) }
+                    appliedAutoWindow = true
+                }
+            } else if calibration.balance.count == 3 && calibration.balance.allSatisfy({ $0.count == 65 }) {
                 balance3x65.reserveCapacity(195)
                 for row in calibration.balance { balance3x65.append(contentsOf: row) }
             }
@@ -1261,12 +1289,8 @@ final class VogelMetalDeveloper: HostDeveloper {
             ? max(0.25, Self.finite(options.screenGrade, fallback: 2.0) / 2.0)
             : min(max(Self.finite(options.screenGrade, fallback: 2.0), 0.0), 5.0)
 
-        let scanPrintToneEligible = !isCineonLog && (
-            medium == FF_MEDIUM_TRANSMISSION_PRINT
-            || medium == FF_MEDIUM_REFLECTION_PAPER_COLOR
-            || (medium == FF_MEDIUM_DIGITAL_OUTPUT && !stock.isReversal && !stock.isReflectionPrint)
-        )
-        let scanPrintToneActive = scanPrintToneEligible && (options.printToneMode != .off)
+        let effectivePrintToneMode: FotufilmEngine.Options.PrintToneMode =
+            (appliedAutoWindow && options.printToneMode != .off) ? .fixed : options.printToneMode
 
         if paper == .screen && !stock.isReversal && !stock.isReflectionPrint {
             if stock.isMonochrome {
@@ -1301,8 +1325,8 @@ final class VogelMetalDeveloper: HostDeveloper {
         gdesc.display_shoulder_knee = (encode8 && !isScanSDRBounded && paper.supportsHDRDelivery(for: stock))
             ? FilmSDRDelivery.transparencyShoulderKnee : 0.0
         if scanPrintToneEligible {
-            gdesc.print_tone_mode = options.printToneMode.rawValue
-            if options.printToneMode != .off {
+            gdesc.print_tone_mode = effectivePrintToneMode.rawValue
+            if effectivePrintToneMode != .off {
                 gdesc.print_exposure_ev = 0.0
             }
             gdesc.print_tone_midtone_bias_ev = min(max(Self.finite(options.printToneMidtoneBiasEV), -2.0), 2.0)
@@ -1359,7 +1383,7 @@ final class VogelMetalDeveloper: HostDeveloper {
             )
         }
 
-        if scanPrintToneActive && options.printToneMode != .fixed {
+        if scanPrintToneActive && effectivePrintToneMode != .fixed {
             var toneState = ff_print_tone_state_t()
             if ff_still_get_print_tone_state(stillSession, &toneState) == FF_OK,
                toneState.valid != 0 {
@@ -1948,36 +1972,14 @@ final class VogelMetalDeveloper: HostDeveloper {
         unmixDensityScale: Float,
         dyePeaks: (Float, Float, Float),
         baseGains: (Float, Float, Float),
+        useAutoDensityWindow: Bool = false,
         gridCache: inout [UnmixGridKey: [SIMD3<Float>]]
     ) -> (solution: VogelNegativeSolution, table: [Float])? {
         let ownW = su.ownWeights ?? calibration.weights
         let greyShare = max(0, 1 - separation)
         let gRange = ApproximateNegativeScan.gainRange
         let amt = su.balanceStrength.isFinite ? min(max(su.balanceStrength, 0), 1) : 1
-        let hasBalanceAuthority = (su.neutral != nil) || (su.grid != nil)
-
-        func finish(_ gainsVec: SIMD3<Float>, _ expShift: SIMD3<Float>,
-                    _ crossover: ApproximateNegativeScan.CrossoverSolve?,
-                    _ effNeutral: SIMD3<Float>?, _ effShadow: SIMD3<Float>?)
-            -> (solution: VogelNegativeSolution, table: [Float]) {
-            let effectiveBalance = ApproximateNegativeScan.balanceTable(
-                stock: stock, gains: gainsVec, exposure: expShift,
-                grey: su.ownGrey, greyShare: greyShare,
-                densityWindow: su.densityWindow)
-            var table: [Float] = []
-            if effectiveBalance.count == 3 && effectiveBalance.allSatisfy({ $0.count == 65 }) {
-                table.reserveCapacity(195)
-                for row in effectiveBalance { table.append(contentsOf: row) }
-            }
-            let sol = VogelNegativeSolution(gains: gainsVec, exposure: expShift,
-                                            crossover: crossover, neutral: effNeutral, shadow: effShadow)
-            return (sol, table)
-        }
-
-        guard hasBalanceAuthority else {
-            let gainsVec = SIMD3<Float>(baseGains.0, baseGains.1, baseGains.2)
-            return finish(gainsVec, .zero, nil, nil, nil)
-        }
+        let hasBalanceAuthority = su.isBalanceEnabled && ((su.neutral != nil) || (su.grid != nil))
 
         func unmixExact(_ raw: SIMD3<Float>) -> SIMD3<Float>? {
             let linRead = NegativeScanCrosstalk.apply(ownW, raw)
@@ -2030,6 +2032,37 @@ final class VogelMetalDeveloper: HostDeveloper {
             }
             return unmixExact(raw)
                 ?? ApproximateNegativeScan.straightened(linRead, grey: su.ownGrey, share: greyShare)
+        }
+
+        func finish(_ gainsVec: SIMD3<Float>, _ expShift: SIMD3<Float>,
+                    _ crossover: ApproximateNegativeScan.CrossoverSolve?,
+                    _ effNeutral: SIMD3<Float>?, _ effShadow: SIMD3<Float>?)
+            -> (solution: VogelNegativeSolution, table: [Float]) {
+            let autoWin: ApproximateNegativeScan.DensityWindow? = su.grid.flatMap { grid in
+                ApproximateNegativeScan.DensityWindow.autoWindow(grid: grid, stock: stock) { idx, raw in
+                    ApproximateNegativeScan.applyBalance(
+                        unmixed: unmixCell(idx, raw), gains: gainsVec, exposure: expShift, stock: stock)
+                }
+            }
+            let effectiveWindow = su.densityWindow ?? (useAutoDensityWindow ? autoWin : nil)
+            let effectiveBalance = ApproximateNegativeScan.balanceTable(
+                stock: stock, gains: gainsVec, exposure: expShift,
+                grey: su.ownGrey, greyShare: greyShare,
+                densityWindow: effectiveWindow)
+            var table: [Float] = []
+            if effectiveBalance.count == 3 && effectiveBalance.allSatisfy({ $0.count == 65 }) {
+                table.reserveCapacity(195)
+                for row in effectiveBalance { table.append(contentsOf: row) }
+            }
+            let sol = VogelNegativeSolution(gains: gainsVec, exposure: expShift,
+                                            crossover: crossover, neutral: effNeutral, shadow: effShadow,
+                                            autoWindow: autoWin)
+            return (sol, table)
+        }
+
+        guard hasBalanceAuthority else {
+            let gainsVec = SIMD3<Float>(baseGains.0, baseGains.1, baseGains.2)
+            return finish(gainsVec, .zero, nil, nil, nil)
         }
 
         // 1. Two-point picked shadow + highlight crossover authority (frame mode).
@@ -2141,7 +2174,8 @@ final class VogelMetalDeveloper: HostDeveloper {
         separation: Float,
         unmixDensityScale: Float,
         dyePeaks: (Float, Float, Float),
-        baseGains: (Float, Float, Float)
+        baseGains: (Float, Float, Float),
+        useAutoDensityWindow: Bool = false
     ) -> (solution: VogelNegativeSolution, table: [Float])? {
         let ownW = su.ownWeights ?? calibration.weights
         var wHash: UInt64 = 0xcbf29ce484222325
@@ -2175,10 +2209,12 @@ final class VogelMetalDeveloper: HostDeveloper {
             rollSlopes: (rs?.x.bitPattern ?? 0, rs?.y.bitPattern ?? 0),
             isRollMode: su.isRollMode,
             isPickedNeutral: su.isPickedNeutral,
+            isBalanceEnabled: su.isBalanceEnabled,
             gains: (baseGains.0.bitPattern, baseGains.1.bitPattern, baseGains.2.bitPattern)
         )
         let key = NegBalanceCacheKey(
             solutionKey: solKey,
+            useAutoDensityWindow: useAutoDensityWindow,
             hasDensityWindow: su.densityWindow != nil,
             dMin: su.densityWindow?.dMin.bitPattern ?? 0,
             dMax: su.densityWindow?.dMax.bitPattern ?? 0,
@@ -2188,14 +2224,15 @@ final class VogelMetalDeveloper: HostDeveloper {
         if negBalanceCacheKey == key, let sol = negBalanceCacheSolution {
             return (sol, negBalanceCacheTable)
         }
-        // Fast path when only densityWindow / curves changed: reuse cached Vogel colour balance
-        // solution and only re-tabulate the 3x65 LUT (~0.03 ms, zero grid unmixing).
+        // Fast path when only densityWindow / curves / auto-window eligibility changed: reuse
+        // cached Vogel colour balance solution and only re-tabulate the 3x65 LUT (~0.03 ms).
         if negSolutionCacheKey == solKey, let cachedSol = negSolutionCacheValue {
             let greyShare = max(0, 1 - separation)
+            let effectiveWindow = su.densityWindow ?? (useAutoDensityWindow ? cachedSol.autoWindow : nil)
             let effectiveBalance = ApproximateNegativeScan.balanceTable(
                 stock: stock, gains: cachedSol.gains, exposure: cachedSol.exposure,
                 grey: su.ownGrey, greyShare: greyShare,
-                densityWindow: su.densityWindow)
+                densityWindow: effectiveWindow)
             var table: [Float] = []
             if effectiveBalance.count == 3 && effectiveBalance.allSatisfy({ $0.count == 65 }) {
                 table.reserveCapacity(195)
@@ -2210,7 +2247,9 @@ final class VogelMetalDeveloper: HostDeveloper {
             ctx: ctx, stock: stock, stockID: stockID, calibration: calibration,
             su: su, flatResp: flatResp, respHash: respHash, gridHash: gridHash,
             separation: separation, unmixDensityScale: unmixDensityScale,
-            dyePeaks: dyePeaks, baseGains: baseGains, gridCache: &unmixGridCache) else {
+            dyePeaks: dyePeaks, baseGains: baseGains,
+            useAutoDensityWindow: useAutoDensityWindow,
+            gridCache: &unmixGridCache) else {
             return nil
         }
         negSolutionCacheKey = solKey
@@ -2222,13 +2261,15 @@ final class VogelMetalDeveloper: HostDeveloper {
     }
 
     /// Vogel's own nonlinearly solved negative balance (gains, exposure, crossover solve, unmixed
-    /// neutral/shadow) for live UI diagnostics so Vogel GPU reports its own solution, not CPU linear.
+    /// neutral/shadow, and auto luminance density window) for live UI diagnostics so Vogel GPU
+    /// reports its own solution, not CPU linear.
     struct VogelNegativeSolution: Sendable {
         let gains: SIMD3<Float>
         let exposure: SIMD3<Float>
         let crossover: ApproximateNegativeScan.CrossoverSolve?
         let neutral: SIMD3<Float>?
         let shadow: SIMD3<Float>?
+        let autoWindow: ApproximateNegativeScan.DensityWindow?
     }
 
     func solveNegativeBalance(stock: FilmStock,
@@ -2321,18 +2362,8 @@ final class VogelMetalDeveloper: HostDeveloper {
                 baseGains: baseGains)?.solution
             let gains = sol?.gains ?? SIMD3<Float>(baseGains.0, baseGains.1, baseGains.2)
             let expShift = sol?.exposure ?? .zero
-            var balanced = SIMD3<Float>.zero
-            for c in 0..<3 {
-                let d0 = max(0, gains[c] * unmixed[c])
-                let curve = stock.curves[c]
-                if expShift[c] != 0 && d0 > 0 {
-                    let h = curve.logExposure(density: curve.dMin + d0)
-                    balanced[c] = max(0, curve.density(logExposure: h + expShift[c]) - curve.dMin)
-                } else {
-                    balanced[c] = d0
-                }
-            }
-            return balanced
+            return ApproximateNegativeScan.applyBalance(
+                unmixed: unmixed, gains: gains, exposure: expShift, stock: stock)
         }
     }
 

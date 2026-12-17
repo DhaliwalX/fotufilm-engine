@@ -219,6 +219,8 @@ public final class HostService {
             return Answer(json: try HostFrames.answer(parameters), payload: [])
         case "autoAdjust":
             return try answer(autoAdjust(params))
+        case "autoCrop":
+            return try answer(autoCrop(parameters))
         case "autoPrintExposure":
             return try answer(autoPrintExposure(params))
         case "balancePrintNeutral":
@@ -459,6 +461,7 @@ public final class HostService {
         var handle: Int?
         var maxEdge: Int?
         var cropMode: Bool?
+        var renderEngine: String?
         var viewport: Viewport?
         var edit: SceneGeometry
     }
@@ -536,7 +539,8 @@ public final class HostService {
         prepared.edit = prepared.developing(decoded)
         if let scan = negative ?? (source == nil ? negativeScans.scan(request.handle) : nil) {
             if readsNegative {
-                try readNegative(&prepared, scan: scan)
+                let engineOverride = request.renderEngine.flatMap { $0.isEmpty ? nil : HostRenderEngine(rawValue: $0) }
+                try readNegative(&prepared, scan: scan, engineOverride: engineOverride)
             } else {
                 prepared.image = try scan.image(light: decoded.edit.negative?.lightFrame)
             }
@@ -746,6 +750,7 @@ public final class HostService {
 
         // The region of the picture to deliver, in developed pixels.
         var region = (x: 0, y: 0, width: frameWidth, height: frameHeight)
+        var detailBounds: [Double]? = nil
         if let viewport = request.viewport {
             let sx = Double(width) / Double(viewport.width)
             let sy = Double(height) / Double(viewport.height)
@@ -756,6 +761,12 @@ public final class HostService {
             let bottom = min(height, Int((Double(viewport.region.y + viewport.region.height) * sy)
                 .rounded(.up)))
             region = (x, y, max(1, right - x), max(1, bottom - y))
+            detailBounds = [
+                Double(region.x) / Double(width),
+                Double(region.y) / Double(height),
+                Double(region.width) / Double(width),
+                Double(region.height) / Double(height),
+            ]
         }
         var negativeMeasure = prepared.negativeMeasure
         #if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
@@ -771,10 +782,20 @@ public final class HostService {
                     keyStops: tone.keyStops,
                     p01Stops: tone.p01Stops,
                     p995Stops: tone.p995Stops)
+                let flooredMin = max(Float(0), win.dMin)
+                let flooredMax = max(win.dMax, flooredMin + ApproximateNegativeScan.DensityWindow.minimumSpan)
                 if autoDensityWindowByKey.count >= 64 { autoDensityWindowByKey.removeAll() }
-                autoDensityWindowByKey[developKey] = (Double(win.dMin), Double(win.dMax))
+                autoDensityWindowByKey[developKey] = (Double(flooredMin), Double(flooredMax))
                 if let handle = request.handle {
-                    autoDensityWindowByHandle[handle] = (win.dMin, win.dMax)
+                    autoDensityWindowByHandle[handle] = (flooredMin, flooredMax)
+                }
+            } else if didDevelop {
+                autoDensityWindowByKey.removeValue(forKey: developKey)
+                if let handle = request.handle,
+                   let diag = negativeMeasure?["diagnostics"] as? [String: Any],
+                   let aMin = diag["autoDMin"] as? Double,
+                   let aMax = diag["autoDMax"] as? Double {
+                    autoDensityWindowByHandle[handle] = (Float(max(0, aMin)), Float(aMax))
                 }
             }
             if let autoWin = autoDensityWindowByKey[developKey],
@@ -795,6 +816,7 @@ public final class HostService {
                 "elapsed": Double(DispatchTime.now().uptimeNanoseconds - started) / 1e6,
             ]
             if let plan { presented["framePlan"] = plan.json }
+            if let detailBounds { presented["detailBounds"] = detailBounds }
             if let measure = negativeMeasure { presented["negativeMeasure"] = measure }
             if let subjects = subjectCount(body, cropMode: request.cropMode == true) {
                 presented["subjects"] = subjects
@@ -818,6 +840,7 @@ public final class HostService {
             "elapsed": elapsed, "renderMilliseconds": renderMilliseconds,
         ]
         if let plan { answerBody["framePlan"] = plan.json }
+        if let detailBounds { answerBody["detailBounds"] = detailBounds }
         if let subjects = subjectCount(body, cropMode: request.cropMode == true) {
             answerBody["subjects"] = subjects
         }
@@ -1139,6 +1162,34 @@ public final class HostService {
                 "shadows": Double(min(max(solution.shadows, -1), 1))]
     }
 
+    /// Automatic crop, image-area isolation, and perspective correction (`autoCrop` {handle,
+    /// lightFrame?}):
+    /// - Scanned negatives: combines `NegativeFrameBoundary`, optical-density image-area detection,
+    ///   and 4-edge sub-pixel RANSAC projective line fitting on a 640px working preview.
+    /// - Standard photos & scans: runs Apple Vision rectangle detection + 4-edge RANSAC projective
+    ///   refinement, uniform border/letterbox trimming, and full-bleed Vision horizon + vanishing-
+    ///   line vertical/horizontal keystone correction.
+    private func autoCrop(_ parameters: [String: Any]) throws -> [String: Any] {
+        #if canImport(FotufilmCore)
+        if let scan = negativeScans.scan(parameters["handle"]) {
+            let light = parameters["lightFrame"] as? String
+            if let boundary = try scan.frameBoundary(light: light) {
+                let image = try scan.image(light: light)
+                let (w, h) = image.renderSize(maxEdge: 640)
+                let rgba = image.scene(width: w, height: h, draft: true)
+                return HostAutoCrop.detectNegative(
+                    boundary: boundary, rgba: rgba, width: w, height: h
+                ).json
+            }
+            return HostAutoCrop.Detection.none(source: "negativeBoundary").json
+        }
+        #endif
+        let image = try self.image(parameters["handle"])
+        let (w, h) = image.renderSize(maxEdge: 640)
+        let rgba = image.scene(width: w, height: h, draft: true)
+        return HostAutoCrop.detectStandardPhoto(rgba: rgba, width: w, height: h).json
+    }
+
     /// Strips grain, selective adjustments, and colour grade from a probe render body so the
     /// sampled print reflects pure paper output without stochastic grain or output-stage grading.
     private static func neutralizePrintTimingProbe(_ render: inout [String: Any]) {
@@ -1411,11 +1462,11 @@ public final class HostService {
         let activeWindow: ApproximateNegativeScan.DensityWindow
         if let explicit = reading.calibration.densityWindow {
             activeWindow = explicit
-        } else if let handle, let cached = autoDensityWindowByHandle[handle] {
-            activeWindow = ApproximateNegativeScan.DensityWindow(dMin: cached.dMin, dMax: cached.dMax)
         } else if let aMin = (diag?["autoDMin"] as? Double).map(Float.init),
                   let aMax = (diag?["autoDMax"] as? Double).map(Float.init) {
             activeWindow = ApproximateNegativeScan.DensityWindow(dMin: aMin, dMax: aMax)
+        } else if let handle, let cached = autoDensityWindowByHandle[handle] {
+            activeWindow = ApproximateNegativeScan.DensityWindow(dMin: cached.dMin, dMax: cached.dMax)
         } else {
             activeWindow = ApproximateNegativeScan.DensityWindow(
                 dMin: ApproximateNegativeScan.DensityWindow.targetBlackDensity(for: film),
@@ -1864,7 +1915,8 @@ public final class HostService {
             scene = geometry.isIdentity && (frameWidth, frameHeight) == sizes.output
                 ? reduced
                 : geometry.apply(reduced, width: frameWidth, height: frameHeight,
-                                 orientedSize: oriented, output: sizes.output, lensTable: table)
+                                 orientedSize: oriented, output: sizes.output, lensTable: table,
+                                 draft: draft)
         }
         return scene
     }

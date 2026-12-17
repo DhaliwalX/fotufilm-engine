@@ -111,19 +111,6 @@ List<Widget> negativePanel(InspectorControls c) {
   ];
 }
 
-const _timingOptions = [
-  PickerOption('standard', 'Standard'),
-  PickerOption('highlights', 'Protect Highlights'),
-  PickerOption('night', 'Night / Low-Key'),
-  PickerOption('fixed', 'Fixed Exposure'),
-];
-
-const _plainTimingOptions = [
-  PickerOption('standard', 'Standard'),
-  PickerOption('night', 'Night / Low-Key'),
-  PickerOption('fixed', 'Fixed Exposure'),
-];
-
 const _genericFilmDetail =
     'General-purpose colour (C-41) or black-and-white silver reading for unknown, expired, or '
     'unlisted films. Works with Lab Scan, RA-4 optical papers, VC multigrade, Vision 2383, '
@@ -148,13 +135,6 @@ const _pictureAreaDetail =
     'The frame is measured on all of that area and nothing around it, whatever it is cropped to. '
     'Without a picked area, measurement uses the middle of the cropped frame (10% inset per edge). '
     'Re-measure the roll after changing it.';
-
-const _timingDetail =
-    'How the print\'s white point is timed from the negative\'s tones (diffuse white = +2.3 EV).\n'
-    '• Standard: balances highlights & midtones (4-stop cap for lamps/windows).\n'
-    '• Protect Highlights: anchors strictly on densest highlights to preserve bright skies & clouds.\n'
-    '• Night / Low-Key: like Standard on bright frames, but holds print white ≥ +2.3 EV so dark scenes stay rich.\n'
-    '• Fixed Exposure: locks +0.0 EV auto-timing for panoramas & series.';
 
 const _balanceStrengthDetail =
     'Scales the automatic white-balance colour shift between 0% (unbalanced film reading) and '
@@ -560,31 +540,6 @@ Section noiseSection(InspectorControls c) {
   ]);
 }
 
-/// Auto-timing metering strategy and live tonal zone bar: shown under Light so exposure
-/// metering lives next to Exposure instead of under White Balance.
-List<Widget> negativeTimingControls(InspectorControls c) {
-  final scans = c.editor.negatives;
-  final negative = scans.negative;
-  if (negative == null || !scans.readsCurrent) return const [];
-  final isPlain = c.stock == null;
-  final rawTiming = timingOf(negative);
-  final timing = (isPlain && rawTiming == 'highlights') ? 'standard' : rawTiming;
-  final manualWindow = hasDensityWindow(negative);
-  return [
-    PickerField<String>(
-      label: 'Auto-Timing',
-      detail: _timingDetail,
-      value: timing,
-      enabled: !manualWindow,
-      options: isPlain ? _plainTimingOptions : _timingOptions,
-      onChanged: (v) => scans.read({'timing': v == 'standard' ? null : v}),
-    ),
-    if (manualWindow)
-      const ScanHint('Locked by manual Dmin / Dmax density range in the Film panel.'),
-    TimingMeterVisual(timing: timing, diagnostics: scans.diagnostics),
-  ];
-}
-
 /// What the frame is balanced on, 2-point crossover neutral & slopes, and balance strength:
 /// shown above white balance for the current reading.
 List<Widget> negativeBalanceControls(InspectorControls c) {
@@ -600,16 +555,6 @@ List<Widget> negativeBalanceControls(InspectorControls c) {
   final isMono = c.stock?['monochrome'] == true;
   final slopesMoved = (redSlope - 1.0).abs() > 0.001 || (blueSlope - 1.0).abs() > 0.001;
   return [
-    if (!isMono)
-      CrossoverCurveVisual(
-        redSlope: redSlope,
-        blueSlope: blueSlope,
-        balanceStrength: strength,
-        balanceMode: balance,
-        hasNeutral: picked,
-        hasShadowNeutral: pickedShadow,
-        diagnostics: scans.diagnostics,
-      ),
     PickerField<String>(
       label: 'Balance',
       detail: _balanceDetail,

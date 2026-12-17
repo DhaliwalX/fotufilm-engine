@@ -67,6 +67,9 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
         public let isRollMode: Bool
         /// True when the user explicitly picked a neutral point with the eyedropper.
         public let isPickedNeutral: Bool
+        /// True when colour balance is active (`mode != .none`); false skips colour neutralization
+        /// while retaining `grid` for automatic luminance `DensityWindow` solving.
+        public let isBalanceEnabled: Bool
         /// Optional user-selected linked luminance density window `[dMin, dMax]` over clear film.
         public var densityWindow: DensityWindow?
 
@@ -76,6 +79,7 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
                     ownWeights: [SIMD3<Float>]? = nil, ownGrey: [[Float]]? = nil,
                     grid: DensityGrid? = nil, rollSlopes: SIMD2<Float>? = nil,
                     isRollMode: Bool = false, isPickedNeutral: Bool = false,
+                    isBalanceEnabled: Bool = true,
                     densityWindow: DensityWindow? = nil) {
             self.response = response
             self.separation = separation
@@ -90,6 +94,7 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
             self.rollSlopes = rollSlopes
             self.isRollMode = isRollMode
             self.isPickedNeutral = isPickedNeutral
+            self.isBalanceEnabled = isBalanceEnabled
             self.densityWindow = densityWindow
         }
     }
@@ -97,6 +102,10 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
     public let spectralUnmix: SpectralUnmix?
     /// Active user-selected linked luminance density window `[dMin, dMax]`, or `nil` when auto.
     public let densityWindow: DensityWindow?
+    /// Automatic linked luminance density window `[dMin, dMax]` solved from the frame's
+    /// `DensityGrid` (`dMin >= 0`), applied in Auto-Range on Vogel so tones map cleanly along
+    /// the stock's characteristic curves with a zero-jump handoff to Manual mode.
+    public let autoDensityWindow: DensityWindow?
     /// Density-space opponent-chroma noise reduction (`0...1`, forced `0` for monochrome stocks).
     public var chromaDenoise: Float
     /// Density-space edge-preserving luminance grain smoothing (`0...1`).
@@ -163,6 +172,7 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
                 flare: SIMD3<Float> = .zero, holder: Float? = nil,
                 spectralUnmix: SpectralUnmix? = nil, grey: [[Float]]? = nil,
                 densityWindow: DensityWindow? = nil,
+                autoDensityWindow: DensityWindow? = nil,
                 chromaDenoise: Float = 0, lumaDenoise: Float = 0,
                 denoiseDetail: Float = NegativeScanDenoise.defaultDetail,
                 denoiseSize: Float = NegativeScanDenoise.defaultSize) throws {
@@ -217,6 +227,7 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
             stock: stock, gains: recordGains, exposure: exposure,
             grey: greys, greyShare: 1, densityWindow: densityWindow)
         self.densityWindow = densityWindow
+        self.autoDensityWindow = autoDensityWindow
         self.spectralUnmix = stock.isMonochrome ? nil : spectralUnmix
         self.chromaDenoise = stock.isMonochrome ? 0
             : (chromaDenoise.isFinite ? min(max(chromaDenoise, 0), 1) : 0)
@@ -564,6 +575,9 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
         public var grey: [[Float]]? = nil
         /// Optional user-selected linked luminance density window `[dMin, dMax]` over clear film.
         public var densityWindow: DensityWindow? = nil
+        /// Automatic linked luminance density window `[dMin, dMax]` solved from the frame's
+        /// `DensityGrid` (`dMin >= 0`).
+        public var autoDensityWindow: DensityWindow? = nil
 
         public static let neutral = Balance(gains: .one, highlightStops: nil)
     }

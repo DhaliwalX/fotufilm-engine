@@ -22,6 +22,7 @@ class PresentedFrame {
     required this.width,
     required this.height,
     this.region,
+    this.displayRegion,
     this.scale,
   });
 
@@ -31,9 +32,14 @@ class PresentedFrame {
   final String signature;
   final int width, height;
 
-  /// For a `detail` frame: the part of the photograph it covers, in the photograph's logical
-  /// pixels at `scale`.
+  /// For a `detail` frame: the requested visible region (for cache matching), in the
+  /// photograph's logical pixels at `scale`.
   final ui.Rect? region;
+
+  /// Exact pixel-aligned region covered by the integer-cropped `detail` bitmap on screen.
+  final ui.Rect? displayRegion;
+
+  ui.Rect? get placedRegion => displayRegion ?? region;
   final double? scale;
 }
 
@@ -86,11 +92,18 @@ class PhotoDocument {
   PresentedFrame? detail;
 
   /// The full-size picture the preview on show is of (and its framed size when a print frame is
-  /// rendered around it), plus whether it is the crop tool's whole frame, so the viewer lays out
-  /// what is actually on screen while a develop for a new crop or frame is on its way.
+  /// rendered around it), plus whether it is the crop tool's whole frame and the orientation the
+  /// displayed buffer was rendered with, so the viewer lays out and springs what is actually on
+  /// screen while a develop for a new crop, orientation or frame is on its way.
   ui.Size? shownSize;
   ui.Size? shownFramedSize;
   bool shownUncropped = false;
+  int shownRotation = 0;
+  bool shownFlip = false;
+
+  /// Non-null while a newly oriented/resized native preview frame has been staged and awaits
+  /// `PhotoCanvas.build` sending its exact rebased `(size, 2×2 transform)` for atomic handoff.
+  int? pendingPreviewSyncFrame;
 
   // ── Encoded / raw RGBA fallback (a host without a native presenter) ─────────────────────────
   ui.Image? previewImage;
@@ -100,6 +113,7 @@ class PhotoDocument {
   ui.Image? originalImage;
   ui.Image? detailImage;
   ui.Rect? detailImageRegion;
+  ui.Rect? detailImageDisplayRegion;
   double? detailImageScale;
   String? detailImageSignature;
   String? originalKey;
@@ -140,6 +154,7 @@ class PhotoDocument {
     originalImage = null;
     detailImage = null;
     detailImageRegion = null;
+    detailImageDisplayRegion = null;
     detailImageScale = null;
     detailImageSignature = null;
     compareHalideImage = null;

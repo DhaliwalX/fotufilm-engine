@@ -145,6 +145,7 @@ public enum NegativeScanPrint {
                 weights: balance.weights, flare: flare, holder: holder,
                 spectralUnmix: balance.spectralUnmix, grey: balance.grey,
                 densityWindow: balance.densityWindow,
+                autoDensityWindow: balance.autoDensityWindow,
                 chromaDenoise: chromaDenoise, lumaDenoise: lumaDenoise,
                 denoiseDetail: denoiseDetail, denoiseSize: denoiseSize)
             highlightStops = balance.highlightStops

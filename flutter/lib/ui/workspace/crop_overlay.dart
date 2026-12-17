@@ -14,6 +14,7 @@ import 'package:flutter/widgets.dart';
 import '../../model/crop_geometry.dart';
 import '../../model/editor.dart';
 import '../kit/focus.dart';
+import '../kit/spring.dart';
 import '../theme/theme.dart';
 
 /// The crop overlay over `photo`, the frame's rectangle in the viewer, when the frame on show is
@@ -52,15 +53,90 @@ class CropOverlay extends StatefulWidget {
   State<CropOverlay> createState() => CropOverlayState();
 }
 
-class CropOverlayState extends State<CropOverlay> {
+class CropOverlayState extends State<CropOverlay> with SingleTickerProviderStateMixin {
   // A 13 px square, and 10 px around it that still takes the pointer; the edges' handles
   // are 26 by 6.
   static const _corner = 13.0, _edgeLong = 26.0, _edgeShort = 6.0, _reach = 10.0;
+  static final _cropSpring = Spring(period: const Duration(milliseconds: 280), bounce: 0.12);
 
   /// The crop while a drag moves it, before the edit has it.
   List<Offset>? _draft;
   _Drag? _drag;
   CropGrip? _hover;
+
+  // Spring interpolation for programmatic crop jumps (Auto Crop, Aspect Ratio, Reset, Undo).
+  late final AnimationController _spring = AnimationController.unbounded(vsync: this, value: 1);
+  late List<Offset> _fromPoints = _kept;
+  late List<Offset> _toPoints = _kept;
+  String? _contextKey;
+
+  @override
+  void initState() {
+    super.initState();
+    _contextKey = _frameContextKey;
+  }
+
+  @override
+  void didUpdateWidget(CropOverlay old) {
+    super.didUpdateWidget(old);
+    _syncCropSpring();
+  }
+
+  @override
+  void dispose() {
+    _spring.dispose();
+    super.dispose();
+  }
+
+  String get _frameContextKey {
+    final e = editor.edit;
+    return '${editor.active?.handle}|${widget.area}|${e['rotation']}|${e['flip']}';
+  }
+
+  static bool _samePoints(List<Offset> a, List<Offset> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if ((a[i].dx - b[i].dx).abs() > 1e-6 || (a[i].dy - b[i].dy).abs() > 1e-6) return false;
+    }
+    return true;
+  }
+
+  List<Offset> _lerpPoints(double t) {
+    if (t >= 0.9999 && !_spring.isAnimating) return _toPoints;
+    return [
+      for (var i = 0; i < 4; i++)
+        Offset(
+          (_fromPoints[i].dx + (_toPoints[i].dx - _fromPoints[i].dx) * t).clamp(0.0, 1.0),
+          (_fromPoints[i].dy + (_toPoints[i].dy - _fromPoints[i].dy) * t).clamp(0.0, 1.0),
+        ),
+    ];
+  }
+
+  void _syncCropSpring() {
+    final target = _kept;
+    final ctx = _frameContextKey;
+    if (_drag != null) return;
+    if (ctx != _contextKey) {
+      _contextKey = ctx;
+      _fromPoints = target;
+      _toPoints = target;
+      _spring.value = 1;
+      return;
+    }
+    if (_samePoints(_toPoints, target)) return;
+    final still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (still) {
+      _fromPoints = target;
+      _toPoints = target;
+      _spring.value = 1;
+      return;
+    }
+    _fromPoints = _lerpPoints(_spring.value);
+    _toPoints = target;
+    _spring
+      ..value = 0
+      ..springTo(1, spring: _cropSpring, within: 0.0005);
+  }
 
   EditorModel get editor => widget.editor;
 
@@ -82,7 +158,7 @@ class CropOverlayState extends State<CropOverlay> {
     ]);
   }
 
-  List<Offset> get _points => _draft ?? _kept;
+  List<Offset> get _points => _draft ?? _lerpPoints(_spring.value);
 
   Offset _toView(Offset p) => Offset(CropOverlay.margin + p.dx * widget.photo.width,
       CropOverlay.margin + p.dy * widget.photo.height);
@@ -134,6 +210,9 @@ class CropOverlayState extends State<CropOverlay> {
     final grip = _gripAt(event.localPosition);
     if (grip == null) return;
     final points = _kept;
+    _fromPoints = points;
+    _toPoints = points;
+    _spring.value = 1;
     _drag = _Drag(grip, event.pointer, _key, _toCrop(event.localPosition), points);
     setState(() => _draft = points);
   }
@@ -159,6 +238,11 @@ class CropOverlayState extends State<CropOverlay> {
     if (drag == null || drag.pointer != event.pointer) return;
     _drag = null;
     final latest = drag.latest;
+    if (latest != null && drag.key == _key) {
+      _fromPoints = latest;
+      _toPoints = latest;
+      _spring.value = 1;
+    }
     setState(() => _draft = null);
     if (latest != null && drag.key == _key) _set(latest);
   }
@@ -227,7 +311,7 @@ class CropOverlayState extends State<CropOverlay> {
 
   @override
   Widget build(BuildContext context) {
-    final points = _points;
+    _syncCropSpring();
     final palette = Palette.of(context);
     return MouseRegion(
       cursor: _cursor,
@@ -242,33 +326,39 @@ class CropOverlayState extends State<CropOverlay> {
         onPointerMove: _move,
         onPointerUp: _up,
         onPointerCancel: _cancel,
-        child: TweenAnimationBuilder<double>(
-          // The thirds show while the crop moves.
-          tween: Tween(end: _drag != null ? 1 : 0),
-          duration: MediaQuery.disableAnimationsOf(context)
-              ? Duration.zero
-              : const Duration(milliseconds: 160),
-          builder: (context, thirds, _) => Stack(fit: StackFit.expand, children: [
-            CustomPaint(
-            size: Size.infinite,
-            painter: _CropPainter(
-              frame: Rect.fromLTWH(
-                  CropOverlay.margin, CropOverlay.margin, widget.photo.width, widget.photo.height),
-              quad: [for (final p in points) _toView(p)],
-              handles: [
-                for (final (grip, centre) in _handles(points))
-                  Rect.fromCenter(
-                      center: centre,
-                      width: _handleSize(grip).width,
-                      height: _handleSize(grip).height),
-              ],
-              rectangle: _shape == 'rectangle',
-              thirds: thirds,
-              accent: palette.accent,
-            ),
-          ),
-            ..._keyTargets(points),
-          ]),
+        child: AnimatedBuilder(
+          animation: _spring,
+          builder: (context, _) {
+            final points = _points;
+            return TweenAnimationBuilder<double>(
+              // The thirds show while the crop moves.
+              tween: Tween(end: _drag != null ? 1 : 0),
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : const Duration(milliseconds: 160),
+              builder: (context, thirds, _) => Stack(fit: StackFit.expand, children: [
+                CustomPaint(
+                  size: Size.infinite,
+                  painter: _CropPainter(
+                    frame: Rect.fromLTWH(CropOverlay.margin, CropOverlay.margin, widget.photo.width,
+                        widget.photo.height),
+                    quad: [for (final p in points) _toView(p)],
+                    handles: [
+                      for (final (grip, centre) in _handles(points))
+                        Rect.fromCenter(
+                            center: centre,
+                            width: _handleSize(grip).width,
+                            height: _handleSize(grip).height),
+                    ],
+                    rectangle: _shape == 'rectangle',
+                    thirds: thirds,
+                    accent: palette.accent,
+                  ),
+                ),
+                ..._keyTargets(points),
+              ]),
+            );
+          },
         ),
       ),
     );

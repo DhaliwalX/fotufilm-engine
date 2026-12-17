@@ -385,7 +385,7 @@ class EditorCommands {
   /// The view's zoom against fit and the largest.
   String get _reach => !editor.zoomed
       ? 'fit'
-      : editor.scale >= ViewState.maxZoom * .999
+      : editor.displayZoom >= ViewState.maxZoom * .999
           ? 'max'
           : 'zoomed';
 

@@ -150,7 +150,8 @@ struct SceneGeometry: Decodable, Equatable {
     /// `lensTable` is the correction's radial resampling table (`WebLensRequest.Plan.table`):
     /// 1024 rows of a per-channel radius ratio and a gain, over the half diagonal.
     func apply(_ source: [Float], width: Int, height: Int,
-               orientedSize: (Int, Int), output: (Int, Int), lensTable: [Float]? = nil) -> [Float] {
+               orientedSize: (Int, Int), output: (Int, Int), lensTable: [Float]? = nil,
+               draft: Bool = false) -> [Float] {
         let (outputWidth, outputHeight) = output
         let (orientedWidth, orientedHeight) = (Double(orientedSize.0), Double(orientedSize.1))
         let matrix = Self.homography(crop)
@@ -185,10 +186,14 @@ struct SceneGeometry: Decodable, Equatable {
                         }
                         let o = (y * outputWidth + x) * 4
                         guard let lensTable else {
-                            for c in 0..<4 {
-                                target[o + c] = Self.bilinear(source, width, height, c,
-                                                              u * Double(width) - 0.5,
-                                                              v * Double(height) - 0.5)
+                            let sx = u * Double(width) - 0.5
+                            let sy = v * Double(height) - 0.5
+                            if draft {
+                                for c in 0..<4 {
+                                    target[o + c] = Self.bilinear(source, width, height, c, sx, sy)
+                                }
+                            } else {
+                                Self.bicubicRGBA(source, width, height, sx, sy, into: target, at: o)
                             }
                             continue
                         }
@@ -204,10 +209,12 @@ struct SceneGeometry: Decodable, Equatable {
                         let gain = Float(at(3))
                         for c in 0..<3 {
                             let ratio = at(c)
-                            target[o + c] = Self.bilinear(
-                                source, width, height, c,
-                                Double(width) / 2 + lx * ratio - 0.5,
-                                Double(height) / 2 + ly * ratio - 0.5) * gain
+                            let sx = Double(width) / 2 + lx * ratio - 0.5
+                            let sy = Double(height) / 2 + ly * ratio - 0.5
+                            let sample = draft
+                                ? Self.bilinear(source, width, height, c, sx, sy)
+                                : Self.bicubic(source, width, height, c, sx, sy)
+                            target[o + c] = sample * gain
                         }
                         target[o + 3] = 1
                     }
@@ -215,6 +222,91 @@ struct SceneGeometry: Decodable, Equatable {
             }
         }
         return result
+    }
+
+    @inline(__always)
+    static func catmullRomWeights(_ t: Float) -> (Float, Float, Float, Float) {
+        let t2 = t * t
+        let t3 = t2 * t
+        return (
+            -0.5 * t3 + t2 - 0.5 * t,
+             1.5 * t3 - 2.5 * t2 + 1.0,
+            -1.5 * t3 + 2.0 * t2 + 0.5 * t,
+             0.5 * t3 - 0.5 * t2
+        )
+    }
+
+    /// 4×4 Catmull-Rom bicubic sampling for all 4 channels at once. Preserves micro-contrast and
+    /// fine grain during crop, straighten, and perspective transforms, while remaining exact 1:1
+    /// passthrough on integer pixel centers.
+    @inline(__always)
+    static func bicubicRGBA(_ source: UnsafeBufferPointer<Float>, _ width: Int, _ height: Int,
+                            _ x: Double, _ y: Double,
+                            into target: UnsafeMutableBufferPointer<Float>, at o: Int) {
+        let sx = min(max(x, 0), Double(width - 1)), sy = min(max(y, 0), Double(height - 1))
+        let ix = Int(sx), iy = Int(sy)
+        let fx = Float(sx - Double(ix)), fy = Float(sy - Double(iy))
+        if fx < 1e-6 && fy < 1e-6 {
+            let src = (iy * width + ix) * 4
+            target[o] = source[src]
+            target[o + 1] = source[src + 1]
+            target[o + 2] = source[src + 2]
+            target[o + 3] = source[src + 3]
+            return
+        }
+        let maxX = width - 1, maxY = height - 1
+        let x0 = max(ix - 1, 0), x1 = ix, x2 = min(ix + 1, maxX), x3 = min(ix + 2, maxX)
+        let y0 = max(iy - 1, 0), y1 = iy, y2 = min(iy + 1, maxY), y3 = min(iy + 2, maxY)
+        let (wx0, wx1, wx2, wx3) = catmullRomWeights(fx)
+        let (wy0, wy1, wy2, wy3) = catmullRomWeights(fy)
+        let r0 = y0 * width, r1 = y1 * width, r2 = y2 * width, r3 = y3 * width
+        let p00 = (r0 + x0) * 4, p01 = (r0 + x1) * 4, p02 = (r0 + x2) * 4, p03 = (r0 + x3) * 4
+        let p10 = (r1 + x0) * 4, p11 = (r1 + x1) * 4, p12 = (r1 + x2) * 4, p13 = (r1 + x3) * 4
+        let p20 = (r2 + x0) * 4, p21 = (r2 + x1) * 4, p22 = (r2 + x2) * 4, p23 = (r2 + x3) * 4
+        let p30 = (r3 + x0) * 4, p31 = (r3 + x1) * 4, p32 = (r3 + x2) * 4, p33 = (r3 + x3) * 4
+        for c in 0..<3 {
+            let v0 = source[p00 + c] * wx0 + source[p01 + c] * wx1 + source[p02 + c] * wx2 + source[p03 + c] * wx3
+            let v1 = source[p10 + c] * wx0 + source[p11 + c] * wx1 + source[p12 + c] * wx2 + source[p13 + c] * wx3
+            let v2 = source[p20 + c] * wx0 + source[p21 + c] * wx1 + source[p22 + c] * wx2 + source[p23 + c] * wx3
+            let v3 = source[p30 + c] * wx0 + source[p31 + c] * wx1 + source[p32 + c] * wx2 + source[p33 + c] * wx3
+            var val = v0 * wy0 + v1 * wy1 + v2 * wy2 + v3 * wy3
+            // Prevent negative-radiance ringing below 0 when the inner 2×2 neighborhood is non-negative.
+            if val < 0 {
+                let lo = min(min(source[p11 + c], source[p12 + c]), min(source[p21 + c], source[p22 + c]))
+                if lo >= 0 { val = 0 }
+            }
+            target[o + c] = val
+        }
+        target[o + 3] = 1
+    }
+
+    @inline(__always)
+    static func bicubic(_ source: UnsafeBufferPointer<Float>, _ width: Int, _ height: Int,
+                        _ c: Int, _ x: Double, _ y: Double) -> Float {
+        let sx = min(max(x, 0), Double(width - 1)), sy = min(max(y, 0), Double(height - 1))
+        let ix = Int(sx), iy = Int(sy)
+        let fx = Float(sx - Double(ix)), fy = Float(sy - Double(iy))
+        if fx < 1e-6 && fy < 1e-6 { return source[(iy * width + ix) * 4 + c] }
+        let maxX = width - 1, maxY = height - 1
+        let x0 = max(ix - 1, 0), x1 = ix, x2 = min(ix + 1, maxX), x3 = min(ix + 2, maxX)
+        let y0 = max(iy - 1, 0), y1 = iy, y2 = min(iy + 1, maxY), y3 = min(iy + 2, maxY)
+        let (wx0, wx1, wx2, wx3) = catmullRomWeights(fx)
+        let (wy0, wy1, wy2, wy3) = catmullRomWeights(fy)
+        @inline(__always) func row(_ ry: Int) -> Float {
+            let base = ry * width
+            return source[(base + x0) * 4 + c] * wx0
+                 + source[(base + x1) * 4 + c] * wx1
+                 + source[(base + x2) * 4 + c] * wx2
+                 + source[(base + x3) * 4 + c] * wx3
+        }
+        var val = row(y0) * wy0 + row(y1) * wy1 + row(y2) * wy2 + row(y3) * wy3
+        if val < 0 {
+            let r1 = y1 * width, r2 = y2 * width
+            let lo = min(min(source[(r1 + x1) * 4 + c], source[(r1 + x2) * 4 + c]),
+                         min(source[(r2 + x1) * 4 + c], source[(r2 + x2) * 4 + c]))
+            if lo >= 0 { val = 0 }
+        }
+        return val
     }
 
     @inline(__always)

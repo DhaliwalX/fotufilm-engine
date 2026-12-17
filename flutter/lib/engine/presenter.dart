@@ -53,6 +53,49 @@ class NativePresenter {
       }) !=
       null;
 
+  /// Stages a presented frame without drawing into its `CAMetalLayer` yet so [commitStaged] can
+  /// swap the drawable inside Flutter's exact `CATransaction` (zero rotation/flip settle flash).
+  /// Falls back to [show] on presenters that do not support staged commits.
+  Future<bool> stage(int frame, {int original = 0}) async {
+    try {
+      return await _channel.invokeMethod<Object?>('stage', {
+            'frame': frame,
+            if (original != 0) 'original': original,
+          }) !=
+          null;
+    } on MissingPluginException {
+      return show(frame, original: original);
+    }
+  }
+
+  /// Arms a staged frame with the exact Flutter `(width, height, m11..m22)` being committed for
+  /// this frame so the platform compositor swaps pixels and transform on the same vsync.
+  Future<void> commitStaged({
+    required String layer,
+    required int frame,
+    required double width,
+    required double height,
+    required double m11,
+    required double m12,
+    required double m21,
+    required double m22,
+  }) async {
+    try {
+      await _channel.invokeMethod<void>('commitStaged', {
+        'layer': layer,
+        'frame': frame,
+        'width': width,
+        'height': height,
+        'm11': m11,
+        'm12': m12,
+        'm21': m21,
+        'm22': m22,
+      });
+    } on MissingPluginException {
+      // Non-staging presenter already showed the frame.
+    }
+  }
+
   /// Smoothly transitions presented layers between developed (`comparing == false`) and original
   /// (`comparing == true`) over [duration] on the platform compositor without recreating views.
   Future<void> setComparing(bool comparing, {Duration duration = Duration.zero}) async {

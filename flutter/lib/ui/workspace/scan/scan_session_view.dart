@@ -1575,7 +1575,7 @@ class _ShownBar extends StatelessWidget {
           width: 54,
           child: QuietButton(
             key: shownZoomKey,
-            label: doc != null && editor.zoomed ? '${(editor.scale * 100).round()}%' : 'Fit',
+            label: doc != null && editor.zoomed ? '${(editor.displayZoom * 100).round()}%' : 'Fit',
             tooltip: doc != null && editor.zoomed
                 ? 'Fit the frame (0)'
                 : 'The scan\'s own pixels (1). Scroll to move about, pinch or hold ⌘ and '
@@ -1587,7 +1587,7 @@ class _ShownBar extends StatelessWidget {
           key: shownZoomInKey,
           icon: 'plus',
           tooltip: 'Larger (+)',
-          onPressed: doc != null && editor.scale < ViewState.maxZoom ? editor.zoomIn : null,
+          onPressed: doc != null && editor.displayZoom < ViewState.maxZoom ? editor.zoomIn : null,
         ),
       ];
       after = [

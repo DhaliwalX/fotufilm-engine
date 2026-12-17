@@ -64,7 +64,68 @@ final class HostRenderParityTests: XCTestCase {
         XCTAssertEqual(reduced.count, 50 * 34 * 4)
         XCTAssertEqual(reduced[(17 * 50 + 25) * 4], 0.25, accuracy: 1e-4)
     }
+
+    func testCoreImageResamplerPreservesSharpDetailWithoutGaussianBlurOnGentleRatios() throws {
+        // 400x200 high-contrast stripe pattern (pitch 6 px, safely below Nyquist at 0.85x) reduced
+        // gently to 340x170 (scale = 0.85): true Lanczos preserves >85% modulation contrast.
+        let (w, h) = (400, 200)
+        var rgba = [Float](repeating: 1, count: w * h * 4)
+        for y in 0..<h {
+            for x in 0..<w {
+                let v: Float = (x % 6) < 3 ? 0.85 : 0.15
+                let i = (y * w + x) * 4
+                rgba[i] = v; rgba[i + 1] = v; rgba[i + 2] = v
+            }
+        }
+        let reduced = try XCTUnwrap(CoreImageResampler().reduce(rgba, width: w, height: h, to: 340, 170))
+        var lo: Float = 1, hi: Float = 0
+        for x in 40..<300 {
+            let v = reduced[(85 * 340 + x) * 4]
+            lo = min(lo, v); hi = max(hi, v)
+        }
+        XCTAssertGreaterThan(hi - lo, 0.60, "Gentle 0.85x downscale should preserve crisp modulation (got \(hi - lo))")
+    }
     #endif
+
+    func testSceneGeometryBicubicIsExactOnIntegerCentersAndSharperThanBilinearOnRotation() {
+        let (w, h) = (128, 128)
+        var rgba = [Float](repeating: 1, count: w * h * 4)
+        for y in 0..<h {
+            for x in 0..<w {
+                let v: Float = ((x / 2) + (y / 2)) % 2 == 0 ? 0.9 : 0.1
+                let i = (y * w + x) * 4
+                rgba[i] = v; rgba[i + 1] = v; rgba[i + 2] = v
+            }
+        }
+        // Pure 90-degree rotation lands on exact pixel centers -> bit-exact passthrough.
+        var rot = SceneGeometry()
+        rot.rotation = 1
+        let rotated = rot.apply(rgba, width: w, height: h, orientedSize: (h, w), output: (h, w))
+        XCTAssertEqual(rotated[0], rgba[((h - 1) * w) * 4], accuracy: 1e-6)
+
+        // Small straighten angle: bicubic retains strictly higher modulation than draft bilinear.
+        var tilt = SceneGeometry()
+        tilt.straighten = 3.5
+        let sharp = tilt.apply(rgba, width: w, height: h, orientedSize: (w, h), output: (w, h), draft: false)
+        let soft = tilt.apply(rgba, width: w, height: h, orientedSize: (w, h), output: (w, h), draft: true)
+        func stdDev(_ buf: [Float]) -> Double {
+            var sum = 0.0, sq = 0.0, n = 0.0
+            for y in 24..<(h - 24) {
+                for x in 24..<(w - 24) {
+                    let v = Double(buf[(y * w + x) * 4])
+                    sum += v; sq += v * v; n += 1
+                }
+            }
+            let mean = sum / n
+            return (sq / n - mean * mean).squareRoot()
+        }
+        XCTAssertGreaterThan(stdDev(sharp), stdDev(soft) * 1.10,
+                             "Bicubic geometry resample should retain noticeably more contrast than bilinear")
+        // Non-negative source must not ring below 0.
+        for i in stride(from: 0, to: sharp.count, by: 4) {
+            XCTAssertGreaterThanOrEqual(sharp[i], 0)
+        }
+    }
 
     func testDraftsReduceFromTheSettledReductionAndNeverStandInForIt() throws {
         let (width, height) = (240, 120)

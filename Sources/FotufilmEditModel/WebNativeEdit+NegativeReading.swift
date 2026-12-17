@@ -246,7 +246,8 @@ extension WebNativeEdit.Negative {
                             overrideExposure: SIMD3<Float>? = nil,
                             overrideCrossover: ApproximateNegativeScan.CrossoverSolve? = nil,
                             overrideNeutral: SIMD3<Float>? = nil,
-                            overrideShadow: SIMD3<Float>? = nil) -> ApproximateNegativeScan.Diagnostics {
+                            overrideShadow: SIMD3<Float>? = nil,
+                            overrideAutoWindow: ApproximateNegativeScan.DensityWindow? = nil) -> ApproximateNegativeScan.Diagnostics {
         ApproximateNegativeScan.diagnostics(
             stock: stock, setup: setup(source: source), separation: separation,
             mode: balanceMode,
@@ -262,7 +263,8 @@ extension WebNativeEdit.Negative {
             flare: flare, frameLight: frameLight, holderDetected: holderDetected,
             overrideGains: overrideGains, overrideExposure: overrideExposure,
             overrideCrossover: overrideCrossover,
-            overrideNeutral: overrideNeutral, overrideShadow: overrideShadow)
+            overrideNeutral: overrideNeutral, overrideShadow: overrideShadow,
+            overrideAutoWindow: overrideAutoWindow)
     }
 
     /// Computes live `ApproximateNegativeScan.Diagnostics` for a Plain (Normal) scan with no film.

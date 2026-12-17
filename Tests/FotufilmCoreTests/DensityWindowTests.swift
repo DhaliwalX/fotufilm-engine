@@ -366,4 +366,62 @@ final class DensityWindowTests: XCTestCase {
             accuracy: 1e-5
         )
     }
+
+    func testAutoWindowBoundsDMinAtZeroAndAdaptsToSceneTypes() throws {
+        let portra = try XCTUnwrap(FilmStock.presets["portra400"])
+        let bw = try XCTUnwrap(FilmStock.presets["trix400"])
+        let spanPortra = ApproximateNegativeScan.DensityWindow.targetWhiteDensity(for: portra)
+            - ApproximateNegativeScan.DensityWindow.targetBlackDensity(for: portra)
+
+        func makeGrid(_ densities: [Float]) -> ApproximateNegativeScan.DensityGrid {
+            let cells = densities.map { SIMD4<Float>($0, $0, $0, 1.0) }
+            return ApproximateNegativeScan.DensityGrid(width: cells.count, height: 1, cells: cells)
+        }
+
+        // 1. Dark backlit corridor (thin shadows near 0.00 D + sunlit window highlights ~0.78 D):
+        //    autoDMin must stay strictly >= 0.00 (no milky grey lifted black) and dMax must hold window.
+        var corridor: [Float] = []
+        for i in 0..<100 {
+            if i < 60 { corridor.append(0.01 + Float(i) * 0.001) }
+            else if i < 90 { corridor.append(0.08 + Float(i - 60) * 0.012) }
+            else { corridor.append(0.55 + Float(i - 90) * 0.028) }
+        }
+        let wCorridor = try XCTUnwrap(
+            ApproximateNegativeScan.DensityWindow.autoWindow(grid: makeGrid(corridor), stock: portra) { _, raw in raw })
+        XCTAssertEqual(wCorridor.dMin, 0.0, accuracy: 1e-5, "Dark shadows must clamp autoDMin at 0.00 D")
+        XCTAssertGreaterThan(wCorridor.dMax, 0.72)
+        XCTAssertLessThan(wCorridor.dMax, 0.96)
+
+        // 2. Blank unexposed frame (~0.00–0.02 D fog noise): must stay black (dMin == 0, span >= minSpan).
+        let blank = (0..<64).map { Float($0) * 0.0003 }
+        let wBlank = try XCTUnwrap(
+            ApproximateNegativeScan.DensityWindow.autoWindow(grid: makeGrid(blank), stock: portra) { _, raw in raw })
+        XCTAssertEqual(wBlank.dMin, 0.0, accuracy: 1e-5)
+        XCTAssertGreaterThanOrEqual(wBlank.dMax - wBlank.dMin, 0.68 * spanPortra - 1e-4)
+
+        // 3. Backlit midtone scene (normal foreground ~0.50 D + blazing 1.80 D sun spike):
+        //    dMax must be damped below raw d99 + headroom so the foreground stays naturally exposed.
+        var backlit: [Float] = []
+        for i in 0..<100 {
+            if i < 92 { backlit.append(0.08 + Float(i) * 0.009) }
+            else { backlit.append(1.55 + Float(i - 92) * 0.035) }
+        }
+        let wBacklit = try XCTUnwrap(
+            ApproximateNegativeScan.DensityWindow.autoWindow(grid: makeGrid(backlit), stock: portra) { _, raw in raw })
+        XCTAssertGreaterThanOrEqual(wBacklit.dMin, 0.0)
+        XCTAssertLessThan(wBacklit.dMax, 1.50, "Backlit specular spike should be smoothly damped by subject key")
+
+        // 4. High-key bright daylight (d01 ~0.45 D, d99 ~1.00 D): keeps elevated dMin > 0 & airy span.
+        let highKey = (0..<100).map { 0.45 + 0.55 * Float($0) / 99.0 }
+        let wHighKey = try XCTUnwrap(
+            ApproximateNegativeScan.DensityWindow.autoWindow(grid: makeGrid(highKey), stock: portra) { _, raw in raw })
+        XCTAssertGreaterThan(wHighKey.dMin, 0.15)
+        XCTAssertGreaterThanOrEqual(wHighKey.dMax - wHighKey.dMin, 0.68 * spanPortra - 1e-4)
+
+        // 5. Monochrome negative also solves strictly non-negative autoDMin.
+        let wBW = try XCTUnwrap(
+            ApproximateNegativeScan.DensityWindow.autoWindow(grid: makeGrid(corridor), stock: bw) { _, raw in raw })
+        XCTAssertGreaterThanOrEqual(wBW.dMin, 0.0)
+        XCTAssertGreaterThanOrEqual(wBW.dMax - wBW.dMin, ApproximateNegativeScan.DensityWindow.minimumSpan)
+    }
 }

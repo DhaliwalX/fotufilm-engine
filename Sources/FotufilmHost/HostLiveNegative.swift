@@ -62,6 +62,8 @@ final class HostLiveNegative {
         let customUnmix9: [Float]?
         let balance3x65: [Float]
         let hasNonZeroBalance: Bool
+        let autoWindowTable: [Float]?
+        let hasExplicitDensityWindow: Bool
         let useNonlinearSpectral: Bool
         let separation: Float
         let unmixDensityScale: Float
@@ -191,7 +193,8 @@ final class HostLiveNegative {
 
         var renderOut = try runLiveRenderLocked(
             cal: cal, width: width, height: height,
-            colorSpace: reqSpace, dither: reqDither, emaAlpha: 1.0)
+            colorSpace: reqSpace, dither: reqDither, emaAlpha: 1.0,
+            effToneMode: toneMode)
         let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - started) / 1e6
 
         var body: [String: Any] = [
@@ -268,7 +271,8 @@ final class HostLiveNegative {
 
         var renderOut = try runLiveRenderLocked(
             cal: cal, width: width, height: height,
-            colorSpace: reqSpace, dither: reqDither, emaAlpha: effAlpha)
+            colorSpace: reqSpace, dither: reqDither, emaAlpha: effAlpha,
+            effToneMode: effToneMode)
 
         let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - started) / 1e6
         var body: [String: Any] = [
@@ -540,6 +544,7 @@ final class HostLiveNegative {
         var customResp243: [Float]? = nil
         var customUnmix9: [Float]? = nil
         var balance3x65: [Float] = []
+        var autoWindowTable: [Float]? = nil
         var useNonlinearSpectral = false
         var separation: Float = 1.0
         var unmixDensityScale: Float = 1.0
@@ -569,9 +574,25 @@ final class HostLiveNegative {
                 su: su, flatResp: flat, respHash: VogelMetalDeveloper.hashFloatArray(flat),
                 gridHash: VogelMetalDeveloper.hashGrid(su.grid),
                 separation: separation, unmixDensityScale: unmixDensityScale,
-                dyePeaks: dyePeaks, baseGains: gains, gridCache: &unmixGridCache) {
+                dyePeaks: dyePeaks, baseGains: gains,
+                useAutoDensityWindow: false,
+                gridCache: &unmixGridCache) {
                 gains = (solved.solution.gains.x, solved.solution.gains.y, solved.solution.gains.z)
                 balance3x65 = solved.table
+                if su.densityWindow == nil, let autoWin = solved.solution.autoWindow {
+                    let greyShare = max(0, 1 - separation)
+                    let tbl = ApproximateNegativeScan.balanceTable(
+                        stock: stock, gains: solved.solution.gains,
+                        exposure: solved.solution.exposure,
+                        grey: su.ownGrey, greyShare: greyShare,
+                        densityWindow: autoWin)
+                    if tbl.count == 3 && tbl.allSatisfy({ $0.count == 65 }) {
+                        var flatTbl = [Float]()
+                        flatTbl.reserveCapacity(195)
+                        for row in tbl { flatTbl.append(contentsOf: row) }
+                        autoWindowTable = flatTbl
+                    }
+                }
             } else if calibration.balance.count == 3 && calibration.balance.allSatisfy({ $0.count == 65 }) {
                 balance3x65.reserveCapacity(195)
                 for row in calibration.balance { balance3x65.append(contentsOf: row) }
@@ -588,6 +609,17 @@ final class HostLiveNegative {
                 balance3x65.reserveCapacity(195)
                 for row in calibration.balance { balance3x65.append(contentsOf: row) }
             }
+            if calibration.densityWindow == nil, let autoWin = calibration.autoDensityWindow {
+                let tbl = ApproximateNegativeScan.balanceTable(
+                    stock: stock, gains: SIMD3(gains.0, gains.1, gains.2),
+                    exposure: .zero, densityWindow: autoWin)
+                if tbl.count == 3 && tbl.allSatisfy({ $0.count == 65 }) {
+                    var flatTbl = [Float]()
+                    flatTbl.reserveCapacity(195)
+                    for row in tbl { flatTbl.append(contentsOf: row) }
+                    autoWindowTable = flatTbl
+                }
+            }
         }
         let hasNonZeroBalance = balance3x65.count == 195 && balance3x65.contains { $0 != 0.0 }
 
@@ -597,6 +629,8 @@ final class HostLiveNegative {
             minSample: minSample, maxSample: maxSample, dyePeaks: dyePeaks,
             customResp243: customResp243, customUnmix9: customUnmix9,
             balance3x65: balance3x65, hasNonZeroBalance: hasNonZeroBalance,
+            autoWindowTable: autoWindowTable,
+            hasExplicitDensityWindow: negative.hasDensityWindow,
             useNonlinearSpectral: useNonlinearSpectral, separation: separation,
             unmixDensityScale: unmixDensityScale,
             medium: medium, printOrPaperID: printOrPaperID,
@@ -631,7 +665,8 @@ final class HostLiveNegative {
                                      height: Int,
                                      colorSpace: OutputColorSpace,
                                      dither: Bool,
-                                     emaAlpha: Float) throws
+                                     emaAlpha: Float,
+                                     effToneMode: ToneMode) throws
         -> (rgba: [UInt8], frameIndex: UInt32, gpuMs: Double, solvedEV: Float) {
         guard let session else {
             throw HostEngine.Failure(description: "Vogel live scan session is unavailable.")
@@ -761,6 +796,13 @@ final class HostLiveNegative {
             || (medium == FF_MEDIUM_DIGITAL_OUTPUT && !stock.isReversal && !stock.isReflectionPrint)
         )
         let scanPrintToneActive = scanPrintToneEligible && (options.printToneMode != .off)
+        let useAutoWindowForFrame = effToneMode == .frame
+            && !cal.hasExplicitDensityWindow
+            && scanPrintToneActive
+            && !options.meterRectExplicit
+            && cal.autoWindowTable != nil
+        let activeBalance3x65 = useAutoWindowForFrame ? (cal.autoWindowTable ?? cal.balance3x65) : cal.balance3x65
+        let activeHasNonZeroBalance = useAutoWindowForFrame ? true : cal.hasNonZeroBalance
 
         if paper == .screen && !stock.isReversal && !stock.isReflectionPrint {
             if stock.isMonochrome {
@@ -796,8 +838,10 @@ final class HostLiveNegative {
             ? FilmSDRDelivery.transparencyShoulderKnee : 0.0
 
         if scanPrintToneEligible {
-            gdesc.print_tone_mode = options.printToneMode.rawValue
-            if options.printToneMode != .off {
+            let effectiveToneMode: FotufilmEngine.Options.PrintToneMode =
+                useAutoWindowForFrame ? .fixed : options.printToneMode
+            gdesc.print_tone_mode = effectiveToneMode.rawValue
+            if effectiveToneMode != .off {
                 gdesc.print_exposure_ev = 0.0
             }
             gdesc.print_tone_midtone_bias_ev = min(max(VogelMetalDeveloper.finite(options.printToneMidtoneBiasEV), -2.0), 2.0)
@@ -861,8 +905,8 @@ final class HostLiveNegative {
                     }
                 }
                 let withBal: (UnsafePointer<Float>?, UnsafePointer<Float>?) -> ff_status_t = { rPtr, uPtr in
-                    if cal.hasNonZeroBalance {
-                        return cal.balance3x65.withUnsafeBufferPointer { invoke(rPtr, uPtr, $0.baseAddress) }
+                    if activeHasNonZeroBalance {
+                        return activeBalance3x65.withUnsafeBufferPointer { invoke(rPtr, uPtr, $0.baseAddress) }
                     }
                     return invoke(rPtr, uPtr, nil)
                 }

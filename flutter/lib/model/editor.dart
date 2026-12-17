@@ -247,11 +247,11 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   bool presetsTab = false;
   bool get autoAdjust => auto.active;
   bool comparing = false;
-  // Temporary side-by-side viewfinder comparison (Halide left, Vogel right).
+  // Temporary debug-only side-by-side viewfinder comparison (Halide left, Vogel right).
   @override
   bool engineCompare = false;
   double engineCompareSplit = 0.5;
-  bool get canCompareEngines => renderEngines.length > 1;
+  bool get canCompareEngines => kDebugMode && renderEngines.length > 1;
   bool exporting = false;
   String search = '';
   String? status;
@@ -628,10 +628,21 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   final List<void Function(EditChange change)> editListeners = [];
 
   /// A photograph's history changed (`kind`: edit, undo, redo, goTo or replace) from `before`:
-  /// the picture follows and the features are told.
-  void historyChanged(PhotoDocument doc, String kind, Json before, {bool restoring = false}) {
+  /// the picture follows and the features are told. When `renderDelay` is given, the engine
+  /// render is coalesced so rapid discrete steps (rotate / flip clicks) share one develop.
+  void historyChanged(
+    PhotoDocument doc,
+    String kind,
+    Json before, {
+    bool restoring = false,
+    Duration? renderDelay,
+  }) {
     notifyListeners();
-    renderer?.schedule(interactive: doc.history.group != null);
+    if (renderDelay != null) {
+      renderer?.scheduleDeferred(renderDelay);
+    } else {
+      renderer?.schedule(interactive: doc.history.group != null);
+    }
     final change = EditChange(doc, kind, before, restoring: restoring);
     for (final listener in [...editListeners]) {
       listener(change);
@@ -648,7 +659,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   }
 
   /// Changes the edit. Changes under one `group` (a slider being dragged) make one step.
-  void patch(Json changes, {String? group, bool restoring = false}) {
+  void patch(Json changes, {String? group, bool restoring = false, Duration? renderDelay}) {
     final doc = active;
     if (doc == null) return;
     final h = doc.history;
@@ -661,13 +672,13 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     final before = h.present;
     h.present = next;
     h.group = group;
-    historyChanged(doc, 'edit', before, restoring: restoring);
+    historyChanged(doc, 'edit', before, restoring: restoring, renderDelay: renderDelay);
   }
 
   /// A change made in one step: a picker, a switch or a button.
-  void change(Json changes) {
+  void change(Json changes, {Duration? renderDelay}) {
     endEdit();
-    patch(changes);
+    patch(changes, renderDelay: renderDelay);
   }
 
   /// Ends a grouped change (a slider let go), so the picture develops at full size.
@@ -823,6 +834,8 @@ class EditorModel extends ChangeNotifier implements RenderHost {
 
   double get scale => view.scale(photoSize);
   double get fitScale => view.fitScale(photoSize);
+  double get displayZoom => view.displayZoom(photoSize);
+  double get fitZoom => view.fitZoom(photoSize);
   bool get zoomed => view.zoom != null;
 
   /// The view moved: the picture follows at once, and develops for it once it stops moving,
@@ -880,11 +893,11 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   }
 
   void zoomIn() => setZoom(
-      ViewState.steps.firstWhere((s) => s > scale * 1.001, orElse: () => ViewState.maxZoom));
+      ViewState.steps.firstWhere((s) => s > displayZoom * 1.001, orElse: () => ViewState.maxZoom));
 
   void zoomOut() {
-    final next = ViewState.steps.lastWhere((s) => s < scale * 0.999, orElse: () => fitScale);
-    setZoom(next <= fitScale ? null : next);
+    final next = ViewState.steps.lastWhere((s) => s < displayZoom * 0.999, orElse: () => fitZoom);
+    setZoom(next <= fitZoom ? null : next);
   }
 }
 

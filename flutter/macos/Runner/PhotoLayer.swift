@@ -12,6 +12,8 @@ final class PhotoLayerView: NSView {
   private let metal = CAMetalLayer()
   private let drawer: PhotoLayerDrawer
   private var lastMix: Float = 0
+  private var superlayerObservation: NSKeyValueObservation?
+  var onHostTransaction: ((PhotoLayerView) -> Void)?
 
   init(layer: String, drawer: PhotoLayerDrawer) {
     layerName = layer
@@ -25,6 +27,7 @@ final class PhotoLayerView: NSView {
     metal.contentsGravity = .resize
     metal.magnificationFilter = .linear
     metal.minificationFilter = .linear
+    metal.contentsScale = NSScreen.main?.backingScaleFactor ?? 2.0
     metal.presentsWithTransaction = true
     metal.isHidden = true
     wantsLayer = true
@@ -32,11 +35,73 @@ final class PhotoLayerView: NSView {
 
   required init?(coder: NSCoder) { nil }
 
+  deinit {
+    superlayerObservation?.invalidate()
+  }
+
   override func makeBackingLayer() -> CALayer { metal }
 
   override var wantsUpdateLayer: Bool { true }
 
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+  override var frame: NSRect {
+    didSet {
+      updateMagnificationFilter()
+      onHostTransaction?(self)
+    }
+  }
+
+  override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    syncDisplayScale()
+  }
+
+  override func viewDidChangeBackingProperties() {
+    super.viewDidChangeBackingProperties()
+    syncDisplayScale()
+  }
+
+  private func syncDisplayScale() {
+    let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+    if metal.contentsScale != scale {
+      metal.contentsScale = scale
+    }
+    updateMagnificationFilter()
+  }
+
+  /// Uses crisp nearest-neighbor magnification when the zoomed `detail` layer magnifies native
+  /// pixels past 1.5× physical screen pixels (e.g. 200%–800% pixel inspection), while keeping
+  /// `.linear` at <= 100% and on `preview` (including smooth interactive drafts).
+  private func updateMagnificationFilter() {
+    let scale = Double(metal.contentsScale)
+    let viewPxW = Double(bounds.width) * scale
+    let drawW = Double(metal.drawableSize.width)
+    let useNearest = layerName == "detail" && drawW > 0 && viewPxW >= drawW * 1.49
+    let wanted: CALayerContentsFilter = useNearest ? .nearest : .linear
+    if metal.magnificationFilter != wanted {
+      metal.magnificationFilter = wanted
+    }
+  }
+
+  override func viewDidMoveToSuperview() {
+    super.viewDidMoveToSuperview()
+    superlayerObservation?.invalidate()
+    superlayerObservation = superview?.layer?.observe(\.sublayerTransform, options: [.new]) {
+      [weak self] _, _ in
+      guard let self else { return }
+      self.onHostTransaction?(self)
+    }
+  }
+
+  /// Current 2×2 linear part of the enclosing Flutter mutator container's `sublayerTransform`
+  /// (`m11, m12, m21, m22`), matching Dart's `Matrix4` storage `[0, 1, 4, 5]`.
+  var hostLinearTransform: (m11: Double, m12: Double, m21: Double, m22: Double) {
+    guard let t = superview?.layer?.sublayerTransform else {
+      return (1, 0, 0, 1)
+    }
+    return (Double(t.m11), Double(t.m12), Double(t.m21), Double(t.m22))
+  }
 
   /// Draws `edited` blended with `original` by `mix` (0 = edited, 1 = original), or hides the
   /// layer for nil. Main thread.
@@ -53,6 +118,7 @@ final class PhotoLayerView: NSView {
     if drawer.draw(edited: edited, original: original, mix: effectiveMix, into: metal) {
       metal.isHidden = false
       lastMix = effectiveMix
+      syncDisplayScale()
     }
   }
 
