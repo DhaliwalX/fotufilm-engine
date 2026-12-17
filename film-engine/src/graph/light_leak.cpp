@@ -15,7 +15,7 @@ struct alignas(16) UpstreamExposeLeakParamsGPU {
     UpstreamExposeParamsGPU base{};
     LightLeakParamsGPU      leak{};
 };
-static_assert(sizeof(UpstreamExposeLeakParamsGPU) == 528, "UpstreamExposeLeakParamsGPU layout mismatch");
+static_assert(sizeof(UpstreamExposeLeakParamsGPU) == 544, "UpstreamExposeLeakParamsGPU layout mismatch");
 
 bool allFinite(const float* v, size_t n) noexcept {
     for (size_t i = 0; i < n; ++i) {
@@ -29,7 +29,7 @@ bool allFinite(const float* v, size_t n) noexcept {
 bool validateLightLeak(const LightLeakParamsGPU& leak, bool& active, std::string& err) {
     active = false;
     err.clear();
-    const float* floats[] = {leak.weights, leak.depths, leak.frame, leak.gap, leak.lips};
+    const float* floats[] = {leak.weights, leak.depths, leak.frame, leak.gap, leak.lips, leak.window};
     for (const float* v : floats) {
         if (!allFinite(v, 4)) { err = "light_leak: NaN or infinite value"; return false; }
     }
@@ -47,6 +47,10 @@ bool validateLightLeak(const LightLeakParamsGPU& leak, bool& active, std::string
     }
     if (leak.weights[0] < 0.0f || leak.weights[1] < 0.0f || leak.weights[2] < 0.0f || leak.weights[3] < 0.0f) {
         err = "light_leak: weights must not be negative";
+        return false;
+    }
+    if (leak.window[2] < 0.0f || leak.window[3] < 0.0f) {
+        err = "light_leak: window width and height must not be negative";
         return false;
     }
     if (leak.mode[0] <= 1u) {

@@ -201,8 +201,7 @@ typedef struct ff_context_desc {
  * Light that reaches the film by a path other than the lens: a gap in the camera back, a gap in front of
  * the film (lens mount, bellows), or the lips of a 135 cassette. The engine does not resolve leaks itself:
  * the host resolves a leak for a stock, a scene light and a frame with the Swift model
- * (FotufilmCore `LightLeak.vogelBlock`, laid out by `LightLeak.MetalParameters.bytes`; its CPU reference
- * is `LightLeak.exposure`) and passes the resolved block here. The engine evaluates the same field per
+ * (FotufilmCore `LightLeak.vogelBlock`; its CPU reference is `LightLeak.exposure`) and passes the resolved block here. The engine evaluates the same field per
  * pixel in its exposure stage (UpstreamExpose.slang).
  *
  * Units. weights[0..2] are the R, G and B records' exposure where the leak is brightest, in the model's
@@ -219,11 +218,15 @@ typedef struct ff_context_desc {
  * blurred by the film MTF, halates, drives the DIR couplers, is developed and gets grain like image light.
  * The camera gate (gate_rect_px) does not mask it. camera_preflash is separate and unchanged.
  *
- * Position. The field is a function of each pixel's place on the WHOLE input frame: pixel (x, y) of a
- * W x H input lies at ((x + 0.5) / W * frame[0], (y + 0.5) / H * frame[1]) millimetres. A region
- * (optional_roi), the engine's internal tiles and the whole frame therefore lay down identical values, and a
- * reduced-size preview of the same input sees the same field at its own pixels. Resolve the block for the
- * frame size the host means (the full-resolution input); frame[2], the pitch, is informational.
+ * Position. The field is a function of each pixel's place on the whole frame. By default the input IS the
+ * whole frame: pixel (x, y) of a W x H input lies at ((x + 0.5) / W * frame[0], (y + 0.5) / H * frame[1])
+ * millimetres. A region (optional_roi), the engine's internal tiles and the whole frame therefore lay down
+ * identical values, and a reduced-size preview of the same input sees the same field at its own pixels. An
+ * input that is only part of the frame (a zoomed-in view rendered at a higher density) states where it lies in
+ * window: its left and top edges and its width and height, as fractions of the frame, so pixel (x, y) lies
+ * (window[0] + (x + 0.5) / W * window[2]) * frame[0] millimetres across, and likewise down. A window whose
+ * width or height is 0 is the whole frame. Resolve the block for the whole frame; frame[2], the pitch, is
+ * informational.
  *
  * Records. A monochrome stock's single layer is record R (the model resolves its three records alike).
  * Reversal stocks need nothing special: more exposure gives less density. The 4th weight and depth (the
@@ -232,8 +235,8 @@ typedef struct ff_context_desc {
  *
  * Validation. With a non-NULL light_leak the call returns FF_ERR_INVALID_ARG for a NaN or infinite value,
  * mode[0] above 2, mode[1] above 1, mode[2] above 48, a frame size that is not positive, frame[3] below 1,
- * a negative weight, a gap side other than 0..3 or a gap half opening or distance that is not positive
- * (sources 0 and 1), or a lips spread that is not positive (source 2). A block whose R, G and B weights are
+ * a negative weight, a negative window width or height, a gap side other than 0..3 or a gap half opening or
+ * distance that is not positive (sources 0 and 1), or a lips spread that is not positive (source 2). A block whose R, G and B weights are
  * all 0, or lips without stripes, adds nothing and is the same as NULL.
  *
  * Cost. NULL (the default) renders bit-identically to, and as fast as, an engine without the feature: the
@@ -249,7 +252,8 @@ typedef struct ff_light_leak {
     float    lips[4];      /* This frame's start along the roll mm, spread mm, the first stripe's turn of the roll, 0 */
     float    legendre[32]; /* 16 Gauss-Legendre (node, weight) pairs on [-1, 1] */
     float    stripes[48];  /* Lip stripe positions along the roll, mm from frame 1's leading edge; mode[2] used */
-} ff_light_leak_t;         /* 416 bytes */
+    float    window[4];    /* The input's rect on the frame as fractions: left, top, width, height; 0 width => whole */
+} ff_light_leak_t;         /* 432 bytes */
 
 typedef struct ff_graph_desc {
     uint32_t           struct_size;

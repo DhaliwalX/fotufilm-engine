@@ -33,7 +33,7 @@ struct UpstreamExposeParams {
     float4 gate_geom;     // x = gate shadow radius px (<0 disables gate), y = gate corner radius px, z = scene_tone_key (stops), w = unused
     float4 scene_creative;// x = highlights [-1..1], y = shadows [-1..1], z = saturation offset (sat=1+z), w = vibrance [-1..1]
 #ifdef FILM_LIGHT_LEAK
-    // The resolved leak, in the layout of ff_light_leak_t (film_capi.h): 26 float4, 416 bytes.
+    // The resolved leak, in the layout of ff_light_leak_t (film_capi.h): 27 float4, 432 bytes.
     float4 leak_weights;      // Each record's exposure where the leak is brightest: R, G, B, (donor, unused here)
     float4 leak_depths;       // Optical depth from the back per record; negative where nothing reaches it
     float4 leak_frame;        // Frame width mm, height mm, (mm per pixel, unused here), support refractive index
@@ -42,6 +42,7 @@ struct UpstreamExposeParams {
     float4 leak_lips;         // This frame's start along the roll mm, spread mm, first stripe's turn
     float4 leak_legendre[8];  // 16 Gauss-Legendre (node, weight) pairs, two pairs per element
     float4 leak_stripes[12];  // Up to 48 stripe positions along the roll, mm from frame 1's leading edge
+    float4 leak_window;       // The input's rect on the frame as fractions (left, top, width, height); 0 => whole
 #endif
 };
 
@@ -74,7 +75,8 @@ struct UpstreamExposeParams {
 //
 // Position. The field is a function of the pixel's place on the whole frame in millimetres, taken from the
 // pixel's normalised whole-frame position and the block's frame size. A tile, a region and the whole frame
-// therefore lay down identical values, and a reduced-size render of the same frame sees the same field.
+// therefore lay down identical values, and a reduced-size render of the same frame sees the same field. An
+// input that is only part of the frame (a zoomed-in view) is placed on it by the block's window.
 //
 // Records. R, G, B of the block are this stage's three layers. A monochrome stock's single layer is the
 // first record (the model resolves a monochrome stock's three records alike). Reversal stocks need nothing
@@ -152,11 +154,16 @@ float2 leakFramePx(uint3 tid)
     return origin + float2(0.5f * float(stride));
 }
 
-// Millimetres on the frame. Positions outside it (tile aprons) repeat its edge, as the scene does.
+// Millimetres on the frame. Positions outside the input (tile aprons) repeat its edge, as the scene does.
+// An input that is only part of the frame is placed on it by the window; past the frame its edge repeats.
 float2 leakFrameMM(float2 framePx)
 {
     float2 size = float2(float(gParams.scene_width), float(gParams.scene_height));
     float2 uv = clamp(framePx, float2(0.5f), size - float2(0.5f)) / size;
+    float4 window = gParams.leak_window;
+    if (window.z > 0.0f && window.w > 0.0f) {
+        uv = clamp(window.xy + uv * window.zw, float2(0.0f), float2(1.0f));
+    }
     return uv * gParams.leak_frame.xy;
 }
 

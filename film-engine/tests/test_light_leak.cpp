@@ -248,6 +248,72 @@ void testUnitsAndShape(RenderContext& ctx, const std::vector<Case>& cases, const
     EXPECT_TRUE(strided.max < 0.25, "halation base block-centre leak close to the block mean");
 }
 
+// D. An input that is only part of the frame (a zoomed-in view, at the frame's density or higher), placed by the
+// block's window, takes the whole frame's field at the same places on the film.
+void testWindow(RenderContext& ctx, const std::vector<Case>& cases) {
+    std::cout << "--- Light leak D: part of the frame as the input, placed by window ---\n";
+    IGpuDevice& dev = ctx.device();
+    auto greyScene = [&](uint32_t w, uint32_t h) {
+        std::vector<float> grey(static_cast<size_t>(w) * h * 4u, 0.18f);
+        for (size_t i = 0; i < static_cast<size_t>(w) * h; ++i) grey[i * 4 + 3] = 1.0f;
+        return uploadScene(dev, w, h, grey);
+    };
+    Stats all;
+    for (const auto& c : cases) {
+        auto stock = ctx.pack().resolveFilmStock(c.stock, 0.0f);
+        if (!stock) continue;
+        const bool mono = (stock->material->layout == DensityLayout::MonoSilver);
+        auto lut = ctx.runtime().lutCache().getOrBuildExposureLUT(*stock, true);
+        auto whole = greyScene(c.width, c.height);
+        std::vector<float> wholeWith, wholeWithout;
+        bool ok = exposeFrame(ctx, whole, lut, c.width, c.height, c.camera_ev, nullptr, 1u, wholeWithout) &&
+                  exposeFrame(ctx, whole, lut, c.width, c.height, c.camera_ev, &c.block, 1u, wholeWith);
+        dev.destroyTexture(whole);
+        EXPECT_TRUE(ok, "expose whole " + c.name);
+        if (!ok) continue;
+        // Rects of the frame in its pixels, and the density they are rendered at. At an odd density the middle
+        // input pixel of each group of density x density sits at the centre of a whole-frame pixel.
+        struct Zoom { uint32_t x0, y0, w, h, density; };
+        const Zoom zooms[] = {
+            {0, 0, c.width / 3, c.height / 3, 1},
+            {c.width / 4, c.height / 3, c.width / 3, c.height / 4, 3},
+            {c.width - c.width / 3, c.height - c.height / 3, c.width / 3, c.height / 3, 3},
+        };
+        for (const auto& z : zooms) {
+            const uint32_t pw = z.w * z.density, ph = z.h * z.density;
+            LightLeakParamsGPU block = c.block;
+            block.window[0] = static_cast<float>(z.x0) / static_cast<float>(c.width);
+            block.window[1] = static_cast<float>(z.y0) / static_cast<float>(c.height);
+            block.window[2] = static_cast<float>(z.w) / static_cast<float>(c.width);
+            block.window[3] = static_cast<float>(z.h) / static_cast<float>(c.height);
+            auto part = greyScene(pw, ph);
+            std::vector<float> partWith, partWithout;
+            ok = exposeFrame(ctx, part, lut, pw, ph, c.camera_ev, nullptr, 1u, partWithout) &&
+                 exposeFrame(ctx, part, lut, pw, ph, c.camera_ev, &block, 1u, partWith);
+            dev.destroyTexture(part);
+            EXPECT_TRUE(ok, "expose part " + c.name);
+            if (!ok) continue;
+            const uint32_t mid = z.density / 2u;
+            for (uint32_t y = 0; y < z.h; ++y) {
+                for (uint32_t x = 0; x < z.w; ++x) {
+                    const size_t wi = (static_cast<size_t>(z.y0 + y) * c.width + (z.x0 + x)) * 3u;
+                    const size_t pi = (static_cast<size_t>(y * z.density + mid) * pw + (x * z.density + mid)) * 3u;
+                    for (int ch = 0; ch < (mono ? 1 : 3); ++ch) {
+                        const double a = std::log2(static_cast<double>(wholeWith[wi + ch]) / wholeWithout[wi + ch]);
+                        const double b = std::log2(static_cast<double>(partWith[pi + ch]) / partWithout[pi + ch]);
+                        all.add(a - b);
+                    }
+                }
+            }
+        }
+    }
+    std::printf("  %zu cases, 1x and 3x parts: samples=%zu  max=%.4f  rms=%.4f stops against the whole frame\n",
+                cases.size(), all.n, all.max, all.rms());
+    EXPECT_TRUE(all.n > 0, "window samples compared");
+    // Both sides are half floats; a misplaced field is off by far more than their rounding.
+    EXPECT_TRUE(all.max < 0.005, "a part of the frame placed by window takes the whole frame's field");
+}
+
 std::vector<float> makeScene(uint32_t w, uint32_t h) {
     std::vector<float> pix(static_cast<size_t>(w) * h * 4u, 1.0f);
     for (uint32_t y = 0; y < h; ++y) {
@@ -434,6 +500,7 @@ void testCapi(const std::string& pack, const std::string& shaders, const LightLe
         bad([](ff_light_leak_t& b) { b.frame[0] = 0.0f; }, "empty frame rejected");
         bad([](ff_light_leak_t& b) { b.gap[0] = 1.5f; }, "unknown side rejected");
         bad([](ff_light_leak_t& b) { b.gap[3] = 0.0f; }, "zero distance rejected");
+        bad([](ff_light_leak_t& b) { b.window[2] = -0.5f; }, "negative window rejected");
 
         // Changing the leak invalidates the developed cache (the key holds the block).
         ff_graph_desc_t a = d, b = d;
@@ -513,6 +580,7 @@ int main(int argc, char** argv) {
     {
         RenderContext ctx(std::move(dev), std::move(*pack));
         testUnitsAndShape(ctx, cases, "committed reference");
+        testWindow(ctx, cases);
         if (argc >= 5) {
             auto sweep = loadCases(argv[4]);
             EXPECT_TRUE(!sweep.empty(), "sweep cases loaded");

@@ -24,7 +24,7 @@ struct UpstreamExposeParamsGPU; // gpu_params.hpp
 inline constexpr uint32_t kLightLeakMaxStripes = 48u;
 
 // The resolved leak, in the layout of ff_light_leak_t (film_capi.h) and of the Swift
-// `LightLeak.MetalParameters.bytes`: 104 32-bit values, 416 bytes.
+// `LightLeak.vogelBlock`: 108 32-bit values, 432 bytes.
 struct alignas(16) LightLeakParamsGPU {
     float    weights[4]  = {0.0f, 0.0f, 0.0f, 0.0f}; // Record exposure where the leak is brightest: R, G, B, donor
     float    depths[4]   = {0.0f, 0.0f, 0.0f, 0.0f}; // Optical depth from the back per record; < 0 => unreachable
@@ -34,12 +34,13 @@ struct alignas(16) LightLeakParamsGPU {
     float    lips[4]     = {0.0f, 0.0f, 0.0f, 0.0f}; // Frame start along the roll mm, spread mm, first stripe's turn, 0
     float    legendre[32] = {};                      // 16 Gauss-Legendre (node, weight) pairs on [-1, 1]
     float    stripes[kLightLeakMaxStripes] = {};     // Stripe positions along the roll, mm from frame 1's leading edge
+    float    window[4]   = {0.0f, 0.0f, 0.0f, 0.0f}; // The input's rect on the frame (fractions); 0 width => whole frame
 };
-static_assert(sizeof(LightLeakParamsGPU) == 416, "LightLeakParamsGPU layout mismatch");
+static_assert(sizeof(LightLeakParamsGPU) == 432, "LightLeakParamsGPU layout mismatch");
 
 // Checks a caller's block. Returns false with `err` set when it is malformed (a non-finite value, an
 // unknown source or side, a stripe count over 48, a frame that is not positive, a support index below 1,
-// a negative weight). Sets `active` to whether it lays down any light: a block whose R, G and B weights are
+// a negative weight, a negative window size). Sets `active` to whether it lays down any light: a block whose R, G and B weights are
 // all 0, or a lips block without stripes, adds nothing and is treated as no leak.
 bool validateLightLeak(const LightLeakParamsGPU& leak, bool& active, std::string& err);
 

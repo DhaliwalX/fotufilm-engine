@@ -98,7 +98,8 @@ gap in front of the film, or the lips of a 135 cassette. The engine adds it to e
 the lens and before halation, MTF, DIR and development, so the film's own curves decide how it looks. The
 Swift model resolves a leak for a stock, a scene light and a frame (`LightLeak.vogelBlock` in FotufilmCore)
 into `ff_light_leak_t`; point `ff_graph_desc_t::light_leak` (or `ff_stream_desc_t::light_leak`) at it.
-Leave it `NULL` and nothing changes. `film-cli` reads the same block from a text file of its 104 values:
+Leave it `NULL` and nothing changes. An input that is only part of the frame (a zoomed-in view) gives its
+place on the frame in the block's `window`. `film-cli` reads the same block from a text file of its values:
 
 ```bash
 ./film-engine/build/film-cli --pack film-engine/build/test_open_pack.ffpack \

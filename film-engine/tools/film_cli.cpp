@@ -218,9 +218,10 @@ bool loadPPMorPFM(const std::string& path, bool linear_input, uint32_t& out_w, u
     return true;
 }
 
-// A light leak block (ff_light_leak_t / LightLeakParamsGPU) as text: 104 whitespace-separated values in
-// the block's order, the four mode values as integers, optionally after the word "block"; '#' starts a
-// comment line. The Swift model writes it: LightLeak.vogelBlock (FotufilmCore).
+// A light leak block (ff_light_leak_t / LightLeakParamsGPU) as text: 108 whitespace-separated values in
+// the block's order (or the first 104, leaving the window as the whole frame), the four mode values as
+// integers, optionally after the word "block"; '#' starts a comment line. The Swift model writes it:
+// LightLeak.vogelBlock (FotufilmCore).
 bool loadLightLeak(const std::string& path, LightLeakParamsGPU& out) {
     std::ifstream f(path);
     if (!f) return false;
@@ -235,7 +236,7 @@ bool loadLightLeak(const std::string& path, LightLeakParamsGPU& out) {
             tokens.push_back(tok);
         }
     }
-    if (tokens.size() != 104u) return false;
+    if (tokens.size() != 104u && tokens.size() != 108u) return false;
     float* fl = reinterpret_cast<float*>(&out);
     for (size_t i = 0; i < tokens.size(); ++i) {
         try {
@@ -330,7 +331,7 @@ void printUsage() {
               << "  --surface glossy|lustre|matte    Post-display FilmFinishing surface\n"
               << "  --border <0..0.25>               Darkroom easel border fraction\n"
               << "  --gamut srgb|p3|rec2020          Display gamut (default: srgb)\n"
-              << "  --leak <block.txt>               Light leak: the 104 values of ff_light_leak_t (LightLeak.vogelBlock)\n"
+              << "  --leak <block.txt>               Light leak: the 108 (or 104) values of ff_light_leak_t (LightLeak.vogelBlock)\n"
               << "  --leak-scale <k>                 Multiply the leak's weights by k (2 = one stop more; default: 1)\n";
 }
 
@@ -491,7 +492,7 @@ int main(int argc, char** argv) {
     if (!leakPath.empty()) {
         LightLeakParamsGPU leak{};
         if (!loadLightLeak(leakPath, leak)) {
-            std::cerr << "Error: --leak expects 104 values (ff_light_leak_t): " << leakPath << "\n";
+            std::cerr << "Error: --leak expects 108 or 104 values (ff_light_leak_t): " << leakPath << "\n";
             return 2;
         }
         for (float& w : leak.weights) w *= leakScale;

@@ -175,9 +175,15 @@ final class LightLeakTests: XCTestCase {
         let leak = LightLeak(exposureEV: 2, source: .cassetteLips, distanceMM: 3, frame: 2)
         let block = try XCTUnwrap(leak.vogelBlock(stock: portra, options: options, frameWidth: 360, frameHeight: 240))
         let p = try XCTUnwrap(leak.metalParameters(stock: portra, options: options, frameWidth: 360, frameHeight: 240))
-        // ff_light_leak_t: weights, depths, frame, gap, mode, lips (6 x 4), legendre (32), stripes (48).
-        XCTAssertEqual(block.count, 104)
-        XCTAssertEqual(block.count, LightLeak.MetalParameters.floatCount)
+        // ff_light_leak_t: weights, depths, frame, gap, mode, lips (6 x 4), legendre (32), stripes (48), window (4).
+        XCTAssertEqual(block.count, 108)
+        XCTAssertEqual(block.count, LightLeak.vogelBlockCount)
+        XCTAssertEqual(Array(block[0..<LightLeak.MetalParameters.floatCount]), p.bytes)
+        XCTAssertEqual(Array(block[104...]), [0, 0, 0, 0], "no window: the input is the whole frame")
+        let part = try XCTUnwrap(leak.vogelBlock(stock: portra, options: options, frameWidth: 360, frameHeight: 240,
+                                                 window: SIMD4(0.25, 0.5, 0.5, 0.25)))
+        XCTAssertEqual(Array(part[0..<104]), Array(block[0..<104]), "the window changes nothing else")
+        XCTAssertEqual(Array(part[104...]), [0.25, 0.5, 0.5, 0.25])
         XCTAssertEqual(Array(block[0..<4]), [p.weights.x, p.weights.y, p.weights.z, p.weights.w])
         XCTAssertEqual(Array(block[8..<12]), [p.frame.x, p.frame.y, p.frame.z, p.frame.w])
         XCTAssertEqual(block[8], 36, accuracy: 1e-4)
