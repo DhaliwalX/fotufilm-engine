@@ -6,6 +6,7 @@
     { "file": "BuildPrintToXYZStatusALUT.slang",   "entry": "buildPrintToXYZStatusALUT",   "stage": "compute",  "stem": "build_print_to_xyz_status_a_lut" },
     { "file": "BuildDigitalReferenceLUT.slang",    "entry": "buildDigitalReferenceLUT",    "stage": "compute",  "stem": "build_digital_reference_lut" },
     { "file": "UpstreamExpose.slang",          "entry": "upstreamExpose",          "stage": "compute",  "stem": "upstream_expose" },
+    { "file": "UpstreamExpose.slang",          "entry": "upstreamExposeLeak",      "stage": "compute",  "stem": "upstream_expose_leak", "defines": ["FILM_LIGHT_LEAK"] },
     { "file": "PyramidDownsample.slang",       "entry": "pyramidDownsample",       "stage": "compute",  "stem": "pyramid_downsample" },
     { "file": "SeparableBlur.slang",           "entry": "separableBlur",           "stage": "compute",  "stem": "separable_blur" },
     { "file": "SeparableBlurH16.slang",        "entry": "separableBlurH16",        "stage": "compute",  "stem": "separable_blur_h16" },

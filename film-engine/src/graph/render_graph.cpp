@@ -99,6 +99,7 @@ uint64_t hashSimulateKey(uint64_t scene_tex_id, uint64_t scene_hash, uint64_t st
     h = hashPod(sim.carrier_shadow_radius_px, h);
     h = hashPod(sim.carrier_filing_depth_px, h);
     h = hashPod(sim.carrier_filing_cell_px, h);
+    h = hashLightLeak(sim.light_leak, h);
     return h;
 }
 
@@ -354,6 +355,7 @@ FilmEngineRuntime::FilmEngineRuntime(IGpuDevice& device,
     , pool_(device, transient_pool_budget_bytes)
     , lut_cache_(device, lut_cache_entries)
     , grain_engine_(device, 1, 2)
+    , light_leak_(device)
 {}
 
 FilmEngineRuntime::~FilmEngineRuntime() {
@@ -565,6 +567,8 @@ TransientTexturePool::Lease FilmEngineRuntime::buildGlobalHalationPyramid(const 
     up.scene_creative[2] = std::clamp(sim.scene_saturation_offset, -1.0f, 1.0f);
     up.scene_creative[3] = std::clamp(sim.scene_vibrance, -1.0f, 1.0f);
     auto uboUp = uploadUniform(device_, up, "HaloExposeUBO");
+    LightLeakStage::Pass leakPass;
+    const bool leakOk = light_leak_.prepare(sim.light_leak, leakPass);
 
     // Downsample cleanly until max(w, h) <= 512 so 3*sigma fits cleanly within <= 64 taps even at huge halo mm!
     std::vector<PyramidDownsampleParamsGPU> dsParams;
@@ -601,11 +605,15 @@ TransientTexturePool::Lease FilmEngineRuntime::buildGlobalHalationPyramid(const 
     auto uboBV = uploadUniform(device_, bv, "HaloBlurV");
 
     DispatchStats st{};
-    bool ok = uboUp.valid() && haloTmp.valid() && haloOut.valid() && uboBH.valid() && uboBV.valid() &&
+    bool ok = uboUp.valid() && haloTmp.valid() && haloOut.valid() && uboBH.valid() && uboBV.valid() && leakOk &&
               device_.submitAndWait([&](IGpuCommandEncoder& enc) {
         BufferBinding bUp[1] = {{uboUp, 0}};
         TextureBinding tUp[3] = {{scene_tex}, {exp_lut}, {expTex.handle()}};
-        enc.dispatchCompute(pso_upstream_expose_, {bUp, tUp, {}}, up.width, up.height, 1, 16, 16, 1);
+        if (leakPass.active()) {
+            leakPass.dispatch(enc, up, scene_tex, exp_lut, expTex.handle());
+        } else {
+            enc.dispatchCompute(pso_upstream_expose_, {bUp, tUp, {}}, up.width, up.height, 1, 16, 16, 1);
+        }
 
         GpuTextureHandle prev = expTex.handle();
         for (size_t i = 0; i < chain.size(); ++i) {
@@ -752,6 +760,8 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
     up.scene_creative[2] = std::clamp(sim.scene_saturation_offset, -1.0f, 1.0f);
     up.scene_creative[3] = std::clamp(sim.scene_vibrance, -1.0f, 1.0f);
     auto uboUp = uploadUniform(device_, up, "TileExposeUBO");
+    LightLeakStage::Pass leakPass;
+    const bool leakOk = light_leak_.prepare(sim.light_leak, leakPass);
 
     const ResolvedEmulsionMtf mtf = resolveEmulsionMtf(stock, sim.enable_mtf, pxPerMM);
 
@@ -769,7 +779,7 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
     if (!applyGrain) {
         pitchAtlas = grain_engine_.dummyPitchAtlas();
     }
-    if (!pitchAtlas || !pitchAtlas->valid()) {
+    if (!pitchAtlas || !pitchAtlas->valid() || !leakOk) {
         device_.destroyBuffer(bufHd);
         device_.destroyBuffer(uboUp);
         return false;
@@ -822,7 +832,11 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
         ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
             BufferBinding bUp[1] = {{uboUp, 0}};
             TextureBinding tUp[3] = {{scene_tex}, {exp_lut}, {expTex.handle()}};
-            enc.dispatchCompute(pso_upstream_expose_, {bUp, tUp, {}}, tile.work_w, tile.work_h, 1, 16, 16, 1);
+            if (leakPass.active()) {
+                leakPass.dispatch(enc, up, scene_tex, exp_lut, expTex.handle());
+            } else {
+                enc.dispatchCompute(pso_upstream_expose_, {bUp, tUp, {}}, tile.work_w, tile.work_h, 1, 16, 16, 1);
+            }
 
             const GpuTextureHandle mtfSrc = encodeEmulsionMtf(
                 enc, mtf, pso_blur_h16_, pso_blur_v16_, pso_blur_v16_mix_, tile.work_w, tile.work_h,
@@ -942,7 +956,11 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
         ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
             BufferBinding bUp[1] = {{uboUp, 0}};
             TextureBinding tUp[3] = {{scene_tex}, {exp_lut}, {expTex.handle()}};
-            enc.dispatchCompute(pso_upstream_expose_, {bUp, tUp, {}}, tile.work_w, tile.work_h, 1, 16, 16, 1);
+            if (leakPass.active()) {
+                leakPass.dispatch(enc, up, scene_tex, exp_lut, expTex.handle());
+            } else {
+                enc.dispatchCompute(pso_upstream_expose_, {bUp, tUp, {}}, tile.work_w, tile.work_h, 1, 16, 16, 1);
+            }
 
             const GpuTextureHandle mtfSrc = encodeEmulsionMtf(
                 enc, mtf, pso_blur_h16_, pso_blur_v16_, pso_blur_v16_mix_, tile.work_w, tile.work_h,
@@ -1648,6 +1666,11 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
     haloUp.scene_creative[3] = std::clamp(req.simulate.scene_vibrance, -1.0f, 1.0f);
     const BlurParamsGPU haloBH{hW, hH, 1, 0, {hSigR, hSigG, hSigB, 0.0f}, hRad, 0, 0, 0};
     const BlurParamsGPU haloBV{hW, hH, 0, 1, {hSigR, hSigG, hSigB, 0.0f}, hRad, 0, 0, 0};
+    LightLeakStage::Pass leakPass;
+    if (!light_leak_.prepare(req.simulate.light_leak, leakPass)) {
+        device_.destroyTexture(devTex);
+        return res;
+    }
 
     // 2. Plan tiles: single-tile zero-apron for interactive previews <= 2.6 MP; 1536^2 tiles for multi-MP exports!
     // The apron has to cover whichever emulsion MTF scale reaches furthest (the two scales blur in parallel).
@@ -1711,7 +1734,11 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
         {
             BufferBinding bUp[1] = {BufferBinding::inlineBytes(&haloUp, sizeof(haloUp))};
             TextureBinding tUp[3] = {{req.scene_tex}, {expLut}, {haloExpTex.handle()}};
-            enc.dispatchCompute(pso_upstream_expose_, {bUp, tUp, {}}, haloUp.width, haloUp.height, 1, 16, 16, 1);
+            if (leakPass.active()) {
+                leakPass.dispatch(enc, haloUp, req.scene_tex, expLut, haloExpTex.handle());
+            } else {
+                enc.dispatchCompute(pso_upstream_expose_, {bUp, tUp, {}}, haloUp.width, haloUp.height, 1, 16, 16, 1);
+            }
 
             GpuTextureHandle prev = haloExpTex.handle();
             for (size_t i = 0; i < haloChain.size(); ++i) {
@@ -1744,7 +1771,11 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
 
             BufferBinding bUp[1] = {BufferBinding::inlineBytes(&up, sizeof(up))};
             TextureBinding tUp[3] = {{req.scene_tex}, {expLut}, {expTex.handle()}};
-            enc.dispatchCompute(pso_upstream_expose_, {bUp, tUp, {}}, tile.work_w, tile.work_h, 1, 16, 16, 1);
+            if (leakPass.active()) {
+                leakPass.dispatch(enc, up, req.scene_tex, expLut, expTex.handle());
+            } else {
+                enc.dispatchCompute(pso_upstream_expose_, {bUp, tUp, {}}, tile.work_w, tile.work_h, 1, 16, 16, 1);
+            }
 
             const GpuTextureHandle mtfSrc = encodeEmulsionMtf(
                 enc, mtf, pso_blur_h16_, pso_blur_v16_, pso_blur_v16_mix_, tile.work_w, tile.work_h,

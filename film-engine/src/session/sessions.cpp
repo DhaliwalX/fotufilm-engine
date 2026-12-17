@@ -124,6 +124,7 @@ uint64_t hashUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
         h = hashPod(g.simulate.carrier_shadow_radius_px, h);
         h = hashPod(g.simulate.carrier_filing_depth_px, h);
         h = hashPod(g.simulate.carrier_filing_cell_px, h);
+        h = graph::hashLightLeak(g.simulate.light_leak, h);
     } else {
         h = hashPod(g.scanner.tier, h);
         h = fnv1a(g.scanner.target_stock_id.data(), g.scanner.target_stock_id.size(), h);
@@ -250,6 +251,7 @@ uint64_t hashMeterUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
         h = hashPod(g.simulate.carrier_shadow_radius_px, h);
         h = hashPod(g.simulate.carrier_filing_depth_px, h);
         h = hashPod(g.simulate.carrier_filing_cell_px, h);
+        h = graph::hashLightLeak(g.simulate.light_leak, h);
     } else {
         h = hashPod(g.scanner.tier, h);
         h = fnv1a(g.scanner.target_stock_id.data(), g.scanner.target_stock_id.size(), h);
@@ -2662,8 +2664,15 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     up.scene_creative[3] = std::clamp(cfg.simulate.scene_vibrance, -1.0f, 1.0f);
     uploadExistingPod(dev, slot.ubo_expose, up);
 
+    // Optional light leak: the same stage as the still graph (light_leak.hpp).
+    LightLeakStage::Pass leakPass;
+    if (!ctx_.runtime().lightLeak().prepare(cfg.simulate.light_leak, leakPass)) {
+        res.error = "light leak: pipeline unavailable";
+        return res;
+    }
+
+    UpstreamExposeParamsGPU hup{};
     if (halo_stride_ > 1u) {
-        UpstreamExposeParamsGPU hup{};
         hup.width           = halo_base_w_;
         hup.height          = halo_base_h_;
         hup.lut_grid_n      = expLutGridN;
@@ -3242,14 +3251,22 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         // 1. Upstream Expose full-res + identical bounded halation pyramid as FilmEngineRuntime::buildGlobalHalationPyramid
         BufferBinding bExp[1] = {{slot.ubo_expose, 0}};
         TextureBinding tExp[3] = {{scene_tex}, {lut_exposure_}, {tex_exp_}};
-        enc.dispatchCompute(pso_expose_, {bExp, tExp, {}}, width_, height_, 1, 16, 16, 1);
+        if (leakPass.active()) {
+            leakPass.dispatch(enc, up, scene_tex, lut_exposure_, tex_exp_);
+        } else {
+            enc.dispatchCompute(pso_expose_, {bExp, tExp, {}}, width_, height_, 1, 16, 16, 1);
+        }
 
         GpuTextureHandle haloCur = tex_exp_;
         if (halo_stride_ > 1u) {
             GpuTextureHandle baseDst = halo_ds_levels_.empty() ? tex_halo_a_ : tex_halo_base_;
             BufferBinding bHExp[1] = {{slot.ubo_halo_expose, 0}};
             TextureBinding tHExp[3] = {{scene_tex}, {lut_exposure_}, {baseDst}};
-            enc.dispatchCompute(pso_expose_, {bHExp, tHExp, {}}, halo_base_w_, halo_base_h_, 1, 16, 16, 1);
+            if (leakPass.active()) {
+                leakPass.dispatch(enc, hup, scene_tex, lut_exposure_, baseDst);
+            } else {
+                enc.dispatchCompute(pso_expose_, {bHExp, tHExp, {}}, halo_base_w_, halo_base_h_, 1, 16, 16, 1);
+            }
             haloCur = baseDst;
         }
         for (size_t i = 0; i < halo_ds_levels_.size(); ++i) {

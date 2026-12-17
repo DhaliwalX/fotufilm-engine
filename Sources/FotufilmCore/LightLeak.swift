@@ -404,6 +404,20 @@ public struct LightLeak: Codable, Sendable, Equatable {
         public static let floatCount = 6 * 4 + 2 * 16 + LightLeak.maximumStripes
     }
 
+    /// The leak for a Vogel render, as the 104 32-bit values of `ff_light_leak_t` in Vogel's C API
+    /// (`film-engine/include/film/capi/film_capi.h`): `metalParameters(stock:options:frameWidth:frameHeight:)`
+    /// laid out by `MetalParameters.bytes`, with `mode` as integer bit patterns. Copy it into an
+    /// `ff_light_leak_t` (416 bytes) and point the graph or stream descriptor's `light_leak` at it.
+    /// `frameWidth` × `frameHeight` is the frame the engine renders, in pixels; the engine places
+    /// every pixel by its share of that frame, so tiles, regions and smaller previews of it all see
+    /// the same field. The weights go in unchanged: Vogel's exposure unit is the model's (each
+    /// layer's exposure from metered mid-grey is 1). Nil when the leak lays down nothing.
+    public func vogelBlock(stock: FilmStock, options: FotufilmEngine.Options,
+                           frameWidth: Int, frameHeight: Int) -> [Float]? {
+        metalParameters(stock: stock, options: options, frameWidth: frameWidth,
+                        frameHeight: frameHeight)?.bytes
+    }
+
     /// `MetalParameters` under a renderer-neutral name.
     public typealias Parameters = MetalParameters
 
