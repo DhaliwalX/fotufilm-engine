@@ -383,6 +383,22 @@ if(APPLE AND TARGET FilmGraph AND SLANGC_EXECUTABLE)
             "${SHADER_METAL_OUT}"
     )
 
+    # Run-time film stocks: field and render parity with the offline importer over the open stock
+    # catalogue, user-made films, malformed documents and live-session replacement.
+    if(FULL_CATALOG_PACK_PATH)
+        add_executable(test_runtime_stocks tests/test_runtime_stocks.cpp)
+        target_link_libraries(test_runtime_stocks PRIVATE FilmCAPI)
+        target_compile_options(test_runtime_stocks PRIVATE -Wall -Wextra -Wpedantic)
+        add_dependencies(test_runtime_stocks film_full_catalog_pack)
+        add_test(NAME runtime_stocks
+            COMMAND test_runtime_stocks
+                "${FULL_CATALOG_PACK_PATH}"
+                "${SHADER_METAL_OUT}"
+                "${FILM_OPEN_STOCKS_DIR}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/custom_stocks"
+        )
+    endif()
+
     add_test(NAME slang_wgsl_core_baseline
         COMMAND "${FILM_PYTHON3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_slang_shaders.py"
             --slangc "${SLANGC_EXECUTABLE}"

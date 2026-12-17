@@ -53,6 +53,7 @@ cmake -S film-engine -B film-engine/build \
 4. `phase3_sessions_and_capi` — `FilmLens`, `FilmFinishing`, `StillSession` full-vs-ROI proxy invariance, `RollSession` 5-frame calibration consistency, `StreamSession` 120-frame zero-alloc soak test, and strict pure-C99 (`-std=c99 -Werror`) `FilmCAPI` lifecycle.
 5. `phase4_emulsion_grain` — Multi-pitch `48 µm` circular RMS calibration (`< 3%`) across Color Negative, B&W Silver, and Reversal, density-granularity laws $\sigma(D)$, B&W 3-lobe clump autocorrelation & shadow/highlight polarity flip, `1024²` anti-repetition & raw RGB independence, 4× cross-resolution correlation, push/pull tank shift, `0.000000` MonoSilver tiled seams, and `FilmCAPI` `grain_softness` / `grain_colour_scale` controls.
 6. `slang_wgsl_core_baseline` — Verifies all `46` Slang shaders compile cleanly to both Apple Metal `.metallib` and WebGPU Core Baseline `.wgsl` (`requiredFeatures: []`).
+7. `runtime_stocks` (when the open stock profiles are present) — every stock JSON registered at run time matches the pack-built stock field for field, renders identically on screen, digital, print-film and paper media, films made in an app's editor (`tests/fixtures/custom_stocks`) render sensibly, and bad documents and replaced or removed stocks fail cleanly.
 
 ## Standalone GPU CLI (`film-cli`)
 
@@ -68,11 +69,26 @@ cmake -S film-engine -B film-engine/build \
   --stock vision500t --medium print --print vision2383 \
   --filter 85b --surface lustre --border 0.04 --output out.ppm
 
+# Render a film stock that is not in the pack, from its stock JSON document
+./film-engine/build/film-cli --pack film-engine/build/test_open_pack.ffpack \
+  --shaders film-engine/build/shaders/metal \
+  --stock-json my-film.json --medium print --print vision2383 --output out.ppm
+
 # Run 4K StillSession + zero-alloc StreamSession GPU benchmark
 ./film-engine/build/film-cli --pack film-engine/build/test_open_pack.ffpack \
   --shaders film-engine/build/shaders/metal \
   --mode bench --width 3840 --height 2160 --stock vision500t --medium print --print vision2383
 ```
+
+### Run-time film stocks
+
+`--stock-json <file>` registers a film stock from a stock JSON document (the format of
+`Sources/FotufilmCore/Stocks/*.json`, and what a film made in an app encodes to) before rendering,
+and selects it unless `--stock` names another. Repeat it to register several; follow one with
+`--stock-json-id <id>` to register it under a different id. Fields the engine does not model are
+listed as warnings. Applications do the same through `ff_pack_add_stock_json`,
+`ff_pack_replace_stock_json` and `ff_pack_remove_stock` (see `film_capi.h`); registering a stock
+takes about a millisecond.
 
 ### Measured Apple M4 Pro 4K (`3840×2160`, All Spatial Stages + Physical Emulsion Grain Active)
 
