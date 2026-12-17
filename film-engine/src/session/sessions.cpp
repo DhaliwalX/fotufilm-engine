@@ -1815,6 +1815,8 @@ void StreamSession::releaseResources() {
         if (s.ubo_halo_expose.valid()) dev.destroyBuffer(s.ubo_halo_expose);
         if (s.ubo_mtf_h.valid())       dev.destroyBuffer(s.ubo_mtf_h);
         if (s.ubo_mtf_v.valid())       dev.destroyBuffer(s.ubo_mtf_v);
+        if (s.ubo_mtf_h2.valid())      dev.destroyBuffer(s.ubo_mtf_h2);
+        if (s.ubo_mtf_mix.valid())     dev.destroyBuffer(s.ubo_mtf_mix);
         if (s.ubo_halo_h.valid())      dev.destroyBuffer(s.ubo_halo_h);
         if (s.ubo_halo_v.valid())      dev.destroyBuffer(s.ubo_halo_v);
         if (s.ubo_pre_dir.valid())     dev.destroyBuffer(s.ubo_pre_dir);
@@ -1886,6 +1888,7 @@ bool StreamSession::prepare(uint32_t width,
     pso_blur_       = dev.createComputePipeline("separable_blur",            "separableBlur",           false);
     pso_blur_h16_   = dev.createComputePipeline("separable_blur_h16",        "separableBlurH16",        false);
     pso_blur_v16_   = dev.createComputePipeline("separable_blur_v16",        "separableBlurV16",        false);
+    pso_blur_v16_mix_ = dev.createComputePipeline("separable_blur_v16_mix",  "separableBlurV16Mix",     false);
     pso_pre_dir_           = dev.createComputePipeline("develop_pre_dir",                    "developPreDir",                   false);
     pso_dev_emulsion_u16_  = dev.createComputePipeline("develop_finalize_emulsion_u16",       "developFinalizeEmulsionU16",      false);
     pso_dev_emulsion_mono_ = dev.createComputePipeline("develop_finalize_emulsion_mono_r32f", "developFinalizeEmulsionMonoR32F", false);
@@ -1895,7 +1898,7 @@ bool StreamSession::prepare(uint32_t width,
     pso_meter_grid_mono_ = dev.createComputePipeline("print_meter_grid_mono", "printMeterGridMono", false);
 
     if (!pso_expose_.valid() || !pso_downsample_.valid() || !pso_blur_.valid() ||
-        !pso_blur_h16_.valid() || !pso_blur_v16_.valid() || !pso_pre_dir_.valid() ||
+        !pso_blur_h16_.valid() || !pso_blur_v16_.valid() || !pso_blur_v16_mix_.valid() || !pso_pre_dir_.valid() ||
         !pso_dev_emulsion_u16_.valid() || !pso_dev_emulsion_mono_.valid() ||
         !pso_stats_u16_.valid() || !pso_stats_mono_.valid() ||
         !pso_meter_grid_.valid() || !pso_meter_grid_mono_.valid()) {
@@ -2429,6 +2432,8 @@ bool StreamSession::prepare(uint32_t width,
         s.ubo_halo_expose = dev.createBuffer({sizeof(UpstreamExposeParamsGPU), BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboHaloExp"});
         s.ubo_mtf_h       = dev.createBuffer({sizeof(BlurParamsGPU),           BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboMtfH"});
         s.ubo_mtf_v       = dev.createBuffer({sizeof(BlurParamsGPU),           BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboMtfV"});
+        s.ubo_mtf_h2      = dev.createBuffer({sizeof(BlurParamsGPU),           BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboMtfH2"});
+        s.ubo_mtf_mix     = dev.createBuffer({sizeof(BlurMixParamsGPU),        BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboMtfMix"});
         s.ubo_halo_h      = dev.createBuffer({sizeof(BlurParamsGPU),           BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboHaloH"});
         s.ubo_halo_v      = dev.createBuffer({sizeof(BlurParamsGPU),           BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboHaloV"});
         s.ubo_pre_dir     = dev.createBuffer({sizeof(DevelopPreDirParamsGPU),  BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboPreDir"});
@@ -2442,7 +2447,8 @@ bool StreamSession::prepare(uint32_t width,
         s.buf_meter_grid  = dev.createBuffer({kMeterGridBytes, BufferUsage::Storage | BufferUsage::CopySrc, "StreamMeterGrid64"});
 
         if (!s.tex_dev.valid() || !s.ubo_expose.valid() || !s.ubo_halo_expose.valid() ||
-            !s.ubo_mtf_h.valid() || !s.ubo_mtf_v.valid() || !s.ubo_halo_h.valid() || !s.ubo_halo_v.valid() ||
+            !s.ubo_mtf_h.valid() || !s.ubo_mtf_v.valid() || !s.ubo_mtf_h2.valid() || !s.ubo_mtf_mix.valid() ||
+            !s.ubo_halo_h.valid() || !s.ubo_halo_v.valid() ||
             !s.ubo_pre_dir.valid() || !s.ubo_dir_h.valid() || !s.ubo_dir_v.valid() ||
             !s.ubo_finalize.valid() || !s.ubo_deliver.valid() || !s.ubo_stats.valid() || !s.buf_stats_hist.valid() ||
             !s.ubo_meter_grid.valid() || !s.buf_meter_grid.valid()) {
@@ -2686,12 +2692,26 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     float pxPerMMY = static_cast<float>(height_) / std::max(gateH, 1.0f);
     float pxPerMM  = 0.5f * (pxPerMMX + pxPerMMY);
 
-    float mtfSigR = cfg.simulate.enable_mtf ? (stock_.mtf_sigma_mm[0] * pxPerMM) : 0.0f;
-    float mtfSigG = cfg.simulate.enable_mtf ? (stock_.mtf_sigma_mm[1] * pxPerMM) : 0.0f;
-    float mtfSigB = cfg.simulate.enable_mtf ? (stock_.mtf_sigma_mm[2] * pxPerMM) : 0.0f;
-    int mtfRad = cfg.simulate.enable_mtf ? clampCeilToInt(3.0f * std::max({mtfSigR, mtfSigG, mtfSigB}), 0, 48) : 0;
-    uploadExistingPod(dev, slot.ubo_mtf_h, BlurParamsGPU{width_, height_, 1, 0, {mtfSigR, mtfSigG, mtfSigB, 0.0f}, mtfRad, 0, 0, 0});
-    uploadExistingPod(dev, slot.ubo_mtf_v, BlurParamsGPU{width_, height_, 0, 1, {mtfSigR, mtfSigG, mtfSigB, 0.0f}, mtfRad, 0, 0, 0});
+    // Emulsion MTF: share * G(primary) + (1 - share) * G(secondary) per layer (see resolveEmulsionMtf).
+    const ResolvedEmulsionMtf mtf = resolveEmulsionMtf(stock_, cfg.simulate.enable_mtf, pxPerMM);
+    const int mtfRad = mtf.primary_radius;
+    uploadExistingPod(dev, slot.ubo_mtf_h, BlurParamsGPU{width_, height_, 1, 0, {mtf.primary_px[0], mtf.primary_px[1], mtf.primary_px[2], 0.0f}, mtfRad, 0, 0, 0});
+    uploadExistingPod(dev, slot.ubo_mtf_v, BlurParamsGPU{width_, height_, 0, 1, {mtf.primary_px[0], mtf.primary_px[1], mtf.primary_px[2], 0.0f}, mtfRad, 0, 0, 0});
+    if (mtf.two_scale) {
+        BlurMixParamsGPU mixP{};
+        mixP.width = width_; mixP.height = height_;
+        if (mtf.secondary_radius > 0) {
+            // Both scales blur: the blend pass blurs the secondary and adds the finished primary.
+            uploadExistingPod(dev, slot.ubo_mtf_h2, BlurParamsGPU{width_, height_, 1, 0, {mtf.secondary_px[0], mtf.secondary_px[1], mtf.secondary_px[2], 0.0f}, mtf.secondary_radius, 0, 0, 0});
+            mixP.radius = mtf.secondary_radius;
+            for (int c = 0; c < 3; ++c) { mixP.sigma_px[c] = mtf.secondary_px[c]; mixP.mix[c] = 1.0f - mtf.share[c]; }
+        } else {
+            // Second scale under a pixel: the blend pass finishes the primary and adds the exposure.
+            mixP.radius = mtfRad;
+            for (int c = 0; c < 3; ++c) { mixP.sigma_px[c] = mtf.primary_px[c]; mixP.mix[c] = mtf.share[c]; }
+        }
+        uploadExistingPod(dev, slot.ubo_mtf_mix, mixP);
+    }
 
     float haloPxPerMM = static_cast<float>(halo_w_) / std::max(gateW, 1.0f);
     const auto haloEff  = resolveEffectiveHalation(stock_, cfg.simulate);
@@ -3260,10 +3280,30 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             TextureBinding tMH[2] = {{tex_exp_}, {tex_tmp_a_}};
             enc.dispatchCompute(pso_blur_h16_, {bMH, tMH, {}}, width_, height_, 1, 128, 1, 1);
 
-            BufferBinding bMV[1] = {{slot.ubo_mtf_v, 0}};
-            TextureBinding tMV[2] = {{tex_tmp_a_}, {tex_tmp_b_}};
-            enc.dispatchCompute(pso_blur_v16_, {bMV, tMV, {}}, width_, height_, 1, 4, 64, 1);
-            mtfSrc = tex_tmp_b_;
+            if (!mtf.two_scale) {
+                BufferBinding bMV[1] = {{slot.ubo_mtf_v, 0}};
+                TextureBinding tMV[2] = {{tex_tmp_a_}, {tex_tmp_b_}};
+                enc.dispatchCompute(pso_blur_v16_, {bMV, tMV, {}}, width_, height_, 1, 4, 64, 1);
+                mtfSrc = tex_tmp_b_;
+            } else if (mtf.secondary_radius <= 0) {
+                BufferBinding bMX[1] = {{slot.ubo_mtf_mix, 0}};
+                TextureBinding tMX[3] = {{tex_tmp_a_}, {tex_exp_}, {tex_tmp_b_}};
+                enc.dispatchCompute(pso_blur_v16_mix_, {bMX, tMX, {}}, width_, height_, 1, 4, 64, 1);
+                mtfSrc = tex_tmp_b_;
+            } else {
+                BufferBinding bMV[1] = {{slot.ubo_mtf_v, 0}};
+                TextureBinding tMV[2] = {{tex_tmp_a_}, {tex_tmp_b_}};
+                enc.dispatchCompute(pso_blur_v16_, {bMV, tMV, {}}, width_, height_, 1, 4, 64, 1);
+                // The blend lands in tex_exp_, the one texture now free. Where halation has no blur of its
+                // own at this size (haloFinal is tex_exp_), its source becomes the MTF-blurred exposure.
+                BufferBinding bH2[1] = {{slot.ubo_mtf_h2, 0}};
+                TextureBinding tH2[2] = {{tex_exp_}, {tex_tmp_a_}};
+                enc.dispatchCompute(pso_blur_h16_, {bH2, tH2, {}}, width_, height_, 1, 128, 1, 1);
+                BufferBinding bMX[1] = {{slot.ubo_mtf_mix, 0}};
+                TextureBinding tMX[3] = {{tex_tmp_a_}, {tex_tmp_b_}, {tex_exp_}};
+                enc.dispatchCompute(pso_blur_v16_mix_, {bMX, tMX, {}}, width_, height_, 1, 4, 64, 1);
+                mtfSrc = tex_exp_;
+            }
         }
 
         // 3. Develop into canonical DevelopedFilm ring slot (RGBA16Uint or R32Float)

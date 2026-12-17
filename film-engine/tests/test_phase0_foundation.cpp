@@ -2,6 +2,7 @@
 #include "film/assets/spectral.hpp"
 #include "film/assets/status_unmix.hpp"
 #include "film/core/types.hpp"
+#include "film/graph/gpu_params.hpp"
 #include "film/oracle/film_test_oracle.hpp"
 #include "golden_shipping_fotufilm.hpp"
 
@@ -949,6 +950,66 @@ void testMultiMediumAndShippingGoldens(const AssetPackView& pack, bool isSynthet
                 maxPrint.paper_net_d[0], softBlueSens, contrastSoft, contrastSplit, contrastHard, contrastCond);
 }
 
+// The stock profile states each layer's emulsion MTF as share * G(primary) + (1 - share) * G(secondary).
+void testTwoScaleEmulsionMtf(const AssetPackView& pack, bool isSyntheticPack) {
+    std::cout << "--- Test 6: Two-Scale Emulsion MTF Resolution ---\n";
+    using film::graph::resolveEmulsionMtf;
+    film::assets::ResolvedFilmStock s{};
+    s.mtf_sigma_mm = {0.0086f, 0.0059f, 0.0083f};
+
+    // One scale: exactly the single primary blur.
+    auto one = resolveEmulsionMtf(s, true, 125.0f);
+    EXPECT_TRUE(!one.two_scale && one.secondary_radius == 0, "share 1 resolves to one blur scale");
+    EXPECT_TRUE(one.primary_radius == 4, "primary radius is ceil(3 sigma px)");
+    EXPECT_TRUE(resolveEmulsionMtf(s, false, 125.0f).primary_radius == 0, "disabled MTF resolves to no blur");
+
+    // Two scales, the second large enough to blur.
+    s.mtf_primary_share = {0.54f, 0.57f, 0.37f};
+    s.mtf_secondary_sigma_mm = {0.0029f, 0.0017f, 0.0021f};
+    auto two = resolveEmulsionMtf(s, true, 250.0f);
+    EXPECT_TRUE(two.two_scale && two.secondary_radius == 3, "second scale above a pixel gets its own blur");
+    EXPECT_NEAR(two.share[2], 0.37f, 1e-6f, "primary share carried per layer");
+    EXPECT_NEAR(two.secondary_px[0], 0.0029f * 250.0f, 1e-5f, "secondary sigma in pixels");
+
+    // Second scale under the kernels' 0.05 px identity threshold: blended with the unblurred exposure.
+    auto fine = resolveEmulsionMtf(s, true, 12.0f);
+    EXPECT_TRUE(fine.two_scale && fine.secondary_radius == 0 && fine.primary_radius > 0,
+                "sub-pixel second scale is the identity");
+
+    // A layer at share 1 ignores its secondary value.
+    s.mtf_primary_share = {1.0f, 0.5f, 1.0f};
+    s.mtf_secondary_sigma_mm = {0.5f, 0.002f, 0.5f};
+    auto mixed = resolveEmulsionMtf(s, true, 250.0f);
+    EXPECT_TRUE(mixed.two_scale && mixed.secondary_radius == 2, "only layers with a second scale size its blur");
+    EXPECT_NEAR(mixed.secondary_px[0], 0.0f, 1e-9f, "share-1 layer has no secondary blur");
+
+    // Only the second scale blurs: it becomes the primary, with the complementary share.
+    s.mtf_sigma_mm = {0.0f, 0.0f, 0.0f};
+    s.mtf_primary_share = {0.25f, 0.25f, 0.25f};
+    s.mtf_secondary_sigma_mm = {0.004f, 0.004f, 0.004f};
+    auto swapped = resolveEmulsionMtf(s, true, 250.0f);
+    EXPECT_TRUE(swapped.two_scale && swapped.primary_radius == 3 && swapped.secondary_radius == 0,
+                "a lone secondary scale is blurred as the primary");
+    EXPECT_NEAR(swapped.share[1], 0.75f, 1e-6f, "its weight is the complement of the primary share");
+
+    if (!isSyntheticPack) {
+        // The open catalogue carries both kinds of stock.
+        if (auto single = pack.resolveFilmStock("gold200")) {
+            EXPECT_TRUE(single->mtf_primary_share[0] == 1.0f && single->mtf_primary_share[1] == 1.0f &&
+                        single->mtf_primary_share[2] == 1.0f, "single-Gaussian stock keeps share 1");
+        }
+        if (auto dual = pack.resolveFilmStock("portra400")) {
+            bool ok = true;
+            for (int c = 0; c < 3; ++c) {
+                ok = ok && dual->mtf_primary_share[c] > 0.0f && dual->mtf_primary_share[c] < 1.0f &&
+                     dual->mtf_secondary_sigma_mm[c] > 0.0f &&
+                     dual->mtf_secondary_sigma_mm[c] < dual->mtf_sigma_mm[c];
+            }
+            EXPECT_TRUE(ok, "two-scale stock carries its share and secondary sigma into the pack");
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -968,6 +1029,7 @@ int main(int argc, char** argv) {
         testBaseAwareUnmixingAndHuntTable(*pack);
         testOracleDIRBleachBypassAndColorimetry(*pack);
         testMultiMediumAndShippingGoldens(*pack, isSyntheticPack);
+        testTwoScaleEmulsionMtf(*pack, isSyntheticPack);
     }
 
     if (g_failures > 0) {

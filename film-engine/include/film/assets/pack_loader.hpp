@@ -52,6 +52,9 @@ struct ResolvedFilmStock {
     std::array<float, 3>         dir_release_gamma{1.0f, 1.0f, 1.0f}; // QDI-Hill exponent gamma (1.0 = linear, 2.0 = midtone-peaked)
     float                        adjacency_radius_mm = 0.0f;
     std::array<float, 3>         mtf_sigma_mm{};
+    // Two-scale emulsion MTF: share * G(mtf_sigma_mm) + (1 - share) * G(mtf_secondary_sigma_mm).
+    std::array<float, 3>         mtf_secondary_sigma_mm{};
+    std::array<float, 3>         mtf_primary_share{1.0f, 1.0f, 1.0f};
     std::vector<float>           halo_components_mm;
     std::vector<float>           halo_weights;
     std::array<float, 3>         halo_strength_rgb{0.0f, 0.0f, 0.0f}; // Per-channel returned-to-direct ratio

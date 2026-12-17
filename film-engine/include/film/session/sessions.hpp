@@ -347,6 +347,8 @@ private:
         compute::GpuBufferHandle  ubo_halo_expose{};
         compute::GpuBufferHandle  ubo_mtf_h{};
         compute::GpuBufferHandle  ubo_mtf_v{};
+        compute::GpuBufferHandle  ubo_mtf_h2{};   // second emulsion MTF scale, horizontal
+        compute::GpuBufferHandle  ubo_mtf_mix{};  // vertical blur + blend that finishes a two-scale MTF
         compute::GpuBufferHandle  ubo_halo_h{};
         compute::GpuBufferHandle  ubo_halo_v{};
         compute::GpuBufferHandle  ubo_pre_dir{};
@@ -466,6 +468,7 @@ private:
     compute::GpuComputePipelineHandle pso_blur_{};
     compute::GpuComputePipelineHandle pso_blur_h16_{};
     compute::GpuComputePipelineHandle pso_blur_v16_{};
+    compute::GpuComputePipelineHandle pso_blur_v16_mix_{};
     compute::GpuComputePipelineHandle pso_pre_dir_{};
     compute::GpuComputePipelineHandle pso_dev_emulsion_u16_{};
     compute::GpuComputePipelineHandle pso_dev_emulsion_mono_{};

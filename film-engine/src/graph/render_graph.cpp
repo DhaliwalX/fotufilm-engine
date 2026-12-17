@@ -488,6 +488,7 @@ bool FilmEngineRuntime::prewarmPipelines(bool fail_on_archive_miss) {
     pso_blur_            = device_.createComputePipeline("separable_blur",            "separableBlur",           fail_on_archive_miss);
     pso_blur_h16_        = device_.createComputePipeline("separable_blur_h16",        "separableBlurH16",        fail_on_archive_miss);
     pso_blur_v16_        = device_.createComputePipeline("separable_blur_v16",        "separableBlurV16",        fail_on_archive_miss);
+    pso_blur_v16_mix_    = device_.createComputePipeline("separable_blur_v16_mix",    "separableBlurV16Mix",     fail_on_archive_miss);
     pso_dev_pre_dir_       = device_.createComputePipeline("develop_pre_dir",                    "developPreDir",                   fail_on_archive_miss);
     pso_dev_emulsion_u16_  = device_.createComputePipeline("develop_finalize_emulsion_u16",       "developFinalizeEmulsionU16",      fail_on_archive_miss);
     pso_dev_emulsion_mono_ = device_.createComputePipeline("develop_finalize_emulsion_mono_r32f", "developFinalizeEmulsionMonoR32F", fail_on_archive_miss);
@@ -499,7 +500,7 @@ bool FilmEngineRuntime::prewarmPipelines(bool fail_on_archive_miss) {
 
     bool ok = grain_engine_.prewarmPipelines(fail_on_archive_miss) &&
               pso_upstream_expose_.valid() && pso_downsample_.valid() && pso_blur_.valid() &&
-              pso_blur_h16_.valid() && pso_blur_v16_.valid() &&
+              pso_blur_h16_.valid() && pso_blur_v16_.valid() && pso_blur_v16_mix_.valid() &&
               pso_dev_pre_dir_.valid() &&
               pso_dev_emulsion_u16_.valid() && pso_dev_emulsion_mono_.valid() &&
               pso_dv_linear_.valid() && pso_dv_mono_linear_.valid() &&
@@ -631,6 +632,59 @@ TransientTexturePool::Lease FilmEngineRuntime::buildGlobalHalationPyramid(const 
     return haloOut;
 }
 
+// Emulsion MTF on a tile's exposure, share * G(primary) + (1 - share) * G(secondary) per layer.
+// Returns the texture holding the result: `exp` untouched when there is no blur, `out` for one scale or
+// a sub-pixel second scale, and `exp` itself (overwritten) when both scales are blurred. `tmp` is scratch.
+static GpuTextureHandle encodeEmulsionMtf(IGpuCommandEncoder& enc, const ResolvedEmulsionMtf& mtf,
+                                          GpuComputePipelineHandle pso_h, GpuComputePipelineHandle pso_v,
+                                          GpuComputePipelineHandle pso_v_mix,
+                                          uint32_t w, uint32_t h,
+                                          GpuTextureHandle exp, GpuTextureHandle tmp, GpuTextureHandle out) {
+    if (mtf.primary_radius <= 0) return exp;
+    const int32_t r1 = mtf.primary_radius;
+    BlurParamsGPU h1{w, h, 1, 0, {mtf.primary_px[0], mtf.primary_px[1], mtf.primary_px[2], 0.0f}, r1, 0, 0, 0};
+    BufferBinding bH1[1] = {BufferBinding::inlineBytes(&h1, sizeof(h1))};
+    TextureBinding tH1[2] = {{exp}, {tmp}};
+    enc.dispatchCompute(pso_h, {bH1, tH1, {}}, w, h, 1, 128, 1, 1);
+
+    if (!mtf.two_scale) {
+        BlurParamsGPU v1{w, h, 0, 1, {mtf.primary_px[0], mtf.primary_px[1], mtf.primary_px[2], 0.0f}, r1, 0, 0, 0};
+        BufferBinding bV1[1] = {BufferBinding::inlineBytes(&v1, sizeof(v1))};
+        TextureBinding tV1[2] = {{tmp}, {out}};
+        enc.dispatchCompute(pso_v, {bV1, tV1, {}}, w, h, 1, 4, 64, 1);
+        return out;
+    }
+    if (mtf.secondary_radius <= 0) {
+        // Second scale under a pixel: out = share * blur(primary) + (1 - share) * exposure.
+        BlurMixParamsGPU v1{};
+        v1.width = w; v1.height = h; v1.radius = r1;
+        for (int c = 0; c < 3; ++c) { v1.sigma_px[c] = mtf.primary_px[c]; v1.mix[c] = mtf.share[c]; }
+        BufferBinding bV1[1] = {BufferBinding::inlineBytes(&v1, sizeof(v1))};
+        TextureBinding tV1[3] = {{tmp}, {exp}, {out}};
+        enc.dispatchCompute(pso_v_mix, {bV1, tV1, {}}, w, h, 1, 4, 64, 1);
+        return out;
+    }
+    // Both scales blur: finish the primary in `out`, blur the secondary through `tmp`, blend into `exp`.
+    BlurParamsGPU v1{w, h, 0, 1, {mtf.primary_px[0], mtf.primary_px[1], mtf.primary_px[2], 0.0f}, r1, 0, 0, 0};
+    BufferBinding bV1[1] = {BufferBinding::inlineBytes(&v1, sizeof(v1))};
+    TextureBinding tV1[2] = {{tmp}, {out}};
+    enc.dispatchCompute(pso_v, {bV1, tV1, {}}, w, h, 1, 4, 64, 1);
+
+    const int32_t r2 = mtf.secondary_radius;
+    BlurParamsGPU h2{w, h, 1, 0, {mtf.secondary_px[0], mtf.secondary_px[1], mtf.secondary_px[2], 0.0f}, r2, 0, 0, 0};
+    BufferBinding bH2[1] = {BufferBinding::inlineBytes(&h2, sizeof(h2))};
+    TextureBinding tH2[2] = {{exp}, {tmp}};
+    enc.dispatchCompute(pso_h, {bH2, tH2, {}}, w, h, 1, 128, 1, 1);
+
+    BlurMixParamsGPU v2{};
+    v2.width = w; v2.height = h; v2.radius = r2;
+    for (int c = 0; c < 3; ++c) { v2.sigma_px[c] = mtf.secondary_px[c]; v2.mix[c] = 1.0f - mtf.share[c]; }
+    BufferBinding bV2[1] = {BufferBinding::inlineBytes(&v2, sizeof(v2))};
+    TextureBinding tV2[3] = {{tmp}, {out}, {exp}};
+    enc.dispatchCompute(pso_v_mix, {bV2, tV2, {}}, w, h, 1, 4, 64, 1);
+    return exp;
+}
+
 bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
                                        const FilmSimulateParams& sim,
                                        GpuTextureHandle scene_tex,
@@ -699,14 +753,7 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
     up.scene_creative[3] = std::clamp(sim.scene_vibrance, -1.0f, 1.0f);
     auto uboUp = uploadUniform(device_, up, "TileExposeUBO");
 
-    float mtfSigR = sim.enable_mtf ? (stock.mtf_sigma_mm[0] * pxPerMM) : 0.0f;
-    float mtfSigG = sim.enable_mtf ? (stock.mtf_sigma_mm[1] * pxPerMM) : 0.0f;
-    float mtfSigB = sim.enable_mtf ? (stock.mtf_sigma_mm[2] * pxPerMM) : 0.0f;
-    int mtfRad = sim.enable_mtf ? clampCeilToInt(3.0f * std::max({mtfSigR, mtfSigG, mtfSigB}), 0, 48) : 0;
-    BlurParamsGPU bMtfH{tile.work_w, tile.work_h, 1, 0, {mtfSigR, mtfSigG, mtfSigB, 0.0f}, mtfRad, 0, 0, 0};
-    BlurParamsGPU bMtfV{tile.work_w, tile.work_h, 0, 1, {mtfSigR, mtfSigG, mtfSigB, 0.0f}, mtfRad, 0, 0, 0};
-    auto uboMtfH = uploadUniform(device_, bMtfH, "MtfH");
-    auto uboMtfV = uploadUniform(device_, bMtfV, "MtfV");
+    const ResolvedEmulsionMtf mtf = resolveEmulsionMtf(stock, sim.enable_mtf, pxPerMM);
 
     const auto haloEff  = resolveEffectiveHalation(stock, sim);
     const auto dirEff   = resolveEffectiveDir(stock, sim);
@@ -725,8 +772,6 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
     if (!pitchAtlas || !pitchAtlas->valid()) {
         device_.destroyBuffer(bufHd);
         device_.destroyBuffer(uboUp);
-        device_.destroyBuffer(uboMtfH);
-        device_.destroyBuffer(uboMtfV);
         return false;
     }
 
@@ -779,16 +824,9 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
             TextureBinding tUp[3] = {{scene_tex}, {exp_lut}, {expTex.handle()}};
             enc.dispatchCompute(pso_upstream_expose_, {bUp, tUp, {}}, tile.work_w, tile.work_h, 1, 16, 16, 1);
 
-            GpuTextureHandle mtfSrc = expTex.handle();
-            if (mtfRad > 0) {
-                BufferBinding bH[1] = {{uboMtfH, 0}};
-                TextureBinding tH[2] = {{expTex.handle()}, {mtfTmp.handle()}};
-                enc.dispatchCompute(pso_blur_h16_, {bH, tH, {}}, tile.work_w, tile.work_h, 1, 128, 1, 1);
-                BufferBinding bV[1] = {{uboMtfV, 0}};
-                TextureBinding tV[2] = {{mtfTmp.handle()}, {mtfOut.handle()}};
-                enc.dispatchCompute(pso_blur_v16_, {bV, tV, {}}, tile.work_w, tile.work_h, 1, 4, 64, 1);
-                mtfSrc = mtfOut.handle();
-            }
+            const GpuTextureHandle mtfSrc = encodeEmulsionMtf(
+                enc, mtf, pso_blur_h16_, pso_blur_v16_, pso_blur_v16_mix_, tile.work_w, tile.work_h,
+                expTex.handle(), mtfTmp.handle(), mtfOut.handle());
 
             BufferBinding bM[3]  = {{uboMono, 0}, {bufHd, 0}, {pitchAtlas->table_buf, 0}};
             TextureBinding tM[4] = {{mtfSrc}, {global_halo_tex}, {pitchAtlas->atlas_tex}, {out_developed_tex}};
@@ -802,8 +840,6 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
         if (!preDir.valid()) {
             device_.destroyBuffer(bufHd);
             device_.destroyBuffer(uboUp);
-            device_.destroyBuffer(uboMtfH);
-            device_.destroyBuffer(uboMtfV);
             return false;
         }
 
@@ -908,16 +944,9 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
             TextureBinding tUp[3] = {{scene_tex}, {exp_lut}, {expTex.handle()}};
             enc.dispatchCompute(pso_upstream_expose_, {bUp, tUp, {}}, tile.work_w, tile.work_h, 1, 16, 16, 1);
 
-            GpuTextureHandle mtfSrc = expTex.handle();
-            if (mtfRad > 0) {
-                BufferBinding bH[1] = {{uboMtfH, 0}};
-                TextureBinding tH[2] = {{expTex.handle()}, {mtfTmp.handle()}};
-                enc.dispatchCompute(pso_blur_h16_, {bH, tH, {}}, tile.work_w, tile.work_h, 1, 128, 1, 1);
-                BufferBinding bV[1] = {{uboMtfV, 0}};
-                TextureBinding tV[2] = {{mtfTmp.handle()}, {mtfOut.handle()}};
-                enc.dispatchCompute(pso_blur_v16_, {bV, tV, {}}, tile.work_w, tile.work_h, 1, 4, 64, 1);
-                mtfSrc = mtfOut.handle();
-            }
+            const GpuTextureHandle mtfSrc = encodeEmulsionMtf(
+                enc, mtf, pso_blur_h16_, pso_blur_v16_, pso_blur_v16_mix_, tile.work_w, tile.work_h,
+                expTex.handle(), mtfTmp.handle(), mtfOut.handle());
 
             BufferBinding bPD[2] = {{uboPreDir, 0}, {bufHd, 0}};
             TextureBinding tPD[3] = {{mtfSrc}, {global_halo_tex}, {preDir.handle()}};
@@ -948,8 +977,6 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
 
     device_.destroyBuffer(bufHd);
     device_.destroyBuffer(uboUp);
-    device_.destroyBuffer(uboMtfH);
-    device_.destroyBuffer(uboMtfV);
     out_gpu_ms = st.gpu_ms;
     return ok;
 }
@@ -1623,8 +1650,9 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
     const BlurParamsGPU haloBV{hW, hH, 0, 1, {hSigR, hSigG, hSigB, 0.0f}, hRad, 0, 0, 0};
 
     // 2. Plan tiles: single-tile zero-apron for interactive previews <= 2.6 MP; 1536^2 tiles for multi-MP exports!
-    const float maxMtf = std::max({stockOpt->mtf_sigma_mm[0], stockOpt->mtf_sigma_mm[1], stockOpt->mtf_sigma_mm[2]});
-    const uint32_t mtfR = req.simulate.enable_mtf ? static_cast<uint32_t>(clampCeilToInt(3.0f * maxMtf * maxPxPerMM, 0, 48)) : 0u;
+    // The apron has to cover whichever emulsion MTF scale reaches furthest (the two scales blur in parallel).
+    const ResolvedEmulsionMtf apronMtf = resolveEmulsionMtf(*stockOpt, req.simulate.enable_mtf, maxPxPerMM);
+    const uint32_t mtfR = static_cast<uint32_t>(std::max(apronMtf.primary_radius, apronMtf.secondary_radius));
     const uint32_t dirR = req.simulate.enable_dir ? static_cast<uint32_t>(clampCeilToInt(3.0f * dirEff.radius_mm * maxPxPerMM, 0, 48)) : 0u;
     const uint32_t simApron = std::max<uint32_t>(32u, mtfR + dirR);
     const uint32_t maxTileEdge = (roiPixels <= 2600000ull) ? std::max(effRoi.w, effRoi.h) : 1536u;
@@ -1662,10 +1690,7 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
     const BufferBinding hdBind = BufferBinding::inlineBytes(hdTable.data(),
                                                             static_cast<uint32_t>(hdTable.size() * sizeof(Float4)));
 
-    const float mtfSigR = req.simulate.enable_mtf ? (stockOpt->mtf_sigma_mm[0] * pxPerMM) : 0.0f;
-    const float mtfSigG = req.simulate.enable_mtf ? (stockOpt->mtf_sigma_mm[1] * pxPerMM) : 0.0f;
-    const float mtfSigB = req.simulate.enable_mtf ? (stockOpt->mtf_sigma_mm[2] * pxPerMM) : 0.0f;
-    const int   mtfRad  = req.simulate.enable_mtf ? clampCeilToInt(3.0f * std::max({mtfSigR, mtfSigG, mtfSigB}), 0, 48) : 0;
+    const ResolvedEmulsionMtf mtf = resolveEmulsionMtf(*stockOpt, req.simulate.enable_mtf, pxPerMM);
     const float dirSig  = (req.simulate.enable_dir && dirEff.radius_mm > 0.0f) ? (dirEff.radius_mm * pxPerMM) : 0.0f;
     const int   dirRad  = (dirSig > 0.05f) ? clampCeilToInt(3.0f * dirSig, 1, 48) : 0;
 
@@ -1721,18 +1746,9 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
             TextureBinding tUp[3] = {{req.scene_tex}, {expLut}, {expTex.handle()}};
             enc.dispatchCompute(pso_upstream_expose_, {bUp, tUp, {}}, tile.work_w, tile.work_h, 1, 16, 16, 1);
 
-            GpuTextureHandle mtfSrc = expTex.handle();
-            if (mtfRad > 0) {
-                BlurParamsGPU bMtfH{tile.work_w, tile.work_h, 1, 0, {mtfSigR, mtfSigG, mtfSigB, 0.0f}, mtfRad, 0, 0, 0};
-                BlurParamsGPU bMtfV{tile.work_w, tile.work_h, 0, 1, {mtfSigR, mtfSigG, mtfSigB, 0.0f}, mtfRad, 0, 0, 0};
-                BufferBinding bH[1] = {BufferBinding::inlineBytes(&bMtfH, sizeof(bMtfH))};
-                TextureBinding tH[2] = {{expTex.handle()}, {mtfTmp.handle()}};
-                enc.dispatchCompute(pso_blur_h16_, {bH, tH, {}}, tile.work_w, tile.work_h, 1, 128, 1, 1);
-                BufferBinding bV[1] = {BufferBinding::inlineBytes(&bMtfV, sizeof(bMtfV))};
-                TextureBinding tV[2] = {{mtfTmp.handle()}, {mtfOut.handle()}};
-                enc.dispatchCompute(pso_blur_v16_, {bV, tV, {}}, tile.work_w, tile.work_h, 1, 4, 64, 1);
-                mtfSrc = mtfOut.handle();
-            }
+            const GpuTextureHandle mtfSrc = encodeEmulsionMtf(
+                enc, mtf, pso_blur_h16_, pso_blur_v16_, pso_blur_v16_mix_, tile.work_w, tile.work_h,
+                expTex.handle(), mtfTmp.handle(), mtfOut.handle());
 
             if (isMono) {
                 DevelopFinalizeEmulsionMonoParamsGPU mp{};
@@ -2003,8 +2019,8 @@ bool FilmEngineRuntime::renderTiled(const RenderRequest& base_req,
     float gateH = (base_req.simulate.gate_height_mm > 0.0f) ? base_req.simulate.gate_height_mm : stockOpt->default_gauge_mm_h;
     float pxPerMM = std::max(static_cast<float>(sd.width)  / std::max(gateW, 1.0f),
                              static_cast<float>(sd.height) / std::max(gateH, 1.0f));
-    float maxMtf = std::max({stockOpt->mtf_sigma_mm[0], stockOpt->mtf_sigma_mm[1], stockOpt->mtf_sigma_mm[2]});
-    uint32_t mtfR = base_req.simulate.enable_mtf ? static_cast<uint32_t>(clampCeilToInt(3.0f * maxMtf * pxPerMM, 0, 48)) : 0u;
+    const ResolvedEmulsionMtf apronMtf = resolveEmulsionMtf(*stockOpt, base_req.simulate.enable_mtf, pxPerMM);
+    uint32_t mtfR = static_cast<uint32_t>(std::max(apronMtf.primary_radius, apronMtf.secondary_radius));
     const auto dirEffTile = resolveEffectiveDir(*stockOpt, base_req.simulate);
     uint32_t dirR = base_req.simulate.enable_dir ? static_cast<uint32_t>(clampCeilToInt(3.0f * dirEffTile.radius_mm * pxPerMM, 0, 48)) : 0u;
     uint32_t simApron = std::max<uint32_t>(32u, mtfR + dirR);

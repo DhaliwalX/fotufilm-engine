@@ -192,6 +192,8 @@ bool validatePackTables(const AssetPack* root, const char** section = nullptr) n
             if (!os) return false;
             if (!validateBoundedFloatVector(os->emulsion_depths_um(), 0.0f, 500.0f) ||
                 !validateBoundedFloatVector(os->mtf_sigma_mm(), 0.0f, 5.0f) ||
+                !validateBoundedFloatVector(os->mtf_secondary_sigma_mm(), 0.0f, 5.0f) ||
+                !validateBoundedFloatVector(os->mtf_primary_share(), 0.0f, 1.0f) ||
                 !validateBoundedFloatVector(os->halo_components_mm(), 0.0f, 50.0f) ||
                 !validateBoundedFloatVector(os->halo_weights(), 0.0f, 10.0f) ||
                 !validateBoundedFloatVector(os->halo_strength_rgb(), 0.0f, 10.0f)) {
@@ -836,6 +838,14 @@ std::optional<ResolvedFilmStock> resolveFilmStockIn(const AssetPack* root,
         if (os->mtf_sigma_mm()) {
             for (size_t c = 0; c < std::min<size_t>(os->mtf_sigma_mm()->size(), 3); ++c)
                 out.mtf_sigma_mm[c] = os->mtf_sigma_mm()->Get(c);
+        }
+        if (os->mtf_secondary_sigma_mm()) {
+            for (size_t c = 0; c < std::min<size_t>(os->mtf_secondary_sigma_mm()->size(), 3); ++c)
+                out.mtf_secondary_sigma_mm[c] = os->mtf_secondary_sigma_mm()->Get(c);
+        }
+        if (os->mtf_primary_share()) {
+            for (size_t c = 0; c < std::min<size_t>(os->mtf_primary_share()->size(), 3); ++c)
+                out.mtf_primary_share[c] = std::clamp(os->mtf_primary_share()->Get(c), 0.0f, 1.0f);
         }
         if (os->halo_components_mm()) {
             for (float v : *os->halo_components_mm()) out.halo_components_mm.push_back(v);

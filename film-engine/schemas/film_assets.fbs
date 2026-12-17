@@ -55,6 +55,10 @@ table OpticalStack {
     halo_components_mm: [float];
     halo_weights: [float];
     halo_strength_rgb: [float]; // Per-channel returned-to-direct exposure ratio [R, G, B] (or [M] for mono)
+    // Two-scale emulsion MTF: share * G(mtf_sigma_mm) + (1 - share) * G(mtf_secondary_sigma_mm) per layer.
+    // Absent (or share 1) is the single Gaussian of mtf_sigma_mm exactly.
+    mtf_secondary_sigma_mm: [float];
+    mtf_primary_share: [float];
 }
 
 table Sensitometry {
