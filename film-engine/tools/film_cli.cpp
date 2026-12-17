@@ -18,8 +18,10 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -269,6 +271,9 @@ void printUsage() {
               << "  --bench-frames <N>               Steady-state frames for --mode bench (1..10000, default: 30)\n\n"
               << "Film & Medium Options:\n"
               << "  --stock <id>                     Film stock (default: vision500t)\n"
+              << "  --stock-json <file.json>         Register a film stock from a stock JSON document at run time\n"
+              << "                                   (repeatable; --stock defaults to the last one registered)\n"
+              << "  --stock-json-id <id>             Register the preceding --stock-json under this id instead of its own\n"
               << "  --push <stops>                   Development push/pull stops (default: 0)\n"
               << "  --medium direct|digital|print|ra4|vc (default: print)\n"
               << "  --print <id>                     Print/paper recipe (default: vision2383 / ra4_color_paper)\n"
@@ -298,6 +303,8 @@ int main(int argc, char** argv) {
     std::string chartKind = "colorchecker";
     bool listAssets = false;
     bool linearInput = false;
+    bool stockChosen = false;
+    std::vector<std::pair<std::string, std::string>> stockJsons; // (path, id override)
     uint32_t width = 1920, height = 1080;
     uint32_t benchFrames = 30;
 
@@ -345,6 +352,16 @@ int main(int argc, char** argv) {
         } else if (a == "--stock") {
             if (!requireVal(cfg.simulate.stock_id)) return 2;
             cfg.scanner.target_stock_id = cfg.simulate.stock_id;
+            stockChosen = true;
+        } else if (a == "--stock-json") {
+            if (!requireVal(val)) return 2;
+            stockJsons.emplace_back(val, std::string());
+        } else if (a == "--stock-json-id") {
+            if (!requireVal(val)) return 2;
+            if (stockJsons.empty()) {
+                std::cerr << "Error: --stock-json-id must follow a --stock-json\n"; return 2;
+            }
+            stockJsons.back().second = val;
         } else if (a == "--push") {
             if (!requireVal(val) || !parseF32(a, val, cfg.simulate.push_pull_stops)) return 2;
         } else if (a == "--exposure") {
@@ -436,12 +453,40 @@ int main(int argc, char** argv) {
         std::cerr << "Error: Failed to load/verify AssetPack: " << packPath << "\n";
         return 2;
     }
+    for (const auto& [jsonPath, idOverride] : stockJsons) {
+        std::ifstream jf(jsonPath, std::ios::binary);
+        if (!jf) {
+            std::cerr << "Error: Cannot read stock JSON: " << jsonPath << "\n";
+            return 2;
+        }
+        std::ostringstream text;
+        text << jf.rdbuf();
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto added = pack->addFilmStockJson(text.str(), idOverride);
+        const double addMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        for (const auto& w : added.warnings) std::cerr << "Warning: " << jsonPath << ": " << w << "\n";
+        if (!added.ok) {
+            std::cerr << "Error: " << jsonPath << ": " << added.error << "\n";
+            return 2;
+        }
+        std::cout << "Registered run-time stock '" << added.stock_id << "' from " << jsonPath << " ("
+                  << addMs << " ms)\n";
+        if (!stockChosen) {
+            cfg.simulate.stock_id = added.stock_id;
+            cfg.scanner.target_stock_id = added.stock_id;
+        }
+    }
     if (listAssets) {
         auto stocks = pack->listFilmStockIds();
+        auto runtimeStocks = pack->listRuntimeFilmStockIds();
         auto prints = pack->listTransmissionPrintIds();
         auto papers = pack->listReflectionPaperIds();
         std::cout << "Film stocks (" << stocks.size() << "): ";
         for (const auto& id : stocks) std::cout << id << " ";
+        if (!runtimeStocks.empty()) {
+            std::cout << "\nRun-time film stocks (" << runtimeStocks.size() << "): ";
+            for (const auto& id : runtimeStocks) std::cout << id << " ";
+        }
         std::cout << "\nTransmission prints (" << prints.size() << "): ";
         for (const auto& id : prints) std::cout << id << " ";
         std::cout << "\nReflection papers (" << papers.size() << "): ";
