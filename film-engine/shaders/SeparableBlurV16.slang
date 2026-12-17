@@ -23,6 +23,21 @@ groupshared float4 sWeights[65];
 groupshared float4 sInvSum;
 groupshared float4 sTile[192 * 4]; // (64 + 2*64) rows x 4 cols = 768 float4 (12 KB)
 
+// One tap of the normalised 1D kernel for a Gaussian of `sigma` pixels, before normalisation.
+// A Gaussian sampled at pixel centres loses its width as sigma falls under a pixel (at 0.3 px its
+// variance is a twelfth of the intended one), so below 0.6 px the kernel is the three-tap one whose
+// variance is exactly sigma^2: [s2/2, 1 - s2, s2/2]. The two agree where they meet.
+float blurTapWeight(float sigma, uint k)
+{
+    if (sigma <= 0.05f) return (k == 0u) ? 1.0f : 0.0f;
+    if (sigma < 0.6f) {
+        float s2 = sigma * sigma;
+        return (k == 0u) ? (1.0f - s2) : ((k == 1u) ? (0.5f * s2) : 0.0f);
+    }
+    float kf = float(k * k);
+    return exp(-kf * (0.5f / (sigma * sigma)));
+}
+
 [shader("compute")]
 [numthreads(4, 64, 1)]
 void separableBlurV16(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID, uint gIdx : SV_GroupIndex)
@@ -31,12 +46,11 @@ void separableBlurV16(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupID, u
 
     if (rad > 0) {
         if (gIdx <= uint(rad)) {
-            float kf = float(gIdx * gIdx);
             float4 w;
-            w.x = (gParams.sigma_px.x > 0.05f) ? exp(-kf * (0.5f / (gParams.sigma_px.x * gParams.sigma_px.x))) : ((gIdx == 0u) ? 1.0f : 0.0f);
-            w.y = (gParams.sigma_px.y > 0.05f) ? exp(-kf * (0.5f / (gParams.sigma_px.y * gParams.sigma_px.y))) : ((gIdx == 0u) ? 1.0f : 0.0f);
-            w.z = (gParams.sigma_px.z > 0.05f) ? exp(-kf * (0.5f / (gParams.sigma_px.z * gParams.sigma_px.z))) : ((gIdx == 0u) ? 1.0f : 0.0f);
-            w.w = (gParams.sigma_px.w > 0.05f) ? exp(-kf * (0.5f / (gParams.sigma_px.w * gParams.sigma_px.w))) : ((gIdx == 0u) ? 1.0f : 0.0f);
+            w.x = blurTapWeight(gParams.sigma_px.x, gIdx);
+            w.y = blurTapWeight(gParams.sigma_px.y, gIdx);
+            w.z = blurTapWeight(gParams.sigma_px.z, gIdx);
+            w.w = blurTapWeight(gParams.sigma_px.w, gIdx);
             sWeights[gIdx] = w;
         }
         GroupMemoryBarrierWithGroupSync();
