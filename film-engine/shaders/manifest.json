@@ -10,6 +10,7 @@
     { "file": "SeparableBlur.slang",           "entry": "separableBlur",           "stage": "compute",  "stem": "separable_blur" },
     { "file": "SeparableBlurH16.slang",        "entry": "separableBlurH16",        "stage": "compute",  "stem": "separable_blur_h16" },
     { "file": "SeparableBlurV16.slang",        "entry": "separableBlurV16",        "stage": "compute",  "stem": "separable_blur_v16" },
+    { "file": "SeparableBlurV16Mix.slang",     "entry": "separableBlurV16Mix",     "stage": "compute",  "stem": "separable_blur_v16_mix" },
     { "file": "DevelopPreDir.slang",           "entry": "developPreDir",           "stage": "compute",  "stem": "develop_pre_dir" },
     { "file": "FullscreenVS.slang",            "entry": "fullscreenVS",            "stage": "vertex",   "stem": "fullscreen_vs" },
     { "file": "FusedDirectViewFrag.slang",     "entry": "fusedDirectViewFrag",     "stage": "fragment", "stem": "fused_direct_view_frag" },

@@ -1,5 +1,6 @@
 #include "film/assets/pack_loader.hpp"
 #include "film/assets/status_unmix.hpp"
+#include "film/assets/stock_json_import.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -135,9 +136,14 @@ bool validateCharacteristicCurve(const CharacteristicCurve* cc) noexcept {
     return validateCurvePoints(cc->points(), true);
 }
 
-bool validatePackTables(const AssetPack* root) noexcept {
+// `section` (optional) is left naming the table group whose check failed.
+bool validatePackTables(const AssetPack* root, const char** section = nullptr) noexcept {
+    const char* ignoredSection = nullptr;
+    const char*& where = section ? *section : ignoredSection;
+    where = "schema_version";
     if (!root || root->schema_version() != 1u) return false;
 
+    where = "table keys";
     if (!validateSortedUniqueKeys(root->dye_sets()) ||
         !validateSortedUniqueKeys(root->base_supports()) ||
         !validateSortedUniqueKeys(root->optical_stacks()) ||
@@ -149,6 +155,7 @@ bool validatePackTables(const AssetPack* root) noexcept {
         return false;
     }
 
+    where = "dye_sets";
     if (root->dye_sets()) {
         for (const auto* ds : *root->dye_sets()) {
             if (!ds || !ds->unit_dyes()) return false;
@@ -167,6 +174,7 @@ bool validatePackTables(const AssetPack* root) noexcept {
         }
     }
 
+    where = "base_supports";
     if (root->base_supports()) {
         for (const auto* bs : *root->base_supports()) {
             if (!bs || !validateBoundedSpectrum(bs->base_mask_spectrum(), -0.5f, 6.0f)) return false;
@@ -178,11 +186,14 @@ bool validatePackTables(const AssetPack* root) noexcept {
         }
     }
 
+    where = "optical_stacks";
     if (root->optical_stacks()) {
         for (const auto* os : *root->optical_stacks()) {
             if (!os) return false;
             if (!validateBoundedFloatVector(os->emulsion_depths_um(), 0.0f, 500.0f) ||
                 !validateBoundedFloatVector(os->mtf_sigma_mm(), 0.0f, 5.0f) ||
+                !validateBoundedFloatVector(os->mtf_secondary_sigma_mm(), 0.0f, 5.0f) ||
+                !validateBoundedFloatVector(os->mtf_primary_share(), 0.0f, 1.0f) ||
                 !validateBoundedFloatVector(os->halo_components_mm(), 0.0f, 50.0f) ||
                 !validateBoundedFloatVector(os->halo_weights(), 0.0f, 10.0f) ||
                 !validateBoundedFloatVector(os->halo_strength_rgb(), 0.0f, 10.0f)) {
@@ -195,6 +206,7 @@ bool validatePackTables(const AssetPack* root) noexcept {
         }
     }
 
+    where = "sensitometries";
     if (root->sensitometries()) {
         for (const auto* sn : *root->sensitometries()) {
             if (!sn) return false;
@@ -242,6 +254,7 @@ bool validatePackTables(const AssetPack* root) noexcept {
         }
     }
 
+    where = "granularities";
     if (root->granularities()) {
         for (const auto* gr : *root->granularities()) {
             if (!gr) return false;
@@ -275,6 +288,7 @@ bool validatePackTables(const AssetPack* root) noexcept {
         }
     }
 
+    where = "film_stocks";
     if (root->film_stocks()) {
         for (const auto* fs : *root->film_stocks()) {
             if (!fs || !validateCleanRefId(fs->dye_set_id(), true) ||
@@ -289,6 +303,7 @@ bool validatePackTables(const AssetPack* root) noexcept {
         }
     }
 
+    where = "reflection_papers";
     if (root->reflection_papers()) {
         for (const auto* rp : *root->reflection_papers()) {
             if (!rp || !validateCleanRefId(rp->dye_set_id(), true) ||
@@ -309,6 +324,7 @@ bool validatePackTables(const AssetPack* root) noexcept {
         }
     }
 
+    where = "transmission_prints";
     if (root->transmission_prints()) {
         for (const auto* tp : *root->transmission_prints()) {
             if (!tp || !validateCleanRefId(tp->dye_set_id(), true) ||
@@ -327,6 +343,7 @@ bool validatePackTables(const AssetPack* root) noexcept {
         }
     }
 
+    where = nullptr;
     return true;
 }
 
@@ -514,6 +531,33 @@ std::shared_ptr<FilmMaterial> buildFilmMaterial(
     return mat;
 }
 
+// Same rule the importer applies to a stock id: 1 to 160 bytes, no control characters.
+bool isCleanStockId(std::string_view id) noexcept {
+    if (id.empty() || id.size() > 160) return false;
+    for (char ch : id) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c < 0x20u || c == 0x7Fu) return false;
+    }
+    return true;
+}
+
+// Ids the engine gives its built-in generic materials; a run-time stock may not claim them.
+bool isReservedStockId(std::string_view id) noexcept {
+    return id.rfind("generic-", 0) == 0 || id.rfind("generic_", 0) == 0;
+}
+
+const char* describeRejectedStockSection(const char* section) noexcept {
+    if (!section) return "the pack failed value validation";
+    const std::string_view s(section);
+    if (s == "dye_sets")       return "the image dye spectra are out of range (each dye needs a positive peak, with every other value between -1.5 and 1.5 times that peak)";
+    if (s == "base_supports")  return "the film base / minimum density is outside -0.5...6 D";
+    if (s == "optical_stacks") return "emulsionDiffusionMM or halationStrength is out of range (0...5 mm, 0...10)";
+    if (s == "sensitometries") return "the sensitivities, reference illuminant, coupler terms or characteristic curves are out of range (curve densities must stay within -1...12 D above base, the illuminant within 1000...100000 K, couplerInhibition must be 3 x 3)";
+    if (s == "granularities")  return "the grain parameters are out of range";
+    if (s == "film_stocks")    return "the stock recipe is incomplete";
+    return "the pack failed value validation";
+}
+
 } // namespace
 
 float SampledCurve1D::evaluate(float x) const noexcept {
@@ -565,37 +609,45 @@ Spectrum81 evaluateSpectralCurve(const SpectralCurve* curve) noexcept {
     }
 }
 
-std::optional<AssetPackView> AssetPackView::mountBuffer(std::span<const uint8_t> bytes) noexcept {
-    if (bytes.size() < 8) return std::nullopt;
-    if (!AssetPackBufferHasIdentifier(bytes.data())) return std::nullopt;
+std::optional<AssetPackView> AssetPackView::mountBuffer(std::span<const uint8_t> bytes,
+                                                        std::string* out_reason) noexcept {
+    auto reject = [&](const char* why) -> std::optional<AssetPackView> {
+        if (out_reason) *out_reason = why;
+        return std::nullopt;
+    };
+    if (bytes.size() < 8) return reject("the buffer is too small to be an AssetPack");
+    if (!AssetPackBufferHasIdentifier(bytes.data())) return reject("the buffer is not an AssetPack (missing FFPK identifier)");
     flatbuffers::Verifier verifier(bytes.data(), bytes.size());
-    if (!VerifyAssetPackBuffer(verifier)) return std::nullopt;
+    if (!VerifyAssetPackBuffer(verifier)) return reject("the AssetPack buffer is structurally corrupt");
     AssetPackView view;
     view.root_ = GetAssetPack(bytes.data());
-    if (!validatePackTables(view.root_)) return std::nullopt;
+    const char* section = nullptr;
+    if (!validatePackTables(view.root_, &section)) return reject(describeRejectedStockSection(section));
 
     // Eagerly verify every listed recipe resolves cleanly (cross-table IDs, curve bases, unmix residuals <= 1e-3 D)
     if (view.root_->film_stocks()) {
         for (const auto* s : *view.root_->film_stocks()) {
             if (!s || !s->id() || !view.resolveFilmStock(s->id()->string_view()).has_value()) {
-                return std::nullopt;
+                return reject("a film stock's characteristic curves could not be resolved against its dyes and base "
+                              "(for a reversal stock, its curves call for densities the dye set cannot form)");
             }
         }
     }
     if (view.root_->reflection_papers()) {
         for (const auto* p : *view.root_->reflection_papers()) {
             if (!p || !p->id() || !view.resolveReflectionPaper(p->id()->string_view()).has_value()) {
-                return std::nullopt;
+                return reject("a reflection paper could not be resolved");
             }
         }
     }
     if (view.root_->transmission_prints()) {
         for (const auto* t : *view.root_->transmission_prints()) {
             if (!t || !t->id() || !view.resolveTransmissionPrint(t->id()->string_view()).has_value()) {
-                return std::nullopt;
+                return reject("a transmission print could not be resolved");
             }
         }
     }
+    view.runtime_ = std::make_shared<RuntimeStockRegistry>();
     return view;
 }
 
@@ -637,18 +689,32 @@ std::vector<std::string> AssetPackView::listTransmissionPrintIds() const {
     return ids;
 }
 
-std::optional<ResolvedFilmStock> AssetPackView::resolveFilmStock(std::string_view id,
-                                                                   float push_pull_stops,
-                                                                   bool preserve_status_a_positive) const {
-    if (!root_ || !root_->film_stocks() || !std::isfinite(push_pull_stops)) return std::nullopt;
-    const auto* recipe = root_->film_stocks()->LookupByKey(std::string(id).c_str());
+namespace {
+
+const FilmStockRecipe* findFilmStockRecipe(const AssetPack* pack, std::string_view id) noexcept {
+    if (!pack || !pack->film_stocks()) return nullptr;
+    return pack->film_stocks()->LookupByKey(std::string(id).c_str());
+}
+
+// Resolves film stock `id` out of `root`, which is either the mounted pack or the single-stock
+// pack of a run-time stock. `revision_salt` is 0 for a pack stock. For a run-time stock it is the
+// registry revision, folded into the material's content hash: everything downstream that caches by
+// that hash (spectral LUTs, developed film, grain atlases, print calibration) then keys on the
+// definition itself, so superseding a stock under the same id can never be served stale results.
+std::optional<ResolvedFilmStock> resolveFilmStockIn(const AssetPack* root,
+                                                    std::string_view id,
+                                                    float push_pull_stops,
+                                                    bool preserve_status_a_positive,
+                                                    uint64_t revision_salt) {
+    if (!root || !root->film_stocks() || !std::isfinite(push_pull_stops)) return std::nullopt;
+    const auto* recipe = findFilmStockRecipe(root, id);
     if (!recipe) return std::nullopt;
 
-    const auto* ds = recipe->dye_set_id() ? findDyeSet(root_, recipe->dye_set_id()->string_view()) : nullptr;
-    const auto* bs = recipe->base_support_id() ? findBaseSupport(root_, recipe->base_support_id()->string_view()) : nullptr;
-    const auto* os = recipe->optical_stack_id() ? findOpticalStack(root_, recipe->optical_stack_id()->string_view()) : nullptr;
-    const auto* sn = recipe->sensitometry_id() ? findSensitometry(root_, recipe->sensitometry_id()->string_view()) : nullptr;
-    const auto* gr = recipe->granularity_id() ? findGranularity(root_, recipe->granularity_id()->string_view()) : nullptr;
+    const auto* ds = recipe->dye_set_id() ? findDyeSet(root, recipe->dye_set_id()->string_view()) : nullptr;
+    const auto* bs = recipe->base_support_id() ? findBaseSupport(root, recipe->base_support_id()->string_view()) : nullptr;
+    const auto* os = recipe->optical_stack_id() ? findOpticalStack(root, recipe->optical_stack_id()->string_view()) : nullptr;
+    const auto* sn = recipe->sensitometry_id() ? findSensitometry(root, recipe->sensitometry_id()->string_view()) : nullptr;
+    const auto* gr = recipe->granularity_id() ? findGranularity(root, recipe->granularity_id()->string_view()) : nullptr;
     if (!ds || !bs || !sn || !ds->unit_dyes() || !sn->spectral_sensitivities()) return std::nullopt;
 
     size_t nDyes = ds->unit_dyes()->size();
@@ -658,6 +724,7 @@ std::optional<ResolvedFilmStock> AssetPackView::resolveFilmStock(std::string_vie
     ResolvedFilmStock out;
     out.id = recipe->id()->str();
     out.display_name = recipe->display_name() ? recipe->display_name()->str() : out.id;
+    out.runtime_revision = revision_salt;
     out.iso = sn->iso();
     out.reference_illuminant_kelvin = sn->reference_illuminant_kelvin();
     out.default_gauge_mm_w = recipe->default_gauge_mm_w();
@@ -756,9 +823,13 @@ std::optional<ResolvedFilmStock> AssetPackView::resolveFilmStock(std::string_vie
         uint8_t flag = 1;
         out.material->content_hash = fnv1aHashBytes(&flag, sizeof(flag), out.material->content_hash);
     }
+    if (revision_salt != 0 && out.material) {
+        out.material->content_hash = fnv1aHashBytes(&revision_salt, sizeof(revision_salt), out.material->content_hash);
+    }
     // Keep nominal_midtone_gamma anchored to unpushed (0-stop) sensitometry when pushed/pulled
     if (std::abs(push_pull_stops) > 1e-4f) {
-        if (auto unpushed = resolveFilmStock(id, 0.0f, preserve_status_a_positive); unpushed && unpushed->material) {
+        if (auto unpushed = resolveFilmStockIn(root, id, 0.0f, preserve_status_a_positive, revision_salt);
+            unpushed && unpushed->material) {
             out.material->nominal_midtone_gamma = unpushed->material->nominal_midtone_gamma;
         }
     }
@@ -767,6 +838,14 @@ std::optional<ResolvedFilmStock> AssetPackView::resolveFilmStock(std::string_vie
         if (os->mtf_sigma_mm()) {
             for (size_t c = 0; c < std::min<size_t>(os->mtf_sigma_mm()->size(), 3); ++c)
                 out.mtf_sigma_mm[c] = os->mtf_sigma_mm()->Get(c);
+        }
+        if (os->mtf_secondary_sigma_mm()) {
+            for (size_t c = 0; c < std::min<size_t>(os->mtf_secondary_sigma_mm()->size(), 3); ++c)
+                out.mtf_secondary_sigma_mm[c] = os->mtf_secondary_sigma_mm()->Get(c);
+        }
+        if (os->mtf_primary_share()) {
+            for (size_t c = 0; c < std::min<size_t>(os->mtf_primary_share()->size(), 3); ++c)
+                out.mtf_primary_share[c] = std::clamp(os->mtf_primary_share()->Get(c), 0.0f, 1.0f);
         }
         if (os->halo_components_mm()) {
             for (float v : *os->halo_components_mm()) out.halo_components_mm.push_back(v);
@@ -816,6 +895,148 @@ std::optional<ResolvedFilmStock> AssetPackView::resolveFilmStock(std::string_vie
         }
     }
     return out;
+}
+
+} // namespace
+
+std::optional<ResolvedFilmStock> AssetPackView::resolveFilmStock(std::string_view id,
+                                                                   float push_pull_stops,
+                                                                   bool preserve_status_a_positive) const {
+    if (!std::isfinite(push_pull_stops)) return std::nullopt;
+    // The mounted pack always wins; the run-time registry only ever adds ids the pack lacks.
+    if (findFilmStockRecipe(root_, id)) {
+        return resolveFilmStockIn(root_, id, push_pull_stops, preserve_status_a_positive, 0);
+    }
+    if (runtime_) {
+        if (auto entry = runtime_->find(id)) {
+            return resolveFilmStockIn(entry->root, id, push_pull_stops, preserve_status_a_positive, entry->revision);
+        }
+    }
+    return std::nullopt;
+}
+
+// ---- Run-time film stocks ------------------------------------------------------------------------
+
+std::shared_ptr<const RuntimeStockRegistry::Entry> RuntimeStockRegistry::find(std::string_view id) const {
+    std::lock_guard<std::mutex> lk(mtx_);
+    auto it = entries_.find(std::string(id));
+    return (it == entries_.end()) ? nullptr : it->second;
+}
+
+std::vector<std::string> RuntimeStockRegistry::ids() const {
+    std::vector<std::string> out;
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        out.reserve(entries_.size());
+        for (const auto& kv : entries_) out.push_back(kv.first);
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+void AssetPackView::attachRuntimeStocks(std::shared_ptr<RuntimeStockRegistry> registry) noexcept {
+    if (registry) runtime_ = std::move(registry);
+}
+
+uint64_t AssetPackView::runtimeStockGeneration() const noexcept {
+    return runtime_ ? runtime_->generation() : 0;
+}
+
+uint64_t AssetPackView::filmStockRevision(std::string_view id) const {
+    if (!runtime_ || findFilmStockRecipe(root_, id)) return 0;
+    auto entry = runtime_->find(id);
+    return entry ? entry->revision : 0;
+}
+
+bool AssetPackView::isRuntimeFilmStock(std::string_view id) const {
+    return filmStockRevision(id) != 0;
+}
+
+std::vector<std::string> AssetPackView::listRuntimeFilmStockIds() const {
+    return runtime_ ? runtime_->ids() : std::vector<std::string>{};
+}
+
+RuntimeStockAddResult AssetPackView::addFilmStockJson(std::string_view json_utf8,
+                                                      std::string_view id_override,
+                                                      bool replace_existing) const {
+    RuntimeStockAddResult result;
+    if (!runtime_) {
+        result.error = "this pack view has no run-time stock registry";
+        return result;
+    }
+    // A malformed requested id is the caller's argument, not the document's fault.
+    if (!id_override.empty() && !isCleanStockId(id_override)) {
+        result.error = "the stock id must be 1 to 160 bytes with no control characters";
+        result.id_conflict = true;
+        return result;
+    }
+    StockJsonImportResult imported = importFilmStockJson(json_utf8, id_override);
+    result.warnings = std::move(imported.warnings);
+    result.ignored_fields = std::move(imported.ignored_fields);
+    if (!imported.ok) {
+        result.error = std::move(imported.error);
+        return result;
+    }
+    result.stock_id = imported.stock_id;
+    const std::string label = "stock '" + imported.stock_id + "': ";
+    if (isReservedStockId(imported.stock_id)) {
+        result.error = label + "ids beginning with 'generic' are reserved for the engine's built-in materials";
+        result.id_conflict = true;
+        return result;
+    }
+    if (findFilmStockRecipe(root_, imported.stock_id)) {
+        result.error = label + "the mounted pack already defines a stock with this id; a run-time stock cannot replace it";
+        result.id_conflict = true;
+        return result;
+    }
+
+    // The single-stock pack goes through exactly the checks a mounted pack does, including a trial
+    // resolve, before anything can render with it.
+    auto entry = std::make_shared<RuntimeStockRegistry::Entry>();
+    entry->id         = imported.stock_id;
+    entry->pack_bytes = std::move(imported.pack_bytes);
+    std::string reason;
+    auto verified = mountBuffer(entry->pack_bytes, &reason);
+    if (!verified) {
+        result.error = label + reason;
+        return result;
+    }
+    entry->root     = verified->root();
+    entry->revision = fnv1aHashBytes(entry->pack_bytes.data(), entry->pack_bytes.size());
+    if (entry->revision == 0) entry->revision = 1;
+
+    std::lock_guard<std::mutex> lk(runtime_->mtx_);
+    auto it = runtime_->entries_.find(entry->id);
+    if (it != runtime_->entries_.end()) {
+        if (!replace_existing) {
+            result.error = label + "a run-time stock with this id is already registered";
+            result.id_conflict = true;
+            return result;
+        }
+        if (it->second->revision == entry->revision && it->second->pack_bytes == entry->pack_bytes) {
+            result.ok = true;
+            result.unchanged = true;
+            return result;
+        }
+        it->second = std::move(entry);
+        runtime_->generation_.fetch_add(1, std::memory_order_acq_rel);
+        result.ok = true;
+        result.replaced = true;
+        return result;
+    }
+    runtime_->entries_.emplace(entry->id, entry);
+    result.ok = true;
+    return result;
+}
+
+bool AssetPackView::removeFilmStock(std::string_view id) const {
+    if (!runtime_) return false;
+    std::lock_guard<std::mutex> lk(runtime_->mtx_);
+    auto it = runtime_->entries_.find(std::string(id));
+    if (it == runtime_->entries_.end()) return false;
+    runtime_->entries_.erase(it);
+    runtime_->generation_.fetch_add(1, std::memory_order_acq_rel);
+    return true;
 }
 
 float ResolvedFilmStock::granularityAnchorNetDensity(int channel) const noexcept {

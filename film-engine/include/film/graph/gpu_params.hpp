@@ -125,6 +125,22 @@ struct alignas(16) BlurParamsGPU {
 };
 static_assert(sizeof(BlurParamsGPU) == 48, "BlurParamsGPU layout mismatch");
 
+// SeparableBlurV16Mix: a vertical blur blended per channel with a second image,
+// dst = mix * Vblur(src) + (1 - mix) * aux.
+struct alignas(16) BlurMixParamsGPU {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    int32_t  dir_x = 0;
+    int32_t  dir_y = 1;
+    float    sigma_px[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    int32_t  radius = 0;
+    float    pad0 = 0.0f;
+    float    pad1 = 0.0f;
+    float    pad2 = 0.0f;
+    float    mix[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+};
+static_assert(sizeof(BlurMixParamsGPU) == 64, "BlurMixParamsGPU layout mismatch");
+
 struct alignas(16) DevelopPreDirParamsGPU {
     uint32_t width = 0;
     uint32_t height = 0;
@@ -520,6 +536,47 @@ inline DisplayParamsGPU makeDisplayParamsGPU(const DisplayControls& d,
     p.medium_white_a  = d.medium_white_a;
     p.medium_white_b  = d.medium_white_b;
     return p;
+}
+
+// Emulsion MTF as the stock profile states it: per layer, share * G(primary) + (1 - share) * G(secondary).
+// A stock without a second scale (share 1 on every layer) resolves to the single primary blur exactly.
+struct ResolvedEmulsionMtf {
+    float primary_px[4]   = {0.0f, 0.0f, 0.0f, 0.0f};
+    float secondary_px[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float share[4]        = {1.0f, 1.0f, 1.0f, 1.0f}; // weight of the primary blur
+    int32_t primary_radius   = 0;                     // 0 => no emulsion blur at all
+    int32_t secondary_radius = 0;                     // 0 => the secondary scale is below a pixel (identity)
+    bool    two_scale        = false;                 // some layer carries a second scale
+};
+
+inline ResolvedEmulsionMtf resolveEmulsionMtf(const assets::ResolvedFilmStock& stock,
+                                              bool enabled, float px_per_mm) noexcept {
+    ResolvedEmulsionMtf out{};
+    if (!enabled) return out;
+    float secMax = 0.0f;
+    for (int c = 0; c < 3; ++c) {
+        out.primary_px[c] = std::max(stock.mtf_sigma_mm[c], 0.0f) * px_per_mm;
+        out.share[c]      = std::clamp(stock.mtf_primary_share[c], 0.0f, 1.0f);
+        if (out.share[c] < 1.0f) {
+            out.two_scale = true;
+            out.secondary_px[c] = std::max(stock.mtf_secondary_sigma_mm[c], 0.0f) * px_per_mm;
+            secMax = std::max(secMax, out.secondary_px[c]);
+        }
+    }
+    out.primary_radius = clampCeilToInt(
+        3.0f * std::max({out.primary_px[0], out.primary_px[1], out.primary_px[2]}), 0, 48);
+    // The blur kernels treat a sigma under 0.05 px as the identity; so does this.
+    out.secondary_radius = (out.two_scale && secMax > 0.05f) ? clampCeilToInt(3.0f * secMax, 1, 48) : 0;
+    if (out.two_scale && out.primary_radius == 0 && out.secondary_radius > 0) {
+        // Only the second scale blurs: make it the primary so one code path serves both orders.
+        for (int c = 0; c < 3; ++c) {
+            std::swap(out.primary_px[c], out.secondary_px[c]);
+            out.share[c] = 1.0f - out.share[c];
+        }
+        std::swap(out.primary_radius, out.secondary_radius);
+    }
+    if (out.primary_radius == 0) out.two_scale = false;
+    return out;
 }
 
 // Shared physical parameter resolution helpers (single source of truth for Still & Stream!)

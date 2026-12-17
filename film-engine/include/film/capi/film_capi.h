@@ -589,6 +589,53 @@ int32_t     ff_pack_has_stock(ff_context_t ctx, const char* stock_id);
 int32_t     ff_pack_has_print(ff_context_t ctx, const char* print_id);
 int32_t     ff_pack_has_paper(ff_context_t ctx, const char* paper_id);
 
+/* Run-time film stocks.
+ *
+ * Registers a film stock from a stock JSON document: the same document the offline pack importer
+ * compiles (the JSON a FilmStockDefinition encodes to). Afterwards the stock's id is used in
+ * ff_graph_desc_t / ff_stream_desc_t exactly like the id of a stock in the mounted pack, and
+ * ff_pack_has_stock reports it. Only film stocks can be registered; print films and papers
+ * come from the pack.
+ *
+ *   json_utf8 / json_len   The document, UTF-8; it is copied and need not be NUL-terminated.
+ *   stock_id_override      NULL or "" registers the stock under the document's own "id".
+ *                          Otherwise the stock is registered under this id instead (for example a
+ *                          pack-qualified id). The result does not otherwise depend on it.
+ *
+ * ff_pack_add_stock_json fails if the id is already registered; ff_pack_replace_stock_json
+ * registers the id or supersedes the definition already registered under it. Neither can replace a
+ * stock of the mounted pack, and ids beginning with "generic-" or "generic_" are reserved. An id
+ * is 1 to 160 bytes of UTF-8 with no control characters.
+ *
+ * Errors (ff_last_error_message names the field or the reason):
+ *   FF_ERR_INVALID_ARG   NULL arguments, or the id is taken / reserved / malformed.
+ *   FF_ERR_PACK_INVALID  The document is not valid JSON, lacks a required field, or holds values
+ *                        the engine cannot render. Nothing is registered or changed.
+ *
+ * Registered stocks belong to the context: they survive ff_pack_mount_file / ff_pack_mount_mmap and
+ * may be registered before a pack is mounted. A stock of the mounted pack always takes precedence
+ * over a registered stock with the same id.
+ *
+ * Replacing or removing a stock while sessions exist is safe:
+ *   - A still session renders the new definition from its next ff_still_render (its caches for
+ *     the stock are discarded); after a removal that render fails cleanly.
+ *   - A stream or live-scan session resolved its stock at prepare time. Rendering a stock that was
+ *     replaced or removed since then fails with FF_ERR_GPU_FAILURE until the session is prepared
+ *     again; sessions using other stocks are unaffected.
+ * Like the mount calls, these must not run concurrently with a render on the same context. */
+ff_status_t ff_pack_add_stock_json(ff_context_t ctx,
+                                   const char* json_utf8,
+                                   size_t json_len,
+                                   const char* stock_id_override);
+ff_status_t ff_pack_replace_stock_json(ff_context_t ctx,
+                                       const char* json_utf8,
+                                       size_t json_len,
+                                       const char* stock_id_override);
+/* Removes a stock registered at run time. FF_ERR_INVALID_ARG if stock_id is not one. */
+ff_status_t ff_pack_remove_stock(ff_context_t ctx, const char* stock_id);
+/* 1 if stock_id resolves to a stock registered at run time, 0 for a pack stock or an unknown id. */
+int32_t     ff_pack_stock_is_runtime(ff_context_t ctx, const char* stock_id);
+
 /* GPU Surfaces & Explicit Host <-> GPU Transfers + Zero-Copy Native Wrapping */
 ff_status_t ff_surface_create(ff_context_t ctx,
                               uint32_t width,

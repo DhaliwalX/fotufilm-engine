@@ -435,6 +435,7 @@ private:
     compute::GpuComputePipelineHandle pso_blur_{};
     compute::GpuComputePipelineHandle pso_blur_h16_{};
     compute::GpuComputePipelineHandle pso_blur_v16_{};
+    compute::GpuComputePipelineHandle pso_blur_v16_mix_{};
     compute::GpuComputePipelineHandle pso_dev_pre_dir_{};
     compute::GpuComputePipelineHandle pso_dev_emulsion_u16_{};
     compute::GpuComputePipelineHandle pso_dev_emulsion_mono_{};

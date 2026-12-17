@@ -762,6 +762,18 @@ def import_film_stock(stock_json, silver_unit,
 
     # Determine halation stack directly from profile's per-channel halationStrength * halationLookScale
     mtf_raw = [float(x) for x in (stock_json.get("emulsionDiffusionMM") or [0.006, 0.005, 0.005])]
+    # Two-scale emulsion MTF (emulsionDiffusionPrimaryShare / emulsionDiffusionSecondaryMM): the profile's
+    # measured roll-off is share * G(primary) + (1 - share) * G(secondary) per layer. Written only where a
+    # layer really has a second scale, so a single-Gaussian stock's record is unchanged.
+    mtf_share_raw = [min(max(float(x), 0.0), 1.0) for x in (stock_json.get("emulsionDiffusionPrimaryShare") or [])]
+    mtf_secondary_raw = [max(float(x), 0.0) for x in (stock_json.get("emulsionDiffusionSecondaryMM") or [])]
+
+    def mtf_two_scale(layers):
+        share = [(mtf_share_raw[i] if i < len(mtf_share_raw) else 1.0) for i in range(layers)]
+        secondary = [(mtf_secondary_raw[i] if i < len(mtf_secondary_raw) else 0.0) for i in range(layers)]
+        if all(s >= 1.0 for s in share):
+            return {}
+        return {"mtf_secondary_sigma_mm": secondary, "mtf_primary_share": share}
     hal_look_scale = max(0.0, float(stock_json.get("halationLookScale") if stock_json.get("halationLookScale") is not None else 1.0))
     raw_hal = [max(0.0, float(x)) * hal_look_scale for x in (stock_json.get("halationStrength") or [0.0, 0.0, 0.0])]
     hal_strength = (raw_hal + [0.0, 0.0, 0.0])[:3]
@@ -807,6 +819,7 @@ def import_film_stock(stock_json, silver_unit,
             "id": f"opt_{sid}",
             "emulsion_depths_um": [8.0],
             "mtf_sigma_mm": [mtf_raw[0]],
+            **mtf_two_scale(1),
             "halo_components_mm": [0.05],
             "halo_weights": [round(hw, 6)],
             "halo_strength_rgb": [round(hal_strength[0], 8)],
@@ -948,6 +961,7 @@ def import_film_stock(stock_json, silver_unit,
             "id": f"opt_{sid}",
             "emulsion_depths_um": [12.0, 7.0, 3.0],
             "mtf_sigma_mm": mtf_raw[:3],
+            **mtf_two_scale(3),
             "halo_strength_rgb": [round(hal_strength[c], 8) for c in range(3)],
         }
         if max(hal_strength) > 0.0:
@@ -1040,6 +1054,7 @@ def import_film_stock(stock_json, silver_unit,
         "id": f"opt_{sid}",
         "emulsion_depths_um": [14.0, 8.0, 3.0],
         "mtf_sigma_mm": mtf_raw[:3],
+        **mtf_two_scale(3),
         "halo_components_mm": [0.035, 0.14],
         "halo_weights": halo_w,
         "halo_strength_rgb": [round(hal_strength[c], 8) for c in range(3)],

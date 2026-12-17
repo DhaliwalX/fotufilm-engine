@@ -22,6 +22,21 @@ groupshared float4 sWeights[65];
 groupshared float4 sInvSum;
 groupshared float4 sStrip[256]; // 128 tile pixels + 2 * 64 apron = 256 float4 (4 KB)
 
+// One tap of the normalised 1D kernel for a Gaussian of `sigma` pixels, before normalisation.
+// A Gaussian sampled at pixel centres loses its width as sigma falls under a pixel (at 0.3 px its
+// variance is a twelfth of the intended one), so below 0.6 px the kernel is the three-tap one whose
+// variance is exactly sigma^2: [s2/2, 1 - s2, s2/2]. The two agree where they meet.
+float blurTapWeight(float sigma, uint k)
+{
+    if (sigma <= 0.05f) return (k == 0u) ? 1.0f : 0.0f;
+    if (sigma < 0.6f) {
+        float s2 = sigma * sigma;
+        return (k == 0u) ? (1.0f - s2) : ((k == 1u) ? (0.5f * s2) : 0.0f);
+    }
+    float kf = float(k * k);
+    return exp(-kf * (0.5f / (sigma * sigma)));
+}
+
 [shader("compute")]
 [numthreads(128, 1, 1)]
 void separableBlurH16(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID)
@@ -31,12 +46,11 @@ void separableBlurH16(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupID, u
 
     if (rad > 0) {
         if (lx <= uint(rad)) {
-            float kf = float(lx * lx);
             float4 w;
-            w.x = (gParams.sigma_px.x > 0.05f) ? exp(-kf * (0.5f / (gParams.sigma_px.x * gParams.sigma_px.x))) : ((lx == 0u) ? 1.0f : 0.0f);
-            w.y = (gParams.sigma_px.y > 0.05f) ? exp(-kf * (0.5f / (gParams.sigma_px.y * gParams.sigma_px.y))) : ((lx == 0u) ? 1.0f : 0.0f);
-            w.z = (gParams.sigma_px.z > 0.05f) ? exp(-kf * (0.5f / (gParams.sigma_px.z * gParams.sigma_px.z))) : ((lx == 0u) ? 1.0f : 0.0f);
-            w.w = (gParams.sigma_px.w > 0.05f) ? exp(-kf * (0.5f / (gParams.sigma_px.w * gParams.sigma_px.w))) : ((lx == 0u) ? 1.0f : 0.0f);
+            w.x = blurTapWeight(gParams.sigma_px.x, lx);
+            w.y = blurTapWeight(gParams.sigma_px.y, lx);
+            w.z = blurTapWeight(gParams.sigma_px.z, lx);
+            w.w = blurTapWeight(gParams.sigma_px.w, lx);
             sWeights[lx] = w;
         }
         GroupMemoryBarrierWithGroupSync();

@@ -97,8 +97,15 @@ add_library(FilmAssets STATIC
     src/assets/spectral.cpp
     src/assets/status_unmix.cpp
     src/assets/reflectance_prior.cpp
+    src/assets/json_value.cpp
+    src/assets/stock_json_import.cpp
     src/assets/pack_loader.cpp
 )
+# The run-time stock importer mirrors the offline Python importer's double arithmetic operation for
+# operation; fused multiply-add contraction would change its results in the last bit.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    set_source_files_properties(src/assets/stock_json_import.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
 add_dependencies(FilmAssets film_assets_schema)
 target_include_directories(FilmAssets
     PUBLIC
@@ -221,7 +228,7 @@ if(APPLE OR EMSCRIPTEN)
             -sNO_EXIT_RUNTIME=1
             -sFILESYSTEM=0
             "-sEXPORTED_RUNTIME_METHODS=[\"ccall\",\"cwrap\",\"UTF8ToString\",\"stringToUTF8\",\"lengthBytesUTF8\",\"HEAPU8\",\"HEAPU16\",\"HEAPU32\",\"HEAP32\",\"HEAPF32\",\"HEAPF64\"]"
-            "-sEXPORTED_FUNCTIONS=[\"_malloc\",\"_free\",\"_vogel_last_error\",\"_vogel_create\",\"_vogel_load_reflectance_prior\",\"_vogel_destroy\",\"_vogel_stock_query\",\"_vogel_has_print\",\"_vogel_has_paper\",\"_vogel_has_vc_paper\",\"_vogel_select_input\",\"_vogel_set_input_rgba8\",\"_vogel_set_input_rgba32f\",\"_vogel_desc_reset\",\"_vogel_desc_set_strings\",\"_vogel_desc_set_scanner_arrays\",\"_vogel_desc_apply_slots\",\"_vogel_slot_count\",\"_vogel_scanner_unmix_point\",\"_vogel_render_still\"]"
+            "-sEXPORTED_FUNCTIONS=[\"_malloc\",\"_free\",\"_vogel_last_error\",\"_vogel_create\",\"_vogel_load_reflectance_prior\",\"_vogel_destroy\",\"_vogel_stock_query\",\"_vogel_add_stock_json\",\"_vogel_remove_stock\",\"_vogel_has_print\",\"_vogel_has_paper\",\"_vogel_has_vc_paper\",\"_vogel_select_input\",\"_vogel_set_input_rgba8\",\"_vogel_set_input_rgba32f\",\"_vogel_desc_reset\",\"_vogel_desc_set_strings\",\"_vogel_desc_set_scanner_arrays\",\"_vogel_desc_apply_slots\",\"_vogel_slot_count\",\"_vogel_scanner_unmix_point\",\"_vogel_render_still\"]"
         )
     endif()
 
@@ -375,6 +382,22 @@ if(APPLE AND TARGET FilmGraph AND SLANGC_EXECUTABLE)
             "${TEST_PACK_PATH}"
             "${SHADER_METAL_OUT}"
     )
+
+    # Run-time film stocks: field and render parity with the offline importer over the open stock
+    # catalogue, user-made films, malformed documents and live-session replacement.
+    if(FULL_CATALOG_PACK_PATH)
+        add_executable(test_runtime_stocks tests/test_runtime_stocks.cpp)
+        target_link_libraries(test_runtime_stocks PRIVATE FilmCAPI)
+        target_compile_options(test_runtime_stocks PRIVATE -Wall -Wextra -Wpedantic)
+        add_dependencies(test_runtime_stocks film_full_catalog_pack)
+        add_test(NAME runtime_stocks
+            COMMAND test_runtime_stocks
+                "${FULL_CATALOG_PACK_PATH}"
+                "${SHADER_METAL_OUT}"
+                "${FILM_OPEN_STOCKS_DIR}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/custom_stocks"
+        )
+    endif()
 
     add_test(NAME slang_wgsl_core_baseline
         COMMAND "${FILM_PYTHON3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_slang_shaders.py"

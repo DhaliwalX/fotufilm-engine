@@ -178,6 +178,9 @@ private:
 
     RenderContext&       ctx_;
     uint32_t             max_proxy_edge_ = 1024;
+    // Run-time stock registry generation the caches below were built under. They are keyed on a
+    // stock's id, so all of them are dropped when a registered stock is superseded or removed.
+    uint64_t             seen_stock_generation_ = 0;
 
     uint64_t             proxy_key_ = 0;
     uint64_t             skipped_proxy_key_ = 0;
@@ -344,6 +347,8 @@ private:
         compute::GpuBufferHandle  ubo_halo_expose{};
         compute::GpuBufferHandle  ubo_mtf_h{};
         compute::GpuBufferHandle  ubo_mtf_v{};
+        compute::GpuBufferHandle  ubo_mtf_h2{};   // second emulsion MTF scale, horizontal
+        compute::GpuBufferHandle  ubo_mtf_mix{};  // vertical blur + blend that finishes a two-scale MTF
         compute::GpuBufferHandle  ubo_halo_h{};
         compute::GpuBufferHandle  ubo_halo_v{};
         compute::GpuBufferHandle  ubo_pre_dir{};
@@ -393,6 +398,10 @@ private:
     compute::PixelFormat       target_format_ = compute::PixelFormat::RGBA8Unorm;
     SessionMediumKind          prepared_medium_ = SessionMediumKind::DirectView;
     std::string                prepared_stock_id_;
+    // Registry revision of the stock definition resolved at prepare (0 for a pack stock) and the
+    // registry generation at which it was last confirmed current.
+    uint64_t                   prepared_stock_revision_   = 0;
+    uint64_t                   prepared_stock_generation_ = 0;
     float                      prepared_push_pull_ = 0.0f;
     bool                       prepared_match_wb_ = true;
     bool                       prepared_preserve_status_a_ = false;
@@ -459,6 +468,7 @@ private:
     compute::GpuComputePipelineHandle pso_blur_{};
     compute::GpuComputePipelineHandle pso_blur_h16_{};
     compute::GpuComputePipelineHandle pso_blur_v16_{};
+    compute::GpuComputePipelineHandle pso_blur_v16_mix_{};
     compute::GpuComputePipelineHandle pso_pre_dir_{};
     compute::GpuComputePipelineHandle pso_dev_emulsion_u16_{};
     compute::GpuComputePipelineHandle pso_dev_emulsion_mono_{};
@@ -556,6 +566,10 @@ private:
     RenderContext&       ctx_;
     bool                 prepared_ = false;
     uint64_t             prep_key_ = 0;
+    // Registry revision of the target stock at prepare (0 for a pack or generic stock) and the
+    // registry generation at which it was last confirmed current.
+    uint64_t             prep_stock_revision_   = 0;
+    uint64_t             prep_stock_generation_ = 0;
     uint32_t             width_ = 0;
     uint32_t             height_ = 0;
     compute::PixelFormat input_format_ = compute::PixelFormat::RGBA8Unorm;

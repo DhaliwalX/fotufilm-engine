@@ -6,12 +6,15 @@
 #include "film/core/types.hpp"
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace film::assets {
@@ -49,6 +52,9 @@ struct ResolvedFilmStock {
     std::array<float, 3>         dir_release_gamma{1.0f, 1.0f, 1.0f}; // QDI-Hill exponent gamma (1.0 = linear, 2.0 = midtone-peaked)
     float                        adjacency_radius_mm = 0.0f;
     std::array<float, 3>         mtf_sigma_mm{};
+    // Two-scale emulsion MTF: share * G(mtf_sigma_mm) + (1 - share) * G(mtf_secondary_sigma_mm).
+    std::array<float, 3>         mtf_secondary_sigma_mm{};
+    std::array<float, 3>         mtf_primary_share{1.0f, 1.0f, 1.0f};
     std::vector<float>           halo_components_mm;
     std::vector<float>           halo_weights;
     std::array<float, 3>         halo_strength_rgb{0.0f, 0.0f, 0.0f}; // Per-channel returned-to-direct ratio
@@ -73,6 +79,9 @@ struct ResolvedFilmStock {
     float                        crystal_coating_scale = 1.0f;
     float                        default_gauge_mm_w = 36.0f;
     float                        default_gauge_mm_h = 24.0f;
+    // 0 for a stock from the mounted pack; for a stock registered at run time, the registry
+    // revision of the definition this record was resolved from.
+    uint64_t                     runtime_revision = 0;
 
     // Granularity anchor net density (1.0 above base for negative/silver; gross 1.0 -> net ~1.0 - dMin for reversal).
     float granularityAnchorNetDensity(int channel) const noexcept;
@@ -113,11 +122,54 @@ struct ResolvedTransmissionPrint {
 // Evaluate any FlatBuffers SpectralCurve union onto the canonical 81-band (380..780 nm, 5 nm) grid
 Spectrum81 evaluateSpectralCurve(const SpectralCurve* curve) noexcept;
 
+// Film stocks registered at run time from stock JSON documents (see stock_json_import.hpp).
+// One registry is shared by every copy of the AssetPackView it is attached to, so a stock added
+// through any copy resolves through all of them. All members are safe to call from any thread.
+//
+// Each stock is held as an immutable, validated single-stock AssetPack. Replacing or removing a
+// stock never disturbs a resolve already in progress: that resolve keeps its own reference.
+class RuntimeStockRegistry {
+public:
+    struct Entry {
+        std::string          id;
+        std::vector<uint8_t> pack_bytes;   // Verified single-stock AssetPack buffer
+        const AssetPack*     root = nullptr; // Points into pack_bytes
+        uint64_t             revision = 0; // Hash of pack_bytes; never 0
+    };
+
+    std::shared_ptr<const Entry> find(std::string_view id) const;
+    std::vector<std::string>     ids() const;
+
+    // Advances whenever a registered stock's definition changes or a stock is removed. Sessions
+    // compare it against the value they last saw to know their stock-derived caches are stale.
+    uint64_t generation() const noexcept { return generation_.load(std::memory_order_acquire); }
+
+private:
+    friend class AssetPackView;
+
+    mutable std::mutex                                             mtx_;
+    std::unordered_map<std::string, std::shared_ptr<const Entry>>  entries_;
+    std::atomic<uint64_t>                                          generation_{0};
+};
+
+struct RuntimeStockAddResult {
+    bool                     ok = false;
+    bool                     id_conflict = false; // Refused because of the id (taken, reserved or malformed), not the document
+    bool                     replaced = false;  // An earlier definition under this id was superseded
+    bool                     unchanged = false; // The id already held exactly this definition
+    std::string              stock_id;
+    std::string              error;             // Reason when ok == false
+    std::vector<std::string> warnings;          // Accepted, but something was ignored or defaulted
+    std::vector<std::string> ignored_fields;    // See StockJsonImportResult::ignored_fields
+};
+
 // Zero-copy verified view over an mmap'd or memory-backed .ffpack binary buffer
 class AssetPackView {
 public:
     // Verifies FlatBuffers magic identifier ("FFPK"), bounds, and schema version before exposing pointers.
-    static std::optional<AssetPackView> mountBuffer(std::span<const uint8_t> bytes) noexcept;
+    // When the buffer is rejected and `out_reason` is given, it receives a short explanation.
+    static std::optional<AssetPackView> mountBuffer(std::span<const uint8_t> bytes,
+                                                    std::string* out_reason = nullptr) noexcept;
     static std::optional<AssetPackView> loadFile(const std::string& path);
 
     const AssetPack* root() const noexcept { return root_; }
@@ -133,9 +185,36 @@ public:
     std::optional<ResolvedReflectionPaper> resolveReflectionPaper(std::string_view id) const;
     std::optional<ResolvedTransmissionPrint> resolveTransmissionPrint(std::string_view id) const;
 
+    // ---- Run-time film stocks ------------------------------------------------------------------
+    // resolveFilmStock() looks in the mounted pack first and then in the run-time registry, so a
+    // registered stock is used exactly like a pack stock. A run-time stock can never stand in for
+    // a pack stock: registering an id the pack already defines is refused.
+    //
+    // These members are const because they act on the shared registry, not on the pack bytes.
+
+    // Imports one film stock JSON document and registers it under its own id, or under
+    // `id_override` when that is not empty. An id that is already registered is an error unless
+    // `replace_existing` is set, in which case the new definition supersedes the old one.
+    RuntimeStockAddResult addFilmStockJson(std::string_view json_utf8,
+                                           std::string_view id_override = {},
+                                           bool replace_existing = false) const;
+    // Returns false when `id` is not a registered run-time stock (pack stocks cannot be removed).
+    bool removeFilmStock(std::string_view id) const;
+    bool isRuntimeFilmStock(std::string_view id) const;
+    std::vector<std::string> listRuntimeFilmStockIds() const;
+    // Identifies the definition currently registered under `id`: 0 for a pack stock or an unknown
+    // id, otherwise a value that changes whenever the registered definition changes.
+    uint64_t filmStockRevision(std::string_view id) const;
+    uint64_t runtimeStockGeneration() const noexcept;
+
+    // Makes this view (and copies made from it afterwards) use `registry` instead of its own.
+    void attachRuntimeStocks(std::shared_ptr<RuntimeStockRegistry> registry) noexcept;
+    const std::shared_ptr<RuntimeStockRegistry>& runtimeStocks() const noexcept { return runtime_; }
+
 private:
     const AssetPack* root_ = nullptr;
     std::shared_ptr<std::vector<uint8_t>> owned_storage_; // Populated only for loadFile(); empty for zero-copy mmap
+    std::shared_ptr<RuntimeStockRegistry> runtime_;       // Shared by copies of this view
 };
 
 } // namespace film::assets
