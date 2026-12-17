@@ -211,7 +211,10 @@ typedef struct ff_context_desc {
  * white). The block is therefore added unscaled: a leak value v on a layer over metered mid-grey gives
  * that layer log2(1 + v) stops more exposure, exactly as in the reference. The leak is light the camera's
  * exposure does not control, so exposure_ev does not scale it (at exposure_ev e, grey exposes at 2^e and the
- * leak adds v). The output-side controls (print exposure, auto_expose, grading) act on it like on image light.
+ * leak adds v). Nor does metering: a still render solves auto_expose, auto levels and print tone on the frame
+ * without its leak, as a camera's meter and a print's timing would, so the leak adds light instead of being
+ * timed away and the rest of the frame prints as it would without it. A stream's live meter reads the frame it
+ * renders and does see the leak. A fixed print exposure and grading act on it like on image light.
  *
  * Where it enters. After the lens stage (filter, diffusion, vignette and veiling glare are measured on the
  * scene light only) and inside the exposure stage, before the emulsion does anything with the light: it is

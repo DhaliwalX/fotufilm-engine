@@ -515,6 +515,59 @@ void testCapi(const std::string& pack, const std::string& shaders, const LightLe
         EXPECT_TRUE(!pb.empty() && pb != pa && pa2 == pa, "the block is part of the cache key");
     }
 
+    // Metering ignores the leak: a frame with a strong leak solves the same print timing (auto exposure, or the print
+    // tone's own timing) as the same frame without one.
+    {
+        ff_light_leak_t strong = back;
+        for (int i = 0; i < 3; ++i) strong.weights[i] *= 16.0f;
+        struct Meter { const char* stock; ff_medium_kind_t medium; const char* print; uint32_t tone; int32_t autoExpose; const char* name; };
+        const Meter meters[] = {
+            {"portra400", FF_MEDIUM_TRANSMISSION_PRINT, "vision2383", FF_PRINT_TONE_OFF, 1, "auto exposure, print film"},
+            {"provia100f", FF_MEDIUM_DIRECT_VIEW, nullptr, FF_PRINT_TONE_OFF, 1, "auto exposure, slide"},
+            {"portra400", FF_MEDIUM_REFLECTION_PAPER_COLOR, "ra4_color_paper", FF_PRINT_TONE_GLOBAL, 0, "print tone, paper"},
+        };
+        const uint32_t w = 600, h = 400; // Small enough that the render is its own metering proxy without a leak
+        auto sp = makeScene(w, h);
+        ff_host_buffer_view_t sv{sp.data(), w, h, w * 16u, FF_FMT_RGBA32_FLOAT, 0};
+        ff_surface_t sin = nullptr;
+        EXPECT_TRUE(ff_surface_upload_host(ctx, &sv, &sin) == FF_OK, "meter upload");
+        for (const auto& m : meters) {
+            ff_graph_desc_t d{};
+            ff_graph_desc_init_default(&d);
+            d.stock_id = m.stock;
+            d.medium = m.medium;
+            if (m.print) d.print_or_paper_id = m.print;
+            d.print_tone_mode = m.tone;
+            d.auto_expose = m.autoExpose;
+            d.enable_grain = 0;
+            auto render = [&](const ff_light_leak_t* leak, ff_still_render_result_t& r) {
+                ff_graph_desc_t dd = d;
+                dd.light_leak = leak;
+                ff_session_still_invalidate_cache(still);
+                ff_surface_t out = nullptr;
+                std::vector<uint16_t> px(static_cast<size_t>(w) * h * 4u, 0u);
+                r = ff_still_render_result_t{};
+                if (ff_surface_create(ctx, w, h, FF_FMT_RGBA16_UNORM, FF_USAGE_RENDER_TARGET | FF_USAGE_COPY_SRC, &out) != FF_OK) return std::vector<uint16_t>{};
+                ff_host_buffer_view_t view{px.data(), w, h, w * 8u, FF_FMT_RGBA16_UNORM, 1};
+                const bool ok = ff_still_render(still, sin, 0x5EED0001ull, &dd, nullptr, out, &r) == FF_OK &&
+                                ff_surface_readback_host(ctx, out, &view) == FF_OK;
+                ff_surface_destroy(ctx, out);
+                return ok ? px : std::vector<uint16_t>{};
+            };
+            ff_still_render_result_t r0{}, r1{};
+            auto plain = render(nullptr, r0);
+            auto leaked = render(&strong, r1);
+            if (plain.empty() || leaked.empty()) { EXPECT_TRUE(false, std::string("meter renders: ") + m.name); continue; }
+            const size_t edge = (static_cast<size_t>(1) * w + w / 2u) * 4u;
+            const int dEdge = std::abs(int(leaked[edge]) - int(plain[edge]));
+            std::printf("  meter %-27s solved EV %+.4f without the leak, %+.4f with it; gap edge moves %d codes\n",
+                        m.name, r0.solved_exposure_ev, r1.solved_exposure_ev, dEdge);
+            EXPECT_TRUE(r0.solved_exposure_ev == r1.solved_exposure_ev, std::string("the leak does not move the meter: ") + m.name);
+            EXPECT_TRUE(dEdge > 1000, std::string("the strong leak shows: ") + m.name);
+        }
+        ff_surface_destroy(ctx, sin);
+    }
+
     // The stream path takes the same leak.
     {
         ff_session_stream_t stream = nullptr;

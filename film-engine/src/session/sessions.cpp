@@ -1301,6 +1301,17 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
         ? graph.scanner.target_stock_id
         : graph.simulate.stock_id;
 
+    // Metering (auto exposure, auto levels and print tone) reads the frame without its light leak: a leak is
+    // light the camera's meter and the print timing do not see, so it adds exposure instead of being timed away.
+    // A frame with a leak therefore meters exactly as the same frame without one.
+    const bool hasLightLeak = graph.producer == ProducerKind::Simulate && graph.simulate.light_leak.has_value();
+    std::optional<UnifiedGraphConfig> leakFreeGraph;
+    if (hasLightLeak) {
+        leakFreeGraph.emplace(graph);
+        leakFreeGraph->simulate.light_leak.reset();
+    }
+    const UnifiedGraphConfig& meterGraph = leakFreeGraph ? *leakFreeGraph : graph;
+
     bool isDigitalNegTone = false;
     if (graph.medium == SessionMediumKind::DigitalOutput &&
         graph.digital_output.style != DigitalReferenceStyle::CineonLog &&
@@ -1327,13 +1338,13 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
          !graph.digital_output.has_external_auto_shift);
 
     const uint64_t texKey = (input_content_hash != 0) ? 0ull : input_tex.id;
-    const uint64_t proxyKey = hashUpstreamKey(texKey, input_content_hash, sd.width, sd.height, 0u, 0u, graph, false, {});
+    const uint64_t proxyKey = hashUpstreamKey(texKey, input_content_hash, sd.width, sd.height, 0u, 0u, meterGraph, false, {});
     const bool alreadyHaveProxy = (input_content_hash != 0 && proxy_key_ == proxyKey &&
                                    proxy_mat_ && proxy_stats_.valid_pixel_count > 0);
     // When full-frame target is <= max_proxy_edge (or <= 2.6 MP preview) and needs stats,
     // develop ONCE and compute FilmStats straight off cached_dev_ instead of developing twice!
     const bool canReuseTargetForProxy =
-        needsProxyStats && !alreadyHaveProxy && optional_roi.empty() &&
+        needsProxyStats && !alreadyHaveProxy && optional_roi.empty() && !hasLightLeak &&
         td.width == sd.width && td.height == sd.height &&
         (std::max(sd.width, sd.height) <= max_proxy_edge_ ||
          static_cast<uint64_t>(sd.width) * sd.height <= 2600000ull);
@@ -1371,7 +1382,7 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
         res.proxy_cache_hit = false;
         res.canonical_proxy_stats = proxy_stats_;
     } else {
-        if (!ensureCanonicalProxy(input_tex, input_content_hash, graph, res.proxy_cache_hit, res.total_gpu_ms)) {
+        if (!ensureCanonicalProxy(input_tex, input_content_hash, meterGraph, res.proxy_cache_hit, res.total_gpu_ms)) {
             res.error = "canonical proxy develop failed (stock=" + activeStock +
                         ", size=" + std::to_string(sd.width) + "x" + std::to_string(sd.height) + ")";
             return res;
@@ -1422,7 +1433,7 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
     if (graph.print_tone.use_supplied_state && graph.print_tone.supplied_state.valid) {
         activeToneState = graph.print_tone.supplied_state;
     } else if (wantsPrintTone) {
-        if (!ensureCanonicalMeterFilm(input_tex, input_content_hash, graph, res.total_gpu_ms)) {
+        if (!ensureCanonicalMeterFilm(input_tex, input_content_hash, meterGraph, res.total_gpu_ms)) {
             res.error = "canonical grain-off meter develop failed (stock=" + activeStock + ")";
             return res;
         }
