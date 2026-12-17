@@ -151,7 +151,7 @@ private:
 
 struct RuntimeStockAddResult {
     bool                     ok = false;
-    bool                     id_conflict = false; // Refused because of the id, not the document
+    bool                     id_conflict = false; // Refused because of the id (taken, reserved or malformed), not the document
     bool                     replaced = false;  // An earlier definition under this id was superseded
     bool                     unchanged = false; // The id already held exactly this definition
     std::string              stock_id;

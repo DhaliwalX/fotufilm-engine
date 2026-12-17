@@ -1,30 +1,51 @@
 #include "film/assets/json_value.hpp"
 
+#include <clocale>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 
 #if defined(__APPLE__)
 #include <xlocale.h>
-#elif defined(__EMSCRIPTEN__) || defined(__linux__)
-#include <locale.h>
 #endif
 
 namespace film::assets {
 
-namespace {
-
-// JSON numbers always use '.', whatever numeric locale the host application has selected.
 double parseDoubleCLocale(const char* s, char** end) noexcept {
 #if defined(__APPLE__)
     return strtod_l(s, end, nullptr); // A null locale selects the C locale on Darwin.
-#elif defined(__EMSCRIPTEN__) || defined(__linux__)
-    static const locale_t cLocale = newlocale(LC_ALL_MASK, "C", static_cast<locale_t>(0));
-    return cLocale ? strtod_l(s, end, cLocale) : std::strtod(s, end);
 #else
-    return std::strtod(s, end);
+    // Portable path (Emscripten, Linux): strtod follows the global numeric locale, so present it
+    // the text with that locale's decimal point. Only the C and "." locales take the fast path.
+    const char* dp = std::localeconv() ? std::localeconv()->decimal_point : nullptr;
+    if (!dp || (dp[0] == '.' && dp[1] == '\0')) return std::strtod(s, end);
+    const size_t dpLen = std::strlen(dp);
+    char buf[512];
+    size_t o = 0;
+    const char* dot = nullptr;
+    for (const char* p = s; *p && o + dpLen + 1 < sizeof(buf); ++p) {
+        if (*p == '.' && !dot) {
+            dot = p;
+            std::memcpy(buf + o, dp, dpLen);
+            o += dpLen;
+        } else {
+            buf[o++] = *p;
+        }
+    }
+    buf[o] = '\0';
+    char* bufEnd = nullptr;
+    const double v = std::strtod(buf, &bufEnd);
+    if (end) {
+        size_t consumed = static_cast<size_t>(bufEnd - buf);
+        if (dot && consumed > static_cast<size_t>(dot - s)) consumed -= dpLen - 1; // map back past the point
+        *end = const_cast<char*>(s) + consumed;
+    }
+    return v;
 #endif
 }
+
+namespace {
 
 void appendUtf8(std::string& out, uint32_t cp) {
     if (cp < 0x80u) {
@@ -80,6 +101,7 @@ private:
 
     bool parseValue(JsonValue& out, int depth) {
         if (depth > JsonValue::kMaxDepth) return fail("document is nested too deeply");
+        if (++values_ > JsonValue::kMaxValues) return fail("document holds too many values");
         if (pos_ >= text_.size()) return fail("unexpected end of document");
         const char c = text_[pos_];
         switch (c) {
@@ -245,6 +267,7 @@ private:
     std::string_view text_;
     std::string&     error_;
     size_t           pos_ = 0;
+    size_t           values_ = 0;
 };
 
 const JsonValue* JsonValue::find(std::string_view key) const noexcept {

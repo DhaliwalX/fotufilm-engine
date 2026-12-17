@@ -529,6 +529,16 @@ std::shared_ptr<FilmMaterial> buildFilmMaterial(
     return mat;
 }
 
+// Same rule the importer applies to a stock id: 1 to 160 bytes, no control characters.
+bool isCleanStockId(std::string_view id) noexcept {
+    if (id.empty() || id.size() > 160) return false;
+    for (char ch : id) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c < 0x20u || c == 0x7Fu) return false;
+    }
+    return true;
+}
+
 // Ids the engine gives its built-in generic materials; a run-time stock may not claim them.
 bool isReservedStockId(std::string_view id) noexcept {
     return id.rfind("generic-", 0) == 0 || id.rfind("generic_", 0) == 0;
@@ -942,6 +952,12 @@ RuntimeStockAddResult AssetPackView::addFilmStockJson(std::string_view json_utf8
     RuntimeStockAddResult result;
     if (!runtime_) {
         result.error = "this pack view has no run-time stock registry";
+        return result;
+    }
+    // A malformed requested id is the caller's argument, not the document's fault.
+    if (!id_override.empty() && !isCleanStockId(id_override)) {
+        result.error = "the stock id must be 1 to 160 bytes with no control characters";
+        result.id_conflict = true;
         return result;
     }
     StockJsonImportResult imported = importFilmStockJson(json_utf8, id_override);

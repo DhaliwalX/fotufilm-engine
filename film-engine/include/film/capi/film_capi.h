@@ -604,7 +604,8 @@ int32_t     ff_pack_has_paper(ff_context_t ctx, const char* paper_id);
  *
  * ff_pack_add_stock_json fails if the id is already registered; ff_pack_replace_stock_json
  * registers the id or supersedes the definition already registered under it. Neither can replace a
- * stock of the mounted pack, and ids beginning with "generic" are reserved.
+ * stock of the mounted pack, and ids beginning with "generic-" or "generic_" are reserved. An id
+ * is 1 to 160 bytes of UTF-8 with no control characters.
  *
  * Errors (ff_last_error_message names the field or the reason):
  *   FF_ERR_INVALID_ARG   NULL arguments, or the id is taken / reserved / malformed.

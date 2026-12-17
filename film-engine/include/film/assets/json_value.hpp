@@ -11,6 +11,9 @@
 
 namespace film::assets {
 
+// strtod for '.'-decimal text whatever numeric locale the host application has selected.
+double parseDoubleCLocale(const char* s, char** end) noexcept;
+
 class JsonValue {
 public:
     enum class Kind : unsigned char { Null, Bool, Number, String, Array, Object };
@@ -41,7 +44,10 @@ public:
     // On failure returns false and writes a message naming the byte offset into `error`.
     static bool parse(std::string_view text, JsonValue& out, std::string& error);
 
-    static constexpr int kMaxDepth = 64;
+    static constexpr int    kMaxDepth  = 64;
+    // Upper bound on the number of values (of any kind) in one document. Each parsed value costs
+    // about 90 bytes, so this caps the tree at a few tens of megabytes whatever the input holds.
+    static constexpr size_t kMaxValues = 500000;
 
 private:
     friend class JsonParser;

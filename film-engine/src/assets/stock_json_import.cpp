@@ -31,6 +31,7 @@
 #if defined(__APPLE__)
 #include <xlocale.h>
 #endif
+#include <clocale>
 
 #if defined(__clang__)
 #pragma STDC FP_CONTRACT OFF
@@ -113,14 +114,6 @@ private:
     double c_     = 0.0;
 };
 
-double strtodC(const char* s) noexcept {
-#if defined(__APPLE__)
-    return strtod_l(s, nullptr, nullptr);
-#else
-    return std::strtod(s, nullptr);
-#endif
-}
-
 // Python's round(x, ndigits) for a finite float and small non-negative ndigits: the exact binary
 // value is rounded half-to-even to `ndigits` decimals, then read back as the nearest double.
 double pyRound(double x, int ndigits) noexcept {
@@ -130,13 +123,14 @@ double pyRound(double x, int ndigits) noexcept {
     const int n = snprintf_l(buf, sizeof(buf), nullptr, "%.*f", ndigits, x);
 #else
     const int n = std::snprintf(buf, sizeof(buf), "%.*f", ndigits, x);
-    if (n > 0 && static_cast<size_t>(n) < sizeof(buf)) {
-        // Guard against a numeric locale that prints a decimal comma.
-        for (int i = 0; i < n; ++i) if (buf[i] == ',') buf[i] = '.';
-    }
 #endif
     if (n <= 0 || static_cast<size_t>(n) >= sizeof(buf)) return x;
-    return strtodC(buf);
+#if !defined(__APPLE__)
+    // A numeric locale may print another decimal point; read the text back the same way.
+    const char* dp = std::localeconv() ? std::localeconv()->decimal_point : nullptr;
+    if (dp && !(dp[0] == '.' && dp[1] == '\0')) return std::strtod(buf, nullptr);
+#endif
+    return parseDoubleCLocale(buf, nullptr);
 }
 
 double softplus(double x) noexcept {
@@ -1231,6 +1225,11 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
         if (pyMaxOf(monoSens) <= 0.0) {
             for (size_t i = 0; i < static_cast<size_t>(kBands); ++i) monoSens[i] = pyMax(0.0, spectral.sens[1][i]);
         }
+        // The reference would write a film that can never be exposed; refuse it instead.
+        if (!(pyMaxOf(monoSens) > 0.0)) {
+            ctx.fail("the spectral sensitivity is zero at every wavelength");
+            return false;
+        }
         for (const RawCondition& rc : rawConds) {
             ConditionOut cond;
             cond.stops = rc.stops;
@@ -1273,6 +1272,13 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
     }
 
     // ---- Colour stocks -------------------------------------------------------------------------
+    // The reference would write a layer that can never be exposed; refuse it instead.
+    for (size_t c = 0; c < 3; ++c) {
+        if (!(pyMaxOf(spectral.sens[c]) > 0.0)) {
+            ctx.fail("spectral layer sensitivity " + std::to_string(c) + " is zero at every wavelength");
+            return false;
+        }
+    }
     const Spec3& dyesRaw = spectral.dyes;
     Vec3 dyePeaks;
     Spec3 unitDyes;

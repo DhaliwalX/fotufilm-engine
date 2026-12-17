@@ -31,8 +31,9 @@ struct StockJsonImportResult {
     std::vector<std::string> warnings;    // Accepted, but something was ignored or defaulted
 };
 
-// Upper bound on an accepted JSON document, in bytes.
-constexpr size_t kMaxStockJsonBytes = 16u * 1024u * 1024u;
+// Upper bound on an accepted JSON document, in bytes. The largest open stock profile is under
+// 1 MB; a film made in an app's editor is a few tens of kilobytes.
+constexpr size_t kMaxStockJsonBytes = 4u * 1024u * 1024u;
 
 // Builds the single-stock pack. `id_override`, when not empty, is the id the stock is stored
 // under; the document's own id still selects the importer's per-stock tables (known ISO speeds
