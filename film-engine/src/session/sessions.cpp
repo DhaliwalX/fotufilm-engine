@@ -124,6 +124,7 @@ uint64_t hashUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
         h = hashPod(g.simulate.carrier_shadow_radius_px, h);
         h = hashPod(g.simulate.carrier_filing_depth_px, h);
         h = hashPod(g.simulate.carrier_filing_cell_px, h);
+        h = graph::hashLightLeak(g.simulate.light_leak, h);
     } else {
         h = hashPod(g.scanner.tier, h);
         h = fnv1a(g.scanner.target_stock_id.data(), g.scanner.target_stock_id.size(), h);
@@ -250,6 +251,7 @@ uint64_t hashMeterUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
         h = hashPod(g.simulate.carrier_shadow_radius_px, h);
         h = hashPod(g.simulate.carrier_filing_depth_px, h);
         h = hashPod(g.simulate.carrier_filing_cell_px, h);
+        h = graph::hashLightLeak(g.simulate.light_leak, h);
     } else {
         h = hashPod(g.scanner.tier, h);
         h = fnv1a(g.scanner.target_stock_id.data(), g.scanner.target_stock_id.size(), h);
@@ -1299,6 +1301,17 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
         ? graph.scanner.target_stock_id
         : graph.simulate.stock_id;
 
+    // Metering (auto exposure, auto levels and print tone) reads the frame without its light leak: a leak is
+    // light the camera's meter and the print timing do not see, so it adds exposure instead of being timed away.
+    // A frame with a leak therefore meters exactly as the same frame without one.
+    const bool hasLightLeak = graph.producer == ProducerKind::Simulate && graph.simulate.light_leak.has_value();
+    std::optional<UnifiedGraphConfig> leakFreeGraph;
+    if (hasLightLeak) {
+        leakFreeGraph.emplace(graph);
+        leakFreeGraph->simulate.light_leak.reset();
+    }
+    const UnifiedGraphConfig& meterGraph = leakFreeGraph ? *leakFreeGraph : graph;
+
     bool isDigitalNegTone = false;
     if (graph.medium == SessionMediumKind::DigitalOutput &&
         graph.digital_output.style != DigitalReferenceStyle::CineonLog &&
@@ -1325,13 +1338,13 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
          !graph.digital_output.has_external_auto_shift);
 
     const uint64_t texKey = (input_content_hash != 0) ? 0ull : input_tex.id;
-    const uint64_t proxyKey = hashUpstreamKey(texKey, input_content_hash, sd.width, sd.height, 0u, 0u, graph, false, {});
+    const uint64_t proxyKey = hashUpstreamKey(texKey, input_content_hash, sd.width, sd.height, 0u, 0u, meterGraph, false, {});
     const bool alreadyHaveProxy = (input_content_hash != 0 && proxy_key_ == proxyKey &&
                                    proxy_mat_ && proxy_stats_.valid_pixel_count > 0);
     // When full-frame target is <= max_proxy_edge (or <= 2.6 MP preview) and needs stats,
     // develop ONCE and compute FilmStats straight off cached_dev_ instead of developing twice!
     const bool canReuseTargetForProxy =
-        needsProxyStats && !alreadyHaveProxy && optional_roi.empty() &&
+        needsProxyStats && !alreadyHaveProxy && optional_roi.empty() && !hasLightLeak &&
         td.width == sd.width && td.height == sd.height &&
         (std::max(sd.width, sd.height) <= max_proxy_edge_ ||
          static_cast<uint64_t>(sd.width) * sd.height <= 2600000ull);
@@ -1369,7 +1382,7 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
         res.proxy_cache_hit = false;
         res.canonical_proxy_stats = proxy_stats_;
     } else {
-        if (!ensureCanonicalProxy(input_tex, input_content_hash, graph, res.proxy_cache_hit, res.total_gpu_ms)) {
+        if (!ensureCanonicalProxy(input_tex, input_content_hash, meterGraph, res.proxy_cache_hit, res.total_gpu_ms)) {
             res.error = "canonical proxy develop failed (stock=" + activeStock +
                         ", size=" + std::to_string(sd.width) + "x" + std::to_string(sd.height) + ")";
             return res;
@@ -1420,7 +1433,7 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
     if (graph.print_tone.use_supplied_state && graph.print_tone.supplied_state.valid) {
         activeToneState = graph.print_tone.supplied_state;
     } else if (wantsPrintTone) {
-        if (!ensureCanonicalMeterFilm(input_tex, input_content_hash, graph, res.total_gpu_ms)) {
+        if (!ensureCanonicalMeterFilm(input_tex, input_content_hash, meterGraph, res.total_gpu_ms)) {
             res.error = "canonical grain-off meter develop failed (stock=" + activeStock + ")";
             return res;
         }
@@ -2662,8 +2675,15 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     up.scene_creative[3] = std::clamp(cfg.simulate.scene_vibrance, -1.0f, 1.0f);
     uploadExistingPod(dev, slot.ubo_expose, up);
 
+    // Optional light leak: the same stage as the still graph (light_leak.hpp).
+    LightLeakStage::Pass leakPass;
+    if (!ctx_.runtime().lightLeak().prepare(cfg.simulate.light_leak, leakPass)) {
+        res.error = "light leak: pipeline unavailable";
+        return res;
+    }
+
+    UpstreamExposeParamsGPU hup{};
     if (halo_stride_ > 1u) {
-        UpstreamExposeParamsGPU hup{};
         hup.width           = halo_base_w_;
         hup.height          = halo_base_h_;
         hup.lut_grid_n      = expLutGridN;
@@ -3242,14 +3262,22 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         // 1. Upstream Expose full-res + identical bounded halation pyramid as FilmEngineRuntime::buildGlobalHalationPyramid
         BufferBinding bExp[1] = {{slot.ubo_expose, 0}};
         TextureBinding tExp[3] = {{scene_tex}, {lut_exposure_}, {tex_exp_}};
-        enc.dispatchCompute(pso_expose_, {bExp, tExp, {}}, width_, height_, 1, 16, 16, 1);
+        if (leakPass.active()) {
+            leakPass.dispatch(enc, up, scene_tex, lut_exposure_, tex_exp_);
+        } else {
+            enc.dispatchCompute(pso_expose_, {bExp, tExp, {}}, width_, height_, 1, 16, 16, 1);
+        }
 
         GpuTextureHandle haloCur = tex_exp_;
         if (halo_stride_ > 1u) {
             GpuTextureHandle baseDst = halo_ds_levels_.empty() ? tex_halo_a_ : tex_halo_base_;
             BufferBinding bHExp[1] = {{slot.ubo_halo_expose, 0}};
             TextureBinding tHExp[3] = {{scene_tex}, {lut_exposure_}, {baseDst}};
-            enc.dispatchCompute(pso_expose_, {bHExp, tHExp, {}}, halo_base_w_, halo_base_h_, 1, 16, 16, 1);
+            if (leakPass.active()) {
+                leakPass.dispatch(enc, hup, scene_tex, lut_exposure_, baseDst);
+            } else {
+                enc.dispatchCompute(pso_expose_, {bHExp, tHExp, {}}, halo_base_w_, halo_base_h_, 1, 16, 16, 1);
+            }
             haloCur = baseDst;
         }
         for (size_t i = 0; i < halo_ds_levels_.size(); ++i) {

@@ -11,12 +11,14 @@
 #include "film/compute/transient_pool.hpp"
 #include "film/core/types.hpp"
 #include "film/grain/emulsion_grain_engine.hpp"
+#include "film/graph/light_leak.hpp"
 #include "film/graph/spectral_lut_cache.hpp"
 
 #include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -106,6 +108,8 @@ struct FilmSimulateParams {
     float                carrier_shadow_radius_px    = -1.0f;
     float                carrier_filing_depth_px     =  0.0f;
     float                carrier_filing_cell_px      =  1.0f;
+    // Optional light leak (light_leak.hpp), resolved by the host; added to the exposure stage's output.
+    std::optional<LightLeakParamsGPU> light_leak;
 };
 
 enum class OutputMediumKind : uint8_t {
@@ -355,6 +359,7 @@ public:
     SpectralLUTCache& lutCache() noexcept { return lut_cache_; }
     grain::EmulsionGrainEngine& grainEngine() noexcept { return grain_engine_; }
     compute::TransientTexturePool& transientPool() noexcept { return pool_; }
+    LightLeakStage& lightLeak() noexcept { return light_leak_; }
     LutCacheStats lutCacheStats() const noexcept { return lut_cache_.stats(); }
     uint64_t transientPoolAllocations() const noexcept { return pool_.totalAllocations(); }
     uint64_t transientPoolHits() const noexcept { return pool_.cacheHits(); }
@@ -429,6 +434,7 @@ private:
     compute::TransientTexturePool pool_;
     SpectralLUTCache              lut_cache_;
     grain::EmulsionGrainEngine    grain_engine_;
+    LightLeakStage                light_leak_;
 
     compute::GpuComputePipelineHandle pso_upstream_expose_{};
     compute::GpuComputePipelineHandle pso_downsample_{};

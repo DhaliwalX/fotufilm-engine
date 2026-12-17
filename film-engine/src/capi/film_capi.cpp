@@ -324,6 +324,19 @@ bool applyV2PrintTone(const uint32_t print_tone_mode,
     return true;
 }
 
+// Light leak: validates and copies the caller's resolved block (film_capi.h, "Light leak").
+static_assert(sizeof(ff_light_leak_t) == sizeof(film::graph::LightLeakParamsGPU), "ff_light_leak_t layout mismatch");
+bool applyLightLeak(const ff_light_leak_t* leak, film::graph::FilmSimulateParams& sim, std::string& err) {
+    sim.light_leak.reset();
+    if (!leak) return true;
+    film::graph::LightLeakParamsGPU block{};
+    std::memcpy(&block, leak, sizeof(block));
+    bool active = false;
+    if (!film::graph::validateLightLeak(block, active, err)) return false;
+    if (active) sim.light_leak = block;
+    return true;
+}
+
 bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConfig& g, std::string& err) {
     if (in_d.struct_size < kGraphDescV1Size || in_d.struct_size > sizeof(ff_graph_desc_t)) {
         err = "ff_graph_desc_t::struct_size mismatch (call ff_graph_desc_init_default)";
@@ -815,6 +828,7 @@ bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConf
         g.display.white_scale            = 1.0f;
         g.display.delivery_intent        = film::graph::DisplayDeliveryIntent::Legacy;
     }
+    if (g.producer != film::session::ProducerKind::Scan && !applyLightLeak(d.light_leak, g.simulate, err)) return false;
     return true;
 }
 
@@ -1116,6 +1130,7 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
         sc.display.white_scale             = 1.0f;
         sc.display.delivery_intent         = film::graph::DisplayDeliveryIntent::Legacy;
     }
+    if (!applyLightLeak(d.light_leak, sc.simulate, err)) return false;
     return true;
 }
 

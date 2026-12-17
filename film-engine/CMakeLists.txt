@@ -178,6 +178,7 @@ if(APPLE OR EMSCRIPTEN)
         src/grain/crystal_emulsion.cpp
         src/grain/emulsion_grain_engine.cpp
         src/graph/spectral_lut_cache.cpp
+        src/graph/light_leak.cpp
         src/graph/render_graph.cpp
         src/scanner/film_scanner.cpp
         src/print/print_tone.cpp
@@ -398,6 +399,18 @@ if(APPLE AND TARGET FilmGraph AND SLANGC_EXECUTABLE)
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/custom_stocks"
         )
     endif()
+
+    # Light leak: Vogel's field against the Swift reference, region parity and no-leak identity
+    add_executable(test_light_leak tests/test_light_leak.cpp)
+    target_link_libraries(test_light_leak PRIVATE FilmCAPI)
+    target_compile_options(test_light_leak PRIVATE -Wall -Wextra -Wpedantic)
+    add_dependencies(test_light_leak film_test_pack)
+    add_test(NAME light_leak
+        COMMAND test_light_leak
+            "${TEST_PACK_PATH}"
+            "${SHADER_METAL_OUT}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/light_leak_reference.txt"
+    )
 
     add_test(NAME slang_wgsl_core_baseline
         COMMAND "${FILM_PYTHON3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_slang_shaders.py"

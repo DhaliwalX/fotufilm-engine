@@ -216,6 +216,8 @@ def main():
         entry = item["entry"]
         stage = item["stage"]
         stem = item["stem"]
+        # Optional preprocessor macros: one source file can build several variants (one stem each).
+        defines = [f"-D{d}" for d in item.get("defines", [])]
 
         metal_src = args.metal_out / f"{stem}.metal"
         air_path = args.metal_out / f"{stem}.air"
@@ -239,7 +241,7 @@ def main():
 
         if not args.skip_wgsl:
             run_cmd([
-                args.slangc, str(src), "-I", str(args.shader_dir),
+                args.slangc, str(src), "-I", str(args.shader_dir), *defines,
                 "-entry", entry, "-stage", stage, "-target", "wgsl",
                 "-o", str(wgsl_path),
             ])
@@ -248,7 +250,7 @@ def main():
 
         if not args.no_metal:
             run_cmd([
-                args.slangc, str(src), "-I", str(args.shader_dir),
+                args.slangc, str(src), "-I", str(args.shader_dir), *defines,
                 "-entry", entry, "-stage", stage, "-target", "metal",
                 "-o", str(metal_src),
             ])

@@ -218,6 +218,44 @@ bool loadPPMorPFM(const std::string& path, bool linear_input, uint32_t& out_w, u
     return true;
 }
 
+// A light leak block (ff_light_leak_t / LightLeakParamsGPU) as text: 108 whitespace-separated values in
+// the block's order (or the first 104, leaving the window as the whole frame), the four mode values as
+// integers, optionally after the word "block"; '#' starts a comment line. The Swift model writes it:
+// LightLeak.vogelBlock (FotufilmCore).
+bool loadLightLeak(const std::string& path, LightLeakParamsGPU& out) {
+    std::ifstream f(path);
+    if (!f) return false;
+    std::vector<std::string> tokens;
+    std::string line;
+    while (std::getline(f, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        std::istringstream in(line);
+        std::string tok;
+        while (in >> tok) {
+            if (tokens.empty() && tok == "block") continue;
+            tokens.push_back(tok);
+        }
+    }
+    if (tokens.size() != 104u && tokens.size() != 108u) return false;
+    float* fl = reinterpret_cast<float*>(&out);
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        try {
+            size_t pos = 0;
+            if (i >= 16u && i < 20u) {
+                const unsigned long v = std::stoul(tokens[i], &pos, 10);
+                const uint32_t u = static_cast<uint32_t>(v);
+                std::memcpy(fl + i, &u, sizeof(u));
+            } else {
+                fl[i] = std::stof(tokens[i], &pos);
+            }
+            if (pos != tokens[i].size()) return false;
+        } catch (...) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool writePPM8(const std::string& path, uint32_t w, uint32_t h, const std::vector<uint8_t>& rgba) {
     std::ofstream f(path, std::ios::binary);
     if (!f) return false;
@@ -292,7 +330,9 @@ void printUsage() {
               << "  --bloom <0..1>                   Pre-gate Pro-Mist diffusion strength\n"
               << "  --surface glossy|lustre|matte    Post-display FilmFinishing surface\n"
               << "  --border <0..0.25>               Darkroom easel border fraction\n"
-              << "  --gamut srgb|p3|rec2020          Display gamut (default: srgb)\n";
+              << "  --gamut srgb|p3|rec2020          Display gamut (default: srgb)\n"
+              << "  --leak <block.txt>               Light leak: the 108 (or 104) values of ff_light_leak_t (LightLeak.vogelBlock)\n"
+              << "  --leak-scale <k>                 Multiply the leak's weights by k (2 = one stop more; default: 1)\n";
 }
 
 } // namespace
@@ -307,6 +347,8 @@ int main(int argc, char** argv) {
     std::vector<std::pair<std::string, std::string>> stockJsons; // (path, id override)
     uint32_t width = 1920, height = 1080;
     uint32_t benchFrames = 30;
+    std::string leakPath;
+    float leakScale = 1.0f;
 
     UnifiedGraphConfig cfg{};
     cfg.simulate.stock_id            = "vision500t";
@@ -431,6 +473,10 @@ int main(int argc, char** argv) {
             else if (val == "lustre") cfg.finishing.surface = PaperSurfaceFinish::Lustre;
             else if (val == "matte")  cfg.finishing.surface = PaperSurfaceFinish::MatteRag;
             else { std::cerr << "Error: Invalid --surface: " << val << "\n"; return 2; }
+        } else if (a == "--leak") {
+            if (!requireVal(leakPath)) return 2;
+        } else if (a == "--leak-scale") {
+            if (!requireVal(val) || !parseF32(a, val, leakScale) || leakScale < 0.0f) return 2;
         } else if (a == "--gamut") {
             if (!requireVal(val)) return 2;
             if (val == "srgb")         cfg.display.gamut = DisplayGamut::SRGB;
@@ -441,6 +487,22 @@ int main(int argc, char** argv) {
             std::cerr << "Error: Unknown argument: " << a << "\n";
             return 2;
         }
+    }
+
+    if (!leakPath.empty()) {
+        LightLeakParamsGPU leak{};
+        if (!loadLightLeak(leakPath, leak)) {
+            std::cerr << "Error: --leak expects 108 or 104 values (ff_light_leak_t): " << leakPath << "\n";
+            return 2;
+        }
+        for (float& w : leak.weights) w *= leakScale;
+        bool active = false;
+        std::string err;
+        if (!validateLightLeak(leak, active, err)) {
+            std::cerr << "Error: --leak: " << err << "\n";
+            return 2;
+        }
+        if (active) cfg.simulate.light_leak = leak;
     }
 
     if (packPath.empty() || (!listAssets && shaderDir.empty())) {

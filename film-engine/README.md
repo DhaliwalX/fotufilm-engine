@@ -52,8 +52,9 @@ cmake -S film-engine -B film-engine/build \
 3. `phase2_print_and_scanner` — GPU threadgroup-privatized `FilmStats`, `OutputSolvers` (`KnownCalibrated` vs `UnknownUncalibrated`, `solvePickNeutral`, `transferIntent`), Vision 2383 Fast/Spatial/Multi-Gen/Cholesky-GH, RA-4 & 2-pass Split-Grade VC B&W, and 3-tier `FilmScanner` across 6 lamp×sensor combinations piping directly into Vision 2383 & VC B&W paper.
 4. `phase3_sessions_and_capi` — `FilmLens`, `FilmFinishing`, `StillSession` full-vs-ROI proxy invariance, `RollSession` 5-frame calibration consistency, `StreamSession` 120-frame zero-alloc soak test, and strict pure-C99 (`-std=c99 -Werror`) `FilmCAPI` lifecycle.
 5. `phase4_emulsion_grain` — Multi-pitch `48 µm` circular RMS calibration (`< 3%`) across Color Negative, B&W Silver, and Reversal, density-granularity laws $\sigma(D)$, B&W 3-lobe clump autocorrelation & shadow/highlight polarity flip, `1024²` anti-repetition & raw RGB independence, 4× cross-resolution correlation, push/pull tank shift, `0.000000` MonoSilver tiled seams, and `FilmCAPI` `grain_softness` / `grain_colour_scale` controls.
-6. `slang_wgsl_core_baseline` — Verifies all `46` Slang shaders compile cleanly to both Apple Metal `.metallib` and WebGPU Core Baseline `.wgsl` (`requiredFeatures: []`).
-7. `runtime_stocks` (when the open stock profiles are present) — every stock JSON registered at run time matches the pack-built stock field for field, renders identically on screen, digital, print-film and paper media, films made in an app's editor (`tests/fixtures/custom_stocks`) render sensibly, and bad documents and replaced or removed stocks fail cleanly.
+6. `light_leak` — Light-leak exposure stage against the Swift CPU reference (`tests/light_leak_reference.txt`), regions vs whole frame through the C API, and no-leak identity.
+7. `slang_wgsl_core_baseline` — Verifies all `46` Slang shaders compile cleanly to both Apple Metal `.metallib` and WebGPU Core Baseline `.wgsl` (`requiredFeatures: []`).
+8. `runtime_stocks` (when the open stock profiles are present) — every stock JSON registered at run time matches the pack-built stock field for field, renders identically on screen, digital, print-film and paper media, films made in an app's editor (`tests/fixtures/custom_stocks`) render sensibly, and bad documents and replaced or removed stocks fail cleanly.
 
 ## Standalone GPU CLI (`film-cli`)
 
@@ -89,6 +90,22 @@ and selects it unless `--stock` names another. Repeat it to register several; fo
 listed as warnings. Applications do the same through `ff_pack_add_stock_json`,
 `ff_pack_replace_stock_json` and `ff_pack_remove_stock` (see `film_capi.h`); registering a stock
 takes about a millisecond.
+
+### Light leaks
+
+A light leak is light that reaches the film without passing through the lens: a gap in the camera back, a
+gap in front of the film, or the lips of a 135 cassette. The engine adds it to each layer's exposure after
+the lens and before halation, MTF, DIR and development, so the film's own curves decide how it looks. The
+Swift model resolves a leak for a stock, a scene light and a frame (`LightLeak.vogelBlock` in FotufilmCore)
+into `ff_light_leak_t`; point `ff_graph_desc_t::light_leak` (or `ff_stream_desc_t::light_leak`) at it.
+Leave it `NULL` and nothing changes. An input that is only part of the frame (a zoomed-in view) gives its
+place on the frame in the block's `window`. `film-cli` reads the same block from a text file of its values:
+
+```bash
+./film-engine/build/film-cli --pack film-engine/build/test_open_pack.ffpack \
+  --shaders film-engine/build/shaders/metal --stock portra400 --medium direct \
+  --leak leak.txt --leak-scale 2 --output leaked.ppm
+```
 
 ### Measured Apple M4 Pro 4K (`3840×2160`, All Spatial Stages + Physical Emulsion Grain Active)
 

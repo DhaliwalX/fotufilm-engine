@@ -195,6 +195,69 @@ typedef struct ff_context_desc {
     uint64_t         transient_pool_bytes;/* 0 => default (128 MB) */
 } ff_context_desc_t;
 
+/*
+ * Light leak
+ * ----------
+ * Light that reaches the film by a path other than the lens: a gap in the camera back, a gap in front of
+ * the film (lens mount, bellows), or the lips of a 135 cassette. The engine does not resolve leaks itself:
+ * the host resolves a leak for a stock, a scene light and a frame with the Swift model
+ * (FotufilmCore `LightLeak.vogelBlock`; its CPU reference is `LightLeak.exposure`) and passes the resolved block here. The engine evaluates the same field per
+ * pixel in its exposure stage (UpstreamExpose.slang).
+ *
+ * Units. weights[0..2] are the R, G and B records' exposure where the leak is brightest, in the model's
+ * unit: each layer's exposure from metered mid-grey is 1. That is this engine's exposure unit as it is:
+ * an 18 % grey scene (linear Rec.2020 0.18, 0.18, 0.18) at exposure_ev 0 exposes every layer at 1
+ * (log10 H = 0 on the stock's characteristic curves; the exposure table is normalised to the working
+ * white). The block is therefore added unscaled: a leak value v on a layer over metered mid-grey gives
+ * that layer log2(1 + v) stops more exposure, exactly as in the reference. The leak is light the camera's
+ * exposure does not control, so exposure_ev does not scale it (at exposure_ev e, grey exposes at 2^e and the
+ * leak adds v). Nor does metering: a still render solves auto_expose, auto levels and print tone on the frame
+ * without its leak, as a camera's meter and a print's timing would, so the leak adds light instead of being
+ * timed away and the rest of the frame prints as it would without it. A stream's live meter reads the frame it
+ * renders and does see the leak. A fixed print exposure and grading act on it like on image light.
+ *
+ * Where it enters. After the lens stage (filter, diffusion, vignette and veiling glare are measured on the
+ * scene light only) and inside the exposure stage, before the emulsion does anything with the light: it is
+ * blurred by the film MTF, halates, drives the DIR couplers, is developed and gets grain like image light.
+ * The camera gate (gate_rect_px) does not mask it. camera_preflash is separate and unchanged.
+ *
+ * Position. The field is a function of each pixel's place on the whole frame. By default the input IS the
+ * whole frame: pixel (x, y) of a W x H input lies at ((x + 0.5) / W * frame[0], (y + 0.5) / H * frame[1])
+ * millimetres. A region (optional_roi), the engine's internal tiles and the whole frame therefore lay down
+ * identical values, and a reduced-size preview of the same input sees the same field at its own pixels. An
+ * input that is only part of the frame (a zoomed-in view rendered at a higher density) states where it lies in
+ * window: its left and top edges and its width and height, as fractions of the frame, so pixel (x, y) lies
+ * (window[0] + (x + 0.5) / W * window[2]) * frame[0] millimetres across, and likewise down. A window whose
+ * width or height is 0 is the whole frame. Resolve the block for the whole frame; frame[2], the pitch, is
+ * informational.
+ *
+ * Records. A monochrome stock's single layer is record R (the model resolves its three records alike).
+ * Reversal stocks need nothing special: more exposure gives less density. The 4th weight and depth (the
+ * donor record) are ignored: this engine renders three exposure layers and no separate donor layer, for
+ * image light as for the leak. FF_PRODUCER_SCAN has no exposure stage and ignores the leak.
+ *
+ * Validation. With a non-NULL light_leak the call returns FF_ERR_INVALID_ARG for a NaN or infinite value,
+ * mode[0] above 2, mode[1] above 1, mode[2] above 48, a frame size that is not positive, frame[3] below 1,
+ * a negative weight, a negative window width or height, a gap side other than 0..3 or a gap half opening or
+ * distance that is not positive (sources 0 and 1), or a lips spread that is not positive (source 2). A block whose R, G and B weights are
+ * all 0, or lips without stripes, adds nothing and is the same as NULL.
+ *
+ * Cost. NULL (the default) renders bit-identically to, and as fast as, an engine without the feature: the
+ * ordinary exposure pipeline runs and nothing is allocated. With a leak the exposure stage runs a variant
+ * that evaluates the field at every pixel it exposes.
+ */
+typedef struct ff_light_leak {
+    float    weights[4];   /* Exposure where the leak is brightest: R, G, B, donor (ignored) */
+    float    depths[4];    /* Optical depth from the back, R, G, B, donor (ignored); < 0 => the light never reaches it */
+    float    frame[4];     /* Frame width mm, height mm, mm per pixel (informational), support refractive index */
+    float    gap[4];       /* Gap side (0 top, 1 right, 2 bottom, 3 left), centre mm along it, half opening mm, distance mm */
+    uint32_t mode[4];      /* Source (0 back, 1 front, 2 cassette lips), film runs horizontally (1/0), stripe count, 0 */
+    float    lips[4];      /* This frame's start along the roll mm, spread mm, the first stripe's turn of the roll, 0 */
+    float    legendre[32]; /* 16 Gauss-Legendre (node, weight) pairs on [-1, 1] */
+    float    stripes[48];  /* Lip stripe positions along the roll, mm from frame 1's leading edge; mode[2] used */
+    float    window[4];    /* The input's rect on the frame as fractions: left, top, width, height; 0 width => whole */
+} ff_light_leak_t;         /* 432 bytes */
+
 typedef struct ff_graph_desc {
     uint32_t           struct_size;
     ff_producer_kind_t producer;
@@ -390,6 +453,9 @@ typedef struct ff_graph_desc {
     int32_t               use_supplied_tone_state;      /* Non-zero => reuse supplied_tone_state (preview->export/tiled) */
     ff_print_tone_state_t supplied_tone_state;
     int32_t               meter_rect_explicit;          /* Non-zero => user-selected meter region (0% inset, no sky heuristic) */
+
+    /* ---- Appended; a smaller struct_size leaves it NULL ---- */
+    const ff_light_leak_t* light_leak;                  /* NULL (default) = none; see "Light leak" above. Copied by the call */
 } ff_graph_desc_t;
 
 typedef struct ff_still_render_result {
@@ -544,6 +610,9 @@ typedef struct ff_stream_desc {
     int32_t               use_supplied_tone_state;
     ff_print_tone_state_t supplied_tone_state;
     int32_t               meter_rect_explicit;
+
+    /* ---- Appended; a smaller struct_size leaves it NULL ---- */
+    const ff_light_leak_t* light_leak;                  /* NULL (default) = none; same meaning as in ff_graph_desc_t */
 } ff_stream_desc_t;
 
 typedef struct ff_stream_frame_result {
