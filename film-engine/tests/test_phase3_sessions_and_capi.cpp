@@ -616,6 +616,58 @@ void testPhase34AuditBlockers(RenderContext& ctx) {
         auto ra4Px = readbackRGBA8(dev, outFull, W, H);
         EXPECT_TRUE(rRa4.ok && ra4Px[(96 * W + 96) * 4 + 1] > ra4Px[(32 * W + 32) * 4 + 1] + 40,
                     "MonoSilver ReflectionPaperColor renders positive tonal separation");
+
+        // Variable-contrast paper streams like the still prints it: unfiltered, then a hard (magenta) grade
+        // with preflash and detail hold.
+        auto vcStillVsStream = [&](float magenta, float preflash, float detail, uint32_t& diffOut,
+                                   std::vector<uint8_t>& stillOut) {
+            VcEnlargerPassConfig pass{};
+            pass.enlarger_kelvin = 3200.0f;
+            pass.exposure_stops = 0.4f;
+            pass.preflash_linear_h = preflash;
+            for (size_t w = 0; w < kSpectralBands; ++w) {
+                const float nm = 380.0f + 5.0f * static_cast<float>(w);
+                const float g = std::exp(-0.5f * ((nm - 550.0f) / 45.0f) * ((nm - 550.0f) / 45.0f));
+                pass.filter_transmittance[w] = std::pow(10.0f, -magenta * g);
+            }
+            UnifiedGraphConfig gv{};
+            gv.simulate = gm.simulate;
+            gv.medium = SessionMediumKind::ReflectionPaperVC;
+            gv.paper_vc.paper_id = "vc_bw_multigrade";
+            gv.paper_vc.shadow_detail = detail;
+            gv.paper_vc.highlight_detail = detail;
+            gv.vc_passes = {pass};
+            auto rStill = monoSess.render(quadTex, 0xB00001ull, gv, outFull);
+            stillOut = readbackRGBA8(dev, outFull, W, H);
+
+            StreamConfig sv{};
+            sv.simulate = gv.simulate;
+            sv.medium = SessionMediumKind::ReflectionPaperVC;
+            sv.enable_temporal_stats = false;
+            sv.paper_vc = gv.paper_vc;
+            sv.vc_pass = pass;
+            StreamSession vcStream(ctx);
+            const bool prepOk = vcStream.prepare(W, H, PixelFormat::RGBA8Unorm, sv);
+            auto rStr = prepOk ? vcStream.renderFrame(quadTex, sv, outFull) : StreamFrameResult{};
+            auto strPx = readbackRGBA8(dev, outFull, W, H);
+            diffOut = 0;
+            for (size_t i = 0; i < stillOut.size(); ++i) {
+                diffOut = std::max(diffOut, static_cast<uint32_t>(std::abs(int(stillOut[i]) - int(strPx[i]))));
+            }
+            vcStream.releaseResources();
+            return rStill.ok && prepOk && rStr.ok;
+        };
+        uint32_t vcDiff = 0, vcHardDiff = 0;
+        std::vector<uint8_t> vcPx, vcHardPx;
+        const bool vcOk = vcStillVsStream(0.0f, 0.0f, 0.0f, vcDiff, vcPx);
+        EXPECT_TRUE(vcOk && vcPx[(96 * W + 96) * 4 + 1] > vcPx[(32 * W + 32) * 4 + 1] + 40,
+                    "MonoSilver ReflectionPaperVC renders positive tonal separation");
+        EXPECT_TRUE(vcOk && vcDiff <= 2u, "StreamSession ReflectionPaperVC matches StillSession within <= 2/255");
+        const bool vcHardOk = vcStillVsStream(0.8f, 0.002f, 0.5f, vcHardDiff, vcHardPx);
+        EXPECT_TRUE(vcHardOk && vcHardDiff <= 2u,
+                    "StreamSession ReflectionPaperVC (magenta filter, preflash, detail) matches StillSession within <= 2/255");
+        EXPECT_TRUE(vcHardOk && vcHardPx != vcPx, "ReflectionPaperVC filter grade changes the print");
+        std::cout << "  ReflectionPaperVC stream vs still: unfiltered " << vcDiff << "/255, graded " << vcHardDiff << "/255\n";
     }
 
     // B6: StreamSession DigitalOutput matches StillSession DigitalOutput within <= 2/255!

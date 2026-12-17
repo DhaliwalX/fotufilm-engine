@@ -263,6 +263,10 @@ struct StreamConfig {
     graph::DigitalOutputControls      digital_output{};
     print::TransmissionPrintConfig    transmission_print{};
     print::ReflectionPaperColorConfig paper_color{};
+    // Variable-contrast black-and-white paper: one enlarger exposure through `vc_pass` (an all-zero
+    // filter means unfiltered light). The paper's MTF blur and split-grade passes are still-only.
+    print::ReflectionPaperVcConfig    paper_vc{};
+    print::VcEnlargerPassConfig       vc_pass{};
     print::ScanPrintConfig            scan_print{};
     print::PrintToneControls          print_tone{}; // Stage 1 temporal luminous print tone + viewing BPC
     graph::OutputGradeControls        output_grade{};
@@ -432,6 +436,8 @@ private:
     float                      prepared_print_correction_ = 0.0f;
     bool                       prepared_print_pos_working_ = false;
     float                      prepared_paper_mid_logh_ = 0.0f;
+    uint64_t                   prepared_vc_filter_hash_ = 0;    // 0 = unfiltered VC enlarger light
+    print::PrintToneState      vc_tone_state_{};                // VC paper viewing BPC / white (no print tone)
     float                      prepared_lab_scan_look_ = 1.0f;
     std::array<float, 3>       prepared_lab_scan_scale_{1.0f, 1.0f, 1.0f};
     float                      prepared_scan_curve_range_ = 3.6f;

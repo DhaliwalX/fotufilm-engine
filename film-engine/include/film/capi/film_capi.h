@@ -613,6 +613,12 @@ typedef struct ff_stream_desc {
 
     /* ---- Appended; a smaller struct_size leaves it NULL ---- */
     const ff_light_leak_t* light_leak;                  /* NULL (default) = none; same meaning as in ff_graph_desc_t */
+
+    /* ---- Appended; a smaller struct_size leaves them 0 (white light) ----
+     * Variable-contrast paper (FF_MEDIUM_REFLECTION_PAPER_VC, print_id = the paper): the enlarger's
+     * magenta and yellow filtration, as in ff_graph_desc_t. The stream prints one exposure. */
+    float                 vc_magenta;                   /* VC enlarger magenta density [0..1.5] */
+    float                 vc_yellow;                    /* VC enlarger yellow density [0..1.5] */
 } ff_stream_desc_t;
 
 typedef struct ff_stream_frame_result {
