@@ -1590,11 +1590,7 @@ PrintRenderResult OpticalPrintPipeline::renderTransmissionPrintFast(const Develo
     const bool isMonoR32F = (source_film.material->layout == DensityLayout::MonoSilver && srcDesc.format == PixelFormat::R32Float);
     if (!isMonoR32F && (source_film.material->layout == DensityLayout::MonoSilver || srcDesc.format != PixelFormat::RGBA16Uint)) return res;
     if (srcDesc.width == 0 || outDesc.width == 0) return res;
-    if (!effects.isActive()) {
-        if (srcDesc.width != outDesc.width || srcDesc.height != outDesc.height) return res;
-    } else {
-        if (dev_apron_x + outDesc.width > srcDesc.width || dev_apron_y + outDesc.height > srcDesc.height) return res;
-    }
+    if (dev_apron_x + outDesc.width > srcDesc.width || dev_apron_y + outDesc.height > srcDesc.height) return res;
 
     auto printStock = pack_.resolveTransmissionPrint(cfg.print_id);
     if (!printStock || !printStock->material) return res;
@@ -1715,10 +1711,23 @@ PrintRenderResult OpticalPrintPipeline::renderTransmissionPrintFast(const Develo
             effDisplay.code_lo, effDisplay.code_hi, hullActive);
         if (!gamutHullTex.valid()) return res;
         SpectralLUTCache::ScopedPin pinHull(lut_cache_, gamutHullTex);
+        const bool needsCrop = (srcDesc.width != outDesc.width || srcDesc.height != outDesc.height ||
+                                dev_apron_x != 0u || dev_apron_y != 0u);
+        std::optional<TransientTexturePool::Lease> croppedSrc;
+        GpuTextureHandle sampleSrcTex = srcTex;
+        if (needsCrop) {
+            croppedSrc.emplace(pool_.acquire({outDesc.width, outDesc.height, 1, srcDesc.format, TextureDim::Tex2D,
+                                              TextureUsage::Sampled | TextureUsage::CopyDst, "PrintCroppedSrc"}));
+            if (!croppedSrc->valid()) return res;
+            sampleSrcTex = croppedSrc->handle();
+        }
         DispatchStats st{};
         res.ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+            if (needsCrop) {
+                enc.copyTexture2DRegion(srcTex, dev_apron_x, dev_apron_y, sampleSrcTex, 0u, 0u, outDesc.width, outDesc.height);
+            }
             BufferBinding bufs[2] = {BufferBinding::inlineBytes(&fp, sizeof(fp)), hdBind};
-            TextureBinding texs[4] = {{srcTex}, {lutFilmToRecv}, {lutPrintToXYZ}, {gamutHullTex}};
+            TextureBinding texs[4] = {{sampleSrcTex}, {lutFilmToRecv}, {lutPrintToXYZ}, {gamutHullTex}};
             enc.drawFullscreenFragment(pso, out_display_tex, {bufs, texs, {}});
         }, &st);
         gpuMs = st.gpu_ms;
@@ -1941,11 +1950,7 @@ PrintRenderResult OpticalPrintPipeline::renderDevelopedDirectView(const Develope
     TextureDesc devDesc = device_.textureDesc(devTex);
     TextureDesc outDesc = device_.textureDesc(out_display_tex);
     if (devDesc.width == 0 || outDesc.width == 0) return res;
-    if (!effects.isActive()) {
-        if (devDesc.width != outDesc.width || devDesc.height != outDesc.height) return res;
-    } else {
-        if (dev_apron_x + outDesc.width > devDesc.width || dev_apron_y + outDesc.height > devDesc.height) return res;
-    }
+    if (dev_apron_x + outDesc.width > devDesc.width || dev_apron_y + outDesc.height > devDesc.height) return res;
 
     const bool isMonoR32F = (film.material->layout == DensityLayout::MonoSilver && devDesc.format == PixelFormat::R32Float);
     auto lutXYZ = lut_cache_.getOrBuildPrintToXYZLUT(*film.material, viewing_lamp,
@@ -1996,10 +2001,26 @@ PrintRenderResult OpticalPrintPipeline::renderDevelopedDirectView(const Develope
             return res;
         }
         SpectralLUTCache::ScopedPin pinHull(lut_cache_, gamutHullTex);
+        const bool needsCrop = (devDesc.width != outDesc.width || devDesc.height != outDesc.height ||
+                                dev_apron_x != 0u || dev_apron_y != 0u);
+        std::optional<TransientTexturePool::Lease> croppedDev;
+        GpuTextureHandle sampleDevTex = devTex;
+        if (needsCrop) {
+            croppedDev.emplace(pool_.acquire({outDesc.width, outDesc.height, 1, devDesc.format, TextureDim::Tex2D,
+                                              TextureUsage::Sampled | TextureUsage::CopyDst, "DirectViewCroppedDev"}));
+            if (!croppedDev->valid()) {
+                device_.destroyBuffer(ubo);
+                return res;
+            }
+            sampleDevTex = croppedDev->handle();
+        }
         DispatchStats st{};
         res.ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+            if (needsCrop) {
+                enc.copyTexture2DRegion(devTex, dev_apron_x, dev_apron_y, sampleDevTex, 0u, 0u, outDesc.width, outDesc.height);
+            }
             BufferBinding bufs[1] = {{ubo, 0}};
-            TextureBinding texs[3] = {{devTex}, {lutXYZ}, {gamutHullTex}};
+            TextureBinding texs[3] = {{sampleDevTex}, {lutXYZ}, {gamutHullTex}};
             enc.drawFullscreenFragment(pso, out_display_tex, {bufs, texs, {}});
         }, &st);
         gpuMs = st.gpu_ms;
@@ -2047,11 +2068,7 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperColorFast(const Dev
     const bool isMonoR32F = (source_film.material->layout == DensityLayout::MonoSilver && srcDesc.format == PixelFormat::R32Float);
     if (!isMonoR32F && (source_film.material->layout == DensityLayout::MonoSilver || srcDesc.format != PixelFormat::RGBA16Uint)) return res;
     if (srcDesc.width == 0 || outDesc.width == 0) return res;
-    if (!effects.isActive()) {
-        if (srcDesc.width != outDesc.width || srcDesc.height != outDesc.height) return res;
-    } else {
-        if (dev_apron_x + outDesc.width > srcDesc.width || dev_apron_y + outDesc.height > srcDesc.height) return res;
-    }
+    if (dev_apron_x + outDesc.width > srcDesc.width || dev_apron_y + outDesc.height > srcDesc.height) return res;
 
     auto paper = pack_.resolveReflectionPaper(cfg.paper_id);
     if (!paper || paper->is_monochrome || paper->components.empty() ||
@@ -2206,10 +2223,23 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperColorFast(const Dev
             effDisplay.code_lo, effDisplay.code_hi, hullActive);
         if (!gamutHullTex.valid()) return res;
         SpectralLUTCache::ScopedPin pinHull(lut_cache_, gamutHullTex);
+        const bool needsCrop = (srcDesc.width != outDesc.width || srcDesc.height != outDesc.height ||
+                                dev_apron_x != 0u || dev_apron_y != 0u);
+        std::optional<TransientTexturePool::Lease> croppedSrc;
+        GpuTextureHandle sampleSrcTex = srcTex;
+        if (needsCrop) {
+            croppedSrc.emplace(pool_.acquire({outDesc.width, outDesc.height, 1, srcDesc.format, TextureDim::Tex2D,
+                                              TextureUsage::Sampled | TextureUsage::CopyDst, "Ra4CroppedSrc"}));
+            if (!croppedSrc->valid()) return res;
+            sampleSrcTex = croppedSrc->handle();
+        }
         DispatchStats st{};
         res.ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+            if (needsCrop) {
+                enc.copyTexture2DRegion(srcTex, dev_apron_x, dev_apron_y, sampleSrcTex, 0u, 0u, outDesc.width, outDesc.height);
+            }
             BufferBinding bufs[2] = {BufferBinding::inlineBytes(&fp, sizeof(fp)), hdBind};
-            TextureBinding texs[4] = {{srcTex}, {lutFilmToRecv}, {lutPaperToXYZ}, {gamutHullTex}};
+            TextureBinding texs[4] = {{sampleSrcTex}, {lutFilmToRecv}, {lutPaperToXYZ}, {gamutHullTex}};
             enc.drawFullscreenFragment(pso, out_display_tex, {bufs, texs, {}});
         }, &st);
         gpuMs = st.gpu_ms;
@@ -2263,11 +2293,7 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperSplitGradeVC(const 
     TextureDesc sd = device_.textureDesc(srcTex);
     TextureDesc outDesc = device_.textureDesc(out_display_tex);
     if (sd.width == 0 || sd.height == 0 || sd.format != PixelFormat::R32Float) return res;
-    if (!effects.isActive()) {
-        if (outDesc.width != sd.width || outDesc.height != sd.height) return res;
-    } else {
-        if (dev_apron_x + outDesc.width > sd.width || dev_apron_y + outDesc.height > sd.height) return res;
-    }
+    if (dev_apron_x + outDesc.width > sd.width || dev_apron_y + outDesc.height > sd.height) return res;
 
     Spectrum81 zeroSpec{};
     std::array<Spectrum81, 3> vcSens = {
@@ -2351,7 +2377,7 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperSplitGradeVC(const 
     } else {
         pooledPaperDev.emplace(pool_.acquire({
             sd.width, sd.height, 1, PixelFormat::RGBA16Uint, TextureDim::Tex2D,
-            TextureUsage::Sampled | TextureUsage::Storage, "VcPaperDensityPooled"
+            TextureUsage::Sampled | TextureUsage::Storage | TextureUsage::CopySrc, "VcPaperDensityPooled"
         }));
         paperDevTex = pooledPaperDev->handle();
     }
@@ -2551,11 +2577,7 @@ PrintRenderResult OpticalPrintPipeline::renderScanPrintFast(const DevelopedFilm&
     const bool isMonoR32F = (source_film.material->layout == DensityLayout::MonoSilver && srcDesc.format == PixelFormat::R32Float);
     if (!isMonoR32F && (source_film.material->layout == DensityLayout::MonoSilver || srcDesc.format != PixelFormat::RGBA16Uint)) return res;
     if (srcDesc.width == 0 || outDesc.width == 0) return res;
-    if (!effects.isActive()) {
-        if (srcDesc.width != outDesc.width || srcDesc.height != outDesc.height) return res;
-    } else {
-        if (dev_apron_x + outDesc.width > srcDesc.width || dev_apron_y + outDesc.height > srcDesc.height) return res;
-    }
+    if (dev_apron_x + outDesc.width > srcDesc.width || dev_apron_y + outDesc.height > srcDesc.height) return res;
 
     auto optStock = pack_.resolveFilmStock(source_film.material->id, 0.0f);
     ResolvedFilmStock calibStock{};
@@ -2650,10 +2672,23 @@ PrintRenderResult OpticalPrintPipeline::renderScanPrintFast(const DevelopedFilm&
             cfg.display.code_lo, cfg.display.code_hi, hullActive);
         if (!gamutHullTex.valid()) return res;
         SpectralLUTCache::ScopedPin pinHull(lut_cache_, gamutHullTex);
+        const bool needsCrop = (srcDesc.width != outDesc.width || srcDesc.height != outDesc.height ||
+                                dev_apron_x != 0u || dev_apron_y != 0u);
+        std::optional<TransientTexturePool::Lease> croppedSrc;
+        GpuTextureHandle sampleSrcTex = srcTex;
+        if (needsCrop) {
+            croppedSrc.emplace(pool_.acquire({outDesc.width, outDesc.height, 1, srcDesc.format, TextureDim::Tex2D,
+                                              TextureUsage::Sampled | TextureUsage::CopyDst, "ScanPrintCroppedSrc"}));
+            if (!croppedSrc->valid()) return res;
+            sampleSrcTex = croppedSrc->handle();
+        }
         DispatchStats st{};
         res.ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+            if (needsCrop) {
+                enc.copyTexture2DRegion(srcTex, dev_apron_x, dev_apron_y, sampleSrcTex, 0u, 0u, outDesc.width, outDesc.height);
+            }
             BufferBinding bufs[2] = {BufferBinding::inlineBytes(&fp, sizeof(fp)), hdBind};
-            TextureBinding texs[4] = {{srcTex}, {lutFilmToRecv}, {lutScanCalib}, {gamutHullTex}};
+            TextureBinding texs[4] = {{sampleSrcTex}, {lutFilmToRecv}, {lutScanCalib}, {gamutHullTex}};
             enc.drawFullscreenFragment(pso, out_display_tex, {bufs, texs, {}});
         }, &st);
         gpuMs = st.gpu_ms;
