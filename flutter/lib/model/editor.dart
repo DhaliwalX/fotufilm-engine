@@ -42,6 +42,7 @@ import 'round_trip.dart';
 import 'scan_session.dart';
 import 'selective.dart';
 import 'settings.dart';
+import 'vogel_intro.dart';
 import 'startup.dart';
 import 'strip_selection.dart';
 import 'updates.dart';
@@ -171,6 +172,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   late final filmPacks = FilmPacks(this);
   late final plugins = Plugins(this);
   late final updates = Updates(this);
+  late final vogelIntro = VogelIntro(this);
   late final layout = PanelLayout(this);
   final startup = ValueNotifier(StartupState.initial);
 
@@ -578,9 +580,12 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     }
     notifyListeners();
     if (engine != null && !headless) {
-      filmPacks.launch();
-      plugins.launch();
-      updates.launch();
+      // 2.0's question about Vogel comes first; the other offers wait for its answer.
+      vogelIntro.launch(then: () {
+        filmPacks.launch();
+        plugins.launch();
+        updates.launch();
+      });
       filmSuggestion.refresh();
     }
   }
