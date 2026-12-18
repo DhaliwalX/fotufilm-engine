@@ -39,7 +39,7 @@
 /// and passes both halves in, so the plugin, its Info.plist and the app agree on one line; the
 /// fallback only exists so a bare `clang++ resolve/FotufilmPlugin.cpp` still compiles. OFX treats a
 /// change of major as a different plugin — a host may refuse to open a project saved with the other
-/// — so a marketing version that crosses 2.0 needs a decision here, not just a new number.
+/// — so the major stays 1 past Fotufilm 2.0: build.sh passes 1.<major * 100 + minor> (2.0 → 1.200).
 #ifndef FOTUFILM_VERSION_MAJOR
 #define FOTUFILM_VERSION_MAJOR 1
 #endif

@@ -46,22 +46,25 @@ VERSION_MINOR="${VERSION_MINOR%%.*}"
   echo "error: MARKETING_VERSION \"$MARKETING_VERSION\" is not major.minor" >&2
   exit 1
 }
-# The major is pinned, not derived. OFX keys a saved effect on the plugin's major version, so a
-# bundle that reports major 2 is a *different* plugin from com.fotufilm major 1: every
-# Resolve timeline saved with the 1.x node would open with the Fotufilm effect missing. Parameter
-# identity has been unchanged since 1.1 and the plugin's own comment says the major must stay 1
-# while that holds. A marketing version crossing 2.0 must not silently carry the plugin with it.
-if [[ "$VERSION_MAJOR" != "1" ]]; then
-  echo "error: MARKETING_VERSION \"$MARKETING_VERSION\" would build the OFX plugin as major $VERSION_MAJOR, not 1." >&2
-  echo "  OFX treats the major version as plugin identity: hosts match a saved effect on it, so a" >&2
-  echo "  bundle reporting major $VERSION_MAJOR is a different plugin from com.fotufilm major 1 and" >&2
-  echo "  every existing Resolve timeline loses its Fotufilm node." >&2
-  echo "  Crossing 2.0 is a deliberate decision, not a consequence of a marketing bump: revisit this" >&2
-  echo "  guard together with the parameter-identity comment on gPlugin in resolve/FotufilmPlugin.cpp" >&2
-  echo "  (and decide what happens to projects saved with the 1.x node) before raising it." >&2
-  exit 1
+# The OFX major is pinned to 1, not derived. OFX keys a saved effect on the plugin's major
+# version, so a plugin that reported major 2 would be a *different* plugin from com.fotufilm
+# major 1: every Resolve timeline saved with the 1.x node would open with the Fotufilm effect
+# missing. Parameter identity has been unchanged since 1.1, so from Fotufilm 2.0 on the product
+# version moves on while the OFX version stays 1.<major * 100 + minor>: 2.0 reports 1.200, 2.1
+# reports 1.201, all above 1.x's 1.<minor>, so a host still picks the newest install. The bundle's
+# Info.plist carries the product version itself. Raise the OFX major only together with a change
+# of parameter identity (see the comment on gPlugin in resolve/FotufilmPlugin.cpp).
+OFX_VERSION_MAJOR=1
+if [[ "$VERSION_MAJOR" == "1" ]]; then
+  OFX_VERSION_MINOR="$VERSION_MINOR"
+else
+  (( 10#$VERSION_MINOR < 100 )) || {
+    echo "error: MARKETING_VERSION \"$MARKETING_VERSION\" has a minor of 100 or more, which the OFX minor cannot carry" >&2
+    exit 1
+  }
+  OFX_VERSION_MINOR=$(( 10#$VERSION_MAJOR * 100 + 10#$VERSION_MINOR ))
 fi
-VERSION_DEFINES=(-DFOTUFILM_VERSION_MAJOR="$VERSION_MAJOR" -DFOTUFILM_VERSION_MINOR="$VERSION_MINOR")
+VERSION_DEFINES=(-DFOTUFILM_VERSION_MAJOR="$OFX_VERSION_MAJOR" -DFOTUFILM_VERSION_MINOR="$OFX_VERSION_MINOR")
 # Drift in the checked-in plist is a note, not a failure. The bundle's copy is stamped from
 # version.env further down and that stamped copy is the one the Mac app compares against, so the
 # values at rest here are not load-bearing. CURRENT_PROJECT_VERSION moves with every release —
