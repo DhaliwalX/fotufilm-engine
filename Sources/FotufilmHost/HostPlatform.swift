@@ -94,6 +94,10 @@ struct HostPlatform {
             // A Cineon Log scan's DPX is written in Swift, beside whatever the encoder writes.
             "imageExportTypes": imageExportTypes,
             "hdrExport": encoder?.writesHDR ?? false,
+            "videoHDRTransfers": [
+                ["id": "pq", "label": "PQ (BT.2100 · HDR10)"],
+                ["id": "hlg", "label": "HLG (BT.2100)"],
+            ],
             // Export All: the open photographs into one folder, pipelined (`exportBatch`).
             "batchExport": decoder != nil && encoder != nil,
             "filmSuggestion": true,
@@ -170,12 +174,26 @@ protocol HostFrameCompositor {
     func frame(_ pixels: [UInt8], width: Int, height: Int, configuration: PrintFrameConfiguration,
                edge: UnexposedEdge.Margins?) -> (pixels: [UInt8], width: Int, height: Int)?
 
+    /// Extended-linear HDR Display P3 print framing: keeps paper mat borders anchored at SDR
+    /// diffuse white (`<= 1.0`) while preserving HDR highlights (`> 1.0`) inside the photograph.
+    func frameExtendedLinear(_ linear: [Float], width: Int, height: Int,
+                             configuration: PrintFrameConfiguration,
+                             edge: UnexposedEdge.Margins?) -> (pixels: [Float], width: Int, height: Int)?
+
     /// Places an undeveloped `original` into the aperture of a finished `framed` print so
     /// press-to-compare keeps the border, emulsion strip and markings steady.
     func compare(_ original: [UInt8], width: Int, height: Int,
                  in framed: [UInt8], framedWidth: Int, framedHeight: Int,
                  configuration: PrintFrameConfiguration,
                  edge: UnexposedEdge.Margins?) -> (pixels: [UInt8], width: Int, height: Int)?
+}
+
+extension HostFrameCompositor {
+    func frameExtendedLinear(_ linear: [Float], width: Int, height: Int,
+                             configuration: PrintFrameConfiguration,
+                             edge: UnexposedEdge.Margins?) -> (pixels: [Float], width: Int, height: Int)? {
+        nil
+    }
 }
 
 extension HostImage {

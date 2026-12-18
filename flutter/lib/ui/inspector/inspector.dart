@@ -7,6 +7,7 @@ import '../../model/editor.dart';
 import '../../model/panel_layout.dart';
 import '../kit/kit.dart';
 import '../theme/theme.dart';
+import '../workspace/histogram_panel.dart' show DockedHistogramCard;
 import '../workspace/panel_layout.dart';
 import 'controls.dart';
 import 'panels.dart';
@@ -55,8 +56,11 @@ class _EditorInspectorState extends State<EditorInspector> {
     return ColoredBox(
       color: Palette.of(context).panel,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        // Above every panel, so the curve stays in view while any control changes it.
-        if (!compact)
+        // Lightroom-style docked HDR histogram at the top of the right inspector (collapsible + pop-out).
+        if (!compact && editor.histogramDocked && !editor.histogramOpen)
+          DockedHistogramCard(editor: editor),
+        // Optional output tone curve graph (hidden by default in favor of the docked histogram).
+        if (!compact && editor.toneCurveShown)
           ToneCurveChart(editor: editor, padding: const EdgeInsets.fromLTRB(12, 10, 12, 0)),
         if (heading)
           Padding(

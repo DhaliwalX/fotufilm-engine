@@ -951,8 +951,18 @@ enum FilmRender {
                 else { return nil }
                 hdrImage = framed
             }
+            var framedLinearHDR: [Float]?
+            if let developedLinear = film.rendered.linearHDR,
+               let out = PrintFrameRenderer.renderExtendedLinear(
+                developedLinear,
+                width: film.rendered.image.width,
+                height: film.rendered.image.height,
+                configuration: frame,
+                edge: film.margins) {
+                framedLinearHDR = out.pixels
+            }
             return Framed(
-                rendered: Rendered(image: image, hdrImage: hdrImage,
+                rendered: Rendered(image: image, hdrImage: hdrImage, linearHDR: framedLinearHDR,
                                    metadata: print?.metadata, orientation: print?.orientation ?? .up),
                 layout: PrintFrameRenderer.layout(width: scene.width, height: scene.height,
                                                   configuration: frame, edge: film.margins))
@@ -965,8 +975,18 @@ enum FilmRender {
             else { return nil }
             hdrImage = framed
         }
+        var framedLinearHDR: [Float]?
+        if let developedLinear = print.linearHDR,
+           let out = PrintFrameRenderer.renderExtendedLinear(
+            developedLinear,
+            width: print.image.width,
+            height: print.image.height,
+            configuration: frame) {
+            framedLinearHDR = out.pixels
+        }
         return Framed(
-            rendered: Rendered(image: image, hdrImage: hdrImage, metadata: print.metadata,
+            rendered: Rendered(image: image, hdrImage: hdrImage, linearHDR: framedLinearHDR,
+                               metadata: print.metadata,
                                orientation: print.orientation),
             layout: PrintFrameRenderer.layout(width: print.image.width, height: print.image.height,
                                               configuration: frame))
@@ -1904,6 +1924,11 @@ struct Rendered {
     /// The same print encoded with the HDR shoulder and HLG, when one was asked for.
     var hdrImage: CGImage?
 
+    /// Extended-linear Display P3 RGBA Float32 master (`1.0` = 203 nits diffuse white) when HDR
+    /// delivery was active. Enables full multi-format HDR export (ISO 21496-1 HEIC/JPEG gain map,
+    /// 16-bit PNG cICP PQ/HLG, AVIF, 16f/32f OpenEXR, 32-bit Float TIFF) and 384-bin HDR histogram.
+    var linearHDR: [Float]? = nil
+
     /// The negative's own record — camera, lens, exposure, place — carried
     /// from the source file into whatever the writers below produce.
     var metadata: [String: Any]? = nil
@@ -1978,6 +2003,44 @@ struct Rendered {
         guard !carried.isEmpty else { return base }
         return base.settingProperties(
             base.properties.merging(carried) { _, kept in kept })
+    }
+
+    /// Multi-format HDR writer supporting ISO 21496-1 HEIC & JPEG gain maps, 16-bit PNG (`cICP`
+    /// PQ/HLG + `mDCv`/`cLLi`), AVIF, 16f/32f OpenEXR, 32-bit Float TIFF, and JPEG XL.
+    @discardableResult
+    func writeHDR(to url: URL, mimeType: String, quality: CGFloat = 0.92,
+                  transfer: HDRTransferFunction = .pq,
+                  exrDepth: HDREXRBitDepth = .half16,
+                  linearGamut: HDRColorGamut = .rec2020,
+                  targetHeadroomStops: Float = 3.0,
+                  metadata policy: ExportMetadataPolicy) -> Bool {
+        if let linearHDR, linearHDR.count >= image.width * image.height * 4 {
+            var props = metadata(applying: policy) ?? [:]
+            if orientation != .up {
+                props[kCGImagePropertyOrientation as String] = orientation.rawValue
+            }
+            let req = HDRStillEncoderApple.Request(
+                sdrImage: image,
+                hdrLinearDisplayP3: linearHDR,
+                width: image.width,
+                height: image.height,
+                quality: quality,
+                transfer: transfer,
+                exrDepth: exrDepth,
+                linearGamut: linearGamut,
+                targetHeadroomStops: targetHeadroomStops,
+                properties: props)
+            do {
+                try HDRStillEncoderApple.write(req, mimeType: mimeType, to: url)
+                return true
+            } catch {
+                return false
+            }
+        }
+        if mimeType == "image/heic" {
+            return writeHDR(to: url, as: AppSettings.stillHDRContainer, metadata: policy)
+        }
+        return false
     }
 
     @discardableResult

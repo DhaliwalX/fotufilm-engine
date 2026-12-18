@@ -89,6 +89,48 @@ float sample(const uint8_t *data, Samples samples, size_t index) {
     float value; std::memcpy(&value, data + index * 4, 4); return value;
 }
 
+/// SMPTE ST 2084 PQ signal [0, 1] -> display-linear relative to 203 cd/m^2 diffuse white.
+float decodePQ(float signal) {
+    constexpr float m1 = 2610.0f / 16384.0f;
+    constexpr float m2 = 2523.0f / 32.0f;
+    constexpr float c1 = 3424.0f / 4096.0f;
+    constexpr float c2 = 2413.0f / 128.0f;
+    constexpr float c3 = 2392.0f / 128.0f;
+    constexpr float headroom = 10000.0f / 203.0f;
+    const float v = std::fmin(std::fmax(signal, 0.0f), 1.0f);
+    const float p = std::pow(v, 1.0f / m2);
+    const float num = std::fmax(p - c1, 0.0f);
+    const float den = std::fmax(c2 - c3 * p, 1e-12f);
+    return std::pow(num / den, 1.0f / m1) * headroom;
+}
+
+/// ITU-R BT.2100 HLG signal [0, 1] -> scene-linear relative to diffuse white (0.75 -> 1.0).
+float decodeHLG(float signal) {
+    constexpr float a = 0.17883277f;
+    constexpr float b = 0.28466892f;
+    constexpr float c = 0.55991073f;
+    // HLG inverse OETF at 0.75 is ~0.26496256; scale by 1 / 0.26496256 so 0.75 -> 1.0.
+    constexpr float diffuseScale = 3.7741179f;
+    const float v = std::fmin(std::fmax(signal, 0.0f), 1.0f);
+    const float e = (v <= 0.5f) ? (v * v / 3.0f) : ((std::exp((v - c) / a) + b) / 12.0f);
+    return e * diffuseScale;
+}
+
+/// BT.2100 inverse HLG OOTF (gamma = 1.2) normalized at diffuse white 1.0, converting PQ display
+/// light into scene-linear Rec.2020 matching VideoSourceColor.swift.
+void pqDisplayToSceneRec2020(float &r, float &g, float &b) {
+    constexpr float gamma = 1.2f;
+    const float y = 0.2627f * r + 0.6780f * g + 0.0593f * b;
+    if (y <= 1e-12f) {
+        r = g = b = 0.0f;
+        return;
+    }
+    const float scale = std::pow(y, (1.0f / gamma) - 1.0f);
+    r *= scale;
+    g *= scale;
+    b *= scale;
+}
+
 } // namespace
 
 Matrix multiply(const Matrix &a, const Matrix &b) {
@@ -198,20 +240,22 @@ std::array<float, 9> toRec2020(const std::array<float, 8> &chromaticities) {
 struct SceneConverter::Impl {
     int channels, colours;
     Samples samples;
-    bool alpha, associated, cmyk, matrix;
+    bool alpha, associated, cmyk, matrix, pq, hlg;
     std::array<float, 9> coefficients{};
     cmsHTRANSFORM transform = nullptr;
     Impl(const Raster &raster, bool linearSamples)
         : channels(raster.channels), colours(raster.cmyk ? 4 : raster.channels <= 2 ? 1 : 3),
-          samples(raster.samples), alpha(channels == colours + 1), associated(raster.associated), cmyk(raster.cmyk) {
+          samples(raster.samples), alpha(channels == colours + 1), associated(raster.associated),
+          cmyk(raster.cmyk), pq(raster.encoding.kind == Encoding::PQ),
+          hlg(raster.encoding.kind == Encoding::HLG) {
         if (channels != colours && channels != colours + 1) throw Failure("Invalid image channel layout.");
         // Samples with no stated encoding are linear light where asked (a scanner's raw output),
         // and always when they are floating point.
         const bool unstated = raster.encoding.kind == Encoding::Unstated;
-        matrix = !cmyk && (raster.encoding.kind == Encoding::Linear
+        matrix = !cmyk && (pq || hlg || raster.encoding.kind == Encoding::Linear
             || (unstated && (linearSamples || samples == Samples::F32)));
         if (matrix) {
-            coefficients = toRec2020(raster.encoding.kind == Encoding::Linear
+            coefficients = toRec2020((raster.encoding.kind == Encoding::Linear || pq || hlg)
                 ? raster.encoding.chromaticities : rec709);
             return;
         }
@@ -246,11 +290,20 @@ void SceneConverter::row(const void *source, uint32_t count, float *rgba) const 
             if (!std::isfinite(values[c])) throw Failure("The image contains nonfinite colour samples.");
         }
         if (p.matrix) {
-            const float r = values[0], g = p.colours == 1 ? r : values[1], b = p.colours == 1 ? r : values[2];
-            const float weight = a == 0 ? 0 : p.associated ? 1 : a;
-            for (int c = 0; c < 3; ++c)
-                rgba[size_t(x) * 4 + c] = (p.coefficients[c * 3] * r + p.coefficients[c * 3 + 1] * g
-                    + p.coefficients[c * 3 + 2] * b) * weight;
+            float r = values[0], g = p.colours == 1 ? r : values[1], b = p.colours == 1 ? r : values[2];
+            if (p.pq || p.hlg) {
+                if (p.associated && a > 0) { r /= a; g /= a; b /= a; }
+                if (p.pq) { r = decodePQ(r); g = decodePQ(g); b = decodePQ(b); }
+                else { r = decodeHLG(r); g = decodeHLG(g); b = decodeHLG(b); }
+            }
+            float rr = p.coefficients[0] * r + p.coefficients[1] * g + p.coefficients[2] * b;
+            float gg = p.coefficients[3] * r + p.coefficients[4] * g + p.coefficients[5] * b;
+            float bb = p.coefficients[6] * r + p.coefficients[7] * g + p.coefficients[8] * b;
+            if (p.pq) pqDisplayToSceneRec2020(rr, gg, bb);
+            const float weight = a == 0 ? 0 : (p.associated && !p.pq && !p.hlg) ? 1 : a;
+            rgba[size_t(x) * 4 + 0] = rr * weight;
+            rgba[size_t(x) * 4 + 1] = gg * weight;
+            rgba[size_t(x) * 4 + 2] = bb * weight;
         } else {
             // Associated encoded values must be unassociated BEFORE the nonlinear profile transform.
             for (int c = 0; c < p.colours; ++c) {

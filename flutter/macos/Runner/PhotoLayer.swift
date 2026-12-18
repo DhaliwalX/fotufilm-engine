@@ -45,6 +45,11 @@ final class PhotoLayerView: NSView {
 
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+  /// True while this view is visibly presenting an extended-range (EDR) Metal drawable.
+  var isExtendedDynamicRangeActive: Bool {
+    !metal.isHidden && metal.wantsExtendedDynamicRangeContent
+  }
+
   override var frame: NSRect {
     didSet {
       updateMagnificationFilter()

@@ -419,6 +419,29 @@ final class EditorControlCatalogueTests: XCTestCase {
         XCTAssertFalse(offers(.screen, .negativeViewing, negative))
     }
 
+    func testPrintHDRIsOfferedOnAllPositiveMediaAndTransfersByDefault() throws {
+        let negative = try preset("example-negative-400")
+        let reversal = try preset("example-reversal-64")
+        XCTAssertTrue(EditorControlSection.printHdr.transfersByDefault)
+        XCTAssertFalse(EditorControlSection.hdrHighlights.transfersByDefault)
+        let hdrFields = EditorControlCatalogue.controls(in: .printHdr, for: negative).map(\.field)
+        XCTAssertEqual(hdrFields, [
+            .printHdrEnabled, .printHdrHeadroom, .printHdrShoulder,
+            .printHdrSpecularExpansion, .printHdrHighlightChroma,
+            .printHdrSdrRollOff, .printHdrSdrTrim,
+        ])
+        for field in hdrFields {
+            XCTAssertTrue(offers(.screen, field, negative), "\(field) on screen")
+            XCTAssertTrue(offers(.ektacolorEdge, field, negative), "\(field) on RA-4")
+            XCTAssertTrue(offers(.vision2383, field, negative), "\(field) on Vision 2383")
+            XCTAssertTrue(offers(.labScan, field, negative), "\(field) on Lab Scan")
+            XCTAssertTrue(offers(.screen, field, reversal), "\(field) on slide")
+            XCTAssertTrue(offers(.ilfochromeCPS1K, field, reversal), "\(field) on Ilfochrome")
+            XCTAssertFalse(offers(.negative, field, negative), "\(field) excluded on viewed negative")
+            XCTAssertFalse(offers(.cineonLog, field, negative), "\(field) excluded on Cineon Log")
+        }
+    }
+
     func testPrintDetailStandsWhereThePrintHasLight() throws {
         let negative = try preset("example-negative-400")
         let reversal = try preset("example-reversal-64")

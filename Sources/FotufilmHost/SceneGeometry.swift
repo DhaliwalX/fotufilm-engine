@@ -144,6 +144,74 @@ struct SceneGeometry: Decodable, Equatable {
                 (m[3] * u + m[4] * v + m[5]) / denominator)
     }
 
+    /// Exact inverse of an 8-element projective homography (`m[8] == 1`).
+    static func inverseHomography(_ m: [Double]) -> [Double]? {
+        guard m.count == 8 else { return nil }
+        let (a, b, c) = (m[0], m[1], m[2])
+        let (d, e, f) = (m[3], m[4], m[5])
+        let (g, h) = (m[6], m[7])
+        let A = e - f * h
+        let B = c * h - b
+        let C = b * f - c * e
+        let D = f * g - d
+        let E = a - c * g
+        let F = c * d - a * f
+        let G = d * h - e * g
+        let H = b * g - a * h
+        let I = a * e - b * d
+        let det = a * A + b * D + c * G
+        guard abs(det) > 1e-12, abs(I) > 1e-12 else { return nil }
+        let invI = 1.0 / I
+        return [A * invI, B * invI, C * invI,
+                D * invI, E * invI, F * invI,
+                G * invI, H * invI]
+    }
+
+    /// Maps a point `(u, v)` from raw unrotated scan coordinates (`0...1`, top-left origin)
+    /// forward into normalized output coordinates (`0...1`, top-left origin), exactly inverting
+    /// `apply`'s resampling transform.
+    func mapSourcePoint(_ su: Double, _ sv: Double, orientedSize: (Int, Int)) -> (Double, Double)? {
+        var u = su, v = sv
+        switch rotation {
+        case 1: (u, v) = (v, 1 - u)
+        case 2: (u, v) = (1 - u, 1 - v)
+        case 3: (u, v) = (1 - v, u)
+        default: break
+        }
+        if flip { u = 1 - u }
+        let (orientedWidth, orientedHeight) = (Double(orientedSize.0), Double(orientedSize.1))
+        if straightenActive {
+            let angle = straighten * .pi / 180
+            let cosine = cos(angle), sine = sin(angle)
+            let cover = max((orientedWidth * cosine + orientedHeight * abs(sine)) / orientedWidth,
+                            (orientedHeight * cosine + orientedWidth * abs(sine)) / orientedHeight)
+            let rx = (u - 0.5) * orientedWidth
+            let ry = (v - 0.5) * orientedHeight
+            let px = cosine * rx - sine * ry
+            let py = sine * rx + cosine * ry
+            u = px * cover / orientedWidth + 0.5
+            v = py * cover / orientedHeight + 0.5
+        }
+        if perspectiveActive {
+            let perspective = PerspectiveProjection.inverse(
+                width: orientedWidth, height: orientedHeight,
+                vertical: perspectiveV, horizontal: perspectiveH)
+            guard let invP = Self.inverseHomography(perspective) else { return nil }
+            (u, v) = Self.map(invP, u, v)
+        }
+        return mapCropSpacePoint(u, v)
+    }
+
+    /// Maps a point `(u, v)` from oriented crop coordinates (the space of `geometry.crop` and
+    /// `negative.pictureArea`) forward into normalized output coordinates (`0...1`).
+    func mapCropSpacePoint(_ u: Double, _ v: Double) -> (Double, Double)? {
+        if crop == Self.fullCrop { return (u, v) }
+        guard let invCrop = Self.inverseHomography(Self.homography(crop)) else { return nil }
+        let (ox, oy) = Self.map(invCrop, u, v)
+        guard ox.isFinite && oy.isFinite else { return nil }
+        return (ox, oy)
+    }
+
     /// Resamples `source` (RGBA float, `width` x `height`, the photograph as decoded) through the
     /// geometry into `output` pixels. `source` may already be reduced; coordinates are unit ones.
     ///

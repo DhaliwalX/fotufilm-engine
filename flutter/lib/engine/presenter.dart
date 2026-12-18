@@ -111,3 +111,25 @@ class NativePresenter {
 
   Future<void> clear(String layer) => _channel.invokeMethod('clear', {'layer': layer});
 }
+
+/// Live platform HDR display headroom bridge (`fotufilm/display`) for hosts without a macOS
+/// native Metal presenter (such as Android 14+ `Display.getHdrSdrRatio()`).
+class DisplayHeadroomMonitor {
+  static const _channel = MethodChannel('fotufilm/display');
+
+  static Future<double> attach(void Function(double headroom) onChanged) async {
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'headroomChanged' && call.arguments is num) {
+        onChanged((call.arguments as num).toDouble().clamp(1.0, 64.0));
+      }
+    });
+    try {
+      final raw = await _channel.invokeMethod<num>('headroom');
+      return (raw?.toDouble() ?? 1.0).clamp(1.0, 64.0);
+    } on MissingPluginException {
+      return 1.0;
+    } catch (_) {
+      return 1.0;
+    }
+  }
+}

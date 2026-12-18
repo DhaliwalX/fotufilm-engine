@@ -462,6 +462,16 @@ struct EditState: Equatable {
     var printerGreen = Double(PrinterLights.centre)
     var printerBlue = Double(PrinterLights.centre)
 
+    /// Per-photo Print HDR settings (`EditorControlSection.printHdr`).
+    /// Existing SDR edits decode with `printHDREnabled == false` so they render identically.
+    var printHDREnabled = false
+    var printHDRHeadroom = Double(FotufilmEngine.Options().printHDRHeadroom)
+    var printHDRShoulder = Double(FotufilmEngine.Options().printHDRShoulder)
+    var printHDRSpecularExpansion = Double(FotufilmEngine.Options().printHDRSpecularExpansion)
+    var printHDRHighlightChroma = Double(FotufilmEngine.Options().printHDRHighlightChroma)
+    var printHDRSDRRollOff = Double(FotufilmEngine.Options().printHDRSDRRollOff)
+    var printHDRSDRTrimEV = Double(FotufilmEngine.Options().printHDRSDRTrimEV)
+
     var rotation = 0  // clockwise quarter turns, 0...3
     var flipH = false
     var straighten = 0.0  // degrees, -15 ... 15
@@ -668,11 +678,24 @@ struct EditState: Equatable {
         return rendered
     }
 
-    /// Whether the selected film and medium can carry a local HDR output request. The app setting
-    /// decides the initial request when an editor opens; it does not remain a live dependency of
-    /// the edit. Negative film is always delivered as SDR.
+    /// Whether Print → HDR Output can be enabled for this film and output medium: every positive
+    /// medium (slides, Digital Reference, Lab Scan, Telecine, cinema prints, RA-4/VC B&W/Ilfochrome/
+    /// instant papers, and Normal / No Film). Viewed negatives and Cineon Log stay non-HDR.
+    var supportsPrintHDR: Bool {
+        guard filmFrameNegative == nil else { return false }
+        guard hasFilm else { return true }
+        return resolvedPaper.supportsPrintHDR
+    }
+
+    /// Whether the selected film and medium can carry a local HDR output request. When Print HDR
+    /// is explicitly enabled on any positive medium (`supportsPrintHDR`), HDR output is supported;
+    /// otherwise legacy direct-view transparency eligibility is preserved.
     var supportsHDROutput: Bool {
-        guard filmFrameNegative == nil, resolvedPaper.showsHDR,
+        guard filmFrameNegative == nil else { return false }
+        if printHDREnabled {
+            return supportsPrintHDR
+        }
+        guard resolvedPaper.showsHDR,
               StockPreset.supportsHDRDelivery(for: stockID) else { return false }
         // A positive levelled by the screen conversion is normalised to SDR.
         guard let stock else { return true }

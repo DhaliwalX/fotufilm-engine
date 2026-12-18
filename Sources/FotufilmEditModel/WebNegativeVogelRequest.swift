@@ -85,10 +85,17 @@ public struct WebNegativeVogelRequest: Decodable {
         // PrintFinish gains resolved for fallback media (live tone/chroma sliders come from controls).
         public let printFinishGains: [Float]
 
-        // Stage 1 Lab-Grade Digital Reference v2 + Stage 2 SDRBounded delivery authority
+        // Stage 1 Lab-Grade Digital Reference v2 + Stage 2 SDRBounded / HDR delivery authority
         public let printToneMode: UInt32
         public let deliveryIntent: UInt32
         public let printUserTrimEV: Float
+        public let printHDREnabled: Bool
+        public let printHDRHeadroom: Float
+        public let printHDRShoulder: Float
+        public let printHDRSpecularExpansion: Float
+        public let printHDRHighlightChroma: Float
+        public let printHDRSDRRollOff: Float
+        public let printHDRSDRTrimEV: Float
 
         // Fast-path data enabling the browser to rebake densityWindow / tone curves and live
         // exposure trim in JS (<0.02 ms) without re-invoking WASI Swift during slider drags.
@@ -402,9 +409,12 @@ public struct WebNegativeVogelRequest: Decodable {
             : (hasDensityWindow && options.printToneMode != .off
                 ? FotufilmEngine.Options.PrintToneMode.fixed.rawValue
                 : options.printToneMode.rawValue)
-        let planDeliveryIntent: UInt32 = useLabDigitalRefV2
-            ? FotufilmEngine.Options.DeliveryIntent.sdrBounded.rawValue
-            : options.deliveryIntent.rawValue
+        let printHDRActive = options.printHDREnabled && paper.supportsPrintHDR
+        let planDeliveryIntent: UInt32 = printHDRActive
+            ? FotufilmEngine.Options.DeliveryIntent.hdr.rawValue
+            : (useLabDigitalRefV2
+                ? FotufilmEngine.Options.DeliveryIntent.sdrBounded.rawValue
+                : options.deliveryIntent.rawValue)
         let planPrintUserTrimEV: Float = useLabDigitalRefV2
             ? min(max(Self.finite(options.printUserTrimEV) + safeScreenEV, -4), 4)
             : min(max(Self.finite(options.printUserTrimEV), -4), 4)
@@ -611,6 +621,13 @@ public struct WebNegativeVogelRequest: Decodable {
             printToneMode: planPrintToneMode,
             deliveryIntent: planDeliveryIntent,
             printUserTrimEV: planPrintUserTrimEV,
+            printHDREnabled: printHDRActive,
+            printHDRHeadroom: min(max(Self.finite(options.printHDRHeadroom, fallback: 3.0), 0.5), 4.0),
+            printHDRShoulder: min(max(Self.finite(options.printHDRShoulder, fallback: 0.5), 0), 1),
+            printHDRSpecularExpansion: min(max(Self.finite(options.printHDRSpecularExpansion, fallback: 0), -1), 2),
+            printHDRHighlightChroma: min(max(Self.finite(options.printHDRHighlightChroma, fallback: 0.65), 0), 1),
+            printHDRSDRRollOff: min(max(Self.finite(options.printHDRSDRRollOff, fallback: 0.5), 0), 1),
+            printHDRSDRTrimEV: min(max(Self.finite(options.printHDRSDRTrimEV, fallback: 0), -1), 1),
             useLabDigitalRefV2: useLabDigitalRefV2,
             autoPrintToneMode: autoPrintToneMode,
             densityWindowBase: densityWindowBase

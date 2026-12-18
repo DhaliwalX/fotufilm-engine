@@ -13,32 +13,72 @@ import FotufilmCore
 import FotufilmImaging
 #endif
 
-/// Stills through ImageIO, as the Mac app writes them: Display P3 files carrying the source's
-/// capture records by the chosen policy, and HDR HEIC as a gain map over the SDR picture where
-/// the system writes one, otherwise a single HLG layer.
+/// Stills through ImageIO and `HDRStillEncoderApple`: Display P3 SDR files carrying the source's
+/// capture records by the chosen policy, plus full-headroom HDR exports across HEIC (ISO 21496-1
+/// RGB gain map), JPEG (ISO 21496-1 / Ultra HDR gain map), 16-bit cICP PNG (PQ/HLG), 10-bit AVIF,
+/// OpenEXR (16f/32f), 32-bit Float TIFF, and JPEG XL when supported — with full HDR Print Frame
+/// support.
 struct ImageIOStillEncoder: HostStillEncoder {
-    private static let identifiers: [String: UTType] = [
-        "image/png": .png, "image/jpeg": .jpeg, "image/tiff": .tiff, "image/heic": .heic,
+    private static let sdrIdentifiers: [String: String] = [
+        "image/png": UTType.png.identifier,
+        "image/jpeg": UTType.jpeg.identifier,
+        "image/tiff": UTType.tiff.identifier,
+        "image/heic": UTType.heic.identifier,
+        "image/avif": "public.avif",
     ]
     private static let context = CIContext(options: [.cacheIntermediates: false])
 
-    var types: [String] { Array(Self.identifiers.keys) }
+    var types: [String] { HDRStillEncoderApple.supportedMIMETypes }
     var writesHDR: Bool { true }
 
     func write(_ still: HostStill, type: String, quality: Double, to url: URL) throws
         -> (width: Int, height: Int) {
-        guard let uti = Self.identifiers[type] else {
-            throw HostEngine.Failure(description: "This host cannot write \(type).")
-        }
-        let image = try Self.picture(still)
         let properties = Self.properties(still)
-        if let hlg = still.hlg, uti == .heic {
+
+        // Full-headroom Print HDR (or OpenEXR linear export): frame both SDR and HDR cleanly!
+        if var hdrLinear = still.hdrLinear {
+            let sdrImage = try Self.picture(still)
+            var hdrW = still.width
+            var hdrH = still.height
+            if let frame = still.frame {
+                guard let framed = PrintFrameRenderer.renderExtendedLinear(
+                    hdrLinear, width: hdrW, height: hdrH,
+                    configuration: frame, edge: still.frameEdge) else {
+                    throw HostEngine.Failure(description: "The HDR print frame could not be drawn.")
+                }
+                hdrLinear = framed.pixels
+                hdrW = framed.width
+                hdrH = framed.height
+            }
+            let req = HDRStillEncoderApple.Request(
+                sdrImage: sdrImage,
+                hdrLinearDisplayP3: hdrLinear,
+                width: hdrW,
+                height: hdrH,
+                quality: quality,
+                transfer: still.hdrTransfer,
+                exrDepth: still.exrDepth,
+                linearGamut: still.hdrGamut,
+                targetHeadroomStops: still.hdrHeadroomStops,
+                properties: properties
+            )
+            do {
+                try HDRStillEncoderApple.write(req, mimeType: type, to: url)
+            } catch {
+                throw HostEngine.Failure(description: error.localizedDescription)
+            }
+            return (hdrW, hdrH)
+        }
+
+        let image = try Self.picture(still)
+        if let hlg = still.hlg, type == "image/heic" {
             try writeHDR(image, hlg: hlg, still: still, properties: properties, to: url)
             return (image.width, image.height)
         }
-        guard let destination = CGImageDestinationCreateWithURL(
-                url as CFURL, uti.identifier as CFString, 1, nil) else {
-            throw HostEngine.Failure(description: "The image could not be encoded.")
+        guard let uti = Self.sdrIdentifiers[type],
+              let destination = CGImageDestinationCreateWithURL(
+                url as CFURL, uti as CFString, 1, nil) else {
+            throw HostEngine.Failure(description: "This host cannot write \(type).")
         }
         var options = properties
         options[kCGImageDestinationLossyCompressionQuality as String] = quality

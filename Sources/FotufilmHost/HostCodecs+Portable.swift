@@ -246,21 +246,96 @@ struct PortableScanDecoder: HostScanDecoder {
     }
 }
 
-/// Stills as `ImageIOStillEncoder` writes them, SDR only: Display P3 with its profile and the
-/// source's Exif record by the chosen policy (a TIFF keeps only its text fields).
+/// Stills through `CFotufilmCodecs` plus pure-Swift HDR masters (OpenEXR 16f/32f, 32-bit float
+/// TIFF, 16-bit cICP PQ/HLG PNG, ISO 21496-1 / Ultra HDR JPEG, and AVIF/HEIC when libheif encodes).
 struct PortableStillEncoder: HostStillEncoder {
     var types: [String] {
-        ["image/png", "image/jpeg", "image/tiff", "image/heic"].filter { ffc_can_encode($0) != 0 }
+        var list = ["image/png", "image/jpeg", "image/tiff", "image/heic", "image/avif"]
+            .filter { ffc_can_encode($0) != 0 }
+        list.append("image/x-exr")
+        return list
     }
-    var writesHDR: Bool { false }
+    var writesHDR: Bool { true }
 
     func write(_ still: HostStill, type: String, quality: Double, to url: URL) throws
         -> (width: Int, height: Int) {
-        guard ffc_can_encode(type) != 0 else {
-            throw HostEngine.Failure(description: "This host cannot write \(type).")
-        }
         guard still.frame == nil else {
             throw HostEngine.Failure(description: "This host cannot draw print frames.")
+        }
+        if let hdrLinear = still.hdrLinear {
+            switch type {
+            case "image/x-exr":
+                let data = OpenEXRWriter.encode(
+                    linearDisplayP3: hdrLinear, width: still.width, height: still.height,
+                    depth: still.exrDepth, gamut: still.hdrGamut)
+                try data.write(to: url, options: .atomic)
+                return (still.width, still.height)
+            case "image/tiff":
+                let data = Float32TIFFWriter.encode(
+                    linearDisplayP3: hdrLinear, width: still.width, height: still.height,
+                    gamut: still.hdrGamut)
+                try data.write(to: url, options: .atomic)
+                return (still.width, still.height)
+            case "image/png":
+                // Encode 16-bit BT.2100 PQ/HLG via libpng, then inject PNG 3rd Edition cICP + mDCv/cLLi.
+                let encoded16 = Self.encodeHDR16(hdrLinear, width: still.width, height: still.height,
+                                                 transfer: still.hdrTransfer)
+                let tmpURL = url.deletingLastPathComponent()
+                    .appendingPathComponent(".fotufilm-hdr-\(UUID().uuidString).png")
+                defer { try? FileManager.default.removeItem(at: tmpURL) }
+                try Self.encodePortableRaw(encoded16, bits: 16, type: "image/png",
+                                           still: still, quality: quality, to: tmpURL)
+                let rawPNG = try Data(contentsOf: tmpURL)
+                let stats = hdrLinear.withUnsafeBufferPointer {
+                    HDRMasteringStats.measure(linearDisplayP3: $0, width: still.width, height: still.height)
+                }
+                let hdrPNG = PNGCICPWriter.ensureHDRChunks(in: rawPNG, transfer: still.hdrTransfer, stats: stats)
+                try hdrPNG.write(to: url, options: .atomic)
+                return (still.width, still.height)
+            case "image/jpeg":
+                // Portable ISO 21496-1 / Ultra HDR MPF JPEG gain map!
+                let sdrLinear = HDRFilmicDelivery.makeMatchedSDRBase(
+                    fromHDRLinearDisplayP3: hdrLinear, width: still.width, height: still.height,
+                    sdrRollOff: 0.5, sdrTrimEV: 0)
+                let (gmRGB, meta) = ISO21496GainMap.compute(
+                    sdrLinearDisplayP3: sdrLinear, hdrLinearDisplayP3: hdrLinear,
+                    width: still.width, height: still.height,
+                    targetHeadroomStops: still.hdrHeadroomStops)
+                let priURL = url.deletingLastPathComponent()
+                    .appendingPathComponent(".fotufilm-pri-\(UUID().uuidString).jpg")
+                let gmURL = url.deletingLastPathComponent()
+                    .appendingPathComponent(".fotufilm-gm-\(UUID().uuidString).jpg")
+                defer {
+                    try? FileManager.default.removeItem(at: priURL)
+                    try? FileManager.default.removeItem(at: gmURL)
+                }
+                try writeSDR(still, type: "image/jpeg", quality: quality, to: priURL)
+                var gmRGBA = [UInt8](repeating: 255, count: still.width * still.height * 4)
+                for i in 0..<(still.width * still.height) {
+                    gmRGBA[i * 4] = gmRGB[i * 3]
+                    gmRGBA[i * 4 + 1] = gmRGB[i * 3 + 1]
+                    gmRGBA[i * 4 + 2] = gmRGB[i * 3 + 2]
+                }
+                try Self.encodePortableRaw8(gmRGBA, type: "image/jpeg", still: still, quality: 0.90, to: gmURL)
+                guard let packaged = ISO21496GainMap.packageJPEG(
+                    primaryJPEG: try Data(contentsOf: priURL),
+                    gainMapJPEG: try Data(contentsOf: gmURL),
+                    metadata: meta) else {
+                    throw HostEngine.Failure(description: "Could not package ISO 21496-1 JPEG gain map.")
+                }
+                try packaged.write(to: url, options: .atomic)
+                return (still.width, still.height)
+            default:
+                break
+            }
+        }
+        return try writeSDR(still, type: type, quality: quality, to: url)
+    }
+
+    private func writeSDR(_ still: HostStill, type: String, quality: Double, to url: URL) throws
+        -> (width: Int, height: Int) {
+        guard ffc_can_encode(type) != 0 else {
+            throw HostEngine.Failure(description: "This host cannot write \(type).")
         }
         let exif = still.metadata == .strip ? nil : still.capture?["exif"] as? Data
         let keepLocation: Int32 = still.metadata == .preserve ? 1 : 0
@@ -281,6 +356,55 @@ struct PortableStillEncoder: HostStillEncoder {
             throw HostEngine.Failure(description: String(cString: message))
         }
         return (still.width, still.height)
+    }
+
+    private static func encodeHDR16(_ linearDisplayP3: [Float], width: Int, height: Int,
+                                    transfer: HDRTransferFunction) -> [UInt16] {
+        var out = [UInt16](repeating: 65535, count: width * height * 4)
+        for i in 0..<(width * height) {
+            let rgb = SIMD3<Float>(
+                linearDisplayP3[i * 4].isFinite ? linearDisplayP3[i * 4] : 0,
+                linearDisplayP3[i * 4 + 1].isFinite ? linearDisplayP3[i * 4 + 1] : 0,
+                linearDisplayP3[i * 4 + 2].isFinite ? linearDisplayP3[i * 4 + 2] : 0
+            )
+            let code = transfer == .pq
+                ? FilmOutputConversion.encodePQFromDisplayP3(rgb)
+                : FilmOutputConversion.encodeBT2100HLGFromDisplayP3(rgb)
+            out[i * 4] = UInt16((min(max(code.x, 0), 1) * 65535 + 0.5).rounded(.down))
+            out[i * 4 + 1] = UInt16((min(max(code.y, 0), 1) * 65535 + 0.5).rounded(.down))
+            out[i * 4 + 2] = UInt16((min(max(code.z, 0), 1) * 65535 + 0.5).rounded(.down))
+        }
+        return out
+    }
+
+    private static func encodePortableRaw(_ pixels: [UInt16], bits: Int32, type: String,
+                                          still: HostStill, quality: Double, to url: URL) throws {
+        let exif = still.metadata == .strip ? nil : still.capture?["exif"] as? Data
+        let keepLocation: Int32 = still.metadata == .preserve ? 1 : 0
+        var message = [CChar](repeating: 0, count: 512)
+        let status: Int32 = (exif ?? Data()).withUnsafeBytes { record in
+            let bytes = record.bindMemory(to: UInt8.self)
+            return pixels.withUnsafeBytes {
+                ffc_encode(url.path, type, $0.baseAddress, bits, UInt32(still.width),
+                           UInt32(still.height), Float(quality), bytes.baseAddress, bytes.count,
+                           keepLocation, &message, message.count)
+            }
+        }
+        guard status == 0 else {
+            throw HostEngine.Failure(description: String(cString: message))
+        }
+    }
+
+    private static func encodePortableRaw8(_ pixels: [UInt8], type: String,
+                                           still: HostStill, quality: Double, to url: URL) throws {
+        var message = [CChar](repeating: 0, count: 512)
+        let status: Int32 = pixels.withUnsafeBytes {
+            ffc_encode(url.path, type, $0.baseAddress, 8, UInt32(still.width),
+                       UInt32(still.height), Float(quality), nil, 0, 0, &message, message.count)
+        }
+        guard status == 0 else {
+            throw HostEngine.Failure(description: String(cString: message))
+        }
     }
 }
 #endif

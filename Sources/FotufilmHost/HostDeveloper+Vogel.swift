@@ -465,10 +465,23 @@ final class VogelMetalDeveloper: HostDeveloper {
             guard clamped != .paper else { return (0, 0, 0) }
             return (clamped.red, clamped.green, clamped.blue)
         }()
-        let deliveryIntent: UInt32 = isCineonLog ? UInt32(FF_DELIVERY_LEGACY.rawValue) : options.deliveryIntent.rawValue
+        // 8-bit SDR targets (`encode == true`) cannot represent values > 1.0, so never run
+        // extended-linear HDR delivery into `FF_TRANSFER_SRGB` (which would hard-clamp at 1.0).
+        let printHDRActive = !encode && !isCineonLog && options.printHDREnabled && paper.supportsPrintHDR
+        let requestedIntent: UInt32 = (encode && options.deliveryIntent == .hdr)
+            ? UInt32(FF_DELIVERY_SDR_BOUNDED.rawValue)
+            : options.deliveryIntent.rawValue
+        let deliveryIntent: UInt32 = isCineonLog
+            ? UInt32(FF_DELIVERY_LEGACY.rawValue)
+            : (printHDRActive ? UInt32(FF_DELIVERY_HDR.rawValue) : requestedIntent)
         let deliveryLimitGamut: UInt32 = options.deliveryLimitGamut.rawValue
+        let printHDRHeadroomStops: Float = printHDRActive
+            ? min(max(Self.finite(options.printHDRHeadroom, fallback: 3.0), 0.5), 4.0) : 0.0
+        let printHDRShoulder: Float = min(max(Self.finite(options.printHDRShoulder, fallback: 0.5), 0.0), 1.0)
+        let printHDRSpecularExpand: Float = min(max(Self.finite(options.printHDRSpecularExpansion, fallback: 0.0), -1.0), 2.0)
+        let printHDRHighlightChroma: Float = min(max(Self.finite(options.printHDRHighlightChroma, fallback: 0.65), 0.0), 1.0)
         let isSDRBounded = (deliveryIntent == UInt32(FF_DELIVERY_SDR_BOUNDED.rawValue))
-        let displayShoulderKnee: Float = (encode && !isSDRBounded && paper.supportsHDRDelivery(for: stock))
+        let displayShoulderKnee: Float = (encode && !isSDRBounded && !printHDRActive && paper.supportsHDRDelivery(for: stock))
             ? FilmSDRDelivery.transparencyShoulderKnee : 0.0
         let printToneMode: UInt32 = printToneEligible
             ? options.printToneMode.rawValue : UInt32(FF_PRINT_TONE_OFF.rawValue)
@@ -735,9 +748,13 @@ final class VogelMetalDeveloper: HostDeveloper {
             sdesc.meter_rect_explicit = meterRectExplicit
             sdesc.delivery_intent = deliveryIntent
             sdesc.delivery_limit_gamut = deliveryLimitGamut
+            sdesc.print_hdr_headroom_stops = printHDRHeadroomStops
+            sdesc.print_hdr_shoulder = printHDRShoulder
+            sdesc.print_hdr_specular_expand = printHDRSpecularExpand
+            sdesc.print_hdr_highlight_chroma = printHDRHighlightChroma
 
             let streamSession = try ensureStreamSessionLocked(ctx: ctx)
-            let prepKey = "\(stockID)|\(medium.rawValue)|\(printOrPaperID ?? "")|\(safeDevEV)|\(transfer.rawValue)|\(digitalStyle)|\(callierBlend)|\(enlargerKelvin)|\(printViewingKelvin)|\(negViewingMode)|\(effCurveShift.0),\(effCurveShift.1),\(effCurveShift.2)|\(curveFog.0),\(curveFog.1),\(curveFog.2)|\(safePrintCorrection)|\(printerEnabled),\(printerMagenta),\(printerYellow)|\(paperUseSubstrate),\(viewingFlare)|\(labScanLook),\(labScanScale.0),\(labScanScale.1),\(labScanScale.2)|\(receiverBandsNm.0),\(receiverBandsNm.1),\(receiverBandsNm.2)|\(printToneMode),\(deliveryIntent),\(deliveryLimitGamut)"
+            let prepKey = "\(stockID)|\(medium.rawValue)|\(printOrPaperID ?? "")|\(safeDevEV)|\(transfer.rawValue)|\(digitalStyle)|\(callierBlend)|\(enlargerKelvin)|\(printViewingKelvin)|\(negViewingMode)|\(effCurveShift.0),\(effCurveShift.1),\(effCurveShift.2)|\(curveFog.0),\(curveFog.1),\(curveFog.2)|\(safePrintCorrection)|\(printerEnabled),\(printerMagenta),\(printerYellow)|\(paperUseSubstrate),\(viewingFlare)|\(labScanLook),\(labScanScale.0),\(labScanScale.1),\(labScanScale.2)|\(receiverBandsNm.0),\(receiverBandsNm.1),\(receiverBandsNm.2)|\(printToneMode),\(deliveryIntent),\(deliveryLimitGamut),\(printHDRHeadroomStops)"
             var streamRes = ff_stream_frame_result_t()
             let renderStatus: ff_status_t = stockID.withCString { stockCStr in
                 withOptionalCString(printOrPaperID) { printCStr in
@@ -874,6 +891,10 @@ final class VogelMetalDeveloper: HostDeveloper {
             gdesc.meter_rect_explicit = meterRectExplicit
             gdesc.delivery_intent = deliveryIntent
             gdesc.delivery_limit_gamut = deliveryLimitGamut
+            gdesc.print_hdr_headroom_stops = printHDRHeadroomStops
+            gdesc.print_hdr_shoulder = printHDRShoulder
+            gdesc.print_hdr_specular_expand = printHDRSpecularExpand
+            gdesc.print_hdr_highlight_chroma = printHDRHighlightChroma
             gdesc.lens_veiling_glare = totalVeilingGlare
             gdesc.lens_bloom_strength = diffusionBloomStrength
             gdesc.lens_bloom_sigma_px = diffusionBloomSigmaPx
@@ -1319,10 +1340,23 @@ final class VogelMetalDeveloper: HostDeveloper {
         gdesc.display_gamut = isCineonLog ? FF_GAMUT_REC2020 : FF_GAMUT_DISPLAY_P3
         gdesc.display_transfer = encode8 ? FF_TRANSFER_SRGB : FF_TRANSFER_LINEAR
         gdesc.display_dither_bits = encode8 ? 8 : 0
-        gdesc.delivery_intent = isCineonLog ? UInt32(FF_DELIVERY_LEGACY.rawValue) : options.deliveryIntent.rawValue
+        // 8-bit SDR targets (`encode8 == true`) cannot carry values > 1.0, so route HDR edits
+        // through smooth Stage 2 SDR bounded delivery instead of hard-clamping at `linearToSRGB`.
+        let scanPrintHDRActive = !encode8 && !isCineonLog && options.printHDREnabled && paper.supportsPrintHDR
+        let scanRequestedIntent: UInt32 = (encode8 && options.deliveryIntent == .hdr)
+            ? UInt32(FF_DELIVERY_SDR_BOUNDED.rawValue)
+            : options.deliveryIntent.rawValue
+        gdesc.delivery_intent = isCineonLog
+            ? UInt32(FF_DELIVERY_LEGACY.rawValue)
+            : (scanPrintHDRActive ? UInt32(FF_DELIVERY_HDR.rawValue) : scanRequestedIntent)
         gdesc.delivery_limit_gamut = options.deliveryLimitGamut.rawValue
+        gdesc.print_hdr_headroom_stops = scanPrintHDRActive
+            ? min(max(Self.finite(options.printHDRHeadroom, fallback: 3.0), 0.5), 4.0) : 0.0
+        gdesc.print_hdr_shoulder = min(max(Self.finite(options.printHDRShoulder, fallback: 0.5), 0.0), 1.0)
+        gdesc.print_hdr_specular_expand = min(max(Self.finite(options.printHDRSpecularExpansion, fallback: 0.0), -1.0), 2.0)
+        gdesc.print_hdr_highlight_chroma = min(max(Self.finite(options.printHDRHighlightChroma, fallback: 0.65), 0.0), 1.0)
         let isScanSDRBounded = (gdesc.delivery_intent == UInt32(FF_DELIVERY_SDR_BOUNDED.rawValue))
-        gdesc.display_shoulder_knee = (encode8 && !isScanSDRBounded && paper.supportsHDRDelivery(for: stock))
+        gdesc.display_shoulder_knee = (encode8 && !isScanSDRBounded && !scanPrintHDRActive && paper.supportsHDRDelivery(for: stock))
             ? FilmSDRDelivery.transparencyShoulderKnee : 0.0
         if scanPrintToneEligible {
             gdesc.print_tone_mode = effectivePrintToneMode.rawValue
@@ -2703,6 +2737,71 @@ final class VogelMetalDeveloper: HostDeveloper {
         )
         let hasPx = px.2 > 1.0 && px.3 > 1.0
         return (px, (hasPx && options.meterRectExplicit) ? 1 : 0)
+    }
+
+    /// Runs Vogel's GPU Lightroom-style 384-bin SDR+HDR float histogram directly on Metal.
+    func computeHdrHistogram(
+        linearDisplayP3: [Float],
+        width: Int,
+        height: Int,
+        targetHeadroomStops: Float,
+        displayHeadroomStops: Float,
+        hdrActive: Bool
+    ) -> HostHdrHistogram? {
+        guard width > 0, height > 0, linearDisplayP3.count >= width * height * 4 else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        guard (try? ensureReadyLocked()) != nil, let ctx else { return nil }
+        var uploaded: ff_surface_t?
+        let st: ff_status_t = linearDisplayP3.withUnsafeBytes { raw in
+            var view = ff_host_buffer_view_t()
+            view.data = UnsafeMutableRawPointer(mutating: raw.baseAddress)
+            view.width = UInt32(width)
+            view.height = UInt32(height)
+            view.row_stride_bytes = UInt32(width * 16)
+            view.pixel_format = FF_FMT_RGBA32_FLOAT
+            view.color_space = 2
+            return ff_surface_upload_host(ctx, &view, &uploaded)
+        }
+        guard st == FF_OK, let surf = uploaded else { return nil }
+        defer { ff_surface_destroy(ctx, surf) }
+        var hist = ff_hdr_histogram_t()
+        let status = ff_hdr_compute_histogram(
+            ctx, surf, FF_GAMUT_DISPLAY_P3,
+            targetHeadroomStops, displayHeadroomStops,
+            hdrActive ? 1 : 0, 1024, &hist)
+        guard status == FF_OK else { return nil }
+        func tupleToArray<T>(_ tuple: T, count: Int) -> [UInt32] {
+            withUnsafeBytes(of: tuple) { raw in
+                let ptr = raw.bindMemory(to: UInt32.self)
+                return Array(ptr.prefix(count))
+            }
+        }
+        let sdrClip = tupleToArray(hist.sdr_clip_rgb, count: 3)
+        let shClip = tupleToArray(hist.shadow_clip_rgb, count: 3)
+        let tgtClip = tupleToArray(hist.hdr_target_clip_rgb, count: 3)
+        let dspClip = tupleToArray(hist.display_clip_rgb, count: 3)
+        return HostHdrHistogram(
+            red: tupleToArray(hist.red, count: 384),
+            green: tupleToArray(hist.green, count: 384),
+            blue: tupleToArray(hist.blue, count: 384),
+            luma: tupleToArray(hist.luma, count: 384),
+            cb: tupleToArray(hist.chroma_cb, count: 256),
+            cr: tupleToArray(hist.chroma_cr, count: 256),
+            oklabL: tupleToArray(hist.oklab_l, count: 256),
+            oklabA: tupleToArray(hist.oklab_a, count: 256),
+            oklabB: tupleToArray(hist.oklab_b, count: 256),
+            validPixelCount: hist.valid_pixel_count,
+            shadowClipRGB: (shClip[0], shClip[1], shClip[2]),
+            sdrClipRGB: (sdrClip[0], sdrClip[1], sdrClip[2]),
+            hdrTargetClipRGB: (tgtClip[0], tgtClip[1], tgtClip[2]),
+            displayClipRGB: (dspClip[0], dspClip[1], dspClip[2]),
+            hdrPixelCount: hist.hdr_pixel_count,
+            peakLinear: hist.max_peak_linear,
+            targetHeadroomStops: targetHeadroomStops,
+            displayHeadroomStops: displayHeadroomStops,
+            hdrActive: hdrActive
+        )
     }
 
     static func locateReflectancePriorPath() -> String? {

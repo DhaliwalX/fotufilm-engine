@@ -37,6 +37,8 @@ final class AVFoundationVideoWriter: HostVideoWriter {
     private var codec = AVVideoCodecType.h264
     private var audio: (reader: AVAssetReader, done: DispatchGroup)?
     private let audioQueue = DispatchQueue(label: "fotufilm.video.audio")
+    private var pqMdcvData: Data?
+    private var pqClliData: Data?
 
     private static func codec(_ id: String) -> AVVideoCodecType {
         switch id {
@@ -67,12 +69,30 @@ final class AVFoundationVideoWriter: HostVideoWriter {
                                        AVVideoHeightKey: delivery.height]
         let hdr = delivery.hdr && delivery.format.carriesHDR
         if hdr {
-            // The Mac app's HDR colorimetry: BT.2020 primaries, HLG, BT.2020 matrix.
+            // BT.2020 primaries + BT.2020 NCL matrix with selectable ST 2084 PQ (HDR10) or HLG.
+            let transferKey = delivery.hdrTransfer == .pq
+                ? AVVideoTransferFunction_SMPTE_ST_2084_PQ
+                : AVVideoTransferFunction_ITU_R_2100_HLG
             settings[AVVideoColorPropertiesKey] = [
                 AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_2020,
-                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_2100_HLG,
+                AVVideoTransferFunctionKey: transferKey,
                 AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020,
             ]
+            if delivery.hdrTransfer == .pq {
+                let targetNits = Double(exp2(max(delivery.hdrHeadroomStops, 0.5)))
+                    * Double(FilmOutputConversion.bt2408DiffuseWhiteNits)
+                let masterMaxNits: Double = targetNits <= 1000 ? 1000 : (targetNits <= 4000 ? 4000 : 10000)
+                let maxCLL = UInt16(min(max(targetNits.rounded(), 203), 10_000))
+                let maxFALL = UInt16(min(Int(maxCLL), 400))
+                pqMdcvData = HDRMasteringStats.mdcvPayloadRec2020(maxLuminanceNits: masterMaxNits)
+                pqClliData = HDRMasteringStats.clliPayload(maxCLL: maxCLL, maxFALL: maxFALL)
+            } else {
+                pqMdcvData = nil
+                pqClliData = nil
+            }
+        } else {
+            pqMdcvData = nil
+            pqClliData = nil
         }
         if !isProRes {
             // The Mac app's SDR colorimetry: Display P3 primaries, the sRGB transfer, BT.709 matrix.
@@ -93,6 +113,16 @@ final class AVFoundationVideoWriter: HostVideoWriter {
             }
             if codec == .hevc {
                 compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel
+                if hdr && delivery.hdrTransfer == .pq {
+                    compression[kVTCompressionPropertyKey_HDRMetadataInsertionMode as String] =
+                        kVTHDRMetadataInsertionMode_Auto
+                    if let mdcv = pqMdcvData {
+                        compression[kCVImageBufferMasteringDisplayColorVolumeKey as String] = mdcv
+                    }
+                    if let clli = pqClliData {
+                        compression[kCVImageBufferContentLightLevelInfoKey as String] = clli
+                    }
+                }
             }
             settings[AVVideoCompressionPropertiesKey] = compression
         }
@@ -211,10 +241,12 @@ final class AVFoundationVideoWriter: HostVideoWriter {
             Self.fillBGRA(buffer, from: pixels, width: delivery.width, height: delivery.height)
         case kCVPixelFormatType_64ARGB:
             Self.fillProRes(buffer, from: pixels, width: delivery.width, height: delivery.height,
-                            knee: delivery.shoulderKnee, hdr: delivery.hdr)
+                            knee: delivery.shoulderKnee, hdr: delivery.hdr,
+                            hdrTransfer: delivery.hdrTransfer, mdcv: pqMdcvData, clli: pqClliData)
         default:
             Self.fill420(buffer, from: pixels, width: delivery.width, height: delivery.height,
-                         knee: delivery.shoulderKnee, hdr: delivery.hdr)
+                         knee: delivery.shoulderKnee, hdr: delivery.hdr,
+                         hdrTransfer: delivery.hdrTransfer, mdcv: pqMdcvData, clli: pqClliData)
         }
         CVPixelBufferUnlockBaseAddress(buffer, [])
         guard adaptor.append(buffer, withPresentationTime: CMTime(seconds: seconds,
@@ -264,37 +296,54 @@ final class AVFoundationVideoWriter: HostVideoWriter {
     /// Linear light as 16-bit big-endian ARGB: Apple's recommended ProRes input, as the Mac
     /// app's `ProResRecording` writes it.
     private static func fillProRes(_ buffer: CVPixelBuffer, from pixels: UnsafeRawBufferPointer,
-                                   width: Int, height: Int, knee: Float, hdr: Bool) {
+                                   width: Int, height: Int, knee: Float, hdr: Bool,
+                                   hdrTransfer: HDRTransferFunction, mdcv: Data?, clli: Data?) {
         HostVideoPixels.fillRGB16(pixels, width: width, height: height, knee: knee, hdr: hdr,
+                                  hdrTransfer: hdrTransfer,
                                   into: CVPixelBufferGetBaseAddress(buffer)!,
                                   rowBytes: CVPixelBufferGetBytesPerRow(buffer),
                                   layout: .argbBigEndian)
-        hdr ? attachHDRColor(buffer) : attachSDRColor(buffer)
+        hdr ? attachHDRColor(buffer, transfer: hdrTransfer, mdcv: mdcv, clli: clli)
+            : attachSDRColor(buffer)
     }
 
     /// The same light as 10-bit 4:2:0 video-range Y′CbCr, as `SDR10Recording` and
     /// `HLGRecording` write it.
     private static func fill420(_ buffer: CVPixelBuffer, from pixels: UnsafeRawBufferPointer,
-                                width: Int, height: Int, knee: Float, hdr: Bool) {
+                                width: Int, height: Int, knee: Float, hdr: Bool,
+                                hdrTransfer: HDRTransferFunction, mdcv: Data?, clli: Data?) {
         HostVideoPixels.fillP010(
-            pixels, width: width, height: height, knee: knee, hdr: hdr,
+            pixels, width: width, height: height, knee: knee, hdr: hdr, hdrTransfer: hdrTransfer,
             luma: CVPixelBufferGetBaseAddressOfPlane(buffer, 0)!.assumingMemoryBound(to: UInt16.self),
             lumaStride: CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) / 2,
             chroma: CVPixelBufferGetBaseAddressOfPlane(buffer, 1)!.assumingMemoryBound(to: UInt16.self),
             chromaStride: CVPixelBufferGetBytesPerRowOfPlane(buffer, 1) / 2)
-        if hdr { return attachHDRColor(buffer) }
+        if hdr { return attachHDRColor(buffer, transfer: hdrTransfer, mdcv: mdcv, clli: clli) }
         attachSDRColor(buffer)
         CVBufferSetAttachment(buffer, kCVImageBufferChromaLocationTopFieldKey,
                               kCVImageBufferChromaLocation_Center, .shouldPropagate)
     }
 
-    private static func attachHDRColor(_ buffer: CVPixelBuffer) {
+    private static func attachHDRColor(_ buffer: CVPixelBuffer, transfer: HDRTransferFunction,
+                                       mdcv: Data?, clli: Data?) {
         CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey,
                               kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
         CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey,
-                              kCVImageBufferTransferFunction_ITU_R_2100_HLG, .shouldPropagate)
+                              transfer == .pq ? kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ
+                                              : kCVImageBufferTransferFunction_ITU_R_2100_HLG,
+                              .shouldPropagate)
         CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey,
                               kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
+        if transfer == .pq {
+            if let mdcv {
+                CVBufferSetAttachment(buffer, kCVImageBufferMasteringDisplayColorVolumeKey,
+                                      mdcv as CFData, .shouldPropagate)
+            }
+            if let clli {
+                CVBufferSetAttachment(buffer, kCVImageBufferContentLightLevelInfoKey,
+                                      clli as CFData, .shouldPropagate)
+            }
+        }
     }
 
     private static func attachSDRColor(_ buffer: CVPixelBuffer) {

@@ -260,6 +260,44 @@ struct DisplayControls {
     float                 code_hi         = 0.990f;  // Inner 8-bit SDR/JPEG linear survival upper bound
     float                 medium_white_a  = 0.0f;    // Oklab 'a' of active paper/medium white
     float                 medium_white_b  = 0.0f;    // Oklab 'b' of active paper/medium white
+    float                 hdr_headroom_stops   = 0.0f;  // > 0 enables Print HDR (peak W = 2^stops); 0 = SDR/passthrough
+    float                 hdr_shoulder         = 0.5f;  // [0..1] per-channel filmic HDR shoulder knee/softness
+    float                 hdr_specular_expand  = 0.0f;  // [-1..+2 EV] highlight & halation lift into HDR
+    float                 hdr_highlight_chroma = 0.65f; // [0..1] highlight dye chroma retention vs medium white
+};
+
+struct HdrHistogramResult {
+    static constexpr uint32_t kExtendedBins = 384u; // 256 SDR [0..1] + 128 HDR (+0..+4+ EV @ 32/stop)
+    static constexpr uint32_t kStandardBins = 256u;
+    bool ok = false;
+    std::array<uint32_t, kExtendedBins> red{};
+    std::array<uint32_t, kExtendedBins> green{};
+    std::array<uint32_t, kExtendedBins> blue{};
+    std::array<uint32_t, kExtendedBins> luma{};
+    std::array<uint32_t, kStandardBins> chroma_cb{};
+    std::array<uint32_t, kStandardBins> chroma_cr{};
+    std::array<uint32_t, kStandardBins> oklab_l{};
+    std::array<uint32_t, kStandardBins> oklab_a{};
+    std::array<uint32_t, kStandardBins> oklab_b{};
+    uint32_t valid_pixel_count = 0u;
+    std::array<uint32_t, 3> shadow_clip_rgb{};
+    std::array<uint32_t, 3> sdr_clip_rgb{};
+    std::array<uint32_t, 3> hdr_target_clip_rgb{};
+    std::array<uint32_t, 3> display_clip_rgb{};
+    uint32_t hdr_pixel_count = 0u;
+    float    max_peak_linear = 0.0f;
+    double   gpu_ms          = 0.0;
+};
+
+struct HdrPreviewCompositeControls {
+    uint32_t overlay_flags          = 0u;    // bit0=HDR zones, bit1=shadow clip, bit2=highlight/HDR clip
+    bool     preview_sdr            = false; // Soft-proof exact SDR companion rendition (weight = 0)
+    bool     encode_srgb            = false; // Encode output with sRGB transfer (for SDR surfaces)
+    bool     is_hdr_mode            = true;  // False => SDR-only image (still supports shadow/highlight clip overlays)
+    float    target_headroom_stops  = 3.0f;  // Photo target headroom in EV
+    float    display_headroom_stops = 0.0f;  // Active monitor live EDR headroom in EV
+    float    sdr_trim_ev            = 0.0f;  // [-1..+1 EV] SDR companion exposure trim
+    float    sdr_rolloff            = 0.5f;  // [0..1] SDR companion highlight roll-off
 };
 
 inline DisplayGamut resolveEffectiveLimitGamut(const DisplayControls& d) noexcept {
@@ -354,6 +392,21 @@ public:
                            uint32_t roi_x = 0,
                            uint32_t roi_y = 0,
                            double* out_gpu_ms = nullptr);
+
+    // GPU Lightroom-style extended-linear SDR+HDR 384-bin histogram + Chroma/OKLab + clipping counts
+    HdrHistogramResult computeHdrHistogram(compute::GpuTextureHandle linear_in,
+                                           DisplayGamut gamut,
+                                           float target_headroom_stops,
+                                           float display_headroom_stops,
+                                           bool is_hdr,
+                                           uint32_t max_sample_edge = 512u);
+
+    // GPU ISO 21496-1 adaptive preview composite + Lightroom HDR Zone & Clipping Overlays
+    bool compositeHdrPreview(compute::GpuTextureHandle hdr_linear_in,
+                             compute::GpuTextureHandle sdr_linear_in,
+                             const HdrPreviewCompositeControls& ctrl,
+                             compute::GpuTextureHandle out_rgba16f,
+                             double* out_gpu_ms = nullptr);
 
     void clearDevelopedCache();
     SpectralLUTCache& lutCache() noexcept { return lut_cache_; }
@@ -450,6 +503,8 @@ private:
     compute::GpuComputePipelineHandle pso_dig_linear_{};
     compute::GpuComputePipelineHandle pso_dig_mono_linear_{};
     compute::GpuComputePipelineHandle pso_effects_{};
+    compute::GpuComputePipelineHandle pso_hdr_histogram_{};
+    compute::GpuComputePipelineHandle pso_hdr_composite_{};
 
     std::unordered_map<uint64_t, compute::GpuRenderPipelineHandle> render_psos_;
     CachedDeveloped cached_dev_{};

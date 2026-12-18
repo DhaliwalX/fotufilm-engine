@@ -69,12 +69,14 @@ public struct FilmOutputColorSpace: RawRepresentable, Hashable, Identifiable, Se
     public static let rec709 = Self(rawValue: "rec709")
     public static let linearRec2020 = Self(rawValue: "linearRec2020")
     public static let rec2020HLG = Self(rawValue: "rec2020HLG")
+    /// ITU-R BT.2100 ST 2084 (PQ) in Rec.2020 primaries with BT.2408 diffuse white (`1.0 = 203 nits`).
+    public static let rec2020PQ = Self(rawValue: "rec2020PQ")
     /// Cineon code values over 1023 (`CineonLog`): printing density, not a colour space.
     public static let cineonLog = Self(rawValue: "cineonLog")
 
     public static let builtIn: [Self] = [
         .linearDisplayP3, .displayP3, .linearSRGB, .sRGB, .rec709,
-        .linearRec2020, .rec2020HLG, .cineonLog,
+        .linearRec2020, .rec2020HLG, .rec2020PQ, .cineonLog,
     ]
 }
 
@@ -97,6 +99,8 @@ public enum FilmOutputConversion: String, CaseIterable, Identifiable, FilmOutput
     case linearRec2020
     /// Relight HDR alpha, roll the print and encode BT.2100 HLG in Rec. 2020 primaries.
     case rec2020HLG
+    /// Relight HDR alpha and encode BT.2100 ST 2084 (PQ) in Rec. 2020 primaries at BT.2408 203-nit white.
+    case rec2020PQ
     /// Cineon Log's code values exactly as the medium wrote them: no primaries, shoulder or
     /// transfer, and nothing clipped (`PrintPaper.deliversCodeValues`).
     case cineonLog
@@ -112,6 +116,7 @@ public enum FilmOutputConversion: String, CaseIterable, Identifiable, FilmOutput
         case .rec709SDR: return .rec709
         case .linearRec2020: return .linearRec2020
         case .rec2020HLG: return .rec2020HLG
+        case .rec2020PQ: return .rec2020PQ
         case .cineonLog: return .cineonLog
         }
     }
@@ -152,6 +157,8 @@ public enum FilmOutputConversion: String, CaseIterable, Identifiable, FilmOutput
                 converted = displayP3ToRec2020(rgb)
             case .rec2020HLG:
                 converted = encodeHLG(rgb * max(developed[source + 3], 1))
+            case .rec2020PQ:
+                converted = Self.encodePQFromDisplayP3(rgb * max(developed[source + 3], 1))
             case .cineonLog:
                 converted = rgb
             }
@@ -161,6 +168,63 @@ public enum FilmOutputConversion: String, CaseIterable, Identifiable, FilmOutput
             destination[output + 3] = self == .linearDisplayP3
                 ? developed[source + 3] : 1
         }
+    }
+
+    /// ITU-R BT.2408 reference diffuse white (203 cd/m² over 10,000 cd/m² PQ ceiling).
+    public static let bt2408DiffuseWhiteNits: Float = 203.0
+    public static let pqPeakNits: Float = 10_000.0
+    private static let pqM1: Float = 2610.0 / 16384.0
+    private static let pqM2: Float = (2523.0 / 4096.0) * 128.0
+    private static let pqC1: Float = 3424.0 / 4096.0
+    private static let pqC2: Float = (2413.0 / 4096.0) * 32.0
+    private static let pqC3: Float = (2392.0 / 4096.0) * 32.0
+
+    /// Encodes a display-linear channel (`1.0` = 203 cd/m² diffuse white) to SMPTE ST 2084 PQ `[0, 1]`.
+    public static func encodePQChannel(_ linear: Float) -> Float {
+        let y = min(max(linear * (bt2408DiffuseWhiteNits / pqPeakNits), 0), 1)
+        let ym1 = pow(y, pqM1)
+        return pow((pqC1 + pqC2 * ym1) / (1 + pqC3 * ym1), pqM2)
+    }
+
+    /// Decodes a SMPTE ST 2084 PQ signal `[0, 1]` to display-linear (`1.0` = 203 cd/m² diffuse white).
+    public static func decodePQChannel(_ pq: Float) -> Float {
+        let e = min(max(pq, 0), 1)
+        let ep = pow(e, 1 / pqM2)
+        let num = max(ep - pqC1, 0)
+        let den = max(pqC2 - pqC3 * ep, 1e-6)
+        let y = pow(num / den, 1 / pqM1)
+        return y * (pqPeakNits / bt2408DiffuseWhiteNits)
+    }
+
+    /// Encodes display-linear Display P3 RGB (`1.0` = 203 nits) into Rec.2020 ST 2084 PQ `[0, 1]`.
+    public static func encodePQFromDisplayP3(_ displayP3: SIMD3<Float>) -> SIMD3<Float> {
+        let rec2020 = ColorScience.linearDisplayP3ToRec2020(displayP3)
+        return SIMD3(
+            encodePQChannel(rec2020.x),
+            encodePQChannel(rec2020.y),
+            encodePQChannel(rec2020.z)
+        )
+    }
+
+    /// Encodes display-linear Rec.2020 RGB (`1.0` = 203 nits) into ST 2084 PQ `[0, 1]`.
+    public static func encodePQFromRec2020(_ rec2020: SIMD3<Float>) -> SIMD3<Float> {
+        SIMD3(
+            encodePQChannel(rec2020.x),
+            encodePQChannel(rec2020.y),
+            encodePQChannel(rec2020.z)
+        )
+    }
+
+    /// Encodes display-linear Display P3 RGB (`1.0` = 203 nits) into BT.2100 HLG Rec.2020 `[0, 1]`
+    /// with BT.2100 inverse OOTF (`gamma = 1.2`) so diffuse white `1.0` maps to HLG `0.75`.
+    public static func encodeBT2100HLGFromDisplayP3(_ displayP3: SIMD3<Float>) -> SIMD3<Float> {
+        let rec2020 = ColorScience.linearDisplayP3ToRec2020(displayP3)
+        let wide = SIMD3(max(rec2020.x, 0), max(rec2020.y, 0), max(rec2020.z, 0))
+        let lum = 0.2627 * wide.x + 0.6780 * wide.y + 0.0593 * wide.z
+        guard lum > 1e-6 else { return .zero }
+        let ootfScale = pow(lum, (1 - hlgSystemGamma) / hlgSystemGamma)
+        let scene = wide * ootfScale / hlgHeadroom
+        return SIMD3(hlg(scene.x), hlg(scene.y), hlg(scene.z))
     }
 
     private static let hlgA = HLGSceneTransfer.a

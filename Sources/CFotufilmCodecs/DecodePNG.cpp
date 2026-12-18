@@ -11,9 +11,49 @@
 #include <png.h>
 
 namespace ffc {
+namespace {
+
+struct CICPData {
+    bool present = false;
+    uint8_t primaries = 0;
+    uint8_t transfer = 0;
+    uint8_t matrix = 0;
+    uint8_t fullRange = 1;
+};
+
+#ifndef PNG_cICP_SUPPORTED
+int readUnknownCICP(png_structp png, png_unknown_chunkp chunk) {
+    if (std::memcmp(chunk->name, "cICP", 4) == 0 && chunk->size == 4) {
+        auto *cicp = static_cast<CICPData *>(png_get_user_chunk_ptr(png));
+        if (cicp) {
+            cicp->present = true;
+            cicp->primaries = chunk->data[0];
+            cicp->transfer = chunk->data[1];
+            cicp->matrix = chunk->data[2];
+            cicp->fullRange = chunk->data[3];
+        }
+        return 1;
+    }
+    return 0;
+}
+#endif
+
+std::array<float, 8> cicpChromaticities(uint8_t primaries) {
+    switch (primaries) {
+    case 9: // ITU-R BT.2020
+        return {0.708f, 0.292f, 0.170f, 0.797f, 0.131f, 0.046f, 0.3127f, 0.3290f};
+    case 12: // Display P3 (D65)
+        return {0.680f, 0.320f, 0.265f, 0.690f, 0.150f, 0.060f, 0.3127f, 0.3290f};
+    default: // Rec.709 / sRGB
+        return {0.64f, 0.33f, 0.30f, 0.60f, 0.15f, 0.06f, 0.3127f, 0.3290f};
+    }
+}
+
+} // namespace
 
 Raster decodePNG(const std::string &path, ffc_capture &capture) {
     Raster raster;
+    CICPData cicp;
     std::unique_ptr<FILE, int (*)(FILE *)> file(std::fopen(path.c_str(), "rb"), std::fclose);
     if (!file) throw Failure("Could not open " + path);
     std::vector<png_bytep> rows;
@@ -29,10 +69,26 @@ Raster decodePNG(const std::string &path, ffc_capture &capture) {
         throw Failure("The PNG could not be read.");
     }
     png_init_io(png, file.get());
+#ifndef PNG_cICP_SUPPORTED
+    png_set_read_user_chunk_fn(png, &cicp, readUnknownCICP);
+#endif
     png_read_info(png, info);
     png_uint_32 width = 0, height = 0;
     int depth = 0, type = 0;
     png_get_IHDR(png, info, &width, &height, &depth, &type, nullptr, nullptr, nullptr);
+
+#ifdef PNG_cICP_SUPPORTED
+    {
+        png_byte p = 0, t = 0, m = 0, f = 0;
+        if (png_get_cICP(png, info, &p, &t, &m, &f)) {
+            cicp.present = true;
+            cicp.primaries = p;
+            cicp.transfer = t;
+            cicp.matrix = m;
+            cicp.fullRange = f;
+        }
+    }
+#endif
 
     png_charp name = nullptr;
     int compression = 0;
@@ -40,7 +96,19 @@ Raster decodePNG(const std::string &path, ffc_capture &capture) {
     png_uint_32 profileLength = 0;
     int intent = 0;
     double gamma = 0;
-    if (png_get_iCCP(png, info, &name, &compression, &profile, &profileLength) && profile) {
+    // PNG 3rd Edition: cICP takes precedence over iCCP, sRGB, and gAMA/cHRM.
+    if (cicp.present && (cicp.transfer == 16 || cicp.transfer == 18 || cicp.transfer == 8)) {
+        raster.encoding.chromaticities = cicpChromaticities(cicp.primaries);
+        if (cicp.transfer == 16) {
+            raster.encoding.kind = Encoding::PQ;
+            raster.contentHeadroom = 25.67f; // BT.2408 PQ scene headroom
+        } else if (cicp.transfer == 18) {
+            raster.encoding.kind = Encoding::HLG;
+            raster.contentHeadroom = 3.774f; // BT.2100 HLG scene headroom
+        } else {
+            raster.encoding.kind = Encoding::Linear;
+        }
+    } else if (png_get_iCCP(png, info, &name, &compression, &profile, &profileLength) && profile) {
         raster.encoding.kind = Encoding::Profile;
         raster.encoding.icc.assign(profile, profile + profileLength);
     } else if (png_get_sRGB(png, info, &intent)) {

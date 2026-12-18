@@ -102,7 +102,7 @@
         <h3>2. Choose a stock and inspect the live tone curve</h3>
         <ul>
           <li>Filter the left sidebar by <strong>All</strong>, <strong>Color Negative</strong>, <strong>Slide</strong>, <strong>B&amp;W</strong>, or <strong>Motion Picture</strong>, or type in the search box. Visible tiles render live thumbnails of your open photo.</li>
-          <li>Watch the RGB tone curve and histogram at the top of the right-hand <strong>Darkroom</strong> panel: it plots how input values from 0 to 255 travel through the film, output paper, and grade in real time.</li>
+          <li>Watch the docked Lightroom-style <strong>Histogram</strong> at the top of the right-hand <strong>Darkroom</strong> panel (toggle the RGB tone curve via <strong>View &rarr; Show Tone Curve</strong>): in HDR mode the histogram splits at <code>0 EV</code> into SDR and four 1-stop HDR columns (<code>+1</code> to <code>+4 EV</code>) with a live Display Capability Bar, clickable shadow/highlight clipping warning triangles, and a pop-out button to float over the canvas.</li>
           <li>Switch to the <strong>Presets</strong> tab at the top of the left sidebar to save your current darkroom recipe or apply a saved preset to new frames.</li>
         </ul>
 
@@ -110,8 +110,9 @@
         <ul>
           <li><strong>Auto Adjust (<kbd>⌘⇧A</kbd> / <kbd>Ctrl+Shift+A</kbd>):</strong> Solves camera Exposure, Highlights, and Shadows from regional scene brightness and the active film’s latitude.</li>
           <li><strong>Print Exposure &amp; Colour Balance:</strong> In the <strong>Print</strong> stage, drag <strong>Print Exposure</strong> to print lighter or darker on any output medium, or click <strong>Auto</strong> beside it to set it for the photograph without changing camera exposure; a scanned negative is metered inside its selected <strong>Picture Area</strong>. On the Vogel engine, <strong>Metering</strong> chooses <strong>Whole Frame</strong> or a <strong>Subject Area</strong> you drag over the subject. Below it, <strong>Print Colour</strong> is the same three sliders on every medium, in CC filter units: click <strong>Balance on Grey</strong> and click a gray or white surface in the photograph to set them so it prints neutral, on Digital Reference, Lab Scan, optical enlarger papers or cinema release prints alike.</li>
+          <li><strong>Print HDR Output:</strong> In the <strong>Print</strong> stage directly below <strong>Output</strong>, switch on <strong>HDR Output</strong> on any positive medium (including slides, Digital Reference, Lab Scan, cinema release prints, and RA-4/B&amp;W papers) to extend highlights above 203-nit diffuse white up to <code>+4.0 EV</code>. Shape specular luminance with <strong>Target Headroom</strong>, <strong>HDR Shoulder</strong>, <strong>Specular Expansion</strong>, and <strong>Highlight Chroma</strong>; soft-proof the matched SDR rendition with <strong>Preview SDR</strong>, <strong>SDR Roll-Off</strong>, and <strong>SDR Trim</strong>; and inspect HDR stops with the false-color <strong>HDR Zone Overlay</strong>.</li>
           <li><strong>Selective (<kbd>⌘5</kbd>) &amp; Crop (<kbd>⌘6</kbd> or <kbd>C</kbd>):</strong> Use toolbar canvas tools above the image to make targeted Color, Light, or Subject (macOS) adjustments, or straighten perspective with independent four-corner cropping.</li>
-          <li><strong>Copy, Paste &amp; Export All:</strong> Copy settings from one frame and paste them onto others, then export a single frame (<kbd>⌘S</kbd> / <kbd>Ctrl+S</kbd>) or batch-export every open photo into a folder as JPEG, PNG, WebP, HEIC, 16-bit Display P3 TIFF, or 10-bit Cineon Log DPX.</li>
+          <li><strong>Copy, Paste &amp; Export All:</strong> Copy settings from one frame and paste them onto others, then export a single frame (<kbd>⌘S</kbd> / <kbd>Ctrl+S</kbd>) or batch-export every open photo into a folder as ISO 21496-1 Gain Map HEIC or JPEG, 16-bit PNG (with PNG 3rd Edition <code>cICP</code> PQ/HLG), AVIF, JPEG XL, 16-bit half or 32-bit float OpenEXR, 16-bit / 32-bit Float TIFF, WebP, or 10-bit Cineon Log DPX — and export 10-bit HEVC or ProRes video in BT.2100 PQ (HDR10) or HLG.</li>
         </ul>
       </section>
 
@@ -156,6 +157,11 @@ swift build -c release --product fotufilm
 
 # Print a slide onto Ilfochrome/Cibachrome positive paper
 .build/release/fotufilm slide-scene.jpg print.jpg --stock velvia50 --paper cibachrome
+
+# Develop in Print HDR (+3.0 EV) as ISO 21496-1 Gain Map HEIC, 16-bit PQ PNG, or 16-bit Half OpenEXR
+.build/release/fotufilm input.dng output.heic --stock velvia50 --hdr --hdr-headroom 3.0
+.build/release/fotufilm input.dng output.png --stock portra400 --paper endura-premier --hdr --hdr-transfer pq
+.build/release/fotufilm input.dng output.exr --stock vision500t --hdr --exr-depth 16 --hdr-gamut rec2020
 
 # Benchmark 30 warm renders on Metal vs CPU
 .build/release/fotufilm input.jpg output.jpg --stock cinestill800t --iterations 31</code></pre>

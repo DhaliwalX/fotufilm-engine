@@ -120,8 +120,9 @@ float3 srgbToLinearRec2020(float3 srgb)
 
 float3 linearToPQ(float3 rgb)
 {
-    // SMPTE ST 2084 PQ OETF (input 1.0 = 100 nits reference white -> scaled by 100/10000 = 0.01)
-    float3 y = max(rgb * 0.01f, float3(0.0f));
+    // SMPTE ST 2084 PQ OETF anchored at ITU-R BT.2408 HDR reference white:
+    // linear 1.0 = 203 cd/m^2 -> scaled by 203 / 10000 = 0.0203 (1.0 encodes to ~0.5807 PQ).
+    float3 y = clamp(rgb * 0.0203f, float3(0.0f), float3(1.0f));
     const float m1 = 0.1593017578125f;
     const float m2 = 78.84375f;
     const float c1 = 0.8359375f;
@@ -525,10 +526,21 @@ float3 applyPointwiseOutputGrade(float3 rgb, OutputGradeParams g)
 
 float3 linearToHLG(float3 rgb)
 {
+    // ITU-R BT.2100 HLG inverse OOTF + OETF (matching FilmOutputConversion.rec2020HLG / HLGTransfer):
+    // Display-linear 1.0 (diffuse white) maps to exact HLG signal 0.75; peak ceiling 4.92 (+2.3 EV) maps to 1.0.
     const float a = 0.17883277f;
     const float b = 0.28466892f;
     const float c = 0.55991073f;
-    float3 x = clamp(rgb, float3(0.0f), float3(1.0f));
+    const float hlgSystemGamma = 1.2f;
+    const float hlgHeadroom = 3.7745158f; // 1 / hlgSceneLight(0.75)
+
+    float3 wide = max(rgb, float3(0.0f));
+    float lum = 0.2627002120f * wide.x + 0.6779980715f * wide.y + 0.0593017165f * wide.z;
+    if (lum <= 1e-6f) {
+        return float3(0.0f);
+    }
+    float ootfScale = pow(lum, (1.0f - hlgSystemGamma) / hlgSystemGamma);
+    float3 x = clamp(wide * (ootfScale / hlgHeadroom), float3(0.0f), float3(1.0f));
     float3 lo = sqrt(3.0f * x);
     float3 hi = a * log(max(12.0f * x - b, float3(1e-7f))) + c;
     return float3(
@@ -546,8 +558,11 @@ float3 applyDisplayTransform(float3 rec2020, DisplayParams d, uint2 pixelCoord, 
     if (d.delivery_intent == kDeliveryIntentSDRBounded && d.transfer_mode != 3u && d.transfer_mode != 4u) {
         // Stage 2 Safe SDR/JPEG Delivery (runs identically on LINEAR & SRGB/Gamma2.2 transfers!)
         c = applySDRBoundedDeliveryLinear(rec2020 * d.white_scale, d, gamutHull);
+    } else if (d.delivery_intent == kDeliveryIntentHDR && d.hdr_headroom_stops > 1e-4f) {
+        // Stage 2 Print HDR Delivery: soft gamut compression + per-channel filmic HDR shoulder + highlight chroma
+        c = applyFilmicHDRDeliveryLinear(rec2020 * d.white_scale, d);
     } else {
-        // Legacy / Passthrough / HDR path (bit-exact golden match at delivery_intent == 0!)
+        // Legacy / Passthrough / Unbounded HDR path (bit-exact golden match at delivery_intent == 0!)
         c = rec2020 * d.white_scale;
         if (d.gamut_mode == 0u) {
             c = rec2020ToLinearSRGB(c);

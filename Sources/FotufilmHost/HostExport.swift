@@ -2,6 +2,9 @@ import Foundation
 #if canImport(FotufilmCore)
 import FotufilmCore
 #endif
+#if canImport(FotufilmImaging)
+import FotufilmImaging
+#endif
 
 /// Which of the source's capture records an export carries, as the Mac app offers them
 /// (`ExportMetadataPolicy`).
@@ -17,8 +20,8 @@ enum HostMetadataPolicy: String, CaseIterable {
     static let `default` = HostMetadataPolicy.preserveWithoutLocation
 }
 
-/// A developed still ready for a file: the picture every format carries and, for an HDR HEIC,
-/// the same frame above display white.
+/// A developed still ready for a file: the picture every format carries and, for HDR exports,
+/// the extended-linear Display P3 HDR master (and optional legacy HLG companion).
 struct HostStill {
     enum Pixels {
         /// Dithered 8-bit Display P3 with its sRGB transfer, RGBA.
@@ -30,9 +33,20 @@ struct HostStill {
     var pixels: Pixels
     var width: Int
     var height: Int
-    /// 16-bit BT.2100 HLG in Rec. 2020 primaries, RGBA, when the export asked for HDR and the
-    /// film delivers it.
+    /// Extended-linear Display P3 RGBA (`1.0` = 203-nit diffuse white, values > 1.0 = HDR headroom),
+    /// bypassing HLG's 2.3-stop cap for ISO 21496-1 gain maps (HEIC/JPEG), 16-bit cICP PNG,
+    /// AVIF, JXL, OpenEXR, and 32-bit float TIFF.
+    var hdrLinear: [Float]?
+    /// Legacy 16-bit BT.2100 HLG in Rec. 2020 primaries, RGBA (retained for backward compatibility).
     var hlg: [UInt16]?
+    /// Transfer function for HDR PQ/HLG still containers (PNG cICP, AVIF, JXL).
+    var hdrTransfer: HDRTransferFunction = .pq
+    /// Floating-point storage depth for OpenEXR exports (16-bit HALF or 32-bit FLOAT).
+    var exrDepth: HDREXRBitDepth = .half16
+    /// Linear primary gamut for OpenEXR and 32-bit Float TIFF exports.
+    var hdrGamut: HDRColorGamut = .rec2020
+    /// Target HDR headroom in stops (used for ISO 21496-1 gain map capacity metadata).
+    var hdrHeadroomStops: Float = 3.0
     /// A print frame drawn around the picture.
     var frame: PrintFrameConfiguration?
     /// Where the picture is a developed piece of film larger than the photograph, how far it
@@ -42,6 +56,8 @@ struct HostStill {
     /// knows how to write them back.
     var capture: [String: Any]?
     var metadata: HostMetadataPolicy = .default
+
+    var isHDR: Bool { hdrLinear != nil || hlg != nil }
 }
 
 /// Writes stills to files; the platform supplies one (`HostPlatform.encoder`).

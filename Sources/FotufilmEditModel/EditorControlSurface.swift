@@ -239,6 +239,13 @@ public enum EngineBinding: Equatable, Sendable {
     case filmScanSoftness
     case hdrRange
     case hdrRollOff
+    case printHDREnabled
+    case printHDRHeadroom
+    case printHDRShoulder
+    case printHDRSpecularExpansion
+    case printHDRHighlightChroma
+    case printHDRSDRRollOff
+    case printHDRSDRTrimEV
 
     public var optionNames: [String] {
         switch self {
@@ -304,6 +311,13 @@ public enum EngineBinding: Equatable, Sendable {
         case .filmGrainSize, .filmColourGrain, .filmGrainLayer, .filmScanSoftness: return ["filmGrain"]
         case .hdrRange: return ["hdrRange"]
         case .hdrRollOff: return ["hdrRollOff"]
+        case .printHDREnabled: return ["printHDREnabled"]
+        case .printHDRHeadroom: return ["printHDRHeadroom"]
+        case .printHDRShoulder: return ["printHDRShoulder"]
+        case .printHDRSpecularExpansion: return ["printHDRSpecularExpansion"]
+        case .printHDRHighlightChroma: return ["printHDRHighlightChroma"]
+        case .printHDRSDRRollOff: return ["printHDRSDRRollOff"]
+        case .printHDRSDRTrimEV: return ["printHDRSDRTrimEV"]
         }
     }
 
@@ -480,6 +494,20 @@ public enum EngineBinding: Equatable, Sendable {
             if let number = value.number { options.hdrRange = Float(number) }
         case .hdrRollOff:
             if let number = value.number { options.hdrRollOff = Float(number) }
+        case .printHDREnabled:
+            if let flag = value.flag { options.printHDREnabled = flag }
+        case .printHDRHeadroom:
+            if let number = value.number { options.printHDRHeadroom = Float(number) }
+        case .printHDRShoulder:
+            if let number = value.number { options.printHDRShoulder = Float(number) }
+        case .printHDRSpecularExpansion:
+            if let number = value.number { options.printHDRSpecularExpansion = Float(number) }
+        case .printHDRHighlightChroma:
+            if let number = value.number { options.printHDRHighlightChroma = Float(number) }
+        case .printHDRSDRRollOff:
+            if let number = value.number { options.printHDRSDRRollOff = Float(number) }
+        case .printHDRSDRTrimEV:
+            if let number = value.number { options.printHDRSDRTrimEV = Float(number) }
         }
     }
 }

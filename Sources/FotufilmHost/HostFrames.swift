@@ -73,6 +73,12 @@ enum HostFrames {
                                            configuration: plan.configuration, edge: edge)
     }
 
+    static func frameExtendedLinear(_ linear: [Float], width: Int, height: Int, plan: Plan,
+                                    edge: UnexposedEdge.Margins? = nil) -> (pixels: [Float], width: Int, height: Int)? {
+        HostPlatform.current.frames?.frameExtendedLinear(linear, width: width, height: height,
+                                                         configuration: plan.configuration, edge: edge)
+    }
+
     /// Places `original` inside the aperture of a finished `framed` picture so comparing keeps
     /// the frame, emulsion strip and edge markings unchanged.
     static func compare(_ original: [UInt8], width: Int, height: Int,

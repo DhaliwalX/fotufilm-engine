@@ -141,6 +141,12 @@ public enum PrintPaper: String, CaseIterable, Sendable {
     /// Whether output on this medium can hold light above display white.
     public var showsHDR: Bool { self == .screen }
 
+    /// Whether Print HDR output delivery can be enabled on this output medium: every positive
+    /// medium (direct-view slides, Digital Reference, Lab Scan, Telecine, cinema release prints,
+    /// reflection photo papers, positive papers, and integral instant prints). Viewed negatives
+    /// and flat Cineon Log code values remain non-HDR.
+    public var supportsPrintHDR: Bool { !isNegative && !deliversCodeValues }
+
     /// Whether this stock may use the medium's range above display white: only a transparency
     /// viewed directly. Negative film keeps its full exposure latitude in the film model but is
     /// delivered as an SDR positive, and an integral instant sheet is a reflection print whose

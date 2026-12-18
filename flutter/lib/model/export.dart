@@ -28,9 +28,32 @@ const exportTypeLabels = {
   'image/tiff': 'TIFF · 16-bit',
   'image/jpeg': 'JPEG',
   'image/heic': 'HEIC',
+  'image/avif': 'AVIF',
+  'image/jxl': 'JPEG XL',
+  exrType: 'OpenEXR · Linear HDR',
   'image/webp': 'WebP',
   dpxType: 'DPX · Cineon 10-bit',
 };
+
+/// OpenEXR extended-linear floating-point HDR master format.
+const exrType = 'image/x-exr';
+
+/// Still formats capable of full-headroom HDR output.
+const hdrStillTypes = {
+  'image/heic',
+  'image/jpeg',
+  'image/png',
+  'image/avif',
+  'image/jxl',
+  exrType,
+  'image/tiff',
+};
+
+/// Formats that carry an explicit PQ vs HLG HDR transfer function choice.
+const hdrTransferStillTypes = {'image/png', 'image/avif', 'image/jxl'};
+
+/// Formats that carry linear extended-range primaries (Rec.2020 vs Display P3).
+const hdrLinearStillTypes = {exrType, 'image/tiff'};
 
 /// A Cineon Log scan's format: 10-bit printing density for grading, offered only for an edit
 /// whose output medium is Cineon Log (`ExportOptions.dpx`).
@@ -46,7 +69,7 @@ const metadataLabels = {
   'strip': 'No Metadata',
 };
 
-const lossyTypes = {'image/jpeg', 'image/webp', 'image/heic'};
+const lossyTypes = {'image/jpeg', 'image/webp', 'image/heic', 'image/avif', 'image/jxl'};
 
 /// A photograph's file name with no extension, safe for any file system (file-download.js).
 String cleanName(String name) {
@@ -61,7 +84,12 @@ String cleanName(String name) {
 String stillFilename(String name, Json edit, String type) {
   final stock = edit['stock'] as String?;
   final medium = edit['medium'] as String?;
-  final ext = switch (type) { 'image/jpeg' => 'jpg', dpxType => 'dpx', _ => type.split('/').last };
+  final ext = switch (type) {
+    'image/jpeg' => 'jpg',
+    exrType => 'exr',
+    dpxType => 'dpx',
+    _ => type.split('/').last,
+  };
   return '${cleanName(name)}-${stock == null || stock.isEmpty ? 'normal' : stock}'
       '${medium == null || medium.isEmpty ? '' : '-$medium'}.$ext';
 }
@@ -71,14 +99,22 @@ class ExportOptions {
   ExportOptions.fromJson(Json json)
       : metadata = (json['metadata'] as List?)?.cast<String>(),
         hdr = json['hdr'] == true,
+        printHDREnabled = json['printHDREnabled'] == true,
+        hdrFormats = ((json['hdrFormats'] as List?) ?? const []).cast<String>(),
         dpx = json['dpx'] == true,
         unavailable = ((json['unavailable'] as List?) ?? const []).cast<String>();
 
   /// The metadata policies; null hides the picker.
   final List<String>? metadata;
 
-  /// Whether a HEIC may carry HDR: the film delivers light above display white.
+  /// Whether this edit can export full-headroom HDR.
   final bool hdr;
+
+  /// Whether Print → HDR Output is enabled on this photo.
+  final bool printHDREnabled;
+
+  /// Still MIME types capable of HDR on this host.
+  final List<String> hdrFormats;
 
   /// Whether the edit is a Cineon Log scan, which exports as DPX.
   final bool dpx;
@@ -214,12 +250,51 @@ class ExportTool {
   bool get canCopy =>
       _capabilities['copyImage'] == true && editor.active != null && !editor.active!.isMovie;
 
-  /// HDR HEIC, kept as the app's Photo HDR setting.
+  /// HDR still export, kept as the app's Photo HDR setting; automatically enabled when Print HDR
+  /// is active on the current photo unless overridden.
+  bool? _photoHdrOverride;
   bool get hdr => _settings.get<bool>('photoHDR') == true;
   set hdr(bool value) {
+    _photoHdrOverride = value;
     _settings.set('photoHDR', value);
     editor.notify();
   }
+
+  /// Resolved HDR flag for the current still export dialog / action.
+  bool effectivePhotoHDR({required bool batch}) {
+    if (type == exrType) return true;
+    if (!hdrStillTypes.contains(type)) return false;
+    if (batch) return hdr;
+    return _photoHdrOverride ?? (options?.printHDREnabled == true || editor.printHdrEnabled || hdr);
+  }
+
+  String get photoHDRTransfer => _settings.get<String>('photoHDRTransfer') ?? 'pq';
+  set photoHDRTransfer(String value) {
+    _settings.set('photoHDRTransfer', value);
+    editor.notify();
+  }
+
+  int get exrDepth => _settings.get<int>('exrDepth') ?? 16;
+  set exrDepth(int value) {
+    _settings.set('exrDepth', value);
+    editor.notify();
+  }
+
+  String get hdrGamut => _settings.get<String>('hdrGamut') ?? 'rec2020';
+  set hdrGamut(String value) {
+    _settings.set('hdrGamut', value);
+    editor.notify();
+  }
+
+  String get videoHDRTransfer => _settings.get<String>('videoHDRTransfer') ?? 'pq';
+  set videoHDRTransfer(String value) {
+    _settings.set('videoHDRTransfer', value);
+    editor.notify();
+  }
+
+  /// Resolved HDR flag for video exports: follows Print HDR when active or the Video HDR toggle.
+  bool get effectiveVideoHDR => _videoHdrOverride ?? (editor.printHdrEnabled || videoHDR);
+  bool? _videoHdrOverride;
 
   String get photoQuality => _settings.get<String>('photoQuality') ?? 'accurate';
 
@@ -268,6 +343,7 @@ class ExportTool {
   /// HDR movies, Video File Size and Video Quality: the app's settings.
   bool get videoHDR => _settings.get<bool>('videoHDR') == true;
   set videoHDR(bool value) {
+    _videoHdrOverride = value;
     _settings.set('videoHDR', value);
     editor.notify();
   }
@@ -365,6 +441,8 @@ class ExportTool {
       });
       if (editor.active != doc || !identical(doc.edit, edit)) return;
       options = ExportOptions.fromJson(answer.json);
+      _photoHdrOverride = null;
+      _videoHdrOverride = null;
     } catch (_) {
       options = null;
     }
@@ -525,7 +603,10 @@ class ExportTool {
       'type': type,
       'quality': quality / 100,
       'metadata': metadata,
-      'hdr': hdr,
+      'hdr': effectivePhotoHDR(batch: false),
+      'hdrTransfer': photoHDRTransfer,
+      'exrDepth': exrDepth,
+      'hdrGamut': hdrGamut,
       'photoQuality': photoQuality,
       'filename': filename,
       'path': destination.path,
@@ -644,7 +725,10 @@ class ExportTool {
       'type': type,
       'quality': quality / 100,
       'metadata': metadata,
-      'hdr': hdr,
+      'hdr': effectivePhotoHDR(batch: true),
+      'hdrTransfer': photoHDRTransfer,
+      'exrDepth': exrDepth,
+      'hdrGamut': hdrGamut,
       'photoQuality': photoQuality,
       'directory': destination.path,
     };
@@ -714,7 +798,8 @@ class ExportTool {
         'filename': filename,
         'videoProcessing': videoProcessing == 'fast' ? 'fast' : 'full',
         'type': type['type'] ?? 'video/mp4',
-        'hdr': videoHDR,
+        'hdr': effectiveVideoHDR,
+        'hdrTransfer': videoHDRTransfer,
         'path': destination.path,
       }, (progress) {
         _setStatus(progress['finalizing'] == true

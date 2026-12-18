@@ -48,6 +48,7 @@ enum DeckPage {
   filters('Filters', 'fotu.tab.filters'),
   correction('Correction', 'fotu.tab.correction'),
   output('Output', 'fotu.tab.output'),
+  printHdr('HDR', 'fotu.tab.exposure'),
   printAdjust('Adjust', 'fotu.deck.controls'),
   frame('Frame', 'fotu.deck.frame'),
   lamp('Lamp', 'fotu.tab.lamp'),
@@ -233,6 +234,7 @@ class PhoneDecks extends ChangeNotifier {
       PhoneDeck.lens => [if (!_fixed) DeckPage.filters, DeckPage.correction],
       PhoneDeck.print => [
           DeckPage.output,
+          if (!_fixed && editor.supportsPrintHdr) DeckPage.printHdr,
           if (_offers(printAdjustFields)) DeckPage.printAdjust,
           if (!_fixed && editor.active != null) DeckPage.frame,
           if (Catalogue.profileMedium(_edit, _stock)?['enlarger'] == true) DeckPage.lamp,

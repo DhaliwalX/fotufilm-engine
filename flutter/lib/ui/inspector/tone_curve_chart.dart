@@ -72,7 +72,7 @@ class _ToneCurveChartState extends State<ToneCurveChart> {
                 child: CustomPaint(
                   painter: ToneCurvePainter(
                     curve: curve,
-                    tones: editor.histogram?.luma,
+                    tones: editor.histogram?.sdrLuma,
                     palette: palette,
                     colors: histogramColors(palette.dark),
                     labelStyle: editorText(context, size: 8, color: palette.muted),

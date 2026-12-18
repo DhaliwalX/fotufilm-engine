@@ -78,6 +78,7 @@ final class EnginePresenter: NSObject {
   /// How far above SDR white the window's screen can show light; 1 without EDR. The engine reads
   /// it from its own thread.
   private var headroom: Float = 1
+  private var headroomTimer: Timer?
   /// Asks Dart to develop again when the screen's headroom changes.
   var onHeadroomChange: (() -> Void)?
 
@@ -93,13 +94,20 @@ final class EnginePresenter: NSObject {
     super.init()
     updateHeadroom()
     for name in [NSWindow.didChangeScreenNotification,
+                 NSWindow.didBecomeKeyNotification,
                  NSApplication.didChangeScreenParametersNotification] {
       NotificationCenter.default.addObserver(self, selector: #selector(screenChanged),
                                              name: name, object: nil)
     }
+    // Live EDR headroom (`maximumExtendedDynamicRangeColorComponentValue`) tracks display
+    // brightness changes without firing a dedicated notification on macOS; poll gently at 2 Hz.
+    headroomTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+      self?.screenChanged()
+    }
   }
 
   deinit {
+    headroomTimer?.invalidate()
     NotificationCenter.default.removeObserver(self)
     compareDisplayLink?.invalidate()
   }
@@ -112,17 +120,28 @@ final class EnginePresenter: NSObject {
     return 1 - (u * u * u) / 2
   }
 
-  /// The potential headroom of the editor's screen, which the system grants once a layer
-  /// asks for EDR.
+  /// Live EDR headroom of the editor's screen: uses `maximumExtendedDynamicRangeColorComponentValue`
+  /// once an EDR layer is active (reflecting current display brightness & Reference Mode), and
+  /// falls back to `maximumPotentialExtendedDynamicRangeColorComponentValue` before EDR activates
+  /// so macOS allocates extended-range surfaces on HDR-capable screens.
   @discardableResult
   private func updateHeadroom() -> Bool {
     let screen = NSApp.mainWindow?.screen ?? NSApp.windows.first?.screen ?? NSScreen.main
-    let value = Float(max(1, screen?.maximumPotentialExtendedDynamicRangeColorComponentValue ?? 1))
+    let potential = Float(max(1, screen?.maximumPotentialExtendedDynamicRangeColorComponentValue ?? 1))
+    let live = Float(max(1, screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1))
     lock.lock()
-    defer { lock.unlock() }
-    if value == headroom { return false }
-    headroom = value
-    return true
+    let hasActiveEDR = views.values.contains { table in
+      table.allObjects.contains { $0.isExtendedDynamicRangeActive }
+    }
+    // Before EDR activates on an HDR panel, macOS may report live=1.0 until a wantsEDR layer draws.
+    let rawValue = (hasActiveEDR || live > 1.01) ? live : potential
+    // Quantize to 0.05 stops so micro-jitter in ambient auto-brightness never thrashes renders.
+    let stops = (log2(max(rawValue, 1.0)) * 20.0).rounded() / 20.0
+    let value = exp2(stops)
+    let changed = abs(value - headroom) > 1e-3
+    if changed { headroom = value }
+    lock.unlock()
+    return changed
   }
 
   @objc private func screenChanged() {

@@ -219,8 +219,9 @@ void main() {
     expect(written.split('/').last.startsWith('.'), isTrue);
 
     engine.write();
-    await settle();
-    await settle();
+    for (var i = 0; i < 200 && editor.exporter.jobs.isNotEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
     expect(File(at('a-Fotufilm.tif')).readAsStringSync(), 'developed');
     expect(File(written).existsSync(), isFalse);
     expect(editor.roundTrips.of(editor.active)?.saved, isTrue);

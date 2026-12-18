@@ -5,6 +5,9 @@ import FotufilmCore
 #if canImport(FotufilmEditModel)
 import FotufilmEditModel
 #endif
+#if canImport(FotufilmImaging)
+import FotufilmImaging
+#endif
 
 /// The editor's video calls: a movie arrives in chunks, becomes an image whose pixels are the frame
 /// each render selects, and exports frame by frame through the same geometry and develop as
@@ -161,6 +164,9 @@ extension HostService {
         let swapped = prepared.geometry.rotation % 2 != 0
         let frameSize = swapped ? (developSizes.frame.1, developSizes.frame.0) : developSizes.frame
 
+        let hdrSpec = resolvedPrintHDR(for: prepared.edit)
+        let hdrTransfer = (parameters["hdrTransfer"] as? String).flatMap(HDRTransferFunction.init) ?? .pq
+        let wantsHDR = (parameters["hdr"] as? Bool ?? hdrSpec.enabled) && format.carriesHDR && hdrSpec.deliversHDR
         let writer = try writers.writer(for: format)
         try writer.begin(HostVideoDelivery(
             url: url, format: format, width: paddedWidth, height: paddedHeight,
@@ -168,9 +174,10 @@ extension HostService {
             bitrate: (parameters["bitrate"] as? String).flatMap(HostVideoBitrate.init) ?? .automatic,
             shoulderKnee: knee, range: start...end,
             audio: settings["audio"] as? Bool == false ? nil : source,
-            // HDR where the page asks, the format carries it and the film delivers it.
-            hdr: parameters["hdr"] as? Bool == true && format.carriesHDR
-                && deliversHDR(prepared.edit)))
+            // HDR where the page asks (or Print HDR is enabled), the format carries it, and the film delivers it.
+            hdr: wantsHDR,
+            hdrTransfer: hdrTransfer,
+            hdrHeadroomStops: hdrSpec.headroom))
 
         let clock = pipeline.clock
         let began = DispatchTime.now().uptimeNanoseconds
@@ -292,6 +299,9 @@ extension HostService {
         let bytesPerPixel = format.takesLinearLight ? 16 : 4
         let (paddedWidth, paddedHeight) = (width + width % 2, height + height % 2)
 
+        let hdrSpec = resolvedPrintHDR(for: prepared.edit)
+        let needsCPUPrintHDR = format.takesLinearLight && hdrSpec.enabled
+            && (engine.renderEngine != .vogel || film == nil)
         // The portable develop: `HostEngine.develop`, with the selection blended over it.
         let developFrame: HostVideoFrameDevelop = { [unowned self] scene, sceneWidth, sceneHeight,
                                                     frameIndex, into in
@@ -303,6 +313,41 @@ extension HostService {
                                    options: options, frameIndex: frameIndex,
                                    into: .init(maxEdge: 0, format: pixelFormat, pixels: pixels,
                                                rowBytes: rowBytes, capacity: capacity))
+                if needsCPUPrintHDR {
+                    let count = (rowBytes / 4) * height
+                    var linear = Array(UnsafeBufferPointer(
+                        start: pixels.assumingMemoryBound(to: Float.self), count: count))
+                    // Apply row-by-row if padded, else directly.
+                    if rowBytes == width * 16 {
+                        HDRFilmicDelivery.applyPrintHDR(
+                            linearDisplayP3: &linear, width: width, height: height,
+                            headroomStops: hdrSpec.headroom, shoulder: hdrSpec.shoulder,
+                            specularExpansion: hdrSpec.specularExpansion,
+                            highlightChroma: hdrSpec.highlightChroma)
+                        linear.withUnsafeBytes {
+                            pixels.copyMemory(from: $0.baseAddress!, byteCount: $0.count)
+                        }
+                    } else {
+                        var packed = [Float](repeating: 0, count: width * height * 4)
+                        let strideFloats = rowBytes / 4
+                        for y in 0..<height {
+                            for x in 0..<(width * 4) {
+                                packed[y * width * 4 + x] = linear[y * strideFloats + x]
+                            }
+                        }
+                        HDRFilmicDelivery.applyPrintHDR(
+                            linearDisplayP3: &packed, width: width, height: height,
+                            headroomStops: hdrSpec.headroom, shoulder: hdrSpec.shoulder,
+                            specularExpansion: hdrSpec.specularExpansion,
+                            highlightChroma: hdrSpec.highlightChroma)
+                        let dst = pixels.assumingMemoryBound(to: Float.self)
+                        for y in 0..<height {
+                            for x in 0..<(width * 4) {
+                                dst[y * strideFloats + x] = packed[y * width * 4 + x]
+                            }
+                        }
+                    }
+                }
             }
             guard let selection, let selected else {
                 try develop(ground, into: into.baseAddress!, rowBytes: paddedWidth * bytesPerPixel,
@@ -361,9 +406,10 @@ extension HostService {
         // The platform's pipeline takes a film with no selection over it; a selection develops
         // twice and blends, which the portable develop does. `FOTUFILM_VIDEO_PORTABLE=1` holds
         // every export to the portable develop: the seam the two are compared across.
-        // Never route Vogel GPU exports onto Halide's MetalVideoDeveloper.
+        // Never route Vogel GPU exports or Print HDR Halide exports onto Halide's MetalVideoDeveloper.
         guard film != nil, selection == nil,
               engine.renderEngine == .halide,
+              !needsCPUPrintHDR,
               ProcessInfo.processInfo.environment["FOTUFILM_VIDEO_PORTABLE"] != "1",
               let developer = HostPlatform.current.videoDeveloper
         else { return HostFrameVideoPipeline(development) }

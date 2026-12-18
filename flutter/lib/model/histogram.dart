@@ -9,16 +9,120 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 
 class HistogramData {
-  HistogramData(this.channels, this.count);
+  HistogramData(
+    this.channels,
+    this.count, {
+    this.sdrBins = 256,
+    this.hdrBins = 0,
+    this.hdrMaxStops = 4.0,
+    this.hdrActive = false,
+    this.peakLinear = 1.0,
+    this.peakStops = 0.0,
+    this.targetHeadroomStops = 3.0,
+    this.displayHeadroomStops = 0.0,
+    this.hdrPixelCount = 0,
+    List<int>? shadowClip,
+    List<int>? sdrClip,
+    List<int>? hdrTargetClip,
+    List<int>? displayClip,
+  })  : shadowClip = shadowClip ??
+            (channels.length >= 3 && channels[0].isNotEmpty
+                ? [channels[0][0], channels[1][0], channels[2][0]]
+                : const [0, 0, 0]),
+        sdrClip = sdrClip ??
+            (channels.length >= 3 && channels[0].length >= 256
+                ? [channels[0][255], channels[1][255], channels[2][255]]
+                : const [0, 0, 0]),
+        hdrTargetClip = hdrTargetClip ?? const [0, 0, 0],
+        displayClip = displayClip ?? const [0, 0, 0];
 
   /// Red, green, blue, luma, Cb, Cr, OKLab L, a and b (`histogramPalette`'s order).
+  /// When [hasHdrBins] is true, channels 0..3 hold 384 bins (`256` SDR + `128` HDR across `+0..+4 EV`).
   final List<Uint32List> channels;
   final int count;
+  final int sdrBins;
+  final int hdrBins;
+  final double hdrMaxStops;
+  final bool hdrActive;
+  final double peakLinear;
+  final double peakStops;
+  final double targetHeadroomStops;
+  final double displayHeadroomStops;
+  final int hdrPixelCount;
+
+  /// Per-channel `[R, G, B]` clipping pixel counts for Lightroom warning triangles.
+  final List<int> shadowClip;
+  final List<int> sdrClip;
+  final List<int> hdrTargetClip;
+  final List<int> displayClip;
 
   Uint32List get red => channels[0];
   Uint32List get green => channels[1];
   Uint32List get blue => channels[2];
   Uint32List get luma => channels[3];
+
+  /// SDR-only 256-bin luma slice (used behind the SDR Tone Curve backdrop).
+  Uint32List get sdrLuma => luma.length > 256 ? Uint32List.sublistView(luma, 0, 256) : luma;
+
+  /// True when channels 0..3 carry the full 384-bin GPU SDR+HDR range.
+  bool get hasHdrBins => hdrBins > 0 && channels[0].length >= sdrBins + hdrBins;
+
+  /// Parses the host's GPU/CPU `hdrHistogram` RPC JSON + packed 11,264-byte little-endian Uint32 payload.
+  static HistogramData? fromHostHdrHistogram(Map<String, dynamic> json, Uint8List binsBytes) {
+    final sdrBins = (json['sdrBins'] as num?)?.toInt() ?? 256;
+    final hdrBins = (json['hdrBins'] as num?)?.toInt() ?? 128;
+    final totalBins = sdrBins + hdrBins;
+    const auxBins = 256;
+    final expectedU32 = 4 * totalBins + 5 * auxBins;
+    if (binsBytes.lengthInBytes < expectedU32 * 4) return null;
+    final view = ByteData.sublistView(binsBytes);
+    var offset = 0;
+    Uint32List readBins(int len) {
+      final out = Uint32List(len);
+      for (var i = 0; i < len; i++) {
+        out[i] = view.getUint32(offset, Endian.little);
+        offset += 4;
+      }
+      return out;
+    }
+
+    final channels = <Uint32List>[
+      readBins(totalBins),
+      readBins(totalBins),
+      readBins(totalBins),
+      readBins(totalBins),
+      readBins(auxBins),
+      readBins(auxBins),
+      readBins(auxBins),
+      readBins(auxBins),
+      readBins(auxBins),
+    ];
+    List<int> triple(String key) {
+      final raw = json[key];
+      if (raw is List && raw.length >= 3) {
+        return [(raw[0] as num).toInt(), (raw[1] as num).toInt(), (raw[2] as num).toInt()];
+      }
+      return const [0, 0, 0];
+    }
+
+    return HistogramData(
+      channels,
+      (json['count'] as num?)?.toInt() ?? 0,
+      sdrBins: sdrBins,
+      hdrBins: hdrBins,
+      hdrMaxStops: (json['hdrMaxStops'] as num?)?.toDouble() ?? 4.0,
+      hdrActive: json['hdrActive'] == true,
+      peakLinear: (json['peakLinear'] as num?)?.toDouble() ?? 1.0,
+      peakStops: (json['peakStops'] as num?)?.toDouble() ?? 0.0,
+      targetHeadroomStops: (json['targetHeadroomStops'] as num?)?.toDouble() ?? 3.0,
+      displayHeadroomStops: (json['displayHeadroomStops'] as num?)?.toDouble() ?? 0.0,
+      hdrPixelCount: (json['hdrPixelCount'] as num?)?.toInt() ?? 0,
+      shadowClip: triple('shadowClip'),
+      sdrClip: triple('sdrClip'),
+      hdrTargetClip: triple('hdrTargetClip'),
+      displayClip: triple('displayClip'),
+    );
+  }
 
   /// Fast zero-GPU-readback histogram directly from raw RGBA8 preview bytes (used on WebGPU Web),
   /// striding cleanly to at most ~256 px on the long edge.

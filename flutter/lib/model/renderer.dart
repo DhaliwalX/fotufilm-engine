@@ -58,6 +58,7 @@ abstract interface class RenderHost {
   void rendered();
   void renderFailed(String message);
   void measured(HistogramData? histogram);
+  void syncHdrState(Json answerJson);
 }
 
 class Renderer {
@@ -375,6 +376,7 @@ class Renderer {
       doc.previewEdge = interactive ? 0 : edge;
       lastPreview = answer.json;
       developed++;
+      host.syncHdrState(answer.json);
       host.rendered();
     }
   }
@@ -505,6 +507,7 @@ class Renderer {
       lastPreview = answer.json;
       doc.preview = placed;
       shown?.apply(doc, answer.json);
+      host.syncHdrState(answer.json);
     } else {
       doc.detail = placed;
     }
@@ -676,6 +679,22 @@ class Renderer {
   bool _stale(PhotoDocument doc) => _dirty || host.active != doc;
 
   Future<void> _histogram(PhotoDocument doc) async {
+    // Prefer the engine's GPU 384-bin extended-linear float SDR+HDR histogram + clipping counters.
+    if (!host.engineCompare) {
+      try {
+        final answer = await engine.call('hdrHistogram');
+        final bins = answer.bytes('bins');
+        if (bins != null) {
+          final parsed = HistogramData.fromHostHdrHistogram(answer.json, bins);
+          if (parsed != null) {
+            host.measured(parsed);
+            return;
+          }
+        }
+      } catch (_) {
+        // Older/web fallback engines without `hdrHistogram` fall through to pixel sampling.
+      }
+    }
     if (!host.engineCompare && presenter == null && doc.previewRgba != null) {
       host.measured(HistogramData.measureRgba(
         doc.previewRgba!,

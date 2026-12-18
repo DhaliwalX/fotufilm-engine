@@ -79,6 +79,10 @@ Options:
   --depth <8|16>     Output bit depth (default: 16 for TIFF; otherwise 8, dithered)
   --hlg              Write the print as 16-bit Rec.2020 HLG instead of sRGB.
                      Implies --depth 16.
+  --hdr-transfer <t> HDR transfer function for PQ/HLG containers (.png, .avif, .jxl):
+                     pq (BT.2100 ST 2084, default) or hlg (BT.2100 HLG)
+  --exr-depth <16|32> OpenEXR bit depth: 16 (half-float, default) or 32 (float)
+  --hdr-gamut <g>    Linear HDR primary gamut for .exr / 32-bit .tiff: rec2020 (default) or p3
                      With --paper cineon-log, name a .dpx output: the scan is
                      written as a 10-bit Cineon DPX for grading.
   --edge             Develop the film around the picture too (Emulsion Border):
@@ -670,6 +674,74 @@ func saveHLG(_ rgba: [Float], width: Int, height: Int, path: String) {
         fail("Could not create the HLG output image")
     }
     writeImage(image, path: path)
+}
+
+/// Writes an extended-linear Print HDR image to HEIC/JPEG (ISO 21496-1 gain map), 16-bit cICP PNG,
+/// AVIF, JXL, OpenEXR (16f/32f), or 32-bit Float TIFF.
+func savePrintHDR(_ linear: [Float], width: Int, height: Int, path: String,
+                  options: FotufilmEngine.Options,
+                  stock: FilmStock,
+                  transfer: HDRTransferFunction,
+                  exrDepth: HDREXRBitDepth,
+                  gamut: HDRColorGamut) {
+    var hdrLinear = linear
+    let paper = options.paper(for: stock)
+    let isBoundedPrint = !paper.supportsHDRDelivery(for: stock)
+        || paper.levelsPositive(for: stock, digitalReference: options.digitalReference)
+    HDRFilmicDelivery.applyPrintHDR(
+        linearDisplayP3: &hdrLinear, width: width, height: height,
+        headroomStops: options.printHDRHeadroom,
+        shoulder: options.printHDRShoulder,
+        specularExpansion: options.printHDRSpecularExpansion,
+        highlightChroma: options.printHDRHighlightChroma,
+        extendBoundedPrint: isBoundedPrint
+    )
+    let sdrLinear = HDRFilmicDelivery.makeMatchedSDRBase(
+        fromHDRLinearDisplayP3: hdrLinear, width: width, height: height,
+        sdrRollOff: options.printHDRSDRRollOff,
+        sdrTrimEV: options.printHDRSDRTrimEV
+    )
+    var sdr16 = [UInt16](repeating: 65535, count: width * height * 4)
+    for i in 0..<(width * height) {
+        for c in 0..<3 {
+            let v = ColorScience.linearToSrgb(sdrLinear[i * 4 + c])
+            sdr16[i * 4 + c] = UInt16(clamp(v * 65535 + 0.5, 0, 65535))
+        }
+    }
+    let cs = CGColorSpace(name: CGColorSpace.displayP3)!
+    guard let provider = CGDataProvider(data: sdr16.withUnsafeBytes { Data($0) } as CFData),
+          let sdrImage = CGImage(
+            width: width, height: height, bitsPerComponent: 16, bitsPerPixel: 64,
+            bytesPerRow: width * 8, space: cs,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue
+                | CGBitmapInfo.byteOrder16Little.rawValue),
+            provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else {
+        fail("Could not build matched SDR base image")
+    }
+    let lower = path.lowercased()
+    let mime: String
+    if lower.hasSuffix(".heic") || lower.hasSuffix(".heif") { mime = "image/heic" }
+    else if lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg") { mime = "image/jpeg" }
+    else if lower.hasSuffix(".avif") { mime = "image/avif" }
+    else if lower.hasSuffix(".jxl") { mime = "image/jxl" }
+    else if lower.hasSuffix(".exr") { mime = "image/x-exr" }
+    else if lower.hasSuffix(".tif") || lower.hasSuffix(".tiff") { mime = "image/tiff" }
+    else { mime = "image/png" }
+    let req = HDRStillEncoderApple.Request(
+        sdrImage: sdrImage,
+        hdrLinearDisplayP3: hdrLinear,
+        width: width, height: height,
+        quality: 0.95,
+        transfer: transfer,
+        exrDepth: exrDepth,
+        linearGamut: gamut,
+        targetHeadroomStops: options.printHDRHeadroom
+    )
+    do {
+        try HDRStillEncoderApple.write(req, mimeType: mime, to: URL(fileURLWithPath: path))
+    } catch {
+        fail("Could not write HDR image \(path): \(error.localizedDescription)")
+    }
 }
 
 /// Writes display-linear reflectance (interleaved RGBA floats) as an sRGB
@@ -1381,6 +1453,33 @@ if let stagesPath = flags["--dump-wasm-stages"] {
 }
 
 let hlgOutput = flags["--hlg"] != nil
+let hdrTransfer: HDRTransferFunction = {
+    if let t = flags["--hdr-transfer"]?.lowercased() {
+        guard let parsed = HDRTransferFunction(rawValue: t) else {
+            fail("--hdr-transfer must be pq or hlg")
+        }
+        return parsed
+    }
+    return hlgOutput ? .hlg : .pq
+}()
+let exrDepth: HDREXRBitDepth = {
+    guard let raw = flags["--exr-depth"] else { return .half16 }
+    guard let n = Int(raw), let parsed = HDREXRBitDepth(rawValue: n) else {
+        fail("--exr-depth must be 16 or 32")
+    }
+    return parsed
+}()
+let hdrGamut: HDRColorGamut = {
+    guard let raw = flags["--hdr-gamut"]?.lowercased() else { return .rec2020 }
+    if raw == "p3" || raw == "display-p3" { return .displayP3 }
+    if raw == "rec2020" || raw == "bt2020" { return .rec2020 }
+    fail("--hdr-gamut must be rec2020 or p3")
+}()
+let isEXROutput = URL(fileURLWithPath: positional[1]).pathExtension.lowercased() == "exr"
+let printHDROutput = (options.printHDREnabled || isEXROutput) && options.paper(for: stock).supportsPrintHDR
+if options.printHDREnabled && !options.paper(for: stock).supportsPrintHDR {
+    fail("--hdr requires a positive output medium (not negative or cineon-log)")
+}
 // Eight bits of an HLG signal is banding, not a delivery: the curve spends its lower half on
 // the range sRGB gives its whole range to.
 let isTIFFOutput = ["tif", "tiff"].contains(URL(fileURLWithPath: positional[1])
@@ -1619,6 +1718,9 @@ if cineonOutput {
     }
     do { try data.write(to: URL(fileURLWithPath: positional[1])) }
     catch { fail("Could not write: \(positional[1])") }
+} else if printHDROutput {
+    savePrintHDR(reflectance, width: width, height: height, path: positional[1],
+                 options: options, stock: stock, transfer: hdrTransfer, exrDepth: exrDepth, gamut: hdrGamut)
 } else if hlgOutput {
     saveHLG(reflectance, width: width, height: height, path: positional[1])
 } else {

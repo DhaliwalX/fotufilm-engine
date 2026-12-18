@@ -90,6 +90,8 @@ enum {
     FFV_PIXELS_P010 = 2,
 };
 
+enum { FFV_HDR_HLG = 0, FFV_HDR_PQ = 1 };
+
 typedef struct ffv_writer_config {
     const char *path;
     int32_t codec;
@@ -99,12 +101,19 @@ typedef struct ffv_writer_config {
     double frame_rate;
     /// Bits a second; 0 leaves the rate to the encoder.
     int64_t bit_rate;
-    /// BT.2100 HLG in BT.2020 rather than SDR Display P3.
+    /// BT.2100 HDR in BT.2020 rather than SDR Display P3.
     int32_t hdr;
     /// The source range the movie covers; its first frame is at `start`.
     double start, end;
     /// The movie whose sound is carried across, or NULL for none.
     const char *audio_path;
+    /// Transfer function when `hdr != 0`: FFV_HDR_HLG (0) or FFV_HDR_PQ (1).
+    int32_t hdr_transfer;
+    /// HDR10 mastering peak luminance (cd/m^2, e.g. 1000 or 4000; 0 uses default 4000).
+    double master_max_nits;
+    /// HDR10 content light levels (cd/m^2; 0 omits).
+    uint16_t max_cll;
+    uint16_t max_fall;
 } ffv_writer_config;
 
 ffv_writer *ffv_writer_open(const ffv_writer_config *config);

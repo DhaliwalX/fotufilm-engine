@@ -32,6 +32,10 @@ struct Encoding {
         /// A pure power `gamma` (decoding exponent) over `chromaticities`, as PNG gAMA/cHRM say;
         /// the sRGB curve when `gamma` is 0.
         Power,
+        /// ITU-R BT.2100 ST 2084 (PQ) over `chromaticities`, anchored at BT.2408 203 nits.
+        PQ,
+        /// ITU-R BT.2100 HLG over `chromaticities`, with diffuse white at 0.75.
+        HLG,
     } kind = Unstated;
     std::vector<uint8_t> icc;
     /// rx, ry, gx, gy, bx, by, wx, wy.
@@ -53,6 +57,8 @@ struct Raster {
     Encoding encoding;
     /// The Exif orientation still to apply, 1 for none.
     int orientation = 1;
+    /// Content headroom above diffuse white (`1.0` = SDR).
+    float contentHeadroom = 1.0f;
 };
 
 /// What an Exif record says, as far as the decoders use it.
@@ -87,6 +93,8 @@ Raster decodeEXR(const std::string &path, ffc_capture &capture);
 Raster decodeHEIF(const std::string &path, ffc_capture &capture);
 /// Whether libheif has an HEVC encoder here.
 bool heifEncodes();
+/// Whether libheif has an AV1 (AVIF) encoder here.
+bool avifEncodes();
 // Thumbnails (Thumbnail.cpp): each format read as little as its small picture needs.
 /// JPEG bytes decoded at the coarsest DCT scale that keeps the long edge at least `minEdge`, with
 /// the stream's ICC profile and the Exif orientation still to apply.
@@ -141,6 +149,8 @@ void encodeJPEG(const std::string &path, const uint8_t *rgb, uint32_t width, uin
 void encodeTIFF(const std::string &path, const uint8_t *rgb, int bits, uint32_t width,
                 uint32_t height, const std::vector<std::pair<uint16_t, std::string>> &text);
 void encodeHEIF(const std::string &path, const uint8_t *rgb, uint32_t width, uint32_t height,
+                float quality, const std::vector<uint8_t> &exif);
+void encodeAVIF(const std::string &path, const uint8_t *rgb, uint32_t width, uint32_t height,
                 float quality, const std::vector<uint8_t> &exif);
 
 } // namespace ffc

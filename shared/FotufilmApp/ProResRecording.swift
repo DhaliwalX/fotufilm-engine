@@ -4,6 +4,9 @@ import Foundation
 #if canImport(FotufilmCore)
 import FotufilmCore
 #endif
+#if canImport(FotufilmImaging)
+import FotufilmImaging
+#endif
 
 /// Writes the finished float print into Apple's recommended high-bit-depth RGB input for ProRes.
 /// AVAssetWriter performs neither scaling nor color matching for this format, so both operations
@@ -12,6 +15,8 @@ enum ProResRecording {
     static func write(
         print source: UnsafePointer<Float>, width: Int, height: Int,
         hdr: Bool,
+        hdrTransfer: HDRTransferFunction = .hlg,
+        hdrPeakNits: Float = 1000,
         sdrShoulderKnee: Float = FilmSDRDelivery.boundedShoulderKnee,
         into destination: CVPixelBuffer
     ) -> Bool {
@@ -28,7 +33,9 @@ enum ProResRecording {
         let developed = UnsafeBufferPointer(start: source,
                                             count: width * height * 4)
         let converter: AnyFilmOutputConverter = hdr
-            ? AnyFilmOutputConverter(FilmOutputConversion.rec2020HLG)
+            ? AnyFilmOutputConverter(hdrTransfer == .pq
+                                     ? FilmOutputConversion.rec2020PQ
+                                     : FilmOutputConversion.rec2020HLG)
             : AnyFilmOutputConverter(FilmDisplayP3SDRConversion(
                 shoulderKnee: sdrShoulderKnee))
         let workers = height >= 128 ? min(8, height) : 1
@@ -55,7 +62,7 @@ enum ProResRecording {
             }
         }
 
-        attachColorMetadata(to: destination, hdr: hdr)
+        attachColorMetadata(to: destination, hdr: hdr, hdrTransfer: hdrTransfer, peakNits: hdrPeakNits)
         return true
     }
 
@@ -63,11 +70,15 @@ enum ProResRecording {
         UInt16((min(max(value, 0), 1) * Float(UInt16.max)).rounded())
     }
 
-    private static func attachColorMetadata(to buffer: CVPixelBuffer, hdr: Bool) {
+    private static func attachColorMetadata(to buffer: CVPixelBuffer, hdr: Bool,
+                                            hdrTransfer: HDRTransferFunction, peakNits: Float) {
         let primaries = hdr ? kCVImageBufferColorPrimaries_ITU_R_2020
                             : kCVImageBufferColorPrimaries_P3_D65
-        let transfer = hdr ? kCVImageBufferTransferFunction_ITU_R_2100_HLG
-                           : kCVImageBufferTransferFunction_sRGB
+        let transfer: CFString = !hdr
+            ? kCVImageBufferTransferFunction_sRGB
+            : (hdrTransfer == .pq
+               ? kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ
+               : kCVImageBufferTransferFunction_ITU_R_2100_HLG)
         let matrix = hdr ? kCVImageBufferYCbCrMatrix_ITU_R_2020
                          : kCVImageBufferYCbCrMatrix_ITU_R_709_2
         CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey,
@@ -76,5 +87,15 @@ enum ProResRecording {
                               transfer, .shouldPropagate)
         CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey,
                               matrix, .shouldPropagate)
+        if hdr && hdrTransfer == .pq {
+            let maxNits = max(203, min(Double(peakNits), 10000))
+            let maxCLL = UInt16(maxNits.rounded())
+            let mdcv = HDRMasteringStats.mdcvPayloadRec2020(maxLuminanceNits: maxNits)
+            let clli = HDRMasteringStats.clliPayload(maxCLL: maxCLL, maxFALL: min(maxCLL, 400))
+            CVBufferSetAttachment(buffer, kCVImageBufferMasteringDisplayColorVolumeKey,
+                                  mdcv as CFData, .shouldPropagate)
+            CVBufferSetAttachment(buffer, kCVImageBufferContentLightLevelInfoKey,
+                                  clli as CFData, .shouldPropagate)
+        }
     }
 }

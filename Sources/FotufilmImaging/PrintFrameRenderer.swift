@@ -132,6 +132,150 @@ public enum PrintFrameRenderer {
         return context.makeImage()
     }
 
+    /// Extended-linear HDR version of `render`: keeps paper mats, slide mounts, and frame graphics
+    /// cleanly anchored at SDR diffuse white (`<= 1.0` linear Display P3) while preserving unclamped
+    /// HDR highlights (`> 1.0`) inside the photograph and any developed film strip border.
+    public static func renderExtendedLinear(
+        _ linearDisplayP3: [Float], width: Int, height: Int,
+        configuration: PrintFrameConfiguration,
+        edge: UnexposedEdge.Margins? = nil
+    ) -> (pixels: [Float], width: Int, height: Int)? {
+        guard configuration.frame != .none else { return (linearDisplayP3, width, height) }
+        let strip = configuration.frame.showsFilmStrip ? edge : nil
+        let band = configuration.frame == .emulsion ? edge : strip
+        if configuration.frame == .emulsion, band == nil { return nil }
+        let film = band ?? UnexposedEdge.Margins(left: 0, right: 0, top: 0, bottom: 0)
+        let photoWidth = width - film.left - film.right
+        let photoHeight = height - film.top - film.bottom
+        guard photoWidth > 0, photoHeight > 0,
+              linearDisplayP3.count >= width * height * 4 else { return nil }
+        let placement = layout(width: photoWidth, height: photoHeight, configuration: configuration,
+                               edge: band)
+        let outW = Int(placement.size.width)
+        let outH = Int(placement.size.height)
+        if strip != nil, width != outW || height != outH { return nil }
+        guard let space = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) else { return nil }
+        let floatInfo = CGBitmapInfo(
+            rawValue: CGImageAlphaInfo.premultipliedLast.rawValue
+                | CGBitmapInfo.floatComponents.rawValue
+                | CGBitmapInfo.byteOrder32Little.rawValue
+        )
+        let srcData = linearDisplayP3.withUnsafeBytes { Data($0) }
+        guard let provider = CGDataProvider(data: srcData as CFData),
+              let srcImage = CGImage(
+                width: width, height: height, bitsPerComponent: 32, bitsPerPixel: 128,
+                bytesPerRow: width * 16, space: space, bitmapInfo: floatInfo,
+                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { return nil }
+
+        var out = [Float](repeating: 1, count: outW * outH * 4)
+        let ok: Bool = out.withUnsafeMutableBytes { buf in
+            guard let context = CGContext(
+                data: buf.baseAddress, width: outW, height: outH,
+                bitsPerComponent: 32, bytesPerRow: outW * 16, space: space,
+                bitmapInfo: floatInfo.rawValue) else { return false }
+            let material = materialGeometry(configuration)
+            if let band, band.carrier > 0 {
+                // Anchor emulsion-border outer paper margin cleanly at SDR diffuse white ceiling (<= 1.0).
+                let r = CGFloat(min(max(linearDisplayP3[0], 0), 1))
+                let g = CGFloat(min(max(linearDisplayP3[1], 0), 1))
+                let b = CGFloat(min(max(linearDisplayP3[2], 0), 1))
+                context.setFillColor(CGColor(colorSpace: space, components: [r, g, b, 1])!)
+            } else {
+                // Paper mats and slide mounts stay strictly anchored at SDR diffuse white <= 1.0.
+                context.setFillColor(configuration.slideMount == nil
+                    ? baseColor(configuration.baseRGB) : cardColor)
+            }
+            context.fill(CGRect(origin: .zero, size: placement.size))
+            let exposed = configuration.geometry?.exposesEdges == true
+            if strip == nil, exposed {
+                drawDeveloped(srcImage, into: context, at: placement.imageRect, film: film)
+            }
+            if strip != nil {
+                drawDeveloped(srcImage, into: context, at: placement.imageRect, film: film)
+                if configuration.frame == .filmPositive, let ptr = buf.baseAddress?.assumingMemoryBound(to: Float.self) {
+                    let lift = configuration.baseRGB
+                    for i in 0..<(outW * outH) {
+                        for c in 0..<3 {
+                            let l = max(ptr[i * 4 + c], 0)
+                            ptr[i * 4 + c] = l + lift[c] * max(0, 1 - l)
+                        }
+                    }
+                }
+            }
+            context.saveGState()
+            context.scaleBy(x: placement.pixelsPerMM, y: placement.pixelsPerMM)
+            if placement.rotated {
+                context.translateBy(x: material.size.height, y: 0)
+                context.rotate(by: .pi / 2)
+            }
+            if configuration.frame == .emulsion || configuration.frame.isPlainMount
+                || configuration.canvas != nil {
+                // Base fill covers the mount/canvas at SDR diffuse white.
+            } else if let mount = configuration.slideMount {
+                drawSlideMount(in: context, mount: mount, base: baseColor(configuration.baseRGB))
+            } else if let sheet = configuration.sheet {
+                let photo = photoRect(placement, material: material)
+                if sheet.rebateMM > 0 {
+                    drawCarrierRebate(in: context, around: photo, width: CGFloat(sheet.rebateMM),
+                                      color: baseColor(configuration.rebateRGB))
+                }
+                if configuration.hasLustre {
+                    drawLustre(in: context, size: material.size,
+                               excluding: photo.insetBy(dx: -CGFloat(sheet.rebateMM), dy: -CGFloat(sheet.rebateMM)))
+                }
+            } else if let geometry = configuration.geometry {
+                func marking(_ rgb: SIMD3<Float>, _ transmission: SIMD3<Float>?) -> (CGColor, CGBlendMode) {
+                    if exposed { return (baseColor(rgb), transmission == nil ? .lighten : .darken) }
+                    let shared = strip == nil ? nil : transmission
+                    return (baseColor(shared ?? rgb), strip == nil ? .normal : shared == nil ? .screen : .multiply)
+                }
+                if let printing = configuration.edgePrinting {
+                    let (color, blend) = marking(configuration.edgeRGB, configuration.edgeTransmission)
+                    drawEdgePrinting(in: context, geometry: geometry, printing: printing, color: color, blend: blend)
+                }
+                if !configuration.edgeBars.isEmpty {
+                    let (color, blend) = marking(configuration.barcodeRGB, configuration.barcodeTransmission)
+                    drawEdgeBars(in: context, geometry: geometry, bars: configuration.edgeBars,
+                                 color: color, blend: blend)
+                }
+                let cutout = baseColor(configuration.cutoutRGB)
+                drawPerforations(in: context, geometry: geometry, cutout: cutout)
+                if geometry.isSheet, let code = configuration.sheetNotches {
+                    drawNotches(in: context, size: material.size, code: code, cutout: cutout)
+                }
+            }
+            context.restoreGState()
+            if strip == nil, !exposed {
+                drawDeveloped(srcImage, into: context, at: placement.imageRect, film: film)
+            }
+            return true
+        }
+        guard ok else { return nil }
+        // Keep the entire outer print frame (inverted negative film rebate, edge printing,
+        // DX barcodes, emulsion carrier band, paper margins, and mounts) strictly at SDR <= 1.0
+        // while preserving full HDR headroom inside the photograph aperture.
+        let r = placement.imageRect
+        let x0 = Float(r.minX)
+        let x1 = Float(r.maxX)
+        // Convert Core Graphics lower-left origin to top-left pixel buffer coordinates.
+        let y0 = Float(Double(outH) - r.maxY)
+        let y1 = Float(Double(outH) - r.minY)
+        HDRFilmicDelivery.clampOuterFrameToSDR(
+            linearDisplayP3: &out,
+            width: outW,
+            height: outH,
+            pictureQuad: [
+                SIMD2(x0, y0),
+                SIMD2(x1, y0),
+                SIMD2(x1, y1),
+                SIMD2(x0, y1),
+            ],
+            featherPixels: 0
+        )
+        return (out, outW, outH)
+    }
+
     /// Places `original` in the photograph's aperture inside `framed` for press-to-compare,
     /// keeping the finished border, developed emulsion strip, paper texture and markings steady so
     /// only the picture transitions.

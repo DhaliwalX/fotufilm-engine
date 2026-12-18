@@ -79,7 +79,20 @@ void configure(AVCodecContext *c, const std::string &name, const ffv_writer_conf
         if (config.bit_rate <= 0) f.av_opt_set(options, "crf", "18", 0);
     } else if (name == "libx265") {
         f.av_opt_set(options, "preset", "fast", 0);
-        f.av_opt_set(options, "x265-params", "log-level=error", 0);
+        std::string params = "log-level=error";
+        if (config.hdr && config.hdr_transfer == FFV_HDR_PQ) {
+            const double masterMax = config.master_max_nits > 0 ? config.master_max_nits : 4000.0;
+            const long long maxLuma = static_cast<long long>(std::llround(masterMax * 10000.0));
+            params += ":hdr10=1:hdr10-opt=1:repeat-headers=1"
+                      ":colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc"
+                      ":master-display=G(8500,39850)B(6550,2300)R(35400,14600)WP(15635,16450)L("
+                      + std::to_string(maxLuma) + ",50)";
+            if (config.max_cll > 0) {
+                params += ":max-cll=" + std::to_string(config.max_cll) + ","
+                          + std::to_string(config.max_fall);
+            }
+        }
+        f.av_opt_set(options, "x265-params", params.c_str(), 0);
         if (config.bit_rate <= 0) f.av_opt_set(options, "crf", "18", 0);
     } else {
         // NVENC: its high-quality preset, variable rate, and a constant quality when automatic.
@@ -456,9 +469,10 @@ bool open_encoder(ffv_writer &w, const ffv_writer_config &config) {
         c->thread_count = name == "libx265" ? std::min(threads(), 15) : threads();
         c->color_range = AVCOL_RANGE_MPEG;
         if (config.hdr) {
-            // The Mac app's HDR colorimetry: BT.2020 primaries, HLG, the BT.2020 matrix.
+            // BT.2020 primaries, BT.2020 NCL matrix, ST 2084 PQ (HDR10) or HLG.
             c->color_primaries = AVCOL_PRI_BT2020;
-            c->color_trc = AVCOL_TRC_ARIB_STD_B67;
+            c->color_trc = (config.hdr_transfer == FFV_HDR_PQ)
+                ? AVCOL_TRC_SMPTE2084 : AVCOL_TRC_ARIB_STD_B67;
             c->colorspace = AVCOL_SPC_BT2020_NCL;
         } else {
             // Its SDR colorimetry: Display P3 primaries, the sRGB transfer, the BT.709 matrix.

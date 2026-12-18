@@ -101,6 +101,7 @@ enum Glyph {
         case .lightGrade: return "fotu.deck.grade"
         case .hdrHighlights: return "fotu.tab.source"
         case .printPaper: return "fotu.tab.output"
+        case .printHdr: return "fotu.slider.exposure.high"
         case .printLamp: return "fotu.tab.lamp"
         case .frameGeometry: return "fotu.tab.geometry"
         case .frameLocal: return "fotu.tab.local"
@@ -138,6 +139,9 @@ enum Glyph {
         case .printCyan: drawn = .screenCyan
         case .printMagenta: drawn = .screenMagenta
         case .printYellow: drawn = .screenYellow
+        case .printHdrHeadroom, .printHdrSpecularExpansion, .printHdrSdrTrim: drawn = .exposure
+        case .printHdrShoulder, .printHdrSdrRollOff: drawn = .hdrRollOff
+        case .printHdrHighlightChroma: drawn = .saturation
         default: drawn = field
         }
         return ("fotu.slider.\(drawn.rawValue).low", "fotu.slider.\(drawn.rawValue).high")

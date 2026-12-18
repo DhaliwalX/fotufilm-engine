@@ -107,6 +107,8 @@ extension PrintEncoding {
             return CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020)
         case FilmOutputColorSpace.rec2020HLG.rawValue:
             return CGColorSpace(name: CGColorSpace.itur_2100_HLG)
+        case FilmOutputColorSpace.rec2020PQ.rawValue:
+            return CGColorSpace(name: CGColorSpace.itur_2100_PQ)
         default:
             return nil
         }

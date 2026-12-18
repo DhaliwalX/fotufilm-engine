@@ -423,7 +423,9 @@ bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConf
                     d.delivery_code_lo, d.delivery_code_hi, d.delivery_ceiling_knee_l, d.delivery_ceiling_max_l,
                     d.delivery_black_floor_l, d.delivery_gamut_knee,
                     d.print_finish_gains[0], d.print_finish_gains[1], d.print_finish_gains[2],
-                    d.print_finish_highlights, d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance})) {
+                    d.print_finish_highlights, d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance,
+                    d.print_hdr_headroom_stops, d.print_hdr_shoulder,
+                    d.print_hdr_specular_expand, d.print_hdr_highlight_chroma})) {
         err = "ff_graph_desc_t contains non-finite float (NaN/Inf)";
         return false;
     }
@@ -803,6 +805,10 @@ bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConf
                             d.print_finish_enable, d.print_finish_gains, d.print_finish_highlights,
                             d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance,
                             isLabDigitalRef, g.display, g.output_grade);
+    g.display.hdr_headroom_stops   = std::clamp(d.print_hdr_headroom_stops, 0.0f, 5.0f);
+    g.display.hdr_shoulder         = std::clamp(d.print_hdr_shoulder, 0.0f, 1.0f);
+    g.display.hdr_specular_expand  = std::clamp(d.print_hdr_specular_expand, -1.5f, 2.5f);
+    g.display.hdr_highlight_chroma = std::clamp(d.print_hdr_highlight_chroma, 0.0f, 1.0f);
     if (!applyV2PrintTone(d.print_tone_mode, d.print_tone_midtone_bias_ev,
                           d.print_tone_shoulder_protect, d.print_tone_shadow_open,
                           d.print_tone_bpc_mode, d.print_user_trim_ev, d.meter_rect_px,
@@ -895,7 +901,9 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
                     d.delivery_black_floor_l, d.delivery_gamut_knee,
                     d.print_finish_gains[0], d.print_finish_gains[1], d.print_finish_gains[2],
                     d.print_finish_highlights, d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance,
-                    d.vc_magenta, d.vc_yellow})) {
+                    d.vc_magenta, d.vc_yellow,
+                    d.print_hdr_headroom_stops, d.print_hdr_shoulder,
+                    d.print_hdr_specular_expand, d.print_hdr_highlight_chroma})) {
         err = "ff_stream_desc_t contains non-finite float (NaN/Inf)";
         return false;
     }
@@ -1127,6 +1135,10 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
                             d.print_finish_enable, d.print_finish_gains, d.print_finish_highlights,
                             d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance,
                             isStreamLabDig, sc.display, sc.output_grade);
+    sc.display.hdr_headroom_stops   = std::clamp(d.print_hdr_headroom_stops, 0.0f, 5.0f);
+    sc.display.hdr_shoulder         = std::clamp(d.print_hdr_shoulder, 0.0f, 1.0f);
+    sc.display.hdr_specular_expand  = std::clamp(d.print_hdr_specular_expand, -1.5f, 2.5f);
+    sc.display.hdr_highlight_chroma = std::clamp(d.print_hdr_highlight_chroma, 0.0f, 1.0f);
     if (!applyV2PrintTone(d.print_tone_mode, d.print_tone_midtone_bias_ev,
                           d.print_tone_shoulder_protect, d.print_tone_shadow_open,
                           d.print_tone_bpc_mode, d.print_user_trim_ev, d.meter_rect_px,
@@ -1429,6 +1441,10 @@ void ff_graph_desc_init_default(ff_graph_desc_t* desc) {
     desc->print_finish_gains[1]       = 1.0f;
     desc->print_finish_gains[2]       = 1.0f;
     desc->print_finish_saturation     = 1.0f;
+    desc->print_hdr_headroom_stops    = 0.0f;
+    desc->print_hdr_shoulder          = 0.5f;
+    desc->print_hdr_specular_expand   = 0.0f;
+    desc->print_hdr_highlight_chroma  = 0.65f;
 }
 
 void ff_stream_desc_init_default(ff_stream_desc_t* desc) {
@@ -1504,6 +1520,10 @@ void ff_stream_desc_init_default(ff_stream_desc_t* desc) {
     desc->print_finish_gains[1]       = 1.0f;
     desc->print_finish_gains[2]       = 1.0f;
     desc->print_finish_saturation     = 1.0f;
+    desc->print_hdr_headroom_stops    = 0.0f;
+    desc->print_hdr_shoulder          = 0.5f;
+    desc->print_hdr_specular_expand   = 0.0f;
+    desc->print_hdr_highlight_chroma  = 0.65f;
 }
 
 ff_status_t ff_context_create_metal(const ff_context_desc_t* desc,
@@ -2482,6 +2502,98 @@ ff_status_t ff_live_scan_get_print_tone_state(ff_session_live_scan_t session,
     }
     *out_state = toCPrintToneState(session->session->lastPrintToneState());
     return FF_OK;
+}
+
+ff_status_t ff_hdr_compute_histogram(ff_context_t ctx,
+                                     ff_surface_t linear_surface,
+                                     ff_display_gamut_t gamut,
+                                     float target_headroom_stops,
+                                     float display_headroom_stops,
+                                     int32_t is_hdr,
+                                     uint32_t max_sample_edge,
+                                     ff_hdr_histogram_t* out_histogram)
+{
+    if (!ctx || !ctx->pack_state || !ctx->pack_state->render_ctx || !linear_surface || !out_histogram) {
+        return setError(FF_ERR_INVALID_ARG, "ff_hdr_compute_histogram: null arg or unmounted context");
+    }
+    if (!std::isfinite(target_headroom_stops) || !std::isfinite(display_headroom_stops)) {
+        return setError(FF_ERR_INVALID_ARG, "ff_hdr_compute_histogram: non-finite headroom");
+    }
+    film::graph::DisplayGamut g{};
+    if (!toGamut(gamut, g)) {
+        return setError(FF_ERR_INVALID_ARG, "ff_hdr_compute_histogram: invalid gamut");
+    }
+    try {
+        auto res = ctx->pack_state->render_ctx->runtime().computeHdrHistogram(
+            linear_surface->handle, g, target_headroom_stops, display_headroom_stops,
+            is_hdr != 0, max_sample_edge ? max_sample_edge : 512u);
+        if (!res.ok) {
+            return setError(FF_ERR_GPU_FAILURE, "ff_hdr_compute_histogram: GPU dispatch failed");
+        }
+        std::memset(out_histogram, 0, sizeof(*out_histogram));
+        std::memcpy(out_histogram->red,       res.red.data(),       sizeof(out_histogram->red));
+        std::memcpy(out_histogram->green,     res.green.data(),     sizeof(out_histogram->green));
+        std::memcpy(out_histogram->blue,      res.blue.data(),      sizeof(out_histogram->blue));
+        std::memcpy(out_histogram->luma,      res.luma.data(),      sizeof(out_histogram->luma));
+        std::memcpy(out_histogram->chroma_cb, res.chroma_cb.data(), sizeof(out_histogram->chroma_cb));
+        std::memcpy(out_histogram->chroma_cr, res.chroma_cr.data(), sizeof(out_histogram->chroma_cr));
+        std::memcpy(out_histogram->oklab_l,   res.oklab_l.data(),   sizeof(out_histogram->oklab_l));
+        std::memcpy(out_histogram->oklab_a,   res.oklab_a.data(),   sizeof(out_histogram->oklab_a));
+        std::memcpy(out_histogram->oklab_b,   res.oklab_b.data(),   sizeof(out_histogram->oklab_b));
+        out_histogram->valid_pixel_count = res.valid_pixel_count;
+        for (int c = 0; c < 3; ++c) {
+            out_histogram->shadow_clip_rgb[c]     = res.shadow_clip_rgb[c];
+            out_histogram->sdr_clip_rgb[c]        = res.sdr_clip_rgb[c];
+            out_histogram->hdr_target_clip_rgb[c] = res.hdr_target_clip_rgb[c];
+            out_histogram->display_clip_rgb[c]    = res.display_clip_rgb[c];
+        }
+        out_histogram->hdr_pixel_count = res.hdr_pixel_count;
+        out_histogram->max_peak_linear = res.max_peak_linear;
+        out_histogram->gpu_ms          = res.gpu_ms;
+        return FF_OK;
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Exception in ff_hdr_compute_histogram");
+    }
+}
+
+ff_status_t ff_hdr_composite_preview(ff_context_t ctx,
+                                     ff_surface_t hdr_linear_surface,
+                                     ff_surface_t sdr_linear_surface,
+                                     const ff_hdr_composite_desc_t* desc,
+                                     ff_surface_t out_rgba16f_surface,
+                                     double* out_gpu_ms)
+{
+    if (!ctx || !ctx->pack_state || !ctx->pack_state->render_ctx ||
+        !hdr_linear_surface || !sdr_linear_surface || !desc || !out_rgba16f_surface) {
+        return setError(FF_ERR_INVALID_ARG, "ff_hdr_composite_preview: null arg or unmounted context");
+    }
+    if (!allFinite({desc->target_headroom_stops, desc->display_headroom_stops,
+                    desc->sdr_trim_ev, desc->sdr_rolloff})) {
+        return setError(FF_ERR_INVALID_ARG, "ff_hdr_composite_preview: non-finite float");
+    }
+    try {
+        film::graph::HdrPreviewCompositeControls ctrl{};
+        ctrl.overlay_flags          = desc->overlay_flags;
+        ctrl.preview_sdr            = (desc->preview_sdr != 0);
+        ctrl.encode_srgb            = (desc->encode_srgb != 0);
+        ctrl.is_hdr_mode            = (desc->is_hdr_mode != 0);
+        ctrl.target_headroom_stops  = desc->target_headroom_stops;
+        ctrl.display_headroom_stops = desc->display_headroom_stops;
+        ctrl.sdr_trim_ev            = desc->sdr_trim_ev;
+        ctrl.sdr_rolloff            = desc->sdr_rolloff;
+        if (!ctx->pack_state->render_ctx->runtime().compositeHdrPreview(
+                hdr_linear_surface->handle, sdr_linear_surface->handle,
+                ctrl, out_rgba16f_surface->handle, out_gpu_ms)) {
+            return setError(FF_ERR_GPU_FAILURE, "ff_hdr_composite_preview: GPU dispatch failed");
+        }
+        return FF_OK;
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Exception in ff_hdr_composite_preview");
+    }
 }
 
 } // extern "C"

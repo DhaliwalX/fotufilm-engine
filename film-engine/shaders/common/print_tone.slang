@@ -27,7 +27,7 @@ struct PrintToneParams {
 // Shapes post-shift, post-preflash print receiver log10(H) immediately BEFORE Print H&D curve lookup.
 // Note: `applyShift` is true in fused shaders (where PrintToneParams carries the auto shift_k) and
 // false in PrintDevelopU16 (where PrintExposeColor already applied shift_k in linear exposure before MTF/halation!).
-float3 shapePrintLogExposureCurve(float3 logH, PrintToneParams tp, bool applyShift, float regionalDeltaStops)
+float3 shapePrintLogExposureCurveEx(float3 logH, PrintToneParams tp, bool applyShift, float regionalDeltaStops, bool skipHiShoulder)
 {
     if ((tp.flags_and_pad.x & kPrintToneFlagCurve) == 0u) {
         return logH;
@@ -44,7 +44,7 @@ float3 shapePrintLogExposureCurve(float3 logH, PrintToneParams tp, bool applyShi
     float hiRoomK  = max(tp.hi_curve.y, 0.05f);
     float hiPower  = clamp(tp.hi_curve.z, 1.15f, 6.0f);
 
-    if (k1 > hiKneeK) {
+    if (k1 > hiKneeK && !skipHiShoulder) {
         // Optional manual highlight detail softly reduces shoulder stiffness within safe bounds
         float effPower = clamp(hiPower / (1.0f + 0.65f * clamp(tp.sh_guard_dodge.y, 0.0f, 1.0f)), 1.10f, 6.0f);
         float t = (k1 - hiKneeK) / hiRoomK;
@@ -91,4 +91,9 @@ float3 shapePrintLogExposureCurve(float3 logH, PrintToneParams tp, bool applyShi
     // Shift all 3 logH channels identically to preserve paper dye hue ratios
     float deltaLogH = -signDir * (kOut - kRaw);
     return logH + float3(deltaLogH);
+}
+
+float3 shapePrintLogExposureCurve(float3 logH, PrintToneParams tp, bool applyShift, float regionalDeltaStops)
+{
+    return shapePrintLogExposureCurveEx(logH, tp, applyShift, regionalDeltaStops, false);
 }

@@ -499,6 +499,8 @@ bool FilmEngineRuntime::prewarmPipelines(bool fail_on_archive_miss) {
     pso_dig_linear_      = device_.createComputePipeline("digital_to_linear",         "digitalToLinear",         fail_on_archive_miss);
     pso_dig_mono_linear_ = device_.createComputePipeline("digital_mono_to_linear",    "digitalMonoToLinear",     fail_on_archive_miss);
     pso_effects_         = device_.createComputePipeline("output_effects",            "outputEffects",           fail_on_archive_miss);
+    pso_hdr_histogram_   = device_.createComputePipeline("hdr_histogram_reduce",      "hdrHistogramReduce",      fail_on_archive_miss);
+    pso_hdr_composite_   = device_.createComputePipeline("hdr_preview_composite",     "hdrPreviewComposite",     fail_on_archive_miss);
 
     bool ok = grain_engine_.prewarmPipelines(fail_on_archive_miss) &&
               pso_upstream_expose_.valid() && pso_downsample_.valid() && pso_blur_.valid() &&
@@ -506,7 +508,8 @@ bool FilmEngineRuntime::prewarmPipelines(bool fail_on_archive_miss) {
               pso_dev_pre_dir_.valid() &&
               pso_dev_emulsion_u16_.valid() && pso_dev_emulsion_mono_.valid() &&
               pso_dv_linear_.valid() && pso_dv_mono_linear_.valid() &&
-              pso_dig_linear_.valid() && pso_dig_mono_linear_.valid() && pso_effects_.valid();
+              pso_dig_linear_.valid() && pso_dig_mono_linear_.valid() && pso_effects_.valid() &&
+              pso_hdr_histogram_.valid() && pso_hdr_composite_.valid();
 
     for (PixelFormat fmt : {PixelFormat::RGBA8Unorm, PixelFormat::RGBA16Unorm, PixelFormat::RGBA16Float}) {
         if (fmt == PixelFormat::RGBA16Unorm && device_.backendKind() == GpuBackendKind::WebGPU) continue;
@@ -1532,6 +1535,130 @@ bool FilmEngineRuntime::packDisplayLinear(GpuTextureHandle linear_rec2020_in,
         BufferBinding bDP[1] = {BufferBinding::inlineBytes(&dp, sizeof(dp))};
         TextureBinding tDP[2] = {{linear_rec2020_in}, {gamutHullTex}};
         enc.drawFullscreenFragment(packPso, target_out, {bDP, tDP, {}});
+    }, &st);
+    if (out_gpu_ms) *out_gpu_ms = st.gpu_ms;
+    return ok;
+}
+
+HdrHistogramResult FilmEngineRuntime::computeHdrHistogram(GpuTextureHandle linear_in,
+                                                          DisplayGamut gamut,
+                                                          float target_headroom_stops,
+                                                          float display_headroom_stops,
+                                                          bool is_hdr,
+                                                          uint32_t max_sample_edge)
+{
+    HdrHistogramResult out{};
+    if (!linear_in.valid()) return out;
+    if (!pso_hdr_histogram_.valid()) {
+        pso_hdr_histogram_ = device_.createComputePipeline("hdr_histogram_reduce", "hdrHistogramReduce", false);
+        if (!pso_hdr_histogram_.valid()) return out;
+    }
+
+    TextureDesc td = device_.textureDesc(linear_in);
+    if (td.width == 0 || td.height == 0) return out;
+
+    const uint32_t maxEdge = std::max(td.width, td.height);
+    const uint32_t capEdge = std::max(max_sample_edge, 64u);
+    const uint32_t stride  = (maxEdge > capEdge) ? ((maxEdge + capEdge - 1u) / capEdge) : 1u;
+    const uint32_t sampleW = (td.width + stride - 1u) / stride;
+    const uint32_t sampleH = (td.height + stride - 1u) / stride;
+
+    constexpr uint32_t kTotalUints = 2832u;
+    constexpr size_t   kBufBytes   = static_cast<size_t>(kTotalUints) * sizeof(uint32_t);
+    auto histBuf = device_.createBuffer(
+        {kBufBytes, BufferUsage::Storage | BufferUsage::CopySrc | BufferUsage::CopyDst, "HdrHistogramBuf"});
+    if (!histBuf.valid()) return out;
+
+    std::vector<uint8_t> zeros(kBufBytes, 0u);
+    device_.uploadBuffer(histBuf, zeros);
+
+    HdrHistogramParamsGPU hp{};
+    hp.width                  = td.width;
+    hp.height                 = td.height;
+    hp.stride                 = stride;
+    hp.gamut_mode             = static_cast<uint32_t>(gamut);
+    hp.target_headroom_stops  = std::max(target_headroom_stops, 0.0f);
+    hp.display_headroom_stops = std::max(display_headroom_stops, 0.0f);
+    hp.is_hdr                 = is_hdr ? 1u : 0u;
+    hp.pad0                   = 0u;
+
+    DispatchStats st{};
+    bool ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+        BufferBinding b[2]  = {BufferBinding::inlineBytes(&hp, sizeof(hp)), {histBuf, 0}};
+        TextureBinding t[1] = {{linear_in}};
+        enc.dispatchCompute(pso_hdr_histogram_,
+                            {b, t, {}},
+                            sampleW, sampleH, 1u,
+                            16u, 16u, 1u);
+    }, &st);
+
+    if (ok) {
+        std::vector<uint32_t> raw(kTotalUints, 0u);
+        device_.readbackBuffer(histBuf, std::span<uint8_t>(reinterpret_cast<uint8_t*>(raw.data()), kBufBytes));
+        std::copy_n(raw.data() +    0u, 384u, out.red.begin());
+        std::copy_n(raw.data() +  384u, 384u, out.green.begin());
+        std::copy_n(raw.data() +  768u, 384u, out.blue.begin());
+        std::copy_n(raw.data() + 1152u, 384u, out.luma.begin());
+        std::copy_n(raw.data() + 1536u, 256u, out.chroma_cb.begin());
+        std::copy_n(raw.data() + 1792u, 256u, out.chroma_cr.begin());
+        std::copy_n(raw.data() + 2048u, 256u, out.oklab_l.begin());
+        std::copy_n(raw.data() + 2304u, 256u, out.oklab_a.begin());
+        std::copy_n(raw.data() + 2560u, 256u, out.oklab_b.begin());
+        out.valid_pixel_count   = raw[2816u];
+        out.shadow_clip_rgb     = {raw[2817u], raw[2818u], raw[2819u]};
+        out.sdr_clip_rgb        = {raw[2820u], raw[2821u], raw[2822u]};
+        out.hdr_target_clip_rgb = {raw[2823u], raw[2824u], raw[2825u]};
+        out.display_clip_rgb    = {raw[2826u], raw[2827u], raw[2828u]};
+        out.hdr_pixel_count     = raw[2829u];
+        out.max_peak_linear     = static_cast<float>(raw[2830u]) / 1024.0f;
+        out.gpu_ms              = st.gpu_ms;
+        out.ok                  = true;
+    }
+
+    device_.destroyBuffer(histBuf);
+    return out;
+}
+
+bool FilmEngineRuntime::compositeHdrPreview(GpuTextureHandle hdr_linear_in,
+                                            GpuTextureHandle sdr_linear_in,
+                                            const HdrPreviewCompositeControls& ctrl,
+                                            GpuTextureHandle out_rgba16f,
+                                            double* out_gpu_ms)
+{
+    if (!hdr_linear_in.valid() || !sdr_linear_in.valid() || !out_rgba16f.valid()) return false;
+    if (!pso_hdr_composite_.valid()) {
+        pso_hdr_composite_ = device_.createComputePipeline("hdr_preview_composite", "hdrPreviewComposite", false);
+        if (!pso_hdr_composite_.valid()) return false;
+    }
+
+    TextureDesc hd = device_.textureDesc(hdr_linear_in);
+    TextureDesc sd = device_.textureDesc(sdr_linear_in);
+    TextureDesc od = device_.textureDesc(out_rgba16f);
+    if (hd.width == 0 || hd.width != sd.width || hd.height != sd.height ||
+        hd.width != od.width || hd.height != od.height) {
+        return false;
+    }
+
+    HdrPreviewCompositeParamsGPU cp{};
+    cp.width                  = od.width;
+    cp.height                 = od.height;
+    cp.overlay_flags          = ctrl.overlay_flags;
+    cp.flags                  = (ctrl.preview_sdr ? 1u : 0u)
+                              | (ctrl.encode_srgb ? 2u : 0u)
+                              | (ctrl.is_hdr_mode ? 4u : 0u);
+    cp.target_headroom_stops  = std::clamp(ctrl.target_headroom_stops, 0.0f, 5.0f);
+    cp.display_headroom_stops = std::max(ctrl.display_headroom_stops, 0.0f);
+    cp.sdr_trim_gain          = std::pow(2.0f, std::clamp(ctrl.sdr_trim_ev, -2.0f, 2.0f));
+    cp.sdr_rolloff            = std::clamp(ctrl.sdr_rolloff, 0.0f, 1.0f);
+
+    DispatchStats st{};
+    bool ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+        BufferBinding b[1]  = {BufferBinding::inlineBytes(&cp, sizeof(cp))};
+        TextureBinding t[3] = {{hdr_linear_in}, {sdr_linear_in}, {out_rgba16f}};
+        enc.dispatchCompute(pso_hdr_composite_,
+                            {b, t, {}},
+                            od.width, od.height, 1u,
+                            16u, 16u, 1u);
     }, &st);
     if (out_gpu_ms) *out_gpu_ms = st.gpu_ms;
     return ok;
