@@ -718,6 +718,32 @@ class NegativeScans {
   /// name, null for the generic camera.
   String? get scannedWithName => (_doc?.negativeScan?['camera'] as Map?)?['name'] as String?;
 
+  /// Whether the active negative came from an untagged integer file (no ICC profile or PNG colour
+  /// chunks, non-RAW, non-float) whose transfer encoding may be linear (γ1.0) or sRGB (γ2.2).
+  bool get isUntaggedScan => _doc?.negativeScan?['untagged'] == true;
+
+  /// The transfer encoding automatically detected for an untagged scan (`'srgb'` or `'linear'`),
+  /// or `null` when the file stated its colour encoding.
+  String? get detectedScanEncoding {
+    final raw = _doc?.negativeScan?['detectedEncoding'];
+    return (raw == 'linear' || raw == 'srgb') ? raw as String : null;
+  }
+
+  /// Sets how untagged integer scans are decoded (`null` = Auto, `'linear'`, or `'srgb'`),
+  /// clearing sampled clear-film/neutral RGB anchors so they are never reused across transfer curves.
+  void setScanEncoding(String? encoding) {
+    final current = negative;
+    if (current == null) return;
+    final normalized = (encoding == 'linear' || encoding == 'srgb') ? encoding : null;
+    if (scanEncodingOf(current) == normalized) return;
+    readSetup({
+      'scanEncoding': normalized,
+      'border': null,
+      'neutral': null,
+      'shadowNeutral': null,
+    });
+  }
+
   // ── Clear film ──────────────────────────────────────────────────────────────────────────
 
   /// What the pointer picks on the photograph for the reading: with a click, the clear film it

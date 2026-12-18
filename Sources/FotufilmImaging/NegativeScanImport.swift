@@ -84,12 +84,23 @@ public enum NegativeScanImport {
         }
         guard let cgSource = CGImageSourceCreateWithData(data as CFData, nil),
               let cg = CGImageSourceCreateImageAtIndex(cgSource, 0, nil) else { throw Failure.unreadable }
-        guard linearSamples || cg.colorSpace != nil else { throw Failure.noProfile }
         let properties = CGImageSourceCopyPropertiesAtIndex(cgSource, 0, nil) as? [CFString: Any]
         let orientation = (properties?[kCGImagePropertyOrientation] as? NSNumber)?.int32Value ?? 1
         let capture = NegativeScanCapture(camera: RawDecode.cameraIdentity(data: data,
                                                                            identifierHint: identifierHint))
-        var image = atOrigin(CIImage(cgImage: cg, options: linearSamples ? [.colorSpace: linearSpace] : [:])
+        let ciOptions: [CIImageOption: Any]
+        if linearSamples {
+            ciOptions = [.colorSpace: linearSpace]
+        } else if cg.colorSpace == nil {
+            let isGray = cg.bitsPerPixel <= cg.bitsPerComponent * 2
+            let fallback = isGray
+                ? CGColorSpace(name: CGColorSpace.genericGrayGamma2_2)!
+                : CGColorSpace(name: CGColorSpace.sRGB)!
+            ciOptions = [.colorSpace: fallback]
+        } else {
+            ciOptions = [:]
+        }
+        var image = atOrigin(CIImage(cgImage: cg, options: ciOptions)
             .oriented(forExifOrientation: orientation))
         let naturalWidth = Int(image.extent.width.rounded())
         let naturalHeight = Int(image.extent.height.rounded())
@@ -234,8 +245,7 @@ public enum NegativeScanImport {
     }
 
     /// Whether a file says how its samples encode light: an embedded profile, or a PNG's colour
-    /// chunks, as `Sources/CFotufilmCodecs` reads them. ImageIO gives every other file sRGB, and a
-    /// scan without one is the scanner's raw output, read as linear samples.
+    /// chunks, as `Sources/CFotufilmCodecs` reads them. ImageIO gives every other file sRGB.
     public static func statesEncoding(_ data: Data) -> Bool {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
@@ -244,6 +254,50 @@ public enum NegativeScanImport {
         return properties[kCGImagePropertyProfileName] != nil
             || [kCGImagePropertyPNGsRGBIntent, kCGImagePropertyPNGGamma,
                 kCGImagePropertyPNGChromaticities].contains { png[$0] != nil }
+    }
+
+    /// Bits per channel stored in `data` (`kCGImagePropertyDepth`, e.g. `8`, `16`, `32`), or `nil`
+    /// when ImageIO does not report a depth.
+    public static func bitsPerSample(_ data: Data) -> Int? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        else { return nil }
+        return (properties[kCGImagePropertyDepth] as? NSNumber)?.intValue
+    }
+
+    /// Whether `data` stores floating-point samples (always linear light).
+    public static func isFloatingPoint(_ data: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        else { return false }
+        return (properties[kCGImagePropertyIsFloat] as? NSNumber)?.boolValue == true
+    }
+
+    /// Detects 16-bit integer linear-raw scanner TIFFs that embed a misleading gamma ICC profile
+    /// (which CoreImage would otherwise apply on top of already-linear samples, doubling contrast):
+    /// - SilverFast HDR48 TIFFs: `Software` contains `"SilverFast"` and embedded ICC profile name
+    ///   starts with `"SF_T"` or `"SFprofT"` (γ2.2 scanner profile on γ1.0 linear HDR samples).
+    /// - ColorPerfect MakeTiff linear TIFFs: TIFF `ImageDescription` starts with `"RAW-WB:"`
+    ///   (linear camera-raw samples tagged with `ProPhoto RGB` γ1.8).
+    public static func hasMisleadingLinearScannerProfile(_ data: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        else { return false }
+        if (properties[kCGImagePropertyIsFloat] as? NSNumber)?.boolValue == true { return false }
+        let depth = (properties[kCGImagePropertyDepth] as? NSNumber)?.intValue ?? 8
+        guard depth >= 16 else { return false }
+        let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+        let software = (tiff?[kCGImagePropertyTIFFSoftware] as? String) ?? ""
+        let desc = (tiff?[kCGImagePropertyTIFFImageDescription] as? String) ?? ""
+        let profile = (properties[kCGImagePropertyProfileName] as? String) ?? ""
+        if software.localizedCaseInsensitiveContains("silverfast"),
+           profile.hasPrefix("SF_T") || profile.hasPrefix("SFprofT") {
+            return true
+        }
+        if desc.hasPrefix("RAW-WB:") {
+            return true
+        }
+        return false
     }
 
     /// One exposure of a trichromatic scan (`TrichromaticRoll`), as interleaved RGBA in the film
@@ -267,8 +321,10 @@ public enum NegativeScanImport {
             guard let output = filter.outputImage else { throw Failure.unreadable }
             image = atOrigin(output)
         } else {
+            let linear = (!statesEncoding(data) || hasMisleadingLinearScannerProfile(data))
+                && !isFloatingPoint(data) && (bitsPerSample(data) ?? 16) > 8
             image = try decode(data: data, identifierHint: identifierHint,
-                               linearSamples: !statesEncoding(data))
+                               linearSamples: linear)
         }
         let width = Int(image.extent.width), height = Int(image.extent.height)
         guard width > 0, height > 0, width <= 40000, height <= 40000,

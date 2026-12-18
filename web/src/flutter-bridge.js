@@ -307,6 +307,7 @@ function originalGeometryKey(params, framePlan = null) {
     e.crop ?? null,
     e.cropShape ?? null,
     e.lens ?? null,
+    e.negative?.scanEncoding ?? null,
     e.printFrame && e.printFrame !== "none" ? e.printFrame : null,
     framePlan
       ? [
@@ -423,12 +424,20 @@ async function hdrHistogram() {
   return answer(hist.json, { bins: hist.bins });
 }
 
-async function autoCrop({ handle }) {
+async function autoCrop({ handle, scanEncoding = null }) {
   const entry = imageFor(handle);
   const isNegative = !!entry.image?.negative;
   const prepared = await session.source(
     entry.image,
-    { ...defaultEdit(), rotation: 0, flip: false, straighten: 0, perspectiveV: 0, perspectiveH: 0 },
+    {
+      ...defaultEdit(),
+      rotation: 0,
+      flip: false,
+      straighten: 0,
+      perspectiveV: 0,
+      perspectiveH: 0,
+      ...(scanEncoding ? { negative: { scanEncoding } } : {}),
+    },
     512,
     true,
     null,

@@ -59,6 +59,8 @@ public struct WebProfileRequest: Decodable {
         public let crosstalk: Float?
         /// The light the scan was made under (`NegativeScanCrosstalk.Light`); nil is white light.
         public let scanLight: NegativeScanCrosstalk.Light?
+        /// How untagged integer scans are decoded (`ApproximateNegativeScan.ScanEncoding`).
+        public let scanEncoding: ApproximateNegativeScan.ScanEncoding?
         /// Which reading the edit was made with, what took the scan, what the frame is balanced
         /// on, a neutral picked on it and the roll it belongs to, as the edit keeps them
         /// (`WebNativeEdit.Negative`).
@@ -205,7 +207,8 @@ public struct WebProfileRequest: Decodable {
             let sampled = borderSampled ?? (anchorRGB != nil)
             let edit = WebNativeEdit.Negative(
                 border: sampled ? (anchorRGB ?? border) : nil,
-                roll: roll, crosstalk: crosstalk, scanLight: scanLight, reading: reading,
+                roll: roll, crosstalk: crosstalk, scanLight: scanLight, scanEncoding: scanEncoding,
+                reading: reading,
                 camera: camera, balance: balance, neutral: neutral, shadowNeutral: shadowNeutral,
                 borderAnchor: borderAnchor, balanceStrength: balanceStrength,
                 redSlope: redSlope, blueSlope: blueSlope, timing: timing,

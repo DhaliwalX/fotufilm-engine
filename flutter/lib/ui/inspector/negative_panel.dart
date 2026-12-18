@@ -385,6 +385,14 @@ Section scanSetupSection(InspectorControls c, {bool lightFrames = true}) {
   final scans = c.editor.negatives;
   final negative = scans.negative ?? const {};
   final found = scans.scannedWithName;
+  final detectedEnc = scans.detectedScanEncoding;
+  final activeEnc = scanEncodingOf(negative);
+  final showEncoding = scans.isUntaggedScan || activeEnc != null;
+  final autoEncLabel = switch (detectedEnc) {
+    'srgb' => 'Auto (sRGB γ2.2)',
+    'linear' => 'Auto (Linear γ1.0)',
+    _ => 'Auto',
+  };
   return Section(title: 'Scan Setup', children: [
     ?rollScope(scans, scans.setupOnWholeRoll, scans.setSetupOnWholeRoll),
     PickerField<String?>(
@@ -405,6 +413,20 @@ Section scanSetupSection(InspectorControls c, {bool lightFrames = true}) {
       options: scanLightOptions,
       onChanged: (v) => scans.readSetup({'scanLight': v}),
     ),
+    if (showEncoding)
+      PickerField<String?>(
+        label: 'Scan Encoding',
+        detail: 'How untagged scans without an embedded colour profile encode light. '
+            'Use Linear (γ1.0) for VueScan or SilverFast 48-bit linear raw TIFFs, and '
+            'sRGB (γ2.2) for flatbed scanner software such as Epson Scan.',
+        value: activeEnc,
+        options: [
+          PickerOption(null, autoEncLabel),
+          const PickerOption('linear', 'Linear (γ1.0)'),
+          const PickerOption('srgb', 'sRGB (γ2.2)'),
+        ],
+        onChanged: scans.setScanEncoding,
+      ),
     if (lightFrames) ..._lightFrameControls(c),
   ]);
 }

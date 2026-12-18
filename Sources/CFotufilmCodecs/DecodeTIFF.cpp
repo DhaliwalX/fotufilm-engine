@@ -47,7 +47,7 @@ struct Closer {
 
 } // namespace
 
-Raster decodeTIFF(const std::string &path, ffc_capture &capture) {
+Raster decodeTIFF(const std::string &path, ffc_capture &capture, bool linearSamples) {
     std::vector<uint8_t> file = readFile(path);
     Memory memory{&file};
     TIFFSetWarningHandler(nullptr);
@@ -79,9 +79,32 @@ Raster decodeTIFF(const std::string &path, ffc_capture &capture) {
     uint32_t iccLength = 0;
     void *icc = nullptr;
     if (TIFFGetField(tiff, TIFFTAG_ICCPROFILE, &iccLength, &icc) && icc && iccLength > 0) {
-        raster.encoding.kind = Encoding::Profile;
-        auto *bytes = static_cast<const uint8_t *>(icc);
-        raster.encoding.icc.assign(bytes, bytes + iccLength);
+        bool misleadingLinear = false;
+        if (linearSamples && bits >= 16 && format == SAMPLEFORMAT_UINT) {
+            const char *sw = nullptr, *desc = nullptr;
+            TIFFGetField(tiff, TIFFTAG_SOFTWARE, &sw);
+            TIFFGetField(tiff, TIFFTAG_IMAGEDESCRIPTION, &desc);
+            if (desc && std::strncmp(desc, "RAW-WB:", 7) == 0) {
+                misleadingLinear = true;
+            } else if (sw) {
+                std::string swLower(sw);
+                for (char &ch : swLower) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+                if (swLower.find("silverfast") != std::string::npos) {
+                    const auto *b = static_cast<const uint8_t *>(icc);
+                    const std::string haystack(reinterpret_cast<const char *>(b),
+                                               std::min<size_t>(iccLength, 1024));
+                    if (haystack.find("SF_T") != std::string::npos
+                        || haystack.find("SFprofT") != std::string::npos) {
+                        misleadingLinear = true;
+                    }
+                }
+            }
+        }
+        if (!misleadingLinear) {
+            raster.encoding.kind = Encoding::Profile;
+            auto *bytes = static_cast<const uint8_t *>(icc);
+            raster.encoding.icc.assign(bytes, bytes + iccLength);
+        }
     }
     try {
         parseExif(file.data(), file.size(), capture);

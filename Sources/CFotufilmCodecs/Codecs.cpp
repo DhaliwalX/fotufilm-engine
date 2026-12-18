@@ -109,7 +109,9 @@ extern "C" int32_t ffc_decode(const char *path, uint32_t options, uint32_t raw_l
         switch (kind) {
         case Kind::JPEG: raster = decodeJPEG(path, out->capture); break;
         case Kind::PNG: raster = decodePNG(path, out->capture); break;
-        case Kind::TIFF: raster = decodeTIFF(path, out->capture); break;
+        case Kind::TIFF:
+            raster = decodeTIFF(path, out->capture, (options & FFC_DECODE_LINEAR_SAMPLES) != 0);
+            break;
         case Kind::EXR: raster = decodeEXR(path, out->capture); break;
         case Kind::HEIF: raster = decodeHEIF(path, out->capture); break;
         default: throw Failure(std::string("Could not read image: ") + path);

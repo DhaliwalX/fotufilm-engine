@@ -338,6 +338,7 @@ extension WebNativeEdit.Negative {
         let timingPart: String = timing?.rawValue ?? ""
         let crosstalkPart: String = crosstalk.map { "\($0)" } ?? ""
         let lightPart: String = scanLight?.rawValue ?? ""
+        let encodingPart: String = scanEncoding?.rawValue ?? ""
         let flarePart: String = flare.map { "\($0)" } ?? ""
         let flareRGBPart = "\(flareRGB ?? [])"
         let areaPart = "\(pictureArea ?? [])"
@@ -346,7 +347,7 @@ extension WebNativeEdit.Negative {
             readingPart, camera ?? "", balancePart, neutralPart, shadowNeutralPart, anchorPart,
             strengthPart, redSlopePart, blueSlopePart, timingPart,
             roll ?? "", crosstalkPart,
-            lightPart, flarePart, flareRGBPart, areaPart, densityPart,
+            lightPart, encodingPart, flarePart, flareRGBPart, areaPart, densityPart,
         ]
         return parts.joined(separator: "|")
     }

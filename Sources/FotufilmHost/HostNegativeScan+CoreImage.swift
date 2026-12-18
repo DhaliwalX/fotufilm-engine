@@ -61,18 +61,32 @@ struct CoreImageScanDecoder: HostScanDecoder {
             }
         }
         scan.scanSource = decoded.source
+        scan.untaggedScanBitDepth = decoded.untaggedBitDepth
+        scan.scanDecodedAsLinear = decoded.decodedAsLinear
         return scan
     }
 
     private static func rasterize(_ url: URL, targetLongEdge: Int?) throws
         -> (rgba: [Float], width: Int, height: Int, naturalWidth: Int, naturalHeight: Int,
-            source: NegativeScanCapture) {
+            source: NegativeScanCapture, untaggedBitDepth: Int?, decodedAsLinear: Bool) {
         try autoreleasepool {
             let data = try Data(contentsOf: url, options: [.mappedIfSafe])
             let hint = UTType(filenameExtension: url.pathExtension)?.identifier
+            let isRaw = RawDecode.isRaw(data: data, identifierHint: hint)
+            let isFloat = !isRaw && NegativeScanImport.isFloatingPoint(data)
+            let misleadingHDR = !isRaw && !isFloat
+                && NegativeScanImport.hasMisleadingLinearScannerProfile(data)
+            let untagged = (!isRaw && !isFloat && !NegativeScanImport.statesEncoding(data))
+                || misleadingHDR
+            let untaggedBitDepth = untagged ? (NegativeScanImport.bitsPerSample(data) ?? 16) : nil
+            // Untagged 8-bit integer scans cannot physically store linear 1.5–2.0 D film densities
+            // and always decode as sRGB (γ2.2). Untagged 16-bit integer scans decode as linear
+            // initially so VueScan/SilverFast linear raws stay lossless while Auto-detection or
+            // explicit Scan Encoding selection can linearize γ2.2 flatbed scans in-memory.
+            let decodeLinear = untagged && (untaggedBitDepth ?? 16) > 8
             let (image, naturalWidth, naturalHeight, source) = try NegativeScanImport.decodeWithSourceAndNaturalSize(
                 data: data, identifierHint: hint,
-                linearSamples: !NegativeScanImport.statesEncoding(data),
+                linearSamples: decodeLinear,
                 targetLongEdge: targetLongEdge)
             let width = Int(image.extent.width), height = Int(image.extent.height)
             guard width > 0, height > 0, width <= 40000, height <= 40000,
@@ -95,7 +109,8 @@ struct CoreImageScanDecoder: HostScanDecoder {
                     buf[base + 3] = 1
                 }
             }
-            return (rgba, width, height, naturalWidth, naturalHeight, source)
+            return (rgba, width, height, naturalWidth, naturalHeight, source,
+                    untaggedBitDepth, decodeLinear)
         }
     }
 

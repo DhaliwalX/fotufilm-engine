@@ -251,6 +251,36 @@ void main() {
     expect(canShowNegative(edit, {'media': [{'id': 'digital'}]}), isFalse);
   });
 
+  test('scanEncoding propagates through Scan Setup and clears stale RGB anchors', () {
+    expect(scanEncodingOf(null), isNull);
+    expect(scanEncodingOf({'scanEncoding': 'auto'}), isNull);
+    expect(scanEncodingOf({'scanEncoding': 'linear'}), 'linear');
+    expect(scanEncodingOf({'scanEncoding': 'srgb'}), 'srgb');
+
+    final a = {
+      'reading': 2,
+      'camera': null,
+      'scanLight': 'white',
+      'lightFrame': null,
+      'scanEncoding': null,
+      'border': [0.5, 0.3, 0.2],
+      'neutral': [0.2, 0.15, 0.1],
+      'shadowNeutral': [0.4, 0.25, 0.18],
+    };
+    final b = {
+      'reading': 2,
+      'camera': null,
+      'scanLight': 'white',
+      'lightFrame': null,
+      'scanEncoding': 'srgb',
+    };
+    final updated = withScanSetup(a, b)!;
+    expect(updated['scanEncoding'], 'srgb');
+    expect(updated['border'], isNull);
+    expect(updated['neutral'], isNull);
+    expect(updated['shadowNeutral'], isNull);
+  });
+
   test('a trichromatic merge says what it left out', () {
     expect(trichromaticNotes(const {}), '');
     expect(

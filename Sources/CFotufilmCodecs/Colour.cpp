@@ -249,11 +249,12 @@ struct SceneConverter::Impl {
           cmyk(raster.cmyk), pq(raster.encoding.kind == Encoding::PQ),
           hlg(raster.encoding.kind == Encoding::HLG) {
         if (channels != colours && channels != colours + 1) throw Failure("Invalid image channel layout.");
-        // Samples with no stated encoding are linear light where asked (a scanner's raw output),
-        // and always when they are floating point.
+        // Samples with no stated encoding are linear light where asked (a scanner's 16-bit raw
+        // output), and always when they are floating point. Untagged 8-bit integer scans cannot
+        // physically encode linear film densities and always decode through sRGB (gamma 2.2).
         const bool unstated = raster.encoding.kind == Encoding::Unstated;
         matrix = !cmyk && (pq || hlg || raster.encoding.kind == Encoding::Linear
-            || (unstated && (linearSamples || samples == Samples::F32)));
+            || (unstated && ((linearSamples && samples != Samples::U8) || samples == Samples::F32)));
         if (matrix) {
             coefficients = toRec2020((raster.encoding.kind == Encoding::Linear || pq || hlg)
                 ? raster.encoding.chromaticities : rec709);
