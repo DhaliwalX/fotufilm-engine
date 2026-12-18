@@ -681,6 +681,12 @@ EM_JS(double, vogel_js_end_and_submit, (), {
     if (g.hadError) return -1.0;
     try {
         g.device.queue.submit([enc.finish()]);
+        if (g.retiredUbos && g.retiredUbos.length) {
+            const retired = g.retiredUbos.splice(0);
+            g.device.queue.onSubmittedWorkDone().then(() => {
+                for (let i = 0; i < retired.length; i++) retired[i].destroy();
+            }).catch(() => {});
+        }
         return Math.max(performance.now() - g.submitStartMs, 0.0);
     } catch (e) {
         g.lastError = "WebGPU submit failed: " + (e && e.message ? e.message : String(e));

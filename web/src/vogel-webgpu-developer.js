@@ -12,6 +12,7 @@
 
 import { assetUrl, decodeRGBA } from "./engine.js";
 import { whiteBalanceGains, packedGrade } from "./color-controls.js";
+import { WebGpuPhotoPresenter } from "./vogel-webgpu-presenter.js";
 
 const LOG10_2 = Math.LOG10E * Math.LN2;
 
@@ -199,7 +200,11 @@ const SLOT = {
   PRINT_FINISH_SATURATION: 179,
   PRINT_FINISH_VIBRANCE: 180,
   METER_RECT_EXPLICIT: 181,
-  COUNT: 182,
+  PRINT_HDR_HEADROOM_STOPS: 182,
+  PRINT_HDR_SHOULDER: 183,
+  PRINT_HDR_SPECULAR_EXPAND: 184,
+  PRINT_HDR_HIGHLIGHT_CHROMA: 185,
+  COUNT: 186,
 };
 
 const MEDIUM_DIRECT = 0;
@@ -287,6 +292,210 @@ function gradingDecode(coded) {
 function ease01(t) {
   const x = clamp(t, 0, 1);
   return x * x * (3 - 2 * x);
+}
+
+function smoothstep(edge0, edge1, x) {
+  if (edge1 <= edge0) return x >= edge1 ? 1 : 0;
+  return ease01((x - edge0) / (edge1 - edge0));
+}
+
+function stableGenPower(x, cap, p) {
+  if (x <= 0 || cap <= 0) return 0;
+  const u = x / cap;
+  if (u <= 1) return x / Math.pow(1 + Math.pow(u, p), 1 / p);
+  return cap / Math.pow(1 + Math.pow(1 / u, p), 1 / p);
+}
+
+// Exact parity with HDRFilmicDelivery.applyPrintHDR (HDRStillEncoding.swift) for No Film HDR.
+export function applyPrintHdrLinearP3(
+  linP3,
+  width,
+  height,
+  { headroom = 3.0, shoulder = 0.5, specularExpansion = 0.0, highlightChroma = 0.65 } = {},
+) {
+  const nPix = width * height;
+  if (nPix <= 0 || linP3.length < nPix * 4) return;
+  const stops = clamp(headroom, 0.5, 4.0);
+  const peakW = Math.pow(2, stops);
+  const sh = clamp(shoulder, 0, 1);
+  const specExp = clamp(specularExpansion, -1, 2);
+  const chroma = clamp(highlightChroma, 0, 1);
+  const knee = Math.max(0.85, 1.0 + (peakW - 1.0) * (0.42 - 0.30 * sh));
+  const cap = Math.max(peakW - knee, 0.05);
+  const power = 3.2 - 1.7 * sh;
+  const gammaSpec = Math.pow(2, 0.35 * specExp);
+  const rampSpan = clamp(stops * 0.75, 0.8, 2.0);
+  const doSpec = Math.abs(specExp) > 1e-4;
+  const doChroma = chroma < 0.999;
+
+  for (let i = 0, p = 0; i < nPix; i++, p += 4) {
+    let r = Number.isFinite(linP3[p]) ? linP3[p] : 0;
+    let g = Number.isFinite(linP3[p + 1]) ? linP3[p + 1] : 0;
+    let b = Number.isFinite(linP3[p + 2]) ? linP3[p + 2] : 0;
+
+    if (doSpec) {
+      const lum = Math.max(0.2289746 * r + 0.6917385 * g + 0.0792869 * b, 0);
+      if (lum > 0.18) {
+        const w = smoothstep(0.18, 0.90, lum);
+        const expanded = 0.18 * Math.pow(lum / 0.18, gammaSpec);
+        const gain = 1 + w * (expanded / Math.max(lum, 1e-6) - 1);
+        r *= gain;
+        g *= gain;
+        b *= gain;
+      }
+    }
+
+    // Soft gamut compression for negative Display P3 channels (matches HDRFilmicDelivery.softGamutCompress)
+    const peak = Math.max(r, g, b);
+    if (peak > 1e-6 && (r < 0 || g < 0 || b < 0)) {
+      const dr = (peak - r) / peak;
+      const dg = (peak - g) / peak;
+      const db = (peak - b) / peak;
+      const comp = (d) => (d <= 0.815 ? d : 0.815 + 0.185 * Math.tanh((d - 0.815) / 0.185));
+      r = Math.max(peak * (1 - comp(dr)), 0);
+      g = Math.max(peak * (1 - comp(dg)), 0);
+      b = Math.max(peak * (1 - comp(db)), 0);
+    }
+
+    let or = r <= knee ? Math.max(r, 0) : knee + stableGenPower(r - knee, cap, power);
+    let og = g <= knee ? Math.max(g, 0) : knee + stableGenPower(g - knee, cap, power);
+    let ob = b <= knee ? Math.max(b, 0) : knee + stableGenPower(b - knee, cap, power);
+
+    if (doChroma) {
+      const lum = Math.max(0.2289746 * or + 0.6917385 * og + 0.0792869 * ob, 0);
+      if (lum > 0.90) {
+        const stopsAbove = Math.log2(Math.max(lum, 0.90) / 0.90);
+        const hiMask = smoothstep(0, rampSpan, stopsAbove);
+        const keep = 1 - (1 - chroma) * hiMask;
+        or = lum + (or - lum) * keep;
+        og = lum + (og - lum) * keep;
+        ob = lum + (ob - lum) * keep;
+      }
+    }
+
+    linP3[p] = Math.max(or, 0);
+    linP3[p + 1] = Math.max(og, 0);
+    linP3[p + 2] = Math.max(ob, 0);
+    linP3[p + 3] = 1;
+  }
+}
+
+export function resolvePrintHdrSpec({ controls = {}, stockId = null, stockInfo = null, mediumId = null, digitalReference = null }) {
+  const profile = controls.profile || {};
+  const isNegativeView = mediumId === "negative";
+  const isCineonLog =
+    (mediumId === "cineon-log" || digitalReference === "cineon-log" || digitalReference === "cineonLog") &&
+    (!stockInfo || stockInfo.polarity === 0);
+  const supportsPrintHDR = !isNegativeView && !isCineonLog;
+  const enabled = !!(profile.printHdrEnabled ?? controls.printHdrEnabled) && supportsPrintHDR;
+  const isDirectSlide =
+    !!stockInfo &&
+    stockInfo.polarity === 1 &&
+    !controls.isReflectionPrint &&
+    (!mediumId || mediumId === "screen" || mediumId === "lab-scan" || mediumId === "telecine");
+  const deliversHDR = !stockId ? true : enabled || isDirectSlide;
+  const headroomRaw = Number(profile.printHdrHeadroom ?? controls.printHdrHeadroom ?? 3.0);
+  const shoulderRaw = Number(profile.printHdrShoulder ?? controls.printHdrShoulder ?? 0.5);
+  const specRaw = Number(profile.printHdrSpecularExpansion ?? controls.printHdrSpecularExpansion ?? 0.0);
+  const chromaRaw = Number(profile.printHdrHighlightChroma ?? controls.printHdrHighlightChroma ?? 0.65);
+  const rollRaw = Number(profile.printHdrSdrRollOff ?? controls.printHdrSdrRollOff ?? 0.5);
+  const trimRaw = Number(profile.printHdrSdrTrim ?? controls.printHdrSdrTrim ?? 0.0);
+  return {
+    enabled,
+    deliversHDR,
+    supportsPrintHDR,
+    isCineonLog,
+    headroom: clamp(Number.isFinite(headroomRaw) ? headroomRaw : 3.0, 0.5, 4.0),
+    shoulder: clamp(Number.isFinite(shoulderRaw) ? shoulderRaw : 0.5, 0.0, 1.0),
+    specularExpansion: clamp(Number.isFinite(specRaw) ? specRaw : 0.0, -1.0, 2.0),
+    highlightChroma: clamp(Number.isFinite(chromaRaw) ? chromaRaw : 0.65, 0.0, 1.0),
+    sdrRollOff: clamp(Number.isFinite(rollRaw) ? rollRaw : 0.5, 0.0, 1.0),
+    sdrTrimEV: clamp(Number.isFinite(trimRaw) ? trimRaw : 0.0, -1.0, 1.0),
+  };
+}
+
+// Exact CPU parity 384-bin histogram fallback for RGBA8 frames (e.g. framed print / selective).
+export function computeHdrHistogramFromRgba8(
+  rgba8,
+  width,
+  height,
+  { targetHeadroomStops = 3.0, displayHeadroomStops = 0.0, hdrActive = false } = {},
+) {
+  const totalUints = 4 * 384 + 5 * 256;
+  const packed = new Uint32Array(totalUints);
+  const stride = Math.max(1, Math.ceil(Math.max(width, height) / 384));
+  const kr = 0.2289746, kg = 0.6917385, kb = 0.0792869;
+  const inv2Kb = 1 / (2 * (1 - kb));
+  const inv2Kr = 1 / (2 * (1 - kr));
+  let validCount = 0;
+  let shR = 0, shG = 0, shB = 0;
+  let sdrR = 0, sdrG = 0, sdrB = 0;
+  let peak = 0;
+
+  for (let y = 0; y < height; y += stride) {
+    for (let x = 0; x < width; x += stride) {
+      const i = (y * width + x) * 4;
+      if (rgba8[i + 3] === 0) continue;
+      const sr = rgba8[i] / 255;
+      const sg = rgba8[i + 1] / 255;
+      const sb = rgba8[i + 2] / 255;
+      const r = sr <= 0.04045 ? sr / 12.92 : Math.pow((sr + 0.055) / 1.055, 2.4);
+      const g = sg <= 0.04045 ? sg / 12.92 : Math.pow((sg + 0.055) / 1.055, 2.4);
+      const b = sb <= 0.04045 ? sb / 12.92 : Math.pow((sb + 0.055) / 1.055, 2.4);
+      const lum = kr * r + kg * g + kb * b;
+      const sLum = lum <= 0.0031308 ? lum * 12.92 : 1.055 * Math.pow(Math.min(lum, 1), 1 / 2.4) - 0.055;
+      packed[rgba8[i]]++;
+      packed[384 + rgba8[i + 1]]++;
+      packed[768 + rgba8[i + 2]]++;
+      packed[1152 + Math.min(255, Math.max(0, Math.floor(sLum * 256)))]++;
+
+      const sy = kr * sr + kg * sg + kb * sb;
+      const cb = Math.min(1, Math.max(0, 0.5 + (sb - sy) * inv2Kb));
+      const cr = Math.min(1, Math.max(0, 0.5 + (sr - sy) * inv2Kr));
+      packed[1536 + Math.min(255, Math.floor(cb * 255 + 0.5))]++;
+      packed[1792 + Math.min(255, Math.floor(cr * 255 + 0.5))]++;
+
+      const l = Math.cbrt(Math.max(0.481395 * r + 0.462121 * g + 0.056484 * b, 0));
+      const m = Math.cbrt(Math.max(0.228829 * r + 0.653226 * g + 0.117945 * b, 0));
+      const s = Math.cbrt(Math.max(0.084809 * r + 0.392282 * g + 0.522909 * b, 0));
+      const okL = 0.21045426 * l + 0.79361778 * m - 0.00407204 * s;
+      const okA = 1.97799853 * l - 2.42859224 * m + 0.45059371 * s;
+      const okB = 0.02590404 * l + 0.78277171 * m - 0.80867576 * s;
+      packed[2048 + Math.min(255, Math.max(0, Math.floor(okL * 255 + 0.5)))]++;
+      packed[2304 + (Math.abs(okA) < 1e-6 ? 128 : Math.min(255, Math.max(0, Math.floor((okA / 0.8 + 0.5) * 255 + 0.5))))]++;
+      packed[2560 + (Math.abs(okB) < 1e-6 ? 128 : Math.min(255, Math.max(0, Math.floor((okB / 0.8 + 0.5) * 255 + 0.5))))]++;
+
+      if (r <= 0.0005) shR++;
+      if (g <= 0.0005) shG++;
+      if (b <= 0.0005) shB++;
+      if (r >= 0.996) sdrR++;
+      if (g >= 0.996) sdrG++;
+      if (b >= 0.996) sdrB++;
+      const chMax = Math.max(r, g, b);
+      if (chMax > peak) peak = chMax;
+      validCount++;
+    }
+  }
+  const bins = new Uint8Array(packed.buffer);
+  return {
+    json: {
+      count: validCount,
+      sdrBins: 256,
+      hdrBins: 128,
+      hdrMaxStops: 4.0,
+      hdrActive: !!hdrActive,
+      peakLinear: peak,
+      peakStops: Math.max(0, Math.log2(Math.max(peak, 1))),
+      targetHeadroomStops,
+      displayHeadroomStops,
+      hdrPixelCount: 0,
+      shadowClip: [shR, shG, shB],
+      sdrClip: [sdrR, sdrG, sdrB],
+      hdrTargetClip: [0, 0, 0],
+      displayClip: [0, 0, 0],
+    },
+    bins,
+  };
 }
 
 // Exact mirror of PrintFinish.swift on display-linear Display P3.
@@ -409,6 +618,10 @@ export class VogelWebGpuDeveloper {
     this._sourceMeta = new WeakMap();
     this._renderQueue = Promise.resolve();
     this._hasNativeSelectInput = typeof mod._vogel_select_input === "function";
+    this._hasGpuHdrExports = typeof mod._vogel_render_still_gpu === "function";
+    this.presenter = new WebGpuPhotoPresenter(device);
+    this._hdrMasterState = [null, null];
+    this._lastCpuRgbaPreview = null;
 
     // Persistent WASM scratch buffers: zero per-frame _malloc/_free churn during 120fps drags.
     this._slotPtr = mod._malloc(SLOT.COUNT * 8);
@@ -417,6 +630,8 @@ export class VogelWebGpuDeveloper {
     this._balPtr = mod._malloc(195 * 4);
     this._strPtr = mod._malloc(256);
     this._strCap = 256;
+    this._histBinsPtr = mod._malloc(2816 * 4);
+    this._histMetaPtr = mod._malloc(16 * 8);
     this._outPtr = 0;
     this._outCap = 0;
     this._slotsBuf = new Float64Array(SLOT.COUNT);
@@ -1333,6 +1548,20 @@ export class VogelWebGpuDeveloper {
     const supportedSlots =
       typeof this.mod._vogel_slot_count === "function" ? this.mod._vogel_slot_count() : 154;
     const supportsGpuV5 = supportedSlots >= 181;
+    const hdrSpec = resolvePrintHdrSpec({
+      controls,
+      stockId,
+      stockInfo: stock,
+      mediumId: effectiveMediumId,
+      digitalReference,
+    });
+    const linearMaster = !!output.linearMaster;
+    if (linearMaster && !isCineonLog) {
+      slots[SLOT.DISPLAY_GAMUT] = 1; // Display P3
+      slots[SLOT.DISPLAY_TRANSFER] = 1; // Linear
+      slots[SLOT.DISPLAY_DITHER_BITS] = 0;
+      slots[SLOT.DISPLAY_SHOULDER_KNEE] = 0.0;
+    }
 
     // Stage 1 print tone & Stage 2 SDR bounded delivery slots (v5+)
     slots[SLOT.PRINT_TONE_MODE] = !isCineonLog ? Number(controls.printToneMode ?? 0) : 0;
@@ -1359,6 +1588,10 @@ export class VogelWebGpuDeveloper {
     slots[SLOT.PRINT_FINISH_SATURATION] = 1;
     slots[SLOT.PRINT_FINISH_VIBRANCE] = 0;
     slots[SLOT.METER_RECT_EXPLICIT] = controls.meterRectExplicit ? 1 : 0;
+    slots[SLOT.PRINT_HDR_HEADROOM_STOPS] = 0.0;
+    slots[SLOT.PRINT_HDR_SHOULDER] = hdrSpec.shoulder;
+    slots[SLOT.PRINT_HDR_SPECULAR_EXPAND] = hdrSpec.specularExpansion;
+    slots[SLOT.PRINT_HDR_HIGHLIGHT_CHROMA] = hdrSpec.highlightChroma;
     if (Array.isArray(controls.meterRegion) && controls.meterRegion.length === 4 &&
         controls.meterRegion[2] > 0.01 && controls.meterRegion[3] > 0.01) {
       slots[SLOT.METER_RECT_X] = clamp(Number(controls.meterRegion[0]), 0, 1) * width;
@@ -1578,6 +1811,14 @@ export class VogelWebGpuDeveloper {
       slots[SLOT.SCANNER_DENOISE_SIZE] = 0.5;
     }
 
+    // Apply Print HDR Stage 2 delivery whenever rendering an extended-linear GPU master
+    // (matches HostDeveloper+Vogel.swift:470-485). Never activate on 8-bit SDR encoded targets.
+    if (linearMaster && !isCineonLog && hdrSpec.enabled) {
+      slots[SLOT.DELIVERY_INTENT] = 2; // FF_DELIVERY_HDR
+      slots[SLOT.PRINT_HDR_HEADROOM_STOPS] = hdrSpec.headroom;
+      slots[SLOT.DISPLAY_SHOULDER_KNEE] = 0.0;
+    }
+
     this.mod._vogel_desc_reset(this.handle);
     this._withCString(stockId, (sPtr) =>
       this._withCString(medium.id, (mPtr) =>
@@ -1612,6 +1853,34 @@ export class VogelWebGpuDeveloper {
     }
     this.mod.HEAPF64.set(slots.subarray(0, applyCount), this._slotPtr >> 3);
     this.mod._vogel_desc_apply_slots(this.handle, this._slotPtr, applyCount);
+
+    // Zero-readback GPU presentation path: renders directly into hdr_master_surface[slot]
+    // (RGBA16Float linear Display P3), composites ISO 21496-1 + overlays on GPU, and captures
+    // directly into WebGpuPhotoPresenter.
+    if (linearMaster && this._hasGpuHdrExports) {
+      const slot = output.hdrSlot === 1 ? 1 : 0;
+      const texId = await this.mod.ccall(
+        "vogel_render_still_gpu",
+        "number",
+        ["number", "number", "number", "number", "number", "number", "number"],
+        [this.handle, slot, roiX, roiY, width, height, 1],
+        { async: true },
+      );
+      if (!texId) {
+        const msg = this.mod.UTF8ToString(this.mod._vogel_last_error());
+        throw new Error(`Vogel WebGPU GPU render failed (${stockId}): ${msg || "unknown error"}`);
+      }
+      this._checkDeviceHealth();
+      if (stale()) return null;
+      return {
+        gpuTexId: texId,
+        width,
+        height,
+        elapsed: performance.now() - t0,
+        hdrSpec,
+        isCineonLog,
+      };
+    }
 
     const renderBitDepth = useCpuPrintFinish ? 32 : bitDepth;
     const outBytes = width * height * (renderBitDepth === 32 ? 16 : renderBitDepth === 16 ? 8 : 4);
@@ -1719,17 +1988,442 @@ export class VogelWebGpuDeveloper {
     }
   }
 
+  get presenterCapabilities() {
+    return this.presenter.capabilities;
+  }
+
+  async attachLayerCanvas(layer, canvas, token = 0) {
+    return this.presenter.attachCanvas(layer, canvas, token);
+  }
+
+  async detachLayerCanvas(layer, token = 0) {
+    this.presenter.detachCanvas(layer, token);
+  }
+
+  async presenterShow(frameId, originalId = 0) {
+    return this.presenter.show(frameId, originalId);
+  }
+
+  async presenterStage(frameId, originalId = 0) {
+    return this.presenter.stage(frameId, originalId);
+  }
+
+  async presenterCommitStaged(layer, frameId = 0) {
+    return this.presenter.commitStaged(layer, frameId);
+  }
+
+  async presenterSetComparing(comparing, durationMs = 0) {
+    this.presenter.setComparing(comparing, durationMs);
+  }
+
+  async presenterClear(layer) {
+    this.clearPresentedLayer(layer);
+  }
+
+  async presenterDescribe() {
+    return this.presenter.describe();
+  }
+
+  /// Uploads a pre-computed linear Display P3 Float32Array (e.g., from Worker client for No Film)
+  /// into hdr_master_surface[slot] on GPU.
+  _uploadLinearMasterFloat32(linP3, width, height, slot, hdrSpec, t0) {
+    const byteLen = width * height * 16;
+    const ptr = this.mod._malloc(byteLen);
+    if (!ptr) throw new Error("Vogel WebGPU: WASM out of memory uploading linear master");
+    let texId = 0;
+    try {
+      this.mod.HEAPF32.set(linP3.subarray(0, width * height * 4), ptr >> 2);
+      texId = this.mod._vogel_upload_linear_master_f32(this.handle, slot, ptr, width, height);
+    } finally {
+      this.mod._free(ptr);
+    }
+    if (!texId) {
+      const msg = this.mod.UTF8ToString(this.mod._vogel_last_error());
+      throw new Error(`Vogel WebGPU: linear master upload failed: ${msg || "unknown"}`);
+    }
+    return {
+      gpuTexId: texId,
+      width,
+      height,
+      elapsed: performance.now() - t0,
+      hdrSpec,
+      isCineonLog: false,
+    };
+  }
+
+  /// Computes linear Display P3 RGBA32F for No Film (with optional Print HDR delivery) and uploads
+  /// into hdr_master_surface[slot] on GPU so ISO 21496-1 compositing, overlays, and GPU 384-bin
+  /// histogram work identically to film stocks.
+  async _uploadNoFilmLinearMaster(source, controls, region, slot, hdrSpec, stale) {
+    const t0 = performance.now();
+    const { x, y, width, height } = region;
+    const raw = await source.read(x, y, width, height);
+    if (stale()) return null;
+    const lin = raw instanceof Float32Array ? raw : decodeRGBA(raw);
+    const evGain = Math.pow(2, controls.ev ?? controls.exposure ?? 0);
+    const wb = whiteBalanceGains(controls.temperature, controls.tint);
+    const gR = evGain * wb[0];
+    const gG = evGain * wb[1];
+    const gB = evGain * wb[2];
+    const nPix = width * height;
+    const linP3 = new Float32Array(nPix * 4);
+    for (let i = 0, p = 0; i < nPix; i++, p += 4) {
+      const r = lin[p] * gR;
+      const g = lin[p + 1] * gG;
+      const b = lin[p + 2] * gB;
+      linP3[p] = 1.34357825 * r - 0.28217967 * g - 0.06139858 * b;
+      linP3[p + 1] = -0.06529745 * r + 1.07578792 * g - 0.01049046 * b;
+      linP3[p + 2] = 0.00282179 * r - 0.01959850 * g + 1.01677671 * b;
+      linP3[p + 3] = 1.0;
+    }
+    if (hdrSpec.enabled) {
+      applyPrintHdrLinearP3(linP3, width, height, hdrSpec);
+    }
+    return this._uploadLinearMasterFloat32(linP3, width, height, slot, hdrSpec, t0);
+  }
+
+  /// Zero-readback GPU develop + ISO 21496-1 adaptive composite + WebGPU presenter capture.
+  presentDevelop(args) {
+    const next = this._renderQueue.then(() => this._presentDevelopSerialized(args));
+    this._renderQueue = next.catch(() => {});
+    return next;
+  }
+
+  async _presentDevelopSerialized({
+    source,
+    stockId,
+    mediumId,
+    digitalReference = "auto-levels",
+    formatId,
+    controls = {},
+    output = {},
+    presentLayer = "preview",
+    linearKey = null,
+    hdrInspect = null,
+    displayHeadroomStops = 0.0,
+    clampOuterQuad = null,
+    originalRgba8 = null,
+    originalWidth = 0,
+    originalHeight = 0,
+    noFilmLinearP3 = null,
+    report = () => {},
+    stale = () => false,
+  }) {
+    this._checkDeviceHealth();
+    if (!this._hasGpuHdrExports) {
+      throw new Error("Vogel WebGPU: vogel.wasm lacks GPU HDR presentation exports.");
+    }
+    const slot = presentLayer === "detail" ? 1 : 0;
+    const region = output.region || { x: 0, y: 0, width: source.width, height: source.height };
+    const { width, height } = region;
+    const t0 = performance.now();
+
+    const stockInfo =
+      stockId && stockId !== "generic-c41" && stockId !== "generic-bw"
+        ? this._queryStock(stockId)
+        : stockId
+          ? { id: stockId, polarity: 0, is_mono: stockId === "generic-bw" }
+          : null;
+    const scanPlan = controls.negativeVogel || null;
+    const effectiveMediumId = scanPlan ? scanPlan.paper : mediumId;
+    const hdrSpec = resolvePrintHdrSpec({
+      controls,
+      stockId,
+      stockInfo,
+      mediumId: effectiveMediumId,
+      digitalReference,
+    });
+
+    const cached = this._hdrMasterState[slot];
+    const cacheHit =
+      !!linearKey &&
+      !!cached &&
+      cached.linearKey === linearKey &&
+      cached.width === width &&
+      cached.height === height;
+
+    let devElapsed = 0;
+    let masterTexId = cacheHit ? cached.gpuTexId : 0;
+    let isCineonLog = cacheHit ? cached.isCineonLog : hdrSpec.isCineonLog;
+
+    if (!cacheHit) {
+      const rendered = !stockId
+        ? noFilmLinearP3
+          ? this._uploadLinearMasterFloat32(noFilmLinearP3, width, height, slot, hdrSpec, t0)
+          : await this._uploadNoFilmLinearMaster(source, controls, region, slot, hdrSpec, stale)
+        : await this._developSerialized({
+            source,
+            stockId,
+            mediumId,
+            digitalReference,
+            formatId,
+            controls,
+            output: { ...output, linearMaster: true, hdrSlot: slot, colorSpace: "display-p3" },
+            report,
+            stale,
+          });
+      if (!rendered || stale()) return null;
+      masterTexId = rendered.gpuTexId;
+      devElapsed = rendered.elapsed;
+      isCineonLog = rendered.isCineonLog;
+
+      if (Array.isArray(clampOuterQuad) && clampOuterQuad.length === 8 && !isCineonLog) {
+        const masterRec = this.mod._vogelGpu.textures.get(masterTexId);
+        if (masterRec?.tex) {
+          this.presenter.clampTextureOuterQuadInPlace(masterRec.tex, width, height, clampOuterQuad);
+        }
+      }
+      this._hdrMasterState[slot] = {
+        linearKey,
+        gpuTexId: masterTexId,
+        width,
+        height,
+        hdrActive: hdrSpec.deliversHDR,
+        targetHeadroomStops: hdrSpec.headroom,
+        displayHeadroomStops,
+        isCineonLog,
+      };
+      if (slot === 0) this._lastCpuRgbaPreview = null;
+    } else if (slot === 0) {
+      this._hdrMasterState[0].hdrActive = hdrSpec.deliversHDR;
+      this._hdrMasterState[0].targetHeadroomStops = hdrSpec.headroom;
+      this._hdrMasterState[0].displayHeadroomStops = displayHeadroomStops;
+    }
+
+    const previewSDR = !!hdrInspect?.previewSDR;
+    const overlayFlags =
+      (hdrInspect?.hdrZoneOverlay ? 1 : 0) |
+      (hdrInspect?.shadowClipOverlay ? 2 : 0) |
+      (hdrInspect?.highlightClipOverlay ? 4 : 0);
+    const hasAnyOverlay = previewSDR || overlayFlags !== 0;
+    const hdrActive = !!hdrSpec.deliversHDR;
+    const wantsExtended =
+      displayHeadroomStops > 0.02 &&
+      hdrActive &&
+      !previewSDR &&
+      !isCineonLog &&
+      this.presenter.capabilities.supportsExtendedToneMapping;
+
+    let presentTexId = masterTexId;
+    if (!isCineonLog && (hdrActive || hasAnyOverlay)) {
+      presentTexId = this.mod._vogel_hdr_composite_gpu(
+        this.handle,
+        slot,
+        overlayFlags,
+        previewSDR ? 1 : 0,
+        0, // Keep linear Display P3; WebGpuPhotoPresenter handles Tier 1/2/3/4 swapchain OETF!
+        hdrActive ? 1 : 0,
+        hdrSpec.headroom,
+        Math.max(0, displayHeadroomStops),
+        hdrSpec.sdrTrimEV,
+        hdrSpec.sdrRollOff,
+      );
+      if (!presentTexId) {
+        const msg = this.mod.UTF8ToString(this.mod._vogel_last_error());
+        throw new Error(`Vogel WebGPU HDR composite failed: ${msg || "unknown"}`);
+      }
+    }
+
+    const texRec = this.mod._vogelGpu.textures.get(presentTexId);
+    if (!texRec?.tex) {
+      throw new Error(`Vogel WebGPU: missing texture record ${presentTexId} for presentation.`);
+    }
+
+    const frameId = this.presenter.captureTexture({
+      layer: presentLayer,
+      tex: texRec.tex,
+      width,
+      height,
+      format: "rgba16float",
+      isLinear: !isCineonLog,
+      wantsExtended,
+      colorSpace: "display-p3",
+      bypassEncode: isCineonLog,
+    });
+
+    let originalId = 0;
+    if (originalRgba8 && originalWidth > 0 && originalHeight > 0) {
+      originalId = this.presenter.uploadRgba8Frame({
+        layer: `${presentLayer}.original`,
+        rgba8: originalRgba8,
+        width: originalWidth,
+        height: originalHeight,
+        colorSpace: "display-p3",
+        isLinear: false,
+      });
+    }
+
+    return {
+      frameId,
+      originalId,
+      width,
+      height,
+      elapsed: cacheHit ? performance.now() - t0 : devElapsed,
+      hdrActive,
+      targetHeadroomStops: hdrSpec.headroom,
+      isExtended: wantsExtended,
+      cacheHit,
+    };
+  }
+
+  /// Presents an already-rendered RGBA8 frame (e.g. framed print or selective composite) on the
+  /// WebGPU presenter so PresentedLayer never tears down or flashes.
+  presentRgba8({
+    layer = "preview",
+    rgba8,
+    width,
+    height,
+    colorSpace = "display-p3",
+    originalRgba8 = null,
+    originalWidth = 0,
+    originalHeight = 0,
+    hdrActive = false,
+    targetHeadroomStops = 3.0,
+    displayHeadroomStops = 0.0,
+  }) {
+    const frameId = this.presenter.uploadRgba8Frame({
+      layer,
+      rgba8,
+      width,
+      height,
+      colorSpace,
+      isLinear: false,
+    });
+    let originalId = 0;
+    if (originalRgba8 && originalWidth > 0 && originalHeight > 0) {
+      originalId = this.presenter.uploadRgba8Frame({
+        layer: `${layer}.original`,
+        rgba8: originalRgba8,
+        width: originalWidth,
+        height: originalHeight,
+        colorSpace,
+        isLinear: false,
+      });
+    }
+    if (layer === "preview") {
+      this._hdrMasterState[0] = null;
+      this._lastCpuRgbaPreview = {
+        rgba8: new Uint8Array(rgba8.buffer, rgba8.byteOffset, rgba8.byteLength).slice(),
+        width,
+        height,
+        hdrActive,
+        targetHeadroomStops,
+        displayHeadroomStops,
+      };
+    }
+    return { frameId, originalId, width, height };
+  }
+
+  /// Computes the 384-bin Lightroom SDR+HDR histogram + clipping counters directly on GPU from
+  /// hdr_master_surface[0] (or CPU parity fallback when a framed/selective RGBA8 is shown).
+  computeHdrHistogram({ slot = 0, displayHeadroomStops = null } = {}) {
+    const next = this._renderQueue.then(() =>
+      this._computeHdrHistogramSerialized({ slot, displayHeadroomStops }),
+    );
+    this._renderQueue = next.catch(() => {});
+    return next;
+  }
+
+  async _computeHdrHistogramSerialized({ slot = 0, displayHeadroomStops = null }) {
+    this._checkDeviceHealth();
+    const state = this._hdrMasterState[slot];
+    if (!state || !this._hasGpuHdrExports) {
+      if (slot === 0 && this._lastCpuRgbaPreview) {
+        const p = this._lastCpuRgbaPreview;
+        return computeHdrHistogramFromRgba8(p.rgba8, p.width, p.height, {
+          targetHeadroomStops: p.targetHeadroomStops,
+          displayHeadroomStops:
+            displayHeadroomStops != null ? displayHeadroomStops : p.displayHeadroomStops,
+          hdrActive: p.hdrActive,
+        });
+      }
+      return null;
+    }
+    const targetStops = state.targetHeadroomStops ?? 3.0;
+    const dispStops = Math.max(
+      0,
+      displayHeadroomStops != null ? displayHeadroomStops : (state.displayHeadroomStops ?? 0.0),
+    );
+    const isHdr = state.hdrActive ? 1 : 0;
+    const gamut = state.isCineonLog ? 2 : 1; // Display P3 (or Rec2020 for Cineon)
+    const ok = await this.mod.ccall(
+      "vogel_hdr_compute_histogram",
+      "number",
+      ["number", "number", "number", "number", "number", "number", "number", "number"],
+      [
+        this.handle,
+        slot,
+        gamut,
+        targetStops,
+        dispStops,
+        isHdr,
+        this._histBinsPtr,
+        this._histMetaPtr,
+      ],
+      { async: true },
+    );
+    if (!ok) {
+      const msg = this.mod.UTF8ToString(this.mod._vogel_last_error());
+      throw new Error(`Vogel WebGPU HDR histogram failed: ${msg || "unknown"}`);
+    }
+    const bins = this.mod.HEAPU8.slice(this._histBinsPtr, this._histBinsPtr + 2816 * 4);
+    const m = this.mod.HEAPF64.subarray(this._histMetaPtr >> 3, (this._histMetaPtr >> 3) + 16);
+    const peakLinear = Number.isFinite(m[14]) ? m[14] : 0;
+    return {
+      json: {
+        count: Math.round(m[0]),
+        sdrBins: 256,
+        hdrBins: 128,
+        hdrMaxStops: 4.0,
+        hdrActive: !!state.hdrActive,
+        peakLinear,
+        peakStops: Math.max(0, Math.log2(Math.max(peakLinear, 1))),
+        targetHeadroomStops: targetStops,
+        displayHeadroomStops: dispStops,
+        hdrPixelCount: Math.round(m[13]),
+        shadowClip: [Math.round(m[1]), Math.round(m[2]), Math.round(m[3])],
+        sdrClip: [Math.round(m[4]), Math.round(m[5]), Math.round(m[6])],
+        hdrTargetClip: [Math.round(m[7]), Math.round(m[8]), Math.round(m[9])],
+        displayClip: [Math.round(m[10]), Math.round(m[11]), Math.round(m[12])],
+      },
+      bins,
+    };
+  }
+
+  clearPresentedLayer(layer) {
+    this.presenter.clear(layer);
+    if (layer === "detail") {
+      this._hdrMasterState[1] = null;
+      this.mod._vogel_release_hdr_slot?.(this.handle, 1);
+    } else if (layer === "preview") {
+      this._hdrMasterState[0] = null;
+      this._lastCpuRgbaPreview = null;
+      this.mod._vogel_release_hdr_slot?.(this.handle, 0);
+    }
+  }
+
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
     this.device.removeEventListener("uncapturederror", this._onUncapturedError);
+    this.presenter?.dispose();
     if (this._slotPtr) this.mod._free(this._slotPtr);
     if (this._respPtr) this.mod._free(this._respPtr);
     if (this._unmixPtr) this.mod._free(this._unmixPtr);
     if (this._balPtr) this.mod._free(this._balPtr);
     if (this._strPtr) this.mod._free(this._strPtr);
+    if (this._histBinsPtr) this.mod._free(this._histBinsPtr);
+    if (this._histMetaPtr) this.mod._free(this._histMetaPtr);
     if (this._outPtr) this.mod._free(this._outPtr);
-    this._slotPtr = this._respPtr = this._unmixPtr = this._balPtr = this._strPtr = this._outPtr = 0;
+    this._slotPtr =
+      this._respPtr =
+      this._unmixPtr =
+      this._balPtr =
+      this._strPtr =
+      this._histBinsPtr =
+      this._histMetaPtr =
+      this._outPtr =
+        0;
     this._outCap = 0;
     if (this.handle) {
       this.mod._vogel_destroy(this.handle);

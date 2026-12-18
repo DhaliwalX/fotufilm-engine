@@ -29,12 +29,117 @@ let stocks = null;
 const shown = new Map();
 // Each photograph's last whole-frame (un-zoomed) develop, for print-stage sampling and metering.
 const shownFull = new Map();
+// Last original geometry key uploaded to each presented WebGPU layer ('preview' | 'detail').
+const presentedOriginalKeys = new Map();
+let nextCanvasToken = 1;
+const headroomListeners = new Set();
+let headroomMediaQuery = null;
 // The movie export running, stopped by cancel.
 let videoExport = null;
 // A cancel makes every develop asked for before it stale; the renderer then answers null.
 let generation = 0;
 
 class Cancelled extends Error {}
+
+function currentDisplayHeadroom() {
+  const supportsExtended = !!session.vogelDeveloper?.presenterCapabilities?.supportsExtendedToneMapping;
+  let dynamicRangeHigh = false;
+  try {
+    if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+      dynamicRangeHigh = window.matchMedia("(dynamic-range: high)").matches;
+    }
+  } catch (_) {}
+
+  let exactRatio = null;
+  try {
+    const raw =
+      typeof window !== "undefined" ? window.screen?.highDynamicRangeHeadroom : undefined;
+    if (typeof raw === "number" && Number.isFinite(raw) && raw > 1.01) {
+      exactRatio = Math.min(Math.max(raw, 1.0), 64.0);
+    }
+  } catch (_) {}
+
+  if (!supportsExtended) {
+    return { headroom: 1.0, stops: 0.0, exact: true, hasEdr: false };
+  }
+  if (exactRatio != null) {
+    return {
+      headroom: exactRatio,
+      stops: Math.log2(exactRatio),
+      exact: true,
+      hasEdr: true,
+    };
+  }
+  if (dynamicRangeHigh) {
+    // Display supports HDR and WebGPU swapchain supports toneMapping: { mode: 'extended' }.
+    // Standard browser APIs do not expose exact live EDR nits yet, so deliver full target HDR
+    // headroom (w = 1.0 up to +4 EV) directly to the OS/browser EDR compositor and flag exact=false.
+    return { headroom: 16.0, stops: 4.0, exact: false, hasEdr: true };
+  }
+  return { headroom: 1.0, stops: 0.0, exact: true, hasEdr: false };
+}
+
+function ensureHeadroomListener() {
+  if (headroomMediaQuery || typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return;
+  }
+  try {
+    headroomMediaQuery = window.matchMedia("(dynamic-range: high)");
+    const notify = () => {
+      const info = currentDisplayHeadroom();
+      for (const cb of headroomListeners) {
+        try {
+          cb(info);
+        } catch (_) {}
+      }
+    };
+    if (typeof headroomMediaQuery.addEventListener === "function") {
+      headroomMediaQuery.addEventListener("change", notify);
+    } else if (typeof headroomMediaQuery.addListener === "function") {
+      headroomMediaQuery.addListener(notify);
+    }
+  } catch (_) {}
+}
+
+function measureImageHeadroom(image) {
+  if (!image) return 1.0;
+  if (image.linear?.data instanceof Float32Array) {
+    const data = image.linear.data;
+    const stride = image.linear.colors || 4;
+    const totalPixels = Math.floor(data.length / stride);
+    const step = Math.max(1, Math.floor(totalPixels / 16384));
+    let peak = 1.0;
+    for (let i = 0; i < totalPixels; i += step) {
+      const p = i * stride;
+      const r = data[p];
+      const g = data[p + 1];
+      const b = data[p + 2];
+      if (Number.isFinite(r) && r > peak) peak = r;
+      if (Number.isFinite(g) && g > peak) peak = g;
+      if (Number.isFinite(b) && b > peak) peak = b;
+    }
+    return Math.min(Math.max(peak, 1.0), 64.0);
+  }
+  if (image.raw?.data instanceof Uint16Array) {
+    const data = image.raw.data;
+    const colors = image.raw.colors || 3;
+    const scale = Number.isFinite(image.raw.sceneScale) && image.raw.sceneScale > 0
+      ? image.raw.sceneScale
+      : 1.0;
+    const totalPixels = Math.floor(data.length / colors);
+    const step = Math.max(1, Math.floor(totalPixels / 16384));
+    let maxU16 = 0;
+    for (let i = 0; i < totalPixels; i += step) {
+      const p = i * colors;
+      for (let c = 0; c < colors; c++) {
+        if (data[p + c] > maxU16) maxU16 = data[p + c];
+      }
+    }
+    const peak = (maxU16 / 65535) * scale;
+    return Math.min(Math.max(peak, 1.0), 64.0);
+  }
+  return 1.0;
+}
 
 async function prepare() {
   // Fetch the stock catalogue in parallel with Vogel WebGPU initialization for instant startup.
@@ -88,6 +193,8 @@ function capabilities() {
 async function importFile({ name, type, path, negative = false }, bytes) {
   const file = bytes ? new File([bytes], name, { type: type || "" }) : await folderFile(path);
   const { image } = await backend.importMedia(file, { negative });
+  const headroom = measureImageHeadroom(image);
+  image.contentHeadroom = headroom;
   const video = image.video ? await movieDescriptor(image.video) : null;
   const handle = nextHandle++;
   images.set(handle, { image, file });
@@ -107,6 +214,7 @@ async function importFile({ name, type, path, negative = false }, bytes) {
       naturalWidth: image.naturalWidth ?? image.width,
       naturalHeight: image.naturalHeight ?? image.height,
       identity: null,
+      ...(headroom > 1.01 ? { hdr: { headroom } } : {}),
       ...(image.raw ? { original: { name } } : {}),
       ...(video ? { video } : {}),
       ...(image.negative ? { negative: image.negative } : {}),
@@ -155,6 +263,7 @@ async function develop(params, extra = {}) {
   const entry = imageFor(params.handle);
   const mine = generation;
   const stale = () => mine !== generation;
+  const stockMeta = params.edit?.stock ? stocks?.find((s) => s.id === params.edit.stock) : null;
   const result = await session.render({
     image: entry.image,
     edit: editOf(params),
@@ -171,7 +280,9 @@ async function develop(params, extra = {}) {
     // The film rows and format tiles are background work: a preview goes ahead of them.
     background: params.original === false,
     renderEngine: params.renderEngine ?? null,
-    colorSpace: "srgb",
+    colorSpace: extra.colorSpace ?? "srgb",
+    sceneHeadroom: entry.image.contentHeadroom ?? 1.0,
+    isReflectionPrint: stockMeta?.reflectionPrint === true,
     stale,
     ...extra,
   }).catch((error) => {
@@ -209,7 +320,50 @@ function originalGeometryKey(params, framePlan = null) {
 }
 
 async function render(params) {
+  const disp = currentDisplayHeadroom();
   const hasPrintFrame = !!(params.edit?.printFrame && params.edit.printFrame !== "none");
+  const presentSlot = params.present?.slot || null;
+  if (presentSlot) {
+    const origKey =
+      originalGeometryKey(params, hasPrintFrame ? { configuration: params.edit.printFrame } : null) +
+      (params.viewport ? `|vp:${JSON.stringify(params.viewport)}` : "");
+    const needPresentedOriginal =
+      params.original !== false && presentedOriginalKeys.get(presentSlot) !== origKey;
+    const result = await develop(params, {
+      present: params.present,
+      hdrInspect: params.hdrInspect ?? null,
+      displayHeadroomStops: disp.stops,
+      comparison: params.original !== false,
+      needPresentedOriginal,
+      colorSpace: "display-p3",
+    });
+    if (params.original !== false) {
+      shown.set(params.handle, result);
+      if (!result.viewport) shownFull.set(params.handle, result);
+    }
+    if (result.presented) {
+      if (needPresentedOriginal && result.presented.original) {
+        presentedOriginalKeys.set(presentSlot, origKey);
+      }
+      return {
+        json: {
+          width: result.width,
+          height: result.height,
+          backend: result.backend ?? session.backendName,
+          renderMilliseconds: result.elapsed ?? 0,
+          framePlan: result.framePlan ?? null,
+          negativeMeasure: result.negativeMeasure ?? null,
+          presented: result.presented,
+          ...(result.detailBounds ? { detailBounds: result.detailBounds } : {}),
+          hdrActive: !!result.hdrActive,
+          targetHeadroomStops: result.targetHeadroomStops ?? 3.0,
+          displayHeadroom: disp.headroom,
+          displayHeadroomStops: disp.stops,
+          displayHeadroomExact: disp.exact,
+        },
+      };
+    }
+  }
   const preKey = !hasPrintFrame ? originalGeometryKey(params, null) : null;
   const needOriginal =
     params.original === true && (hasPrintFrame || params.haveOriginal !== preKey);
@@ -230,6 +384,10 @@ async function render(params) {
       renderMilliseconds: result.elapsed ?? 0,
       framePlan: result.framePlan ?? null,
       negativeMeasure: result.negativeMeasure ?? null,
+      ...(result.detailBounds ? { detailBounds: result.detailBounds } : {}),
+      displayHeadroom: disp.headroom,
+      displayHeadroomStops: disp.stops,
+      displayHeadroomExact: disp.exact,
       ...(isRawPreview ? { previewFormat: "rgba8" } : {}),
       ...(isRawOriginal
         ? {
@@ -249,6 +407,20 @@ async function render(params) {
         : null,
     },
   );
+}
+
+async function hdrHistogram() {
+  const vogel = await session.ensureVogel();
+  if (!vogel || typeof vogel.computeHdrHistogram !== "function") {
+    return { json: {} };
+  }
+  const disp = currentDisplayHeadroom();
+  const hist = await vogel.computeHdrHistogram({
+    slot: 0,
+    displayHeadroomStops: disp.stops,
+  });
+  if (!hist || !hist.bins) return { json: {} };
+  return answer(hist.json, { bins: hist.bins });
 }
 
 async function autoCrop({ handle }) {
@@ -298,7 +470,7 @@ async function autoAdjust({ handle, edit }) {
 }
 
 function matchesPrintMedium(cached, targetEdit) {
-  if (!cached || cached.viewport) return false;
+  if (!cached || cached.viewport || !cached.printPixels) return false;
   const prev = cached.edit;
   if (!prev) return false;
   return prev.stock === targetEdit.stock && (prev.medium ?? null) === (targetEdit.medium ?? null);
@@ -560,6 +732,7 @@ const methods = {
   ...libraryFolders,
   thumbnail,
   render,
+  hdrHistogram,
   autoCrop,
   autoAdjust,
   autoPrintExposure,
@@ -597,5 +770,74 @@ globalThis.fotufilmEngine = Object.freeze({
   cancel() {
     generation++;
     videoExport?.abort();
+  },
+  // WebGPU HDR/EDR presenter bridge for Flutter Web (`presenter_web.dart` / `picture_web.dart`).
+  async presenterAttach() {
+    const vogel = await session.ensureVogel();
+    if (!vogel || typeof vogel.attachLayerCanvas !== "function") return null;
+    ensureHeadroomListener();
+    return {
+      layers: ["preview", "preview.original", "detail", "detail.original"],
+      display: currentDisplayHeadroom(),
+      capabilities: vogel.presenterCapabilities || null,
+    };
+  },
+  async attachLayer(layer, canvasElement) {
+    const vogel = await session.ensureVogel();
+    if (!vogel || typeof vogel.attachLayerCanvas !== "function") return 0;
+    const token = nextCanvasToken++;
+    const ok = await vogel.attachLayerCanvas(layer, canvasElement, token);
+    return ok ? token : 0;
+  },
+  async detachLayer(layer, token = 0) {
+    const vogel = session.vogelDeveloper;
+    if (!vogel || typeof vogel.detachLayerCanvas !== "function") return;
+    await vogel.detachLayerCanvas(layer, token);
+  },
+  async presenterShow(frame, original = 0) {
+    const vogel = session.vogelDeveloper;
+    if (!vogel || typeof vogel.presenterShow !== "function") return null;
+    return vogel.presenterShow(frame, original);
+  },
+  async presenterStage(frame, original = 0) {
+    const vogel = session.vogelDeveloper;
+    if (!vogel || typeof vogel.presenterStage !== "function") return null;
+    return vogel.presenterStage(frame, original);
+  },
+  async presenterCommitStaged(layer, frame = 0) {
+    const vogel = session.vogelDeveloper;
+    if (!vogel || typeof vogel.presenterCommitStaged !== "function") return false;
+    return vogel.presenterCommitStaged(layer, frame);
+  },
+  async presenterSetComparing(comparing, durationMs = 0) {
+    const vogel = session.vogelDeveloper;
+    if (!vogel || typeof vogel.presenterSetComparing !== "function") return;
+    await vogel.presenterSetComparing(!!comparing, durationMs);
+  },
+  async presenterClear(layer) {
+    presentedOriginalKeys.delete(layer);
+    const vogel = session.vogelDeveloper;
+    if (!vogel || typeof vogel.presenterClear !== "function") return;
+    await vogel.presenterClear(layer);
+  },
+  displayHeadroom() {
+    return currentDisplayHeadroom();
+  },
+  onHeadroomChange(cb) {
+    if (typeof cb !== "function") return () => {};
+    ensureHeadroomListener();
+    headroomListeners.add(cb);
+    return () => headroomListeners.delete(cb);
+  },
+  async presenterDescribe() {
+    const vogel = session.vogelDeveloper;
+    const presenter =
+      vogel && typeof vogel.presenterDescribe === "function"
+        ? await vogel.presenterDescribe()
+        : null;
+    return {
+      display: currentDisplayHeadroom(),
+      presenter,
+    };
   },
 });

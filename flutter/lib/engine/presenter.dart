@@ -1,72 +1,86 @@
 // The native image layer: the platform's presenter, lent to the engine so a develop is written
-// straight into memory the compositor draws (fotufilm_engine_set_presenter). Nothing is encoded
-// and only frame ids cross to Dart. The platform answers this channel:
-//
-//   attach {engine: address} → {layers: [name]}
-//   show {frame, original?} → {width, height}   places a presented frame (and its original)
-//   compare {comparing, durationMs}             smoothly blends each layer with its original
-//   clear {layer}
-//   headroomChanged (from the platform)   the screen can show more or less light above white
-//
-// and draws each layer in a platform view, "fotufilm/photo-layer" {layer}, in the engine's
-// Display P3 and with EDR where the screen has it. macOS lends IOSurface-backed pixel buffers
-// (macos/Runner/EnginePresenter.swift, PhotoLayer.swift).
+// straight into memory the compositor draws (fotufilm_engine_set_presenter on macOS, or WebGPU
+// OffscreenCanvas / canvas swapchains on Web). Nothing is encoded and only frame ids cross to
+// Dart. Each layer is drawn in Display P3 and with EDR/extended tone mapping where the display
+// supports it.
 import 'package:flutter/services.dart';
 
-class NativePresenter {
-  NativePresenter._(this.layers);
+import 'presenter_web.dart' if (dart.library.io) 'presenter_io.dart' as platform;
 
-  static const _channel = MethodChannel('fotufilm/presenter');
+/// Platform implementation backing [NativePresenter] on macOS (`MethodChannel`) or Web
+/// (`globalThis.fotufilmEngine` WebGPU presenter).
+abstract interface class PresenterBackend {
+  Set<String> get layers;
+  double get displayHeadroom;
+  double get displayHeadroomStops;
+  bool get displayHeadroomExact;
+  void Function()? get onHeadroomChange;
+  set onHeadroomChange(void Function()? cb);
+
+  Future<bool> show(int frame, {int original = 0});
+  Future<bool> stage(int frame, {int original = 0});
+  Future<void> commitStaged({
+    required String layer,
+    required int frame,
+    required double width,
+    required double height,
+    required double m11,
+    required double m12,
+    required double m21,
+    required double m22,
+  });
+  Future<void> setComparing(bool comparing, {Duration duration = Duration.zero});
+  Future<void> clear(String layer);
+}
+
+class NativePresenter {
+  NativePresenter._(this._backend);
+
+  final PresenterBackend _backend;
 
   /// The platform view that draws a layer.
   static const viewType = 'fotufilm/photo-layer';
 
   /// `preview`, `preview.original`, `detail` and `detail.original`.
-  final Set<String> layers;
+  Set<String> get layers => _backend.layers;
+
+  /// Live display headroom ratio reported by the presenter (1.0 on SDR displays).
+  double get displayHeadroom => _backend.displayHeadroom;
+
+  /// Live display headroom in stops above SDR white (`log2(displayHeadroom)`).
+  double get displayHeadroomStops => _backend.displayHeadroomStops;
+
+  /// Whether [displayHeadroom] is an exact numeric display ratio (macOS/Android) rather than
+  /// a browser capability flag (`dynamic-range: high` + WebGPU extended tone mapping).
+  bool get displayHeadroomExact => _backend.displayHeadroomExact;
 
   /// Hears the screen's headroom change, so the shown photograph develops for it again.
-  void Function()? onHeadroomChange;
+  void Function()? get onHeadroomChange => _backend.onHeadroomChange;
+  set onHeadroomChange(void Function()? cb) => _backend.onHeadroomChange = cb;
 
-  /// Lends the platform's presenter to the engine; null where the host has none.
+  /// Lends the native platform's presenter to the engine; null where the host has none.
   static Future<NativePresenter?> attach(int engineAddress) async {
-    try {
-      final answer = await _channel.invokeMapMethod<String, Object?>(
-          'attach', {'engine': engineAddress});
-      if (answer == null) return null;
-      final presenter = NativePresenter._({...(answer['layers'] as List).cast<String>()});
-      _channel.setMethodCallHandler((call) async {
-        if (call.method == 'headroomChanged') presenter.onHeadroomChange?.call();
-      });
-      return presenter;
-    } on MissingPluginException {
-      return null;
-    }
+    final backend = await platform.attachPlatform(engineAddress);
+    return backend != null ? NativePresenter._(backend) : null;
+  }
+
+  /// Attaches the browser's WebGPU HDR/EDR presenter when running on Web; null on native hosts.
+  static Future<NativePresenter?> attachWeb() async {
+    final backend = await platform.attachWebPlatform();
+    return backend != null ? NativePresenter._(backend) : null;
   }
 
   /// Puts a presented frame (and optionally its matching original) on its layer once its geometry
   /// is known; false if it is gone. Passing [original] updates both atomically before redrawing so
   /// comparing never flashes a stale frame.
-  Future<bool> show(int frame, {int original = 0}) async =>
-      await _channel.invokeMethod<Object?>('show', {
-        'frame': frame,
-        if (original != 0) 'original': original,
-      }) !=
-      null;
+  Future<bool> show(int frame, {int original = 0}) =>
+      _backend.show(frame, original: original);
 
-  /// Stages a presented frame without drawing into its `CAMetalLayer` yet so [commitStaged] can
-  /// swap the drawable inside Flutter's exact `CATransaction` (zero rotation/flip settle flash).
+  /// Stages a presented frame without drawing into its swapchain yet so [commitStaged] can
+  /// swap the drawable in lockstep with Flutter's layout (zero rotation/flip settle flash).
   /// Falls back to [show] on presenters that do not support staged commits.
-  Future<bool> stage(int frame, {int original = 0}) async {
-    try {
-      return await _channel.invokeMethod<Object?>('stage', {
-            'frame': frame,
-            if (original != 0) 'original': original,
-          }) !=
-          null;
-    } on MissingPluginException {
-      return show(frame, original: original);
-    }
-  }
+  Future<bool> stage(int frame, {int original = 0}) =>
+      _backend.stage(frame, original: original);
 
   /// Arms a staged frame with the exact Flutter `(width, height, m11..m22)` being committed for
   /// this frame so the platform compositor swaps pixels and transform on the same vsync.
@@ -79,37 +93,24 @@ class NativePresenter {
     required double m12,
     required double m21,
     required double m22,
-  }) async {
-    try {
-      await _channel.invokeMethod<void>('commitStaged', {
-        'layer': layer,
-        'frame': frame,
-        'width': width,
-        'height': height,
-        'm11': m11,
-        'm12': m12,
-        'm21': m21,
-        'm22': m22,
-      });
-    } on MissingPluginException {
-      // Non-staging presenter already showed the frame.
-    }
-  }
+  }) =>
+      _backend.commitStaged(
+        layer: layer,
+        frame: frame,
+        width: width,
+        height: height,
+        m11: m11,
+        m12: m12,
+        m21: m21,
+        m22: m22,
+      );
 
   /// Smoothly transitions presented layers between developed (`comparing == false`) and original
   /// (`comparing == true`) over [duration] on the platform compositor without recreating views.
-  Future<void> setComparing(bool comparing, {Duration duration = Duration.zero}) async {
-    try {
-      await _channel.invokeMethod<void>('compare', {
-        'comparing': comparing,
-        'durationMs': duration.inMilliseconds,
-      });
-    } on MissingPluginException {
-      // Hosts without a presenter transition in Dart instead.
-    }
-  }
+  Future<void> setComparing(bool comparing, {Duration duration = Duration.zero}) =>
+      _backend.setComparing(comparing, duration: duration);
 
-  Future<void> clear(String layer) => _channel.invokeMethod('clear', {'layer': layer});
+  Future<void> clear(String layer) => _backend.clear(layer);
 }
 
 /// Live platform HDR display headroom bridge (`fotufilm/display`) for hosts without a macOS

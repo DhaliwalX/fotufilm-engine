@@ -1,10 +1,15 @@
 // Client facade for the dedicated Vogel WebGPU worker (`vogel-worker.js`), with automatic
-// main-thread VogelWebGpuDeveloper fallback when a browser lacks Worker WebGPU support.
-// Strictly Slang/Vogel WebGPU only — zero Halide fallback.
+// main-thread VogelWebGpuDeveloper fallback when a browser lacks Worker WebGPU or OffscreenCanvas
+// presentation support. Strictly Slang/Vogel WebGPU only — zero Halide fallback.
 
 import { assetUrl, decodeRGBA } from "./engine.js";
 import { whiteBalanceGains } from "./color-controls.js";
-import { VogelWebGpuDeveloper, hashSampledBuffer } from "./vogel-webgpu-developer.js";
+import {
+  VogelWebGpuDeveloper,
+  applyPrintHdrLinearP3,
+  hashSampledBuffer,
+  resolvePrintHdrSpec,
+} from "./vogel-webgpu-developer.js";
 
 const SRGB_LUT_SIZE = 4096;
 const SRGB_LUT_8 = new Uint8Array(SRGB_LUT_SIZE + 1);
@@ -84,16 +89,50 @@ export async function developNoFilmFast(source, controls = {}, output = {}, regi
   return { pixels, width, height, elapsed: performance.now() - t0 };
 }
 
+async function computeNoFilmLinearP3(source, controls, region, hdrSpec) {
+  const { x, y, width, height } = region;
+  const raw = await source.read(x, y, width, height);
+  const lin = raw instanceof Float32Array ? raw : decodeRGBA(raw);
+  const evGain = Math.pow(2, controls.ev ?? controls.exposure ?? 0);
+  const wb = whiteBalanceGains(controls.temperature, controls.tint);
+  const gR = evGain * wb[0];
+  const gG = evGain * wb[1];
+  const gB = evGain * wb[2];
+  const nPix = width * height;
+  const linP3 = new Float32Array(nPix * 4);
+  for (let i = 0, p = 0; i < nPix; i++, p += 4) {
+    const r = lin[p] * gR;
+    const g = lin[p + 1] * gG;
+    const b = lin[p + 2] * gB;
+    linP3[p] = 1.34357825 * r - 0.28217967 * g - 0.06139858 * b;
+    linP3[p + 1] = -0.06529745 * r + 1.07578792 * g - 0.01049046 * b;
+    linP3[p + 2] = 0.00282179 * r - 0.01959850 * g + 1.01677671 * b;
+    linP3[p + 3] = 1.0;
+  }
+  if (hdrSpec.enabled) {
+    applyPrintHdrLinearP3(linP3, width, height, hdrSpec);
+  }
+  return linP3;
+}
+
 class WorkerVogelDeveloper {
-  constructor(worker, backend, backendName) {
+  constructor(worker, backend, backendName, presenterCapabilities) {
     this.worker = worker;
     this.backend = backend;
     this.backendName = backendName;
+    this.presenterCapabilities = presenterCapabilities || {
+      canPresentOffscreen: false,
+      supportsExtendedToneMapping: false,
+      extendedColorSpace: null,
+      supportsDisplayP3: false,
+      preferredFormat: "bgra8unorm",
+    };
     this.disposed = false;
     this._serial = 0;
     this._pending = new Map();
     this._sourceHashes = new WeakMap();
     this._uploadedKeys = new Set();
+    this._lastLinearKey = [null, null];
 
     worker.onmessage = ({ data }) => {
       const req = this._pending.get(data.id);
@@ -126,6 +165,285 @@ class WorkerVogelDeveloper {
       rawNeutral3,
     });
     return reply.result ?? null;
+  }
+
+  async attachLayerCanvas(layer, htmlCanvas, token = 0) {
+    if (!htmlCanvas || typeof htmlCanvas.transferControlToOffscreen !== "function") {
+      return false;
+    }
+    if (htmlCanvas.__fotuTransferred) return true;
+    htmlCanvas.__fotuTransferred = true;
+    const offscreen = htmlCanvas.transferControlToOffscreen();
+    const reply = await this._call(
+      { kind: "attachCanvas", layer, canvas: offscreen, token },
+      [offscreen],
+    );
+    return !!reply.ok;
+  }
+
+  async detachLayerCanvas(layer, token = 0) {
+    await this._call({ kind: "detachCanvas", layer, token });
+  }
+
+  async presenterShow(frameId, originalId = 0) {
+    const reply = await this._call({ kind: "presenterShow", frameId, originalId });
+    return reply.result ?? null;
+  }
+
+  async presenterStage(frameId, originalId = 0) {
+    const reply = await this._call({ kind: "presenterStage", frameId, originalId });
+    return reply.result ?? null;
+  }
+
+  async presenterCommitStaged(layer, frameId = 0) {
+    const reply = await this._call({ kind: "presenterCommitStaged", layer, frameId });
+    return !!reply.ok;
+  }
+
+  async presenterSetComparing(comparing, durationMs = 0) {
+    await this._call({ kind: "presenterSetComparing", comparing: !!comparing, durationMs });
+  }
+
+  async presenterClear(layer) {
+    if (layer === "preview") this._lastLinearKey[0] = null;
+    else if (layer === "detail") this._lastLinearKey[1] = null;
+    await this._call({ kind: "presenterClear", layer });
+  }
+
+  async presenterDescribe() {
+    const reply = await this._call({ kind: "presenterDescribe" });
+    return reply.result ?? null;
+  }
+
+  async presentRgba8({
+    layer = "preview",
+    rgba8,
+    width,
+    height,
+    colorSpace = "display-p3",
+    originalRgba8 = null,
+    originalWidth = 0,
+    originalHeight = 0,
+    hdrActive = false,
+    targetHeadroomStops = 3.0,
+    displayHeadroomStops = 0.0,
+  }) {
+    if (layer === "preview") this._lastLinearKey[0] = null;
+    const copy = new Uint8Array(rgba8.buffer, rgba8.byteOffset, rgba8.byteLength).slice();
+    const transfer = [copy.buffer];
+    let origCopy = null;
+    if (originalRgba8 && originalWidth > 0 && originalHeight > 0) {
+      origCopy = new Uint8Array(
+        originalRgba8.buffer,
+        originalRgba8.byteOffset,
+        originalRgba8.byteLength,
+      ).slice();
+      transfer.push(origCopy.buffer);
+    }
+    const reply = await this._call(
+      {
+        kind: "presentRgba8",
+        layer,
+        rgba8: copy,
+        width,
+        height,
+        colorSpace,
+        originalRgba8: origCopy,
+        originalWidth,
+        originalHeight,
+        hdrActive,
+        targetHeadroomStops,
+        displayHeadroomStops,
+      },
+      transfer,
+    );
+    return reply.result;
+  }
+
+  async computeHdrHistogram({ slot = 0, displayHeadroomStops = null } = {}) {
+    const reply = await this._call({
+      kind: "hdrHistogram",
+      slot,
+      displayHeadroomStops,
+    });
+    return reply.result ?? null;
+  }
+
+  async presentDevelop({
+    source,
+    stockId,
+    mediumId,
+    digitalReference = "auto-levels",
+    formatId,
+    controls = {},
+    output = {},
+    presentLayer = "preview",
+    linearKey = null,
+    hdrInspect = null,
+    displayHeadroomStops = 0.0,
+    clampOuterQuad = null,
+    originalRgba8 = null,
+    originalWidth = 0,
+    originalHeight = 0,
+    report = () => {},
+    stale = () => false,
+  }) {
+    const slot = presentLayer === "detail" ? 1 : 0;
+    const fullW = source.width;
+    const fullH = source.height;
+    const region = output.region || { x: 0, y: 0, width: fullW, height: fullH };
+    const cleanOutput = {
+      bitDepth: 8,
+      colorSpace: "display-p3",
+      region: output.region || null,
+    };
+
+    const prepareOriginal = () => {
+      if (!originalRgba8 || originalWidth <= 0 || originalHeight <= 0) return { buf: null, tr: [] };
+      const c = new Uint8Array(
+        originalRgba8.buffer,
+        originalRgba8.byteOffset,
+        originalRgba8.byteLength,
+      ).slice();
+      return { buf: c, tr: [c.buffer] };
+    };
+
+    const expectCacheHit = !!linearKey && this._lastLinearKey[slot] === linearKey;
+
+    if (!stockId) {
+      const hdrSpec = resolvePrintHdrSpec({
+        controls,
+        stockId: null,
+        stockInfo: null,
+        mediumId,
+        digitalReference,
+      });
+      const sendNoFilm = async (linP3) => {
+        const orig = prepareOriginal();
+        const transfer = [...orig.tr];
+        if (linP3) transfer.push(linP3.buffer);
+        return this._call(
+          {
+            kind: "presentDevelop",
+            width: fullW,
+            height: fullH,
+            hashLo: 0,
+            hashHi: 0,
+            pixels: null,
+            noFilmLinearP3: linP3,
+            stockId: null,
+            mediumId,
+            digitalReference,
+            formatId,
+            controls,
+            output: cleanOutput,
+            presentLayer,
+            linearKey,
+            hdrInspect,
+            displayHeadroomStops,
+            clampOuterQuad,
+            originalRgba8: orig.buf,
+            originalWidth,
+            originalHeight,
+          },
+          transfer,
+        );
+      };
+      let reply = await sendNoFilm(
+        expectCacheHit ? null : await computeNoFilmLinearP3(source, controls, region, hdrSpec),
+      );
+      if (stale()) return null;
+      if (reply.needUpload) {
+        const freshLin = await computeNoFilmLinearP3(source, controls, region, hdrSpec);
+        if (stale()) return null;
+        reply = await sendNoFilm(freshLin);
+        if (stale()) return null;
+      }
+      this._lastLinearKey[slot] = linearKey;
+      return reply.result;
+    }
+
+    report(
+      controls?.negativeVogel
+        ? "Printing scanned negative on Vogel WebGPU"
+        : "Developing on Vogel WebGPU",
+    );
+
+    let meta = this._sourceHashes.get(source);
+    let rawFull = null;
+    if (!expectCacheHit && (!meta || meta.w !== fullW || meta.h !== fullH)) {
+      rawFull = await source.read(0, 0, fullW, fullH);
+      if (stale()) return null;
+      const [hashLo, hashHi] = hashSampledBuffer(rawFull, fullW, fullH);
+      meta = { w: fullW, h: fullH, hashLo, hashHi, key: `${fullW}x${fullH}:${hashLo}:${hashHi}` };
+      this._sourceHashes.set(source, meta);
+    }
+
+    const sendPresent = async (pixels) => {
+      const orig = prepareOriginal();
+      const transfer = [...orig.tr];
+      let uploadBuf = null;
+      if (pixels) {
+        uploadBuf = pixels.slice();
+        transfer.push(uploadBuf.buffer);
+      }
+      return this._call(
+        {
+          kind: "presentDevelop",
+          width: fullW,
+          height: fullH,
+          hashLo: meta?.hashLo ?? 0,
+          hashHi: meta?.hashHi ?? 0,
+          pixels: uploadBuf,
+          noFilmLinearP3: null,
+          stockId,
+          mediumId,
+          digitalReference,
+          formatId,
+          controls,
+          output: cleanOutput,
+          presentLayer,
+          linearKey,
+          hdrInspect,
+          displayHeadroomStops,
+          clampOuterQuad,
+          originalRgba8: orig.buf,
+          originalWidth,
+          originalHeight,
+        },
+        transfer,
+      );
+    };
+
+    const alreadyUploaded = expectCacheHit || (meta && this._uploadedKeys.has(meta.key));
+    let reply = await sendPresent(
+      alreadyUploaded ? null : (rawFull ?? (await source.read(0, 0, fullW, fullH))),
+    );
+    if (stale()) return null;
+
+    if (reply.needUpload) {
+      if (meta) this._uploadedKeys.delete(meta.key);
+      if (!meta || meta.w !== fullW || meta.h !== fullH) {
+        rawFull = await source.read(0, 0, fullW, fullH);
+        if (stale()) return null;
+        const [hashLo, hashHi] = hashSampledBuffer(rawFull, fullW, fullH);
+        meta = { w: fullW, h: fullH, hashLo, hashHi, key: `${fullW}x${fullH}:${hashLo}:${hashHi}` };
+        this._sourceHashes.set(source, meta);
+      }
+      const fresh = rawFull ?? (await source.read(0, 0, fullW, fullH));
+      if (stale()) return null;
+      reply = await sendPresent(fresh);
+      if (stale()) return null;
+    }
+
+    if (meta) {
+      this._uploadedKeys.add(meta.key);
+      if (this._uploadedKeys.size > 4) {
+        this._uploadedKeys.delete(this._uploadedKeys.keys().next().value);
+      }
+    }
+    this._lastLinearKey[slot] = linearKey;
+    return reply.result;
   }
 
   async develop({
@@ -219,16 +537,21 @@ class WorkerVogelDeveloper {
   }
 }
 
-/// Creates the Vogel WebGPU developer, preferring a dedicated Web Worker so Flutter's main UI
-/// thread stays 100% unblocked at 120fps, with seamless fallback to main-thread Vogel WebGPU
-/// if Worker WebGPU is unavailable. Strict no-Halide contract.
+/// Creates the Vogel WebGPU developer, preferring a dedicated Web Worker (with OffscreenCanvas
+/// HDR presentation) so Flutter's main UI thread stays 100% unblocked at 120fps, with seamless
+/// fallback to main-thread Vogel WebGPU if Worker WebGPU or OffscreenCanvas is unavailable.
+/// Strict no-Halide contract.
 export async function createVogelDeveloper(baseUrlFn = assetUrl) {
   if (typeof navigator === "undefined" || !("gpu" in navigator) || !navigator.gpu) {
     throw new Error(
       "Vogel WebGPU: navigator.gpu is unavailable in this browser (no fallback to CPU).",
     );
   }
-  if (typeof Worker !== "undefined") {
+  const canTransferCanvas =
+    typeof HTMLCanvasElement === "undefined" ||
+    typeof HTMLCanvasElement.prototype.transferControlToOffscreen === "function";
+
+  if (typeof Worker !== "undefined" && canTransferCanvas) {
     let worker = null;
     try {
       worker = new Worker(new URL("./vogel-worker.js", import.meta.url), { type: "module" });
@@ -249,7 +572,20 @@ export async function createVogelDeveloper(baseUrlFn = assetUrl) {
         worker.addEventListener("error", onError);
         worker.postMessage({ id: 0, kind: "init", vogelBase });
       });
-      return new WorkerVogelDeveloper(worker, info.backend, info.backendName);
+      if (info.presenterCapabilities?.canPresentOffscreen) {
+        return new WorkerVogelDeveloper(
+          worker,
+          info.backend,
+          info.backendName,
+          info.presenterCapabilities,
+        );
+      }
+      // Browser supports Worker WebGPU but not OffscreenCanvas WebGPU inside Worker (e.g. older
+      // Safari): run on main thread so direct HDR canvas presentation works seamlessly.
+      worker.terminate();
+      console.warn(
+        "Vogel WebGPU worker lacks OffscreenCanvas WebGPU; using main-thread Vogel WebGPU presenter.",
+      );
     } catch (workerErr) {
       worker?.terminate();
       // Fall through to main-thread Vogel WebGPU (still strictly WebGPU, zero Halide fallback).

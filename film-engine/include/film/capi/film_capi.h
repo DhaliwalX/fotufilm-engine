@@ -738,6 +738,7 @@ ff_status_t ff_surface_wrap_external(ff_context_t ctx,
                                      const ff_external_gpu_surface_t* ext_desc,
                                      ff_surface_t* out_surface);
 void        ff_surface_destroy(ff_context_t ctx, ff_surface_t surface);
+uint64_t    ff_surface_gpu_handle_id(ff_surface_t surface);
 ff_status_t ff_surface_upload_host(ff_context_t ctx,
                                    const ff_host_buffer_view_t* src,
                                    ff_surface_t* out_gpu_surface);

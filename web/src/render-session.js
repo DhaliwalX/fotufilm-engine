@@ -155,8 +155,18 @@ export class RenderSession {
     this.rawWorkingCopies = new WeakMap()
     this.negativeReadings = new WeakMap()
     this.lastNoiseByImage = new WeakMap()
+    this._imageIds = new WeakMap()
+    this._nextImageId = 1
     this.closed = false
     this.lifecycle = new AbortController()
+  }
+  _imageId(image) {
+    let id = this._imageIds.get(image)
+    if (!id) {
+      id = this._nextImageId++
+      this._imageIds.set(image, id)
+    }
+    return id
   }
   get backend() {
     return this.vogelDeveloper?.backend || 'vogel-webgpu'
@@ -530,6 +540,12 @@ export class RenderSession {
     // Develops the grey ramp of tone-curve.js as this photograph would develop, for its curve.
     toneCurve = false,
     renderEngine = null,
+    present = null,
+    hdrInspect = null,
+    displayHeadroomStops = 0.0,
+    sceneHeadroom = 1.0,
+    isReflectionPrint = false,
+    needPresentedOriginal = false,
     stale = () => false,
     onProgress = () => {},
   }) {
@@ -873,12 +889,172 @@ export class RenderSession {
         const vogelExtras = {
           profile: edit.profile || {},
           sceneKelvin: sceneKelvin ?? null,
+          sceneHeadroom: Number.isFinite(sceneHeadroom) ? Math.max(sceneHeadroom, 1.0) : 1.0,
+          isReflectionPrint: !!isReflectionPrint,
           filters: edit.filters || [],
           filterMetering: edit.filterMetering || 'throughTheLens',
           halationModel: edit.halationModel || 'legacy',
           unexposedEdge: strip || null,
           meterRegion: edit.meterRegion || null,
           negativeVogel: vogelNegativePlan,
+        }
+        const detailBounds = region
+          ? [
+              region.x / Math.max(film.width, 1),
+              region.y / Math.max(film.height, 1),
+              region.width / Math.max(film.width, 1),
+              region.height / Math.max(film.height, 1),
+            ]
+          : null
+        const hasSelective = !!(edit.selective?.sample && !cropMode && stage === null && !negative)
+        const canGpuPresent =
+          !!present?.slot &&
+          !framePlan &&
+          !hasSelective &&
+          bitDepth === 8 &&
+          !toneCurve &&
+          typeof vogel.presentDevelop === 'function'
+
+        if (canGpuPresent) {
+          // Omit view-only inspection flags, display headroom, and SDR companion sliders from
+          // linearKey so toggling Preview SDR / HDR Zone Overlay / Clipping Overlays or adjusting
+          // SDR Trim / SDR Roll-Off re-composites instantaneously from the GPU linear master!
+          const linearProfile = { ...(edit.profile || {}) }
+          delete linearProfile.printHdrSdrRollOff
+          delete linearProfile.printHdrSdrTrim
+          const linearKey = JSON.stringify([
+            this._imageId(image),
+            prepared.key,
+            film.width,
+            film.height,
+            region,
+            edit.stock ?? null,
+            edit.medium ?? null,
+            edit.digitalReference || 'auto-levels',
+            edit.format ?? null,
+            edit.filters || [],
+            edit.filterMetering || 'throughTheLens',
+            edit.halationModel || 'legacy',
+            edit.localTone ?? null,
+            edit.gradeSpace ?? null,
+            edit.seed ?? null,
+            edit.meterRegion ?? null,
+            edit.params || {},
+            linearProfile,
+            sceneKelvin ?? null,
+            Math.max(sceneHeadroom || 1.0, 1.0),
+            !!isReflectionPrint,
+            edit.negative?.clampOuterFrameHDR === true,
+            vogelNegativePlan || null,
+          ])
+
+          let clampOuterQuad = null
+          if (
+            edit.negative?.clampOuterFrameHDR === true &&
+            !cropMode &&
+            sameCrop(edit.crop, fullCrop()) &&
+            !edit.rotation &&
+            !edit.flip &&
+            Math.abs(edit.straighten || 0) <= 0.001 &&
+            !edit.perspectiveV &&
+            !edit.perspectiveH
+          ) {
+            const area = pictureArea(edit.negative)
+            if (Array.isArray(area) && area.length === 4) {
+              const ox = region?.x || 0
+              const oy = region?.y || 0
+              clampOuterQuad = [
+                area[0][0] * film.width - ox,
+                area[0][1] * film.height - oy,
+                area[1][0] * film.width - ox,
+                area[1][1] * film.height - oy,
+                area[2][0] * film.width - ox,
+                area[2][1] * film.height - oy,
+                area[3][0] * film.width - ox,
+                area[3][1] * film.height - oy,
+              ]
+            }
+          }
+
+          let originalRgba8 = null
+          let originalWidth = 0
+          let originalHeight = 0
+          if (comparison && needPresentedOriginal) {
+            const cachedOrig = viewport || plain || frameCrop ? null : prepared.originalPixelsP3
+            if (cachedOrig) {
+              originalRgba8 = cachedOrig.pixels
+              originalWidth = cachedOrig.width
+              originalHeight = cachedOrig.height
+            } else {
+              report('Preparing original for comparison')
+              const baseline = await developNoFilmFast(source, defaultEdit().params, {
+                colorSpace: 'display-p3',
+                region,
+              })
+              if (!baseline || stale()) return null
+              originalRgba8 = baseline.pixels
+              originalWidth = baseline.width
+              originalHeight = baseline.height
+              if (!viewport && !plain && !frameCrop) {
+                prepared.originalPixelsP3 = {
+                  pixels: baseline.pixels,
+                  width: baseline.width,
+                  height: baseline.height,
+                }
+              }
+            }
+          }
+
+          const presented = await vogel.presentDevelop({
+            source: film,
+            stockId: edit.stock,
+            mediumId: edit.medium,
+            digitalReference: edit.digitalReference || 'auto-levels',
+            formatId: edit.format,
+            controls: { ...controls, ...vogelExtras },
+            output: { bitDepth: 8, colorSpace: 'display-p3', region },
+            presentLayer: present.slot,
+            linearKey,
+            hdrInspect,
+            displayHeadroomStops,
+            clampOuterQuad,
+            originalRgba8,
+            originalWidth,
+            originalHeight,
+            report: rendering,
+            stale,
+          })
+          if (!presented || stale()) return null
+          return {
+            viewport,
+            detailBounds,
+            framePlan: null,
+            colorSpace: 'display-p3',
+            sceneSource: frameCrop ? scene(whole) : source,
+            scanSource: whole,
+            printPixels: null,
+            printWidth: outputWidth,
+            printHeight: outputHeight,
+            printInset: strip
+              ? { left: strip.left, top: strip.top, width: source.width, height: source.height }
+              : null,
+            edit,
+            negativeRequest: negative ? { ...asked, light: negativeLight(edit.params) } : null,
+            negativeMeasure,
+            presented: {
+              frame: presented.frameId,
+              ...(presented.originalId ? { original: presented.originalId } : {}),
+            },
+            hdrActive: presented.hdrActive,
+            targetHeadroomStops: presented.targetHeadroomStops,
+            isExtended: presented.isExtended,
+            elapsed: presented.elapsed,
+            renderMilliseconds: performance.now() - started,
+            delta: null,
+            backend: vogel.backendName,
+            width: presented.width,
+            height: presented.height,
+          }
         }
         if (toneCurve) {
           const rampControls = { ...controls, grain: 0, localTone: false }
@@ -966,6 +1142,119 @@ export class RenderSession {
             renderMilliseconds: performance.now() - started,
           }
         }
+        // When presenting a selective composite or print frame on the WebGPU presenter, upload
+        // the finished RGBA8 pixels directly so PresentedLayer stays mounted without blinking.
+        if (present?.slot && typeof vogel.presentRgba8 === 'function' && bitDepth === 8) {
+          let finalPixels = pixels
+          let finalWidth = outputWidth
+          let finalHeight = outputHeight
+          let origPixels = null
+          let origW = 0
+          let origH = 0
+          if (framePlan) {
+            report('Finishing print frame')
+            let framedCanvas = pixelsCanvas(pixels, outputWidth, outputHeight, colorSpace)
+            framedCanvas = await renderPrintFrame(
+              framedCanvas,
+              framePlan,
+              () => this.closed || stale(),
+              { developed: !!strip },
+            )
+            if (!framedCanvas || stale()) return null
+            finalWidth = framedCanvas.width
+            finalHeight = framedCanvas.height
+            finalPixels = colorContext(framedCanvas, colorSpace).getImageData(
+              0,
+              0,
+              finalWidth,
+              finalHeight,
+            ).data
+            if (comparison && needPresentedOriginal) {
+              report('Preparing original for comparison')
+              const baseline = await developNoFilmFast(source, defaultEdit().params, {
+                colorSpace,
+                region,
+              })
+              if (!baseline || stale()) return null
+              const baseCanvas = pixelsCanvas(
+                baseline.pixels,
+                baseline.width,
+                baseline.height,
+                colorSpace,
+              )
+              const framedOrig = await comparePrintFrame(
+                baseCanvas,
+                framedCanvas,
+                framePlan,
+                () => this.closed || stale(),
+                { colorSpace },
+              )
+              if (!framedOrig || stale()) return null
+              origW = framedOrig.width
+              origH = framedOrig.height
+              origPixels = colorContext(framedOrig, colorSpace).getImageData(
+                0,
+                0,
+                origW,
+                origH,
+              ).data
+            }
+          } else if (comparison && needPresentedOriginal) {
+            report('Preparing original for comparison')
+            const baseline = await developNoFilmFast(source, defaultEdit().params, {
+              colorSpace,
+              region,
+            })
+            if (!baseline || stale()) return null
+            origPixels = baseline.pixels
+            origW = baseline.width
+            origH = baseline.height
+          }
+          const presented = await vogel.presentRgba8({
+            layer: present.slot,
+            rgba8: finalPixels,
+            width: finalWidth,
+            height: finalHeight,
+            colorSpace,
+            originalRgba8: origPixels,
+            originalWidth: origW,
+            originalHeight: origH,
+            hdrActive: false,
+            targetHeadroomStops: 3.0,
+            displayHeadroomStops,
+          })
+          if (!presented || stale()) return null
+          return {
+            viewport,
+            detailBounds,
+            framePlan,
+            colorSpace,
+            sceneSource: frameCrop ? scene(whole) : source,
+            scanSource: whole,
+            printPixels: pixels,
+            printWidth: outputWidth,
+            printHeight: outputHeight,
+            printInset: strip
+              ? { left: strip.left, top: strip.top, width: source.width, height: source.height }
+              : null,
+            edit,
+            negativeRequest: negative ? { ...asked, light: negativeLight(edit.params) } : null,
+            negativeMeasure,
+            presented: {
+              frame: presented.frameId,
+              ...(presented.originalId ? { original: presented.originalId } : {}),
+            },
+            hdrActive: false,
+            targetHeadroomStops: 3.0,
+            isExtended: false,
+            elapsed,
+            renderMilliseconds: performance.now() - started,
+            delta: null,
+            backend,
+            width: finalWidth,
+            height: finalHeight,
+          }
+        }
         // Fast raw RGBA8 path for Flutter Web: zero DOM <canvas>, zero putImageData, zero PNG
         // encode, zero Blob/ArrayBuffer conversion!
         if (rawPixels && !framePlan) {
@@ -992,6 +1281,7 @@ export class RenderSession {
           }
           return {
             viewport,
+            detailBounds,
             framePlan: null,
             colorSpace,
             sceneSource: frameCrop ? scene(whole) : source,
