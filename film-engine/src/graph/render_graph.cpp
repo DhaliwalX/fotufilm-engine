@@ -1024,11 +1024,7 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
     const bool isCineonDigital = (req.medium == OutputMediumKind::DigitalOutput)
         && (req.digital_output.style == DigitalReferenceStyle::CineonLog);
     const bool useEffects = req.output_effects.isActive() && !isCineonDigital;
-    if (!useEffects) {
-        if (td.width != devDesc.width || td.height != devDesc.height) return false;
-    } else {
-        if (dev_apron_x + td.width > devDesc.width || dev_apron_y + td.height > devDesc.height) return false;
-    }
+    if (dev_apron_x + td.width > devDesc.width || dev_apron_y + td.height > devDesc.height) return false;
 
     const auto& mat = *dev.material;
     const bool isMono = (mat.layout == DensityLayout::MonoSilver);
@@ -1293,13 +1289,26 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
         if (!rpso.valid()) {
             return false;
         }
+        const bool needsCrop = (devDesc.width != td.width || devDesc.height != td.height ||
+                                dev_apron_x != 0u || dev_apron_y != 0u);
+        std::optional<TransientTexturePool::Lease> croppedDev;
+        GpuTextureHandle sampleDevTex = devTex;
+        if (needsCrop) {
+            croppedDev.emplace(pool_.acquire({td.width, td.height, 1, devDesc.format, TextureDim::Tex2D,
+                                              TextureUsage::Sampled | TextureUsage::CopyDst, "DeliverCroppedDev"}));
+            if (!croppedDev->valid()) return false;
+            sampleDevTex = croppedDev->handle();
+        }
         const BufferBinding inlineUbo = (req.medium == OutputMediumKind::DirectView)
             ? BufferBinding::inlineBytes(&dvP, sizeof(dvP))
             : BufferBinding::inlineBytes(&dgP, sizeof(dgP));
         DispatchStats st{};
         ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+            if (needsCrop) {
+                enc.copyTexture2DRegion(devTex, dev_apron_x, dev_apron_y, sampleDevTex, 0u, 0u, td.width, td.height);
+            }
             BufferBinding bufs[1] = {inlineUbo};
-            TextureBinding texs[3] = {{devTex}, {lutTex}, {gamutHullTex}};
+            TextureBinding texs[3] = {{sampleDevTex}, {lutTex}, {gamutHullTex}};
             enc.drawFullscreenFragment(rpso, target_tex, {bufs, texs, {}});
         }, &st);
         totalGpuMs = st.gpu_ms;

@@ -1562,6 +1562,181 @@ void testLiveScanSessionParityAndZeroAllocSoak300(RenderContext& ctx) {
     }
 }
 
+void testScannedNegativeDenoiseRoiAllMedia(RenderContext& ctx) {
+    std::cout << "--- Test 5c: Scanned Negative Denoise Sub-Frame ROI Across All Output Media ---\n";
+    auto& dev = ctx.device();
+    constexpr uint32_t W = 256, H = 192;
+    constexpr RoiRect kRoi{40u, 32u, 160u, 120u};
+
+    auto srgbToLinRec2020 = [](float r, float g, float b) -> std::array<float, 3> {
+        return {
+            0.6274039f * r + 0.3292830f * g + 0.0433131f * b,
+            0.0690973f * r + 0.9195404f * g + 0.0113623f * b,
+            0.0163914f * r + 0.0880133f * g + 0.8955953f * b
+        };
+    };
+
+    std::vector<float> linRec2020(static_cast<size_t>(W) * H * 4u, 1.0f);
+    for (uint32_t y = 0; y < H; ++y) {
+        const float yf = static_cast<float>(y) / static_cast<float>(H - 1u);
+        for (uint32_t x = 0; x < W; ++x) {
+            const float xf = static_cast<float>(x) / static_cast<float>(W - 1u);
+            const uint32_t h = (x * 73856093u) ^ (y * 19349663u);
+            const float noise = (static_cast<float>(h & 1023u) / 1023.0f - 0.5f) * 0.08f;
+            const float dBase = 0.12f + 1.25f * xf;
+            const float dR = dBase + 0.20f * std::sin(yf * 6.28318f) + noise;
+            const float dG = dBase + 0.12f * std::cos(yf * 6.28318f) - 0.5f * noise;
+            const float dB = dBase - 0.18f * std::sin(yf * 6.28318f) + 0.7f * noise;
+            const float linR = 0.68f * std::pow(10.0f, -std::max(dR, 0.0f));
+            const float linG = 0.34f * std::pow(10.0f, -std::max(dG, 0.0f));
+            const float linB = 0.18f * std::pow(10.0f, -std::max(dB, 0.0f));
+            auto rgb = srgbToLinRec2020(linR, linG, linB);
+            const size_t idx = (static_cast<size_t>(y) * W + x) * 4u;
+            linRec2020[idx + 0] = rgb[0];
+            linRec2020[idx + 1] = rgb[1];
+            linRec2020[idx + 2] = rgb[2];
+            linRec2020[idx + 3] = 1.0f;
+        }
+    }
+
+    auto linTex = dev.createTexture({W, H, 1, PixelFormat::RGBA32Float, TextureDim::Tex2D,
+                                     TextureUsage::Sampled | TextureUsage::CopyDst, "ScanRoiDenoiseIn"});
+    dev.uploadTexture2D(linTex, {reinterpret_cast<const uint8_t*>(linRec2020.data()), linRec2020.size() * 4u}, W * 16u);
+    auto fullOut = dev.createTexture({W, H, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
+                                      TextureUsage::RenderTarget | TextureUsage::CopySrc, "ScanRoiDenoiseFullOut"});
+    auto roiOut  = dev.createTexture({kRoi.w, kRoi.h, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
+                                      TextureUsage::RenderTarget | TextureUsage::CopySrc, "ScanRoiDenoiseRoiOut"});
+
+    const std::string colorStock = ctx.pack().resolveFilmStock("gold200").has_value()
+        ? "gold200"
+        : (ctx.pack().resolveFilmStock("portra400").has_value() ? "portra400" : "vision500t");
+    const auto baseRec2020 = srgbToLinRec2020(0.68f, 0.34f, 0.18f);
+
+    UnifiedGraphConfig baseCfg{};
+    baseCfg.producer                  = ProducerKind::Scan;
+    baseCfg.scanner.tier              = ScannerCalibrationTier::Tier2_GuidedSetup;
+    baseCfg.scanner.target_stock_id   = colorStock;
+    baseCfg.scanner.clear_base_rgb    = baseRec2020;
+    baseCfg.scanner.stray_light_rgb   = {0.0f, 0.0f, 0.0f};
+    baseCfg.scanner.color_separation  = 1.0f;
+    baseCfg.scanner.use_sample_bounds = true;
+    baseCfg.scanner.min_sample_rgb    = {0.0005f, 0.0005f, 0.0005f};
+    baseCfg.scanner.max_sample_rgb    = {baseRec2020[0] * 1.15f, baseRec2020[1] * 1.15f, baseRec2020[2] * 1.15f};
+    baseCfg.scanner.opaque_density    = 4.0f;
+    baseCfg.scanner.chroma_denoise    = 0.5f;
+    baseCfg.scanner.luma_denoise      = 0.3f;
+    baseCfg.display.gamut             = DisplayGamut::DisplayP3;
+    baseCfg.display.transfer          = DisplayTransfer::SRGB;
+    baseCfg.display.delivery_intent   = DisplayDeliveryIntent::SDRBounded;
+    baseCfg.display.dither_bits       = 0u;
+
+    StillSession still(ctx);
+    auto verifyMedium = [&](const char* label, const UnifiedGraphConfig& cfg, bool checkParity) {
+        auto rFull = still.render(linTex, 0x5CA90001ull, cfg, fullOut);
+        EXPECT_TRUE(rFull.ok, std::string("Scan denoise full-frame ok: ") + label + " (" + rFull.error + ")");
+        auto rRoi = still.render(linTex, 0x5CA90001ull, cfg, roiOut, kRoi);
+        EXPECT_TRUE(rRoi.ok, std::string("Scan denoise sub-frame ROI ok: ") + label + " (" + rRoi.error + ")");
+        if (checkParity && rFull.ok && rRoi.ok) {
+            auto pxFull = readbackRGBA8(dev, fullOut, W, H);
+            auto pxRoi  = readbackRGBA8(dev, roiOut, kRoi.w, kRoi.h);
+            uint32_t maxDiff = 0u;
+            for (uint32_t y = 0; y < kRoi.h; ++y) {
+                for (uint32_t x = 0; x < kRoi.w; ++x) {
+                    const size_t fi = (static_cast<size_t>(kRoi.y + y) * W + (kRoi.x + x)) * 4u;
+                    const size_t ri = (static_cast<size_t>(y) * kRoi.w + x) * 4u;
+                    for (int c = 0; c < 3; ++c) {
+                        maxDiff = std::max<uint32_t>(maxDiff, static_cast<uint32_t>(std::abs(int(pxFull[fi + c]) - int(pxRoi[ri + c]))));
+                    }
+                }
+            }
+            EXPECT_TRUE(maxDiff <= 1u, std::string("Scan denoise ROI matches full-frame crop <= 1/255: ") + label +
+                        " (maxDiff=" + std::to_string(maxDiff) + ")");
+        }
+    };
+
+    // 1. DigitalOutput (AutoLevels + PrintTone)
+    {
+        auto c = baseCfg;
+        c.medium               = SessionMediumKind::DigitalOutput;
+        c.digital_output.style = DigitalReferenceStyle::AutoLevels;
+        c.print_tone.mode      = PrintToneMode::Global;
+        verifyMedium("DigitalOutput(AutoLevels)", c, true);
+        // Verify subsequent slider drag on same ROI hits developed cache cleanly with 0 apron mismatch
+        c.print_tone.user_trim_ev = 0.25f;
+        auto rHit = still.render(linTex, 0x5CA90001ull, c, roiOut, kRoi);
+        EXPECT_TRUE(rHit.ok && rHit.developed_cache_hit, "Scan denoise ROI follow-up drag hits developed cache");
+        // Toggle OutputEffects ON then OFF on same ROI
+        c.output_effects.sharpen_amount   = 0.4f;
+        c.output_effects.sharpen_sigma_px = 1.5f;
+        verifyMedium("DigitalOutput(AutoLevels+Effects)", c, true);
+        c.output_effects = {};
+        verifyMedium("DigitalOutput(AutoLevels-NoEffectsAgain)", c, true);
+    }
+
+    // 2. DigitalOutput CineonLog (including with output_effects set, where deliverRegion disables effects)
+    {
+        auto c = baseCfg;
+        c.medium               = SessionMediumKind::DigitalOutput;
+        c.digital_output.style = DigitalReferenceStyle::CineonLog;
+        c.display.transfer     = DisplayTransfer::Linear;
+        c.output_effects.sharpen_amount = 0.5f;
+        verifyMedium("DigitalOutput(CineonLog+EffectsIgnored)", c, true);
+    }
+
+    // 3. DirectView
+    {
+        auto c = baseCfg;
+        c.medium = SessionMediumKind::DirectView;
+        verifyMedium("DirectView", c, true);
+    }
+
+    // 4. ReflectionPaperColor
+    if (ctx.pack().resolveReflectionPaper("ektacolor-edge").has_value()) {
+        auto c = baseCfg;
+        c.medium             = SessionMediumKind::ReflectionPaperColor;
+        c.paper_color.paper_id = "ektacolor-edge";
+        c.print_tone.mode    = PrintToneMode::Global;
+        verifyMedium("ReflectionPaperColor(ektacolor-edge)", c, true);
+    }
+
+    // 5. TransmissionPrint
+    if (ctx.pack().resolveTransmissionPrint("vision2383").has_value()) {
+        auto c = baseCfg;
+        c.medium                      = SessionMediumKind::TransmissionPrint;
+        c.transmission_print.print_id = "vision2383";
+        c.print_tone.mode             = PrintToneMode::Global;
+        verifyMedium("TransmissionPrint(vision2383)", c, true);
+    }
+
+    // 6. LabScan & Telecine
+    {
+        auto c = baseCfg;
+        c.medium = SessionMediumKind::LabScan;
+        verifyMedium("LabScan", c, true);
+        c.medium = SessionMediumKind::Telecine;
+        verifyMedium("Telecine", c, true);
+    }
+
+    // 7. Monochrome ReflectionPaperVC
+    const std::string monoStock = ctx.pack().resolveFilmStock("trix400").has_value()
+        ? "trix400"
+        : (ctx.pack().resolveFilmStock("hp5").has_value() ? "hp5" : "");
+    if (!monoStock.empty() && ctx.pack().resolveReflectionPaper("vc_bw_multigrade").has_value()) {
+        auto c = baseCfg;
+        c.scanner.target_stock_id = monoStock;
+        c.scanner.chroma_denoise  = 0.0f;
+        c.scanner.luma_denoise    = 0.5f;
+        c.medium                  = SessionMediumKind::ReflectionPaperVC;
+        c.paper_vc.paper_id       = "vc_bw_multigrade";
+        verifyMedium("ReflectionPaperVC(vc_bw_multigrade)", c, true);
+    }
+
+    dev.destroyTexture(linTex);
+    dev.destroyTexture(fullOut);
+    dev.destroyTexture(roiOut);
+    std::cout << "  [PASS] Scanned negative denoise ROI delivery verified across all media (zero seams!)\n";
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1590,6 +1765,7 @@ int main(int argc, char** argv) {
     testRollSessionConsistency(ctx);
     testStreamSessionZeroAllocSoak120(ctx);
     testLiveScanSessionParityAndZeroAllocSoak300(ctx);
+    testScannedNegativeDenoiseRoiAllMedia(ctx);
     testPhase34AuditBlockers(ctx);
     testAuditDefectRegressions(ctx, argv[1], argv[2]);
 

@@ -961,34 +961,49 @@ bool StillSession::ensureDevelopedForTarget(GpuTextureHandle input_tex,
 
     // Expand ROI by OutputEffects + ScanDenoise apron (clamped to input bounds) so sharpening
     // and density-space scan denoise match full-frame export with zero ROI edge seams!
+    // Downstream fused delivery without OutputEffects consumes the exact ROI (keepRoi), so
+    // any extra scanner-denoise-only apron is trimmed immediately after scanToDevelopedFilm.
     RoiRect devRoi = roi;
+    RoiRect keepRoi = roi;
     uint32_t apronX = 0u, apronY = 0u;
     if (!roi.empty()) {
-        uint32_t totalApron = 0u;
-        if (graph.output_effects.isActive()) {
+        uint32_t fxApron = 0u;
+        const bool isCineonDigital = (graph.medium == SessionMediumKind::DigitalOutput)
+            && (graph.digital_output.style == DigitalReferenceStyle::CineonLog);
+        if (graph.output_effects.isActive() && !isCineonDigital) {
             const float sig = std::isfinite(graph.output_effects.sharpen_sigma_px)
                 ? std::max(graph.output_effects.sharpen_sigma_px, 0.5f) : 0.5f;
-            totalApron = std::max(totalApron, static_cast<uint32_t>(clampCeilToInt(3.0f * sig, 1, 48)));
+            fxApron = static_cast<uint32_t>(clampCeilToInt(3.0f * sig, 1, 48));
         }
+        if (fxApron > 0u) {
+            const uint32_t kx0 = (roi.x > fxApron) ? (roi.x - fxApron) : 0u;
+            const uint32_t ky0 = (roi.y > fxApron) ? (roi.y - fxApron) : 0u;
+            const uint32_t kx1 = std::min(sd.width,  roi.x + roi.w + fxApron);
+            const uint32_t ky1 = std::min(sd.height, roi.y + roi.h + fxApron);
+            keepRoi = {kx0, ky0, kx1 - kx0, ky1 - ky0};
+            apronX  = roi.x - kx0;
+            apronY  = roi.y - ky0;
+        }
+        uint32_t totalApron = fxApron;
         if (graph.producer == ProducerKind::Scan) {
             totalApron = std::max(totalApron, film::scanner::scannerDenoiseRadiusPx(sd.width, sd.height, graph.scanner, false));
         }
-        if (totalApron > 0u) {
+        if (totalApron > fxApron) {
             const uint32_t dx0 = (roi.x > totalApron) ? (roi.x - totalApron) : 0u;
             const uint32_t dy0 = (roi.y > totalApron) ? (roi.y - totalApron) : 0u;
             const uint32_t dx1 = std::min(sd.width,  roi.x + roi.w + totalApron);
             const uint32_t dy1 = std::min(sd.height, roi.y + roi.h + totalApron);
             devRoi = {dx0, dy0, dx1 - dx0, dy1 - dy0};
-            apronX = roi.x - dx0;
-            apronY = roi.y - dy0;
+        } else {
+            devRoi = keepRoi;
         }
     }
 
-    const uint32_t expectDevW = isPreviewScale ? target_w : (devRoi.empty() ? sd.width  : devRoi.w);
-    const uint32_t expectDevH = isPreviewScale ? target_h : (devRoi.empty() ? sd.height : devRoi.h);
+    const uint32_t expectDevW = isPreviewScale ? target_w : (keepRoi.empty() ? sd.width  : keepRoi.w);
+    const uint32_t expectDevH = isPreviewScale ? target_h : (keepRoi.empty() ? sd.height : keepRoi.h);
 
     const uint64_t texKey = (input_content_hash != 0) ? 0ull : input_tex.id;
-    uint64_t key = hashUpstreamKey(texKey, input_content_hash, sd.width, sd.height, target_w, target_h, graph, true, devRoi);
+    uint64_t key = hashUpstreamKey(texKey, input_content_hash, sd.width, sd.height, target_w, target_h, graph, true, keepRoi);
     if (input_content_hash != 0 && dev_key_ == key && owned_dev_tex_.valid() && cached_dev_.material &&
         ctx_.device().textureDesc(owned_dev_tex_).width == expectDevW &&
         ctx_.device().textureDesc(owned_dev_tex_).height == expectDevH) {
@@ -1022,6 +1037,35 @@ bool StillSession::ensureDevelopedForTarget(GpuTextureHandle input_tex,
         accum_gpu_ms += sr.gpu_ms;
         if (scaledTex.valid()) ctx_.device().destroyTexture(scaledTex);
         if (!sr.ok || !sr.developed.density_tex.valid()) return false;
+        if (!isPreviewScale && !roi.empty() &&
+            (keepRoi.w != devRoi.w || keepRoi.h != devRoi.h || keepRoi.x != devRoi.x || keepRoi.y != devRoi.y)) {
+            GpuTextureHandle srcDevTex{sr.developed.density_tex.id};
+            TextureDesc srcDesc = ctx_.device().textureDesc(srcDevTex);
+            const uint32_t cropX = keepRoi.x - devRoi.x;
+            const uint32_t cropY = keepRoi.y - devRoi.y;
+            TextureDesc cd{};
+            cd.width  = keepRoi.w;
+            cd.height = keepRoi.h;
+            cd.format = srcDesc.format;
+            cd.usage  = TextureUsage::Sampled | TextureUsage::Storage | TextureUsage::CopySrc | TextureUsage::CopyDst;
+            cd.debug_label = "ScannedDevelopedFilmCropped";
+            auto croppedTex = ctx_.device().createTexture(cd);
+            DispatchStats copySt{};
+            bool copyOk = croppedTex.valid() && ctx_.device().submitAndWait([&](IGpuCommandEncoder& enc) {
+                enc.copyTexture2DRegion(srcDevTex, cropX, cropY, croppedTex, 0u, 0u, keepRoi.w, keepRoi.h);
+            }, &copySt);
+            accum_gpu_ms += copySt.gpu_ms;
+            ctx_.device().destroyTexture(srcDevTex);
+            if (!copyOk) {
+                if (croppedTex.valid()) ctx_.device().destroyTexture(croppedTex);
+                return false;
+            }
+            sr.developed.density_tex  = {croppedTex.id};
+            sr.developed.domain.roi_x = keepRoi.x;
+            sr.developed.domain.roi_y = keepRoi.y;
+            sr.developed.domain.roi_w = keepRoi.w;
+            sr.developed.domain.roi_h = keepRoi.h;
+        }
         cached_dev_    = sr.developed;
         owned_dev_tex_ = {sr.developed.density_tex.id};
         dev_key_       = key;
