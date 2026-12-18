@@ -76,6 +76,74 @@ fit any of them, add a process instead of special-casing one stock.
 Menus, strip choices, viewing lamps, printer timing, frame borders and reflection setup trims
 follow from the process with no further changes.
 
+## Calibration, timing & output modes
+
+### Release prints, LAD aims & printer points
+
+Colour release prints time the reference negative to each stock's published gross Status A
+LAD aims through a non-negative, UV-blocked tungsten RGB additive head (preserving relative
+layer speeds; these aims are not three equal densities above clear film):
+
+| Release print stock | Gross Status A LAD aim (R / G / B) | Source |
+| --- | --- | --- |
+| Kodak Vision 2383 & Vision Premier 2393 | `1.09 / 1.06 / 1.03` | Kodak H-1-2383 (Mar 2022) / 2393 sheets |
+| Kodak EXR 5386 | `1.10 / 1.06 / 1.03` | Kodak H-1-5386 (Feb 1999) |
+| Fujifilm ETERNA-CP 3513DI & 3521XD | `1.10 / 1.05 / 1.05` | 3513DI brochure / KB-0707E (Nov 2007) |
+| Agfa CP30 | `1.15 / 1.05 / 1.05` | Agfa CP30 Technical Data (Oct 2011) |
+
+- **Projected print white adaptation:** A projected colour print is judged against its LAD grey
+  rather than the bare lamp so a normally exposed grey card displays neutral under every
+  Viewing Illuminant without changing dye density. Clear film reads warmer than grey and sits
+  on display white, placing mid-grey 0.04–0.15 stop lower depending on the stock. Reflection
+  papers (0.744 D / 18% visual setup under D50), B&W prints, and projected transparencies adapt
+  to the viewing lamp itself.
+- **Printer points:** Red, Green, and Blue Light re-time a release print in conventional
+  `1–50` printer points (`25-25-25` is the aim; each point scales its beam by `0.025` log
+  exposure, so more red light adds cyan and raising all three makes the print denser).
+- **Print timing controls:** **Print Exposure** (`--print-exposure`, −6 to +6 stops, positive
+  lighter) times any output medium without altering camera/film exposure (`--ev`), paired with
+  **Auto** (`--auto-print-exposure`). **Print Colour** (`--print-cyan`, `--print-magenta`,
+  `--print-yellow`, −30 to +30 CC filter units) and **Balance on Grey** (`--balance-print x,y`)
+  apply on every colour medium.
+
+### Digital Reference, Lab Scan & Cineon Log
+
+- **Digital Reference (`--paper screen`):** Converts colour negatives through a shared spectral
+  receiver with three **Screen Conversion** modes (`--digital-reference`): `reference-exposure`
+  (calibrated mid-grey and film contrast), `graded-print` (film-base blacks with a gentler
+  highlight curve), and `auto-levels` (default; meters frame highlights before `--ev`, shifts at
+  stock contrast, balances red/blue halfway toward neutral, and prints shadows along a
+  logarithmic curve in scene stops with toe-balanced dark greys). Sits beneath **Paper Grade**
+  (`--screen-grade`, 0–5, default 2), **Screen Exposure** (`--screen-exposure`, ±3 stops), and
+  relative **Cyan/Magenta/Yellow** corrections (`--screen-cyan/magenta/yellow`, −1 to +1).
+  Monochrome negatives share these three modes on a neutral curve; reversal transparencies
+  adapt between direct slide, white-base, and normalised highlight scans. These are idealized
+  conversion models, not measured scanner profiles.
+- **Lab Scan (`--paper lab-scan`):** Minilab-style editable positive inversion anchoring the
+  film base to black and brightest content near white, opening backlit subjects partway, capping
+  contrast gain at 1.5× the stock's own, and neutralising base-mask tint in shadows. Native
+  photo export defaults to a 16-bit Display P3 TIFF; **Telecine** retains a finished Rec.709
+  transfer.
+- **Cineon Log (`--paper cineon-log`):** Uninverted SMPTE RP 180 printing-density scan under an
+  equal-energy lamp (`0.002 D` per code value, normally exposed LAD grey at `445`, film base
+  near `95`), written as 10-bit DPX (`fotufilm in.dng out.dpx --paper cineon-log`) or passed
+  unconverted from DaVinci Resolve for downstream 2383/3513 print LUTs.
+
+### Model approximations & caveats
+
+- **Ilfochrome Classic (CPS.1K / CLM.1K, aliased as Cibachrome):** Derived from Ilford TDS
+  307US (Aug 2003, p. 1) visual density ranges (`2.0 / 2.05 D`) and mid-tone contrasts
+  (`1.40 / 1.15`). Curve endpoints are approximate; because the publication omits spectral
+  sensitivities and azo-dye spectra, the current colour model uses the Ektacolor receiver as a
+  provisional basis.
+- **Printer & lamp references:** Additive printer passbands, the filtered 5400 K xenon
+  reference, and reflection-paper exposure-ratio filtration are explicit approximations rather
+  than measured hardware lamps/filters. Luminance is relative to clear medium; no unmeasured
+  print-base spectrum is invented.
+- **ETERNA-CP neutral calibration:** Published Gray and dye-sum curves for ETERNA-CP remain
+  inconsistent with a non-negative additive base, so its neutral spectral calibration remains
+  uncertain.
+
 ## Verification
 
 - `swift test -c release --filter PrintStockCatalogueTests` checks every stock's sheet data
