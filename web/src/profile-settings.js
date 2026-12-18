@@ -24,6 +24,8 @@ export const hasProfileSettings = (edit) =>
     const control = PROFILE_CONTROLS.find((c) => c.field === field);
     return (
       control &&
+      control.section !== "printHdr" &&
+      control.section !== "hdrHighlights" &&
       (field === "halationReturn" ||
         JSON.stringify(value) !== JSON.stringify(profileDefault(control)))
     );
@@ -44,6 +46,10 @@ export function profileControl(c, edit, stock) {
 export function profileControlAvailable(c, edit, stock) {
   // An HDR source's range is read the same with or without a film.
   if (c.section === "hdrHighlights") return true;
+  if (c.section === "printHdr") {
+    const medium = edit.medium || stock?.defaultMedium || "screen";
+    return medium !== "negative" && medium !== "cineon-log";
+  }
   if (!stock?.available.includes(c.field)) return false;
   const medium = profileMedium(edit, stock);
   if (c.section === "printLamp") return !!medium?.enlarger;

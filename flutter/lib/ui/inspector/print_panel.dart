@@ -253,6 +253,7 @@ Section? hdrSection(InspectorControls c) {
           displayStops: displayStops,
           displayNits: displayNits,
           hasEdrDisplay: hasEdrDisplay,
+          exactDisplayHeadroom: editor.displayHeadroomExact,
         ),
         ...c.profileControls(const ['printHdrHeadroom']),
         _HeadroomPresetChips(
@@ -326,6 +327,7 @@ class _HdrHeadroomStatusRow extends StatelessWidget {
     required this.displayStops,
     required this.displayNits,
     required this.hasEdrDisplay,
+    this.exactDisplayHeadroom = true,
   });
 
   final double targetStops;
@@ -333,6 +335,7 @@ class _HdrHeadroomStatusRow extends StatelessWidget {
   final double displayStops;
   final int displayNits;
   final bool hasEdrDisplay;
+  final bool exactDisplayHeadroom;
 
   static String _fmtNits(int nits) {
     final s = '$nits';
@@ -366,7 +369,9 @@ class _HdrHeadroomStatusRow extends StatelessWidget {
           Expanded(child: Text('Display EDR', style: caption)),
           Text(
             hasEdrDisplay
-                ? '+${displayStops.toStringAsFixed(1)} EV · ${_fmtNits(displayNits)}'
+                ? (exactDisplayHeadroom
+                    ? '+${displayStops.toStringAsFixed(1)} EV · ${_fmtNits(displayNits)}'
+                    : 'HDR Display · Extended')
                 : 'SDR Display · Adaptive',
             style: caption.copyWith(
                 color: hasEdrDisplay ? palette.accent : palette.muted,

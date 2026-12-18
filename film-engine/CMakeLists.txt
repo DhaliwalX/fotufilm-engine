@@ -231,7 +231,7 @@ if(APPLE OR EMSCRIPTEN)
             -sNO_EXIT_RUNTIME=1
             -sFILESYSTEM=0
             "-sEXPORTED_RUNTIME_METHODS=[\"ccall\",\"cwrap\",\"UTF8ToString\",\"stringToUTF8\",\"lengthBytesUTF8\",\"HEAPU8\",\"HEAPU16\",\"HEAPU32\",\"HEAP32\",\"HEAPF32\",\"HEAPF64\"]"
-            "-sEXPORTED_FUNCTIONS=[\"_malloc\",\"_free\",\"_vogel_last_error\",\"_vogel_create\",\"_vogel_load_reflectance_prior\",\"_vogel_destroy\",\"_vogel_stock_query\",\"_vogel_add_stock_json\",\"_vogel_remove_stock\",\"_vogel_has_print\",\"_vogel_has_paper\",\"_vogel_has_vc_paper\",\"_vogel_select_input\",\"_vogel_set_input_rgba8\",\"_vogel_set_input_rgba32f\",\"_vogel_desc_reset\",\"_vogel_desc_set_strings\",\"_vogel_desc_set_scanner_arrays\",\"_vogel_desc_apply_slots\",\"_vogel_slot_count\",\"_vogel_scanner_unmix_point\",\"_vogel_render_still\"]"
+            "-sEXPORTED_FUNCTIONS=[\"_malloc\",\"_free\",\"_vogel_last_error\",\"_vogel_create\",\"_vogel_load_reflectance_prior\",\"_vogel_destroy\",\"_vogel_stock_query\",\"_vogel_add_stock_json\",\"_vogel_remove_stock\",\"_vogel_has_print\",\"_vogel_has_paper\",\"_vogel_has_vc_paper\",\"_vogel_select_input\",\"_vogel_set_input_rgba8\",\"_vogel_set_input_rgba32f\",\"_vogel_desc_reset\",\"_vogel_desc_set_strings\",\"_vogel_desc_set_scanner_arrays\",\"_vogel_desc_apply_slots\",\"_vogel_slot_count\",\"_vogel_scanner_unmix_point\",\"_vogel_render_still\",\"_vogel_render_still_gpu\",\"_vogel_upload_linear_master_f32\",\"_vogel_hdr_composite_gpu\",\"_vogel_hdr_compute_histogram\",\"_vogel_readback_composite_rgba8\",\"_vogel_release_hdr_slot\"]"
         )
     endif()
 

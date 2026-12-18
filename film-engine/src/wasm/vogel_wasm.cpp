@@ -32,6 +32,26 @@ EM_JS(void, vogel_js_clear_gpu_error, (), {
     if (Module._vogelGpu) Module._vogelGpu.lastError = "";
 });
 
+EM_JS(int, vogel_wasm_upload_tex_2d, (uint32_t id, uint32_t dataPtr, uint32_t bytesPerRow,
+                                      uint32_t w, uint32_t h), {
+    const g = Module._vogelGpu;
+    const rec = g && g.textures && g.textures.get(id);
+    if (!rec || !g.device) return 0;
+    try {
+        const total = bytesPerRow * h;
+        g.device.queue.writeTexture(
+            { texture: rec.tex },
+            HEAPU8.subarray(dataPtr, dataPtr + total),
+            { bytesPerRow, rowsPerImage: h },
+            [w, h, 1]
+        );
+        return 1;
+    } catch (e) {
+        g.lastError = "vogel_wasm_upload_tex_2d failed: " + (e && e.message ? e.message : String(e));
+        return 0;
+    }
+});
+
 void captureError(const char* fallback) {
     char gpuErr[1024] = {};
     vogel_js_get_gpu_error(gpuErr, static_cast<int>(sizeof(gpuErr)));
@@ -343,6 +363,17 @@ struct VogelWasmEngine {
     uint32_t out_h = 0;
     ff_pixel_format_t out_fmt = FF_FMT_RGBA8_UNORM;
 
+    // Two persistent HDR surface slots (0 = preview whole-frame, 1 = zoomed detail ROI)
+    // so overlays, Preview SDR, live EDR headroom changes, and 384-bin GPU histograms
+    // operate directly on GPU-resident linear Display P3 masters without re-developing.
+    static constexpr size_t kHdrSlots = 2u;
+    std::array<ff_surface_t, kHdrSlots> hdr_master_surface{nullptr, nullptr};
+    std::array<uint32_t, kHdrSlots> hdr_master_w{0u, 0u};
+    std::array<uint32_t, kHdrSlots> hdr_master_h{0u, 0u};
+    std::array<ff_surface_t, kHdrSlots> hdr_composite_surface{nullptr, nullptr};
+    std::array<uint32_t, kHdrSlots> hdr_composite_w{0u, 0u};
+    std::array<uint32_t, kHdrSlots> hdr_composite_h{0u, 0u};
+
     ff_graph_desc_t desc{};
     std::string stock_id;
     std::string print_or_paper_id;
@@ -353,6 +384,9 @@ struct VogelWasmEngine {
     std::vector<uint16_t> f16_scratch;
 
     ~VogelWasmEngine() {
+        for (size_t s = 0; s < kHdrSlots; ++s) {
+            releaseHdrSlot(static_cast<uint32_t>(s));
+        }
         if (out_surface) ff_surface_destroy(ctx, out_surface);
         for (auto& entry : input_cache) {
             if (entry.surface) ff_surface_destroy(ctx, entry.surface);
@@ -361,6 +395,62 @@ struct VogelWasmEngine {
         in_surface = nullptr;
         if (still) ff_session_still_destroy(still);
         if (ctx) ff_context_destroy(ctx);
+    }
+
+    void releaseHdrSlot(uint32_t slot) {
+        if (slot >= kHdrSlots) return;
+        if (hdr_master_surface[slot]) {
+            ff_surface_destroy(ctx, hdr_master_surface[slot]);
+            hdr_master_surface[slot] = nullptr;
+        }
+        hdr_master_w[slot] = 0u;
+        hdr_master_h[slot] = 0u;
+        if (hdr_composite_surface[slot]) {
+            ff_surface_destroy(ctx, hdr_composite_surface[slot]);
+            hdr_composite_surface[slot] = nullptr;
+        }
+        hdr_composite_w[slot] = 0u;
+        hdr_composite_h[slot] = 0u;
+    }
+
+    bool ensureHdrMasterSurface(uint32_t slot, uint32_t w, uint32_t h) {
+        if (slot >= kHdrSlots || w == 0u || h == 0u) return false;
+        if (hdr_master_surface[slot] && hdr_master_w[slot] == w && hdr_master_h[slot] == h) return true;
+        if (hdr_master_surface[slot]) {
+            ff_surface_destroy(ctx, hdr_master_surface[slot]);
+            hdr_master_surface[slot] = nullptr;
+        }
+        hdr_master_w[slot] = 0u;
+        hdr_master_h[slot] = 0u;
+        if (ff_surface_create(ctx, w, h, FF_FMT_RGBA16_FLOAT,
+                              FF_USAGE_RENDER_TARGET | FF_USAGE_SAMPLED | FF_USAGE_COPY_SRC | FF_USAGE_COPY_DST,
+                              &hdr_master_surface[slot]) != FF_OK) {
+            captureError("Failed to allocate WebGPU HDR master surface");
+            return false;
+        }
+        hdr_master_w[slot] = w;
+        hdr_master_h[slot] = h;
+        return true;
+    }
+
+    bool ensureHdrCompositeSurface(uint32_t slot, uint32_t w, uint32_t h) {
+        if (slot >= kHdrSlots || w == 0u || h == 0u) return false;
+        if (hdr_composite_surface[slot] && hdr_composite_w[slot] == w && hdr_composite_h[slot] == h) return true;
+        if (hdr_composite_surface[slot]) {
+            ff_surface_destroy(ctx, hdr_composite_surface[slot]);
+            hdr_composite_surface[slot] = nullptr;
+        }
+        hdr_composite_w[slot] = 0u;
+        hdr_composite_h[slot] = 0u;
+        if (ff_surface_create(ctx, w, h, FF_FMT_RGBA16_FLOAT,
+                              FF_USAGE_STORAGE | FF_USAGE_SAMPLED | FF_USAGE_COPY_SRC,
+                              &hdr_composite_surface[slot]) != FF_OK) {
+            captureError("Failed to allocate WebGPU HDR composite surface");
+            return false;
+        }
+        hdr_composite_w[slot] = w;
+        hdr_composite_h[slot] = h;
+        return true;
     }
 
     CachedInput* findCachedInput(uint32_t w, uint32_t h, uint64_t hash) {
@@ -1154,6 +1244,309 @@ int vogel_render_still(void* handle,
                 }
             }
         }
+    }
+    if (eng->f16_scratch.capacity() > 4u * 1024u * 1024u) {
+        std::vector<uint16_t>().swap(eng->f16_scratch);
+    }
+    return 1;
+}
+
+EMSCRIPTEN_KEEPALIVE
+void vogel_release_hdr_slot(void* handle, uint32_t slot) {
+    auto* eng = static_cast<VogelWasmEngine*>(handle);
+    if (!eng) return;
+    eng->releaseHdrSlot(slot);
+}
+
+// Zero-readback GPU render into either hdr_master_surface[slot] (RGBA16Float linear Display P3)
+// or out_surface (RGBA8Unorm). Returns the WebGPU texture handle ID in Module._vogelGpu.textures,
+// or 0 on error.
+EMSCRIPTEN_KEEPALIVE
+uint32_t vogel_render_still_gpu(void* handle,
+                                uint32_t slot,
+                                uint32_t roi_x, uint32_t roi_y, uint32_t roi_w, uint32_t roi_h,
+                                int is_linear_f16) {
+    vogel_js_clear_gpu_error();
+    g_wasm_error.clear();
+    auto* eng = static_cast<VogelWasmEngine*>(handle);
+    if (!eng || !eng->still || !eng->in_surface || roi_w == 0u || roi_h == 0u ||
+        slot >= VogelWasmEngine::kHdrSlots) {
+        g_wasm_error = "vogel_render_still_gpu: invalid state or arguments";
+        return 0u;
+    }
+
+    ff_surface_t target = nullptr;
+    if (is_linear_f16) {
+        if (!eng->ensureHdrMasterSurface(slot, roi_w, roi_h)) return 0u;
+        target = eng->hdr_master_surface[slot];
+    } else {
+        if (!eng->ensureOutputSurface(roi_w, roi_h, FF_FMT_RGBA8_UNORM)) return 0u;
+        target = eng->out_surface;
+    }
+
+    ff_roi_rect_t roi{roi_x, roi_y, roi_w, roi_h};
+    const bool isFull = (roi_x == 0u && roi_y == 0u && roi_w == eng->in_w && roi_h == eng->in_h);
+
+    ff_still_render_result_t rr{};
+    if (ff_still_render(eng->still, eng->in_surface, eng->in_hash,
+                        &eng->desc, isFull ? nullptr : &roi,
+                        target, &rr) != FF_OK) {
+        captureError("ff_still_render failed");
+        return 0u;
+    }
+
+    const uint32_t texId = static_cast<uint32_t>(ff_surface_gpu_handle_id(target));
+    if (texId == 0u) {
+        g_wasm_error = "vogel_render_still_gpu: invalid target GPU handle";
+        return 0u;
+    }
+
+    // Apply scanned-negative bare-light invalid-pixel mask only when present on the active scan.
+    eng->updateInvalidMaskForActiveDesc();
+    if (eng->invalid_mask_has_any && eng->invalid_mask.size() == size_t(eng->in_w) * eng->in_h) {
+        const uint8_t* mask = eng->invalid_mask.data();
+        if (is_linear_f16) {
+            const size_t nVals = static_cast<size_t>(roi_w) * static_cast<size_t>(roi_h) * 4u;
+            eng->f16_scratch.resize(nVals);
+            ff_host_buffer_view_t hv{};
+            hv.data = eng->f16_scratch.data();
+            hv.width = roi_w;
+            hv.height = roi_h;
+            hv.row_stride_bytes = roi_w * 8u;
+            hv.pixel_format = FF_FMT_RGBA16_FLOAT;
+            if (ff_surface_readback_host(eng->ctx, target, &hv) == FF_OK) {
+                const uint16_t oneHalf = float32ToFloat16(1.0f);
+                for (uint32_t y = 0u; y < roi_h; ++y) {
+                    const size_t srcRow = size_t(roi_y + y) * eng->in_w + roi_x;
+                    uint16_t* dstRow = eng->f16_scratch.data() + size_t(y) * roi_w * 4u;
+                    for (uint32_t x = 0u; x < roi_w; ++x) {
+                        if (mask[srcRow + x]) {
+                            dstRow[x * 4u + 0u] = 0u;
+                            dstRow[x * 4u + 1u] = 0u;
+                            dstRow[x * 4u + 2u] = 0u;
+                            dstRow[x * 4u + 3u] = oneHalf;
+                        }
+                    }
+                }
+                vogel_wasm_upload_tex_2d(
+                    texId,
+                    static_cast<uint32_t>(reinterpret_cast<uintptr_t>(eng->f16_scratch.data())),
+                    roi_w * 8u, roi_w, roi_h);
+            }
+            if (eng->f16_scratch.capacity() > 4u * 1024u * 1024u) {
+                std::vector<uint16_t>().swap(eng->f16_scratch);
+            }
+        } else {
+            std::vector<uint8_t> tmp(size_t(roi_w) * size_t(roi_h) * 4u);
+            ff_host_buffer_view_t hv{};
+            hv.data = tmp.data();
+            hv.width = roi_w;
+            hv.height = roi_h;
+            hv.row_stride_bytes = roi_w * 4u;
+            hv.pixel_format = FF_FMT_RGBA8_UNORM;
+            if (ff_surface_readback_host(eng->ctx, target, &hv) == FF_OK) {
+                for (uint32_t y = 0u; y < roi_h; ++y) {
+                    const size_t srcRow = size_t(roi_y + y) * eng->in_w + roi_x;
+                    uint8_t* dstRow = tmp.data() + size_t(y) * roi_w * 4u;
+                    for (uint32_t x = 0u; x < roi_w; ++x) {
+                        if (mask[srcRow + x]) {
+                            dstRow[x * 4u + 0u] = 0u;
+                            dstRow[x * 4u + 1u] = 0u;
+                            dstRow[x * 4u + 2u] = 0u;
+                            dstRow[x * 4u + 3u] = 255u;
+                        }
+                    }
+                }
+                vogel_wasm_upload_tex_2d(
+                    texId,
+                    static_cast<uint32_t>(reinterpret_cast<uintptr_t>(tmp.data())),
+                    roi_w * 4u, roi_w, roi_h);
+            }
+        }
+    }
+    return texId;
+}
+
+// Uploads CPU-computed linear Display P3 RGBA32F pixels (e.g. No Film) into hdr_master_surface[slot]
+// so ISO 21496-1 adaptive compositing, overlays, and the 384-bin GPU histogram work uniformly.
+EMSCRIPTEN_KEEPALIVE
+uint32_t vogel_upload_linear_master_f32(void* handle,
+                                        uint32_t slot,
+                                        const float* rgba32f,
+                                        uint32_t w, uint32_t h) {
+    vogel_js_clear_gpu_error();
+    g_wasm_error.clear();
+    auto* eng = static_cast<VogelWasmEngine*>(handle);
+    if (!eng || !eng->ctx || !rgba32f || w == 0u || h == 0u ||
+        slot >= VogelWasmEngine::kHdrSlots) {
+        g_wasm_error = "vogel_upload_linear_master_f32: invalid arguments";
+        return 0u;
+    }
+    if (!eng->ensureHdrMasterSurface(slot, w, h)) return 0u;
+    const uint32_t texId = static_cast<uint32_t>(ff_surface_gpu_handle_id(eng->hdr_master_surface[slot]));
+    if (texId == 0u) return 0u;
+
+    const size_t nPix = static_cast<size_t>(w) * static_cast<size_t>(h);
+    eng->f16_scratch.resize(nPix * 4u);
+    for (size_t i = 0; i < nPix; ++i) {
+        eng->f16_scratch[i * 4u + 0u] = float32ToFloat16(rgba32f[i * 4u + 0u]);
+        eng->f16_scratch[i * 4u + 1u] = float32ToFloat16(rgba32f[i * 4u + 1u]);
+        eng->f16_scratch[i * 4u + 2u] = float32ToFloat16(rgba32f[i * 4u + 2u]);
+        eng->f16_scratch[i * 4u + 3u] = float32ToFloat16(rgba32f[i * 4u + 3u]);
+    }
+    const int ok = vogel_wasm_upload_tex_2d(
+        texId,
+        static_cast<uint32_t>(reinterpret_cast<uintptr_t>(eng->f16_scratch.data())),
+        w * 8u, w, h);
+    if (eng->f16_scratch.capacity() > 4u * 1024u * 1024u) {
+        std::vector<uint16_t>().swap(eng->f16_scratch);
+    }
+    if (!ok) {
+        captureError("vogel_upload_linear_master_f32: texture upload failed");
+        return 0u;
+    }
+    return texId;
+}
+
+// Dispatches HdrPreviewComposite.slang on hdr_master_surface[slot] -> hdr_composite_surface[slot].
+// Returns the WebGPU texture handle ID of hdr_composite_surface[slot], or 0 on failure.
+EMSCRIPTEN_KEEPALIVE
+uint32_t vogel_hdr_composite_gpu(void* handle,
+                                 uint32_t slot,
+                                 uint32_t overlay_flags,
+                                 int preview_sdr,
+                                 int encode_srgb,
+                                 int is_hdr_mode,
+                                 float target_stops,
+                                 float display_stops,
+                                 float sdr_trim_ev,
+                                 float sdr_rolloff) {
+    vogel_js_clear_gpu_error();
+    g_wasm_error.clear();
+    auto* eng = static_cast<VogelWasmEngine*>(handle);
+    if (!eng || !eng->ctx || slot >= VogelWasmEngine::kHdrSlots ||
+        !eng->hdr_master_surface[slot] || eng->hdr_master_w[slot] == 0u || eng->hdr_master_h[slot] == 0u) {
+        g_wasm_error = "vogel_hdr_composite_gpu: missing HDR master surface";
+        return 0u;
+    }
+    const uint32_t w = eng->hdr_master_w[slot];
+    const uint32_t h = eng->hdr_master_h[slot];
+    if (!eng->ensureHdrCompositeSurface(slot, w, h)) return 0u;
+
+    ff_hdr_composite_desc_t cd{};
+    cd.overlay_flags          = preview_sdr
+        ? (overlay_flags & ~static_cast<uint32_t>(FF_HDR_OVERLAY_HDR_ZONES))
+        : overlay_flags;
+    cd.preview_sdr            = preview_sdr ? 1 : 0;
+    cd.encode_srgb            = encode_srgb ? 1 : 0;
+    cd.is_hdr_mode            = is_hdr_mode ? 1 : 0;
+    cd.target_headroom_stops  = target_stops;
+    cd.display_headroom_stops = display_stops;
+    cd.sdr_trim_ev            = sdr_trim_ev;
+    cd.sdr_rolloff            = sdr_rolloff;
+
+    if (ff_hdr_composite_preview(eng->ctx,
+                                 eng->hdr_master_surface[slot],
+                                 eng->hdr_master_surface[slot],
+                                 &cd,
+                                 eng->hdr_composite_surface[slot],
+                                 nullptr) != FF_OK) {
+        captureError("ff_hdr_composite_preview failed");
+        return 0u;
+    }
+    return static_cast<uint32_t>(ff_surface_gpu_handle_id(eng->hdr_composite_surface[slot]));
+}
+
+// Dispatches HdrHistogramReduce.slang on hdr_master_surface[slot] and packs the exact 2816 uint32
+// bins (4*384 + 5*256) and 16 scalar metadata values expected by Flutter HistogramData.
+EMSCRIPTEN_KEEPALIVE
+int vogel_hdr_compute_histogram(void* handle,
+                                uint32_t slot,
+                                uint32_t gamut,
+                                float target_stops,
+                                float display_stops,
+                                int is_hdr,
+                                uint32_t* out_bins_2816,
+                                double* out_meta_16) {
+    vogel_js_clear_gpu_error();
+    g_wasm_error.clear();
+    auto* eng = static_cast<VogelWasmEngine*>(handle);
+    if (!eng || !eng->ctx || slot >= VogelWasmEngine::kHdrSlots ||
+        !eng->hdr_master_surface[slot] || !out_bins_2816 || !out_meta_16) {
+        g_wasm_error = "vogel_hdr_compute_histogram: invalid state or arguments";
+        return 0;
+    }
+    ff_hdr_histogram_t hist{};
+    if (ff_hdr_compute_histogram(eng->ctx,
+                                 eng->hdr_master_surface[slot],
+                                 static_cast<ff_display_gamut_t>(gamut),
+                                 target_stops,
+                                 display_stops,
+                                 is_hdr ? 1 : 0,
+                                 1024u,
+                                 &hist) != FF_OK) {
+        captureError("ff_hdr_compute_histogram failed");
+        return 0;
+    }
+    std::memcpy(out_bins_2816 +    0u, hist.red,       384u * sizeof(uint32_t));
+    std::memcpy(out_bins_2816 +  384u, hist.green,     384u * sizeof(uint32_t));
+    std::memcpy(out_bins_2816 +  768u, hist.blue,      384u * sizeof(uint32_t));
+    std::memcpy(out_bins_2816 + 1152u, hist.luma,      384u * sizeof(uint32_t));
+    std::memcpy(out_bins_2816 + 1536u, hist.chroma_cb, 256u * sizeof(uint32_t));
+    std::memcpy(out_bins_2816 + 1792u, hist.chroma_cr, 256u * sizeof(uint32_t));
+    std::memcpy(out_bins_2816 + 2048u, hist.oklab_l,   256u * sizeof(uint32_t));
+    std::memcpy(out_bins_2816 + 2304u, hist.oklab_a,   256u * sizeof(uint32_t));
+    std::memcpy(out_bins_2816 + 2560u, hist.oklab_b,   256u * sizeof(uint32_t));
+
+    out_meta_16[0]  = static_cast<double>(hist.valid_pixel_count);
+    out_meta_16[1]  = static_cast<double>(hist.shadow_clip_rgb[0]);
+    out_meta_16[2]  = static_cast<double>(hist.shadow_clip_rgb[1]);
+    out_meta_16[3]  = static_cast<double>(hist.shadow_clip_rgb[2]);
+    out_meta_16[4]  = static_cast<double>(hist.sdr_clip_rgb[0]);
+    out_meta_16[5]  = static_cast<double>(hist.sdr_clip_rgb[1]);
+    out_meta_16[6]  = static_cast<double>(hist.sdr_clip_rgb[2]);
+    out_meta_16[7]  = static_cast<double>(hist.hdr_target_clip_rgb[0]);
+    out_meta_16[8]  = static_cast<double>(hist.hdr_target_clip_rgb[1]);
+    out_meta_16[9]  = static_cast<double>(hist.hdr_target_clip_rgb[2]);
+    out_meta_16[10] = static_cast<double>(hist.display_clip_rgb[0]);
+    out_meta_16[11] = static_cast<double>(hist.display_clip_rgb[1]);
+    out_meta_16[12] = static_cast<double>(hist.display_clip_rgb[2]);
+    out_meta_16[13] = static_cast<double>(hist.hdr_pixel_count);
+    out_meta_16[14] = static_cast<double>(hist.max_peak_linear);
+    out_meta_16[15] = hist.gpu_ms;
+    return 1;
+}
+
+// Fallback readback of hdr_composite_surface[slot] (encoded [0..1]) into RGBA8 bytes.
+EMSCRIPTEN_KEEPALIVE
+int vogel_readback_composite_rgba8(void* handle,
+                                   uint32_t slot,
+                                   uint8_t* out_rgba8,
+                                   uint32_t w, uint32_t h) {
+    vogel_js_clear_gpu_error();
+    g_wasm_error.clear();
+    auto* eng = static_cast<VogelWasmEngine*>(handle);
+    if (!eng || !eng->ctx || !out_rgba8 || slot >= VogelWasmEngine::kHdrSlots ||
+        !eng->hdr_composite_surface[slot] ||
+        eng->hdr_composite_w[slot] != w || eng->hdr_composite_h[slot] != h) {
+        g_wasm_error = "vogel_readback_composite_rgba8: invalid state or dimensions";
+        return 0;
+    }
+    const size_t nVals = static_cast<size_t>(w) * static_cast<size_t>(h) * 4u;
+    eng->f16_scratch.resize(nVals);
+    ff_host_buffer_view_t hv{};
+    hv.data = eng->f16_scratch.data();
+    hv.width = w;
+    hv.height = h;
+    hv.row_stride_bytes = w * 8u;
+    hv.pixel_format = FF_FMT_RGBA16_FLOAT;
+    if (ff_surface_readback_host(eng->ctx, eng->hdr_composite_surface[slot], &hv) != FF_OK) {
+        captureError("ff_surface_readback_host(hdr_composite) failed");
+        return 0;
+    }
+    for (size_t i = 0; i < nVals; ++i) {
+        const float v = std::clamp(float16ToFloat32(eng->f16_scratch[i]), 0.0f, 1.0f);
+        out_rgba8[i] = static_cast<uint8_t>(std::lround(v * 255.0f));
     }
     if (eng->f16_scratch.capacity() > 4u * 1024u * 1024u) {
         std::vector<uint16_t>().swap(eng->f16_scratch);

@@ -269,6 +269,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   bool hdrActive = false;
   double displayHeadroom = 1.0;
   double displayHeadroomStops = 0.0;
+  bool displayHeadroomExact = true;
   double targetHeadroomStops = 3.0;
 
   /// True when Print → HDR Output is enabled on the current photograph.
@@ -450,6 +451,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     final active = answer['hdrActive'] as bool?;
     final disp = (answer['displayHeadroom'] as num?)?.toDouble();
     final dispStops = (answer['displayHeadroomStops'] as num?)?.toDouble();
+    final dispExact = answer['displayHeadroomExact'] as bool?;
     final targetStops = (answer['targetHeadroomStops'] as num?)?.toDouble();
     var changed = false;
     if (active != null && active != hdrActive) {
@@ -462,6 +464,10 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     }
     if (dispStops != null && (dispStops - displayHeadroomStops).abs() > 1e-3) {
       displayHeadroomStops = dispStops;
+      changed = true;
+    }
+    if (dispExact != null && dispExact != displayHeadroomExact) {
+      displayHeadroomExact = dispExact;
       changed = true;
     }
     if (targetStops != null && (targetStops - targetHeadroomStops).abs() > 1e-3) {
@@ -513,11 +519,28 @@ class EditorModel extends ChangeNotifier implements RenderHost {
       startup.value = StartupState.loadingFilms;
       await loadStocks(engine);
       final address = engine.address;
-      if (address != null && !headless) presenter = await NativePresenter.attach(address);
+      if (!headless) {
+        presenter = address != null
+            ? await NativePresenter.attach(address)
+            : await NativePresenter.attachWeb();
+      }
       this.engine = engine;
       renderer = Renderer(engine: engine, catalogue: catalogue, host: this, presenter: presenter);
+      if (presenter != null && address == null) {
+        displayHeadroom = presenter!.displayHeadroom;
+        displayHeadroomStops = presenter!.displayHeadroomStops;
+        displayHeadroomExact = presenter!.displayHeadroomExact;
+      }
       // A screen with more or less light above white takes the photograph developed for it.
-      presenter?.onHeadroomChange = () => renderer?.schedule();
+      presenter?.onHeadroomChange = () {
+        if (address == null && presenter != null) {
+          displayHeadroom = presenter!.displayHeadroom;
+          displayHeadroomStops = presenter!.displayHeadroomStops;
+          displayHeadroomExact = presenter!.displayHeadroomExact;
+          notifyListeners();
+        }
+        renderer?.schedule();
+      };
       if (presenter == null && !headless) {
         void applyHeadroom(double ratio) {
           final stops = ratio > 1.0 ? (math.log(ratio) / math.ln2) : 0.0;

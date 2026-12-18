@@ -1,13 +1,12 @@
-// Drawing the engine's pictures. The presenter's layers are the platform's own, in Display P3.
+// Drawing the engine's pictures. The presenter's layers are the platform's own, in Display P3
+// (macOS `CAMetalLayer` via AppKitView, or browser WebGPU HDR `<canvas>` via HtmlElementView).
 // A decoded picture is Display P3 and the window is sRGB, so it passes through an exact
 // conversion on the GPU (shaders/display_p3_to_srgb.frag).
 import 'dart:ui' as ui;
 
-import 'package:flutter/rendering.dart' show PlatformViewHitTestBehavior;
-import 'package:flutter/services.dart' show StandardMessageCodec;
 import 'package:flutter/widgets.dart';
 
-import '../../engine/presenter.dart';
+import 'picture_web.dart' if (dart.library.io) 'picture_native.dart' as platform;
 
 abstract final class ColourConversion {
   static ui.FragmentProgram? _program;
@@ -43,20 +42,14 @@ class EnginePicture extends StatelessWidget {
       RawImage(image: image, fit: fit, filterQuality: FilterQuality.medium));
 }
 
-/// A layer of the native presenter, which the platform draws in the engine's Display P3, with
-/// EDR where the screen has it; the gestures over it stay the editor's. Comparing blends with
-/// the matching `.original` frame inside the same platform view so no view is torn down.
+/// A layer of the native/web presenter, which the platform draws in Display P3, with EDR/extended
+/// range where the display supports it; the gestures over it stay the editor's. Comparing blends
+/// with the matching `.original` frame inside the same platform view so no view is torn down.
 class PresentedLayer extends StatelessWidget {
   const PresentedLayer(this.layer, {super.key});
 
   final String layer;
 
   @override
-  Widget build(BuildContext context) => AppKitView(
-        key: ValueKey(layer),
-        viewType: NativePresenter.viewType,
-        creationParams: {'layer': layer},
-        creationParamsCodec: const StandardMessageCodec(),
-        hitTestBehavior: PlatformViewHitTestBehavior.transparent,
-      );
+  Widget build(BuildContext context) => platform.buildPresentedLayer(layer);
 }

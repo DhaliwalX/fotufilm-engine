@@ -1798,6 +1798,10 @@ void ff_surface_destroy(ff_context_t /*ctx*/, ff_surface_t surface) {
     delete surface;
 }
 
+uint64_t ff_surface_gpu_handle_id(ff_surface_t surface) {
+    return (surface && surface->handle.valid()) ? surface->handle.id : 0ull;
+}
+
 ff_status_t ff_surface_upload_host(ff_context_t ctx,
                                    const ff_host_buffer_view_t* src,
                                    ff_surface_t* out_gpu_surface)
