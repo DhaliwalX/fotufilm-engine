@@ -1,6 +1,6 @@
 // The app's own dialogs: the host that shows the one the editor asks for (Settings, Plug-ins, a
-// film pack's notice, an update, Browser support), and the card and alert they are drawn in
-// (Spectrum's Dialog and AlertDialog).
+// film pack's notice, an update, Browser support, 2.0's question about Vogel), and the card and
+// alert they are drawn in (Spectrum's Dialog and AlertDialog).
 import 'package:flutter/widgets.dart';
 
 import '../../model/app_dialogs.dart';
@@ -13,6 +13,7 @@ import 'settings_dialog.dart';
 import 'shortcuts_dialog.dart';
 import 'support_dialog.dart';
 import 'update_dialog.dart';
+import 'vogel_intro_dialog.dart';
 
 /// Shows the dialog `editor.dialogs` asks for over the window, and refreshes the film packs and
 /// plug-ins when the window comes back to the front: either may have changed behind it. It takes
@@ -57,7 +58,7 @@ class _AppDialogHostState extends State<AppDialogHost> {
         ..open = requested
         ..requested = null;
       _shown = showModal(context, (close) => _dialog(requested),
-          dismissible: requested != AppDialog.update);
+          dismissible: requested != AppDialog.update && requested != AppDialog.vogelIntro);
       _watch(_shown!, requested);
     } else if (dialogs.open == null && _shown != null) {
       final shown = _shown!;
@@ -73,6 +74,7 @@ class _AppDialogHostState extends State<AppDialogHost> {
       _shown = null;
       if (dialog == AppDialog.plugins) widget.editor.plugins.dialogClosed();
       if (dialog == AppDialog.filmPack) widget.editor.filmPacks.notice = null;
+      if (dialog == AppDialog.vogelIntro) widget.editor.vogelIntro.dialogClosed();
       if (dialogs.open == dialog) dialogs.close();
     };
   }
@@ -87,6 +89,7 @@ class _AppDialogHostState extends State<AppDialogHost> {
       AppDialog.update => UpdateDialog(editor: editor, onClose: close),
       AppDialog.support => SupportDialog(onClose: close),
       AppDialog.shortcuts => ShortcutsDialog(editor: editor, onClose: close),
+      AppDialog.vogelIntro => VogelIntroDialog(editor: editor),
     };
   }
 

@@ -7,10 +7,15 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class AppSettings extends ChangeNotifier {
-  AppSettings._(this._prefs);
+  AppSettings._(SharedPreferencesWithCache this._prefs)
+      : keptBefore = _prefs.keys.any((key) => key.startsWith(prefix));
 
   /// Settings that are not kept, for tests and for a host without storage.
-  AppSettings.memory() : _prefs = null;
+  AppSettings.memory({this.keptBefore = false}) : _prefs = null;
+
+  /// Whether this device kept anything of Fotufilm's when it opened: someone who has used it
+  /// here before.
+  final bool keptBefore;
 
   static Future<AppSettings> load() async {
     try {
@@ -23,6 +28,9 @@ class AppSettings extends ChangeNotifier {
 
   final SharedPreferencesWithCache? _prefs;
   final Map<String, Object?> _memory = {};
+
+  /// Keys given a value by [set], for [isStored] without storage (`_memory` also caches defaults).
+  final Set<String> _setKeys = {};
   final List<Future<void>> _pendingWrites = [];
 
   void _track(Future<void> write) {
@@ -50,7 +58,8 @@ class AppSettings extends ChangeNotifier {
     'startingFilm': null,
     'startingFormat': null,
     'startingHDR': 'off',
-    'renderEngine': 'halide',
+    // Vogel wherever the host offers it; a host without it (Linux, Android) runs its only engine.
+    'renderEngine': 'vogel',
     'grainModel': 'clump',
     'halationModel': 'legacy',
     'estimatedHalation': false,
@@ -105,7 +114,7 @@ class AppSettings extends ChangeNotifier {
 
   /// Whether `key` holds a value of its own rather than its default.
   bool isStored(String key) =>
-      _prefs?.containsKey('$prefix$key') ?? (_memory.containsKey(key) && _memory[key] != null);
+      _prefs?.containsKey('$prefix$key') ?? (_setKeys.contains(key) && _memory[key] != null);
 
   /// Stored keys starting with `keyPrefix` (without [prefix]).
   Iterable<String> keysWithPrefix(String keyPrefix) {
@@ -127,6 +136,7 @@ class AppSettings extends ChangeNotifier {
 
   void set(String key, Object? value) {
     _memory[key] = value;
+    _setKeys.add(key);
     final prefs = _prefs;
     if (prefs != null) {
       if (value == null && !defaults.containsKey(key)) {
@@ -142,6 +152,7 @@ class AppSettings extends ChangeNotifier {
   void resetAll() {
     for (final key in defaults.keys) {
       _memory.remove(key);
+      _setKeys.remove(key);
       final prefs = _prefs;
       if (prefs != null) _track(prefs.remove('$prefix$key'));
     }

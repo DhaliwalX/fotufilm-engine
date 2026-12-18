@@ -903,12 +903,14 @@ OfxStatus describeInContext(OfxImageEffectHandle effect) {
     // Define kRenderEngineParam at the top level of the inspector (above Input) so users can
     // switch engines immediately without expanding Pipeline, and so projects saved with Vogel on
     // Apple Silicon fail explicitly on builds without Vogel rather than silently falling back.
+    // Vogel is the default wherever it is compiled in; a build without it (Linux) starts on Halide.
     {
         OfxPropertySetHandle engineProps = defineChoice(
             set, kRenderEngineParam, "Render Engine",
             "Selects the active film rendering engine. When Vogel (Metal, Beta) is chosen, frames render "
             "strictly on Vogel with no automatic fallback to Halide.",
-            nullptr, {"Halide (Metal)", "Vogel (Metal, Beta)"}, 0);
+            nullptr, {"Halide (Metal)", "Vogel (Metal, Beta)"},
+            fotufilm::VogelOfxSession::isCompiledIn() ? 1 : 0);
         if (engineProps) {
             gProperty->propSetInt(engineProps, kOfxParamPropAnimates, 0, 0);
             gProperty->propSetInt(engineProps, kOfxParamPropPersistant, 0, 1);

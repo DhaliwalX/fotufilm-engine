@@ -42,6 +42,7 @@ import 'round_trip.dart';
 import 'scan_session.dart';
 import 'selective.dart';
 import 'settings.dart';
+import 'vogel_intro.dart';
 import 'startup.dart';
 import 'strip_selection.dart';
 import 'updates.dart';
@@ -171,6 +172,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   late final filmPacks = FilmPacks(this);
   late final plugins = Plugins(this);
   late final updates = Updates(this);
+  late final vogelIntro = VogelIntro(this);
   late final layout = PanelLayout(this);
   final startup = ValueNotifier(StartupState.initial);
 
@@ -486,36 +488,54 @@ class EditorModel extends ChangeNotifier implements RenderHost {
 
   // ── Start-up ──────────────────────────────────────────────────────────────────────────────
 
+  /// The engine this session develops on: a host's only engine, else the one chosen in Settings,
+  /// else Vogel, the default, where the host offers it.
+  @visibleForTesting
+  Future<void> adoptRenderEngine(EngineConnection engine) async {
+    final offered = ((engine.capabilities['renderEngines'] as List?) ?? const []).cast<Json>();
+    if (offered.length == 1) {
+      // Single-engine host (e.g., Slang/Vogel-only browser build): adopt it directly and
+      // ignore any legacy persisted engine preference so existing sessions migrate seamlessly.
+      final only = offered.first['id'] as String?;
+      if (only != null && only.isNotEmpty) _activeRenderEngine = only;
+    } else {
+      // Vogel is the default; an engine someone picked in Settings is their choice, and only
+      // a choice is held to strictly. The default on a host that cannot run Vogel stays on the
+      // host's own engine rather than refusing to start. (Asked before `get`, which remembers
+      // the default it read.)
+      final chosen = settings.isStored('renderEngine');
+      final wantedEngine = settings.get<String>('renderEngine');
+      if (wantedEngine != null && wantedEngine != 'halide') {
+        if (!offered.any((entry) => entry['id'] == wantedEngine)) {
+          // Strict no-fallback (§4.5): surface explicit error instead of silently running Halide.
+          if (chosen) {
+            error =
+                "Selected render engine '$wantedEngine' is not available in this build (no fallback to Halide).";
+          }
+        } else {
+          try {
+            final switched = await engine.call('setRenderEngine', {'engine': wantedEngine});
+            _activeRenderEngine = switched.json['renderEngine'] as String? ?? wantedEngine;
+            backendName = switched.json['backendName'] as String? ?? backendName;
+          } catch (e) {
+            // Strict no-fallback: keep the user's choice and surface the exact engine failure.
+            if (chosen) {
+              error = '$e';
+            } else {
+              debugPrint('Vogel could not start, so this session develops on Halide: $e');
+            }
+          }
+        }
+      }
+    }
+  }
+
   Future<void> start({bool headless = false}) async {
     if (headless) filmSuggestion.paused = true;
     try {
       startup.value = StartupState.connecting;
       final engine = await connectEngine();
-      final offered = ((engine.capabilities['renderEngines'] as List?) ?? const []).cast<Json>();
-      if (offered.length == 1) {
-        // Single-engine host (e.g., Slang/Vogel-only browser build): adopt it directly and
-        // ignore any legacy persisted engine preference so existing sessions migrate seamlessly.
-        final only = offered.first['id'] as String?;
-        if (only != null && only.isNotEmpty) _activeRenderEngine = only;
-      } else {
-        final wantedEngine = settings.get<String>('renderEngine');
-        if (wantedEngine != null && wantedEngine != 'halide') {
-          if (!offered.any((entry) => entry['id'] == wantedEngine)) {
-            // Strict no-fallback (§4.5): surface explicit error instead of silently running Halide.
-            error =
-                "Selected render engine '$wantedEngine' is not available in this build (no fallback to Halide).";
-          } else {
-            try {
-              final switched = await engine.call('setRenderEngine', {'engine': wantedEngine});
-              _activeRenderEngine = switched.json['renderEngine'] as String? ?? wantedEngine;
-              backendName = switched.json['backendName'] as String? ?? backendName;
-            } catch (e) {
-              // Strict no-fallback: keep the user's choice and surface the exact engine failure.
-              error = '$e';
-            }
-          }
-        }
-      }
+      await adoptRenderEngine(engine);
       startup.value = StartupState.loadingFilms;
       await loadStocks(engine);
       final address = engine.address;
@@ -560,9 +580,12 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     }
     notifyListeners();
     if (engine != null && !headless) {
-      filmPacks.launch();
-      plugins.launch();
-      updates.launch();
+      // 2.0's question about Vogel comes first; the other offers wait for its answer.
+      vogelIntro.launch(then: () {
+        filmPacks.launch();
+        plugins.launch();
+        updates.launch();
+      });
       filmSuggestion.refresh();
     }
   }

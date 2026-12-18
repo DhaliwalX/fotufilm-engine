@@ -554,6 +554,11 @@ void buildSuites() {
     gThreadSuite.mutexTryLock = hostMutexTryLock;
 }
 
+// The Render Engine the plug-in declares as its default: Vogel where it is compiled in, Halide
+// elsewhere. Most of this harness checks the Halide pipeline, so applyDefaults starts every effect
+// on Halide; the Vogel checks choose Vogel themselves.
+int gDeclaredRenderEngine = -1;
+
 void applyDefaults(ParamSet &set) {
     for (auto &entry : set.params) {
         Param *param = entry.second.get();
@@ -569,6 +574,10 @@ void applyDefaults(ParamSet &set) {
         } else {
             propGetInt(handleOf(param->properties), kOfxParamPropDefault, 0,
                        &param->intValue);
+            if (entry.first == "renderEngine") {
+                gDeclaredRenderEngine = param->intValue;
+                param->intValue = 0;
+            }
         }
     }
 }
@@ -4956,6 +4965,8 @@ int runVogelOfxTests(bool benchmarkOnly) {
               "exposes renderEngine choice with Halide and Vogel");
         check(optionIndexContaining("renderEngine", "Vogel") == 1,
               "option 1 of renderEngine is Vogel");
+        check(gDeclaredRenderEngine == 1,
+              "renderEngine defaults to Vogel where Vogel is compiled in");
         {
             char *parent = nullptr;
             propGetString(handleOf(instance.params.params.at("renderEngine")->properties),
