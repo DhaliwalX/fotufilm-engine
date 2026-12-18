@@ -341,6 +341,70 @@ bool applyLightLeak(const ff_light_leak_t* leak, film::graph::FilmSimulateParams
     return true;
 }
 
+bool applyCameraSensor(const float* ssf_3x81,
+                       const float* capture_illum_81,
+                       float capture_kelvin,
+                       int32_t input_is_camera_linear,
+                       const float* camera_to_rec2020_3x3,
+                       film::graph::FilmSimulateParams& sim,
+                       std::string& err)
+{
+    sim.camera_sensor = {};
+    if (!ssf_3x81) return true;
+    if (!std::isfinite(capture_kelvin) || capture_kelvin < 0.0f) {
+        err = "camera_sensor: capture_illuminant_kelvin must be finite and >= 0";
+        return false;
+    }
+    double chSum[3] = {0.0, 0.0, 0.0};
+    for (int c = 0; c < 3; ++c) {
+        for (size_t i = 0; i < film::core::kSpectralBands; ++i) {
+            const float v = ssf_3x81[static_cast<size_t>(c) * film::core::kSpectralBands + i];
+            if (!std::isfinite(v) || v < 0.0f) {
+                err = "camera_sensor: camera_ssf_3x81 contains non-finite or negative sample";
+                return false;
+            }
+            sim.camera_sensor.camera_ssf[c][i] = v;
+            chSum[c] += static_cast<double>(v);
+        }
+        if (chSum[c] <= 1e-12) {
+            err = "camera_sensor: camera_ssf_3x81 channel has zero energy";
+            return false;
+        }
+    }
+    if (capture_illum_81) {
+        double illSum = 0.0;
+        for (size_t i = 0; i < film::core::kSpectralBands; ++i) {
+            const float v = capture_illum_81[i];
+            if (!std::isfinite(v) || v < 0.0f) {
+                err = "camera_sensor: capture_illuminant_81 contains non-finite or negative sample";
+                return false;
+            }
+            sim.camera_sensor.capture_illum[i] = v;
+            illSum += static_cast<double>(v);
+        }
+        if (illSum <= 1e-12) {
+            err = "camera_sensor: capture_illuminant_81 has zero energy";
+            return false;
+        }
+    } else if (capture_kelvin > 0.0f) {
+        sim.camera_sensor.capture_illum = film::assets::illuminantAtLocusNorm(capture_kelvin);
+    }
+    const film::core::Spectrum81 lumIll = (capture_illum_81 || capture_kelvin > 0.0f)
+        ? sim.camera_sensor.capture_illum
+        : film::assets::illuminantD65Norm();
+    sim.camera_sensor.luma_weights = film::graph::fitCameraLumaWeights(sim.camera_sensor.camera_ssf, lumIll);
+    sim.camera_sensor.active = true;
+    sim.camera_sensor.input_is_camera_linear = (input_is_camera_linear != 0);
+    if (camera_to_rec2020_3x3) {
+        if (!film::graph::invertWhitePreserving3x3(camera_to_rec2020_3x3, sim.camera_sensor.rec2020_to_cam)) {
+            err = "camera_sensor: camera_to_rec2020_3x3 is non-finite or singular";
+            return false;
+        }
+        sim.camera_sensor.has_rec2020_to_cam = true;
+    }
+    return true;
+}
+
 // The variable-contrast enlarger's filtration: magenta (hardens) and yellow (softens) densities as
 // spectral transmittance, shared by still and stream descriptors.
 film::core::Spectrum81 vcFilterTransmittance(float magenta, float yellow) {
@@ -847,6 +911,9 @@ bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConf
         g.display.delivery_intent        = film::graph::DisplayDeliveryIntent::Legacy;
     }
     if (g.producer != film::session::ProducerKind::Scan && !applyLightLeak(d.light_leak, g.simulate, err)) return false;
+    if (g.producer != film::session::ProducerKind::Scan &&
+        !applyCameraSensor(d.camera_ssf_3x81, d.capture_illuminant_81, d.capture_illuminant_kelvin,
+                           d.input_is_camera_linear, d.camera_to_rec2020_3x3, g.simulate, err)) return false;
     return true;
 }
 
@@ -1172,6 +1239,8 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
         sc.display.delivery_intent         = film::graph::DisplayDeliveryIntent::Legacy;
     }
     if (!applyLightLeak(d.light_leak, sc.simulate, err)) return false;
+    if (!applyCameraSensor(d.camera_ssf_3x81, d.capture_illuminant_81, d.capture_illuminant_kelvin,
+                           d.input_is_camera_linear, d.camera_to_rec2020_3x3, sc.simulate, err)) return false;
     return true;
 }
 
@@ -1449,6 +1518,10 @@ void ff_graph_desc_init_default(ff_graph_desc_t* desc) {
     desc->print_hdr_shoulder          = 0.5f;
     desc->print_hdr_specular_expand   = 0.0f;
     desc->print_hdr_highlight_chroma  = 0.65f;
+    desc->camera_ssf_3x81             = nullptr;
+    desc->capture_illuminant_81       = nullptr;
+    desc->capture_illuminant_kelvin   = 0.0f;
+    desc->input_is_camera_linear      = 0;
 }
 
 void ff_stream_desc_init_default(ff_stream_desc_t* desc) {
@@ -1528,6 +1601,10 @@ void ff_stream_desc_init_default(ff_stream_desc_t* desc) {
     desc->print_hdr_shoulder          = 0.5f;
     desc->print_hdr_specular_expand   = 0.0f;
     desc->print_hdr_highlight_chroma  = 0.65f;
+    desc->camera_ssf_3x81             = nullptr;
+    desc->capture_illuminant_81       = nullptr;
+    desc->capture_illuminant_kelvin   = 0.0f;
+    desc->input_is_camera_linear      = 0;
 }
 
 ff_status_t ff_context_create_metal(const ff_context_desc_t* desc,

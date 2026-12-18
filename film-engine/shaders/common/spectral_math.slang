@@ -236,6 +236,128 @@ float3 sampleExposureLUT3x97Fast(Texture3D<float4> expLutTex, SamplerState smp, 
     return expLutTex.SampleLevel(smp, float3(uvCoord.x, uvCoord.y, wCoord), 0.0f).xyz;
 }
 
+// Exact C1 quadratic soft-min for RPR3 relative-ceiling passive/emission transition.
+// Returns float2(yPassFrac, passiveShare):
+//   - y <= (1 - band) * lim : passiveShare = 1.0 (100% passive, zero emission bleed)
+//   - y >= (1 + band) * lim : passiveShare = lim / y (exact physical linear additivity)
+float2 softPassiveFraction(float y, float lim, float band)
+{
+    if (y <= 0.0f || lim <= 1e-6f) {
+        return float2(0.0f, 0.0f);
+    }
+    float r = y / lim;
+    float lo = 1.0f - band;
+    float hi = 1.0f + band;
+    if (r <= lo) {
+        return float2(r, 1.0f);
+    }
+    if (r >= hi) {
+        return float2(1.0f, 1.0f / r);
+    }
+    float u = clamp((r - lo) / max(2.0f * band, 1e-6f), 0.0f, 1.0f);
+    float yPassFrac = r - band * u * u;
+    return float2(yPassFrac, yPassFrac / r);
+}
+
+// Manual FP32 bilinear+linear lookup on packed 3D RPR3 ExposureLUT stored in
+// Texture3D(gridN, gridN, 3 * albedoDim), where z = face * albedoDim + slice:
+//   slices 0..albedoDim-2 = pure passive exposure (.xyz), slice albedoDim-1 = emission (.xyz) & ceiling (.w).
+float3 sampleExposureLUT3D(Texture3D<float4> expLutTex, float3 domUnit, float y,
+                           int gridN, int albedoDim, float ceilSoftBand)
+{
+    int face = 0;
+    float2 uv = float2(0.0f);
+    if (domUnit.x >= domUnit.y && domUnit.x >= domUnit.z) {
+        face = 0;
+        uv = float2(domUnit.y, domUnit.z);
+    } else if (domUnit.y >= domUnit.z) {
+        face = 1;
+        uv = float2(domUnit.z, domUnit.x);
+    } else {
+        face = 2;
+        uv = float2(domUnit.x, domUnit.y);
+    }
+
+    float2 s = clamp(uv, float2(0.0f), float2(1.0f)) * float(gridN - 1);
+    int2 i0 = min(int2(floor(s)), int2(gridN - 2));
+    float2 f = s - float2(i0);
+
+    int passiveSlices = albedoDim - 1;
+    int zEmis = face * albedoDim + passiveSlices;
+    float4 e00 = expLutTex.Load(int4(i0.x,     i0.y,     zEmis, 0));
+    float4 e10 = expLutTex.Load(int4(i0.x + 1, i0.y,     zEmis, 0));
+    float4 e01 = expLutTex.Load(int4(i0.x,     i0.y + 1, zEmis, 0));
+    float4 e11 = expLutTex.Load(int4(i0.x + 1, i0.y + 1, zEmis, 0));
+    float4 emisCeil = lerp(lerp(e00, e10, f.x), lerp(e01, e11, f.x), f.y);
+
+    float2 fracShare = softPassiveFraction(y, max(emisCeil.w, 0.0f), ceilSoftBand);
+    float passiveShare = fracShare.y;
+    if (passiveShare <= 0.0f) {
+        return max(emisCeil.xyz, float3(0.0f));
+    }
+
+    float spos = sqrt(clamp(fracShare.x, 0.0f, 1.0f)) * float(passiveSlices - 1);
+    int si = min(int(floor(spos)), passiveSlices - 2);
+    float ts = spos - float(si);
+    int z0 = face * albedoDim + si;
+    int z1 = z0 + 1;
+
+    float3 p000 = expLutTex.Load(int4(i0.x,     i0.y,     z0, 0)).xyz;
+    float3 p100 = expLutTex.Load(int4(i0.x + 1, i0.y,     z0, 0)).xyz;
+    float3 p010 = expLutTex.Load(int4(i0.x,     i0.y + 1, z0, 0)).xyz;
+    float3 p110 = expLutTex.Load(int4(i0.x + 1, i0.y + 1, z0, 0)).xyz;
+    float3 p0 = lerp(lerp(p000, p100, f.x), lerp(p010, p110, f.x), f.y);
+
+    float3 p001 = expLutTex.Load(int4(i0.x,     i0.y,     z1, 0)).xyz;
+    float3 p101 = expLutTex.Load(int4(i0.x + 1, i0.y,     z1, 0)).xyz;
+    float3 p011 = expLutTex.Load(int4(i0.x,     i0.y + 1, z1, 0)).xyz;
+    float3 p111 = expLutTex.Load(int4(i0.x + 1, i0.y + 1, z1, 0)).xyz;
+    float3 p1 = lerp(lerp(p001, p101, f.x), lerp(p011, p111, f.x), f.y);
+
+    float3 passExp = lerp(p0, p1, ts);
+    return max(lerp(emisCeil.xyz, passExp, passiveShare), float3(0.0f));
+}
+
+// Fast 4K60 streaming hardware TMU lookup on RGBA16Float 3D RPR3 ExposureLUT:
+// 1 bilinear tap for (E_emission, ceiling) + 1 hardware trilinear tap across contiguous passive slices 0..P-1
+// with ZERO cross-face or cross-slice bleed!
+float3 sampleExposureLUT3DFast(Texture3D<float4> expLutTex, SamplerState smp, float3 domUnit, float y,
+                               int gridN, int albedoDim, float ceilSoftBand)
+{
+    float face = 0.0f;
+    float2 uv = float2(0.0f);
+    if (domUnit.x >= domUnit.y && domUnit.x >= domUnit.z) {
+        face = 0.0f;
+        uv = float2(domUnit.y, domUnit.z);
+    } else if (domUnit.y >= domUnit.z) {
+        face = 1.0f;
+        uv = float2(domUnit.z, domUnit.x);
+    } else {
+        face = 2.0f;
+        uv = float2(domUnit.x, domUnit.y);
+    }
+
+    float invN = 1.0f / float(gridN);
+    float2 uvCoord = (clamp(uv, float2(0.0f), float2(1.0f)) * float(gridN - 1) + float2(0.5f)) * invN;
+    float invDepth = 1.0f / float(3 * albedoDim);
+    float fBase = face * float(albedoDim);
+    float passiveLast = float(albedoDim - 2);
+
+    float wEmis = (fBase + float(albedoDim - 1) + 0.5f) * invDepth;
+    float4 emisCeil = expLutTex.SampleLevel(smp, float3(uvCoord.x, uvCoord.y, wEmis), 0.0f);
+
+    float2 fracShare = softPassiveFraction(y, max(emisCeil.w, 0.0f), ceilSoftBand);
+    float passiveShare = fracShare.y;
+    if (passiveShare <= 0.0f) {
+        return max(emisCeil.xyz, float3(0.0f));
+    }
+
+    float spos = clamp(sqrt(clamp(fracShare.x, 0.0f, 1.0f)) * passiveLast, 0.0f, passiveLast);
+    float wPass = (fBase + spos + 0.5f) * invDepth;
+    float3 passExp = expLutTex.SampleLevel(smp, float3(uvCoord.x, uvCoord.y, wPass), 0.0f).xyz;
+    return max(lerp(emisCeil.xyz, passExp, passiveShare), float3(0.0f));
+}
+
 #ifdef FILM_STREAM_FAST_LUT
 [[vk::binding(FILM_LINEAR_SAMPLER_BINDING, 0)]] SamplerState gLinearClampSampler;
 #define FILM_SAMPLE_LUT3D(tex, uvw, dim) sampleLut3DTrilinear((tex), gLinearClampSampler, (uvw), (dim))

@@ -25,6 +25,7 @@ enum PortableCodecs {
         var white: [Float]?
         var cameraMatrix: [Float]?
         var camera: CameraIdentity?
+        var cameraSensor: CameraSensorObservation?
         var lensShot: LensShot?
         var sensorFrame: SensorFrame?
         /// The Exif record an export carries (`ffc_encode`).
@@ -144,6 +145,7 @@ struct PortableImageDecoder: HostImageDecoder {
         image.lensShot = scene.lensShot
         image.captureMetadata = scene.exif.map { ["exif": $0] }
         image.sensorFrame = scene.sensorFrame
+        image.cameraSensor = scene.cameraSensor
         image.isRAW = scene.isRAW
         if scene.isRAW {
             image.decodeReduced = { longEdge in
@@ -175,6 +177,7 @@ struct PortableImageDecoder: HostImageDecoder {
         image.lensShot = scene.lensShot
         image.captureMetadata = scene.exif.map { ["exif": $0] }
         image.sensorFrame = scene.sensorFrame
+        image.cameraSensor = scene.cameraSensor
         image.isRAW = true
         let natural = max(raw.width, raw.height)
         image.decodeLarger = { longEdge in
@@ -193,6 +196,8 @@ struct PortableImageDecoder: HostImageDecoder {
             camera: raw.decoded.camera, sceneKelvin: raw.decoded.sceneKelvin) {
             CameraProfileCorrection.apply(corrected.matrix, toRGBA: &raw.decoded.rgba)
         }
+        raw.decoded.cameraSensor = CameraProfileCorrection.sensorObservation(
+            camera: raw.decoded.camera, sceneKelvin: raw.decoded.sceneKelvin)
         return raw
     }
     #endif
@@ -200,9 +205,13 @@ struct PortableImageDecoder: HostImageDecoder {
     private static func scene(_ url: URL, rawLongEdge: Int,
                               options: UInt32 = UInt32(FFC_DECODE_SCENE)) throws -> PortableCodecs.Decoded {
         var scene = try PortableCodecs.decode(url, options: options, rawLongEdge: rawLongEdge)
-        if scene.isRAW, let corrected = CameraProfileCorrection.resolve(
-            camera: scene.camera, sceneKelvin: scene.sceneKelvin) {
-            CameraProfileCorrection.apply(corrected.matrix, toRGBA: &scene.rgba)
+        if scene.isRAW {
+            if let corrected = CameraProfileCorrection.resolve(
+                camera: scene.camera, sceneKelvin: scene.sceneKelvin) {
+                CameraProfileCorrection.apply(corrected.matrix, toRGBA: &scene.rgba)
+            }
+            scene.cameraSensor = CameraProfileCorrection.sensorObservation(
+                camera: scene.camera, sceneKelvin: scene.sceneKelvin)
         }
         return scene
     }

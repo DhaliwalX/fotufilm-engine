@@ -1,5 +1,36 @@
 import Foundation
 
+/// Measured camera spectral observation carried from RAW ingest into spectral film exposure
+/// (Vogel GPU Tier 1B Bayesian upsampling). When attached to `FotufilmEngine.Options`, Vogel
+/// inverts the capture-illuminant camera-to-working matrix (or reads white-balanced camera-linear
+/// pixels directly) and evaluates the exact Bayesian reflectance posterior under the camera's
+/// measured spectral sensitivity functions.
+public struct CameraSensorObservation: Equatable, Hashable, Sendable {
+    /// Bundled or registered `CameraSpectralProfile.id` (e.g. from `rawtoaces-data`).
+    public var profileID: String
+    /// Capture scene correlated colour temperature in kelvin (used to form the sensor's
+    /// spectral observation operator and white-balance normalization).
+    public var captureKelvin: Float
+    /// `true` when the input scene buffer holds white-balanced camera-linear RGB (Mode 1);
+    /// `false` (default) when the input holds linear Rec.2020 produced by camera matrix
+    /// conversion (Mode 2), which Vogel inverts using `cameraToRec2020`.
+    public var inputIsCameraLinear: Bool
+    /// Optional 3×3 row-major matrix (9 floats) mapping white-balanced camera-linear RGB to
+    /// linear Rec.2020 for this frame. When `nil` in Mode 2, Vogel resolves the cached dual-
+    /// illuminant matrix for `(profileID, captureKelvin)` or fits one from the prior.
+    public var cameraToRec2020: [Float]?
+
+    public init(profileID: String,
+                captureKelvin: Float,
+                inputIsCameraLinear: Bool = false,
+                cameraToRec2020: [Float]? = nil) {
+        self.profileID = profileID
+        self.captureKelvin = captureKelvin
+        self.inputIsCameraLinear = inputIsCameraLinear
+        self.cameraToRec2020 = cameraToRec2020
+    }
+}
+
 /// Applies the illuminant-aware delta from a resolved dual-illuminant camera profile.
 /// Frames remain bit-identical when the camera, scene temperature, or significant correction is
 /// unavailable. Anchor solves are cached per profile.
@@ -62,6 +93,40 @@ public enum CameraProfileCorrection {
         guard deviation > minimumDeviation else { return nil }
         return Resolved(profileID: profile.id, cct: sceneKelvin,
                         matrix: matrix, maxDeviation: deviation)
+    }
+
+    /// Returns the cached 3×3 row-major white-preserving camera-to-Rec.2020 matrix (9 floats)
+    /// for a measured `CameraSpectralProfile` at `cct`, or nil when the profile is unknown.
+    public static func cameraToRec2020Matrix(profileID: String, cct: Float) -> [Float]? {
+        guard let profile = CameraSpectralProfileStore.profile(id: profileID),
+              cct.isFinite, cct > 0 else { return nil }
+        let rows = matrices(for: profile).matrix(cct: cct)
+        return [
+            rows[0].x, rows[0].y, rows[0].z,
+            rows[1].x, rows[1].y, rows[1].z,
+            rows[2].x, rows[2].y, rows[2].z,
+        ]
+    }
+
+    /// Resolves a `CameraSensorObservation` for a decoded RAW frame when a measured camera
+    /// spectral profile matches and `isDisabled` is false. Unlike `resolve(camera:sceneKelvin:)`,
+    /// this also succeeds at the 6504 K daylight anchor where no matrix delta was needed on decode.
+    public static func sensorObservation(camera: CameraIdentity?,
+                                         sceneKelvin: Float?) -> CameraSensorObservation? {
+        guard !isDisabled,
+              let profile = CameraSpectralProfileStore.resolve(camera) else { return nil }
+        let cct: Float
+        if let sceneKelvin, sceneKelvin.isFinite, sceneKelvin > 0 {
+            cct = sceneKelvin
+        } else {
+            cct = DualIlluminantMatrices.daylightKelvin
+        }
+        return CameraSensorObservation(
+            profileID: profile.id,
+            captureKelvin: cct,
+            inputIsCameraLinear: false,
+            cameraToRec2020: cameraToRec2020Matrix(profileID: profile.id, cct: cct)
+        )
     }
 
     /// Left-multiplies a row-major camera-to-working matrix by the resolved correction:

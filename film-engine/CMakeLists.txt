@@ -231,7 +231,7 @@ if(APPLE OR EMSCRIPTEN)
             -sNO_EXIT_RUNTIME=1
             -sFILESYSTEM=0
             "-sEXPORTED_RUNTIME_METHODS=[\"ccall\",\"cwrap\",\"UTF8ToString\",\"stringToUTF8\",\"lengthBytesUTF8\",\"HEAPU8\",\"HEAPU16\",\"HEAPU32\",\"HEAP32\",\"HEAPF32\",\"HEAPF64\"]"
-            "-sEXPORTED_FUNCTIONS=[\"_malloc\",\"_free\",\"_vogel_last_error\",\"_vogel_create\",\"_vogel_load_reflectance_prior\",\"_vogel_destroy\",\"_vogel_stock_query\",\"_vogel_add_stock_json\",\"_vogel_remove_stock\",\"_vogel_has_print\",\"_vogel_has_paper\",\"_vogel_has_vc_paper\",\"_vogel_select_input\",\"_vogel_set_input_rgba8\",\"_vogel_set_input_rgba32f\",\"_vogel_desc_reset\",\"_vogel_desc_set_strings\",\"_vogel_desc_set_scanner_arrays\",\"_vogel_desc_apply_slots\",\"_vogel_slot_count\",\"_vogel_scanner_unmix_point\",\"_vogel_render_still\",\"_vogel_render_still_gpu\",\"_vogel_upload_linear_master_f32\",\"_vogel_hdr_composite_gpu\",\"_vogel_hdr_compute_histogram\",\"_vogel_readback_composite_rgba8\",\"_vogel_release_hdr_slot\"]"
+            "-sEXPORTED_FUNCTIONS=[\"_malloc\",\"_free\",\"_vogel_last_error\",\"_vogel_create\",\"_vogel_load_reflectance_prior\",\"_vogel_destroy\",\"_vogel_stock_query\",\"_vogel_add_stock_json\",\"_vogel_remove_stock\",\"_vogel_has_print\",\"_vogel_has_paper\",\"_vogel_has_vc_paper\",\"_vogel_select_input\",\"_vogel_set_input_rgba8\",\"_vogel_set_input_rgba32f\",\"_vogel_desc_reset\",\"_vogel_desc_set_strings\",\"_vogel_desc_set_scanner_arrays\",\"_vogel_desc_set_camera_sensor\",\"_vogel_desc_apply_slots\",\"_vogel_slot_count\",\"_vogel_scanner_unmix_point\",\"_vogel_render_still\",\"_vogel_render_still_gpu\",\"_vogel_upload_linear_master_f32\",\"_vogel_hdr_composite_gpu\",\"_vogel_hdr_compute_histogram\",\"_vogel_readback_composite_rgba8\",\"_vogel_release_hdr_slot\"]"
         )
     endif()
 
@@ -424,6 +424,22 @@ if(APPLE AND TARGET FilmGraph AND SLANGC_EXECUTABLE)
             "${TEST_PACK_PATH}"
             "${SHADER_METAL_OUT}"
     )
+
+    # RPR3 (Vogel-Bayes) Tier 1A 3D Relative-Ceiling Manifold & Tier 1B GPU Sensor-Native Direct Inversion Suite
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../Sources/FotufilmCore/Resources/rec2020-reflectance-prior.coeff" AND
+       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../Sources/FotufilmCore/CameraProfiles/Sony_ILCE-7M4_380_780_5.json")
+        add_executable(test_rpr3_bayes_upsampling tests/test_rpr3_bayes_upsampling.cpp)
+        target_link_libraries(test_rpr3_bayes_upsampling PRIVATE FilmCAPI)
+        target_compile_options(test_rpr3_bayes_upsampling PRIVATE -Wall -Wextra -Wpedantic)
+        add_dependencies(test_rpr3_bayes_upsampling film_test_pack)
+        add_test(NAME rpr3_bayes_upsampling
+            COMMAND test_rpr3_bayes_upsampling
+                "${TEST_PACK_PATH}"
+                "${SHADER_METAL_OUT}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../Sources/FotufilmCore/Resources/rec2020-reflectance-prior.coeff"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../Sources/FotufilmCore/CameraProfiles/Sony_ILCE-7M4_380_780_5.json"
+        )
+    endif()
 
     add_test(NAME slang_wgsl_core_baseline
         COMMAND "${FILM_PYTHON3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_slang_shaders.py"

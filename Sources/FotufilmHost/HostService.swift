@@ -1091,6 +1091,7 @@ public final class HostService {
                                contentHeadroom: image.contentHeadroom, edit: edit,
                                frameIndex: image.pace.frameIndex, realtime: image.pace.realtime,
                                unexposedEdge: unexposedEdge,
+                               cameraSensor: image.cameraSensor,
                                engineOverride: engineOverride,
                                into: .init(maxEdge: 0, format: .rgba32FloatLinearP3,
                                            pixels: buffer.baseAddress!, rowBytes: width * 16,
@@ -1200,6 +1201,7 @@ public final class HostService {
                                    contentHeadroom: image.contentHeadroom, edit: edit,
                                    frameIndex: image.pace.frameIndex,
                                    realtime: image.pace.realtime, unexposedEdge: unexposedEdge,
+                                   cameraSensor: image.cameraSensor,
                                    engineOverride: engineOverride,
                                    into: .init(maxEdge: 0, format: .rgba8DisplayP3,
                                                pixels: buffer.baseAddress!, rowBytes: width * 4,
@@ -1299,10 +1301,12 @@ public final class HostService {
             throw HostEngine.Failure(description: "This pipeline stage is unavailable.")
         }
         func develop(_ step: PipelineWalk.Step) throws -> [UInt8] {
+            var stepOptions = step.options
+            stepOptions.cameraSensor = image.cameraSensor
             var pixels = [UInt8](repeating: 0, count: width * height * 4)
             try pixels.withUnsafeMutableBytes { buffer in
                 try engine.develop(scene, width: width, height: height, film: step.stock,
-                                   options: step.options,
+                                   options: stepOptions,
                                    engineOverride: engineOverride,
                                    into: .init(maxEdge: 0, format: .rgba8DisplayP3,
                                                pixels: buffer.baseAddress!, rowBytes: width * 4,
@@ -1911,6 +1915,7 @@ public final class HostService {
                                contentHeadroom: job.contentHeadroom, edit: job.edit,
                                exactMath: parameters["photoQuality"] as? String != "fast",
                                unexposedEdge: nil,
+                               cameraSensor: job.cameraSensor,
                                into: .init(maxEdge: 0, format: .rgba32FloatLinearP3,
                                            pixels: buffer.baseAddress!,
                                            rowBytes: job.width * 16, capacity: buffer.count))
@@ -2043,6 +2048,7 @@ public final class HostService {
         var plan: HostFrames.Plan?
         var contentHeadroom: Float
         var capture: [String: Any]?
+        var cameraSensor: CameraSensorObservation?
         var negativePictureQuadInOutput: [SIMD2<Float>]?
         var fullOutputSize: (Int, Int) = (0, 0)
         var frameCrop: PrintFramePlacement.Rect?
@@ -2069,6 +2075,7 @@ public final class HostService {
         return StillJob(scene: scene, width: width, height: height, edit: edit, plan: plan,
                         contentHeadroom: prepared.image.contentHeadroom,
                         capture: prepared.image.captureMetadata,
+                        cameraSensor: prepared.image.cameraSensor,
                         negativePictureQuadInOutput: prepared.negativePictureQuadInOutput,
                         fullOutputSize: fullOutputSize,
                         frameCrop: plan?.crop)
@@ -2100,6 +2107,7 @@ public final class HostService {
                 try engine.develop(scene, width: width, height: height,
                                    contentHeadroom: job.contentHeadroom,
                                    edit: job.edit, exactMath: exact, unexposedEdge: unexposedEdge,
+                                   cameraSensor: job.cameraSensor,
                                    engineOverride: engineOverride,
                                    into: .init(maxEdge: 0, format: format,
                                                pixels: buffer.baseAddress!,

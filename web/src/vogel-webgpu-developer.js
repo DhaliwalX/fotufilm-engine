@@ -628,6 +628,8 @@ export class VogelWebGpuDeveloper {
     this._respPtr = mod._malloc(243 * 4);
     this._unmixPtr = mod._malloc(9 * 4);
     this._balPtr = mod._malloc(195 * 4);
+    this._camSsfPtr = mod._malloc(243 * 4);
+    this._camMatPtr = mod._malloc(9 * 4);
     this._strPtr = mod._malloc(256);
     this._strCap = 256;
     this._histBinsPtr = mod._malloc(2816 * 4);
@@ -1838,6 +1840,23 @@ export class VogelWebGpuDeveloper {
         hasUnmix ? this._unmixPtr : 0, hasUnmix ? 1 : 0,
         hasBal ? this._balPtr : 0, hasBal ? 1 : 0,
       );
+    } else if (typeof this.mod._vogel_desc_set_camera_sensor === "function") {
+      const camSensor = controls.cameraSensor || source.cameraSensor || null;
+      const hasSsf = camSensor && (Array.isArray(camSensor.ssf) || ArrayBuffer.isView(camSensor.ssf)) && camSensor.ssf.length === 243;
+      if (hasSsf) {
+        const isCamLin = camSensor.inputIsCameraLinear ? 1 : 0;
+        const hasMat = !isCamLin && (Array.isArray(camSensor.cameraToRec2020) || ArrayBuffer.isView(camSensor.cameraToRec2020)) && camSensor.cameraToRec2020.length === 9;
+        this.mod.HEAPF32.set(camSensor.ssf, this._camSsfPtr >> 2);
+        if (hasMat) this.mod.HEAPF32.set(camSensor.cameraToRec2020, this._camMatPtr >> 2);
+        const capK = Number.isFinite(camSensor.captureKelvin) && camSensor.captureKelvin >= 1000 ? camSensor.captureKelvin : 0;
+        this.mod._vogel_desc_set_camera_sensor(
+          this.handle,
+          this._camSsfPtr, 1,
+          capK,
+          isCamLin,
+          hasMat ? this._camMatPtr : 0, hasMat ? 1 : 0,
+        );
+      }
     }
     const applyCount = Math.min(SLOT.COUNT, supportedSlots);
     if (
@@ -2411,6 +2430,8 @@ export class VogelWebGpuDeveloper {
     if (this._respPtr) this.mod._free(this._respPtr);
     if (this._unmixPtr) this.mod._free(this._unmixPtr);
     if (this._balPtr) this.mod._free(this._balPtr);
+    if (this._camSsfPtr) this.mod._free(this._camSsfPtr);
+    if (this._camMatPtr) this.mod._free(this._camMatPtr);
     if (this._strPtr) this.mod._free(this._strPtr);
     if (this._histBinsPtr) this.mod._free(this._histBinsPtr);
     if (this._histMetaPtr) this.mod._free(this._histMetaPtr);
@@ -2419,6 +2440,8 @@ export class VogelWebGpuDeveloper {
       this._respPtr =
       this._unmixPtr =
       this._balPtr =
+      this._camSsfPtr =
+      this._camMatPtr =
       this._strPtr =
       this._histBinsPtr =
       this._histMetaPtr =

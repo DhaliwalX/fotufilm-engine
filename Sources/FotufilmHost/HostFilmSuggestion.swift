@@ -137,6 +137,7 @@ extension HostService {
             return (try? engine.develop(scene, width: w, height: h,
                                         contentHeadroom: prepared.image.contentHeadroom,
                                         edit: edit,
+                                        cameraSensor: prepared.image.cameraSensor,
                                         into: .init(maxEdge: 0, format: .rgba8DisplayP3,
                                                     pixels: UnsafeMutableRawPointer(bytes.baseAddress!),
                                                     rowBytes: w * 4, capacity: bytes.count))) != nil

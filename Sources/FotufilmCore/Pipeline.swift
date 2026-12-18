@@ -334,6 +334,11 @@ public struct FotufilmEngine {
         /// Measured scene SPD on 380...780 nm in 5 nm steps (81 samples). Overrides both
         /// capture chromaticity and temperature/tint edits. Arbitrary scale; equal-Y normalization.
         public var sceneIlluminantSpectrum: [Float] = []
+        /// Measured camera spectral observation from RAW ingest (profile ID, capture CCT, and
+        /// camera-to-Rec.2020 matrix). When present on Vogel renders with an RPR3 reflectance prior,
+        /// activates GPU Tier 1B Bayesian spectral upsampling conditioned on the camera's measured
+        /// spectral sensitivity curves.
+        public var cameraSensor: CameraSensorObservation? = nil
 
         public var resolvedSceneIlluminant: WhiteBalance {
             resolvedSceneIlluminant(referenceKelvin: WhiteBalance.neutralKelvin)

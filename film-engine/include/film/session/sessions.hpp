@@ -455,6 +455,7 @@ private:
     uint64_t                   prepared_stock_generation_ = 0;
     float                      prepared_push_pull_ = 0.0f;
     bool                       prepared_match_wb_ = true;
+    uint64_t                   prepared_camera_sensor_hash_ = 0;
     bool                       prepared_preserve_status_a_ = false;
     std::string                prepared_print_id_;
     std::string                prepared_paper_id_;

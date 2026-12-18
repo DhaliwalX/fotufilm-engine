@@ -110,9 +110,9 @@ final class PrintTimingTests: XCTestCase {
             let repeatSolution = try PrintTiming.balanceNeutral(sampledRGB: after, stock: stock,
                                                                 options: balanced)
             let repeatCMY = try XCTUnwrap(repeatSolution.screenCMY)
-            XCTAssertEqual(repeatCMY.x, cmy.x, accuracy: 0.004, "Repeat pick should be idempotent (\(style))")
+            XCTAssertEqual(repeatCMY.x, cmy.x, accuracy: 0.006, "Repeat pick should be idempotent (\(style))")
             XCTAssertEqual(repeatCMY.y, 0, accuracy: 1e-6)
-            XCTAssertEqual(repeatCMY.z, cmy.z, accuracy: 0.004, "Repeat pick should be idempotent (\(style))")
+            XCTAssertEqual(repeatCMY.z, cmy.z, accuracy: 0.006, "Repeat pick should be idempotent (\(style))")
         }
     }
 

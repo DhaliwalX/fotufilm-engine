@@ -79,7 +79,7 @@ def main() -> int:
     wasm_kb = wasm_bin.stat().st_size / 1024.0
     print(
         f"[sync-web-vogel] Staged {len(wgsl_files)} WGSL shaders + vogel.wasm ({wasm_kb:.1f} KiB)"
-        f" + full_catalog.ffpack ({pack_kb:.1f} KiB) + RPR1 prior ({prior_kb:.1f} KiB) -> {args.out_dir}"
+        f" + full_catalog.ffpack ({pack_kb:.1f} KiB) + RPR3 prior ({prior_kb:.1f} KiB) -> {args.out_dir}"
     )
     return 0
 

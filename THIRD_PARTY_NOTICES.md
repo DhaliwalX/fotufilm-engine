@@ -27,10 +27,10 @@ it from the system (`brew install halide`).
 ## Measured-reflectance recovery prior
 
 `Sources/FotufilmCore/Resources/rec2020-reflectance-prior.coeff` is a derived
-posterior table fitted by `tools/spectral/generate_reflectance_prior.py`. The
-generator resamples, bounds and statistically aggregates the following open
-measurement sets; the original records and archives are downloaded into a
-local cache and are not copied into this repository:
+`RPR3` Hierarchical Multi-Modal Bayes reflectance and emission prior table
+(plus embedded compact generative prior) fitted strictly from permissive open
+measurement sets. Original measurement records and archives are never copied
+into this repository:
 
 - Roger N. Clark and others, *USGS Spectral Library Version 7*,
   <https://doi.org/10.5066/F7RR1WDJ>, CC0 1.0 / United States public domain.
@@ -51,12 +51,28 @@ local cache and are not copied into this repository:
 - Yan Lu and others, *The International Skin Spectra Archive (ISSA): a
   multicultural human skin phenotype and colour spectra collection*,
   <https://doi.org/10.6084/m9.figshare.28228571.v4>, CC BY 4.0.
+- Takuma Morimoto and others, *Spectral reflectance of natural objects
+  measured in Japan (v1.2)*, <https://zenodo.org/records/5217752>, CC BY 4.0.
+- Fadillah and others, *Munsell Soil Color Chart Spectral Reflectance*,
+  <https://zenodo.org/records/8346858>, CC BY 4.0.
+- Liu and others, *Spectral Database for Early Mural Images in Mogao
+  Grottoes*, <https://zenodo.org/records/7013793>, CC BY 4.0.
+- CIE 224:2017 *Colour Fidelity Index 99 Test Colour Samples* (as distributed
+  by `colour-science/colour`, BSD 3-Clause — full notice reproduced below).
+- Stevens and others, *Floral Petal Reflectance Spectra*,
+  <https://zenodo.org/records/8072374>, CC0 1.0.
+- Griffith and others, *California Flora Leaf Reflectance Spectra (Tilden
+  ASD)*, <https://zenodo.org/records/7537164>, CC BY 4.0.
 
-The generated table is an adaptation: measurements are resampled to the
-engine's 41 bands, implausible records are rejected, small out-of-range values
-are clipped, and the resulting mean and covariance, with a curvature penalty,
-drive bounded quadratic optimisations over the Rec.2020 anchor faces. The coefficient file is recorded by hash in `SOURCE_ASSETS.json`. The CC BY 4.0 licence is at
-<https://creativecommons.org/licenses/by/4.0/>.
+The generated table is a statistical adaptation: measurements are resampled to
+the engine's 81 bands (380–780 nm, 5 nm step), implausible records are rejected,
+out-of-range values are bounded, and a hierarchical mixture of logit-normal
+material experts with smoothness-regularized residual covariances drives
+Bayesian posterior integration over the relative-ceiling AP0-D65 chromaticity
+and brightness manifold (plus a compact generative prior for sensor-native
+inversion). The coefficient file is recorded by hash in `SOURCE_ASSETS.json`.
+The CC BY 4.0 licence is at <https://creativecommons.org/licenses/by/4.0/> and
+CC0 1.0 is at <https://creativecommons.org/publicdomain/zero/1.0/>.
 
 ## OFX image effect API
 

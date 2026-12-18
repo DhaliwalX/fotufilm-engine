@@ -15,7 +15,7 @@ struct alignas(16) UpstreamExposeLeakParamsGPU {
     UpstreamExposeParamsGPU base{};
     LightLeakParamsGPU      leak{};
 };
-static_assert(sizeof(UpstreamExposeLeakParamsGPU) == 544, "UpstreamExposeLeakParamsGPU layout mismatch");
+static_assert(sizeof(UpstreamExposeLeakParamsGPU) == 624, "UpstreamExposeLeakParamsGPU layout mismatch");
 
 bool allFinite(const float* v, size_t n) noexcept {
     for (size_t i = 0; i < n; ++i) {

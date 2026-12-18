@@ -1068,5 +1068,157 @@ final class VogelDeveloperTests: XCTestCase {
             }
         }
     }
+
+    func testVogelTier1BCameraSensorObservationStillAndStream() throws {
+        // 1. CameraProfileCorrection.sensorObservation resolves bundled profiles at both
+        //    tungsten (2856 K) and the exact 6504 K daylight anchor (where matrix delta is identity).
+        let sony = CameraIdentity(make: "SONY", model: "ILCE-7M4")
+        let obsTungsten = try XCTUnwrap(
+            CameraProfileCorrection.sensorObservation(camera: sony, sceneKelvin: 2856),
+            "Expected bundled Sony A7 IV CameraSensorObservation at 2856 K"
+        )
+        XCTAssertEqual(obsTungsten.captureKelvin, 2856, accuracy: 0.5)
+        XCTAssertFalse(obsTungsten.inputIsCameraLinear)
+        let mat = try XCTUnwrap(obsTungsten.cameraToRec2020)
+        XCTAssertEqual(mat.count, 9)
+        // Row sums of white-preserving M_cam(2856K) must equal 1.0.
+        for r in 0..<3 {
+            XCTAssertEqual(mat[r * 3] + mat[r * 3 + 1] + mat[r * 3 + 2], 1.0, accuracy: 1e-4)
+        }
+
+        let obsDaylight = try XCTUnwrap(
+            CameraProfileCorrection.sensorObservation(camera: sony, sceneKelvin: DualIlluminantMatrices.daylightKelvin),
+            "Expected CameraSensorObservation at 6504 K daylight anchor even when matrix delta is nil"
+        )
+        XCTAssertEqual(obsDaylight.profileID, obsTungsten.profileID)
+        XCTAssertNil(CameraProfileCorrection.resolve(camera: sony, sceneKelvin: DualIlluminantMatrices.daylightKelvin))
+
+        // 2. Build a camera-linear scene (neutral 18% grey + saturated patches) and its exact
+        //    M_cam(2856K)-converted linear Rec.2020 scene.
+        let width = 64, height = 48
+        var sceneCam = [Float](repeating: 1.0, count: width * height * 4)
+        var sceneRec = [Float](repeating: 1.0, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let idx = (y * width + x) * 4
+                let q: SIMD3<Float>
+                if y < 16 {
+                    q = SIMD3(0.18, 0.18, 0.18)
+                } else if y < 32 {
+                    let t = Float(x) / Float(width - 1)
+                    q = SIMD3(0.42 * (1 - t) + 0.04 * t, 0.07 * (1 - t) + 0.30 * t, 0.04 + 0.25 * t)
+                } else {
+                    let t = Float(x) / Float(width - 1)
+                    q = SIMD3(0.05 + 0.35 * t, 0.28 * (1 - t) + 0.12 * t, 0.38 * (1 - t) + 0.03 * t)
+                }
+                sceneCam[idx + 0] = q.x
+                sceneCam[idx + 1] = q.y
+                sceneCam[idx + 2] = q.z
+                sceneCam[idx + 3] = 1.0
+
+                sceneRec[idx + 0] = mat[0] * q.x + mat[1] * q.y + mat[2] * q.z
+                sceneRec[idx + 1] = mat[3] * q.x + mat[4] * q.y + mat[5] * q.z
+                sceneRec[idx + 2] = mat[6] * q.x + mat[7] * q.y + mat[8] * q.z
+                sceneRec[idx + 3] = 1.0
+            }
+        }
+
+        let engine = try HostEngine()
+        try engine.setRenderEngine("vogel")
+        let stock = try XCTUnwrap(engine.stock("vision500t"))
+
+        func developLinear(_ input: [Float], sensor: CameraSensorObservation?, realtime: Bool = false) throws -> [Float] {
+            var opts = FotufilmEngine.Options()
+            opts.paper = .screen
+            opts.digitalReference = .gradedPrint
+            opts.grainScale = 0
+            opts.halationScale = 0
+            opts.couplerScale = 0
+            opts.cameraSensor = sensor
+            var out = [Float](repeating: 0, count: width * height * 4)
+            try out.withUnsafeMutableBytes { buf in
+                try engine.develop(
+                    input, width: width, height: height, film: stock, options: opts,
+                    frameIndex: 1, realtime: realtime,
+                    into: .init(maxEdge: 0, format: .rgba32FloatLinearP3, pixels: buf.baseAddress!,
+                                rowBytes: width * 16, capacity: buf.count)
+                )
+            }
+            XCTAssertTrue(out.allSatisfy(\.isFinite), "Vogel Tier 1B output must be strictly finite")
+            return out
+        }
+
+        let outTier1A = try developLinear(sceneRec, sensor: nil)
+        let outMode2Still = try developLinear(sceneRec, sensor: obsTungsten)
+
+        var obsMode1 = obsTungsten
+        obsMode1.inputIsCameraLinear = true
+        obsMode1.cameraToRec2020 = nil
+        let outMode1Still = try developLinear(sceneCam, sensor: obsMode1)
+        let outMode2Stream = try developLinear(sceneRec, sensor: obsTungsten, realtime: true)
+
+        // Neutral 18% grey row (y = 8, x = 32): Tier 1B Mode 2 must match Tier 1A grey balance.
+        let greyIdx = (8 * width + 32) * 4
+        for c in 0..<3 {
+            XCTAssertEqual(outMode2Still[greyIdx + c], outTier1A[greyIdx + c], accuracy: 2e-3,
+                           "Tier 1B Mode 2 must preserve 18% neutral grey balance (ch \(c))")
+        }
+
+        // Mode 2 on M_cam*q_cam must match Mode 1 on q_cam tightly across the entire frame.
+        var maxMode2VsMode1: Float = 0
+        var maxMode2VsTier1A: Float = 0
+        var maxStreamVsStill: Float = 0
+        for i in 0..<(width * height) {
+            for c in 0..<3 {
+                let off = i * 4 + c
+                maxMode2VsMode1 = max(maxMode2VsMode1, abs(outMode2Still[off] - outMode1Still[off]))
+                maxMode2VsTier1A = max(maxMode2VsTier1A, abs(outMode2Still[off] - outTier1A[off]))
+                maxStreamVsStill = max(maxStreamVsStill, abs(outMode2Stream[off] - outMode2Still[off]))
+            }
+        }
+        XCTAssertLessThan(maxMode2VsMode1, 2e-3,
+                          "Tier 1B Mode 2 (Rec.2020 -> M_cam^-1) must match Mode 1 (camera-linear)")
+        XCTAssertGreaterThan(maxMode2VsTier1A, 1e-3,
+                             "Tier 1B camera-conditioned exposure must diverge from generic Tier 1A on saturated tungsten patches")
+        XCTAssertLessThan(maxStreamVsStill, 0.02,
+                          "StreamSession Tier 1B Mode 2 must match StillSession Tier 1B Mode 2")
+
+        // Verify HostImage.cameraSensor threads cleanly through HostEngine.render(_:request:into:).
+        let hostImgWithSensor = HostImage(rgba: sceneRec, width: width, height: height, contentHeadroom: 1.0)
+        hostImgWithSensor.cameraSensor = obsTungsten
+        let hostImgWithoutSensor = HostImage(rgba: sceneRec, width: width, height: height, contentHeadroom: 1.0)
+        let reqData = try JSONSerialization.data(withJSONObject: [
+            "edit": ["stock": "vision500t", "params": ["grain": 0.0]],
+            "profileRequest": ["medium": "screen", "controls": [String: Any]()],
+        ])
+        var viaRenderSensor = [Float](repeating: 0, count: width * height * 4)
+        var viaRenderBaseline = [Float](repeating: 0, count: width * height * 4)
+        _ = try viaRenderSensor.withUnsafeMutableBytes { buf in
+            try engine.render(
+                hostImgWithSensor, request: reqData,
+                into: .init(maxEdge: 0, format: .rgba32FloatLinearP3, pixels: buf.baseAddress!,
+                            rowBytes: width * 16, capacity: buf.count)
+            )
+        }
+        _ = try viaRenderBaseline.withUnsafeMutableBytes { buf in
+            try engine.render(
+                hostImgWithoutSensor, request: reqData,
+                into: .init(maxEdge: 0, format: .rgba32FloatLinearP3, pixels: buf.baseAddress!,
+                            rowBytes: width * 16, capacity: buf.count)
+            )
+        }
+        var maxRenderChromaDelta: Float = 0
+        for i in 0..<(width * height) {
+            for c in 0..<3 {
+                maxRenderChromaDelta = max(maxRenderChromaDelta, abs(viaRenderSensor[i * 4 + c] - viaRenderBaseline[i * 4 + c]))
+            }
+        }
+        XCTAssertGreaterThan(maxRenderChromaDelta, 1e-3,
+                             "HostEngine.render must propagate HostImage.cameraSensor to Vogel Tier 1B")
+        for c in 0..<3 {
+            XCTAssertEqual(viaRenderSensor[greyIdx + c], viaRenderBaseline[greyIdx + c], accuracy: 2e-3,
+                           "HostEngine.render with Tier 1B must preserve 18% neutral grey balance (ch \(c))")
+        }
+    }
     #endif
 }

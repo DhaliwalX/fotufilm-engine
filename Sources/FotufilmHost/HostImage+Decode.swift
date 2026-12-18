@@ -57,6 +57,7 @@ struct CoreImageDecoder: HostImageDecoder {
         image.lensShot = LensShot(contentsOf: url)
         image.captureMetadata = HostCaptureMetadata.read(url)
         image.sensorFrame = SensorFrame.read(url: url)
+        image.cameraSensor = scene.cameraSensor
         image.isRAW = RawDecode.isRaw(url: url)
         if image.isRAW {
             image.decodeReduced = { longEdge in

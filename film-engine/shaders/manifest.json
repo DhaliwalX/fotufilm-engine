@@ -1,6 +1,7 @@
 {
   "entries": [
     { "file": "BuildExposureLUT.slang",            "entry": "buildExposureLUT",            "stage": "compute",  "stem": "build_exposure_lut" },
+    { "file": "BuildBayesExposureLUT.slang",       "entry": "buildBayesExposureLUT",       "stage": "compute",  "stem": "build_bayes_exposure_lut" },
     { "file": "BuildFilmToReceiverLUT.slang",      "entry": "buildFilmToReceiverLUT",      "stage": "compute",  "stem": "build_film_to_receiver_lut" },
     { "file": "BuildPrintToXYZLUT.slang",          "entry": "buildPrintToXYZLUT",          "stage": "compute",  "stem": "build_print_to_xyz_lut" },
     { "file": "BuildPrintToXYZStatusALUT.slang",   "entry": "buildPrintToXYZStatusALUT",   "stage": "compute",  "stem": "build_print_to_xyz_status_a_lut" },
