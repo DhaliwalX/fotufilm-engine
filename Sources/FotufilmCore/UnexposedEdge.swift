@@ -118,14 +118,57 @@ public enum UnexposedEdge {
     /// inside the developed piece.
     public static var carrierReachMM: Float { carrierShadowRadiusMM + 0.07 }
 
-    /// Signed distance, in pixels, from the rounded aperture's edge to the point (`x`, `y`):
-    /// positive beyond it, negative inside. Along the straight sides it is the one axis's
-    /// distance alone; the renderers compute the same (`gate_transmission`).
+    /// Displacement into the picture, in pixels. The gate stays fixed on the camera, so the
+    /// coordinate runs along each rail from the aperture, independent of crop padding, tile,
+    /// grain seed and resolution. One unit is the nominal 0.15 mm corner radius. These are
+    /// representative wear scales, not measurements. Keep in sync with gate_rail in Exposure.h
+    /// and gateRail in spectral_math.slang.
+    private static func gateRail(_ along: Float, corner: Float, side: UInt32) -> Float {
+        guard corner > 0 else { return 0 }
+        let t = max(along, 0) / max(corner, 1e-6)
+        func noise(_ frequency: Float, _ salt: UInt32) -> Float {
+            let u = t * frequency
+            let cell = u.rounded(.down)
+            let f = u - cell
+            let key = (side &+ salt) &* 0x9E3779B9
+            func sample(_ i: UInt32) -> Float {
+                Float(pcgHash(i ^ key) >> 8) * (2 / 16777216) - 1
+            }
+            let i = UInt32(truncatingIfNeeded: Int64(cell))
+            let a = sample(i)
+            return a + (sample(i &+ 1) - a) * (f * f * (3 - 2 * f))
+        }
+        // Shallow machining marks with a finer, uneven tooth. No isolated spikes.
+        return corner * (0.095 * noise(0.05, 0) + 0.055 * noise(0.35, 4)
+            + 0.032 * noise(1.6, 8) + 0.018 * noise(5, 12))
+    }
+
+    /// Signed distance projected to the nominal pupil shadow, positive outside. A slight
+    /// angular misregistration moves opposing rails together. Each bows gently, while the
+    /// film's varying separation from the gate broadens the shadow towards the middle.
+    /// Bound the tilt on panoramic gates. Round the intersection after moving both rails.
     public static func gateDistance(x: Float, y: Float, aperture: (left: Float, top: Float, right: Float,
                                                                     bottom: Float),
                                     corner: Float) -> Float {
-        let qx = max(aperture.left - x, x - aperture.right) + corner
-        let qy = max(aperture.top - y, y - aperture.bottom) + corner
+        let left = aperture.left - x, right = x - aperture.right
+        let top = aperture.top - y, bottom = y - aperture.bottom
+        let width = max(aperture.right - aperture.left, 1)
+        let height = max(aperture.bottom - aperture.top, 1)
+        let u = min(max((right - left) / width, -1), 1)
+        let v = min(max((bottom - top) / height, -1), 1)
+        let tilt = min(0.0011, 0.32 * corner / max(width, height))
+        let dx = max(left, right) + (left > right ? 1 : -1) * tilt * height * v
+            + corner * (0.25 * v * v - 0.10)
+            + gateRail(-top, corner: corner, side: left > right ? 0 : 1)
+        let dy = max(top, bottom) + (top > bottom ? -1 : 1) * tilt * width * u
+            + corner * (0.39 * u * u - 0.16)
+            + gateRail(-left, corner: corner, side: top > bottom ? 2 : 3)
+        let separation = 1.21 + 0.13 * u + 0.09 * v - 0.15 * u * u
+        return roundedDistance(dx: dx, dy: dy, corner: corner) / separation
+    }
+
+    static func roundedDistance(dx: Float, dy: Float, corner: Float) -> Float {
+        let qx = dx + corner, qy = dy + corner
         let ox = max(qx, 0), oy = max(qy, 0)
         return (ox * ox + oy * oy).squareRoot() + min(max(qx, qy), 0) - corner
     }
@@ -141,7 +184,7 @@ public enum UnexposedEdge {
         let v = abs(u)
         let arc = (1 - v).squareRoot()
             * (1.5707288 + v * (-0.2121144 + v * (0.0742610 + v * -0.0187293)))
-        let shaded = (arc - v * (1 - v * v).squareRoot()) * 0.318309886
+        let shaded = max(0, (arc - v * (1 - v * v).squareRoot()) * 0.318309886)
         return u >= 0 ? shaded : 1 - shaded
     }
 
