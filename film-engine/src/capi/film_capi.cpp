@@ -1716,11 +1716,17 @@ ff_status_t ff_context_prewarm_pipelines(ff_context_t ctx,
         return setError(FF_ERR_NOT_READY, "Mount a valid AssetPack before prewarming");
     }
     try {
+        ctx->device->clearLastError();
         if (binary_archive_path && binary_archive_path[0] != '\0') {
             ctx->device->loadBinaryArchive(binary_archive_path);
         }
         bool ok = ctx->pack_state->render_ctx->prewarmAllPipelines(fail_on_archive_miss != 0);
-        return ok ? FF_OK : setError(FF_ERR_GPU_FAILURE, "Pipeline prewarm failed or archive miss occurred");
+        if (ok) return FF_OK;
+        std::string detail = ctx->device->lastError();
+        if (!detail.empty()) {
+            return setError(FF_ERR_GPU_FAILURE, "Pipeline prewarm failed (" + detail + ")");
+        }
+        return setError(FF_ERR_GPU_FAILURE, "Pipeline prewarm failed or archive miss occurred");
     } catch (const std::exception& e) {
         return setError(FF_ERR_INTERNAL, e.what());
     } catch (...) {

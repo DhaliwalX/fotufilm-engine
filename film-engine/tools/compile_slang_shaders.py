@@ -185,6 +185,8 @@ def default_metal_target(sdk: str) -> str:
         return "air64-apple-ios18.0"
     if sdk == "iphonesimulator":
         return "air64-apple-ios18.0-simulator"
+    if sdk == "macosx":
+        return "air64-apple-macos14.0"
     return ""
 
 
@@ -209,6 +211,13 @@ def main():
         args.wgsl_out.mkdir(parents=True, exist_ok=True)
 
     metal_target = args.metal_target or default_metal_target(args.metal_sdk)
+    target_stamp_path = args.metal_out / ".metal-target"
+    force_metal_rebuild = False
+    if not args.no_metal:
+        prev_target = target_stamp_path.read_text().strip() if target_stamp_path.exists() else None
+        if prev_target != metal_target:
+            force_metal_rebuild = True
+    script_path = Path(__file__).resolve()
     common_files = list((args.shader_dir / "common").glob("*.slang")) if (args.shader_dir / "common").exists() else []
 
     def process_item(item):
@@ -229,8 +238,8 @@ def main():
             outs.append(wgsl_path)
         if not args.no_metal:
             outs.extend([metal_src, metallib_path])
-        ins = [src, args.manifest] + common_files
-        if not needs_rebuild(ins, outs):
+        ins = [src, args.manifest, script_path] + common_files
+        if not force_metal_rebuild and not needs_rebuild(ins, outs):
             if not args.no_metal and not args.skip_wgsl:
                 verify_canonical_bindings(stem, entry, metal_src, wgsl_path)
             elif not args.skip_wgsl:
@@ -275,6 +284,9 @@ def main():
                 compiled_count += 1
                 if msg:
                     print(msg)
+
+    if not args.no_metal:
+        target_stamp_path.write_text(metal_target + "\n")
 
     print(f"[slang] Done ({compiled_count} rebuilt, {len(manifest['entries'])} total entries).")
 

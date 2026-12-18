@@ -26,6 +26,7 @@ python3 tools/compile-if-needed.py xcrun clang++ -std=c++17 -O2 -gline-tables-on
 
 # One module, as the Mac app is built: the header reaches Swift through its own module map.
 VOGEL_BUILD="${FOTUFILM_VOGEL_BUILD_DIR:-$PWD/film-engine/build}"
+fotufilm_refresh_vogel_build "$VOGEL_BUILD"
 VOGEL_ENABLED=0
 VOGEL_SWIFT_FLAGS=()
 VOGEL_LINK_LIBS=()
@@ -101,10 +102,7 @@ xcrun strip -S -x "$LIBRARY"
 # The films, the reflectance prior and the camera profiles the engine reads from its bundle.
 tools/copy-shipping-resources.sh "$OUT/Resources" --camera-profiles >/dev/null
 if [[ "$VOGEL_ENABLED" == "1" ]]; then
-  rm -rf "$OUT/Resources/vogel"
-  mkdir -p "$OUT/Resources/vogel/shaders/metal"
-  cp -R "$VOGEL_BUILD/shaders/metal/"*.metallib "$OUT/Resources/vogel/shaders/metal/"
-  cp "$VOGEL_BUILD/assets/full_catalog.ffpack" "$OUT/Resources/vogel/full_catalog.ffpack"
+  fotufilm_copy_and_verify_vogel_resources "$VOGEL_BUILD" "$OUT/Resources/vogel"
 fi
 # File › Use Sample Photo: the Mac app's generated chart, no photography in it.
 swift tools/generate-example-image.swift "$OUT/Resources/sample.png"

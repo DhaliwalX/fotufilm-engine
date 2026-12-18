@@ -319,6 +319,9 @@ public:
     virtual uint64_t allocatedBufferBytes() const noexcept { return 0; }
     virtual uint64_t peakTextureBytes() const noexcept = 0;
     virtual void     resetPeakTextureBytes() noexcept = 0;
+
+    virtual std::string lastError() const { return {}; }
+    virtual void        clearLastError() {}
 };
 
 #if defined(__APPLE__)
