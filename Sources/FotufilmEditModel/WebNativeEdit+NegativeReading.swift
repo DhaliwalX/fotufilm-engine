@@ -15,13 +15,14 @@ extension WebNativeEdit.Negative {
     /// keeps its own until it is updated.
     public var isCurrentReading: Bool { (reading ?? 1) >= Self.currentReading }
 
-    /// The edit moved to the current reading, as Update Reading moves it: where the scan
-    /// `separates`, its camera's channels measured, the dyes separated all the way unless the
-    /// edit had set how far, and a frame that was balanced on its roll still on it.
+    /// The edit moved to the current reading, as Update Reading moves it: with the Colour
+    /// Separation the edit had, whatever took the scan (`separates` no longer raises it), and a
+    /// frame that was balanced on its roll still on it.
     public func updatedReading(separates: Bool) -> WebNativeEdit.Negative {
         var updated = self
         updated.reading = Self.currentReading
-        if separates, (crosstalk ?? 0) == 0 { updated.crosstalk = 1 }
+        // Unset reads as none on the first reading and as all the way on the current one.
+        if crosstalk == nil { updated.crosstalk = 0 }
         if roll != nil { updated.balance = .roll }
         return updated
     }

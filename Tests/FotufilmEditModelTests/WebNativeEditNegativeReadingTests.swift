@@ -262,13 +262,13 @@ final class WebNativeEditNegativeReadingTests: XCTestCase {
         let updated = first.updatedReading(separates: true)
         XCTAssertTrue(updated.isCurrentReading)
         XCTAssertEqual(updated.reading, Negative.currentReading)
-        XCTAssertEqual(updated.crosstalk, 1)
+        XCTAssertEqual(updated.crosstalk, 0)
         XCTAssertEqual(updated.balance, .roll)
         XCTAssertEqual(updated.border, first.border)
         XCTAssertEqual(updated.roll, roll)
         XCTAssertEqual(updated.scanLight, .rgb)
-        // A camera nobody measured starts unseparated, and what the edit had set is kept.
-        XCTAssertNil(Negative().updatedReading(separates: false).crosstalk)
+        // The Colour Separation the edit had is kept, whatever took the scan.
+        XCTAssertEqual(Negative().updatedReading(separates: false).crosstalk, 0)
         XCTAssertNil(Negative().updatedReading(separates: false).balance)
         XCTAssertEqual(Negative(crosstalk: 0.4).updatedReading(separates: true).crosstalk, 0.4)
     }

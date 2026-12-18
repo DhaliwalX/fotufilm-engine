@@ -147,7 +147,8 @@ in one place (`WebNativeEdit.Negative.balance`, `.plain` and `.strayLight`):
   channel each say how much density a channel reads of a dye (`NegativeScanSetup.knowsScale`).
   A camera nobody measured is modelled with the median spectral sensitivity of the bundled Bayer
   CMOS cameras (`NegativeScanSetup.genericCMOSProfile`), balanced on the lamp and mapped to
-  Rec. 2020: that predicts dye cross-talk closely enough for full Colour Separation by default.
+  Rec. 2020: that predicts dye cross-talk closely enough for full Colour Separation, though a new
+  scan starts at 0 whatever took it, and its colours separate as far as Colour Separation is raised.
   Under a white LED panel or a halogen lamp it also reads a grey's density closely (green within
   about 5% of the film's across the bundled cameras, where the scan's own green channel reads it
   10 to 16% low), so the reading keeps the fit's scale (`NegativeScanSetup.keepsFittedScale`).

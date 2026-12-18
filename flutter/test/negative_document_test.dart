@@ -188,18 +188,18 @@ void main() {
     });
     final fresh = newNegative('screen', 2, true);
     expect(fresh['reading'], 2);
-    expect(fresh['crosstalk'], 1);
+    expect(fresh['crosstalk'], 0);
     expect(fresh.containsKey('balanceStrength'), isFalse);
     expect(fresh['chromaDenoise'], 0.5);
     // Vogel engine uses Lab-Grade Digital Reference v2 negative reading defaults.
     final vogelFresh = newNegative('screen', 2, true, true);
-    expect(vogelFresh['crosstalk'], 0.25);
+    expect(vogelFresh['crosstalk'], 0);
     expect(vogelFresh['balanceStrength'], 0.68);
     expect(vogelFresh['chromaDenoise'], 0.5);
-    expect(newNegative('rgb', 2, true, true)['crosstalk'], 1);
-    // A camera nobody measured starts with the dyes unseparated; LED exposures separate fully.
+    // Every new negative starts with Colour Separation at 0, whatever took the scan.
+    expect(newNegative('rgb', 2, true, true)['crosstalk'], 0);
     expect(newNegative('white', 2)['crosstalk'], 0);
-    expect(newNegative('rgb', 2)['crosstalk'], 1);
+    expect(newNegative('rgb', 2)['crosstalk'], 0);
     expect(measuredCamera({'camera': {'id': 'sony-ilce-7cm2', 'name': 'SONY ILCE-7CM2'}}), isTrue);
     expect(measuredCamera({'camera': {'id': 'generic'}}), isFalse);
     expect(measuredCamera(null), isFalse);
@@ -216,13 +216,12 @@ void main() {
     expect(balanceOf({...fresh, 'roll': measured, 'balance': 'frame'}), 'frame');
     expect(balanceOf({...fresh, 'roll': {'colour': [0.9, 1.2], 'frames': 4}}), 'frame');
 
-    // Update Reading: the dyes separated all the way unless the edit said how far, and a frame
-    // on its roll stays on it.
+    // Update Reading: the Colour Separation the edit had, and a frame on its roll stays on it.
     final roll = {'colour': [0.9, 1.2], 'frames': 4};
     final updated = updatedReading(
         {...newNegative('rgb'), 'roll': roll, 'border': [.8, .5, .2]}, 2, separates: true);
     expect(updated['reading'], 2);
-    expect(updated['crosstalk'], 1);
+    expect(updated['crosstalk'], 0);
     expect(updated['balance'], 'roll');
     expect(updated['roll'], roll);
     expect(updated['border'], [.8, .5, .2]);
