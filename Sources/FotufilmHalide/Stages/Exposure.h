@@ -396,18 +396,49 @@ inline Halide::Expr rounded_rect_distance(Halide::Expr frame_x, Halide::Expr fra
     return Halide::sqrt(ox * ox + oy * oy) + Halide::min(Halide::max(qx, qy), 0.0f) - corner;
 }
 
-/// Share of the lens's light the camera gate passes at frame pixel (`frame_x`, `frame_y`): 1 with
-/// no gate (FOTUFILM_CONFIG_GATE's radius negative), otherwise the share of the lens pupil's disc
-/// on the open side of the aperture's edge, its corners rounded to FOTUFILM_CONFIG_GATE_CORNER.
-/// Mirrors `UnexposedEdge.gateTransmission` and Metal's `optics_gate`.
+/// A profile fixed to the gate, in units of its corner radius. Matches UnexposedEdge.gateRail
+/// and spectral_math.slang. The same rail is sampled along every row or column of the shadow.
+inline Halide::Expr gate_rail(Halide::Expr along, Halide::Expr corner, Halide::Expr side) {
+    using Halide::Expr;
+    Expr t = Halide::max(along, 0.0f) / Halide::max(corner, 1.0e-6f);
+    auto noise = [&](float frequency, int salt) {
+        Expr u = t * frequency, cell = Halide::floor(u), f = u - cell;
+        Expr key = Halide::cast<uint32_t>(side + salt) * Expr(uint32_t{0x9E3779B9});
+        auto sample = [&](Expr i) {
+            return Halide::cast<float>(pcg(Halide::cast<uint32_t>(i) ^ key) >> 8)
+                * (2.0f / 16777216.0f) - 1.0f;
+        };
+        Expr a = sample(cell);
+        return a + (sample(cell + 1.0f) - a) * (f * f * (3.0f - 2.0f * f));
+    };
+    return corner * (0.095f * noise(0.05f, 0) + 0.055f * noise(0.35f, 4)
+        + 0.032f * noise(1.6f, 8) + 0.018f * noise(5.0f, 12));
+}
+
+/// Offset each rail before rounding the corner and projecting the lens pupil's shadow.
 inline Halide::Expr gate_transmission(Halide::ImageParam &configuration,
                                       Halide::Expr frame_x, Halide::Expr frame_y) {
-    Halide::Expr radius = configuration(FOTUFILM_CONFIG_GATE + 4);
-    Halide::Expr distance = rounded_rect_distance(
-        frame_x, frame_y, configuration(FOTUFILM_CONFIG_GATE),
-        configuration(FOTUFILM_CONFIG_GATE + 1), configuration(FOTUFILM_CONFIG_GATE + 2),
-        configuration(FOTUFILM_CONFIG_GATE + 3), configuration(FOTUFILM_CONFIG_GATE_CORNER));
-    return Halide::select(radius >= 0.0f, disc_edge_share(distance, radius), 1.0f);
+    using Halide::Expr;
+    Expr radius = configuration(FOTUFILM_CONFIG_GATE + 4);
+    Expr corner = configuration(FOTUFILM_CONFIG_GATE_CORNER);
+    Expr left = configuration(FOTUFILM_CONFIG_GATE), top = configuration(FOTUFILM_CONFIG_GATE + 1);
+    Expr right = configuration(FOTUFILM_CONFIG_GATE + 2), bottom = configuration(FOTUFILM_CONFIG_GATE + 3);
+    Expr x = Halide::cast<float>(frame_x) + 0.5f, y = Halide::cast<float>(frame_y) + 0.5f;
+    Expr width = Halide::max(right - left, 1.0f), height = Halide::max(bottom - top, 1.0f);
+    Expr u = Halide::clamp(((x - right) - (left - x)) / width, -1.0f, 1.0f);
+    Expr v = Halide::clamp(((y - bottom) - (top - y)) / height, -1.0f, 1.0f);
+    Expr tilt = Halide::min(0.0011f, 0.32f * corner / Halide::max(width, height));
+    Expr dx = Halide::select(u < 0, 1.0f, -1.0f) * tilt * height * v
+        + corner * (0.25f * v * v - 0.10f)
+        + gate_rail(y - top, corner, Halide::select(u < 0, 0, 1));
+    Expr dy = Halide::select(v < 0, -1.0f, 1.0f) * tilt * width * u
+        + corner * (0.39f * u * u - 0.16f)
+        + gate_rail(x - left, corner, Halide::select(v < 0, 2, 3));
+    Expr separation = 1.21f + 0.13f * u + 0.09f * v - 0.15f * u * u;
+    Expr distance = rounded_rect_distance(frame_x, frame_y, left + dx, top + dy,
+                                           right - dx, bottom - dy, corner);
+    Expr passed = disc_edge_share(distance / separation, radius);
+    return Halide::select(radius >= 0.0f, Halide::clamp(passed, 0.0f, 1.0f), 1.0f);
 }
 
 /// Smooth value noise in about -1...1 on a unit lattice, for a hand-filed edge.

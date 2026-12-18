@@ -850,7 +850,29 @@ final class PrintFrameTests: XCTestCase {
         XCTAssertTrue(zip(bar, picture).allSatisfy { $0 <= $1 })
     }
 
-    func testPerforationsAreCutClean() {
+    func testPunchWearVariesAlongTheRollButLeavesTheOpeningsClear() throws {
+        let config = configuration(.filmPositive, stock: "portra400")
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try XCTUnwrap(CGContext(data: nil, width: 1440, height: 960,
+            bitsPerComponent: 8, bytesPerRow: 0, space: space,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let source = try XCTUnwrap(context.makeImage())
+        let strip = try XCTUnwrap(PrintFrameRenderer.render(source, configuration: config))
+        let data = try pixels(strip)
+        // At 40 px/mm the upper KS holes are exactly 190 pixels apart. Compare the same
+        // straight section on two cuts, well away from the printing and rounded corners.
+        func section(_ x: Int) -> [Float] {
+            (119..<151).map { rgb(strip, data, x, $0).x }
+        }
+        let rim = section(55)
+        XCTAssertNotEqual(rim, section(55 + 190))
+        XCTAssertGreaterThan(Set(rim).count, 2)
+        XCTAssertEqual(section(95).max(), 0)
+        XCTAssertEqual(section(95 + 190).max(), 0)
+        XCTAssertEqual(Set(section(45)).count, 1)
+    }
+
+    func testNominalPerforationDieFollowsTheSpecifiedProfile() {
         // The browser traces the same edge (web/test/editor/print-frame.test.js).
         let ks = PrintFrameRenderer.perforationOutline(x: 2, centre: 7.125, width: 1.98, height: 2.794,
                                                        radius: 0.5, bellHowell: false)

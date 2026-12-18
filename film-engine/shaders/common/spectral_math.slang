@@ -405,7 +405,7 @@ float boxGaussWeight1D(int k, float sigPx)
 }
 
 // Signed distance from pixel centre (fx + 0.5, fy + 0.5) to rounded rectangle [left, top, right, bottom]:
-// positive outside the opening, negative inside. Mirrors UnexposedEdge.gateDistance and Halide Exposure.h.
+// positive outside the opening, negative inside. Mirrors UnexposedEdge.roundedDistance and Halide Exposure.h.
 float roundedRectDistance(float fx, float fy, float left, float top, float right, float bottom, float corner)
 {
     float cx = fx + 0.5f;
@@ -429,12 +429,52 @@ float discEdgeShare(float distance, float radius)
     return (u >= 0.0f) ? shaded : (1.0f - shaded);
 }
 
-// Camera gate transmission at global frame pixel (fx, fy): 1.0 when gateRadius < 0 (no gate).
+// One-dimensional profile fixed to each gate rail. See UnexposedEdge.gateRail and Exposure.h.
+float gateNoise(float u, uint seed)
+{
+    float cell = floor(u);
+    uint i = uint(cell);
+    uint key = seed * 0x9E3779B9u;
+    float a = float(pcgHash(i ^ key) >> 8u) * (2.0f / 16777216.0f) - 1.0f;
+    float b = float(pcgHash((i + 1u) ^ key) >> 8u) * (2.0f / 16777216.0f) - 1.0f;
+    float f = u - cell;
+    return a + (b - a) * (f * f * (3.0f - 2.0f * f));
+}
+
+float gateRail(float along, float corner, uint side)
+{
+    float t = max(along, 0.0f) / max(corner, 1.0e-6f);
+    return corner * (0.095f * gateNoise(t * 0.05f, side)
+        + 0.055f * gateNoise(t * 0.35f, side + 4u)
+        + 0.032f * gateNoise(t * 1.6f, side + 8u)
+        + 0.018f * gateNoise(t * 5.0f, side + 12u));
+}
+
+// Global frame coordinates keep the edge continuous across independently developed tiles.
 float evalGateTransmission(float fx, float fy, float4 gateRect, float gateRadius, float gateCorner)
 {
     if (gateRadius < 0.0f) return 1.0f;
-    float dist = roundedRectDistance(fx, fy, gateRect.x, gateRect.y, gateRect.z, gateRect.w, gateCorner);
-    return discEdgeShare(dist, gateRadius);
+    float2 p = float2(fx, fy) + 0.5f;
+    float2 lo = gateRect.xy - p, hi = p - gateRect.zw;
+    float2 d = max(lo, hi);
+    // Rail displacement is bounded by one corner radius. Skip the hashes away from the edge.
+    float outer = max(d.x, d.y);
+    if (outer > 1.4f * gateRadius + gateCorner) return 0.0f;
+    if (outer < -1.4f * gateRadius - 2.0f * gateCorner) return 1.0f;
+    float2 size = max(gateRect.zw - gateRect.xy, 1.0f);
+    float2 uv = clamp((hi - lo) / size, -1.0f, 1.0f);
+    float u = uv.x, v = uv.y;
+    float tilt = min(0.0011f, 0.32f * gateCorner / max(size.x, size.y));
+    d.x += (lo.x > hi.x ? 1.0f : -1.0f) * tilt * size.y * v
+        + gateCorner * (0.25f * v * v - 0.10f)
+        + gateRail(-lo.y, gateCorner, lo.x > hi.x ? 0u : 1u);
+    d.y += (lo.y > hi.y ? -1.0f : 1.0f) * tilt * size.x * u
+        + gateCorner * (0.39f * u * u - 0.16f)
+        + gateRail(-lo.x, gateCorner, lo.y > hi.y ? 2u : 3u);
+    float separation = 1.21f + 0.13f * u + 0.09f * v - 0.15f * u * u;
+    float2 q = d + gateCorner;
+    float dist = length(max(q, 0.0f)) + min(max(q.x, q.y), 0.0f) - gateCorner;
+    return saturate(discEdgeShare(dist / separation, gateRadius));
 }
 
 // Smooth value noise in [-1, 1] on a unit lattice for a hand-filed enlarger carrier edge.

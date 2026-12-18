@@ -1,6 +1,6 @@
 # Print borders
 
-The iPhone photo editor offers None, Film Border, Film Border Positive, Slide Mount, Paper Border at 4 × 6, 5 × 7,
+The iPhone and iPad photo editors offer None, Film Border, Film Border Positive, Slide Mount, Paper Border at 4 × 6, 5 × 7,
 8 × 10 and 5 × 5 inches, Carrier Border, Emulsion Border, White Mount, Black Mount and three posting
 canvases — Square Post, Portrait Post and Story — on a horizontally scrolled strip of framed
 previews in the print deck. Film Border
@@ -99,11 +99,14 @@ Fujifilm's specifications for [Mini](https://www.instax.com/mini_link/en/spec.ht
 [Square](https://www.instax.com/sq1/en/) and
 [Wide](https://asset.fujifilm.com/master/apac/files/2020-06/acf110878e2c263a1a0c13b762fb1cbe/instax_datasheet.pdf).
 
-Every hole is its die's clean outline (`PrintFrameRenderer.perforationOutline`,
-`perforationOutline` in web/src/print-frame-renderer.js), traced every 0.04 mm at its pitch:
-perforators cut to about a hundredth of a millimetre, so the punched edge is straight and the
-corners evenly rounded. A strip looks the same on every renderer and at every size, and the
-developed strip punches the same holes.
+The nominal die outline is sampled every 0.04 mm at the specified pitch
+(`PrintFrameRenderer.perforationOutline`, `perforationOutline` in web/src/print-frame-renderer.js).
+On Apple platforms the finishing pass varies the cut by up to 0.013 mm along the local normal
+and softens the rim with three nested contours. Faint contact lines run along the perforation
+tracks. The clear opening still shows the scan bed.
+The edge printer uses a separate 64 samples/mm exposure mask with slight registration drift
+in the lettering, a soft edge and fine variations in density. These are representative effects.
+The physical die dimensions and the encoded DX pattern are unchanged.
 
 The chosen 120 frame-to-frame spacing, sheet-film camera aperture, and instant border's top/bottom
 allocation are representative presentation conventions: cameras, holders and product revisions
@@ -124,7 +127,7 @@ modelled within a representative 20 mm span, ending 10 mm from the corner. These
 not measured manufacturer tolerances. A stock without a documented code has no invented
 notches and the frame menu identifies that missing information. Roll film and paper never
 receive sheet-film notches. The neutral background seen through cutouts is a scan-bed convention.
-Random edge fogging and gate damage are not added.
+No random edge fogging is added.
 
 ## Edge printing
 
@@ -455,11 +458,13 @@ and that whole piece is developed and printed as one frame (`UnexposedEdge`,
   `gateSeparationMM` = 0.15 mm, about one support thickness between the film's outer and inner
   rails. Each point of the exit pupil casts the edge at a different place, so each edge passes the
   fraction of a uniform pupil disc on the open side of a straight line, of radius `0.15 / (2 N)` mm.
-  The aperture's corners are rounded to `gateCornerRadiusMM` = 0.15 mm (FOTUFILM_CONFIG_GATE_CORNER),
-  and the line is taken at the pixel's signed distance from that rounded edge; along the straight
-  sides that is one axis's distance alone. The f/2 shadow is about 0.08 mm across, the softness
-  full-frame prints show at the gate. All three figures are representative, not measurements of a
-  particular camera.
+  The aperture sits at a slight angle to the film. Each rail has a gentle bow and a fixed
+  profile of fine machining marks in film coordinates. The displacement stays below 0.15 mm.
+  Variation in the film-to-gate distance softens some parts of the edge more than others.
+  The renderer offsets both rails before rounding the corner at `gateCornerRadiusMM` = 0.15 mm.
+  It projects the pupil's shadow from that contour, so the stock's halation and scatter follow
+  the irregular edge. The f/2 shadow is about 0.08 mm across. The profile and dimensions are
+  representative of a used camera gate.
 - **Taking aperture.** `N` is the photograph's own aperture (`UnexposedEdge.TakingAperture`): EXIF
   FNumber, or the APEX ApertureValue where only that is written, read without needing a lens name.
   The gate's shadow is the cone of light reaching the gauge's gate, so the recorded f-number is

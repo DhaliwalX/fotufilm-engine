@@ -156,6 +156,15 @@ float max_abs_difference(const Buffer<float> &a, const Buffer<float> &b) {
 
 std::vector<std::pair<std::string, std::function<Func(Stage &)>>> stages() {
     return {
+        {"gate_transmission", [](Stage &s) {
+            // Sample three lines across the shadow, including each rounded corner.
+            float *gate = &s.values(FOTUFILM_CONFIG_GATE);
+            gate[0] = 64; gate[1] = 40; gate[2] = kSamples - 64; gate[3] = 3000; gate[4] = 4;
+            s.values(FOTUFILM_CONFIG_GATE_CORNER) = 16;
+            Func f("gate");
+            f(s.x, s.c) = gate_transmission(s.config, s.x, 24 + 16 * s.c);
+            return f;
+        }},
         {"automatic_negative", [](Stage &s) {
             Func f("negative");
             f(s.x, s.c) = negative_scan_channel(s.ramp(0.025f, 0.9f), 0.1f, 0.7f, 0.6f);
@@ -229,7 +238,15 @@ void verify(const std::string &name, Stage &s, const Buffer<float> &out) {
     auto near = [](float a, float b, float tolerance) { return std::fabs(a - b) <= tolerance; };
     const float *curve = &s.values(FOTUFILM_CONFIG_CURVES);
     const float range = curve[1] * (curve[4] - curve[2]);
-    if (name == "automatic_negative") {
+    if (name == "gate_transmission") {
+        float low = 1, high = 0;
+        for (int i = 100; i < kSamples - 100; ++i) {
+            check(at(i, 0) == 0 && at(i, 2) == 1, name + ": bounded wear");
+            low = std::min(low, at(i, 1));
+            high = std::max(high, at(i, 1));
+        }
+        check(low < 0.2f && high > 0.8f, name + ": rail modulates exposure");
+    } else if (name == "automatic_negative") {
         for (int i = 0; i < kSamples; ++i) {
             check(std::isfinite(at(i, 0)) && at(i, 0) >= 0 && at(i, 0) <= 1, name + ": finite display range");
             if (i) check(at(i, 0) <= at(i-1, 0), name + ": monotone inversion including shoulders");

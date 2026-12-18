@@ -158,7 +158,8 @@ final class UnexposedEdgeTests: XCTestCase {
     func testTheGatesCornersAreRounded() {
         let aperture = (left: Float(10), top: Float(10), right: Float(110), bottom: Float(60))
         func distance(_ x: Float, _ y: Float, corner: Float = 4) -> Float {
-            UnexposedEdge.gateDistance(x: x, y: y, aperture: aperture, corner: corner)
+            UnexposedEdge.roundedDistance(dx: max(aperture.left - x, x - aperture.right),
+                                          dy: max(aperture.top - y, y - aperture.bottom), corner: corner)
         }
         // Along a side the distance is that side's alone, inside and out.
         XCTAssertEqual(distance(60, 7), 3, accuracy: 1e-5)
@@ -170,6 +171,34 @@ final class UnexposedEdgeTests: XCTestCase {
         XCTAssertEqual(distance(10, 10, corner: 0), 0, accuracy: 1e-5)
         XCTAssertEqual(distance(14 - 4 / root2, 14 - 4 / root2), 0, accuracy: 1e-5,
                        "the arc passes the radius from its centre")
+    }
+
+    func testGateProfileFollowsPhysicalRailAcrossScalesAndPadding() {
+        func sample(_ x: Float, _ y: Float, scale: Float, pad: Float) -> Float {
+            UnexposedEdge.gateDistance(x: pad + x * scale, y: pad + y * scale,
+                aperture: (pad, pad, pad + 36 * scale, pad + 24 * scale),
+                corner: UnexposedEdge.gateCornerRadiusMM * scale) / scale
+        }
+        var top = [Float](), bottom = [Float]()
+        for i in 100..<3500 {
+            let x = Float(i) / 100
+            let d = sample(x, 0, scale: 100, pad: 55)
+            XCTAssertEqual(d, sample(x, 0, scale: 25, pad: 7), accuracy: 0.0001)
+            XCTAssertLessThan(abs(d), UnexposedEdge.gateCornerRadiusMM)
+            top.append(d)
+            bottom.append(sample(x, 24, scale: 100, pad: 55))
+        }
+        XCTAssertNotEqual(top, bottom)
+        XCTAssertLessThan(top.min()!, -0.015)
+        XCTAssertGreaterThan(top.max()!, 0.045)
+        // The fine texture stays shallow relative to the bow of the rail.
+        let steps = zip(top, top.dropFirst()).map { abs($0 - $1) }
+        XCTAssertLessThan(steps.max()!, 0.006)
+        XCTAssertGreaterThan(steps.max()!, 0.0005)
+        let centre = sample(18, 12, scale: 100, pad: 55)
+        let outside = sample(18, -0.5, scale: 100, pad: 55)
+        XCTAssertEqual(UnexposedEdge.gateTransmission(beyondMM: centre, fNumber: 0.7), 1)
+        XCTAssertEqual(UnexposedEdge.gateTransmission(beyondMM: outside, fNumber: 0.7), 0)
     }
 
     /// Develops a uniform photograph of `scene` light on a larger piece of film and returns the

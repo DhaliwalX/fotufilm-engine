@@ -493,20 +493,71 @@ public enum PrintFrameRenderer {
         let along = g.horizontalTransport ? g.widthMM : g.heightMM
         let across = g.horizontalTransport ? g.heightMM : g.widthMM
         context.clip(to: CGRect(x: 0, y: 0, width: along, height: across))
-        context.setFillColor(color)
         for mark in printing.marks {
             let path = letteringPath(mark.text)
             let bounds = path.boundingBoxOfPath
             guard !bounds.isEmpty, !bounds.isNull else { continue }
-            context.saveGState()
-            context.translateBy(x: mark.xMM, y: mark.yMM)
-            context.scaleBy(x: mark.widthMM / bounds.width, y: mark.heightMM / bounds.height)
-            context.translateBy(x: -bounds.minX, y: -bounds.minY)
-            context.addPath(path)
-            context.fillPath()
-            context.restoreGState()
+            // Slight drift of the edge printer relative to the transport. Keep the type and
+            // its surrounding exposure in film millimetres, including on rotated strips.
+            let drift = CGFloat(filingNoise(Float(mark.xMM) * 0.19, Float(mark.yMM), seed: 719))
+            var transform = CGAffineTransform(translationX: mark.xMM, y: mark.yMM + drift * 0.026)
+                .scaledBy(x: mark.widthMM / bounds.width, y: mark.heightMM / bounds.height)
+                .translatedBy(x: -bounds.minX, y: -bounds.minY)
+            if let letters = path.copy(using: &transform) {
+                exposeMark(letters, in: context, color: color, strength: 0.92 + 0.05 * drift)
+            }
         }
         context.restoreGState()
+    }
+
+    /// Expose just the mark at a fixed film pitch. A 3 × 3 binomial filter softens its
+    /// edges before compositing, without blurring the developed grain or the rest of the strip.
+    private static func exposeMark(_ path: CGPath, in context: CGContext, color: CGColor,
+                                   strength: CGFloat) {
+        let scale: CGFloat = 64 // samples per mm
+        let bounds = path.boundingBoxOfPath.insetBy(dx: -0.05, dy: -0.05)
+        let width = Int(ceil(bounds.width * scale)), height = Int(ceil(bounds.height * scale))
+        let rect = CGRect(x: bounds.minX, y: bounds.minY, width: CGFloat(width) / scale,
+                          height: CGFloat(height) / scale)
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.setFillColor(color)
+        context.setAlpha(strength)
+        guard let plate = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                    bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
+                                    bitmapInfo: CGImageAlphaInfo.none.rawValue),
+              let data = plate.data else {
+            context.addPath(path)
+            context.fillPath()
+            return
+        }
+        plate.scaleBy(x: scale, y: scale)
+        plate.translateBy(x: -rect.minX, y: -rect.minY)
+        plate.setFillColor(gray: 1, alpha: 1)
+        plate.addPath(path)
+        plate.fillPath()
+        let pixels = data.assumingMemoryBound(to: UInt8.self)
+        let source = Array(UnsafeBufferPointer(start: pixels, count: width * height))
+        let seed = pcgHash(UInt32(truncatingIfNeeded: Int(rect.midX * scale)))
+        for y in 1..<(height - 1) {
+            for x in 1..<(width - 1) {
+                let i = y * width + x
+                func row(_ j: Int) -> Int {
+                    Int(source[j - 1]) + 2 * Int(source[j]) + Int(source[j + 1])
+                }
+                let sum = row(i - width) + 2 * row(i) + row(i + width)
+                // A fixed fine density texture breaks up the otherwise uniform printed strokes.
+                let grain = Float(pcgHash(UInt32(i) ^ seed) >> 24) / 255
+                pixels[i] = UInt8(Float(sum) * ((0.88 + 0.12 * grain) / 16))
+            }
+        }
+        if let mask = plate.makeImage() {
+            context.clip(to: rect, mask: mask)
+            context.fill(rect)
+        } else {
+            context.addPath(path)
+            context.fillPath()
+        }
     }
 
     /// The DX barcode's bars, in the edge printing's coordinates.
@@ -521,8 +572,9 @@ public enum PrintFrameRenderer {
         let along = g.horizontalTransport ? g.widthMM : g.heightMM
         let across = g.horizontalTransport ? g.heightMM : g.widthMM
         context.clip(to: CGRect(x: 0, y: 0, width: along, height: across))
-        context.setFillColor(color)
-        context.fill(bars.map { CGRect(x: $0.xMM, y: $0.yMM, width: $0.widthMM, height: $0.heightMM) })
+        let path = CGMutablePath()
+        path.addRects(bars.map { CGRect(x: $0.xMM, y: $0.yMM, width: $0.widthMM, height: $0.heightMM) })
+        exposeMark(path, in: context, color: color, strength: 0.96)
         context.restoreGState()
     }
 
@@ -546,26 +598,83 @@ public enum PrintFrameRenderer {
         let first: CGFloat = type == .sixteen ? 0 : pitch / 2
         let rows: [CGFloat] = g.rows == 2 ? [edge, across - edge - width] : [edge]
         context.setFillColor(cutout)
-        for x in rows {
+        for (row, x) in rows.enumerated() {
+            if !g.exposesEdges {
+                drawRailContact(in: context, innerEdge: row == 0 ? x + width : x,
+                                direction: row == 0 ? -1 : 1, length: along,
+                                inverted: cutout.components?.first == 0)
+            }
             var centre = first
             while centre <= along {
                 let outline = perforationOutline(x: Double(x), centre: Double(centre),
                                                  width: Double(width), height: Double(height),
                                                  radius: Double(radius), bellHowell: type == .bellHowell)
-                context.addLines(between: outline.map { CGPoint(x: $0.x, y: $0.y) })
-                context.closePath()
-                context.fillPath()
+                drawPunch(outline, in: context)
                 centre += pitch
             }
         }
         context.restoreGState()
     }
 
-    /// One punched hole's edge, in the millimetres across and along the film that
-    /// `drawPerforations` draws in: the die's shape — a rounded KS rectangle, or BH's circle
-    /// clipped by two flats — traced every 0.04 mm. Perforators cut to about a hundredth of a
-    /// millimetre, so every hole is the die's clean outline at its pitch;
-    /// web/src/print-frame-renderer.js traces the same outline.
+    /// Faint, intermittent contact marks along the perforation track. The guide rubs
+    /// parallel to transport, with a narrow line at the inside shoulder and lighter streaks
+    /// beside it. Keep these within the perforated band, clear of the camera aperture.
+    private static func drawRailContact(in context: CGContext, innerEdge: CGFloat,
+                                        direction: CGFloat, length: CGFloat, inverted: Bool) {
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.setFillColor(baseColor(SIMD3(repeating: inverted ? 0.035 : 0)))
+        let count = Int(ceil(length * 10))
+        for (track, offset) in [0.036, 0.090, 0.27].enumerated() {
+            var low = [CGPoint](), high = [CGPoint]()
+            let seed = UInt32(track) + (direction < 0 ? 311 : 971)
+            for i in 0...count {
+                let y = length * CGFloat(i) / CGFloat(count)
+                let drift = filingNoise(Float(y) * 0.32, 0, seed: seed)
+                let contact = filingNoise(Float(y) * 0.22, 3, seed: seed)
+                    + 0.18 * filingNoise(Float(y) * 3.1, 7, seed: seed)
+                let halfWidth = CGFloat(max(0, contact + 0.25)) * (track == 0 ? 0.016 : 0.009)
+                let x = innerEdge + direction * (offset + CGFloat(drift) * 0.009)
+                low.append(CGPoint(x: x - halfWidth, y: y))
+                high.append(CGPoint(x: x + halfWidth, y: y))
+            }
+            context.setAlpha(track == 0 ? 0.17 : 0.09)
+            context.addLines(between: low + high.reversed())
+            context.closePath()
+            context.fillPath()
+        }
+    }
+
+    /// The punch leaves a slightly ragged cut and a narrow abraded lip. Sample in film
+    /// coordinates so each hole differs, but the detail turns and scales with the strip.
+    /// Three nested coverage contours soften the scan without blurring the underlying grain.
+    private static func drawPunch(_ die: [SIMD2<Double>], in context: CGContext) {
+        var lip = [CGPoint](), cut = [CGPoint](), opening = [CGPoint]()
+        for (i, p) in die.enumerated() {
+            let tangent = die[(i + 1) % die.count] - die[(i + die.count - 1) % die.count]
+            let normal = SIMD2(tangent.y, -tangent.x) / (tangent * tangent).sum().squareRoot()
+            let x = Float(p.x), y = Float(p.y)
+            let rough = Double(filingNoise(x * 19, y * 19, seed: 83))
+            let scuff = Double(filingNoise(x * 4, y * 4, seed: 109))
+            let offset = 0.008 * rough + 0.005 * scuff
+            func point(_ shift: Double) -> CGPoint {
+                let q = p + normal * (offset + shift)
+                return CGPoint(x: q.x, y: q.y)
+            }
+            lip.append(point(0.018 + 0.022 * max(scuff, 0)))
+            cut.append(point(0))
+            opening.append(point(-0.012))
+        }
+        for (outline, coverage) in [(lip, 0.13), (cut, 0.68), (opening, 1.0)] {
+            context.setAlpha(coverage)
+            context.addLines(between: outline)
+            context.closePath()
+            context.fillPath()
+        }
+    }
+
+    /// Nominal die in millimetres across and along the film. The browser traces this same
+    /// KS rounded rectangle or BH circle with two flats, sampled every 0.04 mm.
     public static func perforationOutline(x: Double, centre: Double, width: Double, height: Double,
                                           radius: Double, bellHowell: Bool) -> [SIMD2<Double>] {
         enum Piece {
