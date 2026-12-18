@@ -81,7 +81,7 @@ public enum NegativeScanPreparation {
         }
         guard light != nil || plain != nil else { return }
         let pixels = UncheckedPointer(base)
-        DispatchQueue.concurrentPerform(iterations: height) { y in
+        ParallelWork.forEach(iterations: height) { y in
             let row = pixels.base + y * width * 4
             for x in 0..<width {
                 let p = row + x * 4
