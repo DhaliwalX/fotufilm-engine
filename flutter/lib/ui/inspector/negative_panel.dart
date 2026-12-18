@@ -445,7 +445,7 @@ Section scanCorrectionSection(InspectorControls c) {
       label: 'Colour Separation',
       detail: _separationDetail,
       value: (negative['crosstalk'] as num? ?? 1).toDouble(),
-      range: const SliderRange(min: 0, max: 1, step: .01, def: 1),
+      range: const SliderRange(min: 0, max: 1, step: .01, def: 0),
       onChanged: scans.setCrosstalk,
       onEnd: c.editor.endEdit,
     ),

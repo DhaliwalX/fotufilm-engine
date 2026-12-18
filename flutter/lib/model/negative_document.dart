@@ -14,17 +14,16 @@ import 'catalogue.dart';
 /// scanned under ("white" for a white LED panel, "screen", "halogen", or "rgb" for red, green and
 /// blue LED exposures merged into one scan). `reading` is the reading its scan opens with (the
 /// descriptor's `negative.reading`): from the second on the film is read through the scan's light
-/// and camera, the dyes separated all the way, and the edit may also keep what took the scan
+/// and camera, and the edit may also keep what took the scan
 /// (`camera`: "generic" or "scanner", absent for the camera its file names), the scan's stray
 /// light (`flare`, a share of the frame's light, absent to measure it), what the frame is
 /// balanced on (`balance`: "frame", "roll" or "none", absent for its roll once one is measured
 /// and the frame until then, `balanceOf`) and a neutral picked on it (`neutral`, scan RGB like
 /// `border`).
 ///
-/// `separates` is whether the reading starts with the dyes separated all the way: where the scan
-/// was taken with a camera whose colour channels are measured, or under LEDs that light one
-/// channel each, the separation is worked out from what took the scan; for any other camera it
-/// is a guess at its channels, so it starts off, as an earlier reading's did.
+/// Every new negative starts with Colour Separation (`crosstalk`) at 0, whatever took the scan;
+/// the scan's colours are separated only as far as someone raises it. `separates` (a camera
+/// whose channels are measured) no longer changes where it starts.
 /// Default Color Noise reduction (`0..1`) for newly imported scanned negatives.
 const defaultChromaDenoise = 0.5;
 
@@ -38,11 +37,7 @@ Json newNegative(
       'border': null,
       'lightFrame': null,
       'roll': null,
-      'crosstalk': reading >= 2
-          ? (scanLight == 'rgb'
-              ? 1
-              : (separates ? (vogel ? 0.25 : 1) : 0))
-          : 0,
+      'crosstalk': 0,
       'scanLight': scanLight,
       if (reading >= 2) 'reading': reading,
       if (reading >= 2 && vogel) 'balanceStrength': defaultBalanceStrength,
@@ -329,13 +324,13 @@ const genericBwNegativeId = 'generic-bw';
 bool isGenericNegativeId(String? id) =>
     id == genericColorNegativeId || id == genericBwNegativeId;
 
-/// An edit saved with an earlier reading moved to `reading`: where the scan `separates`
-/// (`newNegative`) the dyes separated all the way unless the edit had set how far, and a frame
-/// that was balanced on its roll still on it.
+/// An edit saved with an earlier reading moved to `reading`, with the Colour Separation it had
+/// (`newNegative`), and a frame that was balanced on its roll still on it.
 Json updatedReading(Json negative, int reading, {bool separates = false}) => {
       ...negative,
       'reading': reading,
-      if (separates && (negative['crosstalk'] as num? ?? 0) == 0) 'crosstalk': 1,
+      // Unset reads as none on the first reading and as all the way on the current one.
+      'crosstalk': negative['crosstalk'] ?? 0,
       if (negative['roll'] != null) 'balance': 'roll',
     };
 

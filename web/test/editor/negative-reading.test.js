@@ -477,15 +477,15 @@ test("a reading's flare is the edit's share of the frame's light, else the holde
 test("a new negative is read with the current reading, an older one as it was", () => {
   const fresh = newNegative("screen");
   assert.equal(fresh.reading, NEGATIVE.currentReading);
-  assert.equal(fresh.crosstalk, 1);
+  assert.equal(fresh.crosstalk, 0);
   assert.equal(fresh.balanceStrength, undefined);
   assert.equal(fresh.chromaDenoise, 0.5);
 
   const vogelFresh = newNegative("screen", NEGATIVE.currentReading, true);
-  assert.equal(vogelFresh.crosstalk, 0.25);
+  assert.equal(vogelFresh.crosstalk, 0);
   assert.equal(vogelFresh.balanceStrength, 0.68);
   assert.equal(vogelFresh.chromaDenoise, 0.5);
-  assert.equal(newNegative("rgb", NEGATIVE.currentReading, true).crosstalk, 1);
+  assert.equal(newNegative("rgb", NEGATIVE.currentReading, true).crosstalk, 0);
   assert.ok(readsModel(fresh));
   assert.deepEqual(parseNegative(fresh), fresh);
   const first = { border: null, lightFrame: null, roll: null, crosstalk: 0.4, scanLight: "rgb" };
@@ -559,7 +559,7 @@ test("a request says of a reading what its edit keeps and its frame measures", (
     denseEnd: measured.dense,
     average: measured.average,
     reading: NEGATIVE.currentReading,
-    crosstalk: 1,
+    crosstalk: 0,
     scanLight: "screen",
     balance: "roll",
     neutral: [0.2, 0.1, 0.05],

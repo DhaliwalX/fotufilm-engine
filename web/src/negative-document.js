@@ -36,7 +36,8 @@ export const newNegative = (
   border: null,
   lightFrame: null,
   roll: null,
-  crosstalk: reading >= 2 ? (scanLight === "rgb" ? 1 : vogel ? 0.25 : 1) : 0,
+  // Colour Separation starts at 0 on every new negative; raising it separates the scan's colours.
+  crosstalk: 0,
   scanLight,
   ...(reading >= 2
     ? {

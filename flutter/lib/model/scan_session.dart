@@ -1109,14 +1109,12 @@ class ScanSession extends ChangeNotifier {
   bool get _hasVogel => editor.renderEngines.any((engine) => engine['id'] == 'vogel');
 
   /// A negative's edit as Vogel reads one, whichever renderer the editor is on: printed for
-  /// the screen, with the balance and the separation Vogel starts a measured scan with.
+  /// the screen, with the balance Vogel starts a measured scan with.
   Json _onVogel(Json edit, Json? scan) {
     if (editor.isVogelEngine) return edit;
     final negative = edit['negative'] as Json?;
     if (negative == null || edit['stock'] == null) return edit;
     final measured = readsModel(negative);
-    // A frame read by itself separates its colours as Vogel starts one; a roll's is the roll's.
-    final alone = negative['roll'] == null && negative['crosstalk'] == 1;
     // Printed for the screen, unless the session keeps a medium, which the edit then has.
     final kept = sessionMedium != null;
     return {
@@ -1125,8 +1123,6 @@ class ScanSession extends ChangeNotifier {
       'mediumFollowsFilm': kept && edit['mediumFollowsFilm'] == true,
       'negative': {
         ...negative,
-        if (measured && alone && negative['scanLight'] != 'rgb' && measuredCamera(scan))
-          'crosstalk': 0.25,
         if (measured) 'balanceStrength': negative['balanceStrength'] ?? defaultBalanceStrength,
       },
     };
