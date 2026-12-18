@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -46,7 +45,7 @@ void _expectMatrixClose(Matrix4 actual, Matrix4 expected, {String? reason}) {
 }
 
 class _FakeEngine implements EngineConnection {
-  _FakeEngine({this.autoCropReply});
+  _FakeEngine();
 
   int renderCalls = 0;
   int autoCropCalls = 0;

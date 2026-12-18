@@ -77,8 +77,8 @@ class CropOverlayState extends State<CropOverlay> with SingleTickerProviderState
   }
 
   @override
-  void didUpdateWidget(CropOverlay old) {
-    super.didUpdateWidget(old);
+  void didUpdateWidget(CropOverlay oldWidget) {
+    super.didUpdateWidget(oldWidget);
     _syncCropSpring();
   }
 
