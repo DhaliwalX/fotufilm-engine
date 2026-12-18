@@ -199,6 +199,7 @@ class CropTool {
         final answer = await engine.call('autoCrop', {
           'handle': handle,
           if (neg?['lightFrame'] != null) 'lightFrame': neg!['lightFrame'],
+          if (neg?['scanEncoding'] != null) 'scanEncoding': neg!['scanEncoding'],
         });
         result = answer.json;
       } catch (_) {
@@ -207,6 +208,7 @@ class CropTool {
           final answer = await engine.call('negativeFrameBoundary', {
             'handle': handle,
             if (neg['lightFrame'] != null) 'lightFrame': neg['lightFrame'],
+            if (neg['scanEncoding'] != null) 'scanEncoding': neg['scanEncoding'],
           });
           final raw = answer.json;
           final already = raw['alreadyCropped'] == true;

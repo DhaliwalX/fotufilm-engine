@@ -256,6 +256,8 @@ extension HostService {
             let small = HostImage(rgba: image.scene(width: size.width, height: size.height),
                                   width: size.width, height: size.height, contentHeadroom: 1)
             small.scanSource = source
+            small.untaggedScanBitDepth = image.untaggedScanBitDepth
+            small.scanDecodedAsLinear = image.scanDecodedAsLinear
             image = small
         }
         let lights = negativeScans.lights
@@ -264,14 +266,22 @@ extension HostService {
         let scan = HostNegativeScan(scan: image, source: source) { lights.frame($0)?.measured }
         negativeScans.add(scan, handle: handle)
         descriptor["handle"] = handle
-        let wholePreview = (try? scan.wholePreview(light: nil)) ?? HostNegativeScan.preview(image)
-        descriptor["negative"] = [
+        let wholePreview = (try? scan.wholePreview(light: nil, encoding: nil))
+            ?? HostNegativeScan.preview(scan.baseImage(encoding: nil))
+        var negDesc: [String: Any] = [
             "suggestions": negativeFilmSuggestions(preview: wholePreview, source: source),
             "lightFrames": lights.all().map { ["id": $0.id, "name": $0.name] },
             "reading": WebNativeEdit.Negative.currentReading,
             "camera": Self.readCamera(source),
+            "untagged": scan.isUntagged,
         ]
-        return try answer(descriptor, images: proxyEdge == nil ? ["preview": previewPNG(image)] : [:])
+        if scan.isUntagged {
+            negDesc["detectedEncoding"] = scan.autoDetectedEncoding.rawValue
+            if let depth = image.untaggedScanBitDepth { negDesc["bitDepth"] = depth }
+        }
+        descriptor["negative"] = negDesc
+        return try answer(descriptor, images: proxyEdge == nil
+            ? ["preview": previewPNG(scan.baseImage(encoding: nil))] : [:])
     }
 
     /// What a scan is read as taken with where its edit leaves that to the file: `id` as an edit
@@ -290,7 +300,9 @@ extension HostService {
                       engineOverride: HostRenderEngine? = nil) throws {
         let negative = prepared.edit.edit.negative
         let light = negative?.lightFrame
-        prepared.image = try scan.image(light: light)
+        let encoding = negative?.scanEncoding
+        let effEncoding = scan.effectiveEncoding(for: encoding)
+        prepared.image = try scan.image(light: light, encoding: encoding)
         let stock = try prepared.edit.edit.stock.map { id -> FilmStock in
             guard let stock = engine.stock(id) else {
                 throw HostEngine.Failure(description: "This film is not installed.")
@@ -304,7 +316,8 @@ extension HostService {
         // film base, not bare lamp light.
         let sampledBorder = (negative?.border?.count == 3)
         let own = try negative?.border
-            ?? scan.estimatedBorder(light: light, filmBase: negative?.readsModel ?? false)
+            ?? scan.estimatedBorder(light: light, filmBase: negative?.readsModel ?? false,
+                                    encoding: encoding)
         var rawBorder = own
         if let negative, own.count == 3 {
             let film = negative.clearFilm(estimated: SIMD3(own[0], own[1], own[2]))
@@ -326,7 +339,7 @@ extension HostService {
         // When the scan is still uncropped and has no manual picture area, isolate the detected
         // exposed picture gate for frame measurement and print metering so holders, bare-backlight
         // bars and rebates never bias exposure or colour balance.
-        let detectedBoundary = try? scan.frameBoundary(light: light)
+        let detectedBoundary = try? scan.frameBoundary(light: light, encoding: encoding)
         let autoArea: [[Double]]?
         if negative?.pictureArea == nil,
            framing.isIdentity,
@@ -378,7 +391,7 @@ extension HostService {
                 }
             }
         }
-        let key = "\(framing)|\(border)|\(light ?? "")"
+        let key = "\(framing)|\(border)|\(light ?? "")|\(effEncoding.rawValue)"
         let wholeIdentity = framing.isIdentity
         let preview = {
             let sizes = framing.sizes(width: image.width, height: image.height,
@@ -510,8 +523,10 @@ extension HostService {
             throw HostEngine.Failure(description: "The document is not a scanned negative.")
         }
         let light = parameters["lightFrame"] as? String
-        let preview = try scan.wholePreview(light: light)
-        guard let boundary = try scan.frameBoundary(light: light) else {
+        let encoding = (parameters["scanEncoding"] as? String)
+            .flatMap(ApproximateNegativeScan.ScanEncoding.init(rawValue:))
+        let preview = try scan.wholePreview(light: light, encoding: encoding)
+        guard let boundary = try scan.frameBoundary(light: light, encoding: encoding) else {
             throw HostEngine.Failure(description: "The scan is too small for frame boundary detection.")
         }
         let legacyBase = ApproximateNegativeScan.legacyEstimatedFilmBase(preview: preview)

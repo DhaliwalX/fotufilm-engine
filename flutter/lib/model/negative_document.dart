@@ -60,16 +60,30 @@ bool measuredCamera(Json? scan) {
 /// with the first reading, which an edit saved with it keeps (`readsModel`).
 bool readsModel(Json? negative) => ((negative?['reading'] as num?) ?? 1) >= 2;
 
-/// What Scan Setup says of a negative: what took the scan, the light behind the film and the
-/// light frame that evens it out.
-const scanSetupKeys = ['camera', 'scanLight', 'lightFrame'];
+/// What Scan Setup says of a negative: what took the scan, the light behind the film, the
+/// light frame that evens it out, and how untagged scans are decoded.
+const scanSetupKeys = ['camera', 'scanLight', 'lightFrame', 'scanEncoding'];
 
 /// `negative` with `from`'s Scan Setup, or null where it has it already or is read with another
 /// reading than `from`, whose lights differ.
 Json? withScanSetup(Json negative, Json from) {
   if (readsModel(negative) != readsModel(from)) return null;
   if (scanSetupKeys.every((k) => negative[k] == from[k])) return null;
-  return {...negative, for (final k in scanSetupKeys) k: from[k]};
+  final encodingChanged = negative['scanEncoding'] != from['scanEncoding'];
+  final out = <String, dynamic>{
+    ...negative,
+    for (final k in scanSetupKeys)
+      if (k != 'scanEncoding' || from[k] != null) k: from[k],
+    if (encodingChanged) ...const {'border': null, 'neutral': null, 'shadowNeutral': null},
+  };
+  if (from['scanEncoding'] == null) out.remove('scanEncoding');
+  return out;
+}
+
+/// How untagged integer scans are decoded: `'linear'`, `'srgb'`, or `null` (Auto).
+String? scanEncodingOf(Json? negative) {
+  final raw = negative?['scanEncoding'];
+  return (raw == 'linear' || raw == 'srgb') ? raw as String : null;
 }
 
 /// What a frame is balanced on (`ApproximateNegativeScan.BalanceMode`): as its edit says, else

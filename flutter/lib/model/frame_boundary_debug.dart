@@ -206,7 +206,7 @@ class FrameBoundaryDebugTool extends ChangeNotifier {
     final doc = editor.active;
     final neg = editor.negatives.negative;
     if (doc == null || neg == null) return null;
-    return '${doc.handle}|${neg['lightFrame'] ?? ''}';
+    return '${doc.handle}|${neg['lightFrame'] ?? ''}|${neg['scanEncoding'] ?? ''}';
   }
 
   void _follow() {
@@ -249,6 +249,7 @@ class FrameBoundaryDebugTool extends ChangeNotifier {
       final answer = await engine.call('negativeFrameBoundary', {
         'handle': doc.handle,
         if (neg['lightFrame'] != null) 'lightFrame': neg['lightFrame'],
+        if (neg['scanEncoding'] != null) 'scanEncoding': neg['scanEncoding'],
       });
       if (gen != _generation) return;
       report = FrameBoundaryReport.fromJson(answer.json);

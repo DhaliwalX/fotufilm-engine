@@ -20,6 +20,7 @@ import { rollClearFilm } from "./negative-reading.js";
 // scan RGB like `border`) and the scan's stray light as a share of the frame's light (`flare`,
 // absent to measure it from the holder).
 export const SCAN_LIGHTS = ["white", "screen", "halogen", "rgb"];
+export const SCAN_ENCODINGS = ["auto", "linear", "srgb"];
 export const BALANCES = ["frame", "roll", "none"];
 export const BORDER_ANCHORS = ["filmBase", "backlight"];
 export const TIMING_MODES = ["standard", "highlights", "night", "fixed"];
@@ -347,6 +348,7 @@ export function parseNegative(value) {
     roll = null,
     crosstalk = 0,
     scanLight = "white",
+    scanEncoding = null,
     reading = null,
     camera = null,
     balance = null,
@@ -398,6 +400,7 @@ export function parseNegative(value) {
     (lightFrame !== null && typeof lightFrame !== "string") ||
     !(Number.isFinite(crosstalk) && crosstalk >= 0 && crosstalk <= 1) ||
     !SCAN_LIGHTS.includes(scanLight) ||
+    (scanEncoding !== null && !SCAN_ENCODINGS.includes(scanEncoding)) ||
     (roll !== null &&
       !(
         positives(roll?.colour, 2) &&
@@ -453,6 +456,7 @@ export function parseNegative(value) {
     },
     crosstalk,
     scanLight,
+    ...(scanEncoding !== null && scanEncoding !== "auto" ? { scanEncoding } : {}),
     ...(reading !== null ? { reading } : {}),
     ...(camera !== null ? { camera } : {}),
     ...(balance !== null ? { balance } : {}),

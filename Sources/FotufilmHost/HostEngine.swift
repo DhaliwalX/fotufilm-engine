@@ -51,6 +51,13 @@ public final class HostImage {
     /// What a scanned negative's file says of its camera and of how it was decoded
     /// (`HostScanDecoder.decodeScan`), nil where the decoder cannot say.
     var scanSource: NegativeScanCapture?
+    /// For untagged integer scanned negatives (no ICC profile or PNG colour chunks, non-RAW,
+    /// non-float), the source file's bits per sample (`8` or `16`); `nil` when the file stated its
+    /// colour encoding.
+    var untaggedScanBitDepth: Int?
+    /// True when an untagged integer scan was initially rasterized with linear sample transfer
+    /// (`linearSamples: true`, i.e. 16-bit untagged); false when decoded as sRGB (8-bit untagged).
+    var scanDecodedAsLinear = false
     /// Decodes the file again no larger than needed for a long edge (twice it, for a RAW's
     /// demosaic), as the Mac app decodes an uncropped preview; nil where it reduces the full decode.
     var decodeReduced: ((_ longEdge: Int) throws -> (rgba: [Float], width: Int, height: Int))?

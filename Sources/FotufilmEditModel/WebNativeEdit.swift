@@ -66,6 +66,8 @@ public struct WebNativeEdit: Decodable {
         public var crosstalk: Float?
         /// The light the scan was made under (`NegativeScanCrosstalk.Light`); nil is white light.
         public var scanLight: NegativeScanCrosstalk.Light?
+        /// How untagged integer scans are decoded (`ApproximateNegativeScan.ScanEncoding`); nil is `.auto`.
+        public var scanEncoding: ApproximateNegativeScan.ScanEncoding?
         /// Which reading the edit was made with, so a saved edit keeps printing as it did: nil is
         /// the first, which balances each channel's gain on the densest end; `currentReading`
         /// reads the film through the scan's light and camera (`NegativeScanModel`) and balances
@@ -144,6 +146,7 @@ public struct WebNativeEdit: Decodable {
         public init(border: [Float]? = nil, lightFrame: String? = nil,
                     roll: ApproximateNegativeScan.RollBalance? = nil, crosstalk: Float? = nil,
                     scanLight: NegativeScanCrosstalk.Light? = nil,
+                    scanEncoding: ApproximateNegativeScan.ScanEncoding? = nil,
                     reading: Int? = nil, camera: String? = nil,
                     balance: ApproximateNegativeScan.BalanceMode? = nil, neutral: [Float]? = nil,
                     shadowNeutral: [Float]? = nil,
@@ -164,6 +167,7 @@ public struct WebNativeEdit: Decodable {
             self.roll = roll
             self.crosstalk = crosstalk
             self.scanLight = scanLight
+            self.scanEncoding = scanEncoding
             self.reading = reading
             self.camera = camera
             self.balance = balance
@@ -213,7 +217,7 @@ public struct WebNativeEdit: Decodable {
         }
 
         private enum CodingKeys: String, CodingKey {
-            case border, lightFrame, roll, crosstalk, scanLight, reading, camera, balance, neutral
+            case border, lightFrame, roll, crosstalk, scanLight, scanEncoding, reading, camera, balance, neutral
             case shadowNeutral, borderAnchor, balanceStrength, redSlope, blueSlope, timing
             case dMin, dMax, dGamma, dCurve, dRedCurve, dGreenCurve, dBlueCurve
             case flare, flareRGB, area, clampOuterFrameHDR, density, chromaDenoise, lumaDenoise, denoiseDetail, denoiseSize, attachments
@@ -230,6 +234,8 @@ public struct WebNativeEdit: Decodable {
                     forKey: .crosstalk, in: c, debugDescription: "Invalid crosstalk correction.")
             }
             scanLight = try c.decodeIfPresent(NegativeScanCrosstalk.Light.self, forKey: .scanLight)
+            scanEncoding = try c.decodeIfPresent(ApproximateNegativeScan.ScanEncoding.self,
+                                                 forKey: .scanEncoding)
             reading = try c.decodeIfPresent(Int.self, forKey: .reading)
             if let reading, reading < 1 {
                 throw DecodingError.dataCorruptedError(
@@ -342,6 +348,7 @@ public struct WebNativeEdit: Decodable {
             try c.encodeIfPresent(roll, forKey: .roll)
             try c.encodeIfPresent(crosstalk, forKey: .crosstalk)
             try c.encodeIfPresent(scanLight, forKey: .scanLight)
+            try c.encodeIfPresent(scanEncoding, forKey: .scanEncoding)
             try c.encodeIfPresent(reading, forKey: .reading)
             try c.encodeIfPresent(camera, forKey: .camera)
             try c.encodeIfPresent(balance, forKey: .balance)

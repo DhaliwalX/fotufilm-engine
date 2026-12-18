@@ -145,6 +145,115 @@ public struct ApproximateNegativeScan: Encodable, Equatable, Sendable {
         /// Lock reference print exposure across frames (0 EV auto-timing for panoramas/series).
         case fixed
     }
+    /// How an untagged integer scan's sample values encode light:
+    /// - `auto`: decodes untagged 8-bit scans as sRGB (γ2.2), and detects gamma-2.2 untagged
+    ///   16-bit C-41 scans from their compressed orange-mask ratio and density span while keeping
+    ///   linear scanner raws (VueScan / SilverFast 48-bit linear) at γ1.0.
+    /// - `linear`: treats raw integer sample values directly as linear light (γ1.0).
+    /// - `srgb`: decodes raw integer sample values through the sRGB transfer curve (γ2.2).
+    public enum ScanEncoding: String, Codable, CaseIterable, Sendable {
+        case auto
+        case linear
+        case srgb
+    }
+
+    /// Detects whether an untagged integer scan (currently decoded as linear sRGB -> linear
+    /// Rec. 2020 when `bitDepth > 8`) holds linear light (γ1.0) or sRGB / gamma-2.2 values.
+    ///
+    /// - Untagged 8-bit scans always return `.srgb`: 8-bit linear cannot physically encode
+    ///   1.5–2.0 D film densities without severe highlight quantization.
+    /// - Untagged 16-bit scans check for the characteristic compressed C-41 orange mask
+    ///   (`dRB ∈ [0.15, 0.39]`, `dRG ∈ [0.08, 0.26]`, `dGB ∈ [0.04, 0.18]` in raw sRGB code
+    ///   values, bright clear base `R ≥ 0.35`, and compressed central-80% green density span
+    ///   `∈ [0.10, 0.80]`). True linear C-41 scans exhibit `dRB ≥ 0.45–0.85` and `dRG ≥ 0.30–0.62`;
+    ///   uniform patches and monochrome scans stay `.linear` to avoid false positives.
+    public static func detectUntaggedEncoding(preview: ImageBuffer, bitDepth: Int) -> ScanEncoding {
+        if bitDepth <= 8 { return .srgb }
+        guard preview.width >= 16, preview.height >= 16,
+              preview.planes.count == 3 else { return .linear }
+        let base2020 = NegativeFrameBoundary.detect(preview: preview)?.estimatedBase
+            ?? estimatedFilmBase(preview: preview)
+            ?? estimatedBorder(preview: preview)
+        guard let base2020 else { return .linear }
+        let rawB = AutomaticNegativeScan.rec2020ToSRGB(base2020)
+        guard rawB.x.isFinite, rawB.y.isFinite, rawB.z.isFinite,
+              rawB.x >= 0.35, rawB.x <= 1.001,
+              rawB.y <= 0.92, rawB.z <= 0.85,
+              rawB.x > rawB.y, rawB.y > rawB.z, rawB.z > 0.05 else {
+            return .linear
+        }
+        let dRB = log10(rawB.x / rawB.z)
+        let dRG = log10(rawB.x / rawB.y)
+        let dGB = log10(rawB.y / rawB.z)
+        guard (0.15...0.39).contains(dRB),
+              (0.08...0.26).contains(dRG),
+              (0.04...0.18).contains(dGB) else {
+            return .linear
+        }
+        // Verify non-uniform image content with gamma-compressed green density span in central 80%.
+        let w = preview.width, h = preview.height
+        let mx = w / 10, my = h / 10
+        var greens: [Float] = []
+        greens.reserveCapacity(max(64, (w - 2 * mx) * (h - 2 * my)))
+        let pR = preview.planes[0], pG = preview.planes[1], pB = preview.planes[2]
+        for y in my..<(h - my) {
+            let row = y * w
+            for x in mx..<(w - mx) {
+                let idx = row + x
+                let gRaw = -0.1245505 * pR[idx] + 1.1328999 * pG[idx] - 0.0083494 * pB[idx]
+                if gRaw.isFinite && gRaw > 1e-4 {
+                    greens.append(gRaw)
+                }
+            }
+        }
+        guard greens.count >= 64 else { return .linear }
+        greens.sort()
+        let p01 = greens[Int(Float(greens.count - 1) * 0.01)]
+        let p99 = greens[Int(Float(greens.count - 1) * 0.99)]
+        let spanG = log10(p99 / p01)
+        return (0.10...0.80).contains(spanG) ? .srgb : .linear
+    }
+
+    /// Converts interleaved linear Rec. 2020 RGBA pixels of an untagged integer scan between
+    /// linear-decoded raw sRGB code values and sRGB-decoded linear light in-place.
+    /// - `srgbToLinear == true`: scan was decoded as linear (`linearSRGBToRec2020(raw)`), apply
+    ///   `srgbToLinear` in sRGB space and return to linear Rec. 2020.
+    /// - `srgbToLinear == false`: scan was decoded as sRGB (`linearSRGBToRec2020(srgbToLinear(raw))`),
+    ///   recover raw code values via `linearToSrgb` and return to linear Rec. 2020.
+    public static func convertUntaggedScanEncoding(
+        _ rgba: inout [Float], width: Int, height: Int, srgbToLinear: Bool
+    ) {
+        let count = width * height
+        guard width > 0, height > 0, rgba.count >= count * 4 else { return }
+        rgba.withUnsafeMutableBufferPointer { buf in
+            guard let ptr = buf.baseAddress else { return }
+            ParallelWork.forEach(iterations: height) { y in
+                let rowStart = y * width
+                for x in 0..<width {
+                    let i = (rowStart + x) * 4
+                    let s = AutomaticNegativeScan.rec2020ToSRGB(
+                        SIMD3(ptr[i], ptr[i + 1], ptr[i + 2]))
+                    let t: SIMD3<Float>
+                    if srgbToLinear {
+                        t = SIMD3(
+                            ColorScience.srgbToLinear(max(0, s.x)),
+                            ColorScience.srgbToLinear(max(0, s.y)),
+                            ColorScience.srgbToLinear(max(0, s.z)))
+                    } else {
+                        t = SIMD3(
+                            ColorScience.linearToSrgb(s.x),
+                            ColorScience.linearToSrgb(s.y),
+                            ColorScience.linearToSrgb(s.z))
+                    }
+                    let out = ColorScience.linearSRGBToRec2020(t)
+                    ptr[i] = out.x
+                    ptr[i + 1] = out.y
+                    ptr[i + 2] = out.z
+                }
+            }
+        }
+    }
+
     /// How much of a channel's clear film can be stray light.
     public static let flareLimit: Float = 0.5
     /// The samples of `balance` for each record, and the weighted densities over the clear film

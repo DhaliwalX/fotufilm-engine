@@ -30,7 +30,10 @@ import {
   PLAIN_CROSSTALK,
   positiveSource,
   tonalSlopes,
+  detectUntaggedEncoding,
+  convertUntaggedScanEncoding,
 } from "../../src/negative-reading.js";
+import { inspectTiffEncoding, stripTiffIccProfile } from "../../src/tiff-import.js";
 import {
   effectiveBacklightBorder,
   newNegative,
@@ -834,4 +837,149 @@ test("dMin, dMax, and dGamma density window bounds validate, round-trip, and for
   ]) {
     assert.throws(() => parseNegative({ ...newNegative("white", 2), ...bad }), /Invalid negative reading/);
   }
+});
+
+test("untagged TIFF header inspection, encoding auto-detection, conversion, and parseNegative", () => {
+  // Build minimal Classic TIFF header with BitsPerSample (tag 258), optional SampleFormat (339), optional ICC (34675).
+  function makeTiffHeader({ bitDepth = 16, isFloat = false, hasICC = false, bigEndian = false }) {
+    const entries = [
+      { tag: 258, type: 3, count: 3, values: [bitDepth, bitDepth, bitDepth] },
+      ...(isFloat ? [{ tag: 339, type: 3, count: 1, values: [3] }] : []),
+      ...(hasICC ? [{ tag: 34675, type: 7, count: 16, values: new Array(16).fill(0) }] : []),
+    ];
+    const buf = new ArrayBuffer(256);
+    const v = new DataView(buf);
+    const le = !bigEndian;
+    v.setUint8(0, le ? 73 : 77);
+    v.setUint8(1, le ? 73 : 77);
+    v.setUint16(2, 42, le);
+    v.setUint32(4, 8, le);
+    v.setUint16(8, entries.length, le);
+    let dataOff = 8 + 2 + entries.length * 12 + 4;
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      const pos = 10 + i * 12;
+      v.setUint16(pos, e.tag, le);
+      v.setUint16(pos + 2, e.type, le);
+      v.setUint32(pos + 4, e.count, le);
+      const byteSize = e.type === 3 ? e.count * 2 : e.count;
+      if (byteSize <= 4) {
+        if (e.type === 3) v.setUint16(pos + 8, e.values[0], le);
+      } else {
+        v.setUint32(pos + 8, dataOff, le);
+        if (e.type === 3) {
+          for (let j = 0; j < e.values.length; j++) v.setUint16(dataOff + j * 2, e.values[j], le);
+        }
+        dataOff += byteSize;
+      }
+    }
+    return new Uint8Array(buf, 0, dataOff);
+  }
+
+  assert.deepEqual(inspectTiffEncoding(makeTiffHeader({ bitDepth: 8 })), {
+    bitDepth: 8, isFloat: false, hasICC: false, misleadingLinearHDR: false, untagged: true,
+  });
+  assert.deepEqual(inspectTiffEncoding(makeTiffHeader({ bitDepth: 16, bigEndian: true })), {
+    bitDepth: 16, isFloat: false, hasICC: false, misleadingLinearHDR: false, untagged: true,
+  });
+  assert.deepEqual(inspectTiffEncoding(makeTiffHeader({ bitDepth: 16, hasICC: true })), {
+    bitDepth: 16, isFloat: false, hasICC: true, misleadingLinearHDR: false, untagged: false,
+  });
+  assert.deepEqual(inspectTiffEncoding(makeTiffHeader({ bitDepth: 32, isFloat: true })), {
+    bitDepth: 32, isFloat: true, hasICC: false, misleadingLinearHDR: false, untagged: false,
+  });
+
+  // Misleading linear HDR TIFF (ColorPerfect MakeTiff `RAW-WB:` with ICC) detects & strips ICC cleanly.
+  {
+    const descStr = "RAW-WB: 0.44 1 0.60\0";
+    const iccBytes = new Uint8Array(160);
+    const entries = [
+      { tag: 258, type: 3, count: 3, data: new Uint8Array([16, 0, 16, 0, 16, 0]) },
+      { tag: 270, type: 2, count: descStr.length, data: new TextEncoder().encode(descStr) },
+      { tag: 34675, type: 7, count: iccBytes.length, data: iccBytes },
+    ];
+    const buf = new ArrayBuffer(512);
+    const v = new DataView(buf);
+    v.setUint8(0, 73); v.setUint8(1, 73); v.setUint16(2, 42, true); v.setUint32(4, 8, true);
+    v.setUint16(8, entries.length, true);
+    let dataOff = 8 + 2 + entries.length * 12 + 4;
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i], pos = 10 + i * 12;
+      v.setUint16(pos, e.tag, true); v.setUint16(pos + 2, e.type, true); v.setUint32(pos + 4, e.count, true);
+      v.setUint32(pos + 8, dataOff, true);
+      new Uint8Array(buf, dataOff, e.data.length).set(e.data);
+      dataOff += e.data.length;
+    }
+    const raw = new Uint8Array(buf, 0, dataOff);
+    const info = inspectTiffEncoding(raw);
+    assert.equal(info.hasICC, true);
+    assert.equal(info.misleadingLinearHDR, true);
+    assert.equal(info.untagged, true);
+    const stripped = stripTiffIccProfile(raw);
+    const after = inspectTiffEncoding(stripped);
+    assert.equal(after.hasICC, false);
+    assert.equal(after.bitDepth, 16);
+    assert.equal(after.untagged, true);
+  }
+
+  // Synthetic 64x64 C-41 scan: gamma-2.2 untagged 16-bit detects "srgb", linear 16-bit stays "linear".
+  const srgbTo2020 = (r, g, b) => [
+    0.627403896 * r + 0.329283038 * g + 0.043313066 * b,
+    0.069097289 * r + 0.919540395 * g + 0.011362316 * b,
+    0.016391439 * r + 0.088013308 * g + 0.895595253 * b,
+  ];
+  const linToSrgb = (c) => (c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055);
+  const makeScan = (gamma22) => {
+    const w = 64, h = 64;
+    const pixels = new Float32Array(w * h * 4);
+    const base = [0.35, 0.125, 0.07];
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const rebate = x < 6 || x >= w - 6 || y < 6 || y >= h - 6;
+        const t = rebate ? 0 : (x - 6) / (w - 13);
+        const atten = Math.pow(10, -t * 1.05);
+        const rgb = base.map((b) => (gamma22 ? linToSrgb(b * atten) : b * atten));
+        const rec = srgbTo2020(rgb[0], rgb[1], rgb[2]);
+        const i = (y * w + x) * 4;
+        pixels[i] = rec[0]; pixels[i + 1] = rec[1]; pixels[i + 2] = rec[2]; pixels[i + 3] = 1;
+      }
+    }
+    return { pixels, w, h };
+  };
+  const g22 = makeScan(true);
+  const lin = makeScan(false);
+  assert.equal(detectUntaggedEncoding(g22.pixels, g22.w, g22.h, 8), "srgb");
+  assert.equal(detectUntaggedEncoding(g22.pixels, g22.w, g22.h, 16), "srgb");
+  assert.equal(detectUntaggedEncoding(lin.pixels, lin.w, lin.h, 16), "linear");
+
+  // Bright clear-base γ2.2 TIFF (`R = 0.999`, `G = 0.70`, `B = 0.56`) still auto-detects as srgb,
+  // while clipped pure-white frames (`R = G = B = 1.0`) stay linear.
+  {
+    const w = 64, h = 64;
+    const pixels = new Float32Array(w * h * 4);
+    const brightBase = [0.9994, 0.701, 0.566];
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const rebate = x < 6 || x >= w - 6 || y < 6 || y >= h - 6;
+        const t = rebate ? 0 : (x - 6) / (w - 13);
+        const atten = Math.pow(10, -t * 0.42);
+        const rec = srgbTo2020(brightBase[0] * atten, brightBase[1] * atten, brightBase[2] * atten);
+        const i = (y * w + x) * 4;
+        pixels[i] = rec[0]; pixels[i + 1] = rec[1]; pixels[i + 2] = rec[2]; pixels[i + 3] = 1;
+      }
+    }
+    assert.equal(detectUntaggedEncoding(pixels, w, h, 16), "srgb");
+  }
+
+  // Round-trip conversion: gamma-2.2 -> linear matches physical linear, and linear -> srgb recovers g22.
+  const linearized = convertUntaggedScanEncoding(g22.pixels, true);
+  for (let c = 0; c < 3; c++) assert.ok(Math.abs(linearized[c] - lin.pixels[c]) < 1e-4);
+  const roundtrip = convertUntaggedScanEncoding(linearized, false);
+  for (let c = 0; c < 3; c++) assert.ok(Math.abs(roundtrip[c] - g22.pixels[c]) < 1e-4);
+
+  // parseNegative preserves linear/srgb, strips auto, and rejects invalid values.
+  assert.equal(parseNegative({ ...newNegative("white", 2), scanEncoding: "srgb" }).scanEncoding, "srgb");
+  assert.equal(parseNegative({ ...newNegative("white", 2), scanEncoding: "linear" }).scanEncoding, "linear");
+  assert.equal(parseNegative({ ...newNegative("white", 2), scanEncoding: "auto" }).scanEncoding, undefined);
+  assert.throws(() => parseNegative({ ...newNegative("white", 2), scanEncoding: "gamma18" }), /Invalid negative reading/);
 });

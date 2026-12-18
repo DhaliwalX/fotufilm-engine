@@ -19,6 +19,7 @@ import {
   hasProfileSettings,
   profileRequestControls,
 } from './profile-settings.js'
+import { LinearImage } from './linear-image.js'
 import { rawSource, scaledLinearImage, scaledRawImage } from './raw-source.js'
 import { defaultEdit, fullCrop } from './editor-state.js'
 import { validateStockSettings } from './stock-settings.js'
@@ -41,6 +42,7 @@ import {
   readingFlare,
   netOfFlare,
   estimatedBorder,
+  convertUntaggedScanEncoding,
   loadScanPreparation,
   plainReading,
   positiveSource,
@@ -153,6 +155,7 @@ export class RenderSession {
     this.sources = []
     this.scaledImages = []
     this.rawWorkingCopies = new WeakMap()
+    this.encodedScans = new WeakMap()
     this.negativeReadings = new WeakMap()
     this.lastNoiseByImage = new WeakMap()
     this._imageIds = new WeakMap()
@@ -248,6 +251,34 @@ export class RenderSession {
     onProgress?.({ value: 100, label: 'Vogel WebGPU ready' })
     return !!dev
   }
+  resolvedScanEncoding(image, edit) {
+    const info = image?.untaggedScan
+    if (!info) return null
+    const requested = edit?.negative?.scanEncoding
+    if (requested === 'linear' || requested === 'srgb') return requested
+    return info.detectedEncoding ?? (info.bitDepth <= 8 ? 'srgb' : 'linear')
+  }
+  encodedImage(image, edit) {
+    const info = image?.untaggedScan
+    if (!info || !image.linear?.data) return image
+    const eff = this.resolvedScanEncoding(image, edit)
+    const wantLinear = eff === 'linear'
+    if (wantLinear === !!info.decodedAsLinear) return image
+    const cached = this.encodedScans.get(image)
+    if (cached && cached.encoding === eff) return cached.value
+    const converted = convertUntaggedScanEncoding(image.linear.data, !wantLinear)
+    const next = new LinearImage({
+      pixels: converted,
+      width: image.naturalWidth,
+      height: image.naturalHeight,
+    })
+    next.deep = image.deep
+    next.lensMetadata = image.lensMetadata
+    next.negative = image.negative
+    next.untaggedScan = { ...info, decodedAsLinear: wantLinear }
+    this.encodedScans.set(image, { encoding: eff, value: next })
+    return next
+  }
   async source(
     image,
     edit,
@@ -277,8 +308,11 @@ export class RenderSession {
         displaySize,
       )
     }
+    const activeImage = this.encodedImage(image, edit)
+    const effEncoding = this.resolvedScanEncoding(image, edit)
     const catalogue = lensIsActive(edit.lens) ? await loadLensCatalogue() : null
     const key = JSON.stringify([
+      effEncoding,
       catalogue?.revision,
       maxEdge,
       displaySize,
@@ -296,10 +330,10 @@ export class RenderSession {
     )
     if (cached) return cached
     const lensPlan = lensIsActive(edit.lens)
-      ? await resolveLensPlan(image, edit.lens, onProgress)
+      ? await resolveLensPlan(activeImage, edit.lens, onProgress)
       : null
     const lensTable = lensPlan && !lensPlan.identity ? lensPlan.table : null
-    const input = image
+    const input = activeImage
     const perspective = await loadPerspective(input, edit, onProgress)
     const floating =
       displaySize ||
@@ -382,16 +416,22 @@ export class RenderSession {
   // takes off, and, net of that, the framing's densest end and the rises across its tonal steps.
   // What a framing measures is kept, so each film reads it without drawing the scan again.
   async negativeFraming(image, edit, report, stale) {
-    let kept = this.negativeReadings.get(image)
-    if (!kept)
-      this.negativeReadings.set(
-        image,
-        (kept = { border: null, whole: null, holders: new Map(), framings: [] }),
-      )
+    const effEncoding = this.resolvedScanEncoding(image, edit) ?? 'default'
+    let byEncoding = this.negativeReadings.get(image)
+    if (!byEncoding) this.negativeReadings.set(image, (byEncoding = new Map()))
+    let kept = byEncoding.get(effEncoding)
+    if (!kept) {
+      kept = { border: null, whole: null, holders: new Map(), framings: [] }
+      byEncoding.set(effEncoding, kept)
+    }
     // The framed scan by area at 512 pixels, from a copy four times that across: close to the
     // desktop host's reduction of the whole scan, at a size a browser reads quickly.
-    const read = async (edit) => {
-      const prepared = await this.source(image, edit, 2048, false, null, false, report, stale)
+    const read = async (targetEdit) => {
+      const withEncoding =
+        edit?.negative?.scanEncoding != null
+          ? { ...targetEdit, negative: { ...(targetEdit.negative ?? {}), scanEncoding: edit.negative.scanEncoding } }
+          : targetEdit
+      const prepared = await this.source(image, withEncoding, 2048, false, null, false, report, stale)
       if (!prepared || stale()) return null
       const { source } = prepared
       return areaPreview(
@@ -410,8 +450,12 @@ export class RenderSession {
       if (!kept.border) throw new Error(INVALID_BORDER)
     }
     // The current reading takes the film's base where the scan shows its bare light past the
-    // film (ApproximateNegativeScan.estimatedFilmBase), which the import read.
-    const estimate = (readsModel(edit.negative) && image.negative?.base) || kept.border
+    // film (ApproximateNegativeScan.estimatedFilmBase), which the import read for the detected
+    // encoding. If the user overrode Scan Encoding, use the border estimated under the override.
+    const matchesImportEncoding =
+      !image.untaggedScan || effEncoding === (image.untaggedScan.detectedEncoding ?? 'linear')
+    const estimate =
+      (readsModel(edit.negative) && matchesImportEncoding && image.negative?.base) || kept.border
     // The frame's own clear film, and the one it is read against: on a roll, its own in the
     // roll's colour of clear film (WebNativeEdit.Negative.clearFilm).
     const sampledBorder =

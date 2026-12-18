@@ -564,7 +564,9 @@ public final class HostService {
                 let engineOverride = request.renderEngine.flatMap { $0.isEmpty ? nil : HostRenderEngine(rawValue: $0) }
                 try readNegative(&prepared, scan: scan, engineOverride: engineOverride)
             } else {
-                prepared.image = try scan.image(light: decoded.edit.negative?.lightFrame)
+                prepared.image = try scan.image(
+                    light: decoded.edit.negative?.lightFrame,
+                    encoding: decoded.edit.negative?.scanEncoding)
             }
         }
         return prepared
@@ -1367,8 +1369,10 @@ public final class HostService {
         #if canImport(FotufilmCore)
         if let scan = negativeScans.scan(parameters["handle"]) {
             let light = parameters["lightFrame"] as? String
-            if let boundary = try scan.frameBoundary(light: light) {
-                let image = try scan.image(light: light)
+            let encoding = (parameters["scanEncoding"] as? String)
+                .flatMap(ApproximateNegativeScan.ScanEncoding.init(rawValue:))
+            if let boundary = try scan.frameBoundary(light: light, encoding: encoding) {
+                let image = try scan.image(light: light, encoding: encoding)
                 let (w, h) = image.renderSize(maxEdge: 640)
                 let rgba = image.scene(width: w, height: h, draft: true)
                 return HostAutoCrop.detectNegative(

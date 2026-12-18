@@ -934,6 +934,136 @@ final class HostNegativeScanTests: XCTestCase {
         for c in 0..<3 { XCTAssertEqual(rgba[c], expected[c], accuracy: 0.002) }
     }
 
+    /// An untagged 8-bit integer scan cannot physically encode linear film densities and always
+    /// decodes as sRGB (γ2.2), while still permitting an explicit manual override to Linear.
+    func testUntagged8BitScanDecodesAsSRGBAndAllowsLinearOverride() throws {
+        let width = 8, height = 8, sample: [Float] = [0.64, 0.40, 0.30]
+        var bytes: [UInt8] = Array("II".utf8) + [42, 0, 8, 0, 0, 0]
+        func short(_ v: Int) -> [UInt8] { [UInt8(v & 255), UInt8(v >> 8)] }
+        func long(_ v: Int) -> [UInt8] { short(v & 0xffff) + short(v >> 16) }
+        let entries: [(tag: Int, type: Int, count: Int, value: Int)] = [
+            (256, 3, 1, width), (257, 3, 1, height), (258, 3, 3, 0), (259, 3, 1, 1), (262, 3, 1, 2),
+            (273, 4, 1, 0), (277, 3, 1, 3), (278, 3, 1, height), (279, 4, 1, width * height * 3),
+            (284, 3, 1, 1),
+        ]
+        let ifdEnd = 8 + 2 + entries.count * 12 + 4, depths = ifdEnd, pixels = depths + 6
+        bytes += short(entries.count)
+        for entry in entries {
+            let value = entry.tag == 258 ? depths : entry.tag == 273 ? pixels : entry.value
+            bytes += short(entry.tag) + short(entry.type) + long(entry.count)
+                + (entry.type == 3 && entry.count == 1 ? short(value) + [0, 0] : long(value))
+        }
+        bytes += long(0) + short(8) + short(8) + short(8)
+        for _ in 0..<(width * height) {
+            for v in sample { bytes.append(UInt8((v * 255).rounded())) }
+        }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("untagged8-\(UUID().uuidString).tiff")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data(bytes).write(to: url)
+        XCTAssertFalse(NegativeScanImport.statesEncoding(Data(bytes)))
+        XCTAssertEqual(NegativeScanImport.bitsPerSample(Data(bytes)), 8)
+
+        let image = try CoreImageScanDecoder().decodeScan(url)
+        XCTAssertEqual(image.untaggedScanBitDepth, 8)
+        XCTAssertFalse(image.scanDecodedAsLinear)
+        let hostScan = HostNegativeScan(scan: image, source: image.scanSource) { _ in nil }
+        XCTAssertTrue(hostScan.isUntagged)
+        XCTAssertEqual(hostScan.autoDetectedEncoding, .srgb)
+
+        let autoRGBA = hostScan.baseImage(encoding: .auto).scene(width: width, height: height)
+        let expectedSRGB = ColorScience.linearSRGBToRec2020(SIMD3(
+            ColorScience.srgbToLinear(Float(Int((sample[0] * 255).rounded())) / 255),
+            ColorScience.srgbToLinear(Float(Int((sample[1] * 255).rounded())) / 255),
+            ColorScience.srgbToLinear(Float(Int((sample[2] * 255).rounded())) / 255)))
+        for c in 0..<3 { XCTAssertEqual(autoRGBA[c], expectedSRGB[c], accuracy: 0.005) }
+
+        let forcedLinRGBA = hostScan.baseImage(encoding: .linear).scene(width: width, height: height)
+        let expectedLin = ColorScience.linearSRGBToRec2020(SIMD3(
+            Float(Int((sample[0] * 255).rounded())) / 255,
+            Float(Int((sample[1] * 255).rounded())) / 255,
+            Float(Int((sample[2] * 255).rounded())) / 255))
+        for c in 0..<3 { XCTAssertEqual(forcedLinRGBA[c], expectedLin[c], accuracy: 0.006) }
+    }
+
+    /// Untagged 16-bit C-41 scans auto-detect gamma-2.2 encoding (flatbed scans like Epson Scan)
+    /// while preserving true linear decoding for 48-bit linear scanner raws (VueScan / SilverFast).
+    func testUntagged16BitEncodingAutoDetectionAndOverride() throws {
+        let w = 64, h = 64
+        // Physical linear C-41 clear base (Portra-like orange mask) + 1.0 D interior step wedge.
+        let linBase = SIMD3<Float>(0.35, 0.125, 0.070)
+        func makeUntagged16TIFF(gamma22: Bool) throws -> URL {
+            var samples = [UInt16]()
+            samples.reserveCapacity(w * h * 3)
+            for y in 0..<h {
+                for x in 0..<w {
+                    let isRebate = x < 6 || x >= w - 6 || y < 6 || y >= h - 6
+                    let t = isRebate ? Float(0) : Float(x - 6) / Float(max(1, w - 13))
+                    let dens = t * 1.05 // 0...1.05 D linear density wedge
+                    let lin = linBase * pow(10, -dens)
+                    let code = gamma22
+                        ? SIMD3(ColorScience.linearToSrgb(lin.x),
+                                ColorScience.linearToSrgb(lin.y),
+                                ColorScience.linearToSrgb(lin.z))
+                        : lin
+                    for c in 0..<3 {
+                        samples.append(UInt16(min(max(code[c], 0), 1) * 65535))
+                    }
+                }
+            }
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("enc16-\(gamma22 ? "g22" : "lin")-\(UUID().uuidString).tiff")
+            try writeUntaggedTIFF(samples, width: w, height: h, to: url)
+            return url
+        }
+
+        let g22URL = try makeUntagged16TIFF(gamma22: true)
+        let linURL = try makeUntagged16TIFF(gamma22: false)
+        defer {
+            try? FileManager.default.removeItem(at: g22URL)
+            try? FileManager.default.removeItem(at: linURL)
+        }
+
+        let g22Img = try CoreImageScanDecoder().decodeScan(g22URL)
+        let g22Scan = HostNegativeScan(scan: g22Img, source: g22Img.scanSource) { _ in nil }
+        XCTAssertEqual(g22Scan.autoDetectedEncoding, .srgb)
+        // Auto-linearized corner pixel should match the original physical linear base!
+        let g22Auto = g22Scan.baseImage(encoding: .auto).scene(width: w, height: h)
+        let expectedBase2020 = ColorScience.linearSRGBToRec2020(linBase)
+        for c in 0..<3 { XCTAssertEqual(g22Auto[c], expectedBase2020[c], accuracy: 0.003) }
+        // Manual override to .linear returns raw un-linearized sRGB code values.
+        let g22Lin = g22Scan.baseImage(encoding: .linear).scene(width: w, height: h)
+        XCTAssertGreaterThan(g22Lin[0], g22Auto[0] + 0.15)
+
+        let linImg = try CoreImageScanDecoder().decodeScan(linURL)
+        let linScan = HostNegativeScan(scan: linImg, source: linImg.scanSource) { _ in nil }
+        XCTAssertEqual(linScan.autoDetectedEncoding, .linear)
+        let linAuto = linScan.baseImage(encoding: .auto).scene(width: w, height: h)
+        for c in 0..<3 { XCTAssertEqual(linAuto[c], expectedBase2020[c], accuracy: 0.003) }
+
+        // Bright clear-base γ2.2 TIFF (`R = 0.999`, `G = 0.70`, `B = 0.56`) still auto-detects as .srgb.
+        var brightSamples = [UInt16]()
+        brightSamples.reserveCapacity(w * h * 3)
+        let brightBase = SIMD3<Float>(0.9994, 0.701, 0.566)
+        for y in 0..<h {
+            for x in 0..<w {
+                let isRebate = x < 6 || x >= w - 6 || y < 6 || y >= h - 6
+                let t = isRebate ? Float(0) : Float(x - 6) / Float(max(1, w - 13))
+                let atten = pow(10, -t * 0.42)
+                for c in 0..<3 {
+                    brightSamples.append(UInt16(min(max(brightBase[c] * atten, 0), 1) * 65535))
+                }
+            }
+        }
+        let brightURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("enc16-bright-\(UUID().uuidString).tiff")
+        defer { try? FileManager.default.removeItem(at: brightURL) }
+        try writeUntaggedTIFF(brightSamples, width: w, height: h, to: brightURL)
+        let brightImg = try CoreImageScanDecoder().decodeScan(brightURL)
+        let brightScan = HostNegativeScan(scan: brightImg, source: brightImg.scanSource) { _ in nil }
+        XCTAssertEqual(brightScan.autoDetectedEncoding, .srgb)
+    }
+
     /// `negativeSampleDensity` returns the pixel's true pre-window luminance net optical density
     /// (invariant to any active `dMin`/`dMax` window), and raising `dMax` darkens the rendered
     /// output monotonically without auto-exposure lifting it back up.

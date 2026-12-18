@@ -88,7 +88,7 @@ Kind sniff(const std::string &path);
 
 Raster decodeJPEG(const std::string &path, ffc_capture &capture);
 Raster decodePNG(const std::string &path, ffc_capture &capture);
-Raster decodeTIFF(const std::string &path, ffc_capture &capture);
+Raster decodeTIFF(const std::string &path, ffc_capture &capture, bool linearSamples = false);
 Raster decodeEXR(const std::string &path, ffc_capture &capture);
 Raster decodeHEIF(const std::string &path, ffc_capture &capture);
 /// Whether libheif has an HEVC encoder here.

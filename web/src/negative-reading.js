@@ -1141,6 +1141,79 @@ export function readDenoisedRect(source, x, y, w, h, options) {
   return cropped;
 }
 
+// Detects whether an untagged integer scan (decoded as linear sRGB -> linear Rec. 2020 when
+// `bitDepth > 8`) holds linear light (γ1.0) or sRGB / gamma-2.2 values. Mirrors
+// `ApproximateNegativeScan.detectUntaggedEncoding(preview:bitDepth:)`.
+export function detectUntaggedEncoding(pixels, width, height, bitDepth) {
+  if (bitDepth <= 8) return "srgb";
+  if (!pixels || width < 16 || height < 16) return "linear";
+  const base2020 = estimatedBorder(pixels);
+  if (!base2020) return "linear";
+  const r20 = base2020[0],
+    g20 = base2020[1],
+    b20 = base2020[2];
+  const r = 1.660491 * r20 - 0.5876411 * g20 - 0.0728499 * b20;
+  const g = -0.1245505 * r20 + 1.1328999 * g20 - 0.0083494 * b20;
+  const b = -0.0181508 * r20 - 0.1005789 * g20 + 1.1187297 * b20;
+  if (!(Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b))) return "linear";
+  if (!(r >= 0.35 && r <= 1.001 && g <= 0.92 && b <= 0.85 && r > g && g > b && b > 0.05)) {
+    return "linear";
+  }
+  const dRB = Math.log10(r / b);
+  const dRG = Math.log10(r / g);
+  const dGB = Math.log10(g / b);
+  if (!(dRB >= 0.15 && dRB <= 0.39 && dRG >= 0.08 && dRG <= 0.26 && dGB >= 0.04 && dGB <= 0.18)) {
+    return "linear";
+  }
+  const mx = Math.floor(width / 10);
+  const my = Math.floor(height / 10);
+  const greens = [];
+  for (let y = my; y < height - my; y++) {
+    for (let x = mx; x < width - mx; x++) {
+      const i = (y * width + x) * 4;
+      const gRaw = -0.1245505 * pixels[i] + 1.1328999 * pixels[i + 1] - 0.0083494 * pixels[i + 2];
+      if (Number.isFinite(gRaw) && gRaw > 1e-4) greens.push(gRaw);
+    }
+  }
+  if (greens.length < 64) return "linear";
+  greens.sort((a, b) => a - b);
+  const p01 = greens[Math.trunc((greens.length - 1) * 0.01)];
+  const p99 = greens[Math.trunc((greens.length - 1) * 0.99)];
+  const spanG = Math.log10(p99 / p01);
+  return spanG >= 0.1 && spanG <= 0.8 ? "srgb" : "linear";
+}
+
+function srgbToLinearScalar(v) {
+  const c = v > 0 ? v : 0;
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+function linearToSrgbScalar(v) {
+  const c = v <= 0 ? 0 : v >= 1 ? 1 : v;
+  return c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+}
+
+// Converts interleaved linear Rec. 2020 RGBA pixels of an untagged integer scan between
+// linear-decoded raw sRGB code values and sRGB-decoded linear light, returning a new Float32Array.
+// Mirrors `ApproximateNegativeScan.convertUntaggedScanEncoding`.
+export function convertUntaggedScanEncoding(pixels, srgbToLinear) {
+  const out = new Float32Array(pixels.length);
+  const fn = srgbToLinear ? srgbToLinearScalar : linearToSrgbScalar;
+  for (let i = 0; i < pixels.length; i += 4) {
+    const r20 = pixels[i],
+      g20 = pixels[i + 1],
+      b20 = pixels[i + 2];
+    const sr = fn(1.660491 * r20 - 0.5876411 * g20 - 0.0728499 * b20);
+    const sg = fn(-0.1245505 * r20 + 1.1328999 * g20 - 0.0083494 * b20);
+    const sb = fn(-0.0181508 * r20 - 0.1005789 * g20 + 1.1187297 * b20);
+    out[i] = 0.627403896 * sr + 0.329283038 * sg + 0.043313066 * sb;
+    out[i + 1] = 0.069097289 * sr + 0.919540395 * sg + 0.011362316 * sb;
+    out[i + 2] = 0.016391439 * sr + 0.088013308 * sg + 0.895595253 * sb;
+    out[i + 3] = pixels[i + 3];
+  }
+  return out;
+}
+
 // The framed scan as the plain reading's scene-linear light.
 export function positiveSource(source, reading, module) {
   const chroma = reading.chromaDenoise ?? 0;
