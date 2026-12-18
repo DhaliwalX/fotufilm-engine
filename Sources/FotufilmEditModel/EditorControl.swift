@@ -31,6 +31,8 @@ public enum EditorControlField: String, CaseIterable, Sendable, Codable {
     case paper, printExposure, printCyan, printMagenta, printYellow, digitalReference, screenGrade, screenExposure, printFrame, printFrameMargin, printFrameEdgePrinting, printFrameNumber, printFrameCount, printFrameCamera, printLight, printSurface, enlarger, printCorrection,
          negativeViewing, gradeSpace
     case printerEnabled, printerLamp, printerExposure, printerMagenta, printerYellow, printerPreflash
+    case printHdrEnabled, printHdrHeadroom, printHdrShoulder, printHdrSpecularExpansion
+    case printHdrHighlightChroma, printHdrSdrRollOff, printHdrSdrTrim
     case shadowDetail, highlightDetail
     case printerRed, printerGreen, printerBlue
     case gradeShadowsWarmth, gradeShadowsTint, gradeShadowsLevel
@@ -65,7 +67,7 @@ public enum EditorControlSection: String, CaseIterable, Sendable {
     case lensGlass, lensCorrection
     case lightExposure, lightBalance, lightColor, lightGrade
     case hdrHighlights
-    case printPaper, printLamp
+    case printPaper, printHdr, printLamp
     case frameGeometry, frameLocal
     case pipeline
 
@@ -74,7 +76,7 @@ public enum EditorControlSection: String, CaseIterable, Sendable {
         case .filmStock, .filmGrain, .filmHalation, .filmEmulsion, .filmLab: return .film
         case .lensGlass, .lensCorrection: return .lens
         case .lightExposure, .lightBalance, .lightColor, .lightGrade, .hdrHighlights: return .light
-        case .printPaper, .printLamp: return .print
+        case .printPaper, .printHdr, .printLamp: return .print
         case .frameGeometry, .frameLocal: return .frame
         case .pipeline: return .pipeline
         }
@@ -95,6 +97,7 @@ public enum EditorControlSection: String, CaseIterable, Sendable {
         case .lightColor: return "Color"
         case .lightGrade: return "Grade"
         case .printPaper: return "Output"
+        case .printHdr: return "HDR"
         case .printLamp: return "Lamp"
         case .frameGeometry: return "Geometry"
         case .frameLocal: return "Local"

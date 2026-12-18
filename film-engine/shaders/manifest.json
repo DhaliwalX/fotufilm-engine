@@ -52,6 +52,8 @@
     { "file": "DevelopFinalizeEmulsionMonoR32F.slang", "entry": "developFinalizeEmulsionMonoR32F", "stage": "compute",  "stem": "develop_finalize_emulsion_mono_r32f" },
     { "file": "PrintCalibProbe.slang",                 "entry": "printCalibProbe",                 "stage": "compute",  "stem": "print_calib_probe" },
     { "file": "PrintMeterGrid.slang",                  "entry": "printMeterGrid",                  "stage": "compute",  "stem": "print_meter_grid" },
-    { "file": "PrintMeterGridMono.slang",              "entry": "printMeterGridMono",              "stage": "compute",  "stem": "print_meter_grid_mono" }
+    { "file": "PrintMeterGridMono.slang",              "entry": "printMeterGridMono",              "stage": "compute",  "stem": "print_meter_grid_mono" },
+    { "file": "HdrHistogramReduce.slang",              "entry": "hdrHistogramReduce",              "stage": "compute",  "stem": "hdr_histogram_reduce" },
+    { "file": "HdrPreviewComposite.slang",             "entry": "hdrPreviewComposite",             "stage": "compute",  "stem": "hdr_preview_composite" }
   ]
 }

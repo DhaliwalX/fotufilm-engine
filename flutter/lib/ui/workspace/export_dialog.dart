@@ -113,8 +113,12 @@ class _ExportDialogState extends State<ExportDialog> {
     final sizeId = x.sizeId(batch: batch);
     if (x.size != sizeId) x.size = sizeId;
     final warning = resolutionLimitWarning(sizes, sizeId, unavailable);
-    final hdrOffered = batch ? x.batchHDR : x.options?.hdr == true;
-    final hdr = x.type == 'image/heic' && hdrOffered && x.hdr;
+    final hdrOffered = batch ? x.batchHDR : (x.options?.hdr == true || x.type == exrType);
+    final isHdrFormat = hdrStillTypes.contains(x.type);
+    final isExr = x.type == exrType;
+    final hdr = isHdrFormat && hdrOffered && x.effectivePhotoHDR(batch: batch);
+    final showHdrTransfer = hdr && hdrTransferStillTypes.contains(x.type);
+    final showLinearGamut = isExr || (hdr && x.type == 'image/tiff');
     // The last settings kept are a movie's while one is shown.
     final last = files != null && doc?.isMovie == true ? null : x.last;
     // Every policy is offered for photos that are not open: the engine asks nothing of them.
@@ -213,15 +217,44 @@ class _ExportDialogState extends State<ExportDialog> {
                     ],
                     onChanged: (v) => setState(() => x.metadata = v),
                   )),
-                if (x.type == 'image/heic' && hdrOffered)
+                if (isHdrFormat && hdrOffered && !isExr)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 6),
-                    child: SwitchRow(label: 'HDR', value: x.hdr, onChanged: (v) => x.hdr = v),
+                    child: SwitchRow(
+                      label: 'HDR',
+                      value: x.effectivePhotoHDR(batch: batch),
+                      onChanged: (v) => x.hdr = v,
+                    ),
                   ),
-                // The desktop engine writes Display P3, and a Cineon Log scan printing density.
+                if (showHdrTransfer)
+                  _SelectRow('HDR Transfer', PickerField<String>(
+                    value: x.photoHDRTransfer,
+                    options: const [
+                      PickerOption('pq', 'PQ (HDR10 · BT.2100)'),
+                      PickerOption('hlg', 'HLG (BT.2100)'),
+                    ],
+                    onChanged: (v) => x.photoHDRTransfer = v,
+                  )),
+                if (isExr)
+                  _SelectRow('Bit Depth', PickerField<int>(
+                    value: x.exrDepth,
+                    options: const [
+                      PickerOption(16, '16-bit Half Float'),
+                      PickerOption(32, '32-bit Float'),
+                    ],
+                    onChanged: (v) => x.exrDepth = v,
+                  )),
+                if (showLinearGamut)
+                  _SelectRow('Linear Gamut', PickerField<String>(
+                    value: x.hdrGamut,
+                    options: const [
+                      PickerOption('rec2020', 'Rec.2020 Linear'),
+                      PickerOption('display-p3', 'Display P3 Linear'),
+                    ],
+                    onChanged: (v) => x.hdrGamut = v,
+                  )),
                 _Detail('${batch ? (many ? '$count photos' : '1 photo') : _pixels(x.delivered(doc!))} · '
-                    '${dpx ? 'Cineon log · 10-bit' : 'Display P3 · '
-                        '${x.type == 'image/tiff' ? '16-bit' : hdr ? 'HDR' : '8-bit'}'}'),
+                    '${_stillSpecLabel(x.type, dpx: dpx, hdr: hdr, transfer: x.photoHDRTransfer, exrDepth: x.exrDepth, gamut: x.hdrGamut)}'),
                 if (dpx)
                   const _Detail('Printing density for grading. In DaVinci Resolve, read it as '
                       'Cineon Film Log.'),
@@ -246,6 +279,32 @@ class _ExportDialogState extends State<ExportDialog> {
   }
 
   static String _pixels(PixelSize size) => '${size.width} × ${size.height} pixels';
+
+  static String _stillSpecLabel(
+    String type, {
+    required bool dpx,
+    required bool hdr,
+    required String transfer,
+    required int exrDepth,
+    required String gamut,
+  }) {
+    if (dpx) return 'Cineon log · 10-bit';
+    final gamutName = gamut == 'rec2020' ? 'Rec.2020' : 'Display P3';
+    final trName = transfer == 'pq' ? 'PQ (HDR10)' : 'HLG';
+    if (type == exrType) return '$gamutName Linear · $exrDepth-bit Float · HDR';
+    if (!hdr) {
+      return 'Display P3 · ${type == 'image/tiff' || type == 'image/png' ? '16-bit' : '8-bit'}';
+    }
+    return switch (type) {
+      'image/heic' => 'Display P3 · ISO 21496-1 Gain Map · HDR',
+      'image/jpeg' => 'Display P3 · Ultra HDR / ISO 21496-1 Gain Map',
+      'image/png' => 'BT.2020 · 16-bit $trName (cICP)',
+      'image/avif' => 'BT.2020 · 10-bit $trName · AVIF',
+      'image/jxl' => 'BT.2020 · $trName · JPEG XL',
+      'image/tiff' => '$gamutName Linear · 32-bit Float · HDR',
+      _ => 'Display P3 · HDR',
+    };
+  }
 
   /// Export To, for a photograph another app sent: that app, or a file.
   Widget _destinationRow(RoundTripPhoto sent) => _SelectRow('Export To', PickerField<String>(
@@ -343,12 +402,24 @@ class _ExportDialogState extends State<ExportDialog> {
                 ],
                 onChanged: (v) => setState(() => x.size = v),
               )),
-              if (hdr)
+              if (hdr) ...[
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 6),
                   child: SwitchRow(
-                      label: 'HDR', value: x.videoHDR, onChanged: (v) => x.videoHDR = v),
+                      label: 'HDR',
+                      value: x.effectiveVideoHDR,
+                      onChanged: (v) => x.videoHDR = v),
                 ),
+                if (x.effectiveVideoHDR)
+                  _SelectRow('HDR Transfer', PickerField<String>(
+                    value: x.videoHDRTransfer,
+                    options: const [
+                      PickerOption('pq', 'PQ (HDR10 · BT.2100)'),
+                      PickerOption('hlg', 'HLG (BT.2100)'),
+                    ],
+                    onChanged: (v) => x.videoHDRTransfer = v,
+                  )),
+              ],
               if (rates.isNotEmpty)
                 _SelectRow(label('frameRate'), PickerField<int?>(
                   value: x.videoFrameRate,
@@ -374,8 +445,8 @@ class _ExportDialogState extends State<ExportDialog> {
                   onChanged: (v) => x.videoBitrate = v,
                 )),
               _Detail('${delivered.width} × ${delivered.height} pixels · '
-                  '${type?['colorSpace'] == 'display-p3' ? 'Display P3' : 'sRGB'} · '
-                  '${type?['bits'] ?? 8}-bit${hdr && x.videoHDR ? ' HLG' : ''}'),
+                  '${hdr && x.effectiveVideoHDR ? 'BT.2020' : (type?['colorSpace'] == 'display-p3' ? 'Display P3' : 'sRGB')} · '
+                  '${type?['bits'] ?? 8}-bit${hdr && x.effectiveVideoHDR ? (x.videoHDRTransfer == 'pq' ? ' PQ (HDR10)' : ' HLG') : ''}'),
               const _Detail('Exports every frame in the trim range with the current film, crop, '
                   'and adjustments. Writes directly to disk; no upload. Odd dimensions are '
                   'padded by one pixel.'),

@@ -41,6 +41,13 @@ final class AppSettings: ObservableObject {
         static let shareCrashReports = "fotufilm.share-crash-reports"
         static let receiverBandSets = "fotufilm.receiver-band-sets"
         static let startingReceiverBands = "fotufilm.starting-receiver-bands"
+        static let startingHDR = "fotufilm.starting-hdr"
+        static let photoHDRTransfer = "fotufilm.photo-hdr-transfer"
+        static let videoHDRTransfer = "fotufilm.video-hdr-transfer"
+        static let exrBitDepth = "fotufilm.exr-bit-depth"
+        static let hdrLinearGamut = "fotufilm.hdr-linear-gamut"
+        static let histogramDocked = "fotufilm.histogram-docked"
+        static let histogramCollapsed = "fotufilm.histogram-collapsed"
     }
 
     /// Digital Reference's receiver bands saved under a name, in nm.
@@ -396,6 +403,104 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    /// Whether newly opened photographs start with Print → HDR Output enabled. Existing saved
+    /// edits always preserve their own stored `printHDREnabled` state.
+    enum StartingHDR: String, CaseIterable, Identifiable, Sendable {
+        case off = "off"
+        case hdrSourcesAndSlides = "hdr-sources-and-slides"
+        case always = "always"
+
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .off: return "Off"
+            case .hdrSourcesAndSlides: return "HDR Sources & Slides"
+            case .always: return "Always"
+            }
+        }
+
+        var detail: String {
+            switch self {
+            case .off: return "New photographs start in SDR until HDR Output is switched on."
+            case .hdrSourcesAndSlides: return "Starts HDR Output on HDR sources and reversal slide films."
+            case .always: return "Starts HDR Output on every positive medium."
+            }
+        }
+    }
+
+    /// HDR video / 16-bit PNG / AVIF transfer function.
+    enum HDRTransfer: String, CaseIterable, Identifiable, Sendable {
+        case pq, hlg
+
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .pq: return "PQ (BT.2100 / HDR10)"
+            case .hlg: return "HLG (BT.2100)"
+            }
+        }
+
+        var shortLabel: String {
+            switch self {
+            case .pq: return "PQ"
+            case .hlg: return "HLG"
+            }
+        }
+    }
+
+    /// Linear color primaries for floating-point HDR stills (EXR / Float32 TIFF).
+    enum HDRLinearGamut: String, CaseIterable, Identifiable, Sendable {
+        case rec2020 = "rec2020"
+        case displayP3 = "p3"
+
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .rec2020: return "Rec. 2020"
+            case .displayP3: return "Display P3"
+            }
+        }
+    }
+
+    nonisolated static var storedStartingHDR: StartingHDR {
+        UserDefaults.standard.string(forKey: Key.startingHDR)
+            .flatMap(StartingHDR.init(rawValue:)) ?? .off
+    }
+
+    nonisolated static var storedPhotoHDRTransfer: HDRTransfer {
+        UserDefaults.standard.string(forKey: Key.photoHDRTransfer)
+            .flatMap(HDRTransfer.init(rawValue:)) ?? .pq
+    }
+
+    nonisolated static var storedVideoHDRTransfer: HDRTransfer {
+        UserDefaults.standard.string(forKey: Key.videoHDRTransfer)
+            .flatMap(HDRTransfer.init(rawValue:)) ?? .pq
+    }
+
+    nonisolated static var storedEXRBitDepth: Int {
+        let v = UserDefaults.standard.integer(forKey: Key.exrBitDepth)
+        return v == 32 ? 32 : 16
+    }
+
+    nonisolated static var storedHDRLinearGamut: HDRLinearGamut {
+        UserDefaults.standard.string(forKey: Key.hdrLinearGamut)
+            .flatMap(HDRLinearGamut.init(rawValue:)) ?? .rec2020
+    }
+
+    nonisolated static var storedHistogramDocked: Bool {
+        UserDefaults.standard.object(forKey: Key.histogramDocked) as? Bool ?? true
+    }
+
+    nonisolated static var storedHistogramCollapsed: Bool {
+        UserDefaults.standard.bool(forKey: Key.histogramCollapsed)
+    }
+
+    nonisolated static let startingHDRChanged =
+        Notification.Name("fotufilm.startingHDRChanged")
+
     /// The `stored*` readers are `nonisolated` because `EditState`, the camera and the shutter
     /// resolve them during initialisation — off the main actor, from value types with no business
     /// knowing about an observable object.
@@ -476,6 +581,37 @@ final class AppSettings: ObservableObject {
             NotificationCenter.default.post(
                 name: Self.videoDynamicRangeChanged, object: nil)
         }
+    }
+
+    @Published var startingHDR: StartingHDR {
+        didSet {
+            UserDefaults.standard.set(startingHDR.rawValue, forKey: Key.startingHDR)
+            NotificationCenter.default.post(name: Self.startingHDRChanged, object: nil)
+        }
+    }
+
+    @Published var photoHDRTransfer: HDRTransfer {
+        didSet { UserDefaults.standard.set(photoHDRTransfer.rawValue, forKey: Key.photoHDRTransfer) }
+    }
+
+    @Published var videoHDRTransfer: HDRTransfer {
+        didSet { UserDefaults.standard.set(videoHDRTransfer.rawValue, forKey: Key.videoHDRTransfer) }
+    }
+
+    @Published var exrBitDepth: Int {
+        didSet { UserDefaults.standard.set(exrBitDepth == 32 ? 32 : 16, forKey: Key.exrBitDepth) }
+    }
+
+    @Published var hdrLinearGamut: HDRLinearGamut {
+        didSet { UserDefaults.standard.set(hdrLinearGamut.rawValue, forKey: Key.hdrLinearGamut) }
+    }
+
+    @Published var histogramDocked: Bool {
+        didSet { UserDefaults.standard.set(histogramDocked, forKey: Key.histogramDocked) }
+    }
+
+    @Published var histogramCollapsed: Bool {
+        didSet { UserDefaults.standard.set(histogramCollapsed, forKey: Key.histogramCollapsed) }
     }
 
     @Published var renderingMode: RenderingMode {
@@ -767,6 +903,13 @@ final class AppSettings: ObservableObject {
         formatID = Self.storedFormatID
         stillDynamicRange = Self.storedStillDynamicRange
         videoDynamicRange = Self.storedVideoDynamicRange
+        startingHDR = Self.storedStartingHDR
+        photoHDRTransfer = Self.storedPhotoHDRTransfer
+        videoHDRTransfer = Self.storedVideoHDRTransfer
+        exrBitDepth = Self.storedEXRBitDepth
+        hdrLinearGamut = Self.storedHDRLinearGamut
+        histogramDocked = Self.storedHistogramDocked
+        histogramCollapsed = Self.storedHistogramCollapsed
         videoCaptureLog = Self.storedVideoCaptureLog
         renderingMode = Self.storedRenderingMode
         videoDevelopQuality = Self.storedVideoDevelopQuality
@@ -791,6 +934,13 @@ final class AppSettings: ObservableObject {
         formatID = nil
         stillDynamicRange = .sdr
         videoDynamicRange = .sdr
+        startingHDR = .off
+        photoHDRTransfer = .pq
+        videoHDRTransfer = .pq
+        exrBitDepth = 16
+        hdrLinearGamut = .rec2020
+        histogramDocked = true
+        histogramCollapsed = false
         videoCaptureLog = true
         renderingMode = Self.defaultRenderingMode
         videoDevelopQuality = .full
@@ -803,5 +953,30 @@ final class AppSettings: ObservableObject {
         estimatedHalationEnabled = Self.defaultEstimatedHalationEnabled
         shareCrashReports = false
         debugInspector = false
+    }
+}
+
+extension EditState {
+    /// Creates a new photo edit seeded with AppSettings defaults, including the user's
+    /// "Start New Photos in HDR" preference (`AppSettings.storedStartingHDR`).
+    static func newPhoto(sourceIsHDR: Bool) -> EditState {
+        var edit = EditState.newPhoto()
+        edit.applyStartingHDR(sourceIsHDR: sourceIsHDR)
+        return edit
+    }
+
+    mutating func applyStartingHDR(sourceIsHDR: Bool) {
+        guard supportsPrintHDR else {
+            printHDREnabled = false
+            return
+        }
+        switch AppSettings.storedStartingHDR {
+        case .off:
+            printHDREnabled = false
+        case .hdrSourcesAndSlides:
+            printHDREnabled = sourceIsHDR || stock?.isReversal == true
+        case .always:
+            printHDREnabled = true
+        }
     }
 }

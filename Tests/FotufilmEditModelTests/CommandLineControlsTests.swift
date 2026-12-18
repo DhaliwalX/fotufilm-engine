@@ -79,4 +79,19 @@ final class CommandLineControlsTests: XCTestCase {
         XCTAssertFalse(try applying(.localTone, "0").localTone)
         XCTAssertThrowsError(try applying(.halationModel, "unknown"))
     }
+
+    func testPrintHDRFlagsReachOptionsAndValidateRanges() throws {
+        XCTAssertFalse(FotufilmEngine.Options().printHDREnabled)
+        XCTAssertTrue(try applying(.printHdrEnabled, "").printHDREnabled)
+        XCTAssertEqual(try applying(.printHdrHeadroom, "2.5").printHDRHeadroom, 2.5)
+        XCTAssertEqual(try applying(.printHdrShoulder, "0.8").printHDRShoulder, 0.8)
+        XCTAssertEqual(try applying(.printHdrSpecularExpansion, "1.25").printHDRSpecularExpansion, 1.25)
+        XCTAssertEqual(try applying(.printHdrHighlightChroma, "0.4").printHDRHighlightChroma, 0.4)
+        XCTAssertEqual(try applying(.printHdrSdrRollOff, "0.75").printHDRSDRRollOff, 0.75)
+        XCTAssertEqual(try applying(.printHdrSdrTrim, "-0.5").printHDRSDRTrimEV, -0.5)
+        XCTAssertThrowsError(try applying(.printHdrHeadroom, "0.1"))
+        XCTAssertThrowsError(try applying(.printHdrHeadroom, "5.0"))
+        XCTAssertThrowsError(try applying(.printHdrSpecularExpansion, "3.0"))
+        XCTAssertThrowsError(try applying(.printHdrSdrTrim, "2.0"))
+    }
 }

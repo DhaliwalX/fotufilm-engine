@@ -82,6 +82,10 @@ String balanceOf(Json? negative) =>
 /// What `border` represents: `'filmBase'` (clear unexposed film, default) or `'backlight'`.
 String borderAnchorOf(Json? negative) => negative?['borderAnchor'] as String? ?? 'filmBase';
 
+/// Whether quad-based HDR clamping is enabled for the outer frame (holder, bevel, rebate, edge
+/// lettering) of a scanned negative. Defaults to `false` (off).
+bool clampOuterFrameHDROf(Json? negative) => negative?['clampOuterFrameHDR'] == true;
+
 /// Auto-timing metering mode: `'standard'` (default), `'highlights'`, `'night'`, or `'fixed'`.
 String timingOf(Json? negative) => negative?['timing'] as String? ?? 'standard';
 

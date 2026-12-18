@@ -37,6 +37,20 @@ public final class HostService {
     private var developed: DevelopedCacheEntry?
     /// Per-engine cache so side-by-side Halide vs Vogel comparison hits both caches when panning.
     private var developedByEngine: [HostRenderEngine: DevelopedCacheEntry] = [:]
+    /// Cached extended-linear Display P3 master for instantaneous HDR overlay / Preview SDR /
+    /// live EDR headroom re-compositing and GPU 384-bin Lightroom histogram measurement.
+    struct LinearMasterCacheEntry {
+        var key: String
+        var width: Int
+        var height: Int
+        var hdrLinear: [Float]
+        var hdrActive: Bool
+        var targetHeadroomStops: Float
+        var sdrRollOff: Float
+        var sdrTrimEV: Float
+        var engine: HostRenderEngine
+    }
+    var lastLinearMaster: LinearMasterCacheEntry?
     /// Cached Vogel Auto PrintTone equivalent `(dMin, dMax)` density window per `developKey`.
     private var autoDensityWindowByKey: [String: (dMin: Double, dMax: Double)] = [:]
     /// Latest Auto equivalent `(dMin, dMax)` per document handle for live negative tone curves.
@@ -115,6 +129,7 @@ public final class HostService {
             lock.lock()
             developed = nil
             developedByEngine.removeAll()
+            lastLinearMaster = nil
             lock.unlock()
             return try answer(result)
         case "import":
@@ -182,11 +197,13 @@ public final class HostService {
                 originals.removeAll { $0.key.hasPrefix(prefix) }
                 if developed?.key.hasPrefix(prefix) == true { developed = nil }
                 developedByEngine = developedByEngine.filter { !$0.value.key.hasPrefix(prefix) }
+                if lastLinearMaster?.key.hasPrefix(prefix) == true { lastLinearMaster = nil }
                 if isEmpty {
                     scenes.removeAll(keepingCapacity: false)
                     originals.removeAll(keepingCapacity: false)
                     developed = nil
                     developedByEngine.removeAll()
+                    lastLinearMaster = nil
                     autoDensityWindowByKey.removeAll()
                     presentedOriginals.removeAll()
                     engine.trimMemory()
@@ -199,6 +216,8 @@ public final class HostService {
             return try render(params)
         case "presentedImage":
             return try presentedImage()
+        case "hdrHistogram":
+            return try hdrHistogram(parameters)
         case "beginVideo", "appendVideo", "importVideo", "exportVideo":
             return try video(method, params: params, payload: payload, progress: nil)
         case "lensPlan":
@@ -478,6 +497,9 @@ public final class HostService {
         /// A scanned negative's measurement for its roll (`readNegative`): its clear film and its
         /// own densest end, nil for a photograph.
         var negativeMeasure: [String: Any]?
+        /// A scanned negative's exposed picture gate projected into normalized `[0, 1] × [0, 1]`
+        /// output coordinates when an outer frame (holder/rebate) is visible, nil otherwise.
+        var negativePictureQuadInOutput: [SIMD2<Float>]?
 
         /// The edit with what the photograph and its framing decide, as the Mac app's develop
         /// reads them off the scene (`FilmRender.develop`): a gauge nobody picked follows the
@@ -591,24 +613,37 @@ public final class HostService {
         let presentation = presenter.flatMap { presenter in
             HostPresentation.Request(body).map { (presenter: presenter, request: $0) }
         }
-        let ceiling = presentation.flatMap { presentation -> Float? in
-            let headroom = presentation.presenter.headroom
-            guard headroom > 1.01, body["stage"] as? Int == nil, plan == nil,
-                  !hasSelection(body), deliversHDR(edit) else { return nil }
-            // Rounded, so a headroom that wavers does not develop the frame again.
-            return (min(headroom, PrintEncoding.hdrDisplayCeiling) * 20).rounded() / 20
-        }
+        let inspect = HostHdrInspect(body["hdrInspect"] as? [String: Any])
+        let hdrSpec = resolvedPrintHDR(for: edit)
+        let rawDisplayHeadroom = max(presentation?.presenter.headroom ?? 1.0, 1.0)
+        // Quantize live display headroom to 0.05 stops for the cache key so tiny ambient-light jitter
+        // never thrashes the preview cache, while keeping the exact headroom ceiling for clamping & metadata.
+        let cachedHeadroomStops = (log2(rawDisplayHeadroom) * 20).rounded() / 20
+        let displayHeadroomStops = log2(rawDisplayHeadroom)
+        let displayHeadroom = rawDisplayHeadroom
+        let hdrActive = hdrSpec.deliversHDR && body["stage"] as? Int == nil && !hasSelection(body)
+        let wantsExtendedSurface = presentation != nil && displayHeadroom > 1.01
+            && hdrActive && !inspect.previewSDR
+        let ceiling: Float? = wantsExtendedSurface ? displayHeadroom : nil
+        // Use the extended-linear + ISO 21496-1 adaptive composite path whenever Print HDR is
+        // active (even on an SDR display, so SDR Trim/Roll-Off and overlays match!) OR whenever
+        // extended EDR presentation or shadow/highlight clipping overlays are enabled.
+        let useHdrCompositePath = (body["stage"] as? Int == nil && !hasSelection(body))
+            && (wantsExtendedSurface || hdrSpec.enabled || inspect.hasAnyOverlay)
 
-        // Cache keys: everything but the viewport and where the picture goes decides the
-        // developed frame, and the range it is delivered in.
+        // Cache keys: `linearKey` omits view-only inspection flags and live display headroom so
+        // toggling Preview SDR / HDR Zone Overlay / Clipping Overlays or changing screen brightness
+        // re-composites instantaneously without re-developing the film.
         let sceneKey = "\(request.handle ?? 0)|\(ObjectIdentifier(image).hashValue)|\(image.frameKey)|\(maxEdge ?? 0)|\(request.cropMode == true)|\(geometry)"
         var keyed = body
-        for name in ["viewport", "maxEdge", "handle", "haveOriginal", "present", "renderEngine", "original"] {
+        for name in ["viewport", "maxEdge", "handle", "haveOriginal", "present", "renderEngine", "original", "hdrInspect"] {
             keyed[name] = nil
         }
-        let developKey = sceneKey + "|" + activeEngine.rawValue + "|" + String(decoding: (try? JSONSerialization.data(
+        let linearKey = sceneKey + "|" + activeEngine.rawValue + "|" + String(decoding: (try? JSONSerialization.data(
             withJSONObject: keyed, options: [.sortedKeys])) ?? Data(), as: UTF8.self)
-            + (ceiling.map { "|edr \($0)" } ?? "")
+        let developKey = linearKey
+            + (inspect.hasAnyOverlay ? "|insp \(inspect.cacheKey)" : "")
+            + (useHdrCompositePath ? "|edr \(cachedHeadroomStops)" : "")
         let draft = body["draft"] as? Bool == true
         if var reading = edit.negativeReading, let handle = request.handle {
             let curNoise = (reading.calibration.chromaDenoise,
@@ -648,6 +683,7 @@ public final class HostService {
         let showsOriginal = body["original"] as? Bool != false
         var withoutOriginal = !showsOriginal
         if developedByEngine[activeEngine]?.key != developKey, image.pace.realtime, presentation != nil, ceiling == nil,
+           !useHdrCompositePath,
            plan == nil, body["stage"] as? Int == nil, !hasSelection(body),
            request.cropMode != true, geometry.isIdentity, sizes.frame == sizes.output,
            let codes = image.video?.displayCodes(width: width, height: height) {
@@ -670,44 +706,127 @@ public final class HostService {
         var didDevelop = false
         if developedByEngine[activeEngine]?.key != developKey {
             didDevelop = true
-            let scene = try scene()
-            var pixels = [UInt8](repeating: 0, count: width * height * 4)
-            // A Film Border's strip developed around the photograph, larger than it.
-            var developedEdge: UnexposedEdge.Margins?
-            var format = HostSurfaceFormat.rgba8DisplayP3
             let developStart = DispatchTime.now().uptimeNanoseconds
-            if let ceiling {
-                pixels = HostPresentation.extendedLinear(
-                    try developLinear(scene, width: width, height: height, image: image, edit: edit,
-                                      engineOverride: engineOverride),
-                    width: width, height: height, ceiling: ceiling)
-                format = .rgba16FloatExtendedLinearP3
-            } else if let stage = body["stage"] as? Int {
-                pixels = try developStage(stage, difference: body["difference"] as? Bool ?? false,
-                                          scene: scene, width: width, height: height,
-                                          image: image, edit: edit, engineOverride: engineOverride)
-            } else if plan != nil, let strip {
-                pixels = try developStrip(scene, width: width, height: height, margins: strip,
-                                          image: image, edit: edit, body: body,
-                                          cropMode: request.cropMode == true,
-                                          engineOverride: engineOverride)
-                developedEdge = strip
+            var format = HostSurfaceFormat.rgba8DisplayP3
+            var frame: (pixels: [UInt8], width: Int, height: Int)
+            if useHdrCompositePath {
+                // Fast path: reuse cached extended-linear master when only overlays or screen EDR changed!
+                let master: LinearMasterCacheEntry
+                if let cached = lastLinearMaster, cached.key == linearKey {
+                    master = cached
+                } else {
+                    let scene = try scene()
+                    var developedEdge: UnexposedEdge.Margins?
+                    var linear: [Float]
+                    var devW = width, devH = height
+                    var scanSceneForClamp: [Float]? = edit.negativeReading != nil ? scene : nil
+                    if plan != nil, let strip {
+                        let extendedScene = UnexposedEdge.extended(scene, width: width, height: height, margins: strip)
+                        let edge = try engine.unexposedEdge(scene, width: width, height: height, margins: strip,
+                                                            edit: edit, contentHeadroom: image.contentHeadroom)
+                        devW = width + strip.left + strip.right
+                        devH = height + strip.top + strip.bottom
+                        linear = try developLinear(extendedScene, width: devW, height: devH,
+                                                   image: image, edit: edit, unexposedEdge: edge,
+                                                   engineOverride: engineOverride)
+                        developedEdge = strip
+                        scanSceneForClamp = edit.negativeReading != nil ? extendedScene : nil
+                    } else {
+                        linear = try developLinear(scene, width: width, height: height,
+                                                   image: image, edit: edit,
+                                                   engineOverride: engineOverride)
+                    }
+                    // For Halide or No Film, apply CPU-parity Stage 2 Print HDR delivery so sliders match Vogel.
+                    if hdrSpec.enabled && (activeEngine != .vogel || edit.edit.stock == nil) {
+                        let isBoundedPrint: Bool = {
+                            guard let stock = engine.stock(edit.edit.stock),
+                                  let opts = try? engine.options(edit, stock: stock, contentHeadroom: image.contentHeadroom) else {
+                                return false
+                            }
+                            let p = opts.paper(for: stock)
+                            return !p.supportsHDRDelivery(for: stock)
+                                || p.levelsPositive(for: stock, digitalReference: opts.digitalReference)
+                        }()
+                        HDRFilmicDelivery.applyPrintHDR(
+                            linearDisplayP3: &linear, width: devW, height: devH,
+                            headroomStops: hdrSpec.headroom,
+                            shoulder: hdrSpec.shoulder,
+                            specularExpansion: hdrSpec.specularExpansion,
+                            highlightChroma: hdrSpec.highlightChroma,
+                            extendBoundedPrint: isBoundedPrint)
+                    }
+                    // Keep the outer frame of an inverted negative (holder, bevel, rebate, edge printing)
+                    // strictly anchored at SDR (<= 1.0) while preserving full HDR inside the photograph.
+                    if edit.edit.negative != nil {
+                        Self.clampNegativeOuterFrameIfNeeded(
+                            linearDisplayP3: &linear,
+                            width: devW, height: devH,
+                            quadInOutput: prepared.negativePictureQuadInOutput,
+                            fullOutputSize: sizes.output,
+                            frameCrop: crop,
+                            stripMargins: developedEdge,
+                            scanScene: scanSceneForClamp,
+                            calibration: edit.negativeReading?.calibration
+                        )
+                    }
+                    var finalLinear = linear
+                    var finalW = devW, finalH = devH
+                    if let plan, let framed = HostFrames.frameExtendedLinear(
+                        linear, width: devW, height: devH, plan: plan, edge: developedEdge) {
+                        finalLinear = framed.pixels
+                        finalW = framed.width
+                        finalH = framed.height
+                    }
+                    master = LinearMasterCacheEntry(
+                        key: linearKey, width: finalW, height: finalH,
+                        hdrLinear: finalLinear, hdrActive: hdrActive,
+                        targetHeadroomStops: hdrSpec.headroom,
+                        sdrRollOff: hdrSpec.sdrRollOff, sdrTrimEV: hdrSpec.sdrTrimEV,
+                        engine: activeEngine
+                    )
+                    lastLinearMaster = master
+                }
+                let composited = HostHdrComposite.composite(
+                    hdrLinear: master.hdrLinear, sdrLinear: nil,
+                    width: master.width, height: master.height,
+                    targetHeadroomStops: master.targetHeadroomStops,
+                    displayHeadroomStops: displayHeadroomStops,
+                    sdrRollOff: master.sdrRollOff, sdrTrimEV: master.sdrTrimEV,
+                    inspect: inspect, extended: wantsExtendedSurface, hdrActive: master.hdrActive
+                )
+                format = wantsExtendedSurface ? .rgba16FloatExtendedLinearP3 : .rgba8DisplayP3
+                frame = (composited, master.width, master.height)
             } else {
-                pixels = try developSelective(scene, width: width, height: height, image: image,
-                                              edit: edit, body: body,
+                let scene = try scene()
+                var pixels = [UInt8](repeating: 0, count: width * height * 4)
+                var developedEdge: UnexposedEdge.Margins?
+                if let stage = body["stage"] as? Int {
+                    pixels = try developStage(stage, difference: body["difference"] as? Bool ?? false,
+                                              scene: scene, width: width, height: height,
+                                              image: image, edit: edit, engineOverride: engineOverride)
+                } else if plan != nil, let strip {
+                    pixels = try developStrip(scene, width: width, height: height, margins: strip,
+                                              image: image, edit: edit, body: body,
                                               cropMode: request.cropMode == true,
                                               engineOverride: engineOverride)
+                    developedEdge = strip
+                } else {
+                    pixels = try developSelective(scene, width: width, height: height, image: image,
+                                                  edit: edit, body: body,
+                                                  cropMode: request.cropMode == true,
+                                                  engineOverride: engineOverride)
+                }
+                let edge = developedEdge ?? UnexposedEdge.Margins(left: 0, right: 0, top: 0, bottom: 0)
+                let (developedWidth, developedHeight) = (width + edge.left + edge.right,
+                                                         height + edge.top + edge.bottom)
+                frame = (pixels: pixels, width: developedWidth, height: developedHeight)
+                if let plan, let framed = HostFrames.frame(pixels, width: developedWidth,
+                                                           height: developedHeight, plan: plan,
+                                                           edge: developedEdge) {
+                    frame = framed
+                }
             }
             renderMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - developStart) / 1e6
-            let edge = developedEdge ?? UnexposedEdge.Margins(left: 0, right: 0, top: 0, bottom: 0)
-            let (developedWidth, developedHeight) = (width + edge.left + edge.right,
-                                                     height + edge.top + edge.bottom)
-            var frame = (pixels: pixels, width: developedWidth, height: developedHeight)
-            if let plan, let framed = HostFrames.frame(pixels, width: developedWidth,
-                                                       height: developedHeight, plan: plan,
-                                                       edge: developedEdge) {
-                frame = framed
-            }
             let entry: DevelopedCacheEntry = (developKey, frame.width, frame.height, format, frame.pixels)
             developed = entry
             developedByEngine[activeEngine] = entry
@@ -814,6 +933,10 @@ public final class HostService {
                 "width": region.width, "height": region.height, "colorSpace": "display-p3",
                 "backend": activeBackendName, "renderMilliseconds": renderMilliseconds,
                 "elapsed": Double(DispatchTime.now().uptimeNanoseconds - started) / 1e6,
+                "hdrActive": hdrActive,
+                "targetHeadroomStops": Double(hdrSpec.headroom),
+                "displayHeadroom": Double(displayHeadroom),
+                "displayHeadroomStops": Double(displayHeadroomStops),
             ]
             if let plan { presented["framePlan"] = plan.json }
             if let detailBounds { presented["detailBounds"] = detailBounds }
@@ -838,6 +961,10 @@ public final class HostService {
             "width": region.width, "height": region.height, "colorSpace": "display-p3",
             "previewType": "image/png", "backend": activeBackendName,
             "elapsed": elapsed, "renderMilliseconds": renderMilliseconds,
+            "hdrActive": hdrActive,
+            "targetHeadroomStops": Double(hdrSpec.headroom),
+            "displayHeadroom": Double(displayHeadroom),
+            "displayHeadroomStops": Double(displayHeadroomStops),
         ]
         if let plan { answerBody["framePlan"] = plan.json }
         if let detailBounds { answerBody["detailBounds"] = detailBounds }
@@ -954,18 +1081,85 @@ public final class HostService {
     /// that shows light above display white.
     private func developLinear(_ scene: [Float], width: Int, height: Int, image: HostImage,
                                edit: WebNativeEdit,
+                               unexposedEdge: UnexposedEdge.Develop? = nil,
                                engineOverride: HostRenderEngine? = nil) throws -> [Float] {
         var linear = [Float](repeating: 0, count: width * height * 4)
         try linear.withUnsafeMutableBytes { buffer in
             try engine.develop(scene, width: width, height: height,
                                contentHeadroom: image.contentHeadroom, edit: edit,
                                frameIndex: image.pace.frameIndex, realtime: image.pace.realtime,
+                               unexposedEdge: unexposedEdge,
                                engineOverride: engineOverride,
                                into: .init(maxEdge: 0, format: .rgba32FloatLinearP3,
                                            pixels: buffer.baseAddress!, rowBytes: width * 16,
                                            capacity: buffer.count))
         }
         return linear
+    }
+
+    /// Computes a Lightroom-style 384-bin SDR+HDR float histogram + clipping telemetry for the
+    /// currently developed frame (using Vogel GPU when available, else exact CPU parity).
+    private func hdrHistogram(_ parameters: [String: Any]) throws -> Answer {
+        let liveHeadroom = max(presenter?.headroom ?? 1.0, 1.0)
+        let displayStops = log2(liveHeadroom)
+        if let master = lastLinearMaster,
+           let current = developed,
+           current.key.hasPrefix(master.key) {
+            let hist = engine.computeHdrHistogram(
+                linearDisplayP3: master.hdrLinear,
+                width: master.width, height: master.height,
+                targetHeadroomStops: master.targetHeadroomStops,
+                displayHeadroomStops: displayStops,
+                hdrActive: master.hdrActive,
+                engineOverride: master.engine
+            )
+            let encoded = hist.encodeAnswer()
+            return try answer(encoded.json, images: ["bins": encoded.binsBytes])
+        }
+        guard let current = developed else {
+            throw HostEngine.Failure(description: "No photograph has been developed yet.")
+        }
+        // Fallback for fast 8-bit SDR frames: convert strided pixels to linear Display P3 and bin.
+        let w = current.width, h = current.height
+        let stridePx = max(1, (max(w, h) + 383) / 384)
+        let sw = (w + stridePx - 1) / stridePx
+        let sh = (h + stridePx - 1) / stridePx
+        var linear = [Float](repeating: 1, count: sw * sh * 4)
+        if current.format == .rgba16FloatExtendedLinearP3 {
+            current.pixels.withUnsafeBytes { raw in
+                let halves = raw.bindMemory(to: UInt16.self)
+                for sy in 0..<sh {
+                    let y = min(sy * stridePx, h - 1)
+                    for sx in 0..<sw {
+                        let x = min(sx * stridePx, w - 1)
+                        let s = (y * w + x) * 4, d = (sy * sw + sx) * 4
+                        linear[d] = HostPresentation.float(halves[s])
+                        linear[d + 1] = HostPresentation.float(halves[s + 1])
+                        linear[d + 2] = HostPresentation.float(halves[s + 2])
+                        linear[d + 3] = 1
+                    }
+                }
+            }
+        } else {
+            for sy in 0..<sh {
+                let y = min(sy * stridePx, h - 1)
+                for sx in 0..<sw {
+                    let x = min(sx * stridePx, w - 1)
+                    let s = (y * w + x) * 4, d = (sy * sw + sx) * 4
+                    linear[d] = HostVideoFrame.srgbTable[Int(current.pixels[s])]
+                    linear[d + 1] = HostVideoFrame.srgbTable[Int(current.pixels[s + 1])]
+                    linear[d + 2] = HostVideoFrame.srgbTable[Int(current.pixels[s + 2])]
+                    linear[d + 3] = Float(current.pixels[s + 3]) / 255.0
+                }
+            }
+        }
+        let hist = HostHdrHistogram.computeCPU(
+            linearDisplayP3: linear, width: sw, height: sh,
+            targetHeadroomStops: 3.0, displayHeadroomStops: displayStops,
+            hdrActive: current.format == .rgba16FloatExtendedLinearP3
+        )
+        let encoded = hist.encodeAnswer()
+        return try answer(encoded.json, images: ["bins": encoded.binsBytes])
     }
 
     /// A Film Border's whole strip, `margins` beyond the photograph `scene`, developed as one
@@ -1424,12 +1618,40 @@ public final class HostService {
                 strip[i] = grey; strip[i + 1] = grey; strip[i + 2] = grey
             }
         }
+        let paper = options.paper(for: film)
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        try pixels.withUnsafeMutableBytes { buffer in
-            try engine.develop(strip, width: width, height: height, film: film, options: options,
-                               into: .init(maxEdge: 0, format: .rgba8DisplayP3,
-                                           pixels: buffer.baseAddress!, rowBytes: width * 4,
-                                           capacity: buffer.count))
+        if options.printHDREnabled && paper.supportsPrintHDR && !paper.deliversCodeValues {
+            // Develop the HDR ramp in extended linear Display P3 and apply the exact smooth C1
+            // matched SDR roll-off (honoring SDR Trim & SDR Roll-Off) instead of hard-clipping > 1.0.
+            var linear = [Float](repeating: 0, count: width * height * 4)
+            try linear.withUnsafeMutableBytes { buffer in
+                try engine.develop(strip, width: width, height: height, film: film, options: options,
+                                   into: .init(maxEdge: 0, format: .rgba32FloatLinearP3,
+                                               pixels: buffer.baseAddress!, rowBytes: width * 16,
+                                               capacity: buffer.count))
+            }
+            if engine.renderEngine != .vogel {
+                let isBoundedPrint = !paper.supportsHDRDelivery(for: film)
+                    || paper.levelsPositive(for: film, digitalReference: options.digitalReference)
+                HDRFilmicDelivery.applyPrintHDR(
+                    linearDisplayP3: &linear, width: width, height: height,
+                    headroomStops: options.printHDRHeadroom,
+                    shoulder: options.printHDRShoulder,
+                    specularExpansion: options.printHDRSpecularExpansion,
+                    highlightChroma: options.printHDRHighlightChroma,
+                    extendBoundedPrint: isBoundedPrint)
+            }
+            let matched = HDRFilmicDelivery.makeMatchedSDRBase(
+                fromHDRLinearDisplayP3: linear, width: width, height: height,
+                sdrRollOff: options.printHDRSDRRollOff, sdrTrimEV: options.printHDRSDRTrimEV)
+            pixels = DisplayEncoding.encode8(matched, width: width, height: height, knee: 1.0, seed: 0)
+        } else {
+            try pixels.withUnsafeMutableBytes { buffer in
+                try engine.develop(strip, width: width, height: height, film: film, options: options,
+                                   into: .init(maxEdge: 0, format: .rgba8DisplayP3,
+                                               pixels: buffer.baseAddress!, rowBytes: width * 4,
+                                               capacity: buffer.count))
+            }
         }
         // Each step's mean, inside its edges, so the dither averages out.
         var curve = [[Double]](repeating: [Double](repeating: 0, count: steps), count: 3)
@@ -1492,8 +1714,11 @@ public final class HostService {
             || PrinterLights.applies(stock: film, paper: paper)) {
             baseOptions.printToneMode = .fixed
             if baseOptions.deliveryIntent == .legacy {
-                baseOptions.deliveryIntent = .sdrBounded
+                baseOptions.deliveryIntent = (baseOptions.printHDREnabled && paper.supportsPrintHDR) ? .hdr : .sdrBounded
             }
+        }
+        if engine.renderEngine == .vogel, baseOptions.printHDREnabled, paper.supportsPrintHDR {
+            baseOptions.deliveryIntent = .hdr
         }
         var options = reading.printing(baseOptions, stock: film)
         options.grainScale = 0
@@ -1551,10 +1776,8 @@ public final class HostService {
 
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         let codeValues = paper.deliversCodeValues
-        let knee = options.sdrShoulderKnee(for: film)
-        try pixels.withUnsafeMutableBytes { buffer in
-            let dst = buffer.baseAddress!
-            let rowBytes = width * 4
+        if options.printHDREnabled && paper.supportsPrintHDR && !codeValues {
+            var linear = [Float](repeating: 0, count: width * height * 4)
             try engine.printScan(
                 width: width, height: height, stock: film, options: options,
                 calibration: curveCal,
@@ -1566,14 +1789,51 @@ public final class HostService {
                     }
                 },
                 writeRows: { range, rows in
-                    if codeValues {
-                        DisplayEncoding.quantize8(encoded: rows, rows: range, width: width,
-                                                  into: dst, rowBytes: rowBytes, seed: 0)
-                    } else {
-                        DisplayEncoding.quantize8(linear: rows, rows: range, width: width,
-                                                  knee: knee, into: dst, rowBytes: rowBytes, seed: 0)
+                    linear.withUnsafeMutableBufferPointer { dst in
+                        dst.baseAddress!.advanced(by: range.lowerBound * width * 4)
+                            .update(from: rows.baseAddress!, count: range.count * width * 4)
                     }
                 })
+            if engine.renderEngine != .vogel {
+                let isBoundedPrint = !paper.supportsHDRDelivery(for: film)
+                    || paper.levelsPositive(for: film, digitalReference: options.digitalReference)
+                HDRFilmicDelivery.applyPrintHDR(
+                    linearDisplayP3: &linear, width: width, height: height,
+                    headroomStops: options.printHDRHeadroom,
+                    shoulder: options.printHDRShoulder,
+                    specularExpansion: options.printHDRSpecularExpansion,
+                    highlightChroma: options.printHDRHighlightChroma,
+                    extendBoundedPrint: isBoundedPrint)
+            }
+            let matched = HDRFilmicDelivery.makeMatchedSDRBase(
+                fromHDRLinearDisplayP3: linear, width: width, height: height,
+                sdrRollOff: options.printHDRSDRRollOff, sdrTrimEV: options.printHDRSDRTrimEV)
+            pixels = DisplayEncoding.encode8(matched, width: width, height: height, knee: 1.0, seed: 0)
+        } else {
+            let knee = options.sdrShoulderKnee(for: film)
+            try pixels.withUnsafeMutableBytes { buffer in
+                let dst = buffer.baseAddress!
+                let rowBytes = width * 4
+                try engine.printScan(
+                    width: width, height: height, stock: film, options: options,
+                    calibration: curveCal,
+                    readScan: { rows, into in
+                        strip.withUnsafeBufferPointer {
+                            into.baseAddress!.update(
+                                from: $0.baseAddress! + rows.lowerBound * width * 4,
+                                count: rows.count * width * 4)
+                        }
+                    },
+                    writeRows: { range, rows in
+                        if codeValues {
+                            DisplayEncoding.quantize8(encoded: rows, rows: range, width: width,
+                                                      into: dst, rowBytes: rowBytes, seed: 0)
+                        } else {
+                            DisplayEncoding.quantize8(linear: rows, rows: range, width: width,
+                                                      knee: knee, into: dst, rowBytes: rowBytes, seed: 0)
+                        }
+                    })
+            }
         }
 
         var curve = [[Double]](repeating: [Double](repeating: 0, count: steps), count: 3)
@@ -1605,16 +1865,25 @@ public final class HostService {
         }
         let type = parameters["type"] as? String ?? "image/png"
         let quality = (parameters["quality"] as? Double).map { min(max($0, 0.01), 1) } ?? 0.95
-        var still = try developStill(parameters, deep: type == "image/tiff",
-                                     hdr: type == "image/heic" && parameters["hdr"] as? Bool == true
-                                        && encoder.writesHDR)
+        let hdrCapable = Self.hdrStillTypes.contains(type) && encoder.writesHDR
+        let requestedHDR = (parameters["hdr"] as? Bool) ?? false
+        let forceLinearEXR = (type == "image/x-exr")
+        let hdrTransfer = (parameters["hdrTransfer"] as? String).flatMap(HDRTransferFunction.init) ?? .pq
+        let exrDepth = (parameters["exrDepth"] as? Int).flatMap(HDREXRBitDepth.init) ?? .half16
+        let hdrGamut = (parameters["hdrGamut"] as? String).flatMap(HDRColorGamut.init) ?? .rec2020
+        var still = try developStill(parameters,
+                                     deep: type == "image/tiff" || type == "image/png",
+                                     hdr: (hdrCapable && requestedHDR) || forceLinearEXR,
+                                     hdrTransfer: hdrTransfer,
+                                     exrDepth: exrDepth,
+                                     hdrGamut: hdrGamut)
         still.metadata = (parameters["metadata"] as? String).flatMap(HostMetadataPolicy.init)
             ?? .default
         let written = try encoder.write(still, type: type, quality: quality,
                                         to: URL(fileURLWithPath: path))
         return ["filename": URL(fileURLWithPath: path).lastPathComponent, "path": path,
                 "width": written.width,
-                "height": written.height, "hdr": still.hlg != nil]
+                "height": written.height, "hdr": still.isHDR]
     }
 
     /// A Cineon Log edit as a 10-bit DPX negative scan for grading: the engine's code values
@@ -1689,31 +1958,76 @@ public final class HostService {
         return [
             "metadata": HostMetadataPolicy.allCases.map(\.rawValue),
             "hdr": (HostPlatform.current.encoder?.writesHDR ?? false)
-                && parameters["printFrame"] as? [String: Any] == nil
                 && deliversHDR(prepared.edit),
+            "printHDREnabled": resolvedPrintHDR(for: prepared.edit).enabled,
+            "hdrFormats": Array(Self.hdrStillTypes).sorted(),
             "unavailable": unavailable,
             // A Cineon Log edit is a negative scan in code values: it exports as DPX.
             "dpx": deliversCodeValues(prepared.edit),
         ]
     }
 
+    /// All still MIME types capable of carrying full-headroom HDR output.
+    static let hdrStillTypes: Set<String> = [
+        "image/heic", "image/jpeg", "image/png", "image/avif", "image/jxl",
+        "image/x-exr", "image/tiff",
+    ]
+
+    struct ResolvedPrintHDR {
+        var enabled: Bool
+        var headroom: Float
+        var shoulder: Float
+        var specularExpansion: Float
+        var highlightChroma: Float
+        var sdrRollOff: Float
+        var sdrTrimEV: Float
+        var deliversHDR: Bool
+    }
+
+    func resolvedPrintHDR(for edit: WebNativeEdit) -> ResolvedPrintHDR {
+        let stock = engine.stock(edit.edit.stock) ?? .noFilm
+        guard let opts = try? engine.options(edit, stock: stock, contentHeadroom: 1) else {
+            return ResolvedPrintHDR(enabled: false, headroom: 3.0, shoulder: 0.5,
+                                    specularExpansion: 0, highlightChroma: 0.65,
+                                    sdrRollOff: 0.5, sdrTrimEV: 0, deliversHDR: false)
+        }
+        let paper = opts.paper(for: stock)
+        let enabled = opts.printHDREnabled && paper.supportsPrintHDR
+        let delivers = edit.edit.stock == nil ? true : opts.supportsHDRDelivery(for: stock)
+        return ResolvedPrintHDR(
+            enabled: enabled,
+            headroom: min(max(opts.printHDRHeadroom, 0.5), 4.0),
+            shoulder: min(max(opts.printHDRShoulder, 0), 1),
+            specularExpansion: min(max(opts.printHDRSpecularExpansion, -1), 2),
+            highlightChroma: min(max(opts.printHDRHighlightChroma, 0), 1),
+            sdrRollOff: min(max(opts.printHDRSDRRollOff, 0), 1),
+            sdrTrimEV: min(max(opts.printHDRSDRTrimEV, -1), 1),
+            deliversHDR: delivers
+        )
+    }
+
     func deliversHDR(_ edit: WebNativeEdit) -> Bool {
-        guard let stock = engine.stock(edit.edit.stock) else { return true }
-        return (try? engine.options(edit, stock: stock, contentHeadroom: 1))?
-            .supportsHDRDelivery(for: stock) ?? false
+        resolvedPrintHDR(for: edit).deliversHDR
     }
 
     /// The whole frame of a render request at its delivered size, print frame included: 8-bit
-    /// Display P3, or 16-bit when `deep`, and the HLG picture beside it when `hdr` and the film
-    /// delivers one.
-    private func developStill(_ parameters: [String: Any], deep: Bool, hdr: Bool) throws
+    /// Display P3, or 16-bit when `deep`, and the extended-linear HDR master beside it when `hdr`
+    /// and the edit delivers HDR.
+    private func developStill(_ parameters: [String: Any], deep: Bool, hdr: Bool,
+                              hdrTransfer: HDRTransferFunction = .pq,
+                              exrDepth: HDREXRBitDepth = .half16,
+                              hdrGamut: HDRColorGamut = .rec2020) throws
         -> HostStill {
         var body = parameters
         body["viewport"] = nil
         let prepared = try prepare(JSONSerialization.data(withJSONObject: body))
         let scene = try sceneFor(prepared.image, geometry: prepared.geometry, sizes: prepared.sizes)
+        let engineOverride = (parameters["renderEngine"] as? String)
+            .flatMap { $0.isEmpty ? nil : HostRenderEngine(rawValue: $0) }
         return try developStill(stillJob(prepared, scene: scene, body: body), deep: deep, hdr: hdr,
-                                exact: parameters["photoQuality"] as? String != "fast")
+                                exact: parameters["photoQuality"] as? String != "fast",
+                                hdrTransfer: hdrTransfer, exrDepth: exrDepth, hdrGamut: hdrGamut,
+                                engineOverride: engineOverride)
     }
 
     /// A still ready to develop: its framed scene, and the edit a print frame around it decides.
@@ -1725,11 +2039,15 @@ public final class HostService {
         var plan: HostFrames.Plan?
         var contentHeadroom: Float
         var capture: [String: Any]?
+        var negativePictureQuadInOutput: [SIMD2<Float>]?
+        var fullOutputSize: (Int, Int) = (0, 0)
+        var frameCrop: PrintFramePlacement.Rect?
     }
 
     func stillJob(_ prepared: Prepared, scene: [Float], body: [String: Any]) throws -> StillJob {
         var body = body
-        var (width, height) = prepared.sizes.output
+        let fullOutputSize = prepared.sizes.output
+        var (width, height) = fullOutputSize
         let plan = try (body["printFrame"] as? [String: Any]).flatMap {
             try HostFrames.plan($0, width: width, height: height)
         }
@@ -1746,12 +2064,19 @@ public final class HostService {
         }
         return StillJob(scene: scene, width: width, height: height, edit: edit, plan: plan,
                         contentHeadroom: prepared.image.contentHeadroom,
-                        capture: prepared.image.captureMetadata)
+                        capture: prepared.image.captureMetadata,
+                        negativePictureQuadInOutput: prepared.negativePictureQuadInOutput,
+                        fullOutputSize: fullOutputSize,
+                        frameCrop: plan?.crop)
     }
 
     /// Develops a still job. Photo Quality: exact film math unless the page asks for Fast, as the
     /// Mac app exports.
-    func developStill(_ job: StillJob, deep: Bool, hdr: Bool, exact: Bool) throws -> HostStill {
+    func developStill(_ job: StillJob, deep: Bool, hdr: Bool, exact: Bool,
+                      hdrTransfer: HDRTransferFunction = .pq,
+                      exrDepth: HDREXRBitDepth = .half16,
+                      hdrGamut: HDRColorGamut = .rec2020,
+                      engineOverride: HostRenderEngine? = nil) throws -> HostStill {
         // A Film Border develops its whole strip, as the preview does.
         let strip = job.plan.flatMap { HostFrames.strip($0, width: job.width, height: job.height) }
         let unexposedEdge = try strip.flatMap {
@@ -1763,6 +2088,7 @@ public final class HostService {
         } ?? job.scene
         let (width, height) = (job.width + (strip.map { $0.left + $0.right } ?? 0),
                                job.height + (strip.map { $0.top + $0.bottom } ?? 0))
+        let activeEngine = engineOverride ?? engine.renderEngine
         func develop(_ format: HostEngine.PixelFormat) throws -> [UInt8] {
             let stride = format == .rgba8DisplayP3 ? 4 : 16
             var pixels = [UInt8](repeating: 0, count: width * height * stride)
@@ -1770,6 +2096,7 @@ public final class HostService {
                 try engine.develop(scene, width: width, height: height,
                                    contentHeadroom: job.contentHeadroom,
                                    edit: job.edit, exactMath: exact, unexposedEdge: unexposedEdge,
+                                   engineOverride: engineOverride,
                                    into: .init(maxEdge: 0, format: format,
                                                pixels: buffer.baseAddress!,
                                                rowBytes: width * stride, capacity: buffer.count))
@@ -1777,26 +2104,80 @@ public final class HostService {
             return pixels
         }
         let stock = engine.stock(job.edit.edit.stock)
+        let hdrSpec = resolvedPrintHDR(for: job.edit)
         let knee = stock.flatMap { stock in
             try? engine.options(job.edit, stock: stock, contentHeadroom: 1)
                 .sdrShoulderKnee(for: stock)
         } ?? FilmSDRDelivery.boundedShoulderKnee
-        let wantsHDR = hdr && job.plan == nil && deliversHDR(job.edit)
-        // One develop in linear light serves both a deep file and the HDR picture.
-        let linear = deep || wantsHDR
+        let wantsHDR = hdr && (hdrSpec.deliversHDR || !deliversCodeValues(job.edit))
+        let deliverHDRMaster = hdr && hdrSpec.deliversHDR
+        // One develop in linear light serves deep files, OpenEXR, 32-bit float TIFF, and HDR gain maps.
+        var linear = (deep || wantsHDR)
             ? try develop(.rgba32FloatLinearP3).withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
             : nil
-        let deepPixels = linear.map {
-            deliversCodeValues(job.edit)
-                ? HostExport.signal16($0, width: width, height: height)
-                : HostExport.display16(linear: $0, width: width, height: height, knee: knee)
+        if deliverHDRMaster, var lin = linear, hdrSpec.enabled && (activeEngine != .vogel || stock == nil) {
+            let isBoundedPrint: Bool = {
+                guard let stock,
+                      let opts = try? engine.options(job.edit, stock: stock, contentHeadroom: job.contentHeadroom) else {
+                    return false
+                }
+                let p = opts.paper(for: stock)
+                return !p.supportsHDRDelivery(for: stock)
+                    || p.levelsPositive(for: stock, digitalReference: opts.digitalReference)
+            }()
+            HDRFilmicDelivery.applyPrintHDR(
+                linearDisplayP3: &lin, width: width, height: height,
+                headroomStops: hdrSpec.headroom,
+                shoulder: hdrSpec.shoulder,
+                specularExpansion: hdrSpec.specularExpansion,
+                highlightChroma: hdrSpec.highlightChroma,
+                extendBoundedPrint: isBoundedPrint)
+            linear = lin
+        }
+        if var lin = linear, job.edit.edit.negative != nil {
+            let fullOut = (job.fullOutputSize.0 > 0 && job.fullOutputSize.1 > 0)
+                ? job.fullOutputSize : (job.width, job.height)
+            Self.clampNegativeOuterFrameIfNeeded(
+                linearDisplayP3: &lin,
+                width: width, height: height,
+                quadInOutput: job.negativePictureQuadInOutput,
+                fullOutputSize: fullOut,
+                frameCrop: job.frameCrop,
+                stripMargins: strip,
+                scanScene: job.edit.negativeReading != nil ? scene : nil,
+                calibration: job.edit.negativeReading?.calibration
+            )
+            linear = lin
+        }
+        // Matched SDR rendition honoring user's SDR Trim & SDR Roll-Off for ISO 21496-1 base images!
+        let sdrPixels: HostStill.Pixels
+        if deliverHDRMaster, let lin = linear {
+            let matchedSDR = HDRFilmicDelivery.makeMatchedSDRBase(
+                fromHDRLinearDisplayP3: lin, width: width, height: height,
+                sdrRollOff: hdrSpec.sdrRollOff, sdrTrimEV: hdrSpec.sdrTrimEV)
+            sdrPixels = .display16(HostExport.display16(linear: matchedSDR, width: width, height: height, knee: 1.0))
+        } else if deep, let lin = linear {
+            let deepPixels = deliversCodeValues(job.edit)
+                ? HostExport.signal16(lin, width: width, height: height)
+                : HostExport.display16(linear: lin, width: width, height: height, knee: knee)
+            sdrPixels = .display16(deepPixels)
+        } else {
+            sdrPixels = .display8(try develop(.rgba8DisplayP3))
         }
         var still = HostStill(
-            pixels: deep ? .display16(deepPixels!) : .display8(try develop(.rgba8DisplayP3)),
-            width: width, height: height, frame: job.plan?.configuration, frameEdge: strip,
+            pixels: sdrPixels,
+            width: width, height: height,
+            hdrTransfer: hdrTransfer,
+            exrDepth: exrDepth,
+            hdrGamut: hdrGamut,
+            hdrHeadroomStops: hdrSpec.headroom,
+            frame: job.plan?.configuration, frameEdge: strip,
             capture: job.capture)
-        if wantsHDR, let linear {
-            still.hlg = HostExport.hlg16(linear: linear, width: width, height: height)
+        if deliverHDRMaster, let lin = linear {
+            still.hdrLinear = lin
+        } else if hdr && !deliversCodeValues(job.edit), let lin = linear {
+            // OpenEXR / linear float requested on an SDR edit still carries linear light cleanly.
+            still.hdrLinear = lin
         }
         return still
     }

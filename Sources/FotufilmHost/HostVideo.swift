@@ -2,6 +2,9 @@ import Foundation
 #if canImport(FotufilmCore)
 import FotufilmCore
 #endif
+#if canImport(FotufilmImaging)
+import FotufilmImaging
+#endif
 
 // Video for the web editor's native backend, independent of any platform's media framework. A
 // platform supplies movie decoding and encoding as `HostPlatform.videoSource` and `.videoWriter`;
@@ -216,8 +219,12 @@ struct HostVideoDelivery {
     /// The movie whose sound is carried across, when the edit keeps it. A writer carries the
     /// audio of sources its platform reads and leaves others silent.
     var audio: HostVideoSource?
-    /// BT.2100 HLG in BT.2020 rather than SDR Display P3, for formats that carry it.
+    /// BT.2100 HDR in BT.2020 rather than SDR Display P3, for formats that carry it.
     var hdr = false
+    /// HDR transfer function when `hdr` is true: PQ (HDR10) or HLG.
+    var hdrTransfer: HDRTransferFunction = .pq
+    /// Target Print HDR headroom above diffuse white, in stops (for HDR10 mastering metadata).
+    var hdrHeadroomStops: Float = 3.0
 }
 
 /// Encodes developed frames into a movie file.

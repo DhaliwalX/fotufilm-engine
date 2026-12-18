@@ -38,10 +38,15 @@ struct DisplayParams {
     float ceiling_knee_l;  // Default 0.965 Oklab L
     float ceiling_max_l;   // Default 0.995 Oklab L
 
-    float black_floor_l;   // Default 0.126 Oklab L (strictly monotonic safety floor q=6)
-    float gamut_knee_frac; // Default 0.80 fraction of hull boundary
-    float medium_white_a;  // Oklab 'a' of active medium/paper white (path-to-white chroma target)
-    float medium_white_b;  // Oklab 'b' of active medium/paper white
+    float black_floor_l;        // Default 0.126 Oklab L (strictly monotonic safety floor q=6)
+    float gamut_knee_frac;      // Default 0.80 fraction of hull boundary
+    float medium_white_a;       // Oklab 'a' of active medium/paper white (path-to-white chroma target)
+    float medium_white_b;       // Oklab 'b' of active medium/paper white
+
+    float hdr_headroom_stops;   // Target HDR headroom in stops (> 0 enables Print HDR; 0 = SDR/passthrough)
+    float hdr_shoulder;         // [0..1] Per-channel filmic HDR shoulder knee & softness (default 0.5)
+    float hdr_specular_expand;  // [-1..+2 EV] Opens film/print highlights & halation into HDR (default 0.0)
+    float hdr_highlight_chroma; // [0..1] Dye chromaticity retention above diffuse white (default 0.65)
 };
 
 float interleavedGradientBlueNoise(float2 gp)
@@ -268,4 +273,123 @@ float3 applySDRBoundedDeliveryLinear(float3 rec2020, DisplayParams d, Texture2D<
         );
     }
     return clamp(outLin, float3(0.0f), float3(1.0f));
+}
+
+// Soft Rec.2020 -> target container gamut compression for HDR:
+// Smoothly compresses negative (out-of-gamut) primary excursions toward the positive luminance axis
+// with C1 continuity instead of hard max(c, 0) clipping, preserving film dye hue character.
+float3 softGamutCompressHDR(float3 rgb, uint gamutMode)
+{
+    float3 weights = (gamutMode == 0u)
+        ? float3(0.2126390f, 0.7151687f, 0.0721923f)
+        : (gamutMode == 1u)
+            ? float3(0.2289746f, 0.6917385f, 0.0792869f)
+            : float3(0.2627002f, 0.6779981f, 0.0593017f);
+    float lum = max(dot(rgb, weights), 0.0f);
+    if (lum <= 1e-6f) {
+        return max(rgb, float3(0.0f));
+    }
+    float cMin = min(rgb.x, min(rgb.y, rgb.z));
+    if (cMin >= 0.0f) {
+        return rgb;
+    }
+    // Normalized radial distance beyond gamut boundary along constant-luminance ray from achromatic axis
+    float dMax = lum - cMin; // > lum since cMin < 0
+    if (dMax <= 1e-6f) {
+        return max(rgb, float3(0.0f));
+    }
+    // C1 hyperbolic gamut compression starting at 0.85 of the gamut boundary (leaves interior untouched!)
+    const float knee = 0.85f;
+    float r = dMax / lum; // > 1.0
+    float room = 1.0f - knee;
+    float over = max(r - knee, 0.0f);
+    float rComp = knee + room * (over / (over + room));
+    float scale = clamp(rComp / r, 0.0f, 1.0f);
+    return max(float3(lum) + (rgb - float3(lum)) * scale, float3(0.0f));
+}
+
+// Stage 2 Filmic HDR Delivery:
+//   1. Convert linear Rec.2020 to target container primaries (Display P3 / Rec.2020 / sRGB)
+//   2. Soft luminance-preserving gamut compression (no hard channel clip on wide-gamut halation/dyes)
+//   3. Per-channel C1 filmic HDR shoulder targeting W = 2^hdr_headroom_stops (organic film dye roll-off)
+//   4. Highlight Chroma path-to-white blend above diffuse white (anchored to active medium/viewing white)
+float3 applyFilmicHDRDeliveryLinear(float3 rec2020, DisplayParams d)
+{
+    float3 c;
+    if (d.gamut_mode == 0u) {
+        c = float3(
+             1.6604910021f * rec2020.x - 0.5876411388f * rec2020.y - 0.0728498633f * rec2020.z,
+            -0.1245504745f * rec2020.x + 1.1328998971f * rec2020.y - 0.0083494226f * rec2020.z,
+            -0.0181507634f * rec2020.x - 0.1005788980f * rec2020.y + 1.1187296614f * rec2020.z
+        );
+    } else if (d.gamut_mode == 1u) {
+        c = float3(
+             1.3435782501f * rec2020.x - 0.2821796719f * rec2020.y - 0.0613985782f * rec2020.z,
+            -0.0652974555f * rec2020.x + 1.0757879164f * rec2020.y - 0.0104904609f * rec2020.z,
+             0.0028217873f * rec2020.x - 0.0195984942f * rec2020.y + 1.0167767069f * rec2020.z
+        );
+    } else {
+        c = rec2020;
+    }
+
+    c = softGamutCompressHDR(c, d.gamut_mode);
+
+    float headroomStops = clamp(d.hdr_headroom_stops, 0.0f, 5.0f);
+    float peakW = exp2(headroomStops);
+    float shoulder = clamp(d.hdr_shoulder, 0.0f, 1.0f);
+
+    // Knee stays >= 0.80 for W >= 1.25 so shadows and 0.18 mid-grey remain 100% untouched.
+    // Lower shoulder = earlier/gentler glow starting near diffuse white; higher = crisp specular punch.
+    float kneeLo = min(0.80f, 0.72f * peakW);
+    float kneeHi = min(kneeLo + 0.62f * max(peakW - kneeLo, 0.0f), 0.82f * peakW);
+    float knee = lerp(kneeLo, kneeHi, shoulder);
+    float span = max(peakW - knee, 0.05f);
+    float pExp = lerp(1.55f, 4.00f, shoulder);
+
+    // Per-channel filmic HDR shoulder (preserves organic analog dye highlight roll-off!)
+    for (int ch = 0; ch < 3; ++ch) {
+        float x = c[ch];
+        if (x > knee) {
+            float t = (x - knee) / span;
+            c[ch] = knee + span * stableGenPower(t, pExp);
+        }
+    }
+
+    // Controllable Highlight Chroma / Path-to-White above diffuse white (1.0)
+    float chromaKeep = clamp(d.hdr_highlight_chroma, 0.0f, 1.0f);
+    if (chromaKeep < 0.999f) {
+        float3 weights = (d.gamut_mode == 0u)
+            ? float3(0.2126390f, 0.7151687f, 0.0721923f)
+            : (d.gamut_mode == 1u)
+                ? float3(0.2289746f, 0.6917385f, 0.0792869f)
+                : float3(0.2627002f, 0.6779981f, 0.0593017f);
+        float lum = dot(c, weights);
+        if (lum > 0.90f) {
+            // Reconstruct medium/paper white chromaticity in container primaries from medium_white_(a,b)
+            float3 medWhite = float3(1.0f, 1.0f, 1.0f);
+            if (abs(d.medium_white_a) > 1e-4f || abs(d.medium_white_b) > 1e-4f) {
+                float3 wLab = float3(0.98f, d.medium_white_a, d.medium_white_b);
+                if (d.gamut_mode == 0u) {
+                    medWhite = max(oklabToLinearSRGB(wLab), float3(0.05f));
+                } else if (d.gamut_mode == 1u) {
+                    medWhite = max(oklabToDisplayP3(wLab), float3(0.05f));
+                } else {
+                    float3 ox = oklabToXYZ(wLab);
+                    medWhite = max(float3(
+                         1.7166511880f * ox.x - 0.3556707838f * ox.y - 0.2533662814f * ox.z,
+                        -0.6666843518f * ox.x + 1.6164812366f * ox.y + 0.0157685458f * ox.z,
+                         0.0176398574f * ox.x - 0.0427706133f * ox.y + 0.9421031212f * ox.z
+                    ), float3(0.05f));
+                }
+                float wLum = max(dot(medWhite, weights), 1e-4f);
+                medWhite /= wLum;
+            }
+            float hiStops = log2(max(lum, 0.90f) / 0.90f);
+            float hiMask = smoothstep(0.0f, min(max(headroomStops * 0.75f, 0.8f), 2.0f), hiStops);
+            float desatAmt = (1.0f - chromaKeep) * 0.85f * hiMask;
+            c = lerp(c, medWhite * lum, desatAmt);
+        }
+    }
+
+    return clamp(c, float3(0.0f), float3(peakW));
 }

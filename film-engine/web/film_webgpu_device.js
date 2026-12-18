@@ -557,4 +557,120 @@ export class WebGpuFilmPipeline {
     for (const b of bufsToDestroy) g.destroyBuffer(b);
     return { outR8, validPixels, histRaw };
   }
+
+  /**
+   * Configures a WebGPU canvas context for true extended HDR (`rgba16float` + `toneMapping: { mode: 'extended' }`
+   * + `display-p3`) when supported by the browser & display, gracefully falling back to SDR canvas format.
+   */
+  configureHdrCanvas(canvas, { preferHdr = true } = {}) {
+    const context = canvas.getContext("webgpu");
+    if (!context) throw new Error("Canvas webgpu context unavailable");
+    const preferredSdr = (typeof navigator !== "undefined" && navigator.gpu?.getPreferredCanvasFormat)
+      ? navigator.gpu.getPreferredCanvasFormat()
+      : "bgra8unorm";
+    if (preferHdr) {
+      try {
+        context.configure({
+          device: this.gpu.device,
+          format: "rgba16float",
+          colorSpace: "display-p3",
+          toneMapping: { mode: "extended" },
+          alphaMode: "premultiplied",
+        });
+        return { context, format: "rgba16float", colorSpace: "display-p3", hdrExtended: true };
+      } catch (_) {
+        // Browser or display lacks WebGPU extended toneMapping; fall through cleanly to SDR.
+      }
+    }
+    context.configure({
+      device: this.gpu.device,
+      format: preferredSdr,
+      colorSpace: "display-p3",
+      alphaMode: "premultiplied",
+    });
+    return { context, format: preferredSdr, colorSpace: "display-p3", hdrExtended: false };
+  }
+
+  /**
+   * Dispatches `HdrHistogramReduce.slang` (`hdr_histogram_reduce`) on WebGPU to compute the
+   * Lightroom-style 384-bin SDR+HDR float histogram and clipping counters directly on the GPU.
+   */
+  async computeHdrHistogram(texLinearP3, width, height, {
+    targetHeadroomStops = 3.0,
+    displayHeadroomStops = 0.0,
+    hdrActive = true,
+    gamut = 0, // 0 = Display P3, 1 = Rec.2020
+    maxSampleEdge = 1024,
+  } = {}) {
+    const g = this.gpu;
+    const stride = Math.max(1, Math.ceil(Math.max(width, height) / Math.max(64, maxSampleEdge)));
+    const uboAb = new ArrayBuffer(32);
+    const u32 = new Uint32Array(uboAb);
+    const f32 = new Float32Array(uboAb);
+    u32[0] = width;
+    u32[1] = height;
+    u32[2] = stride;
+    u32[3] = gamut;
+    f32[4] = targetHeadroomStops;
+    f32[5] = displayHeadroomStops;
+    u32[6] = hdrActive ? 1 : 0;
+    u32[7] = 0;
+    const ubo = g.createBufferFromBytes(new Uint8Array(uboAb), GPUBufferUsage.UNIFORM, "HdrHistUbo");
+    // 2848 uint32 words matching HdrHistogramReduce.slang layout.
+    const outBytes = 2848 * 4;
+    const outBuf = g.createBuffer({
+      size: outBytes,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+      label: "HdrHistOut",
+    });
+    const sampleW = Math.ceil(width / stride);
+    const sampleH = Math.ceil(height / stride);
+    await g.submitAndWait((enc) => {
+      enc.clearBuffer(outBuf.buf, 0, outBytes);
+      g.dispatchCompute(enc, "hdr_histogram_reduce", {
+        buffers: [ubo, outBuf],
+        textures: [texLinearP3],
+      }, sampleW, sampleH, 1, 16, 16, 1);
+    });
+    const raw = new Uint32Array((await g.readbackBuffer(outBuf, outBytes)).buffer);
+    g.destroyBuffer(ubo);
+    g.destroyBuffer(outBuf);
+    return raw;
+  }
+
+  /**
+   * Dispatches `HdrPreviewComposite.slang` (`hdr_preview_composite`) on WebGPU for ISO 21496-1
+   * adaptive display rendering + Preview SDR + HDR Zone & Clipping overlays into `outTex`.
+   */
+  async compositeHdrPreview(texHdrLinear, texSdrLinear, outTex, width, height, {
+    overlayFlags = 0,
+    previewSdr = false,
+    encodeSrgb = false,
+    isHdrMode = true,
+    targetHeadroomStops = 3.0,
+    displayHeadroomStops = 0.0,
+    sdrTrimEv = 0.0,
+    sdrRolloff = 0.5,
+  } = {}) {
+    const g = this.gpu;
+    const uboAb = new ArrayBuffer(48);
+    const u32 = new Uint32Array(uboAb);
+    const f32 = new Float32Array(uboAb);
+    u32[0] = width;
+    u32[1] = height;
+    u32[2] = overlayFlags >>> 0;
+    u32[3] = (previewSdr ? 1 : 0) | (encodeSrgb ? 2 : 0) | (isHdrMode ? 4 : 0);
+    f32[4] = targetHeadroomStops;
+    f32[5] = displayHeadroomStops;
+    f32[6] = sdrTrimEv;
+    f32[7] = sdrRolloff;
+    const ubo = g.createBufferFromBytes(new Uint8Array(uboAb), GPUBufferUsage.UNIFORM, "HdrCompUbo");
+    await g.submitAndWait((enc) => {
+      g.dispatchCompute(enc, "hdr_preview_composite", {
+        buffers: [ubo],
+        textures: [texHdrLinear, texSdrLinear || texHdrLinear, outTex],
+      }, width, height, 1, 16, 16, 1);
+    });
+    g.destroyBuffer(ubo);
+  }
 }

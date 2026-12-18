@@ -232,6 +232,7 @@ List<SubmenuNode> mainMenu(List<Json> plugins) => [
         const CommandNode('showOriginal', 'Show Original', KeyEquivalent('\\')),
         const CommandNode('showNegative', 'Show Negative', KeyEquivalent('n', alt: true)),
         const CommandNode('histogram', 'Show Histogram', KeyEquivalent('h', control: true)),
+        const CommandNode('toneCurve', 'Show Tone Curve'),
         const CommandNode('play', 'Play'),
         _separator,
         const CommandNode('filmSidebar', 'Film Stocks', KeyEquivalent('s', control: true)),
@@ -434,6 +435,7 @@ class EditorCommands {
       'zoomToFit': photo && reach != 'fit',
       'showOriginal': photo,
       'histogram': photo,
+      'toneCurve': !e.library.open,
       'play': photo && e.active?.isMovie == true,
       'showNegative': photo && e.negatives.canShowNegativeNow,
       'filmSidebar': !e.library.open,
@@ -448,6 +450,7 @@ class EditorCommands {
       if (e.auto.active) 'autoAdjust',
       if (e.comparing) 'showOriginal',
       if (e.histogramOpen) 'histogram',
+      if (e.toneCurveShown) 'toneCurve',
       if (e.negatives.showNegative) 'showNegative',
       if (e.filmOpen) 'filmSidebar',
       if (e.inspectorOpen) 'inspector',
@@ -625,6 +628,7 @@ class EditorCommands {
     'zoomToFit': (c) => c.editor.setZoom(null),
     'showOriginal': (c) => c.editor.setComparing(!c.editor.comparing),
     'histogram': (c) => c.editor.toggleHistogram(),
+    'toneCurve': (c) => c.editor.toggleToneCurve(),
     'showNegative': (c) => c.editor.negatives.toggleShowNegative(),
     // The same toggle as the player's Space.
     'play': (c) {

@@ -74,12 +74,40 @@ struct alignas(16) DisplayParamsGPU {
     uint32_t delivery_flags  = 7;
     float    ceiling_knee_l  = 0.965f;
     float    ceiling_max_l   = 0.995f;
-    float    black_floor_l   = 0.126f;
-    float    gamut_knee_frac = 0.80f;
-    float    medium_white_a  = 0.0f;
-    float    medium_white_b  = 0.0f;
+    float    black_floor_l        = 0.126f;
+    float    gamut_knee_frac      = 0.80f;
+    float    medium_white_a       = 0.0f;
+    float    medium_white_b       = 0.0f;
+    float    hdr_headroom_stops   = 0.0f;
+    float    hdr_shoulder         = 0.5f;
+    float    hdr_specular_expand  = 0.0f;
+    float    hdr_highlight_chroma = 0.65f;
 };
-static_assert(sizeof(DisplayParamsGPU) == 64, "DisplayParamsGPU layout mismatch");
+static_assert(sizeof(DisplayParamsGPU) == 80, "DisplayParamsGPU layout mismatch");
+
+struct alignas(16) HdrHistogramParamsGPU {
+    uint32_t width                  = 0;
+    uint32_t height                 = 0;
+    uint32_t stride                 = 1;
+    uint32_t gamut_mode             = 1;
+    float    target_headroom_stops  = 0.0f;
+    float    display_headroom_stops = 0.0f;
+    uint32_t is_hdr                 = 0;
+    uint32_t pad0                   = 0;
+};
+static_assert(sizeof(HdrHistogramParamsGPU) == 32, "HdrHistogramParamsGPU layout mismatch");
+
+struct alignas(16) HdrPreviewCompositeParamsGPU {
+    uint32_t width                  = 0;
+    uint32_t height                 = 0;
+    uint32_t overlay_flags          = 0;
+    uint32_t flags                  = 0;
+    float    target_headroom_stops  = 3.0f;
+    float    display_headroom_stops = 0.0f;
+    float    sdr_trim_gain          = 1.0f;
+    float    sdr_rolloff            = 0.5f;
+};
+static_assert(sizeof(HdrPreviewCompositeParamsGPU) == 32, "HdrPreviewCompositeParamsGPU layout mismatch");
 
 struct alignas(16) UpstreamExposeParamsGPU {
     uint32_t width = 0;
@@ -287,7 +315,7 @@ struct alignas(16) DirectViewParamsGPU {
     OutputGradeParamsGPU grade{};
     DisplayParamsGPU     display{};
 };
-static_assert(sizeof(DirectViewParamsGPU) == 368, "DirectViewParamsGPU layout mismatch");
+static_assert(sizeof(DirectViewParamsGPU) == 384, "DirectViewParamsGPU layout mismatch");
 
 struct alignas(16) DigitalOutputParamsGPU {
     uint32_t             width = 0;
@@ -311,7 +339,7 @@ struct alignas(16) DigitalOutputParamsGPU {
     OutputGradeParamsGPU grade{};
     DisplayParamsGPU     display{};
 };
-static_assert(sizeof(DigitalOutputParamsGPU) == 1040, "DigitalOutputParamsGPU layout mismatch");
+static_assert(sizeof(DigitalOutputParamsGPU) == 1056, "DigitalOutputParamsGPU layout mismatch");
 
 struct alignas(16) OutputEffectsParamsGPU {
     uint32_t width = 0;
@@ -340,7 +368,7 @@ struct alignas(16) DisplayPackParamsGPU {
     uint32_t         dst_offset_y = 0;
     DisplayParamsGPU display{};
 };
-static_assert(sizeof(DisplayPackParamsGPU) == 80, "DisplayPackParamsGPU layout mismatch");
+static_assert(sizeof(DisplayPackParamsGPU) == 96, "DisplayPackParamsGPU layout mismatch");
 
 struct alignas(16) FusedPrintParamsGPU {
     uint32_t             width = 0;
@@ -363,7 +391,7 @@ struct alignas(16) FusedPrintParamsGPU {
     OutputGradeParamsGPU grade{};
     DisplayParamsGPU     display{};
 };
-static_assert(sizeof(FusedPrintParamsGPU) == 768, "FusedPrintParamsGPU layout mismatch");
+static_assert(sizeof(FusedPrintParamsGPU) == 784, "FusedPrintParamsGPU layout mismatch");
 
 struct alignas(16) PrintDevelopParamsGPU {
     uint32_t           width = 0;
@@ -533,8 +561,12 @@ inline DisplayParamsGPU makeDisplayParamsGPU(const DisplayControls& d,
     p.ceiling_max_l   = d.ceiling_max_l;
     p.black_floor_l   = d.black_floor_l;
     p.gamut_knee_frac = d.gamut_knee_frac;
-    p.medium_white_a  = d.medium_white_a;
-    p.medium_white_b  = d.medium_white_b;
+    p.medium_white_a       = d.medium_white_a;
+    p.medium_white_b       = d.medium_white_b;
+    p.hdr_headroom_stops   = d.hdr_headroom_stops;
+    p.hdr_shoulder         = d.hdr_shoulder;
+    p.hdr_specular_expand  = d.hdr_specular_expand;
+    p.hdr_highlight_chroma = d.hdr_highlight_chroma;
     return p;
 }
 

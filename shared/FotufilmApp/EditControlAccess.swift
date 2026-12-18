@@ -168,6 +168,13 @@ extension EditorControlField {
         case .printerRed: return .number(\.printerRed)
         case .printerGreen: return .number(\.printerGreen)
         case .printerBlue: return .number(\.printerBlue)
+        case .printHdrEnabled: return .flag(\.printHDREnabled)
+        case .printHdrHeadroom: return .number(\.printHDRHeadroom)
+        case .printHdrShoulder: return .number(\.printHDRShoulder)
+        case .printHdrSpecularExpansion: return .number(\.printHDRSpecularExpansion)
+        case .printHdrHighlightChroma: return .number(\.printHDRHighlightChroma)
+        case .printHdrSdrRollOff: return .number(\.printHDRSDRRollOff)
+        case .printHdrSdrTrim: return .number(\.printHDRSDRTrimEV)
         case .negativeViewing:
             return .bespoke { $0.negativeViewing != .lightBox }
         case .gradeSpace: return .flag(\.encodedGrade)

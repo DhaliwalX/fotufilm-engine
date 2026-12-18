@@ -131,6 +131,9 @@ public struct WebNativeEdit: Decodable {
         /// whatever the frame is cropped to; nil reads the central 80% of the cropped frame
         /// (`pictureArea`).
         public var area: [[Double]]?
+        /// Opt-in quad-based HDR clamping for the outer frame (holder, chamfer bevel, rebate, and
+        /// edge lettering outside `pictureArea` / `NegativeFrameBoundary.pictureQuad`). Default off.
+        public var clampOuterFrameHDR: Bool?
         /// What an app keeps with the reading that the engine carries, saves and undoes without
         /// reading, by the app's own key, as `NegativeScanRecipe.attachments` does.
         public var attachments: [String: Data] = [:]
@@ -151,7 +154,8 @@ public struct WebNativeEdit: Decodable {
                     dCurve: [[Float]]? = nil, dRedCurve: [[Float]]? = nil,
                     dGreenCurve: [[Float]]? = nil, dBlueCurve: [[Float]]? = nil,
                     flare: Float? = nil, flareRGB: [Float]? = nil,
-                    area: [[Double]]? = nil, density: Float? = nil,
+                    area: [[Double]]? = nil, clampOuterFrameHDR: Bool? = nil,
+                    density: Float? = nil,
                     chromaDenoise: Float? = nil, lumaDenoise: Float? = nil,
                     denoiseDetail: Float? = nil, denoiseSize: Float? = nil,
                     attachments: [String: Data] = [:]) {
@@ -180,6 +184,7 @@ public struct WebNativeEdit: Decodable {
             self.flare = flare
             self.flareRGB = flareRGB
             self.area = area
+            self.clampOuterFrameHDR = clampOuterFrameHDR
             self.density = density
             self.chromaDenoise = chromaDenoise
             self.lumaDenoise = lumaDenoise
@@ -211,7 +216,7 @@ public struct WebNativeEdit: Decodable {
             case border, lightFrame, roll, crosstalk, scanLight, reading, camera, balance, neutral
             case shadowNeutral, borderAnchor, balanceStrength, redSlope, blueSlope, timing
             case dMin, dMax, dGamma, dCurve, dRedCurve, dGreenCurve, dBlueCurve
-            case flare, flareRGB, area, density, chromaDenoise, lumaDenoise, denoiseDetail, denoiseSize, attachments
+            case flare, flareRGB, area, clampOuterFrameHDR, density, chromaDenoise, lumaDenoise, denoiseDetail, denoiseSize, attachments
         }
 
         public init(from decoder: Decoder) throws {
@@ -301,6 +306,7 @@ public struct WebNativeEdit: Decodable {
                     forKey: .flareRGB, in: c, debugDescription: "Invalid per-channel flare.")
             }
             area = try c.decodeIfPresent([[Double]].self, forKey: .area)
+            clampOuterFrameHDR = try c.decodeIfPresent(Bool.self, forKey: .clampOuterFrameHDR)
             density = try c.decodeIfPresent(Float.self, forKey: .density)
             if let density, !ApproximateNegativeScan.strengthRange.contains(density) {
                 throw DecodingError.dataCorruptedError(
@@ -356,6 +362,7 @@ public struct WebNativeEdit: Decodable {
             try c.encodeIfPresent(flare, forKey: .flare)
             try c.encodeIfPresent(flareRGB, forKey: .flareRGB)
             try c.encodeIfPresent(area, forKey: .area)
+            try c.encodeIfPresent(clampOuterFrameHDR, forKey: .clampOuterFrameHDR)
             try c.encodeIfPresent(density, forKey: .density)
             try c.encodeIfPresent(chromaDenoise, forKey: .chromaDenoise)
             try c.encodeIfPresent(lumaDenoise, forKey: .lumaDenoise)

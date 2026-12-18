@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 #if canImport(FotufilmCore)
 import FotufilmCore
@@ -325,15 +326,29 @@ extension HostService {
         // When the scan is still uncropped and has no manual picture area, isolate the detected
         // exposed picture gate for frame measurement and print metering so holders, bare-backlight
         // bars and rebates never bias exposure or colour balance.
+        let detectedBoundary = try? scan.frameBoundary(light: light)
         let autoArea: [[Double]]?
         if negative?.pictureArea == nil,
            framing.isIdentity,
-           let boundary = try? scan.frameBoundary(light: light),
+           let boundary = detectedBoundary,
            !boundary.alreadyCropped,
            boundary.hasDarkHolder || boundary.hasBrightSurround || boundary.lampTrim.any {
             autoArea = boundary.pictureQuad.normalizedPoints
         } else {
             autoArea = nil
+        }
+        // When the user opts into quad-based outer-frame HDR clamping (default off), project the
+        // exposed picture gate into output-frame normalized coordinates so any surrounding holder,
+        // chamfer bevel, rebate, and edge lettering stay strictly anchored in SDR (<= 1.0).
+        if negative?.clampOuterFrameHDR == true {
+            prepared.negativePictureQuadInOutput = Self.projectNegativePictureQuad(
+                manualArea: negative?.pictureArea,
+                boundary: detectedBoundary,
+                geometry: prepared.geometry,
+                orientedSize: prepared.sizes.frame
+            )
+        } else {
+            prepared.negativePictureQuadInOutput = nil
         }
         if let area = negative?.pictureArea ?? autoArea {
             framing.crop = area
@@ -717,6 +732,136 @@ extension HostService {
         return suggestions.map { suggestion in
             ["films": suggestion.films.map { ["id": $0.id, "name": $0.name] },
              "likelihood": suggestion.likelihood]
+        }
+    }
+
+    /// Projects a scanned negative's exposed picture quad (manual `pictureArea` or automatic
+    /// `NegativeFrameBoundary.pictureQuad`) into normalized `[0, 1] × [0, 1]` output coordinates.
+    /// Returns `nil` when the active crop already lies strictly inside the exposed picture area.
+    static func projectNegativePictureQuad(
+        manualArea: [[Double]]?,
+        boundary: NegativeFrameBoundary.Result?,
+        geometry: SceneGeometry,
+        orientedSize: (Int, Int)
+    ) -> [SIMD2<Float>]? {
+        let projected: [SIMD2<Float>]?
+        if let manual = manualArea, manual.count == 4,
+           manual.allSatisfy({ $0.count == 2 && $0[0].isFinite && $0[1].isFinite }) {
+            var pts: [SIMD2<Float>] = []
+            pts.reserveCapacity(4)
+            for p in manual {
+                guard let (ox, oy) = geometry.mapCropSpacePoint(p[0], p[1]) else { return nil }
+                pts.append(SIMD2(Float(ox), Float(oy)))
+            }
+            projected = pts
+        } else if let boundary, !boundary.alreadyCropped {
+            var pts: [SIMD2<Float>] = []
+            pts.reserveCapacity(4)
+            for p in boundary.pictureQuad.points {
+                guard let (ox, oy) = geometry.mapSourcePoint(
+                    Double(p.x), Double(p.y), orientedSize: orientedSize) else { return nil }
+                pts.append(SIMD2(Float(ox), Float(oy)))
+            }
+            projected = pts
+        } else {
+            projected = nil
+        }
+        guard let quad = projected, quad.count == 4 else { return nil }
+        var area2: Float = 0
+        for i in 0..<4 {
+            let a = quad[i], b = quad[(i + 1) & 3]
+            area2 += a.x * b.y - b.x * a.y
+        }
+        guard abs(area2) > 1e-4 else { return nil }
+        let sign: Float = area2 > 0 ? 1 : -1
+        func insideUnitQuad(_ q: SIMD2<Float>) -> Bool {
+            for i in 0..<4 {
+                let a = quad[i], b = quad[(i + 1) & 3]
+                let e = b - a
+                let len = max(hypot(e.x, e.y), 1e-6)
+                let n = SIMD2<Float>(-e.y / len * sign, e.x / len * sign)
+                if (q.x - a.x) * n.x + (q.y - a.y) * n.y <= 1e-4 { return false }
+            }
+            return true
+        }
+        // If all 4 corners of the output image are already inside the picture gate, no outer frame is visible.
+        if insideUnitQuad(SIMD2(0, 0)), insideUnitQuad(SIMD2(1, 0)),
+           insideUnitQuad(SIMD2(1, 1)), insideUnitQuad(SIMD2(0, 1)) {
+            return nil
+        }
+        return quad
+    }
+
+    /// Anchors any visible outer frame of an inverted negative (dark film holder, bevel, rebate,
+    /// edge printing, or opaque holder samples) strictly to SDR (`<= 1.0`) while preserving full
+    /// HDR highlights inside the exposed photograph.
+    static func clampNegativeOuterFrameIfNeeded(
+        linearDisplayP3: inout [Float],
+        width: Int,
+        height: Int,
+        quadInOutput: [SIMD2<Float>]?,
+        fullOutputSize: (Int, Int),
+        frameCrop: PrintFramePlacement.Rect? = nil,
+        stripMargins: UnexposedEdge.Margins? = nil,
+        scanScene: [Float]? = nil,
+        calibration: ApproximateNegativeScan? = nil
+    ) {
+        if let quad = quadInOutput, quad.count == 4 {
+            let fullW = Float(fullOutputSize.0)
+            let fullH = Float(fullOutputSize.1)
+            let cropX = Float(frameCrop?.x ?? 0)
+            let cropY = Float(frameCrop?.y ?? 0)
+            let stripL = Float(stripMargins?.left ?? 0)
+            let stripT = Float(stripMargins?.top ?? 0)
+            let pixelQuad = quad.map { pt in
+                SIMD2<Float>(pt.x * fullW - cropX + stripL, pt.y * fullH - cropY + stripT)
+            }
+            HDRFilmicDelivery.clampOuterFrameToSDR(
+                linearDisplayP3: &linearDisplayP3,
+                width: width,
+                height: height,
+                pictureQuad: pixelQuad,
+                featherPixels: 2.0
+            )
+        }
+        // Also ensure any scan sample classified as opaque film holder stays strictly <= 1.0 SDR
+        // even on Halide/CPU paths or one-sided borders where boundary detection reports alreadyCropped.
+        let count = width * height
+        if let calibration, let scan = scanScene,
+           scan.count >= count * 4, linearDisplayP3.count >= count * 4,
+           calibration.flare.count == 3, calibration.minimumSample.count == 3,
+           calibration.maximumSample.count == 3 {
+            let f0 = calibration.flare[0], f1 = calibration.flare[1], f2 = calibration.flare[2]
+            let lo0 = calibration.minimumSample[0], lo1 = calibration.minimumSample[1], lo2 = calibration.minimumSample[2]
+            let hi0 = calibration.maximumSample[0], hi1 = calibration.maximumSample[1], hi2 = calibration.maximumSample[2]
+            scan.withUnsafeBufferPointer { sBuf in
+                linearDisplayP3.withUnsafeMutableBufferPointer { lBuf in
+                    DispatchQueue.concurrentPerform(iterations: height) { y in
+                        let row = y * width
+                        for x in 0..<width {
+                            let i = (row + x) * 4
+                            let v0 = sBuf[i] - f0
+                            let v1 = sBuf[i + 1] - f1
+                            let v2 = sBuf[i + 2] - f2
+                            let bright = !(v0 < hi0) || !(v1 < hi1) || !(v2 < hi2)
+                            if bright { continue }
+                            let opaque = !(v0 > lo0) && !(v1 > lo1) && !(v2 > lo2)
+                            if opaque {
+                                let r = lBuf[i].isFinite ? max(lBuf[i], 0) : 0
+                                let g = lBuf[i + 1].isFinite ? max(lBuf[i + 1], 0) : 0
+                                let b = lBuf[i + 2].isFinite ? max(lBuf[i + 2], 0) : 0
+                                let peak = max(r, max(g, b))
+                                if peak > 1.0 {
+                                    let inv = 1.0 / peak
+                                    lBuf[i] = r * inv
+                                    lBuf[i + 1] = g * inv
+                                    lBuf[i + 2] = b * inv
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

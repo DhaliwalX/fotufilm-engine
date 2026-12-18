@@ -46,6 +46,62 @@ float3 evalPrintHdTable(StructuredBuffer<float4> hdCurve, float3 logH, float log
     );
 }
 
+// True Extended Print Latitude for optical release prints (Vision 2383/2393/ETERNA-CP/5386/CP30),
+// reflection papers (RA-4/VC B&W/Ilfochrome), and Lab Scan/Telecine:
+// Preserves exact paper dye spectra, viewing lamp warmth, shadows, and 0.18 mid-grey contrast,
+// while smoothly extending highlight latitude above 1.0 directly from the developed film density
+// (`logHUnshaped`, captured before paper D-min compression).
+float3 applyOpticalPrintExtendedLatitude(float3 rec2020, float3 logHUnshaped, FusedPrintParams p, bool toneActive, bool isMono, float hdrMask)
+{
+    if (p.display.delivery_intent != kDeliveryIntentHDR || p.display.hdr_headroom_stops <= 1e-4f || hdrMask <= 1e-4f) {
+        return rec2020;
+    }
+
+    float3 chStops;
+    float lumStops;
+    if (toneActive) {
+        float signDir = (p.tone.anchors.y < 0.0f) ? -1.0f : 1.0f;
+        float kOrigin = p.tone.anchors.w;
+        float kMid    = p.tone.anchors.z;
+        float kPerStop = max(p.tone.hi_curve.w, 0.08f);
+        chStops = (-signDir * (logHUnshaped - float3(kOrigin)) - float3(kMid)) / kPerStop;
+    } else {
+        float signDir = (p.viewing_flare.w < 0.0f) ? -1.0f : 1.0f;
+        float midRef  = p.silver_recv_attn.w + dot(p.logh_shift.xyz, float3(0.25f, 0.65f, 0.10f));
+        float kPerStop = 0.24f;
+        chStops = -signDir * (logHUnshaped - float3(midRef)) / kPerStop;
+    }
+    lumStops = isMono ? chStops.x : dot(chStops, float3(0.25f, 0.65f, 0.10f));
+    if (lumStops <= 0.50f) {
+        return rec2020;
+    }
+
+    const float3 kLuma2020 = float3(0.2627002120f, 0.6779980715f, 0.0593017165f);
+    float yPrint = max(dot(rec2020, kLuma2020), 1e-5f);
+    float peakExt = exp2(clamp(p.display.hdr_headroom_stops, 0.0f, 5.0f)) * 2.0f;
+    float specShift = clamp(p.display.hdr_specular_expand, -1.5f, 2.5f) * smoothstep(0.0f, 2.2f, lumStops);
+    float effStops = max(lumStops + specShift, 0.0f);
+    float roomLog2 = max(log2(peakExt / 0.18f), 1.5f);
+    float filmLog2 = roomLog2 * stableGenPower(effStops / roomLog2, 4.0f);
+    float yFilmHdr = 0.18f * exp2(filmLog2);
+
+    float blendW = smoothstep(0.50f, 2.10f, lumStops) * hdrMask;
+    float targetY = lerp(yPrint, max(yPrint, yFilmHdr), blendW);
+    float3 outRgb = rec2020 * (targetY / yPrint);
+
+    if (!isMono) {
+        // Restore genuine film-emulsion highlight color separation (e.g. red halation, sky glow)
+        // above where paper D-min compressed individual dye channels together.
+        float sepW = smoothstep(1.40f, 3.20f, lumStops) * 0.35f * hdrMask;
+        float3 chDiff = clamp(chStops - float3(lumStops), float3(-2.0f), float3(2.0f));
+        float3 chBoost = exp2(chDiff * sepW);
+        float3 tinted = outRgb * chBoost;
+        float boostLum = max(dot(tinted, kLuma2020), 1e-5f);
+        outRgb = tinted * (targetY / boostLum);
+    }
+    return max(outRgb, float3(0.0f));
+}
+
 float3 evalSinglePrintPointRec2020Shared(float3 dFilm,
                                          float silverD,
                                          FusedPrintParams p,
@@ -75,6 +131,8 @@ float3 evalSinglePrintPointRec2020Shared(float3 dFilm,
         logH = log(max(H, float3(1e-12f))) * kInvLn10;
     }
 
+    float3 logHUnshaped = logH;
+
     if (toneActive) {
         // Shift was already applied before preflash above, so pass applyShift = false!
         logH = shapePrintLogExposureCurve(logH, p.tone, false, 0.0f);
@@ -98,9 +156,14 @@ float3 evalSinglePrintPointRec2020Shared(float3 dFilm,
 
     float3 dPrint = evalPrintHdTable(hdCurve, logH, p.logh_min, p.logh_max, p.curve_n);
     float3 uvw2 = clamp(dPrint / max(p.print_d_max.xyz, float3(1e-4f)), float3(0.0f), float3(1.0f));
+    // Opaque scan holders (`opaque_density`) and enlarger carriers (`carrierD`) exceed the
+    // film's physical D-max across all channels and must stay anchored at SDR paper white.
+    float opaqueExcess = min(dFilm.x - p.src_d_max.x, min(dFilm.y - p.src_d_max.y, dFilm.z - p.src_d_max.z));
+    float hdrMask = 1.0f - smoothstep(0.25f, 0.55f, opaqueExcess);
     if (p.src_d_max.w > 0.5f) {
         // Lab Scan / Telecine: LUT outputs linear Rec.2020 directly; tone & BPC are disabled.
-        return sampleLut3DTetrahedral(printToXyzLut, uvw2, int(p.lut_dim)).xyz;
+        float3 scanRec2020 = sampleLut3DTetrahedral(printToXyzLut, uvw2, int(p.lut_dim)).xyz;
+        return applyOpticalPrintExtendedLatitude(scanRec2020, logHUnshaped, p, false, false, hdrMask);
     }
     float3 logXYZ = sampleLut3DTetrahedral(printToXyzLut, uvw2, int(p.lut_dim)).xyz;
     float3 xyz = exp(logXYZ * kLn10);
@@ -109,7 +172,7 @@ float3 evalSinglePrintPointRec2020Shared(float3 dFilm,
         float fl = clamp(p.viewing_flare.x, 0.0f, 0.25f);
         xyz = xyz * (1.0f - fl) + float3(0.95045593f, 1.0f, 1.08905775f) * fl;
     }
-    return xyzToRec2020(xyz);
+    return applyOpticalPrintExtendedLatitude(xyzToRec2020(xyz), logHUnshaped, p, toneActive, false, hdrMask);
 }
 
 // Variable-contrast paper (print_d_max.w > 0.5): the film's light exposes the paper's soft (.x)
@@ -185,6 +248,8 @@ float3 evalSinglePrintMonoPointRec2020Shared(float dMono,
         logH = log(max(H, float3(1e-12f))) * kInvLn10;
     }
 
+    float3 logHUnshaped = logH;
+
     if (toneActive) {
         logH = shapePrintLogExposureCurve(logH, p.tone, false, 0.0f);
     } else {
@@ -206,8 +271,11 @@ float3 evalSinglePrintMonoPointRec2020Shared(float dMono,
 
     float3 dPrint = evalPrintHdTable(hdCurve, logH, p.logh_min, p.logh_max, p.curve_n);
     float3 uvw2 = clamp(dPrint / max(p.print_d_max.xyz, float3(1e-4f)), float3(0.0f), float3(1.0f));
+    float opaqueExcess = dMono - p.src_d_max.x;
+    float hdrMask = 1.0f - smoothstep(0.25f, 0.55f, opaqueExcess);
     if (p.src_d_max.w > 0.5f) {
-        return sampleLut3DTetrahedral(printToXyzLut, uvw2, int(p.lut_dim)).xyz;
+        float3 scanRec2020 = sampleLut3DTetrahedral(printToXyzLut, uvw2, int(p.lut_dim)).xyz;
+        return applyOpticalPrintExtendedLatitude(scanRec2020, logHUnshaped, p, false, true, hdrMask);
     }
     float3 logXYZ = sampleLut3DTetrahedral(printToXyzLut, uvw2, int(p.lut_dim)).xyz;
     float3 xyz = exp(logXYZ * kLn10);
@@ -216,7 +284,7 @@ float3 evalSinglePrintMonoPointRec2020Shared(float dMono,
         float fl = clamp(p.viewing_flare.x, 0.0f, 0.25f);
         xyz = xyz * (1.0f - fl) + float3(0.95045593f, 1.0f, 1.08905775f) * fl;
     }
-    return xyzToRec2020(xyz);
+    return applyOpticalPrintExtendedLatitude(xyzToRec2020(xyz), logHUnshaped, p, toneActive, true, hdrMask);
 }
 
 float3 lookupMissingSigmaColor(float3 dFilm, FusedPrintParams p)

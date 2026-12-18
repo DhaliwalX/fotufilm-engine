@@ -18,10 +18,11 @@ extension HostVideoPixels {
         case rgbaLittleEndian
     }
 
-    /// Linear light through the film's SDR shoulder and the sRGB transfer, or as HLG BT.2020 RGB
-    /// with the relight alpha folded in, 16 bits a channel.
+    /// Linear light through the film's SDR shoulder and the sRGB transfer, or as BT.2020 PQ/HLG RGB
+    /// with any relight alpha folded in, 16 bits a channel.
     static func fillRGB16(_ pixels: UnsafeRawBufferPointer, width: Int, height: Int, knee: Float,
-                          hdr: Bool, into base: UnsafeMutableRawPointer, rowBytes: Int,
+                          hdr: Bool, hdrTransfer: HDRTransferFunction = .hlg,
+                          into base: UnsafeMutableRawPointer, rowBytes: Int,
                           layout: RGB16Layout) {
         let developed = UnsafeBufferPointer(start: pixels.baseAddress!.assumingMemoryBound(to: Float.self),
                                             count: width * height * 4)
@@ -35,8 +36,12 @@ extension HostVideoPixels {
                 for x in 0..<width {
                     let i = (y * width + x) * 4
                     let gain = max(developed[i + 3], 1)
-                    let signal = HLGTransfer.encodeRGB(r: developed[i] * gain, g: developed[i + 1] * gain,
-                                                       b: developed[i + 2] * gain)
+                    let r = developed[i] * gain
+                    let g = developed[i + 1] * gain
+                    let b = developed[i + 2] * gain
+                    let signal = hdrTransfer == .pq
+                        ? PQTransfer.encodeRGB(r: r, g: g, b: b)
+                        : HLGTransfer.encodeRGB(r: r, g: g, b: b)
                     row[x * 4 + alpha] = store(UInt16.max)
                     row[x * 4 + red] = store(code16(signal.r))
                     row[x * 4 + red + 1] = store(code16(signal.g))
@@ -57,10 +62,11 @@ extension HostVideoPixels {
     }
 
     /// The same light as 10-bit 4:2:0 video-range Y′CbCr in P010 planes, each code in the high
-    /// ten bits of its sample: BT.709 through the film's SDR shoulder, or BT.2020 HLG. Strides
+    /// ten bits of its sample: BT.709 through the film's SDR shoulder, or BT.2020 PQ/HLG. Strides
     /// count samples.
     static func fillP010(_ pixels: UnsafeRawBufferPointer, width: Int, height: Int, knee: Float,
-                         hdr: Bool, luma: UnsafeMutablePointer<UInt16>, lumaStride: Int,
+                         hdr: Bool, hdrTransfer: HDRTransferFunction = .hlg,
+                         luma: UnsafeMutablePointer<UInt16>, lumaStride: Int,
                          chroma: UnsafeMutablePointer<UInt16>, chromaStride: Int) {
         func code(_ value: Float) -> UInt16 { UInt16(min(max(value.rounded(), 0), 1023)) << 6 }
         func write(_ encoded: (luma: SIMD4<Float>, u: Float, v: Float), x: Int,
@@ -80,9 +86,11 @@ extension HostVideoPixels {
                 let top = developed + cy * 2 * width * 4, bottom = top + width * 4
                 let topLuma = luma + cy * 2 * lumaStride
                 for x in stride(from: 0, to: width, by: 2) {
-                    let encoded = HLGTransfer.encode420(
-                        topLeft: light(top + x * 4), topRight: light(top + x * 4 + 4),
-                        bottomLeft: light(bottom + x * 4), bottomRight: light(bottom + x * 4 + 4))
+                    let tl = light(top + x * 4), tr = light(top + x * 4 + 4)
+                    let bl = light(bottom + x * 4), br = light(bottom + x * 4 + 4)
+                    let encoded = hdrTransfer == .pq
+                        ? PQTransfer.encode420(topLeft: tl, topRight: tr, bottomLeft: bl, bottomRight: br)
+                        : HLGTransfer.encode420(topLeft: tl, topRight: tr, bottomLeft: bl, bottomRight: br)
                     write(encoded, x: x, top: topLuma,
                           bottom: topLuma + lumaStride, chromaRow: chroma + cy * chromaStride)
                 }

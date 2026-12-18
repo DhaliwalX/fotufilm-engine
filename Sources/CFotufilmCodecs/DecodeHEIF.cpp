@@ -51,9 +51,11 @@ void nclx(const heif_color_profile_nclx *profile, Encoding &encoding) {
         encoding.kind = Encoding::Linear;
         break;
     case heif_transfer_characteristic_ITU_R_BT_2100_0_PQ:
+        encoding.kind = Encoding::PQ;
+        break;
     case heif_transfer_characteristic_ITU_R_BT_2100_0_HLG:
-        // Gap: PQ and HLG are read through the sRGB curve, with no headroom; the Mac decodes them
-        // to scene light (`GainMapHeadroom.Transfer`).
+        encoding.kind = Encoding::HLG;
+        break;
     default:
         // The sRGB curve over these primaries, as the colour stage builds for a stated gamut.
         encoding.kind = Encoding::Power;
@@ -129,6 +131,8 @@ Raster decodeHEIF(const std::string &path, ffc_capture &capture) {
     }
 
     colourOf(heif.handle, raster.encoding);
+    if (raster.encoding.kind == Encoding::PQ) raster.contentHeadroom = 25.67f;
+    else if (raster.encoding.kind == Encoding::HLG) raster.contentHeadroom = 3.774f;
 
     // The Exif record, after its offset word. Orientation is libheif's to apply (irot/imir).
     heif_item_id exifID;

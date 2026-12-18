@@ -7012,6 +7012,351 @@
       "webTransform" : "profile"
     },
     {
+      "availability" : "always",
+      "binding" : "printHDREnabled",
+      "commandLineFlag" : "--hdr",
+      "commandLineGeneric" : true,
+      "commandLineHelp" : "Enable Print HDR extended-latitude output on positive media",
+      "commandLinePlaceholder" : "",
+      "detail" : "Develop and export highlights above SDR diffuse white with extended print latitude.",
+      "documentation" : "Enables Print HDR output delivery on any positive output medium (direct-view slides, Digital Reference, Lab Scan, cinema release prints, and reflection papers). Keeps mid-grey at 18% and diffuse white at 1.0 (203 nits) while extending film highlights and halation into HDR headroom. Off by default so existing SDR edits stay unchanged.",
+      "drives" : [
+
+      ],
+      "field" : "printHdrEnabled",
+      "group" : "print",
+      "kind" : "toggle",
+      "omitted" : {
+        "finalcut" : "The host owns HDR output delivery.",
+        "resolve" : "The host owns HDR output delivery."
+      },
+      "persistedKey" : "printHdrEnabled",
+      "restingOn" : false,
+      "scope" : "edit",
+      "section" : "printHdr",
+      "storedEncoding" : "same",
+      "surfaces" : [
+        "app",
+        "desktop",
+        "android",
+        "web",
+        "cli"
+      ],
+      "title" : "HDR Output",
+      "webTransform" : "profile"
+    },
+    {
+      "availability" : "always",
+      "binding" : "printHDRHeadroom",
+      "chips" : [
+        {
+          "detail" : "",
+          "id" : "1-ev",
+          "label" : "+1 EV",
+          "value" : 1
+        },
+        {
+          "detail" : "",
+          "id" : "2-ev",
+          "label" : "+2 EV",
+          "value" : 2
+        },
+        {
+          "detail" : "",
+          "id" : "3-ev",
+          "label" : "+3 EV",
+          "value" : 3
+        },
+        {
+          "detail" : "",
+          "id" : "4-ev",
+          "label" : "+4 EV",
+          "value" : 4
+        }
+      ],
+      "commandLineFlag" : "--hdr-headroom",
+      "commandLineGeneric" : true,
+      "commandLineHelp" : "Print HDR target headroom in stops above white, 0.5...4.0 (default: 3.0)",
+      "commandLineMax" : 4,
+      "commandLineMin" : 0.5,
+      "commandLinePlaceholder" : "<ev>",
+      "detail" : "Peak highlight headroom above diffuse white (1.0 = 203 nits), in stops.",
+      "documentation" : "Sets the target peak headroom above diffuse white in stops (+1 EV ≈ 406 nits, +2 EV ≈ 812 nits, +3 EV ≈ 1624 nits, +4 EV ≈ 3248 nits). Displays with lower live EDR headroom adapt smoothly using ISO 21496-1 blending without clipping.",
+      "drives" : [
+
+      ],
+      "field" : "printHdrHeadroom",
+      "group" : "print",
+      "kind" : "chips",
+      "omitted" : {
+        "finalcut" : "The host owns HDR output delivery.",
+        "resolve" : "The host owns HDR output delivery."
+      },
+      "persistedKey" : "printHdrHeadroom",
+      "scale" : {
+        "admittedMax" : 4,
+        "admittedMin" : 0.5,
+        "max" : 4,
+        "min" : 0.5,
+        "neutral" : 3,
+        "stops" : [
+          1,
+          2,
+          3,
+          4
+        ],
+        "unit" : "stops"
+      },
+      "scope" : "edit",
+      "section" : "printHdr",
+      "storedEncoding" : "same",
+      "storedNeutral" : 3,
+      "surfaces" : [
+        "app",
+        "desktop",
+        "android",
+        "web",
+        "cli"
+      ],
+      "title" : "Target Headroom",
+      "webTransform" : "profile"
+    },
+    {
+      "availability" : "always",
+      "binding" : "printHDRShoulder",
+      "commandLineFlag" : "--hdr-shoulder",
+      "commandLineGeneric" : true,
+      "commandLineHelp" : "Print HDR highlight shoulder softness, 0...1 (default: 0.5)",
+      "commandLineMax" : 1,
+      "commandLineMin" : 0,
+      "commandLinePlaceholder" : "<f>",
+      "detail" : "Control how gently bright highlights roll off as they approach the target HDR ceiling.",
+      "documentation" : "Shapes the per-channel filmic HDR highlight shoulder above diffuse white. Lower values hold crisp specular punch up to the ceiling; higher values ease highlights gently like thick print-film emulsion.",
+      "drives" : [
+
+      ],
+      "field" : "printHdrShoulder",
+      "group" : "print",
+      "kind" : "slider",
+      "omitted" : {
+        "finalcut" : "The host owns HDR output delivery.",
+        "resolve" : "The host owns HDR output delivery."
+      },
+      "persistedKey" : "printHdrShoulder",
+      "scale" : {
+        "admittedMax" : 1,
+        "admittedMin" : 0,
+        "max" : 1,
+        "min" : 0,
+        "neutral" : 0.5,
+        "stops" : [
+
+        ],
+        "unit" : "percent"
+      },
+      "scope" : "edit",
+      "section" : "printHdr",
+      "storedEncoding" : "same",
+      "storedNeutral" : 0.5,
+      "surfaces" : [
+        "app",
+        "desktop",
+        "android",
+        "web",
+        "cli"
+      ],
+      "title" : "HDR Shoulder",
+      "webTransform" : "profile"
+    },
+    {
+      "availability" : "always",
+      "binding" : "printHDRSpecularExpansion",
+      "commandLineFlag" : "--hdr-specular",
+      "commandLineGeneric" : true,
+      "commandLineHelp" : "Print HDR specular expansion above mid-grey, -1...2 EV (default: 0)",
+      "commandLineMax" : 2,
+      "commandLineMin" : -1,
+      "commandLinePlaceholder" : "<ev>",
+      "detail" : "Expand bright highlight luminance above mid-grey into HDR headroom without shifting midtones.",
+      "documentation" : "Controls highlight slope above 18% mid-grey in extended print latitude. Positive values lift spectral highlights and halation deeper into HDR headroom while leaving shadows and midtones anchored; negative values tame bright peaks.",
+      "drives" : [
+
+      ],
+      "field" : "printHdrSpecularExpansion",
+      "group" : "print",
+      "kind" : "slider",
+      "omitted" : {
+        "finalcut" : "The host owns HDR output delivery.",
+        "resolve" : "The host owns HDR output delivery."
+      },
+      "persistedKey" : "printHdrSpecularExpansion",
+      "scale" : {
+        "admittedMax" : 2,
+        "admittedMin" : -1,
+        "max" : 2,
+        "min" : -1,
+        "neutral" : 0,
+        "stops" : [
+
+        ],
+        "unit" : "stops"
+      },
+      "scope" : "edit",
+      "section" : "printHdr",
+      "storedEncoding" : "same",
+      "storedNeutral" : 0,
+      "surfaces" : [
+        "app",
+        "desktop",
+        "android",
+        "web",
+        "cli"
+      ],
+      "title" : "Specular Expansion",
+      "webTransform" : "profile"
+    },
+    {
+      "availability" : "always",
+      "binding" : "printHDRHighlightChroma",
+      "commandLineFlag" : "--hdr-chroma",
+      "commandLineGeneric" : true,
+      "commandLineHelp" : "Print HDR highlight chroma retention, 0...1 (default: 0.65)",
+      "commandLineMax" : 1,
+      "commandLineMin" : 0,
+      "commandLinePlaceholder" : "<f>",
+      "detail" : "Choose how much film dye color stays saturated in HDR highlights before rolling toward white.",
+      "documentation" : "Balances analog dye-crosstalk highlight saturation against clean incandescent white roll-off in HDR headroom. Higher values preserve glowing amber, neon, and halation hues; lower values desaturate extreme peaks smoothly toward the medium white.",
+      "drives" : [
+
+      ],
+      "field" : "printHdrHighlightChroma",
+      "group" : "print",
+      "kind" : "slider",
+      "omitted" : {
+        "finalcut" : "The host owns HDR output delivery.",
+        "resolve" : "The host owns HDR output delivery."
+      },
+      "persistedKey" : "printHdrHighlightChroma",
+      "scale" : {
+        "admittedMax" : 1,
+        "admittedMin" : 0,
+        "max" : 1,
+        "min" : 0,
+        "neutral" : 0.65,
+        "stops" : [
+
+        ],
+        "unit" : "percent"
+      },
+      "scope" : "edit",
+      "section" : "printHdr",
+      "storedEncoding" : "same",
+      "storedNeutral" : 0.65,
+      "surfaces" : [
+        "app",
+        "desktop",
+        "android",
+        "web",
+        "cli"
+      ],
+      "title" : "Highlight Chroma",
+      "webTransform" : "profile"
+    },
+    {
+      "availability" : "always",
+      "binding" : "printHDRSDRRollOff",
+      "commandLineFlag" : "--hdr-sdr-rolloff",
+      "commandLineGeneric" : true,
+      "commandLineHelp" : "Matched SDR base highlight roll-off, 0...1 (default: 0.5)",
+      "commandLineMax" : 1,
+      "commandLineMin" : 0,
+      "commandLinePlaceholder" : "<f>",
+      "detail" : "Shape highlight roll-off on the matched SDR rendition and ISO 21496-1 base image.",
+      "documentation" : "Tunes the highlight roll-off of the matched SDR rendition embedded in ISO 21496-1 gain-map exports (HEIC, JPEG, AVIF) and shown on SDR displays without altering the HDR master.",
+      "drives" : [
+
+      ],
+      "field" : "printHdrSdrRollOff",
+      "group" : "print",
+      "kind" : "slider",
+      "omitted" : {
+        "finalcut" : "The host owns HDR output delivery.",
+        "resolve" : "The host owns HDR output delivery."
+      },
+      "persistedKey" : "printHdrSdrRollOff",
+      "scale" : {
+        "admittedMax" : 1,
+        "admittedMin" : 0,
+        "max" : 1,
+        "min" : 0,
+        "neutral" : 0.5,
+        "stops" : [
+
+        ],
+        "unit" : "percent"
+      },
+      "scope" : "edit",
+      "section" : "printHdr",
+      "storedEncoding" : "same",
+      "storedNeutral" : 0.5,
+      "surfaces" : [
+        "app",
+        "desktop",
+        "android",
+        "web",
+        "cli"
+      ],
+      "title" : "SDR Roll-Off",
+      "webTransform" : "profile"
+    },
+    {
+      "availability" : "always",
+      "binding" : "printHDRSDRTrimEV",
+      "commandLineFlag" : "--hdr-sdr-trim",
+      "commandLineGeneric" : true,
+      "commandLineHelp" : "Matched SDR base exposure trim, -1...1 EV (default: 0)",
+      "commandLineMax" : 1,
+      "commandLineMin" : -1,
+      "commandLinePlaceholder" : "<ev>",
+      "detail" : "Fine-tune brightness of the matched SDR rendition without changing HDR output.",
+      "documentation" : "Adjusts exposure of the matched SDR rendition and ISO 21496-1 base image by up to ±1 EV so prints look balanced on SDR screens while leaving the HDR rendition untouched.",
+      "drives" : [
+
+      ],
+      "field" : "printHdrSdrTrim",
+      "group" : "print",
+      "kind" : "slider",
+      "omitted" : {
+        "finalcut" : "The host owns HDR output delivery.",
+        "resolve" : "The host owns HDR output delivery."
+      },
+      "persistedKey" : "printHdrSdrTrim",
+      "scale" : {
+        "admittedMax" : 1,
+        "admittedMin" : -1,
+        "max" : 1,
+        "min" : -1,
+        "neutral" : 0,
+        "stops" : [
+
+        ],
+        "unit" : "stops"
+      },
+      "scope" : "edit",
+      "section" : "printHdr",
+      "storedEncoding" : "same",
+      "storedNeutral" : 0,
+      "surfaces" : [
+        "app",
+        "desktop",
+        "android",
+        "web",
+        "cli"
+      ],
+      "title" : "SDR Trim",
+      "webTransform" : "profile"
+    },
+    {
       "availability" : "printStage",
       "binding" : "enlargerIndex",
       "choices" : [
@@ -8541,6 +8886,12 @@
       "groupTitle" : "Print",
       "id" : "printPaper",
       "title" : "Output"
+    },
+    {
+      "group" : "print",
+      "groupTitle" : "Print",
+      "id" : "printHdr",
+      "title" : "HDR"
     },
     {
       "group" : "print",

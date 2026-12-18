@@ -412,6 +412,17 @@ if(APPLE AND TARGET FilmGraph AND SLANGC_EXECUTABLE)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/light_leak_reference.txt"
     )
 
+    # Phase 6 Print HDR Physics, BT.2408 PQ/HLG, Lightroom 384-bin HDR Histogram & ISO 21496-1 Composite Suite
+    add_executable(test_phase6_hdr_print tests/test_phase6_hdr_print.cpp)
+    target_link_libraries(test_phase6_hdr_print PRIVATE FilmCAPI)
+    target_compile_options(test_phase6_hdr_print PRIVATE -Wall -Wextra -Wpedantic)
+    add_dependencies(test_phase6_hdr_print film_test_pack)
+    add_test(NAME phase6_hdr_print
+        COMMAND test_phase6_hdr_print
+            "${TEST_PACK_PATH}"
+            "${SHADER_METAL_OUT}"
+    )
+
     add_test(NAME slang_wgsl_core_baseline
         COMMAND "${FILM_PYTHON3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_slang_shaders.py"
             --slangc "${SLANGC_EXECUTABLE}"

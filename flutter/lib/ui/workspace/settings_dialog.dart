@@ -114,6 +114,18 @@ class _SettingsDialogState extends State<SettingsDialog> {
             PickerOption(f['id'] as String, f['name'] as String),
         ],
       ),
+      _SettingPicker(
+        label: 'Start New Photos in HDR',
+        setting: 'startingHDR',
+        settings: _settings,
+        options: const [
+          PickerOption('off', 'Off'),
+          PickerOption('hdrSourcesAndSlides', 'HDR Sources & Slides'),
+          PickerOption('always', 'Always'),
+        ],
+      ),
+      const PaneNote('Automatically enables Print → HDR Output when opening new photographs. '
+          'Existing edits are never changed.'),
       if (suggestion.available) ...[
         _SettingSwitch(label: 'Suggest a Film Automatically', setting: 'autoFilm', settings: _settings),
         const PaneNote('Suggests a film when you open a photo, based on your previous choices. '
@@ -189,9 +201,18 @@ class _SettingsDialogState extends State<SettingsDialog> {
       if (editor.supportsPhotoHDR) ...[
         const SizedBox(height: 4),
         _SettingSwitch(label: 'HDR', setting: 'photoHDR', settings: _settings),
-        const PaneNote('HDR preserves brighter highlights on compatible displays. Choose Standard '
-            'for wider compatibility. It applies to HEIC exports of films that deliver HDR, '
-            'without a print frame.'),
+        _SettingPicker(
+          label: 'HDR Transfer (PNG / AVIF / JXL)',
+          setting: 'photoHDRTransfer',
+          settings: _settings,
+          options: const [
+            PickerOption('pq', 'PQ (HDR10 · BT.2100)'),
+            PickerOption('hlg', 'HLG (BT.2100)'),
+          ],
+        ),
+        const PaneNote('HDR preserves highlights above 203-nit diffuse white across HEIC and JPEG '
+            '(ISO 21496-1 gain map), 16-bit cICP PNG, AVIF, OpenEXR, and 32-bit Float TIFF — '
+            'including prints with paper mats and film borders.'),
       ],
       if (editor.supportsPhotoQuality) ...[
         _SettingPicker(
@@ -236,8 +257,17 @@ class _SettingsDialogState extends State<SettingsDialog> {
       ],
       if (hdr) ...[
         _SettingSwitch(label: 'HDR', setting: 'videoHDR', settings: _settings),
-        const PaneNote('HEVC and ProRes movies of films that deliver HDR are written as HLG; '
-            'H.264 stays standard.'),
+        _SettingPicker(
+          label: 'Video HDR Transfer',
+          setting: 'videoHDRTransfer',
+          settings: _settings,
+          options: const [
+            PickerOption('pq', 'PQ (HDR10 · BT.2100)'),
+            PickerOption('hlg', 'HLG (BT.2100)'),
+          ],
+        ),
+        const PaneNote('HEVC 10-bit and ProRes movies write BT.2100 PQ (HDR10 with mastering '
+            'metadata) or HLG; H.264 stays standard.'),
       ],
       if (bitrates.isNotEmpty) ...[
         _SettingPicker(

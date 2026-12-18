@@ -311,6 +311,11 @@ final class FFmpegVideoWriter: HostVideoWriter {
         let hdr = delivery.hdr && delivery.format.carriesHDR
         let bitsPerPixel = delivery.format.compresses ? delivery.bitrate.bitsPerPixel(hdr: hdr) : nil
         let audio = (delivery.audio as? FFmpegVideoSource)?.url.path
+        let targetNits = Double(exp2(max(delivery.hdrHeadroomStops, 0.5)))
+            * Double(FilmOutputConversion.bt2408DiffuseWhiteNits)
+        let masterMaxNits: Double = targetNits <= 1000 ? 1000 : (targetNits <= 4000 ? 4000 : 10000)
+        let maxCLL = UInt16(min(max(targetNits.rounded(), 203), 10_000))
+        let maxFALL = UInt16(min(Int(maxCLL), 400))
         let opened: OpaquePointer? = delivery.url.path.withCString { path in
             func open(_ audio: UnsafePointer<CChar>?) -> OpaquePointer? {
                 var config = ffv_writer_config(
@@ -322,7 +327,9 @@ final class FFmpegVideoWriter: HostVideoWriter {
                         Int64(Double(delivery.width * delivery.height) * delivery.frameRate * $0)
                     } ?? 0,
                     hdr: hdr ? 1 : 0, start: delivery.range.lowerBound,
-                    end: delivery.range.upperBound, audio_path: audio)
+                    end: delivery.range.upperBound, audio_path: audio,
+                    hdr_transfer: delivery.hdrTransfer == .pq ? Int32(FFV_HDR_PQ) : Int32(FFV_HDR_HLG),
+                    master_max_nits: masterMaxNits, max_cll: maxCLL, max_fall: maxFALL)
                 return ffv_writer_open(&config)
             }
             guard let audio else { return open(nil) }
@@ -353,13 +360,15 @@ final class FFmpegVideoWriter: HostVideoWriter {
             let base = staging.baseAddress!
             if ffv_writer_pixels(writer) == Int32(FFV_PIXELS_RGBA64) {
                 HostVideoPixels.fillRGB16(pixels, width: width, height: height,
-                                          knee: delivery.shoulderKnee, hdr: hdr, into: base,
+                                          knee: delivery.shoulderKnee, hdr: hdr,
+                                          hdrTransfer: delivery.hdrTransfer, into: base,
                                           rowBytes: width * 8, layout: .rgbaLittleEndian)
                 rowBytes = width * 8
             } else {
                 let luma = base.assumingMemoryBound(to: UInt16.self)
                 HostVideoPixels.fillP010(pixels, width: width, height: height,
-                                         knee: delivery.shoulderKnee, hdr: hdr, luma: luma,
+                                         knee: delivery.shoulderKnee, hdr: hdr,
+                                         hdrTransfer: delivery.hdrTransfer, luma: luma,
                                          lumaStride: width, chroma: luma + width * height,
                                          chromaStride: width)
                 rowBytes = width * 2

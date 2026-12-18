@@ -49,6 +49,15 @@ float3 evaluateDirectViewLinear(float4 d, Texture3D<float4> viewLut, DirectViewP
     }
     if (p.invert_for_inspection != 0u) {
         rec2020 = clamp(float3(1.0f) - rec2020, float3(0.0f), float3(1.0f));
+    } else if (p.display.delivery_intent == kDeliveryIntentHDR && p.display.hdr_headroom_stops > 1e-4f) {
+        float spec = clamp(p.display.hdr_specular_expand, -1.5f, 2.5f);
+        if (abs(spec) > 1e-4f) {
+            float lum = dot(rec2020, float3(0.2627002120f, 0.6779980715f, 0.0593017165f));
+            if (lum > 0.18f) {
+                float stops = log2(lum / 0.18f);
+                rec2020 *= exp2(spec * smoothstep(0.0f, 2.2f, stops));
+            }
+        }
     }
     return rec2020;
 }
@@ -216,6 +225,16 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
         return sig;
     }
 
+    // Opaque scan holders (`opaque_density`) and enlarger carriers (`carrierD`) exceed the
+    // film's physical D-max across all channels and must stay anchored at SDR diffuse white.
+    float opaqueExcess = (p.d_max.w > 0.5f)
+        ? (d.x - p.d_max.x)
+        : min(d.x - p.d_max.x, min(d.y - p.d_max.y, d.z - p.d_max.z));
+    float hdrMask = 1.0f - smoothstep(0.25f, 0.55f, opaqueExcess);
+    bool isPrintHDR = (p.display.delivery_intent == kDeliveryIntentHDR)
+        && (p.display.hdr_headroom_stops > 1e-4f)
+        && (hdrMask > 1e-4f);
+
     // Lab-Grade Digital Reference v2 (Stage 1 PrintMeterGrid luminous timing +
     // photographic S-curve + calibrated 3x3 + skin-safe Oklab color finish; mono-safe!).
     if ((p.tone.flags_and_pad.x & kPrintToneFlagCurve) != 0u && p.polarity == 0u) {
@@ -225,22 +244,13 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
             // Apply user CMY / warmth / tint (matching legacy sign: +CMY darkens channel)
             e -= p.balance_and_grade.xyz;
         }
-        // Shared Stage 1 C1 luminance curve shaping (preserves film hue ratios!)
-        float3 eShaped = -shapePrintLogExposureCurve(-e, p.tone, true, 0.0f);
+        // Shared Stage 1 C1 luminance curve shaping (preserves film hue ratios!).
+        // In Print HDR mode, bypass Stage 1's SDR highlight ceiling so all negative highlight latitude survives.
+        float3 eShaped = -shapePrintLogExposureCurveEx(-e, p.tone, true, 0.0f, isPrintHDR);
 
         float kStop     = max(p.digital_ref_params.y, 0.05f);
         float baseGamma = clamp(p.digital_ref_params.z, 0.50f, 2.50f);
         float hiDet     = clamp(p.color_mat_row1.w, 0.0f, 1.0f);
-        // Endura-grade symmetric photographic density-domain H&D S-curve:
-        //   D(x) = dMin + wHi * softplus((x - dMin) / wHi) - wSh * softplus((x - dMax) / wSh)
-        // 1. Wide highlight shoulder (wHi = 0.62 D) matches Kodak Endura Premier's 4.5-stop silky
-        //    highlight roll-off without flattening sunlit skin or clouds (strictly < 0.982).
-        // 2. Smooth photographic shadow toe (dMax = 2.55 D, wSh = 0.36 D) keeps rich velvety blacks
-        //    without crushing Zone II-III shadow separation.
-        // 3. Exact precomputed mid-grey anchor x0 (D(x0) = -log10(0.18) = 0.74473) & slopeComp keep
-        //    0.18 mid-grey pinned across all grades and Highlight Detail settings.
-        // 4. Headroom-aware symmetric chromatic density taper keeps full midtone saturation, <6 deg
-        //    hue drift across 7 stops, zero yellow highlight skew, and strict per-channel monotonicity.
         const float dMin      = 0.008f;         // Paper-white ceiling = 0.9817 (strictly < 1.0)
         const float dMax      = 2.65f;          // Photographic D-max = 0.0022 (rich velvety black)
         const float wHi       = 0.62f;          // Endura-grade 4.5-stop silky highlight roll-off
@@ -248,7 +258,7 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
         const float x0        = 0.519417505f;   // Exact anchor: D(x0) = -log10(0.18)
         const float slopeComp = 1.438581911f;   // Exact 1 / D'(x0) so mid-grey contrast == baseGamma
         const float dKnee     = 0.42f;          // Highlight path-to-white onset
-        const float span      = dKnee - dMin;
+        const float dMid      = 0.7447274949f;  // -log10(0.18)
 
         float3 sVec = eShaped / kStop;
         float  sLum = isMono ? sVec.y : dot(sVec, float3(0.25f, 0.65f, 0.10f));
@@ -256,15 +266,45 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
         float  sLumEff = (sLum > 0.0f)
             ? (sLum / (1.0f + 0.26f * hiDet * smoothstep(0.0f, 2.4f, sLum)))
             : sLum;
-        float  xLum  = x0 - sLumEff * baseGamma * slopeComp * 0.3010299957f;
-        float  uHi   = clamp((xLum - dMin) / wHi, -30.0f, 30.0f);
-        float  uSh   = clamp((xLum - dMax) / wSh, -30.0f, 30.0f);
-        float  dLum  = clamp(dMin + wHi * digitalSoftplus(uHi) - wSh * digitalSoftplus(uSh), dMin, dMax);
+        float effDMin = dMin;
+        float dLum;
+        if (isPrintHDR && sLum > 0.0f) {
+            // True Extended Print Latitude: exact 0.18 mid-grey & slope match at sLum = 0,
+            // preserving full negative contrast up to 2.0 * W so Stage 2's filmic shoulder is the single roll-off.
+            float peakExt = exp2(clamp(p.display.hdr_headroom_stops, 0.0f, 5.0f)) * 2.0f;
+            float dMinHdr = -log(peakExt) * kInvLn10;
+            float specShift = clamp(p.display.hdr_specular_expand, -1.5f, 2.5f) * smoothstep(0.0f, 2.2f, sLum);
+            float sHdr = max(sLumEff + specShift, 0.0f);
+            float roomD = max(dMid - dMinHdr, 0.35f);
+            float tExp = sHdr * baseGamma * 0.3010299957f;
+            float dLumHdr = clamp(dMid - roomD * stableGenPower(tExp / roomD, 4.0f), dMinHdr, dMax);
+            if (hdrMask < 0.9999f) {
+                float xLum = x0 - sLumEff * baseGamma * slopeComp * 0.3010299957f;
+                float uHi  = clamp((xLum - dMin) / wHi, -30.0f, 30.0f);
+                float uSh  = clamp((xLum - dMax) / wSh, -30.0f, 30.0f);
+                float dLumSdr = clamp(dMin + wHi * digitalSoftplus(uHi) - wSh * digitalSoftplus(uSh), dMin, dMax);
+                effDMin = lerp(dMin, dMinHdr, hdrMask);
+                dLum = lerp(dLumSdr, dLumHdr, hdrMask);
+            } else {
+                effDMin = dMinHdr;
+                dLum = dLumHdr;
+            }
+        } else {
+            float xLum = x0 - sLumEff * baseGamma * slopeComp * 0.3010299957f;
+            float uHi  = clamp((xLum - dMin) / wHi, -30.0f, 30.0f);
+            float uSh  = clamp((xLum - dMax) / wSh, -30.0f, 30.0f);
+            dLum = clamp(dMin + wHi * digitalSoftplus(uHi) - wSh * digitalSoftplus(uSh), dMin, dMax);
+            if (isPrintHDR) {
+                float peakExt = exp2(clamp(p.display.hdr_headroom_stops, 0.0f, 5.0f)) * 2.0f;
+                effDMin = lerp(dMin, -log(peakExt) * kInvLn10, hdrMask);
+            }
+        }
         if (isMono) {
-            float yMono = max(exp(-clamp(dLum, dMin, 4.0f) * kLn10), 0.0004f);
+            float yMono = max(exp(-clamp(dLum, effDMin, 4.0f) * kLn10), 0.0004f);
             return float3(yMono, yMono, yMono);
         }
-        float dAboveMin = max(dLum - dMin, 0.0f);
+        float span      = max(dKnee - effDMin, 0.412f);
+        float dAboveMin = max(dLum - effDMin, 0.0f);
         float uChroma   = dAboveMin / span;
         float cScale    = stableGenPower(uChroma, 4.0f);
         float headroom  = (uChroma <= 1.0f)
@@ -280,7 +320,7 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
                 ? (-hiCap * tanh(clamp(-dDelta / hiCap, 0.0f, 20.0f)))
                 : ( shCap * tanh(clamp( dDelta / shCap, 0.0f, 20.0f)));
             float dChan  = dLum + cScale * dEff;
-            lin[c] = max(exp(-clamp(dChan, dMin, 4.0f) * kLn10), 0.0004f);
+            lin[c] = max(exp(-clamp(dChan, effDMin, 4.0f) * kLn10), 0.0004f);
         }
         float3 r20 = float3(
             dot(p.color_mat_row0.xyz, lin),
@@ -322,11 +362,30 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
             float baseScale = kRefBaseTarget / baseG;
             for (int c = 0; c < 3; ++c) {
                 float r = shifted[c];
-                if (r > 0.0f) {
-                    r = digitalStretchShadows(r, baseG, baseScale);
+                if (isPrintHDR && r < 0.0f) {
+                    float peakExt = exp2(clamp(p.display.hdr_headroom_stops, 0.0f, 5.0f)) * 2.0f;
+                    float dMinHdr = -log(peakExt) * kInvLn10;
+                    const float dMid = 0.7447274949f;
+                    float roomD = max(dMid - dMinHdr, 0.35f);
+                    float hiStops = (-r) / 0.3010299957f;
+                    float specShift = clamp(p.display.hdr_specular_expand, -1.5f, 2.5f) * smoothstep(0.0f, 2.2f, hiStops);
+                    float tExp = max((-r) + specShift * 0.3010299957f, 0.0f) * 2.20f;
+                    float dHdr = clamp(dMid - roomD * stableGenPower(tExp / roomD, 4.0f), dMinHdr, 4.0f);
+                    float hdrVal = max(exp(-dHdr * kLn10), 0.0f);
+                    if (hdrMask < 0.9999f) {
+                        float netD = digitalRefCurveNetDensity(kRefAnchor + r);
+                        float sdrVal = max((exp(-netD * kLn10) - kRefFloor) / (1.0f - kRefFloor), 0.0f);
+                        lin[c] = lerp(sdrVal, hdrVal, hdrMask);
+                    } else {
+                        lin[c] = hdrVal;
+                    }
+                } else {
+                    if (r > 0.0f) {
+                        r = digitalStretchShadows(r, baseG, baseScale);
+                    }
+                    float netD = digitalRefCurveNetDensity(kRefAnchor + r);
+                    lin[c] = max((exp(-netD * kLn10) - kRefFloor) / (1.0f - kRefFloor), 0.0f);
                 }
-                float netD = digitalRefCurveNetDensity(kRefAnchor + r);
-                lin[c] = max((exp(-netD * kLn10) - kRefFloor) / (1.0f - kRefFloor), 0.0f);
             }
         } else {
             // Graded Print (style == 2) & Auto Levels (style == 3): graded paper H&D curve (grade 0..5)
@@ -344,7 +403,22 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
             for (int c = 0; c < 3; ++c) {
                 float r   = levelled[c];
                 float val = r / kGradedPerVal + 0.46f;
-                float hi  = digitalGradedTransmittance(val, grade);
+                float hi;
+                if (isPrintHDR && r < 0.0f) {
+                    float peakExt = exp2(clamp(p.display.hdr_headroom_stops, 0.0f, 5.0f)) * 2.0f;
+                    float dMinHdr = -log(peakExt) * kInvLn10;
+                    const float dMid = 0.7447274949f;
+                    float roomD = max(dMid - dMinHdr, 0.35f);
+                    float slopeD = 2.14f * exp(0.225f * (grade - 2.0f));
+                    float hiStops = (-r) / 0.3010299957f;
+                    float specShift = clamp(p.display.hdr_specular_expand, -1.5f, 2.5f) * smoothstep(0.0f, 2.2f, hiStops);
+                    float tExp = max((-r) + specShift * 0.3010299957f, 0.0f) * slopeD;
+                    float dHdr = clamp(dMid - roomD * stableGenPower(tExp / roomD, 4.0f), dMinHdr, 4.0f);
+                    float hdrHi = max(exp(-dHdr * kLn10), 0.0f);
+                    hi = (hdrMask < 0.9999f) ? lerp(digitalGradedTransmittance(val, grade), hdrHi, hdrMask) : hdrHi;
+                } else {
+                    hi = digitalGradedTransmittance(val, grade);
+                }
                 float sh  = 0.0f;
                 if (useShadowToe) {
                     float gr = digitalGradedShadowRead(r, toeBlack, grade);
@@ -408,25 +482,44 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
     );
     rec2020 = max(rec2020, float3(0.0f));
 
-    // Smooth C1 shoulder rolloff targeting peak white W = 2^target_headroom_stops (SDR=1.0, HDR>1.0)
-    float peakW = exp2(max(p.hdr_and_gh.x, 0.0f));
-    float knee = 0.5f * peakW;
-    float roll = clamp(p.tone_controls.y, 0.0f, 1.0f);
-    float shP = lerp(12.0f, 1.25f, roll);
-    float span = max(peakW - knee, 1e-4f);
-    for (int c = 0; c < 3; ++c) {
-        float x = rec2020[c];
-        if (x > knee) {
-            float t = (x - knee) / span;
-            float rolled = t / pow(1.0f + pow(t, shP), 1.0f / shP);
-            x = knee + span * rolled;
+    // Smooth C1 shoulder rolloff targeting peak white W = 2^target_headroom_stops (SDR=1.0, HDR>1.0).
+    // When Print HDR Stage 2 is active, expand speculars smoothly and hand off to Stage 2 filmic shoulder.
+    if (isPrintHDR) {
+        float spec = clamp(p.display.hdr_specular_expand, -1.5f, 2.5f);
+        if (abs(spec) > 1e-4f) {
+            float lum = dot(rec2020, float3(0.2627002120f, 0.6779980715f, 0.0593017165f));
+            if (lum > 0.18f) {
+                rec2020 *= exp2(spec * smoothstep(0.0f, 2.2f, log2(lum / 0.18f)));
+            }
         }
         float toe = clamp(p.tone_controls.z, 0.0f, 1.0f);
-        if (toe > 1e-4f) {
-            x = (x * x) / (x + toe * 0.015f);
+        for (int c = 0; c < 3; ++c) {
+            float x = rec2020[c];
+            if (toe > 1e-4f) {
+                x = (x * x) / (x + toe * 0.015f);
+            }
+            rec2020[c] = max(x + p.tone_controls.w, 0.0f);
         }
-        x = max(x + p.tone_controls.w, 0.0f);
-        rec2020[c] = x;
+    } else {
+        float peakW = exp2(max(p.hdr_and_gh.x, 0.0f) * hdrMask);
+        float knee = 0.5f * peakW;
+        float roll = clamp(p.tone_controls.y, 0.0f, 1.0f);
+        float shP = lerp(12.0f, 1.25f, roll);
+        float span = max(peakW - knee, 1e-4f);
+        for (int c = 0; c < 3; ++c) {
+            float x = rec2020[c];
+            if (x > knee) {
+                float t = (x - knee) / span;
+                float rolled = t / pow(1.0f + pow(t, shP), 1.0f / shP);
+                x = knee + span * rolled;
+            }
+            float toe = clamp(p.tone_controls.z, 0.0f, 1.0f);
+            if (toe > 1e-4f) {
+                x = (x * x) / (x + toe * 0.015f);
+            }
+            x = max(x + p.tone_controls.w, 0.0f);
+            rec2020[c] = x;
+        }
     }
 
     if (p.d_max.w > 0.5f) {

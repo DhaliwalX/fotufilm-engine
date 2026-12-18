@@ -456,6 +456,12 @@ typedef struct ff_graph_desc {
 
     /* ---- Appended; a smaller struct_size leaves it NULL ---- */
     const ff_light_leak_t* light_leak;                  /* NULL (default) = none; see "Light leak" above. Copied by the call */
+
+    /* ---- Print HDR appended fields (prefix-copy backward compatible via struct_size) ---- */
+    float                 print_hdr_headroom_stops;     /* > 0 => Print HDR peak = 2^stops (default 0.0 = SDR) */
+    float                 print_hdr_shoulder;           /* [0..1] per-channel filmic HDR shoulder (default 0.5) */
+    float                 print_hdr_specular_expand;    /* [-1..+2 EV] highlight & halation lift into HDR (default 0.0) */
+    float                 print_hdr_highlight_chroma;   /* [0..1] highlight dye chroma retention (default 0.65) */
 } ff_graph_desc_t;
 
 typedef struct ff_still_render_result {
@@ -619,6 +625,12 @@ typedef struct ff_stream_desc {
      * magenta and yellow filtration, as in ff_graph_desc_t. The stream prints one exposure. */
     float                 vc_magenta;                   /* VC enlarger magenta density [0..1.5] */
     float                 vc_yellow;                    /* VC enlarger yellow density [0..1.5] */
+
+    /* ---- Print HDR appended fields (prefix-copy backward compatible via struct_size) ---- */
+    float                 print_hdr_headroom_stops;
+    float                 print_hdr_shoulder;
+    float                 print_hdr_specular_expand;
+    float                 print_hdr_highlight_chroma;
 } ff_stream_desc_t;
 
 typedef struct ff_stream_frame_result {
@@ -831,6 +843,62 @@ ff_status_t ff_live_scan_render_host(ff_session_live_scan_t session,
                                      ff_live_scan_result_t* out_result);
 ff_status_t ff_live_scan_get_print_tone_state(ff_session_live_scan_t session,
                                               ff_print_tone_state_t* out_state);
+
+/* GPU Lightroom-style SDR+HDR 384-bin Histogram (256 SDR + 128 HDR across +0..+4 EV) + Clipping Counters */
+typedef struct ff_hdr_histogram {
+    uint32_t red[384];
+    uint32_t green[384];
+    uint32_t blue[384];
+    uint32_t luma[384];
+    uint32_t chroma_cb[256];
+    uint32_t chroma_cr[256];
+    uint32_t oklab_l[256];
+    uint32_t oklab_a[256];
+    uint32_t oklab_b[256];
+    uint32_t valid_pixel_count;
+    uint32_t shadow_clip_rgb[3];
+    uint32_t sdr_clip_rgb[3];
+    uint32_t hdr_target_clip_rgb[3];
+    uint32_t display_clip_rgb[3];
+    uint32_t hdr_pixel_count;
+    float    max_peak_linear;
+    double   gpu_ms;
+} ff_hdr_histogram_t;
+
+ff_status_t ff_hdr_compute_histogram(ff_context_t ctx,
+                                     ff_surface_t linear_surface,
+                                     ff_display_gamut_t gamut,
+                                     float target_headroom_stops,
+                                     float display_headroom_stops,
+                                     int32_t is_hdr,
+                                     uint32_t max_sample_edge,
+                                     ff_hdr_histogram_t* out_histogram);
+
+/* GPU ISO 21496-1 Adaptive Preview Composite + Synchronized HDR Zone & Clipping Overlays */
+typedef enum ff_hdr_overlay_flags {
+    FF_HDR_OVERLAY_NONE           = 0u,
+    FF_HDR_OVERLAY_HDR_ZONES      = 1u << 0u,
+    FF_HDR_OVERLAY_SHADOW_CLIP    = 1u << 1u,
+    FF_HDR_OVERLAY_HIGHLIGHT_CLIP = 1u << 2u
+} ff_hdr_overlay_flags_t;
+
+typedef struct ff_hdr_composite_desc {
+    uint32_t overlay_flags;          /* Bitmask of ff_hdr_overlay_flags_t */
+    int32_t  preview_sdr;            /* Non-zero => exact SDR companion soft-proof */
+    int32_t  encode_srgb;            /* Non-zero => encode output with sRGB transfer */
+    int32_t  is_hdr_mode;            /* Non-zero => HDR active; 0 => SDR-only */
+    float    target_headroom_stops;  /* Photo target headroom in EV */
+    float    display_headroom_stops; /* Live display EDR headroom in EV */
+    float    sdr_trim_ev;            /* [-1..+1 EV] SDR companion exposure trim */
+    float    sdr_rolloff;            /* [0..1] SDR companion highlight roll-off */
+} ff_hdr_composite_desc_t;
+
+ff_status_t ff_hdr_composite_preview(ff_context_t ctx,
+                                     ff_surface_t hdr_linear_surface,
+                                     ff_surface_t sdr_linear_surface,
+                                     const ff_hdr_composite_desc_t* desc,
+                                     ff_surface_t out_rgba16f_surface,
+                                     double* out_gpu_ms);
 
 #ifdef __cplusplus
 }

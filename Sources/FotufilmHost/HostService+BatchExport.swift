@@ -5,6 +5,9 @@ import FotufilmCore
 #if canImport(FotufilmEditModel)
 import FotufilmEditModel
 #endif
+#if canImport(FotufilmImaging)
+import FotufilmImaging
+#endif
 
 /// Export All (`exportBatch`): every photograph open in the editor, each with its own edit, into
 /// one folder. Three stages overlap: the next photographs are decoded and framed on worker
@@ -52,8 +55,12 @@ extension HostService {
         let items = parameters["items"] as? [[String: Any]] ?? []
         let type = parameters["type"] as? String ?? "image/jpeg"
         let quality = (parameters["quality"] as? Double).map { min(max($0, 0.01), 1) } ?? 0.95
-        let deep = type == "image/tiff"
-        let hdr = type == "image/heic" && parameters["hdr"] as? Bool == true && encoder.writesHDR
+        let deep = type == "image/tiff" || type == "image/png"
+        let hdr = ((Self.hdrStillTypes.contains(type) && parameters["hdr"] as? Bool == true && encoder.writesHDR)
+                   || type == "image/x-exr")
+        let hdrTransfer = (parameters["hdrTransfer"] as? String).flatMap(HDRTransferFunction.init) ?? .pq
+        let exrDepth = (parameters["exrDepth"] as? Int).flatMap(HDREXRBitDepth.init) ?? .half16
+        let hdrGamut = (parameters["hdrGamut"] as? String).flatMap(HDRColorGamut.init) ?? .rec2020
         let exact = parameters["photoQuality"] as? String != "fast"
         let metadata = (parameters["metadata"] as? String).flatMap(HostMetadataPolicy.init) ?? .default
         let size = parameters["size"] as? String ?? "full"
@@ -138,7 +145,9 @@ extension HostService {
                 let developed = Result {
                     try Self.draining { () throws -> HostStill in
                         defer { slot.job = nil }
-                        return try self.developStill(slot.job!, deep: deep, hdr: hdr, exact: exact)
+                        return try self.developStill(slot.job!, deep: deep, hdr: hdr, exact: exact,
+                                                     hdrTransfer: hdrTransfer, exrDepth: exrDepth,
+                                                     hdrGamut: hdrGamut)
                     }
                 }
                 var still: HostStill

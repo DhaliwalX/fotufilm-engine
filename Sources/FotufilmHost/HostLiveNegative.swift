@@ -494,8 +494,11 @@ final class HostLiveNegative {
                 baseOptions.printToneMode = .global
             }
             if baseOptions.deliveryIntent == .legacy {
-                baseOptions.deliveryIntent = .sdrBounded
+                baseOptions.deliveryIntent = (baseOptions.printHDREnabled && paper.supportsPrintHDR) ? .hdr : .sdrBounded
             }
+        }
+        if baseOptions.printHDREnabled, paper.supportsPrintHDR {
+            baseOptions.deliveryIntent = .hdr
         }
         let options = reading.printing(baseOptions, stock: stock)
         let calibration = reading.calibration
@@ -831,8 +834,18 @@ final class HostLiveNegative {
             : (colorSpace == .srgb ? FF_GAMUT_SRGB : FF_GAMUT_DISPLAY_P3)
         gdesc.display_transfer = FF_TRANSFER_SRGB
         gdesc.display_dither_bits = dither ? 8 : 0
-        gdesc.delivery_intent = isCineonLog ? UInt32(FF_DELIVERY_LEGACY.rawValue) : options.deliveryIntent.rawValue
+        // Live negative feed delivers 8-bit SDR sRGB; never hard-clamp HDR linear at 1.0.
+        let liveRequestedIntent: UInt32 = (options.deliveryIntent == .hdr || options.printHDREnabled)
+            ? UInt32(FF_DELIVERY_SDR_BOUNDED.rawValue)
+            : options.deliveryIntent.rawValue
+        gdesc.delivery_intent = isCineonLog
+            ? UInt32(FF_DELIVERY_LEGACY.rawValue)
+            : liveRequestedIntent
         gdesc.delivery_limit_gamut = options.deliveryLimitGamut.rawValue
+        gdesc.print_hdr_headroom_stops = 0.0
+        gdesc.print_hdr_shoulder = min(max(VogelMetalDeveloper.finite(options.printHDRShoulder, fallback: 0.5), 0.0), 1.0)
+        gdesc.print_hdr_specular_expand = min(max(VogelMetalDeveloper.finite(options.printHDRSpecularExpansion, fallback: 0.0), -1.0), 2.0)
+        gdesc.print_hdr_highlight_chroma = min(max(VogelMetalDeveloper.finite(options.printHDRHighlightChroma, fallback: 0.65), 0.0), 1.0)
         let isSDRBounded = (gdesc.delivery_intent == UInt32(FF_DELIVERY_SDR_BOUNDED.rawValue))
         gdesc.display_shoulder_knee = (!isSDRBounded && paper.supportsHDRDelivery(for: stock))
             ? FilmSDRDelivery.transparencyShoulderKnee : 0.0

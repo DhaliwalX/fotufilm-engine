@@ -25,7 +25,9 @@ public extension EditorControl {
             }
             value = .choice(index)
         default:
-            if host == nil, case .menu(let menu) = self.kind {
+            if host == nil, case .toggle = self.kind {
+                value = .flag(flag.placeholder.isEmpty ? true : text != "0")
+            } else if host == nil, case .menu(let menu) = self.kind {
                 guard let choices = menu.fixedChoices,
                       let index = choices.firstIndex(where: { $0.id == text || $0.label == text }) else {
                     throw CommandLineControlError(description:

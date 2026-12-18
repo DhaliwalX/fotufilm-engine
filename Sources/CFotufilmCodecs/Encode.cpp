@@ -175,8 +175,19 @@ bool heifEncodes() {
 #endif
 }
 
-void encodeHEIF(const std::string &path, const uint8_t *rgb, uint32_t width, uint32_t height,
-                float quality, const std::vector<uint8_t> &exif) {
+bool avifEncodes() {
+#ifdef FFC_HAS_HEIF
+    return heif_have_encoder_for_format(heif_compression_AV1);
+#else
+    return false;
+#endif
+}
+
+namespace {
+
+void encodeHEIFWithFormat(const std::string &path, const uint8_t *rgb, uint32_t width,
+                          uint32_t height, float quality, const std::vector<uint8_t> &exif,
+                          int compressionFormat, const char *label) {
 #ifdef FFC_HAS_HEIF
     struct Resources {
         heif_context *context = heif_context_alloc();
@@ -190,15 +201,14 @@ void encodeHEIF(const std::string &path, const uint8_t *rgb, uint32_t width, uin
             heif_context_free(context);
         }
     } heif;
-    auto check = [](heif_error error) {
+    auto check = [label](heif_error error) {
         if (error.code != heif_error_Ok)
-            throw Failure(std::string("The HEIC could not be written: ")
+            throw Failure(std::string("The ") + label + " could not be written: "
                           + (error.message ? error.message : "unknown error"));
     };
-    check(heif_context_get_encoder_for_format(heif.context, heif_compression_HEVC, &heif.encoder));
+    check(heif_context_get_encoder_for_format(
+        heif.context, static_cast<heif_compression_format>(compressionFormat), &heif.encoder));
     check(heif_encoder_set_lossy_quality(heif.encoder, std::max(1, std::min(100, int(quality * 100 + 0.5f)))));
-    // x265's default (slow) preset takes some 18 s over 24 megapixels; fast writes the same size
-    // in under half the time. Encoders without the parameter ignore it.
     heif_encoder_set_parameter_string(heif.encoder, "preset", "fast");
     check(heif_image_create(int(width), int(height), heif_colorspace_RGB, heif_chroma_interleaved_RGB,
                             &heif.image));
@@ -214,7 +224,28 @@ void encodeHEIF(const std::string &path, const uint8_t *rgb, uint32_t width, uin
     check(heif_context_write_to_file(heif.context, path.c_str()));
 #else
     (void)path; (void)rgb; (void)width; (void)height; (void)quality; (void)exif;
-    throw Failure("This build writes no HEIC files.");
+    (void)compressionFormat;
+    throw Failure(std::string("This build writes no ") + label + " files.");
+#endif
+}
+
+} // namespace
+
+void encodeHEIF(const std::string &path, const uint8_t *rgb, uint32_t width, uint32_t height,
+                float quality, const std::vector<uint8_t> &exif) {
+#ifdef FFC_HAS_HEIF
+    encodeHEIFWithFormat(path, rgb, width, height, quality, exif, heif_compression_HEVC, "HEIC");
+#else
+    encodeHEIFWithFormat(path, rgb, width, height, quality, exif, 0, "HEIC");
+#endif
+}
+
+void encodeAVIF(const std::string &path, const uint8_t *rgb, uint32_t width, uint32_t height,
+                float quality, const std::vector<uint8_t> &exif) {
+#ifdef FFC_HAS_HEIF
+    encodeHEIFWithFormat(path, rgb, width, height, quality, exif, heif_compression_AV1, "AVIF");
+#else
+    encodeHEIFWithFormat(path, rgb, width, height, quality, exif, 0, "AVIF");
 #endif
 }
 

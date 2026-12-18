@@ -405,6 +405,36 @@ public final class HostEngine {
         #endif
     }
 
+    /// Computes a Lightroom-style 384-bin SDR+HDR float histogram using Vogel GPU when available,
+    /// falling back to exact CPU parity for Halide / No Film.
+    func computeHdrHistogram(
+        linearDisplayP3: [Float],
+        width: Int,
+        height: Int,
+        targetHeadroomStops: Float,
+        displayHeadroomStops: Float,
+        hdrActive: Bool,
+        engineOverride: HostRenderEngine? = nil
+    ) -> HostHdrHistogram {
+        #if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
+        let target = engineOverride ?? renderEngine
+        if target == .vogel, let vogel = vogelDeveloper as? VogelMetalDeveloper,
+           let gpu = vogel.computeHdrHistogram(
+            linearDisplayP3: linearDisplayP3, width: width, height: height,
+            targetHeadroomStops: targetHeadroomStops,
+            displayHeadroomStops: displayHeadroomStops,
+            hdrActive: hdrActive) {
+            return gpu
+        }
+        #endif
+        return HostHdrHistogram.computeCPU(
+            linearDisplayP3: linearDisplayP3, width: width, height: height,
+            targetHeadroomStops: targetHeadroomStops,
+            displayHeadroomStops: displayHeadroomStops,
+            hdrActive: hdrActive
+        )
+    }
+
     /// Switches the active rendering engine at runtime. Selecting `"vogel"` verifies the Vogel GPU
     /// engine is ready and throws an explicit `Failure` on any error — never silently falling back.
     @discardableResult
@@ -668,8 +698,11 @@ public final class HostEngine {
                     options.printToneMode = .global
                 }
                 if options.deliveryIntent == .legacy {
-                    options.deliveryIntent = .sdrBounded
+                    options.deliveryIntent = (options.printHDREnabled && paper.supportsPrintHDR) ? .hdr : .sdrBounded
                 }
+            }
+            if targetEngine == .vogel, options.printHDREnabled, paper.supportsPrintHDR {
+                options.deliveryIntent = .hdr
             }
         }
         try develop(scene, width: width, height: height, film: film, options: options,
@@ -796,8 +829,11 @@ public final class HostEngine {
                 baseOptions.printToneMode = .global
             }
             if baseOptions.deliveryIntent == .legacy {
-                baseOptions.deliveryIntent = .sdrBounded
+                baseOptions.deliveryIntent = (baseOptions.printHDREnabled && paper.supportsPrintHDR) ? .hdr : .sdrBounded
             }
+        }
+        if targetEngine == .vogel, baseOptions.printHDREnabled, paper.supportsPrintHDR {
+            baseOptions.deliveryIntent = .hdr
         }
         let options = reading.printing(baseOptions, stock: stock)
         let knee = options.sdrShoulderKnee(for: stock)

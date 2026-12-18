@@ -1,5 +1,7 @@
 // The Print panel: the output medium and its receiver bands, the screen conversion or the print's
-// controls, the enlarger's lamp, the frame, and export.
+// controls, dedicated Print HDR controls, the enlarger's lamp, the frame, and export.
+import 'dart:math' as math;
+
 import 'package:flutter/widgets.dart';
 
 import '../../model/catalogue.dart';
@@ -17,6 +19,7 @@ import '../../model/video.dart' show MovieDocument;
 import '../kit/kit.dart';
 import '../theme/theme.dart';
 import '../workspace/export_dialog.dart';
+import '../workspace/histogram_panel.dart' show hdrZoneColors;
 import 'controls.dart';
 import 'print_frame_section.dart';
 import 'scan_controls.dart' show ScanButton;
@@ -24,15 +27,25 @@ import 'receiver_bands.dart';
 
 const _matchFilm = 'match-film';
 
+/// Formats the active Print output color space readout cleanly for SDR vs Print HDR.
+String printColorSpaceLabel(InspectorControls c) {
+  final editor = c.editor;
+  if (editor.printHdrEnabled && editor.supportsPrintHdr) {
+    final stops = ((c.profile['printHdrHeadroom'] as num?)?.toDouble() ?? 3.0).clamp(0.5, 4.0);
+    return 'Extended Display P3 · HDR (+${stops.toStringAsFixed(1)} EV)';
+  }
+  return 'Display P3';
+}
+
 List<Widget> printPanel(InspectorControls c) {
   final editor = c.editor;
   return [
     Section(title: 'Output', children: [
       ...printOutputControls(c),
       ...printAdjustControls(c),
-      // The engine develops in Display P3, the space the web editor's canvas shows in the app.
-      const InfoRow('Color space', 'Display P3'),
+      InfoRow('Color space', printColorSpaceLabel(c)),
     ]),
+    ?hdrSection(c),
     ?lampSection(c),
     if (!c.fixedSettings && editor.active != null) PrintFrameSection(editor: editor),
     Section(title: 'Export', children: [
@@ -211,6 +224,239 @@ Widget _labelled(String label, String detail, Widget control, {Widget? accessory
       const SizedBox(height: Metrics.labelGap),
       control,
     ]);
+
+/// Dedicated Print → HDR section directly below Output: extends any positive output medium into
+/// true high dynamic range with Target Headroom, HDR Shoulder, Specular Expansion, Highlight
+/// Chroma, matched SDR Rendition soft-proof & trim, and HDR Zone Overlay inspection.
+Section? hdrSection(InspectorControls c) {
+  final editor = c.editor;
+  if (c.fixedSettings || !editor.supportsPrintHdr) return null;
+  final enabled = editor.printHdrEnabled;
+  final targetStops = ((c.profile['printHdrHeadroom'] as num?)?.toDouble() ?? 3.0).clamp(0.5, 4.0);
+  final targetNits = (203.0 * math.pow(2.0, targetStops)).round();
+  final displayStops = editor.displayHeadroomStops;
+  final displayNits = (203.0 * math.pow(2.0, displayStops)).round();
+  final hasEdrDisplay = displayStops > 0.05;
+  final initiallyOpen = enabled || ((editor.active?.headroom ?? 1.0) > 1.05);
+
+  return Section(
+    title: 'HDR',
+    detail: 'Extends highlights above SDR diffuse white (203 nits) on any positive print medium, '
+        'unifying live HDR preview and HDR export with a matched SDR companion rendition.',
+    initiallyOpen: initiallyOpen,
+    children: [
+      ...c.profileControls(const ['printHdrEnabled']),
+      if (enabled) ...[
+        _HdrHeadroomStatusRow(
+          targetStops: targetStops,
+          targetNits: targetNits,
+          displayStops: displayStops,
+          displayNits: displayNits,
+          hasEdrDisplay: hasEdrDisplay,
+        ),
+        ...c.profileControls(const ['printHdrHeadroom']),
+        _HeadroomPresetChips(
+          selectedStops: targetStops,
+          onSelect: (stops) => editor.setProfile('printHdrHeadroom', stops, grouped: false),
+        ),
+        ...c.profileControls(const [
+          'printHdrShoulder',
+          'printHdrSpecularExpansion',
+          'printHdrHighlightChroma',
+        ]),
+        if (editor.negatives.negative != null)
+          SwitchRow(
+            key: const ValueKey('clampOuterFrameHDR'),
+            label: 'Clamp Outer Frame to SDR',
+            detail: 'Projects the exposed picture gate (Picture Area or detected frame boundary) '
+                'into output coordinates and anchors the surrounding holder, chamfer bevel, '
+                'rebate, and edge lettering at or below SDR white (≤ 1.0) in preview, histogram, '
+                'and HDR exports while leaving interior scene highlights untouched.',
+            value: editor.negatives.clampOuterFrameHDR,
+            onChanged: editor.negatives.setClampOuterFrameHDR,
+          ),
+        const _HdrSubheading('SDR Rendition'),
+        SwitchRow(
+          key: const ValueKey('previewSDR'),
+          label: 'Preview SDR',
+          detail: 'View-only soft-proof of the matched SDR rendition and ISO 21496-1 gain-map base. '
+              'Does not alter the HDR edit or undo history.',
+          value: editor.previewSDR,
+          onChanged: editor.setPreviewSDR,
+        ),
+        ...c.profileControls(const [
+          'printHdrSdrRollOff',
+          'printHdrSdrTrim',
+        ]),
+        const _HdrSubheading('HDR Inspection'),
+        SwitchRow(
+          key: const ValueKey('hdrZoneOverlay'),
+          label: 'HDR Zone Overlay',
+          detail: 'View-only false-color map of highlights above diffuse white: cyan +0..+1 EV, '
+              'green +1..+2 EV, yellow +2..+3 EV, orange +3..+4 EV, red >+4 EV (hatched above live '
+              'display EDR headroom).',
+          value: editor.hdrZoneOverlay,
+          onChanged: editor.setHdrZoneOverlay,
+        ),
+        if (editor.hdrZoneOverlay) const _HdrZoneLegend(),
+      ],
+    ],
+  );
+}
+
+class _HdrSubheading extends StatelessWidget {
+  const _HdrSubheading(this.text);
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: Text(
+          text,
+          style: editorText(context,
+              size: TextSizes.label, weight: FontWeight.w700, color: Palette.of(context).muted),
+        ),
+      );
+}
+
+class _HdrHeadroomStatusRow extends StatelessWidget {
+  const _HdrHeadroomStatusRow({
+    required this.targetStops,
+    required this.targetNits,
+    required this.displayStops,
+    required this.displayNits,
+    required this.hasEdrDisplay,
+  });
+
+  final double targetStops;
+  final int targetNits;
+  final double displayStops;
+  final int displayNits;
+  final bool hasEdrDisplay;
+
+  static String _fmtNits(int nits) {
+    final s = '$nits';
+    if (s.length <= 3) return '$s nits';
+    return '${s.substring(0, s.length - 3)},${s.substring(s.length - 3)} nits';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = Palette.of(context);
+    final caption = editorText(context, size: TextSizes.caption, color: palette.muted);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: palette.text.withValues(alpha: .04),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: palette.border, width: 0.7),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          Expanded(
+            child: Text('Target Peak', style: caption),
+          ),
+          Text(
+            '+${targetStops.toStringAsFixed(1)} EV · ${_fmtNits(targetNits)}',
+            style: caption.copyWith(color: palette.text, fontWeight: FontWeight.w600),
+          ),
+        ]),
+        const SizedBox(height: 3),
+        Row(children: [
+          Expanded(child: Text('Display EDR', style: caption)),
+          Text(
+            hasEdrDisplay
+                ? '+${displayStops.toStringAsFixed(1)} EV · ${_fmtNits(displayNits)}'
+                : 'SDR Display · Adaptive',
+            style: caption.copyWith(
+                color: hasEdrDisplay ? palette.accent : palette.muted,
+                fontWeight: hasEdrDisplay ? FontWeight.w600 : FontWeight.w400),
+          ),
+        ]),
+      ]),
+    );
+  }
+}
+
+class _HeadroomPresetChips extends StatelessWidget {
+  const _HeadroomPresetChips({required this.selectedStops, required this.onSelect});
+  final double selectedStops;
+  final ValueChanged<double> onSelect;
+
+  static const _stops = [1.0, 2.0, 3.0, 4.0];
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = Palette.of(context);
+    return Row(children: [
+      for (var i = 0; i < _stops.length; i++) ...[
+        if (i > 0) const SizedBox(width: 4),
+        Expanded(
+          child: Builder(builder: (context) {
+            final v = _stops[i];
+            final active = (selectedStops - v).abs() < 0.06;
+            return GestureDetector(
+              onTap: () => onSelect(v),
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: Container(
+                  height: 24,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: active
+                        ? palette.accent.withValues(alpha: .22)
+                        : palette.text.withValues(alpha: .05),
+                    borderRadius: BorderRadius.circular(5),
+                    border: Border.all(
+                      color: active ? palette.accent : palette.border,
+                      width: active ? 1.0 : 0.7,
+                    ),
+                  ),
+                  child: Text(
+                    '+${v.toInt()} EV',
+                    style: editorText(context,
+                        size: TextSizes.caption,
+                        weight: active ? FontWeight.w700 : FontWeight.w500,
+                        color: active ? palette.accent : palette.text),
+                  ),
+                ),
+              ),
+            );
+          }),
+        ),
+      ],
+    ]);
+  }
+}
+
+class _HdrZoneLegend extends StatelessWidget {
+  const _HdrZoneLegend();
+
+  static const _labels = ['+1', '+2', '+3', '+4', '>4'];
+
+  @override
+  Widget build(BuildContext context) {
+    final style = editorText(context, size: 9.5, color: Palette.of(context).muted);
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        for (var i = 0; i < _labels.length; i++)
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                color: hdrZoneColors[i],
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            const SizedBox(width: 3),
+            Text(_labels[i], style: style),
+          ]),
+      ],
+    );
+  }
+}
 
 /// The enlarger's lamp, for a medium printed under one.
 Section? lampSection(InspectorControls c) =>

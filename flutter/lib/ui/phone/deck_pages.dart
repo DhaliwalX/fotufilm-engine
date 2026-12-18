@@ -45,11 +45,11 @@ List<Widget> deckPage(DeckPage page, InspectorControls c) => switch (page) {
       DeckPage.correction => [LensSection(editor: c.editor)],
       // The phone has no inspector heading to chart the tone curve above, so Output shows it.
       DeckPage.output => [
-          ToneCurveChart(editor: c.editor),
+          if (c.editor.toneCurveShown) ToneCurveChart(editor: c.editor),
           ...printOutputControls(c),
-          // The engine develops in Display P3, the space the canvas shows in.
-          const InfoRow('Color space', 'Display P3'),
+          InfoRow('Color space', printColorSpaceLabel(c)),
         ],
+      DeckPage.printHdr => [?hdrSection(c)],
       DeckPage.printAdjust => printAdjustControls(c),
       DeckPage.frame => [PrintFrameSection(editor: c.editor)],
       DeckPage.lamp => [?lampSection(c)],

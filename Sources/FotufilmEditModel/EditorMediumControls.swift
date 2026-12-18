@@ -17,6 +17,9 @@ extension EditorControlCatalogue {
         if control(field)?.section == .printLamp {
             return stock.map { Enlarger.illuminates(stock: $0, paper: paper) } ?? false
         }
+        if control(field)?.section == .printHdr {
+            return paper.supportsPrintHDR
+        }
         switch field {
         case .printLight:
             return stock != nil && viewingLights(for: paper).count > 1

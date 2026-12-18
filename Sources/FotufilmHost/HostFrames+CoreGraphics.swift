@@ -19,6 +19,13 @@ struct CoreGraphicsFrameCompositor: HostFrameCompositor {
         return Self.flatten(framed, space: space)
     }
 
+    func frameExtendedLinear(_ linear: [Float], width: Int, height: Int,
+                             configuration: PrintFrameConfiguration,
+                             edge: UnexposedEdge.Margins?) -> (pixels: [Float], width: Int, height: Int)? {
+        PrintFrameRenderer.renderExtendedLinear(linear, width: width, height: height,
+                                                configuration: configuration, edge: edge)
+    }
+
     func compare(_ original: [UInt8], width: Int, height: Int,
                  in framed: [UInt8], framedWidth: Int, framedHeight: Int,
                  configuration: PrintFrameConfiguration,

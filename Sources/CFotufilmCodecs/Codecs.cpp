@@ -123,6 +123,7 @@ extern "C" int32_t ffc_decode(const char *path, uint32_t options, uint32_t raw_l
         std::memcpy(out->rgba, rgba.data(), rgba.size() * sizeof(float));
         out->width = width;
         out->height = height;
+        out->content_headroom = raster.contentHeadroom > 1.0f ? raster.contentHeadroom : 1.0f;
         return 0;
     } catch (const std::bad_alloc &) {
         fail(error, error_size, "There is not enough memory to open this image.");
@@ -140,6 +141,7 @@ extern "C" int32_t ffc_can_encode(const char *mime) {
     std::string type(mime);
     if (type == "image/png" || type == "image/jpeg" || type == "image/tiff") return 1;
     if (type == "image/heic") return heifEncodes();
+    if (type == "image/avif") return avifEncodes();
     return 0;
 }
 
@@ -181,6 +183,8 @@ extern "C" int32_t ffc_encode(const char *path, const char *mime, const void *rg
             encodeTIFF(path, rgb.data(), written, width, height, exifText(record.data(), record.size()));
         else if (type == "image/heic" && heifEncodes())
             encodeHEIF(path, rgb.data(), width, height, quality, record);
+        else if (type == "image/avif" && avifEncodes())
+            encodeAVIF(path, rgb.data(), width, height, quality, record);
         else throw Failure("This host cannot write " + type + ".");
         return 0;
     } catch (const std::bad_alloc &) {

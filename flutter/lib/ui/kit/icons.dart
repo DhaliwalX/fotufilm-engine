@@ -94,6 +94,21 @@ class IconLibrary {
         '<path d="M6.5 14.75L17.5 19.75V14.75Z" fill="currentColor" fill-opacity="0.16" '
         'stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/>'
         '</svg>',
+    // Pop out docked histogram into a floating panel over the canvas.
+    'popOut':
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'
+        '<path d="M10 6H6.25A2.25 2.25 0 0 0 4 8.25V17.75A2.25 2.25 0 0 0 6.25 20H15.75A2.25 2.25 0 0 0 18 17.75V14" '
+        'stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<path d="M14 4H20V10" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>'
+        '<path d="M20 4L11.5 12.5" stroke="currentColor" stroke-width="1.65" stroke-linecap="round"/>'
+        '</svg>',
+    // Dock floating histogram back into the right inspector column.
+    'dockRight':
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'
+        '<rect x="3.75" y="4.75" width="16.5" height="14.5" rx="2.25" stroke="currentColor" stroke-width="1.65"/>'
+        '<rect x="13.5" y="5.5" width="6" height="13" rx="1" fill="currentColor" opacity="0.24"/>'
+        '<path d="M13.5 5V19" stroke="currentColor" stroke-width="1.65"/>'
+        '</svg>',
   };
 
   static Future<void> load() async {

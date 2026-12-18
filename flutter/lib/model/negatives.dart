@@ -590,6 +590,16 @@ class NegativeScans {
     read({'borderAnchor': anchor == 'filmBase' ? null : anchor, 'border': null});
   }
 
+  /// Whether quad-based HDR clamping is enabled for the outer frame of the active scanned negative.
+  bool get clampOuterFrameHDR => clampOuterFrameHDROf(negative);
+
+  /// Toggles quad-based outer-frame SDR clamping for the active scanned negative (default off).
+  void setClampOuterFrameHDR(bool enabled) {
+    final current = negative;
+    if (current == null || clampOuterFrameHDROf(current) == enabled) return;
+    read({'clampOuterFrameHDR': enabled ? true : null});
+  }
+
   /// Toggles automatic holder flare measurement; caches last auto-measured RGB shares before
   /// switching to manual so Per-Channel RGB Flare can seed from them.
   void setMeasureFlare(bool measured) {

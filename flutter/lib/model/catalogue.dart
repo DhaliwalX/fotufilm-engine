@@ -149,6 +149,10 @@ class Catalogue {
 
   static bool profileControlAvailable(Json c, Json edit, Json? stock, {bool vogelOnly = false}) {
     if (c['section'] == 'hdrHighlights') return true;
+    if (c['section'] == 'printHdr') {
+      final medium = (edit['medium'] ?? stock?['defaultMedium'] ?? 'screen') as String;
+      return medium != 'negative' && medium != 'cineon-log';
+    }
     final available = (stock?['available'] as List?) ?? const [];
     if (!available.contains(c['field'])) return false;
     final field = c['field'] as String?;
@@ -250,7 +254,7 @@ class Catalogue {
     'printYellow': 'screenYellow',
   };
   static final _withoutEnds = RegExp(
-      r'^grade(Shadows|Midtones|Highlights)|^(straighten|halationHaze|antiHalation|baseThickness|pressurePlate|screen(Red|Green|Blue)Band)$');
+      r'^grade(Shadows|Midtones|Highlights)|^(straighten|halationHaze|antiHalation|baseThickness|pressurePlate|screen(Red|Green|Blue)Band|printHdr.*)$');
 
   late final Set<String> _ended = {
     for (final c in controls)

@@ -93,6 +93,7 @@ class EditorViewer extends StatelessWidget {
                   data: editor.histogram,
                   onClose: editor.toggleHistogram,
                   labels: editor.catalogue.module['HISTOGRAM'] as Json?,
+                  editor: editor,
                 ),
               if (dropping) const DropOverlay(),
               StartupProgress(

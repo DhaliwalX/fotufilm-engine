@@ -246,7 +246,8 @@ Json restoreEdit(String text, Catalogue catalogue, List<Json> stocks) {
 /// format and film model the settings choose, printing on the film's own medium. Films the library
 /// lacks are ignored.
 Json newPhotoEdit(
-    Catalogue catalogue, AppSettings settings, String? currentFilm, Iterable<Json> stocks) {
+    Catalogue catalogue, AppSettings settings, String? currentFilm, Iterable<Json> stocks,
+    {double headroom = 1.0}) {
   final film = settings.get<String>('startingFilm');
   final id = film == 'none'
       ? null
@@ -256,6 +257,15 @@ Json newPhotoEdit(
   final profile = edit['profile'] as Map;
   final format = settings.get<String>('startingFormat');
   if (format != null) edit['format'] = format;
+  final startingHDR = settings.get<String>('startingHDR') ?? 'off';
+  final medium = (edit['medium'] ?? stock?['defaultMedium'] ?? 'screen') as String;
+  if (medium != 'negative' && medium != 'cineon-log') {
+    final isSlide = stock?['reversal'] == true;
+    if (startingHDR == 'always' ||
+        (startingHDR == 'hdrSourcesAndSlides' && (headroom > 1.05 || isSlide))) {
+      profile['printHdrEnabled'] = true;
+    }
+  }
   edit['halationModel'] = settings.get<String>('halationModel') ?? 'legacy';
   final grain = settings.get<String>('grainModel');
   if (grain != AppSettings.defaults['grainModel']) profile['grainModel'] = grain;

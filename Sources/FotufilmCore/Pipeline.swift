@@ -466,6 +466,24 @@ public struct FotufilmEngine {
         public var deliveryIntent: DeliveryIntent = .legacy
         public var deliveryLimitGamut: DeliveryLimitGamut = .matchContainer
 
+        // MARK: - Print HDR (Extended Print Latitude & Dual-Rendition Delivery)
+
+        /// Enable HDR output delivery on any positive output medium (`PrintPaper.supportsPrintHDR`).
+        /// Defaults to `false` so existing SDR edits render bit-identically.
+        public var printHDREnabled: Bool = false
+        /// Target HDR highlight headroom above SDR diffuse white (`1.0 = 203 nits`), in stops (`0.5...4.0 EV`).
+        public var printHDRHeadroom: Float = 3.0
+        /// Print HDR highlight shoulder roll-off (`0...1`: crisp → soft filmic roll-off).
+        public var printHDRShoulder: Float = 0.5
+        /// Highlight expansion above 18% mid-grey into HDR headroom (`-1...2 EV`, `0` = natural film latitude).
+        public var printHDRSpecularExpansion: Float = 0.0
+        /// Highlight chroma retention (`0...1`, `0.65` default: controls per-channel filmic path-to-white).
+        public var printHDRHighlightChroma: Float = 0.65
+        /// Matched SDR fallback highlight roll-off (`0...1`, `0.5` default) for ISO 21496-1 gain-map base and SDR soft-proof.
+        public var printHDRSDRRollOff: Float = 0.5
+        /// Matched SDR fallback exposure trim (`-1...1 EV`, `0` default) for ISO 21496-1 gain-map base and SDR soft-proof.
+        public var printHDRSDRTrimEV: Float = 0.0
+
         public init() {}
 
         /// The medium this stock actually develops onto under these options: the stated request
@@ -475,12 +493,14 @@ public struct FotufilmEngine {
             paper?.resolved(for: stock) ?? PrintPaper.default(for: stock)
         }
 
-        /// Whether this render may deliver light above display white: a directly viewed
-        /// positive on a medium that shows it. A positive levelled by a Digital Reference style
-        /// has been normalised to SDR — its base or its brightest content is white — so it is
-        /// delivered like a print.
+        /// Whether this render may deliver light above display white: either Print HDR is explicitly
+        /// enabled on a positive output medium (`PrintPaper.supportsPrintHDR`), or a directly viewed
+        /// reversal transparency is delivered without SDR levelling.
         public func supportsHDRDelivery(for stock: FilmStock) -> Bool {
             let medium = paper(for: stock)
+            if printHDREnabled {
+                return medium.supportsPrintHDR
+            }
             return medium.supportsHDRDelivery(for: stock)
                 && !medium.levelsPositive(for: stock, digitalReference: digitalReference)
         }
@@ -489,7 +509,7 @@ public struct FotufilmEngine {
         /// (or when Vogel Stage 2 `.sdrBounded` delivery already bounded the signal);
         /// only a directly viewed transparency rolls its extended highlight range off earlier.
         public func sdrShoulderKnee(for stock: FilmStock) -> Float {
-            if deliveryIntent == .sdrBounded {
+            if deliveryIntent == .sdrBounded && !(printHDREnabled && paper(for: stock).supportsPrintHDR) {
                 return FilmSDRDelivery.boundedShoulderKnee
             }
             return FilmSDRDelivery.shoulderKnee(carriesHeadroom: supportsHDRDelivery(for: stock))

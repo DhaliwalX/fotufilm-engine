@@ -74,6 +74,17 @@ enum VideoPipeline {
         AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020,
     ]
 
+    /// BT.2100 ST 2084 (PQ / HDR10) video colorimetry.
+    static let pqColorProperties: [String: Any] = [
+        AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_2020,
+        AVVideoTransferFunctionKey: AVVideoTransferFunction_SMPTE_ST_2084_PQ,
+        AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020,
+    ]
+
+    static func hdrColorProperties(for transfer: HDRTransferFunction) -> [String: Any] {
+        transfer == .pq ? pqColorProperties : hdrColorProperties
+    }
+
     /// The container a decode of this path asks the decoder to fill. Full float on the deep path,
     /// 8-bit BGRA otherwise.
     static func decodePixelFormat(deep: Bool) -> OSType {
@@ -113,7 +124,9 @@ enum VideoPipeline {
                                       frameRate: Int,
                                       bitsPerPixel: Double?,
                                       codec: ExportCodec,
-                                      hdr: Bool) -> [String: Any] {
+                                      hdr: Bool,
+                                      hdrTransfer: HDRTransferFunction = .hlg,
+                                      hdrPeakNits: Float = 1000) -> [String: Any] {
         var properties: [String: Any] = [
             AVVideoExpectedSourceFrameRateKey: frameRate,
             AVVideoMaxKeyFrameIntervalKey: frameRate * 2,
@@ -128,6 +141,14 @@ enum VideoPipeline {
         if hdr {
             properties[kVTCompressionPropertyKey_HDRMetadataInsertionMode as String] =
                 kVTHDRMetadataInsertionMode_Auto
+            if hdrTransfer == .pq {
+                let maxNits = max(203, min(Double(hdrPeakNits), 10000))
+                let maxCLL = UInt16(maxNits.rounded())
+                properties[kVTCompressionPropertyKey_MasteringDisplayColorVolume as String] =
+                    HDRMasteringStats.mdcvPayloadRec2020(maxLuminanceNits: maxNits)
+                properties[kVTCompressionPropertyKey_ContentLightLevelInfo as String] =
+                    HDRMasteringStats.clliPayload(maxCLL: maxCLL, maxFALL: min(maxCLL, 400))
+            }
         }
         return properties
     }
@@ -829,6 +850,7 @@ enum VideoPipeline {
         camera: CameraIdentity? = nil,
         sceneCCT: Float? = nil,
         hdr: Bool = false,
+        hdrTransfer: HDRTransferFunction = .hlg,
         bitsPerPixel: Double? = nil,
         includeAudio: Bool = true,
         overlay: FrameOverlay? = nil,
@@ -838,6 +860,9 @@ enum VideoPipeline {
         isCancelled: @escaping @Sendable () -> Bool = { false }
     ) async throws {
         let hdr = hdr && options.supportsHDRDelivery(for: stock)
+        let hdrPeakNits: Float = options.printHDREnabled
+            ? FilmOutputConversion.bt2408DiffuseWhiteNits * pow(2.0, min(max(options.printHDRHeadroom, 0.5), 4.0))
+            : 1000.0
 
         guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
             throw Failure.noVideoTrack
@@ -1032,11 +1057,12 @@ enum VideoPipeline {
         ]
         if !outputCodec.isProRes {
             writerSettings[AVVideoColorPropertiesKey] = hdr
-                ? hdrColorProperties : sdrColorProperties
+                ? hdrColorProperties(for: hdrTransfer) : sdrColorProperties
             writerSettings[AVVideoCompressionPropertiesKey] = compressionProperties(
                 width: outputWidth, height: outputHeight,
                 frameRate: Int(compressionRate.rounded()),
-                bitsPerPixel: bitsPerPixel, codec: outputCodec, hdr: hdr)
+                bitsPerPixel: bitsPerPixel, codec: outputCodec, hdr: hdr,
+                hdrTransfer: hdrTransfer, hdrPeakNits: hdrPeakNits)
         }
         guard writer.canApply(outputSettings: writerSettings,
                               forMediaType: .video) else {
@@ -1155,6 +1181,9 @@ enum VideoPipeline {
                         scaledOutput: scaledFloatOutput,
                         adaptor: adaptor, time: entry.presentation,
                         ordinal: entry.ordinal, hdr: hdr,
+                        hdrTransfer: hdrTransfer,
+                        hdrPeakNits: hdrPeakNits,
+                        printHDR: options.printHDREnabled ? options : nil,
                         codec: outputCodec,
                         sdrShoulderKnee: sdrShoulderKnee)
                     clock.charge(\.append, since: appendStart)
@@ -1360,13 +1389,36 @@ enum VideoPipeline {
         from gpuOutput: MTLBuffer, width: Int, height: Int,
         outputWidth: Int, outputHeight: Int, scaledOutput: MTLBuffer?,
         adaptor: AVAssetWriterInputPixelBufferAdaptor, time: CMTime,
-        ordinal: Int, hdr: Bool = false, codec: ExportCodec = .h264,
+        ordinal: Int, hdr: Bool = false,
+        hdrTransfer: HDRTransferFunction = .hlg,
+        hdrPeakNits: Float = 1000,
+        printHDR: FotufilmEngine.Options? = nil,
+        codec: ExportCodec = .h264,
         sdrShoulderKnee: Float = FilmSDRDelivery.boundedShoulderKnee
     ) -> Bool {
         guard let pool = adaptor.pixelBufferPool else { return false }
         var outBufferOpt: CVPixelBuffer?
         guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &outBufferOpt) == kCVReturnSuccess,
               let outBuffer = outBufferOpt else { return false }
+        if hdr, let printHDR, printHDR.printHDREnabled {
+            // Apply CPU Stage 2 Print HDR filmic shoulder/expansion in-place on the linear float buffer
+            // before ProRes / PQ / HLG video encoding so video matches Print → HDR stills.
+            let total = width * height * 4
+            var shaped = [Float](repeating: 0, count: total)
+            let ptr = gpuOutput.contents().assumingMemoryBound(to: Float.self)
+            shaped.withUnsafeMutableBufferPointer { dst in
+                dst.baseAddress!.update(from: ptr, count: total)
+            }
+            HDRFilmicDelivery.applyPrintHDR(
+                linearDisplayP3: &shaped, width: width, height: height,
+                headroomStops: printHDR.printHDRHeadroom,
+                shoulder: printHDR.printHDRShoulder,
+                specularExpansion: printHDR.printHDRSpecularExpansion,
+                highlightChroma: printHDR.printHDRHighlightChroma)
+            shaped.withUnsafeBufferPointer { src in
+                ptr.update(from: src.baseAddress!, count: total)
+            }
+        }
         if codec.isProRes {
             let developed: UnsafePointer<Float>
             if outputWidth != width || outputHeight != height {
@@ -1391,7 +1443,8 @@ enum VideoPipeline {
             }
             guard ProResRecording.write(
                     print: developed, width: outputWidth, height: outputHeight,
-                    hdr: hdr, sdrShoulderKnee: sdrShoulderKnee,
+                    hdr: hdr, hdrTransfer: hdrTransfer, hdrPeakNits: hdrPeakNits,
+                    sdrShoulderKnee: sdrShoulderKnee,
                     into: outBuffer)
             else { return false }
             ExportProof.add(key: ordinal, pixelBuffer: outBuffer)
@@ -1445,10 +1498,12 @@ enum VideoPipeline {
                 else { return false }
                 written = HLGRecording.write(
                     print: scaledOutput, width: outputWidth,
-                    height: outputHeight, into: outBuffer)
+                    height: outputHeight, transfer: hdrTransfer,
+                    peakNits: hdrPeakNits, into: outBuffer)
             } else {
                 written = HLGRecording.write(
                     print: gpuOutput, width: width, height: height,
+                    transfer: hdrTransfer, peakNits: hdrPeakNits,
                     into: outBuffer)
             }
             guard written

@@ -57,7 +57,8 @@ class KeptEdits {
   /// film and format of the settings on the film shown now). A kept edit that no longer fits (a
   /// film since removed) is reported and the photograph opens fresh.
   /// `quiet` says nothing of one that no longer fits: a photo waiting in the strip, not opened.
-  ({Json edit, bool saved}) startingEdit(String? key, String? currentFilm, {bool quiet = false}) {
+  ({Json edit, bool saved}) startingEdit(String? key, String? currentFilm,
+      {bool quiet = false, double headroom = 1.0}) {
     final text = _paused || key == null ? null : _load(key);
     if (text != null) {
       try {
@@ -67,7 +68,8 @@ class KeptEdits {
       }
     }
     return (
-      edit: newPhotoEdit(editor.catalogue, editor.settings, currentFilm, editor.stocks),
+      edit: newPhotoEdit(editor.catalogue, editor.settings, currentFilm, editor.stocks,
+          headroom: headroom),
       saved: false,
     );
   }

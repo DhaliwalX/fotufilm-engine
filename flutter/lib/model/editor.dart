@@ -89,6 +89,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     // listen to edits before the first one.
     [crop, selective, pipeline, frameDebug, negatives, printFrame, printTiming, keptEdits, auto, library, video, gallery,
       roundTrips];
+    renderOptionSources.add(_hdrInspectRenderOptions);
   }
 
   /// The crop tool (crop.dart).
@@ -137,10 +138,12 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   /// Whether per-stage pipeline inspection sidecars are supported by the active engine.
   bool get supportsPipelineStages => !isVogelOnly && engine?.capabilities['pipelineStages'] != false;
 
-  /// Whether photo exports support HDR (HEIC) on this host.
+  /// Whether photo exports support HDR on this host.
   bool get supportsPhotoHDR =>
       !isVogelOnly &&
-      ((engine?.capabilities['imageExportTypes'] as List?) ?? const []).contains('image/heic');
+      (engine?.capabilities['hdrExport'] == true ||
+          ((engine?.capabilities['imageExportTypes'] as List?) ?? const [])
+              .any(hdrStillTypes.contains));
 
   /// Whether Accurate / Fast photo quality selection applies to this engine.
   bool get supportsPhotoQuality => !isVogelOnly;
@@ -238,8 +241,104 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   bool filmOpen = true;
   bool inspectorOpen = true;
   bool histogramOpen = false;
+
+  /// Whether the Lightroom-style HDR histogram card is docked at the top of the right inspector.
+  bool get histogramDocked => settings.get<bool>('histogramDocked') ?? true;
+  bool get histogramCollapsed => settings.get<bool>('histogramCollapsed') ?? false;
+  /// Whether the output tone curve graph is shown beneath the histogram (off by default).
+  bool get toneCurveShown => settings.get<bool>('showToneCurve') ?? false;
+  int _dockedHistogramRefs = 0;
+
+  void attachDockedHistogram(bool attached) {
+    final before = histogramShown;
+    _dockedHistogramRefs = math.max(0, _dockedHistogramRefs + (attached ? 1 : -1));
+    if (!before && histogramShown) renderer?.schedule();
+  }
+
   @override
-  bool get histogramShown => histogramOpen || toneCurve.charted;
+  bool get histogramShown =>
+      histogramOpen ||
+      (_dockedHistogramRefs > 0 && histogramDocked && !histogramCollapsed) ||
+      toneCurve.charted;
+
+  // ── View-only HDR inspection & live display headroom (never saved in edit or undo) ───────
+  bool previewSDR = false;
+  bool hdrZoneOverlay = false;
+  bool shadowClipOverlay = false;
+  bool highlightClipOverlay = false;
+  bool hdrActive = false;
+  double displayHeadroom = 1.0;
+  double displayHeadroomStops = 0.0;
+  double targetHeadroomStops = 3.0;
+
+  /// True when Print → HDR Output is enabled on the current photograph.
+  bool get printHdrEnabled => (edit['profile'] as Map?)?['printHdrEnabled'] == true;
+
+  /// True when the active output medium supports Print HDR (all positive media + No Film).
+  bool get supportsPrintHdr {
+    final medium = (edit['medium'] ?? selectedStock?['defaultMedium'] ?? 'screen') as String;
+    return medium != 'negative' && medium != 'cineon-log';
+  }
+
+  Json _hdrInspectRenderOptions(PhotoDocument _) =>
+      (previewSDR || hdrZoneOverlay || shadowClipOverlay || highlightClipOverlay)
+          ? {
+              'hdrInspect': {
+                'previewSDR': previewSDR,
+                'hdrZoneOverlay': hdrZoneOverlay,
+                'shadowClipOverlay': shadowClipOverlay,
+                'highlightClipOverlay': highlightClipOverlay,
+              },
+            }
+          : const {};
+
+  void setPreviewSDR(bool value) {
+    if (previewSDR == value) return;
+    _set(() => previewSDR = value);
+    renderer?.schedule();
+  }
+
+  void setHdrZoneOverlay(bool value) {
+    if (hdrZoneOverlay == value) return;
+    _set(() => hdrZoneOverlay = value);
+    renderer?.schedule();
+  }
+
+  void setShadowClipOverlay(bool value) {
+    if (shadowClipOverlay == value) return;
+    _set(() => shadowClipOverlay = value);
+    renderer?.schedule();
+  }
+
+  void setHighlightClipOverlay(bool value) {
+    if (highlightClipOverlay == value) return;
+    _set(() => highlightClipOverlay = value);
+    renderer?.schedule();
+  }
+
+  void setHistogramDocked(bool docked) {
+    settings.set('histogramDocked', docked);
+    if (docked) {
+      histogramOpen = false;
+      settings.set('histogramCollapsed', false);
+    } else {
+      histogramOpen = true;
+    }
+    notifyListeners();
+    renderer?.schedule();
+  }
+
+  void toggleHistogramCollapsed() {
+    final next = !histogramCollapsed;
+    settings.set('histogramCollapsed', next);
+    notifyListeners();
+    if (!next) renderer?.schedule();
+  }
+
+  void toggleToneCurve() {
+    settings.set('showToneCurve', !toneCurveShown);
+    notifyListeners();
+  }
 
   /// Whether the format tiles show a quarter of the frame, where grain and halation tell.
   @override
@@ -347,6 +446,32 @@ class EditorModel extends ChangeNotifier implements RenderHost {
       };
 
   @override
+  void syncHdrState(Json answer) {
+    final active = answer['hdrActive'] as bool?;
+    final disp = (answer['displayHeadroom'] as num?)?.toDouble();
+    final dispStops = (answer['displayHeadroomStops'] as num?)?.toDouble();
+    final targetStops = (answer['targetHeadroomStops'] as num?)?.toDouble();
+    var changed = false;
+    if (active != null && active != hdrActive) {
+      hdrActive = active;
+      changed = true;
+    }
+    if (disp != null && (disp - displayHeadroom).abs() > 1e-3) {
+      displayHeadroom = disp;
+      changed = true;
+    }
+    if (dispStops != null && (dispStops - displayHeadroomStops).abs() > 1e-3) {
+      displayHeadroomStops = dispStops;
+      changed = true;
+    }
+    if (targetStops != null && (targetStops - targetHeadroomStops).abs() > 1e-3) {
+      targetHeadroomStops = targetStops;
+      changed = true;
+    }
+    if (changed) notifyListeners();
+  }
+
+  @override
   void measured(HistogramData? data) {
     if (identical(histogram, data)) return;
     histogram = data;
@@ -393,6 +518,18 @@ class EditorModel extends ChangeNotifier implements RenderHost {
       renderer = Renderer(engine: engine, catalogue: catalogue, host: this, presenter: presenter);
       // A screen with more or less light above white takes the photograph developed for it.
       presenter?.onHeadroomChange = () => renderer?.schedule();
+      if (presenter == null && !headless) {
+        void applyHeadroom(double ratio) {
+          final stops = ratio > 1.0 ? (math.log(ratio) / math.ln2) : 0.0;
+          if ((ratio - displayHeadroom).abs() > 0.02) {
+            displayHeadroom = ratio;
+            displayHeadroomStops = stops;
+            notifyListeners();
+            renderer?.schedule();
+          }
+        }
+        DisplayHeadroomMonitor.attach(applyHeadroom).then(applyHeadroom).ignore();
+      }
       startup.value = StartupState.ready;
     } catch (e) {
       startupError = '$e';
@@ -514,7 +651,8 @@ class EditorModel extends ChangeNotifier implements RenderHost {
         }
         // A photograph opened before starts from the edit it was left with.
         final identity = file.identity ?? json['identity'] as String?;
-        final start = keptEdits.startingEdit(identity, stock);
+        final headroom = ((json['hdr'] as Map?)?['headroom'] as num?)?.toDouble() ?? 1;
+        final start = keptEdits.startingEdit(identity, stock, headroom: headroom);
         final waiting = strip.frames.peek(key);
         final doc = PhotoDocument(
           path: key,
@@ -523,7 +661,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
           height: (json['naturalHeight'] as num).toInt(),
           identity: identity,
           raw: json['original'] != null,
-          headroom: ((json['hdr'] as Map?)?['headroom'] as num?)?.toDouble() ?? 1,
+          headroom: headroom,
           // A new scan starts as a negative, as its roll reads; one opened before keeps the edit
           // it was left with, and one that waited in the strip the edit it showed there.
           history: History(waiting != null
