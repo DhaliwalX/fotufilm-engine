@@ -243,6 +243,82 @@
     "provenance": "Apple App Store marketing badge Download_on_the_App_Store_Badge_US-UK_RGB_blk_4SVG_092917, unmodified; Apple artwork used only to link to the app's App Store listing under the App Store Marketing Guidelines (https://developer.apple.com/app-store/marketing/guidelines/).",
     "sha256": "a26fc5b38380272c92e9019a2eb8b45542a66814b3e2b203772db8904b9fb99f"
   },
+  "docs/assets/readme/app-darkroom-film.jpg": {
+    "provenance": "Screenshot of Fotufilm Desktop (dark mode) developing a camera RAW on Fujichrome Velvia 50; MUAStudio Inc.; Apache-2.0.",
+    "sha256": "cda5ba737d248aa17429ddbc425c1b49724a28c93446205b4bff289220089acd"
+  },
+  "docs/assets/readme/app-darkroom-negative.jpg": {
+    "provenance": "Screenshot of Fotufilm Desktop (dark mode) converting a 35 mm camera-scanned colour negative (Fujifilm 400, 50% colour separation) with film-base and density-window controls; MUAStudio Inc.; Apache-2.0.",
+    "sha256": "6478a70f7414dcc5792c9fc640c592940cb9ab13d1bb6d38bca4fbc1fdf61c53"
+  },
+  "docs/assets/readme/app-darkroom-print.jpg": {
+    "provenance": "Screenshot of Fotufilm Desktop (dark mode) printing Vision3 500T onto Kodak Vision 2383 in the Print panel; MUAStudio Inc.; Apache-2.0.",
+    "sha256": "c74fc5efec8dee153e6df1e444f4656fef9729246e17d98fe95d2bfdbb52c406"
+  },
+  "docs/assets/readme/hero-fuji.jpg": {
+    "provenance": "Project-authored photograph developed with Fotufilm (Ilford Delta 3200 Professional with Wratten yellow filter), Mount Fuji monochrome study for the repository README hero; MUAStudio Inc.; Apache-2.0.",
+    "sha256": "210cb4f5e38197c11792bd8326ff3686fb9f6b46afc128450936fd0e605ea8e1"
+  },
+  "docs/assets/readme/scan-dotonbori-fotufilm.jpg": {
+    "provenance": "Project-authored 35 mm colour negative (Kodak Portra 400, Osaka) converted with Fotufilm Desktop (50% colour separation); MUAStudio Inc.; Apache-2.0.",
+    "sha256": "a5049d0b5a743fb0dc61e3430f67e30be37fcb3683c34c0b9c86bf1b0a38e0e5"
+  },
+  "docs/assets/readme/scan-dotonbori-noritsu.jpg": {
+    "provenance": "Commercial Noritsu lab scan of the same 35 mm negative frame (Kodak Portra 400, Osaka) for comparison; MUAStudio Inc.; Apache-2.0.",
+    "sha256": "051dd0bf771f79ecc418279889977ccaf73daa7b690e7addb644e7177161a532"
+  },
+  "docs/assets/readme/scan-dotonbori-raw.jpg": {
+    "provenance": "Project-authored 35 mm camera-scanned colour negative (Kodak Portra 400, Osaka) prior to inversion; MUAStudio Inc.; Apache-2.0.",
+    "sha256": "23538e0cd9de0e35b1a876636c58a8b7b73048f069c4b675a31fc5589c8f24df"
+  },
+  "docs/assets/readme/scan-kamo-fotufilm.jpg": {
+    "provenance": "Project-authored 35 mm colour negative (Fujifilm 400, Kyoto) converted with Fotufilm Desktop (50% colour separation); MUAStudio Inc.; Apache-2.0.",
+    "sha256": "a6c287021433bc342bdbd56da838feda1662ed68c14ba5c5b62faae6724e9c0d"
+  },
+  "docs/assets/readme/scan-kamo-noritsu.jpg": {
+    "provenance": "Commercial Noritsu lab scan of the same 35 mm negative frame (Fujifilm 400, Kyoto) for comparison; MUAStudio Inc.; Apache-2.0.",
+    "sha256": "8698ee5a0433290a5cf524d307f718caa0c08e51634f1d2c18d5479325cfbb05"
+  },
+  "docs/assets/readme/scan-kamo-raw.jpg": {
+    "provenance": "Project-authored 35 mm camera-scanned colour negative (Fujifilm 400, Kyoto) prior to inversion; MUAStudio Inc.; Apache-2.0.",
+    "sha256": "41fddd1b00e2ebdfb28fe0a586e32f795bdc4b5ba5cc7c5cd55284f994c2fc4a"
+  },
+  "docs/assets/readme/scan-miyajima-fotufilm.jpg": {
+    "provenance": "Project-authored 35 mm colour negative (Fujifilm 400, Miyajima) converted with Fotufilm Desktop (50% colour separation); MUAStudio Inc.; Apache-2.0.",
+    "sha256": "5d1b044e74d85492a5a52b0c1a496bfadbd3582fc29df00d8344edf1a4346ad1"
+  },
+  "docs/assets/readme/scan-miyajima-noritsu.jpg": {
+    "provenance": "Commercial Noritsu lab scan of the same 35 mm negative frame (Fujifilm 400, Miyajima) for comparison; MUAStudio Inc.; Apache-2.0.",
+    "sha256": "4ab7735d17a2834efce11cf31d55ca1da525680a366fc02f082bd52ebe9863aa"
+  },
+  "docs/assets/readme/scan-miyajima-raw.jpg": {
+    "provenance": "Project-authored 35 mm camera-scanned colour negative (Fujifilm 400, Miyajima) prior to inversion; MUAStudio Inc.; Apache-2.0.",
+    "sha256": "e6d4f60ab5a6518541f2ecdad700002c982a6441f3f32f0f6babe20f06e9408e"
+  },
+  "docs/assets/readme/sim-gold200.jpg": {
+    "provenance": "Project-authored camera RAW developed with Fotufilm (Kodak Gold 200, Digital Reference Auto Levels, film grain model, perspective leveled); MUAStudio Inc.; Apache-2.0.",
+    "sha256": "d4f8575f5939cec9f1b17d990d4abb2feebf6b9e1c791cd06b97022125dca360"
+  },
+  "docs/assets/readme/sim-kodachrome64.jpg": {
+    "provenance": "Project-authored camera RAW developed with Fotufilm (Kodak Kodachrome 64, film grain model, perspective leveled); MUAStudio Inc.; Apache-2.0.",
+    "sha256": "006d1ad2a0e43ece35b260554799978d6b9218c0d4e02eba0e054adc8a59a0aa"
+  },
+  "docs/assets/readme/sim-portra400-ektacolor.jpg": {
+    "provenance": "Project-authored camera RAW developed with Fotufilm (Kodak Portra 400 with Wratten 81C warming filter printed onto Kodak Ektacolor Edge, +0.6 EV, film grain model, perspective leveled); MUAStudio Inc.; Apache-2.0.",
+    "sha256": "5ab3cb358a1d9c1b736831d24c9d3f88f0a37ff13e726d838db9ffba5ff11f68"
+  },
+  "docs/assets/readme/sim-trix400.jpg": {
+    "provenance": "Project-authored camera RAW developed with Fotufilm (Kodak Tri-X 400, Digital Reference Auto Levels, film grain model); MUAStudio Inc.; Apache-2.0.",
+    "sha256": "576e773708282067d439d01a2dbd485fb603609ea6e0d2e9825d82e4eb1da7f0"
+  },
+  "docs/assets/readme/sim-velvia50.jpg": {
+    "provenance": "Project-authored camera RAW developed with Fotufilm (Fujichrome Velvia 50, +0.75 EV, film grain model); MUAStudio Inc.; Apache-2.0.",
+    "sha256": "f63aec03a46d45fbfb11571c0113fb06db5afced8f144025ddadb4358fb81ffa"
+  },
+  "docs/assets/readme/sim-vision500t-2383.jpg": {
+    "provenance": "Project-authored camera RAW developed with Fotufilm (Vision3 500T printed onto Kodak Vision 2383, +0.75 EV, film grain model, perspective leveled); MUAStudio Inc.; Apache-2.0.",
+    "sha256": "6f407ddaf80a1f03f2b27de01df62cd587d1740a65f8c7a319c0c9ec6e2fa487"
+  },
   "finalcut/MotionTemplate/Fotufilm.moef": {
     "provenance": "Project-authored Motion effect template, regenerated from EditorControlCatalogue with positive print media; no photography or manufacturer artwork.",
     "sha256": "bd7ca99cacfaf9133d4904b46f9e7647d49c21c287fa7f4e9a29abe6d45e3e11"

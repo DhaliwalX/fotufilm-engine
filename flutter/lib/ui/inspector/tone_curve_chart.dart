@@ -67,16 +67,49 @@ class _ToneCurveChartState extends State<ToneCurveChart> {
             child: Semantics(
               label: 'Tone curve',
               value: _description(curve),
-              child: AspectRatio(
-                aspectRatio: 280 / 168,
-                child: CustomPaint(
-                  painter: ToneCurvePainter(
-                    curve: curve,
-                    tones: editor.histogram?.sdrLuma,
-                    palette: palette,
-                    colors: histogramColors(palette.dark),
-                    labelStyle: editorText(context, size: 8, color: palette.muted),
-                  ),
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                decoration: BoxDecoration(
+                  color: palette.page,
+                  borderRadius: BorderRadius.circular(Metrics.radius),
+                  border: Border.all(color: palette.gray300.withValues(alpha: 0.45)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(children: [
+                      Text(
+                        'Tone Curve',
+                        style: editorText(context, size: TextSizes.caption, weight: FontWeight.w600),
+                      ),
+                      const Spacer(),
+                      Text(
+                        '${(curve.green.first * 255).round()} – ${(curve.green.last * 255).round()}',
+                        style: editorText(
+                          context,
+                          size: TextSizes.caption,
+                          color: palette.muted,
+                          weight: FontWeight.w600,
+                        ),
+                      ),
+                    ]),
+                    const SizedBox(height: 6),
+                    AspectRatio(
+                      aspectRatio: 260 / 138,
+                      child: RepaintBoundary(
+                        child: CustomPaint(
+                          painter: ToneCurvePainter(
+                            curve: curve,
+                            tones: editor.histogram?.sdrLuma,
+                            palette: palette,
+                            colors: histogramColors(palette.dark),
+                            labelStyle: editorText(context, size: 8, color: palette.muted),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
@@ -108,77 +141,112 @@ class ToneCurvePainter extends CustomPainter {
   final Map<String, Color> colors;
   final TextStyle labelStyle;
 
-  // The plane, in the 280-point-wide design space the inspector's charts share.
-  static const _left = 12.0, _right = 268.0, _top = 6.0, _bottom = 150.0;
-
-  double _x(double code) => _left + code / 255 * (_right - _left);
-  double _y(double value) => _bottom - value.clamp(0.0, 1.0) * (_bottom - _top);
-
   @override
   void paint(Canvas canvas, Size size) {
-    final k = size.width / 280;
-    canvas.save();
-    canvas.scale(k);
-    final hairline = 1 / k;
+    const barThick = 3.5;
+    const barGap = 2.5;
+    final plot = Rect.fromLTRB(
+      barThick + barGap,
+      2.0,
+      size.width - 2.0,
+      size.height - barThick - barGap,
+    );
+    if (plot.width <= 4 || plot.height <= 4) return;
 
-    // The picture's tones, behind everything: a square-root scale keeps a sky's spike from
-    // flattening the rest.
+    double xOf(double u) => plot.left + u.clamp(0.0, 1.0) * plot.width;
+    double yOf(double v) => plot.bottom - v.clamp(0.0, 1.0) * plot.height;
+
+    // 1. Tonal gradient ramps along bottom (input) and left (output), matching NegativeToneCurveEditor.
+    final bottomBar = Rect.fromLTWH(plot.left, plot.bottom + barGap, plot.width, barThick);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(bottomBar, const Radius.circular(1.5)),
+      Paint()
+        ..shader = const LinearGradient(
+          colors: [Color(0xFF181818), Color(0xFFE6E6E6)],
+        ).createShader(bottomBar),
+    );
+    final leftBar = Rect.fromLTWH(plot.left - barThick - barGap, plot.top, barThick, plot.height);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(leftBar, const Radius.circular(1.5)),
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.bottomCenter,
+          end: Alignment.topCenter,
+          colors: [Color(0xFF181818), Color(0xFFE6E6E6)],
+        ).createShader(leftBar),
+    );
+
+    final plotRRect = RRect.fromRectAndRadius(plot, const Radius.circular(4));
+    canvas.drawRRect(plotRRect, Paint()..color = palette.gray300.withValues(alpha: 0.16));
+
+    canvas.save();
+    canvas.clipRRect(plotRRect);
+
+    // 2. Smooth luminance histogram silhouette using the negative-style 0.65 gamma compression.
     final counts = smoothHistogram(tones ?? const <int>[]);
     final peak = counts.fold<double>(0, (m, v) => math.max(m, v.toDouble()));
-    if (peak > 0) {
-      final fill = Path()..moveTo(_x(0), _bottom);
+    if (peak > 0 && counts.length > 1) {
+      final fill = Path()..moveTo(plot.left, plot.bottom);
+      final denom = (counts.length - 1).toDouble();
       for (var i = 0; i < counts.length; i++) {
-        fill.lineTo(_x(i.toDouble()), _bottom - math.sqrt(counts[i] / peak) * (_bottom - _top));
+        final x = xOf(i / denom);
+        final h = math.pow(counts[i] / peak, 0.65).toDouble() * plot.height * 0.82;
+        fill.lineTo(x, plot.bottom - h);
       }
       fill
-        ..lineTo(_x(255), _bottom)
+        ..lineTo(plot.right, plot.bottom)
         ..close();
-      canvas.drawPath(fill, Paint()..color = colors['luma']!.withValues(alpha: .16));
+      canvas.drawPath(fill, Paint()..color = palette.gray700.withValues(alpha: 0.28));
     }
 
-    // Quarter grid, the frame, and the identity the curves are read against.
-    final grid = Paint()
-      ..color = palette.border
-      ..strokeWidth = hairline;
-    for (var q = 0; q <= 4; q++) {
-      final code = q * 255 / 4;
-      canvas.drawLine(Offset(_x(code), _top), Offset(_x(code), _bottom), grid);
-      canvas.drawLine(Offset(_left, _y(q / 4)), Offset(_right, _y(q / 4)), grid);
-    }
-    final identity = Paint()
-      ..color = palette.muted.withValues(alpha: .5)
-      ..strokeWidth = hairline;
-    for (var d = 0.0; d < 1; d += 0.04) {
-      canvas.drawLine(Offset(_x(d * 255), _y(d)),
-          Offset(_x(math.min(d + 0.02, 1) * 255), _y(math.min(d + 0.02, 1))), identity);
+    // 3. 4x4 grid with subtle center crosshair + dashed diagonal identity line.
+    final gridFine = Paint()
+      ..color = palette.border.withValues(alpha: 0.45)
+      ..strokeWidth = 0.8;
+    final gridMid = Paint()
+      ..color = palette.border.withValues(alpha: 0.85)
+      ..strokeWidth = 1.0;
+    for (var q = 1; q <= 3; q++) {
+      final frac = q / 4.0;
+      final paint = q == 2 ? gridMid : gridFine;
+      final gx = xOf(frac);
+      final gy = yOf(frac);
+      canvas.drawLine(Offset(gx, plot.top), Offset(gx, plot.bottom), paint);
+      canvas.drawLine(Offset(plot.left, gy), Offset(plot.right, gy), paint);
     }
 
+    final diagPaint = Paint()
+      ..color = palette.muted.withValues(alpha: 0.36)
+      ..strokeWidth = 1.0;
+    const dashes = 26;
+    for (var i = 0; i < dashes; i += 2) {
+      final t0 = i / dashes;
+      final t1 = math.min((i + 1) / dashes, 1.0);
+      canvas.drawLine(Offset(xOf(t0), yOf(t0)), Offset(xOf(t1), yOf(t1)), diagPaint);
+    }
+
+    // 4. Per-channel film response curves.
     for (final (values, name) in [
       (curve.red, 'red'),
       (curve.green, 'green'),
       (curve.blue, 'blue'),
     ]) {
-      final path = Path()..moveTo(_x(0), _y(values[0]));
+      final path = Path()..moveTo(xOf(0), yOf(values[0]));
+      final denom = (values.length - 1).toDouble();
       for (var i = 1; i < values.length; i++) {
-        path.lineTo(_x(i * 255 / (values.length - 1)), _y(values[i]));
+        path.lineTo(xOf(i / denom), yOf(values[i]));
       }
       canvas.drawPath(
-          path,
-          Paint()
-            ..style = PaintingStyle.stroke
-            ..color = colors[name]!
-            ..strokeWidth = 1.4
-            ..strokeJoin = StrokeJoin.round);
+        path,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..color = colors[name]!
+          ..strokeWidth = 1.5
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
     }
 
-    for (final code in const [0, 128, 255]) {
-      final label = TextPainter(
-        text: TextSpan(text: '$code', style: labelStyle),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      final x = (_x(code.toDouble()) - label.width / 2).clamp(0.0, 280 - label.width);
-      label.paint(canvas, Offset(x, _bottom + 4));
-    }
     canvas.restore();
   }
 
