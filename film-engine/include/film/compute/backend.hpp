@@ -28,6 +28,10 @@ enum class PixelFormat : uint8_t {
     BGRA8Unorm   = 5, // Fragment render-target delivery
     RGB10A2Unorm = 6, // Fragment render-target 10-bit delivery
     RGBA16Unorm  = 7, // 16-bit normalized linear/sRGB/P3 render-target delivery
+    R8Unorm      = 8, // 8-bit single-plane camera luma (NV12)
+    RG8Unorm     = 9, // 8-bit bi-planar camera chroma (NV12)
+    R16Unorm     = 10, // 10/16-bit single-plane camera luma (x420)
+    RG16Unorm    = 11, // 10/16-bit bi-planar camera chroma (x420)
 };
 
 constexpr uint32_t bytesPerPixel(PixelFormat fmt) noexcept {
@@ -40,6 +44,10 @@ constexpr uint32_t bytesPerPixel(PixelFormat fmt) noexcept {
         case PixelFormat::BGRA8Unorm:   return 4;
         case PixelFormat::RGB10A2Unorm: return 4;
         case PixelFormat::RGBA16Unorm:  return 8;
+        case PixelFormat::R8Unorm:      return 1;
+        case PixelFormat::RG8Unorm:     return 2;
+        case PixelFormat::R16Unorm:     return 2;
+        case PixelFormat::RG16Unorm:    return 4;
     }
     return 0;
 }
@@ -294,6 +302,15 @@ public:
         (void)external_queue;
         (void)wait_for_completion;
         return submitAndWait(record, out_stats);
+    }
+
+    // Encode commands directly into a caller-owned, not-yet-committed native command buffer
+    // (id<MTLCommandBuffer> on Metal) without committing or waiting.
+    virtual bool encodeIntoExternalCommandBuffer(void* external_cmd_buf,
+                                                 const std::function<void(IGpuCommandEncoder&)>& record) {
+        (void)external_cmd_buf;
+        (void)record;
+        return false;
     }
 
     virtual void trimScratch() {}

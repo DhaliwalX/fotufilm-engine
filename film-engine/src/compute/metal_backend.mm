@@ -24,6 +24,10 @@ MTLPixelFormat toMetalFormat(PixelFormat fmt) noexcept {
         case PixelFormat::BGRA8Unorm:   return MTLPixelFormatBGRA8Unorm;
         case PixelFormat::RGB10A2Unorm: return MTLPixelFormatRGB10A2Unorm;
         case PixelFormat::RGBA16Unorm:  return MTLPixelFormatRGBA16Unorm;
+        case PixelFormat::R8Unorm:      return MTLPixelFormatR8Unorm;
+        case PixelFormat::RG8Unorm:     return MTLPixelFormatRG8Unorm;
+        case PixelFormat::R16Unorm:     return MTLPixelFormatR16Unorm;
+        case PixelFormat::RG16Unorm:    return MTLPixelFormatRG16Unorm;
     }
     return MTLPixelFormatRGBA16Float;
 }
@@ -627,6 +631,27 @@ public:
             if (out_stats) {
                 out_stats->cpu_submit_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
                 out_stats->gpu_ms = 0.0;
+            }
+            return true;
+        }
+    }
+
+    bool encodeIntoExternalCommandBuffer(void* external_cmd_buf,
+                                         const std::function<void(IGpuCommandEncoder&)>& record) override
+    {
+        @autoreleasepool {
+            if (!external_cmd_buf) return false;
+            id<MTLCommandBuffer> cb = (__bridge id<MTLCommandBuffer>)external_cmd_buf;
+            if (!cb || cb.device != device_) {
+                std::cerr << "[FilmCompute/Metal] external MTLCommandBuffer is nil or belongs to a different MTLDevice\n";
+                return false;
+            }
+            MetalCommandEncoder enc(*this, cb);
+            record(enc);
+            enc.endActiveComputeEncoder();
+            if (enc.hadError()) {
+                std::cerr << "[FilmCompute/Metal] encodeIntoExternalCommandBuffer recorded invalid resource/pipeline binding\n";
+                return false;
             }
             return true;
         }

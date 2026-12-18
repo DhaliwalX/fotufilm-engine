@@ -46,7 +46,11 @@ typedef enum ff_pixel_format {
     FF_FMT_RGBA8_UNORM   = 4, /* Core baseline compute & fragment delivery */
     FF_FMT_BGRA8_UNORM   = 5, /* Fragment render-target delivery */
     FF_FMT_RGB10A2_UNORM = 6, /* Fragment render-target 10-bit delivery */
-    FF_FMT_RGBA16_UNORM  = 7  /* Fragment render-target 16-bit unorm delivery */
+    FF_FMT_RGBA16_UNORM  = 7, /* Fragment render-target 16-bit unorm delivery */
+    FF_FMT_R8_UNORM      = 8, /* 8-bit single-plane camera luma (NV12) */
+    FF_FMT_RG8_UNORM     = 9, /* 8-bit bi-planar camera chroma (NV12) */
+    FF_FMT_R16_UNORM     = 10, /* 10/16-bit single-plane camera luma (x420) */
+    FF_FMT_RG16_UNORM    = 11  /* 10/16-bit bi-planar camera chroma (x420) */
 } ff_pixel_format_t;
 
 typedef enum ff_surface_usage {
@@ -824,6 +828,44 @@ ff_status_t ff_stream_render_metal_buffers(ff_session_stream_t session,
                                            const ff_ofx_metal_buffer_io_t* io,
                                            const ff_stream_desc_t* desc,
                                            ff_stream_frame_result_t* out_result);
+
+/* Direct bi-planar YCbCr camera plane descriptor for zero-intermediate-scene 4K60 streaming.
+ * mode: 0 = 10-bit x420 (BT.2020 video range + HLG/AppleLog), 1 = 8-bit NV12 (BT.709 + sRGB)
+ * source_a: for x420: 0=HLG, 1=AppleLog; for NV12: 0=video range, 1=full range
+ * mat_to_rec2020: row-major 3x3 matrix mapping decoded source primaries into linear Rec.2020.
+ */
+typedef struct ff_ycbcr_input_desc {
+    ff_external_gpu_surface_t luma;
+    ff_external_gpu_surface_t chroma;
+    uint32_t                  mode;
+    uint32_t                  source_a;
+    float                     scene_scale;
+    float                     chroma_offset_x;
+    float                     chroma_offset_y;
+    float                     input_gain;
+    float                     mat_to_rec2020[9];
+} ff_ycbcr_input_desc_t;
+
+/* Encode one stream frame directly into a caller-owned, not-yet-committed MTLCommandBuffer
+ * without committing or waiting (eliminates CPU-GPU stalls and extra command buffers at 4K60!).
+ * Caller must ensure ring_depth > max in-flight command buffers (e.g. ring_depth=3, maxInFlight=2).
+ */
+ff_status_t ff_stream_encode_metal_command_buffer(ff_session_stream_t session,
+                                                  void* external_mtl_cmd_buf,
+                                                  const ff_external_gpu_surface_t* input_ext,
+                                                  const ff_stream_desc_t* desc,
+                                                  const ff_external_gpu_surface_t* output_ext,
+                                                  ff_stream_frame_result_t* out_result);
+
+/* Same as ff_stream_encode_metal_command_buffer, reading bi-planar YCbCr camera planes directly
+ * inside UpstreamExpose (eliminates the intermediate full-res RGBA16F scene texture and 133 MB DRAM pass!).
+ */
+ff_status_t ff_stream_encode_metal_ycbcr_command_buffer(ff_session_stream_t session,
+                                                        void* external_mtl_cmd_buf,
+                                                        const ff_ycbcr_input_desc_t* ycbcr_in,
+                                                        const ff_stream_desc_t* desc,
+                                                        const ff_external_gpu_surface_t* output_ext,
+                                                        ff_stream_frame_result_t* out_result);
 
 /* LiveScanSession (Zero-Alloc Real-Time Negative/Scan Live Preview) */
 ff_status_t ff_session_live_scan_create(ff_context_t ctx, ff_session_live_scan_t* out_session);

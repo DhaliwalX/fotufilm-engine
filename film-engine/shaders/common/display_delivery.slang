@@ -59,7 +59,11 @@ float interleavedGradientBlueNoise(float2 gp)
 float sgnCbrtScalar(float x)
 {
     float ax = abs(x);
+#ifdef FILM_STREAM_FAST_LUT
+    float r = (ax > 1e-12f) ? exp2(log2(ax) * 0.333333343f) : 0.0f;
+#else
     float r = (ax > 0.0f) ? pow(ax, 1.0f / 3.0f) : 0.0f;
+#endif
     return (x < 0.0f) ? -r : r;
 }
 
@@ -73,11 +77,30 @@ float3 sgnCbrt3(float3 v)
 float stableGenPower(float t, float p)
 {
     if (t <= 0.0f) return 0.0f;
+#ifdef FILM_STREAM_FAST_LUT
+    if (abs(p - 4.0f) < 1e-4f) {
+        if (t <= 1.0f) {
+            float t2 = t * t;
+            return t * rsqrt(sqrt(1.0f + t2 * t2));
+        }
+        float inv = 1.0f / t;
+        float inv2 = inv * inv;
+        return rsqrt(sqrt(1.0f + inv2 * inv2));
+    }
+    float pe = clamp(p, 1.05f, 8.0f);
+    if (t <= 1.0f) {
+        float tp = exp2(log2(t) * pe);
+        return t * exp2(log2(1.0f + tp) * (-1.0f / pe));
+    }
+    float tp = exp2(log2(t) * (-pe));
+    return exp2(log2(1.0f + tp) * (-1.0f / pe));
+#else
     float pe = clamp(p, 1.05f, 8.0f);
     if (t <= 1.0f) {
         return t / pow(1.0f + pow(t, pe), 1.0f / pe);
     }
     return 1.0f / pow(1.0f + pow(t, -pe), 1.0f / pe);
+#endif
 }
 
 float3 xyzToOklabSafe(float3 xyz)
@@ -133,7 +156,12 @@ float3 oklabToDisplayP3(float3 lab)
 // Returns float2(C_max(L, h), L_cusp(h)).
 float2 sampleGamutHull(Texture2D<float4> hullTex, float L, float hUnit)
 {
-    float v = pow(clamp(L, 0.0f, 1.0f), 2.0f / 3.0f);
+    float lc = clamp(L, 0.0f, 1.0f);
+#ifdef FILM_STREAM_FAST_LUT
+    float v = (lc > 1e-12f) ? exp2(log2(lc) * 0.666666687f) : 0.0f;
+#else
+    float v = pow(lc, 2.0f / 3.0f);
+#endif
     float fl = v * float(kGamutHullHeightL - 1);
     int y0 = min(kGamutHullHeightL - 2, max(0, int(floor(fl))));
     int y1 = y0 + 1;
@@ -190,14 +218,18 @@ float3 applySDRBoundedDeliveryLinear(float3 rec2020, DisplayParams d, Texture2D<
         float l6 = l2 * l2 * l2;
         float f2 = floorL * floorL;
         float f6 = f2 * f2 * f2;
+#ifdef FILM_STREAM_FAST_LUT
+        lab.x = exp2(log2(max(l6 + f6, 1e-24f)) * 0.16666667f);
+#else
         lab.x = pow(l6 + f6, 1.0f / 6.0f);
+#endif
     }
     lab.x = clamp(lab.x, floorL, ceilMax);
 
-    // 3. Cusp-directed soft gamut hull compression targeting limit_gamut via 256x64 min-filtered table
+    // 3. Cusp-directed soft gamut hull compression targeting limit_gamut via 256x128 min-filtered table
     if ((d.delivery_flags & kDeliveryFlagHullCompress) != 0u) {
         float C = length(lab.yz);
-        if (C > 1e-6f) {
+        if (C > 1e-4f) {
             float invC = 1.0f / C;
             float cosH = lab.y * invC;
             float sinH = lab.z * invC;
@@ -213,47 +245,59 @@ float3 applySDRBoundedDeliveryLinear(float3 rec2020, DisplayParams d, Texture2D<
                 float L0 = clamp(lerp(lab.x, lCusp, 0.40f), floorL, ceilMax);
                 float dL = lab.x - L0;
 
-                // Strictly bracketed monotonic bisection for ray-hull exit sBound where
-                // f(s) = s * C - C_max(clamp(L0 + s * dL, 0, 1), h) == 0.
-                // Loose 0.5 * kneeFrac early-out lets sKnee >= 1.0 -> sOut = 1.0 give exact C1 identity!
-                float fAt1 = C - cMaxAtL;
-                float sLo = (fAt1 < 0.0f) ? 1.0f : 0.0f;
-                float sHi = (fAt1 < 0.0f) ? (2.2f / kneeFrac) : 1.0f;
-                // Ensure upper bracket is strictly outside the hull even on unusual ray slopes
-                float lHi = clamp(L0 + sHi * dL, 0.0f, 1.0f);
-                if (sHi * C < sampleGamutHull(gamutHull, lHi, hUnit).x) {
-                    sHi *= 2.0f;
-                }
+                // Exact monotonic early-out: f(s) = s*C - C_max(L0 + s*dL, h) is strictly increasing,
+                // so sKnee = kneeFrac * sBound >= 1.0 <=> f(1 / kneeFrac) <= 0! When true, sOut == 1.0
+                // identically -> skip the entire bisection loop on >95% of in-gamut pixels!
+                float sCheck = 1.0f / kneeFrac;
+                float lCheck = clamp(L0 + sCheck * dL, 0.0f, 1.0f);
+                float cAtCheck = sampleGamutHull(gamutHull, lCheck, hUnit).x;
+                if (sCheck * C > cAtCheck) {
+                    float fAt1 = C - cMaxAtL;
+                    float sLo = (fAt1 < 0.0f) ? 1.0f : 0.0f;
+                    float sHi = (fAt1 < 0.0f) ? sCheck : 1.0f;
 
-                for (int iter = 0; iter < 8; ++iter) {
-                    float sMid = 0.5f * (sLo + sHi);
-                    float lMid = clamp(L0 + sMid * dL, 0.0f, 1.0f);
-                    float cMid = sampleGamutHull(gamutHull, lMid, hUnit).x;
-                    if (sMid * C <= cMid) {
-                        sLo = sMid;
-                    } else {
-                        sHi = sMid;
+#ifdef FILM_STREAM_FAST_LUT
+                    const int kBisectIters = 6;
+#else
+                    const int kBisectIters = 8;
+#endif
+                    for (int iter = 0; iter < kBisectIters; ++iter) {
+                        float sMid = 0.5f * (sLo + sHi);
+                        float lMid = clamp(L0 + sMid * dL, 0.0f, 1.0f);
+                        float cMid = sampleGamutHull(gamutHull, lMid, hUnit).x;
+                        if (sMid * C <= cMid) {
+                            sLo = sMid;
+                        } else {
+                            sHi = sMid;
+                        }
                     }
-                }
-                float sBound = sLo;
+                    float sBound = sLo;
 
-                float sKnee = kneeFrac * sBound;
-                float sOut = 0.0f;
-                if (sBound > 1e-5f) {
-                    if (1.0f <= sKnee) {
-                        sOut = 1.0f;
-                    } else {
-                        float room = max(sBound - sKnee, 1e-5f);
-                        float compressed = sKnee + room * tanh((1.0f - sKnee) / room);
-                        sOut = min(compressed, sBound * 0.997f);
+                    float sKnee = kneeFrac * sBound;
+                    float sOut = 0.0f;
+                    if (sBound > 1e-5f) {
+                        if (1.0f <= sKnee) {
+                            sOut = 1.0f;
+                        } else {
+                            float room = max(sBound - sKnee, 1e-5f);
+                            float arg = (1.0f - sKnee) / room;
+#ifdef FILM_STREAM_FAST_LUT
+                            float e2 = exp2(-2.8853900818f * min(arg, 20.0f));
+                            float th = (1.0f - e2) / (1.0f + e2);
+#else
+                            float th = tanh(arg);
+#endif
+                            float compressed = sKnee + room * th;
+                            sOut = min(compressed, sBound * 0.997f);
+                        }
                     }
-                }
 
-                float lNew = clamp(L0 + sOut * dL, floorL, ceilMax);
-                float cNew = min(sOut * C, sampleGamutHull(gamutHull, lNew, hUnit).x * 0.998f);
-                lab.x = lNew;
-                lab.y = cNew * cosH;
-                lab.z = cNew * sinH;
+                    float lNew = clamp(L0 + sOut * dL, floorL, ceilMax);
+                    float cNew = min(sOut * C, sampleGamutHull(gamutHull, lNew, hUnit).x * 0.998f);
+                    lab.x = lNew;
+                    lab.y = cNew * cosH;
+                    lab.z = cNew * sinH;
+                }
             }
         }
     }

@@ -296,6 +296,18 @@ struct StreamFrameResult {
     std::string           error;              // Non-empty diagnostic reason when ok == false
 };
 
+struct StreamYCbCrInput {
+    compute::GpuTextureHandle luma_tex{};
+    compute::GpuTextureHandle chroma_tex{};
+    uint32_t                  mode = 0u;        // 0 = 10-bit x420 (BT.2020 video + HLG/AppleLog), 1 = 8-bit NV12 (BT.709 + sRGB)
+    uint32_t                  source_a = 0u;    // x420: 0=HLG, 1=AppleLog; NV12: 0=video range, 1=full range
+    float                     scene_scale = 1.0f;
+    float                     chroma_offset_x = 0.0f;
+    float                     chroma_offset_y = 0.0f;
+    float                     input_gain = 1.0f;
+    std::array<float, 9>      mat_to_rec2020 = {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+};
+
 class StreamSession {
 public:
     explicit StreamSession(RenderContext& ctx);
@@ -315,6 +327,15 @@ public:
     StreamFrameResult renderFrame(compute::GpuTextureHandle scene_tex,
                                   const StreamConfig& cfg,
                                   compute::GpuTextureHandle target_tex);
+
+    // Encode one stream frame directly into a caller-owned, not-yet-committed MTLCommandBuffer
+    // (zero waitUntilCompleted; if ycbcr != nullptr, decodes camera planes directly inside UpstreamExpose
+    // with zero intermediate full-res RGBA16F scene texture!).
+    StreamFrameResult encodeMetalCommandBuffer(void* external_mtl_cmd_buf,
+                                               compute::GpuTextureHandle scene_tex,
+                                               const StreamYCbCrInput* ycbcr,
+                                               const StreamConfig& cfg,
+                                               compute::GpuTextureHandle target_tex);
 
     // Zero-copy Resolve OFX Metal buffer path: encodes bottom-up/color-space ingest + StreamSession +
     // color-space/bottom-up egress in ONE single MTLCommandBuffer on Resolve's own MTLCommandQueue!
@@ -362,8 +383,13 @@ private:
         compute::GpuBufferHandle  ubo_deliver{};
         compute::GpuBufferHandle  ubo_stats{};
         compute::GpuBufferHandle  buf_stats_hist{};
+        compute::GpuBufferHandle  ubo_meter_dev{};
         compute::GpuBufferHandle  ubo_meter_grid{};
         compute::GpuBufferHandle  buf_meter_grid{};
+        bool                      has_pending_stats = false;
+        bool                      has_pending_meter = false;
+        uint32_t                  pending_meter_w = 64u;
+        uint32_t                  pending_meter_h = 64u;
     };
 
     struct OfxMetalIoParams {
@@ -384,12 +410,33 @@ private:
     StreamFrameResult renderFrameImpl(compute::GpuTextureHandle scene_tex,
                                       const StreamConfig& cfg,
                                       compute::GpuTextureHandle target_tex,
-                                      const OfxMetalIoParams* ofx_io);
+                                      const OfxMetalIoParams* ofx_io,
+                                      void* external_mtl_cmd_buf = nullptr,
+                                      const StreamYCbCrInput* ycbcr = nullptr);
+
+    void updateNeutralInhibIfNeeded(const graph::ResolvedDirParams& dir_eff, bool enable_dir);
+    bool updateDigitalCurveLutIfNeeded(uint32_t style_code,
+                                       float grade,
+                                       float base_g,
+                                       bool use_shadow_toe,
+                                       bool is_print_hdr,
+                                       float hdr_headroom_stops,
+                                       float hdr_spec_expand,
+                                       float& out_r_min,
+                                       float& out_r_scale);
 
     RenderContext&             ctx_;
     bool                       prepared_ = false;
+    bool                       precise_fp32_ = false;
+    bool                       use_fused_stream_ = false;
     uint32_t                   width_ = 0;
     uint32_t                   height_ = 0;
+    uint32_t                   half_w_ = 0;
+    uint32_t                   half_h_ = 0;
+    uint32_t                   qtr_w_ = 0;
+    uint32_t                   qtr_h_ = 0;
+    uint32_t                   meter_w_ = 0;
+    uint32_t                   meter_h_ = 0;
     uint32_t                   halo_stride_ = 1;
     uint32_t                   halo_base_w_ = 0;
     uint32_t                   halo_base_h_ = 0;
@@ -452,6 +499,12 @@ private:
     compute::GpuTextureHandle  tex_exp_{};
     compute::GpuTextureHandle  tex_tmp_a_{};
     compute::GpuTextureHandle  tex_tmp_b_{};
+    compute::GpuTextureHandle  tex_mtf_half_{};
+    compute::GpuTextureHandle  tex_dir_half_a_{};
+    compute::GpuTextureHandle  tex_dir_half_b_{};
+    compute::GpuTextureHandle  tex_dir_qtr_a_{};
+    compute::GpuTextureHandle  tex_dir_qtr_b_{};
+    compute::GpuTextureHandle  tex_dev_meter_{};
     compute::GpuTextureHandle  tex_halo_base_{};
     std::vector<compute::GpuTextureHandle> tex_halo_pyr_;
     std::vector<compute::GpuBufferHandle>  halo_ds_ubos_;
@@ -460,6 +513,14 @@ private:
 
     std::vector<RingSlot>      slots_;
     compute::GpuBufferHandle   buf_film_hd_{};
+    std::vector<graph::Float4> film_curve_cpu_;
+    uint64_t                   prepared_neutral_dir_hash_ = 0;
+    uint64_t                   prepared_digital_lut_hash_ = 0;
+    float                      digital_lut_r_min_ = -1.80f;
+    float                      digital_lut_r_scale_ = 511.0f / 3.00f;
+    uint64_t                   prepared_inline_mtf_hash_ = 0;
+    bool                       cached_inline_mtf_valid_ = false;
+    std::array<float, 4>       cached_inline_mtf_{0.0f, 0.0f, 0.0f, 0.0f};
     compute::GpuBufferHandle   buf_print_hd_{};
     compute::GpuSamplerHandle  linear_sampler_{};
     float                      film_lh_min_ = -3.5f, film_lh_max_ = 2.5f;
@@ -470,6 +531,13 @@ private:
 
     // Pre-resolved pipelines & PINNED LUTs cached at prepare() time
     compute::GpuComputePipelineHandle pso_expose_{};
+    compute::GpuComputePipelineHandle pso_copy_lut3d_f16_{};
+    compute::GpuComputePipelineHandle pso_expose_stream_{};
+    compute::GpuComputePipelineHandle pso_expose_stream_ycbcr_{};
+    compute::GpuComputePipelineHandle pso_mtf_2d_fast_{};
+    compute::GpuComputePipelineHandle pso_blur_linear_1d_{};
+    compute::GpuComputePipelineHandle pso_meter_dev_color_{};
+    compute::GpuComputePipelineHandle pso_meter_dev_mono_{};
     compute::GpuComputePipelineHandle pso_downsample_{};
     compute::GpuComputePipelineHandle pso_blur_{};
     compute::GpuComputePipelineHandle pso_blur_h16_{};
@@ -483,10 +551,15 @@ private:
     compute::GpuComputePipelineHandle pso_meter_grid_{};
     compute::GpuComputePipelineHandle pso_meter_grid_mono_{};
     compute::GpuRenderPipelineHandle  pso_deliver_{};
+    compute::GpuRenderPipelineHandle  pso_fused_deliver_{};
+    compute::GpuRenderPipelineHandle  pso_fused_deliver_fast_{};
 
     compute::GpuTextureHandle  lut_exposure_{};
     compute::GpuTextureHandle  lut_film_to_recv_{};
     compute::GpuTextureHandle  lut_print_to_xyz_{};
+    compute::GpuTextureHandle  lut_exposure_f16_{};
+    compute::GpuTextureHandle  lut_film_to_recv_f16_{};
+    compute::GpuTextureHandle  lut_print_to_xyz_f16_{};
     graph::SpectralLUTCache::ScopedPin pin_exposure_{};
     graph::SpectralLUTCache::ScopedPin pin_film_to_recv_{};
     graph::SpectralLUTCache::ScopedPin pin_print_to_xyz_{};
