@@ -34,12 +34,10 @@ class WebPlatformPresenter implements PresenterBackend {
   WebPlatformPresenter._(
     this._engine,
     this.layers, {
-    required double headroom,
-    required double stops,
-    required bool exact,
-  })  : _headroom = headroom,
-        _stops = stops,
-        _exact = exact {
+    required this._headroom,
+    required this._stops,
+    required this._exact,
+  }) {
     _engine.onHeadroomChange(
       ((_WebDisplayHeadroom info) {
         _applyDisplay(info);
