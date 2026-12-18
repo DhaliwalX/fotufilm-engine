@@ -106,12 +106,12 @@ bool parseISO21496(const uint8_t *data, size_t len, ISO21496Metadata &out) {
     return out.valid;
 }
 
-/// Scans `file` for an embedded secondary JPEG carrying an ISO 21496-1 APP2 gain map.
-bool findAndDecodeGainMap(const std::vector<uint8_t> &file, Raster &gmRaster, ISO21496Metadata &meta) {
+/// Scans the `fileSize` bytes at `file` for an embedded secondary JPEG carrying an ISO 21496-1 APP2 gain map.
+bool findAndDecodeGainMap(const uint8_t *file, size_t fileSize, Raster &gmRaster, ISO21496Metadata &meta) {
     static constexpr char kISO21496[] = "urn:iso:std:iso:ts:21496:-1";
     static constexpr size_t kISOLen = sizeof(kISO21496); // includes NUL
     // Locate secondary SOI (FF D8 FF) after the primary image header.
-    for (size_t offset = 2; offset + 16 < file.size(); ++offset) {
+    for (size_t offset = 2; offset + 16 < fileSize; ++offset) {
         if (file[offset] != 0xFF || file[offset + 1] != 0xD8 || file[offset + 2] != 0xFF)
             continue;
         jpeg_decompress_struct gmInfo;
@@ -124,7 +124,7 @@ bool findAndDecodeGainMap(const std::vector<uint8_t> &file, Raster &gmRaster, IS
             continue;
         }
         jpeg_create_decompress(&gmInfo);
-        jpeg_mem_src(&gmInfo, file.data() + offset, static_cast<unsigned long>(file.size() - offset));
+        jpeg_mem_src(&gmInfo, file + offset, static_cast<unsigned long>(fileSize - offset));
         jpeg_save_markers(&gmInfo, JPEG_APP0 + 2, 0xFFFF);
         if (jpeg_read_header(&gmInfo, TRUE) != JPEG_HEADER_OK) {
             jpeg_destroy_decompress(&gmInfo);
@@ -226,7 +226,7 @@ Raster decodeJPEG(const std::string &path, ffc_capture &capture) {
     // Apply ISO 21496-1 / Ultra HDR secondary gain map when present in MPF JPEG.
     Raster gmRaster;
     ISO21496Metadata gmMeta;
-    if (findAndDecodeGainMap(file, gmRaster, gmMeta) && gmRaster.width > 0 && gmRaster.height > 0) {
+    if (findAndDecodeGainMap(file.data(), file.size(), gmRaster, gmMeta) && gmRaster.width > 0 && gmRaster.height > 0) {
         std::vector<float> baseLinear = sceneLinear(raster, false);
         const uint32_t w = raster.width, h = raster.height;
         const uint32_t gw = gmRaster.width, gh = gmRaster.height;
@@ -354,7 +354,7 @@ Raster decodeJPEGReduced(const uint8_t *bytes, size_t length, uint32_t minEdge) 
     // Apply ISO 21496-1 / Ultra HDR secondary gain map when present in MPF JPEG.
     Raster gmRaster;
     ISO21496Metadata gmMeta;
-    if (findAndDecodeGainMap(file, gmRaster, gmMeta) && gmRaster.width > 0 && gmRaster.height > 0) {
+    if (findAndDecodeGainMap(bytes, length, gmRaster, gmMeta) && gmRaster.width > 0 && gmRaster.height > 0) {
         std::vector<float> baseLinear = sceneLinear(raster, false);
         const uint32_t w = raster.width, h = raster.height;
         const uint32_t gw = gmRaster.width, gh = gmRaster.height;

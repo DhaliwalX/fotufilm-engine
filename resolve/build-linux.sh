@@ -16,16 +16,26 @@ KERNELS="${FOTUFILM_LINUX_KERNELS:-build/halide-linux-x86_64}"
 CXX="${CXX:-clang++}"
 
 # The version the host reads from the plugin, from version.env as on the Mac; see resolve/build.sh
-# for why the major stays 1.
+# for why the OFX major stays 1 (2.0 reports 1.200).
 source version.env
 VERSION_MAJOR="${MARKETING_VERSION%%.*}"
 VERSION_MINOR="${MARKETING_VERSION#*.}"
 VERSION_MINOR="${VERSION_MINOR%%.*}"
-[[ "$MARKETING_VERSION" == *.* && "$VERSION_MAJOR" == 1 && "$VERSION_MINOR" =~ ^[0-9]+$ ]] || {
-  echo "error: MARKETING_VERSION \"$MARKETING_VERSION\" must be 1.<minor>; see resolve/build.sh" >&2
+[[ "$MARKETING_VERSION" == *.* && "$VERSION_MAJOR" =~ ^[1-9][0-9]*$ && "$VERSION_MINOR" =~ ^[0-9]+$ ]] || {
+  echo "error: MARKETING_VERSION \"$MARKETING_VERSION\" is not major.minor; see resolve/build.sh" >&2
   exit 1
 }
-VERSION_DEFINES=(-DFOTUFILM_VERSION_MAJOR="$VERSION_MAJOR" -DFOTUFILM_VERSION_MINOR="$VERSION_MINOR")
+OFX_VERSION_MAJOR=1
+if [[ "$VERSION_MAJOR" == 1 ]]; then
+  OFX_VERSION_MINOR="$VERSION_MINOR"
+else
+  (( 10#$VERSION_MINOR < 100 )) || {
+    echo "error: MARKETING_VERSION \"$MARKETING_VERSION\" has a minor of 100 or more, which the OFX minor cannot carry" >&2
+    exit 1
+  }
+  OFX_VERSION_MINOR=$(( 10#$VERSION_MAJOR * 100 + 10#$VERSION_MINOR ))
+fi
+VERSION_DEFINES=(-DFOTUFILM_VERSION_MAJOR="$OFX_VERSION_MAJOR" -DFOTUFILM_VERSION_MINOR="$OFX_VERSION_MINOR")
 
 [[ -f "$KERNELS/fotufilm_aot_runtime.a" ]] || tools/generate-halide-aot-linux.sh "$KERNELS"
 rm -rf "$BUNDLE"

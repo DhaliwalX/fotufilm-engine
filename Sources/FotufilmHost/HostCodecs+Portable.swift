@@ -250,8 +250,8 @@ struct PortableScanDecoder: HostScanDecoder {
 /// TIFF, 16-bit cICP PQ/HLG PNG, ISO 21496-1 / Ultra HDR JPEG, and AVIF/HEIC when libheif encodes).
 struct PortableStillEncoder: HostStillEncoder {
     var types: [String] {
-        var list = ["image/png", "image/jpeg", "image/tiff", "image/heic", "image/avif"]
-            .filter { ffc_can_encode($0) != 0 }
+        let candidates: [String] = ["image/png", "image/jpeg", "image/tiff", "image/heic", "image/avif"]
+        var list = candidates.filter { ffc_can_encode($0) != 0 }
         list.append("image/x-exr")
         return list
     }

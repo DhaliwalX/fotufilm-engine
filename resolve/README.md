@@ -301,7 +301,9 @@ dynamic-library dependencies, and exported symbols. Halide compiles the kernels
 during the build; users do not need to install Halide.
 
 Desktop version numbers come from `version.env`. Keep the plugin identifier and
-major version stable so saved projects can find the effect.
+OFX major version stable so saved projects can find the effect: from Fotufilm 2.0
+the plug-in reports OFX version 1.<major × 100 + minor> (2.0 reports 1.200), while
+its bundle carries the product version.
 
 ## Code and custom packs
 
