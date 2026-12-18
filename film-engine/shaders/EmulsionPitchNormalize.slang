@@ -25,26 +25,26 @@ void emulsionPitchNormalize(uint3 tid : SV_DispatchThreadID)
     float4 unitVal = float4(0.0f);
     for (uint c = 0u; c < 4u; ++c) {
         uint useZ = tid.z;
-        float varC = gStats[useZ * 5u + 1u][c];
+        float varC = gStats[useZ * 6u + 1u][c];
         // If slice `z` has zero crystals (e.g. D=0 with zero fog), borrow the nearest active
         // density slice's unit-variance spatial texture so hardware Z-interpolation between slice 0
         // and slice 1 maintains exact unit variance while `sigma_full` scales D=0 cleanly to zero!
         if (varC <= 1e-12f) {
             for (uint step = 1u; step < gParams.levels; ++step) {
-                if (tid.z + step < gParams.levels && gStats[(tid.z + step) * 5u + 1u][c] > 1e-12f) {
+                if (tid.z + step < gParams.levels && gStats[(tid.z + step) * 6u + 1u][c] > 1e-12f) {
                     useZ = tid.z + step;
-                    varC = gStats[useZ * 5u + 1u][c];
+                    varC = gStats[useZ * 6u + 1u][c];
                     break;
                 }
-                if (tid.z >= step && gStats[(tid.z - step) * 5u + 1u][c] > 1e-12f) {
+                if (tid.z >= step && gStats[(tid.z - step) * 6u + 1u][c] > 1e-12f) {
                     useZ = tid.z - step;
-                    varC = gStats[useZ * 5u + 1u][c];
+                    varC = gStats[useZ * 6u + 1u][c];
                     break;
                 }
             }
         }
         if (varC > 1e-12f) {
-            float meanC = gStats[useZ * 5u + 0u][c];
+            float meanC = gStats[useZ * 6u + 0u][c];
             float dC = gPitchDensity.Load(int4(int(tid.x), int(tid.y), int(useZ), 0))[c];
             unitVal[c] = (dC - meanC) * rsqrt(varC);
         }

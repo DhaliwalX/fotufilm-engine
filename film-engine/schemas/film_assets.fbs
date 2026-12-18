@@ -2,9 +2,10 @@
 // Compiled offline via `flatc` into zero-copy mmap-ready `.ffpack` binaries.
 namespace film.assets;
 
-enum Polarity     : ubyte { Negative = 0, Positive = 1 }
-enum LayerKind    : ubyte { Blue = 0, Green = 1, Red = 2, Donor = 3, Mono = 4 }
-enum DensityBasis : ubyte { AnalyticalNet = 0, StatusM = 1, StatusA = 2, VisualDiffuse = 3 }
+enum Polarity             : ubyte { Negative = 0, Positive = 1 }
+enum LayerKind            : ubyte { Blue = 0, Green = 1, Red = 2, Donor = 3, Mono = 4 }
+enum DensityBasis         : ubyte { AnalyticalNet = 0, StatusM = 1, StatusA = 2, VisualDiffuse = 3 }
+enum GranularityReadBasis : ubyte { Auto = 0, Net = 1, Gross = 2 }
 
 table PlanckianSpec { kelvin: float; }
 table GaussianSpec  { center_nm: float; fwhm_nm: float; peak: float = 1.0; }
@@ -28,6 +29,8 @@ table DevelopmentCondition {
     adjacency_radius_mm: float = 0.0;
     dir_release_kappa: [float];    // Optional 3-channel QDI-Hill release kappa (empty = [1,1,1] linear)
     dir_release_gamma: [float];    // Optional 3-channel QDI-Hill release exponent gamma (empty = [1,1,1])
+    adjacency_strength: float = 0.0;     // Intra-layer Eberhard/Mackie chemical adjacency strength (MTF > 100%)
+    donor_curves: [CharacteristicCurve]; // Optional per-condition donor formation activations [0..1]
 }
 
 table DyeSet {
@@ -61,6 +64,15 @@ table OpticalStack {
     mtf_primary_share: [float];
 }
 
+table DonorLayer {
+    name: string;
+    spectral_sensitivity: SpectralCurve; // 81-band donor spectral sensitivity (e.g. Fujichrome MCCL4/5/6, 4th cyan layer)
+    inhibition: [float];                 // 3 receiver weights [toR, toG, toB] in log-exposure units
+    release_kappa: float = 1.0;          // QDI-Hill release kappa (1.0 = linear)
+    release_gamma: float = 1.0;          // QDI-Hill release exponent gamma (1.0 = linear)
+    curve: CharacteristicCurve;          // Reference (stops=0) normalized formation activation [0..1]
+}
+
 table Sensitometry {
     id: string (key);
     iso: float = 100.0;
@@ -69,6 +81,7 @@ table Sensitometry {
     conditions: [DevelopmentCondition];
     reciprocity_threshold_s: float = 1.0;
     reciprocity_exponent: float = 1.0;
+    donor_layers: [DonorLayer];                  // Up to 3 spectral color-correction donor layers (MCCL / 4th layer)
 }
 
 table Granularity {
@@ -88,6 +101,7 @@ table Granularity {
     crystal_radius_span: float = 6.0;    // Max radius ratio across speed classes on crystal ladder
     crystal_sublayer_shares: [float];    // 4 positive density-weight shares summing to 1
     crystal_coating_scale: float = 1.0;  // Effective crystal count scale relative to RMS anchor
+    read_basis: GranularityReadBasis = Auto; // Auto (gross for pos / net for neg), Net (1.0 above Dmin), Gross (1.0 total)
 }
 
 table FilmStockRecipe {

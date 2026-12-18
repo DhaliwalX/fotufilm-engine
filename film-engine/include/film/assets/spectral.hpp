@@ -60,6 +60,17 @@ Spectrum81 illuminantDaylightNorm(float kelvin) noexcept;
 // smoothstep blend in (4000, 5000) K, normalized so sum(S * yBar) == 1.0
 Spectrum81 illuminantAtLocusNorm(float kelvin) noexcept;
 
+// Viewing lamp SPD for a requested color temperature in Kelvin:
+//   - kelvin <= 0: ISO 3664 D50 (5003 K)
+//   - ~6500/6504 K: published CIE D65
+//   - >= 4000 K: CIE 15 daylight locus
+//   - < 4000 K: Planckian blackbody (e.g. 3200 K halogen slide projector)
+Spectrum81 viewingLampForKelvin(float kelvin) noexcept;
+
+// Direct-view backlight SPD: physical transparency slides (Positive) default to ISO 3664 D50 (5003 K);
+// unprinted negatives default to neutral D65 inspection light; explicit kelvin > 0 uses viewingLampForKelvin.
+Spectrum81 directViewLampForKelvin(float kelvin, core::FilmPolarity polarity) noexcept;
+
 // Canonical public synthetic negative dye basis & mid-mask reference illuminant used by DigitalReferenceUnmixer
 const std::array<Spectrum81, 3>& digitalReferenceKodakNegativeDyes() noexcept;
 const Spectrum81& digitalReferenceIlluminant() noexcept;

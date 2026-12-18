@@ -1,23 +1,55 @@
 {
   "adjacencyRadiusMM": 0.025,
-  "adjacencyStrength": 0.08,
-  "couplerDiffusionMM": 0,
+  "adjacencyStrength": 0.0,
+  "couplerDiffusionMM": 0.025,
+  "couplerGeometry": {
+    "interlayerTransmission": [
+      0.55,
+      0.55
+    ],
+    "layerDepthUM": [
+      14.0,
+      8.0,
+      3.0
+    ],
+    "receiverSusceptibility": [
+      0.355708,
+      1.0,
+      0.294107
+    ],
+    "release": [
+      0.458486,
+      1.582909,
+      0.266007
+    ],
+    "selfRetention": 0.0
+  },
   "couplerInhibition": [
     [
       0,
-      0.060425,
-      0
+      0.309679,
+      0.028623
     ],
     [
-      0.042861,
+      0.252167,
       0,
-      0.031655
+      0.146304
     ],
     [
-      0.010713,
-      0.047081,
+      0.04079,
+      0.25605,
       0
     ]
+  ],
+  "couplerReleaseGamma": [
+    1.0,
+    1.0,
+    1.0
+  ],
+  "couplerReleaseKappa": [
+    0.5757,
+    0.597,
+    0.5887
   ],
   "crystalGrainPopulation": {
     "coatingDensityScale": 1,
@@ -10899,7 +10931,7 @@
           }
         ],
         "exposureIndex": 100,
-        "label": "Pull 1 · EI 100 · 4:00",
+        "label": "Pull 1 \u00b7 EI 100 \u00b7 4:00",
         "stops": -1,
         "timeMinutes": 4
       },
@@ -16338,7 +16370,7 @@
           }
         ],
         "exposureIndex": 400,
-        "label": "Push 1 · EI 400 · 8:00",
+        "label": "Push 1 \u00b7 EI 400 \u00b7 8:00",
         "stops": 1,
         "timeMinutes": 8
       },
@@ -21777,7 +21809,7 @@
           }
         ],
         "exposureIndex": 800,
-        "label": "Push 2 · EI 800 · 11:00",
+        "label": "Push 2 \u00b7 EI 800 \u00b7 11:00",
         "stops": 2,
         "timeMinutes": 11
       }
@@ -21882,6 +21914,10 @@
     0.75,
     1,
     1.2
+  ],
+  "grainReversalProfile": [
+    1.15,
+    2.0
   ],
   "grainSizeMM": 0.004,
   "grainStrength": 0.012,
@@ -22423,7 +22459,7 @@
     "statedThroughSeconds": 100,
     "thresholdSeconds": 1
   },
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "sensitivity": [
     [
       0.956,
@@ -22946,5 +22982,5 @@
       ]
     ]
   },
-  "subtitle": "Agfa · color transparency"
+  "subtitle": "Agfa \u00b7 color transparency"
 }

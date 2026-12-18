@@ -1,23 +1,55 @@
 {
   "adjacencyRadiusMM": 0.294241,
-  "adjacencyStrength": 0.397619,
-  "couplerDiffusionMM": 0,
+  "adjacencyStrength": 0.0,
+  "couplerDiffusionMM": 0.294241,
+  "couplerGeometry": {
+    "interlayerTransmission": [
+      0.55,
+      0.55
+    ],
+    "layerDepthUM": [
+      14.0,
+      8.0,
+      3.0
+    ],
+    "receiverSusceptibility": [
+      0.884562,
+      1.0,
+      1.291346
+    ],
+    "release": [
+      0.63872,
+      0.618578,
+      0.224684
+    ],
+    "selfRetention": 0.066111
+  },
   "couplerInhibition": [
     [
-      0,
-      0,
-      0
+      0.037352,
+      0.300944,
+      0.060121
     ],
     [
-      0,
-      0,
-      0
+      0.351296,
+      0.040895,
+      0.123576
     ],
     [
-      0,
-      0,
-      0
+      0.249505,
+      0.439339,
+      0.019182
     ]
+  ],
+  "couplerReleaseGamma": [
+    1.0,
+    1.0,
+    1.0
+  ],
+  "couplerReleaseKappa": [
+    0.5902,
+    0.5673,
+    0.5816
   ],
   "crystalGrainPopulation": {
     "coatingDensityScale": 1,
@@ -10899,7 +10931,7 @@
           }
         ],
         "exposureIndex": 200,
-        "label": "Push 1 · EI 200 · 8:00",
+        "label": "Push 1 \u00b7 EI 200 \u00b7 8:00",
         "stops": 1,
         "timeMinutes": 8
       },
@@ -16338,7 +16370,7 @@
           }
         ],
         "exposureIndex": 400,
-        "label": "Push 2 · EI 400 · 11:00",
+        "label": "Push 2 \u00b7 EI 400 \u00b7 11:00",
         "stops": 2,
         "timeMinutes": 11
       }
@@ -16488,6 +16520,10 @@
     0.75,
     1,
     1.2
+  ],
+  "grainReversalProfile": [
+    1.15,
+    2.0
   ],
   "grainSizeMM": 0.004,
   "grainStrength": 0.008,
@@ -17029,7 +17065,7 @@
     "statedThroughSeconds": 240,
     "thresholdSeconds": 128
   },
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "sensitivity": [
     [
       0.9401,
@@ -17047,7 +17083,6 @@
       0.9859
     ]
   ],
-  "sensitivityFloor": 0.01,
   "spectral": {
     "imageDyeDensity": [
       [
@@ -17553,5 +17588,5 @@
       ]
     ]
   },
-  "subtitle": "Fujifilm · color transparency"
+  "subtitle": "Fujifilm \u00b7 color transparency"
 }

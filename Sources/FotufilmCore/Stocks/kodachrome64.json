@@ -1,24 +1,66 @@
 {
   "adjacencyRadiusMM": 0.025,
-  "adjacencyStrength": 0.08,
-  "couplerDiffusionMM": 0,
+  "adjacencyStrength": 0.0,
+  "couplerDiffusionMM": 0.025,
+  "couplerGeometry": {
+    "interlayerTransmission": [
+      0.45,
+      0.45
+    ],
+    "layerDepthUM": [
+      14.0,
+      8.0,
+      3.0
+    ],
+    "receiverSusceptibility": [
+      1.323893,
+      1.0,
+      3.146432
+    ],
+    "release": [
+      0.123982,
+      0.255818,
+      0.111672
+    ],
+    "selfRetention": 0.352197
+  },
   "couplerInhibition": [
     [
-      0,
-      0.024734,
-      0
+      0.057809,
+      0.152404,
+      0.029938
     ],
     [
-      0.00658,
-      0,
-      0.009784
+      0.055792,
+      0.090098,
+      0.050252
     ],
     [
-      0.00915,
-      0.038434,
-      0
+      0.078995,
+      0.362211,
+      0.123751
     ]
   ],
+  "couplerReleaseGamma": [
+    1.0,
+    1.0,
+    1.0
+  ],
+  "couplerReleaseKappa": [
+    0.5262,
+    0.5582,
+    0.5614
+  ],
+  "crystalGrainPopulation": {
+    "coatingDensityScale": 1,
+    "radiusSpan": 6,
+    "sublayerShares": [
+      0.25,
+      0.25,
+      0.25,
+      0.25
+    ]
+  },
   "curves": [
     {
       "dMin": 0.064056,
@@ -5562,17 +5604,11 @@
     1,
     1.2
   ],
+  "grainReversalProfile": [
+    1.1,
+    2.5
+  ],
   "grainSizeMM": 0.004,
-  "crystalGrainPopulation": {
-    "radiusSpan": 6,
-    "sublayerShares": [
-      0.25,
-      0.25,
-      0.25,
-      0.25
-    ],
-    "coatingDensityScale": 1
-  },
   "grainStrength": 0.01,
   "granularityReadDensity": "gross",
   "halationLookScale": 1,
@@ -6112,7 +6148,7 @@
     "statedThroughSeconds": 0.1,
     "thresholdSeconds": 0.01
   },
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "sensitivity": [
     [
       0.924,
@@ -6635,5 +6671,5 @@
       ]
     ]
   },
-  "subtitle": "Kodak · color transparency"
+  "subtitle": "Kodak \u00b7 color transparency"
 }

@@ -5686,10 +5686,10 @@
       "binding" : "printViewingKelvin",
       "commandLineFlag" : "--print-light",
       "commandLineGeneric" : false,
-      "commandLineHelp" : "Colour temperature the finished print is viewed under, in kelvin: daylight series from 4000 K up (5003 = D50 proof light), Planckian below (2856 = tungsten). Positive values are bounded to 1000-25000 K, in 100 K buckets. The read adapts to the light without re-timing the print; even neutral dyes can shift. Default: D50 for paper, calibrated 5400 K xenon for cinema print, fixed D65 for screen",
+      "commandLineHelp" : "Colour temperature the finished print or slide is viewed under, in kelvin: daylight series from 4000 K up (5003 = D50 proof light), Planckian below (3200 = projector tungsten, 2856 = warm tungsten). Positive values are bounded to 1000-25000 K, in 100 K buckets. The read adapts to the light without re-timing the dyes; even neutral dyes can shift. Default: D50 for paper and reversal slides, calibrated 5400 K xenon for cinema print, fixed D65 for negative screen",
       "commandLinePlaceholder" : "<k>",
       "detail" : "Choose the light used to view the print.",
-      "documentation" : "Changes the viewing lamp without re-timing the developed print; digital media ignore it.",
+      "documentation" : "Changes the viewing lamp without re-timing the developed print or slide; transparent reversal slides default to ISO 3664 D50 (5003 K) and respond to projector lamps, while negative/integral-print digital media ignore it.",
       "drives" : [
 
       ],
@@ -5727,7 +5727,7 @@
         "composed" : false,
         "fxplugID" : 25,
         "group" : "output",
-        "hint" : "Choose the light used to judge a physical print. Medium Reference means D50 for photo paper or calibrated 5400 K xenon for a projected release print. Only the viewing light changes; the developed print is not re-timed. Digital Reference, Lab Scan, Telecine, Cineon Log and Negative ignore this control.",
+        "hint" : "Choose the light used to judge a physical print or transparent reversal slide. Medium Reference means ISO 3664 D50 (5003 K) for photo paper and reversal transparencies, or calibrated 5400 K xenon for a projected release print. Only the viewing light changes; the developed dyes are not re-timed. Negative Digital Reference, integral instant prints, Lab Scan, Telecine, Cineon Log and Negative ignore this control.",
         "kind" : "choice",
         "label" : "Viewing Illuminant",
         "ofxName" : "printLight",

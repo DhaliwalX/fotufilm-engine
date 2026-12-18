@@ -390,6 +390,23 @@ Spectrum81 illuminantAtLocusNorm(float kelvin) noexcept {
     return normalizeByYBar(blended);
 }
 
+Spectrum81 viewingLampForKelvin(float kelvin) noexcept {
+    if (kelvin <= 0.0f) return illuminantDaylightNorm(5003.0f);
+    if (std::abs(kelvin - 6504.0f) < 5.0f || std::abs(kelvin - 6500.0f) < 5.0f) {
+        return illuminantD65Norm();
+    }
+    return (kelvin >= 4000.0f) ? illuminantDaylightNorm(kelvin) : planckianIlluminantNorm(kelvin);
+}
+
+Spectrum81 directViewLampForKelvin(float kelvin, core::FilmPolarity polarity) noexcept {
+    if (kelvin <= 0.0f) {
+        return (polarity == core::FilmPolarity::Positive)
+            ? illuminantDaylightNorm(5003.0f)
+            : illuminantD65Norm();
+    }
+    return viewingLampForKelvin(kelvin);
+}
+
 const std::array<Spectrum81, 3>& digitalReferenceKodakNegativeDyes() noexcept {
     static const std::array<Spectrum81, 3> dyes = []() {
         constexpr std::array<double, 3> kCenters = {665.0, 548.0, 445.0};

@@ -52,15 +52,27 @@ final class StatusADyeUnmixTests: XCTestCase {
         }
     }
 
-    func testTransparentReversalBasisUsesActualStatusAInversion() {
+    func testTransparentReversalBasisPreservesNeutralStatusAWithoutOffNeutralCrossTalk() {
         var stock = FilmStock.presets["example-reversal-64"]!
         stock.spectralProfile.imageDyeDensity = dyes
         let basis = SpectralRuntime.neutralDensityBasis(for: stock)
-        XCTAssertNotNil(basis.statusA)
-        let target = Densitometry.statusADensity(amounts: SIMD3(1.2, 0.8, 1.5), dyes: dyes)
-        let amounts = basis([target.x, target.y, target.z])
-        let actual = Densitometry.statusADensity(amounts: SIMD3(amounts), dyes: dyes)
-        for c in 0..<3 { XCTAssertEqual(actual[c], target[c], accuracy: 0.00002) }
+        XCTAssertNotNil(basis.reversalLayers)
+        // Along the neutral wedge, 1D neutral unmixing reproduces Status A density identically.
+        for logH: Float in [-2.0, -1.0, 0.0, 1.0, 2.0] {
+            let target = (0..<3).map { stock.developedDensity(layer: $0, logExposure: logH) }
+            let amounts = basis(target)
+            let actual = Densitometry.statusADensity(amounts: SIMD3(amounts), dyes: dyes)
+            for c in 0..<3 { XCTAssertEqual(actual[c], target[c], accuracy: 0.0002) }
+        }
+        // Off-neutral, each emulsion layer produces its analytical dye independently without
+        // synthetic per-pixel Status A cross-layer cancellation.
+        let mid = (0..<3).map { stock.developedDensity(layer: $0, logExposure: 0) }
+        let baseAmounts = basis(mid)
+        let redRich = [stock.developedDensity(layer: 0, logExposure: 1.2), mid[1], mid[2]]
+        let redAmounts = basis(redRich)
+        XCTAssertLessThan(redAmounts[0], baseAmounts[0])
+        XCTAssertEqual(redAmounts[1], baseAmounts[1], accuracy: 1e-6)
+        XCTAssertEqual(redAmounts[2], baseAmounts[2], accuracy: 1e-6)
     }
 
     func testDirectViewBalancesTheInterpolatedReferenceGray() {

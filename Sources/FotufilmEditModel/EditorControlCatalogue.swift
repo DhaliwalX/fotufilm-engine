@@ -1797,23 +1797,25 @@ public enum EditorControlCatalogue {
             host: HostParameter(
                 slot: 15, slotSymbol: "PRINT_LIGHT", ofxName: "printLight", fxplugID: 25, group: .output,
                 label: "Viewing Illuminant",
-                hint: "Choose the light used to judge a physical print. Medium Reference means D50 "
-                    + "for photo paper or calibrated 5400 K xenon for a projected release print. "
-                    + "Only the viewing light changes; the developed print is not re-timed. "
-                    + "Digital Reference, Lab Scan, Telecine, Cineon Log and Negative ignore this "
-                    + "control.",
+                hint: "Choose the light used to judge a physical print or transparent reversal slide. "
+                    + "Medium Reference means ISO 3664 D50 (5003 K) for photo paper and reversal "
+                    + "transparencies, or calibrated 5400 K xenon for a projected release print. "
+                    + "Only the viewing light changes; the developed dyes are not re-timed. "
+                    + "Negative Digital Reference, integral instant prints, Lab Scan, Telecine, "
+                    + "Cineon Log and Negative ignore this control.",
                 kind: .choice(.fixed(printLights), value: 0), order: 20),
             web: .profile,
             commandLine: CommandLineFlag("--print-light", placeholder: "<k>",
-                                         help: "Colour temperature the finished print is viewed under, in "
+                                         help: "Colour temperature the finished print or slide is viewed under, in "
                                              + "kelvin: daylight series from 4000 K up (5003 = D50 proof "
-                                             + "light), Planckian below (2856 = tungsten). Positive "
-                                             + "values are bounded to 1000-25000 K, in 100 K buckets. "
-                                             + "The read adapts to the light without re-timing the print; "
-                                             + "even neutral dyes can shift. Default: D50 for paper, calibrated "
-                                             + "5400 K xenon for cinema print, fixed D65 for screen",
+                                             + "light), Planckian below (3200 = projector tungsten, 2856 = warm "
+                                             + "tungsten). Positive values are bounded to 1000-25000 K, in 100 K "
+                                             + "buckets. The read adapts to the light without re-timing the dyes; "
+                                             + "even neutral dyes can shift. Default: D50 for paper and reversal "
+                                             + "slides, calibrated 5400 K xenon for cinema print, fixed D65 for "
+                                             + "negative screen",
                                          generic: false),
-            documentation: "Changes the viewing lamp without re-timing the developed print; digital media ignore it."),
+            documentation: "Changes the viewing lamp without re-timing the developed print or slide; transparent reversal slides default to ISO 3664 D50 (5003 K) and respond to projector lamps, while negative/integral-print digital media ignore it."),
         EditorControl(
             .printSurface, title: "Paper Surface",
             detail: "Choose the surface finish and viewing glare of a reflection print.",

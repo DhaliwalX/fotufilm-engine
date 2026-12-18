@@ -506,7 +506,7 @@ public enum SpectralRuntime {
                                                digitalReference: digitalReference)
         let screenExposureEV = directViewExposure(screenExposureEV, stock: stock, paper: paper,
                                                   digitalReference: digitalReference)
-        let printViewingKelvin = !paper.acceptsViewingIlluminant ? nil
+        let printViewingKelvin = !paper.acceptsViewingIlluminant(for: stock) ? nil
             : printLightKelvin(printViewingKelvin)
         let printSurface = printSurface.resolved(for: stock, paper: paper)
         let callier = callierCoefficient(callier, stock: stock, paper: paper)
@@ -678,7 +678,7 @@ public enum SpectralRuntime {
         if bleach > 0 {
             h = (h ^ UInt64(bleach.bitPattern)) &* 0x100000001b3
         }
-        if paper.acceptsViewingIlluminant,
+        if paper.acceptsViewingIlluminant(for: stock),
            let kelvin = printLightKelvin(printViewingKelvin) {
             h = (h ^ UInt64(kelvin.bitPattern)) &* 0x9E3779B97F4A7C15
         }
@@ -726,7 +726,7 @@ public enum SpectralRuntime {
             // The slide's own transmittance, as the direct view renders it, handed to the paper
             // stage as density above its 18% mid-grey so the levels can ride the paper slots.
             // The straight positive curve adds them back and the output table transmits.
-            let read = positiveScreenRead(for: stock)
+            let read = positiveScreenRead(for: stock, printViewingKelvin: printViewingKelvin)
             let shift = positiveBandShift(stock: stock, bands: receiverBands)
             let printing = buildDensityLUT(stock: stock) { density in
                 let rgb = read.transmittance(density: shift?(density) ?? density)
@@ -746,15 +746,16 @@ public enum SpectralRuntime {
         if paper.viewsFilmDirectly(for: stock) {
             let basis = neutralDensityBasis(for: stock)
             func aligned(_ density: [Float]) -> [Float] { basis(density) }
+            let light = viewingLight(for: stock, paper: paper, kelvin: printViewingKelvin)
             // The direct view has no paper slots for the screen exposure to ride, so a slide's
             // scanner gain is folded into its own table: a stop is a doubling of the light.
-            let balance = reversalBalance(for: stock, aligned: aligned)
+            let balance = reversalBalance(for: stock, aligned: aligned, illuminant: light)
                 * exp2(directViewExposure(screenExposureEV, stock: stock, paper: paper,
                                           digitalReference: digitalReference))
             let shift = positiveBandShift(stock: stock, bands: receiverBands)
             let output = buildDensityLUT(stock: stock) { density in
                 let rgb = transmissionRGB(density: aligned(shift?(density) ?? density),
-                                          stock: stock) * balance
+                                          stock: stock, illuminant: light) * balance
                 return SIMD3(max(rgb.x, 0), max(rgb.y, 0), max(rgb.z, 0))
             }
             return SpectralPipelineTables(exposure: exposure, filmOutput: output,
@@ -1384,12 +1385,13 @@ public enum SpectralRuntime {
 
     /// What a direct positive's developed dyes are divided by before they are shown, per layer.
     static func reversalBalance(
-        for stock: FilmStock, aligned: ([Float]) -> [Float]
+        for stock: FilmStock, aligned: ([Float]) -> [Float],
+        illuminant: [Float]? = nil
     ) -> SIMD3<Float> {
         let mid = aligned((0..<3).map {
             stock.developedDensity(layer: $0, logExposure: 0)
         })
-        var rawMid = transmissionRGB(density: mid, stock: stock)
+        var rawMid = transmissionRGB(density: mid, stock: stock, illuminant: illuminant)
         if !stock.isReflectionPrint {
             // Balance the reference sample as the renderer reads it. The
             // wavelength integral is curved between LUT nodes, so balancing
@@ -1408,7 +1410,8 @@ public enum SpectralRuntime {
                 let density = (0..<3).map {
                     stock.curves[$0].dMin + Float(origin[$0]+offsets[$0]) / Float(lutDimension-1)*ranges[$0]
                 }
-                let rgb = transmissionRGB(density: aligned(density), stock: stock)
+                let rgb = transmissionRGB(density: aligned(density), stock: stock,
+                                          illuminant: illuminant)
                 values += [max(rgb.x, 0), max(rgb.y, 0), max(rgb.z, 0), 1]
             } } }
             rawMid = SpectralLUT(dimension: 2, values: values).sample(
@@ -1419,7 +1422,8 @@ public enum SpectralRuntime {
                                    0.18 / max(rawMid.z, 1e-6))
         guard stock.isReflectionPrint else { return balance }
         let white = transmissionRGB(
-            density: aligned(stock.curves.map(\.dMin)), stock: stock) * balance
+            density: aligned(stock.curves.map(\.dMin)), stock: stock,
+            illuminant: illuminant) * balance
         // The transmission is integrated to Display P3 — the print side's basis — so its
         // luminance reads with the P3 weights, not the scene working space's.
         let weights = ColorScience.displayP3LuminanceWeights
@@ -1429,19 +1433,56 @@ public enum SpectralRuntime {
     }
 
     /// Carries record densities onto the image-dye amount basis. Transparent
-    /// reversals use spectral Status A inversion; integral reflection profiles
-    /// retain their existing empirical neutral alignment.
+    /// reversals unmix their published Status A neutral wedge once into 1D
+    /// per-layer analytical dye concentration curves (preserving exact Status A
+    /// neutral closure without per-pixel cross-layer unmixing distortion);
+    /// integral reflection profiles retain their empirical neutral alignment.
     struct NeutralDensityBasis: Sendable {
+        struct AnalyticalLayerMap: Sendable {
+            var densities: [Float]
+            var amounts: [Float]
+
+            func evaluate(_ density: Float) -> Float {
+                guard let firstD = densities.first, let lastD = densities.last,
+                      let firstC = amounts.first, let lastC = amounts.last else {
+                    return max(density, 0)
+                }
+                if density <= 0 { return 0 }
+                if density <= firstD {
+                    return firstD > 1e-6 ? max(firstC * (density / firstD), 0) : max(firstC, 0)
+                }
+                if density >= lastD {
+                    guard densities.count >= 2 else { return max(lastC, 0) }
+                    let n = densities.count
+                    let span = densities[n - 1] - densities[n - 2]
+                    if span > 1e-6 {
+                        let slope = max((amounts[n - 1] - amounts[n - 2]) / span, 0)
+                        return max(lastC + slope * (density - lastD), 0)
+                    }
+                    return max(lastC, 0)
+                }
+                var lo = 0
+                var hi = densities.count - 1
+                while hi - lo > 1 {
+                    let mid = (lo + hi) >> 1
+                    if densities[mid] <= density { lo = mid } else { hi = mid }
+                }
+                let span = densities[hi] - densities[lo]
+                let t = span > 1e-12 ? (density - densities[lo]) / span : 0
+                return max(amounts[lo] + t * (amounts[hi] - amounts[lo]), 0)
+            }
+        }
+
         /// Per layer: constant through third order in published density. The cubic term is
         /// needed by source curves with two independently shaped positive components; a
         /// quadratic leaves their neutral records visibly separated through the bend.
         var coefficients: [SIMD4<Float>]
-        var statusA: StatusADyeUnmix? = nil
+        /// Per layer: 1D neutral-wedge unmixed Status-A -> analytical dye concentration lookup.
+        var reversalLayers: [AnalyticalLayerMap]? = nil
 
         func callAsFunction(_ density: [Float]) -> [Float] {
-            if let statusA {
-                let a = statusA.amounts(forStatusA: SIMD3(density[0], density[1], density[2]))
-                return [a.x, a.y, a.z]
+            if let reversalLayers {
+                return (0..<3).map { reversalLayers[$0].evaluate(density[$0]) }
             }
             return (0..<3).map { layer in
                 let c = coefficients[layer]
@@ -1458,8 +1499,41 @@ public enum SpectralRuntime {
             return NeutralDensityBasis(coefficients: Array(repeating: SIMD4(0, 1, 0, 0), count: 3))
         }
         if stock.isReversal && !stock.isReflectionPrint {
-            return NeutralDensityBasis(coefficients: [],
-                statusA: StatusADyeUnmix(dyes: stock.spectralProfile.imageDyeDensity))
+            let unmixer = StatusADyeUnmix(dyes: stock.spectralProfile.imageDyeDensity)
+            var logExposures: [Float] = [12.0]
+            let steps = 512
+            let loExp: Float = -4.0
+            let hiExp: Float = 4.0
+            for i in 0...steps {
+                logExposures.append(hiExp - (hiExp - loExp) * Float(i) / Float(steps))
+            }
+            logExposures.append(-12.0)
+
+            var maps = [NeutralDensityBasis.AnalyticalLayerMap](
+                repeating: .init(densities: [], amounts: []), count: 3)
+            for logH in logExposures {
+                let d0 = stock.developedDensity(layer: 0, logExposure: logH)
+                let d1 = stock.developedDensity(layer: 1, logExposure: logH)
+                let d2 = stock.developedDensity(layer: 2, logExposure: logH)
+                let c = unmixer.amounts(forStatusA: SIMD3(d0, d1, d2))
+                let ds = [d0, d1, d2]
+                let cs = [c.x, c.y, c.z]
+                for layer in 0..<3 {
+                    if let prev = maps[layer].densities.last {
+                        if ds[layer] > prev + 1e-6 {
+                            maps[layer].densities.append(ds[layer])
+                            maps[layer].amounts.append(cs[layer])
+                        } else if maps[layer].densities.count > 1 && ds[layer] >= prev - 1e-6 {
+                            // Keep the top D_max plateau aligned with the fully saturated neutral triple.
+                            maps[layer].amounts[maps[layer].amounts.count - 1] = cs[layer]
+                        }
+                    } else {
+                        maps[layer].densities.append(ds[layer])
+                        maps[layer].amounts.append(cs[layer])
+                    }
+                }
+            }
+            return NeutralDensityBasis(coefficients: [], reversalLayers: maps)
         }
         let termCount = stock.isReflectionPrint ? 4 : 3
         var normal = [[Double]](repeating: [Double](repeating: 0, count: 16), count: 3)
@@ -2559,13 +2633,15 @@ public enum SpectralRuntime {
         let stock: FilmStock
         let basis: NeutralDensityBasis
         let balance: SIMD3<Float>
+        let illuminant: [Float]?
         /// The clear base's brightest channel, as a density below display white: negative when
         /// the base sits above it, which a slide balanced to 18% at mid-grey always does.
         let base: Float
 
         /// Display-linear RGB at record densities, mid-grey at 18%.
         func transmittance(density: [Float]) -> SIMD3<Float> {
-            let rgb = SpectralRuntime.transmissionRGB(density: basis(density), stock: stock) * balance
+            let rgb = SpectralRuntime.transmissionRGB(density: basis(density), stock: stock,
+                                                      illuminant: illuminant) * balance
             return SIMD3(max(rgb.x, 0), max(rgb.y, 0), max(rgb.z, 0))
         }
 
@@ -2582,8 +2658,11 @@ public enum SpectralRuntime {
         }
     }
 
-    static func positiveScreenRead(for stock: FilmStock) -> PositiveScreenRead {
-        let key = cacheIdentifier(for: stock, paper: .screen)
+    static func positiveScreenRead(for stock: FilmStock,
+                                   printViewingKelvin: Float? = nil) -> PositiveScreenRead {
+        let kelvin = PrintPaper.screen.acceptsViewingIlluminant(for: stock)
+            ? printLightKelvin(printViewingKelvin) : nil
+        let key = cacheIdentifier(for: stock, paper: .screen, printViewingKelvin: kelvin)
         balanceLock.lock()
         if let found = positiveReadCache.value(for: key) {
             balanceLock.unlock()
@@ -2591,10 +2670,12 @@ public enum SpectralRuntime {
         }
         balanceLock.unlock()
         let basis = neutralDensityBasis(for: stock)
-        let balance = reversalBalance(for: stock, aligned: { basis($0) })
-        let white = transmissionRGB(density: basis(stock.curves.map(\.dMin)), stock: stock) * balance
+        let light = viewingLight(for: stock, paper: .screen, kelvin: kelvin)
+        let balance = reversalBalance(for: stock, aligned: { basis($0) }, illuminant: light)
+        let white = transmissionRGB(density: basis(stock.curves.map(\.dMin)), stock: stock,
+                                    illuminant: light) * balance
         let read = PositiveScreenRead(
-            stock: stock, basis: basis, balance: balance,
+            stock: stock, basis: basis, balance: balance, illuminant: light,
             base: -log10(max(white.x, white.y, white.z, 1e-6)))
         balanceLock.lock()
         positiveReadCache.insert(read, for: key)
@@ -2681,6 +2762,16 @@ public enum SpectralRuntime {
 
     static func viewingLight(for paper: PrintPaper, kelvin: Float?) -> [Float]? {
         kelvin.map(printLightSPD) ?? referenceViewingLight(for: paper)
+    }
+
+    static func viewingLight(for stock: FilmStock, paper: PrintPaper, kelvin: Float?) -> [Float]? {
+        if paper.acceptsViewingIlluminant {
+            return viewingLight(for: paper, kelvin: kelvin)
+        }
+        if paper.acceptsViewingIlluminant(for: stock) {
+            return kelvin.map(printLightSPD) ?? Illuminant.d50
+        }
+        return nil
     }
 
     static func printReceiver(stock: FilmStock, paper: PrintPaper,
@@ -2979,7 +3070,8 @@ extension SpectralRuntime {
         if paper.viewsFilmDirectly(for: stock) {
             let basis = neutralDensityBasis(for: stock)
             func aligned(_ density: [Float]) -> [Float] { basis(density) }
-            let balance = reversalBalance(for: stock, aligned: aligned)
+            let light = viewingLight(for: stock, paper: paper, kelvin: nil)
+            let balance = reversalBalance(for: stock, aligned: aligned, illuminant: light)
                 * exp2(directViewExposure(screenExposureEV, stock: stock, paper: paper,
                                           digitalReference: digitalReference))
             return stops.map { s in
@@ -2988,7 +3080,8 @@ extension SpectralRuntime {
                 })
                 let rgb = transmissionRGB(
                     density: density,
-                    stock: stock) * balance
+                    stock: stock,
+                    illuminant: light) * balance
                 return luminance(SIMD3(max(rgb.x, 0), max(rgb.y, 0), max(rgb.z, 0)))
             }
         }

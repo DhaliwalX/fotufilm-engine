@@ -296,13 +296,14 @@ inline ExposureOracleResult upsampleSceneToFilmExposure(Vec3d rec2020,
 }
 
 // Pointwise FilmSimulator oracle from known normalized film exposures H = [H_R, H_G, H_B] (18% grey -> H = [1, 1, 1]):
-// Applies neutral-axis-preserving QDI-Hill DIR interlayer coupling across the entire exposure scale so any uniform
-// neutral gray reproduces the imported datasheet curve identically (< 1e-12 D) while saturated colors receive full
-// interimage saturation boost.
+// Applies neutral-axis-preserving QDI-Hill DIR interlayer coupling + optional spectral donor layers across the
+// entire exposure scale so any uniform neutral gray reproduces the imported datasheet curve identically (< 1e-12 D)
+// while saturated colors receive full interimage saturation & spectral donor correction.
 inline DevelopedSample simulateFilmFromExposurePoint(Vec3d film_exposure,
                                                      const ResolvedFilmStock& stock,
                                                      bool apply_dir = true,
-                                                     double bleach_bypass = 0.0) noexcept
+                                                     double bleach_bypass = 0.0,
+                                                     const std::array<double, 3>* donor_exposures = nullptr) noexcept
 {
     double logH[3] = {
         std::log10(std::max(film_exposure.x, 1e-6)),
@@ -323,12 +324,26 @@ inline DevelopedSample simulateFilmFromExposurePoint(Vec3d film_exposure,
         std::max(static_cast<double>(stock.hd_curves[2].dMax()), 1e-6)
     };
     const bool isPositive = (stock.material->polarity == core::FilmPolarity::Positive);
+    auto hillRelease = [](double a, double k, double g) noexcept -> double {
+        const double ac = std::clamp(a, 0.0, 1.0);
+        const double om = 1.0 - ac;
+        const double kk = std::max(k, 1e-6);
+        const double gg = std::max(g, 0.1);
+        if (std::abs(gg - 1.0) < 1e-4) return ac / std::max(ac + kk * om, 1e-8);
+        if (std::abs(gg - 2.0) < 1e-4) {
+            const double rel = ac * ac, ret = om * om;
+            return rel / std::max(rel + kk * ret, 1e-8);
+        }
+        const double rel = (ac > 0.0) ? std::pow(std::max(ac, 1e-7), gg) : 0.0;
+        const double ret = (om > 0.0) ? std::pow(std::max(om, 1e-7), gg) : 0.0;
+        return rel / std::max(rel + kk * ret, 1e-8);
+    };
     auto releaseOf = [&](int j, double lh) noexcept -> double {
         double d = static_cast<double>(stock.hd_curves[j].evaluate(static_cast<float>(lh)));
         double a = isPositive ? std::clamp(1.0 - d / dMax[j], 0.0, 1.0)
                               : std::clamp(d / dMax[j], 0.0, 1.0);
-        double k = std::max(static_cast<double>(stock.dir_release_kappa[j]), 1e-6);
-        return a / std::max(a + k * (1.0 - a), 1e-8);
+        return hillRelease(a, static_cast<double>(stock.dir_release_kappa[j]),
+                           static_cast<double>(stock.dir_release_gamma[j]));
     };
 
     double logHEff[3] = {logH[0], logH[1], logH[2]};
@@ -336,13 +351,30 @@ inline DevelopedSample simulateFilmFromExposurePoint(Vec3d film_exposure,
         const auto& M = stock.dir_matrix_3x3;
         bool hasDir = false;
         for (float v : M) if (std::abs(v) > 1e-9f) { hasDir = true; break; }
-        if (hasDir) {
+        const size_t nDonors = donor_exposures ? std::min<size_t>(stock.donor_layers.size(), 3u) : 0u;
+        if (hasDir || nDonors > 0u) {
             double rAct[3] = { releaseOf(0, logH[0]), releaseOf(1, logH[1]), releaseOf(2, logH[2]) };
+            double rDonorAct[3] = {0.0, 0.0, 0.0};
+            for (size_t m = 0; m < nDonors; ++m) {
+                const auto& dl = stock.donor_layers[m];
+                const double dLogH = std::log10(std::max((*donor_exposures)[m], 1e-6));
+                const double act = std::clamp(static_cast<double>(dl.activation_curve.evaluate(static_cast<float>(dLogH))), 0.0, 1.0);
+                rDonorAct[m] = hillRelease(act, static_cast<double>(dl.release_kappa), static_cast<double>(dl.release_gamma));
+            }
             for (int r = 0; r < 3; ++r) {
-                double rNeut[3] = { releaseOf(0, logH[r]), releaseOf(1, logH[r]), releaseOf(2, logH[r]) };
-                double inhib = M[r * 3 + 0] * (rAct[0] - rNeut[0])
-                             + M[r * 3 + 1] * (rAct[1] - rNeut[1])
-                             + M[r * 3 + 2] * (rAct[2] - rNeut[2]);
+                double inhib = 0.0;
+                if (hasDir) {
+                    double rNeut[3] = { releaseOf(0, logH[r]), releaseOf(1, logH[r]), releaseOf(2, logH[r]) };
+                    inhib += M[r * 3 + 0] * (rAct[0] - rNeut[0])
+                           + M[r * 3 + 1] * (rAct[1] - rNeut[1])
+                           + M[r * 3 + 2] * (rAct[2] - rNeut[2]);
+                }
+                for (size_t m = 0; m < nDonors; ++m) {
+                    const auto& dl = stock.donor_layers[m];
+                    const double actN = std::clamp(static_cast<double>(dl.activation_curve.evaluate(static_cast<float>(logH[r]))), 0.0, 1.0);
+                    const double rDonorN = hillRelease(actN, static_cast<double>(dl.release_kappa), static_cast<double>(dl.release_gamma));
+                    inhib += static_cast<double>(dl.inhibition[r]) * (rDonorAct[m] - rDonorN);
+                }
                 logHEff[r] = logH[r] - inhib;
             }
         }
@@ -366,7 +398,19 @@ inline DevelopedSample simulateFilmPoint(Vec3d rec2020,
                                          bool match_working_white_balance = true) noexcept
 {
     auto expRes = upsampleSceneToFilmExposure(rec2020, stock, exposure_ev, match_working_white_balance);
-    auto out = simulateFilmFromExposurePoint(expRes.exposure, stock, apply_dir, bleach_bypass);
+    std::array<double, 3> donorExp{0.0, 0.0, 0.0};
+    const std::array<double, 3>* donorPtr = nullptr;
+    if (apply_dir && !stock.donor_layers.empty()) {
+        ResolvedFilmStock donorProxy = stock;
+        for (size_t m = 0; m < 3u; ++m) {
+            const size_t src = (m < stock.donor_layers.size()) ? m : 0u;
+            donorProxy.spectral_sensitivities[m] = stock.donor_layers[src].spectral_sensitivity;
+        }
+        auto dRes = upsampleSceneToFilmExposure(rec2020, donorProxy, exposure_ev, match_working_white_balance);
+        donorExp = {dRes.exposure.x, dRes.exposure.y, dRes.exposure.z};
+        donorPtr = &donorExp;
+    }
+    auto out = simulateFilmFromExposurePoint(expRes.exposure, stock, apply_dir, bleach_bypass, donorPtr);
     out.xy_residual = expRes.xy_residual;
     out.projected_to_locus = expRes.projected_to_locus;
     return out;

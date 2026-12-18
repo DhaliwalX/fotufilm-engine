@@ -26,29 +26,23 @@ struct DevelopFinalizeEmulsionU16Params {
     uint   halo_width;
     uint   halo_height;
     uint   curve_n;
-    uint   polarity;
+    uint   has_dir;
     float  logh_min;
     float  logh_max;
     float  bleach_bypass;
     uint   frame_seed;
     float4 halo_weights;
-    float4 dmax_inv;
-    float4 dir_kappa;
-    float4 dir_row0;
-    float4 dir_row1;
-    float4 dir_row2;
     uint   dst_offset_x;
     uint   dst_offset_y;
     uint   pad0;
     uint   pad1;
-    float4 dir_gamma;
     float4 carrier_rect;
     float4 carrier_geom;
     EmulsionGrainParams grain;
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<DevelopFinalizeEmulsionU16Params> gParams;
-[[vk::binding(1, 0)]] StructuredBuffer<float4>                         gHdCurve;
+[[vk::binding(1, 0)]] StructuredBuffer<float4>                         gHdCurve; // [0..255]=H&D, [256..511]=neutral total inhib
 [[vk::binding(2, 0)]] StructuredBuffer<float4>                         gGrainTable; // 64 entries: [rec*16 + lvl] = (sigma_full, rho_next, skew_half, unused)
 [[vk::binding(3, 0)]] Texture2D<float4>                                gMtfExposure;
 [[vk::binding(4, 0)]] Texture2D<float4>                                gHaloPyramid;
@@ -58,6 +52,7 @@ struct DevelopFinalizeEmulsionU16Params {
 [[vk::binding(8, 0)]] SamplerState                                     gGrainSampler;
 
 groupshared float3 sHdCurve[256];
+groupshared float3 sNeutInhib[256];
 groupshared float4 sGrainTable[64];
 
 float3 sampleBilinearTex2DEm(Texture2D<float4> tex, float2 uv, uint w, uint h)
@@ -75,23 +70,6 @@ float3 sampleBilinearTex2DEm(Texture2D<float4> tex, float2 uv, uint w, uint h)
     return lerp(lerp(s00, s10, f.x), lerp(s01, s11, f.x), f.y);
 }
 
-float3 evalHillReleaseEm(float3 a, float3 k, float3 g)
-{
-    float3 ac = clamp(a, float3(0.0f), float3(1.0f));
-    float3 om = float3(1.0f) - ac;
-    if (abs(g.x - 1.0f) < 1e-4f && abs(g.y - 1.0f) < 1e-4f && abs(g.z - 1.0f) < 1e-4f) {
-        return ac / max(ac + k * om, float3(1e-8f));
-    }
-    if (abs(g.x - 2.0f) < 1e-4f && abs(g.y - 2.0f) < 1e-4f && abs(g.z - 2.0f) < 1e-4f) {
-        float3 rel = ac * ac;
-        float3 ret = om * om;
-        return rel / max(rel + k * ret, float3(1e-8f));
-    }
-    float3 rel = select(ac > float3(0.0f), pow(max(ac, float3(1e-7f)), g), float3(0.0f));
-    float3 ret = select(om > float3(0.0f), pow(max(om, float3(1e-7f)), g), float3(0.0f));
-    return rel / max(rel + k * ret, float3(1e-8f));
-}
-
 float3 evalHdCurveEm(float3 logH)
 {
     float span = max(gParams.logh_max - gParams.logh_min, 1e-6f);
@@ -105,12 +83,28 @@ float3 evalHdCurveEm(float3 logH)
     );
 }
 
+float3 evalNeutInhibEm(float3 logH)
+{
+    float span = max(gParams.logh_max - gParams.logh_min, 1e-6f);
+    float3 t = clamp((logH - float3(gParams.logh_min)) / span, float3(0.0f), float3(1.0f)) * float(gParams.curve_n - 1u);
+    int3 i0 = min(int3(floor(t)), int3(int(gParams.curve_n) - 2));
+    float3 f = t - float3(i0);
+    return float3(
+        lerp(sNeutInhib[i0.x].x, sNeutInhib[i0.x + 1].x, f.x),
+        lerp(sNeutInhib[i0.y].y, sNeutInhib[i0.y + 1].y, f.y),
+        lerp(sNeutInhib[i0.z].z, sNeutInhib[i0.z + 1].z, f.z)
+    );
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void developFinalizeEmulsionU16(uint3 tid : SV_DispatchThreadID, uint gIdx : SV_GroupIndex)
 {
     for (uint i = gIdx; i < gParams.curve_n; i += 64u) {
         sHdCurve[i] = gHdCurve[i].xyz;
+        if (gParams.has_dir != 0u) {
+            sNeutInhib[i] = gHdCurve[gParams.curve_n + i].xyz;
+        }
     }
     if (gIdx < 64u) {
         sGrainTable[gIdx] = gGrainTable[gIdx];
@@ -133,27 +127,9 @@ void developFinalizeEmulsionU16(uint3 tid : SV_DispatchThreadID, uint gIdx : SV_
     float3 totalE = lerp(fineE, haloE, hw);
     float3 logH = log(max(totalE, float3(1e-6f))) * kInvLn10;
 
-    float3 rBlurred = gDirBlurred.Load(int3(tx, ty, 0)).xyz;
-    float3 invDMax = gParams.dmax_inv.xyz;
-    float3 k = max(gParams.dir_kappa.xyz, float3(1e-6f));
-    float3 g = max(gParams.dir_gamma.xyz, float3(0.1f));
-    float3 dNR = evalHdCurveEm(float3(logH.x));
-    float3 dNG = evalHdCurveEm(float3(logH.y));
-    float3 dNB = evalHdCurveEm(float3(logH.z));
-    float3 aNR = (gParams.polarity != 0u) ? clamp(float3(1.0f) - dNR * invDMax, float3(0.0f), float3(1.0f))
-                                          : clamp(dNR * invDMax, float3(0.0f), float3(1.0f));
-    float3 aNG = (gParams.polarity != 0u) ? clamp(float3(1.0f) - dNG * invDMax, float3(0.0f), float3(1.0f))
-                                          : clamp(dNG * invDMax, float3(0.0f), float3(1.0f));
-    float3 aNB = (gParams.polarity != 0u) ? clamp(float3(1.0f) - dNB * invDMax, float3(0.0f), float3(1.0f))
-                                          : clamp(dNB * invDMax, float3(0.0f), float3(1.0f));
-    float3 rNR = evalHillReleaseEm(aNR, k, g);
-    float3 rNG = evalHillReleaseEm(aNG, k, g);
-    float3 rNB = evalHillReleaseEm(aNB, k, g);
-    float3 inhib = float3(
-        dot(gParams.dir_row0.xyz, rBlurred - rNR),
-        dot(gParams.dir_row1.xyz, rBlurred - rNG),
-        dot(gParams.dir_row2.xyz, rBlurred - rNB)
-    );
+    float3 inhib = (gParams.has_dir != 0u)
+        ? (gDirBlurred.Load(int3(tx, ty, 0)).xyz - evalNeutInhibEm(logH))
+        : float3(0.0f);
 
     float3 dNet = evalHdCurveEm(logH - inhib);
     float3 grain = float3(0.0f);
@@ -170,6 +146,7 @@ void developFinalizeEmulsionU16(uint3 tid : SV_DispatchThreadID, uint gIdx : SV_
         float3 levelT   = float3(0.0f);
         float3 skewHalf = float3(0.0f);
         float3 sigG     = float3(0.0f);
+        float3 tgtG     = float3(0.0f);
         for (uint rec = 0u; rec < 3u; ++rec) {
             float dMax = gParams.grain.d_max_and_scale[rec];
             float t = emulsionDensityToLevelT(dNet[rec], dMax);
@@ -180,6 +157,7 @@ void developFinalizeEmulsionU16(uint3 tid : SV_DispatchThreadID, uint gIdx : SV_
             levelT[rec]   = t;
             skewHalf[rec] = lerp(tab0.z, tab1.z, w);
             sigG[rec]     = lerp(tab0.x, tab1.x, w);
+            tgtG[rec]     = lerp(tab0.x * tab0.w, tab1.x * tab1.w, w);
         }
         // Variance-weighted effective Z slice for 1-fetch RGBA Texture3D sampling (exact per-channel sigma & skew!).
         float3 sigW = sigG * gParams.grain.layer_scale_and_coarse.xyz;
@@ -190,6 +168,16 @@ void developFinalizeEmulsionU16(uint3 tid : SV_DispatchThreadID, uint gIdx : SV_
         float3 rhoNextEff = float3(sGrainTable[kEff].y, sGrainTable[16u + kEff].y, sGrainTable[32u + kEff].y);
         float3 unitG = sampleEmulsionRgbUnit(gGrainAtlas, gGrainSampler, filmMM, zEff, wEff, rhoNextEff, skewHalf, seed, isoRot);
 
+        // Exact 48 um aperture RMS ratio of the trilinearly sampled slices (kEff, wEff), accounting for both
+        // cross-slice r48 changes and zEff != levelT[rec] on chromatic or multi-density emulsions.
+        float3 r0 = float3(sGrainTable[kEff].w, sGrainTable[16u + kEff].w, sGrainTable[32u + kEff].w);
+        float3 r1 = float3(sGrainTable[kEff + 1u].w, sGrainTable[16u + kEff + 1u].w, sGrainTable[32u + kEff + 1u].w);
+        float omw = 1.0f - wEff;
+        float3 rhoCl = clamp(rhoNextEff, float3(-0.5f), float3(1.0f));
+        float3 keptVar = float3(omw * omw + wEff * wEff) + (2.0f * wEff * omw) * rhoCl;
+        float3 rBlendSq = (omw * omw) * (r0 * r0) + (wEff * wEff) * (r1 * r1) + (2.0f * wEff * omw) * (r0 * r1 * rhoCl);
+        float3 rEff = sqrt(max(rBlendSq, float3(0.0f))) * rsqrt(max(keptVar, float3(0.05f)));
+
         // Exact zero-bleed variance-preserving inter-record correlation mix (preserves unit variance & exact rho!).
         float rho = clamp(gParams.grain.geom.w, 0.0f, 0.999f);
         if (rho > 1e-4f) {
@@ -197,7 +185,17 @@ void developFinalizeEmulsionU16(uint3 tid : SV_DispatchThreadID, uint gIdx : SV_
             float b = sqrt(1.0f + 2.0f * rho) - a;
             float meanU = (unitG.x + unitG.y + unitG.z) * 0.33333334f;
             unitG = a * unitG + float3(b * meanU);
+            float cSelf = a + b * 0.33333334f;
+            float cOther = b * 0.33333334f;
+            float3 r2 = rEff * rEff;
+            float r2Sum = r2.x + r2.y + r2.z;
+            rEff = sqrt(max((cSelf * cSelf - cOther * cOther) * r2 + float3(cOther * cOther * r2Sum), float3(0.0f)));
         }
+        sigG = float3(
+            (rEff.x > 1e-5f) ? (tgtG.x / rEff.x) : sigG.x,
+            (rEff.y > 1e-5f) ? (tgtG.y / rEff.y) : sigG.y,
+            (rEff.z > 1e-5f) ? (tgtG.z / rEff.z) : sigG.z
+        );
 
         float scale = gParams.grain.d_max_and_scale.w * gParams.grain.layer_scale_and_coarse.w;
         grain = unitG * sigG * gParams.grain.layer_scale_and_coarse.xyz * scale;
@@ -211,7 +209,14 @@ void developFinalizeEmulsionU16(uint3 tid : SV_DispatchThreadID, uint gIdx : SV_
             float4 tabS0 = sGrainTable[48u + kS];
             float4 tabS1 = sGrainTable[48u + kS + 1u];
             float uS = sampleEmulsionRecordUnit(gGrainAtlas, gGrainSampler, filmMM, 3u, tS, wS, tabS0.y, lerp(tabS0.z, tabS1.z, wS), seed ^ 0x511AE4u, isoRot);
-            silverGrain = uS * lerp(tabS0.x, tabS1.x, wS) * scale;
+            float omwS = 1.0f - wS;
+            float rhoS = clamp(tabS0.y, -0.5f, 1.0f);
+            float keptVarS = omwS * omwS + wS * wS + 2.0f * wS * omwS * rhoS;
+            float rBlendSqS = omwS * omwS * tabS0.w * tabS0.w + wS * wS * tabS1.w * tabS1.w + 2.0f * wS * omwS * tabS0.w * tabS1.w * rhoS;
+            float rEffS = sqrt(max(rBlendSqS, 0.0f)) * rsqrt(max(keptVarS, 0.05f));
+            float tgtS = lerp(tabS0.x * tabS0.w, tabS1.x * tabS1.w, wS);
+            float sigS = (rEffS > 1e-5f) ? (tgtS / rEffS) : lerp(tabS0.x, tabS1.x, wS);
+            silverGrain = uS * sigS * scale;
         }
     }
 

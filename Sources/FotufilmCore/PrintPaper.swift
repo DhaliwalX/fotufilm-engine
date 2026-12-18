@@ -243,9 +243,17 @@ public enum PrintPaper: String, CaseIterable, Sendable {
 
     /// Whether a caller can replace the medium's reference viewing illuminant. Physical sheets
     /// and projected positives can be inspected under another lamp. A scan is already a digital
-    /// signal, and the screen is the fixed D65 display the renderer targets, so neither takes a
-    /// second viewing-light transform.
+    /// signal, and the screen is the fixed D65 display the renderer targets for negatives, so
+    /// neither takes a second viewing-light transform; transparent reversal slides viewed directly
+    /// accept a viewing lamp via `acceptsViewingIlluminant(for:)`.
     public var acceptsViewingIlluminant: Bool { printStock != nil }
+
+    /// Whether a caller can replace the viewing illuminant when delivering `stock` on this medium.
+    /// Physical papers and release prints always accept a lamp; transparent reversal slides on
+    /// `.screen` (light box / projector direct view, ISO 3664 D50 default) also accept one.
+    public func acceptsViewingIlluminant(for stock: FilmStock) -> Bool {
+        acceptsViewingIlluminant || (self == .screen && stock.isReversal && !stock.isReflectionPrint)
+    }
 
     /// Whether this output path's colour is profiled once, on a reference negative,
     /// rather than re-timed for the stock in the carrier.

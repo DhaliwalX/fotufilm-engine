@@ -236,6 +236,7 @@ public:
             const std::string cw = w + "conditions[" + std::to_string(i) + "]";
             num("conditions", x->push_pull_stops(), y->push_pull_stops(), cw + ".stops");
             num("conditions", x->adjacency_radius_mm(), y->adjacency_radius_mm(), cw + ".adjacency_radius_mm");
+            num("conditions", x->adjacency_strength(), y->adjacency_strength(), cw + ".adjacency_strength");
             vec("conditions", x->dir_matrix_3x3(), y->dir_matrix_3x3(), cw + ".dir_matrix_3x3");
             vec("conditions", x->dir_release_kappa(), y->dir_release_kappa(), cw + ".dir_release_kappa");
             vec("conditions", x->dir_release_gamma(), y->dir_release_gamma(), cw + ".dir_release_gamma");
@@ -250,6 +251,35 @@ public:
                 num("conditions", p->toe_slope(), q->toe_slope(), kw + ".toe_slope");
                 num("conditions", p->shoulder_slope(), q->shoulder_slope(), kw + ".shoulder_slope");
                 points(p->points(), q->points(), kw + ".points");
+            }
+            const size_t ndca = x->donor_curves() ? x->donor_curves()->size() : 0;
+            const size_t ndcb = y->donor_curves() ? y->donor_curves()->size() : 0;
+            same(ndca == ndcb, cw + ": donor_curves count");
+            for (size_t k = 0; k < std::min(ndca, ndcb); ++k) {
+                const auto* p = x->donor_curves()->Get(k);
+                const auto* q = y->donor_curves()->Get(k);
+                const std::string kw = cw + ".donor_curves[" + std::to_string(k) + "]";
+                same(p->layer() == q->layer(), kw + ".layer");
+                same(p->basis() == q->basis(), kw + ".basis");
+                points(p->points(), q->points(), kw + ".points");
+            }
+        }
+        const size_t nda = sa->donor_layers() ? sa->donor_layers()->size() : 0;
+        const size_t ndb = sb->donor_layers() ? sb->donor_layers()->size() : 0;
+        same(nda == ndb, w + "donor_layers count");
+        for (size_t i = 0; i < std::min(nda, ndb); ++i) {
+            const auto* da = sa->donor_layers()->Get(i);
+            const auto* db = sb->donor_layers()->Get(i);
+            const std::string dw = w + "donor_layers[" + std::to_string(i) + "]";
+            same((da->name() ? da->name()->str() : "") == (db->name() ? db->name()->str() : ""), dw + ".name");
+            spectral("donor_layers", da->spectral_sensitivity(), db->spectral_sensitivity(), dw + ".sensitivity");
+            vec("donor_layers", da->inhibition(), db->inhibition(), dw + ".inhibition");
+            num("donor_layers", da->release_kappa(), db->release_kappa(), dw + ".release_kappa");
+            num("donor_layers", da->release_gamma(), db->release_gamma(), dw + ".release_gamma");
+            if (da->curve() && db->curve()) {
+                points(da->curve()->points(), db->curve()->points(), dw + ".curve");
+            } else {
+                same(!da->curve() && !db->curve(), dw + ".curve presence");
             }
         }
 
@@ -270,6 +300,7 @@ public:
         num("grain", ga->crystal_radius_span(), gb->crystal_radius_span(), w + "crystal_radius_span");
         vec("grain", ga->crystal_sublayer_shares(), gb->crystal_sublayer_shares(), w + "crystal_sublayer_shares");
         num("grain", ga->crystal_coating_scale(), gb->crystal_coating_scale(), w + "crystal_coating_scale");
+        same(ga->read_basis() == gb->read_basis(), w + "read_basis");
     }
 };
 

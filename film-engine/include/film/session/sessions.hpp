@@ -369,6 +369,7 @@ private:
         compute::GpuTextureHandle tex_dev{};
 
         compute::GpuBufferHandle  ubo_expose{};
+        compute::GpuBufferHandle  ubo_donor_expose{};
         compute::GpuBufferHandle  ubo_halo_expose{};
         compute::GpuBufferHandle  ubo_mtf_h{};
         compute::GpuBufferHandle  ubo_mtf_v{};
@@ -456,7 +457,6 @@ private:
     float                      prepared_push_pull_ = 0.0f;
     bool                       prepared_match_wb_ = true;
     uint64_t                   prepared_camera_sensor_hash_ = 0;
-    bool                       prepared_preserve_status_a_ = false;
     std::string                prepared_print_id_;
     std::string                prepared_paper_id_;
     bool                       prepared_use_additive_ = true;
@@ -498,6 +498,9 @@ private:
 
     // Shared 100% WebGPU-valid RGBA32Float scratch textures (0 steady-state allocs, zero FP16 clipping!)
     compute::GpuTextureHandle  tex_exp_{};
+    compute::GpuTextureHandle  tex_donor_exp_{};
+    compute::GpuTextureHandle  tex_donor_half_{};
+    compute::GpuTextureHandle  tex_donor_qtr_{};
     compute::GpuTextureHandle  tex_tmp_a_{};
     compute::GpuTextureHandle  tex_tmp_b_{};
     compute::GpuTextureHandle  tex_mtf_half_{};
@@ -556,12 +559,15 @@ private:
     compute::GpuRenderPipelineHandle  pso_fused_deliver_fast_{};
 
     compute::GpuTextureHandle  lut_exposure_{};
+    compute::GpuTextureHandle  lut_donor_exposure_{};
     compute::GpuTextureHandle  lut_film_to_recv_{};
     compute::GpuTextureHandle  lut_print_to_xyz_{};
     compute::GpuTextureHandle  lut_exposure_f16_{};
+    compute::GpuTextureHandle  lut_donor_exposure_f16_{};
     compute::GpuTextureHandle  lut_film_to_recv_f16_{};
     compute::GpuTextureHandle  lut_print_to_xyz_f16_{};
     graph::SpectralLUTCache::ScopedPin pin_exposure_{};
+    graph::SpectralLUTCache::ScopedPin pin_donor_exposure_{};
     graph::SpectralLUTCache::ScopedPin pin_film_to_recv_{};
     graph::SpectralLUTCache::ScopedPin pin_print_to_xyz_{};
 

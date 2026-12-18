@@ -400,6 +400,18 @@ if(APPLE AND TARGET FilmGraph AND SLANGC_EXECUTABLE)
                 "${FILM_OPEN_STOCKS_DIR}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/custom_stocks"
         )
+
+        # Color-Reversal Film Simulation Verification Suite (Model A analytical dyes, spectral donors,
+        # diffusing DIR/adjacency Eberhard overshoot, reversal granularity anchors, ISO 3664 D50 & HDR optics)
+        add_executable(test_reversal_sota tests/test_reversal_sota.cpp)
+        target_link_libraries(test_reversal_sota PRIVATE FilmSession FilmTestOracle)
+        target_compile_options(test_reversal_sota PRIVATE -Wall -Wextra -Wpedantic)
+        add_dependencies(test_reversal_sota film_full_catalog_pack)
+        add_test(NAME reversal_sota
+            COMMAND test_reversal_sota
+                "${FULL_CATALOG_PACK_PATH}"
+                "${SHADER_METAL_OUT}"
+        )
     endif()
 
     # Light leak: Vogel's field against the Swift reference, region parity and no-leak identity

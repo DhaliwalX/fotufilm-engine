@@ -226,7 +226,9 @@ bool validatePackTables(const AssetPack* root, const char** section = nullptr) n
             for (const auto* cond : *sn->conditions()) {
                 if (!cond || !std::isfinite(cond->push_pull_stops()) ||
                     !std::isfinite(cond->adjacency_radius_mm()) ||
-                    cond->adjacency_radius_mm() < 0.0f || cond->adjacency_radius_mm() > 5.0f) {
+                    cond->adjacency_radius_mm() < 0.0f || cond->adjacency_radius_mm() > 5.0f ||
+                    !std::isfinite(cond->adjacency_strength()) ||
+                    cond->adjacency_strength() < 0.0f || cond->adjacency_strength() > 4.0f) {
                     return false;
                 }
                 if (cond->dir_matrix_3x3() && cond->dir_matrix_3x3()->size() != 0 &&
@@ -249,6 +251,23 @@ bool validatePackTables(const AssetPack* root, const char** section = nullptr) n
                 if (!cond->curves() || cond->curves()->size() == 0) return false;
                 for (const auto* cc : *cond->curves()) {
                     if (!validateCharacteristicCurve(cc)) return false;
+                }
+                if (cond->donor_curves()) {
+                    if (cond->donor_curves()->size() > 3u) return false;
+                    for (const auto* dc : *cond->donor_curves()) {
+                        if (!validateCharacteristicCurve(dc)) return false;
+                    }
+                }
+            }
+            if (sn->donor_layers()) {
+                if (sn->donor_layers()->size() > 3u) return false;
+                for (const auto* dl : *sn->donor_layers()) {
+                    if (!dl || !validateSpectralCurve(dl->spectral_sensitivity(), true)) return false;
+                    if (dl->inhibition() && dl->inhibition()->size() != 3u) return false;
+                    if (!validateFloatVector(dl->inhibition())) return false;
+                    if (!std::isfinite(dl->release_kappa()) || !(dl->release_kappa() > 0.0f)) return false;
+                    if (!std::isfinite(dl->release_gamma()) || !(dl->release_gamma() >= 0.1f && dl->release_gamma() <= 10.0f)) return false;
+                    if (!validateCharacteristicCurve(dl->curve())) return false;
                 }
             }
         }
@@ -704,7 +723,6 @@ const FilmStockRecipe* findFilmStockRecipe(const AssetPack* pack, std::string_vi
 std::optional<ResolvedFilmStock> resolveFilmStockIn(const AssetPack* root,
                                                     std::string_view id,
                                                     float push_pull_stops,
-                                                    bool preserve_status_a_positive,
                                                     uint64_t revision_salt) {
     if (!root || !root->film_stocks() || !std::isfinite(push_pull_stops)) return std::nullopt;
     const auto* recipe = findFilmStockRecipe(root, id);
@@ -785,6 +803,31 @@ std::optional<ResolvedFilmStock> resolveFilmStockIn(const AssetPack* root,
         }
     }
     out.adjacency_radius_mm = bestCond->adjacency_radius_mm();
+    out.adjacency_strength  = std::clamp(bestCond->adjacency_strength(), 0.0f, 4.0f);
+    if (!isMono && sn->donor_layers()) {
+        const size_t nDonors = std::min<size_t>(sn->donor_layers()->size(), 3u);
+        out.donor_layers.reserve(nDonors);
+        for (size_t di = 0; di < nDonors; ++di) {
+            const auto* dl = sn->donor_layers()->Get(static_cast<flatbuffers::uoffset_t>(di));
+            if (!dl) continue;
+            ResolvedDonorLayer rdl;
+            rdl.name = dl->name() ? dl->name()->str() : ("Donor" + std::to_string(di));
+            rdl.spectral_sensitivity = evaluateSpectralCurve(dl->spectral_sensitivity());
+            if (dl->inhibition() && dl->inhibition()->size() >= 3u) {
+                for (int k = 0; k < 3; ++k) rdl.inhibition[k] = dl->inhibition()->Get(k);
+            }
+            rdl.release_kappa = std::max(dl->release_kappa(), 1e-4f);
+            rdl.release_gamma = std::clamp(dl->release_gamma(), 0.1f, 10.0f);
+            const CharacteristicCurve* donorCurveSrc = dl->curve();
+            if (bestCond->donor_curves() && di < bestCond->donor_curves()->size() &&
+                bestCond->donor_curves()->Get(static_cast<flatbuffers::uoffset_t>(di)) != nullptr) {
+                donorCurveSrc = bestCond->donor_curves()->Get(static_cast<flatbuffers::uoffset_t>(di));
+            }
+            rdl.activation_curve = extractRawCurve(donorCurveSrc);
+            if (!isValidMonotonicCurve(rdl.activation_curve)) return std::nullopt;
+            out.donor_layers.push_back(std::move(rdl));
+        }
+    }
 
     if (!isValidMonotonicCurve(out.hd_curves[0]) ||
         !isValidMonotonicCurve(out.hd_curves[1]) ||
@@ -799,10 +842,7 @@ std::optional<ResolvedFilmStock> resolveFilmStockIn(const AssetPack* root,
     }
 
     DensityBasis resolvedBasis = curveBasis.value_or(DensityBasis::AnalyticalNet);
-    const bool keepStatusA = preserve_status_a_positive
-        && !isMono && resolvedBasis == DensityBasis::StatusA
-        && ds->polarity() == Polarity::Positive;
-    if (!isMono && resolvedBasis != DensityBasis::AnalyticalNet && !keepStatusA) {
+    if (!isMono && resolvedBasis != DensityBasis::AnalyticalNet) {
         if (!unmixCurveTripleInPlace(out.hd_curves, resolvedBasis, unitDyes, baseSpec)) {
             return std::nullopt;
         }
@@ -818,17 +858,12 @@ std::optional<ResolvedFilmStock> resolveFilmStockIn(const AssetPack* root,
     }
 
     out.material = buildFilmMaterial(out.id, ds, bs, out.hd_curves, isMono);
-    if (keepStatusA && out.material) {
-        out.material->curves_are_status_a = true;
-        uint8_t flag = 1;
-        out.material->content_hash = fnv1aHashBytes(&flag, sizeof(flag), out.material->content_hash);
-    }
     if (revision_salt != 0 && out.material) {
         out.material->content_hash = fnv1aHashBytes(&revision_salt, sizeof(revision_salt), out.material->content_hash);
     }
     // Keep nominal_midtone_gamma anchored to unpushed (0-stop) sensitometry when pushed/pulled
     if (std::abs(push_pull_stops) > 1e-4f) {
-        if (auto unpushed = resolveFilmStockIn(root, id, 0.0f, preserve_status_a_positive, revision_salt);
+        if (auto unpushed = resolveFilmStockIn(root, id, 0.0f, revision_salt);
             unpushed && unpushed->material) {
             out.material->nominal_midtone_gamma = unpushed->material->nominal_midtone_gamma;
         }
@@ -881,6 +916,7 @@ std::optional<ResolvedFilmStock> resolveFilmStockIn(const AssetPack* root,
         out.grain_reversal_shoulder  = gr->reversal_shoulder();
         out.crystal_radius_span      = gr->crystal_radius_span();
         out.crystal_coating_scale    = gr->crystal_coating_scale();
+        out.granularity_read_basis   = gr->read_basis();
         if (gr->density_profile() && gr->density_profile()->size() == 18) {
             for (int c = 0; c < 3; ++c)
                 for (int j = 0; j < 6; ++j)
@@ -894,22 +930,80 @@ std::optional<ResolvedFilmStock> resolveFilmStockIn(const AssetPack* root,
             }
         }
     }
+
+    // Compute exact per-channel analytical net density at the datasheet's diffuse visual density 1.0 anchor
+    // (1.0 above D_min for Net, 1.0 gross for Gross). For color positive stocks whose curves are stored as
+    // unmixed analytical dye concentrations (c_C, c_M, c_Y), mapping the visual 1.0 patch along the neutral
+    // wedge anchors all 3 channels consistently without dye-cross-absorption bias.
+    const bool useGross = (out.granularity_read_basis == GranularityReadBasis::Gross)
+        || (out.granularity_read_basis == GranularityReadBasis::Auto
+            && out.material && out.material->polarity == core::FilmPolarity::Positive);
+    if (!isMono && out.material && out.material->polarity == core::FilmPolarity::Positive &&
+        !out.hd_curves[0].log_h.empty() && !out.hd_curves[1].log_h.empty() && !out.hd_curves[2].log_h.empty()) {
+        const auto& yBar = cieYBar();
+        const auto d50 = illuminantDaylightNorm(5003.0f);
+        constexpr double kLn10 = 2.30258509299404568402;
+        double denom = 0.0, baseT = 0.0;
+        for (size_t w = 0; w < core::kSpectralBands; ++w) {
+            const double wt = static_cast<double>(yBar[w]) * static_cast<double>(d50[w]);
+            denom += wt;
+            baseT += wt * std::exp(-static_cast<double>(out.material->base_mask_spectrum[w]) * kLn10);
+        }
+        const double baseVisD = (denom > 1e-12 && baseT > 1e-12) ? -std::log10(baseT / denom) : 0.0;
+        const double targetNetVisD = useGross ? std::clamp(1.0 - baseVisD, 0.05, 1.0) : 1.0;
+        out.granularity_target_vis_d = static_cast<float>(targetNetVisD);
+
+        auto evalNeutralNetVisD = [&](float lh) noexcept -> double {
+            const double c0 = std::max(0.0, static_cast<double>(out.hd_curves[0].evaluate(lh)));
+            const double c1 = std::max(0.0, static_cast<double>(out.hd_curves[1].evaluate(lh)));
+            const double c2 = std::max(0.0, static_cast<double>(out.hd_curves[2].evaluate(lh)));
+            double trans = 0.0;
+            for (size_t w = 0; w < core::kSpectralBands; ++w) {
+                const double wt = static_cast<double>(yBar[w]) * static_cast<double>(d50[w]);
+                const double d = static_cast<double>(out.material->base_mask_spectrum[w])
+                               + c0 * static_cast<double>(out.material->unit_dyes[0][w])
+                               + c1 * static_cast<double>(out.material->unit_dyes[1][w])
+                               + c2 * static_cast<double>(out.material->unit_dyes[2][w]);
+                trans += wt * std::exp(-d * kLn10);
+            }
+            const double grossD = (denom > 1e-12 && trans > 1e-12) ? -std::log10(trans / denom) : 6.0;
+            return std::max(grossD - baseVisD, 0.0);
+        };
+
+        float lo = out.hd_curves[1].log_h.front();
+        float hi = out.hd_curves[1].log_h.back();
+        for (int it = 0; it < 48; ++it) {
+            const float mid = 0.5f * (lo + hi);
+            if (evalNeutralNetVisD(mid) > targetNetVisD) lo = mid; else hi = mid;
+        }
+        const float lhAnchor = 0.5f * (lo + hi);
+        for (int c = 0; c < 3; ++c) {
+            out.granularity_anchor_net_d[c] = std::clamp(out.hd_curves[c].evaluate(lhAnchor), 0.05f, 3.0f);
+        }
+    } else if (useGross && out.material) {
+        const float baseD = out.material->base_mask_spectrum[34];
+        const float netA  = std::clamp(1.0f - baseD, 0.05f, 1.0f);
+        out.granularity_anchor_net_d = {netA, netA, netA};
+        out.granularity_target_vis_d = netA;
+    } else {
+        out.granularity_anchor_net_d = {1.0f, 1.0f, 1.0f};
+        out.granularity_target_vis_d = 1.0f;
+    }
     return out;
 }
 
 } // namespace
 
 std::optional<ResolvedFilmStock> AssetPackView::resolveFilmStock(std::string_view id,
-                                                                   float push_pull_stops,
-                                                                   bool preserve_status_a_positive) const {
+                                                                   float push_pull_stops) const {
     if (!std::isfinite(push_pull_stops)) return std::nullopt;
     // The mounted pack always wins; the run-time registry only ever adds ids the pack lacks.
     if (findFilmStockRecipe(root_, id)) {
-        return resolveFilmStockIn(root_, id, push_pull_stops, preserve_status_a_positive, 0);
+        return resolveFilmStockIn(root_, id, push_pull_stops, 0);
     }
     if (runtime_) {
         if (auto entry = runtime_->find(id)) {
-            return resolveFilmStockIn(entry->root, id, push_pull_stops, preserve_status_a_positive, entry->revision);
+            return resolveFilmStockIn(entry->root, id, push_pull_stops, entry->revision);
         }
     }
     return std::nullopt;
@@ -1041,23 +1135,14 @@ bool AssetPackView::removeFilmStock(std::string_view id) const {
 
 float ResolvedFilmStock::granularityAnchorNetDensity(int channel) const noexcept {
     const int c = std::clamp(channel, 0, 2);
-    if (material && material->polarity == FilmPolarity::Positive) {
-        // Reversal sheets measure at gross diffuse density 1.0 (convert to net above clear base).
-        // Estimate clear base density near peak transmittance of the base mask.
-        float baseD = 0.0f;
-        if (material) {
-            baseD = material->base_mask_spectrum[34]; // 550 nm visual
-        }
-        return std::clamp(1.0f - baseD, 0.05f, 1.0f);
-    }
-    (void)c;
-    return 1.0f;
+    return std::clamp(granularity_anchor_net_d[c], 0.05f, 3.0f);
 }
 
 float ResolvedFilmStock::evaluateGranularityModulation(int channel, float net_d) const noexcept {
     const int c = std::clamp(channel, 0, 2);
     const float fog = std::max(grain_fog_density, 0.0f);
-    const float anchor = std::max(granularityAnchorNetDensity(c) + fog, 1e-4f);
+    const float anchorNet = granularityAnchorNetDensity(c);
+    const float anchor = std::max(anchorNet + fog, 1e-4f);
     const float here = std::max(net_d, 0.0f) + fog;
 
     auto evalDyeVar = [&](float d) noexcept -> float {
@@ -1075,9 +1160,10 @@ float ResolvedFilmStock::evaluateGranularityModulation(int channel, float net_d)
     auto evalSilverVar = [](float d) noexcept -> float {
         return d * std::pow(10.0f, 0.21004f * d + 0.06114f * d * d);
     };
+    const float visScale = anchorNet / std::max(granularity_target_vis_d, 0.05f);
+    const float revShoulder = std::max(grain_reversal_shoulder * visScale, 1e-4f);
     auto evalRevVar = [&](float d) noexcept -> float {
-        const float sh = std::max(grain_reversal_shoulder, 1e-4f);
-        const float pwr = std::pow(d / sh, 2.0f * grain_reversal_exponent);
+        const float pwr = std::pow(d / revShoulder, 2.0f * grain_reversal_exponent);
         return pwr / (1.0f + pwr);
     };
 

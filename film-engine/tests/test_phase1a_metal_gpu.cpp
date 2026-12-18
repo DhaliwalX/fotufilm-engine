@@ -180,7 +180,7 @@ void testOracleParityDirectView(IGpuDevice& dev, FilmEngineRuntime& rt, const As
         EXPECT_TRUE(res.ok && res.used_fused_delivery, "render DirectView parity case");
         auto px = readbackRGBA16F(dev, targetF16);
 
-        Spectrum81 lamp = (cs.backlight_k > 0.0f) ? planckianIlluminantNorm(cs.backlight_k) : illuminantD65Norm();
+        Spectrum81 lamp = directViewLampForKelvin(cs.backlight_k, stockOpt->material->polarity);
         double sumDE = 0.0, maxDE = 0.0;
         for (uint32_t x = 0; x < W; ++x) {
             auto devRef = simulateFilmPoint(kMacbeth24[x], *stockOpt, 0.0, true, cs.bleach_bypass, true);
@@ -197,8 +197,9 @@ void testOracleParityDirectView(IGpuDevice& dev, FilmEngineRuntime& rt, const As
         double meanDE = sumDE / 24.0;
         EXPECT_TRUE(meanDE < 0.25, "GPU vs FP64 Oracle mean dE00 < 0.25");
         EXPECT_TRUE(maxDE  < 0.80, "GPU vs FP64 Oracle max dE00 < 0.80");
+        const float defaultLampK = (stockOpt->material->polarity == FilmPolarity::Positive) ? 5003.0f : 6500.0f;
         std::printf("  [PASS] %-11s (Ag=%.1f, lamp=%4.0fK): mean dE00=%.4f (<0.25), max dE00=%.4f (<0.80)\n",
-                    cs.stock_id, cs.bleach_bypass, cs.backlight_k > 0 ? cs.backlight_k : 6500.0f, meanDE, maxDE);
+                    cs.stock_id, cs.bleach_bypass, cs.backlight_k > 0 ? cs.backlight_k : defaultLampK, meanDE, maxDE);
     }
 
     dev.destroyTexture(sceneTex);
