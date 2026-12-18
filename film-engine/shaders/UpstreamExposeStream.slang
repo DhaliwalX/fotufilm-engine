@@ -44,6 +44,14 @@ struct UpstreamExposeStreamParams {
     uint   halo_base_h;
     uint   half_w;
     uint   half_h;
+    uint   lut_albedo_slices; // <= 1 => legacy 2D; >= 3 => RPR3 3D relative-ceiling LUT
+    uint   input_domain_mode; // 0 = Rec.2020 -> AP0-D65 (Tier 1A); 1 = Camera-Linear direct; 2 = Rec.2020 -> Camera-Linear (Tier 1B)
+    float  lut_ceil_soft_band;
+    float  lut_pad0;
+    float4 luma_weights;
+    float4 rec2020_to_cam_r0;
+    float4 rec2020_to_cam_r1;
+    float4 rec2020_to_cam_r2;
 #ifdef FILM_YCBCR_INPUT
     uint   ycbcr_mode;      // 0 = 10-bit x420 (BT.2020 video range + HLG/AppleLog), 1 = 8-bit NV12 (BT.709 + sRGB)
     uint   ycbcr_source_a;  // x420: 0=HLG, 1=AppleLog; NV12: 0=video range, 1=full range
@@ -236,9 +244,12 @@ float3 evaluateExposurePixel(uint2 px)
         float hdrHold = -min(1.0f, excess / max(3.0f * maskTop, 1e-3f));
         effHighlights = clamp(effHighlights + clamp(gParams.hdr_rolloff, 0.0f, 2.0f) * hdrHold, -1.0f, 1.0f);
     }
+    float3 lumaW = (gParams.luma_weights.x + gParams.luma_weights.y + gParams.luma_weights.z > 1e-5f)
+        ? gParams.luma_weights.xyz
+        : float3(0.2627002120f, 0.6779980715f, 0.0593017165f);
     float effShadows = gParams.scene_creative.y;
     if (abs(effHighlights) > 1e-5f || abs(effShadows) > 1e-5f) {
-        float metered = dot(rec2020, float3(0.2627002120f, 0.6779980715f, 0.0593017165f))
+        float metered = dot(rec2020, lumaW)
                       * gParams.exposure_gain * (1.0f / 0.18f);
         float stops = log2(max(metered, 1e-6f)) - gParams.gate_geom.z;
         float hi = clamp(stops * (1.0f / 6.0f), 0.0f, 1.0f);
@@ -251,7 +262,7 @@ float3 evaluateExposurePixel(uint2 px)
     float satOffset = gParams.scene_creative.z;
     float vib = gParams.scene_creative.w;
     if (abs(satOffset) > 1e-5f || abs(vib) > 1e-5f) {
-        float luma = dot(rec2020, float3(0.2627002120f, 0.6779980715f, 0.0593017165f));
+        float luma = dot(rec2020, lumaW);
         float peakC = max(rec2020.x, max(rec2020.y, rec2020.z));
         float minC  = min(rec2020.x, min(rec2020.y, rec2020.z));
         float colourfulness = clamp((peakC - minC) / max(peakC, 1e-6f), 0.0f, 1.0f);
@@ -260,19 +271,36 @@ float3 evaluateExposurePixel(uint2 px)
     }
 
     float preflash = max(gParams.camera_preflash, 0.0f) * gatePass;
-    float y = dot(rec2020, float3(0.2627002120f, 0.6779980715f, 0.0593017165f));
+    float y = dot(rec2020, lumaW);
     if (y <= 0.0f) {
         return float3(preflash);
     }
 
-    float3 d = rec2020ToAP0D65(rec2020);
+    float3 d;
+    float yLut = y;
+    if (gParams.input_domain_mode == 0u) {
+        d = rec2020ToAP0D65(rec2020);
+    } else if (gParams.input_domain_mode == 1u) {
+        d = rec2020;
+    } else {
+        d = float3(
+            dot(gParams.rec2020_to_cam_r0.xyz, rec2020),
+            dot(gParams.rec2020_to_cam_r1.xyz, rec2020),
+            dot(gParams.rec2020_to_cam_r2.xyz, rec2020)
+        );
+        float3 camLumaW = float3(gParams.rec2020_to_cam_r0.w, gParams.rec2020_to_cam_r1.w, gParams.rec2020_to_cam_r2.w);
+        yLut = dot(d, camLumaW);
+        if (yLut <= 0.0f) {
+            return float3(preflash);
+        }
+    }
     float3 w = d;
     if (d.x < 0.0f || d.y < 0.0f || d.z < 0.0f) {
-        float tr = (d.x < 0.0f) ? (y / (y - d.x)) : 1.0f;
-        float tg = (d.y < 0.0f) ? (y / (y - d.y)) : 1.0f;
-        float tb = (d.z < 0.0f) ? (y / (y - d.z)) : 1.0f;
+        float tr = (d.x < 0.0f) ? (yLut / (yLut - d.x)) : 1.0f;
+        float tg = (d.y < 0.0f) ? (yLut / (yLut - d.y)) : 1.0f;
+        float tb = (d.z < 0.0f) ? (yLut / (yLut - d.z)) : 1.0f;
         float sWalk = min(tr, min(tg, tb));
-        w = max(float3(y) + sWalk * (d - float3(y)), float3(0.0f));
+        w = max(float3(yLut) + sWalk * (d - float3(yLut)), float3(0.0f));
     }
 
     float radiance = max(w.x, max(w.y, w.z));
@@ -280,8 +308,15 @@ float3 evaluateExposurePixel(uint2 px)
         return float3(preflash);
     }
 
-    float3 ap0Unit = w / radiance;
-    float3 unitExp = sampleExposureLUT3x97Fast(gExposureLut, gLinearSampler, ap0Unit, int(gParams.lut_grid_n));
+    float3 domUnit = w / radiance;
+    float3 unitExp;
+    if (gParams.lut_albedo_slices >= 3u) {
+        float softBand = (gParams.lut_ceil_soft_band > 1e-5f) ? gParams.lut_ceil_soft_band : 0.16f;
+        unitExp = sampleExposureLUT3DFast(gExposureLut, gLinearSampler, domUnit, yLut, int(gParams.lut_grid_n),
+                                          int(gParams.lut_albedo_slices), softBand);
+    } else {
+        unitExp = sampleExposureLUT3x97Fast(gExposureLut, gLinearSampler, domUnit, int(gParams.lut_grid_n));
+    }
     float scale = (radiance * gParams.exposure_gain) * (1.0f / 0.18f);
     float3 exposed = unitExp * (scale * gatePass) + float3(preflash);
     return clamp(exposed, float3(0.0f), float3(65000.0f));

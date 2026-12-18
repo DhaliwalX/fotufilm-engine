@@ -3673,20 +3673,28 @@ final class MeasuredReflectanceTable: @unchecked Sendable {
     let sourceCount: Int
     let anchor: Float
     let data: [Float]
+    let priorRPR3: ReflectancePriorTable?
 
-    init(dimension: Int, bandCount: Int, sourceCount: Int, anchor: Float, data: [Float]) {
+    init(dimension: Int, bandCount: Int, sourceCount: Int, anchor: Float, data: [Float],
+         priorRPR3: ReflectancePriorTable? = nil) {
         self.dimension = dimension
         self.bandCount = bandCount
         self.sourceCount = sourceCount
         self.anchor = anchor
         self.data = data
+        self.priorRPR3 = priorRPR3
     }
 
-    /// Recovers at the table anchor and then follows the engine's existing brightness ray.
+    /// Recovers a reflectance/emission spectrum on `SpectralGrid`. For `RPR3` tables this uses
+    /// the full brightness-conditioned relative-ceiling Hierarchical Bayes manifold; for legacy
+    /// `RPR1` tables it evaluates at the table anchor and scales along the brightness ray.
     func reflectance(_ input: SIMD3<Float>) -> [Float] {
         let rgb = SIMD3(max(input.x, 0), max(input.y, 0), max(input.z, 0))
         let peak = max(rgb.x, rgb.y, rgb.z)
         guard peak > 0 else { return [Float](repeating: 0, count: bandCount) }
+        if let priorRPR3 {
+            return priorRPR3.effectiveReflectance(linearRec2020: rgb)
+        }
         let rayScale = peak / anchor
         let anchored = rgb / rayScale
         var dominant = 0
@@ -3719,8 +3727,8 @@ final class MeasuredReflectanceTable: @unchecked Sendable {
         if let configured = ProcessInfo.processInfo.environment["FOTUFILM_RESOURCES"] {
             let candidate = URL(fileURLWithPath: configured, isDirectory: true)
                 .appendingPathComponent("rec2020-reflectance-prior.coeff")
-            // A file in the newer RPR2 layout is `ReflectancePriorTable`'s; this table then
-            // comes from the bundle as usual.
+            // A file in the RPR2 layout is `ReflectancePriorTable`'s; this table then
+            // comes from the bundle as usual. Both RPR1 and RPR3 load directly here.
             if FileManager.default.fileExists(atPath: candidate.path),
                let table = load(contentsOf: candidate) {
                 return table
@@ -3742,7 +3750,18 @@ final class MeasuredReflectanceTable: @unchecked Sendable {
 
     private static func load(contentsOf url: URL) -> MeasuredReflectanceTable? {
         guard let bytes = try? Data(contentsOf: url), bytes.count >= 24,
-              String(data: bytes.prefix(4), encoding: .ascii) == "RPR1" else { return nil }
+              let magic = String(data: bytes.prefix(4), encoding: .ascii) else { return nil }
+        if magic == "RPR3" {
+            guard let prior = ReflectancePriorTable(data: bytes), prior.isRPR3 else { return nil }
+            return MeasuredReflectanceTable(
+                dimension: prior.gridDimension,
+                bandCount: SpectralGrid.count,
+                sourceCount: prior.sourceCount,
+                anchor: prior.midGrey,
+                data: [],
+                priorRPR3: prior)
+        }
+        guard magic == "RPR1" else { return nil }
         func u32(_ offset: Int) -> UInt32 {
             bytes.withUnsafeBytes {
                 UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self))

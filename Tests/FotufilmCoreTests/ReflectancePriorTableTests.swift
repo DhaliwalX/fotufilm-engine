@@ -246,4 +246,56 @@ final class ReflectancePriorTableTests: XCTestCase {
             }
         }
     }
+
+    func testBundledRPR3PriorLoadsUnpacksAndPreservesInvariants() throws {
+        let prior = try XCTUnwrap(ReflectancePriorTable.shared)
+        XCTAssertTrue(prior.isRPR3)
+        XCTAssertEqual(prior.formatVersion, 3)
+        XCTAssertEqual(prior.gridDimension, 49)
+        XCTAssertEqual(prior.albedoSlices, 10)
+        XCTAssertEqual(prior.passiveSlices, 9)
+        XCTAssertEqual(prior.nullRank, 14)
+        XCTAssertGreaterThanOrEqual(prior.sourceCount, 30_000)
+
+        let unpacked = try XCTUnwrap(prior.unpackRPR3Prior())
+        XCTAssertEqual(unpacked.expertCount, 14)
+        XCTAssertEqual(unpacked.subspaceRank, 16)
+        XCTAssertEqual(unpacked.sharedBasis.count, 16 * SpectralGrid.count)
+        XCTAssertEqual(unpacked.residualCovariance.count, SpectralGrid.count * SpectralGrid.count)
+        XCTAssertEqual(unpacked.expertMeans.count, 14)
+        XCTAssertEqual(unpacked.expertSubspaceCovariances.count, 14)
+
+        // Exact neutral flatness across passive and HDR emission regimes
+        for grey: Float in [0.02, 0.18, 0.5, 0.92, 1.0, 2.5] {
+            let spec = prior.effectiveReflectance(linearRec2020: SIMD3(repeating: grey))
+            XCTAssertEqual(spec.count, SpectralGrid.count)
+            for v in spec {
+                XCTAssertEqual(v, grey, accuracy: 1e-5 * max(1, grey), "grey \(grey)")
+            }
+        }
+
+        // Strict passivity on bright sRGB primaries mapped to linear Rec.2020
+        let primaries: [SIMD3<Float>] = [
+            SIMD3(0.6274, 0.0691, 0.0164),
+            SIMD3(0.3293, 0.9195, 0.0880),
+            SIMD3(0.0433, 0.0114, 0.8956),
+        ]
+        for p in primaries {
+            let rec = try XCTUnwrap(prior.recover(linearRec2020: p))
+            XCTAssertGreaterThanOrEqual(rec.reflectance.min() ?? -1, 0)
+            XCTAssertLessThanOrEqual(rec.reflectance.max() ?? 2, 1.0 + 1e-4)
+        }
+
+        // Exposure table construction on Swift 33x33x11 SpectralLUT
+        let bands = SpectralGrid.count
+        let record = [Float](repeating: 1.0 / Float(bands), count: bands)
+        let lut = prior.exposureTable(records: [record])
+        XCTAssertEqual(lut.values.count, 33 * 33 * 33 * 4)
+        try lut.values.withUnsafeBufferPointer { buffer in
+            let values = try XCTUnwrap(buffer.baseAddress)
+            let read = ReflectancePriorTable.sampleExposure(
+                SIMD3(repeating: 0.18), gain: 1 / 0.18, values: values)
+            XCTAssertEqual(read.x, 1.0, accuracy: 5e-4)
+        }
+    }
 }

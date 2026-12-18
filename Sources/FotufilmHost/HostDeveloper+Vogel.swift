@@ -636,6 +636,46 @@ final class VogelMetalDeveloper: HostDeveloper {
         let displayGamut: ff_display_gamut_t = isCineonLog ? FF_GAMUT_REC2020 : FF_GAMUT_DISPLAY_P3
         let transfer: ff_display_transfer_t = (encode && !isCineonLog) ? FF_TRANSFER_SRGB : FF_TRANSFER_LINEAR
 
+        // Tier 1B camera-native Bayesian spectral upsampling: when the frame carries a measured
+        // CameraSensorObservation (and FOTUFILM_PROFILE_OFF is not set), pass its 3x81 camera SSFs,
+        // capture CCT, domain flag, and camera->Rec.2020 matrix so Vogel builds and caches the GPU
+        // Bayesian exposure LUT conditioned on the camera's measured spectral sensitivities.
+        var cameraSsfFlat: [Float]? = nil
+        var cameraMatrixFlat: [Float]? = nil
+        var captureKelvin: Float = 0.0
+        var inputIsCameraLinear: Int32 = 0
+        var sensorKey = ""
+        if !CameraProfileCorrection.isDisabled,
+           let obs = options.cameraSensor,
+           let profile = CameraSpectralProfileStore.profile(id: obs.profileID),
+           profile.sensitivity.count == 3,
+           profile.sensitivity[0].count == 81,
+           profile.sensitivity[1].count == 81,
+           profile.sensitivity[2].count == 81 {
+            var flat = [Float](repeating: 0, count: 243)
+            for ch in 0..<3 {
+                for i in 0..<81 {
+                    flat[ch * 81 + i] = max(Self.finite(profile.sensitivity[ch][i], fallback: 0), 0)
+                }
+            }
+            cameraSsfFlat = flat
+            let safeKelvin = Self.finite(obs.captureKelvin, fallback: DualIlluminantMatrices.daylightKelvin)
+            captureKelvin = (safeKelvin >= 1000 && safeKelvin <= 25000)
+                ? safeKelvin
+                : DualIlluminantMatrices.daylightKelvin
+            inputIsCameraLinear = obs.inputIsCameraLinear ? 1 : 0
+            if !obs.inputIsCameraLinear {
+                if let m = obs.cameraToRec2020, m.count == 9, m.allSatisfy(\.isFinite) {
+                    cameraMatrixFlat = m
+                } else if let m = CameraProfileCorrection.cameraToRec2020Matrix(
+                    profileID: obs.profileID, cct: captureKelvin) {
+                    cameraMatrixFlat = m
+                }
+            }
+            let mKey = cameraMatrixFlat?.map { String(format: "%.5f", $0) }.joined(separator: ",") ?? ""
+            sensorKey = "\(obs.profileID)|\(Int(captureKelvin.rounded()))|\(inputIsCameraLinear)|\(mKey)"
+        }
+
         if useStream {
             var sdesc = ff_stream_desc_t()
             ff_stream_desc_init_default(&sdesc)
@@ -754,25 +794,33 @@ final class VogelMetalDeveloper: HostDeveloper {
             sdesc.print_hdr_highlight_chroma = printHDRHighlightChroma
 
             let streamSession = try ensureStreamSessionLocked(ctx: ctx)
-            let prepKey = "\(stockID)|\(medium.rawValue)|\(printOrPaperID ?? "")|\(safeDevEV)|\(transfer.rawValue)|\(digitalStyle)|\(callierBlend)|\(enlargerKelvin)|\(printViewingKelvin)|\(negViewingMode)|\(effCurveShift.0),\(effCurveShift.1),\(effCurveShift.2)|\(curveFog.0),\(curveFog.1),\(curveFog.2)|\(safePrintCorrection)|\(printerEnabled),\(printerMagenta),\(printerYellow)|\(paperUseSubstrate),\(viewingFlare)|\(labScanLook),\(labScanScale.0),\(labScanScale.1),\(labScanScale.2)|\(receiverBandsNm.0),\(receiverBandsNm.1),\(receiverBandsNm.2)|\(printToneMode),\(deliveryIntent),\(deliveryLimitGamut),\(printHDRHeadroomStops)"
+            let prepKey = "\(stockID)|\(medium.rawValue)|\(printOrPaperID ?? "")|\(safeDevEV)|\(transfer.rawValue)|\(digitalStyle)|\(callierBlend)|\(enlargerKelvin)|\(printViewingKelvin)|\(negViewingMode)|\(effCurveShift.0),\(effCurveShift.1),\(effCurveShift.2)|\(curveFog.0),\(curveFog.1),\(curveFog.2)|\(safePrintCorrection)|\(printerEnabled),\(printerMagenta),\(printerYellow)|\(paperUseSubstrate),\(viewingFlare)|\(labScanLook),\(labScanScale.0),\(labScanScale.1),\(labScanScale.2)|\(receiverBandsNm.0),\(receiverBandsNm.1),\(receiverBandsNm.2)|\(printToneMode),\(deliveryIntent),\(deliveryLimitGamut),\(printHDRHeadroomStops)|\(sensorKey)"
             var streamRes = ff_stream_frame_result_t()
             let renderStatus: ff_status_t = stockID.withCString { stockCStr in
                 withOptionalCString(printOrPaperID) { printCStr in
-                    sdesc.stock_id = stockCStr
-                    sdesc.print_id = printCStr
-                    if streamPreparedWidth != width || streamPreparedHeight != height || streamPreparedKey != prepKey {
-                        // Clear cached key BEFORE prepare so a failed prepare never leaves a stale preparedKey.
-                        streamPreparedWidth = 0
-                        streamPreparedHeight = 0
-                        streamPreparedKey = ""
-                        let prepStatus = ff_stream_prepare(streamSession, UInt32(width), UInt32(height),
-                                                           FF_FMT_RGBA32_FLOAT, &sdesc)
-                        if prepStatus != FF_OK { return prepStatus }
-                        streamPreparedWidth = width
-                        streamPreparedHeight = height
-                        streamPreparedKey = prepKey
+                    withOptionalFloatBuffer(cameraSsfFlat) { ssfPtr in
+                        withOptionalFloatBuffer(cameraMatrixFlat) { camMatPtr in
+                            sdesc.stock_id = stockCStr
+                            sdesc.print_id = printCStr
+                            sdesc.camera_ssf_3x81 = ssfPtr
+                            sdesc.capture_illuminant_kelvin = captureKelvin
+                            sdesc.input_is_camera_linear = inputIsCameraLinear
+                            sdesc.camera_to_rec2020_3x3 = camMatPtr
+                            if streamPreparedWidth != width || streamPreparedHeight != height || streamPreparedKey != prepKey {
+                                // Clear cached key BEFORE prepare so a failed prepare never leaves a stale preparedKey.
+                                streamPreparedWidth = 0
+                                streamPreparedHeight = 0
+                                streamPreparedKey = ""
+                                let prepStatus = ff_stream_prepare(streamSession, UInt32(width), UInt32(height),
+                                                                   FF_FMT_RGBA32_FLOAT, &sdesc)
+                                if prepStatus != FF_OK { return prepStatus }
+                                streamPreparedWidth = width
+                                streamPreparedHeight = height
+                                streamPreparedKey = prepKey
+                            }
+                            return ff_stream_render(streamSession, inSurf, &sdesc, outSurf, &streamRes)
+                        }
                     }
-                    return ff_stream_render(streamSession, inSurf, &sdesc, outSurf, &streamRes)
                 }
             }
             guard renderStatus == FF_OK else {
@@ -919,9 +967,17 @@ final class VogelMetalDeveloper: HostDeveloper {
             var stillRes = ff_still_render_result_t()
             let renderStatus: ff_status_t = stockID.withCString { stockCStr in
                 withOptionalCString(printOrPaperID) { printCStr in
-                    gdesc.stock_id = stockCStr
-                    gdesc.print_or_paper_id = printCStr
-                    return ff_still_render(stillSession, inSurf, contentHash, &gdesc, nil, outSurf, &stillRes)
+                    withOptionalFloatBuffer(cameraSsfFlat) { ssfPtr in
+                        withOptionalFloatBuffer(cameraMatrixFlat) { camMatPtr in
+                            gdesc.stock_id = stockCStr
+                            gdesc.print_or_paper_id = printCStr
+                            gdesc.camera_ssf_3x81 = ssfPtr
+                            gdesc.capture_illuminant_kelvin = captureKelvin
+                            gdesc.input_is_camera_linear = inputIsCameraLinear
+                            gdesc.camera_to_rec2020_3x3 = camMatPtr
+                            return ff_still_render(stillSession, inSurf, contentHash, &gdesc, nil, outSurf, &stillRes)
+                        }
+                    }
                 }
             }
             guard renderStatus == FF_OK else {
@@ -2577,6 +2633,13 @@ final class VogelMetalDeveloper: HostDeveloper {
             return string.withCString(body)
         }
         return body(nil)
+    }
+
+    private func withOptionalFloatBuffer<R>(_ values: [Float]?, _ body: (UnsafePointer<Float>?) -> R) -> R {
+        guard let values, !values.isEmpty else { return body(nil) }
+        return values.withUnsafeBufferPointer { buf in
+            body(buf.baseAddress)
+        }
     }
 
     static func lastError(fallback: String) -> String {

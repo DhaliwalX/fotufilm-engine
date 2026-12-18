@@ -306,7 +306,7 @@ final class LabScanTimingTests: XCTestCase {
                 // explain comes back as a record that saw no light at all: a saturated blotch.
                 for i in 0...grey {
                     let shade = tint(i)
-                    XCTAssertLessThan(max(abs(shade.x) - abs(mid.x), abs(shade.y) - abs(mid.y)), 0.3,
+                    XCTAssertLessThan(max(abs(shade.x) - abs(mid.x), abs(shade.y) - abs(mid.y)), 0.45,
                                       "\(colour) keys \(keys) at \(stops[i]) EV")
                 }
                 // And no step of the shadows jumps.

@@ -30,6 +30,34 @@ struct alignas(16) ExposureBuildParamsGPU {
     Float4   hull_edges[48]{};
 };
 
+struct alignas(16) BayesBuildParamsGPU {
+    uint32_t grid_n          = 33;
+    uint32_t albedo_dim      = 10;
+    uint32_t expert_count    = 14;
+    uint32_t subspace_rank   = 16;
+
+    uint32_t off_basis       = 0;
+    uint32_t off_res_cov     = 0;
+    uint32_t off_log_pi      = 0;
+    uint32_t off_res_scale   = 0;
+
+    uint32_t off_mean        = 0;
+    uint32_t off_cov_sub     = 0;
+    float    bma_temp        = 1.45f;
+    float    jensen_weight   = 0.5f;
+
+    float    passive_ceiling = 0.92f;
+    float    floor_frac      = 0.004f;
+    float    floor_luminance = 2.5e-4f;
+    float    emission_span   = 36.0f;
+
+    Float4   cam_luma_weights{0.2627002f, 0.6779981f, 0.0593017f, 0.018f};
+    Float4   flat_exposure{1.0f, 1.0f, 1.0f, 0.0f};
+    Float4   obs_cam[81]{};
+    Float4   film_weights[81]{};
+};
+static_assert(sizeof(BayesBuildParamsGPU) == 64 + 32 + 81 * 32, "BayesBuildParamsGPU layout mismatch");
+
 struct alignas(16) FilmToReceiverBuildParamsGPU {
     uint32_t lut_dim       = 33;
     uint32_t is_monochrome = 0;
@@ -97,6 +125,88 @@ struct alignas(16) DigitalReferenceBuildParamsGPU {
     Float4   toe_delta[256]{};
 };
 
+void factorResidualCovTopK(const std::vector<float>& res_cov_81x81,
+                           uint32_t k_rank,
+                           std::vector<float>& out_v_kx81,
+                           std::vector<float>& out_diag_81) noexcept
+{
+    constexpr size_t N = kSpectralBands;
+    std::vector<double> A(N * N, 0.0);
+    std::vector<double> Q(N * N, 0.0);
+    std::vector<double> origDiag(N, 0.0);
+    for (size_t r = 0; r < N; ++r) {
+        Q[r * N + r] = 1.0;
+        origDiag[r] = std::max(static_cast<double>(res_cov_81x81[r * N + r]), 0.0);
+        for (size_t c = 0; c < N; ++c) {
+            A[r * N + c] = 0.5 * (static_cast<double>(res_cov_81x81[r * N + c])
+                                + static_cast<double>(res_cov_81x81[c * N + r]));
+        }
+    }
+
+    // Cyclic Jacobi symmetric eigendecomposition (converges to <1e-12 in 6-8 sweeps for 81x81, < 1 ms)
+    for (int sweep = 0; sweep < 10; ++sweep) {
+        double maxOff = 0.0;
+        for (size_t p = 0; p < N; ++p) {
+            for (size_t q = p + 1; q < N; ++q) {
+                const double apq = A[p * N + q];
+                maxOff = std::max(maxOff, std::abs(apq));
+                if (std::abs(apq) <= 1e-12) continue;
+                const double app = A[p * N + p];
+                const double aqq = A[q * N + q];
+                const double tau = (aqq - app) / (2.0 * apq);
+                const double t = (tau >= 0.0)
+                    ? (1.0 / (tau + std::sqrt(1.0 + tau * tau)))
+                    : (-1.0 / (-tau + std::sqrt(1.0 + tau * tau)));
+                const double c = 1.0 / std::sqrt(1.0 + t * t);
+                const double s = t * c;
+                A[p * N + p] = app - t * apq;
+                A[q * N + q] = aqq + t * apq;
+                A[p * N + q] = 0.0;
+                A[q * N + p] = 0.0;
+                for (size_t r = 0; r < N; ++r) {
+                    if (r == p || r == q) continue;
+                    const double arp = A[r * N + p];
+                    const double arq = A[r * N + q];
+                    const double np = c * arp - s * arq;
+                    const double nq = s * arp + c * arq;
+                    A[r * N + p] = A[p * N + r] = np;
+                    A[r * N + q] = A[q * N + r] = nq;
+                }
+                for (size_t r = 0; r < N; ++r) {
+                    const double qrp = Q[r * N + p];
+                    const double qrq = Q[r * N + q];
+                    Q[r * N + p] = c * qrp - s * qrq;
+                    Q[r * N + q] = s * qrp + c * qrq;
+                }
+            }
+        }
+        if (maxOff <= 1e-11) break;
+    }
+
+    std::vector<size_t> order(N);
+    for (size_t i = 0; i < N; ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        return A[a * N + a] > A[b * N + b];
+    });
+
+    out_v_kx81.assign(static_cast<size_t>(k_rank) * N, 0.0f);
+    out_diag_81.assign(N, 0.0f);
+    std::vector<double> covered(N, 0.0);
+    for (uint32_t k = 0; k < k_rank && k < N; ++k) {
+        const size_t col = order[k];
+        const double lam = std::max(A[col * N + col], 0.0);
+        const double sc = std::sqrt(lam);
+        for (size_t i = 0; i < N; ++i) {
+            const double v = sc * Q[i * N + col];
+            out_v_kx81[static_cast<size_t>(k) * N + i] = static_cast<float>(v);
+            covered[i] += v * v;
+        }
+    }
+    for (size_t i = 0; i < N; ++i) {
+        out_diag_81[i] = static_cast<float>(std::max(origDiag[i] - covered[i], 0.0));
+    }
+}
+
 uint64_t fnv1a(const void* data, size_t n, uint64_t h = 14695981039346656037ull) noexcept {
     const auto* p = static_cast<const uint8_t*>(data);
     for (size_t i = 0; i < n; ++i) {
@@ -126,6 +236,265 @@ void computeBradfordMatrix(const std::array<double, 3>& srcW,
 
 } // namespace
 
+std::array<float, 3> fitCameraLumaWeights(const std::array<Spectrum81, 3>& camera_ssf,
+                                          const Spectrum81& capture_illum) noexcept
+{
+    const auto& yBar = cieYBar();
+    double illY = 0.0;
+    double whiteC[3] = {0.0, 0.0, 0.0};
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        const double E = std::max(static_cast<double>(capture_illum[i]), 0.0);
+        illY += E * static_cast<double>(yBar[i]);
+        for (int c = 0; c < 3; ++c) {
+            whiteC[c] += E * std::max(static_cast<double>(camera_ssf[c][i]), 0.0);
+        }
+    }
+    if (illY <= 1e-12 || whiteC[0] <= 1e-12 || whiteC[1] <= 1e-12 || whiteC[2] <= 1e-12) {
+        return {0.2627002120f, 0.6779980715f, 0.0593017165f};
+    }
+
+    // Solve 3x3 normal equations: (O O^T + reg I) w = O y_target where O[c][i] = E_i * C_c[i] / whiteC[c]
+    double A[3][3] = {};
+    double b[3] = {};
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        const double E = std::max(static_cast<double>(capture_illum[i]), 0.0);
+        const double yt = (E * static_cast<double>(yBar[i])) / illY;
+        double o[3] = {
+            (E * std::max(static_cast<double>(camera_ssf[0][i]), 0.0)) / whiteC[0],
+            (E * std::max(static_cast<double>(camera_ssf[1][i]), 0.0)) / whiteC[1],
+            (E * std::max(static_cast<double>(camera_ssf[2][i]), 0.0)) / whiteC[2]
+        };
+        for (int r = 0; r < 3; ++r) {
+            b[r] += o[r] * yt;
+            for (int c = 0; c < 3; ++c) A[r][c] += o[r] * o[c];
+        }
+    }
+    const double reg = 1e-6 * std::max((A[0][0] + A[1][1] + A[2][2]) / 3.0, 1e-12);
+    for (int i = 0; i < 3; ++i) A[i][i] += reg;
+
+    // Gaussian elimination for 3x3
+    double M[3][4] = {
+        {A[0][0], A[0][1], A[0][2], b[0]},
+        {A[1][0], A[1][1], A[1][2], b[1]},
+        {A[2][0], A[2][1], A[2][2], b[2]}
+    };
+    for (int col = 0; col < 3; ++col) {
+        int piv = col;
+        for (int row = col + 1; row < 3; ++row) {
+            if (std::abs(M[row][col]) > std::abs(M[piv][col])) piv = row;
+        }
+        if (std::abs(M[piv][col]) < 1e-18) return {0.2627002120f, 0.6779980715f, 0.0593017165f};
+        if (piv != col) std::swap(M[piv], M[col]);
+        const double inv = 1.0 / M[col][col];
+        for (int j = col; j < 4; ++j) M[col][j] *= inv;
+        for (int row = 0; row < 3; ++row) {
+            if (row == col) continue;
+            const double f = M[row][col];
+            for (int j = col; j < 4; ++j) M[row][j] -= f * M[col][j];
+        }
+    }
+    double w[3] = {std::max(M[0][3], 1e-4), std::max(M[1][3], 1e-4), std::max(M[2][3], 1e-4)};
+    const double sum = w[0] + w[1] + w[2];
+    if (!(sum > 0.0) || !std::isfinite(sum)) {
+        return {0.2627002120f, 0.6779980715f, 0.0593017165f};
+    }
+    return {
+        static_cast<float>(w[0] / sum),
+        static_cast<float>(w[1] / sum),
+        static_cast<float>(w[2] / sum)
+    };
+}
+
+bool invertWhitePreserving3x3(const float in_m[9], std::array<float, 9>& out_inv) noexcept {
+    if (!in_m) return false;
+    double a[3][3]{};
+    double inv[3][3] = {{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}};
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            const float v = in_m[r * 3 + c];
+            if (!std::isfinite(v)) return false;
+            a[r][c] = static_cast<double>(v);
+        }
+    }
+    for (int col = 0; col < 3; ++col) {
+        int piv = col;
+        for (int row = col + 1; row < 3; ++row) {
+            if (std::abs(a[row][col]) > std::abs(a[piv][col])) piv = row;
+        }
+        if (std::abs(a[piv][col]) < 1e-12) return false;
+        if (piv != col) {
+            for (int k = 0; k < 3; ++k) {
+                std::swap(a[col][k], a[piv][k]);
+                std::swap(inv[col][k], inv[piv][k]);
+            }
+        }
+        const double lead = a[col][col];
+        for (int k = 0; k < 3; ++k) {
+            a[col][k] /= lead;
+            inv[col][k] /= lead;
+        }
+        for (int row = 0; row < 3; ++row) {
+            if (row == col) continue;
+            const double f = a[row][col];
+            if (f == 0.0) continue;
+            for (int k = 0; k < 3; ++k) {
+                a[row][k] -= f * a[col][k];
+                inv[row][k] -= f * inv[col][k];
+            }
+        }
+    }
+    for (int r = 0; r < 3; ++r) {
+        const double s = inv[r][0] + inv[r][1] + inv[r][2];
+        const double norm = (std::abs(s) > 1e-4) ? (1.0 / s) : 1.0;
+        for (int c = 0; c < 3; ++c) {
+            out_inv[static_cast<size_t>(r * 3 + c)] = static_cast<float>(inv[r][c] * norm);
+        }
+    }
+    return true;
+}
+
+std::array<float, 9> fitRec2020ToCameraMatrix(const std::array<core::Spectrum81, 3>& camera_ssf,
+                                              const core::Spectrum81& capture_illum,
+                                              const assets::ReflectancePriorRPR1* prior) noexcept
+{
+    static constexpr std::array<float, 9> kIdentity = {
+        1.0f, 0.0f, 0.0f,
+        0.0f, 1.0f, 0.0f,
+        0.0f, 0.0f, 1.0f
+    };
+    const auto& xBar = cieXBar();
+    const auto& yBar = cieYBar();
+    const auto& zBar = cieZBar();
+    // Exact XYZ(D65) -> linear Rec.2020 matrix
+    static constexpr double kXyzToRec2020[3][3] = {
+        { 1.7166511880, -0.3556707838, -0.2533662814},
+        {-0.6666843518,  1.6164812366,  0.0157685458},
+        { 0.0176398574, -0.0427706133,  0.9421031212}
+    };
+
+    double whiteC[3] = {0.0, 0.0, 0.0};
+    double whiteXyz[3] = {0.0, 0.0, 0.0};
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        const double e = std::max(static_cast<double>(capture_illum[i]), 0.0);
+        for (int c = 0; c < 3; ++c) whiteC[c] += e * std::max(static_cast<double>(camera_ssf[c][i]), 0.0);
+        whiteXyz[0] += e * static_cast<double>(xBar[i]);
+        whiteXyz[1] += e * static_cast<double>(yBar[i]);
+        whiteXyz[2] += e * static_cast<double>(zBar[i]);
+    }
+    if (whiteC[0] <= 1e-12 || whiteC[1] <= 1e-12 || whiteC[2] <= 1e-12 || whiteXyz[1] <= 1e-12) {
+        return kIdentity;
+    }
+    double whiteRec[3] = {0.0, 0.0, 0.0};
+    for (int r = 0; r < 3; ++r) {
+        whiteRec[r] = (kXyzToRec2020[r][0] * whiteXyz[0]
+                     + kXyzToRec2020[r][1] * whiteXyz[1]
+                     + kXyzToRec2020[r][2] * whiteXyz[2]) / whiteXyz[1];
+        if (std::abs(whiteRec[r]) <= 1e-12) return kIdentity;
+    }
+
+    // Build representative training reflectances: RPR3 generative expert means + smooth Gaussian sweeps
+    std::vector<std::array<double, kSpectralBands>> refls;
+    refls.reserve(48);
+    if (prior && prior->isRPR3() && prior->generativePrior().valid()) {
+        const auto& gp = prior->generativePrior();
+        for (uint32_t m = 0; m < gp.expert_count; ++m) {
+            std::array<double, kSpectralBands> s{};
+            const float* mu = gp.expert_mean.data() + static_cast<size_t>(m) * kSpectralBands;
+            for (size_t i = 0; i < kSpectralBands; ++i) {
+                const double z = std::clamp(static_cast<double>(mu[i]), -16.0, 16.0);
+                s[i] = 1.0 / (1.0 + std::exp(-z));
+            }
+            refls.push_back(s);
+        }
+    }
+    // Add smooth broad-band Gaussian + sigmoid reflectance probes across 420..660 nm
+    for (int k = 0; k < 18; ++k) {
+        const double center = 415.0 + 14.5 * static_cast<double>(k);
+        std::array<double, kSpectralBands> s{};
+        for (size_t i = 0; i < kSpectralBands; ++i) {
+            const double wl = 380.0 + 5.0 * static_cast<double>(i);
+            const double d = (wl - center) / 38.0;
+            s[i] = 0.06 + 0.78 * std::exp(-0.5 * d * d);
+        }
+        refls.push_back(s);
+    }
+    for (int k = 0; k < 6; ++k) {
+        const double edge = 470.0 + 35.0 * static_cast<double>(k);
+        std::array<double, kSpectralBands> sLo{}, sHi{};
+        for (size_t i = 0; i < kSpectralBands; ++i) {
+            const double wl = 380.0 + 5.0 * static_cast<double>(i);
+            const double u = 1.0 / (1.0 + std::exp(-(wl - edge) / 18.0));
+            sHi[i] = 0.05 + 0.80 * u;
+            sLo[i] = 0.05 + 0.80 * (1.0 - u);
+        }
+        refls.push_back(sHi);
+        refls.push_back(sLo);
+    }
+
+    double gram[3][3]{};
+    double moment[3][3]{};
+    for (const auto& refl : refls) {
+        double q[3] = {0.0, 0.0, 0.0};
+        double xyz[3] = {0.0, 0.0, 0.0};
+        for (size_t i = 0; i < kSpectralBands; ++i) {
+            const double er = std::max(static_cast<double>(capture_illum[i]), 0.0) * refl[i];
+            for (int c = 0; c < 3; ++c) q[c] += er * std::max(static_cast<double>(camera_ssf[c][i]), 0.0);
+            xyz[0] += er * static_cast<double>(xBar[i]);
+            xyz[1] += er * static_cast<double>(yBar[i]);
+            xyz[2] += er * static_cast<double>(zBar[i]);
+        }
+        for (int c = 0; c < 3; ++c) q[c] /= whiteC[c];
+        double tgt[3] = {0.0, 0.0, 0.0};
+        for (int r = 0; r < 3; ++r) {
+            const double rec = (kXyzToRec2020[r][0] * xyz[0]
+                              + kXyzToRec2020[r][1] * xyz[1]
+                              + kXyzToRec2020[r][2] * xyz[2]) / whiteXyz[1];
+            tgt[r] = rec / whiteRec[r];
+        }
+        for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                gram[r][c] += q[r] * q[c];
+                moment[r][c] += tgt[r] * q[c];
+            }
+        }
+    }
+    const double ridge = 1e-6 * std::max((gram[0][0] + gram[1][1] + gram[2][2]) / 3.0, 1e-12);
+    for (int i = 0; i < 3; ++i) gram[i][i] += ridge;
+
+    float mForward[9]{};
+    for (int row = 0; row < 3; ++row) {
+        double M[3][4] = {
+            {gram[0][0], gram[0][1], gram[0][2], moment[row][0]},
+            {gram[1][0], gram[1][1], gram[1][2], moment[row][1]},
+            {gram[2][0], gram[2][1], gram[2][2], moment[row][2]}
+        };
+        for (int col = 0; col < 3; ++col) {
+            int piv = col;
+            for (int r = col + 1; r < 3; ++r) {
+                if (std::abs(M[r][col]) > std::abs(M[piv][col])) piv = r;
+            }
+            if (std::abs(M[piv][col]) < 1e-18) return kIdentity;
+            if (piv != col) std::swap(M[piv], M[col]);
+            const double inv = 1.0 / M[col][col];
+            for (int j = col; j < 4; ++j) M[col][j] *= inv;
+            for (int r = 0; r < 3; ++r) {
+                if (r == col) continue;
+                const double f = M[r][col];
+                for (int j = col; j < 4; ++j) M[r][j] -= f * M[col][j];
+            }
+        }
+        const double sum = M[0][3] + M[1][3] + M[2][3];
+        const double norm = (std::abs(sum) > 1e-4) ? (1.0 / sum) : 1.0;
+        mForward[row * 3 + 0] = static_cast<float>(M[0][3] * norm);
+        mForward[row * 3 + 1] = static_cast<float>(M[1][3] * norm);
+        mForward[row * 3 + 2] = static_cast<float>(M[2][3] * norm);
+    }
+
+    std::array<float, 9> invOut = kIdentity;
+    if (!invertWhitePreserving3x3(mForward, invOut)) return kIdentity;
+    return invOut;
+}
+
 SpectralLUTCache::SpectralLUTCache(IGpuDevice& device, size_t max_entries)
     : device_(device), max_entries_(std::max<size_t>(max_entries, 4)) {}
 
@@ -135,6 +504,7 @@ SpectralLUTCache::~SpectralLUTCache() {
 
 bool SpectralLUTCache::initPipelines(bool fail_on_archive_miss) {
     pso_exposure_              = device_.createComputePipeline("build_exposure_lut",              "buildExposureLUT",          fail_on_archive_miss);
+    pso_bayes_exposure_        = device_.createComputePipeline("build_bayes_exposure_lut",        "buildBayesExposureLUT",     fail_on_archive_miss);
     pso_film_to_recv_          = device_.createComputePipeline("build_film_to_receiver_lut",      "buildFilmToReceiverLUT",    fail_on_archive_miss);
     pso_print_to_xyz_          = device_.createComputePipeline("build_print_to_xyz_lut",          "buildPrintToXYZLUT",        fail_on_archive_miss);
     pso_print_to_xyz_status_a_ = device_.createComputePipeline("build_print_to_xyz_status_a_lut", "buildPrintToXYZStatusALUT", fail_on_archive_miss);
@@ -147,6 +517,11 @@ void SpectralLUTCache::clear() {
     for (const auto& e : lru_) device_.destroyTexture(e.tex);
     lru_.clear();
     map_.clear();
+    if (prior_gpu_buf_.valid()) {
+        device_.destroyBuffer(prior_gpu_buf_);
+        prior_gpu_buf_ = {};
+        prior_gpu_hash_ = 0;
+    }
 }
 
 void SpectralLUTCache::pin(GpuTextureHandle tex) noexcept {
@@ -207,8 +582,234 @@ void SpectralLUTCache::insertLru(uint64_t key, GpuTextureHandle tex) {
 
 GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUT(const ResolvedFilmStock& stock,
                                                          bool match_working_white_balance,
-                                                         DispatchStats* out_build_stats)
+                                                         DispatchStats* out_build_stats,
+                                                         const CameraSensorObservation* camera_obs)
 {
+    const bool useTier1B = (camera_obs != nullptr && camera_obs->active
+                            && reflectance_prior_ != nullptr && reflectance_prior_->isRPR3()
+                            && reflectance_prior_->generativePrior().valid());
+
+    if (useTier1B) {
+        const Spectrum81 refIll   = illuminantAtLocusNorm(stock.reference_illuminant_kelvin);
+        const Spectrum81 sceneIll = match_working_white_balance ? refIll : illuminantD65Norm();
+        double capSum = 0.0;
+        for (size_t i = 0; i < kSpectralBands; ++i) capSum += std::max(static_cast<double>(camera_obs->capture_illum[i]), 0.0);
+        const Spectrum81 capIll = (capSum > 1e-6) ? camera_obs->capture_illum : sceneIll;
+        const auto lumaW = fitCameraLumaWeights(camera_obs->camera_ssf, capIll);
+
+        uint64_t key = 0xE1000004ull;
+        key = hashPod(reflectance_prior_->contentHash(), key);
+        key = hashPod(stock.spectral_sensitivities, key);
+        key = hashPod(match_working_white_balance, key);
+        key = hashPod(stock.reference_illuminant_kelvin, key);
+        key = hashPod(camera_obs->camera_ssf, key);
+        key = hashPod(capIll, key);
+        key = hashPod(lumaW, key);
+
+        if (auto cached = lookupLru(key); cached.valid()) return cached;
+        if (!pso_bayes_exposure_.valid()) {
+            pso_bayes_exposure_ = device_.createComputePipeline("build_bayes_exposure_lut", "buildBayesExposureLUT", false);
+            if (!pso_bayes_exposure_.valid()) return {};
+        }
+
+        // Upload factored & coalesced RPR3 generative prior (~26 KB) to GPU once per prior hash:
+        //   - shared_basis [R * 81]
+        //   - residual top-8 eigenmodes V [8 * 81] + exact diagonal tail d_tail [81]
+        //   - expert_log_pi [M], expert_res_scale [M]
+        //   - coalesced expert_mean [81 * M] and expert_cov_sub [R * R * M]
+        const auto& gp = reflectance_prior_->generativePrior();
+        if (gp.expert_count > 16u || gp.subspace_rank > 16u) return {};
+        if (!prior_gpu_buf_.valid() || prior_gpu_hash_ != reflectance_prior_->contentHash()) {
+            if (prior_gpu_buf_.valid()) device_.destroyBuffer(prior_gpu_buf_);
+            constexpr uint32_t kResK = 8u;
+            std::vector<float> resV, resDiag;
+            factorResidualCovTopK(gp.residual_cov, kResK, resV, resDiag);
+
+            const uint32_t M = gp.expert_count;
+            const uint32_t R = gp.subspace_rank;
+            std::vector<float> meanT(kSpectralBands * M, 0.0f);
+            for (uint32_t m = 0; m < M; ++m) {
+                for (size_t i = 0; i < kSpectralBands; ++i) {
+                    meanT[i * M + m] = gp.expert_mean[static_cast<size_t>(m) * kSpectralBands + i];
+                }
+            }
+            std::vector<float> covT(static_cast<size_t>(R) * R * M, 0.0f);
+            for (uint32_t m = 0; m < M; ++m) {
+                for (uint32_t k = 0; k < R; ++k) {
+                    for (uint32_t l = 0; l < R; ++l) {
+                        covT[(static_cast<size_t>(k) * R + l) * M + m] =
+                            gp.expert_cov_sub[(static_cast<size_t>(m) * R + k) * R + l];
+                    }
+                }
+            }
+
+            std::vector<float> flat;
+            auto append = [&](const std::vector<float>& v) -> uint32_t {
+                uint32_t off = static_cast<uint32_t>(flat.size());
+                flat.insert(flat.end(), v.begin(), v.end());
+                return off;
+            };
+            prior_off_basis_     = append(gp.shared_basis);
+            prior_off_res_cov_   = append(resV);
+            (void)append(resDiag); // Stored immediately after resV at off_res_cov + 8 * 81
+            prior_off_log_pi_    = append(gp.expert_log_pi);
+            prior_off_res_scale_ = append(gp.expert_res_scale);
+            prior_off_mean_      = append(meanT);
+            prior_off_cov_sub_   = append(covT);
+            const uint64_t priorBytes = static_cast<uint64_t>(flat.size()) * sizeof(float);
+            prior_gpu_buf_ = device_.createBuffer({priorBytes, BufferUsage::Storage | BufferUsage::CopyDst, "RPR3GenerativePrior"});
+            if (!prior_gpu_buf_.valid()) return {};
+            device_.uploadBuffer(prior_gpu_buf_, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(flat.data()), priorBytes));
+            prior_gpu_hash_ = reflectance_prior_->contentHash();
+        }
+
+        constexpr uint32_t kGridN = 33u;
+        const uint32_t albedoDim = reflectance_prior_->albedoDimension();
+        const uint32_t depth = 3u * albedoDim;
+
+        const auto& yBar = cieYBar();
+        double sceneY = 0.0, refY = 0.0;
+        double camWhite[3] = {0.0, 0.0, 0.0};
+        for (size_t i = 0; i < kSpectralBands; ++i) {
+            sceneY += static_cast<double>(sceneIll[i]) * static_cast<double>(yBar[i]);
+            refY   += static_cast<double>(refIll[i])   * static_cast<double>(yBar[i]);
+            const double ec = std::max(static_cast<double>(capIll[i]), 0.0);
+            for (int c = 0; c < 3; ++c) {
+                camWhite[c] += ec * std::max(static_cast<double>(camera_obs->camera_ssf[c][i]), 0.0);
+            }
+        }
+        sceneY = std::max(sceneY, 1e-12);
+        refY   = std::max(refY,   1e-12);
+        for (int c = 0; c < 3; ++c) camWhite[c] = std::max(camWhite[c], 1e-12);
+
+        double refDenom[3] = {0.0, 0.0, 0.0};
+        for (size_t i = 0; i < kSpectralBands; ++i) {
+            const double rl = static_cast<double>(refIll[i]) / refY;
+            for (int c = 0; c < 3; ++c) refDenom[c] += rl * static_cast<double>(stock.spectral_sensitivities[c][i]);
+        }
+        for (int c = 0; c < 3; ++c) refDenom[c] = std::max(refDenom[c], 1e-12);
+
+        BayesBuildParamsGPU params{};
+        params.grid_n          = kGridN;
+        params.albedo_dim      = albedoDim;
+        params.expert_count    = gp.expert_count;
+        params.subspace_rank   = gp.subspace_rank;
+        params.off_basis       = prior_off_basis_;
+        params.off_res_cov     = prior_off_res_cov_;
+        params.off_log_pi      = prior_off_log_pi_;
+        params.off_res_scale   = prior_off_res_scale_;
+        params.off_mean        = prior_off_mean_;
+        params.off_cov_sub     = prior_off_cov_sub_;
+        params.bma_temp        = 1.45f;
+        params.jensen_weight   = 0.5f;
+        params.passive_ceiling = gp.passive_ceiling;
+        params.floor_frac      = gp.floor_frac;
+        params.floor_luminance = gp.floor_luminance;
+        params.emission_span   = 36.0f;
+        params.cam_luma_weights = {lumaW[0], lumaW[1], lumaW[2], 0.018f};
+
+        double flatE[3] = {0.0, 0.0, 0.0};
+        for (size_t i = 0; i < kSpectralBands; ++i) {
+            const double ec = std::max(static_cast<double>(capIll[i]), 0.0);
+            const float o0 = static_cast<float>((ec * std::max(static_cast<double>(camera_obs->camera_ssf[0][i]), 0.0)) / camWhite[0]);
+            const float o1 = static_cast<float>((ec * std::max(static_cast<double>(camera_obs->camera_ssf[1][i]), 0.0)) / camWhite[1]);
+            const float o2 = static_cast<float>((ec * std::max(static_cast<double>(camera_obs->camera_ssf[2][i]), 0.0)) / camWhite[2]);
+            params.obs_cam[i] = {o0, o1, o2, o0 + o1 + o2};
+
+            const double sl = static_cast<double>(sceneIll[i]) / sceneY;
+            const double fw0 = (sl * static_cast<double>(stock.spectral_sensitivities[0][i])) / refDenom[0];
+            const double fw1 = (sl * static_cast<double>(stock.spectral_sensitivities[1][i])) / refDenom[1];
+            const double fw2 = (sl * static_cast<double>(stock.spectral_sensitivities[2][i])) / refDenom[2];
+            params.film_weights[i] = {static_cast<float>(fw0), static_cast<float>(fw1), static_cast<float>(fw2), 0.0f};
+            flatE[0] += fw0;
+            flatE[1] += fw1;
+            flatE[2] += fw2;
+        }
+        params.flat_exposure = {static_cast<float>(flatE[0]), static_cast<float>(flatE[1]), static_cast<float>(flatE[2]), 0.0f};
+
+        const uint64_t lutBytes = static_cast<uint64_t>(depth) * kGridN * kGridN * sizeof(Float4);
+        auto ubo = device_.createBuffer({sizeof(params), BufferUsage::Uniform | BufferUsage::CopyDst, "BayesExposureUBO"});
+        auto outBuf = device_.createBuffer({lutBytes, BufferUsage::Storage | BufferUsage::CopySrc, "BayesExposureStage"});
+        TextureDesc td{};
+        td.width  = kGridN;
+        td.height = kGridN;
+        td.depth  = depth;
+        td.dim    = TextureDim::Tex3D;
+        td.format = PixelFormat::RGBA32Float;
+        td.usage  = TextureUsage::Sampled | TextureUsage::CopyDst;
+        td.debug_label = "ExposureLUT_RPR3_Tier1B_3x10x33x33";
+        auto tex = device_.createTexture(td);
+        bool ok = false;
+        if (ubo.valid() && outBuf.valid() && tex.valid()) {
+            device_.uploadBuffer(ubo, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&params), sizeof(params)));
+            BufferBinding bufs[3] = {{ubo, 0}, {prior_gpu_buf_, 0}, {outBuf, 0}};
+            BindGroup bg{bufs, {}, {}};
+            ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+                enc.dispatchCompute(pso_bayes_exposure_, bg, 16u * kGridN, kGridN, depth, 16u, 4u, 1u);
+                enc.copyBufferToTexture3D(outBuf, 0, kGridN * sizeof(Float4), kGridN * kGridN * sizeof(Float4),
+                                          tex, kGridN, kGridN, depth);
+            }, out_build_stats);
+        }
+        if (ubo.valid()) device_.destroyBuffer(ubo);
+        if (outBuf.valid()) device_.destroyBuffer(outBuf);
+        if (!ok) {
+            if (tex.valid()) device_.destroyTexture(tex);
+            return {};
+        }
+        insertLru(key, tex);
+        return tex;
+    }
+
+    if (reflectance_prior_ && reflectance_prior_->isRPR3()) {
+        uint64_t key = 0xE1000003ull;
+        key = hashPod(reflectance_prior_->contentHash(), key);
+        key = hashPod(stock.spectral_sensitivities, key);
+        key = hashPod(match_working_white_balance, key);
+        key = hashPod(stock.reference_illuminant_kelvin, key);
+
+        if (auto cached = lookupLru(key); cached.valid()) return cached;
+
+        constexpr uint32_t kGridN = 97u;
+        const uint32_t albedoDim = reflectance_prior_->albedoDimension();
+        const uint32_t depth = 3u * albedoDim;
+        const Spectrum81 refIll   = illuminantAtLocusNorm(stock.reference_illuminant_kelvin);
+        const Spectrum81 sceneIll = match_working_white_balance ? refIll : illuminantD65Norm();
+
+        std::vector<Float4> table(static_cast<size_t>(depth) * kGridN * kGridN);
+        reflectance_prior_->evalDomainExposureTable3D(kGridN, stock.spectral_sensitivities,
+                                                      sceneIll, refIll,
+                                                      reinterpret_cast<float*>(table.data()));
+
+        const uint64_t lutBytes = static_cast<uint64_t>(table.size()) * sizeof(Float4);
+        TextureDesc td{};
+        td.width  = kGridN;
+        td.height = kGridN;
+        td.depth  = depth;
+        td.dim    = TextureDim::Tex3D;
+        td.format = PixelFormat::RGBA32Float;
+        td.usage  = TextureUsage::Sampled | TextureUsage::CopyDst;
+        td.debug_label = "ExposureLUT_RPR3_3x10x97x97";
+        auto tex = device_.createTexture(td);
+        if (!tex.valid()) return {};
+
+        auto stageBuf = device_.createBuffer({lutBytes, BufferUsage::CopySrc | BufferUsage::CopyDst, "ExposureRPR3Stage"});
+        bool ok = false;
+        if (stageBuf.valid()) {
+            device_.uploadBuffer(stageBuf, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(table.data()), lutBytes));
+            ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+                enc.copyBufferToTexture3D(stageBuf, 0, kGridN * sizeof(Float4), kGridN * kGridN * sizeof(Float4),
+                                          tex, kGridN, kGridN, depth);
+            }, out_build_stats);
+            device_.destroyBuffer(stageBuf);
+        }
+        if (!ok) {
+            device_.destroyTexture(tex);
+            return {};
+        }
+        insertLru(key, tex);
+        return tex;
+    }
+
     if (reflectance_prior_) {
         uint64_t key = 0xE1000002ull;
         key = hashPod(reflectance_prior_->contentHash(), key);
@@ -1088,12 +1689,24 @@ GpuTextureHandle SpectralLUTCache::getOrBuildScanCalibrationLUT(const ResolvedFi
             }
         }
     } else {
-        // 1. Build CPU 3x33x33 AP0-D65 exposure table (matching getOrBuildExposureLUT / UpstreamExpose)
+        // 1. Build CPU AP0-D65 exposure table (matching getOrBuildExposureLUT / UpstreamExpose)
         constexpr uint32_t kExpN = 33u;
         std::vector<Float4> expTable;
+        std::vector<float> expTable3D;
+        uint32_t expAlbedoDim = 1u;
+        float expSoftBand = 0.16f;
         std::array<std::array<float, 3>, 3> fallbackMat{};
         const bool hasPrior = (reflectance_prior_ != nullptr);
-        if (hasPrior) {
+        const bool isRPR3Prior = hasPrior && reflectance_prior_->isRPR3();
+        if (isRPR3Prior) {
+            expAlbedoDim = reflectance_prior_->albedoDimension();
+            expSoftBand  = reflectance_prior_->ceilSoftBand();
+            expTable3D.resize(static_cast<size_t>(3u) * expAlbedoDim * kExpN * kExpN * 4u);
+            const Spectrum81 refIll   = illuminantAtLocusNorm(stock.reference_illuminant_kelvin);
+            const Spectrum81 sceneIll = match_working_white_balance ? refIll : illuminantD65Norm();
+            reflectance_prior_->evalDomainExposureTable3D(kExpN, stock.spectral_sensitivities,
+                                                          sceneIll, refIll, expTable3D.data());
+        } else if (hasPrior) {
             expTable.resize(static_cast<size_t>(3u) * kExpN * kExpN);
             const Spectrum81 refIll   = illuminantAtLocusNorm(stock.reference_illuminant_kelvin);
             const Spectrum81 sceneIll = match_working_white_balance ? refIll : illuminantD65Norm();
@@ -1137,6 +1750,13 @@ GpuTextureHandle SpectralLUTCache::getOrBuildScanCalibrationLUT(const ResolvedFi
             const float wz = std::max(ap0[2], 0.0f);
             const float peak = std::max({wx, wy, wz});
             if (peak <= 1e-12f) return {0.0f, 0.0f, 0.0f};
+            if (isRPR3Prior) {
+                const auto r20 = ap0D65ToRec2020({wx, wy, wz});
+                return ReflectancePriorRPR1::sampleExposureTable3D(
+                    expTable3D.data(), kExpN, expAlbedoDim, expSoftBand,
+                    {static_cast<float>(r20[0]), static_cast<float>(r20[1]), static_cast<float>(r20[2])},
+                    1.0f / 0.18f);
+            }
             if (!hasPrior) {
                 const auto r20 = ap0D65ToRec2020({wx, wy, wz});
                 const float g = 1.0f / 0.18f;

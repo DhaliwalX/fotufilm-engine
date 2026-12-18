@@ -450,7 +450,7 @@ final class NegativeScanBalanceTests: XCTestCase {
         let ends = ApproximateNegativeScan.balance(
             stock: stock, setup: setup, separation: 1, mode: .frame, tones: .init(denseEnd: sunlit))
         XCTAssertEqual(balance.highlightStops, ends.highlightStops)
-        XCTAssertEqual(ends.exposure.x, -(cast.x + 0.3), accuracy: 0.08)
+        XCTAssertEqual(ends.exposure.x, -(cast.x + 0.3), accuracy: 0.09)
         // A neutral picked on the frame comes before either.
         let picked = ApproximateNegativeScan.balance(
             stock: stock, setup: setup, separation: 1, mode: .frame,

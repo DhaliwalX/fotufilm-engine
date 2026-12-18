@@ -374,12 +374,18 @@ export class WebGpuFilmPipeline {
     lf.set([1, 0, 0, 0], 8); lf.set([0, 1, 0, 0], 12); lf.set([0, 0, 1, 0], 16); lf.set([0.18, 0.18, 0.18, 1], 20);
     const uboLens = mkUbo(lensAb, "LensUbo");
 
-    // UpstreamExposeParamsGPU (112 B)
-    const upAb = new ArrayBuffer(112);
+    // UpstreamExposeParamsGPU (192 B)
+    const upAb = new ArrayBuffer(192);
     const upU = new Uint32Array(upAb), upF = new Float32Array(upAb);
     upU[0] = width; upU[1] = height; upU[2] = 97; upU[5] = width; upU[6] = height; upF[7] = 1.0; upU[8] = 1;
     upF[9] = 1.0; upF[10] = 1.0; upF[11] = 1.0; upF[13] = 1.0; upF[14] = 1.0;
     upF[20] = -1.0; // gate_geom.x < 0 disables camera gate
+    upU[28] = 1;    // lut_albedo_slices (1 = 2D test table)
+    upF[30] = 0.16; // lut_ceil_soft_band
+    upF.set([0.2627002120, 0.6779980715, 0.0593017165, 0.0], 32);
+    upF.set([1.0, 0.0, 0.0, 0.2627002120], 36);
+    upF.set([0.0, 1.0, 0.0, 0.6779980715], 40);
+    upF.set([0.0, 0.0, 1.0, 0.0593017165], 44);
     const uboUp = mkUbo(upAb, "UpUbo");
 
     const dsAb = new ArrayBuffer(16);

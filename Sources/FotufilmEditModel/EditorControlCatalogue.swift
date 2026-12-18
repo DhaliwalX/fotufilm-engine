@@ -2852,6 +2852,9 @@ public extension EngineOptionCoverage {
         "sceneIlluminantSpectrum": .derived(
             "capture metadata when a source supplies a measured illuminant spectrum; its CCT "
             + "is the fallback when only a correlated temperature is available"),
+        "cameraSensor": .derived(
+            "measured camera spectral observation resolved from RAW ingest for Vogel GPU Tier 1B "
+            + "Bayesian spectral upsampling"),
         "printToneMode": .derived(
             "Vogel GPU Stage 1 optical print tone-mapping mode selected by the host or export pipeline"),
         "printToneMidtoneBiasEV": .derived(

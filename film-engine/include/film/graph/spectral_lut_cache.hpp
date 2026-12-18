@@ -22,6 +22,38 @@ struct LutCacheStats {
     size_t   entries = 0;
 };
 
+// Optional camera spectral sensitivity observation for RPR3 Tier 1B GPU Sensor-Native Direct Inversion.
+// Mode 1 (`active && input_is_camera_linear`): input pixels are white-balanced camera-linear RGB and
+//   index the 33x33x10 GPU Bayesian LUT directly.
+// Mode 2 (`active && !input_is_camera_linear`): input pixels are scene-linear Rec.2020 produced via a
+//   3x3 camera-to-Rec.2020 matrix; UpstreamExpose multiplies by `rec2020_to_cam` (exact inverse) to
+//   recover white-balanced camera-linear RGB right before indexing the GPU Bayesian LUT.
+struct CameraSensorObservation {
+    bool                            active                 = false;
+    bool                            input_is_camera_linear = false;
+    bool                            has_rec2020_to_cam     = false;
+    std::array<core::Spectrum81, 3> camera_ssf{};
+    core::Spectrum81                capture_illum{};   // All zero => use active scene illuminant
+    std::array<float, 3>            luma_weights{0.2627002120f, 0.6779980715f, 0.0593017165f};
+    std::array<float, 9>            rec2020_to_cam{1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+};
+
+// Fit normalized nonnegative luminance weights `luma_weights` (sum == 1) mapping white-balanced
+// camera-linear RGB -> CIE luminance Y under `capture_illum`.
+std::array<float, 3> fitCameraLumaWeights(const std::array<core::Spectrum81, 3>& camera_ssf,
+                                          const core::Spectrum81& capture_illum) noexcept;
+
+// Invert a row-major white-preserving 3x3 camera-to-Rec.2020 matrix in double precision,
+// preserving exact neutral mapping (1, 1, 1) -> (1, 1, 1). Returns false if singular.
+bool invertWhitePreserving3x3(const float in_m[9], std::array<float, 9>& out_inv) noexcept;
+
+// Fit a white-preserving camera-linear -> Rec.2020 matrix for `camera_ssf` under `capture_illum`
+// (using the RPR3 generative prior's expert means when supplied, else analytic smooth basis probes)
+// and return its exact row-major inverse `rec2020_to_cam`.
+std::array<float, 9> fitRec2020ToCameraMatrix(const std::array<core::Spectrum81, 3>& camera_ssf,
+                                              const core::Spectrum81& capture_illum,
+                                              const assets::ReflectancePriorRPR1* prior = nullptr) noexcept;
+
 class SpectralLUTCache {
 public:
     SpectralLUTCache(compute::IGpuDevice& device, size_t max_entries = 64);
@@ -42,10 +74,12 @@ public:
         return reflectance_prior_;
     }
 
-    // AP0-D65 ExposureLUT (3x33x33 RPR1 when reflectance prior is loaded, else 3x97x97 GPU Max-Entropy)
+    // AP0-D65 (Tier 1A: 3x10x97x97 RPR3, 3x33x33 RPR1, or 3x97x97 GPU MaxEnt) or Camera-Linear
+    // (Tier 1B: 3x10x33x33 GPU Hierarchical Bayes direct inversion when `camera_obs` is active).
     compute::GpuTextureHandle getOrBuildExposureLUT(const assets::ResolvedFilmStock& stock,
                                                     bool match_working_white_balance = true,
-                                                    compute::DispatchStats* out_build_stats = nullptr);
+                                                    compute::DispatchStats* out_build_stats = nullptr,
+                                                    const CameraSensorObservation* camera_obs = nullptr);
 
     // 33^3 DevelopedFilm -> Receiver log10(H) LUT (RGBA32Float Texture3D)
     compute::GpuTextureHandle getOrBuildFilmToReceiverLUT(const core::FilmMaterial& mat,
@@ -154,11 +188,20 @@ private:
     compute::IGpuDevice&                    device_;
     size_t                                  max_entries_ = 64;
     compute::GpuComputePipelineHandle       pso_exposure_{};
+    compute::GpuComputePipelineHandle       pso_bayes_exposure_{};
     compute::GpuComputePipelineHandle       pso_film_to_recv_{};
     compute::GpuComputePipelineHandle       pso_print_to_xyz_{};
     compute::GpuComputePipelineHandle       pso_print_to_xyz_status_a_{};
     compute::GpuComputePipelineHandle       pso_digital_ref_{};
     std::shared_ptr<const assets::ReflectancePriorRPR1> reflectance_prior_;
+    compute::GpuBufferHandle                prior_gpu_buf_{};
+    uint64_t                                prior_gpu_hash_ = 0;
+    uint32_t                                prior_off_basis_ = 0;
+    uint32_t                                prior_off_res_cov_ = 0;
+    uint32_t                                prior_off_log_pi_ = 0;
+    uint32_t                                prior_off_res_scale_ = 0;
+    uint32_t                                prior_off_mean_ = 0;
+    uint32_t                                prior_off_cov_sub_ = 0;
 
     std::list<Entry>                                         lru_;
     std::unordered_map<uint64_t, std::list<Entry>::iterator> map_;

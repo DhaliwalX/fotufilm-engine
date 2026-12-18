@@ -1502,6 +1502,7 @@ let balance = WhiteBalance(
 let background = parseLinearBackground(flags["--background"])
 
 let scene = loadLinear(path: positional[0])
+options.cameraSensor = scene.cameraSensor
 var rgba = scene.rgba
 var width = scene.width, height = scene.height
 let contentHeadroom = scene.contentHeadroom

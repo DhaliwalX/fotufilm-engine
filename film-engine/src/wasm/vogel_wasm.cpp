@@ -380,6 +380,8 @@ struct VogelWasmEngine {
     std::vector<float> scanner_resp;
     std::vector<float> scanner_unmix;
     std::vector<float> scanner_balance;
+    std::vector<float> camera_ssf;
+    std::vector<float> camera_to_rec2020;
 
     std::vector<uint16_t> f16_scratch;
 
@@ -852,6 +854,8 @@ void vogel_desc_reset(void* handle) {
     eng->scanner_resp.clear();
     eng->scanner_unmix.clear();
     eng->scanner_balance.clear();
+    eng->camera_ssf.clear();
+    eng->camera_to_rec2020.clear();
 }
 
 EMSCRIPTEN_KEEPALIVE
@@ -881,6 +885,37 @@ void vogel_desc_set_scanner_arrays(void* handle,
     } else {
         eng->scanner_balance.clear();
         eng->desc.scanner_balance_lut_3x65 = nullptr;
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE
+void vogel_desc_set_camera_sensor(void* handle,
+                                  const float* ssf243, int has_ssf,
+                                  float capture_kelvin,
+                                  int input_is_camera_linear,
+                                  const float* cam_to_rec2020_9, int has_matrix) {
+    auto* eng = static_cast<VogelWasmEngine*>(handle);
+    if (!eng) return;
+    if (has_ssf && ssf243) {
+        eng->camera_ssf.assign(ssf243, ssf243 + 243u);
+        eng->desc.camera_ssf_3x81 = eng->camera_ssf.data();
+        eng->desc.capture_illuminant_kelvin = (std::isfinite(capture_kelvin) && capture_kelvin >= 1000.0f)
+            ? capture_kelvin : 0.0f;
+        eng->desc.input_is_camera_linear = input_is_camera_linear ? 1 : 0;
+        if (!input_is_camera_linear && has_matrix && cam_to_rec2020_9) {
+            eng->camera_to_rec2020.assign(cam_to_rec2020_9, cam_to_rec2020_9 + 9u);
+            eng->desc.camera_to_rec2020_3x3 = eng->camera_to_rec2020.data();
+        } else {
+            eng->camera_to_rec2020.clear();
+            eng->desc.camera_to_rec2020_3x3 = nullptr;
+        }
+    } else {
+        eng->camera_ssf.clear();
+        eng->camera_to_rec2020.clear();
+        eng->desc.camera_ssf_3x81 = nullptr;
+        eng->desc.capture_illuminant_kelvin = 0.0f;
+        eng->desc.input_is_camera_linear = 0;
+        eng->desc.camera_to_rec2020_3x3 = nullptr;
     }
 }
 

@@ -3,7 +3,10 @@
 // (DirectView, DigitalOutput, TransmissionPrint 2383, ReflectionPaperColor RA-4, ReflectionPaperVC B&W),
 // optional pre-gate FilmLens, optional post-display FilmFinishing, binary PPM/PFM I/O, and live 4K benchmarks.
 
+#include "film/assets/json_value.hpp"
 #include "film/assets/pack_loader.hpp"
+#include "film/assets/reflectance_prior.hpp"
+#include "film/assets/spectral.hpp"
 #include "film/compute/backend.hpp"
 #include "film/finishing/film_finishing.hpp"
 #include "film/lens/film_lens.hpp"
@@ -332,7 +335,39 @@ void printUsage() {
               << "  --border <0..0.25>               Darkroom easel border fraction\n"
               << "  --gamut srgb|p3|rec2020          Display gamut (default: srgb)\n"
               << "  --leak <block.txt>               Light leak: the 108 (or 104) values of ff_light_leak_t (LightLeak.vogelBlock)\n"
-              << "  --leak-scale <k>                 Multiply the leak's weights by k (2 = one stop more; default: 1)\n";
+              << "  --leak-scale <k>                 Multiply the leak's weights by k (2 = one stop more; default: 1)\n"
+              << "  --prior <file.coeff>             Load RPR3 or RPR1 reflectance prior table\n"
+              << "  --camera-ssf <profile.json>      Load measured 81-band camera SSF JSON for Tier 1B Bayesian upsampling\n"
+              << "  --capture-kelvin <K>             Capture illuminant CCT in Kelvin for Tier 1B (default: stock reference)\n"
+              << "  --camera-linear                  Treat input PFM/PPM as white-balanced camera-linear RGB (Tier 1B Mode 1)\n"
+              << "  --camera-matrix <m0,...,m8>      Optional 3x3 row-major camera->Rec.2020 matrix for Tier 1B Mode 2\n"
+              << "  --match-wb 0|1                   Match scene illuminant to stock reference (default: 0 = D65)\n"
+              << "  --print-tone 0|1                 Enable automatic global print tone mapping (default: 0)\n";
+}
+
+bool loadCameraSsfJson(const std::string& path, std::array<Spectrum81, 3>& out_ssf) {
+    std::ifstream ifs(path);
+    if (!ifs) return false;
+    std::ostringstream ss;
+    ss << ifs.rdbuf();
+    JsonValue root;
+    std::string err;
+    if (!JsonValue::parse(ss.str(), root, err)) return false;
+    const JsonValue* sd = root.find("spectral_data");
+    if (!sd) return false;
+    const JsonValue* data = sd->find("data");
+    if (!data) return false;
+    const JsonValue* mainNode = data->find("main");
+    if (!mainNode) return false;
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        const std::string key = std::to_string(380u + 5u * i);
+        const JsonValue* arr = mainNode->find(key);
+        if (!arr || !arr->isArray() || arr->array().size() < 3) return false;
+        for (int c = 0; c < 3; ++c) {
+            out_ssf[c][i] = std::max(static_cast<float>(arr->array()[c].number()), 0.0f);
+        }
+    }
+    return true;
 }
 
 } // namespace
@@ -349,6 +384,11 @@ int main(int argc, char** argv) {
     uint32_t benchFrames = 30;
     std::string leakPath;
     float leakScale = 1.0f;
+    std::string priorPath;
+    std::string cameraSsfPath;
+    std::string cameraMatrixStr;
+    float captureKelvin = 0.0f;
+    bool cameraLinear = false;
 
     UnifiedGraphConfig cfg{};
     cfg.simulate.stock_id            = "vision500t";
@@ -477,6 +517,22 @@ int main(int argc, char** argv) {
             if (!requireVal(leakPath)) return 2;
         } else if (a == "--leak-scale") {
             if (!requireVal(val) || !parseF32(a, val, leakScale) || leakScale < 0.0f) return 2;
+        } else if (a == "--prior") {
+            if (!requireVal(priorPath)) return 2;
+        } else if (a == "--camera-ssf") {
+            if (!requireVal(cameraSsfPath)) return 2;
+        } else if (a == "--capture-kelvin") {
+            if (!requireVal(val) || !parseF32(a, val, captureKelvin) || captureKelvin < 1000.0f) return 2;
+        } else if (a == "--camera-linear") {
+            cameraLinear = true;
+        } else if (a == "--camera-matrix") {
+            if (!requireVal(cameraMatrixStr)) return 2;
+        } else if (a == "--match-wb") {
+            if (!requireVal(val) || !parseBool01(a, val, cfg.simulate.match_working_white_balance)) return 2;
+        } else if (a == "--print-tone") {
+            bool on = false;
+            if (!requireVal(val) || !parseBool01(a, val, on)) return 2;
+            cfg.print_tone.mode = on ? PrintToneMode::Global : PrintToneMode::Off;
         } else if (a == "--gamut") {
             if (!requireVal(val)) return 2;
             if (val == "srgb")         cfg.display.gamut = DisplayGamut::SRGB;
@@ -574,6 +630,52 @@ int main(int argc, char** argv) {
         return 2;
     }
     RenderContext ctx(std::move(dev), std::move(*pack));
+    if (!priorPath.empty()) {
+        auto prior = ReflectancePriorRPR1::loadFile(priorPath.c_str());
+        if (!prior) {
+            std::cerr << "Error: Failed to load reflectance prior: " << priorPath << "\n";
+            return 2;
+        }
+        ctx.setReflectancePrior(std::move(prior));
+    }
+    if (!cameraSsfPath.empty()) {
+        CameraSensorObservation obs{};
+        if (!loadCameraSsfJson(cameraSsfPath, obs.camera_ssf)) {
+            std::cerr << "Error: Failed to load camera SSF JSON: " << cameraSsfPath << "\n";
+            return 2;
+        }
+        obs.active = true;
+        obs.input_is_camera_linear = cameraLinear;
+        if (captureKelvin > 0.0f) {
+            obs.capture_illum = illuminantAtLocusNorm(captureKelvin);
+        } else {
+            auto st = ctx.pack().resolveFilmStock(cfg.simulate.stock_id, cfg.simulate.push_pull_stops);
+            obs.capture_illum = (cfg.simulate.match_working_white_balance && st)
+                ? illuminantAtLocusNorm(st->reference_illuminant_kelvin)
+                : illuminantD65Norm();
+        }
+        obs.luma_weights = fitCameraLumaWeights(obs.camera_ssf, obs.capture_illum);
+        if (!cameraLinear && !cameraMatrixStr.empty()) {
+            float m[9]{};
+            std::istringstream ms(cameraMatrixStr);
+            std::string tok;
+            int idx = 0;
+            while (std::getline(ms, tok, ',') && idx < 9) {
+                if (!parseF32("--camera-matrix", tok, m[idx])) return 2;
+                ++idx;
+            }
+            if (idx != 9 || ms.good()) {
+                std::cerr << "Error: --camera-matrix expects exactly 9 comma-separated floats\n";
+                return 2;
+            }
+            if (!invertWhitePreserving3x3(m, obs.rec2020_to_cam)) {
+                std::cerr << "Error: --camera-matrix is singular\n";
+                return 2;
+            }
+            obs.has_rec2020_to_cam = true;
+        }
+        cfg.simulate.camera_sensor = obs;
+    }
     if (!ctx.prewarmAllPipelines(false)) {
         std::cerr << "Error: Failed to prewarm GPU pipelines\n";
         return 2;

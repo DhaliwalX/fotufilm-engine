@@ -80,6 +80,13 @@ uint64_t hashUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
         h = hashPod(g.simulate.export_width_px, h);
         h = hashPod(g.simulate.match_working_white_balance, h);
         h = hashPod(g.simulate.preserve_status_a_curves, h);
+        if (g.simulate.camera_sensor.active) {
+            h = hashPod(g.simulate.camera_sensor.active, h);
+            h = hashPod(g.simulate.camera_sensor.input_is_camera_linear, h);
+            h = hashPod(g.simulate.camera_sensor.camera_ssf, h);
+            h = hashPod(g.simulate.camera_sensor.capture_illum, h);
+            h = hashPod(g.simulate.camera_sensor.luma_weights, h);
+        }
         h = hashPod(g.simulate.wb_gains, h);
         h = hashPod(g.simulate.grain_scale, h);
         h = hashPod(g.simulate.halation_scale, h);
@@ -215,6 +222,13 @@ uint64_t hashMeterUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
         h = hashPod(g.simulate.gate_height_mm, h);
         h = hashPod(g.simulate.match_working_white_balance, h);
         h = hashPod(g.simulate.preserve_status_a_curves, h);
+        if (g.simulate.camera_sensor.active) {
+            h = hashPod(g.simulate.camera_sensor.active, h);
+            h = hashPod(g.simulate.camera_sensor.input_is_camera_linear, h);
+            h = hashPod(g.simulate.camera_sensor.camera_ssf, h);
+            h = hashPod(g.simulate.camera_sensor.capture_illum, h);
+            h = hashPod(g.simulate.camera_sensor.luma_weights, h);
+        }
         h = hashPod(g.simulate.wb_gains, h);
         h = hashPod(g.simulate.halation_scale, h);
         h = hashPod(g.simulate.dir_scale, h);
@@ -2278,7 +2292,9 @@ bool StreamSession::prepare(uint32_t width,
     }
 
     // 2. Prewarm & PIN all LUTs so sibling sessions can NEVER evict them under LRU pressure!
-    lut_exposure_ = lutCache.getOrBuildExposureLUT(stock_, cfg.simulate.match_working_white_balance);
+    lut_exposure_ = lutCache.getOrBuildExposureLUT(
+        stock_, cfg.simulate.match_working_white_balance, nullptr,
+        cfg.simulate.camera_sensor.active ? &cfg.simulate.camera_sensor : nullptr);
     if (!lut_exposure_.valid()) {
         return fail("failed to build exposure LUT for '" + cfg.simulate.stock_id + "'");
     }
@@ -2294,9 +2310,19 @@ bool StreamSession::prepare(uint32_t width,
     prepared_digital_lut_hash_ = 0;
     updateNeutralInhibIfNeeded(resolveEffectiveDir(stock_, cfg.simulate), cfg.simulate.enable_dir);
 
-    prepared_stock_id_         = cfg.simulate.stock_id;
-    prepared_push_pull_        = cfg.simulate.push_pull_stops;
-    prepared_match_wb_         = cfg.simulate.match_working_white_balance;
+    auto hashCamObs = [](const CameraSensorObservation& c) noexcept -> uint64_t {
+        if (!c.active) return 0ull;
+        uint64_t h = 0xCA0E7A1Bull;
+        h = hashPod(c.input_is_camera_linear, h);
+        h = hashPod(c.camera_ssf, h);
+        h = hashPod(c.capture_illum, h);
+        h = hashPod(c.luma_weights, h);
+        return h;
+    };
+    prepared_stock_id_           = cfg.simulate.stock_id;
+    prepared_push_pull_          = cfg.simulate.push_pull_stops;
+    prepared_match_wb_           = cfg.simulate.match_working_white_balance;
+    prepared_camera_sensor_hash_ = hashCamObs(cfg.simulate.camera_sensor);
     prepared_preserve_status_a_ = cfg.simulate.preserve_status_a_curves;
     prepared_curve_logh_shift_ = cfg.simulate.curve_logh_shift;
     prepared_curve_fog_d_      = cfg.simulate.curve_fog_d;
@@ -3135,11 +3161,21 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     }
 
     // Reject mid-stream changes to prepare-time immutable fields (never silently ignore with ok=true!)
+    auto hashCamObs = [](const CameraSensorObservation& c) noexcept -> uint64_t {
+        if (!c.active) return 0ull;
+        uint64_t h = 0xCA0E7A1Bull;
+        h = hashPod(c.input_is_camera_linear, h);
+        h = hashPod(c.camera_ssf, h);
+        h = hashPod(c.capture_illum, h);
+        h = hashPod(c.luma_weights, h);
+        return h;
+    };
     auto nearEq = [](float a, float b) { return std::abs(a - b) <= 1e-4f; };
     if (cfg.medium != prepared_medium_ ||
         cfg.simulate.stock_id != prepared_stock_id_ ||
         !nearEq(cfg.simulate.push_pull_stops, prepared_push_pull_) ||
         cfg.simulate.match_working_white_balance != prepared_match_wb_ ||
+        hashCamObs(cfg.simulate.camera_sensor) != prepared_camera_sensor_hash_ ||
         cfg.simulate.preserve_status_a_curves != prepared_preserve_status_a_ ||
         !nearEq(cfg.simulate.curve_logh_shift[0], prepared_curve_logh_shift_[0]) ||
         !nearEq(cfg.simulate.curve_logh_shift[1], prepared_curve_logh_shift_[1]) ||
@@ -3271,7 +3307,45 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
 
     // Upload updated per-frame UBO payloads into ALREADY-ALLOCATED slot buffers (ZERO allocations!)
     float expGain = std::pow(2.0f, cfg.simulate.exposure_ev);
-    const uint32_t expLutGridN = std::max(dev.textureDesc(lut_exposure_).width, 2u);
+    const TextureDesc expLutDesc = dev.textureDesc(lut_exposure_);
+    const uint32_t expLutGridN = std::max(expLutDesc.width, 2u);
+    const uint32_t expLutAlbedoSlices = (expLutDesc.depth >= 9u && (expLutDesc.depth % 3u) == 0u) ? (expLutDesc.depth / 3u) : 1u;
+    const auto& reflPrior = ctx_.runtime().lutCache().reflectancePrior();
+    const float expLutSoftBand = (reflPrior && reflPrior->isRPR3()) ? reflPrior->ceilSoftBand() : 0.16f;
+    const bool hasRpr3Tier1B = (expLutAlbedoSlices >= 3u && cfg.simulate.camera_sensor.active
+                                && reflPrior && reflPrior->isRPR3() && reflPrior->generativePrior().valid());
+    const uint32_t expInputDomainMode = !hasRpr3Tier1B ? 0u : (cfg.simulate.camera_sensor.input_is_camera_linear ? 1u : 2u);
+    const float expLumaW[4] = {
+        (expInputDomainMode == 1u) ? cfg.simulate.camera_sensor.luma_weights[0] : 0.2627002120f,
+        (expInputDomainMode == 1u) ? cfg.simulate.camera_sensor.luma_weights[1] : 0.6779980715f,
+        (expInputDomainMode == 1u) ? cfg.simulate.camera_sensor.luma_weights[2] : 0.0593017165f,
+        0.0f
+    };
+    std::array<float, 9> expR2C{1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f};
+    if (expInputDomainMode == 2u) {
+        if (cfg.simulate.camera_sensor.has_rec2020_to_cam) {
+            expR2C = cfg.simulate.camera_sensor.rec2020_to_cam;
+        } else {
+            double illSum = 0.0;
+            for (float v : cfg.simulate.camera_sensor.capture_illum) illSum += std::max(static_cast<double>(v), 0.0);
+            const auto capIll = (illSum > 1e-6) ? cfg.simulate.camera_sensor.capture_illum : assets::illuminantD65Norm();
+            expR2C = graph::fitRec2020ToCameraMatrix(cfg.simulate.camera_sensor.camera_ssf, capIll, reflPrior.get());
+        }
+    }
+    const float expCamLumaW[3] = {
+        hasRpr3Tier1B ? cfg.simulate.camera_sensor.luma_weights[0] : 0.2627002120f,
+        hasRpr3Tier1B ? cfg.simulate.camera_sensor.luma_weights[1] : 0.6779980715f,
+        hasRpr3Tier1B ? cfg.simulate.camera_sensor.luma_weights[2] : 0.0593017165f
+    };
+    auto fillExposeDomain = [&](auto& dst) noexcept {
+        dst.lut_albedo_slices  = expLutAlbedoSlices;
+        dst.input_domain_mode  = expInputDomainMode;
+        dst.lut_ceil_soft_band = expLutSoftBand;
+        for (int i = 0; i < 4; ++i) dst.luma_weights[i] = expLumaW[i];
+        dst.rec2020_to_cam_r0[0] = expR2C[0]; dst.rec2020_to_cam_r0[1] = expR2C[1]; dst.rec2020_to_cam_r0[2] = expR2C[2]; dst.rec2020_to_cam_r0[3] = expCamLumaW[0];
+        dst.rec2020_to_cam_r1[0] = expR2C[3]; dst.rec2020_to_cam_r1[1] = expR2C[4]; dst.rec2020_to_cam_r1[2] = expR2C[5]; dst.rec2020_to_cam_r1[3] = expCamLumaW[1];
+        dst.rec2020_to_cam_r2[0] = expR2C[6]; dst.rec2020_to_cam_r2[1] = expR2C[7]; dst.rec2020_to_cam_r2[2] = expR2C[8]; dst.rec2020_to_cam_r2[3] = expCamLumaW[2];
+    };
     const bool fuseHaloBaseInExpose = !precise_fp32_ && !leakPass.active() && (halo_stride_ == 2u || halo_stride_ == 4u);
     const bool useStreamExpose = !precise_fp32_ && !leakPass.active();
 
@@ -3279,6 +3353,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     up.width         = width_;
     up.height        = height_;
     up.lut_grid_n    = expLutGridN;
+    fillExposeDomain(up);
     up.scene_width   = width_;
     up.scene_height  = height_;
     up.exposure_gain = expGain;
@@ -3371,9 +3446,10 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         }
         eup.halo_base_w     = halo_base_w_;
         eup.halo_base_h     = halo_base_h_;
-        eup.half_w          = writeHalfInExpose ? half_w_ : 0u;
-        eup.half_h          = writeHalfInExpose ? half_h_ : 0u;
-        eup.ycbcr_mode      = ycbcr->mode;
+        eup.half_w             = writeHalfInExpose ? half_w_ : 0u;
+        eup.half_h             = writeHalfInExpose ? half_h_ : 0u;
+        fillExposeDomain(eup);
+        eup.ycbcr_mode         = ycbcr->mode;
         eup.ycbcr_source_a  = ycbcr->source_a;
         eup.ycbcr_luma_w    = lumaDesc.width;
         eup.ycbcr_luma_h    = lumaDesc.height;
@@ -3408,8 +3484,9 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         }
         eup.halo_base_w     = halo_base_w_;
         eup.halo_base_h     = halo_base_h_;
-        eup.half_w          = writeHalfInExpose ? half_w_ : 0u;
-        eup.half_h          = writeHalfInExpose ? half_h_ : 0u;
+        eup.half_w             = writeHalfInExpose ? half_w_ : 0u;
+        eup.half_h             = writeHalfInExpose ? half_h_ : 0u;
+        fillExposeDomain(eup);
         uploadExistingPod(dev, slot.ubo_expose, eup);
     } else {
         uploadExistingPod(dev, slot.ubo_expose, up);
@@ -3417,9 +3494,10 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
 
     UpstreamExposeParamsGPU hup{};
     if (halo_stride_ > 1u && !fuseHaloBaseInExpose) {
-        hup.width           = halo_base_w_;
-        hup.height          = halo_base_h_;
-        hup.lut_grid_n      = expLutGridN;
+        hup.width              = halo_base_w_;
+        hup.height             = halo_base_h_;
+        hup.lut_grid_n         = expLutGridN;
+        fillExposeDomain(hup);
         hup.scene_width     = width_;
         hup.scene_height    = height_;
         hup.exposure_gain   = expGain;
@@ -5723,10 +5801,12 @@ LiveScanResult LiveScanSession::renderHostFrame(std::span<const uint8_t> input_b
         }
         if (!rawMetrics.valid) return;
 
-        // Guard against full bare-backlight frames clamped to d = 0 (zero DR right at film base).
+        // Guard against zero-DR gap frames (bare backlight near film base OR opaque holder at Dmax).
         if (has_tone_state_ && updateAlpha < 0.999f) {
             const float drSpan = rawMetrics.s98 - rawMetrics.s01;
-            if (drSpan < 0.20f && std::abs(rawMetrics.s50 - rawMetrics.s_base) < 0.35f) {
+            const bool atBase   = (drSpan < 0.20f && std::abs(rawMetrics.s50 - rawMetrics.s_base) < 0.35f);
+            const bool atOpaque = (drSpan < 0.05f && (rawMetrics.s50 - last_smooth_metrics_.s_base) > 6.0f);
+            if (atBase || atOpaque) {
                 return;
             }
         }

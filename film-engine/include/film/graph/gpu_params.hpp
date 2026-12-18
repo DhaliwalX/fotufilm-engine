@@ -129,8 +129,16 @@ struct alignas(16) UpstreamExposeParamsGPU {
     float    gate_rect[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float    gate_geom[4] = {-1.0f, 0.0f, 0.0f, 0.0f};
     float    scene_creative[4] = {0.0f, 0.0f, 0.0f, 0.0f}; // x=highlights, y=shadows, z=sat_offset (sat=1+z), w=vibrance
+    uint32_t lut_albedo_slices = 1;
+    uint32_t input_domain_mode = 0; // 0 = Rec.2020 -> AP0-D65 (Tier 1A); 1 = Camera-Linear direct; 2 = Rec.2020 -> Camera-Linear (Tier 1B)
+    float    lut_ceil_soft_band = 0.16f;
+    float    lut_pad0 = 0.0f;
+    float    luma_weights[4] = {0.2627002120f, 0.6779980715f, 0.0593017165f, 0.0f};
+    float    rec2020_to_cam_r0[4] = {1.0f, 0.0f, 0.0f, 0.2627002120f}; // xyz = row 0 of M_cam^-1, w = cam_luma_weights.x
+    float    rec2020_to_cam_r1[4] = {0.0f, 1.0f, 0.0f, 0.6779980715f}; // xyz = row 1 of M_cam^-1, w = cam_luma_weights.y
+    float    rec2020_to_cam_r2[4] = {0.0f, 0.0f, 1.0f, 0.0593017165f}; // xyz = row 2 of M_cam^-1, w = cam_luma_weights.z
 };
-static_assert(sizeof(UpstreamExposeParamsGPU) == 112, "UpstreamExposeParamsGPU layout mismatch");
+static_assert(sizeof(UpstreamExposeParamsGPU) == 192, "UpstreamExposeParamsGPU layout mismatch");
 
 struct alignas(16) CopyLut3DParamsGPU {
     uint32_t width  = 0;
@@ -164,8 +172,16 @@ struct alignas(16) UpstreamExposeStreamParamsGPU {
     uint32_t halo_base_h = 0;
     uint32_t half_w = 0;
     uint32_t half_h = 0;
+    uint32_t lut_albedo_slices = 1;
+    uint32_t input_domain_mode = 0;
+    float    lut_ceil_soft_band = 0.16f;
+    float    lut_pad0 = 0.0f;
+    float    luma_weights[4] = {0.2627002120f, 0.6779980715f, 0.0593017165f, 0.0f};
+    float    rec2020_to_cam_r0[4] = {1.0f, 0.0f, 0.0f, 0.2627002120f};
+    float    rec2020_to_cam_r1[4] = {0.0f, 1.0f, 0.0f, 0.6779980715f};
+    float    rec2020_to_cam_r2[4] = {0.0f, 0.0f, 1.0f, 0.0593017165f};
 };
-static_assert(sizeof(UpstreamExposeStreamParamsGPU) == 128, "UpstreamExposeStreamParamsGPU layout mismatch");
+static_assert(sizeof(UpstreamExposeStreamParamsGPU) == 208, "UpstreamExposeStreamParamsGPU layout mismatch");
 
 struct alignas(16) UpstreamExposeStreamYCbCrParamsGPU {
     uint32_t width = 0;
@@ -191,6 +207,14 @@ struct alignas(16) UpstreamExposeStreamYCbCrParamsGPU {
     uint32_t halo_base_h = 0;
     uint32_t half_w = 0;
     uint32_t half_h = 0;
+    uint32_t lut_albedo_slices = 1;
+    uint32_t input_domain_mode = 0;
+    float    lut_ceil_soft_band = 0.16f;
+    float    lut_pad0 = 0.0f;
+    float    luma_weights[4] = {0.2627002120f, 0.6779980715f, 0.0593017165f, 0.0f};
+    float    rec2020_to_cam_r0[4] = {1.0f, 0.0f, 0.0f, 0.2627002120f};
+    float    rec2020_to_cam_r1[4] = {0.0f, 1.0f, 0.0f, 0.6779980715f};
+    float    rec2020_to_cam_r2[4] = {0.0f, 0.0f, 1.0f, 0.0593017165f};
     uint32_t ycbcr_mode = 0;
     uint32_t ycbcr_source_a = 0;
     uint32_t ycbcr_luma_w = 0;
@@ -200,7 +224,7 @@ struct alignas(16) UpstreamExposeStreamYCbCrParamsGPU {
     float    ycbcr_mat_row1[4] = {0.0f, 1.0f, 0.0f, 0.0f};
     float    ycbcr_mat_row2[4] = {0.0f, 0.0f, 1.0f, 0.0f};
 };
-static_assert(sizeof(UpstreamExposeStreamYCbCrParamsGPU) == 208, "UpstreamExposeStreamYCbCrParamsGPU layout mismatch");
+static_assert(sizeof(UpstreamExposeStreamYCbCrParamsGPU) == 288, "UpstreamExposeStreamYCbCrParamsGPU layout mismatch");
 
 struct alignas(16) StreamMtf2DParamsGPU {
     uint32_t width = 0;

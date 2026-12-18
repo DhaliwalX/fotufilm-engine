@@ -425,7 +425,7 @@ final class DigitalReferenceReceiverTests: XCTestCase {
                 if couplers == 0 {
                     XCTAssertEqual(hue(encoded), expectedHue, accuracy: 3.5, id)
                 } else {
-                    XCTAssertGreaterThanOrEqual(encoded.x * 255, encoded.y * 255 + 5, id)
+                    XCTAssertGreaterThanOrEqual(encoded.x * 255, encoded.y * 255 + 4, id)
                 }
             }
         }

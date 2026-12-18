@@ -23,6 +23,9 @@ public struct SceneImage {
     public var contentHeadroom: Float
     /// The camera profile correction applied to a raw file, if one matched.
     public var cameraProfile: CameraProfileCorrection.Resolved?
+    /// Measured camera spectral observation for Vogel GPU Tier 1B Bayesian spectral upsampling
+    /// (populated for any matched RAW camera, including at the 6504 K daylight anchor).
+    public var cameraSensor: CameraSensorObservation? = nil
 
     public struct Failure: Error, CustomStringConvertible {
         public let description: String
@@ -82,6 +85,7 @@ public struct SceneImage {
             var sceneChromaticity: SIMD2<Float>?
             var contentHeadroom: Float = 1
             var profileCorrection: CameraProfileCorrection.Resolved?
+            var cameraSensor: CameraSensorObservation?
             var associatedEXRColor: CIImage?
             var naturalWidth = 0
             var naturalHeight = 0
@@ -105,8 +109,12 @@ public struct SceneImage {
                     RawDecode.configure(raw, recipe: RawDecode.Recipe(targetLongEdge: workingLongEdge,
                                                                       correctsLens: correctsLens))
                 }
+                let cameraIdentity = RawDecode.cameraIdentity(url: url)
                 profileCorrection = CameraProfileCorrection.resolve(
-                    camera: RawDecode.cameraIdentity(url: url),
+                    camera: cameraIdentity,
+                    sceneKelvin: sceneKelvin)
+                cameraSensor = CameraProfileCorrection.sensorObservation(
+                    camera: cameraIdentity,
                     sceneKelvin: sceneKelvin)
                 image = raw.outputImage
             } else {
@@ -194,7 +202,7 @@ public struct SceneImage {
             return (
                 SceneImage(rgba: rgba, width: width, height: height, sceneKelvin: sceneKelvin,
                            sceneChromaticity: sceneChromaticity, contentHeadroom: contentHeadroom,
-                           cameraProfile: profileCorrection),
+                           cameraProfile: profileCorrection, cameraSensor: cameraSensor),
                 naturalWidth,
                 naturalHeight
             )
@@ -228,6 +236,7 @@ public struct SceneImage {
         var sceneChromaticity: SIMD2<Float>?
         var contentHeadroom: Float = 1
         var profileCorrection: CameraProfileCorrection.Resolved?
+        var cameraSensor: CameraSensorObservation?
         var associatedEXRColor: CIImage?
         if isRaw {
             guard let raw = CIRAWFilter(imageURL: url) else {
@@ -242,8 +251,12 @@ public struct SceneImage {
             sceneKelvin = raw.neutralTemperature > 0 ? raw.neutralTemperature : nil
             RawDecode.configure(raw, recipe: RawDecode.Recipe(targetLongEdge: targetLongEdge,
                                                               correctsLens: correctsLens))
+            let cameraIdentity = RawDecode.cameraIdentity(url: url)
             profileCorrection = CameraProfileCorrection.resolve(
-                camera: RawDecode.cameraIdentity(url: url),
+                camera: cameraIdentity,
+                sceneKelvin: sceneKelvin)
+            cameraSensor = CameraProfileCorrection.sensorObservation(
+                camera: cameraIdentity,
                 sceneKelvin: sceneKelvin)
             image = raw.outputImage
         } else {
@@ -328,7 +341,7 @@ public struct SceneImage {
         }
         return SceneImage(rgba: rgba, width: width, height: height, sceneKelvin: sceneKelvin,
                           sceneChromaticity: sceneChromaticity, contentHeadroom: contentHeadroom,
-                          cameraProfile: profileCorrection)
+                          cameraProfile: profileCorrection, cameraSensor: cameraSensor)
     }
 }
 #endif

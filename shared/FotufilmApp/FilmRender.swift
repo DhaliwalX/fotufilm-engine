@@ -221,6 +221,8 @@ enum FilmRender {
         /// and processed files; imported RAW carries the decoder's original Kelvin and xy.
         var sceneKelvin: Float?
         var sceneChromaticity: SIMD2<Float>? = nil
+        /// Measured camera spectral observation for Vogel GPU Tier 1B Bayesian upsampling.
+        var cameraSensor: CameraSensorObservation? = nil
         /// The light the decode recovered above display white, as a multiple of it: above 1 exactly
         /// when a gain map was expanded (`.expandToHDR`), 1 for every SDR source — and for raw,
         /// whose above-white radiance has always been the negative's own path and is not rolled.
@@ -602,6 +604,11 @@ enum FilmRender {
                 camera: source.camera,
                 sceneKelvin: decodeKelvin)
             : nil
+        let cameraSensor = source.isRaw
+            ? CameraProfileCorrection.sensorObservation(
+                camera: source.camera,
+                sceneKelvin: decodeKelvin)
+            : nil
         // Capture metadata remains a decode fact. Film exposure uses the edit's independent
         // Source Illuminant; changing it does not invalidate or re-demosaic these pixels.
         let sceneKelvin = source.isRaw ? decodeKelvin : nil
@@ -705,6 +712,7 @@ enum FilmRender {
                                    viewport: viewport),
                      sceneKelvin: sceneKelvin,
                      sceneChromaticity: fixedCaptureIlluminant == nil ? source.descriptor.asShotChromaticity : nil,
+                     cameraSensor: cameraSensor,
                      contentHeadroom: contentHeadroom,
                      frameCoverage: frameCoverage,
                      viewport: viewport,
@@ -802,6 +810,7 @@ enum FilmRender {
         return Scene(pixels: pixels, width: width, height: height, key: key,
                      sceneKelvin: scene.sceneKelvin,
                      sceneChromaticity: scene.sceneChromaticity,
+                     cameraSensor: scene.cameraSensor,
                      contentHeadroom: scene.contentHeadroom,
                      inputConversion: scene.inputConversion,
                      frameCoverage: scene.frameCoverage,
@@ -1087,6 +1096,7 @@ enum FilmRender {
         let film = Scene(
             pixels: pixels, width: width, height: height, key: key,
             sceneKelvin: scene.sceneKelvin, sceneChromaticity: scene.sceneChromaticity,
+            cameraSensor: scene.cameraSensor,
             contentHeadroom: scene.contentHeadroom, inputConversion: scene.inputConversion,
             frameCoverage: scene.frameCoverage, viewport: nil, sensorFrame: scene.sensorFrame,
             takingAperture: scene.takingAperture,

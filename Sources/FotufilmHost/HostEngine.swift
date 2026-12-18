@@ -48,6 +48,8 @@ public final class HostImage {
     var originalFile: URL?
     /// The frame the file says its camera exposed, which a gauge nobody picked follows.
     var sensorFrame: SensorFrame?
+    /// Measured camera spectral observation from RAW ingest, carried into Vogel Tier 1B exposure.
+    public var cameraSensor: CameraSensorObservation?
     /// What a scanned negative's file says of its camera and of how it was decoded
     /// (`HostScanDecoder.decodeScan`), nil where the decoder cannot say.
     var scanSource: NegativeScanCapture?
@@ -660,7 +662,8 @@ public final class HostEngine {
             throw Failure(description: "The target holds less than \(width)x\(height).")
         }
         try develop(image.scene(width: width, height: height), width: width, height: height,
-                    contentHeadroom: image.contentHeadroom, edit: edit, into: target)
+                    contentHeadroom: image.contentHeadroom, edit: edit,
+                    cameraSensor: image.cameraSensor, into: target)
         return (width, height)
     }
 
@@ -671,6 +674,7 @@ public final class HostEngine {
     public func develop(_ scene: [Float], width: Int, height: Int, contentHeadroom: Float,
                         edit: WebNativeEdit, frameIndex: UInt64 = 0, realtime: Bool = false,
                         exactMath: Bool = false, unexposedEdge: UnexposedEdge.Develop? = nil,
+                        cameraSensor: CameraSensorObservation? = nil,
                         engineOverride: HostRenderEngine? = nil,
                         into target: Target) throws {
         if let reading = edit.negativeReading {
@@ -687,6 +691,7 @@ public final class HostEngine {
             film = nil
         }
         var options = try options(edit, stock: film ?? .noFilm, contentHeadroom: contentHeadroom)
+        options.cameraSensor = cameraSensor
         if let film {
             options.unexposedEdge = unexposedEdge
             let targetEngine = engineOverride ?? renderEngine

@@ -131,10 +131,14 @@ bool exposeFrame(RenderContext& ctx, GpuTextureHandle scene, GpuTextureHandle lu
     static GpuComputePipelineHandle plain{};
     if (!plain.valid()) plain = dev.createComputePipeline("upstream_expose", "upstreamExpose", false);
 
+    const auto lutDesc = dev.textureDesc(lut);
     UpstreamExposeParamsGPU up{};
     up.width = ow;
     up.height = oh;
-    up.lut_grid_n = std::max(dev.textureDesc(lut).width, 2u);
+    up.lut_grid_n = std::max(lutDesc.width, 2u);
+    up.lut_albedo_slices = (lutDesc.depth >= 9u && (lutDesc.depth % 3u) == 0u) ? (lutDesc.depth / 3u) : 1u;
+    const auto& reflPrior = ctx.runtime().lutCache().reflectancePrior();
+    up.lut_ceil_soft_band = (reflPrior && reflPrior->isRPR3()) ? reflPrior->ceilSoftBand() : 0.16f;
     up.scene_width = w;
     up.scene_height = h;
     up.exposure_gain = std::exp2(camera_ev);

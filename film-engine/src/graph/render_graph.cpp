@@ -100,7 +100,67 @@ uint64_t hashSimulateKey(uint64_t scene_tex_id, uint64_t scene_hash, uint64_t st
     h = hashPod(sim.carrier_filing_depth_px, h);
     h = hashPod(sim.carrier_filing_cell_px, h);
     h = hashLightLeak(sim.light_leak, h);
+    if (sim.camera_sensor.active) {
+        h = hashPod(sim.camera_sensor.active, h);
+        h = hashPod(sim.camera_sensor.input_is_camera_linear, h);
+        h = hashPod(sim.camera_sensor.has_rec2020_to_cam, h);
+        h = hashPod(sim.camera_sensor.camera_ssf, h);
+        h = hashPod(sim.camera_sensor.capture_illum, h);
+        h = hashPod(sim.camera_sensor.luma_weights, h);
+        if (sim.camera_sensor.has_rec2020_to_cam) {
+            h = hashPod(sim.camera_sensor.rec2020_to_cam, h);
+        }
+    }
     return h;
+}
+
+template <typename ExposeParamsT>
+void populateExposureLutDomain(ExposeParamsT& up,
+                               const TextureDesc& lut_desc,
+                               const assets::ReflectancePriorRPR1* prior,
+                               const CameraSensorObservation& cam) noexcept
+{
+    up.lut_grid_n = std::max(lut_desc.width, 2u);
+    const uint32_t slices = (lut_desc.depth >= 9u && (lut_desc.depth % 3u) == 0u) ? (lut_desc.depth / 3u) : 1u;
+    up.lut_albedo_slices = slices;
+    up.lut_ceil_soft_band = (prior && prior->isRPR3()) ? prior->ceilSoftBand() : 0.16f;
+
+    const bool hasRpr3Tier1B = (slices >= 3u && cam.active && prior && prior->isRPR3() && prior->generativePrior().valid());
+    if (hasRpr3Tier1B && cam.input_is_camera_linear) {
+        up.input_domain_mode = 1u;
+        up.luma_weights[0] = cam.luma_weights[0];
+        up.luma_weights[1] = cam.luma_weights[1];
+        up.luma_weights[2] = cam.luma_weights[2];
+        up.luma_weights[3] = 0.0f;
+        up.rec2020_to_cam_r0[0] = 1.0f; up.rec2020_to_cam_r0[1] = 0.0f; up.rec2020_to_cam_r0[2] = 0.0f; up.rec2020_to_cam_r0[3] = cam.luma_weights[0];
+        up.rec2020_to_cam_r1[0] = 0.0f; up.rec2020_to_cam_r1[1] = 1.0f; up.rec2020_to_cam_r1[2] = 0.0f; up.rec2020_to_cam_r1[3] = cam.luma_weights[1];
+        up.rec2020_to_cam_r2[0] = 0.0f; up.rec2020_to_cam_r2[1] = 0.0f; up.rec2020_to_cam_r2[2] = 1.0f; up.rec2020_to_cam_r2[3] = cam.luma_weights[2];
+    } else if (hasRpr3Tier1B) {
+        up.input_domain_mode = 2u;
+        up.luma_weights[0] = 0.2627002120f;
+        up.luma_weights[1] = 0.6779980715f;
+        up.luma_weights[2] = 0.0593017165f;
+        up.luma_weights[3] = 0.0f;
+        std::array<float, 9> r2c = cam.rec2020_to_cam;
+        if (!cam.has_rec2020_to_cam) {
+            double illSum = 0.0;
+            for (float v : cam.capture_illum) illSum += std::max(static_cast<double>(v), 0.0);
+            const auto capIll = (illSum > 1e-6) ? cam.capture_illum : assets::illuminantD65Norm();
+            r2c = fitRec2020ToCameraMatrix(cam.camera_ssf, capIll, prior);
+        }
+        up.rec2020_to_cam_r0[0] = r2c[0]; up.rec2020_to_cam_r0[1] = r2c[1]; up.rec2020_to_cam_r0[2] = r2c[2]; up.rec2020_to_cam_r0[3] = cam.luma_weights[0];
+        up.rec2020_to_cam_r1[0] = r2c[3]; up.rec2020_to_cam_r1[1] = r2c[4]; up.rec2020_to_cam_r1[2] = r2c[5]; up.rec2020_to_cam_r1[3] = cam.luma_weights[1];
+        up.rec2020_to_cam_r2[0] = r2c[6]; up.rec2020_to_cam_r2[1] = r2c[7]; up.rec2020_to_cam_r2[2] = r2c[8]; up.rec2020_to_cam_r2[3] = cam.luma_weights[2];
+    } else {
+        up.input_domain_mode = 0u;
+        up.luma_weights[0] = 0.2627002120f;
+        up.luma_weights[1] = 0.6779980715f;
+        up.luma_weights[2] = 0.0593017165f;
+        up.luma_weights[3] = 0.0f;
+        up.rec2020_to_cam_r0[0] = 1.0f; up.rec2020_to_cam_r0[1] = 0.0f; up.rec2020_to_cam_r0[2] = 0.0f; up.rec2020_to_cam_r0[3] = 0.2627002120f;
+        up.rec2020_to_cam_r1[0] = 0.0f; up.rec2020_to_cam_r1[1] = 1.0f; up.rec2020_to_cam_r1[2] = 0.0f; up.rec2020_to_cam_r1[3] = 0.6779980715f;
+        up.rec2020_to_cam_r2[0] = 0.0f; up.rec2020_to_cam_r2[1] = 0.0f; up.rec2020_to_cam_r2[2] = 1.0f; up.rec2020_to_cam_r2[3] = 0.0593017165f;
+    }
 }
 
 float grainVarScaleAtPitch(float px_per_mm_x, float px_per_mm_y, float r_clump_mm,
@@ -549,7 +609,7 @@ TransientTexturePool::Lease FilmEngineRuntime::buildGlobalHalationPyramid(const 
     UpstreamExposeParamsGPU up{};
     up.width         = curW;
     up.height        = curH;
-    up.lut_grid_n    = std::max(device_.textureDesc(exp_lut).width, 2u);
+    populateExposureLutDomain(up, device_.textureDesc(exp_lut), lut_cache_.reflectancePrior().get(), sim.camera_sensor);
     up.scene_width   = sd.width;
     up.scene_height  = sd.height;
     up.exposure_gain = expGain;
@@ -740,7 +800,7 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
     UpstreamExposeParamsGPU up{};
     up.width           = tile.work_w;
     up.height          = tile.work_h;
-    up.lut_grid_n      = std::max(device_.textureDesc(exp_lut).width, 2u);
+    populateExposureLutDomain(up, device_.textureDesc(exp_lut), lut_cache_.reflectancePrior().get(), sim.camera_sensor);
     up.roi_offset_x    = tile.apron_origin_x;
     up.roi_offset_y    = tile.apron_origin_y;
     up.scene_width     = sd.width;
@@ -1686,7 +1746,8 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
                                            req.simulate.preserve_status_a_curves);
     if (!stockOpt || !stockOpt->material) return res;
 
-    auto expLut = lut_cache_.getOrBuildExposureLUT(*stockOpt, req.simulate.match_working_white_balance);
+    auto expLut = lut_cache_.getOrBuildExposureLUT(*stockOpt, req.simulate.match_working_white_balance,
+                                                   nullptr, req.simulate.camera_sensor.active ? &req.simulate.camera_sensor : nullptr);
     if (!expLut.valid()) return res;
     SpectralLUTCache::ScopedPin expPin(lut_cache_, expLut);
 
@@ -1730,7 +1791,6 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
     uint32_t haloCurW = std::max(1u, (sd.width  + haloStride - 1u) / haloStride);
     uint32_t haloCurH = std::max(1u, (sd.height + haloStride - 1u) / haloStride);
     const float expGain = std::pow(2.0f, req.simulate.exposure_ev);
-    const uint32_t expLutN = std::max(device_.textureDesc(expLut).width, 2u);
 
     auto haloExpTex = pool_.acquire({haloCurW, haloCurH, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
                                      TextureUsage::Sampled | TextureUsage::Storage, "HaloBaseExpose"});
@@ -1780,7 +1840,7 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
     UpstreamExposeParamsGPU haloUp{};
     haloUp.width           = haloCurW;
     haloUp.height          = haloCurH;
-    haloUp.lut_grid_n      = expLutN;
+    populateExposureLutDomain(haloUp, device_.textureDesc(expLut), lut_cache_.reflectancePrior().get(), req.simulate.camera_sensor);
     haloUp.scene_width     = sd.width;
     haloUp.scene_height    = sd.height;
     haloUp.exposure_gain   = expGain;
@@ -2161,7 +2221,8 @@ bool FilmEngineRuntime::renderTiled(const RenderRequest& base_req,
     auto stockOpt = pack_.resolveFilmStock(base_req.simulate.stock_id, base_req.simulate.push_pull_stops,
                                            base_req.simulate.preserve_status_a_curves);
     if (!stockOpt || !stockOpt->material) return false;
-    auto expLut = lut_cache_.getOrBuildExposureLUT(*stockOpt, base_req.simulate.match_working_white_balance);
+    auto expLut = lut_cache_.getOrBuildExposureLUT(*stockOpt, base_req.simulate.match_working_white_balance,
+                                                   nullptr, base_req.simulate.camera_sensor.active ? &base_req.simulate.camera_sensor : nullptr);
     if (!expLut.valid()) return false;
     SpectralLUTCache::ScopedPin expPin(lut_cache_, expLut);
 

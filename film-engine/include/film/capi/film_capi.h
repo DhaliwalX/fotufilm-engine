@@ -466,6 +466,13 @@ typedef struct ff_graph_desc {
     float                 print_hdr_shoulder;           /* [0..1] per-channel filmic HDR shoulder (default 0.5) */
     float                 print_hdr_specular_expand;    /* [-1..+2 EV] highlight & halation lift into HDR (default 0.0) */
     float                 print_hdr_highlight_chroma;   /* [0..1] highlight dye chroma retention (default 0.65) */
+
+    /* ---- RPR3 Tier 1B Sensor-Native Direct Inversion appended fields (struct_size compatible) ---- */
+    const float*          camera_ssf_3x81;              /* Optional 3*81 measured camera SSFs (NULL = Tier 1A Rec.2020) */
+    const float*          capture_illuminant_81;        /* Optional 81-band capture illuminant (NULL => kelvin or scene illum) */
+    float                 capture_illuminant_kelvin;    /* > 0 => daylight/Planckian capture light when capture_illuminant_81 is NULL */
+    int32_t               input_is_camera_linear;       /* Non-zero => Mode 1 camera-linear direct; 0 => Mode 2 Rec.2020 -> camera recovery */
+    const float*          camera_to_rec2020_3x3;        /* Optional row-major 3x3 white-preserving camera->Rec.2020 matrix for Mode 2 (NULL = auto-fit) */
 } ff_graph_desc_t;
 
 typedef struct ff_still_render_result {
@@ -635,6 +642,13 @@ typedef struct ff_stream_desc {
     float                 print_hdr_shoulder;
     float                 print_hdr_specular_expand;
     float                 print_hdr_highlight_chroma;
+
+    /* ---- RPR3 Tier 1B Sensor-Native Direct Inversion appended fields (struct_size compatible) ---- */
+    const float*          camera_ssf_3x81;
+    const float*          capture_illuminant_81;
+    float                 capture_illuminant_kelvin;
+    int32_t               input_is_camera_linear;
+    const float*          camera_to_rec2020_3x3;
 } ff_stream_desc_t;
 
 typedef struct ff_stream_frame_result {
