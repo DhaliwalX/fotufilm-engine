@@ -50,7 +50,8 @@ class AppSettings extends ChangeNotifier {
     'startingFilm': null,
     'startingFormat': null,
     'startingHDR': 'off',
-    'renderEngine': 'halide',
+    // Vogel wherever the host offers it; a host without it (Linux, Android) runs its only engine.
+    'renderEngine': 'vogel',
     'grainModel': 'clump',
     'halationModel': 'legacy',
     'estimatedHalation': false,
