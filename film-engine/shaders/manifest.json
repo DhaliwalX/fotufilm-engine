@@ -54,6 +54,22 @@
     { "file": "PrintMeterGrid.slang",                  "entry": "printMeterGrid",                  "stage": "compute",  "stem": "print_meter_grid" },
     { "file": "PrintMeterGridMono.slang",              "entry": "printMeterGridMono",              "stage": "compute",  "stem": "print_meter_grid_mono" },
     { "file": "HdrHistogramReduce.slang",              "entry": "hdrHistogramReduce",              "stage": "compute",  "stem": "hdr_histogram_reduce" },
-    { "file": "HdrPreviewComposite.slang",             "entry": "hdrPreviewComposite",             "stage": "compute",  "stem": "hdr_preview_composite" }
+    { "file": "HdrPreviewComposite.slang",             "entry": "hdrPreviewComposite",             "stage": "compute",  "stem": "hdr_preview_composite" },
+    { "file": "CopyLut3DToF16.slang",                  "entry": "copyLut3DToF16",                  "stage": "compute",  "stem": "copy_lut3d_to_f16" },
+    { "file": "UpstreamExposeStream.slang",            "entry": "upstreamExposeStream",            "stage": "compute",  "stem": "upstream_expose_stream" },
+    { "file": "UpstreamExposeStream.slang",            "entry": "upstreamExposeStreamYCbCr",       "stage": "compute",  "stem": "upstream_expose_stream_ycbcr", "defines": ["FILM_YCBCR_INPUT"] },
+    { "file": "StreamMtf2DFast.slang",                 "entry": "streamMtf2DFast",                 "stage": "compute",  "stem": "stream_mtf_2d_fast" },
+    { "file": "StreamBlurLinear1D.slang",              "entry": "streamBlurLinear1D",              "stage": "compute",  "stem": "stream_blur_linear_1d" },
+    { "file": "StreamDevelopMeter.slang",              "entry": "streamDevelopMeterColor",         "stage": "compute",  "stem": "stream_develop_meter_color" },
+    { "file": "StreamDevelopMeter.slang",              "entry": "streamDevelopMeterMono",          "stage": "compute",  "stem": "stream_develop_meter_mono", "defines": ["FILM_METER_MONO"] },
+    { "file": "StreamDevelopDigitalFrag.slang",        "entry": "streamDevelopDigitalFrag",        "stage": "fragment", "stem": "stream_develop_digital_frag" },
+    { "file": "StreamDevelopDigitalFrag.slang",        "entry": "streamDevelopDigitalFastFrag",    "stage": "fragment", "stem": "stream_develop_digital_fast_frag", "defines": ["FILM_STREAM_FAST_ONLY"] },
+    { "file": "StreamDevelopDigitalMonoFrag.slang",    "entry": "streamDevelopDigitalMonoFrag",    "stage": "fragment", "stem": "stream_develop_digital_mono_frag" },
+    { "file": "StreamDevelopDirectViewFrag.slang",     "entry": "streamDevelopDirectViewFrag",     "stage": "fragment", "stem": "stream_develop_direct_view_frag" },
+    { "file": "StreamDevelopDirectViewFrag.slang",     "entry": "streamDevelopDirectViewFastFrag", "stage": "fragment", "stem": "stream_develop_direct_view_fast_frag", "defines": ["FILM_STREAM_FAST_ONLY"] },
+    { "file": "StreamDevelopDirectViewMonoFrag.slang", "entry": "streamDevelopDirectViewMonoFrag", "stage": "fragment", "stem": "stream_develop_direct_view_mono_frag" },
+    { "file": "StreamDevelopPrintFrag.slang",          "entry": "streamDevelopPrintFrag",          "stage": "fragment", "stem": "stream_develop_print_frag" },
+    { "file": "StreamDevelopPrintFrag.slang",          "entry": "streamDevelopPrintFastFrag",      "stage": "fragment", "stem": "stream_develop_print_fast_frag", "defines": ["FILM_STREAM_FAST_ONLY"] },
+    { "file": "StreamDevelopPrintMonoFrag.slang",      "entry": "streamDevelopPrintMonoFrag",      "stage": "fragment", "stem": "stream_develop_print_mono_frag" }
   ]
 }

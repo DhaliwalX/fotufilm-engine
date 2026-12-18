@@ -23,7 +23,7 @@ float3 evaluateDirectViewLinear(float4 d, Texture3D<float4> viewLut, DirectViewP
 {
     float3 d3 = (p.exposure_and_flare.z > 0.5f) ? float3(d.x, 0.0f, 0.0f) : d.xyz;
     float3 uvw = clamp(d3 / max(p.d_max.xyz, float3(1e-4f)), float3(0.0f), float3(1.0f));
-    float3 logXYZ = sampleLut3DTetrahedral(viewLut, uvw, int(p.lut_dim)).xyz;
+    float3 logXYZ = FILM_SAMPLE_LUT3D(viewLut, uvw, int(p.lut_dim)).xyz;
     if (d.w > 0.0f) {
         logXYZ -= d.w * p.silver_xyz_attn.xyz;
     }
@@ -87,7 +87,15 @@ struct DigitalOutputParams {
 
 float digitalSoftplus(float x)
 {
+#ifdef FILM_STREAM_FAST_LUT
+    if (x > 14.0f) return x;
+    if (x < -14.0f) return 0.0f;
+    return (x > 0.0f)
+        ? (x + log2(1.0f + exp2(-x * 1.4426950409f)) * 0.6931471806f)
+        : (log2(1.0f + exp2(x * 1.4426950409f)) * 0.6931471806f);
+#else
     return (x > 0.0f) ? (x + log(1.0f + exp(-x))) : log(1.0f + exp(x));
+#endif
 }
 
 // Calibrated Reference Exposure receiver H&D curve (dMin=0.07, gamma=2.60, toe=-0.52/0.16, shoulder=0.42/0.14)
@@ -109,23 +117,39 @@ float digitalStretchShadows(float v, float base, float scale)
     return v + (scale - 1.0f) * v * (1.0f - exp(-ratio * ratio)) / max(norm, 1e-6f);
 }
 
-// Graded paper H&D curve for Graded Print & Auto Levels (grade in [0..5], default 2.0).
-float digitalGradedTransmittance(float val, float grade)
+// Graded paper H&D curve with pre-hoisted k and pivot (bit-exact to digitalGradedTransmittance).
+float digitalGradedTransmittanceFast(float val, float k, float pivot)
 {
-    float g = clamp(grade, 0.0f, 5.0f);
-    float k = 2.894f * exp(0.225f * (g - 2.0f));
     const float vStar = 0.6955f;
-    float pivot = 0.46f - vStar / k;
     const float dMinEff = 0.004f;
     const float dMaxEff = 2.295f;
     const float aHl = 3.0f;
     const float aSh = 6.0f;
     float v = k * (val - pivot);
-    v += 0.05f * 0.6f * tanh((v - vStar) / 0.6f);
-    float v1 = dMinEff + digitalSoftplus(aHl * (v - dMinEff)) / aHl;
-    float d = dMaxEff - digitalSoftplus(aSh * (dMaxEff - v1)) / aSh;
+    v += 0.05f * 0.6f * tanh((v - vStar) * (1.0f / 0.6f));
+    float v1 = dMinEff + digitalSoftplus(aHl * (v - dMinEff)) * (1.0f / aHl);
+    float d = dMaxEff - digitalSoftplus(aSh * (dMaxEff - v1)) * (1.0f / aSh);
     const float black = 0.00501187234f; // 10^-2.3
-    return clamp((exp(-d * kLn10) - black) / (1.0f - black), 0.0f, 1.0f);
+    return clamp((exp(-d * kLn10) - black) * (1.0f / (1.0f - black)), 0.0f, 1.0f);
+}
+
+// Graded paper H&D curve for Graded Print & Auto Levels (grade in [0..5], default 2.0).
+float digitalGradedTransmittance(float val, float grade)
+{
+    float g = clamp(grade, 0.0f, 5.0f);
+    float k = 2.894f * exp(0.225f * (g - 2.0f));
+    float pivot = 0.46f - 0.6955f / k;
+    return digitalGradedTransmittanceFast(val, k, pivot);
+}
+
+// Graded shadow-side read warp with pre-hoisted ratio = exp(0.225 * (grade - 2)).
+float digitalGradedShadowReadFast(float relative, float black, float ratio)
+{
+    if (abs(ratio - 1.0f) < 1e-6f) return relative;
+    if (relative <= 0.0f) return ratio * relative;
+    if (relative >= black || black <= 0.0f) return relative;
+    float u = relative / black;
+    return black * ratio * u / (1.0f + (ratio - 1.0f) * u);
 }
 
 // Graded shadow-side read warp: keeps contrast continuous across mid-grey while anchoring film base to black.
@@ -133,11 +157,7 @@ float digitalGradedShadowRead(float relative, float black, float grade)
 {
     float g = clamp(grade, 0.0f, 5.0f);
     float ratio = exp(0.225f * (g - 2.0f));
-    if (abs(ratio - 1.0f) < 1e-6f) return relative;
-    if (relative <= 0.0f) return ratio * relative;
-    if (relative >= black || black <= 0.0f) return relative;
-    float u = relative / black;
-    return black * ratio * u / (1.0f + (ratio - 1.0f) * u);
+    return digitalGradedShadowReadFast(relative, black, ratio);
 }
 
 // 64-sample ScreenShadowToe lookup packed across float4 shadow_toe_table[16].
@@ -179,6 +199,32 @@ float3 applyDigitalRefColorFinishRec2020(float3 rec2020, float strength)
     float3 lab = xyzToOklabSafe(xyz);
     float C = length(lab.yz);
     if (C > 1e-5f) {
+#ifdef FILM_STREAM_FAST_LUT
+        // Zero-trig cosine-distance Gaussian hue masks (max mask error < 0.0038, hue error < 0.005 deg)
+        // + 2-term Taylor rotation (|dRad| <= 0.175 rad -> error < 3e-5): ZERO atan2, sin, or cos!
+        float2 u = lab.yz * (1.0f / C);
+        float qSkin   = max(0.0f, 1.0f - dot(u, float2( 0.64278761f, 0.76604444f))); // 50 deg
+        float qMagRed = max(0.0f, 1.0f - dot(u, float2( 0.99619470f, 0.08715574f))); // 5 deg
+        float qTeal   = max(0.0f, 1.0f - dot(u, float2(-0.96592583f, 0.25881905f))); // 165 deg
+
+        float skinMask   = exp2(-qSkin   * (2.0f + 0.36f * qSkin)   * 4.8926029f); // 0.5 / rad(22)^2 / ln2
+        float magRedMask = exp2(-qMagRed * (2.0f + 0.36f * qMagRed) * 3.5030529f); // 0.5 / rad(26)^2 / ln2
+        float tealMask   = exp2(-qTeal   * (2.0f + 0.36f * qTeal)   * 2.3125620f); // 0.5 / rad(32)^2 / ln2
+
+        float satTaper = 1.0f - smoothstep(0.11f, 0.23f, C);
+        float lMask    = smoothstep(0.10f, 0.28f, lab.x) * (1.0f - smoothstep(0.88f, 0.97f, lab.x));
+        float cRamp    = smoothstep(0.008f, 0.035f, C);
+
+        float vibGain = 1.0f + finStr * (0.13f - 0.08f * skinMask) * satTaper * lMask;
+        float dRad    = finStr * (0.17453293f * magRedMask - 0.15707963f * tealMask) * lMask * cRamp;
+        float d2      = dRad * dRad;
+        float sRot    = dRad * (1.0f - d2 * 0.16666667f);
+        float cRot    = 1.0f - d2 * 0.5f;
+        float aNew    = (lab.y * cRot - lab.z * sRot) * vibGain;
+        float bNew    = (lab.y * sRot + lab.z * cRot) * vibGain;
+        lab.y = aNew;
+        lab.z = bNew;
+#else
         float hueDeg = atan2(lab.z, lab.y) * 57.2957795131f;
         float dSkin   = digitalHueDistDeg(hueDeg, 50.0f) * (1.0f / 22.0f);
         float dMagRed = digitalHueDistDeg(hueDeg, 5.0f)  * (1.0f / 26.0f);
@@ -199,6 +245,7 @@ float3 applyDigitalRefColorFinishRec2020(float3 rec2020, float strength)
         float newRad = (hueDeg + hueShiftDeg) * 0.01745329252f;
         lab.y = newC * cos(newRad);
         lab.z = newC * sin(newRad);
+#endif
     }
     float3 outXyz = oklabToXYZ(lab);
     return max(xyzToRec2020(outXyz), float3(0.0f));
@@ -208,7 +255,7 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
 {
     float3 d3 = (p.d_max.w > 0.5f) ? float3(d.x, 0.0f, 0.0f) : d.xyz;
     float3 uvw = clamp(d3 / max(p.d_max.xyz, float3(1e-4f)), float3(0.0f), float3(1.0f));
-    float3 logH = sampleLut3DTetrahedral(recvLut, uvw, int(p.lut_dim)).xyz;
+    float3 logH = FILM_SAMPLE_LUT3D(recvLut, uvw, int(p.lut_dim)).xyz;
     if (d.w > 0.0f) {
         logH -= d.w * p.silver_recv_attn.xyz;
     }
@@ -307,20 +354,42 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
         float dAboveMin = max(dLum - effDMin, 0.0f);
         float uChroma   = dAboveMin / span;
         float cScale    = stableGenPower(uChroma, 4.0f);
+#ifdef FILM_STREAM_FAST_LUT
+        float headroom;
+        if (uChroma <= 1.0f) {
+            float u2 = uChroma * uChroma;
+            headroom = span * sqrt(sqrt(1.0f + u2 * u2));
+        } else {
+            float invU = 1.0f / uChroma;
+            float invU2 = invU * invU;
+            headroom = dAboveMin * sqrt(sqrt(1.0f + invU2 * invU2));
+        }
+#else
         float headroom  = (uChroma <= 1.0f)
             ? (span * pow(1.0f + uChroma * uChroma * uChroma * uChroma, 0.25f))
             : (dAboveMin * pow(1.0f + pow(uChroma, -4.0f), 0.25f));
+#endif
         float hiCap     = max(0.92f * headroom, 1e-4f);
         float dBelowMax = max(dMax - dLum, 0.02f);
         float shCap     = max(0.92f * dBelowMax / max(cScale, 1e-4f), 1e-4f);
         float3 lin = float3(0.0f);
         for (int c = 0; c < 3; ++c) {
             float dDelta = -(sVec[c] - sLum) * baseGamma * 0.3010299957f;
+#ifdef FILM_STREAM_FAST_LUT
+            float cap = (dDelta < 0.0f) ? hiCap : shCap;
+            float arg = clamp(abs(dDelta) / cap, 0.0f, 16.0f);
+            float e2 = exp2(-2.8853900818f * arg);
+            float th = (1.0f - e2) / (1.0f + e2);
+            float dEff = (dDelta < 0.0f) ? (-cap * th) : (cap * th);
+            float dChan = dLum + cScale * dEff;
+            lin[c] = max(exp2(clamp(dChan, effDMin, 4.0f) * (-3.3219280949f)), 0.0004f);
+#else
             float dEff   = (dDelta < 0.0f)
                 ? (-hiCap * tanh(clamp(-dDelta / hiCap, 0.0f, 20.0f)))
                 : ( shCap * tanh(clamp( dDelta / shCap, 0.0f, 20.0f)));
             float dChan  = dLum + cScale * dEff;
             lin[c] = max(exp(-clamp(dChan, effDMin, 4.0f) * kLn10), 0.0004f);
+#endif
         }
         float3 r20 = float3(
             dot(p.color_mat_row0.xyz, lin),
@@ -339,42 +408,48 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
         const float kGradedBase    =  0.73f;
         const float kGradedPerVal  =  0.73f / 0.54f;
 
-        float3 baseLogH = recvLut.Load(int4(0, 0, 0, 0)).xyz;
-        float3 baseR    = max(baseLogH - p.anchor_log_h.xyz, float3(0.05f));
-        float  baseG    = (p.shadow_toe_params.x > 0.01f)
-            ? p.shadow_toe_params.x
-            : ((p.d_max.w > 0.5f) ? baseR.x : baseR.y);
+        float baseG;
+        if (p.shadow_toe_params.x > 0.01f) {
+            baseG = p.shadow_toe_params.x;
+        } else {
+            float3 baseLogH = recvLut.Load(int4(0, 0, 0, 0)).xyz;
+            float3 baseR    = max(baseLogH - p.anchor_log_h.xyz, float3(0.05f));
+            baseG           = (p.d_max.w > 0.5f) ? baseR.x : baseR.y;
+        }
         float3 relRead  = logH - p.anchor_log_h.xyz;
 
         float3 lin = float3(0.0f);
         float shDet = p.color_mat_row0.w;
         float hiDet = p.color_mat_row1.w;
         float expShiftLogH = p.shadow_toe_params.y;
+        bool isMonoStyle = (p.d_max.w > 0.5f);
+        int chCount = isMonoStyle ? 1 : 3;
+        float peakExt = isPrintHDR ? (exp2(clamp(p.display.hdr_headroom_stops, 0.0f, 5.0f)) * 2.0f) : 1.0f;
+        float dMinHdr = isPrintHDR ? (-log(peakExt) * kInvLn10) : 0.0f;
+        const float dMid = 0.7447274949f;
+        float roomD = max(dMid - dMinHdr, 0.35f);
+        float specExpand = clamp(p.display.hdr_specular_expand, -1.5f, 2.5f);
         if (style == 1) {
             // Reference Exposure: fixed calibrated curve, black-point compensated to film base.
             float3 shifted = relRead + float3(expShiftLogH) + p.balance_and_grade.xyz;
             if (shDet > 1e-5f || hiDet > 1e-5f) {
-                float at = dot(shifted, float3(0.25f, 0.65f, 0.10f));
+                float at = isMonoStyle ? shifted.x : dot(shifted, float3(0.25f, 0.65f, 0.10f));
                 float hold = evalPrintDetailHold(at, 0.0f, baseG, -0.30103f * (baseG / kGradedBase),
                                                  -0.5948148f * (baseG / kGradedBase), shDet, hiDet);
                 shifted -= float3(hold);
             }
             float baseScale = kRefBaseTarget / baseG;
-            for (int c = 0; c < 3; ++c) {
+            for (int c = 0; c < chCount; ++c) {
                 float r = shifted[c];
                 if (isPrintHDR && r < 0.0f) {
-                    float peakExt = exp2(clamp(p.display.hdr_headroom_stops, 0.0f, 5.0f)) * 2.0f;
-                    float dMinHdr = -log(peakExt) * kInvLn10;
-                    const float dMid = 0.7447274949f;
-                    float roomD = max(dMid - dMinHdr, 0.35f);
-                    float hiStops = (-r) / 0.3010299957f;
-                    float specShift = clamp(p.display.hdr_specular_expand, -1.5f, 2.5f) * smoothstep(0.0f, 2.2f, hiStops);
+                    float hiStops = (-r) * (1.0f / 0.3010299957f);
+                    float specShift = specExpand * smoothstep(0.0f, 2.2f, hiStops);
                     float tExp = max((-r) + specShift * 0.3010299957f, 0.0f) * 2.20f;
                     float dHdr = clamp(dMid - roomD * stableGenPower(tExp / roomD, 4.0f), dMinHdr, 4.0f);
                     float hdrVal = max(exp(-dHdr * kLn10), 0.0f);
                     if (hdrMask < 0.9999f) {
                         float netD = digitalRefCurveNetDensity(kRefAnchor + r);
-                        float sdrVal = max((exp(-netD * kLn10) - kRefFloor) / (1.0f - kRefFloor), 0.0f);
+                        float sdrVal = max((exp(-netD * kLn10) - kRefFloor) * (1.0f / (1.0f - kRefFloor)), 0.0f);
                         lin[c] = lerp(sdrVal, hdrVal, hdrMask);
                     } else {
                         lin[c] = hdrVal;
@@ -384,55 +459,71 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
                         r = digitalStretchShadows(r, baseG, baseScale);
                     }
                     float netD = digitalRefCurveNetDensity(kRefAnchor + r);
-                    lin[c] = max((exp(-netD * kLn10) - kRefFloor) / (1.0f - kRefFloor), 0.0f);
+                    lin[c] = max((exp(-netD * kLn10) - kRefFloor) * (1.0f / (1.0f - kRefFloor)), 0.0f);
                 }
             }
         } else {
             // Graded Print (style == 2) & Auto Levels (style == 3): graded paper H&D curve (grade 0..5)
             // blended C1 across mid-grey into film-base shadows (or ScreenShadowToe for Auto Levels).
             float grade      = clamp(p.tone_controls.x, 0.0f, 5.0f);
+            float gradeRatio = exp(0.225f * (grade - 2.0f));
+            float kGraded    = 2.894f * gradeRatio;
+            float pivotGraded = 0.46f - 0.6955f / kGraded;
+            float slopeD     = 2.14f * gradeRatio;
             float scale      = kGradedBase / baseG;
             float3 levelled  = relRead * scale + float3(expShiftLogH) + p.balance_and_grade.xyz;
             if (shDet > 1e-5f || hiDet > 1e-5f) {
-                float at = dot(levelled, float3(0.25f, 0.65f, 0.10f));
+                float at = isMonoStyle ? levelled.x : dot(levelled, float3(0.25f, 0.65f, 0.10f));
                 float hold = evalPrintDetailHold(at, 0.0f, kGradedBase, -0.30103f, -0.5948148f, shDet, hiDet);
                 levelled -= float3(hold);
             }
             bool useShadowToe = (style == 3) && (p.shadow_toe_params.w > 0.5f);
             float toeBlack = max(p.shadow_toe_params.z, 0.05f);
-            for (int c = 0; c < 3; ++c) {
-                float r   = levelled[c];
-                float val = r / kGradedPerVal + 0.46f;
-                float hi;
-                if (isPrintHDR && r < 0.0f) {
-                    float peakExt = exp2(clamp(p.display.hdr_headroom_stops, 0.0f, 5.0f)) * 2.0f;
-                    float dMinHdr = -log(peakExt) * kInvLn10;
-                    const float dMid = 0.7447274949f;
-                    float roomD = max(dMid - dMinHdr, 0.35f);
-                    float slopeD = 2.14f * exp(0.225f * (grade - 2.0f));
-                    float hiStops = (-r) / 0.3010299957f;
-                    float specShift = clamp(p.display.hdr_specular_expand, -1.5f, 2.5f) * smoothstep(0.0f, 2.2f, hiStops);
-                    float tExp = max((-r) + specShift * 0.3010299957f, 0.0f) * slopeD;
-                    float dHdr = clamp(dMid - roomD * stableGenPower(tExp / roomD, 4.0f), dMinHdr, 4.0f);
-                    float hdrHi = max(exp(-dHdr * kLn10), 0.0f);
-                    hi = (hdrMask < 0.9999f) ? lerp(digitalGradedTransmittance(val, grade), hdrHi, hdrMask) : hdrHi;
-                } else {
-                    hi = digitalGradedTransmittance(val, grade);
+            const float invGradedPerVal = 0.54f / 0.73f;
+            const float gradedStretchScale = kRefBaseTarget / kGradedBase;
+            for (int c = 0; c < chCount; ++c) {
+                float r = levelled[c];
+                float hi = 0.0f;
+                if (r < 0.04f) {
+                    float val = r * invGradedPerVal + 0.46f;
+                    if (isPrintHDR && r < 0.0f) {
+                        float hiStops = (-r) * (1.0f / 0.3010299957f);
+                        float specShift = specExpand * smoothstep(0.0f, 2.2f, hiStops);
+                        float tExp = max((-r) + specShift * 0.3010299957f, 0.0f) * slopeD;
+                        float dHdr = clamp(dMid - roomD * stableGenPower(tExp / roomD, 4.0f), dMinHdr, 4.0f);
+                        float hdrHi = max(exp(-dHdr * kLn10), 0.0f);
+                        hi = (hdrMask < 0.9999f)
+                            ? lerp(digitalGradedTransmittanceFast(val, kGraded, pivotGraded), hdrHi, hdrMask)
+                            : hdrHi;
+                    } else {
+                        hi = digitalGradedTransmittanceFast(val, kGraded, pivotGraded);
+                    }
                 }
-                float sh  = 0.0f;
-                if (useShadowToe) {
-                    float gr = digitalGradedShadowRead(r, toeBlack, grade);
-                    sh = sampleShadowToe64(gr, toeBlack, p.shadow_toe_table);
-                } else {
-                    float gr  = digitalGradedShadowRead(r, kGradedBase, grade);
-                    float shR = digitalStretchShadows(gr, kGradedBase, kRefBaseTarget / kGradedBase);
-                    float shD = digitalRefCurveNetDensity(kRefAnchor + shR);
-                    sh = max((exp(-shD * kLn10) - kRefFloor) / (1.0f - kRefFloor), 0.0f);
+                float sh = 0.0f;
+                if (r > -0.04f) {
+                    if (useShadowToe) {
+                        float gr = digitalGradedShadowReadFast(r, toeBlack, gradeRatio);
+                        sh = sampleShadowToe64(gr, toeBlack, p.shadow_toe_table);
+                    } else {
+                        float gr  = digitalGradedShadowReadFast(r, kGradedBase, gradeRatio);
+                        float shR = digitalStretchShadows(gr, kGradedBase, gradedStretchScale);
+                        float shD = digitalRefCurveNetDensity(kRefAnchor + shR);
+                        sh = max((exp(-shD * kLn10) - kRefFloor) * (1.0f / (1.0f - kRefFloor)), 0.0f);
+                    }
                 }
-                float t   = clamp((r + 0.04f) / 0.08f, 0.0f, 1.0f);
-                float b   = t * t * (3.0f - 2.0f * t);
-                lin[c]    = hi * (1.0f - b) + sh * b;
+                if (r <= -0.04f) {
+                    lin[c] = hi;
+                } else if (r >= 0.04f) {
+                    lin[c] = sh;
+                } else {
+                    float t = (r + 0.04f) * 12.5f;
+                    float b = t * t * (3.0f - 2.0f * t);
+                    lin[c]  = hi + (sh - hi) * b;
+                }
             }
+        }
+        if (isMonoStyle) {
+            return float3(lin.x);
         }
 
         float3 rec2020 = float3(
@@ -577,3 +668,159 @@ float3 evaluateDigitalOutputLinear(float4 d, Texture3D<float4> recvLut, DigitalO
         evaluateDigitalSinglePoint(float4(d.xyz - col2, d.w), recvLut, p)
     ) * (1.0f / 6.0f);
 }
+
+#ifdef FILM_STREAM_FAST_LUT
+// Fast 4K60 streaming Digital Output evaluator using the CPU-precomputed 512-entry 1D tone curve
+// packed in `filmHd[0..511].w` (eliminating ~12 transcendentals/channel on GradedPrint/AutoLevels/RefExposure!).
+float3 evaluateDigitalOutputLinearStream(float4 d,
+                                         Texture3D<float4> recvLut,
+                                         StructuredBuffer<float4> filmHd,
+                                         DigitalOutputParams p)
+{
+    int style = int(round(p.hdr_and_gh.w));
+    bool useCurveLut = (p.hdr_and_gh.y < 0.5f)
+        && ((p.tone.flags_and_pad.x & kPrintToneFlagCurve) == 0u)
+        && (p.polarity == 0u)
+        && (style >= 1 && style <= 3)
+        && (p.digital_ref_params.z > 0.5f);
+    if (!useCurveLut) {
+        return evaluateDigitalOutputLinear(d, recvLut, p);
+    }
+
+    float3 d3 = (p.d_max.w > 0.5f) ? float3(d.x, 0.0f, 0.0f) : d.xyz;
+    float3 uvw = clamp(d3 / max(p.d_max.xyz, float3(1e-4f)), float3(0.0f), float3(1.0f));
+    float3 logH = FILM_SAMPLE_LUT3D(recvLut, uvw, int(p.lut_dim)).xyz;
+    if (d.w > 0.0f) {
+        logH -= d.w * p.silver_recv_attn.xyz;
+    }
+
+    float opaqueExcess = (p.d_max.w > 0.5f)
+        ? (d.x - p.d_max.x)
+        : min(d.x - p.d_max.x, min(d.y - p.d_max.y, d.z - p.d_max.z));
+    bool isPrintHDR = (p.display.delivery_intent == kDeliveryIntentHDR)
+        && (p.display.hdr_headroom_stops > 1e-4f);
+    if (isPrintHDR && opaqueExcess > 0.25f) {
+        return evaluateDigitalSinglePoint(d, recvLut, p);
+    }
+
+    bool isMonoStyle = (p.d_max.w > 0.5f);
+    float baseG;
+    if (p.shadow_toe_params.x > 0.01f) {
+        baseG = p.shadow_toe_params.x;
+    } else {
+        float3 baseLogH = recvLut.Load(int4(0, 0, 0, 0)).xyz;
+        float3 baseR    = max(baseLogH - p.anchor_log_h.xyz, float3(0.05f));
+        baseG           = isMonoStyle ? baseR.x : baseR.y;
+    }
+    float3 relRead = logH - p.anchor_log_h.xyz;
+    float shDet = p.color_mat_row0.w;
+    float hiDet = p.color_mat_row1.w;
+    float expShiftLogH = p.shadow_toe_params.y;
+    const float kGradedBase = 0.73f;
+
+    float3 rVec;
+    if (style == 1) {
+        rVec = relRead + float3(expShiftLogH) + p.balance_and_grade.xyz;
+        if (shDet > 1e-5f || hiDet > 1e-5f) {
+            float at = isMonoStyle ? rVec.x : dot(rVec, float3(0.25f, 0.65f, 0.10f));
+            float hold = evalPrintDetailHold(at, 0.0f, baseG, -0.30103f * (baseG / kGradedBase),
+                                             -0.5948148f * (baseG / kGradedBase), shDet, hiDet);
+            rVec -= float3(hold);
+        }
+    } else {
+        float scale = kGradedBase / baseG;
+        rVec = relRead * scale + float3(expShiftLogH) + p.balance_and_grade.xyz;
+        if (shDet > 1e-5f || hiDet > 1e-5f) {
+            float at = isMonoStyle ? rVec.x : dot(rVec, float3(0.25f, 0.65f, 0.10f));
+            float hold = evalPrintDetailHold(at, 0.0f, kGradedBase, -0.30103f, -0.5948148f, shDet, hiDet);
+            rVec -= float3(hold);
+        }
+    }
+
+    float rMin = p.digital_ref_params.x;
+    float rScale = p.digital_ref_params.y;
+    if (isMonoStyle) {
+        float t = clamp((rVec.x - rMin) * rScale, 0.0f, 511.0f);
+        uint i0 = min(uint(floor(t)), 510u);
+        float v = lerp(filmHd[i0].w, filmHd[i0 + 1u].w, t - float(i0));
+        return float3(v);
+    }
+
+    float3 t3 = clamp((rVec - float3(rMin)) * rScale, float3(0.0f), float3(511.0f));
+    uint3 i0 = min(uint3(floor(t3)), uint3(510u));
+    float3 f3 = t3 - float3(i0);
+    float3 lin = float3(
+        lerp(filmHd[i0.x].w, filmHd[i0.x + 1u].w, f3.x),
+        lerp(filmHd[i0.y].w, filmHd[i0.y + 1u].w, f3.y),
+        lerp(filmHd[i0.z].w, filmHd[i0.z + 1u].w, f3.z)
+    );
+    return float3(
+        dot(p.color_mat_row0.xyz, lin),
+        dot(p.color_mat_row1.xyz, lin),
+        dot(p.color_mat_row2.xyz, lin)
+    );
+}
+
+// Specialized fast-only 4K60 Digital Reference LUT path (no 6-point Cholesky GH or LabTone fallback
+// inlined into the shader -> drastically lowers VGPR footprint and boosts GPU occupancy!).
+float3 evaluateDigitalOutputFastLutOnly(float4 d,
+                                        Texture3D<float4> recvLut,
+                                        StructuredBuffer<float4> filmHd,
+                                        DigitalOutputParams p)
+{
+    float3 uvw = clamp(d.xyz / max(p.d_max.xyz, float3(1e-4f)), float3(0.0f), float3(1.0f));
+    float3 logH = FILM_SAMPLE_LUT3D(recvLut, uvw, int(p.lut_dim)).xyz;
+    if (d.w > 0.0f) {
+        logH -= d.w * p.silver_recv_attn.xyz;
+    }
+
+    float baseG;
+    if (p.shadow_toe_params.x > 0.01f) {
+        baseG = p.shadow_toe_params.x;
+    } else {
+        float3 baseLogH = recvLut.Load(int4(0, 0, 0, 0)).xyz;
+        baseG = max(baseLogH.y - p.anchor_log_h.y, 0.05f);
+    }
+    float3 relRead = logH - p.anchor_log_h.xyz;
+    float shDet = p.color_mat_row0.w;
+    float hiDet = p.color_mat_row1.w;
+    float expShiftLogH = p.shadow_toe_params.y;
+    const float kGradedBase = 0.73f;
+
+    int style = int(round(p.hdr_and_gh.w));
+    float3 rVec;
+    if (style == 1) {
+        rVec = relRead + float3(expShiftLogH) + p.balance_and_grade.xyz;
+        if (shDet > 1e-5f || hiDet > 1e-5f) {
+            float at = dot(rVec, float3(0.25f, 0.65f, 0.10f));
+            float hold = evalPrintDetailHold(at, 0.0f, baseG, -0.30103f * (baseG / kGradedBase),
+                                             -0.5948148f * (baseG / kGradedBase), shDet, hiDet);
+            rVec -= float3(hold);
+        }
+    } else {
+        float scale = kGradedBase / baseG;
+        rVec = relRead * scale + float3(expShiftLogH) + p.balance_and_grade.xyz;
+        if (shDet > 1e-5f || hiDet > 1e-5f) {
+            float at = dot(rVec, float3(0.25f, 0.65f, 0.10f));
+            float hold = evalPrintDetailHold(at, 0.0f, kGradedBase, -0.30103f, -0.5948148f, shDet, hiDet);
+            rVec -= float3(hold);
+        }
+    }
+
+    float rMin = p.digital_ref_params.x;
+    float rScale = p.digital_ref_params.y;
+    float3 t3 = clamp((rVec - float3(rMin)) * rScale, float3(0.0f), float3(511.0f));
+    uint3 i0 = min(uint3(floor(t3)), uint3(510u));
+    float3 f3 = t3 - float3(i0);
+    float3 lin = float3(
+        lerp(filmHd[i0.x].w, filmHd[i0.x + 1u].w, f3.x),
+        lerp(filmHd[i0.y].w, filmHd[i0.y + 1u].w, f3.y),
+        lerp(filmHd[i0.z].w, filmHd[i0.z + 1u].w, f3.z)
+    );
+    return float3(
+        dot(p.color_mat_row0.xyz, lin),
+        dot(p.color_mat_row1.xyz, lin),
+        dot(p.color_mat_row2.xyz, lin)
+    );
+}
+#endif

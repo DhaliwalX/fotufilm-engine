@@ -2,6 +2,8 @@
 // for the Modular Film Simulation Engine (Phase 1A+).
 // Compiles cleanly to Metal MSL, WebGPU WGSL (core baseline), and Vulkan SPIR-V with zero edits.
 
+#pragma once
+
 static const float kLn10 = 2.3025850929940457f;
 static const float kInvLn10 = 0.4342944819032518f;
 
@@ -203,6 +205,43 @@ float3 sampleExposureLUT3x97(Texture3D<float4> expLutTex, float3 ap0Unit, int gr
     float3 b = lerp(c01, c11, f.x);
     return lerp(a, b, f.y);
 }
+
+// Hardware trilinear interpolation on RGBA16Float Texture3D(N, N, N) for real-time 4K60 streams.
+// Uses exact texel-center mapping so uvw in [0, 1] maps to centers [0.5/N .. (N-0.5)/N] with zero shift.
+float4 sampleLut3DTrilinear(Texture3D<float4> lutTex, SamplerState smp, float3 uvw, int dim)
+{
+    float invDim = 1.0f / float(dim);
+    float3 coord = (clamp(uvw, float3(0.0f), float3(1.0f)) * float(dim - 1) + float3(0.5f)) * invDim;
+    return lutTex.SampleLevel(smp, coord, 0.0f);
+}
+
+// Hardware bilinear lookup on RGBA16Float 3x97x97 ExposureLUT (1 TMU sample vs 4 FP32 .Load()s).
+float3 sampleExposureLUT3x97Fast(Texture3D<float4> expLutTex, SamplerState smp, float3 ap0Unit, int gridN)
+{
+    float face = 0.0f;
+    float2 uv = float2(0.0f);
+    if (ap0Unit.x >= ap0Unit.y && ap0Unit.x >= ap0Unit.z) {
+        face = 0.0f;
+        uv = float2(ap0Unit.y, ap0Unit.z);
+    } else if (ap0Unit.y >= ap0Unit.z) {
+        face = 1.0f;
+        uv = float2(ap0Unit.x, ap0Unit.z);
+    } else {
+        face = 2.0f;
+        uv = float2(ap0Unit.x, ap0Unit.y);
+    }
+    float invN = 1.0f / float(gridN);
+    float2 uvCoord = (clamp(uv, float2(0.0f), float2(1.0f)) * float(gridN - 1) + float2(0.5f)) * invN;
+    float wCoord = (face + 0.5f) * (1.0f / 3.0f);
+    return expLutTex.SampleLevel(smp, float3(uvCoord.x, uvCoord.y, wCoord), 0.0f).xyz;
+}
+
+#ifdef FILM_STREAM_FAST_LUT
+[[vk::binding(FILM_LINEAR_SAMPLER_BINDING, 0)]] SamplerState gLinearClampSampler;
+#define FILM_SAMPLE_LUT3D(tex, uvw, dim) sampleLut3DTrilinear((tex), gLinearClampSampler, (uvw), (dim))
+#else
+#define FILM_SAMPLE_LUT3D(tex, uvw, dim) sampleLut3DTetrahedral((tex), (uvw), (dim))
+#endif
 
 // Deterministic PCG hash + Box-Muller standard normal for film-mm anchored grain & blue-noise dither
 uint pcgHash(uint v)

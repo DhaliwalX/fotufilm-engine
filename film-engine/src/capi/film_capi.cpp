@@ -44,6 +44,10 @@ bool toPixelFormat(const ff_pixel_format_t& fmt, film::compute::PixelFormat& out
         case FF_FMT_BGRA8_UNORM:   out = PixelFormat::BGRA8Unorm;   return true;
         case FF_FMT_RGB10A2_UNORM: out = PixelFormat::RGB10A2Unorm; return true;
         case FF_FMT_RGBA16_UNORM:  out = PixelFormat::RGBA16Unorm;  return true;
+        case FF_FMT_R8_UNORM:      out = PixelFormat::R8Unorm;      return true;
+        case FF_FMT_RG8_UNORM:     out = PixelFormat::RG8Unorm;     return true;
+        case FF_FMT_R16_UNORM:     out = PixelFormat::R16Unorm;     return true;
+        case FF_FMT_RG16_UNORM:    out = PixelFormat::RG16Unorm;    return true;
         default:                   return false;
     }
 }
@@ -2245,6 +2249,139 @@ ff_status_t ff_stream_render_metal_buffers(ff_session_stream_t session,
         return setError(FF_ERR_INTERNAL, e.what());
     } catch (...) {
         return setError(FF_ERR_INTERNAL, "Exception in ff_stream_render_metal_buffers");
+    }
+}
+
+ff_status_t ff_stream_encode_metal_command_buffer(ff_session_stream_t session,
+                                                  void* external_mtl_cmd_buf,
+                                                  const ff_external_gpu_surface_t* input_ext,
+                                                  const ff_stream_desc_t* desc,
+                                                  const ff_external_gpu_surface_t* output_ext,
+                                                  ff_stream_frame_result_t* out_result)
+{
+    if (!session || !session->session || !session->device || !external_mtl_cmd_buf || !input_ext || !output_ext || !desc) {
+        return setError(FF_ERR_INVALID_ARG, "ff_stream_encode_metal_command_buffer: null arg");
+    }
+    try {
+        if (!session->session->isPrepared()) {
+            return setError(FF_ERR_NOT_READY, "ff_stream_encode_metal_command_buffer: stream session not prepared");
+        }
+        ff_surface_t inSurf = nullptr, outSurf = nullptr;
+        ff_status_t st = wrapExternalSurface(session->device, session->backend, input_ext, &inSurf);
+        if (st != FF_OK) return st;
+        st = wrapExternalSurface(session->device, session->backend, output_ext, &outSurf);
+        if (st != FF_OK) {
+            ff_surface_destroy(nullptr, inSurf);
+            return st;
+        }
+        film::session::StreamConfig sc{};
+        std::string err;
+        if (!translateStream(*desc, sc, err)) {
+            ff_surface_destroy(nullptr, outSurf);
+            ff_surface_destroy(nullptr, inSurf);
+            return setError(FF_ERR_INVALID_ARG, err);
+        }
+        auto fr = session->session->encodeMetalCommandBuffer(
+            external_mtl_cmd_buf, inSurf->handle, nullptr, sc, outSurf->handle);
+        ff_surface_destroy(nullptr, outSurf);
+        ff_surface_destroy(nullptr, inSurf);
+        if (!fr.ok) {
+            return setError(FF_ERR_GPU_FAILURE,
+                            fr.error.empty() ? "StreamSession::encodeMetalCommandBuffer failed"
+                                             : ("StreamSession::encodeMetalCommandBuffer failed: " + fr.error));
+        }
+        if (out_result) {
+            out_result->frame_index        = fr.frame_index;
+            out_result->ring_slot          = fr.ring_slot;
+            out_result->effective_seed     = fr.effective_seed;
+            out_result->gpu_ms             = fr.gpu_ms;
+            out_result->smoothed_ev_offset = fr.smoothed_ev_offset;
+            for (int c = 0; c < 3; ++c) out_result->ema_p50_d[c] = fr.ema_stats.p50_d[c];
+        }
+        return FF_OK;
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Exception in ff_stream_encode_metal_command_buffer");
+    }
+}
+
+ff_status_t ff_stream_encode_metal_ycbcr_command_buffer(ff_session_stream_t session,
+                                                        void* external_mtl_cmd_buf,
+                                                        const ff_ycbcr_input_desc_t* ycbcr_in,
+                                                        const ff_stream_desc_t* desc,
+                                                        const ff_external_gpu_surface_t* output_ext,
+                                                        ff_stream_frame_result_t* out_result)
+{
+    if (!session || !session->session || !session->device || !external_mtl_cmd_buf || !ycbcr_in || !output_ext || !desc) {
+        return setError(FF_ERR_INVALID_ARG, "ff_stream_encode_metal_ycbcr_command_buffer: null arg");
+    }
+    try {
+        if (!session->session->isPrepared()) {
+            return setError(FF_ERR_NOT_READY, "ff_stream_encode_metal_ycbcr_command_buffer: stream session not prepared");
+        }
+        if (!allFinite({ycbcr_in->scene_scale, ycbcr_in->chroma_offset_x, ycbcr_in->chroma_offset_y, ycbcr_in->input_gain,
+                        ycbcr_in->mat_to_rec2020[0], ycbcr_in->mat_to_rec2020[1], ycbcr_in->mat_to_rec2020[2],
+                        ycbcr_in->mat_to_rec2020[3], ycbcr_in->mat_to_rec2020[4], ycbcr_in->mat_to_rec2020[5],
+                        ycbcr_in->mat_to_rec2020[6], ycbcr_in->mat_to_rec2020[7], ycbcr_in->mat_to_rec2020[8]})) {
+            return setError(FF_ERR_INVALID_ARG, "ff_stream_encode_metal_ycbcr_command_buffer: non-finite YCbCr param");
+        }
+        ff_surface_t lumaSurf = nullptr, chromaSurf = nullptr, outSurf = nullptr;
+        ff_status_t st = wrapExternalSurface(session->device, session->backend, &ycbcr_in->luma, &lumaSurf);
+        if (st != FF_OK) return st;
+        st = wrapExternalSurface(session->device, session->backend, &ycbcr_in->chroma, &chromaSurf);
+        if (st != FF_OK) {
+            ff_surface_destroy(nullptr, lumaSurf);
+            return st;
+        }
+        st = wrapExternalSurface(session->device, session->backend, output_ext, &outSurf);
+        if (st != FF_OK) {
+            ff_surface_destroy(nullptr, chromaSurf);
+            ff_surface_destroy(nullptr, lumaSurf);
+            return st;
+        }
+        film::session::StreamConfig sc{};
+        std::string err;
+        if (!translateStream(*desc, sc, err)) {
+            ff_surface_destroy(nullptr, outSurf);
+            ff_surface_destroy(nullptr, chromaSurf);
+            ff_surface_destroy(nullptr, lumaSurf);
+            return setError(FF_ERR_INVALID_ARG, err);
+        }
+        film::session::StreamYCbCrInput yIn{};
+        yIn.luma_tex        = lumaSurf->handle;
+        yIn.chroma_tex      = chromaSurf->handle;
+        yIn.mode            = ycbcr_in->mode;
+        yIn.source_a        = ycbcr_in->source_a;
+        yIn.scene_scale     = ycbcr_in->scene_scale;
+        yIn.chroma_offset_x = ycbcr_in->chroma_offset_x;
+        yIn.chroma_offset_y = ycbcr_in->chroma_offset_y;
+        yIn.input_gain      = ycbcr_in->input_gain;
+        for (int i = 0; i < 9; ++i) yIn.mat_to_rec2020[i] = ycbcr_in->mat_to_rec2020[i];
+
+        auto fr = session->session->encodeMetalCommandBuffer(
+            external_mtl_cmd_buf, {}, &yIn, sc, outSurf->handle);
+        ff_surface_destroy(nullptr, outSurf);
+        ff_surface_destroy(nullptr, chromaSurf);
+        ff_surface_destroy(nullptr, lumaSurf);
+        if (!fr.ok) {
+            return setError(FF_ERR_GPU_FAILURE,
+                            fr.error.empty() ? "StreamSession::encodeMetalCommandBuffer(YCbCr) failed"
+                                             : ("StreamSession::encodeMetalCommandBuffer(YCbCr) failed: " + fr.error));
+        }
+        if (out_result) {
+            out_result->frame_index        = fr.frame_index;
+            out_result->ring_slot          = fr.ring_slot;
+            out_result->effective_seed     = fr.effective_seed;
+            out_result->gpu_ms             = fr.gpu_ms;
+            out_result->smoothed_ev_offset = fr.smoothed_ev_offset;
+            for (int c = 0; c < 3; ++c) out_result->ema_p50_d[c] = fr.ema_stats.p50_d[c];
+        }
+        return FF_OK;
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    } catch (...) {
+        return setError(FF_ERR_INTERNAL, "Exception in ff_stream_encode_metal_ycbcr_command_buffer");
     }
 }
 

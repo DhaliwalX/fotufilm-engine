@@ -110,7 +110,7 @@ float3 evalSinglePrintPointRec2020Shared(float3 dFilm,
                                          Texture3D<float4> printToXyzLut)
 {
     float3 uvw1 = clamp(dFilm / max(p.src_d_max.xyz, float3(1e-4f)), float3(0.0f), float3(1.0f));
-    float3 logH = sampleLut3DTetrahedral(filmToRecvLut, uvw1, int(p.lut_dim)).xyz;
+    float3 logH = FILM_SAMPLE_LUT3D(filmToRecvLut, uvw1, int(p.lut_dim)).xyz;
     if (silverD > 0.0f) {
         logH -= silverD * p.silver_recv_attn.xyz;
     }
@@ -162,10 +162,10 @@ float3 evalSinglePrintPointRec2020Shared(float3 dFilm,
     float hdrMask = 1.0f - smoothstep(0.25f, 0.55f, opaqueExcess);
     if (p.src_d_max.w > 0.5f) {
         // Lab Scan / Telecine: LUT outputs linear Rec.2020 directly; tone & BPC are disabled.
-        float3 scanRec2020 = sampleLut3DTetrahedral(printToXyzLut, uvw2, int(p.lut_dim)).xyz;
+        float3 scanRec2020 = FILM_SAMPLE_LUT3D(printToXyzLut, uvw2, int(p.lut_dim)).xyz;
         return applyOpticalPrintExtendedLatitude(scanRec2020, logHUnshaped, p, false, false, hdrMask);
     }
-    float3 logXYZ = sampleLut3DTetrahedral(printToXyzLut, uvw2, int(p.lut_dim)).xyz;
+    float3 logXYZ = FILM_SAMPLE_LUT3D(printToXyzLut, uvw2, int(p.lut_dim)).xyz;
     float3 xyz = exp(logXYZ * kLn10);
     xyz = applyViewingBpcXYZ(xyz, p.bpc);
     if (p.viewing_flare.x > 0.0f) {
@@ -186,7 +186,7 @@ float3 evalVcPaperPointRec2020Shared(float dMono,
                                      Texture3D<float4> printToXyzLut)
 {
     float u = clamp(dMono / max(p.src_d_max.x, 1e-4f), 0.0f, 1.0f);
-    float2 logH = sampleLut3DTetrahedral(filmToRecvLut, float3(u, 0.0f, 0.0f), int(p.lut_dim)).xy;
+    float2 logH = FILM_SAMPLE_LUT3D(filmToRecvLut, float3(u, 0.0f, 0.0f), int(p.lut_dim)).xy;
     logH += p.logh_shift.xy;
     float2 H = exp(clamp(logH, float2(-12.0f), float2(12.0f)) * kLn10) + float2(max(p.logh_shift.w, 0.0f));
     logH = log(max(H, float2(1e-12f))) * kInvLn10;
@@ -194,7 +194,7 @@ float3 evalVcPaperPointRec2020Shared(float dMono,
     float dSilver = dEmulsion.x + dEmulsion.y;
 
     float uPaper = clamp(dSilver / max(p.print_d_max.x, 1e-4f), 0.0f, 1.0f);
-    float3 logXYZ = sampleLut3DTetrahedral(printToXyzLut, float3(uPaper, 0.0f, 0.0f), int(p.lut_dim)).xyz;
+    float3 logXYZ = FILM_SAMPLE_LUT3D(printToXyzLut, float3(uPaper, 0.0f, 0.0f), int(p.lut_dim)).xyz;
     float3 xyz = exp(logXYZ * kLn10);
     xyz = applyViewingBpcXYZ(xyz, p.bpc);
     if (p.viewing_flare.x > 0.0f) {
@@ -231,7 +231,7 @@ float3 evalSinglePrintMonoPointRec2020Shared(float dMono,
         return evalVcPaperPointRec2020Shared(dMono, p, hdCurve, filmToRecvLut, printToXyzLut);
     }
     float u = clamp(dMono / max(p.src_d_max.x, 1e-4f), 0.0f, 1.0f);
-    float3 logH = sampleLut3DTetrahedral(filmToRecvLut, float3(u, 0.0f, 0.0f), int(p.lut_dim)).xyz;
+    float3 logH = FILM_SAMPLE_LUT3D(filmToRecvLut, float3(u, 0.0f, 0.0f), int(p.lut_dim)).xyz;
     logH += p.logh_shift.xyz;
 
     float midBase = p.silver_recv_attn.w;
@@ -274,10 +274,10 @@ float3 evalSinglePrintMonoPointRec2020Shared(float dMono,
     float opaqueExcess = dMono - p.src_d_max.x;
     float hdrMask = 1.0f - smoothstep(0.25f, 0.55f, opaqueExcess);
     if (p.src_d_max.w > 0.5f) {
-        float3 scanRec2020 = sampleLut3DTetrahedral(printToXyzLut, uvw2, int(p.lut_dim)).xyz;
+        float3 scanRec2020 = FILM_SAMPLE_LUT3D(printToXyzLut, uvw2, int(p.lut_dim)).xyz;
         return applyOpticalPrintExtendedLatitude(scanRec2020, logHUnshaped, p, false, true, hdrMask);
     }
-    float3 logXYZ = sampleLut3DTetrahedral(printToXyzLut, uvw2, int(p.lut_dim)).xyz;
+    float3 logXYZ = FILM_SAMPLE_LUT3D(printToXyzLut, uvw2, int(p.lut_dim)).xyz;
     float3 xyz = exp(logXYZ * kLn10);
     xyz = applyViewingBpcXYZ(xyz, p.bpc);
     if (p.viewing_flare.x > 0.0f) {
