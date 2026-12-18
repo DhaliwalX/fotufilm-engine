@@ -79,7 +79,6 @@ uint64_t hashUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
         h = hashPod(g.simulate.gate_height_mm, h);
         h = hashPod(g.simulate.export_width_px, h);
         h = hashPod(g.simulate.match_working_white_balance, h);
-        h = hashPod(g.simulate.preserve_status_a_curves, h);
         if (g.simulate.camera_sensor.active) {
             h = hashPod(g.simulate.camera_sensor.active, h);
             h = hashPod(g.simulate.camera_sensor.input_is_camera_linear, h);
@@ -221,7 +220,6 @@ uint64_t hashMeterUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
         h = hashPod(g.simulate.gate_width_mm, h);
         h = hashPod(g.simulate.gate_height_mm, h);
         h = hashPod(g.simulate.match_working_white_balance, h);
-        h = hashPod(g.simulate.preserve_status_a_curves, h);
         if (g.simulate.camera_sensor.active) {
             h = hashPod(g.simulate.camera_sensor.active, h);
             h = hashPod(g.simulate.camera_sensor.input_is_camera_linear, h);
@@ -636,14 +634,6 @@ GpuTextureHandle buildCanonicalProxyInput(IGpuDevice& dev,
     auto dst = resampleTextureTo(dev, src, pw, ph, accum_gpu_ms);
     out_owns_tex = dst.valid();
     return dst;
-}
-
-Spectrum81 viewingLampForKelvin(float kelvin) noexcept {
-    if (kelvin <= 0.0f) return illuminantDaylightNorm(5003.0f);
-    if (std::abs(kelvin - 6504.0f) < 5.0f || std::abs(kelvin - 6500.0f) < 5.0f) {
-        return illuminantD65Norm();
-    }
-    return (kelvin >= 4000.0f) ? illuminantDaylightNorm(kelvin) : planckianIlluminantNorm(kelvin);
 }
 
 } // namespace
@@ -1863,17 +1853,23 @@ void StreamSession::resetTemporalState() noexcept {
 void StreamSession::releaseResources() {
     auto& dev = ctx_.device();
     // Release LUT cache pins cleanly
-    pin_exposure_     = {};
-    pin_film_to_recv_ = {};
-    pin_print_to_xyz_ = {};
-    lut_exposure_     = {};
-    lut_film_to_recv_ = {};
-    lut_print_to_xyz_ = {};
-    if (lut_exposure_f16_.valid())     { dev.destroyTexture(lut_exposure_f16_);     lut_exposure_f16_ = {}; }
-    if (lut_film_to_recv_f16_.valid()) { dev.destroyTexture(lut_film_to_recv_f16_); lut_film_to_recv_f16_ = {}; }
-    if (lut_print_to_xyz_f16_.valid()) { dev.destroyTexture(lut_print_to_xyz_f16_); lut_print_to_xyz_f16_ = {}; }
+    pin_exposure_       = {};
+    pin_donor_exposure_ = {};
+    pin_film_to_recv_   = {};
+    pin_print_to_xyz_   = {};
+    lut_exposure_       = {};
+    lut_donor_exposure_ = {};
+    lut_film_to_recv_   = {};
+    lut_print_to_xyz_   = {};
+    if (lut_exposure_f16_.valid())       { dev.destroyTexture(lut_exposure_f16_);       lut_exposure_f16_ = {}; }
+    if (lut_donor_exposure_f16_.valid()) { dev.destroyTexture(lut_donor_exposure_f16_); lut_donor_exposure_f16_ = {}; }
+    if (lut_film_to_recv_f16_.valid())   { dev.destroyTexture(lut_film_to_recv_f16_);   lut_film_to_recv_f16_ = {}; }
+    if (lut_print_to_xyz_f16_.valid())   { dev.destroyTexture(lut_print_to_xyz_f16_);   lut_print_to_xyz_f16_ = {}; }
 
     if (tex_exp_.valid())        { dev.destroyTexture(tex_exp_);        tex_exp_ = {}; }
+    if (tex_donor_exp_.valid())  { dev.destroyTexture(tex_donor_exp_);  tex_donor_exp_ = {}; }
+    if (tex_donor_half_.valid()) { dev.destroyTexture(tex_donor_half_); tex_donor_half_ = {}; }
+    if (tex_donor_qtr_.valid())  { dev.destroyTexture(tex_donor_qtr_);  tex_donor_qtr_ = {}; }
     if (tex_tmp_a_.valid())      { dev.destroyTexture(tex_tmp_a_);      tex_tmp_a_ = {}; }
     if (tex_tmp_b_.valid())      { dev.destroyTexture(tex_tmp_b_);      tex_tmp_b_ = {}; }
     if (tex_mtf_half_.valid())   { dev.destroyTexture(tex_mtf_half_);   tex_mtf_half_ = {}; }
@@ -1895,8 +1891,9 @@ void StreamSession::releaseResources() {
 
     for (auto& s : slots_) {
         if (s.tex_dev.valid())         dev.destroyTexture(s.tex_dev);
-        if (s.ubo_expose.valid())      dev.destroyBuffer(s.ubo_expose);
-        if (s.ubo_halo_expose.valid()) dev.destroyBuffer(s.ubo_halo_expose);
+        if (s.ubo_expose.valid())       dev.destroyBuffer(s.ubo_expose);
+        if (s.ubo_donor_expose.valid()) dev.destroyBuffer(s.ubo_donor_expose);
+        if (s.ubo_halo_expose.valid())  dev.destroyBuffer(s.ubo_halo_expose);
         if (s.ubo_mtf_h.valid())       dev.destroyBuffer(s.ubo_mtf_h);
         if (s.ubo_mtf_v.valid())       dev.destroyBuffer(s.ubo_mtf_v);
         if (s.ubo_mtf_h2.valid())      dev.destroyBuffer(s.ubo_mtf_h2);
@@ -1935,13 +1932,18 @@ void StreamSession::releaseResources() {
 }
 
 void StreamSession::updateNeutralInhibIfNeeded(const ResolvedDirParams& dir_eff, bool enable_dir) {
-    if (is_mono_ || film_curve_cpu_.size() < 512u || !buf_film_hd_.valid()) return;
-    uint64_t h = 0xD1A01001ull;
-    h = hashPod(enable_dir, h);
-    if (enable_dir) {
+    if (is_mono_ || film_curve_cpu_.size() < 768u || !buf_film_hd_.valid()) return;
+    const bool active = enable_dir && dir_eff.active;
+    uint64_t h = 0xD1A01002ull;
+    h = hashPod(active, h);
+    if (active) {
         h = hashPod(dir_eff.row0, h);
         h = hashPod(dir_eff.row1, h);
         h = hashPod(dir_eff.row2, h);
+        h = hashPod(dir_eff.donor_count, h);
+        if (dir_eff.donor_count > 0u) h = hashPod(dir_eff.donor_w0, h);
+        if (dir_eff.donor_count > 1u) h = hashPod(dir_eff.donor_w1, h);
+        if (dir_eff.donor_count > 2u) h = hashPod(dir_eff.donor_w2, h);
     }
     if (h == prepared_neutral_dir_hash_) return;
 
@@ -1949,53 +1951,60 @@ void StreamSession::updateNeutralInhibIfNeeded(const ResolvedDirParams& dir_eff,
         film_curve_cpu_[256u + i].x = 0.0f;
         film_curve_cpu_[256u + i].y = 0.0f;
         film_curve_cpu_[256u + i].z = 0.0f;
+        film_curve_cpu_[512u + i]   = {0.0f, 0.0f, 0.0f, 0.0f};
     }
-    if (enable_dir && stock_.material) {
+    if (active && stock_.material) {
         const bool isPos = (stock_.material->polarity == FilmPolarity::Positive);
         const float dmaxInv[3] = {
             1.0f / std::max(stock_.hd_curves[0].dMax(), 1e-6f),
             1.0f / std::max(stock_.hd_curves[1].dMax(), 1e-6f),
             1.0f / std::max(stock_.hd_curves[2].dMax(), 1e-6f)
         };
-        const float k[3] = {
-            std::max(stock_.dir_release_kappa[0], 1e-6f),
-            std::max(stock_.dir_release_kappa[1], 1e-6f),
-            std::max(stock_.dir_release_kappa[2], 1e-6f)
-        };
-        const float g[3] = {
-            std::max(stock_.dir_release_gamma[0], 0.1f),
-            std::max(stock_.dir_release_gamma[1], 0.1f),
-            std::max(stock_.dir_release_gamma[2], 0.1f)
-        };
-        auto evalHill = [](float a, float kk, float gg) noexcept -> float {
-            const float ac = std::clamp(a, 0.0f, 1.0f);
-            const float om = 1.0f - ac;
-            if (std::abs(gg - 1.0f) < 1e-4f) return ac / std::max(ac + kk * om, 1e-8f);
-            if (std::abs(gg - 2.0f) < 1e-4f) {
-                const float rel = ac * ac, ret = om * om;
-                return rel / std::max(rel + kk * ret, 1e-8f);
-            }
-            const float rel = (ac > 0.0f) ? std::pow(std::max(ac, 1e-7f), gg) : 0.0f;
-            const float ret = (om > 0.0f) ? std::pow(std::max(om, 1e-7f), gg) : 0.0f;
-            return rel / std::max(rel + kk * ret, 1e-8f);
-        };
+        const size_t nDonors = std::min<size_t>(stock_.donor_layers.size(), static_cast<size_t>(dir_eff.donor_count));
         for (size_t i = 0; i < 256u; ++i) {
+            const float lh = film_lh_min_ + (film_lh_max_ - film_lh_min_) * (static_cast<float>(i) / 255.0f);
             const Float4& dN = film_curve_cpu_[i];
             const float dArr[3] = {dN.x, dN.y, dN.z};
             float rN[3] = {};
             for (int c = 0; c < 3; ++c) {
                 const float aN = isPos ? std::clamp(1.0f - dArr[c] * dmaxInv[c], 0.0f, 1.0f)
                                        : std::clamp(dArr[c] * dmaxInv[c], 0.0f, 1.0f);
-                rN[c] = evalHill(aN, k[c], g[c]);
+                rN[c] = evalHillReleaseCPU(aN, stock_.dir_release_kappa[c], stock_.dir_release_gamma[c]);
             }
-            film_curve_cpu_[256u + i].x = dir_eff.row0[0] * rN[0] + dir_eff.row0[1] * rN[1] + dir_eff.row0[2] * rN[2];
-            film_curve_cpu_[256u + i].y = dir_eff.row1[0] * rN[0] + dir_eff.row1[1] * rN[1] + dir_eff.row1[2] * rN[2];
-            film_curve_cpu_[256u + i].z = dir_eff.row2[0] * rN[0] + dir_eff.row2[1] * rN[1] + dir_eff.row2[2] * rN[2];
+            float rDonorN[3] = {0.0f, 0.0f, 0.0f};
+            for (size_t m = 0; m < nDonors; ++m) {
+                const auto& dl = stock_.donor_layers[m];
+                const float act = std::clamp(dl.activation_curve.evaluate(lh), 0.0f, 1.0f);
+                rDonorN[m] = evalHillReleaseCPU(act, dl.release_kappa, dl.release_gamma);
+            }
+            film_curve_cpu_[512u + i] = {rDonorN[0], rDonorN[1], rDonorN[2], 0.0f};
+
+            float n0 = dir_eff.row0[0] * rN[0] + dir_eff.row0[1] * rN[1] + dir_eff.row0[2] * rN[2];
+            float n1 = dir_eff.row1[0] * rN[0] + dir_eff.row1[1] * rN[1] + dir_eff.row1[2] * rN[2];
+            float n2 = dir_eff.row2[0] * rN[0] + dir_eff.row2[1] * rN[1] + dir_eff.row2[2] * rN[2];
+            if (nDonors > 0u) {
+                n0 += dir_eff.donor_w0[0] * rDonorN[0];
+                n1 += dir_eff.donor_w0[1] * rDonorN[0];
+                n2 += dir_eff.donor_w0[2] * rDonorN[0];
+            }
+            if (nDonors > 1u) {
+                n0 += dir_eff.donor_w1[0] * rDonorN[1];
+                n1 += dir_eff.donor_w1[1] * rDonorN[1];
+                n2 += dir_eff.donor_w1[2] * rDonorN[1];
+            }
+            if (nDonors > 2u) {
+                n0 += dir_eff.donor_w2[0] * rDonorN[2];
+                n1 += dir_eff.donor_w2[1] * rDonorN[2];
+                n2 += dir_eff.donor_w2[2] * rDonorN[2];
+            }
+            film_curve_cpu_[256u + i].x = n0;
+            film_curve_cpu_[256u + i].y = n1;
+            film_curve_cpu_[256u + i].z = n2;
         }
     }
     ctx_.device().uploadBuffer(
         buf_film_hd_,
-        std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&film_curve_cpu_[256u]), 256u * sizeof(Float4)),
+        std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&film_curve_cpu_[256u]), 512u * sizeof(Float4)),
         256u * sizeof(Float4));
     prepared_neutral_dir_hash_ = h;
 }
@@ -2211,8 +2220,7 @@ bool StreamSession::prepare(uint32_t width,
     }
 
     const uint64_t stockGeneration = ctx_.pack().runtimeStockGeneration();
-    auto resolved = ctx_.pack().resolveFilmStock(cfg.simulate.stock_id, cfg.simulate.push_pull_stops,
-                                                 cfg.simulate.preserve_status_a_curves);
+    auto resolved = ctx_.pack().resolveFilmStock(cfg.simulate.stock_id, cfg.simulate.push_pull_stops);
     if (!resolved || !resolved->material) {
         return fail("film stock '" + cfg.simulate.stock_id + "' not found in pack");
     }
@@ -2300,10 +2308,20 @@ bool StreamSession::prepare(uint32_t width,
     }
     pin_exposure_ = SpectralLUTCache::ScopedPin(lutCache, lut_exposure_);
 
+    if (!is_mono_ && !stock_.donor_layers.empty()) {
+        lut_donor_exposure_ = lutCache.getOrBuildDonorExposureLUT(
+            stock_, cfg.simulate.match_working_white_balance, nullptr,
+            cfg.simulate.camera_sensor.active ? &cfg.simulate.camera_sensor : nullptr);
+        if (!lut_donor_exposure_.valid()) {
+            return fail("failed to build donor exposure LUT for '" + cfg.simulate.stock_id + "'");
+        }
+        pin_donor_exposure_ = SpectralLUTCache::ScopedPin(lutCache, lut_donor_exposure_);
+    }
+
     film_curve_cpu_ = buildEffectiveStockCurve256(stock_, cfg.simulate, film_lh_min_, film_lh_max_);
-    film_curve_cpu_.resize(512u, Float4{0.0f, 0.0f, 0.0f, 0.0f});
-    // [0..255].xyz = H&D curve, [256..511].xyz = 1D neutral DIR inhibition, [0..511].w = 1D digital tone curve!
-    buf_film_hd_ = dev.createBuffer({512u * sizeof(Float4), BufferUsage::Storage | BufferUsage::CopyDst, "StreamFilmHD512"});
+    film_curve_cpu_.resize(768u, Float4{0.0f, 0.0f, 0.0f, 0.0f});
+    // [0..255].xyz = H&D curve, [256..511].xyz = 1D neutral total inhib, [512..767].xyz = donor release, [0..511].w = digital curve!
+    buf_film_hd_ = dev.createBuffer({768u * sizeof(Float4), BufferUsage::Storage | BufferUsage::CopyDst, "StreamFilmHD768"});
     dev.uploadBuffer(buf_film_hd_, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(film_curve_cpu_.data()),
                                                             film_curve_cpu_.size() * sizeof(Float4)));
     prepared_neutral_dir_hash_ = 0;
@@ -2323,7 +2341,6 @@ bool StreamSession::prepare(uint32_t width,
     prepared_push_pull_          = cfg.simulate.push_pull_stops;
     prepared_match_wb_           = cfg.simulate.match_working_white_balance;
     prepared_camera_sensor_hash_ = hashCamObs(cfg.simulate.camera_sensor);
-    prepared_preserve_status_a_ = cfg.simulate.preserve_status_a_curves;
     prepared_curve_logh_shift_ = cfg.simulate.curve_logh_shift;
     prepared_curve_fog_d_      = cfg.simulate.curve_fog_d;
     prepared_print_correction_ = cfg.simulate.print_correction;
@@ -2336,9 +2353,7 @@ bool StreamSession::prepare(uint32_t width,
     prepared_solver_profile_ = {};
 
     if (cfg.medium == SessionMediumKind::DirectView) {
-        Spectrum81 lamp = (cfg.direct_view.backlight_kelvin <= 0.0f)
-            ? illuminantD65Norm()
-            : planckianIlluminantNorm(cfg.direct_view.backlight_kelvin);
+        Spectrum81 lamp = directViewLampForKelvin(cfg.direct_view.backlight_kelvin, stock_.material->polarity);
         const bool useSlideMidgrey = cfg.direct_view.adapt_to_midgrey
             && (stock_.material->polarity == FilmPolarity::Positive) && !is_mono_;
         const bool adaptLad = useSlideMidgrey && cfg.direct_view.normalize_to_clear_base;
@@ -2860,10 +2875,12 @@ bool StreamSession::prepare(uint32_t width,
         return dev.createTexture({d.width, d.height, d.depth, PixelFormat::RGBA16Float,
                                   TextureDim::Tex3D, TextureUsage::Sampled | TextureUsage::Storage, label});
     };
-    lut_exposure_f16_     = allocLutF16(lut_exposure_,     "StreamExpLutF16");
-    lut_film_to_recv_f16_ = allocLutF16(lut_film_to_recv_, "StreamRecvLutF16");
-    lut_print_to_xyz_f16_ = allocLutF16(lut_print_to_xyz_, "StreamXyzLutF16");
+    lut_exposure_f16_       = allocLutF16(lut_exposure_,       "StreamExpLutF16");
+    lut_donor_exposure_f16_ = allocLutF16(lut_donor_exposure_, "StreamDonorExpLutF16");
+    lut_film_to_recv_f16_   = allocLutF16(lut_film_to_recv_,   "StreamRecvLutF16");
+    lut_print_to_xyz_f16_   = allocLutF16(lut_print_to_xyz_,   "StreamXyzLutF16");
     if (!lut_exposure_f16_.valid() ||
+        (lut_donor_exposure_.valid() && !lut_donor_exposure_f16_.valid()) ||
         (lut_film_to_recv_.valid() && !lut_film_to_recv_f16_.valid()) ||
         (lut_print_to_xyz_.valid() && !lut_print_to_xyz_f16_.valid())) {
         return fail("failed to allocate FP16 stream LUT textures");
@@ -2877,9 +2894,10 @@ bool StreamSession::prepare(uint32_t width,
             TextureBinding t[2] = {{src}, {dst}};
             enc.dispatchCompute(pso_copy_lut3d_f16_, {b, t, {}}, d.width, d.height, d.depth, 8, 8, 4);
         };
-        copyOne(lut_exposure_,     lut_exposure_f16_);
-        copyOne(lut_film_to_recv_, lut_film_to_recv_f16_);
-        copyOne(lut_print_to_xyz_, lut_print_to_xyz_f16_);
+        copyOne(lut_exposure_,       lut_exposure_f16_);
+        copyOne(lut_donor_exposure_, lut_donor_exposure_f16_);
+        copyOne(lut_film_to_recv_,   lut_film_to_recv_f16_);
+        copyOne(lut_print_to_xyz_,   lut_print_to_xyz_f16_);
     });
     if (!okCopyLuts) {
         return fail("failed to convert stream LUTs to FP16");
@@ -2982,6 +3000,27 @@ bool StreamSession::prepare(uint32_t width,
             return fail("failed to allocate quarter-res DIR scratch textures");
         }
     }
+    if (lut_donor_exposure_.valid()) {
+        tex_donor_exp_ = dev.createTexture({width, height, 1, scratchFmt, TextureDim::Tex2D,
+                                            TextureUsage::Sampled | TextureUsage::Storage, "StreamDonorExp"});
+        if (!tex_donor_exp_.valid()) {
+            return fail("failed to allocate stream donor exposure texture");
+        }
+        if (tex_mtf_half_.valid()) {
+            tex_donor_half_ = dev.createTexture({half_w_, half_h_, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
+                                                 TextureUsage::Sampled | TextureUsage::Storage, "StreamDonorHalf"});
+            if (!tex_donor_half_.valid()) {
+                return fail("failed to allocate half-res donor exposure texture");
+            }
+        }
+        if (tex_dir_qtr_a_.valid()) {
+            tex_donor_qtr_ = dev.createTexture({qtr_w_, qtr_h_, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
+                                                TextureUsage::Sampled | TextureUsage::Storage, "StreamDonorQtr"});
+            if (!tex_donor_qtr_.valid()) {
+                return fail("failed to allocate quarter-res donor exposure texture");
+            }
+        }
+    }
     if (use_fused_stream_) {
         tex_dev_meter_ = dev.createTexture({meter_w_, meter_h_, 1,
                                             is_mono_ ? PixelFormat::R32Float : PixelFormat::RGBA16Uint,
@@ -3019,6 +3058,9 @@ bool StreamSession::prepare(uint32_t width,
                                            "StreamDeveloped"});
         }
         s.ubo_expose      = dev.createBuffer({kMaxExposeUbo,                   BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboExp"});
+        if (lut_donor_exposure_.valid()) {
+            s.ubo_donor_expose = dev.createBuffer({kMaxExposeUbo,              BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboDonorExp"});
+        }
         s.ubo_halo_expose = dev.createBuffer({sizeof(UpstreamExposeParamsGPU), BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboHaloExp"});
         s.ubo_mtf_h       = dev.createBuffer({kMaxMtfHUbo,                     BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboMtfH"});
         s.ubo_mtf_v       = dev.createBuffer({sizeof(BlurParamsGPU),           BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboMtfV"});
@@ -3037,7 +3079,8 @@ bool StreamSession::prepare(uint32_t width,
         s.ubo_meter_grid  = dev.createBuffer({sizeof(PrintMeterGridParamsGPU), BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboMeterGrid"});
         s.buf_meter_grid  = dev.createBuffer({kMeterGridBytes, BufferUsage::Storage | BufferUsage::CopySrc, "StreamMeterGrid64"});
 
-        if ((!use_fused_stream_ && !s.tex_dev.valid()) || !s.ubo_expose.valid() || !s.ubo_halo_expose.valid() ||
+        if ((!use_fused_stream_ && !s.tex_dev.valid()) || !s.ubo_expose.valid() ||
+            (lut_donor_exposure_.valid() && !s.ubo_donor_expose.valid()) || !s.ubo_halo_expose.valid() ||
             !s.ubo_mtf_h.valid() || !s.ubo_mtf_v.valid() || !s.ubo_mtf_h2.valid() || !s.ubo_mtf_mix.valid() ||
             !s.ubo_halo_h.valid() || !s.ubo_halo_v.valid() ||
             !s.ubo_pre_dir.valid() || !s.ubo_dir_h.valid() || !s.ubo_dir_v.valid() ||
@@ -3176,7 +3219,6 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         !nearEq(cfg.simulate.push_pull_stops, prepared_push_pull_) ||
         cfg.simulate.match_working_white_balance != prepared_match_wb_ ||
         hashCamObs(cfg.simulate.camera_sensor) != prepared_camera_sensor_hash_ ||
-        cfg.simulate.preserve_status_a_curves != prepared_preserve_status_a_ ||
         !nearEq(cfg.simulate.curve_logh_shift[0], prepared_curve_logh_shift_[0]) ||
         !nearEq(cfg.simulate.curve_logh_shift[1], prepared_curve_logh_shift_[1]) ||
         !nearEq(cfg.simulate.curve_logh_shift[2], prepared_curve_logh_shift_[2]) ||
@@ -3385,7 +3427,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     const auto dirEff   = resolveEffectiveDir(stock_, cfg.simulate);
     const auto grainEff = resolveEffectiveGrain(stock_, cfg.simulate);
 
-    const bool dirEnabled = !is_mono_ && cfg.simulate.enable_dir;
+    const bool dirEnabled = !is_mono_ && cfg.simulate.enable_dir && dirEff.active;
     const float dirSig = (dirEnabled && dirEff.radius_mm > 0.0f) ? (dirEff.radius_mm * pxPerMM) : 0.0f;
     const int dirRad = (dirSig > 0.05f) ? clampCeilToInt(3.0f * dirSig, 1, 48) : 0;
 
@@ -3627,6 +3669,58 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     const int effDirRad = (dirRad > 0) ? clampCeilToInt(3.0f * effDirSig, 1, 48) : 0;
     const bool useLinearDirBlur = !precise_fp32_ && (effDirRad > 0 && effDirRad <= 32);
 
+    const bool hasDonors = dirEnabled && dirEff.donor_count > 0u && lut_donor_exposure_.valid() && tex_donor_exp_.valid();
+    UpstreamExposeParamsGPU dup{};
+    if (hasDonors) {
+        const uint32_t donorLutGridN = std::max(dev.textureDesc(lut_donor_exposure_).width, 2u);
+        if (useYCbCr) {
+            UpstreamExposeStreamYCbCrParamsGPU deup{};
+            deup.width           = width_;
+            deup.height          = height_;
+            deup.lut_grid_n      = donorLutGridN;
+            deup.scene_width     = width_;
+            deup.scene_height    = height_;
+            deup.exposure_gain   = expGain;
+            deup.halo_stride     = useQuarterDir ? halo_stride_ : 1u;
+            deup.wb_r            = up.wb_r;
+            deup.wb_g            = up.wb_g;
+            deup.wb_b            = up.wb_b;
+            deup.camera_preflash = up.camera_preflash;
+            deup.hdr_headroom    = up.hdr_headroom;
+            deup.hdr_range       = up.hdr_range;
+            deup.hdr_rolloff     = up.hdr_rolloff;
+            for (int i = 0; i < 4; ++i) {
+                deup.gate_rect[i]      = up.gate_rect[i];
+                deup.gate_geom[i]      = up.gate_geom[i];
+                deup.scene_creative[i] = up.scene_creative[i];
+            }
+            deup.halo_base_w     = useQuarterDir ? qtr_w_ : halo_base_w_;
+            deup.halo_base_h     = useQuarterDir ? qtr_h_ : halo_base_h_;
+            deup.half_w          = useHalfDir ? half_w_ : 0u;
+            deup.half_h          = useHalfDir ? half_h_ : 0u;
+            deup.ycbcr_mode      = ycbcr->mode;
+            deup.ycbcr_source_a  = ycbcr->source_a;
+            deup.ycbcr_luma_w    = lumaDesc.width;
+            deup.ycbcr_luma_h    = lumaDesc.height;
+            deup.ycbcr_scale_chroma_gain[0] = ycbcr->scene_scale;
+            deup.ycbcr_scale_chroma_gain[1] = ycbcr->chroma_offset_x;
+            deup.ycbcr_scale_chroma_gain[2] = ycbcr->chroma_offset_y;
+            deup.ycbcr_scale_chroma_gain[3] = ycbcr->input_gain;
+            deup.ycbcr_mat_row0[0] = ycbcr->mat_to_rec2020[0]; deup.ycbcr_mat_row0[1] = ycbcr->mat_to_rec2020[1]; deup.ycbcr_mat_row0[2] = ycbcr->mat_to_rec2020[2];
+            deup.ycbcr_mat_row1[0] = ycbcr->mat_to_rec2020[3]; deup.ycbcr_mat_row1[1] = ycbcr->mat_to_rec2020[4]; deup.ycbcr_mat_row1[2] = ycbcr->mat_to_rec2020[5];
+            deup.ycbcr_mat_row2[0] = ycbcr->mat_to_rec2020[6]; deup.ycbcr_mat_row2[1] = ycbcr->mat_to_rec2020[7]; deup.ycbcr_mat_row2[2] = ycbcr->mat_to_rec2020[8];
+            fillExposeDomain(deup);
+            uploadExistingPod(dev, slot.ubo_donor_expose, deup);
+        } else {
+            dup = up;
+            dup.width         = dirW;
+            dup.height        = dirH;
+            dup.lut_grid_n    = donorLutGridN;
+            dup.sample_stride = useQuarterDir ? halo_stride_ : (useHalfDir ? 2u : 1u);
+            uploadExistingPod(dev, slot.ubo_donor_expose, dup);
+        }
+    }
+
     if (dirEnabled) {
         updateNeutralInhibIfNeeded(dirEff, true);
         float dmaxInv[4] = {
@@ -3649,10 +3743,17 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         pdp.polarity     = (stock_.material->polarity == FilmPolarity::Positive) ? 1u : 0u;
         pdp.logh_min     = film_lh_min_;
         pdp.logh_max     = film_lh_max_;
-        std::memcpy(pdp.halo_weights, haloW,    sizeof(haloW));
-        std::memcpy(pdp.dmax_inv,     dmaxInv,  sizeof(dmaxInv));
-        std::memcpy(pdp.dir_kappa,    dirKappa, sizeof(dirKappa));
-        std::memcpy(pdp.dir_gamma,    dirGamma, sizeof(dirGamma));
+        std::memcpy(pdp.halo_weights, haloW,           sizeof(haloW));
+        std::memcpy(pdp.dmax_inv,     dmaxInv,         sizeof(dmaxInv));
+        std::memcpy(pdp.dir_kappa,    dirKappa,        sizeof(dirKappa));
+        std::memcpy(pdp.dir_gamma,    dirGamma,        sizeof(dirGamma));
+        std::memcpy(pdp.dir_row0,     dirEff.row0,     sizeof(pdp.dir_row0));
+        std::memcpy(pdp.dir_row1,     dirEff.row1,     sizeof(pdp.dir_row1));
+        std::memcpy(pdp.dir_row2,     dirEff.row2,     sizeof(pdp.dir_row2));
+        std::memcpy(pdp.donor_w0,     dirEff.donor_w0, sizeof(pdp.donor_w0));
+        std::memcpy(pdp.donor_w1,     dirEff.donor_w1, sizeof(pdp.donor_w1));
+        std::memcpy(pdp.donor_w2,     dirEff.donor_w2, sizeof(pdp.donor_w2));
+        pdp.donor_count  = hasDonors ? dirEff.donor_count : 0u;
         uploadExistingPod(dev, slot.ubo_pre_dir, pdp);
 
         if (effDirRad > 0) {
@@ -3681,11 +3782,6 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             sdp.halo_weights[0] = haloEff.mono_weight;
         } else {
             std::memcpy(sdp.halo_weights, haloW, sizeof(haloW));
-            if (dirEnabled) {
-                std::memcpy(sdp.dir_row0, dirEff.row0, sizeof(sdp.dir_row0));
-                std::memcpy(sdp.dir_row1, dirEff.row1, sizeof(sdp.dir_row1));
-                std::memcpy(sdp.dir_row2, dirEff.row2, sizeof(sdp.dir_row2));
-            }
         }
         for (int i = 0; i < 4; ++i) sdp.carrier_rect[i] = cfg.simulate.carrier_rect_px[i];
         sdp.carrier_geom[0] = std::max(cfg.simulate.carrier_corner_px, 0.0f);
@@ -3778,37 +3874,20 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         mp.grain.flags[3]                  = 0u;
         uploadExistingPod(dev, slot.ubo_finalize, mp);
     } else {
-        float dmaxInv[4] = {
-            1.0f / std::max(stock_.hd_curves[0].dMax(), 1e-6f),
-            1.0f / std::max(stock_.hd_curves[1].dMax(), 1e-6f),
-            1.0f / std::max(stock_.hd_curves[2].dMax(), 1e-6f),
-            0.0f
-        };
-        float dirKappa[4] = {stock_.dir_release_kappa[0], stock_.dir_release_kappa[1], stock_.dir_release_kappa[2], 0.0f};
-        float dirGamma[4] = {stock_.dir_release_gamma[0], stock_.dir_release_gamma[1], stock_.dir_release_gamma[2], 0.0f};
-
         DevelopFinalizeEmulsionU16ParamsGPU fp{};
-        fp.out_width    = width_;
-        fp.out_height   = height_;
-        fp.full_width   = width_;
-        fp.full_height  = height_;
-        fp.halo_width   = halo_w_;
-        fp.halo_height  = halo_h_;
-        fp.curve_n      = 256u;
-        fp.polarity     = (stock_.material->polarity == FilmPolarity::Positive) ? 1u : 0u;
-        fp.logh_min     = film_lh_min_;
-        fp.logh_max     = film_lh_max_;
+        fp.out_width     = width_;
+        fp.out_height    = height_;
+        fp.full_width    = width_;
+        fp.full_height   = height_;
+        fp.halo_width    = halo_w_;
+        fp.halo_height   = halo_h_;
+        fp.curve_n       = 256u;
+        fp.has_dir       = dirEnabled ? 1u : 0u;
+        fp.logh_min      = film_lh_min_;
+        fp.logh_max      = film_lh_max_;
         fp.bleach_bypass = (stock_.material->layout == DensityLayout::ColorCMY_Silver) ? std::clamp(cfg.simulate.bleach_bypass, 0.0f, 1.0f) : 0.0f;
-        fp.frame_seed   = effSeed;
-        std::memcpy(fp.halo_weights, haloW,    sizeof(haloW));
-        std::memcpy(fp.dmax_inv,     dmaxInv,  sizeof(dmaxInv));
-        std::memcpy(fp.dir_kappa,    dirKappa, sizeof(dirKappa));
-        std::memcpy(fp.dir_gamma,    dirGamma, sizeof(dirGamma));
-        if (dirEnabled) {
-            std::memcpy(fp.dir_row0, dirEff.row0, sizeof(fp.dir_row0));
-            std::memcpy(fp.dir_row1, dirEff.row1, sizeof(fp.dir_row1));
-            std::memcpy(fp.dir_row2, dirEff.row2, sizeof(fp.dir_row2));
-        }
+        fp.frame_seed    = effSeed;
+        std::memcpy(fp.halo_weights, haloW, sizeof(haloW));
         for (int i = 0; i < 4; ++i) fp.carrier_rect[i] = cfg.simulate.carrier_rect_px[i];
         fp.carrier_geom[0]  = std::max(cfg.simulate.carrier_corner_px, 0.0f);
         fp.carrier_geom[1]  = cfg.simulate.carrier_shadow_radius_px;
@@ -4350,8 +4429,27 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         if (dirEnabled) {
             GpuTextureHandle preSrc = useQuarterDir ? tex_halo_base_ : (useHalfDir ? tex_mtf_half_ : mtfSrcHandle);
             GpuTextureHandle preDst = useQuarterDir ? tex_dir_qtr_a_ : (useHalfDir ? tex_dir_half_a_ : tex_tmp_a_);
+            GpuTextureHandle donorSrc = preSrc;
+            if (hasDonors) {
+                donorSrc = useQuarterDir ? tex_donor_qtr_ : (useHalfDir ? tex_donor_half_ : tex_donor_exp_);
+                if (useYCbCr) {
+                    BufferBinding bDExp[1] = {{slot.ubo_donor_expose, 0}};
+                    TextureBinding tDExp[6] = {{ycbcr->luma_tex}, {ycbcr->chroma_tex}, {lut_donor_exposure_f16_},
+                                               {tex_donor_exp_},
+                                               {useQuarterDir ? tex_donor_qtr_ : tex_halo_a_},
+                                               {useHalfDir ? tex_donor_half_ : tex_halo_a_}};
+                    SamplerBinding sDExp[1] = {{linear_sampler_}};
+                    enc.dispatchCompute(pso_expose_stream_ycbcr_, {bDExp, tDExp, sDExp}, width_, height_, 1, 16, 16, 1);
+                } else if (leakPass.active()) {
+                    leakPass.dispatch(enc, dup, scene_tex, lut_donor_exposure_, donorSrc);
+                } else {
+                    BufferBinding bDExp[1] = {{slot.ubo_donor_expose, 0}};
+                    TextureBinding tDExp[3] = {{scene_tex}, {lut_donor_exposure_}, {donorSrc}};
+                    enc.dispatchCompute(pso_expose_, {bDExp, tDExp, {}}, dirW, dirH, 1, 16, 16, 1);
+                }
+            }
             BufferBinding bPD[2] = {{slot.ubo_pre_dir, 0}, {buf_film_hd_, 0}};
-            TextureBinding tPD[3] = {{preSrc}, {haloFinalHandle}, {preDst}};
+            TextureBinding tPD[4] = {{preSrc}, {haloFinalHandle}, {donorSrc}, {preDst}};
             enc.dispatchCompute(pso_pre_dir_, {bPD, tPD, {}}, dirW, dirH, 1, 16, 16, 1);
 
             if (effDirRad > 0) {
@@ -5163,9 +5261,7 @@ bool LiveScanSession::prepare(uint32_t width,
     const ResolvedFilmStock* optStock = resolved_stock_ ? &(*resolved_stock_) : nullptr;
 
     if (graph.medium == SessionMediumKind::DirectView) {
-        Spectrum81 lamp = (graph.direct_view.backlight_kelvin <= 0.0f)
-            ? illuminantD65Norm()
-            : planckianIlluminantNorm(graph.direct_view.backlight_kelvin);
+        Spectrum81 lamp = directViewLampForKelvin(graph.direct_view.backlight_kelvin, material_->polarity);
         const bool useSlideMidgrey = graph.direct_view.adapt_to_midgrey
             && (material_->polarity == FilmPolarity::Positive) && !is_mono_;
         const bool adaptLad = useSlideMidgrey && graph.direct_view.normalize_to_clear_base;

@@ -111,7 +111,13 @@ void developFinalizeEmulsionMonoR32F(uint3 tid : SV_DispatchThreadID, uint gIdx 
         float4 tab0 = sGrainTable[kIdx];
         float4 tab1 = sGrainTable[kIdx + 1u];
         float u = sampleEmulsionRecordUnit(gGrainAtlas, gGrainSampler, filmMM, 0u, t, w, tab0.y, lerp(tab0.z, tab1.z, w), seed, isoRot, true);
-        float sig = lerp(tab0.x, tab1.x, w);
+        float omw = 1.0f - w;
+        float rhoCl = clamp(tab0.y, -0.5f, 1.0f);
+        float keptVar = omw * omw + w * w + 2.0f * w * omw * rhoCl;
+        float rBlendSq = omw * omw * tab0.w * tab0.w + w * w * tab1.w * tab1.w + 2.0f * w * omw * tab0.w * tab1.w * rhoCl;
+        float rEff = sqrt(max(rBlendSq, 0.0f)) * rsqrt(max(keptVar, 0.05f));
+        float tgtG = lerp(tab0.x * tab0.w, tab1.x * tab1.w, w);
+        float sig = (rEff > 1e-5f) ? (tgtG / rEff) : lerp(tab0.x, tab1.x, w);
         dNet += u * sig * gParams.grain.d_max_and_scale.w * gParams.grain.layer_scale_and_coarse.w;
     }
 

@@ -585,12 +585,52 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUT(const ResolvedFilmStock
                                                          DispatchStats* out_build_stats,
                                                          const CameraSensorObservation* camera_obs)
 {
+    return getOrBuildExposureLUTForSensitivities(
+        stock.spectral_sensitivities,
+        stock.reference_illuminant_kelvin,
+        match_working_white_balance,
+        "ExposureLUT_RPR1_3x33x33",
+        "ExposureLUT_3x97x97",
+        out_build_stats,
+        camera_obs);
+}
+
+GpuTextureHandle SpectralLUTCache::getOrBuildDonorExposureLUT(const ResolvedFilmStock& stock,
+                                                              bool match_working_white_balance,
+                                                              DispatchStats* out_build_stats,
+                                                              const CameraSensorObservation* camera_obs)
+{
+    if (stock.donor_layers.empty()) return {};
+    std::array<Spectrum81, 3> donorSens{};
+    for (size_t m = 0; m < 3u; ++m) {
+        const size_t src = (m < stock.donor_layers.size()) ? m : 0u;
+        donorSens[m] = stock.donor_layers[src].spectral_sensitivity;
+    }
+    return getOrBuildExposureLUTForSensitivities(
+        donorSens,
+        stock.reference_illuminant_kelvin,
+        match_working_white_balance,
+        "DonorExposureLUT_RPR1_3x33x33",
+        "DonorExposureLUT_3x97x97",
+        out_build_stats,
+        camera_obs);
+}
+
+GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUTForSensitivities(
+    const std::array<Spectrum81, 3>& sensitivities,
+    float reference_illuminant_kelvin,
+    bool match_working_white_balance,
+    const char* rpr1_label,
+    const char* maxent_label,
+    DispatchStats* out_build_stats,
+    const CameraSensorObservation* camera_obs)
+{
     const bool useTier1B = (camera_obs != nullptr && camera_obs->active
                             && reflectance_prior_ != nullptr && reflectance_prior_->isRPR3()
                             && reflectance_prior_->generativePrior().valid());
 
     if (useTier1B) {
-        const Spectrum81 refIll   = illuminantAtLocusNorm(stock.reference_illuminant_kelvin);
+        const Spectrum81 refIll   = illuminantAtLocusNorm(reference_illuminant_kelvin);
         const Spectrum81 sceneIll = match_working_white_balance ? refIll : illuminantD65Norm();
         double capSum = 0.0;
         for (size_t i = 0; i < kSpectralBands; ++i) capSum += std::max(static_cast<double>(camera_obs->capture_illum[i]), 0.0);
@@ -599,9 +639,9 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUT(const ResolvedFilmStock
 
         uint64_t key = 0xE1000004ull;
         key = hashPod(reflectance_prior_->contentHash(), key);
-        key = hashPod(stock.spectral_sensitivities, key);
+        key = hashPod(sensitivities, key);
         key = hashPod(match_working_white_balance, key);
-        key = hashPod(stock.reference_illuminant_kelvin, key);
+        key = hashPod(reference_illuminant_kelvin, key);
         key = hashPod(camera_obs->camera_ssf, key);
         key = hashPod(capIll, key);
         key = hashPod(lumaW, key);
@@ -685,7 +725,7 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUT(const ResolvedFilmStock
         double refDenom[3] = {0.0, 0.0, 0.0};
         for (size_t i = 0; i < kSpectralBands; ++i) {
             const double rl = static_cast<double>(refIll[i]) / refY;
-            for (int c = 0; c < 3; ++c) refDenom[c] += rl * static_cast<double>(stock.spectral_sensitivities[c][i]);
+            for (int c = 0; c < 3; ++c) refDenom[c] += rl * static_cast<double>(sensitivities[c][i]);
         }
         for (int c = 0; c < 3; ++c) refDenom[c] = std::max(refDenom[c], 1e-12);
 
@@ -717,9 +757,9 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUT(const ResolvedFilmStock
             params.obs_cam[i] = {o0, o1, o2, o0 + o1 + o2};
 
             const double sl = static_cast<double>(sceneIll[i]) / sceneY;
-            const double fw0 = (sl * static_cast<double>(stock.spectral_sensitivities[0][i])) / refDenom[0];
-            const double fw1 = (sl * static_cast<double>(stock.spectral_sensitivities[1][i])) / refDenom[1];
-            const double fw2 = (sl * static_cast<double>(stock.spectral_sensitivities[2][i])) / refDenom[2];
+            const double fw0 = (sl * static_cast<double>(sensitivities[0][i])) / refDenom[0];
+            const double fw1 = (sl * static_cast<double>(sensitivities[1][i])) / refDenom[1];
+            const double fw2 = (sl * static_cast<double>(sensitivities[2][i])) / refDenom[2];
             params.film_weights[i] = {static_cast<float>(fw0), static_cast<float>(fw1), static_cast<float>(fw2), 0.0f};
             flatE[0] += fw0;
             flatE[1] += fw1;
@@ -763,20 +803,20 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUT(const ResolvedFilmStock
     if (reflectance_prior_ && reflectance_prior_->isRPR3()) {
         uint64_t key = 0xE1000003ull;
         key = hashPod(reflectance_prior_->contentHash(), key);
-        key = hashPod(stock.spectral_sensitivities, key);
+        key = hashPod(sensitivities, key);
         key = hashPod(match_working_white_balance, key);
-        key = hashPod(stock.reference_illuminant_kelvin, key);
+        key = hashPod(reference_illuminant_kelvin, key);
 
         if (auto cached = lookupLru(key); cached.valid()) return cached;
 
         constexpr uint32_t kGridN = 97u;
         const uint32_t albedoDim = reflectance_prior_->albedoDimension();
         const uint32_t depth = 3u * albedoDim;
-        const Spectrum81 refIll   = illuminantAtLocusNorm(stock.reference_illuminant_kelvin);
+        const Spectrum81 refIll   = illuminantAtLocusNorm(reference_illuminant_kelvin);
         const Spectrum81 sceneIll = match_working_white_balance ? refIll : illuminantD65Norm();
 
         std::vector<Float4> table(static_cast<size_t>(depth) * kGridN * kGridN);
-        reflectance_prior_->evalDomainExposureTable3D(kGridN, stock.spectral_sensitivities,
+        reflectance_prior_->evalDomainExposureTable3D(kGridN, sensitivities,
                                                       sceneIll, refIll,
                                                       reinterpret_cast<float*>(table.data()));
 
@@ -813,20 +853,20 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUT(const ResolvedFilmStock
     if (reflectance_prior_) {
         uint64_t key = 0xE1000002ull;
         key = hashPod(reflectance_prior_->contentHash(), key);
-        key = hashPod(stock.spectral_sensitivities, key);
+        key = hashPod(sensitivities, key);
         key = hashPod(match_working_white_balance, key);
-        key = hashPod(stock.reference_illuminant_kelvin, key);
+        key = hashPod(reference_illuminant_kelvin, key);
 
         if (auto cached = lookupLru(key); cached.valid()) return cached;
 
         constexpr uint32_t kGridN = 33;
         const float invN1 = 1.0f / static_cast<float>(kGridN - 1u);
         const float margin = 1.5f * invN1;
-        const Spectrum81 refIll   = illuminantAtLocusNorm(stock.reference_illuminant_kelvin);
+        const Spectrum81 refIll   = illuminantAtLocusNorm(reference_illuminant_kelvin);
         const Spectrum81 sceneIll = match_working_white_balance ? refIll : illuminantD65Norm();
 
         std::vector<Float4> table(static_cast<size_t>(3u) * kGridN * kGridN);
-        reflectance_prior_->evalDomainExposureTable(kGridN, stock.spectral_sensitivities,
+        reflectance_prior_->evalDomainExposureTable(kGridN, sensitivities,
                                                     sceneIll, refIll, margin,
                                                     reinterpret_cast<float*>(table.data()));
 
@@ -838,7 +878,7 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUT(const ResolvedFilmStock
         td.dim    = TextureDim::Tex3D;
         td.format = PixelFormat::RGBA32Float;
         td.usage  = TextureUsage::Sampled | TextureUsage::CopyDst;
-        td.debug_label = "ExposureLUT_RPR1_3x33x33";
+        td.debug_label = rpr1_label;
         auto tex = device_.createTexture(td);
         if (!tex.valid()) return {};
 
@@ -861,9 +901,9 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUT(const ResolvedFilmStock
     }
 
     uint64_t key = 0xE1000001ull;
-    key = hashPod(stock.spectral_sensitivities, key);
+    key = hashPod(sensitivities, key);
     key = hashPod(match_working_white_balance, key);
-    if (!match_working_white_balance) key = hashPod(stock.reference_illuminant_kelvin, key);
+    if (!match_working_white_balance) key = hashPod(reference_illuminant_kelvin, key);
 
     if (auto cached = lookupLru(key); cached.valid()) return cached;
     if (!pso_exposure_.valid() && !initPipelines(false)) return {};
@@ -875,7 +915,7 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUT(const ResolvedFilmStock
     const auto& d65  = illuminantD65Norm();
     Spectrum81 refIll = match_working_white_balance
         ? d65
-        : planckianIlluminantNorm(stock.reference_illuminant_kelvin);
+        : planckianIlluminantNorm(reference_illuminant_kelvin);
 
     ExposureBuildParamsGPU params{};
     params.grid_n       = kGridN;
@@ -899,13 +939,13 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUT(const ResolvedFilmStock
             };
         }
         params.film_sens[i] = {
-            stock.spectral_sensitivities[0][i],
-            stock.spectral_sensitivities[1][i],
-            stock.spectral_sensitivities[2][i],
+            sensitivities[0][i],
+            sensitivities[1][i],
+            sensitivities[2][i],
             0.0f
         };
         for (int c = 0; c < 3; ++c) {
-            refD[c] += static_cast<double>(refIll[i]) * static_cast<double>(stock.spectral_sensitivities[c][i]);
+            refD[c] += static_cast<double>(refIll[i]) * static_cast<double>(sensitivities[c][i]);
         }
     }
     params.ref_denom = {static_cast<float>(refD[0]), static_cast<float>(refD[1]), static_cast<float>(refD[2]), 0.0f};
@@ -928,7 +968,7 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUT(const ResolvedFilmStock
     td.dim    = TextureDim::Tex3D;
     td.format = PixelFormat::RGBA32Float;
     td.usage  = TextureUsage::Sampled | TextureUsage::CopyDst;
-    td.debug_label = "ExposureLUT_3x97x97";
+    td.debug_label = maxent_label;
     auto tex = device_.createTexture(td);
 
     BufferBinding bufs[2] = {{ubo, 0}, {outBuf, 0}};

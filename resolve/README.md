@@ -132,7 +132,7 @@ starts closed. Start with these settings:
   <tr><td>Red–Green Reach</td><td>Colour Separation</td><td>Additional multiplier on Separation for the red–green interlayer.</td></tr>
   <tr><td>Green–Blue Reach</td><td>Colour Separation</td><td>Additional multiplier on Separation for the green–blue interlayer.</td></tr>
   <tr><td>Output Medium</td><td>Output</td><td>Choose where the finished image lives.</td></tr>
-  <tr><td>Viewing Illuminant</td><td>Output</td><td>Choose the light used to judge a physical print.</td></tr>
+  <tr><td>Viewing Illuminant</td><td>Output</td><td>Choose the light used to judge a physical print or transparent reversal slide.</td></tr>
   <tr><td>Print Exposure</td><td>Output</td><td>The print's own exposure in stops on any timed medium: positive prints lighter.</td></tr>
   <tr><td>Print Cyan / Red</td><td>Output</td><td>The print's own cyan/red in CC filter units on any colour print: positive prints more cyan, negative more red.</td></tr>
   <tr><td>Print Magenta / Green</td><td>Output</td><td>The print's own magenta/green in CC filter units on any colour print: positive prints more magenta, negative more green.</td></tr>

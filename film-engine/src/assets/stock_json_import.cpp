@@ -842,6 +842,15 @@ struct CurveOut {
     Spec         density;
 };
 
+struct DonorOut {
+    std::string name;
+    Spec        sensitivity;
+    Spec        inhibition;
+    double      release_kappa = 1.0;
+    double      release_gamma = 1.0;
+    CurveOut    curve;
+};
+
 struct ConditionOut {
     double                stops = 0.0;
     std::vector<CurveOut> curves;
@@ -849,17 +858,20 @@ struct ConditionOut {
     Spec                  dir_matrix, dir_kappa, dir_gamma;
     bool                  has_adjacency = false; // adjacency_radius_mm written
     double                adjacency_radius_mm = 0.0;
+    double                adjacency_strength = 0.0;
+    std::vector<CurveOut> donor_curves;
 };
 
 struct GrainPhysics {
-    int    density_law = 0;
-    double fog_density = 0.03;
-    Spec   density_profile;
-    double reversal_exponent = 1.1;
-    double reversal_shoulder = 3.0;
-    double crystal_radius_span = 6.0;
-    Spec   crystal_sublayer_shares;
-    double crystal_coating_scale = 1.0;
+    int                  density_law = 0;
+    double               fog_density = 0.03;
+    Spec                 density_profile;
+    double               reversal_exponent = 1.1;
+    double               reversal_shoulder = 3.0;
+    double               crystal_radius_span = 6.0;
+    Spec                 crystal_sublayer_shares;
+    double               crystal_coating_scale = 1.0;
+    GranularityReadBasis read_basis = GranularityReadBasis::Auto;
 };
 
 struct StockOut {
@@ -894,6 +906,7 @@ struct StockOut {
     double                    reference_kelvin = 5500.0;
     std::vector<Spec>         spectral_sensitivities;
     std::vector<ConditionOut> conditions;
+    std::vector<DonorOut>     donor_layers;
 
     double       rms_at_d1 = 0.0;
     double       clump_radius_mm = 0.004;
@@ -991,6 +1004,18 @@ GrainPhysics extractGrainPhysics(Ctx& ctx, const JsonValue& stock, int default_l
     for (double& v : shares) v = pyRound(v, 6);
     g.crystal_sublayer_shares = shares;
     g.crystal_coating_scale = pyRound(clampd(numberIfPresent(ctx, pop, "coatingDensityScale", 1.0, "crystalGrainPopulation.coatingDensityScale"), 0.25, 4.0), 6);
+    g.read_basis = GranularityReadBasis::Auto;
+    if (const JsonValue* rb = member(stock, "granularityReadDensity")) {
+        if (!rb->isString()) {
+            ctx.fail("field 'granularityReadDensity' must be a string ('net' or 'gross')");
+        } else if (rb->string() == "net") {
+            g.read_basis = GranularityReadBasis::Net;
+        } else if (rb->string() == "gross") {
+            g.read_basis = GranularityReadBasis::Gross;
+        } else {
+            ctx.fail("field 'granularityReadDensity' must be 'net' or 'gross'");
+        }
+    }
     return g;
 }
 
@@ -1105,6 +1130,8 @@ constexpr FieldClass kStockFields[] = {
     {"isReflectionPrint", StockJsonField::Read}, {"emulsionDiffusionMM", StockJsonField::Read},
     {"couplerInhibition", StockJsonField::Read}, {"couplerReleaseGamma", StockJsonField::Read},
     {"couplerReleaseKappa", StockJsonField::Read}, {"adjacencyRadiusMM", StockJsonField::Read},
+    {"adjacencyStrength", StockJsonField::Read}, {"donorLayers", StockJsonField::Read},
+    {"granularityReadDensity", StockJsonField::Read},
     {"grainStrength", StockJsonField::Read}, {"grainSizeMM", StockJsonField::Read},
     {"grainLayerWeights", StockJsonField::Read}, {"grainLumaCorrelation", StockJsonField::Read},
     {"grainMottleShare", StockJsonField::Read}, {"grainMottleSizeRatio", StockJsonField::Read},
@@ -1117,14 +1144,14 @@ constexpr FieldClass kStockFields[] = {
     {"edgePrinting", StockJsonField::Metadata}, {"isExample", StockJsonField::Metadata},
     {"nativePrintMedium", StockJsonField::Metadata}, {"spectralLineage", StockJsonField::Metadata},
     // Not modelled by this engine
-    {"sensitivity", StockJsonField::NotModelled}, {"donorLayers", StockJsonField::NotModelled},
+    {"sensitivity", StockJsonField::NotModelled},
     {"flare", StockJsonField::NotModelled}, {"emulsionDiffusionSecondaryMM", StockJsonField::Read},
     {"emulsionDiffusionPrimaryShare", StockJsonField::Read}, {"mtfLumaShare", StockJsonField::NotModelled},
     {"lumaDiffusionMM", StockJsonField::NotModelled}, {"couplerGeometry", StockJsonField::NotModelled},
     {"couplerDiffusionMM", StockJsonField::NotModelled}, {"chromaticFringeAmount", StockJsonField::NotModelled},
-    {"chromaticFringeRadiusMM", StockJsonField::NotModelled}, {"adjacencyStrength", StockJsonField::NotModelled},
+    {"chromaticFringeRadiusMM", StockJsonField::NotModelled},
     {"adjacencyModel", StockJsonField::NotModelled}, {"grainLayerSizeRatio", StockJsonField::NotModelled},
-    {"granularityReadDensity", StockJsonField::NotModelled}, {"halationProfile", StockJsonField::NotModelled},
+    {"halationProfile", StockJsonField::NotModelled},
     {"layeredTransport", StockJsonField::NotModelled}, {"estimatedHalationProfile", StockJsonField::NotModelled},
     {"halationReturnMatrix", StockJsonField::NotModelled}, {"paperCurve", StockJsonField::NotModelled},
     {"paperMidDensity", StockJsonField::NotModelled}, {"reciprocityFailure", StockJsonField::NotModelled},
@@ -1133,12 +1160,13 @@ constexpr FieldClass kStockFields[] = {
 // Per development condition: read, metadata, and not modelled.
 constexpr FieldClass kConditionFields[] = {
     {"stops", StockJsonField::Read}, {"curves", StockJsonField::Read}, {"couplerScale", StockJsonField::Read},
+    {"adjacencyStrength", StockJsonField::Read}, {"donorCurves", StockJsonField::Read},
     {"label", StockJsonField::Metadata}, {"timeMinutes", StockJsonField::Metadata},
     {"exposureIndex", StockJsonField::Metadata}, {"basis", StockJsonField::Metadata},
     {"basisStock", StockJsonField::Metadata},
-    {"donorCurves", StockJsonField::NotModelled}, {"grainStrength", StockJsonField::NotModelled},
+    {"grainStrength", StockJsonField::NotModelled},
     {"grainSizeMM", StockJsonField::NotModelled}, {"grainLayerWeights", StockJsonField::NotModelled},
-    {"grainFogDensity", StockJsonField::NotModelled}, {"adjacencyStrength", StockJsonField::NotModelled},
+    {"grainFogDensity", StockJsonField::NotModelled},
     {"couplerGeometry", StockJsonField::NotModelled},
 };
 
@@ -1176,6 +1204,7 @@ void reportIgnoredFields(Ctx& ctx, const JsonValue& stock, bool isMono, bool isR
     unusedIf(isMono, "couplerInhibition");
     unusedIf(isMono, "couplerReleaseGamma");
     unusedIf(isMono, "couplerReleaseKappa");
+    unusedIf(isMono, "donorLayers");
     if (const JsonValue* dev = member(stock, "development"); dev && dev->isObject()) {
         if (const JsonValue* conds = member(*dev, "conditions"); conds && conds->isArray()) {
             for (const JsonValue& c : conds->array()) {
@@ -1207,6 +1236,9 @@ struct RawCondition {
     double                 stops = 0.0;
     std::vector<CurveSpec> curves;
     double                 coupler_scale = 1.0;
+    bool                   has_adj_strength = false;
+    double                 adj_strength = 0.0;
+    std::vector<CurveSpec> donor_curves;
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -1269,7 +1301,13 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
     const std::vector<CurveSpec> ref = parseCurveList(ctx, member(stock, "curves"), "curves", curvesNeeded);
     if (!ctx.ok()) return false;
     std::vector<RawCondition> rawConds;
-    rawConds.push_back(RawCondition{0.0, ref, 1.0});
+    {
+        RawCondition refCond;
+        refCond.stops = 0.0;
+        refCond.curves = ref;
+        refCond.coupler_scale = 1.0;
+        rawConds.push_back(std::move(refCond));
+    }
     if (const JsonValue* dev = member(stock, "development"); truthy(dev)) {
         if (!dev->isObject()) { ctx.fail("field 'development' must be an object"); return false; }
         if (const JsonValue* conds = member(*dev, "conditions"); truthy(conds)) {
@@ -1284,6 +1322,16 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
                 if (std::fabs(rc.stops) < 1e-4) continue;
                 rc.curves = parseCurveList(ctx, member(cspec, "curves"), path + ".curves", curvesNeeded);
                 rc.coupler_scale = numberOr(ctx, cspec, "couplerScale", 1.0, path + ".couplerScale");
+                if (const JsonValue* cadj = member(cspec, "adjacencyStrength"); cadj && !cadj->isNull()) {
+                    rc.has_adj_strength = true;
+                    rc.adj_strength = pyRound(clampd(requireNumber(ctx, cadj, path + ".adjacencyStrength"), 0.0, 4.0), 6);
+                }
+                if (const JsonValue* cdc = member(cspec, "donorCurves"); cdc && !cdc->isNull()) {
+                    if (!cdc->isArray()) { ctx.fail("field '" + path + ".donorCurves' must be an array"); return false; }
+                    for (size_t di = 0; di < cdc->array().size() && di < 3u && ctx.ok(); ++di) {
+                        rc.donor_curves.push_back(parseCurveSpec(ctx, cdc->array()[di], path + ".donorCurves[" + std::to_string(di) + "]"));
+                    }
+                }
                 if (!ctx.ok()) return false;
                 rawConds.push_back(std::move(rc));
             }
@@ -1308,6 +1356,63 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
     Spec baseGamma = numberListOr(ctx, stock, "couplerReleaseGamma", {1.0, 1.0, 1.0}, "couplerReleaseGamma");
     for (double& v : baseGamma) v = pyMax(v, 0.1);
     const double adjRad = pyMax(0.0, pyMin(5.0, numberOr(ctx, stock, "adjacencyRadiusMM", 0.0, "adjacencyRadiusMM")));
+    const double baseAdjStrength = pyRound(clampd(numberOr(ctx, stock, "adjacencyStrength", 0.0, "adjacencyStrength"), 0.0, 4.0), 6);
+
+    auto sampleDonorActivationCurve = [](const CurveSpec& cspec) -> CurveOut {
+        CurveOut outC;
+        outC.layer = LayerKind::Donor;
+        outC.basis = DensityBasis::AnalyticalNet;
+        const double dmin = cspec.dMin;
+        const double rng  = pyMax(curveSpecDmax(cspec) - dmin, 1e-6);
+        outC.log_h.reserve(121);
+        outC.density.reserve(121);
+        for (int i = 0; i < 121; ++i) {
+            const double lh  = -3.5 + 6.0 * static_cast<double>(i) / 120.0;
+            const double act = clampd((evalCurveSpec(cspec, lh) - dmin) / rng, 0.0, 1.0);
+            outC.log_h.push_back(pyRound(lh, 6));
+            outC.density.push_back(pyRound(act, 6));
+        }
+        return outC;
+    };
+
+    if (!isMono) {
+        if (const JsonValue* dl = member(stock, "donorLayers"); dl && !dl->isNull()) {
+            if (!dl->isArray()) { ctx.fail("field 'donorLayers' must be an array"); return false; }
+            for (size_t di = 0; di < dl->array().size() && di < 3u && ctx.ok(); ++di) {
+                const JsonValue& dspec = dl->array()[di];
+                const std::string dp = "donorLayers[" + std::to_string(di) + "]";
+                if (!dspec.isObject()) { ctx.fail("field '" + dp + "' must be an object"); return false; }
+                Spec dsens = requireSpectrum(ctx, member(dspec, "sensitivity"), dp + ".sensitivity");
+                if (!ctx.ok()) return false;
+                for (double& v : dsens) v = pyMax(0.0, v);
+                if (!(pyMaxOf(dsens) > 0.0)) continue;
+                Spec dinhib = numberListOr(ctx, dspec, "inhibition", {}, dp + ".inhibition");
+                if (!ctx.ok()) return false;
+                dinhib.insert(dinhib.end(), {0.0, 0.0, 0.0});
+                dinhib.resize(3);
+                for (double& v : dinhib) v = pyRound(v, 6);
+                const double dkappa = pyRound(pyMax(numberIfPresent(ctx, dspec, "releaseKappa", 1.0, dp + ".releaseKappa"), 1e-4), 6);
+                const double dgamma = pyRound(pyMax(numberIfPresent(ctx, dspec, "releaseGamma", 1.0, dp + ".releaseGamma"), 0.1), 6);
+                const JsonValue* dcv = member(dspec, "curve");
+                if (!dcv) { ctx.fail("missing required field '" + dp + ".curve'"); return false; }
+                const CurveSpec dcspec = parseCurveSpec(ctx, *dcv, dp + ".curve");
+                if (!ctx.ok()) return false;
+                DonorOut dout;
+                if (const JsonValue* nv = member(dspec, "name"); nv && !nv->isNull()) {
+                    dout.name = requireString(ctx, nv, dp + ".name");
+                } else {
+                    dout.name = "Donor" + std::to_string(di);
+                }
+                if (!ctx.ok()) return false;
+                dout.sensitivity   = std::move(dsens);
+                dout.inhibition    = std::move(dinhib);
+                dout.release_kappa = dkappa;
+                dout.release_gamma = dgamma;
+                dout.curve         = sampleDonorActivationCurve(dcspec);
+                out.donor_layers.push_back(std::move(dout));
+            }
+        }
+    }
 
     const Spec mtfRaw = numberListOr(ctx, stock, "emulsionDiffusionMM", {0.006, 0.005, 0.005}, "emulsionDiffusionMM");
     const double halLookScale = pyMax(0.0, numberIfPresent(ctx, stock, "halationLookScale", 1.0, "halationLookScale"));
@@ -1377,6 +1482,7 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
             cond.curves.push_back(std::move(curve));
             cond.has_adjacency = true;
             cond.adjacency_radius_mm = adjRad;
+            cond.adjacency_strength  = rc.has_adj_strength ? rc.adj_strength : baseAdjStrength;
             out.conditions.push_back(std::move(cond));
         }
         // Published B&W sensitometry is calibrated in diffuse visual density.
@@ -1516,13 +1622,23 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
                     cond.curves.push_back(std::move(curve));
                 }
             }
+            const double condAdj = rc.has_adj_strength ? rc.adj_strength : baseAdjStrength;
             if (anyDir) {
                 cond.has_dir = true;
                 for (double v : baseDirFlat) cond.dir_matrix.push_back(v * rc.coupler_scale);
                 cond.dir_kappa = baseKappa;
                 cond.dir_gamma = baseGamma;
+            }
+            if (anyDir || condAdj > 1e-6 || !out.donor_layers.empty()) {
                 cond.has_adjacency = true;
                 cond.adjacency_radius_mm = adjRad;
+            }
+            cond.adjacency_strength = condAdj;
+            if (!rc.donor_curves.empty() && !out.donor_layers.empty()) {
+                const size_t nDC = std::min(rc.donor_curves.size(), out.donor_layers.size());
+                for (size_t di = 0; di < nDC; ++di) {
+                    cond.donor_curves.push_back(sampleDonorActivationCurve(rc.donor_curves[di]));
+                }
             }
             out.conditions.push_back(std::move(cond));
         }
@@ -1543,7 +1659,6 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
         out.spectral_sensitivities = {spectral.sens[0], spectral.sens[1], spectral.sens[2]};
         const double lumaCorr = numberIfPresent(ctx, stock, "grainLumaCorrelation", 0.55, "grainLumaCorrelation");
         Spec lw = numberListOr(ctx, stock, "grainLayerWeights", {1.0, 1.0, 1.15}, "grainLayerWeights");
-        if (sid == "provia100f") lw = {1.0, 1.0, 1.15};
         if (lw.size() > 3) lw.resize(3);
         out.grain = extractGrainPhysics(ctx, stock, 3, 0.02);
         out.rms_at_d1       = grainStrengthOr(0.008);
@@ -1586,6 +1701,13 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
         cond.dir_gamma = baseGamma;
         cond.has_adjacency = true;
         cond.adjacency_radius_mm = adjRad;
+        cond.adjacency_strength  = rc.has_adj_strength ? rc.adj_strength : baseAdjStrength;
+        if (!rc.donor_curves.empty() && !out.donor_layers.empty()) {
+            const size_t nDC = std::min(rc.donor_curves.size(), out.donor_layers.size());
+            for (size_t di = 0; di < nDC; ++di) {
+                cond.donor_curves.push_back(sampleDonorActivationCurve(rc.donor_curves[di]));
+            }
+        }
         out.conditions.push_back(std::move(cond));
     }
 
@@ -1697,14 +1819,17 @@ std::vector<uint8_t> serializeStock(const StockOut& s) {
     for (const ConditionOut& cond : s.conditions) {
         std::vector<flatbuffers::Offset<CharacteristicCurve>> curveOffs;
         curveOffs.reserve(cond.curves.size());
-        for (const CurveOut& curve : cond.curves) {
+        auto serializeCurve = [&](const CurveOut& curve) {
             std::vector<flatbuffers::Offset<CurvePoint>> pts;
             pts.reserve(curve.log_h.size());
             for (size_t i = 0; i < curve.log_h.size(); ++i) {
                 pts.push_back(CreateCurvePoint(fbb, toFloat(curve.log_h[i]), toFloat(curve.density[i])));
             }
             const auto ptsVec = fbb.CreateVector(pts);
-            curveOffs.push_back(CreateCharacteristicCurve(fbb, curve.layer, curve.basis, ptsVec));
+            return CreateCharacteristicCurve(fbb, curve.layer, curve.basis, ptsVec);
+        };
+        for (const CurveOut& curve : cond.curves) {
+            curveOffs.push_back(serializeCurve(curve));
         }
         const auto curvesVec = fbb.CreateVector(curveOffs);
         flatbuffers::Offset<flatbuffers::Vector<float>> dirVec, kappaVec, gammaVec;
@@ -1713,14 +1838,41 @@ std::vector<uint8_t> serializeStock(const StockOut& s) {
             kappaVec = floatVector(cond.dir_kappa);
             gammaVec = floatVector(cond.dir_gamma);
         }
+        flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<CharacteristicCurve>>> donorCurvesVec;
+        if (!cond.donor_curves.empty()) {
+            std::vector<flatbuffers::Offset<CharacteristicCurve>> dcOffs;
+            dcOffs.reserve(cond.donor_curves.size());
+            for (const CurveOut& dc : cond.donor_curves) dcOffs.push_back(serializeCurve(dc));
+            donorCurvesVec = fbb.CreateVector(dcOffs);
+        }
         condOffs.push_back(CreateDevelopmentCondition(
             fbb, toFloat(cond.stops), curvesVec, dirVec,
-            cond.has_adjacency ? toFloat(cond.adjacency_radius_mm) : 0.0f, kappaVec, gammaVec));
+            cond.has_adjacency ? toFloat(cond.adjacency_radius_mm) : 0.0f, kappaVec, gammaVec,
+            toFloat(cond.adjacency_strength), donorCurvesVec));
+    }
+    flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<DonorLayer>>> donorsVec;
+    if (!s.donor_layers.empty()) {
+        std::vector<flatbuffers::Offset<DonorLayer>> dOffs;
+        dOffs.reserve(s.donor_layers.size());
+        for (const DonorOut& d : s.donor_layers) {
+            const auto dName  = fbb.CreateString(d.name);
+            const auto dSens  = spectralCurve(d.sensitivity);
+            const auto dInhib = floatVector(d.inhibition);
+            std::vector<flatbuffers::Offset<CurvePoint>> pts;
+            pts.reserve(d.curve.log_h.size());
+            for (size_t i = 0; i < d.curve.log_h.size(); ++i) {
+                pts.push_back(CreateCurvePoint(fbb, toFloat(d.curve.log_h[i]), toFloat(d.curve.density[i])));
+            }
+            const auto dCurve = CreateCharacteristicCurve(fbb, d.curve.layer, d.curve.basis, fbb.CreateVector(pts));
+            dOffs.push_back(CreateDonorLayer(fbb, dName, dSens, dInhib, toFloat(d.release_kappa), toFloat(d.release_gamma), dCurve));
+        }
+        donorsVec = fbb.CreateVector(dOffs);
     }
     const auto snId    = fbb.CreateString(sensId);
     const auto snSens  = spectralCurves(s.spectral_sensitivities);
     const auto snConds = fbb.CreateVector(condOffs);
-    const auto sensitometry = CreateSensitometry(fbb, snId, toFloat(s.iso), toFloat(s.reference_kelvin), snSens, snConds);
+    const auto sensitometry = CreateSensitometry(fbb, snId, toFloat(s.iso), toFloat(s.reference_kelvin), snSens, snConds,
+                                                 1.0f, 1.0f, donorsVec);
 
     // Granularity
     const auto grId      = fbb.CreateString(grainId);
@@ -1734,7 +1886,8 @@ std::vector<uint8_t> serializeStock(const StockOut& s) {
         toFloat(s.luma_corr_share), grWeights, 0,
         static_cast<uint8_t>(s.grain.density_law), toFloat(s.grain.fog_density), grProfile,
         toFloat(s.grain.reversal_exponent), toFloat(s.grain.reversal_shoulder),
-        toFloat(s.grain.crystal_radius_span), grShares, toFloat(s.grain.crystal_coating_scale));
+        toFloat(s.grain.crystal_radius_span), grShares, toFloat(s.grain.crystal_coating_scale),
+        s.grain.read_basis);
 
     // FilmStockRecipe
     const auto fsId      = fbb.CreateString(s.id);

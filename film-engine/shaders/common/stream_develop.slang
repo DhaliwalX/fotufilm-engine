@@ -19,9 +19,6 @@ struct StreamDevelopParams {
     float  bleach_bypass;
     uint   frame_seed;
     float4 halo_weights;  // xyz = R, G, B halation mix (mono uses .x)
-    float4 dir_row0;
-    float4 dir_row1;
-    float4 dir_row2;
     float4 carrier_rect;
     float4 carrier_geom;
     float4 inline_mtf;    // xyz = per-channel blur blend, w = bilinear tap offset px (0 = pre-blurred texture)
@@ -89,14 +86,9 @@ float4 evalStreamDevelopColor(uint2 px,
     float3 logH = log2(max(totalE, float3(1e-6f))) * 0.3010299957f;
 
     if (p.has_dir != 0u) {
-        float3 rBlurred = dirBlurred.SampleLevel(linearClampSmp, uv, 0.0f).xyz;
+        float3 totalBlurred = dirBlurred.SampleLevel(linearClampSmp, uv, 0.0f).xyz;
         float3 neut = evalStreamCurveTable(filmHd, p.curve_n, logH, p.logh_min, p.logh_max, p.curve_n);
-        float3 inhib = float3(
-            dot(p.dir_row0.xyz, rBlurred),
-            dot(p.dir_row1.xyz, rBlurred),
-            dot(p.dir_row2.xyz, rBlurred)
-        ) - neut;
-        logH -= inhib;
+        logH -= (totalBlurred - neut);
     }
 
     float3 dNet = evalStreamCurveTable(filmHd, 0u, logH, p.logh_min, p.logh_max, p.curve_n);
@@ -113,6 +105,7 @@ float4 evalStreamDevelopColor(uint2 px,
         float3 levelT   = float3(0.0f);
         float3 skewHalf = float3(0.0f);
         float3 sigG     = float3(0.0f);
+        float3 tgtG     = float3(0.0f);
         for (uint rec = 0u; rec < 3u; ++rec) {
             float dMax = p.grain.d_max_and_scale[rec];
             float t = emulsionDensityToLevelTFast(dNet[rec], dMax);
@@ -123,10 +116,23 @@ float4 evalStreamDevelopColor(uint2 px,
             levelT[rec]   = t;
             skewHalf[rec] = lerp(tab0.z, tab1.z, w);
             sigG[rec]     = lerp(tab0.x, tab1.x, w);
+            tgtG[rec]     = lerp(tab0.x * tab0.w, tab1.x * tab1.w, w);
         }
         float3 sigW = sigG * p.grain.layer_scale_and_coarse.xyz;
         float wSum = sigW.x + sigW.y + sigW.z;
         float zEff = (wSum > 1e-6f) ? (dot(levelT, sigW) / wSum) : ((levelT.x + levelT.y + levelT.z) * 0.33333334f);
+        uint kEff = min(uint(floor(zEff)), 14u);
+        float wEff = clamp(zEff - float(kEff), 0.0f, 1.0f);
+        float3 rEff = lerp(
+            float3(grainTable[kEff].w, grainTable[16u + kEff].w, grainTable[32u + kEff].w),
+            float3(grainTable[kEff + 1u].w, grainTable[16u + kEff + 1u].w, grainTable[32u + kEff + 1u].w),
+            float3(wEff)
+        );
+        sigG = float3(
+            (rEff.x > 1e-5f) ? (tgtG.x / rEff.x) : sigG.x,
+            (rEff.y > 1e-5f) ? (tgtG.y / rEff.y) : sigG.y,
+            (rEff.z > 1e-5f) ? (tgtG.z / rEff.z) : sigG.z
+        );
         float3 unitG = sampleEmulsionRgbUnitStream(grainAtlas, grainSmp, px, filmMM, zEff, skewHalf, seed, isoRot);
 
         float rho = clamp(p.grain.geom.w, 0.0f, 0.999f);
@@ -193,14 +199,9 @@ float4 evalStreamDevelopColorFast(uint2 px,
     float3 logH = log2(max(totalE, float3(1e-6f))) * 0.3010299957f;
 
     if (p.has_dir != 0u) {
-        float3 rBlurred = dirBlurred.SampleLevel(linearClampSmp, uv, 0.0f).xyz;
+        float3 totalBlurred = dirBlurred.SampleLevel(linearClampSmp, uv, 0.0f).xyz;
         float3 neut = evalStreamCurveTable(filmHd, p.curve_n, logH, p.logh_min, p.logh_max, p.curve_n);
-        float3 inhib = float3(
-            dot(p.dir_row0.xyz, rBlurred),
-            dot(p.dir_row1.xyz, rBlurred),
-            dot(p.dir_row2.xyz, rBlurred)
-        ) - neut;
-        logH -= inhib;
+        logH -= (totalBlurred - neut);
     }
 
     float3 dNet = evalStreamCurveTable(filmHd, 0u, logH, p.logh_min, p.logh_max, p.curve_n);

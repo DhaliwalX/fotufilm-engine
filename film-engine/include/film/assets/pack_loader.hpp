@@ -39,6 +39,15 @@ enum class GrainDensityLaw : uint8_t {
     Reversal = 3, // Saturating power-law dye reversal curve
 };
 
+struct ResolvedDonorLayer {
+    std::string          name;
+    Spectrum81           spectral_sensitivity{};
+    std::array<float, 3> inhibition{0.0f, 0.0f, 0.0f}; // [toR, toG, toB] in log-exposure units
+    float                release_kappa = 1.0f;
+    float                release_gamma = 1.0f;
+    SampledCurve1D       activation_curve; // Normalized formation activation a(logH) in [0, 1]
+};
+
 struct ResolvedFilmStock {
     std::string                  id;
     std::string                  display_name;
@@ -51,6 +60,8 @@ struct ResolvedFilmStock {
     std::array<float, 3>         dir_release_kappa{1.0f, 1.0f, 1.0f}; // QDI-Hill kappa (1.0 = linear)
     std::array<float, 3>         dir_release_gamma{1.0f, 1.0f, 1.0f}; // QDI-Hill exponent gamma (1.0 = linear, 2.0 = midtone-peaked)
     float                        adjacency_radius_mm = 0.0f;
+    float                        adjacency_strength  = 0.0f; // Intra-layer Eberhard/Mackie chemical adjacency strength
+    std::vector<ResolvedDonorLayer> donor_layers;            // Up to 3 spectral color-correction donor layers (MCCL / 4th layer)
     std::array<float, 3>         mtf_sigma_mm{};
     // Two-scale emulsion MTF: share * G(mtf_sigma_mm) + (1 - share) * G(mtf_secondary_sigma_mm).
     std::array<float, 3>         mtf_secondary_sigma_mm{};
@@ -77,6 +88,9 @@ struct ResolvedFilmStock {
     float                        crystal_radius_span = 6.0f;
     std::array<float, 4>         crystal_sublayer_shares{0.25f, 0.25f, 0.25f, 0.25f};
     float                        crystal_coating_scale = 1.0f;
+    GranularityReadBasis         granularity_read_basis = GranularityReadBasis::Auto;
+    std::array<float, 3>         granularity_anchor_net_d{1.0f, 1.0f, 1.0f};
+    float                        granularity_target_vis_d = 1.0f;
     float                        default_gauge_mm_w = 36.0f;
     float                        default_gauge_mm_h = 24.0f;
     // 0 for a stock from the mounted pack; for a stock registered at run time, the registry
@@ -180,8 +194,7 @@ public:
     std::vector<std::string> listTransmissionPrintIds() const;
 
     std::optional<ResolvedFilmStock>       resolveFilmStock(std::string_view id,
-                                                            float push_pull_stops = 0.0f,
-                                                            bool preserve_status_a_positive = false) const;
+                                                            float push_pull_stops = 0.0f) const;
     std::optional<ResolvedReflectionPaper> resolveReflectionPaper(std::string_view id) const;
     std::optional<ResolvedTransmissionPrint> resolveTransmissionPrint(std::string_view id) const;
 

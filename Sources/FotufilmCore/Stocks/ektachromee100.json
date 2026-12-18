@@ -1,23 +1,55 @@
 {
-  "adjacencyRadiusMM": 0.005,
+  "adjacencyRadiusMM": 0.0,
   "adjacencyStrength": 0.0,
-  "couplerDiffusionMM": 0,
+  "couplerDiffusionMM": 0.0,
+  "couplerGeometry": {
+    "interlayerTransmission": [
+      0.55,
+      0.55
+    ],
+    "layerDepthUM": [
+      14.0,
+      8.0,
+      3.0
+    ],
+    "receiverSusceptibility": [
+      0.42631,
+      1.0,
+      0.40777
+    ],
+    "release": [
+      0.453515,
+      1.629267,
+      0.341614
+    ],
+    "selfRetention": 0.0
+  },
   "couplerInhibition": [
     [
       0,
-      0.034888,
-      0
+      0.382015,
+      0.044054
     ],
     [
-      0.02169,
+      0.249433,
       0,
-      0.016153
+      0.187888
     ],
     [
-      0.00715,
-      0.025741,
+      0.055941,
+      0.365401,
       0
     ]
+  ],
+  "couplerReleaseGamma": [
+    1.0,
+    1.0,
+    1.0
+  ],
+  "couplerReleaseKappa": [
+    0.5898,
+    0.5301,
+    0.5078
   ],
   "crystalGrainPopulation": {
     "coatingDensityScale": 1,
@@ -10899,7 +10931,7 @@
           }
         ],
         "exposureIndex": 200,
-        "label": "Push 1 · EI 200 · 8:00",
+        "label": "Push 1 \u00b7 EI 200 \u00b7 8:00",
         "stops": 1,
         "timeMinutes": 8
       }
@@ -11044,6 +11076,10 @@
     0.75,
     1,
     1.2
+  ],
+  "grainReversalProfile": [
+    1.15,
+    2.0
   ],
   "grainSizeMM": 0.004,
   "grainStrength": 0.008,
@@ -11580,7 +11616,7 @@
     "statedThroughSeconds": 10,
     "thresholdSeconds": 10
   },
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "sensitivity": [
     [
       0.9354,
@@ -12103,5 +12139,5 @@
       ]
     ]
   },
-  "subtitle": "Kodak · color transparency"
+  "subtitle": "Kodak \u00b7 color transparency"
 }

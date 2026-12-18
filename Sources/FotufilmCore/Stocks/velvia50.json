@@ -1,7 +1,7 @@
 {
   "adjacencyRadiusMM": 0.04406,
-  "adjacencyStrength": 0.688709,
-  "couplerDiffusionMM": 0,
+  "adjacencyStrength": 0.0,
+  "couplerDiffusionMM": 0.04406,
   "couplerGeometry": {
     "interlayerTransmission": [
       0.55,
@@ -13,32 +13,32 @@
       3.0
     ],
     "receiverSusceptibility": [
-      0.168749,
+      0.209205,
       1.0,
-      0.187711
+      0.269075
     ],
     "release": [
-      0.146782,
-      1.280604,
-      0.169305
+      0.66306,
+      3.943933,
+      0.655635
     ],
-    "selfRetention": 0.0
+    "selfRetention": 0.104211
   },
   "couplerInhibition": [
     [
-      0,
-      0.118855,
-      0.008642
+      0.014456,
+      0.4538,
+      0.041492
     ],
     [
-      0.08073,
-      0,
-      0.093118
+      0.364683,
+      0.411001,
+      0.360599
     ],
     [
-      0.008335,
-      0.132211,
-      0
+      0.05397,
+      0.583668,
+      0.018384
     ]
   ],
   "couplerReleaseGamma": [
@@ -10931,7 +10931,7 @@
           }
         ],
         "exposureIndex": 100,
-        "label": "Push 1 · EI 100 · 8:00",
+        "label": "Push 1 \u00b7 EI 100 \u00b7 8:00",
         "stops": 1,
         "timeMinutes": 8
       }
@@ -11081,6 +11081,10 @@
     0.75,
     1,
     1.2
+  ],
+  "grainReversalProfile": [
+    1.15,
+    2.0
   ],
   "grainSizeMM": 0.004,
   "grainStrength": 0.009,
@@ -11635,7 +11639,6 @@
       0.9944
     ]
   ],
-  "sensitivityFloor": 0.01,
   "spectral": {
     "imageDyeDensity": [
       [
@@ -12141,5 +12144,5 @@
       ]
     ]
   },
-  "subtitle": "Fujifilm · color transparency"
+  "subtitle": "Fujifilm \u00b7 color transparency"
 }

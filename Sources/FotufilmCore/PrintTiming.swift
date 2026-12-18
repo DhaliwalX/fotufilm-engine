@@ -1414,7 +1414,8 @@ public enum PrintTiming {
                 xMid: Float)
             case directView(
                 basis: SpectralRuntime.NeutralDensityBasis,
-                baseBalance: SIMD3<Float>)
+                baseBalance: SIMD3<Float>,
+                illuminant: [Float]?)
             case digitalReference(
                 style: DigitalReferenceStyle,
                 grade: Float,
@@ -1466,7 +1467,8 @@ public enum PrintTiming {
             let style = options.digitalReference
 
             if paper.levelsPositive(for: stock, digitalReference: style) {
-                let read = SpectralRuntime.positiveScreenRead(for: stock)
+                let read = SpectralRuntime.positiveScreenRead(
+                    for: stock, printViewingKelvin: options.printViewingKelvin)
                 let levels = DigitalReferenceReceiver.levels(
                     for: stock, style: style, sceneHighlightStops: options.sceneHighlightStops,
                     exposureEV: options.exposureEV)
@@ -1477,8 +1479,11 @@ public enum PrintTiming {
                                               curve: curve, xMid: xMid)
             } else if paper.viewsFilmDirectly(for: stock) {
                 let basis = SpectralRuntime.neutralDensityBasis(for: stock)
-                let baseBalance = SpectralRuntime.reversalBalance(for: stock, aligned: { basis($0) })
-                self.kind = .directView(basis: basis, baseBalance: baseBalance)
+                let light = SpectralRuntime.viewingLight(
+                    for: stock, paper: paper, kelvin: options.printViewingKelvin)
+                let baseBalance = SpectralRuntime.reversalBalance(
+                    for: stock, aligned: { basis($0) }, illuminant: light)
+                self.kind = .directView(basis: basis, baseBalance: baseBalance, illuminant: light)
             } else if paper == .screen {
                 let grade = SpectralRuntime.effectiveScreenGrade(
                     options.screenGrade, stock: stock, paper: paper, digitalReference: style)
@@ -1648,13 +1653,14 @@ public enum PrintTiming {
                 })
                 return luma(DigitalReferenceReceiver.positiveRGB(density: printed))
 
-            case let .directView(basis, baseBalance):
+            case let .directView(basis, baseBalance, illuminant):
                 let balance = baseBalance * exp2(SpectralRuntime.directViewExposure(
                     activeScreenEV, stock: stock, paper: paper, digitalReference: style))
                 let density = basis((0..<3).map {
                     stock.developedDensity(layer: $0, logExposure: filmStop * perStop)
                 })
-                return luma(SpectralRuntime.transmissionRGB(density: density, stock: stock) * balance)
+                return luma(SpectralRuntime.transmissionRGB(
+                    density: density, stock: stock, illuminant: illuminant) * balance)
 
             case let .digitalReference(style, grade, filmBoost, _, levelsShift,
                                        curves, baseMids, masking, colourShift,

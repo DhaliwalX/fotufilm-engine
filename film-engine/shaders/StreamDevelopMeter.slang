@@ -48,14 +48,9 @@ void streamDevelopMeterColor(uint3 tid : SV_DispatchThreadID)
     float3 totalE = lerp(fineE, haloE, clamp(gParams.halo_weights.xyz, float3(0.0f), float3(0.85f)));
     float3 logH = log(max(totalE, float3(1e-6f))) * kInvLn10;
     if (gParams.has_dir != 0u) {
-        float3 rBlurred = gDirBlurred.SampleLevel(gLinearClampSampler, uv, 0.0f).xyz;
+        float3 totalBlurred = gDirBlurred.SampleLevel(gLinearClampSampler, uv, 0.0f).xyz;
         float3 neut = evalStreamCurveTable(gFilmHd, gParams.curve_n, logH, gParams.logh_min, gParams.logh_max, gParams.curve_n);
-        float3 inhib = float3(
-            dot(gParams.dir_row0.xyz, rBlurred),
-            dot(gParams.dir_row1.xyz, rBlurred),
-            dot(gParams.dir_row2.xyz, rBlurred)
-        ) - neut;
-        logH -= inhib;
+        logH -= (totalBlurred - neut);
     }
     float3 dNet = evalStreamCurveTable(gFilmHd, 0u, logH, gParams.logh_min, gParams.logh_max, gParams.curve_n);
     float silverD = (gParams.bleach_bypass > 0.0f)

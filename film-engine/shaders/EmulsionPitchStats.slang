@@ -1,12 +1,13 @@
 // EmulsionPitchStats.slang — Exact centered statistics + empirical 48 um circular-aperture variance
 // across all M x M texels of every density level k in [0..15] for all 4 channels (R, G, B, Silver)
 // in a SINGLE GPU dispatch!
-// Writes 5 float4s per level (total 80 float4s):
-//   out[level * 5 + 0] = mean(R, G, B, W)
-//   out[level * 5 + 1] = variance(R, G, B, W)
-//   out[level * 5 + 2] = third_central_moment_m3(R, G, B, W)
-//   out[level * 5 + 3] = covariance_with_next_level(R, G, B, W)
-//   out[level * 5 + 4] = empirical_48um_circular_aperture_variance(R, G, B, W)
+// Writes 6 float4s per level (total 96 float4s):
+//   out[level * 6 + 0] = mean(R, G, B, W)
+//   out[level * 6 + 1] = variance(R, G, B, W)
+//   out[level * 6 + 2] = third_central_moment_m3(R, G, B, W)
+//   out[level * 6 + 3] = covariance_with_next_level_px(R, G, B, W)
+//   out[level * 6 + 4] = empirical_48um_circular_aperture_variance(R, G, B, W)
+//   out[level * 6 + 5] = empirical_48um_cross_level_covariance(R, G, B, W)
 //
 // Canonical bindings: buffer(0) Uniform, buffer(1) RWStructuredBuffer<float4> gStatsOut,
 //                     texture(0) Texture3D<float4> gPitchDensity.
@@ -103,7 +104,7 @@ void emulsionPitchStats(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
         GroupMemoryBarrierWithGroupSync();
     }
     if (t == 0u) {
-        uint base = level * 5u;
+        uint base = level * 6u;
         gStatsOut[base + 0u] = meanCur;
         gStatsOut[base + 1u] = sRedA[0] * invTotal;
         gStatsOut[base + 2u] = sRedB[0] * invTotal;
@@ -111,51 +112,71 @@ void emulsionPitchStats(uint3 gtid : SV_GroupThreadID, uint3 gid : SV_GroupID)
     }
     GroupMemoryBarrierWithGroupSync();
 
-    // Pass 3: exact empirical 48 um circular-aperture variance directly on post-Box, post-PSF density!
-    // Evaluates 16x16 = 256 overlapping 48 um circular apertures across the 384x384 um periodic tile.
+    // Pass 3: exact empirical 48 um circular-aperture variance & cross-level covariance directly on
+    // post-Box, post-PSF density across 32x32 = 1024 overlapping 48 um apertures (Nyquist for apMean^2!)
+    // on the 384x384 um tile. Stagger sub-center parities when step=2 so all texel parities contribute.
     float rTex = float(side) * (24.0f / 384.0f);
     float rTex2 = rTex * rTex;
     int iRad = int(ceil(rTex));
     int step = (side >= 512u) ? 2 : 1;
-    float cellStep = float(side) * (1.0f / 16.0f);
-    float cx = (float(t & 15u) + 0.5f) * cellStep;
-    float cy = (float(t >> 4u) + 0.5f) * cellStep;
-    int ix0 = int(floor(cx)) - iRad;
-    int ix1 = int(floor(cx)) + iRad;
-    int iy0 = int(floor(cy)) - iRad;
-    int iy1 = int(floor(cy)) + iRad;
-
-    float4 apSum = float4(0.0f);
-    float wCnt = 0.0f;
+    float cellStep = float(side) * (1.0f / 32.0f);
     int iSide = int(side);
-    for (int y = iy0; y <= iy1; y += step) {
-        float dy = (float(y) + 0.5f) - cy;
-        float dy2 = dy * dy;
-        if (dy2 > rTex2) continue;
-        int wy = y % iSide;
-        if (wy < 0) wy += iSide;
-        for (int x = ix0; x <= ix1; x += step) {
-            float dx = (float(x) + 0.5f) - cx;
-            if (dx * dx + dy2 <= rTex2) {
-                int wx = x % iSide;
-                if (wx < 0) wx += iSide;
-                apSum += gPitchDensity.Load(int4(wx, wy, int(level), 0)) - meanCur;
-                wCnt += 1.0f;
+    uint gx0 = (t & 15u) * 2u;
+    uint gy0 = (t >> 4u) * 2u;
+
+    float4 sumVar = float4(0.0f);
+    float4 sumCov = float4(0.0f);
+    for (uint oy = 0u; oy < 2u; ++oy) {
+        for (uint ox = 0u; ox < 2u; ++ox) {
+            float cx = (float(gx0 + ox) + 0.5f) * cellStep;
+            float cy = (float(gy0 + oy) + 0.5f) * cellStep;
+            int ix0 = int(floor(cx)) - iRad + int(ox & uint(step - 1));
+            int ix1 = int(floor(cx)) + iRad;
+            int iy0 = int(floor(cy)) - iRad + int(oy & uint(step - 1));
+            int iy1 = int(floor(cy)) + iRad;
+
+            float4 apSumCur = float4(0.0f);
+            float4 apSumNxt = float4(0.0f);
+            float wCnt = 0.0f;
+            for (int y = iy0; y <= iy1; y += step) {
+                float dy = (float(y) + 0.5f) - cy;
+                float dy2 = dy * dy;
+                if (dy2 > rTex2) continue;
+                int wy = y % iSide;
+                if (wy < 0) wy += iSide;
+                for (int x = ix0; x <= ix1; x += step) {
+                    float dx = (float(x) + 0.5f) - cx;
+                    if (dx * dx + dy2 <= rTex2) {
+                        int wx = x % iSide;
+                        if (wx < 0) wx += iSide;
+                        apSumCur += gPitchDensity.Load(int4(wx, wy, int(level), 0)) - meanCur;
+                        if (nextLevel != level) {
+                            apSumNxt += gPitchDensity.Load(int4(wx, wy, int(nextLevel), 0)) - meanNxt;
+                        }
+                        wCnt += 1.0f;
+                    }
+                }
             }
+            float4 apMeanCur = (wCnt > 0.0f) ? (apSumCur / wCnt) : float4(0.0f);
+            float4 apMeanNxt = (nextLevel != level) ? ((wCnt > 0.0f) ? (apSumNxt / wCnt) : float4(0.0f)) : apMeanCur;
+            sumVar += apMeanCur * apMeanCur;
+            sumCov += apMeanCur * apMeanNxt;
         }
     }
-    float4 apMean = (wCnt > 0.0f) ? (apSum / wCnt) : float4(0.0f);
-    sRedA[t] = apMean * apMean;
+    sRedA[t] = sumVar * 0.25f;
+    sRedB[t] = sumCov * 0.25f;
     GroupMemoryBarrierWithGroupSync();
 
     for (uint s = 128u; s > 0u; s >>= 1u) {
         if (t < s) {
             sRedA[t] += sRedA[t + s];
+            sRedB[t] += sRedB[t + s];
         }
         GroupMemoryBarrierWithGroupSync();
     }
     if (t == 0u) {
-        uint base = level * 5u;
+        uint base = level * 6u;
         gStatsOut[base + 4u] = sRedA[0] * (1.0f / 256.0f);
+        gStatsOut[base + 5u] = sRedB[0] * (1.0f / 256.0f);
     }
 }

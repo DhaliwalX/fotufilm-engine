@@ -54,7 +54,6 @@ uint64_t hashSimulateKey(uint64_t scene_tex_id, uint64_t scene_hash, uint64_t st
     h = hashPod(sim.gate_height_mm, h);
     h = hashPod(sim.export_width_px, h);
     h = hashPod(sim.match_working_white_balance, h);
-    h = hashPod(sim.preserve_status_a_curves, h);
     h = hashPod(sim.wb_gains, h);
     h = hashPod(sim.grain_scale, h);
     h = hashPod(sim.halation_scale, h);
@@ -447,7 +446,7 @@ std::optional<grain::PitchGrainAtlas> FilmEngineRuntime::prepareEmulsionPitchAtl
 
     std::optional<ResolvedFilmStock> unpushedRef;
     if (std::abs(sim.push_pull_stops) > 1e-4f) {
-        unpushedRef = pack_.resolveFilmStock(stock.id, 0.0f, sim.preserve_status_a_curves);
+        unpushedRef = pack_.resolveFilmStock(stock.id, 0.0f);
     }
 
     grain::EmulsionGrainRequest greq{};
@@ -792,10 +791,39 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
                                   TextureUsage::Sampled | TextureUsage::Storage, "TileMtfOut"});
     if (!expTex.valid() || !mtfTmp.valid() || !mtfOut.valid()) return false;
 
+    const ResolvedEmulsionMtf mtf = resolveEmulsionMtf(stock, sim.enable_mtf, pxPerMM);
+    const auto haloEff  = resolveEffectiveHalation(stock, sim);
+    const auto dirEff   = resolveEffectiveDir(stock, sim);
+    const auto grainEff = resolveEffectiveGrain(stock, sim);
+    const bool dirActive = !isMono && sim.enable_dir && dirEff.active;
+    const bool hasDonors = dirActive && dirEff.donor_count > 0u && !stock.donor_layers.empty();
+
     float logHMin = -3.5f, logHMax = 2.5f;
-    auto hdTable = buildEffectiveStockCurve256(stock, sim, logHMin, logHMax);
-    auto bufHd = device_.createBuffer({hdTable.size() * sizeof(Float4), BufferUsage::Storage | BufferUsage::CopyDst, "HdCurve256"});
+    auto hdTable = isMono
+        ? buildEffectiveStockCurve256(stock, sim, logHMin, logHMax)
+        : buildEffectiveStockCurve768(stock, sim, dirEff, sim.enable_dir, logHMin, logHMax);
+    auto bufHd = device_.createBuffer({hdTable.size() * sizeof(Float4), BufferUsage::Storage | BufferUsage::CopyDst, "HdCurveBuf"});
     device_.uploadBuffer(bufHd, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(hdTable.data()), hdTable.size() * sizeof(Float4)));
+
+    GpuTextureHandle donorExpLut{};
+    SpectralLUTCache::ScopedPin donorExpPin;
+    TransientTexturePool::Lease donorExpTex;
+    if (hasDonors) {
+        donorExpLut = lut_cache_.getOrBuildDonorExposureLUT(
+            stock, sim.match_working_white_balance, nullptr,
+            sim.camera_sensor.active ? &sim.camera_sensor : nullptr);
+        if (!donorExpLut.valid()) {
+            device_.destroyBuffer(bufHd);
+            return false;
+        }
+        donorExpPin = SpectralLUTCache::ScopedPin(lut_cache_, donorExpLut);
+        donorExpTex = pool_.acquire({sw, sh, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
+                                     TextureUsage::Sampled | TextureUsage::Storage, "TileDonorExpose"});
+        if (!donorExpTex.valid()) {
+            device_.destroyBuffer(bufHd);
+            return false;
+        }
+    }
 
     UpstreamExposeParamsGPU up{};
     up.width           = tile.work_w;
@@ -823,14 +851,16 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
     up.scene_creative[2] = std::clamp(sim.scene_saturation_offset, -1.0f, 1.0f);
     up.scene_creative[3] = std::clamp(sim.scene_vibrance, -1.0f, 1.0f);
     auto uboUp = uploadUniform(device_, up, "TileExposeUBO");
+    UpstreamExposeParamsGPU donorUp = up;
+    GpuBufferHandle uboDonorUp{};
+    if (hasDonors) {
+        populateExposureLutDomain(donorUp, device_.textureDesc(donorExpLut),
+                                  lut_cache_.reflectancePrior().get(), sim.camera_sensor);
+        uboDonorUp = uploadUniform(device_, donorUp, "TileDonorExposeUBO");
+    }
     LightLeakStage::Pass leakPass;
     const bool leakOk = light_leak_.prepare(sim.light_leak, leakPass);
 
-    const ResolvedEmulsionMtf mtf = resolveEmulsionMtf(stock, sim.enable_mtf, pxPerMM);
-
-    const auto haloEff  = resolveEffectiveHalation(stock, sim);
-    const auto dirEff   = resolveEffectiveDir(stock, sim);
-    const auto grainEff = resolveEffectiveGrain(stock, sim);
     float haloW[4] = {haloEff.weights_rgb[0], haloEff.weights_rgb[1], haloEff.weights_rgb[2], 0.0f};
 
     std::optional<grain::PitchGrainAtlas> pitchAtlas;
@@ -845,6 +875,7 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
     if (!pitchAtlas || !pitchAtlas->valid() || !leakOk) {
         device_.destroyBuffer(bufHd);
         device_.destroyBuffer(uboUp);
+        if (uboDonorUp.valid()) device_.destroyBuffer(uboDonorUp);
         return false;
     }
 
@@ -912,85 +943,86 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
         }, &st);
         device_.destroyBuffer(uboMono);
     } else {
-        auto preDir = pool_.acquire({sw, sh, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
-                                     TextureUsage::Sampled | TextureUsage::Storage, "TilePreDir"});
-        if (!preDir.valid()) {
-            device_.destroyBuffer(bufHd);
-            device_.destroyBuffer(uboUp);
-            return false;
+        TransientTexturePool::Lease preDir;
+        if (dirActive) {
+            preDir = pool_.acquire({sw, sh, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
+                                    TextureUsage::Sampled | TextureUsage::Storage, "TilePreDir"});
+            if (!preDir.valid()) {
+                device_.destroyBuffer(bufHd);
+                device_.destroyBuffer(uboUp);
+                if (uboDonorUp.valid()) device_.destroyBuffer(uboDonorUp);
+                return false;
+            }
         }
 
-        float dmaxInv[4] = {
-            1.0f / std::max(stock.hd_curves[0].dMax(), 1e-6f),
-            1.0f / std::max(stock.hd_curves[1].dMax(), 1e-6f),
-            1.0f / std::max(stock.hd_curves[2].dMax(), 1e-6f),
-            0.0f
-        };
-        float dirKappa[4] = {
-            stock.dir_release_kappa[0],
-            stock.dir_release_kappa[1],
-            stock.dir_release_kappa[2],
-            0.0f
-        };
-        float dirGamma[4] = {
-            stock.dir_release_gamma[0],
-            stock.dir_release_gamma[1],
-            stock.dir_release_gamma[2],
-            0.0f
-        };
-
-        DevelopPreDirParamsGPU pdp{};
-        pdp.width         = tile.work_w;
-        pdp.height        = tile.work_h;
-        pdp.full_width    = full_w;
-        pdp.full_height   = full_h;
-        pdp.tile_origin_x = tile.apron_origin_x;
-        pdp.tile_origin_y = tile.apron_origin_y;
-        pdp.halo_width    = hd.width;
-        pdp.halo_height   = hd.height;
-        pdp.curve_n       = 256u;
-        pdp.polarity      = (stock.material->polarity == FilmPolarity::Positive) ? 1u : 0u;
-        pdp.logh_min      = logHMin;
-        pdp.logh_max      = logHMax;
-        std::memcpy(pdp.halo_weights, haloW,    sizeof(haloW));
-        std::memcpy(pdp.dmax_inv,     dmaxInv,  sizeof(dmaxInv));
-        std::memcpy(pdp.dir_kappa,    dirKappa, sizeof(dirKappa));
-        std::memcpy(pdp.dir_gamma,    dirGamma, sizeof(dirGamma));
-        auto uboPreDir = uploadUniform(device_, pdp, "PreDirUBO");
-
-        float dirSig = (sim.enable_dir && dirEff.radius_mm > 0.0f) ? (dirEff.radius_mm * pxPerMM) : 0.0f;
+        GpuBufferHandle uboPreDir{};
+        GpuBufferHandle uboDirH{};
+        GpuBufferHandle uboDirV{};
+        float dirSig = (dirActive && dirEff.radius_mm > 0.0f) ? (dirEff.radius_mm * pxPerMM) : 0.0f;
         int dirRad = (dirSig > 0.05f) ? clampCeilToInt(3.0f * dirSig, 1, 48) : 0;
-        BlurParamsGPU bDirH{tile.work_w, tile.work_h, 1, 0, {dirSig, dirSig, dirSig, 0.0f}, dirRad, 0, 0, 0};
-        BlurParamsGPU bDirV{tile.work_w, tile.work_h, 0, 1, {dirSig, dirSig, dirSig, 0.0f}, dirRad, 0, 0, 0};
-        auto uboDirH = uploadUniform(device_, bDirH, "DirH");
-        auto uboDirV = uploadUniform(device_, bDirV, "DirV");
+
+        if (dirActive) {
+            float dmaxInv[4] = {
+                1.0f / std::max(stock.hd_curves[0].dMax(), 1e-6f),
+                1.0f / std::max(stock.hd_curves[1].dMax(), 1e-6f),
+                1.0f / std::max(stock.hd_curves[2].dMax(), 1e-6f),
+                0.0f
+            };
+            float dirKappa[4] = {stock.dir_release_kappa[0], stock.dir_release_kappa[1], stock.dir_release_kappa[2], 0.0f};
+            float dirGamma[4] = {stock.dir_release_gamma[0], stock.dir_release_gamma[1], stock.dir_release_gamma[2], 0.0f};
+
+            DevelopPreDirParamsGPU pdp{};
+            pdp.width         = tile.work_w;
+            pdp.height        = tile.work_h;
+            pdp.full_width    = full_w;
+            pdp.full_height   = full_h;
+            pdp.tile_origin_x = tile.apron_origin_x;
+            pdp.tile_origin_y = tile.apron_origin_y;
+            pdp.halo_width    = hd.width;
+            pdp.halo_height   = hd.height;
+            pdp.curve_n       = 256u;
+            pdp.polarity      = (stock.material->polarity == FilmPolarity::Positive) ? 1u : 0u;
+            pdp.logh_min      = logHMin;
+            pdp.logh_max      = logHMax;
+            std::memcpy(pdp.halo_weights, haloW,           sizeof(haloW));
+            std::memcpy(pdp.dmax_inv,     dmaxInv,         sizeof(dmaxInv));
+            std::memcpy(pdp.dir_kappa,    dirKappa,        sizeof(dirKappa));
+            std::memcpy(pdp.dir_gamma,    dirGamma,        sizeof(dirGamma));
+            std::memcpy(pdp.dir_row0,     dirEff.row0,     sizeof(pdp.dir_row0));
+            std::memcpy(pdp.dir_row1,     dirEff.row1,     sizeof(pdp.dir_row1));
+            std::memcpy(pdp.dir_row2,     dirEff.row2,     sizeof(pdp.dir_row2));
+            std::memcpy(pdp.donor_w0,     dirEff.donor_w0, sizeof(pdp.donor_w0));
+            std::memcpy(pdp.donor_w1,     dirEff.donor_w1, sizeof(pdp.donor_w1));
+            std::memcpy(pdp.donor_w2,     dirEff.donor_w2, sizeof(pdp.donor_w2));
+            pdp.donor_count   = hasDonors ? dirEff.donor_count : 0u;
+            uboPreDir = uploadUniform(device_, pdp, "PreDirUBO");
+
+            if (dirRad > 0) {
+                BlurParamsGPU bDirH{tile.work_w, tile.work_h, 1, 0, {dirSig, dirSig, dirSig, 0.0f}, dirRad, 0, 0, 0};
+                BlurParamsGPU bDirV{tile.work_w, tile.work_h, 0, 1, {dirSig, dirSig, dirSig, 0.0f}, dirRad, 0, 0, 0};
+                uboDirH = uploadUniform(device_, bDirH, "DirH");
+                uboDirV = uploadUniform(device_, bDirV, "DirV");
+            }
+        }
 
         DevelopFinalizeEmulsionU16ParamsGPU fp{};
-        fp.out_width    = tile.out_w;
-        fp.out_height   = tile.out_h;
-        fp.full_width   = full_w;
-        fp.full_height  = full_h;
-        fp.roi_x        = tile.out_x;
-        fp.roi_y        = tile.out_y;
-        fp.apron_x      = tile.apron_x;
-        fp.apron_y      = tile.apron_y;
-        fp.halo_width   = hd.width;
-        fp.halo_height  = hd.height;
-        fp.curve_n      = 256u;
-        fp.polarity     = (stock.material->polarity == FilmPolarity::Positive) ? 1u : 0u;
-        fp.logh_min     = logHMin;
-        fp.logh_max     = logHMax;
+        fp.out_width     = tile.out_w;
+        fp.out_height    = tile.out_h;
+        fp.full_width    = full_w;
+        fp.full_height   = full_h;
+        fp.roi_x         = tile.out_x;
+        fp.roi_y         = tile.out_y;
+        fp.apron_x       = tile.apron_x;
+        fp.apron_y       = tile.apron_y;
+        fp.halo_width    = hd.width;
+        fp.halo_height   = hd.height;
+        fp.curve_n       = 256u;
+        fp.has_dir       = dirActive ? 1u : 0u;
+        fp.logh_min      = logHMin;
+        fp.logh_max      = logHMax;
         fp.bleach_bypass = (stock.material->layout == DensityLayout::ColorCMY_Silver) ? std::clamp(sim.bleach_bypass, 0.0f, 1.0f) : 0.0f;
-        fp.frame_seed   = sim.frame_seed;
-        std::memcpy(fp.halo_weights, haloW,    sizeof(haloW));
-        std::memcpy(fp.dmax_inv,     dmaxInv,  sizeof(dmaxInv));
-        std::memcpy(fp.dir_kappa,    dirKappa, sizeof(dirKappa));
-        std::memcpy(fp.dir_gamma,    dirGamma, sizeof(dirGamma));
-        if (sim.enable_dir) {
-            std::memcpy(fp.dir_row0, dirEff.row0, sizeof(fp.dir_row0));
-            std::memcpy(fp.dir_row1, dirEff.row1, sizeof(fp.dir_row1));
-            std::memcpy(fp.dir_row2, dirEff.row2, sizeof(fp.dir_row2));
-        }
+        fp.frame_seed    = sim.frame_seed;
+        std::memcpy(fp.halo_weights, haloW, sizeof(haloW));
         fp.dst_offset_x     = dst_offset_x;
         fp.dst_offset_y     = dst_offset_y;
         for (int i = 0; i < 4; ++i) fp.carrier_rect[i] = sim.carrier_rect_px[i];
@@ -1025,23 +1057,38 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
                 enc.dispatchCompute(pso_upstream_expose_, {bUp, tUp, {}}, tile.work_w, tile.work_h, 1, 16, 16, 1);
             }
 
+            if (hasDonors) {
+                if (leakPass.active()) {
+                    leakPass.dispatch(enc, donorUp, scene_tex, donorExpLut, donorExpTex.handle());
+                } else {
+                    BufferBinding bDUp[1] = {{uboDonorUp, 0}};
+                    TextureBinding tDUp[3] = {{scene_tex}, {donorExpLut}, {donorExpTex.handle()}};
+                    enc.dispatchCompute(pso_upstream_expose_, {bDUp, tDUp, {}}, tile.work_w, tile.work_h, 1, 16, 16, 1);
+                }
+            }
+
             const GpuTextureHandle mtfSrc = encodeEmulsionMtf(
                 enc, mtf, pso_blur_h16_, pso_blur_v16_, pso_blur_v16_mix_, tile.work_w, tile.work_h,
                 expTex.handle(), mtfTmp.handle(), mtfOut.handle());
 
-            BufferBinding bPD[2] = {{uboPreDir, 0}, {bufHd, 0}};
-            TextureBinding tPD[3] = {{mtfSrc}, {global_halo_tex}, {preDir.handle()}};
-            enc.dispatchCompute(pso_dev_pre_dir_, {bPD, tPD, {}}, tile.work_w, tile.work_h, 1, 16, 16, 1);
+            GpuTextureHandle dirSrc = mtfSrc;
+            if (dirActive) {
+                BufferBinding bPD[2] = {{uboPreDir, 0}, {bufHd, 0}};
+                TextureBinding tPD[4] = {{mtfSrc}, {global_halo_tex},
+                                         {hasDonors ? donorExpTex.handle() : mtfSrc},
+                                         {preDir.handle()}};
+                enc.dispatchCompute(pso_dev_pre_dir_, {bPD, tPD, {}}, tile.work_w, tile.work_h, 1, 16, 16, 1);
 
-            GpuTextureHandle dirSrc = preDir.handle();
-            if (dirRad > 0) {
-                BufferBinding bDH[1] = {{uboDirH, 0}};
-                TextureBinding tDH[2] = {{preDir.handle()}, {mtfTmp.handle()}};
-                enc.dispatchCompute(pso_blur_h16_, {bDH, tDH, {}}, tile.work_w, tile.work_h, 1, 128, 1, 1);
-                BufferBinding bDV[1] = {{uboDirV, 0}};
-                TextureBinding tDV[2] = {{mtfTmp.handle()}, {preDir.handle()}};
-                enc.dispatchCompute(pso_blur_v16_, {bDV, tDV, {}}, tile.work_w, tile.work_h, 1, 4, 64, 1);
                 dirSrc = preDir.handle();
+                if (dirRad > 0) {
+                    BufferBinding bDH[1] = {{uboDirH, 0}};
+                    TextureBinding tDH[2] = {{preDir.handle()}, {mtfTmp.handle()}};
+                    enc.dispatchCompute(pso_blur_h16_, {bDH, tDH, {}}, tile.work_w, tile.work_h, 1, 128, 1, 1);
+                    BufferBinding bDV[1] = {{uboDirV, 0}};
+                    TextureBinding tDV[2] = {{mtfTmp.handle()}, {preDir.handle()}};
+                    enc.dispatchCompute(pso_blur_v16_, {bDV, tDV, {}}, tile.work_w, tile.work_h, 1, 4, 64, 1);
+                    dirSrc = preDir.handle();
+                }
             }
 
             BufferBinding bF[3]  = {{uboFin, 0}, {bufHd, 0}, {pitchAtlas->table_buf, 0}};
@@ -1050,14 +1097,15 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
             enc.dispatchCompute(pso_dev_emulsion_u16_, {bF, tF, sF}, tile.out_w, tile.out_h, 1, 8, 8, 1);
         }, &st);
 
-        device_.destroyBuffer(uboPreDir);
-        device_.destroyBuffer(uboDirH);
-        device_.destroyBuffer(uboDirV);
+        if (uboPreDir.valid()) device_.destroyBuffer(uboPreDir);
+        if (uboDirH.valid())   device_.destroyBuffer(uboDirH);
+        if (uboDirV.valid())   device_.destroyBuffer(uboDirV);
         device_.destroyBuffer(uboFin);
     }
 
     device_.destroyBuffer(bufHd);
     device_.destroyBuffer(uboUp);
+    if (uboDonorUp.valid()) device_.destroyBuffer(uboDonorUp);
     out_gpu_ms = st.gpu_ms;
     return ok;
 }
@@ -1100,9 +1148,7 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
     DigitalOutputParamsGPU dgP{};
 
     if (req.medium == OutputMediumKind::DirectView) {
-        Spectrum81 lamp = (req.direct_view.backlight_kelvin > 0.0f)
-            ? planckianIlluminantNorm(req.direct_view.backlight_kelvin)
-            : illuminantD65Norm();
+        Spectrum81 lamp = directViewLampForKelvin(req.direct_view.backlight_kelvin, mat.polarity);
         const bool useSlideMidgrey = req.direct_view.adapt_to_midgrey
             && (mat.polarity == FilmPolarity::Positive) && !isMono;
         const bool adaptLad = useSlideMidgrey && req.direct_view.normalize_to_clear_base;
@@ -1742,8 +1788,7 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
     RoiRect effRoi{};
     if (!validateRoiWithinScene(req.roi, sd.width, sd.height, effRoi)) return res;
 
-    auto stockOpt = pack_.resolveFilmStock(req.simulate.stock_id, req.simulate.push_pull_stops,
-                                           req.simulate.preserve_status_a_curves);
+    auto stockOpt = pack_.resolveFilmStock(req.simulate.stock_id, req.simulate.push_pull_stops);
     if (!stockOpt || !stockOpt->material) return res;
 
     auto expLut = lut_cache_.getOrBuildExposureLUT(*stockOpt, req.simulate.match_working_white_balance,
@@ -1868,11 +1913,14 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
         return res;
     }
 
+    const bool dirActive = !isMono && req.simulate.enable_dir && dirEff.active;
+    const bool hasDonors = dirActive && dirEff.donor_count > 0u && !stockOpt->donor_layers.empty();
+
     // 2. Plan tiles: single-tile zero-apron for interactive previews <= 2.6 MP; 1536^2 tiles for multi-MP exports!
     // The apron has to cover whichever emulsion MTF scale reaches furthest (the two scales blur in parallel).
     const ResolvedEmulsionMtf apronMtf = resolveEmulsionMtf(*stockOpt, req.simulate.enable_mtf, maxPxPerMM);
     const uint32_t mtfR = static_cast<uint32_t>(std::max(apronMtf.primary_radius, apronMtf.secondary_radius));
-    const uint32_t dirR = req.simulate.enable_dir ? static_cast<uint32_t>(clampCeilToInt(3.0f * dirEff.radius_mm * maxPxPerMM, 0, 48)) : 0u;
+    const uint32_t dirR = dirActive ? static_cast<uint32_t>(clampCeilToInt(3.0f * dirEff.radius_mm * maxPxPerMM, 0, 48)) : 0u;
     const uint32_t simApron = std::max<uint32_t>(32u, mtfR + dirR);
     const uint32_t maxTileEdge = (roiPixels <= 2600000ull) ? std::max(effRoi.w, effRoi.h) : 1536u;
     auto tiles = computeTilePlan(sd.width, sd.height, effRoi, maxTileEdge, simApron);
@@ -1894,23 +1942,49 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
     auto mtfOut  = pool_.acquire({scratchW, scratchH, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
                                   TextureUsage::Sampled | TextureUsage::Storage, "TileMtfOut"});
     TransientTexturePool::Lease preDir;
-    if (!isMono) {
+    if (dirActive) {
         preDir = pool_.acquire({scratchW, scratchH, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
                                 TextureUsage::Sampled | TextureUsage::Storage, "TilePreDir"});
     }
-    if (!expTex.valid() || !mtfTmp.valid() || !mtfOut.valid() || (!isMono && !preDir.valid())) {
+    GpuTextureHandle donorExpLut{};
+    SpectralLUTCache::ScopedPin donorExpPin;
+    TransientTexturePool::Lease donorExpTex;
+    TextureDesc donorExpLutDesc{};
+    if (hasDonors) {
+        donorExpLut = lut_cache_.getOrBuildDonorExposureLUT(
+            *stockOpt, req.simulate.match_working_white_balance, nullptr,
+            req.simulate.camera_sensor.active ? &req.simulate.camera_sensor : nullptr);
+        if (!donorExpLut.valid()) {
+            device_.destroyTexture(devTex);
+            return res;
+        }
+        donorExpPin = SpectralLUTCache::ScopedPin(lut_cache_, donorExpLut);
+        donorExpLutDesc = device_.textureDesc(donorExpLut);
+        donorExpTex = pool_.acquire({scratchW, scratchH, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
+                                     TextureUsage::Sampled | TextureUsage::Storage, "TileDonorExpose"});
+    }
+    if (!expTex.valid() || !mtfTmp.valid() || !mtfOut.valid() ||
+        (dirActive && !preDir.valid()) || (hasDonors && !donorExpTex.valid())) {
         device_.destroyTexture(devTex);
         return res;
     }
 
-    // Build H&D curve ONCE (4096 bytes -> bound inline via setBytes with zero MTLBuffer allocation!)
+    // Build H&D + neutral inhibition + donor release table ONCE in a GPU storage buffer
     float logHMin = -3.5f, logHMax = 2.5f;
-    auto hdTable = buildEffectiveStockCurve256(*stockOpt, req.simulate, logHMin, logHMax);
-    const BufferBinding hdBind = BufferBinding::inlineBytes(hdTable.data(),
-                                                            static_cast<uint32_t>(hdTable.size() * sizeof(Float4)));
+    auto hdTable = isMono
+        ? buildEffectiveStockCurve256(*stockOpt, req.simulate, logHMin, logHMax)
+        : buildEffectiveStockCurve768(*stockOpt, req.simulate, dirEff, req.simulate.enable_dir, logHMin, logHMax);
+    auto bufHd = device_.createBuffer({hdTable.size() * sizeof(Float4), BufferUsage::Storage | BufferUsage::CopyDst, "DevelopHdCurveBuf"});
+    if (!bufHd.valid()) {
+        device_.destroyTexture(devTex);
+        return res;
+    }
+    device_.uploadBuffer(bufHd, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(hdTable.data()),
+                                                         hdTable.size() * sizeof(Float4)));
+    const BufferBinding hdBind{bufHd, 0};
 
     const ResolvedEmulsionMtf mtf = resolveEmulsionMtf(*stockOpt, req.simulate.enable_mtf, pxPerMM);
-    const float dirSig  = (req.simulate.enable_dir && dirEff.radius_mm > 0.0f) ? (dirEff.radius_mm * pxPerMM) : 0.0f;
+    const float dirSig  = (dirActive && dirEff.radius_mm > 0.0f) ? (dirEff.radius_mm * pxPerMM) : 0.0f;
     const int   dirRad  = (dirSig > 0.05f) ? clampCeilToInt(3.0f * dirSig, 1, 48) : 0;
 
     const float haloW[4] = {haloEff.weights_rgb[0], haloEff.weights_rgb[1], haloEff.weights_rgb[2], 0.0f};
@@ -1973,6 +2047,19 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
                 enc.dispatchCompute(pso_upstream_expose_, {bUp, tUp, {}}, tile.work_w, tile.work_h, 1, 16, 16, 1);
             }
 
+            if (hasDonors) {
+                UpstreamExposeParamsGPU donorUp = up;
+                populateExposureLutDomain(donorUp, donorExpLutDesc,
+                                          lut_cache_.reflectancePrior().get(), req.simulate.camera_sensor);
+                if (leakPass.active()) {
+                    leakPass.dispatch(enc, donorUp, req.scene_tex, donorExpLut, donorExpTex.handle());
+                } else {
+                    BufferBinding bDUp[1] = {BufferBinding::inlineBytes(&donorUp, sizeof(donorUp))};
+                    TextureBinding tDUp[3] = {{req.scene_tex}, {donorExpLut}, {donorExpTex.handle()}};
+                    enc.dispatchCompute(pso_upstream_expose_, {bDUp, tDUp, {}}, tile.work_w, tile.work_h, 1, 16, 16, 1);
+                }
+            }
+
             const GpuTextureHandle mtfSrc = encodeEmulsionMtf(
                 enc, mtf, pso_blur_h16_, pso_blur_v16_, pso_blur_v16_mix_, tile.work_w, tile.work_h,
                 expTex.handle(), mtfTmp.handle(), mtfOut.handle());
@@ -2023,67 +2110,71 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
                     SamplerBinding sM[1] = {{pitchAtlas->sampler}};
                     enc.dispatchCompute(pso_dev_emulsion_mono_, {bM, tM, sM}, tile.out_w, tile.out_h, 1, 8, 8, 1);
             } else {
-                DevelopPreDirParamsGPU pdp{};
-                pdp.width         = tile.work_w;
-                pdp.height        = tile.work_h;
-                pdp.full_width    = sd.width;
-                pdp.full_height   = sd.height;
-                pdp.tile_origin_x = tile.apron_origin_x;
-                pdp.tile_origin_y = tile.apron_origin_y;
-                pdp.halo_width    = hW;
-                pdp.halo_height   = hH;
-                pdp.curve_n       = 256u;
-                pdp.polarity      = (stockOpt->material->polarity == FilmPolarity::Positive) ? 1u : 0u;
-                pdp.logh_min      = logHMin;
-                pdp.logh_max      = logHMax;
-                std::memcpy(pdp.halo_weights, haloW,    sizeof(haloW));
-                std::memcpy(pdp.dmax_inv,     dmaxInv,  sizeof(dmaxInv));
-                std::memcpy(pdp.dir_kappa,    dirKappa, sizeof(dirKappa));
-                std::memcpy(pdp.dir_gamma,    dirGamma, sizeof(dirGamma));
+                GpuTextureHandle dirSrc = mtfSrc;
+                if (dirActive) {
+                    DevelopPreDirParamsGPU pdp{};
+                    pdp.width         = tile.work_w;
+                    pdp.height        = tile.work_h;
+                    pdp.full_width    = sd.width;
+                    pdp.full_height   = sd.height;
+                    pdp.tile_origin_x = tile.apron_origin_x;
+                    pdp.tile_origin_y = tile.apron_origin_y;
+                    pdp.halo_width    = hW;
+                    pdp.halo_height   = hH;
+                    pdp.curve_n       = 256u;
+                    pdp.polarity      = (stockOpt->material->polarity == FilmPolarity::Positive) ? 1u : 0u;
+                    pdp.logh_min      = logHMin;
+                    pdp.logh_max      = logHMax;
+                    std::memcpy(pdp.halo_weights, haloW,           sizeof(haloW));
+                    std::memcpy(pdp.dmax_inv,     dmaxInv,         sizeof(dmaxInv));
+                    std::memcpy(pdp.dir_kappa,    dirKappa,        sizeof(dirKappa));
+                    std::memcpy(pdp.dir_gamma,    dirGamma,        sizeof(dirGamma));
+                    std::memcpy(pdp.dir_row0,     dirEff.row0,     sizeof(pdp.dir_row0));
+                    std::memcpy(pdp.dir_row1,     dirEff.row1,     sizeof(pdp.dir_row1));
+                    std::memcpy(pdp.dir_row2,     dirEff.row2,     sizeof(pdp.dir_row2));
+                    std::memcpy(pdp.donor_w0,     dirEff.donor_w0, sizeof(pdp.donor_w0));
+                    std::memcpy(pdp.donor_w1,     dirEff.donor_w1, sizeof(pdp.donor_w1));
+                    std::memcpy(pdp.donor_w2,     dirEff.donor_w2, sizeof(pdp.donor_w2));
+                    pdp.donor_count   = hasDonors ? dirEff.donor_count : 0u;
 
-                BufferBinding bPD[2] = {BufferBinding::inlineBytes(&pdp, sizeof(pdp)), hdBind};
-                TextureBinding tPD[3] = {{mtfSrc}, {haloOut.handle()}, {preDir.handle()}};
-                enc.dispatchCompute(pso_dev_pre_dir_, {bPD, tPD, {}}, tile.work_w, tile.work_h, 1, 16, 16, 1);
+                    BufferBinding bPD[2] = {BufferBinding::inlineBytes(&pdp, sizeof(pdp)), hdBind};
+                    TextureBinding tPD[4] = {{mtfSrc}, {haloOut.handle()},
+                                             {hasDonors ? donorExpTex.handle() : mtfSrc},
+                                             {preDir.handle()}};
+                    enc.dispatchCompute(pso_dev_pre_dir_, {bPD, tPD, {}}, tile.work_w, tile.work_h, 1, 16, 16, 1);
 
-                GpuTextureHandle dirSrc = preDir.handle();
-                if (dirRad > 0) {
-                    BlurParamsGPU bDirH{tile.work_w, tile.work_h, 1, 0, {dirSig, dirSig, dirSig, 0.0f}, dirRad, 0, 0, 0};
-                    BlurParamsGPU bDirV{tile.work_w, tile.work_h, 0, 1, {dirSig, dirSig, dirSig, 0.0f}, dirRad, 0, 0, 0};
-                    BufferBinding bDH[1] = {BufferBinding::inlineBytes(&bDirH, sizeof(bDirH))};
-                    TextureBinding tDH[2] = {{preDir.handle()}, {mtfTmp.handle()}};
-                    enc.dispatchCompute(pso_blur_h16_, {bDH, tDH, {}}, tile.work_w, tile.work_h, 1, 128, 1, 1);
-                    BufferBinding bDV[1] = {BufferBinding::inlineBytes(&bDirV, sizeof(bDirV))};
-                    TextureBinding tDV[2] = {{mtfTmp.handle()}, {preDir.handle()}};
-                    enc.dispatchCompute(pso_blur_v16_, {bDV, tDV, {}}, tile.work_w, tile.work_h, 1, 4, 64, 1);
                     dirSrc = preDir.handle();
+                    if (dirRad > 0) {
+                        BlurParamsGPU bDirH{tile.work_w, tile.work_h, 1, 0, {dirSig, dirSig, dirSig, 0.0f}, dirRad, 0, 0, 0};
+                        BlurParamsGPU bDirV{tile.work_w, tile.work_h, 0, 1, {dirSig, dirSig, dirSig, 0.0f}, dirRad, 0, 0, 0};
+                        BufferBinding bDH[1] = {BufferBinding::inlineBytes(&bDirH, sizeof(bDirH))};
+                        TextureBinding tDH[2] = {{preDir.handle()}, {mtfTmp.handle()}};
+                        enc.dispatchCompute(pso_blur_h16_, {bDH, tDH, {}}, tile.work_w, tile.work_h, 1, 128, 1, 1);
+                        BufferBinding bDV[1] = {BufferBinding::inlineBytes(&bDirV, sizeof(bDirV))};
+                        TextureBinding tDV[2] = {{mtfTmp.handle()}, {preDir.handle()}};
+                        enc.dispatchCompute(pso_blur_v16_, {bDV, tDV, {}}, tile.work_w, tile.work_h, 1, 4, 64, 1);
+                        dirSrc = preDir.handle();
+                    }
                 }
 
                 DevelopFinalizeEmulsionU16ParamsGPU fp{};
-                fp.out_width    = tile.out_w;
-                fp.out_height   = tile.out_h;
-                fp.full_width   = sd.width;
-                fp.full_height  = sd.height;
-                fp.roi_x        = tile.out_x;
-                fp.roi_y        = tile.out_y;
-                fp.apron_x      = tile.apron_x;
-                fp.apron_y      = tile.apron_y;
-                fp.halo_width   = hW;
-                fp.halo_height  = hH;
-                fp.curve_n      = 256u;
-                fp.polarity     = (stockOpt->material->polarity == FilmPolarity::Positive) ? 1u : 0u;
-                fp.logh_min     = logHMin;
-                fp.logh_max     = logHMax;
+                fp.out_width     = tile.out_w;
+                fp.out_height    = tile.out_h;
+                fp.full_width    = sd.width;
+                fp.full_height   = sd.height;
+                fp.roi_x         = tile.out_x;
+                fp.roi_y         = tile.out_y;
+                fp.apron_x       = tile.apron_x;
+                fp.apron_y       = tile.apron_y;
+                fp.halo_width    = hW;
+                fp.halo_height   = hH;
+                fp.curve_n       = 256u;
+                fp.has_dir       = dirActive ? 1u : 0u;
+                fp.logh_min      = logHMin;
+                fp.logh_max      = logHMax;
                 fp.bleach_bypass = (stockOpt->material->layout == DensityLayout::ColorCMY_Silver) ? std::clamp(req.simulate.bleach_bypass, 0.0f, 1.0f) : 0.0f;
-                fp.frame_seed   = req.simulate.frame_seed;
-                std::memcpy(fp.halo_weights, haloW,    sizeof(haloW));
-                std::memcpy(fp.dmax_inv,     dmaxInv,  sizeof(dmaxInv));
-                std::memcpy(fp.dir_kappa,    dirKappa, sizeof(dirKappa));
-                std::memcpy(fp.dir_gamma,    dirGamma, sizeof(dirGamma));
-                if (req.simulate.enable_dir) {
-                    std::memcpy(fp.dir_row0, dirEff.row0, sizeof(fp.dir_row0));
-                    std::memcpy(fp.dir_row1, dirEff.row1, sizeof(fp.dir_row1));
-                    std::memcpy(fp.dir_row2, dirEff.row2, sizeof(fp.dir_row2));
-                }
+                fp.frame_seed    = req.simulate.frame_seed;
+                std::memcpy(fp.halo_weights, haloW, sizeof(haloW));
                 fp.dst_offset_x     = dstOffX;
                 fp.dst_offset_y     = dstOffY;
                 for (int i = 0; i < 4; ++i) fp.carrier_rect[i] = req.simulate.carrier_rect_px[i];
@@ -2115,6 +2206,8 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
             }
         }
     }, &st);
+
+    device_.destroyBuffer(bufHd);
 
     if (!ok) {
         device_.destroyTexture(devTex);
@@ -2161,8 +2254,7 @@ RenderResult FilmEngineRuntime::renderStill(const RenderRequest& req) {
     if (!validateRoiWithinScene(req.roi, sd.width, sd.height, effRoi)) return res;
     if (td.width != effRoi.w || td.height != effRoi.h) return res;
 
-    auto stockOpt = pack_.resolveFilmStock(req.simulate.stock_id, req.simulate.push_pull_stops,
-                                           req.simulate.preserve_status_a_curves);
+    auto stockOpt = pack_.resolveFilmStock(req.simulate.stock_id, req.simulate.push_pull_stops);
     if (!stockOpt || !stockOpt->material) return res;
 
     // When rendering a sub-frame ROI with spatial OutputEffects active, expand developed ROI by fxApron
@@ -2218,8 +2310,7 @@ bool FilmEngineRuntime::renderTiled(const RenderRequest& base_req,
     RoiRect effRoi{};
     if (!validateRoiWithinScene(base_req.roi, sd.width, sd.height, effRoi)) return false;
 
-    auto stockOpt = pack_.resolveFilmStock(base_req.simulate.stock_id, base_req.simulate.push_pull_stops,
-                                           base_req.simulate.preserve_status_a_curves);
+    auto stockOpt = pack_.resolveFilmStock(base_req.simulate.stock_id, base_req.simulate.push_pull_stops);
     if (!stockOpt || !stockOpt->material) return false;
     auto expLut = lut_cache_.getOrBuildExposureLUT(*stockOpt, base_req.simulate.match_working_white_balance,
                                                    nullptr, base_req.simulate.camera_sensor.active ? &base_req.simulate.camera_sensor : nullptr);
@@ -2250,7 +2341,9 @@ bool FilmEngineRuntime::renderTiled(const RenderRequest& base_req,
     const ResolvedEmulsionMtf apronMtf = resolveEmulsionMtf(*stockOpt, base_req.simulate.enable_mtf, pxPerMM);
     uint32_t mtfR = static_cast<uint32_t>(std::max(apronMtf.primary_radius, apronMtf.secondary_radius));
     const auto dirEffTile = resolveEffectiveDir(*stockOpt, base_req.simulate);
-    uint32_t dirR = base_req.simulate.enable_dir ? static_cast<uint32_t>(clampCeilToInt(3.0f * dirEffTile.radius_mm * pxPerMM, 0, 48)) : 0u;
+    uint32_t dirR = (base_req.simulate.enable_dir && dirEffTile.active)
+        ? static_cast<uint32_t>(clampCeilToInt(3.0f * dirEffTile.radius_mm * pxPerMM, 0, 48))
+        : 0u;
     uint32_t simApron = std::max<uint32_t>(32u, mtfR + dirR);
     uint32_t fxApron  = base_req.output_effects.isActive()
         ? static_cast<uint32_t>(clampCeilToInt(3.0f * std::max(base_req.output_effects.sharpen_sigma_px, 0.5f), 1, 48))

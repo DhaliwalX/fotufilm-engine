@@ -679,8 +679,10 @@ def extract_grain_physics(stock_json: dict, default_law: int, default_fog: float
     else:
         shares = [0.25, 0.25, 0.25, 0.25]
     coat_scale = min(max(float(pop.get("coatingDensityScale", 1.0)), 0.25), 4.0)
+    read_raw = stock_json.get("granularityReadDensity")
+    read_basis = "Net" if read_raw == "net" else ("Gross" if read_raw == "gross" else "Auto")
 
-    return {
+    out_g = {
         "density_law": density_law,
         "fog_density": round(fog_density, 6),
         "density_profile": [round(x, 6) for x in flat_prof],
@@ -690,6 +692,9 @@ def extract_grain_physics(stock_json: dict, default_law: int, default_fog: float
         "crystal_sublayer_shares": [round(x, 6) for x in shares],
         "crystal_coating_scale": round(coat_scale, 6),
     }
+    if read_basis != "Auto":
+        out_g["read_basis"] = read_basis
+    return out_g
 
 
 def fit_cubic_neutral_basis(curves_spec, is_reversal):
@@ -740,7 +745,7 @@ def import_film_stock(stock_json, silver_unit,
     ref_curves_spec = stock_json["curves"]
 
     # Helper to build conditions list (reference stops=0.0 + all development.conditions sorted by push_pull_stops)
-    raw_conds = [(0.0, ref_curves_spec, 1.0, None)]
+    raw_conds = [(0.0, ref_curves_spec, 1.0, None, None)]
     dev_spec = stock_json.get("development")
     if dev_spec and dev_spec.get("conditions"):
         for cspec in dev_spec["conditions"]:
@@ -752,6 +757,7 @@ def import_film_stock(stock_json, silver_unit,
                 cspec["curves"],
                 float(cspec.get("couplerScale") or 1.0),
                 cspec.get("adjacencyStrength"),
+                cspec.get("donorCurves"),
             ))
     raw_conds.sort(key=lambda t: t[0])
 
@@ -759,6 +765,36 @@ def import_film_stock(stock_json, silver_unit,
     base_kappa = [max(float(x), 1e-4) for x in (stock_json.get("couplerReleaseKappa") or [1.0, 1.0, 1.0])]
     base_gamma = [max(float(x), 0.1) for x in (stock_json.get("couplerReleaseGamma") or [1.0, 1.0, 1.0])]
     adj_rad = max(0.0, min(5.0, float(stock_json.get("adjacencyRadiusMM") or 0.0)))
+    base_adj_strength = round(max(0.0, min(4.0, float(stock_json.get("adjacencyStrength") or 0.0))), 6)
+
+    def sample_donor_activation_curve(cspec):
+        dmin = float(cspec["dMin"])
+        rng = max(curve_spec_dmax(cspec) - dmin, 1e-6)
+        pts = []
+        for i in range(121):
+            lh = -3.5 + 6.0 * i / 120.0
+            act = min(max((eval_curve_spec(cspec, lh) - dmin) / rng, 0.0), 1.0)
+            pts.append({"log_h": round(lh, 6), "density": round(act, 6)})
+        return {"layer": "Donor", "basis": "AnalyticalNet", "points": pts}
+
+    donor_entries = []
+    if not is_mono:
+        for idx, dspec in enumerate((stock_json.get("donorLayers") or [])[:3]):
+            dsens = [max(0.0, float(v)) for v in (dspec.get("sensitivity") or [])]
+            if len(dsens) != kSpectralBands or max(dsens) <= 0.0:
+                continue
+            dinhib = ([float(v) for v in (dspec.get("inhibition") or [])] + [0.0, 0.0, 0.0])[:3]
+            dkappa = max(float(dspec.get("releaseKappa") if dspec.get("releaseKappa") is not None else 1.0), 1e-4)
+            dgamma = max(float(dspec.get("releaseGamma") if dspec.get("releaseGamma") is not None else 1.0), 0.1)
+            dcurve = sample_donor_activation_curve(dspec["curve"])
+            donor_entries.append({
+                "name": str(dspec.get("name") or f"Donor{idx}"),
+                "spectral_sensitivity": sampled_curve(dsens),
+                "inhibition": [round(v, 6) for v in dinhib],
+                "release_kappa": round(dkappa, 6),
+                "release_gamma": round(dgamma, 6),
+                "curve": dcurve,
+            })
 
     # Determine halation stack directly from profile's per-channel halationStrength * halationLookScale
     mtf_raw = [float(x) for x in (stock_json.get("emulsionDiffusionMM") or [0.006, 0.005, 0.005])]
@@ -786,18 +822,22 @@ def import_film_stock(stock_json, silver_unit,
             mono_sens = [max(0.0, v) for v in sens_3[1]]
 
         cond_entries = []
-        for stops, cspecs, _cscale, _adj in raw_conds:
+        for stops, cspecs, _cscale, c_adj, _cdonors in raw_conds:
             c0 = cspecs[0]
             # Preserve push/pull base fog delta above reference dMin!
             pts = [
                 {"log_h": round(lh, 6), "density": round(max(0.0, eval_curve_spec(c0, lh) - ref_dmin), 6)}
                 for lh in lh_grid
             ]
-            cond_entries.append({
+            cond_adj = round(max(0.0, min(4.0, float(c_adj))), 6) if c_adj is not None else base_adj_strength
+            cond_obj = {
                 "push_pull_stops": float(stops),
                 "curves": [{"layer": "Mono", "basis": "AnalyticalNet", "points": pts}],
                 "adjacency_radius_mm": adj_rad,
-            })
+            }
+            if cond_adj > 0.0:
+                cond_obj["adjacency_strength"] = cond_adj
+            cond_entries.append(cond_obj)
 
         # Published B&W sensitometry curves are calibrated in diffuse visual density
         # (matching SpectralGrid.dyes(family: .monochrome) where sum of 3x(1/3) == 1.0).
@@ -871,7 +911,7 @@ def import_film_stock(stock_json, silver_unit,
         lh_grid = [-3.0 + 5.5 * i / 165.0 for i in range(166)]
 
         cond_entries = []
-        for stops, cspecs, cscale, _adj in raw_conds:
+        for stops, cspecs, cscale, c_adj, cdonors in raw_conds:
             dmaxes = [curve_spec_dmax(cspecs[c]) for c in range(3)]
             if is_refl:
                 # Integral instant reflection print: cubic neutral alignment in AnalyticalNet
@@ -934,15 +974,22 @@ def import_film_stock(stock_json, silver_unit,
                                for i in range(len(lh_grid))]
                         curves_out.append({"layer": kLayerNames[c], "basis": "AnalyticalNet", "points": pts})
 
+            cond_adj = round(max(0.0, min(4.0, float(c_adj))), 6) if c_adj is not None else base_adj_strength
             cond_obj = {
                 "push_pull_stops": float(stops),
                 "curves": curves_out,
             }
-            if any(abs(v) > 1e-6 for v in base_dir_flat):
+            any_dir = any(abs(v) > 1e-6 for v in base_dir_flat)
+            if any_dir:
                 cond_obj["dir_matrix_3x3"] = [v * cscale for v in base_dir_flat]
                 cond_obj["dir_release_kappa"] = base_kappa
                 cond_obj["dir_release_gamma"] = base_gamma
+            if any_dir or cond_adj > 1e-6 or len(donor_entries) > 0:
                 cond_obj["adjacency_radius_mm"] = adj_rad
+            if cond_adj > 0.0:
+                cond_obj["adjacency_strength"] = cond_adj
+            if cdonors and len(donor_entries) > 0:
+                cond_obj["donor_curves"] = [sample_donor_activation_curve(dc) for dc in cdonors[:len(donor_entries)]]
             cond_entries.append(cond_obj)
 
         dye_sets.append({
@@ -968,17 +1015,18 @@ def import_film_stock(stock_json, silver_unit,
             opt["halo_components_mm"] = [0.035, 0.14]
             opt["halo_weights"] = [round(hal_strength[0] * 0.714, 6), round(hal_strength[0] * 0.286, 6)]
         optical_stacks.append(opt)
-        sensitometries.append({
+        sens_obj = {
             "id": f"sens_{sid}",
             "iso": iso,
             "reference_illuminant_kelvin": ref_kelvin,
             "spectral_sensitivities": [sampled_curve(ch) for ch in sens_3],
             "conditions": cond_entries,
-        })
+        }
+        if donor_entries:
+            sens_obj["donor_layers"] = donor_entries
+        sensitometries.append(sens_obj)
         luma_corr = float(stock_json.get("grainLumaCorrelation") if stock_json.get("grainLumaCorrelation") is not None else 0.55)
         lw = [float(x) for x in (stock_json.get("grainLayerWeights") or [1.0, 1.0, 1.15])]
-        if sid == "provia100f":
-            lw = [1.0, 1.0, 1.15]
         g_phys = extract_grain_physics(stock_json, default_law=3, default_fog=0.02)
         granularities.append({
             "id": f"grain_{sid}",
@@ -1013,7 +1061,7 @@ def import_film_stock(stock_json, silver_unit,
     lh_grid = [-3.5 + 6.0 * i / 120.0 for i in range(121)]
     cond_entries = []
     ref_curves_anal = None
-    for stops, cspecs, cscale, _adj in raw_conds:
+    for stops, cspecs, cscale, c_adj, cdonors in raw_conds:
         curves_anal = []
         for c in range(3):
             # Subtract reference dMin so push/pull fog elevation above reference base is preserved!
@@ -1024,14 +1072,20 @@ def import_film_stock(stock_json, silver_unit,
             curves_anal.append({"layer": kLayerNames[c], "basis": "AnalyticalNet", "points": pts})
         if abs(stops) < 1e-4:
             ref_curves_anal = curves_anal
-        cond_entries.append({
+        cond_adj = round(max(0.0, min(4.0, float(c_adj))), 6) if c_adj is not None else base_adj_strength
+        cond_obj = {
             "push_pull_stops": float(stops),
             "curves": curves_anal,
             "dir_matrix_3x3": [v * cscale for v in base_dir_flat],
             "dir_release_kappa": base_kappa,
             "dir_release_gamma": base_gamma,
             "adjacency_radius_mm": adj_rad,
-        })
+        }
+        if cond_adj > 0.0:
+            cond_obj["adjacency_strength"] = cond_adj
+        if cdonors and len(donor_entries) > 0:
+            cond_obj["donor_curves"] = [sample_donor_activation_curve(dc) for dc in cdonors[:len(donor_entries)]]
+        cond_entries.append(cond_obj)
 
     dye_sets.append({
         "id": f"dyes_{sid}",
@@ -1059,13 +1113,16 @@ def import_film_stock(stock_json, silver_unit,
         "halo_weights": halo_w,
         "halo_strength_rgb": [round(hal_strength[c], 8) for c in range(3)],
     })
-    sensitometries.append({
+    sens_obj = {
         "id": f"sens_{sid}",
         "iso": iso,
         "reference_illuminant_kelvin": ref_kelvin,
         "spectral_sensitivities": [sampled_curve(ch) for ch in sens_3],
         "conditions": cond_entries,
-    })
+    }
+    if donor_entries:
+        sens_obj["donor_layers"] = donor_entries
+    sensitometries.append(sens_obj)
     mottle_share = float(stock_json.get("grainMottleShare") if stock_json.get("grainMottleShare") is not None else 0.08)
     mottle_ratio = float(stock_json.get("grainMottleSizeRatio") if stock_json.get("grainMottleSizeRatio") is not None else 4.0)
     luma_corr = float(stock_json.get("grainLumaCorrelation") if stock_json.get("grainLumaCorrelation") is not None else 0.60)

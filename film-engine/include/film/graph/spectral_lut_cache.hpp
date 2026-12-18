@@ -81,6 +81,12 @@ public:
                                                     compute::DispatchStats* out_build_stats = nullptr,
                                                     const CameraSensorObservation* camera_obs = nullptr);
 
+    // AP0-D65 / Camera-Linear Spectral Donor Layer ExposureLUT (packs up to 3 donor sensitivities into channels 0..2)
+    compute::GpuTextureHandle getOrBuildDonorExposureLUT(const assets::ResolvedFilmStock& stock,
+                                                         bool match_working_white_balance = true,
+                                                         compute::DispatchStats* out_build_stats = nullptr,
+                                                         const CameraSensorObservation* camera_obs = nullptr);
+
     // 33^3 DevelopedFilm -> Receiver log10(H) LUT (RGBA32Float Texture3D)
     compute::GpuTextureHandle getOrBuildFilmToReceiverLUT(const core::FilmMaterial& mat,
                                                           const std::array<core::Spectrum81, 3>& recv_sens,
@@ -184,6 +190,14 @@ private:
     void evictIfNeeded(bool protect_front = false);
     compute::GpuTextureHandle lookupLru(uint64_t key);
     void insertLru(uint64_t key, compute::GpuTextureHandle tex);
+    compute::GpuTextureHandle getOrBuildExposureLUTForSensitivities(
+        const std::array<core::Spectrum81, 3>& sensitivities,
+        float reference_illuminant_kelvin,
+        bool match_working_white_balance,
+        const char* rpr1_label,
+        const char* maxent_label,
+        compute::DispatchStats* out_build_stats,
+        const CameraSensorObservation* camera_obs = nullptr);
 
     compute::IGpuDevice&                    device_;
     size_t                                  max_entries_ = 64;

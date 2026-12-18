@@ -50,13 +50,19 @@ float emulsionSmoothWave(float x)
 // Transform physical film-mm delta into periodic tile UV in [0, 1)^2 using zero-trig D4 8-way dihedral
 // isometries (0/90/180/270 deg x flip) for isotropic pitch, or axis flips for anisotropic pitch.
 // Keeps 2x2 hardware texture quads strictly axis-aligned in L1 texture cache with zero bilinear diag blur!
-float2 emulsionHexVertexUV(float2 localDeltaMM, int2 vertex, uint stream, uint seed, bool isoRot)
+// For stratum 1 (whose Voronoi cell lattice is rotated +38.2 deg), unrotate the cell-local delta back
+// by -38.2 deg so texture sampling stays strictly axis-aligned with the pixel aperture on BOTH strata.
+float2 emulsionHexVertexUV(float2 localDeltaMM, uint stratum, int2 vertex, uint stream, uint seed, bool isoRot)
 {
     uint h0 = emulsionHash2D(vertex, stream, seed);
     uint h1 = pcgHash(h0 ^ 0xA24BAED4u);
     float2 offset = float2(hashToUnitFloat(h0), hashToUnitFloat(h1));
 
     float2 d = localDeltaMM;
+    if (stratum != 0u) {
+        d = float2( 0.785857f * d.x + 0.618408f * d.y,
+                   -0.618408f * d.x + 0.785857f * d.y);
+    }
     if ((h0 & 1u) != 0u) d.x = -d.x;
     if ((h0 & 2u) != 0u) d.y = -d.y;
     if (isoRot && ((h0 & 4u) != 0u)) {
@@ -157,19 +163,19 @@ float sampleEmulsionStratum(Texture3D<float4> atlas,
 
     // Slot 0 is guaranteed active (b0 >= 1/3 > 0.24) -> unconditional primary fetch!
     float2 vc0 = float2(float(s.v0.x) + 0.5f * float(s.v0.y), 0.86602540f * float(s.v0.y));
-    float2 uv0 = emulsionHexVertexUV((s.p - vc0) * s.spacing, s.v0, stream, seed, isoRot);
+    float2 uv0 = emulsionHexVertexUV((s.p - vc0) * s.spacing, stratum, s.v0, stream, seed, isoRot);
     float4 tv0 = atlas.SampleLevel(smp, float3(uv0.x, uv0.y, zUV), 0.0f);
     uint ch0 = multiBankMono ? ((emulsionHash2D(s.v0, stream + 77u, seed) >> 3u) & 3u) : record;
     float acc = s.a0 * tv0[ch0];
     if (s.a1 > 0.0f) {
         float2 vc = float2(float(s.v1.x) + 0.5f * float(s.v1.y), 0.86602540f * float(s.v1.y));
-        float2 uv = emulsionHexVertexUV((s.p - vc) * s.spacing, s.v1, stream, seed, isoRot);
+        float2 uv = emulsionHexVertexUV((s.p - vc) * s.spacing, stratum, s.v1, stream, seed, isoRot);
         float4 texVal = atlas.SampleLevel(smp, float3(uv.x, uv.y, zUV), 0.0f);
         uint ch = multiBankMono ? ((emulsionHash2D(s.v1, stream + 77u, seed) >> 3u) & 3u) : record;
         acc += s.a1 * texVal[ch];
         if (s.a2 > 0.0f) {
             float2 vc2 = float2(float(s.v2.x) + 0.5f * float(s.v2.y), 0.86602540f * float(s.v2.y));
-            float2 uv2 = emulsionHexVertexUV((s.p - vc2) * s.spacing, s.v2, stream, seed, isoRot);
+            float2 uv2 = emulsionHexVertexUV((s.p - vc2) * s.spacing, stratum, s.v2, stream, seed, isoRot);
             float4 texVal2 = atlas.SampleLevel(smp, float3(uv2.x, uv2.y, zUV), 0.0f);
             uint ch2 = multiBankMono ? ((emulsionHash2D(s.v2, stream + 77u, seed) >> 3u) & 3u) : record;
             acc += s.a2 * texVal2[ch2];
@@ -228,15 +234,15 @@ float3 sampleEmulsionRgbStratumFast(Texture3D<float4> atlas,
 
     // Slot 0 is guaranteed active (b0 >= 1/3 > 0.24) -> unconditional primary RGBA fetch; slot 2 nested inside slot 1!
     float2 vc0 = float2(float(s.v0.x) + 0.5f * float(s.v0.y), 0.86602540f * float(s.v0.y));
-    float2 uv0 = emulsionHexVertexUV((s.p - vc0) * s.spacing, s.v0, stream, seed, isoRot);
+    float2 uv0 = emulsionHexVertexUV((s.p - vc0) * s.spacing, stratum, s.v0, stream, seed, isoRot);
     float3 acc = s.a0 * atlas.SampleLevel(smp, float3(uv0.x, uv0.y, zUV), 0.0f).xyz;
     if (s.a1 > 0.0f) {
         float2 vc = float2(float(s.v1.x) + 0.5f * float(s.v1.y), 0.86602540f * float(s.v1.y));
-        float2 uv = emulsionHexVertexUV((s.p - vc) * s.spacing, s.v1, stream, seed, isoRot);
+        float2 uv = emulsionHexVertexUV((s.p - vc) * s.spacing, stratum, s.v1, stream, seed, isoRot);
         acc += s.a1 * atlas.SampleLevel(smp, float3(uv.x, uv.y, zUV), 0.0f).xyz;
         if (s.a2 > 0.0f) {
             float2 vc2 = float2(float(s.v2.x) + 0.5f * float(s.v2.y), 0.86602540f * float(s.v2.y));
-            float2 uv2 = emulsionHexVertexUV((s.p - vc2) * s.spacing, s.v2, stream, seed, isoRot);
+            float2 uv2 = emulsionHexVertexUV((s.p - vc2) * s.spacing, stratum, s.v2, stream, seed, isoRot);
             acc += s.a2 * atlas.SampleLevel(smp, float3(uv2.x, uv2.y, zUV), 0.0f).xyz;
         }
     }
@@ -354,15 +360,15 @@ float3 sampleEmulsionRgbUnitStream(Texture3D<float4> atlas,
     const uint stream = 300u;
 
     float2 vc0 = float2(float(s.v0.x) + 0.5f * float(s.v0.y), 0.86602540f * float(s.v0.y));
-    float2 uv0 = emulsionHexVertexUV((s.p - vc0) * s.spacing, s.v0, stream, seed, isoRot);
+    float2 uv0 = emulsionHexVertexUV((s.p - vc0) * s.spacing, 0u, s.v0, stream, seed, isoRot);
     float3 y = s.a0 * atlas.SampleLevel(smp, float3(uv0.x, uv0.y, zUV), 0.0f).xyz;
     if (s.a1 > 0.0f) {
         float2 vc1 = float2(float(s.v1.x) + 0.5f * float(s.v1.y), 0.86602540f * float(s.v1.y));
-        float2 uv1 = emulsionHexVertexUV((s.p - vc1) * s.spacing, s.v1, stream, seed, isoRot);
+        float2 uv1 = emulsionHexVertexUV((s.p - vc1) * s.spacing, 0u, s.v1, stream, seed, isoRot);
         y += s.a1 * atlas.SampleLevel(smp, float3(uv1.x, uv1.y, zUV), 0.0f).xyz;
         if (s.a2 > 0.0f) {
             float2 vc2 = float2(float(s.v2.x) + 0.5f * float(s.v2.y), 0.86602540f * float(s.v2.y));
-            float2 uv2 = emulsionHexVertexUV((s.p - vc2) * s.spacing, s.v2, stream, seed, isoRot);
+            float2 uv2 = emulsionHexVertexUV((s.p - vc2) * s.spacing, 0u, s.v2, stream, seed, isoRot);
             y += s.a2 * atlas.SampleLevel(smp, float3(uv2.x, uv2.y, zUV), 0.0f).xyz;
         }
     }
@@ -395,19 +401,19 @@ float sampleEmulsionRecordUnitStream(Texture3D<float4> atlas,
     uint stream = 300u + record;
 
     float2 vc0 = float2(float(s.v0.x) + 0.5f * float(s.v0.y), 0.86602540f * float(s.v0.y));
-    float2 uv0 = emulsionHexVertexUV((s.p - vc0) * s.spacing, s.v0, stream, seed, isoRot);
+    float2 uv0 = emulsionHexVertexUV((s.p - vc0) * s.spacing, 0u, s.v0, stream, seed, isoRot);
     float4 tv0 = atlas.SampleLevel(smp, float3(uv0.x, uv0.y, zUV), 0.0f);
     uint ch0 = multiBankMono ? ((emulsionHash2D(s.v0, stream + 77u, seed) >> 3u) & 3u) : record;
     float y = s.a0 * tv0[ch0];
     if (s.a1 > 0.0f) {
         float2 vc1 = float2(float(s.v1.x) + 0.5f * float(s.v1.y), 0.86602540f * float(s.v1.y));
-        float2 uv1 = emulsionHexVertexUV((s.p - vc1) * s.spacing, s.v1, stream, seed, isoRot);
+        float2 uv1 = emulsionHexVertexUV((s.p - vc1) * s.spacing, 0u, s.v1, stream, seed, isoRot);
         float4 tv1 = atlas.SampleLevel(smp, float3(uv1.x, uv1.y, zUV), 0.0f);
         uint ch1 = multiBankMono ? ((emulsionHash2D(s.v1, stream + 77u, seed) >> 3u) & 3u) : record;
         y += s.a1 * tv1[ch1];
         if (s.a2 > 0.0f) {
             float2 vc2 = float2(float(s.v2.x) + 0.5f * float(s.v2.y), 0.86602540f * float(s.v2.y));
-            float2 uv2 = emulsionHexVertexUV((s.p - vc2) * s.spacing, s.v2, stream, seed, isoRot);
+            float2 uv2 = emulsionHexVertexUV((s.p - vc2) * s.spacing, 0u, s.v2, stream, seed, isoRot);
             float4 tv2 = atlas.SampleLevel(smp, float3(uv2.x, uv2.y, zUV), 0.0f);
             uint ch2 = multiBankMono ? ((emulsionHash2D(s.v2, stream + 77u, seed) >> 3u) & 3u) : record;
             y += s.a2 * tv2[ch2];

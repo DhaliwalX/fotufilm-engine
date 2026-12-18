@@ -375,8 +375,18 @@ struct alignas(16) DevelopPreDirParamsGPU {
     float    dmax_inv[4] = {0.25f, 0.25f, 0.25f, 0.0f};
     float    dir_kappa[4] = {1.0f, 1.0f, 1.0f, 0.0f};
     float    dir_gamma[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+    float    dir_row0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    dir_row1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    dir_row2[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    donor_w0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    donor_w1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    donor_w2[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    uint32_t donor_count = 0;
+    uint32_t pad0 = 0;
+    uint32_t pad1 = 0;
+    uint32_t pad2 = 0;
 };
-static_assert(sizeof(DevelopPreDirParamsGPU) == 112, "DevelopPreDirParamsGPU layout mismatch");
+static_assert(sizeof(DevelopPreDirParamsGPU) == 224, "DevelopPreDirParamsGPU layout mismatch");
 
 struct alignas(16) EmulsionGrainParamsGPU {
     float    d_max_and_scale[4]        = {2.0f, 2.0f, 2.0f, 1.0f};
@@ -398,27 +408,21 @@ struct alignas(16) DevelopFinalizeEmulsionU16ParamsGPU {
     uint32_t               halo_width = 1;
     uint32_t               halo_height = 1;
     uint32_t               curve_n = 256;
-    uint32_t               polarity = 0;
+    uint32_t               has_dir = 0;
     float                  logh_min = -4.0f;
     float                  logh_max = 3.0f;
     float                  bleach_bypass = 0.0f;
     uint32_t               frame_seed = 42;
     float                  halo_weights[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float                  dmax_inv[4] = {0.25f, 0.25f, 0.25f, 0.0f};
-    float                  dir_kappa[4] = {1.0f, 1.0f, 1.0f, 0.0f};
-    float                  dir_row0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float                  dir_row1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float                  dir_row2[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     uint32_t               dst_offset_x = 0;
     uint32_t               dst_offset_y = 0;
     uint32_t               pad0 = 0;
     uint32_t               pad1 = 0;
-    float                  dir_gamma[4] = {1.0f, 1.0f, 1.0f, 0.0f};
     float                  carrier_rect[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float                  carrier_geom[4] = {0.0f, -1.0f, 0.0f, 1.0f};
     EmulsionGrainParamsGPU grain{};
 };
-static_assert(sizeof(DevelopFinalizeEmulsionU16ParamsGPU) == 288, "DevelopFinalizeEmulsionU16ParamsGPU layout mismatch");
+static_assert(sizeof(DevelopFinalizeEmulsionU16ParamsGPU) == 192, "DevelopFinalizeEmulsionU16ParamsGPU layout mismatch");
 
 struct alignas(16) DevelopFinalizeEmulsionMonoParamsGPU {
     uint32_t               out_width = 0;
@@ -457,15 +461,12 @@ struct alignas(16) StreamDevelopParamsGPU {
     float                  bleach_bypass = 0.0f;
     uint32_t               frame_seed = 42;
     float                  halo_weights[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float                  dir_row0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float                  dir_row1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float                  dir_row2[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float                  carrier_rect[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float                  carrier_geom[4] = {0.0f, -1.0f, 0.0f, 1.0f};
     float                  inline_mtf[4]   = {0.0f, 0.0f, 0.0f, 0.0f}; // xyz = per-channel blur blend, w = bilinear tap offset px (0=off)
     EmulsionGrainParamsGPU grain{};
 };
-static_assert(sizeof(StreamDevelopParamsGPU) == 208, "StreamDevelopParamsGPU layout mismatch");
+static_assert(sizeof(StreamDevelopParamsGPU) == 160, "StreamDevelopParamsGPU layout mismatch");
 
 struct alignas(16) ViewingBpcParamsGPU {
     float white_xyz_and_strength[4] = {0.95045593f, 1.0f, 1.08905775f, 0.0f};
@@ -1039,11 +1040,31 @@ inline ResolvedHalationParams resolveEffectiveHalation(const assets::ResolvedFil
     return out;
 }
 
+inline float evalHillReleaseCPU(float a, float k, float g) noexcept {
+    const float ac = std::clamp(a, 0.0f, 1.0f);
+    const float om = 1.0f - ac;
+    const float kk = std::max(k, 1e-6f);
+    const float gg = std::max(g, 0.1f);
+    if (std::abs(gg - 1.0f) < 1e-4f) return ac / std::max(ac + kk * om, 1e-8f);
+    if (std::abs(gg - 2.0f) < 1e-4f) {
+        const float rel = ac * ac, ret = om * om;
+        return rel / std::max(rel + kk * ret, 1e-8f);
+    }
+    const float rel = (ac > 0.0f) ? std::pow(std::max(ac, 1e-7f), gg) : 0.0f;
+    const float ret = (om > 0.0f) ? std::pow(std::max(om, 1e-7f), gg) : 0.0f;
+    return rel / std::max(rel + kk * ret, 1e-8f);
+}
+
 struct ResolvedDirParams {
-    float radius_mm = 0.0f;
-    float row0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float row1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float row2[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    radius_mm = 0.0f;
+    float    row0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    row1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    row2[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    donor_w0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    donor_w1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    donor_w2[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    uint32_t donor_count = 0u;
+    bool     active = false;
 };
 
 inline ResolvedDirParams resolveEffectiveDir(const assets::ResolvedFilmStock& stock,
@@ -1063,10 +1084,34 @@ inline ResolvedDirParams resolveEffectiveDir(const assets::ResolvedFilmStock& st
     const float rgS    = std::clamp(sim.coupler_rg_scale, 0.0f, 3.0f);
     const float gbS    = std::clamp(sim.coupler_gb_scale, 0.0f, 3.0f);
     const float rbS    = std::sqrt(rgS * gbS);
+    const float adjS   = std::clamp(stock.adjacency_strength, 0.0f, 4.0f) * ds;
     const auto& m      = stock.dir_matrix_3x3;
-    out.row0[0] = m[0] * ds * selfS;        out.row0[1] = m[1] * ds * reachS * rgS; out.row0[2] = m[2] * ds * reachS * rbS;
-    out.row1[0] = m[3] * ds * reachS * rgS; out.row1[1] = m[4] * ds * selfS;        out.row1[2] = m[5] * ds * reachS * gbS;
-    out.row2[0] = m[6] * ds * reachS * rbS; out.row2[1] = m[7] * ds * reachS * gbS; out.row2[2] = m[8] * ds * selfS;
+    out.row0[0] = m[0] * ds * selfS + adjS; out.row0[1] = m[1] * ds * reachS * rgS; out.row0[2] = m[2] * ds * reachS * rbS;
+    out.row1[0] = m[3] * ds * reachS * rgS; out.row1[1] = m[4] * ds * selfS + adjS; out.row1[2] = m[5] * ds * reachS * gbS;
+    out.row2[0] = m[6] * ds * reachS * rbS; out.row2[1] = m[7] * ds * reachS * gbS; out.row2[2] = m[8] * ds * selfS + adjS;
+
+    bool anyMat = false;
+    for (int c = 0; c < 3; ++c) {
+        if (std::abs(out.row0[c]) > 1e-8f || std::abs(out.row1[c]) > 1e-8f || std::abs(out.row2[c]) > 1e-8f) {
+            anyMat = true;
+        }
+    }
+
+    const size_t nDonors = std::min<size_t>(stock.donor_layers.size(), 3u);
+    uint32_t activeDonors = 0u;
+    for (size_t di = 0; di < nDonors; ++di) {
+        const auto& dl = stock.donor_layers[di];
+        float* dst = (di == 0u) ? out.donor_w0 : ((di == 1u) ? out.donor_w1 : out.donor_w2);
+        bool anyW = false;
+        for (int c = 0; c < 3; ++c) {
+            const float w = dl.inhibition[c] * ds * reachS;
+            dst[c] = w;
+            if (std::abs(w) > 1e-8f) anyW = true;
+        }
+        if (anyW) activeDonors = static_cast<uint32_t>(di + 1u);
+    }
+    out.donor_count = activeDonors;
+    out.active = anyMat || (activeDonors > 0u);
     return out;
 }
 
@@ -1137,6 +1182,74 @@ inline std::vector<Float4> buildEffectiveStockCurve256(const assets::ResolvedFil
     for (int i = 0; i < 256; ++i) {
         float lh = out_min + (out_max - out_min) * (static_cast<float>(i) / 255.0f);
         tbl[i] = {evalCh(0, lh), evalCh(1, lh), evalCh(2, lh), 0.0f};
+    }
+    return tbl;
+}
+
+// 768-entry unified film development curve buffer for color stocks:
+//   [0..255].xyz   = H&D net density curves (C, M, Y)
+//   [256..511].xyz = 1D neutral total inhibition (3x3 DIR + self-adjacency + up to 3 spectral donors)
+//   [512..767].xyz = 1D Hill-released donor activations r_donor[0..2](logH)
+inline std::vector<Float4> buildEffectiveStockCurve768(const assets::ResolvedFilmStock& stock,
+                                                       const FilmSimulateParams& sim,
+                                                       const ResolvedDirParams& dir_eff,
+                                                       bool enable_dir,
+                                                       float& out_min,
+                                                       float& out_max) {
+    auto base256 = buildEffectiveStockCurve256(stock, sim, out_min, out_max);
+    std::vector<Float4> tbl(768u, Float4{0.0f, 0.0f, 0.0f, 0.0f});
+    for (size_t i = 0; i < 256u; ++i) tbl[i] = base256[i];
+
+    const bool isMono = (stock.material && stock.material->layout == core::DensityLayout::MonoSilver);
+    if (isMono || !enable_dir || !dir_eff.active || !stock.material) {
+        return tbl;
+    }
+
+    const bool isPos = (stock.material->polarity == core::FilmPolarity::Positive);
+    const float dmaxInv[3] = {
+        1.0f / std::max(stock.hd_curves[0].dMax(), 1e-6f),
+        1.0f / std::max(stock.hd_curves[1].dMax(), 1e-6f),
+        1.0f / std::max(stock.hd_curves[2].dMax(), 1e-6f)
+    };
+    const size_t nDonors = std::min<size_t>(stock.donor_layers.size(), static_cast<size_t>(dir_eff.donor_count));
+
+    for (size_t i = 0; i < 256u; ++i) {
+        const float lh = out_min + (out_max - out_min) * (static_cast<float>(i) / 255.0f);
+        const Float4& dN = tbl[i];
+        const float dArr[3] = {dN.x, dN.y, dN.z};
+        float rN[3] = {};
+        for (int c = 0; c < 3; ++c) {
+            const float aN = isPos ? std::clamp(1.0f - dArr[c] * dmaxInv[c], 0.0f, 1.0f)
+                                   : std::clamp(dArr[c] * dmaxInv[c], 0.0f, 1.0f);
+            rN[c] = evalHillReleaseCPU(aN, stock.dir_release_kappa[c], stock.dir_release_gamma[c]);
+        }
+        float rDonorN[3] = {0.0f, 0.0f, 0.0f};
+        for (size_t m = 0; m < nDonors; ++m) {
+            const auto& dl = stock.donor_layers[m];
+            const float act = std::clamp(dl.activation_curve.evaluate(lh), 0.0f, 1.0f);
+            rDonorN[m] = evalHillReleaseCPU(act, dl.release_kappa, dl.release_gamma);
+        }
+        tbl[512u + i] = {rDonorN[0], rDonorN[1], rDonorN[2], 0.0f};
+
+        float n0 = dir_eff.row0[0] * rN[0] + dir_eff.row0[1] * rN[1] + dir_eff.row0[2] * rN[2];
+        float n1 = dir_eff.row1[0] * rN[0] + dir_eff.row1[1] * rN[1] + dir_eff.row1[2] * rN[2];
+        float n2 = dir_eff.row2[0] * rN[0] + dir_eff.row2[1] * rN[1] + dir_eff.row2[2] * rN[2];
+        if (nDonors > 0u) {
+            n0 += dir_eff.donor_w0[0] * rDonorN[0];
+            n1 += dir_eff.donor_w0[1] * rDonorN[0];
+            n2 += dir_eff.donor_w0[2] * rDonorN[0];
+        }
+        if (nDonors > 1u) {
+            n0 += dir_eff.donor_w1[0] * rDonorN[1];
+            n1 += dir_eff.donor_w1[1] * rDonorN[1];
+            n2 += dir_eff.donor_w1[2] * rDonorN[1];
+        }
+        if (nDonors > 2u) {
+            n0 += dir_eff.donor_w2[0] * rDonorN[2];
+            n1 += dir_eff.donor_w2[1] * rDonorN[2];
+            n2 += dir_eff.donor_w2[2] * rDonorN[2];
+        }
+        tbl[256u + i] = {n0, n1, n2, 0.0f};
     }
     return tbl;
 }

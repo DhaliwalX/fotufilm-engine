@@ -22,13 +22,40 @@ final class PrintViewingLightTests: XCTestCase {
         }
     }
 
-    func testReversalIgnoresTheLamp() {
+    func testTransparentReversalHonoursViewingLampWhileIntegralPrintIgnoresIt() {
         for stock in FilmStock.presets.values where stock.isReversal {
-            XCTAssertEqual(
-                SpectralRuntime.cacheIdentifier(for: stock),
-                SpectralRuntime.cacheIdentifier(for: stock, printViewingKelvin: 2856),
-                stock.name)
+            let defKey = SpectralRuntime.cacheIdentifier(for: stock)
+            let warmKey = SpectralRuntime.cacheIdentifier(for: stock, printViewingKelvin: 3200)
+            if stock.isReflectionPrint {
+                XCTAssertEqual(defKey, warmKey, stock.name)
+            } else {
+                XCTAssertNotEqual(defKey, warmKey, stock.name)
+            }
         }
+        let slide = FilmStock.presets["provia100f"] ?? FilmStock.presets["example-reversal-64"]!
+        let d50 = SpectralRuntime.tables(for: slide, paper: .screen,
+                                         digitalReference: .referenceExposure)
+        let tungsten = SpectralRuntime.tables(for: slide, paper: .screen,
+                                              printViewingKelvin: 3200,
+                                              digitalReference: .referenceExposure)
+        // Neutral mid-grey stays balanced at 0.18 under both D50 light box and 3200 K projector.
+        let ranges = slide.curves.map { $0.dMax - $0.dMin }
+        let midP = SIMD3<Float>((0..<3).map {
+            (slide.developedDensity(layer: $0, logExposure: 0) - slide.curves[$0].dMin)
+                / max(ranges[$0], 1e-6)
+        })
+        let midD50 = d50.filmOutput.sample(midP)
+        let midTung = tungsten.filmOutput.sample(midP)
+        for c in 0..<3 {
+            XCTAssertEqual(midD50[c], 0.18, accuracy: 2e-4)
+            XCTAssertEqual(midTung[c], 0.18, accuracy: 2e-4)
+        }
+        // Chromatic dye combinations shift measurably by metamerism under 3200 K projection.
+        let chromatic = SIMD3<Float>(0.65, 0.20, 0.15)
+        let a = d50.filmOutput.sample(chromatic)
+        let b = tungsten.filmOutput.sample(chromatic)
+        let delta = a - b
+        XCTAssertGreaterThan((delta * delta).sum().squareRoot(), 0.005)
     }
 
     /// A measured neutral is not a flat reflectance, so greys move too — but far less than
