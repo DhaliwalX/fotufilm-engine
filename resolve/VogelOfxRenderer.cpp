@@ -62,6 +62,26 @@ std::vector<std::string> searchRoots(const std::string &resourcesPath) {
     return roots;
 }
 
+bool hasAllRequiredShaderProbes(const std::string &dir) {
+    static const char *kProbes[] = {
+        "upstream_expose.metallib",
+        "separable_blur_v16_mix.metallib",
+        "hdr_histogram_reduce.metallib",
+        "hdr_preview_composite.metallib",
+        "fused_direct_view_frag.metallib",
+        "display_pack_frag.metallib",
+        "emulsion_deposit_dye.metallib",
+        "print_expose_color.metallib",
+        "scan_unmix_color_u16.metallib",
+        "lens_pre_gate.metallib",
+        "print_finishing_frag.metallib",
+    };
+    for (const char *name : kProbes) {
+        if (!fileExists(dir + "/" + name)) return false;
+    }
+    return true;
+}
+
 std::string locateShaderDir(const std::string &resourcesPath) {
     if (const char *env = std::getenv("FOTUFILM_VOGEL_SHADERS"); env && env[0]) {
         std::string p(env);
@@ -73,13 +93,17 @@ std::string locateShaderDir(const std::string &resourcesPath) {
         "film-engine/build/shaders/metal",
         "build/engine/Resources/vogel/shaders/metal",
     };
+    std::string partialFallback;
     for (const auto &root : searchRoots(resourcesPath)) {
         for (const char *rel : kRels) {
             std::string cand = root + "/" + rel;
-            if (fileExists(cand + "/upstream_expose.metallib")) return cand;
+            if (hasAllRequiredShaderProbes(cand)) return cand;
+            if (partialFallback.empty() && fileExists(cand + "/upstream_expose.metallib")) {
+                partialFallback = cand;
+            }
         }
     }
-    return "";
+    return partialFallback;
 }
 
 std::string locatePackPath(const std::string &resourcesPath) {

@@ -79,6 +79,14 @@ done
 rm -rf "$BUNDLE" "$DSYM"
 mkdir -p "$BUNDLE/Contents/$ARCH_DIR" "$BUNDLE/Contents/Resources"
 
+VOGEL_BUILD="${FOTUFILM_VOGEL_BUILD_DIR:-$PWD/film-engine/build}"
+for ARCH in "${ARCHS[@]}"; do
+  if [[ "$ARCH" == "arm64" ]]; then
+    fotufilm_refresh_vogel_build "$VOGEL_BUILD"
+    break
+  fi
+done
+
 SLICES=()
 for ARCH in "${ARCHS[@]}"; do
   TARGET="$ARCH-apple-macos$DEPLOYMENT"
@@ -218,10 +226,7 @@ done
 tools/copy-shipping-resources.sh "$BUNDLE/Contents/Resources"
 VOGEL_BUILD="${FOTUFILM_VOGEL_BUILD_DIR:-$PWD/film-engine/build}"
 if [[ "${FOTUFILM_DISABLE_VOGEL:-0}" != "1" && -d "$VOGEL_BUILD/shaders/metal" && -f "$VOGEL_BUILD/assets/full_catalog.ffpack" ]]; then
-  rm -rf "$BUNDLE/Contents/Resources/vogel"
-  mkdir -p "$BUNDLE/Contents/Resources/vogel/shaders/metal"
-  cp -R "$VOGEL_BUILD/shaders/metal/"*.metallib "$BUNDLE/Contents/Resources/vogel/shaders/metal/"
-  cp "$VOGEL_BUILD/assets/full_catalog.ffpack" "$BUNDLE/Contents/Resources/vogel/full_catalog.ffpack"
+  fotufilm_copy_and_verify_vogel_resources "$VOGEL_BUILD" "$BUNDLE/Contents/Resources/vogel"
 fi
 
 if [[ "$IDENTITY" == "-" ]]; then

@@ -2658,6 +2658,29 @@ final class VogelMetalDeveloper: HostDeveloper {
         return roots
     }
 
+    private static let requiredPrewarmShaderProbes: [String] = [
+        "upstream_expose.metallib",
+        "separable_blur_v16_mix.metallib",
+        "hdr_histogram_reduce.metallib",
+        "hdr_preview_composite.metallib",
+        "fused_direct_view_frag.metallib",
+        "display_pack_frag.metallib",
+        "emulsion_deposit_dye.metallib",
+        "print_expose_color.metallib",
+        "scan_unmix_color_u16.metallib",
+        "lens_pre_gate.metallib",
+        "print_finishing_frag.metallib",
+    ]
+
+    private static func hasAllShaderProbes(in directory: URL, fm: FileManager) -> Bool {
+        for name in requiredPrewarmShaderProbes {
+            if !fm.fileExists(atPath: directory.appendingPathComponent(name).path) {
+                return false
+            }
+        }
+        return true
+    }
+
     static func locateShaderDirectory() -> String? {
         let fm = FileManager.default
         if let env = ProcessInfo.processInfo.environment["FOTUFILM_VOGEL_SHADERS"], !env.isEmpty {
@@ -2670,16 +2693,22 @@ final class VogelMetalDeveloper: HostDeveloper {
             "film-engine/build/shaders/metal",
             "build/engine/Resources/vogel/shaders/metal",
         ]
+        var partialFallback: String?
         for root in candidateSearchRoots() {
             for rel in relativeCandidates {
                 let candidate = root.appendingPathComponent(rel, isDirectory: true)
-                let probe = candidate.appendingPathComponent("upstream_expose.metallib").path
-                if fm.fileExists(atPath: probe) {
+                if hasAllShaderProbes(in: candidate, fm: fm) {
                     return candidate.path
+                }
+                if partialFallback == nil {
+                    let probe = candidate.appendingPathComponent("upstream_expose.metallib").path
+                    if fm.fileExists(atPath: probe) {
+                        partialFallback = candidate.path
+                    }
                 }
             }
         }
-        return nil
+        return partialFallback
     }
 
     static func locatePackPath() -> String? {

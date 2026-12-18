@@ -476,7 +476,11 @@ public:
             ad.url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path.c_str()]];
             NSError* err = nil;
             id<MTLBinaryArchive> loaded = [device_ newBinaryArchiveWithDescriptor:ad error:&err];
-            if (!loaded || err) return false;
+            if (!loaded || err) {
+                recordError("Failed to load binary archive `" + path + "`: " +
+                            (err ? std::string([[err localizedDescription] UTF8String]) : "unknown"));
+                return false;
+            }
             archive_ = loaded;
             return true;
         }
@@ -500,8 +504,8 @@ public:
             if (!lib) return {};
             id<MTLFunction> fn = [lib newFunctionWithName:[NSString stringWithUTF8String:std::string(entry_name).c_str()]];
             if (!fn) {
-                std::cerr << "[FilmCompute/Metal] Missing compute entry `" << entry_name
-                          << "` in `" << shader_stem << ".metallib`\n";
+                recordError("Missing compute entry `" + std::string(entry_name) +
+                            "` in `" + std::string(shader_stem) + ".metallib`");
                 return {};
             }
             MTLComputePipelineDescriptor* pd = [MTLComputePipelineDescriptor new];
@@ -516,8 +520,8 @@ public:
                                                                                   reflection:nil
                                                                                        error:&err];
             if (!pso || err) {
-                std::cerr << "[FilmCompute/Metal] Compute pipeline `" << shader_stem << "::" << entry_name
-                          << "` failed: " << (err ? [[err localizedDescription] UTF8String] : "unknown") << "\n";
+                recordError("Compute pipeline `" + std::string(shader_stem) + "::" + std::string(entry_name) +
+                            "` failed: " + (err ? std::string([[err localizedDescription] UTF8String]) : "unknown"));
                 return {};
             }
             if (archive_ && !fail_on_archive_miss) {
@@ -547,7 +551,16 @@ public:
             if (!vlib || !flib) return {};
             id<MTLFunction> vfn = [vlib newFunctionWithName:[NSString stringWithUTF8String:std::string(vs_entry_name).c_str()]];
             id<MTLFunction> ffn = [flib newFunctionWithName:[NSString stringWithUTF8String:std::string(fs_entry_name).c_str()]];
-            if (!vfn || !ffn) return {};
+            if (!vfn || !ffn) {
+                if (!vfn) {
+                    recordError("Missing vertex entry `" + std::string(vs_entry_name) +
+                                "` in `" + std::string(vs_shader_stem) + ".metallib`");
+                } else {
+                    recordError("Missing fragment entry `" + std::string(fs_entry_name) +
+                                "` in `" + std::string(fs_shader_stem) + ".metallib`");
+                }
+                return {};
+            }
 
             MTLRenderPipelineDescriptor* pd = [MTLRenderPipelineDescriptor new];
             pd.vertexFunction = vfn;
@@ -563,8 +576,8 @@ public:
                                                                                 reflection:nil
                                                                                      error:&err];
             if (!pso || err) {
-                std::cerr << "[FilmCompute/Metal] Render pipeline `" << fs_shader_stem << "::" << fs_entry_name
-                          << "` failed: " << (err ? [[err localizedDescription] UTF8String] : "unknown") << "\n";
+                recordError("Render pipeline `" + std::string(fs_shader_stem) + "::" + std::string(fs_entry_name) +
+                            "` failed: " + (err ? std::string([[err localizedDescription] UTF8String]) : "unknown"));
                 return {};
             }
             if (archive_ && !fail_on_archive_miss) {
@@ -832,6 +845,15 @@ kernel void ofx_tex_to_buf(texture2d<float, access::read> src [[texture(0)]],
     uint64_t peakTextureBytes() const noexcept override { std::lock_guard<std::mutex> lk(mtx_); return peak_tex_bytes_; }
     void     resetPeakTextureBytes() noexcept override { std::lock_guard<std::mutex> lk(mtx_); peak_tex_bytes_ = allocated_tex_bytes_ + allocated_buf_bytes_; }
 
+    std::string lastError() const override {
+        std::lock_guard<std::mutex> lk(mtx_);
+        return last_error_;
+    }
+    void clearLastError() override {
+        std::lock_guard<std::mutex> lk(mtx_);
+        last_error_.clear();
+    }
+
     // Internal accessors for MetalCommandEncoder (thread-safe value copies!)
     id<MTLTexture> lookupTex(GpuTextureHandle h) const noexcept {
         std::lock_guard<std::mutex> lk(mtx_);
@@ -867,6 +889,14 @@ kernel void ofx_tex_to_buf(texture2d<float, access::read> src [[texture(0)]],
     }
 
 private:
+    void recordError(const std::string& msg) {
+        std::cerr << "[FilmCompute/Metal] " << msg << "\n";
+        std::lock_guard<std::mutex> lk(mtx_);
+        if (last_error_.empty()) {
+            last_error_ = msg;
+        }
+    }
+
     id<MTLLibrary> loadLibrary(std::string_view stem) {
         std::string key(stem);
         {
@@ -879,8 +909,8 @@ private:
         NSError* err = nil;
         id<MTLLibrary> lib = [device_ newLibraryWithURL:url error:&err];
         if (!lib || err) {
-            std::cerr << "[FilmCompute/Metal] Failed to load `" << path << "`: "
-                      << (err ? [[err localizedDescription] UTF8String] : "unknown") << "\n";
+            recordError("Failed to load `" + path + "`: " +
+                        (err ? std::string([[err localizedDescription] UTF8String]) : "unknown"));
             return nil;
         }
         std::lock_guard<std::mutex> lk(mtx_);
@@ -898,6 +928,7 @@ private:
     std::mutex                  staging_mtx_;
 
     std::string                 shader_dir_;
+    std::string                 last_error_;
     id<MTLDevice>               device_  = nil;
     id<MTLCommandQueue>         queue_   = nil;
     id<MTLBinaryArchive>        archive_ = nil;
