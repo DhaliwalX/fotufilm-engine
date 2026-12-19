@@ -4023,7 +4023,10 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         }
     }
 
-    if (useFusedDeliver) {
+    // The quarter-size metering develop reads these parameters whenever the stream meters on it,
+    // and that includes frames whose full-size develop is unfused (output-medium MTF on).
+    const bool needMeterDev = use_fused_stream_ && (useStats || wantsLivePrintMeter);
+    if (useFusedDeliver || needMeterDev) {
         StreamDevelopParamsGPU sdp{};
         sdp.out_width    = width_;
         sdp.out_height   = height_;
@@ -4085,8 +4088,8 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             sdp.inline_mtf[2] = cached_inline_mtf_[2];
             sdp.inline_mtf[3] = cached_inline_mtf_[3];
         }
-        uploadExistingPod(dev, slot.ubo_finalize, sdp);
-        if (use_fused_stream_ && (useStats || wantsLivePrintMeter)) {
+        if (useFusedDeliver) uploadExistingPod(dev, slot.ubo_finalize, sdp);
+        if (needMeterDev) {
             StreamDevelopParamsGPU mdp = sdp;
             mdp.out_width  = meter_w_;
             mdp.out_height = meter_h_;
@@ -4094,6 +4097,9 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             mdp.grain.d_max_and_scale[3] = 0.0f;
             uploadExistingPod(dev, slot.ubo_meter_dev, mdp);
         }
+    }
+    if (useFusedDeliver) {
+        // Parameters uploaded above.
     } else if (is_mono_) {
         DevelopFinalizeEmulsionMonoParamsGPU mp{};
         mp.out_width    = width_;
