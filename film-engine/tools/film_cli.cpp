@@ -316,8 +316,12 @@ void printUsage() {
               << "                                   (repeatable; --stock defaults to the last one registered)\n"
               << "  --stock-json-id <id>             Register the preceding --stock-json under this id instead of its own\n"
               << "  --push <stops>                   Development push/pull stops (default: 0)\n"
-              << "  --medium direct|digital|print|ra4|vc (default: print)\n"
+              << "  --medium direct|digital|print|ra4|vc|lab-scan|telecine (default: print)\n"
               << "  --print <id>                     Print/paper recipe (default: vision2383 / ra4_color_paper)\n"
+              << "  --lens-preset none|modern35|classic35|vintage  Optional 35mm taking-lens optics (default: none)\n"
+              << "  --lens-mtf-mm <f>                Taking-lens MTF blur sigma in film-plane mm (default: 0)\n"
+              << "  --lens-glare <f>                 Taking-lens local highlight glare strength [0..0.5] (default: 0)\n"
+              << "  --lens-glare-mm <f>              Taking-lens local glare radius in film-plane mm (default: 0.22)\n"
               << "  --exposure <ev>                  Upstream exposure EV (default: 0)\n"
               << "  --print-ev <ev>                  Downstream print/output exposure EV (default: 0)\n"
               << "  --auto-expose                    Solve output exposure on canonical proxy FilmStats\n"
@@ -483,15 +487,30 @@ int main(int argc, char** argv) {
             if (!requireVal(val) || !parseF32(a, val, cfg.simulate.bleach_bypass)) return 2;
         } else if (a == "--bloom") {
             if (!requireVal(val) || !parseF32(a, val, cfg.lens.bloom_strength)) return 2;
+        } else if (a == "--lens-preset") {
+            if (!requireVal(val)) return 2;
+            if (val == "none")           applyLensOpticsPreset(cfg.lens, LensOpticsPreset::None);
+            else if (val == "modern35")  applyLensOpticsPreset(cfg.lens, LensOpticsPreset::Modern35mm);
+            else if (val == "classic35") applyLensOpticsPreset(cfg.lens, LensOpticsPreset::Classic35mm);
+            else if (val == "vintage")   applyLensOpticsPreset(cfg.lens, LensOpticsPreset::VintageSoft);
+            else { std::cerr << "Error: Invalid --lens-preset: " << val << "\n"; return 2; }
+        } else if (a == "--lens-mtf-mm") {
+            if (!requireVal(val) || !parseF32(a, val, cfg.lens.lens_mtf_sigma_mm)) return 2;
+        } else if (a == "--lens-glare") {
+            if (!requireVal(val) || !parseF32(a, val, cfg.lens.lens_glare_strength)) return 2;
+        } else if (a == "--lens-glare-mm") {
+            if (!requireVal(val) || !parseF32(a, val, cfg.lens.lens_glare_sigma_mm)) return 2;
         } else if (a == "--border") {
             if (!requireVal(val) || !parseF32(a, val, cfg.finishing.border_fraction)) return 2;
         } else if (a == "--medium") {
             if (!requireVal(val)) return 2;
-            if (val == "direct")       cfg.medium = SessionMediumKind::DirectView;
-            else if (val == "digital") cfg.medium = SessionMediumKind::DigitalOutput;
-            else if (val == "print")   cfg.medium = SessionMediumKind::TransmissionPrint;
-            else if (val == "ra4")     cfg.medium = SessionMediumKind::ReflectionPaperColor;
-            else if (val == "vc")      cfg.medium = SessionMediumKind::ReflectionPaperVC;
+            if (val == "direct")         cfg.medium = SessionMediumKind::DirectView;
+            else if (val == "digital")   cfg.medium = SessionMediumKind::DigitalOutput;
+            else if (val == "print")     cfg.medium = SessionMediumKind::TransmissionPrint;
+            else if (val == "ra4")       cfg.medium = SessionMediumKind::ReflectionPaperColor;
+            else if (val == "vc")        cfg.medium = SessionMediumKind::ReflectionPaperVC;
+            else if (val == "lab-scan")  cfg.medium = SessionMediumKind::LabScan;
+            else if (val == "telecine")  cfg.medium = SessionMediumKind::Telecine;
             else { std::cerr << "Error: Invalid --medium: " << val << "\n"; return 2; }
         } else if (a == "--print") {
             if (!requireVal(val)) return 2;

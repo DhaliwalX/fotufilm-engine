@@ -901,6 +901,12 @@ struct StockOut {
     Spec halo_components_mm;
     Spec halo_weights;
     Spec halo_strength_rgb;
+    Spec turb_near_sigma_mm;
+    Spec turb_wide_sigma_mm;
+    Spec turb_near_share;
+    Spec turb_strength_rgb;
+    bool has_halo_return_matrix = false;
+    Spec halo_return_matrix_3x3;
 
     double                    iso = 100.0;
     double                    reference_kelvin = 5500.0;
@@ -928,6 +934,150 @@ const Spec kDefaultGrainDensityProfile = {
 };
 
 double clampd(double v, double lo, double hi) noexcept { return pyMin(pyMax(v, lo), hi); }
+
+// Family-matched two-scale fine emulsion MTF fallbacks (mirrors kUnfittedCatalogMtf in ffpack_import.py).
+struct UnfittedCatalogMtf {
+    const char* id;
+    double m1[3];
+    double m2[3];
+    double share[3];
+};
+
+constexpr UnfittedCatalogMtf kUnfittedCatalogMtf[] = {
+    {"gold200",              {0.0098, 0.0072, 0.0086},     {0.0036, 0.0025, 0.0027},     {0.60, 0.62, 0.45}},
+    {"fuji200",              {0.0098, 0.0072, 0.0086},     {0.0036, 0.0025, 0.0027},     {0.60, 0.62, 0.45}},
+    {"ultramax400",          {0.0110, 0.0082, 0.0095},     {0.0040, 0.0028, 0.0030},     {0.62, 0.64, 0.48}},
+    {"fuji400",              {0.0110, 0.0082, 0.0095},     {0.0040, 0.0028, 0.0030},     {0.62, 0.64, 0.48}},
+    {"kodacolor100",         {0.0084, 0.0064, 0.0076},     {0.0030, 0.0022, 0.0024},     {0.55, 0.58, 0.42}},
+    {"lomocolor100",         {0.0084, 0.0064, 0.0076},     {0.0030, 0.0022, 0.0024},     {0.55, 0.58, 0.42}},
+    {"cinestill400d",        {0.010079, 0.008876, 0.011221}, {0.003239, 0.002223, 0.002854}, {0.637524, 0.540802, 0.340064}},
+    {"phoenix200",           {0.0135, 0.0110, 0.0115},     {0.0048, 0.0038, 0.0040},     {0.65, 0.65, 0.55}},
+    {"lomochromemetropolis", {0.0095, 0.0075, 0.0085},     {0.0034, 0.0025, 0.0027},     {0.58, 0.60, 0.46}},
+    {"lomochromepurple",     {0.0095, 0.0075, 0.0085},     {0.0034, 0.0025, 0.0027},     {0.58, 0.60, 0.46}},
+    {"lomochrometurquoise",  {0.0095, 0.0075, 0.0085},     {0.0034, 0.0025, 0.0027},     {0.58, 0.60, 0.46}},
+    {"aerocolor2460",        {0.0070, 0.0055, 0.0065},     {0.0022, 0.0018, 0.0020},     {0.55, 0.45, 0.40}},
+    {"hp5plus400",           {0.0076, 0.0076, 0.0076},     {0.0028, 0.0028, 0.0028},     {0.52, 0.52, 0.52}},
+    {"delta3200",            {0.0125, 0.0125, 0.0125},     {0.0045, 0.0045, 0.0045},     {0.62, 0.62, 0.62}},
+    {"fp4plus125",           {0.0052, 0.0052, 0.0052},     {0.0020, 0.0020, 0.0020},     {0.48, 0.48, 0.48}},
+    {"acros100",             {0.0042, 0.0042, 0.0042},     {0.0016, 0.0016, 0.0016},     {0.35, 0.35, 0.35}},
+    {"agfachrome50",         {0.0105, 0.0105, 0.0105},     {0.0030, 0.0030, 0.0030},     {0.38, 0.38, 0.38}},
+    {"agfachrome200",        {0.0145, 0.0145, 0.0145},     {0.0043, 0.0043, 0.0043},     {0.44, 0.44, 0.44}},
+    {"kodachrome25",         {0.0065, 0.0055, 0.0048},     {0.0020, 0.0017, 0.0015},     {0.42, 0.42, 0.42}},
+    {"kodachrome64",         {0.0078, 0.0066, 0.0056},     {0.0024, 0.0020, 0.0018},     {0.46, 0.46, 0.46}},
+    {"kodachrome200",        {0.0110, 0.0092, 0.0078},     {0.0034, 0.0028, 0.0025},     {0.52, 0.52, 0.52}},
+};
+
+struct TurbidityFields {
+    Spec near_sigma_mm;
+    Spec wide_sigma_mm;
+    Spec near_share;
+    Spec strength_rgb;
+};
+
+TurbidityFields deriveEmulsionTurbidity(Ctx& ctx, const JsonValue& stock, double iso,
+                                        bool is_mono, bool is_rev, bool is_refl) {
+    TurbidityFields out;
+    const size_t layers = is_mono ? 1u : 3u;
+    if (const JsonValue* hp = member(stock, "halationProfile")) {
+        if (!hp->isObject()) {
+            ctx.fail("field 'halationProfile' must be an object");
+            return out;
+        }
+        const Spec dshare = numberListOr(ctx, *hp, "diffuseShare", {}, "halationProfile.diffuseShare");
+        const Spec dsigma = numberListOr(ctx, *hp, "diffuseSigmaMM", {}, "halationProfile.diffuseSigmaMM");
+        if (!ctx.ok()) return out;
+        if (!dshare.empty() && !dsigma.empty() && pyMaxOf(dshare) > 0.0 && pyMaxOf(dsigma) > 0.0) {
+            out.near_sigma_mm.resize(layers);
+            out.wide_sigma_mm.resize(layers);
+            out.near_share.resize(layers, 0.65);
+            out.strength_rgb.resize(layers);
+            for (size_t i = 0; i < layers; ++i) {
+                const double sn = clampd(i < dsigma.size() ? dsigma[i] : dsigma.back(), 0.0, 2.5);
+                const double sw = clampd(sn * 2.75, 0.0, 5.0);
+                const double wt = clampd(i < dshare.size() ? dshare[i] : dshare.back(), 0.0, 0.45);
+                out.near_sigma_mm[i] = pyRound(sn, 6);
+                out.wide_sigma_mm[i] = pyRound(sw, 6);
+                out.near_share[i]    = pyRound(0.65, 6);
+                out.strength_rgb[i]  = pyRound(wt, 6);
+            }
+            return out;
+        }
+    }
+
+    const double speedT    = clampd(std::log2(pyMax(iso, 25.0) / 100.0), -1.5, 5.0);
+    const double speedNorm = clampd((speedT + 1.0) / 4.0, 0.0, 1.35);
+    Spec sn, sw, sh, wt;
+    if (is_refl) {
+        sn = {0.032, 0.026, 0.022};
+        sw = {0.085, 0.070, 0.058};
+        sh = {0.62, 0.62, 0.62};
+        wt = {0.22, 0.17, 0.12};
+    } else if (is_mono) {
+        const double w = clampd(0.11 + 0.09 * speedNorm, 0.0, 0.45);
+        sn = {0.016 + 0.008 * speedNorm};
+        sw = {0.044 + 0.024 * speedNorm};
+        sh = {0.62};
+        wt = {w};
+    } else {
+        const double revW  = is_rev ? 0.72 : 1.0;
+        const double revSn = is_rev ? 0.90 : 1.0;
+        const double revSw = is_rev ? 0.88 : 1.0;
+        const double wR    = (0.14 + 0.11 * speedNorm) * revW;
+        const double snR   = (0.017 + 0.007 * speedNorm) * revSn;
+        const double swR   = (0.048 + 0.020 * speedNorm) * revSw;
+        const double wRatios[3] = {1.0, 0.70, 0.48};
+        const double sRatios[3] = {1.0, 0.78, 0.58};
+        sn.resize(3); sw.resize(3); sh = {0.62, 0.62, 0.62}; wt.resize(3);
+        for (size_t c = 0; c < 3; ++c) {
+            sn[c] = snR * sRatios[c];
+            sw[c] = swR * sRatios[c];
+            wt[c] = clampd(wR * wRatios[c], 0.0, 0.45);
+        }
+    }
+    for (double& v : sn) v = pyRound(v, 6);
+    for (double& v : sw) v = pyRound(v, 6);
+    for (double& v : sh) v = pyRound(v, 6);
+    for (double& v : wt) v = pyRound(v, 6);
+    out.near_sigma_mm = std::move(sn);
+    out.wide_sigma_mm = std::move(sw);
+    out.near_share    = std::move(sh);
+    out.strength_rgb  = std::move(wt);
+    return out;
+}
+
+bool extractHaloReturnMatrix(Ctx& ctx, const JsonValue& stock, bool is_mono, Spec& out_flat) {
+    if (is_mono) return false;
+    const JsonValue* mat = member(stock, "halationReturnMatrix");
+    if (!mat) return false;
+    if (!mat->isArray() || mat->array().size() != 3) {
+        ctx.fail("field 'halationReturnMatrix' must be a 3 x 3 array of numbers");
+        return false;
+    }
+    Spec flat;
+    flat.reserve(9);
+    for (size_t r = 0; r < 3; ++r) {
+        const Spec row = requireNumberList(ctx, &mat->array()[r], "halationReturnMatrix[" + std::to_string(r) + "]");
+        if (!ctx.ok()) return false;
+        if (row.size() != 3) {
+            ctx.fail("field 'halationReturnMatrix[" + std::to_string(r) + "]' must hold 3 entries");
+            return false;
+        }
+        double vals[3];
+        PySum s;
+        for (size_t c = 0; c < 3; ++c) {
+            vals[c] = pyMax(0.0, row[c]);
+            s.add(vals[c]);
+        }
+        const double rowSum = s.value();
+        if (rowSum > 1e-12) {
+            for (size_t c = 0; c < 3; ++c) flat.push_back(pyRound(vals[c] / rowSum, 6));
+        } else {
+            for (size_t c = 0; c < 3; ++c) flat.push_back((c == r) ? 1.0 : 0.0);
+        }
+    }
+    out_flat = std::move(flat);
+    return true;
+}
 
 GrainPhysics extractGrainPhysics(Ctx& ctx, const JsonValue& stock, int default_law, double default_fog) {
     GrainPhysics g;
@@ -1151,9 +1301,9 @@ constexpr FieldClass kStockFields[] = {
     {"couplerDiffusionMM", StockJsonField::NotModelled}, {"chromaticFringeAmount", StockJsonField::NotModelled},
     {"chromaticFringeRadiusMM", StockJsonField::NotModelled},
     {"adjacencyModel", StockJsonField::NotModelled}, {"grainLayerSizeRatio", StockJsonField::NotModelled},
-    {"halationProfile", StockJsonField::NotModelled},
+    {"halationProfile", StockJsonField::Read},
     {"layeredTransport", StockJsonField::NotModelled}, {"estimatedHalationProfile", StockJsonField::NotModelled},
-    {"halationReturnMatrix", StockJsonField::NotModelled}, {"paperCurve", StockJsonField::NotModelled},
+    {"halationReturnMatrix", StockJsonField::Read}, {"paperCurve", StockJsonField::NotModelled},
     {"paperMidDensity", StockJsonField::NotModelled}, {"reciprocityFailure", StockJsonField::NotModelled},
 };
 
@@ -1205,6 +1355,7 @@ void reportIgnoredFields(Ctx& ctx, const JsonValue& stock, bool isMono, bool isR
     unusedIf(isMono, "couplerReleaseGamma");
     unusedIf(isMono, "couplerReleaseKappa");
     unusedIf(isMono, "donorLayers");
+    unusedIf(isMono, "halationReturnMatrix");
     if (const JsonValue* dev = member(stock, "development"); dev && dev->isObject()) {
         if (const JsonValue* conds = member(*dev, "conditions"); conds && conds->isArray()) {
             for (const JsonValue& c : conds->array()) {
@@ -1414,7 +1565,7 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
         }
     }
 
-    const Spec mtfRaw = numberListOr(ctx, stock, "emulsionDiffusionMM", {0.006, 0.005, 0.005}, "emulsionDiffusionMM");
+    Spec mtfRaw = numberListOr(ctx, stock, "emulsionDiffusionMM", {0.006, 0.005, 0.005}, "emulsionDiffusionMM");
     const double halLookScale = pyMax(0.0, numberIfPresent(ctx, stock, "halationLookScale", 1.0, "halationLookScale"));
     Spec halStrength = numberListOr(ctx, stock, "halationStrength", {0.0, 0.0, 0.0}, "halationStrength");
     if (!ctx.ok()) return false;
@@ -1422,7 +1573,6 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
     halStrength.insert(halStrength.end(), {0.0, 0.0, 0.0});
     halStrength.resize(3);
     if (mtfRaw.empty()) { ctx.fail("field 'emulsionDiffusionMM' must not be empty"); return false; }
-    const Spec mtfFirst3(mtfRaw.begin(), mtfRaw.begin() + static_cast<std::ptrdiff_t>(std::min(mtfRaw.size(), size_t{3})));
     // Two-scale emulsion MTF, share * G(primary) + (1 - share) * G(secondary) per layer; mirrors
     // mtf_two_scale in ffpack_import.py: written only where some layer has a second scale.
     Spec mtfShareRaw = numberListOr(ctx, stock, "emulsionDiffusionPrimaryShare", {}, "emulsionDiffusionPrimaryShare");
@@ -1430,6 +1580,21 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
     if (!ctx.ok()) return false;
     for (double& v : mtfShareRaw) v = pyMin(pyMax(v, 0.0), 1.0);
     for (double& v : mtfSecondaryRaw) v = pyMax(v, 0.0);
+    if (mtfSecondaryRaw.empty()) {
+        for (const UnfittedCatalogMtf& fb : kUnfittedCatalogMtf) {
+            if (sid == fb.id) {
+                mtfRaw          = {fb.m1[0], fb.m1[1], fb.m1[2]};
+                mtfSecondaryRaw = {fb.m2[0], fb.m2[1], fb.m2[2]};
+                mtfShareRaw     = {fb.share[0], fb.share[1], fb.share[2]};
+                break;
+            }
+        }
+    }
+    const Spec mtfFirst3(mtfRaw.begin(), mtfRaw.begin() + static_cast<std::ptrdiff_t>(std::min(mtfRaw.size(), size_t{3})));
+    const TurbidityFields turb = deriveEmulsionTurbidity(ctx, stock, iso, isMono, isRev, isRefl);
+    Spec haloReturnMat;
+    const bool hasHaloReturnMat = extractHaloReturnMatrix(ctx, stock, isMono, haloReturnMat);
+    if (!ctx.ok()) return false;
     const auto setMtfTwoScale = [&](size_t layers) {
         Spec share(layers, 1.0), secondary(layers, 0.0);
         bool any = false;
@@ -1498,6 +1663,10 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
         out.halo_components_mm = {0.05};
         out.halo_weights       = {pyRound(hw, 6)};
         out.halo_strength_rgb  = {pyRound(halStrength[0], 8)};
+        out.turb_near_sigma_mm = turb.near_sigma_mm;
+        out.turb_wide_sigma_mm = turb.wide_sigma_mm;
+        out.turb_near_share    = turb.near_share;
+        out.turb_strength_rgb  = turb.strength_rgb;
         out.spectral_sensitivities = {monoSens};
         out.grain = extractGrainPhysics(ctx, stock, 1, 0.03);
         out.rms_at_d1           = grainStrengthOr(0.015);
@@ -1656,6 +1825,12 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
             out.halo_components_mm = {0.035, 0.14};
             out.halo_weights       = {pyRound(halStrength[0] * 0.714, 6), pyRound(halStrength[0] * 0.286, 6)};
         }
+        out.turb_near_sigma_mm     = turb.near_sigma_mm;
+        out.turb_wide_sigma_mm     = turb.wide_sigma_mm;
+        out.turb_near_share        = turb.near_share;
+        out.turb_strength_rgb      = turb.strength_rgb;
+        out.has_halo_return_matrix = hasHaloReturnMat;
+        if (hasHaloReturnMat) out.halo_return_matrix_3x3 = haloReturnMat;
         out.spectral_sensitivities = {spectral.sens[0], spectral.sens[1], spectral.sens[2]};
         const double lumaCorr = numberIfPresent(ctx, stock, "grainLumaCorrelation", 0.55, "grainLumaCorrelation");
         Spec lw = numberListOr(ctx, stock, "grainLayerWeights", {1.0, 1.0, 1.15}, "grainLayerWeights");
@@ -1736,6 +1911,12 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
     out.halo_components_mm = {0.035, 0.14};
     out.halo_weights       = {pyRound(pyMin(hw * 0.714, 0.5), 6), pyRound(pyMin(hw * 0.286, 0.25), 6)};
     out.halo_strength_rgb  = {pyRound(halStrength[0], 8), pyRound(halStrength[1], 8), pyRound(halStrength[2], 8)};
+    out.turb_near_sigma_mm     = turb.near_sigma_mm;
+    out.turb_wide_sigma_mm     = turb.wide_sigma_mm;
+    out.turb_near_share        = turb.near_share;
+    out.turb_strength_rgb      = turb.strength_rgb;
+    out.has_halo_return_matrix = hasHaloReturnMat;
+    if (hasHaloReturnMat) out.halo_return_matrix_3x3 = haloReturnMat;
     out.spectral_sensitivities = {spectral.sens[0], spectral.sens[1], spectral.sens[2]};
     const double lumaCorr = numberIfPresent(ctx, stock, "grainLumaCorrelation", 0.60, "grainLumaCorrelation");
     Spec lw = numberListOr(ctx, stock, "grainLayerWeights", {0.9, 1.0, 2.0}, "grainLayerWeights");
@@ -1810,8 +1991,14 @@ std::vector<uint8_t> serializeStock(const StockOut& s) {
     const auto osStrength = floatVector(s.halo_strength_rgb);
     const auto osMtfSecondary = s.has_mtf_two_scale ? floatVector(s.mtf_secondary_sigma_mm) : flatbuffers::Offset<flatbuffers::Vector<float>>{};
     const auto osMtfShare = s.has_mtf_two_scale ? floatVector(s.mtf_primary_share) : flatbuffers::Offset<flatbuffers::Vector<float>>{};
+    const auto osTurbNear = !s.turb_near_sigma_mm.empty() ? floatVector(s.turb_near_sigma_mm) : flatbuffers::Offset<flatbuffers::Vector<float>>{};
+    const auto osTurbWide = !s.turb_wide_sigma_mm.empty() ? floatVector(s.turb_wide_sigma_mm) : flatbuffers::Offset<flatbuffers::Vector<float>>{};
+    const auto osTurbShare = !s.turb_near_share.empty() ? floatVector(s.turb_near_share) : flatbuffers::Offset<flatbuffers::Vector<float>>{};
+    const auto osTurbStrength = !s.turb_strength_rgb.empty() ? floatVector(s.turb_strength_rgb) : flatbuffers::Offset<flatbuffers::Vector<float>>{};
+    const auto osHaloMat = s.has_halo_return_matrix ? floatVector(s.halo_return_matrix_3x3) : flatbuffers::Offset<flatbuffers::Vector<float>>{};
     const auto opticalStack = CreateOpticalStack(fbb, osId, osDepths, osMtf, osComps, osWeights, osStrength,
-                                                 osMtfSecondary, osMtfShare);
+                                                 osMtfSecondary, osMtfShare,
+                                                 osTurbNear, osTurbWide, osTurbShare, osTurbStrength, osHaloMat);
 
     // Sensitometry
     std::vector<flatbuffers::Offset<DevelopmentCondition>> condOffs;

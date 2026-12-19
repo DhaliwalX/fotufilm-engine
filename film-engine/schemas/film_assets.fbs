@@ -62,6 +62,15 @@ table OpticalStack {
     // Absent (or share 1) is the single Gaussian of mtf_sigma_mm exactly.
     mtf_secondary_sigma_mm: [float];
     mtf_primary_share: [float];
+    // Frieser two-tier emulsion turbidity / irradiation skirt (pure film-emulsion scatter, R > G > B by coating depth):
+    //   E_turb(c) = turb_near_share[c] * G(turb_near_sigma_mm[c]) + (1 - turb_near_share[c]) * G(turb_wide_sigma_mm[c])
+    // blended in linear exposure with energy-conserving fraction turb_strength_rgb[c].
+    turb_near_sigma_mm: [float];
+    turb_wide_sigma_mm: [float];
+    turb_near_share: [float];
+    turb_strength_rgb: [float];
+    // Optional row-normalized 3x3 cross-layer base-reflection halation return matrix (row-major; identity when empty).
+    halo_return_matrix_3x3: [float];
 }
 
 table DonorLayer {

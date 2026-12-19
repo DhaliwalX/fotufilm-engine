@@ -550,6 +550,9 @@ bool FilmEngineRuntime::prewarmPipelines(bool fail_on_archive_miss) {
     pso_blur_h16_        = device_.createComputePipeline("separable_blur_h16",        "separableBlurH16",        fail_on_archive_miss);
     pso_blur_v16_        = device_.createComputePipeline("separable_blur_v16",        "separableBlurV16",        fail_on_archive_miss);
     pso_blur_v16_mix_    = device_.createComputePipeline("separable_blur_v16_mix",    "separableBlurV16Mix",     fail_on_archive_miss);
+    pso_scatter_combine_ = device_.createComputePipeline("scatter_combine",           "scatterCombine",          fail_on_archive_miss);
+    pso_medium_mtf_u16_  = device_.createComputePipeline("medium_mtf_density_2d",     "mediumMtfDensity2D",      fail_on_archive_miss);
+    pso_medium_mtf_mono_ = device_.createComputePipeline("medium_mtf_density_mono_2d","mediumMtfDensityMono2D",  fail_on_archive_miss);
     pso_dev_pre_dir_       = device_.createComputePipeline("develop_pre_dir",                    "developPreDir",                   fail_on_archive_miss);
     pso_dev_emulsion_u16_  = device_.createComputePipeline("develop_finalize_emulsion_u16",       "developFinalizeEmulsionU16",      fail_on_archive_miss);
     pso_dev_emulsion_mono_ = device_.createComputePipeline("develop_finalize_emulsion_mono_r32f", "developFinalizeEmulsionMonoR32F", fail_on_archive_miss);
@@ -564,6 +567,7 @@ bool FilmEngineRuntime::prewarmPipelines(bool fail_on_archive_miss) {
     bool ok = grain_engine_.prewarmPipelines(fail_on_archive_miss) &&
               pso_upstream_expose_.valid() && pso_downsample_.valid() && pso_blur_.valid() &&
               pso_blur_h16_.valid() && pso_blur_v16_.valid() && pso_blur_v16_mix_.valid() &&
+              pso_scatter_combine_.valid() && pso_medium_mtf_u16_.valid() && pso_medium_mtf_mono_.valid() &&
               pso_dev_pre_dir_.valid() &&
               pso_dev_emulsion_u16_.valid() && pso_dev_emulsion_mono_.valid() &&
               pso_dv_linear_.valid() && pso_dv_mono_linear_.valid() &&
@@ -581,125 +585,343 @@ bool FilmEngineRuntime::prewarmPipelines(bool fail_on_archive_miss) {
     return ok;
 }
 
+namespace {
+
+struct GlobalScatterPlan {
+    enum class OutSlot : uint8_t { TierATmp, TierBTmp, TierCTmp, TierCHb, TierCLast, TierBSrc };
+
+    ScatterPyramidTopology  topo{};
+    ResolvedOpticalScatter  scatter{};
+    ScatterBlurSet          blurs{};
+    UpstreamExposeParamsGPU expose_up{};
+    uint32_t                out_w = 1u;
+    uint32_t                out_h = 1u;
+    bool                    expose_at_tier_a = false;
+    bool                    need_b_ds = false;
+    bool                    need_c_ds = false;
+    bool                    need_combine = false;
+    OutSlot                 out_slot = OutSlot::TierCHb;
+
+    TransientTexturePool::Lease              tier_a_src;
+    TransientTexturePool::Lease              tier_a_tmp;
+    TransientTexturePool::Lease              tier_a_tn;
+    TransientTexturePool::Lease              tier_b_src;
+    TransientTexturePool::Lease              tier_b_tmp;
+    TransientTexturePool::Lease              tier_b_tw;
+    TransientTexturePool::Lease              tier_b_hn;
+    std::vector<TransientTexturePool::Lease> b_to_c_chain;
+    TransientTexturePool::Lease              tier_c_tmp;
+    TransientTexturePool::Lease              tier_c_hb;
+
+    GpuTextureHandle outHandle() const noexcept {
+        switch (out_slot) {
+            case OutSlot::TierATmp:  return tier_a_tmp.handle();
+            case OutSlot::TierBTmp:  return tier_b_tmp.handle();
+            case OutSlot::TierCTmp:  return tier_c_tmp.handle();
+            case OutSlot::TierCHb:   return tier_c_hb.handle();
+            case OutSlot::TierCLast: return b_to_c_chain.empty() ? tier_b_src.handle() : b_to_c_chain.back().handle();
+            case OutSlot::TierBSrc:  return tier_b_src.handle();
+        }
+        return {};
+    }
+
+    TransientTexturePool::Lease takeOutputLease() noexcept {
+        switch (out_slot) {
+            case OutSlot::TierATmp:  return std::move(tier_a_tmp);
+            case OutSlot::TierBTmp:  return std::move(tier_b_tmp);
+            case OutSlot::TierCTmp:  return std::move(tier_c_tmp);
+            case OutSlot::TierCHb:   return std::move(tier_c_hb);
+            case OutSlot::TierCLast: return b_to_c_chain.empty() ? std::move(tier_b_src) : std::move(b_to_c_chain.back());
+            case OutSlot::TierBSrc:  return std::move(tier_b_src);
+        }
+        return {};
+    }
+};
+
+bool prepareGlobalScatterPlan(IGpuDevice& device,
+                              TransientTexturePool& pool,
+                              const assets::ReflectancePriorRPR1* prior,
+                              const ResolvedFilmStock& stock,
+                              const FilmSimulateParams& sim,
+                              GpuTextureHandle scene_tex,
+                              GpuTextureHandle exp_lut,
+                              GlobalScatterPlan& plan)
+{
+    const TextureDesc sd = device.textureDesc(scene_tex);
+    if (sd.width == 0 || sd.height == 0) return false;
+
+    plan = {};
+    plan.topo    = computeScatterPyramidTopology(sd.width, sd.height);
+    plan.scatter = resolveOpticalScatter(stock, sim);
+    const float gateW = (sim.gate_width_mm > 0.0f) ? sim.gate_width_mm
+                      : ((stock.default_gauge_mm_w > 0.0f) ? stock.default_gauge_mm_w : 36.0f);
+    plan.blurs = computeScatterBlurParams(plan.scatter, plan.topo, gateW);
+
+    auto acquireF16 = [&](uint32_t w, uint32_t h, const char* label) {
+        return pool.acquire({w, h, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
+                             TextureUsage::Sampled | TextureUsage::Storage, label});
+    };
+
+    const bool useTierA = plan.scatter.active_turb_near;
+    const bool useTierB = plan.scatter.active_turb_wide || plan.scatter.active_halo_near;
+    const bool useTierC = plan.scatter.active_halo_base;
+
+    plan.expose_at_tier_a = useTierA;
+    const uint32_t expW   = useTierA ? plan.topo.tier_a_w : plan.topo.tier_b_w;
+    const uint32_t expH   = useTierA ? plan.topo.tier_a_h : plan.topo.tier_b_h;
+    const uint32_t expStr = useTierA ? plan.topo.stride_a : plan.topo.stride_b;
+
+    plan.expose_up = {};
+    plan.expose_up.width           = expW;
+    plan.expose_up.height          = expH;
+    populateExposureLutDomain(plan.expose_up, device.textureDesc(exp_lut), prior, sim.camera_sensor);
+    plan.expose_up.scene_width     = sd.width;
+    plan.expose_up.scene_height    = sd.height;
+    plan.expose_up.exposure_gain   = std::pow(2.0f, sim.exposure_ev);
+    plan.expose_up.sample_stride   = expStr;
+    plan.expose_up.wb_r            = sim.wb_gains[0];
+    plan.expose_up.wb_g            = sim.wb_gains[1];
+    plan.expose_up.wb_b            = sim.wb_gains[2];
+    plan.expose_up.camera_preflash = std::clamp(sim.camera_preflash, 0.0f, 0.25f);
+    plan.expose_up.hdr_headroom    = std::max(sim.hdr_headroom, 1.0f);
+    plan.expose_up.hdr_range       = std::clamp(sim.hdr_range, 0.0f, 1.0f);
+    plan.expose_up.hdr_rolloff     = std::clamp(sim.hdr_rolloff, 0.0f, 2.0f);
+    for (int i = 0; i < 4; ++i) plan.expose_up.gate_rect[i] = sim.gate_rect_px[i];
+    plan.expose_up.gate_geom[0]    = sim.gate_radius_px;
+    plan.expose_up.gate_geom[1]    = std::max(sim.gate_corner_px, 0.0f);
+    plan.expose_up.gate_geom[2]    = sim.scene_tone_key;
+    plan.expose_up.scene_creative[0] = std::clamp(sim.scene_highlights, -1.0f, 1.0f);
+    plan.expose_up.scene_creative[1] = std::clamp(sim.scene_shadows, -1.0f, 1.0f);
+    plan.expose_up.scene_creative[2] = std::clamp(sim.scene_saturation_offset, -1.0f, 1.0f);
+    plan.expose_up.scene_creative[3] = std::clamp(sim.scene_vibrance, -1.0f, 1.0f);
+
+    if (useTierA) {
+        plan.tier_a_src = acquireF16(plan.topo.tier_a_w, plan.topo.tier_a_h, "ScatterTierASrc");
+        plan.tier_a_tmp = acquireF16(plan.topo.tier_a_w, plan.topo.tier_a_h, "ScatterTierATmp");
+        if (!plan.tier_a_src.valid() || !plan.tier_a_tmp.valid()) return false;
+        if (plan.blurs.bh_tn.radius > 0) {
+            plan.tier_a_tn = acquireF16(plan.topo.tier_a_w, plan.topo.tier_a_h, "ScatterTurbNear");
+            if (!plan.tier_a_tn.valid()) return false;
+        }
+        plan.need_b_ds = (useTierB || useTierC) && plan.topo.has_b_ds;
+        if (plan.need_b_ds) {
+            plan.tier_b_src = acquireF16(plan.topo.tier_b_w, plan.topo.tier_b_h, "ScatterTierBSrc");
+            if (!plan.tier_b_src.valid()) return false;
+        }
+        if (useTierB) {
+            if (plan.blurs.bh_tw.radius > 0 || plan.blurs.bh_hn.radius > 0) {
+                plan.tier_b_tmp = acquireF16(plan.topo.tier_b_w, plan.topo.tier_b_h, "ScatterTierBTmp");
+                if (!plan.tier_b_tmp.valid()) return false;
+            }
+            if (plan.scatter.active_turb_wide && plan.blurs.bh_tw.radius > 0) {
+                plan.tier_b_tw = acquireF16(plan.topo.tier_b_w, plan.topo.tier_b_h, "ScatterTurbWide");
+                if (!plan.tier_b_tw.valid()) return false;
+            }
+            if (plan.scatter.active_halo_near && plan.blurs.bh_hn.radius > 0) {
+                plan.tier_b_hn = acquireF16(plan.topo.tier_b_w, plan.topo.tier_b_h, "ScatterHaloNear");
+                if (!plan.tier_b_hn.valid()) return false;
+            }
+        }
+        plan.need_c_ds = useTierC && !plan.topo.b_to_c_steps.empty();
+        if (plan.need_c_ds) {
+            for (const auto& step : plan.topo.b_to_c_steps) {
+                auto lv = acquireF16(step.dst_w, step.dst_h, "ScatterPyrBC");
+                if (!lv.valid()) return false;
+                plan.b_to_c_chain.push_back(std::move(lv));
+            }
+        }
+        if (useTierC && plan.blurs.bh_hb.radius > 0) {
+            plan.tier_c_tmp = acquireF16(plan.topo.tier_c_w, plan.topo.tier_c_h, "ScatterTierCTmp");
+            plan.tier_c_hb  = acquireF16(plan.topo.tier_c_w, plan.topo.tier_c_h, "ScatterHaloBase");
+            if (!plan.tier_c_tmp.valid() || !plan.tier_c_hb.valid()) return false;
+        }
+        plan.out_w        = plan.topo.tier_a_w;
+        plan.out_h        = plan.topo.tier_a_h;
+        plan.need_combine = true;
+        plan.out_slot     = GlobalScatterPlan::OutSlot::TierATmp;
+    } else if (useTierB) {
+        plan.tier_b_src = acquireF16(plan.topo.tier_b_w, plan.topo.tier_b_h, "ScatterTierBSrc");
+        plan.tier_b_tmp = acquireF16(plan.topo.tier_b_w, plan.topo.tier_b_h, "ScatterTierBTmp");
+        if (!plan.tier_b_src.valid() || !plan.tier_b_tmp.valid()) return false;
+        if (plan.scatter.active_turb_wide && plan.blurs.bh_tw.radius > 0) {
+            plan.tier_b_tw = acquireF16(plan.topo.tier_b_w, plan.topo.tier_b_h, "ScatterTurbWide");
+            if (!plan.tier_b_tw.valid()) return false;
+        }
+        if (plan.scatter.active_halo_near && plan.blurs.bh_hn.radius > 0) {
+            plan.tier_b_hn = acquireF16(plan.topo.tier_b_w, plan.topo.tier_b_h, "ScatterHaloNear");
+            if (!plan.tier_b_hn.valid()) return false;
+        }
+        plan.need_c_ds = useTierC && !plan.topo.b_to_c_steps.empty();
+        if (plan.need_c_ds) {
+            for (const auto& step : plan.topo.b_to_c_steps) {
+                auto lv = acquireF16(step.dst_w, step.dst_h, "ScatterPyrBC");
+                if (!lv.valid()) return false;
+                plan.b_to_c_chain.push_back(std::move(lv));
+            }
+        }
+        if (useTierC && plan.blurs.bh_hb.radius > 0) {
+            plan.tier_c_tmp = acquireF16(plan.topo.tier_c_w, plan.topo.tier_c_h, "ScatterTierCTmp");
+            plan.tier_c_hb  = acquireF16(plan.topo.tier_c_w, plan.topo.tier_c_h, "ScatterHaloBase");
+            if (!plan.tier_c_tmp.valid() || !plan.tier_c_hb.valid()) return false;
+        }
+        plan.out_w        = plan.topo.tier_b_w;
+        plan.out_h        = plan.topo.tier_b_h;
+        plan.need_combine = true;
+        plan.out_slot     = GlobalScatterPlan::OutSlot::TierBTmp;
+    } else {
+        plan.tier_b_src = acquireF16(plan.topo.tier_b_w, plan.topo.tier_b_h, "HaloBaseExpose");
+        if (!plan.tier_b_src.valid()) return false;
+        plan.need_c_ds = !plan.topo.b_to_c_steps.empty();
+        if (plan.need_c_ds) {
+            for (const auto& step : plan.topo.b_to_c_steps) {
+                auto lv = acquireF16(step.dst_w, step.dst_h, "HaloPyrLevel");
+                if (!lv.valid()) return false;
+                plan.b_to_c_chain.push_back(std::move(lv));
+            }
+        }
+        if (useTierC && plan.blurs.bh_hb.radius > 0) {
+            plan.tier_c_tmp = acquireF16(plan.topo.tier_c_w, plan.topo.tier_c_h, "HaloBlurTmp");
+            plan.tier_c_hb  = acquireF16(plan.topo.tier_c_w, plan.topo.tier_c_h, "HaloBlurOut");
+            if (!plan.tier_c_tmp.valid() || !plan.tier_c_hb.valid()) return false;
+        }
+        plan.out_w = plan.topo.tier_c_w;
+        plan.out_h = plan.topo.tier_c_h;
+        if (useTierC && plan.scatter.halo.has_return_matrix) {
+            if (!plan.tier_c_tmp.valid()) {
+                plan.tier_c_tmp = acquireF16(plan.topo.tier_c_w, plan.topo.tier_c_h, "HaloRetOut");
+                if (!plan.tier_c_tmp.valid()) return false;
+            }
+            plan.need_combine = true;
+            plan.out_slot     = GlobalScatterPlan::OutSlot::TierCTmp;
+        } else {
+            plan.need_combine = false;
+            if (useTierC && plan.blurs.bh_hb.radius > 0) {
+                plan.out_slot = GlobalScatterPlan::OutSlot::TierCHb;
+            } else if (!plan.b_to_c_chain.empty()) {
+                plan.out_slot = GlobalScatterPlan::OutSlot::TierCLast;
+            } else {
+                plan.out_slot = GlobalScatterPlan::OutSlot::TierBSrc;
+            }
+        }
+    }
+    return true;
+}
+
+void encodeGlobalScatterPlan(IGpuCommandEncoder& enc,
+                             const GlobalScatterPlan& plan,
+                             const LightLeakStage::Pass& leakPass,
+                             GpuTextureHandle scene_tex,
+                             GpuTextureHandle exp_lut,
+                             GpuComputePipelineHandle pso_expose,
+                             GpuComputePipelineHandle pso_downsample,
+                             GpuComputePipelineHandle pso_blur_h16,
+                             GpuComputePipelineHandle pso_blur_v16,
+                             GpuComputePipelineHandle pso_scatter_combine)
+{
+    const GpuTextureHandle expDst = plan.expose_at_tier_a ? plan.tier_a_src.handle() : plan.tier_b_src.handle();
+    if (leakPass.active()) {
+        leakPass.dispatch(enc, plan.expose_up, scene_tex, exp_lut, expDst);
+    } else {
+        BufferBinding bUp[1] = {BufferBinding::inlineBytes(&plan.expose_up, sizeof(plan.expose_up))};
+        TextureBinding tUp[3] = {{scene_tex}, {exp_lut}, {expDst}};
+        enc.dispatchCompute(pso_expose, {bUp, tUp, {}}, plan.expose_up.width, plan.expose_up.height, 1, 16, 16, 1);
+    }
+
+    GpuTextureHandle tierBHandle = plan.expose_at_tier_a ? plan.tier_a_src.handle() : plan.tier_b_src.handle();
+    if (plan.need_b_ds) {
+        PyramidDownsampleParamsGPU dp{plan.topo.tier_a_w, plan.topo.tier_a_h, plan.topo.tier_b_w, plan.topo.tier_b_h};
+        BufferBinding bD[1] = {BufferBinding::inlineBytes(&dp, sizeof(dp))};
+        TextureBinding tD[2] = {{plan.tier_a_src.handle()}, {plan.tier_b_src.handle()}};
+        enc.dispatchCompute(pso_downsample, {bD, tD, {}}, dp.dst_width, dp.dst_height, 1, 16, 16, 1);
+        tierBHandle = plan.tier_b_src.handle();
+    }
+
+    GpuTextureHandle tierCHandle = tierBHandle;
+    if (plan.need_c_ds) {
+        for (size_t i = 0; i < plan.b_to_c_chain.size(); ++i) {
+            const auto& st = plan.topo.b_to_c_steps[i];
+            PyramidDownsampleParamsGPU dp{st.src_w, st.src_h, st.dst_w, st.dst_h};
+            BufferBinding bD[1] = {BufferBinding::inlineBytes(&dp, sizeof(dp))};
+            TextureBinding tD[2] = {{tierCHandle}, {plan.b_to_c_chain[i].handle()}};
+            enc.dispatchCompute(pso_downsample, {bD, tD, {}}, dp.dst_width, dp.dst_height, 1, 16, 16, 1);
+            tierCHandle = plan.b_to_c_chain[i].handle();
+        }
+    }
+
+    auto dispatchBlurHV = [&](const BlurParamsGPU& bh, const BlurParamsGPU& bv,
+                              GpuTextureHandle src, GpuTextureHandle tmp, GpuTextureHandle dst) {
+        BufferBinding bH[1] = {BufferBinding::inlineBytes(&bh, sizeof(bh))};
+        TextureBinding tH[2] = {{src}, {tmp}};
+        enc.dispatchCompute(pso_blur_h16, {bH, tH, {}}, bh.width, bh.height, 1, 128, 1, 1);
+        BufferBinding bV[1] = {BufferBinding::inlineBytes(&bv, sizeof(bv))};
+        TextureBinding tV[2] = {{tmp}, {dst}};
+        enc.dispatchCompute(pso_blur_v16, {bV, tV, {}}, bv.width, bv.height, 1, 4, 64, 1);
+    };
+
+    GpuTextureHandle hbTex = tierCHandle;
+    if (plan.scatter.active_halo_base && plan.blurs.bh_hb.radius > 0) {
+        dispatchBlurHV(plan.blurs.bh_hb, plan.blurs.bv_hb, tierCHandle, plan.tier_c_tmp.handle(), plan.tier_c_hb.handle());
+        hbTex = plan.tier_c_hb.handle();
+    }
+
+    GpuTextureHandle twTex = tierBHandle;
+    if (plan.scatter.active_turb_wide && plan.blurs.bh_tw.radius > 0) {
+        dispatchBlurHV(plan.blurs.bh_tw, plan.blurs.bv_tw, tierBHandle, plan.tier_b_tmp.handle(), plan.tier_b_tw.handle());
+        twTex = plan.tier_b_tw.handle();
+    }
+
+    GpuTextureHandle hnTex = tierBHandle;
+    if (plan.scatter.active_halo_near && plan.blurs.bh_hn.radius > 0) {
+        dispatchBlurHV(plan.blurs.bh_hn, plan.blurs.bv_hn, tierBHandle, plan.tier_b_tmp.handle(), plan.tier_b_hn.handle());
+        hnTex = plan.tier_b_hn.handle();
+    }
+
+    GpuTextureHandle tnTex = plan.expose_at_tier_a ? plan.tier_a_src.handle() : tierBHandle;
+    if (plan.scatter.active_turb_near && plan.blurs.bh_tn.radius > 0) {
+        dispatchBlurHV(plan.blurs.bh_tn, plan.blurs.bv_tn, plan.tier_a_src.handle(), plan.tier_a_tmp.handle(), plan.tier_a_tn.handle());
+        tnTex = plan.tier_a_tn.handle();
+    }
+
+    if (plan.need_combine) {
+        ScatterCombineParamsGPU cp = buildScatterCombineParams(
+            plan.scatter, plan.out_w, plan.out_h,
+            plan.topo.tier_a_w, plan.topo.tier_a_h,
+            plan.topo.tier_b_w, plan.topo.tier_b_h,
+            plan.topo.tier_b_w, plan.topo.tier_b_h,
+            plan.topo.tier_c_w, plan.topo.tier_c_h);
+        BufferBinding bC[1] = {BufferBinding::inlineBytes(&cp, sizeof(cp))};
+        TextureBinding tC[5] = {{tnTex}, {twTex}, {hnTex}, {hbTex}, {plan.outHandle()}};
+        enc.dispatchCompute(pso_scatter_combine, {bC, tC, {}}, plan.out_w, plan.out_h, 1, 16, 16, 1);
+    }
+}
+
+} // namespace
+
 TransientTexturePool::Lease FilmEngineRuntime::buildGlobalHalationPyramid(const ResolvedFilmStock& stock,
                                                                           const FilmSimulateParams& sim,
                                                                           GpuTextureHandle scene_tex,
                                                                           GpuTextureHandle exp_lut,
                                                                           double& accum_gpu_ms)
 {
-    TextureDesc sd = device_.textureDesc(scene_tex);
-    if (sd.width == 0 || sd.height == 0) return {};
-
-    // Expose global halation base directly at bounded <= 1024 px via strided box-expose (<= 14 MB even at 120 MP!)
-    uint32_t maxDim = std::max(sd.width, sd.height);
-    uint32_t stride = 1u;
-    while ((maxDim + stride - 1u) / stride > 1024u) {
-        stride *= 2u;
+    GlobalScatterPlan plan{};
+    if (!prepareGlobalScatterPlan(device_, pool_, lut_cache_.reflectancePrior().get(),
+                                  stock, sim, scene_tex, exp_lut, plan)) {
+        return {};
     }
-    uint32_t curW = std::max(1u, (sd.width  + stride - 1u) / stride);
-    uint32_t curH = std::max(1u, (sd.height + stride - 1u) / stride);
-    float expGain = std::pow(2.0f, sim.exposure_ev);
-
-    std::vector<TransientTexturePool::Lease> chain;
-    auto expTex = pool_.acquire({curW, curH, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
-                                 TextureUsage::Sampled | TextureUsage::Storage, "HaloBaseExpose"});
-    if (!expTex.valid()) return {};
-
-    UpstreamExposeParamsGPU up{};
-    up.width         = curW;
-    up.height        = curH;
-    populateExposureLutDomain(up, device_.textureDesc(exp_lut), lut_cache_.reflectancePrior().get(), sim.camera_sensor);
-    up.scene_width   = sd.width;
-    up.scene_height  = sd.height;
-    up.exposure_gain = expGain;
-    up.sample_stride = stride;
-    up.wb_r            = sim.wb_gains[0];
-    up.wb_g            = sim.wb_gains[1];
-    up.wb_b            = sim.wb_gains[2];
-    up.camera_preflash = std::clamp(sim.camera_preflash, 0.0f, 0.25f);
-    up.hdr_headroom    = std::max(sim.hdr_headroom, 1.0f);
-    up.hdr_range       = std::clamp(sim.hdr_range, 0.0f, 1.0f);
-    up.hdr_rolloff     = std::clamp(sim.hdr_rolloff, 0.0f, 2.0f);
-    for (int i = 0; i < 4; ++i) up.gate_rect[i] = sim.gate_rect_px[i];
-    up.gate_geom[0]    = sim.gate_radius_px;
-    up.gate_geom[1]    = std::max(sim.gate_corner_px, 0.0f);
-    up.gate_geom[2]    = sim.scene_tone_key;
-    up.scene_creative[0] = std::clamp(sim.scene_highlights, -1.0f, 1.0f);
-    up.scene_creative[1] = std::clamp(sim.scene_shadows, -1.0f, 1.0f);
-    up.scene_creative[2] = std::clamp(sim.scene_saturation_offset, -1.0f, 1.0f);
-    up.scene_creative[3] = std::clamp(sim.scene_vibrance, -1.0f, 1.0f);
-    auto uboUp = uploadUniform(device_, up, "HaloExposeUBO");
     LightLeakStage::Pass leakPass;
-    const bool leakOk = light_leak_.prepare(sim.light_leak, leakPass);
-
-    // Downsample cleanly until max(w, h) <= 512 so 3*sigma fits cleanly within <= 64 taps even at huge halo mm!
-    std::vector<PyramidDownsampleParamsGPU> dsParams;
-    std::vector<GpuBufferHandle> dsUbos;
-    while ((std::max(curW, curH) > 512u || (stride == 1u && chain.empty())) && curW >= 32u && curH >= 32u) {
-        uint32_t nw = std::max((curW + 1u) / 2u, 16u);
-        uint32_t nh = std::max((curH + 1u) / 2u, 16u);
-        dsParams.push_back({curW, curH, nw, nh});
-        dsUbos.push_back(uploadUniform(device_, dsParams.back(), "DownsampleUBO"));
-        chain.push_back(pool_.acquire({nw, nh, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
-                                       TextureUsage::Sampled | TextureUsage::Storage, "HaloPyrLevel"}));
-        curW = nw;
-        curH = nh;
+    if (!light_leak_.prepare(sim.light_leak, leakPass)) {
+        return {};
     }
-
-    auto haloTmp = pool_.acquire({curW, curH, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
-                                  TextureUsage::Sampled | TextureUsage::Storage, "HaloBlurTmp"});
-    auto haloOut = pool_.acquire({curW, curH, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
-                                  TextureUsage::Sampled | TextureUsage::Storage, "HaloBlurOut"});
-
-    float gateW = (sim.gate_width_mm > 0.0f) ? sim.gate_width_mm
-                : ((stock.default_gauge_mm_w > 0.0f) ? stock.default_gauge_mm_w : 36.0f);
-    float haloPxPerMM = static_cast<float>(curW) / gateW;
-    const auto haloEff = resolveEffectiveHalation(stock, sim);
-    float baseHaloMM = haloEff.base_halo_mm;
-    float sigR = sim.enable_halation ? (baseHaloMM * haloPxPerMM) : 0.0f;
-    float sigG = sim.enable_halation ? (baseHaloMM * 0.57f * haloPxPerMM) : 0.0f;
-    float sigB = sim.enable_halation ? (baseHaloMM * 0.28f * haloPxPerMM) : 0.0f;
-    int rad = sim.enable_halation ? clampCeilToInt(3.0f * sigR, 1, 64) : 0;
-
-    BlurParamsGPU bh{curW, curH, 1, 0, {sigR, sigG, sigB, 0.0f}, rad, 0, 0, 0};
-    BlurParamsGPU bv{curW, curH, 0, 1, {sigR, sigG, sigB, 0.0f}, rad, 0, 0, 0};
-    auto uboBH = uploadUniform(device_, bh, "HaloBlurH");
-    auto uboBV = uploadUniform(device_, bv, "HaloBlurV");
 
     DispatchStats st{};
-    bool ok = uboUp.valid() && haloTmp.valid() && haloOut.valid() && uboBH.valid() && uboBV.valid() && leakOk &&
-              device_.submitAndWait([&](IGpuCommandEncoder& enc) {
-        BufferBinding bUp[1] = {{uboUp, 0}};
-        TextureBinding tUp[3] = {{scene_tex}, {exp_lut}, {expTex.handle()}};
-        if (leakPass.active()) {
-            leakPass.dispatch(enc, up, scene_tex, exp_lut, expTex.handle());
-        } else {
-            enc.dispatchCompute(pso_upstream_expose_, {bUp, tUp, {}}, up.width, up.height, 1, 16, 16, 1);
-        }
-
-        GpuTextureHandle prev = expTex.handle();
-        for (size_t i = 0; i < chain.size(); ++i) {
-            BufferBinding bD[1] = {{dsUbos[i], 0}};
-            TextureBinding tD[2] = {{prev}, {chain[i].handle()}};
-            enc.dispatchCompute(pso_downsample_, {bD, tD, {}}, dsParams[i].dst_width, dsParams[i].dst_height, 1, 16, 16, 1);
-            prev = chain[i].handle();
-        }
-        BufferBinding bH[1] = {{uboBH, 0}};
-        TextureBinding tH[2] = {{prev}, {haloTmp.handle()}};
-        enc.dispatchCompute(pso_blur_h16_, {bH, tH, {}}, curW, curH, 1, 128, 1, 1);
-
-        BufferBinding bV[1] = {{uboBV, 0}};
-        TextureBinding tV[2] = {{haloTmp.handle()}, {haloOut.handle()}};
-        enc.dispatchCompute(pso_blur_v16_, {bV, tV, {}}, curW, curH, 1, 4, 64, 1);
+    const bool ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+        encodeGlobalScatterPlan(enc, plan, leakPass, scene_tex, exp_lut,
+                                pso_upstream_expose_, pso_downsample_,
+                                pso_blur_h16_, pso_blur_v16_, pso_scatter_combine_);
     }, &st);
     accum_gpu_ms += st.gpu_ms;
-
-    device_.destroyBuffer(uboUp);
-    for (auto b : dsUbos) device_.destroyBuffer(b);
-    device_.destroyBuffer(uboBH);
-    device_.destroyBuffer(uboBV);
     if (!ok) return {};
-    return haloOut;
+    return plan.takeOutputLease();
 }
 
 // Emulsion MTF on a tile's exposure, share * G(primary) + (1 - share) * G(secondary) per layer.
@@ -792,7 +1014,7 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
     if (!expTex.valid() || !mtfTmp.valid() || !mtfOut.valid()) return false;
 
     const ResolvedEmulsionMtf mtf = resolveEmulsionMtf(stock, sim.enable_mtf, pxPerMM);
-    const auto haloEff  = resolveEffectiveHalation(stock, sim);
+    const auto scatter  = resolveOpticalScatter(stock, sim);
     const auto dirEff   = resolveEffectiveDir(stock, sim);
     const auto grainEff = resolveEffectiveGrain(stock, sim);
     const bool dirActive = !isMono && sim.enable_dir && dirEff.active;
@@ -861,7 +1083,7 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
     LightLeakStage::Pass leakPass;
     const bool leakOk = light_leak_.prepare(sim.light_leak, leakPass);
 
-    float haloW[4] = {haloEff.weights_rgb[0], haloEff.weights_rgb[1], haloEff.weights_rgb[2], 0.0f};
+    float haloW[4] = {scatter.total_weights_rgb[0], scatter.total_weights_rgb[1], scatter.total_weights_rgb[2], 0.0f};
 
     std::optional<grain::PitchGrainAtlas> pitchAtlas;
     const bool grainActive = sim.enable_grain && grainEff.rms_base > 0.0f;
@@ -897,7 +1119,7 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
         mp.frame_seed   = sim.frame_seed;
         mp.logh_min     = logHMin;
         mp.logh_max     = logHMax;
-        mp.halo_weight  = haloEff.mono_weight;
+        mp.halo_weight  = scatter.total_mono_weight;
         mp.dst_offset_x = dst_offset_x;
         mp.dst_offset_y = dst_offset_y;
         for (int i = 0; i < 4; ++i) mp.carrier_rect[i] = sim.carrier_rect_px[i];
@@ -1395,11 +1617,28 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
         if (!rpso.valid()) {
             return false;
         }
-        const bool needsCrop = (devDesc.width != td.width || devDesc.height != td.height ||
-                                dev_apron_x != 0u || dev_apron_y != 0u);
+        const bool runCineonMtf = isCineonDigital && (mat.polarity == FilmPolarity::Negative);
+        const float cineonMtfMM = runCineonMtf
+            ? resolveMediumMtfMM(req.digital_output.cineon_mtf_sigma_mm, kDefaultCineonMtfMM)
+            : 0.0f;
+        const float pxPerMM = (dev.domain.px_per_mm_x > 0.0f)
+            ? dev.domain.px_per_mm_x
+            : (static_cast<float>(devDesc.width) / 36.0f);
+        const MediumMtf2DParamsGPU mtfP = buildMediumMtf2DParams(
+            devDesc.width, devDesc.height, td.width, td.height,
+            dev_apron_x, dev_apron_y, cineonMtfMM, pxPerMM, 0.0f);
+        const bool applyMediumMtf = (mtfP.radius > 0);
+        const bool needsCrop = !applyMediumMtf &&
+            (devDesc.width != td.width || devDesc.height != td.height ||
+             dev_apron_x != 0u || dev_apron_y != 0u);
         std::optional<TransientTexturePool::Lease> croppedDev;
         GpuTextureHandle sampleDevTex = devTex;
-        if (needsCrop) {
+        if (applyMediumMtf) {
+            croppedDev.emplace(pool_.acquire({td.width, td.height, 1, devDesc.format, TextureDim::Tex2D,
+                                              TextureUsage::Sampled | TextureUsage::Storage, "CineonMediumMtfOut"}));
+            if (!croppedDev->valid()) return false;
+            sampleDevTex = croppedDev->handle();
+        } else if (needsCrop) {
             croppedDev.emplace(pool_.acquire({td.width, td.height, 1, devDesc.format, TextureDim::Tex2D,
                                               TextureUsage::Sampled | TextureUsage::CopyDst, "DeliverCroppedDev"}));
             if (!croppedDev->valid()) return false;
@@ -1410,7 +1649,12 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
             : BufferBinding::inlineBytes(&dgP, sizeof(dgP));
         DispatchStats st{};
         ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
-            if (needsCrop) {
+            if (applyMediumMtf) {
+                BufferBinding bM[1] = {BufferBinding::inlineBytes(&mtfP, sizeof(mtfP))};
+                TextureBinding tM[2] = {{devTex}, {sampleDevTex}};
+                enc.dispatchCompute(isMono ? pso_medium_mtf_mono_ : pso_medium_mtf_u16_,
+                                    {bM, tM, {}}, td.width, td.height, 1, 16, 16, 1);
+            } else if (needsCrop) {
                 enc.copyTexture2DRegion(devTex, dev_apron_x, dev_apron_y, sampleDevTex, 0u, 0u, td.width, td.height);
             }
             BufferBinding bufs[1] = {inlineUbo};
@@ -1827,42 +2071,6 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
     auto devTex = device_.createTexture(dd);
     if (!devTex.valid()) return res;
 
-    // 1. Prepare bounded global halation pyramid textures & params (encoded in the SAME command buffer as tiles!)
-    const uint32_t maxDim = std::max(sd.width, sd.height);
-    uint32_t haloStride = 1u;
-    while ((maxDim + haloStride - 1u) / haloStride > 1024u) {
-        haloStride *= 2u;
-    }
-    uint32_t haloCurW = std::max(1u, (sd.width  + haloStride - 1u) / haloStride);
-    uint32_t haloCurH = std::max(1u, (sd.height + haloStride - 1u) / haloStride);
-    const float expGain = std::pow(2.0f, req.simulate.exposure_ev);
-
-    auto haloExpTex = pool_.acquire({haloCurW, haloCurH, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
-                                     TextureUsage::Sampled | TextureUsage::Storage, "HaloBaseExpose"});
-    std::vector<TransientTexturePool::Lease> haloChain;
-    std::vector<PyramidDownsampleParamsGPU> haloDsParams;
-    uint32_t hW = haloCurW, hH = haloCurH;
-    while ((std::max(hW, hH) > 512u || (haloStride == 1u && haloChain.empty())) && hW >= 32u && hH >= 32u) {
-        uint32_t nw = std::max((hW + 1u) / 2u, 16u);
-        uint32_t nh = std::max((hH + 1u) / 2u, 16u);
-        haloDsParams.push_back({hW, hH, nw, nh});
-        haloChain.push_back(pool_.acquire({nw, nh, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
-                                           TextureUsage::Sampled | TextureUsage::Storage, "HaloPyrLevel"}));
-        hW = nw;
-        hH = nh;
-    }
-    auto haloTmp = pool_.acquire({hW, hH, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
-                                  TextureUsage::Sampled | TextureUsage::Storage, "HaloBlurTmp"});
-    auto haloOut = pool_.acquire({hW, hH, 1, PixelFormat::RGBA16Float, TextureDim::Tex2D,
-                                  TextureUsage::Sampled | TextureUsage::Storage, "HaloBlurOut"});
-    if (!haloExpTex.valid() || !haloTmp.valid() || !haloOut.valid()) {
-        device_.destroyTexture(devTex);
-        return res;
-    }
-    for (const auto& lv : haloChain) {
-        if (!lv.valid()) { device_.destroyTexture(devTex); return res; }
-    }
-
     const float gateW = (req.simulate.gate_width_mm  > 0.0f) ? req.simulate.gate_width_mm  : stockOpt->default_gauge_mm_w;
     const float gateH = (req.simulate.gate_height_mm > 0.0f) ? req.simulate.gate_height_mm : stockOpt->default_gauge_mm_h;
     const float pxPerMMX = static_cast<float>(sd.width)  / std::max(gateW, 1.0f);
@@ -1870,43 +2078,10 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
     const float pxPerMM  = 0.5f * (pxPerMMX + pxPerMMY);
     const float maxPxPerMM = std::max(pxPerMMX, pxPerMMY);
 
-    const auto haloEff  = resolveEffectiveHalation(*stockOpt, req.simulate);
+    const auto scatter  = resolveOpticalScatter(*stockOpt, req.simulate);
     const auto dirEff   = resolveEffectiveDir(*stockOpt, req.simulate);
     const auto grainEff = resolveEffectiveGrain(*stockOpt, req.simulate);
 
-    const float haloGateW = (req.simulate.gate_width_mm > 0.0f) ? req.simulate.gate_width_mm
-                          : ((stockOpt->default_gauge_mm_w > 0.0f) ? stockOpt->default_gauge_mm_w : 36.0f);
-    const float haloPxPerMM = static_cast<float>(hW) / haloGateW;
-    const float hSigR = req.simulate.enable_halation ? (haloEff.base_halo_mm * haloPxPerMM) : 0.0f;
-    const float hSigG = req.simulate.enable_halation ? (haloEff.base_halo_mm * 0.57f * haloPxPerMM) : 0.0f;
-    const float hSigB = req.simulate.enable_halation ? (haloEff.base_halo_mm * 0.28f * haloPxPerMM) : 0.0f;
-    const int   hRad  = req.simulate.enable_halation ? clampCeilToInt(3.0f * hSigR, 1, 64) : 0;
-
-    UpstreamExposeParamsGPU haloUp{};
-    haloUp.width           = haloCurW;
-    haloUp.height          = haloCurH;
-    populateExposureLutDomain(haloUp, device_.textureDesc(expLut), lut_cache_.reflectancePrior().get(), req.simulate.camera_sensor);
-    haloUp.scene_width     = sd.width;
-    haloUp.scene_height    = sd.height;
-    haloUp.exposure_gain   = expGain;
-    haloUp.sample_stride   = haloStride;
-    haloUp.wb_r            = req.simulate.wb_gains[0];
-    haloUp.wb_g            = req.simulate.wb_gains[1];
-    haloUp.wb_b            = req.simulate.wb_gains[2];
-    haloUp.camera_preflash = std::clamp(req.simulate.camera_preflash, 0.0f, 0.25f);
-    haloUp.hdr_headroom    = std::max(req.simulate.hdr_headroom, 1.0f);
-    haloUp.hdr_range       = std::clamp(req.simulate.hdr_range, 0.0f, 1.0f);
-    haloUp.hdr_rolloff     = std::clamp(req.simulate.hdr_rolloff, 0.0f, 2.0f);
-    for (int i = 0; i < 4; ++i) haloUp.gate_rect[i] = req.simulate.gate_rect_px[i];
-    haloUp.gate_geom[0]    = req.simulate.gate_radius_px;
-    haloUp.gate_geom[1]    = std::max(req.simulate.gate_corner_px, 0.0f);
-    haloUp.gate_geom[2]    = req.simulate.scene_tone_key;
-    haloUp.scene_creative[0] = std::clamp(req.simulate.scene_highlights, -1.0f, 1.0f);
-    haloUp.scene_creative[1] = std::clamp(req.simulate.scene_shadows, -1.0f, 1.0f);
-    haloUp.scene_creative[2] = std::clamp(req.simulate.scene_saturation_offset, -1.0f, 1.0f);
-    haloUp.scene_creative[3] = std::clamp(req.simulate.scene_vibrance, -1.0f, 1.0f);
-    const BlurParamsGPU haloBH{hW, hH, 1, 0, {hSigR, hSigG, hSigB, 0.0f}, hRad, 0, 0, 0};
-    const BlurParamsGPU haloBV{hW, hH, 0, 1, {hSigR, hSigG, hSigB, 0.0f}, hRad, 0, 0, 0};
     LightLeakStage::Pass leakPass;
     if (!light_leak_.prepare(req.simulate.light_leak, leakPass)) {
         device_.destroyTexture(devTex);
@@ -1916,7 +2091,7 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
     const bool dirActive = !isMono && req.simulate.enable_dir && dirEff.active;
     const bool hasDonors = dirActive && dirEff.donor_count > 0u && !stockOpt->donor_layers.empty();
 
-    // 2. Plan tiles: single-tile zero-apron for interactive previews <= 2.6 MP; 1536^2 tiles for multi-MP exports!
+    // 1. Plan tiles: single-tile zero-apron for interactive previews <= 2.6 MP; 1536^2 tiles for multi-MP exports!
     // The apron has to cover whichever emulsion MTF scale reaches furthest (the two scales blur in parallel).
     const ResolvedEmulsionMtf apronMtf = resolveEmulsionMtf(*stockOpt, req.simulate.enable_mtf, maxPxPerMM);
     const uint32_t mtfR = static_cast<uint32_t>(std::max(apronMtf.primary_radius, apronMtf.secondary_radius));
@@ -1928,6 +2103,59 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
         device_.destroyTexture(devTex);
         return res;
     }
+
+    // 2. Build or plan the bounded 3-tier global optical scatter pyramid (Frieser turbidity + two-lobe halation).
+    // For multi-tile exports (> 2.6 MP), complete the scatter pyramid first so intermediate scatter leases return
+    // to TransientTexturePool BEFORE acquiring tile scratch textures (keeping peak engine VRAM well < 256 MB!).
+    // For single-tile interactive previews (<= 2.6 MP), fuse scatter + tile into ONE GPU command buffer.
+    double scatterGpuMs = 0.0;
+    TransientTexturePool::Lease prebuiltScatterLease;
+    GlobalScatterPlan inlineScatterPlan{};
+    GpuTextureHandle haloHandle{};
+    uint32_t hW = 1u, hH = 1u;
+    const bool fuseScatterInCmdBuf = (tiles.size() == 1u);
+    if (fuseScatterInCmdBuf) {
+        if (!prepareGlobalScatterPlan(device_, pool_, lut_cache_.reflectancePrior().get(),
+                                      *stockOpt, req.simulate, req.scene_tex, expLut, inlineScatterPlan)) {
+            device_.destroyTexture(devTex);
+            return res;
+        }
+        haloHandle = inlineScatterPlan.outHandle();
+        hW = inlineScatterPlan.out_w;
+        hH = inlineScatterPlan.out_h;
+    } else {
+        prebuiltScatterLease = buildGlobalHalationPyramid(*stockOpt, req.simulate, req.scene_tex, expLut, scatterGpuMs);
+        if (!prebuiltScatterLease.valid()) {
+            device_.destroyTexture(devTex);
+            return res;
+        }
+        haloHandle = prebuiltScatterLease.handle();
+        const TextureDesc hd = device_.textureDesc(haloHandle);
+        hW = hd.width;
+        hH = hd.height;
+    }
+
+    UpstreamExposeParamsGPU baseTileUp{};
+    populateExposureLutDomain(baseTileUp, device_.textureDesc(expLut), lut_cache_.reflectancePrior().get(), req.simulate.camera_sensor);
+    baseTileUp.scene_width     = sd.width;
+    baseTileUp.scene_height    = sd.height;
+    baseTileUp.exposure_gain   = std::pow(2.0f, req.simulate.exposure_ev);
+    baseTileUp.sample_stride   = 1u;
+    baseTileUp.wb_r            = req.simulate.wb_gains[0];
+    baseTileUp.wb_g            = req.simulate.wb_gains[1];
+    baseTileUp.wb_b            = req.simulate.wb_gains[2];
+    baseTileUp.camera_preflash = std::clamp(req.simulate.camera_preflash, 0.0f, 0.25f);
+    baseTileUp.hdr_headroom    = std::max(req.simulate.hdr_headroom, 1.0f);
+    baseTileUp.hdr_range       = std::clamp(req.simulate.hdr_range, 0.0f, 1.0f);
+    baseTileUp.hdr_rolloff     = std::clamp(req.simulate.hdr_rolloff, 0.0f, 2.0f);
+    for (int i = 0; i < 4; ++i) baseTileUp.gate_rect[i] = req.simulate.gate_rect_px[i];
+    baseTileUp.gate_geom[0]    = req.simulate.gate_radius_px;
+    baseTileUp.gate_geom[1]    = std::max(req.simulate.gate_corner_px, 0.0f);
+    baseTileUp.gate_geom[2]    = req.simulate.scene_tone_key;
+    baseTileUp.scene_creative[0] = std::clamp(req.simulate.scene_highlights, -1.0f, 1.0f);
+    baseTileUp.scene_creative[1] = std::clamp(req.simulate.scene_shadows, -1.0f, 1.0f);
+    baseTileUp.scene_creative[2] = std::clamp(req.simulate.scene_saturation_offset, -1.0f, 1.0f);
+    baseTileUp.scene_creative[3] = std::clamp(req.simulate.scene_vibrance, -1.0f, 1.0f);
 
     uint32_t scratchW = 0u, scratchH = 0u;
     for (const auto& t : tiles) {
@@ -1987,7 +2215,7 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
     const float dirSig  = (dirActive && dirEff.radius_mm > 0.0f) ? (dirEff.radius_mm * pxPerMM) : 0.0f;
     const int   dirRad  = (dirSig > 0.05f) ? clampCeilToInt(3.0f * dirSig, 1, 48) : 0;
 
-    const float haloW[4] = {haloEff.weights_rgb[0], haloEff.weights_rgb[1], haloEff.weights_rgb[2], 0.0f};
+    const float haloW[4] = {scatter.total_weights_rgb[0], scatter.total_weights_rgb[1], scatter.total_weights_rgb[2], 0.0f};
     const float dmaxInv[4] = {
         1.0f / std::max(stockOpt->hd_curves[0].dMax(), 1e-6f),
         1.0f / std::max(stockOpt->hd_curves[1].dMax(), 1e-6f),
@@ -1997,34 +2225,13 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
     const float dirKappa[4] = {stockOpt->dir_release_kappa[0], stockOpt->dir_release_kappa[1], stockOpt->dir_release_kappa[2], 0.0f};
     const float dirGamma[4] = {stockOpt->dir_release_gamma[0], stockOpt->dir_release_gamma[1], stockOpt->dir_release_gamma[2], 0.0f};
 
-    // 3. Encode Global Halation Pyramid + ALL tiles in ONE single GPU command buffer (zero intermediate stalls!)
+    // 3. Encode Global Scatter Pyramid (when single-tile) + ALL tiles in ONE single GPU command buffer
     DispatchStats st{};
     const bool ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
-        // Global halation pyramid
-        {
-            BufferBinding bUp[1] = {BufferBinding::inlineBytes(&haloUp, sizeof(haloUp))};
-            TextureBinding tUp[3] = {{req.scene_tex}, {expLut}, {haloExpTex.handle()}};
-            if (leakPass.active()) {
-                leakPass.dispatch(enc, haloUp, req.scene_tex, expLut, haloExpTex.handle());
-            } else {
-                enc.dispatchCompute(pso_upstream_expose_, {bUp, tUp, {}}, haloUp.width, haloUp.height, 1, 16, 16, 1);
-            }
-
-            GpuTextureHandle prev = haloExpTex.handle();
-            for (size_t i = 0; i < haloChain.size(); ++i) {
-                BufferBinding bD[1] = {BufferBinding::inlineBytes(&haloDsParams[i], sizeof(PyramidDownsampleParamsGPU))};
-                TextureBinding tD[2] = {{prev}, {haloChain[i].handle()}};
-                enc.dispatchCompute(pso_downsample_, {bD, tD, {}},
-                                    haloDsParams[i].dst_width, haloDsParams[i].dst_height, 1, 16, 16, 1);
-                prev = haloChain[i].handle();
-            }
-            BufferBinding bH[1] = {BufferBinding::inlineBytes(&haloBH, sizeof(haloBH))};
-            TextureBinding tH[2] = {{prev}, {haloTmp.handle()}};
-            enc.dispatchCompute(pso_blur_h16_, {bH, tH, {}}, hW, hH, 1, 128, 1, 1);
-
-            BufferBinding bV[1] = {BufferBinding::inlineBytes(&haloBV, sizeof(haloBV))};
-            TextureBinding tV[2] = {{haloTmp.handle()}, {haloOut.handle()}};
-            enc.dispatchCompute(pso_blur_v16_, {bV, tV, {}}, hW, hH, 1, 4, 64, 1);
+        if (fuseScatterInCmdBuf) {
+            encodeGlobalScatterPlan(enc, inlineScatterPlan, leakPass, req.scene_tex, expLut,
+                                    pso_upstream_expose_, pso_downsample_,
+                                    pso_blur_h16_, pso_blur_v16_, pso_scatter_combine_);
         }
 
         // All tiles sequentially reusing the single scratch texture set
@@ -2032,7 +2239,7 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
             const uint32_t dstOffX = tile.out_x - effRoi.x;
             const uint32_t dstOffY = tile.out_y - effRoi.y;
 
-            UpstreamExposeParamsGPU up = haloUp;
+            UpstreamExposeParamsGPU up = baseTileUp;
             up.width         = tile.work_w;
             up.height        = tile.work_h;
             up.roi_offset_x  = tile.apron_origin_x;
@@ -2080,7 +2287,7 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
                     mp.frame_seed   = req.simulate.frame_seed;
                     mp.logh_min     = logHMin;
                     mp.logh_max     = logHMax;
-                    mp.halo_weight  = haloEff.mono_weight;
+                    mp.halo_weight  = scatter.total_mono_weight;
                     mp.dst_offset_x = dstOffX;
                     mp.dst_offset_y = dstOffY;
                     for (int i = 0; i < 4; ++i) mp.carrier_rect[i] = req.simulate.carrier_rect_px[i];
@@ -2106,7 +2313,7 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
                     mp.grain.flags[3]                  = 0u;
 
                     BufferBinding bM[3]  = {BufferBinding::inlineBytes(&mp, sizeof(mp)), hdBind, {pitchAtlas->table_buf, 0}};
-                    TextureBinding tM[4] = {{mtfSrc}, {haloOut.handle()}, {pitchAtlas->atlas_tex}, {devTex}};
+                    TextureBinding tM[4] = {{mtfSrc}, {haloHandle}, {pitchAtlas->atlas_tex}, {devTex}};
                     SamplerBinding sM[1] = {{pitchAtlas->sampler}};
                     enc.dispatchCompute(pso_dev_emulsion_mono_, {bM, tM, sM}, tile.out_w, tile.out_h, 1, 8, 8, 1);
             } else {
@@ -2138,7 +2345,7 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
                     pdp.donor_count   = hasDonors ? dirEff.donor_count : 0u;
 
                     BufferBinding bPD[2] = {BufferBinding::inlineBytes(&pdp, sizeof(pdp)), hdBind};
-                    TextureBinding tPD[4] = {{mtfSrc}, {haloOut.handle()},
+                    TextureBinding tPD[4] = {{mtfSrc}, {haloHandle},
                                              {hasDonors ? donorExpTex.handle() : mtfSrc},
                                              {preDir.handle()}};
                     enc.dispatchCompute(pso_dev_pre_dir_, {bPD, tPD, {}}, tile.work_w, tile.work_h, 1, 16, 16, 1);
@@ -2200,7 +2407,7 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
                 fp.grain.flags[3]                  = (applyGrain && pitchAtlas->has_bleach_silver) ? 1u : 0u;
 
                 BufferBinding bF[3]  = {BufferBinding::inlineBytes(&fp, sizeof(fp)), hdBind, {pitchAtlas->table_buf, 0}};
-                TextureBinding tF[5] = {{mtfSrc}, {haloOut.handle()}, {dirSrc}, {pitchAtlas->atlas_tex}, {devTex}};
+                TextureBinding tF[5] = {{mtfSrc}, {haloHandle}, {dirSrc}, {pitchAtlas->atlas_tex}, {devTex}};
                 SamplerBinding sF[1] = {{pitchAtlas->sampler}};
                 enc.dispatchCompute(pso_dev_emulsion_u16_, {bF, tF, sF}, tile.out_w, tile.out_h, 1, 8, 8, 1);
             }
@@ -2237,7 +2444,7 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
     df.missing_grain_var     = computeMissingGrainVarianceForRuntime(*stockOpt, req.simulate, sd.width, sd.height);
 
     res.ok = true;
-    res.develop_gpu_ms = st.gpu_ms;
+    res.develop_gpu_ms = scatterGpuMs + st.gpu_ms;
     res.developed = df;
     res.peak_vram_bytes = device_.peakTextureBytes();
     return res;

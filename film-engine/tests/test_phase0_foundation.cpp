@@ -993,10 +993,24 @@ void testTwoScaleEmulsionMtf(const AssetPackView& pack, bool isSyntheticPack) {
     EXPECT_NEAR(swapped.share[1], 0.75f, 1e-6f, "its weight is the complement of the primary share");
 
     if (!isSyntheticPack) {
-        // The open catalogue carries both kinds of stock.
-        if (auto single = pack.resolveFilmStock("gold200")) {
-            EXPECT_TRUE(single->mtf_primary_share[0] == 1.0f && single->mtf_primary_share[1] == 1.0f &&
-                        single->mtf_primary_share[2] == 1.0f, "single-Gaussian stock keeps share 1");
+        // The open catalogue carries both single-Gaussian (T-Max 100) and two-scale stocks.
+        if (auto single = pack.resolveFilmStock("tmax100")) {
+            EXPECT_TRUE(single->mtf_primary_share[0] == 1.0f, "single-Gaussian stock keeps share 1");
+            EXPECT_TRUE(single->turb_strength_rgb[0] > 0.03f && single->turb_wide_sigma_mm[0] > single->turb_near_sigma_mm[0],
+                        "single-Gaussian stock carries Frieser emulsion turbidity skirt");
+        }
+        if (auto gold = pack.resolveFilmStock("gold200")) {
+            bool ok = true;
+            for (int c = 0; c < 3; ++c) {
+                ok = ok && gold->mtf_primary_share[c] > 0.0f && gold->mtf_primary_share[c] < 1.0f &&
+                     gold->mtf_secondary_sigma_mm[c] > 0.0f &&
+                     gold->mtf_secondary_sigma_mm[c] < gold->mtf_sigma_mm[c];
+            }
+            EXPECT_TRUE(ok, "unfitted catalog stock (gold200) receives family-matched two-scale fine MTF");
+            EXPECT_TRUE(gold->turb_strength_rgb[0] > gold->turb_strength_rgb[1] &&
+                        gold->turb_strength_rgb[1] > gold->turb_strength_rgb[2] &&
+                        gold->turb_strength_rgb[2] > 0.02f,
+                        "color negative Frieser turbidity is depth-ordered (R > G > B > 0)");
         }
         if (auto dual = pack.resolveFilmStock("portra400")) {
             bool ok = true;
@@ -1006,6 +1020,15 @@ void testTwoScaleEmulsionMtf(const AssetPackView& pack, bool isSyntheticPack) {
                      dual->mtf_secondary_sigma_mm[c] < dual->mtf_sigma_mm[c];
             }
             EXPECT_TRUE(ok, "two-scale stock carries its share and secondary sigma into the pack");
+        }
+        if (auto cs800 = pack.resolveFilmStock("cinestill800t")) {
+            EXPECT_TRUE(cs800->has_halo_return_matrix, "cinestill800t carries row-normalized halationReturnMatrix");
+            for (int r = 0; r < 3; ++r) {
+                float rowSum = cs800->halo_return_matrix_3x3[r * 3 + 0] +
+                               cs800->halo_return_matrix_3x3[r * 3 + 1] +
+                               cs800->halo_return_matrix_3x3[r * 3 + 2];
+                EXPECT_NEAR(rowSum, 1.0f, 1e-4f, "halationReturnMatrix row sums to 1");
+            }
         }
     }
 }

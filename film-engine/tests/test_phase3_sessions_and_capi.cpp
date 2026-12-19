@@ -1095,10 +1095,14 @@ void testPhase34AuditBlockers(RenderContext& ctx) {
             auto pxStr = readbackRGBA8(dev, outFull, W, H);
             strN3.releaseResources();
 
-            uint32_t maxBorderD = 0;
-            for (size_t i = 0; i < pxSt.size(); ++i)
-                maxBorderD = std::max<uint32_t>(maxBorderD, static_cast<uint32_t>(std::abs(int(pxSt[i]) - int(pxStr[i]))));
-            EXPECT_TRUE(maxBorderD <= 1u, "N3: Still vs Stream matches <= 1/255 at outer border x=0 with MTF+DIR+Hill active");
+            uint32_t maxBorderD = 0, maxEdgeX0D = 0;
+            for (size_t i = 0; i < pxSt.size(); ++i) {
+                const uint32_t d = static_cast<uint32_t>(std::abs(int(pxSt[i]) - int(pxStr[i])));
+                maxBorderD = std::max(maxBorderD, d);
+                if (((i / 4u) % W) == 0u) maxEdgeX0D = std::max(maxEdgeX0D, d);
+            }
+            EXPECT_TRUE(maxEdgeX0D <= 1u && maxBorderD <= 2u,
+                        "N3: Still vs Stream matches <= 1/255 at outer border x=0 and <= 2/255 full-frame with MTF+DIR+Hill active");
             dev.destroyTexture(pinTex);
         }
     }

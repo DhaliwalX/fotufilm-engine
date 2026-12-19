@@ -377,10 +377,18 @@ private:
         compute::GpuBufferHandle  ubo_mtf_mix{};  // vertical blur + blend that finishes a two-scale MTF
         compute::GpuBufferHandle  ubo_halo_h{};
         compute::GpuBufferHandle  ubo_halo_v{};
+        compute::GpuBufferHandle  ubo_scatter_tn_h{};
+        compute::GpuBufferHandle  ubo_scatter_tn_v{};
+        compute::GpuBufferHandle  ubo_scatter_tw_h{};
+        compute::GpuBufferHandle  ubo_scatter_tw_v{};
+        compute::GpuBufferHandle  ubo_scatter_hn_h{};
+        compute::GpuBufferHandle  ubo_scatter_hn_v{};
+        compute::GpuBufferHandle  ubo_scatter_combine{};
         compute::GpuBufferHandle  ubo_pre_dir{};
         compute::GpuBufferHandle  ubo_dir_h{};
         compute::GpuBufferHandle  ubo_dir_v{};
         compute::GpuBufferHandle  ubo_finalize{};
+        compute::GpuBufferHandle  ubo_medium_mtf{};
         compute::GpuBufferHandle  ubo_deliver{};
         compute::GpuBufferHandle  ubo_stats{};
         compute::GpuBufferHandle  buf_stats_hist{};
@@ -430,6 +438,8 @@ private:
     bool                       prepared_ = false;
     bool                       precise_fp32_ = false;
     bool                       use_fused_stream_ = false;
+    bool                       prepared_medium_mtf_capable_ = false;
+    float                      prepared_paper_mtf_mm_ = 0.0f;
     uint32_t                   width_ = 0;
     uint32_t                   height_ = 0;
     uint32_t                   half_w_ = 0;
@@ -438,9 +448,14 @@ private:
     uint32_t                   qtr_h_ = 0;
     uint32_t                   meter_w_ = 0;
     uint32_t                   meter_h_ = 0;
+    uint32_t                   scatter_stride_a_ = 1;
+    uint32_t                   scatter_a_w_ = 0;
+    uint32_t                   scatter_a_h_ = 0;
+    bool                       scatter_has_b_ds_ = false;
     uint32_t                   halo_stride_ = 1;
     uint32_t                   halo_base_w_ = 0;
     uint32_t                   halo_base_h_ = 0;
+    uint32_t                   scatter_stride_c_ = 1;
     uint32_t                   halo_w_ = 0;
     uint32_t                   halo_h_ = 0;
     struct HaloDsLevel {
@@ -509,7 +524,16 @@ private:
     compute::GpuTextureHandle  tex_dir_qtr_a_{};
     compute::GpuTextureHandle  tex_dir_qtr_b_{};
     compute::GpuTextureHandle  tex_dev_meter_{};
+    compute::GpuTextureHandle  tex_dev_shared_{};
+    compute::GpuTextureHandle  tex_dev_mtf_{};
     compute::GpuTextureHandle  tex_halo_base_{};
+    compute::GpuTextureHandle  tex_scatter_a_src_{};
+    compute::GpuTextureHandle  tex_scatter_a_tmp_{};
+    compute::GpuTextureHandle  tex_scatter_a_tn_{};
+    compute::GpuTextureHandle  tex_scatter_b_tmp_{};
+    compute::GpuTextureHandle  tex_scatter_b_tw_{};
+    compute::GpuTextureHandle  tex_scatter_b_hn_{};
+    compute::GpuBufferHandle   ubo_scatter_ab_ds_{};
     std::vector<compute::GpuTextureHandle> tex_halo_pyr_;
     std::vector<compute::GpuBufferHandle>  halo_ds_ubos_;
     compute::GpuTextureHandle  tex_halo_a_{};
@@ -547,9 +571,12 @@ private:
     compute::GpuComputePipelineHandle pso_blur_h16_{};
     compute::GpuComputePipelineHandle pso_blur_v16_{};
     compute::GpuComputePipelineHandle pso_blur_v16_mix_{};
+    compute::GpuComputePipelineHandle pso_scatter_combine_{};
     compute::GpuComputePipelineHandle pso_pre_dir_{};
     compute::GpuComputePipelineHandle pso_dev_emulsion_u16_{};
     compute::GpuComputePipelineHandle pso_dev_emulsion_mono_{};
+    compute::GpuComputePipelineHandle pso_medium_mtf_u16_{};
+    compute::GpuComputePipelineHandle pso_medium_mtf_mono_{};
     compute::GpuComputePipelineHandle pso_stats_u16_{};
     compute::GpuComputePipelineHandle pso_stats_mono_{};
     compute::GpuComputePipelineHandle pso_meter_grid_{};
@@ -680,6 +707,7 @@ private:
     float                        prepared_surface_refl_ = 0.0f;
     bool                         prepared_print_pos_working_ = false;
     float                        prepared_paper_mid_logh_ = 0.0f;
+    float                        prepared_paper_mtf_mm_ = 0.0f;
     float                        prepared_scan_curve_range_ = 3.6f;
     float                        print_lh_min_ = -1.5f;
     float                        print_lh_max_ = 1.5f;
@@ -694,10 +722,13 @@ private:
     std::array<compute::GpuBufferHandle, 5> ubo_denoise_{};
     compute::GpuBufferHandle               ubo_meter_grid_{};
     compute::GpuBufferHandle               buf_meter_grid_{};
+    compute::GpuBufferHandle               ubo_medium_mtf_{};
     compute::GpuBufferHandle               ubo_deliver_{};
     compute::GpuBufferHandle               buf_print_hd_{};
 
     // Cached pipelines & pinned LUTs
+    compute::GpuComputePipelineHandle pso_medium_mtf_u16_{};
+    compute::GpuComputePipelineHandle pso_medium_mtf_mono_{};
     compute::GpuComputePipelineHandle pso_meter_grid_{};
     compute::GpuComputePipelineHandle pso_meter_grid_mono_{};
     compute::GpuRenderPipelineHandle  pso_deliver_{};

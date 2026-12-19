@@ -493,7 +493,8 @@ bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConf
                     d.print_finish_gains[0], d.print_finish_gains[1], d.print_finish_gains[2],
                     d.print_finish_highlights, d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance,
                     d.print_hdr_headroom_stops, d.print_hdr_shoulder,
-                    d.print_hdr_specular_expand, d.print_hdr_highlight_chroma})) {
+                    d.print_hdr_specular_expand, d.print_hdr_highlight_chroma,
+                    d.lens_mtf_sigma_mm, d.lens_glare_strength, d.lens_glare_sigma_mm})) {
         err = "ff_graph_desc_t contains non-finite float (NaN/Inf)";
         return false;
     }
@@ -552,6 +553,15 @@ bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConf
     g.lens.bloom_sigma_px           = (d.lens_bloom_sigma_px > 0.0f) ? d.lens_bloom_sigma_px : 8.0f;
     g.lens.veiling_glare            = d.lens_veiling_glare;
     g.lens.vignette_cos4_power      = d.lens_vignette_cos4;
+    if (d.lens_optics_preset > FF_LENS_OPTICS_VINTAGE_SOFT) {
+        err = "Invalid lens_optics_preset (must be 0..3)";
+        return false;
+    }
+    film::lens::applyLensOpticsPreset(g.lens, static_cast<film::lens::LensOpticsPreset>(d.lens_optics_preset));
+    if (d.lens_mtf_sigma_mm > 0.0f)   g.lens.lens_mtf_sigma_mm   = d.lens_mtf_sigma_mm;
+    if (d.lens_glare_strength > 0.0f) g.lens.lens_glare_strength = d.lens_glare_strength;
+    if (d.lens_glare_sigma_mm > 0.0f) g.lens.lens_glare_sigma_mm = d.lens_glare_sigma_mm;
+    if (d.gate_width_mm > 0.5f)       g.lens.gate_width_mm       = d.gate_width_mm;
 
     g.simulate.stock_id        = d.stock_id ? d.stock_id : "vision500t";
     g.simulate.exposure_ev     = d.exposure_ev;

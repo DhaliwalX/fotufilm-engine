@@ -43,7 +43,7 @@ struct TransmissionPrintConfig {
     float                 print_correction       = 0.0f;           // [0..1] neutralPrintingBalance interpolation
     bool                  enable_cholesky_gh     = true;           // Uses DevelopedFilm::missing_grain_var when active
     // Spatial release / optical intermediate controls:
-    float                 print_mtf_sigma_mm     = 0.0f;           // 0 = disabled
+    float                 print_mtf_sigma_mm     = -1.0f;          // < 0 = default optical print MTF (0.003 mm), 0 = disabled, > 0 = explicit mm
     float                 print_grain_sigma48    = 0.0f;           // 0 = disabled
     uint32_t              frame_seed             = 101u;
     graph::OutputGradeControls grade{};
@@ -68,6 +68,7 @@ struct ReflectionPaperColorConfig {
     bool                  use_printer_profile = false;    // True => exact spectral PrinterProfile filtration anchored at simulatedTungsten
     float                 printer_magenta     = 0.4f;     // Synthetic Gaussian M density [0..1.2]
     float                 printer_yellow      = 0.5f;     // Synthetic logistic Y density [0..1.2]
+    float                 paper_mtf_sigma_mm  = -1.0f;    // < 0 = paper default MTF (~0.004 mm film plane), 0 = disabled, > 0 = explicit mm
     bool                  enable_cholesky_gh  = true;
     graph::OutputGradeControls grade{};
     graph::DisplayControls     display{};
@@ -85,7 +86,7 @@ struct VcEnlargerPassConfig {
 struct ReflectionPaperVcConfig {
     std::string              paper_id            = "vc_bw_multigrade";
     float                    viewing_kelvin      = 5003.0f; // CIE D50 viewing booth default
-    float                    paper_mtf_sigma_mm  = 0.0f;
+    float                    paper_mtf_sigma_mm  = -1.0f;   // < 0 = paper default MTF (~0.004 mm film plane), 0 = disabled, > 0 = explicit mm
     float                    viewing_flare       = 0.0f;
     float                    shadow_detail       = 0.0f;
     float                    highlight_detail    = 0.0f;
@@ -108,6 +109,8 @@ struct ScanPrintConfig {
     float                highlight_detail            = 0.0f;
     bool                 match_working_white_balance = true;
     bool                 enable_cholesky_gh          = true;
+    float                scan_mtf_sigma_mm           = -1.0f; // < 0 = auto (0.007 mm LabScan / 0.0065 mm Telecine), 0 = disabled
+    float                scan_sharpening             = -1.0f; // < 0 = auto (0.65 LabScan / 0.80 Telecine), 0 = disabled
     graph::OutputGradeControls grade{};
     graph::DisplayControls     display{};
     PrintToneState             tone_state{}; // Optional resolved Stage 1 print tone + viewing BPC state
@@ -318,6 +321,8 @@ private:
     compute::GpuComputePipelineHandle pso_linear_sum_{};
     compute::GpuComputePipelineHandle pso_print_develop_u16_{};
     compute::GpuComputePipelineHandle pso_blur_{};
+    compute::GpuComputePipelineHandle pso_medium_mtf_u16_{};
+    compute::GpuComputePipelineHandle pso_medium_mtf_mono_{};
     compute::GpuComputePipelineHandle pso_dv_linear_{};
     compute::GpuComputePipelineHandle pso_dv_mono_linear_{};
     compute::GpuComputePipelineHandle pso_print_display_linear_{};

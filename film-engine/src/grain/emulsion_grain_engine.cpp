@@ -181,22 +181,22 @@ void buildSeparableApertureKernel(float foot_um,
     const double w_um = std::clamp(static_cast<double>(foot_um), 0.75, static_cast<double>(kMaxApMM) * 1000.0);
     const double soft = std::clamp(static_cast<double>(grain_softness), 0.0, 3.0);
 
-    // Physical optical scanner / enlarger lens PSF calibrated against 4000 DPI Coolscan
-    // B&W targets, 16-shot Pixel-Shift Portra 400 / Gold 200 scans, and CineStill 400D
-    // optical micrographs:
+    // Physical optical scanner / enlarger lens PSF calibrated against real 35mm scans:
     //   - Monochrome B&W metallic silver uses a crisp optical MTF (~0.65-1.45 um) so 3-lobe
     //     filamentary clumps retain their gritty Coolscan/silver-gelatin bite without turning mushy.
-    //   - Color dye clouds use a balanced scanner PSF (~1.15-2.15 um luma, 1.20x blue) matching
-    //     silky overlapping real-film dye clouds (r50 ~ 2.9 um at microscope scale, lag-1 ~ 0.45-0.50
-    //     at 5.3 um/px) while preserving authentic B/G balance instead of smearing blue into fog.
+    //   - Color dye clouds use a fine, spatially coherent optical PSF (~0.95-1.50 um luma, 1.06x blue):
+    //     because 48 um granularity is anchored independently, overly wide optical PSFs (>2.5 um) suppress
+    //     fine 1-px texture while keeping 4x4-px macro variance intact — creating coarse blotches and
+    //     channel-mismatched blue/purple clumps. Keeping luma & blue matched at ~1.2-1.5 um preserves
+    //     fine, natural 35mm film grain without blotchiness.
     const double luma_sigma_um = (soft > 1e-5)
         ? (is_mono
             ? std::min(soft * std::sqrt(0.65 * 0.65 + (0.14 * w_um) * (0.14 * w_um)), 1.45 * soft)
-            : std::min(soft * std::sqrt(1.15 * 1.15 + (0.18 * w_um) * (0.18 * w_um)), 2.15 * soft))
+            : std::min(soft * std::sqrt(0.95 * 0.95 + (0.11 * w_um) * (0.11 * w_um)), 1.50 * soft))
         : 0.0;
     const double blue_sigma_um = is_mono
         ? luma_sigma_um
-        : ((soft > 1e-5) ? std::min(luma_sigma_um * 1.20, 2.55 * soft) : 0.0);
+        : ((soft > 1e-5) ? std::min(luma_sigma_um * 1.06, 1.60 * soft) : 0.0);
 
     const std::array<double, 4> sig_um = {
         luma_sigma_um,

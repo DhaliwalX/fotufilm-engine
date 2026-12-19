@@ -358,6 +358,29 @@ struct alignas(16) BlurMixParamsGPU {
 };
 static_assert(sizeof(BlurMixParamsGPU) == 64, "BlurMixParamsGPU layout mismatch");
 
+struct alignas(16) ScatterCombineParamsGPU {
+    uint32_t out_width = 0;
+    uint32_t out_height = 0;
+    uint32_t turb_near_w = 1;
+    uint32_t turb_near_h = 1;
+    uint32_t turb_wide_w = 1;
+    uint32_t turb_wide_h = 1;
+    uint32_t halo_near_w = 1;
+    uint32_t halo_near_h = 1;
+    uint32_t halo_base_w = 1;
+    uint32_t halo_base_h = 1;
+    uint32_t flags = 0; // bit0=turb_near, bit1=turb_wide, bit2=halo_near, bit3=halo_base, bit4=has_ret_mat
+    uint32_t pad0 = 0;
+    float    w_turb_near[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    w_turb_wide[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    w_halo_near[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    w_halo_base[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+    float    ret_row0[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+    float    ret_row1[4] = {0.0f, 1.0f, 0.0f, 0.0f};
+    float    ret_row2[4] = {0.0f, 0.0f, 1.0f, 0.0f};
+};
+static_assert(sizeof(ScatterCombineParamsGPU) == 160, "ScatterCombineParamsGPU layout mismatch");
+
 struct alignas(16) DevelopPreDirParamsGPU {
     uint32_t width = 0;
     uint32_t height = 0;
@@ -690,13 +713,17 @@ struct alignas(16) LensPreGateParamsGPU {
     float    veiling_glare = 0.0f;
     float    vignette_cos4_power = 0.0f;
     float    aspect_ratio = 1.0f;
-    float    pad0 = 0.0f;
+    float    glare_strength = 0.0f;
+    uint32_t glare_width = 0;
+    uint32_t glare_height = 0;
+    uint32_t pad0 = 0;
+    uint32_t pad1 = 0;
     float    filter_row0[4] = {1.0f, 0.0f, 0.0f, 0.0f};
     float    filter_row1[4] = {0.0f, 1.0f, 0.0f, 0.0f};
     float    filter_row2[4] = {0.0f, 0.0f, 1.0f, 0.0f};
     float    mean_scene_rgb[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 };
-static_assert(sizeof(LensPreGateParamsGPU) == 96, "LensPreGateParamsGPU layout mismatch");
+static_assert(sizeof(LensPreGateParamsGPU) == 112, "LensPreGateParamsGPU layout mismatch");
 
 struct alignas(16) PrintFinishingParamsGPU {
     uint32_t width = 0;
@@ -962,6 +989,13 @@ struct ResolvedHalationParams {
     float base_halo_mm = 0.35f;
     float weights_rgb[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float mono_weight = 0.0f;
+    // Two-lobe base-reflection near scatter (e.g. 0.035 mm inner scatter) & row-normalized return matrix.
+    float near_halo_mm = 0.0f;
+    float near_share   = 0.0f;
+    float return_matrix[9] = {1.0f, 0.0f, 0.0f,
+                              0.0f, 1.0f, 0.0f,
+                              0.0f, 0.0f, 1.0f};
+    bool  has_return_matrix = false;
 };
 
 inline ResolvedHalationParams resolveEffectiveHalation(const assets::ResolvedFilmStock& stock,
@@ -970,7 +1004,8 @@ inline ResolvedHalationParams resolveEffectiveHalation(const assets::ResolvedFil
     const float stockHaloMM = (!stock.halo_components_mm.empty() && stock.halo_components_mm.back() > 0.0f)
         ? stock.halo_components_mm.back() : 0.14f;
     const float baseMM = (sim.halation_haze_mm > 0.0f) ? sim.halation_haze_mm : stockHaloMM;
-    out.base_halo_mm = baseMM * std::clamp(sim.base_thickness_scale, 0.25f, 4.0f);
+    const float thickScale = std::clamp(sim.base_thickness_scale, 0.25f, 4.0f);
+    out.base_halo_mm = baseMM * thickScale;
     if (!sim.enable_halation) return out;
 
     const bool isMono = (stock.material && stock.material->layout == core::DensityLayout::MonoSilver);
@@ -1037,6 +1072,286 @@ inline ResolvedHalationParams resolveEffectiveHalation(const assets::ResolvedFil
     out.weights_rgb[2] = mixShare(r[2]);
     out.weights_rgb[3] = 0.0f;
     out.mono_weight = mixShare(r[1]);
+
+    // Near base-reflection halation lobe (when stock provides 2+ halo_components_mm, e.g. [0.035, 0.14] mm).
+    if (!isMono && stock.halo_components_mm.size() >= 2 &&
+        stock.halo_components_mm[0] > 0.0f && stock.halo_components_mm[0] < stockHaloMM) {
+        out.near_halo_mm = stock.halo_components_mm[0] * (baseMM / std::max(stockHaloMM, 1e-6f)) * thickScale;
+        if (stock.halo_weights.size() >= 2) {
+            const float w0 = std::max(stock.halo_weights[0], 0.0f);
+            const float w1 = std::max(stock.halo_weights[1], 0.0f);
+            out.near_share = (w0 + w1 > 1e-8f) ? std::clamp(w0 / (w0 + w1), 0.0f, 0.95f) : 0.714f;
+        } else {
+            out.near_share = 0.714f;
+        }
+    }
+
+    // Row-normalized 3x3 cross-layer halation return matrix (off-diagonal chromatic bleed on bright highlights).
+    if (!isMono && stock.has_halo_return_matrix) {
+        bool nonIdentity = false;
+        for (int row = 0; row < 3; ++row) {
+            float v[3] = {
+                std::max(stock.halo_return_matrix_3x3[row * 3 + 0], 0.0f),
+                std::max(stock.halo_return_matrix_3x3[row * 3 + 1], 0.0f),
+                std::max(stock.halo_return_matrix_3x3[row * 3 + 2], 0.0f),
+            };
+            const float rowSum = v[0] + v[1] + v[2];
+            for (int col = 0; col < 3; ++col) {
+                const float norm = (rowSum > 1e-8f) ? (v[col] / rowSum) : ((col == row) ? 1.0f : 0.0f);
+                out.return_matrix[row * 3 + col] = norm;
+                if (col != row && norm > 1e-4f) nonIdentity = true;
+            }
+        }
+        out.has_return_matrix = nonIdentity;
+    }
+    return out;
+}
+
+// Frieser two-tier emulsion turbidity / irradiation skirt (pure emulsion scatter, gated by enable_mtf).
+struct ResolvedEmulsionTurbidity {
+    float near_mm[4]     = {0.0f, 0.0f, 0.0f, 0.0f};
+    float wide_mm[4]     = {0.0f, 0.0f, 0.0f, 0.0f};
+    float near_share[4]  = {0.65f, 0.65f, 0.65f, 0.65f};
+    float weights_rgb[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float mono_weight    = 0.0f;
+    bool  active         = false;
+};
+
+inline ResolvedEmulsionTurbidity resolveEmulsionTurbidity(const assets::ResolvedFilmStock& stock,
+                                                          bool enable_mtf) noexcept {
+    ResolvedEmulsionTurbidity out{};
+    if (!enable_mtf) return out;
+    const bool isMono = (stock.material && stock.material->layout == core::DensityLayout::MonoSilver);
+    for (int c = 0; c < 3; ++c) {
+        const int ci = isMono ? 0 : c;
+        const float w  = std::clamp(stock.turb_strength_rgb[ci], 0.0f, 0.45f);
+        const float sn = std::max(stock.turb_near_sigma_mm[ci], 0.0f);
+        const float sw = std::max(stock.turb_wide_sigma_mm[ci], 0.0f);
+        const float sh = std::clamp(stock.turb_near_share[ci], 0.0f, 1.0f);
+        if (w > 1e-6f && (sn > 1e-6f || sw > 1e-6f)) {
+            out.near_mm[c]     = sn;
+            out.wide_mm[c]     = sw;
+            out.near_share[c]  = sh;
+            out.weights_rgb[c] = w;
+            out.active         = true;
+        }
+    }
+    out.mono_weight = out.weights_rgb[0];
+    return out;
+}
+
+// Unified energy-conserving combination of Frieser emulsion turbidity + two-lobe base-reflection halation:
+//   E_total = (1 - W) * E_fine + W * (w_tn*E_tn + w_tw*E_tw + w_hn*M*E_hn + w_hb*M*E_hb)
+// where W = w_h + (1 - w_h) * w_t and w_tn + w_tw + w_hn + w_hb == 1.0 identically per channel.
+struct ResolvedOpticalScatter {
+    ResolvedEmulsionTurbidity turb{};
+    ResolvedHalationParams    halo{};
+    float total_weights_rgb[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float total_mono_weight    = 0.0f;
+    float w_turb_near[4]       = {0.0f, 0.0f, 0.0f, 0.0f};
+    float w_turb_wide[4]       = {0.0f, 0.0f, 0.0f, 0.0f};
+    float w_halo_near[4]       = {0.0f, 0.0f, 0.0f, 0.0f};
+    float w_halo_base[4]       = {1.0f, 1.0f, 1.0f, 0.0f};
+    bool  active_turb_near     = false;
+    bool  active_turb_wide     = false;
+    bool  active_halo_near     = false;
+    bool  active_halo_base     = false;
+    bool  any_active           = false;
+};
+
+inline ResolvedOpticalScatter resolveOpticalScatter(const assets::ResolvedFilmStock& stock,
+                                                    const FilmSimulateParams& sim) noexcept {
+    ResolvedOpticalScatter out{};
+    out.turb = resolveEmulsionTurbidity(stock, sim.enable_mtf);
+    out.halo = resolveEffectiveHalation(stock, sim);
+    const bool isMono = (stock.material && stock.material->layout == core::DensityLayout::MonoSilver);
+
+    for (int c = 0; c < 3; ++c) {
+        const float wH  = isMono ? out.halo.mono_weight : out.halo.weights_rgb[c];
+        const float wT  = isMono ? out.turb.mono_weight : out.turb.weights_rgb[c];
+        const float sT  = out.turb.near_share[c];
+        const float sH  = (out.halo.near_halo_mm > 1e-6f) ? out.halo.near_share : 0.0f;
+        const float aTN = (1.0f - wH) * wT * sT;
+        const float aTW = (1.0f - wH) * wT * (1.0f - sT);
+        const float aHN = wH * sH;
+        const float aHB = wH * (1.0f - sH);
+        const float sum = aTN + aTW + aHN + aHB;
+        out.total_weights_rgb[c] = std::clamp(sum, 0.0f, 0.85f);
+        if (sum > 1e-7f) {
+            const float inv = 1.0f / sum;
+            out.w_turb_near[c] = aTN * inv;
+            out.w_turb_wide[c] = aTW * inv;
+            out.w_halo_near[c] = aHN * inv;
+            out.w_halo_base[c] = aHB * inv;
+            if (aTN > 1e-7f) out.active_turb_near = true;
+            if (aTW > 1e-7f) out.active_turb_wide = true;
+            if (aHN > 1e-7f) out.active_halo_near = true;
+            if (aHB > 1e-7f) out.active_halo_base = true;
+            out.any_active = true;
+        } else {
+            out.w_turb_near[c] = 0.0f;
+            out.w_turb_wide[c] = 0.0f;
+            out.w_halo_near[c] = 0.0f;
+            out.w_halo_base[c] = 1.0f;
+        }
+    }
+    out.total_mono_weight = out.total_weights_rgb[0];
+    return out;
+}
+
+// Shared 3-tier global optical scatter pyramid topology (identical across StillSession & StreamSession):
+//   Tier A (<= 2048 px): Frieser turbidity near skirt (10-25 um) + combined scatter output when active
+//   Tier B (<= 1024 px): Frieser turbidity wide skirt (30-65 um) + near base-reflection halation (35 um)
+//   Tier C (<=  512 px): Wide base-reflection halation (140+ um)
+struct ScatterPyramidTopology {
+    uint32_t stride_a = 1u;
+    uint32_t tier_a_w = 0u;
+    uint32_t tier_a_h = 0u;
+    bool     has_b_ds = false;
+    uint32_t stride_b = 1u;
+    uint32_t tier_b_w = 0u;
+    uint32_t tier_b_h = 0u;
+    struct DsStep { uint32_t src_w = 0, src_h = 0, dst_w = 0, dst_h = 0; };
+    std::vector<DsStep> b_to_c_steps;
+    uint32_t stride_c = 1u;
+    uint32_t tier_c_w = 0u;
+    uint32_t tier_c_h = 0u;
+};
+
+inline ScatterPyramidTopology computeScatterPyramidTopology(uint32_t full_w, uint32_t full_h) {
+    ScatterPyramidTopology t{};
+    if (full_w == 0 || full_h == 0) return t;
+    const uint32_t maxDim = std::max(full_w, full_h);
+    uint32_t sA = 1u;
+    while ((maxDim + sA - 1u) / sA > 2048u) sA *= 2u;
+    t.stride_a = sA;
+    t.tier_a_w = std::max(1u, (full_w + sA - 1u) / sA);
+    t.tier_a_h = std::max(1u, (full_h + sA - 1u) / sA);
+
+    if (std::max(t.tier_a_w, t.tier_a_h) > 1024u && t.tier_a_w >= 32u && t.tier_a_h >= 32u) {
+        t.has_b_ds = true;
+        t.stride_b = sA * 2u;
+        t.tier_b_w = std::max((t.tier_a_w + 1u) / 2u, 16u);
+        t.tier_b_h = std::max((t.tier_a_h + 1u) / 2u, 16u);
+    } else {
+        t.has_b_ds = false;
+        t.stride_b = sA;
+        t.tier_b_w = t.tier_a_w;
+        t.tier_b_h = t.tier_a_h;
+    }
+
+    uint32_t curW = t.tier_b_w;
+    uint32_t curH = t.tier_b_h;
+    uint32_t curS = t.stride_b;
+    while ((std::max(curW, curH) > 512u || (curS == 1u && t.b_to_c_steps.empty())) && curW >= 32u && curH >= 32u) {
+        const uint32_t nw = std::max((curW + 1u) / 2u, 16u);
+        const uint32_t nh = std::max((curH + 1u) / 2u, 16u);
+        t.b_to_c_steps.push_back({curW, curH, nw, nh});
+        curW = nw;
+        curH = nh;
+        curS *= 2u;
+    }
+    t.tier_c_w = curW;
+    t.tier_c_h = curH;
+    t.stride_c = curS;
+    return t;
+}
+
+// Variance-compensate a Gaussian blur sigma (in tier pixels) for the box filter of an S x S downsample.
+inline float compensateBoxDownsampleSigma(float target_sig_tier, uint32_t effective_stride) noexcept {
+    if (target_sig_tier <= 0.0f) return 0.0f;
+    if (effective_stride <= 1u) return target_sig_tier;
+    const float invS = 1.0f / static_cast<float>(effective_stride);
+    const float boxVarTier = (1.0f - invS * invS) * (1.0f / 12.0f);
+    const float remVar = target_sig_tier * target_sig_tier - boxVarTier;
+    return (remVar > 1e-6f) ? std::sqrt(remVar) : 0.0f;
+}
+
+inline ScatterCombineParamsGPU buildScatterCombineParams(const ResolvedOpticalScatter& scatter,
+                                                         uint32_t out_w, uint32_t out_h,
+                                                         uint32_t tn_w, uint32_t tn_h,
+                                                         uint32_t tw_w, uint32_t tw_h,
+                                                         uint32_t hn_w, uint32_t hn_h,
+                                                         uint32_t hb_w, uint32_t hb_h) noexcept {
+    ScatterCombineParamsGPU p{};
+    p.out_width   = out_w;
+    p.out_height  = out_h;
+    p.turb_near_w = std::max(tn_w, 1u);
+    p.turb_near_h = std::max(tn_h, 1u);
+    p.turb_wide_w = std::max(tw_w, 1u);
+    p.turb_wide_h = std::max(tw_h, 1u);
+    p.halo_near_w = std::max(hn_w, 1u);
+    p.halo_near_h = std::max(hn_h, 1u);
+    p.halo_base_w = std::max(hb_w, 1u);
+    p.halo_base_h = std::max(hb_h, 1u);
+    p.flags = (scatter.active_turb_near ? 1u : 0u)
+            | (scatter.active_turb_wide ? 2u : 0u)
+            | (scatter.active_halo_near ? 4u : 0u)
+            | (scatter.active_halo_base ? 8u : 0u)
+            | (scatter.halo.has_return_matrix ? 16u : 0u);
+    for (int c = 0; c < 3; ++c) {
+        p.w_turb_near[c] = scatter.w_turb_near[c];
+        p.w_turb_wide[c] = scatter.w_turb_wide[c];
+        p.w_halo_near[c] = scatter.w_halo_near[c];
+        p.w_halo_base[c] = scatter.w_halo_base[c];
+        p.ret_row0[c]    = scatter.halo.return_matrix[0 + c];
+        p.ret_row1[c]    = scatter.halo.return_matrix[3 + c];
+        p.ret_row2[c]    = scatter.halo.return_matrix[6 + c];
+    }
+    return p;
+}
+
+struct ScatterBlurSet {
+    BlurParamsGPU bh_tn{}, bv_tn{};
+    BlurParamsGPU bh_tw{}, bv_tw{};
+    BlurParamsGPU bh_hn{}, bv_hn{};
+    BlurParamsGPU bh_hb{}, bv_hb{};
+};
+
+inline ScatterBlurSet computeScatterBlurParams(const ResolvedOpticalScatter& scatter,
+                                               const ScatterPyramidTopology& topo,
+                                               float gate_width_mm) noexcept {
+    ScatterBlurSet out{};
+    const float gateW = std::max(gate_width_mm, 1.0f);
+    auto fillPair = [](BlurParamsGPU& bh, BlurParamsGPU& bv, uint32_t w, uint32_t h,
+                       float s0, float s1, float s2, bool active) noexcept {
+        bh = BlurParamsGPU{w, h, 1, 0, {0.0f, 0.0f, 0.0f, 0.0f}, 0, 0.0f, 0.0f, 0.0f};
+        bv = BlurParamsGPU{w, h, 0, 1, {0.0f, 0.0f, 0.0f, 0.0f}, 0, 0.0f, 0.0f, 0.0f};
+        if (!active) return;
+        const float maxS = std::max({s0, s1, s2});
+        const int32_t rad = (maxS > 0.05f) ? clampCeilToInt(3.0f * maxS, 1, 64) : 0;
+        bh.sigma_px[0] = s0; bh.sigma_px[1] = s1; bh.sigma_px[2] = s2; bh.radius = rad;
+        bv.sigma_px[0] = s0; bv.sigma_px[1] = s1; bv.sigma_px[2] = s2; bv.radius = rad;
+    };
+
+    const float pxPerMM_A = static_cast<float>(topo.tier_a_w) / gateW;
+    const float pxPerMM_B = static_cast<float>(topo.tier_b_w) / gateW;
+    const float pxPerMM_C = static_cast<float>(topo.tier_c_w) / gateW;
+
+    fillPair(out.bh_tn, out.bv_tn, topo.tier_a_w, topo.tier_a_h,
+             compensateBoxDownsampleSigma(scatter.turb.near_mm[0] * pxPerMM_A, topo.stride_a),
+             compensateBoxDownsampleSigma(scatter.turb.near_mm[1] * pxPerMM_A, topo.stride_a),
+             compensateBoxDownsampleSigma(scatter.turb.near_mm[2] * pxPerMM_A, topo.stride_a),
+             scatter.active_turb_near);
+
+    fillPair(out.bh_tw, out.bv_tw, topo.tier_b_w, topo.tier_b_h,
+             compensateBoxDownsampleSigma(scatter.turb.wide_mm[0] * pxPerMM_B, topo.stride_b),
+             compensateBoxDownsampleSigma(scatter.turb.wide_mm[1] * pxPerMM_B, topo.stride_b),
+             compensateBoxDownsampleSigma(scatter.turb.wide_mm[2] * pxPerMM_B, topo.stride_b),
+             scatter.active_turb_wide);
+
+    fillPair(out.bh_hn, out.bv_hn, topo.tier_b_w, topo.tier_b_h,
+             compensateBoxDownsampleSigma(scatter.halo.near_halo_mm * pxPerMM_B, topo.stride_b),
+             compensateBoxDownsampleSigma(scatter.halo.near_halo_mm * 0.57f * pxPerMM_B, topo.stride_b),
+             compensateBoxDownsampleSigma(scatter.halo.near_halo_mm * 0.28f * pxPerMM_B, topo.stride_b),
+             scatter.active_halo_near);
+
+    fillPair(out.bh_hb, out.bv_hb, topo.tier_c_w, topo.tier_c_h,
+             compensateBoxDownsampleSigma(scatter.halo.base_halo_mm * pxPerMM_C, topo.stride_c),
+             compensateBoxDownsampleSigma(scatter.halo.base_halo_mm * 0.57f * pxPerMM_C, topo.stride_c),
+             compensateBoxDownsampleSigma(scatter.halo.base_halo_mm * 0.28f * pxPerMM_C, topo.stride_c),
+             scatter.active_halo_base);
+
     return out;
 }
 
@@ -1133,14 +1448,24 @@ inline ResolvedGrainParams resolveEffectiveGrain(const assets::ResolvedFilmStock
     }
     const float sizeScale = std::clamp(sim.grain_size_scale, 0.25f, 8.0f);
     out.clump_radius_mm = stock.grain_clump_radius_mm * sizeScale;
-    // Physical micro-emulsion C/M/Y layers develop independent crystal populations with only
-    // subtle natural inter-layer correlation (~0.15 from developer exhaustion & layer scatter,
-    // matching 4500 px/mm CineStill 400D micrographs and 16-shot Pixel-Shift Portra 400 /
-    // Gold 200 scans) rather than legacy Gaussian grain's heavy 0.60 floor. Dialing
-    // grain_colour_scale toward 0.0 smoothly blends toward luma-locked grain; an explicit
-    // grain_luma_corr_override >= 0 still overrides directly (including exact 0.0).
-    constexpr float kPhysicalBaseRho = 0.15f;
-    const float stockRho = std::min(std::clamp(stock.grain_luma_corr_share, 0.0f, 0.999f), kPhysicalBaseRho);
+    // Color negatives honor each stock's calibrated grain_luma_corr_share, compensated for
+    // DigitalReference Screen spectral dye-unmixing (negative off-diagonals amplify differential
+    // chroma noise ~2.5x in variance relative to common-mode luma noise). Mapping calibrated
+    // stocks (stockRho >= 0.30, e.g. 0.60 -> 0.84) keeps natural organic chroma grain in neutral
+    // midtones while eliminating anti-correlated purple/magenta grain blotches in blue skies.
+    // Intentionally uncalibrated/artistic low-rho stocks (< 0.30, e.g. Phoenix 200) keep their
+    // authored value. Color reversal slides view positive dyes directly without negative unmixing,
+    // so they retain physical ~0.15 base dye-cloud independence. Explicit grain_luma_corr_override
+    // and grain_colour_scale still override cleanly.
+    const bool isColorNeg = (stock.material &&
+                             stock.material->polarity == core::FilmPolarity::Negative &&
+                             stock.material->layout != core::DensityLayout::MonoSilver);
+    constexpr float kReversalBaseRho = 0.15f;
+    const float clampedStockRho = std::clamp(stock.grain_luma_corr_share, 0.0f, 0.999f);
+    const float colorNegRho = (clampedStockRho >= 0.30f)
+        ? (1.0f - 0.40f * (1.0f - clampedStockRho))
+        : clampedStockRho;
+    const float stockRho = isColorNeg ? colorNegRho : std::min(clampedStockRho, kReversalBaseRho);
     const float colScale = std::clamp(sim.grain_colour_scale, 0.0f, 1.0f);
     out.luma_corr_share = (sim.grain_luma_corr_override >= 0.0f)
         ? std::clamp(sim.grain_luma_corr_override, 0.0f, 0.999f)
@@ -1290,5 +1615,148 @@ float computeDigitalReferenceExposureShift(float stops,
                                            DigitalReferenceStyle style,
                                            float grade,
                                            const ScreenShadowToeTable* opt_toe) noexcept;
+
+// ============================================================================
+// Output-Medium Optical Transmittance MTF (enlarger, contact printer, lab scanner)
+// ============================================================================
+inline constexpr float kDefaultTransmissionPrintMtfMM = 0.0030f; // Cinema contact/optical release print
+inline constexpr float kDefaultReflectionPaperMtfMM   = 0.0040f; // Enlarger lens + reflection paper (film plane)
+inline constexpr float kDefaultLabScanMtfMM           = 0.0070f; // Lab minilab scanner optics + sensor (film plane)
+inline constexpr float kDefaultLabScanSharpen         = 0.65f;   // Lab scanner aperture unsharp mask in transmittance
+inline constexpr float kDefaultTelecineMtfMM          = 0.0065f; // Telecine optical scan (film plane)
+inline constexpr float kDefaultTelecineSharpen        = 0.80f;   // Telecine aperture correction in transmittance
+inline constexpr float kDefaultCineonMtfMM            = 0.0030f; // 4K cinema film scanner optical MTF (film plane)
+
+inline float resolveMediumMtfMM(float cfg_sigma_mm, float default_mm) noexcept {
+    if (!std::isfinite(cfg_sigma_mm)) return 0.0f;
+    if (cfg_sigma_mm < 0.0f) return std::max(default_mm, 0.0f);
+    return std::clamp(cfg_sigma_mm, 0.0f, 5.0f);
+}
+
+inline float resolveMediumSharpen(float cfg_sharpen, float default_sharpen) noexcept {
+    if (!std::isfinite(cfg_sharpen)) return 0.0f;
+    if (cfg_sharpen < 0.0f) return std::clamp(default_sharpen, 0.0f, 3.0f);
+    return std::clamp(cfg_sharpen, 0.0f, 3.0f);
+}
+
+struct alignas(16) MediumMtf2DParamsGPU {
+    uint32_t src_width    = 0;
+    uint32_t src_height   = 0;
+    uint32_t dst_width    = 0;
+    uint32_t dst_height   = 0;
+    uint32_t src_offset_x = 0;
+    uint32_t src_offset_y = 0;
+    int32_t  radius       = 0;
+    uint32_t flags        = 0;
+    float    sharpen      = 0.0f;
+    float    pad0         = 0.0f;
+    float    pad1         = 0.0f;
+    float    pad2         = 0.0f;
+    float    w0_3[4]      = {1.0f, 0.0f, 0.0f, 0.0f};
+    float    w4_pad[4]    = {0.0f, 0.0f, 0.0f, 0.0f};
+};
+static_assert(sizeof(MediumMtf2DParamsGPU) == 80, "MediumMtf2DParamsGPU must match MediumMtfDensity2D.slang");
+
+inline MediumMtf2DParamsGPU buildMediumMtf2DParams(uint32_t src_width,
+                                                   uint32_t src_height,
+                                                   uint32_t dst_width,
+                                                   uint32_t dst_height,
+                                                   uint32_t src_offset_x,
+                                                   uint32_t src_offset_y,
+                                                   float sigma_mm,
+                                                   float px_per_mm,
+                                                   float sharpen = 0.0f) noexcept {
+    MediumMtf2DParamsGPU p{};
+    p.src_width    = src_width;
+    p.src_height   = src_height;
+    p.dst_width    = dst_width;
+    p.dst_height   = dst_height;
+    p.src_offset_x = src_offset_x;
+    p.src_offset_y = src_offset_y;
+    p.sharpen      = std::isfinite(sharpen) ? std::clamp(sharpen, 0.0f, 3.0f) : 0.0f;
+
+    const float sMM = std::isfinite(sigma_mm) ? std::max(sigma_mm, 0.0f) : 0.0f;
+    const float ppm = std::isfinite(px_per_mm) ? std::max(px_per_mm, 0.0f) : 0.0f;
+    const float sigPx = sMM * ppm;
+    if (sigPx < 0.05f || src_width == 0u || src_height == 0u || dst_width == 0u || dst_height == 0u) {
+        p.radius = 0;
+        return p;
+    }
+
+    int rad = clampCeilToInt(3.0f * sigPx, 1, 4);
+    float g1[5] = {computeGaussianTapWeightCPU(sigPx, 0), 0.0f, 0.0f, 0.0f, 0.0f};
+    float sum1 = g1[0];
+    for (int k = 1; k <= rad; ++k) {
+        g1[k] = computeGaussianTapWeightCPU(sigPx, k);
+        sum1 += 2.0f * g1[k];
+    }
+    const float invSum1 = 1.0f / std::max(sum1, 1e-12f);
+    for (int k = 0; k < 5; ++k) g1[k] *= invSum1;
+
+    float w[5] = {g1[0], g1[1], g1[2], g1[3], g1[4]};
+    if (p.sharpen > 1e-5f) {
+        // Separable Difference-of-Gaussians bandpass scanner aperture sharpening:
+        //   h = (1 + s1d) * G(sigma_opt) - s1d * G(1.65 * sigma_opt)
+        // Exact sum(h) == 1.0 (0.0000 dE00 uniform-field invariance), authentic mid-frequency
+        // Frontier/Noritsu bite, and true optical rolloff toward Nyquist (0 aliasing).
+        const float sigWide = sigPx * 1.65f;
+        const int radWide = clampCeilToInt(3.0f * sigWide, 1, 4);
+        rad = std::max(rad, radWide);
+        float g2[5] = {computeGaussianTapWeightCPU(sigWide, 0), 0.0f, 0.0f, 0.0f, 0.0f};
+        float sum2 = g2[0];
+        for (int k = 1; k <= rad; ++k) {
+            g2[k] = computeGaussianTapWeightCPU(sigWide, k);
+            sum2 += 2.0f * g2[k];
+        }
+        const float invSum2 = 1.0f / std::max(sum2, 1e-12f);
+        for (int k = 0; k < 5; ++k) g2[k] *= invSum2;
+        const float s1d = 0.45f * p.sharpen;
+        for (int k = 0; k < 5; ++k) {
+            w[k] = (1.0f + s1d) * g1[k] - s1d * g2[k];
+        }
+    }
+
+    while (rad > 1 && std::abs(w[rad]) < 1e-5f) --rad;
+    if (rad == 1 && std::abs(w[1]) < 1e-6f) {
+        p.radius = 0;
+        return p;
+    }
+
+    p.radius    = rad;
+    p.w0_3[0]   = w[0];
+    p.w0_3[1]   = w[1];
+    p.w0_3[2]   = w[2];
+    p.w0_3[3]   = w[3];
+    p.w4_pad[0] = w[4];
+    return p;
+}
+
+inline uint32_t mediumMtfRadiusPx(float sigma_mm, float px_per_mm, float sharpen = 0.0f) noexcept {
+    const auto p = buildMediumMtf2DParams(16u, 16u, 16u, 16u, 0u, 0u, sigma_mm, px_per_mm, sharpen);
+    return static_cast<uint32_t>(std::max(p.radius, 0));
+}
+
+// Analytical 2D Gaussian-field grain variance attenuation through the output medium's
+// optical MTF (+ optional separable DoG sharpening) so Cholesky GH preview-vs-export
+// matches the true post-MTF export grain variance hitting the print/scan H&D curve!
+inline float mediumMtfGrainVarScale(float sigma_mm, float sharpen = 0.0f) noexcept {
+    const float s1 = std::isfinite(sigma_mm) ? std::max(sigma_mm, 0.0f) : 0.0f;
+    if (s1 <= 1e-6f) return 1.0f;
+    constexpr float kGrainCorrMM = 0.0038f; // Typical export dye-cloud + aperture correlation sigma (~3.8 um)
+    const float g2 = kGrainCorrMM * kGrainCorrMM;
+    const float s1Sq = s1 * s1;
+    const float s1d = std::isfinite(sharpen) ? (0.45f * std::clamp(sharpen, 0.0f, 3.0f)) : 0.0f;
+    if (s1d <= 1e-5f) {
+        return std::clamp(g2 / (g2 + s1Sq), 0.05f, 1.0f);
+    }
+    const float s2 = 1.65f * s1;
+    const float s2Sq = s2 * s2;
+    const float a = 1.0f + s1d;
+    const float atten = g2 * (
+        (a * a) / (g2 + s1Sq)
+        - (2.0f * a * s1d) / (g2 + 0.5f * (s1Sq + s2Sq))
+        + (s1d * s1d) / (g2 + s2Sq));
+    return std::clamp(atten, 0.05f, 1.5f);
+}
 
 } // namespace film::graph
