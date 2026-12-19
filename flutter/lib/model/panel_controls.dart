@@ -155,7 +155,7 @@ class PanelControls {
           edit['halationModel'] ?? 'legacy', [
         for (final c in ((halationModel['choices'] as List?) ?? const []).cast<Json>())
           (c['id'] as String, c['label'] as String),
-      ], available: hasFilm && !negative && !fixed && !editor.isVogelOnly),
+      ], available: hasFilm && !negative && !fixed && !editor.isVogelEngine),
       ..._profileControls('film', 'Film', sections,
           available: hasFilm && !negative && !fixed, profile: profile),
 
@@ -219,7 +219,9 @@ class PanelControls {
       final active = Catalogue.profileControl(c, edit, stock);
       final offered = available &&
           Catalogue.profileControlAvailable(c, edit, stock,
-              vogelOnly: editor.isVogelOnly, vogel: editor.isVogelEngine);
+              vogelOnly: editor.isVogelOnly,
+              vogel: editor.isVogelEngine,
+              halide: !editor.isVogelEngine);
       final section = sections[c['section']] ?? c['title'] as String;
       final value = profile[field] ?? Catalogue.profileDefault(active);
       switch (c['kind']) {

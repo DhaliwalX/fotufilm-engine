@@ -182,7 +182,9 @@ class PhoneDecks extends ChangeNotifier {
       !_fixed &&
       editor.catalogue
           .profileFields(fields, _edit, _stock,
-              vogelOnly: editor.isVogelOnly, vogel: editor.isVogelEngine)
+              vogelOnly: editor.isVogelOnly,
+              vogel: editor.isVogelEngine,
+              halide: !editor.isVogelEngine)
           .isNotEmpty;
 
   /// The decks along the bottom, in order.

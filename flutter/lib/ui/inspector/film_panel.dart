@@ -66,14 +66,14 @@ Section? filmConditionSection(InspectorControls c) => c.fixedSettings
     : Section(title: 'Film Condition', children: c.profileControls(const ['expired']));
 
 /// The light that spreads round bright areas: scattered in the emulsion, returned by the base
-/// as halation, and added by a taking lens.
+/// as halation, and added by a taking lens. Vogel has one halation model, so the choice of model
+/// stands only while Halide renders.
 Section? glowSection(InspectorControls c) {
   final controls = c.profileControls(const [
     'emulsionGlow',
     'halation',
     'halationReturn',
     'halationColour',
-    'halationSpectrum',
     'halationHaze',
     'antiHalation',
     'baseThickness',
@@ -81,9 +81,10 @@ Section? glowSection(InspectorControls c) {
     'estimatedHalation',
     'lensSoftness',
   ]);
-  if (c.vogelOnly && controls.isEmpty) return null;
+  final vogel = c.editor.isVogelEngine;
+  if (vogel && controls.isEmpty) return null;
   return Section(title: 'Glow', children: [
-    if (!c.vogelOnly)
+    if (!vogel)
       PickerField<String>(
         label: 'Halation Model',
         detail: c.catalogue.detail('halationModel'),

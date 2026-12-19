@@ -33,6 +33,23 @@ void main() {
     expect(offered('outputSoftness', 'printPaper', const {}, vogel: true), isFalse);
   });
 
+  test('the halation shape only Halide reads is left out while Vogel renders', () {
+    const film = <String, dynamic>{
+      'available': ['estimatedHalation', 'halation'],
+      'defaultMedium': 'screen',
+    };
+    bool shown(String field, {required bool halide}) => Catalogue.profileControlAvailable(
+        control(field, 'filmHalation'), const {}, film,
+        halide: halide);
+    expect(shown('estimatedHalation', halide: true), isTrue);
+    expect(shown('estimatedHalation', halide: false), isFalse);
+    expect(shown('halation', halide: false), isTrue);
+    // The request leaves the renderer out, so the stored choice still reaches Halide.
+    expect(
+        Catalogue.profileControlAvailable(control('estimatedHalation', 'filmHalation'), const {}, film),
+        isTrue);
+  });
+
   test('a saved edit keeps its glow settings in the request whichever renderer is chosen', () {
     // The request leaves the renderer out, so a value set under Vogel is not dropped.
     final glow = control('emulsionGlow', 'filmHalation');

@@ -476,7 +476,7 @@ class EditorCommands {
       enabled['grainModel:$model'] = !e.exporting && !e.isVogelOnly;
       if (grainModel == model) checked.add('grainModel:$model');
     }
-    enabled['estimatedHalation'] = !e.isVogelOnly;
+    enabled['estimatedHalation'] = !e.isVogelEngine;
     if (_estimatedHalationShown) checked.add('estimatedHalation');
 
     // The Edit History of the photograph shown, as the Mac app's Edit menu lists it.
