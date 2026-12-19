@@ -654,6 +654,9 @@ int main(int argc, char** argv) {
             EXPECT_TRUE(twiceTurb.weights_rgb[0] > stockTurb.weights_rgb[0]
                             && twiceTurb.weights_rgb[0] <= 2.0f * stockTurb.weights_rgb[0] + 1e-5f,
                         "an emulsion glow of 2 scatters more, at most twice the stock's share");
+            EXPECT_TRUE(std::abs(twiceTurb.wide_mm[0] - 2.0f * stockTurb.wide_mm[0]) < 1e-6f
+                            && std::abs(halfTurb.near_mm[0] - 0.5f * stockTurb.near_mm[0]) < 1e-6f,
+                        "an emulsion glow carries the scatter in proportion: twice as far at 2, half as far at 0.5");
         }
 
         EXPECT_TRUE(std::abs(resolveMediumMtfMM(-1.0f, 0.007f) - 0.007f) < 1e-7f, "-1 is the medium's own blur");

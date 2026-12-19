@@ -613,7 +613,7 @@ public enum EditorControlCatalogue {
             surfaces: [.app, .web],
             omitted: vogelGlowOmissions,
             web: .profile,
-            documentation: "Vogel only. Scales the light the emulsion scatters sideways before it is developed, which melts a bright edge into the darker area beside it over a few hundredths of a millimetre. 1 is the film's own figure; 0 switches the scatter off and leaves halation as the only glow."),
+            documentation: "Vogel only. Scales the light the emulsion scatters sideways before it is developed, which melts a bright edge into the darker area beside it over a few hundredths of a millimetre. 1 is the film's own figure, a higher value scatters more light and carries it farther, and 0 switches the scatter off and leaves halation as the only glow."),
         EditorControl(
             .halationModel, title: "Halation Model",
             detail: "Choose how light is scattered and reflected within the film.",

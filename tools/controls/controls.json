@@ -1342,7 +1342,7 @@
       "availability" : "film",
       "binding" : "emulsionGlowScale",
       "detail" : "Adjust how far bright areas melt into their surroundings as light scatters inside the emulsion.",
-      "documentation" : "Vogel only. Scales the light the emulsion scatters sideways before it is developed, which melts a bright edge into the darker area beside it over a few hundredths of a millimetre. 1 is the film's own figure; 0 switches the scatter off and leaves halation as the only glow.",
+      "documentation" : "Vogel only. Scales the light the emulsion scatters sideways before it is developed, which melts a bright edge into the darker area beside it over a few hundredths of a millimetre. 1 is the film's own figure, a higher value scatters more light and carries it farther, and 0 switches the scatter off and leaves halation as the only glow.",
       "drives" : [
 
       ],

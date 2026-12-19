@@ -1120,15 +1120,17 @@ inline ResolvedEmulsionTurbidity resolveEmulsionTurbidity(const assets::Resolved
                                                           float glow_scale = 1.0f) noexcept {
     ResolvedEmulsionTurbidity out{};
     if (!enable_mtf) return out;
-    // The user's multiple of the stock's scattered share: 0 switches the skirt off, 2 doubles it.
+    // The user's multiple of the stock's scatter: 0 switches the skirt off, and 2 scatters twice the
+    // share twice as far. The share alone only brightens a rim a few hundredths of a millimetre wide,
+    // which a whole photograph hardly shows, so the reach grows with it.
     const float glow = std::isfinite(glow_scale) ? std::clamp(glow_scale, 0.0f, 2.0f) : 1.0f;
     if (glow <= 0.0f) return out;
     const bool isMono = (stock.material && stock.material->layout == core::DensityLayout::MonoSilver);
     for (int c = 0; c < 3; ++c) {
         const int ci = isMono ? 0 : c;
         const float w  = std::clamp(std::clamp(stock.turb_strength_rgb[ci], 0.0f, 0.45f) * glow, 0.0f, 0.75f);
-        const float sn = std::max(stock.turb_near_sigma_mm[ci], 0.0f);
-        const float sw = std::max(stock.turb_wide_sigma_mm[ci], 0.0f);
+        const float sn = std::max(stock.turb_near_sigma_mm[ci], 0.0f) * glow;
+        const float sw = std::max(stock.turb_wide_sigma_mm[ci], 0.0f) * glow;
         const float sh = std::clamp(stock.turb_near_share[ci], 0.0f, 1.0f);
         if (w > 1e-6f && (sn > 1e-6f || sw > 1e-6f)) {
             out.near_mm[c]     = sn;
