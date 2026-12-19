@@ -184,6 +184,9 @@ public enum EngineBinding: Equatable, Sendable {
     case halationReturnGain
     case halationHazeMicrometers
     case antiHalationScale
+    case emulsionGlowScale
+    case lensSoftness
+    case outputSoftnessScale
     case baseThicknessScale
     case pressurePlateReflectance
     case couplerScale
@@ -265,6 +268,9 @@ public enum EngineBinding: Equatable, Sendable {
         case .halationReturnGain: return ["halationReturnGain"]
         case .halationHazeMicrometers: return ["halationHazeMM"]
         case .antiHalationScale: return ["antiHalationScale"]
+        case .emulsionGlowScale: return ["emulsionGlowScale"]
+        case .lensSoftness: return ["lensSoftness"]
+        case .outputSoftnessScale: return ["outputSoftnessScale"]
         case .baseThicknessScale: return ["baseThicknessScale"]
         case .pressurePlateReflectance: return ["pressurePlateReflectance"]
         case .couplerScale: return ["couplerScale"]
@@ -368,6 +374,14 @@ public enum EngineBinding: Equatable, Sendable {
             if let number = value.number { options.halationHazeMM = number > 0 ? Float(number / 1000) : nil }
         case .antiHalationScale:
             if let number = value.number { options.antiHalationScale = Float(number) }
+        case .emulsionGlowScale:
+            if let number = value.number { options.emulsionGlowScale = Float(number) }
+        case .lensSoftness:
+            if case .choice(let index) = value {
+                options.lensSoftness = LensSoftness(rawValue: index) ?? .none
+            }
+        case .outputSoftnessScale:
+            if let number = value.number { options.outputSoftnessScale = Float(number) }
         case .baseThicknessScale:
             if let number = value.number { options.baseThicknessScale = Float(number) }
         case .pressurePlateReflectance:

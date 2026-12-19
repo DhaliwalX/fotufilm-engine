@@ -67,6 +67,8 @@ extension EditorControlField {
         case .pressurePlate: return .number(\.pressurePlate)
         case .halationModel, .estimatedHalation:
             return .unstored("Film Model settings decide it for every photograph")
+        case .emulsionGlow, .lensSoftness, .outputSoftness:
+            return .unstored("not yet offered in the iPhone and iPad editors")
         case .couplers: return .number(\.couplers)
         case .couplerReach:
             return .derived(read: { $0.couplerReach }, write: { $0.couplerReach = $1 })

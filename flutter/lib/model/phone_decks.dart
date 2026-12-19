@@ -32,7 +32,7 @@ enum PhoneDeck {
 
 enum DeckPage {
   films('Films', 'fotu.tab.films'),
-  halation('Halation', 'fotu.tab.halation'),
+  halation('Glow', 'fotu.tab.halation'),
   emulsion('Emulsion', 'fotu.tab.emulsion'),
   lab('Lab', 'fotu.tab.lab'),
   format('Format', 'fotu.ui.format'),
@@ -123,6 +123,7 @@ const printContrastFields = [
   'labScanLook',
   'labScanDodging',
   'printCorrection',
+  'outputSoftness',
 ];
 const printToneFields = [
   'highlightDetail',
@@ -179,7 +180,10 @@ class PhoneDecks extends ChangeNotifier {
 
   bool _offers(List<String> fields) =>
       !_fixed &&
-      editor.catalogue.profileFields(fields, _edit, _stock, vogelOnly: editor.isVogelOnly).isNotEmpty;
+      editor.catalogue
+          .profileFields(fields, _edit, _stock,
+              vogelOnly: editor.isVogelOnly, vogel: editor.isVogelEngine)
+          .isNotEmpty;
 
   /// The decks along the bottom, in order.
   List<PhoneDeck> get decks {

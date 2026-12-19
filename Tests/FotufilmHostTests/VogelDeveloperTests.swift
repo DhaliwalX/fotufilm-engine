@@ -605,6 +605,45 @@ final class VogelDeveloperTests: XCTestCase {
             $0.antiHalationScale = 0.0
             $0.pressurePlateReflectance = 0.8
         }
+        // The emulsion's scatter, a taking lens and the print's blur are a few microns to a few tens of
+        // microns wide: far below a pixel of the small frame above, so these are read on a Super 8 frame
+        // drawn finely enough for a micron to be a fair part of a pixel.
+        let fineWidth = 512, fineHeight = 384
+        var fineScene = [Float](repeating: 0.01, count: fineWidth * fineHeight * 4)
+        for y in 0..<fineHeight {
+            for x in 0..<fineWidth {
+                let idx = (y * fineWidth + x) * 4
+                let bright = abs(x - fineWidth / 2) < 24 && abs(y - fineHeight / 2) < 24
+                fineScene[idx] = bright ? 6.0 : 0.01
+                fineScene[idx + 1] = bright ? 6.0 : 0.01
+                fineScene[idx + 2] = bright ? 6.0 : 0.01
+                fineScene[idx + 3] = 1.0
+            }
+        }
+        func renderFine(_ configure: (inout FotufilmEngine.Options) -> Void) throws -> [Float] {
+            let stock = try XCTUnwrap(engine.stock("cinestill800t"))
+            var opts = FotufilmEngine.Options()
+            opts.paper = .vision2383
+            opts.format = .super8
+            opts.grainScale = 0
+            configure(&opts)
+            var outF = [Float](repeating: 0, count: fineWidth * fineHeight * 4)
+            try outF.withUnsafeMutableBytes { buf in
+                try engine.develop(
+                    fineScene, width: fineWidth, height: fineHeight, film: stock, options: opts,
+                    into: .init(maxEdge: 0, format: .rgba32FloatLinearP3, pixels: buf.baseAddress!,
+                                rowBytes: fineWidth * 16, capacity: buf.count)
+                )
+            }
+            XCTAssertTrue(outF.allSatisfy(\.isFinite), "Non-finite float in the fine glow test")
+            return outF
+        }
+        let baseFine = try renderFine { _ in }
+        let glowOffFine = try renderFine { $0.emulsionGlowScale = 0 }
+        let glowTwiceFine = try renderFine { $0.emulsionGlowScale = 2 }
+        let lensClassicFine = try renderFine { $0.lensSoftness = .classic }
+        let outputSharpFine = try renderFine { $0.outputSoftnessScale = 0 }
+        let outputSoftFine = try renderFine { $0.outputSoftnessScale = 2 }
         let grainDefault = try render("portra400") {
             $0.paper = .ektacolorEdge
             $0.grainScale = 1.5
@@ -625,6 +664,13 @@ final class VogelDeveloperTests: XCTestCase {
         XCTAssertGreaterThan(maxAbsDiff(basePortra, withPrintCorr), 0.002, "printCorrection should balance channel slopes")
         XCTAssertGreaterThan(maxAbsDiff(basePortra, withCouplerSelf), 0.002, "couplerSelfScale/gapReach should alter DIR matrix")
         XCTAssertGreaterThan(maxAbsDiff(base800t, haloColour800t), 0.02, "halationSourceColour/antiHalation/pressurePlate should alter halation")
+        XCTAssertGreaterThan(maxAbsDiff(baseFine, glowOffFine), 0.002, "emulsionGlowScale 0 should remove the emulsion's scatter")
+        XCTAssertGreaterThan(maxAbsDiff(glowOffFine, glowTwiceFine), maxAbsDiff(baseFine, glowOffFine),
+                             "emulsionGlowScale 2 should scatter more than the stock's own")
+        XCTAssertGreaterThan(maxAbsDiff(baseFine, lensClassicFine), 0.002, "lensSoftness should lay a taking lens in front of the film")
+        XCTAssertGreaterThan(maxAbsDiff(baseFine, outputSharpFine), 0.0005, "outputSoftnessScale 0 should remove the print's blur")
+        XCTAssertGreaterThan(maxAbsDiff(outputSharpFine, outputSoftFine), maxAbsDiff(baseFine, outputSharpFine),
+                             "outputSoftnessScale 2 should blur more than the print's own")
         XCTAssertGreaterThan(maxAbsDiff(grainDefault, grainMottle), 0.01, "grainMottleShare/SizeRatio should alter grain texture")
         XCTAssertGreaterThan(maxAbsDiff(grainDefault, grainFilmModel), 0.01, "filmGrain Look controls should alter grain texture")
     }

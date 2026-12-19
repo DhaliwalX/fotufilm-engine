@@ -330,6 +330,34 @@ final class EditorControlCatalogueTests: XCTestCase {
         EditorControlCatalogue.medium(paper, offers: field, stock: stock, digitalReference: style)
     }
 
+    func testOutputSoftnessStandsWhereTheMediumBlurs() throws {
+        let negative = try preset("example-negative-400")
+        let reversal = try preset("example-reversal-64")
+        for paper: PrintPaper in [.labScan, .telecine, .cineonLog, .vision2383, .ektacolorEdge] {
+            XCTAssertTrue(offers(paper, .outputSoftness, negative), paper.id)
+        }
+        // Digital Reference and a viewed negative add no blur of their own.
+        XCTAssertFalse(offers(.screen, .outputSoftness, negative))
+        XCTAssertFalse(offers(.negative, .outputSoftness, negative))
+        // A slide is viewed rather than scanned, and still prints onto a positive paper.
+        XCTAssertFalse(offers(.labScan, .outputSoftness, reversal))
+        XCTAssertTrue(offers(.ilfochromeCPS1K, .outputSoftness, reversal))
+        XCTAssertFalse(offers(.labScan, .outputSoftness, nil))
+    }
+
+    func testGlowControlsLeadAndCloseTheGlowSection() throws {
+        XCTAssertEqual(EditorControlSection.filmHalation.title, "Glow")
+        let glow = EditorControlCatalogue.all.filter { $0.section == .filmHalation }.map(\.field)
+        XCTAssertEqual(glow.first, .emulsionGlow)
+        XCTAssertEqual(glow.last, .lensSoftness)
+        XCTAssertTrue(glow.contains(.halation))
+        for field: EditorControlField in [.emulsionGlow, .lensSoftness, .outputSoftness] {
+            let control = try XCTUnwrap(EditorControlCatalogue.control(field))
+            XCTAssertEqual(control.surfaces, [.web], field.rawValue)
+            XCTAssertEqual(control.web, .profile, field.rawValue)
+        }
+    }
+
     func testEveryFilmThatIsViewedDirectlyTakesTheScreenConversion() throws {
         for id in ["example-negative-400", "example-monochrome-100", "example-reversal-64"] {
             let stock = try preset(id)

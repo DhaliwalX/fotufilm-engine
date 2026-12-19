@@ -225,6 +225,14 @@
       "colours": [],
       "rendering": "hierarchical"
     },
+    "fotu.slider.emulsionGlow.high": {
+      "colours": [],
+      "rendering": "hierarchical"
+    },
+    "fotu.slider.emulsionGlow.low": {
+      "colours": [],
+      "rendering": "hierarchical"
+    },
     "fotu.slider.expired.high": {
       "colours": [],
       "rendering": "hierarchical"
@@ -481,6 +489,14 @@
       "rendering": "hierarchical"
     },
     "fotu.slider.mottleShare.low": {
+      "colours": [],
+      "rendering": "hierarchical"
+    },
+    "fotu.slider.outputSoftness.high": {
+      "colours": [],
+      "rendering": "hierarchical"
+    },
+    "fotu.slider.outputSoftness.low": {
       "colours": [],
       "rendering": "hierarchical"
     },
@@ -1053,6 +1069,10 @@
       "high": "fotu.slider.crop.high",
       "low": "fotu.slider.crop.low"
     },
+    "emulsionGlow": {
+      "high": "fotu.slider.emulsionGlow.high",
+      "low": "fotu.slider.emulsionGlow.low"
+    },
     "expired": {
       "high": "fotu.slider.expired.high",
       "low": "fotu.slider.expired.low"
@@ -1164,6 +1184,10 @@
     "mottleShare": {
       "high": "fotu.slider.mottleShare.high",
       "low": "fotu.slider.mottleShare.low"
+    },
+    "outputSoftness": {
+      "high": "fotu.slider.outputSoftness.high",
+      "low": "fotu.slider.outputSoftness.low"
     },
     "perspectiveHorizontal": {
       "high": "fotu.slider.perspectiveHorizontal.high",

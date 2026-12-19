@@ -206,6 +206,15 @@ public enum EditorControlCatalogue {
     static let webBaked: String = "reshapes the sealed pack rather than a configuration slot"
     static let hdrInputOmission: String = "the host hands over its own scene-referred range"
     static let noCurveFlag: String = "no flag carries a curve"
+    /// The Vogel glow and softness controls: only the Flutter editor's hosts pass them on so far.
+    static let vogelGlowOmissions: [EditorSurface: String] = [
+        .app: "not yet offered in the iPhone editor",
+        .desktop: "not yet offered in the iPad editor",
+        .android: "not yet offered in the Android editor",
+        .resolve: "not yet offered in plugin hosts",
+        .finalcut: "not yet offered in plugin hosts",
+        .cli: "the command line does not render with Vogel",
+    ]
     static let filmModelSetting: String = "Film Model settings choose it for every photograph"
     static let layeredConstructionOmissions: [EditorSurface: String] = [
         .android: "the Android editor does not yet offer the construction's controls",
@@ -596,6 +605,17 @@ public enum EditorControlCatalogue {
                                          help: "Grain random seed (default: fixed)", generic: false)),
 
         EditorControl(
+            .emulsionGlow, title: "Emulsion Glow",
+            detail: "Adjust how far bright areas melt into their surroundings as light scatters inside the emulsion.",
+            section: .filmHalation,
+            kind: .slider(EditorControlScale(0...2, neutral: 1, unit: .multiplier)),
+            availability: .film,
+            binding: .emulsionGlowScale,
+            surfaces: [.web],
+            omitted: vogelGlowOmissions,
+            web: .profile,
+            documentation: "Vogel only. Scales the light the emulsion scatters sideways before it is developed, which melts a bright edge into the darker area beside it over a few hundredths of a millimetre. 1 is the film's own figure; 0 switches the scatter off and leaves halation as the only glow."),
+        EditorControl(
             .halationModel, title: "Halation Model",
             detail: "Choose how light is scattered and reflected within the film.",
             section: .filmHalation,
@@ -794,6 +814,22 @@ public enum EditorControlCatalogue {
                                              + "the film, 0-1 (default: 0)",
                                          range: 0...1),
             documentation: "Places a camera's pressure plate against the back of a Layered Transport construction. Light the base's back surface lets out returns from the plate, adding to the halo; a film with an opaque backing hides it."),
+        EditorControl(
+            .lensSoftness, title: "Lens Softness",
+            detail: "Add the softness and highlight glare of a taking lens in front of the film.",
+            section: .filmHalation,
+            kind: .menu(.fixed([
+                EditorMenuChoice(0, "None", detail: "The photograph's own lens only", id: "none"),
+                EditorMenuChoice(1, "Modern", detail: "A sharp multi-coated 35 mm prime", id: "modern"),
+                EditorMenuChoice(2, "Classic", detail: "A 1970s to 1990s 35 mm lens or compact", id: "classic"),
+                EditorMenuChoice(3, "Vintage", detail: "Older single-coated glass, or a lens wide open", id: "vintage"),
+            ])),
+            availability: .film,
+            binding: .lensSoftness,
+            surfaces: [.web],
+            omitted: vogelGlowOmissions,
+            web: .profile,
+            documentation: "Vogel only. Lays a taking lens in front of the film: a slight blur and a local glare round bright areas, sized on the film frame. None leaves the photograph's own lens as the only one, which suits a picture already taken through a lens; Classic brings a digital original close to the sharpness of a 35 mm lab scan."),
         EditorControl(
             .couplers, title: "Couplers",
             detail: "Adjust how development affects color separation and edge contrast.",
@@ -2176,6 +2212,17 @@ public enum EditorControlCatalogue {
                 + "near-neutral colours, foliage turned toward teal and muted, cyans and blues "
                 + "turned toward cyan, and reds and oranges turned slightly toward yellow. 0 "
                 + "delivers the neutral characterized scan."),
+        EditorControl(
+            .outputSoftness, title: "Output Softness",
+            detail: "Adjust the blur the print, paper or scanner adds on top of the film's own.",
+            section: .printPaper,
+            kind: .slider(EditorControlScale(0...2, neutral: 1, unit: .multiplier)),
+            availability: .film,
+            binding: .outputSoftnessScale,
+            surfaces: [.web],
+            omitted: vogelGlowOmissions,
+            web: .profile,
+            documentation: "Vogel only. Scales the blur of the output medium: a release print's and a paper's optics, or a scanner's optics together with its sharpening. 1 is the medium's own figure and 0 switches it off. Digital Reference and a viewed negative add no blur, so the control is not offered there."),
         EditorControl(
             .highlightDetail, title: "Highlight Detail",
             detail: "Print the highlights darker, keeping their detail and colour.",

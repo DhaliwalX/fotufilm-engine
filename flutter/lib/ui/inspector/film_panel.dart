@@ -1,4 +1,4 @@
-// The Film panel: the loaded film, its format chosen by eye, its condition and its halation. A film
+// The Film panel: the loaded film, its format chosen by eye, its condition and its glow. A film
 // with a fixed profile has none of its settings.
 import 'package:flutter/widgets.dart';
 
@@ -42,7 +42,7 @@ List<Widget> filmPanel(InspectorControls c) {
     ]),
     ?filmFormatSection(c),
     ?filmConditionSection(c),
-    ?halationSection(c),
+    ?glowSection(c),
   ];
 }
 
@@ -65,8 +65,11 @@ Section? filmConditionSection(InspectorControls c) => c.fixedSettings
     ? null
     : Section(title: 'Film Condition', children: c.profileControls(const ['expired']));
 
-Section? halationSection(InspectorControls c) {
+/// The light that spreads round bright areas: scattered in the emulsion, returned by the base
+/// as halation, and added by a taking lens.
+Section? glowSection(InspectorControls c) {
   final controls = c.profileControls(const [
+    'emulsionGlow',
     'halation',
     'halationReturn',
     'halationColour',
@@ -76,9 +79,10 @@ Section? halationSection(InspectorControls c) {
     'baseThickness',
     'pressurePlate',
     'estimatedHalation',
+    'lensSoftness',
   ]);
   if (c.vogelOnly && controls.isEmpty) return null;
-  return Section(title: 'Halation', children: [
+  return Section(title: 'Glow', children: [
     if (!c.vogelOnly)
       PickerField<String>(
         label: 'Halation Model',

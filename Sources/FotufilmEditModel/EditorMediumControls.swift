@@ -56,6 +56,12 @@ extension EditorControlCatalogue {
         case .printerRed, .printerGreen, .printerBlue:
             // A release printer exposes a negative onto cinema print film; a slide is viewed.
             return stock.map { PrinterLights.applies(stock: $0, paper: paper) } ?? false
+        case .outputSoftness:
+            // A print, a paper and a scanner each blur what they are given; Digital Reference and
+            // a viewed negative add nothing, and a slide is viewed rather than scanned.
+            guard let stock else { return false }
+            if paper == .screen || paper.isNegative { return false }
+            return !(stock.isReversal && (paper == .labScan || paper == .telecine || paper == .cineonLog))
         case .labScanDodging, .labScanLook:
             guard let stock else { return false }
             return paper == .labScan && !stock.isReversal && !stock.isReflectionPrint

@@ -69,6 +69,15 @@ public struct FotufilmEngine {
         public var filmGrain = FilmGrain.Look()
         /// Multiplier on the fraction of light the base returns (0 disables halation).
         public var halationScale: Float = 1
+        /// Vogel: multiplier on the light the emulsion itself scatters sideways, which melts a
+        /// bright edge into its surroundings. 1 is the stock's own figure, 0 switches it off.
+        public var emulsionGlowScale: Float = 1
+        /// Vogel: the softness and local glare of a taking lens, added in front of the film.
+        /// `.none` — the default — leaves the photograph's own lens as the only one.
+        public var lensSoftness: LensSoftness = .none
+        /// Vogel: multiplier on the output medium's own blur — a print's, a paper's or a
+        /// scanner's. 1 is the medium's own figure, 0 switches it off.
+        public var outputSoftnessScale: Float = 1
         /// Red returned/direct exposure ratio, 0...1, before amount and spectrum edits.
         /// Nil follows the stock. An override scales all record returns together.
         public var halationReturnRatio: Float? = nil
