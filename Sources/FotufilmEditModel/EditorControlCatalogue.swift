@@ -206,9 +206,8 @@ public enum EditorControlCatalogue {
     static let webBaked: String = "reshapes the sealed pack rather than a configuration slot"
     static let hdrInputOmission: String = "the host hands over its own scene-referred range"
     static let noCurveFlag: String = "no flag carries a curve"
-    /// The Vogel glow and softness controls: only the Flutter editor's hosts pass them on so far.
+    /// The Vogel glow and softness controls: the Flutter editor's hosts and the iPhone pass them on so far.
     static let vogelGlowOmissions: [EditorSurface: String] = [
-        .app: "not yet offered in the iPhone editor",
         .desktop: "not yet offered in the iPad editor",
         .android: "not yet offered in the Android editor",
         .resolve: "not yet offered in plugin hosts",
@@ -611,7 +610,7 @@ public enum EditorControlCatalogue {
             kind: .slider(EditorControlScale(0...2, neutral: 1, unit: .multiplier)),
             availability: .film,
             binding: .emulsionGlowScale,
-            surfaces: [.web],
+            surfaces: [.app, .web],
             omitted: vogelGlowOmissions,
             web: .profile,
             documentation: "Vogel only. Scales the light the emulsion scatters sideways before it is developed, which melts a bright edge into the darker area beside it over a few hundredths of a millimetre. 1 is the film's own figure; 0 switches the scatter off and leaves halation as the only glow."),
@@ -826,7 +825,7 @@ public enum EditorControlCatalogue {
             ])),
             availability: .film,
             binding: .lensSoftness,
-            surfaces: [.web],
+            surfaces: [.app, .web],
             omitted: vogelGlowOmissions,
             web: .profile,
             documentation: "Vogel only. Lays a taking lens in front of the film: a slight blur and a local glare round bright areas, sized on the film frame. None leaves the photograph's own lens as the only one, which suits a picture already taken through a lens; Classic brings a digital original close to the sharpness of a 35 mm lab scan."),
@@ -2219,7 +2218,7 @@ public enum EditorControlCatalogue {
             kind: .slider(EditorControlScale(0...2, neutral: 1, unit: .multiplier)),
             availability: .film,
             binding: .outputSoftnessScale,
-            surfaces: [.web],
+            surfaces: [.app, .web],
             omitted: vogelGlowOmissions,
             web: .profile,
             documentation: "Vogel only. Scales the blur of the output medium: a release print's and a paper's optics, or a scanner's optics together with its sharpening. 1 is the medium's own figure and 0 switches it off. Digital Reference and a viewed negative add no blur, so the control is not offered there."),

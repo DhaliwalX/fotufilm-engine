@@ -353,7 +353,7 @@ final class EditorControlCatalogueTests: XCTestCase {
         XCTAssertTrue(glow.contains(.halation))
         for field: EditorControlField in [.emulsionGlow, .lensSoftness, .outputSoftness] {
             let control = try XCTUnwrap(EditorControlCatalogue.control(field))
-            XCTAssertEqual(control.surfaces, [.web], field.rawValue)
+            XCTAssertEqual(control.surfaces, [.app, .web], field.rawValue)
             XCTAssertEqual(control.web, .profile, field.rawValue)
         }
     }
@@ -492,7 +492,7 @@ final class EditorControlCatalogueTests: XCTestCase {
                         .printerRed, .printerGreen, .printerBlue, .negativeViewing,
                         .digitalReference,
                         .screenGrade, .screenExposure, .screenRedBand, .screenGreenBand,
-                        .screenBlueBand, .labScanDodging, .labScanLook, .highlightDetail,
+                        .screenBlueBand, .labScanDodging, .labScanLook, .outputSoftness, .highlightDetail,
                         .shadowDetail])
         XCTAssertTrue(EditorControlCatalogue.control(.printFrame)!.availability.admits(stock: nil))
 
@@ -505,7 +505,7 @@ final class EditorControlCatalogueTests: XCTestCase {
                         .digitalReference,
                         .screenGrade, .screenExposure, .screenRedBand, .screenGreenBand,
                         .screenBlueBand, .screenCyan, .screenMagenta, .screenYellow,
-                        .labScanDodging, .labScanLook, .highlightDetail, .shadowDetail])
+                        .labScanDodging, .labScanLook, .outputSoftness, .highlightDetail, .shadowDetail])
         XCTAssertEqual(EditorControlCatalogue.controls(in: .printLamp, for: negative).map(\.field),
                        [.enlarger, .printerEnabled, .printerLamp, .printerExposure,
                         .printerMagenta, .printerYellow, .printerPreflash])

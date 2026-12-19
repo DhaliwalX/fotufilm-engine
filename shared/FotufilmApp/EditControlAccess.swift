@@ -67,8 +67,9 @@ extension EditorControlField {
         case .pressurePlate: return .number(\.pressurePlate)
         case .halationModel, .estimatedHalation:
             return .unstored("Film Model settings decide it for every photograph")
-        case .emulsionGlow, .lensSoftness, .outputSoftness:
-            return .unstored("not yet offered in the iPhone and iPad editors")
+        case .emulsionGlow: return .number(\.emulsionGlow)
+        case .lensSoftness: return .bespoke { $0.lensSoftness != .none }
+        case .outputSoftness: return .number(\.outputSoftness)
         case .couplers: return .number(\.couplers)
         case .couplerReach:
             return .derived(read: { $0.couplerReach }, write: { $0.couplerReach = $1 })
@@ -294,6 +295,7 @@ extension EditState {
                 case .film: return .choice(1)
                 }
             }
+            if control.field == .lensSoftness { return .choice(lensSoftness.rawValue) }
             return nil
         }
     }
@@ -328,6 +330,7 @@ extension EditState {
         if field == .negativeViewing { negativeViewing = .lightBox; return }
         if field == .halationReturn { halationReturnRatio = nil; return }
         if field == .grainModel { grainModel = .clumpField; return }
+        if field == .lensSoftness { lensSoftness = .none; return }
         guard let control = EditorControlCatalogue.control(field) else { return }
         switch field.access {
         case .number, .derived, .optionalNumber:

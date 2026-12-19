@@ -1351,7 +1351,6 @@
       "kind" : "slider",
       "omitted" : {
         "android" : "not yet offered in the Android editor",
-        "app" : "not yet offered in the iPhone editor",
         "cli" : "the command line does not render with Vogel",
         "desktop" : "not yet offered in the iPad editor",
         "finalcut" : "not yet offered in plugin hosts",
@@ -1374,6 +1373,7 @@
       "storedEncoding" : "same",
       "storedNeutral" : 1,
       "surfaces" : [
+        "app",
         "web"
       ],
       "title" : "Emulsion Glow",
@@ -1991,7 +1991,6 @@
       "kind" : "menu",
       "omitted" : {
         "android" : "not yet offered in the Android editor",
-        "app" : "not yet offered in the iPhone editor",
         "cli" : "the command line does not render with Vogel",
         "desktop" : "not yet offered in the iPad editor",
         "finalcut" : "not yet offered in plugin hosts",
@@ -2000,6 +1999,7 @@
       "scope" : "edit",
       "section" : "filmHalation",
       "surfaces" : [
+        "app",
         "web"
       ],
       "title" : "Lens Softness",
@@ -6978,7 +6978,6 @@
       "kind" : "slider",
       "omitted" : {
         "android" : "not yet offered in the Android editor",
-        "app" : "not yet offered in the iPhone editor",
         "cli" : "the command line does not render with Vogel",
         "desktop" : "not yet offered in the iPad editor",
         "finalcut" : "not yet offered in plugin hosts",
@@ -7001,6 +7000,7 @@
       "storedEncoding" : "same",
       "storedNeutral" : 1,
       "surfaces" : [
+        "app",
         "web"
       ],
       "title" : "Output Softness",
