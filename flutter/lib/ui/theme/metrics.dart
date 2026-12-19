@@ -68,9 +68,6 @@ abstract final class Metrics {
   static const trackGap = 6.0;
   static const knob = 16.0;
 
-  static const formatTileMin = 64.0;
-  static const formatGap = 6.0;
-
   static const gradePadHeight = 136.0;
   static const gradePadRadius = 18.0;
   static const gradeGap = 6.0;

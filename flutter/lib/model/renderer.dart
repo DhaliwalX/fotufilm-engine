@@ -6,7 +6,7 @@
 //
 //   1. preview  the whole photograph at the size it is shown (smaller while a slider moves)
 //   2. detail   when magnified and settled, only the visible region at full resolution
-//   3. background, while nothing else waits: the histogram, the film rows and the format tiles
+//   3. background, while nothing else waits: the histogram, the film rows and the presets
 //
 // With a native presenter the develops go straight to the screen as frames; otherwise they come
 // back as PNGs.

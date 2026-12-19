@@ -277,7 +277,7 @@ async function develop(params, extra = {}) {
     draft: params.draft === true,
     rawPixels: extra.rawPixels ?? true,
     comparison: extra.comparison ?? params.original === true,
-    // The film rows and format tiles are background work: a preview goes ahead of them.
+    // The film and preset rows are background work: a preview goes ahead of them.
     background: params.original === false,
     renderEngine: params.renderEngine ?? null,
     colorSpace: extra.colorSpace ?? "srgb",
