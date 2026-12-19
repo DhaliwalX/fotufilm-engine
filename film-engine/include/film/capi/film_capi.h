@@ -486,6 +486,10 @@ typedef struct ff_graph_desc {
     float                 lens_mtf_sigma_mm;            /* > 0 overrides preset taking-lens blur PSF in film-plane mm (0 = preset/off) */
     float                 lens_glare_strength;          /* > 0 overrides preset local lens highlight glare [0..0.5] (0 = preset/off) */
     float                 lens_glare_sigma_mm;          /* > 0 overrides preset local lens glare radius in film-plane mm (0 = preset/0.22) */
+
+    /* ---- Glow and output softness (struct_size compatible) ---- */
+    float                 emulsion_glow_scale;          /* [0..2] multiple of the stock's emulsion scatter, default 1.0 (0 = off) */
+    float                 output_softness_scale;        /* [0..4] multiple of the output medium's own blur, default 1.0 (0 = off) */
 } ff_graph_desc_t;
 
 typedef struct ff_still_render_result {
@@ -662,6 +666,10 @@ typedef struct ff_stream_desc {
     float                 capture_illuminant_kelvin;
     int32_t               input_is_camera_linear;
     const float*          camera_to_rec2020_3x3;
+
+    /* ---- Glow and output softness (struct_size compatible) ---- */
+    float                 emulsion_glow_scale;          /* [0..2] multiple of the stock's emulsion scatter, default 1.0 (0 = off) */
+    float                 output_softness_scale;        /* [0..4] multiple of the output medium's own blur, default 1.0 (0 = off) */
 } ff_stream_desc_t;
 
 typedef struct ff_stream_frame_result {

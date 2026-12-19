@@ -318,6 +318,8 @@ void printUsage() {
               << "  --push <stops>                   Development push/pull stops (default: 0)\n"
               << "  --medium direct|digital|print|ra4|vc|lab-scan|telecine (default: print)\n"
               << "  --print <id>                     Print/paper recipe (default: vision2383 / ra4_color_paper)\n"
+              << "  --emulsion-glow <0..2>           Multiple of the stock's emulsion scatter, 0 disables (default: 1)\n"
+              << "  --output-softness <0..4>         Multiple of the output medium's own blur, 0 disables (default: 1)\n"
               << "  --lens-preset none|modern35|classic35|vintage  Optional 35mm taking-lens optics (default: none)\n"
               << "  --lens-mtf-mm <f>                Taking-lens MTF blur sigma in film-plane mm (default: 0)\n"
               << "  --lens-glare <f>                 Taking-lens local highlight glare strength [0..0.5] (default: 0)\n"
@@ -494,6 +496,17 @@ int main(int argc, char** argv) {
             else if (val == "classic35") applyLensOpticsPreset(cfg.lens, LensOpticsPreset::Classic35mm);
             else if (val == "vintage")   applyLensOpticsPreset(cfg.lens, LensOpticsPreset::VintageSoft);
             else { std::cerr << "Error: Invalid --lens-preset: " << val << "\n"; return 2; }
+        } else if (a == "--emulsion-glow") {
+            if (!requireVal(val) || !parseF32(a, val, cfg.simulate.emulsion_glow_scale)) return 2;
+        } else if (a == "--output-softness") {
+            float scale = 1.0f;
+            if (!requireVal(val) || !parseF32(a, val, scale)) return 2;
+            const float soft = mediumMtfSettingForScale(scale);
+            cfg.transmission_print.print_mtf_sigma_mm = soft;
+            cfg.paper_color.paper_mtf_sigma_mm        = soft;
+            cfg.paper_vc.paper_mtf_sigma_mm           = soft;
+            cfg.scan_print.scan_mtf_sigma_mm          = soft;
+            cfg.digital_output.cineon_mtf_sigma_mm    = soft;
         } else if (a == "--lens-mtf-mm") {
             if (!requireVal(val) || !parseF32(a, val, cfg.lens.lens_mtf_sigma_mm)) return 2;
         } else if (a == "--lens-glare") {

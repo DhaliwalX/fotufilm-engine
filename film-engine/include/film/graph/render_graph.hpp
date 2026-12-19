@@ -64,6 +64,8 @@ struct FilmSimulateParams {
     std::array<float, 3> wb_gains{1.0f, 1.0f, 1.0f}; // Optional linear Rec.2020 scene WB multipliers
     float                grain_scale                 = 1.0f; // [0..2] scales grain_rms_48um
     float                halation_scale              = 1.0f; // [0..2] scales halation blend
+    float                emulsion_glow_scale         = 1.0f; // [0..2] scales the emulsion turbidity skirt (0 = off)
+    float                halation_near_share         = 0.0f; // [0..0.95] share of the base return in the stock's narrow lobe
     float                dir_scale                   = 1.0f; // [0..2] scales DIR matrix off-diagonals
     float                camera_preflash             = 0.0f; // [0..0.25] uniform additive film preflash
     float                hdr_headroom                = 1.0f; // >= 1.0 declared scene headroom

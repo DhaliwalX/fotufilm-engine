@@ -252,6 +252,10 @@ int main(int argc, char** argv) {
         if (cs800) {
             FilmSimulateParams sim{};
             sim.stock_id = "cinestill800t";
+            const auto scWide = resolveOpticalScatter(*cs800, sim);
+            EXPECT_TRUE(!scWide.active_halo_near && scWide.active_halo_base,
+                        "cinestill800t returns all its halation through the wide (0.14 mm) lobe by default");
+            sim.halation_near_share = 0.714f;
             const auto sc = resolveOpticalScatter(*cs800, sim);
             EXPECT_TRUE(sc.active_halo_near && sc.active_halo_base && sc.halo.has_return_matrix,
                         "cinestill800t activates both near (0.035 mm) + base (0.14 mm) halation & 3x3 return matrix");
@@ -283,6 +287,7 @@ int main(int argc, char** argv) {
             gOn.simulate.gate_height_mm  = 4.5f; // Isotropic 28.44 px/mm on 1024x128 strip
             gOn.simulate.enable_grain    = false;
             gOn.simulate.enable_halation = true;
+            gOn.simulate.halation_near_share = 0.714f;
             gOn.medium                   = SessionMediumKind::DigitalOutput;
             UnifiedGraphConfig gOff = gOn;
             gOff.simulate.enable_halation = false;
@@ -628,6 +633,90 @@ int main(int argc, char** argv) {
 
         dev.destroyTexture(skyIn);
         dev.destroyTexture(skyOut);
+    }
+
+    // =========================================================================
+    // Test 6: Glow amount, output softness and the halation tail as settings
+    // =========================================================================
+    std::cout << "--- Test 6: Emulsion glow scale, output softness scale, wide halation tail ---\n";
+    {
+        auto p400 = ctx.pack().resolveFilmStock("portra400");
+        EXPECT_TRUE(p400.has_value(), "resolve portra400");
+        if (p400) {
+            const auto stockTurb = resolveEmulsionTurbidity(*p400, true);
+            const auto offTurb   = resolveEmulsionTurbidity(*p400, true, 0.0f);
+            const auto halfTurb  = resolveEmulsionTurbidity(*p400, true, 0.5f);
+            const auto twiceTurb = resolveEmulsionTurbidity(*p400, true, 2.0f);
+            EXPECT_TRUE(stockTurb.active && stockTurb.weights_rgb[0] > 0.0f, "portra400 scatters in its emulsion");
+            EXPECT_TRUE(!offTurb.active, "an emulsion glow of 0 switches the scatter off");
+            EXPECT_TRUE(std::abs(halfTurb.weights_rgb[0] - 0.5f * stockTurb.weights_rgb[0]) < 1e-5f,
+                        "an emulsion glow of 0.5 halves the scattered share");
+            EXPECT_TRUE(twiceTurb.weights_rgb[0] > stockTurb.weights_rgb[0]
+                            && twiceTurb.weights_rgb[0] <= 2.0f * stockTurb.weights_rgb[0] + 1e-5f,
+                        "an emulsion glow of 2 scatters more, at most twice the stock's share");
+        }
+
+        EXPECT_TRUE(std::abs(resolveMediumMtfMM(-1.0f, 0.007f) - 0.007f) < 1e-7f, "-1 is the medium's own blur");
+        EXPECT_TRUE(std::abs(resolveMediumMtfMM(-0.5f, 0.007f) - 0.0035f) < 1e-7f, "-0.5 is half the medium's blur");
+        EXPECT_TRUE(std::abs(resolveMediumMtfMM(-2.0f, 0.007f) - 0.014f) < 1e-7f, "-2 is twice the medium's blur");
+        EXPECT_TRUE(resolveMediumMtfMM(0.0f, 0.007f) == 0.0f, "0 switches the medium's blur off");
+        EXPECT_TRUE(mediumMtfSettingForScale(0.0f) == 0.0f && mediumMtfSettingForScale(1.0f) == -1.0f
+                        && mediumMtfSettingForScale(1.5f) == -1.5f,
+                    "an output softness scale maps onto the medium blur setting");
+
+        ff_graph_desc_t gd;
+        ff_graph_desc_init_default(&gd);
+        ff_stream_desc_t sd;
+        ff_stream_desc_init_default(&sd);
+        EXPECT_TRUE(gd.emulsion_glow_scale == 1.0f && gd.output_softness_scale == 1.0f
+                        && sd.emulsion_glow_scale == 1.0f && sd.output_softness_scale == 1.0f,
+                    "C API descriptors start at the stock's glow and the medium's softness");
+
+        // The halo's long tail: 0.3 mm outside a +8 EV edge the red record is still clearly lifted,
+        // and no less than with part of the return moved into the narrow lobe.
+        auto cs800 = ctx.pack().resolveFilmStock("cinestill800t");
+        EXPECT_TRUE(cs800.has_value(), "resolve cinestill800t");
+        if (cs800) {
+            constexpr uint32_t W = 3600u, H = 64u; // 100 px/mm on a 36 mm gate
+            std::vector<float> pix(static_cast<size_t>(W) * H * 4u, 0.02f);
+            for (uint32_t y = 0; y < H; ++y) {
+                for (uint32_t x = 0; x < W; ++x) {
+                    const size_t o = (static_cast<size_t>(y) * W + x) * 4u;
+                    pix[o + 3] = 1.0f;
+                    if (x >= W / 2u) pix[o + 0] = pix[o + 1] = pix[o + 2] = 46.08f;
+                }
+            }
+            auto sceneTex = uploadSceneRGBA32F(dev, W, H, pix, "HaloTailScene");
+            auto outWide = dev.createTexture({W, H, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
+                                              TextureUsage::RenderTarget | TextureUsage::CopySrc, "HaloTailWide"});
+            auto outNear = dev.createTexture({W, H, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
+                                              TextureUsage::RenderTarget | TextureUsage::CopySrc, "HaloTailNear"});
+            StillSession st(ctx);
+            UnifiedGraphConfig gWide{};
+            gWide.simulate.stock_id       = "cinestill800t";
+            gWide.simulate.gate_width_mm  = 36.0f;
+            gWide.simulate.gate_height_mm = 0.64f;
+            gWide.simulate.enable_grain   = false;
+            gWide.medium                  = SessionMediumKind::DigitalOutput;
+            UnifiedGraphConfig gNear = gWide;
+            gNear.simulate.halation_near_share = 0.714f;
+            EXPECT_TRUE(st.render(sceneTex, 0x7A11001ull, gWide, outWide).ok, "cinestill800t wide-lobe halation");
+            EXPECT_TRUE(st.render(sceneTex, 0x7A11001ull, gNear, outNear).ok, "cinestill800t near-lobe halation");
+            auto pxWide = readbackRGBA8(dev, outWide, W, H);
+            auto pxNear = readbackRGBA8(dev, outNear, W, H);
+            auto red = [&](const std::vector<uint8_t>& px, uint32_t x) {
+                return static_cast<int>(px[(static_cast<size_t>(H / 2u) * W + x) * 4u]);
+            };
+            const uint32_t xTail = W / 2u - 30u, xFar = W / 2u - 800u; // 0.3 mm and 8 mm into the dark side
+            const int tailWide = red(pxWide, xTail) - red(pxWide, xFar);
+            const int tailNear = red(pxNear, xTail) - red(pxNear, xFar);
+            std::printf("  [cinestill800t tail] red lift at 0.3 mm: wide lobe %+d, 71%% near lobe %+d\n", tailWide, tailNear);
+            EXPECT_TRUE(tailWide >= 12, "the default halo still lifts red 0.3 mm outside a +8 EV edge");
+            EXPECT_TRUE(tailWide > tailNear, "moving the return into the narrow lobe shortens the tail");
+            dev.destroyTexture(sceneTex);
+            dev.destroyTexture(outWide);
+            dev.destroyTexture(outNear);
+        }
     }
 
     if (g_failures > 0) {

@@ -93,6 +93,8 @@ uint64_t hashUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
         h = hashPod(g.simulate.wb_gains, h);
         h = hashPod(g.simulate.grain_scale, h);
         h = hashPod(g.simulate.halation_scale, h);
+        h = hashPod(g.simulate.emulsion_glow_scale, h);
+        h = hashPod(g.simulate.halation_near_share, h);
         h = hashPod(g.simulate.dir_scale, h);
         h = hashPod(g.simulate.camera_preflash, h);
         h = hashPod(g.simulate.hdr_headroom, h);
@@ -237,6 +239,8 @@ uint64_t hashMeterUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
         }
         h = hashPod(g.simulate.wb_gains, h);
         h = hashPod(g.simulate.halation_scale, h);
+        h = hashPod(g.simulate.emulsion_glow_scale, h);
+        h = hashPod(g.simulate.halation_near_share, h);
         h = hashPod(g.simulate.dir_scale, h);
         h = hashPod(g.simulate.camera_preflash, h);
         h = hashPod(g.simulate.hdr_headroom, h);

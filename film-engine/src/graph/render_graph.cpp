@@ -57,6 +57,8 @@ uint64_t hashSimulateKey(uint64_t scene_tex_id, uint64_t scene_hash, uint64_t st
     h = hashPod(sim.wb_gains, h);
     h = hashPod(sim.grain_scale, h);
     h = hashPod(sim.halation_scale, h);
+    h = hashPod(sim.emulsion_glow_scale, h);
+    h = hashPod(sim.halation_near_share, h);
     h = hashPod(sim.dir_scale, h);
     h = hashPod(sim.camera_preflash, h);
     h = hashPod(sim.hdr_headroom, h);

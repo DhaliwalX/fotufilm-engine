@@ -1073,17 +1073,15 @@ inline ResolvedHalationParams resolveEffectiveHalation(const assets::ResolvedFil
     out.weights_rgb[3] = 0.0f;
     out.mono_weight = mixShare(r[1]);
 
-    // Near base-reflection halation lobe (when stock provides 2+ halo_components_mm, e.g. [0.035, 0.14] mm).
-    if (!isMono && stock.halo_components_mm.size() >= 2 &&
+    // Near base-reflection lobe (the stock's first halo component, e.g. 0.035 mm). By default the whole
+    // return goes to the wide lobe, which is what gives a halo its long tail; the spread right at an
+    // edge is the emulsion's own turbidity. halation_near_share moves part of the return inward.
+    const float nearShare = std::isfinite(sim.halation_near_share)
+        ? std::clamp(sim.halation_near_share, 0.0f, 0.95f) : 0.0f;
+    if (!isMono && nearShare > 0.0f && stock.halo_components_mm.size() >= 2 &&
         stock.halo_components_mm[0] > 0.0f && stock.halo_components_mm[0] < stockHaloMM) {
         out.near_halo_mm = stock.halo_components_mm[0] * (baseMM / std::max(stockHaloMM, 1e-6f)) * thickScale;
-        if (stock.halo_weights.size() >= 2) {
-            const float w0 = std::max(stock.halo_weights[0], 0.0f);
-            const float w1 = std::max(stock.halo_weights[1], 0.0f);
-            out.near_share = (w0 + w1 > 1e-8f) ? std::clamp(w0 / (w0 + w1), 0.0f, 0.95f) : 0.714f;
-        } else {
-            out.near_share = 0.714f;
-        }
+        out.near_share   = nearShare;
     }
 
     // Row-normalized 3x3 cross-layer halation return matrix (off-diagonal chromatic bleed on bright highlights).
@@ -1118,13 +1116,17 @@ struct ResolvedEmulsionTurbidity {
 };
 
 inline ResolvedEmulsionTurbidity resolveEmulsionTurbidity(const assets::ResolvedFilmStock& stock,
-                                                          bool enable_mtf) noexcept {
+                                                          bool enable_mtf,
+                                                          float glow_scale = 1.0f) noexcept {
     ResolvedEmulsionTurbidity out{};
     if (!enable_mtf) return out;
+    // The user's multiple of the stock's scattered share: 0 switches the skirt off, 2 doubles it.
+    const float glow = std::isfinite(glow_scale) ? std::clamp(glow_scale, 0.0f, 2.0f) : 1.0f;
+    if (glow <= 0.0f) return out;
     const bool isMono = (stock.material && stock.material->layout == core::DensityLayout::MonoSilver);
     for (int c = 0; c < 3; ++c) {
         const int ci = isMono ? 0 : c;
-        const float w  = std::clamp(stock.turb_strength_rgb[ci], 0.0f, 0.45f);
+        const float w  = std::clamp(std::clamp(stock.turb_strength_rgb[ci], 0.0f, 0.45f) * glow, 0.0f, 0.75f);
         const float sn = std::max(stock.turb_near_sigma_mm[ci], 0.0f);
         const float sw = std::max(stock.turb_wide_sigma_mm[ci], 0.0f);
         const float sh = std::clamp(stock.turb_near_share[ci], 0.0f, 1.0f);
@@ -1162,7 +1164,7 @@ struct ResolvedOpticalScatter {
 inline ResolvedOpticalScatter resolveOpticalScatter(const assets::ResolvedFilmStock& stock,
                                                     const FilmSimulateParams& sim) noexcept {
     ResolvedOpticalScatter out{};
-    out.turb = resolveEmulsionTurbidity(stock, sim.enable_mtf);
+    out.turb = resolveEmulsionTurbidity(stock, sim.enable_mtf, sim.emulsion_glow_scale);
     out.halo = resolveEffectiveHalation(stock, sim);
     const bool isMono = (stock.material && stock.material->layout == core::DensityLayout::MonoSilver);
 
@@ -1629,10 +1631,19 @@ inline constexpr float kDefaultTelecineMtfMM          = 0.0065f; // Telecine opt
 inline constexpr float kDefaultTelecineSharpen        = 0.80f;   // Telecine aperture correction in transmittance
 inline constexpr float kDefaultCineonMtfMM            = 0.0030f; // 4K cinema film scanner optical MTF (film plane)
 
+// A medium's blur sigma on the film plane. A negative setting is a multiple of the medium's own
+// default: -1 is the default itself, -0.5 half as soft, -2 twice as soft. 0 switches it off and a
+// positive value is the sigma in millimetres.
 inline float resolveMediumMtfMM(float cfg_sigma_mm, float default_mm) noexcept {
     if (!std::isfinite(cfg_sigma_mm)) return 0.0f;
-    if (cfg_sigma_mm < 0.0f) return std::max(default_mm, 0.0f);
+    if (cfg_sigma_mm < 0.0f) return std::clamp(std::max(default_mm, 0.0f) * -cfg_sigma_mm, 0.0f, 5.0f);
     return std::clamp(cfg_sigma_mm, 0.0f, 5.0f);
+}
+
+// The setting that asks for `scale` times a medium's default blur (see resolveMediumMtfMM).
+inline float mediumMtfSettingForScale(float scale) noexcept {
+    if (!std::isfinite(scale)) return -1.0f;
+    return (scale <= 0.0f) ? 0.0f : -std::clamp(scale, 0.0f, 4.0f);
 }
 
 inline float resolveMediumSharpen(float cfg_sharpen, float default_sharpen) noexcept {
