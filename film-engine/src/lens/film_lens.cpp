@@ -251,7 +251,8 @@ bool FilmLensPipeline::apply(GpuTextureHandle scene_in,
         }
         glareW = curW;
         glareH = curH;
-        const float glareSigDs = compensateBoxDownsampleSigma(glareSigFullPx, stride);
+        // The glare is blurred on the downsampled copy, so its sigma is in that copy's pixels.
+        const float glareSigDs = compensateBoxDownsampleSigma(glareSigFullPx / static_cast<float>(stride), stride);
         glareRad = (glareSigDs > 0.05f) ? clampCeilToInt(glareSigDs * 3.0f, 1, 64) : 0;
         if (glareRad > 0) {
             glareTmpLease = pool_.acquire({glareW, glareH, 1, PixelFormat::RGBA32Float, TextureDim::Tex2D,

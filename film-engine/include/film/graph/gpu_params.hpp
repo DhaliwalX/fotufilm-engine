@@ -1257,13 +1257,15 @@ inline ScatterPyramidTopology computeScatterPyramidTopology(uint32_t full_w, uin
     return t;
 }
 
-// Variance-compensate a Gaussian blur sigma (in tier pixels) for the box filter of an S x S downsample.
+// Shrink a Gaussian blur sigma (in tier pixels) by the blur the pyramid itself adds, so the lobe
+// keeps its width in millimetres at every image size: the S x S box of the downsample, variance
+// (1 - 1/S^2) / 12, and the bilinear read back up to full size, variance (1 - 1/S^2) / 6.
 inline float compensateBoxDownsampleSigma(float target_sig_tier, uint32_t effective_stride) noexcept {
     if (target_sig_tier <= 0.0f) return 0.0f;
     if (effective_stride <= 1u) return target_sig_tier;
     const float invS = 1.0f / static_cast<float>(effective_stride);
-    const float boxVarTier = (1.0f - invS * invS) * (1.0f / 12.0f);
-    const float remVar = target_sig_tier * target_sig_tier - boxVarTier;
+    const float pyramidVarTier = (1.0f - invS * invS) * (1.0f / 12.0f + 1.0f / 6.0f);
+    const float remVar = target_sig_tier * target_sig_tier - pyramidVarTier;
     return (remVar > 1e-6f) ? std::sqrt(remVar) : 0.0f;
 }
 
