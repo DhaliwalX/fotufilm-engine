@@ -165,9 +165,9 @@ void main() {
     expect(available('profile:filmScanSoftness'), isTrue);
     expect(available('profile:labScanLook'), isTrue);
 
-    // Phone/compact grain deck hides the Halide Grain Model page and exposes Grain Adjust directly.
+    // The phone's Film deck hides the Halide Grain Model page and exposes the grain's layers.
     final decks = PhoneDecks(editor);
-    final grainPages = decks.pages(PhoneDeck.grain);
+    final grainPages = decks.pages(PhoneDeck.film);
     expect(grainPages, isNot(contains(DeckPage.grainModel)));
     expect(grainPages, contains(DeckPage.grainAdjust));
   });

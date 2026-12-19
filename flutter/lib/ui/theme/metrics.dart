@@ -49,6 +49,9 @@ abstract final class Metrics {
   static const inspectorPadding = EdgeInsets.fromLTRB(12, 0, 12, 12);
   static const sectionPadding = EdgeInsets.symmetric(vertical: 2);
   static const sectionTitleHeight = 28.0;
+
+  /// The dot beside the title of a section that holds a change.
+  static const sectionDot = 5.0;
   static const sectionBodyPadding = EdgeInsets.fromLTRB(8, 4, 8, 12);
   static const controlGap = 12.0;
 

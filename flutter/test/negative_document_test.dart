@@ -5,12 +5,14 @@ import 'package:fotufilm_flutter/model/catalogue.dart' show Json;
 import 'package:fotufilm_flutter/model/negative_document.dart';
 
 void main() {
-  const tabs = ['film', 'light', 'develop', 'print'];
+  // The editor's stages, in a photograph's order (Panel.tabs).
+  const tabs = ['light', 'film', 'print'];
 
-  test('a negative adds the Roll; one read as a film keeps what it offers', () {
+  test('a negative has its reading first and adds the Roll; one read as a film keeps what it '
+      'offers', () {
     expect(documentPanelIds({'stock': 'portra400'}, tabs), tabs);
     expect(documentPanelIds({'stock': null, 'negative': newNegative()}, tabs),
-        [...tabs, 'roll']);
+        ['film', 'light', 'print', 'roll']);
     expect(documentPanelIds({'stock': 'gold200', 'negative': newNegative()}, tabs),
         ['film', 'light', 'print', 'roll']);
     expect(offersPanel({'stock': 'gold200', 'negative': newNegative()}, 'crop'), isTrue);

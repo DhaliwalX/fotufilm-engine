@@ -463,7 +463,7 @@ library's order; choosing several opens just those. A frame opened for the first
 from the film, film settings, clear film, light frame and roll balance of its roll's frame
 edited last, as frames of one roll share them.
 
-In the Film panel, **Picture Area** says what part of the scan the frame is measured on.
+In the Negative panel, **Picture Area** says what part of the scan the frame is measured on.
 **Select Picture Area** shows the whole frame with four corners over it: drag each to the
 picture's own corner, inside the film's edge and the holder, and press Done or Return. The
 frame's colour and exposure are then measured on all of that area and nothing around it,

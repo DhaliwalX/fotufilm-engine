@@ -77,6 +77,8 @@ class AppSettings extends ChangeNotifier {
     'histogramDocked': true,
     'histogramCollapsed': false,
     'showToneCurve': false,
+    // Which inspector sections were opened or folded by hand (section_folds.dart).
+    'inspectorSections': null,
     'videoBitrate': 'automatic',
     'videoProcessing': 'full',
     'videoPlaybackQuality': 'fine',

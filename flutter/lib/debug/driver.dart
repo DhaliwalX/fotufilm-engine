@@ -13,7 +13,8 @@
 //   {"open": ["/path/photo.jpg"]}   opens photographs
 //   {"stock": "gold200"}            chooses a film ("" for Normal)
 //   {"filmType": "slide"}          shows one film type in the library (FilmType's name)
-//   {"panel": "light"}              film, light, develop or print
+//   {"panel": "light"}              light (Capture or Adjust), film (Film & Lab or Negative),
+//                                   print, roll, or a canvas tool
 //   {"param": ["ev", 1.0]}          sets an edit parameter
 //   {"profile": ["push", 1]}        sets a film control
 //   {"change": {"filters": ["w81a"]}}  changes fields of the edit in one step
@@ -318,7 +319,7 @@ class Driver {
       _log('films ${editor.stocks.where(editor.filmType.holds).map((s) => s['name']).join(', ')}');
     }
     if (c['panel'] case final String id) {
-      editor.setPanel(Panel.values.firstWhere((p) => p.id == id));
+      editor.setPanel(Panel.byId(id)!);
     }
     if (c['param'] case [final String key, final num value]) {
       editor.setParam(key, value.toDouble());

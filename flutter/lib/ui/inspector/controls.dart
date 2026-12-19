@@ -1,5 +1,7 @@
 // What every inspector panel builds with: the edit it shows, and rows for the catalogue's controls,
 // so a panel only says which controls go in which section.
+import 'dart:convert';
+
 import 'package:flutter/widgets.dart';
 
 import '../../model/catalogue.dart';
@@ -44,6 +46,55 @@ class InspectorControls {
               onEnd: editor.endEdit,
             ),
       ];
+
+  // ── What a section holds changed, and putting it back ─────────────────────────────────────
+
+  /// The editor's own sliders of `groups` that this photograph shows, as [sliders] shows them.
+  Iterable<SliderSpec> _shown(List<String> groups, bool film) => catalogue.sliders.where(
+      (s) => groups.contains(s.group) && ((film && hasFilm) || s.availability != 'film'));
+
+  /// The profile controls among `fields` that this film and medium have, as [profileControls]
+  /// shows them, by field.
+  Iterable<Json> _offered(List<String> fields) => fixedSettings
+      ? const []
+      : catalogue.profileFields(fields, edit, stock,
+          vogelOnly: vogelOnly, vogel: editor.isVogelEngine, halide: !editor.isVogelEngine);
+
+  static bool _same(Object? a, Object? b) => jsonEncode(a) == jsonEncode(b);
+
+  /// Whether a section stands away from where a new edit has it: its sliders of `groups` (those
+  /// of a film only with `film`), the profile `fields` this film has, or one of the edit's own
+  /// `values`, each given with where it rests. It is what puts the dot beside a section's title.
+  bool changed({
+    List<String> groups = const [],
+    bool film = true,
+    List<String> fields = const [],
+    Map<String, Object?> values = const {},
+  }) =>
+      _shown(groups, film).any((s) => ((params[s.key] as num?)?.toDouble() ?? s.def) != s.def) ||
+      _offered(fields).any((control) {
+        final value = profile[control['field']];
+        return value != null && !_same(value, Catalogue.profileDefault(control));
+      }) ||
+      values.entries.any((e) => !_same(edit[e.key], e.value));
+
+  /// Puts the same back in one step: the sliders at their rest, the profile fields as the film
+  /// has them, and the values as given.
+  void reset({
+    List<String> groups = const [],
+    bool film = true,
+    List<String> fields = const [],
+    Map<String, Object?> values = const {},
+  }) {
+    final shown = _shown(groups, film).toList();
+    final offered = {for (final control in _offered(fields)) control['field']};
+    editor.change({
+      if (shown.isNotEmpty) 'params': {...params, for (final s in shown) s.key: s.def},
+      if (offered.isNotEmpty)
+        'profile': Map<String, dynamic>.from(profile)..removeWhere((k, _) => offered.contains(k)),
+      ...values,
+    });
+  }
 
   /// A switch for a top-level field of the edit.
   Widget editSwitch(String field, String label) => SwitchRow(

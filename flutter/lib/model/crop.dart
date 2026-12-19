@@ -115,9 +115,9 @@ class CropTool {
     if (editor.active != null) editor.toggleTool(Panel.crop);
   }
 
-  /// Leaves the tool for the Film panel, as Done and Esc do.
+  /// Leaves the tool for the stage it was opened from, as Done and Esc do.
   void leave() {
-    if (editor.panel == Panel.crop) editor.setPanel(Panel.film);
+    if (editor.panel == Panel.crop) editor.leaveTool();
   }
 
   /// Done: the edit so far is one step, and the cropped photograph shows.

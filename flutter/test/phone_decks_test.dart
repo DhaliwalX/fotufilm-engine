@@ -27,57 +27,75 @@ void main() {
   Json onFilm(Json edit) => copyEdit(edit)..['stock'] = 'gold200';
 
   group('the decks', () {
-    test('a photograph has every group, and without a film only the Films page', () {
+    test('a photograph has the three stages and the tools; without a film, Film is its films',
+        () {
       final decks = showing((e) => e).layout.decks;
       expect(decks.decks, [
+        PhoneDeck.capture,
         PhoneDeck.film,
-        PhoneDeck.grain,
-        PhoneDeck.lens,
         PhoneDeck.print,
-        PhoneDeck.light,
         PhoneDeck.select,
         PhoneDeck.crop,
       ]);
       expect(decks.pages(PhoneDeck.film), [DeckPage.films]);
-      expect(decks.pages(PhoneDeck.grain), [DeckPage.grain]);
-      expect(decks.pages(PhoneDeck.light),
-          [DeckPage.exposure, DeckPage.balance, DeckPage.color, DeckPage.grade]);
+      expect(decks.pages(PhoneDeck.capture), [
+        DeckPage.exposure,
+        DeckPage.balance,
+        DeckPage.color,
+        DeckPage.grade,
+        DeckPage.filters,
+        DeckPage.correction,
+      ]);
     });
 
-    test('a film brings its halation, lab and format; Emulsion waits for colour separation', () {
+    test('a film brings its format, development, grain and glow, in the panel\'s order', () {
       final decks = showing(onFilm).layout.decks;
-      expect(decks.pages(PhoneDeck.film),
-          [DeckPage.films, DeckPage.halation, DeckPage.lab, DeckPage.format]);
+      final pages = decks.pages(PhoneDeck.film);
+      expect(pages.take(4), [DeckPage.films, DeckPage.format, DeckPage.lab, DeckPage.grain]);
+      // Colour Separation waits for a film that has it, after the glow.
+      expect(pages.last, DeckPage.halation);
+      expect(pages, isNot(contains(DeckPage.emulsion)));
+    });
+
+    test('Print has its output and timing before its HDR, lamp and frame', () {
+      final pages = showing(onFilm).layout.decks.pages(PhoneDeck.print);
+      expect(pages.first, DeckPage.output);
+      expect(pages.last, DeckPage.frame);
+      if (pages.contains(DeckPage.printAdjust)) expect(pages[1], DeckPage.printAdjust);
     });
 
     test('only a photograph with light above white has HDR Highlights', () {
       final decks = showing(onFilm, headroom: 4).layout.decks;
-      expect(decks.pages(PhoneDeck.light).last, DeckPage.hdr);
+      expect(decks.pages(PhoneDeck.capture).last, DeckPage.hdr);
+      expect(showing(onFilm).layout.decks.pages(PhoneDeck.capture), isNot(contains(DeckPage.hdr)));
     });
 
-    test('a scanned negative has its own row', () {
+    test('a scanned negative has its own row: its reading first, then its light, print and roll',
+        () {
       final decks = showing((e) => copyEdit(e)..['negative'] = {'border': null}).layout.decks;
       expect(decks.decks, [
-        PhoneDeck.film,
         PhoneDeck.negative,
+        PhoneDeck.adjust,
         PhoneDeck.print,
-        PhoneDeck.light,
+        PhoneDeck.roll,
         PhoneDeck.crop,
       ]);
-      expect(decks.pages(PhoneDeck.film), [DeckPage.films]);
-      expect(decks.pages(PhoneDeck.negative), contains(DeckPage.roll));
+      expect(decks.pages(PhoneDeck.roll), [DeckPage.roll]);
+      // Its Adjust keeps what acts on its print: no filters and no lens.
+      expect(decks.pages(PhoneDeck.adjust),
+          [DeckPage.exposure, DeckPage.balance, DeckPage.color, DeckPage.grade]);
     });
   });
 
   group('the sheet', () {
     test('a deck opens on its first page, keeps the page it was left on, and closes', () {
       final decks = showing(onFilm).layout.decks;
-      decks.pressed(PhoneDeck.light);
-      expect((decks.open, decks.page), (PhoneDeck.light, DeckPage.exposure));
+      decks.pressed(PhoneDeck.capture);
+      expect((decks.open, decks.page), (PhoneDeck.capture, DeckPage.exposure));
       decks.choosePage(DeckPage.balance);
-      decks.pressed(PhoneDeck.light);
+      decks.pressed(PhoneDeck.capture);
       expect(decks.open, isNull);
-      decks.pressed(PhoneDeck.light);
+      decks.pressed(PhoneDeck.capture);
       expect(decks.page, DeckPage.balance);
     });
 
@@ -86,7 +104,7 @@ void main() {
       final decks = editor.layout.decks;
       decks.pressed(PhoneDeck.crop);
       expect(editor.crop.showing, isTrue);
-      decks.pressed(PhoneDeck.light);
+      decks.pressed(PhoneDeck.capture);
       expect(editor.crop.showing, isFalse);
       expect(editor.panel.isTool, isFalse);
     });
@@ -112,7 +130,7 @@ void main() {
       decks.show(PhoneDeck.negative, page: DeckPage.pictureArea);
       expect(scans.selectingArea, isTrue);
       // Another deck closes it, as it closes Crop.
-      decks.show(PhoneDeck.light);
+      decks.show(PhoneDeck.adjust);
       expect(scans.selectingArea, isFalse);
       // Done keeps the corners on show and closes the sheet.
       decks.show(PhoneDeck.negative, page: DeckPage.pictureArea);
@@ -129,7 +147,7 @@ void main() {
     test('a deck the photograph no longer offers closes', () {
       final editor = showing(onFilm);
       final decks = editor.layout.decks;
-      decks.pressed(PhoneDeck.lens);
+      decks.pressed(PhoneDeck.capture);
       editor.change({'negative': {'border': null}});
       expect(decks.open, isNull);
     });

@@ -5,7 +5,7 @@ import 'package:fotufilm_flutter/model/edit.dart';
 import 'package:fotufilm_flutter/model/editor.dart';
 import 'package:fotufilm_flutter/model/negative_document.dart';
 import 'package:fotufilm_flutter/ui/inspector/controls.dart';
-import 'package:fotufilm_flutter/ui/inspector/expose_panel.dart';
+import 'package:fotufilm_flutter/ui/inspector/light_panel.dart';
 import 'package:fotufilm_flutter/ui/inspector/negative_visuals.dart';
 import 'package:material_ui/material_ui.dart' show DefaultMaterialLocalizations;
 import 'package:fotufilm_flutter/ui/kit/adjustment.dart';
@@ -155,7 +155,7 @@ void main() {
     expect(find.text('Holder Masked · Manual'), findsOneWidget);
   });
 
-  testWidgets('Expose tab omits Auto-Timing, timing meter, and white balance crossover graph',
+  testWidgets('Adjust omits Auto-Timing, timing meter, and white balance crossover graph',
       (tester) async {
     final editor = EditorModel(catalogue);
     final doc = PhotoDocument(

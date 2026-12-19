@@ -193,7 +193,14 @@ void main() {
       await tester.pump();
 
       expect(find.text('Histogram'), findsOneWidget);
-      expect(find.text('HDR'), findsWidgets);
+      // Print HDR starts folded, under Output & Timing: turned on, it says so with its dot and
+      // offers to be put back.
+      expect(find.text('Print HDR'), findsOneWidget);
+      expect(find.text('Preview SDR'), findsNothing);
+      expect(find.byKey(const ValueKey('sectionChanged')), findsOneWidget);
+      expect(find.text('Reset'), findsWidgets);
+      await tester.tap(find.text('Print HDR'));
+      await tester.pumpAndSettle();
       expect(find.text('+3 EV'), findsWidgets);
       expect(find.text('Preview SDR'), findsOneWidget);
       expect(find.text('HDR Zone Overlay'), findsOneWidget);
@@ -267,6 +274,8 @@ void main() {
         ),
       );
       await tester.pump();
+      await tester.tap(find.text('Print HDR'));
+      await tester.pumpAndSettle();
 
       expect(find.text('Clamp Outer Frame to SDR'), findsOneWidget);
       expect(find.byKey(const ValueKey('clampOuterFrameHDR')), findsOneWidget);

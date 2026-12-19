@@ -40,6 +40,7 @@ import 'tone_curve.dart';
 import 'renderer.dart';
 import 'round_trip.dart';
 import 'scan_session.dart';
+import 'section_folds.dart';
 import 'selective.dart';
 import 'settings.dart';
 import 'vogel_intro.dart';
@@ -60,12 +61,13 @@ export 'settings.dart';
 export 'view.dart';
 export 'video.dart';
 
-/// The inspector's panels: the four tabs, the roll's tab for scanned negatives, and the canvas
-/// tools the toolbar opens (editor-catalogue.js `inspectorPanels`, negative-document.js).
+/// The inspector's panels: the three stages a photograph is edited in, in the order its tabs stack
+/// them, the roll's tab for scanned negatives, and the canvas tools the toolbar opens
+/// (negative_document.dart `documentPanelIds`). A scanned negative has the same three under its
+/// own names and with its reading first: Negative, Adjust, Print ([Panel.titleFor]).
 enum Panel {
-  film('film', 'Film', 'film'),
-  light('light', 'Expose', 'expose'),
-  develop('develop', 'Develop', 'develop'),
+  light('light', 'Capture', 'expose'),
+  film('film', 'Film & Lab', 'film'),
   print('print', 'Print', 'print'),
   roll('roll', 'Roll', 'negative'),
   crop('crop', 'Crop', 'crop'),
@@ -76,11 +78,28 @@ enum Panel {
   const Panel(this.id, this.title, this.icon);
   final String id, title, icon;
 
-  /// The inspector's tabs for every photograph.
-  static const tabs = [film, light, develop, print];
+  /// The inspector's stages for every photograph, in the order light takes through them.
+  static const tabs = [light, film, print];
+
+  /// The panel `id` names. Development and grain had a tab of their own, Develop, before they
+  /// joined the film's: its id still opens them.
+  static Panel? byId(String id) {
+    final now = id == 'develop' ? film.id : id;
+    return values.where((p) => p.id == now).firstOrNull;
+  }
 
   /// The canvas tools: they take the inspector over and change what the viewer shows.
   bool get isTool => this == crop || this == selective || this == pipeline || this == frameDebug;
+
+  /// The panel's name over a photograph or, with `negative`, a scanned negative, whose film is
+  /// what its scan is read as and whose light acts on its print. `short` is the name where
+  /// there is little room for one: a phone's row, the compact layout's rail.
+  String titleFor({required bool negative, bool short = false}) => switch (this) {
+        light when negative => 'Adjust',
+        film when negative => 'Negative',
+        film when short => 'Film',
+        _ => title,
+      };
 }
 
 class EditorModel extends ChangeNotifier implements RenderHost {
@@ -240,6 +259,13 @@ class EditorModel extends ChangeNotifier implements RenderHost {
 
   /// The inspector's tabs for the shown photograph (negative-document.js `documentPanels`).
   List<Panel> get inspectorTabs => negatives.tabs(Panel.tabs);
+
+  /// A panel's name over the shown photograph ([Panel.titleFor]).
+  String panelTitle(Panel panel, {bool short = false}) =>
+      panel.titleFor(negative: isNegative(edit), short: short);
+
+  /// Which of the inspector's sections are folded (section_folds.dart).
+  late final folds = SectionFolds(settings);
   bool filmOpen = true;
   bool inspectorOpen = true;
   bool histogramOpen = false;
@@ -393,7 +419,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   @override
   final ViewState view = ViewState();
 
-  /// The Expose panel's lens correction, and the Print panel's frame and receiver band sets.
+  /// Capture's lens correction, and the Print panel's frame and receiver band sets.
   late final lens = LensCorrection(this);
   late final printFrame = PrintFrame(this);
   late final toneCurve = ToneCurve(this);
@@ -743,6 +769,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
 
   void _activate(int index) {
     activeIndex = index;
+    if (!_stageChosen && !panel.isTool) panel = startingPanel;
     // Free background film/preset/format thumbnail textures on inactive open documents so
     // browsing multi-frame rolls keeps Flutter GPU texture memory low.
     for (var i = 0; i < documents.length; i++) {
@@ -945,8 +972,22 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     notifyListeners();
   }
 
+  /// The stage a photograph opens on until one is chosen: its film's where it has a film, which
+  /// for a scanned negative is its reading, and the light's where there is no film to set yet.
+  Panel get startingPanel =>
+      edit['stock'] != null || isNegative(edit) ? Panel.film : Panel.light;
+
+  /// Whether a stage has been chosen since the editor opened: from then on the inspector stays
+  /// on the one last chosen, photograph after photograph.
+  bool _stageChosen = false;
+
   void setPanel(Panel next) {
     if (next == Panel.pipeline && !supportsPipelineStages) return;
+    if (!next.isTool) _stageChosen = true;
+    _showPanel(next);
+  }
+
+  void _showPanel(Panel next) {
     if (next == panel && inspectorOpen) return;
     final leaving = panel;
     _set(() {
@@ -960,8 +1001,16 @@ class EditorModel extends ChangeNotifier implements RenderHost {
 
   Panel _lastTab = Panel.film;
 
-  /// Opens a canvas tool, or closes it back to the tab it was opened from.
-  void toggleTool(Panel tool) => setPanel(panel == tool ? _lastTab : tool);
+  /// Opens a canvas tool, or closes it back to the stage it was opened from.
+  void toggleTool(Panel tool) => panel == tool ? leaveTool() : setPanel(tool);
+
+  /// Leaves a canvas tool for the stage it was opened from, as its Done does.
+  void leaveTool() {
+    if (panel.isTool) _showPanel(_lastTab);
+  }
+
+  /// The stage a canvas tool goes back to.
+  Panel get toolReturnsTo => _lastTab;
   void toggleFilm() => _set(() => filmOpen = !filmOpen);
   void toggleInspector() {
     _set(() => inspectorOpen = !inspectorOpen);

@@ -350,12 +350,18 @@ bool offersPanel(Json? edit, String id) {
   return !printsNegative(edit) || negativePanelIds.contains(id);
 }
 
-/// The inspector's tabs for an edit, from the editor's (`documentPanels`): a negative adds the
-/// Roll, and one read as a film keeps only what it offers. Ids, in order.
-List<String> documentPanelIds(Json? edit, List<String> tabs) => [
-      for (final id in [...tabs, if (isNegative(edit)) 'roll'])
-        if (offersPanel(edit, id)) id,
-    ];
+/// The inspector's tabs for an edit, from the editor's (`documentPanels`). A negative's reading
+/// comes first, before the light that acts on its print, and it adds the Roll; one read as a film
+/// keeps only what it offers. Ids, in order.
+List<String> documentPanelIds(Json? edit, List<String> tabs) {
+  final ordered = isNegative(edit)
+      ? [...tabs.where((id) => id == 'film'), ...tabs.where((id) => id != 'film'), 'roll']
+      : tabs;
+  return [
+    for (final id in ordered)
+      if (offersPanel(edit, id)) id,
+  ];
+}
 
 /// Whether a film has a negative to read a scan as: slides and papers do not.
 bool readsNegative(Json? stock) => stock?['readsNegative'] == true;

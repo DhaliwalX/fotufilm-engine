@@ -1,5 +1,6 @@
-// The Film Strip's Films page: the film types as shelves of chips, and a strip of tiles with the
-// photograph developed on each film, the chosen one's name in the accent.
+// The Film deck's Films page, and the head of a scanned negative's Film page: the film types as
+// shelves of chips, and a strip of tiles with the photograph developed on each film, the chosen
+// one's name in the accent.
 import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';

@@ -57,8 +57,12 @@ void main() {
         'importFilmPack', '-', 'export', 'saveBack', 'saveBackAll', '-', 'closePhoto', 'closeWindow',
       ]);
       final view = commandNodes(commands.menus[4].items).toList();
-      expect([for (final n in view.where((n) => n.id.startsWith('panel:'))) n.key!.label(mac: true)],
-          ['⌘1', '⌘2', '⌘3', '⌘4', '⌘5', '⌘6']);
+      // The three stages by their place, then the roll's tab and the canvas tools.
+      final panels = view.where((n) => n.id.startsWith('stage:') || n.id.startsWith('panel:'));
+      expect([for (final n in panels) (n.id, n.key!.label(mac: true))], [
+        ('stage:1', '⌘1'), ('stage:2', '⌘2'), ('stage:3', '⌘3'), //
+        ('panel:roll', '⌘4'), ('panel:selective', '⌘5'), ('panel:crop', '⌘6'),
+      ]);
     });
 
     test('runs every command it lists', () {
@@ -122,6 +126,19 @@ void main() {
       expect(state.isEnabled('zoomOut'), isFalse);
       expect(state.isEnabled('zoomToFit'), isFalse);
       expect(state.isChecked('panel:film'), isTrue);
+      // Film & Lab is the second stage of a photograph, and the menu names each for it.
+      expect(state.isChecked('stage:2'), isTrue);
+      expect([for (final i in [1, 2, 3]) state.title('stage:$i', '')],
+          ['Capture', 'Film & Lab', 'Print']);
+      expect(state.isEnabled('panel:roll'), isFalse);
+      commands.run('stage:3');
+      expect(editor.panel, Panel.print);
+      commands.run('stage:2');
+      expect(editor.panel, Panel.film);
+      // A tab an earlier version had names the panel its controls went to.
+      expect(Panel.byId('develop'), Panel.film);
+      expect(Panel.byId('light'), Panel.light);
+      expect(Panel.byId('nothing'), isNull);
       commands.run('zoomIn');
       state = commands.state();
       expect(state.isEnabled('zoomOut'), isTrue);

@@ -1,6 +1,6 @@
-// The Expose panel's Filters: the filters on the lens, nearest first, each with its swatch, its
-// menu and its buttons to move it or take it off; the menu to add one; how the exposure is metered
-// through them.
+// Capture's Filters, in its Lens & Filters: the filters on the lens, nearest first, each with its
+// swatch, its menu and its buttons to move it or take it off; the menu to add one; how the
+// exposure is metered through them.
 import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';

@@ -18,7 +18,7 @@ export async function openEditorWithChart(page, width, height) {
   await expect(viewerStatus(page)).toContainText(/\d+ × \d+/);
 }
 
-// Show one of the inspector's adjustment panels: Film, Expose, Develop or Print.
+// Show one of the inspector's stages: Capture, Film & Lab or Print.
 export const openPanel = (page, name) =>
   page
     .getByRole("radiogroup", { name: "Adjustment panels" })

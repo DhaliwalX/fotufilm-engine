@@ -204,8 +204,8 @@ void main() {
       expect(editor.edited, isFalse);
     });
 
-    test('Done leaves for the Film panel, and zoom waits', () {
-      editor.setPanel(Panel.develop);
+    test('Done leaves for the stage the tool was opened from, and zoom waits', () {
+      editor.setPanel(Panel.print);
       editor.setZoom(2);
       expect(editor.zoomed, isTrue);
       editor.crop.toggle();
@@ -214,7 +214,7 @@ void main() {
       editor.setZoom(2);
       expect(editor.zoomed, isFalse);
       editor.crop.done();
-      expect(editor.panel, Panel.film);
+      expect(editor.panel, Panel.print);
       expect(editor.crop.showing, isFalse);
     });
   });

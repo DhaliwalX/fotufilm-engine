@@ -28,11 +28,11 @@ void main() {
       expect((editor.inspectorOpen, editor.filmOpen, editor.panel), (true, false, Panel.light));
       expect(layout.railShowing(Panel.light), isTrue);
 
-      layout.railPressed(Panel.develop);
-      expect((editor.inspectorOpen, editor.panel), (true, Panel.develop));
+      layout.railPressed(Panel.print);
+      expect((editor.inspectorOpen, editor.panel), (true, Panel.print));
       expect(layout.railShowing(Panel.light), isFalse);
 
-      layout.railPressed(Panel.develop);
+      layout.railPressed(Panel.print);
       expect(editor.inspectorOpen || editor.filmOpen, isFalse);
     });
 

@@ -138,12 +138,11 @@ class NativeNode extends MenuNode {
 
 const _separator = SeparatorNode();
 
-/// The inspector's tabs in the order ⌘1…⌘6 choose them (`MENU_PANELS`), with their menu titles.
+/// The panels the View menu lists after the inspector's three stages, which ⌘1 to ⌘3 choose by
+/// their place (`stage:1`…): the roll's tab and the canvas tools, ⌘4 to ⌘6, with their
+/// titles.
 const menuPanels = [
-  ('film', 'Film'),
-  ('light', 'Expose'),
-  ('develop', 'Develop'),
-  ('print', 'Print'),
+  ('roll', 'Roll'),
   ('selective', 'Selective'),
   ('crop', 'Crop'),
 ];
@@ -237,10 +236,14 @@ List<SubmenuNode> mainMenu(List<Json> plugins) => [
         _separator,
         const CommandNode('filmSidebar', 'Film Stocks', KeyEquivalent('s', control: true)),
         const CommandNode('inspector', 'Inspector', KeyEquivalent('i', alt: true)),
-        // The inspector's tabs, numbered as they are stacked.
+        // The inspector's stages, numbered as they are stacked and named for the shown
+        // photograph (`CommandState.titles`: a scanned negative's are Negative, Adjust, Print),
+        // then the roll's tab and the canvas tools.
         _separator,
+        for (final (i, panel) in Panel.tabs.indexed)
+          CommandNode('stage:${i + 1}', panel.title, KeyEquivalent('${i + 1}')),
         for (final (i, (id, title)) in menuPanels.indexed)
-          CommandNode('panel:$id', title, KeyEquivalent('${i + 1}')),
+          CommandNode('panel:$id', title, KeyEquivalent('${i + Panel.tabs.length + 1}')),
         _separator,
         const NativeNode('fullScreen', 'Enter Full Screen', key: KeyEquivalent('f', control: true)),
       ]),
@@ -440,6 +443,8 @@ class EditorCommands {
       'showNegative': photo && e.negatives.canShowNegativeNow,
       'filmSidebar': !e.library.open,
       'inspector': !e.library.open,
+      for (var i = 1; i <= e.inspectorTabs.length && i <= Panel.tabs.length; i++)
+        'stage:$i': !e.library.open,
       for (final (id, _) in menuPanels)
         'panel:$id': offersPanel(e.edit, id) &&
             (id == 'selective' ? still : id == 'crop' ? photo : !e.library.open),
@@ -455,6 +460,8 @@ class EditorCommands {
       if (e.filmOpen) 'filmSidebar',
       if (e.inspectorOpen) 'inspector',
       if (e.inspectorOpen) 'panel:${e.panel.id}',
+      if (e.inspectorOpen)
+        if (e.inspectorTabs.indexOf(e.panel) case final at when at >= 0) 'stage:${at + 1}',
     };
 
     // The film list, and the film model of the one loaded, where its settings are not fixed.
@@ -492,6 +499,8 @@ class EditorCommands {
       // What it will do next, as the Mac app names it.
       'play': e.video.playing ? 'Pause' : 'Play',
       'pasteSettings': pasteTitle(e.selection.chosen.length),
+      for (final (i, panel) in e.inspectorTabs.take(Panel.tabs.length).indexed)
+        'stage:${i + 1}': e.panelTitle(panel),
       if (e.roundTrips.sender case final sender?) ...{
         'saveBack': 'Export to $sender',
         'saveBackAll': 'Export All to $sender',
@@ -575,8 +584,13 @@ class EditorCommands {
           if (_filmModelled) e.setProfile('grainModel', value, grouped: false);
         },
       'panel' => () {
-          final panel = Panel.values.where((p) => p.id == value).firstOrNull;
+          final panel = Panel.byId(value);
           if (panel != null) e.layout.choosePanel(panel);
+        },
+      // The stage at that place among the shown photograph's, counted from one.
+      'stage' => () {
+          final at = int.tryParse(value), stages = e.inspectorTabs;
+          if (at != null && at >= 1 && at <= stages.length) e.layout.choosePanel(stages[at - 1]);
         },
       // An install shows its progress and its answer in the plug-ins dialog.
       'installPlugin' => () {
