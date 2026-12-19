@@ -287,6 +287,8 @@ local function answer(status, problem)
     preview = fotufilm.preview, controls = controls(),
     photo = { name = 'a.ARW', negative = false, count = #fotufilm.photos },
   }
+  -- A Fotufilm with a window of its own shows the photograph there when asked to.
+  if state.window and fotufilm.asked == 'window' then answered.picture = 'window' end
   if problem then answered.error = problem end
   if #fotufilm.saved > 0 then answered.saved = fotufilm.saved end
   -- Whole at every moment, as the app writes it.
@@ -304,6 +306,7 @@ end
 function fotufilm.start(request)
   local folder = request:match('^(.*)/[^/]+$')
   local photos = Json.decode(read(request)).photos
+  fotufilm.asked = Json.decode(read(request)).picture
   fotufilm.folder, fotufilm.photos, fotufilm.request = folder, photos, request
   fotufilm.seq, fotufilm.revision, fotufilm.developed, fotufilm.saved = 0, 0, 0, {}
   fotufilm.taken, fotufilm.running = {}, true
@@ -696,6 +699,37 @@ do
   check(fotufilm.taken[1] ~= nil and fotufilm.taken[1].set ~= nil,
     'failed move retries on seq 1 without leaving a sequence gap')
 end
+
+-- A Fotufilm that shows the photograph in its own window: the panel has no picture, so
+-- Lightroom keeps none, and a drag is sent as it goes, since the window follows it.
+begin({ first }, {
+  function()
+    props = state.props
+    equal(Json.decode(read(fotufilm.request)).picture, 'window',
+      'Fotufilm is asked to show the photograph itself')
+    equal(#find(state.panel.contents, 'picture'), 0, 'the panel shows no picture of its own')
+    equal(props.preview, nil, 'and is given none')
+    equal(#find(state.panel.contents, 'slider'), 2, 'its controls are as ever')
+    props.v2 = 750
+  end,
+  function()
+    equal(#fotufilm.taken, 1, 'a change is sent at once')
+    props.v2 = 760
+  end,
+  function() end,
+  function()
+    equal(#fotufilm.taken, 2, 'and the next as soon as the first is answered')
+    equal(fotufilm.taken[1].set['param:ev'], 1.5, 'each as the value the slider passed')
+    equal(fotufilm.taken[2].set['param:ev'], 1.55, 'one at a time')
+    equal(props.preview, nil, 'still with no picture in Lightroom')
+    equal(props.status, '', 'and the panel at rest')
+    button('Apply').action()
+  end,
+})
+state.window = true
+runPanel { kind = 'film' }
+equal(fotufilm.taken[3] and fotufilm.taken[3].apply, true, 'Apply exports as ever')
+check(state.catalogued[photos .. '/a-Fotufilm-5.tif'] ~= nil, 'and the result joins the catalogue')
 
 shell('rm -rf ' .. quoted(root))
 if failures > 0 then

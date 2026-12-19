@@ -1,9 +1,14 @@
 // Another app's panel on a photograph: the Lightroom Classic plug-in's
-// (lightroom/Fotufilm.lrplugin/Panel.lua), which shows Fotufilm's controls and a picture inside
-// Lightroom, as the DaVinci Resolve plug-in's controls are in Resolve's inspector. The plug-in
-// starts a copy of this app hidden (`--panel=<request>`, the runner keeps its window out of
-// sight) with a request of round_trip.dart's kind, and the two talk through the request's
-// folder:
+// (lightroom/Fotufilm.lrplugin/Panel.lua), which shows Fotufilm's controls inside Lightroom, as
+// the DaVinci Resolve plug-in's controls are in Resolve's inspector. The plug-in starts a copy
+// of this app hidden (`--panel=<request>`, the runner keeps its editor window out of sight)
+// with a request of round_trip.dart's kind, and the two talk through the request's folder.
+//
+// The photograph is shown by this app, in a small floating window beside the panel
+// (HostWindow.panelPicture), when the request asks for that (`"picture": "window"`) and this
+// app can; the answer then says `"picture": "window"`. Lightroom Classic keeps every picture a
+// plug-in's dialog has shown until it quits, so its panel shows the `preview` file itself only
+// when this app cannot show the photograph.
 //
 //   command-<n>.json   the plug-in's, numbered from 1 and taken in order:
 //                        {"set": {"<id>": value, …}}   changes controls (panel_controls.dart)
@@ -13,15 +18,15 @@
 //   alive              rewritten by the plug-in while its panel is open: left alone for half a
 //                      minute, the session ends, so a Lightroom that has gone leaves no app behind
 //   state.json         this app's answer once the photograph is open and after each command:
-//                        {"revision", "seq", "status", "error", "preview", "photo", "controls",
-//                         "saved"}
+//                        {"revision", "seq", "status", "error", "preview", "picture", "photo",
+//                         "controls", "saved"}
 //                      `seq` is the last command taken, `preview` the picture to show, `controls`
 //                      the photograph's controls as they stand, `saved` the results written.
 //                      `status` is "ready", an export's progress, or "done" once Apply has
 //                      written what it could. It is written under another name and moved into
 //                      place, so the plug-in never reads half of one.
 //   preview-<n>.jpg    the shown photograph developed with its edit, `previewEdge` on its long
-//                      edge; each replaces the one before.
+//                      edge (`windowEdge` when this app shows it); each replaces the one before.
 //
 // The panel shows the request's first photograph. Apply exports each of the request's
 // photographs with that edit, keeping each one's own crop and straightening, to the result the
@@ -31,6 +36,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../app/host_window.dart';
 import '../engine/engine.dart' show FotufilmCancelled;
 import 'edit.dart';
 import 'edit_settings.dart';
@@ -40,16 +46,26 @@ import 'panel_controls.dart';
 import 'saved_edits.dart' show EditProblem;
 
 class PanelSession {
-  PanelSession(this.editor, this.requestPath, {this.patience = defaultPatience})
-      : folder = File(requestPath).parent.path;
+  PanelSession(this.editor, this.requestPath,
+      {this.patience = defaultPatience, Future<bool> Function(String, String, String)? showPicture})
+      : folder = File(requestPath).parent.path,
+        showPicture =
+            showPicture ?? (HostWindow.showsPanelPicture ? HostWindow.panelPicture : null);
 
   final EditorModel editor;
   final String requestPath, folder;
   final Duration patience;
   late final controls = PanelControls(editor);
 
+  /// Shows a developed photograph (its file, its name, the sender) in this app's own window
+  /// beside the panel, answering whether it is shown; null where the app has no such window.
+  final Future<bool> Function(String path, String title, String sender)? showPicture;
+
   /// The long edge of the picture the panel shows.
   static const previewEdge = 720;
+
+  /// The long edge of the picture this app shows in its own window, which can be made larger.
+  static const windowEdge = 1440;
 
   /// How long the plug-in may go without a sign of life.
   static const defaultPatience = Duration(seconds: 30);
@@ -73,6 +89,9 @@ class PanelSession {
   CopiedSettings? _lookSettings;
   final List<String> _saved = [], _spent = [];
   bool _closing = false;
+
+  /// Whether this app shows the photograph in its own window; false once it could not.
+  bool _window = false;
 
   /// Runs the session to its end, then quits the app: this copy of it exists for the panel.
   Future<Never> run() async {
@@ -133,6 +152,7 @@ class PanelSession {
       return;
     }
     if (request.temporarySources) editor.keptEdits.paused = true;
+    _window = request.pictureWindow && showPicture != null;
     editor.roundTrips.adopt(request);
     await _open(request.photos.first);
     if (await _stopped()) {
@@ -440,7 +460,10 @@ class PanelSession {
     final path = '$folder/preview-${++_previews}.jpg';
     editor.error = null;
     final saved = await _watchingCancel(() => editor.exporter.exportTo(doc, path,
-        type: 'image/jpeg', metadata: 'strip', title: 'Preview', maxEdge: previewEdge));
+        type: 'image/jpeg',
+        metadata: 'strip',
+        title: 'Preview',
+        maxEdge: _window ? windowEdge : previewEdge));
     if (_closing) {
       final file = File(path);
       if (await file.exists()) await file.delete();
@@ -449,6 +472,12 @@ class PanelSession {
     if (saved == null) {
       _error = editor.error ?? 'The picture could not be developed.';
       return;
+    }
+    if (_window && !await showPicture!(path, doc.name, _request?.sender ?? '')) {
+      // The window could not show it: the panel shows the picture after all, at its own size.
+      _window = false;
+      await File(path).delete();
+      return _develop();
     }
     if (_preview != null) _spent.add(_preview!);
     _preview = path;
@@ -537,6 +566,7 @@ class PanelSession {
       'status': _status,
       'error': _error,
       'preview': _preview,
+      if (_window) 'picture': 'window',
       if (_lookName != null) 'look': {'name': _lookName, 'stock': _lookStock},
       'photo': doc == null || exporting
           ? null

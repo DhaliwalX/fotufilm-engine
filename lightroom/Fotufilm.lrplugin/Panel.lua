@@ -1,16 +1,23 @@
--- Fotufilm's controls and picture in Lightroom: a floating panel on the selected photo, laid out
--- as the DaVinci Resolve plug-in's controls are in Resolve's inspector. The developing is
--- Fotufilm's own: a copy of Fotufilm Desktop runs out of sight for the panel (RoundTrip.open
--- with `hidden`) and the two talk through the request's folder, as
--- flutter/lib/model/panel_session.dart describes:
+-- Fotufilm's controls in Lightroom: a floating panel on the selected photo, laid out as the
+-- DaVinci Resolve plug-in's controls are in Resolve's inspector. The developing is Fotufilm's
+-- own: a copy of Fotufilm Desktop runs out of sight for the panel (RoundTrip.open with `hidden`)
+-- and the two talk through the request's folder, as flutter/lib/model/panel_session.dart
+-- describes.
+--
+-- The photograph is Fotufilm's to show, in a small window of its own beside the panel, and it
+-- follows a slider as it is dragged. Lightroom Classic keeps every picture a plug-in's dialog
+-- has shown for as long as it runs (15.3 held about 43 MB for each 720 × 480 one, closed panels
+-- included), so the panel shows none. The request asks for the window ("picture": "window") and
+-- Fotufilm's answer says it has one; a Fotufilm from before the window answers without, and
+-- only then does the panel show the picture itself, one for each time a control comes to rest.
 --
 --   command-<n>.json   what the panel asks, in order: {"set": {id: value}}, {"reset": true},
---                      {"apply": true}, {"close": true}. A slider's drag is one "set", where
---                      the hand came to rest.
+--                      {"apply": true}, {"close": true}
 --   alive              rewritten while the panel is open, so Fotufilm quits if Lightroom goes
 --   state.json         Fotufilm's answer: the controls as they stand (each with an id, a title,
---                      a tab, a section, a kind, a value and whether this film offers it), the
---                      picture to show, and what Apply has written
+--                      a tab, a section, a kind, a value and whether this film offers it),
+--                      whether Fotufilm shows the photograph ("picture": "window") or which
+--                      picture the panel is to show, and what Apply has written
 --
 -- The controls are whatever Fotufilm lists, so the panel never has a list of its own to fall
 -- behind. A control this film does not offer is greyed, as Resolve's are. Apply writes each
@@ -37,10 +44,9 @@ local places = 1000
 -- How long Fotufilm has to open the photo, answer a change, and export one photograph.
 local startSeconds, answerSeconds, exportSeconds = 90, 45, 300
 local tick = 0.05
--- How many ticks a control must rest before its change is sent. A slider reports every place
--- its handle passes, and each change sent comes back as a picture; Lightroom keeps every picture
--- a panel has shown for as long as it runs (Lightroom Classic 15.3 held about 43 MB for each
--- 720 × 480 one, closed panels included), so a drag is sent where the hand rests, not along
+-- How many ticks a control must rest before its change is sent, when the panel shows the
+-- picture itself: a slider reports every place its handle passes, each change sent comes back
+-- as a picture, and Lightroom keeps them all, so a drag is sent where the hand rests, not along
 -- its way.
 local restTicks = 3
 
@@ -270,7 +276,7 @@ local function show(props, ui, state)
     end
     props['e' .. index] = control.available == true and not ui.applying
   end
-  if plain(state.preview) then props.preview = state.preview end
+  if not ui.windowed and plain(state.preview) then props.preview = state.preview end
   local problem = plain(state.error)
   props.status = problem or (state.status ~= 'ready' and state.status ~= 'done' and state.status)
     or ''
@@ -296,8 +302,9 @@ local function watch(props, ui, count)
   end
 end
 
--- The panel's work while it is open: keeps Fotufilm alive, sends what changed once the controls
--- have rested, one command at a time, and shows each answer. Ends when the panel closes, Apply finishes, or Fotufilm exits.
+-- The panel's work while it is open: keeps Fotufilm alive, sends what changed one command at
+-- a time (once the controls have rested, when the panel shows the picture), and shows each
+-- answer. Ends when the panel closes, Apply finishes, or Fotufilm exits.
 local function serve(session, props, ui)
   local awaiting, asked, checkedPid = nil, now(), now()
   local function acceptState(state)
@@ -345,7 +352,7 @@ local function serve(session, props, ui)
         if not awaiting then props.status = 'Could not send reset to Fotufilm.' end
       elseif next(ui.pending) then
         -- Still moving: nothing goes, Apply included, until the controls have rested.
-        if ui.rested >= restTicks then
+        if ui.rested >= ui.rest then
           local changes = ui.pending
           ui.pending = {}
           local sent = session.send { set = changes }
@@ -400,7 +407,8 @@ function Panel.run(options)
     LrDialogs.attachErrorDialogToFunctionContext(context)
     if not RoundTrip.supported() then return end
     local catalog = LrApplication.activeCatalog()
-    local prepared = RoundTrip.prepare(catalog, options)
+    local prepared = RoundTrip.prepare(catalog,
+      { kind = options.kind, adjusted = options.adjusted, picture = 'window' })
     if not prepared then return end
     local entries = prepared.entries
     local cleaned, released, sessionClosed = false, false, false
@@ -450,7 +458,9 @@ function Panel.run(options)
       return
     end
     local state = start(context, session)
-    if not state or not plain(state.photo) or not plain(state.preview)
+    -- Whether Fotufilm shows the photograph in its own window; the panel does otherwise.
+    local windowed = state ~= nil and plain(state.picture) == 'window'
+    if not state or not plain(state.photo) or not (windowed or plain(state.preview))
         or type(state.controls) ~= 'table' or #state.controls == 0 then
       sessionClosed = true
       session.cancel()
@@ -467,7 +477,7 @@ function Panel.run(options)
     local props = LrBinding.makePropertyTable(context)
     ui = {
       controls = state.controls, shown = {}, items = {}, changed = {}, unsent = {}, pending = {},
-      rested = restTicks,
+      windowed = windowed, rest = windowed and 0 or restTicks, rested = restTicks,
     }
     local view, firstTab = tabs(f, state.controls)
     props.tab = firstTab
@@ -478,37 +488,43 @@ function Panel.run(options)
     watch(props, ui, #state.controls)
 
     local bind = LrView.bind
+    local status = f:static_text {
+      title = bind('status'), width = windowed and 470 or 520, height_in_lines = 2,
+    }
+    local buttons = f:row {
+      f:push_button {
+        title = 'Reset', enabled = bind('idle'),
+        action = function() ui.reset = true end,
+      },
+      f:spacer { fill_horizontal = 1 },
+      f:push_button { title = 'Cancel', action = closeWindow },
+      f:push_button {
+        title = bind('apply'), enabled = bind('idle'),
+        action = function() ui.apply = true end,
+      },
+    }
+    local contents
+    if windowed then
+      contents = f:column {
+        bind_to_object = props,
+        spacing = f:control_spacing(),
+        view, status, buttons,
+      }
+    else
+      contents = f:row {
+        bind_to_object = props,
+        spacing = f:dialog_spacing(),
+        f:column { spacing = f:control_spacing(), f:picture { value = bind('preview') }, status },
+        f:column { spacing = f:control_spacing(), view, buttons },
+      }
+    end
     LrDialogs.presentFloatingDialog(_PLUGIN, {
       title = 'Fotufilm · ' .. entries[1].name
         .. (#entries > 1 and (' and ' .. (#entries - 1) .. ' more') or ''),
       save_frame = 'fotufilmPanel',
       onShow = function(window) ui.window = window end,
       windowWillClose = function() ui.closed = true end,
-      contents = f:row {
-        bind_to_object = props,
-        spacing = f:dialog_spacing(),
-        f:column {
-          spacing = f:control_spacing(),
-          f:picture { value = bind('preview') },
-          f:static_text { title = bind('status'), width = 520, height_in_lines = 2 },
-        },
-        f:column {
-          spacing = f:control_spacing(),
-          view,
-          f:row {
-            f:push_button {
-              title = 'Reset', enabled = bind('idle'),
-              action = function() ui.reset = true end,
-            },
-            f:spacer { fill_horizontal = 1 },
-            f:push_button { title = 'Cancel', action = closeWindow },
-            f:push_button {
-              title = bind('apply'), enabled = bind('idle'),
-              action = function() ui.apply = true end,
-            },
-          },
-        },
-      },
+      contents = contents,
     })
 
     serve(session, props, ui)

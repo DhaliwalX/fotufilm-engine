@@ -283,12 +283,13 @@ void main() {
     late PanelSession session;
 
     /// A request for photos `names`, as the Lightroom Classic plug-in writes it.
-    String request(List<String> names, {String kind = 'film'}) {
+    String request(List<String> names, {String kind = 'film', String? picture}) {
       final path = at('Lightroom Classic.fotufilmroundtrip');
       File(path).writeAsStringSync(jsonEncode({
         'fotufilmRoundTrip': 1,
         'sender': 'Lightroom Classic',
         'kind': kind,
+        'picture': ?picture,
         'photos': [
           for (final (i, name) in names.indexed)
             {
@@ -374,6 +375,73 @@ void main() {
       editor.keptEdits.flush();
       expect(editor.settings.get<String>('keptEdit:id-a.ARW'), isNotNull,
           reason: 'regular panel sessions keep the edit on the original file');
+    });
+
+    test('shows the photograph in its own window when the panel asks, and says so', () async {
+      final shown = <(String, String, String)>[];
+      session = PanelSession(editor, request(['a.ARW'], picture: 'window'),
+          showPicture: (path, title, sender) async {
+        expect(File(path).existsSync(), isTrue, reason: 'the picture is there to be read');
+        shown.add((path, title, sender));
+        return true;
+      });
+      final serving = session.serve();
+
+      var state = await answer(0);
+      expect(state['picture'], 'window');
+      expect(shown.single, (state['preview'], 'a.ARW', 'Lightroom Classic'));
+      expect(engine.exports.single['maxEdge'], PanelSession.windowEdge,
+          reason: 'a window can be made larger than the panel\'s picture');
+
+      command(1, {
+        'set': {'param:ev': 1.5},
+      });
+      state = await answer(1);
+      expect(shown.length, 2, reason: 'each develop goes to the window');
+      expect(shown.last.$1, state['preview']);
+
+      command(2, {'close': true});
+      await serving;
+    });
+
+    test('leaves the picture to the panel when it was not asked, or has no window', () async {
+      var asked = 0;
+      session = PanelSession(editor, request(['a.ARW']), showPicture: (_, _, _) async {
+        asked++;
+        return true;
+      });
+      var serving = session.serve();
+      var state = await answer(0);
+      expect(state.containsKey('picture'), isFalse);
+      expect(asked, 0, reason: 'an older plug-in shows the picture itself');
+      expect(engine.exports.single['maxEdge'], PanelSession.previewEdge);
+      command(1, {'close': true});
+      await serving;
+
+      // A window that cannot show the picture: the panel gets one of its own size after all.
+      File(at('state.json')).deleteSync();
+      File(at('command-1.json')).deleteSync();
+      engine.exports.clear();
+      session = PanelSession(editor, request(['a.ARW'], picture: 'window'),
+          showPicture: (_, _, _) async => false);
+      serving = session.serve();
+      state = await answer(0);
+      expect(state.containsKey('picture'), isFalse);
+      expect([for (final e in engine.exports) e['maxEdge']],
+          [PanelSession.windowEdge, PanelSession.previewEdge]);
+      expect(File(state['preview'] as String).existsSync(), isTrue);
+      command(1, {'close': true});
+      await serving;
+
+      // An app with no such window at all (the default away from the Mac app).
+      File(at('state.json')).deleteSync();
+      File(at('command-1.json')).deleteSync();
+      session = PanelSession(editor, request(['a.ARW'], picture: 'window'));
+      serving = session.serve();
+      state = await answer(0);
+      expect(state.containsKey('picture'), isFalse);
+      command(1, {'close': true});
+      await serving;
     });
 
     test('cancels an in-flight panel Apply immediately while preserving already-saved photos',

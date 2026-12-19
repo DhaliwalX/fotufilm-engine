@@ -273,6 +273,7 @@ end
 -- entry a photo with its `source`, `result` and `closed`; nil, having said why, when no photo
 -- can go. options.kind: 'film' develops the photos on a film; 'negative' opens them as scanned
 -- negatives. options.adjusted sends copies with their Lightroom adjustments, not the files.
+-- options.picture is 'window' for a panel that leaves the picture to Fotufilm.
 function RoundTrip.prepare(catalog, options)
   local entries, skipped = sendable(catalog:getTargetPhotos(), options.adjusted)
   local folder
@@ -300,6 +301,8 @@ function RoundTrip.prepare(catalog, options)
     sender = 'Lightroom Classic',
     kind = options.kind,
     temporarySources = options.adjusted == true,
+    -- 'window' asks Fotufilm to show the photograph in a window of its own (Panel.lua).
+    picture = options.picture,
     photos = photos,
   })
   if #skipped > 0 then
