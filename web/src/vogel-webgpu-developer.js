@@ -204,7 +204,10 @@ const SLOT = {
   PRINT_HDR_SHOULDER: 183,
   PRINT_HDR_SPECULAR_EXPAND: 184,
   PRINT_HDR_HIGHLIGHT_CHROMA: 185,
-  COUNT: 186,
+  EMULSION_GLOW_SCALE: 186,
+  OUTPUT_SOFTNESS_SCALE: 187,
+  LENS_OPTICS_PRESET: 188,
+  COUNT: 189,
 };
 
 const MEDIUM_DIRECT = 0;
@@ -1594,6 +1597,10 @@ export class VogelWebGpuDeveloper {
     slots[SLOT.PRINT_HDR_SHOULDER] = hdrSpec.shoulder;
     slots[SLOT.PRINT_HDR_SPECULAR_EXPAND] = hdrSpec.specularExpansion;
     slots[SLOT.PRINT_HDR_HIGHLIGHT_CHROMA] = hdrSpec.highlightChroma;
+    slots[SLOT.EMULSION_GLOW_SCALE] = clamp(Number(profile.emulsionGlow ?? controls.emulsionGlow ?? 1.0), 0, 2);
+    slots[SLOT.OUTPUT_SOFTNESS_SCALE] = clamp(Number(profile.outputSoftness ?? controls.outputSoftness ?? 1.0), 0, 4);
+    slots[SLOT.LENS_OPTICS_PRESET] = Math.max(
+      0, ["none", "modern", "classic", "vintage"].indexOf(profile.lensSoftness ?? controls.lensSoftness ?? "none"));
     if (Array.isArray(controls.meterRegion) && controls.meterRegion.length === 4 &&
         controls.meterRegion[2] > 0.01 && controls.meterRegion[3] > 0.01) {
       slots[SLOT.METER_RECT_X] = clamp(Number(controls.meterRegion[0]), 0, 1) * width;

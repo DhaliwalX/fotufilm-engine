@@ -303,6 +303,8 @@ class _SettingsDialogState extends State<SettingsDialog> {
         ),
         const PaneNote('Standard uses fast calibrated RMS noise, and Film lays the stock’s crystals '
             'at fixed places on the emulsion.'),
+      ],
+      if (!editor.isVogelEngine) ...[
         const PaneHeading('Halation'),
         _SettingPicker(
           label: title('halationModel'),
@@ -335,7 +337,7 @@ class _SettingsDialogState extends State<SettingsDialog> {
       const PaneNote('Separation sets how strongly neighboring film layers affect each other '
           'during development, for both color pairs together. Red–Green and Green–Blue adjust '
           'each pair separately. Edge Contrast controls sharpening caused by development.'),
-      PaneNote(vogelOnly
+      PaneNote(editor.isVogelEngine
           ? 'These defaults apply to photos you open from now on; each open photo keeps its own.'
           : 'Halation settings also change the open photo. The others apply to photos '
               'you open from now on; each open photo keeps its own.'),

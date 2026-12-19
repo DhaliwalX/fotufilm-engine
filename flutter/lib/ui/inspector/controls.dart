@@ -68,7 +68,8 @@ class InspectorControls {
           {Map<String, Widget> accessories = const {}}) =>
       [
         if (!fixedSettings)
-          for (final c in catalogue.profileFields(fields, edit, stock, vogelOnly: vogelOnly))
+          for (final c in catalogue.profileFields(fields, edit, stock,
+              vogelOnly: vogelOnly, vogel: editor.isVogelEngine, halide: !editor.isVogelEngine))
             _profileControl(c, accessories[c['field']]),
       ];
 

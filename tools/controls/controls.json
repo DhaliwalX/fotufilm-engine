@@ -1339,6 +1339,47 @@
       "title" : "Grain Seed"
     },
     {
+      "availability" : "film",
+      "binding" : "emulsionGlowScale",
+      "detail" : "Adjust how far bright areas melt into their surroundings as light scatters inside the emulsion.",
+      "documentation" : "Vogel only. Scales the light the emulsion scatters sideways before it is developed, which melts a bright edge into the darker area beside it over a few hundredths of a millimetre. 1 is the film's own figure, a higher value scatters more light and carries it farther, and 0 switches the scatter off and leaves halation as the only glow.",
+      "drives" : [
+
+      ],
+      "field" : "emulsionGlow",
+      "group" : "film",
+      "kind" : "slider",
+      "omitted" : {
+        "android" : "not yet offered in the Android editor",
+        "cli" : "the command line does not render with Vogel",
+        "desktop" : "not yet offered in the iPad editor",
+        "finalcut" : "not yet offered in plugin hosts",
+        "resolve" : "not yet offered in plugin hosts"
+      },
+      "persistedKey" : "emulsionGlow",
+      "scale" : {
+        "admittedMax" : 2,
+        "admittedMin" : 0,
+        "max" : 2,
+        "min" : 0,
+        "neutral" : 1,
+        "stops" : [
+
+        ],
+        "unit" : "multiplier"
+      },
+      "scope" : "edit",
+      "section" : "filmHalation",
+      "storedEncoding" : "same",
+      "storedNeutral" : 1,
+      "surfaces" : [
+        "app",
+        "web"
+      ],
+      "title" : "Emulsion Glow",
+      "webTransform" : "profile"
+    },
+    {
       "availability" : "always",
       "binding" : "halationModelIndex",
       "choices" : [
@@ -1909,6 +1950,59 @@
         "cli"
       ],
       "title" : "Pressure Plate",
+      "webTransform" : "profile"
+    },
+    {
+      "availability" : "film",
+      "binding" : "lensSoftness",
+      "choices" : [
+        {
+          "detail" : "The photograph's own lens only",
+          "id" : "none",
+          "label" : "None",
+          "value" : 0
+        },
+        {
+          "detail" : "A sharp multi-coated 35 mm prime",
+          "id" : "modern",
+          "label" : "Modern",
+          "value" : 1
+        },
+        {
+          "detail" : "A 1970s to 1990s 35 mm lens or compact",
+          "id" : "classic",
+          "label" : "Classic",
+          "value" : 2
+        },
+        {
+          "detail" : "Older single-coated glass, or a lens wide open",
+          "id" : "vintage",
+          "label" : "Vintage",
+          "value" : 3
+        }
+      ],
+      "detail" : "Add the softness and highlight glare of a taking lens in front of the film.",
+      "documentation" : "Vogel only. Lays a taking lens in front of the film: a slight blur and a local glare round bright areas, sized on the film frame. None leaves the photograph's own lens as the only one, which suits a picture already taken through a lens; Classic brings a digital original close to the sharpness of a 35 mm lab scan.",
+      "drives" : [
+
+      ],
+      "field" : "lensSoftness",
+      "group" : "film",
+      "kind" : "menu",
+      "omitted" : {
+        "android" : "not yet offered in the Android editor",
+        "cli" : "the command line does not render with Vogel",
+        "desktop" : "not yet offered in the iPad editor",
+        "finalcut" : "not yet offered in plugin hosts",
+        "resolve" : "not yet offered in plugin hosts"
+      },
+      "scope" : "edit",
+      "section" : "filmHalation",
+      "surfaces" : [
+        "app",
+        "web"
+      ],
+      "title" : "Lens Softness",
       "webTransform" : "profile"
     },
     {
@@ -6872,6 +6966,47 @@
       "webTransform" : "profile"
     },
     {
+      "availability" : "film",
+      "binding" : "outputSoftnessScale",
+      "detail" : "Adjust the blur the print, paper or scanner adds on top of the film's own.",
+      "documentation" : "Vogel only. Scales the blur of the output medium: a release print's and a paper's optics, or a scanner's optics together with its sharpening. 1 is the medium's own figure and 0 switches it off. Digital Reference and a viewed negative add no blur, so the control is not offered there.",
+      "drives" : [
+
+      ],
+      "field" : "outputSoftness",
+      "group" : "print",
+      "kind" : "slider",
+      "omitted" : {
+        "android" : "not yet offered in the Android editor",
+        "cli" : "the command line does not render with Vogel",
+        "desktop" : "not yet offered in the iPad editor",
+        "finalcut" : "not yet offered in plugin hosts",
+        "resolve" : "not yet offered in plugin hosts"
+      },
+      "persistedKey" : "outputSoftness",
+      "scale" : {
+        "admittedMax" : 2,
+        "admittedMin" : 0,
+        "max" : 2,
+        "min" : 0,
+        "neutral" : 1,
+        "stops" : [
+
+        ],
+        "unit" : "multiplier"
+      },
+      "scope" : "edit",
+      "section" : "printPaper",
+      "storedEncoding" : "same",
+      "storedNeutral" : 1,
+      "surfaces" : [
+        "app",
+        "web"
+      ],
+      "title" : "Output Softness",
+      "webTransform" : "profile"
+    },
+    {
       "availability" : "printStage",
       "binding" : "highlightDetail",
       "commandLineFlag" : "--highlight-detail",
@@ -8825,7 +8960,7 @@
       "group" : "film",
       "groupTitle" : "Film",
       "id" : "filmHalation",
-      "title" : "Halation"
+      "title" : "Glow"
     },
     {
       "group" : "film",

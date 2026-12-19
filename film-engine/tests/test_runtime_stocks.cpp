@@ -219,6 +219,11 @@ public:
         vec("optics", oa->halo_components_mm(), ob->halo_components_mm(), w + "halo_components_mm");
         vec("optics", oa->halo_weights(), ob->halo_weights(), w + "halo_weights");
         vec("optics", oa->halo_strength_rgb(), ob->halo_strength_rgb(), w + "halo_strength_rgb");
+        vec("optics", oa->turb_near_sigma_mm(), ob->turb_near_sigma_mm(), w + "turb_near_sigma_mm");
+        vec("optics", oa->turb_wide_sigma_mm(), ob->turb_wide_sigma_mm(), w + "turb_wide_sigma_mm");
+        vec("optics", oa->turb_near_share(), ob->turb_near_share(), w + "turb_near_share");
+        vec("optics", oa->turb_strength_rgb(), ob->turb_strength_rgb(), w + "turb_strength_rgb");
+        vec("optics", oa->halo_return_matrix_3x3(), ob->halo_return_matrix_3x3(), w + "halo_return_matrix_3x3");
 
         num("sensitometry", sa->iso(), sb->iso(), w + "iso");
         num("sensitometry", sa->reference_illuminant_kelvin(), sb->reference_illuminant_kelvin(), w + "kelvin");

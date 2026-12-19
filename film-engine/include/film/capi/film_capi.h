@@ -99,6 +99,13 @@ typedef enum ff_wratten_filter {
     FF_FILTER_WRATTEN_11_GRN = 5
 } ff_wratten_filter_t;
 
+typedef enum ff_lens_optics_preset {
+    FF_LENS_OPTICS_NONE         = 0, /* Pure film emulsion only (default — no taking-lens softness or glare) */
+    FF_LENS_OPTICS_MODERN_35MM  = 1, /* Sharp multi-coated 35mm prime */
+    FF_LENS_OPTICS_CLASSIC_35MM = 2, /* Classic 1970s-90s 35mm lens / compact */
+    FF_LENS_OPTICS_VINTAGE_SOFT = 3  /* Older single-coated / wide-open 35mm glass */
+} ff_lens_optics_preset_t;
+
 typedef enum ff_digital_reference_style {
     FF_DIGITAL_STYLE_LEGACY             = 0,
     FF_DIGITAL_STYLE_REFERENCE_EXPOSURE = 1,
@@ -473,6 +480,16 @@ typedef struct ff_graph_desc {
     float                 capture_illuminant_kelvin;    /* > 0 => daylight/Planckian capture light when capture_illuminant_81 is NULL */
     int32_t               input_is_camera_linear;       /* Non-zero => Mode 1 camera-linear direct; 0 => Mode 2 Rec.2020 -> camera recovery */
     const float*          camera_to_rec2020_3x3;        /* Optional row-major 3x3 white-preserving camera->Rec.2020 matrix for Mode 2 (NULL = auto-fit) */
+
+    /* ---- Optional 35mm taking-lens optics in FilmLens (off by default; struct_size compatible) ---- */
+    uint32_t              lens_optics_preset;           /* ff_lens_optics_preset_t (0 = None / pure film emulsion default) */
+    float                 lens_mtf_sigma_mm;            /* > 0 overrides preset taking-lens blur PSF in film-plane mm (0 = preset/off) */
+    float                 lens_glare_strength;          /* > 0 overrides preset local lens highlight glare [0..0.5] (0 = preset/off) */
+    float                 lens_glare_sigma_mm;          /* > 0 overrides preset local lens glare radius in film-plane mm (0 = preset/0.22) */
+
+    /* ---- Glow and output softness (struct_size compatible) ---- */
+    float                 emulsion_glow_scale;          /* [0..2] multiple of the stock's emulsion scatter, default 1.0 (0 = off) */
+    float                 output_softness_scale;        /* [0..4] multiple of the output medium's own blur, default 1.0 (0 = off) */
 } ff_graph_desc_t;
 
 typedef struct ff_still_render_result {
@@ -649,6 +666,10 @@ typedef struct ff_stream_desc {
     float                 capture_illuminant_kelvin;
     int32_t               input_is_camera_linear;
     const float*          camera_to_rec2020_3x3;
+
+    /* ---- Glow and output softness (struct_size compatible) ---- */
+    float                 emulsion_glow_scale;          /* [0..2] multiple of the stock's emulsion scatter, default 1.0 (0 = off) */
+    float                 output_softness_scale;        /* [0..4] multiple of the output medium's own blur, default 1.0 (0 = off) */
 } ff_stream_desc_t;
 
 typedef struct ff_stream_frame_result {

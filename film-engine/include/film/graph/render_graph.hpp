@@ -64,6 +64,8 @@ struct FilmSimulateParams {
     std::array<float, 3> wb_gains{1.0f, 1.0f, 1.0f}; // Optional linear Rec.2020 scene WB multipliers
     float                grain_scale                 = 1.0f; // [0..2] scales grain_rms_48um
     float                halation_scale              = 1.0f; // [0..2] scales halation blend
+    float                emulsion_glow_scale         = 1.0f; // [0..2] scales the emulsion turbidity skirt (0 = off)
+    float                halation_near_share         = 0.0f; // [0..0.95] share of the base return in the stock's narrow lobe
     float                dir_scale                   = 1.0f; // [0..2] scales DIR matrix off-diagonals
     float                camera_preflash             = 0.0f; // [0..0.25] uniform additive film preflash
     float                hdr_headroom                = 1.0f; // >= 1.0 declared scene headroom
@@ -157,6 +159,7 @@ struct DigitalOutputControls {
     std::array<float, 3> receiver_bands_nm{0.0f, 0.0f, 0.0f}; // Optional custom Digital Reference ReceiverBands peaks (nm; 0 = paper default)
     float                shadow_detail         = 0.0f;
     float                highlight_detail      = 0.0f;
+    float                cineon_mtf_sigma_mm   = -1.0f;     // CineonLog only: < 0 = default 0.003 mm scanner MTF, 0 = disabled (non-Cineon always 0)
 
     // Optional Stage 1 Lab-Grade Digital Reference v2 tone payload (populated by Still/StreamSession)
     bool                 lab_tone_active          = false;
@@ -496,6 +499,9 @@ private:
     compute::GpuComputePipelineHandle pso_blur_h16_{};
     compute::GpuComputePipelineHandle pso_blur_v16_{};
     compute::GpuComputePipelineHandle pso_blur_v16_mix_{};
+    compute::GpuComputePipelineHandle pso_scatter_combine_{};
+    compute::GpuComputePipelineHandle pso_medium_mtf_u16_{};
+    compute::GpuComputePipelineHandle pso_medium_mtf_mono_{};
     compute::GpuComputePipelineHandle pso_dev_pre_dir_{};
     compute::GpuComputePipelineHandle pso_dev_emulsion_u16_{};
     compute::GpuComputePipelineHandle pso_dev_emulsion_mono_{};

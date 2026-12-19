@@ -16,6 +16,7 @@ public enum EditorControlField: String, CaseIterable, Sendable, Codable {
     case filmGrainSize, filmColourGrain, filmRedLayer, filmGreenLayer, filmBlueLayer, filmScanSoftness
     case halation, halationReturn, halationColour, halationSpectrum, halationModel, estimatedHalation
     case halationHaze, antiHalation, baseThickness, pressurePlate
+    case emulsionGlow, lensSoftness, outputSoftness
     case couplers, couplerReach, couplerSelf, couplerRedGreen, couplerGreenBlue
     case chromaticFringeAmount, chromaticFringeRadius
     case push, bleach, expired, shutter
@@ -86,7 +87,7 @@ public enum EditorControlSection: String, CaseIterable, Sendable {
         switch self {
         case .filmStock: return "Stock"
         case .filmGrain: return "Grain"
-        case .filmHalation: return "Halation"
+        case .filmHalation: return "Glow"
         case .filmEmulsion: return "Emulsion"
         case .filmLab: return "Lab"
         case .lensGlass: return "Filters"

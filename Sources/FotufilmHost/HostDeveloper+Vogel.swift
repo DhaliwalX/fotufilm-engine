@@ -257,7 +257,13 @@ final class VogelMetalDeveloper: HostDeveloper {
         let safeHdrRange = min(max(Self.finite(options.hdrRange, fallback: 1.0), 0), 1.0)
         let safeHdrRollOff = min(max(Self.finite(options.hdrRollOff, fallback: 1.0), 0), 2.0)
 
+        let emulsionGlowScale = min(max(Self.finite(options.emulsionGlowScale, fallback: 1.0), 0), 2)
+        let outputSoftnessScale = min(max(Self.finite(options.outputSoftnessScale, fallback: 1.0), 0), 4)
+        let lensOpticsPreset = UInt32(options.lensSoftness.rawValue)
+
+        // A taking lens is laid in front of the film by the still path's lens stage.
         let hasLensPass = !options.lensFilters.isEmpty || options.diffusionFilter != nil || safeFlare > 0
+            || options.lensSoftness != .none
         // W10: Use StreamSession strictly for realtime playback so non-realtime video exports
         // use the identical StillSession path across frame 0 and frames 1..N.
         let useStream = pace.realtime
@@ -688,6 +694,8 @@ final class VogelMetalDeveloper: HostDeveloper {
             sdesc.digital_paper_grade = digitalPaperGrade
             sdesc.digital_reference_style = digitalStyle
             sdesc.enable_mtf = 1
+            sdesc.emulsion_glow_scale = emulsionGlowScale
+            sdesc.output_softness_scale = outputSoftnessScale
             sdesc.enable_halation = safeHalation > 0 ? 1 : 0
             sdesc.enable_dir = safeCoupler > 0 ? 1 : 0
             sdesc.enable_grain = effGrainScale > 0 ? 1 : 0
@@ -794,7 +802,7 @@ final class VogelMetalDeveloper: HostDeveloper {
             sdesc.print_hdr_highlight_chroma = printHDRHighlightChroma
 
             let streamSession = try ensureStreamSessionLocked(ctx: ctx)
-            let prepKey = "\(stockID)|\(medium.rawValue)|\(printOrPaperID ?? "")|\(safeDevEV)|\(transfer.rawValue)|\(digitalStyle)|\(callierBlend)|\(enlargerKelvin)|\(printViewingKelvin)|\(negViewingMode)|\(effCurveShift.0),\(effCurveShift.1),\(effCurveShift.2)|\(curveFog.0),\(curveFog.1),\(curveFog.2)|\(safePrintCorrection)|\(printerEnabled),\(printerMagenta),\(printerYellow)|\(paperUseSubstrate),\(viewingFlare)|\(labScanLook),\(labScanScale.0),\(labScanScale.1),\(labScanScale.2)|\(receiverBandsNm.0),\(receiverBandsNm.1),\(receiverBandsNm.2)|\(printToneMode),\(deliveryIntent),\(deliveryLimitGamut),\(printHDRHeadroomStops)|\(sensorKey)"
+            let prepKey = "\(stockID)|\(medium.rawValue)|\(printOrPaperID ?? "")|\(safeDevEV)|\(transfer.rawValue)|\(digitalStyle)|\(callierBlend)|\(enlargerKelvin)|\(printViewingKelvin)|\(negViewingMode)|\(effCurveShift.0),\(effCurveShift.1),\(effCurveShift.2)|\(curveFog.0),\(curveFog.1),\(curveFog.2)|\(safePrintCorrection)|\(printerEnabled),\(printerMagenta),\(printerYellow)|\(paperUseSubstrate),\(viewingFlare)|\(labScanLook),\(labScanScale.0),\(labScanScale.1),\(labScanScale.2)|\(receiverBandsNm.0),\(receiverBandsNm.1),\(receiverBandsNm.2)|\(printToneMode),\(deliveryIntent),\(deliveryLimitGamut),\(printHDRHeadroomStops)|\(emulsionGlowScale),\(outputSoftnessScale)|\(sensorKey)"
             var streamRes = ff_stream_frame_result_t()
             let renderStatus: ff_status_t = stockID.withCString { stockCStr in
                 withOptionalCString(printOrPaperID) { printCStr in
@@ -835,6 +843,9 @@ final class VogelMetalDeveloper: HostDeveloper {
             gdesc.exposure_ev = effExposureEV
             gdesc.push_pull_stops = safeDevEV
             gdesc.enable_mtf = 1
+            gdesc.emulsion_glow_scale = emulsionGlowScale
+            gdesc.output_softness_scale = outputSoftnessScale
+            gdesc.lens_optics_preset = lensOpticsPreset
             gdesc.enable_halation = safeHalation > 0 ? 1 : 0
             gdesc.enable_dir = safeCoupler > 0 ? 1 : 0
             gdesc.enable_grain = effGrainScale > 0 ? 1 : 0
@@ -1269,6 +1280,7 @@ final class VogelMetalDeveloper: HostDeveloper {
         gdesc.scanner_denoise_size = calibration.denoiseSize
 
         gdesc.medium = medium
+        gdesc.output_softness_scale = min(max(Self.finite(options.outputSoftnessScale, fallback: 1.0), 0), 4)
         let safeScreenEV = Self.finite(options.screenExposureEV)
         let safeExposureEV = Self.finite(options.exposureEV)
         let safePrintCorrection = min(max(Self.finite(options.printCorrection), -1.0), 1.0)

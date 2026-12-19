@@ -21,6 +21,13 @@ enum class WrattenFilterPreset : uint8_t {
     CustomSpectrum = 6, // Caller-provided 81-band transmittance in [0, 1]
 };
 
+enum class LensOpticsPreset : uint8_t {
+    None        = 0, // Pure film emulsion only (default — no taking-lens softness or glare)
+    Modern35mm  = 1, // Multi-coated modern 35mm prime (sigma_mtf = 0.0055 mm, glare = 0.025 @ 0.20 mm)
+    Classic35mm = 2, // Classic 1970s-90s 35mm lens / compact (sigma_mtf = 0.0095 mm, glare = 0.055 @ 0.26 mm)
+    VintageSoft = 3, // Older single-coated / wide-open 35mm glass (sigma_mtf = 0.0150 mm, glare = 0.095 @ 0.35 mm)
+};
+
 struct FilmLensConfig {
     WrattenFilterPreset filter_preset        = WrattenFilterPreset::None;
     assets::Spectrum81  custom_filter_trans  = {};
@@ -33,13 +40,24 @@ struct FilmLensConfig {
     float               vignette_cos4_power  = 0.0f;  // [0..3] natural optical cos^4 falloff strength
     std::array<float, 3> mean_scene_rgb      = {0.18f, 0.18f, 0.18f};
 
+    // Optional physical 35mm taking-lens optics (off by default — pure film emulsion unless explicitly enabled!)
+    float               lens_mtf_sigma_mm    = 0.0f;  // [0..0.1] taking-lens optical blur PSF in film-plane mm (0 = off)
+    float               lens_glare_strength  = 0.0f;  // [0..0.5] energy-conserving local lens highlight glare blend (0 = off)
+    float               lens_glare_sigma_mm  = 0.22f; // [0.02..2.0] local lens highlight glare spread radius in film-plane mm
+    float               gate_width_mm        = 36.0f; // Film gate width in mm used to scale mm -> pixels (<=0 => 36.0 mm)
+
     bool isActive() const noexcept {
         return filter_preset != WrattenFilterPreset::None ||
                bloom_strength > 1e-6f ||
                veiling_glare > 1e-7f ||
-               vignette_cos4_power > 1e-6f;
+               vignette_cos4_power > 1e-6f ||
+               lens_mtf_sigma_mm > 1e-6f ||
+               lens_glare_strength > 1e-6f;
     }
 };
+
+// Populates taking-lens optical MTF and local highlight glare parameters from a canonical 35mm lens preset.
+void applyLensOpticsPreset(FilmLensConfig& cfg, LensOpticsPreset preset) noexcept;
 
 // Returns canonical 81-band transmittance spectrum in [0, 1] for built-in Wratten optical filters.
 assets::Spectrum81 wrattenFilterTransmittance(WrattenFilterPreset preset) noexcept;
@@ -69,6 +87,7 @@ private:
     compute::TransientTexturePool&    pool_;
     compute::GpuComputePipelineHandle pso_lens_{};
     compute::GpuComputePipelineHandle pso_blur_{};
+    compute::GpuComputePipelineHandle pso_downsample_{};
 };
 
 } // namespace film::lens

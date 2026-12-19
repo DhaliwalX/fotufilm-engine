@@ -318,7 +318,11 @@ enum ParamSlot : uint32_t {
     SLOT_PRINT_HDR_SHOULDER = 183,
     SLOT_PRINT_HDR_SPECULAR_EXPAND = 184,
     SLOT_PRINT_HDR_HIGHLIGHT_CHROMA = 185,
-    SLOT_COUNT = 186,
+    SLOT_V6_COUNT = 186,
+    SLOT_EMULSION_GLOW_SCALE = 186,
+    SLOT_OUTPUT_SOFTNESS_SCALE = 187,
+    SLOT_LENS_OPTICS_PRESET = 188,
+    SLOT_COUNT = 189,
 };
 
 struct CachedInput {
@@ -1152,11 +1156,16 @@ void vogel_desc_apply_slots(void* handle, const double* s, uint32_t count) {
     if (count >= SLOT_V5B_COUNT) {
         d.meter_rect_explicit = b(SLOT_METER_RECT_EXPLICIT);
     }
-    if (count >= SLOT_COUNT) {
+    if (count >= SLOT_V6_COUNT) {
         d.print_hdr_headroom_stops   = f(SLOT_PRINT_HDR_HEADROOM_STOPS);
         d.print_hdr_shoulder         = f(SLOT_PRINT_HDR_SHOULDER);
         d.print_hdr_specular_expand  = f(SLOT_PRINT_HDR_SPECULAR_EXPAND);
         d.print_hdr_highlight_chroma = f(SLOT_PRINT_HDR_HIGHLIGHT_CHROMA);
+    }
+    if (count >= SLOT_COUNT) {
+        d.emulsion_glow_scale   = f(SLOT_EMULSION_GLOW_SCALE);
+        d.output_softness_scale = f(SLOT_OUTPUT_SOFTNESS_SCALE);
+        d.lens_optics_preset    = std::min(u(SLOT_LENS_OPTICS_PRESET), 3u);
     }
 }
 

@@ -194,13 +194,22 @@ bool validatePackTables(const AssetPack* root, const char** section = nullptr) n
                 !validateBoundedFloatVector(os->mtf_sigma_mm(), 0.0f, 5.0f) ||
                 !validateBoundedFloatVector(os->mtf_secondary_sigma_mm(), 0.0f, 5.0f) ||
                 !validateBoundedFloatVector(os->mtf_primary_share(), 0.0f, 1.0f) ||
+                !validateBoundedFloatVector(os->turb_near_sigma_mm(), 0.0f, 5.0f) ||
+                !validateBoundedFloatVector(os->turb_wide_sigma_mm(), 0.0f, 5.0f) ||
+                !validateBoundedFloatVector(os->turb_near_share(), 0.0f, 1.0f) ||
+                !validateBoundedFloatVector(os->turb_strength_rgb(), 0.0f, 0.5f) ||
                 !validateBoundedFloatVector(os->halo_components_mm(), 0.0f, 50.0f) ||
                 !validateBoundedFloatVector(os->halo_weights(), 0.0f, 10.0f) ||
-                !validateBoundedFloatVector(os->halo_strength_rgb(), 0.0f, 10.0f)) {
+                !validateBoundedFloatVector(os->halo_strength_rgb(), 0.0f, 10.0f) ||
+                !validateBoundedFloatVector(os->halo_return_matrix_3x3(), 0.0f, 1.0f)) {
                 return false;
             }
             if (os->halo_strength_rgb() && os->halo_strength_rgb()->size() != 0 &&
                 os->halo_strength_rgb()->size() != 1 && os->halo_strength_rgb()->size() != 3) {
+                return false;
+            }
+            if (os->halo_return_matrix_3x3() && os->halo_return_matrix_3x3()->size() != 0 &&
+                os->halo_return_matrix_3x3()->size() != 9) {
                 return false;
             }
         }
@@ -882,6 +891,22 @@ std::optional<ResolvedFilmStock> resolveFilmStockIn(const AssetPack* root,
             for (size_t c = 0; c < std::min<size_t>(os->mtf_primary_share()->size(), 3); ++c)
                 out.mtf_primary_share[c] = std::clamp(os->mtf_primary_share()->Get(c), 0.0f, 1.0f);
         }
+        auto loadOpticalTriple = [](const flatbuffers::Vector<float>* vec, std::array<float, 3>& dst, float lo, float hi) {
+            if (!vec || vec->size() == 0) return;
+            if (vec->size() == 1) {
+                const float v = std::clamp(vec->Get(0), lo, hi);
+                dst = {v, v, v};
+            } else {
+                for (size_t c = 0; c < 3; ++c) {
+                    const float v = (c < vec->size()) ? vec->Get(c) : 0.0f;
+                    dst[c] = std::clamp(v, lo, hi);
+                }
+            }
+        };
+        loadOpticalTriple(os->turb_near_sigma_mm(), out.turb_near_sigma_mm, 0.0f, 5.0f);
+        loadOpticalTriple(os->turb_wide_sigma_mm(), out.turb_wide_sigma_mm, 0.0f, 5.0f);
+        loadOpticalTriple(os->turb_near_share(),    out.turb_near_share,    0.0f, 1.0f);
+        loadOpticalTriple(os->turb_strength_rgb(),  out.turb_strength_rgb,  0.0f, 0.5f);
         if (os->halo_components_mm()) {
             for (float v : *os->halo_components_mm()) out.halo_components_mm.push_back(v);
         }
@@ -898,6 +923,12 @@ std::optional<ResolvedFilmStock> resolveFilmStockIn(const AssetPack* root,
                     out.halo_strength_rgb[c] = (c < os->halo_strength_rgb()->size())
                         ? os->halo_strength_rgb()->Get(c) : 0.0f;
                 }
+            }
+        }
+        if (os->halo_return_matrix_3x3() && os->halo_return_matrix_3x3()->size() == 9) {
+            out.has_halo_return_matrix = true;
+            for (size_t i = 0; i < 9; ++i) {
+                out.halo_return_matrix_3x3[i] = std::clamp(os->halo_return_matrix_3x3()->Get(i), 0.0f, 1.0f);
             }
         }
     }

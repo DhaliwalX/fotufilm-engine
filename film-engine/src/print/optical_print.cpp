@@ -641,6 +641,8 @@ bool OpticalPrintPipeline::initPipelines(bool fail_on_archive_miss) {
     pso_linear_sum_           = device_.createComputePipeline("linear_sum_pass",            "linearSumPass",          fail_on_archive_miss);
     pso_print_develop_u16_    = device_.createComputePipeline("print_develop_u16",          "printDevelopU16",        fail_on_archive_miss);
     pso_blur_                 = device_.createComputePipeline("separable_blur",             "separableBlur",          fail_on_archive_miss);
+    pso_medium_mtf_u16_       = device_.createComputePipeline("medium_mtf_density_2d",      "mediumMtfDensity2D",     fail_on_archive_miss);
+    pso_medium_mtf_mono_      = device_.createComputePipeline("medium_mtf_density_mono_2d", "mediumMtfDensityMono2D", fail_on_archive_miss);
     pso_dv_linear_                 = device_.createComputePipeline("direct_view_to_linear",        "directViewToLinear",       fail_on_archive_miss);
     pso_dv_mono_linear_            = device_.createComputePipeline("direct_view_mono_to_linear",   "directViewMonoToLinear",   fail_on_archive_miss);
     pso_print_display_linear_      = device_.createComputePipeline("print_display_to_linear",      "printDisplayToLinear",     fail_on_archive_miss);
@@ -653,6 +655,7 @@ bool OpticalPrintPipeline::initPipelines(bool fail_on_archive_miss) {
     bool ok = pso_stats_u16_.valid() && pso_stats_mono_.valid() &&
               pso_print_expose_color_.valid() && pso_print_expose_vc_.valid() &&
               pso_linear_sum_.valid() && pso_print_develop_u16_.valid() && pso_blur_.valid() &&
+              pso_medium_mtf_u16_.valid() && pso_medium_mtf_mono_.valid() &&
               pso_dv_linear_.valid() && pso_dv_mono_linear_.valid() &&
               pso_print_display_linear_.valid() && pso_print_display_mono_linear_.valid() && pso_effects_.valid() &&
               pso_calib_probe_.valid() && pso_meter_grid_.valid() && pso_meter_grid_mono_.valid();
@@ -1673,10 +1676,12 @@ PrintRenderResult OpticalPrintPipeline::renderTransmissionPrintFast(const Develo
     const bool printPosWorking = (printStock->hd_curves[0].density.size() >= 2 &&
                                   printStock->hd_curves[0].density.back() < printStock->hd_curves[0].density.front());
     fp.viewing_flare[3] = printPosWorking ? -1.0f : 1.0f;
+    const float printMtfMM = resolveMediumMtfMM(cfg.print_mtf_sigma_mm, kDefaultTransmissionPrintMtfMM);
+    const float ghVarScale = mediumMtfGrainVarScale(printMtfMM, 0.0f);
     for (int i = 0; i < 16; ++i) {
-        fp.missing_var[i][0] = source_film.missing_grain_var.var_by_density[0][i];
-        fp.missing_var[i][1] = source_film.missing_grain_var.var_by_density[1][i];
-        fp.missing_var[i][2] = source_film.missing_grain_var.var_by_density[2][i];
+        fp.missing_var[i][0] = source_film.missing_grain_var.var_by_density[0][i] * ghVarScale;
+        fp.missing_var[i][1] = source_film.missing_grain_var.var_by_density[1][i] * ghVarScale;
+        fp.missing_var[i][2] = source_film.missing_grain_var.var_by_density[2][i] * ghVarScale;
     }
     fp.full_and_roi[0] = (full_w > 0u) ? full_w : outDesc.width;
     fp.full_and_roi[1] = (full_h > 0u) ? full_h : outDesc.height;
@@ -1697,6 +1702,9 @@ PrintRenderResult OpticalPrintPipeline::renderTransmissionPrintFast(const Develo
     double gpuMs = 0.0;
     const BufferBinding hdBind = BufferBinding::inlineBytes(hdTable.data(),
                                                             static_cast<uint32_t>(hdTable.size() * sizeof(Float4)));
+    const float pxPerMM = (source_film.domain.px_per_mm_x > 0.0f)
+        ? source_film.domain.px_per_mm_x
+        : (static_cast<float>(srcDesc.width) / 36.0f);
 
     if (!effects.isActive()) {
         std::string fsStem  = isMonoR32F ? "fused_print_display_mono_frag" : "fused_print_display_frag";
@@ -1711,19 +1719,34 @@ PrintRenderResult OpticalPrintPipeline::renderTransmissionPrintFast(const Develo
             effDisplay.code_lo, effDisplay.code_hi, hullActive);
         if (!gamutHullTex.valid()) return res;
         SpectralLUTCache::ScopedPin pinHull(lut_cache_, gamutHullTex);
-        const bool needsCrop = (srcDesc.width != outDesc.width || srcDesc.height != outDesc.height ||
-                                dev_apron_x != 0u || dev_apron_y != 0u);
-        std::optional<TransientTexturePool::Lease> croppedSrc;
+        const MediumMtf2DParamsGPU mtfP = buildMediumMtf2DParams(
+            srcDesc.width, srcDesc.height, outDesc.width, outDesc.height,
+            dev_apron_x, dev_apron_y, printMtfMM, pxPerMM, 0.0f);
+        const bool runMediumMtf = (mtfP.radius > 0);
+        const bool needsCrop = !runMediumMtf &&
+            (srcDesc.width != outDesc.width || srcDesc.height != outDesc.height ||
+             dev_apron_x != 0u || dev_apron_y != 0u);
+        std::optional<TransientTexturePool::Lease> mediumSrcLease;
         GpuTextureHandle sampleSrcTex = srcTex;
-        if (needsCrop) {
-            croppedSrc.emplace(pool_.acquire({outDesc.width, outDesc.height, 1, srcDesc.format, TextureDim::Tex2D,
-                                              TextureUsage::Sampled | TextureUsage::CopyDst, "PrintCroppedSrc"}));
-            if (!croppedSrc->valid()) return res;
-            sampleSrcTex = croppedSrc->handle();
+        if (runMediumMtf) {
+            mediumSrcLease.emplace(pool_.acquire({outDesc.width, outDesc.height, 1, srcDesc.format, TextureDim::Tex2D,
+                                                  TextureUsage::Sampled | TextureUsage::Storage, "PrintMediumMtfOut"}));
+            if (!mediumSrcLease->valid()) return res;
+            sampleSrcTex = mediumSrcLease->handle();
+        } else if (needsCrop) {
+            mediumSrcLease.emplace(pool_.acquire({outDesc.width, outDesc.height, 1, srcDesc.format, TextureDim::Tex2D,
+                                                  TextureUsage::Sampled | TextureUsage::CopyDst, "PrintCroppedSrc"}));
+            if (!mediumSrcLease->valid()) return res;
+            sampleSrcTex = mediumSrcLease->handle();
         }
         DispatchStats st{};
         res.ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
-            if (needsCrop) {
+            if (runMediumMtf) {
+                BufferBinding bM[1] = {BufferBinding::inlineBytes(&mtfP, sizeof(mtfP))};
+                TextureBinding tM[2] = {{srcTex}, {sampleSrcTex}};
+                enc.dispatchCompute(isMonoR32F ? pso_medium_mtf_mono_ : pso_medium_mtf_u16_,
+                                    {bM, tM, {}}, outDesc.width, outDesc.height, 1, 16, 16, 1);
+            } else if (needsCrop) {
                 enc.copyTexture2DRegion(srcTex, dev_apron_x, dev_apron_y, sampleSrcTex, 0u, 0u, outDesc.width, outDesc.height);
             }
             BufferBinding bufs[2] = {BufferBinding::inlineBytes(&fp, sizeof(fp)), hdBind};
@@ -1732,10 +1755,32 @@ PrintRenderResult OpticalPrintPipeline::renderTransmissionPrintFast(const Develo
         }, &st);
         gpuMs = st.gpu_ms;
     } else {
+        std::optional<TransientTexturePool::Lease> mtfLease;
+        GpuTextureHandle fxDevSrc = srcTex;
+        const MediumMtf2DParamsGPU mtfP = buildMediumMtf2DParams(
+            srcDesc.width, srcDesc.height, srcDesc.width, srcDesc.height,
+            0u, 0u, printMtfMM, pxPerMM, 0.0f);
+        if (mtfP.radius > 0) {
+            mtfLease.emplace(pool_.acquire({srcDesc.width, srcDesc.height, 1, srcDesc.format, TextureDim::Tex2D,
+                                            TextureUsage::Sampled | TextureUsage::Storage | TextureUsage::CopySrc,
+                                            "PrintFxMediumMtf"}));
+            if (!mtfLease->valid()) return res;
+            DispatchStats stM{};
+            bool mOk = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+                BufferBinding bM[1] = {BufferBinding::inlineBytes(&mtfP, sizeof(mtfP))};
+                TextureBinding tM[2] = {{srcTex}, {mtfLease->handle()}};
+                enc.dispatchCompute(isMonoR32F ? pso_medium_mtf_mono_ : pso_medium_mtf_u16_,
+                                    {bM, tM, {}}, srcDesc.width, srcDesc.height, 1, 16, 16, 1);
+            }, &stM);
+            if (!mOk) return res;
+            gpuMs += stM.gpu_ms;
+            fxDevSrc = mtfLease->handle();
+        }
         auto ubo = uploadPod(device_, fp, "FusedPrintUBO");
         auto linPso = isMonoR32F ? pso_print_display_mono_linear_ : pso_print_display_linear_;
+        double fxMs = 0.0;
         res.ok = runEffectsDelivery(
-            srcTex, out_display_tex, linPso,
+            fxDevSrc, out_display_tex, linPso,
             [&](uint32_t w, uint32_t h) {
                 fp.width  = w;
                 fp.height = h;
@@ -1746,7 +1791,8 @@ PrintRenderResult OpticalPrintPipeline::renderTransmissionPrintFast(const Develo
                 TextureBinding tL[4] = {{devIn}, {lutFilmToRecv}, {lutPrintToXYZ}, {linOut}};
                 enc.dispatchCompute(linPso, {bL, tL, {}}, w, h, 1, 16, 16, 1);
             },
-            effects, effDisplay, full_w, full_h, roi_x, roi_y, dev_apron_x, dev_apron_y, gpuMs);
+            effects, effDisplay, full_w, full_h, roi_x, roi_y, dev_apron_x, dev_apron_y, fxMs);
+        gpuMs += fxMs;
         device_.destroyBuffer(ubo);
     }
 
@@ -1840,7 +1886,8 @@ IntermediateDevelopResult OpticalPrintPipeline::developTransmissionPrintSpatial(
     auto uboExp = uploadPod(device_, ep, "PrintExposeUBO");
 
     float pxPerMM = (source_film.domain.px_per_mm_x > 0.0f) ? source_film.domain.px_per_mm_x : (static_cast<float>(sd.width) / 24.89f);
-    float mtfSigPx = (cfg.print_mtf_sigma_mm > 0.0f) ? (cfg.print_mtf_sigma_mm * pxPerMM) : 0.0f;
+    const float effPrintMtfMM = resolveMediumMtfMM(cfg.print_mtf_sigma_mm, kDefaultTransmissionPrintMtfMM);
+    float mtfSigPx = (effPrintMtfMM > 0.0f) ? (effPrintMtfMM * pxPerMM) : 0.0f;
     int mtfRad = (mtfSigPx > 0.05f) ? clampCeilToInt(3.0f * mtfSigPx, 1, 48) : 0;
     BlurParamsGPU bh{sd.width, sd.height, 1, 0, {mtfSigPx, mtfSigPx, mtfSigPx, 0.0f}, mtfRad, 0, 0, 0};
     BlurParamsGPU bv{sd.width, sd.height, 0, 1, {mtfSigPx, mtfSigPx, mtfSigPx, 0.0f}, mtfRad, 0, 0, 0};
@@ -2185,10 +2232,13 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperColorFast(const Dev
     const bool paperPosWorking = (paperCurves[0].density.size() >= 2 &&
                                   paperCurves[0].density.back() < paperCurves[0].density.front());
     fp.viewing_flare[3] = paperPosWorking ? -1.0f : 1.0f;
+    const float defaultPaperMtfMM = (paper->paper_mtf_sigma_mm > 0.0f) ? paper->paper_mtf_sigma_mm : kDefaultReflectionPaperMtfMM;
+    const float paperMtfMM = resolveMediumMtfMM(cfg.paper_mtf_sigma_mm, defaultPaperMtfMM);
+    const float ghVarScale = mediumMtfGrainVarScale(paperMtfMM, 0.0f);
     for (int i = 0; i < 16; ++i) {
-        fp.missing_var[i][0] = source_film.missing_grain_var.var_by_density[0][i];
-        fp.missing_var[i][1] = source_film.missing_grain_var.var_by_density[1][i];
-        fp.missing_var[i][2] = source_film.missing_grain_var.var_by_density[2][i];
+        fp.missing_var[i][0] = source_film.missing_grain_var.var_by_density[0][i] * ghVarScale;
+        fp.missing_var[i][1] = source_film.missing_grain_var.var_by_density[1][i] * ghVarScale;
+        fp.missing_var[i][2] = source_film.missing_grain_var.var_by_density[2][i] * ghVarScale;
     }
     fp.full_and_roi[0] = (full_w > 0u) ? full_w : outDesc.width;
     fp.full_and_roi[1] = (full_h > 0u) ? full_h : outDesc.height;
@@ -2209,6 +2259,9 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperColorFast(const Dev
     double gpuMs = 0.0;
     const BufferBinding hdBind = BufferBinding::inlineBytes(hdTable.data(),
                                                             static_cast<uint32_t>(hdTable.size() * sizeof(Float4)));
+    const float pxPerMM = (source_film.domain.px_per_mm_x > 0.0f)
+        ? source_film.domain.px_per_mm_x
+        : (static_cast<float>(srcDesc.width) / 36.0f);
 
     if (!effects.isActive()) {
         std::string fsStem  = isMonoR32F ? "fused_print_display_mono_frag" : "fused_print_display_frag";
@@ -2223,19 +2276,34 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperColorFast(const Dev
             effDisplay.code_lo, effDisplay.code_hi, hullActive);
         if (!gamutHullTex.valid()) return res;
         SpectralLUTCache::ScopedPin pinHull(lut_cache_, gamutHullTex);
-        const bool needsCrop = (srcDesc.width != outDesc.width || srcDesc.height != outDesc.height ||
-                                dev_apron_x != 0u || dev_apron_y != 0u);
-        std::optional<TransientTexturePool::Lease> croppedSrc;
+        const MediumMtf2DParamsGPU mtfP = buildMediumMtf2DParams(
+            srcDesc.width, srcDesc.height, outDesc.width, outDesc.height,
+            dev_apron_x, dev_apron_y, paperMtfMM, pxPerMM, 0.0f);
+        const bool runMediumMtf = (mtfP.radius > 0);
+        const bool needsCrop = !runMediumMtf &&
+            (srcDesc.width != outDesc.width || srcDesc.height != outDesc.height ||
+             dev_apron_x != 0u || dev_apron_y != 0u);
+        std::optional<TransientTexturePool::Lease> mediumSrcLease;
         GpuTextureHandle sampleSrcTex = srcTex;
-        if (needsCrop) {
-            croppedSrc.emplace(pool_.acquire({outDesc.width, outDesc.height, 1, srcDesc.format, TextureDim::Tex2D,
-                                              TextureUsage::Sampled | TextureUsage::CopyDst, "Ra4CroppedSrc"}));
-            if (!croppedSrc->valid()) return res;
-            sampleSrcTex = croppedSrc->handle();
+        if (runMediumMtf) {
+            mediumSrcLease.emplace(pool_.acquire({outDesc.width, outDesc.height, 1, srcDesc.format, TextureDim::Tex2D,
+                                                  TextureUsage::Sampled | TextureUsage::Storage, "Ra4MediumMtfOut"}));
+            if (!mediumSrcLease->valid()) return res;
+            sampleSrcTex = mediumSrcLease->handle();
+        } else if (needsCrop) {
+            mediumSrcLease.emplace(pool_.acquire({outDesc.width, outDesc.height, 1, srcDesc.format, TextureDim::Tex2D,
+                                                  TextureUsage::Sampled | TextureUsage::CopyDst, "Ra4CroppedSrc"}));
+            if (!mediumSrcLease->valid()) return res;
+            sampleSrcTex = mediumSrcLease->handle();
         }
         DispatchStats st{};
         res.ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
-            if (needsCrop) {
+            if (runMediumMtf) {
+                BufferBinding bM[1] = {BufferBinding::inlineBytes(&mtfP, sizeof(mtfP))};
+                TextureBinding tM[2] = {{srcTex}, {sampleSrcTex}};
+                enc.dispatchCompute(isMonoR32F ? pso_medium_mtf_mono_ : pso_medium_mtf_u16_,
+                                    {bM, tM, {}}, outDesc.width, outDesc.height, 1, 16, 16, 1);
+            } else if (needsCrop) {
                 enc.copyTexture2DRegion(srcTex, dev_apron_x, dev_apron_y, sampleSrcTex, 0u, 0u, outDesc.width, outDesc.height);
             }
             BufferBinding bufs[2] = {BufferBinding::inlineBytes(&fp, sizeof(fp)), hdBind};
@@ -2244,10 +2312,32 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperColorFast(const Dev
         }, &st);
         gpuMs = st.gpu_ms;
     } else {
+        std::optional<TransientTexturePool::Lease> mtfLease;
+        GpuTextureHandle fxDevSrc = srcTex;
+        const MediumMtf2DParamsGPU mtfP = buildMediumMtf2DParams(
+            srcDesc.width, srcDesc.height, srcDesc.width, srcDesc.height,
+            0u, 0u, paperMtfMM, pxPerMM, 0.0f);
+        if (mtfP.radius > 0) {
+            mtfLease.emplace(pool_.acquire({srcDesc.width, srcDesc.height, 1, srcDesc.format, TextureDim::Tex2D,
+                                            TextureUsage::Sampled | TextureUsage::Storage | TextureUsage::CopySrc,
+                                            "Ra4FxMediumMtf"}));
+            if (!mtfLease->valid()) return res;
+            DispatchStats stM{};
+            bool mOk = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+                BufferBinding bM[1] = {BufferBinding::inlineBytes(&mtfP, sizeof(mtfP))};
+                TextureBinding tM[2] = {{srcTex}, {mtfLease->handle()}};
+                enc.dispatchCompute(isMonoR32F ? pso_medium_mtf_mono_ : pso_medium_mtf_u16_,
+                                    {bM, tM, {}}, srcDesc.width, srcDesc.height, 1, 16, 16, 1);
+            }, &stM);
+            if (!mOk) return res;
+            gpuMs += stM.gpu_ms;
+            fxDevSrc = mtfLease->handle();
+        }
         auto ubo = uploadPod(device_, fp, "Ra4PrintUBO");
         auto linPso = isMonoR32F ? pso_print_display_mono_linear_ : pso_print_display_linear_;
+        double fxMs = 0.0;
         res.ok = runEffectsDelivery(
-            srcTex, out_display_tex, linPso,
+            fxDevSrc, out_display_tex, linPso,
             [&](uint32_t w, uint32_t h) {
                 fp.width  = w;
                 fp.height = h;
@@ -2258,7 +2348,8 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperColorFast(const Dev
                 TextureBinding tL[4] = {{devIn}, {lutFilmToRecv}, {lutPaperToXYZ}, {linOut}};
                 enc.dispatchCompute(linPso, {bL, tL, {}}, w, h, 1, 16, 16, 1);
             },
-            effects, effDisplay, full_w, full_h, roi_x, roi_y, dev_apron_x, dev_apron_y, gpuMs);
+            effects, effDisplay, full_w, full_h, roi_x, roi_y, dev_apron_x, dev_apron_y, fxMs);
+        gpuMs += fxMs;
         device_.destroyBuffer(ubo);
     }
 
@@ -2383,7 +2474,9 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperSplitGradeVC(const 
     }
 
     float pxPerMM = (source_mono_film.domain.px_per_mm_x > 0.0f) ? source_mono_film.domain.px_per_mm_x : (static_cast<float>(sd.width) / 36.0f);
-    float mtfSigPx = (cfg.paper_mtf_sigma_mm > 0.0f) ? (cfg.paper_mtf_sigma_mm * pxPerMM) : 0.0f;
+    const float defaultVcMtfMM = (paper->paper_mtf_sigma_mm > 0.0f) ? paper->paper_mtf_sigma_mm : kDefaultReflectionPaperMtfMM;
+    const float effVcMtfMM = resolveMediumMtfMM(cfg.paper_mtf_sigma_mm, defaultVcMtfMM);
+    float mtfSigPx = (effVcMtfMM > 0.0f) ? (effVcMtfMM * pxPerMM) : 0.0f;
     int mtfRad = (mtfSigPx > 0.05f) ? clampCeilToInt(3.0f * mtfSigPx, 1, 48) : 0;
     BlurParamsGPU bh{sd.width, sd.height, 1, 0, {mtfSigPx, mtfSigPx, mtfSigPx, 0.0f}, mtfRad, 0, 0, 0};
     BlurParamsGPU bv{sd.width, sd.height, 0, 1, {mtfSigPx, mtfSigPx, mtfSigPx, 0.0f}, mtfRad, 0, 0, 0};
@@ -2649,10 +2742,15 @@ PrintRenderResult OpticalPrintPipeline::renderScanPrintFast(const DevelopedFilm&
     fp.viewing_flare[1] = std::clamp(cfg.shadow_detail, 0.0f, 1.0f);
     fp.viewing_flare[2] = std::clamp(cfg.highlight_detail, 0.0f, 1.0f);
     fp.viewing_flare[3] = 1.0f;
+    const float scanMtfMM = resolveMediumMtfMM(
+        cfg.scan_mtf_sigma_mm, cfg.is_telecine ? kDefaultTelecineMtfMM : kDefaultLabScanMtfMM);
+    const float scanSharp = resolveMediumSharpen(
+        cfg.scan_sharpening, cfg.is_telecine ? kDefaultTelecineSharpen : kDefaultLabScanSharpen);
+    const float ghVarScale = mediumMtfGrainVarScale(scanMtfMM, scanSharp);
     for (int i = 0; i < 16; ++i) {
-        fp.missing_var[i][0] = source_film.missing_grain_var.var_by_density[0][i];
-        fp.missing_var[i][1] = source_film.missing_grain_var.var_by_density[1][i];
-        fp.missing_var[i][2] = source_film.missing_grain_var.var_by_density[2][i];
+        fp.missing_var[i][0] = source_film.missing_grain_var.var_by_density[0][i] * ghVarScale;
+        fp.missing_var[i][1] = source_film.missing_grain_var.var_by_density[1][i] * ghVarScale;
+        fp.missing_var[i][2] = source_film.missing_grain_var.var_by_density[2][i] * ghVarScale;
     }
     fp.grade   = makeOutputGradeGPU(cfg.grade);
     fp.display = makeDisplayParamsGPU(cfg.display, roi_x, roi_y);
@@ -2660,6 +2758,9 @@ PrintRenderResult OpticalPrintPipeline::renderScanPrintFast(const DevelopedFilm&
     double gpuMs = 0.0;
     const BufferBinding hdBind = BufferBinding::inlineBytes(
         setup.hd_table_256.data(), static_cast<uint32_t>(setup.hd_table_256.size() * sizeof(Float4)));
+    const float pxPerMM = (source_film.domain.px_per_mm_x > 0.0f)
+        ? source_film.domain.px_per_mm_x
+        : (static_cast<float>(srcDesc.width) / 36.0f);
 
     if (!effects.isActive()) {
         std::string fsStem  = isMonoR32F ? "fused_print_display_mono_frag" : "fused_print_display_frag";
@@ -2672,19 +2773,34 @@ PrintRenderResult OpticalPrintPipeline::renderScanPrintFast(const DevelopedFilm&
             cfg.display.code_lo, cfg.display.code_hi, hullActive);
         if (!gamutHullTex.valid()) return res;
         SpectralLUTCache::ScopedPin pinHull(lut_cache_, gamutHullTex);
-        const bool needsCrop = (srcDesc.width != outDesc.width || srcDesc.height != outDesc.height ||
-                                dev_apron_x != 0u || dev_apron_y != 0u);
-        std::optional<TransientTexturePool::Lease> croppedSrc;
+        const MediumMtf2DParamsGPU mtfP = buildMediumMtf2DParams(
+            srcDesc.width, srcDesc.height, outDesc.width, outDesc.height,
+            dev_apron_x, dev_apron_y, scanMtfMM, pxPerMM, scanSharp);
+        const bool runMediumMtf = (mtfP.radius > 0);
+        const bool needsCrop = !runMediumMtf &&
+            (srcDesc.width != outDesc.width || srcDesc.height != outDesc.height ||
+             dev_apron_x != 0u || dev_apron_y != 0u);
+        std::optional<TransientTexturePool::Lease> mediumSrcLease;
         GpuTextureHandle sampleSrcTex = srcTex;
-        if (needsCrop) {
-            croppedSrc.emplace(pool_.acquire({outDesc.width, outDesc.height, 1, srcDesc.format, TextureDim::Tex2D,
-                                              TextureUsage::Sampled | TextureUsage::CopyDst, "ScanPrintCroppedSrc"}));
-            if (!croppedSrc->valid()) return res;
-            sampleSrcTex = croppedSrc->handle();
+        if (runMediumMtf) {
+            mediumSrcLease.emplace(pool_.acquire({outDesc.width, outDesc.height, 1, srcDesc.format, TextureDim::Tex2D,
+                                                  TextureUsage::Sampled | TextureUsage::Storage, "ScanPrintMediumMtfOut"}));
+            if (!mediumSrcLease->valid()) return res;
+            sampleSrcTex = mediumSrcLease->handle();
+        } else if (needsCrop) {
+            mediumSrcLease.emplace(pool_.acquire({outDesc.width, outDesc.height, 1, srcDesc.format, TextureDim::Tex2D,
+                                                  TextureUsage::Sampled | TextureUsage::CopyDst, "ScanPrintCroppedSrc"}));
+            if (!mediumSrcLease->valid()) return res;
+            sampleSrcTex = mediumSrcLease->handle();
         }
         DispatchStats st{};
         res.ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
-            if (needsCrop) {
+            if (runMediumMtf) {
+                BufferBinding bM[1] = {BufferBinding::inlineBytes(&mtfP, sizeof(mtfP))};
+                TextureBinding tM[2] = {{srcTex}, {sampleSrcTex}};
+                enc.dispatchCompute(isMonoR32F ? pso_medium_mtf_mono_ : pso_medium_mtf_u16_,
+                                    {bM, tM, {}}, outDesc.width, outDesc.height, 1, 16, 16, 1);
+            } else if (needsCrop) {
                 enc.copyTexture2DRegion(srcTex, dev_apron_x, dev_apron_y, sampleSrcTex, 0u, 0u, outDesc.width, outDesc.height);
             }
             BufferBinding bufs[2] = {BufferBinding::inlineBytes(&fp, sizeof(fp)), hdBind};
@@ -2693,10 +2809,32 @@ PrintRenderResult OpticalPrintPipeline::renderScanPrintFast(const DevelopedFilm&
         }, &st);
         gpuMs = st.gpu_ms;
     } else {
+        std::optional<TransientTexturePool::Lease> mtfLease;
+        GpuTextureHandle fxDevSrc = srcTex;
+        const MediumMtf2DParamsGPU mtfP = buildMediumMtf2DParams(
+            srcDesc.width, srcDesc.height, srcDesc.width, srcDesc.height,
+            0u, 0u, scanMtfMM, pxPerMM, scanSharp);
+        if (mtfP.radius > 0) {
+            mtfLease.emplace(pool_.acquire({srcDesc.width, srcDesc.height, 1, srcDesc.format, TextureDim::Tex2D,
+                                            TextureUsage::Sampled | TextureUsage::Storage | TextureUsage::CopySrc,
+                                            "ScanPrintFxMediumMtf"}));
+            if (!mtfLease->valid()) return res;
+            DispatchStats stM{};
+            bool mOk = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+                BufferBinding bM[1] = {BufferBinding::inlineBytes(&mtfP, sizeof(mtfP))};
+                TextureBinding tM[2] = {{srcTex}, {mtfLease->handle()}};
+                enc.dispatchCompute(isMonoR32F ? pso_medium_mtf_mono_ : pso_medium_mtf_u16_,
+                                    {bM, tM, {}}, srcDesc.width, srcDesc.height, 1, 16, 16, 1);
+            }, &stM);
+            if (!mOk) return res;
+            gpuMs += stM.gpu_ms;
+            fxDevSrc = mtfLease->handle();
+        }
         auto ubo = uploadPod(device_, fp, "FusedScanPrintUBO");
         auto linPso = isMonoR32F ? pso_print_display_mono_linear_ : pso_print_display_linear_;
+        double fxMs = 0.0;
         res.ok = runEffectsDelivery(
-            srcTex, out_display_tex, linPso,
+            fxDevSrc, out_display_tex, linPso,
             [&](uint32_t w, uint32_t h) {
                 fp.width  = w;
                 fp.height = h;
@@ -2707,7 +2845,8 @@ PrintRenderResult OpticalPrintPipeline::renderScanPrintFast(const DevelopedFilm&
                 TextureBinding tL[4] = {{devIn}, {lutFilmToRecv}, {lutScanCalib}, {linOut}};
                 enc.dispatchCompute(linPso, {bL, tL, {}}, w, h, 1, 16, 16, 1);
             },
-            effects, cfg.display, full_w, full_h, roi_x, roi_y, dev_apron_x, dev_apron_y, gpuMs);
+            effects, cfg.display, full_w, full_h, roi_x, roi_y, dev_apron_x, dev_apron_y, fxMs);
+        gpuMs += fxMs;
         device_.destroyBuffer(ubo);
     }
 

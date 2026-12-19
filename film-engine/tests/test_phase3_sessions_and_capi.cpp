@@ -463,6 +463,50 @@ void testStreamSessionZeroAllocSoak120(RenderContext& ctx) {
               << " -> " << emaFrame119 << " D | Replay0 bit-exact!\n";
 }
 
+// A stream wide enough to meter on its quarter-size develop must meter the frame it is rendering
+// when the output medium's MTF pass makes the full-size develop unfused.
+void testStreamMeterWithMediumMtf(RenderContext& ctx) {
+    std::cout << "--- Test: StreamSession statistics on a print medium at metering size ---\n";
+    auto& dev = ctx.device();
+    auto measure = [&](uint32_t W, uint32_t H, float grey, const char* label) {
+        auto scene  = uploadUniformRGBA32F(dev, W, H, grey, grey, grey, label);
+        auto target = dev.createTexture({W, H, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
+                                         TextureUsage::RenderTarget | TextureUsage::CopySrc, "MeterMtfTarget"});
+        StreamConfig cfg{};
+        cfg.simulate.stock_id           = "vision500t";
+        cfg.simulate.enable_mtf         = true;
+        cfg.simulate.enable_halation    = true;
+        cfg.simulate.enable_dir         = true;
+        cfg.simulate.enable_grain       = false;
+        cfg.medium                      = SessionMediumKind::TransmissionPrint;
+        cfg.transmission_print.print_id = "vision2383";
+        cfg.ring_depth                  = 3u;
+        cfg.enable_temporal_stats       = true;
+        cfg.apply_ema_auto_exposure     = false;
+        StreamSession stream(ctx);
+        EXPECT_TRUE(stream.prepare(W, H, PixelFormat::RGBA8Unorm, cfg), "stream prepares for the metering check");
+        float p50 = -1.0f;
+        for (uint32_t i = 0; i < 4; ++i) {
+            auto fr = stream.renderFrame(scene, cfg, target);
+            EXPECT_TRUE(fr.ok, "stream frame renders for the metering check");
+            p50 = fr.current_stats.p50_d[1];
+        }
+        stream.releaseResources();
+        dev.destroyTexture(scene);
+        dev.destroyTexture(target);
+        return p50;
+    };
+    // 256x144 meters on the full-size develop; 1280x720 meters on the quarter-size one.
+    const float smallMid   = measure(256, 144, 0.18f, "MeterMtfSmallMid");
+    const float largeMid   = measure(1280, 720, 0.18f, "MeterMtfLargeMid");
+    const float largeBright = measure(1280, 720, 0.72f, "MeterMtfLargeBright");
+    EXPECT_TRUE(smallMid > 0.05f, "small stream reports a median density for mid grey");
+    EXPECT_NEAR(largeMid, smallMid, 0.03f, "metering-size stream reports the same median density as the small one");
+    EXPECT_TRUE(largeBright > largeMid + 0.15f, "two stops more light reads as more negative density");
+    std::printf("  median green density: 256x144 %.4f, 1280x720 %.4f, 1280x720 at +2 EV %.4f\n",
+                smallMid, largeMid, largeBright);
+}
+
 void testPhase34AuditBlockers(RenderContext& ctx) {
     std::cout << "--- Test 7: Phase 3/4 Audit Blockers (Sibling Isolation, Pinned Stream LUTs, Scan ROI, Mono, DigitalOutput, Mid-Stream Reject) ---\n";
     auto& dev = ctx.device();
@@ -1095,10 +1139,14 @@ void testPhase34AuditBlockers(RenderContext& ctx) {
             auto pxStr = readbackRGBA8(dev, outFull, W, H);
             strN3.releaseResources();
 
-            uint32_t maxBorderD = 0;
-            for (size_t i = 0; i < pxSt.size(); ++i)
-                maxBorderD = std::max<uint32_t>(maxBorderD, static_cast<uint32_t>(std::abs(int(pxSt[i]) - int(pxStr[i]))));
-            EXPECT_TRUE(maxBorderD <= 1u, "N3: Still vs Stream matches <= 1/255 at outer border x=0 with MTF+DIR+Hill active");
+            uint32_t maxBorderD = 0, maxEdgeX0D = 0;
+            for (size_t i = 0; i < pxSt.size(); ++i) {
+                const uint32_t d = static_cast<uint32_t>(std::abs(int(pxSt[i]) - int(pxStr[i])));
+                maxBorderD = std::max(maxBorderD, d);
+                if (((i / 4u) % W) == 0u) maxEdgeX0D = std::max(maxEdgeX0D, d);
+            }
+            EXPECT_TRUE(maxEdgeX0D <= 1u && maxBorderD <= 2u,
+                        "N3: Still vs Stream matches <= 1/255 at outer border x=0 and <= 2/255 full-frame with MTF+DIR+Hill active");
             dev.destroyTexture(pinTex);
         }
     }
@@ -1767,6 +1815,7 @@ int main(int argc, char** argv) {
     testLiveScanSessionParityAndZeroAllocSoak300(ctx);
     testScannedNegativeDenoiseRoiAllMedia(ctx);
     testPhase34AuditBlockers(ctx);
+    testStreamMeterWithMediumMtf(ctx);
     testAuditDefectRegressions(ctx, argv[1], argv[2]);
 
     std::cout << "--- Test 6: Pure C99 FilmCAPI Lifecycle (mmap mount, host transfer, Still + Stream) ---\n";

@@ -56,7 +56,7 @@ launch, capture, return strength and core, and only its depth differs.
 
 ## Construction controls
 
-Four controls under Halation reshape the construction itself. Base Haze applies to
+Four controls under Glow reshape the construction itself. Base Haze applies to
 both models; the other three apply to Layered Transport and leave Legacy unchanged.
 
 | Control | Effect |

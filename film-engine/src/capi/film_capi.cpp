@@ -493,7 +493,9 @@ bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConf
                     d.print_finish_gains[0], d.print_finish_gains[1], d.print_finish_gains[2],
                     d.print_finish_highlights, d.print_finish_shadows, d.print_finish_saturation, d.print_finish_vibrance,
                     d.print_hdr_headroom_stops, d.print_hdr_shoulder,
-                    d.print_hdr_specular_expand, d.print_hdr_highlight_chroma})) {
+                    d.print_hdr_specular_expand, d.print_hdr_highlight_chroma,
+                    d.lens_mtf_sigma_mm, d.lens_glare_strength, d.lens_glare_sigma_mm,
+                    d.emulsion_glow_scale, d.output_softness_scale})) {
         err = "ff_graph_desc_t contains non-finite float (NaN/Inf)";
         return false;
     }
@@ -552,6 +554,15 @@ bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConf
     g.lens.bloom_sigma_px           = (d.lens_bloom_sigma_px > 0.0f) ? d.lens_bloom_sigma_px : 8.0f;
     g.lens.veiling_glare            = d.lens_veiling_glare;
     g.lens.vignette_cos4_power      = d.lens_vignette_cos4;
+    if (d.lens_optics_preset > FF_LENS_OPTICS_VINTAGE_SOFT) {
+        err = "Invalid lens_optics_preset (must be 0..3)";
+        return false;
+    }
+    film::lens::applyLensOpticsPreset(g.lens, static_cast<film::lens::LensOpticsPreset>(d.lens_optics_preset));
+    if (d.lens_mtf_sigma_mm > 0.0f)   g.lens.lens_mtf_sigma_mm   = d.lens_mtf_sigma_mm;
+    if (d.lens_glare_strength > 0.0f) g.lens.lens_glare_strength = d.lens_glare_strength;
+    if (d.lens_glare_sigma_mm > 0.0f) g.lens.lens_glare_sigma_mm = d.lens_glare_sigma_mm;
+    if (d.gate_width_mm > 0.5f)       g.lens.gate_width_mm       = d.gate_width_mm;
 
     g.simulate.stock_id        = d.stock_id ? d.stock_id : "vision500t";
     g.simulate.exposure_ev     = d.exposure_ev;
@@ -567,6 +578,15 @@ bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConf
     g.simulate.wb_gains        = {d.wb_gains[0], d.wb_gains[1], d.wb_gains[2]};
     g.simulate.grain_scale     = d.grain_scale;
     g.simulate.halation_scale  = d.halation_scale;
+    g.simulate.emulsion_glow_scale = std::clamp(d.emulsion_glow_scale, 0.0f, 2.0f);
+    {
+        const float soft = film::graph::mediumMtfSettingForScale(d.output_softness_scale);
+        g.transmission_print.print_mtf_sigma_mm = soft;
+        g.paper_color.paper_mtf_sigma_mm        = soft;
+        g.paper_vc.paper_mtf_sigma_mm           = soft;
+        g.scan_print.scan_mtf_sigma_mm          = soft;
+        g.digital_output.cineon_mtf_sigma_mm    = soft;
+    }
     g.simulate.dir_scale       = d.dir_scale;
     g.simulate.camera_preflash = d.camera_preflash;
     g.simulate.hdr_headroom    = (d.hdr_headroom > 0.0f) ? d.hdr_headroom : 1.0f;
@@ -920,6 +940,7 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
     ff_stream_desc_init_default(&d);
     std::memcpy(&d, &in_d, in_d.struct_size);
     if (!allFinite({d.exposure_ev, d.bleach_bypass, d.print_exposure_ev,
+                    d.emulsion_glow_scale, d.output_softness_scale,
                     d.printer_lights_rgb[0], d.printer_lights_rgb[1], d.printer_lights_rgb[2],
                     d.ema_alpha, d.push_pull_stops, d.gate_width_mm, d.gate_height_mm,
                     d.wb_gains[0], d.wb_gains[1], d.wb_gains[2],
@@ -990,6 +1011,15 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
     sc.simulate.wb_gains        = {d.wb_gains[0], d.wb_gains[1], d.wb_gains[2]};
     sc.simulate.grain_scale     = d.grain_scale;
     sc.simulate.halation_scale  = d.halation_scale;
+    sc.simulate.emulsion_glow_scale = std::clamp(d.emulsion_glow_scale, 0.0f, 2.0f);
+    {
+        const float soft = film::graph::mediumMtfSettingForScale(d.output_softness_scale);
+        sc.transmission_print.print_mtf_sigma_mm = soft;
+        sc.paper_color.paper_mtf_sigma_mm        = soft;
+        sc.paper_vc.paper_mtf_sigma_mm           = soft;
+        sc.scan_print.scan_mtf_sigma_mm          = soft;
+        sc.digital_output.cineon_mtf_sigma_mm    = soft;
+    }
     sc.simulate.dir_scale       = d.dir_scale;
     sc.simulate.camera_preflash = d.camera_preflash;
     sc.simulate.hdr_headroom    = (d.hdr_headroom > 0.0f) ? d.hdr_headroom : 1.0f;
@@ -1413,6 +1443,8 @@ void ff_graph_desc_init_default(ff_graph_desc_t* desc) {
     desc->producer                  = FF_PRODUCER_SIMULATE;
     desc->stock_id                  = "vision500t";
     desc->enable_mtf                = 1;
+    desc->emulsion_glow_scale       = 1.0f;
+    desc->output_softness_scale     = 1.0f;
     desc->enable_halation           = 1;
     desc->enable_dir                = 1;
     desc->enable_grain              = 1;
@@ -1523,6 +1555,8 @@ void ff_stream_desc_init_default(ff_stream_desc_t* desc) {
     desc->printer_lights_rgb[1] = 25.0f;
     desc->printer_lights_rgb[2] = 25.0f;
     desc->enable_mtf            = 1;
+    desc->emulsion_glow_scale   = 1.0f;
+    desc->output_softness_scale = 1.0f;
     desc->enable_halation       = 1;
     desc->enable_dir            = 1;
     desc->enable_grain          = 1;

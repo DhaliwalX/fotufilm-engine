@@ -707,6 +707,7 @@ final class HostLiveNegative {
         gdesc.scanner_denoise_size = cal.calibration.denoiseSize
 
         gdesc.medium = medium
+        gdesc.output_softness_scale = min(max(VogelMetalDeveloper.finite(options.outputSoftnessScale, fallback: 1.0), 0), 4)
         let safeScreenEV = VogelMetalDeveloper.finite(options.screenExposureEV)
         let safeExposureEV = VogelMetalDeveloper.finite(options.exposureEV)
         gdesc.print_correction = min(max(VogelMetalDeveloper.finite(options.printCorrection), -1.0), 1.0)

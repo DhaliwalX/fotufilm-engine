@@ -359,7 +359,9 @@ void testAntiRepetitionAndChannelIndependence(IGpuDevice& dev, FilmEngineRuntime
                     worstAC, rhoRG, rhoGB);
     }
 
-    // Default grain_colour_scale=1.0 keeps physical C/M/Y dye-cloud independence (~0.15 base rho, never legacy 0.60)
+    // Default grain_colour_scale=1.0 applies Screen-unmixer-compensated color-negative correlation
+    // (~0.82-0.84 on Vision3 500T) so DigitalReference Screen spectral dye unmixing avoids
+    // anti-correlated purple sky grain blotches while still retaining organic chroma grain.
     {
         RenderRequest req{};
         req.scene_tex = scene; req.scene_content_hash = 0;
@@ -383,9 +385,9 @@ void testAntiRepetitionAndChannelIndependence(IGpuDevice& dev, FilmEngineRuntime
         }
         double rhoRG = (covRG / (static_cast<double>(W) * H)) / (sR.std * sG.std);
         double rhoGB = (covGB / (static_cast<double>(W) * H)) / (sG.std * sB.std);
-        EXPECT_TRUE(rhoRG > 0.05 && rhoRG < 0.25 && rhoGB > 0.05 && rhoGB < 0.25,
-                    "Default grain_colour_scale=1.0 preserves physical C/M/Y independence (~0.15 rho, not legacy 0.60)");
-        std::printf("  [PASS] Vision3 500T default colour=1.0: corr(R,G)=%+.4f, corr(G,B)=%+.4f (within [0.05, 0.25])\n",
+        EXPECT_TRUE(rhoRG > 0.72 && rhoRG < 0.92 && rhoGB > 0.72 && rhoGB < 0.92,
+                    "Default grain_colour_scale=1.0 applies Screen-unmixer-compensated color-negative correlation (~0.82-0.84)");
+        std::printf("  [PASS] Vision3 500T default colour=1.0: corr(R,G)=%+.4f, corr(G,B)=%+.4f (Screen sky-safe)\n",
                     rhoRG, rhoGB);
     }
 

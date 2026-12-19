@@ -39,6 +39,24 @@ final class EditDocumentTests: XCTestCase {
         XCTAssertThrowsError(try EditDocument([.sceneLight: .choice("candle")]).options(for: stock))
     }
 
+    func testGlowAndOutputSoftnessReachTheEngineOptions() throws {
+        let stock = try stock()
+        let rest = try EditDocument().options(for: stock)
+        XCTAssertEqual(rest.emulsionGlowScale, 1)
+        XCTAssertEqual(rest.lensSoftness, .none)
+        XCTAssertEqual(rest.outputSoftnessScale, 1)
+
+        let options = try EditDocument([
+            .emulsionGlow: .number(0.4), .lensSoftness: .choice("classic"), .outputSoftness: .number(1.5),
+        ]).options(for: stock)
+        XCTAssertEqual(options.emulsionGlowScale, 0.4, accuracy: 1e-6)
+        XCTAssertEqual(options.lensSoftness, .classic)
+        XCTAssertEqual(options.outputSoftnessScale, 1.5, accuracy: 1e-6)
+
+        XCTAssertThrowsError(try EditDocument([.lensSoftness: .choice("pinhole")]).options(for: stock))
+        XCTAssertThrowsError(try EditDocument([.emulsionGlow: .number(3)]).options(for: stock))
+    }
+
     func testValuesOutsideTheCatalogueRangeAreRefused() throws {
         XCTAssertThrowsError(try EditDocument([.exposure: .number(99)]).options(for: try stock()))
         XCTAssertThrowsError(try EditDocument([.exposure: .flag(true)]).options(for: try stock()))

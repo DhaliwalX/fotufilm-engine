@@ -28,7 +28,7 @@ extension EditState: Codable {
 
     static let bespokeKeys: [String] = [
         "stockID", "chosenFormatID", "captureIlluminantKelvin",
-        "filmLightKelvin", "sourceLightIndex", "halationReturnRatio", "grainMottleShare", "grainModel", "couplerGapReach", "paper", "paperFollowsStock",
+        "filmLightKelvin", "sourceLightIndex", "halationReturnRatio", "grainMottleShare", "grainModel", "lensSoftness", "couplerGapReach", "paper", "paperFollowsStock",
         "seed", "shutterSeconds", "printLightKelvin", "printSurface", "printFrame", "printFrameNumber", "printFrameFraming", "printFrameCount", "printFrameCamera", "negativeViewing", "digitalReference", "enlarger", "printerProfile", "rotation", "crop", "cornerCrop", "framingZoom",
         "grade", "lensProfileID", "lensAdjustment", "lensFilterIDs", "lensFilterMetering", "selective", "negative", "meterRegion",
     ]
@@ -87,6 +87,9 @@ extension EditState: Codable {
         if let modelRaw = try c.decodeIfPresent(String.self, forKey: EditKey("grainModel")),
            let model = GrainModel(rawValue: modelRaw) ?? GrainModel.named(modelRaw) {
             grainModel = model
+        }
+        if let softness = try c.decodeIfPresent(String.self, forKey: EditKey("lensSoftness")) {
+            lensSoftness = LensSoftness.allCases.first { $0.id == softness } ?? .none
         }
         couplerGapReach = try c.decodeIfPresent([Double].self, forKey: EditKey("couplerGapReach"))
             ?? couplerGapReach
@@ -168,6 +171,7 @@ extension EditState: Codable {
         try c.encodeIfPresent(halationReturnRatio, forKey: EditKey("halationReturnRatio"))
         try c.encodeIfPresent(grainMottleShare, forKey: EditKey("grainMottleShare"))
         try c.encode(grainModel.rawValue, forKey: EditKey("grainModel"))
+        if lensSoftness != .none { try c.encode(lensSoftness.id, forKey: EditKey("lensSoftness")) }
         try c.encode(couplerGapReach, forKey: EditKey("couplerGapReach"))
         try c.encode(paper.id, forKey: EditKey("paper"))
         try c.encode(paperFollowsStock, forKey: EditKey("paperFollowsStock"))

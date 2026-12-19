@@ -7,6 +7,20 @@ public enum HalationModel: String, Codable, CaseIterable, Sendable, Identifiable
     public var name: String { self == .legacy ? "Legacy" : "Layered Transport" }
 }
 
+/// A taking lens laid in front of the film: its softness and the local glare round its highlights.
+public enum LensSoftness: Int, Codable, CaseIterable, Sendable, Identifiable {
+    case none = 0, modern, classic, vintage
+
+    public var id: String {
+        switch self {
+        case .none: return "none"
+        case .modern: return "modern"
+        case .classic: return "classic"
+        case .vintage: return "vintage"
+        }
+    }
+}
+
 public extension FotufilmEngine.Options {
     func transportConstruction(for stock: FilmStock) -> LayeredTransport? {
         guard stage != .print else { return nil }

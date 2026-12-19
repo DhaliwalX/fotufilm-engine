@@ -147,7 +147,10 @@ class Catalogue {
     };
   }
 
-  static bool profileControlAvailable(Json c, Json edit, Json? stock, {bool vogelOnly = false}) {
+  /// `vogel` is whether Vogel renders the photograph; its own controls are left out otherwise.
+  /// `halide` is whether Halide does; the halation shape only it reads is left out otherwise.
+  static bool profileControlAvailable(Json c, Json edit, Json? stock,
+      {bool vogelOnly = false, bool vogel = true, bool halide = true}) {
     if (c['section'] == 'hdrHighlights') return true;
     if (c['section'] == 'printHdr') {
       final medium = (edit['medium'] ?? stock?['defaultMedium'] ?? 'screen') as String;
@@ -160,6 +163,7 @@ class Catalogue {
         (field == 'estimatedHalation' || field == 'grainModel' || field == 'labScanDodging')) {
       return false;
     }
+    if (!halide && field == 'estimatedHalation') return false;
     final medium = profileMedium(edit, stock);
     bool flag(String key) => medium?[key] == true;
     if (c['section'] == 'printLamp') return flag('enlarger');
@@ -182,6 +186,10 @@ class Catalogue {
         return flag('receiverBands');
       case 'labScanDodging' || 'labScanLook':
         return flag('labScan');
+      case 'emulsionGlow' || 'lensSoftness':
+        return vogel;
+      case 'outputSoftness':
+        return vogel && flag('outputSoftness');
       case 'printerRed' || 'printerGreen' || 'printerBlue':
         return flag('printerLights');
       case 'screenGrade':
@@ -224,10 +232,13 @@ class Catalogue {
   }
 
   /// The controls of `fields` this film and medium offer, in catalogue order.
-  List<Json> profileFields(List<String> fields, Json edit, Json? stock, {bool vogelOnly = false}) => [
+  List<Json> profileFields(List<String> fields, Json edit, Json? stock,
+          {bool vogelOnly = false, bool vogel = true, bool halide = true}) =>
+      [
         for (final c in profileControls)
           if (fields.contains(c['field']) &&
-              profileControlAvailable(c, edit, stock, vogelOnly: vogelOnly))
+              profileControlAvailable(c, edit, stock,
+                  vogelOnly: vogelOnly, vogel: vogel, halide: halide))
             profileControl(c, edit, stock),
       ];
 

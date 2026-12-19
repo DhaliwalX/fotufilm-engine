@@ -66,10 +66,21 @@ struct ResolvedFilmStock {
     // Two-scale emulsion MTF: share * G(mtf_sigma_mm) + (1 - share) * G(mtf_secondary_sigma_mm).
     std::array<float, 3>         mtf_secondary_sigma_mm{};
     std::array<float, 3>         mtf_primary_share{1.0f, 1.0f, 1.0f};
+    // Frieser two-tier emulsion turbidity / irradiation skirt (pure emulsion light scatter, R > G > B by depth).
+    std::array<float, 3>         turb_near_sigma_mm{};
+    std::array<float, 3>         turb_wide_sigma_mm{};
+    std::array<float, 3>         turb_near_share{0.65f, 0.65f, 0.65f};
+    std::array<float, 3>         turb_strength_rgb{0.0f, 0.0f, 0.0f};
     std::vector<float>           halo_components_mm;
     std::vector<float>           halo_weights;
     std::array<float, 3>         halo_strength_rgb{0.0f, 0.0f, 0.0f}; // Per-channel returned-to-direct ratio
     bool                         has_halo_strength_rgb = false;
+    std::array<float, 9>         halo_return_matrix_3x3{
+        1.0f, 0.0f, 0.0f,
+        0.0f, 1.0f, 0.0f,
+        0.0f, 0.0f, 1.0f
+    };
+    bool                         has_halo_return_matrix = false;
     float                        grain_rms_48um = 0.0f;
     float                        grain_clump_radius_mm = 0.004f;
     float                        grain_mottle_share = 0.0f;

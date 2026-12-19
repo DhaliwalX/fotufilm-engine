@@ -88,6 +88,108 @@ kKnownStockISO = {
     "lomochrometurquoise": 200.0,
 }
 
+# Family-matched two-scale fine emulsion MTF fallbacks (primary sigma mm, secondary sigma mm, primary share)
+# for catalog stocks whose JSON still carries legacy placeholder emulsionDiffusionMM and no fitted secondary scale.
+# Only applied when emulsionDiffusionSecondaryMM is absent/empty so explicit datasheet fits always win.
+kUnfittedCatalogMtf = {
+    "gold200":              ([0.0098, 0.0072, 0.0086],   [0.0036, 0.0025, 0.0027],   [0.60, 0.62, 0.45]),
+    "fuji200":              ([0.0098, 0.0072, 0.0086],   [0.0036, 0.0025, 0.0027],   [0.60, 0.62, 0.45]),
+    "ultramax400":          ([0.0110, 0.0082, 0.0095],   [0.0040, 0.0028, 0.0030],   [0.62, 0.64, 0.48]),
+    "fuji400":              ([0.0110, 0.0082, 0.0095],   [0.0040, 0.0028, 0.0030],   [0.62, 0.64, 0.48]),
+    "kodacolor100":         ([0.0084, 0.0064, 0.0076],   [0.0030, 0.0022, 0.0024],   [0.55, 0.58, 0.42]),
+    "lomocolor100":         ([0.0084, 0.0064, 0.0076],   [0.0030, 0.0022, 0.0024],   [0.55, 0.58, 0.42]),
+    "cinestill400d":        ([0.010079, 0.008876, 0.011221], [0.003239, 0.002223, 0.002854], [0.637524, 0.540802, 0.340064]),
+    "phoenix200":           ([0.0135, 0.0110, 0.0115],   [0.0048, 0.0038, 0.0040],   [0.65, 0.65, 0.55]),
+    "lomochromemetropolis": ([0.0095, 0.0075, 0.0085],   [0.0034, 0.0025, 0.0027],   [0.58, 0.60, 0.46]),
+    "lomochromepurple":     ([0.0095, 0.0075, 0.0085],   [0.0034, 0.0025, 0.0027],   [0.58, 0.60, 0.46]),
+    "lomochrometurquoise":  ([0.0095, 0.0075, 0.0085],   [0.0034, 0.0025, 0.0027],   [0.58, 0.60, 0.46]),
+    "aerocolor2460":        ([0.0070, 0.0055, 0.0065],   [0.0022, 0.0018, 0.0020],   [0.55, 0.45, 0.40]),
+    "hp5plus400":           ([0.0076, 0.0076, 0.0076],   [0.0028, 0.0028, 0.0028],   [0.52, 0.52, 0.52]),
+    "delta3200":            ([0.0125, 0.0125, 0.0125],   [0.0045, 0.0045, 0.0045],   [0.62, 0.62, 0.62]),
+    "fp4plus125":           ([0.0052, 0.0052, 0.0052],   [0.0020, 0.0020, 0.0020],   [0.48, 0.48, 0.48]),
+    "acros100":             ([0.0042, 0.0042, 0.0042],   [0.0016, 0.0016, 0.0016],   [0.35, 0.35, 0.35]),
+    "agfachrome50":         ([0.0105, 0.0105, 0.0105],   [0.0030, 0.0030, 0.0030],   [0.38, 0.38, 0.38]),
+    "agfachrome200":        ([0.0145, 0.0145, 0.0145],   [0.0043, 0.0043, 0.0043],   [0.44, 0.44, 0.44]),
+    "kodachrome25":         ([0.0065, 0.0055, 0.0048],   [0.0020, 0.0017, 0.0015],   [0.42, 0.42, 0.42]),
+    "kodachrome64":         ([0.0078, 0.0066, 0.0056],   [0.0024, 0.0020, 0.0018],   [0.46, 0.46, 0.46]),
+    "kodachrome200":        ([0.0110, 0.0092, 0.0078],   [0.0034, 0.0028, 0.0025],   [0.52, 0.52, 0.52]),
+}
+
+
+def derive_emulsion_turbidity(stock_json: dict, iso: float, is_mono: bool, is_rev: bool, is_refl: bool) -> dict:
+    """Derive 2-tier Frieser emulsion turbidity irradiation skirt (near + wide Gaussian mixture)."""
+    layers = 1 if is_mono else 3
+    hp = stock_json.get("halationProfile")
+    if isinstance(hp, dict):
+        dshare = [float(x) for x in (hp.get("diffuseShare") or [])]
+        dsigma = [float(x) for x in (hp.get("diffuseSigmaMM") or [])]
+        if dshare and dsigma and max(dshare) > 0.0 and max(dsigma) > 0.0:
+            sn = [min(max(dsigma[i] if i < len(dsigma) else dsigma[-1], 0.0), 2.5) for i in range(layers)]
+            sw = [min(max(v * 2.75, 0.0), 5.0) for v in sn]
+            sh = [0.65] * layers
+            wt = [min(max(dshare[i] if i < len(dshare) else dshare[-1], 0.0), 0.45) for i in range(layers)]
+            return {
+                "turb_near_sigma_mm": [round(v, 6) for v in sn],
+                "turb_wide_sigma_mm": [round(v, 6) for v in sw],
+                "turb_near_share": [round(v, 6) for v in sh],
+                "turb_strength_rgb": [round(v, 6) for v in wt],
+            }
+
+    speed_t = min(max(math.log2(max(iso, 25.0) / 100.0), -1.5), 5.0)
+    speed_norm = min(max((speed_t + 1.0) / 4.0, 0.0), 1.35)
+    if is_refl:
+        sn = [0.032, 0.026, 0.022]
+        sw = [0.085, 0.070, 0.058]
+        sh = [0.62, 0.62, 0.62]
+        wt = [0.22, 0.17, 0.12]
+    elif is_mono:
+        w = min(max(0.11 + 0.09 * speed_norm, 0.0), 0.45)
+        sn = [0.016 + 0.008 * speed_norm]
+        sw = [0.044 + 0.024 * speed_norm]
+        sh = [0.62]
+        wt = [w]
+    else:
+        rev_w = 0.72 if is_rev else 1.0
+        rev_sn = 0.90 if is_rev else 1.0
+        rev_sw = 0.88 if is_rev else 1.0
+        w_r = (0.14 + 0.11 * speed_norm) * rev_w
+        sn_r = (0.017 + 0.007 * speed_norm) * rev_sn
+        sw_r = (0.048 + 0.020 * speed_norm) * rev_sw
+        w_ratios = [1.0, 0.70, 0.48]
+        s_ratios = [1.0, 0.78, 0.58]
+        sn = [sn_r * s_ratios[c] for c in range(3)]
+        sw = [sw_r * s_ratios[c] for c in range(3)]
+        sh = [0.62, 0.62, 0.62]
+        wt = [min(max(w_r * w_ratios[c], 0.0), 0.45) for c in range(3)]
+
+    return {
+        "turb_near_sigma_mm": [round(v, 6) for v in sn],
+        "turb_wide_sigma_mm": [round(v, 6) for v in sw],
+        "turb_near_share": [round(v, 6) for v in sh],
+        "turb_strength_rgb": [round(v, 6) for v in wt],
+    }
+
+
+def extract_halo_return_matrix(stock_json: dict, is_mono: bool) -> dict:
+    """Row-normalize a 3x3 halationReturnMatrix to unit row sum so base-return chromaticity mixes energy-conservingly."""
+    if is_mono:
+        return {}
+    mat = stock_json.get("halationReturnMatrix")
+    if not isinstance(mat, list) or len(mat) != 3:
+        return {}
+    flat = []
+    for r in range(3):
+        row = mat[r]
+        if not isinstance(row, list) or len(row) != 3:
+            return {}
+        vals = [max(0.0, float(v)) for v in row]
+        s = sum(vals)
+        if s > 1e-12:
+            flat.extend([round(v / s, 6) for v in vals])
+        else:
+            flat.extend([1.0 if c == r else 0.0 for c in range(3)])
+    return {"halo_return_matrix_3x3": flat}
+
 
 def sampled_curve(values, start_nm=380.0, step_nm=5.0):
     return {
@@ -803,6 +905,14 @@ def import_film_stock(stock_json, silver_unit,
     # layer really has a second scale, so a single-Gaussian stock's record is unchanged.
     mtf_share_raw = [min(max(float(x), 0.0), 1.0) for x in (stock_json.get("emulsionDiffusionPrimaryShare") or [])]
     mtf_secondary_raw = [max(float(x), 0.0) for x in (stock_json.get("emulsionDiffusionSecondaryMM") or [])]
+    if not mtf_secondary_raw and sid in kUnfittedCatalogMtf:
+        fb_m1, fb_m2, fb_sh = kUnfittedCatalogMtf[sid]
+        mtf_raw = list(fb_m1)
+        mtf_secondary_raw = list(fb_m2)
+        mtf_share_raw = list(fb_sh)
+
+    turb_fields = derive_emulsion_turbidity(stock_json, iso, is_mono, is_rev, is_refl)
+    halo_mat_fields = extract_halo_return_matrix(stock_json, is_mono)
 
     def mtf_two_scale(layers):
         share = [(mtf_share_raw[i] if i < len(mtf_share_raw) else 1.0) for i in range(layers)]
@@ -863,6 +973,7 @@ def import_film_stock(stock_json, silver_unit,
             "halo_components_mm": [0.05],
             "halo_weights": [round(hw, 6)],
             "halo_strength_rgb": [round(hal_strength[0], 8)],
+            **turb_fields,
         }
         optical_stacks.append(opt)
         sensitometries.append({
@@ -1010,6 +1121,8 @@ def import_film_stock(stock_json, silver_unit,
             "mtf_sigma_mm": mtf_raw[:3],
             **mtf_two_scale(3),
             "halo_strength_rgb": [round(hal_strength[c], 8) for c in range(3)],
+            **turb_fields,
+            **halo_mat_fields,
         }
         if max(hal_strength) > 0.0:
             opt["halo_components_mm"] = [0.035, 0.14]
@@ -1112,6 +1225,8 @@ def import_film_stock(stock_json, silver_unit,
         "halo_components_mm": [0.035, 0.14],
         "halo_weights": halo_w,
         "halo_strength_rgb": [round(hal_strength[c], 8) for c in range(3)],
+        **turb_fields,
+        **halo_mat_fields,
     })
     sens_obj = {
         "id": f"sens_{sid}",
@@ -1325,7 +1440,7 @@ def import_measured_color_paper(pid, display_name, dyes_raw, neutral_amounts, se
             "spectral_sensitivities": [sampled_curve(ch) for ch in sens],
             "curves": curves_out,
         }],
-        "paper_mtf_sigma_mm": 0.015,
+        "paper_mtf_sigma_mm": 0.004,
     })
 
 
@@ -1565,7 +1680,7 @@ def build_pack_json(stocks_dir: Path | None,
                 "curves": [{"layer": "Mono", "basis": "AnalyticalNet", "points": vc_hard_pts}],
             },
         ],
-        "paper_mtf_sigma_mm": 0.012,
+        "paper_mtf_sigma_mm": 0.004,
     })
 
     # ------------------------------------------------------------------
@@ -1602,7 +1717,7 @@ def build_pack_json(stocks_dir: Path | None,
             "spectral_sensitivities": [sampled_curve(ch) for ch in ra4_sens],
             "curves": ra4_curves,
         }],
-        "paper_mtf_sigma_mm": 0.015,
+        "paper_mtf_sigma_mm": 0.004,
     })
 
     # ------------------------------------------------------------------

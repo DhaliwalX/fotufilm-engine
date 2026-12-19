@@ -39,7 +39,7 @@ public enum WebProfileCatalogue {
     private struct Medium: Encodable {
         let viewingLights: [ControlsManifest.Choice]
         let enlarger, surface, correction, screenConversion, screenGrade, screenCMY, receiverBands, labScan,
-            printerLights, negative, printDetail, printColour, printHdr: Bool
+            printerLights, negative, printDetail, printColour, printHdr, outputSoftness: Bool
     }
     private struct Stock: Encodable {
         let available: [String]
@@ -87,7 +87,8 @@ public enum WebProfileCatalogue {
                     negative: offers(.negativeViewing),
                     printDetail: offers(.shadowDetail),
                     printColour: offers(.printCyan),
-                    printHdr: offers(.printHdrEnabled)))
+                    printHdr: offers(.printHdrEnabled),
+                    outputSoftness: offers(.outputSoftness)))
             })
             result[id] = Stock(available: controls.map { $0.field.rawValue },
                 nativeFormat: definition.nativeFormatID ?? FilmFormat.houseDefaultID,

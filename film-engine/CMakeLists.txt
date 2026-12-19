@@ -412,6 +412,17 @@ if(APPLE AND TARGET FilmGraph AND SLANGC_EXECUTABLE)
                 "${FULL_CATALOG_PACK_PATH}"
                 "${SHADER_METAL_OUT}"
         )
+
+        # Vogel Emulsion Turbidity, Multi-Component Halation, Output-Medium Optical MTF & Optional 35mm FilmLens Suite
+        add_executable(test_vogel_emulsion_optics tests/test_vogel_emulsion_optics.cpp)
+        target_link_libraries(test_vogel_emulsion_optics PRIVATE FilmCAPI)
+        target_compile_options(test_vogel_emulsion_optics PRIVATE -Wall -Wextra -Wpedantic)
+        add_dependencies(test_vogel_emulsion_optics film_full_catalog_pack)
+        add_test(NAME vogel_emulsion_optics
+            COMMAND test_vogel_emulsion_optics
+                "${FULL_CATALOG_PACK_PATH}"
+                "${SHADER_METAL_OUT}"
+        )
     endif()
 
     # Light leak: Vogel's field against the Swift reference, region parity and no-leak identity
