@@ -81,7 +81,7 @@ class LoadedFilmCard extends StatelessWidget {
     final ui.Image? picture = doc?.filmThumbnails[id ?? ''] ?? doc?.importPicture;
     final name = stock?['name'] as String? ?? 'Normal';
     return Padding(
-      padding: const EdgeInsets.fromLTRB(0, 4, 0, 6),
+      padding: Metrics.sectionCardGap,
       child: Semantics(
         container: true,
         label: 'Loaded film: $name',
@@ -89,7 +89,7 @@ class LoadedFilmCard extends StatelessWidget {
           padding: const EdgeInsets.all(8),
           decoration: BoxDecoration(
             color: palette.text.withValues(alpha: .04),
-            borderRadius: BorderRadius.circular(Metrics.radius),
+            borderRadius: BorderRadius.circular(Metrics.sectionCardRadius),
             border: Border.all(color: palette.border, width: .7),
           ),
           child: Row(children: [

@@ -1,5 +1,5 @@
-// An inspector section: a quiet, compact Spectrum Disclosure with a bold title, whose controls
-// stack with the editor's control gap. The everyday sections start open and the rest folded; one
+// An inspector section: a panel of its own with a bold title that folds it, whose controls stack
+// with the editor's control gap. The everyday sections start open and the rest folded; one
 // that holds a change says so with a dot beside its title, open or folded, and offers to put it
 // back. Under FlatSections, as on a phone's sheet page, a section is its controls alone.
 import 'package:flutter/widgets.dart';
@@ -119,58 +119,84 @@ class _SectionState extends State<Section> with PointerTint {
       setState(() => _toggled = !open);
     }
 
-    return Padding(
-      padding: Metrics.sectionPadding,
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        Row(children: [
-          Expanded(
-            child: tinted(
-              onTap: toggle,
-              label: widget.changed ? '${widget.title}, changed' : widget.title,
-              expanded: open,
-              child: Container(
-                height: Metrics.sectionTitleHeight,
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                decoration: BoxDecoration(
-                  color: hovered ? palette.text.withValues(alpha: .05) : null,
-                  borderRadius: BorderRadius.circular(Metrics.radius),
-                ),
-                child: Row(children: [
-                  AppIcon(open ? 'chevronDown' : 'chevronRight', size: 16, color: palette.text),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: Text(widget.title,
-                        overflow: TextOverflow.ellipsis,
-                        style: editorText(context, size: TextSizes.section, weight: FontWeight.w700)),
-                  ),
-                  if (widget.changed)
-                    Container(
-                      key: const ValueKey('sectionChanged'),
-                      width: Metrics.sectionDot,
-                      height: Metrics.sectionDot,
-                      margin: const EdgeInsets.only(left: 6),
-                      decoration: BoxDecoration(color: palette.accent, shape: BoxShape.circle),
-                    ),
-                ]),
-              ),
+    // A section inside another is a plain disclosure there: one card, not a card in a card.
+    final nested = _SectionCard.of(context);
+    final header = Row(children: [
+      Expanded(
+        child: tinted(
+          onTap: toggle,
+          label: widget.changed ? '${widget.title}, changed' : widget.title,
+          expanded: open,
+          child: Container(
+            height: Metrics.sectionTitleHeight,
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            decoration: BoxDecoration(
+              color: hovered ? palette.text.withValues(alpha: .05) : null,
+              borderRadius: BorderRadius.circular(Metrics.radius),
             ),
+            child: Row(children: [
+              AppIcon(open ? 'chevronDown' : 'chevronRight', size: 16, color: palette.text),
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(widget.title,
+                    overflow: TextOverflow.ellipsis,
+                    style: editorText(context, size: TextSizes.section, weight: FontWeight.w700)),
+              ),
+              if (widget.changed)
+                Container(
+                  key: const ValueKey('sectionChanged'),
+                  width: Metrics.sectionDot,
+                  height: Metrics.sectionDot,
+                  margin: const EdgeInsets.only(left: 6),
+                  decoration: BoxDecoration(color: palette.accent, shape: BoxShape.circle),
+                ),
+            ]),
           ),
-          if (widget.changed && widget.onReset != null)
-            InlineButton('Reset',
-                tooltip: 'Put ${widget.title} back as it started.', onPressed: widget.onReset),
-          if (widget.detail != null) HelpButton(detail: widget.detail, size: 14),
-        ]),
-        // The body springs open and shut, the sections below moving to make it room.
-        SpringSize(
-          alignment: Alignment.topCenter,
-          child: open
-              ? Padding(
-                  padding: Metrics.sectionBodyPadding,
-                  child: _controls(Metrics.controlGap),
-                )
-              : const SizedBox(width: double.infinity),
         ),
-      ]),
+      ),
+      if (widget.changed && widget.onReset != null)
+        InlineButton('Reset',
+            tooltip: 'Put ${widget.title} back as it started.', onPressed: widget.onReset),
+      if (widget.detail != null) HelpButton(detail: widget.detail, size: 14),
+    ]);
+    // The body springs open and shut, the sections below moving to make it room.
+    final body = SpringSize(
+      alignment: Alignment.topCenter,
+      child: open
+          ? Padding(
+              padding: nested ? Metrics.sectionBodyPadding : Metrics.sectionCardBodyPadding,
+              child: _controls(Metrics.controlGap),
+            )
+          : const SizedBox(width: double.infinity),
+    );
+    final section =
+        Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [header, body]);
+    if (nested) return Padding(padding: Metrics.sectionPadding, child: section);
+    // Each section is a panel of its own, its title and its controls together, apart from the
+    // next: where one ends and another begins shows at a glance, open or folded.
+    return Padding(
+      padding: Metrics.sectionCardGap,
+      child: Container(
+        key: const ValueKey('sectionCard'),
+        padding: Metrics.sectionCardPadding,
+        decoration: BoxDecoration(
+          color: palette.text.withValues(alpha: .04),
+          borderRadius: BorderRadius.circular(Metrics.sectionCardRadius),
+          border: Border.all(color: palette.border, width: .7),
+        ),
+        child: _SectionCard(child: section),
+      ),
     );
   }
+}
+
+/// Marks what is inside a section's card.
+class _SectionCard extends InheritedWidget {
+  const _SectionCard({required super.child});
+
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_SectionCard>() != null;
+
+  @override
+  bool updateShouldNotify(_SectionCard oldWidget) => false;
 }
