@@ -4,12 +4,17 @@
 //
 //   {"snapshot": "name"}            the window's pixels to <dir>/name.png
 //   {"tap": [x, y]}                 a click at logical point (x, y)
+//   {"where": "Color"}              logs where each text reading exactly that is on screen
+//                                   (left, top, width, height, in logical points)
+//   {"tapText": "Color"}            a click on the middle of that text; "nth": 1 the second of
+//                                   them, top to bottom
+//   {"value": "params.saturation"}  logs a value of the shown edit, by its path
 //   {"exportAll": "/dir", "background": true}  Export All, the next commands running meanwhile
 //   {"waitExports": true}           waits until no export is queued or running
 //   {"layers": true}                logs the photograph's native layers (where AppKit and
 //                                   Flutter place each, its format) and writes their frames
 //   {"rightTap": [x, y]}            a right-click there
-//   {"drag": [x0, y0, x1, y1]}      a press, a move and a release
+//   {"drag": [x0, y0, x1, y1]}      a press, a move and a release; "touch": true as a finger
 //   {"open": ["/path/photo.jpg"]}   opens photographs
 //   {"stock": "gold200"}            chooses a film ("" for Normal)
 //   {"filmType": "slide"}          shows one film type in the library (FilmType's name)
@@ -139,6 +144,26 @@ class Driver {
 
   File get _commands => File('${dir.path}/commands');
 
+  /// Where each text reading exactly `text` is drawn, top to bottom.
+  List<Rect> _textsReading(String text) {
+    final found = <Rect>[];
+    void visit(Element element) {
+      if (element.widget case Text(:final data) when data == text) {
+        final box = element.findRenderObject();
+        if (box is RenderBox && box.attached && box.hasSize) {
+          found.add(box.localToGlobal(Offset.zero) & box.size);
+        }
+      }
+      element.visitChildren(visit);
+    }
+
+    WidgetsBinding.instance.rootElement?.visitChildren(visit);
+    return found..sort((a, b) => a.top.compareTo(b.top));
+  }
+
+  static String _rounded(Rect r) =>
+      '[${r.left.round()}, ${r.top.round()}, ${r.width.round()}, ${r.height.round()}]';
+
   void _log(String line) =>
       File('${dir.path}/log').writeAsStringSync('$line\n', mode: FileMode.append, flush: true);
 
@@ -202,6 +227,23 @@ class Driver {
       GestureBinding.instance.handlePointerEvent(PointerUpEvent(pointer: id, position: at, kind: PointerDeviceKind.mouse));
       await Future<void>.delayed(const Duration(milliseconds: 350));
     }
+    if (c['where'] case final String text) {
+      _log('where $text: ${_textsReading(text).map(_rounded).join(' ')}');
+    }
+    if (c['value'] case final String path) {
+      Object? value = editor.edit;
+      for (final key in path.split('.')) {
+        value = value is Map ? value[key] : null;
+      }
+      _log('value $path = ${jsonEncode(value)}');
+    }
+    final onText = c['tapText'];
+    if (onText is String) {
+      final found = _textsReading(onText);
+      final nth = (c['nth'] as num?)?.toInt() ?? 0;
+      if (nth >= found.length) throw StateError('no text "$onText" (${found.length} on screen)');
+      c = {...c, 'tap': [found[nth].center.dx, found[nth].center.dy]};
+    }
     if (c['tap'] case [final num x, final num y]) {
       final at = Offset(x.toDouble(), y.toDouble());
       final id = _pointer++;
@@ -215,17 +257,21 @@ class Driver {
     }
     if (c['drag'] case [final num x0, final num y0, final num x1, final num y1]) {
       final id = _pointer++;
+      // A finger's drag scrolls what a mouse's does not: a phone's row of tabs.
+      final kind = c['touch'] == true ? PointerDeviceKind.touch : PointerDeviceKind.mouse;
       var at = Offset(x0.toDouble(), y0.toDouble());
       final end = Offset(x1.toDouble(), y1.toDouble());
-      GestureBinding.instance.handlePointerEvent(PointerDownEvent(pointer: id, position: at, kind: PointerDeviceKind.mouse, buttons: kPrimaryMouseButton));
+      GestureBinding.instance.handlePointerEvent(
+          PointerDownEvent(pointer: id, position: at, kind: kind, buttons: kPrimaryMouseButton));
       for (var i = 1; i <= 12; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 16));
         final next = Offset.lerp(Offset(x0.toDouble(), y0.toDouble()), end, i / 12)!;
-        GestureBinding.instance
-            .handlePointerEvent(PointerMoveEvent(pointer: id, position: next, delta: next - at, kind: PointerDeviceKind.mouse, buttons: kPrimaryMouseButton));
+        GestureBinding.instance.handlePointerEvent(PointerMoveEvent(
+            pointer: id, position: next, delta: next - at, kind: kind, buttons: kPrimaryMouseButton));
         at = next;
       }
-      GestureBinding.instance.handlePointerEvent(PointerUpEvent(pointer: id, position: at, kind: PointerDeviceKind.mouse));
+      GestureBinding.instance
+          .handlePointerEvent(PointerUpEvent(pointer: id, position: at, kind: kind));
     }
     if (c['probe'] case final String path) {
       // The first pixel of an image as Flutter decodes it, to see what its codec makes of tags.
