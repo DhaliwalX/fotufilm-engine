@@ -1,6 +1,6 @@
-// The Expose panel's Lens: lens correction on or off, the profile it reads (matched from the
-// photograph's lens, or one chosen), the engine's note on what it found, the amount and the manual
-// corrections, and the imported lens-profile catalogue.
+// Capture's Lens, in its Lens & Filters: lens correction on or off, the profile it reads (matched
+// from the photograph's lens, or one chosen), the engine's note on what it found, the amount and
+// the manual corrections, and the imported lens-profile catalogue.
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';

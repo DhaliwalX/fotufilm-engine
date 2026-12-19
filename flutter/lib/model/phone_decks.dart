@@ -1,8 +1,9 @@
-// The phone's editing groups: Film Strip, Grain, Lens, Print and Light & Color along the bottom,
-// then Select and Crop, each opening a sheet of pages. A scanned negative has its own row (Film
-// Strip, Negative, Print, Light & Color, Crop), and a movie keeps Film Strip, Grain, Print and
-// Light & Color. Each page holds sections of the inspector's panels, so the controls behave as
-// they do on the desktop.
+// The phone's editing groups: the inspector's three stages along the bottom, Capture, Film and
+// Print, then the canvas tools, Select and Crop, each opening a sheet of pages. A scanned negative
+// has the same three under its own names with its reading first, then its roll (Negative, Adjust,
+// Print, Roll, Crop), and a movie keeps the three stages. A stage's pages are the sections of its
+// panel, in the panel's order, so the controls are where they are on the desktop and behave as
+// they do there.
 import 'package:flutter/foundation.dart';
 
 import 'catalogue.dart';
@@ -10,12 +11,12 @@ import 'editor.dart';
 import 'negative_document.dart';
 
 enum PhoneDeck {
-  film('Film Strip', 'fotu.deck.film'),
+  capture('Capture', 'fotu.deck.light'),
+  film('Film', 'fotu.deck.film'),
   negative('Negative', 'fotu.tab.emulsion'),
-  grain('Grain', 'fotu.tab.grain'),
-  lens('Lens', 'fotu.deck.lens'),
+  adjust('Adjust', 'fotu.deck.light'),
   print('Print', 'fotu.deck.print'),
-  light('Light & Color', 'fotu.deck.light'),
+  roll('Roll', 'fotu.deck.film'),
   select('Select', 'fotu.tab.local'),
   crop('Crop', 'fotu.tab.geometry');
 
@@ -31,32 +32,38 @@ enum PhoneDeck {
 }
 
 enum DeckPage {
+  // Capture, and a negative's Adjust.
+  exposure('Light', 'fotu.tab.exposure'),
+  balance('White Balance', 'fotu.tab.balance'),
+  color('Color', 'fotu.tab.color'),
+  grade('Grade', 'fotu.deck.grade'),
+  filters('Filters', 'fotu.tab.filters'),
+  correction('Lens', 'fotu.tab.correction'),
+  longExposure('Long Exposure', 'fotu.tab.exposure'),
+  hdr('HDR Highlights', 'fotu.tab.exposure'),
+  // Film.
   films('Films', 'fotu.tab.films'),
-  halation('Glow', 'fotu.tab.halation'),
-  emulsion('Emulsion', 'fotu.tab.emulsion'),
-  lab('Lab', 'fotu.tab.lab'),
   format('Format', 'fotu.ui.format'),
+  lab('Development', 'fotu.tab.lab'),
+  grain('Grain', 'fotu.tab.grain'),
+  grainModel('Grain Model', 'fotu.deck.controls'),
+  grainAdjust('Grain Layers', 'fotu.deck.controls'),
+  halation('Glow', 'fotu.tab.halation'),
+  emulsion('Separation', 'fotu.tab.emulsion'),
+  // Print.
+  output('Output', 'fotu.tab.output'),
+  printAdjust('Timing', 'fotu.deck.controls'),
+  printHdr('HDR', 'fotu.tab.exposure'),
+  lamp('Lamp', 'fotu.tab.lamp'),
+  frame('Frame', 'fotu.deck.frame'),
+  // A scanned negative's reading, and its roll.
   negative('Film', 'fotu.tab.films'),
   filmBase('Film Base', 'fotu.tab.source'),
   pictureArea('Picture Area', 'fotu.deck.frame'),
-  scanColour('Colour', 'fotu.tab.color'),
+  scanColour('Scan', 'fotu.tab.color'),
   lightSource('Light Source', 'fotu.tab.lamp'),
   roll('Roll', 'fotu.deck.film'),
-  grain('Grain', 'fotu.tab.grain'),
-  grainModel('Model', 'fotu.deck.controls'),
-  grainAdjust('Adjust', 'fotu.deck.controls'),
-  filters('Filters', 'fotu.tab.filters'),
-  correction('Correction', 'fotu.tab.correction'),
-  output('Output', 'fotu.tab.output'),
-  printHdr('HDR', 'fotu.tab.exposure'),
-  printAdjust('Adjust', 'fotu.deck.controls'),
-  frame('Frame', 'fotu.deck.frame'),
-  lamp('Lamp', 'fotu.tab.lamp'),
-  exposure('Exposure', 'fotu.tab.exposure'),
-  balance('Balance', 'fotu.tab.balance'),
-  color('Color', 'fotu.tab.color'),
-  grade('Grade', 'fotu.deck.grade'),
-  hdr('HDR Highlights', 'fotu.tab.exposure'),
+  // The canvas tools.
   select('Select', 'fotu.tab.local'),
   crop('Crop', 'fotu.tab.geometry');
 
@@ -193,69 +200,71 @@ class PhoneDecks extends ChangeNotifier {
     final movie = doc?.isMovie ?? false;
     if (isNegative(_edit)) {
       return [
-        PhoneDeck.film,
         PhoneDeck.negative,
+        PhoneDeck.adjust,
         if (offersPanel(_edit, 'print')) PhoneDeck.print,
-        PhoneDeck.light,
+        if (offersPanel(_edit, 'roll')) PhoneDeck.roll,
         PhoneDeck.crop,
       ];
     }
     return [
+      PhoneDeck.capture,
       PhoneDeck.film,
-      PhoneDeck.grain,
-      if (!movie) PhoneDeck.lens,
       PhoneDeck.print,
-      PhoneDeck.light,
       if (!movie) ...[PhoneDeck.select, PhoneDeck.crop],
     ];
   }
 
-  /// A deck's pages for the shown photograph and film.
-  List<DeckPage> pages(PhoneDeck deck) {
-    final negative = isNegative(_edit);
-    return switch (deck) {
-      // A negative's films are its only page: the reading is the Negative deck's.
-      PhoneDeck.film => [
-          DeckPage.films,
-          if (_hasFilm && !negative) ...[
-            DeckPage.halation,
-            if (_available.any(separationFields.take(4).contains)) DeckPage.emulsion,
-            DeckPage.lab,
-            if (!_fixed) DeckPage.format,
-          ],
-        ],
-      PhoneDeck.negative => [
-          DeckPage.negative,
-          DeckPage.filmBase,
-          DeckPage.pictureArea,
-          DeckPage.scanColour,
-          if (editor.negatives.keepsLightFrames) DeckPage.lightSource,
-          if (offersPanel(_edit, 'roll')) DeckPage.roll,
-        ],
-      PhoneDeck.grain => [
-          DeckPage.grain,
-          if (_hasFilm && _offers(const ['grainModel'])) DeckPage.grainModel,
-          if (_hasFilm && _offers(filmGrainFields)) DeckPage.grainAdjust,
-        ],
-      PhoneDeck.lens => [if (!_fixed) DeckPage.filters, DeckPage.correction],
-      PhoneDeck.print => [
-          DeckPage.output,
-          if (!_fixed && editor.supportsPrintHdr) DeckPage.printHdr,
-          if (_offers(printAdjustFields)) DeckPage.printAdjust,
-          if (!_fixed && editor.active != null) DeckPage.frame,
-          if (Catalogue.profileMedium(_edit, _stock)?['enlarger'] == true) DeckPage.lamp,
-        ],
-      PhoneDeck.light => [
-          DeckPage.exposure,
-          DeckPage.balance,
-          DeckPage.color,
-          DeckPage.grade,
-          if (!printsNegative(_edit) && (editor.active?.headroom ?? 1) > 1) DeckPage.hdr,
-        ],
-      PhoneDeck.select => [DeckPage.select],
-      PhoneDeck.crop => [DeckPage.crop],
-    };
+  /// The light's pages. A photograph's Capture has what is in front of the film too, its
+  /// filters and its lens (a movie has neither), and the film's long exposure; a negative's
+  /// Adjust keeps what acts on its print. Highlights above white are a scene's to keep.
+  List<DeckPage> _lightPages({required bool capture}) {
+    final movie = editor.active?.isMovie ?? false;
+    return [
+      DeckPage.exposure,
+      DeckPage.balance,
+      DeckPage.color,
+      DeckPage.grade,
+      if (capture && !movie) ...[if (!_fixed) DeckPage.filters, DeckPage.correction],
+      if (capture && _available.contains('shutter')) DeckPage.longExposure,
+      if (!printsNegative(_edit) && (editor.active?.headroom ?? 1) > 1) DeckPage.hdr,
+    ];
   }
+
+  /// A deck's pages for the shown photograph and film, in the order of its panel's sections.
+  List<DeckPage> pages(PhoneDeck deck) => switch (deck) {
+        PhoneDeck.capture => _lightPages(capture: true),
+        PhoneDeck.adjust => _lightPages(capture: false),
+        PhoneDeck.film => [
+            DeckPage.films,
+            if (_hasFilm) ...[
+              if (!_fixed) DeckPage.format,
+              DeckPage.lab,
+              DeckPage.grain,
+              if (_offers(const ['grainModel'])) DeckPage.grainModel,
+              if (_offers(filmGrainFields)) DeckPage.grainAdjust,
+              DeckPage.halation,
+              if (_available.any(separationFields.take(4).contains)) DeckPage.emulsion,
+            ],
+          ],
+        PhoneDeck.negative => [
+            DeckPage.negative,
+            DeckPage.filmBase,
+            DeckPage.pictureArea,
+            DeckPage.scanColour,
+            if (editor.negatives.keepsLightFrames) DeckPage.lightSource,
+          ],
+        PhoneDeck.print => [
+            DeckPage.output,
+            if (_offers(printAdjustFields)) DeckPage.printAdjust,
+            if (!_fixed && editor.supportsPrintHdr) DeckPage.printHdr,
+            if (Catalogue.profileMedium(_edit, _stock)?['enlarger'] == true) DeckPage.lamp,
+            if (!_fixed && editor.active != null) DeckPage.frame,
+          ],
+        PhoneDeck.roll => [DeckPage.roll],
+        PhoneDeck.select => [DeckPage.select],
+        PhoneDeck.crop => [DeckPage.crop],
+      };
 
   /// The open deck's page: the one it was left on while the photograph still offers it, else
   /// its first.

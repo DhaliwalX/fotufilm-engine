@@ -1,5 +1,5 @@
-// The Print panel's Frame: the frames this film and medium offer around the finished picture, and
-// how a transparency's frame is viewed.
+// The Print panel's Print Frame: the frames this film and medium offer around the finished picture,
+// and how a transparency's frame is viewed. Folded until wanted.
 import 'package:flutter/widgets.dart';
 
 import '../../model/editor.dart';
@@ -29,7 +29,12 @@ class PrintFrameSection extends StatelessWidget {
     final frameCount = editor.catalogue.control('printFrameCount');
     final camera = editor.catalogue.control('printFrameCamera');
     final printsEdge = editor.edit['printFrameEdgePrinting'] as bool? ?? true;
-    return Section(title: 'Frame', children: [
+    return Section(
+        title: 'Print Frame',
+        initiallyOpen: false,
+        changed: value != 'none',
+        onReset: () => editor.change({'printFrame': 'none'}),
+        children: [
       PickerField<String>(
         label: control['title'] as String,
         detail: control['detail'] as String?,

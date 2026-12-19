@@ -84,6 +84,7 @@ class CompactRail extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 2),
               child: _RailButton(
                 panel: p,
+                title: editor.panelTitle(p, short: true),
                 selected: editor.layout.railShowing(p),
                 onPressed: () => editor.layout.railPressed(p),
               ),
@@ -95,8 +96,10 @@ class CompactRail extends StatelessWidget {
 }
 
 class _RailButton extends StatefulWidget {
-  const _RailButton({required this.panel, required this.selected, required this.onPressed});
+  const _RailButton(
+      {required this.panel, required this.title, required this.selected, required this.onPressed});
   final Panel panel;
+  final String title;
   final bool selected;
   final VoidCallback onPressed;
 
@@ -110,10 +113,10 @@ class _RailButtonState extends State<_RailButton> with PointerTint {
     final palette = Palette.of(context);
     final fg = widget.selected ? palette.onSelected : palette.text;
     return HoverTip(
-      message: widget.panel.title,
+      message: widget.title,
       child: tinted(
         onTap: widget.onPressed,
-        label: widget.panel.title,
+        label: widget.title,
         selected: widget.selected,
         child: Container(
           height: Metrics.compactRailButton,
@@ -130,7 +133,7 @@ class _RailButtonState extends State<_RailButton> with PointerTint {
           child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
             AppIcon(widget.panel.icon, size: Metrics.icon, color: fg),
             const SizedBox(height: 3),
-            Text(widget.panel.title,
+            Text(widget.title,
                 style: editorText(context,
                     size: TextSizes.label, weight: FontWeight.w500, color: fg)),
           ]),

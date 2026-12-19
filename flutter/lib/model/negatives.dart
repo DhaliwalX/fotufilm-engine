@@ -50,10 +50,10 @@ class NegativeScans {
   /// The inspector's tabs for the shown photograph, from the editor's.
   List<Panel> tabs(List<Panel> tabs) => [
         for (final id in documentPanelIds(_doc?.edit, [for (final p in tabs) p.id]))
-          Panel.values.firstWhere((p) => p.id == id),
+          ?Panel.byId(id),
       ];
 
-  /// A panel the shown photograph does not offer gives way to its Film panel.
+  /// A panel the shown photograph does not offer gives way to the stage it would open on.
   void _settlePanel() {
     // The picture area is picked on the shown negative, outside the crop tool.
     if (selectingArea && (negative == null || editor.crop.showing || editor.active != _areaDoc)) {
@@ -62,7 +62,7 @@ class NegativeScans {
     }
     final panel = editor.panel;
     if (offersPanel(_doc?.edit, panel.id)) return;
-    editor.panel = Panel.film;
+    editor.panel = editor.startingPanel;
     if (panel.isTool) editor.renderer?.schedule();
     editor.notify();
   }

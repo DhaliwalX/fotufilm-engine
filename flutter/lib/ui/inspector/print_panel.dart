@@ -1,10 +1,13 @@
-// The Print panel: the output medium and its receiver bands, the screen conversion or the print's
-// controls, dedicated Print HDR controls, the enlarger's lamp, the frame, and export.
+// The Print panel, the last stage: the output medium with its receiver bands and the print's timing
+// (the screen conversion or the print's own controls), which start open, then Print HDR, the
+// enlarger's lamp and the print's frame, folded until wanted. Export stays under them all, at the
+// foot of the inspector (inspector.dart).
 import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 
 import '../../model/catalogue.dart';
+import '../../model/editor.dart';
 import '../../model/phone_decks.dart'
     show
         legacyColourFields,
@@ -15,7 +18,6 @@ import '../../model/phone_decks.dart'
         printExposureFields,
         printToneFields,
         printViewingFields;
-import '../../model/video.dart' show MovieDocument;
 import '../kit/kit.dart';
 import '../theme/theme.dart';
 import '../workspace/export_dialog.dart';
@@ -40,7 +42,7 @@ String printColorSpaceLabel(InspectorControls c) {
 List<Widget> printPanel(InspectorControls c) {
   final editor = c.editor;
   return [
-    Section(title: 'Output', children: [
+    Section(title: 'Output & Timing', children: [
       ...printOutputControls(c),
       ...printAdjustControls(c),
       InfoRow('Color space', printColorSpaceLabel(c)),
@@ -48,16 +50,34 @@ List<Widget> printPanel(InspectorControls c) {
     ?hdrSection(c),
     ?lampSection(c),
     if (!c.fixedSettings && editor.active != null) PrintFrameSection(editor: editor),
-    Section(title: 'Export', children: [
-      Builder(
-        builder: (context) => Align(
-          alignment: Alignment.centerLeft,
-          child: PillButton(editor.active?.isMovie == true ? 'Export Video…' : 'Export Photo…',
-              onPressed: () => showExportDialog(context, editor)),
-        ),
-      ),
-    ]),
   ];
+}
+
+/// Export, the last thing done to a print: under the Print panel's sections, where it stays in
+/// reach however far they scroll.
+class PrintExportBar extends StatelessWidget {
+  const PrintExportBar({super.key, required this.editor});
+  final EditorModel editor;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = Palette.of(context);
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+      decoration: BoxDecoration(
+        color: palette.panel,
+        border: Border(top: BorderSide(color: palette.border, width: .5)),
+      ),
+      child: PillButton(
+        editor.active?.isMovie == true ? 'Export Video…' : 'Export Photo…',
+        expand: true,
+        variant: ButtonVariant.accent,
+        onPressed: editor.active == null || editor.exporting
+            ? null
+            : () => showExportDialog(context, editor),
+      ),
+    );
+  }
 }
 
 /// The output medium with its receiver bands, and the screen conversion.
@@ -225,7 +245,18 @@ Widget _labelled(String label, String detail, Widget control, {Widget? accessory
       control,
     ]);
 
-/// Dedicated Print → HDR section directly below Output: extends any positive output medium into
+const _printHdrFields = [
+  'printHdrEnabled',
+  'printHdrHeadroom',
+  'printHdrShoulder',
+  'printHdrSpecularExpansion',
+  'printHdrHighlightChroma',
+  'printHdrSdrRollOff',
+  'printHdrSdrTrim',
+];
+
+/// Dedicated Print HDR section directly below Output & Timing:
+/// extends any positive output medium into
 /// true high dynamic range with Target Headroom, HDR Shoulder, Specular Expansion, Highlight
 /// Chroma, matched SDR Rendition soft-proof & trim, and HDR Zone Overlay inspection.
 Section? hdrSection(InspectorControls c) {
@@ -237,13 +268,14 @@ Section? hdrSection(InspectorControls c) {
   final displayStops = editor.displayHeadroomStops;
   final displayNits = (203.0 * math.pow(2.0, displayStops)).round();
   final hasEdrDisplay = displayStops > 0.05;
-  final initiallyOpen = enabled || ((editor.active?.headroom ?? 1.0) > 1.05);
 
   return Section(
-    title: 'HDR',
+    title: 'Print HDR',
     detail: 'Extends highlights above SDR diffuse white (203 nits) on any positive print medium, '
         'unifying live HDR preview and HDR export with a matched SDR companion rendition.',
-    initiallyOpen: initiallyOpen,
+    initiallyOpen: false,
+    changed: c.changed(fields: _printHdrFields),
+    onReset: () => c.reset(fields: _printHdrFields),
     children: [
       ...c.profileControls(const ['printHdrEnabled']),
       if (enabled) ...[
@@ -463,21 +495,25 @@ class _HdrZoneLegend extends StatelessWidget {
   }
 }
 
+const _lampFields = [
+  'enlarger',
+  'printerEnabled',
+  'printerLamp',
+  'printerExposure',
+  'printerMagenta',
+  'printerYellow',
+  'printerPreflash',
+];
+
 /// The enlarger's lamp, for a medium printed under one.
 Section? lampSection(InspectorControls c) =>
     Catalogue.profileMedium(c.edit, c.stock)?['enlarger'] == true
         ? Section(
-            title: 'Lamp',
+            title: 'Enlarger Lamp',
             // The enlarger's lamp is set once in a while; it starts folded away below the output.
             initiallyOpen: false,
-            children: c.profileControls(const [
-              'enlarger',
-              'printerEnabled',
-              'printerLamp',
-              'printerExposure',
-              'printerMagenta',
-              'printerYellow',
-              'printerPreflash',
-            ]),
+            changed: c.changed(fields: _lampFields),
+            onReset: () => c.reset(fields: _lampFields),
+            children: c.profileControls(_lampFields),
           )
         : null;

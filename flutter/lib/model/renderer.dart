@@ -6,7 +6,7 @@
 //
 //   1. preview  the whole photograph at the size it is shown (smaller while a slider moves)
 //   2. detail   when magnified and settled, only the visible region at full resolution
-//   3. background, while nothing else waits: the histogram, the film rows and the format tiles
+//   3. background, while nothing else waits: the histogram, the film rows and the presets
 //
 // With a native presenter the develops go straight to the screen as frames; otherwise they come
 // back as PNGs.
@@ -38,7 +38,6 @@ abstract interface class RenderHost {
   /// Whether the developed picture's tones are drawn: by the Histogram panel, or behind the
   /// tone curve.
   bool get histogramShown;
-  bool get formatDetail;
 
   /// Temporary side-by-side Halide vs Vogel viewfinder comparison mode.
   bool get engineCompare;
@@ -661,7 +660,6 @@ class Renderer {
       if (doc.history.group == null) {
         await _presetThumbnails(doc);
         await _filmThumbnails(doc);
-        await _formatThumbnails(doc);
       }
     } catch (_) {
       // Small pictures are a convenience; the next settle tries again.
@@ -757,33 +755,6 @@ class Renderer {
   }
 
   // A quarter of the frame each way, from the middle.
-  static const _detailCrop = [
-    [0.375, 0.375],
-    [0.625, 0.375],
-    [0.625, 0.625],
-    [0.375, 0.625],
-  ];
-
-  /// Each format tile: the photograph on that gauge, whole or as a magnified detail.
-  Future<void> _formatThumbnails(PhotoDocument doc) async {
-    if (doc.edit['stock'] == null) return;
-    // A scanned negative's Film panel has no format to choose.
-    if (doc.edit['negative'] != null) return;
-    final set = doc.formatThumbnails;
-    final detail = host.formatDetail;
-    final base = Map<String, dynamic>.of(doc.edit)..remove('format');
-    set.renew('${jsonEncode(base)}$detail');
-    for (final format in catalogue.filmFormats) {
-      if (_stale(doc)) return;
-      final id = format['id'] as String;
-      if (set.fresh.contains(id)) continue;
-      final edit = copyEdit(doc.edit)..['format'] = id;
-      if (detail) edit.addAll({'crop': _detailCrop, 'cropShape': 'rectangle'});
-      // The edge caps the whole frame, and the detail is a quarter of it.
-      await _thumbnail(doc, set, id, edit, detail ? 168 * 4 : 168);
-    }
-  }
-
   Future<void> _thumbnail(
       PhotoDocument doc, ThumbnailSet set, String key, Json edit, int maxEdge) async {
     try {

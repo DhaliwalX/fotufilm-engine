@@ -49,7 +49,17 @@ abstract final class Metrics {
   static const inspectorPadding = EdgeInsets.fromLTRB(12, 0, 12, 12);
   static const sectionPadding = EdgeInsets.symmetric(vertical: 2);
   static const sectionTitleHeight = 28.0;
+
+  /// The dot beside the title of a section that holds a change.
+  static const sectionDot = 5.0;
   static const sectionBodyPadding = EdgeInsets.fromLTRB(8, 4, 8, 12);
+
+  /// A section's card: the space between one and the next, its radius, and the room inside it
+  /// round the title and round the controls, which keep the width they had without it.
+  static const sectionCardGap = EdgeInsets.symmetric(vertical: 4);
+  static const sectionCardRadius = 9.0;
+  static const sectionCardPadding = EdgeInsets.fromLTRB(2, 3, 4, 3);
+  static const sectionCardBodyPadding = EdgeInsets.fromLTRB(8, 2, 6, 10);
   static const controlGap = 12.0;
 
   /// An adjustment: its name, then the track between its glyphs with the value at the end.
@@ -57,9 +67,6 @@ abstract final class Metrics {
   static const endGlyph = 16.0;
   static const trackGap = 6.0;
   static const knob = 16.0;
-
-  static const formatTileMin = 64.0;
-  static const formatGap = 6.0;
 
   static const gradePadHeight = 136.0;
   static const gradePadRadius = 18.0;

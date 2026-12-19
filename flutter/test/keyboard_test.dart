@@ -205,7 +205,7 @@ void main() {
           width: 300,
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             QuietButton(icon: 'close', tooltip: 'Close', onPressed: () {}),
-            SwitchRow(label: 'Magnified Detail', value: true, onChanged: (_) {}),
+            SwitchRow(label: 'Regional', value: true, onChanged: (_) {}),
             SegmentedControl<int>(items: const [(0, 'Film'), (1, 'Print')], selected: 1, onChanged: (_) {}),
             AdjustmentRow(
               label: 'Exposure',
@@ -217,7 +217,7 @@ void main() {
         ));
     expect(tester.getSemantics(find.bySemanticsLabel('Close')),
         isSemantics(label: 'Close', isButton: true, isEnabled: true, hasTapAction: true));
-    expect(tester.getSemantics(find.bySemanticsLabel('Magnified Detail')),
+    expect(tester.getSemantics(find.bySemanticsLabel('Regional')),
         isSemantics(hasToggledState: true, isToggled: true));
     expect(tester.getSemantics(find.bySemanticsLabel('Print')),
         isSemantics(isButton: true, hasSelectedState: true, isSelected: true));

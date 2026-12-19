@@ -260,7 +260,7 @@ void main() {
       ),
     );
 
-    expect(find.text('Density Range'), findsOneWidget);
+    expect(find.text('Density & Tone Curve'), findsOneWidget);
     expect(find.text('Density Window · Auto'), findsOneWidget);
     expect(find.text('Pick Dmin'), findsOneWidget);
     expect(find.text('Pick Dmax'), findsOneWidget);

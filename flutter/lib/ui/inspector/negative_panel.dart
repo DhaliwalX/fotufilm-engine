@@ -1,9 +1,10 @@
-// A scanned negative's Film panel: what the scan is read as, the clear film it is measured
-// against, the linked luminance density range (Dmin, Dmax, and Lightroom-style Tone Curve), what
-// the scan was made with and under (Scan Setup), and what the reading takes back out of it (Scan
-// Correction): the dyes' crosstalk and the scan's stray light. An edit saved with an earlier
-// reading keeps that reading's controls until it is updated. The print is the Print panel's, and
-// what the frame is balanced on is with the light's white balance.
+// A scanned negative's first stage, Negative: what the scan is read as (Film Stock), the clear
+// film it is measured against, and the linked luminance density range (Dmin, Dmax, and
+// Lightroom-style Tone Curve), which start open; then, folded until wanted, the picture's area,
+// what the scan was made with and under (Scan Setup), what the reading takes back out of it (Scan
+// Correction: the dyes' crosstalk and the scan's stray light) and its noise. An edit saved with an
+// earlier reading keeps that reading's controls until it is updated. The print is the Print
+// panel's, and what the frame is balanced on is with the white balance, in Adjust.
 import 'package:flutter/widgets.dart';
 
 import '../../model/negatives.dart';
@@ -151,7 +152,7 @@ const _updateReadingDetail =
     'brings them back.';
 
 /// The film the scan is read as and generic film shortcuts.
-Section negativeFilmSection(InspectorControls c) {
+Section negativeFilmSection(InspectorControls c, {bool picker = true}) {
   final editor = c.editor;
   final negativeStocks = [for (final s in editor.stocks) if (readsNegative(s)) s];
   final hasGenericColor = editor.stockById(genericColorNegativeId) != null;
@@ -159,19 +160,21 @@ Section negativeFilmSection(InspectorControls c) {
   final currentStock = c.edit['stock'] as String?;
   final selectedStock =
       negativeStocks.any((s) => s['id'] == currentStock) ? currentStock : null;
-  return Section(title: 'Negative', children: [
+  return Section(title: 'Film Stock', children: [
     ?rollScope(editor.negatives, editor.negatives.filmOnWholeRoll,
         editor.negatives.setFilmOnWholeRoll),
-    PickerField<String?>(
-      label: 'Film',
-      value: selectedStock,
-      options: [
-        const PickerOption(null, 'Normal'),
-        for (final s in negativeStocks)
-          PickerOption(s['id'] as String, s['name'] as String),
-      ],
-      onChanged: editor.chooseStock,
-    ),
+    // A phone's page shows the films as a strip of pictures in the list's place.
+    if (picker)
+      PickerField<String?>(
+        label: 'Film',
+        value: selectedStock,
+        options: [
+          const PickerOption(null, 'Normal'),
+          for (final s in negativeStocks)
+            PickerOption(s['id'] as String, s['name'] as String),
+        ],
+        onChanged: editor.chooseStock,
+      ),
     if (hasGenericColor || hasGenericBw) ...[
       const FieldLabel('Generic Film', detail: _genericFilmDetail),
       Row(children: [
@@ -251,7 +254,7 @@ Section densityWindowSection(InspectorControls c) {
   final effGamma = scans.effectiveDGamma;
   final isMono = c.stock?['monochrome'] == true;
   final rgbCurve = scans.curvePoints('rgb');
-  return Section(title: 'Density Range', detail: _densityWindowDetail, children: [
+  return Section(title: 'Density & Tone Curve', detail: _densityWindowDetail, children: [
     DensityWindowVisual(
       dMin: effMin,
       dMax: effMax,
@@ -341,19 +344,26 @@ Section pictureAreaSection(InspectorControls c) {
   final scans = c.editor.negatives;
   final picked = scans.pickedArea != null;
   final selecting = scans.selectingArea;
-  return Section(title: 'Picture Area', detail: _pictureAreaDetail, children: [
-    InfoRow('Measured on', picked ? 'Picked area' : 'Middle of the frame'),
-    ScanButton(
-      selecting ? 'Done' : (picked ? 'Adjust Picture Area' : 'Select Picture Area'),
-      selected: selecting,
-      onPressed: scans.toggleArea,
-    ),
-    ScanButton('Clear Picture Area', onPressed: picked ? scans.clearArea : null),
-    ScanButton(
-      'Use on Whole Roll',
-      onPressed: picked && !selecting && scans.rollFrameCount >= 2 ? scans.areaOnRoll : null,
-    ),
-  ]);
+  return Section(
+    title: 'Picture Area',
+    detail: _pictureAreaDetail,
+    initiallyOpen: false,
+    changed: picked,
+    onReset: scans.clearArea,
+    children: [
+      InfoRow('Measured on', picked ? 'Picked area' : 'Middle of the frame'),
+      ScanButton(
+        selecting ? 'Done' : (picked ? 'Adjust Picture Area' : 'Select Picture Area'),
+        selected: selecting,
+        onPressed: scans.toggleArea,
+      ),
+      ScanButton('Clear Picture Area', onPressed: picked ? scans.clearArea : null),
+      ScanButton(
+        'Use on Whole Roll',
+        onPressed: picked && !selecting && scans.rollFrameCount >= 2 ? scans.areaOnRoll : null,
+      ),
+    ],
+  );
 }
 
 /// The phone's Picture Area page, laid out as its Crop page is: the viewer shows the whole
@@ -393,7 +403,8 @@ Section scanSetupSection(InspectorControls c, {bool lightFrames = true}) {
     'linear' => 'Auto (Linear γ1.0)',
     _ => 'Auto',
   };
-  return Section(title: 'Scan Setup', children: [
+  // What a roll was scanned with is a fact about it, not a change to put back: no dot here.
+  return Section(title: 'Scan Setup', initiallyOpen: false, children: [
     ?rollScope(scans, scans.setupOnWholeRoll, scans.setSetupOnWholeRoll),
     PickerField<String?>(
       label: 'Scanned With',
@@ -440,7 +451,14 @@ Section scanCorrectionSection(InspectorControls c) {
   final autoFlare = flare == null && flareRGB == null;
   final perChannelFlare = flareRGB != null && flareRGB.length == 3;
   final isMono = c.stock?['monochrome'] == true;
-  return Section(title: 'Scan Correction', children: [
+  final changed = (negative['crosstalk'] as num? ?? 1) != 0 ||
+      (negative['density'] as num? ?? 1) != 1 ||
+      !autoFlare;
+  // Put back, the scan separates nothing, reads as it measures, and has its flare measured.
+  void reset() =>
+      scans.read(const {'crosstalk': 0, 'density': null, 'flare': null, 'flareRGB': null});
+  return Section(
+      title: 'Scan Correction', initiallyOpen: false, changed: changed, onReset: reset, children: [
     AdjustmentRow(
       label: 'Colour Separation',
       detail: _separationDetail,
@@ -511,7 +529,17 @@ Section noiseSection(InspectorControls c) {
   final chroma = isMono ? 0.0 : chromaDenoiseOf(negative);
   final luma = lumaDenoiseOf(negative);
   final active = chroma > 0.001 || luma > 0.001;
-  return Section(title: 'Noise', children: [
+  final changed = (!isMono && chroma != defaultChromaDenoise) ||
+      luma > 0.001 ||
+      negative['denoiseDetail'] != null ||
+      negative['denoiseSize'] != null;
+  void reset() => scans.read(const {
+        'chromaDenoise': defaultChromaDenoise,
+        'lumaDenoise': null,
+        'denoiseDetail': null,
+        'denoiseSize': null,
+      });
+  return Section(title: 'Noise', initiallyOpen: false, changed: changed, onReset: reset, children: [
     if (!isMono)
       AdjustmentRow(
         label: 'Color Noise',

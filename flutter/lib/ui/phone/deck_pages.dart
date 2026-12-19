@@ -1,15 +1,14 @@
-// What each page of the phone's sheet holds: sections of the inspector's panels, regrouped by
-// what they act on. The sections are the desktop's own, so they behave the same.
+// What each page of the phone's sheet holds: a section of the stage's panel, or the part of one a
+// phone gives a page of its own. The sections are the desktop's own, so they behave the same.
 import 'package:flutter/widgets.dart';
 
 import '../../model/phone_decks.dart';
 import '../inspector/controls.dart';
 import '../inspector/crop_panel.dart';
-import '../inspector/develop_panel.dart';
-import '../inspector/expose_panel.dart';
 import '../inspector/film_panel.dart';
 import '../inspector/lens_filters.dart';
 import '../inspector/lens_section.dart';
+import '../inspector/light_panel.dart';
 import '../inspector/negative_panel.dart';
 import '../inspector/print_frame_section.dart';
 import '../inspector/print_panel.dart';
@@ -20,12 +19,37 @@ import '../kit/kit.dart';
 import 'phone_films.dart';
 
 List<Widget> deckPage(DeckPage page, InspectorControls c) => switch (page) {
+      DeckPage.exposure => [lightSection(c)],
+      DeckPage.balance => [whiteBalanceSection(c)],
+      DeckPage.color => [colorSection(c)],
+      DeckPage.grade => [gradeSection(c)],
+      DeckPage.filters => [lensFiltersSection(c)],
+      DeckPage.correction => [LensSection(editor: c.editor)],
+      DeckPage.longExposure => [?longExposureSection(c)],
+      DeckPage.hdr => [?hdrHighlightsSection(c)],
       DeckPage.films => [PhoneFilms(editor: c.editor)],
+      DeckPage.format => [?filmFormatSection(c)],
+      DeckPage.lab => [?developmentSection(c)],
+      DeckPage.grain => [...grainControls(c), newGrainPatternButton(c)],
+      DeckPage.grainModel => grainModelControls(c),
+      DeckPage.grainAdjust => filmGrainControls(c),
       DeckPage.halation => [?glowSection(c)],
       DeckPage.emulsion => [?colourSeparationSection(c)],
-      DeckPage.lab => [developmentSection(c), ?filmConditionSection(c), ?longExposureSection(c)],
-      DeckPage.format => [?filmFormatSection(c)],
-      DeckPage.negative => [negativeFilmSection(c)],
+      // The phone has no inspector heading to chart the tone curve above, so Output shows it.
+      DeckPage.output => [
+          if (c.editor.toneCurveShown) ToneCurveChart(editor: c.editor),
+          ...printOutputControls(c),
+          InfoRow('Color space', printColorSpaceLabel(c)),
+        ],
+      DeckPage.printAdjust => printAdjustControls(c),
+      DeckPage.printHdr => [?hdrSection(c)],
+      DeckPage.lamp => [?lampSection(c)],
+      DeckPage.frame => [PrintFrameSection(editor: c.editor)],
+      // The films a negative can be read as are a strip of pictures here, as a photograph's are.
+      DeckPage.negative => [
+          PhoneFilms(editor: c.editor),
+          negativeFilmSection(c, picker: false),
+        ],
       DeckPage.filmBase => [
           filmBaseSection(c),
           if (c.editor.negatives.readsCurrent) densityWindowSection(c),
@@ -36,28 +60,6 @@ List<Widget> deckPage(DeckPage page, InspectorControls c) => switch (page) {
           : [scanColourSection(c), noiseSection(c), ?updateReadingSection(c)],
       DeckPage.lightSource => [?lightSourceSection(c)],
       DeckPage.roll => rollPanel(c),
-      DeckPage.grain => c.hasFilm
-          ? [...grainControls(c), newGrainPatternButton(c)]
-          : const [Note('Choose a film in the Film Strip to give the photograph its grain.')],
-      DeckPage.grainModel => grainModelControls(c),
-      DeckPage.grainAdjust => filmGrainControls(c),
-      DeckPage.filters => [lensFiltersSection(c)],
-      DeckPage.correction => [LensSection(editor: c.editor)],
-      // The phone has no inspector heading to chart the tone curve above, so Output shows it.
-      DeckPage.output => [
-          if (c.editor.toneCurveShown) ToneCurveChart(editor: c.editor),
-          ...printOutputControls(c),
-          InfoRow('Color space', printColorSpaceLabel(c)),
-        ],
-      DeckPage.printHdr => [?hdrSection(c)],
-      DeckPage.printAdjust => printAdjustControls(c),
-      DeckPage.frame => [PrintFrameSection(editor: c.editor)],
-      DeckPage.lamp => [?lampSection(c)],
-      DeckPage.exposure => [lightSection(c)],
-      DeckPage.balance => [?sourceIlluminantSection(c), whiteBalanceSection(c)],
-      DeckPage.color => [colorSection(c)],
-      DeckPage.grade => [gradeSection(c)],
-      DeckPage.hdr => [?hdrHighlightsSection(c)],
       DeckPage.select => selectivePanel(c),
       DeckPage.crop => cropPanel(c),
     };

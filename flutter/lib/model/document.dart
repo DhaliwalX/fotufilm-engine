@@ -137,13 +137,11 @@ class PhotoDocument {
   /// Each one stays on show until its successor for a newer edit arrives.
   final filmThumbnails = ThumbnailSet();
   final presetThumbnails = ThumbnailSet();
-  final formatThumbnails = ThumbnailSet();
 
   /// Releases background sidebar/inspector thumbnails (e.g. when switching to another document).
   void clearThumbnails() {
     filmThumbnails.clear();
     presetThumbnails.clear();
-    formatThumbnails.clear();
   }
 
   /// Releases references to GPU-backed `ui.Image` instances held by this document on close so
