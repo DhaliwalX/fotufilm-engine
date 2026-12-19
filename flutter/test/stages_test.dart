@@ -34,6 +34,7 @@ class _OneFilm implements EngineConnection {
               'id': 'gold200',
               'name': 'Kodak Gold 200',
               'readsNegative': true,
+              'nativeFormat': '35mm',
               'defaultMedium': 'screen',
               'available': _controls,
               'media': [
@@ -344,6 +345,38 @@ void main() {
       expect(find.text('Choose a Film…'), findsNothing);
       expect(find.text('Change'), findsOneWidget);
       expect(find.text('Film Format'), findsOneWidget);
+    });
+
+    testWidgets('the film format is a slider of the gauges, resting on the film\'s own',
+        (tester) async {
+      final editor = (await showing(onFilm))..setPanel(Panel.film);
+      await pumpInspector(tester, editor);
+      AdjustmentRow slider() => tester.widget(find.byKey(const ValueKey('format')));
+      String named() => tester.widget<Text>(find.byKey(const ValueKey('namedValue'))).data!;
+      final formats = [for (final f in catalogue.filmFormats) f['id']];
+      // A stop a gauge, smallest to largest, the film's own named beside the label.
+      expect((slider().range.min, slider().range.max, slider().range.step),
+          (0, formats.length - 1, 1));
+      expect(named(), '35 mm');
+      expect(slider().value, formats.indexOf('35mm'));
+      expect(find.text('Following the film.'), findsOneWidget);
+      // Moved, it chooses another, in one step of the history however far it is dragged.
+      slider().onChanged(formats.indexOf('16mm').toDouble());
+      slider().onChanged(formats.indexOf('120').toDouble());
+      slider().onEnd!();
+      await tester.pump();
+      expect(editor.edit['format'], '120');
+      expect(named(), '120');
+      expect(find.text('Match the Film'), findsOneWidget);
+      // Back on the film's own stop it follows the film again.
+      slider().onChanged(formats.indexOf('35mm').toDouble());
+      slider().onEnd!();
+      await tester.pump();
+      expect(editor.edit['format'], isNull);
+      editor.undo();
+      expect(editor.edit['format'], '120');
+      editor.undo();
+      expect(editor.edit['format'], isNull);
     });
 
     testWidgets('a scanned negative\'s stages take its names, its reading first', (tester) async {

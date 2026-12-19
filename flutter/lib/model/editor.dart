@@ -369,9 +369,6 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     notifyListeners();
   }
 
-  /// Whether the format tiles show a quarter of the frame, where grain and halation tell.
-  @override
-  bool formatDetail = true;
   bool presetsTab = false;
   bool get autoAdjust => auto.active;
   bool comparing = false;
@@ -1056,11 +1053,6 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   void toggleHistogram() {
     _set(() => histogramOpen = !histogramOpen);
     if (histogramOpen) renderer?.schedule();
-  }
-
-  void setFormatDetail(bool value) {
-    _set(() => formatDetail = value);
-    renderer?.schedule();
   }
 
   // ── View ──────────────────────────────────────────────────────────────────────────────────

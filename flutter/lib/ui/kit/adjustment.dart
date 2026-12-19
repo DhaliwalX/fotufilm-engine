@@ -48,6 +48,7 @@ class AdjustmentRow extends StatelessWidget {
     this.reciprocal = false,
     this.enabled = true,
     this.accessory,
+    this.named,
   });
 
   final String label;
@@ -77,6 +78,10 @@ class AdjustmentRow extends StatelessWidget {
   /// An action on the label's line, at its end: Auto beside Print Exposure.
   final Widget? accessory;
 
+  /// The value's name, where a number says nothing: a film format's gauge. It is written at the
+  /// end of the label's line in the number field's place.
+  final String Function(double value)? named;
+
   @override
   Widget build(BuildContext context) {
     final trackMin = reciprocal ? 1e6 / range.max : range.min;
@@ -85,7 +90,9 @@ class AdjustmentRow extends StatelessWidget {
     final phone = PhoneStyle.of(context);
     final slider = TrackSlider(
       label: label,
-      describe: (t) => formatNumber(reciprocal ? (1e6 / t).roundToDouble() : range.snap(t)),
+      describe: (t) =>
+          named?.call(range.snap(t)) ??
+          formatNumber(reciprocal ? (1e6 / t).roundToDouble() : range.snap(t)),
       value: trackValue.clamp(trackMin, trackMax).toDouble(),
       min: trackMin,
       max: trackMax,
@@ -106,26 +113,35 @@ class AdjustmentRow extends StatelessWidget {
       child: IgnorePointer(
         ignoring: !enabled,
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          if (accessory == null)
+          if (accessory == null && named == null)
             FieldLabel(label, detail: detail)
           else
-            Row(children: [Expanded(child: FieldLabel(label, detail: detail)), accessory!]),
+            Row(children: [
+              Expanded(child: FieldLabel(label, detail: detail)),
+              ?accessory,
+              if (named != null)
+                Text(named!(value),
+                    key: const ValueKey('namedValue'),
+                    style: editorText(context, weight: FontWeight.w600)),
+            ]),
           const SizedBox(height: Metrics.labelGap),
           Row(children: [
             if (ends != null) _End(ends!.$1),
             Expanded(child: slider),
             if (ends != null) _End(ends!.$2),
-            const SizedBox(width: 4),
-            NumberBox(
-              value: value,
-              scale: displayUnitOnDesktop ? readoutScale : 1,
-              suffix: displayUnitOnDesktop ? unit : '',
-              decimals: displayUnitOnDesktop ? _readoutDecimals(range, unit, readoutScale) : 3,
-              onSubmitted: (v) {
-                onChanged(v.clamp(range.min, range.max).toDouble());
-                onEnd?.call();
-              },
-            ),
+            if (named == null) ...[
+              const SizedBox(width: 4),
+              NumberBox(
+                value: value,
+                scale: displayUnitOnDesktop ? readoutScale : 1,
+                suffix: displayUnitOnDesktop ? unit : '',
+                decimals: displayUnitOnDesktop ? _readoutDecimals(range, unit, readoutScale) : 3,
+                onSubmitted: (v) {
+                  onChanged(v.clamp(range.min, range.max).toDouble());
+                  onEnd?.call();
+                },
+              ),
+            ],
           ]),
         ]),
       ),
@@ -153,7 +169,7 @@ class AdjustmentRow extends StatelessWidget {
               ]),
             ),
             if (accessory != null) ...[accessory!, const SizedBox(width: 6)],
-            Text(readout(value, range, unit, scale: readoutScale),
+            Text(named?.call(value) ?? readout(value, range, unit, scale: readoutScale),
                 style: editorText(context,
                     size: TextSizes.label,
                     color: palette.text.withValues(alpha: resting ? .45 : .85))),

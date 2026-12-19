@@ -1,5 +1,5 @@
 // The film's panel, the second stage, Film & Lab: the loaded film on a card that changes it, its
-// format chosen by eye and its development, which start open, then its grain, its glow and its
+// format on a slider and its development, which start open, then its grain, its glow and its
 // colour separation, folded until wanted. A film with a fixed profile has none of its settings.
 // A scanned negative's film is its reading (negative_panel.dart).
 import 'dart:ui' as ui;
@@ -13,7 +13,7 @@ import '../theme/theme.dart';
 import '../workspace/film_library.dart' show ShownFilmRow;
 import '../workspace/picture.dart';
 import 'controls.dart';
-import 'format_picker.dart';
+import 'format_slider.dart';
 
 /// A chosen format goes back to the camera's or the film's; otherwise which one is followed.
 List<Widget> _following(EditorModel editor) {
@@ -147,7 +147,7 @@ class LoadedFilmCard extends StatelessWidget {
   }
 }
 
-/// The format chosen by eye; a fixed profile has none.
+/// The format, on its slider; a fixed profile has none.
 Section? filmFormatSection(InspectorControls c) {
   if (c.fixedSettings) return null;
   final editor = c.editor;
@@ -157,12 +157,7 @@ Section? filmFormatSection(InspectorControls c) {
     changed: c.changed(values: rest),
     onReset: () => c.reset(values: rest),
     children: [
-      FormatPicker(editor: editor),
-      SwitchRow(
-        label: 'Magnified Detail',
-        value: editor.formatDetail,
-        onChanged: editor.setFormatDetail,
-      ),
+      FormatSlider(editor: editor),
       ..._following(editor),
     ],
   );
