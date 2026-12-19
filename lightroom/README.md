@@ -70,7 +70,9 @@ talk through the request's folder (`flutter/lib/model/panel_session.dart`):
    editor has them (`flutter/lib/model/panel_controls.dart`) and a picture to show.
 2. The panel is built from that list, so it never has a list of its own to fall behind. A
    change is written as `command-<n>.json`; Fotufilm applies it, develops a new picture and
-   answers with a new `state.json`.
+   answers with a new `state.json`. A slider's drag is sent once, where it comes to rest:
+   Lightroom Classic keeps every picture a panel has shown until it quits (about 43 MB for
+   each on 15.3), so the panel asks for no picture it is about to replace.
 3. Apply asks Fotufilm to export every photo of the request. The plugin adds each result to
    the catalogue, stacked on its original, and copies the original's rating, flag, colour
    label, title, caption, copyright and keywords. Temporary adjusted 16-bit TIFFs are deleted

@@ -5,7 +5,8 @@
 -- flutter/lib/model/panel_session.dart describes:
 --
 --   command-<n>.json   what the panel asks, in order: {"set": {id: value}}, {"reset": true},
---                      {"apply": true}, {"close": true}
+--                      {"apply": true}, {"close": true}. A slider's drag is one "set", where
+--                      the hand came to rest.
 --   alive              rewritten while the panel is open, so Fotufilm quits if Lightroom goes
 --   state.json         Fotufilm's answer: the controls as they stand (each with an id, a title,
 --                      a tab, a section, a kind, a value and whether this film offers it), the
@@ -36,6 +37,12 @@ local places = 1000
 -- How long Fotufilm has to open the photo, answer a change, and export one photograph.
 local startSeconds, answerSeconds, exportSeconds = 90, 45, 300
 local tick = 0.05
+-- How many ticks a control must rest before its change is sent. A slider reports every place
+-- its handle passes, and each change sent comes back as a picture; Lightroom keeps every picture
+-- a panel has shown for as long as it runs (Lightroom Classic 15.3 held about 43 MB for each
+-- 720 × 480 one, closed panels included), so a drag is sent where the hand rests, not along
+-- its way.
+local restTicks = 3
 
 -- The time in seconds, and whether a process id is still running; tests may substitute either.
 Panel.clock = os.time
@@ -282,14 +289,15 @@ local function watch(props, ui, count)
       end
       ui.pending[control.id] = value
       ui.unsent[index] = true
+      ui.rested = 0
       -- Until it is sent, no answer is about it.
       ui.changed[index] = math.huge
     end)
   end
 end
 
--- The panel's work while it is open: keeps Fotufilm alive, sends what changed one command at
--- a time, and shows each answer. Ends when the panel closes, Apply finishes, or Fotufilm exits.
+-- The panel's work while it is open: keeps Fotufilm alive, sends what changed once the controls
+-- have rested, one command at a time, and shows each answer. Ends when the panel closes, Apply finishes, or Fotufilm exits.
 local function serve(session, props, ui)
   local awaiting, asked, checkedPid = nil, now(), now()
   local function acceptState(state)
@@ -336,16 +344,19 @@ local function serve(session, props, ui)
         awaiting = session.send { reset = true }
         if not awaiting then props.status = 'Could not send reset to Fotufilm.' end
       elseif next(ui.pending) then
-        local changes = ui.pending
-        ui.pending = {}
-        local sent = session.send { set = changes }
-        if sent then
-          awaiting = sent
-          for index in pairs(ui.unsent) do ui.changed[index] = awaiting end
-          ui.unsent = {}
-        else
-          ui.pending = changes
-          props.status = 'Could not send changes to Fotufilm.'
+        -- Still moving: nothing goes, Apply included, until the controls have rested.
+        if ui.rested >= restTicks then
+          local changes = ui.pending
+          ui.pending = {}
+          local sent = session.send { set = changes }
+          if sent then
+            awaiting = sent
+            for index in pairs(ui.unsent) do ui.changed[index] = awaiting end
+            ui.unsent = {}
+          else
+            ui.pending = changes
+            props.status = 'Could not send changes to Fotufilm.'
+          end
         end
       elseif ui.apply and not ui.applying then
         local sent = session.send { apply = true }
@@ -364,6 +375,7 @@ local function serve(session, props, ui)
         if props.status == '' then props.status = 'Developing…' end
       end
     end
+    ui.rested = ui.rested + 1
     LrTasks.sleep(tick)
   end
 end
@@ -455,6 +467,7 @@ function Panel.run(options)
     local props = LrBinding.makePropertyTable(context)
     ui = {
       controls = state.controls, shown = {}, items = {}, changed = {}, unsent = {}, pending = {},
+      rested = restTicks,
     }
     local view, firstTab = tabs(f, state.controls)
     props.tab = firstTab
