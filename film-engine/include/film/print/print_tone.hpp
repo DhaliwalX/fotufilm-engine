@@ -17,6 +17,15 @@ enum class PrintToneMode : uint32_t {
     Fixed    = 3, // Lab-grade curve + BPC with 0 EV auto-shift (honors manual Dmin/Dmax window)
 };
 
+// Smooth optical print log-exposure roll-off family (tested head-to-head on GPU across all papers).
+enum class PrintRolloffMode : uint32_t {
+    Log      = 0, // s * ln(1 + x/s)             (C1, transforms exp paper toe/shoulder to exact power-law)
+    Sqrt     = 1, // s * (sqrt(1 + 2x/s) - 1)    (C1, stretched-exponential tail, maximal mid/high separation)
+    Asinh    = 2, // s * asinh(x/s)              (C2 at mid-grey, exact power-law tail)
+    C2Sqrt   = 3, // s * t / (1 + t^2)^(1/4)     (C2 at mid-grey, sqrt tail, zero log/pow)
+    Rational = 4, // s * x / (x + s)             (C1, bounded Michaelis-Menten / Reinhard)
+};
+
 struct PrintToneState {
     bool valid = false;
     graph::PrintToneParamsGPU  tone{};
@@ -37,6 +46,7 @@ struct PrintToneState {
 
 struct PrintToneControls {
     PrintToneMode        mode                          = PrintToneMode::Off;
+    PrintRolloffMode     rolloff_mode                  = PrintRolloffMode::Log;
     float                midtone_bias_ev               = 0.0f;
     float                shoulder_protect              = 1.0f; // [0..1]
     float                shadow_open                   = 1.0f; // [0..1]
@@ -50,17 +60,20 @@ struct PrintToneControls {
 
 // Extracted directly from the real 256-sample PrintCalibProbe GPU pass through H&D + PrintToXYZLUT!
 struct PaperCalibration {
-    bool                 valid      = false;
-    float                sign_dir   = 1.0f;  // +1 neg-working print, -1 pos-working print
-    float                logh_min   = -3.0f;
-    float                logh_max   = 1.0f;
-    float                k_origin   = 0.0f;  // Scalar receiver log10(H) origin
-    float                k_mid      = 0.0f;  // Y = 0.18 print-light key
-    float                k_hi_knee  = 0.20f; // Y = 0.38 (+1.1 stops)
-    float                k_white    = 0.55f; // ~97.5% of paper white
-    float                k_sh_knee  = -0.20f;// Y = 0.085 (-1.1 stops)
-    float                k_black    = -0.55f;// 0.18% above paper D_max
-    float                k_per_stop = 0.18f; // log10(H) per visual stop around mid-grey
+    bool                 valid            = false;
+    float                sign_dir         = 1.0f;   // +1 neg-working print, -1 pos-working print
+    float                logh_min         = -3.0f;
+    float                logh_max         = 1.0f;
+    float                k_origin         = 0.0f;   // Scalar receiver log10(H) origin
+    float                k_mid            = 0.0f;   // Y = 0.18 print-light key
+    float                k_hi_knee        = 0.20f;  // Y = 0.38 (+1.1 stops)
+    float                k_hi_ref         = 0.45f;  // ~90.5% of paper white (L* ~ 96.2 target for +6 EV)
+    float                k_white          = 0.55f;  // ~94.5% of paper white
+    float                k_sh_knee        = -0.20f; // Y = 0.085 (-1.1 stops)
+    float                k_sh_z2          = -0.36f; // ~0.85% above paper D_max (Zone II sculpted shadow anchor)
+    float                k_black          = -0.55f; // ~0.20% above paper D_max (deep velvet black)
+    float                k_per_stop       = 0.18f;  // log10(H) per visual display stop around mid-grey
+    float                scene_k_per_stop = 0.185f; // Source film density per scene stop (~gamma_film * log10(2))
     std::array<float, 3> white_xyz{0.95045593f, 1.0f, 1.08905775f};
     std::array<float, 3> black_xyz{0.0020f, 0.0020f, 0.0020f};
     std::array<float, 2> white_oklab_ab{0.0f, 0.0f};

@@ -694,32 +694,50 @@ public final class HostEngine {
         options.cameraSensor = cameraSensor
         if let film {
             options.unexposedEdge = unexposedEdge
-            let targetEngine = engineOverride ?? renderEngine
-            let paper = options.paper(for: film)
-            // When the user explicitly selects a Meter Region on a Vogel photograph printed to an
-            // eligible medium (Digital Reference, RA-4 paper, or cinema print), activate Stage 1
-            // PrintMeterGrid + Stage 2 SDRBounded so the selected region actively meters the print.
-            if targetEngine == .vogel,
-               options.meterRectExplicit,
-               options.meterRegion != nil,
-               !film.isReversal, !film.isReflectionPrint,
-               paper != .cineonLog,
-               (paper == .screen || Enlarger.illuminates(stock: film, paper: paper)
-                || PrinterLights.applies(stock: film, paper: paper)) {
-                if options.printToneMode == .off {
-                    options.printToneMode = .global
-                }
-                if options.deliveryIntent == .legacy {
-                    options.deliveryIntent = (options.printHDREnabled && paper.supportsPrintHDR) ? .hdr : .sdrBounded
-                }
-            }
-            if targetEngine == .vogel, options.printHDREnabled, paper.supportsPrintHDR {
-                options.deliveryIntent = .hdr
-            }
+            applyVogelPrintToneDefaults(&options, film: film, targetEngine: engineOverride ?? renderEngine)
         }
         try develop(scene, width: width, height: height, film: film, options: options,
                     frameIndex: frameIndex, realtime: realtime, exactMath: exactMath,
                     engineOverride: engineOverride, into: target)
+    }
+
+    private func applyVogelPrintToneDefaults(_ options: inout FotufilmEngine.Options,
+                                             film: FilmStock,
+                                             targetEngine: HostRenderEngine) {
+        guard targetEngine == .vogel else { return }
+        let paper = options.paper(for: film)
+        let isOpticalColorPrint = !film.isReflectionPrint && !film.isMonochrome
+            && paper != .negative && paper != .cineonLog
+            && (Enlarger.illuminates(stock: film, paper: paper)
+                || PrinterLights.applies(stock: film, paper: paper))
+        // When the user explicitly selects a Meter Region on a Vogel photograph printed to an
+        // eligible medium (Digital Reference, RA-4 paper, or cinema print), activate Stage 1
+        // PrintMeterGrid + Stage 2 SDRBounded so the selected region actively meters the print.
+        if options.meterRectExplicit,
+           options.meterRegion != nil,
+           !film.isReversal, !film.isReflectionPrint,
+           paper != .cineonLog,
+           (paper == .screen || isOpticalColorPrint) {
+            if options.printToneMode == .off {
+                options.printToneMode = .global
+            }
+            if options.deliveryIntent == .legacy {
+                options.deliveryIntent = (options.printHDREnabled && paper.supportsPrintHDR) ? .hdr : .sdrBounded
+            }
+        } else if isOpticalColorPrint {
+            // Optical print papers and cinema release prints use the smooth log optical roll-off
+            // (PrintToneMode::Fixed + SDRBounded) by default so steep paper H&D curves never crush
+            // shadows or hard-clip highlights while keeping 0 EV auto-shift and 1:1 trim control.
+            if options.printToneMode == .off {
+                options.printToneMode = .fixed
+            }
+            if options.deliveryIntent == .legacy {
+                options.deliveryIntent = (options.printHDREnabled && paper.supportsPrintHDR) ? .hdr : .sdrBounded
+            }
+        }
+        if options.printHDREnabled, paper.supportsPrintHDR {
+            options.deliveryIntent = .hdr
+        }
     }
 
     /// A video frame's decoded 8-bit Display P3 codes developed in one pass, as the Mac app plays
@@ -730,7 +748,8 @@ public final class HostEngine {
                          keepsCodes: Bool,
                          engineOverride: HostRenderEngine? = nil) throws -> (developed: [UInt8], original: [UInt8]?)? {
         guard let film = stock(edit.edit.stock) else { return nil }
-        let options = try options(edit, stock: film, contentHeadroom: contentHeadroom)
+        var options = try options(edit, stock: film, contentHeadroom: contentHeadroom)
+        applyVogelPrintToneDefaults(&options, film: film, targetEngine: engineOverride ?? renderEngine)
         guard options.transportConstruction(for: film) == nil,
               !options.paper(for: film).deliversCodeValues else { return nil }
         let shouldContinue = continuation()

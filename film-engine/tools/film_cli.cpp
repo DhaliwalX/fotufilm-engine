@@ -404,7 +404,11 @@ void printUsage() {
               << "  --camera-linear                  Treat input PFM/PPM as white-balanced camera-linear RGB (Tier 1B Mode 1)\n"
               << "  --camera-matrix <m0,...,m8>      Optional 3x3 row-major camera->Rec.2020 matrix for Tier 1B Mode 2\n"
               << "  --match-wb 0|1                   Match scene illuminant to stock reference (default: 0 = D65)\n"
-              << "  --print-tone 0|1                 Enable automatic global print tone mapping (default: 0)\n";
+              << "  --print-tone 0|1|3               Print tone mode: 0=off, 1=global, 3=fixed (default: 0)\n"
+              << "  --print-rolloff log|sqrt|asinh|c2sqrt|rational  Optical print roll-off curve (default: log)\n"
+              << "  --delivery-intent legacy|sdr|hdr Display delivery intent (default: sdr when --print-tone != 0)\n"
+              << "  --shadow-detail <0..1>           Print shadow detail opening (default: 0)\n"
+              << "  --highlight-detail <0..1>        Print highlight detail roll-off (default: 0)\n";
 }
 
 bool loadCameraSsfJson(const std::string& path, std::array<Spectrum81, 3>& out_ssf) {
@@ -452,6 +456,7 @@ int main(int argc, char** argv) {
     float captureKelvin = 0.0f;
     bool cameraLinear = false;
     float sceneKelvin = 0.0f; // >0 => apply illuminant mismatch relative to stock's reference_illuminant_kelvin
+    bool deliveryIntentExplicit = false;
 
     UnifiedGraphConfig cfg{};
     cfg.simulate.stock_id            = "vision500t";
@@ -628,9 +633,41 @@ int main(int argc, char** argv) {
         } else if (a == "--match-wb") {
             if (!requireVal(val) || !parseBool01(a, val, cfg.simulate.match_working_white_balance)) return 2;
         } else if (a == "--print-tone") {
-            bool on = false;
-            if (!requireVal(val) || !parseBool01(a, val, on)) return 2;
-            cfg.print_tone.mode = on ? PrintToneMode::Global : PrintToneMode::Off;
+            if (!requireVal(val)) return 2;
+            if (val == "0" || val == "off")         cfg.print_tone.mode = PrintToneMode::Off;
+            else if (val == "1" || val == "global") cfg.print_tone.mode = PrintToneMode::Global;
+            else if (val == "3" || val == "fixed")  cfg.print_tone.mode = PrintToneMode::Fixed;
+            else { std::cerr << "Error: Invalid --print-tone: " << val << " (expected 0|1|3|off|global|fixed)\n"; return 2; }
+            if (!deliveryIntentExplicit && cfg.print_tone.mode != PrintToneMode::Off) {
+                cfg.display.delivery_intent = DisplayDeliveryIntent::SDRBounded;
+            }
+        } else if (a == "--print-rolloff") {
+            if (!requireVal(val)) return 2;
+            if (val == "log")           cfg.print_tone.rolloff_mode = PrintRolloffMode::Log;
+            else if (val == "sqrt")     cfg.print_tone.rolloff_mode = PrintRolloffMode::Sqrt;
+            else if (val == "asinh")    cfg.print_tone.rolloff_mode = PrintRolloffMode::Asinh;
+            else if (val == "c2sqrt")   cfg.print_tone.rolloff_mode = PrintRolloffMode::C2Sqrt;
+            else if (val == "rational") cfg.print_tone.rolloff_mode = PrintRolloffMode::Rational;
+            else { std::cerr << "Error: Invalid --print-rolloff: " << val << "\n"; return 2; }
+        } else if (a == "--delivery-intent") {
+            if (!requireVal(val)) return 2;
+            deliveryIntentExplicit = true;
+            if (val == "legacy")     cfg.display.delivery_intent = DisplayDeliveryIntent::Legacy;
+            else if (val == "sdr")   cfg.display.delivery_intent = DisplayDeliveryIntent::SDRBounded;
+            else if (val == "hdr")   cfg.display.delivery_intent = DisplayDeliveryIntent::HDR;
+            else { std::cerr << "Error: Invalid --delivery-intent: " << val << "\n"; return 2; }
+        } else if (a == "--shadow-detail") {
+            float v = 0.0f;
+            if (!requireVal(val) || !parseF32(a, val, v)) return 2;
+            cfg.transmission_print.shadow_detail = v;
+            cfg.paper_color.shadow_detail        = v;
+            cfg.digital_output.shadow_detail     = v;
+        } else if (a == "--highlight-detail") {
+            float v = 0.0f;
+            if (!requireVal(val) || !parseF32(a, val, v)) return 2;
+            cfg.transmission_print.highlight_detail = v;
+            cfg.paper_color.highlight_detail        = v;
+            cfg.digital_output.highlight_detail     = v;
         } else if (a == "--gamut") {
             if (!requireVal(val)) return 2;
             if (val == "srgb")         cfg.display.gamut = DisplayGamut::SRGB;

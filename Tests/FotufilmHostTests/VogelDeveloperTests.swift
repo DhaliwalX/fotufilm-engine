@@ -1266,5 +1266,104 @@ final class VogelDeveloperTests: XCTestCase {
                            "HostEngine.render with Tier 1B must preserve 18% neutral grey balance (ch \(c))")
         }
     }
+
+    /// Verifies that Vogel optical print papers (Endura Premier, Ektacolor Edge, Vision 2383)
+    /// use the smooth optical log roll-off by default in `HostEngine.develop(_:edit:)`,
+    /// preserving sculpted Zone I–III shadow separation and unclipped highlights up to +8 EV
+    /// while honoring manual Print Exposure trim monotonically.
+    func testOpticalPrintPaperSmoothRolloffDefaults() throws {
+        let engine = try HostEngine()
+        guard engine.stock("portra400") != nil, engine.stock("vision500t") != nil else {
+            throw XCTSkip("portra400 or vision500t stock unavailable")
+        }
+
+        let steps = 15
+        let stepW = 20
+        let w = steps * stepW
+        let h = 64
+        var wedge = [Float](repeating: 1.0, count: w * h * 4)
+        for y in 0..<h {
+            for x in 0..<w {
+                let i = (y * w + x) * 4
+                let v: Float = (y >= 8 && y < 44) ? (0.18 * exp2(Float(-6 + x / stepW))) : 0.18
+                wedge[i] = v; wedge[i + 1] = v; wedge[i + 2] = v; wedge[i + 3] = 1.0
+            }
+        }
+
+        func p3ToLstar(_ r8: Double, _ g8: Double, _ b8: Double) -> Double {
+            func toLin(_ c: Double) -> Double {
+                let x = min(max(c / 255.0, 0.0), 1.0)
+                return x <= 0.04045 ? (x / 12.92) : pow((x + 0.055) / 1.055, 2.4)
+            }
+            let y = 0.22897456 * toLin(r8) + 0.69173852 * toLin(g8) + 0.07928691 * toLin(b8)
+            let f = y > 0.008856 ? cbrt(y) : (7.787 * y + 16.0 / 116.0)
+            return 116.0 * f - 16.0
+        }
+
+        func renderPaper(_ stockID: String, medium: String, printExposure: Double = 0.0) throws -> (L: [Double], maxCode: Int) {
+            var profile: [String: Any] = [:]
+            if printExposure != 0.0 { profile["printExposure"] = printExposure }
+            let req: [String: Any] = [
+                "edit": [
+                    "stock": stockID,
+                    "params": ["grain": 0.0],
+                    "profile": profile,
+                ] as [String: Any],
+                "profileRequest": [
+                    "medium": medium,
+                    "controls": profile,
+                ] as [String: Any],
+            ]
+            let decoded = try JSONDecoder().decode(
+                WebNativeEdit.self, from: JSONSerialization.data(withJSONObject: req))
+            var rgba = [UInt8](repeating: 0, count: w * h * 4)
+            try rgba.withUnsafeMutableBytes { buf in
+                let target = HostEngine.Target(
+                    maxEdge: max(w, h), format: .rgba8DisplayP3,
+                    pixels: buf.baseAddress!, rowBytes: w * 4, capacity: buf.count)
+                try engine.develop(wedge, width: w, height: h, contentHeadroom: 1.0,
+                                   edit: decoded, engineOverride: .vogel, into: target)
+            }
+            var ls = [Double](repeating: 0, count: steps)
+            var maxCode = 0
+            for s in 0..<steps {
+                var r = 0.0, g = 0.0, b = 0.0, n = 0.0
+                for y in 14..<38 {
+                    for x in (s * stepW + 4)..<((s + 1) * stepW - 4) {
+                        let i = (y * w + x) * 4
+                        let cr = Int(rgba[i]), cg = Int(rgba[i + 1]), cb = Int(rgba[i + 2])
+                        maxCode = max(maxCode, max(cr, max(cg, cb)))
+                        r += Double(cr); g += Double(cg); b += Double(cb); n += 1
+                    }
+                }
+                ls[s] = p3ToLstar(r / n, g / n, b / n)
+            }
+            return (ls, maxCode)
+        }
+
+        let endura = try renderPaper("portra400", medium: "endura-premier")
+        let ekta = try renderPaper("portra400", medium: "ektacolor-edge")
+        let v2383 = try renderPaper("vision500t", medium: "vision-2383")
+
+        // Sculpted shadows (no black crush) and unclipped highlights up to +8 EV.
+        XCTAssertGreaterThan(endura.L[4] - endura.L[2], 5.5, "Endura Premier shadows must stay sculpted (-4..-2 EV)")
+        XCTAssertGreaterThan(endura.L[11] - endura.L[8], 8.5, "Endura Premier highlights must separate smoothly (+2..+5 EV)")
+        XCTAssertGreaterThan(endura.L[14], endura.L[12] + 0.4, "Endura Premier highlights must stay unclipped to +8 EV")
+        XCTAssertLessThan(endura.maxCode, 255, "Endura Premier must not hard-clip highlights to 255")
+
+        XCTAssertGreaterThan(ekta.L[4] - ekta.L[2], 7.0, "Ektacolor Edge shadows must stay sculpted (-4..-2 EV)")
+        XCTAssertLessThan(ekta.maxCode, 255, "Ektacolor Edge must not hard-clip highlights to 255")
+
+        XCTAssertGreaterThan(v2383.L[6], 45.0, "Vision 2383 must center 0 EV at luminous display mid-grey")
+        XCTAssertLessThan(v2383.L[6], 54.0, "Vision 2383 must center 0 EV at luminous display mid-grey")
+        XCTAssertGreaterThan(v2383.L[4] - v2383.L[2], 9.0, "Vision 2383 shadows must stay sculpted (-4..-2 EV)")
+        XCTAssertLessThan(v2383.maxCode, 255, "Vision 2383 must not hard-clip highlights to 255")
+
+        // Manual printExposure trim moves mid-grey brighter monotonically with zero clip.
+        let enduraBright = try renderPaper("portra400", medium: "endura-premier", printExposure: 1.0)
+        XCTAssertGreaterThan(enduraBright.L[6], endura.L[6] + 12.0,
+                             "Manual printExposure +1 EV must brighten midtones cleanly under Fixed print tone")
+        XCTAssertLessThan(enduraBright.maxCode, 255, "Brightened +1 EV print must remain unclipped")
+    }
     #endif
 }
