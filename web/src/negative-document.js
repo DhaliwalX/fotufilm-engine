@@ -329,15 +329,21 @@ export function suggestionName({ films }) {
 // Whether a film has a negative to read a scan as: slides and papers do not.
 export const readsNegative = (stock) => stock?.readsNegative === true;
 
+// The film a negative with nothing else to go on opens on.
+export const NEGATIVE_FALLBACK_STOCK = "portra400";
+
 // The film a new negative opens on: the first film its base looks like, else the film already
-// chosen, else the first film that reads negatives.
+// chosen, else Portra 400 (NEGATIVE_FALLBACK_STOCK), else the first film that reads negatives.
 export function negativeStartingStock(image, stocks, current) {
   const readable = stocks.filter(readsNegative);
   const ids = new Set(readable.map(({ id }) => id));
   const suggested = (image?.negative?.suggestions ?? [])
     .flatMap(({ films }) => films.map(({ id }) => id))
     .find((id) => ids.has(id));
-  return suggested ?? (ids.has(current) ? current : (readable[0]?.id ?? null));
+  if (suggested) return suggested;
+  if (ids.has(current)) return current;
+  if (ids.has(NEGATIVE_FALLBACK_STOCK)) return NEGATIVE_FALLBACK_STOCK;
+  return readable[0]?.id ?? null;
 }
 
 // A saved edit's reading, or an error for one that cannot be read.
