@@ -447,7 +447,8 @@ linear samples. Sixteen-bit storage alone does not establish linearity. Use unad
 scans: automatic levels, local contrast, clipping and prior inversion cannot be undone.
 
 The film chosen in the film library is the film the scan is read as; only negative films
-are offered, and the scan starts on the film its clear base looks like. The scan is
+are offered, and the scan starts on the film its clear base looks like, else on the film
+already chosen, else on Portra 400. The scan is
 measured against its clear film base: estimated from the thinnest film of the scan, or
 sampled from a patch of developed, unexposed film, avoiding the holder, sprocket holes,
 edge numbers and image detail. Each record's density above the base is balanced on the

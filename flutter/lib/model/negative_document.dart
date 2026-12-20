@@ -428,8 +428,11 @@ bool _sameValue(Object? a, Object? b) {
   return a == b;
 }
 
+/// The film a negative with nothing else to go on opens on.
+const negativeFallbackStock = 'portra400';
+
 /// The film a new negative opens on: the first film its base looks like, else the film already
-/// chosen, else the first film that reads negatives.
+/// chosen, else Portra 400 (`negativeFallbackStock`), else the first film that reads negatives.
 String? negativeStartingStock(Json? scan, List<Json> stocks, String? current) {
   final ids = [for (final s in stocks) if (readsNegative(s)) s['id'] as String];
   final suggestions = ((scan?['suggestions'] as List?) ?? const []).cast<Map>();
@@ -439,6 +442,7 @@ String? negativeStartingStock(Json? scan, List<Json> stocks, String? current) {
     }
   }
   if (ids.contains(current)) return current;
+  if (ids.contains(negativeFallbackStock)) return negativeFallbackStock;
   return ids.firstOrNull;
 }
 

@@ -508,15 +508,20 @@ extension NegativeDocument {
         FilmRender.render(source: .scan(self), state: state, longEdge: longEdge)?.image
     }
 
+    /// The film a scan with nothing else to go on opens on.
+    static let fallbackStockID = "portra400"
+
     /// The film a new scan opens on, as the desktop chooses it: the first installed film its base
-    /// looks like, else the house film when it reads negatives, else the first that does.
+    /// looks like, else the film chosen in settings when it reads negatives, else Portra 400
+    /// (`fallbackStockID`), else the first that reads negatives.
     static func startingStockID(
         suggestions: [NegativeFilmSuggestions.Suggestion]) -> String {
         let wall = FilmChoice.negativeWall.map(\.id).filter { !StockPreset.isNoFilm($0) }
         if let suggested = suggestions.flatMap({ $0.films.map(\.id) }).first(where: wall.contains) {
             return suggested
         }
-        return wall.contains(StockPreset.defaultID) ? StockPreset.defaultID
+        if let chosen = AppSettings.storedStockID, wall.contains(chosen) { return chosen }
+        return wall.contains(fallbackStockID) ? fallbackStockID
             : wall.first ?? StockPreset.noFilmID
     }
 }

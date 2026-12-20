@@ -39,7 +39,9 @@ void main() {
     };
     expect(negativeStartingStock(scan, stocks, null), 'portra400');
     expect(negativeStartingStock(null, stocks, 'gold200'), 'gold200');
-    expect(negativeStartingStock(null, stocks, 'ektachrome'), 'gold200');
+    expect(negativeStartingStock(null, stocks, 'ektachrome'), 'portra400');
+    expect(negativeStartingStock(null, stocks, null), 'portra400');
+    expect(negativeStartingStock(null, stocks.take(2).toList(), null), 'gold200');
     expect(negativeStartingStock(null, const [], null), isNull);
   });
 
