@@ -252,13 +252,48 @@ int main(int argc, char** argv) {
         if (cs800) {
             FilmSimulateParams sim{};
             sim.stock_id = "cinestill800t";
-            const auto scWide = resolveOpticalScatter(*cs800, sim);
-            EXPECT_TRUE(!scWide.active_halo_near && scWide.active_halo_base,
-                        "cinestill800t returns all its halation through the wide (0.14 mm) lobe by default");
-            sim.halation_near_share = 0.714f;
             const auto sc = resolveOpticalScatter(*cs800, sim);
             EXPECT_TRUE(sc.active_halo_near && sc.active_halo_base && sc.halo.has_return_matrix,
-                        "cinestill800t activates both near (0.035 mm) + base (0.14 mm) halation & 3x3 return matrix");
+                        "cinestill800t activates both physical base-reflection lobes (near + wide) & 3x3 return matrix by default");
+            EXPECT_TRUE(sc.halo.near_halo_mm >= 0.25f && sc.halo.base_halo_mm >= 0.70f &&
+                            sc.halo.weights_rgb[0] > 0.15f && sc.halo.near_share >= 0.5f,
+                        "cinestill800t derives wide multi-bounce clear-support lobes (~0.34/0.90 mm) and physical return strength");
+
+            if (auto v500 = ctx.pack().resolveFilmStock("vision500t"); v500) {
+                FilmSimulateParams vSim{};
+                vSim.stock_id = "vision500t";
+                const auto scV = resolveOpticalScatter(*v500, vSim);
+                EXPECT_TRUE(!scV.active_halo_near && scV.active_halo_base && scV.halo.weights_rgb[0] < 0.002f,
+                            "vision500t stays single-lobe remjet-backed without extra near-halo pass");
+            }
+
+            // Slider regression guards: halation_scale > 3x, halation_haze_mm widens in quadrature, anti_halation_scale > 2x.
+            {
+                FilmSimulateParams s3{}, s10{};
+                s3.stock_id = "portra400"; s3.halation_scale = 3.0f;
+                s10.stock_id = "portra400"; s10.halation_scale = 10.0f;
+                if (auto p400 = ctx.pack().resolveFilmStock("portra400"); p400) {
+                    const auto h3 = resolveEffectiveHalation(*p400, s3);
+                    const auto h10 = resolveEffectiveHalation(*p400, s10);
+                    EXPECT_TRUE(h10.weights_rgb[0] > h3.weights_rgb[0] * 2.5f,
+                                "halation_scale continues increasing past 3x across the +6-stop slider range");
+                }
+                FilmSimulateParams hBase{}, hHaze{};
+                hBase.stock_id = "cinestill800t";
+                hHaze.stock_id = "cinestill800t";
+                hHaze.halation_haze_mm = 0.10f; // 100 um Base Haze max
+                const auto rBase = resolveEffectiveHalation(*cs800, hBase);
+                const auto rHaze = resolveEffectiveHalation(*cs800, hHaze);
+                EXPECT_TRUE(rHaze.near_halo_mm > rBase.near_halo_mm && rHaze.base_halo_mm > rBase.base_halo_mm,
+                            "halation_haze_mm widens both halo lobes in quadrature rather than shrinking them");
+                FilmSimulateParams ah2{}, ah4{};
+                ah2.stock_id = "cinestill800t"; ah2.anti_halation_scale = 2.0f;
+                ah4.stock_id = "cinestill800t"; ah4.anti_halation_scale = 4.0f;
+                const auto rAh2 = resolveEffectiveHalation(*cs800, ah2);
+                const auto rAh4 = resolveEffectiveHalation(*cs800, ah4);
+                EXPECT_TRUE(rAh4.weights_rgb[0] < rAh2.weights_rgb[0] * 0.5f,
+                            "anti_halation_scale continues attenuating above 2.0 up to 4.0");
+            }
 
             constexpr uint32_t W = 1024u, H = 128u;
             std::vector<float> pix(static_cast<size_t>(W) * H * 4u, 0.01f);
@@ -279,6 +314,8 @@ int main(int argc, char** argv) {
                                              TextureUsage::RenderTarget | TextureUsage::CopySrc, "Cs800HaloOn"});
             auto outOff = dev.createTexture({W, H, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
                                              TextureUsage::RenderTarget | TextureUsage::CopySrc, "Cs800HaloOff"});
+            auto outStream = dev.createTexture({W, H, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
+                                                TextureUsage::RenderTarget | TextureUsage::CopySrc, "Cs800HaloStream"});
 
             StillSession st(ctx);
             UnifiedGraphConfig gOn{};
@@ -287,7 +324,6 @@ int main(int argc, char** argv) {
             gOn.simulate.gate_height_mm  = 4.5f; // Isotropic 28.44 px/mm on 1024x128 strip
             gOn.simulate.enable_grain    = false;
             gOn.simulate.enable_halation = true;
-            gOn.simulate.halation_near_share = 0.714f;
             gOn.medium                   = SessionMediumKind::DigitalOutput;
             UnifiedGraphConfig gOff = gOn;
             gOff.simulate.enable_halation = false;
@@ -297,21 +333,42 @@ int main(int argc, char** argv) {
             auto pxOn  = readbackRGBA8(dev, outOn, W, H);
             auto pxOff = readbackRGBA8(dev, outOff, W, H);
 
-            // Sample near-field (+0.105 mm = +3 px outside bar) & base-lobe (+0.18 mm = +5 px outside bar)
-            const size_t idxNear = (static_cast<size_t>(H / 2u) * W + (W / 2u + 13u)) * 4u;
-            const size_t idxBase = (static_cast<size_t>(H / 2u) * W + (W / 2u + 15u)) * 4u;
-            const int rNearOn = static_cast<int>(pxOn[idxNear + 0]);
-            const int rBaseOn = static_cast<int>(pxOn[idxBase + 0]);
-            const int dRNear = rNearOn - static_cast<int>(pxOff[idxNear + 0]);
-            const int dRBase = rBaseOn - static_cast<int>(pxOff[idxBase + 0]);
-            std::printf("  [cinestill800t halo] near(+0.105mm) R=%d (dR=%+d), base(+0.18mm) R=%d (dR=%+d)\n",
-                        rNearOn, dRNear, rBaseOn, dRBase);
-            EXPECT_TRUE(rNearOn > rBaseOn && dRNear >= 10 && dRBase >= 20,
-                        "cinestill800t multi-component halation produces monotonic near + base red glow");
+            // Sample along CineStill's real multi-bounce skirt: +0.35 mm (+10 px) & +0.70 mm (+20 px) outside bar
+            const size_t idxMid = (static_cast<size_t>(H / 2u) * W + (W / 2u + 20u)) * 4u;
+            const size_t idxFar = (static_cast<size_t>(H / 2u) * W + (W / 2u + 30u)) * 4u;
+            const int rMidOn = static_cast<int>(pxOn[idxMid + 0]);
+            const int gMidOn = static_cast<int>(pxOn[idxMid + 1]);
+            const int rFarOn = static_cast<int>(pxOn[idxFar + 0]);
+            const int dRMid  = rMidOn - static_cast<int>(pxOff[idxMid + 0]);
+            const int dRFar  = rFarOn - static_cast<int>(pxOff[idxFar + 0]);
+            std::printf("  [cinestill800t halo] +0.35mm R=%d G=%d (dR=%+d), +0.70mm R=%d (dR=%+d)\n",
+                        rMidOn, gMidOn, dRMid, rFarOn, dRFar);
+            EXPECT_TRUE(rMidOn > rFarOn && dRMid >= 80 && dRFar >= 25 && rMidOn > gMidOn + 60,
+                        "cinestill800t default halation produces strong, wide, crimson monotonic glow");
+
+            // Still vs Stream parity with both halation lobes + emulsion turbidity active
+            StreamSession str(ctx);
+            StreamConfig scfg{};
+            scfg.simulate                = gOn.simulate;
+            scfg.medium                  = gOn.medium;
+            scfg.digital_output          = gOn.digital_output;
+            scfg.display                 = gOn.display;
+            scfg.enable_temporal_stats   = false;
+            EXPECT_TRUE(str.prepare(W, H, PixelFormat::RGBA8Unorm, scfg), "cinestill800t StreamSession prepare");
+            EXPECT_TRUE(str.renderFrame(sceneTex, scfg, outStream).ok, "cinestill800t StreamSession render");
+            auto pxStr = readbackRGBA8(dev, outStream, W, H);
+            str.releaseResources();
+            int maxDiff = 0;
+            for (size_t i = 0; i < pxOn.size(); ++i) {
+                maxDiff = std::max(maxDiff, std::abs(static_cast<int>(pxOn[i]) - static_cast<int>(pxStr[i])));
+            }
+            std::printf("  [cinestill800t Still vs Stream 2-lobe halo] maxDiff=%d/255\n", maxDiff);
+            EXPECT_TRUE(maxDiff <= 2, "cinestill800t Still and Stream agree with 2-lobe halation active");
 
             dev.destroyTexture(sceneTex);
             dev.destroyTexture(outOn);
             dev.destroyTexture(outOff);
+            dev.destroyTexture(outStream);
         }
     }
 
@@ -675,8 +732,8 @@ int main(int argc, char** argv) {
                         && sd.emulsion_glow_scale == 1.0f && sd.output_softness_scale == 1.0f,
                     "C API descriptors start at the stock's glow and the medium's softness");
 
-        // The halo's long tail: 0.3 mm outside a +8 EV edge the red record is still clearly lifted,
-        // and no less than with part of the return moved into the narrow lobe.
+        // The halo's long multi-bounce tail: 1.0 mm outside a +8 EV edge the red record is still
+        // visibly lifted on default cinestill800t, and shifting return into the narrower lobe shortens the tail.
         auto cs800 = ctx.pack().resolveFilmStock("cinestill800t");
         EXPECT_TRUE(cs800.has_value(), "resolve cinestill800t");
         if (cs800) {
@@ -690,33 +747,43 @@ int main(int argc, char** argv) {
                 }
             }
             auto sceneTex = uploadSceneRGBA32F(dev, W, H, pix, "HaloTailScene");
+            auto outDef  = dev.createTexture({W, H, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
+                                              TextureUsage::RenderTarget | TextureUsage::CopySrc, "HaloTailDef"});
             auto outWide = dev.createTexture({W, H, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
                                               TextureUsage::RenderTarget | TextureUsage::CopySrc, "HaloTailWide"});
             auto outNear = dev.createTexture({W, H, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
                                               TextureUsage::RenderTarget | TextureUsage::CopySrc, "HaloTailNear"});
             StillSession st(ctx);
-            UnifiedGraphConfig gWide{};
-            gWide.simulate.stock_id       = "cinestill800t";
-            gWide.simulate.gate_width_mm  = 36.0f;
-            gWide.simulate.gate_height_mm = 0.64f;
-            gWide.simulate.enable_grain   = false;
-            gWide.medium                  = SessionMediumKind::DigitalOutput;
-            UnifiedGraphConfig gNear = gWide;
-            gNear.simulate.halation_near_share = 0.714f;
+            UnifiedGraphConfig gDef{};
+            gDef.simulate.stock_id       = "cinestill800t";
+            gDef.simulate.gate_width_mm  = 36.0f;
+            gDef.simulate.gate_height_mm = 0.64f;
+            gDef.simulate.enable_grain   = false;
+            gDef.medium                  = SessionMediumKind::DigitalOutput;
+            UnifiedGraphConfig gWide = gDef;
+            gWide.simulate.halation_near_share = 0.0f;
+            UnifiedGraphConfig gNear = gDef;
+            gNear.simulate.halation_near_share = 0.95f;
+            EXPECT_TRUE(st.render(sceneTex, 0x7A11001ull, gDef, outDef).ok, "cinestill800t default 2-lobe halation");
             EXPECT_TRUE(st.render(sceneTex, 0x7A11001ull, gWide, outWide).ok, "cinestill800t wide-lobe halation");
             EXPECT_TRUE(st.render(sceneTex, 0x7A11001ull, gNear, outNear).ok, "cinestill800t near-lobe halation");
+            auto pxDef  = readbackRGBA8(dev, outDef, W, H);
             auto pxWide = readbackRGBA8(dev, outWide, W, H);
             auto pxNear = readbackRGBA8(dev, outNear, W, H);
             auto red = [&](const std::vector<uint8_t>& px, uint32_t x) {
                 return static_cast<int>(px[(static_cast<size_t>(H / 2u) * W + x) * 4u]);
             };
-            const uint32_t xTail = W / 2u - 30u, xFar = W / 2u - 800u; // 0.3 mm and 8 mm into the dark side
+            const uint32_t xTail = W / 2u - 120u, xFar = W / 2u - 800u; // 1.2 mm and 8 mm into the dark side
+            const int tailDef  = red(pxDef, xTail) - red(pxDef, xFar);
             const int tailWide = red(pxWide, xTail) - red(pxWide, xFar);
             const int tailNear = red(pxNear, xTail) - red(pxNear, xFar);
-            std::printf("  [cinestill800t tail] red lift at 0.3 mm: wide lobe %+d, 71%% near lobe %+d\n", tailWide, tailNear);
-            EXPECT_TRUE(tailWide >= 12, "the default halo still lifts red 0.3 mm outside a +8 EV edge");
-            EXPECT_TRUE(tailWide > tailNear, "moving the return into the narrow lobe shortens the tail");
+            std::printf("  [cinestill800t tail] red lift at 1.2 mm: default %+d, all-wide %+d, 95%% near %+d\n",
+                        tailDef, tailWide, tailNear);
+            EXPECT_TRUE(tailDef >= 25, "default cinestill800t halo still lifts red 1.2 mm outside a +8 EV edge");
+            EXPECT_TRUE(tailWide > tailDef && tailDef > tailNear,
+                        "moving the return into the narrower lobe monotonically shortens the far tail");
             dev.destroyTexture(sceneTex);
+            dev.destroyTexture(outDef);
             dev.destroyTexture(outWide);
             dev.destroyTexture(outNear);
         }

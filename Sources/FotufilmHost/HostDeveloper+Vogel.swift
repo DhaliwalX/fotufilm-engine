@@ -376,7 +376,7 @@ final class VogelMetalDeveloper: HostDeveloper {
         let halationSourceColour = min(max(Self.finite(options.halationSourceColour), 0), 1)
         let halationHazeMM: Float = options.halationHazeMM.map { max(Self.finite($0), 0) } ?? 0.0
         let halationRgbGain = Self.halationRgbGain(stock: stock, spectrumGain: options.halationReturnGain)
-        let antiHalationScale = min(max(Self.finite(options.antiHalationScale, fallback: 1.0), 0), 2)
+        let antiHalationScale = min(max(Self.finite(options.antiHalationScale, fallback: 1.0), 0), 4)
         let baseThicknessScale = min(max(Self.finite(options.baseThicknessScale, fallback: 1.0), 0.25), 4)
         let pressurePlateRefl = min(max(Self.finite(options.pressurePlateReflectance), 0), 1)
 
