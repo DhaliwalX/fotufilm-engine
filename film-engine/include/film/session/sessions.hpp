@@ -549,6 +549,7 @@ private:
     uint64_t                   prepared_inline_mtf_hash_ = 0;
     bool                       cached_inline_mtf_valid_ = false;
     std::array<float, 4>       cached_inline_mtf_{0.0f, 0.0f, 0.0f, 0.0f};
+    graph::WideMtfTierASplit   cached_wide_mtf_split_{};
     compute::GpuBufferHandle   buf_print_hd_{};
     compute::GpuSamplerHandle  linear_sampler_{};
     float                      film_lh_min_ = -3.5f, film_lh_max_ = 2.5f;
@@ -572,6 +573,7 @@ private:
     compute::GpuComputePipelineHandle pso_blur_v16_{};
     compute::GpuComputePipelineHandle pso_blur_v16_mix_{};
     compute::GpuComputePipelineHandle pso_scatter_combine_{};
+    compute::GpuComputePipelineHandle pso_stream_scatter_combine_{};
     compute::GpuComputePipelineHandle pso_pre_dir_{};
     compute::GpuComputePipelineHandle pso_dev_emulsion_u16_{};
     compute::GpuComputePipelineHandle pso_dev_emulsion_mono_{};
@@ -584,6 +586,7 @@ private:
     compute::GpuRenderPipelineHandle  pso_deliver_{};
     compute::GpuRenderPipelineHandle  pso_fused_deliver_{};
     compute::GpuRenderPipelineHandle  pso_fused_deliver_fast_{};
+    compute::GpuRenderPipelineHandle  pso_fused_deliver_grain_{};
 
     compute::GpuTextureHandle  lut_exposure_{};
     compute::GpuTextureHandle  lut_donor_exposure_{};

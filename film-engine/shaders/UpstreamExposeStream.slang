@@ -108,13 +108,15 @@ float decodeAppleLogSceneLight(float code)
     return sqrt(v * (1.0f / 47.28711236f)) - 0.05641088f;
 }
 
-float3 decodeYCbCrSample(float2 uv)
+float3 decodeYCbCrSample(float2 uv, int2 lumaPx, bool exactLuma)
 {
     float2 chromaUv = uv + gParams.ycbcr_scale_chroma_gain.yz;
     if (gParams.ycbcr_mode == 0u) {
         // 10-bit video-range BT.2020 YCbCr left-justified in r16Unorm / rg16Unorm (x420)
         const float toCode = 65535.0f / 64.0f;
-        float y10 = gLumaIn.SampleLevel(gLinearSampler, uv, 0.0f).x * toCode;
+        float y10 = (exactLuma
+            ? gLumaIn.Load(int3(lumaPx.x, lumaPx.y, 0)).x
+            : gLumaIn.SampleLevel(gLinearSampler, uv, 0.0f).x) * toCode;
         float2 c10 = gChromaIn.SampleLevel(gLinearSampler, chromaUv, 0.0f).xy * toCode;
         float y = (y10 - 64.0f) * (1.0f / 876.0f);
         float u = (c10.x - 512.0f) * (1.0f / 896.0f);
@@ -139,7 +141,9 @@ float3 decodeYCbCrSample(float2 uv)
         return max(lin, float3(0.0f)) * gParams.ycbcr_scale_chroma_gain.x;
     } else {
         // 8-bit BT.709 YCbCr (NV12) + sRGB EOTF + primaries matrix -> linear Rec.2020
-        float yCode = gLumaIn.SampleLevel(gLinearSampler, uv, 0.0f).x * 255.0f;
+        float yCode = (exactLuma
+            ? gLumaIn.Load(int3(lumaPx.x, lumaPx.y, 0)).x
+            : gLumaIn.SampleLevel(gLinearSampler, uv, 0.0f).x) * 255.0f;
         float2 cCode = gChromaIn.SampleLevel(gLinearSampler, chromaUv, 0.0f).xy * 255.0f;
         bool fullRange = (gParams.ycbcr_source_a != 0u);
         float y = fullRange ? (yCode * (1.0f / 255.0f)) : ((yCode - 16.0f) * (1.0f / 219.0f));
@@ -171,14 +175,15 @@ float3 loadSceneRec2020(uint2 px)
     float2 center = (float2(float(px.x), float(px.y)) + float2(0.5f)) * invExt;
     float3 scene;
     if (gParams.ycbcr_luma_w <= gParams.width || gParams.ycbcr_luma_h <= gParams.height) {
-        scene = decodeYCbCrSample(center);
+        bool exactLuma = (gParams.ycbcr_luma_w == gParams.width && gParams.ycbcr_luma_h == gParams.height);
+        scene = decodeYCbCrSample(center, int2(int(px.x), int(px.y)), exactLuma);
     } else {
         float2 q = 0.25f * invExt;
         scene = 0.25f * (
-            decodeYCbCrSample(center + float2(-q.x, -q.y)) +
-            decodeYCbCrSample(center + float2( q.x, -q.y)) +
-            decodeYCbCrSample(center + float2(-q.x,  q.y)) +
-            decodeYCbCrSample(center + float2( q.x,  q.y))
+            decodeYCbCrSample(center + float2(-q.x, -q.y), int2(0, 0), false) +
+            decodeYCbCrSample(center + float2( q.x, -q.y), int2(0, 0), false) +
+            decodeYCbCrSample(center + float2(-q.x,  q.y), int2(0, 0), false) +
+            decodeYCbCrSample(center + float2( q.x,  q.y), int2(0, 0), false)
         );
     }
     return scene * gParams.ycbcr_scale_chroma_gain.w;

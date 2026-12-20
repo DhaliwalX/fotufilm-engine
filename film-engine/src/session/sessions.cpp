@@ -2015,6 +2015,7 @@ void StreamSession::releaseResources() {
     prepared_inline_mtf_hash_ = 0;
     cached_inline_mtf_valid_ = false;
     cached_inline_mtf_ = {0.0f, 0.0f, 0.0f, 0.0f};
+    cached_wide_mtf_split_ = {};
     if (buf_print_hd_.valid())   { dev.destroyBuffer(buf_print_hd_);   buf_print_hd_ = {}; }
     if (linear_sampler_.valid()) { dev.destroySampler(linear_sampler_); linear_sampler_ = {}; }
     pin_grain_atlas_ = {};
@@ -2344,7 +2345,8 @@ bool StreamSession::prepare(uint32_t width,
     pso_blur_h16_   = dev.createComputePipeline("separable_blur_h16",        "separableBlurH16",        false);
     pso_blur_v16_   = dev.createComputePipeline("separable_blur_v16",        "separableBlurV16",        false);
     pso_blur_v16_mix_      = dev.createComputePipeline("separable_blur_v16_mix",  "separableBlurV16Mix",     false);
-    pso_scatter_combine_   = dev.createComputePipeline("scatter_combine",         "scatterCombine",          false);
+    pso_scatter_combine_        = dev.createComputePipeline("scatter_combine",         "scatterCombine",          false);
+    pso_stream_scatter_combine_ = dev.createComputePipeline("stream_scatter_combine",  "streamScatterCombine",    false);
     pso_pre_dir_           = dev.createComputePipeline("develop_pre_dir",                    "developPreDir",                   false);
     pso_dev_emulsion_u16_  = dev.createComputePipeline("develop_finalize_emulsion_u16",       "developFinalizeEmulsionU16",      false);
     pso_dev_emulsion_mono_ = dev.createComputePipeline("develop_finalize_emulsion_mono_r32f", "developFinalizeEmulsionMonoR32F", false);
@@ -2359,7 +2361,8 @@ bool StreamSession::prepare(uint32_t width,
         !pso_expose_stream_ycbcr_.valid() || !pso_mtf_2d_fast_.valid() || !pso_blur_linear_1d_.valid() ||
         !pso_meter_dev_color_.valid() || !pso_meter_dev_mono_.valid() ||
         !pso_downsample_.valid() || !pso_blur_.valid() ||
-        !pso_blur_h16_.valid() || !pso_blur_v16_.valid() || !pso_blur_v16_mix_.valid() || !pso_scatter_combine_.valid() || !pso_pre_dir_.valid() ||
+        !pso_blur_h16_.valid() || !pso_blur_v16_.valid() || !pso_blur_v16_mix_.valid() ||
+        !pso_scatter_combine_.valid() || !pso_stream_scatter_combine_.valid() || !pso_pre_dir_.valid() ||
         !pso_dev_emulsion_u16_.valid() || !pso_dev_emulsion_mono_.valid() ||
         !pso_medium_mtf_u16_.valid() || !pso_medium_mtf_mono_.valid() ||
         !pso_stats_u16_.valid() || !pso_stats_mono_.valid() ||
@@ -2497,6 +2500,11 @@ bool StreamSession::prepare(uint32_t width,
                 "fullscreen_vs", "fullscreenVS",
                 "stream_develop_direct_view_fast_frag", "streamDevelopDirectViewFastFrag",
                 target_format, false);
+        pso_fused_deliver_grain_ = is_mono_ ? GpuRenderPipelineHandle{}
+            : dev.createFullscreenRenderPipeline(
+                "fullscreen_vs", "fullscreenVS",
+                "stream_develop_direct_view_grain_frag", "streamDevelopDirectViewGrainFrag",
+                target_format, false);
     } else if (cfg.medium == SessionMediumKind::DigitalOutput) {
         auto unpushedStock = ctx_.pack().resolveFilmStock(stock_.material->id, 0.0f);
         const bool isCineonLog = (cfg.digital_output.style == DigitalReferenceStyle::CineonLog)
@@ -2633,6 +2641,11 @@ bool StreamSession::prepare(uint32_t width,
                 "fullscreen_vs", "fullscreenVS",
                 "stream_develop_digital_fast_frag", "streamDevelopDigitalFastFrag",
                 target_format, false);
+        pso_fused_deliver_grain_ = is_mono_ ? GpuRenderPipelineHandle{}
+            : dev.createFullscreenRenderPipeline(
+                "fullscreen_vs", "fullscreenVS",
+                "stream_develop_digital_grain_frag", "streamDevelopDigitalGrainFrag",
+                target_format, false);
     } else if (cfg.medium == SessionMediumKind::TransmissionPrint) {
         auto printStock = ctx_.pack().resolveTransmissionPrint(cfg.transmission_print.print_id);
         if (!printStock || !printStock->material) {
@@ -2715,6 +2728,11 @@ bool StreamSession::prepare(uint32_t width,
             : dev.createFullscreenRenderPipeline(
                 "fullscreen_vs", "fullscreenVS",
                 "stream_develop_print_fast_frag", "streamDevelopPrintFastFrag",
+                target_format, false);
+        pso_fused_deliver_grain_ = is_mono_ ? GpuRenderPipelineHandle{}
+            : dev.createFullscreenRenderPipeline(
+                "fullscreen_vs", "fullscreenVS",
+                "stream_develop_print_grain_frag", "streamDevelopPrintGrainFrag",
                 target_format, false);
     } else if (cfg.medium == SessionMediumKind::ReflectionPaperColor) {
         auto paper = ctx_.pack().resolveReflectionPaper(cfg.paper_color.paper_id);
@@ -2824,6 +2842,11 @@ bool StreamSession::prepare(uint32_t width,
                 "fullscreen_vs", "fullscreenVS",
                 "stream_develop_print_fast_frag", "streamDevelopPrintFastFrag",
                 target_format, false);
+        pso_fused_deliver_grain_ = is_mono_ ? GpuRenderPipelineHandle{}
+            : dev.createFullscreenRenderPipeline(
+                "fullscreen_vs", "fullscreenVS",
+                "stream_develop_print_grain_frag", "streamDevelopPrintGrainFrag",
+                target_format, false);
     } else if (cfg.medium == SessionMediumKind::LabScan || cfg.medium == SessionMediumKind::Telecine) {
         ScanPrintConfig sc = cfg.scan_print;
         sc.is_telecine = (cfg.medium == SessionMediumKind::Telecine);
@@ -2876,6 +2899,11 @@ bool StreamSession::prepare(uint32_t width,
             : dev.createFullscreenRenderPipeline(
                 "fullscreen_vs", "fullscreenVS",
                 "stream_develop_print_fast_frag", "streamDevelopPrintFastFrag",
+                target_format, false);
+        pso_fused_deliver_grain_ = is_mono_ ? GpuRenderPipelineHandle{}
+            : dev.createFullscreenRenderPipeline(
+                "fullscreen_vs", "fullscreenVS",
+                "stream_develop_print_grain_frag", "streamDevelopPrintGrainFrag",
                 target_format, false);
     } else if (cfg.medium == SessionMediumKind::ReflectionPaperVC) {
         // Variable-contrast paper prints a black-and-white negative with one filtered enlarger
@@ -2964,6 +2992,7 @@ bool StreamSession::prepare(uint32_t width,
             "fullscreen_vs", "fullscreenVS", "stream_develop_print_mono_frag", "streamDevelopPrintMonoFrag",
             target_format, false);
         pso_fused_deliver_fast_ = {};
+        pso_fused_deliver_grain_ = {};
     } else {
         return fail("unsupported stream medium");
     }
@@ -3130,7 +3159,8 @@ bool StreamSession::prepare(uint32_t width,
     }
     qtr_w_ = 0u;
     qtr_h_ = 0u;
-    if (!is_mono_ && width >= 2560u && height >= 1440u && halo_stride_ == 4u &&
+    const bool is4K = (std::max(width, height) >= 2560u && std::min(width, height) >= 1440u);
+    if (!is_mono_ && is4K && halo_stride_ == 4u &&
         !halo_ds_levels_.empty() && ((width & 3u) == 0u) && ((height & 3u) == 0u)) {
         qtr_w_ = halo_base_w_;
         qtr_h_ = halo_base_h_;
@@ -3173,7 +3203,7 @@ bool StreamSession::prepare(uint32_t width,
             return fail("failed to allocate stream metering texture");
         }
     }
-    if (prepared_medium_mtf_capable_) {
+    if (prepared_medium_mtf_capable_ && (!use_fused_stream_ || !is4K)) {
         const PixelFormat devFmt = is_mono_ ? PixelFormat::R32Float : PixelFormat::RGBA16Uint;
         if (use_fused_stream_) {
             tex_dev_shared_ = dev.createTexture({width, height, 1, devFmt, TextureDim::Tex2D,
@@ -3206,6 +3236,7 @@ bool StreamSession::prepare(uint32_t width,
                                                sizeof(UpstreamExposeStreamYCbCrParamsGPU)});
     constexpr size_t kMaxMtfHUbo = std::max(sizeof(BlurParamsGPU), sizeof(StreamMtf2DParamsGPU));
     constexpr size_t kMaxDirUbo  = std::max(sizeof(BlurParamsGPU), sizeof(StreamLinearBlurParamsGPU));
+    constexpr size_t kMaxScatterCombUbo = std::max(sizeof(ScatterCombineParamsGPU), sizeof(StreamScatterCombineParamsGPU));
 
     for (uint32_t i = 0; i < depth; ++i) {
         auto& s = slots_[i];
@@ -3225,15 +3256,15 @@ bool StreamSession::prepare(uint32_t width,
         s.ubo_mtf_v       = dev.createBuffer({sizeof(BlurParamsGPU),           BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboMtfV"});
         s.ubo_mtf_h2      = dev.createBuffer({sizeof(BlurParamsGPU),           BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboMtfH2"});
         s.ubo_mtf_mix     = dev.createBuffer({sizeof(BlurMixParamsGPU),        BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboMtfMix"});
-        s.ubo_halo_h          = dev.createBuffer({sizeof(BlurParamsGPU),           BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboHaloH"});
-        s.ubo_halo_v          = dev.createBuffer({sizeof(BlurParamsGPU),           BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboHaloV"});
-        s.ubo_scatter_tn_h    = dev.createBuffer({sizeof(BlurParamsGPU),           BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboScatTnH"});
-        s.ubo_scatter_tn_v    = dev.createBuffer({sizeof(BlurParamsGPU),           BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboScatTnV"});
-        s.ubo_scatter_tw_h    = dev.createBuffer({sizeof(BlurParamsGPU),           BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboScatTwH"});
-        s.ubo_scatter_tw_v    = dev.createBuffer({sizeof(BlurParamsGPU),           BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboScatTwV"});
-        s.ubo_scatter_hn_h    = dev.createBuffer({sizeof(BlurParamsGPU),           BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboScatHnH"});
-        s.ubo_scatter_hn_v    = dev.createBuffer({sizeof(BlurParamsGPU),           BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboScatHnV"});
-        s.ubo_scatter_combine = dev.createBuffer({sizeof(ScatterCombineParamsGPU), BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboScatComb"});
+        s.ubo_halo_h          = dev.createBuffer({kMaxMtfHUbo,                 BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboHaloH"});
+        s.ubo_halo_v          = dev.createBuffer({sizeof(BlurParamsGPU),       BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboHaloV"});
+        s.ubo_scatter_tn_h    = dev.createBuffer({sizeof(BlurParamsGPU),       BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboScatTnH"});
+        s.ubo_scatter_tn_v    = dev.createBuffer({sizeof(BlurParamsGPU),       BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboScatTnV"});
+        s.ubo_scatter_tw_h    = dev.createBuffer({kMaxMtfHUbo,                 BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboScatTwH"});
+        s.ubo_scatter_tw_v    = dev.createBuffer({sizeof(BlurParamsGPU),       BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboScatTwV"});
+        s.ubo_scatter_hn_h    = dev.createBuffer({kMaxMtfHUbo,                 BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboScatHnH"});
+        s.ubo_scatter_hn_v    = dev.createBuffer({sizeof(BlurParamsGPU),       BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboScatHnV"});
+        s.ubo_scatter_combine = dev.createBuffer({kMaxScatterCombUbo,          BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboScatComb"});
         s.ubo_pre_dir         = dev.createBuffer({sizeof(DevelopPreDirParamsGPU),  BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboPreDir"});
         s.ubo_dir_h       = dev.createBuffer({kMaxDirUbo,                      BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboDirH"});
         s.ubo_dir_v       = dev.createBuffer({kMaxDirUbo,                      BufferUsage::Uniform | BufferUsage::CopyDst, "StreamUboDirV"});
@@ -3559,38 +3590,6 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         dst.rec2020_to_cam_r1[0] = expR2C[3]; dst.rec2020_to_cam_r1[1] = expR2C[4]; dst.rec2020_to_cam_r1[2] = expR2C[5]; dst.rec2020_to_cam_r1[3] = expCamLumaW[1];
         dst.rec2020_to_cam_r2[0] = expR2C[6]; dst.rec2020_to_cam_r2[1] = expR2C[7]; dst.rec2020_to_cam_r2[2] = expR2C[8]; dst.rec2020_to_cam_r2[3] = expCamLumaW[2];
     };
-    const bool useStreamExpose      = !precise_fp32_ && !leakPass.active();
-    const bool fuseTierBInExpose    = useStreamExpose && scatter_has_b_ds_ && (halo_stride_ == 2u || halo_stride_ == 4u);
-    const bool fuseTierAInHalf      = useStreamExpose && (scatter_stride_a_ == 2u);
-    const bool fuseTierAInHaloBase  = useStreamExpose && !fuseTierBInExpose && (scatter_stride_a_ == 4u);
-    const bool needSeparateTierAExp = (scatter_stride_a_ > 1u) && !fuseTierAInHalf && !fuseTierAInHaloBase;
-    const bool needABDownsample     = scatter_has_b_ds_ && !fuseTierBInExpose;
-
-    UpstreamExposeParamsGPU up{};
-    up.width         = width_;
-    up.height        = height_;
-    up.lut_grid_n    = expLutGridN;
-    fillExposeDomain(up);
-    up.scene_width   = width_;
-    up.scene_height  = height_;
-    up.exposure_gain = expGain;
-    up.sample_stride = 1u;
-    up.wb_r            = cfg.simulate.wb_gains[0];
-    up.wb_g            = cfg.simulate.wb_gains[1];
-    up.wb_b            = cfg.simulate.wb_gains[2];
-    up.camera_preflash = std::clamp(cfg.simulate.camera_preflash, 0.0f, 0.25f);
-    up.hdr_headroom    = std::max(cfg.simulate.hdr_headroom, 1.0f);
-    up.hdr_range       = std::clamp(cfg.simulate.hdr_range, 0.0f, 1.0f);
-    up.hdr_rolloff     = std::clamp(cfg.simulate.hdr_rolloff, 0.0f, 2.0f);
-    for (int i = 0; i < 4; ++i) up.gate_rect[i] = cfg.simulate.gate_rect_px[i];
-    up.gate_geom[0]    = cfg.simulate.gate_radius_px;
-    up.gate_geom[1]    = std::max(cfg.simulate.gate_corner_px, 0.0f);
-    up.gate_geom[2]    = cfg.simulate.scene_tone_key;
-    up.scene_creative[0] = std::clamp(cfg.simulate.scene_highlights, -1.0f, 1.0f);
-    up.scene_creative[1] = std::clamp(cfg.simulate.scene_shadows, -1.0f, 1.0f);
-    up.scene_creative[2] = std::clamp(cfg.simulate.scene_saturation_offset, -1.0f, 1.0f);
-    up.scene_creative[3] = std::clamp(cfg.simulate.scene_vibrance, -1.0f, 1.0f);
-
     float gateW = (cfg.simulate.gate_width_mm  > 0.0f) ? cfg.simulate.gate_width_mm  : stock_.default_gauge_mm_w;
     float gateH = (cfg.simulate.gate_height_mm > 0.0f) ? cfg.simulate.gate_height_mm : stock_.default_gauge_mm_h;
     float pxPerMMX = static_cast<float>(width_)  / std::max(gateW, 1.0f);
@@ -3627,41 +3626,127 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     }
     const MediumMtf2DParamsGPU mediumMtfP = buildMediumMtf2DParams(
         width_, height_, width_, height_, 0u, 0u, activeMediumMtfMM, pxPerMMX, activeMediumSharp);
-    const bool applyMediumMtf = prepared_medium_mtf_capable_ && (mediumMtfP.radius > 0) && tex_dev_mtf_.valid();
-    if (applyMediumMtf) {
-        uploadExistingPod(dev, slot.ubo_medium_mtf, mediumMtfP);
-    }
+    const bool hasMediumMtf = prepared_medium_mtf_capable_ && (mediumMtfP.radius > 0);
+    const bool useStreamExpose = !precise_fp32_ && !leakPass.active();
+    const bool useStreamScatter = !precise_fp32_ && pso_stream_scatter_combine_.valid();
+
+    ScatterPyramidTopology curTopo{};
+    curTopo.stride_a = scatter_stride_a_; curTopo.tier_a_w = scatter_a_w_; curTopo.tier_a_h = scatter_a_h_;
+    curTopo.has_b_ds = scatter_has_b_ds_; curTopo.stride_b = halo_stride_; curTopo.tier_b_w = halo_base_w_; curTopo.tier_b_h = halo_base_h_;
+    curTopo.stride_c = scatter_stride_c_; curTopo.tier_c_w = halo_w_; curTopo.tier_c_h = halo_h_;
+    const ScatterBlurSet sBlurs = computeScatterBlurParams(scatter, curTopo, std::max(gateW, 1.0f));
 
     // Emulsion MTF: share * G(primary) + (1 - share) * G(secondary) per layer (see resolveEmulsionMtf).
+    // At 4K (>= 2560x1440 in either landscape or portrait), fold output-medium MTF & wide emulsion MTF
+    // lobes into the inline 5-tap + Tier-A scatter path so print/paper/scan mediums and wide-MTF slides
+    // stay 100% fused at 4K60!
     const ResolvedEmulsionMtf mtf = resolveEmulsionMtf(stock_, cfg.simulate.enable_mtf, pxPerMM);
     const int mtfRad = mtf.primary_radius;
     bool useInlineMtf = false;
-    if (use_fused_stream_ && !applyMediumMtf && width_ >= 2560u && height_ >= 1440u && mtfRad > 0) {
-        uint64_t mh = 0x4D544635ull;
+    WideMtfTierASplit wideMtfSplit{};
+    const bool is4KStream = (std::max(width_, height_) >= 2560u && std::min(width_, height_) >= 1440u);
+    const bool allow4KFusedMtf = use_fused_stream_ && is4KStream && (mtfRad > 0 || hasMediumMtf);
+    if (allow4KFusedMtf) {
+        const bool canSplitTierA = useStreamExpose && useStreamScatter && (scatter_stride_a_ == 2u) &&
+                                   !(scatter.active_turb_near && sBlurs.bh_tn.radius > 4);
+        uint64_t mh = 0x4D544636ull;
         mh = hashPod(mtf.primary_radius, mh);
         mh = hashPod(mtf.secondary_radius, mh);
         mh = hashPod(mtf.two_scale, mh);
         mh = hashPod(mtf.primary_px, mh);
         mh = hashPod(mtf.secondary_px, mh);
         mh = hashPod(mtf.share, mh);
+        mh = hashPod(hasMediumMtf, mh);
+        mh = hashPod(canSplitTierA, mh);
+        if (hasMediumMtf) {
+            mh = hashPod(mediumMtfP.radius, mh);
+            mh = hashPod(mediumMtfP.sharpen, mh);
+            mh = hashPod(mediumMtfP.w0_3, mh);
+            mh = hashPod(mediumMtfP.w4_pad[0], mh);
+            mh = hashPod(activeMediumMtfMM * pxPerMMX, mh);
+        }
         if (mh != prepared_inline_mtf_hash_) {
             float fitted[4] = {};
-            cached_inline_mtf_valid_ = fitInlineBilinearMtf(mtf, fitted);
-            cached_inline_mtf_ = {fitted[0], fitted[1], fitted[2], fitted[3]};
+            const float medW5[5] = {
+                mediumMtfP.w0_3[0], mediumMtfP.w0_3[1], mediumMtfP.w0_3[2],
+                mediumMtfP.w0_3[3], mediumMtfP.w4_pad[0]
+            };
+            const float* medPtr = hasMediumMtf ? medW5 : nullptr;
+            const int medRad = hasMediumMtf ? mediumMtfP.radius : 0;
+            const bool medSharp = hasMediumMtf && (activeMediumSharp > 1e-5f);
+            cached_wide_mtf_split_ = {};
+            cached_inline_mtf_valid_ = fitInlineBilinearMtf(mtf, fitted, medPtr, medRad, medSharp);
+            if (cached_inline_mtf_valid_) {
+                cached_inline_mtf_ = {fitted[0], fitted[1], fitted[2], fitted[3]};
+            } else if (canSplitTierA) {
+                cached_wide_mtf_split_ = trySplitWideMtfToTierA(
+                    mtf, hasMediumMtf ? (activeMediumMtfMM * pxPerMMX) : 0.0f,
+                    medPtr, medRad, medSharp);
+                if (cached_wide_mtf_split_.active) {
+                    cached_inline_mtf_valid_ = true;
+                    cached_inline_mtf_ = {
+                        cached_wide_mtf_split_.inline_mtf[0], cached_wide_mtf_split_.inline_mtf[1],
+                        cached_wide_mtf_split_.inline_mtf[2], cached_wide_mtf_split_.inline_mtf[3]
+                    };
+                } else {
+                    cached_inline_mtf_ = {0.0f, 0.0f, 0.0f, 0.0f};
+                }
+            } else {
+                cached_inline_mtf_ = {0.0f, 0.0f, 0.0f, 0.0f};
+            }
             prepared_inline_mtf_hash_ = mh;
         }
         useInlineMtf = cached_inline_mtf_valid_;
+        wideMtfSplit = cached_wide_mtf_split_;
     }
-    // At 4K (>=2560x1440), when DIR radius is >= 2.0 full-res px and halation base is already
-    // a 4x4 box-reduced 960x540 exposure texture, run DIR at exact variance-compensated 1/4-res
-    // (reusing tex_halo_base_ with ZERO half-res write and 4x fewer DIR pixels!).
-    const bool useQuarterDir = !precise_fp32_ && dirEnabled && (dirRad > 0) && (width_ >= 2560u && height_ >= 1440u) &&
+    const bool applyMediumMtf = hasMediumMtf && !(allow4KFusedMtf && useInlineMtf) && tex_dev_mtf_.valid();
+    if (applyMediumMtf) {
+        uploadExistingPod(dev, slot.ubo_medium_mtf, mediumMtfP);
+    }
+
+    const bool fuseTierBInExpose    = useStreamExpose && scatter_has_b_ds_ && (halo_stride_ == 2u || halo_stride_ == 4u);
+    const bool needABDownsample     = scatter_has_b_ds_ && !fuseTierBInExpose;
+    const bool needTierA            = scatter.active_turb_near || wideMtfSplit.active || needABDownsample;
+    const bool fuseTierAInHalf      = useStreamExpose && (scatter_stride_a_ == 2u) && needTierA;
+    const bool fuseTierAInHaloBase  = useStreamExpose && !fuseTierBInExpose && (scatter_stride_a_ == 4u) && needTierA;
+    const bool needSeparateTierAExp = (scatter_stride_a_ > 1u) && needTierA && !fuseTierAInHalf && !fuseTierAInHaloBase;
+
+    UpstreamExposeParamsGPU up{};
+    up.width         = width_;
+    up.height        = height_;
+    up.lut_grid_n    = expLutGridN;
+    fillExposeDomain(up);
+    up.scene_width   = width_;
+    up.scene_height  = height_;
+    up.exposure_gain = expGain;
+    up.sample_stride = 1u;
+    up.wb_r            = cfg.simulate.wb_gains[0];
+    up.wb_g            = cfg.simulate.wb_gains[1];
+    up.wb_b            = cfg.simulate.wb_gains[2];
+    up.camera_preflash = std::clamp(cfg.simulate.camera_preflash, 0.0f, 0.25f);
+    up.hdr_headroom    = std::max(cfg.simulate.hdr_headroom, 1.0f);
+    up.hdr_range       = std::clamp(cfg.simulate.hdr_range, 0.0f, 1.0f);
+    up.hdr_rolloff     = std::clamp(cfg.simulate.hdr_rolloff, 0.0f, 2.0f);
+    for (int i = 0; i < 4; ++i) up.gate_rect[i] = cfg.simulate.gate_rect_px[i];
+    up.gate_geom[0]    = cfg.simulate.gate_radius_px;
+    up.gate_geom[1]    = std::max(cfg.simulate.gate_corner_px, 0.0f);
+    up.gate_geom[2]    = cfg.simulate.scene_tone_key;
+    up.scene_creative[0] = std::clamp(cfg.simulate.scene_highlights, -1.0f, 1.0f);
+    up.scene_creative[1] = std::clamp(cfg.simulate.scene_shadows, -1.0f, 1.0f);
+    up.scene_creative[2] = std::clamp(cfg.simulate.scene_saturation_offset, -1.0f, 1.0f);
+    up.scene_creative[3] = std::clamp(cfg.simulate.scene_vibrance, -1.0f, 1.0f);
+
+    // Downsampled DIR (1/4-res or 1/2-res) is sampled via normalized UV in the fused fragment
+    // shaders; the unfused DevelopFinalizeEmulsionU16 compute pass loads gDirBlurred at 1:1 pixel
+    // coordinates, so downsampled DIR must only be enabled when the fused delivery path runs.
+    const bool canUseDownsampledDir = !precise_fp32_ && !applyMediumMtf && use_fused_stream_;
+    const bool useQuarterDir = canUseDownsampledDir && dirEnabled && (dirRad > 0) && is4KStream &&
                                (halo_stride_ == 4u) && !halo_ds_levels_.empty() && fuseTierBInExpose &&
-                               (mtfRad <= 0 || useInlineMtf) && (dirSig >= 2.0f) &&
+                               (mtfRad <= 0 || useInlineMtf) && (dirSig >= 1.25f) &&
                                ((width_ & 3u) == 0u) && ((height_ & 3u) == 0u) &&
                                tex_halo_base_.valid() && tex_dir_qtr_a_.valid() && tex_dir_qtr_b_.valid();
-    const float halfDirMinSig = (width_ >= 2560u && height_ >= 1440u) ? 1.2f : 1.5f;
-    const bool useHalfDir = !precise_fp32_ && !useQuarterDir && dirEnabled && (dirRad > 0) && (dirSig >= halfDirMinSig) &&
+    const bool useHalfDir = canUseDownsampledDir && !useQuarterDir && dirEnabled &&
+                            (is4KStream || ((dirRad > 0) && (dirSig >= 1.5f))) &&
                             ((width_ & 1u) == 0u) && ((height_ & 1u) == 0u) &&
                             tex_mtf_half_.valid() && tex_dir_half_a_.valid() && tex_dir_half_b_.valid();
     const bool writeHalfInExpose = useHalfDir && !leakPass.active() && (mtfRad <= 0 || useInlineMtf);
@@ -3765,7 +3850,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         uploadExistingPod(dev, slot.ubo_halo_expose, hup);
     }
 
-    const bool useFastMtf2D = !precise_fp32_ && !useInlineMtf && (mtfRad >= 1 && mtfRad <= 4 && (!mtf.two_scale || mtf.secondary_radius <= std::min(mtfRad, 2)));
+    const bool useFastMtf2D = !precise_fp32_ && !useInlineMtf && (mtfRad >= 1 && mtfRad <= 6 && (!mtf.two_scale || mtf.secondary_radius <= std::min(mtfRad, 2)));
     if (mtfRad > 0 && !useInlineMtf && useFastMtf2D) {
         StreamMtf2DParamsGPU mp2d = buildStreamMtf2DParams(width_, height_, half_w_, half_h_, mtf, useHalfDir);
         uploadExistingPod(dev, slot.ubo_mtf_h, mp2d);
@@ -3787,26 +3872,41 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         }
     }
 
-    ScatterPyramidTopology curTopo{};
-    curTopo.stride_a = scatter_stride_a_; curTopo.tier_a_w = scatter_a_w_; curTopo.tier_a_h = scatter_a_h_;
-    curTopo.has_b_ds = scatter_has_b_ds_; curTopo.stride_b = halo_stride_; curTopo.tier_b_w = halo_base_w_; curTopo.tier_b_h = halo_base_h_;
-    curTopo.stride_c = scatter_stride_c_; curTopo.tier_c_w = halo_w_; curTopo.tier_c_h = halo_h_;
-    const ScatterBlurSet sBlurs = computeScatterBlurParams(scatter, curTopo, std::max(gateW, 1.0f));
-    if (scatter.active_turb_near && sBlurs.bh_tn.radius > 0) {
+    const bool fuseTnInCombine = useStreamScatter && scatter.active_turb_near && (sBlurs.bh_tn.radius <= 4);
+    const bool useBlur2DTW = useStreamScatter && scatter.active_turb_wide && (sBlurs.bh_tw.radius >= 1 && sBlurs.bh_tw.radius <= 6);
+    const bool useBlur2DHN = useStreamScatter && scatter.active_halo_near && (sBlurs.bh_hn.radius >= 1 && sBlurs.bh_hn.radius <= 6);
+    const bool useBlur2DHB = useStreamScatter && scatter.active_halo_base && (sBlurs.bh_hb.radius >= 1 && sBlurs.bh_hb.radius <= 6);
+
+    if (scatter.active_turb_near && sBlurs.bh_tn.radius > 0 && !fuseTnInCombine) {
         uploadExistingPod(dev, slot.ubo_scatter_tn_h, sBlurs.bh_tn);
         uploadExistingPod(dev, slot.ubo_scatter_tn_v, sBlurs.bv_tn);
     }
     if (scatter.active_turb_wide && sBlurs.bh_tw.radius > 0) {
-        uploadExistingPod(dev, slot.ubo_scatter_tw_h, sBlurs.bh_tw);
-        uploadExistingPod(dev, slot.ubo_scatter_tw_v, sBlurs.bv_tw);
+        if (useBlur2DTW) {
+            uploadExistingPod(dev, slot.ubo_scatter_tw_h,
+                              buildStreamBlur2DParams(halo_base_w_, halo_base_h_, sBlurs.bh_tw.sigma_px, sBlurs.bh_tw.radius));
+        } else {
+            uploadExistingPod(dev, slot.ubo_scatter_tw_h, sBlurs.bh_tw);
+            uploadExistingPod(dev, slot.ubo_scatter_tw_v, sBlurs.bv_tw);
+        }
     }
     if (scatter.active_halo_near && sBlurs.bh_hn.radius > 0) {
-        uploadExistingPod(dev, slot.ubo_scatter_hn_h, sBlurs.bh_hn);
-        uploadExistingPod(dev, slot.ubo_scatter_hn_v, sBlurs.bv_hn);
+        if (useBlur2DHN) {
+            uploadExistingPod(dev, slot.ubo_scatter_hn_h,
+                              buildStreamBlur2DParams(halo_base_w_, halo_base_h_, sBlurs.bh_hn.sigma_px, sBlurs.bh_hn.radius));
+        } else {
+            uploadExistingPod(dev, slot.ubo_scatter_hn_h, sBlurs.bh_hn);
+            uploadExistingPod(dev, slot.ubo_scatter_hn_v, sBlurs.bv_hn);
+        }
     }
     if (scatter.active_halo_base && sBlurs.bh_hb.radius > 0) {
-        uploadExistingPod(dev, slot.ubo_halo_h, sBlurs.bh_hb);
-        uploadExistingPod(dev, slot.ubo_halo_v, sBlurs.bv_hb);
+        if (useBlur2DHB) {
+            uploadExistingPod(dev, slot.ubo_halo_h,
+                              buildStreamBlur2DParams(halo_w_, halo_h_, sBlurs.bh_hb.sigma_px, sBlurs.bh_hb.radius));
+        } else {
+            uploadExistingPod(dev, slot.ubo_halo_h, sBlurs.bh_hb);
+            uploadExistingPod(dev, slot.ubo_halo_v, sBlurs.bv_hb);
+        }
     }
 
     const GpuTextureHandle tierASrcHandle = (scatter_stride_a_ == 1u) ? tex_exp_
@@ -3814,16 +3914,18 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     const GpuTextureHandle tierBSrcHandle = scatter_has_b_ds_ ? tex_halo_base_ : tierASrcHandle;
     const GpuTextureHandle tierBTmpHandle = scatter_has_b_ds_ ? tex_scatter_b_tmp_ : tex_scatter_a_tmp_;
     const GpuTextureHandle tierCSrcHandle = halo_ds_levels_.empty() ? tierBSrcHandle : tex_halo_a_;
-    const GpuTextureHandle hbFinalTex = (scatter.active_halo_base && sBlurs.bh_hb.radius > 0) ? tex_halo_a_ : tierCSrcHandle;
+    const GpuTextureHandle hbFinalTex = (scatter.active_halo_base && sBlurs.bh_hb.radius > 0)
+        ? (useBlur2DHB ? tex_halo_b_ : tex_halo_a_) : tierCSrcHandle;
     const GpuTextureHandle twFinalTex = (scatter.active_turb_wide && sBlurs.bh_tw.radius > 0) ? tex_scatter_b_tw_ : tierBSrcHandle;
     const GpuTextureHandle hnFinalTex = (scatter.active_halo_near && sBlurs.bh_hn.radius > 0) ? tex_scatter_b_hn_ : tierBSrcHandle;
-    const GpuTextureHandle tnFinalTex = (scatter.active_turb_near && sBlurs.bh_tn.radius > 0) ? tex_scatter_a_tn_ : tierASrcHandle;
+    const GpuTextureHandle tnFinalTex = (scatter.active_turb_near && sBlurs.bh_tn.radius > 0 && !fuseTnInCombine)
+        ? tex_scatter_a_tn_ : tierASrcHandle;
 
     uint32_t scatterOutW = halo_w_;
     uint32_t scatterOutH = halo_h_;
     bool needScatterCombine = false;
     GpuTextureHandle haloFinalHandle = hbFinalTex;
-    if (scatter.active_turb_near) {
+    if (scatter.active_turb_near || wideMtfSplit.active) {
         scatterOutW = scatter_a_w_;
         scatterOutH = scatter_a_h_;
         needScatterCombine = true;
@@ -3837,19 +3939,28 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         scatterOutW = halo_w_;
         scatterOutH = halo_h_;
         needScatterCombine = true;
-        haloFinalHandle = tex_halo_b_;
-    }
-    if (needScatterCombine) {
-        const ScatterCombineParamsGPU scP = buildScatterCombineParams(
-            scatter, scatterOutW, scatterOutH,
-            scatter_a_w_, scatter_a_h_,
-            halo_base_w_, halo_base_h_,
-            halo_base_w_, halo_base_h_,
-            halo_w_, halo_h_);
-        uploadExistingPod(dev, slot.ubo_scatter_combine, scP);
+        haloFinalHandle = (hbFinalTex == tex_halo_b_) ? tex_halo_a_ : tex_halo_b_;
     }
 
     float haloW[4] = {scatter.total_weights_rgb[0], scatter.total_weights_rgb[1], scatter.total_weights_rgb[2], 0.0f};
+    if (needScatterCombine) {
+        if (useStreamScatter) {
+            const StreamScatterCombineParamsGPU scP = buildStreamScatterCombineParams(
+                scatter, scatterOutW, scatterOutH,
+                fuseTnInCombine, sBlurs.bh_tn.sigma_px, sBlurs.bh_tn.radius,
+                wideMtfSplit.active ? &wideMtfSplit : nullptr,
+                haloW);
+            uploadExistingPod(dev, slot.ubo_scatter_combine, scP);
+        } else {
+            const ScatterCombineParamsGPU scP = buildScatterCombineParams(
+                scatter, scatterOutW, scatterOutH,
+                scatter_a_w_, scatter_a_h_,
+                halo_base_w_, halo_base_h_,
+                halo_base_w_, halo_base_h_,
+                halo_w_, halo_h_);
+            uploadExistingPod(dev, slot.ubo_scatter_combine, scP);
+        }
+    }
 
     // Refresh physical micro-emulsion pitch atlas lazily only when size/softness/gate/mottle/bleach changes.
     // Steady-state playback executes 0 allocations and 0 atlas rebuilds!
@@ -3935,13 +4046,13 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         const uint32_t donorLutGridN = std::max(dev.textureDesc(lut_donor_exposure_).width, 2u);
         if (useYCbCr) {
             UpstreamExposeStreamYCbCrParamsGPU deup{};
-            deup.width           = width_;
-            deup.height          = height_;
+            deup.width           = dirW;
+            deup.height          = dirH;
             deup.lut_grid_n      = donorLutGridN;
-            deup.scene_width     = width_;
-            deup.scene_height    = height_;
+            deup.scene_width     = dirW;
+            deup.scene_height    = dirH;
             deup.exposure_gain   = expGain;
-            deup.halo_stride     = useQuarterDir ? halo_stride_ : 1u;
+            deup.halo_stride     = 1u;
             deup.wb_r            = up.wb_r;
             deup.wb_g            = up.wb_g;
             deup.wb_b            = up.wb_b;
@@ -3949,15 +4060,23 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             deup.hdr_headroom    = up.hdr_headroom;
             deup.hdr_range       = up.hdr_range;
             deup.hdr_rolloff     = up.hdr_rolloff;
+            const float sx = static_cast<float>(dirW) / static_cast<float>(std::max(width_, 1u));
+            const float sy = static_cast<float>(dirH) / static_cast<float>(std::max(height_, 1u));
+            deup.gate_rect[0]    = up.gate_rect[0] * sx;
+            deup.gate_rect[1]    = up.gate_rect[1] * sy;
+            deup.gate_rect[2]    = up.gate_rect[2] * sx;
+            deup.gate_rect[3]    = up.gate_rect[3] * sy;
+            deup.gate_geom[0]    = (up.gate_geom[0] >= 0.0f) ? (up.gate_geom[0] * sx) : up.gate_geom[0];
+            deup.gate_geom[1]    = up.gate_geom[1] * sx;
+            deup.gate_geom[2]    = up.gate_geom[2];
+            deup.gate_geom[3]    = up.gate_geom[3];
             for (int i = 0; i < 4; ++i) {
-                deup.gate_rect[i]      = up.gate_rect[i];
-                deup.gate_geom[i]      = up.gate_geom[i];
                 deup.scene_creative[i] = up.scene_creative[i];
             }
-            deup.halo_base_w     = useQuarterDir ? qtr_w_ : halo_base_w_;
-            deup.halo_base_h     = useQuarterDir ? qtr_h_ : halo_base_h_;
-            deup.half_w          = useHalfDir ? half_w_ : 0u;
-            deup.half_h          = useHalfDir ? half_h_ : 0u;
+            deup.halo_base_w     = halo_base_w_;
+            deup.halo_base_h     = halo_base_h_;
+            deup.half_w          = 0u;
+            deup.half_h          = 0u;
             deup.ycbcr_mode      = ycbcr->mode;
             deup.ycbcr_source_a  = ycbcr->source_a;
             deup.ycbcr_luma_w    = lumaDesc.width;
@@ -4042,7 +4161,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             ? std::clamp(cfg.simulate.bleach_bypass, 0.0f, 1.0f) : 0.0f;
         sdp.frame_seed   = effSeed;
         if (is_mono_) {
-            sdp.halo_weights[0] = scatter.total_mono_weight;
+            sdp.halo_weights[0] = haloW[0];
         } else {
             std::memcpy(sdp.halo_weights, haloW, sizeof(haloW));
         }
@@ -4624,30 +4743,48 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             }
         }
         if (scatter.active_halo_base && sBlurs.bh_hb.radius > 0) {
-            BufferBinding bHH[1] = {{slot.ubo_halo_h, 0}};
-            TextureBinding tHH[2] = {{tierCSrcHandle}, {tex_halo_b_}};
-            enc.dispatchCompute(pso_blur_h16_, {bHH, tHH, {}}, halo_w_, halo_h_, 1, 128, 1, 1);
-            BufferBinding bHV[1] = {{slot.ubo_halo_v, 0}};
-            TextureBinding tHV[2] = {{tex_halo_b_}, {tex_halo_a_}};
-            enc.dispatchCompute(pso_blur_v16_, {bHV, tHV, {}}, halo_w_, halo_h_, 1, 4, 64, 1);
+            if (useBlur2DHB) {
+                BufferBinding bH2[1] = {{slot.ubo_halo_h, 0}};
+                TextureBinding tH2[3] = {{tierCSrcHandle}, {tex_halo_b_}, {tex_tmp_b_}};
+                enc.dispatchCompute(pso_mtf_2d_fast_, {bH2, tH2, {}}, halo_w_, halo_h_, 1, 16, 16, 1);
+            } else {
+                BufferBinding bHH[1] = {{slot.ubo_halo_h, 0}};
+                TextureBinding tHH[2] = {{tierCSrcHandle}, {tex_halo_b_}};
+                enc.dispatchCompute(pso_blur_h16_, {bHH, tHH, {}}, halo_w_, halo_h_, 1, 128, 1, 1);
+                BufferBinding bHV[1] = {{slot.ubo_halo_v, 0}};
+                TextureBinding tHV[2] = {{tex_halo_b_}, {tex_halo_a_}};
+                enc.dispatchCompute(pso_blur_v16_, {bHV, tHV, {}}, halo_w_, halo_h_, 1, 4, 64, 1);
+            }
         }
         if (scatter.active_turb_wide && sBlurs.bh_tw.radius > 0) {
-            BufferBinding bH[1] = {{slot.ubo_scatter_tw_h, 0}};
-            TextureBinding tH[2] = {{tierBSrcHandle}, {tierBTmpHandle}};
-            enc.dispatchCompute(pso_blur_h16_, {bH, tH, {}}, halo_base_w_, halo_base_h_, 1, 128, 1, 1);
-            BufferBinding bV[1] = {{slot.ubo_scatter_tw_v, 0}};
-            TextureBinding tV[2] = {{tierBTmpHandle}, {tex_scatter_b_tw_}};
-            enc.dispatchCompute(pso_blur_v16_, {bV, tV, {}}, halo_base_w_, halo_base_h_, 1, 4, 64, 1);
+            if (useBlur2DTW) {
+                BufferBinding bTw2[1] = {{slot.ubo_scatter_tw_h, 0}};
+                TextureBinding tTw2[3] = {{tierBSrcHandle}, {tex_scatter_b_tw_}, {tierBTmpHandle}};
+                enc.dispatchCompute(pso_mtf_2d_fast_, {bTw2, tTw2, {}}, halo_base_w_, halo_base_h_, 1, 16, 16, 1);
+            } else {
+                BufferBinding bH[1] = {{slot.ubo_scatter_tw_h, 0}};
+                TextureBinding tH[2] = {{tierBSrcHandle}, {tierBTmpHandle}};
+                enc.dispatchCompute(pso_blur_h16_, {bH, tH, {}}, halo_base_w_, halo_base_h_, 1, 128, 1, 1);
+                BufferBinding bV[1] = {{slot.ubo_scatter_tw_v, 0}};
+                TextureBinding tV[2] = {{tierBTmpHandle}, {tex_scatter_b_tw_}};
+                enc.dispatchCompute(pso_blur_v16_, {bV, tV, {}}, halo_base_w_, halo_base_h_, 1, 4, 64, 1);
+            }
         }
         if (scatter.active_halo_near && sBlurs.bh_hn.radius > 0) {
-            BufferBinding bH[1] = {{slot.ubo_scatter_hn_h, 0}};
-            TextureBinding tH[2] = {{tierBSrcHandle}, {tierBTmpHandle}};
-            enc.dispatchCompute(pso_blur_h16_, {bH, tH, {}}, halo_base_w_, halo_base_h_, 1, 128, 1, 1);
-            BufferBinding bV[1] = {{slot.ubo_scatter_hn_v, 0}};
-            TextureBinding tV[2] = {{tierBTmpHandle}, {tex_scatter_b_hn_}};
-            enc.dispatchCompute(pso_blur_v16_, {bV, tV, {}}, halo_base_w_, halo_base_h_, 1, 4, 64, 1);
+            if (useBlur2DHN) {
+                BufferBinding bHn2[1] = {{slot.ubo_scatter_hn_h, 0}};
+                TextureBinding tHn2[3] = {{tierBSrcHandle}, {tex_scatter_b_hn_}, {tierBTmpHandle}};
+                enc.dispatchCompute(pso_mtf_2d_fast_, {bHn2, tHn2, {}}, halo_base_w_, halo_base_h_, 1, 16, 16, 1);
+            } else {
+                BufferBinding bH[1] = {{slot.ubo_scatter_hn_h, 0}};
+                TextureBinding tH[2] = {{tierBSrcHandle}, {tierBTmpHandle}};
+                enc.dispatchCompute(pso_blur_h16_, {bH, tH, {}}, halo_base_w_, halo_base_h_, 1, 128, 1, 1);
+                BufferBinding bV[1] = {{slot.ubo_scatter_hn_v, 0}};
+                TextureBinding tV[2] = {{tierBTmpHandle}, {tex_scatter_b_hn_}};
+                enc.dispatchCompute(pso_blur_v16_, {bV, tV, {}}, halo_base_w_, halo_base_h_, 1, 4, 64, 1);
+            }
         }
-        if (scatter.active_turb_near && sBlurs.bh_tn.radius > 0) {
+        if (scatter.active_turb_near && sBlurs.bh_tn.radius > 0 && !fuseTnInCombine) {
             BufferBinding bH[1] = {{slot.ubo_scatter_tn_h, 0}};
             TextureBinding tH[2] = {{tierASrcHandle}, {tex_scatter_a_tmp_}};
             enc.dispatchCompute(pso_blur_h16_, {bH, tH, {}}, scatter_a_w_, scatter_a_h_, 1, 128, 1, 1);
@@ -4658,7 +4795,12 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         if (needScatterCombine) {
             BufferBinding bC[1] = {{slot.ubo_scatter_combine, 0}};
             TextureBinding tC[5] = {{tnFinalTex}, {twFinalTex}, {hnFinalTex}, {hbFinalTex}, {haloFinalHandle}};
-            enc.dispatchCompute(pso_scatter_combine_, {bC, tC, {}}, scatterOutW, scatterOutH, 1, 16, 16, 1);
+            if (useStreamScatter) {
+                SamplerBinding sC[1] = {{linear_sampler_}};
+                enc.dispatchCompute(pso_stream_scatter_combine_, {bC, tC, sC}, scatterOutW, scatterOutH, 1, 16, 16, 1);
+            } else {
+                enc.dispatchCompute(pso_scatter_combine_, {bC, tC, {}}, scatterOutW, scatterOutH, 1, 16, 16, 1);
+            }
         }
     };
 
@@ -4736,11 +4878,9 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
                 if (useYCbCr) {
                     BufferBinding bDExp[1] = {{slot.ubo_donor_expose, 0}};
                     TextureBinding tDExp[6] = {{ycbcr->luma_tex}, {ycbcr->chroma_tex}, {lut_donor_exposure_f16_},
-                                               {tex_donor_exp_},
-                                               {useQuarterDir ? tex_donor_qtr_ : tex_halo_a_},
-                                               {useHalfDir ? tex_donor_half_ : tex_halo_a_}};
+                                               {donorSrc}, {tex_halo_a_}, {tex_halo_b_}};
                     SamplerBinding sDExp[1] = {{linear_sampler_}};
-                    enc.dispatchCompute(pso_expose_stream_ycbcr_, {bDExp, tDExp, sDExp}, width_, height_, 1, 16, 16, 1);
+                    enc.dispatchCompute(pso_expose_stream_ycbcr_, {bDExp, tDExp, sDExp}, dirW, dirH, 1, 16, 16, 1);
                 } else if (leakPass.active()) {
                     leakPass.dispatch(enc, dup, scene_tex, lut_donor_exposure_, donorSrc);
                 } else {
@@ -4870,24 +5010,29 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
                     return;
                 }
             }
+            const bool useFastGrainPso = !is_mono_ && fastDeliverEligible && applyGrain &&
+                                         (cfg.simulate.carrier_shadow_radius_px < 0.0f) &&
+                                         !(cfg.simulate.bleach_bypass > 1e-4f && boundAtlas->has_bleach_silver) &&
+                                         pso_fused_deliver_grain_.valid();
+            const GpuRenderPipelineHandle deliverPso = useFastGrainPso ? pso_fused_deliver_grain_ : pso_fused_deliver_;
             SamplerBinding sD[2] = {{linear_sampler_}, {boundAtlas->sampler}};
             if (prepared_medium_ == SessionMediumKind::DirectView) {
                 BufferBinding bD[4] = {{slot.ubo_finalize, 0}, {slot.ubo_deliver, 0}, {buf_film_hd_, 0}, {boundAtlas->table_buf, 0}};
                 if (is_mono_) {
                     TextureBinding tD[5] = {{mtfSrcHandle}, {haloFinalHandle}, {boundAtlas->atlas_tex}, {lut_print_to_xyz_f16_}, {streamGamutHull}};
-                    enc.drawFullscreenFragment(pso_fused_deliver_, target_tex, {bD, tD, sD});
+                    enc.drawFullscreenFragment(deliverPso, target_tex, {bD, tD, sD});
                 } else {
                     TextureBinding tD[6] = {{mtfSrcHandle}, {haloFinalHandle}, {dirSrcHandle}, {boundAtlas->atlas_tex}, {lut_print_to_xyz_f16_}, {streamGamutHull}};
-                    enc.drawFullscreenFragment(pso_fused_deliver_, target_tex, {bD, tD, sD});
+                    enc.drawFullscreenFragment(deliverPso, target_tex, {bD, tD, sD});
                 }
             } else if (prepared_medium_ == SessionMediumKind::DigitalOutput) {
                 BufferBinding bD[4] = {{slot.ubo_finalize, 0}, {slot.ubo_deliver, 0}, {buf_film_hd_, 0}, {boundAtlas->table_buf, 0}};
                 if (is_mono_) {
                     TextureBinding tD[5] = {{mtfSrcHandle}, {haloFinalHandle}, {boundAtlas->atlas_tex}, {lut_film_to_recv_f16_}, {streamGamutHull}};
-                    enc.drawFullscreenFragment(pso_fused_deliver_, target_tex, {bD, tD, sD});
+                    enc.drawFullscreenFragment(deliverPso, target_tex, {bD, tD, sD});
                 } else {
                     TextureBinding tD[6] = {{mtfSrcHandle}, {haloFinalHandle}, {dirSrcHandle}, {boundAtlas->atlas_tex}, {lut_film_to_recv_f16_}, {streamGamutHull}};
-                    enc.drawFullscreenFragment(pso_fused_deliver_, target_tex, {bD, tD, sD});
+                    enc.drawFullscreenFragment(deliverPso, target_tex, {bD, tD, sD});
                 }
             } else if (prepared_medium_ == SessionMediumKind::TransmissionPrint ||
                        prepared_medium_ == SessionMediumKind::ReflectionPaperColor ||
@@ -4897,10 +5042,10 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
                 BufferBinding bD[5] = {{slot.ubo_finalize, 0}, {slot.ubo_deliver, 0}, {buf_film_hd_, 0}, {boundAtlas->table_buf, 0}, {buf_print_hd_, 0}};
                 if (is_mono_) {
                     TextureBinding tD[6] = {{mtfSrcHandle}, {haloFinalHandle}, {boundAtlas->atlas_tex}, {lut_film_to_recv_f16_}, {lut_print_to_xyz_f16_}, {streamGamutHull}};
-                    enc.drawFullscreenFragment(pso_fused_deliver_, target_tex, {bD, tD, sD});
+                    enc.drawFullscreenFragment(deliverPso, target_tex, {bD, tD, sD});
                 } else {
                     TextureBinding tD[7] = {{mtfSrcHandle}, {haloFinalHandle}, {dirSrcHandle}, {boundAtlas->atlas_tex}, {lut_film_to_recv_f16_}, {lut_print_to_xyz_f16_}, {streamGamutHull}};
-                    enc.drawFullscreenFragment(pso_fused_deliver_, target_tex, {bD, tD, sD});
+                    enc.drawFullscreenFragment(deliverPso, target_tex, {bD, tD, sD});
                 }
             }
             return;
@@ -5105,8 +5250,25 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             tPreDir = timePass([&](IGpuCommandEncoder& enc) {
                 GpuTextureHandle preSrc = useQuarterDir ? tex_halo_base_ : (useHalfDir ? tex_mtf_half_ : mtfSrcHandle);
                 GpuTextureHandle preDst = useQuarterDir ? tex_dir_qtr_a_ : (useHalfDir ? tex_dir_half_a_ : tex_tmp_a_);
+                GpuTextureHandle donorSrc = preSrc;
+                if (hasDonors) {
+                    donorSrc = useQuarterDir ? tex_donor_qtr_ : (useHalfDir ? tex_donor_half_ : tex_donor_exp_);
+                    if (useYCbCr) {
+                        BufferBinding bDExp[1] = {{slot.ubo_donor_expose, 0}};
+                        TextureBinding tDExp[6] = {{ycbcr->luma_tex}, {ycbcr->chroma_tex}, {lut_donor_exposure_f16_},
+                                                   {donorSrc}, {tex_halo_a_}, {tex_halo_b_}};
+                        SamplerBinding sDExp[1] = {{linear_sampler_}};
+                        enc.dispatchCompute(pso_expose_stream_ycbcr_, {bDExp, tDExp, sDExp}, dirW, dirH, 1, 16, 16, 1);
+                    } else if (leakPass.active()) {
+                        leakPass.dispatch(enc, dup, scene_tex, lut_donor_exposure_, donorSrc);
+                    } else {
+                        BufferBinding bDExp[1] = {{slot.ubo_donor_expose, 0}};
+                        TextureBinding tDExp[3] = {{scene_tex}, {lut_donor_exposure_}, {donorSrc}};
+                        enc.dispatchCompute(pso_expose_, {bDExp, tDExp, {}}, dirW, dirH, 1, 16, 16, 1);
+                    }
+                }
                 BufferBinding bPD[2] = {{slot.ubo_pre_dir, 0}, {buf_film_hd_, 0}};
-                TextureBinding tPD[3] = {{preSrc}, {haloFinalHandle}, {preDst}};
+                TextureBinding tPD[4] = {{preSrc}, {haloFinalHandle}, {donorSrc}, {preDst}};
                 enc.dispatchCompute(pso_pre_dir_, {bPD, tPD, {}}, dirW, dirH, 1, 16, 16, 1);
             });
             if (effDirRad > 0) {
@@ -5139,13 +5301,15 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             ? ema_digital_shift_ : std::array<float, 3>{0.0f, 0.0f, 0.0f};
         uploadDeliverUbo(activeEvOffsetP, activeShiftP, activeStreamTone);
         double tDeliver = timePass([&](IGpuCommandEncoder& enc) { encodeDeliver(enc); });
-        const bool fastFragUsed = useFusedDeliver && fastDeliverEligible && !applyGrain &&
-                                  (cfg.simulate.carrier_shadow_radius_px < 0.0f) && pso_fused_deliver_fast_.valid();
-        std::printf("[VogelProfile] %ux%u stock=%s med=%d grain=%d ycbcr=%d fused=%d fastFrag=%d dirMode=%d inlineMtf=%d mtf2d=%d(r=%d,2s=%d,r2=%d) dir(r=%d) stats=%d meter=%d | "
+        const bool fastFragUsed = useFusedDeliver && fastDeliverEligible &&
+                                  (cfg.simulate.carrier_shadow_radius_px < 0.0f) &&
+                                  ((!applyGrain && pso_fused_deliver_fast_.valid()) ||
+                                   (!is_mono_ && applyGrain && !(cfg.simulate.bleach_bypass > 1e-4f && boundAtlas->has_bleach_silver) && pso_fused_deliver_grain_.valid()));
+        std::printf("[VogelProfile] %ux%u stock=%s med=%d grain=%d ycbcr=%d fused=%d fastFrag=%d dirMode=%d inlineMtf=%d(wide=%d) mtf2d=%d(r=%d,2s=%d,r2=%d) dir(r=%d) stats=%d meter=%d | "
                     "exp=%.2f halo=%.2f mtf=%.2f preDir=%.2f dirB=%.2f statsM=%.2f deliv=%.2f SUM=%.2f ms\n",
                     width_, height_, prepared_stock_id_.c_str(), static_cast<int>(prepared_medium_), applyGrain ? 1 : 0,
                     useYCbCr ? 1 : 0, useFusedDeliver ? 1 : 0, fastFragUsed ? 1 : 0,
-                    useQuarterDir ? 4 : (useHalfDir ? 2 : 1), useInlineMtf ? 1 : 0, useFastMtf2D ? 1 : 0,
+                    useQuarterDir ? 4 : (useHalfDir ? 2 : 1), useInlineMtf ? 1 : 0, wideMtfSplit.active ? 1 : 0, useFastMtf2D ? 1 : 0,
                     mtfRad, mtf.two_scale ? 1 : 0, mtf.secondary_radius, effDirRad,
                     useStats ? 1 : 0, wantsLivePrintMeter ? 1 : 0,
                     tExp, tHalo, tMtf, tPreDir, tDirBlur, tStatsMeter, tDeliver,

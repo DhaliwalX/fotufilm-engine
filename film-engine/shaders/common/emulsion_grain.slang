@@ -325,9 +325,17 @@ EmulsionVoronoiSimplex evalEmulsionVoronoiSimplexStream(float2 filmMM, float pha
     if (b0 < b1) { float tb = b0; b0 = b1; b1 = tb; int2 tv = s.v0; s.v0 = s.v1; s.v1 = tv; }
 
     const float kCut = 0.318f;
+    if (b1 <= kCut) {
+        // 77% single-fetch interior: exact a0 = 1, a1 = a2 = 0, m3 = 1 (zero rsqrt/pow/blend).
+        s.a0 = 1.0f;
+        s.a1 = 0.0f;
+        s.a2 = 0.0f;
+        s.m3 = 1.0f;
+        return s;
+    }
     float t0 = b0 - kCut;
     float w0 = t0 * t0;
-    float t1 = max(b1 - kCut, 0.0f);
+    float t1 = b1 - kCut;
     float w1 = t1 * t1;
     float t2 = max(b2 - kCut, 0.0f);
     float w2 = t2 * t2;
@@ -371,12 +379,11 @@ float3 sampleEmulsionRgbUnitStream(Texture3D<float4> atlas,
             float2 uv2 = emulsionHexVertexUV((s.p - vc2) * s.spacing, 0u, s.v2, stream, seed, isoRot);
             y += s.a2 * atlas.SampleLevel(smp, float3(uv2.x, uv2.y, zUV), 0.0f).xyz;
         }
-    }
-
-    float deficit = max(1.0f - s.m3, 0.0f);
-    if (deficit > 0.02f) {
-        float3 c = clamp(skewHalf * deficit * 0.16666667f, float3(-0.18f), float3(0.18f));
-        y = (y + c * (y * y - float3(1.0f))) * rsqrt(float3(1.0f) + 2.0f * c * c);
+        float deficit = max(1.0f - s.m3, 0.0f);
+        if (deficit > 0.02f) {
+            float3 c = clamp(skewHalf * deficit * 0.16666667f, float3(-0.18f), float3(0.18f));
+            y = (y + c * (y * y - float3(1.0f))) * rsqrt(float3(1.0f) + 2.0f * c * c);
+        }
     }
     return y;
 }
@@ -418,12 +425,11 @@ float sampleEmulsionRecordUnitStream(Texture3D<float4> atlas,
             uint ch2 = multiBankMono ? ((emulsionHash2D(s.v2, stream + 77u, seed) >> 3u) & 3u) : record;
             y += s.a2 * tv2[ch2];
         }
-    }
-
-    float deficit = max(1.0f - s.m3, 0.0f);
-    if (deficit > 0.02f && abs(skewHalf) > 0.05f) {
-        float c = clamp(skewHalf * deficit * 0.16666667f, -0.18f, 0.18f);
-        y = (y + c * (y * y - 1.0f)) * rsqrt(1.0f + 2.0f * c * c);
+        float deficit = max(1.0f - s.m3, 0.0f);
+        if (deficit > 0.02f && abs(skewHalf) > 0.05f) {
+            float c = clamp(skewHalf * deficit * 0.16666667f, -0.18f, 0.18f);
+            y = (y + c * (y * y - 1.0f)) * rsqrt(1.0f + 2.0f * c * c);
+        }
     }
     return y;
 }

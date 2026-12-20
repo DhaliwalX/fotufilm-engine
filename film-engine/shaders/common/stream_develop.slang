@@ -81,7 +81,7 @@ float4 evalStreamDevelopColor(uint2 px,
         fineE = lerp(fineE, b4, p.inline_mtf.xyz);
     }
     float3 haloE = haloPyramid.SampleLevel(linearClampSmp, uv, 0.0f).xyz;
-    float3 hw = clamp(p.halo_weights.xyz, float3(0.0f), float3(0.85f));
+    float3 hw = clamp(p.halo_weights.xyz, float3(0.0f), float3(1.0f));
     float3 totalE = lerp(fineE, haloE, hw);
     float3 logH = log2(max(totalE, float3(1e-6f))) * 0.3010299957f;
 
@@ -205,7 +205,7 @@ float4 evalStreamDevelopColorFast(uint2 px,
         fineE = lerp(fineE, b4, p.inline_mtf.xyz);
     }
     float3 haloE = haloPyramid.SampleLevel(linearClampSmp, uv, 0.0f).xyz;
-    float3 hw = clamp(p.halo_weights.xyz, float3(0.0f), float3(0.85f));
+    float3 hw = clamp(p.halo_weights.xyz, float3(0.0f), float3(1.0f));
     float3 totalE = lerp(fineE, haloE, hw);
     float3 logH = log2(max(totalE, float3(1e-6f))) * 0.3010299957f;
 
@@ -220,6 +220,102 @@ float4 evalStreamDevelopColorFast(uint2 px,
         ? max(0.0f, p.bleach_bypass * dot(dNet, float3(0.2126f, 0.7152f, 0.0722f)))
         : 0.0f;
     return clamp(float4(dNet, silverD), float4(-0.34f, -0.34f, -0.34f, 0.0f), float4(4.76f, 4.76f, 4.76f, 4.76f));
+}
+
+// Lean grain-enabled color development for 4K60 specialized fragment pipelines (no carrier or
+// bleach-silver grain bloat -> low VGPR footprint and high GPU occupancy with full physical grain).
+float4 evalStreamDevelopColorFastGrain(uint2 px,
+                                       StreamDevelopParams p,
+                                       StructuredBuffer<float4> filmHd,
+                                       StructuredBuffer<float4> grainTable,
+                                       Texture2D<float4> mtfExposure,
+                                       Texture2D<float4> haloPyramid,
+                                       Texture2D<float4> dirBlurred,
+                                       Texture3D<float4> grainAtlas,
+                                       SamplerState linearClampSmp,
+                                       SamplerState grainSmp)
+{
+    float2 invDim = float2(1.0f / float(p.out_width), 1.0f / float(p.out_height));
+    float2 uv = (float2(float(px.x), float(px.y)) + float2(0.5f)) * invDim;
+    float3 fineE = mtfExposure.Load(int3(int(px.x), int(px.y), 0)).xyz;
+    if (p.inline_mtf.w > 0.0f) {
+        float2 off = float2(p.inline_mtf.w) * invDim;
+        float3 b4 = 0.25f * (
+            mtfExposure.SampleLevel(linearClampSmp, uv + float2(-off.x, -off.y), 0.0f).xyz +
+            mtfExposure.SampleLevel(linearClampSmp, uv + float2( off.x, -off.y), 0.0f).xyz +
+            mtfExposure.SampleLevel(linearClampSmp, uv + float2(-off.x,  off.y), 0.0f).xyz +
+            mtfExposure.SampleLevel(linearClampSmp, uv + float2( off.x,  off.y), 0.0f).xyz
+        );
+        fineE = lerp(fineE, b4, p.inline_mtf.xyz);
+    }
+    float3 haloE = haloPyramid.SampleLevel(linearClampSmp, uv, 0.0f).xyz;
+    float3 hw = clamp(p.halo_weights.xyz, float3(0.0f), float3(1.0f));
+    float3 totalE = lerp(fineE, haloE, hw);
+    float3 logH = log2(max(totalE, float3(1e-6f))) * 0.3010299957f;
+
+    if (p.has_dir != 0u) {
+        float3 totalBlurred = dirBlurred.SampleLevel(linearClampSmp, uv, 0.0f).xyz;
+        float3 neut = evalStreamCurveTable(filmHd, p.curve_n, logH, p.logh_min, p.logh_max, p.curve_n);
+        logH -= (totalBlurred - neut);
+    }
+
+    float3 dNet = evalStreamCurveTable(filmHd, 0u, logH, p.logh_min, p.logh_max, p.curve_n);
+
+    float2 pxPerMM = max(p.grain.geom.xy, float2(1.0f));
+    float sizeScale = max(p.grain.geom.z, 0.25f);
+    float2 filmMM = ((float2(float(px.x), float(px.y)) + float2(0.5f)) / pxPerMM) / sizeScale;
+    bool isoRot = (p.grain.flags.y != 0u);
+    uint seed = p.grain.flags.z;
+
+    float tR = emulsionDensityToLevelTFast(dNet.x, p.grain.d_max_and_scale.x);
+    float tG = emulsionDensityToLevelTFast(dNet.y, p.grain.d_max_and_scale.y);
+    float tB = emulsionDensityToLevelTFast(dNet.z, p.grain.d_max_and_scale.z);
+    uint kR = min(uint(floor(tR)), 14u); float wR = clamp(tR - float(kR), 0.0f, 1.0f);
+    uint kG = min(uint(floor(tG)), 14u); float wG = clamp(tG - float(kG), 0.0f, 1.0f);
+    uint kB = min(uint(floor(tB)), 14u); float wB = clamp(tB - float(kB), 0.0f, 1.0f);
+
+    float4 r0 = grainTable[kR];       float4 r1 = grainTable[kR + 1u];
+    float4 g0 = grainTable[16u + kG]; float4 g1 = grainTable[17u + kG];
+    float4 b0 = grainTable[32u + kB]; float4 b1 = grainTable[33u + kB];
+
+    float3 levelT   = float3(tR, tG, tB);
+    float3 skewHalf = float3(lerp(r0.z, r1.z, wR), lerp(g0.z, g1.z, wG), lerp(b0.z, b1.z, wB));
+    float3 sigG     = float3(lerp(r0.x, r1.x, wR), lerp(g0.x, g1.x, wG), lerp(b0.x, b1.x, wB));
+    float3 tgtG     = float3(lerp(r0.x * r0.w, r1.x * r1.w, wR),
+                             lerp(g0.x * g0.w, g1.x * g1.w, wG),
+                             lerp(b0.x * b0.w, b1.x * b1.w, wB));
+
+    float3 sigW = sigG * p.grain.layer_scale_and_coarse.xyz;
+    float wSum = sigW.x + sigW.y + sigW.z;
+    float zEff = (wSum > 1e-6f) ? (dot(levelT, sigW) / wSum) : ((tR + tG + tB) * 0.33333334f);
+    uint kEff = min(uint(floor(zEff)), 14u);
+    float wEff = clamp(zEff - float(kEff), 0.0f, 1.0f);
+    float3 rEff = lerp(
+        float3(grainTable[kEff].w, grainTable[16u + kEff].w, grainTable[32u + kEff].w),
+        float3(grainTable[kEff + 1u].w, grainTable[17u + kEff].w, grainTable[33u + kEff].w),
+        float3(wEff)
+    );
+    sigG = float3(
+        (rEff.x > 1e-5f) ? (tgtG.x / rEff.x) : sigG.x,
+        (rEff.y > 1e-5f) ? (tgtG.y / rEff.y) : sigG.y,
+        (rEff.z > 1e-5f) ? (tgtG.z / rEff.z) : sigG.z
+    );
+    float3 unitG = sampleEmulsionRgbUnitStream(grainAtlas, grainSmp, px, filmMM, zEff, skewHalf, seed, isoRot);
+
+    float rho = clamp(p.grain.geom.w, 0.0f, 0.999f);
+    if (rho > 1e-4f) {
+        float a = sqrt(max(1.0f - rho, 0.0f));
+        float b = sqrt(1.0f + 2.0f * rho) - a;
+        float meanU = (unitG.x + unitG.y + unitG.z) * 0.33333334f;
+        unitG = a * unitG + float3(b * meanU);
+    }
+
+    float scale = p.grain.d_max_and_scale.w * p.grain.layer_scale_and_coarse.w;
+    float3 dFinal = dNet + unitG * sigG * p.grain.layer_scale_and_coarse.xyz * scale;
+    float silverD = (p.bleach_bypass > 0.0f)
+        ? max(0.0f, p.bleach_bypass * dot(dFinal, float3(0.2126f, 0.7152f, 0.0722f)))
+        : 0.0f;
+    return clamp(float4(dFinal, silverD), float4(-0.34f, -0.34f, -0.34f, 0.0f), float4(4.76f, 4.76f, 4.76f, 4.76f));
 }
 
 float evalStreamDevelopMono(uint2 px,
@@ -246,7 +342,7 @@ float evalStreamDevelopMono(uint2 px,
         fineE = lerp(fineE, b4, p.inline_mtf.x);
     }
     float haloE = haloPyramid.SampleLevel(linearClampSmp, uv, 0.0f).x;
-    float totalE = lerp(fineE, haloE, clamp(p.halo_weights.x, 0.0f, 0.85f));
+    float totalE = lerp(fineE, haloE, clamp(p.halo_weights.x, 0.0f, 1.0f));
     float dNet = evalStreamMonoCurveTable(filmHd, log2(max(totalE, 1e-6f)) * 0.3010299957f, p.logh_min, p.logh_max, p.curve_n);
 
     if (p.grain.flags.x != 0u && p.grain.d_max_and_scale.w > 0.0f) {

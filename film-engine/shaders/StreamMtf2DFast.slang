@@ -4,7 +4,7 @@
 // Optionally emits the 2x2 box-averaged half-res exposure (`gHalfOut`) inside the same workgroup so
 // half-res DevelopPreDir never reads the full-res 4K texture again.
 //
-// Uses 11.52 KB groupshared SRAM (<< 16 KB WebGPU core baseline limit).
+// Uses 14.78 KB groupshared SRAM (<< 16 KB WebGPU core baseline limit) covering rad <= 6!
 // Canonical bindings:
 //   buffers:  0=Uniform
 //   textures: 0=SrcExpTex, 1=DstMtfOut(rgba16f), 2=DstHalfOut(rgba16f)
@@ -14,11 +14,11 @@ struct StreamMtf2DParams {
     uint   height;
     uint   half_width;
     uint   half_height;
-    int    primary_radius;    // [1..4]
+    int    primary_radius;    // [1..6]
     int    secondary_radius;  // [0..2]
     uint   two_scale;         // 0 or 1
     uint   write_half;        // 0 or 1
-    float4 w_prim[5];         // Normalized 1D primary weights k=0..4 per RGB channel
+    float4 w_prim[7];         // Normalized 1D primary weights k=0..6 per RGB channel
     float4 w_sec[3];          // Normalized 1D secondary weights k=0..2 per RGB channel
     float4 share;             // Primary share per RGB channel (1.0 when single-scale)
 };
@@ -28,22 +28,22 @@ struct StreamMtf2DParams {
 [[vk::binding(2, 0)]] [format("rgba16f")] WTexture2D<float4> gDstTex;
 [[vk::binding(3, 0)]] [format("rgba16f")] WTexture2D<float4> gHalfOut;
 
-groupshared float3 sRaw[24 * 24];   // 6.91 KB: (16 + 2*4) x (16 + 2*4) raw exposure tile
-groupshared float3 sHoriz[24 * 16]; // 4.61 KB: 24 rows x 16 cols horizontally blurred primary
+groupshared float3 sRaw[28 * 28];   // 9.41 KB: (16 + 2*6) x (16 + 2*6) raw tile
+groupshared float3 sHoriz[28 * 16]; // 5.38 KB: 28 rows x 16 cols horizontally blurred primary
 
 [shader("compute")]
 [numthreads(16, 16, 1)]
 void streamMtf2DFast(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupID, uint3 ltid : SV_GroupThreadID, uint gIdx : SV_GroupIndex)
 {
-    int rad = clamp(gParams.primary_radius, 1, 4);
-    int tileSpan = 16 + 2 * rad; // 18, 20, 22, or 24
+    int rad = clamp(gParams.primary_radius, 1, 6);
+    int tileSpan = 16 + 2 * rad; // 18..28
     int totalRaw = tileSpan * tileSpan;
     int baseX = int(gid.x * 16u) - rad;
     int baseY = int(gid.y * 16u) - rad;
     int maxX = int(gParams.width) - 1;
     int maxY = int(gParams.height) - 1;
 
-    // 1. Cooperatively load (16 + 2*rad)^2 tile from gSrcTex (<= 3 loads per thread)
+    // 1. Cooperatively load (16 + 2*rad)^2 tile from gSrcTex (<= 4 loads per thread)
     for (int idx = int(gIdx); idx < totalRaw; idx += 256) {
         int ty = idx / tileSpan;
         int tx = idx - ty * tileSpan;
@@ -59,6 +59,8 @@ void streamMtf2DFast(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupID, ui
     float3 wp2 = gParams.w_prim[2].xyz;
     float3 wp3 = gParams.w_prim[3].xyz;
     float3 wp4 = gParams.w_prim[4].xyz;
+    float3 wp5 = gParams.w_prim[5].xyz;
+    float3 wp6 = gParams.w_prim[6].xyz;
     int totalHoriz = tileSpan * 16;
     for (int hIdx = int(gIdx); hIdx < totalHoriz; hIdx += 256) {
         int row = hIdx >> 4;
@@ -72,6 +74,12 @@ void streamMtf2DFast(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupID, ui
                 acc += (sRaw[cIdx - 3] + sRaw[cIdx + 3]) * wp3;
                 if (rad >= 4) {
                     acc += (sRaw[cIdx - 4] + sRaw[cIdx + 4]) * wp4;
+                    if (rad >= 5) {
+                        acc += (sRaw[cIdx - 5] + sRaw[cIdx + 5]) * wp5;
+                        if (rad >= 6) {
+                            acc += (sRaw[cIdx - 6] + sRaw[cIdx + 6]) * wp6;
+                        }
+                    }
                 }
             }
         }
@@ -93,6 +101,12 @@ void streamMtf2DFast(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupID, ui
                 prim += (sHoriz[(cy - 3) * 16 + lx] + sHoriz[(cy + 3) * 16 + lx]) * wp3;
                 if (rad >= 4) {
                     prim += (sHoriz[(cy - 4) * 16 + lx] + sHoriz[(cy + 4) * 16 + lx]) * wp4;
+                    if (rad >= 5) {
+                        prim += (sHoriz[(cy - 5) * 16 + lx] + sHoriz[(cy + 5) * 16 + lx]) * wp5;
+                        if (rad >= 6) {
+                            prim += (sHoriz[(cy - 6) * 16 + lx] + sHoriz[(cy + 6) * 16 + lx]) * wp6;
+                        }
+                    }
                 }
             }
         }
