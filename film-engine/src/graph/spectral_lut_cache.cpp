@@ -1754,33 +1754,72 @@ GpuTextureHandle SpectralLUTCache::getOrBuildScanCalibrationLUT(const ResolvedFi
                                                         sceneIll, refIll, 1.5f / static_cast<float>(kExpN - 1u),
                                                         reinterpret_cast<float*>(expTable.data()));
         } else {
-            // Spectral fallback when RPR1 prior is unavailable: Rec.2020 primary-projected spectral matrix
+            // Smooth 3-primary Gaussian spectral fallback when no reflectance prior is loaded:
+            // solves exact 3x3 Rec.2020 -> Gaussian basis -> film exposure so neutrals and
+            // chromatic patches stay accurate instead of dropping negative CMF lobes.
             const Spectrum81 refIll   = illuminantAtLocusNorm(stock.reference_illuminant_kelvin);
             const Spectrum81 sceneIll = match_working_white_balance ? refIll : illuminantD65Norm();
             const auto& xBar = cieXBar();
             const auto& yBar = cieYBar();
             const auto& zBar = cieZBar();
-            for (int c = 0; c < 3; ++c) {
-                double refDen = 0.0;
-                double row[3] = {0.0, 0.0, 0.0};
-                for (size_t w = 0; w < kSpectralBands; ++w) {
-                    const double s = static_cast<double>(stock.spectral_sensitivities[c][w]);
-                    refDen += static_cast<double>(refIll[w]) * s;
-                    const auto rgb2020 = xyzToRec2020({xBar[w], yBar[w], zBar[w]});
-                    const double wt = static_cast<double>(sceneIll[w]) * s;
-                    for (int k = 0; k < 3; ++k) row[k] += wt * std::max(rgb2020[k], 0.0);
+            constexpr double kPrimMu[3]  = {612.0, 540.0, 452.0};
+            constexpr double kPrimSig[3] = { 34.0,  30.0,  26.0};
+            double basis[3][kSpectralBands]{};
+            double M[3][3]{}; // M[rgb_row][basis_col]
+            double S[3][3]{}; // S[film_row][basis_col]
+            double refDen[3] = {0.0, 0.0, 0.0};
+            for (size_t w = 0; w < kSpectralBands; ++w) {
+                const double lam = 380.0 + 5.0 * static_cast<double>(w);
+                const auto rgb2020 = xyzToRec2020({xBar[w], yBar[w], zBar[w]});
+                const double sc = static_cast<double>(sceneIll[w]);
+                const double rf = static_cast<double>(refIll[w]);
+                for (int c = 0; c < 3; ++c) {
+                    refDen[c] += rf * static_cast<double>(stock.spectral_sensitivities[c][w]);
+                    const double z = (lam - kPrimMu[c]) / kPrimSig[c];
+                    basis[c][w] = std::exp(-0.5 * z * z);
                 }
-                const double rowSum = std::max(row[0] + row[1] + row[2], 1e-12);
-                const double sceneGain = [&]() {
-                    double sc = 0.0;
-                    for (size_t w = 0; w < kSpectralBands; ++w) {
-                        sc += static_cast<double>(sceneIll[w]) * static_cast<double>(stock.spectral_sensitivities[c][w]);
+                for (int b = 0; b < 3; ++b) {
+                    const double sb = sc * basis[b][w];
+                    for (int r = 0; r < 3; ++r) {
+                        M[r][b] += sb * rgb2020[r];
+                        S[r][b] += sb * static_cast<double>(stock.spectral_sensitivities[r][w]);
                     }
-                    return sc / std::max(refDen, 1e-12);
-                }();
-                for (int k = 0; k < 3; ++k) {
-                    fallbackMat[c][k] = static_cast<float>((row[k] / rowSum) * sceneGain);
                 }
+            }
+            // Invert 3x3 M
+            const double det =
+                M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1]) -
+                M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) +
+                M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
+            if (std::abs(det) > 1e-18) {
+                const double invDet = 1.0 / det;
+                double invM[3][3]{};
+                invM[0][0] =  (M[1][1] * M[2][2] - M[1][2] * M[2][1]) * invDet;
+                invM[0][1] = -(M[0][1] * M[2][2] - M[0][2] * M[2][1]) * invDet;
+                invM[0][2] =  (M[0][1] * M[1][2] - M[0][2] * M[1][1]) * invDet;
+                invM[1][0] = -(M[1][0] * M[2][2] - M[1][2] * M[2][0]) * invDet;
+                invM[1][1] =  (M[0][0] * M[2][2] - M[0][2] * M[2][0]) * invDet;
+                invM[1][2] = -(M[0][0] * M[1][2] - M[0][2] * M[1][0]) * invDet;
+                invM[2][0] =  (M[1][0] * M[2][1] - M[1][1] * M[2][0]) * invDet;
+                invM[2][1] = -(M[0][0] * M[2][1] - M[0][1] * M[2][0]) * invDet;
+                invM[2][2] =  (M[0][0] * M[1][1] - M[0][1] * M[1][0]) * invDet;
+                double sceneW[3] = {0.0, 0.0, 0.0};
+                for (size_t w = 0; w < kSpectralBands; ++w) {
+                    const double sc = static_cast<double>(sceneIll[w]);
+                    for (int c = 0; c < 3; ++c) sceneW[c] += sc * static_cast<double>(stock.spectral_sensitivities[c][w]);
+                }
+                for (int r = 0; r < 3; ++r) {
+                    double rowSum = 0.0;
+                    double row[3] = {0.0, 0.0, 0.0};
+                    for (int k = 0; k < 3; ++k) {
+                        for (int b = 0; b < 3; ++b) row[k] += S[r][b] * invM[b][k];
+                        rowSum += row[k];
+                    }
+                    const double gain = (sceneW[r] / std::max(refDen[r], 1e-12)) / std::max(rowSum, 1e-12);
+                    for (int k = 0; k < 3; ++k) fallbackMat[r][k] = static_cast<float>(row[k] * gain);
+                }
+            } else {
+                for (int r = 0; r < 3; ++r) fallbackMat[r][r] = 1.0f;
             }
         }
 
@@ -1944,6 +1983,9 @@ GpuTextureHandle SpectralLUTCache::getOrBuildScanCalibrationLUT(const ResolvedFi
 
         const float midpoint = is_telecine ? telecineCurveMidpoint() : labScanCurveMidpoint();
         const float invRange = 1.0f / range;
+        const std::array<float, 3> tcSlopeBalance = is_telecine
+            ? computeTelecineSlopeBalance(mat, &stock, cb)
+            : std::array<float, 3>{1.0f, 1.0f, 1.0f};
         const std::array<float, 3> invFilmDMax = {
             1.0f / std::max(mat.nominal_dmax[0], 1e-4f),
             1.0f / std::max(mat.nominal_dmax[1], 1e-4f),
@@ -1960,9 +2002,9 @@ GpuTextureHandle SpectralLUTCache::getOrBuildScanCalibrationLUT(const ResolvedFi
             const auto r = sampleRecvTable(act);
             if (is_telecine) {
                 return {
-                    evalTelecineCurveNetDensity(midpoint + r[0]) * invRange,
-                    evalTelecineCurveNetDensity(midpoint + r[1]) * invRange,
-                    evalTelecineCurveNetDensity(midpoint + r[2]) * invRange
+                    evalTelecineCurveNetDensity(midpoint + tcSlopeBalance[0] * r[0]) * invRange,
+                    evalTelecineCurveNetDensity(midpoint + tcSlopeBalance[1] * r[1]) * invRange,
+                    evalTelecineCurveNetDensity(midpoint + tcSlopeBalance[2] * r[2]) * invRange
                 };
             }
             return {
@@ -1982,23 +2024,23 @@ GpuTextureHandle SpectralLUTCache::getOrBuildScanCalibrationLUT(const ResolvedFi
             return kP3Wr * v[0] + kP3Wg * v[1] + kP3Wb * v[2];
         };
 
-        float shadowFloor = std::pow(10.0f, -range);
-        if (!is_telecine) {
-            const auto blk = evalResponseAP0({0.0f, 0.0f, 0.0f});
-            shadowFloor = p3Luma({
-                std::pow(10.0f, -blk[0] * range),
-                std::pow(10.0f, -blk[1] * range),
-                std::pow(10.0f, -blk[2] * range)
-            });
-        }
+        // Measure actual no-light black floor from the film's finite D-min base response
+        // for both Lab Scan and Telecine.
+        const auto blk = evalResponseAP0({0.0f, 0.0f, 0.0f});
+        const float shadowFloor = p3Luma({
+            std::pow(10.0f, -blk[0] * range),
+            std::pow(10.0f, -blk[1] * range),
+            std::pow(10.0f, -blk[2] * range)
+        });
 
         struct GreyAxisPt {
             float log_luma;
             std::array<float, 3> share;
         };
         std::vector<GreyAxisPt> greyAxis;
-        greyAxis.reserve(210);
-        for (int s = -160; s <= 48; ++s) {
+        const int maxStopIdx = is_telecine ? 72 : 48; // up to +9 EV for telecine highlight headroom
+        greyAxis.reserve(static_cast<size_t>(maxStopIdx + 161));
+        for (int s = -160; s <= maxStopIdx; ++s) {
             const float stops = static_cast<float>(s) * 0.125f;
             const float lvlIn = 0.18f * std::exp2(stops);
             const auto read = evalResponseAP0({lvlIn, lvlIn, lvlIn});
@@ -2034,13 +2076,14 @@ GpuTextureHandle SpectralLUTCache::getOrBuildScanCalibrationLUT(const ResolvedFi
             };
         };
 
+        const float solveHigh = is_telecine ? std::log(16.0f) : 0.0f; // +6.5 EV film shoulder headroom for telecine highlights
         auto solveInverse = [&](const std::array<float, 3>& target,
                                 const std::array<float, 3>& initial) noexcept -> std::array<float, 3> {
             constexpr float kFloor = 1e-6f;
             const float low = std::log(kFloor);
             constexpr float kWeight = 0.005f * 0.005f;
             auto bounded = [&](const std::array<float, 3>& x) noexcept -> std::array<float, 3> {
-                return {std::clamp(x[0], low, 0.0f), std::clamp(x[1], low, 0.0f), std::clamp(x[2], low, 0.0f)};
+                return {std::clamp(x[0], low, solveHigh), std::clamp(x[1], low, solveHigh), std::clamp(x[2], low, solveHigh)};
             };
             auto evalX = [&](const std::array<float, 3>& x) noexcept -> std::array<float, 3> {
                 return evalResponseRec2020({std::exp(x[0]), std::exp(x[1]), std::exp(x[2])});
@@ -2093,7 +2136,7 @@ GpuTextureHandle SpectralLUTCache::getOrBuildScanCalibrationLUT(const ResolvedFi
                 for (int ch = 0; ch < 3; ++ch) {
                     auto below = x, above = x;
                     below[ch] = std::max(x[ch] - kEps, low);
-                    above[ch] = std::min(x[ch] + kEps, 0.0f);
+                    above[ch] = std::min(x[ch] + kEps, solveHigh);
                     const float invSpan = 1.0f / std::max(above[ch] - below[ch], 1e-6f);
                     const auto fa = evalX(above);
                     const auto fb = evalX(below);
@@ -2140,8 +2183,7 @@ GpuTextureHandle SpectralLUTCache::getOrBuildScanCalibrationLUT(const ResolvedFi
         };
 
         auto evalSliceRange = [&](uint32_t zBegin, uint32_t zEnd) {
-            const float balanceFloor = is_telecine ? 0.0f : 0.045f;
-            const float blackFloor   = std::pow(10.0f, -range);
+            constexpr float kLabBalanceFloor = 0.045f;
             for (uint32_t iz = zBegin; iz < zEnd; ++iz) {
                 for (uint32_t iy = 0; iy < kDim; ++iy) {
                     for (uint32_t ix = 0; ix < kDim; ++ix) {
@@ -2159,68 +2201,77 @@ GpuTextureHandle SpectralLUTCache::getOrBuildScanCalibrationLUT(const ResolvedFi
                         const auto scene = solveInverse(act, init);
                         auto cal = linearRec2020ToDisplayP3(scene);
 
-                        const float sceneLum = std::clamp(p3Luma(cal), balanceFloor, 1.0f);
-                        const auto neutA = evalResponseAP0({sceneLum, sceneLum, sceneLum});
-                        const std::array<float, 3> neutR = {
-                            std::pow(10.0f, -neutA[0] * range),
-                            std::pow(10.0f, -neutA[1] * range),
-                            std::pow(10.0f, -neutA[2] * range)
-                        };
-                        const float invNeutY = 1.0f / std::max(p3Luma(neutR), 1e-6f);
-                        for (int c = 0; c < 3; ++c) cal[c] *= neutR[c] * invNeutY;
+                        if (!is_telecine) {
+                            // Lab Scan retains its fixed-profile stock neutral cast above the toe floor.
+                            // Telecine is subcarrier-balanced (TAF grey scale / Hunt §23.12) so neutrals
+                            // track clean D65 from lift through gamma to gain without raw-curve crossover.
+                            const float sceneLum = std::clamp(p3Luma(cal), kLabBalanceFloor, 1.0f);
+                            const auto neutA = evalResponseAP0({sceneLum, sceneLum, sceneLum});
+                            const std::array<float, 3> neutR = {
+                                std::pow(10.0f, -neutA[0] * range),
+                                std::pow(10.0f, -neutA[1] * range),
+                                std::pow(10.0f, -neutA[2] * range)
+                            };
+                            const float invNeutY = 1.0f / std::max(p3Luma(neutR), 1e-6f);
+                            for (int c = 0; c < 3; ++c) cal[c] *= neutR[c] * invNeutY;
+                        }
 
                         const float recLum = p3Luma(cal);
                         std::array<float, 3> outP3{};
                         if (recLum <= 1e-6f) {
-                            if (is_telecine) {
-                                outP3 = uncal;
-                            } else {
-                                const float uy = p3Luma(uncal);
-                                outP3 = {uy, uy, uy};
-                            }
+                            const float uy = p3Luma(uncal);
+                            outP3 = {uy, uy, uy};
                         } else {
-                            if (is_telecine) {
-                                cal = heldToGamut(cal, recLum);
-                                auto rec709 = linearDisplayP3ToSRGB(cal);
-                                rec709 = heldToGamut(rec709, recLum);
-                                cal = linearSRGBToDisplayP3(rec709);
-                            }
                             const float outLum = p3Luma(uncal);
                             const float gain = outLum / recLum;
                             for (int c = 0; c < 3; ++c) cal[c] *= gain;
 
+                            const float above = std::log2(std::max(outLum, 1e-12f) / std::max(shadowFloor, 1e-12f));
+                            const float shOnset = is_telecine ? 0.35f : 0.5f;
+                            const float shFade  = is_telecine ? 2.2f  : 3.0f;
+                            const float flFade  = is_telecine ? 0.35f : 0.25f;
+                            const float sh = std::clamp(1.0f - (above - shOnset) / shFade, 0.0f, 1.0f);
+                            const float hold = sh * sh * (3.0f - 2.0f * sh);
+                            const auto gs = greyShare(outLum);
+                            std::array<float, 3> read = {
+                                uncal[0] / std::max(gs[0], 1e-12f),
+                                uncal[1] / std::max(gs[1], 1e-12f),
+                                uncal[2] / std::max(gs[2], 1e-12f)
+                            };
+                            const float rGain = outLum / std::max(p3Luma(read), 1e-12f);
+                            for (int c = 0; c < 3; ++c) read[c] *= rGain;
+                            const float wAbove = std::clamp(above / flFade, 0.0f, 1.0f);
+                            float totalHold = hold;
+                            if (is_telecine) {
+                                // Symmetric highlight-knee stabilization: above diffuse white (~+2.7 EV),
+                                // where the negative shoulder and telecine knee flatten the 3D Jacobian
+                                // and grid corners approach the unreachable act == 0 boundary plane,
+                                // blend smoothly from the 3D inverse toward the neutral-referenced raw read.
+                                const float uncalPeak = std::max({uncal[0], uncal[1], uncal[2]});
+                                const float hiT = std::clamp((uncalPeak - 0.68f) / (0.94f - 0.68f), 0.0f, 1.0f);
+                                const float hiHold = hiT * hiT * (3.0f - 2.0f * hiT);
+                                totalHold = std::max(hold, hiHold);
+                            }
+                            std::array<float, 3> scanned{};
+                            for (int c = 0; c < 3; ++c) {
+                                const float held = outLum + wAbove * (read[c] - outLum);
+                                scanned[c] = cal[c] + totalHold * (held - cal[c]);
+                            }
+
                             if (!is_telecine) {
-                                const float above = std::log2(std::max(outLum, 1e-12f) / std::max(shadowFloor, 1e-12f));
-                                const float sh = std::clamp(1.0f - (above - 0.5f) / 3.0f, 0.0f, 1.0f);
-                                const float hold = sh * sh * (3.0f - 2.0f * sh);
-                                const auto gs = greyShare(outLum);
-                                std::array<float, 3> read = {
-                                    uncal[0] / std::max(gs[0], 1e-12f),
-                                    uncal[1] / std::max(gs[1], 1e-12f),
-                                    uncal[2] / std::max(gs[2], 1e-12f)
-                                };
-                                const float rGain = outLum / std::max(p3Luma(read), 1e-12f);
-                                for (int c = 0; c < 3; ++c) read[c] *= rGain;
-                                const float wAbove = std::clamp(above / 0.25f, 0.0f, 1.0f);
-                                std::array<float, 3> scanned{};
-                                for (int c = 0; c < 3; ++c) {
-                                    const float held = outLum + wAbove * (read[c] - outLum);
-                                    scanned[c] = cal[c] + hold * (held - cal[c]);
-                                }
                                 float scannedLum = outLum;
                                 if (look > 0.0f) {
                                     scanned = applyLabScanFinish(scanned, look, true, shadowFloor);
                                     scannedLum = p3Luma(scanned);
                                 }
-                                outP3 = compressedToDisplayGamut(scanned, scannedLum);
+                                outP3 = compressedToDisplayGamut(scanned, scannedLum, 0.9f);
                             } else {
-                                const float sh = std::clamp((blackFloor * 2.0f - outLum) / (blackFloor * 2.0f - blackFloor * 1.5f), 0.0f, 1.0f);
-                                const float hi = std::clamp((outLum - 0.76f) / (0.84f - 0.76f), 0.0f, 1.0f);
-                                const float ep = std::max(sh, hi);
-                                const float hold = ep * ep * (3.0f - 2.0f * ep);
-                                for (int c = 0; c < 3; ++c) {
-                                    outP3[c] = cal[c] + hold * (outLum - cal[c]);
-                                }
+                                // Smooth Rec.709 broadcast video gamut & highlight-knee compression:
+                                // keeps all three linear Rec.709 channels strictly inside (0, 1)
+                                // without hard channel clipping or abrupt highlight desaturation cliffs.
+                                auto rec709 = linearDisplayP3ToSRGB(scanned);
+                                rec709 = compressedToDisplayGamut(rec709, outLum, 0.84f);
+                                outP3 = linearSRGBToDisplayP3(rec709);
                             }
                         }
 
@@ -2315,6 +2366,80 @@ std::array<float, 3> SpectralLUTCache::computeSilverXYZAttenuation(const FilmMat
 {
     const std::array<Spectrum81, 3> cmfs = {cieXBar(), cieYBar(), cieZBar()};
     return computeSilverReceiverAttenuation(mat, cmfs, viewing_lamp, callier_blend);
+}
+
+std::array<float, 3> SpectralLUTCache::computeTelecineSlopeBalance(const FilmMaterial& mat,
+                                                                   const ResolvedFilmStock* opt_stock,
+                                                                   float callier_blend) noexcept
+{
+    if (mat.polarity != FilmPolarity::Negative ||
+        mat.layout == DensityLayout::MonoSilver ||
+        !opt_stock ||
+        opt_stock->hd_curves[0].log_h.empty() ||
+        opt_stock->hd_curves[1].log_h.empty() ||
+        opt_stock->hd_curves[2].log_h.empty()) {
+        return {1.0f, 1.0f, 1.0f};
+    }
+
+    const auto& sens = telecineSensitivities();
+    const double cb = std::clamp(static_cast<double>(callier_blend), 0.0, 1.0);
+    const double q[3] = {
+        1.0 + cb * (static_cast<double>(mat.callier_q[0]) - 1.0),
+        1.0 + cb * (static_cast<double>(mat.callier_q[1]) - 1.0),
+        1.0 + cb * (static_cast<double>(mat.callier_q[2]) - 1.0)
+    };
+
+    auto evalE = [&](const std::array<double, 3>& d) noexcept -> std::array<double, 3> {
+        std::array<double, 3> e = {0.0, 0.0, 0.0};
+        for (size_t w = 0; w < kSpectralBands; ++w) {
+            const double D = static_cast<double>(mat.base_mask_spectrum[w])
+                           + q[0] * d[0] * static_cast<double>(mat.unit_dyes[0][w])
+                           + q[1] * d[1] * static_cast<double>(mat.unit_dyes[1][w])
+                           + q[2] * d[2] * static_cast<double>(mat.unit_dyes[2][w]);
+            const double t = std::exp(-D * kLn10);
+            e[0] += t * static_cast<double>(sens[0][w]);
+            e[1] += t * static_cast<double>(sens[1][w]);
+            e[2] += t * static_cast<double>(sens[2][w]);
+        }
+        return e;
+    };
+
+    const auto midE = evalE({
+        static_cast<double>(mat.nominal_midgrey_d[0]),
+        static_cast<double>(mat.nominal_midgrey_d[1]),
+        static_cast<double>(mat.nominal_midgrey_d[2])
+    });
+
+    constexpr double kStops[8] = {-2.0, -1.5, -1.0, -0.5, 0.5, 1.0, 1.5, 2.0};
+    constexpr double kLog10Of2 = 0.30102999566398119521;
+    std::array<double, 3> sumNegRX = {0.0, 0.0, 0.0};
+    double sumXX = 0.0;
+    for (double s : kStops) {
+        const double x = s * kLog10Of2;
+        const float xf = static_cast<float>(x);
+        const std::array<double, 3> d = {
+            std::max(static_cast<double>(opt_stock->hd_curves[0].evaluate(xf)), 0.0),
+            std::max(static_cast<double>(opt_stock->hd_curves[1].evaluate(xf)), 0.0),
+            std::max(static_cast<double>(opt_stock->hd_curves[2].evaluate(xf)), 0.0)
+        };
+        const auto e = evalE(d);
+        for (int c = 0; c < 3; ++c) {
+            const double r = std::log10(std::max(e[c], 1e-12) / std::max(midE[c], 1e-12));
+            sumNegRX[c] += (-r) * x;
+        }
+        sumXX += x * x;
+    }
+
+    if (sumXX <= 1e-12) return {1.0f, 1.0f, 1.0f};
+    const double s0 = std::max(sumNegRX[0] / sumXX, 1e-4);
+    const double s1 = std::max(sumNegRX[1] / sumXX, 1e-4);
+    const double s2 = std::max(sumNegRX[2] / sumXX, 1e-4);
+    const double target = 0.2126 * s0 + 0.7152 * s1 + 0.0722 * s2;
+    return {
+        static_cast<float>(std::clamp(target / s0, 0.65, 1.55)),
+        static_cast<float>(std::clamp(target / s1, 0.65, 1.55)),
+        static_cast<float>(std::clamp(target / s2, 0.65, 1.55))
+    };
 }
 
 GpuTextureHandle SpectralLUTCache::getOrBuildGamutHullTexture(uint32_t limit_gamut,

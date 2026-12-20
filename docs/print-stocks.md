@@ -129,8 +129,14 @@ layer speeds; these aims are not three equal densities above clear film):
 - **Lab Scan (`--paper lab-scan`):** Minilab-style editable positive inversion anchoring the
   film base to black and brightest content near white, opening backlit subjects partway, capping
   contrast gain at 1.5× the stock's own, and neutralising base-mask tint in shadows. Native
-  photo export defaults to a 16-bit Display P3 TIFF; **Telecine** retains a finished Rec.709
-  transfer.
+  photo export defaults to a 16-bit Display P3 TIFF.
+- **Telecine (`--paper telecine`):** Broadcast motion-picture Rec.709 video transfer modelled on
+  a calibrated flying-spot / CCD telecine (SMPTE RP 180 printing-density bands, 0.0065 mm
+  Super 35 sensor aperture, and electronic detail peaking). Each colour negative receives Kodak
+  TAF per-channel log-slope (RGB gain) tracking to align neutral grey slopes while preserving
+  Rec.709 luminance contrast, a broadcast tone transfer with grounded blacks (≥ 2.5 D range,
+  dim-surround system gamma near 1.2, diffuse white near 80–85 IRE, and a smooth highlight knee
+  through +8 EV), and smooth Rec.709 video gamut compression with zero channel clipping.
 - **Cineon Log (`--paper cineon-log`):** Uninverted SMPTE RP 180 printing-density scan under an
   equal-energy lamp (`0.002 D` per code value, normally exposed LAD grey at `445`, film base
   near `95`), written as 10-bit DPX (`fotufilm in.dng out.dpx --paper cineon-log`) or passed

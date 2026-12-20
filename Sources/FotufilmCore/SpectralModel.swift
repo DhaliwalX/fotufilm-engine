@@ -995,11 +995,12 @@ public enum SpectralRuntime {
         /// regularized Gauss-Newton on log scene: the film answers log exposure, so a step means
         /// the same at every level, and the neutral weight keeps every system well posed, so the
         /// solution moves smoothly with its target everywhere, the toe included.
-        func solve(target: SIMD3<Float>, initial: SIMD3<Float>) -> SIMD3<Float> {
+        func solve(target: SIMD3<Float>, initial: SIMD3<Float>, upperBound: Float = 0) -> SIMD3<Float> {
             let low = log(Self.floor)
+            let high = max(upperBound, low)
             let weight = Self.neutralWeight * Self.neutralWeight
             func bounded(_ x: SIMD3<Float>) -> SIMD3<Float> {
-                SIMD3(clamp(x.x, low, 0), clamp(x.y, low, 0), clamp(x.z, low, 0))
+                SIMD3(clamp(x.x, low, high), clamp(x.y, low, high), clamp(x.z, low, high))
             }
             func chroma(_ x: SIMD3<Float>) -> SIMD3<Float> {
                 x - SIMD3(repeating: (x.x + x.y + x.z) / 3)
@@ -1022,7 +1023,7 @@ public enum SpectralRuntime {
                     var below = x
                     var above = x
                     below[channel] = max(x[channel] - epsilon, low)
-                    above[channel] = min(x[channel] + epsilon, 0)
+                    above[channel] = min(x[channel] + epsilon, high)
                     let span = max(above[channel] - below[channel], 1e-6)
                     columns[channel] = (response(above) - response(below)) / span
                 }
@@ -1112,7 +1113,8 @@ public enum SpectralRuntime {
     /// radius shoulder keeps all three channels inside 0...1 without a hard channel clamp, while
     /// leaving neutrals and colors below 90% of the available chroma unchanged.
     static func compressedToDisplayGamut(_ colour: SIMD3<Float>,
-                                         luminance: Float) -> SIMD3<Float> {
+                                         luminance: Float,
+                                         knee: Float = 0.9) -> SIMD3<Float> {
         guard luminance > 0, luminance < 1 else {
             return SIMD3(repeating: clamp(luminance, 0, 1))
         }
@@ -1124,11 +1126,11 @@ public enum SpectralRuntime {
                 ? chroma[channel] / (1 - luminance) : -chroma[channel] / luminance
             radius = max(radius, distance)
         }
-        let knee: Float = 0.9
-        guard radius > knee else { return colour }
-        let room = 1 - knee
-        let over = radius - knee
-        let compressed = knee + room * over / (over + room)
+        let k = clamp(knee, 0.05, 0.99)
+        guard radius > k else { return colour }
+        let room = 1 - k
+        let over = radius - k
+        let compressed = k + room * over / (over + room)
         return neutral + chroma * (compressed / radius)
     }
 
@@ -1149,12 +1151,13 @@ public enum SpectralRuntime {
         let shadowFloor: Float
         /// The raw scan's colour for greys, as log luminance against each channel's share of it.
         let greyAxis: [(logLuminance: Float, share: SIMD3<Float>)]
-        /// The finished video transfer gives up highlight chroma near its white point.
-        let clipInterval: (Float, Float) = (0.76, 0.84)
-        /// Stops above an editable scan's no-light floor at which its colour starts to come in,
+        /// Stops above a scan's no-light floor at which characterized shadow colour blends in,
         /// and the stops over which it does.
         static let shadowOnset: Float = 0.5
         static let shadowFade: Float = 3
+        static let telecineShadowOnset: Float = 0.35
+        static let telecineShadowFade: Float = 2.2
+        static let telecineUpperScene: Float = 16
 
         init(paper: PrintPaper, stock: FilmStock, exposure: SpectralLUT,
              printing: SpectralLUT, finish: Float = 1) {
@@ -1186,16 +1189,12 @@ public enum SpectralRuntime {
                 }) / scanRange
             }
             inverse = SpectralResponseInverse(response: response)
-            if deliversRec709 {
-                shadowFloor = pow(10, -scanRange)
-            } else {
-                let black = response(.zero) * scanRange
-                let w = ColorScience.displayP3LuminanceWeights
-                shadowFloor = w.0 * pow(10, -black.x) + w.1 * pow(10, -black.y)
-                    + w.2 * pow(10, -black.z)
-            }
+            let black = response(.zero) * scanRange
             let weights = ColorScience.displayP3LuminanceWeights
-            greyAxis = stride(from: Float(-20), through: 6, by: 0.125).map { stops in
+            shadowFloor = weights.0 * pow(10, -black.x) + weights.1 * pow(10, -black.y)
+                + weights.2 * pow(10, -black.z)
+            let maxStops: Float = deliversRec709 ? 9 : 6
+            greyAxis = stride(from: Float(-20), through: maxStops, by: 0.125).map { stops in
                 let read = response(SIMD3(repeating: 0.18 * pow(2, stops))) * scanRange
                 let raw = SIMD3(pow(10, -read.x), pow(10, -read.y), pow(10, -read.z))
                 let level = weights.0 * raw.x + weights.1 * raw.y + weights.2 * raw.z
@@ -1225,63 +1224,61 @@ public enum SpectralRuntime {
             var initial = ColorScience.linearDisplayP3ToRec2020(uncalibrated)
             initial = SIMD3(clamp(initial.x, 0, 1), clamp(initial.y, 0, 1),
                             clamp(initial.z, 0, 1))
-            let scene = inverse.solve(target: activation, initial: initial)
+            let upperBound: Float = deliversRec709 ? log(Self.telecineUpperScene) : 0
+            let scene = inverse.solve(target: activation, initial: initial, upperBound: upperBound)
             var calibrated = ColorScience.linearRec2020ToDisplayP3(scene)
             let weights = ColorScience.displayP3LuminanceWeights
             func luminance(_ value: SIMD3<Float>) -> Float {
                 weights.0 * value.x + weights.1 * value.y + weights.2 * value.z
             }
 
-            // Reapply the medium's own balance at the recovered tone level. This retains its
-            // intentional stock-dependent neutral cast without letting the receiver bands define
-            // the hue of chromatic subjects. Lab Scan's machine times its own black point, so
-            // under the lower mid-tones the cast holds where they leave it rather than following
-            // the receiver's records into the film's toe, where they part into a warm crossover.
-            let balanceFloor: Float = deliversRec709 ? 0 : 0.045
-            let sceneLuminance = clamp(luminance(calibrated), balanceFloor, 1)
-            let neutralDensity = inverse.response(SIMD3(repeating: sceneLuminance)) * range
-            let neutralReceiver = SIMD3(pow(10, -neutralDensity.x),
-                                        pow(10, -neutralDensity.y),
-                                        pow(10, -neutralDensity.z))
-            calibrated *= neutralReceiver / max(luminance(neutralReceiver), 1e-6)
+            if !deliversRec709 {
+                // Lab Scan retains its fixed-profile stock neutral cast above the toe floor.
+                // Telecine is subcarrier-balanced (TAF grey scale / Hunt §23.12) so neutrals track
+                // clean D65 from lift through gamma to gain without raw-curve crossover.
+                let sceneLuminance = clamp(luminance(calibrated), 0.045, 1)
+                let neutralDensity = inverse.response(SIMD3(repeating: sceneLuminance)) * range
+                let neutralReceiver = SIMD3(pow(10, -neutralDensity.x),
+                                            pow(10, -neutralDensity.y),
+                                            pow(10, -neutralDensity.z))
+                calibrated *= neutralReceiver / max(luminance(neutralReceiver), 1e-6)
+            }
             let recoveredLuminance = luminance(calibrated)
             guard recoveredLuminance > 1e-6 else {
                 // A zero-light inverse has no usable color estimate. Its raw measurement
-                // bands are not display primaries; keep the scan's measured luminance.
-                return deliversRec709 ? uncalibrated
-                    : SIMD3(repeating: luminance(uncalibrated))
+                // bands are not display primaries; keep the scan's measured luminance neutral.
+                return SIMD3(repeating: luminance(uncalibrated))
             }
 
-            if deliversRec709 {
-                calibrated = SpectralRuntime.heldToGamut(calibrated,
-                                                         luminance: recoveredLuminance)
-                // A video transfer leaves the machine as a Rec.709 signal, which cannot carry
-                // colour outside those primaries. Hold the timed colour at that boundary in 709
-                // before delivering it on the engine's wider P3 basis, instead of shipping a
-                // saturation the container never had.
-                let rec709 = ColorScience.linearDisplayP3ToSRGB(calibrated)
-                let held = SpectralRuntime.heldToGamut(
-                    rec709, luminance: recoveredLuminance)
-                calibrated = ColorScience.linearSRGBToDisplayP3(held)
-            }
             let outputLuminance = luminance(uncalibrated)
             calibrated *= outputLuminance / recoveredLuminance
+            // Near the scan's no-light floor, where the film's toe leaves the inversion less
+            // chromatic signal to recover, blend smoothly toward the neutral-referenced raw read
+            // and taper chroma cleanly to neutral black over the bottom fraction of a stop.
+            let above = log2(max(outputLuminance, 1e-12) / max(shadowFloor, 1e-12))
+            let shOnset = deliversRec709 ? Self.telecineShadowOnset : Self.shadowOnset
+            let shFade = deliversRec709 ? Self.telecineShadowFade : Self.shadowFade
+            let flFade: Float = deliversRec709 ? 0.35 : 0.25
+            let shadow = clamp(1 - (above - shOnset) / shFade, 0, 1)
+            let hold = shadow * shadow * (3 - 2 * shadow)
+            let neutral = SIMD3(repeating: outputLuminance)
+            var read = uncalibrated / greyShare(at: outputLuminance)
+            read *= outputLuminance / max(luminance(read), 1e-12)
+            let held = neutral + clamp(above / flFade, 0, 1) * (read - neutral)
+            var totalHold = hold
+            if deliversRec709 {
+                // Symmetric highlight-knee stabilization: above diffuse white (~+2.7 EV),
+                // where the negative shoulder and telecine knee flatten the 3D Jacobian and
+                // grid corners approach the unreachable act == 0 boundary plane, blend smoothly
+                // from the 3D inverse toward the neutral-referenced raw telecine read.
+                let uncalPeak = max(uncalibrated.x, uncalibrated.y, uncalibrated.z)
+                let hiT = clamp((uncalPeak - 0.68) / (0.94 - 0.68), 0, 1)
+                let hiHold = hiT * hiT * (3 - 2 * hiT)
+                totalHold = max(hold, hiHold)
+            }
+            var scanned = calibrated + totalHold * (held - calibrated)
+
             if !deliversRec709 {
-                // Over three stops from half a stop above the scan's no-light floor, where the
-                // film's toe leaves the inversion less and less to recover, the characterized colour
-                // gives way to the colour the scan itself reads: each colour keeps the difference
-                // between its raw read and a grey's of the same brightness. Shadows keep their
-                // colour and the operator's keys tint them as smoothly as the mid-tones, and greys
-                // and the floor itself, which that colour fades out over a quarter stop, stay
-                // neutral. Every luminance step is kept.
-                let above = log2(max(outputLuminance, 1e-12) / max(shadowFloor, 1e-12))
-                let shadow = clamp(1 - (above - Self.shadowOnset) / Self.shadowFade, 0, 1)
-                let hold = shadow * shadow * (3 - 2 * shadow)
-                let neutral = SIMD3(repeating: outputLuminance)
-                var read = uncalibrated / greyShare(at: outputLuminance)
-                read *= outputLuminance / max(luminance(read), 1e-12)
-                let held = neutral + clamp(above / 0.25, 0, 1) * (read - neutral)
-                var scanned = calibrated + hold * (held - calibrated)
                 var scannedLuminance = outputLuminance
                 if finish > 0 {
                     scanned = LabScanFinish.apply(scanned, strength: finish, floor: shadowFloor)
@@ -1289,24 +1286,16 @@ public enum SpectralRuntime {
                 }
                 // Keep highlight color; only compress chroma the delivery gamut cannot hold.
                 return SpectralRuntime.compressedToDisplayGamut(
-                    scanned, luminance: scannedLuminance)
+                    scanned, luminance: scannedLuminance, knee: 0.9)
             }
 
-            // The receiver's toe and shoulder densities hold no invertible chromatic signal, so
-            // the characterization is faded out at both ends. It fades to the neutral axis rather
-            // than to the raw receiver: a machine times its own black and white points, and the
-            // receiver is not itself neutral there — a telecine's 430 nm band reads the mask into
-            // a blue clip if it is handed the ends. The shadow transition follows this curve's own
-            // black floor so it finishes at the floor rather than below it.
-            let blackFloor = pow(10, -range)
-            let shadow = clamp((blackFloor * 2 - outputLuminance)
-                                   / (blackFloor * 2 - blackFloor * 1.5), 0, 1)
-            let highlight = clamp((outputLuminance - clipInterval.0)
-                                      / (clipInterval.1 - clipInterval.0), 0, 1)
-            let endpoint = max(shadow, highlight)
-            let hold = endpoint * endpoint * (3 - 2 * endpoint)
-            return calibrated
-                + hold * (SIMD3(repeating: outputLuminance) - calibrated)
+            // A video transfer leaves the machine as a legal Rec.709 broadcast signal: smoothly
+            // compress chroma against both the 0 and 100 IRE Rec.709 cube walls so saturated
+            // primaries never hard-clip to zero and bright highlights roll smoothly toward white.
+            let rec709 = ColorScience.linearDisplayP3ToSRGB(scanned)
+            let broadcast = SpectralRuntime.compressedToDisplayGamut(
+                rec709, luminance: outputLuminance, knee: 0.84)
+            return ColorScience.linearSRGBToDisplayP3(broadcast)
         }
     }
 
@@ -2919,6 +2908,46 @@ extension SpectralRuntime {
                                                 density: midDensity, dyes: dyes)
         let lamp = illumination.lamp
         let midEnergy = illumination.referenceEnergy
+
+        if paper == .telecine {
+            // Kodak TAF per-channel telecine log-slope (RGB gain) balance: equalizes the
+            // negative's neutral R/G/B SMPTE RP 180 printing-density slopes across [-2, +2] EV
+            // while preserving Rec.709 luminance contrast.
+            let tafStops: [Double] = [-2.0, -1.5, -1.0, -0.5, 0.5, 1.0, 1.5, 2.0]
+            let log10Of2 = log10(2.0)
+            var sumNegRX: [Double] = [0, 0, 0]
+            var sumXX = 0.0
+            for stops in tafStops {
+                let x = stops * log10Of2
+                let xf = Float(x)
+                let density = (0..<3).map {
+                    stock.developedDensity(layer: $0, logExposure: xf)
+                }
+                let energy = paperExposure(density: density, stock: stock,
+                                           lamp: lamp, paperSensitivity: paperSensitivity)
+                let r0 = log10(max(Double(energy.x), 1e-12) / max(Double(midEnergy.x), 1e-12))
+                let r1 = log10(max(Double(energy.y), 1e-12) / max(Double(midEnergy.y), 1e-12))
+                let r2 = log10(max(Double(energy.z), 1e-12) / max(Double(midEnergy.z), 1e-12))
+                sumNegRX[0] += (-r0) * x
+                sumNegRX[1] += (-r1) * x
+                sumNegRX[2] += (-r2) * x
+                sumXX += x * x
+            }
+            let s0 = max(sumNegRX[0] / sumXX, 1e-4)
+            let s1 = max(sumNegRX[1] / sumXX, 1e-4)
+            let s2 = max(sumNegRX[2] / sumXX, 1e-4)
+            let target = 0.2126 * s0 + 0.7152 * s1 + 0.0722 * s2
+            let solved: [Float] = [
+                Float(min(max(target / s0, 0.65), 1.55)),
+                Float(min(max(target / s1, 0.65), 1.55)),
+                Float(min(max(target / s2, 0.65), 1.55)),
+            ]
+            balanceLock.lock()
+            balanceCache.insert(solved, for: key)
+            balanceLock.unlock()
+            return solved
+        }
+
         let curves = paper.printCurves(for: stock)
         let xMids = paper.printExposureMidpoints(for: stock)
 

@@ -1563,6 +1563,144 @@ void testSignedLobeNonlinearUnmixBeatsLinear(IGpuDevice& dev, const AssetPackVie
                 nlRms, nlMax, linRms, linMax, linRms / std::max(nlRms, 1e-9));
 }
 
+void testTelecineBroadcastRealism(IGpuDevice& dev, FilmEngineRuntime& rt,
+                                  OpticalPrintPipeline& printPipe, const AssetPackView&)
+{
+    std::cout << "\n[Phase 2] Testing Telecine Broadcast Realism (TAF neutral tracking, BS 4563 black, Rec.709 knee)...\n";
+    auto srgbEnc = [](double v) noexcept -> double {
+        v = std::clamp(v, 0.0, 1.0);
+        return (v <= 0.0031308) ? (12.92 * v) : (1.055 * std::pow(v, 1.0 / 2.4) - 0.055);
+    };
+    auto yToLstar = [](double Y) noexcept -> double {
+        Y = std::max(Y, 0.0);
+        return (Y > 0.008856) ? (116.0 * std::cbrt(Y) - 16.0) : (903.3 * Y);
+    };
+
+    // 1. 15-stop neutral step wedge (-6..+8 EV) across colour & monochrome stocks
+    constexpr uint32_t kStops = 15u;
+    constexpr uint32_t W = kStops * 8u, H = 16u;
+    std::vector<float> wedgePix(static_cast<size_t>(W) * H * 4u, 1.0f);
+    for (uint32_t y = 0; y < H; ++y) {
+        for (uint32_t x = 0; x < W; ++x) {
+            const int ev = -6 + static_cast<int>(x / 8u);
+            const float val = 0.18f * std::exp2(static_cast<float>(ev));
+            const size_t off = (static_cast<size_t>(y) * W + x) * 4u;
+            wedgePix[off + 0] = val;
+            wedgePix[off + 1] = val;
+            wedgePix[off + 2] = val;
+            wedgePix[off + 3] = 1.0f;
+        }
+    }
+    TextureDesc td{};
+    td.width = W; td.height = H; td.depth = 1; td.dim = TextureDim::Tex2D;
+    td.format = PixelFormat::RGBA32Float;
+    td.usage = TextureUsage::Sampled | TextureUsage::CopyDst;
+    td.debug_label = "TelecineWedge15Scene";
+    auto wedgeTex = dev.createTexture(td);
+    dev.uploadTexture2D(wedgeTex, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(wedgePix.data()),
+                                                           wedgePix.size() * sizeof(float)), W * 16u);
+
+    TextureDesc od = td;
+    od.format = PixelFormat::RGBA16Float;
+    od.usage = TextureUsage::RenderTarget | TextureUsage::CopySrc;
+    od.debug_label = "TelecineWedge15Out";
+    auto outTex = dev.createTexture(od);
+
+    const std::array<const char*, 4> stocks = {"vision500t", "vision250d", "portra400", "doublex5222"};
+    for (const char* stockId : stocks) {
+        auto devFilm = simulateCleanFilm(rt, dev, wedgeTex, stockId, W, H, false);
+        EXPECT_TRUE(devFilm.density_tex.valid(), std::string("Telecine wedge develop ") + stockId);
+        if (!devFilm.density_tex.valid()) continue;
+
+        ScanPrintConfig sc{};
+        sc.is_telecine = true;
+        sc.display.gamut = DisplayGamut::SRGB;
+        sc.display.transfer = DisplayTransfer::Linear;
+        auto pr = printPipe.renderScanPrintFast(devFilm, sc, outTex);
+        EXPECT_TRUE(pr.ok, std::string("Telecine wedge render ") + stockId);
+
+        std::vector<uint16_t> raw(static_cast<size_t>(W) * H * 4u);
+        dev.readbackTexture2D(outTex, std::span<uint8_t>(reinterpret_cast<uint8_t*>(raw.data()),
+                                                         raw.size() * sizeof(uint16_t)), W * 8u);
+
+        std::array<double, kStops> L{};
+        std::array<double, kStops> Y{};
+        double maxSpread255 = 0.0;
+        for (uint32_t i = 0; i < kStops; ++i) {
+            const uint32_t x = i * 8u + 4u;
+            const size_t off = (static_cast<size_t>(H / 2u) * W + x) * 4u;
+            const double r = halfToFloat(raw[off + 0]);
+            const double g = halfToFloat(raw[off + 1]);
+            const double b = halfToFloat(raw[off + 2]);
+            Y[i] = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            L[i] = yToLstar(Y[i]);
+            const int ev = -6 + static_cast<int>(i);
+            if (ev >= -4 && ev <= 6) {
+                const double sr = srgbEnc(r) * 255.0;
+                const double sg = srgbEnc(g) * 255.0;
+                const double sb = srgbEnc(b) * 255.0;
+                maxSpread255 = std::max(maxSpread255, std::max({sr, sg, sb}) - std::min({sr, sg, sb}));
+            }
+        }
+        bool monoInc = true;
+        for (uint32_t i = 1; i < kStops; ++i) {
+            if (Y[i] <= Y[i - 1]) monoInc = false;
+        }
+        const double gammaMid = std::log10(std::max(Y[7], 1e-6) / std::max(Y[5], 1e-6)) / (2.0 * std::log10(2.0));
+        const double dSh = L[4] - L[2]; // -2 EV minus -4 EV
+        const double spreadTol = (std::strcmp(stockId, "doublex5222") == 0) ? 1.0 : 4.0;
+        EXPECT_TRUE(L[0] < 4.0, std::string("Telecine grounded broadcast black L*<4 on ") + stockId);
+        EXPECT_TRUE(dSh > 9.5, std::string("Telecine open shadows L*(-2)-L*(-4)>9.5 on ") + stockId);
+        EXPECT_TRUE(L[6] > 47.5 && L[6] < 52.0, std::string("Telecine mid-grey anchor near L*50 on ") + stockId);
+        EXPECT_TRUE(Y[kStops - 1] < 0.996, std::string("Telecine +8 EV highlight knee unclipped on ") + stockId);
+        EXPECT_TRUE(monoInc, std::string("Telecine tone scale strictly monotonic -6..+8 EV on ") + stockId);
+        EXPECT_TRUE(maxSpread255 <= spreadTol, std::string("Telecine TAF D65 neutral tracking -4..+6 EV on ") + stockId);
+        if (std::strcmp(stockId, "vision500t") == 0 || std::strcmp(stockId, "vision250d") == 0) {
+            EXPECT_TRUE(gammaMid > 1.05 && gammaMid < 1.35, std::string("Telecine BT.1886 system gamma on ") + stockId);
+        }
+        std::printf("  [PASS] Telecine %s: L*(-6)=%.1f dSh=%.1f L*(0)=%.1f L*(+2)=%.1f L*(+8)=%.1f g_mid=%.2f maxΔ=%.1f/255\n",
+                    stockId, L[0], dSh, L[6], L[8], L[14], gammaMid, maxSpread255);
+    }
+    dev.destroyTexture(outTex);
+    dev.destroyTexture(wedgeTex);
+
+    // 2. ColorChecker 24 patches on vision500t: legal Rec.709 primaries (no channel-0 clip) & neutral grey ramp
+    constexpr uint32_t CW = 192u, CH = 16u;
+    auto ccScene = uploadColorCheckerScene(dev, CW, CH);
+    TextureDesc ccOd = od;
+    ccOd.width = CW; ccOd.height = CH; ccOd.debug_label = "TelecineCC24Out";
+    auto ccOut = dev.createTexture(ccOd);
+    auto ccFilm = simulateCleanFilm(rt, dev, ccScene, "vision500t", CW, CH, false);
+    if (ccFilm.density_tex.valid()) {
+        ScanPrintConfig sc{};
+        sc.is_telecine = true;
+        sc.display.gamut = DisplayGamut::SRGB;
+        sc.display.transfer = DisplayTransfer::Linear;
+        auto pr = printPipe.renderScanPrintFast(ccFilm, sc, ccOut);
+        EXPECT_TRUE(pr.ok, "Telecine ColorChecker render");
+        auto patches = readbackLinearRec2020Patches(dev, ccOut, CW, CH);
+        double maxNeutralSpread = 0.0;
+        for (int p = 18; p <= 23; ++p) {
+            const double sr = srgbEnc(patches[p].x) * 255.0;
+            const double sg = srgbEnc(patches[p].y) * 255.0;
+            const double sb = srgbEnc(patches[p].z) * 255.0;
+            maxNeutralSpread = std::max(maxNeutralSpread, std::max({sr, sg, sb}) - std::min({sr, sg, sb}));
+        }
+        double minPrimaryCh = 1.0, maxPrimaryCh = 0.0;
+        for (int p : {6, 12, 13, 14, 15, 16, 17}) {
+            minPrimaryCh = std::min(minPrimaryCh, std::min({patches[p].x, patches[p].y, patches[p].z}));
+            maxPrimaryCh = std::max(maxPrimaryCh, std::max({patches[p].x, patches[p].y, patches[p].z}));
+        }
+        EXPECT_TRUE(maxNeutralSpread <= 4.0, "Telecine CC24 White..Black neutral spread <= 4/255");
+        EXPECT_TRUE(minPrimaryCh > 0.002, "Telecine CC24 saturated primaries never hard-clip to zero");
+        EXPECT_TRUE(maxPrimaryCh < 0.98, "Telecine CC24 saturated primaries stay below 100 IRE clip");
+        std::printf("  [PASS] Telecine CC24 (vision500t): neutralMaxΔ=%.1f/255, primaryRange=[%.4f, %.4f]\n",
+                    maxNeutralSpread, minPrimaryCh, maxPrimaryCh);
+    }
+    dev.destroyTexture(ccOut);
+    dev.destroyTexture(ccScene);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1598,6 +1736,7 @@ int main(int argc, char** argv) {
     testReflectionPaperRA4AndSplitGradeVC(*dev, rt, printPipe, *pack);
     testFilmScannerAllTiersAndProducerAgnosticPrint(*dev, rt, printPipe, *pack);
     testSignedLobeNonlinearUnmixBeatsLinear(*dev, *pack);
+    testTelecineBroadcastRealism(*dev, rt, printPipe, *pack);
 
     // B2: 3072x2048 developToOwnedFilm + Vision 2383 fast print with OutputEffects ON stays strictly < 256 MB!
     {

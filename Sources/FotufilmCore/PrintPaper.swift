@@ -120,7 +120,7 @@ public enum PrintPaper: String, CaseIterable, Sendable {
         case .labScan:
             return "A minilab scan: each frame set up and finished with a deeper black, cool shadows, teal foliage and cyan-leaning blues. Choose TIFF for a 16-bit master."
         case .telecine:
-            return "A Rec.709 video transfer with timed color, raised blacks and a finished contrast curve."
+            return "A Rec.709 video transfer with timed color, grounded broadcast blacks and a smooth highlight knee."
         case .cineonLog:
             return "A flat film scan for grading: printing density as 10-bit Cineon log, a normal grey at 445 in every channel. Read it in DaVinci Resolve as Cineon Film Log."
         case .screen:

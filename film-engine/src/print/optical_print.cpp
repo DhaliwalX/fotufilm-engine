@@ -2585,6 +2585,7 @@ ScanPrintResolvedSetup resolveScanPrintSetup(const FilmMaterial& source_mat,
                                              const AssetPackView& pack,
                                              const ScanPrintConfig& cfg)
 {
+    (void)pack;
     ScanPrintResolvedSetup out{};
     const bool isMono = (source_mat.layout == DensityLayout::MonoSilver);
     out.recv_sens = cfg.is_telecine ? telecineSensitivities() : labScanSensitivities();
@@ -2592,9 +2593,11 @@ ScanPrintResolvedSetup resolveScanPrintSetup(const FilmMaterial& source_mat,
     out.curve_range = cfg.is_telecine ? kTelecineRange : kLabScanRange;
     const float midPt = cfg.is_telecine ? telecineCurveMidpoint() : labScanCurveMidpoint();
 
-    // Build 256-sample net density table centered at xMid (logH = 0 => 0.744 D mid-grey)
-    out.curve_lh_min = cfg.is_telecine ? -1.5f : -2.5f;
-    out.curve_lh_max = cfg.is_telecine ?  1.5f :  2.5f;
+    // Build 256-sample net density table centered at xMid (logH = 0 => 0.744 D mid-grey).
+    // Both Lab Scan and Telecine span [-2.5, +2.5] log10(H) so +8 EV highlights and positive
+    // timing trims never clamp against the 1D curve table boundary.
+    out.curve_lh_min = -2.5f;
+    out.curve_lh_max =  2.5f;
     out.hd_table_256.resize(256);
     for (int i = 0; i < 256; ++i) {
         const float u  = out.curve_lh_min + (out.curve_lh_max - out.curve_lh_min) * (static_cast<float>(i) / 255.0f);
@@ -2621,36 +2624,18 @@ ScanPrintResolvedSetup resolveScanPrintSetup(const FilmMaterial& source_mat,
         ? std::array<float, 3>{0.0f, 0.0f, 0.0f}
         : computeLabScanReferenceCastOffset(midE, isMono);
 
-    // Printing contrast scale (masking) from print_correction + per-frame LabScanTiming.scale
+    // Printing contrast scale (masking) from print_correction + per-frame LabScanTiming.scale.
+    // Telecine always applies Kodak TAF per-channel RGB slope balance (equalizing the negative's
+    // neutral R/G/B RP-180 printing-density gammas while preserving Rec.709 luminance contrast).
     std::array<float, 3> masking = {1.0f, 1.0f, 1.0f};
     const float pc = std::clamp(cfg.print_correction, 0.0f, 1.0f);
-    if (!isMono && pc > 1e-5f) {
-        if (!cfg.is_telecine) {
+    if (!isMono) {
+        if (cfg.is_telecine) {
+            masking = SpectralLUTCache::computeTelecineSlopeBalance(source_mat, opt_stock, cb);
+        } else if (pc > 1e-5f) {
             for (int c = 0; c < 3; ++c) {
                 masking[c] = 1.0f + pc * (kLabScanReferenceBalance[c] - 1.0f);
             }
-        } else {
-            // Telecine neutralPrintingBalance uses RA-4 paper dyes + telecine curve under D50
-            SampledCurve1D tcCurve{};
-            tcCurve.log_h.resize(129);
-            tcCurve.density.resize(129);
-            for (int i = 0; i <= 128; ++i) {
-                const float x = -3.0f + 6.0f * (static_cast<float>(i) / 128.0f);
-                tcCurve.log_h[i]   = x;
-                tcCurve.density[i] = evalTelecineCurveNetDensity(x);
-            }
-            const std::array<SampledCurve1D, 3> tcCurves = {tcCurve, tcCurve, tcCurve};
-            FilmMaterial proxyPaperMat{};
-            proxyPaperMat.polarity = FilmPolarity::Positive;
-            proxyPaperMat.layout   = DensityLayout::ColorCMY;
-            if (auto edge = pack.resolveReflectionPaper("ektacolor-edge")) {
-                auto pm = buildReflectionPaperMaterial(*edge, false);
-                if (pm) proxyPaperMat = *pm;
-            }
-            masking = computeNeutralPrintingBalance(
-                source_mat, opt_stock, proxyPaperMat, tcCurves, out.recv_sens,
-                out.lamp, illuminantDaylightNorm(5003.0f), {midPt, midPt, midPt},
-                cb, false, false, pc);
         }
     }
 
@@ -2701,7 +2686,7 @@ PrintRenderResult OpticalPrintPipeline::renderScanPrintFast(const DevelopedFilm&
     }
 
     auto setup = resolveScanPrintSetup(*source_film.material,
-                                       optStock ? &(*optStock) : nullptr,
+                                       isMonoR32F ? nullptr : &calibStock,
                                        pack_, cfg);
 
     auto lutFilmToRecv = lut_cache_.getOrBuildFilmToReceiverLUT(*source_film.material,

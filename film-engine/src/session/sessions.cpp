@@ -6065,7 +6065,7 @@ bool LiveScanSession::prepare(uint32_t width,
         } else {
             return fail("no calibration stock available for LabScan/Telecine");
         }
-        auto setup = resolveScanPrintSetup(*material_, optStock, ctx_.pack(), sc);
+        auto setup = resolveScanPrintSetup(*material_, is_mono_ ? nullptr : &calibStock, ctx_.pack(), sc);
         prepared_scan_curve_range_ = setup.curve_range;
         print_lh_min_ = setup.curve_lh_min;
         print_lh_max_ = setup.curve_lh_max;

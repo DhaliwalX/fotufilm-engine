@@ -116,7 +116,7 @@ std::array<Spectrum81, 3> shiftReceiverBands(const std::array<Spectrum81, 3>& pa
 
 // Analytical softplus H&D curves for Lab Scan and Telecine (net density above D-min)
 inline constexpr float kLabScanRange                 = 3.6f;
-inline constexpr float kTelecineRange                = 2.0463f; // 5.7 * (-1.182 - (-1.541))
+inline constexpr float kTelecineRange                = 2.772f; // 4.4 * (-0.92 - (-1.55)) — BS 4563 / Rec.709 broadcast range
 inline constexpr float kLabScanCastCeiling           = 0.029f;
 inline constexpr std::array<float, 2> kLabScanReferenceMidRatio = {0.5609019f, -0.444564f};
 inline constexpr std::array<float, 3> kLabScanReferenceBalance  = {1.0579212f, 1.0f, 0.880968f};
@@ -134,7 +134,9 @@ float telecineCurveMidpoint() noexcept;
 std::array<float, 3> computeLabScanReferenceCastOffset(const std::array<double, 3>& mid_energy,
                                                        bool is_monochrome) noexcept;
 std::array<float, 3> heldToGamut(const std::array<float, 3>& rgb, float luminance) noexcept;
-std::array<float, 3> compressedToDisplayGamut(const std::array<float, 3>& rgb, float luminance) noexcept;
+std::array<float, 3> compressedToDisplayGamut(const std::array<float, 3>& rgb,
+                                              float luminance,
+                                              float knee = 0.9f) noexcept;
 std::array<float, 3> applyLabScanFinish(const std::array<float, 3>& p3,
                                         float strength = 1.0f,
                                         bool chromatic = true,
