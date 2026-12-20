@@ -860,6 +860,11 @@ struct ConditionOut {
     double                adjacency_radius_mm = 0.0;
     double                adjacency_strength = 0.0;
     std::vector<CurveOut> donor_curves;
+    double                grain_strength_override = -1.0;
+    double                grain_size_mm_override = -1.0;
+    double                grain_fog_density_override = -1.0;
+    Spec                  grain_layer_weights_override;
+    double                adjacency_strength_override = -1.0;
 };
 
 struct GrainPhysics {
@@ -1311,12 +1316,11 @@ constexpr FieldClass kStockFields[] = {
 constexpr FieldClass kConditionFields[] = {
     {"stops", StockJsonField::Read}, {"curves", StockJsonField::Read}, {"couplerScale", StockJsonField::Read},
     {"adjacencyStrength", StockJsonField::Read}, {"donorCurves", StockJsonField::Read},
+    {"grainStrength", StockJsonField::Read}, {"grainSizeMM", StockJsonField::Read},
+    {"grainLayerWeights", StockJsonField::Read}, {"grainFogDensity", StockJsonField::Read},
     {"label", StockJsonField::Metadata}, {"timeMinutes", StockJsonField::Metadata},
     {"exposureIndex", StockJsonField::Metadata}, {"basis", StockJsonField::Metadata},
     {"basisStock", StockJsonField::Metadata},
-    {"grainStrength", StockJsonField::NotModelled},
-    {"grainSizeMM", StockJsonField::NotModelled}, {"grainLayerWeights", StockJsonField::NotModelled},
-    {"grainFogDensity", StockJsonField::NotModelled},
     {"couplerGeometry", StockJsonField::NotModelled},
 };
 
@@ -1387,9 +1391,17 @@ struct RawCondition {
     double                 stops = 0.0;
     std::vector<CurveSpec> curves;
     double                 coupler_scale = 1.0;
+    bool                   has_coupler_scale = false;
     bool                   has_adj_strength = false;
     double                 adj_strength = 0.0;
     std::vector<CurveSpec> donor_curves;
+    bool                   has_grain_strength = false;
+    double                 grain_strength = 0.0;
+    bool                   has_grain_size_mm = false;
+    double                 grain_size_mm = 0.0;
+    bool                   has_grain_fog_density = false;
+    double                 grain_fog_density = 0.0;
+    Spec                   grain_layer_weights;
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -1472,7 +1484,10 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
                 if (!ctx.ok()) return false;
                 if (std::fabs(rc.stops) < 1e-4) continue;
                 rc.curves = parseCurveList(ctx, member(cspec, "curves"), path + ".curves", curvesNeeded);
-                rc.coupler_scale = numberOr(ctx, cspec, "couplerScale", 1.0, path + ".couplerScale");
+                if (const JsonValue* cs = member(cspec, "couplerScale"); cs && !cs->isNull()) {
+                    rc.has_coupler_scale = true;
+                    rc.coupler_scale = requireNumber(ctx, cs, path + ".couplerScale");
+                }
                 if (const JsonValue* cadj = member(cspec, "adjacencyStrength"); cadj && !cadj->isNull()) {
                     rc.has_adj_strength = true;
                     rc.adj_strength = pyRound(clampd(requireNumber(ctx, cadj, path + ".adjacencyStrength"), 0.0, 4.0), 6);
@@ -1482,6 +1497,23 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
                     for (size_t di = 0; di < cdc->array().size() && di < 3u && ctx.ok(); ++di) {
                         rc.donor_curves.push_back(parseCurveSpec(ctx, cdc->array()[di], path + ".donorCurves[" + std::to_string(di) + "]"));
                     }
+                }
+                if (const JsonValue* gv = member(cspec, "grainStrength"); gv && !gv->isNull()) {
+                    rc.has_grain_strength = true;
+                    rc.grain_strength = requireNumber(ctx, gv, path + ".grainStrength");
+                }
+                if (const JsonValue* sv = member(cspec, "grainSizeMM"); sv && !sv->isNull()) {
+                    rc.has_grain_size_mm = true;
+                    rc.grain_size_mm = requireNumber(ctx, sv, path + ".grainSizeMM");
+                }
+                if (const JsonValue* fv = member(cspec, "grainFogDensity"); fv && !fv->isNull()) {
+                    rc.has_grain_fog_density = true;
+                    rc.grain_fog_density = requireNumber(ctx, fv, path + ".grainFogDensity");
+                }
+                if (const JsonValue* lv = member(cspec, "grainLayerWeights"); lv && !lv->isNull()) {
+                    Spec lw = requireNumberList(ctx, lv, path + ".grainLayerWeights");
+                    if (lw.size() > 3) lw.resize(3);
+                    rc.grain_layer_weights = std::move(lw);
                 }
                 if (!ctx.ok()) return false;
                 rawConds.push_back(std::move(rc));
@@ -1508,6 +1540,27 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
     for (double& v : baseGamma) v = pyMax(v, 0.1);
     const double adjRad = pyMax(0.0, pyMin(5.0, numberOr(ctx, stock, "adjacencyRadiusMM", 0.0, "adjacencyRadiusMM")));
     const double baseAdjStrength = pyRound(clampd(numberOr(ctx, stock, "adjacencyStrength", 0.0, "adjacencyStrength"), 0.0, 4.0), 6);
+
+    auto fillConditionChemistry = [&](const RawCondition& rc, Spec& outDir, double& outAdjRad) {
+        double effCscale = rc.coupler_scale;
+        outAdjRad = adjRad;
+        if (std::fabs(rc.stops) > 1e-4) {
+            if (!rc.has_coupler_scale) {
+                effCscale = clampd(1.0 + 0.06 * rc.stops, 0.75, 1.30);
+            }
+            outAdjRad = clampd(adjRad * clampd(std::pow(1.12, rc.stops), 0.70, 1.60), 0.0, 5.0);
+        }
+        outDir.clear();
+        outDir.reserve(baseDirFlat.size());
+        for (double v : baseDirFlat) outDir.push_back(v * effCscale);
+    };
+    auto applyConditionOverrides = [&](const RawCondition& rc, ConditionOut& cond) {
+        if (rc.has_grain_strength) cond.grain_strength_override = clampd(rc.grain_strength, 0.0, 1.0);
+        if (rc.has_grain_size_mm) cond.grain_size_mm_override = clampd(rc.grain_size_mm, 0.0, 1.0);
+        if (rc.has_grain_fog_density) cond.grain_fog_density_override = clampd(rc.grain_fog_density, 0.0, 1.0);
+        if (rc.grain_layer_weights.size() == 3) cond.grain_layer_weights_override = rc.grain_layer_weights;
+        if (rc.has_adj_strength) cond.adjacency_strength_override = clampd(rc.adj_strength, 0.0, 4.0);
+    };
 
     auto sampleDonorActivationCurve = [](const CurveSpec& cspec) -> CurveOut {
         CurveOut outC;
@@ -1645,9 +1698,13 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
                 curve.density.push_back(pyRound(pyMax(0.0, evalCurveSpec(rc.curves[0], lh) - refDmin), 6));
             }
             cond.curves.push_back(std::move(curve));
+            Spec unusedDir;
+            double effAdjRad = adjRad;
+            fillConditionChemistry(rc, unusedDir, effAdjRad);
             cond.has_adjacency = true;
-            cond.adjacency_radius_mm = adjRad;
+            cond.adjacency_radius_mm = effAdjRad;
             cond.adjacency_strength  = rc.has_adj_strength ? rc.adj_strength : baseAdjStrength;
+            applyConditionOverrides(rc, cond);
             out.conditions.push_back(std::move(cond));
         }
         // Published B&W sensitometry is calibrated in diffuse visual density.
@@ -1792,15 +1849,18 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
                 }
             }
             const double condAdj = rc.has_adj_strength ? rc.adj_strength : baseAdjStrength;
+            double effAdjRad = adjRad;
+            Spec condDir;
+            fillConditionChemistry(rc, condDir, effAdjRad);
             if (anyDir) {
                 cond.has_dir = true;
-                for (double v : baseDirFlat) cond.dir_matrix.push_back(v * rc.coupler_scale);
+                cond.dir_matrix = std::move(condDir);
                 cond.dir_kappa = baseKappa;
                 cond.dir_gamma = baseGamma;
             }
             if (anyDir || condAdj > 1e-6 || !out.donor_layers.empty()) {
                 cond.has_adjacency = true;
-                cond.adjacency_radius_mm = adjRad;
+                cond.adjacency_radius_mm = effAdjRad;
             }
             cond.adjacency_strength = condAdj;
             if (!rc.donor_curves.empty() && !out.donor_layers.empty()) {
@@ -1809,6 +1869,7 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
                     cond.donor_curves.push_back(sampleDonorActivationCurve(rc.donor_curves[di]));
                 }
             }
+            applyConditionOverrides(rc, cond);
             out.conditions.push_back(std::move(cond));
         }
 
@@ -1871,11 +1932,12 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
             cond.curves.push_back(std::move(curve));
         }
         cond.has_dir = true;
-        for (double v : baseDirFlat) cond.dir_matrix.push_back(v * rc.coupler_scale);
+        double effAdjRad = adjRad;
+        fillConditionChemistry(rc, cond.dir_matrix, effAdjRad);
         cond.dir_kappa = baseKappa;
         cond.dir_gamma = baseGamma;
         cond.has_adjacency = true;
-        cond.adjacency_radius_mm = adjRad;
+        cond.adjacency_radius_mm = effAdjRad;
         cond.adjacency_strength  = rc.has_adj_strength ? rc.adj_strength : baseAdjStrength;
         if (!rc.donor_curves.empty() && !out.donor_layers.empty()) {
             const size_t nDC = std::min(rc.donor_curves.size(), out.donor_layers.size());
@@ -1883,6 +1945,7 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
                 cond.donor_curves.push_back(sampleDonorActivationCurve(rc.donor_curves[di]));
             }
         }
+        applyConditionOverrides(rc, cond);
         out.conditions.push_back(std::move(cond));
     }
 
@@ -2032,10 +2095,18 @@ std::vector<uint8_t> serializeStock(const StockOut& s) {
             for (const CurveOut& dc : cond.donor_curves) dcOffs.push_back(serializeCurve(dc));
             donorCurvesVec = fbb.CreateVector(dcOffs);
         }
+        const auto grainLwVec = cond.grain_layer_weights_override.size() == 3
+            ? floatVector(cond.grain_layer_weights_override)
+            : flatbuffers::Offset<flatbuffers::Vector<float>>{};
         condOffs.push_back(CreateDevelopmentCondition(
             fbb, toFloat(cond.stops), curvesVec, dirVec,
             cond.has_adjacency ? toFloat(cond.adjacency_radius_mm) : 0.0f, kappaVec, gammaVec,
-            toFloat(cond.adjacency_strength), donorCurvesVec));
+            toFloat(cond.adjacency_strength), donorCurvesVec,
+            toFloat(cond.grain_strength_override),
+            toFloat(cond.grain_size_mm_override),
+            toFloat(cond.grain_fog_density_override),
+            grainLwVec,
+            toFloat(cond.adjacency_strength_override)));
     }
     flatbuffers::Offset<flatbuffers::Vector<flatbuffers::Offset<DonorLayer>>> donorsVec;
     if (!s.donor_layers.empty()) {

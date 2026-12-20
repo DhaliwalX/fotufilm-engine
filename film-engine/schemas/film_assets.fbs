@@ -31,6 +31,12 @@ table DevelopmentCondition {
     dir_release_gamma: [float];    // Optional 3-channel QDI-Hill release exponent gamma (empty = [1,1,1])
     adjacency_strength: float = 0.0;     // Intra-layer Eberhard/Mackie chemical adjacency strength (MTF > 100%)
     donor_curves: [CharacteristicCurve]; // Optional per-condition donor formation activations [0..1]
+    // Optional per-condition physical overrides (< 0 or empty = inherit base stock):
+    grain_strength_override: float = -1.0;
+    grain_size_mm_override: float = -1.0;
+    grain_fog_density_override: float = -1.0;
+    grain_layer_weights_override: [float];
+    adjacency_strength_override: float = -1.0;
 }
 
 table DyeSet {

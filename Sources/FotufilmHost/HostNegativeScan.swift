@@ -278,14 +278,16 @@ final class HostNegativeScan {
     /// `id` the light frame the scan is evened under.
     func reading(_ key: String, stock: FilmStock, border: [Float], light id: String? = nil,
                  negative: WebNativeEdit.Negative = .init(),
+                 developmentEV: Float = 0,
                  wholeIdentity: Bool = false,
                  preview: () throws -> (rgba: [Float], width: Int, height: Int)) throws
         -> NegativeScanPrint.Reading {
-        let cacheKey = "\(key)|\(stock.name)|\(negative.readingKey)"
+        let devTag = abs(developmentEV) > 1e-4 ? String(format: "|dev%.3f", developmentEV) : ""
+        let cacheKey = "\(key)|\(stock.name)\(devTag)|\(negative.readingKey)"
         if let kept = lock.withLock({ readings.first { $0.key == cacheKey } }) {
             return kept.reading
         }
-        let baseKey = "\(key)|\(stock.name)|\(negative.baseReadingKey)"
+        let baseKey = "\(key)|\(stock.name)\(devTag)|\(negative.baseReadingKey)"
         let baseEntry: BaseBalanceEntry
         if let keptBase = lock.withLock({ baseBalances.first { $0.key == baseKey } }) {
             baseEntry = keptBase

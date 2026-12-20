@@ -242,6 +242,11 @@ public:
             num("conditions", x->push_pull_stops(), y->push_pull_stops(), cw + ".stops");
             num("conditions", x->adjacency_radius_mm(), y->adjacency_radius_mm(), cw + ".adjacency_radius_mm");
             num("conditions", x->adjacency_strength(), y->adjacency_strength(), cw + ".adjacency_strength");
+            num("conditions", x->grain_strength_override(), y->grain_strength_override(), cw + ".grain_strength_override");
+            num("conditions", x->grain_size_mm_override(), y->grain_size_mm_override(), cw + ".grain_size_mm_override");
+            num("conditions", x->grain_fog_density_override(), y->grain_fog_density_override(), cw + ".grain_fog_density_override");
+            num("conditions", x->adjacency_strength_override(), y->adjacency_strength_override(), cw + ".adjacency_strength_override");
+            vec("conditions", x->grain_layer_weights_override(), y->grain_layer_weights_override(), cw + ".grain_layer_weights_override");
             vec("conditions", x->dir_matrix_3x3(), y->dir_matrix_3x3(), cw + ".dir_matrix_3x3");
             vec("conditions", x->dir_release_kappa(), y->dir_release_kappa(), cw + ".dir_release_kappa");
             vec("conditions", x->dir_release_gamma(), y->dir_release_gamma(), cw + ".dir_release_gamma");

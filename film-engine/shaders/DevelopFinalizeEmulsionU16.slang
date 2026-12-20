@@ -43,7 +43,7 @@ struct DevelopFinalizeEmulsionU16Params {
 
 [[vk::binding(0, 0)]] ConstantBuffer<DevelopFinalizeEmulsionU16Params> gParams;
 [[vk::binding(1, 0)]] StructuredBuffer<float4>                         gHdCurve; // [0..255]=H&D, [256..511]=neutral total inhib
-[[vk::binding(2, 0)]] StructuredBuffer<float4>                         gGrainTable; // 64 entries: [rec*16 + lvl] = (sigma_full, rho_next, skew_half, unused)
+[[vk::binding(2, 0)]] StructuredBuffer<float4>                         gGrainTable; // 80 entries: [rec*16+lvl]=(sigma_full,rho_next,skew_half,r48), [64+lvl]=(corr48_rg,gb,rb,0)
 [[vk::binding(3, 0)]] Texture2D<float4>                                gMtfExposure;
 [[vk::binding(4, 0)]] Texture2D<float4>                                gHaloPyramid;
 [[vk::binding(5, 0)]] Texture2D<float4>                                gDirBlurred;
@@ -53,7 +53,7 @@ struct DevelopFinalizeEmulsionU16Params {
 
 groupshared float3 sHdCurve[256];
 groupshared float3 sNeutInhib[256];
-groupshared float4 sGrainTable[64];
+groupshared float4 sGrainTable[80];
 
 float3 sampleBilinearTex2DEm(Texture2D<float4> tex, float2 uv, uint w, uint h)
 {
@@ -106,8 +106,8 @@ void developFinalizeEmulsionU16(uint3 tid : SV_DispatchThreadID, uint gIdx : SV_
             sNeutInhib[i] = gHdCurve[gParams.curve_n + i].xyz;
         }
     }
-    if (gIdx < 64u) {
-        sGrainTable[gIdx] = gGrainTable[gIdx];
+    for (uint i = gIdx; i < 80u; i += 64u) {
+        sGrainTable[i] = gGrainTable[i];
     }
     GroupMemoryBarrierWithGroupSync();
 
@@ -188,8 +188,14 @@ void developFinalizeEmulsionU16(uint3 tid : SV_DispatchThreadID, uint gIdx : SV_
             float cSelf = a + b * 0.33333334f;
             float cOther = b * 0.33333334f;
             float3 r2 = rEff * rEff;
-            float r2Sum = r2.x + r2.y + r2.z;
-            rEff = sqrt(max((cSelf * cSelf - cOther * cOther) * r2 + float3(cOther * cOther * r2Sum), float3(0.0f)));
+            float3 c48 = lerp(sGrainTable[64u + kEff].xyz, sGrainTable[64u + kEff + 1u].xyz, wEff);
+            float covRG = c48.x * rEff.x * rEff.y;
+            float covGB = c48.y * rEff.y * rEff.z;
+            float covRB = c48.z * rEff.x * rEff.z;
+            float vR = cSelf * cSelf * r2.x + cOther * cOther * (r2.y + r2.z + 2.0f * covGB) + 2.0f * cSelf * cOther * (covRG + covRB);
+            float vG = cSelf * cSelf * r2.y + cOther * cOther * (r2.x + r2.z + 2.0f * covRB) + 2.0f * cSelf * cOther * (covRG + covGB);
+            float vB = cSelf * cSelf * r2.z + cOther * cOther * (r2.x + r2.y + 2.0f * covRG) + 2.0f * cSelf * cOther * (covGB + covRB);
+            rEff = sqrt(max(float3(vR, vG, vB), float3(0.0f)));
         }
         sigG = float3(
             (rEff.x > 1e-5f) ? (tgtG.x / rEff.x) : sigG.x,

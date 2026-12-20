@@ -1209,5 +1209,37 @@ final class HostNegativeScanTests: XCTestCase {
         let tcG = try XCTUnwrap(tcAns["green"] as? [Double])
         XCTAssertGreaterThan(tcR[110], tcG[110] + 0.05)
     }
+
+    func testPushDevelopmentAdjustsNegativeScanReading() throws {
+        let (service, engine) = try service()
+        defer { fotufilm_engine_destroy(engine) }
+        let handle = open(service, width: 160, height: 110)
+
+        let baseNeg: [String: Any] = ["reading": WebNativeEdit.Negative.currentReading]
+        let (rgba0, w, h) = try develop(service, request(handle, stock: "vision500t", maxEdge: 120,
+                                                         negative: baseNeg, medium: "screen",
+                                                         controls: ["push": 0]))
+        let (rgba1, w1, h1) = try develop(service, request(handle, stock: "vision500t", maxEdge: 120,
+                                                           negative: baseNeg, medium: "screen",
+                                                           controls: ["push": 1]))
+        XCTAssertEqual(w, w1)
+        XCTAssertEqual(h, h1)
+        var maxDiff: Float = 0
+        var sumDiff: Float = 0
+        var count = 0
+        for y in (h / 4)..<(3 * h / 4) {
+            for x in (w / 4)..<(3 * w / 4) {
+                let i = (y * w + x) * 4
+                for c in 0..<3 {
+                    let d = abs(rgba0[i + c] - rgba1[i + c])
+                    maxDiff = max(maxDiff, d)
+                    sumDiff += d
+                    count += 1
+                }
+            }
+        }
+        XCTAssertGreaterThan(maxDiff, 0.01, "push +1 must update negative scan reading & output")
+        XCTAssertGreaterThan(sumDiff / Float(max(count, 1)), 0.002)
+    }
     #endif
 }

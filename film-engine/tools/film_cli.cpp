@@ -104,6 +104,59 @@ bool parseBool01(std::string_view flag, const std::string& s, bool& out) {
     return true;
 }
 
+bool parseFloat3(std::string_view flag, const std::string& s, std::array<float, 3>& out) {
+    std::array<float, 3> tmp{};
+    size_t start = 0;
+    for (int i = 0; i < 3; ++i) {
+        size_t comma = (i < 2) ? s.find(',', start) : std::string::npos;
+        if (i < 2 && comma == std::string::npos) {
+            std::cerr << "Error: Expected 3 comma-separated floats for " << flag << ": " << s << "\n";
+            return false;
+        }
+        std::string part = (comma == std::string::npos) ? s.substr(start) : s.substr(start, comma - start);
+        if (!parseF32(flag, part, tmp[i])) return false;
+        if (comma != std::string::npos) start = comma + 1;
+    }
+    out = tmp;
+    return true;
+}
+
+// Compute linear Rec.2020 scene-light multipliers for sceneKelvin relative to stockRefKelvin,
+// matching HostDeveloper+Vogel.swift `sceneLightGains(for:options:)`.
+std::array<float, 3> sceneLightGainsForKelvin(float sceneKelvin, float stockRefKelvin) {
+    auto specToLinRec2020 = [](float k) -> std::array<double, 3> {
+        const auto spec = illuminantAtLocusNorm(std::clamp(k, 1000.0f, 25000.0f));
+        const auto& xb = cieXBar();
+        const auto& yb = cieYBar();
+        const auto& zb = cieZBar();
+        double X = 0.0, Y = 0.0, Z = 0.0;
+        for (size_t i = 0; i < kSpectralBands; ++i) {
+            const double s = static_cast<double>(spec[i]);
+            X += s * static_cast<double>(xb[i]);
+            Y += s * static_cast<double>(yb[i]);
+            Z += s * static_cast<double>(zb[i]);
+        }
+        const double sum = X + Y + Z;
+        const double cx = (sum > 1e-12) ? (X / sum) : 0.3127;
+        const double cy = (sum > 1e-12) ? (Y / sum) : 0.3290;
+        const double yv = 1.0;
+        const double xv = cx / std::max(cy, 1e-9);
+        const double zv = (1.0 - cx - cy) / std::max(cy, 1e-9);
+        return {
+             1.7166511880 * xv - 0.3556707838 * yv - 0.2533662814 * zv,
+            -0.6666843518 * xv + 1.6164812366 * yv + 0.0157685458 * zv,
+             0.0176398574 * xv - 0.0427706133 * yv + 0.9421031212 * zv
+        };
+    };
+    const auto src = specToLinRec2020(sceneKelvin);
+    const auto ref = specToLinRec2020(stockRefKelvin);
+    return {
+        static_cast<float>(src[0] / std::max(ref[0], 1e-6)),
+        static_cast<float>(src[1] / std::max(ref[1], 1e-6)),
+        static_cast<float>(src[2] / std::max(ref[2], 1e-6))
+    };
+}
+
 bool loadPPMorPFM(const std::string& path, bool linear_input, uint32_t& out_w, uint32_t& out_h, std::vector<float>& out_rgba) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return false;
@@ -325,7 +378,10 @@ void printUsage() {
               << "  --lens-glare <f>                 Taking-lens local highlight glare strength [0..0.5] (default: 0)\n"
               << "  --lens-glare-mm <f>              Taking-lens local glare radius in film-plane mm (default: 0.22)\n"
               << "  --exposure <ev>                  Upstream exposure EV (default: 0)\n"
+              << "  --scene-kelvin <1000..25000>     Scene illuminant Kelvin (default: stock native reference)\n"
               << "  --print-ev <ev>                  Downstream print/output exposure EV (default: 0)\n"
+              << "  --printer-lights <r,g,b>         Cinema printer points (0..50, default: 25,25,25)\n"
+              << "  --screen-cmy <c,m,y>             Digital output CMY balance in stops (default: 0,0,0)\n"
               << "  --auto-expose                    Solve output exposure on canonical proxy FilmStats\n"
               << "  --grain 0|1 --halation 0|1 --mtf 0|1 --dir 0|1\n"
               << "  --grain-softness <0..3>          Optical scanner/enlarger grain softness (default: 1.0)\n"
@@ -395,6 +451,7 @@ int main(int argc, char** argv) {
     std::string cameraMatrixStr;
     float captureKelvin = 0.0f;
     bool cameraLinear = false;
+    float sceneKelvin = 0.0f; // >0 => apply illuminant mismatch relative to stock's reference_illuminant_kelvin
 
     UnifiedGraphConfig cfg{};
     cfg.simulate.stock_id            = "vision500t";
@@ -454,6 +511,11 @@ int main(int argc, char** argv) {
             if (!requireVal(val) || !parseF32(a, val, cfg.simulate.push_pull_stops)) return 2;
         } else if (a == "--exposure") {
             if (!requireVal(val) || !parseF32(a, val, cfg.simulate.exposure_ev)) return 2;
+        } else if (a == "--scene-kelvin") {
+            if (!requireVal(val) || !parseF32(a, val, sceneKelvin)) return 2;
+            if (sceneKelvin < 1000.0f || sceneKelvin > 25000.0f) {
+                std::cerr << "Error: --scene-kelvin must be in [1000..25000]\n"; return 2;
+            }
         } else if (a == "--print-ev") {
             float v = 0.0f;
             if (!requireVal(val) || !parseF32(a, val, v)) return 2;
@@ -461,6 +523,10 @@ int main(int argc, char** argv) {
             cfg.paper_color.exposure_ev = v;
             cfg.digital_output.exposure_ev = v;
             cfg.direct_view.exposure_gain_ev = v;
+        } else if (a == "--printer-lights") {
+            if (!requireVal(val) || !parseFloat3(a, val, cfg.transmission_print.printer_lights_rgb)) return 2;
+        } else if (a == "--screen-cmy") {
+            if (!requireVal(val) || !parseFloat3(a, val, cfg.digital_output.cmy_balance_stops)) return 2;
         } else if (a == "--auto-expose") {
             cfg.auto_expose = true;
         } else if (a == "--grain") {
@@ -645,14 +711,29 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    if (sceneKelvin > 0.0f) {
+        auto sRef = pack->resolveFilmStock(cfg.simulate.stock_id, 0.0f);
+        const float refK = (sRef && std::isfinite(sRef->reference_illuminant_kelvin) && sRef->reference_illuminant_kelvin > 0.0f)
+            ? sRef->reference_illuminant_kelvin : 5500.0f;
+        cfg.simulate.wb_gains = sceneLightGainsForKelvin(sceneKelvin, refK);
+    }
+
     if (std::abs(cfg.simulate.push_pull_stops) > 1e-4f) {
         auto s0 = pack->resolveFilmStock(cfg.simulate.stock_id, 0.0f);
         auto sp = pack->resolveFilmStock(cfg.simulate.stock_id, cfg.simulate.push_pull_stops);
-        if (s0 && sp && s0->material && sp->material &&
-            s0->material->content_hash == sp->material->content_hash) {
-            std::cerr << "Warning: stock '" << cfg.simulate.stock_id
-                      << "' has no distinct development condition for --push "
-                      << cfg.simulate.push_pull_stops << " (using nearest nominal curve)\n";
+        if (s0 && sp && s0->material && sp->material) {
+            float maxCurveDiff = 0.0f;
+            for (int c = 0; c < 3; ++c) {
+                for (float lh : {-1.2f, -0.6f, 0.0f, 0.6f, 1.2f}) {
+                    maxCurveDiff = std::max(maxCurveDiff,
+                        std::abs(s0->hd_curves[c].evaluate(lh) - sp->hd_curves[c].evaluate(lh)));
+                }
+            }
+            if (maxCurveDiff < 1e-4f) {
+                std::cerr << "Warning: stock '" << cfg.simulate.stock_id
+                          << "' has no distinct development condition for --push "
+                          << cfg.simulate.push_pull_stops << " (using nearest nominal curve)\n";
+            }
         }
     }
 

@@ -67,9 +67,24 @@ double hitFraction(double log_h, double class_e0) noexcept {
 
 double latentFraction(double log_h, double class_e0, double developability) noexcept {
     const double thresh = hitFraction(log_h, class_e0);
-    if (developability <= 1.0) return thresh * std::max(developability, 0.0);
+    if (developability < 1.0) {
+        // Shortened (pull) development raises the effective latent-image speck threshold:
+        // barely-threshold crystals (hits == kHitThreshold, then kHitThreshold+1) fail to
+        // initiate before the tank ends, while heavily exposed crystals still reach 100%.
+        const double deficit = std::clamp(1.0 - developability, 0.0, 2.0);
+        const double atThresh = hitProbabilityExactly(kHitThreshold, log_h, class_e0);
+        if (deficit <= 1.0) {
+            return std::clamp(thresh - deficit * atThresh, 0.0, 1.0);
+        }
+        const double nextThresh = hitProbabilityExactly(kHitThreshold + 1, log_h, class_e0);
+        return std::clamp(thresh - atThresh - (deficit - 1.0) * nextThresh, 0.0, 1.0);
+    }
     const double oneShort = hitProbabilityExactly(kHitThreshold - 1, log_h, class_e0);
-    return std::min(thresh + (developability - 1.0) * oneShort, 1.0);
+    if (developability <= 2.0) {
+        return std::min(thresh + (developability - 1.0) * oneShort, 1.0);
+    }
+    const double twoShort = hitProbabilityExactly(kHitThreshold - 2, log_h, class_e0);
+    return std::min(thresh + oneShort + (developability - 2.0) * twoShort, 1.0);
 }
 
 double saturatedDye(double forming, double gain) noexcept {
@@ -392,19 +407,33 @@ EmulsionRecord buildSingleRecord(const assets::ResolvedFilmStock& stock,
 
     // Real B&W negatives always carry spontaneous base+fog silver grains (~0.10 D) across all grain
     // sizes, preventing ultra-sparse toe slices from collapsing into isolated +6-sigma white dots.
-    const double totalFog = std::max(
+    // Separate reference fog (at 0 stops) from push-induced chemical fog delta so the image-forming
+    // tank refit fits net image density cleanly while push fog adds real shadow granularity.
+    const double refFloor = isReversal ? 0.0 : std::max(0.0, static_cast<double>(refCurve.evaluate(-3.5f)));
+    const double devFloor = isReversal ? 0.0 : std::max(0.0, static_cast<double>(devCurve.evaluate(-3.5f)));
+    const double pushFogDelta = isReversal ? 0.0 : std::max(0.0, devFloor - refFloor);
+    const double refTotalFog = std::max(
         isSilver ? 0.10 : 0.0,
-        static_cast<double>(stock.grain_fog_density + extra_fog));
-    const auto fogFracs = solveFogFractions(weights, logRadius, totalFog);
+        static_cast<double>(ref.grain_fog_density + extra_fog));
+    const double devTotalFog = std::max(
+        isSilver ? 0.10 : 0.0,
+        static_cast<double>(stock.grain_fog_density + extra_fog) + pushFogDelta);
+    const auto refFogFracs = solveFogFractions(weights, logRadius, refTotalFog);
+    const auto devFogFracs = solveFogFractions(weights, logRadius, devTotalFog);
 
-    auto binFormingAt = [&](double log_h, double devab) {
+    auto binFormingWithFog = [&](double log_h, double devab,
+                                 const std::array<double, kClassCount>& fog_fr,
+                                 double first_dev_fog) {
         std::vector<double> out(bins.size(), 0.0);
         for (size_t b = 0; b < bins.size(); ++b) {
             double s = 0.0;
             for (size_t j = 0; j < bins[b].classes.size(); ++j) {
                 const size_t c = bins[b].classes[j];
                 const double lat = latentFraction(log_h, classes[c], devab);
-                const double dev = 1.0 - (1.0 - lat) * (1.0 - fogFracs[c]);
+                double dev = 1.0 - (1.0 - lat) * (1.0 - fog_fr[c]);
+                if (isReversal && first_dev_fog > 0.0) {
+                    dev = 1.0 - (1.0 - dev) * (1.0 - first_dev_fog);
+                }
                 const double form = isReversal ? (1.0 - dev) : dev;
                 s += form * bins[b].shares[j];
             }
@@ -413,8 +442,17 @@ EmulsionRecord buildSingleRecord(const assets::ResolvedFilmStock& stock,
         return out;
     };
 
-    auto apertureVarAt = [&](double log_h, double devab) {
-        const auto fracs = binFormingAt(log_h, devab);
+    // Pure latent image-forming fractions (no spontaneous silver fog) for matching net H&D curves
+    // consistently with Step 1 / Step 4.
+    const std::array<double, kClassCount> zeroFog{};
+    auto binLatentAt = [&](double log_h, double devab, double first_dev_fog) {
+        return binFormingWithFog(log_h, devab, zeroFog, first_dev_fog);
+    };
+
+    auto apertureVarWith = [&](double log_h, double devab,
+                               const std::array<double, kClassCount>& fog_fr,
+                               double first_dev_fog) {
+        const auto fracs = binFormingWithFog(log_h, devab, fog_fr, first_dev_fog);
         const double apArea = kPi * static_cast<double>(kAperture48RadiusMM) * static_cast<double>(kAperture48RadiusMM);
         double total = 0.0;
         for (size_t b = 0; b < bins.size(); ++b) {
@@ -434,7 +472,7 @@ EmulsionRecord buildSingleRecord(const assets::ResolvedFilmStock& stock,
     const float layerWeight = force_silver ? 1.0f : (isMono ? 1.0f : ref.grain_layer_weights[curveIdx]);
     const float readSigma = std::max(ref.grain_rms_48um * layerWeight, 1e-4f);
     const float anchorLogH = invertCurveForNetDensity(refCurve, readNetD, isReversal);
-    const double unitVar = apertureVarAt(static_cast<double>(anchorLogH), 1.0);
+    const double unitVar = apertureVarWith(static_cast<double>(anchorLogH), 1.0, refFogFracs, 0.0);
     const double perCloud = (unitVar > 1e-18) ? (static_cast<double>(readSigma) * readSigma / unitVar) : 0.0;
     for (auto& bin : bins) {
         if (bin.cloud_radius_mm <= 0.0) continue;
@@ -444,27 +482,68 @@ EmulsionRecord buildSingleRecord(const assets::ResolvedFilmStock& stock,
 
     // 7. Push / pull tank development refit with the coated crystal population held fixed!
     double developability = 1.0;
+    double firstDevFog = 0.0;
+    bool didPushPullRefit = false;
+    bool refitIsPush = false;
+    bool refitIsPull = false;
     if (ref_stock && !sameCurve(refCurve, devCurve) && !bins.empty()) {
+        didPushPullRefit = true;
         std::vector<double> devTargets(kFitPoints, 0.0);
+        double refSum = 0.0, devSum = 0.0;
         for (size_t i = 0; i < kFitPoints; ++i) {
-            devTargets[i] = std::max(0.0, static_cast<double>(devCurve.evaluate(static_cast<float>(fitLogH[i]))));
+            const double rVal = std::max(0.0, static_cast<double>(refCurve.evaluate(static_cast<float>(fitLogH[i]))) - refFloor);
+            const double dVal = std::max(0.0, static_cast<double>(devCurve.evaluate(static_cast<float>(fitLogH[i]))) - devFloor);
+            devTargets[i] = dVal;
+            refSum += rVal;
+            devSum += dVal;
         }
+
+        if (isReversal) {
+            // In E-6 reversal, pushing extends first developer -> lower positive density at logH=0 & lower Dmax.
+            const double refMid = static_cast<double>(refCurve.evaluate(0.0f));
+            const double devMid = static_cast<double>(devCurve.evaluate(0.0f));
+            refitIsPush = (devMid < refMid - 1e-3) || (devSum < refSum - 1e-2);
+            refitIsPull = !refitIsPush;
+            const double refDmax = std::max(static_cast<double>(refCurve.dMax()), 0.25);
+            const double devDmax = std::max(static_cast<double>(devCurve.dMax()), 0.25);
+            if (refitIsPush && devDmax < refDmax) {
+                firstDevFog = std::clamp(1.0 - devDmax / refDmax, 0.0, 0.65);
+            } else if (refitIsPull && devDmax > refDmax && !isSilver) {
+                // Allow slightly higher unexhausted dye ceiling on reversal pull without artificial pool clipping.
+                const double poolScale = std::clamp(devDmax / refDmax, 1.0, 1.35);
+                for (auto& bin : bins) bin.pool *= poolScale;
+            }
+        } else {
+            // In negative development, pushing raises net image density & gamma; pulling lowers both.
+            refitIsPush = (devSum >= refSum);
+            refitIsPull = !refitIsPush;
+        }
+
+        const double devLo = refitIsPush ? 1.0 : 0.30;
+        const double devHi = refitIsPush ? (isReversal ? 2.40 : 2.00) : 1.0;
+        const int    devSteps = std::max(1, static_cast<int>(std::round((devHi - devLo) / 0.05)));
+        const double gainLo = isReversal ? (refitIsPush ? 0.70 : 0.65) : (refitIsPush ? 1.0 : 0.15);
+        const double gainHi = isReversal ? (refitIsPush ? 1.80 : 1.35) : (refitIsPush ? 6.0 : 1.0);
+
         double bestSSE = 1e30;
         double bestDevab = 1.0;
         std::vector<double> bestGains(bins.size(), 1.0);
         double bestWorst = fitError;
 
-        for (int di = 0; di <= 30; ++di) {
-            const double trialDev = 0.3 + 0.05 * static_cast<double>(di);
+        for (int di = 0; di <= devSteps; ++di) {
+            const double trialDev = devLo + (devHi - devLo) * (static_cast<double>(di) / static_cast<double>(devSteps));
             std::vector<std::vector<double>> fracs(kFitPoints);
-            for (size_t r = 0; r < kFitPoints; ++r) fracs[r] = binFormingAt(fitLogH[r], trialDev);
+            for (size_t r = 0; r < kFitPoints; ++r) fracs[r] = binLatentAt(fitLogH[r], trialDev, firstDevFog);
 
             auto residual = [&](const std::vector<double>& g) {
                 double sse = 0.0;
                 for (size_t r = 0; r < kFitPoints; ++r) {
                     double tot = 0.0;
                     for (size_t b = 0; b < bins.size(); ++b) {
-                        tot += poolDye(bins[b].demand_at_full * g[b] * fracs[r][b], bins[b].pool);
+                        const double effPool = (!isSilver && !isReversal && g[b] < 1.0)
+                            ? (bins[b].pool * std::max(g[b], 0.10))
+                            : bins[b].pool;
+                        tot += poolDye(bins[b].demand_at_full * g[b] * fracs[r][b], effPool);
                     }
                     const double e = tot - devTargets[r];
                     sse += e * e;
@@ -478,7 +557,7 @@ EmulsionRecord buildSingleRecord(const assets::ResolvedFilmStock& stock,
                 double moved = 0.0;
                 for (size_t b = 0; b < bins.size(); ++b) {
                     if (bins[b].demand_at_full <= 1e-12) continue;
-                    double lo = 0.0, hi = 6.0;
+                    double lo = gainLo, hi = gainHi;
                     double c = hi - phi * (hi - lo), d = lo + phi * (hi - lo);
                     auto probe = gains;
                     probe[b] = c; double fc = residual(probe);
@@ -509,7 +588,10 @@ EmulsionRecord buildSingleRecord(const assets::ResolvedFilmStock& stock,
                 for (size_t r = 0; r < kFitPoints; ++r) {
                     double tot = 0.0;
                     for (size_t b = 0; b < bins.size(); ++b) {
-                        tot += poolDye(bins[b].demand_at_full * gains[b] * fracs[r][b], bins[b].pool);
+                        const double effPool = (!isSilver && !isReversal && gains[b] < 1.0)
+                            ? (bins[b].pool * std::max(gains[b], 0.10))
+                            : bins[b].pool;
+                        tot += poolDye(bins[b].demand_at_full * gains[b] * fracs[r][b], effPool);
                     }
                     bestWorst = std::max(bestWorst, std::abs(tot - devTargets[r]));
                 }
@@ -521,17 +603,29 @@ EmulsionRecord buildSingleRecord(const assets::ResolvedFilmStock& stock,
             bins[b].gain = bestGains[b];
             bins[b].demand_at_full *= bestGains[b];
             bins[b].dye_per_cloud *= bestGains[b];
+            if (!isSilver && !isReversal && bestGains[b] < 1.0) {
+                // Shorter pull development sweeps a smaller local coupler diffusion volume
+                // proportionally to oxidized-developer output, keeping saturation regime physical.
+                bins[b].pool *= std::max(bestGains[b], 0.10);
+            }
         }
     }
 
     // Physical push/pull RMS shift: holding the coated crystals fixed while pushing/pulling
     // naturally shifts the 48 um granularity at the anchor density!
     float pushPullRmsRatio = 1.0f;
-    if (ref_stock && !sameCurve(refCurve, devCurve) && !bins.empty()) {
-        const float devAnchorLogH = invertCurveForNetDensity(devCurve, readNetD, isReversal);
-        const double pushedVar = apertureVarAt(static_cast<double>(devAnchorLogH), developability);
+    if (didPushPullRefit) {
+        const float devAnchorNetD = isReversal ? readNetD : (readNetD + static_cast<float>(devFloor));
+        const float devAnchorLogH = invertCurveForNetDensity(devCurve, devAnchorNetD, isReversal);
+        const double pushedVar = apertureVarWith(static_cast<double>(devAnchorLogH), developability, devFogFracs, firstDevFog);
         if (pushedVar > 1e-18 && readSigma > 1e-6f) {
-            pushPullRmsRatio = std::clamp(static_cast<float>(std::sqrt(pushedVar) / readSigma), 0.5f, 3.0f);
+            float rawRatio = static_cast<float>(std::sqrt(pushedVar) / readSigma);
+            if (refitIsPush) {
+                rawRatio = std::max(rawRatio, 1.0f);
+            } else if (refitIsPull) {
+                rawRatio = std::min(rawRatio, 1.0f);
+            }
+            pushPullRmsRatio = std::clamp(rawRatio, 0.5f, 3.0f);
         }
     }
 
@@ -576,7 +670,7 @@ EmulsionRecord buildSingleRecord(const assets::ResolvedFilmStock& stock,
     std::array<std::vector<double>, kEmulsionLevels> levelFracs{};
     for (uint32_t k = 0; k < kEmulsionLevels; ++k) {
         const float lh = invertCurveForNetDensity(devCurve, rec.level_net_d[k], isReversal);
-        levelFracs[k] = binFormingAt(static_cast<double>(lh), developability);
+        levelFracs[k] = binFormingWithFog(static_cast<double>(lh), developability, devFogFracs, firstDevFog);
     }
 
     // Stock-scaled Jarvis decay range (coupler-starved fast top sublayer -> coupler-rich slow bottom sublayer).
@@ -598,9 +692,17 @@ EmulsionRecord buildSingleRecord(const assets::ResolvedFilmStock& stock,
         0.45, 0.96);
     const double silverLamAMax = -std::log(1.0 - silverCMax);
     double totalSilverDemand = 0.0;
-    for (const auto& bin : bins) totalSilverDemand += std::max(bin.demand_at_full, 0.0);
+    double totalRefSilverDemand = 0.0;
+    for (const auto& bin : bins) {
+        totalSilverDemand += std::max(bin.demand_at_full, 0.0);
+        totalRefSilverDemand += (bin.gain > 1e-4) ? (std::max(bin.demand_at_full, 0.0) / bin.gain) : std::max(bin.demand_at_full, 0.0);
+    }
+    // Extended push development grows larger filamentary metallic silver clumps; pulling keeps them finer.
+    const float silverPushRadiusScale = (didPushPullRefit && totalRefSilverDemand > 1e-9)
+        ? std::clamp(static_cast<float>(std::pow(totalSilverDemand / totalRefSilverDemand, 0.25)), 0.78f, 1.35f)
+        : 1.0f;
     const float rClumpSilverMM = std::clamp(
-        stock.grain_clump_radius_mm * std::clamp(grain_size_scale, 0.25f, 4.0f), 0.0020f, 0.015f);
+        stock.grain_clump_radius_mm * silverPushRadiusScale * std::clamp(grain_size_scale, 0.25f, 4.0f), 0.0020f, 0.018f);
     static constexpr std::array<float, kEmulsionSublayers> kSilverClumpLadder = {0.95f, 0.70f, 0.45f, 0.25f};
 
     for (size_t b = 0; b < std::min<size_t>(bins.size(), kEmulsionSublayers); ++b) {

@@ -590,6 +590,118 @@ void testCapiEmulsionGrainControls(const std::string& packPath, const std::strin
     ff_context_destroy(ctx);
 }
 
+void testPushPullPhysicalReality(IGpuDevice& dev, FilmEngineRuntime& rt, const AssetPackView& pack) {
+    std::cout << "--- Test 6: Push/Pull Sensitometry, Mid-Grey Anchoring, Interpolation & Grain Physics ---\n";
+
+    // 1. Unpushed nominal_midgrey_d & nominal_midtone_gamma anchoring across negative & slide stocks
+    for (const char* sid : {"portra400", "hp5plus400", "provia100f", "vision500t"}) {
+        auto s0 = pack.resolveFilmStock(sid, 0.0f);
+        auto sp = pack.resolveFilmStock(sid, 2.0f);
+        auto sm = pack.resolveFilmStock(sid, -1.0f);
+        EXPECT_TRUE(s0 && sp && sm && s0->material && sp->material && sm->material,
+                    std::string("resolveFilmStock push/pull ") + sid);
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_TRUE(std::abs(sp->material->nominal_midgrey_d[c] - s0->material->nominal_midgrey_d[c]) < 1e-5f,
+                        std::string(sid) + " push+2 preserves unpushed nominal_midgrey_d");
+            EXPECT_TRUE(std::abs(sm->material->nominal_midgrey_d[c] - s0->material->nominal_midgrey_d[c]) < 1e-5f,
+                        std::string(sid) + " pull-1 preserves unpushed nominal_midgrey_d");
+        }
+        EXPECT_TRUE(std::abs(sp->material->nominal_midtone_gamma - s0->material->nominal_midtone_gamma) < 1e-5f,
+                    std::string(sid) + " push+2 preserves unpushed nominal_midtone_gamma");
+    }
+
+    // 2. Interpolation (Tri-X +1 between 0 and +2; Portra +0.5) & synthesis (Portra -1; Pro 400H -1/+1/+2)
+    {
+        auto tx0 = pack.resolveFilmStock("trix400", 0.0f);
+        auto tx1 = pack.resolveFilmStock("trix400", 1.0f);
+        auto tx2 = pack.resolveFilmStock("trix400", 2.0f);
+        EXPECT_TRUE(tx0 && tx1 && tx2, "Tri-X 0/+1/+2 resolve");
+        const float d0 = tx0->hd_curves[0].evaluate(0.0f);
+        const float d1 = tx1->hd_curves[0].evaluate(0.0f);
+        const float d2 = tx2->hd_curves[0].evaluate(0.0f);
+        EXPECT_TRUE(d0 < d1 && d1 < d2, "Tri-X +1 smoothly interpolates strictly between 0 and +2");
+
+        auto p4m = pack.resolveFilmStock("pro400h", -1.0f);
+        auto p40 = pack.resolveFilmStock("pro400h",  0.0f);
+        auto p4p = pack.resolveFilmStock("pro400h",  1.0f);
+        EXPECT_TRUE(p4m && p40 && p4p, "Pro 400H synthesized -1/0/+1 resolve");
+        EXPECT_TRUE(p4m->hd_curves[1].evaluate(0.0f) < p40->hd_curves[1].evaluate(0.0f) &&
+                    p40->hd_curves[1].evaluate(0.0f) < p4p->hd_curves[1].evaluate(0.0f),
+                    "Pro 400H synthesized pull < nominal < push at logH=0");
+    }
+
+    // 3. Monotonic physical crystal grain RMS across pull < nominal < push (negative, B&W, reversal)
+    struct GrainOrder { const char* id; int ch; std::vector<float> stops; };
+    const std::vector<GrainOrder> orders = {
+        {"vision500t",  1, {-1.0f, 0.0f, 1.0f, 2.0f}},
+        {"portra400",   1, {-1.0f, 0.0f, 0.5f, 1.0f, 2.0f}},
+        {"hp5plus400",  0, {-1.0f, 0.0f, 1.0f, 2.0f}},
+        {"trix400",     0, { 0.0f, 1.0f, 2.0f, 3.0f}},
+        {"doublex5222", 0, {-2.0f, -1.0f, 0.0f, 2.0f, 3.0f}},
+        {"provia100f",  1, {-1.0f, 0.0f, 1.0f, 2.0f}},
+    };
+    for (const auto& o : orders) {
+        auto s0 = pack.resolveFilmStock(o.id, 0.0f);
+        EXPECT_TRUE(s0.has_value(), std::string("resolve ref ") + o.id);
+        float prevSig = -1.0f;
+        for (float st : o.stops) {
+            auto sp = pack.resolveFilmStock(o.id, st);
+            EXPECT_TRUE(sp.has_value(), std::string("resolve ") + o.id);
+            auto em = CrystalEmulsion::build(*sp, (std::abs(st) > 1e-4f) ? &(*s0) : nullptr);
+            const float sig = em.records[o.ch].anchor_sigma48;
+            if (prevSig >= 0.0f) {
+                EXPECT_TRUE(sig > prevSig * 0.999f,
+                            std::string(o.id) + " grain RMS strictly non-decreasing with push/pull");
+            }
+            if (st < -0.5f) {
+                auto em0 = CrystalEmulsion::build(*s0, nullptr);
+                EXPECT_TRUE(sig < em0.records[o.ch].anchor_sigma48,
+                            std::string(o.id) + " pull reduces grain RMS below nominal");
+            } else if (st > 0.5f) {
+                auto em0 = CrystalEmulsion::build(*s0, nullptr);
+                EXPECT_TRUE(sig > em0.records[o.ch].anchor_sigma48,
+                            std::string(o.id) + " push increases grain RMS above nominal");
+            }
+            prevSig = sig;
+        }
+    }
+
+    // 4. Live GPU verify: E-6 slide with adapt_to_midgrey=true stays bright on ev=0, push=+2
+    //    and recovers near normal mid-grey on ev=-2, push=+2 (does NOT collapse clear film to 0.20!)
+    {
+        constexpr uint32_t W = 64u, H = 64u;
+        auto scTex = uploadUniformScene(dev, W, H, 0.18f, 0.18f, 0.18f);
+        auto outTex = dev.createTexture({W, H, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
+                                         TextureUsage::RenderTarget | TextureUsage::CopySrc, "Phase4PushSlideOut"});
+        RenderRequest req{};
+        req.scene_tex = scTex; req.target_tex = outTex;
+        req.simulate.stock_id = "provia100f";
+        req.simulate.enable_grain = false; req.simulate.enable_halation = false;
+        req.simulate.enable_mtf = false; req.simulate.enable_dir = false;
+        req.medium = OutputMediumKind::DirectView;
+        req.direct_view.adapt_to_midgrey = true;
+        req.direct_view.normalize_to_clear_base = false;
+
+        auto readG = [&](float ev, float push) -> float {
+            req.simulate.exposure_ev = ev;
+            req.simulate.push_pull_stops = push;
+            EXPECT_TRUE(rt.renderStill(req).ok, "provia100f DirectView render");
+            std::vector<uint8_t> rgba(static_cast<size_t>(W) * H * 4u);
+            dev.readbackTexture2D(outTex, std::span<uint8_t>(rgba.data(), rgba.size()));
+            return static_cast<float>(rgba[(static_cast<size_t>(H / 2) * W + (W / 2)) * 4u + 1u]) / 255.0f;
+        };
+        const float gNom  = readG( 0.0f, 0.0f);
+        const float gOver = readG( 0.0f, 2.0f);
+        const float gPush = readG(-2.0f, 2.0f);
+        EXPECT_TRUE(gOver > gNom + 0.30f, "Provia 100F DirectView (adapt_to_midgrey) ev=0 push=+2 overexposes brightly");
+        EXPECT_TRUE(std::abs(gPush - gNom) < 0.20f, "Provia 100F DirectView ev=-2 push=+2 returns near mid-grey");
+        std::printf("  [PASS] Provia 100F adapt_to_midgrey DirectView: nom=%.3f, over(0,+2)=%.3f, push(-2,+2)=%.3f\n",
+                    gNom, gOver, gPush);
+        dev.destroyTexture(scTex); dev.destroyTexture(outTex);
+    }
+    std::printf("  [PASS] Push/pull sensitometry, mid-grey anchoring, interpolation & grain physics OK\n");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -619,6 +731,7 @@ int main(int argc, char** argv) {
     testAntiRepetitionAndChannelIndependence(*dev, rt);
     testCrossResolutionConsistencyAndControls(*dev, rt);
     testCapiEmulsionGrainControls(packPath, shaderDir);
+    testPushPullPhysicalReality(*dev, rt, *packOpt);
 
     if (g_failures == 0) {
         std::cout << "\n[PHASE 4 EMULSION GRAIN RESULT] ALL TESTS PASSED!\n";

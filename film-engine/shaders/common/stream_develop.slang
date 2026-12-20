@@ -128,11 +128,6 @@ float4 evalStreamDevelopColor(uint2 px,
             float3(grainTable[kEff + 1u].w, grainTable[16u + kEff + 1u].w, grainTable[32u + kEff + 1u].w),
             float3(wEff)
         );
-        sigG = float3(
-            (rEff.x > 1e-5f) ? (tgtG.x / rEff.x) : sigG.x,
-            (rEff.y > 1e-5f) ? (tgtG.y / rEff.y) : sigG.y,
-            (rEff.z > 1e-5f) ? (tgtG.z / rEff.z) : sigG.z
-        );
         float3 unitG = sampleEmulsionRgbUnitStream(grainAtlas, grainSmp, px, filmMM, zEff, skewHalf, seed, isoRot);
 
         float rho = clamp(p.grain.geom.w, 0.0f, 0.999f);
@@ -141,7 +136,23 @@ float4 evalStreamDevelopColor(uint2 px,
             float b = sqrt(1.0f + 2.0f * rho) - a;
             float meanU = (unitG.x + unitG.y + unitG.z) * 0.33333334f;
             unitG = a * unitG + float3(b * meanU);
+            float cSelf = a + b * 0.33333334f;
+            float cOther = b * 0.33333334f;
+            float3 r2 = rEff * rEff;
+            float3 c48 = lerp(grainTable[64u + kEff].xyz, grainTable[64u + kEff + 1u].xyz, wEff);
+            float covRG = c48.x * rEff.x * rEff.y;
+            float covGB = c48.y * rEff.y * rEff.z;
+            float covRB = c48.z * rEff.x * rEff.z;
+            float vR = cSelf * cSelf * r2.x + cOther * cOther * (r2.y + r2.z + 2.0f * covGB) + 2.0f * cSelf * cOther * (covRG + covRB);
+            float vG = cSelf * cSelf * r2.y + cOther * cOther * (r2.x + r2.z + 2.0f * covRB) + 2.0f * cSelf * cOther * (covRG + covGB);
+            float vB = cSelf * cSelf * r2.z + cOther * cOther * (r2.x + r2.y + 2.0f * covRG) + 2.0f * cSelf * cOther * (covGB + covRB);
+            rEff = sqrt(max(float3(vR, vG, vB), float3(0.0f)));
         }
+        sigG = float3(
+            (rEff.x > 1e-5f) ? (tgtG.x / rEff.x) : sigG.x,
+            (rEff.y > 1e-5f) ? (tgtG.y / rEff.y) : sigG.y,
+            (rEff.z > 1e-5f) ? (tgtG.z / rEff.z) : sigG.z
+        );
 
         float scale = p.grain.d_max_and_scale.w * p.grain.layer_scale_and_coarse.w;
         grain = unitG * sigG * p.grain.layer_scale_and_coarse.xyz * scale;
