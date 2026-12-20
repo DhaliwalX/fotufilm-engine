@@ -807,7 +807,8 @@ final class VogelMetalDeveloper: HostDeveloper {
             sdesc.print_hdr_highlight_chroma = printHDRHighlightChroma
 
             let streamSession = try ensureStreamSessionLocked(ctx: ctx)
-            let prepKey = "\(stockID)|\(medium.rawValue)|\(printOrPaperID ?? "")|\(safeDevEV)|\(transfer.rawValue)|\(digitalStyle)|\(callierBlend)|\(enlargerKelvin)|\(printViewingKelvin)|\(negViewingMode)|\(effCurveShift.0),\(effCurveShift.1),\(effCurveShift.2)|\(curveFog.0),\(curveFog.1),\(curveFog.2)|\(safePrintCorrection)|\(printerEnabled),\(printerMagenta),\(printerYellow)|\(paperUseSubstrate),\(viewingFlare)|\(labScanLook),\(labScanScale.0),\(labScanScale.1),\(labScanScale.2)|\(receiverBandsNm.0),\(receiverBandsNm.1),\(receiverBandsNm.2)|\(printToneMode),\(deliveryIntent),\(deliveryLimitGamut),\(printHDRHeadroomStops)|\(emulsionGlowScale),\(outputSoftnessScale)|\(sensorKey)"
+            let mediumMtfCapable = outputSoftnessScale > 0 ? 1 : 0
+            let prepKey = "\(stockID)|\(medium.rawValue)|\(printOrPaperID ?? "")|\(safeDevEV)|\(transfer.rawValue)|\(digitalStyle)|\(callierBlend)|\(enlargerKelvin)|\(printViewingKelvin)|\(negViewingMode)|\(effCurveShift.0),\(effCurveShift.1),\(effCurveShift.2)|\(curveFog.0),\(curveFog.1),\(curveFog.2)|\(safePrintCorrection)|\(printerEnabled),\(printerMagenta),\(printerYellow)|\(paperUseSubstrate),\(viewingFlare)|\(labScanLook),\(labScanScale.0),\(labScanScale.1),\(labScanScale.2)|\(receiverBandsNm.0),\(receiverBandsNm.1),\(receiverBandsNm.2)|\(printToneMode),\(deliveryIntent),\(deliveryLimitGamut),\(printHDRHeadroomStops)|\(mediumMtfCapable)|\(sensorKey)"
             var streamRes = ff_stream_frame_result_t()
             let renderStatus: ff_status_t = stockID.withCString { stockCStr in
                 withOptionalCString(printOrPaperID) { printCStr in

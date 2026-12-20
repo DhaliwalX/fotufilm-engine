@@ -38,6 +38,30 @@ float4 streamDevelopDigitalFastFrag(float4 svPos : SV_Position) : SV_Target0
     float3 disp = applyDisplayTransform(lin, gOutParams.display, px, gGamutHull);
     return float4(disp, 1.0f);
 }
+#elif defined(FILM_STREAM_FAST_GRAIN)
+[[vk::binding(3, 0)]]  StructuredBuffer<float4>            gGrainTable;
+[[vk::binding(4, 0)]]  Texture2D<float4>                   gMtfExposure;
+[[vk::binding(5, 0)]]  Texture2D<float4>                   gHaloPyramid;
+[[vk::binding(6, 0)]]  Texture2D<float4>                   gDirBlurred;
+[[vk::binding(7, 0)]]  Texture3D<float4>                   gGrainAtlas;
+[[vk::binding(8, 0)]]  Texture3D<float4>                   gReceiverLut;
+[[vk::binding(9, 0)]]  Texture2D<float4>                   gGamutHull;
+// binding 10 = gLinearClampSampler (declared in spectral_math.slang)
+[[vk::binding(11, 0)]] SamplerState                        gGrainSampler;
+
+[shader("fragment")]
+float4 streamDevelopDigitalGrainFrag(float4 svPos : SV_Position) : SV_Target0
+{
+    uint2 px = uint2(svPos.xy);
+    if (px.x >= gOutParams.width || px.y >= gOutParams.height) return float4(0.0f, 0.0f, 0.0f, 1.0f);
+    float4 d = evalStreamDevelopColorFastGrain(px, gDevParams, gFilmHd, gGrainTable,
+                                               gMtfExposure, gHaloPyramid, gDirBlurred, gGrainAtlas,
+                                               gLinearClampSampler, gGrainSampler);
+    float3 lin = evaluateDigitalOutputFastLutOnly(d, gReceiverLut, gFilmHd, gOutParams);
+    lin = applyPointwiseOutputGrade(lin, gOutParams.grade);
+    float3 disp = applyDisplayTransform(lin, gOutParams.display, px, gGamutHull);
+    return float4(disp, 1.0f);
+}
 #else
 [[vk::binding(3, 0)]]  StructuredBuffer<float4>            gGrainTable;
 [[vk::binding(4, 0)]]  Texture2D<float4>                   gMtfExposure;

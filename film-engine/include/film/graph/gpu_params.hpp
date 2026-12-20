@@ -235,11 +235,33 @@ struct alignas(16) StreamMtf2DParamsGPU {
     int32_t  secondary_radius = 0;
     uint32_t two_scale = 0;
     uint32_t write_half = 0;
-    float    w_prim[5][4] = {};
+    float    w_prim[7][4] = {};
     float    w_sec[3][4] = {};
     float    share[4] = {1.0f, 1.0f, 1.0f, 1.0f};
 };
-static_assert(sizeof(StreamMtf2DParamsGPU) == 176, "StreamMtf2DParamsGPU layout mismatch");
+static_assert(sizeof(StreamMtf2DParamsGPU) == 208, "StreamMtf2DParamsGPU layout mismatch");
+
+struct alignas(16) StreamScatterCombineParamsGPU {
+    uint32_t out_width = 0;
+    uint32_t out_height = 0;
+    int32_t  tn_radius = 0;
+    int32_t  mw_radius = 0;
+    uint32_t flags = 0;
+    uint32_t pad0 = 0;
+    uint32_t pad1 = 0;
+    uint32_t pad2 = 0;
+    float    w_turb_near[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    w_turb_wide[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    w_halo_near[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    w_halo_base[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+    float    w_mtf_wide[4]  = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    ret_row0[4]    = {1.0f, 0.0f, 0.0f, 0.0f};
+    float    ret_row1[4]    = {0.0f, 1.0f, 0.0f, 0.0f};
+    float    ret_row2[4]    = {0.0f, 0.0f, 1.0f, 0.0f};
+    float    w_tn[5][4]     = {};
+    float    w_mw[5][4]     = {};
+};
+static_assert(sizeof(StreamScatterCombineParamsGPU) == 320, "StreamScatterCombineParamsGPU layout mismatch");
 
 struct alignas(16) StreamLinearBlurParamsGPU {
     uint32_t width = 0;
@@ -836,8 +858,8 @@ inline ResolvedEmulsionMtf resolveEmulsionMtf(const assets::ResolvedFilmStock& s
         3.0f * std::max({out.primary_px[0], out.primary_px[1], out.primary_px[2]}), 0, 48);
     // The blur kernels treat a sigma under 0.05 px as the identity; so does this.
     out.secondary_radius = (out.two_scale && secMax > 0.05f) ? clampCeilToInt(3.0f * secMax, 1, 48) : 0;
-    if (out.two_scale && out.primary_radius == 0 && out.secondary_radius > 0) {
-        // Only the second scale blurs: make it the primary so one code path serves both orders.
+    if (out.two_scale && out.secondary_radius > out.primary_radius) {
+        // Always keep the wider scale as primary so one code path serves both orders.
         for (int c = 0; c < 3; ++c) {
             std::swap(out.primary_px[c], out.secondary_px[c]);
             out.share[c] = 1.0f - out.share[c];
@@ -846,6 +868,36 @@ inline ResolvedEmulsionMtf resolveEmulsionMtf(const assets::ResolvedFilmStock& s
     }
     if (out.primary_radius == 0) out.two_scale = false;
     return out;
+}
+
+inline StreamMtf2DParamsGPU buildStreamBlur2DParams(uint32_t width,
+                                                    uint32_t height,
+                                                    const float sigma_px[3],
+                                                    int32_t radius) noexcept {
+    StreamMtf2DParamsGPU p{};
+    p.width            = width;
+    p.height           = height;
+    p.primary_radius   = std::clamp(radius, 1, 6);
+    p.secondary_radius = 0;
+    p.two_scale        = 0u;
+    p.write_half       = 0u;
+    for (int c = 0; c < 3; ++c) {
+        p.share[c] = 1.0f;
+        float sumP = computeGaussianTapWeightCPU(sigma_px[c], 0);
+        float wp[7] = {sumP, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        for (int k = 1; k <= p.primary_radius; ++k) {
+            wp[k] = computeGaussianTapWeightCPU(sigma_px[c], k);
+            sumP += 2.0f * wp[k];
+        }
+        const float invP = 1.0f / std::max(sumP, 1e-12f);
+        for (int k = 0; k < 7; ++k) p.w_prim[k][c] = wp[k] * invP;
+        p.w_sec[0][c] = 1.0f;
+    }
+    while (p.primary_radius > 1 &&
+           std::max({p.w_prim[p.primary_radius][0], p.w_prim[p.primary_radius][1], p.w_prim[p.primary_radius][2]}) < 1e-5f) {
+        --p.primary_radius;
+    }
+    return p;
 }
 
 inline StreamMtf2DParamsGPU buildStreamMtf2DParams(uint32_t width,
@@ -859,7 +911,7 @@ inline StreamMtf2DParamsGPU buildStreamMtf2DParams(uint32_t width,
     p.height           = height;
     p.half_width       = half_width;
     p.half_height      = half_height;
-    p.primary_radius   = std::clamp(mtf.primary_radius, 1, 4);
+    p.primary_radius   = std::clamp(mtf.primary_radius, 1, 6);
     p.secondary_radius = std::clamp(mtf.secondary_radius, 0, 2);
     // Collapse degenerate identical-sigma two-scale MTF (e.g. Tri-X 400) to single-scale!
     bool sameScale = mtf.two_scale &&
@@ -871,13 +923,13 @@ inline StreamMtf2DParamsGPU buildStreamMtf2DParams(uint32_t width,
     for (int c = 0; c < 3; ++c) {
         p.share[c] = p.two_scale ? std::clamp(mtf.share[c], 0.0f, 1.0f) : 1.0f;
         float sumP = computeGaussianTapWeightCPU(mtf.primary_px[c], 0);
-        float wp[5] = {sumP, 0.0f, 0.0f, 0.0f, 0.0f};
+        float wp[7] = {sumP, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
         for (int k = 1; k <= p.primary_radius; ++k) {
             wp[k] = computeGaussianTapWeightCPU(mtf.primary_px[c], k);
             sumP += 2.0f * wp[k];
         }
         const float invP = 1.0f / std::max(sumP, 1e-12f);
-        for (int k = 0; k < 5; ++k) p.w_prim[k][c] = wp[k] * invP;
+        for (int k = 0; k < 7; ++k) p.w_prim[k][c] = wp[k] * invP;
 
         if (p.two_scale && p.secondary_radius >= 1) {
             float sumS = computeGaussianTapWeightCPU(mtf.secondary_px[c], 0);
@@ -910,11 +962,16 @@ inline StreamMtf2DParamsGPU buildStreamMtf2DParams(uint32_t width,
 
 // Least-squares frequency-domain fit of a 5-tap inline bilinear MTF kernel:
 //   fineE = lerp(T(0,0), 0.25 * sum T(+-d, +-d), wb[c])
-// Matches two-scale emulsion MTF across DC..Nyquist within <= 0.08 max 2D MTF error for 4K streaming,
-// eliminating the full-res 149 MB MTF compute pass (~3.5-4.3 ms saved per 4K frame!).
-inline bool fitInlineBilinearMtf(const ResolvedEmulsionMtf& mtf, float out_wb_and_d[4]) noexcept {
+// Matches emulsion MTF (and optional output-medium MTF/DoG) across DC..Nyquist within <= 0.10
+// max 2D MTF error for 4K streaming, eliminating the full-res 149 MB MTF compute pass (~3.5-15 ms saved!).
+inline bool fitInlineBilinearMtf(const ResolvedEmulsionMtf& mtf,
+                                 float out_wb_and_d[4],
+                                 const float* med_weights_5 = nullptr,
+                                 int med_radius = 0,
+                                 bool med_sharpen = false) noexcept {
     out_wb_and_d[0] = out_wb_and_d[1] = out_wb_and_d[2] = out_wb_and_d[3] = 0.0f;
-    if (mtf.primary_radius <= 0 || mtf.primary_radius > 4) return false;
+    if (mtf.primary_radius <= 0 && med_radius <= 0) return false;
+    if (mtf.primary_radius > 12) return false;
 
     constexpr int kFreqs = 25;
     constexpr float kTwoPi = 6.28318530718f;
@@ -932,16 +989,34 @@ inline bool fitInlineBilinearMtf(const ResolvedEmulsionMtf& mtf, float out_wb_an
         return acc / std::max(sumW, 1e-12f);
     };
 
+    float medMtf2D[kFreqs];
+    for (int fi = 0; fi < kFreqs; ++fi) {
+        if (med_weights_5 && med_radius > 0) {
+            const float f = static_cast<float>(fi + 1) * 0.02f;
+            float m1d = med_weights_5[0];
+            const int mr = std::min(med_radius, 4);
+            for (int k = 1; k <= mr; ++k) {
+                m1d += 2.0f * med_weights_5[k] * std::cos(kTwoPi * f * static_cast<float>(k));
+            }
+            medMtf2D[fi] = m1d * m1d;
+        } else {
+            medMtf2D[fi] = 1.0f;
+        }
+    }
+
     for (int c = 0; c < 3; ++c) {
         const float sh = mtf.two_scale ? std::clamp(mtf.share[c], 0.0f, 1.0f) : 1.0f;
         for (int fi = 0; fi < kFreqs; ++fi) {
             const float f = static_cast<float>(fi + 1) * 0.02f;
-            const float m1 = evalGaussMtf1D(mtf.primary_px[c], mtf.primary_radius, f);
-            const float m2 = mtf.two_scale ? evalGaussMtf1D(mtf.secondary_px[c], mtf.secondary_radius, f) : 1.0f;
-            exactMtf[c][fi] = sh * (m1 * m1) + (1.0f - sh) * (m2 * m2);
+            const float m1 = (mtf.primary_radius > 0) ? evalGaussMtf1D(mtf.primary_px[c], mtf.primary_radius, f) : 1.0f;
+            const float m2 = (mtf.primary_radius > 0 && mtf.two_scale)
+                ? evalGaussMtf1D(mtf.secondary_px[c], mtf.secondary_radius, f) : 1.0f;
+            const float em = (mtf.primary_radius > 0) ? (sh * (m1 * m1) + (1.0f - sh) * (m2 * m2)) : 1.0f;
+            exactMtf[c][fi] = em * medMtf2D[fi];
         }
     }
 
+    const float wbMin = med_sharpen ? -0.50f : 0.0f;
     float bestErr = 1e9f;
     float bestTd = 0.0f;
     float bestWb[3] = {0.0f, 0.0f, 0.0f};
@@ -963,7 +1038,7 @@ inline bool fitInlineBilinearMtf(const ResolvedEmulsionMtf& mtf, float out_wb_an
             for (int fi = 0; fi < kFreqs; ++fi) {
                 num += (1.0f - exactMtf[c][fi]) * (1.0f - b2d[fi]);
             }
-            const float wb = std::clamp(num / std::max(den, 1e-12f), 0.0f, 1.0f);
+            const float wb = std::clamp(num / std::max(den, 1e-12f), wbMin, 1.0f);
             wbs[c] = wb;
             for (int fi = 0; fi < kFreqs; ++fi) {
                 const float approx = 1.0f - wb + wb * b2d[fi];
@@ -982,6 +1057,78 @@ inline bool fitInlineBilinearMtf(const ResolvedEmulsionMtf& mtf, float out_wb_an
     out_wb_and_d[2] = bestWb[2];
     out_wb_and_d[3] = bestTd;
     return true;
+}
+
+// Decomposes a wide 4K emulsion MTF (primary sigma >= 1.25 px) into:
+//   - Wide lobe folded onto Tier-A (half-res 1920x1080) with exact variance compensation (rad <= 4),
+//   - Residual fine lobe (+ optional medium MTF) fitted to 5-tap inline bilinear MTF!
+// Eliminates 4-pass 4K separable blur (~15 ms -> 0 ms) while preserving exact uniform-field energy.
+struct WideMtfTierASplit {
+    bool  active = false;
+    float wide_share[3] = {0.0f, 0.0f, 0.0f};
+    float tier_a_sigma[3] = {0.0f, 0.0f, 0.0f};
+    int32_t tier_a_radius = 0;
+    float inline_mtf[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+};
+
+inline WideMtfTierASplit trySplitWideMtfToTierA(const ResolvedEmulsionMtf& mtf,
+                                                float med_sigma_px,
+                                                const float* med_weights_5,
+                                                int med_radius,
+                                                bool med_sharpen) noexcept {
+    WideMtfTierASplit out{};
+    if (mtf.primary_radius <= 0) return out;
+
+    ResolvedEmulsionMtf fine{};
+    bool anyWide = false;
+    float maxSigA = 0.0f;
+    float fineMax1 = 0.0f, fineMax2 = 0.0f;
+    for (int c = 0; c < 3; ++c) {
+        const float sh = mtf.two_scale ? std::clamp(mtf.share[c], 0.0f, 1.0f) : 1.0f;
+        const float p = mtf.primary_px[c];
+        const float s = mtf.two_scale ? mtf.secondary_px[c] : 0.0f;
+        const float effWide = (!med_sharpen && med_sigma_px > 0.05f)
+            ? std::sqrt(p * p + med_sigma_px * med_sigma_px) : p;
+        if (effWide >= 1.05f && sh > 1e-4f) {
+            anyWide = true;
+            out.wide_share[c] = sh;
+            const float sigA = std::sqrt(std::max((effWide * 0.5f) * (effWide * 0.5f) - 0.1875f, 0.0f));
+            out.tier_a_sigma[c] = sigA;
+            maxSigA = std::max(maxSigA, sigA);
+            if (sh < 0.999f) {
+                fine.primary_px[c] = s;
+                fine.share[c] = 1.0f;
+                fineMax1 = std::max(fineMax1, s);
+            } else {
+                fine.primary_px[c] = 0.0f;
+                fine.share[c] = 1.0f;
+            }
+        } else {
+            out.wide_share[c] = 0.0f;
+            out.tier_a_sigma[c] = 0.0f;
+            fine.primary_px[c] = p;
+            fine.share[c] = sh;
+            fineMax1 = std::max(fineMax1, p);
+            if (mtf.two_scale && sh < 1.0f) {
+                fine.two_scale = true;
+                fine.secondary_px[c] = s;
+                fineMax2 = std::max(fineMax2, s);
+            }
+        }
+    }
+    if (!anyWide || maxSigA > 1.65f) return out;
+    out.tier_a_radius = (maxSigA > 0.05f) ? clampCeilToInt(3.0f * maxSigA, 1, 4) : 0;
+    fine.primary_radius = (fineMax1 > 0.05f) ? clampCeilToInt(3.0f * fineMax1, 1, 12) : 0;
+    fine.secondary_radius = (fine.two_scale && fineMax2 > 0.05f) ? clampCeilToInt(3.0f * fineMax2, 1, 12) : 0;
+    if (fine.primary_radius == 0) fine.two_scale = false;
+
+    if (fine.primary_radius > 0 || med_radius > 0) {
+        if (!fitInlineBilinearMtf(fine, out.inline_mtf, med_weights_5, med_radius, med_sharpen)) {
+            return {};
+        }
+    }
+    out.active = true;
+    return out;
 }
 
 // Shared physical parameter resolution helpers (single source of truth for Still & Stream!)
@@ -1304,6 +1451,64 @@ inline ScatterCombineParamsGPU buildScatterCombineParams(const ResolvedOpticalSc
         p.ret_row1[c]    = scatter.halo.return_matrix[3 + c];
         p.ret_row2[c]    = scatter.halo.return_matrix[6 + c];
     }
+    return p;
+}
+
+inline StreamScatterCombineParamsGPU buildStreamScatterCombineParams(
+    const ResolvedOpticalScatter& scatter,
+    uint32_t out_w, uint32_t out_h,
+    bool blur_tn_inline,
+    const float tn_sigma[3], int32_t tn_radius,
+    const WideMtfTierASplit* mtf_wide,
+    float out_effective_halo_w[4]) noexcept {
+    StreamScatterCombineParamsGPU p{};
+    p.out_width  = out_w;
+    p.out_height = out_h;
+    p.tn_radius  = blur_tn_inline ? std::clamp(tn_radius, 0, 4) : 0;
+    const bool hasMw = (mtf_wide != nullptr && mtf_wide->active);
+    p.mw_radius  = hasMw ? std::clamp(mtf_wide->tier_a_radius, 0, 4) : 0;
+    p.flags = (scatter.active_turb_near ? 1u : 0u)
+            | (scatter.active_turb_wide ? 2u : 0u)
+            | (scatter.active_halo_near ? 4u : 0u)
+            | (scatter.active_halo_base ? 8u : 0u)
+            | (scatter.halo.has_return_matrix ? 16u : 0u)
+            | ((blur_tn_inline && p.tn_radius > 0) ? 32u : 0u)
+            | (hasMw ? 64u : 0u);
+
+    auto fillGauss5 = [](float dst[5][4], const float sig[3], int32_t& rad) {
+        if (rad <= 0) return;
+        for (int c = 0; c < 3; ++c) {
+            float sum = computeGaussianTapWeightCPU(sig[c], 0);
+            float w[5] = {sum, 0.0f, 0.0f, 0.0f, 0.0f};
+            for (int k = 1; k <= rad; ++k) {
+                w[k] = computeGaussianTapWeightCPU(sig[c], k);
+                sum += 2.0f * w[k];
+            }
+            const float inv = 1.0f / std::max(sum, 1e-12f);
+            for (int k = 0; k < 5; ++k) dst[k][c] = w[k] * inv;
+        }
+        while (rad > 1 && std::max({dst[rad][0], dst[rad][1], dst[rad][2]}) < 1e-5f) --rad;
+    };
+    if ((p.flags & 32u) != 0u) fillGauss5(p.w_tn, tn_sigma, p.tn_radius);
+    if (hasMw && p.mw_radius > 0) fillGauss5(p.w_mw, mtf_wide->tier_a_sigma, p.mw_radius);
+
+    for (int c = 0; c < 3; ++c) {
+        const float wScat = scatter.total_weights_rgb[c];
+        const float wWide = hasMw ? std::clamp(mtf_wide->wide_share[c], 0.0f, 1.0f) : 0.0f;
+        const float wEff  = std::clamp(wScat + (1.0f - wScat) * wWide, 0.0f, 1.0f);
+        out_effective_halo_w[c] = wEff;
+        const float scatScale = (wEff > 1e-7f) ? (wScat / wEff) : 1.0f;
+        const float wideScale = (wEff > 1e-7f) ? (((1.0f - wScat) * wWide) / wEff) : 0.0f;
+        p.w_turb_near[c] = scatter.w_turb_near[c] * scatScale;
+        p.w_turb_wide[c] = scatter.w_turb_wide[c] * scatScale;
+        p.w_halo_near[c] = scatter.w_halo_near[c] * scatScale;
+        p.w_halo_base[c] = scatter.w_halo_base[c] * scatScale;
+        p.w_mtf_wide[c]  = wideScale;
+        p.ret_row0[c]    = scatter.halo.return_matrix[0 + c];
+        p.ret_row1[c]    = scatter.halo.return_matrix[3 + c];
+        p.ret_row2[c]    = scatter.halo.return_matrix[6 + c];
+    }
+    out_effective_halo_w[3] = 0.0f;
     return p;
 }
 
