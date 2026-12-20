@@ -657,6 +657,12 @@ public struct FilmStock: Sendable {
     public func printingContrastScale(correction: Float,
                                       paper: PrintPaper = .default) -> [Float] {
         if isMonochrome || !paper.acceptsPrintCorrection { return [1, 1, 1] }
+        // A telecine always aligns per-channel RGB gain tracking on the neutral grey scale
+        // (Kodak TAF / H-606), equalizing the negative's R/G/B RP-180 slopes while preserving
+        // Rec.709 luminance contrast.
+        if paper == .telecine {
+            return SpectralRuntime.neutralPrintingBalance(for: self, paper: .telecine)
+        }
         // A reference-anchored medium's profile was solved once, on the
         // reference stock; every emulsion rides that fixed alignment the way
         // it rides the fixed mid-ratio in `referenceCastOffset`.

@@ -142,6 +142,13 @@ public:
                                                             const core::Spectrum81& viewing_lamp,
                                                             float callier_blend = 0.0f) noexcept;
 
+    // Kodak TAF per-channel telecine log-slope (RGB gain) balance: equalizes a negative stock's
+    // neutral R/G/B SMPTE RP 180 printing-density slopes across [-2, +2] EV while preserving its
+    // Rec.709 luminance contrast. Returns {1, 1, 1} for monochrome/reversal or missing H&D curves.
+    static std::array<float, 3> computeTelecineSlopeBalance(const core::FilmMaterial& mat,
+                                                            const assets::ResolvedFilmStock* opt_stock,
+                                                            float callier_blend = 0.0f) noexcept;
+
     // 256 (H) x 64 (L) RGBA32Float precomputed 3x3-min-filtered Oklab gamut hull table:
     //   .x = C_max(L, h) first-exit chroma inside [box_lo, box_hi] for limit_gamut (0=sRGB, 1=DisplayP3, 2=Rec2020)
     //   .y = L_cusp(h) peak chroma lightness along hue h

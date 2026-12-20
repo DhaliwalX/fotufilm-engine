@@ -748,11 +748,14 @@ float labScanCurveMidpoint() noexcept {
 }
 
 float evalTelecineCurveNetDensity(float log_h) noexcept {
-    return evalSoftplusCurveNetDensity(log_h, 5.7f, -1.541f, 0.16f, -1.182f, 0.12f);
+    // Rec.709 / Spirit-class film-to-video transfer: ~1.18-1.22 overall displayed system gamma on
+    // Vision3 negatives (Hunt §23.14 / BT.709), 2.77 D range (>= 2.5 D BS 4563 broadcast black),
+    // 90% diffuse white near ~83-85 IRE with a silky broadcast knee through +8 EV (zero clip).
+    return evalSoftplusCurveNetDensity(log_h, 4.4f, -1.55f, 0.26f, -0.92f, 0.15f);
 }
 
 float telecineCurveMidpoint() noexcept {
-    static const float mid = invertSoftplusCurveNetDensity(0.744f, 5.7f, -1.541f, 0.16f, -1.182f, 0.12f);
+    static const float mid = invertSoftplusCurveNetDensity(0.744f, 4.4f, -1.55f, 0.26f, -0.92f, 0.15f);
     return mid;
 }
 
@@ -789,7 +792,9 @@ std::array<float, 3> heldToGamut(const std::array<float, 3>& rgb, float luminanc
     };
 }
 
-std::array<float, 3> compressedToDisplayGamut(const std::array<float, 3>& rgb, float luminance) noexcept {
+std::array<float, 3> compressedToDisplayGamut(const std::array<float, 3>& rgb,
+                                              float luminance,
+                                              float knee) noexcept {
     if (luminance <= 0.0f || luminance >= 1.0f) {
         const float c = std::clamp(luminance, 0.0f, 1.0f);
         return {c, c, c};
@@ -800,11 +805,11 @@ std::array<float, 3> compressedToDisplayGamut(const std::array<float, 3>& rgb, f
         const float dist = (ch[c] >= 0.0f) ? (ch[c] / (1.0f - luminance)) : (-ch[c] / luminance);
         radius = std::max(radius, dist);
     }
-    constexpr float kKnee = 0.9f;
-    if (radius <= kKnee) return rgb;
-    const float room = 1.0f - kKnee;
-    const float over = radius - kKnee;
-    const float compressed = kKnee + room * over / (over + room);
+    const float k = std::clamp(knee, 0.05f, 0.99f);
+    if (radius <= k) return rgb;
+    const float room = 1.0f - k;
+    const float over = radius - k;
+    const float compressed = k + room * over / (over + room);
     const float s = compressed / radius;
     return {luminance + ch[0] * s, luminance + ch[1] * s, luminance + ch[2] * s};
 }

@@ -154,12 +154,13 @@ extension PrintPaper {
         dMin: 0, gamma: 3,
         toe: -1, toeWidth: 0.3, shoulder: 0.2, shoulderWidth: 0.3)
 
-    /// Telecine inversion on the RA-4 log-exposure axis. Gamma is 5.7, D-max is 2.10, and the
-    /// 0.12 shoulder represents film white at 86 IRE with headroom to 100 IRE. The shared
-    /// mid-grey anchor takes precedence over the composite-video LAD convention of 49 IRE.
+    /// Telecine video transfer characteristic (Spirit / Cintel Rec.709 broadcast setup).
+    /// Range is 2.77 D (>= 2.5 D large-area broadcast black per BS 4563 / Hunt §23.15), giving
+    /// ~1.18-1.22 overall displayed system gamma on Vision3 negatives (Hunt §23.14 / BT.709),
+    /// 90% diffuse white near ~83-85 IRE, and a silky broadcast knee holding latitude through +8 EV.
     static let telecineCurve = CharacteristicCurve(
-        dMin: 0.051, gamma: 5.7,
-        toe: -1.541, toeWidth: 0.16, shoulder: -1.182, shoulderWidth: 0.12)
+        dMin: 0, gamma: 4.4,
+        toe: -1.55, toeWidth: 0.26, shoulder: -0.92, shoulderWidth: 0.15)
 
     /// Cineon Log's paper stage carries the relative printing density unchanged: unit slope
     /// across the whole curve table (-8...8), its corners outside it, so the activation the
