@@ -242,7 +242,11 @@ float3 applySDRBoundedDeliveryLinear(float3 rec2020, DisplayParams d, Texture2D<
             float lCusp   = hullAtL.y;
 
             if (C > 0.5f * kneeFrac * cMaxAtL) {
-                float L0 = clamp(lerp(lab.x, lCusp, 0.40f), floorL, ceilMax);
+                // Taper cusp-directed lightness pull to 0 on near-white/low-chroma paper tints so
+                // extreme neutral highlights stay strictly monotonic near the top of the hull.
+                // Note: Metal/WGSL smoothstep requires edge0 < edge1 (never reverse edges!).
+                float cuspPull = 0.40f * smoothstep(0.008f, 0.055f, C) * (1.0f - smoothstep(0.925f, 0.985f, lab.x));
+                float L0 = clamp(lerp(lab.x, lCusp, cuspPull), floorL, ceilMax);
                 float dL = lab.x - L0;
 
                 // Exact monotonic early-out: f(s) = s*C - C_max(L0 + s*dL, h) is strictly increasing,
@@ -285,7 +289,7 @@ float3 applySDRBoundedDeliveryLinear(float3 rec2020, DisplayParams d, Texture2D<
                             float e2 = exp2(-2.8853900818f * min(arg, 20.0f));
                             float th = (1.0f - e2) / (1.0f + e2);
 #else
-                            float th = tanh(arg);
+                            float th = tanh(min(arg, 20.0f));
 #endif
                             float compressed = sKnee + room * th;
                             sOut = min(compressed, sBound * 0.997f);

@@ -1617,19 +1617,34 @@ export class VogelWebGpuDeveloper {
         slots[SLOT.DELIVERY_INTENT] = 1;
       }
     }
+    if (!scanPlan && !isCineonLog && !isMono &&
+        (medium.kind === MEDIUM_PRINT || medium.kind === MEDIUM_PAPER_COLOR)) {
+      if (slots[SLOT.PRINT_TONE_MODE] === 0) {
+        slots[SLOT.PRINT_TONE_MODE] = 3; // PrintToneMode::Fixed (smooth optical roll-off + BPC)
+      }
+      if (slots[SLOT.DELIVERY_INTENT] === 0) {
+        slots[SLOT.DELIVERY_INTENT] = 1; // DeliveryIntent::SDRBounded
+      }
+    }
     if (slots[SLOT.DELIVERY_INTENT] === 1) {
       slots[SLOT.DISPLAY_SHOULDER_KNEE] = 0.0;
     }
-    // Where Stage 1 print tone times a photograph's print, Print Exposure is a trim on the
-    // solved print, as the Swift host carries it (Options.printTrimmed), not light before it.
-    // A scanned negative's plan below brings its own.
-    if (!scanPlan && slots[SLOT.PRINT_TONE_MODE] !== 0 && printEv !== 0) {
-      slots[SLOT.PRINT_EXPOSURE_EV] =
-        effPrintExposureEV - printScreenEv - (isEnlarged ? printLightStops : 0);
-      slots[SLOT.PRINTER_LIGHTS_R] = clamp(untimedLights[0], 1, 50);
-      slots[SLOT.PRINTER_LIGHTS_G] = clamp(untimedLights[1], 1, 50);
-      slots[SLOT.PRINTER_LIGHTS_B] = clamp(untimedLights[2], 1, 50);
-      slots[SLOT.PRINT_USER_TRIM_EV] = clamp(slots[SLOT.PRINT_USER_TRIM_EV] + printEv, -6, 6);
+    // Where Stage 1 print tone times a photograph's print, Print Exposure and enlarger printer
+    // exposure ride as a trim on the solved print (as Swift HostDeveloper+Vogel carries them),
+    // not as raw light before the solver. A scanned negative's plan below brings its own.
+    if (!scanPlan && slots[SLOT.PRINT_TONE_MODE] !== 0) {
+      const printerExpEv = (isEnlarged && printerEnabled)
+        ? (Number(profile.printerExposure ?? controls.printerExposure ?? 0) || 0) : 0;
+      const colourExpEv = (isEnlarged && colourOnPrinter) ? (colourLight[0] / Math.log10(2)) : 0;
+      const enlargedTrimEv = (stock.polarity === 1 ? 1 : -1) * (printerExpEv + colourExpEv);
+      if (printEv !== 0 || enlargedTrimEv !== 0) {
+        slots[SLOT.PRINT_EXPOSURE_EV] =
+          effPrintExposureEV - printScreenEv - (isEnlarged ? (printLightStops + printerExpEv + colourExpEv) : 0);
+        slots[SLOT.PRINTER_LIGHTS_R] = clamp(untimedLights[0], 1, 50);
+        slots[SLOT.PRINTER_LIGHTS_G] = clamp(untimedLights[1], 1, 50);
+        slots[SLOT.PRINTER_LIGHTS_B] = clamp(untimedLights[2], 1, 50);
+        slots[SLOT.PRINT_USER_TRIM_EV] = clamp(slots[SLOT.PRINT_USER_TRIM_EV] + printEv + enlargedTrimEv, -6, 6);
+      }
     }
 
     // Scanned-negative overrides from single-source WebNegativeVogelRequest plan

@@ -1227,6 +1227,256 @@ void testDigitalReferenceV2AndMeterRegion(RenderContext& ctx,
     ff_context_destroy(cctx);
 }
 
+// ============================================================================
+// Test 8: Optical Print Paper Roll-Off — Zero Shadow Crush, Zero Highlight Clip,
+//         All 5 Roll-Off Modes, Paper Contrast Ordering & Ilfochrome Monotonicity
+// ============================================================================
+void testOpticalPrintRolloffPapersAndCurves(RenderContext& ctx) {
+    std::cout << "--- Test 8: Optical Print Roll-Off (Zero Shadow Crush, Unclipped Highlights, 5 Curves) ---\n";
+    auto& dev = ctx.device();
+    constexpr uint32_t kSteps = 15u;
+    constexpr uint32_t kStepW = 20u;
+    constexpr uint32_t W = kSteps * kStepW;
+    constexpr uint32_t H = 64u;
+
+    std::vector<float> wedge(static_cast<size_t>(W) * H * 4u, 1.0f);
+    for (uint32_t y = 0; y < H; ++y) {
+        for (uint32_t x = 0; x < W; ++x) {
+            const size_t idx = (static_cast<size_t>(y) * W + x) * 4u;
+            float v = 0.18f;
+            if (y >= 8u && y < 44u) {
+                const int ev = -6 + static_cast<int>(x / kStepW);
+                v = 0.18f * std::exp2(static_cast<float>(ev));
+            }
+            wedge[idx + 0] = v;
+            wedge[idx + 1] = v;
+            wedge[idx + 2] = v;
+            wedge[idx + 3] = 1.0f;
+        }
+    }
+    auto wedgeTex = uploadRGBA32F(dev, W, H, wedge, "Test8Wedge15");
+    auto outTex   = dev.createTexture({W, H, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
+                                       TextureUsage::RenderTarget | TextureUsage::CopySrc, "Test8Out"});
+
+    auto srgbToLstar = [](double r8, double g8, double b8) noexcept -> double {
+        auto toLin = [](double c) noexcept {
+            double x = std::clamp(c / 255.0, 0.0, 1.0);
+            return (x <= 0.04045) ? (x / 12.92) : std::pow((x + 0.055) / 1.055, 2.4);
+        };
+        const double Y = 0.2126 * toLin(r8) + 0.7152 * toLin(g8) + 0.0722 * toLin(b8);
+        const double f = (Y > 0.008856) ? std::cbrt(Y) : (7.787 * Y + 16.0 / 116.0);
+        return 116.0 * f - 16.0;
+    };
+
+    StillSession still(ctx, 512u);
+    auto renderWedge = [&](const char* stockId, SessionMediumKind med, const char* paperId,
+                           PrintToneMode ptMode, PrintRolloffMode rollMode, uint64_t hashTag,
+                           std::array<double, kSteps>& outL,
+                           std::array<std::array<double, 3>, kSteps>& outRGB,
+                           int& outMaxCode) {
+        UnifiedGraphConfig cfg{};
+        cfg.simulate.stock_id        = stockId;
+        cfg.simulate.enable_grain    = false;
+        cfg.simulate.enable_halation = false;
+        cfg.simulate.enable_mtf      = false;
+        cfg.simulate.enable_dir      = false;
+        cfg.medium                   = med;
+        cfg.transmission_print.print_id = paperId;
+        cfg.paper_color.paper_id        = paperId;
+        cfg.print_tone.mode             = ptMode;
+        cfg.print_tone.rolloff_mode     = rollMode;
+        cfg.display.gamut               = DisplayGamut::SRGB;
+        cfg.display.transfer            = DisplayTransfer::SRGB;
+        cfg.display.delivery_intent     = DisplayDeliveryIntent::SDRBounded;
+
+        auto rr = still.render(wedgeTex, hashTag, cfg, outTex);
+        EXPECT_TRUE(rr.ok, std::string("Test 8 render ") + paperId);
+        auto px = readbackRGBA8(dev, outTex, W, H);
+        outMaxCode = 0;
+        for (uint32_t s = 0; s < kSteps; ++s) {
+            double r = 0, g = 0, b = 0;
+            int n = 0;
+            for (uint32_t y = 14u; y < 38u; ++y) {
+                for (uint32_t x = s * kStepW + 4u; x < (s + 1u) * kStepW - 4u; ++x) {
+                    const size_t i = (static_cast<size_t>(y) * W + x) * 4u;
+                    r += px[i + 0]; g += px[i + 1]; b += px[i + 2];
+                    outMaxCode = std::max(outMaxCode, static_cast<int>(std::max({px[i + 0], px[i + 1], px[i + 2]})));
+                    ++n;
+                }
+            }
+            outRGB[s] = {r / n, g / n, b / n};
+            outL[s]   = srgbToLstar(outRGB[s][0], outRGB[s][1], outRGB[s][2]);
+        }
+    };
+
+    // 8A. Verify all 5 roll-off modes on Endura Premier (strict monotonicity, sculpted shadows, unclipped +8 EV)
+    std::array<double, kSteps> enduraLogL{};
+    if (ctx.pack().resolveReflectionPaper("endura-premier") && ctx.pack().resolveFilmStock("portra400")) {
+        const std::array<PrintRolloffMode, 5> modes = {
+            PrintRolloffMode::Log, PrintRolloffMode::Sqrt, PrintRolloffMode::Asinh,
+            PrintRolloffMode::C2Sqrt, PrintRolloffMode::Rational
+        };
+        for (size_t mi = 0; mi < modes.size(); ++mi) {
+            std::array<double, kSteps> L{};
+            std::array<std::array<double, 3>, kSteps> RGB{};
+            int maxC = 0;
+            renderWedge("portra400", SessionMediumKind::ReflectionPaperColor, "endura-premier",
+                        PrintToneMode::Fixed, modes[mi], 8000ull + mi, L, RGB, maxC);
+            if (mi == 0) enduraLogL = L;
+            bool mono = true;
+            for (size_t i = 0; i + 1 < kSteps; ++i) {
+                if (L[i + 1] < L[i] - 0.20) mono = false;
+            }
+            EXPECT_TRUE(mono, "Endura Premier wedge strictly monotonic across -6..+8 EV");
+            EXPECT_TRUE(L[4] - L[2] > 5.5, "Endura Premier shadow detail L*(-2) - L*(-4) > 5.5 (no crush)");
+            EXPECT_TRUE(L[11] - L[8] > 8.0, "Endura Premier highlight separation L*(+5) - L*(+2) > 8.0");
+            EXPECT_TRUE(L[14] > L[12] + 0.5, "Endura Premier unclipped headroom L*(+8) > L*(+6) + 0.5");
+            EXPECT_TRUE(maxC < 255, "Endura Premier zero 255 highlight clip up to +8 EV");
+        }
+        std::cout << "  [OK] Endura Premier all 5 roll-offs monotonic | Log: -4=" << enduraLogL[2]
+                  << " -2=" << enduraLogL[4] << " 0=" << enduraLogL[6]
+                  << " +2=" << enduraLogL[8] << " +5=" << enduraLogL[11] << " +8=" << enduraLogL[14] << "\n";
+    }
+
+    // 8B. Paper contrast ordering preserved: Endura > Ektacolor > Crystal Archive
+    if (ctx.pack().resolveReflectionPaper("ektacolor-edge") &&
+        ctx.pack().resolveReflectionPaper("crystal-archive") &&
+        ctx.pack().resolveFilmStock("portra400")) {
+        std::array<double, kSteps> ektaL{}, crystL{};
+        std::array<std::array<double, 3>, kSteps> dummyRGB{};
+        int maxE = 0, maxC = 0;
+        renderWedge("portra400", SessionMediumKind::ReflectionPaperColor, "ektacolor-edge",
+                    PrintToneMode::Fixed, PrintRolloffMode::Log, 8010ull, ektaL, dummyRGB, maxE);
+        renderWedge("portra400", SessionMediumKind::ReflectionPaperColor, "crystal-archive",
+                    PrintToneMode::Fixed, PrintRolloffMode::Log, 8011ull, crystL, dummyRGB, maxC);
+        EXPECT_TRUE(ektaL[4] - ektaL[2] > 7.0, "Ektacolor Edge shadow detail L*(-2) - L*(-4) > 7.0");
+        EXPECT_TRUE(ektaL[14] > ektaL[12] + 0.7 && maxE < 255, "Ektacolor Edge unclipped +8 EV highlights");
+        EXPECT_TRUE(crystL[4] - crystL[2] > 8.5 && maxC < 255, "Crystal Archive sculpted shadows & unclipped highlights");
+        if (enduraLogL[6] > 1.0) {
+            EXPECT_TRUE(enduraLogL[4] < ektaL[4] && ektaL[4] < crystL[4],
+                        "RA-4 shadow contrast ordering preserved (Endura < Ektacolor < Crystal at -2 EV)");
+            EXPECT_TRUE(enduraLogL[8] > ektaL[8] && ektaL[8] > crystL[8],
+                        "RA-4 highlight contrast ordering preserved (Endura > Ektacolor > Crystal at +2 EV)");
+        }
+        std::cout << "  [OK] RA-4 ordering (-2/+2 EV): Endura=" << enduraLogL[4] << "/" << enduraLogL[8]
+                  << " Ektacolor=" << ektaL[4] << "/" << ektaL[8]
+                  << " Crystal=" << crystL[4] << "/" << crystL[8] << "\n";
+    }
+
+    // 8C. Vision 2383 cinema release print: display mid-grey centering, sculpted shadows, unclipped highlights
+    if (ctx.pack().resolveTransmissionPrint("vision2383") && ctx.pack().resolveFilmStock("vision500t")) {
+        std::array<double, kSteps> v2383L{};
+        std::array<std::array<double, 3>, kSteps> dummyRGB{};
+        int maxV = 0;
+        renderWedge("vision500t", SessionMediumKind::TransmissionPrint, "vision2383",
+                    PrintToneMode::Fixed, PrintRolloffMode::Log, 8020ull, v2383L, dummyRGB, maxV);
+        EXPECT_TRUE(v2383L[6] > 46.0 && v2383L[6] < 53.0, "Vision 2383 Fixed centers 0 EV at display mid-grey (~49.5)");
+        EXPECT_TRUE(v2383L[4] - v2383L[2] > 10.0, "Vision 2383 sculpted shadows L*(-2) - L*(-4) > 10.0");
+        EXPECT_TRUE(v2383L[14] > v2383L[12] + 0.8 && maxV < 255, "Vision 2383 unclipped +8 EV highlights");
+        std::cout << "  [OK] Vision 2383 Fixed: -4=" << v2383L[2] << " -2=" << v2383L[4]
+                  << " 0=" << v2383L[6] << " +5=" << v2383L[11] << " +8=" << v2383L[14] << "\n";
+    }
+
+    // 8D. Ilfochrome CPS.1K positive paper: zero shadow solarization, monotonic RGB shadows, luminous highlights
+    if (ctx.pack().resolveReflectionPaper("ilfochrome-cps-1k") && ctx.pack().resolveFilmStock("provia100f")) {
+        std::array<double, kSteps> ilfoL{};
+        std::array<std::array<double, 3>, kSteps> ilfoRGB{};
+        int maxI = 0;
+        renderWedge("provia100f", SessionMediumKind::ReflectionPaperColor, "ilfochrome-cps-1k",
+                    PrintToneMode::Fixed, PrintRolloffMode::Log, 8030ull, ilfoL, ilfoRGB, maxI);
+        bool shRgbMono = true;
+        for (size_t i = 2; i < 6; ++i) {
+            for (int c = 0; c < 3; ++c) {
+                if (ilfoRGB[i + 1][c] < ilfoRGB[i][c] - 0.5) shRgbMono = false;
+            }
+        }
+        EXPECT_TRUE(shRgbMono, "Ilfochrome shadows strictly monotonic in R, G, B (zero solarization)");
+        EXPECT_TRUE(ilfoL[4] - ilfoL[2] > 5.5, "Ilfochrome sculpted shadow detail L*(-2) - L*(-4) > 5.5");
+        EXPECT_TRUE(ilfoL[9] > 90.0 && maxI < 255, "Ilfochrome luminous unclipped highlights L*(+3) > 90");
+        std::cout << "  [OK] Ilfochrome CPS.1K: -4=" << ilfoL[2] << " -2=" << ilfoL[4]
+                  << " 0=" << ilfoL[6] << " +3=" << ilfoL[9] << "\n";
+    }
+
+    // 8E. Extreme +8..+9 EV warm sun core on Endura Premier (SDRBounded) must have zero NaN/black drop pixels
+    if (ctx.pack().resolveReflectionPaper("endura-premier") && ctx.pack().resolveFilmStock("portra400")) {
+        std::vector<float> sun(static_cast<size_t>(W) * H * 4u, 1.0f);
+        for (uint32_t y = 0; y < H; ++y) {
+            for (uint32_t x = 0; x < W; ++x) {
+                const size_t i = (static_cast<size_t>(y) * W + x) * 4u;
+                const float t = static_cast<float>(x) / static_cast<float>(W - 1u);
+                const float yVal = 10.0f + 50.0f * t; // spans 10..60 linear (sun disc core!)
+                sun[i + 0] = yVal * 1.15f;
+                sun[i + 1] = yVal * 1.00f;
+                sun[i + 2] = yVal * 0.78f;
+                sun[i + 3] = 1.0f;
+            }
+        }
+        auto sunTex = uploadRGBA32F(dev, W, H, sun, "Test8SunCore");
+        UnifiedGraphConfig cfg{};
+        cfg.simulate.stock_id        = "portra400";
+        cfg.simulate.enable_grain    = false;
+        cfg.simulate.enable_halation = false;
+        cfg.simulate.enable_mtf      = false;
+        cfg.simulate.enable_dir      = false;
+        cfg.medium                   = SessionMediumKind::ReflectionPaperColor;
+        cfg.paper_color.paper_id     = "endura-premier";
+        cfg.print_tone.mode          = PrintToneMode::Fixed;
+        cfg.display.gamut            = DisplayGamut::SRGB;
+        cfg.display.transfer         = DisplayTransfer::SRGB;
+        cfg.display.delivery_intent  = DisplayDeliveryIntent::SDRBounded;
+        for (int pass = 0; pass < 2; ++pass) {
+            cfg.print_tone.mode         = (pass == 0) ? PrintToneMode::Fixed : PrintToneMode::Global;
+            cfg.print_tone.user_trim_ev = (pass == 0) ? 0.0f : 1.5f;
+            EXPECT_TRUE(still.render(sunTex, 8099ull + static_cast<uint64_t>(pass), cfg, outTex).ok, "Test 8E sun core render");
+            auto px = readbackRGBA8(dev, outTex, W, H);
+            uint8_t minC = 255, maxC = 0;
+            for (size_t p = 0; p < static_cast<size_t>(W) * H; ++p) {
+                minC = std::min(minC, std::min({px[p * 4 + 0], px[p * 4 + 1], px[p * 4 + 2]}));
+                maxC = std::max(maxC, std::max({px[p * 4 + 0], px[p * 4 + 1], px[p * 4 + 2]}));
+            }
+            EXPECT_TRUE(minC > 220 && maxC < 255,
+                        "Endura Premier extreme sun core has zero NaN/black drops and zero 255 clip");
+        }
+        dev.destroyTexture(sunTex);
+    }
+
+    // 8F. Verify GamutHull 256x128 LUT texels are strictly finite & bounded across all gamuts (guards periodic 3x3 wrap OOB)
+    {
+        auto hullCopy = dev.createTexture({256u, 128u, 1u, PixelFormat::RGBA32Float, TextureDim::Tex2D,
+                                           TextureUsage::CopyDst | TextureUsage::CopySrc, "Test8HullCopy"});
+        std::vector<float> hdata(256u * 128u * 4u, 0.0f);
+        for (uint32_t gMode = 0u; gMode <= 2u; ++gMode) {
+            auto hullTex = ctx.runtime().lutCache().getOrBuildGamutHullTexture(gMode, 0.0020f, 0.990f, true);
+            EXPECT_TRUE(hullTex.valid(), "GamutHull texture valid");
+            dev.submitAndWait([&](IGpuCommandEncoder& enc) {
+                enc.copyTexture2DRegion(hullTex, 0u, 0u, hullCopy, 0u, 0u, 256u, 128u);
+            });
+            EXPECT_TRUE(dev.readbackTexture2D(hullCopy,
+                                              {reinterpret_cast<uint8_t*>(hdata.data()), hdata.size() * sizeof(float)},
+                                              256u * 16u),
+                        "GamutHull readback");
+            int badTexels = 0;
+            for (size_t i = 0; i < 256u * 128u; ++i) {
+                const float cMax  = hdata[i * 4u + 0u];
+                const float cuspL = hdata[i * 4u + 1u];
+                const float p2    = hdata[i * 4u + 2u];
+                const float p3    = hdata[i * 4u + 3u];
+                if (!std::isfinite(cMax) || cMax < 0.0f || cMax > 0.501f ||
+                    !std::isfinite(cuspL) || cuspL < 0.0f || cuspL > 1.0f ||
+                    p2 != 0.0f || p3 != 0.0f) {
+                    ++badTexels;
+                }
+            }
+            EXPECT_TRUE(badTexels == 0, "GamutHull 256x128 has zero corrupt/OOB texels");
+        }
+        dev.destroyTexture(hullCopy);
+        std::cout << "  [OK] GamutHull 256x128 texel integrity verified across sRGB/P3/Rec2020 (0 corrupt texels)\n";
+    }
+
+    dev.destroyTexture(outTex);
+    dev.destroyTexture(wedgeTex);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1258,6 +1508,7 @@ int main(int argc, char** argv) {
     testStreamSessionZeroAllocAndCutReset(ctx);
     testSpatialVsFusedPrintParity(ctx);
     testDigitalReferenceV2AndMeterRegion(ctx, packPath, shaderDir);
+    testOpticalPrintRolloffPapersAndCurves(ctx);
 
     if (g_failures > 0) {
         std::cerr << "\n[PHASE 5 FAILED] " << g_failures << " assertion(s) failed.\n";

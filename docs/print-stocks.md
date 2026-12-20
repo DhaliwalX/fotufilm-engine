@@ -105,6 +105,13 @@ layer speeds; these aims are not three equal densities above clear film):
   **Auto** (`--auto-print-exposure`). **Print Colour** (`--print-cyan`, `--print-magenta`,
   `--print-yellow`, −30 to +30 CC filter units) and **Balance on Grey** (`--balance-print x,y`)
   apply on every colour medium.
+- **Optical print tone roll-off:** Colour reflection papers (`photoPaper`, `positivePaper`) and
+  motion-picture release prints (`releasePrintFilm`) default to smooth optical highlight and shadow
+  roll-off (`PrintToneMode::Fixed` with `SDRBounded` delivery, or `HDR` when Print HDR is enabled),
+  preserving each paper's native midtone contrast hierarchy, LAD display mid-grey placement, and
+  unclipped highlight headroom without crushing deep shadows or adding auto-exposure shift.
+  `film-cli` exposes `--print-tone off|global|fixed` and `--print-rolloff log|sqrt|asinh|c2sqrt|rational`
+  (default `log`).
 
 ### Digital Reference, Lab Scan & Cineon Log
 

@@ -503,8 +503,10 @@ final class VogelMetalDeveloper: HostDeveloper {
         // Timing authority: when Stage 1 print tone is active, drop static printer timing and carry only
         // explicit user trim (printUserTrimEV + manual screenExposureEV + manual Paper Exposure slider).
         let isPrintToneActive = (printToneMode != UInt32(FF_PRINT_TONE_OFF.rawValue))
+        let paperLightEV: Float = activePrinter?.exposureEV
+            ?? options.resolvedPaperExposureEV(stock: stock, paper: paper)
         let printerTrimEV: Float = (isPrintToneActive && enlarged)
-            ? ((paper.isPositivePaper ? 1.0 : -1.0) * (activePrinter?.exposureEV ?? 0.0)) : 0.0
+            ? ((paper.isPositivePaper ? 1.0 : -1.0) * paperLightEV) : 0.0
         let printUserTrimEV: Float = min(max(
             Self.finite(options.printUserTrimEV) + (isPrintToneActive ? (safeScreenEV + printerTrimEV) : 0.0),
             -6.0), 6.0)

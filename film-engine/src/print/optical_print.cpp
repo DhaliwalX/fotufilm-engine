@@ -98,6 +98,17 @@ std::vector<Float4> buildVcCurveTable256(const SampledCurve1D& soft_c,
     return tbl;
 }
 
+float computeSceneKPerStop(const FilmMaterial& src) noexcept {
+    if (src.polarity == FilmPolarity::Positive) {
+        const float g = (src.nominal_midtone_gamma > 0.1f)
+            ? std::clamp(src.nominal_midtone_gamma, 0.85f, 1.95f) : 1.85f;
+        return std::clamp(g * kLog10Of2, 0.25f, 0.58f);
+    }
+    const float g = (src.nominal_midtone_gamma > 0.1f)
+        ? std::clamp(src.nominal_midtone_gamma, 0.45f, 0.95f) : 0.65f;
+    return std::clamp(g * kLog10Of2, 0.13f, 0.28f);
+}
+
 } // namespace
 
 std::shared_ptr<FilmMaterial> buildReflectionPaperMaterial(const ResolvedReflectionPaper& paper,
@@ -1169,11 +1180,12 @@ PrintToneState OpticalPrintPipeline::solveTransmissionPrintTone(const DevelopedF
                                                  0.0f, signDir, lhMin, lhMax,
                                                  cfg.viewing_flare, false);
     if (!cal.valid) return {};
+    cal.scene_k_per_stop = computeSceneKPerStop(*meter_film.material);
 
     // Timing Authority (Blocker 3): when Stage 1 print tone is active, the solver is the sole base
     // exposure authority (legacy print_exposure_ev is ignored; user trim arrives exclusively via user_trim_ev).
     PrintToneSceneMetrics metrics{};
-    if (tone_ctrl.mode != PrintToneMode::Off) {
+    if (tone_ctrl.mode != PrintToneMode::Off && tone_ctrl.mode != PrintToneMode::Fixed) {
         auto silverAttn = SpectralLUTCache::computeSilverReceiverAttenuation(*meter_film.material,
                                                                              printStock->spectral_sensitivities,
                                                                              printerLamp,
@@ -1307,11 +1319,12 @@ PrintToneState OpticalPrintPipeline::solveReflectionPaperColorTone(const Develop
                                                  paperMidLogH, signDir, lhMin, lhMax,
                                                  effViewingFlare, false);
     if (!cal.valid) return {};
+    cal.scene_k_per_stop = computeSceneKPerStop(*meter_film.material);
 
     // Timing Authority (Blocker 3): when Stage 1 print tone is active, the solver is the sole base
     // exposure authority (legacy exposure_ev / printerTiming is ignored; user trim arrives via user_trim_ev).
     PrintToneSceneMetrics metrics{};
-    if (tone_ctrl.mode != PrintToneMode::Off) {
+    if (tone_ctrl.mode != PrintToneMode::Off && tone_ctrl.mode != PrintToneMode::Fixed) {
         auto silverAttn = SpectralLUTCache::computeSilverReceiverAttenuation(*meter_film.material, paperSens,
                                                                              enlargerLamp, cfg.callier_blend);
         for (int i = 0; i < 3; ++i) silverAttn[i] *= contrastScale[i];

@@ -2449,19 +2449,29 @@ GpuTextureHandle SpectralLUTCache::getOrBuildGamutHullTexture(uint32_t limit_gam
         cuspL[x] = static_cast<float>(bestL);
     }
 
-    // 3x3 min-filter (periodic in H, clamped in L) so manual bilinear .Load NEVER overestimates!
+    // Separable 3x3 min-filter (periodic in H, clamped in L) so manual bilinear .Load NEVER overestimates!
+    // Separating the horizontal wrap edges from the interior also avoids an Apple Clang 21 -O3
+    // LoopVectorize miscompilation on `(x + dx + kW) & (kW - 1)` that emitted contiguous OOB vector loads.
+    std::vector<float> minX(kW * kH, 0.0f);
+    for (int y = 0; y < kH; ++y) {
+        const float* row = &rawC[y * kW];
+        float* dst = &minX[y * kW];
+        dst[0] = std::min(row[kW - 1], std::min(row[0], row[1]));
+        for (int x = 1; x < kW - 1; ++x) {
+            dst[x] = std::min(row[x - 1], std::min(row[x], row[x + 1]));
+        }
+        dst[kW - 1] = std::min(row[kW - 2], std::min(row[kW - 1], row[0]));
+    }
+
     std::vector<Float4> texData(kW * kH);
     for (int y = 0; y < kH; ++y) {
+        const float* rowPrev = &minX[std::max(y - 1, 0) * kW];
+        const float* rowCurr = &minX[y * kW];
+        const float* rowNext = &minX[std::min(y + 1, kH - 1) * kW];
+        Float4* outRow = &texData[y * kW];
         for (int x = 0; x < kW; ++x) {
-            float m = rawC[y * kW + x];
-            for (int dy = -1; dy <= 1; ++dy) {
-                const int yy = std::clamp(y + dy, 0, kH - 1);
-                for (int dx = -1; dx <= 1; ++dx) {
-                    const int xx = (x + dx + kW) & (kW - 1);
-                    m = std::min(m, rawC[yy * kW + xx]);
-                }
-            }
-            texData[y * kW + x] = {m, cuspL[x], 0.0f, 0.0f};
+            const float m = std::min(rowPrev[x], std::min(rowCurr[x], rowNext[x]));
+            outRow[x] = {m, cuspL[x], 0.0f, 0.0f};
         }
     }
 
