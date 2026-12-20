@@ -126,7 +126,7 @@
             },
             "shoulder": 1.267941,
             "shoulderWidth": 0.235204,
-            "toe": -1.783114,
+            "toe": -1.887912,
             "toeWidth": 0.132894
           },
           {
@@ -141,7 +141,7 @@
             },
             "shoulder": 1.355183,
             "shoulderWidth": 0.23103,
-            "toe": -1.779331,
+            "toe": -1.872518,
             "toeWidth": 0.129883
           },
           {
@@ -156,12 +156,12 @@
             },
             "shoulder": -0.819981,
             "shoulderWidth": 0.044082,
-            "toe": -1.855876,
+            "toe": -1.944566,
             "toeWidth": 0.044082
           }
         ],
         "exposureIndex": 800,
-        "label": "Push 1 · EI 800 · 3:45",
+        "label": "Push 1 \u00b7 EI 800 \u00b7 3:45",
         "stops": 1,
         "timeMinutes": 3.75
       },
@@ -180,7 +180,7 @@
             },
             "shoulder": 1.047197,
             "shoulderWidth": 0.216543,
-            "toe": -1.761793,
+            "toe": -1.907912,
             "toeWidth": 0.12235
           },
           {
@@ -195,7 +195,7 @@
             },
             "shoulder": 1.095119,
             "shoulderWidth": 0.207869,
-            "toe": -1.725148,
+            "toe": -1.892518,
             "toeWidth": 0.116862
           },
           {
@@ -210,12 +210,12 @@
             },
             "shoulder": -0.834052,
             "shoulderWidth": 0.041003,
-            "toe": -1.797596,
+            "toe": -1.964566,
             "toeWidth": 0.041003
           }
         ],
         "exposureIndex": 1600,
-        "label": "Push 2 · EI 1600 · 4:15",
+        "label": "Push 2 \u00b7 EI 1600 \u00b7 4:15",
         "stops": 2,
         "timeMinutes": 4.25
       }
@@ -1173,5 +1173,5 @@
       ]
     ]
   },
-  "subtitle": "CineStill · daylight negative"
+  "subtitle": "CineStill \u00b7 daylight negative"
 }

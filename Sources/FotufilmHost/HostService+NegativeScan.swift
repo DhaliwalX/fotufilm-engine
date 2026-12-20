@@ -303,12 +303,17 @@ extension HostService {
         let encoding = negative?.scanEncoding
         let effEncoding = scan.effectiveEncoding(for: encoding)
         prepared.image = try scan.image(light: light, encoding: encoding)
+        var devEV: Float = 0
         let stock = try prepared.edit.edit.stock.map { id -> FilmStock in
-            guard let stock = engine.stock(id) else {
+            guard let base = engine.stock(id) else {
                 throw HostEngine.Failure(description: "This film is not installed.")
             }
-            guard NegativeScanPrint.reads(stock) else { throw NegativeScanPrint.Failure.reversalFilm }
-            return stock
+            guard NegativeScanPrint.reads(base) else { throw NegativeScanPrint.Failure.reversalFilm }
+            let resolvedDevEV = (try? prepared.edit.options(for: base, nativeFormatID: nil))?.developmentEV
+                ?? (prepared.edit.edit.params?["developmentEV"]).map(Float.init)
+                ?? 0
+            devEV = resolvedDevEV.isFinite ? resolvedDevEV : 0
+            return (abs(devEV) > 1e-4 ? (try? base.pushed(stops: devEV)) : nil) ?? base
         }
         // The frame's own clear film, and the one it is read against: on a roll, its own in
         // the roll's colour of clear film. Never apply backlight mask subtraction to an
@@ -403,7 +408,7 @@ extension HostService {
         if let stock {
             prepared.edit.negativeReading = try scan.reading(
                 key, stock: stock, border: border, light: light, negative: reading,
-                wholeIdentity: wholeIdentity, preview: preview)
+                developmentEV: devEV, wholeIdentity: wholeIdentity, preview: preview)
         } else {
             prepared.image = try scan.positive(key, border: border, light: light,
                                                negative: reading, preview: preview)
@@ -429,7 +434,8 @@ extension HostService {
                 ?? NSNull(),
         ]
         if rawBorder.count == 3 {
-            let stockKey = stock?.name ?? "__plain__"
+            let devTag = abs(devEV) > 1e-4 ? String(format: "|dev%.3f", devEV) : ""
+            let stockKey = (stock?.name ?? "__plain__") + devTag
             let activeEngine = engineOverride ?? engine.renderEngine
             let diagBaseKey = "\(key)|\(stockKey)|\(rawBorder)|\(reading.baseReadingKey)|\(activeEngine.rawValue)"
             let diagFullKey = "\(key)|\(stockKey)|\(rawBorder)|\(reading.readingKey)|\(activeEngine.rawValue)"
@@ -628,8 +634,13 @@ extension HostService {
 
         let density: Float
         if let stockID = prepared.edit.edit.stock,
-           let stock = engine.stock(stockID),
+           let baseStock = engine.stock(stockID),
            let cal = prepared.edit.negativeReading?.calibration {
+            let resolvedDevEV = (try? prepared.edit.options(for: baseStock, nativeFormatID: nil))?.developmentEV
+                ?? (prepared.edit.edit.params?["developmentEV"]).map(Float.init)
+                ?? 0
+            let devEV = resolvedDevEV.isFinite ? resolvedDevEV : 0
+            let stock = (abs(devEV) > 1e-4 ? (try? baseStock.pushed(stops: devEV)) : nil) ?? baseStock
             if stock.isMonochrome {
                 density = max(0, dRawNet.y)
             } else {

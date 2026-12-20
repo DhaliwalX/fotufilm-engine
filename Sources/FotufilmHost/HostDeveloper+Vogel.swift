@@ -69,6 +69,7 @@ final class VogelMetalDeveloper: HostDeveloper {
     /// dragging Dmin/Dmax/Gamma/Curves never re-runs grid unmixing or crossover solving).
     private struct NegSolutionCacheKey: Equatable {
         let stockID: String
+        let stockCurvesHash: UInt64
         let respHash: UInt64
         let weightsHash: UInt64
         let ownGreyHash: UInt64
@@ -89,6 +90,7 @@ final class VogelMetalDeveloper: HostDeveloper {
         let gains: (UInt32, UInt32, UInt32)
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.stockID == rhs.stockID
+                && lhs.stockCurvesHash == rhs.stockCurvesHash
                 && lhs.respHash == rhs.respHash
                 && lhs.weightsHash == rhs.weightsHash
                 && lhs.ownGreyHash == rhs.ownGreyHash
@@ -243,6 +245,9 @@ final class VogelMetalDeveloper: HostDeveloper {
 
         let safeExposureEV = Self.finite(options.exposureEV)
         let safeDevEV = Self.finite(options.developmentEV)
+        let developedStock: FilmStock = (abs(safeDevEV) > 1e-4)
+            ? ((try? stock.pushed(stops: safeDevEV)) ?? stock)
+            : stock
         let safeScreenEV = Self.finite(options.screenExposureEV)
         let safeLights = (Self.finite(options.printerLights.red, fallback: 25),
                           Self.finite(options.printerLights.green, fallback: 25),
@@ -349,7 +354,7 @@ final class VogelMetalDeveloper: HostDeveloper {
         let totalVeilingGlare = min(max(Self.finite(effectiveStack.addedVeilingGlare) + safeFlare * 0.02, 0), 0.5)
 
         // Ageing (expiredYears) & long-exposure reciprocity failure (shutterSeconds) curve shifts/fog.
-        let (curveShift, curveFog, expiredGrainMult) = Self.curveShiftsAndFog(stock: stock, options: options)
+        let (curveShift, curveFog, expiredGrainMult) = Self.curveShiftsAndFog(stock: developedStock, options: options)
         let safePrintCorrection: Float = isCineonLog ? 0.0 : min(max(Self.finite(options.printCorrection), 0), 1)
 
         // Extended grain, mottle, and physical micro-emulsion controls (Vogel always runs the physical emulsion model).
@@ -564,7 +569,7 @@ final class VogelMetalDeveloper: HostDeveloper {
                 let effHighlight: Float? = options.sceneHighlightStops ?? toneStops.map(LabScanTiming.highlight)
                 let effMedian: Float? = toneStops?.median
                 let setup = LabScanTiming.setup(
-                    for: stock,
+                    for: developedStock,
                     sceneHighlightStops: effHighlight,
                     sceneMedianStops: effMedian,
                     exposureEV: safeExposureEV,
@@ -602,16 +607,16 @@ final class VogelMetalDeveloper: HostDeveloper {
                     let boost = rule.placesFilm(stock) ? (safeExposureEV - toneKey) : 0.0
                     effExposureEV = safeExposureEV + boost
                     let lv = DigitalReferenceStyle.autoLevels.receiverLevels(
-                        for: stock, sceneHighlightStops: w + boost, exposureEV: safeExposureEV)
+                        for: developedStock, sceneHighlightStops: w + boost, exposureEV: safeExposureEV)
                     var autoCol = SIMD3<Float>.zero
-                    if rule.metersColour(stock), let meds = options.sceneChannelMedians ?? measuredChMedians,
+                    if rule.metersColour(developedStock), let meds = options.sceneChannelMedians ?? measuredChMedians,
                        meds.x.isFinite, meds.y.isFinite, meds.z.isFinite {
                         let boostedMeds = meds + SIMD3(repeating: boost)
                         let green = boostedMeds.y - safeExposureEV
                         func colShift(_ ch: Int, _ med: Float) -> Float {
                             let cast = min(max(med - safeExposureEV - green, -rule.colourReach), rule.colourReach)
-                            let r0 = DigitalReferenceStyle.autoLevelsColourRead(for: stock, channel: ch, stops: green) ?? 0
-                            let r1 = DigitalReferenceStyle.autoLevelsColourRead(for: stock, channel: ch, stops: green + cast) ?? 0
+                            let r0 = DigitalReferenceStyle.autoLevelsColourRead(for: developedStock, channel: ch, stops: green) ?? 0
+                            let r1 = DigitalReferenceStyle.autoLevelsColourRead(for: developedStock, channel: ch, stops: green + cast) ?? 0
                             return r0 - r1
                         }
                         autoCol = rule.colourShare * SIMD3(colShift(0, boostedMeds.x), 0, colShift(2, boostedMeds.z))
@@ -1164,7 +1169,9 @@ final class VogelMetalDeveloper: HostDeveloper {
         }
 
         let stockID = try resolveStockIDLocked(for: stock, ctx: ctx)
-        let (medium, printOrPaperID) = try resolveMediumLocked(paper: paper, stock: stock, ctx: ctx)
+        let safeDevEV = Self.finite(options.developmentEV)
+        let developedStock: FilmStock = (abs(safeDevEV) > 1e-4 ? (try? stock.pushed(stops: safeDevEV)) : nil) ?? stock
+        let (medium, printOrPaperID) = try resolveMediumLocked(paper: paper, stock: developedStock, ctx: ctx)
         let outSurf: ff_surface_t = encode8
             ? try ensureOutputSurface8Locked(ctx: ctx, width: width, height: height)
             : try ensureOutputSurfaceLocked(ctx: ctx, width: width, height: height)
@@ -1216,7 +1223,7 @@ final class VogelMetalDeveloper: HostDeveloper {
             // `(1 - separation) * ownGrey` linearization, and automatic/manual DensityWindow
             // on Vogel's exact unmixed space.
             if let cached = resolveNegativeBalanceLocked(
-                ctx: ctx, stock: stock, stockID: stockID, calibration: calibration,
+                ctx: ctx, stock: developedStock, stockID: stockID, calibration: calibration,
                 su: su, flatResp: flat, separation: separation,
                 unmixDensityScale: unmixDensityScale, dyePeaks: dyePeaks,
                 baseGains: gains, useAutoDensityWindow: scanAutoWindowEligible) {
@@ -1240,7 +1247,7 @@ final class VogelMetalDeveloper: HostDeveloper {
             if calibration.densityWindow == nil && scanAutoWindowEligible,
                let autoWin = calibration.autoDensityWindow {
                 let tbl = ApproximateNegativeScan.balanceTable(
-                    stock: stock, gains: SIMD3(gains.0, gains.1, gains.2),
+                    stock: developedStock, gains: SIMD3(gains.0, gains.1, gains.2),
                     exposure: .zero, densityWindow: autoWin)
                 if tbl.count == 3 && tbl.allSatisfy({ $0.count == 65 }) {
                     balance3x65.reserveCapacity(195)
@@ -1293,9 +1300,9 @@ final class VogelMetalDeveloper: HostDeveloper {
                                     Self.finite(options.printerLights.blue, fallback: 25))
         let scanDigitalStyle = Self.digitalReferenceStyle(paper: paper, style: options.digitalReference)
 
-        if paper == .labScan && !stock.isReversal && !stock.isReflectionPrint {
+        if paper == .labScan && !developedStock.isReversal && !developedStock.isReflectionPrint {
             let setup = LabScanTiming.setup(
-                for: stock,
+                for: developedStock,
                 sceneHighlightStops: nil,
                 sceneMedianStops: nil,
                 exposureEV: safeExposureEV,
@@ -1381,13 +1388,13 @@ final class VogelMetalDeveloper: HostDeveloper {
         let effectivePrintToneMode: FotufilmEngine.Options.PrintToneMode =
             (appliedAutoWindow && options.printToneMode != .off) ? .fixed : options.printToneMode
 
-        if paper == .screen && !stock.isReversal && !stock.isReflectionPrint {
-            if stock.isMonochrome {
-                let dMin = stock.curves.map(\.dMin).reduce(0, +) / Float(max(stock.curves.count, 1))
-                let mid = stock.curves.map { $0.density(logExposure: 0) }.reduce(0, +) / Float(max(stock.curves.count, 1))
+        if paper == .screen && !developedStock.isReversal && !developedStock.isReflectionPrint {
+            if developedStock.isMonochrome {
+                let dMin = developedStock.curves.map(\.dMin).reduce(0, +) / Float(max(developedStock.curves.count, 1))
+                let mid = developedStock.curves.map { $0.density(logExposure: 0) }.reduce(0, +) / Float(max(developedStock.curves.count, 1))
                 gdesc.digital_base_read = max(mid - dMin, 0.05)
-            } else if stock.curves.count >= 2 {
-                gdesc.digital_base_read = max(stock.curves[1].density(logExposure: 0) - stock.curves[1].dMin, 0.05)
+            } else if developedStock.curves.count >= 2 {
+                gdesc.digital_base_read = max(developedStock.curves[1].density(logExposure: 0) - developedStock.curves[1].dMin, 0.05)
                 let clampedBands = options.receiverBands.clamped
                 if clampedBands != .paper {
                     gdesc.receiver_bands_nm = (clampedBands.red, clampedBands.green, clampedBands.blue)
@@ -1395,7 +1402,7 @@ final class VogelMetalDeveloper: HostDeveloper {
             }
             if options.digitalReference == .autoLevels && !scanPrintToneActive {
                 let lv = DigitalReferenceStyle.autoLevels.receiverLevels(
-                    for: stock,
+                    for: developedStock,
                     sceneHighlightStops: options.sceneHighlightStops,
                     exposureEV: safeExposureEV)
                 gdesc.digital_auto_shift = (lv.shift, lv.shift, lv.shift)
@@ -2292,8 +2299,16 @@ final class VogelMetalDeveloper: HostDeveloper {
         let neutral = su.neutral
         let shadow = su.shadowNeutral
         let rs = su.rollSlopes
+        var curvesHash: UInt64 = 0xcbf29ce484222325
+        for c in stock.curves {
+            for v in [c.dMin, c.density(logExposure: -0.6), c.density(logExposure: 0.0), c.density(logExposure: 0.6)] {
+                curvesHash ^= UInt64(v.bitPattern)
+                curvesHash &*= 0x100000001b3
+            }
+        }
         let solKey = NegSolutionCacheKey(
             stockID: stockID,
+            stockCurvesHash: curvesHash,
             respHash: respHash,
             weightsHash: wHash,
             ownGreyHash: Self.hashGrey(su.ownGrey),

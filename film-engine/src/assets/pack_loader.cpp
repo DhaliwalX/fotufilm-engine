@@ -257,6 +257,17 @@ bool validatePackTables(const AssetPack* root, const char** section = nullptr) n
                         if (!std::isfinite(g) || !(g >= 0.1f && g <= 10.0f)) return false;
                     }
                 }
+                if (!std::isfinite(cond->grain_strength_override()) ||
+                    !std::isfinite(cond->grain_size_mm_override()) ||
+                    !std::isfinite(cond->grain_fog_density_override()) ||
+                    !std::isfinite(cond->adjacency_strength_override())) {
+                    return false;
+                }
+                if (cond->grain_layer_weights_override() &&
+                    cond->grain_layer_weights_override()->size() != 0) {
+                    if (cond->grain_layer_weights_override()->size() != 3) return false;
+                    if (!validateFloatVector(cond->grain_layer_weights_override())) return false;
+                }
                 if (!cond->curves() || cond->curves()->size() == 0) return false;
                 for (const auto* cc : *cond->curves()) {
                     if (!validateCharacteristicCurve(cc)) return false;
@@ -770,49 +781,310 @@ std::optional<ResolvedFilmStock> resolveFilmStockIn(const AssetPack* root,
         return std::nullopt;
     }
 
-    const DevelopmentCondition* bestCond = nullptr;
-    float bestDiff = std::numeric_limits<float>::infinity();
+    Spectrum81 baseSpec = bs->base_mask_spectrum() ? evaluateSpectralCurve(bs->base_mask_spectrum()) : Spectrum81{};
+    std::array<Spectrum81, 3> unitDyes{};
+    for (size_t c = 0; c < nDyes; ++c) {
+        unitDyes[c] = evaluateSpectralCurve(ds->unit_dyes()->Get(c));
+    }
+
+    const bool isPositive = (ds->polarity() == Polarity::Positive);
+
+    struct ExtractedCondition {
+        float                         stops = 0.0f;
+        std::array<SampledCurve1D, 3> curves{};
+        std::array<float, 9>          dir_matrix{};
+        std::array<float, 3>          dir_kappa{1.0f, 1.0f, 1.0f};
+        std::array<float, 3>          dir_gamma{1.0f, 1.0f, 1.0f};
+        float                         adjacency_radius_mm = 0.0f;
+        float                         adjacency_strength = 0.0f;
+        float                         grain_strength_override = -1.0f;
+        float                         grain_size_mm_override = -1.0f;
+        float                         grain_fog_density_override = -1.0f;
+        bool                          has_grain_layer_weights = false;
+        std::array<float, 3>          grain_layer_weights_override{1.0f, 1.0f, 1.0f};
+    };
+
+    auto extractAndUnmixCondition = [&](const DevelopmentCondition* cond) -> std::optional<ExtractedCondition> {
+        if (!cond || !cond->curves()) return std::nullopt;
+        ExtractedCondition ec{};
+        ec.stops = cond->push_pull_stops();
+        std::optional<DensityBasis> curveBasis;
+        for (const auto* cc : *cond->curves()) {
+            if (!cc) continue;
+            if (!curveBasis) curveBasis = cc->basis();
+            else if (*curveBasis != cc->basis()) return std::nullopt;
+            SampledCurve1D sc = extractRawCurve(cc);
+            if (!isValidMonotonicCurve(sc)) return std::nullopt;
+            switch (cc->layer()) {
+                case LayerKind::Red:   ec.curves[0] = std::move(sc); break;
+                case LayerKind::Green: ec.curves[1] = std::move(sc); break;
+                case LayerKind::Blue:  ec.curves[2] = std::move(sc); break;
+                case LayerKind::Mono:
+                    if (!isMono) return std::nullopt;
+                    ec.curves = {sc, sc, sc};
+                    break;
+                default: break;
+            }
+        }
+        if (!isValidMonotonicCurve(ec.curves[0]) ||
+            !isValidMonotonicCurve(ec.curves[1]) ||
+            !isValidMonotonicCurve(ec.curves[2])) {
+            return std::nullopt;
+        }
+        if (cond->dir_matrix_3x3() && cond->dir_matrix_3x3()->size() == 9) {
+            for (int k = 0; k < 9; ++k) ec.dir_matrix[k] = cond->dir_matrix_3x3()->Get(k);
+        }
+        if (cond->dir_release_kappa() && cond->dir_release_kappa()->size() == 3) {
+            for (int k = 0; k < 3; ++k) ec.dir_kappa[k] = cond->dir_release_kappa()->Get(k);
+        }
+        if (cond->dir_release_gamma() && cond->dir_release_gamma()->size() == 3) {
+            for (int k = 0; k < 3; ++k) {
+                float gv = cond->dir_release_gamma()->Get(k);
+                ec.dir_gamma[k] = (std::isfinite(gv) && gv >= 0.1f) ? gv : 1.0f;
+            }
+        }
+        ec.adjacency_radius_mm = cond->adjacency_radius_mm();
+        ec.adjacency_strength = (cond->adjacency_strength_override() >= 0.0f)
+            ? std::clamp(cond->adjacency_strength_override(), 0.0f, 4.0f)
+            : std::clamp(cond->adjacency_strength(), 0.0f, 4.0f);
+        ec.grain_strength_override = cond->grain_strength_override();
+        ec.grain_size_mm_override = cond->grain_size_mm_override();
+        ec.grain_fog_density_override = cond->grain_fog_density_override();
+        if (cond->grain_layer_weights_override() && cond->grain_layer_weights_override()->size() == 3) {
+            ec.has_grain_layer_weights = true;
+            for (int c = 0; c < 3; ++c) {
+                ec.grain_layer_weights_override[c] = cond->grain_layer_weights_override()->Get(c);
+            }
+        }
+
+        const DensityBasis resolvedBasis = curveBasis.value_or(DensityBasis::AnalyticalNet);
+        if (!isMono && resolvedBasis != DensityBasis::AnalyticalNet) {
+            if (!unmixCurveTripleInPlace(ec.curves, resolvedBasis, unitDyes, baseSpec)) {
+                return std::nullopt;
+            }
+        } else if (isMono && resolvedBasis == DensityBasis::VisualDiffuse) {
+            for (float& d : ec.curves[0].density) {
+                if (d < -1e-3f) return std::nullopt;
+                d = static_cast<float>(unmixMonoVisualDensity(unitDyes[0], baseSpec, std::max(0.0f, d)));
+            }
+            ec.curves[1] = ec.curves[0];
+            ec.curves[2] = ec.curves[0];
+        } else if (isMono && resolvedBasis != DensityBasis::AnalyticalNet) {
+            return std::nullopt;
+        }
+        return ec;
+    };
+
+    // Sort all valid development conditions by push_pull_stops.
+    std::vector<const DevelopmentCondition*> sortedConds;
     if (sn->conditions()) {
         for (const auto* cond : *sn->conditions()) {
-            if (!cond) continue;
-            float diff = std::abs(cond->push_pull_stops() - push_pull_stops);
-            if (diff < bestDiff) { bestDiff = diff; bestCond = cond; }
+            if (cond && cond->curves()) sortedConds.push_back(cond);
         }
     }
-    if (!bestCond || !bestCond->curves()) return std::nullopt;
+    if (sortedConds.empty()) return std::nullopt;
+    std::sort(sortedConds.begin(), sortedConds.end(),
+              [](const DevelopmentCondition* a, const DevelopmentCondition* b) {
+                  return a->push_pull_stops() < b->push_pull_stops();
+              });
 
-    std::optional<DensityBasis> curveBasis;
-    for (const auto* cc : *bestCond->curves()) {
-        if (!cc) continue;
-        if (!curveBasis) curveBasis = cc->basis();
-        else if (*curveBasis != cc->basis()) return std::nullopt;
-        SampledCurve1D sc = extractRawCurve(cc);
-        if (!isValidMonotonicCurve(sc)) return std::nullopt;
-        switch (cc->layer()) {
-            case LayerKind::Red:   out.hd_curves[0] = std::move(sc); break;
-            case LayerKind::Green: out.hd_curves[1] = std::move(sc); break;
-            case LayerKind::Blue:  out.hd_curves[2] = std::move(sc); break;
-            case LayerKind::Mono:
-                if (!isMono) return std::nullopt; // Reject Mono curve referencing 3-dye color DyeSet
-                out.hd_curves = {sc, sc, sc};
+    const float clampedStops = std::clamp(push_pull_stops, -3.0f, 4.0f);
+    const DevelopmentCondition* exactCond = nullptr;
+    for (const auto* cond : sortedConds) {
+        if (std::abs(cond->push_pull_stops() - clampedStops) <= 1e-4f) {
+            exactCond = cond;
+            break;
+        }
+    }
+
+    auto findReversalMidLogH = [](const SampledCurve1D& c) -> float {
+        if (c.log_h.empty()) return 0.0f;
+        const float target = 0.5f * (c.density.front() + c.density.back());
+        float lo = c.log_h.front(), hi = c.log_h.back();
+        for (int it = 0; it < 36; ++it) {
+            const float m = 0.5f * (lo + hi);
+            if (c.evaluate(m) > target) lo = m; else hi = m;
+        }
+        return 0.5f * (lo + hi);
+    };
+
+    const DevelopmentCondition* bestCond = sortedConds.front();
+    float bestDiff = std::abs(bestCond->push_pull_stops() - clampedStops);
+    for (const auto* cond : sortedConds) {
+        const float diff = std::abs(cond->push_pull_stops() - clampedStops);
+        if (diff < bestDiff) { bestDiff = diff; bestCond = cond; }
+    }
+
+    ExtractedCondition resolvedCond{};
+    if (exactCond) {
+        auto ec = extractAndUnmixCondition(exactCond);
+        if (!ec) return std::nullopt;
+        resolvedCond = std::move(*ec);
+    } else if (sortedConds.size() >= 2 &&
+               clampedStops > sortedConds.front()->push_pull_stops() &&
+               clampedStops < sortedConds.back()->push_pull_stops()) {
+        // Bracketed physical interpolation between adjacent stored conditions.
+        const DevelopmentCondition* loCond = sortedConds.front();
+        const DevelopmentCondition* hiCond = sortedConds.back();
+        for (size_t i = 0; i + 1 < sortedConds.size(); ++i) {
+            if (sortedConds[i]->push_pull_stops() <= clampedStops &&
+                clampedStops <= sortedConds[i + 1]->push_pull_stops()) {
+                loCond = sortedConds[i];
+                hiCond = sortedConds[i + 1];
                 break;
-            default: break;
+            }
         }
-    }
-    if (bestCond->dir_matrix_3x3() && bestCond->dir_matrix_3x3()->size() == 9) {
-        for (int k = 0; k < 9; ++k) out.dir_matrix_3x3[k] = bestCond->dir_matrix_3x3()->Get(k);
-    }
-    if (bestCond->dir_release_kappa() && bestCond->dir_release_kappa()->size() == 3) {
-        for (int k = 0; k < 3; ++k) out.dir_release_kappa[k] = bestCond->dir_release_kappa()->Get(k);
-    }
-    if (bestCond->dir_release_gamma() && bestCond->dir_release_gamma()->size() == 3) {
+        auto ecLo = extractAndUnmixCondition(loCond);
+        auto ecHi = extractAndUnmixCondition(hiCond);
+        if (!ecLo || !ecHi) return std::nullopt;
+        const float span = std::max(ecHi->stops - ecLo->stops, 1e-4f);
+        const float t = std::clamp((clampedStops - ecLo->stops) / span, 0.0f, 1.0f);
+        resolvedCond = *ecLo;
+        resolvedCond.stops = clampedStops;
+
+        const bool useShiftScaleRev = isPositive && (span > 0.25f);
+        for (int c = 0; c < 3; ++c) {
+            const auto& cLo = ecLo->curves[c];
+            const auto& cHi = ecHi->curves[c];
+            SampledCurve1D blended{};
+            const float lhMin = std::min(cLo.log_h.front(), cHi.log_h.front());
+            const float lhMax = std::max(cLo.log_h.back(),  cHi.log_h.back());
+            constexpr int kN = 161;
+            blended.log_h.resize(kN);
+            blended.density.resize(kN);
+            if (useShiftScaleRev) {
+                const float midLo = findReversalMidLogH(cLo);
+                const float midHi = findReversalMidLogH(cHi);
+                const float midT  = (1.0f - t) * midLo + t * midHi;
+                const float dMaxLo = std::max(cLo.density.front(), 1e-4f);
+                const float dMaxHi = std::max(cHi.density.front(), 1e-4f);
+                const float dMinLo = cLo.density.back();
+                const float dMinHi = cHi.density.back();
+                const float dMaxT  = (1.0f - t) * dMaxLo + t * dMaxHi;
+                const float dMinT  = (1.0f - t) * dMinLo + t * dMinHi;
+                for (int i = 0; i < kN; ++i) {
+                    const float lh = lhMin + (lhMax - lhMin) * (static_cast<float>(i) / static_cast<float>(kN - 1));
+                    const float uLo = std::clamp((cLo.evaluate(lh - midT + midLo) - dMinLo) / std::max(dMaxLo - dMinLo, 1e-4f), 0.0f, 1.0f);
+                    const float uHi = std::clamp((cHi.evaluate(lh - midT + midHi) - dMinHi) / std::max(dMaxHi - dMinHi, 1e-4f), 0.0f, 1.0f);
+                    blended.log_h[i] = lh;
+                    blended.density[i] = std::max(0.0f, dMinT + ((1.0f - t) * uLo + t * uHi) * std::max(dMaxT - dMinT, 0.0f));
+                }
+            } else {
+                for (int i = 0; i < kN; ++i) {
+                    const float lh = lhMin + (lhMax - lhMin) * (static_cast<float>(i) / static_cast<float>(kN - 1));
+                    blended.log_h[i] = lh;
+                    blended.density[i] = std::max(0.0f, (1.0f - t) * cLo.evaluate(lh) + t * cHi.evaluate(lh));
+                }
+            }
+            resolvedCond.curves[c] = std::move(blended);
+        }
+        for (int k = 0; k < 9; ++k) {
+            resolvedCond.dir_matrix[k] = (1.0f - t) * ecLo->dir_matrix[k] + t * ecHi->dir_matrix[k];
+        }
         for (int k = 0; k < 3; ++k) {
-            float gv = bestCond->dir_release_gamma()->Get(k);
-            out.dir_release_gamma[k] = (std::isfinite(gv) && gv >= 0.1f) ? gv : 1.0f;
+            resolvedCond.dir_kappa[k] = (1.0f - t) * ecLo->dir_kappa[k] + t * ecHi->dir_kappa[k];
+            resolvedCond.dir_gamma[k] = (1.0f - t) * ecLo->dir_gamma[k] + t * ecHi->dir_gamma[k];
+        }
+        resolvedCond.adjacency_radius_mm = (1.0f - t) * ecLo->adjacency_radius_mm + t * ecHi->adjacency_radius_mm;
+        resolvedCond.adjacency_strength = (1.0f - t) * ecLo->adjacency_strength + t * ecHi->adjacency_strength;
+        if (ecLo->grain_strength_override >= 0.0f && ecHi->grain_strength_override >= 0.0f) {
+            resolvedCond.grain_strength_override = (1.0f - t) * ecLo->grain_strength_override + t * ecHi->grain_strength_override;
+        }
+        if (ecLo->grain_size_mm_override >= 0.0f && ecHi->grain_size_mm_override >= 0.0f) {
+            resolvedCond.grain_size_mm_override = (1.0f - t) * ecLo->grain_size_mm_override + t * ecHi->grain_size_mm_override;
+        }
+        if (ecLo->grain_fog_density_override >= 0.0f && ecHi->grain_fog_density_override >= 0.0f) {
+            resolvedCond.grain_fog_density_override = (1.0f - t) * ecLo->grain_fog_density_override + t * ecHi->grain_fog_density_override;
+        }
+        if (ecLo->has_grain_layer_weights && ecHi->has_grain_layer_weights) {
+            resolvedCond.has_grain_layer_weights = true;
+            for (int c = 0; c < 3; ++c) {
+                resolvedCond.grain_layer_weights_override[c] =
+                    (1.0f - t) * ecLo->grain_layer_weights_override[c] + t * ecHi->grain_layer_weights_override[c];
+            }
+        }
+    } else {
+        // Physical sensitometric extrapolation/synthesis beyond stored condition endpoints
+        // (e.g., pulling C-41/B&W/E-6 stocks that only list push conditions, or stocks without
+        // authored conditions). Strictly preserves development monotonicity (dD/d(stops) >= 0 for
+        // negatives; leftward first-developer shift & Dmax reduction for E-6 positive push).
+        const DevelopmentCondition* anchorCond = (clampedStops < sortedConds.front()->push_pull_stops())
+            ? sortedConds.front() : sortedConds.back();
+        auto ecAnchor = extractAndUnmixCondition(anchorCond);
+        if (!ecAnchor) return std::nullopt;
+        const float ds = clampedStops - ecAnchor->stops;
+        resolvedCond = *ecAnchor;
+        resolvedCond.stops = clampedStops;
+
+        if (std::abs(ds) > 1e-4f) {
+            for (int c = 0; c < 3; ++c) {
+                const auto& src = ecAnchor->curves[c];
+                SampledCurve1D synth{};
+                const float lhMin = src.log_h.front();
+                const float lhMax = src.log_h.back();
+                constexpr int kN = 161;
+                synth.log_h.resize(kN);
+                synth.density.resize(kN);
+
+                if (isPositive) {
+                    // E-6 reversal: first-developer shift (~1 stop per stop push/pull), Dmax drop on push,
+                    // mild contrast steepening on push / softening on pull.
+                    const float shiftLogH = 0.30103f * ds;
+                    const float dMinA = src.density.back();
+                    const float dMaxA = src.density.front();
+                    const float spanA = std::max(dMaxA - dMinA, 1e-4f);
+                    const float dMaxScale = (ds > 0.0f)
+                        ? std::max(std::pow(0.88f, ds), 0.55f)
+                        : std::min(1.0f + 0.03f * std::abs(ds), 3.95f / std::max(dMaxA, 1e-4f));
+                    const float contrastExp = (ds > 0.0f)
+                        ? (1.0f + 0.04f * ds)
+                        : std::max(0.75f, 1.0f - 0.06f * std::abs(ds));
+                    for (int i = 0; i < kN; ++i) {
+                        const float lh = lhMin + (lhMax - lhMin) * (static_cast<float>(i) / static_cast<float>(kN - 1));
+                        const float u = std::clamp((src.evaluate(lh + shiftLogH) - dMinA) / spanA, 0.0f, 1.0f);
+                        const float shaped = (u > 0.0f) ? std::pow(u, contrastExp) : 0.0f;
+                        synth.log_h[i] = lh;
+                        synth.density[i] = std::max(0.0f, dMinA + shaped * spanA * dMaxScale);
+                    }
+                } else {
+                    // Negative film (B&W or C-41/ECN-2): first-order monotonic development kinetics.
+                    // Small true toe speed shift + smooth contrast scaling toward coated ceiling + push fog.
+                    const float kGamma = (ds > 0.0f)
+                        ? (1.0f + (isMono ? 0.20f : 0.16f) * ds)
+                        : (1.0f / (1.0f + (isMono ? 0.18f : 0.14f) * std::abs(ds)));
+                    const float speedShift = (isMono ? 0.055f : 0.040f) * ds;
+                    const float dFloor = src.density.front();
+                    const float dMaxA = src.density.back();
+                    const float netMax = std::max(dMaxA - dFloor, 0.25f);
+                    const float dCeil = std::max(netMax * 1.18f, netMax + 0.35f);
+                    static constexpr float kColorFogCoeff[3] = {0.018f, 0.022f, 0.032f};
+                    const float pushFog = (ds > 0.0f)
+                        ? ((isMono ? 0.015f : kColorFogCoeff[c]) * std::pow(ds, 1.25f))
+                        : 0.0f;
+                    for (int i = 0; i < kN; ++i) {
+                        const float lh = lhMin + (lhMax - lhMin) * (static_cast<float>(i) / static_cast<float>(kN - 1));
+                        const float dNet = std::max(0.0f, src.evaluate(lh + speedShift) - dFloor);
+                        const float frac = std::clamp(dNet / dCeil, 0.0f, 0.9999f);
+                        const float dOut = dFloor + pushFog + dCeil * (1.0f - std::pow(1.0f - frac, kGamma));
+                        synth.log_h[i] = lh;
+                        synth.density[i] = std::max(0.0f, dOut);
+                    }
+                }
+                resolvedCond.curves[c] = std::move(synth);
+            }
+            const float dirScale = std::clamp(1.0f + 0.06f * ds, 0.75f, 1.30f);
+            for (int k = 0; k < 9; ++k) resolvedCond.dir_matrix[k] *= dirScale;
+            resolvedCond.adjacency_radius_mm = std::clamp(
+                resolvedCond.adjacency_radius_mm * std::clamp(std::pow(1.12f, ds), 0.70f, 1.60f),
+                0.0f, 5.0f);
         }
     }
-    out.adjacency_radius_mm = bestCond->adjacency_radius_mm();
-    out.adjacency_strength  = std::clamp(bestCond->adjacency_strength(), 0.0f, 4.0f);
+    out.hd_curves = std::move(resolvedCond.curves);
+    out.dir_matrix_3x3 = resolvedCond.dir_matrix;
+    out.dir_release_kappa = resolvedCond.dir_kappa;
+    out.dir_release_gamma = resolvedCond.dir_gamma;
+    out.adjacency_radius_mm = resolvedCond.adjacency_radius_mm;
+    out.adjacency_strength  = std::clamp(resolvedCond.adjacency_strength, 0.0f, 4.0f);
     if (!isMono && sn->donor_layers()) {
         const size_t nDonors = std::min<size_t>(sn->donor_layers()->size(), 3u);
         out.donor_layers.reserve(nDonors);
@@ -844,38 +1116,28 @@ std::optional<ResolvedFilmStock> resolveFilmStockIn(const AssetPack* root,
         return std::nullopt;
     }
 
-    Spectrum81 baseSpec = bs->base_mask_spectrum() ? evaluateSpectralCurve(bs->base_mask_spectrum()) : Spectrum81{};
-    std::array<Spectrum81, 3> unitDyes{};
-    for (size_t c = 0; c < nDyes; ++c) {
-        unitDyes[c] = evaluateSpectralCurve(ds->unit_dyes()->Get(c));
+    // Anchor nominal_midgrey_d AND nominal_midtone_gamma to unpushed (0-stop) sensitometry
+    // when pushed/pulled so fixed enlarger/printer/projector calibration represents the film's
+    // nominal unpushed reference rather than silently re-timing & re-filtering D_pushed(logH=0).
+    std::optional<ResolvedFilmStock> unpushedRef;
+    std::optional<std::array<float, 3>> unpushedMidgreyOverride;
+    if (std::abs(push_pull_stops) > 1e-4f) {
+        unpushedRef = resolveFilmStockIn(root, id, 0.0f, revision_salt);
+        if (unpushedRef && unpushedRef->material) {
+            unpushedMidgreyOverride = std::array<float, 3>{
+                unpushedRef->material->nominal_midgrey_d[0],
+                unpushedRef->material->nominal_midgrey_d[1],
+                unpushedRef->material->nominal_midgrey_d[2]
+            };
+        }
     }
 
-    DensityBasis resolvedBasis = curveBasis.value_or(DensityBasis::AnalyticalNet);
-    if (!isMono && resolvedBasis != DensityBasis::AnalyticalNet) {
-        if (!unmixCurveTripleInPlace(out.hd_curves, resolvedBasis, unitDyes, baseSpec)) {
-            return std::nullopt;
-        }
-    } else if (isMono && resolvedBasis == DensityBasis::VisualDiffuse) {
-        for (float& d : out.hd_curves[0].density) {
-            if (d < -1e-3f) return std::nullopt;
-            d = static_cast<float>(unmixMonoVisualDensity(unitDyes[0], baseSpec, std::max(0.0f, d)));
-        }
-        out.hd_curves[1] = out.hd_curves[0];
-        out.hd_curves[2] = out.hd_curves[0];
-    } else if (isMono && resolvedBasis != DensityBasis::AnalyticalNet) {
-        return std::nullopt;
-    }
-
-    out.material = buildFilmMaterial(out.id, ds, bs, out.hd_curves, isMono);
+    out.material = buildFilmMaterial(out.id, ds, bs, out.hd_curves, isMono, unpushedMidgreyOverride);
     if (revision_salt != 0 && out.material) {
         out.material->content_hash = fnv1aHashBytes(&revision_salt, sizeof(revision_salt), out.material->content_hash);
     }
-    // Keep nominal_midtone_gamma anchored to unpushed (0-stop) sensitometry when pushed/pulled
-    if (std::abs(push_pull_stops) > 1e-4f) {
-        if (auto unpushed = resolveFilmStockIn(root, id, 0.0f, revision_salt);
-            unpushed && unpushed->material) {
-            out.material->nominal_midtone_gamma = unpushed->material->nominal_midtone_gamma;
-        }
+    if (unpushedRef && unpushedRef->material && out.material) {
+        out.material->nominal_midtone_gamma = unpushedRef->material->nominal_midtone_gamma;
     }
 
     if (os) {
@@ -960,6 +1222,19 @@ std::optional<ResolvedFilmStock> resolveFilmStockIn(const AssetPack* root,
                 for (int b = 0; b < 4; ++b) out.crystal_sublayer_shares[b] = gr->crystal_sublayer_shares()->Get(b) / sum;
             }
         }
+    }
+    // Apply optional per-condition physical grain overrides when authored in the condition.
+    if (resolvedCond.grain_strength_override >= 0.0f) {
+        out.grain_rms_48um = resolvedCond.grain_strength_override;
+    }
+    if (resolvedCond.grain_size_mm_override >= 0.0f) {
+        out.grain_clump_radius_mm = resolvedCond.grain_size_mm_override;
+    }
+    if (resolvedCond.grain_fog_density_override >= 0.0f) {
+        out.grain_fog_density = resolvedCond.grain_fog_density_override;
+    }
+    if (resolvedCond.has_grain_layer_weights) {
+        out.grain_layer_weights = resolvedCond.grain_layer_weights_override;
     }
 
     // Compute exact per-channel analytical net density at the datasheet's diffuse visual density 1.0 anchor

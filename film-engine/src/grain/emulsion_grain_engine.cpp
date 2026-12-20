@@ -926,7 +926,7 @@ bool EmulsionGrainEngine::buildPitchAtlas(const FineEntry& fine,
     buildSeparableApertureKernel(eff_foot_x_um, stride, grain_softness, fine.emulsion.is_monochrome, radX, kernX);
     buildSeparableApertureKernel(eff_foot_y_um, stride, grain_softness, fine.emulsion.is_monochrome, radY, kernY);
 
-    // Upload 1D kernels + allocate stats buffer (96 x Float4 = 1.5 KB: mean, var, m3, cov_px, var48, cov48 per level).
+    // Upload 1D kernels + allocate stats buffer (112 x Float4 = 1.75 KB: mean, var, m3, cov_px, var48, cov48, cross48 per level).
     compute::GpuBufferHandle buf_kx = device_.createBuffer({
         kernX.size() * sizeof(Float4), compute::BufferUsage::Storage, "EmulsionKernX"
     });
@@ -934,7 +934,7 @@ bool EmulsionGrainEngine::buildPitchAtlas(const FineEntry& fine,
         kernY.size() * sizeof(Float4), compute::BufferUsage::Storage, "EmulsionKernY"
     });
     compute::GpuBufferHandle buf_stats = device_.createBuffer({
-        static_cast<uint64_t>(kEmulsionLevels) * 6u * sizeof(Float4),
+        static_cast<uint64_t>(kEmulsionLevels) * 7u * sizeof(Float4),
         compute::BufferUsage::Storage | compute::BufferUsage::CopySrc,
         "EmulsionPitchStats"
     });
@@ -1034,8 +1034,8 @@ bool EmulsionGrainEngine::buildPitchAtlas(const FineEntry& fine,
         return false;
     }
 
-    // Read back tiny 1.5 KB pitch stats buffer (96 Float4s).
-    std::array<Float4, kEmulsionLevels * 6u> stats{};
+    // Read back tiny 1.75 KB pitch stats buffer (112 Float4s).
+    std::array<Float4, kEmulsionLevels * 7u> stats{};
     const bool okRead = device_.readbackBuffer(
         buf_stats,
         std::span<uint8_t>(reinterpret_cast<uint8_t*>(stats.data()), stats.size() * sizeof(Float4)));
@@ -1045,7 +1045,7 @@ bool EmulsionGrainEngine::buildPitchAtlas(const FineEntry& fine,
         return false;
     }
 
-    // Allocate final unit-variance Texture3D & 1 KB gGrainTable buffer.
+    // Allocate final unit-variance Texture3D & 1.25 KB gGrainTable buffer (64 per-record + 16 cross-channel 48um corr).
     compute::GpuTextureHandle pitch_atlas = device_.createTexture({
         gridSide, gridSide, kEmulsionLevels,
         compute::PixelFormat::RGBA16Float,
@@ -1054,7 +1054,7 @@ bool EmulsionGrainEngine::buildPitchAtlas(const FineEntry& fine,
         "EmulsionPitchUnitAtlas3D"
     });
     compute::GpuBufferHandle table_buf = device_.createBuffer({
-        static_cast<uint64_t>(4u * kEmulsionLevels) * sizeof(Float4),
+        static_cast<uint64_t>(5u * kEmulsionLevels) * sizeof(Float4),
         compute::BufferUsage::Storage,
         "EmulsionGrainTable"
     });
@@ -1106,7 +1106,7 @@ bool EmulsionGrainEngine::buildPitchAtlas(const FineEntry& fine,
     const bool hasSilverW = !isMono && fine.emulsion.has_bleach_silver;
     const uint32_t numRecords = isMono ? 1u : (hasSilverW ? 4u : 3u);
 
-    std::array<Float4, 4u * kEmulsionLevels> grainTable{};
+    std::array<Float4, 5u * kEmulsionLevels> grainTable{};
     out_atlas = PitchGrainAtlas{};
     out_atlas.atlas_tex              = pitch_atlas;
     out_atlas.table_buf              = table_buf;
@@ -1123,18 +1123,19 @@ bool EmulsionGrainEngine::buildPitchAtlas(const FineEntry& fine,
         out_atlas.sigma_full[r].fill(0.0f);
     }
 
+    std::array<std::array<uint32_t, kEmulsionLevels>, 4u> usedSlices{};
     for (uint32_t r = 0; r < numRecords; ++r) {
         // Resolve which source slice `EmulsionPitchNormalize` used for every level `k`.
-        std::array<uint32_t, kEmulsionLevels> usedSlice{};
+        auto& usedSlice = usedSlices[r];
         for (uint32_t k = 0; k < kEmulsionLevels; ++k) {
             uint32_t u = k;
-            if (getComp(stats[k * 6u + 1u], r) <= 1e-12f) {
+            if (getComp(stats[k * 7u + 1u], r) <= 1e-12f) {
                 for (uint32_t step = 1u; step < kEmulsionLevels; ++step) {
-                    if (k + step < kEmulsionLevels && getComp(stats[(k + step) * 6u + 1u], r) > 1e-12f) {
+                    if (k + step < kEmulsionLevels && getComp(stats[(k + step) * 7u + 1u], r) > 1e-12f) {
                         u = k + step;
                         break;
                     }
-                    if (k >= step && getComp(stats[(k - step) * 6u + 1u], r) > 1e-12f) {
+                    if (k >= step && getComp(stats[(k - step) * 7u + 1u], r) > 1e-12f) {
                         u = k - step;
                         break;
                     }
@@ -1153,30 +1154,30 @@ bool EmulsionGrainEngine::buildPitchAtlas(const FineEntry& fine,
                 // Pool statistics across all 4 independent monochrome silver banks for 2x tighter calibration!
                 float v48Sum = 0.0f;
                 for (uint32_t bank = 0u; bank < 4u; ++bank) {
-                    varK      += std::max(getComp(stats[uk * 6u + 1u], bank), 0.0f) * 0.25f;
-                    m3K       += getComp(stats[uk * 6u + 2u], bank) * 0.25f;
-                    var48Half += std::max(getComp(stats[uk * 6u + 4u], bank), 0.0f) * 0.25f;
-                    var48Next += std::max(getComp(stats[uNext * 6u + 4u], bank), 0.0f) * 0.25f;
-                    cov48Half += getComp(stats[uk * 6u + 5u], bank) * 0.25f;
+                    varK      += std::max(getComp(stats[uk * 7u + 1u], bank), 0.0f) * 0.25f;
+                    m3K       += getComp(stats[uk * 7u + 2u], bank) * 0.25f;
+                    var48Half += std::max(getComp(stats[uk * 7u + 4u], bank), 0.0f) * 0.25f;
+                    var48Next += std::max(getComp(stats[uNext * 7u + 4u], bank), 0.0f) * 0.25f;
+                    cov48Half += getComp(stats[uk * 7u + 5u], bank) * 0.25f;
                     const float s48 = fine.sim_sigma48[bank][uk];
                     v48Sum    += s48 * s48 * 0.25f;
-                    varN      += std::max(getComp(stats[uNext * 6u + 1u], bank), 0.0f) * 0.25f;
-                    covK      += getComp(stats[uk * 6u + 3u], bank) * 0.25f;
+                    varN      += std::max(getComp(stats[uNext * 7u + 1u], bank), 0.0f) * 0.25f;
+                    covK      += getComp(stats[uk * 7u + 3u], bank) * 0.25f;
                 }
                 sim48 = (var48Half > 1e-14f)
                     ? (std::sqrt(2.0f * var48Half) * kPeriodicAndHex48Factor)
                     : std::sqrt(std::max(v48Sum, 0.0f));
             } else {
-                varK      = std::max(getComp(stats[uk * 6u + 1u], r), 0.0f);
-                m3K       = getComp(stats[uk * 6u + 2u], r);
-                var48Half = std::max(getComp(stats[uk * 6u + 4u], r), 0.0f);
-                var48Next = std::max(getComp(stats[uNext * 6u + 4u], r), 0.0f);
-                cov48Half = getComp(stats[uk * 6u + 5u], r);
+                varK      = std::max(getComp(stats[uk * 7u + 1u], r), 0.0f);
+                m3K       = getComp(stats[uk * 7u + 2u], r);
+                var48Half = std::max(getComp(stats[uk * 7u + 4u], r), 0.0f);
+                var48Next = std::max(getComp(stats[uNext * 7u + 4u], r), 0.0f);
+                cov48Half = getComp(stats[uk * 7u + 5u], r);
                 sim48     = (var48Half > 1e-14f)
                     ? (std::sqrt(2.0f * var48Half) * kPeriodicAndHex48Factor)
                     : fine.sim_sigma48[r][uk];
-                varN      = std::max(getComp(stats[uNext * 6u + 1u], r), 0.0f);
-                covK      = getComp(stats[uk * 6u + 3u], r);
+                varN      = std::max(getComp(stats[uNext * 7u + 1u], r), 0.0f);
+                covK      = getComp(stats[uk * 7u + 3u], r);
             }
             const float tgt48 = fine.emulsion.records[r].target_sigma48[k];
 
@@ -1205,6 +1206,39 @@ bool EmulsionGrainEngine::buildPitchAtlas(const FineEntry& fine,
 
             out_atlas.sigma_full[r][k] = sigFull;
             grainTable[r * kEmulsionLevels + k] = Float4{sigFull, rhoNext, skewHalf, r48};
+        }
+    }
+
+    // Store empirical finite-tile 48 um cross-channel correlations (RG, GB, RB) in entries [64..79]
+    // so inter-record luma correlation mixing accounts for exact single-tile cross-channel covariance.
+    if (!isMono && numRecords >= 3u) {
+        for (uint32_t k = 0; k < kEmulsionLevels; ++k) {
+            const uint32_t uR = usedSlices[0][k];
+            const uint32_t uG = usedSlices[1][k];
+            const uint32_t uB = usedSlices[2][k];
+            float cRG = 0.0f, cGB = 0.0f, cRB = 0.0f;
+            if (uR == uG) {
+                const float vR = std::max(getComp(stats[uR * 7u + 4u], 0u), 0.0f);
+                const float vG = std::max(getComp(stats[uR * 7u + 4u], 1u), 0.0f);
+                if (vR > 1e-14f && vG > 1e-14f) {
+                    cRG = std::clamp(stats[uR * 7u + 6u].x / std::sqrt(vR * vG), -0.5f, 0.5f);
+                }
+            }
+            if (uG == uB) {
+                const float vG = std::max(getComp(stats[uG * 7u + 4u], 1u), 0.0f);
+                const float vB = std::max(getComp(stats[uG * 7u + 4u], 2u), 0.0f);
+                if (vG > 1e-14f && vB > 1e-14f) {
+                    cGB = std::clamp(stats[uG * 7u + 6u].y / std::sqrt(vG * vB), -0.5f, 0.5f);
+                }
+            }
+            if (uR == uB) {
+                const float vR = std::max(getComp(stats[uR * 7u + 4u], 0u), 0.0f);
+                const float vB = std::max(getComp(stats[uR * 7u + 4u], 2u), 0.0f);
+                if (vR > 1e-14f && vB > 1e-14f) {
+                    cRB = std::clamp(stats[uR * 7u + 6u].z / std::sqrt(vR * vB), -0.5f, 0.5f);
+                }
+            }
+            grainTable[4u * kEmulsionLevels + k] = Float4{cRG, cGB, cRB, 0.0f};
         }
     }
 
