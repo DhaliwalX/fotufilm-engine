@@ -191,6 +191,248 @@ def extract_halo_return_matrix(stock_json: dict, is_mono: bool) -> dict:
     return {"halo_return_matrix_3x3": flat}
 
 
+def derive_base_halation(stock_json: dict, is_mono: bool, hal_look_scale: float, hal_strength: list):
+    """Derive base-reflection halation lobe widths, weights, and unbacked return strength from layeredTransport.
+
+    Runs a deterministic 650 nm multi-bounce Fresnel+TIR+Beer-Lambert slab solve over the stock's
+    physical layers and fits a 1-Gaussian or (for unbacked multi-bounce supports like CineStill)
+    2-Gaussian mixture to the exact 1D edge-spread tail across 0.04..2.00 mm. Returns None when the
+    stock carries no layeredTransport construction (caller keeps legacy fallback geometry).
+    """
+    lt = stock_json.get("layeredTransport")
+    if not isinstance(lt, dict):
+        return None
+    layers_raw = lt.get("layers")
+    if not isinstance(layers_raw, list) or len(layers_raw) == 0:
+        return None
+
+    k_band = 54  # 650 nm (380 + 54 * 5 nm), red halation peak
+
+    def sample_curve(c, default: float) -> float:
+        if isinstance(c, (int, float)):
+            return float(c)
+        if isinstance(c, list) and len(c) > 0:
+            return float(c[k_band] if k_band < len(c) else c[-1])
+        return default
+
+    rec_depths = lt.get("recordDepthMM")
+    depth_em = max(0.0, float(rec_depths[0])) if isinstance(rec_depths, list) and len(rec_depths) > 0 else 0.015
+    ang_arr = lt.get("angularExponent")
+    cap_arr = lt.get("captureProbability")
+    q = max(0.0, sample_curve(ang_arr[0], 1.0)) if isinstance(ang_arr, list) and len(ang_arr) > 0 else 1.0
+    cap_p = min(max(sample_curve(cap_arr[0], 0.5), 0.01), 1.0) if isinstance(cap_arr, list) and len(cap_arr) > 0 else 0.5
+    n_front = max(1.0, sample_curve(lt.get("frontIndex"), 1.0))
+    n_rear = max(1.0, sample_curve(lt.get("rearIndex"), 1.0))
+    rear_refl = lt.get("rearReflectance")
+    has_rear_refl = rear_refl is not None
+    r_rear_fixed = min(max(sample_curve(rear_refl, 0.0), 0.0), 1.0) if has_rear_refl else 0.0
+
+    layers = []
+    max_abs = 0.0
+    total_t = 0.0
+    for ly in layers_raw:
+        if not isinstance(ly, dict):
+            continue
+        t = max(0.0, float(ly.get("thicknessMM", 0.0)))
+        ni = max(1.0, sample_curve(ly.get("refractiveIndex"), 1.5))
+        ab_raw = ly.get("absorptionPerMM")
+        ai = max(0.0, sample_curve(ab_raw, 0.0))
+        if isinstance(ab_raw, list) and len(ab_raw) > 0:
+            for v in ab_raw:
+                fv = float(v)
+                if fv > max_abs:
+                    max_abs = fv
+        elif ai > max_abs:
+            max_abs = ai
+        total_t += t
+        layers.append((t, ni, ai))
+
+    if not layers or total_t <= 1e-6:
+        return None
+
+    # Unbacked clear supports (zero absorber in every layer and no opaque rear backing, e.g. CineStill)
+    # carry their physical multi-bounce returned-to-direct ratio in layeredTransport.returnedToDirect.
+    eff_strength = [float(hal_strength[0]), float(hal_strength[1]), float(hal_strength[2])]
+    unbacked = (max_abs <= 0.0) and (not has_rear_refl)
+    if unbacked and eff_strength[0] > 0.0:
+        rtd = lt.get("returnedToDirect")
+        if isinstance(rtd, list) and len(rtd) >= 3:
+            rtd_means = []
+            valid_rtd = True
+            for c in range(3):
+                ch = rtd[c]
+                if isinstance(ch, list) and len(ch) > 0:
+                    rtd_means.append(max(0.0, (sum(float(v) for v in ch) / float(len(ch))) * hal_look_scale))
+                elif isinstance(ch, (int, float)):
+                    rtd_means.append(max(0.0, float(ch) * hal_look_scale))
+                else:
+                    valid_rtd = False
+                    break
+            if valid_rtd and rtd_means[0] > eff_strength[0]:
+                eff_strength = rtd_means
+
+    n_rec = layers[0][1]
+    acc_t = 0.0
+    for t, ni, _ in layers:
+        if depth_em <= acc_t + t:
+            n_rec = ni
+            break
+        acc_t += t
+
+    def fresnel_sp(n1: float, n2: float, p: float):
+        if p >= n1 or p >= n2:
+            return 1.0, 1.0
+        c1 = math.sqrt(max(0.0, 1.0 - (p / n1) ** 2))
+        c2 = math.sqrt(max(0.0, 1.0 - (p / n2) ** 2))
+        ds = n1 * c1 + n2 * c2
+        dp = n2 * c1 + n1 * c2
+        rs = ((n1 * c1 - n2 * c2) / ds) ** 2 if ds > 0.0 else 1.0
+        rp = ((n2 * c1 - n1 * c2) / dp) ** 2 if dp > 0.0 else 1.0
+        return rs, rp
+
+    n_angles = 96
+    max_bounces = 10
+    samples = []
+    n_top = layers[0][1]
+    n_bot = layers[-1][1]
+    for i in range(n_angles):
+        u = ((float(i) + 0.5) / float(n_angles)) ** (1.0 / (q + 1.0))
+        p = n_rec * math.sqrt(max(0.0, 1.0 - u * u))
+        w0 = 0.5 / float(n_angles)
+
+        dr_down = 0.0
+        dr_up = 0.0
+        att_down = 1.0
+        att_up = 1.0
+        acc = 0.0
+        blocked = False
+        for t, ni, ai in layers:
+            if p >= ni * (1.0 - 1e-9):
+                blocked = True
+                break
+            sin_j = p / ni
+            cos_j = math.sqrt(max(1e-12, 1.0 - sin_j * sin_j))
+            tan_j = sin_j / cos_j
+            z0 = acc
+            z1 = acc + t
+            if z1 > depth_em:
+                tb = min(t, z1 - depth_em)
+                dr_down += tb * tan_j
+                if ai > 0.0:
+                    att_down *= math.exp(-ai * tb / cos_j)
+            if z0 < depth_em:
+                ta = min(t, depth_em - z0)
+                dr_up += ta * tan_j
+                if ai > 0.0:
+                    att_up *= math.exp(-ai * ta / cos_j)
+            acc = z1
+        if blocked:
+            continue
+
+        if has_rear_refl:
+            rr_s, rr_p = r_rear_fixed, r_rear_fixed
+        else:
+            rr_s, rr_p = fresnel_sp(n_bot, n_rear, p)
+        rf_s, rf_p = fresnel_sp(n_top, n_front, p)
+        if rr_s + rr_p <= 1e-12:
+            continue
+
+        s_pow = w0 * att_down * rr_s * att_down
+        p_pow = w0 * att_down * rr_p * att_down
+        r_cur = 2.0 * dr_down
+        for _ in range(max_bounces):
+            tot = s_pow + p_pow
+            if tot <= 1e-12:
+                break
+            samples.append((r_cur, tot * cap_p))
+            s_pow *= (1.0 - cap_p)
+            p_pow *= (1.0 - cap_p)
+            s_pow *= att_up * rf_s * att_up
+            p_pow *= att_up * rf_p * att_up
+            r_cur += 2.0 * dr_up
+            tot = s_pow + p_pow
+            if tot <= 1e-12:
+                break
+            samples.append((r_cur, tot * cap_p))
+            s_pow *= (1.0 - cap_p)
+            p_pow *= (1.0 - cap_p)
+            s_pow *= att_down * rr_s * att_down
+            p_pow *= att_down * rr_p * att_down
+            r_cur += 2.0 * dr_down
+
+    tot_w = sum(w for _, w in samples)
+    if tot_w <= 1e-12:
+        return None
+    norm_samples = [(r, w / tot_w) for r, w in samples]
+
+    xs = [0.04 * (50.0 ** (float(i) / 23.0)) for i in range(24)]
+    inv_sqrt2 = 1.0 / math.sqrt(2.0)
+    two_over_pi = 2.0 / math.pi
+    eps = 5e-4
+    y_true = []
+    for x in xs:
+        esf = 0.0
+        for r, w in norm_samples:
+            if r > x:
+                esf += w * two_over_pi * math.acos(x / r)
+        y_true.append(math.log10(esf + eps))
+
+    best1_rmse = 1e9
+    best1_s = 0.14
+    for i in range(146):
+        s1 = round(0.05 + 0.01 * float(i), 4)
+        inv = inv_sqrt2 / s1
+        err = 0.0
+        for k in range(24):
+            d = math.log10(math.erfc(xs[k] * inv) + eps) - y_true[k]
+            err += d * d
+        rmse = math.sqrt(err / 24.0)
+        if rmse < best1_rmse:
+            best1_rmse = rmse
+            best1_s = s1
+
+    use_two = False
+    best2_s1 = best1_s
+    best2_s2 = best1_s
+    best2_w1 = 1.0
+    if (not is_mono) and best1_rmse > 0.12:
+        s1_grid = [round(0.08 + 0.02 * float(i), 4) for i in range(27)]
+        s2_grid = [round(0.25 + 0.05 * float(i), 4) for i in range(26)]
+        w1_grid = [round(0.10 + 0.05 * float(i), 4) for i in range(18)]
+        t_s1 = [[math.erfc(xs[k] * (inv_sqrt2 / s)) for k in range(24)] for s in s1_grid]
+        t_s2 = [[math.erfc(xs[k] * (inv_sqrt2 / s)) for k in range(24)] for s in s2_grid]
+        best2_rmse = 1e9
+        for i1, s1 in enumerate(s1_grid):
+            e1 = t_s1[i1]
+            for i2, s2 in enumerate(s2_grid):
+                if s2 < s1 * 1.6:
+                    continue
+                e2 = t_s2[i2]
+                for w1 in w1_grid:
+                    w2 = 1.0 - w1
+                    err = 0.0
+                    for k in range(24):
+                        d = math.log10(w1 * e1[k] + w2 * e2[k] + eps) - y_true[k]
+                        err += d * d
+                    rmse = math.sqrt(err / 24.0)
+                    if rmse < best2_rmse:
+                        best2_rmse = rmse
+                        best2_s1 = s1
+                        best2_s2 = s2
+                        best2_w1 = w1
+        if (best1_rmse - best2_rmse) > 0.04 and (1.0 - best2_w1) >= 0.05:
+            use_two = True
+
+    hw = min(eff_strength[0], 1.0)
+    if use_two:
+        comps = [round(best2_s1, 4), round(best2_s2, 4)]
+        weights = [round(hw * best2_w1, 6), round(hw * (1.0 - best2_w1), 6)]
+    else:
+        comps = [round(best1_s, 4)]
+        weights = [round(hw, 6)]
+    return comps, weights, eff_strength
+
+
 def sampled_curve(values, start_nm=380.0, step_nm=5.0):
     return {
         "source_type": "SampledSpec",
@@ -968,6 +1210,9 @@ def import_film_stock(stock_json, silver_unit,
     hal_look_scale = max(0.0, float(stock_json.get("halationLookScale") if stock_json.get("halationLookScale") is not None else 1.0))
     raw_hal = [max(0.0, float(x)) * hal_look_scale for x in (stock_json.get("halationStrength") or [0.0, 0.0, 0.0])]
     hal_strength = (raw_hal + [0.0, 0.0, 0.0])[:3]
+    derived_halo = derive_base_halation(stock_json, is_mono, hal_look_scale, hal_strength)
+    if derived_halo is not None:
+        hal_strength = derived_halo[2]
 
     if is_mono:
         ref_dmin = float(ref_curves_spec[0]["dMin"])
@@ -1014,13 +1259,15 @@ def import_film_stock(stock_json, silver_unit,
             "refractive_index": n_ref,
         })
         hw = min(hal_strength[0], 1.0)
+        halo_comps = derived_halo[0] if derived_halo is not None else [0.05]
+        halo_w = derived_halo[1] if derived_halo is not None else [round(hw, 6)]
         opt = {
             "id": f"opt_{sid}",
             "emulsion_depths_um": [8.0],
             "mtf_sigma_mm": [mtf_raw[0]],
             **mtf_two_scale(1),
-            "halo_components_mm": [0.05],
-            "halo_weights": [round(hw, 6)],
+            "halo_components_mm": halo_comps,
+            "halo_weights": halo_w,
             "halo_strength_rgb": [round(hal_strength[0], 8)],
             **turb_fields,
         }
@@ -1180,8 +1427,12 @@ def import_film_stock(stock_json, silver_unit,
             **halo_mat_fields,
         }
         if max(hal_strength) > 0.0:
-            opt["halo_components_mm"] = [0.035, 0.14]
-            opt["halo_weights"] = [round(hal_strength[0] * 0.714, 6), round(hal_strength[0] * 0.286, 6)]
+            if derived_halo is not None:
+                opt["halo_components_mm"] = derived_halo[0]
+                opt["halo_weights"] = derived_halo[1]
+            else:
+                opt["halo_components_mm"] = [0.035, 0.14]
+                opt["halo_weights"] = [round(hal_strength[0] * 0.714, 6), round(hal_strength[0] * 0.286, 6)]
         optical_stacks.append(opt)
         sens_obj = {
             "id": f"sens_{sid}",
@@ -1277,13 +1528,18 @@ def import_film_stock(stock_json, silver_unit,
         "haze_sigma_mm": max(0.0, float(stock_json.get("halationHazeMM") or 0.002)),
     })
     hw = min(hal_strength[0], 1.0)
-    halo_w = [round(min(hw * 0.714, 0.5), 6), round(min(hw * 0.286, 0.25), 6)]
+    if derived_halo is not None:
+        halo_comps = derived_halo[0]
+        halo_w = derived_halo[1]
+    else:
+        halo_comps = [0.035, 0.14]
+        halo_w = [round(min(hw * 0.714, 0.5), 6), round(min(hw * 0.286, 0.25), 6)]
     optical_stacks.append({
         "id": f"opt_{sid}",
         "emulsion_depths_um": [14.0, 8.0, 3.0],
         "mtf_sigma_mm": mtf_raw[:3],
         **mtf_two_scale(3),
-        "halo_components_mm": [0.035, 0.14],
+        "halo_components_mm": halo_comps,
         "halo_weights": halo_w,
         "halo_strength_rgb": [round(hal_strength[c], 8) for c in range(3)],
         **turb_fields,

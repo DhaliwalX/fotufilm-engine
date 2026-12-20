@@ -1150,9 +1150,9 @@ inline ResolvedHalationParams resolveEffectiveHalation(const assets::ResolvedFil
     ResolvedHalationParams out{};
     const float stockHaloMM = (!stock.halo_components_mm.empty() && stock.halo_components_mm.back() > 0.0f)
         ? stock.halo_components_mm.back() : 0.14f;
-    const float baseMM = (sim.halation_haze_mm > 0.0f) ? sim.halation_haze_mm : stockHaloMM;
     const float thickScale = std::clamp(sim.base_thickness_scale, 0.25f, 4.0f);
-    out.base_halo_mm = baseMM * thickScale;
+    const float hazeMM = (sim.halation_haze_mm > 0.0f) ? sim.halation_haze_mm : 0.0f;
+    out.base_halo_mm = std::hypot(stockHaloMM * thickScale, hazeMM);
     if (!sim.enable_halation) return out;
 
     const bool isMono = (stock.material && stock.material->layout == core::DensityLayout::MonoSilver);
@@ -1189,10 +1189,10 @@ inline ResolvedHalationParams resolveEffectiveHalation(const assets::ResolvedFil
         }
     }
 
-    const float ahScale = std::clamp(sim.anti_halation_scale, 0.0f, 2.0f);
+    const float ahScale = std::clamp(sim.anti_halation_scale, 0.0f, 4.0f);
     const float ahMult = std::exp((1.0f - ahScale) * 0.8f);
     const float plateMult = 1.0f + 0.8f * std::clamp(sim.pressure_plate_reflectance, 0.0f, 1.0f);
-    const float haloScale = ahMult * plateMult * std::clamp(sim.halation_scale, 0.0f, 3.0f);
+    const float haloScale = ahMult * plateMult * std::clamp(sim.halation_scale, 0.0f, 100.0f);
 
     const float g[3] = {
         std::clamp(sim.halation_rgb_gain[0], 0.0f, 4.0f),
@@ -1220,15 +1220,27 @@ inline ResolvedHalationParams resolveEffectiveHalation(const assets::ResolvedFil
     out.weights_rgb[3] = 0.0f;
     out.mono_weight = mixShare(r[1]);
 
-    // Near base-reflection lobe (the stock's first halo component, e.g. 0.035 mm). By default the whole
-    // return goes to the wide lobe, which is what gives a halo its long tail; the spread right at an
-    // edge is the emulsion's own turbidity. halation_near_share moves part of the return inward.
-    const float nearShare = std::isfinite(sim.halation_near_share)
-        ? std::clamp(sim.halation_near_share, 0.0f, 0.95f) : 0.0f;
-    if (!isMono && nearShare > 0.0f && stock.halo_components_mm.size() >= 2 &&
-        stock.halo_components_mm[0] > 0.0f && stock.halo_components_mm[0] < stockHaloMM) {
-        out.near_halo_mm = stock.halo_components_mm[0] * (baseMM / std::max(stockHaloMM, 1e-6f)) * thickScale;
-        out.near_share   = nearShare;
+    // Two-lobe base-reflection halation (e.g. unbacked clear-support stocks with a primary TIR lobe
+    // ~0.34 mm and a multi-bounce tail ~0.90 mm). When halation_near_share < 0 (the default), a stock
+    // with two genuine base-reflection components (first lobe >= 0.08 mm so legacy 0.035 mm placeholders
+    // stay single-lobe) splits its return by stock.halo_weights[0] / (w0 + w1).
+    const bool hasTwoLobes = !isMono && stock.halo_components_mm.size() >= 2 &&
+        stock.halo_components_mm[0] > 0.0f && stock.halo_components_mm[0] < stockHaloMM;
+    if (hasTwoLobes) {
+        float nearShare = 0.0f;
+        if (std::isfinite(sim.halation_near_share) && sim.halation_near_share >= 0.0f) {
+            nearShare = std::clamp(sim.halation_near_share, 0.0f, 0.95f);
+        } else if (stock.halo_components_mm[0] >= 0.08f && stock.halo_weights.size() >= 2) {
+            const float w0 = std::max(stock.halo_weights[0], 0.0f);
+            const float w1 = std::max(stock.halo_weights[1], 0.0f);
+            if (w0 + w1 > 1e-8f) {
+                nearShare = std::clamp(w0 / (w0 + w1), 0.0f, 0.95f);
+            }
+        }
+        if (nearShare > 0.0f) {
+            out.near_halo_mm = std::hypot(stock.halo_components_mm[0] * thickScale, hazeMM);
+            out.near_share   = nearShare;
+        }
     }
 
     // Row-normalized 3x3 cross-layer halation return matrix (off-diagonal chromatic bleed on bright highlights).

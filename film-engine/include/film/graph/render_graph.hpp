@@ -63,9 +63,9 @@ struct FilmSimulateParams {
     bool                 match_working_white_balance = true;
     std::array<float, 3> wb_gains{1.0f, 1.0f, 1.0f}; // Optional linear Rec.2020 scene WB multipliers
     float                grain_scale                 = 1.0f; // [0..2] scales grain_rms_48um
-    float                halation_scale              = 1.0f; // [0..2] scales halation blend
+    float                halation_scale              = 1.0f; // [0..100] scales halation return ratio
     float                emulsion_glow_scale         = 1.0f; // [0..2] scales the emulsion turbidity skirt (0 = off)
-    float                halation_near_share         = 0.0f; // [0..0.95] share of the base return in the stock's narrow lobe
+    float                halation_near_share         = -1.0f; // < 0 => stock default two-lobe split, else [0..0.95]
     float                dir_scale                   = 1.0f; // [0..2] scales DIR matrix off-diagonals
     float                camera_preflash             = 0.0f; // [0..0.25] uniform additive film preflash
     float                hdr_headroom                = 1.0f; // >= 1.0 declared scene headroom
@@ -87,7 +87,7 @@ struct FilmSimulateParams {
     float                halation_source_colour      =  0.0f; // [0..1] blends G/B halo toward R
     float                halation_haze_mm            =  0.0f; // <= 0 => stock default
     std::array<float, 3> halation_rgb_gain{1.0f, 1.0f, 1.0f};
-    float                anti_halation_scale         =  1.0f; // [0..2] anti-halation layer absorption multiplier
+    float                anti_halation_scale         =  1.0f; // [0..4] anti-halation layer absorption multiplier
     float                base_thickness_scale        =  1.0f; // [0.25..4] support thickness multiplier
     float                pressure_plate_reflectance  =  0.0f; // [0..1] back pressure-plate reflection
     float                coupler_self_scale          =  1.0f; // scales diagonal DIR entries

@@ -1084,6 +1084,289 @@ bool extractHaloReturnMatrix(Ctx& ctx, const JsonValue& stock, bool is_mono, Spe
     return true;
 }
 
+struct DerivedBaseHalation {
+    bool valid = false;
+    Spec components_mm;
+    Spec weights;
+    Spec strength_rgb;
+};
+
+// Mirrors derive_base_halation in ffpack_import.py: deterministic 650 nm multi-bounce Fresnel+TIR
+// slab solve over layeredTransport, fitted as 1-Gaussian (or 2-Gaussian for unbacked clear supports).
+DerivedBaseHalation deriveBaseHalation(Ctx& ctx, const JsonValue& stock, bool is_mono,
+                                       double hal_look_scale, const Spec& hal_strength) {
+    DerivedBaseHalation out;
+    const JsonValue* lt = member(stock, "layeredTransport");
+    if (!lt || lt->isNull()) return out;
+    if (!lt->isObject()) {
+        ctx.fail("field 'layeredTransport' must be an object");
+        return out;
+    }
+    const JsonValue* layersRaw = member(*lt, "layers");
+    if (!layersRaw || !layersRaw->isArray() || layersRaw->array().empty()) return out;
+
+    constexpr size_t kBand = 54u; // 650 nm (380 + 54 * 5 nm)
+    auto sampleCurve = [&](const JsonValue* v, double def) -> double {
+        if (!v || v->isNull()) return def;
+        if (v->isNumber()) return v->number();
+        if (v->isArray() && !v->array().empty()) {
+            const auto& a = v->array();
+            const JsonValue& elem = (kBand < a.size()) ? a[kBand] : a.back();
+            if (elem.isNumber()) return elem.number();
+        }
+        return def;
+    };
+
+    double depthEm = 0.015;
+    if (const JsonValue* rd = member(*lt, "recordDepthMM"); rd && rd->isArray() && !rd->array().empty() && rd->array()[0].isNumber()) {
+        depthEm = pyMax(0.0, rd->array()[0].number());
+    }
+    double q = 1.0;
+    if (const JsonValue* aa = member(*lt, "angularExponent"); aa && aa->isArray() && !aa->array().empty()) {
+        q = pyMax(0.0, sampleCurve(&aa->array()[0], 1.0));
+    }
+    double capP = 0.5;
+    if (const JsonValue* ca = member(*lt, "captureProbability"); ca && ca->isArray() && !ca->array().empty()) {
+        capP = clampd(sampleCurve(&ca->array()[0], 0.5), 0.01, 1.0);
+    }
+    const double nFront = pyMax(1.0, sampleCurve(member(*lt, "frontIndex"), 1.0));
+    const double nRear  = pyMax(1.0, sampleCurve(member(*lt, "rearIndex"), 1.0));
+    const JsonValue* rearRefl = member(*lt, "rearReflectance");
+    const bool hasRearRefl = (rearRefl != nullptr && !rearRefl->isNull());
+    const double rRearFixed = hasRearRefl ? clampd(sampleCurve(rearRefl, 0.0), 0.0, 1.0) : 0.0;
+
+    struct SlabLayer { double t; double n; double a; };
+    std::vector<SlabLayer> layers;
+    layers.reserve(layersRaw->array().size());
+    double maxAbs = 0.0;
+    double totalT = 0.0;
+    for (const JsonValue& ly : layersRaw->array()) {
+        if (!ly.isObject()) continue;
+        const JsonValue* tv = member(ly, "thicknessMM");
+        const double t = (tv && tv->isNumber()) ? pyMax(0.0, tv->number()) : 0.0;
+        const double ni = pyMax(1.0, sampleCurve(member(ly, "refractiveIndex"), 1.5));
+        const JsonValue* abRaw = member(ly, "absorptionPerMM");
+        const double ai = pyMax(0.0, sampleCurve(abRaw, 0.0));
+        if (abRaw && abRaw->isArray() && !abRaw->array().empty()) {
+            for (const JsonValue& av : abRaw->array()) {
+                if (av.isNumber() && av.number() > maxAbs) maxAbs = av.number();
+            }
+        } else if (ai > maxAbs) {
+            maxAbs = ai;
+        }
+        totalT += t;
+        layers.push_back({t, ni, ai});
+    }
+    if (layers.empty() || totalT <= 1e-6) return out;
+
+    Spec effStrength = {hal_strength[0], hal_strength[1], hal_strength[2]};
+    const bool unbacked = (maxAbs <= 0.0) && !hasRearRefl;
+    if (unbacked && effStrength[0] > 0.0) {
+        if (const JsonValue* rtd = member(*lt, "returnedToDirect"); rtd && rtd->isArray() && rtd->array().size() >= 3u) {
+            Spec rtdMeans(3, 0.0);
+            bool validRtd = true;
+            for (size_t c = 0; c < 3u; ++c) {
+                const JsonValue& ch = rtd->array()[c];
+                if (ch.isArray() && !ch.array().empty()) {
+                    PySum sumC;
+                    for (const JsonValue& v : ch.array()) {
+                        if (!v.isNumber()) { validRtd = false; break; }
+                        sumC.add(v.number());
+                    }
+                    if (!validRtd) break;
+                    rtdMeans[c] = pyMax(0.0, (sumC.value() / static_cast<double>(ch.array().size())) * hal_look_scale);
+                } else if (ch.isNumber()) {
+                    rtdMeans[c] = pyMax(0.0, ch.number() * hal_look_scale);
+                } else {
+                    validRtd = false;
+                    break;
+                }
+            }
+            if (validRtd && rtdMeans[0] > effStrength[0]) {
+                effStrength = std::move(rtdMeans);
+            }
+        }
+    }
+
+    double nRec = layers[0].n;
+    double accT = 0.0;
+    for (const SlabLayer& ly : layers) {
+        if (depthEm <= accT + ly.t) { nRec = ly.n; break; }
+        accT += ly.t;
+    }
+
+    auto fresnelSP = [](double n1, double n2, double p, double& rs, double& rp) noexcept {
+        if (p >= n1 || p >= n2) { rs = 1.0; rp = 1.0; return; }
+        const double r1 = p / n1, r2 = p / n2;
+        const double c1 = std::sqrt(pyMax(0.0, 1.0 - r1 * r1));
+        const double c2 = std::sqrt(pyMax(0.0, 1.0 - r2 * r2));
+        const double ds = n1 * c1 + n2 * c2;
+        const double dp = n2 * c1 + n1 * c2;
+        const double qs = (ds > 0.0) ? ((n1 * c1 - n2 * c2) / ds) : 1.0;
+        const double qp = (dp > 0.0) ? ((n2 * c1 - n1 * c2) / dp) : 1.0;
+        rs = qs * qs;
+        rp = qp * qp;
+    };
+
+    constexpr int kAngles = 96;
+    constexpr int kMaxBounces = 10;
+    struct Sample { double r; double w; };
+    std::vector<Sample> samples;
+    samples.reserve(static_cast<size_t>(kAngles) * 4u);
+    const double nTop = layers.front().n;
+    const double nBot = layers.back().n;
+    const double invQ1 = 1.0 / (q + 1.0);
+    for (int i = 0; i < kAngles; ++i) {
+        const double u = libmPow((static_cast<double>(i) + 0.5) / static_cast<double>(kAngles), invQ1);
+        const double p = nRec * std::sqrt(pyMax(0.0, 1.0 - u * u));
+        const double w0 = 0.5 / static_cast<double>(kAngles);
+
+        double drDown = 0.0, drUp = 0.0;
+        double attDown = 1.0, attUp = 1.0;
+        double acc = 0.0;
+        bool blocked = false;
+        for (const SlabLayer& ly : layers) {
+            if (p >= ly.n * (1.0 - 1e-9)) { blocked = true; break; }
+            const double sinJ = p / ly.n;
+            const double cosJ = std::sqrt(pyMax(1e-12, 1.0 - sinJ * sinJ));
+            const double tanJ = sinJ / cosJ;
+            const double z0 = acc;
+            const double z1 = acc + ly.t;
+            if (z1 > depthEm) {
+                const double tb = pyMin(ly.t, z1 - depthEm);
+                drDown += tb * tanJ;
+                if (ly.a > 0.0) attDown *= std::exp(-ly.a * tb / cosJ);
+            }
+            if (z0 < depthEm) {
+                const double ta = pyMin(ly.t, depthEm - z0);
+                drUp += ta * tanJ;
+                if (ly.a > 0.0) attUp *= std::exp(-ly.a * ta / cosJ);
+            }
+            acc = z1;
+        }
+        if (blocked) continue;
+
+        double rrS = rRearFixed, rrP = rRearFixed;
+        if (!hasRearRefl) fresnelSP(nBot, nRear, p, rrS, rrP);
+        double rfS = 0.0, rfP = 0.0;
+        fresnelSP(nTop, nFront, p, rfS, rfP);
+        if (rrS + rrP <= 1e-12) continue;
+
+        double sPow = w0 * attDown * rrS * attDown;
+        double pPow = w0 * attDown * rrP * attDown;
+        double rCur = 2.0 * drDown;
+        for (int b = 0; b < kMaxBounces; ++b) {
+            double tot = sPow + pPow;
+            if (tot <= 1e-12) break;
+            samples.push_back({rCur, tot * capP});
+            sPow *= (1.0 - capP);
+            pPow *= (1.0 - capP);
+            sPow *= attUp * rfS * attUp;
+            pPow *= attUp * rfP * attUp;
+            rCur += 2.0 * drUp;
+            tot = sPow + pPow;
+            if (tot <= 1e-12) break;
+            samples.push_back({rCur, tot * capP});
+            sPow *= (1.0 - capP);
+            pPow *= (1.0 - capP);
+            sPow *= attDown * rrS * attDown;
+            pPow *= attDown * rrP * attDown;
+            rCur += 2.0 * drDown;
+        }
+    }
+
+    PySum totWSum;
+    for (const Sample& s : samples) totWSum.add(s.w);
+    const double totW = totWSum.value();
+    if (totW <= 1e-12) return out;
+    for (Sample& s : samples) s.w /= totW;
+
+    double xs[24];
+    double yTrue[24];
+    constexpr double kEps = 5e-4;
+    const double invSqrt2 = 1.0 / std::sqrt(2.0);
+    const double twoOverPi = 2.0 / 3.14159265358979323846;
+    for (int k = 0; k < 24; ++k) {
+        xs[k] = 0.04 * libmPow(50.0, static_cast<double>(k) / 23.0);
+        double esf = 0.0;
+        for (const Sample& s : samples) {
+            if (s.r > xs[k]) esf += s.w * twoOverPi * std::acos(xs[k] / s.r);
+        }
+        yTrue[k] = std::log10(esf + kEps);
+    }
+
+    double best1Rmse = 1e9;
+    double best1S = 0.14;
+    for (int i = 0; i < 146; ++i) {
+        const double s1 = pyRound(0.05 + 0.01 * static_cast<double>(i), 4);
+        const double inv = invSqrt2 / s1;
+        double err = 0.0;
+        for (int k = 0; k < 24; ++k) {
+            const double d = std::log10(std::erfc(xs[k] * inv) + kEps) - yTrue[k];
+            err += d * d;
+        }
+        const double rmse = std::sqrt(err / 24.0);
+        if (rmse < best1Rmse) { best1Rmse = rmse; best1S = s1; }
+    }
+
+    bool useTwo = false;
+    double best2S1 = best1S, best2S2 = best1S, best2W1 = 1.0;
+    if (!is_mono && best1Rmse > 0.12) {
+        double s1Grid[27], s2Grid[26], w1Grid[18];
+        double tS1[27][24], tS2[26][24];
+        for (int i = 0; i < 27; ++i) {
+            s1Grid[i] = pyRound(0.08 + 0.02 * static_cast<double>(i), 4);
+            const double inv = invSqrt2 / s1Grid[i];
+            for (int k = 0; k < 24; ++k) tS1[i][k] = std::erfc(xs[k] * inv);
+        }
+        for (int i = 0; i < 26; ++i) {
+            s2Grid[i] = pyRound(0.25 + 0.05 * static_cast<double>(i), 4);
+            const double inv = invSqrt2 / s2Grid[i];
+            for (int k = 0; k < 24; ++k) tS2[i][k] = std::erfc(xs[k] * inv);
+        }
+        for (int i = 0; i < 18; ++i) {
+            w1Grid[i] = pyRound(0.10 + 0.05 * static_cast<double>(i), 4);
+        }
+        double best2Rmse = 1e9;
+        for (int i1 = 0; i1 < 27; ++i1) {
+            for (int i2 = 0; i2 < 26; ++i2) {
+                if (s2Grid[i2] < s1Grid[i1] * 1.6) continue;
+                for (int iw = 0; iw < 18; ++iw) {
+                    const double w1 = w1Grid[iw];
+                    const double w2 = 1.0 - w1;
+                    double err = 0.0;
+                    for (int k = 0; k < 24; ++k) {
+                        const double d = std::log10(w1 * tS1[i1][k] + w2 * tS2[i2][k] + kEps) - yTrue[k];
+                        err += d * d;
+                    }
+                    const double rmse = std::sqrt(err / 24.0);
+                    if (rmse < best2Rmse) {
+                        best2Rmse = rmse;
+                        best2S1 = s1Grid[i1];
+                        best2S2 = s2Grid[i2];
+                        best2W1 = w1;
+                    }
+                }
+            }
+        }
+        if ((best1Rmse - best2Rmse) > 0.04 && (1.0 - best2W1) >= 0.05) {
+            useTwo = true;
+        }
+    }
+
+    const double hw = pyMin(effStrength[0], 1.0);
+    if (useTwo) {
+        out.components_mm = {pyRound(best2S1, 4), pyRound(best2S2, 4)};
+        out.weights       = {pyRound(hw * best2W1, 6), pyRound(hw * (1.0 - best2W1), 6)};
+    } else {
+        out.components_mm = {pyRound(best1S, 4)};
+        out.weights       = {pyRound(hw, 6)};
+    }
+    out.strength_rgb = std::move(effStrength);
+    out.valid = true;
+    return out;
+}
+
 GrainPhysics extractGrainPhysics(Ctx& ctx, const JsonValue& stock, int default_law, double default_fog) {
     GrainPhysics g;
     int law = default_law;
@@ -1307,7 +1590,7 @@ constexpr FieldClass kStockFields[] = {
     {"chromaticFringeRadiusMM", StockJsonField::NotModelled},
     {"adjacencyModel", StockJsonField::NotModelled}, {"grainLayerSizeRatio", StockJsonField::NotModelled},
     {"halationProfile", StockJsonField::Read},
-    {"layeredTransport", StockJsonField::NotModelled}, {"estimatedHalationProfile", StockJsonField::NotModelled},
+    {"layeredTransport", StockJsonField::Read}, {"estimatedHalationProfile", StockJsonField::NotModelled},
     {"halationReturnMatrix", StockJsonField::Read}, {"paperCurve", StockJsonField::NotModelled},
     {"paperMidDensity", StockJsonField::NotModelled}, {"reciprocityFailure", StockJsonField::NotModelled},
 };
@@ -1647,7 +1930,9 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
     const TurbidityFields turb = deriveEmulsionTurbidity(ctx, stock, iso, isMono, isRev, isRefl);
     Spec haloReturnMat;
     const bool hasHaloReturnMat = extractHaloReturnMatrix(ctx, stock, isMono, haloReturnMat);
+    const DerivedBaseHalation derivedHalo = deriveBaseHalation(ctx, stock, isMono, halLookScale, halStrength);
     if (!ctx.ok()) return false;
+    if (derivedHalo.valid) halStrength = derivedHalo.strength_rgb;
     const auto setMtfTwoScale = [&](size_t layers) {
         Spec share(layers, 1.0), secondary(layers, 0.0);
         bool any = false;
@@ -1717,8 +2002,8 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
         out.mtf_sigma_mm       = {mtfRaw[0]};
         setMtfTwoScale(1);
         out.has_halo_shape     = true;
-        out.halo_components_mm = {0.05};
-        out.halo_weights       = {pyRound(hw, 6)};
+        out.halo_components_mm = derivedHalo.valid ? derivedHalo.components_mm : Spec{0.05};
+        out.halo_weights       = derivedHalo.valid ? derivedHalo.weights : Spec{pyRound(hw, 6)};
         out.halo_strength_rgb  = {pyRound(halStrength[0], 8)};
         out.turb_near_sigma_mm = turb.near_sigma_mm;
         out.turb_wide_sigma_mm = turb.wide_sigma_mm;
@@ -1883,8 +2168,9 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
         out.halo_strength_rgb  = {pyRound(halStrength[0], 8), pyRound(halStrength[1], 8), pyRound(halStrength[2], 8)};
         if (pyMaxOf(halStrength) > 0.0) {
             out.has_halo_shape     = true;
-            out.halo_components_mm = {0.035, 0.14};
-            out.halo_weights       = {pyRound(halStrength[0] * 0.714, 6), pyRound(halStrength[0] * 0.286, 6)};
+            out.halo_components_mm = derivedHalo.valid ? derivedHalo.components_mm : Spec{0.035, 0.14};
+            out.halo_weights       = derivedHalo.valid ? derivedHalo.weights
+                : Spec{pyRound(halStrength[0] * 0.714, 6), pyRound(halStrength[0] * 0.286, 6)};
         }
         out.turb_near_sigma_mm     = turb.near_sigma_mm;
         out.turb_wide_sigma_mm     = turb.wide_sigma_mm;
@@ -1971,8 +2257,9 @@ bool importFilmStock(Ctx& ctx, const JsonValue& stock, std::string_view id_overr
     out.mtf_sigma_mm       = mtfFirst3;
     setMtfTwoScale(3);
     out.has_halo_shape     = true;
-    out.halo_components_mm = {0.035, 0.14};
-    out.halo_weights       = {pyRound(pyMin(hw * 0.714, 0.5), 6), pyRound(pyMin(hw * 0.286, 0.25), 6)};
+    out.halo_components_mm = derivedHalo.valid ? derivedHalo.components_mm : Spec{0.035, 0.14};
+    out.halo_weights       = derivedHalo.valid ? derivedHalo.weights
+        : Spec{pyRound(pyMin(hw * 0.714, 0.5), 6), pyRound(pyMin(hw * 0.286, 0.25), 6)};
     out.halo_strength_rgb  = {pyRound(halStrength[0], 8), pyRound(halStrength[1], 8), pyRound(halStrength[2], 8)};
     out.turb_near_sigma_mm     = turb.near_sigma_mm;
     out.turb_wide_sigma_mm     = turb.wide_sigma_mm;
