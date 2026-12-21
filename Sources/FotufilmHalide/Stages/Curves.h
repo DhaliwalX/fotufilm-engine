@@ -283,17 +283,22 @@ inline Halide::Expr donor_curve_range(Halide::ImageParam &configuration,
             * (configuration(secondary + 3) - configuration(secondary + 1));
 }
 
-inline Halide::Func donor_curve_table(Halide::ImageParam &configuration,
-                                      int channels, const std::string &name,
-                                      Halide::DeviceAPI gpu = Halide::DeviceAPI::None,
-                                      bool approximate = false) {
+/// The three film curves and then `donors` donor curves in one table, indexed (sample, layer):
+/// layer 3 + m is donor m. Its elements are `film_curve_table`'s and `donor_curve_table`'s (the
+/// unrolled layer folds each select), so a kernel that reads both curves binds one buffer.
+inline Halide::Func film_and_donor_curve_table(Halide::ImageParam &configuration, int donors,
+                                               const std::string &name,
+                                               Halide::DeviceAPI gpu = Halide::DeviceAPI::None,
+                                               bool approximate = false) {
     Halide::Var i(name + "_i"), c(name + "_c");
     Halide::Func table(name);
     Halide::Expr log_exposure = kCurveMin
         + (kCurveMax - kCurveMin) * (Halide::cast<float>(i)
                                      / float(kCurveSamples - 1));
-    table(i, c) = donor_density(configuration, c, log_exposure, approximate);
-    table.compute_root().bound(i, 0, kCurveSamples).bound(c, 0, channels);
+    table(i, c) = Halide::select(
+        c < 3, film_density(configuration, Halide::min(c, 2), log_exposure, approximate),
+        donor_density(configuration, Halide::max(c - 3, 0), log_exposure, approximate));
+    table.compute_root().bound(i, 0, kCurveSamples).bound(c, 0, 3 + donors);
     if (gpu != Halide::DeviceAPI::None) {
         Halide::Var block_i(name + "_block_i"), thread_i(name + "_thread_i");
         table.reorder(c, i).unroll(c)
