@@ -116,8 +116,15 @@ bool choleskyInvLogDet3(float a00, float a01, float a02, float a11, float a12, f
     return true;
 }
 
-// Exact camera-space MacAdam passive peak limit via 2D convex zonotope support dual:
+// Camera-space MacAdam passive peak limit via the 2D convex zonotope support dual:
 //   peak_max(q) = min_{u, v} sum_i max(0, dot(a(u, v), O_i))
+// Every (u, v) is an upper bound (weak duality), so the smallest value seen is kept. The objective is
+// piecewise linear: its curvature exists only within `eps` of a zero crossing, so a bare Newton step
+// overshoots from one linear piece to another and cycles. Three things make it converge:
+//   - it starts at the dominant axis (qUnit's channel that is 1), where the objective is sum_i O_dom,i = 1,
+//     which is also the hard upper bound for any reflectance in [0, 1];
+//   - each step is accepted only if the smoothed objective falls (Armijo backtracking);
+//   - the smoothing starts wide and narrows only once the current width has converged.
 float solveCameraPassivePeakLimit(float3 qUnit)
 {
     float q2 = dot(qUnit, qUnit);
@@ -129,15 +136,18 @@ float solveCameraPassivePeakLimit(float3 qUnit)
     float3 e1 = normalize(cross(qn, refAxis));
     float3 e2 = cross(qn, e1);
 
-    float u = 0.0f;
-    float v = 0.0f;
-    const float eps = 2e-3f;
-    const float eps2 = eps * eps;
+    float3 axis = (qUnit.x >= qUnit.y && qUnit.x >= qUnit.z) ? float3(1.0f, 0.0f, 0.0f)
+                : ((qUnit.y >= qUnit.z) ? float3(0.0f, 1.0f, 0.0f) : float3(0.0f, 0.0f, 1.0f));
+    float2 uv = float2(dot(axis - a0, e1), dot(axis - a0, e2));
 
-    for (int iter = 0; iter < 18; ++iter) {
-        float3 a = a0 + u * e1 + v * e2;
-        float gu = 0.0f, gv = 0.0f;
-        float h00 = 1e-6f, h01 = 0.0f, h11 = 1e-6f;
+    const float epsLast = 1e-4f;
+    float eps = 3e-2f;
+    float best = 1.0f;
+
+    for (int iter = 0; iter < 48; ++iter) {
+        float3 a = a0 + uv.x * e1 + uv.y * e2;
+        float eps2 = eps * eps;
+        float gu = 0.0f, gv = 0.0f, h00 = 0.0f, h01 = 0.0f, h11 = 0.0f, f0 = 0.0f;
         for (uint i = 0u; i < kBands; ++i) {
             float3 oi = gParams.obs_cam[i].xyz;
             float x = dot(a, oi);
@@ -146,33 +156,49 @@ float solveCameraPassivePeakLimit(float3 qUnit)
             float root = sqrt(x * x + eps2);
             float s = 0.5f * (1.0f + x / root);
             float d2 = 0.5f * eps2 / (root * root * root);
+            f0 += 0.5f * (x + root);
             gu += s * p1;
             gv += s * p2;
             h00 += d2 * p1 * p1;
             h01 += d2 * p1 * p2;
             h11 += d2 * p2 * p2;
         }
-        if (gu * gu + gv * gv < 1e-10f) break;
+        float ridge = 1e-6f * (h00 + h11) + 1e-12f;
+        h00 += ridge;
+        h11 += ridge;
         float det = h00 * h11 - h01 * h01;
-        if (det <= 1e-18f) break;
-        float du = -( h11 * gu - h01 * gv) / det;
-        float dv = -(-h01 * gu + h00 * gv) / det;
-        float sn = sqrt(du * du + dv * dv);
-        if (sn > 4.0f) {
-            float sc = 4.0f / sn;
-            du *= sc;
-            dv *= sc;
-        }
-        u += du;
-        v += dv;
-    }
+        float2 stepUV = (det > 0.0f)
+            ? float2(-(h11 * gu - h01 * gv) / det, -(h00 * gv - h01 * gu) / det)
+            : float2(-gu, -gv);
+        float slope = gu * stepUV.x + gv * stepUV.y;
 
-    float3 aFinal = a0 + u * e1 + v * e2;
-    float peakMax = 0.0f;
-    for (uint i = 0u; i < kBands; ++i) {
-        peakMax += max(dot(aFinal, gParams.obs_cam[i].xyz), 0.0f);
+        float t = 1.0f;
+        bool moved = false;
+        if (slope < 0.0f) {
+            for (int ls = 0; ls < 8; ++ls) {
+                float2 uvTry = uv + t * stepUV;
+                float3 aTry = a0 + uvTry.x * e1 + uvTry.y * e2;
+                float fSoft = 0.0f, fHard = 0.0f;
+                for (uint i = 0u; i < kBands; ++i) {
+                    float x = dot(aTry, gParams.obs_cam[i].xyz);
+                    fSoft += 0.5f * (x + sqrt(x * x + eps2));
+                    fHard += max(x, 0.0f);
+                }
+                if (fSoft <= f0 + 1e-4f * t * slope) {
+                    uv = uvTry;
+                    best = min(best, fHard);
+                    moved = true;
+                    break;
+                }
+                t *= 0.5f;
+            }
+        }
+        if (!moved || -slope <= 1e-2f * max(f0, 1e-3f)) {
+            if (eps <= epsLast) break;
+            eps = max(0.25f * eps, epsLast);
+        }
     }
-    return max(peakMax, 0.0f);
+    return max(best, 0.0f);
 }
 
 // Camera-space bandwidth-guarded MaxEnt emission exposure per unit camera peak.
