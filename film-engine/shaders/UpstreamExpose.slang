@@ -344,6 +344,7 @@ void upstreamExpose(uint3 tid : SV_DispatchThreadID)
         ? gParams.luma_weights.xyz
         : float3(0.2627002120f, 0.6779980715f, 0.0593017165f);
     float effShadows = gParams.scene_creative.y;
+    float toneEv = 0.0f;
     if (abs(effHighlights) > 1e-5f || abs(effShadows) > 1e-5f) {
         float metered = dot(rec2020, lumaW)
                       * gParams.exposure_gain * (1.0f / 0.18f);
@@ -352,7 +353,7 @@ void upstreamExpose(uint3 tid : SV_DispatchThreadID)
         float lo = clamp(-stops * (1.0f / 6.0f), 0.0f, 1.0f);
         float hiMask = hi * hi * (3.0f - 2.0f * hi);
         float loMask = lo * lo * (3.0f - 2.0f * lo);
-        float toneEv = 3.0f * (effHighlights * hiMask + effShadows * loMask);
+        toneEv = 3.0f * (effHighlights * hiMask + effShadows * loMask);
         rec2020 *= exp2(toneEv);
     }
     float satOffset = gParams.scene_creative.z;
@@ -421,10 +422,14 @@ void upstreamExpose(uint3 tid : SV_DispatchThreadID)
     }
 
     float3 domUnit = w / radiance;
+    // The table's brightness axis asks what the light is: a surface, or a source brighter than any
+    // surface of its colour can be. That is a fact about the scene, so it is read at the luminance the
+    // scene had before Highlights and Shadows; those, like exposure_gain, only scale the exposure.
+    float yScene = yLut * exp2(-toneEv);
     float3 unitExp;
     if (gParams.lut_albedo_slices >= 3u) {
         float softBand = (gParams.lut_ceil_soft_band > 1e-5f) ? gParams.lut_ceil_soft_band : 0.16f;
-        unitExp = sampleExposureLUT3D(gExposureLut, domUnit, yLut, int(gParams.lut_grid_n),
+        unitExp = sampleExposureLUT3D(gExposureLut, domUnit, yScene, int(gParams.lut_grid_n),
                                       int(gParams.lut_albedo_slices), softBand);
     } else {
         unitExp = sampleExposureLUT3x97(gExposureLut, domUnit, int(gParams.lut_grid_n));

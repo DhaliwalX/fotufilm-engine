@@ -212,8 +212,8 @@
     "sha256": "60a9d16df752934ff0079667b7d1518228e941ca72a134e4914421667fce18d4"
   },
   "Sources/FotufilmCore/Resources/rec2020-reflectance-prior.coeff": {
-    "provenance": "Derived RPR3 Hierarchical Multi-Modal Bayes reflectance/emission prior fitted strictly from permissive open reflectance datasets (32,424 spectra); sources and licences listed in THIRD_PARTY_NOTICES.md.",
-    "sha256": "b05a77210a8086e63c7916b3263ae3ebd2c3b98f302e6db7275bb1258063ed2d"
+    "provenance": "Derived RPR3 Hierarchical Multi-Modal Bayes reflectance/emission prior fitted strictly from permissive open reflectance datasets (32,328 spectra); sources and licences listed in THIRD_PARTY_NOTICES.md.",
+    "sha256": "8ef6e89437b7a993f9156cb470aad66a321d6adac8379c19f900171ed83317f0"
   },
   "Sources/FotufilmCore/Stocks/example-monochrome-100.json": {
     "provenance": "Synthetic test curves and analytic sensitivity models. Example geometry uses explicitly chosen transmissions and releases; no fitted halation or receiver measurements.",
