@@ -4,6 +4,7 @@
 
 import { assetUrl, decodeRGBA } from "./engine.js";
 import { whiteBalanceGains } from "./color-controls.js";
+import { cameraHighlightRollOff } from "./camera-brightness.js";
 import {
   VogelWebGpuDeveloper,
   applyPrintHdrLinearP3,
@@ -43,6 +44,7 @@ export async function developNoFilmFast(source, controls = {}, output = {}, regi
   const gB = evGain * wb[2];
   const bitDepth = output.bitDepth === 16 ? 16 : 8;
   const isP3 = output.colorSpace === "display-p3";
+  const rollOff = output.cameraHighlightRollOff === true;
   const nPix = width * height;
   const m0 = isP3 ? 1.34357825 : 1.66049100;
   const m1 = isP3 ? -0.28217967 : -0.58764114;
@@ -62,9 +64,12 @@ export async function developNoFilmFast(source, controls = {}, output = {}, regi
       const r = lin[p] * gR;
       const g = lin[p + 1] * gG;
       const b = lin[p + 2] * gB;
-      const dr = m0 * r + m1 * g + m2 * b;
-      const dg = m3 * r + m4 * g + m5 * b;
-      const db = m6 * r + m7 * g + m8 * b;
+      let dr = m0 * r + m1 * g + m2 * b;
+      let dg = m3 * r + m4 * g + m5 * b;
+      let db = m6 * r + m7 * g + m8 * b;
+      if (rollOff) {
+        [dr, dg, db] = cameraHighlightRollOff(dr, dg, db);
+      }
       pixels[p] = lut[dr <= 0 ? 0 : dr >= 1 ? scale : (dr * scale + 0.5) | 0];
       pixels[p + 1] = lut[dg <= 0 ? 0 : dg >= 1 ? scale : (dg * scale + 0.5) | 0];
       pixels[p + 2] = lut[db <= 0 ? 0 : db >= 1 ? scale : (db * scale + 0.5) | 0];
@@ -78,9 +83,12 @@ export async function developNoFilmFast(source, controls = {}, output = {}, regi
     const r = lin[p] * gR;
     const g = lin[p + 1] * gG;
     const b = lin[p + 2] * gB;
-    const dr = m0 * r + m1 * g + m2 * b;
-    const dg = m3 * r + m4 * g + m5 * b;
-    const db = m6 * r + m7 * g + m8 * b;
+    let dr = m0 * r + m1 * g + m2 * b;
+    let dg = m3 * r + m4 * g + m5 * b;
+    let db = m6 * r + m7 * g + m8 * b;
+    if (rollOff) {
+      [dr, dg, db] = cameraHighlightRollOff(dr, dg, db);
+    }
     pixels[p] = Math.round(linearToSrgb(dr) * 65535);
     pixels[p + 1] = Math.round(linearToSrgb(dg) * 65535);
     pixels[p + 2] = Math.round(linearToSrgb(db) * 65535);
@@ -89,7 +97,7 @@ export async function developNoFilmFast(source, controls = {}, output = {}, regi
   return { pixels, width, height, elapsed: performance.now() - t0 };
 }
 
-async function computeNoFilmLinearP3(source, controls, region, hdrSpec) {
+async function computeNoFilmLinearP3(source, controls, region, hdrSpec, rollOff = false) {
   const { x, y, width, height } = region;
   const raw = await source.read(x, y, width, height);
   const lin = raw instanceof Float32Array ? raw : decodeRGBA(raw);
@@ -100,13 +108,20 @@ async function computeNoFilmLinearP3(source, controls, region, hdrSpec) {
   const gB = evGain * wb[2];
   const nPix = width * height;
   const linP3 = new Float32Array(nPix * 4);
+  const applySdrRollOff = rollOff && !hdrSpec.enabled;
   for (let i = 0, p = 0; i < nPix; i++, p += 4) {
     const r = lin[p] * gR;
     const g = lin[p + 1] * gG;
     const b = lin[p + 2] * gB;
-    linP3[p] = 1.34357825 * r - 0.28217967 * g - 0.06139858 * b;
-    linP3[p + 1] = -0.06529745 * r + 1.07578792 * g - 0.01049046 * b;
-    linP3[p + 2] = 0.00282179 * r - 0.01959850 * g + 1.01677671 * b;
+    let dr = 1.34357825 * r - 0.28217967 * g - 0.06139858 * b;
+    let dg = -0.06529745 * r + 1.07578792 * g - 0.01049046 * b;
+    let db = 0.00282179 * r - 0.01959850 * g + 1.01677671 * b;
+    if (applySdrRollOff) {
+      [dr, dg, db] = cameraHighlightRollOff(dr, dg, db);
+    }
+    linP3[p] = dr;
+    linP3[p + 1] = dg;
+    linP3[p + 2] = db;
     linP3[p + 3] = 1.0;
   }
   if (hdrSpec.enabled) {
@@ -349,12 +364,21 @@ class WorkerVogelDeveloper {
           transfer,
         );
       };
+      const rollOff = output?.cameraHighlightRollOff === true;
       let reply = await sendNoFilm(
-        expectCacheHit ? null : await computeNoFilmLinearP3(source, controls, region, hdrSpec),
+        expectCacheHit
+          ? null
+          : await computeNoFilmLinearP3(source, controls, region, hdrSpec, rollOff),
       );
       if (stale()) return null;
       if (reply.needUpload) {
-        const freshLin = await computeNoFilmLinearP3(source, controls, region, hdrSpec);
+        const freshLin = await computeNoFilmLinearP3(
+          source,
+          controls,
+          region,
+          hdrSpec,
+          rollOff,
+        );
         if (stale()) return null;
         reply = await sendNoFilm(freshLin);
         if (stale()) return null;

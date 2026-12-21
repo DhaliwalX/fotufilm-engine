@@ -157,7 +157,7 @@ public final class HostService {
                 ? try importMovie(at: url, owned: false,
                                   playback: parameters["playback"] as? Bool == true)
                 : try imported({
-                    let image = try HostImage.open(url)
+                    let image = try HostImage.openPhotograph(url)
                     // A camera RAW read in place can be exported as itself.
                     if image.isRAW { image.originalFile = url }
                     return image
@@ -356,7 +356,7 @@ public final class HostService {
         let data = Data(bytes: bytes.baseAddress!, count: bytes.count)
         try data.write(to: file)
         defer { try? FileManager.default.removeItem(at: file) }
-        return try negative ? importNegative(file) : imported(HostImage.open(file))
+        return try negative ? importNegative(file) : imported(HostImage.openPhotograph(file))
     }
 
     /// Export Original: the camera RAW file itself, copied where the save panel chose. No edit
@@ -456,11 +456,28 @@ public final class HostService {
         }
     }
 
-    /// The photograph as decoded, bounded for the library and the strip.
+    /// The photograph as decoded, bounded for the library and the strip. A camera RAW is shown at
+    /// Camera Brightness with smooth highlight roll-off so newly imported RAWs match the camera
+    /// rather than flashing dark before the first develop.
     func previewPNG(_ image: HostImage) -> [UInt8] {
         let size = image.renderSize(maxEdge: 512)
-        let pixels = image.display(image.scene(width: size.width, height: size.height),
-                                   width: size.width, height: size.height)
+        var scene = image.scene(width: size.width, height: size.height)
+        let rollOff: Bool
+        if let stops = image.cameraBrightnessEV {
+            if stops != 0 {
+                let gain = exp2(stops)
+                for index in stride(from: 0, to: scene.count, by: 4) {
+                    scene[index] *= gain
+                    scene[index + 1] *= gain
+                    scene[index + 2] *= gain
+                }
+            }
+            rollOff = true
+        } else {
+            rollOff = false
+        }
+        let pixels = image.display(scene, width: size.width, height: size.height,
+                                   rollOffHighlights: rollOff)
         return pixels.withUnsafeBytes {
             StoredPNG.encode($0.baseAddress!, width: size.width, height: size.height,
                              rowBytes: size.width * 4)
@@ -541,8 +558,9 @@ public final class HostService {
         // RAW Corrections off develops the capture as the sensor recorded it.
         let image = request.edit.rawCorrections ? opened : try opened.uncorrected() ?? opened
         image.video?.select(params)
-        let geometry = (request.cropMode == true ? request.edit.uncropped() : request.edit)
+        var geometry = (request.cropMode == true ? request.edit.uncropped() : request.edit)
             .snapped(width: image.width, height: image.height)
+        if decoded.edit.negative != nil { geometry.cameraBrightness = false }
         // A viewport asks for part of a larger virtual picture: develop the whole frame at that
         // size, bounded by the photograph's own pixels, and cut the region out of it.
         var maxEdge = request.maxEdge
@@ -756,6 +774,9 @@ public final class HostService {
                             specularExpansion: hdrSpec.specularExpansion,
                             highlightChroma: hdrSpec.highlightChroma,
                             extendBoundedPrint: isBoundedPrint)
+                    } else if !hdrSpec.enabled && edit.edit.stock == nil && edit.edit.negative == nil
+                                && geometry.cameraBrightness && image.cameraBrightnessEV != nil {
+                        ColorScience.applyCameraHighlightRollOff(&linear, pixelCount: devW * devH)
                     }
                     // Keep the outer frame of an inverted negative (holder, bevel, rebate, edge printing)
                     // strictly anchored at SDR (<= 1.0) while preserving full HDR inside the photograph.
@@ -802,6 +823,8 @@ public final class HostService {
                 let scene = try scene()
                 var pixels = [UInt8](repeating: 0, count: width * height * 4)
                 var developedEdge: UnexposedEdge.Margins?
+                let cameraRollOff = geometry.cameraBrightness && image.cameraBrightnessEV != nil
+                    && edit.edit.stock == nil && edit.edit.negative == nil
                 if let stage = body["stage"] as? Int {
                     pixels = try developStage(stage, difference: body["difference"] as? Bool ?? false,
                                               scene: scene, width: width, height: height,
@@ -810,13 +833,15 @@ public final class HostService {
                     pixels = try developStrip(scene, width: width, height: height, margins: strip,
                                               image: image, edit: edit, body: body,
                                               cropMode: request.cropMode == true,
-                                              engineOverride: engineOverride)
+                                              engineOverride: engineOverride,
+                                              cameraHighlightRollOff: cameraRollOff)
                     developedEdge = strip
                 } else {
                     pixels = try developSelective(scene, width: width, height: height, image: image,
                                                   edit: edit, body: body,
                                                   cropMode: request.cropMode == true,
-                                                  engineOverride: engineOverride)
+                                                  engineOverride: engineOverride,
+                                                  cameraHighlightRollOff: cameraRollOff)
                 }
                 let edge = developedEdge ?? UnexposedEdge.Margins(left: 0, right: 0, top: 0, bottom: 0)
                 let (developedWidth, developedHeight) = (width + edge.left + edge.right,
@@ -846,7 +871,13 @@ public final class HostService {
         if let index = originals.firstIndex(where: { $0.key == frameKey }) {
             originals.append(originals.remove(at: index))
         } else if !withoutOriginal {
-            var frame = (pixels: image.display(try scene(), width: width, height: height),
+            // Compare Original follows Camera Brightness: when on for a camera RAW, displays the
+            // lifted scene with smooth photographic highlight roll-off so Before/After isolates the
+            // film and edits rather than jumping a stop darker; when off, shows the sensor level.
+            let originalRollOff = geometry.cameraBrightness && image.cameraBrightnessEV != nil
+                && edit.edit.negative == nil
+            var frame = (pixels: image.display(try scene(), width: width, height: height,
+                                               rollOffHighlights: originalRollOff),
                          width: width, height: height)
             if let plan {
                 if developedFrame.format == .rgba8DisplayP3,
@@ -1173,7 +1204,8 @@ public final class HostService {
                               margins: UnexposedEdge.Margins, image: HostImage,
                               edit: WebNativeEdit, body: [String: Any],
                               cropMode: Bool,
-                              engineOverride: HostRenderEngine? = nil) throws -> [UInt8] {
+                              engineOverride: HostRenderEngine? = nil,
+                              cameraHighlightRollOff: Bool = false) throws -> [UInt8] {
         let film = UnexposedEdge.extended(scene, width: width, height: height, margins: margins)
         let edge = try engine.unexposedEdge(scene, width: width, height: height, margins: margins,
                                             edit: edit, contentHeadroom: image.contentHeadroom)
@@ -1182,7 +1214,8 @@ public final class HostService {
                                     edit: edit, body: body, cropMode: cropMode,
                                     unexposedEdge: edge,
                                     photo: (scene, width, height, margins),
-                                    engineOverride: engineOverride)
+                                    engineOverride: engineOverride,
+                                    cameraHighlightRollOff: cameraHighlightRollOff)
     }
 
     /// The photograph's develop, with a selective adjustment blended over it when the edit has
@@ -1193,7 +1226,8 @@ public final class HostService {
                                   cropMode: Bool, unexposedEdge: UnexposedEdge.Develop? = nil,
                                   photo: (scene: [Float], width: Int, height: Int,
                                           margins: UnexposedEdge.Margins)? = nil,
-                                  engineOverride: HostRenderEngine? = nil) throws -> [UInt8] {
+                                  engineOverride: HostRenderEngine? = nil,
+                                  cameraHighlightRollOff: Bool = false) throws -> [UInt8] {
         func develop(_ edit: WebNativeEdit) throws -> [UInt8] {
             var pixels = [UInt8](repeating: 0, count: width * height * 4)
             try pixels.withUnsafeMutableBytes { buffer in
@@ -1203,6 +1237,7 @@ public final class HostService {
                                    realtime: image.pace.realtime, unexposedEdge: unexposedEdge,
                                    cameraSensor: image.cameraSensor,
                                    engineOverride: engineOverride,
+                                   cameraHighlightRollOff: cameraHighlightRollOff,
                                    into: .init(maxEdge: 0, format: .rgba8DisplayP3,
                                                pixels: buffer.baseAddress!, rowBytes: width * 4,
                                                capacity: buffer.count))
@@ -2052,6 +2087,7 @@ public final class HostService {
         var negativePictureQuadInOutput: [SIMD2<Float>]?
         var fullOutputSize: (Int, Int) = (0, 0)
         var frameCrop: PrintFramePlacement.Rect?
+        var cameraHighlightRollOff: Bool = false
     }
 
     func stillJob(_ prepared: Prepared, scene: [Float], body: [String: Any]) throws -> StillJob {
@@ -2072,13 +2108,17 @@ public final class HostService {
             HostFrames.settings(&body, for: plan)
             edit = try prepared.edit(body)
         }
+        let cameraRollOff = prepared.geometry.cameraBrightness
+            && prepared.image.cameraBrightnessEV != nil
+            && edit.edit.stock == nil && edit.edit.negative == nil
         return StillJob(scene: scene, width: width, height: height, edit: edit, plan: plan,
                         contentHeadroom: prepared.image.contentHeadroom,
                         capture: prepared.image.captureMetadata,
                         cameraSensor: prepared.image.cameraSensor,
                         negativePictureQuadInOutput: prepared.negativePictureQuadInOutput,
                         fullOutputSize: fullOutputSize,
-                        frameCrop: plan?.crop)
+                        frameCrop: plan?.crop,
+                        cameraHighlightRollOff: cameraRollOff)
     }
 
     /// Develops a still job. Photo Quality: exact film math unless the page asks for Fast, as the
@@ -2109,6 +2149,8 @@ public final class HostService {
                                    edit: job.edit, exactMath: exact, unexposedEdge: unexposedEdge,
                                    cameraSensor: job.cameraSensor,
                                    engineOverride: engineOverride,
+                                   cameraHighlightRollOff: job.cameraHighlightRollOff
+                                       && format == .rgba8DisplayP3,
                                    into: .init(maxEdge: 0, format: format,
                                                pixels: buffer.baseAddress!,
                                                rowBytes: width * stride, capacity: buffer.count))
@@ -2169,9 +2211,14 @@ public final class HostService {
                 sdrRollOff: hdrSpec.sdrRollOff, sdrTrimEV: hdrSpec.sdrTrimEV)
             sdrPixels = .display16(HostExport.display16(linear: matchedSDR, width: width, height: height, knee: 1.0))
         } else if deep, let lin = linear {
+            var deepLin = lin
+            if job.cameraHighlightRollOff {
+                ColorScience.applyCameraHighlightRollOff(&deepLin, pixelCount: width * height)
+            }
             let deepPixels = deliversCodeValues(job.edit)
-                ? HostExport.signal16(lin, width: width, height: height)
-                : HostExport.display16(linear: lin, width: width, height: height, knee: knee)
+                ? HostExport.signal16(deepLin, width: width, height: height)
+                : HostExport.display16(linear: deepLin, width: width, height: height,
+                                       knee: job.cameraHighlightRollOff ? 1.0 : knee)
             sdrPixels = .display16(deepPixels)
         } else {
             sdrPixels = .display8(try develop(.rgba8DisplayP3))
@@ -2310,6 +2357,18 @@ public final class HostService {
                 : geometry.apply(reduced, width: frameWidth, height: frameHeight,
                                  orientedSize: oriented, output: sizes.output, lensTable: table,
                                  draft: draft)
+        }
+        // Camera Brightness is a pure linear gain (verified identical to CIRAWFilter.exposure and
+        // LibRaw baseline gain across all cameras), so toggling it requires zero RAW re-decode.
+        if geometry.cameraBrightness, let stops = image.cameraBrightnessEV, stops != 0 {
+            let gain = exp2(stops)
+            var lifted = scene
+            for index in stride(from: 0, to: lifted.count, by: 4) {
+                lifted[index] *= gain
+                lifted[index + 1] *= gain
+                lifted[index + 2] *= gain
+            }
+            return lifted
         }
         return scene
     }

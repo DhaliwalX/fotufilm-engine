@@ -1305,6 +1305,20 @@ public enum EditorControlCatalogue {
             ]) { $1 },
             documentation: "When on, camera RAW files decode with manufacturer lens corrections where supported, using the camera's default crop. Turning it off shows the uncorrected sensor capture — including native lens distortion, corner falloff, and on Linux the full uncropped sensor edges — so those optical characteristics carry into the print. Choosing Film Border or Film Border Positive turns this off automatically. On Mac and iPhone, Core Image always delivers the camera's default crop. Manual Lens Correction settings still apply when enabled. Included in saved edits and exports."),
         EditorControl(
+            .cameraBrightness, title: "Camera Brightness",
+            detail: "Open a RAW photograph as bright as the camera showed it.",
+            section: .lensCorrection, kind: .toggle(restingOn: true),
+            surfaces: [.app, .desktop, .android, .web, .cli],
+            omitted: [
+                .resolve: hostsOwnIt[.resolve]!,
+                .finalcut: hostsOwnIt[.finalcut]!,
+            ],
+            web: .runtime,
+            commandLine: CommandLineFlag("--no-camera-brightness", placeholder: "",
+                                         help: "Develop a camera RAW at the sensor's own level instead of raising it to the camera's brightness",
+                                         generic: false),
+            documentation: "A RAW file records the sensor's own level, which sits about a stop below the picture the camera showed: every camera brightens its own rendering. When on, a camera RAW photograph is raised to the camera's level before development, so it opens as bright as it looked on the camera with Exposure at 0. The amount is measured per file against the camera's own embedded preview across the tone scale using an inverse photographic OOTF, and falls back to the decoder's calibrated baseline only where no usable preview is present. Turning it off develops the sensor's own level. Works across every film stock and Normal (applying a hue-preserving SDR highlight roll-off in Normal, or full headroom in Print HDR). Supported on Mac, iPhone, iPad, Linux, Windows, Android, the browser and the command line. Does not apply to scanned negatives. On for newly opened photographs; legacy saved edits that already adjusted exposure, tone or grade keep their saved look, while untouched or film-only shelf RAWs upgrade automatically. Included in saved edits and exports."),
+        EditorControl(
             .lensCorrection, title: "Lens Correction",
             detail: "Correct lens distortion, dark corners, and color fringing.",
             section: .lensCorrection, kind: .toggle(restingOn: false),

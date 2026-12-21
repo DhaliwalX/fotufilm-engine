@@ -130,6 +130,13 @@ struct HostPlatform {
 /// sources with the range they recorded, upright.
 protocol HostImageDecoder {
     func decode(_ url: URL) throws -> HostImage
+    /// The same for a file opened as a photograph to edit, which measures a camera RAW's
+    /// Camera Brightness offset once against its embedded camera preview.
+    func decodePhotograph(_ url: URL) throws -> HostImage
+}
+
+extension HostImageDecoder {
+    func decodePhotograph(_ url: URL) throws -> HostImage { try decode(url) }
 }
 
 /// Decodes scanned negatives with no rendering choices of its own, as the apps'
@@ -203,5 +210,13 @@ extension HostImage {
             throw HostEngine.Failure(description: "This build has no image decoder.")
         }
         return try decoder.decode(url)
+    }
+
+    /// Decodes a photograph to edit (`HostImageDecoder.decodePhotograph`).
+    static func openPhotograph(_ url: URL) throws -> HostImage {
+        guard let decoder = HostPlatform.current.decoder else {
+            throw HostEngine.Failure(description: "This build has no image decoder.")
+        }
+        return try decoder.decodePhotograph(url)
     }
 }

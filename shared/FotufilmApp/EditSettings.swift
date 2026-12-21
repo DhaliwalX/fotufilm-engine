@@ -30,11 +30,19 @@ extension EditSettings: Codable {
 }
 
 extension EditState {
+    /// Catalogued controls that belong to a single photograph rather than a look, so Copy/Paste
+    /// Settings and presets never overwrite another photograph's value.
+    private static let nonTransferableCataloguedKeys: Set<String> = [
+        "cameraBrightness",
+    ]
+
     /// The section each stored key travels in. Nil keys are the photograph's own and never
-    /// travel: the grain pattern, and what the camera recorded about the capture.
+    /// travel: the grain pattern, what the camera recorded about the capture, and per-RAW tone.
     static let keySections: [String: EditorControlSection?] = {
         var sections = [String: EditorControlSection?]()
-        for (control, key) in cataloguedKeys { sections[key] = control.section }
+        for (control, key) in cataloguedKeys {
+            sections[key] = nonTransferableCataloguedKeys.contains(key) ? nil : control.section
+        }
         for (key, section) in bespokeKeySections { sections[key] = section }
         return sections
     }()

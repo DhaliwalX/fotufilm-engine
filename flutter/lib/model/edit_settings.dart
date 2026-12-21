@@ -39,9 +39,9 @@ const _field = {
   'temperature': 'warmth',
 };
 
-/// The photograph's own: its grain pattern, its clip and a scanned negative's reading, which only
-/// another frame of the roll takes.
-const photoKeys = ['seed', 'video', 'negative'];
+/// The photograph's own: its grain pattern, its clip, its RAW Camera Brightness decode flag, and a
+/// scanned negative's reading, which only another frame of the roll takes.
+const photoKeys = ['seed', 'video', 'negative', 'cameraBrightness'];
 
 final _sections = Expando<Map<String, String>>('sections');
 

@@ -141,6 +141,60 @@ public enum ColorScience {
         return knee + room * over / (over + room)
     }
 
+    /// Knee where the photographic SDR highlight roll-off begins on a lifted camera RAW displayed
+    /// without a film stock (Normal) or in Compare Original: +1.85 stops above 18% mid-grey so
+    /// shadows, skin tones and midtones remain strictly linear with C1 slope-1 continuity.
+    public static let cameraHighlightRollOffKnee: Float = 0.65
+
+    /// Hue-preserving photographic SDR highlight roll-off for a linear Display P3 triple raised
+    /// above diffuse white (for example a camera RAW lifted to Camera Brightness when displayed in
+    /// Normal or Compare Original). Everything up to `knee` passes through untouched; radiances
+    /// above `knee` roll smoothly below 1.0 by scaling uniformly to preserve hue, with gentle
+    /// convergence toward neutral white only in extreme highlights so skies never clip or twist
+    /// toward cyan.
+    @inlinable
+    public static func cameraHighlightRollOff(
+        _ rgb: SIMD3<Float>, knee: Float = cameraHighlightRollOffKnee
+    ) -> SIMD3<Float> {
+        let peak = max(rgb.x, max(rgb.y, rgb.z))
+        guard peak > knee, peak.isFinite else { return rgb }
+        let compressed = highlightShoulder(peak, ceiling: 1, knee: knee)
+        let scaled = rgb * (compressed / peak)
+        let room = max(1 - knee, 1e-6)
+        let u = min(max((compressed - knee) / room, 0), 1)
+        let desat = 0.5 * u * u * u
+        return scaled + (SIMD3<Float>(repeating: compressed) - scaled) * desat
+    }
+
+    /// Applies `cameraHighlightRollOff` in place to an interleaved RGBA linear Display P3 buffer.
+    public static func applyCameraHighlightRollOff(
+        _ linearDisplayP3: inout [Float], pixelCount: Int,
+        knee: Float = cameraHighlightRollOffKnee
+    ) {
+        let count = min(pixelCount, linearDisplayP3.count / 4)
+        guard count > 0 else { return }
+        linearDisplayP3.withUnsafeMutableBufferPointer { buffer in
+            applyCameraHighlightRollOff(buffer, pixelCount: count, knee: knee)
+        }
+    }
+
+    /// Applies `cameraHighlightRollOff` in place to an interleaved RGBA linear Display P3 pointer.
+    public static func applyCameraHighlightRollOff(
+        _ linearDisplayP3: UnsafeMutableBufferPointer<Float>, pixelCount: Int,
+        knee: Float = cameraHighlightRollOffKnee
+    ) {
+        let count = min(pixelCount, linearDisplayP3.count / 4)
+        guard count > 0, let base = linearDisplayP3.baseAddress else { return }
+        for i in 0..<count {
+            let p = i * 4
+            let rolled = cameraHighlightRollOff(
+                SIMD3(base[p], base[p + 1], base[p + 2]), knee: knee)
+            base[p] = rolled.x
+            base[p + 1] = rolled.y
+            base[p + 2] = rolled.z
+        }
+    }
+
     /// CIE Y weights for one linear working-space RGB triple — row two of the BT.2020 RGB to
     /// XYZ matrix, because linear Rec.2020 is the scene basis the renderer works in. Must match
     /// `kLuma{R,G,B}` in FotufilmHalide/Stages/Exposure.h digit for digit — the

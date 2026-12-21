@@ -3316,6 +3316,39 @@
     },
     {
       "availability" : "always",
+      "commandLineFlag" : "--no-camera-brightness",
+      "commandLineGeneric" : false,
+      "commandLineHelp" : "Develop a camera RAW at the sensor's own level instead of raising it to the camera's brightness",
+      "commandLinePlaceholder" : "",
+      "detail" : "Open a RAW photograph as bright as the camera showed it.",
+      "documentation" : "A RAW file records the sensor's own level, which sits about a stop below the picture the camera showed: every camera brightens its own rendering. When on, a camera RAW photograph is raised to the camera's level before development, so it opens as bright as it looked on the camera with Exposure at 0. The amount is measured per file against the camera's own embedded preview across the tone scale using an inverse photographic OOTF, and falls back to the decoder's calibrated baseline only where no usable preview is present. Turning it off develops the sensor's own level. Works across every film stock and Normal (applying a hue-preserving SDR highlight roll-off in Normal, or full headroom in Print HDR). Supported on Mac, iPhone, iPad, Linux, Windows, Android, the browser and the command line. Does not apply to scanned negatives. On for newly opened photographs; legacy saved edits that already adjusted exposure, tone or grade keep their saved look, while untouched or film-only shelf RAWs upgrade automatically. Included in saved edits and exports.",
+      "drives" : [
+
+      ],
+      "field" : "cameraBrightness",
+      "group" : "lens",
+      "kind" : "toggle",
+      "omitted" : {
+        "finalcut" : "the host owns the frame's geometry and its colour corrector",
+        "resolve" : "the host owns the frame's geometry and its colour corrector"
+      },
+      "persistedKey" : "cameraBrightness",
+      "restingOn" : true,
+      "scope" : "edit",
+      "section" : "lensCorrection",
+      "storedEncoding" : "same",
+      "surfaces" : [
+        "app",
+        "desktop",
+        "android",
+        "web",
+        "cli"
+      ],
+      "title" : "Camera Brightness",
+      "webTransform" : "runtime"
+    },
+    {
+      "availability" : "always",
       "detail" : "Correct lens distortion, dark corners, and color fringing.",
       "documentation" : "Enables the matched lens profile or the calibrated camera profile.",
       "drives" : [

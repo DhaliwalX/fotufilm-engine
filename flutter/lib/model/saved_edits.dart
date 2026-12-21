@@ -111,6 +111,9 @@ Json parseEdit(String text, Catalogue catalogue, Iterable<String?> stocks) {
   if (edit['rawCorrections'] != null && edit['rawCorrections'] is! bool) {
     throw const EditProblem('Invalid RAW corrections.');
   }
+  if (edit['cameraBrightness'] != null && edit['cameraBrightness'] is! bool) {
+    throw const EditProblem('Invalid camera brightness.');
+  }
   final framing = edit['printFrameFraming'];
   if (framing != null &&
       (framing is! List ||
@@ -198,12 +201,47 @@ Json parseEdit(String text, Catalogue catalogue, Iterable<String?> stocks) {
     }
     meterRegion = [x, y, w, h];
   }
+  final resolvedParams = {for (final s in catalogue.sliders) s.key: (params[s.key] as num?) ?? s.def};
+  final resolvedProfile = Map<String, dynamic>.from(profile);
+  // Legacy edits saved before Camera Brightness existed: preserve the sensor's level for any edit
+  // that already adjusted exposure, tone, grade, print timing or a local selection; upgrade
+  // untouched or film-only edits to Camera Brightness on.
+  bool hasLightOrToneEdits() {
+    for (final s in catalogue.sliders) {
+      if (const ['ev', 'highlights', 'shadows', 'cameraPreflash', 'blackPoint', 'whitePoint']
+              .contains(s.key) ||
+          s.key.startsWith('grade')) {
+        final delta = ((resolvedParams[s.key]?.toDouble() ?? s.def) - s.def).abs();
+        if (delta > 1e-6) {
+          return true;
+        }
+      }
+    }
+    for (final k in const [
+      'push',
+      'printExposure',
+      'screenExposure',
+      'screenGrade',
+      'shadowDetail',
+      'highlightDetail',
+      'labScanDodging',
+      'labScanLook',
+      'printerPreflash',
+      'printCorrection',
+    ]) {
+      final v = resolvedProfile[k];
+      if (v is num && v.abs() > 1e-6) return true;
+    }
+    if (selective is Map && selective['sample'] != null) return true;
+    return false;
+  }
+
   return {
     ...base,
     for (final key in base.keys)
       if (edit.containsKey(key)) key: edit[key],
     'format': format,
-    'profile': Map<String, dynamic>.from(profile),
+    'profile': resolvedProfile,
     'filters': List<dynamic>.from(filters),
     'filterMetering': edit['filterMetering'] ?? 'throughTheLens',
     'lens': {...base['lens'] as Map, ...?(lens as Map?)},
@@ -212,12 +250,15 @@ Json parseEdit(String text, Catalogue catalogue, Iterable<String?> stocks) {
     'cropShape': edit['cropShape'] ?? 'corners',
     'medium': medium,
     'mediumFollowsFilm': edit['mediumFollowsFilm'] == true,
+    'cameraBrightness': edit.containsKey('cameraBrightness')
+        ? edit['cameraBrightness'] == true
+        : !hasLightOrToneEdits(),
     'printFrame': edit['printFrame'] ?? 'none',
     'digitalReference': edit['digitalReference'] ?? 'auto-levels',
     'halationModel': edit['halationModel'] ?? 'legacy',
     'sceneLight': edit['sceneLight'] ?? 'unspecified',
     'selective': selective,
-    'params': {for (final s in catalogue.sliders) s.key: (params[s.key] as num?) ?? s.def},
+    'params': resolvedParams,
     'meterRegion': meterRegion,
     'negative': edit['negative'],
   };

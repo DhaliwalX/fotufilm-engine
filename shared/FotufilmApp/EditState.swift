@@ -495,6 +495,36 @@ struct EditState: Equatable {
     /// RAW Corrections: false decodes a camera RAW without Core Image's lens correction, so its
     /// distortion and vignetting show as captured.
     var rawCorrections = true
+    /// Camera Brightness: true raises a camera RAW to the level the camera showed the picture at
+    /// (`RawDecode.cameraBrightnessEV`). Legacy edits with light/tone edits decode false;
+    /// untouched or film-only legacy shelf RAWs upgrade to true.
+    var cameraBrightness = true
+    /// Whether a camera RAW's decode is raised: Camera Brightness, on any film or Normal, never
+    /// on a scanned negative.
+    var raisesToCameraBrightness: Bool { cameraBrightness && negative == nil }
+    /// Whether this edit adjusts exposure, tone, grade, print timing or a local selection away
+    /// from defaults. Used when migrating legacy saved edits created before Camera Brightness
+    /// existed so already-tuned edits keep their exact saved look while untouched or film-only
+    /// shelf RAWs upgrade cleanly to Camera Brightness on.
+    var hasLightOrToneEdits: Bool {
+        let d = Self.defaults
+        return abs(exposure - d.exposure) > 1e-6
+            || abs(highlights - d.highlights) > 1e-6
+            || abs(shadows - d.shadows) > 1e-6
+            || abs(cameraPreflash - d.cameraPreflash) > 1e-6
+            || abs(push - d.push) > 1e-6
+            || abs(printExposure - d.printExposure) > 1e-6
+            || abs(screenExposure - d.screenExposure) > 1e-6
+            || abs(screenGrade - d.screenGrade) > 1e-6
+            || abs(shadowDetail - d.shadowDetail) > 1e-6
+            || abs(highlightDetail - d.highlightDetail) > 1e-6
+            || abs(labScanDodging - d.labScanDodging) > 1e-6
+            || abs(labScanLook - d.labScanLook) > 1e-6
+            || abs(printerPreflash - d.printerPreflash) > 1e-6
+            || abs(printCorrection - d.printCorrection) > 1e-6
+            || grade != .neutral
+            || (selective?.hasSelection == true)
+    }
     /// Whether to apply lens correction. Disabled by default because correction resamples the image.
     var lensCorrectionEnabled = false
     /// The profile the photographer pinned, overriding what the metadata matched. Nil lets the

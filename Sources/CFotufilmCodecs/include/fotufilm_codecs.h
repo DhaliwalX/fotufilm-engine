@@ -125,6 +125,16 @@ int32_t ffc_thumbnail(const char *path, uint32_t max_edge, ffc_picture *out, cha
                       size_t error_size);
 void ffc_picture_free(ffc_picture *picture);
 
+/* Measures stops of Camera Brightness to add to an already-decoded linear Rec. 2020 camera RAW
+ * (`linear_rec2020_rgba`, `width` × `height` floats × 4) so it matches the camera's own embedded
+ * preview in `path`, using the same canonical inverse-OOTF weighted multi-quantile estimator as
+ * Apple hosts. Falls back to the calibrated decoder baseline (0.88 EV for DNG, 1.18 EV for
+ * non-DNG vendor RAWs) when the file carries no usable embedded preview. Always sets `*ev_out`
+ * to a finite value and returns 0 on success. */
+int32_t ffc_raw_camera_brightness(const char *path, const float *linear_rec2020_rgba,
+                                  uint32_t width, uint32_t height, float *ev_out,
+                                  char *error, size_t error_size);
+
 /* Whether this build writes `mime` ("image/png", "image/jpeg", "image/tiff", "image/heic"). */
 int32_t ffc_can_encode(const char *mime);
 

@@ -236,7 +236,7 @@ extension HostService {
                 }
                 source = scan
             } else {
-                source = try HostImage.open(url)
+                source = try HostImage.openPhotograph(url)
             }
         } else if item["handle"] == nil {
             throw HostEngine.Failure(description: "The photograph is not open.")

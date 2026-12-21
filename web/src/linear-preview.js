@@ -11,7 +11,7 @@ export async function attachLinearPreview(image, options = {}) {
   const { pixels, colorSpace } = await developImportPreview(
     source,
     defaultEdit().params,
-    options,
+    { ...options, cameraHighlightRollOff: Number.isFinite(image?.cameraBrightnessEV) },
   )
   const blob = await canvasBlob(
     pixelsCanvas(pixels, source.width, source.height, colorSpace),
