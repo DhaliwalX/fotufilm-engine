@@ -123,6 +123,8 @@ export const defaultEdit = (stock = null) => ({
   mediumFollowsFilm: false,
   // RAW Corrections, which the native decoders apply; the browser's decoder corrects nothing.
   rawCorrections: true,
+  // Camera Brightness: raises a camera RAW to the brightness the camera showed it at.
+  cameraBrightness: true,
   printFrame: "none",
   printFrameMargin: 1,
   printFrameEdgePrinting: true,
@@ -409,6 +411,43 @@ export function parseEdit(json, stockIDs) {
     ].includes(edit.ratio)
   )
     throw new Error("Invalid frame settings.");
+  if (edit.cameraBrightness != null && typeof edit.cameraBrightness !== "boolean")
+    throw new Error("Invalid camera brightness.");
+  const hasLightOrToneEdits = (() => {
+    const p = edit.params || {};
+    const defs = Object.fromEntries(SLIDERS.map((s) => [s.key, s.def]));
+    const lightKeys = [
+      "ev",
+      "highlights",
+      "shadows",
+      "cameraPreflash",
+      "blackPoint",
+      "whitePoint",
+      ...["Shadows", "Midtones", "Highlights"].flatMap((b) =>
+        ["Warmth", "Tint", "Level"].map((a) => `grade${b}${a}`),
+      ),
+    ];
+    for (const k of lightKeys) {
+      if (p[k] != null && Math.abs(p[k] - (defs[k] ?? 0)) > 1e-6) return true;
+    }
+    const prof = edit.profile || {};
+    for (const k of [
+      "push",
+      "printExposure",
+      "screenExposure",
+      "screenGrade",
+      "shadowDetail",
+      "highlightDetail",
+      "labScanDodging",
+      "labScanLook",
+      "printerPreflash",
+      "printCorrection",
+    ]) {
+      if (prof[k] != null && Math.abs(Number(prof[k])) > 1e-6) return true;
+    }
+    if (edit.selective?.sample) return true;
+    return false;
+  })();
   return {
     ...base,
     ...Object.fromEntries(Object.keys(base).map((key) => [key, edit[key]])),
@@ -421,6 +460,10 @@ export function parseEdit(json, stockIDs) {
     medium: edit.medium ?? null,
     mediumFollowsFilm: edit.mediumFollowsFilm === true,
     rawCorrections: edit.rawCorrections !== false,
+    cameraBrightness:
+      edit.cameraBrightness != null
+        ? edit.cameraBrightness === true
+        : !hasLightOrToneEdits,
     printFrame: parsePrintFrame(edit.printFrame),
     printFrameMargin: parsePrintFrameMargin(edit.printFrameMargin),
     printFrameEdgePrinting: parsePrintFrameEdgePrinting(edit.printFrameEdgePrinting),

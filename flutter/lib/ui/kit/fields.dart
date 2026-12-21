@@ -92,6 +92,7 @@ class SwitchRow extends StatelessWidget {
     required this.value,
     required this.onChanged,
     this.detail,
+    this.readout,
     this.enabled = true,
   });
 
@@ -99,6 +100,7 @@ class SwitchRow extends StatelessWidget {
   final bool value;
   final ValueChanged<bool> onChanged;
   final String? detail;
+  final String? readout;
   final bool enabled;
 
   @override
@@ -136,6 +138,17 @@ class SwitchRow extends StatelessWidget {
         ),
         ),
         HelpButton(detail: detail),
+        if (readout != null) ...[
+          const Spacer(),
+          Text(
+            readout!,
+            style: editorText(
+              context,
+              size: TextSizes.caption,
+              color: value ? palette.gray700 : palette.muted,
+            ),
+          ),
+        ],
       ]),
     );
   }

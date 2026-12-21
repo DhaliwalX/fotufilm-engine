@@ -26,6 +26,9 @@ public struct SceneImage {
     /// Measured camera spectral observation for Vogel GPU Tier 1B Bayesian spectral upsampling
     /// (populated for any matched RAW camera, including at the 6504 K daylight anchor).
     public var cameraSensor: CameraSensorObservation? = nil
+    /// Stops Camera Brightness adds to this camera RAW so it matches the camera's own rendering;
+    /// nil when not measured or not a camera RAW.
+    public var cameraBrightnessEV: Float? = nil
 
     public struct Failure: Error, CustomStringConvertible {
         public let description: String
@@ -63,8 +66,13 @@ public struct SceneImage {
     /// native), also returning the photograph's true upright natural dimensions so desktop editors
     /// avoid pinning 400–960 MB float32 copies per open photo while preserving exact natural size
     /// and full-resolution export/zoom on demand.
+    /// `rawExposureEV` is added to a camera RAW's decode (`RawDecode.Recipe.exposureEV`).
+    /// When `measureCameraBrightness` is true and the file is a camera RAW, `cameraBrightnessEV`
+    /// is measured directly from the already-decoded linear working buffer with zero extra demosaic.
     public static func decodeWorking(url: URL, workingLongEdge: Int,
-                                     correctsLens: Bool? = nil) throws
+                                     correctsLens: Bool? = nil,
+                                     rawExposureEV: Float = 0,
+                                     measureCameraBrightness: Bool = false) throws
         -> (scene: SceneImage, naturalWidth: Int, naturalHeight: Int) {
         try autoreleasepool {
             let path = url.path
@@ -87,12 +95,14 @@ public struct SceneImage {
             var profileCorrection: CameraProfileCorrection.Resolved?
             var cameraSensor: CameraSensorObservation?
             var associatedEXRColor: CIImage?
+            var rawFilter: CIRAWFilter?
             var naturalWidth = 0
             var naturalHeight = 0
             if isRaw {
                 guard let raw = CIRAWFilter(imageURL: url) else {
                     throw Failure(description: "Could not read raw file: \(path)")
                 }
+                rawFilter = raw
                 let white = raw.neutralChromaticity
                 let xy = SIMD2<Float>(Float(white.x), Float(white.y))
                 if xy.x > 0 && xy.y > 0 && xy.x + xy.y < 1 {
@@ -100,14 +110,16 @@ public struct SceneImage {
                 }
                 sceneKelvin = raw.neutralTemperature > 0 ? raw.neutralTemperature : nil
                 RawDecode.configure(raw, recipe: RawDecode.Recipe(targetLongEdge: nil,
-                                                                  correctsLens: correctsLens))
+                                                                  correctsLens: correctsLens,
+                                                                  exposureEV: rawExposureEV))
                 if let nativeOut = raw.outputImage {
                     naturalWidth = Int(nativeOut.extent.width.rounded())
                     naturalHeight = Int(nativeOut.extent.height.rounded())
                 }
                 if workingLongEdge > 0, max(naturalWidth, naturalHeight) > workingLongEdge {
                     RawDecode.configure(raw, recipe: RawDecode.Recipe(targetLongEdge: workingLongEdge,
-                                                                      correctsLens: correctsLens))
+                                                                      correctsLens: correctsLens,
+                                                                      exposureEV: rawExposureEV))
                 }
                 let cameraIdentity = RawDecode.cameraIdentity(url: url)
                 profileCorrection = CameraProfileCorrection.resolve(
@@ -199,10 +211,15 @@ public struct SceneImage {
             if let corrected = profileCorrection {
                 CameraProfileCorrection.apply(corrected.matrix, toRGBA: &rgba)
             }
+            let measuredCameraEV: Float? = (isRaw && measureCameraBrightness)
+                ? RawDecode.cameraBrightnessEV(linearRec2020: rgba, width: width, height: height,
+                                               url: url, filter: rawFilter) + rawExposureEV
+                : nil
             return (
                 SceneImage(rgba: rgba, width: width, height: height, sceneKelvin: sceneKelvin,
                            sceneChromaticity: sceneChromaticity, contentHeadroom: contentHeadroom,
-                           cameraProfile: profileCorrection, cameraSensor: cameraSensor),
+                           cameraProfile: profileCorrection, cameraSensor: cameraSensor,
+                           cameraBrightnessEV: measuredCameraEV),
                 naturalWidth,
                 naturalHeight
             )
@@ -212,9 +229,13 @@ public struct SceneImage {
     /// `targetLongEdge` demosaics a RAW no larger than needed for that size (`RawDecode`), as
     /// the Mac app's previews do; other files decode whole.
     /// `correctsLens` false leaves out Core Image's lens correction of a camera RAW; nil keeps
-    /// Core Image's own choice.
+    /// Core Image's own choice. `rawExposureEV` is added to a camera RAW's decode
+    /// (`RawDecode.Recipe.exposureEV`). When `measureCameraBrightness` is true and the file is a
+    /// camera RAW, `cameraBrightnessEV` is measured from the decoded linear pixels.
     public static func decode(url: URL, targetLongEdge: Int? = nil,
-                              correctsLens: Bool? = nil) throws -> SceneImage {
+                              correctsLens: Bool? = nil,
+                              rawExposureEV: Float = 0,
+                              measureCameraBrightness: Bool = false) throws -> SceneImage {
         let path = url.path
         let isRaw = RawDecode.isRaw(url: url)
         let declaredHeadroom = isRaw ? nil : GainMapHeadroom.declared(url: url)
@@ -238,10 +259,12 @@ public struct SceneImage {
         var profileCorrection: CameraProfileCorrection.Resolved?
         var cameraSensor: CameraSensorObservation?
         var associatedEXRColor: CIImage?
+        var rawFilter: CIRAWFilter?
         if isRaw {
             guard let raw = CIRAWFilter(imageURL: url) else {
                 throw Failure(description: "Could not read raw file: \(path)")
             }
+            rawFilter = raw
             // Decode at the file's complete as-shot white once. Edits change the spectral lamp.
             let white = raw.neutralChromaticity
             let xy = SIMD2<Float>(Float(white.x), Float(white.y))
@@ -250,7 +273,8 @@ public struct SceneImage {
             }
             sceneKelvin = raw.neutralTemperature > 0 ? raw.neutralTemperature : nil
             RawDecode.configure(raw, recipe: RawDecode.Recipe(targetLongEdge: targetLongEdge,
-                                                              correctsLens: correctsLens))
+                                                              correctsLens: correctsLens,
+                                                              exposureEV: rawExposureEV))
             let cameraIdentity = RawDecode.cameraIdentity(url: url)
             profileCorrection = CameraProfileCorrection.resolve(
                 camera: cameraIdentity,
@@ -339,9 +363,14 @@ public struct SceneImage {
         if let corrected = profileCorrection {
             CameraProfileCorrection.apply(corrected.matrix, toRGBA: &rgba)
         }
+        let measuredCameraEV: Float? = (isRaw && measureCameraBrightness)
+            ? RawDecode.cameraBrightnessEV(linearRec2020: rgba, width: width, height: height,
+                                           url: url, filter: rawFilter) + rawExposureEV
+            : nil
         return SceneImage(rgba: rgba, width: width, height: height, sceneKelvin: sceneKelvin,
                           sceneChromaticity: sceneChromaticity, contentHeadroom: contentHeadroom,
-                          cameraProfile: profileCorrection, cameraSensor: cameraSensor)
+                          cameraProfile: profileCorrection, cameraSensor: cameraSensor,
+                          cameraBrightnessEV: measuredCameraEV)
     }
 }
 #endif

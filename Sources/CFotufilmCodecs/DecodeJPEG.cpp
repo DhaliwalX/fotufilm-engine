@@ -1,7 +1,7 @@
 // JPEG through libjpeg-turbo, with its ICC profile and Exif record; for thumbnails, decoded at a
 // reduced DCT scale.
 // Apple platforms decode and encode through ImageIO; this target builds empty there.
-#if !defined(__APPLE__)
+#if !defined(__APPLE__) || defined(FFC_PORTABLE_CODECS)
 #include "Codecs.hpp"
 
 #include <algorithm>

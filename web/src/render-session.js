@@ -311,6 +311,10 @@ export class RenderSession {
     const activeImage = this.encodedImage(image, edit)
     const effEncoding = this.resolvedScanEncoding(image, edit)
     const catalogue = lensIsActive(edit.lens) ? await loadLensCatalogue() : null
+    const cameraBrightnessActive =
+      edit.cameraBrightness === true &&
+      !edit.negative &&
+      Number.isFinite(image?.cameraBrightnessEV)
     const key = JSON.stringify([
       effEncoding,
       catalogue?.revision,
@@ -324,6 +328,7 @@ export class RenderSession {
       edit.straighten,
       edit.perspectiveV || 0,
       edit.perspectiveH || 0,
+      cameraBrightnessActive,
     ])
     const cached = this.sources.find(
       (item) => item.image === image && item.key === key,
@@ -1020,6 +1025,10 @@ export class RenderSession {
             }
           }
 
+          const cameraRollOff =
+            edit.cameraBrightness === true &&
+            !negative &&
+            Number.isFinite(image?.cameraBrightnessEV)
           let originalRgba8 = null
           let originalWidth = 0
           let originalHeight = 0
@@ -1034,6 +1043,7 @@ export class RenderSession {
               const baseline = await developNoFilmFast(source, defaultEdit().params, {
                 colorSpace: 'display-p3',
                 region,
+                cameraHighlightRollOff: cameraRollOff,
               })
               if (!baseline || stale()) return null
               originalRgba8 = baseline.pixels
@@ -1056,7 +1066,12 @@ export class RenderSession {
             digitalReference: edit.digitalReference || 'auto-levels',
             formatId: edit.format,
             controls: { ...controls, ...vogelExtras },
-            output: { bitDepth: 8, colorSpace: 'display-p3', region },
+            output: {
+              bitDepth: 8,
+              colorSpace: 'display-p3',
+              region,
+              cameraHighlightRollOff: cameraRollOff && !edit.stock,
+            },
             presentLayer: present.slot,
             linearKey,
             hdrInspect,
@@ -1118,6 +1133,14 @@ export class RenderSession {
           if (!developed || stale()) return null
           return { toneCurve: rampCurve(developed.pixels) }
         }
+        const cameraRollOff =
+          edit.cameraBrightness === true &&
+          !negative &&
+          Number.isFinite(image?.cameraBrightnessEV)
+        const developOutput =
+          cameraRollOff && !edit.stock
+            ? { ...output, cameraHighlightRollOff: true }
+            : output
         const developed = await vogel.develop({
           source: film,
           stockId: edit.stock,
@@ -1125,7 +1148,7 @@ export class RenderSession {
           digitalReference: edit.digitalReference || 'auto-levels',
           formatId: edit.format,
           controls: { ...controls, ...vogelExtras },
-          output,
+          output: developOutput,
           report: rendering,
           stale,
         })
@@ -1149,7 +1172,7 @@ export class RenderSession {
                 digitalReference: edit.digitalReference || 'auto-levels',
                 formatId: edit.format,
                 controls: { ...localControls, ...vogelExtras },
-                output,
+                output: developOutput,
                 report: rendering,
                 stale,
               })
@@ -1218,6 +1241,7 @@ export class RenderSession {
               const baseline = await developNoFilmFast(source, defaultEdit().params, {
                 colorSpace,
                 region,
+                cameraHighlightRollOff: cameraRollOff,
               })
               if (!baseline || stale()) return null
               const baseCanvas = pixelsCanvas(
@@ -1248,6 +1272,7 @@ export class RenderSession {
             const baseline = await developNoFilmFast(source, defaultEdit().params, {
               colorSpace,
               region,
+              cameraHighlightRollOff: cameraRollOff,
             })
             if (!baseline || stale()) return null
             origPixels = baseline.pixels
@@ -1312,7 +1337,7 @@ export class RenderSession {
               const baseline = await developNoFilmFast(
                 source,
                 defaultEdit().params,
-                { colorSpace, region },
+                { colorSpace, region, cameraHighlightRollOff: cameraRollOff },
               )
               if (!baseline || stale()) return null
               originalPixels = {
@@ -1380,7 +1405,7 @@ export class RenderSession {
           const baseline = await developNoFilmFast(
             source,
             defaultEdit().params,
-            { colorSpace, region },
+            { colorSpace, region, cameraHighlightRollOff: cameraRollOff },
           )
           if (!baseline || stale()) return null
           original = transient

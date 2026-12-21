@@ -143,7 +143,8 @@ while !args.isEmpty {
         || a == "--list-film-bases" || a == "--merge-trichromatic"
         || a == "--dump-spectra" || a == "--help" || a == "-h"
         || a == "--autoexpose" || a == "--auto-print-exposure" || a == "--check-stocks" || a == "--make-pack-key"
-        || a == "--stages" || a == "--hlg" || a == "--edge" || valuelessControlFlags.contains(a) {
+        || a == "--stages" || a == "--hlg" || a == "--edge" || a == "--camera-brightness"
+        || valuelessControlFlags.contains(a) {
         flags[a] = ""
     } else if a.hasPrefix("--") {
         guard !args.isEmpty else { fail("Missing value for \(a)\n\n\(usage)") }
@@ -558,10 +559,12 @@ if let path = flags["--open-pack"] {
 /// supplies alpha; this image supplies only the RGB that must survive until scene compositing.
 /// Loads any supported image as associated scene-referred linear Rec.2020 RGBA (`SceneImage`),
 /// reporting a camera profile match.
-func loadLinear(path: String) -> SceneImage {
+func loadLinear(path: String, measureCameraBrightness: Bool = false) -> SceneImage {
     let image: SceneImage
-    do { image = try SceneImage.decode(url: URL(fileURLWithPath: path)) }
-    catch { fail(String(describing: error)) }
+    do {
+        image = try SceneImage.decode(url: URL(fileURLWithPath: path),
+                                      measureCameraBrightness: measureCameraBrightness)
+    } catch { fail(String(describing: error)) }
     if let profile = image.cameraProfile {
         print(String(format: "Camera profile: %@ at %.0f K, max deviation %.4f",
                      profile.profileID, profile.cct, profile.maxDeviation))
@@ -1501,9 +1504,25 @@ let balance = WhiteBalance(
     tint: flags["--tint"].flatMap { Float($0) } ?? 0)
 let background = parseLinearBackground(flags["--background"])
 
-let scene = loadLinear(path: positional[0])
+let useCameraBrightness = flags["--no-camera-brightness"] == nil || flags["--camera-brightness"] != nil
+let scene = loadLinear(path: positional[0], measureCameraBrightness: true)
 options.cameraSensor = scene.cameraSensor
 var rgba = scene.rgba
+if let cameraEV = scene.cameraBrightnessEV {
+    if useCameraBrightness {
+        if cameraEV != 0 {
+            let gain = exp2(cameraEV)
+            for i in stride(from: 0, to: rgba.count, by: 4) {
+                rgba[i] *= gain
+                rgba[i + 1] *= gain
+                rgba[i + 2] *= gain
+            }
+        }
+        print(String(format: "Camera brightness: %+.2f EV", cameraEV))
+    } else {
+        print(String(format: "Camera brightness: off (measured %+.2f EV)", cameraEV))
+    }
+}
 var width = scene.width, height = scene.height
 let contentHeadroom = scene.contentHeadroom
 if flags["--edge"] != nil, let geometry = UnexposedEdge.Geometry.preset(options.format.presetID ?? "35mm") {

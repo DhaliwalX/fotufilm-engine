@@ -27,12 +27,17 @@ public enum RawDecode {
         /// at 2, and the halation fed on it. Zero keeps the recorded radiance.
         public var extendedDynamicRangeAmount: Float
         public var recoversHighlights: Bool
+        /// Stops of light added to the whole decode, as a plain gain on the linear scene. Zero is
+        /// the sensor's own level, which a camera's picture of the same file sits about a stop
+        /// above (`cameraBrightnessEV`).
+        public var exposureEV: Float
 
         public init(neutralKelvin: Float? = nil,
                     targetLongEdge: Int? = nil,
                     correctsLens: Bool? = nil,
                     extendedDynamicRangeAmount: Float = 0,
-                    recoversHighlights: Bool = true) {
+                    recoversHighlights: Bool = true,
+                    exposureEV: Float = 0) {
             precondition(neutralKelvin?.isFinite ?? true,
                          "RAW neutral temperature must be finite")
             precondition(targetLongEdge.map { $0 > 0 } ?? true,
@@ -40,12 +45,204 @@ public enum RawDecode {
             precondition(extendedDynamicRangeAmount.isFinite
                          && extendedDynamicRangeAmount >= 0,
                          "RAW dynamic-range amount must be finite and nonnegative")
+            precondition(exposureEV.isFinite, "RAW exposure must be finite")
             self.neutralKelvin = neutralKelvin
             self.targetLongEdge = targetLongEdge
             self.correctsLens = correctsLens
             self.extendedDynamicRangeAmount = extendedDynamicRangeAmount
             self.recoversHighlights = recoversHighlights
+            self.exposureEV = exposureEV
         }
+    }
+
+    /// How far a camera's own picture of a RAW sits above the linear decode when the file carries
+    /// no picture to measure: the level Apple's default rendering of the same files puts mid-grey
+    /// at, 0.88 ± 0.03 stops across Sony, Nikon, Fujifilm, Canon and iPhone files.
+    public static let typicalCameraBrightnessEV: Float = 0.88
+
+    /// Physically plausible Camera Brightness adjustment range in stops. Allows negative offsets
+    /// (such as high-ISO frames where the RAW decoder sits above the camera's own rendering) up
+    /// to +2.5 stops (such as Fuji DR400 / Sony DRO / Canon Highlight Tone Priority).
+    public static let cameraBrightnessRange: ClosedRange<Float> = -1.5...2.5
+
+    /// Canonical inverse camera OOTF anchored identically at mid-grey (T(0.18) = 0.18) with
+    /// system contrast gamma 1.30: maps display-linear luminance `y` in (0, 1) back to the
+    /// scene-linear luminance that produced it through a standard photographic S-curve.
+    ///
+    /// At `y = 0.18`, `inverseCameraOOTF(0.18) == 0.18` exactly (zero model bias when midtones
+    /// are present), while accurately compensating for the camera's shadow toe on low-key scenes
+    /// and highlight shoulder on high-key scenes.
+    @inlinable
+    public static func inverseCameraOOTF(_ displayLuminance: Float) -> Float {
+        let midGrey: Float = 0.18
+        let invGamma: Float = 1.0 / 1.30
+        let y = min(max(displayLuminance, 1e-5), 0.999)
+        let ratio = (y * (1 - midGrey)) / (midGrey * (1 - y))
+        return midGrey * pow(ratio, invGamma)
+    }
+
+    /// Strips solid near-black letterbox/pillarbox borders (up to 25% per edge) from an
+    /// interleaved RGBA linear buffer before quantile estimation so 4:3/16:9 embedded thumbnails
+    /// never skew the luminance distribution.
+    public static func stripBlackBorders(rgba: [Float], width: Int, height: Int) -> [Float] {
+        guard width >= 16, height >= 16, rgba.count >= width * height * 4 else { return rgba }
+        let threshold: Float = 0.001
+        func rowHasContent(_ y: Int) -> Bool {
+            let base = y * width * 4
+            for x in 0..<width {
+                let p = base + x * 4
+                if max(rgba[p], max(rgba[p + 1], rgba[p + 2])) > threshold { return true }
+            }
+            return false
+        }
+        func colHasContent(_ x: Int, top: Int, bottom: Int) -> Bool {
+            for y in top...bottom {
+                let p = (y * width + x) * 4
+                if max(rgba[p], max(rgba[p + 1], rgba[p + 2])) > threshold { return true }
+            }
+            return false
+        }
+        var top = 0, bottom = height - 1
+        while top < height / 4 && !rowHasContent(top) { top += 1 }
+        while bottom > height * 3 / 4 && !rowHasContent(bottom) { bottom -= 1 }
+        var left = 0, right = width - 1
+        while left < width / 4 && !colHasContent(left, top: top, bottom: bottom) { left += 1 }
+        while right > width * 3 / 4 && !colHasContent(right, top: top, bottom: bottom) { right -= 1 }
+        let cw = right - left + 1, ch = bottom - top + 1
+        guard cw < width || ch < height else { return rgba }
+        var cropped = [Float]()
+        cropped.reserveCapacity(cw * ch * 4)
+        for y in top...bottom {
+            let start = (y * width + left) * 4
+            cropped.append(contentsOf: rgba[start..<(start + cw * 4)])
+        }
+        return cropped
+    }
+
+    private static func weightedMedian(_ items: [(value: Float, weight: Float)]) -> Float {
+        let sorted = items.sorted { $0.value < $1.value }
+        let total = sorted.reduce(Float(0)) { $0 + $1.weight }
+        guard total > 0 else { return 0 }
+        let half = total * 0.5
+        var acc: Float = 0
+        for item in sorted {
+            acc += item.weight
+            if acc >= half { return item.value }
+        }
+        return sorted.last?.value ?? 0
+    }
+
+    /// Stops between a linear RAW decode and the camera's rendering of the same picture, from the
+    /// CIE luminances of both, each over the whole frame in any order.
+    ///
+    /// Samples a dense quantile grid over [3%, 97%], inverts the canonical photographic camera
+    /// OOTF (`inverseCameraOOTF`) across all well-exposed display luminances [0.012, 0.82], and
+    /// computes a mid-grey-centered Gaussian-weighted median with a weighted MAD dispersion check.
+    ///
+    /// - When `camera` matches `linear` 1:1 across the frame: returns `0` if `isLinearDNG` is true
+    ///   (an already display-referred Linear DNG such as a Lightroom export, which must not be
+    ///   lifted), or `nil` for a Bayer CFA file whose converter wrote an un-tone-mapped linear
+    ///   preview.
+    /// - Returns `nil` when fewer than 4 quantiles carry valid luminance, when dispersion exceeds
+    ///   0.65 stops (mismatched or unrelated preview), or when the estimate falls outside
+    ///   `cameraBrightnessRange`.
+    public static func cameraBrightnessEV(
+        linear: [Float], camera: [Float], isLinearDNG: Bool = false
+    ) -> Float? {
+        guard linear.count >= 256, camera.count >= 256 else { return nil }
+        let scene = linear.sorted(), rendered = camera.sorted()
+        let steps = 48
+        let midGrey: Float = 0.18
+        let sigma: Float = 0.85
+        var rawDiffs: [Float] = []
+        rawDiffs.reserveCapacity(steps)
+        var samples: [(value: Float, weight: Float)] = []
+        samples.reserveCapacity(steps)
+
+        for i in 0..<steps {
+            let q = 0.03 + 0.94 * Float(i) / Float(steps - 1)
+            let lin = scene[min(scene.count - 1, Int(q * Float(scene.count - 1)))]
+            let cam = rendered[min(rendered.count - 1, Int(q * Float(rendered.count - 1)))]
+            guard lin.isFinite, cam.isFinite, lin > 1e-4 else { continue }
+            if cam >= 0.015 && cam <= 0.88 {
+                rawDiffs.append(log2(cam / lin))
+            }
+            guard cam >= 0.012 && cam <= 0.82 else { continue }
+            let sceneFromCam = inverseCameraOOTF(cam)
+            let stops = log2(sceneFromCam / lin)
+            guard stops.isFinite else { continue }
+            let dist = log2(cam / midGrey)
+            let midWeight = exp(-0.5 * (dist / sigma) * (dist / sigma))
+            let edgeWeight = min(1, min(q / 0.06, (1 - q) / 0.06))
+            samples.append((stops, max(midWeight * edgeWeight, 1e-4)))
+        }
+
+        // Distinguish a 1:1 linear match: already display-referred Linear DNG -> 0 EV;
+        // Bayer CFA RAW with a converter's un-rendered linear preview -> nil (not a camera render).
+        if rawDiffs.count >= 8 {
+            let sortedRaw = rawDiffs.sorted()
+            let medRaw = sortedRaw[sortedRaw.count / 2]
+            let madRaw = sortedRaw.map { abs($0 - medRaw) }.sorted()[sortedRaw.count / 2]
+            if abs(medRaw) < 0.08 && madRaw < 0.05 {
+                return isLinearDNG ? 0 : nil
+            }
+        }
+
+        guard samples.count >= 4 else { return nil }
+        let median = weightedMedian(samples)
+        let mad = weightedMedian(samples.map { (abs($0.value - median), $0.weight) })
+        guard mad <= 0.65, cameraBrightnessRange.contains(median) else { return nil }
+        return median
+    }
+
+    /// Samples area-averaged CIE luminance Y directly from an already-decoded linear Rec.2020 RGBA
+    /// buffer onto a grid of up to `maxEdge` px on the long edge (zero extra RAW demosaic).
+    /// Area-averaging up to 6×6 samples per cell before clamping suppresses high-ISO single-pixel
+    /// shot noise so quantiles match downsampled camera previews even at ISO 12,800+.
+    public static func sampleLuminances(
+        linearRec2020 rgba: [Float], width: Int, height: Int, maxEdge: Int = 256
+    ) -> [Float] {
+        guard width > 0, height > 0, rgba.count >= width * height * 4 else { return [] }
+        let longEdge = max(width, height)
+        let target = max(1, maxEdge)
+        let sw = longEdge > target ? max(1, (width * target + longEdge / 2) / longEdge) : width
+        let sh = longEdge > target ? max(1, (height * target + longEdge / 2) / longEdge) : height
+        var out = [Float](repeating: 1e-6, count: sw * sh)
+        let wR: Float = 0.2627002, wG: Float = 0.6779981, wB: Float = 0.0593017
+        rgba.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            for gy in 0..<sh {
+                let y0 = (gy * height) / sh
+                let y1 = max(y0 + 1, ((gy + 1) * height) / sh)
+                let sy = max(1, (y1 - y0) / 6)
+                for gx in 0..<sw {
+                    let x0 = (gx * width) / sw
+                    let x1 = max(x0 + 1, ((gx + 1) * width) / sw)
+                    let sx = max(1, (x1 - x0) / 6)
+                    var sum: Float = 0
+                    var count = 0
+                    var y = y0
+                    while y < y1 {
+                        let rowBase = y * width * 4
+                        var x = x0
+                        while x < x1 {
+                            let p = rowBase + x * 4
+                            let luma = wR * base[p] + wG * base[p + 1] + wB * base[p + 2]
+                            if luma.isFinite {
+                                sum += luma
+                                count += 1
+                            }
+                            x += sx
+                        }
+                        y += sy
+                    }
+                    if count > 0 {
+                        out[gy * sw + gx] = max(sum / Float(count), 1e-6)
+                    }
+                }
+            }
+        }
+        return out
     }
 
 #if canImport(CoreImage)
@@ -203,9 +400,143 @@ public enum RawDecode {
         return filter.outputImage
     }
 
+    /// Shared lightweight context for reading embedded preview luminances without allocating a
+    /// new Metal CIContext on every RAW open.
+    private static let measurementContext: CIContext = {
+        var options: [CIContextOption: Any] = [
+            .cacheIntermediates: false,
+            .workingFormat: CIFormat.RGBAf,
+        ]
+        if let linearSRGB = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) {
+            options[.workingColorSpace] = linearSRGB
+        }
+        return CIContext(options: options)
+    }()
+
+    private static let brightnessSampleEdge = 256
+
+    /// Whether the ImageIO properties describe a non-Apple Linear DNG (already demosaiced /
+    /// potentially display-referred, such as a Lightroom export).
+    private static func isNonAppleLinearDNG(source: CGImageSource, filter: CIRAWFilter?) -> Bool {
+        if let filter, filter.isLocalToneMapSupported { return false }
+        guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              props[kCGImagePropertyDNGDictionary] != nil else { return false }
+        let tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
+        let make = (tiff?[kCGImagePropertyTIFFMake] as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if make == "apple" { return false }
+        return (props[kCGImagePropertyColorModel] as? String) == "RGB"
+    }
+
+    /// Reads linear CIE luminance of the camera's own embedded preview (never synthesizing one
+    /// from the RAW), with uniform black letterbox/pillarbox borders stripped.
+    private static func embeddedPreviewLuminances(source: CGImageSource) -> [Float]? {
+        guard let preview = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageIfAbsent: false,
+            kCGImageSourceCreateThumbnailFromImageAlways: false,
+            kCGImageSourceThumbnailMaxPixelSize: brightnessSampleEdge * 2,
+        ] as [CFString: Any] as CFDictionary) else { return nil }
+        return luminances(of: CIImage(cgImage: preview), stripBorders: true)
+    }
+
+    /// Stops to add to an ALREADY-decoded linear Rec.2020 RAW scene so it opens as bright as the
+    /// camera showed it (zero extra RAW demosaic).
+    public static func cameraBrightnessEV(
+        linearRec2020 rgba: [Float], width: Int, height: Int, url: URL,
+        filter: CIRAWFilter? = nil
+    ) -> Float {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let camera = embeddedPreviewLuminances(source: source) else {
+            return typicalCameraBrightnessEV
+        }
+        let linear = sampleLuminances(linearRec2020: rgba, width: width, height: height,
+                                      maxEdge: brightnessSampleEdge)
+        let isLinear = isNonAppleLinearDNG(source: source, filter: filter)
+        return cameraBrightnessEV(linear: linear, camera: camera, isLinearDNG: isLinear)
+            ?? typicalCameraBrightnessEV
+    }
+
+    /// The same measurement against an already-decoded linear Rec.2020 buffer from in-memory bytes.
+    public static func cameraBrightnessEV(
+        linearRec2020 rgba: [Float], width: Int, height: Int,
+        data: Data, identifierHint: String? = nil, filter: CIRAWFilter? = nil
+    ) -> Float {
+        let options = identifierHint.map { [kCGImageSourceTypeIdentifierHint: $0] as CFDictionary }
+        guard let source = CGImageSourceCreateWithData(data as CFData, options),
+              let camera = embeddedPreviewLuminances(source: source) else {
+            return typicalCameraBrightnessEV
+        }
+        let linear = sampleLuminances(linearRec2020: rgba, width: width, height: height,
+                                      maxEdge: brightnessSampleEdge)
+        let isLinear = isNonAppleLinearDNG(source: source, filter: filter)
+        return cameraBrightnessEV(linear: linear, camera: camera, isLinearDNG: isLinear)
+            ?? typicalCameraBrightnessEV
+    }
+
+    /// Stops to add to the linear decode of the RAW at `url` so it opens as bright as the camera
+    /// showed it: measured against the picture the camera embedded in the file, or
+    /// `typicalCameraBrightnessEV` where the file carries none that can be measured.
+    public static func cameraBrightnessEV(url: URL) -> Float {
+        guard let filter = CIRAWFilter(imageURL: url), filter.nativeSize != .zero else {
+            return typicalCameraBrightnessEV
+        }
+        return cameraBrightnessEV(filter: filter,
+                                  source: CGImageSourceCreateWithURL(url as CFURL, nil))
+    }
+
+    /// The same measurement of a RAW held in memory.
+    public static func cameraBrightnessEV(data: Data, identifierHint: String? = nil) -> Float {
+        guard let filter = filter(data: data, identifierHint: identifierHint) else {
+            return typicalCameraBrightnessEV
+        }
+        let options = identifierHint.map { [kCGImageSourceTypeIdentifierHint: $0] as CFDictionary }
+        return cameraBrightnessEV(filter: filter,
+                                  source: CGImageSourceCreateWithData(data as CFData, options))
+    }
+
+    private static func cameraBrightnessEV(filter: CIRAWFilter, source: CGImageSource?) -> Float {
+        guard let source,
+              let camera = embeddedPreviewLuminances(source: source) else {
+            return typicalCameraBrightnessEV
+        }
+        configure(filter, recipe: Recipe(targetLongEdge: brightnessSampleEdge))
+        guard let decoded = filter.outputImage,
+              let linear = luminances(of: decoded, stripBorders: false) else {
+            return typicalCameraBrightnessEV
+        }
+        let isLinear = isNonAppleLinearDNG(source: source, filter: filter)
+        return cameraBrightnessEV(linear: linear, camera: camera, isLinearDNG: isLinear)
+            ?? typicalCameraBrightnessEV
+    }
+
+    /// Linear CIE luminance of `image` reduced to `brightnessSampleEdge`, one value per pixel.
+    private static func luminances(of image: CIImage, stripBorders: Bool) -> [Float]? {
+        let extent = image.extent
+        guard !extent.isInfinite, extent.width >= 1, extent.height >= 1,
+              let linearSRGB = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) else { return nil }
+        let scale = min(1, CGFloat(brightnessSampleEdge) / max(extent.width, extent.height))
+        let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let width = Int(small.extent.width), height = Int(small.extent.height)
+        guard width > 0, height > 0 else { return nil }
+        var pixels = [Float](repeating: 0, count: width * height * 4)
+        measurementContext.render(small, toBitmap: &pixels, rowBytes: width * 16,
+                                  bounds: CGRect(x: small.extent.minX, y: small.extent.minY,
+                                                 width: CGFloat(width), height: CGFloat(height)),
+                                  format: .RGBAf, colorSpace: linearSRGB)
+        let active = stripBorders
+            ? stripBlackBorders(rgba: pixels, width: width, height: height)
+            : pixels
+        let count = active.count / 4
+        return (0..<count).map {
+            let luma = 0.2126 * active[$0 * 4] + 0.7152 * active[$0 * 4 + 1]
+                + 0.0722 * active[$0 * 4 + 2]
+            return max(luma.isFinite ? luma : 0, 1e-6)
+        }
+    }
+
     /// Applies the complete shared RAW-decoding policy.
     public static func configure(_ filter: CIRAWFilter, recipe: Recipe) {
-
+        filter.exposure = recipe.exposureEV
         filter.boostAmount = 0
         filter.boostShadowAmount = 0
         // Core Image subtracts a black offset from some DNGs by default — 5 on an iPhone's native

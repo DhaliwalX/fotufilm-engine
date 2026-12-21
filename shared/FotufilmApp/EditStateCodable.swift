@@ -141,6 +141,12 @@ extension EditState: Codable {
         lensFilterIDs = try c.decodeIfPresent([String].self, forKey: EditKey("lensFilterIDs")) ?? lensFilterIDs
         lensFilterMetering = try c.decodeIfPresent(String.self, forKey: EditKey("lensFilterMetering"))
             .flatMap(LensFilterCompensation.init(rawValue:)) ?? lensFilterMetering
+        // Legacy edits saved before Camera Brightness existed: preserve the sensor's level for any
+        // edit that already adjusted exposure, tone, grade, print timing or a local selection;
+        // upgrade untouched or film-only shelf RAWs to Camera Brightness on.
+        if !c.contains(EditKey("cameraBrightness")) {
+            cameraBrightness = !hasLightOrToneEdits
+        }
     }
 
     func encode(to encoder: Encoder) throws {

@@ -6,12 +6,15 @@ import { developNoFilmFast } from "./vogel-worker-client.js";
 export async function developImportPreview(
   source,
   controls,
-  { signal } = {},
+  { signal, cameraHighlightRollOff = false } = {},
 ) {
   if (signal?.aborted)
     throw new DOMException("Import cancelled.", "AbortError");
   const colorSpace = preferredCanvasColorSpace();
-  const result = await developNoFilmFast(source, controls || {}, { colorSpace });
+  const result = await developNoFilmFast(source, controls || {}, {
+    colorSpace,
+    cameraHighlightRollOff,
+  });
   if (!result || signal?.aborted)
     throw new DOMException("Import cancelled.", "AbortError");
   return { ...result, colorSpace };

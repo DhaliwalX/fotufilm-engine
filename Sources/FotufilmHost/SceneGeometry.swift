@@ -29,11 +29,15 @@ struct SceneGeometry: Decodable, Equatable {
     /// RAW Corrections: false develops a camera RAW from its uncorrected decode
     /// (`HostImage.uncorrected`), whose frame the rest of the geometry then applies to.
     var rawCorrections = true
+    /// Camera Brightness: true raises a camera RAW's scene to the level the camera showed the
+    /// picture at (`HostImage.cameraBrightnessEV`). Omitted in legacy wire requests -> false.
+    var cameraBrightness = false
 
     static let fullCrop: [[Double]] = [[0, 0], [1, 0], [1, 1], [0, 1]]
 
     private enum CodingKeys: String, CodingKey {
         case rotation, flip, straighten, perspectiveV, perspectiveH, crop, lens, rawCorrections
+        case cameraBrightness
     }
 
     init() {}
@@ -48,6 +52,7 @@ struct SceneGeometry: Decodable, Equatable {
         crop = try values.decodeIfPresent([[Double]].self, forKey: .crop) ?? Self.fullCrop
         lens = try values.decodeIfPresent(Lens.self, forKey: .lens).flatMap { $0.enabled ? $0 : nil }
         rawCorrections = try values.decodeIfPresent(Bool.self, forKey: .rawCorrections) ?? true
+        cameraBrightness = try values.decodeIfPresent(Bool.self, forKey: .cameraBrightness) ?? false
         guard (0...3).contains(rotation), abs(straighten) <= 15, crop.count == 4,
               crop.allSatisfy({ $0.count == 2 && $0.allSatisfy(\.isFinite) }) else {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,

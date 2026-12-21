@@ -1,6 +1,7 @@
 import { attachLinearPreview } from './linear-preview.js'
 import { readPhotoMetadata } from './photo-metadata.js'
 import { assetUrl } from './engine.js'
+import { measureRawCameraBrightness } from './camera-brightness.js'
 
 // Treat a decoded RAW like an image resource. Pixel buffers must stay opaque to state
 // inspection, which can otherwise enumerate millions of samples.
@@ -10,6 +11,7 @@ class RawImage {
     this.lensMetadata = { shot: lensShot }
     this.naturalWidth = width
     this.naturalHeight = height
+    this.cameraBrightnessEV = null
     // `scanSource`: what a negative's file says of its camera and decode (camera-profile.js).
     this.#pixels = { data, colors, sceneScale, profile, sceneKelvin, scanSource }
   }
@@ -120,6 +122,10 @@ export async function importRaw(file, options) {
   const image = await decodeRaw(file, options)
   const metadata = await readPhotoMetadata(file, options)
   image.lensMetadata = { ...metadata, shot: image.lensMetadata.shot || metadata.shot }
+  if (!options?.negative && !options?.exposure) {
+    options?.onProgress?.('Measuring camera brightness')
+    image.cameraBrightnessEV = await measureRawCameraBrightness(file, image)
+  }
   options?.onProgress?.('Preparing RAW preview')
   return attachLinearPreview(image, options)
 }

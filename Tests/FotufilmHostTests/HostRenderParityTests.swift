@@ -244,4 +244,97 @@ final class HostRenderParityTests: XCTestCase {
              "edit":{"stock":"gold200","params":{},"rawCorrections":false},"profileRequest":{"controls":{}}}
             """.utf8)).sizes.output.0, 40)
     }
+
+    func testCameraBrightnessLiftsWithoutRedecodeAndRollsOffNormalAndOriginal() throws {
+        let engine = try HostEngine()
+        let service = engine.service
+        // Sensor-linear RAW with a bright sky region (0.95) and midtone (0.18).
+        var rgba = [Float](repeating: 1, count: 40 * 30 * 4)
+        for i in 0..<(40 * 30) {
+            let sky = i < 40 * 15
+            rgba[i * 4] = sky ? 0.50 : 0.18
+            rgba[i * 4 + 1] = sky ? 0.70 : 0.18
+            rgba[i * 4 + 2] = sky ? 1.00 : 0.18
+            rgba[i * 4 + 3] = 1
+        }
+        let image = HostImage(rgba: rgba, width: 40, height: 30, contentHeadroom: 1)
+        image.isRAW = true
+        image.cameraBrightnessEV = 1.0
+        var redecodes = 0
+        image.decodeUncorrected = {
+            redecodes += 1
+            return HostImage(rgba: rgba, width: 40, height: 30, contentHeadroom: 1)
+        }
+        XCTAssertEqual((image.descriptor["cameraBrightness"] as? [String: Double])?["ev"], 1.0)
+        let handle = service.register(image)
+
+        func scenePixel(_ edit: String, stock: String = #""gold200""#, pixel: Int = 40 * 20) throws -> Float {
+            let prepared = try service.prepare(Data("""
+            {"handle":\(handle),"maxEdge":0,
+             "edit":{"stock":\(stock),"params":{}\(edit)},"profileRequest":{"controls":{}}}
+            """.utf8))
+            return try service.framedScene(prepared)[pixel * 4]
+        }
+
+        // Camera Brightness ON raises scene by +1 EV (0.18 -> 0.36) with zero RAW re-decode.
+        XCTAssertEqual(try scenePixel(#","cameraBrightness":true"#), 0.36, accuracy: 1e-5)
+        XCTAssertEqual(redecodes, 0)
+        // Works in Normal (stock: null) too, without dropping brightness.
+        XCTAssertEqual(try scenePixel(#","cameraBrightness":true"#, stock: "null"), 0.36, accuracy: 1e-5)
+        // Camera Brightness OFF or omitted in wire JSON stays at sensor level (0.18).
+        XCTAssertEqual(try scenePixel(#","cameraBrightness":false"#), 0.18, accuracy: 1e-5)
+        XCTAssertEqual(try scenePixel(""), 0.18, accuracy: 1e-5)
+        XCTAssertEqual(redecodes, 0)
+
+        // Normal SDR render with Camera Brightness ON rolls off lifted sky smoothly (< 255)
+        // instead of hard-clipping blue sky channels to 255.
+        #if canImport(ImageIO)
+        func decodePNG(_ bytes: [UInt8]) throws -> [UInt8] {
+            let data = Data(bytes) as CFData
+            let src = try XCTUnwrap(CGImageSourceCreateWithData(data, nil))
+            let cg = try XCTUnwrap(CGImageSourceCreateImageAtIndex(src, 0, nil))
+            var out = [UInt8](repeating: 0, count: cg.width * cg.height * 4)
+            let ok = out.withUnsafeMutableBytes { raw -> Bool in
+                guard let ctx = CGContext(
+                    data: raw.baseAddress, width: cg.width, height: cg.height,
+                    bitsPerComponent: 8, bytesPerRow: cg.width * 4,
+                    space: cg.colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3)!,
+                    bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+                ) else { return false }
+                ctx.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+                return true
+            }
+            XCTAssertTrue(ok)
+            return out
+        }
+
+        let normalOn = try service.call("render", params: Data("""
+        {"handle":\(handle),"maxEdge":0,"original":true,
+         "edit":{"stock":null,"params":{},"cameraBrightness":true},"profileRequest":{"controls":{}}}
+        """.utf8), payload: UnsafeRawBufferPointer(start: nil, count: 0))
+        let normalJson = try JSONSerialization.jsonObject(with: normalOn.json) as! [String: Any]
+        let payloads = normalJson["payloads"] as! [String: [Int]]
+        let previewRange = payloads["preview"]!
+        let origRange = payloads["original"]!
+        let previewBytes = try decodePNG(Array(normalOn.payload[previewRange[0]..<(previewRange[0] + previewRange[1])]))
+        let origBytes = try decodePNG(Array(normalOn.payload[origRange[0]..<(origRange[0] + origRange[1])]))
+        // Sky pixel (row 0, col 0): blue channel is smoothly rolled below hard clip 255, and R < G < B preserved.
+        XCTAssertLessThan(previewBytes[2], 255)
+        XCTAssertGreaterThan(previewBytes[2], previewBytes[1])
+        XCTAssertGreaterThan(previewBytes[1], previewBytes[0])
+        // Compare Original matches the lifted, shouldered sky & midtone level when Camera Brightness is ON.
+        let midOffset = (40 * 20) * 4
+        XCTAssertEqual(Double(origBytes[midOffset]), Double(previewBytes[midOffset]), accuracy: 2.0)
+
+        // Compare Original when Camera Brightness is OFF shows the darker unlifted sensor level.
+        let normalOff = try service.call("render", params: Data("""
+        {"handle":\(handle),"maxEdge":0,"original":true,
+         "edit":{"stock":null,"params":{},"cameraBrightness":false},"profileRequest":{"controls":{}}}
+        """.utf8), payload: UnsafeRawBufferPointer(start: nil, count: 0))
+        let offJson = try JSONSerialization.jsonObject(with: normalOff.json) as! [String: Any]
+        let offOrigRange = (offJson["payloads"] as! [String: [Int]])["original"]!
+        let offOrigBytes = try decodePNG(Array(normalOff.payload[offOrigRange[0]..<(offOrigRange[0] + offOrigRange[1])]))
+        XCTAssertLessThan(offOrigBytes[midOffset], origBytes[midOffset] - 30)
+        #endif
+    }
 }

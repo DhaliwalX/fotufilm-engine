@@ -142,11 +142,24 @@ Section gradeSection(InspectorControls c) {
 Section lensAndFiltersSection(InspectorControls c) {
   final filters = (c.edit['filters'] as List?) ?? const [];
   final lens = {...defaultLens, ...((c.edit['lens'] as Map?) ?? const {})};
+  final rawChanged = c.editor.active?.raw == true && c.edit['rawCorrections'] == false;
+  final brightnessChanged = !printsNegative(c.edit) &&
+      c.editor.active?.descriptor['cameraBrightness'] != null &&
+      c.edit['cameraBrightness'] == false;
   return Section(
     title: 'Lens & Filters',
     initiallyOpen: false,
-    changed: filters.isNotEmpty || lens['enabled'] == true || hasLensAdjustments(lens),
-    onReset: () => c.editor.change({'filters': [], 'lens': defaultLens}),
+    changed: filters.isNotEmpty ||
+        lens['enabled'] == true ||
+        hasLensAdjustments(lens) ||
+        rawChanged ||
+        brightnessChanged,
+    onReset: () => c.editor.change({
+      'filters': [],
+      'lens': defaultLens,
+      'rawCorrections': true,
+      'cameraBrightness': true,
+    }),
     children: [
       FlatSections(
         gap: Metrics.controlGap,

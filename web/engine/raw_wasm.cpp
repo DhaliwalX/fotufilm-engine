@@ -163,4 +163,15 @@ float raw_camera_to_xyz(unsigned index) {
 float raw_scene_scale() { return sceneScale; }
 void *raw_pixels() { return image ? image->data : nullptr; }
 const char *raw_error() { return libraw_strerror(status); }
+int raw_is_dng() { return decoder && decoder->imgdata.idata.dng_version != 0 ? 1 : 0; }
+int raw_is_linear_dng() {
+    if (!decoder || decoder->imgdata.idata.dng_version == 0) return 0;
+    const char *make = decoder->imgdata.idata.make;
+    const bool isApple = (make[0] == 'A' || make[0] == 'a') && (make[1] == 'p' || make[1] == 'P');
+    return (!isApple && decoder->imgdata.idata.filters == 0) ? 1 : 0;
+}
+int raw_unpack_thumb() { return decoder ? decoder->unpack_thumb() : LIBRAW_OUT_OF_ORDER_CALL; }
+int raw_thumb_format() { return decoder ? int(decoder->imgdata.thumbnail.tformat) : 0; }
+void *raw_thumb_data() { return decoder ? decoder->imgdata.thumbnail.thumb : nullptr; }
+unsigned raw_thumb_length() { return decoder ? decoder->imgdata.thumbnail.tlength : 0; }
 }

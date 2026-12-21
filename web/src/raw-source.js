@@ -68,7 +68,14 @@ export function rawSource(
     !direct && (lensTable || (!image.raw && !image.linear))
       ? linearSampler(image)
       : null;
-  const sampleScale = image.linear ? 1 : sceneScale / 65535;
+  const cameraGain =
+    edit?.cameraBrightness === true &&
+    !edit?.negative &&
+    Number.isFinite(image?.cameraBrightnessEV) &&
+    image.cameraBrightnessEV !== 0
+      ? Math.pow(2, image.cameraBrightnessEV)
+      : 1;
+  const sampleScale = (image.linear ? 1 : sceneScale / 65535) * cameraGain;
   function point(u, v) {
     // Native order: lens correction → orientation → straighten → perspective → crop.
     // Pull pixels through the inverse operations to resample the scene only once.
@@ -113,6 +120,13 @@ export function rawSource(
           const from = ((top + y) * width + left) * 4;
           output.set(data.subarray(from, from + w * 4), y * w * 4);
         }
+        if (cameraGain !== 1) {
+          for (let i = 0; i < output.length; i += 4) {
+            output[i] *= cameraGain;
+            output[i + 1] *= cameraGain;
+            output[i + 2] *= cameraGain;
+          }
+        }
         return output;
       }
       for (let y = 0; y < h; y++)
@@ -127,7 +141,7 @@ export function rawSource(
               const [sx, sy, gain] = lensTable
                 ? lensSample(lensTable, u, v, originalWidth, originalHeight, c)
                 : [u * originalWidth - 0.5, v * originalHeight - 0.5, 1];
-              output[i + c] = sample(sx, sy, c) * gain;
+              output[i + c] = sample(sx, sy, c) * gain * cameraGain;
             }
             output[i + 3] = 1;
             continue;
@@ -258,5 +272,9 @@ export function scaledRawImage(image, maxEdge = 2048) {
       pixels[out + 3] = 1;
     }
   }
-  return new LinearImage({ pixels, width: dstW, height: dstH });
+  const working = new LinearImage({ pixels, width: dstW, height: dstH });
+  if (Number.isFinite(image.cameraBrightnessEV)) {
+    working.cameraBrightnessEV = image.cameraBrightnessEV;
+  }
+  return working;
 }

@@ -19,14 +19,22 @@ struct CoreImageDecoder: HostImageDecoder {
     #endif
 
     func decode(_ url: URL) throws -> HostImage {
-        try Self.decode(url, correctsLens: nil)
+        try Self.decode(url, correctsLens: nil, measureCameraBrightness: false)
+    }
+
+    /// A photograph opened for editing measures Camera Brightness directly from the decoded working
+    /// buffer (zero extra RAW demosaic). A scan, and any plain reader, opens through `decode`.
+    func decodePhotograph(_ url: URL) throws -> HostImage {
+        try Self.decode(url, correctsLens: nil, measureCameraBrightness: true)
     }
 
     /// `correctsLens` false leaves out Core Image's lens correction, for RAW Corrections off;
     /// Core Image always delivers the camera's crop. Nil keeps its own choice.
-    private static func decode(_ url: URL, correctsLens: Bool?) throws -> HostImage {
+    private static func decode(_ url: URL, correctsLens: Bool?,
+                               measureCameraBrightness: Bool) throws -> HostImage {
         let (scene, naturalWidth, naturalHeight) = try SceneImage.decodeWorking(
-            url: url, workingLongEdge: Self.workingLongEdge, correctsLens: correctsLens)
+            url: url, workingLongEdge: Self.workingLongEdge, correctsLens: correctsLens,
+            measureCameraBrightness: measureCameraBrightness)
         let isWorking = scene.width < naturalWidth || scene.height < naturalHeight
         let image: HostImage
         if isWorking {
@@ -59,6 +67,7 @@ struct CoreImageDecoder: HostImageDecoder {
         image.sensorFrame = SensorFrame.read(url: url)
         image.cameraSensor = scene.cameraSensor
         image.isRAW = RawDecode.isRaw(url: url)
+        image.cameraBrightnessEV = scene.cameraBrightnessEV
         if image.isRAW {
             image.decodeReduced = { longEdge in
                 let scene = try autoreleasepool {
@@ -68,7 +77,13 @@ struct CoreImageDecoder: HostImageDecoder {
                 return (scene.rgba, scene.width, scene.height)
             }
             if correctsLens == nil {
-                image.decodeUncorrected = { try Self.decode(url, correctsLens: false) }
+                let measuredEV = scene.cameraBrightnessEV
+                image.decodeUncorrected = {
+                    let uncorrected = try Self.decode(url, correctsLens: false,
+                                                      measureCameraBrightness: false)
+                    uncorrected.cameraBrightnessEV = measuredEV
+                    return uncorrected
+                }
             }
         }
         return image

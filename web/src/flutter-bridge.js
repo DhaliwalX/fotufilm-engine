@@ -216,6 +216,9 @@ async function importFile({ name, type, path, negative = false }, bytes) {
       identity: null,
       ...(headroom > 1.01 ? { hdr: { headroom } } : {}),
       ...(image.raw ? { original: { name } } : {}),
+      ...(Number.isFinite(image.cameraBrightnessEV)
+        ? { cameraBrightness: { ev: image.cameraBrightnessEV } }
+        : {}),
       ...(video ? { video } : {}),
       ...(image.negative ? { negative: image.negative } : {}),
     },
@@ -307,6 +310,7 @@ function originalGeometryKey(params, framePlan = null) {
     e.crop ?? null,
     e.cropShape ?? null,
     e.lens ?? null,
+    e.cameraBrightness === true,
     e.negative?.scanEncoding ?? null,
     e.printFrame && e.printFrame !== "none" ? e.printFrame : null,
     framePlan

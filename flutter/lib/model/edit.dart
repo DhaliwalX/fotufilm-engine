@@ -24,6 +24,7 @@ Json defaultEdit(Catalogue catalogue, [String? stock, String? filmMedium]) => {
       'medium': filmMedium,
       'mediumFollowsFilm': true,
       'rawCorrections': true,
+      'cameraBrightness': true,
       'printFrame': 'none',
       'printFrameEdgePrinting': true,
       'printFrameNumber': 1,

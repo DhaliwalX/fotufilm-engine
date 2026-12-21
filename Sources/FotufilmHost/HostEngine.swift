@@ -63,6 +63,9 @@ public final class HostImage {
     /// Decodes the file again no larger than needed for a long edge (twice it, for a RAW's
     /// demosaic), as the Mac app decodes an uncropped preview; nil where it reduces the full decode.
     var decodeReduced: ((_ longEdge: Int) throws -> (rgba: [Float], width: Int, height: Int))?
+    /// Stops Camera Brightness adds to this camera RAW so it matches the camera's own rendering;
+    /// nil when not a camera RAW photograph (or for scanned negatives and plain reads).
+    var cameraBrightnessEV: Float?
     /// Decodes a camera RAW again with none of the camera's corrections (RAW Corrections off):
     /// no lens distortion or vignetting correction, and where the decoder can, the whole sensor
     /// area instead of the camera's crop. Made on first use and kept with this one.
@@ -80,6 +83,7 @@ public final class HostImage {
         if let uncorrectedImage { return uncorrectedImage }
         guard let decodeUncorrected else { return nil }
         let made = try decodeUncorrected()
+        if made.cameraBrightnessEV == nil { made.cameraBrightnessEV = cameraBrightnessEV }
         uncorrectedImage = made
         return made
     }
@@ -90,6 +94,9 @@ public final class HostImage {
         if contentHeadroom > 1 { descriptor["hdr"] = ["headroom": contentHeadroom] }
         if let video { descriptor["video"] = video.descriptor }
         if let originalFile { descriptor["original"] = ["name": originalFile.lastPathComponent] }
+        if let cameraBrightnessEV {
+            descriptor["cameraBrightness"] = ["ev": Double(cameraBrightnessEV)]
+        }
         // The editor's format picker says what an unpicked gauge follows, as the Mac app's does.
         if let sensorFrame {
             descriptor["sensor"] = ["gauge": sensorFrame.gauge.id, "frameSize": sensorFrame.frameSize]
@@ -97,12 +104,19 @@ public final class HostImage {
         return descriptor
     }
 
-    /// Scene light as the screen shows the photograph before any film: Display P3, clipped.
-    func display(_ scene: [Float], width: Int, height: Int) -> [UInt8] {
+    /// Scene light as the screen shows the photograph before any film: Display P3. When
+    /// `rollOffHighlights` is true (a lifted camera RAW in Compare Original or import preview),
+    /// applies the hue-preserving photographic SDR highlight roll-off above the knee so raised
+    /// skies never clip.
+    func display(_ scene: [Float], width: Int, height: Int,
+                 rollOffHighlights: Bool = false) -> [UInt8] {
         var display = [Float](repeating: 1, count: width * height * 4)
         for i in 0..<(width * height) {
-            let p3 = ColorScience.linearRec2020ToDisplayP3(
+            var p3 = ColorScience.linearRec2020ToDisplayP3(
                 SIMD3(scene[i * 4], scene[i * 4 + 1], scene[i * 4 + 2]))
+            if rollOffHighlights {
+                p3 = ColorScience.cameraHighlightRollOff(p3)
+            }
             display[i * 4] = p3.x
             display[i * 4 + 1] = p3.y
             display[i * 4 + 2] = p3.z
@@ -676,6 +690,7 @@ public final class HostEngine {
                         exactMath: Bool = false, unexposedEdge: UnexposedEdge.Develop? = nil,
                         cameraSensor: CameraSensorObservation? = nil,
                         engineOverride: HostRenderEngine? = nil,
+                        cameraHighlightRollOff: Bool = false,
                         into target: Target) throws {
         if let reading = edit.negativeReading {
             return try printNegative(scene, width: width, height: height, reading: reading,
@@ -698,7 +713,8 @@ public final class HostEngine {
         }
         try develop(scene, width: width, height: height, film: film, options: options,
                     frameIndex: frameIndex, realtime: realtime, exactMath: exactMath,
-                    engineOverride: engineOverride, into: target)
+                    engineOverride: engineOverride,
+                    cameraHighlightRollOff: cameraHighlightRollOff, into: target)
     }
 
     private func applyVogelPrintToneDefaults(_ options: inout FotufilmEngine.Options,
@@ -804,11 +820,14 @@ public final class HostEngine {
     }
 
     /// Develops with an explicit film and options: a step of the pipeline walk, for instance.
-    /// `film` nil develops with no film.
+    /// `film` nil develops with no film. When `cameraHighlightRollOff` is true with no film in
+    /// SDR 8-bit delivery, applies `ColorScience.cameraHighlightRollOff` before quantization so a
+    /// lifted camera RAW keeps smooth highlights without clipping skies.
     public func develop(_ scene: [Float], width: Int, height: Int, film: FilmStock?,
                         options: FotufilmEngine.Options, frameIndex: UInt64 = 0,
                         realtime: Bool = false, exactMath: Bool = false,
                         engineOverride: HostRenderEngine? = nil,
+                        cameraHighlightRollOff: Bool = false,
                         into target: Target) throws {
         let stock = film ?? .noFilm
         let shouldContinue = continuation()
@@ -822,15 +841,18 @@ public final class HostEngine {
         // Cineon Log delivers code values, not light: they are shown as the signal they are, a
         // flat scan, with no shoulder and no transfer, and a float target receives them verbatim.
         let codeValues = film.map { options.paper(for: $0).deliversCodeValues } ?? false
+        let rollOffNoFilm = film == nil && cameraHighlightRollOff
+            && target.format == .rgba8DisplayP3 && !codeValues
         try dev.develop(
             scene, width: width, height: height, stock: stock, noFilm: film == nil,
             options: options, pace: HostDevelopPace(frameIndex: frameIndex, realtime: realtime,
                                                     exactMath: exactMath),
-            encode: target.format == .rgba8DisplayP3 && !codeValues,
+            encode: target.format == .rgba8DisplayP3 && !codeValues && !rollOffNoFilm,
             knee: film == nil ? nil : knee, shouldContinue: shouldContinue,
             deliver: { rows, range, encoded in
                 self.deliver(rows, rows: range, width: width, encoded: encoded || codeValues,
-                             knee: knee, seed: seed, target: target)
+                             knee: rollOffNoFilm ? 1 : knee, seed: seed,
+                             cameraHighlightRollOff: rollOffNoFilm && !encoded, target: target)
             })
     }
 
@@ -917,12 +939,22 @@ public final class HostEngine {
     }
 
     private func deliver(_ rows: UnsafeBufferPointer<Float>, rows range: Range<Int>, width: Int,
-                         encoded: Bool, knee: Float, seed: UInt32, target: Target) {
+                         encoded: Bool, knee: Float, seed: UInt32,
+                         cameraHighlightRollOff: Bool = false, target: Target) {
         switch target.format {
         case .rgba8DisplayP3:
             if encoded {
                 DisplayEncoding.quantize8(encoded: rows, rows: range, width: width,
                                           into: target.pixels, rowBytes: target.rowBytes, seed: seed)
+            } else if cameraHighlightRollOff {
+                let count = range.count * width
+                var rolled = Array(UnsafeBufferPointer(start: rows.baseAddress, count: count * 4))
+                ColorScience.applyCameraHighlightRollOff(&rolled, pixelCount: count)
+                rolled.withUnsafeBufferPointer { buf in
+                    DisplayEncoding.quantize8(linear: buf, rows: range, width: width, knee: 1,
+                                              into: target.pixels, rowBytes: target.rowBytes,
+                                              seed: seed)
+                }
             } else {
                 DisplayEncoding.quantize8(linear: rows, rows: range, width: width, knee: knee,
                                           into: target.pixels, rowBytes: target.rowBytes, seed: seed)

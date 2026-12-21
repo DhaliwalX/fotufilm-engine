@@ -219,6 +219,7 @@ void main() {
       expect(restored['printFrameCamera'], 'panoramic');
       for (final bad in [
         {'rawCorrections': 'no'},
+        {'cameraBrightness': 1},
         {'printFrameFraming': [0, 2]},
         {'printFrameNumber': 99},
         {'printFrameCount': 5},
@@ -227,6 +228,36 @@ void main() {
         expect(() => restoreEdit(editText({...edit, ...bad}), catalogue, stocks),
             throwsA(isA<EditProblem>()));
       }
+    });
+
+    test('camera brightness defaults on, migrates smartly on legacy edits, and stays per-photo', () {
+      final fresh = defaultEdit(catalogue, 'gold200');
+      expect(fresh['cameraBrightness'], isTrue);
+      expect(restoreEdit(editText(fresh), catalogue, stocks)['cameraBrightness'], isTrue);
+
+      // Legacy edit without key and with zero light/tone edits (even with a film picked) upgrades ON.
+      final untouchedLegacy = copyEdit(fresh)
+        ..['stock'] = 'portra400'
+        ..remove('cameraBrightness');
+      expect(restoreEdit(editText(untouchedLegacy), catalogue, stocks)['cameraBrightness'], isTrue);
+
+      // Legacy edit without key that already adjusted exposure or tone stays OFF to preserve its look.
+      final editedLegacy = withParam(copyEdit(fresh), 'ev', 0.8)..remove('cameraBrightness');
+      expect(restoreEdit(editText(editedLegacy), catalogue, stocks)['cameraBrightness'], isFalse);
+      final printEditedLegacy = copyEdit(fresh)
+        ..['profile'] = {'printExposure': 0.5}
+        ..remove('cameraBrightness');
+      expect(restoreEdit(editText(printEditedLegacy), catalogue, stocks)['cameraBrightness'], isFalse);
+
+      // Per-photo decode setting: Copy/Paste Settings does not carry cameraBrightness.
+      expect(sectionOf(catalogue, 'cameraBrightness'), isNull);
+      final pasted = pasteSettings(
+          catalogue,
+          restoreEdit(editText(editedLegacy), catalogue, stocks),
+          CopiedSettings(defaultSections(catalogue) + ['lensCorrection'], fresh));
+      expect(pasted['cameraBrightness'], isFalse);
+      expect(historyTitle(copyEdit(fresh)..['cameraBrightness'] = false, fresh),
+          'Camera Brightness');
     });
 
     test('a damaged edit or a film not installed is refused', () {

@@ -136,6 +136,27 @@ struct PortableImageDecoder: HostImageDecoder {
         return try Self.decode(url, options: UInt32(FFC_DECODE_SCENE))
     }
 
+    /// A photograph opened for editing measures Camera Brightness on its already-decoded linear
+    /// Rec. 2020 buffer via LibRaw's embedded preview (Linux, Windows, Android).
+    func decodePhotograph(_ url: URL) throws -> HostImage {
+        let image = try decode(url)
+        guard image.isRAW else { return image }
+        let (w, h) = image.workingSize
+        let pixels = image.scene(width: w, height: h)
+        var ev: Float = 0.88
+        var error = [CChar](repeating: 0, count: 256)
+        let rc = url.path.withCString { cPath in
+            pixels.withUnsafeBufferPointer { buf in
+                ffc_raw_camera_brightness(cPath, buf.baseAddress, UInt32(w), UInt32(h),
+                                          &ev, &error, error.count)
+            }
+        }
+        if rc == 0, ev.isFinite {
+            image.cameraBrightnessEV = ev
+        }
+        return image
+    }
+
     /// With FFC_DECODE_SENSOR_AREA, a RAW's whole visible sensor area, for RAW Corrections off;
     /// LibRaw corrects no lens either way.
     private static func decode(_ url: URL, options: UInt32) throws -> HostImage {
@@ -153,8 +174,10 @@ struct PortableImageDecoder: HostImageDecoder {
                 return (reduced.rgba, reduced.width, reduced.height)
             }
             if options & UInt32(FFC_DECODE_SENSOR_AREA) == 0 {
-                image.decodeUncorrected = {
-                    try Self.decode(url, options: options | UInt32(FFC_DECODE_SENSOR_AREA))
+                image.decodeUncorrected = { [weak image] in
+                    let uncorrected = try Self.decode(url, options: options | UInt32(FFC_DECODE_SENSOR_AREA))
+                    uncorrected.cameraBrightnessEV = image?.cameraBrightnessEV
+                    return uncorrected
                 }
             }
         }

@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import '../../model/catalogue.dart';
 import '../../model/editor.dart';
 import '../../model/lens.dart';
+import '../../model/negative_document.dart';
 import '../kit/kit.dart';
 import '../theme/theme.dart';
 
@@ -37,6 +38,14 @@ class LensSection extends StatelessWidget {
     final amount = catalogue.catalogueSlider('lensAmount', 'Lens');
     final profileID = lens['profileID'] as String?;
     final raw = catalogue.control('rawCorrections');
+    final brightness = catalogue.control('cameraBrightness');
+    final brightnessInfo = doc?.descriptor['cameraBrightness'] as Map?;
+    final brightnessEV = (brightnessInfo?['ev'] as num?)?.toDouble();
+    final showCameraBrightness =
+        doc != null && brightnessInfo != null && !printsNegative(editor.edit);
+    final evReadout = brightnessEV != null && brightnessEV.isFinite
+        ? '${brightnessEV >= 0 ? '+' : ''}${brightnessEV.toStringAsFixed(1)} EV'
+        : null;
     return Section(title: 'Lens', children: [
       // The browser's RAW decoder corrects nothing, so it has no RAW Corrections to turn off.
       if (doc != null && doc.raw && !kIsWeb)
@@ -45,6 +54,14 @@ class LensSection extends StatelessWidget {
           detail: raw['detail'] as String?,
           value: editor.edit['rawCorrections'] as bool? ?? true,
           onChanged: (on) => editor.change({'rawCorrections': on}),
+        ),
+      if (showCameraBrightness)
+        SwitchRow(
+          label: brightness['title'] as String,
+          detail: brightness['detail'] as String?,
+          readout: evReadout,
+          value: editor.edit['cameraBrightness'] == true,
+          onChanged: (on) => editor.change({'cameraBrightness': on}),
         ),
       SwitchRow(
         label: correction['title'] as String,

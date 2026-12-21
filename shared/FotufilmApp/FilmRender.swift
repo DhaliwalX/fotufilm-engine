@@ -184,8 +184,9 @@ enum FilmRender {
         /// develops the reading it was made with. Nil and false for a photograph.
         var negative: WebNativeEdit.Negative?
         var printsPlain: Bool
-        /// RAW Corrections, which decide the decode itself.
+        /// RAW Corrections and Camera Brightness, which decide the decode itself.
         var rawCorrections: Bool
+        var cameraBrightness: Bool
 
         init(state: EditState, longEdge: Int?,
              viewport: PreviewViewport? = nil) {
@@ -204,6 +205,7 @@ enum FilmRender {
             negative = state.negative
             printsPlain = state.negative != nil && !state.hasFilm
             rawCorrections = state.rawCorrections
+            cameraBrightness = state.raisesToCameraBrightness
         }
     }
 
@@ -252,6 +254,9 @@ enum FilmRender {
         /// Set on a piece of film larger than the aperture (`developFilm(beyond:...)`): where the
         /// photograph stands in it, and the levels it prints on.
         var unexposedEdge: UnexposedEdge.Develop? = nil
+        /// Whether this scene was lifted to Camera Brightness from a camera RAW and should apply
+        /// the hue-preserving photographic SDR highlight roll-off when developed in Normal (no film).
+        var cameraHighlightRollOff: Bool = false
         /// Set on a scanned negative's scene: what its whole framing measures, which a film reads
         /// the scan by (`NegativeDocument.reading`). The pixels are then the framed scan, linear
         /// Rec. 2020, except in Normal, where they are already its plain positive.
@@ -456,11 +461,13 @@ enum FilmRender {
                 guard let scan = document.source(state) else { return nil }
                 return decodeLongEdge.map { downsample(scan, longEdge: $0) } ?? scan
             }
+            let measuredEV: Float = source.isRaw ? source.cameraBrightnessEV : 0
             return source.decoded(longEdge: decodeLongEdge, neutralKelvin: fixedCaptureIlluminant,
                                   upright: upright,
                                   decodeMode: .expandedHDR,
                                   correctingLens: lens.supersedesDecoder || !state.rawCorrections
-                                      ? false : nil)
+                                      ? false : nil,
+                                  rawExposureEV: state.raisesToCameraBrightness ? measuredEV : 0)
         }) else { return nil }
         // What the scan's framing reads as, measured on the whole framing so a viewport, a strip
         // tile and the export all print alike; and in Normal, the plain positive laid down.
@@ -740,6 +747,7 @@ enum FilmRender {
                          }
                          return resample(framed, pixelSize: CGSize(width: width, height: height))
                      },
+                     cameraHighlightRollOff: source.isRaw && state.raisesToCameraBrightness && document == nil,
                      scanMeasure: scanMeasure)
     }
 
@@ -817,6 +825,7 @@ enum FilmRender {
                      viewport: scene.viewport,
                      sensorFrame: scene.sensorFrame,
                      takingAperture: scene.takingAperture,
+                     cameraHighlightRollOff: scene.cameraHighlightRollOff,
                      scanMeasure: scene.scanMeasure)
     }
 
@@ -1729,6 +1738,41 @@ struct PhotoSource: @unchecked Sendable {
         return document
     }
     var isRaw: Bool { descriptor.kind == .raw }
+    /// Stops Camera Brightness adds to this camera RAW: measured against the camera's own
+    /// embedded preview the first time it is asked for, then cached across copies. Zero for any
+    /// non-RAW or scan source.
+    var cameraBrightnessEV: Float {
+        guard isRaw, case .file(let data) = payload else { return 0 }
+        return cameraBrightness.value {
+            RawDecode.cameraBrightnessEV(data: data, identifierHint: rawHint)
+        }
+    }
+    /// Non-blocking view of `cameraBrightnessEV` once measured off the main thread.
+    var measuredCameraBrightnessEV: Float? {
+        guard isRaw else { return nil }
+        return cameraBrightness.cached
+    }
+    private let cameraBrightness = MeasuredOnce()
+
+    private final class MeasuredOnce: @unchecked Sendable {
+        private let lock = NSLock()
+        private var measured: Float?
+
+        var cached: Float? {
+            lock.lock()
+            defer { lock.unlock() }
+            return measured
+        }
+
+        func value(_ measure: () -> Float) -> Float {
+            lock.lock()
+            defer { lock.unlock() }
+            if let measured { return measured }
+            let made = measure()
+            measured = made
+            return made
+        }
+    }
     var camera: CameraIdentity? { descriptor.camera }
     var orientation: CGImagePropertyOrientation { descriptor.orientation }
     var pixelSize: CGSize { descriptor.pixelSize }
@@ -1893,7 +1937,8 @@ struct PhotoSource: @unchecked Sendable {
     func decoded(longEdge: Int? = nil, neutralKelvin: Float? = nil,
                  upright: Bool = true,
                  decodeMode: DecodeMode = .expandedHDR,
-                 correctingLens: Bool? = nil) -> CIImage? {
+                 correctingLens: Bool? = nil,
+                 rawExposureEV: Float = 0) -> CIImage? {
         var decoded: CIImage?
         if case .scan(let document) = payload {
             // The scan as scanned: what a picture of the negative itself shows.
@@ -1903,7 +1948,8 @@ struct PhotoSource: @unchecked Sendable {
                                       recipe: RawDecode.Recipe(
                                         neutralKelvin: neutralKelvin,
                                         targetLongEdge: longEdge,
-                                        correctsLens: correctingLens))
+                                        correctsLens: correctingLens,
+                                        exposureEV: rawExposureEV))
         } else if let data {
             switch decodeMode {
             case .coreImageToneMappedSDR:
