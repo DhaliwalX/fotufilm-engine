@@ -162,8 +162,27 @@ enum WindowChannel {
 /// beside the editor's clock, which starts, moves and stops it with the transport.
 enum SoundtrackChannel {
   private static var player: AVPlayer?
-  /// Bumped by each play and pause, so a seek that lands late does not start a stopped sound.
+  /// Bumped by each cue and pause, so a seek that lands late does not start a stopped sound.
   private static var generation = 0
+  /// Where the sound was last cued, whether it is there yet, and the rate to start at once it is.
+  private static var cued: Double?
+  private static var ready = false
+  private static var wanted: Float?
+
+  private static func cue(_ sound: AVPlayer, at seconds: Double) {
+    generation += 1
+    let asked = generation
+    (cued, ready, wanted) = (seconds, false, nil)
+    sound.pause()
+    sound.seek(to: CMTime(seconds: seconds, preferredTimescale: 48_000),
+               toleranceBefore: .zero, toleranceAfter: .zero) { done in
+      DispatchQueue.main.async {
+        guard done, asked == generation else { return }
+        ready = true
+        if let rate = wanted { sound.rate = rate }
+      }
+    }
+  }
 
   static func register(with controller: FlutterViewController) {
     let channel = FlutterMethodChannel(name: "fotufilm/soundtrack",
@@ -173,6 +192,7 @@ enum SoundtrackChannel {
       switch call.method {
       case "load":
         generation += 1
+        cued = nil
         player?.pause()
         player = nil
         if let path = arguments["path"] as? String, FileManager.default.isReadableFile(atPath: path) {
@@ -180,21 +200,19 @@ enum SoundtrackChannel {
           sound.automaticallyWaitsToMinimizeStalling = false
           player = sound
         }
+      case "cue":
+        if let sound = player { cue(sound, at: arguments["time"] as? Double ?? 0) }
       case "play":
         guard let sound = player else { break }
-        generation += 1
-        let started = generation
+        let time = arguments["time"] as? Double ?? 0
         let rate = Float(arguments["rate"] as? Double ?? 1)
         sound.isMuted = arguments["muted"] as? Bool ?? false
-        sound.pause()
-        let time = CMTime(seconds: arguments["time"] as? Double ?? 0, preferredTimescale: 48_000)
-        sound.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { done in
-          DispatchQueue.main.async {
-            if done && started == generation { sound.rate = rate }
-          }
-        }
+        if cued != time { cue(sound, at: time) }
+        cued = nil
+        if ready { sound.rate = rate } else { wanted = rate }
       case "pause":
         generation += 1
+        cued = nil
         player?.pause()
       case "muted":
         player?.isMuted = arguments["muted"] as? Bool ?? false

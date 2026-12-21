@@ -6,6 +6,26 @@
 import 'dart:math' as math;
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart' show ChangeNotifier;
+
+/// Told of the view moving, apart from the editor's own changes: a pinch moves the photograph on
+/// every refresh of the screen, and only what draws the view follows it.
+class ViewMoves extends ChangeNotifier {
+  void moved() => notifyListeners();
+}
+
+/// Moves the view smoothly to where a command puts it (the canvas on show, PhotoCanvas).
+abstract interface class ViewGlide {
+  /// Glides to `end`, or answers false where it cannot and the view is to be there at once.
+  bool to(ViewState end);
+
+  /// Where the glide under way is going; null at rest.
+  ViewState? get end;
+
+  /// Leaves the view where it is: a hand took hold of it.
+  void stop();
+}
+
 class ViewState {
   /// How far the fitted photograph stays from the viewer's edges.
   static const fitInset = 16.0;
@@ -88,6 +108,12 @@ class ViewState {
     final dy = math.max(0.0, (photo.height * s - viewer.height) / 2 + 40);
     pan = Offset(pan.dx.clamp(-dx, dx), pan.dy.clamp(-dy, dy));
   }
+
+  ViewState copy() => ViewState()
+    ..viewer = viewer
+    ..devicePixelRatio = devicePixelRatio
+    ..zoom = zoom
+    ..pan = pan;
 
   /// Zooms to physical magnification `next`, keeping the point at `focal` (viewer coordinates)
   /// still.

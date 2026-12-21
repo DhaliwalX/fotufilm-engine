@@ -76,9 +76,11 @@ public enum WebStockCatalogue {
         }
         let profiles = try JSONSerialization.jsonObject(
             with: WebProfileCatalogue.data(allDefinitions)) as? [String: Any] ?? [:]
+        let films = stocks.merging(genericStocks) { stock, _ in stock }
+        let mediaByID = concurrentValues(films, media(for:))
         var rows: [[String: Any]] = stocks.keys.sorted().compactMap { id in
             guard let stock = stocks[id], let profile = profiles[id] as? [String: Any] else { return nil }
-            let media = media(for: stock)
+            let media = mediaByID[id]!
             var entry: [String: Any] = [
                 "id": id, "name": stock.name, "layeredTransport": stock.donorLayers.isEmpty,
                 "profile": profile, "available": profile["available"] ?? [],
@@ -101,7 +103,7 @@ public enum WebStockCatalogue {
         }
         for id in genericStocks.keys.sorted() where stocks[id] == nil {
             guard let stock = genericStocks[id], let profile = profiles[id] as? [String: Any] else { continue }
-            let media = media(for: stock)
+            let media = mediaByID[id]!
             rows.append([
                 "id": id, "name": stock.name, "layeredTransport": false,
                 "profile": profile, "available": profile["available"] ?? [],

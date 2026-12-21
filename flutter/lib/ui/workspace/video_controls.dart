@@ -158,7 +158,8 @@ class _SeekBar extends StatelessWidget {
                 }
               : null,
           onHorizontalDragUpdate: enabled ? (d) => onChanged(at(d.localPosition.dx)) : null,
-          onHorizontalDragEnd: enabled ? (_) => onEnd() : null,
+          onHorizontalDragEnd: (_) => onEnd(),
+          onHorizontalDragCancel: onEnd,
           onTapUp: enabled ? (d) => onChanged(at(d.localPosition.dx)) : null,
           child: SizedBox(
             height: Metrics.videoSeekHeight,

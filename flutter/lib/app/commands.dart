@@ -386,13 +386,6 @@ class EditorCommands {
       ? ((editor.edit['profile'] as Map?)?['estimatedHalation']) == true
       : editor.settings.get<bool>('estimatedHalation') == true;
 
-  /// The view's zoom against fit and the largest.
-  String get _reach => !editor.zoomed
-      ? 'fit'
-      : editor.displayZoom >= ViewState.maxZoom * .999
-          ? 'max'
-          : 'zoomed';
-
   CommandState state() {
     final e = editor;
     final settings = e.settings;
@@ -400,7 +393,7 @@ class EditorCommands {
     final free = !e.exporting && !e.library.open && !_dialog;
     final photo = free && e.active != null;
     final still = photo && e.active?.isMovie != true;
-    final reach = _reach;
+    final reach = editor.zoomReach;
     final cropMode = e.framing;
     final history = e.active?.history;
     final suggestion = e.filmSuggestion;
@@ -639,7 +632,7 @@ class EditorCommands {
     'forgetFilms': (c) => c.editor.filmSuggestion.forget(),
     'zoomIn': (c) => c.editor.zoomIn(),
     'zoomOut': (c) => c.editor.zoomOut(),
-    'zoomToFit': (c) => c.editor.setZoom(null),
+    'zoomToFit': (c) => c.editor.glideZoom(null),
     'showOriginal': (c) => c.editor.setComparing(!c.editor.comparing),
     'histogram': (c) => c.editor.toggleHistogram(),
     'toneCurve': (c) => c.editor.toggleToneCurve(),

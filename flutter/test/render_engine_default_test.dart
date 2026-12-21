@@ -8,6 +8,7 @@ import 'package:fotufilm_flutter/engine/engine.dart';
 import 'package:fotufilm_flutter/model/app_dialogs.dart';
 import 'package:fotufilm_flutter/model/catalogue.dart';
 import 'package:fotufilm_flutter/model/editor.dart';
+import 'package:fotufilm_flutter/model/startup.dart';
 
 class _Host implements EngineConnection {
   _Host(this.engines, {this.vogelFails = false});
@@ -203,5 +204,15 @@ void main() {
       expect(resumed, 1);
       expect(editor.settings.isStored('vogelIntroSeen'), isFalse);
     });
+  });
+
+  test('the launch card names the engine the session starts on, never the other', () async {
+    final editor = EditorModel(catalogue);
+    final labels = <String>[editor.startup.value.label];
+    editor.startup.addListener(() => labels.add(editor.startup.value.label));
+    await editor.adoptRenderEngine(_Host(['halide', 'vogel']));
+    expect(labels.last, 'Preparing vogel');
+    labels.addAll([StartupState.connecting.label, StartupState.loadingFilms.label]);
+    expect(labels.join().toLowerCase(), isNot(contains('halide')));
   });
 }

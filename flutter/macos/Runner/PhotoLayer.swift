@@ -12,6 +12,8 @@ final class PhotoLayerView: NSView {
   private let metal = CAMetalLayer()
   private let drawer: PhotoLayerDrawer
   private var lastMix: Float = 0
+  /// What the layer shows now. Held, so its pool cannot write another frame into the buffer.
+  private var drawn: (edited: CVPixelBuffer, original: CVPixelBuffer?)?
   private var superlayerObservation: NSKeyValueObservation?
   var onHostTransaction: ((PhotoLayerView) -> Void)?
 
@@ -117,12 +119,20 @@ final class PhotoLayerView: NSView {
     guard let edited else {
       metal.isHidden = true
       lastMix = 0
+      drawn = nil
       return
     }
     let effectiveMix: Float = original != nil ? min(max(mix, 0), 1) : 0
+    // A frame reaches here when it is developed and again when Dart places it, and a drawable is
+    // taken from the few the layer has, waiting on the main thread when none is free.
+    if let drawn, drawn.edited === edited, effectiveMix == lastMix,
+       effectiveMix == 0 || drawn.original === original {
+      return
+    }
     if drawer.draw(edited: edited, original: original, mix: effectiveMix, into: metal) {
       metal.isHidden = false
       lastMix = effectiveMix
+      drawn = (edited, original)
       syncDisplayScale()
     }
   }
@@ -152,6 +162,29 @@ final class PhotoLayerView: NSView {
 /// original frame on the GPU when comparing — choosing the drawable's format and colour space by
 /// the developed frame's: 8-bit Display P3, or half-float extended-linear Display P3 with EDR.
 final class PhotoLayerDrawer {
+  /// For the development driver (lib/debug/frames_driver.dart): what the drawing cost the main
+  /// thread and when each drawable reached the glass. Nil, and nothing noted, without it.
+  final class Stats {
+    private let lock = NSLock()
+    private var drawing: [Double] = []
+    private var shown: [Double] = []
+
+    func drew(seconds: Double) { lock.withLock { drawing.append(seconds) } }
+    func reached(_ time: Double) { lock.withLock { if time > 0 { shown.append(time) } } }
+
+    /// Milliseconds of each draw, and the milliseconds between drawables shown; then starts over.
+    func take() -> [String: Any] {
+      lock.withLock {
+        defer { drawing = []; shown = [] }
+        let times = shown.sorted()
+        return ["draws": drawing.map { $0 * 1000 },
+                "gaps": zip(times.dropFirst(), times).map { ($0 - $1) * 1000 }]
+      }
+    }
+  }
+  let stats: Stats? =
+    ProcessInfo.processInfo.environment["FOTUFILM_DRIVER_DIR"] == nil ? nil : Stats()
+
   private struct BlendParams {
     var mixAmount: Float
     var originalIsSrgb: UInt32
@@ -188,6 +221,8 @@ final class PhotoLayerDrawer {
   /// Main thread: the drawable is presented with the transaction that places the view.
   func draw(edited: CVPixelBuffer, original: CVPixelBuffer? = nil, mix: Float = 0,
             into layer: CAMetalLayer) -> Bool {
+    let began = CACurrentMediaTime()
+    defer { stats?.drew(seconds: CACurrentMediaTime() - began) }
     guard let editedSurface = CVPixelBufferGetIOSurface(edited)?.takeUnretainedValue() else {
       return false
     }
@@ -239,6 +274,7 @@ final class PhotoLayerDrawer {
     encoder.setFragmentBytes(&params, length: MemoryLayout<BlendParams>.stride, index: 0)
     encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
     encoder.endEncoding()
+    if let stats { drawable.addPresentedHandler { stats.reached($0.presentedTime) } }
     commands.commit()
     commands.waitUntilScheduled()
     drawable.present()

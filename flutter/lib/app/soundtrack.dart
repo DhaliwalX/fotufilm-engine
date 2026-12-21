@@ -8,7 +8,10 @@ class Soundtrack {
   /// The movie whose sound plays next, or none.
   Future<void> load(String? path) => _call('load', {'path': path});
 
-  /// Plays from `time` seconds at `rate`, from wherever it was.
+  /// Stops and makes ready to play from `time` seconds.
+  Future<void> cue(double time) => _call('cue', {'time': time});
+
+  /// Plays from `time` seconds at `rate`, at once where it was cued there.
   Future<void> play(double time, {double rate = 1, bool muted = false}) =>
       _call('play', {'time': time, 'rate': rate, 'muted': muted});
 

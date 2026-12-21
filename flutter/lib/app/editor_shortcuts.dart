@@ -88,7 +88,7 @@ class EditorShortcuts {
       LogicalKeyboardKey.escape => handled(() {
           editor.selection.clear();
           editor.setComparing(false);
-          if (active) editor.setZoom(null);
+          if (active) editor.glideZoom(null);
           if (crop.showing) crop.leave();
           editor.negatives.leaveArea();
           if (editor.printTiming.activeTool) editor.printTiming.cancel();
@@ -96,7 +96,7 @@ class EditorShortcuts {
       LogicalKeyboardKey.keyH when alone => handled(editor.toggleHistogram),
       LogicalKeyboardKey.keyC when alone && active => handled(() => editor.setPanel(Panel.crop)),
       LogicalKeyboardKey.digit0 || LogicalKeyboardKey.numpad0 when alone && active =>
-        handled(() => editor.setZoom(null)),
+        handled(() => editor.glideZoom(null)),
       LogicalKeyboardKey.equal || LogicalKeyboardKey.add || LogicalKeyboardKey.numpadAdd
           when alone && active =>
         handled(editor.zoomIn, repeats: true),

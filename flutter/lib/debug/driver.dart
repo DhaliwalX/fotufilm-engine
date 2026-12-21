@@ -51,6 +51,7 @@
 //   {"benchFilm": "gold200"}        chooses a film: ms to its first develop, and to idle
 //   {"benchDrag": ["ev", 2000]}     moves a slider every 16 ms for 2 s, as a hand does, and logs
 //                                   how many develops reached the screen, then the settle
+//   and the frame-rate checks (frames_driver.dart)
 //   {"wait": "idle"}                answers once nothing is rendering
 //   {"sample": [0.5, 0.5]}          samples the selection at a point of the shown picture
 //   {"selection": {"range": 0.4}}   changes the selection
@@ -118,6 +119,7 @@ import '../ui/workspace/picture.dart' show PresentedLayer;
 import '../ui/workspace/settings_dialog.dart';
 import 'commands_driver.dart';
 import 'editing_driver.dart';
+import 'frames_driver.dart';
 import 'gallery_driver.dart';
 import 'negative_driver.dart';
 import 'scan_driver.dart';
@@ -457,6 +459,7 @@ class Driver {
           'crop=${jsonEncode(e['crop'])} undo=${editor.active?.history.past.length} '
           'handles=${[for (final h in handles) '${h.dx.round()},${h.dy.round()}'].join(' ')}');
     }
+    await runFramesCommand(c, editor, boundary, _log);
     if (c['library'] case final bool open) editor.library.setOpen(open);
     if (c['libraryAdd'] case final String path) await _libraryAdd(path, c['negative'] == true);
     if (c['libraryRename'] case [final String file, final String name]) {

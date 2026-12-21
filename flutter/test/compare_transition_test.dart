@@ -126,8 +126,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 40));
       await second.up();
       expect(editor.comparing, isFalse);
+      // It glides there.
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 60));
       expect(editor.zoomed, isTrue);
-      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(editor.view.zoom, 1);
       expect(editor.comparing, isFalse);
     });
 

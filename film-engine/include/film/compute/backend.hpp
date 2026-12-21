@@ -292,6 +292,12 @@ public:
                                                                    PixelFormat target_format,
                                                                    bool fail_on_archive_miss = false) = 0;
 
+    // Pipelines created between the two compile side by side where the backend can. A missing shader
+    // still answers with no handle at once; the others may not be used until endPipelineBatch, which
+    // waits for every compile and says whether they all succeeded.
+    virtual void beginPipelineBatch() {}
+    virtual bool endPipelineBatch() { return true; }
+
     virtual bool submitAndWait(const std::function<void(IGpuCommandEncoder&)>& record,
                                DispatchStats* out_stats = nullptr) = 0;
 

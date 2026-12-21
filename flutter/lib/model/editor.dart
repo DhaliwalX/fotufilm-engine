@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart' show SchedulerBinding;
 
 import '../engine/engine.dart';
 import '../engine/presenter.dart';
@@ -529,13 +530,16 @@ class EditorModel extends ChangeNotifier implements RenderHost {
       final chosen = settings.isStored('renderEngine');
       final wantedEngine = settings.get<String>('renderEngine');
       if (wantedEngine != null && wantedEngine != 'halide') {
-        if (!offered.any((entry) => entry['id'] == wantedEngine)) {
+        final wanted = offered.where((entry) => entry['id'] == wantedEngine).firstOrNull;
+        if (wanted == null) {
           // Strict no-fallback (§4.5): surface explicit error instead of silently running Halide.
           if (chosen) {
             error =
                 "Selected render engine '$wantedEngine' is not available in this build (no fallback to Halide).";
           }
         } else {
+          final label = wanted['label'] as String? ?? wantedEngine;
+          startup.value = StartupState.preparing(label.split(' (').first);
           try {
             final switched = await engine.call('setRenderEngine', {'engine': wantedEngine});
             _activeRenderEngine = switched.json['renderEngine'] as String? ?? wantedEngine;
@@ -772,6 +776,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     for (var i = 0; i < documents.length; i++) {
       if (i != index) documents[i].clearThumbnails();
     }
+    viewGlide?.stop();
     view
       ..zoom = null
       ..pan = ui.Offset.zero;
@@ -1067,21 +1072,56 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   /// so a pinch or a window resize does not start a develop for every frame.
   Timer? _viewSettle;
   void _viewChanged() {
-    notifyListeners();
+    viewMoves.moved();
+    // The commands and their menus read only which end of its reach the zoom is at; the rest of
+    // the window hears once the view is still, so a pinch rebuilds the canvas and not the panels.
+    final reach = zoomReach;
+    if (reach != _toldReach) {
+      _toldReach = reach;
+      notifyListeners();
+    }
     _viewSettle?.cancel();
     _viewSettle = Timer(const Duration(milliseconds: 120), () {
       _viewSettle = null;
+      notifyListeners();
       renderer?.schedule();
     });
   }
 
+  /// Follows the view alone, on every step of a pinch, a scroll or a glide.
+  final viewMoves = ViewMoves();
+
+  /// The view's zoom against fit and the largest.
+  String get zoomReach => !zoomed
+      ? 'fit'
+      : displayZoom >= ViewState.maxZoom * .999
+          ? 'max'
+          : 'zoomed';
+  String _toldReach = 'fit';
+
+  /// The canvas on show, which moves the view smoothly for a command.
+  ViewGlide? viewGlide;
+
+  /// Takes the canvas's size while it is being laid out, so the photograph is placed for it in
+  /// the same frame, and tells the rest after the frame, which layout may not.
+  void layOutViewer(ui.Size size, double dpr) {
+    if (_setViewer(size, dpr)) {
+      SchedulerBinding.instance.addPostFrameCallback((_) => _viewChanged());
+    }
+  }
+
   void updateViewer(ui.Size size, double dpr) {
-    if (size == view.viewer && dpr == view.devicePixelRatio) return;
+    if (_setViewer(size, dpr)) _viewChanged();
+  }
+
+  bool _setViewer(ui.Size size, double dpr) {
+    if (size == view.viewer && dpr == view.devicePixelRatio) return false;
+    viewGlide?.stop();
     view
       ..viewer = size
       ..devicePixelRatio = dpr
       ..clampPan(photoSize);
-    _viewChanged();
+    return true;
   }
 
   /// Whether a tool has the viewer showing the whole frame, fitted, with its handles over it:
@@ -1092,37 +1132,66 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   void setZoom(double? value) {
     // The crop tool shows the whole frame, fitted.
     if (value != null && framing) return;
+    viewGlide?.stop();
+    _moveView(_viewAt(value));
+  }
+
+  /// `setZoom` as a command does it, around `focal` (viewer coordinates) where given: the
+  /// photograph glides there.
+  void glideZoom(double? value, {ui.Offset? focal}) {
+    if (value != null && framing) return;
+    final end = _viewAt(value, focal: focal);
+    if (viewGlide?.to(end) ?? false) return;
+    _moveView(end);
+  }
+
+  /// The view magnified to `value` around `focal`, or fitted.
+  ViewState _viewAt(double? value, {ui.Offset? focal}) {
+    final end = view.copy();
     if (value == null) {
-      view
+      return end
         ..zoom = null
         ..pan = ui.Offset.zero;
-    } else {
-      view.zoomAround(photoSize, value, view.viewer.center(ui.Offset.zero));
     }
+    return end..zoomAround(photoSize, value, focal ?? view.viewer.center(ui.Offset.zero));
+  }
+
+  void _moveView(ViewState to) => moveView(to.zoom, to.pan);
+
+  /// Puts the view at `zoom` and `pan`: a step of a glide.
+  void moveView(double? zoom, ui.Offset pan) {
+    view
+      ..zoom = zoom
+      ..pan = pan;
     _viewChanged();
   }
 
   /// Magnifies to `value`, keeping the point under `focal` (viewer coordinates) still.
   void zoomAround(double value, ui.Offset focal) {
     if (framing) return;
+    viewGlide?.stop();
     view.zoomAround(photoSize, value, focal);
     _viewChanged();
   }
 
   void panBy(ui.Offset delta) {
     if (view.zoom == null) return;
+    viewGlide?.stop();
     view
       ..pan += delta
       ..clampPan(photoSize);
     _viewChanged();
   }
 
-  void zoomIn() => setZoom(
-      ViewState.steps.firstWhere((s) => s > displayZoom * 1.001, orElse: () => ViewState.maxZoom));
+  /// The magnification the next step is from: where a glide is going, not where it has got to.
+  double get _steppedZoom => (viewGlide?.end ?? view).displayZoom(photoSize);
+
+  void zoomIn() => glideZoom(
+      ViewState.steps.firstWhere((s) => s > _steppedZoom * 1.001, orElse: () => ViewState.maxZoom));
 
   void zoomOut() {
-    final next = ViewState.steps.lastWhere((s) => s < displayZoom * 0.999, orElse: () => fitZoom);
-    setZoom(next <= fitZoom ? null : next);
+    final next = ViewState.steps.lastWhere((s) => s < _steppedZoom * 0.999, orElse: () => fitZoom);
+    glideZoom(next <= fitZoom ? null : next);
   }
 }
 

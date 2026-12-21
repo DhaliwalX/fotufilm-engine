@@ -8,8 +8,12 @@ class StartupState {
   final bool done;
 
   static const initial = StartupState(0, 'Loading image engine');
-  static const connecting = StartupState(10, 'Connecting to native Halide/Metal');
-  static const loadingFilms = StartupState(70, 'Loading native films');
+  static const connecting = StartupState(10, 'Starting image engine');
+  static const loadingFilms = StartupState(70, 'Loading films');
   static const ready = StartupState(100, 'Ready', done: true);
   static const failed = StartupState(100, 'Image engine unavailable', done: true);
+
+  /// The engine this session develops on being made ready, by its name. The first launch of a
+  /// build compiles its shaders.
+  static StartupState preparing(String engine) => StartupState(40, 'Preparing $engine');
 }

@@ -23,6 +23,7 @@ import '../engine/presenter.dart';
 import 'catalogue.dart';
 import 'crop_geometry.dart';
 import 'document.dart';
+import 'draft_pace.dart';
 import 'edit.dart';
 import 'histogram.dart';
 import 'print_frame.dart' show framedSizeFromPlan;
@@ -76,10 +77,14 @@ class Renderer {
   /// pixels, and a moving picture on a small screen shows the difference least.
   static const phoneInteractiveEdge = 600;
 
-  static int get _draftEdge => switch (defaultTargetPlatform) {
-        TargetPlatform.android || TargetPlatform.iOS => phoneInteractiveEdge,
-        _ => interactiveEdge,
+  /// How large a magnified photograph's drafts may be.
+  final _pace = DraftPace(interactiveEdge);
+
+  static bool get _phone => switch (defaultTargetPlatform) {
+        TargetPlatform.android || TargetPlatform.iOS => true,
+        _ => false,
       };
+  static int get _draftEdge => _phone ? phoneInteractiveEdge : interactiveEdge;
 
   /// The longest preview develop; past it the detail layer carries the resolution.
   static const maxPreviewEdge = 4096;
@@ -95,8 +100,8 @@ class Renderer {
   /// Set while a long call (an export) has the engine: a cancel would stop it, not a develop.
   bool holdCancel = false;
 
-  /// Set while a movie plays or is scrubbed (video.dart): its frame in flight is never cancelled,
-  /// so the newest time waits behind it, and the background pictures wait.
+  /// Set while a movie plays or is scrubbed (video.dart): the background pictures wait. Its frames
+  /// develop as drafts do, so the one in flight finishes and the newest time waits behind it.
   bool playing = false;
 
   /// Which photograph's frame each native layer holds now.
@@ -151,7 +156,7 @@ class Renderer {
     _syncWorking();
     _background?.cancel();
     if (_running) {
-      if ((!_foreground || !_draft) && !holdCancel && !playing) engine.cancel();
+      if ((!_foreground || !_draft) && !holdCancel) engine.cancel();
       return;
     }
     _run();
@@ -220,7 +225,14 @@ class Renderer {
     final (wPx, hPx) = view.pixelSize(photo, atScale: scale);
     final shown = math.max(wPx, hPx);
     final settled = math.min(long, math.min(maxPreviewEdge, math.max(256, shown)));
-    return interactive ? math.min(_draftEdge, settled) : settled;
+    if (!interactive) return settled;
+    // Only a native presenter shows a draft without encoding it, so only there is a large one
+    // quick; the preview keeps its own size elsewhere.
+    if (presenter != null && !_phone && !whole && view.magnified(photo)) {
+      final (w, h) = view.pixelSize(photo);
+      return math.min(_pace.edge(photo.width, photo.height), math.min(long, math.max(w, h)));
+    }
+    return math.min(_draftEdge, settled);
   }
 
   /// Resolves the exact pixel-snapped region on screen covered by the host's integer-cropped
@@ -280,6 +292,15 @@ class Renderer {
     return '${host.activeRenderEngine}|$base';
   }
 
+  /// What `doc` shows once its edit is developed, for a frame's `signature` to be held against.
+  String signatureOf(PhotoDocument doc) => _signature(doc, host.renderOptions(doc));
+
+  /// Whether the picture on show is `doc` as its edit prints it: not another photograph's, nor
+  /// the undeveloped picture it came with.
+  bool showsDeveloped(PhotoDocument doc) => presenter != null
+      ? shows('preview', doc) && doc.preview?.signature == signatureOf(doc)
+      : doc.previewImage != null && doc.previewSignature == signatureOf(doc);
+
   /// The presenter's scope: frames for the crop tool, a stage, or another orientation never
   /// auto-swap behind Dart's back before layout and spring transforms rebase together.
   static String _scope(PhotoDocument doc, Json options) {
@@ -292,6 +313,7 @@ class Renderer {
   Future<void> _preview(PhotoDocument doc, bool interactive) async {
     final options = host.renderOptions(doc);
     final signature = _signature(doc, options);
+    if (!interactive) _pace.settle();
     final edge = _previewEdge(doc, interactive, whole: options.containsKey('printFrame'));
     final effectiveEdit = (options['edit'] as Json?) ?? doc.edit;
     final shown = _Shown(
@@ -319,6 +341,10 @@ class Renderer {
         'present': {'slot': 'preview', 'scope': _scope(doc, options)},
       });
       doc..shownRequest = request..shownAnswer = answer.json;
+      if (answer.json case {'width': final int w, 'height': final int h, 'elapsed': final num ms}
+          when interactive) {
+        _pace.note(w, h, ms.toDouble());
+      }
       await _place(doc, answer, 'preview', signature, shown: shown);
     } else {
       if (!interactive && doc.previewSignature == signature && doc.previewEdge == edge) return;

@@ -8,6 +8,10 @@
 //   {"scrub": [0.5, 3.0, 30]}        drags the seek bar from 0.5 s to 3 s in 30 steps a frame
 //                                    apart and logs the frames that reached the screen (movie
 //                                    time: engine call/develop ms + wall ms since the last)
+//   {"seekPlay": [4, 1, 9], "hold": 50}  seeks to each time, presses Play `hold` ms later and logs
+//                                    when its first frame showed and the longest wait after it;
+//                                    "drag": true drags the seek bar there, "during": true seeks
+//                                    while the movie plays
 //   {"videoSettings": {"trimStart": 1}}  changes the edit's video settings
 //   {"playbackQuality": "draft"}     the transport's Playback Quality
 //   {"loop": true}                   loops the selection
@@ -87,6 +91,14 @@ Future<void> runVideoCommand(
     log('scrubbed $steps steps frames=$shown settle=${settle.elapsedMilliseconds}ms '
         'position=${video.position.toStringAsFixed(3)} ${frames.join(' ')}');
   }
+  if (c['seekPlay'] case final List times) {
+    for (final t in times.cast<num>()) {
+      await _seekPlay(editor, t.toDouble(),
+          hold: (c['hold'] as int?) ?? 50, drag: c['drag'] == true, during: c['during'] == true,
+          log: log);
+    }
+    video.pause();
+  }
   if (c['videoFormat'] case final String id) editor.exporter.videoFormat = id;
   if (c['exportVideo'] case final String path) {
     if (c['cancelAfter'] case final int ms) Timer(Duration(milliseconds: ms), editor.exporter.cancel);
@@ -126,6 +138,63 @@ Future<void> runVideoCommand(
     }
   }
   if (c['exportDialog'] == false) _dialog?.close();
+}
+
+/// Seeks to `target` and plays: how long the first frame took, then how playback ran for 1.5 s.
+Future<void> _seekPlay(EditorModel editor, double target,
+    {required int hold,
+    required bool drag,
+    required bool during,
+    required void Function(String) log}) async {
+  final video = editor.video;
+  Future<void> wait(int ms) => Future<void>.delayed(Duration(milliseconds: ms));
+  if (!during) video.pause();
+  if (drag) {
+    final from = video.position;
+    video.startScrub();
+    for (var i = 1; i <= 20; i++) {
+      video.seek(from + (target - from) * i / 20);
+      await wait(16);
+    }
+    video.endScrub();
+  } else {
+    video.seek(target);
+  }
+  final resumed = video.playing;
+  if (!resumed) {
+    await wait(hold);
+    video.play();
+  }
+  final clock = Stopwatch()..start();
+  final renderer = editor.renderer!;
+  final shown = <int>[];
+  final lags = <double>[];
+  var seen = renderer.developed;
+  void note() {
+    if (renderer.developed == seen) return;
+    seen = renderer.developed;
+    final time = (editor.active?.shownRequest?['videoTime'] as num?)?.toDouble();
+    // A frame asked for before the seek is not playback starting.
+    if (time == null || (shown.isEmpty && time < target - .05)) return;
+    shown.add(clock.elapsedMilliseconds);
+    lags.add(video.position - time);
+  }
+
+  editor.addListener(note);
+  while (shown.isEmpty && clock.elapsedMilliseconds < 8000) {
+    await wait(4);
+  }
+  if (shown.isNotEmpty) await wait(1500);
+  editor.removeListener(note);
+  final gaps = [
+    for (var i = 1; i < shown.length; i++) shown[i] - shown[i - 1],
+    if (shown.isNotEmpty) clock.elapsedMilliseconds - shown.last,
+  ]..sort();
+  log('seekPlay ${target.toStringAsFixed(1)} resumed=$resumed '
+      'first=${shown.isEmpty ? 'none in 8 s' : '${shown.first}ms'} '
+      'frames=${shown.length} longest=${gaps.isEmpty ? 0 : gaps.last}ms '
+      'lag max=${lags.isEmpty ? 0 : lags.reduce((a, b) => a > b ? a : b).toStringAsFixed(2)}s '
+      'position=${video.position.toStringAsFixed(2)} playing=${video.playing}');
 }
 
 /// The element of the widget with `key`.
