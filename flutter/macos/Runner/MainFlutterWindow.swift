@@ -102,6 +102,16 @@ enum WindowChannel {
         result(nil)
       case "panelRequest":
         result(PanelLaunch.request)
+      case "panelPicture":
+        // The photograph beside another app's panel (lib/model/panel_session.dart).
+        let arguments = call.arguments as? [String: Any] ?? [:]
+        if let path = arguments["path"] as? String {
+          result(PanelPicture.shared.show(path: path,
+                                          title: arguments["title"] as? String ?? "Fotufilm",
+                                          sender: arguments["sender"] as? String ?? ""))
+        } else {
+          result(false)
+        }
       case "smallerWindow":
         result((window as? MainFlutterWindow)?.showSmaller() ?? false)
       case "usualWindow":

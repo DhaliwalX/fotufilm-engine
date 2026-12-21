@@ -85,7 +85,7 @@ class RoundTripLook {
 /// A request as its file states it.
 class RoundTripRequest {
   const RoundTripRequest(this.sender, this.photos,
-      {this.mode = 'panel', this.look, this.temporarySources = false});
+      {this.mode = 'panel', this.look, this.temporarySources = false, this.pictureWindow = false});
   final String sender;
   final List<RoundTripPhoto> photos;
 
@@ -97,6 +97,10 @@ class RoundTripRequest {
   /// True when the request's source files are ephemeral adjusted renders rather than originals, so
   /// panel mode does not accumulate dead kept-edit entries for temporary digests.
   final bool temporarySources;
+
+  /// True when the sender's panel shows no picture of its own (`"picture": "window"`) and asks
+  /// this app to show the developed photograph in a window beside it (`panel_session.dart`).
+  final bool pictureWindow;
 
   /// The version of the request this app reads.
   static const version = 1;
@@ -181,7 +185,10 @@ class RoundTripRequest {
     }
     if (mode != 'export' && photos.isEmpty) throw const RoundTripProblem('It names no photos.');
     return RoundTripRequest(sender, photos,
-        mode: mode, look: look, temporarySources: json['temporarySources'] == true);
+        mode: mode,
+        look: look,
+        temporarySources: json['temporarySources'] == true,
+        pictureWindow: json['picture'] == 'window');
   }
 }
 

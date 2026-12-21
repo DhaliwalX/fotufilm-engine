@@ -37,6 +37,16 @@ abstract final class HostWindow {
   /// another app's panel (panel_session.dart); null for the app a person opened.
   static Future<String?> panelRequest() async => await _call('panelRequest') as String?;
 
+  /// Whether this app can show a panel's photograph in a window of its own ([panelPicture]).
+  static bool get showsPanelPicture => _macApp;
+
+  /// Shows the developed photograph at `path` in the small floating window a copy serving
+  /// another app's panel keeps beside it (panel_session.dart), named `title`. `sender` is the
+  /// app the panel belongs to: the window is in sight while that app is in front. The file is
+  /// read whole before this answers whether the photograph is shown.
+  static Future<bool> panelPicture(String path, String title, String sender) async =>
+      await _call('panelPicture', {'path': path, 'title': title, 'sender': sender}) == true;
+
   /// Photographs the system asked the app to open, and from then on calls `open` as more come.
   /// `arguments` are main's: Linux and Windows runners pass the command line there.
   static Future<List<String>> takeOpenedFiles(Future<void> Function(List<String>) open,

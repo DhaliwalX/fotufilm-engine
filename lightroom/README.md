@@ -29,8 +29,8 @@ Select photos in the Library and choose a command under **Library → Plug-in Ex
 | Edit in Fotufilm Desktop | Each photo's own file, in the Fotufilm editor. |
 | Edit Negative in Fotufilm Desktop | Each scan's own file, in the Fotufilm editor. |
 
-The first three open a Fotufilm panel inside Lightroom: a picture of the first selected photo
-beside Fotufilm's controls in Film, Light and Print tabs. **Apply** writes each selected photo
+The first three open a Fotufilm panel inside Lightroom: Fotufilm's controls in Film, Light and
+Print tabs, with the first selected photo in a small Fotufilm window beside it. **Apply** writes each selected photo
 as a 16-bit TIFF beside its original, named after it with `-Fotufilm`, and Lightroom Classic
 adds it to the catalogue stacked on the original. **Apply Saved Look…** runs a saved
 `.fotufilmlook` file across every selected photo without opening the panel and brings each
@@ -66,11 +66,15 @@ goes to, and Fotufilm never writes over a file that was there before the request
 (`--panel=<request>`, skipping interactive startup checks and pausing Auto Film), and the two
 talk through the request's folder (`flutter/lib/model/panel_session.dart`):
 
-1. Fotufilm opens the first photo and writes `state.json`: its `pid`, the photo's controls as the
-   editor has them (`flutter/lib/model/panel_controls.dart`) and a picture to show.
+1. Fotufilm opens the first photo, shows it in a floating window of its own (`PanelPicture` in
+   the Mac runner) and writes `state.json`: its `pid`, the photo's controls as the editor has
+   them (`flutter/lib/model/panel_controls.dart`) and `"picture": "window"`.
 2. The panel is built from that list, so it never has a list of its own to fall behind. A
    change is written as `command-<n>.json`; Fotufilm applies it, develops a new picture and
-   answers with a new `state.json`.
+   answers with a new `state.json`. The picture is not in the panel because Lightroom Classic
+   keeps every picture a plug-in's dialog has shown until it quits (about 43 MB for each
+   720 × 480 one on 15.3). With a Fotufilm from before the window, the panel shows the picture
+   itself and sends a slider's drag once, where it comes to rest.
 3. Apply asks Fotufilm to export every photo of the request. The plugin adds each result to
    the catalogue, stacked on its original, and copies the original's rating, flag, colour
    label, title, caption, copyright and keywords. Temporary adjusted 16-bit TIFFs are deleted

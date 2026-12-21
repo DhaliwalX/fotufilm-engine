@@ -287,6 +287,8 @@ local function answer(status, problem)
     preview = fotufilm.preview, controls = controls(),
     photo = { name = 'a.ARW', negative = false, count = #fotufilm.photos },
   }
+  -- A Fotufilm with a window of its own shows the photograph there when asked to.
+  if state.window and fotufilm.asked == 'window' then answered.picture = 'window' end
   if problem then answered.error = problem end
   if #fotufilm.saved > 0 then answered.saved = fotufilm.saved end
   -- Whole at every moment, as the app writes it.
@@ -304,6 +306,7 @@ end
 function fotufilm.start(request)
   local folder = request:match('^(.*)/[^/]+$')
   local photos = Json.decode(read(request)).photos
+  fotufilm.asked = Json.decode(read(request)).picture
   fotufilm.folder, fotufilm.photos, fotufilm.request = folder, photos, request
   fotufilm.seq, fotufilm.revision, fotufilm.developed, fotufilm.saved = 0, 0, 0, {}
   fotufilm.taken, fotufilm.running = {}, true
@@ -484,32 +487,52 @@ begin({ first }, {
     props.v2 = 750
     equal(props.t2, '1.50 EV', 'a slider\'s readout follows the hand')
   end,
+  function() props.v2 = 760 end,
+  function() props.v2 = 770 end,
+  function() end,
+  function() end,
   function()
-    props.v2 = 760
+    -- Lightroom keeps every picture the panel shows, so a drag asks for one, not one a place.
+    equal(#fotufilm.taken, 0, 'nothing is sent while the hand is moving')
+    equal(fotufilm.developed, 1, 'so no picture is developed along the way')
+  end,
+  function()
+    equal(#fotufilm.taken, 1, 'the drag is sent once the hand has rested')
+    equal(fotufilm.taken[1].set['param:ev'], 1.6, 'as the value it rested on')
+    -- The person moves it again before Fotufilm's answer is shown.
+    props.v2 = 780
   end,
   function() end,
   function() end,
+  function() end,
+  function() end,
   function()
-    equal(fotufilm.taken[1].set['param:ev'], 1.5, 'the change is sent as the control\'s value')
-    equal(fotufilm.taken[2].set['param:ev'], 1.55,
+    equal(fotufilm.taken[2].set['param:ev'], 1.7,
       'what moved while Fotufilm worked goes in the next command, one at a time')
     equal(#fotufilm.taken, 2, 'and nothing is sent twice')
-    equal(props.v2, 758, 'the slider settles where Fotufilm has the value')
+    equal(props.v2, Panel.place { min = -3, max = 3, value = 1.7 },
+      'the slider settles where Fotufilm has the value')
     equal(props.preview, fotufilm.folder .. '/preview-3.jpg', 'the picture follows')
+    equal(fotufilm.developed, 3, 'one picture for each time the hand rested')
     equal(props.status, '', 'and the panel is at rest')
     -- A film changes what the other controls offer and how far they run.
     props.v1 = 'gold200'
   end,
   function() end,
   function() end,
+  function() end,
+  function() end,
   function()
     equal(fotufilm.taken[3].set.stock, 'gold200', 'a menu sends its choice')
     equal(props.e3, true, 'the film\'s controls come into use')
     equal(#props.i5, 2, 'a menu takes the film\'s choices')
-    equal(props.v2, 569, 'a slider keeps its value over the film\'s longer range')
-    equal(props.t2, '1.55 EV', 'and says so')
+    equal(props.v2, Panel.place { min = -3, max = 5, value = 1.7 },
+      'a slider keeps its value over the film\'s longer range')
+    equal(props.t2, '1.70 EV', 'and says so')
     props.v4 = false
   end,
+  function() end,
+  function() end,
   function() end,
   function() end,
   function()
@@ -666,12 +689,47 @@ do
     end,
     function() end,
     function() end,
+    function() end,
+    function() end,
+    function() end,
+    function() end,
     function() button('Cancel').action() end,
   })
   runPanel { kind = 'film' }
   check(fotufilm.taken[1] ~= nil and fotufilm.taken[1].set ~= nil,
     'failed move retries on seq 1 without leaving a sequence gap')
 end
+
+-- A Fotufilm that shows the photograph in its own window: the panel has no picture, so
+-- Lightroom keeps none, and a drag is sent as it goes, since the window follows it.
+begin({ first }, {
+  function()
+    props = state.props
+    equal(Json.decode(read(fotufilm.request)).picture, 'window',
+      'Fotufilm is asked to show the photograph itself')
+    equal(#find(state.panel.contents, 'picture'), 0, 'the panel shows no picture of its own')
+    equal(props.preview, nil, 'and is given none')
+    equal(#find(state.panel.contents, 'slider'), 2, 'its controls are as ever')
+    props.v2 = 750
+  end,
+  function()
+    equal(#fotufilm.taken, 1, 'a change is sent at once')
+    props.v2 = 760
+  end,
+  function() end,
+  function()
+    equal(#fotufilm.taken, 2, 'and the next as soon as the first is answered')
+    equal(fotufilm.taken[1].set['param:ev'], 1.5, 'each as the value the slider passed')
+    equal(fotufilm.taken[2].set['param:ev'], 1.55, 'one at a time')
+    equal(props.preview, nil, 'still with no picture in Lightroom')
+    equal(props.status, '', 'and the panel at rest')
+    button('Apply').action()
+  end,
+})
+state.window = true
+runPanel { kind = 'film' }
+equal(fotufilm.taken[3] and fotufilm.taken[3].apply, true, 'Apply exports as ever')
+check(state.catalogued[photos .. '/a-Fotufilm-5.tif'] ~= nil, 'and the result joins the catalogue')
 
 shell('rm -rf ' .. quoted(root))
 if failures > 0 then
