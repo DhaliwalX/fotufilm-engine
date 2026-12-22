@@ -240,6 +240,12 @@ final class VogelNegativeColorConversionTests: XCTestCase {
             var deMax = 0.0
             var greyDeSum = 0.0
             var greyCount = 0
+            // Screen holds a simulated negative's reds back and Halide does not, so reds are compared by
+            // strength; every other patch keeps to the same limit as before.
+            let holdsReds = c.label.hasPrefix("portra400 / screen")
+            var otherDeSum = 0.0
+            var otherCount = 0
+            var redChroma = (halide: 0.0, vogel: 0.0)
             for (idx, (cx, cy)) in chart.centers.enumerated() {
                 let off = (cy * chart.width + cx) * 4
                 let hr = hOut[off], hg = hOut[off + 1], hb = hOut[off + 2]
@@ -250,6 +256,13 @@ final class VogelNegativeColorConversionTests: XCTestCase {
                 let de = Self.ciede2000(hLab, vLab)
                 deSum += de
                 deMax = max(deMax, de)
+                if holdsReds, Int(hr) > Int(max(hg, hb)) + 4 {
+                    redChroma.halide += hypot(hLab.y, hLab.z)
+                    redChroma.vogel += hypot(vLab.y, vLab.z)
+                } else {
+                    otherDeSum += de
+                    otherCount += 1
+                }
                 if idx >= 18 { // 6 neutral CC patches + 6 grey wedge patches
                     greyDeSum += de
                     greyCount += 1
@@ -260,7 +273,14 @@ final class VogelNegativeColorConversionTests: XCTestCase {
             print(String(format: "%@ | %8.2f | %8.2f | %8.2f | %8.2f",
                          pad(c.label, 36),
                          maeSum / n, meanDe, deMax, greyDeSum / Double(max(greyCount, 1))))
-            XCTAssertLessThan(meanDe, 1.0, "Vogel vs Halide parity exceeded 1.0 Mean dE00 on \(c.label)")
+            let comparedDe = otherDeSum / Double(max(otherCount, 1))
+            XCTAssertLessThan(comparedDe, 1.0, "Vogel vs Halide parity exceeded 1.0 Mean dE00 on \(c.label)")
+            if holdsReds {
+                print(String(format: "    apart from reds: %.2f dE over %d patches; red chroma %.2f of Halide's",
+                             comparedDe, otherCount, redChroma.vogel / redChroma.halide))
+                XCTAssertLessThan(redChroma.vogel, 0.95 * redChroma.halide, "Reds are not held on \(c.label)")
+                XCTAssertGreaterThan(redChroma.vogel, 0.6 * redChroma.halide, "Reds are held too far on \(c.label)")
+            }
         }
 
         // Also test scanned negative printScan Halide vs Vogel (linear 3x3 parity mode)!

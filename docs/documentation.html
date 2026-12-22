@@ -168,7 +168,7 @@ python3 tools/test-engine.py
               <tr><td>Exposure</td><td>Adjusts exposure in stops (EV) before film simulation.</td><td>+0.0 EV</td></tr>
               <tr><td>Auto Adjust</td><td>Solves exposure and tone recovery using the native film latitude. Choosing another film recalculates while Auto is active. Disabling Auto retains the solved values; manual exposure or tone edits disengage it.</td><td></td></tr>
               <tr><td>Highlights</td><td>Scales scene radiance above 18% neutral gray.</td><td>+0.00</td></tr>
-              <tr><td>Shadows</td><td>Scales scene radiance below 18% neutral gray.</td><td>+0.00</td></tr>
+              <tr><td>Shadows</td><td>Scales scene radiance below 18% neutral gray. The Vogel engine counts a strongly coloured shadow as brighter than its luminance alone, so a deep red is lifted less than a grey as dark.</td><td>+0.00</td></tr>
               <tr><td>Regional</td><td>Applies spatially aware contrast compression across adjacent luminance zones.</td><td>On</td></tr>
               <tr><td>Camera Preflash</td><td>Pre-exposes the camera frame with uniform illumination to lift shadows.</td><td>0%</td></tr>
               <tr><td>Warmth</td><td>Adjusts scene-light temperature relative to Source Illuminant, without changing RAW decoding.</td><td>+0.00</td></tr>
@@ -293,7 +293,7 @@ python3 tools/test-engine.py
 
         <h3>Digital Reference &amp; Lab Scan</h3>
         <ul>
-          <li><strong>Digital Reference (<code>--paper screen</code>):</strong> Converts negatives and slides through an idealized spectral receiver with three <strong>Screen Conversion</strong> modes—<strong>Auto Levels</strong> (default lab-style per-frame timing), <strong>Graded Print</strong>, and fixed <strong>Reference Exposure</strong>—plus <strong>Paper Grade</strong> (0–5, <code>--screen-grade</code>), <strong>Scan Exposure</strong> (<code>--screen-exposure</code>), and <strong>Cyan/Red</strong>, <strong>Magenta/Green</strong>, <strong>Yellow/Blue</strong> trim (<code>--screen-cyan</code>, <code>--screen-magenta</code>, <code>--screen-yellow</code>).</li>
+          <li><strong>Digital Reference (<code>--paper screen</code>):</strong> Converts negatives and slides through an idealized spectral receiver with three <strong>Screen Conversion</strong> modes—<strong>Auto Levels</strong> (default lab-style per-frame timing), <strong>Graded Print</strong>, and fixed <strong>Reference Exposure</strong>—plus <strong>Paper Grade</strong> (0–5, <code>--screen-grade</code>), <strong>Scan Exposure</strong> (<code>--screen-exposure</code>), and <strong>Cyan/Red</strong>, <strong>Magenta/Green</strong>, <strong>Yellow/Blue</strong> trim (<code>--screen-cyan</code>, <code>--screen-magenta</code>, <code>--screen-yellow</code>). With the Vogel engine, reds from a simulated colour negative are held to the strength of the film's other colours; slides and scanned negatives are shown as read.</li>
           <li><strong>Lab Scan:</strong> Emulates a minilab scanner’s per-frame setup, automatic channel leveling, regional highlight/shadow dodging, and signature color finishing (adjustable via <strong>Dodging</strong> and <strong>Scanner Look</strong>).</li>
         </ul>
 

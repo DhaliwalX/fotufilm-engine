@@ -7,6 +7,7 @@
 #include "film/assets/spectral.hpp"
 #include "film/compute/backend.hpp"
 #include "film/core/types.hpp"
+#include "film/graph/screen_colour.hpp"
 
 #include <array>
 #include <cstdint>
@@ -115,7 +116,8 @@ public:
                                                             float callier_blend = 0.0f,
                                                             bool apply_toe_balance = false,
                                                             compute::DispatchStats* out_build_stats = nullptr,
-                                                            const std::array<float, 3>& custom_bands_nm = {0.0f, 0.0f, 0.0f});
+                                                            const std::array<float, 3>& custom_bands_nm = {0.0f, 0.0f, 0.0f},
+                                                            const ScreenRedHold& red_hold = kScreenRedHoldOff);
 
     // 33^3 DevelopedFilm / Print -> log10(XYZ_D65) Bradford-adapted viewing LUT (RGBA32Float Texture3D)
     // When adapt_to_lad_white == true, adapts to projected LAD patch white XYZ(viewing_lamp * T(nominal_midgrey_d))

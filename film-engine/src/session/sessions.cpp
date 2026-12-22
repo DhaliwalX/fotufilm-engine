@@ -391,7 +391,8 @@ std::array<float, 3> solveDigitalAutoLevels(const FilmStats& stats,
                                             const FilmMaterial& mat,
                                             const ResolvedFilmStock* opt_stock,
                                             const AssetPackView& pack,
-                                            float callier_blend) noexcept
+                                            float callier_blend,
+                                            const ScreenRedHold& red_hold) noexcept
 {
     std::array<float, 3> shift{0.0f, 0.0f, 0.0f};
     if (stats.valid_pixel_count == 0 || mat.polarity != FilmPolarity::Negative) return shift;
@@ -449,11 +450,11 @@ std::array<float, 3> solveDigitalAutoLevels(const FilmStats& stats,
         DigitalReferenceUnmixer unmixer(paperSens);
         auto evalUnmixed = [&](const std::array<float, 3>& d) -> std::array<float, 3> {
             const auto e = evalPaperE(d);
-            return unmixer.read({
+            return holdScreenReds(unmixer.read({
                 static_cast<float>(std::log10(std::max(e[0], 1e-12) / std::max(midE[0], 1e-12))),
                 static_cast<float>(std::log10(std::max(e[1], 1e-12) / std::max(midE[1], 1e-12))),
                 static_cast<float>(std::log10(std::max(e[2], 1e-12) / std::max(midE[2], 1e-12)))
-            });
+            }), red_hold);
         };
         anchorLH = {0.0f, 0.0f, 0.0f};
         baseLH   = evalUnmixed({0.0f, 0.0f, 0.0f});
@@ -1577,7 +1578,9 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
                 auto optStock = ctx_.pack().resolveFilmStock(proxy_mat_->id, 0.0f);
                 digitalAutoShift = solveDigitalAutoLevels(
                     proxy_stats_, *proxy_mat_, optStock ? &(*optStock) : nullptr,
-                    ctx_.pack(), graph.digital_output.callier_blend);
+                    ctx_.pack(), graph.digital_output.callier_blend,
+                    graph.producer == ProducerKind::Simulate && graph.print_tone.mode == PrintToneMode::Off
+                        ? kScreenRedHoldNegative : kScreenRedHoldOff);
             }
         } else if (graph.medium == SessionMediumKind::DirectView && effectiveAutoExpose &&
                    proxy_mat_->polarity == FilmPolarity::Positive) {
@@ -2629,7 +2632,9 @@ bool StreamSession::prepare(uint32_t width,
                                                                        unpushedStock ? &(*unpushedStock) : nullptr,
                                                                        paperSens, cfg.digital_output.callier_blend,
                                                                        applyToe, nullptr,
-                                                                       cfg.digital_output.receiver_bands_nm);
+                                                                       cfg.digital_output.receiver_bands_nm,
+                                                                       useLabRefV2 ? kScreenRedHoldOff
+                                                                                   : kScreenRedHoldNegative);
             if (!lut_film_to_recv_.valid()) return fail("failed to build DigitalReference receiver LUT");
             pin_film_to_recv_ = SpectralLUTCache::ScopedPin(lutCache, lut_film_to_recv_);
             silver_attn_ = SpectralLUTCache::computeSilverReceiverAttenuation(*stock_.material, paperSens, eqEnergy,
@@ -5844,7 +5849,8 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             } else {
                 const ResolvedFilmStock* unpushedPtr = unpushed_stock_ ? &(*unpushed_stock_) : &stock_;
                 ema_digital_shift_ = solveDigitalAutoLevels(
-                    ema_stats_, *stock_.material, unpushedPtr, ctx_.pack(), cfg.digital_output.callier_blend);
+                    ema_stats_, *stock_.material, unpushedPtr, ctx_.pack(), cfg.digital_output.callier_blend,
+                    prepared_digital_lab_tone_ ? kScreenRedHoldOff : kScreenRedHoldNegative);
                 ema_ev_offset_ = 0.0f;
             }
         } else if (isNegDigitalRef) {
