@@ -1124,11 +1124,24 @@ private:
             enabled.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
         }
 
+        // Passes that lack a barrier between them can still draw the right picture on the GPU at hand, so
+        // the layer is asked to look for that too, following what each shader reads and writes.
+        const VkBool32 on = VK_TRUE;
+        const char* layer = "VK_LAYER_KHRONOS_validation";
+        const VkLayerSettingEXT settings[] = {
+            {layer, "validate_sync", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &on},
+            {layer, "syncval_shader_accesses_heuristic", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &on},
+        };
+        VkLayerSettingsCreateInfoEXT layerSettings{VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT};
+        layerSettings.settingCount = static_cast<uint32_t>(std::size(settings));
+        layerSettings.pSettings    = settings;
+
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
         app.pApplicationName = "Fotufilm";
         app.pEngineName      = "Vogel";
         app.apiVersion       = VK_API_VERSION_1_1;
         VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+        ci.pNext                   = validation ? &layerSettings : nullptr;
         ci.flags                   = flags;
         ci.pApplicationInfo        = &app;
         ci.enabledLayerCount       = static_cast<uint32_t>(layers.size());

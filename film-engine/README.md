@@ -66,7 +66,7 @@ is asked for. `ff_context_create` fails with the reason on a machine without one
 | `FILM_VULKAN_LIBRARY` | Loads this driver or loader instead of the system's |
 | `FILM_VULKAN_DEVICE` | Picks the GPU whose name contains this text |
 | `FILM_VULKAN_ALLOW_SOFTWARE=1` | Accepts a software renderer such as Mesa's llvmpipe, which is refused otherwise |
-| `FILM_VULKAN_VALIDATION=1` | Turns on Khronos validation and reports what it finds |
+| `FILM_VULKAN_VALIDATION=1` | Turns on Khronos validation, including its search for missing barriers, and reports what it finds |
 
 ### Verification Suites (`ctest`)
 
