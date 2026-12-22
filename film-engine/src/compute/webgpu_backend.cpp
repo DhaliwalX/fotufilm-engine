@@ -54,6 +54,7 @@ EM_JS(uint32_t, vogel_js_create_texture, (uint32_t w, uint32_t h, uint32_t d,
         null,           // 10 R16Unorm (not core baseline)
         null,           // 11 RG16Unorm (not core baseline)
         null,           // 12 RGB9E5Float (not storage-writable)
+        "rgba8unorm-srgb", // 13 RGBA8Srgb
     ];
     const format = formats[fmtEnum] || null;
     if (!format) {

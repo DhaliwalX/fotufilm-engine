@@ -195,6 +195,7 @@ VkFormat toVkFormat(PixelFormat fmt) noexcept {
         case PixelFormat::R16Unorm:     return VK_FORMAT_R16_UNORM;
         case PixelFormat::RG16Unorm:    return VK_FORMAT_R16G16_UNORM;
         case PixelFormat::RGB9E5Float:  return VK_FORMAT_E5B9G9R9_UFLOAT_PACK32;
+        case PixelFormat::RGBA8Srgb:    return VK_FORMAT_R8G8B8A8_SRGB;
     }
     return VK_FORMAT_UNDEFINED;
 }
@@ -214,6 +215,7 @@ const char* formatName(PixelFormat fmt) noexcept {
         case PixelFormat::R16Unorm:     return "R16Unorm";
         case PixelFormat::RG16Unorm:    return "RG16Unorm";
         case PixelFormat::RGB9E5Float:  return "RGB9E5Float";
+        case PixelFormat::RGBA8Srgb:    return "RGBA8Srgb";
     }
     return "?";
 }

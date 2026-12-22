@@ -238,6 +238,20 @@ class Renderer {
     return math.min(_draftEdge, settled);
   }
 
+  /// The long edge the last playing frame took.
+  int _playingEdge = 0;
+
+  /// The long edge a playing movie develops at: Playback Quality's `limit`, and no more pixels than
+  /// the screen shows of the picture. It keeps its size while the picture shrinks a little, as a
+  /// panel opening beside it makes it, for each new size is prepared for.
+  int _playEdge(PhotoDocument doc, int limit) {
+    final photo = developedSize(doc, host.renderOptions(doc));
+    final (w, h) = host.view.pixelSize(photo);
+    final shown = math.min(limit, math.max(256, math.max(w, h)));
+    if (shown > _playingEdge || shown < _playingEdge * .8) _playingEdge = shown;
+    return math.min(limit, _playingEdge);
+  }
+
   /// Resolves the exact pixel-snapped region on screen covered by the host's integer-cropped
   /// `detail` tile (`detailBounds = [u, v, uw, vh]`), avoiding sub-pixel shift or stretch.
   ui.Rect _detailDisplayRegion(
@@ -336,7 +350,11 @@ class Renderer {
           math.max(current.width, current.height) == edge && shows('preview', doc)) {
         return;
       }
-      final request = {..._request(doc, doc.edit, maxEdge: edge, draft: interactive), ...options};
+      final request = {
+        ..._request(doc, doc.edit, maxEdge: edge, draft: interactive),
+        ...options,
+        if (options['maxEdge'] case final int limit) 'maxEdge': _playEdge(doc, limit),
+      };
       final answer = await engine.call('render', {
         ...request,
         // A playing movie may leave its original out (video.dart).

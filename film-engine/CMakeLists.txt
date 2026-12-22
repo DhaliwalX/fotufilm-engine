@@ -212,6 +212,7 @@ if(APPLE OR EMSCRIPTEN OR FILM_ENABLE_VULKAN)
         src/grain/emulsion_grain_engine.cpp
         src/graph/spectral_lut_cache.cpp
         src/graph/light_leak.cpp
+        src/graph/movie_input.cpp
         src/graph/render_graph.cpp
         src/scanner/film_scanner.cpp
         src/print/print_tone.cpp
@@ -457,6 +458,13 @@ if(TARGET FilmGraph AND SLANGC_EXECUTABLE AND NOT EMSCRIPTEN)
                 "@SHADERS@"
         )
 
+        # A playing movie's stream (real-time tables, sRGB target) against the exact one, on every backend
+        add_executable(test_stream_movie tests/test_stream_movie.cpp)
+        target_link_libraries(test_stream_movie PRIVATE FilmCAPI)
+        target_compile_options(test_stream_movie PRIVATE -Wall -Wextra -Wpedantic)
+        add_dependencies(test_stream_movie film_full_catalog_pack)
+        film_gpu_test(stream_movie test_stream_movie "${FULL_CATALOG_PACK_PATH}" "@SHADERS@")
+
         if(APPLE)
             # Table-driven real-time stream against the fused shaders, setting by setting
             add_executable(test_stream_realtime_tables tests/test_stream_realtime_tables.mm)
@@ -493,6 +501,12 @@ if(TARGET FilmGraph AND SLANGC_EXECUTABLE AND NOT EMSCRIPTEN)
             "@SHADERS@"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/light_leak_reference.txt"
     )
+
+    # A movie decoder's planes read on the GPU, against a CPU reading of the same planes
+    add_executable(test_movie_input tests/test_movie_input.cpp)
+    target_link_libraries(test_movie_input PRIVATE FilmGraph)
+    target_compile_options(test_movie_input PRIVATE -Wall -Wextra -Wpedantic)
+    film_gpu_test(movie_input test_movie_input "@SHADERS@")
 
     # Phase 6 Print HDR Physics, BT.2408 PQ/HLG, Lightroom 384-bin HDR Histogram & ISO 21496-1 Composite Suite
     add_executable(test_phase6_hdr_print tests/test_phase6_hdr_print.cpp)

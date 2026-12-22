@@ -50,7 +50,8 @@ typedef enum ff_pixel_format {
     FF_FMT_R8_UNORM      = 8, /* 8-bit single-plane camera luma (NV12) */
     FF_FMT_RG8_UNORM     = 9, /* 8-bit bi-planar camera chroma (NV12) */
     FF_FMT_R16_UNORM     = 10, /* 10/16-bit single-plane camera luma (x420) */
-    FF_FMT_RG16_UNORM    = 11  /* 10/16-bit bi-planar camera chroma (x420) */
+    FF_FMT_RG16_UNORM    = 11, /* 10/16-bit bi-planar camera chroma (x420) */
+    FF_FMT_RGBA8_SRGB    = 12  /* Stream render target only: draw linear (FF_TRANSFER_LINEAR), the GPU stores sRGB codes */
 } ff_pixel_format_t;
 
 typedef enum ff_surface_usage {
@@ -674,9 +675,9 @@ typedef struct ff_stream_desc {
     /* ---- Metering rate (struct_size compatible) ---- */
     uint32_t              meter_interval_frames;        /* frames between live print-tone meterings when encoding into the
                                                            host's command buffer; 0 = 2. Ask for 4 at 120 fps. */
-    int32_t               realtime;                     /* Non-zero => a live camera: read the film from tables, for a third of the GPU
-                                                           work or less, within a step or two of 255 of the exact picture (Metal,
-                                                           fused streams). Read by ff_stream_prepare. Default 0 = exact. */
+    int32_t               realtime;                     /* Non-zero => a live camera or a playing movie: read the film from tables, for a
+                                                           third of the GPU work or less, within a step or two of 255 of the exact
+                                                           picture (Metal, Vulkan). Read by ff_stream_prepare. Default 0 = exact. */
 } ff_stream_desc_t;
 
 typedef struct ff_stream_frame_result {
@@ -787,6 +788,45 @@ ff_status_t ff_surface_upload_host(ff_context_t ctx,
 ff_status_t ff_surface_readback_host(ff_context_t ctx,
                                      ff_surface_t src_gpu_surface,
                                      ff_host_buffer_view_t* dst);
+
+/* A movie decoder's frame, read on the GPU: 8 to 16-bit Y'CbCr planes at any subsampling, or packed
+ * 8-bit R'G'B'A codes. The caller names the source's own matrix, transfer curve and primaries.
+ */
+typedef struct ff_movie_frame {
+    const void* planes[3];         /* luma, then Cb/Cr interleaved or Cb and Cr apart; or packed codes alone */
+    uint32_t    row_stride_bytes[3];
+    uint32_t    width;             /* of the stored picture, before uv_x and uv_y turn it upright */
+    uint32_t    height;
+    uint32_t    chroma_width;      /* 0 => packed codes */
+    uint32_t    chroma_height;
+    uint32_t    bytes_per_sample;  /* 1, or 2 for little-endian words */
+    int32_t     chroma_centred_x;  /* 1 => between the pixels it covers, 0 => on the first of them */
+    int32_t     chroma_centred_y;
+    float       uv_x[3];           /* stored u = dot(uv_x, (u, v, 1)) of the scene's own u, v */
+    float       uv_y[3];
+    float       to_signal[12];     /* rows R', G', B' over (Y, Cb, Cr, 1), each sample normalised to 0..1 */
+    const float* curve;            /* linear light at even steps of the signal; at most 4096 */
+    uint32_t    curve_entries;
+    float       curve_first;       /* the signal at the first and last entries */
+    float       curve_last;
+    float       to_linear[9];      /* row-major, on the curve's light */
+    int32_t     clip;              /* 1 => clip to 0..1 between to_linear and to_scene */
+    float       to_scene[9];       /* row-major, on to linear Rec.2020 */
+    float       ootf_exponent;     /* scales the result by its luminance to this power; 0 => none */
+} ff_movie_frame_t;
+
+/* Reads `frame` into `scene`, an RGBA16F surface with storage use, at the scene's size. The planes are
+ * free again when this returns. The GPU work is left running: a render submitted after it sees the frame.
+ */
+ff_status_t ff_surface_write_movie_frame(ff_context_t ctx, const ff_movie_frame_t* frame, ff_surface_t scene);
+
+/* A movie's light as a display takes it: `matrix` (row-major), then each channel through its column
+ * of `curve_rgb`, whose entries are even in the square root of the light and end at `peak`.
+ * `target` is an RGBA8 or RGBA16F surface with storage use. Left running, as ff_surface_write_movie_frame.
+ */
+ff_status_t ff_surface_write_display(ff_context_t ctx, ff_surface_t light, const float matrix[9],
+                                     const float* curve_rgb, uint32_t curve_entries, float peak,
+                                     ff_surface_t target);
 
 /* StillSession */
 ff_status_t ff_session_still_create(ff_context_t ctx,

@@ -843,6 +843,40 @@ public final class HostEngine {
                                    keepsCodes: keepsCodes)
     }
 
+    /// A playing movie's frame developed from its decoder's planes to 8-bit Display P3, as `develop`
+    /// develops its light, or as it was shot where the edit has no film; `undeveloped` leaves the
+    /// whole edit out. `tone` shows it in extended range. Nil where the developer has no such road.
+    func developMovie(_ frame: HostMovieFrame, width: Int, height: Int, contentHeadroom: Float,
+                      edit: WebNativeEdit, frameIndex: UInt64, undeveloped: Bool = false,
+                      tone: HostMovieTone? = nil,
+                      engineOverride: HostRenderEngine? = nil) throws -> [UInt8]? {
+        guard edit.negativeReading == nil else { return nil }
+        let film = undeveloped ? nil : stock(edit.edit.stock)
+        if !undeveloped, film == nil, let missing = edit.edit.stock {
+            throw Failure(description: "Film \(missing) is not installed.")
+        }
+        var options = undeveloped ? FotufilmEngine.Options()
+            : try self.options(edit, stock: film ?? .noFilm, contentHeadroom: contentHeadroom)
+        if let film {
+            applyVogelPrintToneDefaults(&options, film: film, targetEngine: engineOverride ?? renderEngine)
+        }
+        let shouldContinue = continuation()
+        takeRenderLock()
+        defer { renderLock.unlock() }
+        guard shouldContinue() else {
+            throw Failure(description: "Cancelled.", cancelled: true)
+        }
+        let dev = try developer(for: engineOverride)
+        var pixels = [UInt8](repeating: 0, count: width * height * (tone?.bytesPerPixel ?? 4))
+        let developed = try pixels.withUnsafeMutableBytes {
+            try dev.developMovie(frame, width: width, height: height, stock: film ?? .noFilm,
+                                 noFilm: film == nil, options: options, frameIndex: frameIndex,
+                                 knee: undeveloped ? 1 : nil, tone: tone, shouldContinue: shouldContinue,
+                                 into: $0.baseAddress!)
+        }
+        return developed ? pixels : nil
+    }
+
     /// The options an edit develops with on `stock`, the scene's recorded range included.
     public func options(_ edit: WebNativeEdit, stock: FilmStock,
                         contentHeadroom: Float) throws -> FotufilmEngine.Options {

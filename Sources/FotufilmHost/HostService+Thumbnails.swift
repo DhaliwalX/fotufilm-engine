@@ -8,7 +8,8 @@ extension HostService {
         let maxEdge = max(16, min(1024, parameters["maxEdge"] as? Int ?? 256))
         let picture: (pixels: [UInt8], width: Int, height: Int)
         if let path = parameters["path"] as? String, !path.isEmpty {
-            picture = try thumbnail(of: URL(fileURLWithPath: path), maxEdge: maxEdge)
+            picture = try thumbnail(of: URL(fileURLWithPath: path), maxEdge: maxEdge,
+                                    time: (parameters["time"] as? NSNumber)?.doubleValue)
         } else if let payload, payload.count > 0 {
             // Bytes handed over (a photo-library file): read from a private copy, whose extension
             // is the decoders' hint.
@@ -37,14 +38,13 @@ extension HostService {
                           images: ["thumbnail": png])
     }
 
-    /// A movie's first frame decoded small, a still's embedded or reduced preview.
-    private func thumbnail(of url: URL, maxEdge: Int) throws
+    /// A movie's frame about `time`, or its first, decoded small; a still's embedded or reduced preview.
+    private func thumbnail(of url: URL, maxEdge: Int, time: Double? = nil) throws
         -> (pixels: [UInt8], width: Int, height: Int) {
         if let videos = HostPlatform.current.videoSource, videos.isMovie(url) {
             let source = try videos.open(url)
             let size = AreaResample.size(width: source.width, height: source.height, maxEdge: maxEdge)
-            let frame = try source.frame(at: source.start, width: size.width, height: size.height,
-                                         interpretation: .standard, displayCodes: true)
+            let frame = try source.still(near: time ?? source.start, width: size.width, height: size.height)
             if let codes = frame.display8 { return (codes.bytes, frame.width, frame.height) }
             let image = HostImage(rgba: frame.rgba, width: frame.width, height: frame.height,
                                   contentHeadroom: 1)

@@ -656,12 +656,16 @@ public final class HostService {
         // toggling Preview SDR / HDR Zone Overlay / Clipping Overlays or changing screen brightness
         // re-composites instantaneously without re-developing the film.
         let sceneKey = "\(request.handle ?? 0)|\(ObjectIdentifier(image).hashValue)|\(image.frameKey)|\(maxEdge ?? 0)|\(request.cropMode == true)|\(geometry)"
-        var keyed = body
-        for name in ["viewport", "maxEdge", "handle", "haveOriginal", "present", "renderEngine", "original", "hdrInspect"] {
-            keyed[name] = nil
+        func settled() -> Data {
+            var keyed = body
+            for name in ["viewport", "maxEdge", "handle", "haveOriginal", "present", "renderEngine", "original", "hdrInspect"] {
+                keyed[name] = nil
+            }
+            return (try? JSONSerialization.data(withJSONObject: keyed, options: [.sortedKeys])) ?? Data()
         }
-        let linearKey = sceneKey + "|" + activeEngine.rawValue + "|" + String(decoding: (try? JSONSerialization.data(
-            withJSONObject: keyed, options: [.sortedKeys])) ?? Data(), as: UTF8.self)
+        // No two frames of a playing movie are alike, so its request is a key as it is.
+        let linearKey = sceneKey + "|" + activeEngine.rawValue + "|"
+            + String(decoding: image.pace.realtime ? params : settled(), as: UTF8.self)
         let developKey = linearKey
             + (inspect.hasAnyOverlay ? "|insp \(inspect.cacheKey)" : "")
             + (useHdrCompositePath ? "|edr \(cachedHeadroomStops)" : "")
@@ -703,10 +707,48 @@ public final class HostService {
         // like the Mac app, a movie played without the comparison leaves its original alone.
         let showsOriginal = body["original"] as? Bool != false
         var withoutOriginal = !showsOriginal
-        if developedByEngine[activeEngine]?.key != developKey, image.pace.realtime, presentation != nil, ceiling == nil,
-           !useHdrCompositePath,
-           plan == nil, body["stage"] as? Int == nil, !hasSelection(body),
-           request.cropMode != true, geometry.isIdentity, sizes.frame == sizes.output,
+        let plays = developedByEngine[activeEngine]?.key != developKey && image.pace.realtime
+            && presentation != nil && plan == nil && body["stage"] as? Int == nil && !hasSelection(body)
+            && request.cropMode != true
+        // A frame shown in extended range goes through the compositor's tone on the GPU. Its overlays,
+        // and Print HDR over no film, are the compositor's alone.
+        let composites = useHdrCompositePath && !inspect.hasAnyOverlay
+            && !(hdrSpec.enabled && edit.edit.stock == nil)
+        let tone = !composites ? nil : HostMovieTone(
+            key: "\(hdrSpec.headroom)|\(displayHeadroomStops)|\(hdrSpec.sdrRollOff)|\(hdrSpec.sdrTrimEV)|\(hdrActive)|\(inspect.previewSDR)",
+            extended: wantsExtendedSurface,
+            tone: HostHdrComposite.Tone(
+                targetHeadroomStops: hdrSpec.headroom, displayHeadroomStops: displayHeadroomStops,
+                sdrRollOff: hdrSpec.sdrRollOff, sdrTrimEV: hdrSpec.sdrTrimEV,
+                hdr: hdrActive && !inspect.previewSDR).callAsFunction)
+        // First from the decoder's own planes, where it has them and the GPU can read them: turned,
+        // straightened, cut and resized there too.
+        if plays, composites || !useHdrCompositePath, edit.edit.negative == nil,
+           let map = geometry.affine(width: image.width, height: image.height),
+           let planes = image.video?.planes() {
+            let developStart = DispatchTime.now().uptimeNanoseconds
+            let movie = HostMovieFrame(planes, u: map.u, v: map.v)
+            func develop(undeveloped: Bool) throws -> [UInt8]? {
+                try engine.developMovie(movie, width: width, height: height,
+                                        contentHeadroom: image.contentHeadroom, edit: edit,
+                                        frameIndex: image.pace.frameIndex, undeveloped: undeveloped,
+                                        tone: undeveloped ? nil : tone,
+                                        engineOverride: engineOverride)
+            }
+            if let frame = try develop(undeveloped: false) {
+                renderMilliseconds = Double(DispatchTime.now().uptimeNanoseconds - developStart) / 1e6
+                let entry: DevelopedCacheEntry = (
+                    developKey, width, height, tone?.extended == true ? .rgba16FloatExtendedLinearP3 : .rgba8DisplayP3, frame)
+                developed = entry
+                developedByEngine[activeEngine] = entry
+                if showsOriginal, !originals.contains(where: { $0.key == frameKey }),
+                   let original = try develop(undeveloped: true) {
+                    remember(original: (frameKey, width, height, original))
+                }
+                withoutOriginal = !showsOriginal
+            }
+        }
+        if plays, !useHdrCompositePath, developedByEngine[activeEngine]?.key != developKey, geometry.isIdentity, sizes.frame == sizes.output,
            let codes = image.video?.displayCodes(width: width, height: height) {
             let developStart = DispatchTime.now().uptimeNanoseconds
             let kept = originals.contains(where: { $0.key == frameKey })

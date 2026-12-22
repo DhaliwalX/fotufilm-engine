@@ -23,6 +23,7 @@ namespace fotufilm::video {
 #define FFV_FUNCTIONS(X)                                                                         \
     X(avutil, av_frame_alloc) X(avutil, av_frame_free) X(avutil, av_frame_unref)                 \
     X(avutil, av_frame_get_buffer) X(avutil, av_frame_make_writable) X(avutil, av_frame_move_ref) \
+    X(avutil, av_frame_clone)                                                                    \
     X(avutil, av_dict_get) X(avutil, av_dict_set) X(avutil, av_dict_free)                        \
     X(avutil, av_opt_set) X(avutil, av_opt_set_int) X(avutil, av_strerror)                       \
     X(avutil, av_display_rotation_get) X(avutil, av_log_set_level) X(avutil, av_rescale_q)       \
@@ -31,7 +32,7 @@ namespace fotufilm::video {
     X(avutil, av_audio_fifo_alloc) X(avutil, av_audio_fifo_free) X(avutil, av_audio_fifo_write)  \
     X(avutil, av_audio_fifo_read) X(avutil, av_audio_fifo_size)                                  \
     X(avcodec, avcodec_find_decoder) X(avcodec, avcodec_find_encoder)                            \
-    X(avcodec, avcodec_find_encoder_by_name) X(avcodec, avcodec_alloc_context3)                  \
+    X(avcodec, avcodec_find_encoder_by_name) X(avcodec, avcodec_find_decoder_by_name) X(avcodec, avcodec_alloc_context3)                  \
     X(avcodec, avcodec_free_context) X(avcodec, avcodec_parameters_to_context)                   \
     X(avcodec, avcodec_parameters_from_context) X(avcodec, avcodec_parameters_copy)              \
     X(avcodec, avcodec_open2) X(avcodec, avcodec_send_packet) X(avcodec, avcodec_receive_frame)  \

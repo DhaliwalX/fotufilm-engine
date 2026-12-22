@@ -2398,7 +2398,8 @@ bool StreamSession::prepare(uint32_t width,
         target_format != PixelFormat::BGRA8Unorm &&
         target_format != PixelFormat::RGBA16Float &&
         target_format != PixelFormat::RGBA32Float &&
-        target_format != PixelFormat::RGB10A2Unorm) {
+        target_format != PixelFormat::RGB10A2Unorm &&
+        target_format != PixelFormat::RGBA8Srgb) {
         return fail("unsupported target pixel format");
     }
 
@@ -3136,7 +3137,7 @@ bool StreamSession::prepare(uint32_t width,
     meter_h_          = std::max(1u, (height + 3u) / 4u);
     precise_fp32_     = (cfg.medium == SessionMediumKind::DigitalOutput &&
                          cfg.digital_output.style == DigitalReferenceStyle::CineonLog);
-    use_fused_stream_ = !precise_fp32_ && (width >= 1024u || height >= 1024u);
+    use_fused_stream_ = !precise_fp32_ && (cfg.realtime || width >= 1024u || height >= 1024u);
     {
         const float prepGateW = (cfg.simulate.gate_width_mm > 0.0f) ? cfg.simulate.gate_width_mm : stock_.default_gauge_mm_w;
         const float prepPxMM  = static_cast<float>(width) / std::max(prepGateW, 1.0f);
@@ -3179,15 +3180,16 @@ bool StreamSession::prepare(uint32_t width,
     // 3. Shared 100% WebGPU-valid RGBA16Float scratch textures (2x bandwidth win, 0 steady-state allocs!),
     //    or RGBA32Float when CineonLog 10-bit DPX mastering demands exact StillSession FP32 parity.
     const PixelFormat scratchFmt = precise_fp32_ ? PixelFormat::RGBA32Float : PixelFormat::RGBA16Float;
-    // Real-time tables, for the host that asks for them: a live camera. Renders, exports and plug-ins keep the
+    // Real-time tables, for the host that asks for them: a live camera, a playing movie. Renders, exports and plug-ins keep the
     // shaders a still is held to. FOTUFILM_VOGEL_STREAM_BAKED=0 puts the camera back on them as well.
     const char* bakedEnv = std::getenv("FOTUFILM_VOGEL_STREAM_BAKED");
     const bool is4K = (std::max(width, height) >= 2560u && std::min(width, height) >= 1440u);
-    const bool realtimeTables = cfg.realtime && dev.backendKind() == GpuBackendKind::Metal && use_fused_stream_ && !(bakedEnv && bakedEnv[0] == '0');
+    const bool packedStorage  = dev.backendKind() == GpuBackendKind::Metal;  // shared-exponent and 10-bit formats a shader can write
+    const bool realtimeTables = cfg.realtime && dev.backendKind() != GpuBackendKind::WebGPU && use_fused_stream_ && !(bakedEnv && bakedEnv[0] == '0');
     const PixelFormat tierFmt = scratchFmt;
     // Direct light keeps its layers within reach of one another, so it fits 32 bits a pixel. The halo
     // tiers do not: far from a highlight red is all there is, and green and blue would lose their bits.
-    const PixelFormat lightFmt = (realtimeTables && is4K) ? PixelFormat::RGB9E5Float : scratchFmt;
+    const PixelFormat lightFmt = (realtimeTables && is4K && packedStorage) ? PixelFormat::RGB9E5Float : scratchFmt;
     tex_exp_    = dev.createTexture({width, height, 1, scratchFmt, TextureDim::Tex2D,
                                      TextureUsage::Sampled | TextureUsage::Storage, "StreamExp"});
     tex_tmp_a_  = dev.createTexture({width, height, 1, scratchFmt, TextureDim::Tex2D,
@@ -3404,7 +3406,7 @@ bool StreamSession::prepare(uint32_t width,
                                                 is_mono_ ? 1u : kBakedDeliverSide, is_mono_ ? 1u : kBakedDeliverSide,
                                                 PixelFormat::RGBA16Float, TextureDim::Tex3D, rw, "StreamBakedDeliver"});
         const uint32_t block = (halo_stride_ == 4u) ? 4u : 2u;
-        if (scatter_stride_a_ > 1u && (width % block) == 0u && (height % block) == 0u) {
+        if (packedStorage && scatter_stride_a_ > 1u && (width % block) == 0u && (height % block) == 0u) {
             pso_bake_exposure_  = dev.createComputePipeline("upstream_expose_bake",  "upstreamExposeBake",  false);
             pso_expose_baked_   = dev.createComputePipeline("upstream_expose_baked", "upstreamExposeBaked", false);
             tex_baked_exposure_ = dev.createTexture({kBakedLumaNodes, kBakedChromaNodes, kBakedChromaNodes, PixelFormat::RGBA16Float,
@@ -3853,9 +3855,14 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     bool useInlineMtf = false;
     WideMtfTierASplit wideMtfSplit{};
     const bool is4KStream = (std::max(width_, height_) >= 2560u && std::min(width_, height_) >= 1440u);
-    const bool allow4KFusedMtf = use_fused_stream_ && is4KStream && (mtfRad > 0 || hasMediumMtf);
-    if (allow4KFusedMtf) {
-        const bool canSplitTierA = useStreamExpose && useStreamScatter && (scatter_stride_a_ == 2u) &&
+    // On a Vulkan device's tables a smaller frame takes the same five taps where they fit its MTF closely: a
+    // phone's GPU there keeps threadgroup memory in main memory, and the pass they save costs more than all
+    // of the tables.
+    const bool slowGroupMemory = dev.backendKind() == GpuBackendKind::Vulkan && pso_baked_deliver_.valid();
+    const bool allowFusedMtf = use_fused_stream_ &&
+        (is4KStream ? (mtfRad > 0 || hasMediumMtf) : (mtfRad > 0 && !hasMediumMtf && slowGroupMemory));
+    if (allowFusedMtf) {
+        const bool canSplitTierA = is4KStream && useStreamExpose && useStreamScatter && (scatter_stride_a_ == 2u) &&
                                    !(scatter.active_turb_near && sBlurs.bh_tn.radius > 4);
         uint64_t mh = 0x4D544636ull;
         mh = hashPod(mtf.primary_radius, mh);
@@ -3883,7 +3890,8 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             const int medRad = hasMediumMtf ? mediumMtfP.radius : 0;
             const bool medSharp = hasMediumMtf && (activeMediumSharp > 1e-5f);
             cached_wide_mtf_split_ = {};
-            cached_inline_mtf_valid_ = fitInlineBilinearMtf(mtf, fitted, medPtr, medRad, medSharp);
+            cached_inline_mtf_valid_ = fitInlineBilinearMtf(mtf, fitted, medPtr, medRad, medSharp,
+                                                            is4KStream ? 0.10f : 0.02f);
             if (cached_inline_mtf_valid_) {
                 cached_inline_mtf_ = {fitted[0], fitted[1], fitted[2], fitted[3]};
             } else if (canSplitTierA) {
@@ -3907,7 +3915,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         useInlineMtf = cached_inline_mtf_valid_;
         wideMtfSplit = cached_wide_mtf_split_;
     }
-    const bool applyMediumMtf = hasMediumMtf && !(allow4KFusedMtf && useInlineMtf) && tex_dev_mtf_.valid();
+    const bool applyMediumMtf = hasMediumMtf && !(allowFusedMtf && useInlineMtf) && tex_dev_mtf_.valid();
     // The tables serve what a live camera asks for. A grade, an encoded output, or scene saturation and
     // vibrance fold colours at the gamut's edge too sharply for their steps, and stay with the exact shaders.
     const bool tablesHoldColour = !cfg.output_grade.enable && !cfg.output_grade.enable_print_finish &&
@@ -4163,13 +4171,15 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     }
 
     const bool fuseTnInCombine = useStreamScatter && scatter.active_turb_near && (sBlurs.bh_tn.radius <= 4);
-    // Tapped blurs: all of them at 4K. Below that only the wide ones, where two texels a tap is as good as exact.
+    // Tapped blurs: all of them at 4K. Below that only the wide ones, where two texels a tap is
+    // as good as exact, or every one where threadgroup memory is slow.
     const bool frameIs4K   = (std::max(width_, height_) >= 2560u && std::min(width_, height_) >= 1440u);
     const bool tapsReady   = useStreamScatter && pso_blur_taps_.valid();
     const bool useTapBlurs = tapsReady && frameIs4K;
-    const bool tapWideTurb = useTapBlurs || (tapsReady && sBlurs.bh_tw.radius > 12);
-    const bool tapNearHalo = useTapBlurs || (tapsReady && sBlurs.bh_hn.radius > 12);
-    const bool tapBaseHalo = useTapBlurs || (tapsReady && sBlurs.bh_hb.radius > 12);
+    const int  exactReach  = slowGroupMemory ? 0 : 12;
+    const bool tapWideTurb = useTapBlurs || (tapsReady && sBlurs.bh_tw.radius > exactReach);
+    const bool tapNearHalo = useTapBlurs || (tapsReady && sBlurs.bh_hn.radius > exactReach);
+    const bool tapBaseHalo = useTapBlurs || (tapsReady && sBlurs.bh_hb.radius > exactReach);
     const bool useBlur2DTW = !tapWideTurb && useStreamScatter && scatter.active_turb_wide && (sBlurs.bh_tw.radius >= 1 && sBlurs.bh_tw.radius <= 6);
     const bool useBlur2DHN = !tapNearHalo && !nearHaloOnTierC && useStreamScatter && scatter.active_halo_near && (sBlurs.bh_hn.radius >= 1 && sBlurs.bh_hn.radius <= 6);
     const bool useBlur2DHB = !tapBaseHalo && useStreamScatter && scatter.active_halo_base && (sBlurs.bh_hb.radius >= 1 && sBlurs.bh_hb.radius <= 6);
@@ -5505,7 +5515,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             }
             if (!tex_grain_packed_.valid()) {
                 tex_grain_packed_ = dev.createTexture({4u * pack.phases * (pack.tile_w + 2u * pack.border), 4u * pack.phases * (pack.tile_h + 2u * pack.border), 1,
-                                                       is_mono_ ? PixelFormat::RGBA16Float : PixelFormat::RGB10A2Unorm,
+                                                       (is_mono_ || dev.backendKind() != GpuBackendKind::Metal) ? PixelFormat::RGBA16Float : PixelFormat::RGB10A2Unorm,
                                                        TextureDim::Tex2D, TextureUsage::Sampled | TextureUsage::Storage, "StreamGrainPacked"});
             }
             packed_grain_ = pack;

@@ -1116,13 +1116,14 @@ inline StreamMtf2DParamsGPU buildStreamMtf2DParams(uint32_t width,
 
 // Least-squares frequency-domain fit of a 5-tap inline bilinear MTF kernel:
 //   fineE = lerp(T(0,0), 0.25 * sum T(+-d, +-d), wb[c])
-// Matches emulsion MTF (and optional output-medium MTF/DoG) across DC..Nyquist within <= 0.10
+// Matches emulsion MTF (and optional output-medium MTF/DoG) across DC..Nyquist within <= max_err (0.10)
 // max 2D MTF error for 4K streaming, eliminating the full-res 149 MB MTF compute pass (~3.5-15 ms saved!).
 inline bool fitInlineBilinearMtf(const ResolvedEmulsionMtf& mtf,
                                  float out_wb_and_d[4],
                                  const float* med_weights_5 = nullptr,
                                  int med_radius = 0,
-                                 bool med_sharpen = false) noexcept {
+                                 bool med_sharpen = false,
+                                 float max_err = 0.10f) noexcept {
     out_wb_and_d[0] = out_wb_and_d[1] = out_wb_and_d[2] = out_wb_and_d[3] = 0.0f;
     if (mtf.primary_radius <= 0 && med_radius <= 0) return false;
     if (mtf.primary_radius > 12) return false;
@@ -1205,7 +1206,7 @@ inline bool fitInlineBilinearMtf(const ResolvedEmulsionMtf& mtf,
             bestWb[0] = wbs[0]; bestWb[1] = wbs[1]; bestWb[2] = wbs[2];
         }
     }
-    if (bestErr > 0.10f) return false;
+    if (bestErr > max_err) return false;
     out_wb_and_d[0] = bestWb[0];
     out_wb_and_d[1] = bestWb[1];
     out_wb_and_d[2] = bestWb[2];

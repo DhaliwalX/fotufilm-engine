@@ -33,6 +33,7 @@ enum class PixelFormat : uint8_t {
     R16Unorm     = 10, // 10/16-bit single-plane camera luma (x420)
     RG16Unorm    = 11, // 10/16-bit bi-planar camera chroma (x420)
     RGB9E5Float  = 12, // Shared-exponent linear light at half RGBA16Float's bandwidth (Metal on Apple GPUs only)
+    RGBA8Srgb    = 13, // Render target only: linear colour in, sRGB codes stored
 };
 
 constexpr uint32_t bytesPerPixel(PixelFormat fmt) noexcept {
@@ -50,6 +51,7 @@ constexpr uint32_t bytesPerPixel(PixelFormat fmt) noexcept {
         case PixelFormat::R16Unorm:     return 2;
         case PixelFormat::RG16Unorm:    return 4;
         case PixelFormat::RGB9E5Float:  return 4;
+        case PixelFormat::RGBA8Srgb:    return 4;
     }
     return 0;
 }

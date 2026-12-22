@@ -74,6 +74,36 @@ struct SceneGeometry: Decodable, Equatable {
             && lens == nil
     }
 
+    /// The geometry as one affine map, as `apply` samples: the upright source's u and v as
+    /// `dot(row, (u, v, 1))` of the output's own, over a source `width` x `height`. Nil where a lens
+    /// correction or a change of perspective bends it.
+    func affine(width: Int, height: Int) -> (u: SIMD3<Float>, v: SIMD3<Float>)? {
+        guard lens == nil, !perspectiveActive else { return nil }
+        let matrix = Self.homography(crop)
+        guard abs(matrix[6]) < 1e-9, abs(matrix[7]) < 1e-9 else { return nil }
+        let turned = rotation % 2 != 0
+        let w = Double(turned ? height : width), h = Double(turned ? width : height)
+        let angle = straightenActive ? straighten * .pi / 180 : 0
+        let cosine = cos(angle), sine = sin(angle)
+        let cover = max((w * cosine + h * abs(sine)) / w, (h * cosine + w * abs(sine)) / h)
+        func source(_ x: Double, _ y: Double) -> (Double, Double) {
+            var (u, v) = Self.map(matrix, x, y)
+            let px = (u - 0.5) * w / cover, py = (v - 0.5) * h / cover
+            u = (cosine * px + sine * py) / w + 0.5
+            v = (-sine * px + cosine * py) / h + 0.5
+            if flip { u = 1 - u }
+            switch rotation {
+            case 1: return (1 - v, u)
+            case 2: return (1 - u, 1 - v)
+            case 3: return (v, 1 - u)
+            default: return (u, v)
+            }
+        }
+        let o = source(0, 0), x = source(1, 0), y = source(0, 1)
+        return (SIMD3(Float(x.0 - o.0), Float(y.0 - o.0), Float(o.0)),
+                SIMD3(Float(x.1 - o.1), Float(y.1 - o.1), Float(o.1)))
+    }
+
     /// The oriented frame at `maxEdge` (0 or nil: full size) and the delivered size after the crop.
     /// An upright rectangular crop moved out to whole pixels of the oriented frame, as the Mac app
     /// cuts one (`CGRect.integral`); any other crop is sampled as drawn.

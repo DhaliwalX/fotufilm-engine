@@ -42,6 +42,15 @@ protocol HostDeveloper {
                          options: FotufilmEngine.Options, frameIndex: UInt64,
                          keepsCodes: Bool) -> (developed: [UInt8], original: [UInt8]?)?
 
+    /// Develops a playing movie's frame from its decoder's planes into upright RGBA8 Display P3, with
+    /// no film where `noFilm`; false where this developer cannot, and the frame then develops as
+    /// light. `knee` is the SDR shoulder with no film; `tone`, where given, shows the light
+    /// instead of the film's own SDR delivery, in its own pixels.
+    func developMovie(_ frame: HostMovieFrame, width: Int, height: Int, stock: FilmStock, noFilm: Bool,
+                      options: FotufilmEngine.Options, frameIndex: UInt64, knee: Float?, tone: HostMovieTone?,
+                      shouldContinue: @escaping () -> Bool,
+                      into pixels: UnsafeMutableRawPointer) throws -> Bool
+
     /// Whether a frame this large develops with enough memory left for the rest of the app: the
     /// export sheet offers only the sizes that do.
     func canDevelop(width: Int, height: Int, stock: FilmStock, options: FotufilmEngine.Options,
@@ -75,6 +84,13 @@ extension HostDeveloper {
                          options: FotufilmEngine.Options, frameIndex: UInt64,
                          keepsCodes: Bool) -> (developed: [UInt8], original: [UInt8]?)? {
         nil
+    }
+
+    func developMovie(_ frame: HostMovieFrame, width: Int, height: Int, stock: FilmStock, noFilm: Bool,
+                      options: FotufilmEngine.Options, frameIndex: UInt64, knee: Float?, tone: HostMovieTone?,
+                      shouldContinue: @escaping () -> Bool,
+                      into pixels: UnsafeMutableRawPointer) throws -> Bool {
+        false
     }
 
     func printScanEncoded8(width: Int, height: Int, stock: FilmStock, options: FotufilmEngine.Options,
