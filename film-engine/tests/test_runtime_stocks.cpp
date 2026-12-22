@@ -14,6 +14,8 @@
 //
 // Usage: test_runtime_stocks <full_catalog.ffpack> <metal shader dir> <stock json dir> <custom fixture dir>
 
+#include "test_gpu.hpp"
+
 #include "film/assets/json_value.hpp"
 #include "film/assets/pack_loader.hpp"
 #include "film/assets/stock_json_import.hpp"
@@ -461,7 +463,7 @@ struct Renderer {
 
     bool open(const std::string& pack_path, const std::string& shader_dir) {
         ff_context_desc_t cd{};
-        cd.backend             = FF_GPU_METAL;
+        cd.backend             = test_gpu_backend(shader_dir.c_str());
         cd.compiled_shader_dir = shader_dir.c_str();
         cd.initial_pack_path   = pack_path.c_str();
         if (ff_context_create(&cd, &ctx) != FF_OK || !ctx) return false;
@@ -986,7 +988,7 @@ void testLiveSessions(const std::string& pack_path, const std::string& shader_di
     // --- Registration before any pack is mounted -------------------------------------------------
     {
         ff_context_desc_t cd{};
-        cd.backend             = FF_GPU_METAL;
+        cd.backend             = test_gpu_backend(shader_dir.c_str());
         cd.compiled_shader_dir = shader_dir.c_str();
         ff_context_t bare = nullptr;
         EXPECT_TRUE(ff_context_create(&cd, &bare) == FF_OK, "context without a pack");

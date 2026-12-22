@@ -1,3 +1,5 @@
+#include "test_gpu.hpp"
+
 #include "film/assets/pack_loader.hpp"
 #include "film/capi/film_capi.h"
 #include "film/compute/backend.hpp"
@@ -1340,7 +1342,7 @@ void testAuditDefectRegressions(RenderContext& ctx, const std::string& packPath,
     // 7. E9: SpectralLUTCache never evicts brand-new entry when all older entries are pinned!
     {
         auto smallPack = AssetPackView::loadFile(packPath);
-        auto smallDev  = createMetalDevice(shaderDir);
+        auto smallDev  = createTestDevice(shaderDir);
         EXPECT_TRUE(smallPack.has_value() && smallDev != nullptr, "E9: small context setup");
         if (smallPack && smallDev) {
             SpectralLUTCache cache(*smallDev, 2u);
@@ -1798,7 +1800,7 @@ int main(int argc, char** argv) {
         std::cerr << "Failed to load AssetPack: " << argv[1] << "\n";
         return 2;
     }
-    auto dev = createMetalDevice(argv[2]);
+    auto dev = createTestDevice(argv[2]);
     if (!dev) {
         std::cerr << "Failed to create Metal device\n";
         return 2;

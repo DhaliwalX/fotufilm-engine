@@ -7,6 +7,8 @@
 // each case's frame; LightLeakTests.testVogelReferenceFixture in the Swift package writes it. The optional
 // sweep file has the same format with more stocks, formats, cases and points.
 
+#include "test_gpu.hpp"
+
 #include "film/assets/pack_loader.hpp"
 #include "film/capi/film_capi.h"
 #include "film/compute/backend.hpp"
@@ -370,7 +372,7 @@ void testCapi(const std::string& pack, const std::string& shaders, const LightLe
               const LightLeakParamsGPU& lipsBlock) {
     std::cout << "--- Light leak B/C: C API regions vs whole frame, no-leak identity, validation ---\n";
     ff_context_desc_t cd{};
-    cd.backend = FF_GPU_METAL;
+    cd.backend = test_gpu_backend(shaders.c_str());
     cd.compiled_shader_dir = shaders.c_str();
     cd.initial_pack_path = pack.c_str();
     ff_context_t ctx = nullptr;
@@ -629,7 +631,7 @@ int main(int argc, char** argv) {
     if (cases.empty()) return 1;
 
     auto pack = AssetPackView::loadFile(packPath);
-    auto dev = createMetalDevice(shaderDir);
+    auto dev = createTestDevice(shaderDir);
     if (!pack || !dev) {
         std::cerr << "[FAIL] pack or Metal device unavailable\n";
         return 1;

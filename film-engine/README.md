@@ -45,6 +45,29 @@ cmake -S film-engine -B film-engine/build \
   -DFILM_V2383_SWIFT=/path/to/Vision2383PrintSpectra.swift
 ```
 
+### Vulkan
+
+Off Apple platforms the engine runs on Vulkan 1.1 (`src/compute/vulkan_backend.cpp`). The build needs the
+Vulkan headers and `slangc`; the driver is loaded at run time, so nothing links against it.
+
+```bash
+cmake -S film-engine -B film-engine/build -DCMAKE_BUILD_TYPE=Release \
+  -DFILM_VULKAN_INCLUDE_DIR=/path/to/Vulkan-Headers/include
+```
+
+On a Mac, `-DFILM_ENABLE_VULKAN=ON` builds it beside Metal, to compare the two on one GPU through MoltenVK.
+Every GPU suite is then registered twice, the Vulkan run as `vulkan_<suite>`.
+
+A device needs 256-invocation workgroups, 16 KB of shared memory and 8192 px textures; no optional feature
+is asked for. `ff_context_create` fails with the reason on a machine without one. For development:
+
+| Variable | Effect |
+| --- | --- |
+| `FILM_VULKAN_LIBRARY` | Loads this driver or loader instead of the system's |
+| `FILM_VULKAN_DEVICE` | Picks the GPU whose name contains this text |
+| `FILM_VULKAN_ALLOW_SOFTWARE=1` | Accepts a software renderer such as Mesa's llvmpipe, which is refused otherwise |
+| `FILM_VULKAN_VALIDATION=1` | Turns on Khronos validation and reports what it finds |
+
 ### Verification Suites (`ctest`)
 
 1. `phase0_foundation` — Exact-zero `RGBA16Uint` encoding, NaN/Inf guards, 19 malformed/corrupt `.ffpack` rejections, ISO 5-3 Status M/A/Visual base-aware unmixing, neutral-preserving DIR, bleach-bypass silver, VC B&W split-grade + Callier, and shipping golden parity checks.

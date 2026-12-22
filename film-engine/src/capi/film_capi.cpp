@@ -1671,6 +1671,18 @@ ff_status_t ff_context_create_metal(const ff_context_desc_t* desc,
             (void)external_mtl_queue;
             return setError(FF_ERR_UNSUPPORTED, "WebGPU backend unavailable on non-Emscripten host");
 #endif
+        } else if (backendRaw == FF_GPU_VULKAN) {
+            (void)external_mtl_device;
+            (void)external_mtl_queue;
+#if defined(FILM_ENABLE_VULKAN)
+            std::string why;
+            ctx->device  = std::shared_ptr<film::compute::IGpuDevice>(
+                film::compute::createVulkanDevice(desc->compiled_shader_dir, &why));
+            ctx->backend = FF_GPU_VULKAN;
+            if (!ctx->device) return setError(FF_ERR_GPU_FAILURE, why);
+#else
+            return setError(FF_ERR_UNSUPPORTED, "Vulkan backend not compiled into this binary");
+#endif
         } else {
             return setError(FF_ERR_UNSUPPORTED, "Requested GPU backend not compiled into this binary");
         }

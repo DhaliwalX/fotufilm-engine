@@ -1,3 +1,5 @@
+#include "test_gpu.hpp"
+
 #include "film/assets/pack_loader.hpp"
 #include "film/assets/spectral.hpp"
 #include "film/assets/status_unmix.hpp"
@@ -1714,7 +1716,7 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    auto dev = createMetalDevice(argv[2]);
+    auto dev = createTestDevice(argv[2]);
     if (!dev) {
         std::cerr << "Failed to initialize Metal GPU device\n";
         return 2;

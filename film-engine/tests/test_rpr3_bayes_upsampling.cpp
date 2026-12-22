@@ -1,6 +1,8 @@
 // End-to-end verification suite for RPR3 (Vogel-Bayes) Tier 1A 3D Relative-Ceiling Manifold
 // and Tier 1B GPU Sensor-Native Direct Inversion (BuildBayesExposureLUT.slang) on Apple Metal.
 
+#include "test_gpu.hpp"
+
 #include "film/assets/json_value.hpp"
 #include "film/assets/pack_loader.hpp"
 #include "film/assets/reflectance_prior.hpp"
@@ -168,11 +170,11 @@ int main(int argc, char** argv) {
 
     // 3. GPU Tier 1A & Tier 1B verification via Metal RenderContext + FilmCAPI
     ff_context_desc_t cdesc{};
-    cdesc.backend = FF_GPU_METAL;
+    cdesc.backend = test_gpu_backend(shaderDir);
     cdesc.compiled_shader_dir = shaderDir;
     cdesc.initial_pack_path = packPath;
     ff_context_t ctx = nullptr;
-    check(ff_context_create_metal(&cdesc, nullptr, nullptr, &ctx) == FF_OK && ctx != nullptr,
+    check(ff_context_create(&cdesc, &ctx) == FF_OK && ctx != nullptr,
           "Created Vogel Metal CAPI context");
     if (!ctx) return 1;
 

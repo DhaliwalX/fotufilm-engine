@@ -1,3 +1,5 @@
+#include "test_gpu.hpp"
+
 #include "film/assets/pack_loader.hpp"
 #include "film/assets/spectral.hpp"
 #include "film/compute/backend.hpp"
@@ -98,10 +100,16 @@ std::vector<std::array<uint8_t, 4>> readbackRGBA8(IGpuDevice& dev, GpuTextureHan
     return out;
 }
 
+/// Mesa's software renderer accepts a pipeline cache and stores nothing in it, so there a pipeline
+/// asked for from the cache alone is always a miss. Every real GPU keeps what it compiled.
+bool keepsCompiledPipelines(const IGpuDevice& dev) {
+    return dev.deviceName().find("llvmpipe") == std::string::npos;
+}
+
 void testBinaryArchiveWarmStart(const AssetPackView& pack, const std::string& shaderDir, const std::string& archivePath) {
     std::cout << "--- Test 1: Metal Binary Archive Save & Zero-Miss Reload ---\n";
     {
-        auto dev1 = createMetalDevice(shaderDir);
+        auto dev1 = createTestDevice(shaderDir);
         EXPECT_TRUE(dev1 != nullptr, "create Metal device 1");
         if (!dev1) return;
         FilmEngineRuntime rt1(*dev1, pack);
@@ -109,13 +117,13 @@ void testBinaryArchiveWarmStart(const AssetPackView& pack, const std::string& sh
         EXPECT_TRUE(dev1->saveBinaryArchive(archivePath), "serialize MTLBinaryArchive");
     }
     {
-        auto dev2 = createMetalDevice(shaderDir);
+        auto dev2 = createTestDevice(shaderDir);
         EXPECT_TRUE(dev2 != nullptr, "create Metal device 2");
         if (!dev2) return;
         auto t0 = std::chrono::steady_clock::now();
         EXPECT_TRUE(dev2->loadBinaryArchive(archivePath), "load MTLBinaryArchive");
         FilmEngineRuntime rt2(*dev2, pack);
-        EXPECT_TRUE(rt2.prewarmPipelines(true), "zero-miss prewarm with fail_on_archive_miss=true");
+        EXPECT_TRUE(rt2.prewarmPipelines(keepsCompiledPipelines(*dev2)), "zero-miss prewarm with fail_on_archive_miss=true");
         double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         std::cout << "  [PASS] Device=" << dev2->deviceName()
                   << " | Zero-miss MTLBinaryArchive reload: " << ms << " ms\n";
@@ -1031,14 +1039,14 @@ int main(int argc, char** argv) {
 
     testBinaryArchiveWarmStart(*pack, shaderDir, archivePath);
 
-    auto dev = createMetalDevice(shaderDir);
+    auto dev = createTestDevice(shaderDir);
     if (!dev) {
         std::cerr << "Metal device unavailable!\n";
         return 2;
     }
     dev->loadBinaryArchive(archivePath);
     FilmEngineRuntime rt(*dev, *pack);
-    EXPECT_TRUE(rt.prewarmPipelines(true), "runtime zero-miss prewarm");
+    EXPECT_TRUE(rt.prewarmPipelines(keepsCompiledPipelines(*dev)), "runtime zero-miss prewarm");
 
     testOracleParityDirectView(*dev, rt, *pack);
     testCachingDigitalHdrGradeAndEffects(*dev, rt);

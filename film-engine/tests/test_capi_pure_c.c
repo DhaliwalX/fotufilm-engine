@@ -1,6 +1,7 @@
 /* Pure C99 smoke test verifying film_capi.h compiles cleanly under strict C99 (-std=c99 -Wall -Wextra -Werror)
  * and exercises full C ABI lifecycle: context, mmap pack mount, host upload/readback, StillSession, StreamSession! */
 
+#include "test_gpu.h"
 #include "film/capi/film_capi.h"
 
 #include <math.h>
@@ -34,7 +35,7 @@ int run_pure_c99_capi_test(const char* ffpack_path, const char* shader_dir) {
 
     ff_context_desc_t cdesc;
     memset(&cdesc, 0, sizeof(cdesc));
-    cdesc.backend             = FF_GPU_METAL;
+    cdesc.backend             = test_gpu_backend(shader_dir);
     cdesc.compiled_shader_dir = shader_dir;
     cdesc.initial_pack_path   = NULL;
 

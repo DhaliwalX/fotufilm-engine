@@ -441,6 +441,11 @@ bool loadCameraSsfJson(const std::string& path, std::array<Spectrum81, 3>& out_s
 int main(int argc, char** argv) {
     std::string packPath, shaderDir, inputPath, outputPath;
     std::string mode = "simulate";
+#if defined(__APPLE__)
+    std::string backend = "metal";
+#else
+    std::string backend = "vulkan";
+#endif
     std::string chartKind = "colorchecker";
     bool listAssets = false;
     bool linearInput = false;
@@ -479,6 +484,10 @@ int main(int argc, char** argv) {
         if (a == "--help" || a == "-h") { printUsage(); return 0; }
         else if (a == "--pack")         { if (!requireVal(packPath)) return 2; }
         else if (a == "--shaders")      { if (!requireVal(shaderDir)) return 2; }
+        else if (a == "--backend") {
+            if (!requireVal(backend)) return 2;
+            if (backend != "metal" && backend != "vulkan") { std::cerr << "Error: Invalid --backend: " << backend << "\n"; return 2; }
+        }
         else if (a == "--list-assets")  listAssets = true;
         else if (a == "--mode") {
             if (!requireVal(mode)) return 2;
@@ -774,9 +783,18 @@ int main(int argc, char** argv) {
         }
     }
 
-    auto dev = createMetalDevice(shaderDir);
+    std::unique_ptr<IGpuDevice> dev;
+    if (backend == "vulkan") {
+#if defined(FILM_ENABLE_VULKAN)
+        dev = createVulkanDevice(shaderDir);
+#endif
+    } else {
+#if defined(__APPLE__)
+        dev = createMetalDevice(shaderDir);
+#endif
+    }
     if (!dev) {
-        std::cerr << "Error: Failed to initialize Metal GPU device\n";
+        std::cerr << "Error: No GPU device for the " << backend << " backend\n";
         return 2;
     }
     RenderContext ctx(std::move(dev), std::move(*pack));

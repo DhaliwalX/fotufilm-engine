@@ -340,5 +340,10 @@ std::unique_ptr<IGpuDevice> createMetalDevice(const std::string& compiled_shader
 #if defined(__EMSCRIPTEN__)
 std::unique_ptr<IGpuDevice> createWebGpuDevice(const std::string& compiled_shader_dir);
 #endif
+#if defined(FILM_ENABLE_VULKAN)
+/// Null when no GPU here can run Vogel; `out_error` then says why.
+std::unique_ptr<IGpuDevice> createVulkanDevice(const std::string& compiled_shader_dir,
+                                               std::string* out_error = nullptr);
+#endif
 
 } // namespace film::compute

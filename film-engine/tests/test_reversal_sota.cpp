@@ -6,6 +6,8 @@
 //   4. Reversal granularity (per-channel visual-1.0 net/gross anchor, Davies/Hunt saturation, 48 um RMS)
 //   5. Slide viewing optics (ISO 3664 D50 default vs 3200 K tungsten projector metamerism & HDR clear-base delivery)
 
+#include "test_gpu.hpp"
+
 #include "film/assets/pack_loader.hpp"
 #include "film/assets/spectral.hpp"
 #include "film/compute/backend.hpp"
@@ -295,7 +297,7 @@ void testSpectralDonorLayersParity(IGpuDevice& dev, FilmEngineRuntime& rt, const
 
     // 2C. Still vs Stream parity on reala500d with CL donor active!
     auto pack2 = AssetPackView::loadFile(packPath);
-    auto dev2 = createMetalDevice(shaderDir);
+    auto dev2 = createTestDevice(shaderDir);
     RenderContext ctx(std::move(dev2), std::move(*pack2));
     StreamSession stream(ctx);
     StreamConfig scfg{};
@@ -644,7 +646,7 @@ int main(int argc, char** argv) {
         std::cerr << "Failed to load AssetPack: " << packPath << "\n";
         return 2;
     }
-    auto dev = createMetalDevice(shaderDir);
+    auto dev = createTestDevice(shaderDir);
     if (!dev) {
         std::cerr << "Failed to create Metal device\n";
         return 2;
