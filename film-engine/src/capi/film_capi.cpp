@@ -2296,6 +2296,7 @@ void ff_context_trim_memory(ff_context_t ctx) {
     if (ctx->pack_state && ctx->pack_state->render_ctx) {
         ctx->pack_state->render_ctx->runtime().clearDevelopedCache();
         ctx->pack_state->render_ctx->runtime().transientPool().purge();
+        ctx->pack_state->render_ctx->runtime().lutCache().releaseCameraSolve();
     }
     if (ctx->device) {
         if (ctx->movie_stage) ctx->movie_stage->trim();

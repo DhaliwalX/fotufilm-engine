@@ -764,6 +764,13 @@ bool EmulsionGrainEngine::buildFineEmulsion(const EmulsionGrainRequest& req, Fin
     };
 
     double totalGpuMs = 0.0;
+    // One record at a time: the display shares this GPU, and the whole atlas at once would hold up its frames.
+    const auto submitShort = [&](const auto& record) {
+        compute::DispatchStats st{};
+        const bool ok = device_.submitAndWait(record, &st);
+        totalGpuMs += st.gpu_ms;
+        return ok;
+    };
 
     // 3. Fast 1-pass GPU anchor refinement (~1 ms): probe ONLY non-silver dye records' anchor levels
     //    so physical crystal count & coupler nonlinearity sit right on the stock's true RMS regime!
@@ -773,14 +780,13 @@ bool EmulsionGrainEngine::buildFineEmulsion(const EmulsionGrainRequest& req, Fin
             const float t = CrystalEmulsion::densityToLevelT(em.records[r].anchor_net_d, em.records[r].d_max);
             anchorIdx[r] = std::clamp(static_cast<uint32_t>(std::lround(t)), 1u, kEmulsionLevels - 1u);
         }
-        compute::DispatchStats st{};
-        bool okProbe = device_.submitAndWait([&](compute::IGpuCommandEncoder& enc) {
-            for (uint32_t r = 0; r < numRecords; ++r) {
-                if (em.records[r].is_silver) continue;
+        bool okProbe = true;
+        for (uint32_t r = 0; okProbe && r < numRecords; ++r) {
+            if (em.records[r].is_silver) continue;
+            okProbe = submitShort([&](compute::IGpuCommandEncoder& enc) {
                 encodeRecordPair(enc, r, anchorIdx[r], anchorIdx[r], tex_rec[r], r);
-            }
-        }, &st);
-        totalGpuMs += st.gpu_ms;
+            });
+        }
         if (okProbe) {
             std::vector<Float4> pRows(static_cast<size_t>(kEmulsionTileSide) * 32u);
             if (device_.readbackTexture2D(tex_parseval,
@@ -805,17 +811,18 @@ bool EmulsionGrainEngine::buildFineEmulsion(const EmulsionGrainRequest& req, Fin
     }
 
     // 4. Full 16-level GPU synthesis + packing into 512x512x16 RGBA16Float Fine Atlas + exact Parseval 48 um
-    //    measurement across ALL 8 level pairs x numSynthSlots in ONE SINGLE GPU command buffer submission!
-    compute::DispatchStats mainStats{};
-    const bool okMain = device_.submitAndWait([&](compute::IGpuCommandEncoder& enc) {
-        for (uint32_t pair = 0; pair < kEmulsionLevels / 2u; ++pair) {
-            const uint32_t lvlA = pair * 2u;
-            const uint32_t lvlB = pair * 2u + 1u;
-            for (uint32_t r = 0; r < numSynthSlots; ++r) {
-                const uint32_t parsevalRow = r * 8u + pair; // Rows 0..31!
+    //    measurement across ALL 8 level pairs x numSynthSlots.
+    bool okMain = true;
+    for (uint32_t pair = 0; okMain && pair < kEmulsionLevels / 2u; ++pair) {
+        const uint32_t lvlA = pair * 2u;
+        const uint32_t lvlB = pair * 2u + 1u;
+        for (uint32_t r = 0; okMain && r < numSynthSlots; ++r) {
+            const uint32_t parsevalRow = r * 8u + pair; // Rows 0..31!
+            okMain = submitShort([&](compute::IGpuCommandEncoder& enc) {
                 encodeRecordPair(enc, r, lvlA, lvlB, tex_rec[r], parsevalRow);
-            }
-
+            });
+        }
+        okMain = okMain && submitShort([&](compute::IGpuCommandEncoder& enc) {
             // Pack all active records (or 4 independent mono silver banks) into fine_atlas slices (lvlA, lvlB).
             EmulsionPackParamsGPU pp{};
             pp.tile_side     = kEmulsionTileSide;
@@ -834,9 +841,8 @@ bool EmulsionGrainEngine::buildFineEmulsion(const EmulsionGrainRequest& req, Fin
                 {fine_atlas}
             };
             enc.dispatchCompute(pso_pack_fine_, {bufs, texs, {}}, kEmulsionTileSide, kEmulsionTileSide, 1, 16, 16, 1);
-        }
-    }, &mainStats);
-    totalGpuMs += mainStats.gpu_ms;
+        });
+    }
 
     if (!okMain) {
         cleanupScratch();

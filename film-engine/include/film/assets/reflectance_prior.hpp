@@ -17,7 +17,7 @@ using core::kSpectralBands;
 using core::Spectrum81;
 
 // Unpacked RPR3 multi-modal logit-normal generative prior used by GPU Tier 1B
-// Sensor-Native Direct Inversion (`BuildBayesExposureLUT.slang`).
+// Sensor-Native Direct Inversion (`BayesSolve.slang`).
 struct RPR3GenerativePrior {
     uint32_t           expert_count   = 0;
     uint32_t           subspace_rank  = 0;

@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <list>
 #include <memory>
+#include <span>
 #include <unordered_map>
 #include <vector>
 
@@ -197,6 +198,8 @@ public:
 
     LutCacheStats stats() const noexcept { return {hits_, misses_, map_.size()}; }
     void clear();
+    // Frees the kept Tier 1B camera solve; the tables made from it stay.
+    void releaseCameraSolve();
 
 private:
     struct Entry {
@@ -227,11 +230,19 @@ private:
                                 compute::GpuBufferHandle out_buf,
                                 compute::GpuTextureHandle out_tex,
                                 compute::DispatchStats* out_build_stats);
+    // Runs a Tier 1B pass over its voxels in short dispatches, adding what they took to `total`.
+    bool dispatchBayesRanges(compute::GpuComputePipelineHandle pso,
+                             compute::GpuBufferHandle params_ubo,
+                             std::span<const compute::GpuBufferHandle> buffers,
+                             uint32_t voxels,
+                             compute::DispatchStats& total);
 
     compute::IGpuDevice&                    device_;
     size_t                                  max_entries_ = 64;
     compute::GpuComputePipelineHandle       pso_exposure_{};
-    compute::GpuComputePipelineHandle       pso_bayes_exposure_{};
+    compute::GpuComputePipelineHandle       pso_bayes_colours_{};
+    compute::GpuComputePipelineHandle       pso_bayes_solve_{};
+    compute::GpuComputePipelineHandle       pso_bayes_expose_{};
     compute::GpuComputePipelineHandle       pso_film_to_recv_{};
     compute::GpuComputePipelineHandle       pso_print_to_xyz_{};
     compute::GpuComputePipelineHandle       pso_print_to_xyz_status_a_{};
@@ -245,6 +256,10 @@ private:
     uint32_t                                prior_off_res_scale_ = 0;
     uint32_t                                prior_off_mean_ = 0;
     uint32_t                                prior_off_cov_sub_ = 0;
+    // The Tier 1B solve for the camera and light last asked for (about 70 MB), whichever the film.
+    compute::GpuBufferHandle                bayes_colours_buf_{};
+    compute::GpuBufferHandle                bayes_posterior_buf_{};
+    uint64_t                                bayes_solve_key_ = 0;
 
     std::list<Entry>                                         lru_;
     std::unordered_map<uint64_t, std::list<Entry>::iterator> map_;

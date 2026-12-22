@@ -1,5 +1,5 @@
 // End-to-end verification suite for RPR3 (Vogel-Bayes) Tier 1A 3D Relative-Ceiling Manifold
-// and Tier 1B GPU Sensor-Native Direct Inversion (BuildBayesExposureLUT.slang) on Apple Metal.
+// and Tier 1B GPU Sensor-Native Direct Inversion (BayesSolve.slang, BayesExpose.slang) on Apple Metal.
 
 #include "test_gpu.hpp"
 
@@ -263,6 +263,22 @@ void checkCameraExposureTables(const char* shaderDir, const std::shared_ptr<Refl
         check(reddest < 1.0, "Blue sky exposes red below green at every brightness");
         check(worstSky < 0.5, "Blue sky red/green balance is within half a stop of the real spectrum");
     }
+
+    // A film exposed from the solve kept for another film gets the table it gets from its own.
+    std::array<Spectrum81, 3> provia{};
+    CameraSensorObservation obs;
+    obs.active = true;
+    obs.input_is_camera_linear = true;
+    obs.capture_illum = illuminantAtLocusNorm(5000.0f);
+    std::vector<std::array<float, 4>> other, kept, fresh;
+    check(loadStockSensitivities(coreDir + "/Stocks/provia100f.json", provia)
+              && loadCameraProfileJson((coreDir + "/CameraProfiles/Nikon_D850_380_780_5.json").c_str(), obs.camera_ssf)
+              && cache.readCameraExposureTable(velvia, 5500.0f, true, obs, other)
+              && cache.readCameraExposureTable(provia, 5500.0f, true, obs, kept),
+          "Built a second film's table from the kept camera solve");
+    cache.releaseCameraSolve();
+    check(cache.readCameraExposureTable(provia, 5500.0f, true, obs, fresh), "Built the same table from a new solve");
+    check(!kept.empty() && kept == fresh && kept != other, "The kept solve gives each film its own exact table");
 }
 
 } // namespace
