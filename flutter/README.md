@@ -200,6 +200,9 @@ cameras, film packs, plug-ins and updates are not wired up yet.
 `tools\build-desktop-engine-windows.ps1 -VogelTests` builds and runs the engine's own test suites on the
 machine's Vulkan driver. It needs no codecs.
 
+5. `flutter\tool\package-windows.ps1 -CodecRoot <vcpkg>\installed\x64-windows-release -Label alpha.1`
+   packs it as one zip with the licences of what it carries, and a SHA-256. It is not signed.
+
 The app is the folder `build\windows\x64\runner\Release`. It needs a Vulkan 1.1 driver. Vogel refuses
 software drivers unless `FILM_VULKAN_ALLOW_SOFTWARE=1`; Mesa's lavapipe also needs
 `GALLIUM_OVERRIDE_CPU_CAPS=sse4.1` when Windows on ARM emulates x64.

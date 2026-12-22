@@ -68,7 +68,10 @@ class EditorViewer extends StatelessWidget {
                     : looking || (editor.gallery.available && editor.startupError == null)
                         ? const SizedBox.shrink()
                         : EmptyCanvas(
-                            onOpen: onOpen, ready: editor.ready, error: editor.startupError),
+                            onOpen: onOpen,
+                            ready: editor.ready,
+                            movies: editor.engine?.capabilities['video'] != false,
+                            error: editor.startupError),
               ),
               OriginalBadge(visible: doc != null && editor.comparing),
               if (editor.status != null)
