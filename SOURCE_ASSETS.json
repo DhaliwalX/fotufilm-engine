@@ -325,7 +325,7 @@
   },
   "flutter/macos/AppIcon.icon/Assets/Cyan.svg": {
     "provenance": "Project-authored branding or Motion effect template; no photography or manufacturer artwork.",
-    "sha256": "560b433e7336324e1d70722641e1f5a4cf98898a11511d138a2912cbf1c7e91e"
+    "sha256": "3cb8a56c9fe624c5981af255db2aca76dbbe2dbb3f313f14a055604423787240"
   },
   "flutter/macos/AppIcon.icon/Assets/FOTUFILM.svg": {
     "provenance": "Project-authored branding or Motion effect template; no photography or manufacturer artwork.",
@@ -333,15 +333,15 @@
   },
   "flutter/macos/AppIcon.icon/Assets/Lime.svg": {
     "provenance": "Project-authored branding or Motion effect template; no photography or manufacturer artwork.",
-    "sha256": "9b054350d082a4db5cd1542e1d41787e2ef5da397532992e0b5e4d015bedd12b"
+    "sha256": "456770fd128df1522eb590de7a56c72edc3d748b01a0c55248d8d522bfe29492"
   },
   "flutter/macos/AppIcon.icon/Assets/Red.svg": {
     "provenance": "Project-authored branding or Motion effect template; no photography or manufacturer artwork.",
-    "sha256": "338d8dffb9669a99eeaf19adb9876e20846c52718f831fd78095928de8e35188"
+    "sha256": "a958906ae5c4d7603875117eb8553cf39e8185437a70ab6c1ca6a477768c85bf"
   },
   "flutter/macos/AppIcon.icon/Assets/Violet.svg": {
     "provenance": "Project-authored branding or Motion effect template; no photography or manufacturer artwork.",
-    "sha256": "9407bfe0a57eed7c37398f1bb2c02f870aefbb77d94a29b74d8bb3fbaecdbe2b"
+    "sha256": "40bbded398dd718e0ab1bd6f8e8472564b2d5b6d2f425c6e067cc4c6831616be"
   },
   "flutter/android/app/src/main/res/drawable-nodpi/ic_launcher_bands.png": {
     "provenance": "Project-authored branding: web/public/app-icon.png resampled for the Android launcher; no photography or manufacturer artwork.",
