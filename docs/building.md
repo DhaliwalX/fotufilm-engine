@@ -7,7 +7,7 @@ This guide covers building the Fotufilm engine, command-line tools, cross-platfo
 | Path | Component | Guide |
 | --- | --- | --- |
 | `Sources/FotufilmCore/`, `Sources/FotufilmHalide/` | Shared Swift + Halide film simulation engine and `fotufilm` CLI | Below |
-| `film-engine/` | Standalone Slang GPU film simulation & scanning engine (Vogel — Metal & WebGPU) + `film-cli` & C99 ABI | [film-engine/README.md](../film-engine/README.md) |
+| `film-engine/` | Standalone Slang GPU film simulation & scanning engine (Vogel — Metal, Vulkan & WebGPU) + `film-cli` & C99 ABI | [film-engine/README.md](../film-engine/README.md) |
 | `flutter/` | Cross-platform darkroom UI for macOS, Linux, Android, and WebGPU browser | [flutter/README.md](../flutter/README.md) |
 | `resolve/` | DaVinci Resolve OpenFX plug-in (macOS & Linux) | [resolve/README.md](../resolve/README.md) |
 | `finalcut/` | Final Cut Pro & Motion FxPlug plug-in (macOS) | [finalcut/README.md](../finalcut/README.md) |
@@ -63,7 +63,7 @@ The compiler contract lives in `tools/aot-toolchain.json`; update it deliberatel
 
 ## Vogel GPU engine (`film-engine/`)
 
-Vogel is a standalone GPU-native film simulation, film scanning, and optical printing engine written in Slang (`46` shaders compiling to Apple Metal `.metallib` and core-baseline WebGPU `.wgsl`) with a pure-C99 ABI (`FilmCAPI`) and standalone CLI (`film-cli`). It powers the browser editor and the Vogel engine mode in Fotufilm Desktop and DaVinci Resolve.
+Vogel is a standalone GPU-native film simulation, film scanning, and optical printing engine written in Slang (compiled to Apple Metal `.metallib`, Vulkan SPIR-V and core-baseline WebGPU `.wgsl`) with a pure-C99 ABI (`FilmCAPI`) and standalone CLI (`film-cli`). It powers the browser and Android editors and the Vogel engine mode in Fotufilm Desktop and DaVinci Resolve.
 
 Requires CMake 3.24+, a C++20 compiler, `flatc` (FlatBuffers), Python 3, and `slangc`:
 

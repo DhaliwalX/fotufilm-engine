@@ -225,7 +225,7 @@ See [docs/print-stocks.md](docs/print-stocks.md) for LAD aims, projection white 
 
 ### Developers & engine internals
 - [Building from source](docs/building.md) — Swift/Halide engine, CLI, Apple AOT kernels, Vogel GPU engine, desktop, Android, and WebGPU browser builds
-- [Vogel standalone GPU engine](film-engine/README.md) — Slang Metal/WebGPU architecture, `film-cli`, C99 ABI, and 4K benchmarks
+- [Vogel standalone GPU engine](film-engine/README.md) — Slang Metal/Vulkan/WebGPU architecture, `film-cli`, C99 ABI, and 4K benchmarks
 - [Cross-platform editor architecture](flutter/README.md) — Flutter darkroom UI for macOS, Linux, Android, and Web
 - [Film grain model](docs/film-grain.md) · [Print stocks & calibration](docs/print-stocks.md) · [Renderer integration](docs/rendering-integration.md)
 - Key source entry points: [Pipeline.swift](Sources/FotufilmCore/Pipeline.swift), [SpectralModel.swift](Sources/FotufilmCore/SpectralModel.swift), [FilmStock.swift](Sources/FotufilmCore/FilmStock.swift)
