@@ -259,7 +259,7 @@ def main():
 
         if not args.no_metal:
             run_cmd([
-                args.slangc, str(src), "-I", str(args.shader_dir), *defines,
+                args.slangc, str(src), "-I", str(args.shader_dir), *defines, "-DFILM_HALF",
                 "-entry", entry, "-stage", stage, "-target", "metal",
                 "-o", str(metal_src),
             ])

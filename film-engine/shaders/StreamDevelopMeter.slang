@@ -7,6 +7,9 @@
 //   stream_develop_meter_color (entry streamDevelopMeterColor)
 //   stream_develop_meter_mono  (entry streamDevelopMeterMono, -DFILM_METER_MONO)
 
+// The exposure read is shifted by carrier_rect.xy (UV; the meter has no carrier): with the half-size
+// exposure bound, that puts it on one texel, the mean of 2x2 pixels a read of the full size gives.
+
 #include "common/stream_develop.slang"
 
 [[vk::binding(0, 0)]] ConstantBuffer<StreamDevelopParams> gParams;
@@ -24,7 +27,7 @@ void streamDevelopMeterMono(uint3 tid : SV_DispatchThreadID)
     if (tid.x >= gParams.out_width || tid.y >= gParams.out_height) return;
     float2 uv = (float2(float(tid.x), float(tid.y)) + float2(0.5f))
               / float2(float(gParams.out_width), float(gParams.out_height));
-    float fineE = gMtfExposure.SampleLevel(gLinearClampSampler, uv, 0.0f).x;
+    float fineE = gMtfExposure.SampleLevel(gLinearClampSampler, uv + gParams.carrier_rect.xy, 0.0f).x;
     float haloE = gHaloPyramid.SampleLevel(gLinearClampSampler, uv, 0.0f).x;
     float totalE = lerp(fineE, haloE, clamp(gParams.halo_weights.x, 0.0f, 0.85f));
     float dNet = evalStreamMonoCurveTable(gFilmHd, log(max(totalE, 1e-6f)) * kInvLn10,
@@ -43,7 +46,7 @@ void streamDevelopMeterColor(uint3 tid : SV_DispatchThreadID)
     if (tid.x >= gParams.out_width || tid.y >= gParams.out_height) return;
     float2 uv = (float2(float(tid.x), float(tid.y)) + float2(0.5f))
               / float2(float(gParams.out_width), float(gParams.out_height));
-    float3 fineE = gMtfExposure.SampleLevel(gLinearClampSampler, uv, 0.0f).xyz;
+    float3 fineE = gMtfExposure.SampleLevel(gLinearClampSampler, uv + gParams.carrier_rect.xy, 0.0f).xyz;
     float3 haloE = gHaloPyramid.SampleLevel(gLinearClampSampler, uv, 0.0f).xyz;
     float3 totalE = lerp(fineE, haloE, clamp(gParams.halo_weights.xyz, float3(0.0f), float3(0.85f)));
     float3 logH = log(max(totalE, float3(1e-6f))) * kInvLn10;

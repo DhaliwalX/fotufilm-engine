@@ -413,6 +413,17 @@ if(APPLE AND TARGET FilmGraph AND SLANGC_EXECUTABLE)
                 "${SHADER_METAL_OUT}"
         )
 
+        # Table-driven real-time stream against the fused shaders, setting by setting
+        add_executable(test_stream_realtime_tables tests/test_stream_realtime_tables.mm)
+        target_link_libraries(test_stream_realtime_tables PRIVATE FilmCAPI "-framework Foundation" "-framework Metal")
+        target_compile_options(test_stream_realtime_tables PRIVATE -Wall -Wextra -fobjc-arc)
+        add_dependencies(test_stream_realtime_tables film_full_catalog_pack)
+        add_test(NAME stream_realtime_tables
+            COMMAND test_stream_realtime_tables
+                "${FULL_CATALOG_PACK_PATH}"
+                "${SHADER_METAL_OUT}"
+        )
+
         # Vogel Emulsion Turbidity, Multi-Component Halation, Output-Medium Optical MTF & Optional 35mm FilmLens Suite
         add_executable(test_vogel_emulsion_optics tests/test_vogel_emulsion_optics.cpp)
         target_link_libraries(test_vogel_emulsion_optics PRIVATE FilmCAPI)

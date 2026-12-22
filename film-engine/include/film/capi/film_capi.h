@@ -670,6 +670,13 @@ typedef struct ff_stream_desc {
     /* ---- Glow and output softness (struct_size compatible) ---- */
     float                 emulsion_glow_scale;          /* [0..2] multiple of the stock's emulsion scatter, default 1.0 (0 = off) */
     float                 output_softness_scale;        /* [0..4] multiple of the output medium's own blur, default 1.0 (0 = off) */
+
+    /* ---- Metering rate (struct_size compatible) ---- */
+    uint32_t              meter_interval_frames;        /* frames between live print-tone meterings when encoding into the
+                                                           host's command buffer; 0 = 2. Ask for 4 at 120 fps. */
+    int32_t               realtime;                     /* Non-zero => a live camera: read the film from tables, for a third of the GPU
+                                                           work or less, within a step or two of 255 of the exact picture (Metal,
+                                                           fused streams). Read by ff_stream_prepare. Default 0 = exact. */
 } ff_stream_desc_t;
 
 typedef struct ff_stream_frame_result {

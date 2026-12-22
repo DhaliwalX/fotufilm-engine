@@ -1046,6 +1046,8 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
     sc.simulate.curve_logh_shift            = {d.curve_logh_shift[0], d.curve_logh_shift[1], d.curve_logh_shift[2]};
     sc.simulate.curve_fog_d                 = {d.curve_fog_d[0], d.curve_fog_d[1], d.curve_fog_d[2]};
     sc.simulate.print_correction            = d.print_correction;
+    sc.meter_interval_frames                = std::min(d.meter_interval_frames, 60u);
+    sc.realtime                             = (d.realtime != 0);
     sc.simulate.gate_rect_px                = {d.gate_rect_px[0], d.gate_rect_px[1], d.gate_rect_px[2], d.gate_rect_px[3]};
     sc.simulate.gate_radius_px              = d.gate_radius_px;
     sc.simulate.gate_corner_px              = d.gate_corner_px;

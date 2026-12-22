@@ -55,6 +55,7 @@ cmake -S film-engine -B film-engine/build \
 6. `light_leak` — Light-leak exposure stage against the Swift CPU reference (`tests/light_leak_reference.txt`), regions vs whole frame through the C API, and no-leak identity.
 7. `slang_wgsl_core_baseline` — Verifies all `46` Slang shaders compile cleanly to both Apple Metal `.metallib` and WebGPU Core Baseline `.wgsl` (`requiredFeatures: []`).
 8. `runtime_stocks` (when the open stock profiles are present) — every stock JSON registered at run time matches the pack-built stock field for field, renders identically on screen, digital, print-film and paper media, films made in an app's editor (`tests/fixtures/custom_stocks`) render sensibly, and bad documents and replaced or removed stocks fail cleanly.
+9. `stream_realtime_tables` (Metal, when the open stock profiles are present) — the live camera's table-driven stream (`ff_stream_desc_t::realtime`) against the exact stream, setting by setting, at 4K and 1080p.
 
 ## Standalone GPU CLI (`film-cli`)
 
@@ -106,6 +107,16 @@ place on the frame in the block's `window`. `film-cli` reads the same block from
   --shaders film-engine/build/shaders/metal --stock portra400 --medium direct \
   --leak leak.txt --leak-scale 2 --output leaked.ppm
 ```
+
+### Live Camera Streams (Metal)
+
+Set `ff_stream_desc_t::realtime` before `ff_stream_prepare` and the stream reads the film from small tables that
+are rebuilt only when a setting changes: exposure by camera colour, film curves with couplers and grain, and the
+output medium. What is left per pixel is the blurs and the grain. The picture stays within a step or two of 255
+of the exact one, a little more in the most saturated corners of a print; grain falls on other crystals at the
+same strength. It is off by default, so stills, exports and plug-ins are untouched.
+
+`tools/stream_bench` times it as a camera drives it, on a Mac or an iPhone or iPad (`tools/stream_bench/build.sh`).
 
 ### Measured Apple M4 Pro 4K (`3840×2160`, All Spatial Stages + Physical Emulsion Grain Active)
 
