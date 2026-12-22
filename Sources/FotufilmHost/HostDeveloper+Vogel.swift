@@ -1961,7 +1961,15 @@ final class VogelDeveloper: HostDeveloper {
     #if !canImport(Metal)
     private static func pipelineArchivePath() -> String? {
         let fm = FileManager.default
-        guard let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        #if os(Windows)
+        // Foundation's caches folder is the temporary one there, which Windows may clear.
+        let local = ProcessInfo.processInfo.environment["LOCALAPPDATA"].map {
+            URL(fileURLWithPath: $0, isDirectory: true)
+        }
+        #else
+        let local = fm.urls(for: .cachesDirectory, in: .userDomainMask).first
+        #endif
+        guard let caches = local else { return nil }
         let folder = caches.appendingPathComponent("fotufilm", isDirectory: true)
         guard (try? fm.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else {
             return nil
