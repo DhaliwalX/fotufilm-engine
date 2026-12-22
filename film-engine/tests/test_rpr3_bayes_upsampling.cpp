@@ -717,10 +717,11 @@ int main(int argc, char** argv) {
     // 7. Highlights and Shadows scale a colour's exposure without changing its spectrum: the same render
     // comes from the exposure control set to the same number of stops.
     {
-        const std::array<std::array<float, 3>, 3> patches = {{
+        const std::array<std::array<float, 3>, 4> patches = {{
             {0.62f, 0.84f, 1.20f},   // Sky brighter than a surface of its colour can be
             {0.012f, 0.018f, 0.030f}, // The same blue in deep shade
             {0.90f, 0.35f, 0.10f},   // Bright orange
+            {0.030f, 0.003f, 0.002f}, // Red in deep shade
         }};
         for (int stream = 0; stream < 2; ++stream) {
             float worst = 0.0f;
@@ -733,8 +734,10 @@ int main(int argc, char** argv) {
                 ff_surface_t patch = nullptr;
                 ff_host_buffer_view_t view{flat.data(), W, H, W * 16u, FF_FMT_RGBA32_FLOAT, 0u};
                 rendered = rendered && ff_surface_upload_host(ctx, &view, &patch) == FF_OK;
-                const float stops = std::log2((0.2627002120f * rgb[0] + 0.6779980715f * rgb[1]
-                                               + 0.0593017165f * rgb[2]) / 0.18f);
+                const float luminance = 0.2627002120f * rgb[0] + 0.6779980715f * rgb[1] + 0.0593017165f * rgb[2];
+                // Highlights meter by luminance; Shadows by its geometric mean with the strongest channel.
+                const float peak  = std::max({rgb[0], rgb[1], rgb[2]});
+                const float stops = std::log2((luminance > 0.18f ? luminance : std::sqrt(luminance * peak)) / 0.18f);
                 const float amount = stops > 0.0f ? -0.7f : 0.7f;
                 const float x = std::min(std::abs(stops) / 6.0f, 1.0f);
                 const float toneEv = 3.0f * amount * x * x * (3.0f - 2.0f * x);

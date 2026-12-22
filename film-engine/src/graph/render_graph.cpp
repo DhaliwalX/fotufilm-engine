@@ -1451,10 +1451,13 @@ bool FilmEngineRuntime::deliverRegion(const DevelopedFilm& dev,
             Spectrum81 eqEnergy{};
             eqEnergy.fill(1.0f);
             const bool applyToe = !isLabRefV2 && (req.digital_output.style == DigitalReferenceStyle::AutoLevels);
+            // A scanned negative holds real dyes, not simulated couplers, so its reds are left as read.
+            const bool holdReds = !isLabRefV2 && dev.exposure_ref == ExposureReference::KnownCalibrated;
             lutTex = lut_cache_.getOrBuildDigitalReferenceLUT(mat, optStock ? &(*optStock) : nullptr,
                                                               paperSens, req.digital_output.callier_blend,
                                                               applyToe, nullptr,
-                                                              req.digital_output.receiver_bands_nm);
+                                                              req.digital_output.receiver_bands_nm,
+                                                              holdReds ? kScreenRedHoldNegative : kScreenRedHoldOff);
             if (!lutTex.valid()) return false;
             lutPin = SpectralLUTCache::ScopedPin(lut_cache_, lutTex);
             anchorLH = {0.0f, 0.0f, 0.0f};
