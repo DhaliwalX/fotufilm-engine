@@ -1818,7 +1818,7 @@ final class VogelDeveloper: HostDeveloper {
             }
         }
 
-        let warmStatus = ff_context_prewarm_pipelines(createdCtx, nil, 0)
+        let warmStatus = Self.prewarmPipelines(createdCtx)
         guard warmStatus == FF_OK else {
             ff_context_destroy(createdCtx)
             throw HostEngine.Failure(
@@ -1838,6 +1838,37 @@ final class VogelDeveloper: HostDeveloper {
         self.ctx = createdCtx
         self.stillSession = still
     }
+
+    /// Compiles every pipeline, or reads them back where an earlier start on this GPU and driver
+    /// kept them. Metal keeps its own; a Vulkan driver may keep nothing, and compiling them all
+    /// takes seconds.
+    private static func prewarmPipelines(_ ctx: ff_context_t) -> ff_status_t {
+        #if canImport(Metal)
+        return ff_context_prewarm_pipelines(ctx, nil, 0)
+        #else
+        guard let kept = pipelineArchivePath() else { return ff_context_prewarm_pipelines(ctx, nil, 0) }
+        if FileManager.default.fileExists(atPath: kept),
+           ff_context_prewarm_pipelines(ctx, kept, 1) == FF_OK {
+            return FF_OK
+        }
+        let status = ff_context_prewarm_pipelines(ctx, nil, 0)
+        // Without the file the next start only takes longer.
+        if status == FF_OK { _ = ff_context_save_binary_archive(ctx, kept) }
+        return status
+        #endif
+    }
+
+    #if !canImport(Metal)
+    private static func pipelineArchivePath() -> String? {
+        let fm = FileManager.default
+        guard let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        let folder = caches.appendingPathComponent("fotufilm", isDirectory: true)
+        guard (try? fm.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else {
+            return nil
+        }
+        return folder.appendingPathComponent("vogel-pipelines.bin").path
+    }
+    #endif
 
     /// Lazily creates the video streaming session only when realtime playback actually runs.
     private func ensureStreamSessionLocked(ctx: ff_context_t) throws -> ff_session_stream_t {
@@ -2739,10 +2770,12 @@ final class VogelDeveloper: HostDeveloper {
             roots.append(URL(fileURLWithPath: configured, isDirectory: true))
         }
         if let r = Bundle.main.resourceURL { roots.append(r) }
+
+        // Not on Linux: `Bundle(for:)` crashes in a library that carries Foundation inside it.
+        #if canImport(Darwin)
         if let r = Bundle(for: VogelDeveloper.self).resourceURL { roots.append(r) }
         if let r = Bundle(for: HostEngine.self).resourceURL { roots.append(r) }
 
-        #if canImport(Darwin)
         // Walk up from the loaded image (dylib or test binary) to support SwiftPM and bundled apps.
         var info = Dl_info()
         if dladdr(unsafeBitCast(VogelDeveloper.self, to: UnsafeRawPointer.self), &info) != 0,

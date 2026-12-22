@@ -550,7 +550,10 @@ void testBaseAwareUnmixingAndHuntTable(const AssetPackView& pack) {
 
 void testOracleDIRBleachBypassAndColorimetry(const AssetPackView& pack) {
     std::cout << "--- Test 4: Oracle Convergence, Neutral-Preserving DIR, Bleach-Bypass Silver & Jacobian ---\n";
-    EXPECT_TRUE(spectralLocusHullEdges().size() == 41, "CIE 1931 5nm spectral locus convex hull has 41 edges");
+    // One point at the red end lies on the line between its neighbours; whether it stays depends on
+    // the compiler fusing multiply and add.
+    const size_t hullEdges = spectralLocusHullEdges().size();
+    EXPECT_TRUE(hullEdges == 40 || hullEdges == 41, "CIE 1931 5nm spectral locus convex hull has 40 or 41 edges");
 
     auto v500  = pack.resolveFilmStock("vision500t");
     auto v2383 = pack.resolveTransmissionPrint("vision2383");
