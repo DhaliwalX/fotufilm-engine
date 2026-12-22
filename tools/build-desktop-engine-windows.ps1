@@ -4,11 +4,14 @@
 # (tools/prepare-windows-engine-assets.sh, run on a Mac or Linux).
 #   tools\build-desktop-engine-windows.ps1 [-Arch x64|arm64] [-CodecRoot <vcpkg>\installed\x64-windows]
 # Needs Visual Studio's C++ tools with the Windows SDK, and Swift for Windows with the target
-# architecture's SDK. -VogelOnly stops after film-cli.exe, Vogel's command line.
+# architecture's SDK. -VogelOnly stops after film-cli.exe, Vogel's command line; -VogelTests builds
+# and runs film-engine's suites on this machine's Vulkan driver instead (-Suite picks some by name).
 param(
   [ValidateSet('x64', 'arm64')] [string] $Arch = 'x64',
   [string] $CodecRoot = $env:FOTUFILM_CODEC_ROOT,
-  [switch] $VogelOnly
+  [switch] $VogelOnly,
+  [switch] $VogelTests,
+  [string] $Suite = '.'
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
@@ -68,6 +71,53 @@ if ($VogelOnly) {
   Run 'clang++' ($cxx + $vogel + @("$root\film-engine\tools\film_cli.cpp") + $vogelObjects +
     $runtime + @('-o', "$out\bin\film-cli.exe"))
   Write-Host "Built $out\bin\film-cli.exe"
+  return
+}
+
+if ($VogelTests) {
+  # The suites film-engine/CMakeLists.txt registers for Vulkan, with the same arguments.
+  $open = "$assets\test_open_pack.ffpack"
+  $full = "$assets\Resources\vogel\full_catalog.ffpack"
+  $spirv = "$assets\Resources\vogel\shaders\spirv"
+  $core = "$root\Sources\FotufilmCore"
+  $tests = "$root\film-engine\tests"
+  $suites = [ordered] @{
+    phase0_foundation = @($open)
+    phase1a_metal_gpu = @($open, $spirv, "$obj\phase1a_test.archive")
+    phase2_print_and_scanner = @($open, $spirv)
+    phase3_sessions_and_capi = @($open, $spirv)
+    phase4_emulsion_grain = @($open, $spirv)
+    phase5_print_tonemap = @($open, $spirv)
+    runtime_stocks = @($full, $spirv, "$core\Stocks", "$tests\fixtures\custom_stocks")
+    reversal_sota = @($full, $spirv)
+    vogel_emulsion_optics = @($full, $spirv)
+    light_leak = @($open, $spirv, "$tests\light_leak_reference.txt")
+    phase6_hdr_print = @($open, $spirv)
+    rpr3_bayes_upsampling = @($open, $spirv, "$core\Resources\rec2020-reflectance-prior.coeff",
+      "$core\CameraProfiles\Sony_ILCE-7M4_380_780_5.json")
+  }
+  $failed = @()
+  foreach ($name in @($suites.Keys) -match $Suite) {
+    $program = "$out\bin\test_$name.exe"
+    $extra = @()
+    if ($name -eq 'phase3_sessions_and_capi') {
+      $extra = @("$obj\test_capi_pure_c.obj")
+      Run 'clang' @("--target=$triple", '-std=c99', '-O2', '-fms-runtime-lib=dll', '-Werror',
+        '-D_CRT_SECURE_NO_WARNINGS',
+        "-I$root\film-engine\include", '-c', "$tests\test_capi_pure_c.c", '-o', $extra[0])
+    }
+    Run 'clang++' ($cxx + $vogel + @("$tests\test_$name.cpp") + $extra + $vogelObjects + $runtime +
+      @('-o', $program))
+    $arguments = $suites[$name]
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $ErrorActionPreference = 'Continue'
+    & $program @arguments 2>&1 | ForEach-Object { "$_" } | Set-Content "$obj\test_$name.log"
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    $verdict = if ($code -eq 0) { 'passed' } else { $failed += $name; "FAILED ($code)" }
+    Write-Host ('{0,-26} {1}  {2:n0} s' -f $name, $verdict, $clock.Elapsed.TotalSeconds)
+  }
+  if ($failed) { throw "Failed: $($failed -join ', '); output in $obj\test_*.log" }
   return
 }
 

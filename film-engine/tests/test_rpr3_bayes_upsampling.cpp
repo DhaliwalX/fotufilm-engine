@@ -365,7 +365,7 @@ int main(int argc, char** argv) {
         check(maxSeamDiff < 5e-4f, "RPR3 cross-seam face tie is continuous (< 5e-4)");
     }
 
-    const std::string camDir = std::string(camPath).substr(0, std::string(camPath).find_last_of('/'));
+    const std::string camDir = std::string(camPath).substr(0, std::string(camPath).find_last_of("/\\"));
     checkCameraExposureTables(shaderDir, prior, camDir + "/..");
 
     // 3. GPU Tier 1A & Tier 1B verification via Metal RenderContext + FilmCAPI

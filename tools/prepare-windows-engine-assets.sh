@@ -11,9 +11,9 @@ cd "$(cd "$(dirname "$0")" && pwd -P)/.."
 OUT="$PWD/build/windows-assets"
 VOGEL="$OUT/vogel-build"
 cmake -S film-engine -B "$VOGEL" -DCMAKE_BUILD_TYPE=Release -DFILM_ENABLE_VULKAN=ON \
-  -DFILM_BUILD_TESTS=OFF -DFILM_BUILD_TOOLS=OFF -DFILM_VULKAN_INCLUDE_DIR="$VULKAN_HEADERS" \
+  -DFILM_BUILD_TESTS=ON -DFILM_BUILD_TOOLS=OFF -DFILM_VULKAN_INCLUDE_DIR="$VULKAN_HEADERS" \
   ${SLANGC:+-DSLANGC_EXECUTABLE="$SLANGC"} >/dev/null
-cmake --build "$VOGEL" --target film_assets_schema film_shaders film_full_catalog_pack
+cmake --build "$VOGEL" --target film_assets_schema film_shaders film_full_catalog_pack film_test_pack
 
 rm -rf "$OUT/include" "$OUT/Resources"
 mkdir -p "$OUT/include" "$OUT/Resources"
@@ -26,6 +26,7 @@ tools/copy-shipping-resources.sh "$OUT/Resources" --camera-profiles >/dev/null
 mkdir -p "$OUT/Resources/vogel/shaders/spirv"
 cp "$VOGEL/shaders/spirv/"*.spv "$OUT/Resources/vogel/shaders/spirv/"
 cp "$VOGEL/assets/full_catalog.ffpack" "$OUT/Resources/vogel/"
+cp "$VOGEL/test_open_pack.ffpack" "$OUT/"   # for -VogelTests, not shipped
 if [[ "$(uname -s)" == Darwin ]]; then
   swift tools/generate-example-image.swift "$OUT/Resources/sample.png"
 fi
