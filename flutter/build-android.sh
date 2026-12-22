@@ -70,4 +70,9 @@ else
   output=build/flutter-host/Fotufilm.aab
   cp "$stage/flutter/build/app/outputs/bundle/release/app-release.aab" "$output"
 fi
+# Google Play offers the app to every architecture it carries a library for; the engine has one.
+if unzip -Z1 "$output" | grep -E '(^|/)lib/[^/]+/.' | grep -vE '(^|/)lib/arm64-v8a/'; then
+  echo "error: the package carries the libraries above for an architecture the engine is not built for" >&2
+  exit 1
+fi
 echo "Built $output (${FOTUFILM_ANDROID_APPLICATION_ID:-com.muastudio.fotufilm.flutter} $version build $build)"

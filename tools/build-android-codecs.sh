@@ -239,9 +239,10 @@ cmake_install "openexr-$EXR_VERSION" "$SRC/openexr-$EXR_VERSION" \
 
 # FFmpeg, shared and LGPL (no --enable-gpl, so no x264 or x265). Every native decoder, demuxer
 # and parser stays in, since a phone's library holds movies from anywhere; Android's MediaCodec
-# adds the hardware decoders and the H.264/HEVC encoders. Encoding and muxing are limited to what
-# CFotufilmVideo writes: ProRes and AAC in MOV/MP4. FFmpeg names Android libraries without a
-# version (libavcodec.so), the only names an APK's jniLibs carry.
+# adds the hardware decoders and the H.264/HEVC encoders, patched to take 10-bit frames. Encoding
+# and muxing are limited to what CFotufilmVideo writes: H.264, HEVC, ProRes and AAC in MOV/MP4.
+# FFmpeg names Android libraries without a version (libavcodec.so), the only names an APK's
+# jniLibs carry.
 fetch "https://ffmpeg.org/releases/ffmpeg-$FFMPEG_VERSION.tar.xz" "ffmpeg-$FFMPEG_VERSION.tar.xz" \
   "ffmpeg-$FFMPEG_VERSION"
 # shellcheck disable=SC2054 # the commas separate FFmpeg's own lists
@@ -257,12 +258,15 @@ FFMPEG_OPTIONS=(
   --disable-muxers --enable-muxer=mov,mp4
   --extra-cflags="-O2 -fPIC $PREFIX_MAPS" --extra-ldflags="-Wl,-z,max-page-size=16384"
 )
-FFMPEG_SETTINGS="$FFMPEG_VERSION ${FFMPEG_OPTIONS[*]}"
+FFMPEG_PATCH="$PWD/tools/ffmpeg-mediacodec-p010.patch"
+FFMPEG_SETTINGS="$FFMPEG_VERSION ${FFMPEG_OPTIONS[*]} patch $(cksum < "$FFMPEG_PATCH")"
 if built "ffmpeg-$FFMPEG_VERSION" "$FFMPEG_SETTINGS"; then
   echo "== ffmpeg-$FFMPEG_VERSION is up to date"
 else
   echo "== building ffmpeg-$FFMPEG_VERSION"
-  rm -rf "$BUILD/ffmpeg-$FFMPEG_VERSION"
+  rm -rf "$BUILD/ffmpeg-$FFMPEG_VERSION" "$SRC/ffmpeg-$FFMPEG_VERSION"
+  tar -xf "$SRC/ffmpeg-$FFMPEG_VERSION.tar.xz" -C "$SRC"
+  patch -s -p1 -d "$SRC/ffmpeg-$FFMPEG_VERSION" < "$FFMPEG_PATCH"
   mkdir -p "$BUILD/ffmpeg-$FFMPEG_VERSION"
   (
     cd "$BUILD/ffmpeg-$FFMPEG_VERSION"
