@@ -22,6 +22,13 @@ else()
 endif()
 option(FILM_BUILD_TOOLS "Build host CLI tools (film-cli)" ${FILM_DEFAULT_BUILD_TOOLS})
 option(FILM_BUILD_TESTS "Build CTest verification suites" ${FILM_DEFAULT_BUILD_TESTS})
+# Vulkan drives Linux, Android and Windows. On a Mac it is for comparing against Metal through MoltenVK.
+if(APPLE OR EMSCRIPTEN)
+    set(FILM_DEFAULT_VULKAN OFF)
+else()
+    set(FILM_DEFAULT_VULKAN ON)
+endif()
+option(FILM_ENABLE_VULKAN "Build the Vulkan GPU backend (needs the Vulkan headers, not a loader)" ${FILM_DEFAULT_VULKAN})
 option(FILM_HIDDEN_VISIBILITY "Compile static libraries with hidden symbol visibility (required for iOS --no-exports)" ${FILM_DEFAULT_HIDDEN_VISIBILITY})
 
 if(FILM_HIDDEN_VISIBILITY)
@@ -123,6 +130,7 @@ target_link_libraries(FilmTestOracle INTERFACE FilmAssets)
 # Phase 1A: Purely-Slang GPU Shader Build (Metal .metallib + Core-Baseline WebGPU .wgsl + Binding Verifier)
 set(SHADER_METAL_OUT "${CMAKE_CURRENT_BINARY_DIR}/shaders/metal")
 set(SHADER_WGSL_OUT  "${CMAKE_CURRENT_BINARY_DIR}/shaders/wgsl")
+set(SHADER_SPIRV_OUT "${CMAKE_CURRENT_BINARY_DIR}/shaders/spirv")
 if(NOT DEFINED FILM_METAL_SDK OR FILM_METAL_SDK STREQUAL "")
     if(IOS)
         if(CMAKE_OSX_SYSROOT MATCHES "iphonesimulator|iPhoneSimulator")
@@ -140,8 +148,14 @@ if(IOS)
 elseif(APPLE AND CMAKE_OSX_DEPLOYMENT_TARGET)
     list(APPEND FILM_SHADER_EXTRA_ARGS --metal-target "air64-apple-macos${CMAKE_OSX_DEPLOYMENT_TARGET}")
 endif()
+if(NOT APPLE)
+    list(APPEND FILM_SHADER_EXTRA_ARGS --no-metal --skip-wgsl)
+endif()
+if(FILM_ENABLE_VULKAN)
+    list(APPEND FILM_SHADER_EXTRA_ARGS --spirv-out "${SHADER_SPIRV_OUT}")
+endif()
 if(SLANGC_EXECUTABLE AND NOT EMSCRIPTEN)
-    file(GLOB_RECURSE SLANG_SHADER_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.slang")
+    file(GLOB_RECURSE SLANG_SHADER_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.slang")
     add_custom_target(film_shaders ALL
         COMMAND "${CMAKE_COMMAND}" -E env PYTHONDONTWRITEBYTECODE=1
             "${FILM_PYTHON3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_slang_shaders.py"
@@ -157,8 +171,8 @@ if(SLANGC_EXECUTABLE AND NOT EMSCRIPTEN)
     )
 endif()
 
-# Leaf GPU HAL package: FilmCompute (single-source FilmGraph + FilmSession + FilmCAPI across Metal & WebGPU)
-if(APPLE OR EMSCRIPTEN)
+# Leaf GPU HAL package: FilmCompute (single-source FilmGraph + FilmSession + FilmCAPI across Metal, Vulkan & WebGPU)
+if(APPLE OR EMSCRIPTEN OR FILM_ENABLE_VULKAN)
     if(APPLE)
         add_library(FilmCompute STATIC
             src/compute/metal_backend.mm
@@ -172,6 +186,23 @@ if(APPLE OR EMSCRIPTEN)
         )
         target_include_directories(FilmCompute PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
         target_compile_options(FilmCompute PRIVATE -Wall -Wextra -Wpedantic)
+    else()
+        add_library(FilmCompute STATIC)
+        target_include_directories(FilmCompute PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        target_compile_options(FilmCompute PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    if(FILM_ENABLE_VULKAN)
+        find_path(FILM_VULKAN_INCLUDE_DIR vulkan/vulkan.h
+            HINTS "$ENV{VULKAN_SDK}/include"
+            DOC "Folder holding vulkan/vulkan.h (Khronos Vulkan-Headers)"
+            REQUIRED)
+        find_package(Threads REQUIRED)
+        target_sources(FilmCompute PRIVATE src/compute/vulkan_backend.cpp)
+        target_include_directories(FilmCompute SYSTEM PRIVATE "${FILM_VULKAN_INCLUDE_DIR}")
+        target_compile_definitions(FilmCompute PUBLIC FILM_ENABLE_VULKAN=1)
+        # Every Vulkan struct is filled by naming its type and leaving the rest zero.
+        set_source_files_properties(src/compute/vulkan_backend.cpp PROPERTIES COMPILE_OPTIONS "-Wno-missing-field-initializers")
+        target_link_libraries(FilmCompute PUBLIC Threads::Threads ${CMAKE_DL_LIBS})
     endif()
 
     # Orchestration & DAG Scheduler package: FilmGraph
@@ -181,6 +212,7 @@ if(APPLE OR EMSCRIPTEN)
         src/grain/emulsion_grain_engine.cpp
         src/graph/spectral_lut_cache.cpp
         src/graph/light_leak.cpp
+        src/graph/movie_input.cpp
         src/graph/render_graph.cpp
         src/scanner/film_scanner.cpp
         src/print/print_tone.cpp
@@ -235,7 +267,7 @@ if(APPLE OR EMSCRIPTEN)
         )
     endif()
 
-    if(FILM_BUILD_TOOLS AND APPLE)
+    if(FILM_BUILD_TOOLS AND NOT EMSCRIPTEN)
         # Phase 4: Standalone Vogel GPU CLI & Benchmark Harness
         add_executable(film-cli tools/film_cli.cpp)
         target_link_libraries(film-cli PRIVATE FilmSession)
@@ -321,16 +353,29 @@ target_compile_options(test_phase0_foundation PRIVATE -Wall -Wextra -Wpedantic)
 add_dependencies(test_phase0_foundation film_test_pack)
 add_test(NAME phase0_foundation COMMAND test_phase0_foundation "${TEST_PACK_PATH}" ${PHASE0_EXTRA_ARGS})
 
-# Phase 1A Metal GPU + Slang + FilmGraph + Tiling + Oracle Parity Tests (registered only when slangc is available)
-if(APPLE AND TARGET FilmGraph AND SLANGC_EXECUTABLE)
+# Runs a suite on every GPU backend of this build, handing it that backend's shaders for "@SHADERS@".
+# The Metal run keeps the suite's plain name; the Vulkan one is prefixed.
+function(film_gpu_test name target)
+    if(APPLE)
+        string(REPLACE "@SHADERS@" "${SHADER_METAL_OUT}" args "${ARGN}")
+        add_test(NAME ${name} COMMAND ${target} ${args})
+    endif()
+    if(FILM_ENABLE_VULKAN)
+        string(REPLACE "@SHADERS@" "${SHADER_SPIRV_OUT}" args "${ARGN}")
+        add_test(NAME vulkan_${name} COMMAND ${target} ${args})
+    endif()
+endfunction()
+
+# Phase 1A GPU + Slang + FilmGraph + Tiling + Oracle Parity Tests (registered only when slangc is available)
+if(TARGET FilmGraph AND SLANGC_EXECUTABLE AND NOT EMSCRIPTEN)
     add_executable(test_phase1a_metal_gpu tests/test_phase1a_metal_gpu.cpp)
     target_link_libraries(test_phase1a_metal_gpu PRIVATE FilmGraph FilmTestOracle)
     target_compile_options(test_phase1a_metal_gpu PRIVATE -Wall -Wextra -Wpedantic)
     add_dependencies(test_phase1a_metal_gpu film_test_pack)
-    add_test(NAME phase1a_metal_gpu
-        COMMAND test_phase1a_metal_gpu
+    film_gpu_test(phase1a_metal_gpu
+        test_phase1a_metal_gpu
             "${TEST_PACK_PATH}"
-            "${SHADER_METAL_OUT}"
+            "@SHADERS@"
             "${CMAKE_CURRENT_BINARY_DIR}/phase1a_test.metallib.archive"
     )
 
@@ -339,10 +384,10 @@ if(APPLE AND TARGET FilmGraph AND SLANGC_EXECUTABLE)
     target_link_libraries(test_phase2_print_and_scanner PRIVATE FilmGraph FilmTestOracle)
     target_compile_options(test_phase2_print_and_scanner PRIVATE -Wall -Wextra -Wpedantic)
     add_dependencies(test_phase2_print_and_scanner film_test_pack)
-    add_test(NAME phase2_print_and_scanner
-        COMMAND test_phase2_print_and_scanner
+    film_gpu_test(phase2_print_and_scanner
+        test_phase2_print_and_scanner
             "${TEST_PACK_PATH}"
-            "${SHADER_METAL_OUT}"
+            "@SHADERS@"
     )
 
     # Phase 3 Sessions (Still/Roll/Stream 120-frame zero-alloc soak), FilmLens, FilmFinishing & Pure C99 FilmCAPI
@@ -358,10 +403,10 @@ if(APPLE AND TARGET FilmGraph AND SLANGC_EXECUTABLE)
     target_link_libraries(test_phase3_sessions_and_capi PRIVATE FilmCAPI FilmTestOracle)
     target_compile_options(test_phase3_sessions_and_capi PRIVATE -Wall -Wextra -Wpedantic)
     add_dependencies(test_phase3_sessions_and_capi film_test_pack)
-    add_test(NAME phase3_sessions_and_capi
-        COMMAND test_phase3_sessions_and_capi
+    film_gpu_test(phase3_sessions_and_capi
+        test_phase3_sessions_and_capi
             "${TEST_PACK_PATH}"
-            "${SHADER_METAL_OUT}"
+            "@SHADERS@"
     )
 
     # Phase 4 Physical Micro-Emulsion Film Grain Verification Suite
@@ -369,10 +414,10 @@ if(APPLE AND TARGET FilmGraph AND SLANGC_EXECUTABLE)
     target_link_libraries(test_phase4_emulsion_grain PRIVATE FilmCAPI)
     target_compile_options(test_phase4_emulsion_grain PRIVATE -Wall -Wextra -Wpedantic)
     add_dependencies(test_phase4_emulsion_grain film_test_pack)
-    add_test(NAME phase4_emulsion_grain
-        COMMAND test_phase4_emulsion_grain
+    film_gpu_test(phase4_emulsion_grain
+        test_phase4_emulsion_grain
             "${TEST_PACK_PATH}"
-            "${SHADER_METAL_OUT}"
+            "@SHADERS@"
     )
 
     # Phase 5 Stage 1 Print Tone Mapping + Stage 2 SDR Bounded Delivery Verification Suite
@@ -380,10 +425,10 @@ if(APPLE AND TARGET FilmGraph AND SLANGC_EXECUTABLE)
     target_link_libraries(test_phase5_print_tonemap PRIVATE FilmCAPI)
     target_compile_options(test_phase5_print_tonemap PRIVATE -Wall -Wextra -Wpedantic)
     add_dependencies(test_phase5_print_tonemap film_test_pack)
-    add_test(NAME phase5_print_tonemap
-        COMMAND test_phase5_print_tonemap
+    film_gpu_test(phase5_print_tonemap
+        test_phase5_print_tonemap
             "${TEST_PACK_PATH}"
-            "${SHADER_METAL_OUT}"
+            "@SHADERS@"
     )
 
     # Run-time film stocks: field and render parity with the offline importer over the open stock
@@ -393,10 +438,10 @@ if(APPLE AND TARGET FilmGraph AND SLANGC_EXECUTABLE)
         target_link_libraries(test_runtime_stocks PRIVATE FilmCAPI)
         target_compile_options(test_runtime_stocks PRIVATE -Wall -Wextra -Wpedantic)
         add_dependencies(test_runtime_stocks film_full_catalog_pack)
-        add_test(NAME runtime_stocks
-            COMMAND test_runtime_stocks
+        film_gpu_test(runtime_stocks
+            test_runtime_stocks
                 "${FULL_CATALOG_PACK_PATH}"
-                "${SHADER_METAL_OUT}"
+                "@SHADERS@"
                 "${FILM_OPEN_STOCKS_DIR}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/custom_stocks"
         )
@@ -407,32 +452,41 @@ if(APPLE AND TARGET FilmGraph AND SLANGC_EXECUTABLE)
         target_link_libraries(test_reversal_sota PRIVATE FilmSession FilmTestOracle)
         target_compile_options(test_reversal_sota PRIVATE -Wall -Wextra -Wpedantic)
         add_dependencies(test_reversal_sota film_full_catalog_pack)
-        add_test(NAME reversal_sota
-            COMMAND test_reversal_sota
+        film_gpu_test(reversal_sota
+            test_reversal_sota
                 "${FULL_CATALOG_PACK_PATH}"
-                "${SHADER_METAL_OUT}"
+                "@SHADERS@"
         )
 
-        # Table-driven real-time stream against the fused shaders, setting by setting
-        add_executable(test_stream_realtime_tables tests/test_stream_realtime_tables.mm)
-        target_link_libraries(test_stream_realtime_tables PRIVATE FilmCAPI "-framework Foundation" "-framework Metal")
-        target_compile_options(test_stream_realtime_tables PRIVATE -Wall -Wextra -fobjc-arc)
-        add_dependencies(test_stream_realtime_tables film_full_catalog_pack)
-        add_test(NAME stream_realtime_tables
-            COMMAND test_stream_realtime_tables
-                "${FULL_CATALOG_PACK_PATH}"
-                "${SHADER_METAL_OUT}"
-        )
+        # A playing movie's stream (real-time tables, sRGB target) against the exact one, on every backend
+        add_executable(test_stream_movie tests/test_stream_movie.cpp)
+        target_link_libraries(test_stream_movie PRIVATE FilmCAPI)
+        target_compile_options(test_stream_movie PRIVATE -Wall -Wextra -Wpedantic)
+        add_dependencies(test_stream_movie film_full_catalog_pack)
+        film_gpu_test(stream_movie test_stream_movie "${FULL_CATALOG_PACK_PATH}" "@SHADERS@")
+
+        if(APPLE)
+            # Table-driven real-time stream against the fused shaders, setting by setting
+            add_executable(test_stream_realtime_tables tests/test_stream_realtime_tables.mm)
+            target_link_libraries(test_stream_realtime_tables PRIVATE FilmCAPI "-framework Foundation" "-framework Metal")
+            target_compile_options(test_stream_realtime_tables PRIVATE -Wall -Wextra -fobjc-arc)
+            add_dependencies(test_stream_realtime_tables film_full_catalog_pack)
+            add_test(NAME stream_realtime_tables
+                COMMAND test_stream_realtime_tables
+                    "${FULL_CATALOG_PACK_PATH}"
+                    "${SHADER_METAL_OUT}"
+            )
+        endif()
 
         # Vogel Emulsion Turbidity, Multi-Component Halation, Output-Medium Optical MTF & Optional 35mm FilmLens Suite
         add_executable(test_vogel_emulsion_optics tests/test_vogel_emulsion_optics.cpp)
         target_link_libraries(test_vogel_emulsion_optics PRIVATE FilmCAPI)
         target_compile_options(test_vogel_emulsion_optics PRIVATE -Wall -Wextra -Wpedantic)
         add_dependencies(test_vogel_emulsion_optics film_full_catalog_pack)
-        add_test(NAME vogel_emulsion_optics
-            COMMAND test_vogel_emulsion_optics
+        film_gpu_test(vogel_emulsion_optics
+            test_vogel_emulsion_optics
                 "${FULL_CATALOG_PACK_PATH}"
-                "${SHADER_METAL_OUT}"
+                "@SHADERS@"
         )
     endif()
 
@@ -441,22 +495,28 @@ if(APPLE AND TARGET FilmGraph AND SLANGC_EXECUTABLE)
     target_link_libraries(test_light_leak PRIVATE FilmCAPI)
     target_compile_options(test_light_leak PRIVATE -Wall -Wextra -Wpedantic)
     add_dependencies(test_light_leak film_test_pack)
-    add_test(NAME light_leak
-        COMMAND test_light_leak
+    film_gpu_test(light_leak
+        test_light_leak
             "${TEST_PACK_PATH}"
-            "${SHADER_METAL_OUT}"
+            "@SHADERS@"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/light_leak_reference.txt"
     )
+
+    # A movie decoder's planes read on the GPU, against a CPU reading of the same planes
+    add_executable(test_movie_input tests/test_movie_input.cpp)
+    target_link_libraries(test_movie_input PRIVATE FilmGraph)
+    target_compile_options(test_movie_input PRIVATE -Wall -Wextra -Wpedantic)
+    film_gpu_test(movie_input test_movie_input "@SHADERS@")
 
     # Phase 6 Print HDR Physics, BT.2408 PQ/HLG, Lightroom 384-bin HDR Histogram & ISO 21496-1 Composite Suite
     add_executable(test_phase6_hdr_print tests/test_phase6_hdr_print.cpp)
     target_link_libraries(test_phase6_hdr_print PRIVATE FilmCAPI)
     target_compile_options(test_phase6_hdr_print PRIVATE -Wall -Wextra -Wpedantic)
     add_dependencies(test_phase6_hdr_print film_test_pack)
-    add_test(NAME phase6_hdr_print
-        COMMAND test_phase6_hdr_print
+    film_gpu_test(phase6_hdr_print
+        test_phase6_hdr_print
             "${TEST_PACK_PATH}"
-            "${SHADER_METAL_OUT}"
+            "@SHADERS@"
     )
 
     # RPR3 (Vogel-Bayes) Tier 1A 3D Relative-Ceiling Manifold & Tier 1B GPU Sensor-Native Direct Inversion Suite
@@ -466,22 +526,24 @@ if(APPLE AND TARGET FilmGraph AND SLANGC_EXECUTABLE)
         target_link_libraries(test_rpr3_bayes_upsampling PRIVATE FilmCAPI)
         target_compile_options(test_rpr3_bayes_upsampling PRIVATE -Wall -Wextra -Wpedantic)
         add_dependencies(test_rpr3_bayes_upsampling film_test_pack)
-        add_test(NAME rpr3_bayes_upsampling
-            COMMAND test_rpr3_bayes_upsampling
+        film_gpu_test(rpr3_bayes_upsampling
+            test_rpr3_bayes_upsampling
                 "${TEST_PACK_PATH}"
-                "${SHADER_METAL_OUT}"
+                "@SHADERS@"
                 "${CMAKE_CURRENT_SOURCE_DIR}/../Sources/FotufilmCore/Resources/rec2020-reflectance-prior.coeff"
                 "${CMAKE_CURRENT_SOURCE_DIR}/../Sources/FotufilmCore/CameraProfiles/Sony_ILCE-7M4_380_780_5.json"
         )
     endif()
 
-    add_test(NAME slang_wgsl_core_baseline
-        COMMAND "${FILM_PYTHON3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_slang_shaders.py"
-            --slangc "${SLANGC_EXECUTABLE}"
-            --shader-dir "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
-            --manifest "${CMAKE_CURRENT_SOURCE_DIR}/shaders/manifest.json"
-            --metal-out "${SHADER_METAL_OUT}"
-            --wgsl-out "${SHADER_WGSL_OUT}"
-    )
+    if(APPLE)
+        add_test(NAME slang_wgsl_core_baseline
+            COMMAND "${FILM_PYTHON3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_slang_shaders.py"
+                --slangc "${SLANGC_EXECUTABLE}"
+                --shader-dir "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+                --manifest "${CMAKE_CURRENT_SOURCE_DIR}/shaders/manifest.json"
+                --metal-out "${SHADER_METAL_OUT}"
+                --wgsl-out "${SHADER_WGSL_OUT}"
+        )
+    endif()
 endif()
 endif()

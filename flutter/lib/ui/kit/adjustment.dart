@@ -11,6 +11,7 @@ import 'fields.dart';
 import 'focus.dart';
 import 'help.dart';
 import 'icons.dart';
+import 'pointers.dart';
 
 /// A slider's value as the number field shows it: up to three decimals, grouped thousands.
 String formatNumber(double value, {int decimals = 3}) {
@@ -322,6 +323,7 @@ class _TrackSliderState extends State<TrackSlider> {
         onDecrease: (steps) => _nudge(-steps),
         radius: Metrics.control / 2,
         child: GestureDetector(
+        supportedDevices: pressDevices,
         behavior: HitTestBehavior.opaque,
         onDoubleTap: widget.onReset,
         onHorizontalDragStart: (d) =>

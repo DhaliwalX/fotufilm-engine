@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 
 import '../../model/editor.dart';
+import '../kit/pointers.dart';
 
 enum _DragMode { none, draw, move, tl, tr, br, bl, top, bottom, left, right }
 
@@ -172,6 +173,7 @@ class _MeterRegionOverlayState extends State<MeterRegionOverlay> {
           if (_hover != _DragMode.none) setState(() => _hover = _DragMode.none);
         },
         child: GestureDetector(
+          supportedDevices: pressDevices,
           behavior: HitTestBehavior.opaque,
           onPanStart: (d) => _onPanStart(d, size),
           onPanUpdate: (d) => _onPanUpdate(d, size),

@@ -26,7 +26,6 @@ class PhotoLibraryView extends StatefulWidget {
 
 class _PhotoLibraryViewState extends State<PhotoLibraryView> {
   static const _tileSizeKey = 'library.tileSize';
-  static const _ease = Cubic(.2, .8, .2, 1);
 
   PhotoLibrary get library => widget.editor.library;
 
@@ -298,10 +297,10 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
       ignoring: !open,
       child: ExcludeFocus(
         excluding: !open,
-        child: AnimatedOpacity(
+        child: SpringOpacity(
           opacity: open ? 1 : 0,
-          duration: const Duration(milliseconds: 220),
-          curve: _ease,
+          from: 0,
+          spring: Springs.smooth,
           child: TickerMode(enabled: open, child: content),
         ),
       ),
@@ -350,11 +349,11 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
           ),
         ),
         Expanded(
-          child: TweenAnimationBuilder<double>(
+          child: SpringBuilder(
             // The grid settles into place as the library opens.
-            tween: Tween(begin: 0, end: library.open ? 1 : 0),
-            duration: const Duration(milliseconds: 260),
-            curve: _ease,
+            value: library.open ? 1 : 0,
+            from: 0,
+            spring: Springs.lively,
             builder: (context, t, child) => Transform.translate(
               offset: Offset(0, 6 * (1 - t)),
               child: Transform.scale(scale: .992 + .008 * t, alignment: Alignment.topCenter, child: child),

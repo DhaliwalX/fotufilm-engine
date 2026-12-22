@@ -5,41 +5,42 @@ import XCTest
 
 class RunnerTests: XCTestCase {
 
-  func testEaseInOutCubicSymmetryAndBounds() {
-    XCTAssertEqual(EnginePresenter.easeInOutCubic(-0.5), 0.0, accuracy: 1e-9)
-    XCTAssertEqual(EnginePresenter.easeInOutCubic(0.0), 0.0, accuracy: 1e-9)
-    XCTAssertEqual(EnginePresenter.easeInOutCubic(0.5), 0.5, accuracy: 1e-9)
-    XCTAssertEqual(EnginePresenter.easeInOutCubic(1.0), 1.0, accuracy: 1e-9)
-    XCTAssertEqual(EnginePresenter.easeInOutCubic(1.5), 1.0, accuracy: 1e-9)
-    // Odd symmetry ensures smooth mid-flight reversal with zero jump.
-    for step in stride(from: 0.05, through: 0.95, by: 0.1) {
-      let forward = EnginePresenter.easeInOutCubic(step)
-      let mirrored = 1.0 - EnginePresenter.easeInOutCubic(1.0 - step)
-      XCTAssertEqual(forward, mirrored, accuracy: 1e-9)
-    }
-  }
-
-  func testCompareTransitionStepsSmoothlyAndReversesWithoutJump() {
+  func testCompareSpringsOverAndTurnsBackWithoutAJump() {
     let presenter = EnginePresenter()
-    presenter.setComparing(true, duration: 0.2)
+    presenter.setComparing(true, period: 0.2)
     XCTAssertEqual(presenter.compareMix, 0.0, accuracy: 1e-6)
 
-    // Stepping halfway produces an intermediate eased blend (neither 0 nor 1).
-    XCTAssertFalse(presenter.stepCompare(dt: 0.1))
-    let midpoint = presenter.compareMix
-    XCTAssertEqual(midpoint, 0.5, accuracy: 1e-3)
+    // From rest it gathers speed.
+    XCTAssertFalse(presenter.stepCompare(dt: 0.02))
+    let early = presenter.compareMix
+    XCTAssertGreaterThan(early, 0)
+    XCTAssertFalse(presenter.stepCompare(dt: 0.02))
+    let later = presenter.compareMix
+    XCTAssertGreaterThan(later - early, early)
+    XCTAssertLessThan(later, 0.9)
 
-    // Reversing mid-flight starts smoothly from the current progress with zero jump.
-    presenter.setComparing(false, duration: 0.2)
-    XCTAssertEqual(presenter.compareMix, midpoint, accuracy: 1e-6)
-    XCTAssertFalse(presenter.stepCompare(dt: 0.05))
-    XCTAssertLessThan(presenter.compareMix, midpoint)
-    XCTAssertGreaterThan(presenter.compareMix, 0.0)
-    XCTAssertTrue(presenter.stepCompare(dt: 0.1))
-    XCTAssertEqual(presenter.compareMix, 0.0, accuracy: 1e-6)
+    // Wanted back on the way, it starts from where it is and never leaves 0...1.
+    presenter.setComparing(false, period: 0.2)
+    XCTAssertEqual(presenter.compareMix, later, accuracy: 1e-9)
+    var steps = 0
+    while !presenter.stepCompare(dt: 1.0 / 120), steps < 240 {
+      XCTAssertGreaterThanOrEqual(presenter.compareMix, 0)
+      XCTAssertLessThanOrEqual(presenter.compareMix, 1)
+      steps += 1
+    }
+    XCTAssertLessThan(steps, 60)
+    XCTAssertEqual(presenter.compareMix, 0.0, accuracy: 1e-9)
 
-    // Zero duration jumps immediately (reduced motion / new document).
-    presenter.setComparing(true, duration: 0)
+    // The path does not depend on how often it is stepped.
+    let once = EnginePresenter(), often = EnginePresenter()
+    once.setComparing(true, period: 0.2)
+    often.setComparing(true, period: 0.2)
+    once.stepCompare(dt: 0.05)
+    for _ in 0..<5 { often.stepCompare(dt: 0.01) }
+    XCTAssertEqual(once.compareMix, often.compareMix, accuracy: 1e-6)
+
+    // No period jumps at once (reduced motion, a new document).
+    presenter.setComparing(true, period: 0)
     XCTAssertEqual(presenter.compareMix, 1.0, accuracy: 1e-6)
   }
 

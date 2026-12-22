@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <utility>
 #include <vector>
 
 using namespace fotufilm::video;
@@ -30,6 +31,7 @@ struct ffv_reader {
     bool draining = false;
     ffv_info info{};
     int stored_width = 0, stored_height = 0;
+    int declared_chroma_location = 0;
     SourceColour colour;
 
     // The conversion last used, kept for the next frame.
@@ -113,7 +115,8 @@ struct ffv_reader {
         return result;
     }
 
-    int seek(double time) {
+    /// The file at the key frame before `time`, with nothing decoded yet: 1, or -1.
+    int send_to(double time) {
         const FFmpeg &f = ff();
         const int64_t target = static_cast<int64_t>(std::llround(time / av_q2d(time_base)));
         if (f.av_seek_frame(format, stream, target, AVSEEK_FLAG_BACKWARD) < 0 &&
@@ -122,6 +125,28 @@ struct ffv_reader {
         f.avcodec_flush_buffers(decoder);
         draining = false;
         has_current = has_upcoming = false;
+        return 1;
+    }
+
+    int seek_key(double time) {
+        const FFmpeg &f = ff();
+        if (send_to(time) < 0) return -1;
+        while (f.av_read_frame(format, packet) >= 0) {
+            const bool ours = packet->stream_index == stream;
+            if (ours) f.avcodec_send_packet(decoder, packet);
+            f.av_packet_unref(packet);
+            if (ours) break;
+        }
+        // Told that was all, the decoder gives its frame without waiting for those after it.
+        f.avcodec_send_packet(decoder, nullptr);
+        draining = true;
+        const int first = step();
+        // A frame that needs more than its own packet is read as any other is.
+        return first == 1 ? 1 : seek(time);
+    }
+
+    int seek(double time) {
+        if (send_to(time) < 0) return -1;
         const int first = step();
         if (first <= 0) return first;
         const double tolerance = 0.25 / info.frame_rate;
@@ -139,7 +164,7 @@ struct ffv_reader {
         const AVFrame *frame = current;
         const bool full = full_range();
         const Key wanted{frame->format, frame->width, frame->height, target_width, target_height,
-                         colour.matrix, full, frame->chroma_location};
+                         colour.matrix, full, chroma_location()};
         if (scaler && key == wanted) return true;
         if (scaler) f.sws_freeContext(scaler);
         scaler = f.sws_alloc_context();
@@ -177,9 +202,12 @@ struct ffv_reader {
         return true;
     }
 
-    /// A planar Y'CbCr layout read here directly: sample depth and chroma subsampling.
+    /// A planar Y'CbCr layout read here directly: sample depth and chroma subsampling, whether Cb
+    /// and Cr alternate in one plane, and how far a word is shifted up.
     struct Planar {
         int bits = 0, cw = 1, ch = 1;
+        bool paired = false;
+        int shift = 0;
     };
 
     static bool planar(int format, Planar &layout) {
@@ -193,6 +221,8 @@ struct ffv_reader {
         case AV_PIX_FMT_YUV420P12LE: layout = {12, 2, 2}; return true;
         case AV_PIX_FMT_YUV422P12LE: layout = {12, 2, 1}; return true;
         case AV_PIX_FMT_YUV444P12LE: layout = {12, 1, 1}; return true;
+        case AV_PIX_FMT_NV12: layout = {8, 2, 2, true}; return true;
+        case AV_PIX_FMT_P010LE: layout = {10, 2, 2, true, 6}; return true;
         default: return false;
         }
     }
@@ -208,12 +238,16 @@ struct ffv_reader {
     /// pixels, or on the first of them. Matched against AVFoundation's decode of H.264 tagged
     /// left-sited: it takes such chroma as sitting on its top-left pixel, and only a centred
     /// tag moves it.
+    int chroma_location() const {
+        return current->chroma_location != AVCHROMA_LOC_UNSPECIFIED ? current->chroma_location
+                                                                    : declared_chroma_location;
+    }
     bool chroma_centred_h() const {
-        const int location = current->chroma_location;
+        const int location = chroma_location();
         return location == AVCHROMA_LOC_CENTER || location == AVCHROMA_LOC_TOP
             || location == AVCHROMA_LOC_BOTTOM;
     }
-    bool chroma_centred_v() const { return current->chroma_location == AVCHROMA_LOC_CENTER; }
+    bool chroma_centred_v() const { return chroma_location() == AVCHROMA_LOC_CENTER; }
 
     /// Row `y` of the frame as R'G'B' signal, straight from its planes: chroma upsampled
     /// bilinearly from where its samples sit.
@@ -247,10 +281,14 @@ struct ffv_reader {
             c0 = std::clamp(low, 0, chroma_h - 1);
             c1 = std::clamp(low + 1, 0, chroma_h - 1);
         }
-        const Sample *cb0 = row(1, c0), *cb1 = row(1, c1), *cr0 = row(2, c0), *cr1 = row(2, c1);
+        const int step = layout.paired ? 2 : 1;
+        const Sample *cb0 = row(1, c0), *cb1 = row(1, c1);
+        const Sample *cr0 = layout.paired ? cb0 + 1 : row(2, c0), *cr1 = layout.paired ? cb1 + 1 : row(2, c1);
+        const float word = 1.0f / static_cast<float>(1 << layout.shift);
         for (int i = 0; i < chroma_w; ++i) {
-            cb_line[i] = (cb0[i] + (static_cast<float>(cb1[i]) - cb0[i]) * tv - middle) / chroma_span;
-            cr_line[i] = (cr0[i] + (static_cast<float>(cr1[i]) - cr0[i]) * tv - middle) / chroma_span;
+            const int at = i * step;
+            cb_line[i] = ((cb0[at] + (static_cast<float>(cb1[at]) - cb0[at]) * tv) * word - middle) / chroma_span;
+            cr_line[i] = ((cr0[at] + (static_cast<float>(cr1[at]) - cr0[at]) * tv) * word - middle) / chroma_span;
         }
         const Sample *luma = row(0, y);
         const bool centred = chroma_centred_h();
@@ -273,11 +311,52 @@ struct ffv_reader {
                     cr = cr_line[i];
                 }
             }
-            const float l = (luma[x] - black) / luma_span;
+            const float l = (luma[x] * word - black) / luma_span;
             r[x] = l + to_r * cr;
             g[x] = l - g_from_cb * cb - g_from_cr * cr;
             b[x] = l + to_b * cb;
         }
+    }
+
+    /// The current frame's planes as they lie, and what turns their samples into R'G'B' signal.
+    int planes_of(ffv_planes *out) const {
+        Planar layout;
+        if (!has_current || !planar(current->format, layout) || current->linesize[0] <= 0) return 0;
+        AVFrame *kept = ff().av_frame_clone(current);
+        if (!kept) return 0;
+        *out = {};
+        out->owner = kept;
+        for (int i = 0; i < (layout.paired ? 2 : 3); ++i) {
+            out->planes[i] = kept->data[i];
+            out->row_bytes[i] = kept->linesize[i];
+        }
+        out->width = kept->width;
+        out->height = kept->height;
+        out->chroma_width = (kept->width + layout.cw - 1) / layout.cw;
+        out->chroma_height = (kept->height + layout.ch - 1) / layout.ch;
+        out->bytes_per_sample = layout.bits > 8 ? 2 : 1;
+        out->chroma_centred_x = chroma_centred_h();
+        out->chroma_centred_y = chroma_centred_v();
+        out->quarter_turns = info.quarter_turns;
+        out->time = seconds(current);
+        out->duration = duration(current);
+        const bool full = full_range();
+        const float unit = static_cast<float>(1 << (layout.bits - 8));
+        const float top = static_cast<float>((1 << layout.bits) - 1);
+        // A sample arrives as a fraction of the largest its word holds.
+        const float word = (layout.bits > 8 ? 65535.0f : 255.0f) / static_cast<float>(1 << layout.shift);
+        const float luma_span = full ? top : 219 * unit, chroma_span = full ? top : 224 * unit;
+        const float black = (full ? 0 : 16 * unit) / luma_span, middle = 128 * unit / chroma_span;
+        const YCbCr m = YCbCr::of(colour.matrix);
+        const float cb[3] = {0, -m.cb() * m.kb / m.kg(), m.cb()}, cr[3] = {m.cr(), -m.cr() * m.kr / m.kg(), 0};
+        for (int c = 0; c < 3; ++c) {
+            float *row = out->to_signal + c * 4;
+            row[0] = word / luma_span;
+            row[1] = cb[c] * word / chroma_span;
+            row[2] = cr[c] * word / chroma_span;
+            row[3] = -black - (cb[c] + cr[c]) * middle;
+        }
+        return 1;
     }
 
     int convert(int kind, int width, int height, void *pixels, size_t row_bytes) {
@@ -384,8 +463,24 @@ void copy_tag(AVDictionary *metadata, std::initializer_list<const char *> keys, 
     }
 }
 
-/// Opens `path`'s best stream of `type` with its decoder.
-bool open_stream(const char *path, AVMediaType type, AVFormatContext **format,
+/// The device's own decoder of 8-bit video, where FFmpeg was built with one (Android's MediaCodec;
+/// its deeper layouts are not ones FFmpeg reads). Null elsewhere.
+const AVCodec *device_decoder(const AVCodecParameters *par) {
+    const AVPixFmtDescriptor *layout = ff().av_pix_fmt_desc_get(static_cast<AVPixelFormat>(par->format));
+    if (!layout || layout->comp[0].depth != 8 || layout->log2_chroma_w != 1 || layout->log2_chroma_h != 1)
+        return nullptr;
+    switch (par->codec_id) {
+    case AV_CODEC_ID_H264: return ff().avcodec_find_decoder_by_name("h264_mediacodec");
+    case AV_CODEC_ID_HEVC: return ff().avcodec_find_decoder_by_name("hevc_mediacodec");
+    case AV_CODEC_ID_VP9: return ff().avcodec_find_decoder_by_name("vp9_mediacodec");
+    case AV_CODEC_ID_AV1: return ff().avcodec_find_decoder_by_name("av1_mediacodec");
+    default: return nullptr;
+    }
+}
+
+/// Opens `path`'s best stream of `type` with its decoder, or with the device's for FFV_DEVICE, which
+/// fails where there is none.
+bool open_stream(const char *path, AVMediaType type, int kind, AVFormatContext **format,
                  AVCodecContext **decoder, int *stream) {
     const FFmpeg &f = ff();
     if (f.avformat_open_input(format, path, nullptr, nullptr) < 0) return false;
@@ -393,23 +488,24 @@ bool open_stream(const char *path, AVMediaType type, AVFormatContext **format,
     const AVCodec *codec = nullptr;
     *stream = f.av_find_best_stream(*format, type, -1, -1, &codec, 0);
     if (*stream < 0 || !codec) return false;
+    if (kind == FFV_DEVICE && !(codec = device_decoder((*format)->streams[*stream]->codecpar))) return false;
     *decoder = f.avcodec_alloc_context3(codec);
     if (!*decoder) return false;
     const AVStream *s = (*format)->streams[*stream];
     if (f.avcodec_parameters_to_context(*decoder, s->codecpar) < 0) return false;
     (*decoder)->pkt_timebase = s->time_base;
-    (*decoder)->thread_count = threads();
+    (*decoder)->thread_count = kind == FFV_STILLS ? 1 : threads();
     (*decoder)->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
     return f.avcodec_open2(*decoder, codec, nullptr) >= 0;
 }
 
 }  // namespace
 
-extern "C" ffv_reader *ffv_open(const char *path, ffv_info *info) {
+extern "C" ffv_reader *ffv_open(const char *path, int32_t decoder, ffv_info *info) {
     if (!load()) return fail("FFmpeg is not installed."), nullptr;
     const FFmpeg &f = ff();
     auto reader = std::make_unique<ffv_reader>();
-    if (!open_stream(path, AVMEDIA_TYPE_VIDEO, &reader->format, &reader->decoder, &reader->stream))
+    if (!open_stream(path, AVMEDIA_TYPE_VIDEO, decoder, &reader->format, &reader->decoder, &reader->stream))
         return fail("This file doesn’t contain a video this computer can decode."), nullptr;
     const AVStream *stream = reader->format->streams[reader->stream];
     const AVCodecParameters *par = stream->codecpar;
@@ -422,6 +518,7 @@ extern "C" ffv_reader *ffv_open(const char *path, ffv_info *info) {
     ffv_info &i = reader->info;
     reader->stored_width = par->width;
     reader->stored_height = par->height;
+    reader->declared_chroma_location = par->chroma_location;
     if (const AVPacketSideData *matrix = f.av_packet_side_data_get(
             par->coded_side_data, par->nb_coded_side_data, AV_PKT_DATA_DISPLAYMATRIX);
         matrix && matrix->size >= 9 * sizeof(int32_t)) {
@@ -466,9 +563,13 @@ extern "C" ffv_reader *ffv_open(const char *path, ffv_info *info) {
     return reader.release();
 }
 
+extern "C" int __android_log_write(int, const char *, const char *);
+
 extern "C" void ffv_close(ffv_reader *reader) { delete reader; }
 
 extern "C" int32_t ffv_seek(ffv_reader *reader, double seconds) { return reader->seek(seconds); }
+
+extern "C" int32_t ffv_seek_key(ffv_reader *reader, double seconds) { return reader->seek_key(seconds); }
 
 extern "C" int32_t ffv_peek(ffv_reader *reader, double *time) { return reader->peek(time); }
 
@@ -489,6 +590,34 @@ extern "C" int32_t ffv_convert(ffv_reader *reader, int32_t format, int32_t width
     return reader->convert(format, width, height, pixels, row_bytes);
 }
 
+extern "C" int32_t ffv_hold(ffv_reader *reader, ffv_planes *planes) { return reader->planes_of(planes); }
+
+extern "C" void ffv_release(ffv_planes *planes) {
+    auto *frame = static_cast<AVFrame *>(planes->owner);
+    ff().av_frame_free(&frame);
+    *planes = {};
+}
+
+extern "C" int32_t ffv_convert_held(ffv_reader *reader, const ffv_planes *planes, int32_t format, int32_t width,
+                                    int32_t height, void *pixels, size_t row_bytes) {
+    AVFrame *const current = std::exchange(reader->current, static_cast<AVFrame *>(planes->owner));
+    const bool had = std::exchange(reader->has_current, true);
+    const int32_t result = reader->convert(format, width, height, pixels, row_bytes);
+    reader->current = current;
+    reader->has_current = had;
+    return result;
+}
+
+extern "C" void ffv_managed_colour(const ffv_reader *reader, float *curve, int32_t entries, float first,
+                                   float last, float to_display_p3[9], float to_rec2020[9]) {
+    for (int i = 0; i < entries; ++i)
+        curve[i] = sdr_linear(reader->colour.transfer,
+                              first + (last - first) * static_cast<float>(i) / static_cast<float>(entries - 1));
+    const Matrix p3 = reader->colour.to_display_p3(), rec2020 = reader->colour.to_rec2020();
+    std::copy(p3.begin(), p3.end(), to_display_p3);
+    std::copy(rec2020.begin(), rec2020.end(), to_rec2020);
+}
+
 extern "C" int32_t ffv_audio(const char *path, int32_t rate, int16_t **samples, size_t *count) {
     *samples = nullptr;
     *count = 0;
@@ -497,7 +626,7 @@ extern "C" int32_t ffv_audio(const char *path, int32_t rate, int16_t **samples, 
     AVFormatContext *format = nullptr;
     AVCodecContext *decoder = nullptr;
     int stream = -1;
-    const bool opened = open_stream(path, AVMEDIA_TYPE_AUDIO, &format, &decoder, &stream);
+    const bool opened = open_stream(path, AVMEDIA_TYPE_AUDIO, FFV_SOFTWARE, &format, &decoder, &stream);
     std::vector<int16_t> out;
     int result = 0;
     SwrContext *resampler = nullptr;

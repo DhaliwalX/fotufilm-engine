@@ -1,6 +1,8 @@
 // Phase 6 Print HDR Physics, Stage 2 Filmic Shoulder, BT.2408 PQ/HLG,
 // GPU Lightroom-Style 384-Bin HDR Histogram, and ISO 21496-1 Adaptive Preview Composite Suite.
 
+#include "test_gpu.hpp"
+
 #include "film/capi/film_capi.h"
 
 #include <algorithm>
@@ -116,7 +118,7 @@ int main(int argc, char** argv) {
     const char* shaderDir = argv[2];
 
     ff_context_desc_t cdesc{};
-    cdesc.backend              = FF_GPU_METAL;
+    cdesc.backend              = test_gpu_backend(shaderDir);
     cdesc.compiled_shader_dir  = shaderDir;
     cdesc.initial_pack_path    = packPath;
     cdesc.lut_cache_entries    = 32;

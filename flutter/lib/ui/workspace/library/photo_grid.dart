@@ -369,23 +369,23 @@ class _PhotoTileState extends State<PhotoTile> {
             onPointerDown: _pointerDown,
             child: GestureDetector(
               onDoubleTap: widget.onOpen,
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 120),
-                padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
-                decoration: BoxDecoration(
-                  color: widget.selected
-                      ? palette.selected
-                      : _hovered
-                          ? libraryHover(palette)
-                          : const Color(0x00000000),
-                  borderRadius: BorderRadius.circular(6),
+              child: SpringColor(
+                color: widget.selected
+                    ? palette.selected
+                    : _hovered
+                        ? libraryHover(palette)
+                        : const Color(0x00000000),
+                builder: (context, color, child) => Container(
+                  padding: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+                  decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(6)),
+                  // The keyboard's ring sits inside the tile without moving its picture.
+                  foregroundDecoration: widget.focused
+                      ? BoxDecoration(
+                          border: Border.all(color: palette.accent, width: 2),
+                          borderRadius: BorderRadius.circular(6))
+                      : null,
+                  child: child,
                 ),
-                // The keyboard's ring sits inside the tile without moving its picture.
-                foregroundDecoration: widget.focused
-                    ? BoxDecoration(
-                        border: Border.all(color: palette.accent, width: 2),
-                        borderRadius: BorderRadius.circular(6))
-                    : null,
                 child: Column(children: [
                   Expanded(child: _picture(palette)),
                   SizedBox(
@@ -491,12 +491,11 @@ class _PhotoTileState extends State<PhotoTile> {
       return Center(
         child: !_fresh
             ? picture
-            : TweenAnimationBuilder<double>(
-                tween: Tween(begin: 0, end: 1),
-                duration: const Duration(milliseconds: 220),
-                curve: const Cubic(.2, .8, .2, 1),
+            : SpringBuilder(
+                value: 1,
+                from: 0,
                 builder: (context, t, child) => Opacity(
-                  opacity: t,
+                  opacity: t.clamp(0.0, 1.0),
                   child: Transform.scale(scale: .985 + .015 * t, child: child),
                 ),
                 child: picture,
@@ -551,8 +550,7 @@ class _StarState extends State<_Star> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: AnimatedOpacity(
-            duration: const Duration(milliseconds: 120),
+          child: SpringOpacity(
             opacity: widget.shown ? 1 : 0,
             child: Padding(
               padding: const EdgeInsets.all(1),
@@ -573,8 +571,7 @@ class _Badge extends StatelessWidget {
   final bool shown;
 
   @override
-  Widget build(BuildContext context) => AnimatedOpacity(
-        duration: const Duration(milliseconds: 120),
+  Widget build(BuildContext context) => SpringOpacity(
         opacity: shown ? 1 : 0,
         child: Container(
           margin: const EdgeInsets.only(left: 4),

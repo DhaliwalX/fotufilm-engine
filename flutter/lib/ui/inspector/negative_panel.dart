@@ -180,8 +180,9 @@ Section negativeFilmSection(InspectorControls c, {bool picker = true}) {
       Row(children: [
         if (hasGenericColor)
           Expanded(
-            child: ScanButton(
+            child: PillButton(
               'Generic Color',
+              expand: true,
               selected: currentStock == genericColorNegativeId,
               onPressed: currentStock == genericColorNegativeId
                   ? null
@@ -191,8 +192,9 @@ Section negativeFilmSection(InspectorControls c, {bool picker = true}) {
         if (hasGenericColor && hasGenericBw) const SizedBox(width: 6),
         if (hasGenericBw)
           Expanded(
-            child: ScanButton(
+            child: PillButton(
               'Generic B&W',
+              expand: true,
               selected: currentStock == genericBwNegativeId,
               onPressed: currentStock == genericBwNegativeId
                   ? null
@@ -222,19 +224,22 @@ Section filmBaseSection(InspectorControls c) {
         ),
       ),
     InfoRow(isBacklight ? 'Backlight' : 'Clear film', sampled ? 'Sampled' : 'Estimated'),
-    ScanButton(
+    PillButton(
       isBacklight ? 'Pick Backlight' : 'Pick Clear Film',
+      expand: true,
       selected: scans.picking == 'border',
       onPressed: () => scans.setSampling(scans.picking != 'border'),
     ),
     if (!isBacklight)
-      ScanButton(
+      PillButton(
         'Pick Clear Film Area',
+        expand: true,
         selected: scans.pickingArea,
         onPressed: () => scans.setPicking(scans.pickingArea ? null : 'borderArea'),
       ),
-    ScanButton(
+    PillButton(
       'Estimate',
+      expand: true,
       onPressed: !sampled ? null : () => scans.read({'border': null}),
     ),
   ]);
@@ -268,8 +273,9 @@ Section densityWindowSection(InspectorControls c) {
     ),
     Row(children: [
       Expanded(
-        child: ScanButton(
+        child: PillButton(
           explicitMin != null ? 'Dmin ✓' : 'Pick Dmin',
+          expand: true,
           icon: 'eyedropper',
           selected: scans.picking == 'dMin',
           onPressed: () => scans.setPicking(scans.picking == 'dMin' ? null : 'dMin'),
@@ -277,8 +283,9 @@ Section densityWindowSection(InspectorControls c) {
       ),
       const SizedBox(width: 6),
       Expanded(
-        child: ScanButton(
+        child: PillButton(
           explicitMax != null ? 'Dmax ✓' : 'Pick Dmax',
+          expand: true,
           icon: 'eyedropper',
           selected: scans.picking == 'dMax',
           onPressed: () => scans.setPicking(scans.picking == 'dMax' ? null : 'dMax'),
@@ -331,9 +338,10 @@ Section densityWindowSection(InspectorControls c) {
       onResetChannel: scans.resetCurve,
       onEnd: c.editor.endEdit,
     ),
-    ScanButton(
+    PillButton(
       'Auto Range',
-      quiet: true,
+      expand: true,
+      variant: ButtonVariant.quiet,
       onPressed: manual ? scans.resetDensityWindow : null,
     ),
   ]);
@@ -352,14 +360,16 @@ Section pictureAreaSection(InspectorControls c) {
     onReset: scans.clearArea,
     children: [
       InfoRow('Measured on', picked ? 'Picked area' : 'Middle of the frame'),
-      ScanButton(
+      PillButton(
         selecting ? 'Done' : (picked ? 'Adjust Picture Area' : 'Select Picture Area'),
+        expand: true,
         selected: selecting,
         onPressed: scans.toggleArea,
       ),
-      ScanButton('Clear Picture Area', onPressed: picked ? scans.clearArea : null),
-      ScanButton(
+      PillButton('Clear Picture Area', expand: true, onPressed: picked ? scans.clearArea : null),
+      PillButton(
         'Use on Whole Roll',
+        expand: true,
         onPressed: picked && !selecting && scans.rollFrameCount >= 2 ? scans.areaOnRoll : null,
       ),
     ],
@@ -633,16 +643,18 @@ List<Widget> negativeBalanceControls(InspectorControls c) {
       ),
       Row(children: [
         Expanded(
-          child: ScanButton(
+          child: PillButton(
             picked ? 'Neutral ✓' : 'Pick Neutral',
+            expand: true,
             selected: scans.picking == 'neutral',
             onPressed: () => scans.setPicking(scans.picking == 'neutral' ? null : 'neutral'),
           ),
         ),
         const SizedBox(width: 6),
         Expanded(
-          child: ScanButton(
+          child: PillButton(
             pickedShadow ? 'Shadow ✓' : 'Shadow Neutral',
+            expand: true,
             selected: scans.picking == 'shadowNeutral',
             onPressed: () =>
                 scans.setPicking(scans.picking == 'shadowNeutral' ? null : 'shadowNeutral'),
@@ -650,8 +662,9 @@ List<Widget> negativeBalanceControls(InspectorControls c) {
         ),
       ]),
       if (picked || pickedShadow)
-        ScanButton(
+        PillButton(
           picked && pickedShadow ? 'Clear Neutrals' : 'Clear Neutral',
+          expand: true,
           onPressed: scans.clearNeutral,
         ),
     ],
@@ -678,7 +691,7 @@ List<Widget> negativeBalanceControls(InspectorControls c) {
         onChanged: scans.setBlueSlope,
         onEnd: c.editor.endEdit,
       ),
-      if (slopesMoved) ScanButton('Reset Slopes', quiet: true, onPressed: scans.resetSlopes),
+      if (slopesMoved) PillButton('Reset Slopes', expand: true, variant: ButtonVariant.quiet, onPressed: scans.resetSlopes),
     ],
   ];
 }
@@ -688,7 +701,7 @@ Section? updateReadingSection(InspectorControls c) {
   final scans = c.editor.negatives;
   if (!scans.canUpdateReading) return null;
   return Section(title: 'Reading', detail: _updateReadingDetail, children: [
-    ScanButton('Update Reading', onPressed: scans.updateReading),
+    PillButton('Update Reading', expand: true, onPressed: scans.updateReading),
   ]);
 }
 
@@ -736,8 +749,8 @@ List<Widget> _lightFrameControls(InspectorControls c) {
       ],
       onChanged: (id) => scans.readSetup({'lightFrame': id}),
     ),
-    ScanButton('Add Light Frame…', onPressed: scans.chooseLightFrame),
-    ScanButton('Remove Light Frame',
+    PillButton('Add Light Frame…', expand: true, onPressed: scans.chooseLightFrame),
+    PillButton('Remove Light Frame', expand: true,
         onPressed: lightFrame == null ? null : scans.removeLightFrame),
   ];
 }

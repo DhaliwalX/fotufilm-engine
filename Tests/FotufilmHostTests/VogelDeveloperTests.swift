@@ -5,7 +5,7 @@ import FotufilmCore
 import FotufilmEditModel
 
 final class VogelDeveloperTests: XCTestCase {
-    #if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
+    #if FOTUFILM_VOGEL_ENABLED
     private func makeTestScene(width: Int, height: Int) -> [Float] {
         var rgba = [Float](repeating: 1.0, count: width * height * 4)
         for y in 0..<height {

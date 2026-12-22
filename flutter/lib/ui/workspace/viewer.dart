@@ -73,7 +73,10 @@ class EditorViewer extends StatelessWidget {
               OriginalBadge(visible: doc != null && editor.comparing),
               if (editor.status != null)
                 StatusPill(
-                    text: editor.status!, onCancel: editor.importing ? editor.cancelImport : null),
+                    text: editor.status!,
+                    // A picture on its way here says as much.
+                    waits: editor.library.handoff != null,
+                    onCancel: editor.importing ? editor.cancelImport : null),
               // What Auto Adjust or print timing is doing.
               if (editor.status == null && editor.auto.status != null)
                 StatusPill(text: editor.auto.status!),
@@ -108,7 +111,14 @@ class EditorViewer extends StatelessWidget {
           }),
         ),
         // A movie's transport.
-        if (doc != null && doc.isMovie) VideoControls(editor: editor, doc: doc),
+        if (editor.layout.compact)
+          // A phone's springs up from the bar under it, and the canvas gives way to it.
+          SpringPresence(
+            builder: (context, shown, child) => SpringEdge(shown: shown, child: child),
+            child: doc != null && doc.isMovie ? VideoControls(editor: editor, doc: doc) : null,
+          )
+        else if (doc != null && doc.isMovie)
+          VideoControls(editor: editor, doc: doc),
         // Shown once it holds more than one photo. A phone's gallery stands in for it.
         if (!editor.gallery.available) PhotoStrip(editor: editor),
       ])),
@@ -130,8 +140,6 @@ class PhotoCanvas extends StatefulWidget {
 class _PhotoCanvasState extends State<PhotoCanvas>
     with TickerProviderStateMixin
     implements ViewGlide {
-  static const _compareIn = Duration(milliseconds: 180);
-  static const _compareOut = Duration(milliseconds: 150);
   static const _mouseHoldDelay = Duration(milliseconds: 100);
   static const _dragHoldDelay = Duration(milliseconds: 180);
   static final _turnSpring = Spring(period: const Duration(milliseconds: 260), bounce: 0.14);
@@ -141,16 +149,9 @@ class _PhotoCanvasState extends State<PhotoCanvas>
 
   EditorModel get editor => widget.editor;
 
-  late final AnimationController _compare = AnimationController(
-    vsync: this,
-    value: widget.editor.comparing ? 1 : 0,
-    duration: _compareIn,
-    reverseDuration: _compareOut,
-  );
-  late final CurvedAnimation _compareMix = CurvedAnimation(
-    parent: _compare,
-    curve: Curves.easeInOutCubic,
-  );
+  late final AnimationController _compare =
+      AnimationController.unbounded(vsync: this, value: widget.editor.comparing ? 1 : 0);
+  late final Animation<double> _compareMix = _compare.drive(springUnit);
   late final Animation<double> _compareInverse = ReverseAnimation(_compareMix);
   bool _lastComparing = false;
 
@@ -250,7 +251,7 @@ class _PhotoCanvasState extends State<PhotoCanvas>
     widget.editor.addListener(_editorChanged);
     widget.editor.viewMoves.addListener(_viewMoved);
     widget.editor.viewGlide = this;
-    widget.editor.presenter?.setComparing(_lastComparing, duration: Duration.zero);
+    widget.editor.presenter?.setComparing(_lastComparing, period: Duration.zero);
     _syncOrientation(reset: true);
   }
 
@@ -285,13 +286,12 @@ class _PhotoCanvasState extends State<PhotoCanvas>
     _glide.dispose();
     _hold?.cancel();
     if (_lastComparing) {
-      widget.editor.presenter?.setComparing(false, duration: Duration.zero);
+      widget.editor.presenter?.setComparing(false, period: Duration.zero);
     }
     _rotAngle.dispose();
     _flipX.dispose();
     _flipY.dispose();
     _orientScale.dispose();
-    _compareMix.dispose();
     _compare.dispose();
     super.dispose();
   }
@@ -489,14 +489,14 @@ class _PhotoCanvasState extends State<PhotoCanvas>
     if (!immediate && comparing == _lastComparing) return;
     _lastComparing = comparing;
     final still = immediate || (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
-    final duration = still ? Duration.zero : (comparing ? _compareIn : _compareOut);
-    editor.presenter?.setComparing(comparing, duration: duration);
+    // The presenter's own layers go by the same spring.
+    editor.presenter
+        ?.setComparing(comparing, period: still ? Duration.zero : compareSpring.period);
+    final target = comparing ? 1.0 : 0.0;
     if (still) {
-      _compare.value = comparing ? 1 : 0;
-    } else if (comparing) {
-      _compare.forward();
+      _compare.value = target;
     } else {
-      _compare.reverse();
+      _compare.springTo(target, spring: compareSpring);
     }
   }
 

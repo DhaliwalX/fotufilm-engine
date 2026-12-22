@@ -105,7 +105,7 @@ class _PhotoStripState extends State<PhotoStrip> {
     final target = (start - (view - _stride) / 2).clamp(0.0, position.maxScrollExtent);
     // A step to a neighbour glides; a jump across the roll goes straight there.
     if ((target - position.pixels).abs() <= view) {
-      _scroll.animateTo(target, duration: const Duration(milliseconds: 180), curve: Curves.easeOut);
+      springScroll(_scroll, target);
     } else {
       _scroll.jumpTo(target);
     }

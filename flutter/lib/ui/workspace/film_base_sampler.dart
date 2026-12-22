@@ -5,6 +5,7 @@ import 'package:flutter/widgets.dart';
 
 import '../../model/editor.dart';
 import '../../model/negative_document.dart';
+import '../kit/pointers.dart';
 import '../theme/theme.dart';
 
 /// The rectangle a drag from `from` to `to` draws on a picture `size` across, as shares of it
@@ -59,6 +60,7 @@ class _FilmBaseSamplerState extends State<FilmBaseSampler> {
                     d.localPosition.dx / size.width, d.localPosition.dy / size.height)),
               )
             : GestureDetector(
+                supportedDevices: pressDevices,
                 behavior: HitTestBehavior.opaque,
                 onPanStart: (d) => setState(() => _from = _to = d.localPosition),
                 onPanUpdate: (d) => setState(() => _to = d.localPosition),

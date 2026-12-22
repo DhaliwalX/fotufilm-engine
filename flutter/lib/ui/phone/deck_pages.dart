@@ -17,6 +17,7 @@ import '../inspector/selective_panel.dart';
 import '../inspector/tone_curve_chart.dart';
 import '../kit/kit.dart';
 import 'phone_films.dart';
+import 'phone_media.dart';
 
 List<Widget> deckPage(DeckPage page, InspectorControls c) => switch (page) {
       DeckPage.exposure => [lightSection(c)],
@@ -38,7 +39,7 @@ List<Widget> deckPage(DeckPage page, InspectorControls c) => switch (page) {
       // The phone has no inspector heading to chart the tone curve above, so Output shows it.
       DeckPage.output => [
           if (c.editor.toneCurveShown) ToneCurveChart(editor: c.editor),
-          ...printOutputControls(c),
+          ...printOutputControls(c, strip: c.hasFilm ? PhoneMedia(controls: c) : null),
           InfoRow('Color space', printColorSpaceLabel(c)),
         ],
       DeckPage.printAdjust => printAdjustControls(c),
@@ -61,9 +62,9 @@ List<Widget> deckPage(DeckPage page, InspectorControls c) => switch (page) {
       DeckPage.lightSource => [?lightSourceSection(c)],
       DeckPage.roll => rollPanel(c),
       DeckPage.select => selectivePanel(c),
-      DeckPage.crop => cropPanel(c),
+      DeckPage.crop => cropPage(c),
     };
 
 /// The tools' pages keep their sections' titles: a tool has many, on one page.
 bool flatPage(DeckPage page) =>
-    page != DeckPage.select && page != DeckPage.crop && page != DeckPage.pictureArea;
+    page != DeckPage.select && page != DeckPage.pictureArea;

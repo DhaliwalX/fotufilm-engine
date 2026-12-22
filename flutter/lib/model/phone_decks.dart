@@ -190,6 +190,7 @@ class PhoneDecks extends ChangeNotifier {
       editor.catalogue
           .profileFields(fields, _edit, _stock,
               vogelOnly: editor.isVogelOnly,
+              browser: editor.isBrowser,
               vogel: editor.isVogelEngine,
               halide: !editor.isVogelEngine)
           .isNotEmpty;

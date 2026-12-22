@@ -5,8 +5,16 @@ struct FullscreenVSOut {
     float2 uv  : TEXCOORD0;
 };
 
+// Vulkan counts vertices from the draw's first one, which here is always 0. Naming its own index keeps
+// the shader free of the DrawParameters capability, which older phones lack.
+#ifdef FILM_VULKAN
+#define FILM_VERTEX_INDEX SV_VulkanVertexID
+#else
+#define FILM_VERTEX_INDEX SV_VertexID
+#endif
+
 [shader("vertex")]
-FullscreenVSOut fullscreenVS(uint vid : SV_VertexID)
+FullscreenVSOut fullscreenVS(uint vid : FILM_VERTEX_INDEX)
 {
     FullscreenVSOut o;
     float2 p = float2((vid == 1u) ? 3.0f : -1.0f, (vid == 2u) ? 3.0f : -1.0f);

@@ -98,7 +98,6 @@ class _DockedHistogramCardState extends State<DockedHistogramCard> {
     final hdrActive = (data?.hdrActive ?? false) || (editor.hdrActive && editor.printHdrEnabled);
     final labels = editor.catalogue.module['HISTOGRAM'] as Json? ?? const {};
     final views = ((labels['views'] as List?) ?? _histogramViews).cast<Map>();
-    final muted = editorText(context, size: TextSizes.caption, color: palette.muted);
 
     return Container(
       decoration: BoxDecoration(
@@ -153,19 +152,10 @@ class _DockedHistogramCardState extends State<DockedHistogramCard> {
               ),
             ),
             const SizedBox(width: 4),
-            GestureDetector(
-              onTap: () => setState(() => _log = !_log),
-              child: MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: palette.text.withValues(alpha: .06),
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Text(_log ? 'Log' : 'Lin', style: muted),
-                ),
-              ),
+            QuietButton(
+              label: _log ? 'Log' : 'Lin',
+              tooltip: _log ? 'Logarithmic counts' : 'Linear counts',
+              onPressed: () => setState(() => _log = !_log),
             ),
             const SizedBox(width: 2),
           ],
@@ -323,6 +313,7 @@ class _HistogramPanelState extends State<HistogramPanel> {
               MouseRegion(
                 cursor: SystemMouseCursors.move,
                 child: GestureDetector(
+                  supportedDevices: pressDevices,
                   onPanUpdate: (d) => _move(d.delta),
                   child: Container(
                     height: _headerHeight,
@@ -384,6 +375,7 @@ class _HistogramPanelState extends State<HistogramPanel> {
               child: MouseRegion(
                 cursor: _small ? SystemMouseCursors.move : MouseCursor.defer,
                 child: GestureDetector(
+                  supportedDevices: pressDevices,
                   onPanUpdate: _small ? (d) => _move(d.delta) : null,
                   child: Padding(
                     padding: _small ? const EdgeInsets.all(6) : const EdgeInsets.fromLTRB(10, 4, 16, 14),
@@ -414,6 +406,7 @@ class _HistogramPanelState extends State<HistogramPanel> {
                 label: labels['resize'] as String? ?? 'Resize histogram',
                 onNudge: (direction, shift) => _resize(_keyed(direction, shift)),
                 child: GestureDetector(
+                  supportedDevices: pressDevices,
                   onPanUpdate: (d) => _resize(d.delta),
                   child: SizedBox(
                     width: 28,

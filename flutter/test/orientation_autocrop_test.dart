@@ -488,5 +488,47 @@ void main() {
       await tester.pumpAndSettle();
       expect(editor.crop.points[0].dx, closeTo(0.1, 1e-6));
     });
+
+    testWidgets('the phone crop page has its tools as icons, under no headings', (tester) async {
+      tester.view
+        ..physicalSize = const Size(329, 1200)
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        Localizations(
+          locale: const Locale('en'),
+          delegates: const [
+            DefaultWidgetsLocalizations.delegate,
+            DefaultMaterialLocalizations.delegate,
+          ],
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: PaletteScope(
+              palette: phonePalette,
+              child: ListView(children: cropPage(InspectorControls(editor))),
+            ),
+          ),
+        ),
+      );
+      for (final heading in ['Orientation', 'Crop', 'Perspective', 'Finish', 'Done']) {
+        expect(find.text(heading), findsNothing, reason: heading);
+      }
+      for (final tool in [
+        'Rotate Left',
+        'Rotate Right',
+        'Flip Horizontal',
+        'Flip Vertical',
+        'Auto Crop',
+        'Four-Corner Crop',
+      ]) {
+        expect(find.text(tool), findsNothing, reason: tool);
+        expect(find.bySemanticsLabel(tool), findsOneWidget, reason: tool);
+      }
+      final turned = editor.edit['rotation'];
+      await tester.tap(find.bySemanticsLabel('Rotate Right'));
+      await tester.pumpAndSettle();
+      expect(editor.edit['rotation'], isNot(turned));
+      expect(tester.takeException(), isNull);
+    });
   });
 }

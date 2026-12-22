@@ -24,7 +24,6 @@ import '../workspace/export_dialog.dart';
 import '../workspace/histogram_panel.dart' show hdrZoneColors;
 import 'controls.dart';
 import 'print_frame_section.dart';
-import 'scan_controls.dart' show ScanButton;
 import 'receiver_bands.dart';
 
 const _matchFilm = 'match-film';
@@ -80,9 +79,13 @@ class PrintExportBar extends StatelessWidget {
   }
 }
 
-/// The output medium with its receiver bands, and the screen conversion.
-List<Widget> printOutputControls(InspectorControls c) {
-  final editor = c.editor;
+/// One choice of output medium: its value, its name, and the medium it prints on.
+typedef MediumChoice = ({String value, String name, String medium});
+
+/// The film's output media: the film's own first (Match Film), then each by name, with the one
+/// chosen and how to choose another.
+({List<MediumChoice> choices, String selected, ValueChanged<String> choose}) outputMedia(
+    InspectorControls c) {
   final stock = c.stock;
   final canMatchFilm = stock?['filmMedium'] != null && stock?['reflectionPrint'] != true;
   final media = ((stock?['media'] as List?) ??
@@ -90,27 +93,51 @@ List<Widget> printOutputControls(InspectorControls c) {
             {'id': 'screen', 'name': 'Digital Reference'},
           ])
       .cast<Map>();
+  return (
+    choices: [
+      if (canMatchFilm)
+        (value: _matchFilm, name: 'Match Film', medium: stock!['filmMedium'] as String),
+      for (final m in media)
+        (value: m['id'] as String, name: m['name'] as String, medium: m['id'] as String),
+    ],
+    selected: c.edit['mediumFollowsFilm'] == true && canMatchFilm
+        ? _matchFilm
+        : (c.edit['medium'] ?? stock?['defaultMedium'] ?? 'screen') as String,
+    choose: (choice) => c.editor.change(choice == _matchFilm
+        ? {'medium': stock!['filmMedium'], 'mediumFollowsFilm': true}
+        : {'medium': choice, 'mediumFollowsFilm': false}),
+  );
+}
+
+/// The output medium with its receiver bands, and the screen conversion. `strip` shows the media
+/// in the picker's place, as pictures (the phone's PhoneMedia).
+List<Widget> printOutputControls(InspectorControls c, {Widget? strip}) {
+  final editor = c.editor;
+  final stock = c.stock;
+  final output = outputMedia(c);
   final medium = (c.edit['medium'] ?? stock?['defaultMedium'] ?? 'screen') as String;
-  final screen = media.where((m) => m['id'] == 'screen').firstOrNull;
+  final screen =
+      (stock?['media'] as List?)?.cast<Map>().where((m) => m['id'] == 'screen').firstOrNull;
   final conversion = c.catalogue.screenConversion;
-  final printMedium = Catalogue.profileMedium(c.edit, stock);
+  final offersBands = !c.fixedSettings &&
+      Catalogue.profileMedium(c.edit, stock)?['receiverBands'] == true;
   return [
-    MediumRow(
-      editor: editor,
-      offersBands: !c.fixedSettings && printMedium?['receiverBands'] == true,
-      picker: PickerField<String>(
-        label: 'Output medium',
-        enabled: c.hasFilm,
-        value: c.edit['mediumFollowsFilm'] == true && canMatchFilm ? _matchFilm : medium,
-        options: [
-          if (canMatchFilm) const PickerOption(_matchFilm, 'Match Film'),
-          for (final m in media) PickerOption(m['id'] as String, m['name'] as String),
-        ],
-        onChanged: (choice) => editor.change(choice == _matchFilm
-            ? {'medium': stock!['filmMedium'], 'mediumFollowsFilm': true}
-            : {'medium': choice, 'mediumFollowsFilm': false}),
+    if (strip != null) ...[
+      strip,
+      if (offersBands)
+        MediumRow(editor: editor, offersBands: true, picker: const FieldLabel('Receiver Bands')),
+    ] else
+      MediumRow(
+        editor: editor,
+        offersBands: offersBands,
+        picker: PickerField<String>(
+          label: 'Output medium',
+          enabled: c.hasFilm,
+          value: output.selected,
+          options: [for (final m in output.choices) PickerOption(m.value, m.name)],
+          onChanged: output.choose,
+        ),
       ),
-    ),
     // All three at once, each as its curve: they are told apart by what they do to the tone.
     if (medium == 'screen' && screen?['screenConversions'] != null)
       Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -179,9 +206,11 @@ List<Widget> printAdjustControls(InspectorControls c) {
               padding: const EdgeInsets.only(top: 6),
               child: Row(children: [
                 Expanded(child: Note(timing.meterRegionSummary)),
-                ScanButton(
+                PillButton(
                   timing.selectingMeterRegion ? 'Done' : 'Adjust',
-                  quiet: !timing.selectingMeterRegion,
+                  variant: timing.selectingMeterRegion
+                      ? ButtonVariant.secondary
+                      : ButtonVariant.quiet,
                   onPressed: timing.busy ? null : timing.toggleMeterRegion,
                 ),
               ]),
@@ -200,8 +229,9 @@ List<Widget> printAdjustControls(InspectorControls c) {
       _labelled(
         'Print Colour',
         _colourDetail,
-        ScanButton(
+        PillButton(
           'Balance on Grey',
+          expand: true,
           icon: 'eyedropper',
           selected: timing.pickingBalance,
           onPressed: timing.busy || !timing.canPickBalance ? null : timing.togglePicking,
@@ -288,10 +318,20 @@ Section? hdrSection(InspectorControls c) {
           exactDisplayHeadroom: editor.displayHeadroomExact,
         ),
         ...c.profileControls(const ['printHdrHeadroom']),
-        _HeadroomPresetChips(
-          selectedStops: targetStops,
-          onSelect: (stops) => editor.setProfile('printHdrHeadroom', stops, grouped: false),
-        ),
+        Row(children: [
+          for (var stops = 1; stops <= 4; stops++) ...[
+            if (stops > 1) const SizedBox(width: 6),
+            Expanded(
+              child: PillButton(
+                '+$stops EV',
+                expand: true,
+                selected: (targetStops - stops).abs() < 0.06,
+                onPressed: () =>
+                    editor.setProfile('printHdrHeadroom', stops.toDouble(), grouped: false),
+              ),
+            ),
+          ],
+        ]),
         ...c.profileControls(const [
           'printHdrShoulder',
           'printHdrSpecularExpansion',
@@ -412,57 +452,6 @@ class _HdrHeadroomStatusRow extends StatelessWidget {
         ]),
       ]),
     );
-  }
-}
-
-class _HeadroomPresetChips extends StatelessWidget {
-  const _HeadroomPresetChips({required this.selectedStops, required this.onSelect});
-  final double selectedStops;
-  final ValueChanged<double> onSelect;
-
-  static const _stops = [1.0, 2.0, 3.0, 4.0];
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = Palette.of(context);
-    return Row(children: [
-      for (var i = 0; i < _stops.length; i++) ...[
-        if (i > 0) const SizedBox(width: 4),
-        Expanded(
-          child: Builder(builder: (context) {
-            final v = _stops[i];
-            final active = (selectedStops - v).abs() < 0.06;
-            return GestureDetector(
-              onTap: () => onSelect(v),
-              child: MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: Container(
-                  height: 24,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: active
-                        ? palette.accent.withValues(alpha: .22)
-                        : palette.text.withValues(alpha: .05),
-                    borderRadius: BorderRadius.circular(5),
-                    border: Border.all(
-                      color: active ? palette.accent : palette.border,
-                      width: active ? 1.0 : 0.7,
-                    ),
-                  ),
-                  child: Text(
-                    '+${v.toInt()} EV',
-                    style: editorText(context,
-                        size: TextSizes.caption,
-                        weight: active ? FontWeight.w700 : FontWeight.w500,
-                        color: active ? palette.accent : palette.text),
-                  ),
-                ),
-              ),
-            );
-          }),
-        ),
-      ],
-    ]);
   }
 }
 

@@ -245,6 +245,44 @@ struct HostHdrHistogram: Sendable {
 /// CPU parity ISO 21496-1 adaptive display compositor & Lightroom HDR Zone / Clipping overlay
 /// renderer matching `HdrPreviewComposite.slang`.
 enum HostHdrComposite {
+    /// One channel of the composite, the overlays aside: the master's light to the display's.
+    struct Tone {
+        private let gain, knee, cap, power: Float
+        /// How far from the SDR rendition (0) to the master (1) this display is.
+        private let weight: Float
+
+        init(targetHeadroomStops: Float, displayHeadroomStops: Float, sdrRollOff: Float, sdrTrimEV: Float,
+             hdr: Bool) {
+            weight = hdr ? min(max(max(displayHeadroomStops, 0) / max(targetHeadroomStops, 0.25), 0), 1) : 0
+            gain = pow(2.0, min(max(sdrTrimEV, -1), 1))
+            let ro = min(max(sdrRollOff, 0), 1)
+            knee = 0.92 - 0.30 * ro
+            cap = max(1.0 - knee, 0.04)
+            power = 2.8 - 1.3 * ro
+        }
+
+        @inline(__always)
+        func sdr(_ light: Float) -> Float {
+            let c = light * gain
+            if c <= knee { return max(c, 0) }
+            let x = c - knee
+            let u = x / cap
+            if u <= 1 { return min(knee + x / pow(1 + pow(u, power), 1 / power), 1) }
+            return min(knee + cap / pow(1 + pow(1 / u, power), 1 / power), 1)
+        }
+
+        /// ISO 21496-1: between the two in the logarithm of the light.
+        @inline(__always)
+        func display(_ master: Float, sdr: Float) -> Float {
+            if weight <= 1e-4 { return sdr }
+            if weight >= 0.9999 { return master }
+            let eps: Float = 1.0 / 64.0
+            return max((sdr + eps) * exp2(log2((master + eps) / (sdr + eps)) * weight) - eps, 0)
+        }
+
+        func callAsFunction(_ master: Float) -> Float { display(master, sdr: sdr(master)) }
+    }
+
     /// Composites matched `hdrLinear` and `sdrLinear` Display P3 RGBA buffers into either:
     /// - Extended-linear half-float RGBA (`rgba16FloatExtendedLinearP3`, 8 bytes/px) when `extended == true`, or
     /// - Dithered sRGB 8-bit Display P3 RGBA (`rgba8DisplayP3`, 4 bytes/px) when `extended == false`.
@@ -267,23 +305,9 @@ enum HostHdrComposite {
         let dispStops = max(displayHeadroomStops, 0)
         let dispLin = exp2(dispStops)
         let tgtLin = exp2(tgtStops)
-        let w = (inspect.previewSDR || !hdrActive) ? 0.0 : min(max(dispStops / tgtStops, 0), 1)
-        let trimGain = pow(2.0, min(max(sdrTrimEV, -1), 1))
-        let ro = min(max(sdrRollOff, 0), 1)
-        let sdrKnee = 0.92 - 0.30 * ro
-        let sdrCap = max(1.0 - sdrKnee, 0.04)
-        let sdrPower = 2.8 - 1.3 * ro
-        let eps: Float = 1.0 / 64.0
+        let tone = Tone(targetHeadroomStops: targetHeadroomStops, displayHeadroomStops: displayHeadroomStops,
+                        sdrRollOff: sdrRollOff, sdrTrimEV: sdrTrimEV, hdr: hdrActive && !inspect.previewSDR)
         let shadowEps: Float = 0.0005
-
-        @inline(__always)
-        func sdrRoll(_ c: Float) -> Float {
-            if c <= sdrKnee { return max(c, 0) }
-            let x = c - sdrKnee
-            let u = x / sdrCap
-            if u <= 1 { return sdrKnee + x / pow(1 + pow(u, sdrPower), 1 / sdrPower) }
-            return sdrKnee + sdrCap / pow(1 + pow(1 / u, sdrPower), 1 / sdrPower)
-        }
 
         var out = [UInt8](repeating: 0, count: count * (extended ? 8 : 4))
         hdrLinear.withUnsafeBufferPointer { hSrc in
@@ -297,35 +321,18 @@ enum HostHdrComposite {
                         let hr = max(hSrc[i].isFinite ? hSrc[i] : 0, 0)
                         let hg = max(hSrc[i + 1].isFinite ? hSrc[i + 1] : 0, 0)
                         let hb = max(hSrc[i + 2].isFinite ? hSrc[i + 2] : 0, 0)
-                        let hRgb = SIMD3<Float>(hr, hg, hb)
 
                         let sRgb: SIMD3<Float>
                         if let sBuf = sdrLinear, sBuf.count >= (idx + 1) * 4 {
-                            let sr = max(sBuf[i].isFinite ? sBuf[i] : 0, 0) * trimGain
-                            let sg = max(sBuf[i + 1].isFinite ? sBuf[i + 1] : 0, 0) * trimGain
-                            let sb = max(sBuf[i + 2].isFinite ? sBuf[i + 2] : 0, 0) * trimGain
-                            sRgb = SIMD3<Float>(min(sdrRoll(sr), 1), min(sdrRoll(sg), 1), min(sdrRoll(sb), 1))
+                            sRgb = SIMD3<Float>(tone.sdr(max(sBuf[i].isFinite ? sBuf[i] : 0, 0)),
+                                                tone.sdr(max(sBuf[i + 1].isFinite ? sBuf[i + 1] : 0, 0)),
+                                                tone.sdr(max(sBuf[i + 2].isFinite ? sBuf[i + 2] : 0, 0)))
                         } else {
-                            let sr = hr * trimGain, sg = hg * trimGain, sb = hb * trimGain
-                            sRgb = SIMD3<Float>(min(sdrRoll(sr), 1), min(sdrRoll(sg), 1), min(sdrRoll(sb), 1))
+                            sRgb = SIMD3<Float>(tone.sdr(hr), tone.sdr(hg), tone.sdr(hb))
                         }
 
-                        var displayRgb: SIMD3<Float>
-                        if w <= 1e-4 {
-                            displayRgb = sRgb
-                        } else if w >= 0.9999 {
-                            displayRgb = hRgb
-                        } else {
-                            // ISO 21496-1 log-space gain interpolation
-                            let gr = log2((hr + eps) / (sRgb.x + eps))
-                            let gg = log2((hg + eps) / (sRgb.y + eps))
-                            let gb = log2((hb + eps) / (sRgb.z + eps))
-                            displayRgb = SIMD3<Float>(
-                                max((sRgb.x + eps) * exp2(gr * w) - eps, 0),
-                                max((sRgb.y + eps) * exp2(gg * w) - eps, 0),
-                                max((sRgb.z + eps) * exp2(gb * w) - eps, 0)
-                            )
-                        }
+                        var displayRgb = SIMD3<Float>(tone.display(hr, sdr: sRgb.x), tone.display(hg, sdr: sRgb.y),
+                                                      tone.display(hb, sdr: sRgb.z))
 
                         // Lightroom-style HDR Zone False-Color Overlay (measured on true HDR master)
                         let maxH = max(hr, max(hg, hb))

@@ -58,6 +58,15 @@ struct alignas(16) BayesBuildParamsGPU {
 };
 static_assert(sizeof(BayesBuildParamsGPU) == 64 + 32 + 81 * 32, "BayesBuildParamsGPU layout mismatch");
 
+struct alignas(16) BayesRangeGPU {
+    uint32_t first = 0;
+    uint32_t count = 0;
+    uint32_t pad0  = 0;
+    uint32_t pad1  = 0;
+};
+
+constexpr uint32_t kBayesPosteriorWords = 42u; // kPosteriorWords in bayes_exposure.slang
+
 struct alignas(16) FilmToReceiverBuildParamsGPU {
     uint32_t lut_dim       = 33;
     uint32_t is_monochrome = 0;
@@ -504,7 +513,9 @@ SpectralLUTCache::~SpectralLUTCache() {
 
 bool SpectralLUTCache::initPipelines(bool fail_on_archive_miss) {
     pso_exposure_              = device_.createComputePipeline("build_exposure_lut",              "buildExposureLUT",          fail_on_archive_miss);
-    pso_bayes_exposure_        = device_.createComputePipeline("build_bayes_exposure_lut",        "buildBayesExposureLUT",     fail_on_archive_miss);
+    pso_bayes_colours_         = device_.createComputePipeline("bayes_colours",                   "bayesColours",              fail_on_archive_miss);
+    pso_bayes_solve_           = device_.createComputePipeline("bayes_solve",                     "bayesSolve",                fail_on_archive_miss);
+    pso_bayes_expose_          = device_.createComputePipeline("bayes_expose",                    "bayesExpose",               fail_on_archive_miss);
     pso_film_to_recv_          = device_.createComputePipeline("build_film_to_receiver_lut",      "buildFilmToReceiverLUT",    fail_on_archive_miss);
     pso_print_to_xyz_          = device_.createComputePipeline("build_print_to_xyz_lut",          "buildPrintToXYZLUT",        fail_on_archive_miss);
     pso_print_to_xyz_status_a_ = device_.createComputePipeline("build_print_to_xyz_status_a_lut", "buildPrintToXYZStatusALUT", fail_on_archive_miss);
@@ -522,6 +533,46 @@ void SpectralLUTCache::clear() {
         prior_gpu_buf_ = {};
         prior_gpu_hash_ = 0;
     }
+    releaseCameraSolve();
+}
+
+void SpectralLUTCache::releaseCameraSolve() {
+    if (bayes_colours_buf_.valid()) device_.destroyBuffer(bayes_colours_buf_);
+    if (bayes_posterior_buf_.valid()) device_.destroyBuffer(bayes_posterior_buf_);
+    bayes_colours_buf_ = {};
+    bayes_posterior_buf_ = {};
+    bayes_solve_key_ = 0;
+}
+
+bool SpectralLUTCache::dispatchBayesRanges(GpuComputePipelineHandle pso, GpuBufferHandle params_ubo,
+                                           std::span<const GpuBufferHandle> buffers, uint32_t voxels,
+                                           DispatchStats& total)
+{
+    auto rangeUbo = device_.createBuffer({sizeof(BayesRangeGPU), BufferUsage::Uniform | BufferUsage::CopyDst, "BayesRangeUBO"});
+    if (!rangeUbo.valid()) return false;
+    std::vector<BufferBinding> bufs = {{params_ubo, 0}, {rangeUbo, 0}};
+    for (const auto& b : buffers) bufs.push_back({b, 0});
+    BindGroup bg{bufs, {}, {}};
+    bool ok = true;
+    uint32_t groups = 32u; // of 4 voxels: about 5 ms of a phone's solve, and fewer would take as long
+    for (uint32_t first = 0; ok && first < voxels;) {
+        BayesRangeGPU range{};
+        range.first = first;
+        range.count = std::min(voxels - first, groups * 4u);
+        DispatchStats st{};
+        ok = device_.uploadBuffer(rangeUbo, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&range), sizeof(range)))
+            && device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+                enc.dispatchCompute(pso, bg, 16u * ((range.count + 3u) / 4u), 4u, 1u, 16u, 4u, 1u);
+            }, &st);
+        total.gpu_ms += st.gpu_ms;
+        total.cpu_submit_ms += st.cpu_submit_ms;
+        first += range.count;
+        // The display shares this GPU and nothing interrupts a dispatch, so each stays within a frame.
+        if (st.gpu_ms < 2.5) groups = std::min(groups * 2u, 16384u);
+        else if (st.gpu_ms > 9.0) groups = std::max(groups / 2u, 16u);
+    }
+    device_.destroyBuffer(rangeUbo);
+    return ok;
 }
 
 void SpectralLUTCache::pin(GpuTextureHandle tex) noexcept {
@@ -642,10 +693,10 @@ bool SpectralLUTCache::dispatchCameraExposure(const std::array<Spectrum81, 3>& s
                                                         match_working_white_balance);
     const auto lumaW = fitCameraLumaWeights(camera_obs.camera_ssf, capIll);
 
-    if (!pso_bayes_exposure_.valid()) {
-        pso_bayes_exposure_ = device_.createComputePipeline("build_bayes_exposure_lut", "buildBayesExposureLUT", false);
-        if (!pso_bayes_exposure_.valid()) return false;
-    }
+    if (!pso_bayes_colours_.valid()) pso_bayes_colours_ = device_.createComputePipeline("bayes_colours", "bayesColours", false);
+    if (!pso_bayes_solve_.valid())   pso_bayes_solve_   = device_.createComputePipeline("bayes_solve", "bayesSolve", false);
+    if (!pso_bayes_expose_.valid())  pso_bayes_expose_  = device_.createComputePipeline("bayes_expose", "bayesExpose", false);
+    if (!pso_bayes_colours_.valid() || !pso_bayes_solve_.valid() || !pso_bayes_expose_.valid()) return false;
 
     // Upload factored & coalesced RPR3 generative prior (~26 KB) to GPU once per prior hash:
     //   - shared_basis [R * 81]
@@ -765,15 +816,46 @@ bool SpectralLUTCache::dispatchCameraExposure(const std::array<Spectrum81, 3>& s
     auto ubo = device_.createBuffer({sizeof(params), BufferUsage::Uniform | BufferUsage::CopyDst, "BayesExposureUBO"});
     if (!ubo.valid()) return false;
     device_.uploadBuffer(ubo, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&params), sizeof(params)));
-    BufferBinding bufs[3] = {{ubo, 0}, {prior_gpu_buf_, 0}, {out_buf, 0}};
-    BindGroup bg{bufs, {}, {}};
-    const bool ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
-        enc.dispatchCompute(pso_bayes_exposure_, bg, 16u * kGridN, kGridN, depth, 16u, 4u, 1u);
-        if (out_tex.valid()) {
+
+    // The spectra behind every camera colour do not depend on the film, and finding them is nearly all of the
+    // work, so they are kept for the next film.
+    DispatchStats total{};
+    bool ok = true;
+    const uint32_t colours = 3u * kGridN * kGridN;
+    const uint32_t passiveVoxels = colours * (albedoDim - 1u);
+    uint64_t solveKey = hashPod(prior_gpu_hash_, 0xE1000005ull);
+    solveKey = hashPod(params.obs_cam, solveKey);
+    solveKey = hashPod(params.cam_luma_weights, solveKey);
+    if (!bayes_posterior_buf_.valid() || bayes_solve_key_ != solveKey) {
+        releaseCameraSolve();
+        bayes_colours_buf_ = device_.createBuffer({uint64_t{colours} * 2u * sizeof(Float4), BufferUsage::Storage, "BayesColours"});
+        bayes_posterior_buf_ = device_.createBuffer({uint64_t{passiveVoxels} * gp.expert_count * kBayesPosteriorWords * sizeof(uint32_t),
+                                                     BufferUsage::Storage, "BayesPosterior"});
+        ok = bayes_colours_buf_.valid() && bayes_posterior_buf_.valid();
+        if (ok) {
+            BufferBinding bufs[2] = {{ubo, 0}, {bayes_colours_buf_, 0}};
+            BindGroup bg{bufs, {}, {}};
+            ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+                enc.dispatchCompute(pso_bayes_colours_, bg, colours, 1u, 1u, 64u, 1u, 1u);
+            }, &total);
+        }
+        const GpuBufferHandle solve[3] = {prior_gpu_buf_, bayes_colours_buf_, bayes_posterior_buf_};
+        ok = ok && dispatchBayesRanges(pso_bayes_solve_, ubo, solve, passiveVoxels, total);
+        if (ok) bayes_solve_key_ = solveKey;
+        else releaseCameraSolve();
+    }
+    const GpuBufferHandle expose[4] = {prior_gpu_buf_, bayes_colours_buf_, bayes_posterior_buf_, out_buf};
+    ok = ok && dispatchBayesRanges(pso_bayes_expose_, ubo, expose, kGridN * kGridN * depth, total);
+    if (ok && out_tex.valid()) {
+        DispatchStats st{};
+        ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
             enc.copyBufferToTexture3D(out_buf, 0, kGridN * sizeof(Float4), kGridN * kGridN * sizeof(Float4),
                                       out_tex, kGridN, kGridN, depth);
-        }
-    }, out_build_stats);
+        }, &st);
+        total.gpu_ms += st.gpu_ms;
+        total.cpu_submit_ms += st.cpu_submit_ms;
+    }
+    if (out_build_stats) *out_build_stats = total;
     device_.destroyBuffer(ubo);
     return ok;
 }

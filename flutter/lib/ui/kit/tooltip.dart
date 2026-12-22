@@ -34,7 +34,6 @@ class _HoverTipState extends State<HoverTip> {
           child: IgnorePointer(
             child: Appear(
               rise: -2,
-              duration: const Duration(milliseconds: 120),
               child: Container(
                 constraints: const BoxConstraints(maxWidth: 240),
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),

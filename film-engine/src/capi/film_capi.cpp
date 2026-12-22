@@ -3,6 +3,7 @@
 #include "film/assets/pack_loader.hpp"
 #include "film/assets/reflectance_prior.hpp"
 #include "film/compute/backend.hpp"
+#include "film/graph/movie_input.hpp"
 #include "film/session/sessions.hpp"
 
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include <initializer_list>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -48,6 +50,7 @@ bool toPixelFormat(const ff_pixel_format_t& fmt, film::compute::PixelFormat& out
         case FF_FMT_RG8_UNORM:     out = PixelFormat::RG8Unorm;     return true;
         case FF_FMT_R16_UNORM:     out = PixelFormat::R16Unorm;     return true;
         case FF_FMT_RG16_UNORM:    out = PixelFormat::RG16Unorm;    return true;
+        case FF_FMT_RGBA8_SRGB:    out = PixelFormat::RGBA8Srgb;    return true;
         default:                   return false;
     }
 }
@@ -133,7 +136,7 @@ bool isValidRenderTargetFormat(film::compute::PixelFormat pf) noexcept {
     using film::compute::PixelFormat;
     return pf == PixelFormat::RGBA8Unorm  || pf == PixelFormat::BGRA8Unorm  ||
            pf == PixelFormat::RGBA16Float || pf == PixelFormat::RGBA32Float ||
-           pf == PixelFormat::RGB10A2Unorm || pf == PixelFormat::RGBA16Unorm;
+           pf == PixelFormat::RGB10A2Unorm || pf == PixelFormat::RGBA16Unorm || pf == PixelFormat::RGBA8Srgb;
 }
 
 bool allFinite(std::initializer_list<float> vals) noexcept {
@@ -1285,6 +1288,14 @@ struct ff_context_s {
     ff_gpu_backend_t                                        backend = FF_GPU_METAL;
     size_t                                                  lut_cache_entries = 64;
     uint64_t                                                transient_pool_bytes = 96ull * 1024 * 1024;
+    // Reads movies' frames; made with the first one. Declared after the device it uses.
+    std::unique_ptr<film::graph::MovieStage>                movie_stage;
+    std::once_flag                                          movie_once;
+
+    film::graph::MovieStage& movie() {
+        std::call_once(movie_once, [this] { movie_stage = std::make_unique<film::graph::MovieStage>(*device); });
+        return *movie_stage;
+    }
 };
 
 struct ff_surface_s {
@@ -1671,6 +1682,18 @@ ff_status_t ff_context_create_metal(const ff_context_desc_t* desc,
             (void)external_mtl_queue;
             return setError(FF_ERR_UNSUPPORTED, "WebGPU backend unavailable on non-Emscripten host");
 #endif
+        } else if (backendRaw == FF_GPU_VULKAN) {
+            (void)external_mtl_device;
+            (void)external_mtl_queue;
+#if defined(FILM_ENABLE_VULKAN)
+            std::string why;
+            ctx->device  = std::shared_ptr<film::compute::IGpuDevice>(
+                film::compute::createVulkanDevice(desc->compiled_shader_dir, &why));
+            ctx->backend = FF_GPU_VULKAN;
+            if (!ctx->device) return setError(FF_ERR_GPU_FAILURE, why);
+#else
+            return setError(FF_ERR_UNSUPPORTED, "Vulkan backend not compiled into this binary");
+#endif
         } else {
             return setError(FF_ERR_UNSUPPORTED, "Requested GPU backend not compiled into this binary");
         }
@@ -1942,6 +1965,59 @@ ff_status_t ff_surface_upload_host(ff_context_t ctx,
     }
     *out_gpu_surface = surf;
     return FF_OK;
+}
+
+ff_status_t ff_surface_write_movie_frame(ff_context_t ctx, const ff_movie_frame_t* frame, ff_surface_t scene)
+{
+    if (!ctx || !frame || !scene || scene->device != ctx->device || !scene->handle.valid() || !frame->curve) {
+        return setError(FF_ERR_INVALID_ARG, "ff_surface_write_movie_frame: null arg or cross-context surface");
+    }
+    try {
+        film::graph::MovieFrame f{};
+        for (int i = 0; i < 3; ++i) {
+            f.planes[i]  = static_cast<const uint8_t*>(frame->planes[i]);
+            f.strides[i] = frame->row_stride_bytes[i];
+        }
+        f.width            = frame->width;
+        f.height           = frame->height;
+        f.chroma_width     = frame->chroma_width;
+        f.chroma_height    = frame->chroma_height;
+        f.bytes_per_sample = frame->bytes_per_sample;
+        f.chroma_centred_x = frame->chroma_centred_x != 0;
+        f.chroma_centred_y = frame->chroma_centred_y != 0;
+        std::copy_n(frame->uv_x, 3, f.uv_x);
+        std::copy_n(frame->uv_y, 3, f.uv_y);
+        std::copy_n(frame->to_signal, 12, f.to_signal);
+        f.curve       = {frame->curve, frame->curve_entries};
+        f.curve_first = frame->curve_first;
+        f.curve_last  = frame->curve_last;
+        std::copy_n(frame->to_linear, 9, f.to_linear);
+        f.clip = frame->clip != 0;
+        std::copy_n(frame->to_scene, 9, f.to_scene);
+        f.ootf_exponent = frame->ootf_exponent;
+        std::string err;
+        if (!ctx->movie().write(f, scene->handle, err)) return setError(FF_ERR_GPU_FAILURE, "ff_surface_write_movie_frame: " + err);
+        return FF_OK;
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    }
+}
+
+ff_status_t ff_surface_write_display(ff_context_t ctx, ff_surface_t light, const float matrix[9],
+                                     const float* curve_rgb, uint32_t curve_entries, float peak,
+                                     ff_surface_t target)
+{
+    if (!ctx || !light || !target || !matrix || !curve_rgb || light->device != ctx->device || target->device != ctx->device) {
+        return setError(FF_ERR_INVALID_ARG, "ff_surface_write_display: null arg or cross-context surface");
+    }
+    try {
+        std::string err;
+        if (!ctx->movie().display(light->handle, matrix, {curve_rgb, size_t{curve_entries} * 3u}, peak, target->handle, err))
+            return setError(FF_ERR_GPU_FAILURE, "ff_surface_write_display: " + err);
+        return FF_OK;
+    } catch (const std::exception& e) {
+        return setError(FF_ERR_INTERNAL, e.what());
+    }
 }
 
 ff_status_t ff_surface_readback_host(ff_context_t ctx,
@@ -2220,8 +2296,10 @@ void ff_context_trim_memory(ff_context_t ctx) {
     if (ctx->pack_state && ctx->pack_state->render_ctx) {
         ctx->pack_state->render_ctx->runtime().clearDevelopedCache();
         ctx->pack_state->render_ctx->runtime().transientPool().purge();
+        ctx->pack_state->render_ctx->runtime().lutCache().releaseCameraSolve();
     }
     if (ctx->device) {
+        if (ctx->movie_stage) ctx->movie_stage->trim();
         ctx->device->trimScratch();
     }
 }

@@ -3,6 +3,7 @@
 Compiles all Modular Film Engine Slang shaders to BOTH:
   - Apple Metal (.metal -> .air -> standalone .metallib per entry point)
   - WebGPU (.wgsl, 100% core baseline requiredFeatures: [])
+  - Vulkan (.spv, SPIR-V 1.3 for Vulkan 1.1 with only the Shader capability), with --spirv-out
 
 Also validates at compile time that every shader obeys the FilmCompute canonical
 binding order (buffers 0..B-1, textures 0..T-1, samplers 0..S-1 in Metal, and
@@ -14,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -165,6 +167,62 @@ def verify_metal_canonical_bindings(stem: str, entry: str, metal_path: Path):
         raise RuntimeError(f"[{stem}] Metal sampler slots not canonical 0..S-1: {m_smps}")
 
 
+def verify_spirv(stem: str, entry: str, path: Path):
+    """Fail-closed check that a module runs on plain Vulkan 1.1 and keeps the canonical binding order.
+
+    Bindings may skip a number (Slang drops a resource the shader never reads) but must stay in
+    buffers -> textures -> samplers order, which is how the backend matches them to a BindGroup.
+    """
+    data = path.read_bytes()
+    words = struct.unpack(f"<{len(data) // 4}I", data[: len(data) // 4 * 4])
+    if len(words) < 5 or words[0] != 0x07230203:
+        raise RuntimeError(f"[{stem}] Not a SPIR-V module")
+    if words[1] > 0x00010300:
+        raise RuntimeError(f"[{stem}] SPIR-V newer than 1.3 needs more than Vulkan 1.1")
+    types, pointers, variables, binding_of, entries = {}, {}, [], {}, []
+    i = 5
+    while i < len(words):
+        op, count = words[i] & 0xFFFF, words[i] >> 16
+        if count == 0 or i + count > len(words):
+            raise RuntimeError(f"[{stem}] Malformed SPIR-V")
+        w = words[i : i + count]
+        if op == 17 and w[1] != 1:  # OpCapability other than Shader
+            raise RuntimeError(f"[{stem}] Needs SPIR-V capability {w[1]}, which not every Vulkan 1.1 device has")
+        elif op == 15:  # OpEntryPoint
+            raw = struct.pack(f"<{count - 3}I", *w[3:])
+            entries.append(raw.split(b"\0", 1)[0].decode())
+        elif op == 25:
+            types[w[1]] = "texture"
+            if w[7] == 1 and w[8] != 0:
+                raise RuntimeError(f"[{stem}] A sampled texture names the format {w[8]}; it must match every texture bound to it")
+        elif op == 26:
+            types[w[1]] = "sampler"
+        elif op == 32:
+            pointers[w[1]] = (w[2], w[3])
+        elif op == 59:
+            variables.append((w[2], w[1]))
+        elif op == 71 and w[2] == 33:
+            binding_of[w[1]] = w[3]
+        elif op == 71 and w[2] == 34 and w[3] != 0:
+            raise RuntimeError(f"[{stem}] Uses descriptor set {w[3]}")
+        i += count
+    if entries != [entry]:
+        raise RuntimeError(f"[{stem}] Expected the entry point `{entry}`, found {entries}")
+    rank = {"buffer": 0, "texture": 1, "sampler": 2}
+    order = []
+    for var, ptr in variables:
+        if var in binding_of:
+            storage, pointee = pointers[ptr]
+            order.append((binding_of[var], types.get(pointee, "?") if storage == 0 else "buffer"))
+    order.sort()
+    kinds = [kind for _, kind in order]
+    if any(kind not in rank for kind in kinds) or [rank[k] for k in kinds] != sorted(rank[k] for k in kinds):
+        raise RuntimeError(f"[{stem}] SPIR-V bindings not in buffers->textures->samplers order: {order}")
+    if len({b for b, _ in order}) != len(order):
+        raise RuntimeError(f"[{stem}] SPIR-V bindings collide: {order}")
+    return order
+
+
 def needs_rebuild(inputs, outputs):
     for o in outputs:
         if not o.exists():
@@ -197,6 +255,7 @@ def main():
     ap.add_argument("--manifest", type=Path, required=True)
     ap.add_argument("--metal-out", type=Path, required=True)
     ap.add_argument("--wgsl-out", type=Path, required=True)
+    ap.add_argument("--spirv-out", type=Path, help="also compile Vulkan SPIR-V modules into this folder")
     ap.add_argument("--metal-sdk", default="macosx", choices=["macosx", "iphoneos", "iphonesimulator"])
     ap.add_argument("--metal-target", default="")
     ap.add_argument("--no-metal", action="store_true")
@@ -209,6 +268,8 @@ def main():
         args.metal_out.mkdir(parents=True, exist_ok=True)
     if not args.skip_wgsl:
         args.wgsl_out.mkdir(parents=True, exist_ok=True)
+    if args.spirv_out:
+        args.spirv_out.mkdir(parents=True, exist_ok=True)
 
     metal_target = args.metal_target or default_metal_target(args.metal_sdk)
     target_stamp_path = args.metal_out / ".metal-target"
@@ -232,12 +293,15 @@ def main():
         air_path = args.metal_out / f"{stem}.air"
         metallib_path = args.metal_out / f"{stem}.metallib"
         wgsl_path = args.wgsl_out / f"{stem}.wgsl"
+        spirv_path = args.spirv_out / f"{stem}.spv" if args.spirv_out else None
 
         outs = []
         if not args.skip_wgsl:
             outs.append(wgsl_path)
         if not args.no_metal:
             outs.extend([metal_src, metallib_path])
+        if spirv_path:
+            outs.append(spirv_path)
         ins = [src, args.manifest, script_path] + common_files
         if not force_metal_rebuild and not needs_rebuild(ins, outs):
             if not args.no_metal and not args.skip_wgsl:
@@ -246,7 +310,20 @@ def main():
                 verify_wgsl_core_baseline(stem, wgsl_path)
             elif not args.no_metal:
                 verify_metal_canonical_bindings(stem, entry, metal_src)
+            if spirv_path:
+                verify_spirv(stem, entry, spirv_path)
             return False, None
+
+        if spirv_path:
+            run_cmd([
+                args.slangc, str(src), "-I", str(args.shader_dir), *defines, "-DFILM_VULKAN",
+                "-entry", entry, "-stage", stage, "-target", "spirv", "-profile", "spirv_1_3",
+                # Without this a Texture2D<uint4> claims to be rgba32ui whatever is bound to it.
+                "-default-image-format-unknown",
+                "-fvk-use-entrypoint-name", "-o", str(spirv_path),
+            ])
+            spirv_path.touch()
+            verify_spirv(stem, entry, spirv_path)
 
         if not args.skip_wgsl:
             run_cmd([

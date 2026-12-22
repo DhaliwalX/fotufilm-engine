@@ -1,12 +1,18 @@
 // The transport's video settings: the trim, the export cadence the native exporter retimes to, and
 // whether the sound goes with an export. They are the edit's (`edit.video`), so they undo and are
-// kept with it. How the movie's codes are read is on the transport itself (video_controls.dart).
+// kept with it. How the movie's codes are read is on the transport itself (video_controls.dart), or on
+// a phone first in this panel with how the movie plays, opened from the top bar's video button.
 import 'package:flutter/widgets.dart';
 
 import '../../model/editor.dart';
 import '../kit/kit.dart';
 import '../theme/theme.dart';
 import 'video_controls.dart' show videoLabel;
+
+/// The speeds a movie plays at, and how one is written: 0.25×, 1×.
+const videoSpeeds = [0.25, 0.5, 1.0, 1.5, 2.0];
+String speedLabel(double rate) =>
+    '${rate == rate.roundToDouble() ? '${rate.round()}' : '$rate'}×';
 
 class VideoSettingsButton extends StatelessWidget {
   const VideoSettingsButton({super.key, required this.editor});
@@ -26,23 +32,80 @@ class VideoSettingsButton extends StatelessWidget {
       );
 }
 
-/// Opens the settings over `anchor`.
-AnchoredOverlay showVideoSettings(BuildContext anchor, EditorModel editor) => showAnchored(
+/// Opens the settings over `anchor`; under it, with how the movie plays, for a phone's top bar.
+AnchoredOverlay showVideoSettings(BuildContext anchor, EditorModel editor, {bool phone = false}) =>
+    showAnchored(
       anchor,
       (context, close) => PopoverSurface(
         child: ListenableBuilder(
           listenable: Listenable.merge([editor, editor.video]),
-          builder: (context, _) => VideoSettingsPanel(editor: editor),
+          builder: (context, _) => phone
+              ? SingleChildScrollView(child: VideoSettingsPanel(editor: editor, plays: true))
+              : VideoSettingsPanel(editor: editor),
         ),
       ),
       alignEnd: true,
-      above: true,
+      above: !phone,
       width: Metrics.videoSettingsWidth,
     );
 
 class VideoSettingsPanel extends StatelessWidget {
-  const VideoSettingsPanel({super.key, required this.editor});
+  const VideoSettingsPanel({super.key, required this.editor, this.plays = false});
   final EditorModel editor;
+
+  /// How the movie plays comes first: a phone's transport leaves it to this panel.
+  final bool plays;
+
+  List<Widget> _playing(BuildContext context, VideoClip clip) {
+    final video = editor.video;
+    final enabled = !video.disabled;
+    final doc = editor.active!;
+    String label(String key) => videoLabel(editor, key);
+    return [
+      Text(clipSummary(doc.width, doc.height, clip),
+          style: editorText(context, color: Palette.of(context).muted)),
+      Row(crossAxisAlignment: CrossAxisAlignment.start, spacing: 8, children: [
+        Expanded(
+          child: PickerField<double>(
+            key: const ValueKey('video-speed'),
+            label: label('speed'),
+            value: video.rate,
+            enabled: enabled,
+            options: [for (final speed in videoSpeeds) PickerOption(speed, speedLabel(speed))],
+            onChanged: video.setRate,
+          ),
+        ),
+        Expanded(
+          child: PickerField<String>(
+            key: const ValueKey('video-quality'),
+            label: 'Playback quality',
+            detail: playbackQualityHelp,
+            value: video.quality,
+            enabled: enabled,
+            options: [for (final (id, name, _) in playbackQualities) PickerOption(id, name)],
+            onChanged: (id) => video.quality = id,
+          ),
+        ),
+      ]),
+      PickerField<String>(
+        key: const ValueKey('video-color'),
+        label: label('encoding'),
+        value: video.settings['encoding'] as String? ?? 'standard',
+        enabled: enabled,
+        options: [
+          for (final (id, name) in videoEncodings)
+            PickerOption(id, id == 'standard' ? videoColorLabel(id, clip) : name),
+        ],
+        onChanged: (id) => video.changeSettings({'encoding': id}),
+      ),
+      SwitchRow(
+          label: label('loop'), value: video.loop, enabled: enabled, onChanged: video.setLoop),
+      if (clip.audio)
+        SwitchRow(
+            label: label('mute'), value: video.muted, enabled: enabled, onChanged: video.setMuted),
+      ColoredBox(color: Palette.of(context).border, child: const SizedBox(height: 1)),
+    ];
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -78,6 +141,7 @@ class VideoSettingsPanel extends StatelessWidget {
         children: [
           Text(label('settings'),
               style: editorText(context, size: TextSizes.heading, weight: FontWeight.w600)),
+          if (plays) ..._playing(context, clip),
           Column(spacing: 6, children: [
             Row(spacing: 8, children: [
               Expanded(

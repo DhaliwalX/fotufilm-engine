@@ -2,26 +2,33 @@
 // has when it is wanted somewhere else part of the way, and comes to rest when it is there, not
 // when a clock says so. Nothing here takes a duration and a curve.
 //
-//   Springs.smooth, .lively          the two springs the editor moves with
+//   Springs.smooth, .lively, .quick  the springs the editor moves with
 //   controller.springTo(1)           moves an AnimationController.unbounded with a spring
 //   SpringBuilder                    a number that springs to each new value it is given
 //   SpringPresence                   something that springs in when it comes and out when it goes
 //   SpringSize                       a box that springs to the size of what it holds
+//   SpringEdge                       a bar that comes in from an edge, pushing what is beside it
+//   SpringOpacity, SpringColor       a fade, and a colour that changes
+//   SpringLoop                       what goes on until something is done, pull after pull
+//   SpringRect                       a rectangle that springs to where it is wanted
+//   springScroll                     a list that springs to a place in it
 //   spring.curve, spring.settle      for the framework's own fades, which take a curve: the
 //                                    spring's path from rest, and how long it takes to settle
 import 'dart:math' as math;
 
 import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
 /// One spring: how fast it moves and how far it passes its mark before it settles.
 class Spring {
   /// `period` sets the pace (about how long the move looks to take); `bounce` is how much of
   /// the way it passes its mark, none at 0.
-  Spring({required Duration period, double bounce = 0})
+  Spring({required this.period, double bounce = 0})
     : description = SpringDescription.withDurationAndBounce(duration: period, bounce: bounce);
 
+  final Duration period;
   final SpringDescription description;
 
   /// The move from `start` to `end`, begun at `velocity` (per second). It is over once it is
@@ -67,6 +74,9 @@ abstract final class Springs {
 
   /// Passes its mark a little and comes back: what arrives.
   static final lively = Spring(period: const Duration(milliseconds: 380), bounce: .3);
+
+  /// Smooth and over sooner: what answers a pointer, menus and tips.
+  static final quick = Spring(period: const Duration(milliseconds: 180));
 }
 
 /// A spring's value kept between nothing and all, for an opacity: a spring may pass its mark.
@@ -239,6 +249,35 @@ class _SpringPresenceState extends State<SpringPresence> with SingleTickerProvid
       child: widget.builder(context, _shown.view, held),
     );
   }
+}
+
+/// Something at an edge of the window that takes its room by how far in it is, `shown` of its own
+/// height: what is beside it is attached to it, and moves as it does. It slides in from beyond the
+/// edge, the bottom one unless `top`. A spring that passes its mark takes that much more room, which
+/// `color` fills.
+class SpringEdge extends StatelessWidget {
+  const SpringEdge(
+      {super.key, required this.shown, this.top = false, this.color, required this.child});
+  final Animation<double> shown;
+  final bool top;
+  final Color? color;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ClipRect(
+    child: ColoredBox(
+      color: color ?? const Color(0x00000000),
+      child: AnimatedBuilder(
+        animation: shown,
+        child: child,
+        builder: (context, child) => Align(
+          alignment: top ? Alignment.bottomCenter : Alignment.topCenter,
+          heightFactor: math.max(0, shown.value),
+          child: child,
+        ),
+      ),
+    ),
+  );
 }
 
 /// A box that springs to the size of what it holds, which it keeps against `alignment` and
@@ -417,4 +456,186 @@ class _RenderSpringSize extends RenderAligningShiftedBox {
     _clip.layer = null;
     super.dispose();
   }
+}
+
+/// Something that fades to each opacity it is given; with `from`, first from there.
+class SpringOpacity extends StatelessWidget {
+  const SpringOpacity({super.key, required this.opacity, this.from, this.spring, this.child});
+  final double opacity;
+  final double? from;
+  final Spring? spring;
+  final Widget? child;
+
+  @override
+  Widget build(BuildContext context) => SpringBuilder(
+    value: opacity,
+    from: from,
+    spring: spring ?? Springs.quick,
+    child: child,
+    builder: (context, value, child) => Opacity(opacity: value.clamp(0.0, 1.0), child: child),
+  );
+}
+
+/// A colour that springs to each it is given.
+class SpringColor extends StatefulWidget {
+  const SpringColor({super.key, required this.color, this.spring, required this.builder, this.child});
+  final Color color;
+  final Spring? spring;
+  final ValueWidgetBuilder<Color> builder;
+  final Widget? child;
+
+  @override
+  State<SpringColor> createState() => _SpringColorState();
+}
+
+class _SpringColorState extends State<SpringColor> with SingleTickerProviderStateMixin {
+  late final _at = AnimationController.unbounded(vsync: this, value: 1);
+  late Color _from = widget.color, _to = widget.color;
+
+  Color get _now => Color.lerp(_from, _to, _at.value.clamp(0.0, 1.0))!;
+
+  @override
+  void didUpdateWidget(SpringColor old) {
+    super.didUpdateWidget(old);
+    if (widget.color == _to) return;
+    if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
+      _from = _to = widget.color;
+      return;
+    }
+    _from = _now;
+    _to = widget.color;
+    _at.value = 0;
+    _at.springTo(1, spring: widget.spring ?? Springs.quick);
+  }
+
+  @override
+  void dispose() {
+    _at.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _at,
+    child: widget.child,
+    builder: (context, child) => widget.builder(context, _now, child),
+  );
+}
+
+/// Goes on for as long as it is shown: a spring pulls it on by one, and when it is nearly there
+/// pulls again. `builder` takes how far it has come, which it may read as turns or as steps.
+class SpringLoop extends StatefulWidget {
+  const SpringLoop({super.key, this.spring, required this.builder, this.child});
+  final Spring? spring;
+  final ValueWidgetBuilder<double> builder;
+  final Widget? child;
+
+  @override
+  State<SpringLoop> createState() => _SpringLoopState();
+}
+
+class _SpringLoopState extends State<SpringLoop> with SingleTickerProviderStateMixin {
+  static final _pull = Spring(period: const Duration(milliseconds: 900));
+  late final _at = AnimationController.unbounded(vsync: this);
+
+  @override
+  void initState() {
+    super.initState();
+    _on(1);
+  }
+
+  void _on(double target) => _at
+      .springTo(target, spring: widget.spring ?? _pull, within: .02)
+      .whenComplete(() {
+        if (mounted) _on(target + 1);
+      });
+
+  @override
+  void dispose() {
+    _at.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: _at,
+    child: widget.child,
+    builder: (context, child) => widget.builder(context, _at.value, child),
+  );
+}
+
+/// A rectangle that springs to where it is wanted, each edge at the speed it has. Where it is wanted
+/// may move at every frame, and the spring pulls on towards it.
+class SpringRect extends ChangeNotifier {
+  SpringRect(TickerProvider vsync) {
+    _ticker = vsync.createTicker(_step);
+  }
+
+  late final Ticker _ticker;
+  Duration _stepped = Duration.zero;
+  final _at = List.filled(4, 0.0), _speed = List.filled(4, 0.0), _wanted = List.filled(4, 0.0);
+  Spring _spring = Springs.smooth;
+
+  Rect get value => Rect.fromLTRB(_at[0], _at[1], _at[2], _at[3]);
+  bool get isAnimating => _ticker.isActive;
+
+  static void _set(List<double> edges, Rect rect) =>
+      edges.setAll(0, [rect.left, rect.top, rect.right, rect.bottom]);
+
+  /// Puts it at `rect`, at rest.
+  void jumpTo(Rect rect) {
+    _ticker.stop();
+    _set(_at, rect);
+    _speed.fillRange(0, 4, 0);
+    notifyListeners();
+  }
+
+  /// Sends it to `rect`. Listeners hear of every step, the last with nothing animating.
+  void springTo(Rect rect, {Spring? spring}) {
+    _set(_wanted, rect);
+    _spring = spring ?? Springs.smooth;
+    if (_ticker.isActive) return;
+    _stepped = Duration.zero;
+    _ticker.start();
+  }
+
+  void _step(Duration elapsed) {
+    final seconds = (elapsed - _stepped).inMicroseconds / 1e6;
+    _stepped = elapsed;
+    if (seconds <= 0) return;
+    var there = true;
+    for (var i = 0; i < 4; i++) {
+      final move = SpringSimulation(_spring.description, _at[i], _wanted[i], _speed[i]);
+      _at[i] = move.x(seconds);
+      _speed[i] = move.dx(seconds);
+      // A quarter of a point is as near as a place needs to come.
+      there = there && (_at[i] - _wanted[i]).abs() < .25 && _speed[i].abs() < 2.5;
+    }
+    if (there) {
+      _ticker.stop();
+      _at.setAll(0, _wanted);
+      _speed.fillRange(0, 4, 0);
+    }
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _ticker.dispose();
+    super.dispose();
+  }
+}
+
+/// Springs a list to `target`.
+void springScroll(ScrollController scroll, double target, {Spring? spring}) {
+  final position = scroll.position;
+  if (position is! ScrollPositionWithSingleContext) return scroll.jumpTo(target);
+  position.beginActivity(
+    BallisticScrollActivity(
+      position,
+      (spring ?? Springs.smooth).from(position.pixels, target, within: .5),
+      position.context.vsync,
+      false,
+    ),
+  );
 }

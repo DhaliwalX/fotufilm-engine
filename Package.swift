@@ -40,6 +40,8 @@ let halideLinkerSettings: [LinkerSetting] = halideRoot.map { root in
 } ?? []
 
 // Vogel GPU film simulation engine (optional static archives built under film-engine/build).
+// Metal on the Mac, Vulkan on Linux.
+let vogelPlatforms: [Platform] = [.macOS, .linux]
 let packageRootDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().path
 let vogelDisabled = ProcessInfo.processInfo.environment["FOTUFILM_DISABLE_VOGEL"] == "1"
 let vogelBuildCandidates = [
@@ -63,8 +65,11 @@ let vogelTargetList: [Target] = vogelBuildDir.map { dir in
                 .unsafeFlags([
                     "-L\(dir)",
                     "-lFilmCAPI", "-lFilmSession", "-lFilmGraph", "-lFilmCompute", "-lFilmAssets",
-                ], .when(platforms: [.macOS])),
+                ], .when(platforms: vogelPlatforms)),
                 .linkedLibrary("c++", .when(platforms: [.macOS])),
+                .linkedLibrary("stdc++", .when(platforms: [.linux])),
+                .linkedLibrary("dl", .when(platforms: [.linux])),
+                .linkedLibrary("pthread", .when(platforms: [.linux])),
                 .linkedFramework("Metal", .when(platforms: [.macOS])),
                 .linkedFramework("Foundation", .when(platforms: [.macOS])),
             ]
@@ -72,10 +77,10 @@ let vogelTargetList: [Target] = vogelBuildDir.map { dir in
     ]
 } ?? []
 let vogelHostDependencies: [Target.Dependency] = vogelBuildDir != nil
-    ? [.target(name: "CFilmEngineVogel", condition: .when(platforms: [.macOS]))]
+    ? [.target(name: "CFilmEngineVogel", condition: .when(platforms: vogelPlatforms))]
     : []
 let vogelHostSwiftSettings: [SwiftSetting] = vogelBuildDir != nil
-    ? [.define("FOTUFILM_VOGEL_ENABLED", .when(platforms: [.macOS]))]
+    ? [.define("FOTUFILM_VOGEL_ENABLED", .when(platforms: vogelPlatforms))]
     : []
 
 #if os(Linux)

@@ -330,12 +330,10 @@ class CropOverlayState extends State<CropOverlay> with SingleTickerProviderState
           animation: _spring,
           builder: (context, _) {
             final points = _points;
-            return TweenAnimationBuilder<double>(
+            return SpringBuilder(
               // The thirds show while the crop moves.
-              tween: Tween(end: _drag != null ? 1 : 0),
-              duration: MediaQuery.disableAnimationsOf(context)
-                  ? Duration.zero
-                  : const Duration(milliseconds: 160),
+              value: _drag != null ? 1 : 0,
+              spring: Springs.quick,
               builder: (context, thirds, _) => Stack(fit: StackFit.expand, children: [
                 CustomPaint(
                   size: Size.infinite,
@@ -351,7 +349,7 @@ class CropOverlayState extends State<CropOverlay> with SingleTickerProviderState
                             height: _handleSize(grip).height),
                     ],
                     rectangle: _shape == 'rectangle',
-                    thirds: thirds,
+                    thirds: thirds.clamp(0.0, 1.0),
                     accent: palette.accent,
                   ),
                 ),

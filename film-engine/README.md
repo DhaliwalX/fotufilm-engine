@@ -17,7 +17,7 @@ Physical Linear Scan ───────────────▶ FilmScanne
 
 ## Architecture Highlights
 
-- **Single-Source Slang GPU (`46` shaders, zero CPU rendering backend):** Every compute, vertex, and fragment shader compiles cleanly via `slangc` to Apple Metal (`.metallib`) and core-baseline WebGPU (`.wgsl`, `requiredFeatures: []`) with build-time canonical binding verification (`buffers -> textures -> samplers`). Native C++ `IGpuDevice` execution is implemented for Apple Metal, while WGSL modules are verified against WebGPU Core Baseline (`slang_wgsl_core_baseline`); a C++ `IGpuDevice` WebGPU/Vulkan host backend is deferred to a future platform milestone.
+- **Single-Source Slang GPU (zero CPU rendering backend):** Every compute, vertex, and fragment shader compiles cleanly via `slangc` to Apple Metal (`.metallib`), Vulkan (SPIR-V 1.3) and core-baseline WebGPU (`.wgsl`, `requiredFeatures: []`) with build-time canonical binding verification (`buffers -> textures -> samplers`). Native C++ `IGpuDevice` execution is implemented for Apple Metal, while WGSL modules are verified against WebGPU Core Baseline (`slang_wgsl_core_baseline`); a C++ `IGpuDevice` WebGPU/Vulkan host backend is deferred to a future platform milestone.
 - **Zero-Copy `.ffpack` FlatBuffers Asset Packs (`FilmAssets`):** 81-band (`380–780 nm`, `5 nm`) spectral curves, ISO 5-3 Status M / Status A / Visual Diffuse base-aware dye unmixing (`< 1e-8 D` round-trip), multi-component VC B&W papers, and strict value-level mount verification.
 - **Exact Pointwise Physics Oracle (`FilmTestOracle`):** Test-only scalar FP64 81-band oracle validating GPU LUTs (`0.027 dE00` mean on Vision 2383, `0.030 dE00` mean on RA-4) and analytical invariants.
 - **Dual-Scale Spatial Execution, Physical Micro-Emulsion Grain & Preview/Export Parity (`FilmGraph`):** Bounded global halation pyramid (`<= 1024 px`), aproned `<= 1536²` tiles (`0`-code seam invariance), neutral-axis-preserving QDI-Hill DIR, first-principles GPU physical micro-emulsion grain (35-class crystal speed ladder, Jarvis 2D FFT chromogenic dye clouds, shared-coat 3-lobe filamentary Boolean silver with 4-bank anti-tiling, curved incommensurate dual-strata Voronoi tiling, Coolscan/Frontier optical PSF via `--grain-softness`, chromatic independence via `--grain-colour`, and exact post-aperture `48 µm` circular RMS calibration), and Cholesky 6-point 3D Gauss-Hermite sub-pixel grain variance correction.
@@ -45,6 +45,29 @@ cmake -S film-engine -B film-engine/build \
   -DFILM_V2383_SWIFT=/path/to/Vision2383PrintSpectra.swift
 ```
 
+### Vulkan
+
+Off Apple platforms the engine runs on Vulkan 1.1 (`src/compute/vulkan_backend.cpp`). The build needs the
+Vulkan headers and `slangc`; the driver is loaded at run time, so nothing links against it.
+
+```bash
+cmake -S film-engine -B film-engine/build -DCMAKE_BUILD_TYPE=Release \
+  -DFILM_VULKAN_INCLUDE_DIR=/path/to/Vulkan-Headers/include
+```
+
+On a Mac, `-DFILM_ENABLE_VULKAN=ON` builds it beside Metal, to compare the two on one GPU through MoltenVK.
+Every GPU suite is then registered twice, the Vulkan run as `vulkan_<suite>`.
+
+A device needs 256-invocation workgroups, 16 KB of shared memory and 8192 px textures; no optional feature
+is asked for. `ff_context_create` fails with the reason on a machine without one. For development:
+
+| Variable | Effect |
+| --- | --- |
+| `FILM_VULKAN_LIBRARY` | Loads this driver or loader instead of the system's |
+| `FILM_VULKAN_DEVICE` | Picks the GPU whose name contains this text |
+| `FILM_VULKAN_ALLOW_SOFTWARE=1` | Accepts a software renderer such as Mesa's llvmpipe, which is refused otherwise |
+| `FILM_VULKAN_VALIDATION=1` | Turns on Khronos validation, including its search for missing barriers, and reports what it finds |
+
 ### Verification Suites (`ctest`)
 
 1. `phase0_foundation` — Exact-zero `RGBA16Uint` encoding, NaN/Inf guards, 19 malformed/corrupt `.ffpack` rejections, ISO 5-3 Status M/A/Visual base-aware unmixing, neutral-preserving DIR, bleach-bypass silver, VC B&W split-grade + Callier, and shipping golden parity checks.
@@ -53,7 +76,7 @@ cmake -S film-engine -B film-engine/build \
 4. `phase3_sessions_and_capi` — `FilmLens`, `FilmFinishing`, `StillSession` full-vs-ROI proxy invariance, `RollSession` 5-frame calibration consistency, `StreamSession` 120-frame zero-alloc soak test, and strict pure-C99 (`-std=c99 -Werror`) `FilmCAPI` lifecycle.
 5. `phase4_emulsion_grain` — Multi-pitch `48 µm` circular RMS calibration (`< 3%`) across Color Negative, B&W Silver, and Reversal, density-granularity laws $\sigma(D)$, B&W 3-lobe clump autocorrelation & shadow/highlight polarity flip, `1024²` anti-repetition & raw RGB independence, 4× cross-resolution correlation, push/pull tank shift, `0.000000` MonoSilver tiled seams, and `FilmCAPI` `grain_softness` / `grain_colour_scale` controls.
 6. `light_leak` — Light-leak exposure stage against the Swift CPU reference (`tests/light_leak_reference.txt`), regions vs whole frame through the C API, and no-leak identity.
-7. `slang_wgsl_core_baseline` — Verifies all `46` Slang shaders compile cleanly to both Apple Metal `.metallib` and WebGPU Core Baseline `.wgsl` (`requiredFeatures: []`).
+7. `slang_wgsl_core_baseline` — Verifies all Slang shaders compile cleanly to both Apple Metal `.metallib` and WebGPU Core Baseline `.wgsl` (`requiredFeatures: []`).
 8. `runtime_stocks` (when the open stock profiles are present) — every stock JSON registered at run time matches the pack-built stock field for field, renders identically on screen, digital, print-film and paper media, films made in an app's editor (`tests/fixtures/custom_stocks`) render sensibly, and bad documents and replaced or removed stocks fail cleanly.
 9. `stream_realtime_tables` (Metal, when the open stock profiles are present) — the live camera's table-driven stream (`ff_stream_desc_t::realtime`) against the exact stream, setting by setting, at 4K and 1080p.
 

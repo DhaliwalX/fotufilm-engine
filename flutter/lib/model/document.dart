@@ -138,10 +138,14 @@ class PhotoDocument {
   final filmThumbnails = ThumbnailSet();
   final presetThumbnails = ThumbnailSet();
 
+  /// The photograph printed on each output medium of its film, by medium id.
+  final mediumThumbnails = ThumbnailSet();
+
   /// Releases background sidebar/inspector thumbnails (e.g. when switching to another document).
   void clearThumbnails() {
     filmThumbnails.clear();
     presetThumbnails.clear();
+    mediumThumbnails.clear();
   }
 
   /// Releases references to GPU-backed `ui.Image` instances held by this document on close so

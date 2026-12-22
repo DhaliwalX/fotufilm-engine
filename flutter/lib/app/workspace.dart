@@ -17,7 +17,9 @@ import '../model/negative_document.dart' show isNegative;
 import '../model/panel_layout.dart';
 import '../ui/inspector/inspector.dart';
 import '../ui/kit/focus.dart' show KeyTarget, returnGoesPast;
+import '../ui/kit/pointers.dart';
 import '../ui/kit/popover.dart' show OverlayFocusScope, dismissTopOverlay, openOverlays;
+import '../ui/kit/spring.dart';
 import '../ui/phone/phone_editor.dart';
 import '../ui/phone/phone_gallery.dart';
 import '../ui/theme/theme.dart';
@@ -164,7 +166,7 @@ class _WorkspaceState extends State<Workspace> {
     final files = await chooseFiles([
       fileType('Images', imageExtensions),
       fileType('Videos', videoExtensions),
-    ], single: editor.gallery.available);
+    ], android: const ['image/*'], photos: true, single: editor.gallery.available);
     if (!kIsWeb && files.isNotEmpty) HostWindow.noteRecent([for (final f in files) f.path]);
     // One file brings its folder into the strip.
     await editor.strip.open([for (final f in files) _photo(f)]);
@@ -258,7 +260,7 @@ class _WorkspaceState extends State<Workspace> {
                       right: MediaQuery.paddingOf(context).right),
                   child: Stack(children: [
                     Column(children: [
-                      AppDialogHost(editor: editor),
+                      AppDialogHost(editor: editor, phone: widget.phone),
                       if (!widget.phone) EditorToolbar(commands: commands),
                       // The photo library covers the panels when it is shown.
                       Expanded(
@@ -269,16 +271,18 @@ class _WorkspaceState extends State<Workspace> {
                           Positioned.fill(child: PhotoLibraryView(editor: editor)),
                           // A scan session covers the library it was started from.
                           Positioned.fill(child: ScanSessionView(editor: editor)),
-                          // A phone's gallery covers its editor until a photograph is opened.
+                          // A phone's gallery covers its editor until a photograph is opened,
+                          // then falls back behind it.
                           if (widget.phone)
                             Positioned.fill(
-                              child: AnimatedSwitcher(
-                                duration: const Duration(milliseconds: 220),
-                                layoutBuilder: (current, previous) => Stack(
-                                    fit: StackFit.expand, children: [...previous, ?current]),
-                                child: gallery
-                                    ? PhoneGallery(commands: commands)
-                                    : const SizedBox.shrink(),
+                              child: SpringPresence(
+                                arriving: Springs.smooth,
+                                builder: (context, shown, child) => FadeTransition(
+                                  opacity: shown.drive(springUnit),
+                                  child: ScaleTransition(
+                                      scale: shown.drive(Tween(begin: .94, end: 1)), child: child),
+                                ),
+                                child: gallery ? PhoneGallery(commands: commands) : null,
                               ),
                             ),
                         ]),
@@ -484,6 +488,7 @@ class _DockGrabber extends StatelessWidget {
         button: true,
         label: 'Close panel',
         child: GestureDetector(
+          supportedDevices: pressDevices,
           behavior: HitTestBehavior.opaque,
           onVerticalDragUpdate: (d) => onDrag(d.delta.dy),
           onVerticalDragEnd: (d) => onEnd(d.velocity.pixelsPerSecond.dy),
@@ -534,6 +539,7 @@ class _ResizerState extends State<_Resizer> {
         onEnter: (_) => setState(() => _active = true),
         onExit: (_) => setState(() => _active = false),
         child: GestureDetector(
+          supportedDevices: pressDevices,
           behavior: HitTestBehavior.opaque,
           onHorizontalDragUpdate: (d) => widget.onDrag(d.delta.dx),
           onHorizontalDragEnd: (_) => widget.onEnd(),

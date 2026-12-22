@@ -325,11 +325,13 @@ public final class HostEngine {
     private var filmsToWarm: [String] = []
     private var warming = false
 
-    /// The platform's Halide developer (GPU or portable CPU).
-    private let halideDeveloper: HostDeveloper
+    /// The platform's Halide developer (GPU or portable CPU); nil in a build of Vogel alone.
+    private let halideDeveloper: HostDeveloper?
     /// Optional Vogel GPU developer.
     private let vogelDeveloper: HostDeveloper?
-    private var selectedRenderEngine: HostRenderEngine = .halide
+    private var selectedRenderEngine: HostRenderEngine
+
+    private static let noHalide = Failure(description: "This build develops on Vogel only.")
 
     /// Returns the developer for an explicit per-request engine override (or the active engine when nil)
     /// without mutating global engine state (W9).
@@ -344,14 +346,15 @@ public final class HostEngine {
         }
         switch target {
         case .halide:
+            guard let halideDeveloper else { throw Self.noHalide }
             return halideDeveloper
         case .vogel:
             guard let vogel = vogelDeveloper else {
                 throw Failure(description: "Vogel GPU engine is not linked into this build (no fallback to Halide).")
             }
-            #if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
-            if let metalVogel = vogel as? VogelMetalDeveloper {
-                try metalVogel.ensureReady()
+            #if FOTUFILM_VOGEL_ENABLED
+            if let vogel = vogel as? VogelDeveloper {
+                try vogel.ensureReady()
             }
             #endif
             return vogel
@@ -361,8 +364,8 @@ public final class HostEngine {
     func backendName(for engineOverride: HostRenderEngine?) -> String {
         if let engineOverride {
             switch engineOverride {
-            case .halide: return halideDeveloper.name
-            case .vogel:  return vogelDeveloper?.name ?? "Vogel/Metal"
+            case .halide: return halideDeveloper?.name ?? "Halide"
+            case .vogel:  return vogelDeveloper?.name ?? "Vogel"
             }
         }
         return backendName
@@ -375,6 +378,9 @@ public final class HostEngine {
         stateLock.unlock()
         switch active {
         case .halide:
+            guard let halideDeveloper else {
+                preconditionFailure("Halide render engine selected in a build without it.")
+            }
             return halideDeveloper
         case .vogel:
             guard let vogel = vogelDeveloper else {
@@ -394,11 +400,11 @@ public final class HostEngine {
     func solveVogelNegativeBalance(stock: FilmStock,
                                    calibration: ApproximateNegativeScan,
                                    engineOverride: HostRenderEngine? = nil)
-        -> VogelMetalDeveloper.VogelNegativeSolution?
+        -> VogelDeveloper.VogelNegativeSolution?
     {
         let target = engineOverride ?? renderEngine
         guard target == .vogel,
-              let vogel = vogelDeveloper as? VogelMetalDeveloper else { return nil }
+              let vogel = vogelDeveloper as? VogelDeveloper else { return nil }
         try? vogel.ensureReady()
         return vogel.solveNegativeBalance(stock: stock, calibration: calibration)
     }
@@ -409,26 +415,26 @@ public final class HostEngine {
                                  engineOverride: HostRenderEngine? = nil) -> SIMD3<Float>? {
         let target = engineOverride ?? renderEngine
         guard target == .vogel,
-              let vogel = vogelDeveloper as? VogelMetalDeveloper else { return nil }
+              let vogel = vogelDeveloper as? VogelDeveloper else { return nil }
         try? vogel.ensureReady()
         return vogel.unmixNegativePoint(stock: stock, calibration: calibration,
                                         rawNetDensity: rawNetDensity)
     }
 
     func lastVogelScanPrintTone(engineOverride: HostRenderEngine? = nil)
-        -> VogelMetalDeveloper.VogelPrintToneTelemetry?
+        -> VogelDeveloper.VogelPrintToneTelemetry?
     {
         let target = engineOverride ?? renderEngine
         guard target == .vogel,
-              let vogel = vogelDeveloper as? VogelMetalDeveloper else { return nil }
+              let vogel = vogelDeveloper as? VogelDeveloper else { return nil }
         return vogel.latestScanPrintTone
     }
     #endif
 
     /// Releases idle GPU surfaces and scratch buffers when photographs are closed.
     func trimMemory() {
-        #if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
-        if let vogel = vogelDeveloper as? VogelMetalDeveloper {
+        #if FOTUFILM_VOGEL_ENABLED
+        if let vogel = vogelDeveloper as? VogelDeveloper {
             vogel.trimMemory()
         }
         #endif
@@ -445,9 +451,9 @@ public final class HostEngine {
         hdrActive: Bool,
         engineOverride: HostRenderEngine? = nil
     ) -> HostHdrHistogram {
-        #if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
+        #if FOTUFILM_VOGEL_ENABLED
         let target = engineOverride ?? renderEngine
-        if target == .vogel, let vogel = vogelDeveloper as? VogelMetalDeveloper,
+        if target == .vogel, let vogel = vogelDeveloper as? VogelDeveloper,
            let gpu = vogel.computeHdrHistogram(
             linearDisplayP3: linearDisplayP3, width: width, height: height,
             targetHeadroomStops: targetHeadroomStops,
@@ -473,13 +479,14 @@ public final class HostEngine {
         }
         takeRenderLock()
         defer { renderLock.unlock() }
+        if target == .halide, halideDeveloper == nil { throw Self.noHalide }
         if target == .vogel {
             guard let vogel = vogelDeveloper else {
                 throw Failure(description: "Vogel GPU engine is not linked into this build (no fallback to Halide).")
             }
-            #if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
-            if let metalVogel = vogel as? VogelMetalDeveloper {
-                try metalVogel.ensureReady()
+            #if FOTUFILM_VOGEL_ENABLED
+            if let vogel = vogel as? VogelDeveloper {
+                try vogel.ensureReady()
             }
             #endif
         }
@@ -498,7 +505,12 @@ public final class HostEngine {
     var filmPacks: HostFilmPackLibrary? = HostPlatform.current.filmPacks
 
     public init() throws {
-        if let gpu = HostPlatform.current.developer {
+        if !HostPlatform.offersHalide {
+            guard HostPlatform.current.vogelDeveloper != nil else {
+                throw Failure(description: "The Vogel engine is not linked into this build.")
+            }
+            halideDeveloper = nil
+        } else if let gpu = HostPlatform.current.developer {
             halideDeveloper = gpu
         } else if FotufilmEngine.isHalideBackendAvailable {
             halideDeveloper = HalideCPUDeveloper()
@@ -506,19 +518,21 @@ public final class HostEngine {
             throw Failure(description: "The Halide engine is not linked into this build.")
         }
         vogelDeveloper = HostPlatform.current.vogelDeveloper
+        selectedRenderEngine = HostPlatform.offersHalide ? .halide : .vogel
         if let envEngine = ProcessInfo.processInfo.environment["FOTUFILM_RENDER_ENGINE"]?.lowercased(),
            !envEngine.isEmpty {
             if envEngine == HostRenderEngine.vogel.rawValue {
                 guard let vogel = vogelDeveloper else {
                     throw Failure(description: "FOTUFILM_RENDER_ENGINE=vogel requested, but Vogel GPU is not linked into this build.")
                 }
-                #if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
-                if let metalVogel = vogel as? VogelMetalDeveloper {
-                    try metalVogel.ensureReady()
+                #if FOTUFILM_VOGEL_ENABLED
+                if let vogel = vogel as? VogelDeveloper {
+                    try vogel.ensureReady()
                 }
                 #endif
                 selectedRenderEngine = .vogel
             } else if envEngine == HostRenderEngine.halide.rawValue {
+                guard halideDeveloper != nil else { throw Self.noHalide }
                 selectedRenderEngine = .halide
             } else {
                 throw Failure(description: "Invalid FOTUFILM_RENDER_ENGINE '\(envEngine)'. Expected 'halide' or 'vogel'.")
@@ -589,7 +603,7 @@ public final class HostEngine {
                 let fresh = self.warmedSchedules.insert(invocation.featureMask).inserted
                 self.stateLock.unlock()
                 if fresh {
-                    self.halideDeveloper.prepare(stock: stock, options: options,
+                    self.halideDeveloper?.prepare(stock: stock, options: options,
                                                  width: Self.warmWidth, height: Self.warmHeight)
                 }
             }
@@ -827,6 +841,40 @@ public final class HostEngine {
         return dev.developDisplay8(codes, width: width, height: height, stock: film,
                                    options: options, frameIndex: frameIndex,
                                    keepsCodes: keepsCodes)
+    }
+
+    /// A playing movie's frame developed from its decoder's planes to 8-bit Display P3, as `develop`
+    /// develops its light, or as it was shot where the edit has no film; `undeveloped` leaves the
+    /// whole edit out. `tone` shows it in extended range. Nil where the developer has no such road.
+    func developMovie(_ frame: HostMovieFrame, width: Int, height: Int, contentHeadroom: Float,
+                      edit: WebNativeEdit, frameIndex: UInt64, undeveloped: Bool = false,
+                      tone: HostMovieTone? = nil,
+                      engineOverride: HostRenderEngine? = nil) throws -> [UInt8]? {
+        guard edit.negativeReading == nil else { return nil }
+        let film = undeveloped ? nil : stock(edit.edit.stock)
+        if !undeveloped, film == nil, let missing = edit.edit.stock {
+            throw Failure(description: "Film \(missing) is not installed.")
+        }
+        var options = undeveloped ? FotufilmEngine.Options()
+            : try self.options(edit, stock: film ?? .noFilm, contentHeadroom: contentHeadroom)
+        if let film {
+            applyVogelPrintToneDefaults(&options, film: film, targetEngine: engineOverride ?? renderEngine)
+        }
+        let shouldContinue = continuation()
+        takeRenderLock()
+        defer { renderLock.unlock() }
+        guard shouldContinue() else {
+            throw Failure(description: "Cancelled.", cancelled: true)
+        }
+        let dev = try developer(for: engineOverride)
+        var pixels = [UInt8](repeating: 0, count: width * height * (tone?.bytesPerPixel ?? 4))
+        let developed = try pixels.withUnsafeMutableBytes {
+            try dev.developMovie(frame, width: width, height: height, stock: film ?? .noFilm,
+                                 noFilm: film == nil, options: options, frameIndex: frameIndex,
+                                 knee: undeveloped ? 1 : nil, tone: tone, shouldContinue: shouldContinue,
+                                 into: $0.baseAddress!)
+        }
+        return developed ? pixels : nil
     }
 
     /// The options an edit develops with on `stock`, the scene's recorded range included.

@@ -2,6 +2,7 @@
 // wash, and its level capsule.
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../model/editor.dart';
@@ -37,6 +38,9 @@ class _GradeDeckState extends State<GradeDeck> {
   /// How far in from the pad's edges its range ends.
   static const _padInset = 16.0;
   static const _capsuleHeight = 22.0;
+
+  /// The pad's knob under a finger: where the drag has taken it, past the pad's edges too.
+  Offset? _held;
 
   Map get _params => widget.editor.edit['params'] as Map;
   double _get(String axis) => (_params['grade$_band$axis'] as num? ?? 0).toDouble();
@@ -128,23 +132,71 @@ class _GradeDeckState extends State<GradeDeck> {
         _nudge({'Warmth': direction.dx * step, 'Tint': -direction.dy * step});
       },
       radius: Metrics.gradePadRadius,
-      child: GestureDetector(
-      onPanDown: (d) => _pad(d.localPosition, size),
-      onPanUpdate: (d) => _pad(d.localPosition, size),
-      onPanEnd: (_) => widget.editor.endEdit(),
-      onPanCancel: widget.editor.endEdit,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(Metrics.gradePadRadius),
-        child: CustomPaint(
-          size: size,
-          painter: _PadPainter(ground: ground, wash: wash, knob: knob),
+      child: _padGestures(
+        size,
+        knob,
+        ClipRRect(
+          borderRadius: BorderRadius.circular(Metrics.gradePadRadius),
+          child: CustomPaint(
+            size: size,
+            painter: _PadPainter(ground: ground, wash: wash, knob: knob),
+          ),
         ),
-      ),
       ),
     );
   }
 
+  /// A pointer takes the pad anywhere, from its press. On a phone the finger may be scrolling the
+  /// sheet, so it takes the knob itself, or taps where the knob should go.
+  Widget _padGestures(Size size, Offset knob, Widget pad) {
+    if (!PhoneStyle.of(context)) {
+      return GestureDetector(
+        supportedDevices: pressDevices,
+        onPanDown: (d) => _pad(d.localPosition, size),
+        onPanUpdate: (d) => _pad(d.localPosition, size),
+        onPanEnd: (_) => widget.editor.endEdit(),
+        onPanCancel: widget.editor.endEdit,
+        child: pad,
+      );
+    }
+    void drop() {
+      _held = null;
+      widget.editor.endEdit();
+    }
+
+    return Stack(children: [
+      GestureDetector(
+        onTapUp: (d) {
+          _pad(d.localPosition, size);
+          widget.editor.endEdit();
+        },
+        child: pad,
+      ),
+      Positioned(
+        left: knob.dx - PhoneMetrics.grip / 2,
+        top: knob.dy - PhoneMetrics.grip / 2,
+        width: PhoneMetrics.grip,
+        height: PhoneMetrics.grip,
+        child: RawGestureDetector(
+          key: const ValueKey('gradeKnob'),
+          behavior: HitTestBehavior.opaque,
+          gestures: {
+            _GripRecognizer: GestureRecognizerFactoryWithHandlers<_GripRecognizer>(
+              _GripRecognizer.new,
+              (pan) => pan
+                ..onStart = ((_) => _held = knob)
+                ..onUpdate = ((d) => _pad(_held = (_held ?? knob) + d.delta, size))
+                ..onEnd = ((_) => drop())
+                ..onCancel = drop,
+            ),
+          },
+        ),
+      ),
+    ]);
+  }
+
   Widget _levelCapsule(double width) {
+    final phone = PhoneStyle.of(context);
     final size = Size(width, _capsuleHeight);
     final usable = math.max(size.width - size.height, 1.0);
     final x = size.height / 2 + (_get('Level') + 1) / 2 * usable;
@@ -164,10 +216,15 @@ class _GradeDeckState extends State<GradeDeck> {
           _nudge({'Level': (direction.dx - direction.dy) * (shift ? _step / 10 : _step)}),
       radius: size.height / 2,
       child: GestureDetector(
-      onPanDown: (d) => _level(d.localPosition, size),
-      onPanUpdate: (d) => _level(d.localPosition, size),
-      onPanEnd: (_) => widget.editor.endEdit(),
-      onPanCancel: widget.editor.endEdit,
+      supportedDevices: pressDevices,
+      onPanDown: phone ? null : (d) => _level(d.localPosition, size),
+      onPanUpdate: phone ? null : (d) => _level(d.localPosition, size),
+      onPanEnd: phone ? null : (_) => widget.editor.endEdit(),
+      onPanCancel: phone ? null : widget.editor.endEdit,
+      // As a phone's sliders: a drag along it, so a finger scrolling the sheet leaves it be.
+      onHorizontalDragStart: phone ? (d) => _level(d.localPosition, size) : null,
+      onHorizontalDragUpdate: phone ? (d) => _level(d.localPosition, size) : null,
+      onHorizontalDragEnd: phone ? (_) => widget.editor.endEdit() : null,
       child: Container(
         width: size.width,
         height: size.height,
@@ -201,6 +258,15 @@ class _GradeDeckState extends State<GradeDeck> {
       ),
       ),
     );
+  }
+}
+
+/// A drag that is the knob's from the moment it is touched, before a scroll view can take it.
+class _GripRecognizer extends PanGestureRecognizer {
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    super.addAllowedPointer(event);
+    resolve(GestureDisposition.accepted);
   }
 }
 

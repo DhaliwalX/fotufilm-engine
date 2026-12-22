@@ -1,5 +1,7 @@
 // What the viewer shows over or instead of the photograph: the empty canvas, the Original badge,
 // the status pill, the error banner and the drop target. Each places itself in the viewer's Stack.
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 
 import '../kit/kit.dart';
@@ -35,18 +37,16 @@ class EmptyCanvas extends StatelessWidget {
   }
 }
 
+/// The photograph and its original giving way to each other, and the badge with them.
+final compareSpring = Springs.quick;
+
 class OriginalBadge extends StatelessWidget {
   const OriginalBadge({super.key, this.visible = true});
 
   final bool visible;
 
-  static const fadeIn = Duration(milliseconds: 180);
-  static const fadeOut = Duration(milliseconds: 150);
-
   @override
   Widget build(BuildContext context) {
-    final still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    final duration = still ? Duration.zero : (visible ? fadeIn : fadeOut);
     return Positioned(
       bottom: 12,
       left: 0,
@@ -55,25 +55,23 @@ class OriginalBadge extends StatelessWidget {
         child: ExcludeSemantics(
           excluding: !visible,
           child: Center(
-            child: AnimatedOpacity(
-              opacity: visible ? 1 : 0,
-              duration: duration,
-              curve: Curves.easeInOutCubic,
-              child: AnimatedSlide(
-                offset: visible || still ? Offset.zero : const Offset(0, 0.25),
-                duration: duration,
-                curve: Curves.easeInOutCubic,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: const Color(0xCC25272C),
-                    border: Border.all(color: const Color(0x35FFFFFF)),
-                    borderRadius: BorderRadius.circular(5),
-                  ),
-                  child: Text('Original',
-                      style: editorText(context,
-                          size: TextSizes.label, color: const Color(0xFFFFFFFF))),
+            child: SpringBuilder(
+              value: visible ? 1 : 0,
+              spring: compareSpring,
+              builder: (context, shown, child) => Opacity(
+                opacity: shown.clamp(0.0, 1.0),
+                child: Transform.translate(offset: Offset(0, 6 * (1 - shown)), child: child),
+              ),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0xCC25272C),
+                  border: Border.all(color: const Color(0x35FFFFFF)),
+                  borderRadius: BorderRadius.circular(5),
                 ),
+                child: Text('Original',
+                    style: editorText(context,
+                        size: TextSizes.label, color: const Color(0xFFFFFFFF))),
               ),
             ),
           ),
@@ -83,18 +81,48 @@ class OriginalBadge extends StatelessWidget {
   }
 }
 
-class StatusPill extends StatelessWidget {
-  const StatusPill({super.key, required this.text, this.onCancel});
+class StatusPill extends StatefulWidget {
+  const StatusPill({super.key, required this.text, this.onCancel, this.waits = false});
   final String text;
   /// Shows Cancel (the import pill's).
   final VoidCallback? onCancel;
 
+  /// Whether it keeps back at first: what is over in a moment needs no word.
+  final bool waits;
+
   @override
-  Widget build(BuildContext context) => Positioned(
-        top: 10,
-        left: 0,
-        right: 0,
-        child: Center(
+  State<StatusPill> createState() => _StatusPillState();
+}
+
+class _StatusPillState extends State<StatusPill> {
+  late bool _shown = !widget.waits;
+  Timer? _wait;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_shown) return;
+    _wait = Timer(const Duration(milliseconds: 600), () => setState(() => _shown = true));
+  }
+
+  @override
+  void dispose() {
+    _wait?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final onCancel = widget.onCancel;
+    // Placed like the pill: in a Stack an unplaced child would decide the size.
+    if (!_shown) return const Positioned(top: 0, left: 0, child: SizedBox.shrink());
+    return Positioned(
+      top: 10,
+      left: 0,
+      right: 0,
+      child: Center(
+        child: Appear(
+          rise: -6,
           child: Container(
             padding: EdgeInsets.fromLTRB(10, onCancel == null ? 6 : 2, onCancel == null ? 10 : 2,
                 onCancel == null ? 6 : 2),
@@ -106,7 +134,7 @@ class StatusPill extends StatelessWidget {
               ],
             ),
             child: Row(mainAxisSize: MainAxisSize.min, children: [
-              Text(text, style: editorText(context)),
+              Text(widget.text, style: editorText(context)),
               if (onCancel != null) ...[
                 const SizedBox(width: 6),
                 QuietButton(label: 'Cancel', size: 24, onPressed: onCancel),
@@ -114,7 +142,9 @@ class StatusPill extends StatelessWidget {
             ]),
           ),
         ),
-      );
+      ),
+    );
+  }
 }
 
 class ErrorBanner extends StatelessWidget {

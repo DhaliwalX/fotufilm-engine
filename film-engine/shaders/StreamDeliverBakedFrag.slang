@@ -171,10 +171,10 @@ float4 streamDeliverBakedFrag(float4 svPos : SV_Position) : SV_Target0
 #ifdef FILM_BAKED_GRAIN
     {
         hfloat4 sum = r + g + b;
-        float level = float(sum.z) / max(float(sum.w), 1e-6f);
-        uint entry = 2u * uint(min(level, 15.0f) * gParams.grain_geom.x + 0.5f);
+        float grainLevel = float(sum.z) / max(float(sum.w), 1e-6f);
+        uint entry = 2u * uint(min(grainLevel, 15.0f) * gParams.grain_geom.x + 0.5f);
         GrainLattice lat = evalGrainLattice(px);
-        float2 slice = grainSlice(px, level);
+        float2 slice = grainSlice(px, grainLevel);
         hfloat3 y = hfloat3(0.0f);
         for (int i = 0; i < 3; ++i) {
             if (lat.a[i] > hfloat(0.0f)) y += lat.a[i] * grainTexel(grainCell(lat.v[i]), float2(px), slice).xyz;

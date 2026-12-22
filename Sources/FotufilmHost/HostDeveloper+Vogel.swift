@@ -1,19 +1,30 @@
-#if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
+#if FOTUFILM_VOGEL_ENABLED
 import Foundation
-import Metal
 import CFilmEngineVogel
 #if canImport(FotufilmCore)
 import FotufilmCore
 #endif
 
-/// Vogel GPU developer backed by `FilmCAPI` on Metal.
+/// Vogel GPU developer backed by `FilmCAPI`: on Metal on Apple platforms, on Vulkan everywhere else.
 ///
 /// Honors a strict no-fallback contract: whenever the Vogel engine is selected, initialization
 /// errors, unsupported pipeline modes, missing film/print profiles, or GPU failures throw an
 /// explicit `HostEngine.Failure` instead of silently falling back to Halide or CPU.
-final class VogelMetalDeveloper: HostDeveloper {
-    var kind: String { "vogel-metal" }
-    var name: String { "Vogel/Metal" }
+final class VogelDeveloper: HostDeveloper {
+    #if canImport(Metal)
+    static let gpuAPI = "Metal"
+    private static let gpuBackend = FF_GPU_METAL
+    private static let shaderFolder = "metal"
+    private static let shaderExtension = "metallib"
+    #else
+    static let gpuAPI = "Vulkan"
+    private static let gpuBackend = FF_GPU_VULKAN
+    private static let shaderFolder = "spirv"
+    private static let shaderExtension = "spv"
+    #endif
+
+    var kind: String { "vogel-\(Self.gpuAPI.lowercased())" }
+    var name: String { "Vogel/\(Self.gpuAPI)" }
 
     private let lock = NSLock()
     private var ctx: ff_context_t?
@@ -36,7 +47,18 @@ final class VogelMetalDeveloper: HostDeveloper {
     private var outputSurface8: ff_surface_t?
     private var outputWidth8 = 0
     private var outputHeight8 = 0
+    private var outputFormat8 = FF_FMT_RGBA8_UNORM
     private var outputBuffer8: [UInt8] = []
+
+    /// The scene a movie's frame is read into, and how many have been.
+    private var movieScene: ff_surface_t?
+    private var movieSize = (width: 0, height: 0)
+    private var movieFrames: UInt64 = 0
+    /// The light a playing film delivers past display white, before its tone.
+    private var movieLight: ff_surface_t?
+    private var movieLightSize = (width: 0, height: 0)
+    /// The last table a movie's light was shown through.
+    private var movieTable: (key: String, table: [Float])?
 
     // Reusable scan input scratch buffer + cached bare-light invalid pixel mask & solved negative balance.
     private var scanScratchBuffer: [Float] = []
@@ -141,6 +163,9 @@ final class VogelMetalDeveloper: HostDeveloper {
 
     // Reverse lookup from `FilmStock.name` -> preset stock ID in `full_catalog.ffpack`.
     private var nameToStockID: [String: String] = [:]
+    /// Films the open pack was found to hold. It resolves a film whole to answer, which is too long
+    /// for every frame of a movie.
+    private var packedStocks: Set<String> = []
 
     deinit {
         if let surf = inputSurface, let ctx {
@@ -150,6 +175,12 @@ final class VogelMetalDeveloper: HostDeveloper {
             ff_surface_destroy(ctx, surf)
         }
         if let surf = outputSurface8, let ctx {
+            ff_surface_destroy(ctx, surf)
+        }
+        if let surf = movieScene, let ctx {
+            ff_surface_destroy(ctx, surf)
+        }
+        if let surf = movieLight, let ctx {
             ff_surface_destroy(ctx, surf)
         }
         if let streamSession {
@@ -163,7 +194,7 @@ final class VogelMetalDeveloper: HostDeveloper {
         }
     }
 
-    /// Initializes the Vogel Metal context, mounts `full_catalog.ffpack`, prewarms pipelines, and
+    /// Initializes the Vogel context, mounts `full_catalog.ffpack`, prewarms pipelines, and
     /// creates both still and streaming sessions. Throws immediately on any failure.
     func ensureReady() throws {
         lock.lock()
@@ -180,28 +211,77 @@ final class VogelMetalDeveloper: HostDeveloper {
 
     func canDevelop(width: Int, height: Int, stock: FilmStock, options: FotufilmEngine.Options,
                     exactMath: Bool) -> Bool {
-        // Vogel Metal textures support up to 16384 per dimension and single-surface host uploads up to 2 GB (W13).
+        // Vogel textures support up to 16384 per dimension and single-surface host uploads up to 2 GB (W13).
         guard width > 0 && height > 0 && width <= 16384 && height <= 16384 else { return false }
         return Int64(width) * Int64(height) * 16 <= Int64(2) * 1024 * 1024 * 1024
+    }
+
+    /// What a develop reads: light, or a movie's frame as its decoder left it.
+    private enum Input {
+        case scene([Float])
+        case movie(HostMovieFrame)
     }
 
     func develop(_ scene: [Float], width: Int, height: Int, stock: FilmStock, noFilm: Bool,
                  options: FotufilmEngine.Options, pace: HostDevelopPace, encode: Bool, knee: Float?,
                  shouldContinue: @escaping () -> Bool,
                  deliver: (UnsafeBufferPointer<Float>, Range<Int>, Bool) -> Void) throws {
-        guard shouldContinue() else {
-            throw HostEngine.Failure(description: "Cancelled.", cancelled: true)
-        }
         guard width > 0 && height > 0, scene.count >= width * height * 4 else {
             throw HostEngine.Failure(description: "Vogel received an invalid \(width)x\(height) scene buffer.")
         }
-
         // Handle no-film ("Normal") directly without touching Halide.
         if noFilm {
+            guard shouldContinue() else {
+                throw HostEngine.Failure(description: "Cancelled.", cancelled: true)
+            }
             try developNoFilm(scene, width: width, height: height, options: options,
                               encode: encode, knee: knee, shouldContinue: shouldContinue,
                               deliver: deliver)
             return
+        }
+        try develop(.scene(scene), width: width, height: height, stock: stock, options: options,
+                    pace: pace, encode: encode, shouldContinue: shouldContinue, codes: nil,
+                    deliver: deliver)
+    }
+
+    func developMovie(_ frame: HostMovieFrame, width: Int, height: Int, stock: FilmStock, noFilm: Bool,
+                      options: FotufilmEngine.Options, frameIndex: UInt64, knee: Float?, tone: HostMovieTone?,
+                      shouldContinue: @escaping () -> Bool,
+                      into pixels: UnsafeMutableRawPointer) throws -> Bool {
+        guard width > 0, height > 0, options.unexposedEdge == nil else { return false }
+        if noFilm {
+            try developMovieNoFilm(frame, width: width, height: height, options: options, knee: knee,
+                                   tone: tone, into: pixels)
+            return true
+        }
+        try develop(.movie(frame), width: width, height: height, stock: stock, options: options,
+                    pace: HostDevelopPace(frameIndex: frameIndex, realtime: true),
+                    encode: tone == nil && !options.paper(for: stock).deliversCodeValues,
+                    shouldContinue: shouldContinue, codes: pixels, tone: tone, deliver: { _, _, _ in })
+        return true
+    }
+
+    func developDisplay8(_ codes: HostVideoCodes, width: Int, height: Int, stock: FilmStock,
+                         options: FotufilmEngine.Options, frameIndex: UInt64,
+                         keepsCodes: Bool) -> (developed: [UInt8], original: [UInt8]?)? {
+        guard codes.count == width * height * 4 else { return nil }
+        let frame = HostMovieFrame(HostVideoPlanes(codes: codes, width: width, height: height))
+        var pixels = [UInt8](repeating: 0, count: codes.count)
+        let developed = pixels.withUnsafeMutableBytes {
+            (try? developMovie(frame, width: width, height: height, stock: stock, noFilm: false,
+                               options: options, frameIndex: frameIndex, knee: nil, tone: nil,
+                               shouldContinue: { true }, into: $0.baseAddress!)) ?? false
+        }
+        return developed ? (pixels, keepsCodes ? codes.bytes : nil) : nil
+    }
+
+    private func develop(_ input: Input, width: Int, height: Int, stock: FilmStock,
+                         options: FotufilmEngine.Options, pace: HostDevelopPace, encode: Bool,
+                         shouldContinue: @escaping () -> Bool, codes: UnsafeMutableRawPointer?,
+                         tone: HostMovieTone? = nil,
+                         deliver: (UnsafeBufferPointer<Float>, Range<Int>, Bool) -> Void) throws {
+        guard shouldContinue() else {
+            throw HostEngine.Failure(description: "Cancelled.", cancelled: true)
         }
 
         if options.stage != .full {
@@ -232,12 +312,20 @@ final class VogelMetalDeveloper: HostDeveloper {
         // where Stage 1 print tone times the print it is a trim on the solved print instead.
         let options = printToneEligible && options.printToneMode != .off
             ? options.printTrimmed(for: stock) : options.printTimed(for: stock)
-        let outSurf = try ensureOutputSurfaceLocked(ctx: ctx, width: width, height: height)
-
-        // Reuse GPU input surface when pixels haven't changed so StillSession developed cache hits (W12).
-        let contentHash = Self.contentHash(scene, width: width, height: height, tag: 0x5CE0E001)
-        let inSurf = try ensureInputSurfaceLocked(ctx: ctx, rgba: scene, width: width, height: height,
+        let contentHash: UInt64
+        let inSurf: ff_surface_t
+        switch input {
+        case .scene(let scene):
+            // Reuse GPU input surface when pixels haven't changed so StillSession developed cache hits (W12).
+            contentHash = Self.contentHash(scene, width: width, height: height, tag: 0x5CE0E001)
+            inSurf = try ensureInputSurfaceLocked(ctx: ctx, rgba: scene, width: width, height: height,
                                                   contentHash: contentHash)
+        case .movie(let frame):
+            // Every frame is a new picture, so none is looked for in the still session's caches.
+            movieFrames &+= 1
+            contentHash = 0x5CE0E002 ^ (movieFrames &* 0x9E3779B97F4A7C15)
+            inSurf = try writeMovieFrameLocked(ctx: ctx, frame, width: width, height: height)
+        }
 
         guard shouldContinue() else {
             throw HostEngine.Failure(description: "Cancelled.", cancelled: true)
@@ -274,6 +362,14 @@ final class VogelMetalDeveloper: HostDeveloper {
         let useStream = pace.realtime
             && medium != FF_MEDIUM_REFLECTION_PAPER_VC
             && !hasLensPass
+        // A playing movie is drawn linear and encoded by its target, which leaves the film's tables to the
+        // stream: they hold linear light only.
+        let targetEncodes = useStream && codes != nil && encode && !isCineonLog
+        let targetFormat = codes == nil ? FF_FMT_RGBA32_FLOAT : tone != nil ? FF_FMT_RGBA16_FLOAT : targetEncodes ? FF_FMT_RGBA8_SRGB : FF_FMT_RGBA8_UNORM
+        let outSurf = codes == nil
+            ? try ensureOutputSurfaceLocked(ctx: ctx, width: width, height: height)
+            : tone != nil ? try ensureMovieLightLocked(ctx: ctx, width: width, height: height)
+            : try ensureOutputSurface8Locked(ctx: ctx, width: width, height: height, format: targetFormat)
 
         // Scene light & white balance relative to the stock's calibrated reference illuminant.
         var wb = Self.sceneLightGains(for: stock, options: options)
@@ -527,6 +623,11 @@ final class VogelMetalDeveloper: HostDeveloper {
                 || (options.sceneToneStops == nil)
                 || (wantsAutoLevelsMeter && !stock.isMonochrome && options.sceneChannelMedians == nil)
             if needMeasure {
+                let scene: [Float]
+                switch input {
+                case .scene(let light): scene = light
+                case .movie: scene = try readMovieSceneLocked(ctx: ctx, width: width, height: height)
+                }
                 let mLeft = options.unexposedEdge?.margins.left ?? 0
                 let mRight = options.unexposedEdge?.margins.right ?? 0
                 let mTop = options.unexposedEdge?.margins.top ?? 0
@@ -647,7 +748,7 @@ final class VogelMetalDeveloper: HostDeveloper {
         let packedGrade = Self.packedColorGrade(options.grade, space: options.gradeSpace)
         let enableGrade: Int32 = isCineonLog ? 0 : (packedGrade.mode != 0 ? 1 : 0)
         let displayGamut: ff_display_gamut_t = isCineonLog ? FF_GAMUT_REC2020 : FF_GAMUT_DISPLAY_P3
-        let transfer: ff_display_transfer_t = (encode && !isCineonLog) ? FF_TRANSFER_SRGB : FF_TRANSFER_LINEAR
+        let transfer: ff_display_transfer_t = (encode && !isCineonLog && !targetEncodes) ? FF_TRANSFER_SRGB : FF_TRANSFER_LINEAR
 
         // Tier 1B camera-native Bayesian spectral upsampling: when the frame carries a measured
         // CameraSensorObservation (and FOTUFILM_PROFILE_OFF is not set), pass its 3x81 camera SSFs,
@@ -708,6 +809,7 @@ final class VogelMetalDeveloper: HostDeveloper {
             sdesc.enable_grain = effGrainScale > 0 ? 1 : 0
             sdesc.bleach_bypass = safeBleach
             sdesc.ring_depth = 2
+            sdesc.realtime = 1
             sdesc.base_frame_seed = frameSeed
             // W3: Host computes per-frame seed from options.seed + pace.frameIndex; keep engine
             // from advancing its internal counter so paused frames never reshuffle grain on edits.
@@ -810,7 +912,7 @@ final class VogelMetalDeveloper: HostDeveloper {
 
             let streamSession = try ensureStreamSessionLocked(ctx: ctx)
             let mediumMtfCapable = outputSoftnessScale > 0 ? 1 : 0
-            let prepKey = "\(stockID)|\(medium.rawValue)|\(printOrPaperID ?? "")|\(safeDevEV)|\(transfer.rawValue)|\(digitalStyle)|\(callierBlend)|\(enlargerKelvin)|\(printViewingKelvin)|\(negViewingMode)|\(effCurveShift.0),\(effCurveShift.1),\(effCurveShift.2)|\(curveFog.0),\(curveFog.1),\(curveFog.2)|\(safePrintCorrection)|\(printerEnabled),\(printerMagenta),\(printerYellow)|\(paperUseSubstrate),\(viewingFlare)|\(labScanLook),\(labScanScale.0),\(labScanScale.1),\(labScanScale.2)|\(receiverBandsNm.0),\(receiverBandsNm.1),\(receiverBandsNm.2)|\(printToneMode),\(deliveryIntent),\(deliveryLimitGamut),\(printHDRHeadroomStops)|\(mediumMtfCapable)|\(sensorKey)"
+            let prepKey = "\(targetFormat.rawValue)|\(stockID)|\(medium.rawValue)|\(printOrPaperID ?? "")|\(safeDevEV)|\(transfer.rawValue)|\(digitalStyle)|\(callierBlend)|\(enlargerKelvin)|\(printViewingKelvin)|\(negViewingMode)|\(effCurveShift.0),\(effCurveShift.1),\(effCurveShift.2)|\(curveFog.0),\(curveFog.1),\(curveFog.2)|\(safePrintCorrection)|\(printerEnabled),\(printerMagenta),\(printerYellow)|\(paperUseSubstrate),\(viewingFlare)|\(labScanLook),\(labScanScale.0),\(labScanScale.1),\(labScanScale.2)|\(receiverBandsNm.0),\(receiverBandsNm.1),\(receiverBandsNm.2)|\(printToneMode),\(deliveryIntent),\(deliveryLimitGamut),\(printHDRHeadroomStops)|\(mediumMtfCapable)|\(sensorKey)"
             var streamRes = ff_stream_frame_result_t()
             let renderStatus: ff_status_t = stockID.withCString { stockCStr in
                 withOptionalCString(printOrPaperID) { printCStr in
@@ -828,7 +930,7 @@ final class VogelMetalDeveloper: HostDeveloper {
                                 streamPreparedHeight = 0
                                 streamPreparedKey = ""
                                 let prepStatus = ff_stream_prepare(streamSession, UInt32(width), UInt32(height),
-                                                                   FF_FMT_RGBA32_FLOAT, &sdesc)
+                                                                   targetFormat, &sdesc)
                                 if prepStatus != FF_OK { return prepStatus }
                                 streamPreparedWidth = width
                                 streamPreparedHeight = height
@@ -1010,6 +1112,15 @@ final class VogelMetalDeveloper: HostDeveloper {
             throw HostEngine.Failure(description: "Cancelled.", cancelled: true)
         }
 
+        if let codes, let tone {
+            try showMovieLocked(ctx: ctx, outSurf, width: width, height: height, matrix: HostVideoReading.identity,
+                                key: tone.key, extended: tone.extended, into: codes, tone: tone.display)
+            return
+        }
+        if let codes {
+            try readCodesLocked(ctx: ctx, outSurf, width: width, height: height, into: codes)
+            return
+        }
         let needed = width * height * 4
         if outputBuffer.count < needed {
             outputBuffer = [Float](repeating: 0, count: needed)
@@ -1770,7 +1881,7 @@ final class VogelMetalDeveloper: HostDeveloper {
 
         guard let shaderDir = Self.locateShaderDirectory() else {
             throw HostEngine.Failure(
-                description: "Vogel shaders directory not found (expected compiled Metal shaders under vogel/shaders/metal or FOTUFILM_VOGEL_SHADERS)."
+                description: "Vogel shaders directory not found (expected compiled \(Self.gpuAPI) shaders under vogel/shaders/\(Self.shaderFolder) or FOTUFILM_VOGEL_SHADERS)."
             )
         }
         guard let packPath = Self.locatePackPath() else {
@@ -1783,7 +1894,7 @@ final class VogelMetalDeveloper: HostDeveloper {
         let createStatus: ff_status_t = shaderDir.withCString { sdir in
             packPath.withCString { ppath in
                 var desc = ff_context_desc_t()
-                desc.backend = FF_GPU_METAL
+                desc.backend = Self.gpuBackend
                 desc.compiled_shader_dir = sdir
                 desc.initial_pack_path = ppath
                 desc.lut_cache_entries = 64
@@ -1807,11 +1918,11 @@ final class VogelMetalDeveloper: HostDeveloper {
             }
         }
 
-        let warmStatus = ff_context_prewarm_pipelines(createdCtx, nil, 0)
+        let warmStatus = Self.prewarmPipelines(createdCtx)
         guard warmStatus == FF_OK else {
             ff_context_destroy(createdCtx)
             throw HostEngine.Failure(
-                description: "Vogel Metal pipeline prewarm failed: \(Self.lastError(fallback: "status \(warmStatus.rawValue)"))"
+                description: "Vogel pipeline prewarm failed: \(Self.lastError(fallback: "status \(warmStatus.rawValue)"))"
             )
         }
 
@@ -1827,6 +1938,37 @@ final class VogelMetalDeveloper: HostDeveloper {
         self.ctx = createdCtx
         self.stillSession = still
     }
+
+    /// Compiles every pipeline, or reads them back where an earlier start on this GPU and driver
+    /// kept them. Metal keeps its own; a Vulkan driver may keep nothing, and compiling them all
+    /// takes seconds.
+    private static func prewarmPipelines(_ ctx: ff_context_t) -> ff_status_t {
+        #if canImport(Metal)
+        return ff_context_prewarm_pipelines(ctx, nil, 0)
+        #else
+        guard let kept = pipelineArchivePath() else { return ff_context_prewarm_pipelines(ctx, nil, 0) }
+        if FileManager.default.fileExists(atPath: kept),
+           ff_context_prewarm_pipelines(ctx, kept, 1) == FF_OK {
+            return FF_OK
+        }
+        let status = ff_context_prewarm_pipelines(ctx, nil, 0)
+        // Without the file the next start only takes longer.
+        if status == FF_OK { _ = ff_context_save_binary_archive(ctx, kept) }
+        return status
+        #endif
+    }
+
+    #if !canImport(Metal)
+    private static func pipelineArchivePath() -> String? {
+        let fm = FileManager.default
+        guard let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        let folder = caches.appendingPathComponent("fotufilm", isDirectory: true)
+        guard (try? fm.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else {
+            return nil
+        }
+        return folder.appendingPathComponent("vogel-pipelines.bin").path
+    }
+    #endif
 
     /// Lazily creates the video streaming session only when realtime playback actually runs.
     private func ensureStreamSessionLocked(ctx: ff_context_t) throws -> ff_session_stream_t {
@@ -1908,6 +2050,17 @@ final class VogelMetalDeveloper: HostDeveloper {
                 outputWidth8 = 0
                 outputHeight8 = 0
             }
+            if let surf = movieScene {
+                ff_surface_destroy(ctx, surf)
+                movieScene = nil
+                movieSize = (0, 0)
+            }
+            if let surf = movieLight {
+                ff_surface_destroy(ctx, surf)
+                movieLight = nil
+                movieLightSize = (0, 0)
+            }
+            ff_context_trim_memory(ctx)
         }
         outputBuffer.removeAll(keepingCapacity: false)
         outputBuffer8.removeAll(keepingCapacity: false)
@@ -1974,8 +2127,9 @@ final class VogelMetalDeveloper: HostDeveloper {
         return surf
     }
 
-    private func ensureOutputSurface8Locked(ctx: ff_context_t, width: Int, height: Int) throws -> ff_surface_t {
-        if let surf = outputSurface8, outputWidth8 == width, outputHeight8 == height {
+    private func ensureOutputSurface8Locked(ctx: ff_context_t, width: Int, height: Int,
+                                            format: ff_pixel_format_t = FF_FMT_RGBA8_UNORM) throws -> ff_surface_t {
+        if let surf = outputSurface8, outputWidth8 == width, outputHeight8 == height, outputFormat8 == format {
             return surf
         }
         if let surf = outputSurface8 {
@@ -1983,8 +2137,10 @@ final class VogelMetalDeveloper: HostDeveloper {
             outputSurface8 = nil
         }
         var surf: ff_surface_t?
+        // No shader can write an sRGB texture; it is only drawn into.
         let usage = FF_USAGE_RENDER_TARGET.rawValue | FF_USAGE_COPY_SRC.rawValue | FF_USAGE_SAMPLED.rawValue
-        let st = ff_surface_create(ctx, UInt32(width), UInt32(height), FF_FMT_RGBA8_UNORM, usage, &surf)
+            | (format == FF_FMT_RGBA8_SRGB ? 0 : FF_USAGE_STORAGE.rawValue)
+        let st = ff_surface_create(ctx, UInt32(width), UInt32(height), format, usage, &surf)
         guard st == FF_OK, let surf else {
             throw HostEngine.Failure(
                 description: "Vogel 8-bit output surface (\(width)x\(height)) allocation failed: \(Self.lastError(fallback: "status \(st.rawValue)"))"
@@ -1993,6 +2149,7 @@ final class VogelMetalDeveloper: HostDeveloper {
         outputSurface8 = surf
         outputWidth8 = width
         outputHeight8 = height
+        outputFormat8 = format
         return surf
     }
 
@@ -2497,12 +2654,12 @@ final class VogelMetalDeveloper: HostDeveloper {
             }
         }
         let candidate = nameToStockID[stock.name] ?? stock.name.lowercased()
-        let exists = candidate.withCString { ff_pack_has_stock(ctx, $0) }
-        guard exists != 0 else {
+        guard packedStocks.contains(candidate) || candidate.withCString({ ff_pack_has_stock(ctx, $0) }) != 0 else {
             throw HostEngine.Failure(
-                description: "Film '\(stock.name)' (\(candidate)) is not in the Vogel film pack (no fallback to Halide)."
+                description: "Film '\(stock.name)' (\(candidate)) is not in the Vogel film pack."
             )
         }
+        packedStocks.insert(candidate)
         return candidate
     }
 
@@ -2571,7 +2728,7 @@ final class VogelMetalDeveloper: HostDeveloper {
         let ok = id.withCString { ff_pack_has_print(ctx, $0) }
         guard ok != 0 else {
             throw HostEngine.Failure(
-                description: "Print stock '\(id)' is not present in the Vogel film pack (no fallback to Halide)."
+                description: "Print stock '\(id)' is not present in the Vogel film pack."
             )
         }
         return (FF_MEDIUM_TRANSMISSION_PRINT, id)
@@ -2581,7 +2738,7 @@ final class VogelMetalDeveloper: HostDeveloper {
         let ok = id.withCString { ff_pack_has_paper(ctx, $0) }
         guard ok != 0 else {
             throw HostEngine.Failure(
-                description: "Paper '\(id)' is not present in the Vogel film pack (no fallback to Halide)."
+                description: "Paper '\(id)' is not present in the Vogel film pack."
             )
         }
         return (FF_MEDIUM_REFLECTION_PAPER_COLOR, id)
@@ -2591,10 +2748,175 @@ final class VogelMetalDeveloper: HostDeveloper {
         let ok = id.withCString { ff_pack_has_paper(ctx, $0) }
         guard ok != 0 else {
             throw HostEngine.Failure(
-                description: "Monochrome paper '\(id)' is not present in the Vogel film pack (no fallback to Halide)."
+                description: "Monochrome paper '\(id)' is not present in the Vogel film pack."
             )
         }
         return (FF_MEDIUM_REFLECTION_PAPER_VC, id)
+    }
+
+    /// Reads a movie's frame into the scene surface; the GPU's work runs ahead of the develop's.
+    private func writeMovieFrameLocked(ctx: ff_context_t, _ frame: HostMovieFrame, width: Int,
+                                       height: Int) throws -> ff_surface_t {
+        if movieScene == nil || movieSize != (width, height) {
+            if let surf = movieScene { ff_surface_destroy(ctx, surf) }
+            movieScene = nil
+            var surf: ff_surface_t?
+            let st = ff_surface_create(ctx, UInt32(width), UInt32(height), FF_FMT_RGBA16_FLOAT,
+                                       FF_USAGE_SAMPLED.rawValue | FF_USAGE_STORAGE.rawValue
+                                           | FF_USAGE_COPY_SRC.rawValue, &surf)
+            guard st == FF_OK, let surf else {
+                throw HostEngine.Failure(
+                    description: "Vogel movie surface (\(width)x\(height)) allocation failed: \(Self.lastError(fallback: "status \(st.rawValue)"))")
+            }
+            movieScene = surf
+            movieSize = (width, height)
+        }
+        let planes = frame.planes, reading = planes.reading
+        var f = ff_movie_frame_t()
+        func at(_ i: Int) -> UnsafeRawPointer? { i < planes.planes.count ? planes.planes[i] : nil }
+        f.planes = (at(0), at(1), at(2))
+        func row(_ i: Int) -> UInt32 { i < planes.planes.count ? UInt32(planes.rowBytes[i]) : 0 }
+        f.row_stride_bytes = (row(0), row(1), row(2))
+        (f.width, f.height) = (UInt32(planes.width), UInt32(planes.height))
+        (f.chroma_width, f.chroma_height) = (UInt32(planes.chromaWidth), UInt32(planes.chromaHeight))
+        f.bytes_per_sample = UInt32(planes.bytesPerSample)
+        f.chroma_centred_x = planes.chromaCentred.x ? 1 : 0
+        f.chroma_centred_y = planes.chromaCentred.y ? 1 : 0
+        f.uv_x = (frame.u.x, frame.u.y, frame.u.z)
+        f.uv_y = (frame.v.x, frame.v.y, frame.v.z)
+        withUnsafeMutableBytes(of: &f.to_signal) { $0.copyBytes(from: planes.toSignal.withUnsafeBytes { Array($0) }) }
+        withUnsafeMutableBytes(of: &f.to_linear) { $0.copyBytes(from: reading.toLinear.withUnsafeBytes { Array($0) }) }
+        withUnsafeMutableBytes(of: &f.to_scene) { $0.copyBytes(from: reading.toScene.withUnsafeBytes { Array($0) }) }
+        f.clip = reading.clips ? 1 : 0
+        f.ootf_exponent = reading.ootfExponent
+        (f.curve_first, f.curve_last) = (reading.first, reading.last)
+        f.curve_entries = UInt32(reading.curve.count)
+        let status = reading.curve.withUnsafeBufferPointer {
+            f.curve = $0.baseAddress
+            return ff_surface_write_movie_frame(ctx, &f, movieScene)
+        }
+        guard status == FF_OK, let movieScene else {
+            throw HostEngine.Failure(
+                description: "Vogel could not read the movie: \(Self.lastError(fallback: "status \(status.rawValue)"))")
+        }
+        return movieScene
+    }
+
+    /// The light in every half float.
+    private static let halfLight: [Float] = (0..<65536).map { bits in
+        let exponent = (bits >> 10) & 31, mantissa = Float(bits & 1023)
+        let magnitude = exponent == 0 ? mantissa * 0x1p-24
+            : (1 + mantissa / 1024) * Float(sign: .plus, exponent: exponent - 15, significand: 1)
+        return bits & 0x8000 != 0 ? -magnitude : magnitude
+    }
+
+    /// The movie's frame as the light it was read into, for what is still metered on the CPU.
+    private func readMovieSceneLocked(ctx: ff_context_t, width: Int, height: Int) throws -> [Float] {
+        var halves = [UInt16](repeating: 0, count: width * height * 4)
+        let status = halves.withUnsafeMutableBytes { raw in
+            var dst = ff_host_buffer_view_t()
+            dst.data = raw.baseAddress
+            (dst.width, dst.height) = (UInt32(width), UInt32(height))
+            dst.row_stride_bytes = UInt32(width * 8)
+            dst.pixel_format = FF_FMT_RGBA16_FLOAT
+            return ff_surface_readback_host(ctx, movieScene, &dst)
+        }
+        guard status == FF_OK else {
+            throw HostEngine.Failure(
+                description: "Vogel readback failed: \(Self.lastError(fallback: "status \(status.rawValue)"))")
+        }
+        return Self.halfLight.withUnsafeBufferPointer { light in halves.map { light[Int($0)] } }
+    }
+
+    /// Reads the 8-bit surface back into packed pixels of its format.
+    private func readCodesLocked(ctx: ff_context_t, _ surface: ff_surface_t, width: Int, height: Int,
+                                 into pixels: UnsafeMutableRawPointer) throws {
+        var dst = ff_host_buffer_view_t()
+        dst.data = pixels
+        (dst.width, dst.height) = (UInt32(width), UInt32(height))
+        dst.row_stride_bytes = UInt32(width * (outputFormat8 == FF_FMT_RGBA16_FLOAT ? 8 : 4))
+        dst.pixel_format = outputFormat8
+        dst.color_space = 2
+        let status = ff_surface_readback_host(ctx, surface, &dst)
+        guard status == FF_OK else {
+            throw HostEngine.Failure(
+                description: "Vogel readback failed: \(Self.lastError(fallback: "status \(status.rawValue)"))")
+        }
+    }
+
+    /// `developNoFilm` for a movie's frame: the same exposure, balance, grade and shoulder, the last
+    /// two as one table a channel.
+    private func developMovieNoFilm(_ frame: HostMovieFrame, width: Int, height: Int,
+                                    options: FotufilmEngine.Options, knee: Float?, tone: HostMovieTone?,
+                                    into pixels: UnsafeMutableRawPointer) throws {
+        let gain = exp2(Self.finite(options.exposureEV)), wb = options.sceneLightGains
+        let matrix = HostVideoReading.matrix {
+            ColorScience.linearRec2020ToDisplayP3($0 * SIMD3(wb.r, wb.g, wb.b) * gain)
+        }
+        let shoulder = knee ?? FilmSDRDelivery.boundedShoulderKnee
+        let grade = options.grade, space = options.gradeSpace
+
+        lock.lock()
+        defer { lock.unlock() }
+        try ensureReadyLocked()
+        guard let ctx else { throw HostEngine.Failure(description: "Vogel context is unavailable.") }
+        let scene = try writeMovieFrameLocked(ctx: ctx, frame, width: width, height: height)
+        try showMovieLocked(ctx: ctx, scene, width: width, height: height, matrix: matrix,
+                            key: "\(grade)|\(space)|\(tone?.key ?? "\(shoulder)")",
+                            extended: tone?.extended ?? false, into: pixels) { light in
+            let graded = grade.isNeutral ? light : grade.apply(light, in: space)
+            if let tone { return tone.display(graded) }
+            func code(_ light: Float) -> Float {
+                min(1, ColorScience.linearToSrgb(ColorScience.displayShoulder(max(light, 0), knee: shoulder)))
+            }
+            return SIMD3(code(graded.x), code(graded.y), code(graded.z))
+        }
+    }
+
+    /// `light` through `matrix` and `tone`, which takes grey light and is known by `key`, read back as
+    /// 8-bit display codes or, `extended`, as linear half floats.
+    private func showMovieLocked(ctx: ff_context_t, _ light: ff_surface_t, width: Int, height: Int,
+                                 matrix: [Float], key: String, extended: Bool,
+                                 into pixels: UnsafeMutableRawPointer,
+                                 tone: (SIMD3<Float>) -> SIMD3<Float>) throws {
+        let key = "\(key)|\(extended)"
+        let peak: Float = 64
+        if movieTable?.key != key {
+            let entries = HostVideoReading.entries
+            var table = [Float](repeating: 0, count: entries * 3)
+            for i in 0..<entries {
+                let t = Float(i) / Float(entries - 1)
+                let shown = tone(SIMD3(repeating: t * t * peak))
+                for c in 0..<3 { table[i * 3 + c] = shown[c] }
+            }
+            movieTable = (key, table)
+        }
+        let table = movieTable!.table
+        let target = try ensureOutputSurface8Locked(ctx: ctx, width: width, height: height,
+                                                    format: extended ? FF_FMT_RGBA16_FLOAT : FF_FMT_RGBA8_UNORM)
+        let status = ff_surface_write_display(ctx, light, matrix, table, UInt32(table.count / 3), peak, target)
+        guard status == FF_OK else {
+            throw HostEngine.Failure(
+                description: "Vogel could not show the movie: \(Self.lastError(fallback: "status \(status.rawValue)"))")
+        }
+        try readCodesLocked(ctx: ctx, target, width: width, height: height, into: pixels)
+    }
+
+    private func ensureMovieLightLocked(ctx: ff_context_t, width: Int, height: Int) throws -> ff_surface_t {
+        if let movieLight, movieLightSize == (width, height) { return movieLight }
+        if let movieLight { ff_surface_destroy(ctx, movieLight) }
+        movieLight = nil
+        var surf: ff_surface_t?
+        let st = ff_surface_create(ctx, UInt32(width), UInt32(height), FF_FMT_RGBA16_FLOAT,
+                                   FF_USAGE_RENDER_TARGET.rawValue | FF_USAGE_SAMPLED.rawValue
+                                       | FF_USAGE_STORAGE.rawValue | FF_USAGE_COPY_SRC.rawValue, &surf)
+        guard st == FF_OK, let surf else {
+            throw HostEngine.Failure(
+                description: "Vogel movie surface (\(width)x\(height)) allocation failed: \(Self.lastError(fallback: "status \(st.rawValue)"))")
+        }
+        movieLight = surf
+        movieLightSize = (width, height)
+        return surf
     }
 
     private func developNoFilm(_ scene: [Float], width: Int, height: Int,
@@ -2722,13 +3044,21 @@ final class VogelMetalDeveloper: HostDeveloper {
 
     private static func candidateSearchRoots() -> [URL] {
         var roots: [URL] = []
+        // Where the Linux and Android apps keep the engine's resources.
+        if let configured = ProcessInfo.processInfo.environment["FOTUFILM_RESOURCES"],
+           !configured.isEmpty {
+            roots.append(URL(fileURLWithPath: configured, isDirectory: true))
+        }
         if let r = Bundle.main.resourceURL { roots.append(r) }
-        if let r = Bundle(for: VogelMetalDeveloper.self).resourceURL { roots.append(r) }
+
+        // Not on Linux: `Bundle(for:)` crashes in a library that carries Foundation inside it.
+        #if canImport(Darwin)
+        if let r = Bundle(for: VogelDeveloper.self).resourceURL { roots.append(r) }
         if let r = Bundle(for: HostEngine.self).resourceURL { roots.append(r) }
 
         // Walk up from the loaded image (dylib or test binary) to support SwiftPM and bundled apps.
         var info = Dl_info()
-        if dladdr(unsafeBitCast(VogelMetalDeveloper.self, to: UnsafeRawPointer.self), &info) != 0,
+        if dladdr(unsafeBitCast(VogelDeveloper.self, to: UnsafeRawPointer.self), &info) != 0,
            let fname = info.dli_fname {
             var dir = URL(fileURLWithPath: String(cString: fname)).deletingLastPathComponent()
             for _ in 0..<8 {
@@ -2739,6 +3069,7 @@ final class VogelMetalDeveloper: HostDeveloper {
                 dir = parent
             }
         }
+        #endif
 
         // Also check current working directory and its ancestors.
         var cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
@@ -2752,22 +3083,23 @@ final class VogelMetalDeveloper: HostDeveloper {
     }
 
     private static let requiredPrewarmShaderProbes: [String] = [
-        "upstream_expose.metallib",
-        "separable_blur_v16_mix.metallib",
-        "hdr_histogram_reduce.metallib",
-        "hdr_preview_composite.metallib",
-        "fused_direct_view_frag.metallib",
-        "display_pack_frag.metallib",
-        "emulsion_deposit_dye.metallib",
-        "print_expose_color.metallib",
-        "scan_unmix_color_u16.metallib",
-        "lens_pre_gate.metallib",
-        "print_finishing_frag.metallib",
+        "upstream_expose",
+        "separable_blur_v16_mix",
+        "hdr_histogram_reduce",
+        "hdr_preview_composite",
+        "fused_direct_view_frag",
+        "display_pack_frag",
+        "emulsion_deposit_dye",
+        "print_expose_color",
+        "scan_unmix_color_u16",
+        "lens_pre_gate",
+        "print_finishing_frag",
     ]
 
     private static func hasAllShaderProbes(in directory: URL, fm: FileManager) -> Bool {
         for name in requiredPrewarmShaderProbes {
-            if !fm.fileExists(atPath: directory.appendingPathComponent(name).path) {
+            let file = "\(name).\(shaderExtension)"
+            if !fm.fileExists(atPath: directory.appendingPathComponent(file).path) {
                 return false
             }
         }
@@ -2777,14 +3109,14 @@ final class VogelMetalDeveloper: HostDeveloper {
     static func locateShaderDirectory() -> String? {
         let fm = FileManager.default
         if let env = ProcessInfo.processInfo.environment["FOTUFILM_VOGEL_SHADERS"], !env.isEmpty {
-            let probe = (env as NSString).appendingPathComponent("upstream_expose.metallib")
+            let probe = (env as NSString).appendingPathComponent("upstream_expose.\(shaderExtension)")
             return fm.fileExists(atPath: probe) ? env : nil
         }
         let relativeCandidates = [
-            "vogel/shaders/metal",
-            "Resources/vogel/shaders/metal",
-            "film-engine/build/shaders/metal",
-            "build/engine/Resources/vogel/shaders/metal",
+            "vogel/shaders/\(shaderFolder)",
+            "Resources/vogel/shaders/\(shaderFolder)",
+            "film-engine/build/shaders/\(shaderFolder)",
+            "build/engine/Resources/vogel/shaders/\(shaderFolder)",
         ]
         var partialFallback: String?
         for root in candidateSearchRoots() {
@@ -2794,7 +3126,7 @@ final class VogelMetalDeveloper: HostDeveloper {
                     return candidate.path
                 }
                 if partialFallback == nil {
-                    let probe = candidate.appendingPathComponent("upstream_expose.metallib").path
+                    let probe = candidate.appendingPathComponent("upstream_expose.\(shaderExtension)").path
                     if fm.fileExists(atPath: probe) {
                         partialFallback = candidate.path
                     }
@@ -2861,7 +3193,7 @@ final class VogelMetalDeveloper: HostDeveloper {
         return (px, (hasPx && options.meterRectExplicit) ? 1 : 0)
     }
 
-    /// Runs Vogel's GPU Lightroom-style 384-bin SDR+HDR float histogram directly on Metal.
+    /// Runs Vogel's GPU Lightroom-style 384-bin SDR+HDR float histogram directly on the GPU.
     func computeHdrHistogram(
         linearDisplayP3: [Float],
         width: Int,

@@ -2,6 +2,8 @@
 // under a disclosure; a folder of scanned negatives has a strip of film for its icon. A folder's
 // menu rescans it, opens it as negatives or photos, resets all edits in it, or removes it from
 // the library.
+import 'dart:math' as math;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -267,17 +269,17 @@ class _FolderRowState extends State<_FolderRow> {
             if (widget.menu != null && keys.isControlPressed && !keys.isMetaPressed) return;
             widget.onTap();
           },
-          child: AnimatedContainer(
-        duration: const Duration(milliseconds: 120),
-        height: 34,
-        padding: EdgeInsets.only(left: left, right: 10),
-        decoration: BoxDecoration(
-          color: widget.current
-              ? palette.selected
-              : _hovered
-                  ? libraryHover(palette)
-                  : const Color(0x00000000),
-          borderRadius: BorderRadius.circular(6),
+          child: SpringColor(
+        color: widget.current
+            ? palette.selected
+            : _hovered
+                ? libraryHover(palette)
+                : const Color(0x00000000),
+        builder: (context, color, child) => Container(
+          height: 34,
+          padding: EdgeInsets.only(left: left, right: 10),
+          decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(6)),
+          child: child,
         ),
         child: Row(children: [
           AppIcon(widget.icon, size: 18, color: palette.muted),
@@ -287,8 +289,7 @@ class _FolderRowState extends State<_FolderRow> {
                 maxLines: 1, overflow: TextOverflow.ellipsis, style: editorText(context)),
           ),
           // The count gives way to the folder's menu on hover.
-          AnimatedOpacity(
-            duration: const Duration(milliseconds: 120),
+          SpringOpacity(
             opacity: _hovered && widget.menu != null ? 0 : 1,
             child: widget.trailing,
           ),
@@ -311,10 +312,11 @@ class _FolderRowState extends State<_FolderRow> {
               label: widget.expanded! ? 'Hide subfolders' : 'Show subfolders',
               child: GestureDetector(
               onTap: widget.onToggle,
-              child: AnimatedRotation(
-                turns: widget.expanded! ? .25 : 0,
-                duration: const Duration(milliseconds: 160),
-                curve: const Cubic(.2, .8, .2, 1),
+              child: SpringBuilder(
+                value: widget.expanded! ? 1 : 0,
+                spring: Springs.lively,
+                builder: (context, open, child) =>
+                    Transform.rotate(angle: open * math.pi / 2, child: child),
                 child: SizedBox(
                   width: 20,
                   height: 20,
@@ -382,32 +384,16 @@ String formatCount(int count) =>
     count.toString().replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',');
 
 /// Spectrum's small indeterminate progress circle.
-class Spinner extends StatefulWidget {
+class Spinner extends StatelessWidget {
   const Spinner({super.key, required this.color, this.size = 12});
   final Color color;
   final double size;
 
   @override
-  State<Spinner> createState() => _SpinnerState();
-}
-
-class _SpinnerState extends State<Spinner> with SingleTickerProviderStateMixin {
-  late final _turn = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))
-    ..repeat();
-
-  @override
-  void dispose() {
-    _turn.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => RotationTransition(
-        turns: _turn,
-        child: CustomPaint(
-          size: Size.square(widget.size),
-          painter: _Arc(widget.color),
-        ),
+  Widget build(BuildContext context) => SpringLoop(
+        builder: (context, turns, child) =>
+            Transform.rotate(angle: turns * 2 * math.pi, child: child),
+        child: CustomPaint(size: Size.square(size), painter: _Arc(color)),
       );
 }
 

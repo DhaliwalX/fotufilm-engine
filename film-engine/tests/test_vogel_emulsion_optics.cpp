@@ -8,6 +8,8 @@
 //   5. Optional 35mm FilmLens taking-lens MTF + local highlight glare (off by default, uniform-field invariant,
 //      C ABI preset & override support)
 
+#include "test_gpu.hpp"
+
 #include "film/assets/pack_loader.hpp"
 #include "film/capi/film_capi.h"
 #include "film/compute/backend.hpp"
@@ -124,7 +126,7 @@ int main(int argc, char** argv) {
     EXPECT_TRUE(pack.has_value(), "load full_catalog.ffpack");
     if (!pack) return 1;
 
-    auto devPtr = createMetalDevice(argv[2]);
+    auto devPtr = createTestDevice(argv[2]);
     EXPECT_TRUE(devPtr != nullptr, "create Metal GPU device");
     if (!devPtr) return 1;
 
@@ -547,7 +549,7 @@ int main(int argc, char** argv) {
 
         // 4d. C ABI preset & override round-trip
         ff_context_desc_t cdesc{};
-        cdesc.backend = FF_GPU_METAL;
+        cdesc.backend = test_gpu_backend(argv[2]);
         cdesc.compiled_shader_dir = argv[2];
         cdesc.initial_pack_path = argv[1];
         ff_context_t cctx = nullptr;

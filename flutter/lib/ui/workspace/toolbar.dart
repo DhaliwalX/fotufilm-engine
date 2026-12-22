@@ -76,6 +76,7 @@ class EditorToolbar extends StatelessWidget {
     return Stack(children: [
       Positioned.fill(
         child: GestureDetector(
+          supportedDevices: pressDevices,
           behavior: HitTestBehavior.opaque,
           onPanStart: (_) => HostWindow.startDrag(),
           onDoubleTap: HostWindow.zoom,

@@ -42,7 +42,7 @@ List<Widget> lightPanel(InspectorControls c) {
 
 Section lightSection(InspectorControls c) {
   final negative = printsNegative(c.edit);
-  final regional = !negative && !c.vogelOnly;
+  final regional = !negative && !c.browser;
   const groups = ['Light'];
   final values = {if (regional) 'localTone': true};
   return Section(

@@ -2,6 +2,8 @@
 // Tests all first-principles physical, statistical, visual-structure, anti-tiling, cross-resolution,
 // seam-invariance, push/pull, optical softness, and C API invariants on live Metal GPU hardware.
 
+#include "test_gpu.hpp"
+
 #include "film/assets/pack_loader.hpp"
 #include "film/capi/film_capi.h"
 #include "film/compute/backend.hpp"
@@ -521,7 +523,7 @@ void testCrossResolutionConsistencyAndControls(IGpuDevice& dev, FilmEngineRuntim
 void testCapiEmulsionGrainControls(const std::string& packPath, const std::string& shaderDir) {
     std::cout << "--- Test 5: FilmCAPI grain_softness & grain_colour_scale Controls & Validation ---\n";
     ff_context_desc_t cdesc{};
-    cdesc.backend = FF_GPU_METAL;
+    cdesc.backend = test_gpu_backend(shaderDir.c_str());
     cdesc.compiled_shader_dir = shaderDir.c_str();
     cdesc.initial_pack_path = packPath.c_str();
     ff_context_t ctx = nullptr;
@@ -717,7 +719,7 @@ int main(int argc, char** argv) {
         std::cerr << "Failed to load AssetPack: " << packPath << "\n";
         return 2;
     }
-    auto dev = createMetalDevice(shaderDir);
+    auto dev = createTestDevice(shaderDir);
     if (!dev) {
         std::cerr << "Failed to create Metal device\n";
         return 2;

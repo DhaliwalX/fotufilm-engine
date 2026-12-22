@@ -28,14 +28,15 @@ import '../theme/theme.dart';
   } else {
     status = '';
   }
-  final backend = switch (shown?['backend']) {
-    'webgpu' => 'WebGPU',
-    'Halide/Metal' => 'Metal',
-    null => '',
-    _ => 'CPU',
-  };
-  return (name, status, backend);
+  return (name, status, developedOn(shown?['backend'] as String?));
 }
+
+/// What a develop ran on, from the engine's name for it: "Vulkan" for "Vogel/Vulkan".
+String developedOn(String? backend) => switch (backend) {
+      null => '',
+      'webgpu' => 'WebGPU',
+      _ => backend.split('/').last,
+    };
 
 /// The status, for a screen reader only; it announces each change.
 class ViewerStatus extends StatelessWidget {

@@ -1,10 +1,8 @@
 // The native image layer: the platform's presenter, lent to the engine so a develop is written
-// straight into memory the compositor draws (fotufilm_engine_set_presenter on macOS, or WebGPU
+// straight into memory the compositor draws (fotufilm_engine_set_presenter on macOS and Android, or WebGPU
 // OffscreenCanvas / canvas swapchains on Web). Nothing is encoded and only frame ids cross to
 // Dart. Each layer is drawn in Display P3 and with EDR/extended tone mapping where the display
 // supports it.
-import 'package:flutter/services.dart';
-
 import 'presenter_web.dart' if (dart.library.io) 'presenter_io.dart' as platform;
 
 /// Platform implementation backing [NativePresenter] on macOS (`MethodChannel`) or Web
@@ -29,7 +27,7 @@ abstract interface class PresenterBackend {
     required double m21,
     required double m22,
   });
-  Future<void> setComparing(bool comparing, {Duration duration = Duration.zero});
+  Future<void> setComparing(bool comparing, {Duration period = Duration.zero});
   Future<void> clear(String layer);
 }
 
@@ -107,30 +105,8 @@ class NativePresenter {
 
   /// Smoothly transitions presented layers between developed (`comparing == false`) and original
   /// (`comparing == true`) over [duration] on the platform compositor without recreating views.
-  Future<void> setComparing(bool comparing, {Duration duration = Duration.zero}) =>
-      _backend.setComparing(comparing, duration: duration);
+  Future<void> setComparing(bool comparing, {Duration period = Duration.zero}) =>
+      _backend.setComparing(comparing, period: period);
 
   Future<void> clear(String layer) => _backend.clear(layer);
-}
-
-/// Live platform HDR display headroom bridge (`fotufilm/display`) for hosts without a macOS
-/// native Metal presenter (such as Android 14+ `Display.getHdrSdrRatio()`).
-class DisplayHeadroomMonitor {
-  static const _channel = MethodChannel('fotufilm/display');
-
-  static Future<double> attach(void Function(double headroom) onChanged) async {
-    _channel.setMethodCallHandler((call) async {
-      if (call.method == 'headroomChanged' && call.arguments is num) {
-        onChanged((call.arguments as num).toDouble().clamp(1.0, 64.0));
-      }
-    });
-    try {
-      final raw = await _channel.invokeMethod<num>('headroom');
-      return (raw?.toDouble() ?? 1.0).clamp(1.0, 64.0);
-    } on MissingPluginException {
-      return 1.0;
-    } catch (_) {
-      return 1.0;
-    }
-  }
 }

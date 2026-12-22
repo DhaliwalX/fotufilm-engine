@@ -1,4 +1,4 @@
-#if os(Linux) || os(Android)
+#if (os(Linux) || os(Android)) && !FOTUFILM_VOGEL_ONLY
 import Foundation
 #if canImport(FotufilmCore)
 import FotufilmCore

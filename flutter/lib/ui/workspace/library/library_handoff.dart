@@ -1,13 +1,14 @@
-// The opened photo's picture flies from its tile, in the library or the phone's gallery, to where
+// The opened photo's picture springs from its tile, in the library or the phone's gallery, to where
 // the viewer will fit it, and stays there until the developed photograph is on screen under it. The
 // viewer keeps its own photograph back until then, and a landing place that moves on the way (the
-// photo strip coming in under the canvas) is come round to, not jumped to.
+// bars and the photo strip coming in round the canvas) is come round to, not jumped to.
 import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 
 import '../../../model/editor.dart';
+import '../../kit/spring.dart';
 import '../picture.dart';
 
 /// The viewer's canvas area, where the handoff lands.
@@ -22,19 +23,20 @@ class LibraryHandoffLayer extends StatefulWidget {
 }
 
 class _LibraryHandoffLayerState extends State<LibraryHandoffLayer> with TickerProviderStateMixin {
-  static const _ease = Cubic(.2, .8, .2, 1);
-  late final _flight =
-      AnimationController(vsync: this, duration: const Duration(milliseconds: 420));
-  late final _fade = AnimationController(vsync: this, duration: const Duration(milliseconds: 240));
+  /// Where the picture is, pulled to its landing place by a spring at each edge.
+  late final _picture = SpringRect(this);
 
-  /// How far the picture has come round to a landing place that moved.
-  late final _turn =
-      AnimationController(vsync: this, duration: const Duration(milliseconds: 260), value: 1);
+  /// How far a cropped tile's picture has opened out to the whole of it, and the picture's way out.
+  late final _opened = AnimationController.unbounded(vsync: this);
+  late final _gone = AnimationController.unbounded(vsync: this);
+  late final _moves = Listenable.merge([_picture, _opened, _gone]);
   LibraryHandoff? _handoff;
 
-  /// Where it lands, and how far from there it was when that last moved.
+  /// How much of each side of the picture its tile leaves out, as a part of its size.
+  EdgeInsets _cropped = EdgeInsets.zero;
+
+  /// Where it lands.
   Rect? _target;
-  RelativeRect _off = RelativeRect.fill;
   bool _measuring = false;
   Timer? _timeout;
 
@@ -47,11 +49,7 @@ class _LibraryHandoffLayerState extends State<LibraryHandoffLayer> with TickerPr
     editor.addListener(_changed);
     // The canvas laid out at another size.
     editor.viewMoves.addListener(_changed);
-    _flight.addStatusListener((_) => _changed());
-    _turn.addStatusListener((_) => _changed());
-    _fade.addStatusListener((status) {
-      if (status == AnimationStatus.completed) editor.library.endHandoff();
-    });
+    _picture.addListener(_flew);
   }
 
   @override
@@ -60,9 +58,9 @@ class _LibraryHandoffLayerState extends State<LibraryHandoffLayer> with TickerPr
     editor.removeListener(_changed);
     editor.viewMoves.removeListener(_changed);
     _timeout?.cancel();
-    _flight.dispose();
-    _fade.dispose();
-    _turn.dispose();
+    _picture.dispose();
+    _opened.dispose();
+    _gone.dispose();
     super.dispose();
   }
 
@@ -89,34 +87,29 @@ class _LibraryHandoffLayerState extends State<LibraryHandoffLayer> with TickerPr
     return Rect.fromCenter(center: room.center, width: fit * aspect, height: fit);
   }
 
-  /// Finds the landing place once this frame is laid out. The strip the photograph brings, or the
-  /// panels its film opens, take room from the canvas after the flight has begun.
+  /// Finds the landing place once this frame is laid out. It moves while the picture is on its way:
+  /// the bars come in round the canvas, the photograph brings its strip, its film opens a panel.
   void _measure() {
     if (_measuring) return;
     _measuring = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _measuring = false;
       final handoff = _handoff;
-      if (!mounted || handoff == null || _fade.isAnimating || _fade.isCompleted) return;
+      if (!mounted || handoff == null || _gone.value > 0) return;
       final landing = _landing(handoff);
       // Nowhere to land: the viewer shows its photograph as it is.
       if (landing == null) return editor.library.endHandoff();
-      final target = _target;
-      if (target == null) {
-        setState(() => _target = landing);
-        _flight.forward(from: 0);
-      } else if (_near(target, landing)) {
-        // The same place, but for how a small picture's shape rounds.
-        if (target != landing) setState(() => _target = landing);
-      } else {
-        // It keeps to where it is and comes round to the new place on its way.
-        final off = _turned(target);
-        setState(() {
-          _off = RelativeRect.fromLTRB(off.left - landing.left, off.top - landing.top,
-              off.right - landing.right, off.bottom - landing.bottom);
-          _target = landing;
-        });
-        _turn.forward(from: 0);
+      if (landing != _target) {
+        final near = _target != null && _near(_target!, landing) && !_picture.isAnimating;
+        _target = landing;
+        if (near || MediaQuery.disableAnimationsOf(context)) {
+          // The same place, but for how a small picture's shape rounds.
+          _picture.jumpTo(landing);
+          _opened.value = 1;
+        } else {
+          _picture.springTo(landing, spring: Springs.lively);
+          if (_opened.value == 0 && !_opened.isAnimating) _opened.springTo(1);
+        }
       }
       _land(handoff);
     });
@@ -129,21 +122,17 @@ class _LibraryHandoffLayerState extends State<LibraryHandoffLayer> with TickerPr
       (a.right - b.right).abs() < 2 &&
       (a.bottom - b.bottom).abs() < 2;
 
-  /// `target` as the flight heads for it now.
-  Rect _turned(Rect target) {
-    final left = 1 - Curves.easeInOutCubic.transform(_turn.value);
-    return Rect.fromLTRB(target.left + _off.left * left, target.top + _off.top * left,
-        target.right + _off.right * left, target.bottom + _off.bottom * left);
-  }
-
   /// Once it is at rest it gives way to the developed photograph, or to an error.
   void _land(LibraryHandoff handoff) {
-    if (!_flight.isCompleted || _turn.isAnimating || !editor.library.arriving) return;
+    if (_picture.isAnimating || !editor.library.arriving) return;
     if (_developed(handoff) == null && editor.error == null) return;
     editor.library.landHandoff();
     // The viewer's photograph is drawn under it first.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && _handoff == handoff) _fade.forward();
+      if (!mounted || _handoff != handoff) return;
+      _gone.springTo(1, within: .01).whenComplete(() {
+        if (mounted && _handoff == handoff) editor.library.endHandoff();
+      });
     });
   }
 
@@ -153,11 +142,11 @@ class _LibraryHandoffLayerState extends State<LibraryHandoffLayer> with TickerPr
     if (handoff != _handoff) {
       _handoff = handoff;
       _timeout?.cancel();
-      _flight.value = 0;
-      _fade.value = 0;
-      _turn.value = 1;
       _target = null;
+      _opened.value = 0;
+      _gone.value = 0;
       if (handoff != null) {
+        _start(handoff);
         _timeout = Timer(const Duration(seconds: 15), editor.library.endHandoff);
       }
       setState(() {});
@@ -165,36 +154,55 @@ class _LibraryHandoffLayerState extends State<LibraryHandoffLayer> with TickerPr
     if (handoff != null) _measure();
   }
 
+  void _flew() {
+    if (!_picture.isAnimating) _changed();
+  }
+
+  /// Puts the picture over its tile.
+  void _start(LibraryHandoff handoff) {
+    // The window's coordinates in the layer's own, which a phone draws larger.
+    final layer = context.findRenderObject() as RenderBox?;
+    final inward = layer == null || !layer.attached
+        ? Matrix4.identity()
+        : Matrix4.inverted(layer.getTransformTo(null));
+    final whole = MatrixUtils.transformRect(inward, handoff.rect);
+    _picture.jumpTo(whole);
+    final window = handoff.window;
+    if (window == null || whole.isEmpty) {
+      _cropped = EdgeInsets.zero;
+      return;
+    }
+    final shown = MatrixUtils.transformRect(inward, window);
+    _cropped = EdgeInsets.fromLTRB(
+        (shown.left - whole.left) / whole.width,
+        (shown.top - whole.top) / whole.height,
+        (whole.right - shown.right) / whole.width,
+        (whole.bottom - shown.bottom) / whole.height);
+  }
+
   @override
   Widget build(BuildContext context) {
     final handoff = _handoff;
-    if (handoff == null) return const SizedBox.shrink();
+    // The layer keeps its size with nothing in flight: the next picture starts from its place.
+    if (handoff == null) return const SizedBox.expand();
     return IgnorePointer(
       child: AnimatedBuilder(
-        animation: Listenable.merge([_flight, _fade, _turn]),
+        animation: _moves,
         builder: (context, child) {
-          final layer = context.findRenderObject() as RenderBox?;
-          // The window's coordinates in the layer's own, which a phone draws larger.
-          final inward = layer == null || !layer.attached
-              ? Matrix4.identity()
-              : Matrix4.inverted(layer.getTransformTo(null));
-          final flown = _ease.transform(_flight.value);
-          final start = MatrixUtils.transformRect(inward, handoff.rect);
-          // Over its tile until the landing place is known.
-          final target = _target == null ? start : _turned(_target!);
-          final rect = Rect.lerp(start, target, flown)!;
-          final window = handoff.window;
-          final flight = Stack(children: [
-            Positioned.fromRect(
-              rect: rect,
-              child: Opacity(opacity: 1 - Curves.easeOut.transform(_fade.value), child: child),
-            ),
-          ]);
-          if (window == null) return flight;
-          // A cropped tile's picture opens out to the whole of it as it flies.
+          final rect = _picture.value;
+          final left = 1 - _opened.value.clamp(0.0, 1.0);
           return ClipRect(
-            clipper: _Shown(Rect.lerp(MatrixUtils.transformRect(inward, window), target, flown)!),
-            child: flight,
+            clipper: _Shown(Rect.fromLTRB(
+                rect.left + rect.width * _cropped.left * left,
+                rect.top + rect.height * _cropped.top * left,
+                rect.right - rect.width * _cropped.right * left,
+                rect.bottom - rect.height * _cropped.bottom * left)),
+            child: Stack(children: [
+              Positioned.fromRect(
+                rect: rect,
+                child: Opacity(opacity: 1 - _gone.value.clamp(0.0, 1.0), child: child),
+              ),
+            ]),
           );
         },
         // Filled, not stretched, where the photograph's own shape differs from its tile's picture.

@@ -31,15 +31,12 @@ class _MediumRowState extends State<MediumRow> {
         Expanded(child: widget.picker),
         if (widget.offersBands) ...[
           const SizedBox(width: 4),
-          HoverTip(
-            message: 'Receiver bands',
-            child: _GlyphButton(
-              label: 'Receiver bands',
-              expanded: _open,
-              glyph: 'fotu.ui.settings',
-              color: _open ? palette.accent : palette.muted,
-              onPressed: () => setState(() => _open = !_open),
-            ),
+          QuietButton(
+            icon: 'fotu.ui.settings',
+            tooltip: 'Receiver bands',
+            expanded: _open,
+            color: _open ? palette.accent : palette.muted,
+            onPressed: () => setState(() => _open = !_open),
           ),
         ],
       ]),
@@ -48,41 +45,6 @@ class _MediumRowState extends State<MediumRow> {
         ReceiverBands(editor: widget.editor),
       ],
     ]);
-  }
-}
-
-class _GlyphButton extends StatefulWidget {
-  const _GlyphButton(
-      {required this.label, this.expanded, required this.glyph, required this.color, required this.onPressed});
-  final String label;
-  final bool? expanded;
-  final String glyph;
-  final Color color;
-  final VoidCallback onPressed;
-
-  @override
-  State<_GlyphButton> createState() => _GlyphButtonState();
-}
-
-class _GlyphButtonState extends State<_GlyphButton> with PointerTint {
-  @override
-  Widget build(BuildContext context) {
-    final palette = Palette.of(context);
-    return tinted(
-      onTap: widget.onPressed,
-      label: widget.label,
-      expanded: widget.expanded,
-      child: Container(
-        width: Metrics.control,
-        height: Metrics.control,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: pressed ? palette.pressed : hovered ? palette.hover : null,
-          borderRadius: BorderRadius.circular(Metrics.radius),
-        ),
-        child: Glyph(widget.glyph, size: 18, color: widget.color),
-      ),
-    );
   }
 }
 

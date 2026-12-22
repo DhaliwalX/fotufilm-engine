@@ -1,17 +1,18 @@
 #!/bin/bash
 # Builds libfotufilm.so, the engine behind fotufilm.h, for the Flutter editor on Android (arm64).
-# It is the Linux desktop engine (tools/build-desktop-engine-linux.sh) cross-compiled: the desktop
-# graph's ahead-of-time Vulkan kernels behind the Linux shim, the same Swift engine, photographs
-# through the portable codecs and movies through FFmpeg, loaded when first asked for. The Swift
-# runtime and FFmpeg ride beside it in the APK; the films and camera profiles go in as assets,
-# which the app unpacks before it opens the library (flutter/android/.../EngineResources.kt).
+# It is the Linux desktop engine (tools/build-desktop-engine-linux.sh) cross-compiled, developing on
+# Vogel alone (FOTUFILM_VOGEL_ONLY): no Halide is built or linked. Vogel is linked in with its
+# Vulkan backend, beside the same Swift engine, photographs through the portable codecs and movies
+# through FFmpeg, loaded when first asked for. The Swift runtime and FFmpeg ride beside it in the
+# APK; the films, camera profiles and Vogel's shaders go in as assets, which the app unpacks before
+# it opens the library (flutter/android/.../EngineResources.kt).
 #
-#   HALIDE_ROOT=… tools/build-android-engine.sh
+#   SLANG_ROOT=… tools/build-android-engine.sh
 #
 # Needs the Android NDK (ANDROID_NDK_HOME, or the newest under ANDROID_HOME/ndk), a swift.org
-# toolchain and its matching Swift SDK for Android (SWIFT_TOOLCHAIN, SWIFT_SDK), a Halide with the
-# Vulkan patches for the kernels (tools/build-halide-linux.sh builds one on macOS too), and the
-# codecs and FFmpeg for Android (tools/build-android-codecs.sh, in FOTUFILM_ANDROID_DEPS).
+# toolchain and its matching Swift SDK for Android (SWIFT_TOOLCHAIN, SWIFT_SDK), the codecs and
+# FFmpeg for Android (tools/build-android-codecs.sh, in FOTUFILM_ANDROID_DEPS), and for Vogel
+# CMake, flatc with its headers and slangc (on the PATH or under SLANG_ROOT).
 set -euo pipefail
 cd "$(cd "$(dirname "$0")" && pwd -P)/.."
 source tools/desktop-build-config.sh
@@ -20,7 +21,6 @@ TRIPLE=aarch64-unknown-linux-android28
 ABI=arm64-v8a
 OUT="flutter/build/android-engine"
 OBJ="build/android-engine/obj"
-KERNELS="${FOTUFILM_ANDROID_KERNELS:-build/halide-android-arm64}"
 DEPS="${FOTUFILM_ANDROID_DEPS:-build/android-deps}/arm64"
 LIBRARY="$OUT/jniLibs/$ABI/libfotufilm.so"
 mkdir -p "$OBJ" "$OUT/jniLibs/$ABI"
@@ -55,19 +55,20 @@ if [[ "$(readlink "$SYSROOT/usr/include" 2>/dev/null)" != "$NDK_SYSROOT/usr/incl
   (cd "$BUNDLE" && ANDROID_NDK_HOME="$NDK" bash scripts/setup-android-sdk.sh)
 fi
 
-# --- 1. The kernels -------------------------------------------------------------------------------
-if [[ -n "${HALIDE_ROOT:-}" || ! -f "$KERNELS/fotufilm_aot_runtime.a" ]]; then
-  tools/generate-halide-aot-android.sh "$KERNELS"
-fi
 CFLAGS_COMMON=(-O2 -g1 -fPIC -fvisibility=hidden -fvisibility-inlines-hidden
   -ffunction-sections -fdata-sections -ffile-prefix-map="$PWD"=Fotufilm
-  # The kernels and codecs can live outside the checkout; their headers are named relative too.
-  -ffile-prefix-map="$(cd "$KERNELS" && pwd -P)"=kernels
+  # The codecs can live outside the checkout; their headers are named relative too.
   -ffile-prefix-map="$(cd "$DEPS" 2>/dev/null && pwd -P || echo "$DEPS")"=android-deps)
-echo "Compiling the Halide shim…"
-"$CXX" -std=c++17 "${CFLAGS_COMMON[@]}" -c -DFOTUFILM_HALIDE_ANDROID_AOT=1 \
-  -I"$KERNELS" -ISources/FotufilmHalide/include -ISources/FotufilmHalide \
-  Sources/FotufilmHalide/FotufilmHalideLinux.cpp -o "$OBJ/FotufilmHalideLinux.o"
+
+# --- 1. The engine's C++ helpers ------------------------------------------------------------------
+# The scan merge in plain C++, and the entry points of the kernels this build has none of.
+echo "Compiling the engine's helpers…"
+rm -f "$OBJ"/helper-*.o "$OBJ/FotufilmHalideLinux.o"
+for source in FotufilmHalide FotufilmNegativeScan FotufilmTransport FotufilmFilmTileBuild; do
+  "$CXX" -std=c++17 "${CFLAGS_COMMON[@]}" -c -DFOTUFILM_VOGEL_ONLY=1 \
+    -ISources/FotufilmHalide/include -ISources/FotufilmHalide \
+    "Sources/FotufilmHalide/$source.cpp" -o "$OBJ/helper-$source.o"
+done
 
 # --- 2. The codecs and FFmpeg's headers -----------------------------------------------------------
 [[ -f "$DEPS/lib/libjpeg.a" ]] || {
@@ -85,10 +86,33 @@ for source in Sources/CFotufilmVideo/*.cpp; do
     -ISources/CFotufilmVideo/include "$source" -o "$OBJ/video-$(basename "$source" .cpp).o"
 done
 
-# --- 3. The Swift engine --------------------------------------------------------------------------
+# --- 3. Vogel --------------------------------------------------------------------------------------
+VOGEL_BUILD="${FOTUFILM_VOGEL_ANDROID_BUILD_DIR:-$PWD/build/android-engine/vogel}"
+VOGEL_LINK_LIBS=()
+if [[ ! -f "$VOGEL_BUILD/CMakeCache.txt" ]]; then
+  cmake -S film-engine -B "$VOGEL_BUILD" -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+    -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_shared \
+    -DFILM_VULKAN_INCLUDE_DIR="$NDK_SYSROOT/usr/include" \
+    -DFILM_HIDDEN_VISIBILITY=ON -DFILM_BUILD_TOOLS=OFF -DFILM_BUILD_TESTS=OFF
+fi
+fotufilm_refresh_vogel_build "$VOGEL_BUILD"
+for name in FilmCAPI FilmSession FilmGraph FilmCompute FilmAssets; do
+  [[ -f "$VOGEL_BUILD/lib$name.a" ]] || {
+    echo "error: no $VOGEL_BUILD/lib$name.a (flutter/README.md lists what Vogel needs)" >&2
+    exit 1
+  }
+  VOGEL_LINK_LIBS+=("$VOGEL_BUILD/lib$name.a")
+done
+
+# --- 4. The Swift engine --------------------------------------------------------------------------
 cat > "$OBJ/module.modulemap" <<MAP
 module CFotufilmHost {
   header "$PWD/Sources/CFotufilmHost/include/fotufilm.h"
+  export *
+}
+module CFilmEngineVogel {
+  header "$PWD/film-engine/include/film/capi/film_capi.h"
   export *
 }
 MAP
@@ -101,6 +125,7 @@ MAP
 echo "Compiling the Swift engine…"
 "$SWIFTC" -target "$TRIPLE" -sdk "$SYSROOT" -resource-dir "$SWIFT_RESOURCES" \
   ${SOURCE_BUILD_FLAGS[@]+"${SOURCE_BUILD_FLAGS[@]}"} \
+  -DFOTUFILM_VOGEL_ENABLED -DFOTUFILM_VOGEL_ONLY -Ifilm-engine/include \
   -ISources/FotufilmHalide/include \
   -Xcc -fmodule-map-file="$OBJ/module.modulemap" \
   -Xcc -fmodule-map-file="$PWD/Sources/CFotufilmCodecs/include/module.modulemap" \
@@ -118,7 +143,7 @@ echo "Compiling the Swift engine…"
   Sources/FotufilmHost/*.swift \
   -o "$OBJ/FotufilmHost.o"
 
-# --- 4. Link --------------------------------------------------------------------------------------
+# --- 5. Link --------------------------------------------------------------------------------------
 # By the NDK's clang++ rather than swiftc: the compiler-rt builtins and libunwind for Android are
 # the NDK's (as android/tools/build-engine.sh in the apps finds). The codecs are linked in; FFmpeg
 # is opened at run time.
@@ -128,8 +153,8 @@ CODEC_LIBS=(-L"$DEPS/lib" -lraw_r -lheif -lde265 -ltiff -lpng16 -ljpeg -llcms2
   -lOpenEXR-3_5 -lOpenEXRUtil-3_5 -lOpenEXRCore-3_5 -lIex-3_5 -lIlmThread-3_5 -lImath-3_2)
 "$CXX" -shared -fPIC -o "$LIBRARY" \
   "$SWIFT_RESOURCES/android/aarch64/swiftrt.o" \
-  "$OBJ/FotufilmHost.o" "$OBJ/FotufilmHalideLinux.o" "$OBJ"/codecs-*.o "$OBJ"/video-*.o \
-  "$KERNELS"/*.a \
+  "$OBJ/FotufilmHost.o" "$OBJ"/helper-*.o "$OBJ"/codecs-*.o "$OBJ"/video-*.o \
+  "${VOGEL_LINK_LIBS[@]}" \
   "${CODEC_LIBS[@]}" \
   -L"$SWIFT_RESOURCES/android" \
   -lswiftCore -lswiftAndroid -lswift_Concurrency -lswiftSynchronization -lswift_StringProcessing \
@@ -137,10 +162,16 @@ CODEC_LIBS=(-L"$DEPS/lib" -lraw_r -lheif -lde265 -ltiff -lpng16 -ljpeg -llcms2
   -lFoundationNetworking \
   -l_FoundationICU -ldispatch -lswiftDispatch -lBlocksRuntime \
   -lz -llog -landroid -ldl -lm \
-  -Wl,--gc-sections -Wl,--version-script="$OBJ/exports.map" \
+  -Wl,--no-undefined -Wl,--gc-sections -Wl,--version-script="$OBJ/exports.map" \
   -Wl,-soname,libfotufilm.so -Wl,--build-id=sha1 -Wl,-z,max-page-size=16384
 
-# --- 5. What rides beside it ----------------------------------------------------------------------
+# What lends the engine the app's own picture buffers (EnginePresenter.kt).
+"$CXX" -std=c++17 "${CFLAGS_COMMON[@]}" -shared -ISources/CFotufilmHost/include \
+  flutter/android/app/src/main/cpp/presenter.cpp -o "$OUT/jniLibs/$ABI/libfotufilm_presenter.so" \
+  -landroid -lnativewindow -ldl -Wl,--no-undefined -Wl,--gc-sections \
+  -Wl,-soname,libfotufilm_presenter.so -Wl,--build-id=sha1 -Wl,-z,max-page-size=16384
+
+# --- 6. What rides beside it ----------------------------------------------------------------------
 # The Swift runtime and the C++ runtime it needs, walked from the library's DT_NEEDED entries, and
 # FFmpeg's libraries, which the engine opens by name when a movie is first asked for.
 echo "Copying the runtimes…"
@@ -152,7 +183,7 @@ sources = [pathlib.Path(p) for p in sys.argv[3:]]
 def needed(path):
     listing = subprocess.run([readelf, "-d", str(path)], capture_output=True, text=True).stdout
     return [l.split("[")[1].split("]")[0] for l in listing.splitlines() if "NEEDED" in l and "[" in l]
-roots = ["libfotufilm.so"] + [p.name for p in pathlib.Path(sys.argv[5]).glob("lib*.so")]
+roots = ["libfotufilm.so", "libfotufilm_presenter.so"] + [p.name for p in pathlib.Path(sys.argv[5]).glob("lib*.so")]
 seen, queue = set(), list(roots)
 while queue:
     name = queue.pop()
@@ -160,7 +191,7 @@ while queue:
         continue
     seen.add(name)
     local = out / name
-    if not local.exists() or name != "libfotufilm.so":
+    if not local.exists() or not name.startswith("libfotufilm"):
         for source in sources:
             if (source / name).is_file():
                 shutil.copy2((source / name).resolve(), local)
@@ -173,9 +204,10 @@ for stale in out.glob("*.so"):
 total = sum(p.stat().st_size for p in out.glob("*.so"))
 print(f"  {len(list(out.glob('*.so')))} libraries, {total / 1048576:.1f} MB")
 PYTHON
-"$NDK_BIN/llvm-strip" --strip-unneeded "$LIBRARY"
+"$NDK_BIN/llvm-strip" --strip-unneeded "$LIBRARY" "$OUT/jniLibs/$ABI/libfotufilm_presenter.so"
 
 # The films, the reflectance prior and the camera profiles, as the app's assets.
 rm -rf "$OUT/assets/fotufilm"
 tools/copy-shipping-resources.sh "$OUT/assets/fotufilm" --camera-profiles >/dev/null
+fotufilm_copy_and_verify_vogel_resources "$VOGEL_BUILD" "$OUT/assets/fotufilm/vogel" spirv spv
 echo "Built $LIBRARY"

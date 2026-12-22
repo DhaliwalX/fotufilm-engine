@@ -4,6 +4,8 @@ import 'package:flutter/widgets.dart';
 
 class Palette {
   const Palette({
+    this.accentFill = const Color(0xFF5681FF),
+    this.onAccentFill = const Color(0xFFFFFFFF),
     required this.dark,
     required this.text,
     required this.page,
@@ -40,7 +42,11 @@ class Palette {
   Color get hover => text.withValues(alpha: .07);
   Color get pressed => text.withValues(alpha: .12);
 
+  /// The filled button of a page's main action, and what is written on it.
+  final Color accentFill, onAccentFill;
+
   static const light = Palette(
+    accentFill: Color(0xFF3B63FB),
     dark: false,
     text: Color(0xFF242628),
     page: Color(0xFFE8E9EB),

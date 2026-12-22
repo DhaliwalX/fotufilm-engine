@@ -15,8 +15,8 @@ final class HostLiveNegativeTests: XCTestCase {
     private static let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB)!
 
     private func makeService() throws -> (HostService, OpaquePointer) {
-        guard VogelMetalDeveloper.locateShaderDirectory() != nil,
-              VogelMetalDeveloper.locatePackPath() != nil else {
+        guard VogelDeveloper.locateShaderDirectory() != nil,
+              VogelDeveloper.locatePackPath() != nil else {
             throw XCTSkip("Vogel shaders or catalog pack unavailable")
         }
         var error: UnsafeMutablePointer<CChar>?

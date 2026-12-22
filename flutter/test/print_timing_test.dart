@@ -16,7 +16,6 @@ import 'package:fotufilm_flutter/model/phone_decks.dart'
         printExposureFields;
 import 'package:fotufilm_flutter/ui/inspector/controls.dart';
 import 'package:fotufilm_flutter/ui/inspector/print_panel.dart';
-import 'package:fotufilm_flutter/ui/inspector/scan_controls.dart';
 import 'package:fotufilm_flutter/ui/kit/kit.dart';
 
 class _FakeEngine implements EngineConnection {
@@ -316,8 +315,8 @@ void main() {
 
     List<Widget> controls() => flat(printAdjustControls(InspectorControls(editor))).toList();
 
-    // No pill buttons: the actions sit with what they act on.
-    expect(controls().whereType<PillButton>(), isEmpty);
+    // The actions sit with what they act on: the eyedropper is the only button of its own.
+    expect(controls().whereType<PillButton>().map((b) => b.label), ['Balance on Grey']);
 
     // Auto is on Print Exposure's own line, and sets it.
     final exposure = controls()
@@ -335,18 +334,18 @@ void main() {
     metering().onChanged(true);
     expect(editor.printTiming.selectingMeterRegion, isTrue);
     expect(metering().selected, isTrue);
-    expect(controls().whereType<ScanButton>().map((b) => b.label), contains('Done'));
+    expect(controls().whereType<PillButton>().map((b) => b.label), contains('Done'));
     editor.printTiming.setMeterRegion(const Rect.fromLTWH(0.2, 0.2, 0.5, 0.4));
     editor.printTiming.finishMeterRegion();
-    expect(controls().whereType<ScanButton>().map((b) => b.label), contains('Adjust'));
+    expect(controls().whereType<PillButton>().map((b) => b.label), contains('Adjust'));
     expect(editor.printTiming.meterRegionSummary, 'Metering 20% of the frame');
     metering().onChanged(false);
     expect(editor.edit['meterRegion'], isNull);
     expect(metering().selected, isFalse);
 
     // The eyedropper is a toggle: on while picking a grey on the photo.
-    ScanButton balance() =>
-        controls().whereType<ScanButton>().singleWhere((b) => b.label == 'Balance on Grey');
+    PillButton balance() =>
+        controls().whereType<PillButton>().singleWhere((b) => b.label == 'Balance on Grey');
     expect(balance().icon, 'eyedropper');
     expect(balance().selected, isFalse);
     balance().onPressed!();

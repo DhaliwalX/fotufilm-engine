@@ -26,7 +26,7 @@ extension HostPlatform {
         platform.developer = MetalDeveloper()
         platform.videoDeveloper = MetalVideoDeveloper()
         #if FOTUFILM_VOGEL_ENABLED
-        platform.vogelDeveloper = VogelMetalDeveloper()
+        platform.vogelDeveloper = VogelDeveloper()
         #endif
         #endif
         #if canImport(CryptoKit)

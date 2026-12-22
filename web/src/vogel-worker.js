@@ -72,7 +72,7 @@ self.onmessage = async ({ data }) => {
     }
 
     if (kind === "presenterSetComparing") {
-      await dev.presenterSetComparing(!!data.comparing, data.durationMs || 0);
+      await dev.presenterSetComparing(!!data.comparing, data.periodMs || 0);
       self.postMessage({ id, ok: true });
       return;
     }

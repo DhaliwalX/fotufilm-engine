@@ -23,6 +23,8 @@ class PhoneStyle extends InheritedWidget {
 
 /// The phone's colours: the dark palette on black, with a yellow accent.
 const phonePalette = Palette(
+  accentFill: Color(0xFFF2C717),
+  onAccentFill: Color(0xFF000000),
   dark: true,
   text: Color(0xFFF2F2F2),
   page: Color(0xFF000000),
@@ -56,8 +58,14 @@ const phonePalette = Palette(
 abstract final class PhoneMetrics {
   // ── Top bar ────────────────────────────────────────────────────────────────────────────────
   static const topBar = 44.0;
-  static const roundButton = 34.0;
-  static const roundIcon = 17.0;
+  /// A bar's button and its icon; the bar's padding puts the outer buttons on the sheet's margin.
+  static const button = 36.0;
+  static const buttonIcon = 19.0;
+  static const buttonGap = 8.0;
+  static const barPadding = 16.0;
+
+  /// A crop tool's button, an icon alone in a row of them.
+  static const toolButton = 40.0;
 
   // ── The bar of groups ──────────────────────────────────────────────────────────────────────
   static const deckBar = 50.0;
@@ -73,11 +81,17 @@ abstract final class PhoneMetrics {
   static const sheetPadding = EdgeInsets.fromLTRB(16, 8, 16, 16);
   static const controlGap = 10.0;
 
+  /// An icon that is a page's tool, as Crop's.
+  static const toolIcon = 24.0;
+
   // ── Sliders ────────────────────────────────────────────────────────────────────────────────
   static const sliderTrack = 5.0;
   static const sliderKnob = 18.0;
   static const sliderHeight = 28.0;
   static const endGlyph = 12.0;
+
+  /// How much of a knob's surroundings a finger may take it by.
+  static const grip = 40.0;
 
   // ── Films ──────────────────────────────────────────────────────────────────────────────────
   static const filmTile = 93.0, filmGap = 8.0;

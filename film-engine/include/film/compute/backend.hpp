@@ -33,6 +33,7 @@ enum class PixelFormat : uint8_t {
     R16Unorm     = 10, // 10/16-bit single-plane camera luma (x420)
     RG16Unorm    = 11, // 10/16-bit bi-planar camera chroma (x420)
     RGB9E5Float  = 12, // Shared-exponent linear light at half RGBA16Float's bandwidth (Metal on Apple GPUs only)
+    RGBA8Srgb    = 13, // Render target only: linear colour in, sRGB codes stored
 };
 
 constexpr uint32_t bytesPerPixel(PixelFormat fmt) noexcept {
@@ -50,6 +51,7 @@ constexpr uint32_t bytesPerPixel(PixelFormat fmt) noexcept {
         case PixelFormat::R16Unorm:     return 2;
         case PixelFormat::RG16Unorm:    return 4;
         case PixelFormat::RGB9E5Float:  return 4;
+        case PixelFormat::RGBA8Srgb:    return 4;
     }
     return 0;
 }
@@ -259,6 +261,8 @@ public:
 
     virtual GpuBackendKind backendKind() const noexcept = 0;
     virtual std::string    deviceName() const = 0;
+    /// Whether a fullscreen pass can draw into `format` here. Phones and browsers often lack RGBA16Unorm.
+    virtual bool           canRenderTo(PixelFormat format) const noexcept { (void)format; return true; }
 
     virtual GpuTextureHandle createTexture(const TextureDesc& desc) = 0;
     virtual void             destroyTexture(GpuTextureHandle handle) = 0;
@@ -339,6 +343,11 @@ std::unique_ptr<IGpuDevice> createMetalDevice(const std::string& compiled_shader
 #endif
 #if defined(__EMSCRIPTEN__)
 std::unique_ptr<IGpuDevice> createWebGpuDevice(const std::string& compiled_shader_dir);
+#endif
+#if defined(FILM_ENABLE_VULKAN)
+/// Null when no GPU here can run Vogel; `out_error` then says why.
+std::unique_ptr<IGpuDevice> createVulkanDevice(const std::string& compiled_shader_dir,
+                                               std::string* out_error = nullptr);
 #endif
 
 } // namespace film::compute

@@ -3,6 +3,8 @@
 // Grain-Off Canonical Metering, Zero-Seam Tiling, StreamSession 120-Frame Zero-Alloc Soak + Cut Reset,
 // and Fused vs Spatial Optical Print Zero-Blur Parity.
 
+#include "test_gpu.hpp"
+
 #include "film/assets/pack_loader.hpp"
 #include "film/capi/film_capi.h"
 #include "film/compute/backend.hpp"
@@ -134,7 +136,7 @@ void testCapiV2PrefixCopyAbi(const std::string& pack_path, const std::string& sh
     EXPECT_TRUE(ff_capi_version() == 2u, "FF_CAPI_VERSION == 2");
 
     ff_context_desc_t cdesc{};
-    cdesc.backend             = FF_GPU_METAL;
+    cdesc.backend             = test_gpu_backend(shader_dir.c_str());
     cdesc.compiled_shader_dir = shader_dir.c_str();
     cdesc.initial_pack_path   = pack_path.c_str();
     ff_context_t ctx = nullptr;
@@ -388,7 +390,7 @@ void testPaperCalibProbeAndViewingBpc(RenderContext& ctx) {
 void testStillSessionPrintToneInvariants(const std::string& pack_path, const std::string& shader_dir) {
     std::cout << "--- Test 4: StillSession PrintTone Resolution, Grain, Border, Tiling & Trim Invariants ---\n";
     ff_context_desc_t cdesc{};
-    cdesc.backend             = FF_GPU_METAL;
+    cdesc.backend             = test_gpu_backend(shader_dir.c_str());
     cdesc.compiled_shader_dir = shader_dir.c_str();
     cdesc.initial_pack_path   = pack_path.c_str();
     ff_context_t ctx = nullptr;
@@ -803,7 +805,7 @@ void testDigitalReferenceV2AndMeterRegion(RenderContext& ctx,
     std::cout << "--- Test 7: Lab-Grade Digital Reference v2, Auto-Crossover & Meter Region ---\n";
 
     ff_context_desc_t cdesc{};
-    cdesc.backend             = FF_GPU_METAL;
+    cdesc.backend             = test_gpu_backend(shader_dir.c_str());
     cdesc.compiled_shader_dir = shader_dir.c_str();
     cdesc.initial_pack_path   = pack_path.c_str();
     ff_context_t cctx = nullptr;
@@ -1494,7 +1496,7 @@ int main(int argc, char** argv) {
         std::cerr << "[FAIL] Failed to mount pack: " << packPath << "\n";
         return 1;
     }
-    auto dev = createMetalDevice(shaderDir);
+    auto dev = createTestDevice(shaderDir);
     if (!dev) {
         std::cerr << "[FAIL] Failed to create Metal GPU device\n";
         return 1;

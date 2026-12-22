@@ -74,6 +74,127 @@ extension HostVideoFrame {
     var scene: [Float] { display8.map(Self.scene(display8:)) ?? rgba }
 }
 
+/// How a decoder's signal becomes scene light: the source's transfer as a table, then its primaries.
+final class HostVideoReading {
+    /// Light at even steps of the signal, from `first` to `last`.
+    let curve: [Float]
+    let first, last: Float
+    /// Row-major, on the curve's light.
+    let toLinear: [Float]
+    /// Whether the light is cut to 0...1 there: a decode managed to Display P3 holds no more.
+    let clips: Bool
+    /// Row-major, on to linear Rec.2020.
+    let toScene: [Float]
+    /// Scales the result by its luminance to this power, undoing a display's OOTF; 0 for none.
+    let ootfExponent: Float
+
+    static let identity: [Float] = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+    static let entries = 4096
+
+    /// Row-major linear Display P3 to linear Rec.2020.
+    static let displayP3ToRec2020: [Float] = matrix(ColorScience.linearDisplayP3ToRec2020)
+
+    static func matrix(_ map: (SIMD3<Float>) -> SIMD3<Float>) -> [Float] {
+        let r = map(SIMD3(1, 0, 0)), g = map(SIMD3(0, 1, 0)), b = map(SIMD3(0, 0, 1))
+        return (0..<3).flatMap { [r[$0], g[$0], b[$0]] }
+    }
+
+    init(curve: [Float], first: Float, last: Float, toLinear: [Float], clips: Bool = false,
+         toScene: [Float] = HostVideoReading.identity, ootfExponent: Float = 0) {
+        (self.curve, self.first, self.last) = (curve, first, last)
+        (self.toLinear, self.clips, self.toScene) = (toLinear, clips, toScene)
+        self.ootfExponent = ootfExponent
+    }
+
+    convenience init(first: Float, last: Float, toLinear: [Float], ootfExponent: Float = 0,
+                     transfer: (Float) -> Float) {
+        let steps = Float(Self.entries - 1)
+        self.init(curve: (0..<Self.entries).map { transfer(first + (last - first) * Float($0) / steps) },
+                  first: first, last: last, toLinear: toLinear, ootfExponent: ootfExponent)
+    }
+
+    /// 8-bit Display P3 codes, as `HostVideoFrame.scene(display8:)` reads them.
+    static let displayCodes = HostVideoReading(
+        curve: HostVideoFrame.srgbTable, first: 0, last: 1, toLinear: identity,
+        toScene: displayP3ToRec2020)
+}
+
+/// How a playing frame's light, past display white where the film delivers it there, is shown: each
+/// channel through `tone`.
+struct HostMovieTone {
+    /// What names `tone`: two with one key are the same.
+    var key: String
+    /// Into linear half floats for an extended-range display; else into 8-bit display codes.
+    var extended: Bool
+    var tone: (Float) -> Float
+
+    var bytesPerPixel: Int { extended ? 8 : 4 }
+
+    /// The pixel `light` is shown as.
+    func display(_ light: SIMD3<Float>) -> SIMD3<Float> {
+        func shown(_ light: Float) -> Float {
+            let shown = tone(max(light, 0))
+            return extended ? shown : min(1, ColorScience.linearToSrgb(min(shown, 1)))
+        }
+        return SIMD3(shown(light.x), shown(light.y), shown(light.z))
+    }
+}
+
+/// A decoded frame's planes where the decoder left them, for a GPU to read: no light, no resize and
+/// no turn yet. The memory lives as long as this does.
+final class HostVideoPlanes {
+    /// Luma, then Cb/Cr alternating in one plane or Cb and Cr in two; or RGBA8 codes alone.
+    let planes: [UnsafeRawPointer]
+    let rowBytes: [Int]
+    /// The stored size, before `quarterTurns` clockwise turns make it upright.
+    let width, height: Int
+    /// 0 for RGBA8 codes.
+    var chromaWidth = 0, chromaHeight = 0
+    var chromaCentred = (x: false, y: false)
+    var bytesPerSample = 1
+    var quarterTurns = 0
+    /// Rows for R', G' and B' over (Y, Cb, Cr, 1), each sample a fraction of the largest its word
+    /// holds.
+    var toSignal = [Float](repeating: 0, count: 12)
+    let reading: HostVideoReading
+    private let release: () -> Void
+
+    init(planes: [UnsafeRawPointer], rowBytes: [Int], width: Int, height: Int,
+         reading: HostVideoReading, release: @escaping () -> Void) {
+        (self.planes, self.rowBytes, self.width, self.height) = (planes, rowBytes, width, height)
+        (self.reading, self.release) = (reading, release)
+    }
+
+    /// Upright RGBA8 Display P3 codes.
+    convenience init(codes: HostVideoCodes, width: Int, height: Int) {
+        let memory = UnsafeMutableRawPointer.allocate(byteCount: codes.count, alignment: 16)
+        codes.write(into: memory)
+        self.init(planes: [UnsafeRawPointer(memory)], rowBytes: [width * 4], width: width,
+                  height: height, reading: .displayCodes) { memory.deallocate() }
+    }
+
+    deinit { release() }
+}
+
+/// A playing movie's frame and the part of it a render shows: the stored picture's u and v as
+/// `dot(row, (u, v, 1))` of the render's own.
+struct HostMovieFrame {
+    let planes: HostVideoPlanes
+    let u, v: SIMD3<Float>
+
+    /// `planes` through an edit's geometry, given over the upright picture (`SceneGeometry.affine`).
+    init(_ planes: HostVideoPlanes, u: SIMD3<Float> = SIMD3(1, 0, 0), v: SIMD3<Float> = SIMD3(0, 1, 0)) {
+        self.planes = planes
+        let one = SIMD3<Float>(0, 0, 1)
+        switch planes.quarterTurns {
+        case 1: (self.u, self.v) = (v, one - u)
+        case 2: (self.u, self.v) = (one - u, one - v)
+        case 3: (self.u, self.v) = (one - v, u)
+        default: (self.u, self.v) = (u, v)
+        }
+    }
+}
+
 /// How a movie's code values are read, the edit's `video.encoding`: the file's own colour tags,
 /// or a camera log encoding the file does not declare.
 enum HostVideoInterpretation: Equatable, CustomStringConvertible {
@@ -116,6 +237,14 @@ protocol HostVideoSource: AnyObject {
     func frame(at seconds: Double, width: Int, height: Int,
                interpretation: HostVideoInterpretation, displayCodes: Bool) throws -> HostVideoFrame
 
+    /// The frame showing at `seconds` as its decoder's planes, for a GPU to read; nil where this
+    /// source has none to give. Steps as `frame` does, from the same place in the movie.
+    func planes(at seconds: Double, interpretation: HostVideoInterpretation) throws -> HostVideoPlanes?
+
+    /// A picture of the movie about `seconds`, for a timeline: the nearest frame that is quick to
+    /// decode. Any number are read at once.
+    func still(near seconds: Double, width: Int, height: Int) throws -> HostVideoFrame
+
     /// Every frame shown from `start` until `end`, in order, decoded at `width` x `height`.
     /// `displayCodes` asks for `display8` frames where the decode is 8-bit Display P3.
     func frames(from start: Double, to end: Double, width: Int, height: Int,
@@ -125,6 +254,16 @@ protocol HostVideoSource: AnyObject {
     /// The sound as interleaved 16-bit PCM at `sampleRate`, for a playback clock the page's
     /// media element can always play; nil when the movie is silent.
     func audioPCM(sampleRate: Int) throws -> (samples: [Int16], channels: Int)?
+}
+
+extension HostVideoSource {
+    func still(near seconds: Double, width: Int, height: Int) throws -> HostVideoFrame {
+        try frame(at: seconds, width: width, height: height, interpretation: .standard, displayCodes: true)
+    }
+
+    func planes(at seconds: Double, interpretation: HostVideoInterpretation) throws -> HostVideoPlanes? {
+        nil
+    }
 }
 
 /// Frames in presentation order; nil after the last.
@@ -381,6 +520,13 @@ final class HostVideo {
         // Light decoded here is the frame `pixels` would decode next.
         cached = (key, frame)
         return frame.display8
+    }
+
+    /// The selected frame as its decoder's planes; nil where the source has none, or for a frame an
+    /// export holds.
+    func planes() -> HostVideoPlanes? {
+        guard held == nil else { return nil }
+        return try? source.planes(at: time, interpretation: interpretation)
     }
 
     /// The descriptor fields the editor's transport controls read (`image.video`).

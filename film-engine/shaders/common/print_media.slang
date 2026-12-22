@@ -307,37 +307,48 @@ float lookupMissingSigmaMonoShared(float dMono, FusedPrintParams p)
     return sqrt(max(v, 0.0f));
 }
 
+// The averaging points run in a loop, not written out one by one, so that the shader holds one copy of the
+// print evaluation: drivers take seconds and hundreds of megabytes to compile six (see output_media.slang).
 float3 evalPrintColorWithGH(float4 d,
                             FusedPrintParams p,
                             StructuredBuffer<float4> hdCurve,
                             Texture3D<float4> filmToRecvLut,
                             Texture3D<float4> printToXyzLut)
 {
-    if (p.enable_cholesky_gh == 0u) {
-        return evalSinglePrintPointRec2020Shared(d.xyz, d.w, p, hdCurve, filmToRecvLut, printToXyzLut);
+    // Point 0 is the centre, used alone when averaging is off; points 1..6 are +/- each column.
+    int   first = 0;
+    int   last  = 0;
+    float scale = 1.0f;
+    float3 col0 = float3(0.0f);
+    float3 col1 = float3(0.0f);
+    float3 col2 = float3(0.0f);
+
+    if (p.enable_cholesky_gh != 0u) {
+        first = 1;
+        last  = 6;
+        scale = 1.0f / 6.0f;
+        float3 sig = lookupMissingSigmaColor(d.xyz, p);
+        float rho = clamp(p.luma_corr_share, 0.0f, 0.99f);
+        float l00 = 1.0f;
+        float l10 = rho;
+        float l11 = sqrt(max(1.0f - rho * rho, 1e-6f));
+        float l20 = rho;
+        float l21 = (rho - rho * rho) / l11;
+        float l22 = sqrt(max(1.0f - l20 * l20 - l21 * l21, 1e-6f));
+
+        const float s3 = 1.73205080757f;
+        col0 = s3 * float3(sig.x * l00, sig.y * l10, sig.z * l20);
+        col1 = s3 * float3(0.0f,        sig.y * l11, sig.z * l21);
+        col2 = s3 * float3(0.0f,        0.0f,        sig.z * l22);
     }
-    float3 sig = lookupMissingSigmaColor(d.xyz, p);
-    float rho = clamp(p.luma_corr_share, 0.0f, 0.99f);
-    float l00 = 1.0f;
-    float l10 = rho;
-    float l11 = sqrt(max(1.0f - rho * rho, 1e-6f));
-    float l20 = rho;
-    float l21 = (rho - rho * rho) / l11;
-    float l22 = sqrt(max(1.0f - l20 * l20 - l21 * l21, 1e-6f));
 
-    const float s3 = 1.73205080757f;
-    float3 col0 = s3 * float3(sig.x * l00, sig.y * l10, sig.z * l20);
-    float3 col1 = s3 * float3(0.0f,        sig.y * l11, sig.z * l21);
-    float3 col2 = s3 * float3(0.0f,        0.0f,        sig.z * l22);
-
-    return (
-        evalSinglePrintPointRec2020Shared(d.xyz + col0, d.w, p, hdCurve, filmToRecvLut, printToXyzLut) +
-        evalSinglePrintPointRec2020Shared(d.xyz - col0, d.w, p, hdCurve, filmToRecvLut, printToXyzLut) +
-        evalSinglePrintPointRec2020Shared(d.xyz + col1, d.w, p, hdCurve, filmToRecvLut, printToXyzLut) +
-        evalSinglePrintPointRec2020Shared(d.xyz - col1, d.w, p, hdCurve, filmToRecvLut, printToXyzLut) +
-        evalSinglePrintPointRec2020Shared(d.xyz + col2, d.w, p, hdCurve, filmToRecvLut, printToXyzLut) +
-        evalSinglePrintPointRec2020Shared(d.xyz - col2, d.w, p, hdCurve, filmToRecvLut, printToXyzLut)
-    ) * (1.0f / 6.0f);
+    float3 sum = float3(0.0f);
+    for (int i = first; i <= last; ++i) {
+        float3 col = (i <= 2) ? col0 : ((i <= 4) ? col1 : col2);
+        float3 offset = (i == 0) ? float3(0.0f) : (((i & 1) != 0) ? col : -col);
+        sum += evalSinglePrintPointRec2020Shared(d.xyz + offset, d.w, p, hdCurve, filmToRecvLut, printToXyzLut);
+    }
+    return sum * scale;
 }
 
 float3 evalPrintMonoWithGH(float dm,
@@ -346,13 +357,17 @@ float3 evalPrintMonoWithGH(float dm,
                            Texture3D<float4> filmToRecvLut,
                            Texture3D<float4> printToXyzLut)
 {
-    if (p.enable_cholesky_gh == 0u) {
-        return evalSinglePrintMonoPointRec2020Shared(dm, p, hdCurve, filmToRecvLut, printToXyzLut);
+    // Weights 4/6, 1/6, 1/6 at the centre and +/- sqrt(3)*sigma, or the centre alone.
+    bool  average = (p.enable_cholesky_gh != 0u);
+    float s3 = average ? (1.73205080757f * lookupMissingSigmaMonoShared(dm, p)) : 0.0f;
+    int   last = average ? 2 : 0;
+    float centreWeight = average ? 4.0f : 1.0f;
+
+    float3 sum = float3(0.0f);
+    for (int i = 0; i <= last; ++i) {
+        float offset = (i == 0) ? 0.0f : ((i == 1) ? s3 : -s3);
+        float weight = (i == 0) ? centreWeight : 1.0f;
+        sum += weight * evalSinglePrintMonoPointRec2020Shared(dm + offset, p, hdCurve, filmToRecvLut, printToXyzLut);
     }
-    float sig = lookupMissingSigmaMonoShared(dm, p);
-    float s3 = 1.73205080757f * sig;
-    float3 c0 = evalSinglePrintMonoPointRec2020Shared(dm,      p, hdCurve, filmToRecvLut, printToXyzLut);
-    float3 cp = evalSinglePrintMonoPointRec2020Shared(dm + s3, p, hdCurve, filmToRecvLut, printToXyzLut);
-    float3 cm = evalSinglePrintMonoPointRec2020Shared(dm - s3, p, hdCurve, filmToRecvLut, printToXyzLut);
-    return (4.0f * c0 + cp + cm) * (1.0f / 6.0f);
+    return sum * (average ? (1.0f / 6.0f) : 1.0f);
 }

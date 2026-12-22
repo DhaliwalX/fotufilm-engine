@@ -51,11 +51,45 @@ enum {
     FFV_SIGNAL = 2,
 };
 
-ffv_reader *ffv_open(const char *path, ffv_info *info);
+
+
+/// A decoded frame's planes as they lie in memory, and what turns their samples into signal.
+typedef struct ffv_planes {
+    /// Luma, then Cb/Cr alternating in one plane or Cb and Cr in two.
+    const uint8_t *planes[3];
+    int32_t row_bytes[3];
+    /// The stored size, before `quarter_turns` clockwise turns make it upright.
+    int32_t width, height, chroma_width, chroma_height;
+    int32_t quarter_turns;
+    /// 1, or 2 for little-endian words.
+    int32_t bytes_per_sample;
+    /// Whether a chroma sample sits between the pixels it covers, or on the first of them.
+    int32_t chroma_centred_x, chroma_centred_y;
+    /// Rows for R', G' and B' over (Y, Cb, Cr, 1), each sample a fraction of the largest its
+    /// word holds.
+    float to_signal[12];
+    double time, duration;
+    void *owner;
+} ffv_planes;
+
+enum {
+    /// FFmpeg's own, on every core.
+    FFV_SOFTWARE = 0,
+    /// The device's own, which fails to open where there is none for this movie. It is quick to play
+    /// with, and any decoder gives the same picture.
+    FFV_DEVICE = 1,
+    /// FFmpeg's own on one core, for `ffv_seek_key`: several movies' stills are read at once.
+    FFV_STILLS = 2,
+};
+/// Opens a movie with one of these decoders.
+ffv_reader *ffv_open(const char *path, int32_t decoder, ffv_info *info);
 void ffv_close(ffv_reader *reader);
 /// Makes the frame showing at `seconds` current: 1, 0 when the movie has no frame there, -1 on
 /// an error.
 int32_t ffv_seek(ffv_reader *reader, double seconds);
+/// Makes the nearest key frame at or before `seconds` current, which decodes nothing else: 1, 0 when
+/// there is none, -1 on an error. Only `ffv_seek` or this may follow it.
+int32_t ffv_seek_key(ffv_reader *reader, double seconds);
 /// Decodes the frame after the current one, if it is not already, and reports its time: 1, 0 at
 /// the end, -1 on an error.
 int32_t ffv_peek(ffv_reader *reader, double *time);
@@ -66,6 +100,18 @@ void ffv_current(const ffv_reader *reader, double *time, double *duration);
 /// The current frame, upright, at `width` x `height` (upright sizes) in `format`: 0, or -1.
 int32_t ffv_convert(ffv_reader *reader, int32_t format, int32_t width, int32_t height,
                     void *pixels, size_t row_bytes);
+
+/// The current frame's planes, kept past the next step until `ffv_release`: 1, or 0 where the
+/// frame is not in a layout this reads.
+int32_t ffv_hold(ffv_reader *reader, ffv_planes *planes);
+void ffv_release(ffv_planes *planes);
+/// `ffv_convert` of a frame `ffv_hold` gave, whichever is current by now.
+int32_t ffv_convert_held(ffv_reader *reader, const ffv_planes *planes, int32_t format, int32_t width,
+                         int32_t height, void *pixels, size_t row_bytes);
+/// How FFV_DISPLAY_P3_8 and FFV_LINEAR_REC2020 read this movie's signal: its light at `entries`
+/// even steps from `first` to `last`, and its primaries' row-major matrices.
+void ffv_managed_colour(const ffv_reader *reader, float *curve, int32_t entries, float first, float last,
+                        float to_display_p3[9], float to_rec2020[9]);
 
 /// The sound as interleaved 16-bit stereo at `rate`, freed with ffv_free: 1, 0 for a silent
 /// movie, -1 on an error.
