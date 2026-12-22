@@ -5,6 +5,8 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show MethodChannel, PlatformException;
 
+import 'file_paths.dart';
+
 /// Files chosen in the system's open panel. On Android, the activity's own picker
 /// (OpenedFiles.kt), showing the files of the `android` media types: file_selector holds each
 /// chosen file in memory on its way across, which a camera's RAW or a scan runs out of, where the
@@ -25,10 +27,15 @@ Future<List<XFile>> chooseFiles(List<XTypeGroup> groups,
   }
   if (single) {
     final file = await openFile(acceptedTypeGroups: groups, confirmButtonText: confirmButtonText);
-    return [?file];
+    return _arrived([?file]);
   }
-  return openFiles(acceptedTypeGroups: groups, confirmButtonText: confirmButtonText);
+  return _arrived(await openFiles(acceptedTypeGroups: groups, confirmButtonText: confirmButtonText));
 }
+
+/// Files from the system's panel, their paths written as the editor writes them.
+List<XFile> _arrived(List<XFile> files) => !kIsWeb && defaultTargetPlatform == TargetPlatform.windows
+    ? [for (final f in files) XFile(editorPath(f.path), name: f.name)]
+    : files;
 
 const _androidFiles = MethodChannel('fotufilm/files');
 
@@ -84,14 +91,14 @@ Future<SaveLocation?> chooseSaveFile(String name,
         .invokeMapMethod<String, String>('create', {'name': name, 'type': mediaType}));
   }
   final location = await getSaveLocation(suggestedName: name, acceptedTypeGroups: types);
-  return location == null ? null : SaveLocation(location.path);
+  return location == null ? null : SaveLocation(editorPath(location.path));
 }
 
 /// The folder the system's panel says files go into; null when it is cancelled.
 Future<SaveLocation?> chooseSaveFolder({String? confirmButtonText}) async {
   if (_android) return _chosen(await _androidFiles.invokeMapMethod<String, String>('folder'));
   final path = await getDirectoryPath(confirmButtonText: confirmButtonText);
-  return path == null ? null : SaveLocation(path);
+  return path == null ? null : SaveLocation(editorPath(path));
 }
 
 SaveLocation? _chosen(Map<String, String>? answer) =>

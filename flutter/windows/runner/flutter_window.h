@@ -32,6 +32,9 @@ class FlutterWindow : public Win32Window {
 
   // The editor's calls about its window (window_channel.cpp).
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> window_channel_;
+
+  // What the editor was last told of the window.
+  bool maximized_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

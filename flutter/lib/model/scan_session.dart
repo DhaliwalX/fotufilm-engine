@@ -14,6 +14,7 @@ import 'dart:ui' as ui;
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 
+import 'file_paths.dart';
 import '../engine/engine.dart';
 import 'crop.dart' show FrameMove, movedEdit;
 import 'crop_geometry.dart';
@@ -355,8 +356,9 @@ class ScanSession extends ChangeNotifier {
   }
 
   /// Opens the session on `path`, and looks for a camera.
-  void begin(String path) {
+  void begin(String chosen) {
     if (!available) return;
+    final path = editorPath(chosen);
     final normal = path.length > 1 && path.endsWith('/') ? path.substring(0, path.length - 1) : path;
     editor.settings.set(_folderKey, normal);
     _run++;
@@ -383,9 +385,11 @@ class ScanSession extends ChangeNotifier {
   /// Chooses another folder for the rolls; the camera stays as it is. The strip shows the
   /// frames of the folder chosen.
   Future<void> chooseFolder() async {
-    final chosen = await getDirectoryPath(
+    final picked = await getDirectoryPath(
         confirmButtonText: 'Scan Here', initialDirectory: folder, canCreateDirectories: true);
-    if (chosen == null || !open || chosen == folder) return;
+    if (picked == null || !open) return;
+    final chosen = editorPath(picked);
+    if (chosen == folder) return;
     editor.settings.set(_folderKey, chosen);
     _leaveFolder();
     _set(() => folder = chosen);

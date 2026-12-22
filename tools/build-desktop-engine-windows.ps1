@@ -136,4 +136,44 @@ Run 'swiftc' (@('-target', $triple, '-emit-library', "$obj\FotufilmHost.obj") + 
 if (Test-Path "$out\Resources") { Remove-Item -Recurse "$out\Resources" }
 Copy-Item -Recurse "$assets\Resources" "$out\Resources"
 Copy-Item "$CodecRoot\bin\*.dll" "$out\bin\"
+
+# Swift's runtime for the target, which its installer carries as a merge module: a cabinet whose
+# members are named by keys of the module's File table.
+$swiftc = (Get-Command swiftc).Source
+$version = [regex]::Match($swiftc, 'Toolchains\\([0-9.]+)').Groups[1].Value
+$module = "$($swiftc -replace '\\Toolchains\\.*', '')\Redistributables\$version\rtl.shared.$targetArch.msm"
+$runtimeFiles = "$obj\swift-runtime-$targetArch-$version"
+if (-not (Test-Path "$runtimeFiles\done")) {
+  New-Item -Force -ItemType Directory "$runtimeFiles\cab" | Out-Null
+  function Invoke-Com($object, $name, $kind, $values) {
+    $object.GetType().InvokeMember($name, $kind, $null, $object, $values)
+  }
+  $installer = New-Object -ComObject WindowsInstaller.Installer
+  $database = Invoke-Com $installer 'OpenDatabase' 'InvokeMethod' @($module, 0)
+  function Read-Rows($query, $read) {
+    $view = Invoke-Com $database 'OpenView' 'InvokeMethod' @($query)
+    Invoke-Com $view 'Execute' 'InvokeMethod' $null | Out-Null
+    while ($record = Invoke-Com $view 'Fetch' 'InvokeMethod' $null) { & $read $record }
+    Invoke-Com $view 'Close' 'InvokeMethod' $null | Out-Null
+  }
+  Read-Rows "SELECT ``Data`` FROM ``_Streams`` WHERE ``Name``='MergeModule.CABinet'" {
+    param($record)
+    $size = Invoke-Com $record 'DataSize' 'GetProperty' @(1)
+    # msiReadStreamAnsi: one character a byte, in the system's ANSI code page.
+    $text = Invoke-Com $record 'ReadStream' 'InvokeMethod' @(1, $size, 2)
+    [IO.File]::WriteAllBytes("$runtimeFiles\runtime.cab", [Text.Encoding]::Default.GetBytes($text))
+  }
+  expand.exe "$runtimeFiles\runtime.cab" '-F:*' "$runtimeFiles\cab" | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "Could not unpack $module" }
+  Read-Rows 'SELECT `File`, `FileName` FROM `File`' {
+    param($record)
+    $key = Invoke-Com $record 'StringData' 'GetProperty' @(1)
+    $name = ((Invoke-Com $record 'StringData' 'GetProperty' @(2)) -split '\|')[-1]
+    if ($name -like '*.dll') { Copy-Item "$runtimeFiles\cab\$key" "$runtimeFiles\$name" }
+  }
+  Set-Content "$runtimeFiles\done" $version
+}
+Copy-Item "$runtimeFiles\*.dll" "$out\bin\"
+# The Visual C++ runtime, app-local, so nothing has to be installed first.
+Copy-Item "$vs\VC\Redist\MSVC\*\$Arch\Microsoft.VC*.CRT\*.dll" "$out\bin\"
 Write-Host "Built $out\bin\fotufilm-engine.dll"

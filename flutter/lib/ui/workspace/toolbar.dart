@@ -1,7 +1,7 @@
 // The editor's toolbar, compact: 40 px in the panels' colour. The brand, the library and Add media
 // on the left, zoom and the canvas tools in the middle, the histogram, history, export, More and
-// the inspector on the right; over the library, Scan stands there instead. On macOS it is the
-// titlebar: its empty space drags the window.
+// the inspector on the right; over the library, Scan stands there instead. On macOS and
+// Windows it is the titlebar: its empty space drags the window.
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show kDebugMode;
@@ -37,7 +37,7 @@ class EditorToolbar extends StatelessWidget {
     // As the title bar, the colour is painted behind the controls by the window's drag and zoom
     // surface (below), so a press on empty space reaches it.
     final colour = titlebar ? null : palette.panel;
-    final bar = editor.layout.compact ? _compact(colour, titlebar) : Container(
+    final bar = editor.layout.compact ? _compact(colour) : Container(
       height: Metrics.toolbarHeight,
       color: colour,
       padding: const EdgeInsets.symmetric(horizontal: Metrics.toolbarPadding),
@@ -46,7 +46,7 @@ class EditorToolbar extends StatelessWidget {
           constraints: const BoxConstraints(minWidth: Metrics.toolbarLeadingWidth),
           child: Row(mainAxisSize: MainAxisSize.min, children: [
             // The traffic lights sit in the toolbar's leading inset.
-            if (titlebar) const SizedBox(width: Metrics.trafficLightInset),
+            if (HostWindow.hasTrafficLights) const SizedBox(width: Metrics.trafficLightInset),
             const SizedBox(width: 7),
             const FotufilmBrand(),
             const SizedBox(width: 8),
@@ -60,6 +60,8 @@ class EditorToolbar extends StatelessWidget {
         // A scan session waits while one of its frames is looked at in the editor.
         if (editor.scan.editing && !editor.library.open) _BackToScanning(editor: editor),
         _overLibrary(_EditGroup(commands: commands)),
+        // The window's buttons stand over the toolbar's trailing inset (window_buttons.dart).
+        if (HostWindow.drawsWindowButtons) const SizedBox(width: Metrics.windowButtonsInset),
       ]),
     );
     // Under a phone's status bar, the bar's colour runs up behind it.
@@ -80,6 +82,7 @@ class EditorToolbar extends StatelessWidget {
           behavior: HitTestBehavior.opaque,
           onPanStart: (_) => HostWindow.startDrag(),
           onDoubleTap: HostWindow.zoom,
+          onSecondaryTap: HostWindow.drawsWindowButtons ? HostWindow.systemMenu : null,
           child: ColoredBox(color: palette.panel),
         ),
       ),
@@ -155,17 +158,18 @@ final scanButtonKey = GlobalKey(debugLabel: 'scan');
 /// then history, export and More. Zoom gives way to pinching, the panels to the rail below, and the histogram and Reset go
 /// into More.
 extension on EditorToolbar {
-  Widget _compact(Color? colour, bool titlebar) => Container(
+  Widget _compact(Color? colour) => Container(
         height: Metrics.compactToolbarRow,
         color: colour,
         padding: const EdgeInsets.symmetric(horizontal: 4),
         child: Row(children: [
-          if (titlebar) const SizedBox(width: Metrics.trafficLightInset),
+          if (HostWindow.hasTrafficLights) const SizedBox(width: Metrics.trafficLightInset),
           if (libraryFilesAvailable) _LibraryButton(editor: editor, size: Metrics.compactTouch),
           ImportMenu(editor: editor, onImage: commands.actions.open, size: Metrics.compactTouch),
           const Spacer(),
           if (editor.scan.editing && !editor.library.open) _BackToScanning(editor: editor),
           _overLibrary(_EditGroup(commands: commands, compact: true)),
+          if (HostWindow.drawsWindowButtons) const SizedBox(width: Metrics.windowButtonsInset),
         ]),
       );
 }

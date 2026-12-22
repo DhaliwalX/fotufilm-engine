@@ -2114,7 +2114,9 @@ final class VogelDeveloper: HostDeveloper {
             outputSurface = nil
         }
         var surf: ff_surface_t?
-        let usage = FF_USAGE_RENDER_TARGET.rawValue | FF_USAGE_COPY_SRC.rawValue | FF_USAGE_SAMPLED.rawValue
+        // C enums are signed on Windows and unsigned elsewhere.
+        let usage = UInt32(FF_USAGE_RENDER_TARGET.rawValue | FF_USAGE_COPY_SRC.rawValue
+            | FF_USAGE_SAMPLED.rawValue)
         let st = ff_surface_create(ctx, UInt32(width), UInt32(height), FF_FMT_RGBA32_FLOAT, usage, &surf)
         guard st == FF_OK, let surf else {
             throw HostEngine.Failure(
@@ -2137,9 +2139,11 @@ final class VogelDeveloper: HostDeveloper {
             outputSurface8 = nil
         }
         var surf: ff_surface_t?
-        // No shader can write an sRGB texture; it is only drawn into.
-        let usage = FF_USAGE_RENDER_TARGET.rawValue | FF_USAGE_COPY_SRC.rawValue | FF_USAGE_SAMPLED.rawValue
-            | (format == FF_FMT_RGBA8_SRGB ? 0 : FF_USAGE_STORAGE.rawValue)
+        // No shader can write an sRGB texture; it is only drawn into. C enums are signed on Windows
+        // and unsigned elsewhere.
+        let usage = UInt32(FF_USAGE_RENDER_TARGET.rawValue | FF_USAGE_COPY_SRC.rawValue
+            | FF_USAGE_SAMPLED.rawValue
+            | (format == FF_FMT_RGBA8_SRGB ? 0 : FF_USAGE_STORAGE.rawValue))
         let st = ff_surface_create(ctx, UInt32(width), UInt32(height), format, usage, &surf)
         guard st == FF_OK, let surf else {
             throw HostEngine.Failure(

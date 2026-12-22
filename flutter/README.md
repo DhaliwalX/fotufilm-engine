@@ -181,3 +181,22 @@ the photo strip. The app comes back to the photograph it was closed on, and Back
 for the gallery. A tablet has the desktop's layout and no gallery. Movies export as H.264 and 10-bit
 HEVC where the phone has the encoder, and as ProRes. Exporting HEIC and the desktop's photo library
 are not there yet on Android.
+
+## Windows (in progress)
+
+The app builds for Windows 10 and 11 on x64 and develops through Vogel on Vulkan alone; there is no
+Halide engine in it. Photographs, scans, stills and thumbnails work. Movies, the clipboard, tethered
+cameras, film packs, plug-ins and updates are not wired up yet.
+
+1. On a Mac or Linux, with slangc, flatc, Python and Node:
+   `VULKAN_HEADERS=…/include tools/prepare-windows-engine-assets.sh`, then copy the checkout to the
+   Windows machine with `build/windows-assets` and `flutter/assets/generated`.
+2. On Windows, install Visual Studio's C++ tools with the Windows 11 SDK, Swift 6.4 or later, Flutter
+   3.50 or later, and the codec libraries through vcpkg:
+   `vcpkg install --triplet x64-windows-release libraw lcms libjpeg-turbo libpng tiff "libheif[core,libde265]" openexr`
+3. `tools\build-desktop-engine-windows.ps1 -CodecRoot <vcpkg>\installed\x64-windows-release`
+4. In `flutter`: `flutter build windows --release`
+
+The app is the folder `build\windows\x64\runner\Release`. It needs a Vulkan 1.1 driver. Vogel refuses
+software drivers unless `FILM_VULKAN_ALLOW_SOFTWARE=1`; Mesa's lavapipe also needs
+`GALLIUM_OVERRIDE_CPU_CAPS=sse4.1` when Windows on ARM emulates x64.

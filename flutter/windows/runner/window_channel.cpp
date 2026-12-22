@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "title_bar.h"
 #include "utils.h"
 
 namespace {
@@ -127,23 +128,25 @@ EncodableValue SamplePhoto() {
 // `width` and `height` are Flutter's logical pixels, of the client area.
 void SetContentSize(HWND window, double width, double height) {
   const UINT dpi = ::GetDpiForWindow(window);
-  RECT frame{0, 0, static_cast<LONG>(width * dpi / USER_DEFAULT_SCREEN_DPI),
-             static_cast<LONG>(height * dpi / USER_DEFAULT_SCREEN_DPI)};
-  ::AdjustWindowRectExForDpi(&frame, static_cast<DWORD>(::GetWindowLongPtrW(window, GWL_STYLE)),
-                             FALSE, static_cast<DWORD>(::GetWindowLongPtrW(window, GWL_EXSTYLE)),
-                             dpi);
-  ::SetWindowPos(window, nullptr, 0, 0, frame.right - frame.left, frame.bottom - frame.top,
+  // What the frame adds is measured: this window has no title bar (title_bar.cpp).
+  RECT frame, client;
+  if (!::GetWindowRect(window, &frame) || !::GetClientRect(window, &client)) return;
+  ::SetWindowPos(window, nullptr, 0, 0,
+                 static_cast<int>(width * dpi / USER_DEFAULT_SCREEN_DPI) +
+                     (frame.right - frame.left) - client.right,
+                 static_cast<int>(height * dpi / USER_DEFAULT_SCREEN_DPI) +
+                     (frame.bottom - frame.top) - client.bottom,
                  SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 }  // namespace
 
 std::unique_ptr<flutter::MethodChannel<EncodableValue>> RegisterWindowChannel(
-    flutter::BinaryMessenger* messenger, HWND window) {
+    flutter::BinaryMessenger* messenger, HWND window, HWND content) {
   auto channel = std::make_unique<flutter::MethodChannel<EncodableValue>>(
       messenger, "fotufilm/window", &flutter::StandardMethodCodec::GetInstance());
   channel->SetMethodCallHandler(
-      [window](const flutter::MethodCall<EncodableValue>& call,
+      [window, content](const flutter::MethodCall<EncodableValue>& call,
                std::unique_ptr<flutter::MethodResult<EncodableValue>> result) {
         const std::string& method = call.method_name();
         const EncodableValue* arguments = call.arguments();
@@ -157,6 +160,21 @@ std::unique_ptr<flutter::MethodChannel<EncodableValue>> RegisterWindowChannel(
             SetContentSize(window, Number((*size)[0]), Number((*size)[1]));
           }
           result->Success();
+        } else if (method == "startDrag") {
+          StartWindowDrag(window, content);
+          result->Success();
+        } else if (method == "zoom") {
+          ::PostMessageW(window, WM_SYSCOMMAND, ::IsZoomed(window) ? SC_RESTORE : SC_MAXIMIZE, 0);
+          result->Success();
+        } else if (method == "minimize") {
+          ::PostMessageW(window, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+          result->Success();
+        } else if (method == "close") {
+          ::PostMessageW(window, WM_SYSCOMMAND, SC_CLOSE, 0);
+          result->Success();
+        } else if (method == "systemMenu") {
+          result->Success();
+          ShowSystemMenu(window);
         } else if (method == "takeOpenedFiles") {
           // Photographs given on the command line reach Dart as main's arguments.
           result->Success(EncodableValue(EncodableList()));

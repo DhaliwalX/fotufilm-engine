@@ -3,6 +3,7 @@
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "title_bar.h"
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -25,8 +26,11 @@ bool FlutterWindow::OnCreate() {
     return false;
   }
   RegisterPlugins(flutter_controller_->engine());
-  window_channel_ = RegisterWindowChannel(flutter_controller_->engine()->messenger(), GetHandle());
-  SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  const HWND content = flutter_controller_->view()->GetNativeWindow();
+  window_channel_ =
+      RegisterWindowChannel(flutter_controller_->engine()->messenger(), GetHandle(), content);
+  SetChildContent(content);
+  RemoveTitleBar(GetHandle(), content);
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -53,6 +57,8 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (const auto result = HandleTitleBarMessage(hwnd, message, wparam, lparam)) return *result;
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
@@ -64,6 +70,14 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case WM_SIZE:
+      // The maximise button shows which it would do (lib/app/window_buttons.dart).
+      if (window_channel_ && wparam != SIZE_MINIMIZED && maximized_ != (wparam == SIZE_MAXIMIZED)) {
+        maximized_ = wparam == SIZE_MAXIMIZED;
+        window_channel_->InvokeMethod("maximized",
+                                      std::make_unique<flutter::EncodableValue>(maximized_));
+      }
+      break;
     case WM_FONTCHANGE:
       flutter_controller_->engine()->ReloadSystemFonts();
       break;

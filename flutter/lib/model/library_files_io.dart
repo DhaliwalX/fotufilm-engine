@@ -5,6 +5,7 @@ import 'dart:isolate';
 
 import 'package:file_selector/file_selector.dart';
 
+import 'file_paths.dart';
 import 'library_model.dart';
 
 /// Android hands out a picked folder as a content URI, not a path dart:io can list, so the library
@@ -12,7 +13,10 @@ import 'library_model.dart';
 final libraryFilesAvailable = !Platform.isAndroid;
 
 /// A folder chosen in the system's folder panel, or null when it was dismissed.
-Future<String?> chooseFolder() => getDirectoryPath(confirmButtonText: 'Add Folder');
+Future<String?> chooseFolder() async {
+  final path = await getDirectoryPath(confirmButtonText: 'Add Folder');
+  return path == null ? null : editorPath(path);
+}
 
 /// Nothing is held for a folder on the desktop.
 Future<void> forgetFolder(String folder) async {}
@@ -34,7 +38,7 @@ List<FileRow> _list(String folder, bool recursive) {
   final rows = <FileRow>[];
   void walk(Directory directory, String prefix) {
     for (final entry in directory.listSync(followLinks: false)) {
-      final name = entry.path.substring(entry.path.lastIndexOf('/') + 1);
+      final name = entry.path.substring(entry.path.lastIndexOf(Platform.isWindows ? r'\' : '/') + 1);
       if (name.isEmpty || name.startsWith('.')) continue;
       final path = prefix.isEmpty ? name : '$prefix/$name';
       // A link counts as what it points to, as the host's walk follows links to files.

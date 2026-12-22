@@ -7,6 +7,7 @@
 #include <flutter/flutter_view_controller.h>
 #include <windows.h>
 
+#include <algorithm>
 #include <string>
 
 #include "flutter_window.h"
@@ -54,7 +55,18 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
+  // The usual size, or what the screen has room for beside the taskbar (in logical pixels, as
+  // Create scales them).
   Win32Window::Size size(1440, 900);
+  RECT work{};
+  if (::SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) {
+    const UINT dpi = ::GetDpiForSystem();
+    const auto room = [dpi](LONG pixels) {
+      return static_cast<unsigned int>(::MulDiv(pixels, USER_DEFAULT_SCREEN_DPI, dpi)) - 20;
+    };
+    size.width = std::min(size.width, room(work.right - work.left));
+    size.height = std::min(size.height, room(work.bottom - work.top));
+  }
   if (!window.Create(L"Fotufilm", origin, size)) {
     return EXIT_FAILURE;
   }

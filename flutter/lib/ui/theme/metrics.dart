@@ -14,6 +14,10 @@ abstract final class Metrics {
   /// Room left of the brand for the macOS traffic lights, which sit in the toolbar.
   static const trafficLightInset = 74.0;
 
+  /// Windows' minimise, maximise and close buttons, in the toolbar's right corner.
+  static const windowButtonWidth = 46.0;
+  static const windowButtonsInset = 3 * windowButtonWidth;
+
   /// The leading toolbar group's least width.
   static const toolbarLeadingWidth = 224.0;
   static const toolbarGap = 2.0;
