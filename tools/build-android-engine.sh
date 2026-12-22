@@ -165,6 +165,12 @@ CODEC_LIBS=(-L"$DEPS/lib" -lraw_r -lheif -lde265 -ltiff -lpng16 -ljpeg -llcms2
   -Wl,--no-undefined -Wl,--gc-sections -Wl,--version-script="$OBJ/exports.map" \
   -Wl,-soname,libfotufilm.so -Wl,--build-id=sha1 -Wl,-z,max-page-size=16384
 
+# What lends the engine the app's own picture buffers (EnginePresenter.kt).
+"$CXX" -std=c++17 "${CFLAGS_COMMON[@]}" -shared -ISources/CFotufilmHost/include \
+  flutter/android/app/src/main/cpp/presenter.cpp -o "$OUT/jniLibs/$ABI/libfotufilm_presenter.so" \
+  -landroid -lnativewindow -ldl -Wl,--no-undefined -Wl,--gc-sections \
+  -Wl,-soname,libfotufilm_presenter.so -Wl,--build-id=sha1 -Wl,-z,max-page-size=16384
+
 # --- 6. What rides beside it ----------------------------------------------------------------------
 # The Swift runtime and the C++ runtime it needs, walked from the library's DT_NEEDED entries, and
 # FFmpeg's libraries, which the engine opens by name when a movie is first asked for.
@@ -177,7 +183,7 @@ sources = [pathlib.Path(p) for p in sys.argv[3:]]
 def needed(path):
     listing = subprocess.run([readelf, "-d", str(path)], capture_output=True, text=True).stdout
     return [l.split("[")[1].split("]")[0] for l in listing.splitlines() if "NEEDED" in l and "[" in l]
-roots = ["libfotufilm.so"] + [p.name for p in pathlib.Path(sys.argv[5]).glob("lib*.so")]
+roots = ["libfotufilm.so", "libfotufilm_presenter.so"] + [p.name for p in pathlib.Path(sys.argv[5]).glob("lib*.so")]
 seen, queue = set(), list(roots)
 while queue:
     name = queue.pop()
@@ -185,7 +191,7 @@ while queue:
         continue
     seen.add(name)
     local = out / name
-    if not local.exists() or name != "libfotufilm.so":
+    if not local.exists() or not name.startswith("libfotufilm"):
         for source in sources:
             if (source / name).is_file():
                 shutil.copy2((source / name).resolve(), local)
@@ -198,7 +204,7 @@ for stale in out.glob("*.so"):
 total = sum(p.stat().st_size for p in out.glob("*.so"))
 print(f"  {len(list(out.glob('*.so')))} libraries, {total / 1048576:.1f} MB")
 PYTHON
-"$NDK_BIN/llvm-strip" --strip-unneeded "$LIBRARY"
+"$NDK_BIN/llvm-strip" --strip-unneeded "$LIBRARY" "$OUT/jniLibs/$ABI/libfotufilm_presenter.so"
 
 # The films, the reflectance prior and the camera profiles, as the app's assets.
 rm -rf "$OUT/assets/fotufilm"

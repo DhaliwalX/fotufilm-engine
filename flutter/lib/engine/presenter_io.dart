@@ -1,4 +1,7 @@
-// Native platform presenter implementation (macOS Metal IOSurface layers & Android EDR monitor).
+// Native platform presenter implementation: macOS's Metal layers, and Android's hardware buffers
+// drawn by the window (EnginePresenter in each).
+import 'dart:io' show Platform;
+
 import 'package:flutter/services.dart';
 
 import 'presenter.dart';
@@ -25,6 +28,9 @@ class NativePlatformPresenter implements PresenterBackend {
 
   static Future<PresenterBackend?> attach(int engineAddress) async {
     try {
+      // Android's layers are views in the window, which Flutter places from Android 14 with
+      // Vulkan; elsewhere the photograph is a picture of Flutter's own.
+      if (Platform.isAndroid && !await HybridAndroidViewController.checkIfSupported()) return null;
       final answer = await _channel.invokeMapMethod<String, Object?>(
           'attach', {'engine': engineAddress});
       if (answer == null) return null;

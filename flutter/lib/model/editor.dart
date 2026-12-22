@@ -611,18 +611,6 @@ class EditorModel extends ChangeNotifier implements RenderHost {
         }
         renderer?.schedule();
       };
-      if (presenter == null && !headless) {
-        void applyHeadroom(double ratio) {
-          final stops = ratio > 1.0 ? (math.log(ratio) / math.ln2) : 0.0;
-          if ((ratio - displayHeadroom).abs() > 0.02) {
-            displayHeadroom = ratio;
-            displayHeadroomStops = stops;
-            notifyListeners();
-            renderer?.schedule();
-          }
-        }
-        DisplayHeadroomMonitor.attach(applyHeadroom).then(applyHeadroom).ignore();
-      }
       startup.value = StartupState.ready;
     } catch (e) {
       startupError = '$e';
