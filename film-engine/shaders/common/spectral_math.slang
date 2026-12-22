@@ -803,3 +803,13 @@ float3 applyDisplayTransform(float3 rec2020, DisplayParams d, uint2 pixelCoord, 
     }
     return c;
 }
+
+// The light Shadows meters a pixel by: the geometric mean of its luminance and its strongest channel.
+// Luminance alone calls a saturated red or blue far darker than the layer that records it does, and so
+// lifts it as if it were near black. The two agree on a neutral, whose lift is unchanged.
+float sceneShadowMeter(float3 rgb, float3 lumaWeights)
+{
+    float luminance = max(dot(rgb, lumaWeights), 0.0f);
+    float peak = max(rgb.x, max(rgb.y, rgb.z));
+    return sqrt(luminance * max(peak, luminance));
+}

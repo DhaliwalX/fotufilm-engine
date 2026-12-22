@@ -10,11 +10,11 @@ struct DigitalReferenceBuildParams {
     uint   active_film_count;     // <= 81 active paper_sens bands
     uint   active_unmix_count;    // <= 81 active unmixer bands
     uint   use_toe;               // 0 = off, 1 = apply pre-sampled 256-entry ScreenToeBalance
-    float4 d_max;                 // xyz = mat.nominal_dmax[0..2]
+    float4 d_max;                 // xyz = mat.nominal_dmax[0..2], w = red-hold knee
     float4 inv_mid_e;             // xyz = 1 / max(midE[0..2], 1e-12)
-    float4 unmix_row0;            // xyz = DigitalReferenceUnmixer::rows_[0]
-    float4 unmix_row1;            // xyz = DigitalReferenceUnmixer::rows_[1]
-    float4 unmix_row2;            // xyz = DigitalReferenceUnmixer::rows_[2]
+    float4 unmix_row0;            // xyz = DigitalReferenceUnmixer::rows_[0], w = red hold: green share
+    float4 unmix_row1;            // xyz = DigitalReferenceUnmixer::rows_[1], w = red hold: blue share
+    float4 unmix_row2;            // xyz = DigitalReferenceUnmixer::rows_[2], w = red hold: red share
     float4 toe_from;              // xyz = per-channel toe onset
     float4 toe_inv_span;          // xyz = 1 / max(last - from, 1e-6) (0 disables channel)
     float4 film_base_paper[81];   // xyz = exp(-base[w]*ln10) * paper_sens[0..2][w]
@@ -148,6 +148,14 @@ float applyToeChannel(float v, float fromC, float invSpanC, int ch)
     return v + lerp(d0, d1, f);
 }
 
+// Same as holdScreenReds in film/graph/screen_colour.hpp.
+float3 holdScreenReds(float3 r)
+{
+    float clear = max(min(r.y, r.z) - r.x, 0.0f);
+    float e     = clear * clear / (clear + max(gParams.d_max.w, 1e-6f));
+    return r + e * float3(gParams.unmix_row2.w, -gParams.unmix_row0.w, -gParams.unmix_row1.w);
+}
+
 [shader("compute")]
 [numthreads(4, 4, 4)]
 void buildDigitalReferenceLUT(uint3 tid : SV_DispatchThreadID)
@@ -165,7 +173,7 @@ void buildDigitalReferenceLUT(uint3 tid : SV_DispatchThreadID)
     }
 
     float3 rel = log(max(sumE, float3(1e-12f)) * gParams.inv_mid_e.xyz) * kInvLn10;
-    float3 u = unmixDigitalRef(rel);
+    float3 u = holdScreenReds(unmixDigitalRef(rel));
 
     if (gParams.use_toe != 0u) {
         u.x = applyToeChannel(u.x, gParams.toe_from.x, gParams.toe_inv_span.x, 0);

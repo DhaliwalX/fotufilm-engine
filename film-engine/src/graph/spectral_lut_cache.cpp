@@ -1114,7 +1114,8 @@ GpuTextureHandle SpectralLUTCache::getOrBuildDigitalReferenceLUT(const FilmMater
                                                                  float callier_blend,
                                                                  bool apply_toe_balance,
                                                                  DispatchStats* out_build_stats,
-                                                                 const std::array<float, 3>& custom_bands_nm)
+                                                                 const std::array<float, 3>& custom_bands_nm,
+                                                                 const ScreenRedHold& red_hold)
 {
     const bool useToe = apply_toe_balance && (opt_stock != nullptr) && !opt_stock->hd_curves[0].log_h.empty()
                         && (mat.layout != DensityLayout::MonoSilver);
@@ -1128,6 +1129,7 @@ GpuTextureHandle SpectralLUTCache::getOrBuildDigitalReferenceLUT(const FilmMater
     key = hashPod(callier_blend, key);
     key = hashPod(useToe, key);
     key = hashPod(hasCustomBands, key);
+    key = hashPod(red_hold, key);
     if (hasCustomBands) key = hashPod(custom_bands_nm, key);
     if ((useToe || hasCustomBands) && opt_stock && !opt_stock->hd_curves[0].log_h.empty()) {
         for (int c = 0; c < 3; ++c) {
@@ -1254,7 +1256,9 @@ GpuTextureHandle SpectralLUTCache::getOrBuildDigitalReferenceLUT(const FilmMater
                 for (uint32_t ix = 0; ix < kDim; ++ix) {
                     const double d0 = static_cast<double>(ix) * invN * mat.nominal_dmax[0];
                     auto r = readMoved(d0, d1, d2);
-                    for (int c = 0; c < 3; ++c) r[c] = applyToe(c, mapNeutral(c, r[c]));
+                    for (int c = 0; c < 3; ++c) r[c] = mapNeutral(c, r[c]);
+                    r = holdScreenReds(r, red_hold);
+                    for (int c = 0; c < 3; ++c) r[c] = applyToe(c, r[c]);
                     table[(static_cast<size_t>(iz) * kDim + iy) * kDim + ix] = {r[0], r[1], r[2], 0.0f};
                 }
             }
@@ -1291,7 +1295,7 @@ GpuTextureHandle SpectralLUTCache::getOrBuildDigitalReferenceLUT(const FilmMater
     DigitalReferenceBuildParamsGPU gpuParams{};
     gpuParams.lut_dim = kDim;
     gpuParams.use_toe = useToe ? 1u : 0u;
-    gpuParams.d_max   = {mat.nominal_dmax[0], mat.nominal_dmax[1], mat.nominal_dmax[2], 0.0f};
+    gpuParams.d_max   = {mat.nominal_dmax[0], mat.nominal_dmax[1], mat.nominal_dmax[2], red_hold.knee};
     gpuParams.inv_mid_e = {
         static_cast<float>(1.0 / std::max(midE[0], 1e-12)),
         static_cast<float>(1.0 / std::max(midE[1], 1e-12)),
@@ -1299,9 +1303,9 @@ GpuTextureHandle SpectralLUTCache::getOrBuildDigitalReferenceLUT(const FilmMater
         0.0f
     };
     const auto& rows = unmixer.linearRows();
-    gpuParams.unmix_row0 = {rows[0][0], rows[0][1], rows[0][2], 0.0f};
-    gpuParams.unmix_row1 = {rows[1][0], rows[1][1], rows[1][2], 0.0f};
-    gpuParams.unmix_row2 = {rows[2][0], rows[2][1], rows[2][2], 0.0f};
+    gpuParams.unmix_row0 = {rows[0][0], rows[0][1], rows[0][2], red_hold.green};
+    gpuParams.unmix_row1 = {rows[1][0], rows[1][1], rows[1][2], red_hold.blue};
+    gpuParams.unmix_row2 = {rows[2][0], rows[2][1], rows[2][2], red_hold.red};
 
     uint32_t activeFilm = 0u;
     for (size_t w = 0; w < kSpectralBands; ++w) {
