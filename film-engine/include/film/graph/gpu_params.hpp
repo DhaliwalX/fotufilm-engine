@@ -513,6 +513,160 @@ struct alignas(16) StreamDevelopParamsGPU {
 };
 static_assert(sizeof(StreamDevelopParamsGPU) == 160, "StreamDevelopParamsGPU layout mismatch");
 
+// Tables of the real-time stream (UpstreamExposeBaked, StreamBake*, StreamDeliverBakedFrag).
+struct alignas(16) ExposeBakeParamsGPU {
+    uint32_t size[4]  = {0u, 0u, 0u, 0u};             // nodes along luma, Cb, Cr
+    float    range[4] = {0.0f, 1.0f, 0.0f, 1.0f};     // first and last luma sample, first and last chroma sample
+};
+static_assert(sizeof(ExposeBakeParamsGPU) == 32, "ExposeBakeParamsGPU layout mismatch");
+
+struct alignas(16) ExposeBakedParamsGPU {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t halo_stride = 0;                         // 0 = no reduced halation source
+    uint32_t write_half = 0;
+    float    inv_size[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // xy = 1 / luma size, zw = chroma siting offset
+    float    code_to_table[4] = {1.0f, 0.0f, 1.0f, 0.0f};
+    float    gate_rect[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    gate_geom[4] = {-1.0f, 0.0f, 0.0f, 0.0f};
+};
+static_assert(sizeof(ExposeBakedParamsGPU) == 80, "ExposeBakedParamsGPU layout mismatch");
+
+struct alignas(16) BakeCurvesParamsGPU {
+    uint32_t width = 511u;
+    uint32_t curve_n = 256u;
+    uint32_t is_mono = 0u;
+    uint32_t has_grain = 0u;
+    float    logh_min = -4.0f;
+    float    logh_max = 3.0f;
+    float    grain_scale = 0.0f;
+    float    rho = 0.0f;
+    float    table_d_max[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+    float    grain_d_max[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+    float    layer_scale[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+    float    dir_lo[4] = {0.0f, 0.0f, 0.0f, 1.0f};    // w = rows per layer
+    float    dir_range[4] = {0.0f, 0.0f, 0.0f, 0.0f}; // w = 1 with DIR on
+};
+static_assert(sizeof(BakeCurvesParamsGPU) == 112, "BakeCurvesParamsGPU layout mismatch");
+
+struct alignas(16) BakeDeliverParamsGPU {
+    uint32_t size[4] = {0u, 0u, 0u, 0u};              // xyz = nodes, w = 1: signed square root
+    float    film[4] = {0.0f, 0.0f, 0.0f, 0.0f};      // x = bleach bypass, y = 1 for monochrome
+};
+static_assert(sizeof(BakeDeliverParamsGPU) == 32, "BakeDeliverParamsGPU layout mismatch");
+
+struct alignas(16) StreamBakedParamsGPU {
+    float    inv_size[4]     = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    inline_mtf[4]   = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    halo_weights[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    curve_map[4]    = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    table_scale[4]  = {1.0f, 1.0f, 1.0f, 0.0f};
+    float    table_bias[4]   = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    dir_map_scale[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    dir_map_bias[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    grain_geom[4]   = {0.0f, 0.0f, 0.0f, 0.0f}; // x = grain level entries per level, zw = dither offset
+    float    grain_mix[4]    = {1.0f, 0.0f, 1.0f, 0.0f};
+    float    grain_tile[4]   = {0.0f, 0.0f, 1.0f, 1.0f};
+    int32_t  grain_cells[4]  = {0, 0, 0, 1};          // z = cells per row
+    uint32_t grain_flags[4]  = {0u, 0u, 0u, 0u};
+};
+static_assert(sizeof(StreamBakedParamsGPU) == 208, "StreamBakedParamsGPU layout mismatch");
+
+struct alignas(16) PackGrainParamsGPU {
+    uint32_t tile_w = 1;
+    uint32_t tile_h = 1;
+    uint32_t phases = 1;
+    uint32_t border = 0;
+    float    scale = 1.0f;
+    float    bias = 0.0f;
+    float    pad1 = 0.0f;
+    float    pad2 = 0.0f;
+};
+static_assert(sizeof(PackGrainParamsGPU) == 32, "PackGrainParamsGPU layout mismatch");
+
+struct alignas(16) StreamScatterTapsParamsGPU {
+    uint32_t out_width = 0;
+    uint32_t out_height = 0;
+    uint32_t flags = 0;
+    uint32_t pad0 = 0;
+    float    tn_centre[4]    = {1.0f, 1.0f, 1.0f, 0.0f};
+    float    tn_inner[4]     = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    tn_outer[4]     = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    w_turb_near[4]  = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    w_turb_wide[4]  = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    w_halo_near[4]  = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    w_halo_base[4]  = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    ret_row0[4]     = {1.0f, 0.0f, 0.0f, 0.0f};
+    float    ret_row1[4]     = {0.0f, 1.0f, 0.0f, 0.0f};
+    float    ret_row2[4]     = {0.0f, 0.0f, 1.0f, 0.0f};
+    float    halo_weights[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    dir_row0[4]     = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    dir_row1[4]     = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    dir_row2[4]     = {0.0f, 0.0f, 0.0f, 0.0f};
+};
+static_assert(sizeof(StreamScatterTapsParamsGPU) == 240, "StreamScatterTapsParamsGPU layout mismatch");
+
+struct alignas(16) GrainCellsParamsGPU {
+    int32_t  origin_x = 0;
+    int32_t  origin_y = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t seed = 0;
+    uint32_t isotropic = 1u;
+    uint32_t mono = 0;
+    uint32_t phases = 1;
+    float    cell_px[2] = {1.0f, 1.0f};
+    float    tile[2] = {1.0f, 1.0f};
+    float    border = 0.0f;
+    float    pad0 = 0.0f;
+    float    pad1 = 0.0f;
+    float    pad2 = 0.0f;
+};
+static_assert(sizeof(GrainCellsParamsGPU) == 64, "GrainCellsParamsGPU layout mismatch");
+
+struct alignas(16) GrainAxesParamsGPU {
+    uint32_t count = 0;
+    int32_t  origin_x = 0;
+    int32_t  origin_y = 0;
+    uint32_t pad0 = 0;
+    float    cells_per_px[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+};
+static_assert(sizeof(GrainAxesParamsGPU) == 32, "GrainAxesParamsGPU layout mismatch");
+
+struct alignas(16) StreamTapBlurParamsGPU {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t pairs = 0;
+    uint32_t pad0 = 0;
+    float    step_uv[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    centre[4]  = {1.0f, 1.0f, 1.0f, 0.0f};
+    float    taps[32][4] = {};                        // xyz = weight per layer, w = distance in texels
+};
+static_assert(sizeof(StreamTapBlurParamsGPU) == 560, "StreamTapBlurParamsGPU layout mismatch");
+
+struct alignas(16) BakeReleaseParamsGPU {
+    uint32_t width = 511u;
+    uint32_t curve_n = 256u;
+    uint32_t polarity = 0u;
+    float    logh_min = -4.0f;
+    float    dmax_inv[4]  = {1.0f, 1.0f, 1.0f, 3.0f}; // w = logh_max
+    float    dir_kappa[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+    float    dir_gamma[4] = {1.0f, 1.0f, 1.0f, 0.0f};
+};
+static_assert(sizeof(BakeReleaseParamsGPU) == 64, "BakeReleaseParamsGPU layout mismatch");
+
+struct alignas(16) PreDirBakedParamsGPU {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    float    curve_scale = 0.0f;
+    float    curve_bias = 0.0f;
+    float    halo_weights[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    dir_row0[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    dir_row1[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float    dir_row2[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+};
+static_assert(sizeof(PreDirBakedParamsGPU) == 80, "PreDirBakedParamsGPU layout mismatch");
+
 struct alignas(16) ViewingBpcParamsGPU {
     float white_xyz_and_strength[4] = {0.95045593f, 1.0f, 1.08905775f, 0.0f};
     float scale_xyz_and_pad[4]      = {1.0f, 1.0f, 1.0f, 0.0f};
@@ -1524,6 +1678,50 @@ inline StreamScatterCombineParamsGPU buildStreamScatterCombineParams(
     return p;
 }
 
+// A Gaussian per layer as bilinear taps: one on the centre texel, one on each of the first
+// `singles` neighbours, and from there out one between every two texels. The layers' widths differ by up to four times but they share
+// the tap positions, so a pair is split between its texels as the layers' mean is; the pair's sum, and
+// the texels near the centre that carry most of a narrow layer, are exact for every layer. Texels past the last
+// pair allowed are folded into it.
+inline StreamTapBlurParamsGPU buildStreamTapBlurParams(uint32_t width, uint32_t height, bool vertical,
+                                                       const float sigma[3], int radius, int maxPairs = 32, int singles = 1) noexcept {
+    StreamTapBlurParamsGPU p{};
+    p.width      = width;
+    p.height     = height;
+    p.step_uv[2] = 1.0f / static_cast<float>(std::max(width, 1u));
+    p.step_uv[3] = 1.0f / static_cast<float>(std::max(height, 1u));
+    p.step_uv[vertical ? 1 : 0] = p.step_uv[vertical ? 3 : 2];
+    const int rad = std::clamp(radius, 0, 63);
+    float w[3][64] = {};
+    float mean[64] = {};
+    for (int c = 0; c < 3; ++c) {
+        float sum = 0.0f;
+        for (int k = 0; k <= rad; ++k) {
+            w[c][k] = computeGaussianTapWeightCPU(sigma[c], k);
+            sum += (k == 0 ? 1.0f : 2.0f) * w[c][k];
+        }
+        for (int k = 0; k <= rad; ++k) {
+            w[c][k] /= std::max(sum, 1e-12f);
+            mean[k] += w[c][k];
+        }
+        p.centre[c] = w[c][0];
+    }
+    float at[32] = {}, total[32] = {};
+    for (int k = 1; k <= rad; ++k) {
+        const int i = std::min((k <= singles) ? k - 1 : singles + (k - singles - 1) / 2, std::min(maxPairs, 32) - 1);
+        for (int c = 0; c < 3; ++c) p.taps[i][c] += w[c][k];
+        at[i]    += mean[k] * static_cast<float>(k);
+        total[i] += mean[k];
+        p.pairs = static_cast<uint32_t>(i + 1);
+    }
+    for (uint32_t i = 0; i < p.pairs; ++i) {
+        const int  lone  = std::max(singles, 1);
+        const float first = static_cast<float>(lone + 1 + 2 * (static_cast<int>(i) - lone));
+        p.taps[i][3] = (static_cast<int>(i) < lone) ? static_cast<float>(i + 1u) : ((total[i] > 1e-20f) ? std::min(at[i] / total[i], first + 1.0f) : first);
+    }
+    return p;
+}
+
 struct ScatterBlurSet {
     BlurParamsGPU bh_tn{}, bv_tn{};
     BlurParamsGPU bh_tw{}, bv_tw{};
@@ -1989,6 +2187,37 @@ inline float mediumMtfGrainVarScale(float sigma_mm, float sharpen = 0.0f) noexce
         - (2.0f * a * s1d) / (g2 + 0.5f * (s1Sq + s2Sq))
         + (s1d * s1d) / (g2 + s2Sq));
     return std::clamp(atten, 0.05f, 1.5f);
+}
+
+struct alignas(16) StreamDeliverMediumParamsGPU {
+    float inv_size[4]    = {0.0f, 0.0f, 0.0f, 0.0f};  // xy = 1 / frame size, z = taps per axis, w = 1 for monochrome
+    float taps[5][4]     = {};                        // x = distance in pixels, y = weight
+};
+static_assert(sizeof(StreamDeliverMediumParamsGPU) == 96, "StreamDeliverMediumParamsGPU layout mismatch");
+
+// The kernel of MediumMtfDensity2D as at most five bilinear taps an axis with the same weight on every
+// texel. Returns 0 where it does not come out in five: neighbours of opposite sign cannot share a tap.
+inline uint32_t buildMediumMtfTaps(const MediumMtf2DParamsGPU& m, float taps[5][4]) noexcept {
+    const float w[5] = {m.w0_3[0], m.w0_3[1], m.w0_3[2], m.w0_3[3], m.w4_pad[0]};
+    const int rad = std::clamp(m.radius, 0, 4);
+    uint32_t n = 0;
+    auto put = [&](float at, float weight) { taps[n][0] = at; taps[n][1] = weight; ++n; };
+    if (rad == 1 && w[0] > 0.0f && w[1] >= 0.0f) {
+        const float half = 0.5f * w[0] + w[1];
+        put(-w[1] / half, half);
+        put(w[1] / half, half);
+        return n;
+    }
+    put(0.0f, w[0]);
+    for (int k = 1; k <= rad; k += 2) {
+        const float a = w[k], b = (k < rad) ? w[k + 1] : 0.0f;
+        const float sum = a + b;
+        if (a * b < 0.0f) return 0u;
+        if (std::abs(sum) < 1e-9f) continue;
+        put(-(static_cast<float>(k) + b / sum), sum);
+        put(static_cast<float>(k) + b / sum, sum);
+    }
+    return n;
 }
 
 } // namespace film::graph

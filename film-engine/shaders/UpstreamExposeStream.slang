@@ -4,9 +4,10 @@
 //   - Optional direct bi-planar YCbCr camera plane ingest (-DFILM_YCBCR_INPUT) eliminating the intermediate
 //     full-res RGBA16F scene texture (~133 MB DRAM traffic saved per 4K frame!).
 //
-// Built twice via manifest.json:
+// Built three times via manifest.json:
 //   upstream_expose_stream       (entry upstreamExposeStream):      RGBA16F scene input
 //   upstream_expose_stream_ycbcr (entry upstreamExposeStreamYCbCr): direct YCbCr luma+chroma input
+//   upstream_expose_bake         (entry upstreamExposeBake):        the YCbCr chain as one 3D table
 //
 // Canonical bindings (non-YCbCr):
 //   buffers:  0=Uniform
@@ -65,7 +66,16 @@ struct UpstreamExposeStreamParams {
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<UpstreamExposeStreamParams> gParams;
-#ifdef FILM_YCBCR_INPUT
+#ifdef FILM_EXPOSE_BAKE
+struct ExposeBakeParams {
+    uint4  size;  // xyz = nodes along luma, Cb, Cr
+    float4 range; // x, y = first and last luma sample, z, w = first and last chroma sample
+};
+[[vk::binding(1, 0)]] ConstantBuffer<ExposeBakeParams>           gBake;
+[[vk::binding(2, 0)]] Texture3D<float4>                          gExposureLut;
+[[vk::binding(3, 0)]] [format("rgba16f")] WTexture3D<float4>     gBakedOut;
+[[vk::binding(4, 0)]] SamplerState                               gLinearSampler;
+#elif defined(FILM_YCBCR_INPUT)
 [[vk::binding(1, 0)]] Texture2D<float4>                          gLumaIn;
 [[vk::binding(2, 0)]] Texture2D<float4>                          gChromaIn;
 [[vk::binding(3, 0)]] Texture3D<float4>                          gExposureLut;
@@ -82,7 +92,9 @@ struct UpstreamExposeStreamParams {
 [[vk::binding(6, 0)]] SamplerState                               gLinearSampler;
 #endif
 
+#ifndef FILM_EXPOSE_BAKE
 groupshared float4 sHaloAccum[256]; // 4 KB: rgb = exposed, w = valid (1 or 0)
+#endif
 
 #ifdef FILM_YCBCR_INPUT
 float decodeHlgSceneLight(float signal)
@@ -108,16 +120,14 @@ float decodeAppleLogSceneLight(float code)
     return sqrt(v * (1.0f / 47.28711236f)) - 0.05641088f;
 }
 
-float3 decodeYCbCrSample(float2 uv, int2 lumaPx, bool exactLuma)
+// Linear Rec.2020 of one camera code value; y and c are plane samples in [0, 1].
+float3 decodeYCbCrCodes(float ySample, float2 cSample)
 {
-    float2 chromaUv = uv + gParams.ycbcr_scale_chroma_gain.yz;
     if (gParams.ycbcr_mode == 0u) {
         // 10-bit video-range BT.2020 YCbCr left-justified in r16Unorm / rg16Unorm (x420)
         const float toCode = 65535.0f / 64.0f;
-        float y10 = (exactLuma
-            ? gLumaIn.Load(int3(lumaPx.x, lumaPx.y, 0)).x
-            : gLumaIn.SampleLevel(gLinearSampler, uv, 0.0f).x) * toCode;
-        float2 c10 = gChromaIn.SampleLevel(gLinearSampler, chromaUv, 0.0f).xy * toCode;
+        float y10 = ySample * toCode;
+        float2 c10 = cSample * toCode;
         float y = (y10 - 64.0f) * (1.0f / 876.0f);
         float u = (c10.x - 512.0f) * (1.0f / 896.0f);
         float v = (c10.y - 512.0f) * (1.0f / 896.0f);
@@ -141,10 +151,8 @@ float3 decodeYCbCrSample(float2 uv, int2 lumaPx, bool exactLuma)
         return max(lin, float3(0.0f)) * gParams.ycbcr_scale_chroma_gain.x;
     } else {
         // 8-bit BT.709 YCbCr (NV12) + sRGB EOTF + primaries matrix -> linear Rec.2020
-        float yCode = (exactLuma
-            ? gLumaIn.Load(int3(lumaPx.x, lumaPx.y, 0)).x
-            : gLumaIn.SampleLevel(gLinearSampler, uv, 0.0f).x) * 255.0f;
-        float2 cCode = gChromaIn.SampleLevel(gLinearSampler, chromaUv, 0.0f).xy * 255.0f;
+        float yCode = ySample * 255.0f;
+        float2 cCode = cSample * 255.0f;
         bool fullRange = (gParams.ycbcr_source_a != 0u);
         float y = fullRange ? (yCode * (1.0f / 255.0f)) : ((yCode - 16.0f) * (1.0f / 219.0f));
         float invC = fullRange ? (1.0f / 255.0f) : (1.0f / 224.0f);
@@ -169,6 +177,16 @@ float3 decodeYCbCrSample(float2 uv, int2 lumaPx, bool exactLuma)
     }
 }
 
+#ifndef FILM_EXPOSE_BAKE
+float3 decodeYCbCrSample(float2 uv, int2 lumaPx, bool exactLuma)
+{
+    float ySample = exactLuma
+        ? gLumaIn.Load(int3(lumaPx.x, lumaPx.y, 0)).x
+        : gLumaIn.SampleLevel(gLinearSampler, uv, 0.0f).x;
+    float2 cSample = gChromaIn.SampleLevel(gLinearSampler, uv + gParams.ycbcr_scale_chroma_gain.yz, 0.0f).xy;
+    return decodeYCbCrCodes(ySample, cSample);
+}
+
 float3 loadSceneRec2020(uint2 px)
 {
     float2 invExt = float2(1.0f / float(gParams.width), 1.0f / float(gParams.height));
@@ -188,25 +206,12 @@ float3 loadSceneRec2020(uint2 px)
     }
     return scene * gParams.ycbcr_scale_chroma_gain.w;
 }
+#endif // !FILM_EXPOSE_BAKE
 #endif
 
-float3 evaluateExposurePixel(uint2 px)
+// Layer exposure of linear Rec.2020 scene light behind a gate that passes `gatePass` of it.
+float3 exposeRec2020(float3 rec2020, float gatePass)
 {
-    int gx = int(px.x) + gParams.roi_offset_x;
-    int gy = int(px.y) + gParams.roi_offset_y;
-    float gatePass = evalGateTransmission(float(gx), float(gy), gParams.gate_rect, gParams.gate_geom.x, gParams.gate_geom.y);
-    if (gatePass <= 0.0f) {
-        return float3(0.0f);
-    }
-
-#ifdef FILM_YCBCR_INPUT
-    float3 rec2020 = loadSceneRec2020(px);
-#else
-    int sx = clamp(gx, 0, int(gParams.scene_width) - 1);
-    int sy = clamp(gy, 0, int(gParams.scene_height) - 1);
-    float3 rec2020 = gSceneIn.Load(int3(sx, sy, 0)).xyz;
-#endif
-
     // 1. Continuous scene-referred HDR highlight range compression
     float keptHeadroom = 1.0f;
     if (gParams.hdr_headroom > 1.0f) {
@@ -327,6 +332,41 @@ float3 evaluateExposurePixel(uint2 px)
     return clamp(exposed, float3(0.0f), float3(65000.0f));
 }
 
+#ifdef FILM_EXPOSE_BAKE
+// Exposure as a function of the camera's code value alone, for upstream_expose_baked: node (0,0,0) is
+// (y_lo, c_lo, c_lo) and the last node (y_hi, c_hi, c_hi). Stored as a square root, which is close to
+// linear in the code for both halves of HLG, so the trilinear read-back stays accurate.
+[shader("compute")]
+[numthreads(4, 4, 4)]
+void upstreamExposeBake(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= gBake.size.x || tid.y >= gBake.size.y || tid.z >= gBake.size.z) return;
+    float3 t = float3(tid) / float3(gBake.size.xyz - uint3(1u));
+    float y = lerp(gBake.range.x, gBake.range.y, t.x);
+    float2 c = lerp(float2(gBake.range.z), float2(gBake.range.w), t.yz);
+    float3 rec2020 = decodeYCbCrCodes(y, c) * gParams.ycbcr_scale_chroma_gain.w;
+    gBakedOut.Store(tid, float4(sqrt(exposeRec2020(rec2020, 1.0f)), 1.0f));
+}
+#else
+float3 evaluateExposurePixel(uint2 px)
+{
+    int gx = int(px.x) + gParams.roi_offset_x;
+    int gy = int(px.y) + gParams.roi_offset_y;
+    float gatePass = evalGateTransmission(float(gx), float(gy), gParams.gate_rect, gParams.gate_geom.x, gParams.gate_geom.y);
+    if (gatePass <= 0.0f) {
+        return float3(0.0f);
+    }
+
+#ifdef FILM_YCBCR_INPUT
+    float3 rec2020 = loadSceneRec2020(px);
+#else
+    int sx = clamp(gx, 0, int(gParams.scene_width) - 1);
+    int sy = clamp(gy, 0, int(gParams.scene_height) - 1);
+    float3 rec2020 = gSceneIn.Load(int3(sx, sy, 0)).xyz;
+#endif
+    return exposeRec2020(rec2020, gatePass);
+}
+
 #ifdef FILM_YCBCR_INPUT
 [shader("compute")]
 [numthreads(16, 16, 1)]
@@ -388,3 +428,4 @@ void upstreamExposeStream(uint3 tid : SV_DispatchThreadID, uint3 gid : SV_GroupI
         }
     }
 }
+#endif // FILM_EXPOSE_BAKE

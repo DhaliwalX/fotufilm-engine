@@ -281,6 +281,10 @@ struct StreamConfig {
     bool     apply_ema_auto_exposure  = false; // Applies smoothed exposure offset (for uncalibrated/live camera)
     float    ema_target_ev_strength   = 1.0f;
     bool     enable_cholesky_gh       = true;  // Adaptive preview-scale grain expectation correction (when export_width_px > width)
+    // Frames between two live print-tone meterings on the asynchronous path; 0 = 2, which is 30 a
+    // second at 60 fps. A 120 fps camera should ask for 4.
+    uint32_t meter_interval_frames    = 0u;
+    bool     realtime                 = false;   // read at prepare: table-driven shaders for a live camera
     uint32_t ofx_io_flags             = 0u;    // OFX Metal buffer flags: bit 0 = premultiplied alpha, bit 1 = fit gamut
 };
 
@@ -396,6 +400,9 @@ private:
         compute::GpuBufferHandle  ubo_meter_dev{};
         compute::GpuBufferHandle  ubo_meter_grid{};
         compute::GpuBufferHandle  buf_meter_grid{};
+        compute::GpuBufferHandle  buf_grain_cells{};   // per-cell grain draws of this slot's frame
+        uint64_t                  grain_cells_bytes = 0;
+        uint64_t                  grain_cells_hash = 0;
         bool                      has_pending_stats = false;
         bool                      has_pending_meter = false;
         uint32_t                  pending_meter_w = 64u;
@@ -558,6 +565,48 @@ private:
 
     compute::GpuTextureHandle  tex_ofx_in_{};
     compute::GpuTextureHandle  tex_ofx_out_{};
+
+    // Real-time tables (Metal): every function of a pixel's own value is read from a table that is
+    // rebuilt on the GPU, inside the frame that needs it, only when its inputs change. A hash of 0
+    // means the table's content is unknown.
+    compute::GpuTextureHandle  tex_exp_packed_{};      // full-size layer exposure, shared exponent
+    compute::GpuTextureHandle  tex_baked_exposure_{};  // camera code value -> sqrt(layer exposure)
+    compute::GpuTextureHandle  tex_baked_curves_{};    // film curves, grain amplitude, neutral DIR
+    compute::GpuTextureHandle  tex_baked_deliver_{};   // film density -> display value
+    compute::GpuTextureHandle  tex_baked_release_{};   // coupler release over exposure
+    compute::GpuTextureHandle  tex_grain_packed_{};    // grain atlas in the order the frame reads it
+    uint64_t                   packed_grain_hash_ = 0;
+    graph::PackGrainParamsGPU  packed_grain_{};
+    compute::GpuTextureHandle  tex_scatter_c_hn_{};    // near halo on the smallest tier, when it is wide
+    uint64_t                   baked_exposure_hash_ = 0;
+    uint64_t                   baked_release_hash_ = 0;
+    uint64_t                   baked_curves_hash_ = 0;
+    uint64_t                   baked_deliver_hash_ = 0;
+    compute::GpuComputePipelineHandle pso_bake_exposure_{};
+    compute::GpuComputePipelineHandle pso_expose_baked_{};
+    compute::GpuComputePipelineHandle pso_bake_curves_{};
+    compute::GpuComputePipelineHandle pso_bake_deliver_{};
+    compute::GpuComputePipelineHandle pso_bake_release_{};
+    compute::GpuComputePipelineHandle pso_pre_dir_baked_{};
+    compute::GpuComputePipelineHandle pso_grain_cells_{};
+    compute::GpuComputePipelineHandle pso_pack_grain_{};
+    compute::GpuComputePipelineHandle pso_scatter_taps_{};
+    compute::GpuComputePipelineHandle pso_blur_taps_{};
+    compute::GpuComputePipelineHandle pso_grain_axes_{};
+    compute::GpuComputePipelineHandle pso_bake_grain_levels_{};
+    compute::GpuBufferHandle  buf_grain_axes_{};     // lattice coordinate terms per column and row
+    compute::GpuBufferHandle  buf_grain_levels_{};   // 1 / RMS and skewness over grain level
+    compute::GpuRenderPipelineHandle pso_baked_density_{};        // the baked fragments, drawing density
+    compute::GpuRenderPipelineHandle pso_baked_density_grain_{};
+    compute::GpuRenderPipelineHandle pso_deliver_medium_{};
+    compute::GpuTextureHandle tex_baked_density_{};
+    compute::GpuTextureHandle tex_scatter_d_a_{};    // the widest base halos, half of tier C
+    compute::GpuTextureHandle tex_scatter_d_b_{};
+    compute::GpuTextureHandle tex_dir_eighth_a_{};   // wide DIR diffusion
+    compute::GpuTextureHandle tex_dir_eighth_b_{};
+    uint64_t grain_axes_hash_ = 0;
+    compute::GpuRenderPipelineHandle  pso_baked_deliver_{};
+    compute::GpuRenderPipelineHandle  pso_baked_deliver_grain_{};
 
     // Pre-resolved pipelines & PINNED LUTs cached at prepare() time
     compute::GpuComputePipelineHandle pso_expose_{};

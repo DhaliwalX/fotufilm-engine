@@ -31,6 +31,7 @@ MTLPixelFormat toMetalFormat(PixelFormat fmt) noexcept {
         case PixelFormat::RG8Unorm:     return MTLPixelFormatRG8Unorm;
         case PixelFormat::R16Unorm:     return MTLPixelFormatR16Unorm;
         case PixelFormat::RG16Unorm:    return MTLPixelFormatRG16Unorm;
+        case PixelFormat::RGB9E5Float:  return MTLPixelFormatRGB9E5Float;
     }
     return MTLPixelFormatRGBA16Float;
 }
