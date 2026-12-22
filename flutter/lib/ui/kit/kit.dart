@@ -9,6 +9,7 @@ export 'icons.dart';
 export 'menu.dart';
 export 'popover.dart';
 export 'progress_bar.dart';
+export 'progress_ring.dart';
 export 'scroll.dart';
 export 'section.dart';
 export 'segmented_control.dart';

@@ -19,7 +19,7 @@ import '../workspace/overlays.dart';
 import '../workspace/picture.dart';
 import '../workspace/startup_progress.dart';
 import 'gallery_dialogs.dart';
-import 'phone_editor.dart' show RoundButton;
+import 'phone_editor.dart' show PhoneButton;
 
 /// The gallery's warm white: the brand and the headings.
 const _warm = Color(0xFFFFF0F0);
@@ -145,7 +145,7 @@ class _PhoneGalleryState extends State<PhoneGallery> {
   }
 }
 
-/// Back while a roll is open, then Open and Settings.
+/// Close while a roll is open, then Open and Settings.
 class _TopBar extends StatelessWidget {
   const _TopBar({required this.commands});
   final EditorCommands commands;
@@ -157,13 +157,18 @@ class _TopBar extends StatelessWidget {
     return SizedBox(
       height: PhoneMetrics.topBar,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10),
+        padding: const EdgeInsets.symmetric(horizontal: PhoneMetrics.barPadding),
         child: Row(children: [
-          if (roll != null) _BackPill(onPressed: () => gallery.showRoll(null)),
+          if (roll != null)
+            PhoneButton(
+              icon: 'fotu.ui.close',
+              label: 'Close roll',
+              onPressed: () => gallery.showRoll(null),
+            ),
           const Spacer(),
           Builder(
-            builder: (anchor) => RoundButton(
-              glyph: 'fotu.ui.add',
+            builder: (anchor) => PhoneButton(
+              icon: 'fotu.ui.add',
               label: 'Open',
               onPressed: editor.exporting || gallery.closing
                   ? null
@@ -176,9 +181,9 @@ class _TopBar extends StatelessWidget {
                       ]),
             ),
           ),
-          const SizedBox(width: 6),
-          RoundButton(
-            glyph: 'fotu.ui.settings',
+          const SizedBox(width: PhoneMetrics.buttonGap),
+          PhoneButton(
+            icon: 'fotu.ui.settings',
             label: 'Settings',
             onPressed: () => editor.dialogs.request(AppDialog.settings),
           ),
@@ -186,38 +191,6 @@ class _TopBar extends StatelessWidget {
       ),
     );
   }
-}
-
-/// The way back out of a roll.
-class _BackPill extends StatelessWidget {
-  const _BackPill({required this.onPressed});
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) => Semantics(
-        button: true,
-        label: 'Back',
-        excludeSemantics: true,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onPressed,
-          child: Container(
-            height: PhoneMetrics.roundButton,
-            padding: const EdgeInsets.only(left: 8, right: 13),
-            decoration: BoxDecoration(
-              color: const Color(0xFF202020),
-              borderRadius: BorderRadius.circular(PhoneMetrics.roundButton / 2),
-              border: Border.all(color: const Color(0x1FFFFFFF), width: .5),
-            ),
-            child: Row(mainAxisSize: MainAxisSize.min, children: [
-              const AppIcon('chevronLeft', size: 14),
-              const SizedBox(width: 3),
-              Text('Back',
-                  style: editorText(context, size: TextSizes.section, weight: FontWeight.w500)),
-            ]),
-          ),
-        ),
-      );
 }
 
 /// The wordmark over what the app is for.
@@ -275,10 +248,9 @@ class _Heading extends StatelessWidget {
         ),
         const SizedBox(width: 8),
         Builder(
-          builder: (anchor) => RoundButton(
-            glyph: 'fotu.ui.more',
-            label: 'Roll',
-            size: 27,
+          builder: (anchor) => QuietButton(
+            icon: 'fotu.ui.more',
+            tooltip: 'Roll',
             opensMenu: true,
             onPressed: () =>
                 showMenu(anchor, alignEnd: true, width: 200, rollMenu(anchor, editor, roll)),

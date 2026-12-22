@@ -149,8 +149,9 @@ class Catalogue {
 
   /// `vogel` is whether Vogel renders the photograph; its own controls are left out otherwise.
   /// `halide` is whether Halide does; the halation shape only it reads is left out otherwise.
+  /// `vogelOnly` is a host without Halide, `browser` the browser's smaller one.
   static bool profileControlAvailable(Json c, Json edit, Json? stock,
-      {bool vogelOnly = false, bool vogel = true, bool halide = true}) {
+      {bool vogelOnly = false, bool browser = false, bool vogel = true, bool halide = true}) {
     if (c['section'] == 'hdrHighlights') return true;
     if (c['section'] == 'printHdr') {
       final medium = (edit['medium'] ?? stock?['defaultMedium'] ?? 'screen') as String;
@@ -159,10 +160,8 @@ class Catalogue {
     final available = (stock?['available'] as List?) ?? const [];
     if (!available.contains(c['field'])) return false;
     final field = c['field'] as String?;
-    if (vogelOnly &&
-        (field == 'estimatedHalation' || field == 'grainModel' || field == 'labScanDodging')) {
-      return false;
-    }
+    if (vogelOnly && (field == 'estimatedHalation' || field == 'grainModel')) return false;
+    if (browser && field == 'labScanDodging') return false;
     if (!halide && field == 'estimatedHalation') return false;
     final medium = profileMedium(edit, stock);
     bool flag(String key) => medium?[key] == true;
@@ -233,12 +232,12 @@ class Catalogue {
 
   /// The controls of `fields` this film and medium offer, in catalogue order.
   List<Json> profileFields(List<String> fields, Json edit, Json? stock,
-          {bool vogelOnly = false, bool vogel = true, bool halide = true}) =>
+          {bool vogelOnly = false, bool browser = false, bool vogel = true, bool halide = true}) =>
       [
         for (final c in profileControls)
           if (fields.contains(c['field']) &&
               profileControlAvailable(c, edit, stock,
-                  vogelOnly: vogelOnly, vogel: vogel, halide: halide))
+                  vogelOnly: vogelOnly, browser: browser, vogel: vogel, halide: halide))
             profileControl(c, edit, stock),
       ];
 

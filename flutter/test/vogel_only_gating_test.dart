@@ -15,9 +15,12 @@ import 'package:fotufilm_flutter/ui/theme/theme.dart';
 import 'package:fotufilm_flutter/ui/workspace/toolbar.dart';
 
 class _VogelOnlyEngine implements EngineConnection {
+  final calls = <String>[];
+
   @override
   Future<EngineReply> call(String method,
       [Map<String, dynamic> params = const {}, Uint8List? payload]) async {
+    calls.add(method);
     if (method == 'prepare') {
       return EngineReply(<String, dynamic>{
         'renderEngine': 'vogel',
@@ -63,6 +66,34 @@ class _VogelOnlyEngine implements EngineConnection {
   bool get picturesAreDisplayP3 => true;
   @override
   bool get opensPaths => false;
+}
+
+/// Android: Vogel alone, behind the native host.
+class _VogelOnlyNativeEngine extends _VogelOnlyEngine {
+  _VogelOnlyNativeEngine({this.starts = true});
+  final bool starts;
+
+  @override
+  Future<EngineReply> call(String method,
+      [Map<String, dynamic> params = const {}, Uint8List? payload]) async {
+    if (method == 'setRenderEngine' && !starts) throw StateError('no driver');
+    final reply = await super.call(method, params, payload);
+    return method == 'setRenderEngine'
+        ? EngineReply(<String, dynamic>{'renderEngine': 'vogel', 'backendName': 'Vogel/Vulkan'}, null)
+        : reply;
+  }
+
+  @override
+  Map<String, dynamic> get capabilities => const {
+        'renderEngines': [
+          {'id': 'vogel', 'label': 'Vogel (Vulkan)'},
+        ],
+        'pipelineStages': false,
+        'hdrExport': true,
+        'imageExportTypes': ['image/png', 'image/jpeg'],
+      };
+  @override
+  bool get opensPaths => true;
 }
 
 Json _stock() => {
@@ -170,6 +201,42 @@ void main() {
     final grainPages = decks.pages(PhoneDeck.film);
     expect(grainPages, isNot(contains(DeckPage.grainModel)));
     expect(grainPages, contains(DeckPage.grainAdjust));
+  });
+
+  test('a native host with Vogel alone starts it and keeps the tools the browser leaves out',
+      () async {
+    final editor = EditorModel(catalogue);
+    final engine = _VogelOnlyNativeEngine();
+    // An earlier version's choice of an engine this build no longer has.
+    editor.settings.set('renderEngine', 'halide');
+    await editor.adoptRenderEngine(engine);
+    editor.engine = engine;
+    await editor.loadStocks();
+
+    expect(engine.calls.first, 'setRenderEngine');
+    expect(editor.isVogelEngine, isTrue);
+    expect(editor.error, isNull);
+    expect(editor.isVogelOnly, isTrue);
+    expect(editor.isBrowser, isFalse);
+    expect(editor.supportsPipelineStages, isFalse);
+    expect(editor.supportsPhotoQuality, isFalse);
+    expect(editor.supportsPhotoHDR, isTrue);
+
+    final stock = editor.stocks.first;
+    final edit = {'stock': 'gold200', 'medium': 'screen', 'profile': <String, dynamic>{}};
+    bool offers(String field) => editor.catalogue
+        .profileFields([field], edit, stock, vogelOnly: true, halide: false)
+        .isNotEmpty;
+    expect(offers('grainModel'), isFalse);
+    expect(offers('estimatedHalation'), isFalse);
+    expect(offers('filmGrainSize'), isTrue);
+  });
+
+  test('a native host whose only engine cannot start says what the device lacks', () async {
+    final editor = EditorModel(catalogue);
+    await expectLater(
+        editor.adoptRenderEngine(_VogelOnlyNativeEngine(starts: false)),
+        throwsA(predicate((e) => '$e'.contains('Vulkan 1.1') && '$e'.contains('no driver'))));
   });
 
   testWidgets('toolbar shows small engine activity loader on right side while working',

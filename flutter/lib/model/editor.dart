@@ -151,17 +151,21 @@ class EditorModel extends ChangeNotifier implements RenderHost {
   /// Lab-Grade Digital Reference v2 defaults and interactive PrintMeterGrid Meter Region).
   bool get isVogelEngine => _activeRenderEngine == 'vogel';
 
-  /// True on platforms locked exclusively to Slang/Vogel (e.g. WebGPU browser app), where
-  /// Halide-only controls (Halation Model, Grain Model, Estimated Halation, Regional tone,
-  /// Lab Scan Dodging, Inspect pipeline, HEIC HDR / Photo Quality) are hidden.
+  /// True where the host has Vogel alone (Android, and the browser): what only Halide reads (the
+  /// grain and halation models, Accurate / Fast, Inspect pipeline) is hidden, and there is no
+  /// engine to choose.
   bool get isVogelOnly => renderEngines.length == 1 && isVogelEngine;
+
+  /// True in the browser, whose engine is a smaller host than the native one: Regional tone, Lab
+  /// Scan Dodging and HDR photo exports are hidden there.
+  bool get isBrowser => engine?.opensPaths == false;
 
   /// Whether per-stage pipeline inspection sidecars are supported by the active engine.
   bool get supportsPipelineStages => !isVogelOnly && engine?.capabilities['pipelineStages'] != false;
 
   /// Whether photo exports support HDR on this host.
   bool get supportsPhotoHDR =>
-      !isVogelOnly &&
+      !isBrowser &&
       (engine?.capabilities['hdrExport'] == true ||
           ((engine?.capabilities['imageExportTypes'] as List?) ?? const [])
               .any(hdrStillTypes.contains));
@@ -218,12 +222,20 @@ class EditorModel extends ChangeNotifier implements RenderHost {
 
   /// Counted, since a row rebuilt for another film may let go of its old one after a new row
   /// took it.
-  void showFilmRow(String id, bool shown) {
-    final count = (_shownFilmRows[id] ?? 0) + (shown ? 1 : -1);
+  void showFilmRow(String id, bool shown) => _showRow(_shownFilmRows, id, shown);
+
+  /// The output media on screen (PhoneMedia), as [shownFilmRows] is for films.
+  @override
+  Set<String> get shownMediumRows => library.open ? const {} : _shownMediumRows.keys.toSet();
+  final Map<String, int> _shownMediumRows = {};
+  void showMediumRow(String id, bool shown) => _showRow(_shownMediumRows, id, shown);
+
+  void _showRow(Map<String, int> rows, String id, bool shown) {
+    final count = (rows[id] ?? 0) + (shown ? 1 : -1);
     if (count > 0) {
-      _shownFilmRows[id] = count;
+      rows[id] = count;
     } else {
-      _shownFilmRows.remove(id);
+      rows.remove(id);
     }
     if (shown) renderer?.developShown();
   }
@@ -522,6 +534,17 @@ class EditorModel extends ChangeNotifier implements RenderHost {
       // ignore any legacy persisted engine preference so existing sessions migrate seamlessly.
       final only = offered.first['id'] as String?;
       if (only != null && only.isNotEmpty) _activeRenderEngine = only;
+      // A native host's only engine starts here, so a device that cannot run it says so at once.
+      if (only == 'vogel' && engine.opensPaths) {
+        startup.value = StartupState.preparing('Vogel');
+        try {
+          final started = await engine.call('setRenderEngine', {'engine': only});
+          backendName = started.json['backendName'] as String? ?? backendName;
+        } catch (e) {
+          throw StateError('Fotufilm needs a graphics chip with Vulkan 1.1, and could not use '
+              'the one in this device.\n$e');
+        }
+      }
     } else {
       // Vogel is the default; an engine someone picked in Settings is their choice, and only
       // a choice is held to strictly. The default on a host that cannot run Vogel stays on the

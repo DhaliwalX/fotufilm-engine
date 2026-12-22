@@ -19,8 +19,11 @@ import 'vogel_intro_dialog.dart';
 /// plug-ins when the window comes back to the front: either may have changed behind it. It takes
 /// no room of its own.
 class AppDialogHost extends StatefulWidget {
-  const AppDialogHost({super.key, required this.editor});
+  const AppDialogHost({super.key, required this.editor, this.phone = false});
   final EditorModel editor;
+
+  /// A phone's screen, where Settings is a page of its own rather than a dialog.
+  final bool phone;
 
   @override
   State<AppDialogHost> createState() => _AppDialogHostState();
@@ -57,8 +60,10 @@ class _AppDialogHostState extends State<AppDialogHost> {
       dialogs
         ..open = requested
         ..requested = null;
-      _shown = showModal(context, (close) => _dialog(requested),
-          dismissible: requested != AppDialog.update && requested != AppDialog.vogelIntro);
+      _shown = widget.phone && requested == AppDialog.settings
+          ? showPage(context, (close) => _dialog(requested))
+          : showModal(context, (close) => _dialog(requested),
+              dismissible: requested != AppDialog.update && requested != AppDialog.vogelIntro);
       _watch(_shown!, requested);
     } else if (dialogs.open == null && _shown != null) {
       final shown = _shown!;
@@ -83,7 +88,7 @@ class _AppDialogHostState extends State<AppDialogHost> {
     final editor = widget.editor;
     void close() => dialogs.close(dialog);
     return switch (dialog) {
-      AppDialog.settings => SettingsDialog(editor: editor, onClose: close),
+      AppDialog.settings => SettingsDialog(editor: editor, onClose: close, page: widget.phone),
       AppDialog.plugins => PluginsDialog(editor: editor, onClose: close),
       AppDialog.filmPack => FilmPackNotice(editor: editor, onClose: close),
       AppDialog.update => UpdateDialog(editor: editor, onClose: close),

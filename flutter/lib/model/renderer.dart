@@ -49,6 +49,9 @@ abstract interface class RenderHost {
   /// The film rows on screen ('' for Normal): only their pictures develop.
   Set<String> get shownFilmRows;
 
+  /// The output media on screen, by medium id: only their pictures develop.
+  Set<String> get shownMediumRows;
+
   /// Options the shown picture's develops carry beyond the edit (cropMode, stage, difference,
   /// showMask, printFrame); small pictures never carry them.
   Json renderOptions(PhotoDocument doc);
@@ -686,6 +689,7 @@ class Renderer {
       if (doc.history.group == null) {
         await _presetThumbnails(doc);
         await _filmThumbnails(doc);
+        await _mediumThumbnails(doc);
       }
     } catch (_) {
       // Small pictures are a convenience; the next settle tries again.
@@ -764,6 +768,22 @@ class Renderer {
       final key = keys.where((k) => shown.contains(k) && !set.fresh.contains(k)).firstOrNull;
       if (key == null) return;
       await _thumbnail(doc, set, key, thumbnailEdit(doc.edit, key.isEmpty ? null : key), 160);
+    }
+  }
+
+  /// Each output medium on screen: the photograph on its film, printed on that medium.
+  Future<void> _mediumThumbnails(PhotoDocument doc) async {
+    final set = doc.mediumThumbnails;
+    set.renew(jsonEncode(Map<String, dynamic>.of(doc.edit)
+      ..remove('medium')
+      ..remove('mediumFollowsFilm')));
+    while (!_stale(doc)) {
+      final key = host.shownMediumRows.where((k) => !set.fresh.contains(k)).firstOrNull;
+      if (key == null) return;
+      final edit = thumbnailEdit(doc.edit, doc.edit['stock'] as String?)
+        ..['medium'] = key
+        ..['mediumFollowsFilm'] = false;
+      await _thumbnail(doc, set, key, edit, 160);
     }
   }
 

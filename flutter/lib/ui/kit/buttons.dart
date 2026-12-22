@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import '../theme/theme.dart';
 import 'focus.dart';
 import 'icons.dart';
+import 'progress_ring.dart';
 import 'tooltip.dart';
 
 /// Tracks hover and press for a control that tints itself. A control that opens a menu or a
@@ -81,6 +82,9 @@ class QuietButton extends StatefulWidget {
     this.iconSize = Metrics.icon,
     this.upsideDown = false,
     this.opensMenu = false,
+    this.expanded,
+    this.busy = false,
+    this.color,
   });
 
   final String? icon, label, tooltip;
@@ -90,6 +94,15 @@ class QuietButton extends StatefulWidget {
   /// It opens a menu or popover, so it acts as the press starts.
   final bool opensMenu;
   final double size, iconSize;
+
+  /// Whether what it discloses is open, for a button that shows and hides something.
+  final bool? expanded;
+
+  /// A turning ring in the icon's place while its work runs.
+  final bool busy;
+
+  /// The icon's colour, where it says more than the text's (muted, or the accent while open).
+  final Color? color;
 
   /// The icon turned half round (a chevron pointing up).
   final bool upsideDown;
@@ -107,7 +120,7 @@ class _QuietButtonState extends State<QuietButton> with PointerTint {
         ? palette.text.withValues(alpha: .3)
         : widget.selected
             ? palette.onSelected
-            : palette.text;
+            : widget.color ?? palette.text;
     final bg = widget.selected
         ? palette.gray800
         : pressed
@@ -122,6 +135,7 @@ class _QuietButtonState extends State<QuietButton> with PointerTint {
         opensMenu: widget.opensMenu,
         label: widget.label ?? widget.tooltip,
         selected: widget.selected ? true : null,
+        expanded: widget.expanded,
         child: Container(
           height: widget.size,
           constraints: BoxConstraints(minWidth: widget.size),
@@ -132,6 +146,8 @@ class _QuietButtonState extends State<QuietButton> with PointerTint {
             widthFactor: 1,
             child: widget.label != null
               ? Text(widget.label!, style: editorText(context, color: fg))
+              : widget.busy
+              ? ProgressRing(size: widget.iconSize * .8)
               : RotatedBox(
                   quarterTurns: widget.upsideDown ? 2 : 0,
                   child: AppIcon(widget.icon!, size: widget.iconSize, color: fg)),
@@ -190,16 +206,34 @@ class _InlineButtonState extends State<InlineButton> with PointerTint {
   }
 }
 
-enum ButtonVariant { secondary, accent, negative }
+enum ButtonVariant { secondary, accent, negative, quiet }
 
-/// A filled pill: secondary grey, the accent blue, or the negative red.
+/// A filled pill: secondary grey, the accent blue, or the negative red; quiet has no fill at rest.
+/// The one button for an action with a name, in dialogs, panels and notices alike.
 class PillButton extends StatefulWidget {
-  const PillButton(this.label,
-      {super.key, this.onPressed, this.variant = ButtonVariant.secondary, this.expand = false});
+  const PillButton(
+    this.label, {
+    super.key,
+    this.onPressed,
+    this.variant = ButtonVariant.secondary,
+    this.expand = false,
+    this.selected = false,
+    this.icon,
+    this.busy = false,
+  });
   final String label;
   final VoidCallback? onPressed;
   final ButtonVariant variant;
   final bool expand;
+
+  /// A toggle that is on: the neutral fill.
+  final bool selected;
+
+  /// An icon before the label, for a tool that acts on the photograph (the eyedropper).
+  final String? icon;
+
+  /// A turning ring in the icon's place while its work runs.
+  final bool busy;
 
   @override
   State<PillButton> createState() => _PillButtonState();
@@ -210,36 +244,60 @@ class _PillButtonState extends State<PillButton> with PointerTint {
   Widget build(BuildContext context) {
     final palette = Palette.of(context);
     final enabled = widget.onPressed != null;
-    final (Color bg, Color fg) = switch (widget.variant) {
-      ButtonVariant.accent => (
-          palette.dark ? const Color(0xFF5681FF) : const Color(0xFF3B63FB),
-          const Color(0xFFFFFFFF)
-        ),
-      ButtonVariant.negative => (
-          palette.dark ? const Color(0xFFFC432E) : const Color(0xFFD73220),
-          const Color(0xFFFFFFFF)
-        ),
-      ButtonVariant.secondary => (palette.gray100, palette.text),
-    };
+    const white = Color(0xFFFFFFFF);
+    final (Color bg, Color fg) = widget.selected
+        ? (palette.gray800, palette.onSelected)
+        : switch (widget.variant) {
+            ButtonVariant.accent => (
+                palette.dark ? const Color(0xFF5681FF) : const Color(0xFF3B63FB),
+                white
+              ),
+            ButtonVariant.negative => (
+                palette.dark ? const Color(0xFFFC432E) : const Color(0xFFD73220),
+                white
+              ),
+            ButtonVariant.secondary => (palette.gray100, palette.text),
+            ButtonVariant.quiet => (palette.gray100.withValues(alpha: 0), palette.text),
+          };
+    final tint = !enabled
+        ? 0.0
+        : pressed
+            ? .12
+            : hovered
+                ? .06
+                : 0.0;
+    final text = Text(widget.label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: editorText(context, weight: FontWeight.w700, color: fg));
     return tinted(
       onTap: widget.onPressed,
       label: widget.label,
+      selected: widget.selected ? true : null,
       radius: Metrics.control / 2,
       child: Opacity(
-        opacity: enabled ? 1 : .45,
+        opacity: enabled || widget.busy ? 1 : .45,
         child: Container(
           height: Metrics.control,
           width: widget.expand ? double.infinity : null,
           padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(
-            color: hovered && enabled ? Color.lerp(bg, palette.text, .06) : bg,
+            color: tint == 0 ? bg : Color.alphaBlend(fg.withValues(alpha: tint), bg),
             borderRadius: BorderRadius.circular(Metrics.control / 2),
           ),
           // Its own width unless it expands, even under a stretching column.
           child: Center(
             widthFactor: widget.expand ? null : 1,
-            child: Text(widget.label,
-                style: editorText(context, weight: FontWeight.w700, color: fg)),
+            child: widget.icon == null && !widget.busy
+                ? text
+                : Row(mainAxisSize: MainAxisSize.min, children: [
+                    if (widget.busy)
+                      const ProgressRing(size: 13)
+                    else
+                      AppIcon(widget.icon!, size: 16, color: fg),
+                    const SizedBox(width: 6),
+                    Flexible(child: text),
+                  ]),
           ),
         ),
       ),

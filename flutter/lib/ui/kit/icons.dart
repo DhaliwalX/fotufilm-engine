@@ -94,6 +94,16 @@ class IconLibrary {
         '<path d="M6.5 14.75L17.5 19.75V14.75Z" fill="currentColor" fill-opacity="0.16" '
         'stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/>'
         '</svg>',
+    // Four-corner crop: a frame leaning in perspective, with a handle on each corner.
+    'fourCorners':
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'
+        '<path d="M7.5 6L18.5 4.75L19.5 18.5L4.5 19.25Z" fill="currentColor" fill-opacity="0.16" '
+        'stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/>'
+        '<circle cx="7.5" cy="6" r="2.1" fill="currentColor"/>'
+        '<circle cx="18.5" cy="4.75" r="2.1" fill="currentColor"/>'
+        '<circle cx="19.5" cy="18.5" r="2.1" fill="currentColor"/>'
+        '<circle cx="4.5" cy="19.25" r="2.1" fill="currentColor"/>'
+        '</svg>',
     // Pop out docked histogram into a floating panel over the canvas.
     'popOut':
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">'

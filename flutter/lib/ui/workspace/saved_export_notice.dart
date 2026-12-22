@@ -36,7 +36,8 @@ class SavedExportNotice extends StatelessWidget {
       );
 
   Widget _saved(BuildContext context, SavedExport saved) => Center(
-        child: _card(Row(mainAxisSize: MainAxisSize.min, children: [
+        // The card is dark in either appearance, and so are its buttons.
+        child: PaletteScope(palette: Palette.darkPalette, child: _card(Row(mainAxisSize: MainAxisSize.min, children: [
             Flexible(
                 child: Text(
                     saved.to == null
@@ -48,41 +49,14 @@ class SavedExportNotice extends StatelessWidget {
             const SizedBox(width: 16),
             if (HostWindow.showsFiles) ...[
               if (saved.count == null) ...[
-                _NoticeButton('Open', () => HostWindow.openFile(saved.path)),
+                PillButton('Open', onPressed: () => HostWindow.openFile(saved.path)),
                 const SizedBox(width: 16),
               ],
-              _NoticeButton(HostWindow.revealLabel, () => HostWindow.reveal([saved.path])),
+              PillButton(HostWindow.revealLabel,
+                  onPressed: () => HostWindow.reveal([saved.path])),
               const SizedBox(width: 16),
             ],
-            _NoticeButton('Dismiss', editor.exporter.dismissSaved),
-          ])),
-      );
-}
-
-/// Spectrum's ActionButton at size S, on the notice's dark card in either appearance.
-class _NoticeButton extends StatefulWidget {
-  const _NoticeButton(this.label, this.onPressed);
-  final String label;
-  final VoidCallback onPressed;
-
-  @override
-  State<_NoticeButton> createState() => _NoticeButtonState();
-}
-
-class _NoticeButtonState extends State<_NoticeButton> with PointerTint {
-  @override
-  Widget build(BuildContext context) => tinted(
-        onTap: widget.onPressed,
-        child: Container(
-          height: Metrics.control,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: hovered ? const Color(0xFF444444) : const Color(0xFF333333),
-            borderRadius: BorderRadius.circular(Metrics.radius),
-          ),
-          child: Text(widget.label,
-              style: editorText(context, weight: FontWeight.w500, color: const Color(0xFFFFFFFF))),
-        ),
+            PillButton('Dismiss', onPressed: editor.exporter.dismissSaved),
+          ]))),
       );
 }

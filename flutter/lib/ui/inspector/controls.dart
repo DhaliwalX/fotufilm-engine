@@ -24,8 +24,11 @@ class InspectorControls {
   /// A film whose profile cannot be changed (stock-settings.js `fixedStockSettings`).
   bool get fixedSettings => (stock?['profile'] as Map?)?['settings'] == 'fixed';
 
-  /// True on Slang/Vogel-only builds (e.g. WebGPU browser app).
+  /// True where Vogel is the only engine (Android, and the browser).
   bool get vogelOnly => editor.isVogelOnly;
+
+  /// True in the browser, whose engine leaves out some of the native host's tools.
+  bool get browser => editor.isBrowser;
 
   /// The editor's own sliders of a group. Without a film, the film-only ones are left out, as
   /// they are with `film` false (a scanned negative's light, which acts on its print).
@@ -58,7 +61,7 @@ class InspectorControls {
   Iterable<Json> _offered(List<String> fields) => fixedSettings
       ? const []
       : catalogue.profileFields(fields, edit, stock,
-          vogelOnly: vogelOnly, vogel: editor.isVogelEngine, halide: !editor.isVogelEngine);
+          vogelOnly: vogelOnly, browser: browser, vogel: editor.isVogelEngine, halide: !editor.isVogelEngine);
 
   static bool _same(Object? a, Object? b) => jsonEncode(a) == jsonEncode(b);
 
@@ -120,7 +123,7 @@ class InspectorControls {
       [
         if (!fixedSettings)
           for (final c in catalogue.profileFields(fields, edit, stock,
-              vogelOnly: vogelOnly, vogel: editor.isVogelEngine, halide: !editor.isVogelEngine))
+              vogelOnly: vogelOnly, browser: browser, vogel: editor.isVogelEngine, halide: !editor.isVogelEngine))
             _profileControl(c, accessories[c['field']]),
       ];
 

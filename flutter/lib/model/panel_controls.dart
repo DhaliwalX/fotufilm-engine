@@ -184,7 +184,7 @@ class PanelControls {
         ),
       _toggle('localTone', control('localTone')['title'] as String, 'Light', 'Light',
           edit['localTone'] == true,
-          available: !printed && !editor.isVogelOnly),
+          available: !printed && !editor.isBrowser),
       _toggle('gradeSpace', control('gradeSpace')['title'] as String, 'Light', 'Output Levels',
           edit['gradeSpace'] == true),
       ..._profileControls('light', 'Light', sections,
@@ -220,6 +220,7 @@ class PanelControls {
       final offered = available &&
           Catalogue.profileControlAvailable(c, edit, stock,
               vogelOnly: editor.isVogelOnly,
+              browser: editor.isBrowser,
               vogel: editor.isVogelEngine,
               halide: !editor.isVogelEngine);
       final section = sections[c['section']] ?? c['title'] as String;

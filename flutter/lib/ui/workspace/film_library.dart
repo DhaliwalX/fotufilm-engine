@@ -442,9 +442,19 @@ class _StockRowState extends State<StockRow> with PointerTint {
 
 /// Tells the editor while a film row is on screen, so only shown rows develop their pictures.
 class ShownFilmRow extends StatefulWidget {
-  const ShownFilmRow({super.key, required this.editor, required this.id, required this.child});
+  const ShownFilmRow({super.key, required this.editor, required this.id, required this.child})
+      : _medium = false;
+
+  /// The same for an output medium's picture.
+  const ShownFilmRow.medium(
+      {super.key, required this.editor, required this.id, required this.child})
+      : _medium = true;
   final EditorModel editor;
   final String id;
+  final bool _medium;
+
+  void _show(bool shown) =>
+      _medium ? editor.showMediumRow(id, shown) : editor.showFilmRow(id, shown);
   final Widget child;
 
   @override
@@ -455,21 +465,20 @@ class _ShownFilmRowState extends State<ShownFilmRow> {
   @override
   void initState() {
     super.initState();
-    widget.editor.showFilmRow(widget.id, true);
+    widget._show(true);
   }
 
   @override
   void didUpdateWidget(ShownFilmRow old) {
     super.didUpdateWidget(old);
     if (old.id == widget.id) return;
-    widget.editor
-      ..showFilmRow(old.id, false)
-      ..showFilmRow(widget.id, true);
+    old._show(false);
+    widget._show(true);
   }
 
   @override
   void dispose() {
-    widget.editor.showFilmRow(widget.id, false);
+    widget._show(false);
     super.dispose();
   }
 

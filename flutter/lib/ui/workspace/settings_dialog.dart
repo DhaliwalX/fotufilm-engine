@@ -1,6 +1,6 @@
 // The Mac app's Settings window: what new photographs start on, how photos export, and the film
 // model. Everything here is kept on this device; open photographs keep their own edits. Video's
-// settings wait for video in this editor.
+// settings wait for video in this editor. A phone has it as a page over the whole screen.
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/widgets.dart';
 
@@ -9,15 +9,20 @@ import '../../model/film_packs.dart';
 import '../../model/film_suggestion.dart';
 import '../../model/new_photo.dart';
 import '../kit/kit.dart';
+import '../phone/phone_editor.dart' show PhoneButton;
 import '../theme/theme.dart';
 import 'app_dialogs.dart';
 
 enum SettingsPane { general, output, filmModel }
 
 class SettingsDialog extends StatefulWidget {
-  const SettingsDialog({super.key, required this.editor, required this.onClose});
+  const SettingsDialog(
+      {super.key, required this.editor, required this.onClose, this.page = false});
   final EditorModel editor;
   final VoidCallback onClose;
+
+  /// Fills a phone's screen instead of a card.
+  final bool page;
 
   /// The pane a driver or a later opening asks for.
   static SettingsPane pane = SettingsPane.general;
@@ -35,27 +40,28 @@ class _SettingsDialogState extends State<SettingsDialog> {
     return ListenableBuilder(
       listenable: Listenable.merge(
           [editor, editor.settings, editor.filmPacks, editor.filmSuggestion]),
-      builder: (context, _) => AppDialogCard(
-        title: 'Settings',
-        onDismiss: widget.onClose,
-        children: [
-          SegmentedControl<SettingsPane>(
-            items: const [
-              (SettingsPane.general, 'General'),
-              (SettingsPane.output, 'Output'),
-              (SettingsPane.filmModel, 'Film Model'),
-            ],
-            selected: _pane,
-            onChanged: (p) => setState(() => _pane = SettingsDialog.pane = p),
-          ),
-          const SizedBox(height: 8),
-          ...switch (_pane) {
-            SettingsPane.general => _general(context),
-            SettingsPane.output => _output(),
-            SettingsPane.filmModel => _filmModel(),
-          },
-        ],
-      ),
+      builder: (context, _) {
+        final tabs = SegmentedControl<SettingsPane>(
+          items: const [
+            (SettingsPane.general, 'General'),
+            (SettingsPane.output, 'Output'),
+            (SettingsPane.filmModel, 'Film Model'),
+          ],
+          selected: _pane,
+          onChanged: (p) => setState(() => _pane = SettingsDialog.pane = p),
+        );
+        final pane = switch (_pane) {
+          SettingsPane.general => _general(context),
+          SettingsPane.output => _output(),
+          SettingsPane.filmModel => _filmModel(),
+        };
+        if (widget.page) return _Page(tabs: tabs, pane: _pane, onBack: widget.onClose, children: pane);
+        return AppDialogCard(
+          title: 'Settings',
+          onDismiss: widget.onClose,
+          children: [tabs, const SizedBox(height: 8), ...pane],
+        );
+      },
     );
   }
 
@@ -360,6 +366,92 @@ class _SettingsDialogState extends State<SettingsDialog> {
   }
 }
 
+/// Settings over a phone's whole screen: Back and the title, the tabs, then each heading over a
+/// card of its settings.
+class _Page extends StatelessWidget {
+  const _Page(
+      {required this.tabs, required this.pane, required this.onBack, required this.children});
+  final Widget tabs;
+  final SettingsPane pane;
+  final VoidCallback onBack;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = Palette.of(context);
+    final insets = MediaQuery.paddingOf(context);
+    final sections = <(PaneHeading?, List<Widget>)>[];
+    for (final child in children) {
+      if (child is PaneHeading || sections.isEmpty) {
+        sections.add((child is PaneHeading ? child : null, []));
+      }
+      if (child is! PaneHeading) sections.last.$2.add(child);
+    }
+    return PhoneStyle(
+      child: ColoredBox(
+        color: palette.page,
+        child: DefaultTextStyle(
+          style: editorText(context),
+          child: Padding(
+            padding: EdgeInsets.only(top: insets.top, left: insets.left, right: insets.right),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              SizedBox(
+                height: PhoneMetrics.topBar,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  child: Stack(alignment: Alignment.center, children: [
+                    Align(alignment: Alignment.centerLeft, child: PhoneButton(
+                          icon: 'fotu.ui.close', label: 'Close settings', onPressed: onBack)),
+                    Semantics(
+                      header: true,
+                      child: Text('Settings',
+                          style: editorText(context,
+                              size: TextSizes.section, weight: FontWeight.w700)),
+                    ),
+                  ]),
+                ),
+              ),
+              Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 8), child: tabs),
+              Expanded(
+                child: ListView(
+                  // Each tab starts at its top.
+                  key: ValueKey(pane),
+                  padding: EdgeInsets.fromLTRB(16, 0, 16, 24 + insets.bottom),
+                  children: [
+                    for (final (heading, rows) in sections) ...[
+                      if (heading != null)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(4, 18, 4, 8),
+                          child: Text(heading.text.toUpperCase(),
+                              style: capsText(context,
+                                  color: palette.text.withValues(alpha: .6))),
+                        ),
+                      Container(
+                        padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+                        decoration: BoxDecoration(
+                            color: palette.panel, borderRadius: BorderRadius.circular(14)),
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              for (final (i, row) in rows.indexed)
+                                // A note stands clear of the next setting, which it is not about.
+                                row is PaneNote && i < rows.length - 1
+                                    ? Padding(padding: const EdgeInsets.only(bottom: 10), child: row)
+                                    : row,
+                            ]),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// A picker for a setting; null is its default choice. `onSet` also runs with each new value, for
 /// a setting the open photo follows.
 class _SettingPicker extends StatelessWidget {
@@ -379,22 +471,31 @@ class _SettingPicker extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final value = settings.get<Object>(setting);
+    final picker = PickerField<String?>(
+      value: value is String ? value : null,
+      options: options,
+      onChanged: (next) {
+        settings.set(setting, next);
+        onSet?.call(next);
+      },
+    );
+    // A phone has no room for the two side by side.
+    if (PhoneStyle.of(context)) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text(label, style: editorText(context)),
+          const SizedBox(height: 6),
+          picker,
+        ]),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(children: [
         Expanded(child: Text(label, style: editorText(context))),
         const SizedBox(width: 12),
-        SizedBox(
-          width: 220,
-          child: PickerField<String?>(
-            value: value is String ? value : null,
-            options: options,
-            onChanged: (next) {
-              settings.set(setting, next);
-              onSet?.call(next);
-            },
-          ),
-        ),
+        SizedBox(width: 220, child: picker),
       ]),
     );
   }

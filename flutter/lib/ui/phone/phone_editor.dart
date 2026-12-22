@@ -132,18 +132,18 @@ class _TopBar extends StatelessWidget {
     return SizedBox(
       height: PhoneMetrics.topBar,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10),
+        padding: const EdgeInsets.symmetric(horizontal: PhoneMetrics.barPadding),
         child: Row(children: [
           if (editor.gallery.available)
-            RoundButton(
-              glyph: 'fotu.ui.close',
+            PhoneButton(
+              icon: 'fotu.ui.close',
               label: 'Close editor',
               onPressed: exporting ? null : editor.gallery.closeEditor,
             )
           else
             Builder(
-              builder: (anchor) => RoundButton(
-                glyph: 'fotu.ui.add',
+              builder: (anchor) => PhoneButton(
+                icon: 'fotu.ui.add',
                 label: 'Add media',
                 onPressed: exporting
                     ? null
@@ -152,9 +152,9 @@ class _TopBar extends StatelessWidget {
             ),
           // A browser reads no folders, so it has no library; a gallery stands in for one.
           if (libraryFilesAvailable && !editor.gallery.available) ...[
-            const SizedBox(width: 6),
-            RoundButton(
-              glyph: 'fotu.ui.photos',
+            const SizedBox(width: PhoneMetrics.buttonGap),
+            PhoneButton(
+              icon: 'fotu.ui.photos',
               label: 'Library',
               onPressed: exporting ? null : editor.library.toggle,
             ),
@@ -162,21 +162,21 @@ class _TopBar extends StatelessWidget {
           _History(editor: editor),
           const Spacer(),
           if (editor.exporter.busy) ...[
-            ExportProgressButton(editor: editor, size: PhoneMetrics.roundButton),
-            const SizedBox(width: 6),
+            ExportProgressButton(editor: editor, size: PhoneMetrics.button),
+            const SizedBox(width: PhoneMetrics.buttonGap),
           ],
           Builder(
             key: moreOptionsKey,
-            builder: (anchor) => RoundButton(
-              glyph: 'fotu.ui.more',
+            builder: (anchor) => PhoneButton(
+              icon: 'fotu.ui.more',
               label: 'More options',
               opensMenu: true,
               onPressed: () => showMoreOptions(anchor, commands),
             ),
           ),
-          const SizedBox(width: 6),
-          RoundButton(
-            glyph: 'fotu.ui.share',
+          const SizedBox(width: PhoneMetrics.buttonGap),
+          PhoneButton(
+            icon: 'fotu.ui.share',
             label: 'Export (${shortcutLabel('⌘E')})',
             onPressed: doc != null && editor.stocks.isNotEmpty && !exporting
                 ? commands.actions.export
@@ -200,15 +200,15 @@ class _History extends StatelessWidget {
     final redo = (history?.future.isNotEmpty ?? false) && !editor.exporting;
     if (!undo && !redo) return const SizedBox.shrink();
     return Row(mainAxisSize: MainAxisSize.min, children: [
-      const SizedBox(width: 6),
-      RoundButton(
-        glyph: 'fotu.ui.undo',
+      const SizedBox(width: PhoneMetrics.buttonGap),
+      PhoneButton(
+        icon: 'fotu.ui.undo',
         label: editor.history.undo,
         onPressed: undo ? editor.undo : null,
       ),
-      const SizedBox(width: 6),
-      RoundButton(
-        glyph: 'fotu.ui.redo',
+      const SizedBox(width: PhoneMetrics.buttonGap),
+      PhoneButton(
+        icon: 'fotu.ui.redo',
         label: editor.history.redo,
         onPressed: redo ? editor.redo : null,
       ),
@@ -460,51 +460,29 @@ class _DeckButton extends StatelessWidget {
   }
 }
 
-/// The phone's round button: a dark disc with a glyph.
-class RoundButton extends StatelessWidget {
-  const RoundButton({
+/// A button of the phone's bars: the toolbar's quiet button, at a finger's size.
+class PhoneButton extends StatelessWidget {
+  const PhoneButton({
     super.key,
-    required this.glyph,
+    required this.icon,
     required this.label,
     required this.onPressed,
-    this.size = PhoneMetrics.roundButton,
     this.opensMenu = false,
   });
 
-  final String glyph, label;
+  final String icon, label;
   final VoidCallback? onPressed;
-  final double size;
 
   /// It opens a menu, so it acts as the press starts.
   final bool opensMenu;
 
   @override
-  Widget build(BuildContext context) {
-    final palette = Palette.of(context);
-    final enabled = onPressed != null;
-    return Semantics(
-      button: true,
-      enabled: enabled,
-      label: label,
-      excludeSemantics: true,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTapDown: opensMenu && enabled ? (_) => onPressed!() : null,
-        onTap: opensMenu ? null : onPressed,
-        child: Container(
-          width: size,
-          height: size,
-          decoration: BoxDecoration(
-            color: const Color(0xFF202020),
-            shape: BoxShape.circle,
-            border: Border.all(color: const Color(0x1FFFFFFF), width: .5),
-          ),
-          alignment: Alignment.center,
-          child: Glyph(glyph,
-              size: size * .5,
-              color: enabled ? palette.text : palette.text.withValues(alpha: .3)),
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => QuietButton(
+        icon: icon,
+        tooltip: label,
+        size: PhoneMetrics.button,
+        iconSize: PhoneMetrics.buttonIcon,
+        opensMenu: opensMenu,
+        onPressed: onPressed,
+      );
 }

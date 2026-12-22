@@ -87,9 +87,9 @@ class _PhoneFilmsState extends State<PhoneFilms> {
                     child: ShownFilmRow(
                       editor: editor,
                       id: id ?? '',
-                      child: _FilmTile(
+                      child: PictureTile(
                         name: stock?['name'] as String? ?? 'Normal',
-                        positive: stock?['reversal'] == true,
+                        note: stock?['reversal'] == true ? 'Direct Positive' : null,
                         thumbnail: doc?.filmThumbnails[id ?? ''] ?? doc?.importPicture,
                         selected: id == selected,
                         onPressed: doc == null ? null : () => editor.chooseStock(id),
@@ -103,18 +103,25 @@ class _PhoneFilmsState extends State<PhoneFilms> {
   }
 }
 
-/// A film: the photograph developed on it in a rounded square, over its name in caps.
-class _FilmTile extends StatelessWidget {
-  const _FilmTile({
+/// A film or an output medium: the photograph developed on it in a rounded square, over its name
+/// in caps.
+class PictureTile extends StatelessWidget {
+  const PictureTile({
+    super.key,
     required this.name,
-    required this.positive,
+    this.note,
+    this.nameLines = 2,
     required this.thumbnail,
     required this.selected,
     required this.onPressed,
   });
 
   final String name;
-  final bool positive, selected;
+  final int nameLines;
+
+  /// A word on it under its name, which then keeps to one line.
+  final String? note;
+  final bool selected;
   final ui.Image? thumbnail;
   final VoidCallback? onPressed;
 
@@ -145,13 +152,13 @@ class _FilmTile extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(name.toUpperCase(),
-              maxLines: positive ? 1 : 2,
+              maxLines: note != null ? 1 : nameLines,
               textAlign: TextAlign.center,
               overflow: TextOverflow.ellipsis,
               style: capsText(context,
                   color: selected ? palette.accent : palette.text.withValues(alpha: .7))),
-          if (positive)
-            Text('Direct Positive',
+          if (note != null)
+            Text(note!,
                 maxLines: 1,
                 style: editorText(context,
                     size: TextSizes.caption, color: palette.text.withValues(alpha: .45))),

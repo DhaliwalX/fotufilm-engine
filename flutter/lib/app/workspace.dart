@@ -258,7 +258,7 @@ class _WorkspaceState extends State<Workspace> {
                       right: MediaQuery.paddingOf(context).right),
                   child: Stack(children: [
                     Column(children: [
-                      AppDialogHost(editor: editor),
+                      AppDialogHost(editor: editor, phone: widget.phone),
                       if (!widget.phone) EditorToolbar(commands: commands),
                       // The photo library covers the panels when it is shown.
                       Expanded(

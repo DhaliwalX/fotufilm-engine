@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import '../theme/theme.dart';
+import 'spring.dart';
 
 /// Spectrum's popover: the lightest surface, rounded, with a soft drop shadow.
 class PopoverSurface extends StatelessWidget {
@@ -335,6 +336,29 @@ class _AnchoredLayout extends SingleChildLayoutDelegate {
       width != old.width ||
       alignEnd != old.alignEnd ||
       above != old.above;
+}
+
+/// A page over the whole window, for a phone: `builder`'s content fades in as it springs the last
+/// of the way to its place. Back closes it as it does a dialog.
+AnchoredOverlay showPage(BuildContext context, Widget Function(VoidCallback close) builder) {
+  final handle = showOverlay(
+    context,
+    (context, shown, close) => SizedBox.expand(
+      child: FadeTransition(
+        opacity: shown,
+        child: SpringBuilder(
+          from: 0,
+          value: 1,
+          builder: (context, at, child) =>
+              Transform.translate(offset: Offset(0, 28 * (1 - at)), child: child),
+          child: builder(close),
+        ),
+      ),
+    ),
+  ).._modal = true;
+  _modals.add((handle, true));
+  openModals.value++;
+  return handle;
 }
 
 /// A modal over the whole window: a dimmed backdrop and `child` centred on it.

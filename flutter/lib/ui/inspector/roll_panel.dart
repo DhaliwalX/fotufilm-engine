@@ -35,17 +35,17 @@ List<Widget> rollPanel(InspectorControls c) {
               '${measuring.total}',
           value: measuring.done / measuring.total,
         ),
-        ScanButton('Cancel', onPressed: scans.cancelMeasure),
+        PillButton('Cancel', expand: true, onPressed: scans.cancelMeasure),
       ] else
-        ScanButton(roll != null ? 'Measure Roll Again' : 'Measure Roll',
+        PillButton(roll != null ? 'Measure Roll Again' : 'Measure Roll', expand: true,
             onPressed: disabled || !enough ? null : scans.measureRoll),
       if (current)
-        ScanButton('Clear Roll Measurement',
+        PillButton('Clear Roll Measurement', expand: true,
             onPressed: disabled || roll == null ? null : scans.clearRoll)
       else ...[
-        ScanButton('Balance This Frame Alone',
+        PillButton('Balance This Frame Alone', expand: true,
             onPressed: disabled || roll == null ? null : scans.unrollFrame),
-        ScanButton('Balance Every Frame Alone',
+        PillButton('Balance Every Frame Alone', expand: true,
             onPressed: disabled || !enough ? null : scans.clearRoll),
       ],
       ScanHint(!enough

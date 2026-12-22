@@ -70,7 +70,7 @@ List<Widget> selectivePanel(InspectorControls c) {
             }, group: 'selective-${s.key}'),
             onEnd: c.editor.endEdit,
           ),
-      if (!c.vogelOnly)
+      if (!c.browser)
         SwitchRow(
           label: 'Regional',
           value: selection['localTone'] == true,
