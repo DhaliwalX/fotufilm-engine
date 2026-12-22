@@ -259,6 +259,8 @@ public:
 
     virtual GpuBackendKind backendKind() const noexcept = 0;
     virtual std::string    deviceName() const = 0;
+    /// Whether a fullscreen pass can draw into `format` here. Phones and browsers often lack RGBA16Unorm.
+    virtual bool           canRenderTo(PixelFormat format) const noexcept { (void)format; return true; }
 
     virtual GpuTextureHandle createTexture(const TextureDesc& desc) = 0;
     virtual void             destroyTexture(GpuTextureHandle handle) = 0;

@@ -508,6 +508,11 @@ public:
     }
 
     GpuBackendKind backendKind() const noexcept override { return GpuBackendKind::Vulkan; }
+    bool canRenderTo(PixelFormat format) const noexcept override {
+        VkFormatProperties fp{};
+        core_.vk.vkGetPhysicalDeviceFormatProperties(physical_, toVkFormat(format), &fp);
+        return (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0;
+    }
     std::string    deviceName() const override { return props_.deviceName; }
 
     // ── Textures ────────────────────────────────────────────────────────────────────────────────
@@ -830,9 +835,7 @@ public:
         auto vs = loadShader(vs_shader_stem);
         auto fs = loadShader(fs_shader_stem);
         if (!vs || !fs) return {};
-        VkFormatProperties fp{};
-        core_.vk.vkGetPhysicalDeviceFormatProperties(physical_, toVkFormat(target_format), &fp);
-        if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) {
+        if (!canRenderTo(target_format)) {
             recordError(std::string("This GPU cannot draw into ") + formatName(target_format));
             return {};
         }

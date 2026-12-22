@@ -158,6 +158,11 @@ Android (`SWIFT_TOOLCHAIN`, `SWIFT_SDK`, set up against the NDK by the SDK's own
 `scripts/setup-android-sdk.sh`, which the build runs when the SDK points at another NDK). The NDK is
 `ANDROID_NDK_HOME`, or the newest under `ANDROID_HOME/ndk`.
 
+Vogel, the engine the app opens with, is linked into the same library and runs on Vulkan 1.1; its
+shaders go in with the films. It needs CMake, `flatc` with its headers and `slangc` on the build
+machine, as on Linux; `FOTUFILM_DISABLE_VOGEL=1` leaves it out. A phone whose GPU cannot run Vogel
+develops on Halide.
+
 The codecs have no system copy to call on Android: `tools/build-android-codecs.sh` builds LibRaw,
 lcms2, libjpeg-turbo, libpng, libtiff, libheif with libde265 and OpenEXR as static libraries linked
 into the engine, and FFmpeg (LGPL, with Android's MediaCodec) as shared libraries the app carries,

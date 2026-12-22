@@ -577,7 +577,7 @@ bool FilmEngineRuntime::prewarmPipelines(bool fail_on_archive_miss) {
               pso_hdr_histogram_.valid() && pso_hdr_composite_.valid();
 
     for (PixelFormat fmt : {PixelFormat::RGBA8Unorm, PixelFormat::RGBA16Unorm, PixelFormat::RGBA16Float}) {
-        if (fmt == PixelFormat::RGBA16Unorm && device_.backendKind() == GpuBackendKind::WebGPU) continue;
+        if (fmt == PixelFormat::RGBA16Unorm && !device_.canRenderTo(fmt)) continue;
         ok &= getOrCreateRenderPipeline("fused_direct_view_frag",      "fusedDirectViewFrag",     fmt, fail_on_archive_miss).valid();
         ok &= getOrCreateRenderPipeline("fused_direct_view_mono_frag", "fusedDirectViewMonoFrag", fmt, fail_on_archive_miss).valid();
         ok &= getOrCreateRenderPipeline("fused_digital_frag",          "fusedDigitalFrag",        fmt, fail_on_archive_miss).valid();

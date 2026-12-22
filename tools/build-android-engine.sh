@@ -6,12 +6,16 @@
 # runtime and FFmpeg ride beside it in the APK; the films and camera profiles go in as assets,
 # which the app unpacks before it opens the library (flutter/android/.../EngineResources.kt).
 #
-#   HALIDE_ROOT=… tools/build-android-engine.sh
+# Vogel, the default engine, is linked in with its Vulkan backend; its shaders and films go in as
+# assets beside the others. FOTUFILM_DISABLE_VOGEL=1 leaves it out.
+#
+#   HALIDE_ROOT=… SLANG_ROOT=… tools/build-android-engine.sh
 #
 # Needs the Android NDK (ANDROID_NDK_HOME, or the newest under ANDROID_HOME/ndk), a swift.org
 # toolchain and its matching Swift SDK for Android (SWIFT_TOOLCHAIN, SWIFT_SDK), a Halide with the
-# Vulkan patches for the kernels (tools/build-halide-linux.sh builds one on macOS too), and the
-# codecs and FFmpeg for Android (tools/build-android-codecs.sh, in FOTUFILM_ANDROID_DEPS).
+# Vulkan patches for the kernels (tools/build-halide-linux.sh builds one on macOS too), the
+# codecs and FFmpeg for Android (tools/build-android-codecs.sh, in FOTUFILM_ANDROID_DEPS), and for
+# Vogel CMake, flatc with its headers and slangc (on the PATH or under SLANG_ROOT).
 set -euo pipefail
 cd "$(cd "$(dirname "$0")" && pwd -P)/.."
 source tools/desktop-build-config.sh
@@ -85,13 +89,45 @@ for source in Sources/CFotufilmVideo/*.cpp; do
     -ISources/CFotufilmVideo/include "$source" -o "$OBJ/video-$(basename "$source" .cpp).o"
 done
 
-# --- 3. The Swift engine --------------------------------------------------------------------------
+# --- 3. Vogel --------------------------------------------------------------------------------------
+# What the app opens with, so a build that cannot make it stops here instead of shipping without it.
+VOGEL_BUILD="${FOTUFILM_VOGEL_ANDROID_BUILD_DIR:-$PWD/build/android-engine/vogel}"
+VOGEL_SWIFT_FLAGS=()
+VOGEL_LINK_LIBS=()
+if [[ "${FOTUFILM_DISABLE_VOGEL:-0}" != "1" ]]; then
+  if [[ ! -f "$VOGEL_BUILD/CMakeCache.txt" ]]; then
+    cmake -S film-engine -B "$VOGEL_BUILD" -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+      -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-28 -DANDROID_STL=c++_shared \
+      -DFILM_VULKAN_INCLUDE_DIR="$NDK_SYSROOT/usr/include" \
+      -DFILM_HIDDEN_VISIBILITY=ON -DFILM_BUILD_TOOLS=OFF -DFILM_BUILD_TESTS=OFF
+  fi
+  fotufilm_refresh_vogel_build "$VOGEL_BUILD"
+  for name in FilmCAPI FilmSession FilmGraph FilmCompute FilmAssets; do
+    [[ -f "$VOGEL_BUILD/lib$name.a" ]] || {
+      echo "error: no $VOGEL_BUILD/lib$name.a (flutter/README.md lists what Vogel needs)" >&2
+      exit 1
+    }
+    VOGEL_LINK_LIBS+=("$VOGEL_BUILD/lib$name.a")
+  done
+  VOGEL_SWIFT_FLAGS=(-DFOTUFILM_VOGEL_ENABLED -Ifilm-engine/include)
+fi
+
+# --- 4. The Swift engine --------------------------------------------------------------------------
 cat > "$OBJ/module.modulemap" <<MAP
 module CFotufilmHost {
   header "$PWD/Sources/CFotufilmHost/include/fotufilm.h"
   export *
 }
 MAP
+if [[ ${#VOGEL_LINK_LIBS[@]} -gt 0 ]]; then
+cat >> "$OBJ/module.modulemap" <<MAP
+module CFilmEngineVogel {
+  header "$PWD/film-engine/include/film/capi/film_capi.h"
+  export *
+}
+MAP
+fi
 {
   echo "{ global:"
   grep -o 'fotufilm_[a-z0-9_]*(' Sources/CFotufilmHost/include/fotufilm.h | tr -d '(' | sort -u \
@@ -101,6 +137,7 @@ MAP
 echo "Compiling the Swift engine…"
 "$SWIFTC" -target "$TRIPLE" -sdk "$SYSROOT" -resource-dir "$SWIFT_RESOURCES" \
   ${SOURCE_BUILD_FLAGS[@]+"${SOURCE_BUILD_FLAGS[@]}"} \
+  ${VOGEL_SWIFT_FLAGS[@]+"${VOGEL_SWIFT_FLAGS[@]}"} \
   -ISources/FotufilmHalide/include \
   -Xcc -fmodule-map-file="$OBJ/module.modulemap" \
   -Xcc -fmodule-map-file="$PWD/Sources/CFotufilmCodecs/include/module.modulemap" \
@@ -118,7 +155,7 @@ echo "Compiling the Swift engine…"
   Sources/FotufilmHost/*.swift \
   -o "$OBJ/FotufilmHost.o"
 
-# --- 4. Link --------------------------------------------------------------------------------------
+# --- 5. Link --------------------------------------------------------------------------------------
 # By the NDK's clang++ rather than swiftc: the compiler-rt builtins and libunwind for Android are
 # the NDK's (as android/tools/build-engine.sh in the apps finds). The codecs are linked in; FFmpeg
 # is opened at run time.
@@ -129,7 +166,7 @@ CODEC_LIBS=(-L"$DEPS/lib" -lraw_r -lheif -lde265 -ltiff -lpng16 -ljpeg -llcms2
 "$CXX" -shared -fPIC -o "$LIBRARY" \
   "$SWIFT_RESOURCES/android/aarch64/swiftrt.o" \
   "$OBJ/FotufilmHost.o" "$OBJ/FotufilmHalideLinux.o" "$OBJ"/codecs-*.o "$OBJ"/video-*.o \
-  "$KERNELS"/*.a \
+  "$KERNELS"/*.a ${VOGEL_LINK_LIBS[@]+"${VOGEL_LINK_LIBS[@]}"} \
   "${CODEC_LIBS[@]}" \
   -L"$SWIFT_RESOURCES/android" \
   -lswiftCore -lswiftAndroid -lswift_Concurrency -lswiftSynchronization -lswift_StringProcessing \
@@ -140,7 +177,7 @@ CODEC_LIBS=(-L"$DEPS/lib" -lraw_r -lheif -lde265 -ltiff -lpng16 -ljpeg -llcms2
   -Wl,--gc-sections -Wl,--version-script="$OBJ/exports.map" \
   -Wl,-soname,libfotufilm.so -Wl,--build-id=sha1 -Wl,-z,max-page-size=16384
 
-# --- 5. What rides beside it ----------------------------------------------------------------------
+# --- 6. What rides beside it ----------------------------------------------------------------------
 # The Swift runtime and the C++ runtime it needs, walked from the library's DT_NEEDED entries, and
 # FFmpeg's libraries, which the engine opens by name when a movie is first asked for.
 echo "Copying the runtimes…"
@@ -178,4 +215,7 @@ PYTHON
 # The films, the reflectance prior and the camera profiles, as the app's assets.
 rm -rf "$OUT/assets/fotufilm"
 tools/copy-shipping-resources.sh "$OUT/assets/fotufilm" --camera-profiles >/dev/null
+if [[ ${#VOGEL_LINK_LIBS[@]} -gt 0 ]]; then
+  fotufilm_copy_and_verify_vogel_resources "$VOGEL_BUILD" "$OUT/assets/fotufilm/vogel" spirv spv
+fi
 echo "Built $LIBRARY"

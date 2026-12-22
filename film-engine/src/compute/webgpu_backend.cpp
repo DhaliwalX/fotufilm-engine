@@ -853,6 +853,7 @@ public:
     }
 
     GpuBackendKind backendKind() const noexcept override { return GpuBackendKind::WebGPU; }
+    bool canRenderTo(PixelFormat format) const noexcept override { return format != PixelFormat::RGBA16Unorm; }
 
     std::string deviceName() const override {
         char buf[256] = {};
