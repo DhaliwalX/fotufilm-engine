@@ -325,11 +325,13 @@ public final class HostEngine {
     private var filmsToWarm: [String] = []
     private var warming = false
 
-    /// The platform's Halide developer (GPU or portable CPU).
-    private let halideDeveloper: HostDeveloper
+    /// The platform's Halide developer (GPU or portable CPU); nil in a build of Vogel alone.
+    private let halideDeveloper: HostDeveloper?
     /// Optional Vogel GPU developer.
     private let vogelDeveloper: HostDeveloper?
-    private var selectedRenderEngine: HostRenderEngine = .halide
+    private var selectedRenderEngine: HostRenderEngine
+
+    private static let noHalide = Failure(description: "This build develops on Vogel only.")
 
     /// Returns the developer for an explicit per-request engine override (or the active engine when nil)
     /// without mutating global engine state (W9).
@@ -344,6 +346,7 @@ public final class HostEngine {
         }
         switch target {
         case .halide:
+            guard let halideDeveloper else { throw Self.noHalide }
             return halideDeveloper
         case .vogel:
             guard let vogel = vogelDeveloper else {
@@ -361,7 +364,7 @@ public final class HostEngine {
     func backendName(for engineOverride: HostRenderEngine?) -> String {
         if let engineOverride {
             switch engineOverride {
-            case .halide: return halideDeveloper.name
+            case .halide: return halideDeveloper?.name ?? "Halide"
             case .vogel:  return vogelDeveloper?.name ?? "Vogel"
             }
         }
@@ -375,6 +378,9 @@ public final class HostEngine {
         stateLock.unlock()
         switch active {
         case .halide:
+            guard let halideDeveloper else {
+                preconditionFailure("Halide render engine selected in a build without it.")
+            }
             return halideDeveloper
         case .vogel:
             guard let vogel = vogelDeveloper else {
@@ -473,6 +479,7 @@ public final class HostEngine {
         }
         takeRenderLock()
         defer { renderLock.unlock() }
+        if target == .halide, halideDeveloper == nil { throw Self.noHalide }
         if target == .vogel {
             guard let vogel = vogelDeveloper else {
                 throw Failure(description: "Vogel GPU engine is not linked into this build (no fallback to Halide).")
@@ -498,7 +505,12 @@ public final class HostEngine {
     var filmPacks: HostFilmPackLibrary? = HostPlatform.current.filmPacks
 
     public init() throws {
-        if let gpu = HostPlatform.current.developer {
+        if !HostPlatform.offersHalide {
+            guard HostPlatform.current.vogelDeveloper != nil else {
+                throw Failure(description: "The Vogel engine is not linked into this build.")
+            }
+            halideDeveloper = nil
+        } else if let gpu = HostPlatform.current.developer {
             halideDeveloper = gpu
         } else if FotufilmEngine.isHalideBackendAvailable {
             halideDeveloper = HalideCPUDeveloper()
@@ -506,6 +518,7 @@ public final class HostEngine {
             throw Failure(description: "The Halide engine is not linked into this build.")
         }
         vogelDeveloper = HostPlatform.current.vogelDeveloper
+        selectedRenderEngine = HostPlatform.offersHalide ? .halide : .vogel
         if let envEngine = ProcessInfo.processInfo.environment["FOTUFILM_RENDER_ENGINE"]?.lowercased(),
            !envEngine.isEmpty {
             if envEngine == HostRenderEngine.vogel.rawValue {
@@ -519,6 +532,7 @@ public final class HostEngine {
                 #endif
                 selectedRenderEngine = .vogel
             } else if envEngine == HostRenderEngine.halide.rawValue {
+                guard halideDeveloper != nil else { throw Self.noHalide }
                 selectedRenderEngine = .halide
             } else {
                 throw Failure(description: "Invalid FOTUFILM_RENDER_ENGINE '\(envEngine)'. Expected 'halide' or 'vogel'.")
@@ -589,7 +603,7 @@ public final class HostEngine {
                 let fresh = self.warmedSchedules.insert(invocation.featureMask).inserted
                 self.stateLock.unlock()
                 if fresh {
-                    self.halideDeveloper.prepare(stock: stock, options: options,
+                    self.halideDeveloper?.prepare(stock: stock, options: options,
                                                  width: Self.warmWidth, height: Self.warmHeight)
                 }
             }

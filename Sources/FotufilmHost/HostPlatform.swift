@@ -30,6 +30,14 @@ struct HostPlatform {
     var subjects: HostSubjectDetector?
     /// Draws print frames.
     var frames: HostFrameCompositor?
+    /// Whether this build carries Halide. One built with `FOTUFILM_VOGEL_ONLY`, as Android is,
+    /// links none of it: Vogel is the only engine it offers.
+    #if FOTUFILM_VOGEL_ONLY
+    static let offersHalide = false
+    #else
+    static let offersHalide = true
+    #endif
+
     /// Develops on a GPU; the portable Halide CPU developer is used without one.
     var developer: HostDeveloper?
     /// Vogel GPU developer, selectable at runtime in Settings with no silent fallback.
@@ -81,9 +89,9 @@ struct HostPlatform {
         // Typed beforehand: inside the heterogeneous literal, the optional chain and `??` are
         // past what Swift 6.2's type checker solves on Linux.
         let imageExportTypes: [String] = encoder.map { $0.types.sorted() + [CineonDPX.mimeType] } ?? []
-        var renderEngines: [[String: String]] = [
+        var renderEngines: [[String: String]] = Self.offersHalide ? [
             ["id": HostRenderEngine.halide.rawValue, "label": Self.engineLabel(developer?.name ?? "Halide/CPU")],
-        ]
+        ] : []
         if let vogelDeveloper {
             renderEngines.append(["id": HostRenderEngine.vogel.rawValue,
                                   "label": Self.engineLabel(vogelDeveloper.name, note: ", Beta")])
@@ -125,6 +133,8 @@ struct HostPlatform {
             // A scan session: a tethered camera's live view and focus drive (`cameraOpen`).
             "cameraScan": cameras != nil,
             "renderEngines": renderEngines,
+            // Inspect Pipeline develops stage by stage, which only Halide does.
+            "pipelineStages": Self.offersHalide,
         ].merging(developer == nil && vogelDeveloper == nil ? [:] : [
             // A GPU developer answers a full preview within a frame or two: the editor may keep
             // full-size previews while an edit moves and refine sooner.

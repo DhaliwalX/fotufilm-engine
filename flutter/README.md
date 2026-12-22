@@ -151,17 +151,15 @@ flutter/build-android.sh --appbundle  # build/flutter-host/Fotufilm.aab, for Goo
 ```
 
 The engine is the Linux desktop engine cross-compiled for 64-bit ARM phones on Android 9 and later
-(`tools/build-android-engine.sh`): the desktop graph ahead of time for Vulkan, behind the Linux
-shim without CUDA (`tools/generate-halide-aot-android.sh`, with the same patched Halide in
-`HALIDE_ROOT`), and the Swift engine built by a swift.org toolchain and its matching Swift SDK for
+(`tools/build-android-engine.sh`), with Vogel alone: no Halide is built or linked, and Settings
+has no engine to choose. The Swift engine is built by a swift.org toolchain and its matching Swift SDK for
 Android (`SWIFT_TOOLCHAIN`, `SWIFT_SDK`, set up against the NDK by the SDK's own
 `scripts/setup-android-sdk.sh`, which the build runs when the SDK points at another NDK). The NDK is
 `ANDROID_NDK_HOME`, or the newest under `ANDROID_HOME/ndk`.
 
-Vogel, the engine the app opens with, is linked into the same library and runs on Vulkan 1.1; its
-shaders go in with the films. It needs CMake, `flatc` with its headers and `slangc` on the build
-machine, as on Linux; `FOTUFILM_DISABLE_VOGEL=1` leaves it out. A phone whose GPU cannot run Vogel
-develops on Halide.
+Vogel is linked into the same library and runs on Vulkan 1.1; its shaders go in with the films. It
+needs CMake, `flatc` with its headers and `slangc` on the build machine, as on Linux. On a phone
+whose GPU cannot run Vogel, the app says so when it opens.
 
 The codecs have no system copy to call on Android: `tools/build-android-codecs.sh` builds LibRaw,
 lcms2, libjpeg-turbo, libpng, libtiff, libheif with libde265 and OpenEXR as static libraries linked

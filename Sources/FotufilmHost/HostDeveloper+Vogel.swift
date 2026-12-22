@@ -2542,7 +2542,7 @@ final class VogelDeveloper: HostDeveloper {
         let exists = candidate.withCString { ff_pack_has_stock(ctx, $0) }
         guard exists != 0 else {
             throw HostEngine.Failure(
-                description: "Film '\(stock.name)' (\(candidate)) is not in the Vogel film pack (no fallback to Halide)."
+                description: "Film '\(stock.name)' (\(candidate)) is not in the Vogel film pack."
             )
         }
         return candidate
@@ -2613,7 +2613,7 @@ final class VogelDeveloper: HostDeveloper {
         let ok = id.withCString { ff_pack_has_print(ctx, $0) }
         guard ok != 0 else {
             throw HostEngine.Failure(
-                description: "Print stock '\(id)' is not present in the Vogel film pack (no fallback to Halide)."
+                description: "Print stock '\(id)' is not present in the Vogel film pack."
             )
         }
         return (FF_MEDIUM_TRANSMISSION_PRINT, id)
@@ -2623,7 +2623,7 @@ final class VogelDeveloper: HostDeveloper {
         let ok = id.withCString { ff_pack_has_paper(ctx, $0) }
         guard ok != 0 else {
             throw HostEngine.Failure(
-                description: "Paper '\(id)' is not present in the Vogel film pack (no fallback to Halide)."
+                description: "Paper '\(id)' is not present in the Vogel film pack."
             )
         }
         return (FF_MEDIUM_REFLECTION_PAPER_COLOR, id)
@@ -2633,7 +2633,7 @@ final class VogelDeveloper: HostDeveloper {
         let ok = id.withCString { ff_pack_has_paper(ctx, $0) }
         guard ok != 0 else {
             throw HostEngine.Failure(
-                description: "Monochrome paper '\(id)' is not present in the Vogel film pack (no fallback to Halide)."
+                description: "Monochrome paper '\(id)' is not present in the Vogel film pack."
             )
         }
         return (FF_MEDIUM_REFLECTION_PAPER_VC, id)

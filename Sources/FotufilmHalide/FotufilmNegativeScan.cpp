@@ -150,6 +150,10 @@ extern "C" int32_t fotufilm_trichromatic_merge(const float *red, const float *gr
     }
 }
 #elif !defined(FOTUFILM_HALIDE_IOS_AOT)
+#if defined(FOTUFILM_VOGEL_ONLY)
+#include "FotufilmTrichromaticMeasure.h"
+#include "FotufilmTrichromaticMerge.h"
+#endif
 // SwiftPM can supply the unavailable stub beside the app's AOT implementation.
 extern "C" FOTUFILM_FALLBACK int32_t fotufilm_negative_scan(
     const float *, float *, int32_t, int32_t, const float *, int32_t) { return -3; }
@@ -157,6 +161,7 @@ extern "C" FOTUFILM_FALLBACK int32_t fotufilm_scan_prepare(
     const float *, float *, int32_t, int32_t, const float *, int32_t, int32_t, const float *) {
     return -3;
 }
+#if !defined(FOTUFILM_VOGEL_ONLY)
 extern "C" FOTUFILM_FALLBACK int32_t fotufilm_trichromatic_measure(
     const float *, int32_t, int32_t, float *, int32_t *) { return -3; }
 extern "C" FOTUFILM_FALLBACK int32_t fotufilm_trichromatic_group(
@@ -172,4 +177,5 @@ extern "C" FOTUFILM_FALLBACK int32_t fotufilm_trichromatic_merge(const float *, 
     const float *, int32_t, int32_t, const float *, const float *, uint8_t *, int64_t) {
     return -3;
 }
+#endif
 #endif

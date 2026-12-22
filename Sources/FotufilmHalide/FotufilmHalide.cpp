@@ -383,6 +383,9 @@ extern "C" int32_t fotufilm_halide_approximate_gaussian(
 #else
 
 extern "C" FOTUFILM_FALLBACK int32_t fotufilm_halide_available(void) { return 0; }
+#if defined(FOTUFILM_VOGEL_ONLY)
+extern "C" int32_t fotufilm_halide_metal_available(void) { return 0; }
+#endif
 
 extern "C" FOTUFILM_FALLBACK int32_t fotufilm_halide_set_film_tiles(
     int32_t, const float *, int64_t) { return -1; }
