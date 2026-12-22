@@ -6,10 +6,12 @@
 
 extern "C" {
 #include <libavcodec/avcodec.h>
+#include <libavcodec/bsf.h>
 #include <libavformat/avformat.h>
 #include <libavutil/audio_fifo.h>
 #include <libavutil/channel_layout.h>
 #include <libavutil/display.h>
+#include <libavutil/mastering_display_metadata.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
 #include <libswresample/swresample.h>
@@ -39,7 +41,9 @@ namespace fotufilm::video {
     X(avcodec, avcodec_send_frame) X(avcodec, avcodec_receive_packet)                            \
     X(avcodec, avcodec_flush_buffers) X(avcodec, av_packet_alloc) X(avcodec, av_packet_free)     \
     X(avcodec, av_packet_unref) X(avcodec, av_packet_rescale_ts)                                 \
-    X(avcodec, av_packet_side_data_get)                                                          \
+    X(avcodec, av_packet_side_data_get) X(avcodec, av_packet_side_data_new)                      \
+    X(avcodec, av_bsf_list_parse_str) X(avcodec, av_bsf_init) X(avcodec, av_bsf_free)            \
+    X(avcodec, av_bsf_send_packet) X(avcodec, av_bsf_receive_packet)                             \
     X(avformat, avformat_open_input) X(avformat, avformat_find_stream_info)                      \
     X(avformat, av_find_best_stream) X(avformat, avformat_close_input) X(avformat, av_read_frame) \
     X(avformat, av_seek_frame) X(avformat, avformat_alloc_output_context2)                       \

@@ -1,6 +1,6 @@
-// Encoding: the formats the Mac app writes (H.264, 10-bit HEVC, ProRes), each through the GPU's
-// encoder where one answers and FFmpeg's software encoder otherwise, tagged as the Mac tags them,
-// with the source's sound carried across the way AVAssetWriter carries it.
+// Encoding: the formats the Mac app writes (H.264, 10-bit HEVC, ProRes), each through the GPU's or
+// the phone's encoder where one answers and FFmpeg's software encoder otherwise, tagged as the Mac
+// tags them, with the source's sound carried across the way AVAssetWriter carries it.
 // Built where FFmpeg's headers are (Linux); elsewhere the platform's own framework decodes.
 #if __has_include(<libavformat/avformat.h>)
 #include "Colour.hpp"
@@ -23,15 +23,18 @@ namespace {
 
 constexpr AVRational kVideoTime{1, 90000};
 
+/// Android's own encoders, which take one interleaved chroma plane and a rate rather than a quality.
+bool is_mediacodec(const std::string &name) { return name.find("_mediacodec") != std::string::npos; }
+
 /// The encoders tried for a codec, first choice first. FOTUFILM_VIDEO_ENCODER=software skips the
-/// GPU's; a name picks that encoder.
+/// hardware's; a name picks that encoder.
 std::vector<std::string> encoders(int codec) {
     const char *wanted = std::getenv("FOTUFILM_VIDEO_ENCODER");
     const std::string choice = wanted ? wanted : "";
     std::vector<std::string> names;
     switch (codec) {
-    case FFV_CODEC_H264: names = {"h264_nvenc", "libx264"}; break;
-    case FFV_CODEC_HEVC10: names = {"hevc_nvenc", "libx265"}; break;
+    case FFV_CODEC_H264: names = {"h264_nvenc", "h264_mediacodec", "libx264"}; break;
+    case FFV_CODEC_HEVC10: names = {"hevc_nvenc", "hevc_mediacodec", "libx265"}; break;
     // prores_aw writes at about four times prores_ks's speed for the same picture (luma PSNR
     // within 0.3 dB on the same frames), a little under Apple's rates where prores_ks meets them.
     default: names = {"prores_aw", "prores_ks"}; break;
@@ -39,7 +42,8 @@ std::vector<std::string> encoders(int codec) {
     if (choice == "software") {
         names.erase(std::remove_if(names.begin(), names.end(),
                                    [](const std::string &name) {
-                                       return name.find("_nvenc") != std::string::npos;
+                                       return name.find("_nvenc") != std::string::npos
+                                           || is_mediacodec(name);
                                    }),
                     names.end());
     }
@@ -51,7 +55,8 @@ std::vector<std::string> encoders(int codec) {
 }
 
 AVPixelFormat encoder_format(const std::string &name, int prores_profile) {
-    if (name == "hevc_nvenc") return AV_PIX_FMT_P010LE;
+    if (name == "hevc_nvenc" || name == "hevc_mediacodec") return AV_PIX_FMT_P010LE;
+    if (name == "h264_mediacodec") return AV_PIX_FMT_NV12;
     if (name == "libx265") return AV_PIX_FMT_YUV420P10LE;
     if (name == "prores_aw" || name == "prores_ks")
         return prores_profile >= 4 ? AV_PIX_FMT_YUVA444P10LE : AV_PIX_FMT_YUV422P10LE;
@@ -94,6 +99,16 @@ void configure(AVCodecContext *c, const std::string &name, const ffv_writer_conf
         }
         f.av_opt_set(options, "x265-params", params.c_str(), 0);
         if (config.bit_rate <= 0) f.av_opt_set(options, "crf", "18", 0);
+    } else if (is_mediacodec(name)) {
+        const bool deep = name == "hevc_mediacodec";
+        c->profile = deep ? AV_PROFILE_HEVC_MAIN_10 : AV_PROFILE_H264_HIGH;
+        f.av_opt_set(options, "bitrate_mode", "vbr", 0);
+        // Few phones encode to a constant quality, so automatic is a rate between the Smaller Files
+        // and Higher Quality settings.
+        if (config.bit_rate <= 0) {
+            const double bits = !deep ? 0.18 : config.hdr ? 0.27 : 0.16;
+            c->bit_rate = std::llround(bits * config.width * config.height * config.frame_rate);
+        }
     } else {
         // NVENC: its high-quality preset, variable rate, and a constant quality when automatic.
         // No B-frames: its decode timestamps assume a time base of one tick a frame, and these
@@ -107,9 +122,9 @@ void configure(AVCodecContext *c, const std::string &name, const ffv_writer_conf
     }
 }
 
-/// RGBA codes (`Sample` a channel, `scale` taking a code to [0, 1]) into the encoder's planar
-/// video-range Y'CbCr, `bits` deep, each chroma sample the mean of a `cw` x `ch` block of the
-/// pixels' own, as the Mac's 4:2:0 fill reduces them (`SDRVideoTransfer.encode420`). Alpha, where
+/// RGBA codes (`Sample` a channel, `scale` taking a code to [0, 1]) into the encoder's planar or
+/// semi-planar video-range Y'CbCr, `bits` deep, each chroma sample the mean of a `cw` x `ch` block
+/// of the pixels' own, as the Mac's 4:2:0 fill reduces them (`SDRVideoTransfer.encode420`). Alpha, where
 /// the frame has a plane for it, is opaque.
 template <typename Sample, typename Out>
 void to_ycbcr(const uint8_t *bytes, size_t row_bytes, float scale, YCbCr m, int bits,
@@ -127,10 +142,11 @@ void to_ycbcr(const uint8_t *bytes, size_t row_bytes, float scale, YCbCr m, int 
         return reinterpret_cast<Out *>(frame->data[index] + static_cast<size_t>(y) * frame->linesize[index]);
     };
     const bool alpha = frame->data[3] != nullptr;
+    const int step = frame->data[2] ? 1 : 2;  // samples from one Cb to the next
     const float kg = m.kg(), to_cb = 1 / m.cb(), to_cr = 1 / m.cr();
     parallel_rows(height / ch, [&](int first, int last) {
         for (int cy = first; cy < last; ++cy) {
-            Out *cb_row = plane(1, cy), *cr_row = plane(2, cy);
+            Out *cb_row = plane(1, cy), *cr_row = step == 1 ? plane(2, cy) : cb_row + 1;
             for (int cx = 0; cx < width / cw; ++cx) {
                 float cb = 0, cr = 0;
                 for (int dy = 0; dy < ch; ++dy) {
@@ -150,8 +166,8 @@ void to_ycbcr(const uint8_t *bytes, size_t row_bytes, float scale, YCbCr m, int 
                     }
                 }
                 const float share = 1.0f / static_cast<float>(cw * ch);
-                cb_row[cx] = code(middle + chroma_span * cb * share);
-                cr_row[cx] = code(middle + chroma_span * cr * share);
+                cb_row[cx * step] = code(middle + chroma_span * cb * share);
+                cr_row[cx * step] = code(middle + chroma_span * cr * share);
             }
             if (alpha)
                 for (int dy = 0; dy < ch; ++dy) std::fill_n(plane(3, cy * ch + dy), width, code(top));
@@ -414,6 +430,8 @@ struct ffv_writer {
     AVFormatContext *output = nullptr;
     AVStream *stream = nullptr;
     AVCodecContext *encoder = nullptr;
+    /// Writes the movie's colour into a stream whose encoder states its own.
+    AVBSFContext *tagger = nullptr;
     AVFrame *frame = nullptr;
     AVPacket *packet = nullptr;
     std::unique_ptr<Sound> sound;
@@ -429,6 +447,7 @@ struct ffv_writer {
         f.av_frame_free(&frame);
         f.av_packet_free(&packet);
         f.avcodec_free_context(&encoder);
+        f.av_bsf_free(&tagger);
         if (output) {
             if (output->pb) f.avio_closep(&output->pb);
             f.avformat_free_context(output);
@@ -441,6 +460,12 @@ struct ffv_writer {
             const int error = f.avcodec_receive_packet(encoder, packet);
             if (error == AVERROR(EAGAIN) || error == AVERROR_EOF) return 0;
             if (error < 0) return fail("The video could not be encoded: " + describe(error));
+            // The tagger gives a packet for a packet.
+            if (tagger) {
+                int tagged = f.av_bsf_send_packet(tagger, packet);
+                if (tagged >= 0) tagged = f.av_bsf_receive_packet(tagger, packet);
+                if (tagged < 0) return fail("The video could not be tagged: " + describe(tagged));
+            }
             f.av_packet_rescale_ts(packet, encoder->time_base, stream->time_base);
             packet->stream_index = stream->index;
             if (const int written = f.av_interleaved_write_frame(output, packet); written < 0)
@@ -453,6 +478,7 @@ namespace {
 
 bool open_encoder(ffv_writer &w, const ffv_writer_config &config) {
     const FFmpeg &f = ff();
+    const bool global_header = w.output && w.output->oformat->flags & AVFMT_GLOBALHEADER;
     for (const auto &name : encoders(config.codec)) {
         const AVCodec *codec = f.avcodec_find_encoder_by_name(name.c_str());
         if (!codec) continue;
@@ -480,7 +506,7 @@ bool open_encoder(ffv_writer &w, const ffv_writer_config &config) {
             c->color_trc = AVCOL_TRC_IEC61966_2_1;
             c->colorspace = AVCOL_SPC_BT709;
         }
-        if (w.output->oformat->flags & AVFMT_GLOBALHEADER) c->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+        if (global_header) c->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
         configure(c, name, config);
         if (f.avcodec_open2(c, codec, nullptr) >= 0) {
             w.encoder = c;
@@ -492,16 +518,76 @@ bool open_encoder(ffv_writer &w, const ffv_writer_config &config) {
     return false;
 }
 
+/// MediaCodec leaves out of the bitstream the colour it has no name for, Display P3 among them, and
+/// the HDR10 mastering display: the first is written over its packets, the second in the container.
+bool tag_colour(ffv_writer &w, const ffv_writer_config &config) {
+    const FFmpeg &f = ff();
+    AVCodecParameters *par = w.stream->codecpar;
+    const std::string filter = std::string(config.codec == FFV_CODEC_H264 ? "h264" : "hevc")
+        + "_metadata=video_full_range_flag=0:colour_primaries=" + std::to_string(par->color_primaries)
+        + ":transfer_characteristics=" + std::to_string(par->color_trc)
+        + ":matrix_coefficients=" + std::to_string(par->color_space);
+    if (f.av_bsf_list_parse_str(filter.c_str(), &w.tagger) < 0
+        || f.avcodec_parameters_copy(w.tagger->par_in, par) < 0)
+        return false;
+    w.tagger->time_base_in = w.encoder->time_base;
+    if (f.av_bsf_init(w.tagger) < 0 || f.avcodec_parameters_copy(par, w.tagger->par_out) < 0) return false;
+    if (!config.hdr || config.hdr_transfer != FFV_HDR_PQ) return true;
+
+    auto add = [&](AVPacketSideDataType type, size_t size) {
+        AVPacketSideData *side = f.av_packet_side_data_new(&par->coded_side_data, &par->nb_coded_side_data,
+                                                           type, size, 0);
+        if (side) std::memset(side->data, 0, size);
+        return side ? side->data : nullptr;
+    };
+    auto *display = reinterpret_cast<AVMasteringDisplayMetadata *>(
+        add(AV_PKT_DATA_MASTERING_DISPLAY_METADATA, sizeof(AVMasteringDisplayMetadata)));
+    if (!display) return false;
+    // BT.2020 primaries and D65, as the software encoder is given.
+    const int primaries[3][2] = {{35400, 14600}, {8500, 39850}, {6550, 2300}};
+    for (int i = 0; i < 3; ++i)
+        for (int k = 0; k < 2; ++k) display->display_primaries[i][k] = {primaries[i][k], 50000};
+    display->white_point[0] = {15635, 50000};
+    display->white_point[1] = {16450, 50000};
+    display->max_luminance = {static_cast<int>(config.master_max_nits > 0 ? config.master_max_nits : 4000), 1};
+    display->min_luminance = {50, 10000};
+    display->has_primaries = display->has_luminance = 1;
+    if (config.max_cll > 0) {
+        auto *light = reinterpret_cast<AVContentLightMetadata *>(
+            add(AV_PKT_DATA_CONTENT_LIGHT_LEVEL, sizeof(AVContentLightMetadata)));
+        if (!light) return false;
+        light->MaxCLL = config.max_cll;
+        light->MaxFALL = config.max_fall;
+    }
+    return true;
+}
+
+/// Whether an encoder writes on this machine. A phone's is only found out by opening it: FFmpeg
+/// carries the MediaCodec encoders on every phone, whatever its chip encodes.
+bool answers(int codec, const std::string &name) {
+    if (!ff().avcodec_find_encoder_by_name(name.c_str())) return false;
+    if (!is_mediacodec(name)) return true;
+    ffv_writer trial;
+    ffv_writer_config config{};
+    config.codec = codec;
+    config.width = 1280;
+    config.height = 720;
+    config.frame_rate = 30;
+    return open_encoder(trial, config);
+}
+
 }  // namespace
 
 extern "C" int32_t ffv_codecs(void) {
     if (!load()) return 0;
-    const FFmpeg &f = ff();
-    int32_t mask = 0;
-    for (int codec : {FFV_CODEC_H264, FFV_CODEC_HEVC10, FFV_CODEC_PRORES})
-        for (const auto &name : encoders(codec))
-            if (f.avcodec_find_encoder_by_name(name.c_str())) mask |= 1 << codec;
-    return mask;
+    static const int32_t found = [] {
+        int32_t mask = 0;
+        for (int codec : {FFV_CODEC_H264, FFV_CODEC_HEVC10, FFV_CODEC_PRORES})
+            for (const auto &name : encoders(codec))
+                if (!(mask & 1 << codec) && answers(codec, name)) mask |= 1 << codec;
+        return mask;
+    }();
+    return found;
 }
 
 extern "C" ffv_writer *ffv_writer_open(const ffv_writer_config *config) {
@@ -519,6 +605,8 @@ extern "C" ffv_writer *ffv_writer_open(const ffv_writer_config *config) {
     if (!w->stream || f.avcodec_parameters_from_context(w->stream->codecpar, w->encoder) < 0)
         return fail("The video track could not be written."), nullptr;
     w->stream->time_base = w->encoder->time_base;
+    if (is_mediacodec(w->encoder_name) && !tag_colour(*w, *config))
+        return fail("The video track could not be written."), nullptr;
     // QuickTime players read HEVC tagged hvc1.
     if (config->codec == FFV_CODEC_HEVC10) w->stream->codecpar->codec_tag = MKTAG('h', 'v', 'c', '1');
 
@@ -562,6 +650,7 @@ extern "C" int32_t ffv_writer_append(ffv_writer *w, const void *pixels, size_t r
     const YCbCr matrix = YCbCr::of(w->encoder->colorspace == AVCOL_SPC_BT2020_NCL ? 9 : 1);
     switch (w->encoder->pix_fmt) {
     case AV_PIX_FMT_YUV420P:
+    case AV_PIX_FMT_NV12:
         to_ycbcr<uint8_t, uint8_t>(bytes, row_bytes, 1.0f / 255, matrix, 8, 2, 2, w->frame);
         break;
     case AV_PIX_FMT_YUV422P10LE:
