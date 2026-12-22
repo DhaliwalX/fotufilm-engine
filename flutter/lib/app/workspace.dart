@@ -17,6 +17,7 @@ import '../model/negative_document.dart' show isNegative;
 import '../model/panel_layout.dart';
 import '../ui/inspector/inspector.dart';
 import '../ui/kit/focus.dart' show KeyTarget, returnGoesPast;
+import '../ui/kit/pointers.dart';
 import '../ui/kit/popover.dart' show OverlayFocusScope, dismissTopOverlay, openOverlays;
 import '../ui/phone/phone_editor.dart';
 import '../ui/phone/phone_gallery.dart';
@@ -484,6 +485,7 @@ class _DockGrabber extends StatelessWidget {
         button: true,
         label: 'Close panel',
         child: GestureDetector(
+          supportedDevices: pressDevices,
           behavior: HitTestBehavior.opaque,
           onVerticalDragUpdate: (d) => onDrag(d.delta.dy),
           onVerticalDragEnd: (d) => onEnd(d.velocity.pixelsPerSecond.dy),
@@ -534,6 +536,7 @@ class _ResizerState extends State<_Resizer> {
         onEnter: (_) => setState(() => _active = true),
         onExit: (_) => setState(() => _active = false),
         child: GestureDetector(
+          supportedDevices: pressDevices,
           behavior: HitTestBehavior.opaque,
           onHorizontalDragUpdate: (d) => widget.onDrag(d.delta.dx),
           onHorizontalDragEnd: (_) => widget.onEnd(),

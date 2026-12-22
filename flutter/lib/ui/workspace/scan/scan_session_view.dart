@@ -557,6 +557,7 @@ class _FrameStripState extends State<_FrameStrip> with SingleTickerProviderState
               onEnter: (_) => setState(() => _overEdge = true),
               onExit: (_) => setState(() => _overEdge = false),
               child: GestureDetector(
+                supportedDevices: pressDevices,
                 key: frameStripEdgeKey,
                 behavior: HitTestBehavior.opaque,
                 onVerticalDragStart: (_) {
@@ -2337,6 +2338,7 @@ class _AreaPickerState extends State<_AreaPicker> {
   Widget build(BuildContext context) => MouseRegion(
     cursor: SystemMouseCursors.move,
     child: GestureDetector(
+      supportedDevices: pressDevices,
       behavior: HitTestBehavior.opaque,
       onPanStart: (drag) => _grip = _gripAt(drag.localPosition),
       onPanUpdate: (drag) => _move(drag.delta),

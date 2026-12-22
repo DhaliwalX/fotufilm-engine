@@ -1,11 +1,12 @@
 // Spectrum's buttons at size S: the quiet ActionButton and ToggleButton the toolbars use, and the
 // filled pill Button of dialogs and inspector actions.
-import 'package:flutter/gestures.dart' show PointerDeviceKind, kPrimaryButton;
+import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/widgets.dart';
 
 import '../theme/theme.dart';
 import 'focus.dart';
 import 'icons.dart';
+import 'pointers.dart';
 import 'progress_ring.dart';
 import 'tooltip.dart';
 
@@ -65,23 +66,16 @@ class PressTrigger extends StatelessWidget {
         onPointerDown: onPress == null
             ? null
             : (event) {
-                if (event.buttons == kPrimaryButton && !_scrolls.contains(event.kind)) onPress!();
+                if (event.buttons == kPrimaryButton && !fingerDevices.contains(event.kind)) onPress!();
               },
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           excludeFromSemantics: true,
-          supportedDevices: _scrolls,
+          supportedDevices: fingerDevices,
           onTap: onPress,
           child: child,
         ),
       );
-
-  static const _scrolls = {
-    PointerDeviceKind.touch,
-    PointerDeviceKind.stylus,
-    PointerDeviceKind.invertedStylus,
-    PointerDeviceKind.unknown,
-  };
 }
 
 /// A quiet button: transparent at rest, a soft tint on hover and press, and the neutral fill

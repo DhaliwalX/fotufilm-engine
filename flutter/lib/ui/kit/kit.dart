@@ -7,6 +7,7 @@ export 'focus.dart';
 export 'help.dart';
 export 'icons.dart';
 export 'menu.dart';
+export 'pointers.dart';
 export 'popover.dart';
 export 'progress_bar.dart';
 export 'progress_ring.dart';

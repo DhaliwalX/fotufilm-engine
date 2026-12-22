@@ -9,6 +9,7 @@ import 'package:flutter/widgets.dart';
 
 import '../../model/negative_document.dart';
 import '../kit/help.dart';
+import '../kit/pointers.dart';
 import '../theme/theme.dart';
 
 const _kRed = Color(0xFFE05A4F);
@@ -343,6 +344,7 @@ class _DensityWindowVisualState extends State<DensityWindowVisual> {
             return MouseRegion(
               cursor: SystemMouseCursors.resizeLeftRight,
               child: GestureDetector(
+                supportedDevices: pressDevices,
                 behavior: HitTestBehavior.opaque,
                 onHorizontalDragStart: (d) => _startDrag(d.localPosition.dx, w),
                 onHorizontalDragUpdate: (d) => _updateDrag(d.localPosition.dx, w),

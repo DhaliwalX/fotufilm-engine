@@ -151,6 +151,7 @@ class _GradeDeckState extends State<GradeDeck> {
   Widget _padGestures(Size size, Offset knob, Widget pad) {
     if (!PhoneStyle.of(context)) {
       return GestureDetector(
+        supportedDevices: pressDevices,
         onPanDown: (d) => _pad(d.localPosition, size),
         onPanUpdate: (d) => _pad(d.localPosition, size),
         onPanEnd: (_) => widget.editor.endEdit(),
@@ -215,6 +216,7 @@ class _GradeDeckState extends State<GradeDeck> {
           _nudge({'Level': (direction.dx - direction.dy) * (shift ? _step / 10 : _step)}),
       radius: size.height / 2,
       child: GestureDetector(
+      supportedDevices: pressDevices,
       onPanDown: phone ? null : (d) => _level(d.localPosition, size),
       onPanUpdate: phone ? null : (d) => _level(d.localPosition, size),
       onPanEnd: phone ? null : (_) => widget.editor.endEdit(),

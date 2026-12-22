@@ -150,6 +150,7 @@ class _SeekBar extends StatelessWidget {
       return Opacity(
         opacity: enabled ? 1 : .45,
         child: GestureDetector(
+          supportedDevices: pressDevices,
           key: const ValueKey('video-seek'),
           behavior: HitTestBehavior.opaque,
           onHorizontalDragStart: enabled

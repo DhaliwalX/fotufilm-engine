@@ -136,6 +136,7 @@ class _SpectrumCurveState extends State<SpectrumCurve> {
         LayoutBuilder(builder: (context, constraints) {
           final width = constraints.maxWidth;
           return GestureDetector(
+            supportedDevices: pressDevices,
             behavior: HitTestBehavior.opaque,
             onPanDown: enabled ? (d) => _start(d.localPosition, width) : null,
             onPanUpdate: enabled ? (d) => _move(d.localPosition, width) : null,

@@ -249,6 +249,7 @@ class _Sheet extends StatelessWidget {
           button: true,
           label: 'Close ${deck.title}',
           child: GestureDetector(
+            supportedDevices: pressDevices,
             behavior: HitTestBehavior.opaque,
             onVerticalDragUpdate: onDrag == null ? null : (d) => onDrag!(d.delta.dy),
             onVerticalDragEnd:

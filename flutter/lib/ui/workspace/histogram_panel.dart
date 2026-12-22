@@ -313,6 +313,7 @@ class _HistogramPanelState extends State<HistogramPanel> {
               MouseRegion(
                 cursor: SystemMouseCursors.move,
                 child: GestureDetector(
+                  supportedDevices: pressDevices,
                   onPanUpdate: (d) => _move(d.delta),
                   child: Container(
                     height: _headerHeight,
@@ -374,6 +375,7 @@ class _HistogramPanelState extends State<HistogramPanel> {
               child: MouseRegion(
                 cursor: _small ? SystemMouseCursors.move : MouseCursor.defer,
                 child: GestureDetector(
+                  supportedDevices: pressDevices,
                   onPanUpdate: _small ? (d) => _move(d.delta) : null,
                   child: Padding(
                     padding: _small ? const EdgeInsets.all(6) : const EdgeInsets.fromLTRB(10, 4, 16, 14),
@@ -404,6 +406,7 @@ class _HistogramPanelState extends State<HistogramPanel> {
                 label: labels['resize'] as String? ?? 'Resize histogram',
                 onNudge: (direction, shift) => _resize(_keyed(direction, shift)),
                 child: GestureDetector(
+                  supportedDevices: pressDevices,
                   onPanUpdate: (d) => _resize(d.delta),
                   child: SizedBox(
                     width: 28,

@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/widgets.dart';
 
 import '../../model/editor.dart';
+import '../kit/pointers.dart';
 import '../theme/theme.dart';
 import 'picture.dart';
 
@@ -175,6 +176,7 @@ class EngineCompareOverlay extends StatelessWidget {
         child: MouseRegion(
           cursor: SystemMouseCursors.resizeLeftRight,
           child: GestureDetector(
+            supportedDevices: pressDevices,
             behavior: HitTestBehavior.opaque,
             onHorizontalDragStart: (_) {},
             onHorizontalDragUpdate: (d) => updateFromGlobalDelta(d.delta.dx),
