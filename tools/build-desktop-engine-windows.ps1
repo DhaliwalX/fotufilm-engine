@@ -56,12 +56,15 @@ $runtime = @('-Xlinker', '/NODEFAULTLIB:libcmt', '-lmsvcrt', '-lucrt', '-lvcrunt
 
 # Vogel (film-engine), as its CMakeLists.txt builds it with Vulkan on.
 $vogel = @("-I$root\film-engine\include", "-I$assets\include", '-DFILM_ENABLE_VULKAN=1')
+$newestHeader = (Get-ChildItem film-engine\include, "$assets\include\film" -Recurse -File |
+  Measure-Object LastWriteTime -Maximum).Maximum
 $vogelObjects = foreach ($source in Get-ChildItem film-engine\src -Recurse -Filter *.cpp) {
   if ($source.Name -match '^(webgpu_backend|vogel_wasm)\.cpp$') { continue }
   $object = "$obj\vogel-$($source.BaseName).obj"
   $flags = @()
   if ($source.Name -eq 'stock_json_import.cpp') { $flags += '-ffp-contract=off' }
-  if (-not (Test-Path $object) -or (Get-Item $object).LastWriteTime -lt $source.LastWriteTime) {
+  $built = if (Test-Path $object) { (Get-Item $object).LastWriteTime } else { [datetime]::MinValue }
+  if ($built -lt $source.LastWriteTime -or $built -lt $newestHeader) {
     Write-Host "  $($source.Name)"
     Run 'clang++' ($cxx + $vogel + $flags + @('-c', $source.FullName, '-o', $object))
   }
@@ -125,12 +128,12 @@ if (-not $CodecRoot -or -not (Test-Path "$CodecRoot\include\libraw\libraw.h")) {
   throw 'Name the codec libraries with -CodecRoot (flutter/README.md lists them)'
 }
 
-# With no Halide compiler or kernels these answer "not available", as in a build without Halide.
+# Vogel alone (FOTUFILM_VOGEL_ONLY), as on Android: Halide's entry points answer "not available".
 $halideObjects = foreach ($name in 'FotufilmHalide', 'FotufilmTransport', 'FotufilmNegativeScan',
-    'FotufilmFilmTileBuild', 'FotufilmHalideMetal') {
+    'FotufilmFilmTileBuild') {
   $object = "$obj\halide-$name.obj"
-  Run 'clang++' ($cxx + @("-I$root\Sources\FotufilmHalide\include", "-I$root\Sources\FotufilmHalide",
-    '-c', "$root\Sources\FotufilmHalide\$name.cpp", '-o', $object))
+  Run 'clang++' ($cxx + @('-DFOTUFILM_VOGEL_ONLY=1', "-I$root\Sources\FotufilmHalide\include",
+    "-I$root\Sources\FotufilmHalide", '-c', "$root\Sources\FotufilmHalide\$name.cpp", '-o', $object))
   $object
 }
 
@@ -167,7 +170,7 @@ $swiftSources = foreach ($module in 'FotufilmCore', 'FotufilmImaging', 'Fotufilm
 $flavour = if ($env:FOTUFILM_SOURCE_BUILD -eq '0') { @() } else { @('-D', 'FOTUFILM_SOURCE_BUILD') }
 Run 'swiftc' (@('-target', $triple, '-swift-version', '5', '-O', '-whole-module-optimization',
   '-parse-as-library', '-module-name', 'FotufilmHost', '-emit-object',
-  '-D', 'FOTUFILM_VOGEL_ENABLED', '-file-prefix-map', "$root=Fotufilm",
+  '-D', 'FOTUFILM_VOGEL_ENABLED', '-D', 'FOTUFILM_VOGEL_ONLY', '-file-prefix-map', "$root=Fotufilm",
   "-I$root\Sources\FotufilmHalide\include", "-I$root\film-engine\include",
   '-Xcc', "-fmodule-map-file=$map",
   '-Xcc', "-fmodule-map-file=$root\Sources\CFotufilmCodecs\include\module.modulemap") +
