@@ -23,6 +23,8 @@ class PhoneStyle extends InheritedWidget {
 
 /// The phone's colours: the dark palette on black, with a yellow accent.
 const phonePalette = Palette(
+  accentFill: Color(0xFFF2C717),
+  onAccentFill: Color(0xFF000000),
   dark: true,
   text: Color(0xFFF2F2F2),
   page: Color(0xFF000000),

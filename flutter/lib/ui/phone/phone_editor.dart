@@ -238,7 +238,14 @@ class _Sheet extends StatelessWidget {
     final palette = Palette.of(context);
     final editor = decks.editor;
     final page = decks.page!;
-    final children = deckPage(page, InspectorControls(editor));
+    final alone = decks.pages(deck).length == 1;
+    final children = [
+      ...deckPage(page, InspectorControls(editor)),
+      // With no tabs to hold it, a tool's Done ends its page.
+      if (alone && deck.tool != null)
+        PillButton('Done',
+            expand: true, variant: ButtonVariant.accent, onPressed: () => decks.show(null)),
+    ];
     return DecoratedBox(
       decoration: BoxDecoration(
         color: palette.panel,
@@ -270,7 +277,8 @@ class _Sheet extends StatelessWidget {
             ),
           ),
         ),
-        _Tabs(decks: decks, deck: deck, page: page),
+        // The one page of a group is named by the group's own button.
+        if (!alone) _Tabs(decks: decks, deck: deck, page: page),
         Expanded(
           child: SingleChildScrollView(
             key: PageStorageKey(page),
@@ -300,8 +308,8 @@ class _Sheet extends StatelessWidget {
   }
 }
 
-/// The open group's pages, each its glyph and its name in caps, the chosen one underlined in
-/// the accent. A tool has Done at the end.
+/// The open group's pages, where it has more than one, each its glyph and its name in caps, the chosen one underlined in
+/// the accent. The Picture Area page has Done at the end.
 class _Tabs extends StatelessWidget {
   const _Tabs({required this.decks, required this.deck, required this.page});
   final PhoneDecks decks;
@@ -328,10 +336,10 @@ class _Tabs extends StatelessWidget {
             ],
           ),
         ),
-        if (deck.tool != null || page == DeckPage.pictureArea)
+        if (page == DeckPage.pictureArea)
           GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: () => page == DeckPage.pictureArea ? decks.areaDone() : decks.show(null),
+            onTap: decks.areaDone,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 14),
               child: Center(

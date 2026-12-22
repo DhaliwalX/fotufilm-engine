@@ -233,7 +233,7 @@ class _InlineButtonState extends State<InlineButton> with PointerTint {
 
 enum ButtonVariant { secondary, accent, negative, quiet }
 
-/// A filled pill: secondary grey, the accent blue, or the negative red; quiet has no fill at rest.
+/// A filled pill: secondary grey, the accent, or the negative red; quiet has no fill at rest.
 /// The one button for an action with a name, in dialogs, panels and notices alike.
 class PillButton extends StatefulWidget {
   const PillButton(
@@ -273,10 +273,7 @@ class _PillButtonState extends State<PillButton> with PointerTint {
     final (Color bg, Color fg) = widget.selected
         ? (palette.gray800, palette.onSelected)
         : switch (widget.variant) {
-            ButtonVariant.accent => (
-                palette.dark ? const Color(0xFF5681FF) : const Color(0xFF3B63FB),
-                white
-              ),
+            ButtonVariant.accent => (palette.accentFill, palette.onAccentFill),
             ButtonVariant.negative => (
                 palette.dark ? const Color(0xFFFC432E) : const Color(0xFFD73220),
                 white

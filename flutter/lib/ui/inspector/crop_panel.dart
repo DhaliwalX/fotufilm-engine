@@ -48,8 +48,8 @@ List<Widget> cropPanel(InspectorControls c) {
   ];
 }
 
-/// The phone's Crop page: the tools as a row of icons, then the controls under no headings, as
-/// the tab names the page and has its Done.
+/// The phone's Crop page: the tools as a row of icons, then the controls under no headings.
+/// The page's Done follows it (phone_editor.dart).
 List<Widget> cropPage(InspectorControls c) {
   final crop = c.editor.crop;
   return [
