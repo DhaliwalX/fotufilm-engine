@@ -23,7 +23,11 @@ bool isVideoName(String name) => videoExtensions.contains(name.split('.').last.t
 /// long it runs, its frame rate and whether it has sound.
 class VideoClip {
   const VideoClip(
-      {required this.start, required this.duration, required this.frameRate, this.audio = false});
+      {required this.start,
+      required this.duration,
+      required this.frameRate,
+      this.audio = false,
+      this.color});
 
   static VideoClip? of(Json? descriptor) {
     final video = descriptor?['video'];
@@ -33,11 +37,15 @@ class VideoClip {
         start: read('start'),
         duration: read('duration'),
         frameRate: read('frameRate'),
-        audio: video['audio'] == true);
+        audio: video['audio'] == true,
+        color: video['color'] as String?);
   }
 
   final double start, duration, frameRate;
   final bool audio;
+
+  /// The colour space the file's own tags name, where it has any.
+  final String? color;
 
   /// The frame showing at `seconds`, counted from the first, as the engine counts them
   /// (HostVideo.swift `frameNumber`).
@@ -90,6 +98,16 @@ const videoEncodings = [
   ('slog3Cine', 'S-Log3 · S-Gamut3.Cine'),
   ('vlog', 'V-Log · V-Gamut'),
 ];
+
+/// What a movie is read as: the encoding chosen, or what its own tags name.
+String videoColorLabel(String? encoding, VideoClip clip) {
+  if (encoding != null && encoding != 'standard') {
+    for (final (id, name) in videoEncodings) {
+      if (id == encoding) return name;
+    }
+  }
+  return clip.color == null ? 'Auto' : 'Auto · ${clip.color}';
+}
 
 /// The Mac app's Cadence choices, by their VIDEO_LABELS keys; Native keeps the source's rate.
 const videoCadences = [

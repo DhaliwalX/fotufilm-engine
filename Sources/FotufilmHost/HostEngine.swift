@@ -18,6 +18,8 @@ public final class HostImage {
     /// The file's capture records (camera, exposure, lens, place) in the decoder's own form, for
     /// the encoder to carry into exports.
     var captureMetadata: [String: Any]?
+    /// How the photograph was taken, for the editor to state.
+    var captureSummary: HostCaptureSummary?
     /// Scene-linear RGBA in the engine's working space, alpha flattened over black: the
     /// photograph, or a working copy of it (`decodeLarger`). Empty when purged while idle;
     /// restored transparently via `reloadWorking` on next access.
@@ -93,6 +95,7 @@ public final class HostImage {
         var descriptor: [String: Any] = ["naturalWidth": width, "naturalHeight": height]
         if contentHeadroom > 1 { descriptor["hdr"] = ["headroom": contentHeadroom] }
         if let video { descriptor["video"] = video.descriptor }
+        if let capture = captureSummary?.descriptor { descriptor["capture"] = capture }
         if let originalFile { descriptor["original"] = ["name": originalFile.lastPathComponent] }
         if let cameraBrightnessEV {
             descriptor["cameraBrightness"] = ["ev": Double(cameraBrightnessEV)]

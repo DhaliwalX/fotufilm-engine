@@ -64,6 +64,7 @@ struct CoreImageDecoder: HostImageDecoder {
         }
         image.lensShot = LensShot(contentsOf: url)
         image.captureMetadata = HostCaptureMetadata.read(url)
+        image.captureSummary = image.captureMetadata.map(HostCaptureSummary.init)
         image.sensorFrame = SensorFrame.read(url: url)
         image.cameraSensor = scene.cameraSensor
         image.isRAW = RawDecode.isRaw(url: url)

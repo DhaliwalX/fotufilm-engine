@@ -108,6 +108,7 @@ final class PortableCodecsTests: XCTestCase {
         let kept = try exported(.preserve)
         XCTAssertNotNil(kept.exif?.range(of: make))
         XCTAssertNotNil(kept.exif?.range(of: gpsPointer))
+        XCTAssertEqual(kept.summary?.descriptor?["make"] as? String, "Fotufilm Test")
         let unlocated = try exported(.preserveWithoutLocation)
         XCTAssertNotNil(unlocated.exif?.range(of: make))
         XCTAssertNil(unlocated.exif?.range(of: gpsPointer))

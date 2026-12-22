@@ -104,6 +104,8 @@ protocol HostVideoSource: AnyObject {
     var hasAudio: Bool { get }
     /// The range above diffuse white the file's colour tags declare: 1 for SDR.
     var taggedHeadroom: Float { get }
+    /// The colour space those tags name, nil where the file has none.
+    var colorTag: String? { get }
     /// Whether the file stores more than eight bits a component or HDR light: what sends an
     /// export down the deep road on the engine's reference schedule (`HostVideoRoad`).
     var isDeep: Bool { get }
@@ -383,8 +385,11 @@ final class HostVideo {
 
     /// The descriptor fields the editor's transport controls read (`image.video`).
     var descriptor: [String: Any] {
-        ["start": source.start, "duration": source.duration, "frameRate": source.frameRate,
-         "audio": source.hasAudio]
+        var descriptor: [String: Any] = [
+            "start": source.start, "duration": source.duration, "frameRate": source.frameRate,
+            "audio": source.hasAudio]
+        if let color = source.colorTag { descriptor["color"] = color }
+        return descriptor
     }
 
     /// The sound as a WAV file, or a silent one as long as the movie: a clock and a soundtrack

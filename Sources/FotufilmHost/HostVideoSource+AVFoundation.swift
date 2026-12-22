@@ -41,6 +41,7 @@ final class AVFoundationVideoSource: HostVideoSource {
     private let storedHeight: Int
     private let orientation: Orientation
     private let tagged: VideoSourceColor
+    let colorTag: String?
     private let deepStorage: Bool
     /// The body and white balance the file names, for the camera profile a log decode composes.
     private let camera: CameraIdentity?
@@ -86,6 +87,7 @@ final class AVFoundationVideoSource: HostVideoSource {
         height = quarterTurn ? storedWidth : storedHeight
         frameRate = loaded.4 > 0 ? Double(loaded.4) : 30
         tagged = VideoSourceColor.tagged(in: loaded.5)
+        colorTag = VideoSourceColor.tagName(in: loaded.5)
         deepStorage = VideoDecodeDepth.isDeep(loaded.5)
         start = max(0, loaded.6.start.seconds.isFinite ? loaded.6.start.seconds : 0)
         let end = loaded.6.end.seconds

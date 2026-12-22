@@ -1,6 +1,6 @@
-// The transport's video settings: how the movie's codes are read, the trim, the export cadence the
-// native exporter retimes to, and whether the sound goes with an export. They are the edit's
-// (`edit.video`), so they undo and are kept with it.
+// The transport's video settings: the trim, the export cadence the native exporter retimes to, and
+// whether the sound goes with an export. They are the edit's (`edit.video`), so they undo and are
+// kept with it. How the movie's codes are read is on the transport itself (video_controls.dart).
 import 'package:flutter/widgets.dart';
 
 import '../../model/editor.dart';
@@ -78,13 +78,6 @@ class VideoSettingsPanel extends StatelessWidget {
         children: [
           Text(label('settings'),
               style: editorText(context, size: TextSizes.heading, weight: FontWeight.w600)),
-          PickerField<String>(
-            label: label('encoding'),
-            value: settings['encoding'] as String? ?? 'standard',
-            enabled: enabled,
-            options: [for (final (id, name) in videoEncodings) PickerOption(id, name)],
-            onChanged: (encoding) => video.changeSettings({'encoding': encoding}),
-          ),
           Column(spacing: 6, children: [
             Row(spacing: 8, children: [
               Expanded(

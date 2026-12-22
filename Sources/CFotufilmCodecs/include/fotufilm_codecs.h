@@ -37,6 +37,8 @@ typedef struct ffc_capture {
     float focal_length;       /* mm, 0 when unknown */
     float focal_length_35mm;  /* mm, 0 when unknown */
     float f_number;           /* 0 when unknown */
+    double exposure_time;     /* seconds, 0 when unknown */
+    float iso;                /* 0 when unknown */
     double focal_plane_x_resolution; /* 0 when unknown */
     double focal_plane_y_resolution;
     int32_t focal_plane_unit;

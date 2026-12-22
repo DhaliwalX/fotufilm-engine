@@ -25,6 +25,14 @@ public struct VideoSourceColor: Equatable, Sendable {
         case rec709
         case displayP3
         case rec2020
+
+        public var name: String {
+            switch self {
+            case .rec709: return "Rec.709"
+            case .displayP3: return "Display P3"
+            case .rec2020: return "Rec.2020"
+            }
+        }
     }
 
     public var transfer: Transfer
@@ -40,6 +48,15 @@ public struct VideoSourceColor: Equatable, Sendable {
         transfer: .sRGB, primaries: .displayP3)
 
     public var isHDR: Bool { transfer != .sRGB }
+
+    /// The space by name: "HLG · Rec.2020", or an SDR space's primaries alone.
+    public var name: String {
+        switch transfer {
+        case .sRGB: return primaries.name
+        case .hlg: return "HLG · \(primaries.name)"
+        case .pq: return "PQ · \(primaries.name)"
+        }
+    }
 
     /// Relative diffuse-white headroom represented by this transfer.
     public var sceneHeadroom: Float {
@@ -153,6 +170,29 @@ extension VideoSourceColor {
                 transfer: transfer, primaries: primaries(of: description))
         }
         return .colorManagedSDR
+    }
+
+    /// The colour space the track's tags name, as a video's controls state it; nil where they
+    /// name none.
+    public static func tagName(in descriptions: [CMFormatDescription]) -> String? {
+        let hdr = tagged(in: descriptions)
+        if hdr.isHDR { return hdr.name }
+        for description in descriptions {
+            guard let value = CMFormatDescriptionGetExtension(
+                    description,
+                    extensionKey: kCMFormatDescriptionExtension_ColorPrimaries)
+                    as? String else { continue }
+            switch value as CFString {
+            case kCVImageBufferColorPrimaries_ITU_R_709_2: return Primaries.rec709.name
+            case kCVImageBufferColorPrimaries_P3_D65, kCVImageBufferColorPrimaries_DCI_P3:
+                return Primaries.displayP3.name
+            case kCVImageBufferColorPrimaries_ITU_R_2020: return Primaries.rec2020.name
+            case kCVImageBufferColorPrimaries_SMPTE_C, kCVImageBufferColorPrimaries_EBU_3213:
+                return "Rec.601"
+            default: continue
+            }
+        }
+        return nil
     }
 
     private static func primaries(of description: CMFormatDescription) -> Primaries {

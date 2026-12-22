@@ -3,6 +3,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fotufilm_flutter/engine/engine.dart';
 import 'package:fotufilm_flutter/engine/presenter.dart';
@@ -11,6 +12,10 @@ import 'package:fotufilm_flutter/model/edit.dart';
 import 'package:fotufilm_flutter/model/editor.dart';
 import 'package:fotufilm_flutter/model/renderer.dart';
 import 'package:fotufilm_flutter/model/startup.dart';
+import 'package:fotufilm_flutter/ui/kit/icons.dart';
+import 'package:fotufilm_flutter/ui/theme/theme.dart';
+import 'package:fotufilm_flutter/ui/workspace/video_controls.dart';
+import 'package:material_ui/material_ui.dart' show MaterialApp;
 
 /// Answers each develop when told to, and stops the one in flight when cancelled.
 class _Engine implements EngineConnection {
@@ -68,7 +73,10 @@ void main() {
   late _Engine engine;
   final sound = <String>[];
 
-  setUpAll(() async => catalogue = await Catalogue.load());
+  setUpAll(() async {
+    await IconLibrary.load();
+    catalogue = await Catalogue.load();
+  });
 
   setUp(() {
     sound.clear();
@@ -221,4 +229,38 @@ void main() {
     expect(editor.video.position, greaterThan(0));
     await close(tester);
   });
+
+  for (final width in [320.0, 900.0]) {
+    testWidgets('the transport changes the colour space at $width points', (tester) async {
+      tester.view
+        ..physicalSize = Size(width, 900)
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await open(tester);
+      final doc = editor.active!;
+      await tester.pumpWidget(MaterialApp(
+        home: PaletteScope(
+          palette: Palette.light,
+          child: Align(
+              alignment: Alignment.bottomCenter,
+              child: ListenableBuilder(
+                  listenable: editor,
+                  builder: (context, _) => Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [VideoControls(editor: editor, doc: doc)]))),
+        ),
+      ));
+      expect(find.text('Auto'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('video-color')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('S-Log3 · S-Gamut3.Cine'));
+      await tester.pumpAndSettle();
+      expect(editor.video.settings['encoding'], 'slog3Cine');
+      expect(find.text('S-Log3 · S-Gamut3.Cine'), findsOneWidget);
+      expect(editor.canUndo, isTrue);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      await close(tester);
+    });
+  }
 }

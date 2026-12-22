@@ -30,6 +30,7 @@ enum PortableCodecs {
         var sensorFrame: SensorFrame?
         /// The Exif record an export carries (`ffc_encode`).
         var exif: Data?
+        var summary: HostCaptureSummary?
     }
 
     static func decode(_ url: URL, options: UInt32, rawLongEdge: Int = 0) throws -> Decoded {
@@ -88,6 +89,10 @@ enum PortableCodecs {
         let matrix = withUnsafeBytes(of: image.camera_matrix) { Array($0.bindMemory(to: Float.self)) }
         if matrix.contains(where: { $0 != 0 }) { decoded.cameraMatrix = matrix }
         decoded.sensorFrame = sensorFrame(capture)
+        decoded.summary = HostCaptureSummary(
+            make: make, model: model, lens: lensModel, focalLength: Double(capture.focal_length),
+            focalLength35: Double(capture.focal_length_35mm), fNumber: Double(capture.f_number),
+            exposureTime: capture.exposure_time, iso: Double(capture.iso))
         if let exif = capture.exif, capture.exif_length > 0 {
             decoded.exif = Data(bytes: exif, count: capture.exif_length)
         }
@@ -165,6 +170,7 @@ struct PortableImageDecoder: HostImageDecoder {
                               contentHeadroom: scene.contentHeadroom)
         image.lensShot = scene.lensShot
         image.captureMetadata = scene.exif.map { ["exif": $0] }
+        image.captureSummary = scene.summary
         image.sensorFrame = scene.sensorFrame
         image.cameraSensor = scene.cameraSensor
         image.isRAW = scene.isRAW
@@ -199,6 +205,7 @@ struct PortableImageDecoder: HostImageDecoder {
                               contentHeadroom: scene.contentHeadroom)
         image.lensShot = scene.lensShot
         image.captureMetadata = scene.exif.map { ["exif": $0] }
+        image.captureSummary = scene.summary
         image.sensorFrame = scene.sensorFrame
         image.cameraSensor = scene.cameraSensor
         image.isRAW = true
@@ -256,6 +263,7 @@ struct PortableScanDecoder: HostScanDecoder {
                               contentHeadroom: 1)
         image.scanSource = NegativeScanCapture(camera: scan.camera, kelvin: scan.sceneKelvin,
                                               white: scan.white, matrix: scan.cameraMatrix)
+        image.captureSummary = scan.summary
         return image
     }
 
