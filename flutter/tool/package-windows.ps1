@@ -49,8 +49,10 @@ foreach ($file in Get-ChildItem $folder -Recurse -Include *.exe, *.dll) {
 }
 
 $zip = "$out\$name.zip"
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-[IO.Compression.ZipFile]::CreateFromDirectory($folder, $zip, 'Optimal', $true)
+# Windows' own bsdtar: Compress-Archive and .NET Framework write folders with backslashes, which
+# other systems' unzippers take for part of the name.
+& "$env:SystemRoot\System32\tar.exe" -a -c -f $zip -C $out $name
+if ($LASTEXITCODE -ne 0) { throw "tar failed ($LASTEXITCODE)" }
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
 [IO.File]::WriteAllText("$zip.sha256", "$hash  $name.zip`n")
 Write-Host "Packed $zip ($([int]((Get-Item $zip).Length / 1MB)) MB) $hash"
