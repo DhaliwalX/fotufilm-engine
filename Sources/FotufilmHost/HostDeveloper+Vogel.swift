@@ -2774,8 +2774,8 @@ final class VogelDeveloper: HostDeveloper {
             movieScene = nil
             var surf: ff_surface_t?
             let st = ff_surface_create(ctx, UInt32(width), UInt32(height), FF_FMT_RGBA16_FLOAT,
-                                       FF_USAGE_SAMPLED.rawValue | FF_USAGE_STORAGE.rawValue
-                                           | FF_USAGE_COPY_SRC.rawValue, &surf)
+                                       UInt32(FF_USAGE_SAMPLED.rawValue | FF_USAGE_STORAGE.rawValue
+                                           | FF_USAGE_COPY_SRC.rawValue), &surf)
             guard st == FF_OK, let surf else {
                 throw HostEngine.Failure(
                     description: "Vogel movie surface (\(width)x\(height)) allocation failed: \(Self.lastError(fallback: "status \(st.rawValue)"))")
@@ -2920,8 +2920,8 @@ final class VogelDeveloper: HostDeveloper {
         movieLight = nil
         var surf: ff_surface_t?
         let st = ff_surface_create(ctx, UInt32(width), UInt32(height), FF_FMT_RGBA16_FLOAT,
-                                   FF_USAGE_RENDER_TARGET.rawValue | FF_USAGE_SAMPLED.rawValue
-                                       | FF_USAGE_STORAGE.rawValue | FF_USAGE_COPY_SRC.rawValue, &surf)
+                                   UInt32(FF_USAGE_RENDER_TARGET.rawValue | FF_USAGE_SAMPLED.rawValue
+                                       | FF_USAGE_STORAGE.rawValue | FF_USAGE_COPY_SRC.rawValue), &surf)
         guard st == FF_OK, let surf else {
             throw HostEngine.Failure(
                 description: "Vogel movie surface (\(width)x\(height)) allocation failed: \(Self.lastError(fallback: "status \(st.rawValue)"))")
