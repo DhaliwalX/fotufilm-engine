@@ -79,7 +79,7 @@ Widget _tools(InspectorControls c) {
         key: key,
         icon: icon,
         tooltip: label,
-        size: PhoneMetrics.button,
+        size: PhoneMetrics.toolButton,
         iconSize: PhoneMetrics.toolIcon,
         selected: selected,
         busy: busy,

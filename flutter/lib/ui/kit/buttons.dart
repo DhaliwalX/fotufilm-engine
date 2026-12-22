@@ -85,6 +85,7 @@ class QuietButton extends StatefulWidget {
     this.expanded,
     this.busy = false,
     this.color,
+    this.fill,
   });
 
   final String? icon, label, tooltip;
@@ -104,6 +105,10 @@ class QuietButton extends StatefulWidget {
   /// The icon's colour, where it says more than the text's (muted, or the accent while open).
   final Color? color;
 
+  /// A colour behind it at rest, in a squircle, for a button over the page rather than in a bar
+  /// of its own (the phone's top buttons).
+  final Color? fill;
+
   /// The icon turned half round (a chevron pointing up).
   final bool upsideDown;
 
@@ -121,13 +126,18 @@ class _QuietButtonState extends State<QuietButton> with PointerTint {
         : widget.selected
             ? palette.onSelected
             : widget.color ?? palette.text;
+    final tint = pressed
+        ? palette.pressed
+        : hovered && enabled
+            ? palette.hover
+            : null;
+    final fill = widget.fill;
     final bg = widget.selected
         ? palette.gray800
-        : pressed
-            ? palette.pressed
-            : hovered && enabled
-                ? palette.hover
-                : null;
+        : fill == null || tint == null
+            ? tint ?? fill
+            : Color.alphaBlend(tint, fill);
+    final radius = fill == null ? Metrics.radius : widget.size * Metrics.squircle;
     return HoverTip(
       message: widget.tooltip,
       child: tinted(
@@ -136,11 +146,16 @@ class _QuietButtonState extends State<QuietButton> with PointerTint {
         label: widget.label ?? widget.tooltip,
         selected: widget.selected ? true : null,
         expanded: widget.expanded,
+        radius: radius,
         child: Container(
           height: widget.size,
           constraints: BoxConstraints(minWidth: widget.size),
           padding: widget.label == null ? null : const EdgeInsets.symmetric(horizontal: 8),
-          decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(Metrics.radius)),
+          decoration: fill == null
+              ? BoxDecoration(color: bg, borderRadius: BorderRadius.circular(radius))
+              : ShapeDecoration(
+                  color: bg,
+                  shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(radius))),
           // Centred in its own width, so a text button under a stretching column stays its size.
           child: Center(
             widthFactor: 1,
@@ -280,7 +295,8 @@ class _PillButtonState extends State<PillButton> with PointerTint {
         child: Container(
           height: Metrics.control,
           width: widget.expand ? double.infinity : null,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
+          // One that fills its place may be narrow, a few to a row.
+          padding: EdgeInsets.symmetric(horizontal: widget.expand ? 6 : 12),
           decoration: BoxDecoration(
             color: tint == 0 ? bg : Color.alphaBlend(fg.withValues(alpha: tint), bg),
             borderRadius: BorderRadius.circular(Metrics.control / 2),

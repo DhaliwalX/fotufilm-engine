@@ -318,12 +318,20 @@ Section? hdrSection(InspectorControls c) {
           exactDisplayHeadroom: editor.displayHeadroomExact,
         ),
         ...c.profileControls(const ['printHdrHeadroom']),
-        SegmentedControl<int>(
-          items: [for (var i = 1; i <= 4; i++) (i, '+$i EV')],
-          selected: (targetStops - targetStops.round()).abs() < 0.06 ? targetStops.round() : null,
-          onChanged: (stops) =>
-              editor.setProfile('printHdrHeadroom', stops.toDouble(), grouped: false),
-        ),
+        Row(children: [
+          for (var stops = 1; stops <= 4; stops++) ...[
+            if (stops > 1) const SizedBox(width: 6),
+            Expanded(
+              child: PillButton(
+                '+$stops EV',
+                expand: true,
+                selected: (targetStops - stops).abs() < 0.06,
+                onPressed: () =>
+                    editor.setProfile('printHdrHeadroom', stops.toDouble(), grouped: false),
+              ),
+            ),
+          ],
+        ]),
         ...c.profileControls(const [
           'printHdrShoulder',
           'printHdrSpecularExpansion',

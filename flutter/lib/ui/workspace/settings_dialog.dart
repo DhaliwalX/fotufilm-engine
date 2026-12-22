@@ -398,10 +398,13 @@ class _Page extends StatelessWidget {
               SizedBox(
                 height: PhoneMetrics.topBar,
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: PhoneMetrics.barPadding),
                   child: Stack(alignment: Alignment.center, children: [
-                    Align(alignment: Alignment.centerLeft, child: PhoneButton(
-                          icon: 'fotu.ui.close', label: 'Close settings', onPressed: onBack)),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: PhoneButton(
+                          icon: 'fotu.ui.close', label: 'Close settings', onPressed: onBack),
+                    ),
                     Semantics(
                       header: true,
                       child: Text('Settings',

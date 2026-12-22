@@ -4,6 +4,9 @@
 import 'package:flutter/widgets.dart';
 
 abstract final class Metrics {
+  /// A squircle's corner radius as a part of its side.
+  static const squircle = .36;
+
   // ── Window ─────────────────────────────────────────────────────────────────────────────────
   static const toolbarHeight = 40.0;
   static const toolbarPadding = 8.0;

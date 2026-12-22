@@ -162,7 +162,14 @@ class _TopBar extends StatelessWidget {
           _History(editor: editor),
           const Spacer(),
           if (editor.exporter.busy) ...[
-            ExportProgressButton(editor: editor, size: PhoneMetrics.button),
+            DecoratedBox(
+              decoration: ShapeDecoration(
+                color: Palette.of(context).selected,
+                shape: RoundedSuperellipseBorder(
+                    borderRadius: BorderRadius.circular(PhoneMetrics.button * Metrics.squircle)),
+              ),
+              child: ExportProgressButton(editor: editor, size: PhoneMetrics.button),
+            ),
             const SizedBox(width: PhoneMetrics.buttonGap),
           ],
           Builder(
@@ -460,7 +467,7 @@ class _DeckButton extends StatelessWidget {
   }
 }
 
-/// A button of the phone's bars: the toolbar's quiet button, at a finger's size.
+/// A button of the phone's bars: the toolbar's button at a finger's size, on a grey squircle.
 class PhoneButton extends StatelessWidget {
   const PhoneButton({
     super.key,
@@ -482,6 +489,7 @@ class PhoneButton extends StatelessWidget {
         tooltip: label,
         size: PhoneMetrics.button,
         iconSize: PhoneMetrics.buttonIcon,
+        fill: Palette.of(context).selected,
         opensMenu: opensMenu,
         onPressed: onPressed,
       );

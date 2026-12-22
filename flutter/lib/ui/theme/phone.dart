@@ -56,11 +56,14 @@ const phonePalette = Palette(
 abstract final class PhoneMetrics {
   // ── Top bar ────────────────────────────────────────────────────────────────────────────────
   static const topBar = 44.0;
-  /// A bar's button and its icon; the bar's padding puts the outer icons on the sheet's margin.
-  static const button = 40.0;
-  static const buttonIcon = 20.0;
-  static const buttonGap = 2.0;
-  static const barPadding = 6.0;
+  /// A bar's button and its icon; the bar's padding puts the outer buttons on the sheet's margin.
+  static const button = 36.0;
+  static const buttonIcon = 19.0;
+  static const buttonGap = 8.0;
+  static const barPadding = 16.0;
+
+  /// A crop tool's button, an icon alone in a row of them.
+  static const toolButton = 40.0;
 
   // ── The bar of groups ──────────────────────────────────────────────────────────────────────
   static const deckBar = 50.0;
