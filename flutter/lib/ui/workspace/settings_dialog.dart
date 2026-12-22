@@ -296,10 +296,9 @@ class _SettingsDialogState extends State<SettingsDialog> {
 
   List<Widget> _filmModel() {
     final editor = widget.editor;
-    final vogelOnly = editor.isVogelOnly;
     String title(String field) => editor.catalogue.control(field)['title'] as String;
     return [
-      if (!vogelOnly) ...[
+      if (!editor.isVogelEngine) ...[
         const PaneHeading('Grain'),
         _SettingPicker(
           label: title('grainModel'),
@@ -309,8 +308,6 @@ class _SettingsDialogState extends State<SettingsDialog> {
         ),
         const PaneNote('Standard uses fast calibrated RMS noise, and Film lays the stock’s crystals '
             'at fixed places on the emulsion.'),
-      ],
-      if (!editor.isVogelEngine) ...[
         const PaneHeading('Halation'),
         _SettingPicker(
           label: title('halationModel'),

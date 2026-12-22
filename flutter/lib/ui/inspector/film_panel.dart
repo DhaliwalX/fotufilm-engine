@@ -198,7 +198,7 @@ List<Widget> grainControls(InspectorControls c) =>
 
 List<Widget> grainModelControls(InspectorControls c) => c.profileControls(const ['grainModel']);
 
-/// The film grain model's own layers, which only it has.
+/// The crystal grain's own layers: Vogel's grain, and Halide's Film model.
 List<Widget> filmGrainControls(InspectorControls c) => c.profileControls(filmGrainFields);
 
 Widget newGrainPatternButton(InspectorControls c) =>
