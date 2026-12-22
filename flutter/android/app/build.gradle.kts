@@ -28,6 +28,10 @@ android {
         versionName = flutter.versionName
     }
 
+    // Flutter's plugin adds its other architectures to the filter above, and a library that ships for
+    // them would have Google Play offer the app to devices the engine does not run on.
+    packaging { jniLibs { excludes += listOf("lib/armeabi-v7a/**", "lib/x86/**", "lib/x86_64/**") } }
+
     // The engine, its Swift runtime and codecs, and the films and camera profiles it reads, from
     // tools/build-android-engine.sh; build output, so outside the source tree.
     val engine = setting("FOTUFILM_ANDROID_ENGINE") ?: "../../build/android-engine"
