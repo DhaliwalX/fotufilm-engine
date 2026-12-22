@@ -184,8 +184,8 @@ void checkCameraExposureTables(const char* shaderDir, const std::shared_ptr<Refl
                                const std::string& coreDir) {
     std::array<Spectrum81, 3> velvia{};
     check(loadStockSensitivities(coreDir + "/Stocks/velvia50.json", velvia), "Loaded Velvia 50 layer sensitivities");
-    auto device = createMetalDevice(shaderDir);
-    check(device != nullptr, "Created Metal device for the camera exposure tables");
+    auto device = createTestDevice(shaderDir);
+    check(device != nullptr, "Created GPU device for the camera exposure tables");
     if (!device) return;
     SpectralLUTCache cache(*device);
     cache.setReflectancePrior(prior);
