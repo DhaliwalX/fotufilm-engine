@@ -9,6 +9,7 @@ import 'package:fotufilm_flutter/model/edit.dart';
 import 'package:fotufilm_flutter/model/editor.dart';
 import 'package:fotufilm_flutter/model/renderer.dart';
 import 'package:fotufilm_flutter/ui/inspector/controls.dart';
+import 'package:fotufilm_flutter/ui/inspector/grade_deck.dart';
 import 'package:fotufilm_flutter/ui/inspector/print_panel.dart';
 import 'package:fotufilm_flutter/ui/kit/icons.dart';
 import 'package:fotufilm_flutter/ui/phone/phone_films.dart';
@@ -157,6 +158,47 @@ void main() {
 
     await tester.pumpWidget(const SizedBox());
     expect(editor.shownMediumRows, isEmpty);
+    await tester.pump(const Duration(seconds: 2));
+  });
+
+  testWidgets('a finger scrolling over the grade pad leaves it be; its knob and a tap set it',
+      (tester) async {
+    tester.view
+      ..physicalSize = const Size(329, 738)
+      ..devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final (editor, _) = await showing();
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    await tester.pumpWidget(phone(PhoneStyle(
+      child: ListView(controller: scroll, children: [
+        ListenableBuilder(listenable: editor, builder: (_, _) => GradeDeck(editor: editor)),
+        const SizedBox(height: 1500),
+      ]),
+    )));
+    double grade(String axis) =>
+        ((editor.edit['params'] as Map)['gradeShadows$axis'] as num? ?? 0).toDouble();
+    final knob = find.byKey(const ValueKey('gradeKnob'));
+
+    // Beside the knob, up: the sheet scrolls.
+    await tester.dragFrom(tester.getCenter(knob) + const Offset(80, 0), const Offset(0, -60));
+    await tester.pumpAndSettle();
+    expect(scroll.offset, greaterThan(20));
+    expect((grade('Warmth'), grade('Tint')), (0.0, 0.0));
+
+    // The knob, up: greener, and the sheet stays.
+    final offset = scroll.offset;
+    await tester.dragFrom(tester.getCenter(knob), const Offset(0, -20));
+    await tester.pumpAndSettle();
+    expect(scroll.offset, offset);
+    expect(grade('Tint'), greaterThan(.1));
+    expect(grade('Warmth').abs(), lessThan(.06));
+
+    await tester.tapAt(tester.getCenter(knob) + const Offset(80, 0));
+    await tester.pumpAndSettle();
+    expect(grade('Warmth'), greaterThan(.3));
+    expect(tester.takeException(), isNull);
+    // The edit's save and its develop are due.
     await tester.pump(const Duration(seconds: 2));
   });
 }

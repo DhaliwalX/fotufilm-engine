@@ -88,6 +88,9 @@ abstract final class PhoneMetrics {
   static const sliderHeight = 28.0;
   static const endGlyph = 12.0;
 
+  /// How much of a knob's surroundings a finger may take it by.
+  static const grip = 40.0;
+
   // ── Films ──────────────────────────────────────────────────────────────────────────────────
   static const filmTile = 93.0, filmGap = 8.0;
   static const chips = 28.0;

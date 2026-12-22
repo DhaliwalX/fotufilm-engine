@@ -480,7 +480,7 @@ class PhoneButton extends StatelessWidget {
   final String icon, label;
   final VoidCallback? onPressed;
 
-  /// It opens a menu, so it acts as the press starts.
+  /// It opens a menu, so a mouse's press opens it as it starts.
   final bool opensMenu;
 
   @override

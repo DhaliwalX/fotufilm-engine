@@ -1,6 +1,6 @@
 // Spectrum's buttons at size S: the quiet ActionButton and ToggleButton the toolbars use, and the
 // filled pill Button of dialogs and inspector actions.
-import 'package:flutter/gestures.dart' show kPrimaryButton;
+import 'package:flutter/gestures.dart' show PointerDeviceKind, kPrimaryButton;
 import 'package:flutter/widgets.dart';
 
 import '../theme/theme.dart';
@@ -52,6 +52,9 @@ mixin PointerTint<T extends StatefulWidget> on State<T> {
 /// Runs `onPress` as the primary button goes down, as Spectrum's menu triggers and pickers open
 /// (react-aria `usePress` onPressStart). It reads the pointer outside the gesture arena, so a
 /// scroll view or a double-click around the control adds no wait.
+///
+/// A finger's or a stylus's press may be the start of a scroll, so those open it with a tap, as
+/// the finger lifts where it landed.
 class PressTrigger extends StatelessWidget {
   const PressTrigger({super.key, required this.onPress, required this.child});
   final VoidCallback? onPress;
@@ -62,10 +65,23 @@ class PressTrigger extends StatelessWidget {
         onPointerDown: onPress == null
             ? null
             : (event) {
-                if (event.buttons == kPrimaryButton) onPress!();
+                if (event.buttons == kPrimaryButton && !_scrolls.contains(event.kind)) onPress!();
               },
-        child: child,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          excludeFromSemantics: true,
+          supportedDevices: _scrolls,
+          onTap: onPress,
+          child: child,
+        ),
       );
+
+  static const _scrolls = {
+    PointerDeviceKind.touch,
+    PointerDeviceKind.stylus,
+    PointerDeviceKind.invertedStylus,
+    PointerDeviceKind.unknown,
+  };
 }
 
 /// A quiet button: transparent at rest, a soft tint on hover and press, and the neutral fill
