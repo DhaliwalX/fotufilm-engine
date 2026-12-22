@@ -5,6 +5,7 @@ import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
 import android.view.Display
+import android.view.View
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -22,6 +23,9 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         EngineResources.prepare(this)
         super.onCreate(savedInstanceState)
+        // Android outlines the whole window once a hardware key is pressed; the editor marks its
+        // own focused control.
+        findViewById<View>(FLUTTER_VIEW_ID)?.defaultFocusHighlightEnabled = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             window.colorMode = ActivityInfo.COLOR_MODE_HDR
         }
