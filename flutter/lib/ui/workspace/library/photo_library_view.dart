@@ -284,10 +284,16 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
 
   // ── Layout ────────────────────────────────────────────────────────────────────────────────
 
+  /// The library as it was last built open.
+  Widget? _held;
+
   @override
   Widget build(BuildContext context) {
     final open = library.open;
     if (!_shown) return const SizedBox.shrink();
+    // Closed, it is kept as it was: the window around it is built again at every step of a
+    // slider, which hundreds of tiles out of sight would hold up.
+    final content = open ? _held = _content(context) : _held ??= _content(context);
     return IgnorePointer(
       ignoring: !open,
       child: ExcludeFocus(
@@ -296,7 +302,7 @@ class _PhotoLibraryViewState extends State<PhotoLibraryView> {
           opacity: open ? 1 : 0,
           duration: const Duration(milliseconds: 220),
           curve: _ease,
-          child: TickerMode(enabled: open, child: _content(context)),
+          child: TickerMode(enabled: open, child: content),
         ),
       ),
     );

@@ -318,6 +318,9 @@ public final class HostEngine {
     private var loadedStocks: [String: FilmStock] = [:]
     /// The kernel schedules warm-up has compiled, so films added later compile only new ones.
     private var warmedSchedules = Set<Int32>()
+    /// The films warm-up has still to prepare, and whether it is under way.
+    private var filmsToWarm: [String] = []
+    private var warming = false
 
     /// The platform's Halide developer (GPU or portable CPU).
     private let halideDeveloper: HostDeveloper
@@ -480,6 +483,7 @@ public final class HostEngine {
         stateLock.lock()
         selectedRenderEngine = target
         stateLock.unlock()
+        warmUp()
         return [
             "renderEngine": target.rawValue,
             "backend": backend,
@@ -522,7 +526,7 @@ public final class HostEngine {
         guard !loadedStocks.isEmpty else {
             throw Failure(description: "No film stocks are installed.")
         }
-        warmUp(FilmStock.presetIDs)
+        filmsToWarm = FilmStock.presetIDs
     }
 
     private var stocks: [String: FilmStock] {
@@ -541,20 +545,33 @@ public final class HostEngine {
         loadedStocks = presets
         stateLock.unlock()
         // A pack's films are warmed whenever it arrives: an updated pack may keep its ids.
-        warmUp(FilmStock.presetIDs.filter {
+        let arrived = FilmStock.presetIDs.filter {
             previous[$0] == nil || FilmStock.origin(of: $0)?.packID != nil
-        })
+        }
+        stateLock.lock()
+        filmsToWarm.removeAll { arrived.contains($0) || presets[$0] == nil }
+        filmsToWarm += arrived
+        stateLock.unlock()
+        warmUp()
     }
 
     /// Builds each film's spectral tables and compiles each distinct kernel schedule in the
     /// background, as the Mac app's `StockTableWarmup` does, so the first develop on a film costs
-    /// what later ones do rather than seconds.
-    private func warmUp(_ ids: [String]) {
-        let current = stocks
-        let films = ids.compactMap { id in current[id].map { (id, $0) } }
-        guard !films.isEmpty else { return }
+    /// what later ones do rather than seconds. Begun once the editor has said which engine it
+    /// develops on (`prepare`), for Vogel reads its films from its own pack and needs none of it.
+    /// It works between the editor's develops: it takes every core, which a playing movie's
+    /// decoder needs too.
+    func warmUp() {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard !warming, !filmsToWarm.isEmpty, selectedRenderEngine == .halide else { return }
+        warming = true
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            for (id, stock) in films {
+            while true {
+                while let self, self.sinceDevelop < Self.warmUpDelay {
+                    Thread.sleep(forTimeInterval: 0.1)
+                }
+                guard let (id, stock) = self?.nextFilmToWarm() else { return }
                 guard let self,
                       let request = try? JSONSerialization.data(withJSONObject: [
                         "edit": ["stock": id], "profileRequest": ["controls": [String: Any]()],
@@ -569,13 +586,40 @@ public final class HostEngine {
                 let fresh = self.warmedSchedules.insert(invocation.featureMask).inserted
                 self.stateLock.unlock()
                 if fresh {
-                    self.developer.prepare(stock: stock, options: options, width: Self.warmWidth,
-                                           height: Self.warmHeight)
+                    self.halideDeveloper.prepare(stock: stock, options: options,
+                                                 width: Self.warmWidth, height: Self.warmHeight)
                 }
             }
         }
     }
 
+    /// Takes the next film from the list; nil ends the warm-up, which a return to Halide resumes.
+    private func nextFilmToWarm() -> (String, FilmStock)? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        while selectedRenderEngine == .halide, !filmsToWarm.isEmpty {
+            let id = filmsToWarm.removeFirst()
+            if let stock = loadedStocks[id] { return (id, stock) }
+        }
+        warming = false
+        return nil
+    }
+
+    /// How many films warm-up has still to take up, and whether it is under way.
+    var warmUpState: (left: Int, running: Bool) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return (filmsToWarm.count, warming)
+    }
+
+    /// The seconds since the editor last asked for a develop.
+    private var sinceDevelop: TimeInterval {
+        turns.lock()
+        defer { turns.unlock() }
+        return editorWaiting > 0 ? 0 : ProcessInfo.processInfo.systemUptime - lastDevelop
+    }
+
+    private static let warmUpDelay: TimeInterval = 0.5
     private static let warmWidth = 192
     private static let warmHeight = 128
 
@@ -628,6 +672,7 @@ public final class HostEngine {
     /// The editor's develops waiting for the render lock, which a background call lets go first.
     private let turns = NSCondition()
     private var editorWaiting = 0
+    private var lastDevelop = -TimeInterval.infinity
 
     /// Takes the render lock: a background call (an export) waits while the editor's develops do,
     /// so a person editing beside a long Export All waits for one photograph's develop at most.
@@ -644,6 +689,7 @@ public final class HostEngine {
         turns.unlock()
         renderLock.lock()
         turns.lock()
+        lastDevelop = ProcessInfo.processInfo.systemUptime
         editorWaiting -= 1
         turns.broadcast()
         turns.unlock()

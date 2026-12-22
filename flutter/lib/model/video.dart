@@ -173,8 +173,15 @@ class VideoPlayer extends ChangeNotifier {
   /// Why the movie cannot play, shown under the transport.
   String? error;
 
-  /// The playing clock: where it started in the movie and the wall time since.
+  /// The playing clock: where it started in the movie and the wall time since. It stands still
+  /// while `_waiting`: playback starts, and starts again, once the frame at the playhead shows.
+  /// The decoder reads every frame up to the one asked for, so a clock that ran on would ask ever
+  /// further ahead of a late picture, which could then never catch up.
   double _anchor = 0;
+  bool _waiting = false;
+
+  /// How late the picture may be, in seconds of playing, before the clock waits for it.
+  static const _latest = .2;
   final _clock = Stopwatch();
   Ticker? _ticker;
 
@@ -240,6 +247,8 @@ class VideoPlayer extends ChangeNotifier {
       // Each movie's player starts afresh.
       loop = muted = false;
       rate = 1;
+      _resume = false;
+      editor.renderer?.playing = false;
       final clip = doc?.clip;
       _time = clip?.start ?? 0;
       _sound.load(clip != null && clip.audio ? doc!.path : null);
@@ -253,12 +262,27 @@ class VideoPlayer extends ChangeNotifier {
       final renderer = editor.renderer;
       if (renderer != null && renderer.developed != _developed) {
         _developed = renderer.developed;
+        final request = doc?.shownRequest;
+        final time = (request?['videoTime'] as num?)?.toDouble() ?? -1;
+        if (request?['previewQuality'] == 'playback') _landed(time);
         played.add((
           at: _sinceStart.elapsedMilliseconds,
-          time: (doc?.shownRequest?['videoTime'] as num?)?.toDouble() ?? -1,
+          time: time,
           develop: (renderer.lastPreview?['renderMilliseconds'] as num?)?.toDouble() ?? 0,
         ));
       }
+    }
+  }
+
+  /// The frame at `time` reached the screen: a waiting clock starts with its own frame, and a
+  /// running one waits once the picture is too far behind it.
+  void _landed(double time) {
+    final clip = this.clip;
+    if (clip == null) return;
+    if (_waiting) {
+      if (clip.frameNumber(time) == clip.frameNumber(_time)) _startClock();
+    } else if (_now - time > _latest * rate) {
+      _wait();
     }
   }
 
@@ -278,12 +302,11 @@ class VideoPlayer extends ChangeNotifier {
     _sinceStart
       ..reset()
       ..start();
-    _restartClock();
+    _wait();
     (_ticker ??= Ticker(_tick))
       ..stop()
       ..start();
     editor.renderer?.playing = true;
-    _playSound();
     _changed();
     editor.renderer?.schedule(interactive: true);
   }
@@ -297,7 +320,7 @@ class VideoPlayer extends ChangeNotifier {
   }
 
   void _stop() {
-    playing = false;
+    playing = _waiting = false;
     _ticker?.stop();
     _clock.stop();
     _sinceStart.stop();
@@ -305,25 +328,37 @@ class VideoPlayer extends ChangeNotifier {
     editor.renderer?.playing = scrubbing;
   }
 
-  void _restartClock() {
+  /// The playing time: the clock's, while it runs.
+  double get _now => _anchor + _clock.elapsedMicroseconds / 1e6 * rate;
+
+  /// Holds the clock and the sound at the playhead until its frame shows.
+  void _wait() {
+    _waiting = true;
+    _clock.stop();
+    if (clip?.audio == true) _sound.cue(_time);
+  }
+
+  void _startClock() {
+    _waiting = false;
     _anchor = _time;
     _clock
       ..reset()
       ..start();
-  }
-
-  void _playSound() {
     if (clip?.audio == true) _sound.play(_time, rate: rate, muted: muted);
   }
 
   void _tick(Duration _) {
+    if (_waiting) {
+      // Nothing is on its way, as after a frame that failed: the clock goes on without it.
+      if (editor.renderer?.busy != true) _startClock();
+      return;
+    }
     final (:start, :end) = range;
-    final time = _anchor + _clock.elapsedMicroseconds / 1e6 * rate;
+    final time = _now;
     if (time >= end) {
       if (loop) {
         _moveTo(start, interactive: true);
-        _restartClock();
-        _playSound();
+        _wait();
       } else {
         // The end of the trim: it stops on its last frame.
         _time = clampPlayhead(end, start, end);
@@ -344,14 +379,15 @@ class VideoPlayer extends ChangeNotifier {
     if (clip.frameNumber(time) != before) editor.renderer?.schedule(interactive: interactive);
   }
 
-  /// Shows the frame at `value`, pausing first.
+  /// Shows the frame at `value`; a movie that was playing plays on from there.
   void seek(double value) {
     if (disabled || clip == null) return;
-    if (playing) {
-      _stop();
-      _changed();
-    }
     final (:start, :end) = range;
+    if (playing) {
+      _moveTo(clampPlayhead(value, start, end), interactive: true);
+      _wait();
+      return;
+    }
     final before = _time;
     _moveTo(clampPlayhead(value, start, end), interactive: scrubbing);
     // A seek within the frame on show still settles it.
@@ -360,10 +396,14 @@ class VideoPlayer extends ChangeNotifier {
 
   void skip(double seconds) => seek(_time + seconds);
 
+  /// The movie was playing when the seek bar was taken, and plays on once it is let go.
+  bool _resume = false;
+
   /// The seek bar taken and let go: while it moves its frames develop as playing ones do.
   void startScrub() {
     if (disabled || clip == null) return;
     scrubbing = true;
+    _resume = playing;
     if (playing) {
       _stop();
       _changed();
@@ -374,7 +414,11 @@ class VideoPlayer extends ChangeNotifier {
   void endScrub() {
     if (!scrubbing) return;
     scrubbing = false;
-    editor.renderer?.playing = playing;
+    editor.renderer?.playing = false;
+    if (_resume && !disabled) {
+      play();
+      return;
+    }
     notifyListeners();
     editor.renderer?.schedule();
   }
@@ -392,10 +436,7 @@ class VideoPlayer extends ChangeNotifier {
 
   void setRate(double value) {
     rate = value;
-    if (playing) {
-      _restartClock();
-      _playSound();
-    }
+    if (playing && !_waiting) _startClock();
     notifyListeners();
   }
 

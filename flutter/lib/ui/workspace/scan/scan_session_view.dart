@@ -113,10 +113,10 @@ class _ScanSessionViewState extends State<ScanSessionView> {
           if (scan.lookedAt != null) editor.zoomIn();
           return KeyEventResult.handled;
         case LogicalKeyboardKey.digit0:
-          if (scan.lookedAt != null) editor.setZoom(null);
+          if (scan.lookedAt != null) editor.glideZoom(null);
           return KeyEventResult.handled;
         case LogicalKeyboardKey.digit1:
-          if (scan.lookedAt != null) editor.setZoom(1);
+          if (scan.lookedAt != null) editor.glideZoom(1);
           return KeyEventResult.handled;
         case LogicalKeyboardKey.keyC:
           if (event is KeyDownEvent) scan.toggleCrop();
@@ -1361,11 +1361,8 @@ class _ShownFrame extends StatelessWidget {
         builder: (context, box) {
           final size = box.biggest;
           final dpr = MediaQuery.devicePixelRatioOf(context);
-          // The room the frame has here is what the editor develops it for; layout may
-          // not notify, so after it.
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (scan.looking) editor.updateViewer(size, dpr);
-          });
+          // The room the frame has here is what the editor develops it for.
+          if (scan.looking) editor.layOutViewer(size, dpr);
           // The editor's canvas once it has a picture of the frame to show.
           if (doc != null &&
               (doc.preview != null || doc.previewImage != null || doc.importPicture != null)) {
@@ -1573,14 +1570,18 @@ class _ShownBar extends StatelessWidget {
         ),
         SizedBox(
           width: 54,
-          child: QuietButton(
-            key: shownZoomKey,
-            label: doc != null && editor.zoomed ? '${(editor.displayZoom * 100).round()}%' : 'Fit',
-            tooltip: doc != null && editor.zoomed
-                ? 'Fit the frame (0)'
-                : 'The scan\'s own pixels (1). Scroll to move about, pinch or hold ⌘ and '
-                      'scroll to magnify.',
-            onPressed: doc == null ? null : () => editor.setZoom(editor.zoomed ? null : 1),
+          child: ListenableBuilder(
+            listenable: editor.viewMoves,
+            builder: (context, _) => QuietButton(
+              key: shownZoomKey,
+              label:
+                  doc != null && editor.zoomed ? '${(editor.displayZoom * 100).round()}%' : 'Fit',
+              tooltip: doc != null && editor.zoomed
+                  ? 'Fit the frame (0)'
+                  : 'The scan\'s own pixels (1). Scroll to move about, pinch or hold ⌘ and '
+                        'scroll to magnify.',
+              onPressed: doc == null ? null : () => editor.glideZoom(editor.zoomed ? null : 1),
+            ),
           ),
         ),
         QuietButton(

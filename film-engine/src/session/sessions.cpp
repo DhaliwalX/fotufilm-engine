@@ -693,11 +693,19 @@ RenderContext::RenderContext(IGpuDevice& device,
 {}
 
 bool RenderContext::prewarmAllPipelines(bool fail_on_archive_miss) {
+    // A pipeline that failed leaves its handle behind, so this context stays unready.
+    if (pipelines_failed_) return false;
+    // An archive check stays in order, so the first miss is the one named.
+    if (!fail_on_archive_miss) device_.beginPipelineBatch();
     bool ok = runtime_.prewarmPipelines(fail_on_archive_miss);
     ok &= print_pipe_.initPipelines(fail_on_archive_miss);
     ok &= scanner_.initPipelines(fail_on_archive_miss);
     ok &= lens_pipe_.initPipelines(fail_on_archive_miss);
     ok &= finish_pipe_.initPipelines(fail_on_archive_miss);
+    if (!fail_on_archive_miss && !device_.endPipelineBatch()) {
+        pipelines_failed_ = true;
+        ok = false;
+    }
     return ok;
 }
 

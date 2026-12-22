@@ -107,6 +107,7 @@ private:
     scanner::FilmScanner                 scanner_;
     lens::FilmLensPipeline               lens_pipe_;
     finishing::FilmFinishingPipeline     finish_pipe_;
+    bool                                 pipelines_failed_ = false;
 };
 
 // ============================================================================

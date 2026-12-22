@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Dispatch)
+import Dispatch
+#endif
 #if canImport(FotufilmCore)
 import FotufilmCore
 #endif
@@ -59,52 +62,75 @@ public enum WebProfileCatalogue {
     }
 
     public static func data(_ definitions: [String: FilmStockDefinition]) throws -> Data {
-        var result: [String: Stock] = [:]
-        for (id, definition) in definitions {
-            let stock = try definition.validated().stock
-            let controls = EditorControlCatalogue.controls(for: stock, on: .web)
-            let scales = Dictionary(uniqueKeysWithValues: controls.compactMap { control -> (String, ControlsManifest.Scale)? in
-                guard [.push, .halationReturn].contains(control.field), let scale = control.kind.scale else { return nil }
-                return (control.field.rawValue, ControlsManifest.Scale(scale))
-            })
-            let media = Dictionary(uniqueKeysWithValues: PrintPaper.choices(for: stock).map { paper in
-                // The browser reads the style gate on the paper grade itself, from the edit.
-                let offers: (EditorControlField) -> Bool = { field in
-                    EditorControlCatalogue.medium(paper, offers: field, stock: stock,
-                                                  digitalReference: .autoLevels)
-                }
-                return (paper.id, Medium(
-                    viewingLights: EditorControlCatalogue.viewingLights(for: paper).map(encodedChoice),
-                    enlarger: offers(.enlarger),
-                    surface: offers(.printSurface),
-                    correction: offers(.printCorrection),
-                    screenConversion: offers(.screenExposure),
-                    screenGrade: offers(.screenGrade),
-                    screenCMY: offers(.screenCyan),
-                    receiverBands: offers(.screenRedBand),
-                    labScan: offers(.labScanLook),
-                    printerLights: offers(.printerRed),
-                    negative: offers(.negativeViewing),
-                    printDetail: offers(.shadowDetail),
-                    printColour: offers(.printCyan),
-                    printHdr: offers(.printHdrEnabled),
-                    outputSoftness: offers(.outputSoftness)))
-            })
-            result[id] = Stock(available: controls.map { $0.field.rawValue },
-                nativeFormat: definition.nativeFormatID ?? FilmFormat.houseDefaultID,
-                scales: scales,
-                choices: ["shutter": choices(.shutter, stock: stock, paper: .default)!.map(encodedChoice)],
-                media: media, filterHalos: EditorLensFilters.previews(for: stock),
-                filmBase: NegativeScanPrint.reads(stock)
-                    ? { let b = NegativeFilmSuggestions.base(of: stock); return [b.x, b.y, b.z] }() : nil,
-                filmBaseSpectrum: NegativeScanPrint.reads(stock)
-                    ? NegativeFilmSuggestions.baseTransmittance(of: stock).map {
-                        ( $0 * 100_000 ).rounded() / 100_000
-                    } : nil,
-                readsNegative: NegativeScanPrint.reads(stock))
-        }
+        let result = try concurrentValues(definitions) { definition -> Result<Stock, Error> in
+            Result { try profile(definition) }
+        }.mapValues { try $0.get() }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return try encoder.encode(result)
     }
+
+    private static func profile(_ definition: FilmStockDefinition) throws -> Stock {
+        let stock = try definition.validated().stock
+        let controls = EditorControlCatalogue.controls(for: stock, on: .web)
+        let scales = Dictionary(uniqueKeysWithValues: controls.compactMap { control -> (String, ControlsManifest.Scale)? in
+            guard [.push, .halationReturn].contains(control.field), let scale = control.kind.scale else { return nil }
+            return (control.field.rawValue, ControlsManifest.Scale(scale))
+        })
+        let media = Dictionary(uniqueKeysWithValues: PrintPaper.choices(for: stock).map { paper in
+            // The browser reads the style gate on the paper grade itself, from the edit.
+            let offers: (EditorControlField) -> Bool = { field in
+                EditorControlCatalogue.medium(paper, offers: field, stock: stock,
+                                              digitalReference: .autoLevels)
+            }
+            return (paper.id, Medium(
+                viewingLights: EditorControlCatalogue.viewingLights(for: paper).map(encodedChoice),
+                enlarger: offers(.enlarger),
+                surface: offers(.printSurface),
+                correction: offers(.printCorrection),
+                screenConversion: offers(.screenExposure),
+                screenGrade: offers(.screenGrade),
+                screenCMY: offers(.screenCyan),
+                receiverBands: offers(.screenRedBand),
+                labScan: offers(.labScanLook),
+                printerLights: offers(.printerRed),
+                negative: offers(.negativeViewing),
+                printDetail: offers(.shadowDetail),
+                printColour: offers(.printCyan),
+                printHdr: offers(.printHdrEnabled),
+                outputSoftness: offers(.outputSoftness)))
+        })
+        return Stock(available: controls.map { $0.field.rawValue },
+            nativeFormat: definition.nativeFormatID ?? FilmFormat.houseDefaultID,
+            scales: scales,
+            choices: ["shutter": choices(.shutter, stock: stock, paper: .default)!.map(encodedChoice)],
+            media: media, filterHalos: EditorLensFilters.previews(for: stock),
+            filmBase: NegativeScanPrint.reads(stock)
+                ? { let b = NegativeFilmSuggestions.base(of: stock); return [b.x, b.y, b.z] }() : nil,
+            filmBaseSpectrum: NegativeScanPrint.reads(stock)
+                ? NegativeFilmSuggestions.baseTransmittance(of: stock).map {
+                    ( $0 * 100_000 ).rounded() / 100_000
+                } : nil,
+            readsNegative: NegativeScanPrint.reads(stock))
+    }
+}
+
+/// `transform` of every value, worked out side by side where the host has worker threads; a
+/// browser worker, which has none, does them in turn.
+func concurrentValues<Value, Output>(_ values: [String: Value],
+                                     _ transform: (Value) -> Output) -> [String: Output] {
+    let entries = Array(values)
+    #if canImport(Dispatch)
+    var outputs = [Output?](repeating: nil, count: entries.count)
+    let lock = NSLock()
+    DispatchQueue.concurrentPerform(iterations: entries.count) { index in
+        let output = transform(entries[index].value)
+        lock.lock()
+        outputs[index] = output
+        lock.unlock()
+    }
+    return Dictionary(uniqueKeysWithValues: zip(entries, outputs).map { ($0.key, $1!) })
+    #else
+    return Dictionary(uniqueKeysWithValues: entries.map { ($0.key, transform($0.value)) })
+    #endif
 }

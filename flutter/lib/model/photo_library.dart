@@ -78,6 +78,13 @@ class PhotoLibrary extends ChangeNotifier {
   LibraryRecords records = {};
   String? error;
   LibraryHandoff? handoff;
+
+  /// Whether the flying picture has come to rest over the developed photograph.
+  bool _landed = false;
+
+  /// Whether the viewer keeps its photograph back: the one on show before, or the opened one not
+  /// yet developed, would stand behind the picture flying in.
+  bool get arriving => handoff != null && !_landed;
   bool _started = false;
 
   /// Shows or hides the library; nothing is read until it is first shown.
@@ -532,6 +539,7 @@ class PhotoLibrary extends ChangeNotifier {
       files.add(PhotoFile(photo.name, path: photo.file, negative: photo.negative));
     }
     this.handoff = shownFile == null ? null : handoff;
+    _landed = false;
     setOpen(false);
     if (files.isNotEmpty) await editor.strip.openRoll(files, shown: shownFile ?? files.first.path!);
     if (missing.isNotEmpty) {
@@ -541,7 +549,15 @@ class PhotoLibrary extends ChangeNotifier {
   }
 
   /// Flies a picture from somewhere else (the gallery's tile) to the viewer.
-  void beginHandoff(LibraryHandoff value) => _set(() => handoff = value);
+  void beginHandoff(LibraryHandoff value) => _set(() {
+        handoff = value;
+        _landed = false;
+      });
+
+  /// The viewer shows its photograph again, under the picture that landed on it.
+  void landHandoff() {
+    if (arriving) _set(() => _landed = true);
+  }
 
   void endHandoff() {
     if (handoff == null) return;

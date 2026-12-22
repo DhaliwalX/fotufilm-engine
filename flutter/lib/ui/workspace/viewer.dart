@@ -51,16 +51,19 @@ class EditorViewer extends StatelessWidget {
           child: LayoutBuilder(key: libraryViewerKey, builder: (context, constraints) {
             final dpr = MediaQuery.devicePixelRatioOf(context);
             final size = constraints.biggest;
-            // The view's size feeds what gets developed; layout may not notify, so after it.
-            if (!looking) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (!editor.scan.looking) editor.updateViewer(size, dpr);
-              });
-            }
+            // The view's size places the photograph below and feeds what gets developed.
+            if (!looking) editor.layOutViewer(size, dpr);
             return Stack(children: [
               Positioned.fill(
                 child: doc != null
-                    ? PhotoCanvas(editor: editor, doc: doc)
+                    // Kept back, not taken away, while its picture flies in from the library: the
+                    // layers are in place when it lands.
+                    ? ListenableBuilder(
+                        listenable: editor.library,
+                        builder: (context, child) =>
+                            Opacity(opacity: editor.library.arriving ? 0 : 1, child: child),
+                        child: PhotoCanvas(editor: editor, doc: doc),
+                      )
                     // A phone's gallery is what there is with nothing open.
                     : looking || (editor.gallery.available && editor.startupError == null)
                         ? const SizedBox.shrink()
@@ -124,7 +127,9 @@ class PhotoCanvas extends StatefulWidget {
   State<PhotoCanvas> createState() => _PhotoCanvasState();
 }
 
-class _PhotoCanvasState extends State<PhotoCanvas> with TickerProviderStateMixin {
+class _PhotoCanvasState extends State<PhotoCanvas>
+    with TickerProviderStateMixin
+    implements ViewGlide {
   static const _compareIn = Duration(milliseconds: 180);
   static const _compareOut = Duration(milliseconds: 150);
   static const _mouseHoldDelay = Duration(milliseconds: 100);
@@ -169,6 +174,65 @@ class _PhotoCanvasState extends State<PhotoCanvas> with TickerProviderStateMixin
   double _targetScale = 1;
   double _lastShownViewScale = 1;
 
+  // ── Gliding to a zoom ─────────────────────────────────────────────────────────────────────
+
+  static final _glideSpring = Spring(period: const Duration(milliseconds: 260));
+  late final AnimationController _glide = AnimationController.unbounded(vsync: this)
+    ..addListener(_glided)
+    ..addStatusListener((status) {
+      if (status == AnimationStatus.completed) _landGlide();
+    });
+
+  /// The magnification and place a glide left from, and the view it is going to.
+  double _glideZoom = 1;
+  Offset _glidePan = Offset.zero;
+  ViewState? _glideEnd;
+
+  @override
+  ViewState? get end => _glideEnd;
+
+  @override
+  bool to(ViewState end) {
+    if (!mounted || (MediaQuery.maybeDisableAnimationsOf(context) ?? false)) return false;
+    // Another photograph's canvas may still be leaving.
+    if (editor.active != widget.doc || end.viewer.isEmpty) return false;
+    _glideZoom = editor.displayZoom;
+    _glidePan = editor.view.pan;
+    _glideEnd = end;
+    _glide.value = 0;
+    _glide.springTo(1, spring: _glideSpring, within: .0005);
+    return true;
+  }
+
+  @override
+  void stop() {
+    _glideEnd = null;
+    _glide.stop();
+  }
+
+  /// Magnification grows by equal ratios, and the pan in step with it, which keeps the point the
+  /// glide is around where it is on screen.
+  void _glided() {
+    final end = _glideEnd;
+    if (end == null) return;
+    final t = _glide.value.clamp(0.0, 1.0);
+    final to = end.displayZoom(editor.photoSize);
+    final zoom = _glideZoom * math.pow(to / _glideZoom, t);
+    final along = (to - _glideZoom).abs() < 1e-9 ? t : (zoom - _glideZoom) / (to - _glideZoom);
+    editor.moveView(zoom, Offset.lerp(_glidePan, end.pan, along)!);
+  }
+
+  void _landGlide() {
+    final end = _glideEnd;
+    if (end == null) return;
+    _glideEnd = null;
+    editor.moveView(end.zoom, end.pan);
+  }
+
+  void _viewMoved() {
+    if (mounted) setState(() {});
+  }
+
   // ── Press to compare ──────────────────────────────────────────────────────────────────────
 
   /// Where each pointer on the photograph went down.
@@ -184,6 +248,8 @@ class _PhotoCanvasState extends State<PhotoCanvas> with TickerProviderStateMixin
     _flipY.addStatusListener(_onOrientStatus);
     _orientScale.addStatusListener(_onOrientStatus);
     widget.editor.addListener(_editorChanged);
+    widget.editor.viewMoves.addListener(_viewMoved);
+    widget.editor.viewGlide = this;
     widget.editor.presenter?.setComparing(_lastComparing, duration: Duration.zero);
     _syncOrientation(reset: true);
   }
@@ -193,9 +259,14 @@ class _PhotoCanvasState extends State<PhotoCanvas> with TickerProviderStateMixin
     super.didUpdateWidget(old);
     if (old.editor != widget.editor) {
       old.editor.removeListener(_editorChanged);
+      old.editor.viewMoves.removeListener(_viewMoved);
+      if (old.editor.viewGlide == this) old.editor.viewGlide = null;
       widget.editor.addListener(_editorChanged);
+      widget.editor.viewMoves.addListener(_viewMoved);
+      widget.editor.viewGlide = this;
     }
     if (old.doc != widget.doc) {
+      stop();
       _hold?.cancel();
       _pressed.clear();
       _syncCompare(immediate: true);
@@ -209,6 +280,9 @@ class _PhotoCanvasState extends State<PhotoCanvas> with TickerProviderStateMixin
   @override
   void dispose() {
     widget.editor.removeListener(_editorChanged);
+    widget.editor.viewMoves.removeListener(_viewMoved);
+    if (widget.editor.viewGlide == this) widget.editor.viewGlide = null;
+    _glide.dispose();
     _hold?.cancel();
     if (_lastComparing) {
       widget.editor.presenter?.setComparing(false, duration: Duration.zero);
@@ -475,9 +549,9 @@ class _PhotoCanvasState extends State<PhotoCanvas> with TickerProviderStateMixin
     _hold?.cancel();
     editor.setComparing(false);
     if (editor.zoomed) {
-      editor.setZoom(null);
+      editor.glideZoom(null);
     } else {
-      editor.zoomAround(1, details.localPosition);
+      editor.glideZoom(1, focal: details.localPosition);
     }
   }
 
@@ -716,12 +790,16 @@ class _PhotoCanvasState extends State<PhotoCanvas> with TickerProviderStateMixin
     );
   }
 
-  /// The detail frame, when it is for the view on show.
+  /// The detail frame, when it is for the view and the edit on show. The preview under it follows
+  /// a slider on every refresh; an older edit's detail left over it would hold the picture still
+  /// until the slider was let go.
   PresentedFrame? _detail(Size photo) {
     final detail = widget.doc.detail;
     final renderer = editor.renderer;
     if (detail == null || renderer == null || !editor.view.magnified(photo)) return null;
     if (detail.scale != editor.scale || !renderer.shows('detail', widget.doc)) return null;
+    final preview = widget.doc.preview;
+    if (preview != null && preview.signature != detail.signature) return null;
     return detail;
   }
 

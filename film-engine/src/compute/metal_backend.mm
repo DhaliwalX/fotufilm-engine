@@ -3,12 +3,15 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 
+#include <TargetConditionals.h>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <iostream>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 namespace film::compute {
 
@@ -170,6 +173,7 @@ public:
             ofx_in_pso_ = nil;
             ofx_out_pso_ = nil;
             staging_buf_ = nil;
+            unarchived_.clear();
             archive_ = nil;
             queue_ = nil;
             device_ = nil;
@@ -489,6 +493,20 @@ public:
     bool saveBinaryArchive(const std::string& path) override {
         @autoreleasepool {
             if (!archive_) return false;
+            // Adding a pipeline compiles it again, so only a caller that keeps the archive pays.
+            std::vector<id> fresh;
+            {
+                std::lock_guard<std::mutex> lk(mtx_);
+                fresh.swap(unarchived_);
+            }
+            for (id pd : fresh) {
+                NSError* aerr = nil;
+                if ([pd isKindOfClass:[MTLComputePipelineDescriptor class]]) {
+                    [archive_ addComputePipelineFunctionsWithDescriptor:(MTLComputePipelineDescriptor*)pd error:&aerr];
+                } else {
+                    [archive_ addRenderPipelineFunctionsWithDescriptor:(MTLRenderPipelineDescriptor*)pd error:&aerr];
+                }
+            }
             NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path.c_str()]];
             NSError* err = nil;
             return [archive_ serializeToURL:url error:&err] == YES && err == nil;
@@ -500,6 +518,7 @@ public:
                                                    bool fail_on_archive_miss) override
     {
         @autoreleasepool {
+            const std::string name = std::string(shader_stem) + "::" + std::string(entry_name);
             id<MTLLibrary> lib = loadLibrary(shader_stem);
             if (!lib) return {};
             id<MTLFunction> fn = [lib newFunctionWithName:[NSString stringWithUTF8String:std::string(entry_name).c_str()]];
@@ -511,30 +530,25 @@ public:
             MTLComputePipelineDescriptor* pd = [MTLComputePipelineDescriptor new];
             pd.computeFunction = fn;
             if (archive_) pd.binaryArchives = @[archive_];
-
-            MTLPipelineOption opts = fail_on_archive_miss ? MTLPipelineOptionFailOnBinaryArchiveMiss
-                                                          : MTLPipelineOptionNone;
-            NSError* err = nil;
-            id<MTLComputePipelineState> pso = [device_ newComputePipelineStateWithDescriptor:pd
-                                                                                     options:opts
-                                                                                  reflection:nil
-                                                                                       error:&err];
-            if (!pso || err) {
-                recordError("Compute pipeline `" + std::string(shader_stem) + "::" + std::string(entry_name) +
-                            "` failed: " + (err ? std::string([[err localizedDescription] UTF8String]) : "unknown"));
-                return {};
-            }
-            if (archive_ && !fail_on_archive_miss) {
-                NSError* aerr = nil;
-                [archive_ addComputePipelineFunctionsWithDescriptor:pd error:&aerr];
-            }
-            uint64_t id = 0;
-            {
+            const uint64_t handle = reservePipeline();
+            const bool ok = compile([this, handle, pd, name, fail_on_archive_miss] {
+                NSError* err = nil;
+                id<MTLComputePipelineState> pso =
+                    [device_ newComputePipelineStateWithDescriptor:pd
+                                                           options:archiveOption(fail_on_archive_miss)
+                                                        reflection:nil
+                                                             error:&err];
+                if (!pso || err) {
+                    recordError("Compute pipeline `" + name + "` failed: " +
+                                (err ? std::string([[err localizedDescription] UTF8String]) : "unknown"));
+                    return false;
+                }
                 std::lock_guard<std::mutex> lk(mtx_);
-                id = ++next_id_;
-                compute_pipelines_[id] = pso;
-            }
-            return {id};
+                compute_pipelines_[handle] = pso;
+                if (archive_ && !fail_on_archive_miss) unarchived_.push_back(pd);
+                return true;
+            });
+            return {ok ? handle : 0};
         }
     }
 
@@ -546,6 +560,7 @@ public:
                                                            bool fail_on_archive_miss) override
     {
         @autoreleasepool {
+            const std::string name = std::string(fs_shader_stem) + "::" + std::string(fs_entry_name);
             id<MTLLibrary> vlib = loadLibrary(vs_shader_stem);
             id<MTLLibrary> flib = loadLibrary(fs_shader_stem);
             if (!vlib || !flib) return {};
@@ -567,31 +582,45 @@ public:
             pd.fragmentFunction = ffn;
             pd.colorAttachments[0].pixelFormat = toMetalFormat(target_format);
             if (archive_) pd.binaryArchives = @[archive_];
-
-            MTLPipelineOption opts = fail_on_archive_miss ? MTLPipelineOptionFailOnBinaryArchiveMiss
-                                                          : MTLPipelineOptionNone;
-            NSError* err = nil;
-            id<MTLRenderPipelineState> pso = [device_ newRenderPipelineStateWithDescriptor:pd
-                                                                                   options:opts
-                                                                                reflection:nil
-                                                                                     error:&err];
-            if (!pso || err) {
-                recordError("Render pipeline `" + std::string(fs_shader_stem) + "::" + std::string(fs_entry_name) +
-                            "` failed: " + (err ? std::string([[err localizedDescription] UTF8String]) : "unknown"));
-                return {};
-            }
-            if (archive_ && !fail_on_archive_miss) {
-                NSError* aerr = nil;
-                [archive_ addRenderPipelineFunctionsWithDescriptor:pd error:&aerr];
-            }
-            uint64_t id = 0;
-            {
+            const uint64_t handle = reservePipeline();
+            const bool ok = compile([this, handle, pd, name, fail_on_archive_miss] {
+                NSError* err = nil;
+                id<MTLRenderPipelineState> pso =
+                    [device_ newRenderPipelineStateWithDescriptor:pd
+                                                          options:archiveOption(fail_on_archive_miss)
+                                                       reflection:nil
+                                                            error:&err];
+                if (!pso || err) {
+                    recordError("Render pipeline `" + name + "` failed: " +
+                                (err ? std::string([[err localizedDescription] UTF8String]) : "unknown"));
+                    return false;
+                }
                 std::lock_guard<std::mutex> lk(mtx_);
-                id = ++next_id_;
-                render_pipelines_[id] = pso;
-            }
-            return {id};
+                render_pipelines_[handle] = pso;
+                if (archive_ && !fail_on_archive_miss) unarchived_.push_back(pd);
+                return true;
+            });
+            return {ok ? handle : 0};
         }
+    }
+
+    void beginPipelineBatch() override {
+        if (batch_) return;
+        batch_ = dispatch_group_create();
+        batch_failed_ = false;
+#if TARGET_OS_OSX
+        if (@available(macOS 13.3, *)) device_.shouldMaximizeConcurrentCompilation = YES;
+#endif
+    }
+
+    bool endPipelineBatch() override {
+        if (!batch_) return true;
+        dispatch_group_wait(batch_, DISPATCH_TIME_FOREVER);
+        batch_ = nil;
+#if TARGET_OS_OSX
+        if (@available(macOS 13.3, *)) device_.shouldMaximizeConcurrentCompilation = NO;
+#endif
+        return !batch_failed_;
     }
 
     bool submitAndWait(const std::function<void(IGpuCommandEncoder&)>& record,
@@ -897,6 +926,26 @@ private:
         }
     }
 
+    uint64_t reservePipeline() {
+        std::lock_guard<std::mutex> lk(mtx_);
+        return ++next_id_;
+    }
+
+    /// Runs a compile now, or beside the others of an open batch, which then reports its failure.
+    bool compile(std::function<bool()> work) {
+        if (!batch_) return work();
+        dispatch_group_async(batch_, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            @autoreleasepool {
+                if (!work()) batch_failed_ = true;
+            }
+        });
+        return true;
+    }
+
+    static MTLPipelineOption archiveOption(bool fail_on_archive_miss) {
+        return fail_on_archive_miss ? MTLPipelineOptionFailOnBinaryArchiveMiss : MTLPipelineOptionNone;
+    }
+
     id<MTLLibrary> loadLibrary(std::string_view stem) {
         std::string key(stem);
         {
@@ -932,6 +981,10 @@ private:
     id<MTLDevice>               device_  = nil;
     id<MTLCommandQueue>         queue_   = nil;
     id<MTLBinaryArchive>        archive_ = nil;
+    /// The descriptors compiled since the archive was last written, which it does not hold yet.
+    std::vector<id>             unarchived_;
+    dispatch_group_t            batch_ = nil;
+    std::atomic<bool>           batch_failed_{false};
     id<MTLBuffer>               staging_buf_ = nil;
     id<MTLComputePipelineState> ofx_in_pso_  = nil;
     id<MTLComputePipelineState> ofx_out_pso_ = nil;

@@ -654,6 +654,8 @@ enum PresenterChannel {
       case "clear":
         presenter.clear(layer: arguments["layer"] as? String ?? "")
         result(nil)
+      case "frameStats":
+        result(presenter.drawer?.stats?.take())
       case "describe":
         result(presenter.describe(writingTo: arguments["dir"] as? String))
       default:

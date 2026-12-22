@@ -197,7 +197,7 @@ class _ViewGroup extends StatelessWidget {
     final photo = doc != null;
     // Where the view stands between fit and the largest zoom.
     final fit = !editor.zoomed;
-    final max = editor.zoomed && editor.displayZoom >= ViewState.maxZoom * .999;
+    final max = editor.zoomReach == 'max';
     final cropMode = editor.framing;
     // Each tool opens in the inspector.
     void open(Panel panel) => editor.layout.choosePanel(panel);
@@ -220,10 +220,15 @@ class _ViewGroup extends StatelessWidget {
             onPressed: !photo || fit || cropMode ? null : editor.zoomOut),
         SizedBox(
           width: 40,
-          child: Text(fit ? 'Fit' : '${(editor.displayZoom * 100).round()}%',
-              textAlign: TextAlign.center,
-              style: editorText(context,
-                  color: doc == null ? palette.text.withValues(alpha: .4) : palette.text)),
+          // The one part of the toolbar that follows a pinch.
+          child: ListenableBuilder(
+            listenable: editor.viewMoves,
+            builder: (context, _) => Text(
+                editor.zoomed ? '${(editor.displayZoom * 100).round()}%' : 'Fit',
+                textAlign: TextAlign.center,
+                style: editorText(context,
+                    color: doc == null ? palette.text.withValues(alpha: .4) : palette.text)),
+          ),
         ),
         QuietButton(
             icon: 'plus',
@@ -233,7 +238,7 @@ class _ViewGroup extends StatelessWidget {
         QuietButton(
             icon: 'fit',
             tooltip: 'Zoom to fit (0)',
-            onPressed: !photo || fit ? null : () => editor.setZoom(null)),
+            onPressed: !photo || fit ? null : () => editor.glideZoom(null)),
         Container(
           width: 1,
           height: 16,

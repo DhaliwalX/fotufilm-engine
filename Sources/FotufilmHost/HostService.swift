@@ -118,6 +118,7 @@ public final class HostService {
         }
         switch method {
         case "prepare":
+            defer { engine.warmUp() }
             return try answer(["stocks": engine.stockIDs, "backend": engine.backendName,
                                "renderEngine": engine.renderEngine.rawValue,
                                "catalogue": try catalogue()])
