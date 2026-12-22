@@ -178,5 +178,6 @@ On a phone the app opens on its gallery (`lib/model/gallery.dart`): a photograph
 edited and a scanned negative as it opens, each copied into the app's own files with its developed
 picture, and negatives can be filed in rolls. Its editor shows one photograph at a time, without
 the photo strip. The app comes back to the photograph it was closed on, and Back leaves the editor
-for the gallery. A tablet has the desktop's layout and no gallery. Exporting movies and HEIC, and
-the desktop's photo library, are not there yet on Android.
+for the gallery. A tablet has the desktop's layout and no gallery. Movies export as H.264 and 10-bit
+HEVC where the phone has the encoder, and as ProRes. Exporting HEIC and the desktop's photo library
+are not there yet on Android.

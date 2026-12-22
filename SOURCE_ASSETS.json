@@ -345,27 +345,27 @@
   },
   "flutter/android/app/src/main/res/drawable-nodpi/ic_launcher_bands.png": {
     "provenance": "Project-authored branding: web/public/app-icon.png resampled for the Android launcher; no photography or manufacturer artwork.",
-    "sha256": "4a305990be4442062f554f2f4af235a529e25e329585eec83e3f186dfaa26969"
+    "sha256": "8301f8d6d25e78424c19dca923ecdfdfd3ae775d05920132bac257647a926c6f"
   },
   "flutter/android/app/src/main/res/mipmap-hdpi/ic_launcher.png": {
     "provenance": "Project-authored branding: web/public/app-icon.png resampled for the Android launcher; no photography or manufacturer artwork.",
-    "sha256": "808b728943617342bd58b409c0b9e49ebfacf88dbb5e6ee0f81d2550ff8af08b"
+    "sha256": "8cb78791fbaffc7f631f5b5abadaba8263843cd806a681fda59c23e799c2a1c7"
   },
   "flutter/android/app/src/main/res/mipmap-mdpi/ic_launcher.png": {
     "provenance": "Project-authored branding: web/public/app-icon.png resampled for the Android launcher; no photography or manufacturer artwork.",
-    "sha256": "5853c944901a44c6ab5aeaf94ab9a51e34cbea9e146aac71950a54448fe9b59d"
+    "sha256": "a9caa6fd215b2f21317337293d810fd1b40c6258235b4da1b24dcc1b23fdbb10"
   },
   "flutter/android/app/src/main/res/mipmap-xhdpi/ic_launcher.png": {
     "provenance": "Project-authored branding: web/public/app-icon.png resampled for the Android launcher; no photography or manufacturer artwork.",
-    "sha256": "7e093e9116b5824518f8bab0d89fd30329b59c74f6efaa11ad3e962ab9045d74"
+    "sha256": "514cb56408efa439bec129433cc53fe4cb725a5737c5f76a6171e2a188864f29"
   },
   "flutter/android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png": {
     "provenance": "Project-authored branding: web/public/app-icon.png resampled for the Android launcher; no photography or manufacturer artwork.",
-    "sha256": "adb657bd985395be930cf76229c5773cd738bdd4075f5f57c97c9ebb464528ab"
+    "sha256": "fcd2cfdc8c1d86843092ce64a9271dcc01b0a28c80f8b4fe315a9ddb5c17a491"
   },
   "flutter/android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png": {
     "provenance": "Project-authored branding: web/public/app-icon.png resampled for the Android launcher; no photography or manufacturer artwork.",
-    "sha256": "a64e9f6896a05ef9876d042b96789fe7f1255caa5c077cd75d1e8b2cab3c9a78"
+    "sha256": "3a8bca350146abbe0cd9e299a21968c7cc8b246058d43d394372be3be7104030"
   },
   "resolve/openfx/ofx-native-v1.5_aces-v1.3_ocio-v2.3.h": {
     "provenance": "OpenFX interface headers; upstream BSD-3-Clause notices retained in each header.",
@@ -409,7 +409,7 @@
   },
   "web/public/app-icon.png": {
     "provenance": "Project-authored branding or Motion effect template; no photography or manufacturer artwork.",
-    "sha256": "1bf1b4ef994da2b9f93cbeae7da8e60f58feb232d85a827e082344fb25942d7d"
+    "sha256": "b937681117712d153040b5114aa7c885a35ed283e2537becc1c4f4000d9b424c"
   },
   "web/public/fotufilm_tagline.png": {
     "provenance": "Project-authored branding or Motion effect template; no photography or manufacturer artwork.",
