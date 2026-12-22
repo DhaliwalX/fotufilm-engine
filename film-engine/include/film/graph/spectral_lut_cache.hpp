@@ -13,6 +13,7 @@
 #include <list>
 #include <memory>
 #include <unordered_map>
+#include <vector>
 
 namespace film::graph {
 
@@ -86,6 +87,16 @@ public:
                                                          bool match_working_white_balance = true,
                                                          compute::DispatchStats* out_build_stats = nullptr,
                                                          const CameraSensorObservation* camera_obs = nullptr);
+
+    // Tier 1B camera-linear exposure table read back to the CPU, laid out as the GPU texture is:
+    // [(face * albedo + slice) * N + v] * N + u with N = kCameraExposureGridN, .xyz = exposure per unit
+    // camera peak and, on the last (emission) slice, .w = the passive luminance ceiling.
+    static constexpr uint32_t kCameraExposureGridN = 33u;
+    bool readCameraExposureTable(const std::array<core::Spectrum81, 3>& sensitivities,
+                                 float reference_illuminant_kelvin,
+                                 bool match_working_white_balance,
+                                 const CameraSensorObservation& camera_obs,
+                                 std::vector<std::array<float, 4>>& out_table);
 
     // 33^3 DevelopedFilm -> Receiver log10(H) LUT (RGBA32Float Texture3D)
     compute::GpuTextureHandle getOrBuildFilmToReceiverLUT(const core::FilmMaterial& mat,
@@ -205,6 +216,17 @@ private:
         const char* maxent_label,
         compute::DispatchStats* out_build_stats,
         const CameraSensorObservation* camera_obs = nullptr);
+    static core::Spectrum81 cameraCaptureIlluminant(const CameraSensorObservation& camera_obs,
+                                                    float reference_illuminant_kelvin,
+                                                    bool match_working_white_balance) noexcept;
+    // Runs the Tier 1B solve into `out_buf` and, when `out_tex` is valid, copies it into that 3D texture.
+    bool dispatchCameraExposure(const std::array<core::Spectrum81, 3>& sensitivities,
+                                float reference_illuminant_kelvin,
+                                bool match_working_white_balance,
+                                const CameraSensorObservation& camera_obs,
+                                compute::GpuBufferHandle out_buf,
+                                compute::GpuTextureHandle out_tex,
+                                compute::DispatchStats* out_build_stats);
 
     compute::IGpuDevice&                    device_;
     size_t                                  max_entries_ = 64;

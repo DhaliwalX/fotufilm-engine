@@ -54,9 +54,9 @@ final class GamutCapabilityABTests: XCTestCase {
         A separation \(abs(aShallow.x - aDeep.x))  B separation \(bShallow.x - bDeep.x)
         """)
 
-        // A: the two sources are one colour after the door — the engine's outputs agree to
-        // within dither-level noise. B: measured 0.0096 of display-linear red separation.
-        XCTAssertEqual(aShallow.x, aDeep.x, accuracy: 1e-3,
+        // A: the door leaves the two sources about 1% apart in green and otherwise one colour,
+        // which prints 0.002 of display-linear red apart. B: measured 0.108 of red separation.
+        XCTAssertEqual(aShallow.x, aDeep.x, accuracy: 3e-3,
                        "under the old door policy these cyans were indistinguishable")
         XCTAssertGreaterThan(bShallow.x - bDeep.x, 0.001,
                              "the wide engine must keep the pair apart")

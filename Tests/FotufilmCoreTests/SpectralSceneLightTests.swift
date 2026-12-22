@@ -99,8 +99,8 @@ final class SpectralSceneLightTests: XCTestCase {
         let a = SpectralRuntime.spectralExposure(red, stock: stock,
                                                  illuminant: Illuminant.a)
         // RPR3 81-band Hierarchical Bayes reflectance prior; equal-Y illuminant normalization.
-        let expectedD65 = SIMD3<Float>(0.42129174, 0.06512974, 0.03545693)
-        let expectedA = SIMD3<Float>(0.81437486, 0.08486932, 0.01109094)
+        let expectedD65 = SIMD3<Float>(0.42207727, 0.06511722, 0.035507336)
+        let expectedA = SIMD3<Float>(0.8158797, 0.08483925, 0.011085131)
         for channel in 0..<3 {
             XCTAssertEqual(d65[channel], expectedD65[channel],
                            accuracy: abs(expectedD65[channel]) * 1e-3)

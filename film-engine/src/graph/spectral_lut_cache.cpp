@@ -616,6 +616,190 @@ GpuTextureHandle SpectralLUTCache::getOrBuildDonorExposureLUT(const ResolvedFilm
         camera_obs);
 }
 
+Spectrum81 SpectralLUTCache::cameraCaptureIlluminant(const CameraSensorObservation& camera_obs,
+                                                     float reference_illuminant_kelvin,
+                                                     bool match_working_white_balance) noexcept
+{
+    double capSum = 0.0;
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        capSum += std::max(static_cast<double>(camera_obs.capture_illum[i]), 0.0);
+    }
+    if (capSum > 1e-6) return camera_obs.capture_illum;
+    return match_working_white_balance ? illuminantAtLocusNorm(reference_illuminant_kelvin) : illuminantD65Norm();
+}
+
+bool SpectralLUTCache::dispatchCameraExposure(const std::array<Spectrum81, 3>& sensitivities,
+                                              float reference_illuminant_kelvin,
+                                              bool match_working_white_balance,
+                                              const CameraSensorObservation& camera_obs,
+                                              GpuBufferHandle out_buf,
+                                              GpuTextureHandle out_tex,
+                                              DispatchStats* out_build_stats)
+{
+    const Spectrum81 refIll   = illuminantAtLocusNorm(reference_illuminant_kelvin);
+    const Spectrum81 sceneIll = match_working_white_balance ? refIll : illuminantD65Norm();
+    const Spectrum81 capIll   = cameraCaptureIlluminant(camera_obs, reference_illuminant_kelvin,
+                                                        match_working_white_balance);
+    const auto lumaW = fitCameraLumaWeights(camera_obs.camera_ssf, capIll);
+
+    if (!pso_bayes_exposure_.valid()) {
+        pso_bayes_exposure_ = device_.createComputePipeline("build_bayes_exposure_lut", "buildBayesExposureLUT", false);
+        if (!pso_bayes_exposure_.valid()) return false;
+    }
+
+    // Upload factored & coalesced RPR3 generative prior (~26 KB) to GPU once per prior hash:
+    //   - shared_basis [R * 81]
+    //   - residual top-8 eigenmodes V [8 * 81] + exact diagonal tail d_tail [81]
+    //   - expert_log_pi [M], expert_res_scale [M]
+    //   - coalesced expert_mean [81 * M] and expert_cov_sub [R * R * M]
+    const auto& gp = reflectance_prior_->generativePrior();
+    if (gp.expert_count > 16u || gp.subspace_rank > 16u) return false;
+    if (!prior_gpu_buf_.valid() || prior_gpu_hash_ != reflectance_prior_->contentHash()) {
+        if (prior_gpu_buf_.valid()) device_.destroyBuffer(prior_gpu_buf_);
+        constexpr uint32_t kResK = 8u;
+        std::vector<float> resV, resDiag;
+        factorResidualCovTopK(gp.residual_cov, kResK, resV, resDiag);
+
+        const uint32_t M = gp.expert_count;
+        const uint32_t R = gp.subspace_rank;
+        std::vector<float> meanT(kSpectralBands * M, 0.0f);
+        for (uint32_t m = 0; m < M; ++m) {
+            for (size_t i = 0; i < kSpectralBands; ++i) {
+                meanT[i * M + m] = gp.expert_mean[static_cast<size_t>(m) * kSpectralBands + i];
+            }
+        }
+        std::vector<float> covT(static_cast<size_t>(R) * R * M, 0.0f);
+        for (uint32_t m = 0; m < M; ++m) {
+            for (uint32_t k = 0; k < R; ++k) {
+                for (uint32_t l = 0; l < R; ++l) {
+                    covT[(static_cast<size_t>(k) * R + l) * M + m] =
+                        gp.expert_cov_sub[(static_cast<size_t>(m) * R + k) * R + l];
+                }
+            }
+        }
+
+        std::vector<float> flat;
+        auto append = [&](const std::vector<float>& v) -> uint32_t {
+            uint32_t off = static_cast<uint32_t>(flat.size());
+            flat.insert(flat.end(), v.begin(), v.end());
+            return off;
+        };
+        prior_off_basis_     = append(gp.shared_basis);
+        prior_off_res_cov_   = append(resV);
+        (void)append(resDiag); // Stored immediately after resV at off_res_cov + 8 * 81
+        prior_off_log_pi_    = append(gp.expert_log_pi);
+        prior_off_res_scale_ = append(gp.expert_res_scale);
+        prior_off_mean_      = append(meanT);
+        prior_off_cov_sub_   = append(covT);
+        const uint64_t priorBytes = static_cast<uint64_t>(flat.size()) * sizeof(float);
+        prior_gpu_buf_ = device_.createBuffer({priorBytes, BufferUsage::Storage | BufferUsage::CopyDst, "RPR3GenerativePrior"});
+        if (!prior_gpu_buf_.valid()) return false;
+        device_.uploadBuffer(prior_gpu_buf_, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(flat.data()), priorBytes));
+        prior_gpu_hash_ = reflectance_prior_->contentHash();
+    }
+
+    constexpr uint32_t kGridN = kCameraExposureGridN;
+    const uint32_t albedoDim = reflectance_prior_->albedoDimension();
+    const uint32_t depth = 3u * albedoDim;
+
+    const auto& yBar = cieYBar();
+    double sceneY = 0.0, refY = 0.0;
+    double camWhite[3] = {0.0, 0.0, 0.0};
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        sceneY += static_cast<double>(sceneIll[i]) * static_cast<double>(yBar[i]);
+        refY   += static_cast<double>(refIll[i])   * static_cast<double>(yBar[i]);
+        const double ec = std::max(static_cast<double>(capIll[i]), 0.0);
+        for (int c = 0; c < 3; ++c) {
+            camWhite[c] += ec * std::max(static_cast<double>(camera_obs.camera_ssf[c][i]), 0.0);
+        }
+    }
+    sceneY = std::max(sceneY, 1e-12);
+    refY   = std::max(refY,   1e-12);
+    for (int c = 0; c < 3; ++c) camWhite[c] = std::max(camWhite[c], 1e-12);
+
+    double refDenom[3] = {0.0, 0.0, 0.0};
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        const double rl = static_cast<double>(refIll[i]) / refY;
+        for (int c = 0; c < 3; ++c) refDenom[c] += rl * static_cast<double>(sensitivities[c][i]);
+    }
+    for (int c = 0; c < 3; ++c) refDenom[c] = std::max(refDenom[c], 1e-12);
+
+    BayesBuildParamsGPU params{};
+    params.grid_n          = kGridN;
+    params.albedo_dim      = albedoDim;
+    params.expert_count    = gp.expert_count;
+    params.subspace_rank   = gp.subspace_rank;
+    params.off_basis       = prior_off_basis_;
+    params.off_res_cov     = prior_off_res_cov_;
+    params.off_log_pi      = prior_off_log_pi_;
+    params.off_res_scale   = prior_off_res_scale_;
+    params.off_mean        = prior_off_mean_;
+    params.off_cov_sub     = prior_off_cov_sub_;
+    params.bma_temp        = 1.45f;
+    params.jensen_weight   = 0.5f;
+    params.passive_ceiling = gp.passive_ceiling;
+    params.floor_frac      = gp.floor_frac;
+    params.floor_luminance = gp.floor_luminance;
+    params.emission_span   = 36.0f;
+    params.cam_luma_weights = {lumaW[0], lumaW[1], lumaW[2], 0.018f};
+
+    double flatE[3] = {0.0, 0.0, 0.0};
+    for (size_t i = 0; i < kSpectralBands; ++i) {
+        const double ec = std::max(static_cast<double>(capIll[i]), 0.0);
+        const float o0 = static_cast<float>((ec * std::max(static_cast<double>(camera_obs.camera_ssf[0][i]), 0.0)) / camWhite[0]);
+        const float o1 = static_cast<float>((ec * std::max(static_cast<double>(camera_obs.camera_ssf[1][i]), 0.0)) / camWhite[1]);
+        const float o2 = static_cast<float>((ec * std::max(static_cast<double>(camera_obs.camera_ssf[2][i]), 0.0)) / camWhite[2]);
+        params.obs_cam[i] = {o0, o1, o2, o0 + o1 + o2};
+
+        const double sl = static_cast<double>(sceneIll[i]) / sceneY;
+        const double fw0 = (sl * static_cast<double>(sensitivities[0][i])) / refDenom[0];
+        const double fw1 = (sl * static_cast<double>(sensitivities[1][i])) / refDenom[1];
+        const double fw2 = (sl * static_cast<double>(sensitivities[2][i])) / refDenom[2];
+        params.film_weights[i] = {static_cast<float>(fw0), static_cast<float>(fw1), static_cast<float>(fw2), 0.0f};
+        flatE[0] += fw0;
+        flatE[1] += fw1;
+        flatE[2] += fw2;
+    }
+    params.flat_exposure = {static_cast<float>(flatE[0]), static_cast<float>(flatE[1]), static_cast<float>(flatE[2]), 0.0f};
+
+    auto ubo = device_.createBuffer({sizeof(params), BufferUsage::Uniform | BufferUsage::CopyDst, "BayesExposureUBO"});
+    if (!ubo.valid()) return false;
+    device_.uploadBuffer(ubo, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&params), sizeof(params)));
+    BufferBinding bufs[3] = {{ubo, 0}, {prior_gpu_buf_, 0}, {out_buf, 0}};
+    BindGroup bg{bufs, {}, {}};
+    const bool ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
+        enc.dispatchCompute(pso_bayes_exposure_, bg, 16u * kGridN, kGridN, depth, 16u, 4u, 1u);
+        if (out_tex.valid()) {
+            enc.copyBufferToTexture3D(out_buf, 0, kGridN * sizeof(Float4), kGridN * kGridN * sizeof(Float4),
+                                      out_tex, kGridN, kGridN, depth);
+        }
+    }, out_build_stats);
+    device_.destroyBuffer(ubo);
+    return ok;
+}
+
+bool SpectralLUTCache::readCameraExposureTable(const std::array<Spectrum81, 3>& sensitivities,
+                                               float reference_illuminant_kelvin,
+                                               bool match_working_white_balance,
+                                               const CameraSensorObservation& camera_obs,
+                                               std::vector<std::array<float, 4>>& out_table)
+{
+    if (!camera_obs.active || !reflectance_prior_ || !reflectance_prior_->isRPR3()
+        || !reflectance_prior_->generativePrior().valid()) {
+        return false;
+    }
+    out_table.assign(static_cast<size_t>(3u) * reflectance_prior_->albedoDimension()
+                     * kCameraExposureGridN * kCameraExposureGridN, std::array<float, 4>{});
+    const uint64_t bytes = static_cast<uint64_t>(out_table.size()) * sizeof(out_table[0]);
+    auto buf = device_.createBuffer({bytes, BufferUsage::Storage | BufferUsage::CopySrc, "BayesExposureReadback"});
+    if (!buf.valid()) return false;
+    const bool ok = dispatchCameraExposure(sensitivities, reference_illuminant_kelvin, match_working_white_balance,
+                                           camera_obs, buf, {}, nullptr)
+        && device_.readbackBuffer(buf, std::span<uint8_t>(reinterpret_cast<uint8_t*>(out_table.data()), bytes));
+    device_.destroyBuffer(buf);
+    return ok;
+}
+
 GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUTForSensitivities(
     const std::array<Spectrum81, 3>& sensitivities,
     float reference_illuminant_kelvin,
@@ -630,11 +814,8 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUTForSensitivities(
                             && reflectance_prior_->generativePrior().valid());
 
     if (useTier1B) {
-        const Spectrum81 refIll   = illuminantAtLocusNorm(reference_illuminant_kelvin);
-        const Spectrum81 sceneIll = match_working_white_balance ? refIll : illuminantD65Norm();
-        double capSum = 0.0;
-        for (size_t i = 0; i < kSpectralBands; ++i) capSum += std::max(static_cast<double>(camera_obs->capture_illum[i]), 0.0);
-        const Spectrum81 capIll = (capSum > 1e-6) ? camera_obs->capture_illum : sceneIll;
+        const Spectrum81 capIll = cameraCaptureIlluminant(*camera_obs, reference_illuminant_kelvin,
+                                                          match_working_white_balance);
         const auto lumaW = fitCameraLumaWeights(camera_obs->camera_ssf, capIll);
 
         uint64_t key = 0xE1000004ull;
@@ -647,129 +828,9 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUTForSensitivities(
         key = hashPod(lumaW, key);
 
         if (auto cached = lookupLru(key); cached.valid()) return cached;
-        if (!pso_bayes_exposure_.valid()) {
-            pso_bayes_exposure_ = device_.createComputePipeline("build_bayes_exposure_lut", "buildBayesExposureLUT", false);
-            if (!pso_bayes_exposure_.valid()) return {};
-        }
-
-        // Upload factored & coalesced RPR3 generative prior (~26 KB) to GPU once per prior hash:
-        //   - shared_basis [R * 81]
-        //   - residual top-8 eigenmodes V [8 * 81] + exact diagonal tail d_tail [81]
-        //   - expert_log_pi [M], expert_res_scale [M]
-        //   - coalesced expert_mean [81 * M] and expert_cov_sub [R * R * M]
-        const auto& gp = reflectance_prior_->generativePrior();
-        if (gp.expert_count > 16u || gp.subspace_rank > 16u) return {};
-        if (!prior_gpu_buf_.valid() || prior_gpu_hash_ != reflectance_prior_->contentHash()) {
-            if (prior_gpu_buf_.valid()) device_.destroyBuffer(prior_gpu_buf_);
-            constexpr uint32_t kResK = 8u;
-            std::vector<float> resV, resDiag;
-            factorResidualCovTopK(gp.residual_cov, kResK, resV, resDiag);
-
-            const uint32_t M = gp.expert_count;
-            const uint32_t R = gp.subspace_rank;
-            std::vector<float> meanT(kSpectralBands * M, 0.0f);
-            for (uint32_t m = 0; m < M; ++m) {
-                for (size_t i = 0; i < kSpectralBands; ++i) {
-                    meanT[i * M + m] = gp.expert_mean[static_cast<size_t>(m) * kSpectralBands + i];
-                }
-            }
-            std::vector<float> covT(static_cast<size_t>(R) * R * M, 0.0f);
-            for (uint32_t m = 0; m < M; ++m) {
-                for (uint32_t k = 0; k < R; ++k) {
-                    for (uint32_t l = 0; l < R; ++l) {
-                        covT[(static_cast<size_t>(k) * R + l) * M + m] =
-                            gp.expert_cov_sub[(static_cast<size_t>(m) * R + k) * R + l];
-                    }
-                }
-            }
-
-            std::vector<float> flat;
-            auto append = [&](const std::vector<float>& v) -> uint32_t {
-                uint32_t off = static_cast<uint32_t>(flat.size());
-                flat.insert(flat.end(), v.begin(), v.end());
-                return off;
-            };
-            prior_off_basis_     = append(gp.shared_basis);
-            prior_off_res_cov_   = append(resV);
-            (void)append(resDiag); // Stored immediately after resV at off_res_cov + 8 * 81
-            prior_off_log_pi_    = append(gp.expert_log_pi);
-            prior_off_res_scale_ = append(gp.expert_res_scale);
-            prior_off_mean_      = append(meanT);
-            prior_off_cov_sub_   = append(covT);
-            const uint64_t priorBytes = static_cast<uint64_t>(flat.size()) * sizeof(float);
-            prior_gpu_buf_ = device_.createBuffer({priorBytes, BufferUsage::Storage | BufferUsage::CopyDst, "RPR3GenerativePrior"});
-            if (!prior_gpu_buf_.valid()) return {};
-            device_.uploadBuffer(prior_gpu_buf_, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(flat.data()), priorBytes));
-            prior_gpu_hash_ = reflectance_prior_->contentHash();
-        }
-
-        constexpr uint32_t kGridN = 33u;
-        const uint32_t albedoDim = reflectance_prior_->albedoDimension();
-        const uint32_t depth = 3u * albedoDim;
-
-        const auto& yBar = cieYBar();
-        double sceneY = 0.0, refY = 0.0;
-        double camWhite[3] = {0.0, 0.0, 0.0};
-        for (size_t i = 0; i < kSpectralBands; ++i) {
-            sceneY += static_cast<double>(sceneIll[i]) * static_cast<double>(yBar[i]);
-            refY   += static_cast<double>(refIll[i])   * static_cast<double>(yBar[i]);
-            const double ec = std::max(static_cast<double>(capIll[i]), 0.0);
-            for (int c = 0; c < 3; ++c) {
-                camWhite[c] += ec * std::max(static_cast<double>(camera_obs->camera_ssf[c][i]), 0.0);
-            }
-        }
-        sceneY = std::max(sceneY, 1e-12);
-        refY   = std::max(refY,   1e-12);
-        for (int c = 0; c < 3; ++c) camWhite[c] = std::max(camWhite[c], 1e-12);
-
-        double refDenom[3] = {0.0, 0.0, 0.0};
-        for (size_t i = 0; i < kSpectralBands; ++i) {
-            const double rl = static_cast<double>(refIll[i]) / refY;
-            for (int c = 0; c < 3; ++c) refDenom[c] += rl * static_cast<double>(sensitivities[c][i]);
-        }
-        for (int c = 0; c < 3; ++c) refDenom[c] = std::max(refDenom[c], 1e-12);
-
-        BayesBuildParamsGPU params{};
-        params.grid_n          = kGridN;
-        params.albedo_dim      = albedoDim;
-        params.expert_count    = gp.expert_count;
-        params.subspace_rank   = gp.subspace_rank;
-        params.off_basis       = prior_off_basis_;
-        params.off_res_cov     = prior_off_res_cov_;
-        params.off_log_pi      = prior_off_log_pi_;
-        params.off_res_scale   = prior_off_res_scale_;
-        params.off_mean        = prior_off_mean_;
-        params.off_cov_sub     = prior_off_cov_sub_;
-        params.bma_temp        = 1.45f;
-        params.jensen_weight   = 0.5f;
-        params.passive_ceiling = gp.passive_ceiling;
-        params.floor_frac      = gp.floor_frac;
-        params.floor_luminance = gp.floor_luminance;
-        params.emission_span   = 36.0f;
-        params.cam_luma_weights = {lumaW[0], lumaW[1], lumaW[2], 0.018f};
-
-        double flatE[3] = {0.0, 0.0, 0.0};
-        for (size_t i = 0; i < kSpectralBands; ++i) {
-            const double ec = std::max(static_cast<double>(capIll[i]), 0.0);
-            const float o0 = static_cast<float>((ec * std::max(static_cast<double>(camera_obs->camera_ssf[0][i]), 0.0)) / camWhite[0]);
-            const float o1 = static_cast<float>((ec * std::max(static_cast<double>(camera_obs->camera_ssf[1][i]), 0.0)) / camWhite[1]);
-            const float o2 = static_cast<float>((ec * std::max(static_cast<double>(camera_obs->camera_ssf[2][i]), 0.0)) / camWhite[2]);
-            params.obs_cam[i] = {o0, o1, o2, o0 + o1 + o2};
-
-            const double sl = static_cast<double>(sceneIll[i]) / sceneY;
-            const double fw0 = (sl * static_cast<double>(sensitivities[0][i])) / refDenom[0];
-            const double fw1 = (sl * static_cast<double>(sensitivities[1][i])) / refDenom[1];
-            const double fw2 = (sl * static_cast<double>(sensitivities[2][i])) / refDenom[2];
-            params.film_weights[i] = {static_cast<float>(fw0), static_cast<float>(fw1), static_cast<float>(fw2), 0.0f};
-            flatE[0] += fw0;
-            flatE[1] += fw1;
-            flatE[2] += fw2;
-        }
-        params.flat_exposure = {static_cast<float>(flatE[0]), static_cast<float>(flatE[1]), static_cast<float>(flatE[2]), 0.0f};
-
+        constexpr uint32_t kGridN = kCameraExposureGridN;
+        const uint32_t depth = 3u * reflectance_prior_->albedoDimension();
         const uint64_t lutBytes = static_cast<uint64_t>(depth) * kGridN * kGridN * sizeof(Float4);
-        auto ubo = device_.createBuffer({sizeof(params), BufferUsage::Uniform | BufferUsage::CopyDst, "BayesExposureUBO"});
-        auto outBuf = device_.createBuffer({lutBytes, BufferUsage::Storage | BufferUsage::CopySrc, "BayesExposureStage"});
         TextureDesc td{};
         td.width  = kGridN;
         td.height = kGridN;
@@ -778,19 +839,11 @@ GpuTextureHandle SpectralLUTCache::getOrBuildExposureLUTForSensitivities(
         td.format = PixelFormat::RGBA32Float;
         td.usage  = TextureUsage::Sampled | TextureUsage::CopyDst;
         td.debug_label = "ExposureLUT_RPR3_Tier1B_3x10x33x33";
+        auto outBuf = device_.createBuffer({lutBytes, BufferUsage::Storage | BufferUsage::CopySrc, "BayesExposureStage"});
         auto tex = device_.createTexture(td);
-        bool ok = false;
-        if (ubo.valid() && outBuf.valid() && tex.valid()) {
-            device_.uploadBuffer(ubo, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(&params), sizeof(params)));
-            BufferBinding bufs[3] = {{ubo, 0}, {prior_gpu_buf_, 0}, {outBuf, 0}};
-            BindGroup bg{bufs, {}, {}};
-            ok = device_.submitAndWait([&](IGpuCommandEncoder& enc) {
-                enc.dispatchCompute(pso_bayes_exposure_, bg, 16u * kGridN, kGridN, depth, 16u, 4u, 1u);
-                enc.copyBufferToTexture3D(outBuf, 0, kGridN * sizeof(Float4), kGridN * kGridN * sizeof(Float4),
-                                          tex, kGridN, kGridN, depth);
-            }, out_build_stats);
-        }
-        if (ubo.valid()) device_.destroyBuffer(ubo);
+        const bool ok = outBuf.valid() && tex.valid()
+            && dispatchCameraExposure(sensitivities, reference_illuminant_kelvin, match_working_white_balance,
+                                      *camera_obs, outBuf, tex, out_build_stats);
         if (outBuf.valid()) device_.destroyBuffer(outBuf);
         if (!ok) {
             if (tex.valid()) device_.destroyTexture(tex);
