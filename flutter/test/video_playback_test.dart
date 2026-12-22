@@ -15,6 +15,7 @@ import 'package:fotufilm_flutter/model/startup.dart';
 import 'package:fotufilm_flutter/ui/kit/icons.dart';
 import 'package:fotufilm_flutter/ui/theme/theme.dart';
 import 'package:fotufilm_flutter/ui/workspace/video_controls.dart';
+import 'package:fotufilm_flutter/ui/workspace/video_settings.dart';
 import 'package:material_ui/material_ui.dart' show MaterialApp;
 
 /// Answers each develop when told to, and stops the one in flight when cancelled.
@@ -228,6 +229,124 @@ void main() {
     expect(editor.video.playing, isTrue);
     expect(editor.video.position, greaterThan(0));
     await close(tester);
+  });
+
+  group('a phone', () {
+    Future<void> show(WidgetTester tester) async {
+      tester.view
+        ..physicalSize = const Size(400, 800)
+        ..devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await open(tester);
+      editor.layout.compact = true;
+      final doc = editor.active!;
+      await tester.pumpWidget(MaterialApp(
+        home: PaletteScope(
+          palette: Palette.light,
+          child: Column(children: [
+            Builder(
+                builder: (anchor) => GestureDetector(
+                    key: const ValueKey('open-settings'),
+                    onTap: () => showVideoSettings(anchor, editor, phone: true),
+                    child: const SizedBox(width: 44, height: 44, child: ColoredBox(color: Color(0xFF888888))))),
+            const Spacer(),
+            ListenableBuilder(
+                listenable: editor, builder: (context, _) => VideoControls(editor: editor, doc: doc)),
+          ]),
+        ),
+      ));
+    }
+
+    Future<void> hide(WidgetTester tester) async {
+      await tester.pumpWidget(const SizedBox());
+      await close(tester);
+    }
+
+    final strip = find.byKey(const ValueKey('video-timeline'));
+
+    testWidgets('the timeline is drawn along under the playhead and rests on a frame', (tester) async {
+      await show(tester);
+      final video = editor.video;
+      expect(video.position, 0);
+      expect(find.byKey(const ValueKey('video-color')), findsNothing, reason: 'it is in the menu');
+
+      final finger = await tester.startGesture(tester.getCenter(strip));
+      await finger.moveBy(const Offset(-30, 0));
+      await finger.moveBy(const Offset(-96, 0));
+      await tester.pump();
+      final held = video.position;
+      expect(held, greaterThan(1), reason: 'the picture follows the finger');
+      // Held still first, it does not coast.
+      await tester.pump(const Duration(milliseconds: 400));
+      await finger.moveBy(Offset.zero, timeStamp: const Duration(seconds: 1));
+      await finger.up(timeStamp: const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(video.position, closeTo(held, 1 / 25));
+      expect(video.position, video.frameTime(video.position), reason: 'at rest on a frame');
+      expect(video.playing, isFalse);
+      await hide(tester);
+    });
+
+    testWidgets('a flung timeline coasts, and stops at the end of the trim', (tester) async {
+      await show(tester);
+      final video = editor.video;
+      await tester.fling(strip, const Offset(-120, 0), 900);
+      await tester.pump(const Duration(milliseconds: 16));
+      final let = video.position;
+      await tester.pumpAndSettle();
+      expect(video.position, greaterThan(let + .5));
+
+      video.changeSettings({'trimStart': 0.0, 'trimEnd': 5.0});
+      for (var i = 0; i < 6; i++) {
+        await tester.fling(strip, const Offset(-200, 0), 3000);
+        await tester.pumpAndSettle();
+      }
+      expect(video.position, inInclusiveRange(4.9, 5));
+      await hide(tester);
+    });
+
+    testWidgets('a tap on the timeline goes there, and Play plays on after a scroll', (tester) async {
+      await show(tester);
+      final video = editor.video;
+      await tester.tapAt(tester.getCenter(strip) + const Offset(100, 0));
+      await tester.pumpAndSettle();
+      expect(video.position, greaterThan(.5));
+
+      video.play();
+      await tester.pump();
+      final finger = await tester.startGesture(tester.getCenter(strip));
+      await finger.moveBy(const Offset(-30, 0));
+      await finger.moveBy(const Offset(-30, 0));
+      await tester.pump();
+      expect(video.playing, isFalse);
+      await finger.up();
+      for (var i = 0; i < 120 && !video.playing; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(video.playing, isTrue);
+      await hide(tester);
+    });
+
+    testWidgets('how the movie plays is under one button', (tester) async {
+      await show(tester);
+      final video = editor.video;
+      await tester.tap(find.byKey(const ValueKey('open-settings')));
+      await tester.pumpAndSettle();
+      for (final key in ['video-speed', 'video-quality', 'video-color']) {
+        expect(find.byKey(ValueKey(key)), findsOneWidget, reason: key);
+      }
+      await tester.tap(find.byKey(const ValueKey('video-speed')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('0.5×').last);
+      await tester.pumpAndSettle();
+      expect(video.rate, .5);
+      expect(video.loop, isFalse);
+      await tester.tap(find.text(videoLabel(editor, 'loop')));
+      await tester.pumpAndSettle();
+      expect(video.loop, isTrue);
+      expect(tester.takeException(), isNull);
+      await hide(tester);
+    });
   });
 
   for (final width in [320.0, 900.0]) {

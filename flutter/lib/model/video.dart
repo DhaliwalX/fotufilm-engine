@@ -248,7 +248,8 @@ class VideoPlayer extends ChangeNotifier {
         'draft': false,
         // A movie playing without the comparison leaves its undeveloped frame undrawn.
         'original': editor.comparing,
-        if (playing) 'maxEdge': playbackEdge(quality),
+        // A phone's timeline scrolls at the size it plays at, which is ready then.
+        if (playing || editor.layout.compact) 'maxEdge': playbackEdge(quality),
       },
     };
   }
@@ -413,6 +414,15 @@ class VideoPlayer extends ChangeNotifier {
   }
 
   void skip(double seconds) => seek(_time + seconds);
+
+  /// The time in the middle of the frame nearest `seconds`: where a scrolled timeline comes to rest.
+  double frameTime(double seconds) {
+    final clip = this.clip!;
+    final (:start, :end) = range;
+    final rate = math.max(1, clip.frameRate);
+    final time = clip.start + (clip.frameNumber(clampPlayhead(seconds, start, end)) + .5) / rate;
+    return clampPlayhead(time, start, end);
+  }
 
   /// The movie was playing when the seek bar was taken, and plays on once it is let go.
   bool _resume = false;

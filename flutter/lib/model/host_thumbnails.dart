@@ -1,6 +1,7 @@
 // Small pictures of files that are not open, drawn by the engine's `thumbnail` call from the file
 // in place (Sources/FotufilmHost/HostService+Thumbnails.swift): a still's embedded or reduced
-// preview, a movie's first frame. The library's tiles and the strip's waiting photos show them.
+// preview, a movie's first frame or the one about a time. The library's tiles, the strip's waiting
+// photos and a movie's timeline show them.
 // A few are drawn at once beside the editor's develops (`callAside`), the newest request first,
 // and only while someone still wants them. They arrive as pixels, so nothing is encoded or
 // decoded twice.
@@ -43,9 +44,10 @@ class HostThumbnails {
       _none.contains(keyOf(path, maxEdge, stamp));
 
   /// The file's picture, or null when the engine draws none. `wanted` is asked before drawing,
-  /// so a tile that scrolled away costs nothing.
+  /// so a tile that scrolled away costs nothing. A movie's is of the frame about `time`, when
+  /// given, which the caller's `stamp` is to tell apart.
   Future<ui.Image?> request(String path,
-      {required int maxEdge, Object? stamp, bool Function()? wanted}) {
+      {required int maxEdge, Object? stamp, double? time, bool Function()? wanted}) {
     final key = keyOf(path, maxEdge, stamp);
     final cached = peek(path, maxEdge, stamp);
     if (cached != null) return Future.value(cached);
@@ -59,7 +61,7 @@ class HostThumbnails {
         ..add(job);
       return job.done.future;
     }
-    final next = _waiting[key] = _Job(key, path, maxEdge, wanted ?? () => true);
+    final next = _waiting[key] = _Job(key, path, maxEdge, time, wanted ?? () => true);
     _queue.add(next);
     _pump();
     return next.done.future;
@@ -103,7 +105,12 @@ class HostThumbnails {
       final engine = _engine();
       if (engine == null) return null;
       final answer = await engine
-          .callAside('thumbnail', {'path': job.path, 'maxEdge': job.maxEdge, 'pixels': true});
+          .callAside('thumbnail', {
+        'path': job.path,
+        'maxEdge': job.maxEdge,
+        'pixels': true,
+        'time': ?job.time,
+      });
       final pixels = answer.bytes('thumbnail');
       final width = (answer.json['width'] as num?)?.toInt() ?? 0;
       final height = (answer.json['height'] as num?)?.toInt() ?? 0;
@@ -128,9 +135,10 @@ class HostThumbnails {
 }
 
 class _Job {
-  _Job(this.key, this.path, this.maxEdge, bool Function() wanted) : wanted = [wanted];
+  _Job(this.key, this.path, this.maxEdge, this.time, bool Function() wanted) : wanted = [wanted];
   final String key, path;
   final int maxEdge;
+  final double? time;
   final List<bool Function()> wanted;
   final done = Completer<ui.Image?>();
 }

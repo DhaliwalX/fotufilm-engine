@@ -1,7 +1,7 @@
-// The editor on a phone: a top bar with Add, Undo and Redo while there is something to undo,
-// More and Export; the picture; a docked sheet of the open group's pages; and the bar of groups
-// along the bottom. Where the phone keeps a gallery (phone_gallery.dart) the editor is opened from
-// it, and Close, in Add's place, goes back to it.
+// The editor on a phone: a top bar with Add, Undo and Redo while there is something to undo, a
+// movie's Video, More and Export; the picture; a docked sheet of the open group's pages; and the bar
+// of groups along the bottom. Where the phone keeps a gallery (phone_gallery.dart) the editor is
+// opened from it, and Close, in Add's place, goes back to it.
 import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
@@ -17,6 +17,7 @@ import '../theme/theme.dart';
 import '../workspace/export_progress.dart';
 import '../workspace/import_menu.dart';
 import '../workspace/toolbar.dart' show moreOptionsKey, showMoreOptions;
+import '../workspace/video_settings.dart';
 import '../workspace/viewer.dart';
 import 'deck_pages.dart';
 
@@ -169,6 +170,21 @@ class _TopBar extends StatelessWidget {
                     borderRadius: BorderRadius.circular(PhoneMetrics.button * Metrics.squircle)),
               ),
               child: ExportProgressButton(editor: editor, size: PhoneMetrics.button),
+            ),
+            const SizedBox(width: PhoneMetrics.buttonGap),
+          ],
+          // How the open movie plays, its trim and its colour.
+          if (doc != null && doc.isMovie) ...[
+            Builder(
+              builder: (anchor) => PhoneButton(
+                key: const ValueKey('video-menu'),
+                icon: 'fotu.ui.video',
+                label: 'Video settings',
+                opensMenu: true,
+                onPressed: editor.video.disabled
+                    ? null
+                    : () => showVideoSettings(anchor, editor, phone: true),
+              ),
             ),
             const SizedBox(width: PhoneMetrics.buttonGap),
           ],
