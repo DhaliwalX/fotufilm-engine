@@ -41,6 +41,8 @@ final class FFmpegVideoSource: HostVideoSource {
     var taggedHeadroom: Float { tagged.sceneHeadroom }
     var isDeep: Bool { deepStorage || tagged.isHDR }
 
+    let colorTag: String?
+
     private let tagged: VideoSourceColor
     private let deepStorage: Bool
     private let camera: CameraIdentity?
@@ -64,6 +66,7 @@ final class FFmpegVideoSource: HostVideoSource {
         hasAudio = info.has_audio != 0
         deepStorage = info.bits > 8
         tagged = Self.tagged(transfer: info.transfer, primaries: info.primaries)
+        colorTag = tagged.isHDR ? tagged.name : Self.tagName(primaries: info.primaries)
         // Make, model and white balance as the Mac reads them: the container's, then Sony's
         // embedded NonRealTimeMeta. A camera is both make and model or nothing.
         var make = Self.text(info.make), model = Self.text(info.model), cct: Float?
@@ -97,6 +100,17 @@ final class FFmpegVideoSource: HostVideoSource {
         case 1: return VideoSourceColor(transfer: hdr, primaries: .rec709)
         case 11, 12: return VideoSourceColor(transfer: hdr, primaries: .displayP3)
         default: return VideoSourceColor(transfer: hdr, primaries: .rec2020)
+        }
+    }
+
+    /// An SDR stream's colour space by its primaries' code (ITU-T H.273).
+    private static func tagName(primaries: Int32) -> String? {
+        switch primaries {
+        case 1: return VideoSourceColor.Primaries.rec709.name
+        case 5, 6, 7: return "Rec.601"
+        case 9: return VideoSourceColor.Primaries.rec2020.name
+        case 11, 12: return VideoSourceColor.Primaries.displayP3.name
+        default: return nil
         }
     }
 

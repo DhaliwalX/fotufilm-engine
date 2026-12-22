@@ -61,6 +61,10 @@ struct CoreImageScanDecoder: HostScanDecoder {
             }
         }
         scan.scanSource = decoded.source
+        // A strip proxy is developed small and describes nothing.
+        if maxEdge == nil {
+            scan.captureSummary = HostCaptureMetadata.read(url).map(HostCaptureSummary.init)
+        }
         scan.untaggedScanBitDepth = decoded.untaggedBitDepth
         scan.scanDecodedAsLinear = decoded.decodedAsLinear
         return scan

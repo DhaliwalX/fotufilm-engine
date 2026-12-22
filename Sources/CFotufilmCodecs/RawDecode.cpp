@@ -229,6 +229,8 @@ static void developRaw(const std::string &path, uint32_t options, uint32_t longE
         copyString(out.capture.lens_make, sizeof out.capture.lens_make, data.lens.LensMake);
     if (out.capture.focal_length <= 0) out.capture.focal_length = data.other.focal_len;
     if (out.capture.f_number <= 0) out.capture.f_number = data.other.aperture;
+    if (out.capture.exposure_time <= 0) out.capture.exposure_time = data.other.shutter;
+    if (out.capture.iso <= 0) out.capture.iso = data.other.iso_speed;
     if (out.capture.focal_length_35mm <= 0) out.capture.focal_length_35mm = data.lens.FocalLengthIn35mmFormat;
     // The visible area before any half-size develop, which crops are stated in.
     const uint32_t visibleWidth = data.sizes.width, visibleHeight = data.sizes.height;

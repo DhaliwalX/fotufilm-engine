@@ -243,6 +243,11 @@ void basicCapture(TIFF *tiff, ffc_capture &capture) {
         text(EXIFTAG_LENSMODEL, capture.lens_model, sizeof capture.lens_model);
         TIFFGetField(tiff, EXIFTAG_FOCALLENGTH, &capture.focal_length);
         TIFFGetField(tiff, EXIFTAG_FNUMBER, &capture.f_number);
+        float exposure = 0;
+        if (TIFFGetField(tiff, EXIFTAG_EXPOSURETIME, &exposure)) capture.exposure_time = exposure;
+        uint16_t speeds = 0, *speed = nullptr;
+        if (TIFFGetField(tiff, EXIFTAG_ISOSPEEDRATINGS, &speeds, &speed) && speeds && speed)
+            capture.iso = speed[0];
         uint16_t focal35 = 0;
         if (TIFFGetField(tiff, EXIFTAG_FOCALLENGTHIN35MMFILM, &focal35)) capture.focal_length_35mm = focal35;
     }

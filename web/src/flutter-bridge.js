@@ -196,6 +196,7 @@ async function importFile({ name, type, path, negative = false }, bytes) {
   const headroom = measureImageHeadroom(image);
   image.contentHeadroom = headroom;
   const video = image.video ? await movieDescriptor(image.video) : null;
+  const taken = image.lensMetadata?.taken;
   const handle = nextHandle++;
   images.set(handle, { image, file });
   // A bounded picture for the strip and the library until the first develop.
@@ -220,6 +221,7 @@ async function importFile({ name, type, path, negative = false }, bytes) {
         ? { cameraBrightness: { ev: image.cameraBrightnessEV } }
         : {}),
       ...(video ? { video } : {}),
+      ...(taken && Object.keys(taken).length ? { capture: taken } : {}),
       ...(image.negative ? { negative: image.negative } : {}),
     },
     { preview },

@@ -80,6 +80,16 @@ void main() {
     });
   });
 
+  test('the transport names the colour space a movie is read as', () {
+    final tagged = VideoClip.of({
+      'video': {'start': 0, 'duration': 4, 'frameRate': 24, 'color': 'HLG · Rec.2020'},
+    })!;
+    const untagged = VideoClip(start: 0, duration: 4, frameRate: 24);
+    expect(videoColorLabel('standard', tagged), 'Auto · HLG · Rec.2020');
+    expect(videoColorLabel(null, untagged), 'Auto');
+    expect(videoColorLabel('slog3Cine', tagged), 'S-Log3 · S-Gamut3.Cine');
+  });
+
   group('movie export sizes', () {
     test('a 4K movie offers its source, then the video sizes below it', () {
       final sizes = exportSizeOptions((width: 3840, height: 2160), video: true);

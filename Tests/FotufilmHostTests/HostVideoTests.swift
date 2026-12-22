@@ -9,6 +9,9 @@ import FotufilmCore
 #if canImport(FotufilmEditModel)
 import FotufilmEditModel
 #endif
+#if canImport(FotufilmImaging)
+import FotufilmImaging
+#endif
 
 /// Video through the host: a one-second test movie written here, grey rising a step each frame
 /// with a tone under it, decoded, developed and exported through the editor's calls.
@@ -69,6 +72,25 @@ final class HostVideoTests: XCTestCase {
     private func level(_ frame: HostVideoFrame) -> Float {
         stride(from: 1, to: frame.rgba.count, by: 4).map { frame.rgba[$0] }.reduce(0, +)
             / Float(frame.width * frame.height)
+    }
+
+    /// The transport states the colour space a movie's own tags name.
+    func testAMovieNamesItsColourTags() throws {
+        var description: CMFormatDescription?
+        func tag(_ extensions: [CFString: Any]) throws -> String? {
+            CMVideoFormatDescriptionCreate(
+                allocator: nil, codecType: kCMVideoCodecType_HEVC, width: 64, height: 48,
+                extensions: extensions as CFDictionary, formatDescriptionOut: &description)
+            return VideoSourceColor.tagName(in: [try XCTUnwrap(description)])
+        }
+        let primaries = kCMFormatDescriptionExtension_ColorPrimaries
+        let transfer = kCMFormatDescriptionExtension_TransferFunction
+        XCTAssertNil(try tag([:]))
+        XCTAssertEqual(try tag([primaries: kCVImageBufferColorPrimaries_ITU_R_709_2]), "Rec.709")
+        XCTAssertEqual(try tag([primaries: kCVImageBufferColorPrimaries_P3_D65]), "Display P3")
+        XCTAssertEqual(try tag([primaries: kCVImageBufferColorPrimaries_ITU_R_2020,
+                                transfer: kCVImageBufferTransferFunction_ITU_R_2100_HLG]),
+                       "HLG · Rec.2020")
     }
 
     func testFramesFollowTheClockForwardAndBack() throws {

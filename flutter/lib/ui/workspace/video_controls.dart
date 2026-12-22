@@ -1,5 +1,6 @@
 // A movie's controls under the viewer: the time and the seek bar with the trim under it, back and
-// forward five seconds round Play, then loop, mute, speed, Playback Quality and the video settings,
+// forward five seconds round Play, then the input colour space, loop, mute, speed, Playback Quality
+// and the video settings,
 // and the clip at a glance. The keys the player takes while the viewer has the keyboard are in
 // `VideoKeys`.
 import 'package:flutter/services.dart';
@@ -210,7 +211,7 @@ class _SeekPainter extends CustomPainter {
   bool shouldRepaint(_SeekPainter old) => old.t != t || old.palette != palette;
 }
 
-/// Back, Play and Forward; then loop, mute, speed, Playback Quality and the settings.
+/// Back, Play and Forward; then the input colour space, loop, mute, speed, Playback Quality and the settings.
 class _Transport extends StatelessWidget {
   const _Transport({required this.editor});
   final EditorModel editor;
@@ -243,7 +244,24 @@ class _Transport extends StatelessWidget {
           ),
           button('forward5', label('forward'), () => video.skip(5)),
         ]),
-        Row(mainAxisSize: MainAxisSize.min, spacing: 2, children: [
+        // A narrow window takes the colour space on a line of its own.
+        Wrap(crossAxisAlignment: WrapCrossAlignment.center, spacing: 2, children: [
+          if (video.clip case final clip?)
+            _MenuButton(
+              key: const ValueKey('video-color'),
+              text: videoColorLabel(video.settings['encoding'] as String?, clip),
+              tooltip: label('encoding'),
+              enabled: on,
+              width: 230,
+              items: [
+                for (final (id, name) in videoEncodings)
+                  MenuItem(
+                    label: name,
+                    checked: id == (video.settings['encoding'] ?? 'standard'),
+                    onSelected: () => video.changeSettings({'encoding': id}),
+                  ),
+              ],
+            ),
           button('loop', label('loop'), () => video.setLoop(!video.loop), selected: video.loop),
           button(video.muted ? 'muted' : 'volume', label(video.muted ? 'unmute' : 'mute'),
               () => video.setMuted(!video.muted),
@@ -331,15 +349,17 @@ class _PlayButtonState extends State<_PlayButton> with PointerTint {
   }
 }
 
-/// A quiet text button that opens a menu over itself (the speed and the quality).
+/// A quiet text button that opens a menu over itself (the colour space, the speed and the quality).
 class _MenuButton extends StatelessWidget {
   const _MenuButton(
       {super.key,
       required this.text,
       required this.tooltip,
       required this.items,
-      required this.enabled});
+      required this.enabled,
+      this.width = 140});
   final String text, tooltip;
+  final double width;
   final List<MenuItem> items;
   final bool enabled;
 
@@ -351,7 +371,7 @@ class _MenuButton extends StatelessWidget {
           size: Metrics.videoButton,
           opensMenu: true,
           onPressed:
-              enabled ? () => showMenu(anchor, items, alignEnd: true, width: 140, above: true) : null,
+              enabled ? () => showMenu(anchor, items, alignEnd: true, width: width, above: true) : null,
         ),
       );
 }

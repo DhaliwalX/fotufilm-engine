@@ -16,7 +16,8 @@ namespace {
 enum : uint16_t {
     tagOrientation = 0x0112, tagMake = 0x010F, tagModel = 0x0110, tagExifIFD = 0x8769,
     tagGPSIFD = 0x8825, tagInteropIFD = 0xA005, tagDNGVersion = 0xC612,
-    tagFNumber = 0x829D, tagFocalLength = 0x920A, tagFocal35 = 0xA405,
+    tagExposureTime = 0x829A, tagFNumber = 0x829D, tagISO = 0x8827,
+    tagFocalLength = 0x920A, tagFocal35 = 0xA405,
     tagFocalPlaneX = 0xA20E, tagFocalPlaneY = 0xA20F, tagFocalPlaneUnit = 0xA210,
     tagLensMake = 0xA433, tagLensModel = 0xA434, tagMakerNote = 0x927C,
     tagPixelX = 0xA002, tagPixelY = 0xA003,
@@ -215,6 +216,8 @@ ExifFields parseExif(const uint8_t *data, size_t length, ffc_capture &capture) {
     if (auto pointer = find(first, tagExifIFD)) {
         auto exif = reader.directory(reader.integer(*pointer));
         if (auto e = find(exif, tagFNumber)) capture.f_number = float(reader.real(*e));
+        if (auto e = find(exif, tagExposureTime)) capture.exposure_time = reader.real(*e);
+        if (auto e = find(exif, tagISO)) capture.iso = float(reader.integer(*e));
         if (auto e = find(exif, tagFocalLength)) capture.focal_length = float(reader.real(*e));
         if (auto e = find(exif, tagFocal35)) capture.focal_length_35mm = float(reader.real(*e));
         if (auto e = find(exif, tagFocalPlaneX)) capture.focal_plane_x_resolution = reader.real(*e);

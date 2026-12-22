@@ -27,6 +27,10 @@ test("DNG capture tags and a compact TIFF carry lens metadata without sensor pix
     },
   });
   assert.deepEqual(metadata.shot, lensShot);
+  assert.equal(metadata.taken.model, lensShot.cameraModel);
+  assert.equal(metadata.taken.lens, lensShot.lensModel);
+  assert.equal(metadata.taken.fNumber, lensShot.aperture);
+  assert.ok(!("iso" in metadata.taken), "a tag the file leaves out stays out");
   const stripped = Buffer.from(metadata.embeddedTIFF, "base64");
   assert.ok(stripped.length < 1024);
   assert.ok(reads.reduce((sum, [a, b]) => sum + b - a, 0) < 2048);

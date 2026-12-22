@@ -17,7 +17,9 @@ const sizes = {
   12: 8,
 };
 const lensTags = new Set([254, 50719, 50720, 50829, 51009, 51022]);
-const captureTags = new Set([271, 272, 33437, 37386, 42035, 42036]);
+const captureTags = new Set([
+  271, 272, 33434, 33437, 34855, 37386, 41989, 42035, 42036,
+]);
 const wanted = new Set([...lensTags, ...captureTags, 274, 330, 34665]);
 const limit = 1024 * 1024;
 
@@ -249,6 +251,19 @@ export async function readPhotoMetadata(file, { signal } = {}) {
           aperture: positive(33437),
         }
       : null;
+    // How the photo was taken, as the native host's image descriptor states it.
+    const taken = Object.fromEntries(
+      Object.entries({
+        make: string(271),
+        model: string(272),
+        lens: lensModel,
+        focalLength: positive(37386),
+        focalLength35: positive(41989),
+        fNumber: positive(33437),
+        exposureTime: positive(33434),
+        iso: positive(34855),
+      }).filter(([, value]) => value),
+    );
     const carrying = candidates.filter(
       (entries) => entries.has(51009) || entries.has(51022),
     );
@@ -257,6 +272,7 @@ export async function readPhotoMetadata(file, { signal } = {}) {
       carrying[0];
     return {
       shot,
+      taken,
       orientation: heif ? 1 : numbers(root.get(274))[0] || 1,
       embeddedTIFF: selected ? compactTIFF(selected, little) : null,
     };

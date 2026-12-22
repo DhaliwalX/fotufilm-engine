@@ -8,6 +8,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 
+import '../../model/capture.dart';
 import '../../model/editor.dart';
 import '../../model/histogram.dart';
 import '../kit/kit.dart';
@@ -189,7 +190,52 @@ class _DockedHistogramCardState extends State<DockedHistogramCard> {
             ),
           ),
         ],
+        // Folding the histogram away keeps it.
+        CaptureLines(doc: editor.active),
       ]),
+    );
+  }
+}
+
+/// How the photograph was taken, under the histogram: the exposure across it, then the camera and
+/// the lens. A movie has none; a photograph without records says so, so nothing below it moves.
+class CaptureLines extends StatelessWidget {
+  const CaptureLines({super.key, required this.doc});
+  final PhotoDocument? doc;
+
+  @override
+  Widget build(BuildContext context) {
+    final doc = this.doc;
+    if (doc == null || doc.descriptor['video'] is Map) return const SizedBox.shrink();
+    final palette = Palette.of(context);
+    final capture = CaptureInfo.of(doc.descriptor);
+    final exposure = capture?.exposure ?? const <String>[];
+    final taken = [?capture?.camera, ?capture?.lens].join('  ·  ');
+    final muted = editorText(context, size: TextSizes.caption, color: palette.muted);
+    return HoverTip(
+      message: capture?.details,
+      child: Padding(
+        key: const ValueKey('capture-info'),
+        padding: const EdgeInsets.only(top: 6),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 2, children: [
+          if (exposure.isEmpty)
+            Text('No exposure data', style: muted)
+          else
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                for (final value in exposure)
+                  Flexible(
+                    child: Text(value,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: editorText(context, size: TextSizes.label)),
+                  ),
+              ],
+            ),
+          Text(taken, maxLines: 1, overflow: TextOverflow.ellipsis, style: muted),
+        ]),
+      ),
     );
   }
 }
@@ -353,6 +399,11 @@ class _HistogramPanelState extends State<HistogramPanel> {
                 ),
               ),
             ),
+            if (!_small)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 30, 8),
+                child: CaptureLines(doc: widget.editor?.active),
+              ),
           ]),
           Positioned(
             right: 2,
