@@ -165,7 +165,7 @@ class _WorkspaceState extends State<Workspace> {
     final files = await chooseFiles([
       fileType('Images', imageExtensions),
       fileType('Videos', videoExtensions),
-    ], single: editor.gallery.available);
+    ], android: const ['image/*'], photos: true, single: editor.gallery.available);
     if (!kIsWeb && files.isNotEmpty) HostWindow.noteRecent([for (final f in files) f.path]);
     // One file brings its folder into the strip.
     await editor.strip.open([for (final f in files) _photo(f)]);

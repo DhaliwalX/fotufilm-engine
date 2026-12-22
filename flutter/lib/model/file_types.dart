@@ -8,15 +8,18 @@ import 'package:flutter/services.dart' show MethodChannel, PlatformException;
 /// Files chosen in the system's open panel. On Android, the activity's own picker
 /// (OpenedFiles.kt), showing the files of the `android` media types: file_selector holds each
 /// chosen file in memory on its way across, which a camera's RAW or a scan runs out of, where the
-/// activity copies each into the cache and answers its path. With `single`, the panel takes one
+/// activity copies each into the cache and answers its path. `photos` has it show the system's
+/// photo picker, where there is one, and not its file browser. With `single`, the panel takes one
 /// file.
 Future<List<XFile>> chooseFiles(List<XTypeGroup> groups,
     {String? confirmButtonText,
     List<String> android = const ['image/*', 'video/*'],
+    bool photos = false,
     bool single = false}) async {
   if (_android) {
     final paths = await _androidFiles
-            .invokeListMethod<String>('open', {'types': android, 'single': single}) ??
+            .invokeListMethod<String>(
+                'open', {'types': android, 'photos': photos, 'single': single}) ??
         const [];
     return [for (final path in paths) XFile(path, name: path.split('/').last)];
   }

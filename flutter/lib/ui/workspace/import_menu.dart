@@ -1,9 +1,12 @@
 // The toolbar's Add media button: a menu of what to import, an image, a video or a scanned
 // negative, and exposures to merge into trichromatic scans. The phone's gallery lists the same
-// under its own button.
+// under its own button. On Android an image and a video come from the photo picker, and Files is the
+// rest of the phone: a camera's RAW in a folder, a card, a cloud.
+import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../model/editor.dart';
+import '../../model/file_types.dart';
 import '../kit/kit.dart';
 import '../theme/theme.dart';
 
@@ -35,8 +38,17 @@ void showImportMenu(BuildContext anchor, EditorModel editor, VoidCallback onImag
 List<MenuItem> importMenuItems(EditorModel editor, VoidCallback onImage, {GalleryRoll? roll}) => [
       MenuItem(label: 'Image', onSelected: editor.ready ? onImage : null),
       MenuItem(label: 'Video', onSelected: editor.ready ? editor.video.chooseMovies : null),
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
+        MenuItem(label: 'Files', onSelected: editor.ready ? () => _browse(editor) : null),
       ...scanMenuItems(editor, roll: roll),
     ];
+
+/// Opens images or movies from Android's file browser.
+Future<void> _browse(EditorModel editor) async {
+  final files = await chooseFiles(const [], single: editor.gallery.available);
+  await editor.strip.open(
+      [for (final f in files) PhotoFile(f.name, path: f.path, read: f.readAsBytes)]);
+}
 
 /// The kinds of scan to import: a negative, and exposures to merge where files have paths.
 List<MenuItem> scanMenuItems(EditorModel editor, {GalleryRoll? roll}) {

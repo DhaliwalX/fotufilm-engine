@@ -3,10 +3,13 @@ package com.muastudio.fotufilm.flutter
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.ext.SdkExtensions
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import io.flutter.plugin.common.BinaryMessenger
@@ -21,7 +24,7 @@ import java.util.concurrent.Executors
  * over `fotufilm/files`). The pickers answer with content URIs, where the engine reads and writes
  * paths, so a file crosses through the app's cache.
  *
- * Opened (`open`): each photograph, scan or movie chosen is copied into the cache a buffer at a
+ * Opened (`open`), in the photo picker for `photos` and else in the file browser: each photograph, scan or movie chosen is copied into the cache a buffer at a
  * time, so a camera's RAW or a scan of any size crosses without being held in memory, which
  * file_selector does and runs out of.
  *
@@ -55,13 +58,26 @@ class OpenedFiles(private val activity: Activity, messenger: BinaryMessenger) {
         waiting?.success(emptyList<String>())
         waiting = result
         val types = call.argument<List<String>>("types") ?: listOf("image/*", "video/*")
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
-            .addCategory(Intent.CATEGORY_OPENABLE)
-            .setType("*/*")
-            .putExtra(Intent.EXTRA_MIME_TYPES, types.toTypedArray())
-            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, call.argument<Boolean>("single") != true)
+        val several = call.argument<Boolean>("single") != true
+        val intent = if (call.argument<Boolean>("photos") == true && hasPhotoPicker()) {
+            Intent(MediaStore.ACTION_PICK_IMAGES).apply {
+                // One kind of media, or with none named both.
+                types.singleOrNull()?.let(::setType)
+                if (several) putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, MediaStore.getPickImagesMaxLimit())
+            }
+        } else {
+            Intent(Intent.ACTION_OPEN_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("*/*")
+                .putExtra(Intent.EXTRA_MIME_TYPES, types.toTypedArray())
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, several)
+        }
         activity.startActivityForResult(intent, REQUEST)
     }
+
+    /** Whether the phone has Android's photo picker, which Android 11 and 12 got in an update. */
+    private fun hasPhotoPicker(): Boolean = Build.VERSION.SDK_INT >= 33 ||
+        (Build.VERSION.SDK_INT >= 30 && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) >= 2)
 
     private fun create(call: MethodCall, result: MethodChannel.Result) {
         val name = (call.argument<String>("name") ?: "photo").replace('/', '_')
@@ -195,10 +211,13 @@ class OpenedFiles(private val activity: Activity, messenger: BinaryMessenger) {
             ?.use { if (it.moveToFirst()) it.getString(0) else null }
     }.getOrNull()
 
-    /** When the document was last changed, where its provider says. */
-    private fun lastModified(uri: Uri): Long? = runCatching {
-        activity.contentResolver
-            .query(uri, arrayOf(Document.COLUMN_LAST_MODIFIED), null, null, null)
+    /** When the document was last changed, where its provider says; the photo picker says only when
+     *  the picture was taken. */
+    private fun lastModified(uri: Uri): Long? =
+        date(uri, Document.COLUMN_LAST_MODIFIED) ?: date(uri, MediaStore.MediaColumns.DATE_TAKEN)
+
+    private fun date(uri: Uri, column: String): Long? = runCatching {
+        activity.contentResolver.query(uri, arrayOf(column), null, null, null)
             ?.use { if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else null }
     }.getOrNull()?.takeIf { it > 0 }
 

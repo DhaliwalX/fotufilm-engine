@@ -477,7 +477,7 @@ class VideoPlayer extends ChangeNotifier {
   Future<void> chooseMovies() async {
     if (!editor.ready || editor.exporting) return;
     final files = await chooseFiles([fileType('Videos', videoExtensions)],
-        android: const ['video/*'], single: editor.gallery.available);
+        android: const ['video/*'], photos: true, single: editor.gallery.available);
     await editor.strip.open([
       for (final f in files) PhotoFile(f.name, path: kIsWeb ? null : f.path, read: f.readAsBytes),
     ]);
