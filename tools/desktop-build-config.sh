@@ -17,9 +17,9 @@ FOTUFILM_CORE_SOURCE_DIR="${FOTUFILM_CORE_SOURCE_DIR:-$PWD/Sources/FotufilmCore}
 }
 export FOTUFILM_CORE_SOURCE_DIR
 
-# Keep a configured Vogel CMake build (static libs, Metal shaders, and full_catalog.ffpack) in sync
+# Keep a configured Vogel CMake build (static libs, shaders, and full_catalog.ffpack) in sync
 # with current sources before linking or bundling. Without this, an older film-engine/build can link
-# newer code against stale .metallib files (or vice versa) and fail Metal pipeline prewarm at launch.
+# newer code against stale shaders (or vice versa) and fail pipeline prewarm at launch.
 fotufilm_refresh_vogel_build() {
   local vogel_build="$1"
   if [[ "${FOTUFILM_DISABLE_VOGEL:-0}" == "1" || "${FOTUFILM_SKIP_VOGEL_CMAKE_BUILD:-0}" == "1" ]]; then
@@ -39,31 +39,38 @@ fotufilm_refresh_vogel_build() {
   cmake --build "$vogel_build" --target "${targets[@]}" --parallel
 }
 
-# Copy Vogel Metal shaders and asset pack into a bundle's vogel/ directory, and verify every entry
+# Copy Vogel's shaders and asset pack into a bundle's vogel/ directory, and verify every entry
 # declared in film-engine/shaders/manifest.json is present so a stale shader set cannot ship.
+#   fotufilm_copy_and_verify_vogel_resources <build> <destination> [folder extension]
+# The Mac's shaders (metal metallib) unless told otherwise; Linux takes spirv spv.
 fotufilm_copy_and_verify_vogel_resources() {
   local vogel_build="$1"
   local dest_vogel_dir="$2"
+  local folder="${3:-metal}"
+  local extension="${4:-metallib}"
   rm -rf "$dest_vogel_dir"
-  mkdir -p "$dest_vogel_dir/shaders/metal"
-  cp -R "$vogel_build/shaders/metal/"*.metallib "$dest_vogel_dir/shaders/metal/"
+  mkdir -p "$dest_vogel_dir/shaders/$folder"
+  cp -R "$vogel_build/shaders/$folder/"*."$extension" "$dest_vogel_dir/shaders/$folder/"
   cp "$vogel_build/assets/full_catalog.ffpack" "$dest_vogel_dir/full_catalog.ffpack"
 
   local manifest="$PWD/film-engine/shaders/manifest.json"
   if [[ -f "$manifest" ]]; then
-    python3 - "$manifest" "$dest_vogel_dir/shaders/metal" <<'PY'
+    python3 - "$manifest" "$dest_vogel_dir/shaders/$folder" "$extension" <<'PY'
 import json, pathlib, re, subprocess, sys
 manifest_path = pathlib.Path(sys.argv[1])
 shader_dir = pathlib.Path(sys.argv[2])
+extension = sys.argv[3]
 entries = json.loads(manifest_path.read_text()).get("entries", [])
-missing = [e["stem"] for e in entries if not (shader_dir / f'{e["stem"]}.metallib').is_file()]
+missing = [e["stem"] for e in entries if not (shader_dir / f'{e["stem"]}.{extension}').is_file()]
 if missing:
     print(
         f"error: bundled Vogel shader directory {shader_dir} is missing {len(missing)}/{len(entries)} "
-        f"manifest .metallib files: {', '.join(missing[:10])}",
+        f"manifest .{extension} files: {', '.join(missing[:10])}",
         file=sys.stderr,
     )
     sys.exit(1)
+if extension != "metallib":
+    sys.exit(0)
 
 # Verify every macOS .metallib targets macOS 14.0 (air64_v26) or earlier so releases built on newer
 # Xcode/macOS toolchains do not ship shaders that fail to load on macOS 14/15/26.

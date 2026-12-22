@@ -349,9 +349,9 @@ public final class HostEngine {
             guard let vogel = vogelDeveloper else {
                 throw Failure(description: "Vogel GPU engine is not linked into this build (no fallback to Halide).")
             }
-            #if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
-            if let metalVogel = vogel as? VogelMetalDeveloper {
-                try metalVogel.ensureReady()
+            #if FOTUFILM_VOGEL_ENABLED
+            if let vogel = vogel as? VogelDeveloper {
+                try vogel.ensureReady()
             }
             #endif
             return vogel
@@ -362,7 +362,7 @@ public final class HostEngine {
         if let engineOverride {
             switch engineOverride {
             case .halide: return halideDeveloper.name
-            case .vogel:  return vogelDeveloper?.name ?? "Vogel/Metal"
+            case .vogel:  return vogelDeveloper?.name ?? "Vogel"
             }
         }
         return backendName
@@ -394,11 +394,11 @@ public final class HostEngine {
     func solveVogelNegativeBalance(stock: FilmStock,
                                    calibration: ApproximateNegativeScan,
                                    engineOverride: HostRenderEngine? = nil)
-        -> VogelMetalDeveloper.VogelNegativeSolution?
+        -> VogelDeveloper.VogelNegativeSolution?
     {
         let target = engineOverride ?? renderEngine
         guard target == .vogel,
-              let vogel = vogelDeveloper as? VogelMetalDeveloper else { return nil }
+              let vogel = vogelDeveloper as? VogelDeveloper else { return nil }
         try? vogel.ensureReady()
         return vogel.solveNegativeBalance(stock: stock, calibration: calibration)
     }
@@ -409,26 +409,26 @@ public final class HostEngine {
                                  engineOverride: HostRenderEngine? = nil) -> SIMD3<Float>? {
         let target = engineOverride ?? renderEngine
         guard target == .vogel,
-              let vogel = vogelDeveloper as? VogelMetalDeveloper else { return nil }
+              let vogel = vogelDeveloper as? VogelDeveloper else { return nil }
         try? vogel.ensureReady()
         return vogel.unmixNegativePoint(stock: stock, calibration: calibration,
                                         rawNetDensity: rawNetDensity)
     }
 
     func lastVogelScanPrintTone(engineOverride: HostRenderEngine? = nil)
-        -> VogelMetalDeveloper.VogelPrintToneTelemetry?
+        -> VogelDeveloper.VogelPrintToneTelemetry?
     {
         let target = engineOverride ?? renderEngine
         guard target == .vogel,
-              let vogel = vogelDeveloper as? VogelMetalDeveloper else { return nil }
+              let vogel = vogelDeveloper as? VogelDeveloper else { return nil }
         return vogel.latestScanPrintTone
     }
     #endif
 
     /// Releases idle GPU surfaces and scratch buffers when photographs are closed.
     func trimMemory() {
-        #if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
-        if let vogel = vogelDeveloper as? VogelMetalDeveloper {
+        #if FOTUFILM_VOGEL_ENABLED
+        if let vogel = vogelDeveloper as? VogelDeveloper {
             vogel.trimMemory()
         }
         #endif
@@ -445,9 +445,9 @@ public final class HostEngine {
         hdrActive: Bool,
         engineOverride: HostRenderEngine? = nil
     ) -> HostHdrHistogram {
-        #if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
+        #if FOTUFILM_VOGEL_ENABLED
         let target = engineOverride ?? renderEngine
-        if target == .vogel, let vogel = vogelDeveloper as? VogelMetalDeveloper,
+        if target == .vogel, let vogel = vogelDeveloper as? VogelDeveloper,
            let gpu = vogel.computeHdrHistogram(
             linearDisplayP3: linearDisplayP3, width: width, height: height,
             targetHeadroomStops: targetHeadroomStops,
@@ -477,9 +477,9 @@ public final class HostEngine {
             guard let vogel = vogelDeveloper else {
                 throw Failure(description: "Vogel GPU engine is not linked into this build (no fallback to Halide).")
             }
-            #if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
-            if let metalVogel = vogel as? VogelMetalDeveloper {
-                try metalVogel.ensureReady()
+            #if FOTUFILM_VOGEL_ENABLED
+            if let vogel = vogel as? VogelDeveloper {
+                try vogel.ensureReady()
             }
             #endif
         }
@@ -512,9 +512,9 @@ public final class HostEngine {
                 guard let vogel = vogelDeveloper else {
                     throw Failure(description: "FOTUFILM_RENDER_ENGINE=vogel requested, but Vogel GPU is not linked into this build.")
                 }
-                #if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
-                if let metalVogel = vogel as? VogelMetalDeveloper {
-                    try metalVogel.ensureReady()
+                #if FOTUFILM_VOGEL_ENABLED
+                if let vogel = vogel as? VogelDeveloper {
+                    try vogel.ensureReady()
                 }
                 #endif
                 selectedRenderEngine = .vogel

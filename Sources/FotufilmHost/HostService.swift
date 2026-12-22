@@ -922,7 +922,7 @@ public final class HostService {
             ]
         }
         var negativeMeasure = prepared.negativeMeasure
-        #if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
+        #if FOTUFILM_VOGEL_ENABLED
         if activeEngine == .vogel,
            edit.edit.negative != nil,
            edit.edit.negative?.hasDensityWindow != true,

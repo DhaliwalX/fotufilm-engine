@@ -69,16 +69,24 @@ struct HostPlatform {
         #endif
     }()
 
+    /// "Vogel/Vulkan" as the editor lists it: "Vogel (Vulkan, Beta)".
+    private static func engineLabel(_ name: String, note: String = "") -> String {
+        let parts = name.split(separator: "/", maxSplits: 1)
+        guard parts.count == 2 else { return name }
+        return "\(parts[0]) (\(parts[1])\(note))"
+    }
+
     /// What the editor may offer with these services.
     var capabilities: [String: Any] {
         // Typed beforehand: inside the heterogeneous literal, the optional chain and `??` are
         // past what Swift 6.2's type checker solves on Linux.
         let imageExportTypes: [String] = encoder.map { $0.types.sorted() + [CineonDPX.mimeType] } ?? []
         var renderEngines: [[String: String]] = [
-            ["id": HostRenderEngine.halide.rawValue, "label": developer != nil ? "Halide (Metal)" : "Halide (CPU)"],
+            ["id": HostRenderEngine.halide.rawValue, "label": Self.engineLabel(developer?.name ?? "Halide/CPU")],
         ]
-        if vogelDeveloper != nil {
-            renderEngines.append(["id": HostRenderEngine.vogel.rawValue, "label": "Vogel (Metal, Beta)"])
+        if let vogelDeveloper {
+            renderEngines.append(["id": HostRenderEngine.vogel.rawValue,
+                                  "label": Self.engineLabel(vogelDeveloper.name, note: ", Beta")])
         }
         return [
             "importPath": decoder != nil,

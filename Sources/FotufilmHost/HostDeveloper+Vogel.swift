@@ -1,19 +1,30 @@
-#if canImport(Metal) && FOTUFILM_VOGEL_ENABLED
+#if FOTUFILM_VOGEL_ENABLED
 import Foundation
-import Metal
 import CFilmEngineVogel
 #if canImport(FotufilmCore)
 import FotufilmCore
 #endif
 
-/// Vogel GPU developer backed by `FilmCAPI` on Metal.
+/// Vogel GPU developer backed by `FilmCAPI`: on Metal on Apple platforms, on Vulkan everywhere else.
 ///
 /// Honors a strict no-fallback contract: whenever the Vogel engine is selected, initialization
 /// errors, unsupported pipeline modes, missing film/print profiles, or GPU failures throw an
 /// explicit `HostEngine.Failure` instead of silently falling back to Halide or CPU.
-final class VogelMetalDeveloper: HostDeveloper {
-    var kind: String { "vogel-metal" }
-    var name: String { "Vogel/Metal" }
+final class VogelDeveloper: HostDeveloper {
+    #if canImport(Metal)
+    static let gpuAPI = "Metal"
+    private static let gpuBackend = FF_GPU_METAL
+    private static let shaderFolder = "metal"
+    private static let shaderExtension = "metallib"
+    #else
+    static let gpuAPI = "Vulkan"
+    private static let gpuBackend = FF_GPU_VULKAN
+    private static let shaderFolder = "spirv"
+    private static let shaderExtension = "spv"
+    #endif
+
+    var kind: String { "vogel-\(Self.gpuAPI.lowercased())" }
+    var name: String { "Vogel/\(Self.gpuAPI)" }
 
     private let lock = NSLock()
     private var ctx: ff_context_t?
@@ -163,7 +174,7 @@ final class VogelMetalDeveloper: HostDeveloper {
         }
     }
 
-    /// Initializes the Vogel Metal context, mounts `full_catalog.ffpack`, prewarms pipelines, and
+    /// Initializes the Vogel context, mounts `full_catalog.ffpack`, prewarms pipelines, and
     /// creates both still and streaming sessions. Throws immediately on any failure.
     func ensureReady() throws {
         lock.lock()
@@ -180,7 +191,7 @@ final class VogelMetalDeveloper: HostDeveloper {
 
     func canDevelop(width: Int, height: Int, stock: FilmStock, options: FotufilmEngine.Options,
                     exactMath: Bool) -> Bool {
-        // Vogel Metal textures support up to 16384 per dimension and single-surface host uploads up to 2 GB (W13).
+        // Vogel textures support up to 16384 per dimension and single-surface host uploads up to 2 GB (W13).
         guard width > 0 && height > 0 && width <= 16384 && height <= 16384 else { return false }
         return Int64(width) * Int64(height) * 16 <= Int64(2) * 1024 * 1024 * 1024
     }
@@ -1770,7 +1781,7 @@ final class VogelMetalDeveloper: HostDeveloper {
 
         guard let shaderDir = Self.locateShaderDirectory() else {
             throw HostEngine.Failure(
-                description: "Vogel shaders directory not found (expected compiled Metal shaders under vogel/shaders/metal or FOTUFILM_VOGEL_SHADERS)."
+                description: "Vogel shaders directory not found (expected compiled \(Self.gpuAPI) shaders under vogel/shaders/\(Self.shaderFolder) or FOTUFILM_VOGEL_SHADERS)."
             )
         }
         guard let packPath = Self.locatePackPath() else {
@@ -1783,7 +1794,7 @@ final class VogelMetalDeveloper: HostDeveloper {
         let createStatus: ff_status_t = shaderDir.withCString { sdir in
             packPath.withCString { ppath in
                 var desc = ff_context_desc_t()
-                desc.backend = FF_GPU_METAL
+                desc.backend = Self.gpuBackend
                 desc.compiled_shader_dir = sdir
                 desc.initial_pack_path = ppath
                 desc.lut_cache_entries = 64
@@ -1811,7 +1822,7 @@ final class VogelMetalDeveloper: HostDeveloper {
         guard warmStatus == FF_OK else {
             ff_context_destroy(createdCtx)
             throw HostEngine.Failure(
-                description: "Vogel Metal pipeline prewarm failed: \(Self.lastError(fallback: "status \(warmStatus.rawValue)"))"
+                description: "Vogel pipeline prewarm failed: \(Self.lastError(fallback: "status \(warmStatus.rawValue)"))"
             )
         }
 
@@ -2722,13 +2733,19 @@ final class VogelMetalDeveloper: HostDeveloper {
 
     private static func candidateSearchRoots() -> [URL] {
         var roots: [URL] = []
+        // Where the Linux and Android apps keep the engine's resources.
+        if let configured = ProcessInfo.processInfo.environment["FOTUFILM_RESOURCES"],
+           !configured.isEmpty {
+            roots.append(URL(fileURLWithPath: configured, isDirectory: true))
+        }
         if let r = Bundle.main.resourceURL { roots.append(r) }
-        if let r = Bundle(for: VogelMetalDeveloper.self).resourceURL { roots.append(r) }
+        if let r = Bundle(for: VogelDeveloper.self).resourceURL { roots.append(r) }
         if let r = Bundle(for: HostEngine.self).resourceURL { roots.append(r) }
 
+        #if canImport(Darwin)
         // Walk up from the loaded image (dylib or test binary) to support SwiftPM and bundled apps.
         var info = Dl_info()
-        if dladdr(unsafeBitCast(VogelMetalDeveloper.self, to: UnsafeRawPointer.self), &info) != 0,
+        if dladdr(unsafeBitCast(VogelDeveloper.self, to: UnsafeRawPointer.self), &info) != 0,
            let fname = info.dli_fname {
             var dir = URL(fileURLWithPath: String(cString: fname)).deletingLastPathComponent()
             for _ in 0..<8 {
@@ -2739,6 +2756,7 @@ final class VogelMetalDeveloper: HostDeveloper {
                 dir = parent
             }
         }
+        #endif
 
         // Also check current working directory and its ancestors.
         var cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
@@ -2752,22 +2770,23 @@ final class VogelMetalDeveloper: HostDeveloper {
     }
 
     private static let requiredPrewarmShaderProbes: [String] = [
-        "upstream_expose.metallib",
-        "separable_blur_v16_mix.metallib",
-        "hdr_histogram_reduce.metallib",
-        "hdr_preview_composite.metallib",
-        "fused_direct_view_frag.metallib",
-        "display_pack_frag.metallib",
-        "emulsion_deposit_dye.metallib",
-        "print_expose_color.metallib",
-        "scan_unmix_color_u16.metallib",
-        "lens_pre_gate.metallib",
-        "print_finishing_frag.metallib",
+        "upstream_expose",
+        "separable_blur_v16_mix",
+        "hdr_histogram_reduce",
+        "hdr_preview_composite",
+        "fused_direct_view_frag",
+        "display_pack_frag",
+        "emulsion_deposit_dye",
+        "print_expose_color",
+        "scan_unmix_color_u16",
+        "lens_pre_gate",
+        "print_finishing_frag",
     ]
 
     private static func hasAllShaderProbes(in directory: URL, fm: FileManager) -> Bool {
         for name in requiredPrewarmShaderProbes {
-            if !fm.fileExists(atPath: directory.appendingPathComponent(name).path) {
+            let file = "\(name).\(shaderExtension)"
+            if !fm.fileExists(atPath: directory.appendingPathComponent(file).path) {
                 return false
             }
         }
@@ -2777,14 +2796,14 @@ final class VogelMetalDeveloper: HostDeveloper {
     static func locateShaderDirectory() -> String? {
         let fm = FileManager.default
         if let env = ProcessInfo.processInfo.environment["FOTUFILM_VOGEL_SHADERS"], !env.isEmpty {
-            let probe = (env as NSString).appendingPathComponent("upstream_expose.metallib")
+            let probe = (env as NSString).appendingPathComponent("upstream_expose.\(shaderExtension)")
             return fm.fileExists(atPath: probe) ? env : nil
         }
         let relativeCandidates = [
-            "vogel/shaders/metal",
-            "Resources/vogel/shaders/metal",
-            "film-engine/build/shaders/metal",
-            "build/engine/Resources/vogel/shaders/metal",
+            "vogel/shaders/\(shaderFolder)",
+            "Resources/vogel/shaders/\(shaderFolder)",
+            "film-engine/build/shaders/\(shaderFolder)",
+            "build/engine/Resources/vogel/shaders/\(shaderFolder)",
         ]
         var partialFallback: String?
         for root in candidateSearchRoots() {
@@ -2794,7 +2813,7 @@ final class VogelMetalDeveloper: HostDeveloper {
                     return candidate.path
                 }
                 if partialFallback == nil {
-                    let probe = candidate.appendingPathComponent("upstream_expose.metallib").path
+                    let probe = candidate.appendingPathComponent("upstream_expose.\(shaderExtension)").path
                     if fm.fileExists(atPath: probe) {
                         partialFallback = candidate.path
                     }
@@ -2861,7 +2880,7 @@ final class VogelMetalDeveloper: HostDeveloper {
         return (px, (hasPx && options.meterRectExplicit) ? 1 : 0)
     }
 
-    /// Runs Vogel's GPU Lightroom-style 384-bin SDR+HDR float histogram directly on Metal.
+    /// Runs Vogel's GPU Lightroom-style 384-bin SDR+HDR float histogram directly on the GPU.
     func computeHdrHistogram(
         linearDisplayP3: [Float],
         width: Int,

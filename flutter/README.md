@@ -111,9 +111,17 @@ build with both backends and the Vulkan patches in `HALIDE_ROOT`). `tools/build-
 builds that Halide from the pinned `third_party/Halide` into `build/halide-linux-install`, patching
 a copy so the submodule stays clean; it needs LLVM, Clang and LLD 21 or newer with their CMake
 files and the Vulkan headers (on Fedora: `llvm-devel clang-devel lld-devel vulkan-headers
-zlib-ng-compat-devel libxml2-devel libffi-devel`). When the app starts, the engine develops on
+zlib-ng-compat-devel libxml2-devel libffi-devel`). When the app starts, Halide develops on
 CUDA where an NVIDIA driver answers and on Vulkan on any other GPU; `FOTUFILM_GPU_DEVICE=cuda` or
 `vulkan` chooses instead.
+
+Vogel, the engine the app opens with, is linked into the same library and runs on Vulkan 1.1 on any
+GPU, through the driver's own loader (`libvulkan.so.1`). The script configures it in
+`film-engine/build` the first time and stops if it cannot build it; `FOTUFILM_DISABLE_VOGEL=1`
+leaves it out. It needs `slangc` ([Slang](https://github.com/shader-slang/slang/releases), on the
+`PATH` or under `SLANG_ROOT`) and, on Ubuntu, `apt install cmake flatbuffers-compiler
+libflatbuffers-dev libvulkan-dev python3-numpy`. On a machine where Vogel cannot start, the app goes
+back to Halide.
 
 A Swift toolchain without a static runtime (no `lib/swift_static`, as with Fedora's `swift-lang`)
 links the system's Swift libraries instead. That engine runs on the machine that built it, but not

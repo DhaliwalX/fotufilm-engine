@@ -23,7 +23,7 @@ import FotufilmImaging
 /// Owns its own lock, its own independent Vogel Metal context (`MTLCommandQueue`), its own
 /// zero-allocation `ff_session_live_scan_t`, and reusable decode buffers so live-view conversion
 /// runs concurrently alongside editor `StillSession` renders without ever contending on
-/// `HostEngine.renderLock` or `VogelMetalDeveloper.lock`.
+/// `HostEngine.renderLock` or `VogelDeveloper.lock`.
 final class HostLiveNegative {
     enum ToneMode: String {
         /// Temporal EMA on Stage 1 PrintToneState in a single GPU command buffer, holding state
@@ -76,7 +76,7 @@ final class HostLiveNegative {
     private var ctx: ff_context_t?
     private var session: ff_session_live_scan_t?
     private var nameToStockID: [String: String] = [:]
-    private var unmixGridCache: [VogelMetalDeveloper.UnmixGridKey: [SIMD3<Float>]] = [:]
+    private var unmixGridCache: [VogelDeveloper.UnmixGridKey: [SIMD3<Float>]] = [:]
 
     // Reusable host decode buffer (sized lazily on resolution change; zero steady-state allocs).
     private var decodeRGBA8: [UInt8] = []
@@ -559,7 +559,7 @@ final class HostLiveNegative {
             for row in su.response { flat.append(contentsOf: row) }
             customResp243 = flat
             useNonlinearSpectral = true
-            separation = min(max(VogelMetalDeveloper.finite(su.separation, fallback: 1.0), 0.0), 1.0)
+            separation = min(max(VogelDeveloper.finite(su.separation, fallback: 1.0), 0.0), 1.0)
             unmixDensityScale = (su.scale.isFinite && su.scale > 0) ? su.scale : 1.0
 
             let ownW = su.ownWeights ?? calibration.weights
@@ -572,10 +572,10 @@ final class HostLiveNegative {
                 ]
             }
 
-            if let solved = VogelMetalDeveloper.solveNegativeBalanceCore(
+            if let solved = VogelDeveloper.solveNegativeBalanceCore(
                 ctx: ctx, stock: stock, stockID: stockID, calibration: calibration,
-                su: su, flatResp: flat, respHash: VogelMetalDeveloper.hashFloatArray(flat),
-                gridHash: VogelMetalDeveloper.hashGrid(su.grid),
+                su: su, flatResp: flat, respHash: VogelDeveloper.hashFloatArray(flat),
+                gridHash: VogelDeveloper.hashGrid(su.grid),
                 separation: separation, unmixDensityScale: unmixDensityScale,
                 dyePeaks: dyePeaks, baseGains: gains,
                 useAutoDensityWindow: false,
@@ -707,26 +707,26 @@ final class HostLiveNegative {
         gdesc.scanner_denoise_size = cal.calibration.denoiseSize
 
         gdesc.medium = medium
-        gdesc.output_softness_scale = min(max(VogelMetalDeveloper.finite(options.outputSoftnessScale, fallback: 1.0), 0), 4)
-        let safeScreenEV = VogelMetalDeveloper.finite(options.screenExposureEV)
-        let safeExposureEV = VogelMetalDeveloper.finite(options.exposureEV)
-        gdesc.print_correction = min(max(VogelMetalDeveloper.finite(options.printCorrection), -1.0), 1.0)
+        gdesc.output_softness_scale = min(max(VogelDeveloper.finite(options.outputSoftnessScale, fallback: 1.0), 0), 4)
+        let safeScreenEV = VogelDeveloper.finite(options.screenExposureEV)
+        let safeExposureEV = VogelDeveloper.finite(options.exposureEV)
+        gdesc.print_correction = min(max(VogelDeveloper.finite(options.printCorrection), -1.0), 1.0)
 
         let scanEnlarged = Enlarger.illuminates(stock: stock, paper: paper)
         let scanPrinter = scanEnlarged ? options.printer?.normalized : nil
         gdesc.printer_lights_rgb = (
-            VogelMetalDeveloper.finite(options.printerLights.red, fallback: 25),
-            VogelMetalDeveloper.finite(options.printerLights.green, fallback: 25),
-            VogelMetalDeveloper.finite(options.printerLights.blue, fallback: 25)
+            VogelDeveloper.finite(options.printerLights.red, fallback: 25),
+            VogelDeveloper.finite(options.printerLights.green, fallback: 25),
+            VogelDeveloper.finite(options.printerLights.blue, fallback: 25)
         )
-        let scanDigitalStyle = VogelMetalDeveloper.digitalReferenceStyle(paper: paper, style: options.digitalReference)
+        let scanDigitalStyle = VogelDeveloper.digitalReferenceStyle(paper: paper, style: options.digitalReference)
 
         if paper == .labScan && !stock.isReversal && !stock.isReflectionPrint {
             let setup = LabScanTiming.setup(
                 for: stock, sceneHighlightStops: nil, sceneMedianStops: nil,
                 exposureEV: safeExposureEV, scanExposure: safeScreenEV,
                 keys: options.screenCMY, reexposesFilm: false)
-            gdesc.lab_scan_look = min(max(VogelMetalDeveloper.finite(options.labScanLook, fallback: 1.0), 0.0), 1.0)
+            gdesc.lab_scan_look = min(max(VogelDeveloper.finite(options.labScanLook, fallback: 1.0), 0.0), 1.0)
             gdesc.lab_scan_scale = (setup.scale.x, setup.scale.y, setup.scale.z)
             gdesc.lab_scan_shift = (setup.print.x, setup.print.y, setup.print.z)
             gdesc.print_exposure_ev = 0.0
@@ -743,9 +743,9 @@ final class HostLiveNegative {
         } else {
             gdesc.print_exposure_ev = safeScreenEV + (scanPrinter?.exposureEV ?? 0.0)
             gdesc.dichroic_cmy = (
-                VogelMetalDeveloper.finite(options.screenCMY.x),
-                VogelMetalDeveloper.finite(options.screenCMY.y),
-                VogelMetalDeveloper.finite(options.screenCMY.z)
+                VogelDeveloper.finite(options.screenCMY.x),
+                VogelDeveloper.finite(options.screenCMY.y),
+                VogelDeveloper.finite(options.screenCMY.z)
             )
         }
         gdesc.enlarger_kelvin = scanPrinter?.lampKelvin ?? 3200.0
@@ -755,30 +755,30 @@ final class HostLiveNegative {
         } ?? 0.0
         gdesc.print_preflash = (medium == FF_MEDIUM_TRANSMISSION_PRINT
                                 || medium == FF_MEDIUM_REFLECTION_PAPER_COLOR)
-            ? min(max(VogelMetalDeveloper.finite(options.printerPreflash), 0), 0.10) : 0.0
+            ? min(max(VogelDeveloper.finite(options.printerPreflash), 0), 0.10) : 0.0
         let resolvedSurface = options.printSurface.resolved(for: stock, paper: paper)
         gdesc.viewing_flare = resolvedSurface.surfaceReflectance
         gdesc.paper_use_substrate = (resolvedSurface != .clean) ? 1 : 0
-        gdesc.shadow_detail = min(max(VogelMetalDeveloper.finite(options.shadowDetail), 0), 1)
-        gdesc.highlight_detail = min(max(VogelMetalDeveloper.finite(options.highlightDetail), 0), 1)
+        gdesc.shadow_detail = min(max(VogelDeveloper.finite(options.shadowDetail), 0), 1)
+        gdesc.highlight_detail = min(max(VogelDeveloper.finite(options.highlightDetail), 0), 1)
         gdesc.negative_viewing_mode = (paper == .negative)
             ? ((options.negativeViewing ?? .lightBox) == .scanner ? 2 : 1) : 0
 
         let hasPrintFinish = !isCineonLog && !options.printFinish.isNeutral
-        let scanGrade = VogelMetalDeveloper.packedColorGrade(options.grade, space: options.gradeSpace)
+        let scanGrade = VogelDeveloper.packedColorGrade(options.grade, space: options.gradeSpace)
         if !isCineonLog {
             if hasPrintFinish {
                 let pf = options.printFinish
                 gdesc.print_finish_enable = 1
                 gdesc.print_finish_gains = (
-                    VogelMetalDeveloper.finite(pf.gains.x, fallback: 1),
-                    VogelMetalDeveloper.finite(pf.gains.y, fallback: 1),
-                    VogelMetalDeveloper.finite(pf.gains.z, fallback: 1)
+                    VogelDeveloper.finite(pf.gains.x, fallback: 1),
+                    VogelDeveloper.finite(pf.gains.y, fallback: 1),
+                    VogelDeveloper.finite(pf.gains.z, fallback: 1)
                 )
-                gdesc.print_finish_highlights = VogelMetalDeveloper.finite(pf.highlights)
-                gdesc.print_finish_shadows = VogelMetalDeveloper.finite(pf.shadows)
-                gdesc.print_finish_saturation = VogelMetalDeveloper.finite(pf.saturation, fallback: 1)
-                gdesc.print_finish_vibrance = VogelMetalDeveloper.finite(pf.vibrance)
+                gdesc.print_finish_highlights = VogelDeveloper.finite(pf.highlights)
+                gdesc.print_finish_shadows = VogelDeveloper.finite(pf.shadows)
+                gdesc.print_finish_saturation = VogelDeveloper.finite(pf.saturation, fallback: 1)
+                gdesc.print_finish_vibrance = VogelDeveloper.finite(pf.vibrance)
             }
             gdesc.grade_mode = scanGrade.mode
             gdesc.grade_lift_rgb = scanGrade.lift
@@ -791,8 +791,8 @@ final class HostLiveNegative {
 
         gdesc.digital_reference_style = scanDigitalStyle
         gdesc.digital_paper_grade = (scanDigitalStyle == UInt32(FF_DIGITAL_STYLE_LEGACY.rawValue))
-            ? max(0.25, VogelMetalDeveloper.finite(options.screenGrade, fallback: 2.0) / 2.0)
-            : min(max(VogelMetalDeveloper.finite(options.screenGrade, fallback: 2.0), 0.0), 5.0)
+            ? max(0.25, VogelDeveloper.finite(options.screenGrade, fallback: 2.0) / 2.0)
+            : min(max(VogelDeveloper.finite(options.screenGrade, fallback: 2.0), 0.0), 5.0)
 
         let scanPrintToneEligible = !isCineonLog && (
             medium == FF_MEDIUM_TRANSMISSION_PRINT
@@ -844,9 +844,9 @@ final class HostLiveNegative {
             : liveRequestedIntent
         gdesc.delivery_limit_gamut = options.deliveryLimitGamut.rawValue
         gdesc.print_hdr_headroom_stops = 0.0
-        gdesc.print_hdr_shoulder = min(max(VogelMetalDeveloper.finite(options.printHDRShoulder, fallback: 0.5), 0.0), 1.0)
-        gdesc.print_hdr_specular_expand = min(max(VogelMetalDeveloper.finite(options.printHDRSpecularExpansion, fallback: 0.0), -1.0), 2.0)
-        gdesc.print_hdr_highlight_chroma = min(max(VogelMetalDeveloper.finite(options.printHDRHighlightChroma, fallback: 0.65), 0.0), 1.0)
+        gdesc.print_hdr_shoulder = min(max(VogelDeveloper.finite(options.printHDRShoulder, fallback: 0.5), 0.0), 1.0)
+        gdesc.print_hdr_specular_expand = min(max(VogelDeveloper.finite(options.printHDRSpecularExpansion, fallback: 0.0), -1.0), 2.0)
+        gdesc.print_hdr_highlight_chroma = min(max(VogelDeveloper.finite(options.printHDRHighlightChroma, fallback: 0.65), 0.0), 1.0)
         let isSDRBounded = (gdesc.delivery_intent == UInt32(FF_DELIVERY_SDR_BOUNDED.rawValue))
         gdesc.display_shoulder_knee = (!isSDRBounded && paper.supportsHDRDelivery(for: stock))
             ? FilmSDRDelivery.transparencyShoulderKnee : 0.0
@@ -858,16 +858,16 @@ final class HostLiveNegative {
             if effectiveToneMode != .off {
                 gdesc.print_exposure_ev = 0.0
             }
-            gdesc.print_tone_midtone_bias_ev = min(max(VogelMetalDeveloper.finite(options.printToneMidtoneBiasEV), -2.0), 2.0)
-            gdesc.print_tone_shoulder_protect = min(max(VogelMetalDeveloper.finite(options.printToneShoulderProtect, fallback: 1.0), 0.0), 1.0)
-            gdesc.print_tone_shadow_open = min(max(VogelMetalDeveloper.finite(options.printToneShadowOpen, fallback: 1.0), 0.0), 1.0)
+            gdesc.print_tone_midtone_bias_ev = min(max(VogelDeveloper.finite(options.printToneMidtoneBiasEV), -2.0), 2.0)
+            gdesc.print_tone_shoulder_protect = min(max(VogelDeveloper.finite(options.printToneShoulderProtect, fallback: 1.0), 0.0), 1.0)
+            gdesc.print_tone_shadow_open = min(max(VogelDeveloper.finite(options.printToneShadowOpen, fallback: 1.0), 0.0), 1.0)
             gdesc.print_tone_bpc_mode = options.printToneBPCMode.rawValue
             let scanPrinterTrimEV: Float = (options.printToneMode != .off && scanEnlarged)
                 ? ((paper.isPositivePaper ? 1.0 : -1.0) * (scanPrinter?.exposureEV ?? 0.0)) : 0.0
             gdesc.print_user_trim_ev = min(max(
-                VogelMetalDeveloper.finite(options.printUserTrimEV) + (options.printToneMode != .off ? (safeScreenEV + scanPrinterTrimEV) : 0.0),
+                VogelDeveloper.finite(options.printUserTrimEV) + (options.printToneMode != .off ? (safeScreenEV + scanPrinterTrimEV) : 0.0),
                 -6.0), 6.0)
-            let (scanMeterPx, scanMeterExplicit) = VogelMetalDeveloper.resolvedMeterRectPx(
+            let (scanMeterPx, scanMeterExplicit) = VogelDeveloper.resolvedMeterRectPx(
                 options: options, width: width, height: height)
             gdesc.meter_rect_px = scanMeterPx
             gdesc.meter_rect_explicit = scanMeterExplicit
@@ -938,7 +938,7 @@ final class HostLiveNegative {
         }
         guard status == FF_OK else {
             throw HostEngine.Failure(
-                description: "Vogel live negative conversion failed: \(VogelMetalDeveloper.lastError(fallback: "status \(status.rawValue)"))"
+                description: "Vogel live negative conversion failed: \(VogelDeveloper.lastError(fallback: "status \(status.rawValue)"))"
             )
         }
         return (outRGBA, liveResult.frame_index, liveResult.gpu_ms, liveResult.solved_exposure_ev)
@@ -1102,10 +1102,10 @@ final class HostLiveNegative {
 
     private func ensureReadyLocked() throws {
         if ctx != nil && session != nil { return }
-        guard let shaderDir = VogelMetalDeveloper.locateShaderDirectory() else {
+        guard let shaderDir = VogelDeveloper.locateShaderDirectory() else {
             throw HostEngine.Failure(description: "Vogel shaders directory not found.")
         }
-        guard let packPath = VogelMetalDeveloper.locatePackPath() else {
+        guard let packPath = VogelDeveloper.locatePackPath() else {
             throw HostEngine.Failure(description: "Vogel film catalog pack not found.")
         }
         var createdCtx: ff_context_t?
@@ -1122,15 +1122,15 @@ final class HostLiveNegative {
         }
         guard createSt == FF_OK, let createdCtx else {
             throw HostEngine.Failure(
-                description: "Vogel live context creation failed: \(VogelMetalDeveloper.lastError(fallback: "status \(createSt.rawValue)"))"
+                description: "Vogel live context creation failed: \(VogelDeveloper.lastError(fallback: "status \(createSt.rawValue)"))"
             )
         }
-        if let priorPath = VogelMetalDeveloper.locateReflectancePriorPath() {
+        if let priorPath = VogelDeveloper.locateReflectancePriorPath() {
             let priorSt = priorPath.withCString { ff_context_load_reflectance_prior(createdCtx, $0) }
             guard priorSt == FF_OK else {
                 ff_context_destroy(createdCtx)
                 throw HostEngine.Failure(
-                    description: "Vogel live reflectance prior load failed: \(VogelMetalDeveloper.lastError(fallback: "status \(priorSt.rawValue)"))"
+                    description: "Vogel live reflectance prior load failed: \(VogelDeveloper.lastError(fallback: "status \(priorSt.rawValue)"))"
                 )
             }
         }
@@ -1139,7 +1139,7 @@ final class HostLiveNegative {
         guard sessSt == FF_OK, let liveSess else {
             ff_context_destroy(createdCtx)
             throw HostEngine.Failure(
-                description: "Vogel LiveScanSession creation failed: \(VogelMetalDeveloper.lastError(fallback: "status \(sessSt.rawValue)"))"
+                description: "Vogel LiveScanSession creation failed: \(VogelDeveloper.lastError(fallback: "status \(sessSt.rawValue)"))"
             )
         }
         ctx = createdCtx
