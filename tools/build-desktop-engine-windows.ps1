@@ -1,0 +1,139 @@
+# Builds fotufilm-engine.dll, the engine behind fotufilm.h, for Fotufilm Desktop on Windows. It
+# develops through Vogel on Vulkan alone: no Halide is linked. Everything that does not depend on
+# the platform (shaders, films, generated headers) comes ready from build\windows-assets
+# (tools/prepare-windows-engine-assets.sh, run on a Mac or Linux).
+#   tools\build-desktop-engine-windows.ps1 [-Arch x64|arm64] [-CodecRoot <vcpkg>\installed\x64-windows]
+# Needs Visual Studio's C++ tools with the Windows SDK, and Swift for Windows with the target
+# architecture's SDK. -VogelOnly stops after film-cli.exe, Vogel's command line.
+param(
+  [ValidateSet('x64', 'arm64')] [string] $Arch = 'x64',
+  [string] $CodecRoot = $env:FOTUFILM_CODEC_ROOT,
+  [switch] $VogelOnly
+)
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path "$PSScriptRoot\..").Path
+Set-Location $root
+$assets = "$root\build\windows-assets"
+$out = "$root\build\engine"
+$obj = "$out\obj"
+$triple = @{ x64 = 'x86_64-unknown-windows-msvc'; arm64 = 'aarch64-unknown-windows-msvc' }[$Arch]
+if (-not (Test-Path "$assets\Resources\vogel\full_catalog.ffpack")) {
+  throw 'No build\windows-assets: run tools/prepare-windows-engine-assets.sh on a Mac or Linux and copy it here'
+}
+New-Item -Force -ItemType Directory $obj, "$out\bin" | Out-Null
+
+function Run([string] $tool, [string[]] $arguments) {
+  # Through a response file: a whole module's sources pass the command line's length limit.
+  $response = "$obj\$([IO.Path]::GetFileNameWithoutExtension($tool)).rsp"
+  $lines = $arguments | ForEach-Object { '"' + $_.Replace('\', '\\').Replace('"', '\"') + '"' }
+  [IO.File]::WriteAllLines($response, [string[]] $lines)
+  # Compilers warn on stderr, which must not end the script; the exit code says whether they failed.
+  $ErrorActionPreference = 'Continue'
+  & $tool "@$response" 2>&1 | ForEach-Object { Write-Host "$_" }
+  if ($LASTEXITCODE -ne 0) { throw "$tool failed ($LASTEXITCODE)" }
+}
+
+# The Visual C++ environment for the target: headers, import libraries and link.exe.
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$vs = & $vswhere -latest -products * -property installationPath
+if (-not $vs) { throw 'Visual Studio C++ tools are missing' }
+$hostArch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'amd64' }
+$targetArch = @{ x64 = 'amd64'; arm64 = 'arm64' }[$Arch]
+$vcvars = if ($hostArch -eq $targetArch) { $hostArch } else { "${hostArch}_$targetArch" }
+cmd /c "`"$vs\VC\Auxiliary\Build\vcvarsall.bat`" $vcvars >nul && set" | ForEach-Object {
+  if ($_ -match '^([^=]+)=(.*)$') { Set-Item "env:$($Matches[1])" $Matches[2] }
+}
+
+$cxx = @("--target=$triple", '-std=c++20', '-O2', '-gcodeview', '-fms-runtime-lib=dll',
+  "-ffile-prefix-map=$root=Fotufilm", '-DNOMINMAX', '-DWIN32_LEAN_AND_MEAN', '-D_USE_MATH_DEFINES',
+  '-D_CRT_SECURE_NO_WARNINGS')
+
+# The C runtime as DLLs, the one Flutter's runner and Swift use.
+$runtime = @('-Xlinker', '/NODEFAULTLIB:libcmt', '-lmsvcrt', '-lucrt', '-lvcruntime')
+
+# Vogel (film-engine), as its CMakeLists.txt builds it with Vulkan on.
+$vogel = @("-I$root\film-engine\include", "-I$assets\include", '-DFILM_ENABLE_VULKAN=1')
+$vogelObjects = foreach ($source in Get-ChildItem film-engine\src -Recurse -Filter *.cpp) {
+  if ($source.Name -match '^(webgpu_backend|vogel_wasm)\.cpp$') { continue }
+  $object = "$obj\vogel-$($source.BaseName).obj"
+  $flags = @()
+  if ($source.Name -eq 'stock_json_import.cpp') { $flags += '-ffp-contract=off' }
+  if (-not (Test-Path $object) -or (Get-Item $object).LastWriteTime -lt $source.LastWriteTime) {
+    Write-Host "  $($source.Name)"
+    Run 'clang++' ($cxx + $vogel + $flags + @('-c', $source.FullName, '-o', $object))
+  }
+  $object
+}
+if ($VogelOnly) {
+  Run 'clang++' ($cxx + $vogel + @("$root\film-engine\tools\film_cli.cpp") + $vogelObjects +
+    $runtime + @('-o', "$out\bin\film-cli.exe"))
+  Write-Host "Built $out\bin\film-cli.exe"
+  return
+}
+
+if (-not $CodecRoot -or -not (Test-Path "$CodecRoot\include\libraw\libraw.h")) {
+  throw 'Name the codec libraries with -CodecRoot (flutter/README.md lists them)'
+}
+
+# With no Halide compiler or kernels these answer "not available", as in a build without Halide.
+$halideObjects = foreach ($name in 'FotufilmHalide', 'FotufilmTransport', 'FotufilmNegativeScan',
+    'FotufilmFilmTileBuild', 'FotufilmHalideMetal') {
+  $object = "$obj\halide-$name.obj"
+  Run 'clang++' ($cxx + @("-I$root\Sources\FotufilmHalide\include", "-I$root\Sources\FotufilmHalide",
+    '-c', "$root\Sources\FotufilmHalide\$name.cpp", '-o', $object))
+  $object
+}
+
+# Photographs and stills, through LibRaw, lcms2, libjpeg, libpng, libtiff, libheif and OpenEXR.
+$codecObjects = foreach ($source in Get-ChildItem Sources\CFotufilmCodecs -Filter *.cpp) {
+  $object = "$obj\codecs-$($source.BaseName).obj"
+  Run 'clang++' ($cxx + @("-I$root\Sources\CFotufilmCodecs\include", "-I$CodecRoot\include",
+    "-I$CodecRoot\include\OpenEXR", "-I$CodecRoot\include\Imath",
+    '-c', $source.FullName, '-o', $object))
+  $object
+}
+$codecLibraries = Get-ChildItem "$CodecRoot\lib" -Filter *.lib |
+  Where-Object { $_.Name -match '^(raw_r|lcms2|jpeg|libpng16|tiff|heif|OpenEXR-|OpenEXRCore-|Imath-|Iex-|IlmThread-)' } |
+  ForEach-Object FullName
+
+$map = "$obj\module.modulemap"
+$slashed = $root.Replace('\', '/')
+[IO.File]::WriteAllText($map, @"
+module CFotufilmHost {
+  header "$slashed/Sources/CFotufilmHost/include/fotufilm.h"
+  export *
+}
+module CFilmEngineVogel {
+  header "$slashed/film-engine/include/film/capi/film_capi.h"
+  export *
+}
+"@)
+
+# One module, as on the Mac and Linux.
+$swiftSources = foreach ($module in 'FotufilmCore', 'FotufilmImaging', 'FotufilmEditModel',
+    'FotufilmStockMatch', 'FotufilmPlugins', 'FotufilmUpdate', 'FotufilmHost') {
+  Get-ChildItem "Sources\$module" -Filter *.swift | ForEach-Object FullName
+}
+$flavour = if ($env:FOTUFILM_SOURCE_BUILD -eq '0') { @() } else { @('-D', 'FOTUFILM_SOURCE_BUILD') }
+Run 'swiftc' (@('-target', $triple, '-swift-version', '5', '-O', '-whole-module-optimization',
+  '-parse-as-library', '-module-name', 'FotufilmHost', '-emit-object',
+  '-D', 'FOTUFILM_VOGEL_ENABLED', '-file-prefix-map', "$root=Fotufilm",
+  "-I$root\Sources\FotufilmHalide\include", "-I$root\film-engine\include",
+  '-Xcc', "-fmodule-map-file=$map",
+  '-Xcc', "-fmodule-map-file=$root\Sources\CFotufilmCodecs\include\module.modulemap") +
+  $flavour + $swiftSources + @('-o', "$obj\FotufilmHost.obj"))
+
+# The DLL exports the C interface alone.
+$names = [regex]::Matches([IO.File]::ReadAllText("$root\Sources\CFotufilmHost\include\fotufilm.h"),
+  '\b(fotufilm_[a-z0-9_]*)\(') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+[IO.File]::WriteAllLines("$obj\fotufilm-engine.def", [string[]] (@('EXPORTS') + $names))
+
+Run 'swiftc' (@('-target', $triple, '-emit-library', "$obj\FotufilmHost.obj") + $vogelObjects +
+  $halideObjects + $codecObjects + $codecLibraries +
+  @('-Xlinker', "/DEF:$obj\fotufilm-engine.def", '-Xlinker', '/OPT:REF',
+    '-Xlinker', "/IMPLIB:$obj\fotufilm-engine.lib", '-o', "$out\bin\fotufilm-engine.dll"))
+
+if (Test-Path "$out\Resources") { Remove-Item -Recurse "$out\Resources" }
+Copy-Item -Recurse "$assets\Resources" "$out\Resources"
+Copy-Item "$CodecRoot\bin\*.dll" "$out\bin\"
+Write-Host "Built $out\bin\fotufilm-engine.dll"

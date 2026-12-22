@@ -2,6 +2,8 @@ import Foundation
 #if canImport(Android)
 // Foundation carries math.h onto Android but not the POSIX headers this file is written against.
 import Android
+#elseif os(Windows)
+import WinSDK
 #endif
 
 /// A buffer that a large render can hold for its whole duration without spending the process's
@@ -31,7 +33,7 @@ public final class MappedBuffer: @unchecked Sendable {
     /// The allowance reserved by this allocation, including an explicit memory preference.
     public var residentByteCount: Int { isMapped ? 0 : byteCount }
     public let baseAddress: UnsafeMutableRawPointer
-    /// The backing file, kept open for `write`; -1 when not mapped.
+    /// The backing file, kept open for `write`; -1 when not mapped, and always on Windows.
     private let descriptor: Int32
 
     /// Allocates `byteCount` bytes using the requested per-allocation storage policy.
@@ -88,7 +90,9 @@ public final class MappedBuffer: @unchecked Sendable {
 
     deinit {
         if isMapped {
-            #if !os(WASI)
+            #if os(Windows)
+            UnmapViewOfFile(baseAddress)
+            #elseif !os(WASI)
             munmap(baseAddress, byteCount)
             close(descriptor)
             #endif
@@ -103,6 +107,18 @@ public final class MappedBuffer: @unchecked Sendable {
         // WebAssembly linear memory cannot map files. Policies that require mapping fail;
         // other policies retain their existing allocator fallback above.
         return nil
+        #elseif os(Windows)
+        // A section backed by the paging file: Windows writes its pages out under pressure, as it
+        // would a temporary file's, and there is no file to clean up. The view keeps the section
+        // alive once its handle is closed.
+        let size = UInt64(byteCount)
+        guard let section = CreateFileMappingW(INVALID_HANDLE_VALUE, nil, DWORD(PAGE_READWRITE),
+                                               DWORD(size >> 32), DWORD(size & 0xffff_ffff), nil)
+        else { return nil }
+        defer { CloseHandle(section) }
+        guard let mapped = MapViewOfFile(section, DWORD(FILE_MAP_READ | FILE_MAP_WRITE), 0, 0,
+                                         SIZE_T(byteCount)) else { return nil }
+        return (mapped, -1)
         #else
         let path = (NSTemporaryDirectory() as NSString)
             .appendingPathComponent("fotufilm-\(UUID().uuidString)")
@@ -138,6 +154,9 @@ public final class MappedBuffer: @unchecked Sendable {
             baseAddress.advanced(by: byteOffset).copyMemory(from: source, byteCount: count)
             return
         }
+        #if os(Windows)
+        baseAddress.advanced(by: byteOffset).copyMemory(from: source, byteCount: count)
+        #else
         var written = 0
         while written < count {
             let result = pwrite(descriptor, source.advanced(by: written), count - written,
@@ -152,11 +171,12 @@ public final class MappedBuffer: @unchecked Sendable {
             }
             written += result
         }
+        #endif
     }
 
     /// Asks the kernel to begin writing this range back.
     public func flush(byteOffset: Int, byteCount count: Int) {
-        #if !os(WASI)
+        #if !os(WASI) && !os(Windows)
         guard isMapped, count > 0, byteOffset >= 0,
               byteOffset + count <= byteCount else { return }
         let page = Int(getpagesize())

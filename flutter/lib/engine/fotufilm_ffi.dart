@@ -68,6 +68,8 @@ class FotufilmLibrary {
     final exe = File(Platform.resolvedExecutable).parent;
     // <bundle>/fotufilm → <bundle>/lib/libfotufilm.so (linux/CMakeLists.txt)
     if (Platform.isLinux) return '${exe.path}/lib/libfotufilm.so';
+    // <folder>\fotufilm.exe → <folder>\fotufilm-engine.dll (windows/CMakeLists.txt)
+    if (Platform.isWindows) return '${exe.path}\\fotufilm-engine.dll';
     // Contents/MacOS/<app> → Contents/Frameworks/libfotufilm.dylib
     return '${exe.parent.path}/Frameworks/libfotufilm.dylib';
   }
