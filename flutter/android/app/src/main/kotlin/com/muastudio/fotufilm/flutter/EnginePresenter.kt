@@ -1,6 +1,5 @@
 package com.muastudio.fotufilm.flutter
 
-import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
@@ -9,14 +8,16 @@ import android.hardware.HardwareBuffer
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.view.Choreographer
 import android.view.Display
-import android.view.animation.PathInterpolator
 import androidx.annotation.Keep
 import androidx.annotation.RequiresApi
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.util.function.Consumer
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.log2
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -58,7 +59,12 @@ class EnginePresenter(private val activity: Activity, flutter: FlutterEngine) {
     // Main thread.
     private val views = HashMap<String, MutableList<PhotoLayerView>>()
     private var mix = 0f
-    private var comparing: ValueAnimator? = null
+
+    /** The spring that takes `mix` to `target`: its pace, 0 at rest, `mix`'s speed, and the last frame's time. */
+    private var target = 0f
+    private var pace = 0f
+    private var speed = 0f
+    private var stepped = 0L
     private var attached = false
 
     init {
@@ -79,7 +85,7 @@ class EnginePresenter(private val activity: Activity, flutter: FlutterEngine) {
                     result.success(null)
                 }
                 "compare" -> {
-                    compare(call.argument<Boolean>("comparing") == true, id("durationMs"))
+                    compare(call.argument<Boolean>("comparing") == true, id("periodMs"))
                     result.success(null)
                 }
                 "clear" -> {
@@ -178,19 +184,41 @@ class EnginePresenter(private val activity: Activity, flutter: FlutterEngine) {
         updateRange()
     }
 
-    private fun compare(on: Boolean, milliseconds: Long) {
-        val target = if (on) 1f else 0f
-        comparing?.cancel()
-        comparing = null
-        if (milliseconds <= 0 || mix == target) {
+    /** Springs `mix` over, as Flutter's own spring of this period does; at once for none. */
+    private fun compare(on: Boolean, period: Long) {
+        target = if (on) 1f else 0f
+        if (period <= 0 || (pace == 0f && mix == target)) {
+            pace = 0f
+            speed = 0f
             blend(target)
             return
         }
-        comparing = ValueAnimator.ofFloat(mix, target).apply {
-            duration = milliseconds
-            interpolator = PathInterpolator(.65f, 0f, .35f, 1f)
-            addUpdateListener { blend(it.animatedValue as Float) }
-            start()
+        val still = pace == 0f
+        pace = (2 * PI / (period / 1000.0)).toFloat()
+        // One already on its way keeps its speed.
+        if (still) {
+            stepped = System.nanoTime()
+            Choreographer.getInstance().postFrameCallback(::step)
+        }
+    }
+
+    private fun step(now: Long) {
+        if (pace == 0f) return
+        val seconds = ((now - stepped) / 1e9f).coerceIn(0f, .05f)
+        stepped = now
+        // A critically damped spring, exactly, however long the frame took.
+        val away = mix - target
+        val pull = speed + pace * away
+        val decay = exp(-pace * seconds)
+        speed = (speed - pace * pull * seconds) * decay
+        val next = target + (away + pull * seconds) * decay
+        if (abs(next - target) < .001f && abs(speed) < .01f) {
+            pace = 0f
+            speed = 0f
+            blend(target)
+        } else {
+            blend(next.coerceIn(0f, 1f))
+            Choreographer.getInstance().postFrameCallback(::step)
         }
     }
 

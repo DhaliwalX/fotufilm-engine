@@ -19,6 +19,7 @@ import '../ui/inspector/inspector.dart';
 import '../ui/kit/focus.dart' show KeyTarget, returnGoesPast;
 import '../ui/kit/pointers.dart';
 import '../ui/kit/popover.dart' show OverlayFocusScope, dismissTopOverlay, openOverlays;
+import '../ui/kit/spring.dart';
 import '../ui/phone/phone_editor.dart';
 import '../ui/phone/phone_gallery.dart';
 import '../ui/theme/theme.dart';
@@ -270,16 +271,18 @@ class _WorkspaceState extends State<Workspace> {
                           Positioned.fill(child: PhotoLibraryView(editor: editor)),
                           // A scan session covers the library it was started from.
                           Positioned.fill(child: ScanSessionView(editor: editor)),
-                          // A phone's gallery covers its editor until a photograph is opened.
+                          // A phone's gallery covers its editor until a photograph is opened,
+                          // then falls back behind it.
                           if (widget.phone)
                             Positioned.fill(
-                              child: AnimatedSwitcher(
-                                duration: const Duration(milliseconds: 220),
-                                layoutBuilder: (current, previous) => Stack(
-                                    fit: StackFit.expand, children: [...previous, ?current]),
-                                child: gallery
-                                    ? PhoneGallery(commands: commands)
-                                    : const SizedBox.shrink(),
+                              child: SpringPresence(
+                                arriving: Springs.smooth,
+                                builder: (context, shown, child) => FadeTransition(
+                                  opacity: shown.drive(springUnit),
+                                  child: ScaleTransition(
+                                      scale: shown.drive(Tween(begin: .94, end: 1)), child: child),
+                                ),
+                                child: gallery ? PhoneGallery(commands: commands) : null,
                               ),
                             ),
                         ]),

@@ -364,7 +364,16 @@ class _EntryTile extends StatelessWidget {
           child: ColoredBox(
             color: const Color(0x0FFFFFFF),
             child: Stack(fit: StackFit.expand, children: [
-              if (image != null) EnginePicture(image, fit: BoxFit.cover),
+              // Its place is empty while the picture itself is on its way to the editor.
+              if (image != null)
+                ListenableBuilder(
+                  listenable: editor.library,
+                  builder: (context, picture) =>
+                      editor.library.handoff?.path == gallery.pathOf(entry)
+                          ? const SizedBox.shrink()
+                          : picture!,
+                  child: EnginePicture(image, fit: BoxFit.cover),
+                ),
               if (entry.video || entry.negative)
                 Positioned(
                   right: 5,

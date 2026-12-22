@@ -61,11 +61,11 @@ final class EnginePresenter: NSObject {
   }
   private var staged: [String: StagedCommit] = [:]
 
-  /// Main-thread compare transition state: linear progress [0, 1] eased to GPU blend factor.
+  /// Main-thread compare transition state: a spring takes the GPU's blend to its target.
   private var compareTarget: Double = 0
-  private var compareProgress: Double = 0
   private(set) var compareMix: Double = 0
-  private var compareDuration: Double = 0
+  private var compareSpeed: Double = 0
+  private var comparePace: Double = 0
   private var compareDisplayLink: CADisplayLink?
   private var compareLastTimestamp: CFTimeInterval?
 
@@ -110,14 +110,6 @@ final class EnginePresenter: NSObject {
     headroomTimer?.invalidate()
     NotificationCenter.default.removeObserver(self)
     compareDisplayLink?.invalidate()
-  }
-
-  /// Symmetric ease-in-out cubic curve matching Flutter's `Curves.easeInOutCubic`.
-  static func easeInOutCubic(_ t: Double) -> Double {
-    let clamped = min(max(t, 0), 1)
-    if clamped < 0.5 { return 4 * clamped * clamped * clamped }
-    let u = -2 * clamped + 2
-    return 1 - (u * u * u) / 2
   }
 
   /// Live EDR headroom of the editor's screen: uses `maximumExtendedDynamicRangeColorComponentValue`
@@ -387,41 +379,41 @@ final class EnginePresenter: NSObject {
     draw(layer)
   }
 
-  /// Smoothly transitions all displayed slots between developed (0) and original (1) over
-  /// `duration` seconds on a display-linked timer without recreating any NSView.
-  func setComparing(_ comparing: Bool, duration: Double) {
+  /// Smoothly transitions all displayed slots between developed (0) and original (1) on a
+  /// display-linked spring of `period` seconds without recreating any NSView.
+  func setComparing(_ comparing: Bool, period: Double) {
     guard Thread.isMainThread else {
-      DispatchQueue.main.async { self.setComparing(comparing, duration: duration) }
+      DispatchQueue.main.async { self.setComparing(comparing, period: period) }
       return
     }
-    let target: Double = comparing ? 1 : 0
-    compareTarget = target
-    if duration <= 0 || abs(compareProgress - target) < 1e-4 {
+    compareTarget = comparing ? 1 : 0
+    if period <= 0 || (compareMix == compareTarget && compareSpeed == 0) {
       stopCompareAnimation()
-      compareProgress = target
-      let nextMix = Self.easeInOutCubic(compareProgress)
-      if compareMix != nextMix {
-        compareMix = nextMix
+      compareSpeed = 0
+      if compareMix != compareTarget {
+        compareMix = compareTarget
         redrawCompareSlots()
       }
       return
     }
-    compareDuration = duration
+    // One already on its way keeps its speed.
+    comparePace = 2 * .pi / period
     startCompareAnimation()
   }
 
-  /// Advances the compare transition by `dt` seconds and redraws; returns true once settled.
+  /// Advances the compare spring by `dt` seconds and redraws; returns true once settled. The spring is
+  /// critically damped, as Flutter's own of the same period.
   @discardableResult
   func stepCompare(dt: Double) -> Bool {
-    let step = compareDuration > 0 ? max(0, dt) / compareDuration : 1.0
-    if compareTarget > compareProgress {
-      compareProgress = min(compareTarget, compareProgress + step)
-    } else {
-      compareProgress = max(compareTarget, compareProgress - step)
-    }
-    let reached = abs(compareProgress - compareTarget) < 1e-4
-    if reached { compareProgress = compareTarget }
-    compareMix = Self.easeInOutCubic(compareProgress)
+    let seconds = max(0, dt)
+    let away = compareMix - compareTarget
+    let pull = compareSpeed + comparePace * away
+    let decay = exp(-comparePace * seconds)
+    compareSpeed = (compareSpeed - comparePace * pull * seconds) * decay
+    let next = compareTarget + (away + pull * seconds) * decay
+    let reached = abs(next - compareTarget) < 1e-3 && abs(compareSpeed) < 1e-2
+    if reached { compareSpeed = 0 }
+    compareMix = reached ? compareTarget : min(max(next, 0), 1)
     redrawCompareSlots()
     return reached
   }
@@ -429,8 +421,8 @@ final class EnginePresenter: NSObject {
   private func startCompareAnimation() {
     if compareDisplayLink != nil { return }
     guard let link = makeDisplayLink() else {
-      compareProgress = compareTarget
-      compareMix = Self.easeInOutCubic(compareProgress)
+      compareMix = compareTarget
+      compareSpeed = 0
       redrawCompareSlots()
       return
     }
@@ -610,7 +602,7 @@ final class EnginePresenter: NSObject {
 }
 
 /// The presenter's channel: `attach` {engine} → {layers}, `show` {frame, original?} → size,
-/// `compare` {comparing, durationMs}, `clear`; it calls `headroomChanged` when the screen's
+/// `compare` {comparing, periodMs}, `clear`; it calls `headroomChanged` when the screen's
 /// headroom does. The layers' views are the platform view "fotufilm/photo-layer".
 enum PresenterChannel {
   static func register(with controller: FlutterViewController) {
@@ -648,8 +640,8 @@ enum PresenterChannel {
         result(nil)
       case "compare":
         let comparing = arguments["comparing"] as? Bool ?? false
-        let durationMs = (arguments["durationMs"] as? NSNumber)?.doubleValue ?? 0
-        presenter.setComparing(comparing, duration: max(0, durationMs) / 1000.0)
+        let periodMs = (arguments["periodMs"] as? NSNumber)?.doubleValue ?? 0
+        presenter.setComparing(comparing, period: max(0, periodMs) / 1000.0)
         result(nil)
       case "clear":
         presenter.clear(layer: arguments["layer"] as? String ?? "")

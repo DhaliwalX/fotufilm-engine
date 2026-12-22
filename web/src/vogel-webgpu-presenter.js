@@ -169,10 +169,6 @@ fn main(@builtin(global_invocation_id) tid: vec3<u32>) {
 }
 `;
 
-function easeInOutCubic(t) {
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
-}
-
 function scheduleFrame(cb) {
   if (typeof requestAnimationFrame === "function") {
     return { raf: true, id: requestAnimationFrame(cb) };
@@ -230,10 +226,9 @@ export class WebGpuPhotoPresenter {
     ]);
 
     this._mix = 0;
-    this._compareFrom = 0;
-    this._compareTo = 0;
-    this._compareStartMs = 0;
-    this._compareDurationMs = 0;
+    this._target = 0;
+    this._speed = 0;
+    this._pace = 0;
     this._animHandle = null;
 
     this.capabilities = this._probeCapabilities();
@@ -678,36 +673,36 @@ export class WebGpuPhotoPresenter {
     this._pruneLayer(`${baseLayer}.original`);
   }
 
-  setComparing(comparing, durationMs = 0) {
-    const target = comparing ? 1 : 0;
-    if (this._animHandle) {
-      cancelScheduledFrame(this._animHandle);
+  /// Springs the blend over, critically damped as Flutter's own spring of this period; at once for none.
+  setComparing(comparing, periodMs = 0) {
+    this._target = comparing ? 1 : 0;
+    if (!(periodMs > 0) || (!this._animHandle && this._mix === this._target)) {
+      if (this._animHandle) cancelScheduledFrame(this._animHandle);
       this._animHandle = null;
-    }
-    if (!durationMs || durationMs <= 0 || Math.abs(this._mix - target) < 1e-4) {
-      this._mix = target;
-      this._compareFrom = target;
-      this._compareTo = target;
+      this._speed = 0;
+      this._mix = this._target;
       this._redrawAll();
       return;
     }
-    this._compareFrom = this._mix;
-    this._compareTo = target;
-    this._compareStartMs = performance.now();
-    this._compareDurationMs = durationMs;
-
+    this._pace = (2 * Math.PI * 1000) / periodMs;
+    // One already on its way keeps its speed.
+    if (this._animHandle) return;
+    let last = performance.now();
     const tick = (now) => {
-      this._animHandle = null;
-      const elapsed = Math.max(0, (now ?? performance.now()) - this._compareStartMs);
-      const t = Math.min(1, elapsed / this._compareDurationMs);
-      const eased = easeInOutCubic(t);
-      this._mix = this._compareFrom + (this._compareTo - this._compareFrom) * eased;
+      now ??= performance.now();
+      const seconds = Math.min(Math.max(now - last, 0) / 1000, 0.05);
+      last = now;
+      const pace = this._pace;
+      const away = this._mix - this._target;
+      const pull = this._speed + pace * away;
+      const decay = Math.exp(-pace * seconds);
+      this._speed = (this._speed - pace * pull * seconds) * decay;
+      const next = this._target + (away + pull * seconds) * decay;
+      const settled = Math.abs(next - this._target) < 1e-3 && Math.abs(this._speed) < 1e-2;
+      if (settled) this._speed = 0;
+      this._mix = settled ? this._target : Math.min(Math.max(next, 0), 1);
+      this._animHandle = settled ? null : scheduleFrame(tick);
       this._redrawAll();
-      if (t < 1) {
-        this._animHandle = scheduleFrame(tick);
-      } else {
-        this._mix = this._compareTo;
-      }
     };
     this._animHandle = scheduleFrame(tick);
   }

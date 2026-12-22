@@ -4,58 +4,25 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 
 import '../theme/theme.dart';
+import 'spring.dart';
 
 /// A small ring filled to `value`, or a turning arc while the amount is unknown (null).
-class ProgressRing extends StatefulWidget {
+class ProgressRing extends StatelessWidget {
   const ProgressRing({super.key, this.value, this.size = 16});
   final double? value;
   final double size;
 
   @override
-  State<ProgressRing> createState() => _ProgressRingState();
-}
-
-class _ProgressRingState extends State<ProgressRing> with SingleTickerProviderStateMixin {
-  late final _turn = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
-
-  @override
-  void initState() {
-    super.initState();
-    _sync();
-  }
-
-  @override
-  void didUpdateWidget(ProgressRing old) {
-    super.didUpdateWidget(old);
-    _sync();
-  }
-
-  void _sync() {
-    if (widget.value == null && !_turn.isAnimating) _turn.repeat();
-    if (widget.value != null && _turn.isAnimating) _turn.stop();
-  }
-
-  @override
-  void dispose() {
-    _turn.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final palette = Palette.of(context);
-    return AnimatedBuilder(
-      animation: _turn,
-      builder: (context, _) => CustomPaint(
-        size: Size.square(widget.size),
-        painter: _Ring(
-          value: widget.value,
-          turn: _turn.value,
-          track: palette.gray300,
-          fill: palette.accent,
-        ),
-      ),
-    );
+    Widget ring(double? value, double turn) => CustomPaint(
+          size: Size.square(size),
+          painter: _Ring(value: value, turn: turn, track: palette.gray300, fill: palette.accent),
+        );
+    final value = this.value;
+    return value == null
+        ? SpringLoop(builder: (context, turns, _) => ring(null, turns))
+        : SpringBuilder(value: value, builder: (context, value, _) => ring(value, 0));
   }
 }
 

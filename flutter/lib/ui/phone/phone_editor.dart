@@ -30,92 +30,208 @@ class PhoneEditor extends StatefulWidget {
   State<PhoneEditor> createState() => _PhoneEditorState();
 }
 
-class _PhoneEditorState extends State<PhoneEditor> {
+class _PhoneEditorState extends State<PhoneEditor> with TickerProviderStateMixin {
   EditorModel get editor => widget.commands.editor;
   PhoneDecks get decks => editor.layout.decks;
 
-  /// The sheet's height as its grabber last left it.
+  /// How far in the bars are: out of the window while the gallery covers the editor. The canvas is
+  /// attached to them.
+  late final _bars = AnimationController.unbounded(vsync: this, value: _covered ? 0 : 1);
+
+  /// How much of the sheet there is, in points, and of one beside the picture, as a part of its
+  /// width. The canvas is attached to it.
+  late final _height = AnimationController.unbounded(vsync: this);
+  late final _beside = AnimationController.unbounded(vsync: this);
+
+  /// The sheet's height as its grabber last left it, and the most the window allows it.
   double _sheet = PhoneMetrics.sheet;
+  double _tallest = double.infinity;
 
   /// The height the sheet had when its grabber was taken hold of.
   double? _held;
+
+  /// The deck and page on the sheet, kept while it goes.
+  (PhoneDeck, DeckPage)? _on;
+  bool _open = false;
+
+  bool get _still => MediaQuery.disableAnimationsOf(context);
 
   @override
   void initState() {
     super.initState();
     decks.addListener(_changed);
+    editor.gallery.addListener(_galleryChanged);
+    if (decks.open case final deck?) {
+      _on = (deck, decks.page!);
+      _open = true;
+      _height.value = _sheet;
+      _beside.value = 1;
+    }
   }
 
   @override
   void dispose() {
     decks.removeListener(_changed);
+    editor.gallery.removeListener(_galleryChanged);
+    _bars.dispose();
+    _height.dispose();
+    _beside.dispose();
     super.dispose();
   }
 
-  void _changed() => setState(() {});
+  late bool _covered = editor.gallery.shown;
+
+  void _galleryChanged() {
+    final covered = editor.gallery.shown;
+    if (covered == _covered) return;
+    _covered = covered;
+    final target = covered ? 0.0 : 1.0;
+    if (_still) {
+      _bars.value = target;
+    } else {
+      _bars.springTo(target, spring: covered ? Springs.smooth : Springs.lively);
+    }
+  }
+
+  void _changed() {
+    final deck = decks.open;
+    if (deck != null) _on = (deck, decks.page!);
+    if ((deck != null) != _open) {
+      _open = deck != null;
+      _spring();
+    }
+    setState(() {});
+  }
+
+  /// Sends the sheet to where it is wanted, at the speed it has or was let go with.
+  void _spring({double? velocity}) {
+    final height = _open ? math.min(_sheet, _tallest) : 0.0;
+    if (_still) {
+      _height.value = height;
+      _beside.value = _open ? 1 : 0;
+      return _went();
+    }
+    final spring = _open ? Springs.lively : Springs.smooth;
+    _height
+        .animateWith(spring.from(_height.value, height,
+            velocity: velocity ?? _height.velocity, within: .25))
+        .whenComplete(_went);
+    _beside.springTo(_open ? 1 : 0, spring: spring);
+  }
+
+  /// Gone: nothing is left on the sheet.
+  void _went() {
+    if (mounted && !_open && !_height.isAnimating && _on != null) setState(() => _on = null);
+  }
 
   @override
   Widget build(BuildContext context) {
     final insets = MediaQuery.paddingOf(context);
     final viewer = EditorViewer(
         editor: editor, onOpen: widget.commands.actions.open, dropping: widget.dropping);
-    final deck = decks.open;
     return PhoneStyle(
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        SizedBox(height: insets.top),
-        _TopBar(commands: widget.commands),
-        Expanded(
-          child: LayoutBuilder(builder: (context, constraints) {
-            if (deck == null) return viewer;
-            // A phone held sideways has the sheet beside the picture, the full height.
-            if (editor.layout.side) {
-              final width = (constraints.maxWidth * .45)
-                  .clamp(Metrics.compactSideMin, Metrics.compactSideMax)
-                  .toDouble();
-              return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                Expanded(child: viewer),
-                SizedBox(width: width, child: _Sheet(decks: decks, deck: deck)),
-              ]);
-            }
-            // The picture keeps its room above the tallest sheet.
-            final tallest = math.max(
-                PhoneMetrics.sheetMin, constraints.maxHeight - Metrics.compactPictureMin);
-            final height = _sheet.clamp(PhoneMetrics.sheetMin * .5, tallest).toDouble();
-            return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              Expanded(child: viewer),
-              SizedBox(
-                height: height,
-                child: _Sheet(
-                  decks: decks,
-                  deck: deck,
-                  onDrag: (dy) => setState(() {
-                    _held ??= height;
-                    _sheet = (height - dy).clamp(PhoneMetrics.sheetMin * .5, tallest).toDouble();
-                  }),
-                  onRelease: (velocity) => _release(velocity, tallest),
-                ),
-              ),
-            ]);
-          }),
+        SpringEdge(
+          shown: _bars,
+          top: true,
+          child: Padding(
+            padding: EdgeInsets.only(top: insets.top),
+            child: _TopBar(commands: widget.commands),
+          ),
         ),
-        _DeckBar(decks: decks, bottom: insets.bottom),
+        Expanded(child: LayoutBuilder(builder: (context, room) => _canvas(viewer, room))),
+        SpringEdge(
+          shown: _bars,
+          color: _DeckBar.color,
+          child: _DeckBar(decks: decks, bottom: insets.bottom),
+        ),
       ]),
     );
   }
 
+  /// The viewer with the open deck's sheet under it, or beside it on a phone held sideways. Each
+  /// step of the sheet lays the viewer out in what room it leaves.
+  Widget _canvas(Widget viewer, BoxConstraints room) {
+    final on = _on;
+    final side = editor.layout.side;
+    // The picture keeps its room above the tallest sheet.
+    _tallest = math.max(PhoneMetrics.sheetMin, room.maxHeight - Metrics.compactPictureMin);
+    final sheet = on == null
+        ? null
+        : IgnorePointer(
+            ignoring: !_open,
+            child: _Sheet(
+              decks: decks,
+              deck: on.$1,
+              page: on.$2,
+              onDrag: side ? null : _drag,
+              onRelease: side ? null : _release,
+            ),
+          );
+    return AnimatedBuilder(
+      animation: Listenable.merge([_height, _beside]),
+      builder: (context, _) {
+        if (side) {
+          final width = (room.maxWidth * .45)
+              .clamp(Metrics.compactSideMin, Metrics.compactSideMax)
+              .toDouble();
+          final shown = math.max(0.0, _beside.value) * width;
+          return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Expanded(child: viewer),
+            SizedBox(width: shown, child: _revealed(sheet, width: math.max(width, shown))),
+          ]);
+        }
+        final shown = _height.value.clamp(0.0, _tallest);
+        // Coming and going it is as tall as it will be, or was; only the grabber makes it smaller.
+        final whole = _held != null
+            ? math.max(shown, PhoneMetrics.sheetMin * .5)
+            : math.max(shown, math.min(_sheet, _tallest));
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Expanded(child: viewer),
+          SizedBox(height: shown, child: _revealed(sheet, height: whole)),
+        ]);
+      },
+    );
+  }
+
+  /// The sheet at its own size, as much of it as there is room for from its top left corner.
+  Widget? _revealed(Widget? sheet, {double? width, double? height}) => sheet == null
+      ? null
+      : ClipRect(
+          child: OverflowBox(
+            alignment: Alignment.topLeft,
+            minWidth: width,
+            maxWidth: width,
+            minHeight: height,
+            maxHeight: height,
+            child: sheet,
+          ),
+        );
+
+  void _drag(double dy) {
+    if (!_open) return;
+    _held ??= _height.value;
+    // It is the finger's until it lets go.
+    _height.value = (_height.value - dy).clamp(PhoneMetrics.sheetMin * .5, _tallest).toDouble();
+  }
+
   /// The grabber let go: pulled well below the least height, or flung down, the sheet closes and
   /// comes back at the height it had; flung up, it takes all the room it may.
-  void _release(double velocity, double tallest) {
-    final before = _held ?? _sheet;
+  void _release(double velocity) {
+    final before = _held;
+    if (before == null || !_open) return;
     _held = null;
-    if (velocity > 700 || _sheet < PhoneMetrics.sheetMin * .75) {
-      setState(() => _sheet = before);
+    final height = _height.value;
+    if (velocity > 700 || height < PhoneMetrics.sheetMin * .75) {
+      _sheet = before;
+      // The spring takes the finger's speed.
+      _open = false;
+      _spring(velocity: -velocity);
       decks.show(null);
-    } else if (velocity < -700) {
-      setState(() => _sheet = tallest);
-    } else if (_sheet < PhoneMetrics.sheetMin) {
-      setState(() => _sheet = PhoneMetrics.sheetMin);
+      return;
     }
+    _sheet = velocity < -700 ? _tallest : math.max(height, PhoneMetrics.sheetMin);
+    _spring(velocity: -velocity);
   }
 }
 
@@ -241,9 +357,11 @@ class _History extends StatelessWidget {
 
 /// The open group's pages: the grabber, the pages' tabs, and the page.
 class _Sheet extends StatelessWidget {
-  const _Sheet({required this.decks, required this.deck, this.onDrag, this.onRelease});
+  const _Sheet(
+      {required this.decks, required this.deck, required this.page, this.onDrag, this.onRelease});
   final PhoneDecks decks;
   final PhoneDeck deck;
+  final DeckPage page;
 
   /// The grabber's drag; a sheet beside the picture has none.
   final ValueChanged<double>? onDrag;
@@ -253,7 +371,6 @@ class _Sheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = Palette.of(context);
     final editor = decks.editor;
-    final page = decks.page!;
     final alone = decks.pages(deck).length == 1;
     final children = [
       ...deckPage(page, InspectorControls(editor)),
@@ -414,6 +531,8 @@ class _DeckBar extends StatelessWidget {
   final PhoneDecks decks;
   final double bottom;
 
+  static const color = Color(0xFF0D0D0D);
+
   @override
   Widget build(BuildContext context) {
     final palette = Palette.of(context);
@@ -429,7 +548,7 @@ class _DeckBar extends StatelessWidget {
       height: PhoneMetrics.deckBar + bottom,
       padding: EdgeInsets.only(bottom: bottom),
       decoration: BoxDecoration(
-        color: const Color(0xFF0D0D0D),
+        color: color,
         border: Border(top: BorderSide(color: palette.border, width: .5)),
       ),
       child: LayoutBuilder(builder: (context, constraints) {

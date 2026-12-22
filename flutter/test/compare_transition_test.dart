@@ -155,14 +155,14 @@ void main() {
       expect(editor.comparing, isTrue);
 
       // Mid-transition opacity is strictly between 0 and 1 (smooth crossfade, not a snap).
-      await tester.pump(const Duration(milliseconds: 90));
+      await tester.pump(const Duration(milliseconds: 40));
       final fade = tester.widget<FadeTransition>(find.byType(FadeTransition).first);
       expect(fade.opacity.value, greaterThan(0.05));
       expect(fade.opacity.value, lessThan(0.95));
 
       // Slight mouse drift on a fitted, non-framable photo keeps comparing active.
       await hold.moveBy(const Offset(12, 8));
-      await tester.pump(const Duration(milliseconds: 120));
+      await tester.pump(const Duration(milliseconds: 400));
       expect(editor.comparing, isTrue);
       expect(fade.opacity.value, closeTo(1.0, 1e-3));
 
@@ -170,7 +170,7 @@ void main() {
       await hold.up();
       await tester.pump();
       expect(editor.comparing, isFalse);
-      await tester.pump(const Duration(milliseconds: 75));
+      await tester.pump(const Duration(milliseconds: 40));
       expect(fade.opacity.value, greaterThan(0.05));
       expect(fade.opacity.value, lessThan(0.95));
 
@@ -281,7 +281,7 @@ void main() {
       expect(tester.widget<PresentedLayer>(find.byType(PresentedLayer)).layer, 'preview');
       final compareIn = calls.where((c) => c.method == 'compare').toList();
       expect(compareIn, hasLength(1));
-      expect(compareIn.single.arguments, {'comparing': true, 'durationMs': 180});
+      expect(compareIn.single.arguments, {'comparing': true, 'periodMs': 180});
 
       calls.clear();
       editor.setComparing(false);
@@ -290,11 +290,11 @@ void main() {
       expect(tester.element(find.byType(AppKitView)), same(elementBefore));
       final compareOut = calls.where((c) => c.method == 'compare').toList();
       expect(compareOut, hasLength(1));
-      expect(compareOut.single.arguments, {'comparing': false, 'durationMs': 150});
+      expect(compareOut.single.arguments, {'comparing': false, 'periodMs': 180});
       await tester.pumpAndSettle();
     });
 
-    testWidgets('honors reduced motion by passing zero duration', (tester) async {
+    testWidgets('honors reduced motion by passing no period', (tester) async {
       final presenter = await NativePresenter.attach(1);
       final engine = _FakePresentedEngine();
       final editor = makeEditor()
@@ -317,7 +317,7 @@ void main() {
       await tester.pump();
       final compareCalls = calls.where((c) => c.method == 'compare').toList();
       expect(compareCalls, hasLength(1));
-      expect(compareCalls.single.arguments, {'comparing': true, 'durationMs': 0});
+      expect(compareCalls.single.arguments, {'comparing': true, 'periodMs': 0});
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pumpAndSettle();
     });
@@ -460,21 +460,24 @@ void main() {
       final badgeFinder = find.byType(OriginalBadge);
       expect(badgeFinder, findsOneWidget);
       expect(find.descendant(of: badgeFinder, matching: find.byType(IgnorePointer)), findsOneWidget);
-      final opacityFinder =
-          find.descendant(of: badgeFinder, matching: find.byType(AnimatedOpacity));
-      expect(tester.widget<AnimatedOpacity>(opacityFinder).opacity, 0.0);
+      double shown() => tester
+          .widget<Opacity>(find.descendant(of: badgeFinder, matching: find.byType(Opacity)))
+          .opacity;
+      expect(shown(), 0);
 
       editor.setComparing(true);
       await tester.pump();
-      expect(tester.widget<AnimatedOpacity>(opacityFinder).opacity, 1.0);
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(shown(), inExclusiveRange(.05, .95));
       await tester.pumpAndSettle();
+      expect(shown(), 1);
 
       // Closing the document resets comparing so OriginalBadge hides cleanly.
       await editor.closeDocument(0);
       await tester.pump();
       expect(editor.comparing, isFalse);
-      expect(tester.widget<AnimatedOpacity>(opacityFinder).opacity, 0.0);
       await tester.pumpAndSettle();
+      expect(shown(), 0);
     });
   });
 }

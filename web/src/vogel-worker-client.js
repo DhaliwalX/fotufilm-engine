@@ -215,8 +215,8 @@ class WorkerVogelDeveloper {
     return !!reply.ok;
   }
 
-  async presenterSetComparing(comparing, durationMs = 0) {
-    await this._call({ kind: "presenterSetComparing", comparing: !!comparing, durationMs });
+  async presenterSetComparing(comparing, periodMs = 0) {
+    await this._call({ kind: "presenterSetComparing", comparing: !!comparing, periodMs });
   }
 
   async presenterClear(layer) {

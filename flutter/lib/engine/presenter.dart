@@ -27,7 +27,7 @@ abstract interface class PresenterBackend {
     required double m21,
     required double m22,
   });
-  Future<void> setComparing(bool comparing, {Duration duration = Duration.zero});
+  Future<void> setComparing(bool comparing, {Duration period = Duration.zero});
   Future<void> clear(String layer);
 }
 
@@ -105,8 +105,8 @@ class NativePresenter {
 
   /// Smoothly transitions presented layers between developed (`comparing == false`) and original
   /// (`comparing == true`) over [duration] on the platform compositor without recreating views.
-  Future<void> setComparing(bool comparing, {Duration duration = Duration.zero}) =>
-      _backend.setComparing(comparing, duration: duration);
+  Future<void> setComparing(bool comparing, {Duration period = Duration.zero}) =>
+      _backend.setComparing(comparing, period: period);
 
   Future<void> clear(String layer) => _backend.clear(layer);
 }

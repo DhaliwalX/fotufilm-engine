@@ -1208,7 +1208,6 @@ class _FramePreview extends StatelessWidget {
                 onExit: (_) => hover.left(),
                 child: Appear(
                   rise: 4,
-                  duration: const Duration(milliseconds: 120),
                   child: PopoverSurface(
                     key: framePreviewKey,
                     child: Column(

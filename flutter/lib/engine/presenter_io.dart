@@ -95,11 +95,11 @@ class NativePlatformPresenter implements PresenterBackend {
   }
 
   @override
-  Future<void> setComparing(bool comparing, {Duration duration = Duration.zero}) async {
+  Future<void> setComparing(bool comparing, {Duration period = Duration.zero}) async {
     try {
       await _channel.invokeMethod<void>('compare', {
         'comparing': comparing,
-        'durationMs': duration.inMilliseconds,
+        'periodMs': period.inMilliseconds,
       });
     } on MissingPluginException {
       // Hosts without a presenter transition in Dart instead.

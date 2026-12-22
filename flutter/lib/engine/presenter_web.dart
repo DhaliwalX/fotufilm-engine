@@ -13,7 +13,7 @@ extension type _WebPresenterBridge(JSObject _) implements JSObject {
   external JSPromise<JSObject?> presenterShow(JSNumber frame, JSNumber original);
   external JSPromise<JSObject?> presenterStage(JSNumber frame, JSNumber original);
   external JSPromise<JSBoolean> presenterCommitStaged(JSString layer, JSNumber frame);
-  external JSPromise<JSAny?> presenterSetComparing(JSBoolean comparing, JSNumber durationMs);
+  external JSPromise<JSAny?> presenterSetComparing(JSBoolean comparing, JSNumber periodMs);
   external JSPromise<JSAny?> presenterClear(JSString layer);
   external _WebDisplayHeadroom displayHeadroom();
   external JSFunction onHeadroomChange(JSFunction callback);
@@ -124,8 +124,8 @@ class WebPlatformPresenter implements PresenterBackend {
   }
 
   @override
-  Future<void> setComparing(bool comparing, {Duration duration = Duration.zero}) async {
-    await _engine.presenterSetComparing(comparing.toJS, duration.inMilliseconds.toJS).toDart;
+  Future<void> setComparing(bool comparing, {Duration period = Duration.zero}) async {
+    await _engine.presenterSetComparing(comparing.toJS, period.inMilliseconds.toJS).toDart;
   }
 
   @override

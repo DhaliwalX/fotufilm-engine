@@ -68,9 +68,9 @@ class _StartupProgressState extends State<StartupProgress> {
       bottom: widget.compact ? 60 : 84,
       child: IgnorePointer(
         child: Center(
-          child: AnimatedOpacity(
+          child: SpringOpacity(
             opacity: _visible && _shown ? 1 : 0,
-            duration: const Duration(milliseconds: 350),
+            spring: Springs.smooth,
             child: LayoutBuilder(
               builder: (context, constraints) => Container(
                 width: (constraints.maxWidth - 48).clamp(0, 280).toDouble(),
@@ -89,7 +89,9 @@ class _StartupProgressState extends State<StartupProgress> {
                     const Align(alignment: Alignment.centerLeft, child: FotufilmBrand()),
                     const SizedBox(height: 14),
                     AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 120),
+                      duration: Springs.quick.settle,
+                      switchInCurve: Springs.quick.curve,
+                      switchOutCurve: Springs.quick.curve.flipped,
                       child: Align(
                         key: ValueKey(state.label),
                         alignment: Alignment.centerLeft,

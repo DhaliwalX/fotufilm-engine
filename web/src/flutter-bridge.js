@@ -824,10 +824,10 @@ globalThis.fotufilmEngine = Object.freeze({
     if (!vogel || typeof vogel.presenterCommitStaged !== "function") return false;
     return vogel.presenterCommitStaged(layer, frame);
   },
-  async presenterSetComparing(comparing, durationMs = 0) {
+  async presenterSetComparing(comparing, periodMs = 0) {
     const vogel = session.vogelDeveloper;
     if (!vogel || typeof vogel.presenterSetComparing !== "function") return;
-    await vogel.presenterSetComparing(!!comparing, durationMs);
+    await vogel.presenterSetComparing(!!comparing, periodMs);
   },
   async presenterClear(layer) {
     presentedOriginalKeys.delete(layer);

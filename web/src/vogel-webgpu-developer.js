@@ -2053,8 +2053,8 @@ export class VogelWebGpuDeveloper {
     return this.presenter.commitStaged(layer, frameId);
   }
 
-  async presenterSetComparing(comparing, durationMs = 0) {
-    this.presenter.setComparing(comparing, durationMs);
+  async presenterSetComparing(comparing, periodMs = 0) {
+    this.presenter.setComparing(comparing, periodMs);
   }
 
   async presenterClear(layer) {

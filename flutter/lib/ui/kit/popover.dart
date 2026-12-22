@@ -158,25 +158,31 @@ class _Presence extends StatefulWidget {
 }
 
 class _PresenceState extends State<_Presence> with SingleTickerProviderStateMixin {
-  late final _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 140),
-    reverseDuration: const Duration(milliseconds: 100),
-  );
-  late final Animation<double> _shown = CurvedAnimation(
-      parent: _controller, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
+  late final _controller = AnimationController.unbounded(vsync: this);
+  late final Animation<double> _shown = _controller.drive(springUnit);
+
+  bool get _still =>
+      WidgetsBinding.instance.platformDispatcher.accessibilityFeatures.disableAnimations;
 
   @override
   void initState() {
     super.initState();
     widget.leaving.addListener(_leave);
-    _controller.forward();
+    if (_still) {
+      _controller.value = 1;
+    } else {
+      _controller.springTo(1, spring: Springs.quick);
+    }
   }
 
   void _leave() {
     if (!widget.leaving.value) return;
     setState(() {});
-    _controller.reverse().whenComplete(widget.onGone);
+    if (_still) {
+      widget.onGone();
+    } else {
+      _controller.springTo(0, spring: Springs.quick, within: .01).whenComplete(widget.onGone);
+    }
   }
 
   @override
@@ -219,26 +225,21 @@ class PopoverTransition extends StatelessWidget {
 /// A notice or a tip coming into view: it fades in with a short move of `rise` points, once,
 /// when first shown.
 class Appear extends StatelessWidget {
-  const Appear(
-      {super.key, required this.child, this.rise = 6, this.duration = const Duration(milliseconds: 160)});
+  const Appear({super.key, required this.child, this.rise = 6});
   final Widget child;
   final double rise;
-  final Duration duration;
 
   @override
-  Widget build(BuildContext context) {
-    final still = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0, end: 1),
-      duration: duration,
-      curve: Curves.easeOutCubic,
-      child: child,
-      builder: (context, t, child) => Opacity(
-        opacity: t,
-        child: still ? child : Transform.translate(offset: Offset(0, rise * (1 - t)), child: child),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => SpringBuilder(
+        value: 1,
+        from: 0,
+        spring: Springs.quick,
+        child: child,
+        builder: (context, t, child) => Opacity(
+          opacity: t.clamp(0.0, 1.0),
+          child: Transform.translate(offset: Offset(0, rise * (1 - t)), child: child),
+        ),
+      );
 }
 
 /// Opens `builder`'s content under the widget of `anchor`, or over it with `above` (a control at
