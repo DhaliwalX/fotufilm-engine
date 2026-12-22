@@ -914,7 +914,14 @@ public:
                 if (!jobs[i]()) ok = false;
             }
         };
-        const size_t workers = std::min<size_t>(jobs.size(), std::clamp(std::thread::hardware_concurrency(), 1u, 8u));
+        // A phone's driver compiles mostly one at a time however many threads ask, and each one that waits
+        // holds memory.
+#if defined(__ANDROID__)
+        constexpr unsigned kMaxWorkers = 4u;
+#else
+        constexpr unsigned kMaxWorkers = 8u;
+#endif
+        const size_t workers = std::min<size_t>(jobs.size(), std::clamp(std::thread::hardware_concurrency(), 1u, kMaxWorkers));
         std::vector<std::thread> threads;
         for (size_t i = 1; i < workers; ++i) threads.emplace_back(drain);
         drain();

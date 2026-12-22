@@ -630,43 +630,53 @@ float3 lookupDigitalMissingSigma(float3 dFilm, DigitalOutputParams p)
     return sqrt(max(float3(vr, vg, vb), float3(0.0f)));
 }
 
+// The points are evaluated in a loop, not written out one by one: evaluateDigitalSinglePoint is large, and
+// ten inlined copies of it made drivers take seconds and hundreds of megabytes to compile each shader.
 float3 evaluateDigitalOutputLinear(float4 d, Texture3D<float4> recvLut, DigitalOutputParams p)
 {
-    if (p.hdr_and_gh.y < 0.5f) {
-        return evaluateDigitalSinglePoint(d, recvLut, p);
-    }
-    if (p.d_max.w > 0.5f) {
-        // 1D 3-point Gauss-Hermite for MonoSilver (weights 1/6, 4/6, 1/6 at d +/- sqrt(3)*sigma)
-        float sig = lookupDigitalMissingSigma(float3(d.x), p).x;
-        float s3 = 1.73205080757f * sig;
-        float3 c0 = evaluateDigitalSinglePoint(float4(d.x, 0.0f, 0.0f, d.w), recvLut, p);
-        float3 cp = evaluateDigitalSinglePoint(float4(d.x + s3, 0.0f, 0.0f, d.w), recvLut, p);
-        float3 cm = evaluateDigitalSinglePoint(float4(d.x - s3, 0.0f, 0.0f, d.w), recvLut, p);
-        return (4.0f * c0 + cp + cm) * (1.0f / 6.0f);
-    }
-    // Degree-3 6-point 3D Gauss-Hermite cubature along covariance Cholesky columns
-    float3 sig = lookupDigitalMissingSigma(d.xyz, p);
-    float rho = clamp(p.hdr_and_gh.z, 0.0f, 0.99f);
-    float l00 = 1.0f;
-    float l10 = rho;
-    float l11 = sqrt(max(1.0f - rho * rho, 1e-6f));
-    float l20 = rho;
-    float l21 = (rho - rho * rho) / l11;
-    float l22 = sqrt(max(1.0f - l20 * l20 - l21 * l21, 1e-6f));
+    // Point 0 is the centre; points 1..6 are +/- each column. One point alone unless averaging is on.
+    int   first = 0;
+    int   last  = 0;
+    float centreWeight = 1.0f;
+    float scale = 1.0f;
+    float3 col0 = float3(0.0f);
+    float3 col1 = float3(0.0f);
+    float3 col2 = float3(0.0f);
 
     const float s3 = 1.73205080757f;
-    float3 col0 = s3 * float3(sig.x * l00, sig.y * l10, sig.z * l20);
-    float3 col1 = s3 * float3(0.0f,        sig.y * l11, sig.z * l21);
-    float3 col2 = s3 * float3(0.0f,        0.0f,        sig.z * l22);
+    if (p.hdr_and_gh.y >= 0.5f) {
+        scale = 1.0f / 6.0f;
+        if (p.d_max.w > 0.5f) {
+            // 1D 3-point Gauss-Hermite for MonoSilver (weights 1/6, 4/6, 1/6 at d +/- sqrt(3)*sigma)
+            last = 2;
+            centreWeight = 4.0f;
+            col0.x = s3 * lookupDigitalMissingSigma(float3(d.x), p).x;
+        } else {
+            // Degree-3 6-point 3D Gauss-Hermite cubature along covariance Cholesky columns
+            first = 1;
+            last  = 6;
+            float3 sig = lookupDigitalMissingSigma(d.xyz, p);
+            float rho = clamp(p.hdr_and_gh.z, 0.0f, 0.99f);
+            float l00 = 1.0f;
+            float l10 = rho;
+            float l11 = sqrt(max(1.0f - rho * rho, 1e-6f));
+            float l20 = rho;
+            float l21 = (rho - rho * rho) / l11;
+            float l22 = sqrt(max(1.0f - l20 * l20 - l21 * l21, 1e-6f));
+            col0 = s3 * float3(sig.x * l00, sig.y * l10, sig.z * l20);
+            col1 = s3 * float3(0.0f,        sig.y * l11, sig.z * l21);
+            col2 = s3 * float3(0.0f,        0.0f,        sig.z * l22);
+        }
+    }
 
-    return (
-        evaluateDigitalSinglePoint(float4(d.xyz + col0, d.w), recvLut, p) +
-        evaluateDigitalSinglePoint(float4(d.xyz - col0, d.w), recvLut, p) +
-        evaluateDigitalSinglePoint(float4(d.xyz + col1, d.w), recvLut, p) +
-        evaluateDigitalSinglePoint(float4(d.xyz - col1, d.w), recvLut, p) +
-        evaluateDigitalSinglePoint(float4(d.xyz + col2, d.w), recvLut, p) +
-        evaluateDigitalSinglePoint(float4(d.xyz - col2, d.w), recvLut, p)
-    ) * (1.0f / 6.0f);
+    float3 sum = float3(0.0f);
+    for (int i = first; i <= last; ++i) {
+        float3 col = (i <= 2) ? col0 : ((i <= 4) ? col1 : col2);
+        float3 offset = (i == 0) ? float3(0.0f) : (((i & 1) != 0) ? col : -col);
+        float weight = (i == 0) ? centreWeight : 1.0f;
+        sum += weight * evaluateDigitalSinglePoint(float4(d.xyz + offset, d.w), recvLut, p);
+    }
+    return sum * scale;
 }
 
 #ifdef FILM_STREAM_FAST_LUT
