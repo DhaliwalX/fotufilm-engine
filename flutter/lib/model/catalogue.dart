@@ -148,8 +148,8 @@ class Catalogue {
   }
 
   /// `vogel` is whether Vogel renders the photograph; its own controls are left out otherwise.
-  /// `halide` is whether Halide does; the halation shape only it reads is left out otherwise.
-  /// `vogelOnly` is a host without Halide, `browser` the browser's smaller one.
+  /// `halide` is whether Halide does; the halation shape and grain model only it reads are left
+  /// out otherwise. `vogelOnly` is a host without Halide, `browser` the browser's smaller one.
   static bool profileControlAvailable(Json c, Json edit, Json? stock,
       {bool vogelOnly = false, bool browser = false, bool vogel = true, bool halide = true}) {
     if (c['section'] == 'hdrHighlights') return true;
@@ -160,9 +160,11 @@ class Catalogue {
     final available = (stock?['available'] as List?) ?? const [];
     if (!available.contains(c['field'])) return false;
     final field = c['field'] as String?;
-    if (vogelOnly && (field == 'estimatedHalation' || field == 'grainModel')) return false;
+    // Vogel has one halation and one grain, so what chooses between Halide's is Halide's alone.
+    if ((vogelOnly || !halide) && (field == 'estimatedHalation' || field == 'grainModel')) {
+      return false;
+    }
     if (browser && field == 'labScanDodging') return false;
-    if (!halide && field == 'estimatedHalation') return false;
     final medium = profileMedium(edit, stock);
     bool flag(String key) => medium?[key] == true;
     if (c['section'] == 'printLamp') return flag('enlarger');
@@ -201,9 +203,9 @@ class Catalogue {
         return flag('printDetail');
       case 'filmGrainSize' || 'filmColourGrain' || 'filmRedLayer' || 'filmGreenLayer' ||
             'filmBlueLayer' || 'filmScanSoftness':
-        // Slang/Vogel always runs the physical micro-emulsion crystal grain engine, so expose
-        // its crystal controls directly without requiring a Halide grainModel toggle.
-        return vogelOnly || (edit['profile'] as Map?)?['grainModel'] == 'film';
+        // Vogel always lays the film's crystals; Halide does with its Film grain model, and
+        // ignores these otherwise.
+        return vogel || (edit['profile'] as Map?)?['grainModel'] == 'film';
       default:
         return true;
     }

@@ -148,7 +148,7 @@ const menuPanels = [
 ];
 
 /// The menu bar (main_menu.mm `FotufilmMainMenu`): `plugins` are the engine's {id, name}.
-List<SubmenuNode> mainMenu(List<Json> plugins) => [
+List<SubmenuNode> mainMenu(List<Json> plugins, {bool halide = true}) => [
       const SubmenuNode('Fotufilm', [
         NativeNode('about', 'About Fotufilm'),
         _separator,
@@ -207,20 +207,21 @@ List<SubmenuNode> mainMenu(List<Json> plugins) => [
           CommandNode('importLooks', 'Import Looks…'),
         ], list: 'presets', empty: 'No Presets'),
       ]),
-      const SubmenuNode('Film', [
-        SubmenuNode('Choose Film', [], list: 'films', empty: 'No Films'),
+      SubmenuNode('Film', [
+        const SubmenuNode('Choose Film', [], list: 'films', empty: 'No Films'),
         _separator,
-        CommandNode('newGrainPattern', 'New Grain Pattern', KeyEquivalent('g', shift: true)),
-        SubmenuNode('Grain Model', [
-          CommandNode('grainModel:clump', 'Standard'),
-          CommandNode('grainModel:film', 'Film'),
-        ]),
-        CommandNode('estimatedHalation', 'Estimated Halation Shape (Advanced)'),
+        const CommandNode('newGrainPattern', 'New Grain Pattern', KeyEquivalent('g', shift: true)),
+        if (halide)
+          const SubmenuNode('Grain Model', [
+            CommandNode('grainModel:clump', 'Standard'),
+            CommandNode('grainModel:film', 'Film'),
+          ]),
+        const CommandNode('estimatedHalation', 'Estimated Halation Shape (Advanced)'),
         _separator,
-        CommandNode('autoFilm', 'Choose Film Per Photo'),
-        CommandNode('forgetFilms', 'Forget What I\'ve Taught It'),
+        const CommandNode('autoFilm', 'Choose Film Per Photo'),
+        const CommandNode('forgetFilms', 'Forget What I\'ve Taught It'),
         _separator,
-        CommandNode('resetEdits', 'Reset All Edits', KeyEquivalent('r', shift: true)),
+        const CommandNode('resetEdits', 'Reset All Edits', KeyEquivalent('r', shift: true)),
       ]),
       SubmenuNode('View', [
         // ⌘+ rather than ⌘=: the menu shows characters, as the Mac app's does.
@@ -362,7 +363,7 @@ class EditorCommands {
   static EditorCommands? shown;
 
   /// The menu bar, for the plug-ins this engine installs.
-  List<SubmenuNode> get menus => mainMenu(editor.plugins.catalogue);
+  List<SubmenuNode> get menus => mainMenu(editor.plugins.catalogue, halide: !editor.isVogelEngine);
 
   // ── State ───────────────────────────────────────────────────────────────────────────────
 
@@ -473,7 +474,7 @@ class EditorCommands {
     // App-wide, as the Mac app's Film Model items are: available with or without a photo.
     final grainModel = _grainModelShown;
     for (final model in ['clump', 'film']) {
-      enabled['grainModel:$model'] = !e.exporting && !e.isVogelOnly;
+      enabled['grainModel:$model'] = !e.exporting && !e.isVogelEngine;
       if (grainModel == model) checked.add('grainModel:$model');
     }
     enabled['estimatedHalation'] = !e.isVogelEngine;

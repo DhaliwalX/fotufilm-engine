@@ -1,7 +1,7 @@
 import 'dart:typed_data';
 
-import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:fotufilm_flutter/app/commands.dart';
 import 'package:fotufilm_flutter/engine/engine.dart';
 import 'package:fotufilm_flutter/model/catalogue.dart';
@@ -12,6 +12,7 @@ import 'package:fotufilm_flutter/model/phone_decks.dart';
 import 'package:fotufilm_flutter/model/renderer.dart';
 import 'package:fotufilm_flutter/ui/kit/icons.dart';
 import 'package:fotufilm_flutter/ui/theme/theme.dart';
+import 'package:fotufilm_flutter/ui/workspace/settings_dialog.dart';
 import 'package:fotufilm_flutter/ui/workspace/toolbar.dart';
 
 class _VogelOnlyEngine implements EngineConnection {
@@ -94,6 +95,30 @@ class _VogelOnlyNativeEngine extends _VogelOnlyEngine {
       };
   @override
   bool get opensPaths => true;
+}
+
+/// A Mac's engine: Halide and Vogel both there, `active` rendering.
+class _BothEngines extends _VogelOnlyEngine {
+  _BothEngines(this.active);
+  final String active;
+
+  @override
+  Future<EngineReply> call(String method,
+      [Map<String, dynamic> params = const {}, Uint8List? payload]) async {
+    final reply = await super.call(method, params, payload);
+    return method == 'prepare'
+        ? EngineReply({...reply.json, 'renderEngine': active}, null)
+        : reply;
+  }
+
+  @override
+  Map<String, dynamic> get capabilities => {
+        ...super.capabilities,
+        'renderEngines': [
+          {'id': 'halide', 'label': 'Halide'},
+          {'id': 'vogel', 'label': 'Vogel'},
+        ],
+      };
 }
 
 Json _stock() => {
@@ -237,6 +262,74 @@ void main() {
     await expectLater(
         editor.adoptRenderEngine(_VogelOnlyNativeEngine(starts: false)),
         throwsA(predicate((e) => '$e'.contains('Vulkan 1.1') && '$e'.contains('no driver'))));
+  });
+
+  Future<EditorModel> mac(String active) async {
+    final editor = EditorModel(catalogue);
+    editor.engine = _BothEngines(active);
+    await editor.loadStocks();
+    editor.documents.add(PhotoDocument(
+      path: 'photo.jpg',
+      handle: 1,
+      width: 1200,
+      height: 800,
+      history: History(defaultEdit(catalogue, 'gold200')),
+    ));
+    editor.activeIndex = 0;
+    expect(editor.isVogelEngine, active == 'vogel');
+    expect(editor.isVogelOnly, isFalse);
+    return editor;
+  }
+
+  EditorCommands commandsOf(EditorModel editor) => EditorCommands(
+        editor,
+        CommandActions(
+          open: () {},
+          export: () {},
+          copySettings: () {},
+          savePreset: () {},
+          managePresets: () {},
+          importLooks: () {},
+        ),
+      );
+
+  for (final engine in ['vogel', 'halide']) {
+    final halide = engine == 'halide';
+    testWidgets('a Mac on $engine ${halide ? 'offers' : 'never mentions'} the grain model',
+        (tester) async {
+      final editor = await mac(engine);
+      bool available(String id) => PanelControls(editor)
+          .describe()
+          .firstWhere((c) => c['id'] == id)['available'] as bool;
+      expect(available('profile:grainModel'), halide);
+      // Vogel's grain is the crystals, so their controls need no model chosen first.
+      expect(available('profile:filmGrainSize'), !halide);
+
+      final commands = commandsOf(editor);
+      expect(commandNodes(commands.menus).any((n) => n.id.startsWith('grainModel:')), halide);
+      expect(commands.state().isEnabled('grainModel:film'), halide);
+
+      tester.view.physicalSize = const Size(1200, 1600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      SettingsDialog.pane = SettingsPane.filmModel;
+      addTearDown(() => SettingsDialog.pane = SettingsPane.general);
+      await tester.pumpWidget(MaterialApp(
+        home: PaletteScope(
+          palette: Palette.light,
+          child: Material(child: SettingsDialog(editor: editor, onClose: () {})),
+        ),
+      ));
+      expect(find.text('Color Separation'), findsWidgets);
+      expect(find.text('Grain Model'), halide ? findsOneWidget : findsNothing);
+      expect(find.text('Grain'), halide ? findsOneWidget : findsNothing);
+    });
+  }
+
+  test('the crystal grain controls reach the engine without a grain model chosen', () {
+    final edit = defaultEdit(catalogue, 'gold200');
+    (edit['profile'] as Map)['filmGrainSize'] = 2.0;
+    expect(catalogue.profileRequestControls(edit, _stock())['filmGrainSize'], 2.0);
   });
 
   testWidgets('toolbar shows small engine activity loader on right side while working',

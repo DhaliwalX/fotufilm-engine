@@ -21,6 +21,11 @@ apply_standard_settings(${BINARY_NAME})
 add_definitions(-DAPPLICATION_ID="${APPLICATION_ID}")
 
 # Add dependency libraries. Add any application-specific dependencies here.
+#
+# The system's libgcc_s comes ahead of Flutter's library, whichever order the rest take. That library exports an
+# unwinder of its own (_Unwind_RaiseException and the rest), and the first one in the process serves everybody: with
+# Flutter's first, an error the engine throws and catches itself (a picture it cannot read) ends the app instead.
+target_link_libraries(${BINARY_NAME} PRIVATE "-Wl,--push-state,--no-as-needed,-lgcc_s,--pop-state")
 target_link_libraries(${BINARY_NAME} PRIVATE flutter)
 target_link_libraries(${BINARY_NAME} PRIVATE PkgConfig::GTK)
 

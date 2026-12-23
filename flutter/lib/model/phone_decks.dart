@@ -71,7 +71,7 @@ enum DeckPage {
   final String title, glyph;
 }
 
-/// The film grain model's own controls.
+/// The crystal grain's own controls.
 const filmGrainFields = [
   'filmGrainSize',
   'filmColourGrain',
