@@ -474,13 +474,11 @@ final class EditLibrary {
         let frames = entries.filter { $0.rollID == id }.map(\.id)
         rolls.removeAll { $0.id == id }
         writeRolls()
-        for frame in frames {
-            if keepingFrames {
-                _ = await file(frame, inRoll: nil)
-            } else {
-                delete(id: frame)
-            }
+        guard keepingFrames else {
+            delete(ids: Set(frames))
+            return
         }
+        for frame in frames { _ = await file(frame, inRoll: nil) }
     }
 
     /// The frames filed in a roll, in the order they were added.
@@ -693,13 +691,22 @@ final class EditLibrary {
     }
 
     /// Takes an entry off the shelf, original and all.
-    func delete(id: String) {
-        entries.removeAll { $0.id == id }
+    func delete(id: String) { delete(ids: [id]) }
+
+    /// Takes several entries off the shelf in one change, originals and all, and with them any
+    /// rolls they leave empty that are not to be kept.
+    func delete(ids: Set<String>, rolls emptied: Set<String> = []) {
+        if !emptied.isEmpty {
+            rolls.removeAll { emptied.contains($0.id) }
+            writeRolls()
+        }
+        guard !ids.isEmpty else { return }
+        entries.removeAll { ids.contains($0.id) }
         publishRecents()
-        SpotlightIndex.remove(id: id)
-        let dir = Self.root.appendingPathComponent(id)
+        ids.forEach(SpotlightIndex.remove(id:))
+        let directories = ids.map { Self.root.appendingPathComponent($0) }
         Task.detached(priority: .utility) {
-            try? FileManager.default.removeItem(at: dir)
+            for directory in directories { try? FileManager.default.removeItem(at: directory) }
         }
     }
 
