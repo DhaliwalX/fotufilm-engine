@@ -242,6 +242,21 @@ of the distribution's libraries is its source package of the version the image w
 others). The image carries no GPL component: the HEVC encoder (x265) and libtiff come from the
 system.
 
+## Windows desktop libraries
+
+The Windows package (`flutter/tool/package-windows.ps1`) carries unmodified libraries built by
+[vcpkg](https://github.com/microsoft/vcpkg): LibRaw (LGPL-2.1 or CDDL-1.0), libheif and libde265
+(LGPL-3.0-or-later), JasPer (JasPer licence), libjpeg-turbo (IJG and BSD-3-Clause; this software is
+based in part on the work of the Independent JPEG Group), libpng (libpng licence), libtiff (libtiff
+licence), Little CMS (MIT), OpenEXR and Imath (BSD-3-Clause), OpenJPH (BSD-2-Clause), libdeflate
+(MIT), liblzma (0BSD), zlib (zlib licence) and Zstandard (BSD-3-Clause). The engine links them as
+DLLs, so each can be replaced with a compatible build. The package's `Licenses` folder holds each
+library's licence text, and `VERSIONS.txt` the versions; vcpkg's port of that version names the
+source. The package carries no HEVC encoder (x265).
+
+It also carries the Swift runtime and Foundation (Apache-2.0 with the Runtime Library Exception) and
+Microsoft's Visual C++ runtime, redistributed under the Visual Studio licence terms.
+
 ## Material Symbols
 
 The browser editor bundles selected Material Symbols Outlined SVG paths by Google,

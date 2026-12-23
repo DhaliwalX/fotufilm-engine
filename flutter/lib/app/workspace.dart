@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart' show Material, MaterialType;
 import 'package:flutter/widgets.dart';
 
 import '../model/editor.dart';
+import '../model/file_paths.dart';
 import '../model/file_types.dart';
 import '../model/film_packs.dart';
 import '../model/negative_document.dart' show isNegative;
@@ -174,7 +175,7 @@ class _WorkspaceState extends State<Workspace> {
 
   /// A chosen or dropped file: by path on the desktop, by its bytes in a browser.
   static PhotoFile _photo(XFile file) =>
-      PhotoFile(file.name, path: kIsWeb ? null : file.path, read: file.readAsBytes);
+      PhotoFile(file.name, path: kIsWeb ? null : editorPath(file.path), read: file.readAsBytes);
 
   void _export() {
     if (editor.active != null) showExportDialog(context, editor);
@@ -194,14 +195,14 @@ class _WorkspaceState extends State<Workspace> {
   void _drop(DropDoneDetails detail) {
     setState(() => _dropping = false);
     // Film packs are installed; the rest open.
-    final packs = [for (final f in detail.files) if (isFilmPack(f.name)) f.path];
+    final packs = [for (final f in detail.files) if (isFilmPack(f.name)) editorPath(f.path)];
     if (packs.isNotEmpty) editor.filmPacks.importPaths(packs);
     final photos = [
       for (final f in detail.files)
         if (imageExtensions.contains(f.name.split('.').last.toLowerCase()) || isVideoName(f.name)) f,
     ];
     // Dropped photographs join Open Recent too.
-    if (!kIsWeb && photos.isNotEmpty) HostWindow.noteRecent([for (final f in photos) f.path]);
+    if (!kIsWeb && photos.isNotEmpty) HostWindow.noteRecent([for (final f in photos) editorPath(f.path)]);
     editor.openFiles([for (final f in photos) _photo(f)]);
   }
 

@@ -1961,7 +1961,15 @@ final class VogelDeveloper: HostDeveloper {
     #if !canImport(Metal)
     private static func pipelineArchivePath() -> String? {
         let fm = FileManager.default
-        guard let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        #if os(Windows)
+        // Foundation's caches folder is the temporary one there, which Windows may clear.
+        let local = ProcessInfo.processInfo.environment["LOCALAPPDATA"].map {
+            URL(fileURLWithPath: $0, isDirectory: true)
+        }
+        #else
+        let local = fm.urls(for: .cachesDirectory, in: .userDomainMask).first
+        #endif
+        guard let caches = local else { return nil }
         let folder = caches.appendingPathComponent("fotufilm", isDirectory: true)
         guard (try? fm.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else {
             return nil
@@ -2114,7 +2122,9 @@ final class VogelDeveloper: HostDeveloper {
             outputSurface = nil
         }
         var surf: ff_surface_t?
-        let usage = FF_USAGE_RENDER_TARGET.rawValue | FF_USAGE_COPY_SRC.rawValue | FF_USAGE_SAMPLED.rawValue
+        // C enums are signed on Windows and unsigned elsewhere.
+        let usage = UInt32(FF_USAGE_RENDER_TARGET.rawValue | FF_USAGE_COPY_SRC.rawValue
+            | FF_USAGE_SAMPLED.rawValue)
         let st = ff_surface_create(ctx, UInt32(width), UInt32(height), FF_FMT_RGBA32_FLOAT, usage, &surf)
         guard st == FF_OK, let surf else {
             throw HostEngine.Failure(
@@ -2137,9 +2147,11 @@ final class VogelDeveloper: HostDeveloper {
             outputSurface8 = nil
         }
         var surf: ff_surface_t?
-        // No shader can write an sRGB texture; it is only drawn into.
-        let usage = FF_USAGE_RENDER_TARGET.rawValue | FF_USAGE_COPY_SRC.rawValue | FF_USAGE_SAMPLED.rawValue
-            | (format == FF_FMT_RGBA8_SRGB ? 0 : FF_USAGE_STORAGE.rawValue)
+        // No shader can write an sRGB texture; it is only drawn into. C enums are signed on Windows
+        // and unsigned elsewhere.
+        let usage = UInt32(FF_USAGE_RENDER_TARGET.rawValue | FF_USAGE_COPY_SRC.rawValue
+            | FF_USAGE_SAMPLED.rawValue
+            | (format == FF_FMT_RGBA8_SRGB ? 0 : FF_USAGE_STORAGE.rawValue))
         let st = ff_surface_create(ctx, UInt32(width), UInt32(height), format, usage, &surf)
         guard st == FF_OK, let surf else {
             throw HostEngine.Failure(
@@ -2762,8 +2774,8 @@ final class VogelDeveloper: HostDeveloper {
             movieScene = nil
             var surf: ff_surface_t?
             let st = ff_surface_create(ctx, UInt32(width), UInt32(height), FF_FMT_RGBA16_FLOAT,
-                                       FF_USAGE_SAMPLED.rawValue | FF_USAGE_STORAGE.rawValue
-                                           | FF_USAGE_COPY_SRC.rawValue, &surf)
+                                       UInt32(FF_USAGE_SAMPLED.rawValue | FF_USAGE_STORAGE.rawValue
+                                           | FF_USAGE_COPY_SRC.rawValue), &surf)
             guard st == FF_OK, let surf else {
                 throw HostEngine.Failure(
                     description: "Vogel movie surface (\(width)x\(height)) allocation failed: \(Self.lastError(fallback: "status \(st.rawValue)"))")
@@ -2908,8 +2920,8 @@ final class VogelDeveloper: HostDeveloper {
         movieLight = nil
         var surf: ff_surface_t?
         let st = ff_surface_create(ctx, UInt32(width), UInt32(height), FF_FMT_RGBA16_FLOAT,
-                                   FF_USAGE_RENDER_TARGET.rawValue | FF_USAGE_SAMPLED.rawValue
-                                       | FF_USAGE_STORAGE.rawValue | FF_USAGE_COPY_SRC.rawValue, &surf)
+                                   UInt32(FF_USAGE_RENDER_TARGET.rawValue | FF_USAGE_SAMPLED.rawValue
+                                       | FF_USAGE_STORAGE.rawValue | FF_USAGE_COPY_SRC.rawValue), &surf)
         guard st == FF_OK, let surf else {
             throw HostEngine.Failure(
                 description: "Vogel movie surface (\(width)x\(height)) allocation failed: \(Self.lastError(fallback: "status \(st.rawValue)"))")

@@ -8,9 +8,13 @@ import '../kit/kit.dart';
 import '../theme/theme.dart';
 
 class EmptyCanvas extends StatelessWidget {
-  const EmptyCanvas({super.key, required this.onOpen, required this.ready, this.error});
+  const EmptyCanvas(
+      {super.key, required this.onOpen, required this.ready, this.movies = true, this.error});
   final VoidCallback onOpen;
   final bool ready;
+
+  /// Whether this build opens movies.
+  final bool movies;
   final String? error;
 
   @override
@@ -27,7 +31,7 @@ class EmptyCanvas extends StatelessWidget {
     }
     return Center(
       child: Column(mainAxisSize: MainAxisSize.min, children: [
-        PillButton('Open image or video',
+        PillButton(movies ? 'Open image or video' : 'Open image',
             variant: ButtonVariant.accent, onPressed: ready ? onOpen : null),
         const SizedBox(height: 8),
         Text(ready ? 'or drop files here' : 'Loading films…',

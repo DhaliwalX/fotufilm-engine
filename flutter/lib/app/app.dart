@@ -7,6 +7,7 @@ import '../model/editor.dart';
 import '../ui/theme/theme.dart';
 import 'environment.dart';
 import 'touch_scale.dart';
+import 'window_buttons.dart';
 import 'workspace.dart';
 
 class FotufilmApp extends StatelessWidget {
@@ -24,14 +25,16 @@ class FotufilmApp extends StatelessWidget {
     // A phone takes the phone's editor, always dark (FOTUFILM_PHONE=1 forces it).
     final phone = phoneScreen(MediaQuery.sizeOf(context),
         mobile: mobilePlatform, forced: environment('FOTUFILM_PHONE') == '1');
+    final palette = phone ? phonePalette : (dark ? Palette.darkPalette : Palette.light);
     return MaterialApp(
       title: 'Fotufilm',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(fontFamily: editorFont, useMaterial3: true),
       // A phone draws everything larger, the menus and dialogs too (touch_scale.dart).
-      builder: (context, child) => TouchScale(child: child!),
+      builder: (context, child) => 
+          WindowButtons(palette: palette, child: TouchScale(child: child!)),
       home: PaletteScope(
-        palette: phone ? phonePalette : (dark ? Palette.darkPalette : Palette.light),
+        palette: palette,
         child: Workspace(editor: editor, phone: phone),
       ),
     );

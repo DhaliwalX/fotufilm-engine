@@ -4,6 +4,7 @@
 // offers none of it.
 import 'package:flutter/foundation.dart';
 
+import 'file_paths.dart';
 import 'app_dialogs.dart';
 import 'editor.dart';
 
@@ -93,7 +94,7 @@ class FilmPacks extends ChangeNotifier {
         }
         results.add(PackNotice.from(answer));
       } catch (e) {
-        results.add(PackNotice('Pack not added', '${path.split('/').last}: $e'));
+        results.add(PackNotice('Pack not added', '${editorPath(path).split('/').last}: $e'));
       }
     }
     if (changed) await _filmsChanged();

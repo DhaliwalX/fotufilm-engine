@@ -1,17 +1,32 @@
 // The window the editor runs in. On macOS the toolbar shares the titlebar, so the toolbar drags
 // and zooms the window and leaves room for the traffic lights; photographs opened from the Finder
-// arrive here. Elsewhere the system draws the titlebar, and in a browser the page is the window;
-// there these are no-ops.
+// arrive here. On Windows the toolbar is the titlebar too, and the editor draws the window's
+// buttons (window_buttons.dart). On Linux the system draws the titlebar, and in a browser the page
+// is the window; there these are no-ops.
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+
+import '../model/file_paths.dart';
 
 abstract final class HostWindow {
   static const _channel = MethodChannel('fotufilm/window');
 
   static bool get _macApp => !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS;
 
-  /// The toolbar is the titlebar (macOS's full-size content view).
-  static bool get toolbarIsTitlebar => _macApp;
+  static bool get _windowsApp => !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
+
+  /// The toolbar is the titlebar (macOS's full-size content view, and Windows' window without a
+  /// title bar of its own).
+  static bool get toolbarIsTitlebar => _macApp || _windowsApp;
+
+  /// The traffic lights sit at the toolbar's left end.
+  static bool get hasTrafficLights => _macApp;
+
+  /// The editor draws minimise, maximise and close at the toolbar's right end.
+  static bool get drawsWindowButtons => _windowsApp;
+
+  /// Whether the window fills the screen, for the maximise button; kept on Windows alone.
+  static final maximized = ValueNotifier<bool>(false);
 
   /// Commands are the system's menu bar.
   static bool get usesMenuBar => _macApp;
@@ -21,6 +36,11 @@ abstract final class HostWindow {
 
   static Future<void> startDrag() => _call('startDrag');
   static Future<void> zoom() => _call('zoom');
+  static Future<void> minimize() => _call('minimize');
+  static Future<void> close() => _call('close');
+
+  /// The menu a right click on a title bar shows, where the toolbar stands for one.
+  static Future<void> systemMenu() => _call('systemMenu');
 
   /// Names the window (Window menu, Mission Control, the Dock).
   static Future<void> setTitle(String title) => _call('setTitle', title);
@@ -52,7 +72,10 @@ abstract final class HostWindow {
   static Future<List<String>> takeOpenedFiles(Future<void> Function(List<String>) open,
       {List<String> arguments = const []}) async {
     _channel.setMethodCallHandler((call) async {
-      if (call.method == 'open') await open((call.arguments as List).cast<String>());
+      if (call.method == 'maximized') maximized.value = call.arguments == true;
+      if (call.method == 'open') {
+        await open([for (final p in call.arguments as List) editorPath(p as String)]);
+      }
     });
     final paths = [...arguments.where((a) => !a.startsWith('-'))];
     try {
@@ -60,7 +83,7 @@ abstract final class HostWindow {
     } on MissingPluginException {
       // No native side on this platform.
     }
-    return paths;
+    return [for (final path in paths) editorPath(path)];
   }
 
   /// Files are on a disk the system can open and show; in a browser an export is a download,
@@ -85,7 +108,10 @@ abstract final class HostWindow {
   static Future<bool> openUrl(String url) async => await _call('openURL', url) == true;
 
   /// File › Use Sample Photo's picture, the generated chart in the app's resources.
-  static Future<String?> samplePhoto() async => await _call('samplePhoto') as String?;
+  static Future<String?> samplePhoto() async {
+    final path = await _call('samplePhoto') as String?;
+    return path == null ? null : editorPath(path);
+  }
 
   /// Photographs opened from the Open panel join File › Open Recent.
   static Future<void> noteRecent(List<String> paths) => _call('noteRecent', paths);

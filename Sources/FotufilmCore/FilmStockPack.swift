@@ -650,7 +650,13 @@ public struct FilmStockPack: Sendable {
         paths.append(contentsOf: embeddedStockDirectories)
         paths.append(URL(fileURLWithPath: "Stocks", isDirectory: true))
         if let configured = ProcessInfo.processInfo.environment["FOTUFILM_STOCKS"] {
-            paths.append(contentsOf: configured.split(separator: ":")
+            // Windows separates a list of paths with `;`: a `:` follows its drive letters.
+            #if os(Windows)
+            let separator: Character = ";"
+            #else
+            let separator: Character = ":"
+            #endif
+            paths.append(contentsOf: configured.split(separator: separator)
                 .filter { !$0.isEmpty }
                 .map { URL(fileURLWithPath: String($0), isDirectory: true) })
         }

@@ -30,8 +30,8 @@ struct HostPlatform {
     var subjects: HostSubjectDetector?
     /// Draws print frames.
     var frames: HostFrameCompositor?
-    /// Whether this build carries Halide. One built with `FOTUFILM_VOGEL_ONLY`, as Android is,
-    /// links none of it: Vogel is the only engine it offers.
+    /// Whether this build carries Halide. One built with `FOTUFILM_VOGEL_ONLY`, as Android and
+    /// Windows are, links none of it: Vogel is the only engine it offers.
     #if FOTUFILM_VOGEL_ONLY
     static let offersHalide = false
     #else
@@ -72,6 +72,8 @@ struct HostPlatform {
         return .apple
         #elseif os(Linux) || os(Android)
         return .linux
+        #elseif os(Windows)
+        return .windows
         #else
         return HostPlatform()
         #endif
