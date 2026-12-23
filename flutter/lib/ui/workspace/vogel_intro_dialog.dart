@@ -11,7 +11,7 @@ import 'app_dialogs.dart';
 /// What Vogel brings, one line each. The speed was measured on the Mac, against Halide on Metal;
 /// it does not hold against Halide on CUDA.
 List<String> get vogelPoints => [
-      'Sensor-native spectral upsampling',
+      'Better spectral upsampling',
       'Better film simulation',
       'A grounded grain algorithm',
       if (defaultTargetPlatform == TargetPlatform.macOS)
