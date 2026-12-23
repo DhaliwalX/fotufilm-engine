@@ -27,6 +27,12 @@ readelf -d "$BUILD/lib/libfotufilm.so" | grep -q 'R.*PATH.*\[\$ORIGIN\]' || {
   echo "error: the engine does not look beside itself for its libraries (tools/build-desktop-engine-linux.sh)" >&2
   exit 1
 }
+# Flutter's library exports its own unwinder: ahead of libgcc_s it turns every C++ error the engine
+# catches into a crash (flutter/linux/runner/CMakeLists.txt).
+readelf -d "$BUILD/fotufilm" | awk '/NEEDED/ && /libgcc_s/ {ok = !flutter} /NEEDED/ && /libflutter/ {flutter = 1} END {exit !ok}' || {
+  echo "error: the app loads Flutter's library before libgcc_s" >&2
+  exit 1
+}
 
 rm -rf "$APPDIR"
 mkdir -p "$APP"
