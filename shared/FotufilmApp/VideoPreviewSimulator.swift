@@ -89,6 +89,8 @@ final class VideoPreviewSimulator: NSObject, ObservableObject, @unchecked Sendab
     private var sourceEncoding = VideoSourceEncoding.standard
     private var attachGeneration: UInt64 = 0
     private var deepTap = false
+    /// The colours the tap itself is asked for, where no composition converts the clip; nil elsewhere.
+    private var tapColor: [String: Any]?
     private var inFlight = false
 
     private struct Develop {
@@ -180,11 +182,16 @@ final class VideoPreviewSimulator: NSObject, ObservableObject, @unchecked Sendab
         let road = VideoDecodeDepth.road(
             hdr: VideoPipeline.previewRendererFactory != nil, log: encoding.requiresExplicitDecode,
             sourceHDR: sourceColor.isHDR, sourceFormats: formats)
+        let managed = !encoding.requiresExplicitDecode && !sourceColor.isHDR
         #if targetEnvironment(simulator)
+        // The simulator cannot play through the Display P3 composition, so its tap is asked for
+        // the same colours the export's reader is. Without that the frames arrive in the clip's
+        // own primaries and develop darker and more saturated than the file.
         let composition: AVMutableVideoComposition? = nil
+        let tapColor = managed ? VideoPipeline.sdrColorProperties : nil
         #else
-        let composition = encoding.requiresExplicitDecode || sourceColor.isHDR
-            ? nil : await Self.sdrComposition(for: asset)
+        let composition = managed ? await Self.sdrComposition(for: asset) : nil
+        let tapColor: [String: Any]? = nil
         #endif
         let capture = encoding.requiresExplicitDecode
             ? await VideoPipeline.captureMetadata(of: asset)
@@ -228,8 +235,9 @@ final class VideoPreviewSimulator: NSObject, ObservableObject, @unchecked Sendab
                 displayOrientation = orientation
             }
             deepTap = plan.deepTap
+            self.tapColor = tapColor
             let output = Self.makeOutput(frameSize: frameSize, quality: quality,
-                                         deep: deepTap)
+                                         deep: deepTap, color: tapColor)
             item.add(output)
             videoOutput = output
             attachGeneration &+= 1
@@ -275,24 +283,29 @@ final class VideoPreviewSimulator: NSObject, ObservableObject, @unchecked Sendab
         guard let item, frameSize.width > 0 else { return }
         if let videoOutput { item.remove(videoOutput) }
         let output = Self.makeOutput(frameSize: frameSize, quality: quality,
-                                     deep: deepTap)
+                                     deep: deepTap, color: tapColor)
         item.add(output)
         videoOutput = output
     }
 
     private static func makeOutput(
-        frameSize: CGSize, quality: Quality, deep: Bool
+        frameSize: CGSize, quality: Quality, deep: Bool, color: [String: Any]?
     ) -> AVPlayerItemVideoOutput {
         let scale = min(1, quality.longSide / max(frameSize.width,
                                                  frameSize.height))
-        return AVPlayerItemVideoOutput(pixelBufferAttributes: [
+        var attributes: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String:
                 VideoPipeline.decodePixelFormat(deep: deep),
             kCVPixelBufferWidthKey as String:
                 max(2, Int((frameSize.width * scale / 2).rounded()) * 2),
             kCVPixelBufferHeightKey as String:
                 max(2, Int((frameSize.height * scale / 2).rounded()) * 2),
-        ])
+        ]
+        guard let color else {
+            return AVPlayerItemVideoOutput(pixelBufferAttributes: attributes)
+        }
+        attributes[AVVideoColorPropertiesKey] = color
+        return AVPlayerItemVideoOutput(outputSettings: attributes)
     }
 
     /// Publishes the source frame instead of the print — the clip as the camera gave it, on the
@@ -654,7 +667,10 @@ final class VideoPreviewSimulator: NSObject, ObservableObject, @unchecked Sendab
                     start: encoded.contents()
                         .assumingMemoryBound(to: UInt16.self),
                     count: components),
-                transfer: bypassing ? .srgb : .shoulderedSRGB)
+                transfer: bypassing ? .srgb : .shoulderedSRGB,
+                // The knee the paused frame and the export deliver with, so a slide's highlights
+                // roll off in the live picture as they do in the file.
+                shoulderKnee: develop.options.sdrShoulderKnee(for: stock))
             sourceBuffer = encoded
             sourceBytesPerRow = width * 8
         } else {

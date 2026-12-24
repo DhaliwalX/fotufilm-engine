@@ -1032,10 +1032,19 @@ enum VideoPipeline {
         }
         videoReader.add(videoOutput)
 
+        // Sound is copied as it is. An MPEG-4 takes it only when told its format beforehand, and
+        // only as AAC, so any other sound going into one is encoded.
+        let audioFormat = try? await audioTrack?.load(.formatDescriptions).first
+        let audioIsAAC = audioFormat.map {
+            CMFormatDescriptionGetMediaSubType($0) == kAudioFormatMPEG4AAC
+        } ?? false
+        let copiesAudio = fileType != .mp4 || audioIsAAC
         var audioReader: AVAssetReader?
         var audioOutput: AVAssetReaderTrackOutput?
         if let audioTrack, let reader = try? AVAssetReader(asset: asset) {
-            let out = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
+            let out = AVAssetReaderTrackOutput(
+                track: audioTrack, outputSettings: copiesAudio
+                    ? nil : [AVFormatIDKey: kAudioFormatLinearPCM])
             if reader.canAdd(out) {
                 reader.add(out)
                 reader.startReading()
@@ -1048,6 +1057,9 @@ enum VideoPipeline {
         let writer: AVAssetWriter
         do { writer = try AVAssetWriter(outputURL: outputURL, fileType: fileType) }
         catch { throw Failure.writerFailed(error.localizedDescription) }
+
+        // An MPEG-4 is what gets uploaded, and the services that take it want its index first.
+        writer.shouldOptimizeForNetworkUse = fileType == .mp4
 
         let compressionRate = outputRate > 0 ? outputRate : 30
         var writerSettings: [String: Any] = [
@@ -1100,7 +1112,20 @@ enum VideoPipeline {
 
         var audioInput: AVAssetWriterInput?
         if audioOutput != nil {
-            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil)
+            let input: AVAssetWriterInput
+            if copiesAudio {
+                input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil,
+                                           sourceFormatHint: audioFormat)
+            } else {
+                let sound = audioFormat.flatMap {
+                    CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee
+                }
+                input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                    AVFormatIDKey: kAudioFormatMPEG4AAC,
+                    AVSampleRateKey: min(48_000, sound?.mSampleRate ?? 48_000),
+                    AVNumberOfChannelsKey: min(2, max(1, Int(sound?.mChannelsPerFrame ?? 2))),
+                ])
+            }
             input.expectsMediaDataInRealTime = false
             if writer.canAdd(input) { writer.add(input); audioInput = input }
         }
