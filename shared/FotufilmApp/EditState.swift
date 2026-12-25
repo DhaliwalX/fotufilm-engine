@@ -499,6 +499,8 @@ struct EditState: Equatable {
     /// (`RawDecode.cameraBrightnessEV`). Legacy edits with light/tone edits decode false;
     /// untouched or film-only legacy shelf RAWs upgrade to true.
     var cameraBrightness = true
+    /// Digital Denoise: false leaves the sensor's noise in a camera RAW's decode.
+    var digitalDenoise = true
     /// Whether a camera RAW's decode is raised: Camera Brightness, on any film or Normal, never
     /// on a scanned negative.
     var raisesToCameraBrightness: Bool { cameraBrightness && negative == nil }

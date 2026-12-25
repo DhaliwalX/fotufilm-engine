@@ -184,9 +184,10 @@ enum FilmRender {
         /// develops the reading it was made with. Nil and false for a photograph.
         var negative: WebNativeEdit.Negative?
         var printsPlain: Bool
-        /// RAW Corrections and Camera Brightness, which decide the decode itself.
+        /// RAW Corrections, Camera Brightness and Digital Denoise, which decide the decode itself.
         var rawCorrections: Bool
         var cameraBrightness: Bool
+        var digitalDenoise: Bool
 
         init(state: EditState, longEdge: Int?,
              viewport: PreviewViewport? = nil) {
@@ -206,6 +207,7 @@ enum FilmRender {
             printsPlain = state.negative != nil && !state.hasFilm
             rawCorrections = state.rawCorrections
             cameraBrightness = state.raisesToCameraBrightness
+            digitalDenoise = state.digitalDenoise
         }
     }
 
@@ -472,6 +474,7 @@ enum FilmRender {
                                   decodeMode: .expandedHDR,
                                   correctingLens: lens.supersedesDecoder || !state.rawCorrections
                                       ? false : nil,
+                                  removingNoise: state.digitalDenoise,
                                   isFinal: isFinal || longEdge == nil || requestedViewport != nil,
                                   rawExposureEV: state.raisesToCameraBrightness ? measuredEV : 0)
         }) else { return nil }
@@ -1774,7 +1777,7 @@ struct PhotoSource: @unchecked Sendable {
 
         /// Nil where there is no such decoder, or it left the file to Core Image.
         func image(_ data: Data, hint: String?, longEdge: Int?, correctsLens: Bool?,
-                   isFinal: Bool) -> CIImage? {
+                   removesNoise: Bool, isFinal: Bool) -> CIImage? {
             guard let developer = RawDecode.developer else { return nil }
             lock.lock()
             defer { lock.unlock() }
@@ -1788,6 +1791,7 @@ struct PhotoSource: @unchecked Sendable {
             }
             guard var wanted = known else { return nil }
             wanted.isFinal = isFinal
+            wanted.removesNoise = removesNoise
             // An opening asks for a small preview first and larger ones after it, and each would
             // cost a decode: the first is made large enough for all of them.
             wanted.targetLongEdge = isFinal ? longEdge
@@ -1801,8 +1805,10 @@ struct PhotoSource: @unchecked Sendable {
             }
             let image = developer(data, wanted)
             if image != nil { matrix = wanted.matrix }
+            // Previews made with other switches stay, to compare; a finished print's picture is large.
             pictures.removeAll {
-                $0.development.isFinal == isFinal && $0.development.isSamePicture(as: wanted)
+                $0.development.isFinal == isFinal
+                    && (isFinal || $0.development.isSamePicture(as: wanted))
             }
             pictures.append((wanted, image))
             return image
@@ -1978,6 +1984,7 @@ struct PhotoSource: @unchecked Sendable {
                  upright: Bool = true,
                  decodeMode: DecodeMode = .expandedHDR,
                  correctingLens: Bool? = nil,
+                 removingNoise: Bool = true,
                  isFinal: Bool = false,
                  rawExposureEV: Float = 0) -> CIImage? {
         var decoded: CIImage?
@@ -1986,7 +1993,8 @@ struct PhotoSource: @unchecked Sendable {
             decoded = document.image
         } else if isRaw, neutralKelvin == nil, let data,
                   let own = developed.image(data, hint: rawHint, longEdge: longEdge,
-                                            correctsLens: correctingLens, isFinal: isFinal) {
+                                            correctsLens: correctingLens, removesNoise: removingNoise,
+                                            isFinal: isFinal) {
             decoded = rawExposureEV == 0 ? own
                 : own.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: rawExposureEV])
         } else if isRaw, let data {
@@ -1995,6 +2003,7 @@ struct PhotoSource: @unchecked Sendable {
                                         neutralKelvin: neutralKelvin,
                                         targetLongEdge: longEdge,
                                         correctsLens: correctingLens,
+                                        removesNoise: removingNoise,
                                         exposureEV: rawExposureEV))
         } else if let data {
             switch decodeMode {

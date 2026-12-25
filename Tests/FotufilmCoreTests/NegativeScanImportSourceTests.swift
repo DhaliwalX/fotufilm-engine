@@ -165,9 +165,7 @@ final class NegativeScanImportSourceTests: XCTestCase {
     func testAPhotographsPixelsAreTheStatedMatrixOfItsSensorsChannels() throws {
         let filter = try XCTUnwrap(RawDecode.filter(data: try raw(),
                                                     identifierHint: "com.adobe.raw-image"))
-        RawDecode.configure(filter, recipe: .init(correctsLens: false, exposureEV: 0.5))
-        if filter.isLuminanceNoiseReductionSupported { filter.luminanceNoiseReductionAmount = 0 }
-        if filter.isColorNoiseReductionSupported { filter.colorNoiseReductionAmount = 0 }
+        RawDecode.configure(filter, recipe: .init(correctsLens: false, removesNoise: false, exposureEV: 0.5))
         let image = try XCTUnwrap(filter.outputImage)
         let matrix = try XCTUnwrap(RawDecode.cameraMatrix(of: image))
         XCTAssertEqual(RawDecode.cameraMatrix(of: image.transformed(by: .init(scaleX: 0.5, y: 0.5))),

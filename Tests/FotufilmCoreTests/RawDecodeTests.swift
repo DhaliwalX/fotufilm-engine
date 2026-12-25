@@ -116,6 +116,7 @@ final class RawDecodeCameraMatrixTests: XCTestCase {
         XCTAssertEqual(read.orientation, .right)
         XCTAssertEqual(read.targetLongEdge, 1024)
         XCTAssertTrue(read.correctsLens)
+        XCTAssertTrue(read.removesNoise)
 
         XCTAssertNil(development(space, camera), "no sensor")
         XCTAssertNil(development(space, camera, sensor, sensor), "two sensor readings")
@@ -146,6 +147,10 @@ final class RawDecodeCameraMatrixTests: XCTestCase {
         var uncorrected = made(nil, final: true)
         uncorrected.correctsLens.toggle()
         XCTAssertFalse(uncorrected.serves(preview))
+
+        var noisy = made(nil, final: true)
+        noisy.removesNoise.toggle()
+        XCTAssertFalse(noisy.serves(preview), "Digital Denoise makes another picture")
     }
 
     func testReadsWhetherTheCornersAreBrightened() throws {

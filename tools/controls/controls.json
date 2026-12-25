@@ -3349,6 +3349,34 @@
     },
     {
       "availability" : "always",
+      "detail" : "Remove the sensor's noise from a RAW photograph before it reaches the film.",
+      "documentation" : "On iPhone and iPad, removes the noise a camera's sensor adds to a RAW photograph in low light, before the film is exposed, so the grain in the print is the film's own. How much is removed follows the noise in the file, and a photograph with little noise is left as it is. Turning it off exposes the film to the sensor's noise as recorded. Does not apply to scanned negatives or to photographs that are not RAW. Included in saved edits and exports.",
+      "drives" : [
+
+      ],
+      "field" : "digitalDenoise",
+      "group" : "lens",
+      "kind" : "toggle",
+      "omitted" : {
+        "android" : "Android decodes RAW with LibRaw, which removes no noise",
+        "cli" : "not yet offered on the command line",
+        "finalcut" : "the host owns the frame's geometry and its colour corrector",
+        "resolve" : "the host owns the frame's geometry and its colour corrector",
+        "web" : "the browser decodes RAW with LibRaw, which removes no noise"
+      },
+      "persistedKey" : "digitalDenoise",
+      "restingOn" : true,
+      "scope" : "edit",
+      "section" : "lensCorrection",
+      "storedEncoding" : "same",
+      "surfaces" : [
+        "app",
+        "desktop"
+      ],
+      "title" : "Digital Denoise"
+    },
+    {
+      "availability" : "always",
       "detail" : "Correct lens distortion, dark corners, and color fringing.",
       "documentation" : "Enables the matched lens profile or the calibrated camera profile.",
       "drives" : [
