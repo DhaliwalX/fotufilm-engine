@@ -547,8 +547,10 @@ public enum RawDecode {
 
     /// That matrix, and the gains that balance the camera's channels for it.
     fileprivate static func cameraColour(description: String) -> (matrix: [Float], balance: [Float])? {
+        // Core Image drops the names of its colour spaces once an app has left the screen and come
+        // back. This step has always had this one where there was a name.
         guard let step = try? NSRegularExpression(
-            pattern: #"colormatch "Adobe RGB \(1998\) Linearized[^"\n]*"_to_workingspace[^\n]*\n\s*color_matrix r=\(([^)]*)\) g=\(([^)]*)\) b=\(([^)]*)\)"#),
+            pattern: #"colormatch "(?:Adobe RGB \(1998\) Linearized[^"\n]*)?"_to_workingspace[^\n]*\n\s*color_matrix r=\(([^)]*)\) g=\(([^)]*)\) b=\(([^)]*)\)"#),
               let anyStep = try? NSRegularExpression(
                 pattern: #"color_matrix r=\(([^)]*)\) g=\(([^)]*)\) b=\(([^)]*)\)"#)
         else { return nil }

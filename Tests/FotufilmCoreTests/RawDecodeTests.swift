@@ -70,6 +70,15 @@ final class RawDecodeCameraMatrixTests: XCTestCase {
         }
     }
 
+    func testReadsTheMatrixWithoutTheColourSpacesName() throws {
+        let named = try XCTUnwrap(RawDecode.cameraMatrix(description: "\(space)\n\(gain)\n\(space)\n\(camera)"))
+        let nameless = space.replacingOccurrences(of: "Adobe RGB (1998) Linearized", with: "")
+        XCTAssertEqual(RawDecode.cameraMatrix(
+            description: "\(nameless)\n\(gain)\n\(nameless)\n\(camera)"), named)
+        let other = space.replacingOccurrences(of: "Adobe RGB (1998) Linearized", with: "Display P3")
+        XCTAssertNil(RawDecode.cameraMatrix(description: "\(other)\n\(camera)"))
+    }
+
     func testRefusesWhatIsNotExactlyOneCameraMatrix() {
         for description in [
             "", "<CIImage: 0x1 extent [0 0 4 4]>", space, "\(space)\n\(gain)",
