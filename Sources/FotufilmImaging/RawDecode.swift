@@ -415,6 +415,109 @@ public enum RawDecode {
 
     private static let brightnessSampleEdge = 256
 
+    /// What Core Image would make of a camera RAW, for an app that develops the file with a decoder
+    /// of its own. Followed, the two pictures have the same colours, brightness and framing, and
+    /// either can stand in for the other.
+    public struct Development: Equatable, Sendable {
+        /// The picture's size on the sensor, before its turn upright.
+        public var width: Int
+        public var height: Int
+        public var orientation: CGImagePropertyOrientation
+        /// Gains for the camera's red, green and blue, green's at one.
+        public var balance: [Float]
+        /// Balanced camera RGB to linear Rec. 2020, nine values by rows (`cameraMatrix`).
+        public var matrix: [Float]
+        /// The file's samples without light, and at the light that becomes `gain`, out of 65535. A
+        /// decoder that unpacks the file to another scale has to bring these to it.
+        public var black: Float
+        public var white: Float
+        public var gain: Float
+        /// Whether lines are straightened, and the lens's dark corners brightened.
+        public var correctsLens: Bool
+        public var brightensCorners: Bool
+        public var recoversHighlights: Bool
+        /// The sensitivity the shot was taken at. Core Image smooths the noise in its colours.
+        public var iso: Float?
+        /// The size the picture is wanted at, as in `Recipe`: a larger one is reduced by the caller.
+        public var targetLongEdge: Int?
+
+        /// Reads the steps Core Image's picture is made of; nil without exactly one of each.
+        init?(description: String, size: CGSize, orientation: CGImagePropertyOrientation,
+              baselineExposure: Float, correctsLens: Bool, iso: Float?, recipe: Recipe) {
+            guard let camera = cameraColour(description: description),
+                  let range = values(after: "range=", in: description)?.first, range > 0,
+                  let blacks = values(after: "black=[", in: description), !blacks.isEmpty
+            else { return nil }
+            width = Int(size.width.rounded())
+            height = Int(size.height.rounded())
+            self.orientation = orientation
+            (matrix, balance) = camera
+            black = blacks.reduce(0, +) / Float(blacks.count) * 65535
+            white = black + 65535 / range
+            gain = exp2(baselineExposure)
+            self.correctsLens = correctsLens
+            brightensCorners = RawDecode.brightensCorners(description: description)
+            recoversHighlights = recipe.recoversHighlights
+            self.iso = iso
+            targetLongEdge = recipe.targetLongEdge
+        }
+    }
+
+    /// Develops a camera RAW in Core Image's place, before `Recipe.exposureEV`: extended linear
+    /// Rec. 2020, upright, with its corner at the origin, at `targetLongEdge` or larger. Nil leaves
+    /// the file to Core Image.
+    public typealias Developer = @Sendable (_ data: Data, _ development: Development) -> CIImage?
+
+    private static let developerLock = NSLock()
+    nonisolated(unsafe) private static var installedDeveloper: Developer?
+
+    /// The app's own decoder, asked before Core Image; nil for none.
+    public static var developer: Developer? {
+        get { developerLock.withLock { installedDeveloper } }
+        set { developerLock.withLock { installedDeveloper = newValue } }
+    }
+
+    /// How Core Image would develop `data` by `recipe`; nil where it does not say, and for a
+    /// picture that is more than one sensor reading: an Apple camera's, or a chosen neutral.
+    public static func development(data: Data, identifierHint: String? = nil,
+                                   recipe: Recipe) -> Development? {
+        guard recipe.neutralKelvin == nil, recipe.extendedDynamicRangeAmount == 0,
+              let filter = filter(data: data, identifierHint: identifierHint),
+              !filter.isLocalToneMapSupported else { return nil }
+        var whole = recipe
+        whole.targetLongEdge = nil
+        whole.exposureEV = 0
+        configure(filter, recipe: whole)
+        guard let image = filter.outputImage, filter.baselineExposure.isFinite else { return nil }
+        let exif = filter.properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
+        // Cameras differ in which of these they write, and the oldest one ends at 65535.
+        let speeds = (exif?[kCGImagePropertyExifISOSpeedRatings] as? [NSNumber] ?? [])
+            + [kCGImagePropertyExifISOSpeed, kCGImagePropertyExifRecommendedExposureIndex,
+               kCGImagePropertyExifStandardOutputSensitivity].compactMap { exif?[$0] as? NSNumber }
+        return Development(
+            description: image.debugDescription, size: filter.nativeSize,
+            orientation: filter.orientation, baselineExposure: filter.baselineExposure,
+            correctsLens: filter.isLensCorrectionSupported && filter.isLensCorrectionEnabled,
+            iso: speeds.map(\.floatValue).max(), recipe: recipe)
+    }
+
+    /// Whether Core Image undoes the lens's dark corners: by a map, by a table, or by powers of the
+    /// radius, which are all zero where the camera was told not to.
+    fileprivate static func brightensCorners(description: String) -> Bool {
+        if description.contains("GainMapParametric") {
+            return values(after: "k=[", in: description)?.contains { $0 != 0 } ?? true
+        }
+        return description.contains("GainMap") || description.contains("vignetteCorrection")
+    }
+
+    /// The numbers a description gives `name`; nil unless it gives them once.
+    fileprivate static func values(after name: String, in description: String) -> [Float]? {
+        let parts = description.components(separatedBy: " " + name)
+        guard parts.count == 2 else { return nil }
+        return parts[1].prefix { "0123456789.e-+ ".contains($0) }
+            .split(separator: " ").compactMap { Float($0) }
+    }
+
     /// The matrix Core Image developed a camera RAW with: camera RGB balanced on the shot's white
     /// to linear Rec. 2020, nine values by rows, each row adding up to one. Core Image fits it to
     /// the shot's light and states it nowhere but in the description of its image, before or after
@@ -427,6 +530,11 @@ public enum RawDecode {
     /// that its result is in. It takes the camera's unbalanced channels, so the white that comes out
     /// neutral is where its inverse sends (1, 1, 1). An exposure gain is a diagonal step beside it.
     static func cameraMatrix(description: String) -> [Float]? {
+        cameraColour(description: description)?.matrix
+    }
+
+    /// That matrix, and the gains that balance the camera's channels for it.
+    fileprivate static func cameraColour(description: String) -> (matrix: [Float], balance: [Float])? {
         guard let step = try? NSRegularExpression(
             pattern: #"colormatch "Adobe RGB \(1998\) Linearized[^"\n]*"_to_workingspace[^\n]*\n\s*color_matrix r=\(([^)]*)\) g=\(([^)]*)\) b=\(([^)]*)\)"#),
               let anyStep = try? NSRegularExpression(
@@ -459,13 +567,14 @@ public enum RawDecode {
             (c2 + (m[1] * m[6] - m[0] * m[7]) + (m[0] * m[4] - m[1] * m[3])) / determinant,
         ]
         guard white.allSatisfy({ $0 > 0.02 && $0 < 50 }) else { return nil }
-        return (0..<9).map { index in
+        let matrix = (0..<9).map { index in
             let row = index / 3, column = index % 3
             let mixed = (0..<3).reduce(0.0) {
                 $0 + adobeRGBToRec2020[row * 3 + $1] * m[$1 * 3 + column]
             }
             return Float(mixed * white[column])
         }
+        return (matrix, white.map { Float(white[1] / $0) })
     }
 
     /// Linear Adobe RGB (1998) to linear Rec. 2020, both on D65.

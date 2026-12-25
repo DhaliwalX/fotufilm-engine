@@ -603,7 +603,7 @@ enum FilmRender {
             ? CameraProfileCorrection.sensorObservation(
                 camera: source.camera,
                 sceneKelvin: decodeKelvin,
-                decoderMatrix: RawDecode.cameraMatrix(of: decoded))
+                decoderMatrix: RawDecode.cameraMatrix(of: decoded) ?? source.developedMatrix)
             : nil
         // Capture metadata remains a decode fact. Film exposure uses the edit's independent
         // Source Illuminant; changing it does not invalidate or re-demosaic these pixels.
@@ -1751,6 +1751,51 @@ struct PhotoSource: @unchecked Sendable {
             return made
         }
     }
+
+    /// What the app's own decoder (`RawDecode.developer`) made of this RAW, kept across copies: the
+    /// last picture for the whole frame at a size, and the last at every pixel.
+    private let developed = Developed()
+
+    private final class Developed: @unchecked Sendable {
+        private struct Key: Equatable { var longEdge: Int?, correctsLens: Bool? }
+        private let lock = NSLock()
+        private var developments: [(key: Key, value: RawDecode.Development?)] = []
+        private var pictures: [(key: Key, image: CIImage?)] = []
+        private var matrix: [Float]?
+
+        var cameraMatrix: [Float]? { lock.withLock { matrix } }
+
+        /// Nil where there is no such decoder, or it left the file to Core Image.
+        func image(_ data: Data, hint: String?, longEdge: Int?, correctsLens: Bool?) -> CIImage? {
+            guard let developer = RawDecode.developer else { return nil }
+            lock.lock()
+            defer { lock.unlock() }
+            let key = Key(longEdge: longEdge, correctsLens: correctsLens)
+            if let kept = pictures.first(where: { $0.key == key }) { return kept.image }
+            let lens = Key(longEdge: nil, correctsLens: correctsLens)
+            let development: RawDecode.Development?
+            if let known = developments.first(where: { $0.key == lens }) {
+                development = known.value
+            } else {
+                development = RawDecode.development(data: data, identifierHint: hint,
+                                                    recipe: .init(correctsLens: correctsLens))
+                developments.append((lens, development))
+            }
+            let image = development.flatMap { whole -> CIImage? in
+                var sized = whole
+                sized.targetLongEdge = longEdge
+                return developer(data, sized)
+            }
+            if image != nil { matrix = development?.matrix }
+            pictures.removeAll { ($0.key.longEdge == nil) == (longEdge == nil) }
+            pictures.append((key, image))
+            return image
+        }
+    }
+
+    /// The matrix of the app's own decode, which its picture does not state.
+    var developedMatrix: [Float]? { developed.cameraMatrix }
+
     var camera: CameraIdentity? { descriptor.camera }
     var orientation: CGImagePropertyOrientation { descriptor.orientation }
     var pixelSize: CGSize { descriptor.pixelSize }
@@ -1921,6 +1966,11 @@ struct PhotoSource: @unchecked Sendable {
         if case .scan(let document) = payload {
             // The scan as scanned: what a picture of the negative itself shows.
             decoded = document.image
+        } else if isRaw, neutralKelvin == nil, let data,
+                  let own = developed.image(data, hint: rawHint, longEdge: longEdge,
+                                            correctsLens: correctingLens) {
+            decoded = rawExposureEV == 0 ? own
+                : own.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: rawExposureEV])
         } else if isRaw, let data {
             decoded = RawDecode.image(data: data, identifierHint: rawHint,
                                       recipe: RawDecode.Recipe(

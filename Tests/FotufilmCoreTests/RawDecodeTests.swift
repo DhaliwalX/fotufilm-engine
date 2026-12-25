@@ -82,6 +82,53 @@ final class RawDecodeCameraMatrixTests: XCTestCase {
         }
         XCTAssertNil(RawDecode.cameraMatrix(of: CIImage(color: .red)))
     }
+
+    private let sensor = """
+              kernel deBayer_v8( src, black=[0.0078126 0.0078126 0.0078126 0.0078126], range=4.12923, \
+    phase=[0 1], size=[5088 3392], crop=[0 0 5088 3392]) outputFormat=RGBAh extent=[0 0 5088 3392]
+    """
+
+    private func development(_ steps: String...) -> RawDecode.Development? {
+        RawDecode.Development(
+            description: steps.joined(separator: "\n"), size: CGSize(width: 5088, height: 3392),
+            orientation: .right, baselineExposure: 1, correctsLens: true,
+            iso: 400, recipe: .init(targetLongEdge: 1024))
+    }
+
+    func testReadsHowAnotherDecoderWouldMakeTheSamePicture() throws {
+        let read = try XCTUnwrap(development(space, camera, sensor))
+        XCTAssertEqual(read.matrix, RawDecode.cameraMatrix(description: "\(space)\n\(camera)"))
+        for (gain, expected) in zip(read.balance, [1.54199, 1, 2.43262] as [Float]) {
+            XCTAssertEqual(gain, expected, accuracy: 1e-4)
+        }
+        XCTAssertEqual(read.black, 512, accuracy: 0.1)
+        XCTAssertEqual(read.white, 16383, accuracy: 0.5)
+        XCTAssertEqual([read.gain, Float(read.width), Float(read.height)], [2, 5088, 3392])
+        XCTAssertEqual(read.orientation, .right)
+        XCTAssertEqual(read.targetLongEdge, 1024)
+        XCTAssertEqual(read.iso, 400)
+        XCTAssertTrue(read.correctsLens)
+
+        XCTAssertNil(development(space, camera), "no sensor")
+        XCTAssertNil(development(space, camera, sensor, sensor), "two sensor readings")
+        XCTAssertNil(development(sensor), "no colours")
+    }
+
+    func testReadsWhetherTheCornersAreBrightened() throws {
+        let powers = "  colorkernel GainMapParametric( inp, params=[2784 1856 0 8.9e-08], k=[0.2 0.3 0 0])"
+        let none = powers.replacingOccurrences(of: "0.2 0.3", with: "0 0")
+        let table = "  kernel vignetteCorrectionTable( s, vmap, parms=[2448 1632 0.0034 0.5])"
+        let map = "  colorkernel GainMap( inp, mask)"
+        for (step, expected) in [(powers, true), (none, false), (table, true), (map, true), ("", false)] {
+            let read = try XCTUnwrap(development(space, camera, step, sensor))
+            XCTAssertEqual(read.brightensCorners, expected, step)
+        }
+    }
+
+    func testAPhotographIsLeftToCoreImageForAChosenNeutral() {
+        XCTAssertNil(RawDecode.development(data: Data(), recipe: .init()))
+        XCTAssertNil(RawDecode.development(data: Data([1, 2, 3]), recipe: .init(neutralKelvin: 5000)))
+    }
 }
 #endif
 
