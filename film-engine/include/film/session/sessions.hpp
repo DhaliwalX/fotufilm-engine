@@ -772,7 +772,7 @@ private:
     compute::GpuTextureHandle              tex_out_{};
     compute::GpuBufferHandle               ubo_unmix_{};
     compute::GpuBufferHandle               buf_mono_lut_{};
-    std::array<compute::GpuBufferHandle, 5> ubo_denoise_{};
+    std::array<compute::GpuBufferHandle, 6> ubo_denoise_{};
     compute::GpuBufferHandle               ubo_meter_grid_{};
     compute::GpuBufferHandle               buf_meter_grid_{};
     compute::GpuBufferHandle               ubo_medium_mtf_{};

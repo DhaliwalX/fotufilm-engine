@@ -4,9 +4,10 @@ import Foundation
 ///
 /// Mirrors `ScanDenoiseDensityU16.slang` and `ScanDenoiseDensityMonoR32F.slang` in
 /// `film-engine/shaders` with consecutive power-of-2 octaves scaled to full-frame physical size,
-/// a 5-tap median opponent-chroma center guide (for single-pixel speckle removal and isoluminant
-/// edge preservation), density-dependent shadow + dense-highlight SNR weighting, explicit validity
-/// masking, and banded-with-halo execution so 48 MP exports run in bounded memory with zero seams.
+/// a 5-tap median opponent-chroma center guide on the one-pixel octave (for speckle removal),
+/// colour limits that narrow with each octave so small coloured detail survives, density-dependent
+/// shadow + dense-highlight SNR weighting, explicit validity masking, and banded-with-halo
+/// execution so 48 MP exports run in bounded memory with zero seams.
 public enum NegativeScanDenoise {
     public static let range: ClosedRange<Float> = 0...1
     public static let defaultChroma: Float = 0.5
@@ -18,6 +19,21 @@ public enum NegativeScanDenoise {
         public let step: Int
         public let chromaWeight: Float
         public let lumaWeight: Float
+    }
+
+    // Colour-noise tuning, mirrored from `film_scanner.cpp`. The first octave takes the speckle out
+    // with wide colour limits; each later one, already cleaner, is held closer to the colour it is
+    // centred on so small coloured detail is not averaged into its surroundings.
+    private static let chromaReach: Float = 8 // px at a 2000 px long edge
+    private static let chromaMaxStep: Float = 32
+    private static let chromaFirstWidth: Float = 2
+    private static let chromaWidthDecay: Float = 0.6
+    private static let chromaMinWidth: Float = 0.15
+
+    /// Share of the filtered colour used: 0 at 0%, 0.875 at 50%, 1 at 100%.
+    private static func chromaBlend(_ strength: Float) -> Float {
+        let rest = 1 - strength
+        return 1 - rest * rest * rest
     }
 
     // 2048-entry lookup table for exp(-x) on [0, 12] (max linear-interp error < 1e-5, ~5x faster than scalar expf).
@@ -66,12 +82,12 @@ public enum NegativeScanDenoise {
         let sizeMult = exp2((safeSize - 0.5) * 2.0) // 0.5x .. 2.0x
         let fullLong = Float(max(max(fullWidth, fullHeight), 2000))
         let scale = fullLong / 2000.0
-        let maxC: Float = chromaNr > 0.001 ? min(max(4.0 * scale * sizeMult, 1.0), 16.0) : 0
+        let maxC: Float = chromaNr > 0.001 ? min(max(chromaReach * scale * sizeMult, 1.0), chromaMaxStep) : 0
         let maxL: Float = lumaNr > 0.001 ? min(max(2.0 * scale * sizeMult, 1.0), 8.0) : 0
 
         var result: [PassSpec] = []
-        result.reserveCapacity(5)
-        for step in [1, 2, 4, 8, 16] {
+        result.reserveCapacity(6)
+        for step in [1, 2, 4, 8, 16, 32] {
             let sf = Float(step)
             let half = sf * 0.5
             let wc: Float = maxC <= 0 ? 0
@@ -219,7 +235,8 @@ public enum NegativeScanDenoise {
                 let inv2Guide = 0.5 / (sigmaYGuide * sigmaYGuide)
 
                 for (pi, spec) in passList.enumerated() {
-                    let cBlend = chromaNr * spec.chromaWeight
+                    let cBlend = chromaBlend(chromaNr) * spec.chromaWeight
+                    let chromaWidth = max(chromaMinWidth, chromaFirstWidth * pow(chromaWidthDecay, Float(pi)))
                     let lBlend = lumaBaseBlend * spec.lumaWeight
                     if cBlend <= 0.001 && lBlend <= 0.001 { continue }
                     let stride = max(spec.step, 1)
@@ -260,8 +277,8 @@ public enum NegativeScanDenoise {
                                                     let denseBoost = smoothstep(1.45, 2.45, l0)
                                                     let snrC = 1.0 + 0.70 * shadowBoost + 0.55 * denseBoost
                                                     let snrL = 1.0 + 0.50 * shadowBoost + 0.35 * denseBoost
-                                                    let sigmaU = (0.055 + 0.125 * cCurve) * detailMult * snrC
-                                                    let sigmaV = (0.070 + 0.165 * cCurve) * detailMult * snrC
+                                                    let sigmaU = (0.055 + 0.125 * cCurve) * detailMult * snrC * chromaWidth
+                                                    let sigmaV = (0.070 + 0.165 * cCurve) * detailMult * snrC * chromaWidth
                                                     let sigmaY = (0.028 + 0.068 * lCurve) * detailMult * snrL * passScale
                                                     let inv2U = 0.5 / (sigmaU * sigmaU)
                                                     let inv2V = 0.5 / (sigmaV * sigmaV)
@@ -271,10 +288,11 @@ public enum NegativeScanDenoise {
                                                     let nx1 = x
                                                     let nx2 = max(0, min(width - 1, x + stride))
 
-                                                    // 5-tap median (center, N, S, E, W) chroma reference.
+                                                    // 5-tap median (center, N, S, E, W) chroma reference, on the one-pixel
+                                                    // octave only: further apart it votes small coloured detail out.
                                                     var uRef = u0
                                                     var vRef = v0
-                                                    if cBlend > 0.001 {
+                                                    if cBlend > 0.001 && stride == 1 {
                                                         @inline(__always)
                                                         func cardinalUV(_ ni: Int) -> (Float, Float) {
                                                             let cn = sc[ni], mn = sm[ni], yn = sy[ni]

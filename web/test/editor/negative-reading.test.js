@@ -686,7 +686,7 @@ test("quick wins: 2-point shadow neutral, slopes, balance strength, timing, back
 
   // Consecutive octaves at 4000 px have zero skipped step=4 octave.
   const passes4k = denoisePasses(4000, 3000, 0.5, 0.75, 0.3, false);
-  assert.deepEqual(passes4k.map((p) => p.step), [1, 2, 4, 8]);
+  assert.deepEqual(passes4k.map((p) => p.step), [1, 2, 4, 8, 16]);
   assert.ok(denoiseHaloRadius(4000, 3000, 1.0, 0.5, 0, false) > denoiseHaloRadius(4000, 3000, 0.0, 0.5, 0, false));
 
   const w = 32, h = 32;

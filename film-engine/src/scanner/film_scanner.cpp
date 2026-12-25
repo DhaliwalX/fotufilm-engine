@@ -459,6 +459,21 @@ bool FilmScanner::initPipelines(bool fail_on_archive_miss) {
 }
 
 namespace {
+// Colour-noise tuning, mirrored by `NegativeScanDenoise` in Swift. The first octave takes the
+// speckle out with wide colour limits; each later one, already cleaner, is held closer to the
+// colour it is centred on so small coloured detail is not averaged into its surroundings.
+constexpr float kChromaReach       = 8.0f;  // px at a 2000 px long edge
+constexpr float kChromaMaxStep     = 32.0f;
+constexpr float kChromaFirstWidth  = 2.0f;
+constexpr float kChromaWidthDecay  = 0.6f;
+constexpr float kChromaMinWidth    = 0.15f;
+
+// Share of the filtered colour used: 0 at 0%, 0.875 at 50%, 1 at 100%.
+float chromaBlend(float strength) noexcept {
+    const float rest = 1.0f - strength;
+    return 1.0f - rest * rest * rest;
+}
+
 struct DenoisePassSpec {
     uint32_t step;
     float    chroma_weight;
@@ -476,12 +491,12 @@ std::vector<DenoisePassSpec> buildDenoisePasses(uint32_t full_w, uint32_t full_h
     const float sizeMult = std::exp2((size - 0.5f) * 2.0f); // 0.5x .. 2.0x
     const float fullLong = static_cast<float>(std::max<uint32_t>(std::max(full_w, full_h), 2000u));
     const float scale = fullLong / 2000.0f;
-    // Consecutive power-of-2 octaves (1, 2, 4, 8, 16) scaled continuously to full-frame physical size
+    // Consecutive power-of-2 octaves (1 to 32) scaled continuously to full-frame physical size
     // so preview, 100% ROI zoom, and full export filter the same film area with zero pass-band holes.
-    const float maxC = (chromaNr > 0.001f) ? std::clamp(4.0f * scale * sizeMult, 1.0f, 16.0f) : 0.0f;
+    const float maxC = (chromaNr > 0.001f) ? std::clamp(kChromaReach * scale * sizeMult, 1.0f, kChromaMaxStep) : 0.0f;
     const float maxL = (lumaNr   > 0.001f) ? std::clamp(2.0f * scale * sizeMult, 1.0f, 8.0f)  : 0.0f;
 
-    constexpr uint32_t kSteps[5] = {1u, 2u, 4u, 8u, 16u};
+    constexpr uint32_t kSteps[6] = {1u, 2u, 4u, 8u, 16u, 32u};
     for (uint32_t step : kSteps) {
         const float sf = static_cast<float>(step);
         const float half = sf * 0.5f;
@@ -950,16 +965,19 @@ PreparedScanUnmix FilmScanner::prepareScanUnmix(uint32_t src_width,
             const auto& spec = denoisePasses[i];
             const bool applyLuma = spec.luma_weight > 0.01f && lumaNr > 0.001f;
             const bool isFinal   = (i + 1u == denoisePasses.size());
+            // Neighbours further apart than one pixel would vote small coloured detail out.
+            const bool medianRef = spec.step == 1u;
             ScanDenoiseParamsGPU dp{};
             dp.width           = effRoi.w;
             dp.height          = effRoi.h;
             dp.step_px         = spec.step;
-            dp.flags           = (applyLuma ? 1u : 0u) | (isFinal ? 2u : 0u);
+            dp.flags           = (applyLuma ? 1u : 0u) | (isFinal ? 2u : 0u) | (medianRef ? 4u : 0u);
             dp.chroma_strength = chromaNr;
             dp.luma_strength   = lumaNr;
             dp.detail_preserve = detailPreserve;
             dp.pass_luma_scale = std::max(0.45f, std::pow(0.80f, static_cast<float>(i)));
-            dp.chroma_blend    = chromaNr * spec.chroma_weight;
+            dp.chroma_blend    = chromaBlend(chromaNr) * spec.chroma_weight;
+            dp.chroma_width    = std::max(kChromaMinWidth, kChromaFirstWidth * std::pow(kChromaWidthDecay, static_cast<float>(i)));
             dp.luma_blend      = lumaBaseBlend * spec.luma_weight;
             dp.opaque_limit    = opaqueLim;
             out.denoise_params.push_back(dp);
