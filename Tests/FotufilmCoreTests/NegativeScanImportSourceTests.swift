@@ -160,6 +160,54 @@ final class NegativeScanImportSourceTests: XCTestCase {
                        .profile("sony-ilce-7cm2"))
     }
 
+    /// The matrix Core Image says it developed with is the one its pixels show: the decode of each
+    /// patch is that matrix of the sensor's channels, balanced on the file's white.
+    func testAPhotographsPixelsAreTheStatedMatrixOfItsSensorsChannels() throws {
+        let filter = try XCTUnwrap(RawDecode.filter(data: try raw(),
+                                                    identifierHint: "com.adobe.raw-image"))
+        RawDecode.configure(filter, recipe: .init(correctsLens: false, exposureEV: 0.5))
+        if filter.isLuminanceNoiseReductionSupported { filter.luminanceNoiseReductionAmount = 0 }
+        if filter.isColorNoiseReductionSupported { filter.colorNoiseReductionAmount = 0 }
+        let image = try XCTUnwrap(filter.outputImage)
+        let matrix = try XCTUnwrap(RawDecode.cameraMatrix(of: image))
+        XCTAssertEqual(RawDecode.cameraMatrix(of: image.transformed(by: .init(scaleX: 0.5, y: 0.5))),
+                       matrix)
+        for row in 0..<3 {
+            XCTAssertEqual(matrix[row * 3] + matrix[row * 3 + 1] + matrix[row * 3 + 2], 1,
+                           accuracy: 1e-4)
+        }
+        let width = Self.columns * Self.patch, height = Self.rows * Self.patch
+        guard Int(image.extent.width) == width, Int(image.extent.height) == height else {
+            throw XCTSkip("The decoder crops this file.")
+        }
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020))
+        var rgba = [Float](repeating: 0, count: width * height * 4)
+        CIContext().render(image, toBitmap: &rgba, rowBytes: width * 16, bounds: image.extent,
+                           format: .RGBAf, colorSpace: space)
+        func centre(_ index: Int) -> SIMD3<Float> {
+            let at = ((index / Self.columns * Self.patch + Self.patch / 2) * width
+                + index % Self.columns * Self.patch + Self.patch / 2) * 4
+            return SIMD3(rgba[at], rgba[at + 1], rgba[at + 2])
+        }
+        func mixed(_ index: Int) -> SIMD3<Float> {
+            let camera = Self.patches[index] / Self.neutral
+            return SIMD3((0..<3).map { row in
+                (0..<3).reduce(Float(0)) { $0 + matrix[row * 3 + $1] * camera[$1] }
+            })
+        }
+        // One gain for the whole picture, read off the neutral patch.
+        let gain = centre(0).y / mixed(0).y
+        XCTAssertGreaterThan(gain, 0)
+        for index in 0..<Self.patches.count {
+            let read = centre(index), expected = gain * mixed(index)
+            let level = max(expected.max(), 0.02)
+            for channel in 0..<3 {
+                XCTAssertEqual(read[channel] / level, expected[channel] / level, accuracy: 0.01,
+                               "patch \(index) channel \(channel)")
+            }
+        }
+    }
+
     func testTheCameraIsNamedUnderTheFilesTypeOrWithoutOne() throws {
         let data = try raw()
         let camera = CameraIdentity(make: "SONY", model: "ILCE-7CM2")

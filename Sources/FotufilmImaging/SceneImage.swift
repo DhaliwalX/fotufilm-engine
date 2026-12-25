@@ -21,8 +21,6 @@ public struct SceneImage {
     public var sceneChromaticity: SIMD2<Float>?
     /// The range the file declares above diffuse white; 1 for none.
     public var contentHeadroom: Float
-    /// The camera profile correction applied to a raw file, if one matched.
-    public var cameraProfile: CameraProfileCorrection.Resolved?
     /// Measured camera spectral observation for Vogel GPU Tier 1B Bayesian spectral upsampling
     /// (populated for any matched RAW camera, including at the 6504 K daylight anchor).
     public var cameraSensor: CameraSensorObservation? = nil
@@ -92,7 +90,6 @@ public struct SceneImage {
             var sceneKelvin: Float?
             var sceneChromaticity: SIMD2<Float>?
             var contentHeadroom: Float = 1
-            var profileCorrection: CameraProfileCorrection.Resolved?
             var cameraSensor: CameraSensorObservation?
             var associatedEXRColor: CIImage?
             var rawFilter: CIRAWFilter?
@@ -122,13 +119,12 @@ public struct SceneImage {
                                                                       exposureEV: rawExposureEV))
                 }
                 let cameraIdentity = RawDecode.cameraIdentity(url: url)
-                profileCorrection = CameraProfileCorrection.resolve(
-                    camera: cameraIdentity,
-                    sceneKelvin: sceneKelvin)
+                image = raw.outputImage
+                // Core Image already fits its matrix to the shot's light: the pixels stand.
                 cameraSensor = CameraProfileCorrection.sensorObservation(
                     camera: cameraIdentity,
-                    sceneKelvin: sceneKelvin)
-                image = raw.outputImage
+                    sceneKelvin: sceneKelvin,
+                    decoderMatrix: image.flatMap(RawDecode.cameraMatrix(of:)))
             } else {
                 associatedEXRColor = associatedOpenEXRColor(url: url)
                 if #available(macOS 14.0, *) {
@@ -208,9 +204,6 @@ public struct SceneImage {
                     rgba[pixel * 4 + 2] = scene.z
                 }
             }
-            if let corrected = profileCorrection {
-                CameraProfileCorrection.apply(corrected.matrix, toRGBA: &rgba)
-            }
             let measuredCameraEV: Float? = (isRaw && measureCameraBrightness)
                 ? RawDecode.cameraBrightnessEV(linearRec2020: rgba, width: width, height: height,
                                                url: url, filter: rawFilter) + rawExposureEV
@@ -218,7 +211,7 @@ public struct SceneImage {
             return (
                 SceneImage(rgba: rgba, width: width, height: height, sceneKelvin: sceneKelvin,
                            sceneChromaticity: sceneChromaticity, contentHeadroom: contentHeadroom,
-                           cameraProfile: profileCorrection, cameraSensor: cameraSensor,
+                           cameraSensor: cameraSensor,
                            cameraBrightnessEV: measuredCameraEV),
                 naturalWidth,
                 naturalHeight
@@ -256,7 +249,6 @@ public struct SceneImage {
         var sceneKelvin: Float?
         var sceneChromaticity: SIMD2<Float>?
         var contentHeadroom: Float = 1
-        var profileCorrection: CameraProfileCorrection.Resolved?
         var cameraSensor: CameraSensorObservation?
         var associatedEXRColor: CIImage?
         var rawFilter: CIRAWFilter?
@@ -276,13 +268,12 @@ public struct SceneImage {
                                                               correctsLens: correctsLens,
                                                               exposureEV: rawExposureEV))
             let cameraIdentity = RawDecode.cameraIdentity(url: url)
-            profileCorrection = CameraProfileCorrection.resolve(
-                camera: cameraIdentity,
-                sceneKelvin: sceneKelvin)
+            image = raw.outputImage
+            // Core Image already fits its matrix to the shot's light: the pixels stand.
             cameraSensor = CameraProfileCorrection.sensorObservation(
                 camera: cameraIdentity,
-                sceneKelvin: sceneKelvin)
-            image = raw.outputImage
+                sceneKelvin: sceneKelvin,
+                decoderMatrix: image.flatMap(RawDecode.cameraMatrix(of:)))
         } else {
             associatedEXRColor = associatedOpenEXRColor(url: url)
             if #available(macOS 14.0, *) {
@@ -360,16 +351,13 @@ public struct SceneImage {
                 rgba[pixel * 4 + 2] = scene.z
             }
         }
-        if let corrected = profileCorrection {
-            CameraProfileCorrection.apply(corrected.matrix, toRGBA: &rgba)
-        }
         let measuredCameraEV: Float? = (isRaw && measureCameraBrightness)
             ? RawDecode.cameraBrightnessEV(linearRec2020: rgba, width: width, height: height,
                                            url: url, filter: rawFilter) + rawExposureEV
             : nil
         return SceneImage(rgba: rgba, width: width, height: height, sceneKelvin: sceneKelvin,
                           sceneChromaticity: sceneChromaticity, contentHeadroom: contentHeadroom,
-                          cameraProfile: profileCorrection, cameraSensor: cameraSensor,
+                          cameraSensor: cameraSensor,
                           cameraBrightnessEV: measuredCameraEV)
     }
 }

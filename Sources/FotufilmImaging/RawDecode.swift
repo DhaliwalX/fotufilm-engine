@@ -415,6 +415,66 @@ public enum RawDecode {
 
     private static let brightnessSampleEdge = 256
 
+    /// The matrix Core Image developed a camera RAW with: camera RGB balanced on the shot's white
+    /// to linear Rec. 2020, nine values by rows, each row adding up to one. Core Image fits it to
+    /// the shot's light and states it nowhere but in the description of its image, before or after
+    /// geometry and scaling. Nil when the description does not hold exactly one such matrix.
+    public static func cameraMatrix(of image: CIImage) -> [Float]? {
+        cameraMatrix(description: image.debugDescription)
+    }
+
+    /// The step reads `color_matrix r=(…) g=(…) b=(…)` under the conversion from linear Adobe RGB
+    /// that its result is in. It takes the camera's unbalanced channels, so the white that comes out
+    /// neutral is where its inverse sends (1, 1, 1). An exposure gain is a diagonal step beside it.
+    static func cameraMatrix(description: String) -> [Float]? {
+        guard let step = try? NSRegularExpression(
+            pattern: #"colormatch "Adobe RGB \(1998\) Linearized[^"\n]*"_to_workingspace[^\n]*\n\s*color_matrix r=\(([^)]*)\) g=\(([^)]*)\) b=\(([^)]*)\)"#),
+              let anyStep = try? NSRegularExpression(
+                pattern: #"color_matrix r=\(([^)]*)\) g=\(([^)]*)\) b=\(([^)]*)\)"#)
+        else { return nil }
+        let text = description as NSString
+        func matrices(_ expression: NSRegularExpression) -> [[Double]] {
+            expression.matches(in: description, range: NSRange(location: 0, length: text.length))
+                .compactMap { match in
+                    let rows = (1...3).map { row in
+                        text.substring(with: match.range(at: row))
+                            .split(separator: " ").compactMap { Double($0) }
+                    }
+                    guard rows.allSatisfy({ $0.count == 4 }) else { return nil }
+                    let m = rows.flatMap { $0.prefix(3) }
+                    // Only a mix of channels is a camera's matrix.
+                    return [1, 2, 3, 5, 6, 7].contains { m[$0] != 0 } ? m : nil
+                }
+        }
+        // Another mixing step anywhere would leave this one short of the whole matrix.
+        guard matrices(anyStep).count == 1, let m = matrices(step).first else { return nil }
+
+        let c0 = m[4] * m[8] - m[5] * m[7], c1 = m[5] * m[6] - m[3] * m[8]
+        let c2 = m[3] * m[7] - m[4] * m[6]
+        let determinant = m[0] * c0 + m[1] * c1 + m[2] * c2
+        guard determinant.isFinite, abs(determinant) > 1e-6 else { return nil }
+        let white = [
+            (c0 + (m[2] * m[7] - m[1] * m[8]) + (m[1] * m[5] - m[2] * m[4])) / determinant,
+            (c1 + (m[0] * m[8] - m[2] * m[6]) + (m[2] * m[3] - m[0] * m[5])) / determinant,
+            (c2 + (m[1] * m[6] - m[0] * m[7]) + (m[0] * m[4] - m[1] * m[3])) / determinant,
+        ]
+        guard white.allSatisfy({ $0 > 0.02 && $0 < 50 }) else { return nil }
+        return (0..<9).map { index in
+            let row = index / 3, column = index % 3
+            let mixed = (0..<3).reduce(0.0) {
+                $0 + adobeRGBToRec2020[row * 3 + $1] * m[$1 * 3 + column]
+            }
+            return Float(mixed * white[column])
+        }
+    }
+
+    /// Linear Adobe RGB (1998) to linear Rec. 2020, both on D65.
+    private static let adobeRGBToRec2020: [Double] = [
+        0.877333842, 0.077493707, 0.045172452,
+        0.096622591, 0.891527320, 0.011850088,
+        0.022921063, 0.043036685, 0.934042252,
+    ]
+
     /// Whether the ImageIO properties describe a non-Apple Linear DNG (already demosaiced /
     /// potentially display-referred, such as a Lightroom export).
     private static func isNonAppleLinearDNG(source: CGImageSource, filter: CIRAWFilter?) -> Bool {

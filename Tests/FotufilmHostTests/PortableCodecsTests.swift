@@ -2,6 +2,7 @@
 import XCTest
 @testable import FotufilmHost
 import FotufilmCore
+import CFotufilmCodecs
 
 /// The portable codecs Linux opens and exports photographs with: every still written is read back
 /// as the linear Rec. 2020 light it encodes, upright, with the capture records the policy keeps.
@@ -268,6 +269,48 @@ final class PortableCodecsTests: XCTestCase {
         XCTAssertEqual(unmeasured.camera, CameraIdentity(make: "Unmeasured", model: "Camera"))
         XCTAssertEqual(unmeasured.matrix, matrix)
         XCTAssertEqual(unmeasured.setup(light: .white).camera, .generic)
+    }
+
+    /// The film recovers a measured camera's own channels from the matrix stated with a photograph,
+    /// so it is the one its pixels were made with: a fixed matrix with the correction for the
+    /// shot's light, a DNG's as it is, which already follows that light.
+    func testAPhotographStatesTheMatrixItsPixelsWereMadeWith() throws {
+        let camera = CameraIdentity(make: "SONY", model: "ILCE-7CM2")
+        let colour = SIMD3<Float>(0.4, 0.2, 0.1)
+        let base: [Float] = [0.82, 0.13, 0.05, 0.04, 0.88, 0.08, -0.02, 0.10, 0.92]
+        func mixed(_ m: [Float]) -> [Float] {
+            (0..<3).map { m[$0 * 3] * colour.x + m[$0 * 3 + 1] * colour.y + m[$0 * 3 + 2] * colour.z }
+        }
+        for followsLight in [false, true] {
+            var photograph = PortableCodecs.Decoded(rgba: mixed(base) + [1], width: 1, height: 1,
+                                                    isRAW: true, contentHeadroom: 1,
+                                                    sceneKelvin: 3200)
+            photograph.camera = camera
+            photograph.cameraMatrix = base
+            photograph.cameraMatrixFollowsLight = followsLight
+            photograph.applyCameraProfile()
+            let sensor = try XCTUnwrap(photograph.cameraSensor)
+            XCTAssertEqual(sensor.profileID, "sony-ilce-7cm2")
+            let stated = try XCTUnwrap(sensor.cameraToRec2020)
+            let expected = mixed(stated)
+            for channel in 0..<3 {
+                XCTAssertEqual(photograph.rgba[channel], expected[channel], accuracy: 1e-5)
+            }
+            let moved = zip(stated, base).map { abs($0 - $1) }.max() ?? 0
+            if followsLight { XCTAssertLessThan(moved, 1e-5) } else { XCTAssertGreaterThan(moved, 0.01) }
+        }
+
+        let url = temporary("dng")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try dng(make: "SONY", model: "ILCE-7CM2", colour: colour,
+                neutral: SIMD3(0.5, 1, 0.25)).write(to: url)
+        let decoded = try PortableCodecs.decode(url, options: UInt32(FFC_DECODE_SCENE))
+        XCTAssertTrue(decoded.cameraMatrixFollowsLight)
+        let image = try PortableImageDecoder().decode(url)
+        let matrix = try XCTUnwrap(image.cameraSensor?.cameraToRec2020)
+        for (stated, own) in zip(matrix, try XCTUnwrap(decoded.cameraMatrix)) {
+            XCTAssertEqual(stated, own, accuracy: 1e-4)
+        }
     }
 
     func testCapabilitiesOfferImportAndExport() {

@@ -32,6 +32,59 @@ final class RawDecodeRecipeTests: XCTestCase {
     }
 }
 
+#if canImport(CoreImage)
+/// Reading the camera's matrix out of what Core Image says of a decode.
+final class RawDecodeCameraMatrixTests: XCTestCase {
+    private let camera = """
+                color_matrix r=(2.23776 -0.43783 -0.0325616 0) g=(-0.391693 1.82737 -1.39474 0) \
+    b=(-0.0496269 -0.546963 3.84146 0) a=(0 0 0 1) extent=[0 0 5088 3392] recipe=B9BDEB04
+    """
+    private let gain = """
+              color_matrix r=(1.18921 0 0 0) g=(0 1.18921 0 0) b=(0 0 1.18921 0) a=(0 0 0 1) \
+    bias=(-0.003 -0.003 -0.003 0) extent=[0 0 5088 3392] recipe=0F085DA7
+    """
+    private let space = """
+            colormatch "Adobe RGB (1998) Linearized"_to_workingspace extent=[0 0 5088 3392] recipe=D2
+    """
+
+    func testReadsTheBalancedMatrixInRec2020() throws {
+        // Balanced on 1.54199, 1, 2.43262: the white this matrix makes neutral.
+        let balance: [Double] = [1.54199, 1, 2.43262]
+        let adobe: [[Double]] = [[2.23776, -0.43783, -0.0325616], [-0.391693, 1.82737, -1.39474],
+                                 [-0.0496269, -0.546963, 3.84146]]
+        for description in ["\(space)\n\(camera)", "\(space)\n\(gain)\n\(space)\n\(camera)"] {
+            let matrix = try XCTUnwrap(RawDecode.cameraMatrix(description: description))
+            // Rec. 2020 back to linear Adobe RGB, by its two spaces' primaries.
+            let back: [[Double]] = [[1.1515, -0.0975, -0.0540], [-0.1245, 1.1329, -0.0084],
+                                    [-0.0225, -0.0498, 1.0723]]
+            for row in 0..<3 {
+                XCTAssertEqual(matrix[row * 3] + matrix[row * 3 + 1] + matrix[row * 3 + 2], 1,
+                               accuracy: 1e-5)
+                for column in 0..<3 {
+                    let read = (0..<3).reduce(0.0) {
+                        $0 + back[row][$1] * Double(matrix[$1 * 3 + column])
+                    }
+                    XCTAssertEqual(read, adobe[row][column] / balance[column], accuracy: 1e-3)
+                }
+            }
+        }
+    }
+
+    func testRefusesWhatIsNotExactlyOneCameraMatrix() {
+        for description in [
+            "", "<CIImage: 0x1 extent [0 0 4 4]>", space, "\(space)\n\(gain)",
+            // Two mixing steps; a mix in a space it does not name; an unreadable one.
+            "\(space)\n\(camera)\n\(space)\n\(camera)", camera,
+            "\(space)\n\(camera.replacingOccurrences(of: "2.23776", with: "nan"))",
+            "\(space)\n\(camera.replacingOccurrences(of: "2.23776 ", with: ""))",
+        ] {
+            XCTAssertNil(RawDecode.cameraMatrix(description: description), description)
+        }
+        XCTAssertNil(RawDecode.cameraMatrix(of: CIImage(color: .red)))
+    }
+}
+#endif
+
 final class RawDecodeScaleTests: XCTestCase {
     func testAPreviewDoesNotDemosaicTheWholeSensor() {
         let scale = RawDecode.scaleFactor(nativeLongEdge: 9504, targetLongEdge: 1024)

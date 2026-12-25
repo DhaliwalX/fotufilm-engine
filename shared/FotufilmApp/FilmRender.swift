@@ -592,29 +592,18 @@ enum FilmRender {
         let width = Int(extent.width), height = Int(extent.height)
         guard width > 0, height > 0 else { return nil }
 
-        // The illuminant-aware profile delta, applied where the scene-linear working samples are
-        // laid down so every consumer — develop, metering, auto adjust — sees the same light.
-        // Decoded stills are already colorimetric under the file's white balance, so only the
-        // delta against the profile's daylight anchor is valid; when the camera is unknown, the
-        // temperature unstated, or the interpolated profile is exactly its daylight anchor,
-        // nothing runs and the buffer stays bit-identical. It is pointwise, so it goes on band by
-        // band with the rasterise rather than as a second walk over the finished frame.
+        // Core Image develops a RAW with a matrix it already fits to the shot's light, so the
+        // samples stand as decoded. A measured camera states that matrix beside its sensitivities,
+        // and the film's exposure recovers the sensor's own values from it.
         let decodeKelvin = source.isRaw
             ? fixedCaptureIlluminant
                 ?? source.descriptor.asShotKelvin
             : nil
-        // The profile delta belongs to the decode: it interpolates the camera's own matrices at
-        // the light the file was neutralized against. The film's light is a separate statement,
-        // and only it decides which spectral exposure table the emulsion integrates.
-        let profileDelta = source.isRaw
-            ? CameraProfileCorrection.resolve(
-                camera: source.camera,
-                sceneKelvin: decodeKelvin)
-            : nil
         let cameraSensor = source.isRaw
             ? CameraProfileCorrection.sensorObservation(
                 camera: source.camera,
-                sceneKelvin: decodeKelvin)
+                sceneKelvin: decodeKelvin,
+                decoderMatrix: RawDecode.cameraMatrix(of: decoded))
             : nil
         // Capture metadata remains a decode fact. Film exposure uses the edit's independent
         // Source Illuminant; changing it does not invalidate or re-demosaic these pixels.
@@ -627,7 +616,7 @@ enum FilmRender {
             return nil
         }
         let deferPlainDenoise = plainScan?.needsDenoise == true
-        /// One band of scene, finished: rendered into scratch, colour-corrected there, and
+        /// One band of scene, finished: rendered into scratch, prepared there, and
         /// written to the buffer through its file — see `MappedBuffer.write` for why not
         /// through the mapping — in that order, exactly as the whole-frame version did it.
         func rasterizeBand(_ band: UnsafeMutableRawPointer, byteOffset: Int, byteCount: Int) {
@@ -643,16 +632,8 @@ enum FilmRender {
                     print("FilmRender plain negative failed: \(error.localizedDescription)")
                 }
             }
-            if let profileDelta, !deferPlainDenoise {
-                let base = band.assumingMemoryBound(to: Float.self)
-                CameraProfileCorrection.apply(
-                    profileDelta.matrix,
-                    toRGBA: UnsafeMutableBufferPointer(
-                        start: base, count: byteCount / MemoryLayout<Float>.size))
-            }
             buffer.write(from: band, byteOffset: byteOffset, byteCount: byteCount)
         }
-        if let profileDelta { CameraProfileCorrection.trace(profileDelta) }
 
         let pixels = buffer
         var watermark: RowWatermark?
@@ -704,9 +685,6 @@ enum FilmRender {
                         samples, width: width, height: height, light: nil, plain: denoisedPlain)
                 } catch {
                     print("FilmRender plain negative failed: \(error.localizedDescription)")
-                }
-                if let profileDelta {
-                    CameraProfileCorrection.apply(profileDelta.matrix, toRGBA: samples)
                 }
             }
         }

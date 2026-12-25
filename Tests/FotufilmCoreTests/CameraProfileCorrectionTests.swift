@@ -90,6 +90,34 @@ final class CameraProfileCorrectionTests: XCTestCase {
         }
     }
 
+    // MARK: The sensor observation states the matrix the pixels were made with
+
+    func testTheObservationCarriesTheDecodersOwnMatrix() throws {
+        unsetenv("FOTUFILM_PROFILE_OFF")
+        let fitted = try XCTUnwrap(CameraProfileCorrection.sensorObservation(
+            camera: sonyCamera, sceneKelvin: 3200))
+        let stated = try XCTUnwrap(CameraProfileCorrection.sensorObservation(
+            camera: sonyCamera, sceneKelvin: 3200, decoderMatrix: base))
+        XCTAssertEqual(stated.profileID, fitted.profileID)
+        XCTAssertEqual(stated.captureKelvin, fitted.captureKelvin)
+        XCTAssertNotEqual(stated.cameraToRec2020, fitted.cameraToRec2020)
+        for (read, expected) in zip(try XCTUnwrap(stated.cameraToRec2020), base) {
+            XCTAssertEqual(read, expected, accuracy: 1e-6)
+        }
+        // One that cannot be a neutral-to-neutral decode leaves the fitted matrix.
+        var tinted = base, singular = base, broken = base
+        tinted[0] += 0.4
+        for column in 0..<3 { singular[column] = singular[3 + column] }
+        broken[4] = .nan
+        for unusable in [tinted, singular, broken, [], Array(base.prefix(8))] {
+            XCTAssertEqual(CameraProfileCorrection.sensorObservation(
+                camera: sonyCamera, sceneKelvin: 3200, decoderMatrix: unusable), fitted)
+        }
+        XCTAssertNil(CameraProfileCorrection.sensorObservation(
+            camera: CameraIdentity(make: "Nokia", model: "3310"), sceneKelvin: 3200,
+            decoderMatrix: base))
+    }
+
     // MARK: Sony's NonRealTimeMeta, where the body and white balance come from
 
     func testSonyRecordNamesTheBodyAndAKelvinWhiteBalance() throws {

@@ -15,8 +15,9 @@ public struct CameraSensorObservation: Equatable, Hashable, Sendable {
     /// `false` (default) when the input holds linear Rec.2020 produced by camera matrix
     /// conversion (Mode 2), which Vogel inverts using `cameraToRec2020`.
     public var inputIsCameraLinear: Bool
-    /// Optional 3×3 row-major matrix (9 floats) mapping white-balanced camera-linear RGB to
-    /// linear Rec.2020 for this frame. When `nil` in Mode 2, Vogel resolves the cached dual-
+    /// Optional 3×3 row-major matrix (9 floats) that took this frame's white-balanced
+    /// camera-linear RGB to linear Rec.2020. Inverting it recovers the camera's own values only
+    /// when it is the matrix the pixels were really made with. When `nil` in Mode 2, Vogel resolves the cached dual-
     /// illuminant matrix for `(profileID, captureKelvin)` or fits one from the prior.
     public var cameraToRec2020: [Float]?
 
@@ -31,7 +32,9 @@ public struct CameraSensorObservation: Equatable, Hashable, Sendable {
     }
 }
 
-/// Applies the illuminant-aware delta from a resolved dual-illuminant camera profile.
+/// Applies the illuminant-aware delta from a resolved dual-illuminant camera profile, to pixels a
+/// decoder made with one fixed daylight matrix. A decoder that already fits its matrix to the
+/// shot's light (Core Image, or a DNG's two calibrations) must not be corrected again.
 /// Frames remain bit-identical when the camera, scene temperature, or significant correction is
 /// unavailable. Anchor solves are cached per profile.
 public enum CameraProfileCorrection {
@@ -111,8 +114,13 @@ public enum CameraProfileCorrection {
     /// Resolves a `CameraSensorObservation` for a decoded RAW frame when a measured camera
     /// spectral profile matches and `isDisabled` is false. Unlike `resolve(camera:sceneKelvin:)`,
     /// this also succeeds at the 6504 K daylight anchor where no matrix delta was needed on decode.
+    ///
+    /// `decoderMatrix` is the matrix the decoded pixels were made with, white-balanced camera RGB
+    /// to linear Rec.2020, row-major: the decoder's own, with any correction applied since. The
+    /// profile's fitted matrix stands in when the decoder does not state a usable one.
     public static func sensorObservation(camera: CameraIdentity?,
-                                         sceneKelvin: Float?) -> CameraSensorObservation? {
+                                         sceneKelvin: Float?,
+                                         decoderMatrix: [Float]? = nil) -> CameraSensorObservation? {
         guard !isDisabled,
               let profile = CameraSpectralProfileStore.resolve(camera) else { return nil }
         let cct: Float
@@ -125,8 +133,40 @@ public enum CameraProfileCorrection {
             profileID: profile.id,
             captureKelvin: cct,
             inputIsCameraLinear: false,
-            cameraToRec2020: cameraToRec2020Matrix(profileID: profile.id, cct: cct)
+            cameraToRec2020: decoderMatrix.flatMap(whitePreserving)
+                ?? cameraToRec2020Matrix(profileID: profile.id, cct: cct)
         )
+    }
+
+    /// `matrix` with each row scaled to add up to one, or nil when it cannot be the matrix of a
+    /// neutral-to-neutral decode: the wrong size, not finite, rows far from one, or singular.
+    static func whitePreserving(_ matrix: [Float]) -> [Float]? {
+        guard matrix.count == 9, matrix.allSatisfy(\.isFinite) else { return nil }
+        var m = matrix
+        for row in 0..<3 {
+            let sum = m[row * 3] + m[row * 3 + 1] + m[row * 3 + 2]
+            guard abs(sum - 1) < 0.05 else { return nil }
+            for column in 0..<3 { m[row * 3 + column] /= sum }
+        }
+        let determinant = m[0] * (m[4] * m[8] - m[5] * m[7])
+            - m[1] * (m[3] * m[8] - m[5] * m[6])
+            + m[2] * (m[3] * m[7] - m[4] * m[6])
+        return determinant > 0.05 ? m : nil
+    }
+
+    /// `correction × base`, row-major.
+    public static func compose(_ correction: [SIMD3<Float>], with base: [Float]) -> [Float] {
+        precondition(correction.count == 3 && base.count == 9)
+        var composed = [Float](repeating: 0, count: 9)
+        for row in 0..<3 {
+            let c = correction[row]
+            for column in 0..<3 {
+                composed[row * 3 + column] = c.x * base[column]
+                    + c.y * base[3 + column]
+                    + c.z * base[6 + column]
+            }
+        }
+        return composed
     }
 
     /// Left-multiplies a row-major camera-to-working matrix by the resolved correction:
@@ -138,16 +178,7 @@ public enum CameraProfileCorrection {
         precondition(base.count == 9)
         guard let resolved = resolve(camera: camera, sceneKelvin: cct) else { return base }
         trace(resolved)
-        var composed = [Float](repeating: 0, count: 9)
-        for row in 0..<3 {
-            let c = resolved.matrix[row]
-            for column in 0..<3 {
-                composed[row * 3 + column] = c.x * base[column]
-                    + c.y * base[3 + column]
-                    + c.z * base[6 + column]
-            }
-        }
-        return composed
+        return compose(resolved.matrix, with: base)
     }
 
     /// One 3×3 pass over interleaved scene-linear RGBA floats. Alpha is transport, not light,
