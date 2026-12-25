@@ -548,6 +548,48 @@ extension EditState {
         return edit
     }
 
+    /// What Reset All Edits leaves, as on the desktop: a new edit, and for a scanned negative one
+    /// still read as a negative on its film, with what is its scan's or its roll's rather than an
+    /// edit kept — the Scan Setup, the roll's measurement, and where its clear film and its
+    /// picture are.
+    func withoutEdits() -> EditState {
+        guard negative != nil else { return EditState() }
+        // The picture area turns back with the frame.
+        var upright = self
+        upright.resetGeometry()
+        guard let kept = upright.negative else { return EditState() }
+        var reset = EditState.negativeDocument(stockID: stockID, vogel: true)
+        reset.negative?.reading = kept.reading
+        if (kept.reading ?? 1) < 2 {
+            // The first reading takes neither.
+            reset.negative?.balanceStrength = nil
+            reset.negative?.chromaDenoise = nil
+        }
+        reset.negative?.camera = kept.camera
+        reset.negative?.scanLight = kept.scanLight
+        reset.negative?.lightFrame = kept.lightFrame
+        reset.negative?.scanEncoding = kept.scanEncoding
+        reset.negative?.roll = kept.roll
+        reset.negative?.border = kept.border
+        reset.negative?.borderAnchor = kept.borderAnchor
+        reset.negative?.area = kept.area
+        return reset
+    }
+
+    /// A scan's edit that lost its reading, read as a new negative's again.
+    func readAsNegative() -> EditState {
+        guard negative == nil else { return self }
+        let start = EditState.negativeDocument(stockID: stockID, vogel: true)
+        var read = self
+        read.negative = start.negative
+        if paperFollowsStock {
+            read.paper = start.paper
+            read.paperFollowsStock = start.paperFollowsStock
+            read.digitalReference = start.digitalReference
+        }
+        return read
+    }
+
     /// The scan editor's recipe as the photo editor's edit of the same scan: its film, print,
     /// clear film, light source, attachments and framing. An automatic reading has no film, and
     /// opens in Normal; the recipe's own tone sliders have no counterpart and start at rest.

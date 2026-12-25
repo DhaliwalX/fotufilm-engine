@@ -203,7 +203,7 @@ final class EditLibrary {
     /// Reads the shelf off disk.
     func refresh() async {
         let inCloud = Self.root != Self.localRoot
-        let (found, developed, rolls) = await Task.detached(priority: .utility) {
+        var (found, developed, rolls) = await Task.detached(priority: .utility) {
             () -> ([Entry], Set<String>, [Roll]) in
             let fm = FileManager.default
             let developed = (try? Data(contentsOf:
@@ -240,6 +240,7 @@ final class EditLibrary {
             .sorted { $0.modified > $1.modified }
             return (entries, developed, rolls)
         }.value
+        await restoreReadings(of: &found, rolls: rolls)
         developedAssets.formUnion(developed)
         let knownRolls = Set(self.rolls.map(\.id))
         self.rolls = Self.ordered(self.rolls + rolls.filter { !knownRolls.contains($0.id) })
@@ -254,6 +255,26 @@ final class EditLibrary {
             }
         }
         entries.sort { $0.modified > $1.modified }
+    }
+
+    /// Frames of a roll whose edits lost the reading that makes them negatives, as Reset All Edits
+    /// once left them, are given one again. Only negatives are filed in rolls.
+    private func restoreReadings(of found: inout [Entry], rolls: [Roll]) async {
+        let negativeRolls = Set(rolls.filter { !$0.isAlbum }.map(\.id))
+        for index in found.indices {
+            let entry = found[index]
+            guard !entry.isScan, !entry.isVideo, let roll = entry.rollID,
+                  negativeRolls.contains(roll), pendingRecordWrites[entry.id, default: 0] == 0,
+                  !entries.contains(where: { $0.id == entry.id }) else { continue }
+            nextRecordRevision &+= 1
+            let url = entry.directory.appendingPathComponent(Self.recordName)
+            let result = await Self.recordWriter.rewrite(url, revision: nextRecordRevision) { old in
+                guard var record = Self.decode(old) else { return nil }
+                record.edit = record.edit.readAsNegative()
+                return try? Self.encode(record)
+            }
+            if result != .failed { found[index].isNegative = true }
+        }
     }
 
     /// Puts a new photograph on the shelf: the original bytes and the state that develops them.
@@ -335,6 +356,8 @@ final class EditLibrary {
             return false
         }
         var entry = entries[index]
+        // A scan stays one: the shelf files it by its edit's reading.
+        let edit = entry.isNegative ? edit.readAsNegative() : edit
         entry.modified = .now
         entry.stockID = edit.stockID
         // A scan the photo editor has read is its edit's now; the scan editor's recipe goes.
