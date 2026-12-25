@@ -454,16 +454,22 @@ public enum PrintFrameRenderer {
     ///
     /// System vector lettering approximates the edge printer. No manufacturer font or scanned
     /// asset is shipped. Paths avoid display-sized hinting at small physical sizes.
-    public static func letteringPath(_ text: String, face: FilmEdgePrinting.Face? = nil) -> CGPath {
+    /// `spacing` adds that many font units after each letter.
+    public static func letteringPath(_ text: String, face: FilmEdgePrinting.Face? = nil,
+                                     spacing: CGFloat = 0) -> CGPath {
         let name: String
         switch face {
         case nil: name = "Helvetica"
         case .medium: name = "HelveticaNeue-Medium"
         case .bold: name = "HelveticaNeue-Bold"
         case .geometric: name = "AvenirNext-Bold"
+        case .light: name = "HelveticaNeue-Light"
+        case .futura: name = "Futura-Medium"
+        case .typewriter: name = "Menlo-Regular"
+        case .dots: name = "HelveticaNeue-Medium" // Drawn from `Mark.dots` instead.
         }
         let font = CTFontCreateWithName(name as CFString, 100, nil)
-        let attributes = [kCTFontAttributeName: font] as CFDictionary
+        let attributes = [kCTFontAttributeName: font, kCTKernAttributeName: spacing] as CFDictionary
         let string = CFAttributedStringCreate(nil, text as CFString, attributes)!
         let line = CTLineCreateWithAttributedString(string)
         let path = CGMutablePath()
@@ -501,7 +507,36 @@ public enum PrintFrameRenderer {
             path.closeSubpath()
             return path
         }
-        let path = letteringPath(mark.text, face: mark.face), bounds = path.boundingBoxOfPath
+        if let dots = mark.dots {
+            let path = CGMutablePath(), radius = FilmEdgePrinting.dotRadiusMM(heightMM: mark.heightMM)
+            for i in stride(from: 0, to: dots.count - 1, by: 2) {
+                path.addEllipse(in: CGRect(x: dots[i] - radius, y: dots[i + 1] - radius,
+                                           width: 2 * radius, height: 2 * radius))
+            }
+            return path
+        }
+        let wedge: [CGPoint]? = switch mark.text {
+        case FilmEdgePrinting.wedgeRight:
+            [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.midY), CGPoint(x: box.minX, y: box.maxY)]
+        case FilmEdgePrinting.wedgeLeft:
+            [CGPoint(x: box.maxX, y: box.minY), CGPoint(x: box.minX, y: box.midY), CGPoint(x: box.maxX, y: box.maxY)]
+        case FilmEdgePrinting.barb:
+            [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.midY), CGPoint(x: box.minX, y: box.maxY),
+             CGPoint(x: box.minX + box.width * 0.25, y: box.midY)]
+        default: nil
+        }
+        if let wedge {
+            let path = CGMutablePath()
+            path.addLines(between: wedge)
+            path.closeSubpath()
+            return path
+        }
+        var path = letteringPath(mark.text, face: mark.face), bounds = path.boundingBoxOfPath
+        if mark.spaced == true, mark.text.count > 1, bounds.height > 0 {
+            let room = box.width * bounds.height / (box.height * FilmEdgePrinting.spacedLetterWidth) - bounds.width
+            path = letteringPath(mark.text, face: mark.face, spacing: room / CGFloat(mark.text.count - 1))
+            bounds = path.boundingBoxOfPath
+        }
         guard !bounds.isEmpty, !bounds.isNull else { return nil }
         let isNumber = mark.text.range(of: "^[0-9]{1,2}A?$", options: .regularExpression) != nil
         let full = isNumber

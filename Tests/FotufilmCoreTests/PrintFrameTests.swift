@@ -395,7 +395,7 @@ final class PrintFrameTests: XCTestCase {
         func inscription(_ config: PrintFrameConfiguration) -> String? {
             config.edgePrinting.map {
                 $0.marks.prefix { !["1", "1A", "2"].contains($0.text) || $0.face == nil && $0.yMM > 10 && $0.text == "2" }
-                    .map(\.text).joined().replacingOccurrences(of: " ", with: "")
+                    .map(\.text).filter { !["41", "►", "◄", "➤"].contains($0) }.joined().replacingOccurrences(of: " ", with: "")
             }
         }
         XCTAssertEqual(inscription(configuration(.film, stock: "portra400")), "KODAKPORTRA400")
@@ -408,7 +408,7 @@ final class PrintFrameTests: XCTestCase {
         }
         for (stock, format, text) in [("gold200", "35mm", "KODAK GB 200-7"), ("gold200", "120", "KODAK 200"),
                                       ("ektachromee100", "120", "KODAK E100"), ("provia100f", "35mm", "FUJI RDPIII"),
-                                      ("pro400h", "120", "FUJI"), ("delta3200", "120", "ILFORD DELTA 3200 PRO"),
+                                      ("pro400h", "120", "FUJI PRO400H"), ("delta3200", "120", "ILFORD DELTA 3200 PRO"),
                                       ("eterna500", "16mm", "FN73"), ("verita200d", "super35", "5206"),
                                       ("fuji200", "35mm", "FUJI 200"), ("fuji400", "35mm", "FUJI 400")] {
             XCTAssertEqual(inscription(configuration(.film, format: format, stock: stock)),
@@ -992,7 +992,10 @@ final class PrintFrameTests: XCTestCase {
                     let g = try XCTUnwrap(config.geometry)
                     let layout = PrintFrameRenderer.layout(width: photo.width, height: photo.height, configuration: config)
                     let result = try XCTUnwrap(PrintFrameRenderer.render(photo, configuration: config))
-                    for mark in printing.marks {
+                    let length = g.horizontalTransport ? g.widthMM : g.heightMM
+                    // On 120 some marks run off the cut.
+                    for mark in try XCTUnwrap(config.edgePrinting).marks
+                    where mark.xMM >= 0 && mark.xMM + mark.widthMM <= length {
                         var box = CGRect(x: mark.xMM, y: mark.yMM, width: mark.widthMM, height: mark.heightMM)
                         if !g.horizontalTransport {
                             box = CGRect(x: g.widthMM - box.maxY, y: box.minX, width: box.height, height: box.width)
@@ -1013,6 +1016,52 @@ final class PrintFrameTests: XCTestCase {
                 }
             }
         }
+    }
+
+    /// 120 is printed by length: the pairs of numbers, and what falls between them, are those of
+    /// developed rolls.
+    func testRollFilmMarksFallWhereTheRollPutsThem() throws {
+        func marks(_ stock: String, _ frame: Int, frames: Int = 1) throws -> [FilmEdgePrinting.Mark] {
+            try XCTUnwrap(PrintFrameConfiguration(frame: .film, formatID: "120", stockID: stock, paper: .ektacolorEdge,
+                                                  frameNumber: frame, frames: frames).edgePrinting?.marks)
+        }
+        func row(_ marks: [FilmEdgePrinting.Mark], top: Bool) -> [String] {
+            marks.filter { ($0.yMM > 10) == top }.sorted { $0.xMM < $1.xMM }.map(\.text)
+        }
+        // Kodak's numbers from 41 come every 50.8 mm and its frames every 62.8 mm.
+        XCTAssertEqual(row(try marks("gold200", 9), top: true), ["200", "51", "KODAK", "200"])
+        XCTAssertEqual(row(try marks("gold200", 9), top: false), ["►", "9"])
+        XCTAssertTrue(row(try marks("ektachromee100", 8), top: true).contains("50"))
+        XCTAssertTrue(row(try marks("portra400", 1), top: true).contains("41"))
+        XCTAssertFalse(try marks("portra400", 1).contains { $0.text == "40" })
+        // Fujifilm numbers sixteen to the roll and signs the even ones.
+        XCTAssertEqual(row(try marks("velvia50", 14), top: true), ["FUJI", "14", "◄", "RVP50"])
+        XCTAssertEqual(row(try marks("velvia50", 3), top: true).prefix(2), ["3", "◄"])
+        XCTAssertTrue(row(try marks("agfachrome200", 12), top: true).contains("60"))
+        // The frame number keeps its place whichever it is, and a longer cut carries the next ones.
+        for stock in ["portra400", "delta3200", "velvia50"] {
+            let one = try XCTUnwrap(try marks(stock, 1).first { $0.text == "1" })
+            let nine = try XCTUnwrap(try marks(stock, 9).first { $0.text == "9" })
+            XCTAssertEqual(one.xMM, nine.xMM, accuracy: 1e-9, stock)
+        }
+        XCTAssertTrue(try marks("portra400", 4, frames: 2).contains { $0.text == "5" })
+        // The dot printer's marks carry their dots, inside the mark's box but for the 6's full stop.
+        for mark in try marks("velvia50", 14) {
+            let dots = try XCTUnwrap(mark.dots)
+            XCTAssertFalse(dots.isEmpty)
+            for i in stride(from: 0, to: dots.count, by: 2) {
+                XCTAssertTrue((mark.xMM...(mark.xMM + mark.widthMM)).contains(dots[i]), mark.text)
+                XCTAssertTrue((mark.yMM...(mark.yMM + mark.heightMM)).contains(dots[i + 1]), mark.text)
+            }
+        }
+        // Only 120 repeats, and only the dot printer's own characters can be dots.
+        var invalid = try XCTUnwrap(FilmStock.presetDefinitions["velvia50"])
+        let gauge = try XCTUnwrap(invalid.edgePrinting?.firstIndex { $0.formatID == "120" })
+        invalid.edgePrinting?[gauge].marks[0].text = "FUJI?"
+        XCTAssertThrowsError(try invalid.validate())
+        invalid = try XCTUnwrap(FilmStock.presetDefinitions["portra400"])
+        invalid.edgePrinting?[0].frameMM = 38
+        XCTAssertThrowsError(try invalid.validate())
     }
 
     func testInstantBorderUsesTheActualIntegralFilmDimensions() throws {

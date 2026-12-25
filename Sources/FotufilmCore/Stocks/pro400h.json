@@ -3183,34 +3183,46 @@
     },
     {
       "formatID": "120",
+      "frameMM": 40.64,
       "marks": [
         {
-          "face": "medium",
-          "heightMM": 1.2,
+          "face": "dots",
+          "heightMM": 1.3,
+          "repeatMM": 81.28,
           "text": "FUJI",
-          "widthMM": 3.25,
-          "xMM": 2,
-          "yMM": 58.95
+          "widthMM": 3.66,
+          "xMM": 52.29,
+          "yMM": 59.3
         },
         {
-          "face": "medium",
-          "heightMM": 1.6,
-          "text": "2",
-          "widthMM": 0.96,
-          "xMM": 8,
-          "yMM": 58.7
-        },
-        {
-          "face": "medium",
-          "heightMM": 1.2,
+          "face": "dots",
+          "heightMM": 1.3,
           "text": "PRO400H",
-          "widthMM": 7.01,
-          "xMM": 12,
-          "yMM": 58.95
+          "widthMM": 6.82,
+          "xMM": 26.95,
+          "yMM": 59.3
+        },
+        {
+          "counts": true,
+          "face": "dots",
+          "heightMM": 1.3,
+          "text": "1",
+          "widthMM": 1.0,
+          "xMM": 19.54,
+          "yMM": 59.3
+        },
+        {
+          "face": "dots",
+          "heightMM": 1.3,
+          "text": "◄",
+          "widthMM": 2.3,
+          "xMM": 22,
+          "yMM": 59.3
         }
       ],
       "sources": [
-        "https://asset.fujifilm.com/www/za/files/2019-09/d68b00b13f1b6234629342317be9cf2b/films_pro-400h_datasheet_01.pdf"
+        "https://asset.fujifilm.com/www/za/files/2019-09/d68b00b13f1b6234629342317be9cf2b/films_pro-400h_datasheet_01.pdf",
+        "https://www.flickr.com/photos/pahness/9143372385/"
       ]
     }
   ],

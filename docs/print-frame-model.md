@@ -226,7 +226,8 @@ numbers select a representative position; they are not the imported photograph's
 number. The stock data records each cut at frame 1: its marks reading `1` and `1A` are the frame
 and half-frame numbers. Frame Number (`frameNumber` in the frame request, 0 to 38) renumbers those
 marks, a wider number growing back from its right edge on 135, and the DX barcode encodes
-the same frame; every other mark stays. A cut without those marks, such as a motion-picture code,
+the same frame; every other mark stays. On 120 the marks around the number move as the roll puts
+them ([below](#120-rolls)). A cut without those marks, such as a motion-picture code,
 offers no Frame Number. Edge Printing off (`edgePrinting: false`) drops the letters, numbers and
 barcode and leaves the developed rebate blank; the plan's `edgePrinting` and `frameNumber` say
 whether the stock and gauge offer either setting. Production batch, emulsion/roll serials and year are omitted, and so are barcodes that
@@ -291,12 +292,39 @@ developed 135 rolls for three layouts:
 Every other inscription keeps its documented text and place at its typeface's own proportions. A
 frame number's box is cut for zeros and its digits stand at its right edge, so a 1 stays narrow.
 
+### 120 rolls
+
+120 is printed by length, whatever camera exposes it, so the marks between the frame numbers fall
+differently on every frame. A gauge record with `frameMM` gives the film between frame numbers, and
+each mark's `repeatMM` the film between its repeats; `counts` marks a number that goes up by one
+each time. The cut keeps the chosen frame number in place and shows whatever falls beside it,
+running off the ends as a cut strip does. Two-frame and three-frame panoramas show one longer cut.
+
+The spacing, sizes and pairing of the marks are measured on photographs of developed film posted
+publicly by their photographers, listed in each stock's `sources`. No picture is embedded.
+
+| Maker | Between frame numbers | Along the other marks |
+| --- | --- | --- |
+| Kodak | 62.8 mm, a solid wedge before each and another alone between them | Name and a second number, from 41, every 50.8 mm on the opposite edge |
+| Fujifilm | 40.64 mm, sixteen to a roll | On the same edge: film code after each number, FUJI before the even ones |
+| Ilford, Harman | 40.64 mm, a wedge after each | Name every 67.73 mm on the opposite edge |
+| Agfa RSX II | 64.5 mm, a barbed arrow before each | AGFA and a second number, from 41, every 38.1 mm on the opposite edge |
+| Lomography | 40.64 mm | Name and film on the same edge |
+
+Lettering is 1.0 to 1.3 mm high, 0.4 mm from the film's edge. Fujifilm's 120 printer exposes dots:
+its letters, double-struck numbers and stepped wedge are drawn on a seven-row grid (`EdgeDotFont`),
+with the full stop that tells a 6 from a 9. Astia 100F, Reala 100 and PRO 160NS take the layout
+measured on Velvia 50, Provia 100F and PRO 400H, and T-Max 100 that of Kodak's current 400-speed
+films. Emulsion and batch numbers printed on real rolls belong to one roll and are left out.
+
 ### Density
 
 On a colour negative the marks stand 1.05, 0.85 and 0.62 above base in the red, green and blue
 records (`colorEdgeDensity`). On developed Gold 200 and professional 400 film the marks pass about
 0.21, 0.19 and 0.26 of the base's red, green and blue light, and letters and barcode are alike to
-within 0.1 density. A silver negative's 1.1 above base and a reversal stock's 8% of its span above
+within 0.1 density. Fujifilm and Agfa transparencies carry amber marks, the blue record barely
+exposed: 0, 0.42 and 2.4 above minimum density (`density` in the stock's record), set by eye to
+photographs of them. A silver negative's 1.1 above base and a reversal stock's 8% of its span above
 minimum density are representative, not measured. The same stock dye spectra, light-box gain and
 lamp produce the resulting colour, so negative marks are dark and reversal marks light. Edge density does
 not claim to measure the particular roll or follow its lab development. Image pixels, profiles and bit depth remain unchanged by the compositor.

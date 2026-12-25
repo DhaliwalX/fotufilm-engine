@@ -21821,31 +21821,56 @@
   },
   "edgePrinting": [
     {
+      "density": [
+        0.0,
+        0.42,
+        2.4
+      ],
       "formatID": "120",
+      "frameMM": 64.5,
       "marks": [
         {
-          "face": "medium",
-          "heightMM": 1.3,
+          "face": "typewriter",
+          "heightMM": 1.05,
           "text": "RSX II 200",
-          "widthMM": 8.11,
-          "xMM": 7,
-          "yMM": 58.95
+          "widthMM": 11.1,
+          "xMM": 39.1,
+          "yMM": 0.4
         },
         {
-          "face": "medium",
-          "heightMM": 1.3,
+          "face": "typewriter",
+          "heightMM": 1.05,
+          "repeatMM": 38.1,
           "text": "AGFA",
-          "widthMM": 4.6,
-          "xMM": 20,
-          "yMM": 0.45
+          "widthMM": 3.7,
+          "xMM": 20.15,
+          "yMM": 59.55
         },
         {
-          "face": "medium",
-          "heightMM": 1.4,
+          "counts": true,
+          "face": "typewriter",
+          "heightMM": 1.05,
+          "repeatMM": 38.1,
+          "text": "41",
+          "widthMM": 1.76,
+          "xMM": 1.9,
+          "yMM": 59.55
+        },
+        {
+          "heightMM": 0.7,
+          "text": "➤",
+          "widthMM": 1.75,
+          "xMM": 26,
+          "yMM": 0.57
+        },
+        {
+          "counts": true,
+          "face": "typewriter",
+          "heightMM": 1.05,
           "text": "1",
-          "widthMM": 0.84,
-          "xMM": 4,
-          "yMM": 58.9
+          "widthMM": 0.85,
+          "xMM": 28.6,
+          "yMM": 0.4
         }
       ],
       "sources": [

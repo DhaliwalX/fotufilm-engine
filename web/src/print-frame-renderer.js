@@ -167,6 +167,9 @@ const edgeFaces = {
   medium: '500 100px "Helvetica Neue", Helvetica, Arial, sans-serif',
   bold: '700 100px "Helvetica Neue", Helvetica, Arial, sans-serif',
   geometric: '700 100px "Avenir Next", Montserrat, "Helvetica Neue", Arial, sans-serif',
+  light: '300 100px "Helvetica Neue", Helvetica, Arial, sans-serif',
+  futura: '500 100px Futura, "Century Gothic", "Avenir Next", Arial, sans-serif',
+  typewriter: '400 100px Menlo, Consolas, "DejaVu Sans Mono", monospace',
 };
 // One mark filling its millimetre box, as PrintFrameRenderer.markPath draws it: a frame number's
 // box is cut for zeros and its digits stand at its right edge.
@@ -188,6 +191,29 @@ function edgeMark(ctx, mark) {
     ctx.fill();
     return;
   }
+  if (mark.dots) {
+    // FilmEdgePrinting.dotRadiusMM: neighbouring dots touch.
+    const radius = (1.1 * h) / 7.1 / 2;
+    ctx.beginPath();
+    for (let i = 0; i + 1 < mark.dots.length; i += 2) {
+      ctx.moveTo(mark.dots[i] + radius, mark.dots[i + 1]);
+      ctx.arc(mark.dots[i], mark.dots[i + 1], radius, 0, 2 * Math.PI);
+    }
+    ctx.fill();
+    return;
+  }
+  const wedge = {
+    "►": [[x, y], [x + w, y + h / 2], [x, y + h]],
+    "◄": [[x + w, y], [x, y + h / 2], [x + w, y + h]],
+    "➤": [[x, y], [x + w, y + h / 2], [x, y + h], [x + w * 0.25, y + h / 2]],
+  }[mark.text];
+  if (wedge) {
+    ctx.beginPath();
+    for (const point of wedge) ctx.lineTo(...point);
+    ctx.closePath();
+    ctx.fill();
+    return;
+  }
   ctx.font = edgeFaces[mark.face] || "100px Helvetica, Arial, sans-serif";
   const ink = (text) => {
     const m = ctx.measureText(text);
@@ -199,6 +225,26 @@ function edgeMark(ctx, mark) {
     };
   };
   const m = ink(mark.text);
+  if (mark.spaced && mark.text.length > 1 && m.height) {
+    // FilmEdgePrinting.spacedLetterWidth: a little wider than the typeface, spread to fill the box.
+    const scale = h / m.height,
+      across = scale * 1.12,
+      gap = (w / across - m.width) / (mark.text.length - 1);
+    ctx.save();
+    ctx.translate(x, y + h);
+    ctx.scale(across, -scale);
+    for (let i = 0; i < mark.text.length; i++)
+      ctx.fillText(
+        mark.text[i],
+        m.left +
+          ctx.measureText(mark.text.slice(0, i + 1)).width -
+          ctx.measureText(mark.text[i]).width +
+          i * gap,
+        m.ascent,
+      );
+    ctx.restore();
+    return;
+  }
   const full = /^[0-9]{1,2}A?$/.test(mark.text)
     ? ink(mark.text.replace(/[0-9]/g, "0")).width
     : m.width;
