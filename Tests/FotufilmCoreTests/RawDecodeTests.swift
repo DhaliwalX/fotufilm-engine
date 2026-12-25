@@ -92,7 +92,7 @@ final class RawDecodeCameraMatrixTests: XCTestCase {
         RawDecode.Development(
             description: steps.joined(separator: "\n"), size: CGSize(width: 5088, height: 3392),
             orientation: .right, baselineExposure: 1, correctsLens: true,
-            iso: 400, recipe: .init(targetLongEdge: 1024))
+            recipe: .init(targetLongEdge: 1024))
     }
 
     func testReadsHowAnotherDecoderWouldMakeTheSamePicture() throws {
@@ -106,7 +106,6 @@ final class RawDecodeCameraMatrixTests: XCTestCase {
         XCTAssertEqual([read.gain, Float(read.width), Float(read.height)], [2, 5088, 3392])
         XCTAssertEqual(read.orientation, .right)
         XCTAssertEqual(read.targetLongEdge, 1024)
-        XCTAssertEqual(read.iso, 400)
         XCTAssertTrue(read.correctsLens)
 
         XCTAssertNil(development(space, camera), "no sensor")

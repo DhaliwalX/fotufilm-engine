@@ -436,14 +436,12 @@ public enum RawDecode {
         public var correctsLens: Bool
         public var brightensCorners: Bool
         public var recoversHighlights: Bool
-        /// The sensitivity the shot was taken at. Core Image smooths the noise in its colours.
-        public var iso: Float?
         /// The size the picture is wanted at, as in `Recipe`: a larger one is reduced by the caller.
         public var targetLongEdge: Int?
 
         /// Reads the steps Core Image's picture is made of; nil without exactly one of each.
         init?(description: String, size: CGSize, orientation: CGImagePropertyOrientation,
-              baselineExposure: Float, correctsLens: Bool, iso: Float?, recipe: Recipe) {
+              baselineExposure: Float, correctsLens: Bool, recipe: Recipe) {
             guard let camera = cameraColour(description: description),
                   let range = values(after: "range=", in: description)?.first, range > 0,
                   let blacks = values(after: "black=[", in: description), !blacks.isEmpty
@@ -458,7 +456,6 @@ public enum RawDecode {
             self.correctsLens = correctsLens
             brightensCorners = RawDecode.brightensCorners(description: description)
             recoversHighlights = recipe.recoversHighlights
-            self.iso = iso
             targetLongEdge = recipe.targetLongEdge
         }
     }
@@ -489,16 +486,11 @@ public enum RawDecode {
         whole.exposureEV = 0
         configure(filter, recipe: whole)
         guard let image = filter.outputImage, filter.baselineExposure.isFinite else { return nil }
-        let exif = filter.properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
-        // Cameras differ in which of these they write, and the oldest one ends at 65535.
-        let speeds = (exif?[kCGImagePropertyExifISOSpeedRatings] as? [NSNumber] ?? [])
-            + [kCGImagePropertyExifISOSpeed, kCGImagePropertyExifRecommendedExposureIndex,
-               kCGImagePropertyExifStandardOutputSensitivity].compactMap { exif?[$0] as? NSNumber }
         return Development(
             description: image.debugDescription, size: filter.nativeSize,
             orientation: filter.orientation, baselineExposure: filter.baselineExposure,
             correctsLens: filter.isLensCorrectionSupported && filter.isLensCorrectionEnabled,
-            iso: speeds.map(\.floatValue).max(), recipe: recipe)
+            recipe: recipe)
     }
 
     /// Whether Core Image undoes the lens's dark corners: by a map, by a table, or by powers of the
