@@ -438,6 +438,9 @@ public enum RawDecode {
         public var recoversHighlights: Bool
         /// The size the picture is wanted at, as in `Recipe`: a larger one is reduced by the caller.
         public var targetLongEdge: Int?
+        /// Whether the picture goes into a finished print, at whatever size, and is worth the
+        /// decoder's best work. A preview is wanted soon.
+        public var isFinal: Bool
 
         /// Reads the steps Core Image's picture is made of; nil without exactly one of each.
         init?(description: String, size: CGSize, orientation: CGImagePropertyOrientation,
@@ -457,6 +460,23 @@ public enum RawDecode {
             brightensCorners = RawDecode.brightensCorners(description: description)
             recoversHighlights = recipe.recoversHighlights
             targetLongEdge = recipe.targetLongEdge
+            isFinal = recipe.targetLongEdge == nil
+        }
+
+        /// Whether the two differ in nothing but size and `isFinal`.
+        public func isSamePicture(as other: Development) -> Bool {
+            var same = self
+            same.targetLongEdge = other.targetLongEdge
+            same.isFinal = other.isFinal
+            return same == other
+        }
+
+        /// Whether a picture made this way will do where `other` is asked for: the same one, as
+        /// large or larger, and no preview for a finished print.
+        public func serves(_ other: Development) -> Bool {
+            guard isSamePicture(as: other), isFinal || !other.isFinal else { return false }
+            guard let targetLongEdge else { return true }
+            return other.targetLongEdge.map { $0 <= targetLongEdge } ?? false
         }
     }
 

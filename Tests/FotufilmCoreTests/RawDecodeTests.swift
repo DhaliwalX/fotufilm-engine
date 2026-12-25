@@ -113,6 +113,32 @@ final class RawDecodeCameraMatrixTests: XCTestCase {
         XCTAssertNil(development(sensor), "no colours")
     }
 
+    func testOnePictureServesSmallerOnesButNoPreviewServesAPrint() throws {
+        let read = try XCTUnwrap(development(space, camera, sensor))
+        XCTAssertFalse(read.isFinal, "a size was asked for")
+        func made(_ longEdge: Int?, final: Bool) -> RawDecode.Development {
+            var made = read
+            (made.targetLongEdge, made.isFinal) = (longEdge, final)
+            return made
+        }
+        let preview = made(2560, final: false), print = made(2560, final: true)
+        XCTAssertTrue(preview.serves(made(640, final: false)))
+        XCTAssertTrue(preview.serves(preview))
+        XCTAssertFalse(preview.serves(made(2561, final: false)))
+        XCTAssertFalse(preview.serves(made(nil, final: false)))
+        XCTAssertFalse(preview.serves(made(640, final: true)))
+        XCTAssertTrue(print.serves(made(640, final: true)))
+        XCTAssertTrue(print.serves(preview))
+        XCTAssertFalse(print.serves(made(nil, final: true)))
+        XCTAssertTrue(made(nil, final: true).serves(made(nil, final: false)))
+        XCTAssertTrue(made(nil, final: true).serves(print))
+        XCTAssertFalse(made(nil, final: false).serves(print))
+
+        var uncorrected = made(nil, final: true)
+        uncorrected.correctsLens.toggle()
+        XCTAssertFalse(uncorrected.serves(preview))
+    }
+
     func testReadsWhetherTheCornersAreBrightened() throws {
         let powers = "  colorkernel GainMapParametric( inp, params=[2784 1856 0 8.9e-08], k=[0.2 0.3 0 0])"
         let none = powers.replacingOccurrences(of: "0.2 0.3", with: "0 0")

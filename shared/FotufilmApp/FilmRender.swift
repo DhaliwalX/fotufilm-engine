@@ -417,6 +417,10 @@ enum FilmRender {
     /// camera exposed. False on the camera's own path: the viewfinder has already shown this scene
     /// on the film's gauge, and a still that developed on a different one would not be the
     /// photograph the photographer was looking at when they pressed the button.
+    ///
+    /// `isFinal` is whether the scene is for a finished print, not a preview: a smaller print
+    /// deserves the RAW decoder's best work too. A viewport always gets it, as it shows the pixels
+    /// an export would have.
     static func scene(
         source: PhotoSource,
         state: EditState,
@@ -424,6 +428,7 @@ enum FilmRender {
         viewport requestedViewport: PreviewViewport? = nil,
         upright: Bool = true,
         usesSourceFrame: Bool = true,
+        isFinal: Bool = false,
         streaming: Bool = false,
         storage: MappedBuffer.StoragePreference? = nil,
         report: Reporter? = nil
@@ -467,6 +472,7 @@ enum FilmRender {
                                   decodeMode: .expandedHDR,
                                   correctingLens: lens.supersedesDecoder || !state.rawCorrections
                                       ? false : nil,
+                                  isFinal: isFinal || longEdge == nil || requestedViewport != nil,
                                   rawExposureEV: state.raisesToCameraBrightness ? measuredEV : 0)
         }) else { return nil }
         // What the scan's framing reads as, measured on the whole framing so a viewport, a strip
@@ -818,6 +824,7 @@ enum FilmRender {
         exact: Bool = false,
         upright: Bool = true,
         usesSourceFrame: Bool = true,
+        isFinal: Bool = true,
         negative: NegativeViewing? = nil,
         frame: PrintFrameConfiguration? = nil,
         report: Reporter? = nil
@@ -828,6 +835,7 @@ enum FilmRender {
         guard var scene = scene(source: source, state: state,
                                 longEdge: longEdge, upright: upright,
                                 usesSourceFrame: usesSourceFrame,
+                                isFinal: isFinal,
                                 streaming: !serialScene,
                                 report: report) else { return nil }
         // A film border shows the part of the photograph its aperture fills, and the rest of
@@ -1753,42 +1761,50 @@ struct PhotoSource: @unchecked Sendable {
     }
 
     /// What the app's own decoder (`RawDecode.developer`) made of this RAW, kept across copies: the
-    /// last picture for the whole frame at a size, and the last at every pixel.
+    /// last picture for previews, and the last for finished prints.
     private let developed = Developed()
 
     private final class Developed: @unchecked Sendable {
-        private struct Key: Equatable { var longEdge: Int?, correctsLens: Bool? }
         private let lock = NSLock()
-        private var developments: [(key: Key, value: RawDecode.Development?)] = []
-        private var pictures: [(key: Key, image: CIImage?)] = []
+        private var developments: [(correctsLens: Bool?, value: RawDecode.Development?)] = []
+        private var pictures: [(development: RawDecode.Development, image: CIImage?)] = []
         private var matrix: [Float]?
 
         var cameraMatrix: [Float]? { lock.withLock { matrix } }
 
         /// Nil where there is no such decoder, or it left the file to Core Image.
-        func image(_ data: Data, hint: String?, longEdge: Int?, correctsLens: Bool?) -> CIImage? {
+        func image(_ data: Data, hint: String?, longEdge: Int?, correctsLens: Bool?,
+                   isFinal: Bool) -> CIImage? {
             guard let developer = RawDecode.developer else { return nil }
             lock.lock()
             defer { lock.unlock() }
-            let key = Key(longEdge: longEdge, correctsLens: correctsLens)
-            if let kept = pictures.first(where: { $0.key == key }) { return kept.image }
-            let lens = Key(longEdge: nil, correctsLens: correctsLens)
-            let development: RawDecode.Development?
-            if let known = developments.first(where: { $0.key == lens }) {
-                development = known.value
+            let known: RawDecode.Development?
+            if let read = developments.first(where: { $0.correctsLens == correctsLens }) {
+                known = read.value
             } else {
-                development = RawDecode.development(data: data, identifierHint: hint,
-                                                    recipe: .init(correctsLens: correctsLens))
-                developments.append((lens, development))
+                known = RawDecode.development(data: data, identifierHint: hint,
+                                              recipe: .init(correctsLens: correctsLens))
+                developments.append((correctsLens, known))
             }
-            let image = development.flatMap { whole -> CIImage? in
-                var sized = whole
-                sized.targetLongEdge = longEdge
-                return developer(data, sized)
+            guard var wanted = known else { return nil }
+            wanted.isFinal = isFinal
+            // An opening asks for a small preview first and larger ones after it, and each would
+            // cost a decode: the first is made large enough for all of them.
+            wanted.targetLongEdge = isFinal ? longEdge
+                : longEdge.map { max($0, PreviewViewport.baseLongEdgeCeiling) }
+            // A picture refused, perhaps for want of memory, says nothing about a smaller one.
+            let kept = pictures.filter {
+                $0.development.serves(wanted) && ($0.image != nil || $0.development == wanted)
             }
-            if image != nil { matrix = development?.matrix }
-            pictures.removeAll { ($0.key.longEdge == nil) == (longEdge == nil) }
-            pictures.append((key, image))
+            if let best = kept.first(where: { $0.development.isFinal == isFinal }) ?? kept.first {
+                return best.image
+            }
+            let image = developer(data, wanted)
+            if image != nil { matrix = wanted.matrix }
+            pictures.removeAll {
+                $0.development.isFinal == isFinal && $0.development.isSamePicture(as: wanted)
+            }
+            pictures.append((wanted, image))
             return image
         }
     }
@@ -1956,11 +1972,13 @@ struct PhotoSource: @unchecked Sendable {
 
     /// Decodes to scene-linear, optionally capped at `longEdge` pixels. `neutralKelvin` names the
     /// illuminant a raw demosaic should balance for; `RawDecode` holds that reasoning, and every
-    /// other decision the decode makes, so this path and the CLI's cannot drift apart.
+    /// other decision the decode makes, so this path and the CLI's cannot drift apart. `isFinal`
+    /// is for a finished print (`RawDecode.Development.isFinal`).
     func decoded(longEdge: Int? = nil, neutralKelvin: Float? = nil,
                  upright: Bool = true,
                  decodeMode: DecodeMode = .expandedHDR,
                  correctingLens: Bool? = nil,
+                 isFinal: Bool = false,
                  rawExposureEV: Float = 0) -> CIImage? {
         var decoded: CIImage?
         if case .scan(let document) = payload {
@@ -1968,7 +1986,7 @@ struct PhotoSource: @unchecked Sendable {
             decoded = document.image
         } else if isRaw, neutralKelvin == nil, let data,
                   let own = developed.image(data, hint: rawHint, longEdge: longEdge,
-                                            correctsLens: correctingLens) {
+                                            correctsLens: correctingLens, isFinal: isFinal) {
             decoded = rawExposureEV == 0 ? own
                 : own.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: rawExposureEV])
         } else if isRaw, let data {
