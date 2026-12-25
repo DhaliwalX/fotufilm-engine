@@ -159,19 +159,55 @@ function edgePrinting(ctx, g, printing) {
   );
   ctx.clip();
   // Like the native renderer, use system vector lettering; no scanned logos or invented roll codes.
-  ctx.font = "100px Helvetica, Arial, sans-serif";
   ctx.textBaseline = "alphabetic";
-  for (const mark of printing.marks) {
-    const m = ctx.measureText(mark.text);
-    const width = m.actualBoundingBoxLeft + m.actualBoundingBoxRight;
-    const height = m.actualBoundingBoxAscent + m.actualBoundingBoxDescent;
-    if (!width || !height) continue;
-    ctx.save();
-    ctx.translate(mark.xMM, mark.yMM + mark.heightMM);
-    ctx.scale(mark.widthMM / width, -mark.heightMM / height);
-    ctx.fillText(mark.text, m.actualBoundingBoxLeft, m.actualBoundingBoxAscent);
-    ctx.restore();
+  for (const mark of printing.marks) edgeMark(ctx, mark);
+  ctx.restore();
+}
+const edgeFaces = {
+  medium: '500 100px "Helvetica Neue", Helvetica, Arial, sans-serif',
+  bold: '700 100px "Helvetica Neue", Helvetica, Arial, sans-serif',
+  geometric: '700 100px "Avenir Next", Montserrat, "Helvetica Neue", Arial, sans-serif',
+};
+// One mark filling its millimetre box, as PrintFrameRenderer.markPath draws it: a frame number's
+// box is cut for zeros and its digits stand at its right edge.
+function edgeMark(ctx, mark) {
+  const { xMM: x, yMM: y, widthMM: w, heightMM: h } = mark;
+  if (mark.text === "→") {
+    const head = x + w - h * 3,
+      middle = y + h / 2,
+      shaft = h * 0.21;
+    ctx.beginPath();
+    ctx.moveTo(x, middle - shaft);
+    ctx.lineTo(head, middle - shaft);
+    ctx.lineTo(head, y);
+    ctx.lineTo(x + w, middle);
+    ctx.lineTo(head, y + h);
+    ctx.lineTo(head, middle + shaft);
+    ctx.lineTo(x, middle + shaft);
+    ctx.closePath();
+    ctx.fill();
+    return;
   }
+  ctx.font = edgeFaces[mark.face] || "100px Helvetica, Arial, sans-serif";
+  const ink = (text) => {
+    const m = ctx.measureText(text);
+    return {
+      left: m.actualBoundingBoxLeft,
+      ascent: m.actualBoundingBoxAscent,
+      width: m.actualBoundingBoxLeft + m.actualBoundingBoxRight,
+      height: m.actualBoundingBoxAscent + m.actualBoundingBoxDescent,
+    };
+  };
+  const m = ink(mark.text);
+  const full = /^[0-9]{1,2}A?$/.test(mark.text)
+    ? ink(mark.text.replace(/[0-9]/g, "0")).width
+    : m.width;
+  if (!m.width || !m.height || !full) return;
+  const scale = w / full;
+  ctx.save();
+  ctx.translate(x + w - m.width * scale, y + h);
+  ctx.scale(scale, -h / m.height);
+  ctx.fillText(mark.text, m.left, m.ascent);
   ctx.restore();
 }
 // The DX barcode's bars, in the edge printing's coordinates (FilmEdgePrinting.barcode).
@@ -190,7 +226,10 @@ function edgeBars(ctx, g, bars) {
     g.horizontalTransport ? g.heightMM : g.widthMM,
   );
   ctx.clip();
-  for (const bar of bars) ctx.fillRect(bar.xMM, bar.yMM, bar.widthMM, bar.heightMM);
+  // One path: the tracks touch, and separate fills would leave a seam between them.
+  ctx.beginPath();
+  for (const bar of bars) ctx.rect(bar.xMM, bar.yMM, bar.widthMM, bar.heightMM);
+  ctx.fill();
   ctx.restore();
 }
 function carrier(ctx, photo, width) {

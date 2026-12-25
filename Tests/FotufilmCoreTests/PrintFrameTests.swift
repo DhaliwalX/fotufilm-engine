@@ -391,13 +391,19 @@ final class PrintFrameTests: XCTestCase {
     }
 
     func testEdgeInscriptionsFollowStockAndGaugeWithoutInventingOtherMaterials() throws {
-        XCTAssertEqual(configuration(.film, stock: "portra400").edgePrinting?.marks.first?.text,
-                       "KODAK PORTRA 400")
-        XCTAssertEqual(configuration(.film).edgePrinting?.marks.first?.text, "ILFORD HP5 PLUS")
-        XCTAssertEqual(configuration(.film, stock: "velvia50").edgePrinting?.marks.first?.text, "FUJI RVP50")
+        // The stock's inscription leads its marks, which may letter it in more than one face.
+        func inscription(_ config: PrintFrameConfiguration) -> String? {
+            config.edgePrinting.map {
+                $0.marks.prefix { !["1", "1A", "2"].contains($0.text) || $0.face == nil && $0.yMM > 10 && $0.text == "2" }
+                    .map(\.text).joined().replacingOccurrences(of: " ", with: "")
+            }
+        }
+        XCTAssertEqual(inscription(configuration(.film, stock: "portra400")), "KODAKPORTRA400")
+        XCTAssertEqual(inscription(configuration(.film)), "ILFORDHP5PLUS")
+        XCTAssertEqual(inscription(configuration(.film, stock: "velvia50")), "FUJIRVP50")
         for (stock, code, prefix) in [("vision500t", "5219", "EJ"), ("vision250d", "5207", "EN")] {
-            XCTAssertEqual(configuration(.film, format: "super35", stock: stock).edgePrinting?.marks.first?.text, code)
-            XCTAssertEqual(configuration(.film, format: "16mm", stock: stock).edgePrinting?.marks.first?.text, prefix)
+            XCTAssertEqual(inscription(configuration(.film, format: "super35", stock: stock)), code)
+            XCTAssertEqual(inscription(configuration(.film, format: "16mm", stock: stock)), prefix)
             XCTAssertNil(configuration(.film, format: "120", stock: stock).edgePrinting)
         }
         for (stock, format, text) in [("gold200", "35mm", "KODAK GB 200-7"), ("gold200", "120", "KODAK 200"),
@@ -405,7 +411,8 @@ final class PrintFrameTests: XCTestCase {
                                       ("pro400h", "120", "FUJI"), ("delta3200", "120", "ILFORD DELTA 3200 PRO"),
                                       ("eterna500", "16mm", "FN73"), ("verita200d", "super35", "5206"),
                                       ("fuji200", "35mm", "FUJI 200"), ("fuji400", "35mm", "FUJI 400")] {
-            XCTAssertEqual(configuration(.film, format: format, stock: stock).edgePrinting?.marks.first?.text, text)
+            XCTAssertEqual(inscription(configuration(.film, format: format, stock: stock)),
+                           text.replacingOccurrences(of: " ", with: ""), stock)
         }
         // Stocks without a documented inscription, and respools sold without one, stay unlettered.
         for stock in ["acros100", "aerocolor2460", "aerochrome1443", "cinestill400d", "agfachrome50"] {
@@ -428,13 +435,20 @@ final class PrintFrameTests: XCTestCase {
             XCTAssertEqual(positive.geometry, negative.geometry)
             XCTAssertEqual(positive.edgePrinting, negative.edgePrinting)
             XCTAssertNil(positive.margin)
-            // A dark neutral rebate, near-white lettering and holes clipped to black.
+            // A dark neutral rebate, lettering among the picture's tones and holes clipped to
+            // black. The printer's light scans amber on a colour film and neutral on silver.
             XCTAssertEqual(positive.baseRGB, PrintFrameConfiguration.invertedBaseRGB)
             XCTAssertEqual(positive.cutoutRGB, .zero)
             XCTAssertEqual(negative.cutoutRGB, PrintFrameConfiguration.scanBedRGB)
             for channel in 0..<3 {
-                XCTAssertGreaterThan(positive.edgeRGB[channel], 0.8, id)
-                XCTAssertLessThanOrEqual(positive.edgeRGB[channel], 1, id)
+                XCTAssertGreaterThan(positive.edgeRGB[channel], 0.1, id)
+                XCTAssertLessThan(positive.edgeRGB[channel], 0.8, id)
+            }
+            if id == "hp5plus400" {
+                XCTAssertEqual(positive.edgeRGB.x, positive.edgeRGB.z, id)
+            } else {
+                XCTAssertGreaterThan(positive.edgeRGB.x, positive.edgeRGB.y * 1.5, id)
+                XCTAssertGreaterThan(positive.edgeRGB.y, positive.edgeRGB.z * 1.5, id)
             }
             XCTAssertTrue(positive.detail.contains("inverted scan"))
         }
@@ -557,12 +571,22 @@ final class PrintFrameTests: XCTestCase {
         XCTAssertFalse(config.edgeBars.isEmpty)
         let printing = try XCTUnwrap(config.edgePrinting)
         for bar in config.edgeBars {
-            // The bars stay on the rail outside the lower perforations, clear of its numbers.
-            XCTAssertLessThanOrEqual(bar.yMM + bar.heightMM, 2.01)
+            // The bars run from the film's edge up between the lower perforations, whose holes
+            // are punched through them, and stay clear of the rail's numbers.
+            XCTAssertGreaterThanOrEqual(bar.yMM, 0)
+            XCTAssertLessThanOrEqual(bar.yMM + bar.heightMM, 2.2)
             for mark in printing.marks where mark.yMM < 2.01 {
                 XCTAssertTrue(bar.xMM >= mark.xMM + mark.widthMM || bar.xMM + bar.widthMM <= mark.xMM,
                               "\(bar) crosses \(mark.text)")
             }
+        }
+        // The two tracks touch, and the half frame's code is half a frame on.
+        XCTAssertEqual(DXEdgeCode.dataTrackMM.upperBound, DXEdgeCode.clockTrackMM.lowerBound)
+        let clock = config.edgeBars.filter { $0.yMM == DXEdgeCode.clockTrackMM.lowerBound }
+        XCTAssertEqual(clock[clock.count / 2].xMM - clock[0].xMM, 19, accuracy: 1e-9)
+        for (stock, part1, part2) in [("gold200", 96, 12), ("fuji400", 95, 7)] {
+            let dx = configuration(.film, stock: stock).edgePrinting?.dx
+            XCTAssertEqual([dx?.part1, dx?.part2], [part1, part2], stock)
         }
         XCTAssertNotNil(config.barcodeTransmission)
         XCTAssertFalse(configuration(.filmPositive, stock: "portra400").edgeBars.isEmpty)
@@ -605,7 +629,8 @@ final class PrintFrameTests: XCTestCase {
             switch $0.text { case "1": "12"; case "1A": "12A"; default: $0.text }
         })
         for (old, new) in zip(before, after) {
-            XCTAssertEqual(new.xMM, old.xMM)
+            // A wider number grows back from its right edge, clear of the barcode after it.
+            XCTAssertEqual(new.xMM + new.widthMM, old.xMM + old.widthMM, accuracy: 1e-9)
             XCTAssertEqual(new.yMM, old.yMM)
             XCTAssertEqual(new.widthMM, old.widthMM * Double(new.text.count) / Double(old.text.count),
                            accuracy: 1e-9)
@@ -615,7 +640,7 @@ final class PrintFrameTests: XCTestCase {
         XCTAssertEqual(twelve.edgeBars, twelve.edgePrinting?.barcode(frame: 12))
         XCTAssertNotEqual(twelve.edgeBars, recorded.edgeBars)
         XCTAssertEqual(dx.cells(frame: 12, half: false).data[18..<24].map { $0 ? 1 : 0 }, [0, 0, 1, 1, 0, 0])
-        // Wider numbers push their codes along instead of running into them.
+        // Wider numbers stay clear of their codes.
         for number in [12, 23, 38] {
             let config = PrintFrameConfiguration(frame: .film, formatID: "35mm", stockID: "portra400",
                                                  paper: .ektacolorEdge, frameNumber: number)
@@ -837,20 +862,20 @@ final class PrintFrameTests: XCTestCase {
             }
         }
         let picture = pixel(600, 175)
-        // 1 mm from the lower edge, between the DX tracks, and 4.7 mm up, inside the old rebate.
-        XCTAssertEqual(pixel(200, 340), picture)
+        // 1 mm from the lower edge, past the DX code, and 4.7 mm up, inside the old rebate.
+        XCTAssertEqual(pixel(222, 340), picture)
         XCTAssertEqual(pixel(380, 303), picture)
         // A perforation, 2.375 mm along and 3 mm up, shows the scan bed through the picture.
         let hole = pixel(24, 320)
         XCTAssertNotEqual(hole, picture)
         XCTAssertEqual(hole[0], hole[2])
-        // The DX clock track's first cells, 11 mm along and 1.55 mm up.
-        let bar = pixel(110, 334)
+        // The DX clock track's first cells, 8.5 mm along and 1.55 mm up.
+        let bar = pixel(95, 334)
         XCTAssertNotEqual(bar, picture)
         XCTAssertTrue(zip(bar, picture).allSatisfy { $0 <= $1 })
     }
 
-    func testPunchWearVariesAlongTheRollButLeavesTheOpeningsClear() throws {
+    func testPerforationsAreCutCleanAndAlikeAlongTheRoll() throws {
         let config = configuration(.filmPositive, stock: "portra400")
         let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
         let context = try XCTUnwrap(CGContext(data: nil, width: 1440, height: 960,
@@ -865,8 +890,9 @@ final class PrintFrameTests: XCTestCase {
             (119..<151).map { rgb(strip, data, x, $0).x }
         }
         let rim = section(55)
-        XCTAssertNotEqual(rim, section(55 + 190))
-        XCTAssertGreaterThan(Set(rim).count, 2)
+        // The cut is the die's straight edge: one level down its length, the same at every hole.
+        XCTAssertEqual(rim, section(55 + 190))
+        XCTAssertEqual(Set(rim).count, 1)
         XCTAssertEqual(section(95).max(), 0)
         XCTAssertEqual(section(95 + 190).max(), 0)
         XCTAssertEqual(Set(section(45)).count, 1)

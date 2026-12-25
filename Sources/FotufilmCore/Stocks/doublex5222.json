@@ -29198,16 +29198,18 @@
       "formatID": "35mm",
       "marks": [
         {
+          "face": "medium",
           "heightMM": 0.75,
           "text": "EASTMAN",
-          "widthMM": 8.5,
+          "widthMM": 4.68,
           "xMM": 1,
           "yMM": 0.55
         },
         {
+          "face": "medium",
           "heightMM": 0.75,
           "text": "5222",
-          "widthMM": 4.2,
+          "widthMM": 2.22,
           "xMM": 17,
           "yMM": 0.55
         }
@@ -29222,7 +29224,7 @@
         {
           "heightMM": 0.75,
           "text": "5222",
-          "widthMM": 4.2,
+          "widthMM": 2.24,
           "xMM": 1,
           "yMM": 0.55
         }
@@ -29237,7 +29239,7 @@
         {
           "heightMM": 0.8,
           "text": "KE",
-          "widthMM": 1.4,
+          "widthMM": 1.35,
           "xMM": 1.3,
           "yMM": 14.2
         }

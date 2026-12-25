@@ -17591,23 +17591,26 @@
       "formatID": "35mm",
       "marks": [
         {
+          "face": "medium",
           "heightMM": 1.15,
           "text": "ILFORD HP5 PLUS",
-          "widthMM": 11.55,
+          "widthMM": 13.27,
           "xMM": 2,
           "yMM": 33.3
         },
         {
+          "face": "medium",
           "heightMM": 1.4,
           "text": "1",
-          "widthMM": 0.7,
-          "xMM": 9,
+          "widthMM": 0.84,
+          "xMM": 9.36,
           "yMM": 0.35
         },
         {
+          "face": "medium",
           "heightMM": 1.05,
           "text": "1A",
-          "widthMM": 1.45,
+          "widthMM": 1.52,
           "xMM": 28,
           "yMM": 0.4
         }

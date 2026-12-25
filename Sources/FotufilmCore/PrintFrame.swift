@@ -178,7 +178,8 @@ public struct SheetFilmNotchCode: Codable, Equatable, Sendable {
 
 /// A representative cut from documented edge printing, viewed from the base side.
 /// Coordinates are millimetres: x along transport, y across the film, origin lower left.
-/// The boxes specify approximate inscription proportions, not measured printer tolerances.
+/// Boxes measured on developed film are marked in docs/print-frame-model.md; the others keep
+/// their typeface's own proportions at the edge printer's height.
 /// Unknown batch/roll numbers and machine-readable codes must not be fabricated.
 public struct FilmEdgePrinting: Codable, Equatable, Sendable {
     public struct Mark: Codable, Equatable, Sendable {
@@ -187,7 +188,16 @@ public struct FilmEdgePrinting: Codable, Equatable, Sendable {
         public var yMM: Double
         public var widthMM: Double
         public var heightMM: Double
+        /// The system typeface nearest the edge printer's; nil letters in the regular weight.
+        public var face: Face?
     }
+    /// System typefaces standing for the printers' own, by weight and construction. No
+    /// manufacturer's font or logo is reproduced.
+    public enum Face: String, Codable, Sendable {
+        case medium, bold, geometric
+    }
+    /// The mark drawn as the printer's transport arrow under a half-frame number.
+    public static let arrow = "→"
     public var formatID: String
     public var sources: [String]
     public var marks: [Mark]
@@ -209,23 +219,22 @@ public struct FilmEdgePrinting: Codable, Equatable, Sendable {
     /// cut's frame number and half-frame number.
     public static let recordedFrameNumber = 1
 
-    /// The DX codes along this cut of 135 film, on the rail below the lower perforations between
-    /// its printed frame numbers: the frame and its half frame, half a frame apart. The second
-    /// runs off the cut, as a strip cut at a frame line does. A code starts a quarter millimetre
-    /// past the number printed before it, so a wider number moves it along.
+    /// The DX codes along this cut of 135 film, on the rail below the lower perforations: the
+    /// frame's, half a millimetre past its printed number, and the half frame's half a frame
+    /// further on. The second runs off the cut, as a strip cut at a frame line does.
     public func barcode(frame: Int = recordedFrameNumber) -> [Bar] {
         guard formatID == "35mm", let dx else { return [] }
-        let rail = marks.filter { $0.yMM < DXEdgeCode.clockTrackMM.upperBound }
-        return [(10.2, false), (29.7, true)].flatMap { start, half in
-            let number = rail.filter { $0.xMM < start }.max { $0.xMM < $1.xMM }
-            let after = number.map { max(start, $0.xMM + $0.widthMM + 0.25) } ?? start
-            return dx.bars(frame: frame, half: half, startMM: after)
+        let number = marks.first { $0.text == String(frame) && $0.yMM < DXEdgeCode.clockTrackMM.lowerBound }
+        let start = number.map { $0.xMM + $0.widthMM + 0.5 } ?? 11.4
+        return [(start, false), (start + 19, true)].flatMap {
+            dx.bars(frame: frame, half: $1, startMM: $0)
         }
     }
 
     /// This cut renumbered as `frame`: its frame and half-frame numbers read `frame` and
-    /// `frame`A, at their recorded positions and character pitch. Every other mark is the
-    /// stock's own and stays.
+    /// `frame`A, at their character pitch. On 135 a wider number grows back from its right edge,
+    /// which keeps its place before the barcode, unless another mark stands there. Every other
+    /// mark is the stock's own and stays.
     public func numbered(_ frame: Int) -> FilmEdgePrinting {
         let recorded = String(Self.recordedFrameNumber)
         var copy = self
@@ -238,6 +247,10 @@ public struct FilmEdgePrinting: Codable, Equatable, Sendable {
             }
             var renumbered = mark
             renumbered.widthMM = mark.widthMM * Double(text.count) / Double(mark.text.count)
+            let left = mark.xMM + mark.widthMM - renumbered.widthMM
+            if formatID == "35mm", !marks.contains(where: {
+                $0.text != Self.arrow && abs($0.yMM - mark.yMM) < 1 && $0.xMM < mark.xMM && $0.xMM + $0.widthMM > left - 0.3
+            }) { renumbered.xMM = left }
             renumbered.text = text
             return renumbered
         }
@@ -287,12 +300,13 @@ public struct DXEdgeCode: Codable, Equatable, Sendable {
         self.part1 = part1; self.part2 = part2; self.source = source
     }
 
-    /// Width of one cell along the film: the standard's minimum bar width.
-    public static let cellMM = 0.381
-    /// The data track, next to the film's edge, and the clock track nearer the perforations,
-    /// as distances from the edge.
-    public static let dataTrackMM = 0.25...0.76
-    public static let clockTrackMM = 1.30...1.80
+    /// Width of one cell along the film, measured on developed Kodak and Fujifilm rolls against
+    /// their perforation pitch. The standard's minimum bar is 0.381 mm.
+    public static let cellMM = 0.409
+    /// The data track, from the film's edge, and the clock track against it, up between the
+    /// perforations, as distances from the edge. On film the two tracks touch.
+    public static let dataTrackMM = 0.0...1.0
+    public static let clockTrackMM = 1.0...2.15
 
     /// The 31 cells of the code for `frame` (0 to 63) and its half frame: entry, part 1, a
     /// blank, part 2, frame number, half-frame flag, a blank, even parity over the 18 data bits,
@@ -505,6 +519,18 @@ public struct PrintFrameConfiguration: Codable, Equatable, Sendable {
     /// removing the colour mask, so the rebate reads near-black with the open holes clipped a
     /// shade deeper. A representative presentation level, not a measured scanner.
     public static let invertedBaseRGB = SIMD3<Float>(repeating: 0.004)
+    /// Edge printing's density above base in the red, green and blue records of a colour
+    /// negative. Solved from developed Gold 200 and Pro 400 rebates photographed on a light box:
+    /// marks pass about 0.21, 0.19 and 0.26 of the base's red, green and blue light.
+    static let colorEdgeDensity: [Float] = [1.05, 0.85, 0.62]
+    /// What those marks invert to beside a picture balanced to a neutral grey: the edge printer's
+    /// reddish light leaves an amber midtone. Display-linear P3. The same rolls spread from about
+    /// half to one and a half times this level with the picture's own exposure.
+    static let invertedColorEdgeRGB = SIMD3<Float>(0.45, 0.26, 0.156)
+    /// A silver negative's denser marks invert to a light neutral grey.
+    static let invertedMonochromeEdgeRGB = SIMD3<Float>(repeating: 0.72)
+    /// Edge printing's density above base on a silver negative: a representative dense print, not measured.
+    static let monochromeEdgeDensity: [Float] = [1.1, 1.1, 1.1]
 
     public let frame: PrintFrame
     /// The margin multiple for a frame with an adjustable margin; nil for every other frame.
@@ -637,28 +663,17 @@ public struct PrintFrameConfiguration: Codable, Equatable, Sendable {
         // The DX barcode is printed on negatives only; a transparency's edge carries none.
         edgeBars = definition?.stock.isReversal == false && edgePrinting != nil
             ? printing?.barcodeRun(from: number, frames: roll.frames, pitchMM: roll.pitch) ?? [] : []
-        // The edge printer's two exposures: lettering at a representative 72% of the density
-        // span, and the barcode at the standard's 0.5 above base. Not measured edge-printer
-        // calibrations. Reversal clears exposed letters; negatives darken.
-        func edgeDensities(_ stock: FilmStock) -> (letters: [Float], bars: [Float]) {
-            (stock.curves.map { $0.dMin + ($0.dMax - $0.dMin) * (stock.isReversal ? 0.08 : 0.72) },
-             stock.curves.map { $0.dMin + 0.5 })
+        // The edge printer exposes lettering and barcode alike. Reversal clears exposed
+        // letters, at a representative 8% of the density span; negatives darken.
+        func edgeDensities(_ stock: FilmStock) -> [Float] {
+            if stock.isReversal { return stock.curves.map { $0.dMin + ($0.dMax - $0.dMin) * 0.08 } }
+            let above = stock.isMonochrome ? Self.monochromeEdgeDensity : Self.colorEdgeDensity
+            return zip(stock.curves, above).map { $0.dMin + min($1, ($0.dMax - $0.dMin) * 0.9) }
         }
         if self.frame == .filmPositive, let stock = definition?.stock {
-            // The scan is normalised on the clear base under the reference lamp, then inverted:
-            // the dense marks come out light, by how little light they passed.
-            let clear = SpectralRuntime.transmissionRGB(density: stock.curves.map(\.dMin),
-                                                        stock: stock, illuminant: nil)
-            let one = SIMD3<Float>(repeating: 1)
-            func inverted(_ density: [Float]) -> SIMD3<Float> {
-                let exposed = SpectralRuntime.transmissionRGB(density: density, stock: stock, illuminant: nil)
-                let passed = exposed / SIMD3(max(clear.x, 1e-6), max(clear.y, 1e-6), max(clear.z, 1e-6))
-                return Self.invertedBaseRGB + (one - Self.invertedBaseRGB)
-                    * (one - passed.clamped(lowerBound: .zero, upperBound: one))
-            }
-            let densities = edgeDensities(stock)
-            edgeRGB = inverted(densities.letters)
-            barcodeRGB = inverted(densities.bars)
+            // Inverted, the marks stand among the picture's tones rather than at its white.
+            edgeRGB = stock.isMonochrome ? Self.invertedMonochromeEdgeRGB : Self.invertedColorEdgeRGB
+            barcodeRGB = edgeRGB
         } else if self.frame == .film, let stock = definition?.stock, film?.isInstant == false {
             let light = viewingKelvin.map(SpectralRuntime.printLightSPD)
             let basis = stock.isReversal ? SpectralRuntime.neutralDensityBasis(for: stock) : nil
@@ -674,9 +689,8 @@ public struct PrintFrameConfiguration: Codable, Equatable, Sendable {
                 }
                 return exposed * (SpectralRuntime.lightBoxBaseLevel / max(clear.x, clear.y, clear.z, 1e-6))
             }
-            let densities = edgeDensities(stock)
-            edgeRGB = viewed(densities.letters)
-            barcodeRGB = edgeBars.isEmpty ? .zero : viewed(densities.bars)
+            edgeRGB = viewed(edgeDensities(stock))
+            barcodeRGB = edgeBars.isEmpty ? .zero : edgeRGB
         } else {
             edgeRGB = .zero
             barcodeRGB = .zero

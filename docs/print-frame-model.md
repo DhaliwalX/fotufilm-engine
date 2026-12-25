@@ -101,12 +101,10 @@ Fujifilm's specifications for [Mini](https://www.instax.com/mini_link/en/spec.ht
 
 The nominal die outline is sampled every 0.04 mm at the specified pitch
 (`PrintFrameRenderer.perforationOutline`, `perforationOutline` in web/src/print-frame-renderer.js).
-On Apple platforms the finishing pass varies the cut by up to 0.013 mm along the local normal
-and softens the rim with three nested contours. Faint contact lines run along the perforation
-tracks. The clear opening still shows the scan bed.
-The edge printer uses a separate 64 samples/mm exposure mask with slight registration drift
-in the lettering, a soft edge and fine variations in density. These are representative effects.
-The physical die dimensions and the encoded DX pattern are unchanged.
+Every hole is that clean outline: perforators cut to about a hundredth of a millimetre, and no
+wear, scratches or guide marks are drawn on the rail. The edge printer uses a separate
+64 samples/mm exposure mask with a soft edge and the fine grain a dense mark shows on developed
+film.
 
 The chosen 120 frame-to-frame spacing, sheet-film camera aperture, and instant border's top/bottom
 allocation are representative presentation conventions: cameras, holders and product revisions
@@ -227,7 +225,7 @@ These are reference cuts, not reproductions of an identified manufactured roll. 
 numbers select a representative position; they are not the imported photograph's original frame
 number. The stock data records each cut at frame 1: its marks reading `1` and `1A` are the frame
 and half-frame numbers. Frame Number (`frameNumber` in the frame request, 0 to 38) renumbers those
-marks at their recorded positions, widening them by the character pitch, and the DX barcode encodes
+marks, a wider number growing back from its right edge on 135, and the DX barcode encodes
 the same frame; every other mark stays. A cut without those marks, such as a motion-picture code,
 offers no Frame Number. Edge Printing off (`edgePrinting: false`) drops the letters, numbers and
 barcode and leaves the developed rebate blank; the plan's `edgePrinting` and `frameNumber` say
@@ -238,25 +236,28 @@ Super 8, instant masks and paper fronts stay unlettered.
 ### DX edge barcode
 
 135 negatives with a documented DX number (`FilmEdgePrinting.dx`) also carry the DX film edge
-barcode (ISO 1007, ANSI PH1.14) on the rail below the lower perforations, between the printed frame
-numbers. It encodes only the stock's DX number and the frame, so nothing about a particular roll is
-invented. Each code is 31 cells of 0.381 mm, the standard's minimum bar width, on two tracks: a
-data track 0.25–0.76 mm from the film's edge and a clock track 1.30–1.80 mm from it. The data
+barcode (ISO 1007, ANSI PH1.14) along the lower edge, between the printed frame numbers. It encodes only the stock's DX number and the frame, so nothing about a particular roll is
+invented. Each code is 31 cells of 0.409 mm, measured on developed Kodak and Fujifilm rolls
+against their perforation pitch; the standard's minimum bar is 0.381 mm. Its two tracks touch, as
+they do on film: a data track from the film's edge to 1.0 mm and a clock track from there up between
+the perforations, whose holes are punched through it. The data
 track holds the entry pattern 101010, the DX number's part 1 (7 bits) and part 2 (4 bits) either
 side of a blank cell, the frame number (6 bits), the half-frame flag, a blank, even parity over the
 18 data bits and the exit 0101; the clock track is 1111101010101010101010101010111 in every code.
-A mark is an exposed bar. Codes repeat every half frame, so this cut shows the frame after its
-printed number and the half frame after its A number, a quarter millimetre past it, the second
+A mark is an exposed bar. Codes repeat every half frame, 19 mm, so this cut shows the frame's
+half a millimetre after its printed number and the half frame's after its A number, the second
 running off the cut. The cell layout follows Kodak's
-[US 4,965,628](https://patents.google.com/patent/US4965628A/en); track positions and the 0.5
-density above base follow the ANSI PH1.14-1990 figures quoted in
-[US 5,448,049](https://patents.google.com/patent/US5448049A/en). The encoder reproduces the worked
+[US 4,965,628](https://patents.google.com/patent/US4965628A/en). The ANSI PH1.14-1990 figures quoted in
+[US 5,448,049](https://patents.google.com/patent/US5448049A/en) give the tracks a scanner must read,
+0.25–0.76 and 1.30–1.80 mm from the edge, which lie inside the printed ones. The encoder reproduces the worked
 examples of [Wikipedia's DX number article](https://en.wikipedia.org/wiki/DX_number) (79-15, frame
 23) and [the zxing-cpp DX edge reader](https://github.com/zxing-cpp/zxing-cpp/blob/master/core/src/oned/ODDXFilmEdgeReader.cpp)'s rules.
 
 | Stock | DX number | Source |
 | --- | --- | --- |
 | C200 | 39-1 | Fujifilm datasheet, p. 4 |
+| Gold 200 | 96-12 | I3A DX code list (2009); read from developed current rolls |
+| Fuji 400 | 95-7 | Read from developed current rolls; Community Big Film Database, Kodak 400 negative |
 | Superia X-TRA 400 | 39-2 | Fujifilm EMEA datasheet, p. 4 |
 | PRO 400H | 36-8 | Fujifilm AF3-176E, p. 6 |
 | Reala 100 | 36-7 | I3A DX code list (2009) |
@@ -267,19 +268,38 @@ examples of [Wikipedia's DX number article](https://en.wikipedia.org/wiki/DX_num
 The [I3A list](https://mips.di.unimi.it/photofire/archive/additional_material/IIIA_DX_Codes_for_135-size_film_2009.pdf)
 assigns cartridge numbers; the edge code carries the same two parts. The
 [Big Film Database](https://github.com/Merinorus/Open-source-film-database) is a community record,
-not a manufacturer's. Gold 200 (conflicting numbers), Ektar 100 (two generations), Tri-X 400 and
+not a manufacturer's. Gold 200 has carried other numbers; 96-12 goes with the GB 200-7 inscription.
+Ektar 100 (two generations), Tri-X 400 and
 T-Max 100 (no evidence of a printed barcode), Superia 200 and Color Negative 100 have no barcode
-here. Transparencies carry none. The barcode develops with the strip like the lettering, at 0.5
-density above the base.
+here. Transparencies carry none. The barcode has the lettering's density.
 
-The published diagrams and scans establish text and layout families but do not provide precise
-printer font outlines, exposure spectra or tolerances. System vector lettering and its millimetre
-boxes approximate those shapes and positions. Letter density is a representative 72% of the
-negative stock's density span, or 8% of a reversal stock's span above minimum density. The same
-stock dye spectra, light-box gain and lamp produce the resulting letter colour. This makes negative
-letters dark and reversal letters light without a universal painted amber colour. Edge density does
-not claim to measure the particular roll or follow its lab development. No source images or fonts
-are embedded. Image pixels, profiles and bit depth remain unchanged by the compositor.
+### Lettering
+
+System vector lettering stands for the printers' own; no manufacturer's font, logo or scanned
+asset is embedded. Each mark names the nearest typeface (`face`): Helvetica, Helvetica Neue Medium
+or Bold, or Avenir Next Bold. The browser uses the same names and falls back to Arial.
+
+Glyph boxes, spacing and the printer's transport arrow under each half-frame number are measured on
+developed 135 rolls for three layouts:
+
+- Gold 200: a wide bold KODAK, a lighter film code and extended bold numerals. UltraMax 400 and
+  Kodacolor 100 take the same layout as the same consumer family.
+- Kodak's current professional 400 film: geometric bold capitals. Portra 400 takes it; the Kodak
+  symbol printed before the name is omitted.
+- Fujifilm 400: a bold FUJI beside light, widely spaced figures. Fujifilm 200 takes it.
+
+Every other inscription keeps its documented text and place at its typeface's own proportions. A
+frame number's box is cut for zeros and its digits stand at its right edge, so a 1 stays narrow.
+
+### Density
+
+On a colour negative the marks stand 1.05, 0.85 and 0.62 above base in the red, green and blue
+records (`colorEdgeDensity`). On developed Gold 200 and professional 400 film the marks pass about
+0.21, 0.19 and 0.26 of the base's red, green and blue light, and letters and barcode are alike to
+within 0.1 density. A silver negative's 1.1 above base and a reversal stock's 8% of its span above
+minimum density are representative, not measured. The same stock dye spectra, light-box gain and
+lamp produce the resulting colour, so negative marks are dark and reversal marks light. Edge density does
+not claim to measure the particular roll or follow its lab development. Image pixels, profiles and bit depth remain unchanged by the compositor.
 
 ## Film Border Positive
 
@@ -288,9 +308,12 @@ negative. The geometry, perforations, sheet notches and edge printing are identi
 sets its black point just past the clear base and removes the colour mask, so the rebate is a
 neutral near-black 0.004 display-linear P3 (about 13 of 255 encoded); that level is a presentation choice, not a measured scanner.
 The open perforations and notches passed more light than the base and clip to black. The lettering
-is the Film Border edge exposure (72% of the stock's density span) normalised on the clear base
-under the reference lamp and inverted, so each stock's letters come out near white, by how little
-light they passed. It is offered for negative stocks in roll and sheet gauges; a reversal
+and barcode are not white: their density is that of an ordinary midtone, and the edge printer's
+light is redder than daylight, so on a colour film they invert to an amber one,
+(0.45, 0.26, 0.156) display-linear P3 (`invertedColorEdgeRGB`). That is their colour in inverted
+photographs of developed Kodak rolls balanced to a neutral grey; their level follows the picture's
+own exposure there and is fixed here. A silver negative's denser marks invert to a light neutral
+grey, a presentation choice. It is offered for negative stocks in roll and sheet gauges; a reversal
 transparency's Film Border is already positive and integral instant film has no rebate.
 
 The photograph keeps the selected output medium, retaining its paper or screen look; with
@@ -455,16 +478,18 @@ and that whole piece is developed and printed as one frame (`UnexposedEdge`,
   from the picture into the band at the stock's own density. The film's scale is the photograph's:
   it is reckoned from the aperture, not from the larger buffer.
 - **Inner edge.** The gate's aperture plate stands in front of the emulsion by
-  `gateSeparationMM` = 0.15 mm, about one support thickness between the film's outer and inner
-  rails. Each point of the exit pupil casts the edge at a different place, so each edge passes the
-  fraction of a uniform pupil disc on the open side of a straight line, of radius `0.15 / (2 N)` mm.
-  The aperture sits at a slight angle to the film. Each rail has a gentle bow and a fixed
-  profile of fine machining marks in film coordinates. The displacement stays below 0.15 mm.
+  `gateSeparationMM` = 0.3 mm, set so the edge is as soft as on developed 135 frames, where it
+  takes 0.11 to 0.16 mm from 10% to 90%. Each point of the exit pupil casts the edge at a different place, so each edge passes the
+  fraction of a uniform pupil disc on the open side of a straight line, of radius `0.3 / (2 N)` mm.
+  The aperture sits at a slight angle to the film, and each rail bows and wanders by a few
+  hundredths of a millimetre. Over the last millimetre before each corner it eases into the
+  picture by up to about 0.1 mm, by a different amount at every corner, as the edges of developed
+  135 frames do. It has no tooth or nicks.
   Variation in the film-to-gate distance softens some parts of the edge more than others.
   The renderer offsets both rails before rounding the corner at `gateCornerRadiusMM` = 0.15 mm.
   It projects the pupil's shadow from that contour, so the stock's halation and scatter follow
-  the irregular edge. The f/2 shadow is about 0.08 mm across. The profile and dimensions are
-  representative of a used camera gate.
+  the edge. The f/2 shadow is about 0.15 mm across. The profile and dimensions are
+  representative of a camera gate.
 - **Taking aperture.** `N` is the photograph's own aperture (`UnexposedEdge.TakingAperture`): EXIF
   FNumber, or the APEX ApertureValue where only that is written, read without needing a lens name.
   The gate's shadow is the cone of light reaching the gauge's gate, so the recorded f-number is
@@ -474,7 +499,7 @@ and that whole piece is developed and printed as one frame (`UnexposedEdge`,
   sensor the picture is taken to have been exposed on the gauge itself, and without a believable
   f-number (0.7 to 128) the shadow is drawn at `referenceFNumber` = f/2. However far the lens is
   stopped down, the edge stays no sharper than its own Fresnel fringe, `sqrt(λ z)` across at
-  λ = 550 nm: the radius is `sqrt((0.15 / (2 N))² + (sqrt(λ · 0.15) / 2)²)` mm. That adds under 1%
+  λ = 550 nm: the radius is `sqrt((0.3 / (2 N))² + (sqrt(λ · 0.3) / 2)²)` mm. That adds under 1%
   at f/2 and is most of the shadow at f/16. The camera's own path keeps the aperture even though
   its gauge does not follow the sensor.
 - **Width.** The film runs from the gate to the first thing that is not continuous emulsion, in

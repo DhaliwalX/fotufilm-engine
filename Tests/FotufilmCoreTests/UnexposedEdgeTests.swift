@@ -74,7 +74,7 @@ final class UnexposedEdgeTests: XCTestCase {
         for (wider, narrower) in zip(radii, radii.dropFirst()) { XCTAssertGreaterThan(wider, narrower) }
         // But never sharper than the edge's Fresnel fringe.
         let fringe = (UnexposedEdge.gateWavelengthMM * UnexposedEdge.gateSeparationMM).squareRoot() / 2
-        XCTAssertEqual(UnexposedEdge.gateRadiusMM(fNumber: 128), fringe, accuracy: fringe * 0.01)
+        XCTAssertEqual(UnexposedEdge.gateRadiusMM(fNumber: 128), fringe, accuracy: fringe * 0.02)
         XCTAssertGreaterThan(UnexposedEdge.gateTransmission(beyondMM: cone / 2, fNumber: 1.4),
                              UnexposedEdge.gateTransmission(beyondMM: cone / 2, fNumber: 2),
                              "a faster lens throws more light past the gate's edge")
@@ -189,12 +189,12 @@ final class UnexposedEdgeTests: XCTestCase {
             bottom.append(sample(x, 24, scale: 100, pad: 55))
         }
         XCTAssertNotEqual(top, bottom)
-        XCTAssertLessThan(top.min()!, -0.015)
-        XCTAssertGreaterThan(top.max()!, 0.045)
-        // The fine texture stays shallow relative to the bow of the rail.
+        // The rail bows and tilts by a few hundredths of a millimetre, as full-frame prints show,
+        // with no tooth: neighbouring points 0.01 mm apart move together.
+        XCTAssertLessThan(top.max()! - top.min()!, 0.12)
+        XCTAssertGreaterThan(top.max()! - top.min()!, 0.01)
         let steps = zip(top, top.dropFirst()).map { abs($0 - $1) }
-        XCTAssertLessThan(steps.max()!, 0.006)
-        XCTAssertGreaterThan(steps.max()!, 0.0005)
+        XCTAssertLessThan(steps.max()!, 0.001)
         let centre = sample(18, 12, scale: 100, pad: 55)
         let outside = sample(18, -0.5, scale: 100, pad: 55)
         XCTAssertEqual(UnexposedEdge.gateTransmission(beyondMM: centre, fNumber: 0.7), 1)

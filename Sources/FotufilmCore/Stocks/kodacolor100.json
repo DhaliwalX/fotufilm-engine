@@ -9109,32 +9109,51 @@
       "formatID": "35mm",
       "marks": [
         {
+          "face": "bold",
           "heightMM": 1.15,
-          "text": "KODAK 100-8",
-          "widthMM": 8.47,
-          "xMM": 12,
-          "yMM": 33.3
+          "text": "KODAK",
+          "widthMM": 6.63,
+          "xMM": 17.54,
+          "yMM": 33.31
         },
         {
-          "heightMM": 1.4,
+          "face": "medium",
+          "heightMM": 1.15,
+          "text": "100-8",
+          "widthMM": 4.55,
+          "xMM": 25.39,
+          "yMM": 33.31
+        },
+        {
+          "face": "bold",
+          "heightMM": 1.15,
           "text": "1",
-          "widthMM": 0.7,
-          "xMM": 9,
-          "yMM": 33.15
+          "widthMM": 1.16,
+          "xMM": 9.95,
+          "yMM": 33.31
         },
         {
-          "heightMM": 1.4,
+          "face": "bold",
+          "heightMM": 1.35,
           "text": "1",
-          "widthMM": 0.7,
-          "xMM": 9,
-          "yMM": 0.35
+          "widthMM": 1.32,
+          "xMM": 9.53,
+          "yMM": 0.3
         },
         {
-          "heightMM": 1.05,
+          "face": "bold",
+          "heightMM": 0.88,
           "text": "1A",
-          "widthMM": 1.45,
-          "xMM": 28,
-          "yMM": 0.4
+          "widthMM": 2.2,
+          "xMM": 27.15,
+          "yMM": 0.85
+        },
+        {
+          "heightMM": 0.42,
+          "text": "→",
+          "widthMM": 3.75,
+          "xMM": 25.5,
+          "yMM": 0.2
         }
       ],
       "sources": [

@@ -23442,30 +23442,34 @@
       "formatID": "35mm",
       "marks": [
         {
+          "face": "medium",
           "heightMM": 1.15,
           "text": "ILFORD",
-          "widthMM": 4.62,
+          "widthMM": 5.41,
           "xMM": 2,
           "yMM": 33.3
         },
         {
+          "face": "medium",
           "heightMM": 1.15,
           "text": "DELTA 3200 PROFESSIONAL",
-          "widthMM": 17.71,
+          "widthMM": 20.52,
           "xMM": 12,
           "yMM": 33.3
         },
         {
+          "face": "medium",
           "heightMM": 1.4,
           "text": "1",
-          "widthMM": 0.7,
-          "xMM": 9,
+          "widthMM": 0.84,
+          "xMM": 9.36,
           "yMM": 0.35
         },
         {
+          "face": "medium",
           "heightMM": 1.05,
           "text": "1A",
-          "widthMM": 1.45,
+          "widthMM": 1.52,
           "xMM": 28,
           "yMM": 0.4
         }
@@ -23479,16 +23483,18 @@
       "formatID": "120",
       "marks": [
         {
+          "face": "medium",
           "heightMM": 1.3,
           "text": "ILFORD DELTA 3200 PRO",
-          "widthMM": 17.85,
+          "widthMM": 20.35,
           "xMM": 7,
           "yMM": 58.95
         },
         {
+          "face": "medium",
           "heightMM": 1.4,
           "text": "1",
-          "widthMM": 0.8,
+          "widthMM": 0.84,
           "xMM": 12,
           "yMM": 0.45
         }

@@ -9059,35 +9059,69 @@
   },
   "edgePrinting": [
     {
+      "dx": {
+        "part1": 95,
+        "part2": 7,
+        "source": "https://github.com/Merinorus/Open-source-film-database"
+      },
       "formatID": "35mm",
       "marks": [
         {
-          "heightMM": 1.15,
-          "text": "FUJI 400",
-          "widthMM": 6.16,
-          "xMM": 12,
-          "yMM": 33.3
+          "face": "bold",
+          "heightMM": 1.08,
+          "text": "FUJI",
+          "widthMM": 3.03,
+          "xMM": 15.53,
+          "yMM": 33.42
         },
         {
-          "heightMM": 1.4,
+          "heightMM": 1.08,
+          "text": "4",
+          "widthMM": 0.7,
+          "xMM": 19.65,
+          "yMM": 33.42
+        },
+        {
+          "heightMM": 1.08,
+          "text": "0",
+          "widthMM": 0.7,
+          "xMM": 20.57,
+          "yMM": 33.42
+        },
+        {
+          "heightMM": 1.08,
+          "text": "0",
+          "widthMM": 0.7,
+          "xMM": 21.49,
+          "yMM": 33.42
+        },
+        {
+          "heightMM": 1.08,
           "text": "1",
           "widthMM": 0.7,
-          "xMM": 9,
-          "yMM": 33.15
+          "xMM": 8.4,
+          "yMM": 33.42
         },
         {
-          "heightMM": 1.4,
+          "heightMM": 1.27,
           "text": "1",
-          "widthMM": 0.7,
-          "xMM": 9,
-          "yMM": 0.35
+          "widthMM": 0.85,
+          "xMM": 8.1,
+          "yMM": 0.3
         },
         {
-          "heightMM": 1.05,
+          "heightMM": 0.9,
           "text": "1A",
-          "widthMM": 1.45,
-          "xMM": 28,
-          "yMM": 0.4
+          "widthMM": 1.46,
+          "xMM": 25.99,
+          "yMM": 0.85
+        },
+        {
+          "heightMM": 0.42,
+          "text": "→",
+          "widthMM": 3.75,
+          "xMM": 23.6,
+          "yMM": 0.2
         }
       ],
       "sources": [

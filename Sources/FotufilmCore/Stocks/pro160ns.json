@@ -3132,23 +3132,26 @@
       "formatID": "120",
       "marks": [
         {
+          "face": "medium",
           "heightMM": 1.2,
           "text": "FUJI",
-          "widthMM": 3.7,
+          "widthMM": 3.25,
           "xMM": 2,
           "yMM": 58.95
         },
         {
+          "face": "medium",
           "heightMM": 1.6,
           "text": "2",
-          "widthMM": 0.9,
+          "widthMM": 0.96,
           "xMM": 8,
           "yMM": 58.7
         },
         {
+          "face": "medium",
           "heightMM": 1.2,
           "text": "PN160NS",
-          "widthMM": 7.28,
+          "widthMM": 6.93,
           "xMM": 12,
           "yMM": 58.95
         }

@@ -411,8 +411,7 @@ inline Halide::Expr gate_rail(Halide::Expr along, Halide::Expr corner, Halide::E
         Expr a = sample(cell);
         return a + (sample(cell + 1.0f) - a) * (f * f * (3.0f - 2.0f * f));
     };
-    return corner * (0.095f * noise(0.05f, 0) + 0.055f * noise(0.35f, 4)
-        + 0.032f * noise(1.6f, 8) + 0.018f * noise(5.0f, 12));
+    return corner * (0.05f * noise(0.05f, 0) + 0.02f * noise(0.35f, 4));
 }
 
 /// Offset each rail before rounding the corner and projecting the lens pupil's shadow.
@@ -428,11 +427,20 @@ inline Halide::Expr gate_transmission(Halide::ImageParam &configuration,
     Expr u = Halide::clamp(((x - right) - (left - x)) / width, -1.0f, 1.0f);
     Expr v = Halide::clamp(((y - bottom) - (top - y)) / height, -1.0f, 1.0f);
     Expr tilt = Halide::min(0.0011f, 0.32f * corner / Halide::max(width, height));
+    // The last millimetre of each rail eases into the picture, differently at every corner.
+    auto ease = [&](Expr position, Expr length, Expr depth) {
+        Expr near = Halide::max(0.0f, 1.0f - (1.0f - Halide::abs(position)) * length
+            / Halide::max(13.0f * corner, 1.0e-6f));
+        return corner * depth * near * near;
+    };
+    Expr across = Halide::select(u < 0, -1.0f, 1.0f), down = Halide::select(v < 0, -1.0f, 1.0f);
     Expr dx = Halide::select(u < 0, 1.0f, -1.0f) * tilt * height * v
-        + corner * (0.25f * v * v - 0.10f)
+        + corner * (0.10f * v * v - 0.04f)
+        + ease(v, height, 0.60f + 0.14f * across - 0.10f * down + 0.08f * across * down)
         + gate_rail(y - top, corner, Halide::select(u < 0, 0, 1));
     Expr dy = Halide::select(v < 0, -1.0f, 1.0f) * tilt * width * u
-        + corner * (0.39f * u * u - 0.16f)
+        + corner * (0.15f * u * u - 0.06f)
+        + ease(u, width, 0.55f - 0.09f * across + 0.12f * down + 0.10f * across * down)
         + gate_rail(x - left, corner, Halide::select(v < 0, 2, 3));
     Expr separation = 1.21f + 0.13f * u + 0.09f * v - 0.15f * u * u;
     Expr distance = rounded_rect_distance(frame_x, frame_y, left + dx, top + dy,
