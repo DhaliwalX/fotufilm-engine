@@ -1772,8 +1772,20 @@ struct PhotoSource: @unchecked Sendable {
         private var developments: [(correctsLens: Bool?, value: RawDecode.Development?)] = []
         private var pictures: [(development: RawDecode.Development, image: CIImage?)] = []
         private var matrix: [Float]?
+        private let noteLock = NSLock()
+        private var ownDecoderWasUsed: Bool?
 
         var cameraMatrix: [Float]? { lock.withLock { matrix } }
+
+        /// Whether the picture last decoded for the screen came from the app's own decoder. It has a
+        /// lock of its own, as the other is held for as long as a decode takes.
+        var usedOwnDecoder: Bool? { noteLock.withLock { ownDecoderWasUsed } }
+
+        func note(usedOwnDecoder used: Bool, isFinal: Bool) {
+            noteLock.withLock {
+                if !isFinal || ownDecoderWasUsed == nil { ownDecoderWasUsed = used }
+            }
+        }
 
         /// Nil where there is no such decoder, or it left the file to Core Image.
         func image(_ data: Data, hint: String?, longEdge: Int?, correctsLens: Bool?,
@@ -1848,6 +1860,9 @@ struct PhotoSource: @unchecked Sendable {
 
     /// The matrix of the app's own decode, which its picture does not state.
     var developedMatrix: [Float]? { developed.cameraMatrix }
+    /// Whether the app's own decoder made the RAW picture on the screen, or Core Image. Nil before
+    /// the first decode, and for anything but a RAW.
+    var usedOwnDecoder: Bool? { isRaw ? developed.usedOwnDecoder : nil }
 
     var camera: CameraIdentity? { descriptor.camera }
     var orientation: CGImagePropertyOrientation { descriptor.orientation }
@@ -2026,9 +2041,11 @@ struct PhotoSource: @unchecked Sendable {
                   let own = developed.image(data, hint: rawHint, longEdge: longEdge,
                                             correctsLens: correctingLens, noiseRemoval: removingNoise,
                                             isFinal: isFinal) {
+            developed.note(usedOwnDecoder: true, isFinal: isFinal)
             decoded = rawExposureEV == 0 ? own
                 : own.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: rawExposureEV])
         } else if isRaw, let data {
+            developed.note(usedOwnDecoder: false, isFinal: isFinal)
             decoded = RawDecode.image(data: data, identifierHint: rawHint,
                                       recipe: RawDecode.Recipe(
                                         neutralKelvin: neutralKelvin,
