@@ -805,6 +805,18 @@ function median5(a, b, c, d, e) {
   return b < c ? Math.min(e, c) : Math.min(b, d);
 }
 
+// Colour-noise tuning, mirrored from NegativeScanDenoise in Swift and film_scanner.cpp. The first
+// octave takes the speckle out with wide colour limits; each later one, already cleaner, is held
+// closer to the colour it is centred on so small coloured detail survives.
+const CHROMA_REACH = 8; // px at a 2000 px long edge
+const CHROMA_MAX_STEP = 32;
+const CHROMA_FIRST_WIDTH = 2;
+const CHROMA_WIDTH_DECAY = 0.6;
+const CHROMA_MIN_WIDTH = 0.15;
+
+// Share of the filtered colour used: 0 at 0%, 0.875 at 50%, 1 at 100%.
+const chromaBlend = (strength) => 1 - (1 - strength) ** 3;
+
 // Consecutive power-of-2 à-trous octave plan normalized continuously to full-frame physical size.
 // Exact mirror of NegativeScanDenoise.passes in Swift and buildDenoisePasses in C++.
 export function denoisePasses(
@@ -822,10 +834,10 @@ export function denoisePasses(
   const sizeMult = Math.pow(2, (safeSize - 0.5) * 2.0);
   const fullLong = Math.max(fullWidth || 0, fullHeight || 0, 2000);
   const scale = fullLong / 2000.0;
-  const maxC = chromaNr > 0.001 ? Math.min(Math.max(4.0 * scale * sizeMult, 1.0), 16.0) : 0;
+  const maxC = chromaNr > 0.001 ? Math.min(Math.max(CHROMA_REACH * scale * sizeMult, 1.0), CHROMA_MAX_STEP) : 0;
   const maxL = lumaNr > 0.001 ? Math.min(Math.max(2.0 * scale * sizeMult, 1.0), 8.0) : 0;
   const out = [];
-  for (const step of [1, 2, 4, 8, 16]) {
+  for (const step of [1, 2, 4, 8, 16, 32]) {
     const half = step * 0.5;
     const wc = maxC <= 0 ? 0 : step <= maxC ? 1 : step > 1 ? Math.max(0, (maxC - half) / half) : 1;
     const wl = maxL <= 0 ? 0 : step <= maxL ? 1 : step > 1 ? Math.max(0, (maxL - half) / half) : 1;
@@ -1001,7 +1013,8 @@ export function denoiseLinearScan(
 
   for (let pi = 0; pi < passes.length; pi++) {
     const pass = passes[pi];
-    const cBlend = chromaNr * pass.chromaWeight;
+    const cBlend = chromaBlend(chromaNr) * pass.chromaWeight;
+    const chromaWidth = Math.max(CHROMA_MIN_WIDTH, CHROMA_FIRST_WIDTH * CHROMA_WIDTH_DECAY ** pi);
     const lBlend = lumaBaseBlend * pass.lumaWeight;
     if (cBlend <= 0.001 && lBlend <= 0.001) continue;
     const stride = Math.max(pass.step, 1);
@@ -1025,8 +1038,8 @@ export function denoiseLinearScan(
         const denseBoost = smoothstep(1.45, 2.45, l0);
         const snrC = 1.0 + 0.7 * shadowBoost + 0.55 * denseBoost;
         const snrL = 1.0 + 0.5 * shadowBoost + 0.35 * denseBoost;
-        const sigmaU = (0.055 + 0.125 * cCurve) * detailMult * snrC;
-        const sigmaV = (0.07 + 0.165 * cCurve) * detailMult * snrC;
+        const sigmaU = (0.055 + 0.125 * cCurve) * detailMult * snrC * chromaWidth;
+        const sigmaV = (0.07 + 0.165 * cCurve) * detailMult * snrC * chromaWidth;
         const sigmaY = (0.028 + 0.068 * lCurve) * detailMult * snrL * passScale;
         const inv2U = 0.5 / (sigmaU * sigmaU);
         const inv2V = 0.5 / (sigmaV * sigmaV);
@@ -1037,7 +1050,8 @@ export function denoiseLinearScan(
 
         let uRef = u0;
         let vRef = v0;
-        if (cBlend > 0.001) {
+        // One-pixel octave only: further apart the neighbours vote small coloured detail out.
+        if (cBlend > 0.001 && stride === 1) {
           const iN = ny0 + nx1;
           const iS = ny2 + nx1;
           const iW = ny1 + nx0;

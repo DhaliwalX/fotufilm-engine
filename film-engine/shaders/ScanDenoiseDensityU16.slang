@@ -19,7 +19,7 @@ struct ScanDenoiseParams {
     float chroma_blend;     // Per-pass chroma blend weight (chroma * octave_weight)
     float luma_blend;       // Per-pass luma blend weight (luma_curve * octave_weight)
     float opaque_limit;     // Unused for color (explicit alpha flag < -0.10 guards holder/bare light)
-    float pad0;
+    float chroma_width;     // Multiplies the colour limits; wide on the first octave, narrower after
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<ScanDenoiseParams>       gParams;
@@ -81,8 +81,8 @@ void scanDenoiseDensityU16(uint3 tid : SV_DispatchThreadID)
     float cCurve = sqrt(chroma);
     float lCurve = sqrt(luma);
     float sigmaYGuide = (0.065f + 0.085f * cCurve) * detailMult;
-    float sigmaU      = (0.055f + 0.125f * cCurve) * detailMult * snrC;
-    float sigmaV      = (0.070f + 0.165f * cCurve) * detailMult * snrC;
+    float sigmaU      = (0.055f + 0.125f * cCurve) * detailMult * snrC * gParams.chroma_width;
+    float sigmaV      = (0.070f + 0.165f * cCurve) * detailMult * snrC * gParams.chroma_width;
     float sigmaY      = (0.028f + 0.068f * lCurve) * detailMult * snrL * max(gParams.pass_luma_scale, 0.35f);
 
     float inv2Guide = 0.5f / (sigmaYGuide * sigmaYGuide);
@@ -95,10 +95,11 @@ void scanDenoiseDensityU16(uint3 tid : SV_DispatchThreadID)
     int stride = max(int(gParams.step_px), 1);
 
     // 5-tap median (center, N, S, E, W) chroma reference eliminates single-pixel color speckles
-    // even at modest strengths while keeping sharp isoluminant color edges completely intact.
+    // even at modest strengths. Only the one-pixel octave uses it (flag 4): further apart, the
+    // four neighbours outvote a small coloured detail and bleed its surroundings into it.
     float uRef = u0;
     float vRef = v0;
-    if (cBlend > 0.001f) {
+    if (cBlend > 0.001f && (gParams.flags & 4u) != 0u) {
         int xL = clamp(int(tid.x) - stride, 0, w - 1);
         int xR = clamp(int(tid.x) + stride, 0, w - 1);
         int yU = clamp(int(tid.y) - stride, 0, h - 1);

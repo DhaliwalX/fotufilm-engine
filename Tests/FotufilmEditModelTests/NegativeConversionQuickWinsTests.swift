@@ -438,7 +438,8 @@ final class NegativeConversionQuickWinsTests: XCTestCase {
         let uAfter30 = abs(speckle30[0][mid] - speckle30[1][mid])
         XCTAssertLessThan(uAfter30, 0.10, "5-tap median chroma guide must crush single-pixel speckle at 30% (got \(uAfter30))")
 
-        // 2. Isoluminant 0.35 D chroma step edge stays sharp (> 90% amplitude preserved at 50%).
+        // 2. Isoluminant 0.35 D chroma step edge stays sharp (> 80% of its step kept between
+        // neighbouring pixels at 50%; the wide first octave costs a pixel-sharp edge a little).
         var iso = [[Float]](repeating: [Float](repeating: 0.50, count: count), count: 3)
         for y in 0..<h {
             for x in 0..<w {
@@ -453,7 +454,24 @@ final class NegativeConversionQuickWinsTests: XCTestCase {
                                                isMonochrome: false, chroma: 0.50, luma: 0)
         let uLeft = isoOut[0][24 * w + 23] - isoOut[1][24 * w + 23]
         let uRight = isoOut[0][24 * w + 24] - isoOut[1][24 * w + 24]
-        XCTAssertGreaterThan(uRight - uLeft, 0.31, "isoluminant chroma edge must stay sharp (got \(uRight - uLeft))")
+        XCTAssertGreaterThan(uRight - uLeft, 0.28, "isoluminant chroma edge must stay sharp (got \(uRight - uLeft))")
+
+        // 2b. A small coloured detail (5 px disc, no brightness change) keeps its colour in a large
+        // export, where the wide octaves reach far outside it.
+        let dw = 160, dcount = dw * dw
+        var disc = [[Float]](repeating: [Float](repeating: 0.50, count: dcount), count: 3)
+        for y in 0..<dw {
+            for x in 0..<dw where (x - 80) * (x - 80) + (y - 80) * (y - 80) <= 6 {
+                let i = y * dw + x
+                let m: Float = 0.50 - 0.28 * 0.45
+                disc[0][i] = m + 0.45; disc[1][i] = m; disc[2][i] = m
+            }
+        }
+        NegativeScanDenoise.filterNetDensities(&disc, width: dw, height: dw,
+                                               fullWidth: 6000, fullHeight: 4000,
+                                               isMonochrome: false, chroma: 0.50, luma: 0)
+        let discU = disc[0][80 * dw + 80] - disc[1][80 * dw + 80]
+        XCTAssertGreaterThan(discU, 0.36, "small coloured detail must keep its colour (got \(discU))")
 
         // 3. 4000 px export consecutive-octave check: ZERO 4 px frequency pass-band hole!
         var wave = [[Float]](repeating: [Float](repeating: 0.60, count: count), count: 3)
