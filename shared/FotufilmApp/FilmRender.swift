@@ -187,7 +187,7 @@ enum FilmRender {
         /// RAW Corrections, Camera Brightness and Digital Denoise, which decide the decode itself.
         var rawCorrections: Bool
         var cameraBrightness: Bool
-        var digitalDenoise: Bool
+        var digitalDenoise: Double
 
         init(state: EditState, longEdge: Int?,
              viewport: PreviewViewport? = nil) {
@@ -474,7 +474,7 @@ enum FilmRender {
                                   decodeMode: .expandedHDR,
                                   correctingLens: lens.supersedesDecoder || !state.rawCorrections
                                       ? false : nil,
-                                  removingNoise: state.digitalDenoise,
+                                  removingNoise: Float(state.digitalDenoise),
                                   isFinal: isFinal || longEdge == nil || requestedViewport != nil,
                                   rawExposureEV: state.raisesToCameraBrightness ? measuredEV : 0)
         }) else { return nil }
@@ -1777,7 +1777,7 @@ struct PhotoSource: @unchecked Sendable {
 
         /// Nil where there is no such decoder, or it left the file to Core Image.
         func image(_ data: Data, hint: String?, longEdge: Int?, correctsLens: Bool?,
-                   removesNoise: Bool, isFinal: Bool) -> CIImage? {
+                   noiseRemoval: Float, isFinal: Bool) -> CIImage? {
             guard let developer = RawDecode.developer else { return nil }
             lock.lock()
             defer { lock.unlock() }
@@ -1791,27 +1791,58 @@ struct PhotoSource: @unchecked Sendable {
             }
             guard var wanted = known else { return nil }
             wanted.isFinal = isFinal
-            wanted.removesNoise = removesNoise
             // An opening asks for a small preview first and larger ones after it, and each would
             // cost a decode: the first is made large enough for all of them.
             wanted.targetLongEdge = isFinal ? longEdge
                 : longEdge.map { max($0, PreviewViewport.baseLongEdgeCeiling) }
+            let steps = RawDecode.noiseSteps(for: noiseRemoval)
+            // Nobody sees less than half a percent, and one picture is made sooner than two.
+            guard steps.share > 0.005, steps.share < 0.995 else {
+                wanted.noiseRemoval = steps.share < 0.5 ? steps.from : steps.to
+                return picture(data, wanted, developer, beside: nil).image
+            }
+            // The one with more taken out costs the most, so what is kept of it is used, at its size.
+            wanted.noiseRemoval = steps.to
+            let more = picture(data, wanted, developer, beside: steps.from)
+            wanted = more.development
+            wanted.noiseRemoval = steps.from
+            guard let target = more.image,
+                  let less = picture(data, wanted, developer, beside: steps.to, exactly: true).image
+            else { return nil }
+            return less.applyingFilter("CIDissolveTransition", parameters: [
+                kCIInputTargetImageKey: target, kCIInputTimeKey: steps.share,
+            ])
+        }
+
+        /// One picture, kept or new, at the size wanted or larger. It will be mixed with one that
+        /// has the part `other` of the noise taken out, if any.
+        private func picture(
+            _ data: Data, _ wanted: RawDecode.Development, _ developer: RawDecode.Developer,
+            beside other: Float?, exactly: Bool = false
+        ) -> (development: RawDecode.Development, image: CIImage?) {
             // A picture refused, perhaps for want of memory, says nothing about a smaller one.
             let kept = pictures.filter {
-                $0.development.serves(wanted) && ($0.image != nil || $0.development == wanted)
+                exactly ? $0.development == wanted
+                    : $0.development.serves(wanted) && ($0.image != nil || $0.development == wanted)
             }
-            if let best = kept.first(where: { $0.development.isFinal == isFinal }) ?? kept.first {
-                return best.image
+            if let best = kept.first(where: { $0.development.isFinal == wanted.isFinal })
+                ?? kept.first {
+                return best
             }
             let image = developer(data, wanted)
             if image != nil { matrix = wanted.matrix }
-            // Previews made with other switches stay, to compare; a finished print's picture is large.
+            // Previews made another way stay, to go back to. A finished print's picture is large:
+            // only the one to be mixed with this one does.
             pictures.removeAll {
-                $0.development.isFinal == isFinal
-                    && (isFinal || $0.development.isSamePicture(as: wanted))
+                guard $0.development.isFinal == wanted.isFinal else { return false }
+                if $0.development.isSamePicture(as: wanted) { return true }
+                guard wanted.isFinal else { return false }
+                var partner = wanted
+                partner.noiseRemoval = other ?? wanted.noiseRemoval
+                return !$0.development.isSamePicture(as: partner)
             }
             pictures.append((wanted, image))
-            return image
+            return (wanted, image)
         }
     }
 
@@ -1984,7 +2015,7 @@ struct PhotoSource: @unchecked Sendable {
                  upright: Bool = true,
                  decodeMode: DecodeMode = .expandedHDR,
                  correctingLens: Bool? = nil,
-                 removingNoise: Bool = true,
+                 removingNoise: Float = RawDecode.usualNoiseRemoval,
                  isFinal: Bool = false,
                  rawExposureEV: Float = 0) -> CIImage? {
         var decoded: CIImage?
@@ -1993,7 +2024,7 @@ struct PhotoSource: @unchecked Sendable {
             decoded = document.image
         } else if isRaw, neutralKelvin == nil, let data,
                   let own = developed.image(data, hint: rawHint, longEdge: longEdge,
-                                            correctsLens: correctingLens, removesNoise: removingNoise,
+                                            correctsLens: correctingLens, noiseRemoval: removingNoise,
                                             isFinal: isFinal) {
             decoded = rawExposureEV == 0 ? own
                 : own.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: rawExposureEV])
@@ -2003,7 +2034,7 @@ struct PhotoSource: @unchecked Sendable {
                                         neutralKelvin: neutralKelvin,
                                         targetLongEdge: longEdge,
                                         correctsLens: correctingLens,
-                                        removesNoise: removingNoise,
+                                        noiseRemoval: removingNoise,
                                         exposureEV: rawExposureEV))
         } else if let data {
             switch decodeMode {

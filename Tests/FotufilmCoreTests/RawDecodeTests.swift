@@ -116,7 +116,7 @@ final class RawDecodeCameraMatrixTests: XCTestCase {
         XCTAssertEqual(read.orientation, .right)
         XCTAssertEqual(read.targetLongEdge, 1024)
         XCTAssertTrue(read.correctsLens)
-        XCTAssertTrue(read.removesNoise)
+        XCTAssertEqual(read.noiseRemoval, RawDecode.usualNoiseRemoval)
 
         XCTAssertNil(development(space, camera), "no sensor")
         XCTAssertNil(development(space, camera, sensor, sensor), "two sensor readings")
@@ -149,8 +149,19 @@ final class RawDecodeCameraMatrixTests: XCTestCase {
         XCTAssertFalse(uncorrected.serves(preview))
 
         var noisy = made(nil, final: true)
-        noisy.removesNoise.toggle()
+        noisy.noiseRemoval = 0
         XCTAssertFalse(noisy.serves(preview), "Digital Denoise makes another picture")
+    }
+
+    func testAnyAmountOfNoiseLiesBetweenTwoPictures() {
+        let usual = RawDecode.usualNoiseRemoval
+        for (amount, from, to, share) in [(0, 0, usual, 0), (usual / 2, 0, usual, 0.5),
+                                          (usual, 0, usual, 1), ((1 + usual) / 2, usual, 1, 0.5),
+                                          (1, usual, 1, 1)] as [(Float, Float, Float, Float)] {
+            let steps = RawDecode.noiseSteps(for: amount)
+            XCTAssertEqual([steps.from, steps.to], [from, to])
+            XCTAssertEqual(steps.share, share, accuracy: 1e-5)
+        }
     }
 
     func testReadsWhetherTheCornersAreBrightened() throws {

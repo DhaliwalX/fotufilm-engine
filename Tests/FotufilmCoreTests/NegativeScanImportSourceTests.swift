@@ -160,12 +160,32 @@ final class NegativeScanImportSourceTests: XCTestCase {
                        .profile("sony-ilce-7cm2"))
     }
 
+    func testCoreImageTakesOutAsMuchNoiseAsAsked() throws {
+        func amounts(_ removal: Float?) throws -> (brightness: Float, colour: Float) {
+            let filter = try XCTUnwrap(RawDecode.filter(data: try raw(),
+                                                        identifierHint: "com.adobe.raw-image"))
+            guard filter.isLuminanceNoiseReductionSupported, filter.isColorNoiseReductionSupported
+            else { throw XCTSkip("The decoder removes no noise from this file.") }
+            if let removal { RawDecode.configure(filter, recipe: .init(noiseRemoval: removal)) }
+            return (filter.luminanceNoiseReductionAmount, filter.colorNoiseReductionAmount)
+        }
+        let own = try amounts(nil), usual = RawDecode.usualNoiseRemoval
+        for (removal, brightness, colour) in [
+            (0, 0, 0), (usual / 2, own.brightness / 2, own.colour / 2),
+            (usual, own.brightness, own.colour), (1, 1, own.colour),
+        ] as [(Float, Float, Float)] {
+            let made = try amounts(removal)
+            XCTAssertEqual(made.brightness, brightness, accuracy: 1e-4, "\(removal)")
+            XCTAssertEqual(made.colour, colour, accuracy: 1e-4, "\(removal)")
+        }
+    }
+
     /// The matrix Core Image says it developed with is the one its pixels show: the decode of each
     /// patch is that matrix of the sensor's channels, balanced on the file's white.
     func testAPhotographsPixelsAreTheStatedMatrixOfItsSensorsChannels() throws {
         let filter = try XCTUnwrap(RawDecode.filter(data: try raw(),
                                                     identifierHint: "com.adobe.raw-image"))
-        RawDecode.configure(filter, recipe: .init(correctsLens: false, removesNoise: false, exposureEV: 0.5))
+        RawDecode.configure(filter, recipe: .init(correctsLens: false, noiseRemoval: 0, exposureEV: 0.5))
         let image = try XCTUnwrap(filter.outputImage)
         let matrix = try XCTUnwrap(RawDecode.cameraMatrix(of: image))
         XCTAssertEqual(RawDecode.cameraMatrix(of: image.transformed(by: .init(scaleX: 0.5, y: 0.5))),

@@ -27,9 +27,9 @@ public enum RawDecode {
         /// at 2, and the halation fed on it. Zero keeps the recorded radiance.
         public var extendedDynamicRangeAmount: Float
         public var recoversHighlights: Bool
-        /// Whether the decoder takes out the sensor's noise as it sees fit for the file, or leaves
-        /// all of it.
-        public var removesNoise: Bool
+        /// How much of the sensor's noise to take out, from none at 0 to all that can be at 1.
+        /// `usualNoiseRemoval` is what the decoder sees fit for the file.
+        public var noiseRemoval: Float
         /// Stops of light added to the whole decode, as a plain gain on the linear scene. Zero is
         /// the sensor's own level, which a camera's picture of the same file sits about a stop
         /// above (`cameraBrightnessEV`).
@@ -40,7 +40,7 @@ public enum RawDecode {
                     correctsLens: Bool? = nil,
                     extendedDynamicRangeAmount: Float = 0,
                     recoversHighlights: Bool = true,
-                    removesNoise: Bool = true,
+                    noiseRemoval: Float = usualNoiseRemoval,
                     exposureEV: Float = 0) {
             precondition(neutralKelvin?.isFinite ?? true,
                          "RAW neutral temperature must be finite")
@@ -50,14 +50,28 @@ public enum RawDecode {
                          && extendedDynamicRangeAmount >= 0,
                          "RAW dynamic-range amount must be finite and nonnegative")
             precondition(exposureEV.isFinite, "RAW exposure must be finite")
+            precondition((0...1).contains(noiseRemoval), "RAW noise removal must be from 0 to 1")
             self.neutralKelvin = neutralKelvin
             self.targetLongEdge = targetLongEdge
             self.correctsLens = correctsLens
             self.extendedDynamicRangeAmount = extendedDynamicRangeAmount
             self.recoversHighlights = recoversHighlights
-            self.removesNoise = removesNoise
+            self.noiseRemoval = noiseRemoval
             self.exposureEV = exposureEV
         }
+    }
+
+    /// All of the noise in the colours, and most of it in the brightness.
+    public static let usualNoiseRemoval: Float = 0.7
+
+    /// The two of three pictures, with none, the usual part and all of the noise taken out, that
+    /// one with `amount` taken out lies between, and how far it is from the first to the second.
+    /// Mixing those costs nothing beside developing the file again for each amount.
+    public static func noiseSteps(for amount: Float) -> (from: Float, to: Float, share: Float) {
+        let amount = min(1, max(0, amount))
+        return amount <= usualNoiseRemoval
+            ? (0, usualNoiseRemoval, amount / usualNoiseRemoval)
+            : (usualNoiseRemoval, 1, (amount - usualNoiseRemoval) / (1 - usualNoiseRemoval))
     }
 
     /// How far a camera's own picture of a RAW sits above the linear decode when the file carries
@@ -441,7 +455,8 @@ public enum RawDecode {
         public var correctsLens: Bool
         public var brightensCorners: Bool
         public var recoversHighlights: Bool
-        public var removesNoise: Bool
+        /// As in `Recipe`.
+        public var noiseRemoval: Float
         /// The size the picture is wanted at, as in `Recipe`: a larger one is reduced by the caller.
         public var targetLongEdge: Int?
         /// Whether the picture goes into a finished print, at whatever size, and is worth the
@@ -465,7 +480,7 @@ public enum RawDecode {
             self.correctsLens = correctsLens
             brightensCorners = RawDecode.brightensCorners(description: description)
             recoversHighlights = recipe.recoversHighlights
-            removesNoise = recipe.removesNoise
+            noiseRemoval = recipe.noiseRemoval
             targetLongEdge = recipe.targetLongEdge
             isFinal = recipe.targetLongEdge == nil
         }
@@ -510,7 +525,7 @@ public enum RawDecode {
               !filter.isLocalToneMapSupported else { return nil }
         var whole = recipe
         whole.targetLongEdge = nil
-        whole.removesNoise = true
+        whole.noiseRemoval = usualNoiseRemoval
         whole.exposureEV = 0
         configure(filter, recipe: whole)
         guard let image = filter.outputImage, filter.baselineExposure.isFinite else { return nil }
@@ -744,9 +759,17 @@ public enum RawDecode {
 
         if filter.isSharpnessSupported { filter.sharpnessAmount = 0 }
         if filter.isDetailSupported { filter.detailAmount = 0 }
-        if !recipe.removesNoise {
-            if filter.isLuminanceNoiseReductionSupported { filter.luminanceNoiseReductionAmount = 0 }
-            if filter.isColorNoiseReductionSupported { filter.colorNoiseReductionAmount = 0 }
+        if recipe.noiseRemoval != usualNoiseRemoval {
+            // Core Image's own amounts for the file are the usual ones.
+            let (from, _, share) = noiseSteps(for: recipe.noiseRemoval)
+            if filter.isLuminanceNoiseReductionSupported {
+                let usual = filter.luminanceNoiseReductionAmount
+                filter.luminanceNoiseReductionAmount = from == 0 ? usual * share
+                    : usual + (1 - usual) * share
+            }
+            if filter.isColorNoiseReductionSupported, from == 0 {
+                filter.colorNoiseReductionAmount *= share
+            }
         }
 
         filter.extendedDynamicRangeAmount = recipe.extendedDynamicRangeAmount
