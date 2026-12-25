@@ -59,9 +59,8 @@ const _densityDetail =
     'as it measures.';
 
 const _chromaDenoiseDetail =
-    'Removes dye-cloud colour speckle and blue-channel shadow blotches in negative density space '
-    'before printing. Uses a luminance-guided bilateral filter with a 5-tap median chroma guard '
-    'so isolated colour speckles clear without smearing luminance grain or sharp colour edges.';
+    'Removes coloured speckle and blotches that a camera adds to a scan. The film\'s grain stays '
+    'as it is. Start at 50%, and use less if small coloured details look pale.';
 
 const _lumaDenoiseDetail =
     'Gently smooths harsh luminance grain clumping in density space using an edge-preserving '

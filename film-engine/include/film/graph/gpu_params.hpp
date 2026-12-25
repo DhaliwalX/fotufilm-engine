@@ -877,7 +877,7 @@ struct alignas(16) ScanDenoiseParamsGPU {
     float    chroma_blend = 0.0f;
     float    luma_blend = 0.0f;
     float    opaque_limit = 3.6f;
-    float    pad0 = 0.0f;
+    float    chroma_width = 1.0f;
 };
 static_assert(sizeof(ScanDenoiseParamsGPU) == 48, "ScanDenoiseParamsGPU layout mismatch");
 

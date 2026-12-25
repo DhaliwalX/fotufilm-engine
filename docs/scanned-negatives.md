@@ -168,15 +168,18 @@ in one place (`WebNativeEdit.Negative.balance`, `.plain` and `.strayLight`):
   (*Noise Size*, `0…1`, default `0.5`) — run a consecutive power-of-2 à-trous
   luminance- and chroma-guided joint-bilateral filter (`ScanDenoiseDensityU16.slang`,
   `ScanDenoiseDensityMonoR32F.slang`, `NegativeScanDenoise.swift`, `negative-reading.js`).
-  Octave strides (`1, 2, 4, 8, 16`) scale continuously to full-frame physical film dimensions with
-  halo-padded band/ROI execution so fit previews, 100% crops, and full exports match seamlessly.
-  Opponent-chroma filtering uses a 5-tap cardinal median center guide `(C, N, S, E, W)` to crush
-  isolated single-pixel colour speckles while protecting sharp isoluminant colour edges, with
-  SNR-adaptive weighting in thin shadows and very dense highlights and explicit holder/bare-light
-  masking. Vogel GPU and native Halide run the filter in post-unmix analytical net density space;
-  browser Halide and Plain (`Normal`) run the same filter on pre-unmix net log-density (green-only
-  for monochrome). Both colour and luminance filters preserve mean colour with zero crosstalk
-  bias and are bit-exact zero-cost no-ops at `0`.
+  Octave strides (`1` to `32` for colour, `1` to `8` for luminance) scale continuously to
+  full-frame physical film dimensions with halo-padded band/ROI execution so fit previews, 100%
+  crops, and full exports match seamlessly. Colour noise and brightness grain are separate: *Color
+  Noise* leaves the grain's brightness as it was. On the one-pixel octave the filter is centred on
+  a 5-tap cardinal median `(C, N, S, E, W)` and has wide colour limits, which removes single-pixel
+  colour speckles; each later octave has narrower limits and is centred on the pixel's own colour,
+  so broad blotches go while small coloured details keep theirs. The slider reaches most of its
+  effect by `0.5`. The filter has SNR-adaptive weighting in thin shadows and very dense highlights
+  and explicit holder/bare-light masking. Vogel GPU and native Halide run the filter in post-unmix
+  analytical net density space; browser Halide and Plain (`Normal`) run the same filter on
+  pre-unmix net log-density (green-only for monochrome). Both colour and luminance filters
+  preserve mean colour with zero crosstalk bias and are bit-exact zero-cost no-ops at `0`.
 - **Balance.** `balance` is `frame`, `roll` or `none`; left out, it is the roll once one is
   measured and the frame until then. The frame's neutral, or its roll's, is put on the film's
   own grey scale. A frame's own neutral is one picked on it (`neutral`), else its central
