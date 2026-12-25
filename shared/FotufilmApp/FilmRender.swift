@@ -184,9 +184,10 @@ enum FilmRender {
         /// develops the reading it was made with. Nil and false for a photograph.
         var negative: WebNativeEdit.Negative?
         var printsPlain: Bool
-        /// RAW Corrections and Camera Brightness, which decide the decode itself.
+        /// RAW Corrections, Camera Brightness and Digital Denoise, which decide the decode itself.
         var rawCorrections: Bool
         var cameraBrightness: Bool
+        var digitalDenoise: Double
 
         init(state: EditState, longEdge: Int?,
              viewport: PreviewViewport? = nil) {
@@ -206,6 +207,7 @@ enum FilmRender {
             printsPlain = state.negative != nil && !state.hasFilm
             rawCorrections = state.rawCorrections
             cameraBrightness = state.raisesToCameraBrightness
+            digitalDenoise = state.digitalDenoise
         }
     }
 
@@ -417,6 +419,10 @@ enum FilmRender {
     /// camera exposed. False on the camera's own path: the viewfinder has already shown this scene
     /// on the film's gauge, and a still that developed on a different one would not be the
     /// photograph the photographer was looking at when they pressed the button.
+    ///
+    /// `isFinal` is whether the scene is for a finished print, not a preview: a smaller print
+    /// deserves the RAW decoder's best work too. A viewport always gets it, as it shows the pixels
+    /// an export would have.
     static func scene(
         source: PhotoSource,
         state: EditState,
@@ -424,6 +430,7 @@ enum FilmRender {
         viewport requestedViewport: PreviewViewport? = nil,
         upright: Bool = true,
         usesSourceFrame: Bool = true,
+        isFinal: Bool = false,
         streaming: Bool = false,
         storage: MappedBuffer.StoragePreference? = nil,
         report: Reporter? = nil
@@ -467,6 +474,8 @@ enum FilmRender {
                                   decodeMode: .expandedHDR,
                                   correctingLens: lens.supersedesDecoder || !state.rawCorrections
                                       ? false : nil,
+                                  removingNoise: Float(state.digitalDenoise),
+                                  isFinal: isFinal || longEdge == nil || requestedViewport != nil,
                                   rawExposureEV: state.raisesToCameraBrightness ? measuredEV : 0)
         }) else { return nil }
         // What the scan's framing reads as, measured on the whole framing so a viewport, a strip
@@ -592,29 +601,18 @@ enum FilmRender {
         let width = Int(extent.width), height = Int(extent.height)
         guard width > 0, height > 0 else { return nil }
 
-        // The illuminant-aware profile delta, applied where the scene-linear working samples are
-        // laid down so every consumer — develop, metering, auto adjust — sees the same light.
-        // Decoded stills are already colorimetric under the file's white balance, so only the
-        // delta against the profile's daylight anchor is valid; when the camera is unknown, the
-        // temperature unstated, or the interpolated profile is exactly its daylight anchor,
-        // nothing runs and the buffer stays bit-identical. It is pointwise, so it goes on band by
-        // band with the rasterise rather than as a second walk over the finished frame.
+        // Core Image develops a RAW with a matrix it already fits to the shot's light, so the
+        // samples stand as decoded. A measured camera states that matrix beside its sensitivities,
+        // and the film's exposure recovers the sensor's own values from it.
         let decodeKelvin = source.isRaw
             ? fixedCaptureIlluminant
                 ?? source.descriptor.asShotKelvin
             : nil
-        // The profile delta belongs to the decode: it interpolates the camera's own matrices at
-        // the light the file was neutralized against. The film's light is a separate statement,
-        // and only it decides which spectral exposure table the emulsion integrates.
-        let profileDelta = source.isRaw
-            ? CameraProfileCorrection.resolve(
-                camera: source.camera,
-                sceneKelvin: decodeKelvin)
-            : nil
         let cameraSensor = source.isRaw
             ? CameraProfileCorrection.sensorObservation(
                 camera: source.camera,
-                sceneKelvin: decodeKelvin)
+                sceneKelvin: decodeKelvin,
+                decoderMatrix: RawDecode.cameraMatrix(of: decoded) ?? source.developedMatrix)
             : nil
         // Capture metadata remains a decode fact. Film exposure uses the edit's independent
         // Source Illuminant; changing it does not invalidate or re-demosaic these pixels.
@@ -627,7 +625,7 @@ enum FilmRender {
             return nil
         }
         let deferPlainDenoise = plainScan?.needsDenoise == true
-        /// One band of scene, finished: rendered into scratch, colour-corrected there, and
+        /// One band of scene, finished: rendered into scratch, prepared there, and
         /// written to the buffer through its file — see `MappedBuffer.write` for why not
         /// through the mapping — in that order, exactly as the whole-frame version did it.
         func rasterizeBand(_ band: UnsafeMutableRawPointer, byteOffset: Int, byteCount: Int) {
@@ -643,16 +641,8 @@ enum FilmRender {
                     print("FilmRender plain negative failed: \(error.localizedDescription)")
                 }
             }
-            if let profileDelta, !deferPlainDenoise {
-                let base = band.assumingMemoryBound(to: Float.self)
-                CameraProfileCorrection.apply(
-                    profileDelta.matrix,
-                    toRGBA: UnsafeMutableBufferPointer(
-                        start: base, count: byteCount / MemoryLayout<Float>.size))
-            }
             buffer.write(from: band, byteOffset: byteOffset, byteCount: byteCount)
         }
-        if let profileDelta { CameraProfileCorrection.trace(profileDelta) }
 
         let pixels = buffer
         var watermark: RowWatermark?
@@ -704,9 +694,6 @@ enum FilmRender {
                         samples, width: width, height: height, light: nil, plain: denoisedPlain)
                 } catch {
                     print("FilmRender plain negative failed: \(error.localizedDescription)")
-                }
-                if let profileDelta {
-                    CameraProfileCorrection.apply(profileDelta.matrix, toRGBA: samples)
                 }
             }
         }
@@ -840,6 +827,7 @@ enum FilmRender {
         exact: Bool = false,
         upright: Bool = true,
         usesSourceFrame: Bool = true,
+        isFinal: Bool = true,
         negative: NegativeViewing? = nil,
         frame: PrintFrameConfiguration? = nil,
         report: Reporter? = nil
@@ -850,6 +838,7 @@ enum FilmRender {
         guard var scene = scene(source: source, state: state,
                                 longEdge: longEdge, upright: upright,
                                 usesSourceFrame: usesSourceFrame,
+                                isFinal: isFinal,
                                 streaming: !serialScene,
                                 report: report) else { return nil }
         // A film border shows the part of the photograph its aperture fills, and the rest of
@@ -1773,6 +1762,108 @@ struct PhotoSource: @unchecked Sendable {
             return made
         }
     }
+
+    /// What the app's own decoder (`RawDecode.developer`) made of this RAW, kept across copies: the
+    /// last picture for previews, and the last for finished prints.
+    private let developed = Developed()
+
+    private final class Developed: @unchecked Sendable {
+        private let lock = NSLock()
+        private var developments: [(correctsLens: Bool?, value: RawDecode.Development?)] = []
+        private var pictures: [(development: RawDecode.Development, image: CIImage?)] = []
+        private var matrix: [Float]?
+        private let noteLock = NSLock()
+        private var ownDecoderWasUsed: Bool?
+
+        var cameraMatrix: [Float]? { lock.withLock { matrix } }
+
+        /// Whether the picture last decoded for the screen came from the app's own decoder. It has a
+        /// lock of its own, as the other is held for as long as a decode takes.
+        var usedOwnDecoder: Bool? { noteLock.withLock { ownDecoderWasUsed } }
+
+        func note(usedOwnDecoder used: Bool, isFinal: Bool) {
+            noteLock.withLock {
+                if !isFinal || ownDecoderWasUsed == nil { ownDecoderWasUsed = used }
+            }
+        }
+
+        /// Nil where there is no such decoder, or it left the file to Core Image.
+        func image(_ data: Data, hint: String?, longEdge: Int?, correctsLens: Bool?,
+                   noiseRemoval: Float, isFinal: Bool) -> CIImage? {
+            guard let developer = RawDecode.developer else { return nil }
+            lock.lock()
+            defer { lock.unlock() }
+            let known: RawDecode.Development?
+            if let read = developments.first(where: { $0.correctsLens == correctsLens }) {
+                known = read.value
+            } else {
+                known = RawDecode.development(data: data, identifierHint: hint,
+                                              recipe: .init(correctsLens: correctsLens))
+                developments.append((correctsLens, known))
+            }
+            guard var wanted = known else { return nil }
+            wanted.isFinal = isFinal
+            // An opening asks for a small preview first and larger ones after it, and each would
+            // cost a decode: the first is made large enough for all of them.
+            wanted.targetLongEdge = isFinal ? longEdge
+                : longEdge.map { max($0, PreviewViewport.baseLongEdgeCeiling) }
+            let steps = RawDecode.noiseSteps(for: noiseRemoval)
+            // Nobody sees less than half a percent, and one picture is made sooner than two.
+            guard steps.share > 0.005, steps.share < 0.995 else {
+                wanted.noiseRemoval = steps.share < 0.5 ? steps.from : steps.to
+                return picture(data, wanted, developer, beside: nil).image
+            }
+            // The one with more taken out costs the most, so what is kept of it is used, at its size.
+            wanted.noiseRemoval = steps.to
+            let more = picture(data, wanted, developer, beside: steps.from)
+            wanted = more.development
+            wanted.noiseRemoval = steps.from
+            guard let target = more.image,
+                  let less = picture(data, wanted, developer, beside: steps.to, exactly: true).image
+            else { return nil }
+            return less.applyingFilter("CIDissolveTransition", parameters: [
+                kCIInputTargetImageKey: target, kCIInputTimeKey: steps.share,
+            ])
+        }
+
+        /// One picture, kept or new, at the size wanted or larger. It will be mixed with one that
+        /// has the part `other` of the noise taken out, if any.
+        private func picture(
+            _ data: Data, _ wanted: RawDecode.Development, _ developer: RawDecode.Developer,
+            beside other: Float?, exactly: Bool = false
+        ) -> (development: RawDecode.Development, image: CIImage?) {
+            // A picture refused, perhaps for want of memory, says nothing about a smaller one.
+            let kept = pictures.filter {
+                exactly ? $0.development == wanted
+                    : $0.development.serves(wanted) && ($0.image != nil || $0.development == wanted)
+            }
+            if let best = kept.first(where: { $0.development.isFinal == wanted.isFinal })
+                ?? kept.first {
+                return best
+            }
+            let image = developer(data, wanted)
+            if image != nil { matrix = wanted.matrix }
+            // Previews made another way stay, to go back to. A finished print's picture is large:
+            // only the one to be mixed with this one does.
+            pictures.removeAll {
+                guard $0.development.isFinal == wanted.isFinal else { return false }
+                if $0.development.isSamePicture(as: wanted) { return true }
+                guard wanted.isFinal else { return false }
+                var partner = wanted
+                partner.noiseRemoval = other ?? wanted.noiseRemoval
+                return !$0.development.isSamePicture(as: partner)
+            }
+            pictures.append((wanted, image))
+            return (wanted, image)
+        }
+    }
+
+    /// The matrix of the app's own decode, which its picture does not state.
+    var developedMatrix: [Float]? { developed.cameraMatrix }
+    /// Whether the app's own decoder made the RAW picture on the screen, or Core Image. Nil before
+    /// the first decode, and for anything but a RAW.
+    var usedOwnDecoder: Bool? { isRaw ? developed.usedOwnDecoder : nil }
+
     var camera: CameraIdentity? { descriptor.camera }
     var orientation: CGImagePropertyOrientation { descriptor.orientation }
     var pixelSize: CGSize { descriptor.pixelSize }
@@ -1933,22 +2024,34 @@ struct PhotoSource: @unchecked Sendable {
 
     /// Decodes to scene-linear, optionally capped at `longEdge` pixels. `neutralKelvin` names the
     /// illuminant a raw demosaic should balance for; `RawDecode` holds that reasoning, and every
-    /// other decision the decode makes, so this path and the CLI's cannot drift apart.
+    /// other decision the decode makes, so this path and the CLI's cannot drift apart. `isFinal`
+    /// is for a finished print (`RawDecode.Development.isFinal`).
     func decoded(longEdge: Int? = nil, neutralKelvin: Float? = nil,
                  upright: Bool = true,
                  decodeMode: DecodeMode = .expandedHDR,
                  correctingLens: Bool? = nil,
+                 removingNoise: Float = RawDecode.usualNoiseRemoval,
+                 isFinal: Bool = false,
                  rawExposureEV: Float = 0) -> CIImage? {
         var decoded: CIImage?
         if case .scan(let document) = payload {
             // The scan as scanned: what a picture of the negative itself shows.
             decoded = document.image
+        } else if isRaw, neutralKelvin == nil, let data,
+                  let own = developed.image(data, hint: rawHint, longEdge: longEdge,
+                                            correctsLens: correctingLens, noiseRemoval: removingNoise,
+                                            isFinal: isFinal) {
+            developed.note(usedOwnDecoder: true, isFinal: isFinal)
+            decoded = rawExposureEV == 0 ? own
+                : own.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: rawExposureEV])
         } else if isRaw, let data {
+            developed.note(usedOwnDecoder: false, isFinal: isFinal)
             decoded = RawDecode.image(data: data, identifierHint: rawHint,
                                       recipe: RawDecode.Recipe(
                                         neutralKelvin: neutralKelvin,
                                         targetLongEdge: longEdge,
                                         correctsLens: correctingLens,
+                                        noiseRemoval: removingNoise,
                                         exposureEV: rawExposureEV))
         } else if let data {
             switch decodeMode {

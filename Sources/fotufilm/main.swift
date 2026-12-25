@@ -565,9 +565,8 @@ func loadLinear(path: String, measureCameraBrightness: Bool = false) -> SceneIma
         image = try SceneImage.decode(url: URL(fileURLWithPath: path),
                                       measureCameraBrightness: measureCameraBrightness)
     } catch { fail(String(describing: error)) }
-    if let profile = image.cameraProfile {
-        print(String(format: "Camera profile: %@ at %.0f K, max deviation %.4f",
-                     profile.profileID, profile.cct, profile.maxDeviation))
+    if let sensor = image.cameraSensor {
+        print(String(format: "Camera profile: %@ at %.0f K", sensor.profileID, sensor.captureKelvin))
     }
     return image
 }
