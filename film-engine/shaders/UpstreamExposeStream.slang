@@ -285,13 +285,9 @@ float3 exposeRec2020(float3 rec2020, float gatePass)
     }
 
     float preflash = max(gParams.camera_preflash, 0.0f) * gatePass;
-    float y = dot(rec2020, lumaW);
-    if (y <= 0.0f) {
-        return float3(preflash);
-    }
 
     float3 d;
-    float yLut = y;
+    float yLut = dot(rec2020, lumaW);
     if (gParams.input_domain_mode == 0u) {
         d = rec2020ToAP0D65(rec2020);
     } else if (gParams.input_domain_mode == 1u) {
@@ -304,9 +300,10 @@ float3 exposeRec2020(float3 rec2020, float gatePass)
         );
         float3 camLumaW = float3(gParams.rec2020_to_cam_r0.w, gParams.rec2020_to_cam_r1.w, gParams.rec2020_to_cam_r2.w);
         yLut = dot(d, camLumaW);
-        if (yLut <= 0.0f) {
-            return float3(preflash);
-        }
+    }
+    liftToRealLight(d, yLut);
+    if (yLut <= 0.0f) {
+        return float3(preflash);
     }
     float3 w = d;
     if (d.x < 0.0f || d.y < 0.0f || d.z < 0.0f) {

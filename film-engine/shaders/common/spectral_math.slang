@@ -35,6 +35,24 @@ float3 rec2020ToAP0D65(float3 rgb)
     );
 }
 
+// The least luminance a light may have for its largest component. Must match
+// ColorScience.leastLuminanceShare, which says why, and FotufilmHalide/Stages/Exposure.h.
+static const float kLeastLuminanceShare = 0.035f;
+
+// A camera matrix can leave a blue or violet LED next to no luminance `y`, or less than none. Mixes
+// white into `d` until it has the least a real light has, keeping its largest component, so more of a
+// light never exposes less. Every other colour is left as it is. A luminance that is still not
+// positive belongs to no light at all.
+void liftToRealLight(inout float3 d, inout float y)
+{
+    float peak = max(d.x, max(d.y, d.z));
+    float least = kLeastLuminanceShare * peak;
+    if (y < least) {
+        d += ((least - y) / (peak - y)) * (float3(peak) - d);
+        y = least;
+    }
+}
+
 float3 ap0D65ToRec2020(float3 e)
 {
     return float3(
@@ -814,10 +832,11 @@ float3 applyDisplayTransform(float3 rec2020, DisplayParams d, uint2 pixelCoord, 
 
 // The light Shadows meters a pixel by: the geometric mean of its luminance and its strongest channel.
 // Luminance alone calls a saturated red or blue far darker than the layer that records it does, and so
-// lifts it as if it were near black. The two agree on a neutral, whose lift is unchanged.
+// lifts it as if it were near black. The two agree on a neutral, whose lift is unchanged. A blue LED whose
+// luminance is near or below zero is metered at the least a real light has.
 float sceneShadowMeter(float3 rgb, float3 lumaWeights)
 {
-    float luminance = max(dot(rgb, lumaWeights), 0.0f);
     float peak = max(rgb.x, max(rgb.y, rgb.z));
+    float luminance = max(dot(rgb, lumaWeights), kLeastLuminanceShare * max(peak, 0.0f));
     return sqrt(luminance * max(peak, luminance));
 }
