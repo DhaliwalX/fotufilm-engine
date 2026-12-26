@@ -187,7 +187,11 @@ final class NegativeScanImportSourceTests: XCTestCase {
                                                     identifierHint: "com.adobe.raw-image"))
         RawDecode.configure(filter, recipe: .init(correctsLens: false, noiseRemoval: 0, exposureEV: 0.5))
         let image = try XCTUnwrap(filter.outputImage)
-        let matrix = try XCTUnwrap(RawDecode.cameraMatrix(of: image))
+        // Core Image's wording is all there is to read it from, and it is not always the same.
+        let steps = image.debugDescription.split(separator: "\n")
+            .filter { $0.contains("colormatch") || $0.contains("color_matrix") }
+            .map { $0.trimmingCharacters(in: .whitespaces).components(separatedBy: " extent=")[0] }
+        let matrix = try XCTUnwrap(RawDecode.cameraMatrix(of: image), steps.joined(separator: " | "))
         XCTAssertEqual(RawDecode.cameraMatrix(of: image.transformed(by: .init(scaleX: 0.5, y: 0.5))),
                        matrix)
         for row in 0..<3 {

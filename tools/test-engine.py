@@ -182,7 +182,7 @@ def failure_messages(log, limit=3):
         test = match[1] or match[2]
         seen[test] += 1
         if seen[test] <= limit:
-            messages.append(line[match.start():][:500])
+            messages.append(line[match.start():][:2000])
     return messages + [f"{test}: {count - limit} more" for test, count in seen.items()
                        if count > limit]
 
