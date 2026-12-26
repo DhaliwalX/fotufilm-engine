@@ -47,6 +47,16 @@ class RunnerTests(unittest.TestCase):
         results[1]["status"] = "failed"
         self.assertTrue(engine.audit(tests, results))
 
+    def test_failures_say_why_in_the_output_that_outlives_the_runner(self):
+        for name in ["-[M.C a]", "C.a"]:
+            log = "\n".join(["M.swift:1: warning: unused"] +
+                            [f"/x/C.swift:{n}: error: {name} : wrong {n}" for n in range(5)])
+            messages = engine.failure_messages(log)
+            self.assertEqual(len(messages), 4)
+            self.assertIn("wrong 0", messages[0])
+            self.assertTrue(messages[-1].endswith(": 2 more"))
+        self.assertEqual(engine.failure_messages("Test Case '-[M.C a]' passed"), [])
+
     def test_real_xctest_output_formats_include_skips_and_failures(self):
         tests = ["M.C/a", "M.C/b", "M.C/c"]
         for platform, names in [("darwin", ["-[M.C a]", "-[M.C b]", "-[M.C c]"]),

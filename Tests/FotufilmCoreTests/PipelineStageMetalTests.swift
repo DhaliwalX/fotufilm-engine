@@ -92,7 +92,8 @@ final class PipelineStageMetalTests: XCTestCase {
             input, width: width, height: height, stock: TestStocks.negative,
             options: nothing))
         for index in 0..<(width * height * 4) {
-            XCTAssertEqual(copied[index], input[index], accuracy: 0,
+            // Untouched to within Metal's rounding, which differs by an ulp or so between compilers.
+            XCTAssertEqual(copied[index], input[index], accuracy: abs(input[index]) * 1e-6,
                            "component \(index) moved with nothing selected")
         }
 

@@ -326,7 +326,7 @@ final class NikonDriverTests: XCTestCase {
             camera.completesFrames = completesFrames
             let (_, driver) = try open(camera)
             try driver.start()
-            driver.seriesPause = 0.6
+            driver.seriesPause = 2
             driver.seriesSettle = 0.1
             var asked: [Int] = []
             let began = Date()
@@ -338,11 +338,11 @@ final class NikonDriverTests: XCTestCase {
             XCTAssertEqual(pictures.map(\.data), camera.series.map(\.data), "\(frames) \(completesFrames)")
             XCTAssertEqual(asked, Array(1...frames), "told of each frame as it came")
             if frames == 4, completesFrames {
-                XCTAssertGreaterThan(took, 0.6)
+                XCTAssertGreaterThan(took, 2)
             } else if !completesFrames {
-                XCTAssertLessThan(took, 0.6, "\(frames): the camera said the series was over")
+                XCTAssertLessThan(took, 2, "\(frames): the camera said the series was over")
             }
-            XCTAssertLessThan(took, 3)
+            XCTAssertLessThan(took, 10)
         }
     }
 

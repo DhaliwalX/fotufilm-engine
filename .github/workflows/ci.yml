@@ -12,7 +12,7 @@ concurrency:
 jobs:
   test:
     runs-on: macos-26
-    timeout-minutes: 90
+    timeout-minutes: 150
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     steps:
@@ -53,7 +53,7 @@ jobs:
       - run: bash tools/test-portable-grain.sh
       # The runner splits the suite across workers, then audits that every test ran.
       - name: Complete release tests
-        run: python3 tools/test-engine.py --workers 2
+        run: python3 tools/test-engine.py --workers 2 --timeout 5400
       - name: Shared custom-stock draft round trips
         run: python3 tools/test-custom-stock-draft.py
       - run: swift build

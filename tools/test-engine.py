@@ -158,14 +158,33 @@ def run_group(index, tests, runner, bundle, directory, timeout):
                 with RUNNING_LOCK:
                     RUNNING.discard(process)
     seconds = time.monotonic() - start
-    results = results_from_log(log.read_text(errors="replace"), tests)
+    text = log.read_text(errors="replace")
+    results = results_from_log(text, tests)
     problems = audit(tests, results)
     if code:
         problems.append(f"Worker {index} exited {code}; see {log}")
     print(f"Worker {index}: {len(results)}/{len(tests)} tests, {seconds:.2f}s, "
           f"{'FAIL' if problems else 'OK'}", flush=True)
+    for message in failure_messages(text) if problems else []:
+        print(f"  {message}", flush=True)
     return {"worker": index, "seconds": seconds, "exit_code": code,
             "results": results, "problems": problems}
+
+
+def failure_messages(log, limit=3):
+    """The first few messages of each failed test: a hosted runner's log is gone with it."""
+    seen = Counter()
+    messages = []
+    for line in log.splitlines():
+        match = re.search(r"error: (?:-\[([\w.]+ \w+)\]|([\w.]+)) : ", line)
+        if not match:
+            continue
+        test = match[1] or match[2]
+        seen[test] += 1
+        if seen[test] <= limit:
+            messages.append(line[match.start():][:500])
+    return messages + [f"{test}: {count - limit} more" for test, count in seen.items()
+                       if count > limit]
 
 
 def positive_int(value):
