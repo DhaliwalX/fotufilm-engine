@@ -870,13 +870,16 @@ struct ReflectancePriorTable: Sendable {
 
     /// What a kernel reads from an exposure table for a scene-linear Rec.2020 colour. `gain` is
     /// the camera exposure control over mid-grey, as in `SpectralLUT.sampleExposure`, which does
-    /// the read; this adds the step the kernels take first, walking a colour outside the exposure
-    /// domain towards its own luminance until its negative component reaches zero.
+    /// the read; this adds the steps the kernels take first, lifting a light too blue for its
+    /// luminance and walking a colour outside the exposure domain towards its own luminance until
+    /// its negative component reaches zero.
     static func sampleExposure(_ rgb: SIMD3<Float>, gain: Float,
                                values: UnsafePointer<Float>) -> SIMD4<Float> {
-        let y = (rgb * luminanceWeights).sum()
-        guard y > 0, rgb.x.isFinite, rgb.y.isFinite, rgb.z.isFinite else { return .zero }
-        let domain = ColorScience.linearRec2020ToExposureDomain(rgb)
+        guard rgb.x.isFinite, rgb.y.isFinite, rgb.z.isFinite else { return .zero }
+        let (domain, y) = ColorScience.liftToRealLight(
+            ColorScience.linearRec2020ToExposureDomain(rgb),
+            luminance: (rgb * luminanceWeights).sum())
+        guard y > 0 else { return .zero }
         var projected = domain
         if domain.x < 0 || domain.y < 0 || domain.z < 0 {
             var s: Float = 1

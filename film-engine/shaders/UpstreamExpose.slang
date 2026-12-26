@@ -30,7 +30,7 @@ struct UpstreamExposeParams {
     float hdr_range;      // Fraction of headroom stops kept [0..1]
     float hdr_rolloff;    // Highlight rolloff strength [0..2]
     float4 gate_rect;     // Camera aperture gate in full-frame pixels: (left, top, right, bottom)
-    float4 gate_geom;     // x = gate shadow radius px (<0 disables gate), y = gate corner radius px, z = scene_tone_key (stops), w = unused
+    float4 gate_geom;     // x = gate shadow radius px (<0 disables gate), y = gate corner radius px, z = scene_tone_key (stops), w = gate tooth px (> 0: a movie camera's aperture plate)
     float4 scene_creative;// x = highlights [-1..1], y = shadows [-1..1], z = saturation offset (sat=1+z), w = vibrance [-1..1]
     uint   lut_albedo_slices; // <= 1 => legacy 2D 3xNxN LUT; >= 3 => RPR3 3D relative-ceiling LUT (depth = 3 * slices)
     uint   input_domain_mode; // 0 = Rec.2020 -> AP0-D65 (Tier 1A); 1 = Camera-Linear direct; 2 = Rec.2020 -> Camera-Linear (Tier 1B)
@@ -249,7 +249,7 @@ void upstreamExpose(uint3 tid : SV_DispatchThreadID)
     if (stride == 1u) {
         int gx = int(tid.x) + gParams.roi_offset_x;
         int gy = int(tid.y) + gParams.roi_offset_y;
-        gatePass = evalGateTransmission(float(gx), float(gy), gParams.gate_rect, gParams.gate_geom.x, gParams.gate_geom.y);
+        gatePass = evalGateTransmission(float(gx), float(gy), gParams.gate_rect, gParams.gate_geom.x, gParams.gate_geom.y, gParams.gate_geom.w);
 #ifdef FILM_LIGHT_LEAK
         if (gatePass <= 0.0f) {
             gExposureOut.Store(tid.xy, float4(min(leakE, float3(65000.0f)), 1.0f));
@@ -277,7 +277,7 @@ void upstreamExpose(uint3 tid : SV_DispatchThreadID)
             for (uint dx = 0u; dx < stride; ++dx) {
                 int gx = bx0 + int(dx);
                 int sx = clamp(gx, 0, int(gParams.scene_width) - 1);
-                float gp = evalGateTransmission(float(gx), float(gy), gParams.gate_rect, gParams.gate_geom.x, gParams.gate_geom.y);
+                float gp = evalGateTransmission(float(gx), float(gy), gParams.gate_rect, gParams.gate_geom.x, gParams.gate_geom.y, gParams.gate_geom.w);
                 sum += max(gSceneIn.Load(int3(sx, sy, 0)).xyz, float3(0.0f)) * gp;
                 gateSum += gp;
                 cnt += 1.0f;
@@ -371,18 +371,9 @@ void upstreamExpose(uint3 tid : SV_DispatchThreadID)
     }
 
     float preflash = max(gParams.camera_preflash, 0.0f) * preflashGate;
-    float y = dot(rec2020, lumaW);
-    if (y <= 0.0f) {
-#ifdef FILM_LIGHT_LEAK
-        gExposureOut.Store(tid.xy, float4(min(float3(preflash) + leakE, float3(65000.0f)), 1.0f));
-#else
-        gExposureOut.Store(tid.xy, float4(preflash, preflash, preflash, 1.0f));
-#endif
-        return;
-    }
 
     float3 d;
-    float yLut = y;
+    float yLut = dot(rec2020, lumaW);
     if (gParams.input_domain_mode == 0u) {
         d = rec2020ToAP0D65(rec2020);
     } else if (gParams.input_domain_mode == 1u) {
@@ -395,14 +386,15 @@ void upstreamExpose(uint3 tid : SV_DispatchThreadID)
         );
         float3 camLumaW = float3(gParams.rec2020_to_cam_r0.w, gParams.rec2020_to_cam_r1.w, gParams.rec2020_to_cam_r2.w);
         yLut = dot(d, camLumaW);
-        if (yLut <= 0.0f) {
+    }
+    liftToRealLight(d, yLut);
+    if (yLut <= 0.0f) {
 #ifdef FILM_LIGHT_LEAK
-            gExposureOut.Store(tid.xy, float4(min(float3(preflash) + leakE, float3(65000.0f)), 1.0f));
+        gExposureOut.Store(tid.xy, float4(min(float3(preflash) + leakE, float3(65000.0f)), 1.0f));
 #else
-            gExposureOut.Store(tid.xy, float4(preflash, preflash, preflash, 1.0f));
+        gExposureOut.Store(tid.xy, float4(preflash, preflash, preflash, 1.0f));
 #endif
-            return;
-        }
+        return;
     }
     bool outside = (d.x < 0.0f || d.y < 0.0f || d.z < 0.0f);
     float3 w = d;

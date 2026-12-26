@@ -144,7 +144,9 @@ final class LightLeakTests: XCTestCase {
         XCTAssertEqual(LightLeak.Packaging(format: .still35), .cassette135)
         XCTAssertEqual(LightLeak.Packaging(format: .mediumFormat120), .backingPaperRoll)
         XCTAssertEqual(LightLeak.Packaging(format: .instaxMini), .integral)
-        XCTAssertEqual(LightLeak.Packaging(format: .super35), .motionPictureRoll)
+        for (id, format) in FilmFormat.presets where format.isMotionPicture {
+            XCTAssertEqual(LightLeak.Packaging(format: format), .motionPictureRoll, id)
+        }
         XCTAssertEqual(LightLeak.Packaging(format: .largeFormat4x5), .sheet)
 
         let back = LightLeak(exposureEV: 2, source: .cameraBack, position: 0.1)

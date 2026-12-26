@@ -39,7 +39,7 @@ struct UpstreamExposeStreamParams {
     float  hdr_range;
     float  hdr_rolloff;
     float4 gate_rect;
-    float4 gate_geom;       // x = gate_radius_px (<0 off), y = gate_corner_px, z = scene_tone_key, w = unused
+    float4 gate_geom;       // x = gate_radius_px (<0 off), y = gate_corner_px, z = scene_tone_key, w = gate_tooth_px
     float4 scene_creative;  // x = highlights, y = shadows, z = sat_offset, w = vibrance
     uint   halo_base_w;
     uint   halo_base_h;
@@ -285,13 +285,9 @@ float3 exposeRec2020(float3 rec2020, float gatePass)
     }
 
     float preflash = max(gParams.camera_preflash, 0.0f) * gatePass;
-    float y = dot(rec2020, lumaW);
-    if (y <= 0.0f) {
-        return float3(preflash);
-    }
 
     float3 d;
-    float yLut = y;
+    float yLut = dot(rec2020, lumaW);
     if (gParams.input_domain_mode == 0u) {
         d = rec2020ToAP0D65(rec2020);
     } else if (gParams.input_domain_mode == 1u) {
@@ -304,9 +300,10 @@ float3 exposeRec2020(float3 rec2020, float gatePass)
         );
         float3 camLumaW = float3(gParams.rec2020_to_cam_r0.w, gParams.rec2020_to_cam_r1.w, gParams.rec2020_to_cam_r2.w);
         yLut = dot(d, camLumaW);
-        if (yLut <= 0.0f) {
-            return float3(preflash);
-        }
+    }
+    liftToRealLight(d, yLut);
+    if (yLut <= 0.0f) {
+        return float3(preflash);
     }
     float3 w = d;
     if (d.x < 0.0f || d.y < 0.0f || d.z < 0.0f) {
@@ -360,7 +357,7 @@ float3 evaluateExposurePixel(uint2 px)
 {
     int gx = int(px.x) + gParams.roi_offset_x;
     int gy = int(px.y) + gParams.roi_offset_y;
-    float gatePass = evalGateTransmission(float(gx), float(gy), gParams.gate_rect, gParams.gate_geom.x, gParams.gate_geom.y);
+    float gatePass = evalGateTransmission(float(gx), float(gy), gParams.gate_rect, gParams.gate_geom.x, gParams.gate_geom.y, gParams.gate_geom.w);
     if (gatePass <= 0.0f) {
         return float3(0.0f);
     }

@@ -23,7 +23,7 @@ struct ExposeBakedParams {
     float4 inv_size;       // xy = 1 / luma size, zw = chroma siting offset
     float4 code_to_table;  // luma scale, luma bias, chroma scale, chroma bias
     float4 gate_rect;
-    float4 gate_geom;      // x = gate_radius_px (< 0 off), y = gate_corner_px
+    float4 gate_geom;      // x = gate_radius_px (< 0 off), y = gate_corner_px, w = gate_tooth_px
 };
 
 [[vk::binding(0, 0)]] ConstantBuffer<ExposeBakedParams>      gParams;
@@ -62,10 +62,10 @@ void upstreamExposeBaked(uint3 tid : SV_DispatchThreadID, uint3 ltid : SV_GroupT
         float3 e01 = exposeCode(y.x, (corner + float2(-0.5f,  0.5f)) * inv);
         float3 e11 = exposeCode(y.y, (corner + float2( 0.5f,  0.5f)) * inv);
         if (gParams.gate_geom.x >= 0.0f) {
-            e00 *= evalGateTransmission(float(p.x),      float(p.y),      gParams.gate_rect, gParams.gate_geom.x, gParams.gate_geom.y);
-            e10 *= evalGateTransmission(float(p.x + 1u), float(p.y),      gParams.gate_rect, gParams.gate_geom.x, gParams.gate_geom.y);
-            e01 *= evalGateTransmission(float(p.x),      float(p.y + 1u), gParams.gate_rect, gParams.gate_geom.x, gParams.gate_geom.y);
-            e11 *= evalGateTransmission(float(p.x + 1u), float(p.y + 1u), gParams.gate_rect, gParams.gate_geom.x, gParams.gate_geom.y);
+            e00 *= evalGateTransmission(float(p.x),      float(p.y),      gParams.gate_rect, gParams.gate_geom.x, gParams.gate_geom.y, gParams.gate_geom.w);
+            e10 *= evalGateTransmission(float(p.x + 1u), float(p.y),      gParams.gate_rect, gParams.gate_geom.x, gParams.gate_geom.y, gParams.gate_geom.w);
+            e01 *= evalGateTransmission(float(p.x),      float(p.y + 1u), gParams.gate_rect, gParams.gate_geom.x, gParams.gate_geom.y, gParams.gate_geom.w);
+            e11 *= evalGateTransmission(float(p.x + 1u), float(p.y + 1u), gParams.gate_rect, gParams.gate_geom.x, gParams.gate_geom.y, gParams.gate_geom.w);
         }
         gExposureOut.Store(p,                float4(e00, 1.0f));
         gExposureOut.Store(p + uint2(1u, 0u), float4(e10, 1.0f));

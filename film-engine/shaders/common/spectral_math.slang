@@ -35,6 +35,24 @@ float3 rec2020ToAP0D65(float3 rgb)
     );
 }
 
+// The least luminance a light may have for its largest component. Must match
+// ColorScience.leastLuminanceShare, which says why, and FotufilmHalide/Stages/Exposure.h.
+static const float kLeastLuminanceShare = 0.035f;
+
+// A camera matrix can leave a blue or violet LED next to no luminance `y`, or less than none. Mixes
+// white into `d` until it has the least a real light has, keeping its largest component, so more of a
+// light never exposes less. Every other colour is left as it is. A luminance that is still not
+// positive belongs to no light at all.
+void liftToRealLight(inout float3 d, inout float y)
+{
+    float peak = max(d.x, max(d.y, d.z));
+    float least = kLeastLuminanceShare * peak;
+    if (y < least) {
+        d += ((least - y) / (peak - y)) * (float3(peak) - d);
+        y = least;
+    }
+}
+
 float3 ap0D65ToRec2020(float3 e)
 {
     return float3(
@@ -455,8 +473,19 @@ float gateEase(float position, float along, float corner, float depth)
     return corner * depth * near * near;
 }
 
+// How far a movie camera's aperture plate stands out along one side, `tooth` pixels rms. The cut is
+// the camera's own, so it is the same on every frame; it wanders over some 20 to 60 times its
+// depth and less over shorter lengths, as in overscanned 8 mm film.
+float plateTooth(float along, float tooth, uint side)
+{
+    return tooth * (1.9f * gateNoise(along / (18.0f * tooth), side + 8u)
+        + 0.8f * gateNoise(along / (7.0f * tooth), side + 12u));
+}
+
 // Global frame coordinates keep the edge continuous across independently developed tiles.
-float evalGateTransmission(float fx, float fy, float4 gateRect, float gateRadius, float gateCorner)
+// `gateTooth` > 0 is a movie camera's aperture plate, held against the film: straight, with round
+// corners and an uneven cut. Otherwise a still camera's rails, which bow and ease into the corners.
+float evalGateTransmission(float fx, float fy, float4 gateRect, float gateRadius, float gateCorner, float gateTooth)
 {
     if (gateRadius < 0.0f) return 1.0f;
     float2 p = float2(fx, fy) + 0.5f;
@@ -464,8 +493,15 @@ float evalGateTransmission(float fx, float fy, float4 gateRect, float gateRadius
     float2 d = max(lo, hi);
     // Rails move out by under half a corner radius and in by under 1.3. Skip the hashes away from the edge.
     float outer = max(d.x, d.y);
-    if (outer > 1.4f * gateRadius + gateCorner) return 0.0f;
-    if (outer < -1.4f * gateRadius - 2.0f * gateCorner) return 1.0f;
+    if (outer > 1.4f * gateRadius + gateCorner + 3.0f * gateTooth) return 0.0f;
+    if (outer < -1.4f * gateRadius - 2.0f * gateCorner - 3.0f * gateTooth) return 1.0f;
+    if (gateTooth > 0.0f) {
+        d.x += plateTooth(max(-lo.y, 0.0f), gateTooth, lo.x > hi.x ? 0u : 1u);
+        d.y += plateTooth(max(-lo.x, 0.0f), gateTooth, lo.y > hi.y ? 2u : 3u);
+        float2 round = d + gateCorner;
+        float beyond = length(max(round, 0.0f)) + min(max(round.x, round.y), 0.0f) - gateCorner;
+        return saturate(discEdgeShare(beyond, gateRadius));
+    }
     float2 size = max(gateRect.zw - gateRect.xy, 1.0f);
     float2 uv = clamp((hi - lo) / size, -1.0f, 1.0f);
     float u = uv.x, v = uv.y;
@@ -814,10 +850,11 @@ float3 applyDisplayTransform(float3 rec2020, DisplayParams d, uint2 pixelCoord, 
 
 // The light Shadows meters a pixel by: the geometric mean of its luminance and its strongest channel.
 // Luminance alone calls a saturated red or blue far darker than the layer that records it does, and so
-// lifts it as if it were near black. The two agree on a neutral, whose lift is unchanged.
+// lifts it as if it were near black. The two agree on a neutral, whose lift is unchanged. A blue LED whose
+// luminance is near or below zero is metered at the least a real light has.
 float sceneShadowMeter(float3 rgb, float3 lumaWeights)
 {
-    float luminance = max(dot(rgb, lumaWeights), 0.0f);
     float peak = max(rgb.x, max(rgb.y, rgb.z));
+    float luminance = max(dot(rgb, lumaWeights), kLeastLuminanceShare * max(peak, 0.0f));
     return sqrt(luminance * max(peak, luminance));
 }

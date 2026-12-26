@@ -131,6 +131,7 @@ uint64_t hashUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
         h = hashPod(g.simulate.gate_rect_px, h);
         h = hashPod(g.simulate.gate_radius_px, h);
         h = hashPod(g.simulate.gate_corner_px, h);
+        h = hashPod(g.simulate.gate_tooth_px, h);
         h = hashPod(g.simulate.carrier_rect_px, h);
         h = hashPod(g.simulate.carrier_corner_px, h);
         h = hashPod(g.simulate.carrier_shadow_radius_px, h);
@@ -270,6 +271,7 @@ uint64_t hashMeterUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
         h = hashPod(g.simulate.gate_rect_px, h);
         h = hashPod(g.simulate.gate_radius_px, h);
         h = hashPod(g.simulate.gate_corner_px, h);
+        h = hashPod(g.simulate.gate_tooth_px, h);
         h = hashPod(g.simulate.carrier_rect_px, h);
         h = hashPod(g.simulate.carrier_corner_px, h);
         h = hashPod(g.simulate.carrier_shadow_radius_px, h);
@@ -867,6 +869,7 @@ bool StillSession::ensureCanonicalProxy(GpuTextureHandle input_tex,
             req.simulate.gate_rect_px[3] *= sy;
             if (req.simulate.gate_radius_px >= 0.0f) req.simulate.gate_radius_px *= sc;
             req.simulate.gate_corner_px *= sc;
+            req.simulate.gate_tooth_px *= sc;
             req.simulate.carrier_rect_px[0] *= sx;
             req.simulate.carrier_rect_px[1] *= sy;
             req.simulate.carrier_rect_px[2] *= sx;
@@ -991,6 +994,7 @@ bool StillSession::ensureCanonicalMeterFilm(GpuTextureHandle input_tex,
             req.simulate.gate_rect_px[3] *= sy;
             if (req.simulate.gate_radius_px >= 0.0f) req.simulate.gate_radius_px *= sc;
             req.simulate.gate_corner_px *= sc;
+            req.simulate.gate_tooth_px *= sc;
             req.simulate.carrier_rect_px[0] *= sx;
             req.simulate.carrier_rect_px[1] *= sy;
             req.simulate.carrier_rect_px[2] *= sx;
@@ -1242,6 +1246,7 @@ bool StillSession::ensureDevelopedForTarget(GpuTextureHandle input_tex,
         req.simulate.gate_rect_px[3] *= sy;
         if (req.simulate.gate_radius_px >= 0.0f) req.simulate.gate_radius_px *= sc;
         req.simulate.gate_corner_px *= sc;
+        req.simulate.gate_tooth_px *= sc;
         req.simulate.carrier_rect_px[0] *= sx;
         req.simulate.carrier_rect_px[1] *= sy;
         req.simulate.carrier_rect_px[2] *= sx;
@@ -3973,6 +3978,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     up.gate_geom[0]    = cfg.simulate.gate_radius_px;
     up.gate_geom[1]    = std::max(cfg.simulate.gate_corner_px, 0.0f);
     up.gate_geom[2]    = cfg.simulate.scene_tone_key;
+    up.gate_geom[3]    = std::max(cfg.simulate.gate_tooth_px, 0.0f);
     up.scene_creative[0] = std::clamp(cfg.simulate.scene_highlights, -1.0f, 1.0f);
     up.scene_creative[1] = std::clamp(cfg.simulate.scene_shadows, -1.0f, 1.0f);
     up.scene_creative[2] = std::clamp(cfg.simulate.scene_saturation_offset, -1.0f, 1.0f);
@@ -4092,6 +4098,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             for (int i = 0; i < 4; ++i) exposeBakeSrc.gate_rect[i] = 0.0f;
             exposeBakeSrc.gate_geom[0] = -1.0f;
             exposeBakeSrc.gate_geom[1] = 0.0f;
+            exposeBakeSrc.gate_geom[3] = 0.0f;
             exposeBakeSrc.ycbcr_scale_chroma_gain[1] = 0.0f;
             exposeBakeSrc.ycbcr_scale_chroma_gain[2] = 0.0f;
             exposureKey = std::max<uint64_t>(fnv1a(&exposeBakeSrc, sizeof(exposeBakeSrc),
@@ -4149,6 +4156,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         hup.gate_geom[0]    = up.gate_geom[0];
         hup.gate_geom[1]    = up.gate_geom[1];
         hup.gate_geom[2]    = up.gate_geom[2];
+        hup.gate_geom[3]    = up.gate_geom[3];
         for (int i = 0; i < 4; ++i) hup.scene_creative[i] = up.scene_creative[i];
         uploadExistingPod(dev, slot.ubo_halo_expose, hup);
     }
@@ -4411,7 +4419,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             deup.gate_geom[0]    = (up.gate_geom[0] >= 0.0f) ? (up.gate_geom[0] * sx) : up.gate_geom[0];
             deup.gate_geom[1]    = up.gate_geom[1] * sx;
             deup.gate_geom[2]    = up.gate_geom[2];
-            deup.gate_geom[3]    = up.gate_geom[3];
+            deup.gate_geom[3]    = up.gate_geom[3] * sx;
             for (int i = 0; i < 4; ++i) {
                 deup.scene_creative[i] = up.scene_creative[i];
             }

@@ -104,6 +104,7 @@ struct FilmSimulateParams {
     std::array<float, 4> gate_rect_px{0.0f, 0.0f, 0.0f, 0.0f}; // left, top, right, bottom
     float                gate_radius_px              = -1.0f;
     float                gate_corner_px              =  0.0f;
+    float                gate_tooth_px               =  0.0f; // > 0: a movie camera's aperture plate
     std::array<float, 4> carrier_rect_px{0.0f, 0.0f, 0.0f, 0.0f}; // left, top, right, bottom
     float                carrier_corner_px           =  0.0f;
     float                carrier_shadow_radius_px    = -1.0f;

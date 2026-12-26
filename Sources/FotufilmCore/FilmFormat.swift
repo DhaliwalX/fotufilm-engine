@@ -34,19 +34,35 @@ public struct FilmFormat: Sendable, Equatable {
     /// decides whether the film is transferred to video or printed on paper.
     public var isMotionPicture: Bool { base == Self.cineBase }
 
+    /// Standard (Regular) 8 motion picture frame (4.88 x 3.68 mm).
+    public static let standard8 = FilmFormat(name: "Standard 8", frameHeightMM: 3.68,
+                                             frameAspectRatio: 4.88 / 3.68,
+                                             base: cineBase)
     /// Super 8 motion picture frame (5.79 x 4.01 mm).
     public static let super8 = FilmFormat(name: "Super 8", frameHeightMM: 4.0,
                                           frameAspectRatio: 5.79 / 4.01,
                                           base: cineBase)
-    /// Standard/Super 16 motion picture frame (~12.5 x 7.4 mm).
-    public static let sixteenMM = FilmFormat(name: "16mm", frameHeightMM: 7.4,
+    /// Super 16 motion picture frame (~12.5 x 7.4 mm). Its id stays "16mm", which saved edits name.
+    public static let sixteenMM = FilmFormat(name: "Super 16", frameHeightMM: 7.4,
                                              frameAspectRatio: 12.5 / 7.4,
+                                             base: cineBase)
+    /// Standard 16 motion picture frame (10.26 x 7.49 mm).
+    public static let standard16 = FilmFormat(name: "16mm", frameHeightMM: 7.49,
+                                              frameAspectRatio: 10.26 / 7.49,
+                                              base: cineBase)
+    /// 35mm Academy motion picture frame (21.95 x 16.00 mm).
+    public static let academy35 = FilmFormat(name: "35mm Academy", frameHeightMM: 16,
+                                             frameAspectRatio: 21.95 / 16.0,
                                              base: cineBase)
     /// Super 35 motion picture frame (24.9 x 18.7 mm).
     public static let super35 = FilmFormat(name: "35mm motion (Super 35)",
                                            frameHeightMM: 18.7,
                                            frameAspectRatio: 24.9 / 18.7,
                                            base: cineBase)
+    /// 65mm five-perforation motion picture frame (52.48 x 23.01 mm).
+    public static let sixtyFiveMM = FilmFormat(name: "65mm motion", frameHeightMM: 23.01,
+                                               frameAspectRatio: 52.48 / 23.01,
+                                               base: cineBase)
     /// 135 still frame (36 x 24 mm).
     public static let still35 = FilmFormat(name: "35mm still", frameHeightMM: 24,
                                            frameAspectRatio: 36.0 / 24.0,
@@ -83,9 +99,13 @@ public struct FilmFormat: Sendable, Equatable {
 
     /// Ordered list (smallest gauge first) keyed by CLI/UI identifier.
     public static let presets: [(id: String, format: FilmFormat)] = [
+        ("8mm", .standard8),
         ("super8", .super8),
         ("16mm", .sixteenMM),
+        ("standard16", .standard16),
+        ("academy35", .academy35),
         ("super35", .super35),
+        ("65mm", .sixtyFiveMM),
         ("35mm", .still35),
         ("instaxmini", .instaxMini),
         ("120", .mediumFormat120),

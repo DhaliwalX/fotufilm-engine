@@ -127,7 +127,7 @@ public extension FilmStockDefinition {
                 // Text lives outside the perforations (or in the unperforated 120 rebate).
                 let rail = printing.formatID == "120" ? 2.5
                     : printing.formatID == "super8" ? 0.51
-                    : printing.formatID == "16mm" ? 0.8 : 2.01
+                    : ["8mm", "16mm", "standard16"].contains(printing.formatID) ? 0.8 : 2.01
                 for mark in printing.marks {
                     try Self.checkText(mark.text, field: "edgePrinting.text", limit: 48, required: true, fail: fail)
                     guard [mark.xMM, mark.yMM, mark.widthMM, mark.heightMM].allSatisfy(\.isFinite),

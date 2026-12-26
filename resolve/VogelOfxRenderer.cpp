@@ -263,9 +263,13 @@ const char *nativePrintMediumForStock(const std::string &id) {
 void resolveGateMM(const std::string &formatID, float coverage, int width, int height,
                    float &outW, float &outH) {
     float h = 0.0f;
-    if (formatID == "super8")            h = 4.0f;
+    if (formatID == "8mm")               h = 3.68f;
+    else if (formatID == "super8")       h = 4.0f;
     else if (formatID == "16mm")         h = 7.4f;
+    else if (formatID == "standard16")   h = 7.49f;
+    else if (formatID == "academy35")    h = 16.0f;
     else if (formatID == "super35")      h = 18.7f;
+    else if (formatID == "65mm")         h = 23.01f;
     else if (formatID == "35mm")         h = 24.0f;
     else if (formatID == "120")          h = 56.0f;
     else if (formatID == "4x5")          h = 95.0f;

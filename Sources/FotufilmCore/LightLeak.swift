@@ -85,7 +85,7 @@ public struct LightLeak: Codable, Sendable, Equatable {
             switch FilmFormat.presets.first(where: { $0.format == format })?.id {
             case "35mm": self = .cassette135
             case "120": self = .backingPaperRoll
-            case "super8", "16mm", "super35": self = .motionPictureRoll
+            case "8mm", "super8", "16mm", "standard16", "academy35", "super35", "65mm": self = .motionPictureRoll
             case "instaxmini", "instaxsquare", "instaxwide": self = .integral
             default: self = .sheet
             }
