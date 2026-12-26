@@ -32,6 +32,13 @@ class RunnerTests(unittest.TestCase):
                     self.assertEqual(owners.setdefault(name, index), index)
         self.assertEqual(engine.partition([], 4, {}), [])
 
+    def test_halide_tests_are_left_out_and_stale_names_are_refused(self):
+        tests = ["M.A/a", "M.A/b", "M.B/a"]
+        self.assertEqual(engine.without_halide(tests, ["M.A/b"]), ["M.A/a", "M.B/a"])
+        with self.assertRaises(ValueError):
+            engine.without_halide(tests, ["M.A/gone"])
+        self.assertEqual(engine.without_halide(tests, ["M.A/gone"], complete=False), tests)
+
     def test_measured_costs_balance_whole_classes(self):
         groups = engine.partition(["M.A/a", "M.B/b", "M.C/c", "M.D/d"], 2,
                                   {"M.A/a": 9, "M.B/b": 8, "M.C/c": 2, "M.D/d": 1})
@@ -46,6 +53,16 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue(engine.audit(tests, results + results[:1]))
         results[1]["status"] = "failed"
         self.assertTrue(engine.audit(tests, results))
+
+    def test_failures_say_why_in_the_output_that_outlives_the_runner(self):
+        for name in ["-[M.C a]", "C.a"]:
+            log = "\n".join(["M.swift:1: warning: unused"] +
+                            [f"/x/C.swift:{n}: error: {name} : wrong {n}" for n in range(5)])
+            messages = engine.failure_messages(log)
+            self.assertEqual(len(messages), 4)
+            self.assertIn("wrong 0", messages[0])
+            self.assertTrue(messages[-1].endswith(": 2 more"))
+        self.assertEqual(engine.failure_messages("Test Case '-[M.C a]' passed"), [])
 
     def test_real_xctest_output_formats_include_skips_and_failures(self):
         tests = ["M.C/a", "M.C/b", "M.C/c"]

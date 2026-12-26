@@ -15,11 +15,26 @@ jobs:
     timeout-minutes: 90
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      # Package.swift leaves Halide out: this job builds and tests Vogel.
+      FOTUFILM_DISABLE_HALIDE: '1'
+      SLANG_VERSION: 2026.12.1
+      SLANG_SHA256: 18461d1f772b68d962c5a3508f1aa7e22b0a740da0b6c7ac948833d86641d870
     steps:
       - uses: actions/checkout@v4
       - run: xcodebuild -version
-      # Package.swift detects Halide while resolving targets, before any SwiftPM build.
-      - run: brew install halide libraw little-cms2 libtiff luajit
+      - run: brew install cmake flatbuffers libraw little-cms2 libtiff luajit
+      # Package.swift links Vogel from film-engine/build, so it comes before any SwiftPM build.
+      - name: Vogel
+        run: |
+          archive="slang-$SLANG_VERSION-macos-aarch64.tar.gz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/shader-slang/slang/releases/download/v$SLANG_VERSION/$archive"
+          echo "$SLANG_SHA256  $RUNNER_TEMP/$archive" | shasum -a 256 -c
+          mkdir "$RUNNER_TEMP/slang"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/slang"
+          export SLANG_ROOT="$RUNNER_TEMP/slang"
+          cmake -S film-engine -B film-engine/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build film-engine/build --parallel
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -46,12 +61,9 @@ jobs:
       - run: python3 tools/test-compile-if-needed.py
       - run: python3 tools/test-aot-release.py
       - run: python3 tools/test-audit-bundle-paths.py
-      - run: python3 tools/test-compiled-cache.py
       - run: python3 tools/test-test-engine.py
-      - run: bash tools/test-stages.sh
-      - run: bash tools/test-grain-sampling.sh
-      - run: bash tools/test-portable-grain.sh
       # The runner splits the suite across workers, then audits that every test ran.
+      # It leaves out the tests that need Halide.
       - name: Complete release tests
         run: python3 tools/test-engine.py --workers 2
       - name: Shared custom-stock draft round trips
@@ -60,8 +72,6 @@ jobs:
       - run: finalcut/build.sh --test
         if: github.event_name == 'workflow_dispatch'
       - run: flutter/build.sh
-        if: github.event_name == 'workflow_dispatch'
-      - run: tools/verify-aot-parity.sh
         if: github.event_name == 'workflow_dispatch'
       - uses: actions/setup-node@v4
         if: github.event_name == 'workflow_dispatch'

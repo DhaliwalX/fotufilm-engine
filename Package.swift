@@ -81,6 +81,8 @@ let vogelHostDependencies: [Target.Dependency] = vogelBuildDir != nil
     : []
 let vogelHostSwiftSettings: [SwiftSetting] = vogelBuildDir != nil
     ? [.define("FOTUFILM_VOGEL_ENABLED", .when(platforms: vogelPlatforms))]
+        // Turning Halide off leaves Vogel the only engine the host offers.
+        + (halideDisabled ? [.define("FOTUFILM_VOGEL_ONLY", .when(platforms: vogelPlatforms))] : [])
     : []
 
 #if os(Linux)
