@@ -572,6 +572,13 @@ public struct FilmBorderGeometry: Codable, Equatable, Sendable {
         return cut
     }
 
+    /// Whether the perforations are cut into the picture's side, as on 8 mm film, though the gate
+    /// stops short of the film's edge.
+    public var perforationsCutPicture: Bool {
+        guard !exposesEdges, !horizontalTransport, let hole = perforation?.dimensions else { return false }
+        return hole.edge + hole.width > apertureX
+    }
+
     /// One frame's length of film along transport: the camera's frame advance.
     public var frameLengthMM: Double { (horizontalTransport ? widthMM : heightMM) / Double(frames) }
 
@@ -637,12 +644,13 @@ public struct FilmBorderGeometry: Codable, Equatable, Sendable {
             return Self(widthMM: 64.97, heightMM: 23.70, apertureX: 6.245, apertureY: 0.345,
                         apertureWidth: 52.48, apertureHeight: 23.01, perforation: .sixtyFive,
                         pitchMM: 4.74, rows: 2, horizontalTransport: false, isInstant: false, isSheet: false)
+        // An 8 mm camera's gate opens onto the perforation, and the picture runs a little under it.
         case "8mm": // 16 mm film run twice and slit: its holes, at half the pitch.
-            return Self(widthMM: 7.975, heightMM: 3.81, apertureX: 2.78, apertureY: 0.065,
+            return Self(widthMM: 7.975, heightMM: 3.81, apertureX: 2.66, apertureY: 0.065,
                         apertureWidth: 4.88, apertureHeight: 3.68, perforation: .sixteen,
                         pitchMM: 3.81, rows: 1, horizontalTransport: false, isInstant: false, isSheet: false)
         case "super8":
-            return Self(widthMM: 7.976, heightMM: 4.234, apertureX: 1.59, apertureY: 0.112,
+            return Self(widthMM: 7.976, heightMM: 4.234, apertureX: 1.38, apertureY: 0.112,
                         apertureWidth: 5.79, apertureHeight: 4.01, perforation: .superEight,
                         pitchMM: 4.234, rows: 1, horizontalTransport: false, isInstant: false, isSheet: false)
         case "120":
@@ -719,7 +727,7 @@ public struct PrintFrameConfiguration: Codable, Equatable, Sendable {
     public let rebateRGB: SIMD3<Float>
     /// What shows through perforations and notches: the scan bed, or black in an inverted scan,
     /// where the open holes are brighter than the film base the scanner set as its black point.
-    public let cutoutRGB: SIMD3<Float>
+    public private(set) var cutoutRGB: SIMD3<Float>
     public let detail: String
     /// Positive polyester media are smooth; the existing RC papers use a lustre approximation.
     public let hasLustre: Bool
@@ -748,6 +756,14 @@ public struct PrintFrameConfiguration: Codable, Equatable, Sendable {
                   negativeViewing: negativeViewing,
                   margin: margin, frameNumber: frameNumber, showsEdgePrinting: showsEdgePrinting,
                   framing: framing, frames: frames, camera: camera)
+    }
+
+    /// The same film over the lit scan bed: open holes stand white beside an inverted scan's dark
+    /// rebate, as they do beside a transparency's.
+    public func litThroughHoles() -> Self {
+        var lit = self
+        lit.cutoutRGB = Self.scanBedRGB
+        return lit
     }
 
     /// Explicit stock metadata also supports isolated runtimes without a process-wide pack registry.

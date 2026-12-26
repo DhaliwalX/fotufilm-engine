@@ -83,8 +83,8 @@ the gauge offers it.
 | 35 mm Academy | 21.95 × 16.00 | 35 × 18.96 | Super 35's film, unexposed on the left where a print carries its soundtrack |
 | Super 16 (the app's 16mm gauge) | 12.35 × 7.42 | 16 × 7.605 | Single perforation row, holes at frame lines |
 | 16 mm | 10.26 × 7.49 | 16 × 7.605 | Two perforation rows, holes at frame lines |
-| Super 8 | 5.79 × 4.01 | 7.976 × 4.234 | Single small-perforation row, hole at frame centre |
-| Standard 8 | 4.88 × 3.68 | 7.975 × 3.81 | Single row of 16 mm holes at frame lines |
+| Super 8 | 5.79 × 4.01 | 7.976 × 4.234 | Single small-perforation row, hole at frame centre, reaching 0.04 mm into the picture |
+| Standard 8 | 4.88 × 3.68 | 7.975 × 3.81 | Single row of 16 mm holes at frame lines, reaching 0.08 mm into the picture |
 | 120, 6 × 6 | 56 × 56 | 61 × 60 | Unperforated roll film |
 | 4 × 5 sheet | 95 × 120 | 100 × 125 | Unperforated sheet, stock-specific notch code when documented |
 | Instax Mini | 46 × 62 | 54 × 86 | Integral positive border |
@@ -103,7 +103,11 @@ of Colour*, 6th edition, table A4.2. 65 mm film, its holes and their 2.97 mm mar
 across the film is worked out from those sizes. Standard 16 and Academy carry the edge printing
 of Super 16 and Super 35, which are the same film.
 Super 8 uses the Type S geometry described by SMPTE ST 149, including a 0.914 × 1.143 mm
-hole and 4.234 mm long pitch. Instax image and outer dimensions follow
+hole and 4.234 mm long pitch. An 8 mm camera's gate opens onto the perforations: the picture starts
+1.38 mm from the film's edge on Super 8, within the 0.94 to 1.47 mm of
+[SMPTE 157](https://pub.smpte.org/latest/st157/), and 2.66 mm on Standard 8, within the 2.87 mm of
+[SMPTE 231](https://pub.smpte.org/latest/st231/). Overscanned camera films show it running 0.04 mm
+under the holes on Super 8 and 0.09 to 0.10 mm on Standard 8. Instax image and outer dimensions follow
 Fujifilm's specifications for [Mini](https://www.instax.com/mini_link/en/spec.html),
 [Square](https://www.instax.com/sq1/en/) and
 [Wide](https://asset.fujifilm.com/master/apac/files/2020-06/acf110878e2c263a1a0c13b762fb1cbe/instax_datasheet.pdf).

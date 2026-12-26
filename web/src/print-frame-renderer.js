@@ -58,6 +58,29 @@ const ellipse = (ctx, x, y, width, height) => {
   ctx.fill();
 };
 
+/** Cuts the perforations into a picture laid over a drawn strip, where they reach into it, as on
+ * 8 mm film (FilmBorderGeometry.perforationsCutPicture). */
+function punchPicture(ctx, plan, fill) {
+  const { configuration: c, placement: p, perforation: hole } = plan,
+    g = c.geometry;
+  if (!["film", "filmPositive"].includes(c.frame) || !g?.perforation || !hole) return;
+  if (g.exposesEdges || g.horizontalTransport || hole.edge + hole.width <= g.apertureX) return;
+  ctx.save();
+  ctx.translate(0, ctx.canvas.height);
+  ctx.scale(1, -1);
+  ctx.beginPath();
+  ctx.rect(p.image.x, p.image.y, p.image.width, p.image.height);
+  ctx.clip();
+  ctx.scale(p.scale, p.scale);
+  if (p.rotated) {
+    ctx.translate(plan.materialSize.height, 0);
+    ctx.rotate(Math.PI / 2);
+  }
+  ctx.fillStyle = fill;
+  perforations(ctx, g, hole);
+  ctx.restore();
+}
+
 function perforations(ctx, g, dimensions) {
   if (!g.perforation || !dimensions) return;
   const { width, height, radius, edge } = dimensions;
@@ -531,7 +554,10 @@ export async function renderPrintFrame(
   if (stale()) return null;
   ctx.imageSmoothingEnabled = false;
   // A developed strip already holds the photograph in place.
-  if (!developed && !exposed) placePhoto();
+  if (!developed && !exposed) {
+    placePhoto();
+    punchPicture(ctx, plan, color(palette.cutout));
+  }
   return canvas;
 }
 
@@ -583,6 +609,13 @@ export async function comparePrintFrame(
     perforations(ctx, c.geometry, plan.perforation);
     ctx.restore();
   }
+  punchPicture(
+    ctx,
+    plan,
+    colorSpace === "display-p3" && !rawColors
+      ? `color(display-p3 ${palette.cutout.join(" ")})`
+      : `rgb(${palette.cutout.map((v) => v * 255).join(" ")})`,
+  );
   if (stale()) return null;
   return canvas;
 }
