@@ -571,9 +571,11 @@ public enum RawDecode {
     /// That matrix, and the gains that balance the camera's channels for it.
     fileprivate static func cameraColour(description: String) -> (matrix: [Float], balance: [Float])? {
         // Core Image drops the names of its colour spaces once an app has left the screen and come
-        // back. This step has always had this one where there was a name.
+        // back, and now and then without that. This step has always had this one where there was a
+        // name. Between nameless spaces the conversions around an exposure gain cancel, and the
+        // gain is left standing on the matrix.
         guard let step = try? NSRegularExpression(
-            pattern: #"colormatch "(?:Adobe RGB \(1998\) Linearized[^"\n]*)?"_to_workingspace[^\n]*\n\s*color_matrix r=\(([^)]*)\) g=\(([^)]*)\) b=\(([^)]*)\)"#),
+            pattern: #"colormatch "(?:Adobe RGB \(1998\) Linearized[^"\n]*)?"_to_workingspace[^\n]*\n(?:\s*color_matrix r=\((\S+) 0 0 0\) g=\(0 \1 0 0\) b=\(0 0 \1 0\)[^\n]*\n)*\s*color_matrix r=\(([^)]*)\) g=\(([^)]*)\) b=\(([^)]*)\)"#),
               let anyStep = try? NSRegularExpression(
                 pattern: #"color_matrix r=\(([^)]*)\) g=\(([^)]*)\) b=\(([^)]*)\)"#)
         else { return nil }
@@ -582,7 +584,7 @@ public enum RawDecode {
             expression.matches(in: description, range: NSRange(location: 0, length: text.length))
                 .compactMap { match in
                     let rows = (1...3).map { row in
-                        text.substring(with: match.range(at: row))
+                        text.substring(with: match.range(at: match.numberOfRanges - 4 + row))
                             .split(separator: " ").compactMap { Double($0) }
                     }
                     guard rows.allSatisfy({ $0.count == 4 }) else { return nil }
