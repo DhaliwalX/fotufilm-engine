@@ -78,9 +78,13 @@ the gauge offers it.
 | Format | Image aperture, mm | Film segment, mm | Edge construction |
 | --- | --- | --- | --- |
 | 135 still | 36 × 24 | 38 × 35 | Two rows of KS holes, eight pitches per frame |
+| 65 mm | 52.48 × 23.01 | 64.97 × 23.70 | Two rows of KS holes, 2.97 mm from the edges, five pitches per frame |
 | Super 35 | 24.92 × 18.67 | 35 × 18.96 | Two rows of BH holes, four pitches per frame |
+| 35 mm Academy | 21.95 × 16.00 | 35 × 18.96 | Super 35's film, unexposed on the left where a print carries its soundtrack |
 | Super 16 (the app's 16mm gauge) | 12.35 × 7.42 | 16 × 7.605 | Single perforation row, holes at frame lines |
+| 16 mm | 10.26 × 7.49 | 16 × 7.605 | Two perforation rows, holes at frame lines |
 | Super 8 | 5.79 × 4.01 | 7.976 × 4.234 | Single small-perforation row, hole at frame centre |
+| Standard 8 | 4.88 × 3.68 | 7.975 × 3.81 | Single row of 16 mm holes at frame lines |
 | 120, 6 × 6 | 56 × 56 | 61 × 60 | Unperforated roll film |
 | 4 × 5 sheet | 95 × 120 | 100 × 125 | Unperforated sheet, stock-specific notch code when documented |
 | Instax Mini | 46 × 62 | 54 × 86 | Integral positive border |
@@ -93,6 +97,11 @@ its BH holes and 4.74 mm pitch. BH holes are circular sides bounded by
 parallel flats (2.794 mm circle diameter, 1.854 mm height), at 4.74 mm pitch. 16 mm holes
 measure 1.829 × 1.270 mm with a 0.250 mm corner radius. These dimensions and profiles
 come from [Kodak's motion-picture catalogue, Perforations, page 13](https://www.kodak.com/content/pdfs/motion/Kodak-Motion-Picture-Products-Price-Catalog-EAMER.pdf).
+The Standard 8, 16 mm, 35 mm Academy and 65 mm gates are the camera gates in Hunt, *The Reproduction
+of Colour*, 6th edition, table A4.2. 65 mm film, its holes and their 2.97 mm margin follow
+[SMPTE ST 145](https://pub.smpte.org/pub/st145/st0145-2004_stable2015.pdf). Where each gate sits
+across the film is worked out from those sizes. Standard 16 and Academy carry the edge printing
+of Super 16 and Super 35, which are the same film.
 Super 8 uses the Type S geometry described by SMPTE ST 149, including a 0.914 × 1.143 mm
 hole and 4.234 mm long pitch. Instax image and outer dimensions follow
 Fujifilm's specifications for [Mini](https://www.instax.com/mini_link/en/spec.html),

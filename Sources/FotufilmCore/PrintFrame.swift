@@ -517,13 +517,15 @@ public struct FilmBorderGeometry: Codable, Equatable, Sendable {
         public let edge: Double
     }
     public enum Perforation: String, Codable, Sendable {
-        case kodakStandard, bellHowell, sixteen, superEight
+        case kodakStandard, bellHowell, sixteen, superEight, sixtyFive
         public var dimensions: PerforationDimensions {
             switch self {
             case .kodakStandard: return .init(width: 2.794, height: 1.981, radius: 0.51, edge: 2.01)
             case .bellHowell: return .init(width: 2.794, height: 1.854, radius: 0, edge: 2.01)
             case .sixteen: return .init(width: 1.829, height: 1.270, radius: 0.25, edge: 0.914)
             case .superEight: return .init(width: 0.914, height: 1.143, radius: 0.13, edge: 0.51)
+            // The KS hole of 35 mm, further in from the edge.
+            case .sixtyFive: return .init(width: 2.794, height: 1.981, radius: 0.51, edge: 2.97)
             }
         }
     }
@@ -595,6 +597,15 @@ public struct FilmBorderGeometry: Codable, Equatable, Sendable {
         return exposesEdges ? cut.exposingEdges() : cut
     }
 
+    /// The gauge whose edge printing this one carries: the same film behind another camera gate.
+    func edgePrintingID(_ formatID: String?) -> String? {
+        switch formatID {
+        case "standard16": return "16mm"
+        case "academy35": return "super35"
+        default: return formatID
+        }
+    }
+
     /// Camera apertures and pitch are physical format data; a nonmatching crop is fitted inside
     /// that aperture without stretching it. See docs/print-frame-model.md for sources/conventions.
     public static func preset(_ id: String, motionPictureStock: Bool = false) -> Self? {
@@ -614,6 +625,22 @@ public struct FilmBorderGeometry: Codable, Equatable, Sendable {
             return Self(widthMM: 16, heightMM: 7.605, apertureX: 2.85, apertureY: 0.0925,
                         apertureWidth: 12.35, apertureHeight: 7.42, perforation: .sixteen,
                         pitchMM: 7.605, rows: 1, horizontalTransport: false, isInstant: false, isSheet: false)
+        case "standard16": // Double-perforated, with the gate centred between its rows.
+            return Self(widthMM: 16, heightMM: 7.605, apertureX: 2.87, apertureY: 0.0575,
+                        apertureWidth: 10.26, apertureHeight: 7.49, perforation: .sixteen,
+                        pitchMM: 7.605, rows: 2, horizontalTransport: false, isInstant: false, isSheet: false)
+        case "academy35": // The strip kept for a print's soundtrack stays unexposed on the left.
+            return Self(widthMM: 35, heightMM: 18.96, apertureX: 7.775, apertureY: 1.48,
+                        apertureWidth: 21.95, apertureHeight: 16, perforation: .bellHowell,
+                        pitchMM: 4.74, rows: 2, horizontalTransport: false, isInstant: false, isSheet: false)
+        case "65mm":
+            return Self(widthMM: 64.97, heightMM: 23.70, apertureX: 6.245, apertureY: 0.345,
+                        apertureWidth: 52.48, apertureHeight: 23.01, perforation: .sixtyFive,
+                        pitchMM: 4.74, rows: 2, horizontalTransport: false, isInstant: false, isSheet: false)
+        case "8mm": // 16 mm film run twice and slit: its holes, at half the pitch.
+            return Self(widthMM: 7.975, heightMM: 3.81, apertureX: 2.78, apertureY: 0.065,
+                        apertureWidth: 4.88, apertureHeight: 3.68, perforation: .sixteen,
+                        pitchMM: 3.81, rows: 1, horizontalTransport: false, isInstant: false, isSheet: false)
         case "super8":
             return Self(widthMM: 7.976, heightMM: 4.234, apertureX: 1.59, apertureY: 0.112,
                         apertureWidth: 5.79, apertureHeight: 4.01, perforation: .superEight,
@@ -787,7 +814,7 @@ public struct PrintFrameConfiguration: Codable, Equatable, Sendable {
         let number = min(max(frameNumber, FilmEdgePrinting.frameNumberRange.lowerBound),
                          FilmEdgePrinting.frameNumberRange.upperBound)
         let printing = self.frame.showsFilmStrip
-            ? definition?.edgePrinting?.first { $0.formatID == formatID } : nil
+            ? definition?.edgePrinting?.first { $0.formatID == film?.edgePrintingID(formatID) } : nil
         let roll = (frames: geometry?.frames ?? 1, pitch: geometry?.frameLengthMM ?? 0)
         edgePrinting = showsEdgePrinting
             ? printing?.run(from: number, frames: roll.frames, pitchMM: roll.pitch) : nil

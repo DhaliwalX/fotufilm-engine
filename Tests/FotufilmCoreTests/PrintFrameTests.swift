@@ -181,12 +181,41 @@ final class PrintFrameTests: XCTestCase {
         XCTAssertEqual(cine.perforation, .bellHowell)
         XCTAssertEqual(FilmBorderGeometry.preset("16mm")?.rows, 1)
         XCTAssertEqual(FilmBorderGeometry.preset("super8")?.rows, 1)
+        XCTAssertEqual(FilmBorderGeometry.preset("8mm")?.rows, 1)
+        XCTAssertEqual(FilmBorderGeometry.preset("standard16")?.rows, 2)
+        let large = try XCTUnwrap(FilmBorderGeometry.preset("65mm"))
+        XCTAssertEqual(large.heightMM / large.pitchMM, 5, accuracy: 0.001)
         XCTAssertNil(FilmBorderGeometry.preset("120")?.perforation)
         XCTAssertNil(FilmBorderGeometry.preset("4x5")?.perforation)
     }
 
+    /// Every movie gate stands on its film clear of the perforations, and is the gauge's own frame.
+    func testMovieGatesClearTheirPerforations() throws {
+        for format in ["8mm", "super8", "16mm", "standard16", "academy35", "super35", "65mm"] {
+            let film = try XCTUnwrap(FilmBorderGeometry.preset(format), format)
+            let gauge = try XCTUnwrap(FilmFormat.preset(id: format), format)
+            XCTAssertTrue(gauge.isMotionPicture, format)
+            let hole = try XCTUnwrap(film.perforation, format).dimensions
+            XCTAssertGreaterThanOrEqual(film.apertureX, hole.edge + hole.width, format)
+            XCTAssertLessThanOrEqual(film.apertureX + film.apertureWidth,
+                                     film.widthMM - (film.rows == 2 ? hole.edge + hole.width : 0), format)
+            XCTAssertEqual(film.apertureY * 2 + film.apertureHeight, film.heightMM, accuracy: 0.001, format)
+            XCTAssertEqual(film.apertureHeight, Double(gauge.frameHeightMM), accuracy: 0.05, format)
+            XCTAssertEqual(film.apertureWidth / film.apertureHeight, Double(gauge.frameAspectRatio),
+                           accuracy: 0.03, format)
+        }
+    }
+
+    func testAnotherGateOnTheSameFilmKeepsItsEdgePrinting() {
+        for (format, film) in [("standard16", "16mm"), ("academy35", "super35")] {
+            let marks = configuration(.film, format: format, stock: "vision500t").edgePrinting?.marks
+            XCTAssertNotNil(marks, format)
+            XCTAssertEqual(marks, configuration(.film, format: film, stock: "vision500t").edgePrinting?.marks)
+        }
+    }
+
     func testCropsFitPhysicalAperturesWithoutStretchingTheFilm() {
-        for format in ["35mm", "super35", "16mm", "super8", "120", "4x5"] {
+        for format in ["35mm", "8mm", "standard16", "academy35", "65mm", "super35", "16mm", "super8", "120", "4x5"] {
             let config = configuration(.film, format: format)
             for (w, h) in [(200, 300), (300, 200), (1, 1), (300, 300), (500, 100)] {
                 let layout = PrintFrameRenderer.layout(width: w, height: h, configuration: config)

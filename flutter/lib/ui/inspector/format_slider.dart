@@ -21,9 +21,13 @@ class FormatSlider extends StatelessWidget {
   final EditorModel editor;
 
   static const _short = {
+    '8mm': '8 mm',
     'super8': 'Super 8',
-    '16mm': '16 mm',
+    '16mm': 'Super 16',
+    'standard16': '16 mm',
+    'academy35': '35 mm Academy',
     'super35': 'Super 35',
+    '65mm': '65 mm',
     '35mm': '35 mm',
     '120': '120',
     '4x5': '4×5',

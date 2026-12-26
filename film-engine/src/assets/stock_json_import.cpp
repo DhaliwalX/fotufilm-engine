@@ -778,9 +778,13 @@ std::array<std::array<double, 4>, 3> fitCubicNeutralBasis(const std::vector<Curv
 struct GaugePreset { const char* id; double w, h, thickness_um, n; };
 
 const GaugePreset kGaugePresets[] = {
+    {"8mm",          4.88,  3.68,  135.0, 1.49},
     {"super8",       5.79,  4.01,  135.0, 1.49},
     {"16mm",         12.50, 7.40,  135.0, 1.49},
+    {"standard16",   10.26, 7.49,  135.0, 1.49},
+    {"academy35",    21.95, 16.00, 127.0, 1.50},
     {"super35",      24.89, 18.66, 127.0, 1.50},
+    {"65mm",         52.48, 23.01, 127.0, 1.50},
     {"35mm",         36.00, 24.00, 125.0, 1.50},
     {"120",          56.00, 56.00, 100.0, 1.49},
     {"4x5",          120.0, 95.0,  190.0, 1.65},
