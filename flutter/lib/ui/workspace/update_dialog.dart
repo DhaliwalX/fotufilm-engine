@@ -1,5 +1,5 @@
-// Check for Updates' answers, as the Mac app's alerts give them: a notice, a release on offer, or
-// its download with progress.
+// Check for Updates' answers, as the Mac app's alerts give them: a notice, a release on offer, its
+// download with progress, or the verified installer waiting for Fotufilm to quit.
 import 'package:flutter/widgets.dart';
 
 import '../../model/editor.dart';
@@ -26,6 +26,16 @@ class UpdateDialog extends StatelessWidget {
               onPrimary: onClose,
             ),
           final UpdateDownloading download => _downloading(context, download),
+          final UpdateReady ready => AlertCard(
+              title: 'Fotufilm ${ready.version} is ready to install',
+              message: 'Fotufilm will quit so the installer can move the previous version to the '
+                  'Trash, install the update and any plug-ins you choose, and reopen as the new '
+                  'version when it finishes. Your edits are kept.',
+              primary: 'Install and Relaunch',
+              onPrimary: editor.updates.quitAndInstall,
+              cancel: 'Later',
+              onCancel: onClose,
+            ),
           final UpdateAvailable offer => _offer(offer),
         },
       );
@@ -37,8 +47,8 @@ class UpdateDialog extends StatelessWidget {
       width: 400,
       actions: [PillButton('Cancel', onPressed: editor.updates.cancel)],
       children: [
-        const Text('The installer opens once the download matches the checksum its release '
-            'published.'),
+        const Text('Install and Relaunch is offered once the download matches the checksum its '
+            'release published.'),
         const SizedBox(height: 14),
         ProgressBar(value: known ? download.bytes / download.total : null),
         const SizedBox(height: 6),
@@ -64,8 +74,8 @@ class UpdateDialog extends StatelessWidget {
         ],
         children: [
           Text('You have Fotufilm ${offer.current}. The update arrives as a signed installer, like '
-              'the one this copy was installed from. Installing may ask for your administrator '
-              'password.'),
+              'the one this copy was installed from, with options to install or update your '
+              'plug-ins. Installing may ask for your administrator password.'),
         ],
       );
 }

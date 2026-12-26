@@ -294,13 +294,16 @@ public final class HostService {
                                                     withIntermediateDirectories: true)
             try data.write(to: url, options: .atomic)
             return try answer(value: catalogue.profiles.count)
-        case "updateCheck", "updateStatus", "updateInstall", "updateCancel", "updateNotes":
+        case "updateCheck", "updateStatus", "updateInstall", "updateCancel", "updateNotes",
+             "updateQuitAndInstall", "updateQuitCancelled":
             guard let updates else {
                 throw HostEngine.Failure(description: "This host cannot check for updates.")
             }
             switch method {
             case "updateCheck": updates.check(prereleases: parameters["prereleases"] as? Bool ?? false)
             case "updateInstall": try updates.install()
+            case "updateQuitAndInstall": try updates.installAfterQuit()
+            case "updateQuitCancelled": updates.quitCancelled()
             case "updateCancel": updates.cancel()
             case "updateNotes": try updates.openNotes()
             default: break

@@ -1,12 +1,15 @@
 // Check for Updates, as the Mac app's UpdateCheck runs it: the menu command always answers; the
 // automatic check runs shortly after launch and then daily, and says something only when there is a
-// release this person has not skipped. The engine reads the feed and downloads, verifies and opens
-// the installer (`updateCheck`, `updateStatus`, `updateInstall`, `updateCancel`, `updateNotes`);
-// this paces it and says what happened. Include Pre-releases widens every check to releases
+// release this person has not skipped. The engine reads the feed, downloads and verifies the
+// installer, and opens it once the app has quit (`updateCheck`, `updateStatus`, `updateInstall`,
+// `updateQuitAndInstall`, `updateQuitCancelled`, `updateCancel`, `updateNotes`); this paces it,
+// asks before quitting and says what happened. Include Pre-releases widens every check to releases
 // published before they are final.
 import 'dart:async';
+import 'dart:ui' show AppExitResponse, AppExitType;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show ServicesBinding;
 
 import 'app_dialogs.dart';
 import 'editor.dart';
@@ -24,7 +27,7 @@ String formatBytes(num? bytes) {
   return '${unit >= 2 ? value.toStringAsFixed(1) : value.round()} ${units[unit]}';
 }
 
-/// What the update dialog shows: an offer, a download, or a notice.
+/// What the update dialog shows: an offer, a download, a verified installer, or a notice.
 sealed class UpdateState {
   const UpdateState();
 }
@@ -48,6 +51,12 @@ class UpdateDownloading extends UpdateState {
   const UpdateDownloading(this.version, this.bytes, this.total);
   final String version;
   final num bytes, total;
+}
+
+/// The installer is verified and waits for this person to let Fotufilm quit.
+class UpdateReady extends UpdateState {
+  const UpdateReady(this.version);
+  final String version;
 }
 
 class UpdateNotice extends UpdateState {
@@ -162,7 +171,8 @@ class Updates extends ChangeNotifier {
     }
   }
 
-  /// Download and Install…: the installer opens once the download matches its checksum.
+  /// Download and Install…: once the download matches its checksum, Install and Relaunch is
+  /// offered so Fotufilm quits before the installer replaces it.
   Future<void> install() async {
     final offer = update;
     if (offer is! UpdateAvailable) return;
@@ -175,10 +185,8 @@ class Updates extends ChangeNotifier {
         await Future<void>.delayed(_poll);
         answer = await _call('updateStatus');
       }
-      if (answer['state'] == 'opened') {
-        update = null;
-        editor.dialogs.close(AppDialog.update);
-        notifyListeners();
+      if (answer['state'] == 'ready') {
+        _show(UpdateReady(offer.version));
       } else if (answer['state'] == 'downloadFailed') {
         _show(UpdateNotice(
           answer['verify'] == true
@@ -193,6 +201,27 @@ class Updates extends ChangeNotifier {
       }
     } catch (e) {
       _show(UpdateNotice('The update could not be downloaded.', '$e', warning: true));
+    }
+  }
+
+  /// Install and Relaunch: the installer opens once Fotufilm has quit, the way Quit Fotufilm does
+  /// it (what waits is kept), moves the old version to the Trash, and opens the new version when
+  /// the installer finishes.
+  Future<void> quitAndInstall() async {
+    try {
+      await _call('updateQuitAndInstall');
+    } catch (e) {
+      _show(UpdateNotice('The update could not be installed.', '$e', warning: true));
+      return;
+    }
+    final response = await ServicesBinding.instance.exitApplication(AppExitType.cancelable);
+    if (response == AppExitResponse.cancel) {
+      // Something open asked to stay: stop the helper so nothing installs under the running app.
+      try {
+        await _call('updateQuitCancelled');
+      } catch (_) {}
+      final offer = update;
+      if (offer is UpdateReady) _show(offer);
     }
   }
 
