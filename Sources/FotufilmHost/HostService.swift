@@ -661,7 +661,7 @@ public final class HostService {
         let sceneKey = "\(request.handle ?? 0)|\(ObjectIdentifier(image).hashValue)|\(image.frameKey)|\(maxEdge ?? 0)|\(request.cropMode == true)|\(geometry)"
         func settled() -> Data {
             var keyed = body
-            for name in ["viewport", "maxEdge", "handle", "haveOriginal", "present", "renderEngine", "original", "hdrInspect"] {
+            for name in ["viewport", "maxEdge", "handle", "haveOriginal", "present", "pixels", "renderEngine", "original", "hdrInspect"] {
                 keyed[name] = nil
             }
             return (try? JSONSerialization.data(withJSONObject: keyed, options: [.sortedKeys])) ?? Data()
@@ -710,8 +710,9 @@ public final class HostService {
         // like the Mac app, a movie played without the comparison leaves its original alone.
         let showsOriginal = body["original"] as? Bool != false
         var withoutOriginal = !showsOriginal
+        // A page without a compositor is sent the same frame; only Vogel develops one from its codes.
         let plays = developedByEngine[activeEngine]?.key != developKey && image.pace.realtime
-            && presentation != nil && plan == nil && body["stage"] as? Int == nil && !hasSelection(body)
+            && (presentation != nil || activeEngine == .vogel) && plan == nil && body["stage"] as? Int == nil && !hasSelection(body)
             && request.cropMode != true
         // A frame shown in extended range goes through the compositor's tone on the GPU. Its overlays,
         // and Print HDR over no film, are the compositor's alone.
@@ -1028,8 +1029,21 @@ public final class HostService {
                                to: presentation.presenter, request: presentation.request,
                                body: presented, headroom: ceiling, motion: image.pace.realtime)
         }
-        func png(_ frame: (key: String, width: Int, height: Int, pixels: [UInt8])) -> [UInt8] {
-            frame.pixels.withUnsafeBytes {
+        // `"pixels": "rgba8"` asks for the codes as they are, as a playing movie does: wrapping each
+        // frame in a PNG and unwrapping it again takes longer than developing it.
+        let raw = body["pixels"] as? String == "rgba8"
+        func picture(_ frame: (key: String, width: Int, height: Int, pixels: [UInt8])) -> [UInt8] {
+            if raw {
+                if region.width == frame.width, region.height == frame.height { return frame.pixels }
+                var cut = [UInt8]()
+                cut.reserveCapacity(region.width * region.height * 4)
+                for y in region.y..<(region.y + region.height) {
+                    let start = (y * frame.width + region.x) * 4
+                    cut += frame.pixels[start..<(start + region.width * 4)]
+                }
+                return cut
+            }
+            return frame.pixels.withUnsafeBytes {
                 StoredPNG.encode($0.baseAddress! + (region.y * frame.width + region.x) * 4,
                                  width: region.width, height: region.height,
                                  rowBytes: frame.width * 4)
@@ -1038,13 +1052,14 @@ public final class HostService {
         let elapsed = Double(DispatchTime.now().uptimeNanoseconds - started) / 1e6
         var answerBody: [String: Any] = [
             "width": region.width, "height": region.height, "colorSpace": "display-p3",
-            "previewType": "image/png", "backend": activeBackendName,
+            "previewType": raw ? "image/x-rgba8" : "image/png", "backend": activeBackendName,
             "elapsed": elapsed, "renderMilliseconds": renderMilliseconds,
             "hdrActive": hdrActive,
             "targetHeadroomStops": Double(hdrSpec.headroom),
             "displayHeadroom": Double(displayHeadroom),
             "displayHeadroomStops": Double(displayHeadroomStops),
         ]
+        if raw { answerBody["previewFormat"] = "rgba8" }
         if let plan { answerBody["framePlan"] = plan.json }
         if let detailBounds { answerBody["detailBounds"] = detailBounds }
         if let subjects = subjectCount(body, cropMode: request.cropMode == true) {
@@ -1053,12 +1068,19 @@ public final class HostService {
         if let measure = negativeMeasure { answerBody["negativeMeasure"] = measure }
         // The undeveloped picture changes only with the photograph, geometry and region: the
         // page names the one it holds and it crosses again only when it differs.
-        var images = ["preview": png((developedFrame.key, developedFrame.width,
+        var images = ["preview": picture((developedFrame.key, developedFrame.width,
                                      developedFrame.height, developedFrame.pixels))]
         if !withoutOriginal, let originalFrame = originals.last {
             let originalKey = "\(originalFrame.key)|\(region)"
             answerBody["originalKey"] = originalKey
-            if body["haveOriginal"] as? String != originalKey { images["original"] = png(originalFrame) }
+            if body["haveOriginal"] as? String != originalKey {
+                images["original"] = picture(originalFrame)
+                if raw {
+                    answerBody["originalFormat"] = "rgba8"
+                    answerBody["originalWidth"] = region.width
+                    answerBody["originalHeight"] = region.height
+                }
+            }
         }
         return try answer(answerBody, images: images)
     }
