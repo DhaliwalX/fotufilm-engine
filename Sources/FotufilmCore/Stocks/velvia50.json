@@ -10931,7 +10931,7 @@
           }
         ],
         "exposureIndex": 100,
-        "label": "Push 1 \u00b7 EI 100 \u00b7 8:00",
+        "label": "Push 1 · EI 100 · 8:00",
         "stops": 1,
         "timeMinutes": 8
       }
@@ -12173,5 +12173,5 @@
       ]
     ]
   },
-  "subtitle": "Fujifilm \u00b7 color transparency"
+  "subtitle": "Fujifilm · color transparency"
 }

@@ -10931,7 +10931,7 @@
           }
         ],
         "exposureIndex": 100,
-        "label": "Pull 1 \u00b7 EI 100 \u00b7 4:00",
+        "label": "Pull 1 · EI 100 · 4:00",
         "stops": -1,
         "timeMinutes": 4
       },
@@ -16370,7 +16370,7 @@
           }
         ],
         "exposureIndex": 400,
-        "label": "Push 1 \u00b7 EI 400 \u00b7 8:00",
+        "label": "Push 1 · EI 400 · 8:00",
         "stops": 1,
         "timeMinutes": 8
       },
@@ -21809,7 +21809,7 @@
           }
         ],
         "exposureIndex": 800,
-        "label": "Push 2 \u00b7 EI 800 \u00b7 11:00",
+        "label": "Push 2 · EI 800 · 11:00",
         "stops": 2,
         "timeMinutes": 11
       }
@@ -23010,5 +23010,5 @@
       ]
     ]
   },
-  "subtitle": "Agfa \u00b7 color transparency"
+  "subtitle": "Agfa · color transparency"
 }
