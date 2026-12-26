@@ -80,6 +80,9 @@ final class HostHDRTests: XCTestCase {
     }
 
     func testInvertedNegativeOuterFrameStaysSDRAndToneCurveHasNoHardClip() throws {
+        #if !FOTUFILM_VOGEL_ENABLED
+        throw XCTSkip("Vogel is not linked into this build")
+        #else
         let engine: HostEngine
         do { engine = try HostEngine() } catch { throw XCTSkip("\(error)") }
         let service = engine.service
@@ -202,6 +205,7 @@ final class HostHDRTests: XCTestCase {
         let green = try XCTUnwrap(tcJSON["green"] as? [Double])
         XCTAssertEqual(green.count, 256)
         XCTAssertLessThan(green[170], 0.995, "HDR tone curve should roll off smoothly instead of hard-clipping early")
+        #endif
     }
 
     func testHostHdrCompositeOverlaysAndPreviewSDR() {
@@ -244,6 +248,9 @@ final class HostHDRTests: XCTestCase {
     }
 
     func testHostServicePrintHDRRenderHistogramAndExports() throws {
+        #if !FOTUFILM_VOGEL_ENABLED
+        throw XCTSkip("Vogel is not linked into this build")
+        #else
         let engine: HostEngine
         do { engine = try HostEngine() } catch { throw XCTSkip("\(error)") }
         let service = engine.service
@@ -325,6 +332,7 @@ final class HostHDRTests: XCTestCase {
             _ = try service.call("export", params: JSONSerialization.data(withJSONObject: expReq), payload: nil)
             XCTAssertTrue(FileManager.default.fileExists(atPath: outPath), "Missing \(mime) export")
         }
+        #endif
     }
 
     #if canImport(AVFoundation)
