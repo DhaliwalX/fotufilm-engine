@@ -48,7 +48,8 @@ List<Widget> printPanel(InspectorControls c) {
     ]),
     ?hdrSection(c),
     ?lampSection(c),
-    if (!c.fixedSettings && editor.active != null) PrintFrameSection(editor: editor),
+    if (!c.fixedSettings && editor.active != null && editor.printFrame.offered)
+      PrintFrameSection(editor: editor),
   ];
 }
 
