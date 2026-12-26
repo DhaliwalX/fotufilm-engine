@@ -477,7 +477,8 @@ plain mounts' 8% margin, the posting canvases' 5% margin and Emulsion Border's p
 around its band, and the easel margin of the Paper Border sizes and Carrier Border. A cut sheet
 keeps its size and its printed carrier rebate, so a wider easel margin leaves a smaller opening
 for the photograph; a mount or canvas grows around the photograph instead. At 0 a mount adds
-nothing and a paper print is borderless. Film Border and Slide Mount are physical material and
+nothing, a paper print is borderless, and on iPhone and iPad an Emulsion Border is the film's bare
+edge, with none of the paper beyond the carrier's opening. Film Border and Slide Mount are physical material and
 ignore it. The setting is saved with the edit as a multiple, not in pixels, so it holds at every
 export size.
 

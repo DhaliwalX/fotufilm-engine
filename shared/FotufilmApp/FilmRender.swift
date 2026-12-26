@@ -945,7 +945,8 @@ enum FilmRender {
                                                  configuration: frame) != nil) {
             guard let scene,
                   let film = developFilm(beyond: scene, state: state,
-                                         strip: frame.frame == .emulsion ? nil : frame, hdr: hdr,
+                                         strip: frame.frame == .emulsion ? nil : frame,
+                                         carrier: frame.margin != 0, hdr: hdr,
                                          dynamicRange: dynamicRange, exact: exact,
                                          negative: negative, shouldContinue: shouldContinue),
                   let image = PrintFrameRenderer.render(film.rendered.image, configuration: frame,
@@ -1021,10 +1022,12 @@ enum FilmRender {
     /// aperture as the gauge's emulsion does before its perforations or cut edge, and the gate's
     /// shadow is the one the picture's own aperture casts on that gauge. Given a Film Border,
     /// the piece is that frame's whole strip instead (`PrintFramePlacement.filmStrip`), seen on
-    /// the light box with no carrier. Nil with no film, on a gauge with no emulsion there, or
+    /// the light box with no carrier. Without `carrier` a negative's piece stops at the film too, with
+    /// no paper around it: an Emulsion Border whose margin is taken away. Nil with no film, on a gauge with no emulsion there, or
     /// when the develop fails.
     static func developFilm(
-        beyond scene: Scene, state: EditState, strip: PrintFrameConfiguration? = nil, hdr: Bool = false,
+        beyond scene: Scene, state: EditState, strip: PrintFrameConfiguration? = nil,
+        carrier: Bool = true, hdr: Bool = false,
         dynamicRange: AppSettings.DynamicRange = AppSettings.storedStillDynamicRange,
         exact: Bool = false, negative: NegativeViewing? = nil,
         shouldContinue: (() -> Bool)? = nil
@@ -1053,7 +1056,7 @@ enum FilmRender {
             margins = geometry.margins(
                 photoWidth: scene.width, photoHeight: scene.height,
                 pixelsPerMM: options.pixelsPerMM(width: scene.width, height: scene.height),
-                carrier: !stock.isReversal)
+                carrier: carrier && !stock.isReversal)
         }
         // The photograph's own Auto Levels reading, metered as its develop meters it.
         var stops = options.sceneHighlightStops
