@@ -95,6 +95,7 @@ uint64_t hashSimulateKey(uint64_t scene_tex_id, uint64_t scene_hash, uint64_t st
     h = hashPod(sim.gate_rect_px, h);
     h = hashPod(sim.gate_radius_px, h);
     h = hashPod(sim.gate_corner_px, h);
+    h = hashPod(sim.gate_tooth_px, h);
     h = hashPod(sim.carrier_rect_px, h);
     h = hashPod(sim.carrier_corner_px, h);
     h = hashPod(sim.carrier_shadow_radius_px, h);
@@ -692,6 +693,7 @@ bool prepareGlobalScatterPlan(IGpuDevice& device,
     plan.expose_up.gate_geom[0]    = sim.gate_radius_px;
     plan.expose_up.gate_geom[1]    = std::max(sim.gate_corner_px, 0.0f);
     plan.expose_up.gate_geom[2]    = sim.scene_tone_key;
+    plan.expose_up.gate_geom[3]    = std::max(sim.gate_tooth_px, 0.0f);
     plan.expose_up.scene_creative[0] = std::clamp(sim.scene_highlights, -1.0f, 1.0f);
     plan.expose_up.scene_creative[1] = std::clamp(sim.scene_shadows, -1.0f, 1.0f);
     plan.expose_up.scene_creative[2] = std::clamp(sim.scene_saturation_offset, -1.0f, 1.0f);
@@ -1070,6 +1072,7 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
     up.gate_geom[0]    = sim.gate_radius_px;
     up.gate_geom[1]    = std::max(sim.gate_corner_px, 0.0f);
     up.gate_geom[2]    = sim.scene_tone_key;
+    up.gate_geom[3]    = std::max(sim.gate_tooth_px, 0.0f);
     up.scene_creative[0] = std::clamp(sim.scene_highlights, -1.0f, 1.0f);
     up.scene_creative[1] = std::clamp(sim.scene_shadows, -1.0f, 1.0f);
     up.scene_creative[2] = std::clamp(sim.scene_saturation_offset, -1.0f, 1.0f);
@@ -2157,6 +2160,7 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
     baseTileUp.gate_geom[0]    = req.simulate.gate_radius_px;
     baseTileUp.gate_geom[1]    = std::max(req.simulate.gate_corner_px, 0.0f);
     baseTileUp.gate_geom[2]    = req.simulate.scene_tone_key;
+    baseTileUp.gate_geom[3]    = std::max(req.simulate.gate_tooth_px, 0.0f);
     baseTileUp.scene_creative[0] = std::clamp(req.simulate.scene_highlights, -1.0f, 1.0f);
     baseTileUp.scene_creative[1] = std::clamp(req.simulate.scene_shadows, -1.0f, 1.0f);
     baseTileUp.scene_creative[2] = std::clamp(req.simulate.scene_saturation_offset, -1.0f, 1.0f);

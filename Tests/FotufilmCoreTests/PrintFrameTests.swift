@@ -181,12 +181,79 @@ final class PrintFrameTests: XCTestCase {
         XCTAssertEqual(cine.perforation, .bellHowell)
         XCTAssertEqual(FilmBorderGeometry.preset("16mm")?.rows, 1)
         XCTAssertEqual(FilmBorderGeometry.preset("super8")?.rows, 1)
+        XCTAssertEqual(FilmBorderGeometry.preset("8mm")?.rows, 1)
+        XCTAssertEqual(FilmBorderGeometry.preset("standard16")?.rows, 2)
+        let large = try XCTUnwrap(FilmBorderGeometry.preset("65mm"))
+        XCTAssertEqual(large.heightMM / large.pitchMM, 5, accuracy: 0.001)
         XCTAssertNil(FilmBorderGeometry.preset("120")?.perforation)
         XCTAssertNil(FilmBorderGeometry.preset("4x5")?.perforation)
     }
 
+    /// Every movie gate stands clear of its film's perforations, but for the 8 mm ones, whose picture
+    /// runs a little under them; and it is the gauge's own frame.
+    func testMovieGatesStandByTheirPerforations() throws {
+        for format in ["8mm", "super8", "16mm", "standard16", "academy35", "super35", "65mm"] {
+            let film = try XCTUnwrap(FilmBorderGeometry.preset(format), format)
+            let gauge = try XCTUnwrap(FilmFormat.preset(id: format), format)
+            XCTAssertTrue(gauge.isMotionPicture, format)
+            let hole = try XCTUnwrap(film.perforation, format).dimensions
+            let under = hole.edge + hole.width - film.apertureX
+            XCTAssertEqual(film.perforationsCutPicture, under > 0, format)
+            if ["8mm", "super8"].contains(format) {
+                XCTAssertGreaterThan(under, 0.03, format)
+                XCTAssertLessThan(under, 0.11, format)
+            } else {
+                XCTAssertLessThanOrEqual(under, 0, format)
+            }
+            XCTAssertLessThanOrEqual(film.apertureX + film.apertureWidth,
+                                     film.widthMM - (film.rows == 2 ? hole.edge + hole.width : 0), format)
+            XCTAssertEqual(film.apertureY * 2 + film.apertureHeight, film.heightMM, accuracy: 0.001, format)
+            XCTAssertEqual(film.apertureHeight, Double(gauge.frameHeightMM), accuracy: 0.05, format)
+            XCTAssertEqual(film.apertureWidth / film.apertureHeight, Double(gauge.frameAspectRatio),
+                           accuracy: 0.03, format)
+        }
+    }
+
+    /// The hole is cut into the picture laid beside it, white over a scan bed and black in an
+    /// inverted scan unless that is lit too.
+    func testAnEightMillimetreHoleReachesIntoThePicture() throws {
+        let width = 579, height = 401
+        let context = try XCTUnwrap(CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(srgbRed: 0, green: 0.5, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let picture = try XCTUnwrap(context.makeImage())
+        let positive = configuration(.filmPositive, format: "super8", stock: "vision500t")
+        for (frame, hole) in [(configuration(.film, format: "super8", stock: "vision500t"), 0.9 ... 1),
+                              (positive, 0 ... 0.01), (positive.litThroughHoles(), 0.9 ... 1)]
+            as [(PrintFrameConfiguration, ClosedRange<Double>)] {
+            let framed = try XCTUnwrap(PrintFrameRenderer.render(picture, configuration: frame))
+            let opening = PrintFrameRenderer.layout(width: width, height: height, configuration: frame).imageRect
+            let read = try XCTUnwrap(CGContext(
+                data: nil, width: framed.width, height: framed.height, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            read.draw(framed, in: CGRect(x: 0, y: 0, width: framed.width, height: framed.height))
+            let bytes = try XCTUnwrap(read.data).assumingMemoryBound(to: UInt8.self)
+            func red(_ x: CGFloat, _ y: CGFloat) -> Double {
+                Double(bytes[(framed.height - 1 - Int(y)) * read.bytesPerRow + Int(x) * 4]) / 255
+            }
+            XCTAssertTrue(hole.contains(red(opening.minX + 1, opening.midY)), "\(red(opening.minX + 1, opening.midY))")
+            XCTAssertEqual(red(opening.minX + 12, opening.midY), 0, accuracy: 0.02)
+            XCTAssertEqual(red(opening.minX + 1, opening.minY + 20), 0, accuracy: 0.02)
+        }
+    }
+
+    func testAnotherGateOnTheSameFilmKeepsItsEdgePrinting() {
+        for (format, film) in [("standard16", "16mm"), ("academy35", "super35")] {
+            let marks = configuration(.film, format: format, stock: "vision500t").edgePrinting?.marks
+            XCTAssertNotNil(marks, format)
+            XCTAssertEqual(marks, configuration(.film, format: film, stock: "vision500t").edgePrinting?.marks)
+        }
+    }
+
     func testCropsFitPhysicalAperturesWithoutStretchingTheFilm() {
-        for format in ["35mm", "super35", "16mm", "super8", "120", "4x5"] {
+        for format in ["35mm", "8mm", "standard16", "academy35", "65mm", "super35", "16mm", "super8", "120", "4x5"] {
             let config = configuration(.film, format: format)
             for (w, h) in [(200, 300), (300, 200), (1, 1), (300, 300), (500, 100)] {
                 let layout = PrintFrameRenderer.layout(width: w, height: h, configuration: config)

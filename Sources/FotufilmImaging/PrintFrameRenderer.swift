@@ -128,7 +128,10 @@ public enum PrintFrameRenderer {
             }
         }
         context.restoreGState()
-        if strip == nil, !exposed { drawDeveloped(image, into: context, at: placement.imageRect, film: film) }
+        if strip == nil, !exposed {
+            drawDeveloped(image, into: context, at: placement.imageRect, film: film)
+            punchPicture(in: context, placement: placement, configuration: configuration)
+        }
         return context.makeImage()
     }
 
@@ -248,6 +251,7 @@ public enum PrintFrameRenderer {
             context.restoreGState()
             if strip == nil, !exposed {
                 drawDeveloped(srcImage, into: context, at: placement.imageRect, film: film)
+                punchPicture(in: context, placement: placement, configuration: configuration)
             }
             return true
         }
@@ -325,7 +329,24 @@ public enum PrintFrameRenderer {
             drawPerforations(in: context, geometry: geometry, cutout: baseColor(configuration.cutoutRGB))
             context.restoreGState()
         }
+        punchPicture(in: context, placement: placement, configuration: configuration)
         return context.makeImage()
+    }
+
+    /// Cuts the perforations into a picture laid over a drawn strip, where they reach into it.
+    private static func punchPicture(in context: CGContext, placement: Layout,
+                                     configuration: PrintFrameConfiguration) {
+        guard configuration.frame.showsFilmStrip, let geometry = configuration.geometry,
+              geometry.perforationsCutPicture else { return }
+        context.saveGState()
+        context.clip(to: placement.imageRect)
+        context.scaleBy(x: placement.pixelsPerMM, y: placement.pixelsPerMM)
+        if placement.rotated {
+            context.translateBy(x: materialGeometry(configuration).size.height, y: 0)
+            context.rotate(by: .pi / 2)
+        }
+        drawPerforations(in: context, geometry: geometry, cutout: baseColor(configuration.cutoutRGB))
+        context.restoreGState()
     }
 
     /// Copies the develop at integer pixel coordinates, the photograph at `photo`. The original

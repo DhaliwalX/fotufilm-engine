@@ -678,6 +678,11 @@ typedef struct ff_stream_desc {
     int32_t               realtime;                     /* Non-zero => a live camera or a playing movie: read the film from tables, for a
                                                            third of the GPU work or less, within a step or two of 255 of the exact
                                                            picture (Metal, Vulkan). Read by ff_stream_prepare. Default 0 = exact. */
+
+    /* ---- Movie camera gate (struct_size compatible) ---- */
+    float                 gate_tooth_px;                /* > 0 => the gate is a movie camera's aperture plate: straight rails and round
+                                                           corners of gate_corner_px, its cut edge uneven by this much (px, rms).
+                                                           Default 0 = a still camera's rails, which bow and ease into the corners. */
 } ff_stream_desc_t;
 
 typedef struct ff_stream_frame_result {

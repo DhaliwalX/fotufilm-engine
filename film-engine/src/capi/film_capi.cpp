@@ -969,7 +969,7 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
                     d.grade_gain_rgb[0], d.grade_gain_rgb[1], d.grade_gain_rgb[2],
                     d.grade_whites, d.grade_blacks, d.grade_temperature, d.grade_tint,
                     d.gate_rect_px[0], d.gate_rect_px[1], d.gate_rect_px[2], d.gate_rect_px[3],
-                    d.gate_radius_px, d.gate_corner_px,
+                    d.gate_radius_px, d.gate_corner_px, d.gate_tooth_px,
                     d.carrier_rect_px[0], d.carrier_rect_px[1], d.carrier_rect_px[2], d.carrier_rect_px[3],
                     d.carrier_corner_px, d.carrier_shadow_radius_px,
                     d.carrier_filing_depth_px, d.carrier_filing_cell_px,
@@ -1054,6 +1054,7 @@ bool translateStream(const ff_stream_desc_t& in_d, film::session::StreamConfig& 
     sc.simulate.gate_rect_px                = {d.gate_rect_px[0], d.gate_rect_px[1], d.gate_rect_px[2], d.gate_rect_px[3]};
     sc.simulate.gate_radius_px              = d.gate_radius_px;
     sc.simulate.gate_corner_px              = d.gate_corner_px;
+    sc.simulate.gate_tooth_px               = d.gate_tooth_px;
     sc.simulate.carrier_rect_px             = {d.carrier_rect_px[0], d.carrier_rect_px[1], d.carrier_rect_px[2], d.carrier_rect_px[3]};
     sc.simulate.carrier_corner_px           = d.carrier_corner_px;
     sc.simulate.carrier_shadow_radius_px    = d.carrier_shadow_radius_px;

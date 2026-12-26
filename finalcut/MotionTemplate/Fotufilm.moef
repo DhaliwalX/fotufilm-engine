@@ -206,7 +206,7 @@
           <parameter name="Film" id="31" flags="8594198560">
             <foldFlags>4</foldFlags>
             <parameter name="Stock" id="2" flags="12901744656" default="0" value="0"/>
-            <parameter name="Film Format" id="3" flags="12901744656" default="9" value="9"/>
+            <parameter name="Film Format" id="3" flags="12901744656" default="13" value="13"/>
           </parameter>
           <parameter name="Light &amp; Colour" id="32" flags="8594198560">
             <foldFlags>4</foldFlags>

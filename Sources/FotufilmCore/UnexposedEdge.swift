@@ -223,7 +223,8 @@ public enum UnexposedEdge {
                     bottom -= perforated
                     if film.rows == 2 { top -= perforated }
                 } else {
-                    left -= perforated
+                    // An 8 mm hole reaches into the picture: the film beside it is what is left.
+                    left = max(left - perforated, 0.1)
                     if film.rows == 2 { right -= perforated }
                 }
             }
