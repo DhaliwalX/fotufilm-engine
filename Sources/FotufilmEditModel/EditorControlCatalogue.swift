@@ -1319,6 +1319,21 @@ public enum EditorControlCatalogue {
                                          generic: false),
             documentation: "A RAW file records the sensor's own level, which sits about a stop below the picture the camera showed: every camera brightens its own rendering. When on, a camera RAW photograph is raised to the camera's level before development, so it opens as bright as it looked on the camera with Exposure at 0. The amount is measured per file against the camera's own embedded preview across the tone scale using an inverse photographic OOTF, and falls back to the decoder's calibrated baseline only where no usable preview is present. Turning it off develops the sensor's own level. Works across every film stock and Normal (applying a hue-preserving SDR highlight roll-off in Normal, or full headroom in Print HDR). Supported on Mac, iPhone, iPad, Linux, Windows, Android, the browser and the command line. Does not apply to scanned negatives. On for newly opened photographs; legacy saved edits that already adjusted exposure, tone or grade keep their saved look, while untouched or film-only shelf RAWs upgrade automatically. Included in saved edits and exports."),
         EditorControl(
+            .digitalDenoise, title: "Digital Denoise",
+            detail: "Remove the sensor's noise from a RAW photograph before it reaches the film. The film's grain stays as it is.",
+            section: .lensCorrection,
+            kind: .slider(EditorControlScale(0...1, neutral: 0.7, unit: .percent)),
+            persistence: .key("digitalDenoiseAmount", .same),
+            surfaces: [.app, .desktop],
+            omitted: [
+                .android: "Android decodes RAW with LibRaw, which removes no noise",
+                .web: "the browser decodes RAW with LibRaw, which removes no noise",
+                .cli: "not yet offered on the command line",
+                .resolve: hostsOwnIt[.resolve]!,
+                .finalcut: hostsOwnIt[.finalcut]!,
+            ],
+            documentation: "On iPhone and iPad, removes the noise a camera's sensor adds to a RAW photograph in low light, before the film is exposed. At 0% the film is exposed to the sensor's noise as recorded. At 70%, where it opens, the colored speckle is gone and a little of the noise in the brightness is left. At 100% all of it is removed. The film's own grain is added afterwards and is set by the Grain controls alone. Does not apply to scanned negatives or to photographs that are not RAW. Included in saved edits and exports."),
+        EditorControl(
             .lensCorrection, title: "Lens Correction",
             detail: "Correct lens distortion, dark corners, and color fringing.",
             section: .lensCorrection, kind: .toggle(restingOn: false),

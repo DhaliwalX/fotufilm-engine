@@ -23,7 +23,7 @@ public enum EditorControlField: String, CaseIterable, Sendable, Codable {
 
     case lensFilterStack, lensFilter1, lensFilter2, lensFilter3, metering, diffusion, diffusionGrade
     case focalLength, flare, filterCoating
-    case rawCorrections, cameraBrightness, lensCorrection, lensProfile, lensAmount
+    case rawCorrections, cameraBrightness, digitalDenoise, lensCorrection, lensProfile, lensAmount
     case lensDistortion, lensVignetting, lensRedCyan, lensBlueYellow
 
     case screenCyan, screenMagenta, screenYellow

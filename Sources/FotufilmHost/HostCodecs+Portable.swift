@@ -24,6 +24,8 @@ enum PortableCodecs {
         /// white were mixed into Rec. 2020 with, nine values by rows; nil where unknown.
         var white: [Float]?
         var cameraMatrix: [Float]?
+        /// Whether that matrix was already fitted to the shot's light, as a DNG's is.
+        var cameraMatrixFollowsLight = false
         var camera: CameraIdentity?
         var cameraSensor: CameraSensorObservation?
         var lensShot: LensShot?
@@ -31,6 +33,19 @@ enum PortableCodecs {
         /// The Exif record an export carries (`ffc_encode`).
         var exif: Data?
         var summary: HostCaptureSummary?
+
+        /// Fits a RAW developed with one fixed matrix to the shot's light, for a camera with
+        /// measured sensitivities, and states the whole matrix its pixels were made with.
+        mutating func applyCameraProfile() {
+            var matrix = cameraMatrix
+            if !cameraMatrixFollowsLight,
+               let corrected = CameraProfileCorrection.resolve(camera: camera, sceneKelvin: sceneKelvin) {
+                CameraProfileCorrection.apply(corrected.matrix, toRGBA: &rgba)
+                matrix = matrix.map { CameraProfileCorrection.compose(corrected.matrix, with: $0) }
+            }
+            cameraSensor = CameraProfileCorrection.sensorObservation(
+                camera: camera, sceneKelvin: sceneKelvin, decoderMatrix: matrix)
+        }
     }
 
     static func decode(_ url: URL, options: UInt32, rawLongEdge: Int = 0) throws -> Decoded {
@@ -88,6 +103,7 @@ enum PortableCodecs {
         }
         let matrix = withUnsafeBytes(of: image.camera_matrix) { Array($0.bindMemory(to: Float.self)) }
         if matrix.contains(where: { $0 != 0 }) { decoded.cameraMatrix = matrix }
+        decoded.cameraMatrixFollowsLight = image.camera_matrix_follows_light != 0
         decoded.sensorFrame = sensorFrame(capture)
         decoded.summary = HostCaptureSummary(
             make: make, model: model, lens: lensModel, focalLength: Double(capture.focal_length),
@@ -222,12 +238,7 @@ struct PortableImageDecoder: HostImageDecoder {
     private static func rawScene(_ url: URL, longEdge: Int) throws
         -> (decoded: PortableCodecs.Decoded, width: Int, height: Int)? {
         guard var raw = try PortableCodecs.decodeRAW(url, longEdge: longEdge) else { return nil }
-        if let corrected = CameraProfileCorrection.resolve(
-            camera: raw.decoded.camera, sceneKelvin: raw.decoded.sceneKelvin) {
-            CameraProfileCorrection.apply(corrected.matrix, toRGBA: &raw.decoded.rgba)
-        }
-        raw.decoded.cameraSensor = CameraProfileCorrection.sensorObservation(
-            camera: raw.decoded.camera, sceneKelvin: raw.decoded.sceneKelvin)
+        raw.decoded.applyCameraProfile()
         return raw
     }
     #endif
@@ -235,14 +246,7 @@ struct PortableImageDecoder: HostImageDecoder {
     private static func scene(_ url: URL, rawLongEdge: Int,
                               options: UInt32 = UInt32(FFC_DECODE_SCENE)) throws -> PortableCodecs.Decoded {
         var scene = try PortableCodecs.decode(url, options: options, rawLongEdge: rawLongEdge)
-        if scene.isRAW {
-            if let corrected = CameraProfileCorrection.resolve(
-                camera: scene.camera, sceneKelvin: scene.sceneKelvin) {
-                CameraProfileCorrection.apply(corrected.matrix, toRGBA: &scene.rgba)
-            }
-            scene.cameraSensor = CameraProfileCorrection.sensorObservation(
-                camera: scene.camera, sceneKelvin: scene.sceneKelvin)
-        }
+        if scene.isRAW { scene.applyCameraProfile() }
         return scene
     }
 }

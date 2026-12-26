@@ -32,6 +32,156 @@ final class RawDecodeRecipeTests: XCTestCase {
     }
 }
 
+#if canImport(CoreImage)
+/// Reading the camera's matrix out of what Core Image says of a decode.
+final class RawDecodeCameraMatrixTests: XCTestCase {
+    private let camera = """
+                color_matrix r=(2.23776 -0.43783 -0.0325616 0) g=(-0.391693 1.82737 -1.39474 0) \
+    b=(-0.0496269 -0.546963 3.84146 0) a=(0 0 0 1) extent=[0 0 5088 3392] recipe=B9BDEB04
+    """
+    private let gain = """
+              color_matrix r=(1.18921 0 0 0) g=(0 1.18921 0 0) b=(0 0 1.18921 0) a=(0 0 0 1) \
+    bias=(-0.003 -0.003 -0.003 0) extent=[0 0 5088 3392] recipe=0F085DA7
+    """
+    private let space = """
+            colormatch "Adobe RGB (1998) Linearized"_to_workingspace extent=[0 0 5088 3392] recipe=D2
+    """
+
+    func testReadsTheBalancedMatrixInRec2020() throws {
+        // Balanced on 1.54199, 1, 2.43262: the white this matrix makes neutral.
+        let balance: [Double] = [1.54199, 1, 2.43262]
+        let adobe: [[Double]] = [[2.23776, -0.43783, -0.0325616], [-0.391693, 1.82737, -1.39474],
+                                 [-0.0496269, -0.546963, 3.84146]]
+        for description in ["\(space)\n\(camera)", "\(space)\n\(gain)\n\(space)\n\(camera)"] {
+            let matrix = try XCTUnwrap(RawDecode.cameraMatrix(description: description))
+            // Rec. 2020 back to linear Adobe RGB, by its two spaces' primaries.
+            let back: [[Double]] = [[1.1515, -0.0975, -0.0540], [-0.1245, 1.1329, -0.0084],
+                                    [-0.0225, -0.0498, 1.0723]]
+            for row in 0..<3 {
+                XCTAssertEqual(matrix[row * 3] + matrix[row * 3 + 1] + matrix[row * 3 + 2], 1,
+                               accuracy: 1e-5)
+                for column in 0..<3 {
+                    let read = (0..<3).reduce(0.0) {
+                        $0 + back[row][$1] * Double(matrix[$1 * 3 + column])
+                    }
+                    XCTAssertEqual(read, adobe[row][column] / balance[column], accuracy: 1e-3)
+                }
+            }
+        }
+    }
+
+    func testReadsTheMatrixWithoutTheColourSpacesName() throws {
+        let named = try XCTUnwrap(RawDecode.cameraMatrix(description: "\(space)\n\(gain)\n\(space)\n\(camera)"))
+        let nameless = space.replacingOccurrences(of: "Adobe RGB (1998) Linearized", with: "")
+        XCTAssertEqual(RawDecode.cameraMatrix(
+            description: "\(nameless)\n\(gain)\n\(nameless)\n\(camera)"), named)
+        let other = space.replacingOccurrences(of: "Adobe RGB (1998) Linearized", with: "Display P3")
+        XCTAssertNil(RawDecode.cameraMatrix(description: "\(other)\n\(camera)"))
+    }
+
+    func testRefusesWhatIsNotExactlyOneCameraMatrix() {
+        for description in [
+            "", "<CIImage: 0x1 extent [0 0 4 4]>", space, "\(space)\n\(gain)",
+            // Two mixing steps; a mix in a space it does not name; an unreadable one.
+            "\(space)\n\(camera)\n\(space)\n\(camera)", camera,
+            "\(space)\n\(camera.replacingOccurrences(of: "2.23776", with: "nan"))",
+            "\(space)\n\(camera.replacingOccurrences(of: "2.23776 ", with: ""))",
+        ] {
+            XCTAssertNil(RawDecode.cameraMatrix(description: description), description)
+        }
+        XCTAssertNil(RawDecode.cameraMatrix(of: CIImage(color: .red)))
+    }
+
+    private let sensor = """
+              kernel deBayer_v8( src, black=[0.0078126 0.0078126 0.0078126 0.0078126], range=4.12923, \
+    phase=[0 1], size=[5088 3392], crop=[0 0 5088 3392]) outputFormat=RGBAh extent=[0 0 5088 3392]
+    """
+
+    private func development(_ steps: String...) -> RawDecode.Development? {
+        RawDecode.Development(
+            description: steps.joined(separator: "\n"), size: CGSize(width: 5088, height: 3392),
+            orientation: .right, baselineExposure: 1, correctsLens: true,
+            recipe: .init(targetLongEdge: 1024))
+    }
+
+    func testReadsHowAnotherDecoderWouldMakeTheSamePicture() throws {
+        let read = try XCTUnwrap(development(space, camera, sensor))
+        XCTAssertEqual(read.matrix, RawDecode.cameraMatrix(description: "\(space)\n\(camera)"))
+        for (gain, expected) in zip(read.balance, [1.54199, 1, 2.43262] as [Float]) {
+            XCTAssertEqual(gain, expected, accuracy: 1e-4)
+        }
+        XCTAssertEqual(read.black, 512, accuracy: 0.1)
+        XCTAssertEqual(read.white, 16383, accuracy: 0.5)
+        XCTAssertEqual([read.gain, Float(read.width), Float(read.height)], [2, 5088, 3392])
+        XCTAssertEqual(read.orientation, .right)
+        XCTAssertEqual(read.targetLongEdge, 1024)
+        XCTAssertTrue(read.correctsLens)
+        XCTAssertEqual(read.noiseRemoval, RawDecode.usualNoiseRemoval)
+
+        XCTAssertNil(development(space, camera), "no sensor")
+        XCTAssertNil(development(space, camera, sensor, sensor), "two sensor readings")
+        XCTAssertNil(development(sensor), "no colours")
+    }
+
+    func testOnePictureServesSmallerOnesButNoPreviewServesAPrint() throws {
+        let read = try XCTUnwrap(development(space, camera, sensor))
+        XCTAssertFalse(read.isFinal, "a size was asked for")
+        func made(_ longEdge: Int?, final: Bool) -> RawDecode.Development {
+            var made = read
+            (made.targetLongEdge, made.isFinal) = (longEdge, final)
+            return made
+        }
+        let preview = made(2560, final: false), print = made(2560, final: true)
+        XCTAssertTrue(preview.serves(made(640, final: false)))
+        XCTAssertTrue(preview.serves(preview))
+        XCTAssertFalse(preview.serves(made(2561, final: false)))
+        XCTAssertFalse(preview.serves(made(nil, final: false)))
+        XCTAssertFalse(preview.serves(made(640, final: true)))
+        XCTAssertTrue(print.serves(made(640, final: true)))
+        XCTAssertTrue(print.serves(preview))
+        XCTAssertFalse(print.serves(made(nil, final: true)))
+        XCTAssertTrue(made(nil, final: true).serves(made(nil, final: false)))
+        XCTAssertTrue(made(nil, final: true).serves(print))
+        XCTAssertFalse(made(nil, final: false).serves(print))
+
+        var uncorrected = made(nil, final: true)
+        uncorrected.correctsLens.toggle()
+        XCTAssertFalse(uncorrected.serves(preview))
+
+        var noisy = made(nil, final: true)
+        noisy.noiseRemoval = 0
+        XCTAssertFalse(noisy.serves(preview), "Digital Denoise makes another picture")
+    }
+
+    func testAnyAmountOfNoiseLiesBetweenTwoPictures() {
+        let usual = RawDecode.usualNoiseRemoval
+        for (amount, from, to, share) in [(0, 0, usual, 0), (usual / 2, 0, usual, 0.5),
+                                          (usual, 0, usual, 1), ((1 + usual) / 2, usual, 1, 0.5),
+                                          (1, usual, 1, 1)] as [(Float, Float, Float, Float)] {
+            let steps = RawDecode.noiseSteps(for: amount)
+            XCTAssertEqual([steps.from, steps.to], [from, to])
+            XCTAssertEqual(steps.share, share, accuracy: 1e-5)
+        }
+    }
+
+    func testReadsWhetherTheCornersAreBrightened() throws {
+        let powers = "  colorkernel GainMapParametric( inp, params=[2784 1856 0 8.9e-08], k=[0.2 0.3 0 0])"
+        let none = powers.replacingOccurrences(of: "0.2 0.3", with: "0 0")
+        let table = "  kernel vignetteCorrectionTable( s, vmap, parms=[2448 1632 0.0034 0.5])"
+        let map = "  colorkernel GainMap( inp, mask)"
+        for (step, expected) in [(powers, true), (none, false), (table, true), (map, true), ("", false)] {
+            let read = try XCTUnwrap(development(space, camera, step, sensor))
+            XCTAssertEqual(read.brightensCorners, expected, step)
+        }
+    }
+
+    func testAPhotographIsLeftToCoreImageForAChosenNeutral() {
+        XCTAssertNil(RawDecode.development(data: Data(), recipe: .init()))
+        XCTAssertNil(RawDecode.development(data: Data([1, 2, 3]), recipe: .init(neutralKelvin: 5000)))
+    }
+}
+#endif
+
 final class RawDecodeScaleTests: XCTestCase {
     func testAPreviewDoesNotDemosaicTheWholeSensor() {
         let scale = RawDecode.scaleFactor(nativeLongEdge: 9504, targetLongEdge: 1024)
