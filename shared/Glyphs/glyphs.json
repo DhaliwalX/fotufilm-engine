@@ -225,6 +225,14 @@
       "colours": [],
       "rendering": "hierarchical"
     },
+    "fotu.slider.digitalDenoise.high": {
+      "colours": [],
+      "rendering": "hierarchical"
+    },
+    "fotu.slider.digitalDenoise.low": {
+      "colours": [],
+      "rendering": "hierarchical"
+    },
     "fotu.slider.emulsionGlow.high": {
       "colours": [],
       "rendering": "hierarchical"
@@ -1068,6 +1076,10 @@
     "crop": {
       "high": "fotu.slider.crop.high",
       "low": "fotu.slider.crop.low"
+    },
+    "digitalDenoise": {
+      "high": "fotu.slider.digitalDenoise.high",
+      "low": "fotu.slider.digitalDenoise.low"
     },
     "emulsionGlow": {
       "high": "fotu.slider.emulsionGlow.high",

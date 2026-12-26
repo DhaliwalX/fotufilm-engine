@@ -108,6 +108,7 @@ extension EditorControlField {
             return .unstored("the app's filters are multi-coated")
         case .rawCorrections: return .flag(\.rawCorrections)
         case .cameraBrightness: return .flag(\.cameraBrightness)
+        case .digitalDenoise: return .number(\.digitalDenoise)
         case .lensCorrection: return .flag(\.lensCorrectionEnabled)
         case .lensProfile:
             return .bespoke { $0.lensProfileID != nil }

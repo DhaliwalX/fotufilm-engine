@@ -65,6 +65,9 @@ typedef struct ffc_image {
     /* The matrix a RAW's channels, balanced on its as-shot white, were mixed into Rec. 2020
      * with: nine values by rows, each row adding up to one. All zero when unknown. */
     float camera_matrix[9];
+    /* Whether that matrix was already fitted to the shot's light, as a DNG's two calibrations
+     * are; otherwise it is one fixed daylight matrix. */
+    uint8_t camera_matrix_follows_light;
     ffc_capture capture;
 } ffc_image;
 

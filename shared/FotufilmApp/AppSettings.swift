@@ -34,6 +34,7 @@ final class AppSettings: ObservableObject {
         static let cameraVideoFormat = "fotufilm.camera-video-format"
         static let videoCaptureLog = "fotufilm.video-capture-log"
         static let debugInspector = "fotufilm.debug-inspector"
+        static let ownRawDecoder = "fotufilm.own-raw-decoder"
         static let videoStabilization = "fotufilm.video-stabilization"
         static let cameraGrain = "fotufilm.camera-grain"
         static let cameraFilmBalance = "fotufilm.camera-film-balance"
@@ -709,6 +710,15 @@ final class AppSettings: ObservableObject {
     nonisolated static let debugInspectorChanged =
         Notification.Name("fotufilm.debugInspectorChanged")
 
+    /// Whether an app with a RAW decoder of its own (`RawDecode.developer`) uses it.
+    nonisolated static var storedOwnRawDecoder: Bool {
+        UserDefaults.standard.object(forKey: Key.ownRawDecoder) as? Bool ?? true
+    }
+
+    @Published var ownRawDecoder: Bool {
+        didSet { UserDefaults.standard.set(ownRawDecoder, forKey: Key.ownRawDecoder) }
+    }
+
     /// Crash sharing is a separate, explicit consent. It starts off and is never inferred from
     /// Apple's system-wide analytics choice.
     nonisolated static var storedShareCrashReports: Bool {
@@ -925,6 +935,7 @@ final class AppSettings: ObservableObject {
         couplerBarrierGreenBlue = Self.storedCouplerBarrierGreenBlue
         shareCrashReports = Self.storedShareCrashReports
         debugInspector = Self.storedDebugInspector
+        ownRawDecoder = Self.storedOwnRawDecoder
     }
 
     /// Back to the house choices.
@@ -953,6 +964,7 @@ final class AppSettings: ObservableObject {
         estimatedHalationEnabled = Self.defaultEstimatedHalationEnabled
         shareCrashReports = false
         debugInspector = false
+        ownRawDecoder = true
     }
 }
 
