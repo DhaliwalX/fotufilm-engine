@@ -294,8 +294,10 @@ extension CInterfaceTests {
         """)
         let developer = Unmanaged<HostEngine>.fromOpaque(UnsafeRawPointer(engine))
             .takeUnretainedValue().backend
+        // Vogel has no such budget, but its textures end at 16384 a side.
         XCTAssertEqual(filmed["unavailable"] as? [String],
-                       developer == "metal" ? ["full", "0.25"] : [])
+                       developer == "metal" ? ["full", "0.25"]
+                           : developer.hasPrefix("vogel") ? ["full"] : [])
         let unfilmed = try call("exportOptions", """
         {"handle": \(handle), "maxEdge": 256, "edit": {"params": {}},
          "profileRequest": {"controls": {}}, \(sizes)}

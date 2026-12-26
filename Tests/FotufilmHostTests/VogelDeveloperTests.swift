@@ -26,13 +26,13 @@ final class VogelDeveloperTests: XCTestCase {
         let caps = HostPlatform.current.capabilities
         let engines = caps["renderEngines"] as? [[String: String]] ?? []
         let ids = engines.compactMap { $0["id"] }
-        XCTAssertTrue(ids.contains("halide"), "Expected halide in renderEngines: \(ids)")
+        XCTAssertEqual(ids.contains("halide"), HostPlatform.offersHalide, "renderEngines: \(ids)")
         XCTAssertTrue(ids.contains("vogel"), "Expected vogel in renderEngines: \(ids)")
     }
 
     func testSwitchEngineAndDevelopStocksOnVogelMetal() throws {
         let engine = try HostEngine()
-        XCTAssertEqual(engine.renderEngine, .halide)
+        XCTAssertEqual(engine.renderEngine, HostPlatform.offersHalide ? .halide : .vogel)
 
         // Switch via HostService RPC.
         let switchParams = try JSONSerialization.data(withJSONObject: ["engine": "vogel"])
@@ -128,9 +128,14 @@ final class VogelDeveloperTests: XCTestCase {
         XCTAssertEqual(frame1a, frame1b, "W3: Re-rendering the same StreamSession frameIndex must keep frozen grain identical")
         XCTAssertNotEqual(frame1a, frame2, "StreamSession video frames should advance grain seed across distinct frameIndex")
 
-        // Switch back to Halide cleanly.
-        try engine.setRenderEngine("halide")
-        XCTAssertEqual(engine.renderEngine, .halide)
+        // Switch back to Halide cleanly, or refuse to in a build without it.
+        if HostPlatform.offersHalide {
+            try engine.setRenderEngine("halide")
+            XCTAssertEqual(engine.renderEngine, .halide)
+        } else {
+            XCTAssertThrowsError(try engine.setRenderEngine("halide"))
+            XCTAssertEqual(engine.renderEngine, .vogel)
+        }
     }
 
     func testVogelStrictNoFallbackForUnsupportedModes() throws {
@@ -234,6 +239,7 @@ final class VogelDeveloperTests: XCTestCase {
             }
 
             // Compare against Halide on the same wedge (allowing tiny spectral/curve discretization tolerance).
+            guard HostPlatform.offersHalide else { continue }
             let halideOut = try renderFloat(id, options: baseOpts(), engineName: "halide")
             let hCodes = stepCodes(halideOut)
             var maxDeltaCV: Float = 0
@@ -1039,10 +1045,12 @@ final class VogelDeveloperTests: XCTestCase {
         let pxSpot = try renderEdit([0.40, 0.4667, 0.20, 0.20], engine: .vogel)
 
         // Halide must be 100% unaffected by meterRegion (strict Vogel gating).
-        let pxHalideFull = try renderEdit(nil, engine: .halide)
-        let pxHalideSpot = try renderEdit([0.40, 0.4667, 0.20, 0.20], engine: .halide)
-        XCTAssertEqual(pxHalideFull, pxHalideSpot,
-                       "Halide must ignore Vogel-only meterRegion and remain bit-exact unchanged")
+        if HostPlatform.offersHalide {
+            let pxHalideFull = try renderEdit(nil, engine: .halide)
+            let pxHalideSpot = try renderEdit([0.40, 0.4667, 0.20, 0.20], engine: .halide)
+            XCTAssertEqual(pxHalideFull, pxHalideSpot,
+                           "Halide must ignore Vogel-only meterRegion and remain bit-exact unchanged")
+        }
 
         func faceMean(_ buf: [UInt8]) -> (Double, Double, Double) {
             var r = 0.0, g = 0.0, b = 0.0, n = 0.0

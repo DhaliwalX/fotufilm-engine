@@ -1,4 +1,4 @@
-#if os(Linux)
+#if os(Linux) && !FOTUFILM_VOGEL_ONLY
 import XCTest
 import FotufilmCore
 @testable import FotufilmHost

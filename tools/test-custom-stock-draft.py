@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Compile the shared app draft with the release engine and check spectral round trips.
 
-Run after swift build -c release on macOS with Halide installed. This compiles the
-same shared source used by the native apps, which is outside the SwiftPM library.
+Run after swift build -c release on macOS, with FOTUFILM_DISABLE_HALIDE=1 for both when that
+build leaves Halide out. This compiles the same shared source used by the native apps, which is
+outside the SwiftPM library.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 
@@ -26,10 +28,11 @@ objects = [p for p in (build / 'fotufilm.product/Objects.LinkFileList').read_tex
 output = ROOT / 'build/custom-stock-draft-check'
 output.parent.mkdir(parents=True, exist_ok=True)
 library = str(args.halide_root / 'lib')
+halide = [] if os.environ.get('FOTUFILM_DISABLE_HALIDE') == '1' else [
+    '-L', library, '-lHalide', '-Xlinker', '-rpath', '-Xlinker', library]
 subprocess.run(['swiftc', '-O', *target, '-I', str(build / 'Modules'),
-    '-I', str(ROOT / 'Sources/FotufilmHalide/include'), '-L', library,
-    '-lHalide', '-lc++', '-framework', 'Metal', '-framework', 'Accelerate',
-    '-Xlinker', '-rpath', '-Xlinker', library, '-Xlinker', '-dead_strip',
+    '-I', str(ROOT / 'Sources/FotufilmHalide/include'), *halide,
+    '-lc++', '-framework', 'Metal', '-framework', 'Accelerate', '-Xlinker', '-dead_strip',
     str(ROOT / 'shared/FotufilmApp/CustomStockDraft.swift'),
     str(ROOT / 'tools/CustomStockDraftCheck.swift'), *objects, '-o', str(output)], check=True)
 subprocess.run([str(output)], check=True)

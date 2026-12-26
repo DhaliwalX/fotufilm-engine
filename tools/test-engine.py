@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Build and run every XCTest, retaining kernel caches within bounded worker processes."""
+"""Build and run every XCTest that does not need Halide, in bounded worker processes.
+
+The bundle is built with Vogel and without Halide. Tests that need Halide skip themselves, or
+are named in tools/halide-tests.txt and left out; --halide builds with it and runs them too.
+"""
 
 import argparse
 from collections import Counter, defaultdict
@@ -21,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Tests that must run alone in CI, for example when concurrent Metal compilation can exhaust
 # a hosted runner. They remain required and are included in the coverage audit below.
 EXCLUSIVE: set[str] = set()
+HALIDE_TESTS = ROOT / "tools/halide-tests.txt"
 IDENTIFIER = re.compile(r"[\w.]+/\w+\Z")
 MAC_RESULT = re.compile(
     r"Test Case '-\[([\w.]+) (\w+)\]' (passed|failed|skipped) \(([\d.]+) seconds\)\.")
@@ -35,6 +40,15 @@ def discover(output):
     if len(set(tests)) != len(tests):
         raise ValueError("Test discovery returned duplicate methods")
     return sorted(tests)
+
+
+def without_halide(tests, listed, complete=True):
+    """The tests to run in a build without Halide. A stale name in the list is an error, except
+    where Apple-only tests are missing from the bundle (`complete` false)."""
+    stale = sorted(set(listed) - set(tests))
+    if stale and complete:
+        raise ValueError(f"{HALIDE_TESTS.name} names tests that do not exist: {stale}")
+    return [test for test in tests if test not in set(listed)]
 
 
 def partition(tests, workers, durations):
@@ -158,14 +172,33 @@ def run_group(index, tests, runner, bundle, directory, timeout):
                 with RUNNING_LOCK:
                     RUNNING.discard(process)
     seconds = time.monotonic() - start
-    results = results_from_log(log.read_text(errors="replace"), tests)
+    text = log.read_text(errors="replace")
+    results = results_from_log(text, tests)
     problems = audit(tests, results)
     if code:
         problems.append(f"Worker {index} exited {code}; see {log}")
     print(f"Worker {index}: {len(results)}/{len(tests)} tests, {seconds:.2f}s, "
           f"{'FAIL' if problems else 'OK'}", flush=True)
+    for message in failure_messages(text) if problems else []:
+        print(f"  {message}", flush=True)
     return {"worker": index, "seconds": seconds, "exit_code": code,
             "results": results, "problems": problems}
+
+
+def failure_messages(log, limit=3):
+    """The first few messages of each failed test: a hosted runner's log is gone with it."""
+    seen = Counter()
+    messages = []
+    for line in log.splitlines():
+        match = re.search(r"error: (?:-\[([\w.]+ \w+)\]|([\w.]+)) : ", line)
+        if not match:
+            continue
+        test = match[1] or match[2]
+        seen[test] += 1
+        if seen[test] <= limit:
+            messages.append(line[match.start():][:500])
+    return messages + [f"{test}: {count - limit} more" for test, count in seen.items()
+                       if count > limit]
 
 
 def positive_int(value):
@@ -184,7 +217,16 @@ def main():
                         help="Previous report to balance workers (default: last report in --output)")
     parser.add_argument("--timeout", type=positive_int, default=3600,
                         help="Maximum seconds per worker (default: 3600)")
+    parser.add_argument("--halide", action="store_true",
+                        help="Build with Halide and also run the tests that need it")
     args = parser.parse_args()
+    if args.halide:
+        os.environ.pop("FOTUFILM_DISABLE_HALIDE", None)
+    else:
+        vogel = Path(os.environ.get("FOTUFILM_VOGEL_BUILD_DIR") or ROOT / "film-engine/build")
+        if not (vogel / "libFilmCAPI.a").exists():
+            raise ValueError(f"Vogel is not built in {vogel}; see docs/building.md")
+        os.environ["FOTUFILM_DISABLE_HALIDE"] = "1"
     start = time.monotonic()
     if sys.platform == "darwin":
         # Apple's /usr/bin/python3 can inject the Command Line Tools SDK into its children.
@@ -216,6 +258,11 @@ def main():
     listing = swift_command("test", "list", stdout=subprocess.PIPE, text=True).stdout
     build_seconds = time.monotonic() - start
     tests = discover(listing)
+    if not args.halide:
+        discovered = len(tests)
+        tests = without_halide(tests, HALIDE_TESTS.read_text().split(),
+                               complete=sys.platform == "darwin")
+        print(f"Leaving out {discovered - len(tests)} tests that need Halide.", flush=True)
     bin_path = Path(swift_command("build", "--show-bin-path",
                                  capture_output=True, text=True).stdout.strip())
     bundle = bin_path / "FotufilmPackageTests.xctest"
