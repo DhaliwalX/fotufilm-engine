@@ -260,7 +260,7 @@ class PhoneDecks extends ChangeNotifier {
             if (_offers(printAdjustFields)) DeckPage.printAdjust,
             if (!_fixed && editor.supportsPrintHdr) DeckPage.printHdr,
             if (Catalogue.profileMedium(_edit, _stock)?['enlarger'] == true) DeckPage.lamp,
-            if (!_fixed && editor.active != null) DeckPage.frame,
+            if (!_fixed && editor.active != null && editor.printFrame.offered) DeckPage.frame,
           ],
         PhoneDeck.roll => [DeckPage.roll],
         PhoneDeck.select => [DeckPage.select],

@@ -86,13 +86,17 @@ class PrintFrame extends ChangeNotifier {
 
   final EditorModel editor;
 
+  /// Whether this host draws frames. Linux, Windows and Android do not yet: there no frame is
+  /// offered, and a photograph whose edit names one prints and exports without it.
+  bool get offered => editor.engine?.capabilities['printFrames'] != false;
+
   List<Json> get _printLights =>
       ((editor.catalogue.profileMenus['printLight'] as List?) ?? const []).cast<Json>();
 
   /// The frame request for `doc`'s finished picture: only the photograph as it will print, never
   /// the crop tool's uncropped frame or a pipeline stage (and small pictures never ask).
   Json _options(PhotoDocument doc) {
-    if (!framesPicture(doc.edit)) return const {};
+    if (!offered || !framesPicture(doc.edit)) return const {};
     final others = {
       for (final source in editor.renderOptionSources)
         if (source != _options) ...source(doc),
@@ -102,7 +106,8 @@ class PrintFrame extends ChangeNotifier {
   }
 
   /// The frame an export of `edit` is developed in, or null.
-  Json? request(Json edit) => framesPicture(edit) ? frameRequest(edit, _printLights) : null;
+  Json? request(Json edit) =>
+      offered && framesPicture(edit) ? frameRequest(edit, _printLights) : null;
 
   // ── The plan ──────────────────────────────────────────────────────────────────────────────
 
