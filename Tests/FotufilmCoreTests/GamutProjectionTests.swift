@@ -83,38 +83,35 @@ final class GamutProjectionTests: XCTestCase {
                              "the violet must develop as itself: \(asItself) vs \(asCubeFace)")
     }
 
-    func testNegativeLuminanceDevelopsAsBlack() throws {
+    /// What a camera matrix makes of blue and violet LEDs: luminance falls as the light grows.
+    private let leds: [SIMD3<Float>] = [
+        SIMD3(-0.03, -0.11, 1.0), SIMD3(-0.01, -0.17, 1.0), SIMD3(0.10, -0.18, 1.0),
+    ]
+
+    func testMoreOfABlueLEDNeverPrintsDarker() throws {
         try requireEngine()
-        let nonLight = SIMD3<Float>(0.10, -0.50, 0.60)   // y ≈ −0.28
-        let dark = developedMean(nonLight)
-        let black = developedMean(SIMD3<Float>(0, 0, 0))
-        for c in 0..<3 {
-            XCTAssertEqual(dark[c], black[c], accuracy: 2e-4,
-                           "channel \(c): negative-luminance input must develop as black")
+        for led in leds {
+            var last: Float = 0
+            for amount: Float in [0, 0.2, 0.4, 0.6, 0.9, 1.5, 5] {
+                let blue = developedMean(SIMD3(repeating: 0.02) + amount * led).z
+                XCTAssertGreaterThanOrEqual(blue, last - 1e-3, "\(amount) of \(led)")
+                last = blue
+            }
+            let black = developedMean(.zero)
+            XCTAssertGreaterThan(last, black.z + 0.3, "\(led) must not print black")
         }
     }
 
-    func testNegativeLuminanceInsideTheDomainCubeDevelopsAsBlack() throws {
+    func testALightWithNoPositiveComponentDevelopsAsBlack() throws {
         try requireEngine()
-        // AP0's blue Y coefficient is negative, so this non-light has three nonnegative domain
-        // components. The luminance guard must not depend on a component crossing the cube.
-        let domain = SIMD3<Float>(0.225, 0, 1)
-        let nonLight = ColorScience.linearExposureDomainToRec2020(domain)
-        let (lr, lg, lb) = ColorScience.luminanceWeights
-        XCTAssertGreaterThanOrEqual(domain.min(), 0)
-        XCTAssertLessThanOrEqual(lr * nonLight.x + lg * nonLight.y + lb * nonLight.z, 0)
-
-        let dark = developedMean(nonLight)
+        let dark = developedMean(SIMD3<Float>(-0.10, -0.50, -0.60))
         let black = developedMean(.zero)
         for c in 0..<3 {
-            XCTAssertEqual(dark[c], black[c], accuracy: 2e-4,
-                           "channel \(c): in-domain non-light must develop as black")
+            XCTAssertEqual(dark[c], black[c], accuracy: 2e-4, "channel \(c)")
         }
     }
 
-    func testSwiftSamplerRejectsNegativeLuminanceInsideTheDomainCube() {
-        let domain = SIMD3<Float>(0.225, 0, 1)
-        let nonLight = ColorScience.linearExposureDomainToRec2020(domain)
+    func testSwiftSamplerExposesMoreForMoreOfABlueLED() {
         let table = SpectralRuntime.tables(for: TestStocks.negative).exposure
         let tonePlane = [Float](repeating: 0, count: 1)
         table.values.withUnsafeBufferPointer { values in
@@ -126,8 +123,40 @@ final class GamutProjectionTests: XCTestCase {
                     dimension: table.dimension, luma: ColorScience.luminanceWeights,
                     gridWidth: 1, gridHeight: 1, frameWidth: 1, frameHeight: 1,
                     planeA: tone.baseAddress!, planeB: tone.baseAddress!)
-                XCTAssertEqual(sampler.layerExposure(nonLight), .zero)
+                for led in leds {
+                    var last = 0.0
+                    for step in 0...100 {
+                        let scene = SIMD3<Float>(repeating: 0.02) + Float(step) * 0.05 * led
+                        let blue = sampler.layerExposure(scene).z
+                        XCTAssertGreaterThan(blue, last, "\(Float(step) * 0.05) of \(led)")
+                        last = blue
+                    }
+                }
+                XCTAssertEqual(sampler.layerExposure(SIMD3(-0.1, -0.5, -0.6)), .zero)
             }
+        }
+    }
+
+    func testTheLiftLeavesRec2020AndTheLargestComponentAlone() {
+        for step in 0...20 {
+            let share = Float(step) / 20
+            for colour in [SIMD3<Float>(share, 0, 1), SIMD3(0, share, 1), SIMD3(1, 0, share)] {
+                let domain = ColorScience.linearRec2020ToExposureDomain(colour)
+                let y = 0.2627002 * colour.x + 0.6779981 * colour.y + 0.0593017 * colour.z
+                let same = ColorScience.liftToRealLight(domain, luminance: y)
+                XCTAssertEqual(same.domain, domain)
+                XCTAssertEqual(same.luminance, y)
+            }
+        }
+        let (lr, lg, lb) = ColorScience.luminanceWeights
+        for led in leds {
+            let domain = ColorScience.linearRec2020ToExposureDomain(led)
+            let lifted = ColorScience.liftToRealLight(
+                domain, luminance: lr * led.x + lg * led.y + lb * led.z)
+            XCTAssertEqual(lifted.domain.max(), domain.max(), accuracy: 1e-6)
+            let back = ColorScience.linearExposureDomainToRec2020(lifted.domain)
+            XCTAssertEqual(lr * back.x + lg * back.y + lb * back.z, lifted.luminance, accuracy: 1e-5,
+                           "the lifted colour has the luminance it is read at")
         }
     }
 

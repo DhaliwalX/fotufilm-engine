@@ -28,13 +28,15 @@ struct ExposureSampler {
     /// is the scene path's only boundary — at the end of physical light, not at a display or
     /// working gamut. A colour outside it is walked toward its own luminance axis until the
     /// binding channel reaches zero — the most saturated real light of the same luminance and
-    /// hue — and a colour with non-positive luminance is no light at all. The arithmetic and
-    /// its order match the kernel's exactly.
+    /// hue. A light too blue for its luminance to be real is first lifted to the nearest one that
+    /// is (`ColorScience.liftToRealLight`). The arithmetic and its order match the kernel's
+    /// exactly.
     @inline(__always)
     func layerExposure(_ scene: SIMD3<Float>) -> SIMD3<Double> {
-        let y = luma.0 * scene.x + luma.1 * scene.y + luma.2 * scene.z
+        let (domain, y) = ColorScience.liftToRealLight(
+            ColorScience.linearRec2020ToExposureDomain(scene),
+            luminance: luma.0 * scene.x + luma.1 * scene.y + luma.2 * scene.z)
         guard y > 0 else { return .zero }
-        let domain = ColorScience.linearRec2020ToExposureDomain(scene)
         var projected = domain
         if domain.x < 0 || domain.y < 0 || domain.z < 0 {
             var s: Float = 1

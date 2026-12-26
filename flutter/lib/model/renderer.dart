@@ -369,10 +369,19 @@ class Renderer {
       await _place(doc, answer, 'preview', signature, shown: shown);
     } else {
       if (!interactive && doc.previewSignature == signature && doc.previewEdge == edge) return;
-      final request = {..._request(doc, doc.edit, maxEdge: edge, draft: interactive), ...options};
+      // A native engine plays a movie here as it does for a presenter: no larger than it is shown,
+      // its original only while comparing, and as pixels, which need no PNG around each frame.
+      final plays = engine.opensPaths && options['previewQuality'] == 'playback';
+      final request = {
+        ..._request(doc, doc.edit, maxEdge: edge, draft: interactive),
+        ...options,
+        if (plays)
+          if (options['maxEdge'] case final int limit) 'maxEdge': _playEdge(doc, limit),
+      };
       final answer = await engine.call('render', {
         ...request,
-        'original': true,
+        'original': !plays || options['original'] != false,
+        if (plays) 'pixels': 'rgba8',
         if (doc.originalKey != null) 'haveOriginal': doc.originalKey,
       });
       doc..shownRequest = request..shownAnswer = answer.json;

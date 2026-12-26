@@ -114,6 +114,16 @@ final class ExposureDomainTests: XCTestCase {
             "0.044501114", "0.854482372", "0.101016514",
             "0.025777047", "0.974222953",
         ]
+        let least = "\(ColorScience.leastLuminanceShare)"
+        for file in [
+            "Sources/FotufilmHalide/Stages/Exposure.h",
+            "film-engine/shaders/common/spectral_math.slang",
+        ] {
+            let source = try String(
+                contentsOf: root.appendingPathComponent(file), encoding: .utf8)
+            XCTAssertTrue(source.contains("kLeastLuminanceShare = \(least)f;"),
+                          "\(file) must share leastLuminanceShare")
+        }
         for file in [
             "Sources/FotufilmHalide/Stages/Exposure.h",
             "Sources/FotufilmCore/ColorScience.swift",

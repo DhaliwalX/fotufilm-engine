@@ -64,6 +64,8 @@ class _Engine implements EngineConnection {
   @override
   int? get address => 1;
   @override
+  bool get opensPaths => true;
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
@@ -158,6 +160,29 @@ void main() {
     expect(sound, ['cue', 'play']);
     await pass(tester, 60);
     expect(editor.video.position, greaterThan(20.04));
+    await close(tester);
+  });
+
+  testWidgets('without a presenter a movie plays as pixels no larger than it is shown',
+      (tester) async {
+    await open(tester);
+    // Linux and Windows have no native presenter: each picture comes back in the answer.
+    editor
+      ..presenter = null
+      ..renderer!.off = true
+      ..renderer = Renderer(engine: engine, catalogue: catalogue, host: editor, presenter: null);
+    editor.video.play();
+    await tester.pump();
+    expect(engine.latest['previewQuality'], 'playback');
+    expect(engine.latest['pixels'], 'rgba8');
+    expect(engine.latest['original'], isFalse);
+    expect(engine.latest['maxEdge'], lessThanOrEqualTo(960));
+    engine.answer();
+    editor.video.pause();
+    await tester.pump(const Duration(milliseconds: 400));
+    // The settled picture is whole again, with its original.
+    expect(engine.latest.containsKey('pixels'), isFalse);
+    expect(engine.latest['original'], isTrue);
     await close(tester);
   });
 

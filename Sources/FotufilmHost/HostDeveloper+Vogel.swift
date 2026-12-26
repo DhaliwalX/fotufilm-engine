@@ -381,8 +381,11 @@ final class VogelDeveloper: HostDeveloper {
             compensation: options.lensFilters.compensation,
             lensFrontReflectance: options.lensFilters.lensFrontReflectance
         )
+        // The exposure given back for the light the filters take. The scene meter leaves it out: it reads
+        // the frame before the lens stage takes that light.
+        var compGain: Float = 1.0
         if !options.lensFilters.isEmpty {
-            let compGain = Self.finite(options.lensFilters.exposureGain(stock: stock), fallback: 1.0)
+            compGain = Self.finite(options.lensFilters.exposureGain(stock: stock), fallback: 1.0)
             wb = (wb.r * compGain, wb.g * compGain, wb.b * compGain)
         }
 
@@ -638,7 +641,7 @@ final class VogelDeveloper: HostDeveloper {
                 let meterH = hasInnerCrop ? (height - mTop - mBottom) : height
                 var tb = ToneBaseMeasurement(
                     frameWidth: meterW, frameHeight: meterH,
-                    balance: SIMD3(wb.r, wb.g, wb.b),
+                    balance: SIMD3(wb.r, wb.g, wb.b) / compGain,
                     exposureGain: exp2(safeExposureEV),
                     metersColour: wantsAutoLevelsMeter && DigitalReferenceStyle.AutoLevelsRule.metersColour(stock))
                 if hasInnerCrop {

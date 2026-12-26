@@ -80,6 +80,10 @@ constexpr float kRec2020ToExposureDomain[9] = {
      0.0f,         0.025777047f, 0.974222953f,
 };
 
+/// The least luminance a light may have for its largest exposure-domain component. Must match
+/// `ColorScience.leastLuminanceShare`, which says why, and spectral_math.slang.
+constexpr float kLeastLuminanceShare = 0.035f;
+
 /// The local key the tone masks read: the pixel's regional brightness in stops from metered
 /// mid-grey, from the guided-filter model base = a * stops + b with (a, b) bilinearly sampled from
 /// the coarse whole-frame grid packed at FOTUFILM_CONFIG_TONE_GRID_A/_B (solved by
@@ -248,13 +252,25 @@ inline ExposureDomain exposure_domain(Halide::ImageParam &configuration,
     Expr dg = kRec2020ToExposureDomain[3] * r + kRec2020ToExposureDomain[4] * g
         + kRec2020ToExposureDomain[5] * b;
     Expr db = kRec2020ToExposureDomain[7] * g + kRec2020ToExposureDomain[8] * b;
+    // A camera matrix can leave a blue or violet LED next to no luminance, or less than none. White
+    // is mixed in until it has the least a real light has, its largest component kept, so more of
+    // it never exposes less. Matches `ColorScience.liftToRealLight`.
+    Expr largest = Halide::max(dr, Halide::max(dg, db));
+    Expr least = kLeastLuminanceShare * largest;
+    Expr too_blue = y < least;
+    Expr white = (least - y) / (largest - y);
+    dr = Halide::select(too_blue, dr + white * (largest - dr), dr);
+    dg = Halide::select(too_blue, dg + white * (largest - dg), dg);
+    db = Halide::select(too_blue, db + white * (largest - db), db);
+    y = Halide::select(too_blue, least, y);
     // A component the seam leaves negative names a chromaticity outside the locus-enclosing
     // triangle — colour no physical light can carry. Zeroing that channel alone would *add*
     // light the scene never had and shift the ratio between the survivors, which appears as a
     // hue flip on saturated sources. Instead the colour is walked toward its own luminance axis
     // until the binding channel reaches zero: the most saturated real light of the same CIE
-    // luminance and hue. A colour whose luminance is not even positive is no light at all
-    // and develops as darkness. In-cube colours take the untouched expressions bit for bit.
+    // luminance and hue. A colour whose luminance is still not positive has no positive
+    // component; it is no light at all and develops as darkness. In-cube colours with a real
+    // light's luminance take the untouched expressions bit for bit.
     Expr tr = Halide::select(dr < 0.0f, y / (y - dr), 1.0f);
     Expr tg = Halide::select(dg < 0.0f, y / (y - dg), 1.0f);
     Expr tb = Halide::select(db < 0.0f, y / (y - db), 1.0f);

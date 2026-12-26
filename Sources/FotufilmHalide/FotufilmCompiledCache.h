@@ -337,6 +337,20 @@ struct Loaded {
     const halide_device_interface_t *device = nullptr;
 };
 
+// Halide adds the CPU features a target implies to a kernel's metadata, so its target string can
+// name more than was asked for. It must be for the same machine and lack nothing requested.
+inline bool built_for(const Halide::Target &requested, const std::string &metadata) {
+    const Halide::Target built(metadata);
+    if (built.os != requested.os || built.arch != requested.arch || built.bits != requested.bits) {
+        return false;
+    }
+    for (int i = 0; i < Halide::Target::FeatureEnd; ++i) {
+        const auto feature = static_cast<Halide::Target::Feature>(i);
+        if (requested.has_feature(feature) && !built.has_feature(feature)) return false;
+    }
+    return true;
+}
+
 inline void validate_metadata(void *handle, const std::vector<Argument> &arguments,
                               const Halide::Target &target) {
     using Metadata = const halide_filter_metadata_t *(*)();
@@ -345,7 +359,7 @@ inline void validate_metadata(void *handle, const std::vector<Argument> &argumen
     const auto *metadata = get();
     if (metadata->version != halide_filter_metadata_t::VERSION
         || metadata->num_arguments != static_cast<int>(arguments.size() + 1)
-        || metadata->target != target.to_string()) {
+        || !built_for(target, metadata->target)) {
         throw std::runtime_error("compiled kernel metadata mismatch");
     }
     // Metadata order is not an ABI promise. The ordered signature is already part of the key.

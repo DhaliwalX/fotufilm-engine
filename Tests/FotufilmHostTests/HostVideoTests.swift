@@ -236,6 +236,41 @@ final class HostVideoTests: XCTestCase {
         XCTAssertEqual(presenter.motion, [true, true, true])
     }
 
+    /// Without a compositor a playing movie crosses as pixels, the same ones a PNG would hold.
+    func testAPlayedFrameCrossesAsPixelsWhenAskedTo() throws {
+        let service = try makeEngine().service
+        let (handle, _) = try importMovie(service)
+        func play(pixels: Bool, original: Bool) throws -> (json: [String: Any], answer: HostService.Answer) {
+            var request = renderRequest(handle, time: 0.1)
+            request["original"] = original
+            if pixels { request["pixels"] = "rgba8" }
+            let answer = try service.call("render", params: JSONSerialization.data(
+                withJSONObject: request), payload: nil)
+            return (try json(answer), answer)
+        }
+        func bytes(_ name: String, _ frame: (json: [String: Any], answer: HostService.Answer)) throws -> [UInt8] {
+            let range = try XCTUnwrap((frame.json["payloads"] as? [String: [Int]])?[name])
+            return Array(frame.answer.payload[range[0]..<(range[0] + range[1])])
+        }
+        let alone = try play(pixels: true, original: false)
+        let width = try XCTUnwrap(alone.json["width"] as? Int)
+        let height = try XCTUnwrap(alone.json["height"] as? Int)
+        XCTAssertEqual(alone.json["previewFormat"] as? String, "rgba8")
+        XCTAssertNil((alone.json["payloads"] as? [String: [Int]])?["original"])
+        let raw = try bytes("preview", alone)
+        XCTAssertEqual(raw.count, width * height * 4)
+
+        let compared = try play(pixels: true, original: true)
+        XCTAssertEqual(compared.json["originalFormat"] as? String, "rgba8")
+        XCTAssertEqual(try bytes("original", compared).count, width * height * 4)
+
+        let wrapped = try play(pixels: false, original: true)
+        XCTAssertNil(wrapped.json["previewFormat"])
+        XCTAssertEqual(try bytes("preview", wrapped), raw.withUnsafeBytes {
+            StoredPNG.encode($0.baseAddress!, width: width, height: height, rowBytes: width * 4)
+        })
+    }
+
     func testImportRenderAndExportThroughTheService() throws {
         let engine = try makeEngine()
         let service = engine.service

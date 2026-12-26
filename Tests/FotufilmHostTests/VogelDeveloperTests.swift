@@ -1365,5 +1365,97 @@ final class VogelDeveloperTests: XCTestCase {
                              "Manual printExposure +1 EV must brighten midtones cleanly under Fixed print tone")
         XCTAssertLessThan(enduraBright.maxCode, 255, "Brightened +1 EV print must remain unclipped")
     }
+
+    /// Metered through the lens, a neutral density gives back exactly the light it takes, so the
+    /// scene meter behind Auto Levels and Lab Scan must read the same frame with it or without it.
+    func testMeteredNeutralDensityLeavesMeteredPrintsAlone() throws {
+        let engine = try HostEngine()
+        try engine.setRenderEngine("vogel")
+
+        let width = 64, height = 48
+        let scene = makeTestScene(width: width, height: height)
+
+        func meanGreen(_ stockID: String, paper: PrintPaper, filters: LensFilterStack) throws -> Double {
+            var opts = FotufilmEngine.Options()
+            opts.paper = paper
+            opts.digitalReference = .autoLevels
+            opts.grainScale = 0
+            opts.lensFilters = filters
+            var out = [UInt8](repeating: 0, count: width * height * 4)
+            try out.withUnsafeMutableBytes { buf in
+                try engine.develop(
+                    scene, width: width, height: height, film: try XCTUnwrap(engine.stock(stockID)), options: opts,
+                    into: .init(maxEdge: 0, format: .rgba8DisplayP3, pixels: buf.baseAddress!,
+                                rowBytes: width * 4, capacity: buf.count)
+                )
+            }
+            return stride(from: 1, to: out.count, by: 4).reduce(0.0) { $0 + Double(out[$1]) }
+                / Double(width * height)
+        }
+
+        let threeStops = LensFilter.neutralDensity(0.9)
+        for stockID in ["hp5plus400", "portra400"] {
+            for paper in [PrintPaper.screen, .labScan] {
+                let bare = try meanGreen(stockID, paper: paper, filters: LensFilterStack())
+                let metered = try meanGreen(stockID, paper: paper,
+                                            filters: LensFilterStack(threeStops, compensation: .throughTheLens))
+                let unmetered = try meanGreen(stockID, paper: paper,
+                                              filters: LensFilterStack(threeStops, compensation: .none))
+                XCTAssertEqual(metered, bare, accuracy: 4,
+                               "\(stockID) on \(paper): a metered neutral density must not show")
+                XCTAssertLessThan(unmetered, bare - 20,
+                                  "\(stockID) on \(paper): an uncompensated one must darken the print")
+            }
+        }
+    }
+
+    /// A camera matrix gives blue and violet LEDs a luminance that falls as the light grows, past
+    /// zero for a bright one. No frame may print more of one darker, still or live, whatever Shadows
+    /// or the camera's own profile does to it.
+    func testMoreOfABlueLEDNeverPrintsDarker() throws {
+        let engine = try HostEngine()
+        try engine.setRenderEngine("vogel")
+        let leds: [SIMD3<Float>] = [SIMD3(-0.03, -0.11, 1), SIMD3(-0.01, -0.17, 1), SIMD3(0.10, -0.18, 1)]
+        let amounts: [Float] = [0, 0.2, 0.4, 0.6, 0.9, 1.5, 5, 10]
+        let cell = 8, width = amounts.count * cell, height = leds.count * cell
+        var scene = [Float](repeating: 1, count: width * height * 4)
+        for y in 0..<height {
+            for x in 0..<width {
+                let light = SIMD3<Float>(repeating: 0.02) + amounts[x / cell] * leds[y / cell]
+                for c in 0..<3 { scene[(y * width + x) * 4 + c] = light[c] }
+            }
+        }
+        let sensor = try XCTUnwrap(CameraProfileCorrection.sensorObservation(
+            camera: CameraIdentity(make: "SONY", model: "ILCE-7M4"), sceneKelvin: 6504))
+        let cases: [(name: String, realtime: Bool, shadows: Float, sensor: CameraSensorObservation?)] = [
+            ("still", false, 0, nil), ("live", true, 0, nil),
+            ("Shadows down", false, -1, nil), ("camera profile", false, 0, sensor),
+        ]
+        for (name, realtime, shadows, sensor) in cases {
+            var options = FotufilmEngine.Options()
+            options.paper = .enduraPremier
+            options.grainScale = 0
+            options.halationScale = 0
+            options.shadows = shadows
+            options.cameraSensor = sensor
+            var out = [UInt8](repeating: 0, count: width * height * 4)
+            try out.withUnsafeMutableBytes { buf in
+                try engine.develop(
+                    scene, width: width, height: height, film: try XCTUnwrap(engine.stock("portra400")),
+                    options: options, realtime: realtime,
+                    into: .init(maxEdge: 0, format: .rgba8DisplayP3, pixels: buf.baseAddress!,
+                                rowBytes: width * 4, capacity: buf.count))
+            }
+            for (row, led) in leds.enumerated() {
+                let blues = amounts.indices.map { column in
+                    Int(out[((row * cell + cell / 2) * width + column * cell + cell / 2) * 4 + 2])
+                }
+                for (less, more) in zip(blues, blues.dropFirst()) {
+                    XCTAssertGreaterThanOrEqual(more, less - 2, "\(led), \(name): \(blues)")
+                }
+                XCTAssertGreaterThan(blues.last!, 150, "\(led), \(name): \(blues)")
+            }
+        }
+    }
     #endif
 }

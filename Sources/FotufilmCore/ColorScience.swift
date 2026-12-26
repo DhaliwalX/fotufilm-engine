@@ -78,9 +78,32 @@ public enum ColorScience {
 
     /// CIE Y of the exposure-domain components: the Y row of AP0's RGB-to-XYZ matrix. The blue
     /// weight is negative because that corner of the triangle lies below the purple line, where
-    /// there is no light; a domain colour with non-positive luminance is darkness.
+    /// there is no light, only what a camera matrix makes of one; `liftToRealLight` brings it back.
     public static let exposureDomainLuminanceWeights: (Float, Float, Float) =
         (0.343172898, 0.734696400, -0.077869298)
+
+    /// The least luminance a light may have for its largest exposure-domain component. A camera
+    /// matrix gives a blue or violet LED a luminance near or below zero, though the sensor saw it
+    /// brightly. No colour inside Rec.2020 is under 0.06, and at 0.035 none of the four table nodes
+    /// around a colour is one of the dark ones past the end of light. Must match
+    /// `kLeastLuminanceShare` in FotufilmHalide/Stages/Exposure.h and spectral_math.slang.
+    public static let leastLuminanceShare: Float = 0.035
+
+    /// Mixes white into a light whose luminance is under `leastLuminanceShare` of its largest
+    /// component until it reaches that share, keeping the component, so more of a light never
+    /// exposes less. Every other colour comes back as it was. A luminance that is still not
+    /// positive belongs to no light at all.
+    @inlinable
+    public static func liftToRealLight(_ domain: SIMD3<Float>,
+                                       luminance y: Float) -> (domain: SIMD3<Float>, luminance: Float) {
+        let peak = max(domain.x, max(domain.y, domain.z))
+        let least = leastLuminanceShare * peak
+        guard y < least else { return (domain, y) }
+        let white = (least - y) / (peak - y)
+        return (SIMD3(domain.x + white * (peak - domain.x),
+                      domain.y + white * (peak - domain.y),
+                      domain.z + white * (peak - domain.z)), least)
+    }
 
     @inlinable
     public static func srgbToLinear(_ v: Float) -> Float {
