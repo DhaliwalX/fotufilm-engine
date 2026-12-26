@@ -256,8 +256,8 @@
     "sha256": "c4b34a3c8a0c3e6313e5db4f6ed0a4f1d60c2673873adf4e58a2c3aa45949abb"
   },
   "docs/assets/readme/hero-fuji.jpg": {
-    "provenance": "Project-authored camera RAW developed with Fotufilm (Ilford Delta 3200 Professional with Wratten #8 yellow filter, Digital Reference Auto Levels, +1.6 EV, two-frame 35 mm Film Border Positive), Mount Fuji monochrome study for the repository README hero; MUAStudio Inc.; Apache-2.0.",
-    "sha256": "2b3f72debd1bdb53c72fb484addcd827cecede0f5d3b9bcf173e4ce75057e02f"
+    "provenance": "Project-authored camera RAW developed with Fotufilm (Ilford Delta 3200 Professional with Wratten #8 yellow filter, Digital Reference Auto Levels, +1.9 EV, straightened, two-frame 120 Film Border Positive), Mount Fuji monochrome study for the repository README hero; MUAStudio Inc.; Apache-2.0.",
+    "sha256": "331ded8f07bb9b35de33abaf32d59435305e207fa3297314180f52d915ffb9a1"
   },
   "docs/assets/readme/scan-dotonbori-fotufilm.jpg": {
     "provenance": "Project-authored 35 mm colour negative (Kodak Portra 400, Osaka) converted with Fotufilm Desktop (50% colour separation); MUAStudio Inc.; Apache-2.0.",

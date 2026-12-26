@@ -21,8 +21,8 @@ Open-source engine, cross-platform darkroom, browser editor, and plug-ins for Da
 </p>
 
 <p>
-  <img src="docs/assets/readme/hero-fuji.jpg" alt="Mount Fuji through a train window on two frames of Ilford Delta 3200 Professional, developed with a Wratten yellow filter and shown with the film's edge printing and sprocket holes" width="100%" /><br />
-  <sub><strong>Mount Fuji</strong> · Ilford Delta 3200 Professional with Wratten yellow filter, two 35 mm frames wide</sub>
+  <img src="docs/assets/readme/hero-fuji.jpg" alt="Mount Fuji through a train window on 120 Ilford Delta 3200 Professional, two 6×6 frames wide, developed with a Wratten yellow filter and shown with the film's edge printing" width="100%" /><br />
+  <sub><strong>Mount Fuji</strong> · Ilford Delta 3200 Professional with Wratten yellow filter, 120 film, two 6×6 frames wide</sub>
 </p>
 
 </div>
