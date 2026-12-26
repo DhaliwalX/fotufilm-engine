@@ -455,8 +455,19 @@ float gateEase(float position, float along, float corner, float depth)
     return corner * depth * near * near;
 }
 
+// How far a movie camera's aperture plate stands out along one side, `tooth` pixels rms. The cut is
+// the camera's own, so it is the same on every frame; it turns about every six times its depth, as
+// in overscanned 8 mm film.
+float plateTooth(float along, float tooth, uint side)
+{
+    return tooth * (1.8f * gateNoise(along / (12.0f * tooth), side + 8u)
+        + gateNoise(along / (4.5f * tooth), side + 12u));
+}
+
 // Global frame coordinates keep the edge continuous across independently developed tiles.
-float evalGateTransmission(float fx, float fy, float4 gateRect, float gateRadius, float gateCorner)
+// `gateTooth` > 0 is a movie camera's aperture plate, held against the film: straight, with round
+// corners and an uneven cut. Otherwise a still camera's rails, which bow and ease into the corners.
+float evalGateTransmission(float fx, float fy, float4 gateRect, float gateRadius, float gateCorner, float gateTooth)
 {
     if (gateRadius < 0.0f) return 1.0f;
     float2 p = float2(fx, fy) + 0.5f;
@@ -464,8 +475,15 @@ float evalGateTransmission(float fx, float fy, float4 gateRect, float gateRadius
     float2 d = max(lo, hi);
     // Rails move out by under half a corner radius and in by under 1.3. Skip the hashes away from the edge.
     float outer = max(d.x, d.y);
-    if (outer > 1.4f * gateRadius + gateCorner) return 0.0f;
-    if (outer < -1.4f * gateRadius - 2.0f * gateCorner) return 1.0f;
+    if (outer > 1.4f * gateRadius + gateCorner + 3.0f * gateTooth) return 0.0f;
+    if (outer < -1.4f * gateRadius - 2.0f * gateCorner - 3.0f * gateTooth) return 1.0f;
+    if (gateTooth > 0.0f) {
+        d.x += plateTooth(max(-lo.y, 0.0f), gateTooth, lo.x > hi.x ? 0u : 1u);
+        d.y += plateTooth(max(-lo.x, 0.0f), gateTooth, lo.y > hi.y ? 2u : 3u);
+        float2 round = d + gateCorner;
+        float beyond = length(max(round, 0.0f)) + min(max(round.x, round.y), 0.0f) - gateCorner;
+        return saturate(discEdgeShare(beyond, gateRadius));
+    }
     float2 size = max(gateRect.zw - gateRect.xy, 1.0f);
     float2 uv = clamp((hi - lo) / size, -1.0f, 1.0f);
     float u = uv.x, v = uv.y;

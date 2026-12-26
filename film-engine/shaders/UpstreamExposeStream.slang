@@ -39,7 +39,7 @@ struct UpstreamExposeStreamParams {
     float  hdr_range;
     float  hdr_rolloff;
     float4 gate_rect;
-    float4 gate_geom;       // x = gate_radius_px (<0 off), y = gate_corner_px, z = scene_tone_key, w = unused
+    float4 gate_geom;       // x = gate_radius_px (<0 off), y = gate_corner_px, z = scene_tone_key, w = gate_tooth_px
     float4 scene_creative;  // x = highlights, y = shadows, z = sat_offset, w = vibrance
     uint   halo_base_w;
     uint   halo_base_h;
@@ -360,7 +360,7 @@ float3 evaluateExposurePixel(uint2 px)
 {
     int gx = int(px.x) + gParams.roi_offset_x;
     int gy = int(px.y) + gParams.roi_offset_y;
-    float gatePass = evalGateTransmission(float(gx), float(gy), gParams.gate_rect, gParams.gate_geom.x, gParams.gate_geom.y);
+    float gatePass = evalGateTransmission(float(gx), float(gy), gParams.gate_rect, gParams.gate_geom.x, gParams.gate_geom.y, gParams.gate_geom.w);
     if (gatePass <= 0.0f) {
         return float3(0.0f);
     }

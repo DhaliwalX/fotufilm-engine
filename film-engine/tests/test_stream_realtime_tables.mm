@@ -278,6 +278,9 @@ std::vector<Case> cases() {
         {"dither", [](D& d) { d.display_dither_bits = 10u; }},
         {"gate", [](D& d) { d.gate_rect_px[0] = 0.04f * gW; d.gate_rect_px[1] = 0.05f * gH; d.gate_rect_px[2] = 0.95f * gW;
                             d.gate_rect_px[3] = 0.96f * gH; d.gate_radius_px = 6.0f; d.gate_corner_px = 20.0f; }},
+        {"movie gate", [](D& d) { d.gate_rect_px[0] = 0.04f * gW; d.gate_rect_px[1] = 0.05f * gH; d.gate_rect_px[2] = 0.95f * gW;
+                                  d.gate_rect_px[3] = 0.96f * gH; d.gate_radius_px = 2.0f; d.gate_corner_px = 30.0f;
+                                  d.gate_tooth_px = 2.0f; }},
     };
     for (const Look& look : {kScreen, kPrint})
         for (const auto& [name, set] : settings)
