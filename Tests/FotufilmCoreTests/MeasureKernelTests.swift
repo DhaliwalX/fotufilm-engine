@@ -269,7 +269,9 @@ final class MeasureKernelTests: XCTestCase {
         try XCTSkipUnless(status == 0, "no Metal device for the measure kernel")
         for row in 0..<height {
             for lane in 0..<3 {
-                XCTAssertEqual(banded[row][lane], Double(whole[row * 3 + lane]),
+                // A virtual Metal device can sum a band one float32 step apart (1.5e-7 seen).
+                let reference = Double(whole[row * 3 + lane])
+                XCTAssertEqual(banded[row][lane], reference, accuracy: 1e-6 * abs(reference),
                                "row \(row) lane \(lane) measured differently in a band")
             }
         }
