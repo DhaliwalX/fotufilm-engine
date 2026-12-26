@@ -50,6 +50,15 @@ endfunction()
 set(FLUTTER_MANAGED_DIR "${CMAKE_CURRENT_SOURCE_DIR}/flutter")
 add_subdirectory(${FLUTTER_MANAGED_DIR})
 
+# Flutter 3.50.0 draws only a quarter of the window on NVIDIA's driver (flutter/flutter#195885).
+include("${FLUTTER_MANAGED_DIR}/ephemeral/generated_config.cmake" OPTIONAL)
+if(EXISTS "${FLUTTER_ROOT}/bin/cache/flutter.version.json")
+  file(READ "${FLUTTER_ROOT}/bin/cache/flutter.version.json" FLUTTER_SDK)
+  if(FLUTTER_SDK MATCHES "\"frameworkVersion\": *\"3\\.50\\.0\"")
+    message(FATAL_ERROR "Flutter 3.50.0 misplaces the window on NVIDIA cards. Build with 3.50.1 or newer.")
+  endif()
+endif()
+
 # System-level dependencies.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk+-3.0)

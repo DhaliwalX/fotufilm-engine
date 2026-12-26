@@ -105,6 +105,9 @@ tools/build-desktop-engine-linux.sh             # build/engine/libfotufilm.so an
 flutter/tool/package-appimage.sh                # build/appimage/Fotufilm-<version>-x86_64.AppImage
 ```
 
+Use Flutter 3.50.1 or newer: 3.50.0 draws only a quarter of the window on NVIDIA cards, and the build
+stops on it.
+
 The engine library is the Swift engine with its runtime linked in, and the desktop graph compiled
 ahead of time for CUDA and for Vulkan (`tools/generate-halide-aot-linux.sh`, which needs a Halide
 build with both backends and the Vulkan patches in `HALIDE_ROOT`). `tools/build-halide-linux.sh`
