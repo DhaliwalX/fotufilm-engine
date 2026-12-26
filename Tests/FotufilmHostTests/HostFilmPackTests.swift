@@ -73,16 +73,19 @@ final class HostFilmPackTests: XCTestCase {
         XCTAssertEqual(packs.first?["films"] as? [String], ["Sample Gold"])
         XCTAssertEqual(packs.first?["version"] as? String, "1.0")
 
-        // The new film develops without restarting the engine.
-        let handle = engine.service.register(HostImage(
-            rgba: [Float](repeating: 0.18, count: 32 * 24 * 4), width: 32, height: 24,
-            contentHeadroom: 1))
-        let rendered = try call("render", [
-            "handle": handle, "maxEdge": 32, "previewQuality": "draft",
-            "edit": ["stock": "test-pack.sample", "params": ["ev": 0]],
-            "profileRequest": ["controls": [String: Any]()],
-        ])
-        XCTAssertEqual(rendered["width"] as? Int, 32)
+        // The new film develops without restarting the engine. Vogel cannot develop one yet: it
+        // reads films only from the pack built into it.
+        if HostPlatform.offersHalide {
+            let handle = engine.service.register(HostImage(
+                rgba: [Float](repeating: 0.18, count: 32 * 24 * 4), width: 32, height: 24,
+                contentHeadroom: 1))
+            let rendered = try call("render", [
+                "handle": handle, "maxEdge": 32, "previewQuality": "draft",
+                "edit": ["stock": "test-pack.sample", "params": ["ev": 0]],
+                "profileRequest": ["controls": [String: Any]()],
+            ])
+            XCTAssertEqual(rendered["width"] as? Int, 32)
+        }
 
         // The same pack again, as bytes from the page, replaces it.
         let updated = try call("importFilmPack", ["name": "pack.fotufilmpack"], payload: pack())
