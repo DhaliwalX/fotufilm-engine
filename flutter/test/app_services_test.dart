@@ -1,6 +1,10 @@
 import 'dart:typed_data';
+import 'dart:ui' show AppExitResponse;
 
+import 'package:flutter/widgets.dart' show AppLifecycleListener;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fotufilm_flutter/engine/engine.dart';
+import 'package:fotufilm_flutter/model/editor.dart';
 import 'package:fotufilm_flutter/model/film_packs.dart';
 import 'package:fotufilm_flutter/model/histogram.dart';
 import 'package:fotufilm_flutter/model/catalogue.dart';
@@ -8,7 +12,6 @@ import 'package:fotufilm_flutter/model/new_photo.dart';
 import 'package:fotufilm_flutter/model/panel_layout.dart';
 import 'package:fotufilm_flutter/model/plugins.dart';
 import 'package:fotufilm_flutter/model/saved_edits.dart';
-import 'package:fotufilm_flutter/model/settings.dart';
 import 'package:fotufilm_flutter/model/updates.dart';
 
 late Catalogue catalogue;
@@ -176,6 +179,28 @@ void main() {
       expect(formatBytes(950), '950 bytes');
       expect(formatBytes(12300000), '12.3 MB');
     });
+
+    test('install waits in ready for quit and recovers if exit is cancelled', () async {
+      final host = _UpdateTestEngine();
+      final editor = EditorModel(catalogue, settings: AppSettings.memory())..engine = host;
+      await editor.updates.check(manual: true);
+      expect(editor.updates.update, isA<UpdateAvailable>());
+
+      await editor.updates.install();
+      expect(editor.updates.update, isA<UpdateReady>());
+      expect((editor.updates.update as UpdateReady).version, '2.1');
+      expect(host.calls, containsAll(['updateCheck', 'updateInstall']));
+      expect(host.calls, isNot(contains('updateQuitAndInstall')));
+
+      final blocker = AppLifecycleListener(
+        onExitRequested: () async => AppExitResponse.cancel,
+      );
+      addTearDown(blocker.dispose);
+
+      await editor.updates.quitAndInstall();
+      expect(host.calls, containsAllInOrder(['updateQuitAndInstall', 'updateQuitCancelled']));
+      expect(editor.updates.update, isA<UpdateReady>());
+    });
   });
 
   test('film pack results arriving together make one notice', () {
@@ -188,4 +213,61 @@ void main() {
     expect(notice.message, 'Pack added: One v1 — 3 films\n\nPack not added: Two: damaged');
     expect(isFilmPack('Test.FotufilmPack'), isTrue);
   });
+}
+
+class _UpdateTestEngine implements EngineConnection {
+  final calls = <String>[];
+
+  @override
+  Future<EngineReply> call(
+    String method, [
+    Map<String, dynamic> params = const {},
+    Uint8List? payload,
+  ]) async {
+    calls.add(method);
+    return switch (method) {
+      'updateCheck' => EngineReply({
+          'state': 'available',
+          'version': '2.1',
+          'release': '2.1 (build 2000)',
+          'current': '2.0 (build 1048)',
+        }, null),
+      'updateInstall' => EngineReply({'state': 'ready', 'version': '2.1'}, null),
+      'updateQuitAndInstall' => EngineReply({'state': 'installing', 'version': '2.1'}, null),
+      'updateQuitCancelled' => EngineReply({'state': 'ready', 'version': '2.1'}, null),
+      _ => EngineReply(<String, dynamic>{}, null),
+    };
+  }
+
+  @override
+  Future<EngineReply> callWithProgress(
+    String method,
+    Map<String, dynamic> params,
+    void Function(Map<String, dynamic> progress) onProgress,
+  ) => call(method, params);
+
+  @override
+  Future<EngineReply> callInBackground(
+    String method,
+    Map<String, dynamic> params, [
+    void Function(Map<String, dynamic> progress)? onProgress,
+  ]) => call(method, params);
+
+  @override
+  Future<EngineReply> callAside(String method, Map<String, dynamic> params) => call(method, params);
+
+  @override
+  void cancel() {}
+  @override
+  void cancelBackground() {}
+  @override
+  bool get exportsInBackground => false;
+  @override
+  Map<String, dynamic> get capabilities => const {'updates': true};
+  @override
+  int? get address => null;
+  @override
+  bool get picturesAreDisplayP3 => true;
+  @override
+  bool get opensPaths => false;
 }

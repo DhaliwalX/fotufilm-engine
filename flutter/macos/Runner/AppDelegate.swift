@@ -28,6 +28,48 @@ class AppDelegate: FlutterAppDelegate {
     super.applicationWillFinishLaunching(notification)
   }
 
+  override func applicationDidFinishLaunching(_ notification: Notification) {
+    super.applicationDidFinishLaunching(notification)
+    if PanelLaunch.request == nil {
+      DispatchQueue.global(qos: .utility).async {
+        Self.flushPendingInstallerTrash()
+      }
+    }
+  }
+
+  /// Moves any previous `Fotufilm.app` bundle staged by the macOS installer's `preinstall` script
+  /// (when `installd` could not move it directly into the user's Trash) into the user's Trash.
+  private static func flushPendingInstallerTrash() {
+    let manager = FileManager.default
+    guard let support = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+    else { return }
+    let pending = support
+      .appendingPathComponent("Fotufilm", isDirectory: true)
+      .appendingPathComponent("PendingTrash", isDirectory: true)
+    guard let entries = try? manager.contentsOfDirectory(
+      at: pending, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+    ) else { return }
+    for entry in entries {
+      if entry.pathExtension.lowercased() == "app" {
+        try? manager.trashItem(at: entry, resultingItemURL: nil)
+        continue
+      }
+      if let nested = try? manager.contentsOfDirectory(
+        at: entry, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]
+      ) {
+        for child in nested where child.pathExtension.lowercased() == "app" {
+          try? manager.trashItem(at: child, resultingItemURL: nil)
+        }
+      }
+      if (try? manager.contentsOfDirectory(atPath: entry.path))?.isEmpty == true {
+        try? manager.removeItem(at: entry)
+      }
+    }
+    if (try? manager.contentsOfDirectory(atPath: pending.path))?.isEmpty == true {
+      try? manager.removeItem(at: pending)
+    }
+  }
+
   override func applicationWillTerminate(_ notification: Notification) {
     if let activity = panelActivity {
       ProcessInfo.processInfo.endActivity(activity)

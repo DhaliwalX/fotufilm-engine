@@ -17,14 +17,21 @@ protocol HostUpdateChannel {
     /// `CFBundleShortVersionString` and `CFBundleVersion`, or the platform's equivalents.
     var version: String { get }
     var build: String { get }
-    /// Hands a downloaded installer to the system, or opens a page in the browser.
+    /// Opens a page in the browser.
     func open(_ url: URL) throws
+    /// Opens a verified installer once this process has quit, moves any replaced copy outside
+    /// `/Applications` to the Trash after installation succeeds, and opens the installed app once
+    /// the installer closes.
+    func installAfterExit(_ installer: URL) throws
+    /// Stops what `installAfterExit` started when the app stayed open after all.
+    func cancelInstallAfterExit()
 }
 
 /// Check for Updates, as the Mac app's `UpdateCheck` does it: read the feed, compare the release
-/// with the running one, download the installer it names, verify it against the published
-/// SHA-256 and open it. Checks and downloads run off the engine's queue, so the editor asks for
-/// `status` while they do; the answers carry the Mac app's words.
+/// with the running one, download the installer it names and verify it against the published
+/// SHA-256; then, once this person agrees to quit, open it and start the new version afterwards.
+/// Checks and downloads run off the engine's queue, so the editor asks for `status` while they
+/// do; the answers carry the Mac app's words.
 final class HostUpdates {
     private let channel: HostUpdateChannel
     private let digest: HostFileDigest
@@ -32,6 +39,8 @@ final class HostUpdates {
     private var state: [String: Any] = ["state": "idle"]
     private var manifest: UpdateManifest?
     private var task: URLSessionTask?
+    /// The verified installer, waiting for Install and Relaunch.
+    private var installer: URL?
 
     init(channel: HostUpdateChannel, digest: HostFileDigest) {
         self.channel = channel
@@ -42,7 +51,7 @@ final class HostUpdates {
     var currentRelease: String { "\(channel.version) (build \(channel.build))" }
 
     /// Where a check or download stands: `state` is idle, checking, current, available, failed,
-    /// downloading, opened, cancelled or downloadFailed.
+    /// downloading, ready, installing, cancelled or downloadFailed.
     func status() -> [String: Any] {
         lock.lock()
         defer { lock.unlock() }
@@ -135,12 +144,14 @@ final class HostUpdates {
         }.resume()
     }
 
-    /// Downloads the checked release's installer, verifies it and opens it; progress and the
-    /// outcome arrive in `status`.
+    /// Downloads the checked release's installer and verifies it; progress and the outcome
+    /// arrive in `status`. A verified installer waits, `ready`, for `installAfterQuit`: it
+    /// replaces the running app, which must quit first.
     func install() throws {
         lock.lock()
         let manifest = self.manifest
         let previous = state
+        self.installer = nil
         lock.unlock()
         guard let manifest, let url = manifest.download else {
             throw HostEngine.Failure(description: "Check for updates before installing one.")
@@ -169,9 +180,10 @@ final class HostUpdates {
                         + "truncated download; if it keeps failing, the release may have been "
                         + "republished — check fotufilm.com."])
                 }
-                // From here the installer speaks for itself, including asking Fotufilm to quit.
-                try channel.open(file)
-                set(["state": "opened", "version": manifest.version])
+                lock.lock()
+                installer = file
+                lock.unlock()
+                set(["state": "ready", "version": manifest.version])
             } catch {
                 try? FileManager.default.removeItem(at: file)
                 set(["state": "downloadFailed", "verify": true,
@@ -182,6 +194,31 @@ final class HostUpdates {
         self.task = task
         lock.unlock()
         task.resume()
+    }
+
+    /// Install and Relaunch: the verified installer opens once the app has quit, which the editor
+    /// does when this answers, and the newly installed app opens when the installer closes.
+    func installAfterQuit() throws {
+        lock.lock()
+        let installer = self.installer
+        let version = state["version"]
+        lock.unlock()
+        guard let installer, FileManager.default.fileExists(atPath: installer.path) else {
+            throw HostEngine.Failure(description: "Download the update before installing it.")
+        }
+        try channel.installAfterExit(installer)
+        set(["state": "installing", "version": version ?? ""])
+    }
+
+    /// The quit was cancelled (something open asked to stay): stop the helper so nothing is
+    /// installed under the running app, and leave the verified installer ready again.
+    func quitCancelled() {
+        channel.cancelInstallAfterExit()
+        lock.lock()
+        let waiting = installer != nil && state["state"] as? String == "installing"
+        let version = state["version"]
+        lock.unlock()
+        if waiting { set(["state": "ready", "version": version ?? ""]) }
     }
 
     /// Stops a download; the offer it came from stands again.
