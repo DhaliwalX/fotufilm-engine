@@ -101,6 +101,27 @@ public extension FilmStockDefinition {
                         throw fail("edgePrinting.dx", "requires 135 film, a DX number and a source URL")
                     }
                 }
+                // Only 120 is printed by length; its marks come again at their own pitch.
+                if let frameMM = printing.frameMM {
+                    guard printing.formatID == "120", (10...200).contains(frameMM),
+                          printing.marks.allSatisfy({ (10...200).contains($0.repeatMM ?? frameMM) }),
+                          printing.marks.allSatisfy({ $0.counts != true || Int($0.text) != nil }) else {
+                        throw fail("edgePrinting.frameMM", "requires 120 film, pitches of 10-200 mm and numbers that count")
+                    }
+                } else {
+                    guard printing.marks.allSatisfy({ $0.repeatMM == nil && $0.counts == nil }) else {
+                        throw fail("edgePrinting", "repeating inscriptions require frameMM")
+                    }
+                }
+                guard printing.marks.allSatisfy({ $0.dots == nil
+                    && ($0.face != .dots || printing.frameMM != nil && EdgeDotFont.covers($0.text)) }) else {
+                    throw fail("edgePrinting.face", "dot lettering requires frameMM and the dot printer's characters")
+                }
+                if let density = printing.density {
+                    guard density.count == 3, density.allSatisfy({ (0...4).contains($0) }) else {
+                        throw fail("edgePrinting.density", "requires three densities of 0-4")
+                    }
+                }
                 let along = g.horizontalTransport ? g.widthMM : g.heightMM
                 let across = g.horizontalTransport ? g.heightMM : g.widthMM
                 // Text lives outside the perforations (or in the unperforated 120 rebate).
@@ -111,7 +132,7 @@ public extension FilmStockDefinition {
                     try Self.checkText(mark.text, field: "edgePrinting.text", limit: 48, required: true, fail: fail)
                     guard [mark.xMM, mark.yMM, mark.widthMM, mark.heightMM].allSatisfy(\.isFinite),
                           mark.xMM >= 0, mark.yMM >= 0, mark.widthMM > 0, mark.heightMM > 0,
-                          mark.xMM + mark.widthMM <= along,
+                          mark.xMM + mark.widthMM <= max(along, printing.frameMM ?? 0) * (printing.frameMM == nil ? 1 : 2),
                           mark.yMM + mark.heightMM <= across else {
                         throw fail("edgePrinting", "inscriptions must fit the outer film rebate in millimetres")
                     }

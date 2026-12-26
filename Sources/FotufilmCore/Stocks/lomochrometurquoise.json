@@ -133,46 +133,52 @@
       "formatID": "35mm",
       "marks": [
         {
+          "face": "medium",
           "heightMM": 1.15,
           "text": "LOMO\u2665",
-          "widthMM": 3.85,
+          "widthMM": 5.01,
           "xMM": 12,
           "yMM": 33.3
         },
         {
-          "heightMM": 1.4,
-          "text": "1",
-          "widthMM": 0.7,
-          "xMM": 16.5,
-          "yMM": 33.15
-        },
-        {
+          "face": "medium",
           "heightMM": 1.15,
           "text": "TURQUOISE",
-          "widthMM": 6.93,
-          "xMM": 18,
+          "widthMM": 8.34,
+          "xMM": 19.51,
           "yMM": 33.3
         },
         {
+          "face": "medium",
           "heightMM": 1.15,
           "text": "LOMO\u2665",
-          "widthMM": 3.85,
+          "widthMM": 5.01,
           "xMM": 12,
           "yMM": 0.35
         },
         {
+          "face": "medium",
           "heightMM": 1.4,
           "text": "1",
-          "widthMM": 0.7,
-          "xMM": 16.5,
+          "widthMM": 0.84,
+          "xMM": 17.31,
           "yMM": 0.2
         },
         {
+          "face": "medium",
           "heightMM": 1.15,
           "text": "TURQUOISE",
-          "widthMM": 6.93,
-          "xMM": 18,
+          "widthMM": 8.34,
+          "xMM": 19.51,
           "yMM": 0.35
+        },
+        {
+          "face": "medium",
+          "heightMM": 1.4,
+          "text": "1",
+          "widthMM": 0.84,
+          "xMM": 17.31,
+          "yMM": 33.15
         }
       ],
       "sources": [

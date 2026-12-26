@@ -178,7 +178,8 @@ public struct SheetFilmNotchCode: Codable, Equatable, Sendable {
 
 /// A representative cut from documented edge printing, viewed from the base side.
 /// Coordinates are millimetres: x along transport, y across the film, origin lower left.
-/// The boxes specify approximate inscription proportions, not measured printer tolerances.
+/// Boxes measured on developed film are marked in docs/print-frame-model.md; the others keep
+/// their typeface's own proportions at the edge printer's height.
 /// Unknown batch/roll numbers and machine-readable codes must not be fabricated.
 public struct FilmEdgePrinting: Codable, Equatable, Sendable {
     public struct Mark: Codable, Equatable, Sendable {
@@ -187,12 +188,46 @@ public struct FilmEdgePrinting: Codable, Equatable, Sendable {
         public var yMM: Double
         public var widthMM: Double
         public var heightMM: Double
+        /// The system typeface nearest the edge printer's; nil letters in the regular weight.
+        public var face: Face?
+        /// The letters are widened only by `spacedLetterWidth` and spaced out to fill the box,
+        /// instead of being widened to it.
+        public var spaced: Bool?
+        /// On a roll printed by length (`frameMM`), how far along the film the mark comes again.
+        public var repeatMM: Double?
+        /// Whether the mark is a number that goes up by one each time it comes again.
+        public var counts: Bool?
+        /// A dot printer's exposures in a cut of film: x, y pairs in the film's millimetres.
+        /// Filled in by `run`, never recorded with the stock.
+        public var dots: [Double]?
     }
+    /// System typefaces standing for the printers' own, by weight and construction. No
+    /// manufacturer's font or logo is reproduced.
+    public enum Face: String, Codable, Sendable {
+        case light, medium, bold, geometric, futura, typewriter
+        /// Fujifilm's 120 printer, which exposes each letter as a grid of dots (`EdgeDotFont`).
+        case dots
+    }
+    /// How much wider than the typeface's own the letters of a `spaced` mark are.
+    public static let spacedLetterWidth = 1.12
+    /// The mark drawn as the printer's transport arrow under a half-frame number.
+    public static let arrow = "→"
+    /// Marks drawn as the solid wedge beside a 120 frame number, by the way it points, and as
+    /// Agfa's barbed arrow.
+    public static let wedgeRight = "►", wedgeLeft = "◄", barb = "➤"
+    /// The radius of each of `Mark.dots` in a mark `heightMM` high.
+    public static func dotRadiusMM(heightMM: Double) -> Double { EdgeDotFont.radius(heightMM: heightMM) }
     public var formatID: String
     public var sources: [String]
     public var marks: [Mark]
     /// The DX film edge barcode, on 135 negatives that carry one.
     public var dx: DXEdgeCode?
+    /// Roll film is printed by length, whatever camera it goes in: each mark comes again every
+    /// `repeatMM`, and the frame numbers every `frameMM`. Nil on film printed by the frame.
+    public var frameMM: Double?
+    /// Density of an exposed mark above minimum density in the red, green and blue records, where
+    /// the maker's marks have a colour of their own. Nil takes the film type's.
+    public var density: [Float]?
 
     /// One exposed bar of a machine-readable code, in the same millimetres as `marks`.
     public struct Bar: Codable, Equatable, Sendable {
@@ -209,23 +244,22 @@ public struct FilmEdgePrinting: Codable, Equatable, Sendable {
     /// cut's frame number and half-frame number.
     public static let recordedFrameNumber = 1
 
-    /// The DX codes along this cut of 135 film, on the rail below the lower perforations between
-    /// its printed frame numbers: the frame and its half frame, half a frame apart. The second
-    /// runs off the cut, as a strip cut at a frame line does. A code starts a quarter millimetre
-    /// past the number printed before it, so a wider number moves it along.
+    /// The DX codes along this cut of 135 film, on the rail below the lower perforations: the
+    /// frame's, half a millimetre past its printed number, and the half frame's half a frame
+    /// further on. The second runs off the cut, as a strip cut at a frame line does.
     public func barcode(frame: Int = recordedFrameNumber) -> [Bar] {
         guard formatID == "35mm", let dx else { return [] }
-        let rail = marks.filter { $0.yMM < DXEdgeCode.clockTrackMM.upperBound }
-        return [(10.2, false), (29.7, true)].flatMap { start, half in
-            let number = rail.filter { $0.xMM < start }.max { $0.xMM < $1.xMM }
-            let after = number.map { max(start, $0.xMM + $0.widthMM + 0.25) } ?? start
-            return dx.bars(frame: frame, half: half, startMM: after)
+        let number = marks.first { $0.text == String(frame) && $0.yMM < DXEdgeCode.clockTrackMM.lowerBound }
+        let start = number.map { $0.xMM + $0.widthMM + 0.5 } ?? 11.4
+        return [(start, false), (start + 19, true)].flatMap {
+            dx.bars(frame: frame, half: $1, startMM: $0)
         }
     }
 
     /// This cut renumbered as `frame`: its frame and half-frame numbers read `frame` and
-    /// `frame`A, at their recorded positions and character pitch. Every other mark is the
-    /// stock's own and stays.
+    /// `frame`A, at their character pitch. On 135 a wider number grows back from its right edge,
+    /// which keeps its place before the barcode, unless another mark stands there. Every other
+    /// mark is the stock's own and stays.
     public func numbered(_ frame: Int) -> FilmEdgePrinting {
         let recorded = String(Self.recordedFrameNumber)
         var copy = self
@@ -238,6 +272,10 @@ public struct FilmEdgePrinting: Codable, Equatable, Sendable {
             }
             var renumbered = mark
             renumbered.widthMM = mark.widthMM * Double(text.count) / Double(mark.text.count)
+            let left = mark.xMM + mark.widthMM - renumbered.widthMM
+            if formatID == "35mm", !marks.contains(where: {
+                $0.text != Self.arrow && abs($0.yMM - mark.yMM) < 1 && $0.xMM < mark.xMM && $0.xMM + $0.widthMM > left - 0.3
+            }) { renumbered.xMM = left }
             renumbered.text = text
             return renumbered
         }
@@ -247,11 +285,44 @@ public struct FilmEdgePrinting: Codable, Equatable, Sendable {
     /// The cut `numbered(frame)` and the `frames - 1` cuts after it on the roll, each a frame's
     /// length, `pitchMM`, further along and numbered one on, as one length of film.
     public func run(from frame: Int, frames: Int, pitchMM: Double) -> FilmEdgePrinting {
+        if let frameMM { return tape(from: frame, frameMM: frameMM, lengthMM: Double(max(frames, 1)) * pitchMM) }
         var copy = numbered(frame)
         copy.marks = (0..<max(frames, 1)).flatMap { index in
             numbered(frame + index).marks.map { mark in
                 var moved = mark
                 moved.xMM += Double(index) * pitchMM
+                return moved
+            }
+        }
+        return copy
+    }
+
+    /// `lengthMM` of a roll printed by length, cut so that frame number `frame` stands where the
+    /// stock records its first. The marks between the numbers fall wherever the roll puts them.
+    private func tape(from frame: Int, frameMM: Double, lengthMM: Double) -> FilmEdgePrinting {
+        let start = Double(frame - Self.recordedFrameNumber) * frameMM
+        // A number before a left-pointing wedge ends at it; any other starts at its own place.
+        let endsAtWedge = marks.contains { $0.text == Self.wedgeLeft }
+        var copy = self
+        copy.marks = marks.flatMap { mark -> [Mark] in
+            let pitch = mark.repeatMM ?? frameMM, base = Int(mark.text) ?? 0
+            let first = Int(((start - mark.xMM - mark.widthMM * 2) / pitch).rounded(.up))
+            let last = Int(((start + lengthMM - mark.xMM) / pitch).rounded(.down))
+            guard first <= last else { return [] }
+            return (first...last).compactMap { index in
+                var moved = mark
+                moved.repeatMM = nil
+                moved.counts = nil
+                moved.xMM = mark.xMM + Double(index) * pitch - start
+                if mark.counts == true {
+                    // No roll is numbered below its first frame, unless that is the one asked for.
+                    guard index >= min(0, frame - Self.recordedFrameNumber) else { return nil }
+                    moved.text = String(base + index)
+                    moved.widthMM = mark.widthMM * Double(moved.text.count) / Double(mark.text.count)
+                    if endsAtWedge { moved.xMM += mark.widthMM - moved.widthMM }
+                }
+                guard moved.xMM < lengthMM, moved.xMM + moved.widthMM > 0 else { return nil }
+                if mark.face == .dots { moved.dots = EdgeDotFont.dots(moved, bold: mark.counts == true) }
                 return moved
             }
         }
@@ -268,6 +339,81 @@ public struct FilmEdgePrinting: Codable, Equatable, Sendable {
             }
         }
     }
+}
+
+/// The letters of a dot edge printer, seven rows high, as Fujifilm's 120 rolls carry them.
+enum EdgeDotFont {
+    /// A dot's diameter in dot rows: neighbours touch, so a stroke reads as a line of beads.
+    static let diameter = 1.1
+
+    /// Rows from the top, a bit for each column from the left.
+    private static let glyphs: [Character: [String]] = [
+        "0": ["01110", "10001", "10011", "10101", "11001", "10001", "01110"],
+        "1": ["00100", "01100", "00100", "00100", "00100", "00100", "01110"],
+        "2": ["01110", "10001", "00001", "00110", "01000", "10000", "11111"],
+        "3": ["01110", "10001", "00001", "00110", "00001", "10001", "01110"],
+        "4": ["00010", "00110", "01010", "10010", "11111", "00010", "00010"],
+        "5": ["11111", "10000", "11110", "00001", "00001", "10001", "01110"],
+        "6": ["00110", "01000", "10000", "11110", "10001", "10001", "01110"],
+        "7": ["11111", "00001", "00010", "00100", "01000", "01000", "01000"],
+        "8": ["01110", "10001", "10001", "01110", "10001", "10001", "01110"],
+        "9": ["01110", "10001", "10001", "01111", "00001", "00010", "01100"],
+        "A": ["00100", "01010", "10001", "10001", "11111", "10001", "10001"],
+        "C": ["01110", "10001", "10000", "10000", "10000", "10001", "01110"],
+        "D": ["11110", "10001", "10001", "10001", "10001", "10001", "11110"],
+        "E": ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
+        "F": ["11111", "10000", "10000", "11110", "10000", "10000", "10000"],
+        "H": ["10001", "10001", "10001", "11111", "10001", "10001", "10001"],
+        "I": ["01110", "00100", "00100", "00100", "00100", "00100", "01110"],
+        "J": ["00111", "00010", "00010", "00010", "00010", "10010", "01100"],
+        "L": ["10000", "10000", "10000", "10000", "10000", "10000", "11111"],
+        "N": ["10001", "11001", "11001", "10101", "10011", "10011", "10001"],
+        "O": ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
+        "P": ["11110", "10001", "10001", "11110", "10000", "10000", "10000"],
+        "R": ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
+        "S": ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
+        "U": ["10001", "10001", "10001", "10001", "10001", "10001", "01110"],
+        "V": ["10001", "10001", "10001", "10001", "10001", "01010", "00100"],
+        "Ⅲ": ["1111111", "0101010", "0101010", "0101010", "0101010", "0101010", "1111111"],
+        "◄": ["0000000000011111", "0000000011111111", "0000111111111111", "1111111111111111",
+              "0000111111111111", "0000000011111111", "0000000000011111"],
+    ]
+
+    /// Whether every character of `text` has a shape.
+    static func covers(_ text: String) -> Bool { !text.isEmpty && text.allSatisfy { glyphs[$0] != nil } }
+
+    /// Columns between the starts of neighbouring letters, and of the double-struck numbers.
+    private static let pitch = 7, boldPitch = 8
+
+    /// The dots of `mark` as x, y pairs filling its box, y up. A frame number is struck twice
+    /// side by side, and a 6 or 9 takes the full stop that says which way up it is.
+    static func dots(_ mark: FilmEdgePrinting.Mark, bold: Bool) -> [Double] {
+        var filled = Set<SIMD2<Int>>(), column = 0
+        for character in mark.text {
+            guard let rows = glyphs[character] else { column += pitch; continue }
+            for (y, row) in rows.enumerated() {
+                for (x, bit) in row.enumerated() where bit == "1" {
+                    for strike in 0...(bold ? 1 : 0) { filled.insert(SIMD2(column + x + strike, 6 - y)) }
+                }
+            }
+            column += max(bold ? boldPitch : pitch, rows[0].count + 1)
+        }
+        guard let left = filled.map(\.x).min(), let right = filled.map(\.x).max() else { return [] }
+        // Digits keep the width of a full one, standing at the box's right edge.
+        let span = bold ? Double((mark.text.count - 1) * boldPitch + 5) : Double(max(right - left, 1))
+        let radius = radius(heightMM: mark.heightMM)
+        let across = (mark.widthMM - 2 * radius) / span, up = (mark.heightMM - 2 * radius) / 6
+        let origin = mark.xMM + mark.widthMM - radius - Double(right) * across
+        if bold, mark.text == "6" || mark.text == "9" {
+            for dot in [SIMD2(right + 2, 0), SIMD2(right + 3, 0)] { filled.insert(dot) }
+        }
+        return filled.sorted { ($0.x, $0.y) < ($1.x, $1.y) }.flatMap {
+            [origin + Double($0.x) * across, mark.yMM + radius + Double($0.y) * up]
+        }
+    }
+
+    /// The radius of a dot in a mark `heightMM` high.
+    static func radius(heightMM: Double) -> Double { diameter * heightMM / (6 + diameter) / 2 }
 }
 
 /// The DX film edge barcode (ISO 1007, ANSI PH1.14), printed as a latent image along 135
@@ -287,12 +433,13 @@ public struct DXEdgeCode: Codable, Equatable, Sendable {
         self.part1 = part1; self.part2 = part2; self.source = source
     }
 
-    /// Width of one cell along the film: the standard's minimum bar width.
-    public static let cellMM = 0.381
-    /// The data track, next to the film's edge, and the clock track nearer the perforations,
-    /// as distances from the edge.
-    public static let dataTrackMM = 0.25...0.76
-    public static let clockTrackMM = 1.30...1.80
+    /// Width of one cell along the film, measured on developed Kodak and Fujifilm rolls against
+    /// their perforation pitch. The standard's minimum bar is 0.381 mm.
+    public static let cellMM = 0.409
+    /// The data track, from the film's edge, and the clock track against it, up between the
+    /// perforations, as distances from the edge. On film the two tracks touch.
+    public static let dataTrackMM = 0.0...1.0
+    public static let clockTrackMM = 1.0...2.15
 
     /// The 31 cells of the code for `frame` (0 to 63) and its half frame: entry, part 1, a
     /// blank, part 2, frame number, half-frame flag, a blank, even parity over the 18 data bits,
@@ -505,6 +652,18 @@ public struct PrintFrameConfiguration: Codable, Equatable, Sendable {
     /// removing the colour mask, so the rebate reads near-black with the open holes clipped a
     /// shade deeper. A representative presentation level, not a measured scanner.
     public static let invertedBaseRGB = SIMD3<Float>(repeating: 0.004)
+    /// Edge printing's density above base in the red, green and blue records of a colour
+    /// negative. Solved from developed Gold 200 and Pro 400 rebates photographed on a light box:
+    /// marks pass about 0.21, 0.19 and 0.26 of the base's red, green and blue light.
+    static let colorEdgeDensity: [Float] = [1.05, 0.85, 0.62]
+    /// What those marks invert to beside a picture balanced to a neutral grey: the edge printer's
+    /// reddish light leaves an amber midtone. Display-linear P3. The same rolls spread from about
+    /// half to one and a half times this level with the picture's own exposure.
+    static let invertedColorEdgeRGB = SIMD3<Float>(0.45, 0.26, 0.156)
+    /// A silver negative's denser marks invert to a light neutral grey.
+    static let invertedMonochromeEdgeRGB = SIMD3<Float>(repeating: 0.72)
+    /// Edge printing's density above base on a silver negative: a representative dense print, not measured.
+    static let monochromeEdgeDensity: [Float] = [1.1, 1.1, 1.1]
 
     public let frame: PrintFrame
     /// The margin multiple for a frame with an adjustable margin; nil for every other frame.
@@ -637,28 +796,20 @@ public struct PrintFrameConfiguration: Codable, Equatable, Sendable {
         // The DX barcode is printed on negatives only; a transparency's edge carries none.
         edgeBars = definition?.stock.isReversal == false && edgePrinting != nil
             ? printing?.barcodeRun(from: number, frames: roll.frames, pitchMM: roll.pitch) ?? [] : []
-        // The edge printer's two exposures: lettering at a representative 72% of the density
-        // span, and the barcode at the standard's 0.5 above base. Not measured edge-printer
-        // calibrations. Reversal clears exposed letters; negatives darken.
-        func edgeDensities(_ stock: FilmStock) -> (letters: [Float], bars: [Float]) {
-            (stock.curves.map { $0.dMin + ($0.dMax - $0.dMin) * (stock.isReversal ? 0.08 : 0.72) },
-             stock.curves.map { $0.dMin + 0.5 })
+        // The edge printer exposes lettering and barcode alike. Reversal clears exposed
+        // letters, at a representative 8% of the density span; negatives darken.
+        func edgeDensities(_ stock: FilmStock) -> [Float] {
+            if let own = printing?.density, own.count == stock.curves.count {
+                return zip(stock.curves, own).map { $0.dMin + min($1, ($0.dMax - $0.dMin) * 0.9) }
+            }
+            if stock.isReversal { return stock.curves.map { $0.dMin + ($0.dMax - $0.dMin) * 0.08 } }
+            let above = stock.isMonochrome ? Self.monochromeEdgeDensity : Self.colorEdgeDensity
+            return zip(stock.curves, above).map { $0.dMin + min($1, ($0.dMax - $0.dMin) * 0.9) }
         }
         if self.frame == .filmPositive, let stock = definition?.stock {
-            // The scan is normalised on the clear base under the reference lamp, then inverted:
-            // the dense marks come out light, by how little light they passed.
-            let clear = SpectralRuntime.transmissionRGB(density: stock.curves.map(\.dMin),
-                                                        stock: stock, illuminant: nil)
-            let one = SIMD3<Float>(repeating: 1)
-            func inverted(_ density: [Float]) -> SIMD3<Float> {
-                let exposed = SpectralRuntime.transmissionRGB(density: density, stock: stock, illuminant: nil)
-                let passed = exposed / SIMD3(max(clear.x, 1e-6), max(clear.y, 1e-6), max(clear.z, 1e-6))
-                return Self.invertedBaseRGB + (one - Self.invertedBaseRGB)
-                    * (one - passed.clamped(lowerBound: .zero, upperBound: one))
-            }
-            let densities = edgeDensities(stock)
-            edgeRGB = inverted(densities.letters)
-            barcodeRGB = inverted(densities.bars)
+            // Inverted, the marks stand among the picture's tones rather than at its white.
+            edgeRGB = stock.isMonochrome ? Self.invertedMonochromeEdgeRGB : Self.invertedColorEdgeRGB
+            barcodeRGB = edgeRGB
         } else if self.frame == .film, let stock = definition?.stock, film?.isInstant == false {
             let light = viewingKelvin.map(SpectralRuntime.printLightSPD)
             let basis = stock.isReversal ? SpectralRuntime.neutralDensityBasis(for: stock) : nil
@@ -674,9 +825,8 @@ public struct PrintFrameConfiguration: Codable, Equatable, Sendable {
                 }
                 return exposed * (SpectralRuntime.lightBoxBaseLevel / max(clear.x, clear.y, clear.z, 1e-6))
             }
-            let densities = edgeDensities(stock)
-            edgeRGB = viewed(densities.letters)
-            barcodeRGB = edgeBars.isEmpty ? .zero : viewed(densities.bars)
+            edgeRGB = viewed(edgeDensities(stock))
+            barcodeRGB = edgeBars.isEmpty ? .zero : edgeRGB
         } else {
             edgeRGB = .zero
             barcodeRGB = .zero

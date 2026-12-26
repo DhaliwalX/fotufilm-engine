@@ -454,9 +454,22 @@ public enum PrintFrameRenderer {
     ///
     /// System vector lettering approximates the edge printer. No manufacturer font or scanned
     /// asset is shipped. Paths avoid display-sized hinting at small physical sizes.
-    public static func letteringPath(_ text: String) -> CGPath {
-        let font = CTFontCreateWithName("Helvetica" as CFString, 100, nil)
-        let attributes = [kCTFontAttributeName: font] as CFDictionary
+    /// `spacing` adds that many font units after each letter.
+    public static func letteringPath(_ text: String, face: FilmEdgePrinting.Face? = nil,
+                                     spacing: CGFloat = 0) -> CGPath {
+        let name: String
+        switch face {
+        case nil: name = "Helvetica"
+        case .medium: name = "HelveticaNeue-Medium"
+        case .bold: name = "HelveticaNeue-Bold"
+        case .geometric: name = "AvenirNext-Bold"
+        case .light: name = "HelveticaNeue-Light"
+        case .futura: name = "Futura-Medium"
+        case .typewriter: name = "Menlo-Regular"
+        case .dots: name = "HelveticaNeue-Medium" // Drawn from `Mark.dots` instead.
+        }
+        let font = CTFontCreateWithName(name as CFString, 100, nil)
+        let attributes = [kCTFontAttributeName: font, kCTKernAttributeName: spacing] as CFDictionary
         let string = CFAttributedStringCreate(nil, text as CFString, attributes)!
         let line = CTLineCreateWithAttributedString(string)
         let path = CGMutablePath()
@@ -477,6 +490,65 @@ public enum PrintFrameRenderer {
         return path
     }
 
+    /// A mark's outline in film millimetres, its box filled by the inscription. A frame number's
+    /// box is cut for zeros and its digits stand at its right edge, so a 1 stays as narrow as the
+    /// printer's instead of stretching to the box.
+    static func markPath(_ mark: FilmEdgePrinting.Mark) -> CGPath? {
+        let box = CGRect(x: mark.xMM, y: mark.yMM, width: mark.widthMM, height: mark.heightMM)
+        if mark.text == FilmEdgePrinting.arrow {
+            // A thin shaft and a long head, along transport.
+            let head = box.maxX - box.height * 3, shaft = box.height * 0.21
+            let path = CGMutablePath()
+            path.addLines(between: [
+                CGPoint(x: box.minX, y: box.midY - shaft), CGPoint(x: head, y: box.midY - shaft),
+                CGPoint(x: head, y: box.minY), CGPoint(x: box.maxX, y: box.midY),
+                CGPoint(x: head, y: box.maxY), CGPoint(x: head, y: box.midY + shaft),
+                CGPoint(x: box.minX, y: box.midY + shaft)])
+            path.closeSubpath()
+            return path
+        }
+        if let dots = mark.dots {
+            let path = CGMutablePath(), radius = FilmEdgePrinting.dotRadiusMM(heightMM: mark.heightMM)
+            for i in stride(from: 0, to: dots.count - 1, by: 2) {
+                path.addEllipse(in: CGRect(x: dots[i] - radius, y: dots[i + 1] - radius,
+                                           width: 2 * radius, height: 2 * radius))
+            }
+            return path
+        }
+        let wedge: [CGPoint]? = switch mark.text {
+        case FilmEdgePrinting.wedgeRight:
+            [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.midY), CGPoint(x: box.minX, y: box.maxY)]
+        case FilmEdgePrinting.wedgeLeft:
+            [CGPoint(x: box.maxX, y: box.minY), CGPoint(x: box.minX, y: box.midY), CGPoint(x: box.maxX, y: box.maxY)]
+        case FilmEdgePrinting.barb:
+            [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.midY), CGPoint(x: box.minX, y: box.maxY),
+             CGPoint(x: box.minX + box.width * 0.25, y: box.midY)]
+        default: nil
+        }
+        if let wedge {
+            let path = CGMutablePath()
+            path.addLines(between: wedge)
+            path.closeSubpath()
+            return path
+        }
+        var path = letteringPath(mark.text, face: mark.face), bounds = path.boundingBoxOfPath
+        if mark.spaced == true, mark.text.count > 1, bounds.height > 0 {
+            let room = box.width * bounds.height / (box.height * FilmEdgePrinting.spacedLetterWidth) - bounds.width
+            path = letteringPath(mark.text, face: mark.face, spacing: room / CGFloat(mark.text.count - 1))
+            bounds = path.boundingBoxOfPath
+        }
+        guard !bounds.isEmpty, !bounds.isNull else { return nil }
+        let isNumber = mark.text.range(of: "^[0-9]{1,2}A?$", options: .regularExpression) != nil
+        let full = isNumber
+            ? letteringPath(mark.text.replacingOccurrences(of: "[0-9]", with: "0", options: .regularExpression),
+                            face: mark.face).boundingBoxOfPath : bounds
+        let scale = box.width / full.width
+        var transform = CGAffineTransform(translationX: box.maxX - bounds.width * scale, y: box.minY)
+            .scaledBy(x: scale, y: box.height / bounds.height)
+            .translatedBy(x: -bounds.minX, y: -bounds.minY)
+        return path.copy(using: &transform)
+    }
+
     private static func drawEdgePrinting(in context: CGContext, geometry g: FilmBorderGeometry,
                                          printing: FilmEdgePrinting, color: CGColor,
                                          blend: CGBlendMode = .normal) {
@@ -494,26 +566,14 @@ public enum PrintFrameRenderer {
         let across = g.horizontalTransport ? g.heightMM : g.widthMM
         context.clip(to: CGRect(x: 0, y: 0, width: along, height: across))
         for mark in printing.marks {
-            let path = letteringPath(mark.text)
-            let bounds = path.boundingBoxOfPath
-            guard !bounds.isEmpty, !bounds.isNull else { continue }
-            // Slight drift of the edge printer relative to the transport. Keep the type and
-            // its surrounding exposure in film millimetres, including on rotated strips.
-            let drift = CGFloat(filingNoise(Float(mark.xMM) * 0.19, Float(mark.yMM), seed: 719))
-            var transform = CGAffineTransform(translationX: mark.xMM, y: mark.yMM + drift * 0.026)
-                .scaledBy(x: mark.widthMM / bounds.width, y: mark.heightMM / bounds.height)
-                .translatedBy(x: -bounds.minX, y: -bounds.minY)
-            if let letters = path.copy(using: &transform) {
-                exposeMark(letters, in: context, color: color, strength: 0.92 + 0.05 * drift)
-            }
+            if let letters = markPath(mark) { exposeMark(letters, in: context, color: color) }
         }
         context.restoreGState()
     }
 
     /// Expose just the mark at a fixed film pitch. A 3 × 3 binomial filter softens its
     /// edges before compositing, without blurring the developed grain or the rest of the strip.
-    private static func exposeMark(_ path: CGPath, in context: CGContext, color: CGColor,
-                                   strength: CGFloat) {
+    private static func exposeMark(_ path: CGPath, in context: CGContext, color: CGColor) {
         let scale: CGFloat = 64 // samples per mm
         let bounds = path.boundingBoxOfPath.insetBy(dx: -0.05, dy: -0.05)
         let width = Int(ceil(bounds.width * scale)), height = Int(ceil(bounds.height * scale))
@@ -522,7 +582,6 @@ public enum PrintFrameRenderer {
         context.saveGState()
         defer { context.restoreGState() }
         context.setFillColor(color)
-        context.setAlpha(strength)
         guard let plate = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                     bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(),
                                     bitmapInfo: CGImageAlphaInfo.none.rawValue),
@@ -546,9 +605,10 @@ public enum PrintFrameRenderer {
                     Int(source[j - 1]) + 2 * Int(source[j]) + Int(source[j + 1])
                 }
                 let sum = row(i - width) + 2 * row(i) + row(i + width)
-                // A fixed fine density texture breaks up the otherwise uniform printed strokes.
+                // The stock's grain at the print's density, about 0.05 D: the rebate under it is
+                // base plus fog and carries almost none.
                 let grain = Float(pcgHash(UInt32(i) ^ seed) >> 24) / 255
-                pixels[i] = UInt8(Float(sum) * ((0.88 + 0.12 * grain) / 16))
+                pixels[i] = UInt8(Float(sum) * (min(1, 0.92 + 0.14 * grain) / 16))
             }
         }
         if let mask = plate.makeImage() {
@@ -574,7 +634,7 @@ public enum PrintFrameRenderer {
         context.clip(to: CGRect(x: 0, y: 0, width: along, height: across))
         let path = CGMutablePath()
         path.addRects(bars.map { CGRect(x: $0.xMM, y: $0.yMM, width: $0.widthMM, height: $0.heightMM) })
-        exposeMark(path, in: context, color: color, strength: 0.96)
+        exposeMark(path, in: context, color: color)
         context.restoreGState()
     }
 
@@ -598,79 +658,19 @@ public enum PrintFrameRenderer {
         let first: CGFloat = type == .sixteen ? 0 : pitch / 2
         let rows: [CGFloat] = g.rows == 2 ? [edge, across - edge - width] : [edge]
         context.setFillColor(cutout)
-        for (row, x) in rows.enumerated() {
-            if !g.exposesEdges {
-                drawRailContact(in: context, innerEdge: row == 0 ? x + width : x,
-                                direction: row == 0 ? -1 : 1, length: along,
-                                inverted: cutout.components?.first == 0)
-            }
+        for x in rows {
             var centre = first
             while centre <= along {
                 let outline = perforationOutline(x: Double(x), centre: Double(centre),
                                                  width: Double(width), height: Double(height),
                                                  radius: Double(radius), bellHowell: type == .bellHowell)
-                drawPunch(outline, in: context)
+                context.addLines(between: outline.map { CGPoint(x: $0.x, y: $0.y) })
+                context.closePath()
+                context.fillPath()
                 centre += pitch
             }
         }
         context.restoreGState()
-    }
-
-    /// Faint, intermittent contact marks along the perforation track. The guide rubs
-    /// parallel to transport, with a narrow line at the inside shoulder and lighter streaks
-    /// beside it. Keep these within the perforated band, clear of the camera aperture.
-    private static func drawRailContact(in context: CGContext, innerEdge: CGFloat,
-                                        direction: CGFloat, length: CGFloat, inverted: Bool) {
-        context.saveGState()
-        defer { context.restoreGState() }
-        context.setFillColor(baseColor(SIMD3(repeating: inverted ? 0.035 : 0)))
-        let count = Int(ceil(length * 10))
-        for (track, offset) in [0.036, 0.090, 0.27].enumerated() {
-            var low = [CGPoint](), high = [CGPoint]()
-            let seed = UInt32(track) + (direction < 0 ? 311 : 971)
-            for i in 0...count {
-                let y = length * CGFloat(i) / CGFloat(count)
-                let drift = filingNoise(Float(y) * 0.32, 0, seed: seed)
-                let contact = filingNoise(Float(y) * 0.22, 3, seed: seed)
-                    + 0.18 * filingNoise(Float(y) * 3.1, 7, seed: seed)
-                let halfWidth = CGFloat(max(0, contact + 0.25)) * (track == 0 ? 0.016 : 0.009)
-                let x = innerEdge + direction * (offset + CGFloat(drift) * 0.009)
-                low.append(CGPoint(x: x - halfWidth, y: y))
-                high.append(CGPoint(x: x + halfWidth, y: y))
-            }
-            context.setAlpha(track == 0 ? 0.17 : 0.09)
-            context.addLines(between: low + high.reversed())
-            context.closePath()
-            context.fillPath()
-        }
-    }
-
-    /// The punch leaves a slightly ragged cut and a narrow abraded lip. Sample in film
-    /// coordinates so each hole differs, but the detail turns and scales with the strip.
-    /// Three nested coverage contours soften the scan without blurring the underlying grain.
-    private static func drawPunch(_ die: [SIMD2<Double>], in context: CGContext) {
-        var lip = [CGPoint](), cut = [CGPoint](), opening = [CGPoint]()
-        for (i, p) in die.enumerated() {
-            let tangent = die[(i + 1) % die.count] - die[(i + die.count - 1) % die.count]
-            let normal = SIMD2(tangent.y, -tangent.x) / (tangent * tangent).sum().squareRoot()
-            let x = Float(p.x), y = Float(p.y)
-            let rough = Double(filingNoise(x * 19, y * 19, seed: 83))
-            let scuff = Double(filingNoise(x * 4, y * 4, seed: 109))
-            let offset = 0.008 * rough + 0.005 * scuff
-            func point(_ shift: Double) -> CGPoint {
-                let q = p + normal * (offset + shift)
-                return CGPoint(x: q.x, y: q.y)
-            }
-            lip.append(point(0.018 + 0.022 * max(scuff, 0)))
-            cut.append(point(0))
-            opening.append(point(-0.012))
-        }
-        for (outline, coverage) in [(lip, 0.13), (cut, 0.68), (opening, 1.0)] {
-            context.setAlpha(coverage)
-            context.addLines(between: outline)
-            context.closePath()
-            context.fillPath()
-        }
     }
 
     /// Nominal die in millimetres across and along the film. The browser traces this same

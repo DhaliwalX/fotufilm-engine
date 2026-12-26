@@ -40,10 +40,9 @@ public enum UnexposedEdge {
     }
 
     /// Distance from the gate edge to the camera's aperture plate, where the gate's shadow forms.
-    /// The aperture mask sits in front of the emulsion by about the step between the film's outer
-    /// and inner rails, roughly one support thickness. A representative figure, not a measurement
-    /// of any one camera; see docs/print-frame-model.md.
-    public static let gateSeparationMM: Float = 0.15
+    /// Chosen so the edge is as soft as on developed 135 frames, whose picture edges take 0.11 to
+    /// 0.16 mm from 10% to 90%; not a measurement of any one camera. See docs/print-frame-model.md.
+    public static let gateSeparationMM: Float = 0.3
     /// The taking aperture the gate's penumbra is drawn for when the picture does not record one.
     /// Each point of the lens's exit pupil casts the gate edge at a different place, so the
     /// shadow's blur is the pupil's cone over the separation: about `gateSeparationMM / fNumber`
@@ -120,8 +119,9 @@ public enum UnexposedEdge {
 
     /// Displacement into the picture, in pixels. The gate stays fixed on the camera, so the
     /// coordinate runs along each rail from the aperture, independent of crop padding, tile,
-    /// grain seed and resolution. One unit is the nominal 0.15 mm corner radius. These are
-    /// representative wear scales, not measurements. Keep in sync with gate_rail in Exposure.h
+    /// grain seed and resolution. One unit is the nominal 0.15 mm corner radius. Full-frame
+    /// prints show rails straight to about 0.02 mm with no visible tooth, so it only wanders
+    /// slowly and by about 0.01 mm. Keep in sync with gate_rail in Exposure.h
     /// and gateRail in spectral_math.slang.
     private static func gateRail(_ along: Float, corner: Float, side: UInt32) -> Float {
         guard corner > 0 else { return 0 }
@@ -138,13 +138,12 @@ public enum UnexposedEdge {
             let a = sample(i)
             return a + (sample(i &+ 1) - a) * (f * f * (3 - 2 * f))
         }
-        // Shallow machining marks with a finer, uneven tooth. No isolated spikes.
-        return corner * (0.095 * noise(0.05, 0) + 0.055 * noise(0.35, 4)
-            + 0.032 * noise(1.6, 8) + 0.018 * noise(5, 12))
+        return corner * (0.05 * noise(0.05, 0) + 0.02 * noise(0.35, 4))
     }
 
     /// Signed distance projected to the nominal pupil shadow, positive outside. A slight
-    /// angular misregistration moves opposing rails together. Each bows gently, while the
+    /// angular misregistration moves opposing rails together. Each bows gently and eases into the
+    /// picture over its last millimetre, as the edges of developed 135 frames do, while the
     /// film's varying separation from the gate broadens the shadow towards the middle.
     /// Bound the tilt on panoramic gates. Round the intersection after moving both rails.
     public static func gateDistance(x: Float, y: Float, aperture: (left: Float, top: Float, right: Float,
@@ -157,11 +156,20 @@ public enum UnexposedEdge {
         let u = min(max((right - left) / width, -1), 1)
         let v = min(max((bottom - top) / height, -1), 1)
         let tilt = min(0.0011, 0.32 * corner / max(width, height))
+        // Over the last millimetre of each rail the edge eases into the picture by up to about
+        // 0.1 mm, a little differently at every corner, before the corner itself turns.
+        func ease(_ position: Float, _ length: Float, _ depth: Float) -> Float {
+            let near = max(0, 1 - (1 - abs(position)) * length / max(13 * corner, 1e-6))
+            return corner * depth * near * near
+        }
+        let across: Float = u < 0 ? -1 : 1, down: Float = v < 0 ? -1 : 1
         let dx = max(left, right) + (left > right ? 1 : -1) * tilt * height * v
-            + corner * (0.25 * v * v - 0.10)
+            + corner * (0.10 * v * v - 0.04)
+            + ease(v, height, 0.60 + 0.14 * across - 0.10 * down + 0.08 * across * down)
             + gateRail(-top, corner: corner, side: left > right ? 0 : 1)
         let dy = max(top, bottom) + (top > bottom ? -1 : 1) * tilt * width * u
-            + corner * (0.39 * u * u - 0.16)
+            + corner * (0.15 * u * u - 0.06)
+            + ease(u, width, 0.55 - 0.09 * across + 0.12 * down + 0.10 * across * down)
             + gateRail(-left, corner: corner, side: top > bottom ? 2 : 3)
         let separation = 1.21 + 0.13 * u + 0.09 * v - 0.15 * u * u
         return roundedDistance(dx: dx, dy: dy, corner: corner) / separation

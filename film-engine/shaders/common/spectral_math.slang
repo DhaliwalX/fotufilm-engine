@@ -444,10 +444,15 @@ float gateNoise(float u, uint seed)
 float gateRail(float along, float corner, uint side)
 {
     float t = max(along, 0.0f) / max(corner, 1.0e-6f);
-    return corner * (0.095f * gateNoise(t * 0.05f, side)
-        + 0.055f * gateNoise(t * 0.35f, side + 4u)
-        + 0.032f * gateNoise(t * 1.6f, side + 8u)
-        + 0.018f * gateNoise(t * 5.0f, side + 12u));
+    return corner * (0.05f * gateNoise(t * 0.05f, side)
+        + 0.02f * gateNoise(t * 0.35f, side + 4u));
+}
+
+// The last millimetre of each rail eases into the picture by up to about 0.1 mm.
+float gateEase(float position, float along, float corner, float depth)
+{
+    float near = max(0.0f, 1.0f - (1.0f - abs(position)) * along / max(13.0f * corner, 1.0e-6f));
+    return corner * depth * near * near;
 }
 
 // Global frame coordinates keep the edge continuous across independently developed tiles.
@@ -457,7 +462,7 @@ float evalGateTransmission(float fx, float fy, float4 gateRect, float gateRadius
     float2 p = float2(fx, fy) + 0.5f;
     float2 lo = gateRect.xy - p, hi = p - gateRect.zw;
     float2 d = max(lo, hi);
-    // Rail displacement is bounded by one corner radius. Skip the hashes away from the edge.
+    // Rails move out by under half a corner radius and in by under 1.3. Skip the hashes away from the edge.
     float outer = max(d.x, d.y);
     if (outer > 1.4f * gateRadius + gateCorner) return 0.0f;
     if (outer < -1.4f * gateRadius - 2.0f * gateCorner) return 1.0f;
@@ -465,11 +470,14 @@ float evalGateTransmission(float fx, float fy, float4 gateRect, float gateRadius
     float2 uv = clamp((hi - lo) / size, -1.0f, 1.0f);
     float u = uv.x, v = uv.y;
     float tilt = min(0.0011f, 0.32f * gateCorner / max(size.x, size.y));
+    float across = u < 0.0f ? -1.0f : 1.0f, down = v < 0.0f ? -1.0f : 1.0f;
     d.x += (lo.x > hi.x ? 1.0f : -1.0f) * tilt * size.y * v
-        + gateCorner * (0.25f * v * v - 0.10f)
+        + gateCorner * (0.10f * v * v - 0.04f)
+        + gateEase(v, size.y, gateCorner, 0.60f + 0.14f * across - 0.10f * down + 0.08f * across * down)
         + gateRail(-lo.y, gateCorner, lo.x > hi.x ? 0u : 1u);
     d.y += (lo.y > hi.y ? -1.0f : 1.0f) * tilt * size.x * u
-        + gateCorner * (0.39f * u * u - 0.16f)
+        + gateCorner * (0.15f * u * u - 0.06f)
+        + gateEase(u, size.x, gateCorner, 0.55f - 0.09f * across + 0.12f * down + 0.10f * across * down)
         + gateRail(-lo.x, gateCorner, lo.y > hi.y ? 2u : 3u);
     float separation = 1.21f + 0.13f * u + 0.09f * v - 0.15f * u * u;
     float2 q = d + gateCorner;

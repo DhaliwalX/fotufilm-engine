@@ -9101,35 +9101,59 @@
   },
   "edgePrinting": [
     {
+      "dx": {
+        "part1": 96,
+        "part2": 12,
+        "source": "https://mips.di.unimi.it/photofire/archive/additional_material/IIIA_DX_Codes_for_135-size_film_2009.pdf"
+      },
       "formatID": "35mm",
       "marks": [
         {
+          "face": "bold",
           "heightMM": 1.15,
-          "text": "KODAK GB 200-7",
-          "widthMM": 10.78,
-          "xMM": 12,
-          "yMM": 33.3
+          "text": "KODAK",
+          "widthMM": 6.63,
+          "xMM": 17.54,
+          "yMM": 33.31
         },
         {
-          "heightMM": 1.4,
+          "face": "medium",
+          "heightMM": 1.15,
+          "text": "GB 200-7",
+          "widthMM": 7.48,
+          "xMM": 25.39,
+          "yMM": 33.31
+        },
+        {
+          "face": "bold",
+          "heightMM": 1.15,
           "text": "1",
-          "widthMM": 0.7,
-          "xMM": 9,
-          "yMM": 33.15
+          "widthMM": 1.16,
+          "xMM": 9.95,
+          "yMM": 33.31
         },
         {
-          "heightMM": 1.4,
+          "face": "bold",
+          "heightMM": 1.35,
           "text": "1",
-          "widthMM": 0.7,
-          "xMM": 9,
-          "yMM": 0.35
+          "widthMM": 1.32,
+          "xMM": 9.53,
+          "yMM": 0.3
         },
         {
-          "heightMM": 1.05,
+          "face": "bold",
+          "heightMM": 0.88,
           "text": "1A",
-          "widthMM": 1.45,
-          "xMM": 28,
-          "yMM": 0.4
+          "widthMM": 2.2,
+          "xMM": 27.15,
+          "yMM": 0.85
+        },
+        {
+          "heightMM": 0.42,
+          "text": "→",
+          "widthMM": 3.75,
+          "xMM": 25.5,
+          "yMM": 0.2
         }
       ],
       "sources": [
@@ -9139,25 +9163,65 @@
     },
     {
       "formatID": "120",
+      "frameMM": 62.8,
       "marks": [
         {
-          "heightMM": 1.3,
-          "text": "KODAK 200",
-          "widthMM": 7.65,
-          "xMM": 7,
-          "yMM": 58.95
+          "face": "bold",
+          "heightMM": 1.2,
+          "repeatMM": 50.8,
+          "spaced": true,
+          "text": "KODAK",
+          "widthMM": 7.1,
+          "xMM": 37.1,
+          "yMM": 59.4
         },
         {
-          "heightMM": 1.4,
+          "face": "bold",
+          "heightMM": 1.2,
+          "repeatMM": 50.8,
+          "text": "200",
+          "widthMM": 2.83,
+          "xMM": 47.45,
+          "yMM": 59.4
+        },
+        {
+          "counts": true,
+          "face": "bold",
+          "heightMM": 1.2,
+          "repeatMM": 50.8,
+          "text": "41",
+          "widthMM": 2.45,
+          "xMM": 17.9,
+          "yMM": 59.4
+        },
+        {
+          "heightMM": 1.1,
+          "text": "►",
+          "widthMM": 2.15,
+          "xMM": 30.3,
+          "yMM": 0.45
+        },
+        {
+          "counts": true,
+          "face": "bold",
+          "heightMM": 1.2,
           "text": "1",
-          "widthMM": 0.8,
-          "xMM": 12,
+          "widthMM": 1.2,
+          "xMM": 33.6,
+          "yMM": 0.4
+        },
+        {
+          "heightMM": 1.1,
+          "text": "►",
+          "widthMM": 2.15,
+          "xMM": 60.0,
           "yMM": 0.45
         }
       ],
       "sources": [
         "https://www.kodakprofessional.com/photographers/film/color/kodak-professional-gold-film-120-format/514",
-        "https://www.flickr.com/photos/der_seb/55474615731/"
+        "https://www.flickr.com/photos/der_seb/55474615731/",
+        "https://www.flickr.com/photos/199429216@N05/54586162453/"
       ]
     }
   ],

@@ -245,7 +245,7 @@ void verify(const std::string &name, Stage &s, const Buffer<float> &out) {
             low = std::min(low, at(i, 1));
             high = std::max(high, at(i, 1));
         }
-        check(low < 0.2f && high > 0.8f, name + ": rail modulates exposure");
+        check(high - low > 0.05f, name + ": rail modulates exposure");
     } else if (name == "automatic_negative") {
         for (int i = 0; i < kSamples; ++i) {
             check(std::isfinite(at(i, 0)) && at(i, 0) >= 0 && at(i, 0) <= 1, name + ": finite display range");
