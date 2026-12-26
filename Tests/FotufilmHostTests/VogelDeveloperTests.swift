@@ -1365,5 +1365,48 @@ final class VogelDeveloperTests: XCTestCase {
                              "Manual printExposure +1 EV must brighten midtones cleanly under Fixed print tone")
         XCTAssertLessThan(enduraBright.maxCode, 255, "Brightened +1 EV print must remain unclipped")
     }
+
+    /// Metered through the lens, a neutral density gives back exactly the light it takes, so the
+    /// scene meter behind Auto Levels and Lab Scan must read the same frame with it or without it.
+    func testMeteredNeutralDensityLeavesMeteredPrintsAlone() throws {
+        let engine = try HostEngine()
+        try engine.setRenderEngine("vogel")
+
+        let width = 64, height = 48
+        let scene = makeTestScene(width: width, height: height)
+
+        func meanGreen(_ stockID: String, paper: PrintPaper, filters: LensFilterStack) throws -> Double {
+            var opts = FotufilmEngine.Options()
+            opts.paper = paper
+            opts.digitalReference = .autoLevels
+            opts.grainScale = 0
+            opts.lensFilters = filters
+            var out = [UInt8](repeating: 0, count: width * height * 4)
+            try out.withUnsafeMutableBytes { buf in
+                try engine.develop(
+                    scene, width: width, height: height, film: try XCTUnwrap(engine.stock(stockID)), options: opts,
+                    into: .init(maxEdge: 0, format: .rgba8DisplayP3, pixels: buf.baseAddress!,
+                                rowBytes: width * 4, capacity: buf.count)
+                )
+            }
+            return stride(from: 1, to: out.count, by: 4).reduce(0.0) { $0 + Double(out[$1]) }
+                / Double(width * height)
+        }
+
+        let threeStops = LensFilter.neutralDensity(0.9)
+        for stockID in ["hp5plus400", "portra400"] {
+            for paper in [PrintPaper.screen, .labScan] {
+                let bare = try meanGreen(stockID, paper: paper, filters: LensFilterStack())
+                let metered = try meanGreen(stockID, paper: paper,
+                                            filters: LensFilterStack(threeStops, compensation: .throughTheLens))
+                let unmetered = try meanGreen(stockID, paper: paper,
+                                              filters: LensFilterStack(threeStops, compensation: .none))
+                XCTAssertEqual(metered, bare, accuracy: 4,
+                               "\(stockID) on \(paper): a metered neutral density must not show")
+                XCTAssertLessThan(unmetered, bare - 20,
+                                  "\(stockID) on \(paper): an uncompensated one must darken the print")
+            }
+        }
+    }
     #endif
 }
