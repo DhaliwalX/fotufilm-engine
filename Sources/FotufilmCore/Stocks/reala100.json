@@ -6031,7 +6031,7 @@
           }
         ],
         "exposureIndex": 200,
-        "label": "Push 1 \u00b7 EI 200 \u00b7 3:45",
+        "label": "Push 1 · EI 200 · 3:45",
         "stops": 1,
         "timeMinutes": 3.75
       },
@@ -9025,7 +9025,7 @@
           }
         ],
         "exposureIndex": 400,
-        "label": "Push 2 \u00b7 EI 400 \u00b7 4:15",
+        "label": "Push 2 · EI 400 · 4:15",
         "stops": 2,
         "timeMinutes": 4.25
       }
@@ -10451,5 +10451,5 @@
       0.31410609
     ]
   },
-  "subtitle": "Fujifilm \u00b7 color negative"
+  "subtitle": "Fujifilm · color negative"
 }

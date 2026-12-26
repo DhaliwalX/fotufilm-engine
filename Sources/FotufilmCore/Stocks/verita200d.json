@@ -6021,7 +6021,7 @@
           }
         ],
         "exposureIndex": 100,
-        "label": "Pull 1 \u00b7 EI 100 \u00b7 2:30",
+        "label": "Pull 1 · EI 100 · 2:30",
         "stops": -1,
         "timeMinutes": 2.5
       },
@@ -9005,7 +9005,7 @@
           }
         ],
         "exposureIndex": 400,
-        "label": "Push 1 \u00b7 EI 400 \u00b7 3:40",
+        "label": "Push 1 · EI 400 · 3:40",
         "stops": 1,
         "timeMinutes": 3.6667
       },
@@ -11989,7 +11989,7 @@
           }
         ],
         "exposureIndex": 800,
-        "label": "Push 2 \u00b7 EI 800 \u00b7 4:40",
+        "label": "Push 2 · EI 800 · 4:40",
         "stops": 2,
         "timeMinutes": 4.6667
       }
@@ -13263,5 +13263,5 @@
       0.31248496
     ]
   },
-  "subtitle": "Kodak \u00b7 motion picture"
+  "subtitle": "Kodak · motion picture"
 }
