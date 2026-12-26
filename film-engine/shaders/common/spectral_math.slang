@@ -456,12 +456,12 @@ float gateEase(float position, float along, float corner, float depth)
 }
 
 // How far a movie camera's aperture plate stands out along one side, `tooth` pixels rms. The cut is
-// the camera's own, so it is the same on every frame; it turns about every six times its depth, as
-// in overscanned 8 mm film.
+// the camera's own, so it is the same on every frame; it wanders over some 20 to 60 times its
+// depth and less over shorter lengths, as in overscanned 8 mm film.
 float plateTooth(float along, float tooth, uint side)
 {
-    return tooth * (1.8f * gateNoise(along / (12.0f * tooth), side + 8u)
-        + gateNoise(along / (4.5f * tooth), side + 12u));
+    return tooth * (1.9f * gateNoise(along / (18.0f * tooth), side + 8u)
+        + 0.8f * gateNoise(along / (7.0f * tooth), side + 12u));
 }
 
 // Global frame coordinates keep the edge continuous across independently developed tiles.
