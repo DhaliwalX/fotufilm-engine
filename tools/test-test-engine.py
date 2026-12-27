@@ -32,6 +32,13 @@ class RunnerTests(unittest.TestCase):
                     self.assertEqual(owners.setdefault(name, index), index)
         self.assertEqual(engine.partition([], 4, {}), [])
 
+    def test_halide_tests_are_left_out_and_stale_names_are_refused(self):
+        tests = ["M.A/a", "M.A/b", "M.B/a"]
+        self.assertEqual(engine.without_halide(tests, ["M.A/b"]), ["M.A/a", "M.B/a"])
+        with self.assertRaises(ValueError):
+            engine.without_halide(tests, ["M.A/gone"])
+        self.assertEqual(engine.without_halide(tests, ["M.A/gone"], complete=False), tests)
+
     def test_measured_costs_balance_whole_classes(self):
         groups = engine.partition(["M.A/a", "M.B/b", "M.C/c", "M.D/d"], 2,
                                   {"M.A/a": 9, "M.B/b": 8, "M.C/c": 2, "M.D/d": 1})

@@ -9,6 +9,7 @@ Open-source engine, cross-platform darkroom, browser editor, and plug-ins for Da
 <p>
   <a href="https://fotufilm.com/demo/"><strong>Try in Browser (WebGPU)</strong></a> ·
   <a href="https://github.com/DhaliwalX/fotufilm-engine/releases/latest/download/Fotufilm-macOS.pkg"><strong>Download for Mac</strong></a> ·
+  <a href="https://github.com/DhaliwalX/fotufilm-engine/releases/download/v2.0-beta.3/Fotufilm-Windows-x86_64.zip"><strong>Windows (alpha)</strong></a> ·
   <a href="https://github.com/DhaliwalX/fotufilm-engine/releases/latest"><strong>Linux AppImage</strong></a> ·
   <a href="https://fotufilm.com/how-to-use.html">How to Use</a> ·
   <a href="https://fotufilm.com/documentation.html">Documentation</a>
@@ -21,8 +22,8 @@ Open-source engine, cross-platform darkroom, browser editor, and plug-ins for Da
 </p>
 
 <p>
-  <img src="docs/assets/readme/hero-fuji.jpg" alt="Mount Fuji framed through a train window, developed on Ilford Delta 3200 Professional with a Wratten yellow filter" width="100%" /><br />
-  <sub><strong>Mount Fuji</strong> · Ilford Delta 3200 Professional with Wratten yellow filter</sub>
+  <img src="docs/assets/readme/hero-fuji.jpg" alt="Mount Fuji through a train window on 120 Ilford Delta 3200 Professional, two 6×6 frames wide, developed with a Wratten yellow filter and shown with the film's edge printing" width="100%" /><br />
+  <sub><strong>Mount Fuji</strong> · Ilford Delta 3200 Professional with Wratten yellow filter, 120 film, two 6×6 frames wide</sub>
 </p>
 
 </div>
@@ -39,6 +40,7 @@ The same physically modelled engine runs in real time on GPU across Metal, WebGP
 | --- | --- | --- |
 | **Browser (WebGPU)** | Full darkroom for stills (up to 120 MP), video, and scanned negatives — runs locally on your GPU | [fotufilm.com/demo](https://fotufilm.com/demo/) |
 | **macOS** (Apple silicon, macOS 14+) | Fotufilm Desktop app plus DaVinci Resolve, Final Cut Pro, and Lightroom Classic plug-ins | [Fotufilm-macOS.pkg](https://github.com/DhaliwalX/fotufilm-engine/releases/latest/download/Fotufilm-macOS.pkg) |
+| **Windows** (alpha; 64-bit Intel or AMD, Windows 10+, Vulkan 1.1) | Early version of Fotufilm Desktop for photos, from the 2.0 beta. No movies or plug-ins yet. Unzip it and open `fotufilm.exe`; it isn't signed, so Windows may show a warning | [Fotufilm-Windows-x86_64.zip](https://github.com/DhaliwalX/fotufilm-engine/releases/download/v2.0-beta.3/Fotufilm-Windows-x86_64.zip) |
 | **Linux** (x86-64, CUDA & Vulkan) | Fotufilm Desktop AppImage plus DaVinci Resolve OpenFX plug-in (`--install-ofx-plugin`) | [GitHub Releases](https://github.com/DhaliwalX/fotufilm-engine/releases/latest) |
 | **iPhone & iPad** (iOS / iPadOS 18+) | Live film viewfinder, RAW capture, photo and video darkroom | [App Store](https://apps.apple.com/app/id6792911908) |
 
@@ -48,36 +50,36 @@ All open-source releases include **49 film profiles** under [CC BY-SA 4.0](licen
 
 ## Film simulation & optical printing
 
-Every image below is developed directly from a camera RAW through Fotufilm with its physical grain model — no LUTs, overlays, or retouching.
+Every image below is developed from a camera RAW in Fotufilm with its physical grain model, without LUTs or retouching. The film borders are Fotufilm's too, drawn to the film's real dimensions with the edge lettering, frame numbers, and DX codes documented for each stock. To add one to a photo on a Mac, iPhone, or iPad, or in the browser, choose **Film Border** or **Film Border Positive** in the Print panel.
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/assets/readme/sim-vision500t-2383.jpg" alt="Night izakaya developed on Kodak Vision3 500T and printed onto Kodak Vision 2383" width="100%" /><br />
+      <img src="docs/assets/readme/sim-vision500t-2383.jpg" alt="Night izakaya on a 35 mm frame of Kodak Vision3 500T, printed onto Kodak Vision 2383, with its film border" width="100%" /><br />
       <sub><strong>Kodak Vision3 500T → Kodak Vision 2383</strong> · Cinema tungsten negative printed onto release print film</sub>
     </td>
     <td width="50%" valign="top">
-      <img src="docs/assets/readme/sim-velvia50.jpg" alt="Kyoto rooftops at sunset developed on Fujichrome Velvia 50" width="100%" /><br />
+      <img src="docs/assets/readme/sim-velvia50.jpg" alt="Kyoto rooftops at sunset on a 35 mm frame of Fujichrome Velvia 50, with its film border" width="100%" /><br />
       <sub><strong>Fujichrome Velvia 50</strong> · Daylight colour reversal slide</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/assets/readme/sim-gold200.jpg" alt="Rainy Japanese alleyway developed on Kodak Gold 200" width="100%" /><br />
+      <img src="docs/assets/readme/sim-gold200.jpg" alt="Rainy Japanese alleyway on a 35 mm frame of Kodak Gold 200, with its film border" width="100%" /><br />
       <sub><strong>Kodak Gold 200</strong> · Daylight colour negative</sub>
     </td>
     <td width="50%" valign="top">
-      <img src="docs/assets/readme/sim-trix400.jpg" alt="Stone statue against sky developed on Kodak Tri-X 400" width="100%" /><br />
+      <img src="docs/assets/readme/sim-trix400.jpg" alt="Stone statue against sky on a 35 mm frame of Kodak Tri-X 400, with its film border" width="100%" /><br />
       <sub><strong>Kodak Tri-X 400</strong> · Panchromatic black-and-white silver</sub>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/assets/readme/sim-portra400-ektacolor.jpg" alt="Old Montreal stone storefront developed on Kodak Portra 400 with a Wratten 81C warming filter onto Kodak Ektacolor Edge" width="100%" /><br />
+      <img src="docs/assets/readme/sim-portra400-ektacolor.jpg" alt="Old Montreal stone storefront on a 35 mm frame of Kodak Portra 400 with a Wratten 81C warming filter, printed onto Kodak Ektacolor Edge, with its film border" width="100%" /><br />
       <sub><strong>Kodak Portra 400 + Wratten 81C → Kodak Ektacolor Edge</strong> · Spectral warming filter printed onto RA-4 colour paper</sub>
     </td>
     <td width="50%" valign="top">
-      <img src="docs/assets/readme/sim-kodachrome64.jpg" alt="Place Jacques-Cartier in Montreal developed on Kodak Kodachrome 64" width="100%" /><br />
+      <img src="docs/assets/readme/sim-kodachrome64.jpg" alt="Place Jacques-Cartier in Montreal on a 35 mm frame of Kodak Kodachrome 64, with its film border" width="100%" /><br />
       <sub><strong>Kodak Kodachrome 64</strong> · Daylight colour reversal</sub>
     </td>
   </tr>
@@ -85,16 +87,16 @@ Every image below is developed directly from a camera RAW through Fotufilm with 
 
 ### The darkroom workspace
 
-Choose a stock and physical gauge (`Super 8`, `16 mm`, `Super 35`, `35 mm`, `120`, `4×5`, `instax`), shape exposure, spectral lens filters (Wratten colour filters and optical diffusion), push/pull, bleach bypass, reciprocity, and expiry, then time the print with optical exposure, CC filtration, or cinema printer points while watching the live tone curve update in real time.
+Choose a stock and physical gauge (`Super 8`, `16 mm`, `Super 35`, `35 mm`, `120`, `4×5`, `instax`), shape exposure, spectral lens filters (Wratten colour filters and optical diffusion), push/pull, bleach bypass, reciprocity, and expiry, then time the print with optical exposure, CC filtration, or cinema printer points while the histogram and optional tone curve update as you work.
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/assets/readme/app-darkroom-film.jpg" alt="Fotufilm Desktop developing a camera RAW on Velvia 50 with live tone curve and film gauge picker" width="100%" /><br />
-      <sub><strong>Film &amp; gauge</strong> · Live tone curve, 49 stocks, physical formats, halation, and film condition</sub>
+      <img src="docs/assets/readme/app-darkroom-film.jpg" alt="Fotufilm Desktop developing a camera RAW on Velvia 50 in a 35 mm film border, with the histogram and film format controls" width="100%" /><br />
+      <sub><strong>Film &amp; Lab</strong> · Histogram, 49 stocks, film formats, push, expiry, grain, and glow</sub>
     </td>
     <td width="50%" valign="top">
-      <img src="docs/assets/readme/app-darkroom-print.jpg" alt="Fotufilm Desktop Print panel timing Vision3 500T onto Kodak Vision 2383" width="100%" /><br />
+      <img src="docs/assets/readme/app-darkroom-print.jpg" alt="Fotufilm Desktop Print panel timing Vision3 500T onto Kodak Vision 2383 in a 35 mm film border" width="100%" /><br />
       <sub><strong>Optical print timing</strong> · Print exposure, Balance on Grey, CC filtration, and highlight/shadow print control</sub>
     </td>
   </tr>
