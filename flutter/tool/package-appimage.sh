@@ -84,6 +84,12 @@ for plugin in libheif-libde265.so libheif-aomdec.so libheif-dav1d.so; do
     bundle "$plugins/$plugin" >> "$OUT/bundled.txt"
   fi
 done
+# The system's own plug-in is no substitute: one built for a newer libheif does not load in this one,
+# and HEIC photographs would not open there.
+[[ -f "$APP/heif-plugins/libheif-libde265.so" ]] || {
+  echo "error: no HEVC decoder for libheif in $plugins (apt install libheif-plugin-libde265)" >&2
+  exit 1
+}
 
 # The carried libraries look for one another in the image. A RUNPATH serves only its own object's
 # NEEDED entries, so the engine's $ORIGIN does not reach libOpenEXR's libIlmThread and libIex,

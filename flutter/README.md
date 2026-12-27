@@ -134,7 +134,8 @@ with a toolchain from swift.org. `FOTUFILM_SWIFT_STDLIB=static` or `dynamic` cho
 The engine opens, scans and exports stills through the system's codec libraries
 (`Sources/CFotufilmCodecs`). On Ubuntu: `apt install libjpeg-turbo8-dev libpng-dev libtiff-dev
 libraw-dev liblcms2-dev libopenexr-dev libheif-dev`, with `libheif-plugin-libde265` and
-`libheif-plugin-x265` for HEIC at run time. The AppImage carries libjpeg-turbo 3 rather than the
+`libheif-plugin-x265` for HEIC at run time. Packing the AppImage needs the first of them, which the
+image carries so that HEIC photographs open whatever libheif the system has. The AppImage carries libjpeg-turbo 3 rather than the
 build host's libjpeg, because the system's libtiff binds to the carried copy and newer
 distributions build libtiff against libjpeg-turbo 3; `tools/build-libjpeg-turbo-linux.sh` builds it
 from the pinned release when the image is packed, which needs `cmake` and `nasm`. Packing also
