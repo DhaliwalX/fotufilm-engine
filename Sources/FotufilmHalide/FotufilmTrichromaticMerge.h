@@ -1,8 +1,9 @@
 #ifndef FOTUFILM_TRICHROMATIC_MERGE_H
 #define FOTUFILM_TRICHROMATIC_MERGE_H
-// A trichromatic scan's layer and merge in plain C++, for a build that develops on Vogel alone and
-// links no Halide. The arithmetic is Pipeline/Trichromatic.h's, step for step and without fused
-// multiply-adds, so the merged file is the same. Included once, after FotufilmTrichromaticMeasure.h.
+// A trichromatic scan's layer and merge in plain C++, for a build that links no Halide, such as
+// one that develops on Vogel alone. The arithmetic is Pipeline/Trichromatic.h's, step for step and
+// without fused multiply-adds, so the merged file is the same. Included once, after
+// FotufilmTrichromaticMeasure.h.
 #include "FotufilmTrichromaticMeasure.h"
 
 namespace fotufilm::trichromatic {
