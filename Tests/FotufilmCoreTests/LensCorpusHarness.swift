@@ -204,6 +204,24 @@ final class LensCorpusHarness: XCTestCase {
         XCTAssertGreaterThan(checked, 0, "no raw in the corpus names its camera")
     }
 
+    /// The same files record no lens, aperture or date either, unless their type is given.
+    func testACapturesShotReadsAlikeFromItsBytesAndItsFile() throws {
+        var checked = 0
+        for url in try corpus.filter({ RawDecode.isRaw(url: $0) }) {
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let file = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
+                  let exif = file[kCGImagePropertyExifDictionary as String] as? [String: Any]
+            else { continue }
+            checked += 1
+            let read = RawDecode.properties(data: try mapped(url), identifierHint: hint(for: url))
+            let shot = read?[kCGImagePropertyExifDictionary as String] as? [String: Any]
+            XCTAssertEqual(shot.map { $0 as NSDictionary }, exif as NSDictionary,
+                           url.lastPathComponent)
+            XCTAssertEqual(LensShot(capture: read), LensShot(capture: file), url.lastPathComponent)
+        }
+        XCTAssertGreaterThan(checked, 0, "no raw in the corpus records its shot")
+    }
+
     func testWhetherTheDecoderOffersToCorrectTheseFiles() throws {
         var offered = 0, asked = 0
         for url in spread(try corpus.filter { RawDecode.isRaw(url: $0) }, limit) {

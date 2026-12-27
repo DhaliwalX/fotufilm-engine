@@ -352,6 +352,22 @@ public enum RawDecode {
         return cameraIdentity(source: CGImageSourceCreateWithData(data as CFData, nil))
     }
 
+    /// What the file records of its shot, as ImageIO's property dictionaries, read under the type
+    /// the importer knows it by where that says more: a TIFF-based raw's bytes alone can open as
+    /// a plain TIFF that records nothing.
+    public static func properties(data: Data, identifierHint: String? = nil) -> [String: Any]? {
+        func read(_ options: CFDictionary?) -> [String: Any]? {
+            CGImageSourceCreateWithData(data as CFData, options)
+                .flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [String: Any] }
+        }
+        if let identifierHint,
+           let named = read([kCGImageSourceTypeIdentifierHint: identifierHint] as CFDictionary),
+           named[kCGImagePropertyExifDictionary as String] != nil {
+            return named
+        }
+        return read(nil)
+    }
+
     /// The same record read off a file on disk, for the CLI path.
     public static func cameraIdentity(url: URL) -> CameraIdentity? {
         cameraIdentity(source: CGImageSourceCreateWithURL(url as CFURL, nil))
