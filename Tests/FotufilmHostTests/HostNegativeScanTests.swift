@@ -790,6 +790,8 @@ final class HostNegativeScanTests: XCTestCase {
         XCTAssertEqual(whole.json["naturalWidth"] as? Int, width)
     }
 
+    #endif
+
     /// Writes `samples`, interleaved 16-bit RGB, as an uncompressed TIFF with no profile.
     private func writeUntaggedTIFF(_ samples: [UInt16], width: Int, height: Int, to url: URL) throws {
         var bytes: [UInt8] = Array("II".utf8) + [42, 0, 8, 0, 0, 0]
@@ -810,6 +812,20 @@ final class HostNegativeScanTests: XCTestCase {
         bytes += long(0) + short(16) + short(16) + short(16)
         for v in samples { bytes += short(Int(v)) }
         try Data(bytes).write(to: url)
+    }
+
+    /// Spearman's rank correlation: 1 where one rises wherever the other does.
+    private func rankCorrelation(_ a: [Double], _ b: [Double]) -> Double {
+        func ranks(_ values: [Double]) -> [Double] {
+            var ranks = [Double](repeating: 0, count: values.count)
+            for (rank, index) in values.indices.sorted(by: { values[$0] < values[$1] }).enumerated() {
+                ranks[index] = Double(rank)
+            }
+            return ranks
+        }
+        let mean = Double(a.count - 1) / 2
+        let pairs = zip(ranks(a), ranks(b)).map { ($0 - mean, $1 - mean) }
+        return pairs.reduce(0) { $0 + $1.0 * $1.1 } / pairs.reduce(0) { $0 + $1.0 * $1.0 }
     }
 
     /// Import Trichromatic Scan: three exposures, chosen by the host's panel, merge into a scan
@@ -874,11 +890,29 @@ final class HostNegativeScanTests: XCTestCase {
         XCTAssertEqual(opened.json["naturalWidth"] as? Int, width)
         XCTAssertNotNil(opened.json["negative"])
 
+        // The merged scan prints as any negative does, in every channel: denser film brighter.
+        let handle = try XCTUnwrap(opened.json["handle"] as? Int)
+        let print = try develop(service, request(handle))
+        XCTAssertEqual([print.width, print.height], [width, height])
+        var densities: [Double] = [], prints: [SIMD3<Double>] = []
+        for y in stride(from: 40, to: height - 40, by: 7) {
+            for x in stride(from: 40, to: width - 40, by: 7) {
+                densities.append(-log10(film(Double(x), Double(y))))
+                let i = (y * width + x) * 4
+                prints.append(SIMD3(Double(print.rgba[i]), Double(print.rgba[i + 1]),
+                                    Double(print.rgba[i + 2])))
+            }
+        }
+        for c in 0..<3 {
+            XCTAssertGreaterThan(rankCorrelation(densities, prints.map { $0[c] }), 0.95, "channel \(c)")
+        }
+
         XCTAssertThrowsError(try call(service, "mergeTrichromatic", ["paths": Array(paths.prefix(2))])) {
             XCTAssertTrue(String(describing: $0).contains("do not group into frames"))
         }
     }
 
+    #if canImport(ImageIO)
     /// A document names the camera its scan is read as taken with: a measured one where the
     /// decoder says the matrix it used, the generic one otherwise.
     func testADocumentSaysWhatItsScanIsReadAsTakenWith() {

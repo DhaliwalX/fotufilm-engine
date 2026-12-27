@@ -1,7 +1,7 @@
 // The measuring half of a trichromatic scan (FotufilmTrichromatic.h): which light each exposure
 // was made under, how exposures group into frames, how the layers line up, and the merged file's
 // header. Pixels are only read here, on reduced copies and on patches; the per-pixel layer and
-// merge are Halide (Pipeline/Trichromatic.h).
+// merge are Halide (Pipeline/Trichromatic.h), or plain C++ without it (FotufilmTrichromaticMerge.h).
 //
 // Each binary includes this once, from the file that defines its Halide entry points
 // (FotufilmNegativeScan.cpp, FotufilmHalideIOS.cpp, FotufilmHalideLinux.cpp, the browser's

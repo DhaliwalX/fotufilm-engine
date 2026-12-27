@@ -244,5 +244,7 @@ let package = Package(
             name: "FotufilmImagingTests",
             dependencies: ["FotufilmImaging"]
         ),
-    ] + vogelTargetList + benchmarkTargets
+    ] + vogelTargetList + benchmarkTargets,
+    // A build without Halide sets no -std of its own.
+    cxxLanguageStandard: .cxx17
 )
