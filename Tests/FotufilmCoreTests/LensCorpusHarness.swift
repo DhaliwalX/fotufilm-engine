@@ -191,6 +191,19 @@ final class LensCorpusHarness: XCTestCase {
         XCTAssertGreaterThan(checked, 0, "no ARW in the corpus")
     }
 
+    /// Some raws open as a plain TIFF that names no camera unless their type is given.
+    func testReadingACaptureNamesTheCameraItsFileNames() throws {
+        var checked = 0
+        for url in try corpus.filter({ RawDecode.isRaw(url: $0) }) {
+            guard let camera = RawDecode.cameraIdentity(url: url),
+                  let read = RawDecode.metadata(data: try mapped(url), identifierHint: hint(for: url))
+            else { continue }
+            checked += 1
+            XCTAssertEqual(read.camera, camera, url.lastPathComponent)
+        }
+        XCTAssertGreaterThan(checked, 0, "no raw in the corpus names its camera")
+    }
+
     func testWhetherTheDecoderOffersToCorrectTheseFiles() throws {
         var offered = 0, asked = 0
         for url in spread(try corpus.filter { RawDecode.isRaw(url: $0) }, limit) {

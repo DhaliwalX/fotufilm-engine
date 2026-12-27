@@ -334,8 +334,7 @@ public enum RawDecode {
               let filter = filter(data: data, identifierHint: identifierHint)
         else { return nil }
         var read = metadata(of: filter)
-        read.camera = cameraIdentity(
-            source: CGImageSourceCreateWithData(data as CFData, nil))
+        read.camera = cameraIdentity(data: data, identifierHint: identifierHint)
         return read
     }
 
