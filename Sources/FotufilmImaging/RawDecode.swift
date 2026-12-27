@@ -764,9 +764,11 @@ public enum RawDecode {
     /// The sky marked in the RAW `data`; nil where the file marks none, or next to none.
     public static func sky(data: Data, identifierHint: String? = nil) -> Sky? {
         guard let filter = filter(data: data, identifierHint: identifierHint),
-              let matte = filter.semanticSegmentationSkyMatte,
-              !matte.extent.isInfinite, matte.extent.width >= 1, matte.extent.height >= 1
-        else { return nil }
+              let stored = filter.semanticSegmentationSkyMatte else { return nil }
+        configure(filter, recipe: Recipe(targetLongEdge: brightnessSampleEdge))
+        guard let decoded = filter.outputImage,
+              let matte = uprightMask(stored, orientation: filter.orientation,
+                                      over: decoded.extent.size) else { return nil }
         // Kept as bytes, so that a render does not read the file for it again.
         let width = Int(matte.extent.width), height = Int(matte.extent.height)
         let rowBytes = (width + 15) / 16 * 16
@@ -779,9 +781,7 @@ public enum RawDecode {
         }
         let mask = CIImage(bitmapData: bytes, bytesPerRow: rowBytes,
                            size: CGSize(width: width, height: height), format: .R8, colorSpace: nil)
-        configure(filter, recipe: Recipe(targetLongEdge: brightnessSampleEdge))
-        guard let decoded = filter.outputImage,
-              let light = samples(of: decoded, context: measurementContext,
+        guard let light = samples(of: decoded, context: measurementContext,
                                   colorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)),
               let covered = samples(of: mask, size: (light.width, light.height),
                                     context: maskContext, colorSpace: nil),
@@ -790,6 +790,18 @@ public enum RawDecode {
                                        .map { covered.pixels[$0] })
         else { return nil }
         return Sky(mask: mask, stops: stops)
+    }
+
+    /// A mask as the file stores it, turned as the picture is. Core Image turns the picture upright
+    /// but leaves the mask on the sensor's side. Nil where the turned mask is not the shape of the
+    /// upright picture, so that a mask is never laid over the wrong part of it.
+    static func uprightMask(_ stored: CIImage, orientation: CGImagePropertyOrientation,
+                            over picture: CGSize) -> CIImage? {
+        let mask = stored.oriented(orientation)
+        guard !mask.extent.isInfinite, mask.extent.width >= 1, mask.extent.height >= 1,
+              picture.width >= 1, picture.height >= 1 else { return nil }
+        let shape = (mask.extent.width / mask.extent.height) / (picture.width / picture.height)
+        return abs(shape - 1) < 0.05 ? mask : nil
     }
 
     /// Reads a mask's values as they are, with no colour management.

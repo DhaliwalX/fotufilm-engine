@@ -159,6 +159,32 @@ final class RawCameraBrightnessTests: XCTestCase {
         XCTAssertNil(RawDecode.sky(data: Data([0, 1, 2, 3])))
     }
 
+    /// A phone held upright: the sensor reads the frame on its side, with the sky at the left, and
+    /// the file says to turn it a quarter clockwise. The picture comes upright; the mask does not.
+    func testTurnsTheMaskAsThePictureIsTurned() throws {
+        let row = [UInt8](repeating: 255, count: 16) + [UInt8](repeating: 0, count: 16)
+        let stored = CIImage(bitmapData: Data((0..<24).flatMap { _ in row }), bytesPerRow: 32,
+                             size: CGSize(width: 32, height: 24), format: .R8, colorSpace: nil)
+        let mask = try XCTUnwrap(RawDecode.uprightMask(
+            stored, orientation: .right, over: CGSize(width: 48, height: 64)))
+        XCTAssertEqual(mask.extent.size, CGSize(width: 24, height: 32))
+
+        let context = CIContext(options: [.workingColorSpace: NSNull()])
+        var read = [Float](repeating: 0, count: 24 * 32 * 4)
+        context.render(mask, toBitmap: &read, rowBytes: 24 * 16, bounds: mask.extent,
+                       format: .RGBAf, colorSpace: nil)
+        for column in [1, 12, 22] {
+            XCTAssertEqual(read[(2 * 24 + column) * 4], 1, accuracy: 0.01)
+            XCTAssertEqual(read[(29 * 24 + column) * 4], 0, accuracy: 0.01)
+        }
+
+        // One already upright would be turned onto its side: it is left out.
+        XCTAssertNil(RawDecode.uprightMask(mask, orientation: .right,
+                                           over: CGSize(width: 48, height: 64)))
+        XCTAssertNotNil(RawDecode.uprightMask(stored, orientation: .up,
+                                              over: CGSize(width: 64, height: 48)))
+    }
+
     /// The mask is half the picture's size, with its sky over the top half, and the light is well
     /// past white: darkening is a gain on the sky alone and clips nothing.
     func testDarkensTheSkyInPlaceAndNothingElse() throws {
