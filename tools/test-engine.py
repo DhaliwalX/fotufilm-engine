@@ -23,8 +23,11 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 # Tests that must run alone in CI, for example when concurrent Metal compilation can exhaust
-# a hosted runner. They remain required and are included in the coverage audit below.
-EXCLUSIVE: set[str] = set()
+# a hosted runner, or when they time the GPU that the other worker renders on. They remain
+# required and are included in the coverage audit below.
+EXCLUSIVE: set[str] = {
+    "FotufilmHostTests.HostLiveNegativeTests/testLiveRunsConcurrentlyWithEditorRender",
+}
 HALIDE_TESTS = ROOT / "tools/halide-tests.txt"
 IDENTIFIER = re.compile(r"[\w.]+/\w+\Z")
 MAC_RESULT = re.compile(
