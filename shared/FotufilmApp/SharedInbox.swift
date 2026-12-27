@@ -21,6 +21,8 @@ enum SharedInbox {
         var roll: Roll?
         /// The picture's name in the sending app, such as `IMG_0412`.
         var name: String?
+        /// The sending app named a camera RAW, and handed over a finished picture for it.
+        var offeredRAW: Bool?
     }
 
     private static let metadataSuffix = ".fotufilm-share.json"
@@ -46,7 +48,7 @@ enum SharedInbox {
     /// negative rather than as a photograph.
     static func stage(_ url: URL, preferredStockID: String? = nil,
                       asNegative: Bool = false, roll: Roll? = nil,
-                      name: String? = nil) -> URL? {
+                      name: String? = nil, offeredRAW: Bool = false) -> URL? {
         guard let directory else { return nil }
         let filename = stagedFilename(extension: url.pathExtension)
         let destination = directory.appendingPathComponent(filename)
@@ -55,7 +57,7 @@ enum SharedInbox {
             try FileManager.default.copyItem(at: url, to: pending)
             return try publish(pending, as: destination, metadata: Metadata(
                 preferredStockID: preferredStockID, opensAsNegative: asNegative,
-                roll: roll, name: name))
+                roll: roll, name: name, offeredRAW: offeredRAW))
         } catch {
             try? FileManager.default.removeItem(at: pending)
             try? FileManager.default.removeItem(at: metadataURL(for: destination))
@@ -67,7 +69,8 @@ enum SharedInbox {
     /// entitled to hand over either.
     static func stage(_ data: Data, extension pathExtension: String,
                       preferredStockID: String? = nil, asNegative: Bool = false,
-                      roll: Roll? = nil, name: String? = nil) -> URL? {
+                      roll: Roll? = nil, name: String? = nil,
+                      offeredRAW: Bool = false) -> URL? {
         guard let directory else { return nil }
         let filename = stagedFilename(extension: pathExtension)
         let destination = directory.appendingPathComponent(filename)
@@ -76,7 +79,7 @@ enum SharedInbox {
             try data.write(to: pending, options: .atomic)
             return try publish(pending, as: destination, metadata: Metadata(
                 preferredStockID: preferredStockID, opensAsNegative: asNegative,
-                roll: roll, name: name))
+                roll: roll, name: name, offeredRAW: offeredRAW))
         } catch {
             try? FileManager.default.removeItem(at: pending)
             try? FileManager.default.removeItem(at: metadataURL(for: destination))
@@ -95,8 +98,9 @@ enum SharedInbox {
         if metadata.preferredStockID?.isEmpty == true { metadata.preferredStockID = nil }
         if metadata.opensAsNegative == false { metadata.opensAsNegative = nil }
         if metadata.name?.isEmpty == true { metadata.name = nil }
+        if metadata.offeredRAW == false { metadata.offeredRAW = nil }
         if metadata.preferredStockID != nil || metadata.opensAsNegative != nil
-            || metadata.roll != nil || metadata.name != nil {
+            || metadata.roll != nil || metadata.name != nil || metadata.offeredRAW != nil {
             try JSONEncoder().encode(metadata)
                 .write(to: metadataURL(for: destination), options: .atomic)
         }
@@ -131,6 +135,11 @@ enum SharedInbox {
     /// The picture's name in the app it was shared from, when that app gave one.
     static func name(of media: URL) -> String? {
         metadata(for: media)?.name
+    }
+
+    /// Whether a finished picture came in place of a camera RAW the sending app named.
+    static func offeredRAW(_ media: URL) -> Bool {
+        metadata(for: media)?.offeredRAW ?? false
     }
 
     /// Everything waiting, oldest first, so a share of several files opens in
