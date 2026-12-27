@@ -774,8 +774,9 @@ enum DigitalReferenceReceiver {
     /// levelled density is its own, so a stop is a stop. A negative's read is calibrated by a
     /// one-stop step around mid-grey on the active curve and scaled linearly in `stops`, so large
     /// lifts (e.g. re-timing an underexposed negative by +2 to +3 stops) roll naturally into the
-    /// highlight shoulder instead of chasing an unreachable target past paper white. Lighter is
-    /// less density.
+    /// highlight shoulder instead of chasing an unreachable target past paper white. Graded Print
+    /// is calibrated without its highlight roll-off, which would lift the shadows further to make
+    /// up for the light held back above mid-grey. Lighter is less density.
     static func exposureShift(stops: Float, stock: FilmStock, style: DigitalReferenceStyle,
                               grade: Float) -> Float {
         guard stops != 0 else { return 0 }
@@ -786,7 +787,7 @@ enum DigitalReferenceReceiver {
         func output(_ shift: Float) -> Float {
             let density = curve.density(logExposure: xMid + shift) - curve.dMin
             return rgb(density: SIMD3(repeating: density), style: style, stock: stock,
-                       grade: grade).y
+                       grade: grade, rollsOff: false).y
         }
         func solve(target: Float) -> Float {
             // Output falls as the read rises; bisect the read for the target.

@@ -2698,12 +2698,6 @@ float digitalGradedTransmittanceCPU(float val, float grade) noexcept {
     return std::clamp((std::pow(10.0f, -d) - kBlack) / (1.0f - kBlack), 0.0f, 1.0f);
 }
 
-// digitalGradedRollOff (output_media.slang) for a neutral read.
-float digitalGradedRollOffCPU(float read) noexcept {
-    const float past = std::max(-read, 0.0f);
-    return read + 0.35f * past * past / (past + 0.5f);
-}
-
 float digitalGradedShadowReadCPU(float relative, float black, float grade) noexcept {
     const float g = std::clamp(grade, 0.0f, 5.0f);
     const float ratio = std::exp(0.225f * (g - 2.0f));
@@ -2838,7 +2832,6 @@ float computeDigitalReferenceExposureShift(float stops,
             const float d = digitalRefCurveNetDCPU(kRefAnchor + rs);
             return std::max((std::pow(10.0f, -d) - kRefFloor) / (1.0f - kRefFloor), 0.0f);
         }
-        if (style == DigitalReferenceStyle::GradedPrint) r = digitalGradedRollOffCPU(r);
         const float val = r / kGradedPerVal + 0.46f;
         const float hi  = digitalGradedTransmittanceCPU(val, grade);
         float sh = 0.0f;
