@@ -456,15 +456,14 @@ final class DigitalReferenceReceiverTests: XCTestCase {
         func luminance(_ rgb: SIMD3<Float>) -> Float {
             weights.0 * rgb.x + weights.1 * rgb.y + weights.2 * rgb.z
         }
-        // Without a meter the frame renders as the graded print from mid-grey up, the toe joining
-        // it through grey; under it the shadows fall along the log toe, lighter than the graded
-        // print's, to the same black.
-        for (stops, tolerance) in [(Float(0), Float(0.006)), (2, 1 / (255 * 12.92))] {
-            let exposure = SIMD3<Float>(repeating: stops * log10(2))
-            XCTAssertLessThan(distance(positive(film, exposure: exposure, style: .autoLevels),
-                                       positive(film, exposure: exposure, style: .gradedPrint)),
-                              tolerance)
-        }
+        // Without a meter the frame shares the graded print's mid-grey, the toe joining it there.
+        // Above it Auto Levels has no roll-off, so it prints lighter; under it the shadows fall
+        // along the log toe, lighter than the graded print's, to the same black.
+        XCTAssertLessThan(distance(positive(film, exposure: .zero, style: .autoLevels),
+                                   positive(film, exposure: .zero, style: .gradedPrint)), 0.006)
+        let light = SIMD3<Float>(repeating: 2 * log10(2))
+        XCTAssertGreaterThan(positive(film, exposure: light, style: .autoLevels).y,
+                             positive(film, exposure: light, style: .gradedPrint).y)
         let shade = SIMD3<Float>(repeating: -2 * log10(2))
         XCTAssertGreaterThan(positive(film, exposure: shade, style: .autoLevels).y,
                              positive(film, exposure: shade, style: .gradedPrint).y)
@@ -800,6 +799,37 @@ final class DigitalReferenceReceiverTests: XCTestCase {
             XCTAssertLessThan(shadowSlope / highlightSlope, 1.35,
                               "\(style): shadow slope jumped abruptly across mid-grey (\(highlightSlope) -> \(shadowSlope))")
         }
+    }
+
+    /// Graded Print draws its highlights in under white: mid-grey and darker stay where the graded
+    /// curve puts them, brighter greys print darker but never reverse, and a bright blue keeps the
+    /// spacing of its records, so it darkens in its own colour.
+    func testGradedPrintRollsHighlightsOffUnderWhite() throws {
+        let film = try XCTUnwrap(FilmStock.named("portra400"))
+        let anchor = DigitalReferenceReceiver.anchorDensity
+        func output(_ read: SIMD3<Float>, rollsOff: Bool = true) -> SIMD3<Float> {
+            DigitalReferenceReceiver.rgb(density: read + anchor, style: .gradedPrint, stock: film,
+                                         rollsOff: rollsOff)
+        }
+        for read: Float in [0, 0.05, 0.2, 0.5, 0.73] {
+            XCTAssertEqual(output(SIMD3(repeating: read)).y,
+                           output(SIMD3(repeating: read), rollsOff: false).y, accuracy: 1e-6)
+        }
+        var previous = output(.zero).y
+        for step in 1...80 {
+            let read = SIMD3<Float>(repeating: -0.01 * Float(step))
+            let y = output(read).y
+            XCTAssertGreaterThan(y, previous, "read \(read.x)")
+            XCTAssertLessThan(y, output(read, rollsOff: false).y, "read \(read.x)")
+            previous = y
+        }
+        let sky = SIMD3<Float>(-0.40, -0.52, -0.66)
+        let rolled = DigitalReferenceReceiver.gradedRollOff(sky)
+        XCTAssertEqual(rolled.y - rolled.x, sky.y - sky.x, accuracy: 1e-6)
+        XCTAssertEqual(rolled.z - rolled.y, sky.z - sky.y, accuracy: 1e-6)
+        let shown = output(sky), plain = output(sky, rollsOff: false)
+        XCTAssertLessThan(shown.y, plain.y)
+        XCTAssertGreaterThan(shown.z / shown.x, plain.z / plain.x)
     }
 
     func testPipelineWalkStraightLinePreservesDualPopulationAndSampledCurves() throws {

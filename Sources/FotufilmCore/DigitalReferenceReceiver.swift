@@ -345,6 +345,20 @@ enum DigitalReferenceReceiver {
         return min(max((pow(10, -d) - black) / (1 - black), 0), 1)
     }
 
+    /// `.gradedPrint`'s highlight roll-off, on the levelled read relative to mid-grey: the read
+    /// past mid-grey `p`, weighed as luminance, is drawn in by `share · p² / (p + knee)`. It leaves
+    /// mid-grey at full slope and eases to `1 - share` of it, so a bright sky or a white wall
+    /// prints under paper white instead of on it. Every record moves alike, as if the print had
+    /// more light there, which keeps the colour a per-record shoulder would wash out. Mid-grey and
+    /// darker are untouched. `.autoLevels` meters the frame's white and takes none. Mirrored by
+    /// `digitalGradedRollOff` in film-engine's output_media.slang.
+    static let gradedRollOffShare: Float = 0.35, gradedRollOffKnee: Float = 0.5
+
+    static func gradedRollOff(_ relative: SIMD3<Float>) -> SIMD3<Float> {
+        let past = max(-PrintDetail.paperKey(relative), 0)
+        return relative + gradedRollOffShare * past * past / (past + gradedRollOffKnee)
+    }
+
     /// The read the graded styles' shadow half develops at a paper grade, from the levelled read
     /// `relative` under mid-grey. Its slope at mid-grey scales with the grade as the highlight
     /// line's does, so the two halves keep one contrast through grey, and it bends back onto the
@@ -401,8 +415,8 @@ enum DigitalReferenceReceiver {
     /// graded styles print at the stock's graded contrast, the scale that puts its film base on
     /// `gradedBaseRead`. `.gradedPrint` holds the anchor. `.autoLevels` re-times the frame the way
     /// a lab scanner does, shifting every record alike so the metered highlight lands on
-    /// `gradedWhiteRead`; the base then falls wherever the frame's exposure puts it. It falls back
-    /// to the graded print when no measurement is available.
+    /// `gradedWhiteRead`; the base then falls wherever the frame's exposure puts it. With no
+    /// measurement it takes the graded print's levels.
     ///
     /// A transparent positive has no curve to grade, only a gain: its levels are a shift alone,
     /// `positiveLevels`. An integral print is already a print and takes none.
@@ -760,8 +774,9 @@ enum DigitalReferenceReceiver {
     /// levelled density is its own, so a stop is a stop. A negative's read is calibrated by a
     /// one-stop step around mid-grey on the active curve and scaled linearly in `stops`, so large
     /// lifts (e.g. re-timing an underexposed negative by +2 to +3 stops) roll naturally into the
-    /// highlight shoulder instead of chasing an unreachable target past paper white. Lighter is
-    /// less density.
+    /// highlight shoulder instead of chasing an unreachable target past paper white. Graded Print
+    /// is calibrated without its highlight roll-off, which would lift the shadows further to make
+    /// up for the light held back above mid-grey. Lighter is less density.
     static func exposureShift(stops: Float, stock: FilmStock, style: DigitalReferenceStyle,
                               grade: Float) -> Float {
         guard stops != 0 else { return 0 }
@@ -772,7 +787,7 @@ enum DigitalReferenceReceiver {
         func output(_ shift: Float) -> Float {
             let density = curve.density(logExposure: xMid + shift) - curve.dMin
             return rgb(density: SIMD3(repeating: density), style: style, stock: stock,
-                       grade: grade).y
+                       grade: grade, rollsOff: false).y
         }
         func solve(target: Float) -> Float {
             // Output falls as the read rises; bisect the read for the target.
@@ -804,13 +819,14 @@ enum DigitalReferenceReceiver {
         let xMid = curve.logExposure(density: curve.dMin + anchorDensity)
         let baseDensity = curve.density(logExposure: xMid) - curve.dMin
         let baseRGB = rgb(density: SIMD3(repeating: baseDensity), style: style, stock: stock,
-                          grade: grade)
+                          grade: grade, rollsOff: false)
         return SIMD3((0..<3).map { channel in
             let target = baseRGB[channel] * chromatic[channel]
             func output(_ shift: Float) -> Float {
                 var densities = SIMD3<Float>(repeating: baseDensity)
                 densities[channel] = curve.density(logExposure: xMid + shift) - curve.dMin
-                return rgb(density: densities, style: style, stock: stock, grade: grade)[channel]
+                return rgb(density: densities, style: style, stock: stock, grade: grade,
+                           rollsOff: false)[channel]
             }
             var low: Float = -0.30, high: Float = 0.30
             if target >= output(low) { return -1 }
@@ -829,12 +845,17 @@ enum DigitalReferenceReceiver {
     /// of the curve's floor. For the graded styles the kernel curve is straight, so the density is
     /// the anchor plus the levelled relative log exposure, and the graded curve is applied here.
     /// A positive's density is its own, levelled, and is simply transmitted.
+    /// `rollsOff: false` leaves out `gradedRollOff`, for solvers that need each record's output to
+    /// depend on its own density alone.
     static func rgb(density: SIMD3<Float>, style: DigitalReferenceStyle,
-                    stock: FilmStock, grade: Float = referenceGrade) -> SIMD3<Float> {
+                    stock: FilmStock, grade: Float = referenceGrade,
+                    rollsOff: Bool = true) -> SIMD3<Float> {
         if stock.isReversal { return positiveRGB(density: density) }
         let referenceCurve = referenceCurve(for: stock)
         if style.usesGradedCurve {
-            let val = (density - anchorDensity) / gradedReadPerVal + gradedAnchorVal
+            let read = density - anchorDensity
+            let relative = rollsOff && style == .gradedPrint ? gradedRollOff(read) : read
+            let val = relative / gradedReadPerVal + gradedAnchorVal
             let baseTarget = referenceBaseTarget(for: stock)
             let anchor = referenceCurve.logExposure(density: referenceCurve.dMin + anchorDensity)
             let floor = pow(10, -(referenceCurve.dMax - referenceCurve.dMin)) as Float
@@ -851,7 +872,6 @@ enum DigitalReferenceReceiver {
                 let blend = t * t * (3 - 2 * t)
                 return highlight * (1 - blend) + shadow * blend
             }
-            let relative = density - anchorDensity
             // Auto Levels' shadows fall along its log toe instead of the stretched reference
             // curve, joined to the graded highlights through mid-grey the same way. Both shadow
             // halves take the paper grade through `gradedShadowRead`.

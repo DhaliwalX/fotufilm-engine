@@ -133,6 +133,15 @@ float digitalGradedTransmittanceFast(float val, float k, float pivot)
     return clamp((exp(-d * kLn10) - black) * (1.0f / (1.0f - black)), 0.0f, 1.0f);
 }
 
+// Graded Print's highlight roll-off: the read past mid-grey, keyed on luminance, eased toward 0.65 of
+// its slope and taken from every record alike, so a bright sky prints under white in its own colour.
+// Mirrors DigitalReferenceReceiver.gradedRollOff; Auto Levels meters its white and takes none.
+float3 digitalGradedRollOff(float3 read, bool isMono)
+{
+    float past = max(-(isMono ? read.x : dot(read, float3(0.25f, 0.65f, 0.10f))), 0.0f);
+    return read + float3(0.35f * past * past / (past + 0.5f));
+}
+
 // Graded paper H&D curve for Graded Print & Auto Levels (grade in [0..5], default 2.0).
 float digitalGradedTransmittance(float val, float grade)
 {
@@ -477,6 +486,9 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
                 float hold = evalPrintDetailHold(at, 0.0f, kGradedBase, -0.30103f, -0.5948148f, shDet, hiDet);
                 levelled -= float3(hold);
             }
+            // Print HDR's highlights have no paper white to roll into, so they keep the plain read.
+            float3 rolled = (style == 2) ? digitalGradedRollOff(levelled, isMonoStyle) : levelled;
+            if (!isPrintHDR) levelled = rolled;
             bool useShadowToe = (style == 3) && (p.shadow_toe_params.w > 0.5f);
             float toeBlack = max(p.shadow_toe_params.z, 0.05f);
             const float invGradedPerVal = 0.54f / 0.73f;
@@ -493,7 +505,8 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
                         float dHdr = clamp(dMid - roomD * stableGenPower(tExp / roomD, 4.0f), dMinHdr, 4.0f);
                         float hdrHi = max(exp(-dHdr * kLn10), 0.0f);
                         hi = (hdrMask < 0.9999f)
-                            ? lerp(digitalGradedTransmittanceFast(val, kGraded, pivotGraded), hdrHi, hdrMask)
+                            ? lerp(digitalGradedTransmittanceFast(rolled[c] * invGradedPerVal + 0.46f,
+                                                                  kGraded, pivotGraded), hdrHi, hdrMask)
                             : hdrHi;
                     } else {
                         hi = digitalGradedTransmittanceFast(val, kGraded, pivotGraded);
@@ -745,6 +758,7 @@ float3 evaluateDigitalOutputLinearStream(float4 d,
             float hold = evalPrintDetailHold(at, 0.0f, kGradedBase, -0.30103f, -0.5948148f, shDet, hiDet);
             rVec -= float3(hold);
         }
+        if (style == 2 && !isPrintHDR) rVec = digitalGradedRollOff(rVec, isMonoStyle);
     }
 
     float rMin = p.digital_ref_params.x;
@@ -815,6 +829,9 @@ float3 evaluateDigitalOutputFastLutOnly(float4 d,
             float hold = evalPrintDetailHold(at, 0.0f, kGradedBase, -0.30103f, -0.5948148f, shDet, hiDet);
             rVec -= float3(hold);
         }
+        bool isPrintHDR = (p.display.delivery_intent == kDeliveryIntentHDR)
+            && (p.display.hdr_headroom_stops > 1e-4f);
+        if (style == 2 && !isPrintHDR) rVec = digitalGradedRollOff(rVec, false);
     }
 
     float rMin = p.digital_ref_params.x;
