@@ -466,6 +466,13 @@ struct ffv_writer {
                 if (tagged >= 0) tagged = f.av_bsf_receive_packet(tagger, packet);
                 if (tagged < 0) return fail("The video could not be tagged: " + describe(tagged));
             }
+            // The file times each frame by the next one's start. The last has only this, and players
+            // skip a frame that lasts no time (FFmpeg 8 does).
+            if (packet->duration <= 0 && encoder->framerate.num > 0)
+                packet->duration = std::llround(double(encoder->time_base.den) *
+                                                encoder->framerate.den /
+                                                (double(encoder->time_base.num) *
+                                                 encoder->framerate.num));
             f.av_packet_rescale_ts(packet, encoder->time_base, stream->time_base);
             packet->stream_index = stream->index;
             if (const int written = f.av_interleaved_write_frame(output, packet); written < 0)
