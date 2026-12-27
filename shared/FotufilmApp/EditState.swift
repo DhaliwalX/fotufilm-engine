@@ -505,6 +505,13 @@ struct EditState: Equatable {
     /// Whether a camera RAW's decode is raised: Camera Brightness, on any film or Normal, never
     /// on a scanned negative.
     var raisesToCameraBrightness: Bool { cameraBrightness && negative == nil }
+    /// Whether a camera RAW's own sky is darkened to keep its colour (`RawDecode.Sky`): with Camera
+    /// Brightness, on a print that meters nothing and ends at white. Never by the film: the film
+    /// strip develops every film from one scene.
+    var darkensRAWSky: Bool {
+        raisesToCameraBrightness && hasFilm && resolvedPaper == .screen
+            && digitalReference == .gradedPrint && !printHDREnabled && meterRegion == nil
+    }
     /// Whether this edit adjusts exposure, tone, grade, print timing or a local selection away
     /// from defaults. Used when migrating legacy saved edits created before Camera Brightness
     /// existed so already-tuned edits keep their exact saved look while untouched or film-only

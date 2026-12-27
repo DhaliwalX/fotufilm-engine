@@ -62,6 +62,36 @@ final class RawCameraBrightnessTests: XCTestCase {
         XCTAssertNil(RawDecode.cameraBrightnessEV(linear: [0.18], camera: [0.36]))
     }
 
+    func testDarkensOnlyASkyThatWouldPrintPale() {
+        XCTAssertEqual(RawDecode.skyDarkening(stops: 0.4), 0)
+        XCTAssertEqual(RawDecode.skyDarkening(stops: RawDecode.skyOverGrey), 0)
+        XCTAssertEqual(RawDecode.skyDarkening(stops: 2.37), 1.12, accuracy: 1e-5)
+        XCTAssertEqual(RawDecode.skyDarkening(stops: 6), RawDecode.skyDarkeningLimit)
+        XCTAssertEqual(RawDecode.skyDarkening(stops: .nan), 0)
+
+        // A brighter sky never ends up darker than a dimmer one.
+        var last = -Float.infinity
+        for step in 0...80 {
+            let stops = Float(step) * 0.1
+            let printed = stops - RawDecode.skyDarkening(stops: stops)
+            XCTAssertGreaterThanOrEqual(printed, last - 1e-5)
+            last = printed
+        }
+    }
+
+    func testReadsTheSkyUnderItsMaskAlone() throws {
+        let sky: Float = 0.18 * 4
+        let light = [Float](repeating: 0.05, count: 800) + [Float](repeating: sky, count: 200)
+        let mask = [Float](repeating: 0.1, count: 800) + [Float](repeating: 1, count: 200)
+        XCTAssertEqual(try XCTUnwrap(RawDecode.skyStops(luminance: light, mask: mask)), 2, accuracy: 1e-5)
+
+        // Next to no sky is none.
+        let sliver = [Float](repeating: 0, count: 995) + [Float](repeating: 1, count: 5)
+        XCTAssertNil(RawDecode.skyStops(luminance: light, mask: sliver))
+        XCTAssertNil(RawDecode.skyStops(luminance: light, mask: []))
+        XCTAssertNil(RawDecode.skyStops(luminance: [], mask: []))
+    }
+
     func testStripsBlackLetterboxAndPillarboxBorders() {
         let w = 64, h = 64
         var rgba = [Float](repeating: 0, count: w * h * 4)
@@ -126,6 +156,39 @@ final class RawCameraBrightnessTests: XCTestCase {
         XCTAssertEqual(RawDecode.cameraBrightnessEV(url: URL(fileURLWithPath: "/nonexistent.arw")),
                        RawDecode.typicalCameraBrightnessEV)
         XCTAssertEqual(RawDecode.Recipe().exposureEV, 0)
+        XCTAssertNil(RawDecode.sky(data: Data([0, 1, 2, 3])))
+    }
+
+    /// The mask is half the picture's size, with its sky over the top half, and the light is well
+    /// past white: darkening is a gain on the sky alone and clips nothing.
+    func testDarkensTheSkyInPlaceAndNothingElse() throws {
+        let linear = try XCTUnwrap(CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020))
+        let context = CIContext(options: [.workingColorSpace: linear, .workingFormat: CIFormat.RGBAf])
+        // Rows of a bitmap run from the top.
+        let rows = (0..<32).map { UInt8($0 < 16 ? 255 : 0) }
+        let mask = CIImage(bitmapData: Data(rows.flatMap { [UInt8](repeating: $0, count: 16) }),
+                           bytesPerRow: 16, size: CGSize(width: 16, height: 32),
+                           format: .R8, colorSpace: nil)
+        let light: [Float] = [4, 8, 16, 1]
+        let pixels = (0..<32 * 64).flatMap { _ in light }
+        let picture = CIImage(bitmapData: pixels.withUnsafeBytes { Data($0) }, bytesPerRow: 32 * 16,
+                              size: CGSize(width: 32, height: 64), format: .RGBAf, colorSpace: linear)
+        let sky = RawDecode.Sky(mask: mask, stops: 2.25)
+        let darkened = sky.darkened(picture, by: 1)
+        XCTAssertEqual(darkened.extent, picture.extent)
+
+        var read = [Float](repeating: 0, count: 32 * 64 * 4)
+        context.render(darkened, toBitmap: &read, rowBytes: 32 * 16, bounds: picture.extent,
+                       format: .RGBAf, colorSpace: linear)
+        for (row, share) in [(0, Float(0.5)), (20, 0.5), (44, 1), (63, 1)] {
+            for column in [0, 17, 31] {
+                for channel in 0..<3 {
+                    XCTAssertEqual(read[(row * 32 + column) * 4 + channel], light[channel] * share,
+                                   accuracy: 0.02)
+                }
+            }
+        }
+        XCTAssertEqual(sky.darkened(picture, by: 0), picture)
     }
     #endif
 }

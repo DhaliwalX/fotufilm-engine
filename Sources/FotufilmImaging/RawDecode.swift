@@ -264,6 +264,27 @@ public enum RawDecode {
         return out
     }
 
+    /// How far over mid-grey a print that meters nothing still draws a sky with its colour, in
+    /// stops, and the most a sky is darkened to bring it there.
+    static let skyOverGrey: Float = 1.25
+    static let skyDarkeningLimit: Float = 1.25
+
+    /// Stops to darken a sky whose middle sits `stops` over mid-grey on a print that meters
+    /// nothing. None for one that already prints with its colour.
+    public static func skyDarkening(stops: Float) -> Float {
+        guard stops.isFinite else { return 0 }
+        return min(max(stops - skyOverGrey, 0), skyDarkeningLimit)
+    }
+
+    /// The middle of the light under a sky mask, in stops over mid-grey; nil where the mask covers
+    /// less than a hundredth of the picture. Both are over the whole frame, in the same order.
+    static func skyStops(luminance: [Float], mask: [Float]) -> Float? {
+        guard !luminance.isEmpty, luminance.count == mask.count else { return nil }
+        let sky = zip(luminance, mask).filter { $1 > 0.5 && $0.isFinite }.map(\.0).sorted()
+        guard !sky.isEmpty, sky.count * 100 >= mask.count else { return nil }
+        return log2(max(sky[sky.count / 2], 1e-6) / 0.18)
+    }
+
 #if canImport(CoreImage)
 
     /// What a raw file says about itself, read once.
@@ -715,29 +736,105 @@ public enum RawDecode {
             ?? typicalCameraBrightnessEV
     }
 
+    /// The sky a camera marked in its own RAW, as an Apple ProRAW does.
+    public struct Sky: @unchecked Sendable {
+        /// The mask: upright over the whole frame, its corner at the origin, one in the sky and
+        /// none elsewhere, in the red channel.
+        public let mask: CIImage
+        /// The middle of the sky's light, in stops over mid-grey at the sensor's own level.
+        public let stops: Float
+
+        /// `image`, the whole upright frame at any size, with its sky `darkening` stops darker.
+        public func darkened(_ image: CIImage, by darkening: Float) -> CIImage {
+            guard darkening > 0 else { return image }
+            let extent = image.extent
+            let placed = mask.clampedToExtent()
+                .transformed(by: CGAffineTransform(scaleX: extent.width / mask.extent.width,
+                                                   y: extent.height / mask.extent.height))
+                .transformed(by: CGAffineTransform(translationX: extent.minX, y: extent.minY))
+                .cropped(to: extent)
+            return image
+                .applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: -darkening])
+                .applyingFilter("CIBlendWithRedMask", parameters: [
+                    kCIInputBackgroundImageKey: image, kCIInputMaskImageKey: placed,
+                ])
+        }
+    }
+
+    /// The sky marked in the RAW `data`; nil where the file marks none, or next to none.
+    public static func sky(data: Data, identifierHint: String? = nil) -> Sky? {
+        guard let filter = filter(data: data, identifierHint: identifierHint),
+              let matte = filter.semanticSegmentationSkyMatte,
+              !matte.extent.isInfinite, matte.extent.width >= 1, matte.extent.height >= 1
+        else { return nil }
+        // Kept as bytes, so that a render does not read the file for it again.
+        let width = Int(matte.extent.width), height = Int(matte.extent.height)
+        let rowBytes = (width + 15) / 16 * 16
+        var bytes = Data(count: rowBytes * height)
+        bytes.withUnsafeMutableBytes {
+            maskContext.render(matte, toBitmap: $0.baseAddress!, rowBytes: rowBytes,
+                               bounds: CGRect(x: matte.extent.minX, y: matte.extent.minY,
+                                              width: CGFloat(width), height: CGFloat(height)),
+                               format: .R8, colorSpace: nil)
+        }
+        let mask = CIImage(bitmapData: bytes, bytesPerRow: rowBytes,
+                           size: CGSize(width: width, height: height), format: .R8, colorSpace: nil)
+        configure(filter, recipe: Recipe(targetLongEdge: brightnessSampleEdge))
+        guard let decoded = filter.outputImage,
+              let light = samples(of: decoded, context: measurementContext,
+                                  colorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)),
+              let covered = samples(of: mask, size: (light.width, light.height),
+                                    context: maskContext, colorSpace: nil),
+              let stops = skyStops(luminance: luminances(rgba: light.pixels),
+                                   mask: stride(from: 0, to: covered.pixels.count, by: 4)
+                                       .map { covered.pixels[$0] })
+        else { return nil }
+        return Sky(mask: mask, stops: stops)
+    }
+
+    /// Reads a mask's values as they are, with no colour management.
+    private static let maskContext = CIContext(options: [
+        .cacheIntermediates: false, .workingFormat: CIFormat.RGBAf, .workingColorSpace: NSNull(),
+    ])
+
     /// Linear CIE luminance of `image` reduced to `brightnessSampleEdge`, one value per pixel.
     private static func luminances(of image: CIImage, stripBorders: Bool) -> [Float]? {
-        let extent = image.extent
-        guard !extent.isInfinite, extent.width >= 1, extent.height >= 1,
-              let linearSRGB = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) else { return nil }
-        let scale = min(1, CGFloat(brightnessSampleEdge) / max(extent.width, extent.height))
-        let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
-        let width = Int(small.extent.width), height = Int(small.extent.height)
-        guard width > 0, height > 0 else { return nil }
-        var pixels = [Float](repeating: 0, count: width * height * 4)
-        measurementContext.render(small, toBitmap: &pixels, rowBytes: width * 16,
-                                  bounds: CGRect(x: small.extent.minX, y: small.extent.minY,
-                                                 width: CGFloat(width), height: CGFloat(height)),
-                                  format: .RGBAf, colorSpace: linearSRGB)
-        let active = stripBorders
-            ? stripBlackBorders(rgba: pixels, width: width, height: height)
-            : pixels
-        let count = active.count / 4
-        return (0..<count).map {
-            let luma = 0.2126 * active[$0 * 4] + 0.7152 * active[$0 * 4 + 1]
-                + 0.0722 * active[$0 * 4 + 2]
+        guard let linearSRGB = CGColorSpace(name: CGColorSpace.extendedLinearSRGB),
+              let read = samples(of: image, context: measurementContext, colorSpace: linearSRGB)
+        else { return nil }
+        return luminances(rgba: stripBorders
+            ? stripBlackBorders(rgba: read.pixels, width: read.width, height: read.height)
+            : read.pixels)
+    }
+
+    private static func luminances(rgba: [Float]) -> [Float] {
+        (0..<rgba.count / 4).map {
+            let luma = 0.2126 * rgba[$0 * 4] + 0.7152 * rgba[$0 * 4 + 1]
+                + 0.0722 * rgba[$0 * 4 + 2]
             return max(luma.isFinite ? luma : 0, 1e-6)
         }
+    }
+
+    /// `image` as RGBA, at `size` or reduced to `brightnessSampleEdge`.
+    private static func samples(
+        of image: CIImage, size: (width: Int, height: Int)? = nil,
+        context: CIContext, colorSpace: CGColorSpace?
+    ) -> (pixels: [Float], width: Int, height: Int)? {
+        let extent = image.extent
+        guard !extent.isInfinite, extent.width >= 1, extent.height >= 1 else { return nil }
+        let scale = min(1, CGFloat(brightnessSampleEdge) / max(extent.width, extent.height))
+        let small = image.transformed(by: CGAffineTransform(
+            scaleX: size.map { CGFloat($0.width) / extent.width } ?? scale,
+            y: size.map { CGFloat($0.height) / extent.height } ?? scale))
+        let width = size?.width ?? Int(small.extent.width)
+        let height = size?.height ?? Int(small.extent.height)
+        guard width > 0, height > 0 else { return nil }
+        var pixels = [Float](repeating: 0, count: width * height * 4)
+        context.render(small, toBitmap: &pixels, rowBytes: width * 16,
+                       bounds: CGRect(x: small.extent.minX, y: small.extent.minY,
+                                      width: CGFloat(width), height: CGFloat(height)),
+                       format: .RGBAf, colorSpace: colorSpace)
+        return (pixels, width, height)
     }
 
     /// Applies the complete shared RAW-decoding policy.

@@ -188,9 +188,13 @@ enum FilmRender {
         var rawCorrections: Bool
         var cameraBrightness: Bool
         var digitalDenoise: Double
+        /// Whether a camera RAW's sky is darkened (`EditState.darkensRAWSky`); false for any other
+        /// photograph, whose scene does not depend on it.
+        var darkensRAWSky: Bool
 
+        /// `isRaw` is whether the photograph is a camera RAW (`PhotoSource.isRaw`).
         init(state: EditState, longEdge: Int?,
-             viewport: PreviewViewport? = nil) {
+             viewport: PreviewViewport? = nil, isRaw: Bool = false) {
             rotation = state.rotation
             flipH = state.flipH
             straighten = state.straighten
@@ -208,6 +212,7 @@ enum FilmRender {
             rawCorrections = state.rawCorrections
             cameraBrightness = state.raisesToCameraBrightness
             digitalDenoise = state.digitalDenoise
+            darkensRAWSky = isRaw && state.darkensRAWSky
         }
     }
 
@@ -531,6 +536,14 @@ enum FilmRender {
             if let hdrTransfer { contentHeadroom = hdrTransfer.sceneHeadroom }
         }
 
+        // A sky the RAW marks is darkened in the scene, so the print, a zoomed region and an export
+        // all have it alike. `decoded` stays as it was: the camera's matrix is read from it below.
+        var exposed = decoded
+        if source.isRaw, state.darkensRAWSky, let sky = source.sky {
+            exposed = sky.darkened(decoded, by: RawDecode.skyDarkening(
+                stops: sky.stops + source.cameraBrightnessEV))
+        }
+
         // The lens is undone first, on the frame as the camera drew it. Every step after this one
         // moves the optical centre or throws part of the frame away, and a radial correction applied
         // to a rotated crop would be centred on the wrong place.
@@ -538,7 +551,7 @@ enum FilmRender {
         var viewport: PreviewViewport?
         let placed = time(.geometry, longEdge.map { "long edge \($0) px" } ?? "native") {
             () -> CIImage? in
-            let corrected = LensCorrectionFilter.apply(decoded, stack: lens.stack)
+            let corrected = LensCorrectionFilter.apply(exposed, stack: lens.stack)
             let framed = geometry(corrected, state: state)
             // How much of the frame's short edge the geometry kept. Cropping and
             // straightening throw film away; the engine scales every millimetre-sized
@@ -703,7 +716,7 @@ enum FilmRender {
         maskGeometry.selective = nil
         return Scene(pixels: pixels, width: width, height: height,
                      key: SceneKey(state: state, longEdge: longEdge,
-                                   viewport: viewport),
+                                   viewport: viewport, isRaw: source.isRaw),
                      sceneKelvin: sceneKelvin,
                      sceneChromaticity: fixedCaptureIlluminant == nil ? source.descriptor.asShotChromaticity : nil,
                      cameraSensor: cameraSensor,
@@ -1744,19 +1757,27 @@ struct PhotoSource: @unchecked Sendable {
         guard isRaw else { return nil }
         return cameraBrightness.cached
     }
-    private let cameraBrightness = MeasuredOnce()
+    private let cameraBrightness = MeasuredOnce<Float>()
 
-    private final class MeasuredOnce: @unchecked Sendable {
+    /// The sky this camera RAW marks, read and measured the first time it is asked for, then kept
+    /// across copies. Nil for any other source.
+    var sky: RawDecode.Sky? {
+        guard isRaw, case .file(let data) = payload else { return nil }
+        return markedSky.value { RawDecode.sky(data: data, identifierHint: rawHint) }
+    }
+    private let markedSky = MeasuredOnce<RawDecode.Sky?>()
+
+    private final class MeasuredOnce<Value: Sendable>: @unchecked Sendable {
         private let lock = NSLock()
-        private var measured: Float?
+        private var measured: Value?
 
-        var cached: Float? {
+        var cached: Value? {
             lock.lock()
             defer { lock.unlock() }
             return measured
         }
 
-        func value(_ measure: () -> Float) -> Float {
+        func value(_ measure: () -> Value) -> Value {
             lock.lock()
             defer { lock.unlock() }
             if let measured { return measured }
