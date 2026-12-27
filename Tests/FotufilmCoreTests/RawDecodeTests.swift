@@ -75,6 +75,12 @@ final class RawDecodeCameraMatrixTests: XCTestCase {
         let nameless = space.replacingOccurrences(of: "Adobe RGB (1998) Linearized", with: "")
         XCTAssertEqual(RawDecode.cameraMatrix(
             description: "\(nameless)\n\(gain)\n\(nameless)\n\(camera)"), named)
+        // Core Image has then nothing to convert between the gain and the matrix.
+        let plain = "color_matrix r=(0.90125 0 0 0) g=(0 0.90125 0 0) b=(0 0 0.90125 0) a=(0 0 0 1) extent=[0 0 4 4]"
+        XCTAssertEqual(RawDecode.cameraMatrix(description: "\(nameless)\n\(plain)\n\(camera)"), named)
+        // Channels weighed apart are no exposure, and would change the matrix.
+        let uneven = plain.replacingOccurrences(of: "g=(0 0.90125", with: "g=(0 0.8")
+        XCTAssertNil(RawDecode.cameraMatrix(description: "\(nameless)\n\(uneven)\n\(camera)"))
         let other = space.replacingOccurrences(of: "Adobe RGB (1998) Linearized", with: "Display P3")
         XCTAssertNil(RawDecode.cameraMatrix(description: "\(other)\n\(camera)"))
     }
