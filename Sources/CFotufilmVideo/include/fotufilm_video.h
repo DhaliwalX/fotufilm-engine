@@ -12,8 +12,8 @@
 extern "C" {
 #endif
 
-/// Whether the system's FFmpeg libraries (the major versions this build was compiled against)
-/// load. Without them the host offers no video.
+/// Whether the system's FFmpeg libraries load, in a major version this build was compiled against
+/// (Linux: 6, 7 or 8). Without them the host offers no video.
 int32_t ffv_available(void);
 /// The last failure on this thread, for a message.
 const char *ffv_last_error(void);

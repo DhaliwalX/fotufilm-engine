@@ -27,6 +27,16 @@ struct FFmpegVideoSources: HostVideoSourceFactory {
     func open(_ url: URL) throws -> HostVideoSource { try FFmpegVideoSource(url: url) }
 }
 
+/// Stands in where no FFmpeg loads, so a movie is refused for that reason and not read as a photo.
+struct MissingFFmpeg: HostVideoSourceFactory {
+    func isMovie(_ url: URL) -> Bool { FFmpegVideoSources().isMovie(url) }
+
+    func open(_ url: URL) throws -> HostVideoSource {
+        throw HostEngine.Failure(
+            description: "Movies need FFmpeg 6, 7 or 8. Install it, then open Fotufilm again.")
+    }
+}
+
 extension VideoSourceColor {
     /// `linearRec2020` of an HDR signal, for a GPU to make.
     var reading: HostVideoReading {

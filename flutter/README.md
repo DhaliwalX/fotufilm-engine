@@ -140,8 +140,8 @@ distributions build libtiff against libjpeg-turbo 3; `tools/build-libjpeg-turbo-
 from the pinned release when the image is packed, which needs `cmake` and `nasm`. Packing also
 needs `patchelf`, which points each carried library at the others in the image. Movies go
 through the system's FFmpeg (`Sources/CFotufilmVideo`), opened at run time rather than linked or
-bundled: the build needs `libavformat-dev libavcodec-dev libavutil-dev libswscale-dev
-libswresample-dev`, and a machine without FFmpeg 6 runs with video off.
+bundled. The engine works with FFmpeg 6, 7 and 8, whose headers `tools/fetch-ffmpeg-headers.sh`
+downloads from FFmpeg's releases, and a machine with none of them runs with video off.
 
 The OFX plugin (`resolve/build-linux.sh`) rides along in the AppImage when it has been built, and
 `Fotufilm-<version>-x86_64.AppImage --install-ofx-plugin` installs it for DaVinci Resolve.

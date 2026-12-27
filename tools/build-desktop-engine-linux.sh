@@ -53,20 +53,24 @@ for source in Sources/CFotufilmCodecs/*.cpp; do
     "$source" -o "$OBJ/codecs-$(basename "$source" .cpp).o"
 done
 
-# Movies through the system's FFmpeg (Sources/CFotufilmVideo): compiled against its headers,
-# loaded when first asked for, never linked or carried.
-VIDEO_PACKAGES=(libavformat libavcodec libavutil libswscale libswresample)
-pkg-config --exists "${VIDEO_PACKAGES[@]}" || {
-  echo "error: the FFmpeg development packages are missing (flutter/README.md lists them)" >&2
-  exit 1
-}
-read -r -a VIDEO_CFLAGS <<< "$(pkg-config --cflags "${VIDEO_PACKAGES[@]}")"
-for source in Sources/CFotufilmVideo/*.cpp; do
-  "${CXX:-clang++}" -std=c++17 -O2 -g1 -fPIC \
-    -fvisibility=hidden -fvisibility-inlines-hidden -ffunction-sections -fdata-sections -c \
-    -ffile-prefix-map="$PWD"=Fotufilm ${VIDEO_CFLAGS[@]+"${VIDEO_CFLAGS[@]}"} \
-    -ISources/CFotufilmVideo/include "$source" -o "$OBJ/video-$(basename "$source" .cpp).o"
+# Movies through the system's FFmpeg (Sources/CFotufilmVideo): compiled once against the headers of
+# each major version, loaded when first asked for, never linked or carried. Versions.cpp picks the
+# copy that matches the machine's libraries.
+FFMPEG_HEADERS="$(tools/fetch-ffmpeg-headers.sh)"
+VIDEO_FLAGS=(-std=c++17 -O2 -g1 -fPIC
+  -fvisibility=hidden -fvisibility-inlines-hidden -ffunction-sections -fdata-sections -c
+  -ffile-prefix-map="$PWD"=Fotufilm -ISources/CFotufilmVideo/include)
+rm -f "$OBJ"/video-*.o
+for version in 6 7 8; do
+  for source in Sources/CFotufilmVideo/*.cpp; do
+    [[ "$source" == */Versions.cpp ]] && continue
+    "${CXX:-clang++}" "${VIDEO_FLAGS[@]}" -isystem "$FFMPEG_HEADERS/ffmpeg-$version" \
+      -DFFV_FFMPEG="$version" -include Sources/CFotufilmVideo/Versioned.h \
+      "$source" -o "$OBJ/video-$version-$(basename "$source" .cpp).o"
+  done
 done
+"${CXX:-clang++}" "${VIDEO_FLAGS[@]}" -DFFV_VERSIONS=1 \
+  Sources/CFotufilmVideo/Versions.cpp -o "$OBJ/video-Versions.o"
 
 # Vogel: configured the first time, brought up to date after that. It is what the app opens with, so
 # a build that cannot make it stops here instead of shipping without it.

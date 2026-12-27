@@ -29,6 +29,8 @@ extension HostPlatform {
         if ffv_available() != 0 {
             platform.videoSource = FFmpegVideoSources()
             platform.videoWriter = FFmpegVideoWriters()
+        } else {
+            platform.videoSource = MissingFFmpeg()
         }
         #endif
         return platform
