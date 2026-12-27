@@ -1888,8 +1888,9 @@ struct PhotoSource: @unchecked Sendable {
     static func raw(data: Data, hint: String?, name: String? = nil) -> PhotoSource? {
         guard let raw = RawDecode.metadata(data: data, identifierHint: hint)
         else { return nil }
-        let properties = imageProperties(data)
         let contentType = resolvedContentType(data: data, hint: hint)
+        let properties = RawDecode.properties(
+            data: data, identifierHint: contentType?.identifier ?? hint)
         let capture = captureMetadata(from: properties)
         return PhotoSource(
             payload: .file(data),
@@ -1908,7 +1909,7 @@ struct PhotoSource: @unchecked Sendable {
 
     /// Opens anything else — a JPEG, a HEIC, a gain-map HDR photo.
     static func file(data: Data, name: String? = nil) -> PhotoSource {
-        let properties = imageProperties(data)
+        let properties = RawDecode.properties(data: data)
         let orientation = (properties?[kCGImagePropertyOrientation as String]
             as? NSNumber).flatMap { CGImagePropertyOrientation(rawValue: $0.uint32Value) }
             ?? .up
@@ -1989,13 +1990,6 @@ struct PhotoSource: @unchecked Sendable {
               let identifier = CGImageSourceGetType(source) as String?
         else { return hinted }
         return UTType(identifier) ?? hinted
-    }
-
-    private static func imageProperties(_ data: Data) -> [String: Any]? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil)
-                as? [String: Any] else { return nil }
-        return properties
     }
 
     private static func captureMetadata(
