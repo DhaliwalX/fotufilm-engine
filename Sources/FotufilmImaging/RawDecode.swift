@@ -470,6 +470,9 @@ public enum RawDecode {
         public var correctsLens: Bool
         public var brightensCorners: Bool
         public var recoversHighlights: Bool
+        /// Whether places brighter than the file could record may come out brighter than its white, as
+        /// bright as the decoder reckons they were. Only a decoder of the app's own can.
+        public var rebuildsHighlights = false
         /// As in `Recipe`.
         public var noiseRemoval: Float
         /// The size the picture is wanted at, as in `Recipe`: a larger one is reduced by the caller.

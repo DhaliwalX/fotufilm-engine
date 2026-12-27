@@ -184,9 +184,11 @@ enum FilmRender {
         /// develops the reading it was made with. Nil and false for a photograph.
         var negative: WebNativeEdit.Negative?
         var printsPlain: Bool
-        /// RAW Corrections, Camera Brightness and Digital Denoise, which decide the decode itself.
+        /// RAW Corrections, Camera Brightness, Rebuild Highlights and Digital Denoise, which decide
+        /// the decode itself.
         var rawCorrections: Bool
         var cameraBrightness: Bool
+        var rebuildHighlights: Bool
         var digitalDenoise: Double
 
         init(state: EditState, longEdge: Int?,
@@ -207,6 +209,7 @@ enum FilmRender {
             printsPlain = state.negative != nil && !state.hasFilm
             rawCorrections = state.rawCorrections
             cameraBrightness = state.raisesToCameraBrightness
+            rebuildHighlights = state.rebuildHighlights
             digitalDenoise = state.digitalDenoise
         }
     }
@@ -474,6 +477,7 @@ enum FilmRender {
                                   decodeMode: .expandedHDR,
                                   correctingLens: lens.supersedesDecoder || !state.rawCorrections
                                       ? false : nil,
+                                  rebuildingHighlights: state.rebuildHighlights,
                                   removingNoise: Float(state.digitalDenoise),
                                   isFinal: isFinal || longEdge == nil || requestedViewport != nil,
                                   rawExposureEV: state.raisesToCameraBrightness ? measuredEV : 0)
@@ -1775,6 +1779,7 @@ struct PhotoSource: @unchecked Sendable {
         private var developments: [(correctsLens: Bool?, value: RawDecode.Development?)] = []
         private var pictures: [(development: RawDecode.Development, image: CIImage?)] = []
         private var matrix: [Float]?
+        private var rebuiltHighlights = true
         private let noteLock = NSLock()
         private var ownDecoderWasUsed: Bool?
 
@@ -1790,9 +1795,10 @@ struct PhotoSource: @unchecked Sendable {
             }
         }
 
-        /// Nil where there is no such decoder, or it left the file to Core Image.
+        /// Nil where there is no such decoder, or it left the file to Core Image. Where
+        /// `rebuildsHighlights` is nil either will do, and it is as in the last picture.
         func image(_ data: Data, hint: String?, longEdge: Int?, correctsLens: Bool?,
-                   noiseRemoval: Float, isFinal: Bool) -> CIImage? {
+                   rebuildsHighlights: Bool?, noiseRemoval: Float, isFinal: Bool) -> CIImage? {
             guard let developer = RawDecode.developer else { return nil }
             lock.lock()
             defer { lock.unlock() }
@@ -1806,6 +1812,8 @@ struct PhotoSource: @unchecked Sendable {
             }
             guard var wanted = known else { return nil }
             wanted.isFinal = isFinal
+            rebuiltHighlights = rebuildsHighlights ?? rebuiltHighlights
+            wanted.rebuildsHighlights = rebuiltHighlights
             // An opening asks for a small preview first and larger ones after it, and each would
             // cost a decode: the first is made large enough for all of them.
             wanted.targetLongEdge = isFinal ? longEdge
@@ -2027,6 +2035,7 @@ struct PhotoSource: @unchecked Sendable {
                  upright: Bool = true,
                  decodeMode: DecodeMode = .expandedHDR,
                  correctingLens: Bool? = nil,
+                 rebuildingHighlights: Bool? = nil,
                  removingNoise: Float = RawDecode.usualNoiseRemoval,
                  isFinal: Bool = false,
                  rawExposureEV: Float = 0) -> CIImage? {
@@ -2036,8 +2045,9 @@ struct PhotoSource: @unchecked Sendable {
             decoded = document.image
         } else if isRaw, neutralKelvin == nil, let data,
                   let own = developed.image(data, hint: rawHint, longEdge: longEdge,
-                                            correctsLens: correctingLens, noiseRemoval: removingNoise,
-                                            isFinal: isFinal) {
+                                            correctsLens: correctingLens,
+                                            rebuildsHighlights: rebuildingHighlights,
+                                            noiseRemoval: removingNoise, isFinal: isFinal) {
             developed.note(usedOwnDecoder: true, isFinal: isFinal)
             decoded = rawExposureEV == 0 ? own
                 : own.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: rawExposureEV])
