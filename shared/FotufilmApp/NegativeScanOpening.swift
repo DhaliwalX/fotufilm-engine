@@ -29,6 +29,13 @@ enum NegativeScanOpening {
     /// The delegate of the picker on screen, which the picker itself does not keep.
     private static var pending: NSObject?
 
+    typealias Picked = (data: Data, typeHint: String?)
+    /// Reads a photograph chosen from the library, by its asset's identifier and by what loads the
+    /// picker's own copy. An app that can read the library may prefer the asset's RAW, as the
+    /// picker can hand over a finished picture for one stored in the cloud.
+    static var readPicked: (_ asset: String?, _ load: @escaping @Sendable () async -> Picked?) async
+        -> Picked? = { _, load in await load() }
+
     static func menu(from presenter: @escaping () -> UIViewController?,
                      editor: @escaping (NegativeScanSource) -> UIViewController) -> UIMenu {
         menu(from: presenter) { source in
@@ -209,6 +216,7 @@ enum NegativeScanOpening {
 
         func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
             let finish = finish
+            let asset = results.first?.assetIdentifier
             guard let provider = results.first?.itemProvider,
                   let type = provider.registeredTypeIdentifiers.compactMap(UTType.init)
                     .first(where: { $0.conforms(to: .rawImage) })
@@ -218,10 +226,16 @@ enum NegativeScanOpening {
                 picker.dismiss(animated: true) { finish(nil, nil) }
                 return
             }
-            provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
-                Task { @MainActor in
-                    picker.dismiss(animated: true) { finish(data, type.identifier) }
+            nonisolated(unsafe) let source = provider
+            Task { @MainActor in
+                let picked = await readPicked(asset) {
+                    await withCheckedContinuation { continuation in
+                        source.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in
+                            continuation.resume(returning: data.map { ($0, type.identifier) })
+                        }
+                    }
                 }
+                picker.dismiss(animated: true) { finish(picked?.data, picked?.typeHint) }
             }
         }
     }
