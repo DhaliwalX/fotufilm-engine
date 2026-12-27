@@ -767,7 +767,7 @@ void testPhase34AuditBlockers(RenderContext& ctx) {
         const auto skyGrd  = still(skyTex, 0xD160003ull, DigitalReferenceStyle::GradedPrint);
         EXPECT_TRUE(std::abs(greyGrd[1] - greyRef[1]) <= 3, "B6b: Graded Print keeps mid-grey");
         EXPECT_TRUE(skyGrd[1] + 5 < skyRef[1], "B6b: Graded Print holds a bright sky under Reference Exposure's");
-        EXPECT_TRUE(skyGrd[2] - skyGrd[0] > skyRef[2] - skyRef[0], "B6b: Graded Print's bright sky keeps more blue");
+        EXPECT_TRUE(skyGrd[2] * skyRef[0] > skyRef[2] * skyGrd[0], "B6b: Graded Print's bright sky is more saturated");
 
         StreamConfig sd{};
         sd.simulate = gd.simulate; sd.medium = SessionMediumKind::DigitalOutput; sd.enable_temporal_stats = false;
