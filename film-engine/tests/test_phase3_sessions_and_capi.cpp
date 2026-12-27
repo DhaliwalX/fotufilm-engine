@@ -746,6 +746,46 @@ void testPhase34AuditBlockers(RenderContext& ctx) {
         strSess.releaseResources();
     }
 
+    // B6b: Graded Print rolls a bright blue off under white, in its own colour, on stills and streams alike!
+    {
+        auto greyTex = uploadUniformRGBA32F(dev, W, H, 0.18f, 0.18f, 0.18f, "B6bGrey");
+        auto skyTex  = uploadUniformRGBA32F(dev, W, H, 0.681f, 0.875f, 1.400f, "B6bSky");
+        UnifiedGraphConfig gd{};
+        gd.simulate.stock_id = "vision500t"; gd.simulate.enable_grain = false; gd.simulate.enable_halation = false;
+        gd.medium = SessionMediumKind::DigitalOutput;
+        const size_t mid = (static_cast<size_t>(H / 2) * W + W / 2) * 4u;
+        StillSession stSess(ctx);
+        auto still = [&](GpuTextureHandle tex, uint64_t key, DigitalReferenceStyle style) {
+            gd.digital_output.style = style;
+            EXPECT_TRUE(stSess.render(tex, key, gd, outFull).ok, "B6b still render ok");
+            auto px = readbackRGBA8(dev, outFull, W, H);
+            return std::array<int, 3>{px[mid], px[mid + 1u], px[mid + 2u]};
+        };
+        const auto greyRef = still(greyTex, 0xD160002ull, DigitalReferenceStyle::ReferenceExposure);
+        const auto greyGrd = still(greyTex, 0xD160002ull, DigitalReferenceStyle::GradedPrint);
+        const auto skyRef  = still(skyTex, 0xD160003ull, DigitalReferenceStyle::ReferenceExposure);
+        const auto skyGrd  = still(skyTex, 0xD160003ull, DigitalReferenceStyle::GradedPrint);
+        EXPECT_TRUE(std::abs(greyGrd[1] - greyRef[1]) <= 3, "B6b: Graded Print keeps mid-grey");
+        EXPECT_TRUE(skyGrd[1] + 5 < skyRef[1], "B6b: Graded Print holds a bright sky under Reference Exposure's");
+        EXPECT_TRUE(skyGrd[2] - skyGrd[0] > skyRef[2] - skyRef[0], "B6b: Graded Print's bright sky keeps more blue");
+
+        StreamConfig sd{};
+        sd.simulate = gd.simulate; sd.medium = SessionMediumKind::DigitalOutput; sd.enable_temporal_stats = false;
+        sd.digital_output.style = DigitalReferenceStyle::GradedPrint;
+        StreamSession strSess(ctx);
+        EXPECT_TRUE(strSess.prepare(W, H, PixelFormat::RGBA8Unorm, sd), "B6b stream prepare");
+        EXPECT_TRUE(strSess.renderFrame(skyTex, sd, outFull).ok, "B6b stream render ok");
+        auto pxStr = readbackRGBA8(dev, outFull, W, H);
+        for (size_t c = 0; c < 3u; ++c) {
+            EXPECT_TRUE(std::abs(int(pxStr[mid + c]) - skyGrd[c]) <= 2, "B6b: stream matches still within <= 2/255");
+        }
+        std::cout << "  B6b sky: reference " << skyRef[0] << "," << skyRef[1] << "," << skyRef[2]
+                  << " graded " << skyGrd[0] << "," << skyGrd[1] << "," << skyGrd[2] << "\n";
+        strSess.releaseResources();
+        dev.destroyTexture(skyTex);
+        dev.destroyTexture(greyTex);
+    }
+
     // M13: FilmFinishing preserves HDR > 1.0 with surface texture active & ROI-invariant easel border!
     {
         auto hdrIn = uploadUniformRGBA32F(dev, 32, 32, 2.5f, 2.5f, 2.5f, "FinHdrIn");

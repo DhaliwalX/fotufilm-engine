@@ -118,7 +118,8 @@ layer speeds; these aims are not three equal densities above clear film):
 - **Digital Reference (`--paper screen`):** Converts colour negatives through a shared spectral
   receiver with three **Screen Conversion** modes (`--digital-reference`): `reference-exposure`
   (calibrated mid-grey and film contrast), `graded-print` (film-base blacks with a gentler
-  highlight curve), and `auto-levels` (default; meters frame highlights before `--ev`, shifts at
+  highlight curve that draws every record in alike above mid-grey, so bright skies keep their
+  colour), and `auto-levels` (default; meters frame highlights before `--ev`, shifts at
   stock contrast, balances red/blue halfway toward neutral, and prints shadows along a
   logarithmic curve in scene stops with toe-balanced dark greys). Sits beneath **Paper Grade**
   (`--screen-grade`, 0–5, default 2), **Screen Exposure** (`--screen-exposure`, ±3 stops), and

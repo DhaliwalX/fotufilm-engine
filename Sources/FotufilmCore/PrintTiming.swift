@@ -567,6 +567,8 @@ public enum PrintTiming {
     /// the current `screenCMY` shift, and setting `screenCyan = (u0_G - u0_R) / 0.30`,
     /// `screenMagenta = 0`, `screenYellow = (u0_G - u0_B) / 0.30` lands the sampled patch
     /// exactly on neutral grey (`R == G == B`) and is strictly idempotent on repeat picks.
+    /// Graded Print's highlight roll-off moves every record alike, so it drops out of these
+    /// differences and the curve is inverted without it.
     private static func solveDigitalReferenceBalance(
         sampledRGB: SIMD3<Float>,
         stock: FilmStock,
@@ -581,7 +583,8 @@ public enum PrintTiming {
         func output(_ u: Float) -> Float {
             let density = curve.density(logExposure: xMid + u) - curve.dMin
             return DigitalReferenceReceiver.rgb(
-                density: SIMD3(repeating: density), style: style, stock: stock, grade: grade).y
+                density: SIMD3(repeating: density), style: style, stock: stock, grade: grade,
+                rollsOff: false).y
         }
         // Guard against the graded receiver curve's ceiling (~0.991) and floor where inversion
         // saturates.
