@@ -147,6 +147,8 @@ extension EditState: Codable {
         if !c.contains(EditKey("cameraBrightness")) {
             cameraBrightness = !hasLightOrToneEdits
         }
+        // An edit saved before Rebuild Highlights existed keeps its look.
+        if !c.contains(EditKey("rebuildHighlights")) { rebuildHighlights = false }
     }
 
     func encode(to encoder: Encoder) throws {
