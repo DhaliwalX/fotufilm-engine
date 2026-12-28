@@ -2123,6 +2123,9 @@ struct Rendered {
     /// 16-bit PNG cICP PQ/HLG, AVIF, 16f/32f OpenEXR, 32-bit Float TIFF) and 384-bin HDR histogram.
     var linearHDR: [Float]? = nil
 
+    /// The same master in a file, in place of the array: see `moveLinearHDRToFile`.
+    var linearHDRFile: MappedBuffer? = nil
+
     /// The negative's own record — camera, lens, exposure, place — carried
     /// from the source file into whatever the writers below produce.
     var metadata: [String: Any]? = nil
@@ -2204,6 +2207,27 @@ struct Rendered {
         if linearHDR != nil { hdrImage = nil }
     }
 
+    /// Moves a large linear master out of memory for the time a file takes to write. It is 16 bytes a pixel, held
+    /// beside all that Core Image needs for the encode. Without the disk space for it, it stays where it is.
+    mutating func moveLinearHDRToFile() {
+        guard let linear = linearHDR, linear.count * 4 >= 128 << 20,
+              let file = MappedBuffer(byteCount: linear.count * 4, storage: .boundedMemory(upTo: 0)) else { return }
+        let stored = linear.withUnsafeBytes { source -> Bool in
+            // A piece at a time, each let go of as it is written.
+            let piece = 32 << 20
+            for start in stride(from: 0, to: source.count, by: piece) {
+                let count = min(piece, source.count - start)
+                guard file.store(from: source.baseAddress! + start, byteOffset: start, byteCount: count) == count
+                else { return false }
+                file.flush(byteOffset: start, byteCount: count)
+            }
+            return true
+        }
+        guard stored else { return }
+        linearHDRFile = file
+        linearHDR = nil
+    }
+
     /// Multi-format HDR writer supporting ISO 21496-1 HEIC & JPEG gain maps, 16-bit PNG (`cICP`
     /// PQ/HLG + `mDCv`/`cLLi`), AVIF, 16f/32f OpenEXR, 32-bit Float TIFF, and JPEG XL.
     @discardableResult
@@ -2213,14 +2237,15 @@ struct Rendered {
                   linearGamut: HDRColorGamut = .rec2020,
                   targetHeadroomStops: Float = 3.0,
                   metadata policy: ExportMetadataPolicy) -> Bool {
-        if let linearHDR, linearHDR.count >= image.width * image.height * 4 {
+        let pixels = image.width * image.height
+        if (linearHDRFile?.byteCount ?? 0) >= pixels * 16 || (linearHDR?.count ?? 0) >= pixels * 4 {
             var props = metadata(applying: policy) ?? [:]
             if orientation != .up {
                 props[kCGImagePropertyOrientation as String] = orientation.rawValue
             }
-            let req = HDRStillEncoderApple.Request(
+            var req = HDRStillEncoderApple.Request(
                 sdrImage: image,
-                hdrLinearDisplayP3: linearHDR,
+                hdrLinearDisplayP3: linearHDR ?? [],
                 width: image.width,
                 height: image.height,
                 quality: quality,
@@ -2229,6 +2254,7 @@ struct Rendered {
                 linearGamut: linearGamut,
                 targetHeadroomStops: targetHeadroomStops,
                 properties: props)
+            req.hdrLinearFile = linearHDRFile
             do {
                 try HDRStillEncoderApple.write(req, mimeType: mimeType, to: url)
                 return true

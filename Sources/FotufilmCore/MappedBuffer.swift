@@ -149,13 +149,24 @@ public final class MappedBuffer: @unchecked Sendable {
     /// rasterise stopped that way — where the file's own write path streams them out. The
     /// mapping sees the bytes the same: it is the same page cache.
     public func write(from source: UnsafeRawPointer, byteOffset: Int, byteCount count: Int) {
-        guard count > 0, byteOffset >= 0, byteOffset + count <= byteCount else { return }
+        let stored = store(from: source, byteOffset: byteOffset, byteCount: count)
+        guard stored < count, count > 0, byteOffset >= 0, byteOffset + count <= byteCount else { return }
+        // The mapping is still the truth of the buffer; what the file would not take goes in through it.
+        baseAddress.advanced(by: byteOffset + stored).copyMemory(
+            from: source.advanced(by: stored), byteCount: count - stored)
+    }
+
+    /// `write` for bytes that can stay where they are: returns how many the buffer took, which is fewer than
+    /// `count` when the disk is full. Putting the rest in through the mapping would then only hold it in memory.
+    public func store(from source: UnsafeRawPointer, byteOffset: Int, byteCount count: Int) -> Int {
+        guard count > 0, byteOffset >= 0, byteOffset + count <= byteCount else { return 0 }
         guard isMapped else {
             baseAddress.advanced(by: byteOffset).copyMemory(from: source, byteCount: count)
-            return
+            return count
         }
         #if os(Windows)
         baseAddress.advanced(by: byteOffset).copyMemory(from: source, byteCount: count)
+        return count
         #else
         var written = 0
         while written < count {
@@ -163,14 +174,11 @@ public final class MappedBuffer: @unchecked Sendable {
                                 off_t(byteOffset + written))
             if result <= 0 {
                 if result < 0 && errno == EINTR { continue }
-                // The mapping is still the truth of the buffer; what the file would not take
-                // goes in through it.
-                baseAddress.advanced(by: byteOffset + written).copyMemory(
-                    from: source.advanced(by: written), byteCount: count - written)
-                return
+                break
             }
             written += result
         }
+        return written
         #endif
     }
 

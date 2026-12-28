@@ -508,6 +508,18 @@ public enum OpenEXRWriter {
         depth: HDREXRBitDepth = .half16,
         gamut: HDRColorGamut = .rec2020
     ) -> Data {
+        linearDisplayP3.withUnsafeBufferPointer {
+            encode(linearDisplayP3: $0, width: width, height: height, depth: depth, gamut: gamut)
+        }
+    }
+
+    static func encode(
+        linearDisplayP3: UnsafeBufferPointer<Float>,
+        width: Int,
+        height: Int,
+        depth: HDREXRBitDepth,
+        gamut: HDRColorGamut
+    ) -> Data {
         precondition(width > 0 && height > 0 && linearDisplayP3.count >= width * height * 4)
         var data = Data()
         func putU8(_ v: UInt8) { data.append(v) }
@@ -690,6 +702,18 @@ public enum Float32TIFFWriter {
         gamut: HDRColorGamut = .displayP3,
         iccProfile: Data? = nil
     ) -> Data {
+        linearDisplayP3.withUnsafeBufferPointer {
+            encode(linearDisplayP3: $0, width: width, height: height, gamut: gamut, iccProfile: iccProfile)
+        }
+    }
+
+    static func encode(
+        linearDisplayP3: UnsafeBufferPointer<Float>,
+        width: Int,
+        height: Int,
+        gamut: HDRColorGamut,
+        iccProfile: Data? = nil
+    ) -> Data {
         precondition(width > 0 && height > 0 && linearDisplayP3.count >= width * height * 4)
         let resolvedICC: Data? = {
             if let iccProfile { return iccProfile }
@@ -766,8 +790,9 @@ public enum Float32TIFFWriter {
 
         // RGB float32 pixel strip
         let toRec2020 = (gamut == .rec2020)
-        var rgbStrip = [UInt32](repeating: 0, count: width * height * 3)
-        rgbStrip.withUnsafeMutableBufferPointer { dst in
+        out.count = stripOffset + pixelBytes
+        out.withUnsafeMutableBytes { raw in
+            let dst = UnsafeMutableRawBufferPointer(rebasing: raw[stripOffset...]).bindMemory(to: UInt32.self)
             DispatchQueue.concurrentPerform(iterations: height) { y in
                 for x in 0..<width {
                     let s = (y * width + x) * 4
@@ -784,7 +809,6 @@ public enum Float32TIFFWriter {
                 }
             }
         }
-        rgbStrip.withUnsafeBytes { out.append(contentsOf: $0) }
         return out
     }
 }
@@ -1118,6 +1142,9 @@ public enum HDRStillEncoderApple {
     public struct Request {
         public var sdrImage: CGImage
         public var hdrLinearDisplayP3: [Float]
+        /// The same pixels in a file, read instead of the array where there are any: a file's pages are not
+        /// counted against the app, and the system can take them back.
+        public var hdrLinearFile: MappedBuffer?
         public var width: Int
         public var height: Int
         public var quality: Double
@@ -1150,6 +1177,15 @@ public enum HDRStillEncoderApple {
             self.targetHeadroomStops = targetHeadroomStops
             self.properties = properties
         }
+
+        fileprivate func withLinearPixels<Result>(
+            _ body: (UnsafeBufferPointer<Float>) throws -> Result
+        ) rethrows -> Result {
+            if let hdrLinearFile {
+                return try body(UnsafeBufferPointer(hdrLinearFile.bound(to: Float.self)))
+            }
+            return try hdrLinearDisplayP3.withUnsafeBufferPointer(body)
+        }
     }
 
     /// MIME types supported by this Apple host for still writing.
@@ -1175,25 +1211,24 @@ public enum HDRStillEncoderApple {
     /// Hands `body` an extended-linear Display P3 `CIImage` of RGBA Float32 pixels (no HLG cap!). The image reads
     /// the pixels where they are, as a copy is 16 bytes a pixel, so it must not outlive the call.
     private static func withExtendedLinearCIImage<Result>(
-        linearDisplayP3: [Float], width: Int, height: Int, _ body: (CIImage?) throws -> Result
+        linearDisplayP3: UnsafeBufferPointer<Float>, width: Int, height: Int, _ body: (CIImage?) throws -> Result
     ) rethrows -> Result {
         guard width > 0, height > 0, linearDisplayP3.count >= width * height * 4,
+              let pixels = linearDisplayP3.baseAddress,
               let space = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) else { return try body(nil) }
-        return try linearDisplayP3.withUnsafeBytes { pixels in
-            // Core Image keeps what it drew a picture with until it is told to let go.
-            defer { context.clearCaches() }
-            // The pool lets go of what Core Image made of the pixels while they are still there.
-            return try autoreleasepool {
-                let data = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: pixels.baseAddress!),
-                                count: width * height * 16, deallocator: .none)
-                return try body(CIImage(
-                    bitmapData: data,
-                    bytesPerRow: width * 16,
-                    size: CGSize(width: width, height: height),
-                    format: .RGBAf,
-                    colorSpace: space
-                ))
-            }
+        // Core Image keeps what it drew a picture with until it is told to let go.
+        defer { context.clearCaches() }
+        // The pool lets go of what Core Image made of the pixels while they are still there.
+        return try autoreleasepool {
+            let data = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: pixels),
+                            count: width * height * 16, deallocator: .none)
+            return try body(CIImage(
+                bitmapData: data,
+                bytesPerRow: width * 16,
+                size: CGSize(width: width, height: height),
+                format: .RGBAf,
+                colorSpace: space
+            ))
         }
     }
 
@@ -1201,30 +1236,36 @@ public enum HDRStillEncoderApple {
     public static func makeEncoded16CGImage(
         linearDisplayP3: [Float], width: Int, height: Int, transfer: HDRTransferFunction
     ) -> CGImage? {
-        guard width > 0, height > 0, linearDisplayP3.count >= width * height * 4 else { return nil }
+        linearDisplayP3.withUnsafeBufferPointer {
+            makeEncoded16CGImage(linearDisplayP3: $0, width: width, height: height, transfer: transfer)
+        }
+    }
+
+    private static func makeEncoded16CGImage(
+        linearDisplayP3 src: UnsafeBufferPointer<Float>, width: Int, height: Int, transfer: HDRTransferFunction
+    ) -> CGImage? {
+        guard width > 0, height > 0, src.count >= width * height * 4 else { return nil }
         let csName = transfer == .pq ? CGColorSpace.itur_2100_PQ : CGColorSpace.itur_2100_HLG
         guard let space = CGColorSpace(name: csName) else { return nil }
         // The image takes this memory over: filling an array would mean a second copy of every pixel.
         let byteCount = width * height * 8
         guard let memory = malloc(byteCount) else { return nil }
         let dst = memory.bindMemory(to: UInt16.self, capacity: width * height * 4)
-        linearDisplayP3.withUnsafeBufferPointer { src in
-            DispatchQueue.concurrentPerform(iterations: height) { y in
-                for x in 0..<width {
-                    let i = (y * width + x) * 4
-                    let rgb = SIMD3<Float>(
-                        src[i].isFinite ? src[i] : 0,
-                        src[i + 1].isFinite ? src[i + 1] : 0,
-                        src[i + 2].isFinite ? src[i + 2] : 0
-                    )
-                    let code: SIMD3<Float> = transfer == .pq
-                        ? FilmOutputConversion.encodePQFromDisplayP3(rgb)
-                        : FilmOutputConversion.encodeBT2100HLGFromDisplayP3(rgb)
-                    dst[i] = UInt16((min(max(code.x, 0), 1) * 65535 + 0.5).rounded(.down))
-                    dst[i + 1] = UInt16((min(max(code.y, 0), 1) * 65535 + 0.5).rounded(.down))
-                    dst[i + 2] = UInt16((min(max(code.z, 0), 1) * 65535 + 0.5).rounded(.down))
-                    dst[i + 3] = 65535
-                }
+        DispatchQueue.concurrentPerform(iterations: height) { y in
+            for x in 0..<width {
+                let i = (y * width + x) * 4
+                let rgb = SIMD3<Float>(
+                    src[i].isFinite ? src[i] : 0,
+                    src[i + 1].isFinite ? src[i + 1] : 0,
+                    src[i + 2].isFinite ? src[i + 2] : 0
+                )
+                let code: SIMD3<Float> = transfer == .pq
+                    ? FilmOutputConversion.encodePQFromDisplayP3(rgb)
+                    : FilmOutputConversion.encodeBT2100HLGFromDisplayP3(rgb)
+                dst[i] = UInt16((min(max(code.x, 0), 1) * 65535 + 0.5).rounded(.down))
+                dst[i + 1] = UInt16((min(max(code.y, 0), 1) * 65535 + 0.5).rounded(.down))
+                dst[i + 2] = UInt16((min(max(code.z, 0), 1) * 65535 + 0.5).rounded(.down))
+                dst[i + 3] = 65535
             }
         }
         guard let provider = CGDataProvider(dataInfo: nil, data: memory, size: byteCount,
@@ -1243,19 +1284,22 @@ public enum HDRStillEncoderApple {
     }
 
     public static func write(_ request: Request, mimeType: String, to url: URL) throws {
+        try request.withLinearPixels { try write(request, linear: $0, mimeType: mimeType, to: url) }
+    }
+
+    private static func write(_ request: Request, linear: UnsafeBufferPointer<Float>,
+                              mimeType: String, to url: URL) throws {
         try? FileManager.default.removeItem(at: url)
         func annotated(_ image: CIImage) -> CIImage {
             request.properties.isEmpty ? image
                 : image.settingProperties(image.properties.merging(request.properties) { _, kept in kept })
         }
-        let stats = request.hdrLinearDisplayP3.withUnsafeBufferPointer {
-            HDRMasteringStats.measure(linearDisplayP3: $0, width: request.width, height: request.height)
-        }
+        let stats = HDRMasteringStats.measure(linearDisplayP3: linear, width: request.width, height: request.height)
 
         switch mimeType {
         case "image/heic":
             try withExtendedLinearCIImage(
-                linearDisplayP3: request.hdrLinearDisplayP3,
+                linearDisplayP3: linear,
                 width: request.width, height: request.height) { hdrCI in
                 guard let hdrCI else {
                     throw NSError(domain: "FotufilmHDR", code: 1,
@@ -1286,7 +1330,7 @@ public enum HDRStillEncoderApple {
 
         case "image/jpeg":
             try withExtendedLinearCIImage(
-                linearDisplayP3: request.hdrLinearDisplayP3,
+                linearDisplayP3: linear,
                 width: request.width, height: request.height) { hdrCI in
                 if #available(macOS 15, iOS 18, *), let hdrCI {
                     try context.writeJPEGRepresentation(
@@ -1301,13 +1345,13 @@ public enum HDRStillEncoderApple {
                         ]
                     )
                 } else {
-                    try writePortableISO21496JPEG(request, to: url)
+                    try writePortableISO21496JPEG(request, linear: Array(linear), to: url)
                 }
             }
 
         case "image/png":
             guard let cg = makeEncoded16CGImage(
-                linearDisplayP3: request.hdrLinearDisplayP3,
+                linearDisplayP3: linear,
                 width: request.width, height: request.height,
                 transfer: request.transfer) else {
                 throw NSError(domain: "FotufilmHDR", code: 3,
@@ -1329,7 +1373,7 @@ public enum HDRStillEncoderApple {
 
         case "image/avif":
             guard let cg = makeEncoded16CGImage(
-                linearDisplayP3: request.hdrLinearDisplayP3,
+                linearDisplayP3: linear,
                 width: request.width, height: request.height,
                 transfer: request.transfer) else {
                 throw NSError(domain: "FotufilmHDR", code: 6,
@@ -1350,7 +1394,7 @@ public enum HDRStillEncoderApple {
 
         case "image/x-exr":
             let exr = OpenEXRWriter.encode(
-                linearDisplayP3: request.hdrLinearDisplayP3,
+                linearDisplayP3: linear,
                 width: request.width, height: request.height,
                 depth: request.exrDepth, gamut: request.linearGamut
             )
@@ -1358,7 +1402,7 @@ public enum HDRStillEncoderApple {
 
         case "image/tiff":
             let tiff = Float32TIFFWriter.encode(
-                linearDisplayP3: request.hdrLinearDisplayP3,
+                linearDisplayP3: linear,
                 width: request.width, height: request.height,
                 gamut: request.linearGamut
             )
@@ -1368,7 +1412,7 @@ public enum HDRStillEncoderApple {
             let destTypes = Set((CGImageDestinationCopyTypeIdentifiers() as? [String]) ?? [])
             if destTypes.contains("public.jpeg-xl"),
                let cg = makeEncoded16CGImage(
-                linearDisplayP3: request.hdrLinearDisplayP3,
+                linearDisplayP3: linear,
                 width: request.width, height: request.height,
                 transfer: request.transfer),
                let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg-xl" as CFString, 1, nil) {
@@ -1401,15 +1445,15 @@ public enum HDRStillEncoderApple {
         }
     }
 
-    private static func writePortableISO21496JPEG(_ request: Request, to url: URL) throws {
+    private static func writePortableISO21496JPEG(_ request: Request, linear: [Float], to url: URL) throws {
         let sdrLinear = HDRFilmicDelivery.makeMatchedSDRBase(
-            fromHDRLinearDisplayP3: request.hdrLinearDisplayP3,
+            fromHDRLinearDisplayP3: linear,
             width: request.width, height: request.height,
             sdrRollOff: 0.5, sdrTrimEV: 0
         )
         let (gmBytes, meta) = ISO21496GainMap.compute(
             sdrLinearDisplayP3: sdrLinear,
-            hdrLinearDisplayP3: request.hdrLinearDisplayP3,
+            hdrLinearDisplayP3: linear,
             width: request.width, height: request.height,
             targetHeadroomStops: request.targetHeadroomStops
         )
