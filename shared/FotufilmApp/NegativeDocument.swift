@@ -491,8 +491,10 @@ final class NegativeDocument: @unchecked Sendable {
         let picture = FilmRender.downsample(scan, longEdge: longEdge)
         guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         return decoding {
-            pictures.createCGImage(picture, from: picture.extent, format: .RGBA8,
-                                   colorSpace: space)
+            // The context keeps what it decoded of the scan until told otherwise.
+            defer { pictures.clearCaches() }
+            return pictures.createCGImage(picture, from: picture.extent, format: .RGBA8,
+                                          colorSpace: space)
         }
     }
 

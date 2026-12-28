@@ -34,8 +34,8 @@ struct DevelopFinalizeEmulsionU16Params {
     float4 halo_weights;
     uint   dst_offset_x;
     uint   dst_offset_y;
-    uint   pad0;
-    uint   pad1;
+    uint   grain_origin_x; // Added to a pixel's place for the grain, for an input that is part of the frame
+    uint   grain_origin_y;
     float4 carrier_rect;
     float4 carrier_geom;
     EmulsionGrainParams grain;
@@ -139,7 +139,7 @@ void developFinalizeEmulsionU16(uint3 tid : SV_DispatchThreadID, uint gIdx : SV_
         float2 pxPerMM = max(gParams.grain.geom.xy, float2(1.0f));
         float sizeScale = max(gParams.grain.geom.z, 0.25f);
         // Magnifying grain by sizeScale shrinks the effective film-mm coordinate stride.
-        float2 filmMM = ((float2(float(gx), float(gy)) + float2(0.5f)) / pxPerMM) / sizeScale;
+        float2 filmMM = ((float2(float(gx + gParams.grain_origin_x), float(gy + gParams.grain_origin_y)) + float2(0.5f)) / pxPerMM) / sizeScale;
         bool isoRot = (gParams.grain.flags.y != 0u);
         uint seed = gParams.grain.flags.z;
 

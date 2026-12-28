@@ -461,8 +461,8 @@ struct alignas(16) DevelopFinalizeEmulsionU16ParamsGPU {
     float                  halo_weights[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     uint32_t               dst_offset_x = 0;
     uint32_t               dst_offset_y = 0;
-    uint32_t               pad0 = 0;
-    uint32_t               pad1 = 0;
+    uint32_t               grain_origin_x = 0;
+    uint32_t               grain_origin_y = 0;
     float                  carrier_rect[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float                  carrier_geom[4] = {0.0f, -1.0f, 0.0f, 1.0f};
     EmulsionGrainParamsGPU grain{};
@@ -487,8 +487,8 @@ struct alignas(16) DevelopFinalizeEmulsionMonoParamsGPU {
     float                  halo_weight = 0.0f;
     uint32_t               dst_offset_x = 0;
     uint32_t               dst_offset_y = 0;
-    uint32_t               pad0 = 0;
-    uint32_t               pad1 = 0;
+    uint32_t               grain_origin_x = 0;
+    uint32_t               grain_origin_y = 0;
     uint32_t               pad2 = 0;
     float                  carrier_rect[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float                  carrier_geom[4] = {0.0f, -1.0f, 0.0f, 1.0f};

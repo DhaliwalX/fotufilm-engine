@@ -407,8 +407,8 @@ enum FilmRender {
         of scene: Scene, state: EditState,
         negative: NegativeViewing? = nil
     ) -> DetailMeasurements? {
-        if printsScan(scene, state: state) { return DetailMeasurements(storage: .scanPrint) }
-        if let backend = backendRegistry.current() {
+        let printingScan = printsScan(scene, state: state)
+        if let backend = backend(printingScan: printingScan) {
             do {
                 return DetailMeasurements(storage: .backend(backend,
                     try backend.detailMeasurements(of: scene, state: state, negative: negative)))
@@ -418,7 +418,7 @@ enum FilmRender {
             }
         }
         // Without an installed renderer there is nothing to measure with.
-        return nil
+        return printingScan ? DetailMeasurements(storage: .scanPrint) : nil
     }
 
     /// Develops and publishes only a viewport's valid core. Histograms remain whole-frame
@@ -676,6 +676,9 @@ enum FilmRender {
                         rasterizeBand(band, byteOffset: byteOffset, byteCount: byteCount)
                         finished?((byteOffset + byteCount) / rowBytes)
                     })
+                // The context keeps what it decoded until told otherwise, and a full-size develop
+                // needs that memory.
+                if width * height > largestPreviewPixels { context.clearCaches() }
             }
             if document == nil { draw() } else { NegativeDocument.decoding(draw) }
         }
@@ -792,6 +795,9 @@ enum FilmRender {
     /// device's, and only a measurement that can switch them independently says which paid.
     static let serialScene = serialExport
         || ProcessInfo.processInfo.environment["FOTUFILM_SERIAL_SCENE"] == "1"
+
+    /// A scene of more pixels than this is an export's or a full-size preview's.
+    private static let largestPreviewPixels = 8_400_000
 
     private static let rasterizeQueue = DispatchQueue(
         label: "fotufilm.scene.rasterize", qos: .userInitiated)

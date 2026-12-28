@@ -657,7 +657,9 @@ PreparedScanUnmix FilmScanner::prepareScanUnmix(uint32_t src_width,
     const bool isMono = (mat->layout == DensityLayout::MonoSilver);
     const float chromaNr = isMono ? 0.0f : std::clamp(cfg.chroma_denoise, 0.0f, 1.0f);
     const float lumaNr   = std::clamp(cfg.luma_denoise, 0.0f, 1.0f);
-    const auto denoisePasses = buildDenoisePasses(src_width, src_height, cfg, isMono);
+    const auto denoisePasses = buildDenoisePasses(
+        cfg.frame_width_px > 0u ? cfg.frame_width_px : src_width,
+        cfg.frame_height_px > 0u ? cfg.frame_height_px : src_height, cfg, isMono);
     const bool willDenoise = !denoisePasses.empty();
     if (willDenoise) {
         auto pso = isMono ? pso_denoise_mono_ : pso_denoise_color_;
@@ -1100,8 +1102,10 @@ ScanResult FilmScanner::scanToDevelopedFilm(GpuTextureHandle scan_linear_tex,
     res.developed.domain.roi_h          = effRoi.h;
     res.developed.domain.gate_width_mm  = cfg.gate_width_mm;
     res.developed.domain.gate_height_mm = cfg.gate_height_mm;
-    res.developed.domain.px_per_mm_x    = static_cast<float>(sd.width)  / std::max(cfg.gate_width_mm, 1.0f);
-    res.developed.domain.px_per_mm_y    = static_cast<float>(sd.height) / std::max(cfg.gate_height_mm, 1.0f);
+    const uint32_t frameW = cfg.frame_width_px  > 0u ? cfg.frame_width_px  : sd.width;
+    const uint32_t frameH = cfg.frame_height_px > 0u ? cfg.frame_height_px : sd.height;
+    res.developed.domain.px_per_mm_x    = static_cast<float>(frameW) / std::max(cfg.gate_width_mm, 1.0f);
+    res.developed.domain.px_per_mm_y    = static_cast<float>(frameH) / std::max(cfg.gate_height_mm, 1.0f);
     res.developed.exposure_ref          = ExposureReference::UnknownUncalibrated;
     return res;
 }

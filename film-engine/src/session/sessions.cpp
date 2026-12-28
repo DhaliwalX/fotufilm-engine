@@ -37,6 +37,19 @@ uint64_t hashPod(const T& v, uint64_t h) noexcept {
     return fnv1a(&v, sizeof(T), h);
 }
 
+// `window` at the target's scale when the whole input is resampled to it, else as stated.
+FrameWindow scaledWindow(const FrameWindow& window, const TextureDesc& input,
+                         uint32_t target_w, uint32_t target_h, bool resampled) noexcept
+{
+    if (!resampled || !window.isPart()) return window;
+    const auto scaled = [](uint32_t v, uint32_t target, uint32_t source) {
+        return static_cast<uint32_t>((static_cast<uint64_t>(v) * target + source / 2u) / source);
+    };
+    return {scaled(window.x, target_w, input.width), scaled(window.y, target_h, input.height),
+            std::max(scaled(window.full_w, target_w, input.width), 1u),
+            std::max(scaled(window.full_h, target_h, input.height), 1u)};
+}
+
 uint64_t hashUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
                          uint32_t in_w, uint32_t in_h,
                          uint32_t out_w, uint32_t out_h,
@@ -51,6 +64,7 @@ uint64_t hashUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
     h = hashPod(out_w, h);
     h = hashPod(out_h, h);
     h = hashPod(g.producer, h);
+    if (include_roi) h = hashPod(g.frame_window, h);
     if (include_roi) h = hashPod(roi, h);
 
     if (g.producer == ProducerKind::Simulate) {
@@ -779,6 +793,7 @@ void StillSession::invalidateCache() {
     cached_tone_surface_refl_  = 0.0f;
     cached_tone_is_mono_       = false;
     last_tone_state_   = {};
+    last_auto_shift_   = {};
     proxy_key_         = 0;
     skipped_proxy_key_ = 0;
     proxy_stats_       = {};
@@ -1161,8 +1176,14 @@ bool StillSession::ensureDevelopedForTarget(GpuTextureHandle input_tex,
         workIn = scaledTex;
     }
 
+    const FrameWindow window = scaledWindow(graph.frame_window, sd, target_w, target_h, isPreviewScale);
     if (graph.producer == ProducerKind::Scan) {
-        auto sr = ctx_.scannerPipeline().scanToDevelopedFilm(workIn, graph.scanner, isPreviewScale ? RoiRect{} : devRoi);
+        scanner::ScannerConfig scan = graph.scanner;
+        if (window.isPart()) {
+            scan.frame_width_px  = window.full_w;
+            scan.frame_height_px = window.full_h;
+        }
+        auto sr = ctx_.scannerPipeline().scanToDevelopedFilm(workIn, scan, isPreviewScale ? RoiRect{} : devRoi);
         accum_gpu_ms += sr.gpu_ms;
         if (scaledTex.valid()) ctx_.device().destroyTexture(scaledTex);
         if (!sr.ok || !sr.developed.density_tex.valid()) return false;
@@ -1236,6 +1257,7 @@ bool StillSession::ensureDevelopedForTarget(GpuTextureHandle input_tex,
     req.scene_content_hash = key;
     req.roi                = isPreviewScale ? RoiRect{} : devRoi;
     req.simulate           = graph.simulate;
+    if (window.isPart()) req.simulate.frame_origin_px = {window.x, window.y};
     if (isPreviewScale) {
         const float sx = static_cast<float>(wd.width)  / std::max(static_cast<float>(sd.width), 1.0f);
         const float sy = static_cast<float>(wd.height) / std::max(static_cast<float>(sd.height), 1.0f);
@@ -1284,6 +1306,7 @@ bool StillSession::deliverDeveloped(const DevelopedFilm& dev,
                                     RoiRect roi,
                                     uint32_t full_w,
                                     uint32_t full_h,
+                                    const FrameWindow& window,
                                     double& accum_gpu_ms)
 {
     TextureDesc td = ctx_.device().textureDesc(target_tex);
@@ -1305,10 +1328,11 @@ bool StillSession::deliverDeveloped(const DevelopedFilm& dev,
         renderTarget = finishStage;
     }
 
-    const uint32_t effFullW = roi.empty() ? td.width  : full_w;
-    const uint32_t effFullH = roi.empty() ? td.height : full_h;
-    const uint32_t roiX     = roi.empty() ? 0u : roi.x;
-    const uint32_t roiY     = roi.empty() ? 0u : roi.y;
+    const bool     isPart   = window.isPart();
+    const uint32_t effFullW = isPart ? window.full_w : roi.empty() ? td.width  : full_w;
+    const uint32_t effFullH = isPart ? window.full_h : roi.empty() ? td.height : full_h;
+    const uint32_t roiX     = (roi.empty() ? 0u : roi.x) + (isPart ? window.x : 0u);
+    const uint32_t roiY     = (roi.empty() ? 0u : roi.y) + (isPart ? window.y : 0u);
 
     bool ok = false;
     switch (graph.medium) {
@@ -1781,13 +1805,23 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
         }
     }
     last_tone_state_     = activeToneState;
+    last_auto_shift_     = digitalAutoShift;
     res.print_tone_state = activeToneState;
     if (wantsPrintTone && activeToneState.valid) {
         res.solved_exposure_ev = activeToneState.solved_shift_ev;
     }
 
-    res.ok = deliverDeveloped(cached_dev_, graph, solvedEv, digitalAutoShift, activeToneState, target_tex, optional_roi,
-                              sd.width, sd.height, res.total_gpu_ms);
+    const bool resampled = optional_roi.empty() && (td.width != sd.width || td.height != sd.height);
+    const FrameWindow window = scaledWindow(graph.frame_window, sd, td.width, td.height, resampled);
+    DevelopedFilm placed = cached_dev_;
+    if (window.isPart()) {
+        placed.domain.roi_x         += window.x;
+        placed.domain.roi_y         += window.y;
+        placed.domain.full_width_px  = window.full_w;
+        placed.domain.full_height_px = window.full_h;
+    }
+    res.ok = deliverDeveloped(placed, graph, solvedEv, digitalAutoShift, activeToneState, target_tex, optional_roi,
+                              sd.width, sd.height, window, res.total_gpu_ms);
     if (!res.ok) {
         std::string medDesc;
         switch (graph.medium) {

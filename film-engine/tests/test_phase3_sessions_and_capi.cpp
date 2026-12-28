@@ -600,6 +600,100 @@ void testStillRowPassesMatchWholeFrame(RenderContext& ctx) {
     dev.destroyTexture(sceneTex);
 }
 
+// A zoomed-in view renders a cut-out of the scene as its own input. With its place on the frame and the whole
+// frame's metering stated, it has to print as the whole frame does: the same grain, paper texture, vignette,
+// noise reduction and brightness.
+void testFrameWindowPrintsAsPartOfWholeFrame(RenderContext& ctx) {
+    std::cout << "--- Test: a cut-out of the frame prints as the whole frame does ---\n";
+    auto& dev = ctx.device();
+    constexpr uint32_t W = 480, H = 400, X = 90, Y = 150, w = 320, h = 220, kInset = 64;
+    const auto input = [&](uint32_t x0, uint32_t y0, uint32_t iw, uint32_t ih) {
+        std::vector<float> px(static_cast<size_t>(iw) * ih * 4, 1.0f);
+        for (uint32_t y = 0; y < ih; ++y) {
+            for (uint32_t x = 0; x < iw; ++x) {
+                // Darker towards the top left, so the cut-out meters differently from the frame.
+                const float light = 0.04f + 0.36f * (float(x + x0) / W) * (float(y + y0) / H);
+                float* p = &px[(static_cast<size_t>(y) * iw + x) * 4];
+                p[0] = light; p[1] = light * 0.9f; p[2] = light * 0.75f;
+            }
+        }
+        auto tex = dev.createTexture({iw, ih, 1, PixelFormat::RGBA32Float, TextureDim::Tex2D,
+                                      TextureUsage::Sampled | TextureUsage::CopyDst, "WindowScene"});
+        dev.uploadTexture2D(tex, {reinterpret_cast<const uint8_t*>(px.data()), px.size() * sizeof(float)}, iw * 16);
+        return tex;
+    };
+    auto wholeTex = input(0, 0, W, H), partTex = input(X, Y, w, h);
+
+    UnifiedGraphConfig paper{};
+    paper.simulate.stock_id              = "portra400";
+    paper.medium                         = SessionMediumKind::ReflectionPaperColor;
+    paper.print_tone.mode                = PrintToneMode::Global;
+    paper.finishing.surface              = PaperSurfaceFinish::Lustre;
+    paper.output_effects.vignette_amount = -1.0f;
+    UnifiedGraphConfig mono{};
+    mono.simulate.stock_id = "trix400";
+    mono.medium            = SessionMediumKind::DigitalOutput;
+    UnifiedGraphConfig levels{};
+    levels.simulate.stock_id    = "portra400";
+    levels.medium               = SessionMediumKind::DigitalOutput;
+    levels.digital_output.style = DigitalReferenceStyle::AutoLevels;
+    UnifiedGraphConfig scan{};
+    scan.producer                = ProducerKind::Scan;
+    scan.scanner.tier            = ScannerCalibrationTier::Tier2_GuidedSetup;
+    scan.scanner.target_stock_id = "portra400";
+    scan.scanner.clear_base_rgb  = {0.95f, 0.7f, 0.5f};
+    scan.scanner.chroma_denoise  = 0.6f;
+    scan.scanner.luma_denoise    = 0.6f;
+    scan.medium                  = SessionMediumKind::DigitalOutput;
+    scan.print_tone.mode         = PrintToneMode::Global;
+
+    const struct { const char* name; const UnifiedGraphConfig& graph; } cases[] = {
+        {"photo on paper", paper}, {"black and white", mono}, {"Auto Levels", levels}, {"scanned negative", scan},
+    };
+    uint64_t hash = 0xF1A3E00ull;
+    for (const auto& c : cases) {
+        UnifiedGraphConfig graph = c.graph;
+        StillSession session(ctx);
+        const auto render = [&](GpuTextureHandle in, uint32_t iw, uint32_t ih) {
+            graph.simulate.gate_width_mm  = 36.0f * iw / W;
+            graph.simulate.gate_height_mm = 36.0f * ih / W;
+            auto out = dev.createTexture({iw, ih, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
+                                          TextureUsage::RenderTarget | TextureUsage::CopySrc, "WindowOut"});
+            const auto r = session.render(in, ++hash, graph, out);
+            EXPECT_TRUE(r.ok, std::string(c.name) + ": " + r.error);
+            auto px = readbackRGBA8(dev, out, iw, ih);
+            dev.destroyTexture(out);
+            return px;
+        };
+        const auto whole = render(wholeTex, W, H);
+        const auto tone  = session.lastPrintToneState();
+        const auto shift = session.lastDigitalAutoShift();
+        const auto distance = [&](const std::vector<uint8_t>& part) {
+            double sum = 0.0;
+            size_t n = 0;
+            for (uint32_t y = kInset; y < h - kInset; ++y)
+                for (uint32_t x = kInset; x < w - kInset; ++x)
+                    for (uint32_t ch = 0; ch < 3; ++ch, ++n)
+                        sum += std::abs(int(part[(size_t(y) * w + x) * 4 + ch]) - int(whole[(size_t(y + Y) * W + x + X) * 4 + ch]));
+            return sum / static_cast<double>(n);
+        };
+        const double alone = distance(render(partTex, w, h));
+        graph.frame_window = {X, Y, W, H};
+        if (tone.valid) {
+            graph.print_tone.use_supplied_state = true;
+            graph.print_tone.supplied_state     = tone;
+        }
+        graph.digital_output.auto_shift_logh         = shift;
+        graph.digital_output.has_external_auto_shift = true;
+        const double placed = distance(render(partTex, w, h));
+        std::cout << "  " << c.name << ": off by " << placed << " codes, " << alone << " without its place and metering\n";
+        EXPECT_TRUE(placed < 0.25, c.name);
+        EXPECT_TRUE(alone > 1.0, std::string(c.name) + ": the check can tell the two apart");
+    }
+    dev.destroyTexture(wholeTex);
+    dev.destroyTexture(partTex);
+}
+
 void testPhase34AuditBlockers(RenderContext& ctx) {
     std::cout << "--- Test 7: Phase 3/4 Audit Blockers (Sibling Isolation, Pinned Stream LUTs, Scan ROI, Mono, DigitalOutput, Mid-Stream Reject) ---\n";
     auto& dev = ctx.device();
@@ -2008,6 +2102,7 @@ int main(int argc, char** argv) {
     testLiveScanSessionParityAndZeroAllocSoak300(ctx);
     testScannedNegativeDenoiseRoiAllMedia(ctx);
     testStillRowPassesMatchWholeFrame(ctx);
+    testFrameWindowPrintsAsPartOfWholeFrame(ctx);
     testPhase34AuditBlockers(ctx);
     testStreamMeterWithMediumMtf(ctx);
     testAuditDefectRegressions(ctx, argv[1], argv[2]);

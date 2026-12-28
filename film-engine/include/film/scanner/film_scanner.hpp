@@ -70,6 +70,10 @@ struct ScannerConfig {
     float                  color_separation      = 1.0f; // [0..1]: 1.0 = exact unmix, <1.0 bounds dense D>2 noise or blends diagonal!
     float                  gate_width_mm         = 36.0f;
     float                  gate_height_mm        = 24.0f;
+    // The whole frame's size in the input's pixels, which the gate spans, where the input is only part of the
+    // frame. 0 means the input is the whole frame.
+    uint32_t               frame_width_px        = 0u;
+    uint32_t               frame_height_px       = 0u;
 
     // Extended nonlinear signed-lobe & calibrated scan reading controls:
     // Optional exact 3x81 signed effective channel spectral response (camera CMOS + lamp + RAW decoder matrix).

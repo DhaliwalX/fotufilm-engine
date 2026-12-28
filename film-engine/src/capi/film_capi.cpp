@@ -931,6 +931,7 @@ bool translateGraph(const ff_graph_desc_t& in_d, film::session::UnifiedGraphConf
     if (g.producer != film::session::ProducerKind::Scan &&
         !applyCameraSensor(d.camera_ssf_3x81, d.capture_illuminant_81, d.capture_illuminant_kelvin,
                            d.input_is_camera_linear, d.camera_to_rec2020_3x3, g.simulate, err)) return false;
+    g.frame_window = {d.frame_window_px[0], d.frame_window_px[1], d.frame_window_px[2], d.frame_window_px[3]};
     return true;
 }
 
@@ -2179,6 +2180,15 @@ ff_status_t ff_still_get_print_tone_state(ff_session_still_t session,
         return setError(FF_ERR_INVALID_ARG, "ff_still_get_print_tone_state: null arg");
     }
     *out_state = toCPrintToneState(session->session->lastPrintToneState());
+    return FF_OK;
+}
+
+ff_status_t ff_still_get_digital_auto_shift(ff_session_still_t session, float out_shift[3]) {
+    if (!session || !session->session || !out_shift) {
+        return setError(FF_ERR_INVALID_ARG, "ff_still_get_digital_auto_shift: null arg");
+    }
+    const auto& shift = session->session->lastDigitalAutoShift();
+    std::copy(shift.begin(), shift.end(), out_shift);
     return FF_OK;
 }
 
