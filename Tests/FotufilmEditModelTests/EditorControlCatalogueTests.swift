@@ -351,9 +351,10 @@ final class EditorControlCatalogueTests: XCTestCase {
         XCTAssertEqual(glow.first, .emulsionGlow)
         XCTAssertEqual(glow.last, .lensSoftness)
         XCTAssertTrue(glow.contains(.halation))
-        for field: EditorControlField in [.emulsionGlow, .lensSoftness, .outputSoftness] {
+        let inResolve: Set<EditorControlField> = [.emulsionGlow, .filmSoftness]
+        for field: EditorControlField in [.emulsionGlow, .filmSoftness, .lensSoftness, .outputSoftness] {
             let control = try XCTUnwrap(EditorControlCatalogue.control(field))
-            XCTAssertEqual(control.surfaces, field == .emulsionGlow ? [.app, .resolve, .web] : [.app, .web],
+            XCTAssertEqual(control.surfaces, inResolve.contains(field) ? [.app, .resolve, .web] : [.app, .web],
                            field.rawValue)
             XCTAssertEqual(control.web, .profile, field.rawValue)
         }
@@ -361,7 +362,6 @@ final class EditorControlCatalogueTests: XCTestCase {
 
     func testFilmSoftnessSitsInResolvesFilmGroup() throws {
         let control = try XCTUnwrap(EditorControlCatalogue.control(.filmSoftness))
-        XCTAssertEqual(control.surfaces, [.resolve])
         XCTAssertEqual(control.host?.group, .film)
         XCTAssertEqual(control.kind.scale?.neutral, 1)
     }

@@ -356,6 +356,8 @@ struct EditState: Equatable {
     var pressurePlate = 0.0
     /// The emulsion's own sideways scatter as a multiple of the film's; 0 switches it off.
     var emulsionGlow = 1.0
+    /// The fine blur inside the emulsion as a multiple of the film's; 0 switches it off.
+    var filmSoftness = 1.0
     /// A taking lens laid in front of the film; none leaves the photograph's own lens alone.
     var lensSoftness: LensSoftness = .none
     /// The output medium's blur as a multiple of its own; 0 switches it off.

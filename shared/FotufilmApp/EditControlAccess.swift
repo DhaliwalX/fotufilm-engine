@@ -40,8 +40,6 @@ extension EditorControlField {
             return .bespoke { !$0.followsStockGauge }
         case .frameCoverage:
             return .unstored("the crop tool removes pixels instead")
-        case .filmSoftness:
-            return .unstored("only the Resolve plug-in offers it")
         case .grain: return .number(\.grain)
         case .grainMottle:
             return .bespoke { $0.grainMottleShare != nil }
@@ -70,6 +68,7 @@ extension EditorControlField {
         case .halationModel, .estimatedHalation:
             return .unstored("Film Model settings decide it for every photograph")
         case .emulsionGlow: return .number(\.emulsionGlow)
+        case .filmSoftness: return .number(\.filmSoftness)
         case .lensSoftness: return .bespoke { $0.lensSoftness != .none }
         case .outputSoftness: return .number(\.outputSoftness)
         case .couplers: return .number(\.couplers)

@@ -43,13 +43,16 @@ final class EditDocumentTests: XCTestCase {
         let stock = try stock()
         let rest = try EditDocument().options(for: stock)
         XCTAssertEqual(rest.emulsionGlowScale, 1)
+        XCTAssertEqual(rest.filmSoftnessScale, 1)
         XCTAssertEqual(rest.lensSoftness, .none)
         XCTAssertEqual(rest.outputSoftnessScale, 1)
 
         let options = try EditDocument([
-            .emulsionGlow: .number(0.4), .lensSoftness: .choice("classic"), .outputSoftness: .number(1.5),
+            .emulsionGlow: .number(0.4), .filmSoftness: .number(0.25), .lensSoftness: .choice("classic"),
+            .outputSoftness: .number(1.5),
         ]).options(for: stock)
         XCTAssertEqual(options.emulsionGlowScale, 0.4, accuracy: 1e-6)
+        XCTAssertEqual(options.filmSoftnessScale, 0.25, accuracy: 1e-6)
         XCTAssertEqual(options.lensSoftness, .classic)
         XCTAssertEqual(options.outputSoftnessScale, 1.5, accuracy: 1e-6)
 

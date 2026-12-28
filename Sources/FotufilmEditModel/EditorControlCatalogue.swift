@@ -359,30 +359,6 @@ public enum EditorControlCatalogue {
                     + "without cropping pixels. Account for any upstream resize yourself.",
                 kind: .double(min: 5, max: 100, value: 100), paramScale: 0.01, paramOffset: -1,
                 bridge: .minusOne, clamp: 0.05...1, order: 30)),
-        EditorControl(
-            .filmSoftness, title: "Film Softness",
-            detail: "Adjust the fine blur light picks up inside the emulsion.",
-            section: .filmStock,
-            kind: .slider(EditorControlScale(0...2, neutral: 1, unit: .multiplier)),
-            availability: .film,
-            scope: .hostOnly,
-            surfaces: [.resolve],
-            omitted: [
-                .app: "not yet offered in the photo editors",
-                .desktop: "not yet offered in the photo editors",
-                .android: "not yet offered in the photo editors",
-                .finalcut: "Final Cut does not render with Vogel",
-                .web: "not yet offered in the web editor",
-                .cli: "the command line does not render with Vogel",
-            ],
-            host: HostParameter(
-                slot: 79, slotSymbol: "FILM_SOFTNESS", ofxName: "filmSoftness", group: .film,
-                label: "Film Softness",
-                hint: "Vogel only: scales the fine blur light picks up inside the emulsion before the film "
-                    + "is developed, which sets how crisp the picture is. 1 is the film's own figure, lower "
-                    + "is crisper, 0 switches the blur off and 2 doubles it. It is separate from Emulsion "
-                    + "Glow and Halation, which spread bright light farther, and shows most on small formats.",
-                kind: .double(min: 0, max: 2, value: 1), clamp: 0...2, order: 40)),
 
         EditorControl(
             .grain, title: "Grain",
@@ -646,6 +622,25 @@ public enum EditorControlCatalogue {
                 kind: .double(min: 0, max: 2, value: 1), clamp: 0...2, order: 5),
             web: .profile,
             documentation: "Vogel only. Scales the light the emulsion scatters sideways before it is developed, which melts a bright edge into the darker area beside it over a few hundredths of a millimetre. 1 is the film's own figure, a higher value scatters more light and carries it farther, and 0 switches the scatter off and leaves halation as the only glow."),
+        EditorControl(
+            .filmSoftness, title: "Film Softness",
+            detail: "Adjust the fine blur light picks up inside the emulsion.",
+            section: .filmHalation,
+            kind: .slider(EditorControlScale(0...2, neutral: 1, unit: .multiplier)),
+            availability: .film,
+            binding: .filmSoftnessScale,
+            surfaces: [.app, .resolve, .web],
+            omitted: vogelGlowOmissions.filter { $0.key != .resolve },
+            host: HostParameter(
+                slot: 79, slotSymbol: "FILM_SOFTNESS", ofxName: "filmSoftness", group: .film,
+                label: "Film Softness",
+                hint: "Vogel only: scales the fine blur light picks up inside the emulsion before the film "
+                    + "is developed, which sets how crisp the picture is. 1 is the film's own figure, lower "
+                    + "is crisper, 0 switches the blur off and 2 doubles it. It is separate from Emulsion "
+                    + "Glow and Halation, which spread bright light farther, and shows most on small formats.",
+                kind: .double(min: 0, max: 2, value: 1), clamp: 0...2, order: 40),
+            web: .profile,
+            documentation: "Vogel only. Scales the fine blur light picks up inside the emulsion before the film is developed, which sets how crisp the picture is. 1 is the film's own figure, lower is crisper, 0 switches the blur off and 2 doubles it. It is separate from Emulsion Glow and Halation, which spread bright light farther, and shows most on small formats."),
         EditorControl(
             .halationModel, title: "Halation Model",
             detail: "Choose how light is scattered and reflected within the film.",

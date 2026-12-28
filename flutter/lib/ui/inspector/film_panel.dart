@@ -206,6 +206,7 @@ Widget newGrainPatternButton(InspectorControls c) =>
 
 const _glowFields = [
   'emulsionGlow',
+  'filmSoftness',
   'halation',
   'halationReturn',
   'halationColour',
@@ -217,7 +218,7 @@ const _glowFields = [
   'lensSoftness',
 ];
 
-/// The light that spreads round bright areas: scattered in the emulsion, returned by the base
+/// The light that spreads in the film: scattered and blurred in the emulsion, returned by the base
 /// as halation, and added by a taking lens. Vogel has one halation model, so the choice of model
 /// stands only while Halide renders.
 Section? glowSection(InspectorControls c) {

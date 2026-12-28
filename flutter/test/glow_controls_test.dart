@@ -3,7 +3,7 @@ import 'package:fotufilm_flutter/model/catalogue.dart';
 
 void main() {
   const stock = <String, dynamic>{
-    'available': ['emulsionGlow', 'lensSoftness', 'outputSoftness', 'halation'],
+    'available': ['emulsionGlow', 'filmSoftness', 'lensSoftness', 'outputSoftness', 'halation'],
     'defaultMedium': 'screen',
     'profile': {
       'media': {
@@ -17,7 +17,7 @@ void main() {
       Catalogue.profileControlAvailable(control(field, section), edit, stock, vogel: vogel);
 
   test('the glow controls are offered only while Vogel renders', () {
-    for (final field in const ['emulsionGlow', 'lensSoftness']) {
+    for (final field in const ['emulsionGlow', 'filmSoftness', 'lensSoftness']) {
       expect(offered(field, 'filmHalation', const {}, vogel: true), isTrue);
       expect(offered(field, 'filmHalation', const {}, vogel: false), isFalse);
     }

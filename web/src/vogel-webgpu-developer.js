@@ -207,7 +207,8 @@ const SLOT = {
   EMULSION_GLOW_SCALE: 186,
   OUTPUT_SOFTNESS_SCALE: 187,
   LENS_OPTICS_PRESET: 188,
-  COUNT: 189,
+  FILM_SOFTNESS_SCALE: 189,
+  COUNT: 190,
 };
 
 const MEDIUM_DIRECT = 0;
@@ -1602,6 +1603,7 @@ export class VogelWebGpuDeveloper {
     slots[SLOT.PRINT_HDR_SPECULAR_EXPAND] = hdrSpec.specularExpansion;
     slots[SLOT.PRINT_HDR_HIGHLIGHT_CHROMA] = hdrSpec.highlightChroma;
     slots[SLOT.EMULSION_GLOW_SCALE] = clamp(Number(profile.emulsionGlow ?? controls.emulsionGlow ?? 1.0), 0, 2);
+    slots[SLOT.FILM_SOFTNESS_SCALE] = clamp(Number(profile.filmSoftness ?? controls.filmSoftness ?? 1.0), 0, 2);
     slots[SLOT.OUTPUT_SOFTNESS_SCALE] = clamp(Number(profile.outputSoftness ?? controls.outputSoftness ?? 1.0), 0, 4);
     slots[SLOT.LENS_OPTICS_PRESET] = Math.max(
       0, ["none", "modern", "classic", "vintage"].indexOf(profile.lensSoftness ?? controls.lensSoftness ?? "none"));
