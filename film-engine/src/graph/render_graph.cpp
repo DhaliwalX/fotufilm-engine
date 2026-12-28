@@ -416,7 +416,7 @@ FilmEngineRuntime::FilmEngineRuntime(IGpuDevice& device,
     , pack_(pack)
     , pool_(device, transient_pool_budget_bytes)
     , lut_cache_(device, lut_cache_entries)
-    , grain_engine_(device, 1, 2)
+    , grain_engine_(device)
     , light_leak_(device)
 {}
 
@@ -486,7 +486,7 @@ MissingGrainVarianceTable FilmEngineRuntime::computeMissingGrainVarianceForRunti
     const uint32_t expH = std::max(1u, static_cast<uint32_t>(std::lround(
         static_cast<double>(full_h) * (static_cast<double>(expW) / static_cast<double>(full_w)))));
 
-    // Fetch export pitch atlas first, then preview pitch atlas (keeps preview MRU in 2-slot pitch LRU).
+    // Fetch export pitch atlas first, then preview pitch atlas (keeps preview MRU in the pitch LRU).
     auto expAtlas  = prepareEmulsionPitchAtlas(stock, sim, expW, expH);
     auto prevAtlas = prepareEmulsionPitchAtlas(stock, sim, full_w, full_h);
     if (!expAtlas || !prevAtlas) {

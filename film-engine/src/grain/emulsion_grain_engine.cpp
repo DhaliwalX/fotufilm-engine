@@ -15,6 +15,7 @@ constexpr float kLn10f       = 2.30258509299f;
 constexpr float kSqrt2f      = 1.41421356237f;
 constexpr float kSqrt2OverPi = 0.79788456080f; // sqrt(2 / pi)
 constexpr float kMaxApMM     = 0.128f;         // 128 um max direct convolution aperture (finer than tile/3)
+constexpr float kThumbnailFootUm = 64.0f;      // A 35 mm frame under about 560 px across
 // Combined periodic DC removal correction 1/sqrt(1 - A_48/A_tile) = 1.00619 and dual-strata curved
 // Voronoi hex-seam decorrelation (~0.9929 across a 48 um aperture with axis-aligned strata) -> 0.9990.
 constexpr float kPeriodicAndHex48Factor = 0.9990f;
@@ -330,10 +331,10 @@ void computeParsevalRowSigma48(const Float4* row,
 
 EmulsionGrainEngine::EmulsionGrainEngine(compute::IGpuDevice& device,
                                          size_t max_fine_entries,
-                                         size_t max_pitch_entries)
+                                         uint64_t pitch_budget_bytes)
     : device_(device)
     , max_fine_entries_(std::max<size_t>(max_fine_entries, 1))
-    , max_pitch_entries_(std::max<size_t>(max_pitch_entries, 1)) {}
+    , pitch_budget_bytes_(pitch_budget_bytes) {}
 
 EmulsionGrainEngine::~EmulsionGrainEngine() {
     {
@@ -376,15 +377,49 @@ void EmulsionGrainEngine::destroyPitchEntry(PitchEntry& e) {
     }
 }
 
-void EmulsionGrainEngine::evictUnpinnedPitchLocked(size_t target_max) {
-    while (pitch_lru_.size() > target_max) {
+uint32_t EmulsionGrainEngine::pitchGridSide(float eff_foot_x_um, float eff_foot_y_um) noexcept {
+    // Pick optimal pitch grid M so every pixel is >= 3.3x oversampled (>1.65x Nyquist!) while fitting in GPU L2 cache!
+    //   - minFoot < 3.2 um (>100 MP scans):   512 (0.75 um/texel, 32 MB)
+    //   - minFoot < 8.5 um (24 MP / 4000dpi): 256 (1.50 um/texel,  8 MB -> fits Apple Silicon L2!)
+    //   - minFoot >= 8.5 um (4K / 1080p):     128 (3.00 um/texel,  2 MB -> ultra-fast L2/SLC hit rate!)
+    const float minFoot = std::min(eff_foot_x_um, eff_foot_y_um);
+    if (minFoot < 3.2f) return 512u;
+    return minFoot < 8.5f ? 256u : 128u;
+}
+
+uint64_t EmulsionGrainEngine::pitchAtlasBytes(uint32_t grid_side) noexcept {
+    return static_cast<uint64_t>(grid_side) * grid_side * kEmulsionLevels * 8u; // RGBA16Float
+}
+
+uint64_t EmulsionGrainEngine::pitchBytesLocked() const noexcept {
+    uint64_t bytes = 0;
+    for (const auto& e : pitch_lru_) bytes += pitchAtlasBytes(e.atlas.grid_side);
+    return bytes;
+}
+
+size_t EmulsionGrainEngine::pitchEntries() const noexcept {
+    std::lock_guard<std::mutex> lk(mtx_);
+    return pitch_lru_.size();
+}
+
+uint64_t EmulsionGrainEngine::pitchBytes() const noexcept {
+    std::lock_guard<std::mutex> lk(mtx_);
+    return pitchBytesLocked();
+}
+
+void EmulsionGrainEngine::evictUnpinnedPitchLocked(uint64_t incoming_bytes) {
+    const size_t incoming = incoming_bytes > 0 ? 1u : 0u;
+    while (pitch_lru_.size() + incoming > kMinPitchEntries
+           && pitchBytesLocked() + incoming_bytes > pitch_budget_bytes_) {
         auto victim = pitch_lru_.end();
         for (auto it = pitch_lru_.end(); it != pitch_lru_.begin(); ) {
             --it;
-            if (it->pin_count == 0) {
+            if (it->pin_count > 0) continue;
+            if (it->thumbnail) {
                 victim = it;
                 break;
             }
+            if (victim == pitch_lru_.end()) victim = it;
         }
         if (victim == pitch_lru_.end()) break;
         destroyPitchEntry(*victim);
@@ -412,7 +447,7 @@ void EmulsionGrainEngine::unpinPitch(compute::GpuTextureHandle atlas_tex) noexce
             break;
         }
     }
-    evictUnpinnedPitchLocked(max_pitch_entries_);
+    evictUnpinnedPitchLocked(0);
 }
 
 bool EmulsionGrainEngine::isPitchAlive(compute::GpuTextureHandle atlas_tex) const noexcept {
@@ -913,17 +948,7 @@ bool EmulsionGrainEngine::buildPitchAtlas(const FineEntry& fine,
                                           float grain_softness,
                                           float coarse_scale,
                                           PitchGrainAtlas& out_atlas) {
-    // Pick optimal pitch grid M so every pixel is >= 3.3x oversampled (>1.65x Nyquist!) while fitting in GPU L2 cache!
-    //   - minFoot < 3.2 um (>100 MP scans):   512 (0.75 um/texel, 32 MB)
-    //   - minFoot < 8.5 um (24 MP / 4000dpi): 256 (1.50 um/texel,  8 MB -> fits Apple Silicon L2!)
-    //   - minFoot >= 8.5 um (4K / 1080p):     128 (3.00 um/texel,  2 MB -> ultra-fast L2/SLC hit rate!)
-    const float minFoot = std::min(eff_foot_x_um, eff_foot_y_um);
-    uint32_t gridSide = 256u;
-    if (minFoot < 3.2f) {
-        gridSide = 512u;
-    } else if (minFoot >= 8.5f) {
-        gridSide = 128u;
-    }
+    const uint32_t gridSide = pitchGridSide(eff_foot_x_um, eff_foot_y_um);
     const uint32_t stride = kEmulsionTileSide / gridSide; // 1, 2, or 4
 
     // Build exact per-channel separable Box(W) * Gaussian(sigma_opt, c) kernels for X and Y.
@@ -1306,12 +1331,13 @@ std::optional<PitchGrainAtlas> EmulsionGrainEngine::preparePitchAtlas(const Emul
     FineEntry* fine = getOrBuildFine(req, fineHit);
     if (!fine) return std::nullopt;
 
-    // Evict oldest unpinned pitch entry BEFORE allocating new pitch scratch so peak VRAM stays bounded
+    // Evict unpinned pitch entries BEFORE allocating new pitch scratch so peak VRAM stays bounded
     // without destroying an atlas currently pinned by a live StreamSession!
-    evictUnpinnedPitchLocked(max_pitch_entries_ > 0 ? max_pitch_entries_ - 1 : 0);
+    evictUnpinnedPitchLocked(pitchAtlasBytes(pitchGridSide(effFootX, effFootY)));
 
     PitchEntry pe{};
     pe.key = pKey;
+    pe.thumbnail = std::min(effFootX, effFootY) >= kThumbnailFootUm;
     if (!buildPitchAtlas(*fine, effFootX, effFootY, req.grain_softness, coarseScale, pe.atlas)) {
         return std::nullopt;
     }
