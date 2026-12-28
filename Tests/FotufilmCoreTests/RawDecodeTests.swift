@@ -123,6 +123,7 @@ final class RawDecodeCameraMatrixTests: XCTestCase {
         XCTAssertEqual(read.targetLongEdge, 1024)
         XCTAssertTrue(read.correctsLens)
         XCTAssertEqual(read.noiseRemoval, RawDecode.usualNoiseRemoval)
+        XCTAssertFalse(read.rebuildsHighlights, "Core Image does not")
 
         XCTAssertNil(development(space, camera), "no sensor")
         XCTAssertNil(development(space, camera, sensor, sensor), "two sensor readings")
@@ -157,6 +158,10 @@ final class RawDecodeCameraMatrixTests: XCTestCase {
         var noisy = made(nil, final: true)
         noisy.noiseRemoval = 0
         XCTAssertFalse(noisy.serves(preview), "Digital Denoise makes another picture")
+
+        var rebuilt = made(nil, final: true)
+        rebuilt.rebuildsHighlights = true
+        XCTAssertFalse(rebuilt.serves(preview), "Rebuild Highlights makes another picture")
     }
 
     func testAnyAmountOfNoiseLiesBetweenTwoPictures() {

@@ -223,6 +223,10 @@ enum DigitalReferenceReceiver {
         dMin: 0, gamma: 1, toe: -0.8, toeWidth: 0.01,
         shoulder: 0.9, shoulderWidth: 0.01)
 
+    /// The least density above base that still tells the straight curve's exposure. The line ends
+    /// in a corner there, and a density of zero reads back as an exposure far past it.
+    static let straightCurveFoot: Float = 0.005
+
     /// A straight line for a levelled positive. The film table hands over the slide's own density
     /// above mid-grey, so the anchor sits at `anchorDensity` and the range runs from display
     /// white — a base brought to it, or content brightened past it — down 3.5 D, past every
@@ -379,9 +383,10 @@ enum DigitalReferenceReceiver {
     /// anchor's grey, and the white where it reaches the brightness a paper's white
     /// (`PrintDetail.whiteDensity` over its D-min) shows. On a paper both are read off the
     /// paper's own curve; here the curve is the graded one, at the edit's grade, applied in the
-    /// output table, so they are solved on the output itself. A soft grade never shows a paper's
-    /// white inside the curve's range; its white is then the brightest the curve shows. Nil for a
-    /// style or film that does not print through it.
+    /// output table, so they are solved on the output itself. A soft grade, and Graded Print's
+    /// roll-off, never show a paper's white inside the curve's range; the white is then the
+    /// brightest the curve shows, a hair above base (`straightCurveFoot`). Nil for a style or film
+    /// that does not print through it.
     static func detailDensities(style: DigitalReferenceStyle, stock: FilmStock,
                                 grade: Float) -> (knee: Float, white: Float)? {
         guard style.usesGradedCurve, !stock.isReversal, !stock.isReflectionPrint else { return nil }
@@ -403,7 +408,8 @@ enum DigitalReferenceReceiver {
         let grey = luminance(anchorDensity)
         let knee = density(showing: min(grey * exp2(PrintDetail.highlightKneeStops), 0.99))
         let paperWhite = pow(10, -PrintDetail.whiteDensity) as Float
-        let white = luminance(0) > paperWhite ? density(showing: paperWhite) : 0
+        let white = luminance(0) > paperWhite
+            ? max(density(showing: paperWhite), straightCurveFoot) : straightCurveFoot
         guard knee.isFinite, white.isFinite, knee > white else { return nil }
         return (knee, white)
     }
