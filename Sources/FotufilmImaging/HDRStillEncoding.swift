@@ -1172,20 +1172,29 @@ public enum HDRStillEncoderApple {
         return nil
     }
 
-    /// Builds an extended-linear Display P3 `CIImage` directly from RGBA Float32 pixels (no HLG cap!).
-    public static func makeExtendedLinearCIImage(
-        linearDisplayP3: [Float], width: Int, height: Int
-    ) -> CIImage? {
+    /// Hands `body` an extended-linear Display P3 `CIImage` of RGBA Float32 pixels (no HLG cap!). The image reads
+    /// the pixels where they are, as a copy is 16 bytes a pixel, so it must not outlive the call.
+    private static func withExtendedLinearCIImage<Result>(
+        linearDisplayP3: [Float], width: Int, height: Int, _ body: (CIImage?) throws -> Result
+    ) rethrows -> Result {
         guard width > 0, height > 0, linearDisplayP3.count >= width * height * 4,
-              let space = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) else { return nil }
-        let data = linearDisplayP3.withUnsafeBytes { Data($0) }
-        return CIImage(
-            bitmapData: data,
-            bytesPerRow: width * 16,
-            size: CGSize(width: width, height: height),
-            format: .RGBAf,
-            colorSpace: space
-        )
+              let space = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) else { return try body(nil) }
+        return try linearDisplayP3.withUnsafeBytes { pixels in
+            // Core Image keeps what it drew a picture with until it is told to let go.
+            defer { context.clearCaches() }
+            // The pool lets go of what Core Image made of the pixels while they are still there.
+            return try autoreleasepool {
+                let data = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: pixels.baseAddress!),
+                                count: width * height * 16, deallocator: .none)
+                return try body(CIImage(
+                    bitmapData: data,
+                    bytesPerRow: width * 16,
+                    size: CGSize(width: width, height: height),
+                    format: .RGBAf,
+                    colorSpace: space
+                ))
+            }
+        }
     }
 
     /// Encodes a 16-bit BT.2100 PQ or HLG Rec.2020 `CGImage` from extended-linear Display P3 RGBA.
@@ -1195,29 +1204,35 @@ public enum HDRStillEncoderApple {
         guard width > 0, height > 0, linearDisplayP3.count >= width * height * 4 else { return nil }
         let csName = transfer == .pq ? CGColorSpace.itur_2100_PQ : CGColorSpace.itur_2100_HLG
         guard let space = CGColorSpace(name: csName) else { return nil }
-        var encoded = [UInt16](repeating: 65535, count: width * height * 4)
+        // The image takes this memory over: filling an array would mean a second copy of every pixel.
+        let byteCount = width * height * 8
+        guard let memory = malloc(byteCount) else { return nil }
+        let dst = memory.bindMemory(to: UInt16.self, capacity: width * height * 4)
         linearDisplayP3.withUnsafeBufferPointer { src in
-            encoded.withUnsafeMutableBufferPointer { dst in
-                DispatchQueue.concurrentPerform(iterations: height) { y in
-                    for x in 0..<width {
-                        let i = (y * width + x) * 4
-                        let rgb = SIMD3<Float>(
-                            src[i].isFinite ? src[i] : 0,
-                            src[i + 1].isFinite ? src[i + 1] : 0,
-                            src[i + 2].isFinite ? src[i + 2] : 0
-                        )
-                        let code: SIMD3<Float> = transfer == .pq
-                            ? FilmOutputConversion.encodePQFromDisplayP3(rgb)
-                            : FilmOutputConversion.encodeBT2100HLGFromDisplayP3(rgb)
-                        dst[i] = UInt16((min(max(code.x, 0), 1) * 65535 + 0.5).rounded(.down))
-                        dst[i + 1] = UInt16((min(max(code.y, 0), 1) * 65535 + 0.5).rounded(.down))
-                        dst[i + 2] = UInt16((min(max(code.z, 0), 1) * 65535 + 0.5).rounded(.down))
-                    }
+            DispatchQueue.concurrentPerform(iterations: height) { y in
+                for x in 0..<width {
+                    let i = (y * width + x) * 4
+                    let rgb = SIMD3<Float>(
+                        src[i].isFinite ? src[i] : 0,
+                        src[i + 1].isFinite ? src[i + 1] : 0,
+                        src[i + 2].isFinite ? src[i + 2] : 0
+                    )
+                    let code: SIMD3<Float> = transfer == .pq
+                        ? FilmOutputConversion.encodePQFromDisplayP3(rgb)
+                        : FilmOutputConversion.encodeBT2100HLGFromDisplayP3(rgb)
+                    dst[i] = UInt16((min(max(code.x, 0), 1) * 65535 + 0.5).rounded(.down))
+                    dst[i + 1] = UInt16((min(max(code.y, 0), 1) * 65535 + 0.5).rounded(.down))
+                    dst[i + 2] = UInt16((min(max(code.z, 0), 1) * 65535 + 0.5).rounded(.down))
+                    dst[i + 3] = 65535
                 }
             }
         }
-        let data = encoded.withUnsafeBytes { Data($0) }
-        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+        guard let provider = CGDataProvider(dataInfo: nil, data: memory, size: byteCount,
+                                            releaseData: { _, data, _ in free(UnsafeMutableRawPointer(mutating: data)) })
+        else {
+            free(memory)
+            return nil
+        }
         return CGImage(
             width: width, height: height, bitsPerComponent: 16, bitsPerPixel: 64,
             bytesPerRow: width * 8, space: space,
@@ -1239,52 +1254,55 @@ public enum HDRStillEncoderApple {
 
         switch mimeType {
         case "image/heic":
-            guard let hdrCI = makeExtendedLinearCIImage(
+            try withExtendedLinearCIImage(
                 linearDisplayP3: request.hdrLinearDisplayP3,
-                width: request.width, height: request.height) else {
-                throw NSError(domain: "FotufilmHDR", code: 1,
-                              userInfo: [NSLocalizedDescriptionKey: "Could not build extended-linear HDR image."])
-            }
-            if #available(macOS 15, iOS 18, *) {
-                try context.writeHEIFRepresentation(
-                    of: annotated(CIImage(cgImage: request.sdrImage)),
-                    to: url,
-                    format: .RGB10,
-                    colorSpace: CGColorSpace(name: CGColorSpace.displayP3)!,
-                    options: [
-                        .hdrImage: hdrCI,
-                        .hdrGainMapAsRGB: true,
-                        CIImageRepresentationOption(
-                            rawValue: kCGImageDestinationLossyCompressionQuality as String): request.quality,
-                    ]
-                )
-            } else {
-                guard let space = CGColorSpace(name: CGColorSpace.itur_2100_PQ) else {
-                    throw NSError(domain: "FotufilmHDR", code: 2, userInfo: nil)
+                width: request.width, height: request.height) { hdrCI in
+                guard let hdrCI else {
+                    throw NSError(domain: "FotufilmHDR", code: 1,
+                                  userInfo: [NSLocalizedDescriptionKey: "Could not build extended-linear HDR image."])
                 }
-                try context.writeHEIF10Representation(
-                    of: annotated(hdrCI), to: url, colorSpace: space, options: [:]
-                )
+                if #available(macOS 15, iOS 18, *) {
+                    try context.writeHEIFRepresentation(
+                        of: annotated(CIImage(cgImage: request.sdrImage)),
+                        to: url,
+                        format: .RGB10,
+                        colorSpace: CGColorSpace(name: CGColorSpace.displayP3)!,
+                        options: [
+                            .hdrImage: hdrCI,
+                            .hdrGainMapAsRGB: true,
+                            CIImageRepresentationOption(
+                                rawValue: kCGImageDestinationLossyCompressionQuality as String): request.quality,
+                        ]
+                    )
+                } else {
+                    guard let space = CGColorSpace(name: CGColorSpace.itur_2100_PQ) else {
+                        throw NSError(domain: "FotufilmHDR", code: 2, userInfo: nil)
+                    }
+                    try context.writeHEIF10Representation(
+                        of: annotated(hdrCI), to: url, colorSpace: space, options: [:]
+                    )
+                }
             }
 
         case "image/jpeg":
-            if #available(macOS 15, iOS 18, *),
-               let hdrCI = makeExtendedLinearCIImage(
+            try withExtendedLinearCIImage(
                 linearDisplayP3: request.hdrLinearDisplayP3,
-                width: request.width, height: request.height) {
-                try context.writeJPEGRepresentation(
-                    of: annotated(CIImage(cgImage: request.sdrImage)),
-                    to: url,
-                    colorSpace: CGColorSpace(name: CGColorSpace.displayP3)!,
-                    options: [
-                        .hdrImage: hdrCI,
-                        .hdrGainMapAsRGB: true,
-                        CIImageRepresentationOption(
-                            rawValue: kCGImageDestinationLossyCompressionQuality as String): request.quality,
-                    ]
-                )
-            } else {
-                try writePortableISO21496JPEG(request, to: url)
+                width: request.width, height: request.height) { hdrCI in
+                if #available(macOS 15, iOS 18, *), let hdrCI {
+                    try context.writeJPEGRepresentation(
+                        of: annotated(CIImage(cgImage: request.sdrImage)),
+                        to: url,
+                        colorSpace: CGColorSpace(name: CGColorSpace.displayP3)!,
+                        options: [
+                            .hdrImage: hdrCI,
+                            .hdrGainMapAsRGB: true,
+                            CIImageRepresentationOption(
+                                rawValue: kCGImageDestinationLossyCompressionQuality as String): request.quality,
+                        ]
+                    )
+                } else {
+                    try writePortableISO21496JPEG(request, to: url)
+                }
             }
 
         case "image/png":

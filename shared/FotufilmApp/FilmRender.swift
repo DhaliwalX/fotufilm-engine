@@ -2199,6 +2199,11 @@ struct Rendered {
             base.properties.merging(carried) { _, kept in kept })
     }
 
+    /// Lets go of the HLG picture where the linear master is there to write from: 8 bytes a pixel for nothing.
+    mutating func keepOnlyLinearHDR() {
+        if linearHDR != nil { hdrImage = nil }
+    }
+
     /// Multi-format HDR writer supporting ISO 21496-1 HEIC & JPEG gain maps, 16-bit PNG (`cICP`
     /// PQ/HLG + `mDCv`/`cLLi`), AVIF, 16f/32f OpenEXR, 32-bit Float TIFF, and JPEG XL.
     @discardableResult
