@@ -40,6 +40,8 @@ extension EditorControlField {
             return .bespoke { !$0.followsStockGauge }
         case .frameCoverage:
             return .unstored("the crop tool removes pixels instead")
+        case .filmSoftness:
+            return .unstored("only the Resolve plug-in offers it")
         case .grain: return .number(\.grain)
         case .grainMottle:
             return .bespoke { $0.grainMottleShare != nil }

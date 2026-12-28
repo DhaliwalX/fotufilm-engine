@@ -94,6 +94,7 @@ uint64_t hashUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
         h = hashPod(g.simulate.grain_scale, h);
         h = hashPod(g.simulate.halation_scale, h);
         h = hashPod(g.simulate.emulsion_glow_scale, h);
+        h = hashPod(g.simulate.film_softness_scale, h);
         h = hashPod(g.simulate.halation_near_share, h);
         h = hashPod(g.simulate.dir_scale, h);
         h = hashPod(g.simulate.camera_preflash, h);
@@ -241,6 +242,7 @@ uint64_t hashMeterUpstreamKey(uint64_t input_tex_id, uint64_t input_hash,
         h = hashPod(g.simulate.wb_gains, h);
         h = hashPod(g.simulate.halation_scale, h);
         h = hashPod(g.simulate.emulsion_glow_scale, h);
+        h = hashPod(g.simulate.film_softness_scale, h);
         h = hashPod(g.simulate.halation_near_share, h);
         h = hashPod(g.simulate.dir_scale, h);
         h = hashPod(g.simulate.camera_preflash, h);
@@ -3860,7 +3862,8 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
     // At 4K (>= 2560x1440 in either landscape or portrait), fold output-medium MTF & wide emulsion MTF
     // lobes into the inline 5-tap + Tier-A scatter path so print/paper/scan mediums and wide-MTF slides
     // stay 100% fused at 4K60!
-    const ResolvedEmulsionMtf mtf = resolveEmulsionMtf(stock_, cfg.simulate.enable_mtf, pxPerMM);
+    const float filmSoftness = cfg.simulate.film_softness_scale;
+    const ResolvedEmulsionMtf mtf = resolveEmulsionMtf(stock_, cfg.simulate.enable_mtf, pxPerMM, filmSoftness);
     const int mtfRad = mtf.primary_radius;
     bool useInlineMtf = false;
     WideMtfTierASplit wideMtfSplit{};
@@ -3881,6 +3884,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
         mh = hashPod(mtf.primary_px, mh);
         mh = hashPod(mtf.secondary_px, mh);
         mh = hashPod(mtf.share, mh);
+        mh = hashPod(filmSoftness, mh);
         mh = hashPod(hasMediumMtf, mh);
         mh = hashPod(canSplitTierA, mh);
         if (hasMediumMtf) {
@@ -3891,35 +3895,43 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             mh = hashPod(activeMediumMtfMM * pxPerMMX, mh);
         }
         if (mh != prepared_inline_mtf_hash_) {
-            float fitted[4] = {};
             const float medW5[5] = {
                 mediumMtfP.w0_3[0], mediumMtfP.w0_3[1], mediumMtfP.w0_3[2],
                 mediumMtfP.w0_3[3], mediumMtfP.w4_pad[0]
             };
-            const float* medPtr = hasMediumMtf ? medW5 : nullptr;
-            const int medRad = hasMediumMtf ? mediumMtfP.radius : 0;
             const bool medSharp = hasMediumMtf && (activeMediumSharp > 1e-5f);
-            cached_wide_mtf_split_ = {};
-            cached_inline_mtf_valid_ = fitInlineBilinearMtf(mtf, fitted, medPtr, medRad, medSharp,
-                                                            is4KStream ? 0.10f : 0.02f);
-            if (cached_inline_mtf_valid_) {
-                cached_inline_mtf_ = {fitted[0], fitted[1], fitted[2], fitted[3]};
-            } else if (canSplitTierA) {
-                cached_wide_mtf_split_ = trySplitWideMtfToTierA(
-                    mtf, hasMediumMtf ? (activeMediumMtfMM * pxPerMMX) : 0.0f,
-                    medPtr, medRad, medSharp);
-                if (cached_wide_mtf_split_.active) {
-                    cached_inline_mtf_valid_ = true;
-                    cached_inline_mtf_ = {
-                        cached_wide_mtf_split_.inline_mtf[0], cached_wide_mtf_split_.inline_mtf[1],
-                        cached_wide_mtf_split_.inline_mtf[2], cached_wide_mtf_split_.inline_mtf[3]
-                    };
-                } else {
-                    cached_inline_mtf_ = {0.0f, 0.0f, 0.0f, 0.0f};
-                }
-            } else {
+            auto fit = [&](const ResolvedEmulsionMtf& film, bool withMedium) {
+                float fitted[4] = {};
+                const float* medPtr = withMedium ? medW5 : nullptr;
+                const int medRad = withMedium ? mediumMtfP.radius : 0;
+                cached_wide_mtf_split_ = {};
                 cached_inline_mtf_ = {0.0f, 0.0f, 0.0f, 0.0f};
+                cached_inline_mtf_valid_ = fitInlineBilinearMtf(film, fitted, medPtr, medRad, withMedium && medSharp,
+                                                                is4KStream ? 0.10f : 0.02f);
+                if (cached_inline_mtf_valid_) {
+                    cached_inline_mtf_ = {fitted[0], fitted[1], fitted[2], fitted[3]};
+                } else if (canSplitTierA) {
+                    cached_wide_mtf_split_ = trySplitWideMtfToTierA(
+                        film, withMedium ? (activeMediumMtfMM * pxPerMMX) : 0.0f,
+                        medPtr, medRad, withMedium && medSharp);
+                    if (cached_wide_mtf_split_.active) {
+                        cached_inline_mtf_valid_ = true;
+                        cached_inline_mtf_ = {
+                            cached_wide_mtf_split_.inline_mtf[0], cached_wide_mtf_split_.inline_mtf[1],
+                            cached_wide_mtf_split_.inline_mtf[2], cached_wide_mtf_split_.inline_mtf[3]
+                        };
+                    }
+                }
+                return cached_inline_mtf_valid_;
+            };
+            // A 4K stream has no pass for the medium's blur, so it is left out where the film's own blur is
+            // too wide to carry it (a 16 mm frame). Film softness keeps the choice made at the film's own
+            // figure: else 0 would bring the medium's blur in and render softer than 0.25.
+            bool withMedium = hasMediumMtf;
+            if (hasMediumMtf && is4KStream && filmSoftness != 1.0f) {
+                withMedium = fit(resolveEmulsionMtf(stock_, cfg.simulate.enable_mtf, pxPerMM), true);
             }
+            fit(mtf, withMedium);
             prepared_inline_mtf_hash_ = mh;
         }
         useInlineMtf = cached_inline_mtf_valid_;

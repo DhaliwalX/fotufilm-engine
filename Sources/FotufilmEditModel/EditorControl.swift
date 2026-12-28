@@ -11,7 +11,7 @@ public enum EditorControlField: String, CaseIterable, Sendable, Codable {
     case sceneLight, sceneLightKelvin, cameraPreflash
     case hdrRange, hdrRollOff
 
-    case stock, gauge, frameCoverage
+    case stock, gauge, frameCoverage, filmSoftness
     case grain, grainMottle, mottleOverride, mottleShare, grainModel, grainAnimation, seed
     case filmGrainSize, filmColourGrain, filmRedLayer, filmGreenLayer, filmBlueLayer, filmScanSoftness
     case halation, halationReturn, halationColour, halationSpectrum, halationModel, estimatedHalation

@@ -228,7 +228,7 @@
       "text" : "Not yet examined"
     }
   ],
-  "bridgeSlotCount" : 79,
+  "bridgeSlotCount" : 80,
   "bridgeSlots" : [
     "EXPOSURE_EV",
     "TEMPERATURE",
@@ -308,7 +308,8 @@
     "PRINT_CYAN",
     "PRINT_MAGENTA",
     "PRINT_YELLOW",
-    "EMULSION_GLOW"
+    "EMULSION_GLOW",
+    "FILM_SOFTNESS"
   ],
   "controls" : [
     {
@@ -468,6 +469,64 @@
         "resolve"
       ],
       "title" : "Frame Coverage"
+    },
+    {
+      "availability" : "film",
+      "detail" : "Adjust the fine blur light picks up inside the emulsion.",
+      "drives" : [
+
+      ],
+      "field" : "filmSoftness",
+      "group" : "film",
+      "host" : {
+        "animates" : true,
+        "bridge" : "identity",
+        "clampMax" : 2,
+        "clampMin" : 0,
+        "composed" : false,
+        "delta" : 0.01,
+        "group" : "film",
+        "hint" : "Vogel only: scales the fine blur light picks up inside the emulsion before the film is developed, which sets how crisp the picture is. 1 is the film's own figure, lower is crisper, 0 switches the blur off and 2 doubles it. It is separate from Emulsion Glow and Halation, which spread bright light farther, and shows most on small formats.",
+        "kind" : "double",
+        "label" : "Film Softness",
+        "max" : 2,
+        "min" : 0,
+        "ofxName" : "filmSoftness",
+        "order" : 40,
+        "paramOffset" : 0,
+        "paramScale" : 1,
+        "secret" : false,
+        "slot" : 79,
+        "slotSymbol" : "FILM_SOFTNESS",
+        "value" : 1,
+        "zeroLeavesEngineDefault" : false
+      },
+      "kind" : "slider",
+      "omitted" : {
+        "android" : "not yet offered in the photo editors",
+        "app" : "not yet offered in the photo editors",
+        "cli" : "the command line does not render with Vogel",
+        "desktop" : "not yet offered in the photo editors",
+        "finalcut" : "Final Cut does not render with Vogel",
+        "web" : "not yet offered in the web editor"
+      },
+      "scale" : {
+        "admittedMax" : 2,
+        "admittedMin" : 0,
+        "max" : 2,
+        "min" : 0,
+        "neutral" : 1,
+        "stops" : [
+
+        ],
+        "unit" : "multiplier"
+      },
+      "scope" : "hostOnly",
+      "section" : "filmStock",
+      "surfaces" : [
+        "resolve"
+      ],
+      "title" : "Film Softness"
     },
     {
       "availability" : "film",

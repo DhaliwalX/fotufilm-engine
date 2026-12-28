@@ -994,10 +994,13 @@ struct ResolvedEmulsionMtf {
     bool    two_scale        = false;                 // some layer carries a second scale
 };
 
+// `softness` is the user's multiple of the stock's blur radii: 0 switches the blur off and 2 doubles it.
 inline ResolvedEmulsionMtf resolveEmulsionMtf(const assets::ResolvedFilmStock& stock,
-                                              bool enabled, float px_per_mm) noexcept {
+                                              bool enabled, float px_per_mm,
+                                              float softness = 1.0f) noexcept {
     ResolvedEmulsionMtf out{};
     if (!enabled) return out;
+    px_per_mm *= std::isfinite(softness) ? std::clamp(softness, 0.0f, 2.0f) : 1.0f;
     float secMax = 0.0f;
     for (int c = 0; c < 3; ++c) {
         out.primary_px[c] = std::max(stock.mtf_sigma_mm[c], 0.0f) * px_per_mm;

@@ -65,6 +65,7 @@ struct FilmSimulateParams {
     float                grain_scale                 = 1.0f; // [0..2] scales grain_rms_48um
     float                halation_scale              = 1.0f; // [0..100] scales halation return ratio
     float                emulsion_glow_scale         = 1.0f; // [0..2] scales the emulsion turbidity skirt (0 = off)
+    float                film_softness_scale         = 1.0f; // [0..2] scales the emulsion MTF's blur radii (0 = off)
     float                halation_near_share         = -1.0f; // < 0 => stock default two-lobe split, else [0..0.95]
     float                dir_scale                   = 1.0f; // [0..2] scales DIR matrix off-diagonals
     float                camera_preflash             = 0.0f; // [0..0.25] uniform additive film preflash

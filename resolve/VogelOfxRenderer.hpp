@@ -53,6 +53,7 @@ struct VogelOfxRequest {
     float printLightValue = 0.0f; // 0 = medium ref, else Kelvin or choice index
     float flareScale = 0.0f;
     float emulsionGlowScale = 1.0f; // 1 = the stock's own scatter, 0 = off
+    float filmSoftnessScale = 1.0f; // 1 = the stock's own emulsion blur, 0 = off
     float halationColour = 0.0f;
     float halationSpectrumStops[7] = {0, 0, 0, 0, 0, 0, 0}; // 400..700nm @ 50nm
     std::string lensFilterIDs[3];

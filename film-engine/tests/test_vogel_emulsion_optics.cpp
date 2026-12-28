@@ -730,9 +730,49 @@ int main(int argc, char** argv) {
         ff_graph_desc_init_default(&gd);
         ff_stream_desc_t sd;
         ff_stream_desc_init_default(&sd);
-        EXPECT_TRUE(gd.emulsion_glow_scale == 1.0f && gd.output_softness_scale == 1.0f
-                        && sd.emulsion_glow_scale == 1.0f && sd.output_softness_scale == 1.0f,
-                    "C API descriptors start at the stock's glow and the medium's softness");
+        EXPECT_TRUE(gd.emulsion_glow_scale == 1.0f && gd.output_softness_scale == 1.0f && gd.film_softness_scale == 1.0f
+                        && sd.emulsion_glow_scale == 1.0f && sd.output_softness_scale == 1.0f && sd.film_softness_scale == 1.0f,
+                    "C API descriptors start at the stock's glow and softness and the medium's softness");
+
+        // Film softness on a 4K-class stream of a 16 mm frame, where the film's own blur is too wide to fold
+        // the print's into: a finer grating keeps less contrast at every step up from 0.
+        {
+            constexpr uint32_t W = 2560u, H = 1440u;
+            std::vector<float> pix(static_cast<size_t>(W) * H * 4u, 1.0f);
+            for (size_t i = 0; i < static_cast<size_t>(W) * H; ++i) {
+                pix[i * 4u] = pix[i * 4u + 1u] = pix[i * 4u + 2u] = ((i % W) / 2u) % 2u ? 0.30f : 0.10f;
+            }
+            auto scene = uploadSceneRGBA32F(dev, W, H, pix, "SoftnessGrating");
+            auto out   = dev.createTexture({W, H, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
+                                            TextureUsage::RenderTarget | TextureUsage::CopySrc, "SoftnessOut"});
+            StreamConfig cfg{};
+            cfg.simulate.stock_id           = "vision250d";
+            cfg.simulate.gate_width_mm      = 8.35f; // 306 px/mm, as Super 16 at 3840 across
+            cfg.simulate.gate_height_mm     = 4.70f;
+            cfg.simulate.enable_grain       = false;
+            cfg.simulate.enable_halation    = false;
+            cfg.medium                      = SessionMediumKind::TransmissionPrint;
+            cfg.transmission_print.print_id = "vision2383";
+            StreamSession stream(ctx);
+            EXPECT_TRUE(stream.prepare(W, H, PixelFormat::RGBA8Unorm, cfg), "stream prepares for film softness");
+            double last = 1e9;
+            for (float softness : {0.0f, 0.25f, 1.0f, 2.0f}) {
+                cfg.simulate.film_softness_scale = softness;
+                EXPECT_TRUE(stream.renderFrame(scene, cfg, out).ok, "stream renders at a film softness");
+                const auto px = readbackRGBA8(dev, out, W, H);
+                double sum = 0.0;
+                for (uint32_t x = 1024u; x < 1536u; ++x) {
+                    sum += px[(static_cast<size_t>(H / 2u) * W + x) * 4u + 1u] * ((x / 2u) % 2u ? 1.0 : -1.0);
+                }
+                const double contrast = std::abs(sum) / 256.0;
+                std::printf("  [film softness %.2f] 4 px grating contrast %.1f/255\n", softness, contrast);
+                EXPECT_TRUE(contrast < last - 2.0, "more film softness keeps less of a fine grating");
+                last = contrast;
+            }
+            stream.releaseResources();
+            dev.destroyTexture(scene);
+            dev.destroyTexture(out);
+        }
 
         // The halo's long multi-bounce tail: 1.0 mm outside a +8 EV edge the red record is still
         // visibly lifted on default cinestill800t, and shifting return into the narrower lobe shortens the tail.

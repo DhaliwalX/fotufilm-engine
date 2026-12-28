@@ -359,6 +359,13 @@ final class EditorControlCatalogueTests: XCTestCase {
         }
     }
 
+    func testFilmSoftnessSitsInResolvesFilmGroup() throws {
+        let control = try XCTUnwrap(EditorControlCatalogue.control(.filmSoftness))
+        XCTAssertEqual(control.surfaces, [.resolve])
+        XCTAssertEqual(control.host?.group, .film)
+        XCTAssertEqual(control.kind.scale?.neutral, 1)
+    }
+
     func testEveryFilmThatIsViewedDirectlyTakesTheScreenConversion() throws {
         for id in ["example-negative-400", "example-monochrome-100", "example-reversal-64"] {
             let stock = try preset(id)

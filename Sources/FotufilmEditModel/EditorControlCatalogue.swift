@@ -186,7 +186,7 @@ public enum EditorControlCatalogue {
 
     public static let retiredFxplugIDs: [Int] = [33]
     public static let fxplugTextureStageIDs: ClosedRange<Int> = 40...71
-    public static let bridgeSlotCount = 79
+    public static let bridgeSlotCount = 80
 
     static let hostOnly: [EditorSurface: String] = [
         .app: "a plugin host's own setting, with no meaning on a photograph",
@@ -359,6 +359,30 @@ public enum EditorControlCatalogue {
                     + "without cropping pixels. Account for any upstream resize yourself.",
                 kind: .double(min: 5, max: 100, value: 100), paramScale: 0.01, paramOffset: -1,
                 bridge: .minusOne, clamp: 0.05...1, order: 30)),
+        EditorControl(
+            .filmSoftness, title: "Film Softness",
+            detail: "Adjust the fine blur light picks up inside the emulsion.",
+            section: .filmStock,
+            kind: .slider(EditorControlScale(0...2, neutral: 1, unit: .multiplier)),
+            availability: .film,
+            scope: .hostOnly,
+            surfaces: [.resolve],
+            omitted: [
+                .app: "not yet offered in the photo editors",
+                .desktop: "not yet offered in the photo editors",
+                .android: "not yet offered in the photo editors",
+                .finalcut: "Final Cut does not render with Vogel",
+                .web: "not yet offered in the web editor",
+                .cli: "the command line does not render with Vogel",
+            ],
+            host: HostParameter(
+                slot: 79, slotSymbol: "FILM_SOFTNESS", ofxName: "filmSoftness", group: .film,
+                label: "Film Softness",
+                hint: "Vogel only: scales the fine blur light picks up inside the emulsion before the film "
+                    + "is developed, which sets how crisp the picture is. 1 is the film's own figure, lower "
+                    + "is crisper, 0 switches the blur off and 2 doubles it. It is separate from Emulsion "
+                    + "Glow and Halation, which spread bright light farther, and shows most on small formats.",
+                kind: .double(min: 0, max: 2, value: 1), clamp: 0...2, order: 40)),
 
         EditorControl(
             .grain, title: "Grain",

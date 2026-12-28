@@ -83,6 +83,7 @@ starts closed. Start with these settings:
   <tr><td>Stock</td><td>Film</td><td>The emulsion.</td></tr>
   <tr><td>Film Format</td><td>Film</td><td>The gauge the frame is exposed on.</td></tr>
   <tr><td>Film Frame Coverage (%)</td><td>Film</td><td>Short edge of the film frame retained after cropping.</td></tr>
+  <tr><td>Film Softness</td><td>Film</td><td>Vogel only: scales the fine blur light picks up inside the emulsion before the film is developed, which sets how crisp the picture is.</td></tr>
   <tr><td>Exposure</td><td>Light &amp; Colour</td><td>Camera exposure, in stops.</td></tr>
   <tr><td>Temperature (K)</td><td>Light &amp; Colour</td><td>Spectral scene temperature.</td></tr>
   <tr><td>Tint</td><td>Light &amp; Colour</td><td>Green/magenta balance of the illuminant.</td></tr>
