@@ -79,6 +79,7 @@ final class NegativeDocument: @unchecked Sendable {
     private var estimates: [EstimateKey: SIMD3<Float>] = [:]
     private var holders: [HolderKey: Holder?] = [:]
     private var measures: [(key: MeasureKey, measure: Measure)] = []
+    private var previews: [(source: SourceKey, preview: ImageBuffer)] = []
 
     private var readCapture: NegativeScanCapture?
 
@@ -156,9 +157,25 @@ final class NegativeDocument: @unchecked Sendable {
         var flareRGB: [Float]?
         var scanLight: NegativeScanCrosstalk.Light?
         var camera: String?
+        var sharesClearFilm: Bool
         var rollClear: [Float]?
         /// The picture area the framing is measured on in place of its crop.
         var area: [[Double]]?
+    }
+
+    /// The whole scan at the readings' size, kept for the latest two sources: drawing one decodes
+    /// the scan whole, and several readings take it.
+    private func wholePreview(_ state: EditState) throws -> ImageBuffer {
+        let key = sourceKey(state)
+        if let kept = lock.withLock({ previews.first { $0.source == key } }) { return kept.preview }
+        guard let source = source(state) else { throw CancellationError() }
+        let preview = try Self.samples(FilmRender.downsample(source, longEdge: Self.readingEdge))
+        lock.withLock {
+            previews.removeAll { $0.source == key }
+            previews.append((key, preview))
+            if previews.count > 2 { previews.removeFirst() }
+        }
+        return preview
     }
 
     /// The thinnest film of the whole scan, standing in for clear film until some is picked
@@ -169,8 +186,7 @@ final class NegativeDocument: @unchecked Sendable {
         let filmBase = state.negative?.readsModel ?? false
         let key = EstimateKey(source: sourceKey(state), filmBase: filmBase)
         if let estimate = lock.withLock({ estimates[key] }) { return estimate }
-        guard let source = source(state) else { throw CancellationError() }
-        let preview = try Self.samples(FilmRender.downsample(source, longEdge: Self.readingEdge))
+        let preview = try wholePreview(state)
         guard let estimate = filmBase
             ? ApproximateNegativeScan.estimatedFilmBase(preview: preview)
             : ApproximateNegativeScan.estimatedBorder(preview: preview) else {
@@ -186,8 +202,7 @@ final class NegativeDocument: @unchecked Sendable {
     private func holder(_ state: EditState, border: SIMD3<Float>) throws -> Holder? {
         let key = HolderKey(source: sourceKey(state), border: border)
         if let kept = lock.withLock({ holders[key] }) { return kept }
-        guard let source = source(state) else { throw CancellationError() }
-        let preview = try Self.samples(FilmRender.downsample(source, longEdge: Self.readingEdge))
+        let preview = try wholePreview(state)
         let found = ApproximateNegativeScan.holder(border: border, preview: preview)
         lock.withLock {
             if holders.count >= 8 { holders.removeAll() }
@@ -201,14 +216,20 @@ final class NegativeDocument: @unchecked Sendable {
         let negative = state.negative ?? .init()
         let anchor = negative.resolvedBorderAnchor
         let activeStock = state.hasFilm ? FilmStock.negativeStock(id: state.stockID) : nil
+        // The framing alone: what a measure takes of the reading is named beside it, so a control
+        // that only changes how the measure is printed, such as Dmax, does not read the scan again.
+        var framing = FilmRender.SceneKey(state: state, longEdge: Self.readingEdge)
+        framing.negative = nil
+        framing.printsPlain = false
         let key = MeasureKey(source: sourceKey(state),
-                             framing: FilmRender.SceneKey(state: state, longEdge: Self.readingEdge),
+                             framing: framing,
                              border: negative.border, borderAnchor: anchor,
                              stockID: anchor == .backlight ? state.stockID : nil,
                              readsModel: negative.readsModel,
                              flare: negative.flare, flareRGB: negative.flareRGB,
                              scanLight: anchor == .backlight ? negative.scanLight : nil,
                              camera: anchor == .backlight ? negative.camera : nil,
+                             sharesClearFilm: negative.sharesClearFilm,
                              rollClear: negative.roll?.clear,
                              area: negative.pictureArea)
         if let kept = lock.withLock({ measures.first { $0.key == key } }) { return kept.measure }
