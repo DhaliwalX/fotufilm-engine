@@ -3,6 +3,7 @@
 #include "film/graph/gpu_params.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #ifndef __EMSCRIPTEN__
@@ -803,13 +804,17 @@ PreparedScanUnmix FilmScanner::prepareScanUnmix(uint32_t src_width,
 
         auto it = color_unmix_cache_.find(cacheKey);
         if (it == color_unmix_cache_.end()) {
-            if (color_unmix_cache_.size() >= 16) {
-                for (auto victim = color_unmix_cache_.begin(); victim != color_unmix_cache_.end(); ++victim) {
-                    if (victim->first != 0x5CA00001ull) {
-                        if (victim->second.lut_tex.valid()) device_.destroyTexture(victim->second.lut_tex);
-                        color_unmix_cache_.erase(victim);
-                        break;
+            if (color_unmix_cache_.size() >= kMaxColorUnmix) {
+                auto victim = color_unmix_cache_.end();
+                for (auto e = color_unmix_cache_.begin(); e != color_unmix_cache_.end(); ++e) {
+                    if (e->first != 0x5CA00001ull &&
+                        (victim == color_unmix_cache_.end() || e->second.last_use < victim->second.last_use)) {
+                        victim = e;
                     }
+                }
+                if (victim != color_unmix_cache_.end()) {
+                    if (victim->second.lut_tex.valid()) device_.destroyTexture(victim->second.lut_tex);
+                    color_unmix_cache_.erase(victim);
                 }
             }
 
@@ -865,12 +870,14 @@ PreparedScanUnmix FilmScanner::prepareScanUnmix(uint32_t src_width,
 #ifndef __EMSCRIPTEN__
             unsigned int nThreads = std::min<unsigned int>(std::max<unsigned int>(1u, std::thread::hardware_concurrency()), 8u);
             if (nThreads > 1u) {
+                // Slices are handed out one at a time: they differ in work, and a phone's or tablet's cores in speed.
+                std::atomic<uint32_t> nextSlice{0};
                 std::vector<std::thread> workers;
                 workers.reserve(nThreads);
                 for (unsigned int t = 0; t < nThreads; ++t) {
-                    uint32_t zb = (kDim * t) / nThreads;
-                    uint32_t ze = (kDim * (t + 1u)) / nThreads;
-                    if (zb < ze) workers.emplace_back(fillSlices, zb, ze);
+                    workers.emplace_back([&] {
+                        for (uint32_t z = nextSlice.fetch_add(1); z < kDim; z = nextSlice.fetch_add(1)) fillSlices(z, z + 1);
+                    });
                 }
                 for (auto& th : workers) th.join();
             } else {
@@ -895,6 +902,7 @@ PreparedScanUnmix FilmScanner::prepareScanUnmix(uint32_t src_width,
             }
             it = color_unmix_cache_.emplace(cacheKey, entry).first;
         }
+        it->second.last_use = ++color_unmix_uses_;
 
         const auto& entry = it->second;
         std::array<float, 9> fallbackMat = entry.own_diag_mat;

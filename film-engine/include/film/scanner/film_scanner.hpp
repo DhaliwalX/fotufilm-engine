@@ -209,7 +209,10 @@ private:
         std::array<float, 9>      extrap_mat{1,0,0, 0,1,0, 0,0,1};
         std::array<float, 9>      own_diag_mat{1,0,0, 0,1,0, 0,0,1};
         std::array<float, 3>      base_d_sub{0.0f, 0.0f, 0.0f};
+        uint64_t                  last_use = 0;
     };
+    // One film's table is 0.6 MB and takes tens of thousands of solves, so a whole list of films keeps its own.
+    static constexpr size_t kMaxColorUnmix = 64;
 
     compute::IGpuDevice&              device_;
     assets::AssetPackView             pack_;
@@ -218,6 +221,7 @@ private:
     compute::GpuComputePipelineHandle pso_denoise_color_{};
     compute::GpuComputePipelineHandle pso_denoise_mono_{};
     std::unordered_map<uint64_t, CachedColorUnmix> color_unmix_cache_;
+    uint64_t                          color_unmix_uses_ = 0;
 };
 
 } // namespace film::scanner

@@ -81,6 +81,16 @@ public:
     bool hasNegativeWeights() const noexcept { return has_negative_weights_; }
 
 private:
+    static constexpr size_t kLaneWidth = 4;
+    using Lanes = std::array<double, (core::kSpectralBands + kLaneWidth - 1) / kLaneWidth * kLaneWidth>;
+
+    // Light through base and dyes in each active band, before weighting. Returns how many lanes it filled.
+    size_t transmittances(const std::array<double, 3>& d, Lanes& out_t) const noexcept;
+
+    // The active bands of the arrays below side by side, padded with zeros to a whole number of vectors.
+    std::array<Lanes, 3> lane_dye_{};
+    std::array<Lanes, 3> lane_weight_{};
+    Lanes                lane_base_t_{};
     std::array<std::array<double, core::kSpectralBands>, 3> dyes_{};
     std::array<double, core::kSpectralBands>                base_{};
     std::array<double, core::kSpectralBands>                base_t_{};
