@@ -5162,6 +5162,10 @@ int runVogelOfxTests(bool benchmarkOnly) {
             }
             setChoice(plugin, instanceHandle, instance.params, "stock",
                       std::max(0, optionIndexContaining("stock", "250D")));
+            // Frame coverage only counts with a format chosen.
+            const int still35 = optionIndexContaining("format", "35mm still");
+            check(still35 >= 0, "found the 35mm still format");
+            setChoice(plugin, instanceHandle, instance.params, "format", std::max(0, still35));
             setParam(instance.params, "grain", 0.0);
             setParam(instance.params, "frameCoverage", 5.0);
             auto contrast = [&](double softness) {
@@ -5180,6 +5184,8 @@ int runVogelOfxTests(bool benchmarkOnly) {
                   "Vogel OFX Film Softness scales the film's own blur, and 0 removes it");
             setParam(instance.params, "filmSoftness", 1.0);
             setParam(instance.params, "frameCoverage", 100.0);
+            setChoice(plugin, instanceHandle, instance.params, "format",
+                      static_cast<int>(fotufilm_bridge_format_count()));
             setParam(instance.params, "grain", 1.0);
             source->pixels = scene;
         }
