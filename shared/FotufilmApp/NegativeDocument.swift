@@ -33,6 +33,17 @@ final class NegativeDocument: @unchecked Sendable {
                                               linearSamples: !NegativeScanImport.statesEncoding(data))
     }
 
+    private static let decodes = NSLock()
+
+    /// Runs `body`, which draws a picture from a scan, once no other is being drawn. Any picture of
+    /// a scan, however small, decodes it whole, so several at once hold several full decodes in
+    /// memory. Not to be entered again from `body`.
+    static func decoding<T>(_ body: () throws -> T) rethrows -> T {
+        decodes.lock()
+        defer { decodes.unlock() }
+        return try body()
+    }
+
     // MARK: - Preparation
 
     /// Work an app does on the scan before an edit reads it: what the work is, and the scan it
@@ -80,8 +91,6 @@ final class NegativeDocument: @unchecked Sendable {
     private var holders: [HolderKey: Holder?] = [:]
     private var measures: [(key: MeasureKey, measure: Measure)] = []
     private var previews: [(key: PreviewKey, preview: ImageBuffer)] = []
-    /// Held while a reading's picture of the scan is drawn.
-    private let drawing = NSLock()
 
     private var readCapture: NegativeScanCapture?
 
@@ -179,14 +188,14 @@ final class NegativeDocument: @unchecked Sendable {
     }
 
     /// The scan at the readings' size as `key` names it, drawn from `picture`, and kept for the
-    /// latest three. Drawing one decodes the scan whole, so they are drawn one at a time: readings
-    /// asked for together, as a drag asks for them, take the one drawn for the first.
+    /// latest three. Readings asked for together, as a drag asks for them, take the one drawn for
+    /// the first.
     private func readingPreview(_ key: PreviewKey, of picture: () -> CIImage?) throws -> ImageBuffer {
         func kept() -> ImageBuffer? {
             lock.withLock { previews.first { $0.key == key }?.preview }
         }
         if let preview = kept() { return preview }
-        return try drawing.withLock {
+        return try Self.decoding {
             if let preview = kept() { return preview }
             guard let picture = picture() else { throw CancellationError() }
             let preview = try Self.samples(FilmRender.downsample(picture, longEdge: Self.readingEdge))
@@ -476,8 +485,10 @@ final class NegativeDocument: @unchecked Sendable {
     static func picture(of scan: CIImage, longEdge: Int) -> CGImage? {
         let picture = FilmRender.downsample(scan, longEdge: longEdge)
         guard let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
-        return pictures.createCGImage(picture, from: picture.extent, format: .RGBA8,
-                                      colorSpace: space)
+        return decoding {
+            pictures.createCGImage(picture, from: picture.extent, format: .RGBA8,
+                                   colorSpace: space)
+        }
     }
 
     // MARK: - Films
