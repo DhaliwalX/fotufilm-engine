@@ -214,6 +214,37 @@ enum FilmRender {
         }
     }
 
+    /// `requested` widened by the pixels around it that this edit's film reads; nil when the
+    /// backend cannot say how many.
+    private static func prepared(
+        _ requested: PreviewViewport, state: EditState,
+        sensorFrame: SensorFrame?, coverage: Float, printingScan: Bool
+    ) -> PreviewViewport? {
+        guard let stock = state.stock else { return requested }
+        var options = state.options(sensor: sensorFrame)
+        options.frameCoverage = coverage
+        let density = requested.densityReferencePixelSize
+        let invocation = FilmEngineInvocation(
+            stock: stock, options: options,
+            width: max(1, Int(density.width)),
+            height: max(1, Int(density.height)))
+        // Layered transport currently solves the complete virtual frame so tails and
+        // reduction-grid phases remain identical while panning and zooming.
+        let support: Int
+        if let backend = backend(printingScan: printingScan) {
+            do { support = try backend.spatialSupport(for: invocation) }
+            catch {
+                print("FilmRender backend region sizing failed: \(error)")
+                return nil
+            }
+        } else {
+            support = options.transportConstruction(for: stock) == nil
+                ? invocation.spatialSupport
+                : Int(max(requested.virtualFrameSize.width, requested.virtualFrameSize.height))
+        }
+        return requested.addingSpatialSupport(support)
+    }
+
     /// The photograph as the emulsion receives it: scene-linear, placed, and
     /// at the resolution it will be developed at.
     struct Scene: @unchecked Sendable {
@@ -266,6 +297,14 @@ enum FilmRender {
         /// the scan by (`NegativeDocument.reading`). The pixels are then the framed scan, linear
         /// Rec. 2020, except in Normal, where they are already its plain positive.
         var scanMeasure: NegativeDocument.Measure? = nil
+
+        /// Whether this scene is the part of the frame `requested` would make for `state`, with all
+        /// the pixels around it that the film reads. The rest of its key is the caller's to compare.
+        func holds(_ requested: PreviewViewport, for state: EditState) -> Bool {
+            viewport != nil && viewport == FilmRender.prepared(
+                requested, state: state, sensorFrame: sensorFrame, coverage: frameCoverage,
+                printingScan: scanMeasure != nil && state.hasFilm)
+        }
 
         /// Blocks until `rows` have been laid down. Free — not even a lock — on a settled scene.
         func waitForRows(through row: Int) {
@@ -559,34 +598,12 @@ enum FilmRender {
                 return resample(framed, longEdge: longEdge)
             }
 
-            var prepared = requestedViewport
             let coverage = requestedViewport.frameCoverage(
                 composedWith: frameCoverage)
-            if let stock = state.stock {
-                var options = state.options(
-                    sensor: usesSourceFrame ? source.sensorFrame : nil)
-                options.frameCoverage = coverage
-                let density = requestedViewport.densityReferencePixelSize
-                let invocation = FilmEngineInvocation(
-                    stock: stock, options: options,
-                    width: max(1, Int(density.width)),
-                    height: max(1, Int(density.height)))
-                // Layered transport currently solves the complete virtual frame so tails and
-                // reduction-grid phases remain identical while panning and zooming.
-                let support: Int
-                if let backend = backend(printingScan: printingScan) {
-                    do { support = try backend.spatialSupport(for: invocation) }
-                    catch {
-                        print("FilmRender backend region sizing failed: \(error)")
-                        return nil
-                    }
-                } else {
-                    support = options.transportConstruction(for: stock) == nil
-                        ? invocation.spatialSupport
-                        : Int(max(requestedViewport.virtualFrameSize.width, requestedViewport.virtualFrameSize.height))
-                }
-                prepared = requestedViewport.addingSpatialSupport(support)
-            }
+            guard let prepared = Self.prepared(
+                requestedViewport, state: state,
+                sensorFrame: usesSourceFrame ? source.sensorFrame : nil,
+                coverage: coverage, printingScan: printingScan) else { return nil }
             viewport = prepared
             frameCoverage = coverage
             let unit = UnitCropCoordinates.verticallyFlipped(
