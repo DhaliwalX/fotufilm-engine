@@ -1639,8 +1639,11 @@ enum FilmRender {
         guard let decoded = source.decoded(longEdge: longEdge,
                                            decodeMode: .expandedHDR)
         else { return nil }
-        return context.createCGImage(decoded, from: decoded.extent,
-                                     format: .RGBA8, colorSpace: outputSpace)
+        func draw() -> CGImage? {
+            context.createCGImage(decoded, from: decoded.extent,
+                                  format: .RGBA8, colorSpace: outputSpace)
+        }
+        return source.scanDocument == nil ? draw() : NegativeDocument.decoding(draw)
     }
 
     static func downsample(_ image: CIImage, longEdge: Int) -> CIImage {

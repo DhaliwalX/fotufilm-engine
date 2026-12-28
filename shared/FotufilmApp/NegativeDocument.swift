@@ -33,11 +33,12 @@ final class NegativeDocument: @unchecked Sendable {
                                               linearSamples: !NegativeScanImport.statesEncoding(data))
     }
 
-    private static let decodes = NSLock()
+    private static let decodes = NSRecursiveLock()
 
-    /// Runs `body`, which draws a picture from a scan, once no other is being drawn. Any picture of
-    /// a scan, however small, decodes it whole, so several at once hold several full decodes in
-    /// memory. Not to be entered again from `body`.
+    /// Runs `body`, which draws a picture from a scan, once no other thread is drawing one. Core
+    /// Image's RAW decoder can stop for good when several threads draw from one scan at once, and
+    /// any picture of a scan, however small, decodes it whole. Everything that draws from a scan
+    /// goes through here.
     static func decoding<T>(_ body: () throws -> T) rethrows -> T {
         decodes.lock()
         defer { decodes.unlock() }
@@ -73,7 +74,7 @@ final class NegativeDocument: @unchecked Sendable {
     func source(_ state: EditState, shouldContinue: (() -> Bool)? = nil) -> CIImage? {
         var scan = image
         if let preparation = Self.preparation?(self, state) {
-            guard let prepared = preparation.prepare(shouldContinue) else {
+            guard let prepared = Self.decoding({ preparation.prepare(shouldContinue) }) else {
                 return shouldContinue?() == false ? nil : image
             }
             scan = prepared
@@ -99,7 +100,9 @@ final class NegativeDocument: @unchecked Sendable {
     /// made of. Read once, when a reading or a control first asks, whichever thread that is on.
     var capture: NegativeScanCapture {
         if let kept = lock.withLock({ readCapture }) { return kept }
-        let read = NegativeScanImport.source(data: original, identifierHint: typeHint)
+        let read = Self.decoding {
+            NegativeScanImport.source(data: original, identifierHint: typeHint)
+        }
         lock.withLock { readCapture = read }
         return read
     }
@@ -397,8 +400,10 @@ final class NegativeDocument: @unchecked Sendable {
         let rect = CGRect(x: point.x - side / 2 / extent.width, y: point.y - side / 2 / extent.height,
                           width: side / extent.width, height: side / extent.height)
             .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
-        let border = try NegativeScanImport.sampleBorder(image: framed, rect: rect,
-                                                         colorSpace: NegativeScanImport.filmSpace)
+        let border = try decoding {
+            try NegativeScanImport.sampleBorder(image: framed, rect: rect,
+                                                colorSpace: NegativeScanImport.filmSpace)
+        }
         return [border.x, border.y, border.z]
     }
 
@@ -514,7 +519,9 @@ final class NegativeDocument: @unchecked Sendable {
 
     /// Linear Rec. 2020 samples, the space a film reading takes its samples in.
     static func samples(_ image: CIImage) throws -> ImageBuffer {
-        try NegativeScanImport.samples(image, colorSpace: NegativeScanImport.filmSpace)
+        try decoding {
+            try NegativeScanImport.samples(image, colorSpace: NegativeScanImport.filmSpace)
+        }
     }
 }
 
