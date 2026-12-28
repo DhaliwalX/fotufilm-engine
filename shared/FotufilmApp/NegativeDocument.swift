@@ -166,9 +166,12 @@ final class NegativeDocument: @unchecked Sendable {
     /// The whole scan at the readings' size, kept for the latest two sources: drawing one decodes
     /// the scan whole, and several readings take it.
     private func wholePreview(_ state: EditState) throws -> ImageBuffer {
-        let key = sourceKey(state)
+        try readingPreview(sourceKey(state)) { source(state) }
+    }
+
+    private func readingPreview(_ key: SourceKey, of source: () -> CIImage?) throws -> ImageBuffer {
         if let kept = lock.withLock({ previews.first { $0.source == key } }) { return kept.preview }
-        guard let source = source(state) else { throw CancellationError() }
+        guard let source = source() else { throw CancellationError() }
         let preview = try Self.samples(FilmRender.downsample(source, longEdge: Self.readingEdge))
         lock.withLock {
             previews.removeAll { $0.source == key }
@@ -252,21 +255,26 @@ final class NegativeDocument: @unchecked Sendable {
             ? negative.effectiveBorder(rawBorder, stock: activeStock, source: capture,
                                        fromEstimated: false)
             : rawBorder
-        guard let source = source(state) else { throw CancellationError() }
         // A picture area picked on the scan is measured in place of the crop, and whole
         // (`WebNativeEdit.Negative.pictureArea`): its four corners frame the scan as a
         // four-corner crop's do, whatever the edit is cropped to.
         let area = state.pictureAreaCorners
-        let picture: CIImage
-        if let corners = area {
-            var framing = state
-            framing.crop = nil
-            framing.cornerCrop = corners
-            picture = FilmRender.geometry(source, state: framing)
+        var preview: ImageBuffer
+        if area == nil, state.framesWholePicture {
+            preview = try wholePreview(state)
         } else {
-            picture = framed(source)
+            guard let source = source(state) else { throw CancellationError() }
+            let picture: CIImage
+            if let corners = area {
+                var framing = state
+                framing.crop = nil
+                framing.cornerCrop = corners
+                picture = FilmRender.geometry(source, state: framing)
+            } else {
+                picture = framed(source)
+            }
+            preview = try Self.samples(FilmRender.downsample(picture, longEdge: Self.readingEdge))
         }
-        var preview = try Self.samples(FilmRender.downsample(picture, longEdge: Self.readingEdge))
         var measure = Measure(border: border, anchorRGB: rawBorder,
                               clear: negative.sharesClearFilm
                                   ? ((sampledBorder && anchor == .backlight) ? border : own)
@@ -467,7 +475,7 @@ final class NegativeDocument: @unchecked Sendable {
         for preset in StockPreset.all where NegativeScanPrint.reads(preset.stock) {
             stocks[preset.id] = preset.stock
         }
-        guard let preview = try? Self.samples(FilmRender.downsample(image, longEdge: Self.readingEdge)),
+        guard let preview = try? readingPreview(SourceKey(), of: { image }),
               let reading = NegativeFilmSuggestions.read(preview: preview) else { return [] }
         return NegativeFilmSuggestions(stocks: stocks, setup: capture.setup(light: .white))
             .suggest(reading, limit: 3)
@@ -481,6 +489,15 @@ final class NegativeDocument: @unchecked Sendable {
     /// Linear Rec. 2020 samples, the space a film reading takes its samples in.
     static func samples(_ image: CIImage) throws -> ImageBuffer {
         try NegativeScanImport.samples(image, colorSpace: NegativeScanImport.filmSpace)
+    }
+}
+
+private extension EditState {
+    /// Whether `FilmRender.geometry` leaves a picture as it is.
+    var framesWholePicture: Bool {
+        rotation % 4 == 0 && !flipH && abs(straighten) <= 0.001
+            && abs(perspectiveV) <= 0.001 && abs(perspectiveH) <= 0.001
+            && cornerCrop == nil && crop == nil
     }
 }
 
