@@ -174,7 +174,34 @@ BaseAwareDyeUnmixer::BaseAwareDyeUnmixer(const std::array<Spectrum81, 3>& unit_d
             lane_weight_[c][k] = weights_[c][i];
         }
     }
+    for (int c = 0; c < 3 && active_count_ > 0; ++c) {
+        const auto [lo, hi] = std::minmax_element(lane_dye_[c].begin(), lane_dye_[c].begin() + active_count_);
+        dye_range_[c] = *hi - *lo;
+    }
     base_integral_d_ = forwardGrossDensity({0.0, 0.0, 0.0});
+}
+
+bool BaseAwareDyeUnmixer::cannotImprove(const std::array<double, 3>& from,
+                                        const std::array<double, 3>& to,
+                                        const std::array<std::array<double, 3>, 3>& jac,
+                                        const std::array<double, 3>& res,
+                                        double err2) const noexcept
+{
+    // With weights of one sign a channel's density has second derivative -ln10 * Var(eps . step) along a step,
+    // the variance taken over the light it reads, and a variance is at most a quarter of the range squared.
+    // So the density at `to` is within `bend` of its tangent.
+    if (has_negative_weights_) return false;
+    double span = 0.0;
+    double linear2 = 0.0;
+    for (int c = 0; c < 3; ++c) span += std::abs(to[c] - from[c]) * dye_range_[c];
+    for (int c = 0; c < 3; ++c) {
+        double v = res[c];
+        for (int k = 0; k < 3; ++k) v += jac[c][k] * (to[k] - from[k]);
+        linear2 += v * v;
+    }
+    const double bend = 1.7320508075688773 * kLn10 / 8.0 * span * span;
+    // The margin covers the rounding of both sides.
+    return std::sqrt(linear2) - bend > std::sqrt(err2) * (1.0 + 1e-12) + 1e-13;
 }
 
 BaseAwareDyeUnmixer BaseAwareDyeUnmixer::forBasis(const std::array<Spectrum81, 3>& unit_dyes,
@@ -366,6 +393,10 @@ UnmixResult BaseAwareDyeUnmixer::unmixNetDensityBounded(const std::array<double,
                 };
                 double move = std::max({std::abs(trial[0] - d[0]), std::abs(trial[1] - d[1]), std::abs(trial[2] - d[2])});
                 if (move < kStepTol) break;
+                if (cannotImprove(d, trial, J, res, curErr2)) {
+                    alpha *= 0.5;
+                    continue;
+                }
                 std::array<double, 3> td{};
                 if (evalForwardGrossDensity(trial, td)) {
                     double r0 = td[0] - target_gross[0];

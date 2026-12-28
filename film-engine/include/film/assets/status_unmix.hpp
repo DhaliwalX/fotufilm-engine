@@ -87,6 +87,15 @@ private:
     // Light through base and dyes in each active band, before weighting. Returns how many lanes it filled.
     size_t transmittances(const std::array<double, 3>& d, Lanes& out_t) const noexcept;
 
+    // Whether a step is certain to leave a squared residual of at least err2, without evaluating the bands.
+    bool cannotImprove(const std::array<double, 3>& from,
+                       const std::array<double, 3>& to,
+                       const std::array<std::array<double, 3>, 3>& jac,
+                       const std::array<double, 3>& res,
+                       double err2) const noexcept;
+
+    std::array<double, 3> dye_range_{};
+
     // The active bands of the arrays below side by side, padded with zeros to a whole number of vectors.
     std::array<Lanes, 3> lane_dye_{};
     std::array<Lanes, 3> lane_weight_{};
