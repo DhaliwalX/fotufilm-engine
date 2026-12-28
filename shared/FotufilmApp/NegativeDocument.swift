@@ -79,7 +79,9 @@ final class NegativeDocument: @unchecked Sendable {
     private var estimates: [EstimateKey: SIMD3<Float>] = [:]
     private var holders: [HolderKey: Holder?] = [:]
     private var measures: [(key: MeasureKey, measure: Measure)] = []
-    private var previews: [(source: SourceKey, preview: ImageBuffer)] = []
+    private var previews: [(key: PreviewKey, preview: ImageBuffer)] = []
+    /// Held while a reading's picture of the scan is drawn.
+    private let drawing = NSLock()
 
     private var readCapture: NegativeScanCapture?
 
@@ -163,22 +165,37 @@ final class NegativeDocument: @unchecked Sendable {
         var area: [[Double]]?
     }
 
-    /// The whole scan at the readings' size, kept for the latest two sources: drawing one decodes
-    /// the scan whole, and several readings take it.
-    private func wholePreview(_ state: EditState) throws -> ImageBuffer {
-        try readingPreview(sourceKey(state)) { source(state) }
+    /// A picture the readings take their samples of: the scan it is drawn from, and the framing it
+    /// is drawn under, nil for the scan whole.
+    private struct PreviewKey: Equatable {
+        var source: SourceKey
+        var framing: FilmRender.SceneKey?
+        var area: [[Double]]?
     }
 
-    private func readingPreview(_ key: SourceKey, of source: () -> CIImage?) throws -> ImageBuffer {
-        if let kept = lock.withLock({ previews.first { $0.source == key } }) { return kept.preview }
-        guard let source = source() else { throw CancellationError() }
-        let preview = try Self.samples(FilmRender.downsample(source, longEdge: Self.readingEdge))
-        lock.withLock {
-            previews.removeAll { $0.source == key }
-            previews.append((key, preview))
-            if previews.count > 2 { previews.removeFirst() }
+    /// The whole scan at the readings' size.
+    private func wholePreview(_ state: EditState) throws -> ImageBuffer {
+        try readingPreview(PreviewKey(source: sourceKey(state))) { source(state) }
+    }
+
+    /// The scan at the readings' size as `key` names it, drawn from `picture`, and kept for the
+    /// latest three. Drawing one decodes the scan whole, so they are drawn one at a time: readings
+    /// asked for together, as a drag asks for them, take the one drawn for the first.
+    private func readingPreview(_ key: PreviewKey, of picture: () -> CIImage?) throws -> ImageBuffer {
+        func kept() -> ImageBuffer? {
+            lock.withLock { previews.first { $0.key == key }?.preview }
         }
-        return preview
+        if let preview = kept() { return preview }
+        return try drawing.withLock {
+            if let preview = kept() { return preview }
+            guard let picture = picture() else { throw CancellationError() }
+            let preview = try Self.samples(FilmRender.downsample(picture, longEdge: Self.readingEdge))
+            lock.withLock {
+                previews.append((key, preview))
+                if previews.count > 3 { previews.removeFirst() }
+            }
+            return preview
+        }
     }
 
     /// The thinnest film of the whole scan, standing in for clear film until some is picked
@@ -263,17 +280,15 @@ final class NegativeDocument: @unchecked Sendable {
         if area == nil, state.framesWholePicture {
             preview = try wholePreview(state)
         } else {
-            guard let source = source(state) else { throw CancellationError() }
-            let picture: CIImage
-            if let corners = area {
+            let picture = PreviewKey(source: key.source, framing: framing, area: negative.pictureArea)
+            preview = try readingPreview(picture) {
+                guard let source = source(state) else { return nil }
+                guard let corners = area else { return framed(source) }
                 var framing = state
                 framing.crop = nil
                 framing.cornerCrop = corners
-                picture = FilmRender.geometry(source, state: framing)
-            } else {
-                picture = framed(source)
+                return FilmRender.geometry(source, state: framing)
             }
-            preview = try Self.samples(FilmRender.downsample(picture, longEdge: Self.readingEdge))
         }
         var measure = Measure(border: border, anchorRGB: rawBorder,
                               clear: negative.sharesClearFilm
@@ -475,7 +490,7 @@ final class NegativeDocument: @unchecked Sendable {
         for preset in StockPreset.all where NegativeScanPrint.reads(preset.stock) {
             stocks[preset.id] = preset.stock
         }
-        guard let preview = try? readingPreview(SourceKey(), of: { image }),
+        guard let preview = try? readingPreview(PreviewKey(source: SourceKey()), of: { image }),
               let reading = NegativeFilmSuggestions.read(preview: preview) else { return [] }
         return NegativeFilmSuggestions(stocks: stocks, setup: capture.setup(light: .white))
             .suggest(reading, limit: 3)
