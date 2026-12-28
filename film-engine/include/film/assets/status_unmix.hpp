@@ -84,15 +84,33 @@ private:
     static constexpr size_t kLaneWidth = 4;
     using Lanes = std::array<double, (core::kSpectralBands + kLaneWidth - 1) / kLaneWidth * kLaneWidth>;
 
-    // Light through base and dyes in each active band, before weighting. Returns how many lanes it filled.
-    size_t transmittances(const std::array<double, 3>& d, Lanes& out_t) const noexcept;
+    // Light through base and dyes in each active band, before weighting.
+    void transmittances(const std::array<double, 3>& d, Lanes& out_t) const noexcept;
 
-    // Whether a step is certain to leave a squared residual of at least err2, without evaluating the bands.
+    // How each channel's density bends around a point: its second derivatives (00, 11, 22, 01, 02, 12), and how much
+    // its signed weights cancel there, the light it reads with every weight made positive over the light it reads.
+    struct Curvature {
+        std::array<std::array<double, 6>, 3> second{};
+        std::array<double, 3>                cancel{1.0, 1.0, 1.0};
+    };
+    Curvature curvature(const Lanes& t,
+                        const std::array<std::array<double, 3>, 3>& jac) const noexcept;
+
+    // Whether a step is certain to leave a squared residual of at least err2, without evaluating the bands. Without
+    // the curvature it can only tell for weights of one sign, and for fewer steps.
     bool cannotImprove(const std::array<double, 3>& from,
                        const std::array<double, 3>& to,
                        const std::array<std::array<double, 3>, 3>& jac,
                        const std::array<double, 3>& res,
+                       const Curvature* curve,
                        double err2) const noexcept;
+
+    // The public evaluation, keeping the light through each band for the two below it.
+    bool evalForwardGrossDensity(const std::array<double, 3>& net_d,
+                                 std::array<double, 3>& out_gross_d,
+                                 Lanes& out_t) const noexcept;
+
+    size_t laneCount() const noexcept { return (active_count_ + kLaneWidth - 1) / kLaneWidth * kLaneWidth; }
 
     std::array<double, 3> dye_range_{};
 
@@ -109,7 +127,7 @@ private:
     bool                                                    has_negative_weights_ = false;
     std::array<double, 3>                                   base_integral_d_{0.0, 0.0, 0.0};
 
-    bool evalWithJacobian(const std::array<double, 3>& d,
+    bool evalWithJacobian(const Lanes& t,
                           std::array<double, 3>& out_gross_d,
                           std::array<std::array<double, 3>, 3>& out_jac) const noexcept;
 };
