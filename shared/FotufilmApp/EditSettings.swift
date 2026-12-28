@@ -33,7 +33,7 @@ extension EditState {
     /// Catalogued controls that belong to a single photograph rather than a look, so Copy/Paste
     /// Settings and presets never overwrite another photograph's value.
     private static let nonTransferableCataloguedKeys: Set<String> = [
-        "cameraBrightness",
+        "cameraBrightness", "rebuildHighlights",
     ]
 
     /// The section each stored key travels in. Nil keys are the photograph's own and never

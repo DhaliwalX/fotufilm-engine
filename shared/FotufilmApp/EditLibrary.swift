@@ -74,6 +74,9 @@ final class EditLibrary {
         var isVideo = false
         /// A photograph whose original is the library asset's rather than a copy kept here.
         var linksOriginal = false
+        /// Whether it was made from the asset's RAW rather than the finished picture the library can
+        /// hand over in its place. Nil where the record can't say.
+        var readsRAW: Bool?
         /// A scanned negative's conversion, for an entry whose original is the scan.
         var scan: NegativeScanRecipe?
         /// A scanned negative opened as a document: its edit carries the reading
@@ -113,12 +116,20 @@ final class EditLibrary {
         var isVideo: Bool?
         /// The original is the library asset's; no copy is kept beside the record.
         var linksOriginal: Bool?
+        /// See `Entry.readsRAW`; older records don't have it.
+        var readsRAW: Bool?
         /// The original is a scanned negative, converted by this recipe rather than `edit`.
         var scan: NegativeScanRecipe?
         /// The roll this frame is filed in.
         var roll: String?
         /// The name the original came with.
         var name: String?
+
+        /// What the record says of its source. An edit made one at a time has a RAW type only if a
+        /// RAW was opened; one added with an album took its type from the asset, whatever was read.
+        var madeFromRAW: Bool? {
+            readsRAW ?? (roll == nil && isVideo != true ? rawTypeHint != nil : nil)
+        }
     }
 
     /// A roll of negatives: a folder on the shelf, named and dated by the photographer, holding the
@@ -149,8 +160,9 @@ final class EditLibrary {
     /// Where an entry's original lives.
     enum Original {
         case bytes(Data)
-        /// The library asset with this identifier; the caller reads it from the library.
-        case libraryAsset(String)
+        /// The library asset with this identifier; the caller reads it from the library, as the
+        /// entry did (`Entry.readsRAW`).
+        case libraryAsset(String, readsRAW: Bool?)
     }
 
     private nonisolated static let originalName = "original"
@@ -232,6 +244,7 @@ final class EditLibrary {
                              stockID: record.edit.stockID,
                              isVideo: record.isVideo ?? false,
                              linksOriginal: record.linksOriginal ?? false,
+                             readsRAW: record.madeFromRAW,
                              scan: record.scan,
                              isNegative: record.edit.negative != nil,
                              rollID: record.roll,
@@ -316,7 +329,7 @@ final class EditLibrary {
     /// asset it develops, and nothing else. A clip is always kept this way; a photograph is when
     /// the shelf stays on this device, where the library it links is.
     func create(linkedAsset identifier: String, rawTypeHint: String? = nil,
-                isVideo: Bool, edit: EditState,
+                readsRAW: Bool? = nil, isVideo: Bool, edit: EditState,
                 roll: String? = nil, name: String? = nil) async -> String? {
         let id = UUID().uuidString
         let dir = Self.root.appendingPathComponent(id)
@@ -324,6 +337,7 @@ final class EditLibrary {
                             assetIdentifier: identifier, edit: edit,
                             isVideo: isVideo ? true : nil,
                             linksOriginal: isVideo ? nil : true,
+                            readsRAW: readsRAW,
                             roll: roll, name: name)
         let written = await Task.detached(priority: .utility) { () -> Bool in
             do {
@@ -345,6 +359,7 @@ final class EditLibrary {
                              stockID: edit.stockID,
                              isVideo: isVideo,
                              linksOriginal: !isVideo,
+                             readsRAW: readsRAW,
                              rollID: roll, name: name), at: 0)
         return id
     }
@@ -370,6 +385,7 @@ final class EditLibrary {
                             assetIdentifier: entry.assetIdentifier, edit: edit,
                             isVideo: entry.isVideo ? true : nil,
                             linksOriginal: entry.linksOriginal ? true : nil,
+                            readsRAW: entry.readsRAW,
                             scan: entry.scan, roll: entry.rollID, name: entry.name)
         return await write(record, for: entry, stockName: FilmChoice.name(for: edit.stockID))
     }
@@ -520,6 +536,7 @@ final class EditLibrary {
         let url = entries[index].directory.appendingPathComponent(Self.recordName)
         let result = await Self.recordWriter.rewrite(url, revision: nextRecordRevision) { old in
             guard var record = Self.decode(old) else { return nil }
+            record.readsRAW = record.madeFromRAW
             record.roll = roll
             return try? Self.encode(record)
         }
@@ -610,7 +627,7 @@ final class EditLibrary {
             if let data = try? Data(contentsOf: dir.appendingPathComponent(Self.originalName)) {
                 original = .bytes(data)
             } else if record.linksOriginal == true, let asset = record.assetIdentifier {
-                original = .libraryAsset(asset)
+                original = .libraryAsset(asset, readsRAW: record.madeFromRAW)
             } else {
                 return nil
             }

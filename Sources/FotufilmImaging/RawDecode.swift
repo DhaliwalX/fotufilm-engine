@@ -334,8 +334,7 @@ public enum RawDecode {
               let filter = filter(data: data, identifierHint: identifierHint)
         else { return nil }
         var read = metadata(of: filter)
-        read.camera = cameraIdentity(
-            source: CGImageSourceCreateWithData(data as CFData, nil))
+        read.camera = cameraIdentity(data: data, identifierHint: identifierHint)
         return read
     }
 
@@ -351,6 +350,22 @@ public enum RawDecode {
             return named
         }
         return cameraIdentity(source: CGImageSourceCreateWithData(data as CFData, nil))
+    }
+
+    /// What the file records of its shot, as ImageIO's property dictionaries, read under the type
+    /// the importer knows it by where that says more: a TIFF-based raw's bytes alone can open as
+    /// a plain TIFF that records nothing.
+    public static func properties(data: Data, identifierHint: String? = nil) -> [String: Any]? {
+        func read(_ options: CFDictionary?) -> [String: Any]? {
+            CGImageSourceCreateWithData(data as CFData, options)
+                .flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [String: Any] }
+        }
+        if let identifierHint,
+           let named = read([kCGImageSourceTypeIdentifierHint: identifierHint] as CFDictionary),
+           named[kCGImagePropertyExifDictionary as String] != nil {
+            return named
+        }
+        return read(nil)
     }
 
     /// The same record read off a file on disk, for the CLI path.
@@ -455,6 +470,9 @@ public enum RawDecode {
         public var correctsLens: Bool
         public var brightensCorners: Bool
         public var recoversHighlights: Bool
+        /// Whether places brighter than the file could record may come out brighter than its white, as
+        /// bright as the decoder reckons they were. Only a decoder of the app's own can.
+        public var rebuildsHighlights = false
         /// As in `Recipe`.
         public var noiseRemoval: Float
         /// The size the picture is wanted at, as in `Recipe`: a larger one is reduced by the caller.

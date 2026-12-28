@@ -1346,6 +1346,19 @@ public enum EditorControlCatalogue {
                                          generic: false),
             documentation: "A RAW file records the sensor's own level, which sits about a stop below the picture the camera showed: every camera brightens its own rendering. When on, a camera RAW photograph is raised to the camera's level before development, so it opens as bright as it looked on the camera with Exposure at 0. The amount is measured per file against the camera's own embedded preview across the tone scale using an inverse photographic OOTF, and falls back to the decoder's calibrated baseline only where no usable preview is present. Turning it off develops the sensor's own level. Works across every film stock and Normal (applying a hue-preserving SDR highlight roll-off in Normal, or full headroom in Print HDR). Supported on Mac, iPhone, iPad, Linux, Windows, Android, the browser and the command line. Does not apply to scanned negatives. On for newly opened photographs; legacy saved edits that already adjusted exposure, tone or grade keep their saved look, while untouched or film-only shelf RAWs upgrade automatically. Included in saved edits and exports."),
         EditorControl(
+            .rebuildHighlights, title: "Rebuild Highlights",
+            detail: "Estimate how bright lamps and other clipped lights really were, so they glow on film as they should.",
+            section: .lensCorrection, kind: .toggle(restingOn: true),
+            surfaces: [.app, .desktop],
+            omitted: [
+                .android: "Android decodes RAW with LibRaw, which cannot rebuild highlights",
+                .web: "the browser decodes RAW with LibRaw, which cannot rebuild highlights",
+                .cli: "the command line has no decoder that can rebuild highlights",
+                .resolve: hostsOwnIt[.resolve]!,
+                .finalcut: hostsOwnIt[.finalcut]!,
+            ],
+            documentation: "On iPhone and iPad. A lamp at night is often many times brighter than the brightest light a RAW file can hold, and the file records them all as the same white. When on, the light of small clipped places, such as lamps, neon signs and reflections, is estimated from their size, their shape and what is around them, so halation and glow on the film come out as strong as such a light makes them. Everything the camera did record stays as it was, and large clipped areas, such as a white sky, are left alone. Turning it off gives every clipped place about the brightness of the file's white. Applies to RAW photographs opened with Fotufilm's own decoder. On for newly opened photographs; edits saved before this control existed keep their look. Included in saved edits and exports."),
+        EditorControl(
             .digitalDenoise, title: "Digital Denoise",
             detail: "Remove the sensor's noise from a RAW photograph before it reaches the film. The film's grain stays as it is.",
             section: .lensCorrection,

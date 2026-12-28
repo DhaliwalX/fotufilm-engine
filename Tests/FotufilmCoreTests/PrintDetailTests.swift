@@ -128,6 +128,27 @@ final class PrintDetailTests: XCTestCase {
             style: .gradedPrint, stock: try XCTUnwrap(FilmStock.named("provia100f")), grade: 2))
     }
 
+    /// Where the graded output never reaches a paper's white, under Graded Print's roll-off or at a
+    /// soft grade, the highlights still roll toward an exposure the curve covers. A white far past
+    /// it spreads the burn until Highlight Detail does nothing.
+    func testGradedScreenKeepsTheWhiteWithinTheCurvesReach() throws {
+        let film = try XCTUnwrap(FilmStock.named("gold200"))
+        for style in [DigitalReferenceStyle.gradedPrint, .autoLevels] {
+            let curve = DigitalReferenceReceiver.curve(for: style, stock: film)
+            let anchor = curve.logExposure(density: curve.dMin + DigitalReferenceReceiver.anchorDensity)
+            for grade: Float in [0, 2, 5] {
+                let packed = PrintDetail.packed(
+                    shadows: 0, highlights: 1, curves: [curve, curve, curve],
+                    midpoints: [anchor, anchor, anchor],
+                    shown: DigitalReferenceReceiver.detailDensities(style: style, stock: film,
+                                                                    grade: grade))
+                let room = packed[2] - packed[3]
+                XCTAssertGreaterThan(room, 0.2, "\(style) \(grade)")
+                XCTAssertLessThan(room, 0.8, "\(style) \(grade)")
+            }
+        }
+    }
+
     // MARK: Rendered
 
     private func ramp(stops: [Float], colour: SIMD3<Float> = .one) -> ImageBuffer {

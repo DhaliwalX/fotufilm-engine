@@ -501,6 +501,9 @@ struct EditState: Equatable {
     /// (`RawDecode.cameraBrightnessEV`). Legacy edits with light/tone edits decode false;
     /// untouched or film-only legacy shelf RAWs upgrade to true.
     var cameraBrightness = true
+    /// Rebuild Highlights: true lets a camera RAW's clipped lights be as bright as they probably were
+    /// (`RawDecode.Development.rebuildsHighlights`). Edits saved without it decode false.
+    var rebuildHighlights = true
     /// Digital Denoise: how much of the sensor's noise a camera RAW's decode takes out, from 0 to 1
     /// (`RawDecode.Recipe.noiseRemoval`). The film's grain comes after it and is not its business.
     var digitalDenoise = 0.7
