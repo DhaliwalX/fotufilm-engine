@@ -509,6 +509,97 @@ void testStreamMeterWithMediumMtf(RenderContext& ctx) {
                 smallMid, largeMid, largeBright);
 }
 
+// A full-size export asks for the picture a few rows at a time to bound its memory. Those rows have to be the
+// whole-frame render's own pixels, grain, glow, edges and metering included.
+void testStillRowPassesMatchWholeFrame(RenderContext& ctx) {
+    std::cout << "--- Test: StillSession row passes match the whole-frame render ---\n";
+    auto& dev = ctx.device();
+    constexpr uint32_t W = 1800, H = 1604, kPasses = 3; // Over 2.6 MP, so the whole frame develops in tiles.
+
+    std::vector<float> scene(static_cast<size_t>(W) * H * 4, 1.0f);
+    for (uint32_t y = 0; y < H; ++y) {
+        for (uint32_t x = 0; x < W; ++x) {
+            float* px = &scene[(static_cast<size_t>(y) * W + x) * 4];
+            const float ramp  = 0.02f + 0.6f * static_cast<float>(x) / W;
+            const float check = (((x / 37) ^ (y / 41)) & 1u) ? 1.6f : 0.7f;
+            px[0] = ramp * check;
+            px[1] = ramp * (0.5f + 0.7f * static_cast<float>(y) / H);
+            px[2] = 0.3f * check * (1.0f - 0.6f * static_cast<float>(x) / W);
+            // A light on the first seam, so its halation has to cross it.
+            const float dx = static_cast<float>(x) - W / 2.0f, dy = static_cast<float>(y) - H / 3.0f;
+            if (dx * dx + dy * dy < 900.0f) px[0] = px[1] = px[2] = 9.0f;
+        }
+    }
+    auto sceneTex = dev.createTexture({W, H, 1, PixelFormat::RGBA32Float, TextureDim::Tex2D,
+                                       TextureUsage::Sampled | TextureUsage::CopyDst, "RowPassScene"});
+    dev.uploadTexture2D(sceneTex, {reinterpret_cast<const uint8_t*>(scene.data()), scene.size() * sizeof(float)}, W * 16);
+
+    UnifiedGraphConfig photo{};
+    photo.simulate.stock_id              = "portra400";
+    photo.simulate.gate_width_mm         = 36.0f;
+    photo.simulate.gate_height_mm        = 36.0f * H / W;
+    photo.medium                         = SessionMediumKind::ReflectionPaperColor;
+    photo.print_tone.mode                = PrintToneMode::Global;
+    photo.finishing.surface              = PaperSurfaceFinish::Lustre;
+    photo.output_effects.sharpen_amount  = 0.6f;
+    photo.output_effects.vignette_amount = -1.0f;
+
+    UnifiedGraphConfig hdr = photo;
+    hdr.finishing                  = {};
+    hdr.display.transfer           = DisplayTransfer::Linear;
+    hdr.display.delivery_intent    = DisplayDeliveryIntent::HDR;
+    hdr.display.hdr_headroom_stops = 3.0f;
+
+    UnifiedGraphConfig log{};
+    log.simulate.stock_id    = "vision500t";
+    log.medium               = SessionMediumKind::DigitalOutput;
+    log.digital_output.style = DigitalReferenceStyle::CineonLog;
+    log.display.transfer     = DisplayTransfer::Linear;
+
+    UnifiedGraphConfig scan{};
+    scan.producer                = ProducerKind::Scan;
+    scan.scanner.tier            = ScannerCalibrationTier::Tier2_GuidedSetup;
+    scan.scanner.target_stock_id = "vision500t";
+    scan.scanner.clear_base_rgb  = {0.95f, 0.95f, 0.95f};
+    scan.medium                  = SessionMediumKind::DigitalOutput;
+    scan.print_tone.mode         = PrintToneMode::Global;
+
+    const struct { const char* name; const UnifiedGraphConfig& graph; PixelFormat format; uint32_t pixel_bytes; } cases[] = {
+        {"photo on paper", photo, PixelFormat::RGBA16Unorm, 8u},
+        {"HDR print", hdr, PixelFormat::RGBA32Float, 16u},
+        {"Cineon log", log, PixelFormat::RGBA32Float, 16u},
+        {"scanned negative", scan, PixelFormat::RGBA16Unorm, 8u},
+    };
+    uint64_t hash = 0x20A55E5ull;
+    for (const auto& c : cases) {
+        ++hash;
+        const uint32_t rowBytes = W * c.pixel_bytes;
+        const auto render = [&](StillSession& session, RoiRect roi, uint32_t rows) {
+            auto target = dev.createTexture({W, rows, 1, c.format, TextureDim::Tex2D,
+                                             TextureUsage::RenderTarget | TextureUsage::CopySrc, "RowPassOut"});
+            EXPECT_TRUE(session.render(sceneTex, hash, c.graph, target, roi).ok, c.name);
+            std::vector<uint8_t> bytes(static_cast<size_t>(rowBytes) * rows);
+            dev.readbackTexture2D(target, bytes, rowBytes);
+            dev.destroyTexture(target);
+            return bytes;
+        };
+        std::vector<uint8_t> whole;
+        {
+            StillSession session(ctx);
+            whole = render(session, {}, H);
+        }
+        EXPECT_TRUE(std::any_of(whole.begin(), whole.end(), [&](uint8_t b) { return b != whole.front(); }), c.name);
+        StillSession session(ctx);
+        for (uint32_t pass = 0; pass < kPasses; ++pass) {
+            const uint32_t top  = H * pass / kPasses;
+            const uint32_t rows = H * (pass + 1) / kPasses - top;
+            const auto part = render(session, {0, top, W, rows}, rows);
+            EXPECT_TRUE(std::equal(part.begin(), part.end(), whole.begin() + static_cast<size_t>(rowBytes) * top), c.name);
+        }
+    }
+    dev.destroyTexture(sceneTex);
+}
+
 void testPhase34AuditBlockers(RenderContext& ctx) {
     std::cout << "--- Test 7: Phase 3/4 Audit Blockers (Sibling Isolation, Pinned Stream LUTs, Scan ROI, Mono, DigitalOutput, Mid-Stream Reject) ---\n";
     auto& dev = ctx.device();
@@ -1916,6 +2007,7 @@ int main(int argc, char** argv) {
     testStreamSessionZeroAllocSoak120(ctx);
     testLiveScanSessionParityAndZeroAllocSoak300(ctx);
     testScannedNegativeDenoiseRoiAllMedia(ctx);
+    testStillRowPassesMatchWholeFrame(ctx);
     testPhase34AuditBlockers(ctx);
     testStreamMeterWithMediumMtf(ctx);
     testAuditDefectRegressions(ctx, argv[1], argv[2]);
