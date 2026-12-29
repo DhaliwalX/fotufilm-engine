@@ -281,11 +281,9 @@ public final class HostService {
         case "plugins", "installPlugin", "revealPlugin":
             return try plugin(method, parameters)
         case "lensCatalogue":
-            let data = Self.lensCatalogueURL.flatMap { try? Data(contentsOf: $0) }
-            let profiles = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } ?? []
-            return try answer(value: profiles)
+            return try answer(value: lensProfiles.listing())
         case "importLensCatalogue":
-            guard let profiles = parameters["profiles"] as? [Any], let url = Self.lensCatalogueURL else {
+            guard let profiles = parameters["profiles"] as? [Any], let url = lensProfiles.importedURL else {
                 throw HostEngine.Failure(description: "Choose a Fotufilm lens-profile JSON catalogue.")
             }
             let data = try JSONSerialization.data(withJSONObject: profiles)
@@ -312,7 +310,7 @@ public final class HostService {
         case "filmPacks", "importFilmPack", "removeFilmPack":
             return try filmPacks(method, parameters: parameters, payload: payload)
         case "removeLensCatalogue":
-            if let url = Self.lensCatalogueURL { try? FileManager.default.removeItem(at: url) }
+            if let url = lensProfiles.importedURL { try? FileManager.default.removeItem(at: url) }
             return try answer(value: NSNull())
         default:
             throw HostEngine.Failure(description: "\(method) is not available in this host yet.")
@@ -2335,12 +2333,10 @@ public final class HostService {
 
     private let lensPlanLock = NSLock()
     private var lensPlans: [(key: String, plan: WebLensRequest.Plan)] = []
-    /// The imported catalogue as last read, for the file as it was then: each step of a lens
-    /// slider plans afresh, and a whole Lensfun catalogue is too much to read at every one.
-    private var lensCatalogue: (modified: Date?, catalogue: LensCatalogue)?
+    private let lensProfiles = InstalledLensProfiles()
 
     /// The correction for a lens setting on this photograph: the chosen or matched profile from
-    /// the imported catalogue, then the sliders (`WebLensRequest`, as the browser plans it).
+    /// the installed ones, then the sliders (`WebLensRequest`, as the browser plans it).
     /// The newest are kept: a scanned negative asks for its own on every develop.
     private func lensPlan(_ image: HostImage, _ lens: SceneGeometry.Lens) throws -> WebLensRequest.Plan {
         try keptLensPlan("\(lens)|\(String(describing: image.lensShot))") { catalogue in
@@ -2378,19 +2374,10 @@ public final class HostService {
     private func keptLensPlan(_ setting: String,
                               _ make: (LensCatalogue) throws -> WebLensRequest.Plan) throws
         -> WebLensRequest.Plan {
-        let modified = Self.lensCatalogueURL.flatMap {
-            try? FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date
-        }
+        let modified = lensProfiles.modified
         let key = "\(setting)|\(modified?.timeIntervalSinceReferenceDate ?? 0)"
         if let kept = lensPlanLock.withLock({ lensPlans.first { $0.key == key } }) { return kept.plan }
-        let catalogue = lensPlanLock.withLock { () -> LensCatalogue in
-            if let lensCatalogue, lensCatalogue.modified == modified { return lensCatalogue.catalogue }
-            let read = Self.lensCatalogueURL.flatMap { try? Data(contentsOf: $0) }
-                .flatMap { try? LensCatalogue.load(from: $0) } ?? LensCatalogue()
-            lensCatalogue = (modified, read)
-            return read
-        }
-        let plan = try make(catalogue)
+        let plan = try make(lensProfiles.current().catalogue)
         lensPlanLock.withLock {
             lensPlans.append((key, plan))
             if lensPlans.count > 4 { lensPlans.removeFirst() }
@@ -2534,12 +2521,6 @@ public final class HostService {
             return lifted
         }
         return scene
-    }
-
-    /// The imported lens catalogue, shared with the Mac app (`LensCatalogueStore`).
-    static var lensCatalogueURL: URL? {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("Fotufilm/lens-profiles.json")
     }
 
     // MARK: Answers

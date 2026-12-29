@@ -89,8 +89,10 @@ class _OneFilm implements EngineConnection {
   bool get opensPaths => false;
 }
 
-/// The desktop's engine with no lens profiles until some are imported.
+/// An engine with the lens profiles its app came with, if any, and those imported.
 class _Lenses extends _OneFilm {
+  _Lenses([this.bundled = const []]);
+  final List bundled;
   List profiles = const [];
 
   @override
@@ -103,7 +105,10 @@ class _Lenses extends _OneFilm {
         profiles = params['profiles'] as List;
         return EngineReply(profiles.length, null);
       case 'lensCatalogue':
-        return EngineReply(profiles, null);
+        return EngineReply([...profiles, ...bundled], null);
+      case 'removeLensCatalogue':
+        profiles = const [];
+        return EngineReply(null, null);
       case 'lensPlan':
         return EngineReply(<String, dynamic>{'measurement': 'none', 'note': 'No profile.'}, null);
     }
@@ -421,6 +426,43 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text(noLensProfiles), findsNothing);
       expect(find.text('Film Lens Profile'), findsOneWidget);
+    });
+
+    testWidgets('lists the lens profiles the app came with, credits them, and removes only '
+        'imported ones', (tester) async {
+      Json lens(String id) =>
+          {'id': id, 'maker': 'Nikon', 'model': 'Nikon $id', 'cropFactor': 1, 'calibrations': []};
+      final editor = (await showing(onFilm))
+        ..engine = _Lenses([{...lens('50mm'), 'bundled': true}])
+        ..setPanel(Panel.light);
+      editor.change({'lens': {...defaultLens, 'enabled': true}});
+      await pumpInspector(tester, editor);
+      Future<void> tap(String text) async {
+        await tester.ensureVisible(find.text(text));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(text));
+        await tester.pumpAndSettle();
+      }
+
+      await tap('Lens & Filters');
+      expect(find.text(noLensProfiles), findsNothing);
+      expect(find.text('Profile'), findsOneWidget);
+      await tap('Lens Profiles · 1');
+      expect(find.textContaining('Lensfun'), findsOneWidget);
+      expect(find.text('Remove Imported Profiles'), findsNothing);
+      await editor.lens.import(XFile.fromData(utf8.encode(jsonEncode([lens('85mm')]))));
+      await tester.pumpAndSettle();
+      expect(find.text('Lens Profiles · 2'), findsOneWidget);
+      await tap('Remove Imported Profiles');
+      expect([for (final p in editor.lens.profiles) p['id']], ['50mm']);
+      expect(find.text('Remove Imported Profiles'), findsNothing);
+      // One passed over for the app's own is said, and can still be removed.
+      expect(find.textContaining('wrong amount'), findsNothing);
+      editor.lens.profiles = [{...lens('50mm'), 'bundled': true, 'inPlaceOfImport': true}];
+      editor.lens.notifyListeners();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('wrong amount'), findsOneWidget);
+      expect(find.text('Remove Imported Profiles'), findsOneWidget);
     });
 
     testWidgets('a canvas tool stands in the stages\' place, with the way back and Done',

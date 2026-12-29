@@ -4,16 +4,19 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-DESTINATION="${1:?usage: $0 <resource-directory> [--camera-profiles]}"
+usage() { echo "usage: $0 <resource-directory> [--camera-profiles] [--lens-profiles]" >&2; exit 2; }
+[[ $# -ge 1 ]] || usage
+DESTINATION="$1"
+shift
 INCLUDE_CAMERA_PROFILES=0
-[[ $# -le 2 ]] || { echo "usage: $0 <resource-directory> [--camera-profiles]" >&2; exit 2; }
-if [[ $# == 2 ]]; then
-  [[ "$2" == "--camera-profiles" ]] || {
-    echo "usage: $0 <resource-directory> [--camera-profiles]" >&2
-    exit 2
-  }
-  INCLUDE_CAMERA_PROFILES=1
-fi
+INCLUDE_LENS_PROFILES=0
+for option in "$@"; do
+  case "$option" in
+    --camera-profiles) INCLUDE_CAMERA_PROFILES=1 ;;
+    --lens-profiles) INCLUDE_LENS_PROFILES=1 ;;
+    *) usage ;;
+  esac
+done
 
 mkdir -p "$DESTINATION"
 install -m 0644 LICENSE "$DESTINATION/LICENSE"
@@ -41,4 +44,14 @@ if (( INCLUDE_CAMERA_PROFILES )); then
     | LC_ALL=C sort)
   # Required attribution for the verbatim Academy dataset.
   install -m 0644 Sources/FotufilmCore/CameraProfiles/LICENSE "$profiles/LICENSE"
+fi
+
+# Lensfun's lens database as converted, for the desktop editor alone. CC BY-SA 3.0: its credit and
+# licence travel beside it.
+rm -rf "$DESTINATION/LensProfiles"
+if (( INCLUDE_LENS_PROFILES )); then
+  mkdir -p "$DESTINATION/LensProfiles"
+  install -m 0644 shared/LensProfiles/lensfun.json "$DESTINATION/LensProfiles/lensfun.json"
+  install -m 0644 licenses/LENS-PROFILES.txt "$DESTINATION/LensProfiles/LENS-PROFILES.txt"
+  install -m 0644 licenses/CC-BY-SA-3.0.txt "$DESTINATION/LensProfiles/CC-BY-SA-3.0.txt"
 fi

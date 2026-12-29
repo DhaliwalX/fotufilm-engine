@@ -22,7 +22,7 @@ flatbuffers="$(sed -n 's/^FLATBUFFERS_INCLUDE_DIR:PATH=//p' "$VOGEL/CMakeCache.t
 cp -RL "$flatbuffers/flatbuffers" "$OUT/include/"
 cp -RL "$VULKAN_HEADERS/vulkan" "$VULKAN_HEADERS/vk_video" "$OUT/include/"
 
-tools/copy-shipping-resources.sh "$OUT/Resources" --camera-profiles >/dev/null
+tools/copy-shipping-resources.sh "$OUT/Resources" --camera-profiles --lens-profiles >/dev/null
 mkdir -p "$OUT/Resources/vogel/shaders/spirv"
 cp "$VOGEL/shaders/spirv/"*.spv "$OUT/Resources/vogel/shaders/spirv/"
 cp "$VOGEL/assets/full_catalog.ffpack" "$OUT/Resources/vogel/"

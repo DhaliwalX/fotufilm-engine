@@ -65,6 +65,7 @@ class Section extends StatefulWidget {
     super.key,
     required this.title,
     required this.children,
+    this.count = 0,
     this.detail,
     this.initiallyOpen = true,
     this.changed = false,
@@ -72,6 +73,10 @@ class Section extends StatefulWidget {
   });
   final String title;
   final List<Widget> children;
+
+  /// How many things it holds, after its title. Not part of the title, which its folding is kept
+  /// by: a section stays open as its count changes.
+  final int count;
 
   /// Optional explanation shown behind a `?` help button beside the section title.
   final String? detail;
@@ -138,7 +143,7 @@ class _SectionState extends State<Section> with PointerTint {
               AppIcon(open ? 'chevronDown' : 'chevronRight', size: 16, color: palette.text),
               const SizedBox(width: 4),
               Flexible(
-                child: Text(widget.title,
+                child: Text(widget.count > 0 ? '${widget.title} · ${widget.count}' : widget.title,
                     overflow: TextOverflow.ellipsis,
                     style: editorText(context, size: TextSizes.section, weight: FontWeight.w700)),
               ),

@@ -174,8 +174,8 @@ objcopy --only-keep-debug "$LIBRARY" "$LIBRARY.debug"
 strip --strip-debug --strip-unneeded "$LIBRARY"
 objcopy --add-gnu-debuglink="$LIBRARY.debug" "$LIBRARY"
 
-# The films, the reflectance prior and the camera profiles the engine reads from beside it.
-tools/copy-shipping-resources.sh "$OUT/Resources" --camera-profiles >/dev/null
+# The films, the reflectance prior, the camera and the lens profiles the engine reads from beside it.
+tools/copy-shipping-resources.sh "$OUT/Resources" --camera-profiles --lens-profiles >/dev/null
 if [[ ${#VOGEL_LINK_LIBS[@]} -gt 0 ]]; then
   fotufilm_copy_and_verify_vogel_resources "$VOGEL_BUILD" "$OUT/Resources/vogel" spirv spv
 fi

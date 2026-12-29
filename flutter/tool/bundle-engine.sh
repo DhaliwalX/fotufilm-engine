@@ -11,10 +11,10 @@ if [ ! -f "$engine/libfotufilm.dylib" ]; then
 fi
 mkdir -p "$app/Contents/Frameworks" "$app/Contents/Resources"
 rsync -a "$engine/libfotufilm.dylib" "$app/Contents/Frameworks/"
-# Everything the engine carries (films, camera profiles, notices, File › Use Sample Photo's chart),
-# but its benchmark tool.
+# Everything the engine carries (films, camera and lens profiles, notices, File › Use Sample
+# Photo's chart), but its benchmark tool.
 rsync -a --exclude fotufilm-bench "$engine/Resources/" "$app/Contents/Resources/"
-for directory in Stocks CameraProfiles vogel; do
+for directory in Stocks CameraProfiles LensProfiles vogel; do
   if [ -d "$engine/Resources/$directory" ]; then
     rsync -a --delete "$engine/Resources/$directory" "$app/Contents/Resources/"
   fi

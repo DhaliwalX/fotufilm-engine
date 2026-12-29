@@ -1,4 +1,4 @@
-// Lens correction (web/src/lens-correction.js): the lens profiles imported on this device, and the
+// Lens correction (web/src/lens-correction.js): the lens profiles installed on this device, and the
 // plan the engine makes for a photograph's lens setting, whose note the Lens section shows. The
 // correction itself develops from the edit's `lens`.
 import 'dart:convert';
@@ -54,8 +54,14 @@ class LensCorrection extends ChangeNotifier {
   LensCorrection(this.editor);
   final EditorModel editor;
 
-  /// The imported profiles, `{id, maker, model, …}`.
+  /// The installed profiles, `{id, maker, model, …}`: those imported and, `bundled`, those the
+  /// desktop app comes with.
   List<Json> profiles = const [];
+  int get bundled => profiles.where((p) => p['bundled'] == true).length;
+
+  /// Bundled profiles used in place of imported ones of an early, wrong conversion of Lensfun.
+  int get inPlaceOfImports => profiles.where((p) => p['inPlaceOfImport'] == true).length;
+  int get imported => profiles.length - bundled + inPlaceOfImports;
   String? catalogueError;
 
   /// Whether the catalogue has been read and holds nothing, so there is no lens to choose.
@@ -63,7 +69,7 @@ class LensCorrection extends ChangeNotifier {
   int _revision = 0;
   Future<void>? _loading;
 
-  /// Reads the imported catalogue once; Import and Remove read it again.
+  /// Reads the installed profiles once; Import and Remove read it again.
   Future<void> load() => _loading ??= _load();
 
   Future<void> _load() async {
