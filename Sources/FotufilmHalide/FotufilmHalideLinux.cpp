@@ -30,10 +30,11 @@
 #include "FotufilmTransport.h"
 #include <HalideBuffer.h>
 #if FOTUFILM_HALIDE_HAS_CUDA
-#include <HalideRuntimeCuda.h>
+#include "FotufilmLinuxCuda.h"
 #endif
 #include <HalideRuntimeVulkan.h>
 
+#include "FotufilmGpuFrame.h"
 #include "FotufilmHalide.h"
 #include "FotufilmNegativeScan.h"
 #include "FotufilmResolvedFrameParams.h"
@@ -48,6 +49,7 @@
 #include <cstring>
 #include <iterator>
 #include <mutex>
+#include <optional>
 #include <string>
 
 using Halide::Runtime::Buffer;
@@ -64,6 +66,22 @@ using fotufilm::aot::FrameFunction;
 #endif
 FOTUFILM_AOT_VARIANTS(FOTUFILM_AOT_DECLARE)
 #undef FOTUFILM_AOT_DECLARE
+
+#if FOTUFILM_HALIDE_HAS_CUDA
+// The plug-in's own kernels (tools/generate_halide_linux.cpp).
+#define FOTUFILM_AOT_DECLARE_PLUGIN(device)                                                   \
+    extern "C" int fotufilm_aot_##device##_decode(                                            \
+        halide_buffer_t *, halide_buffer_t *, int32_t, int32_t, int32_t, halide_buffer_t *,   \
+        halide_buffer_t *);                                                                   \
+    extern "C" int fotufilm_aot_##device##_decode_camera(                                     \
+        halide_buffer_t *, halide_buffer_t *, halide_buffer_t *);                             \
+    extern "C" int fotufilm_aot_##device##_measure_tone(                                      \
+        halide_buffer_t *, halide_buffer_t *, halide_buffer_t *, int32_t, int32_t, int32_t,   \
+        halide_buffer_t *);
+FOTUFILM_AOT_DECLARE_PLUGIN(cuda)
+FOTUFILM_AOT_DECLARE_PLUGIN(vulkan)
+#undef FOTUFILM_AOT_DECLARE_PLUGIN
+#endif
 
 // Halide's Vulkan runtime defines this, as its CUDA one does; only the CUDA header declares it.
 extern "C" int halide_vulkan_release_unused_device_allocations(void *user_context);
@@ -183,6 +201,7 @@ Device pick_device() {
     const std::string wanted = setting ? setting : "";
     if (wanted == "cpu") return kNone;
 #if FOTUFILM_HALIDE_HAS_CUDA
+    if (wanted != "vulkan") fotufilm::LinuxCuda::shared();  // Moves the kernels to its context.
     if (wanted == "cuda") return answers(kCuda) ? kCuda : kNone;
     if (wanted != "vulkan" && answers(kCuda)) return kCuda;
 #endif
@@ -199,8 +218,12 @@ Device chosen_device() {
         // driver may have finalised (NVIDIA's crashes there); exit handlers run before that.
         if (picked == kVulkan) std::atexit(release_device);
         // A frame's intermediates keep their device memory for the next frame of the same size,
-        // rather than allocate and free it (a synchronising free on CUDA) every frame.
-        if (picked != kNone) halide_reuse_device_allocations(nullptr, true);
+        // rather than allocate and free it every frame. On CUDA they do in LinuxCuda's own pool.
+        bool pooled = false;
+#if FOTUFILM_HALIDE_HAS_CUDA
+        pooled = picked == kCuda && fotufilm::LinuxCuda::shared().ready();
+#endif
+        if (picked != kNone && !pooled) halide_reuse_device_allocations(nullptr, true);
         return picked;
     }();
     return device;
@@ -301,6 +324,70 @@ struct Window {
     int32_t x, columns, y, rows, channels;
 };
 
+FrameFunction frame_pipeline(Device device, int32_t feature_mask) {
+#if FOTUFILM_HALIDE_HAS_CUDA
+    if (device == kCuda)
+        return fotufilm::aot::select_variant(kCudaVariants, std::size(kCudaVariants),
+                                             feature_mask);
+#endif
+    return fotufilm::aot::select_variant(kVulkanVariants, std::size(kVulkanVariants),
+                                         feature_mask);
+}
+
+/// A film's spectral tables as the host holds them.
+struct Tables {
+    const float *exposure, *film, *paper;
+    int32_t dimension;
+    uint64_t identifier;
+};
+
+/// Runs `attempt`, and once more when the device had no room for it. Vulkan's allocator keeps
+/// blocks for every frame size it has seen, and the long-lived tables and tiles pin blocks among
+/// them, so a large frame (an export beside the editor) can find no room: every device copy is
+/// freed before the second try. Each device releases its own: the generic call also opens a Vulkan
+/// instance on a CUDA run, which NVIDIA's driver crashes tearing down at exit.
+template <typename Attempt>
+int with_room(Device device, State &cache, const Attempt &attempt) {
+    const int error = attempt();
+    if (error != halide_error_code_device_malloc_failed
+        && error != halide_error_code_out_of_memory) return error;
+    cache.device_free();
+    film_tile_store().device_free();
+#if FOTUFILM_HALIDE_HAS_CUDA
+    if (device == kCuda) {
+        halide_cuda_release_unused_device_allocations(nullptr);
+        fotufilm::LinuxCuda::shared().release_unused();
+    } else
+#endif
+    halide_vulkan_release_unused_device_allocations(nullptr);
+    return attempt();
+}
+
+/// One frame through its variant, `in` and `out` wherever they are. The caller holds the cache.
+int run_frame(Device device, State &cache, FrameFunction pipeline, halide_buffer_t *in,
+              halide_buffer_t *out, int32_t width, int32_t height, int32_t origin_x,
+              int32_t origin_y, const float *configuration, const Tables &tables,
+              int32_t feature_mask, uint32_t seed) {
+    if (int error = cache.ensure(device, tables.exposure, tables.film, tables.paper,
+                                 tables.dimension, tables.identifier)) return error;
+    const fotufilm::ResolvedFrameParams frame(configuration, width, height, seed,
+        (feature_mask & FOTUFILM_FRAME_REVERSAL) != 0, origin_x, origin_y);
+    std::memcpy(cache.configuration.data(), configuration,
+                FOTUFILM_FRAME_CONFIGURATION_COUNT * sizeof(float));
+    cache.configuration.set_host_dirty();
+    bool film_on = false;
+    Buffer<float> film_tiles = film_tile_store().tiles_for(configuration, film_on);
+    auto *cfg = cache.configuration.raw_buffer();
+    auto *exposure = cache.exposure.raw_buffer();
+    auto *film = cache.film.raw_buffer();
+    auto *paper = cache.paper.raw_buffer();
+    return pipeline(FOTUFILM_AOT_FRAME_ARGUMENTS(in, cfg, exposure, film, paper,
+                                                 width, height, frame, seed, origin_x,
+                                                 origin_y, feature_mask, configuration,
+                                                 film_tiles.raw_buffer(), film_on ? 1 : 0),
+                    out);
+}
+
 template <typename Element>
 int32_t develop(const Element *input, Element *output, int32_t width, int32_t height,
                 int32_t origin_x, int32_t origin_y, const float *configuration,
@@ -314,65 +401,25 @@ int32_t develop(const Element *input, Element *output, int32_t width, int32_t he
         window.y < 0 || window.rows <= 0 || window.y + window.rows > height ||
         !valid_flare_mean(configuration, feature_mask))
         return -1;
-    const FrameFunction pipeline =
-#if FOTUFILM_HALIDE_HAS_CUDA
-        device == kCuda
-        ? fotufilm::aot::select_variant(kCudaVariants, std::size(kCudaVariants), feature_mask)
-#else
-        false ? nullptr
-#endif
-        : fotufilm::aot::select_variant(kVulkanVariants, std::size(kVulkanVariants), feature_mask);
+    const FrameFunction pipeline = frame_pipeline(device, feature_mask);
     if (!pipeline) return -3;
     State &cache = state();
     std::lock_guard<std::mutex> lock(cache.mutex);
-    const fotufilm::ResolvedFrameParams frame(configuration, width, height, seed,
-        (feature_mask & FOTUFILM_FRAME_REVERSAL) != 0, origin_x, origin_y);
+    const Tables tables{exposure_lut, film_output_lut, paper_output_lut, lut_dimension,
+                        spectral_cache_id};
     // The frame's buffers live only for one attempt, so a retry starts with none on the device.
-    const auto attempt = [&]() -> int {
-        int error = cache.ensure(device, exposure_lut, film_output_lut, paper_output_lut,
-                                 lut_dimension, spectral_cache_id);
-        if (error) return error;
-        std::memcpy(cache.configuration.data(), configuration,
-                    FOTUFILM_FRAME_CONFIGURATION_COUNT * sizeof(float));
-        cache.configuration.set_host_dirty();
-        bool film_on = false;
-        Buffer<float> film_tiles = film_tile_store().tiles_for(configuration, film_on);
+    return with_room(device, cache, [&]() -> int {
         auto in = Buffer<Element>::make_interleaved(const_cast<Element *>(input), width, height, 4);
         auto out = Buffer<Element>::make_interleaved(output, window.columns, window.rows,
                                                      window.channels);
         if (window.x != 0) out.translate(0, window.x);
         if (window.y != 0) out.translate(1, window.y);
         in.set_host_dirty();
-        auto *cfg = cache.configuration.raw_buffer();
-        auto *exposure = cache.exposure.raw_buffer();
-        auto *film = cache.film.raw_buffer();
-        auto *paper = cache.paper.raw_buffer();
-        error = pipeline(FOTUFILM_AOT_FRAME_ARGUMENTS(in.raw_buffer(), cfg, exposure, film, paper,
-                                                      width, height, frame, seed, origin_x,
-                                                      origin_y, feature_mask, configuration,
-                                                      film_tiles.raw_buffer(), film_on ? 1 : 0),
-                         out.raw_buffer());
-        if (!error) error = out.copy_to_host();
-        return error;
-    };
-    int error = attempt();
-    if (error == halide_error_code_device_malloc_failed
-        || error == halide_error_code_out_of_memory) {
-        // Vulkan's allocator keeps blocks for every frame size it has seen, and the long-lived
-        // tables and tiles pin blocks among them, so a large frame (an export beside the editor)
-        // can find no room: free every device copy and try the frame once more. Each device
-        // releases its own: the generic call also opens a Vulkan instance on a CUDA run, which
-        // NVIDIA's driver crashes tearing down at exit.
-        cache.device_free();
-        film_tile_store().device_free();
-#if FOTUFILM_HALIDE_HAS_CUDA
-        if (device == kCuda) halide_cuda_release_unused_device_allocations(nullptr);
-        else
-#endif
-        halide_vulkan_release_unused_device_allocations(nullptr);
-        error = attempt();
-    }
-    return error;
+        const int error = run_frame(device, cache, pipeline, in.raw_buffer(), out.raw_buffer(),
+                                    width, height, origin_x, origin_y, configuration, tables,
+                                    feature_mask, seed);
+        return error ? error : out.copy_to_host();
+    });
 }
 
 }  // namespace
@@ -458,6 +505,287 @@ extern "C" int32_t fotufilm_halide_cuda_process_device_linear_float(
     const float *, const float *, int32_t, uint64_t, int32_t, uint32_t) { return -1; }
 
 extern "C" int32_t fotufilm_halide_metal_available(void) { return 0; }
+
+#if FOTUFILM_HALIDE_HAS_CUDA
+// The plug-in's frames (FotufilmGpuFrame.h).
+struct fotufilm_gpu_frame {
+    int64_t pixels = 0;
+    bool pinned = false;
+    float *scene_host = nullptr, *developed_host = nullptr;
+    Buffer<float> scene, developed;
+    int32_t width = 0, height = 0;
+    /// Whether the scene was decoded on the device, where the host copy knows nothing of it.
+    bool scene_on_device = false;
+
+    /// Shapes the two pictures as a `new_width` by `new_height` frame.
+    bool shape(int32_t new_width, int32_t new_height) {
+        if (new_width <= 0 || new_height <= 0 || int64_t(new_width) * new_height > pixels)
+            return false;
+        if (new_width == width && new_height == height) return true;
+        device_free();
+        width = new_width;
+        height = new_height;
+        scene = Buffer<float>::make_interleaved(scene_host, width, height, 4);
+        developed = Buffer<float>::make_interleaved(developed_host, width, height, 4);
+        return true;
+    }
+    void device_free() {
+        for (Buffer<float> *picture : {&scene, &developed}) {
+            picture->set_device_dirty(false);
+            picture->device_free();
+        }
+        scene_on_device = false;
+    }
+};
+
+namespace {
+
+/// A host's CUDA picture as a kernel's buffer, for one call.
+class WrappedPicture {
+public:
+    WrappedPicture(const fotufilm_gpu_picture &picture, int32_t width, int32_t height)
+        : picture_(picture.address, picture.stride, width, height) {
+        if (!picture_) return;
+        const halide_dimension_t shape[3] = {
+            {0, width, 4}, {0, height, int32_t(picture_.row_step() * 4)}, {0, 4, 1}};
+        buffer_ = Buffer<float>(static_cast<float *>(nullptr), 3, shape);
+        wrapped_ = halide_cuda_wrap_device_ptr(nullptr, buffer_.raw_buffer(), picture_.top()) == 0;
+    }
+    ~WrappedPicture() {
+        if (wrapped_) halide_cuda_detach_device_ptr(nullptr, buffer_.raw_buffer());
+    }
+    explicit operator bool() const { return wrapped_; }
+    halide_buffer_t *read() {
+        if (picture_.fetch() != 0) return nullptr;
+        buffer_.set_device_dirty();
+        return buffer_.raw_buffer();
+    }
+    halide_buffer_t *write() { return buffer_.raw_buffer(); }
+    int finish() const { return picture_.finish(); }
+
+private:
+    fotufilm::HostPicture picture_;
+    Buffer<float> buffer_;
+    bool wrapped_ = false;
+};
+
+/// Waits for a picture's pixels to reach host memory: CUDA's copy into pinned memory is queued.
+int arrive(Device device, Buffer<float> &picture) {
+    const int error = picture.copy_to_host();
+    if (error || device != kCuda || !fotufilm::LinuxCuda::shared().ready()) return error;
+    return fotufilm::LinuxCuda::shared().synchronize();
+}
+
+}  // namespace
+
+extern "C" fotufilm_gpu_frame *fotufilm_gpu_frame_create(int64_t pixels, int32_t pinned) {
+    if (pixels <= 0) return nullptr;
+    auto *frame = new fotufilm_gpu_frame;
+    frame->pixels = pixels;
+    const size_t bytes = size_t(pixels) * 4 * sizeof(float);
+    if (pinned && chosen_device() == kCuda) {
+        const auto &cuda = fotufilm::LinuxCuda::shared();
+        frame->scene_host = static_cast<float *>(cuda.allocate_pinned(bytes));
+        frame->developed_host = static_cast<float *>(cuda.allocate_pinned(bytes));
+        frame->pinned = frame->scene_host && frame->developed_host;
+        if (!frame->pinned) {
+            if (frame->scene_host) cuda.free_pinned(frame->scene_host);
+            if (frame->developed_host) cuda.free_pinned(frame->developed_host);
+        }
+    }
+    if (!frame->pinned) {
+        frame->scene_host = static_cast<float *>(std::malloc(bytes));
+        frame->developed_host = static_cast<float *>(std::malloc(bytes));
+    }
+    if (!frame->scene_host || !frame->developed_host) {
+        fotufilm_gpu_frame_destroy(frame);
+        return nullptr;
+    }
+    return frame;
+}
+
+extern "C" void fotufilm_gpu_frame_destroy(fotufilm_gpu_frame *frame) {
+    if (!frame) return;
+    {
+        State &cache = state();
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        if (!cache.released) frame->device_free();
+    }
+    for (float *memory : {frame->scene_host, frame->developed_host}) {
+        if (frame->pinned) fotufilm::LinuxCuda::shared().free_pinned(memory);
+        else std::free(memory);
+    }
+    delete frame;
+}
+
+extern "C" float *fotufilm_gpu_frame_scene(fotufilm_gpu_frame *frame) {
+    return frame->scene_host;
+}
+extern "C" float *fotufilm_gpu_frame_developed(fotufilm_gpu_frame *frame) {
+    return frame->developed_host;
+}
+extern "C" void fotufilm_gpu_frame_reset(fotufilm_gpu_frame *frame) {
+    frame->scene.set_device_dirty(false);
+    frame->scene_on_device = false;
+}
+
+extern "C" int32_t fotufilm_gpu_frame_decode(
+    fotufilm_gpu_frame *frame, const fotufilm_gpu_picture *source, int32_t width, int32_t height,
+    const float *parameters, float *peak, int32_t *repaired) {
+    const Device device = chosen_device();
+    if (device == kNone || !frame || !parameters) return -1;
+    State &cache = state();
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    if (cache.released || !frame->shape(width, height)) return -1;
+    const auto kernel = device == kCuda ? fotufilm_aot_cuda_decode : fotufilm_aot_vulkan_decode;
+    const auto camera_kernel = device == kCuda ? fotufilm_aot_cuda_decode_camera
+                                               : fotufilm_aot_vulkan_decode_camera;
+    // A camera curve past the kernel's own transfers. What the report says is about the host's
+    // numbers, not the curve, so it is read off them as they are.
+    const bool camera = parameters[FOTUFILM_DECODE_TRANSFER] > 2.5f;
+    Buffer<float> values(FOTUFILM_DECODE_PARAMETER_COUNT);
+    std::copy_n(parameters, FOTUFILM_DECODE_PARAMETER_COUNT, values.data());
+    const float transfer = values(FOTUFILM_DECODE_TRANSFER);
+    // The report walks every pixel through the curves again: one row of it when nobody reads it.
+    Buffer<float> report(2, peak ? height : 1);
+    const int error = with_room(device, cache, [&]() -> int {
+        std::optional<WrappedPicture> wrapped;
+        halide_buffer_t *in = frame->developed.raw_buffer();
+        if (source) {
+            wrapped.emplace(*source, width, height);
+            if (!*wrapped || !(in = wrapped->read())) return -1;
+        } else {
+            frame->developed.set_device_dirty(false);
+            frame->developed.set_host_dirty();
+        }
+        frame->scene.set_host_dirty(false);
+        int error = 0;
+        if (!camera || peak) {
+            values(FOTUFILM_DECODE_TRANSFER) = camera ? 0.0f : transfer;
+            values.set_host_dirty();
+            error = kernel(in, values.raw_buffer(), width, 0, height, frame->scene.raw_buffer(),
+                           report.raw_buffer());
+        }
+        if (camera && !error) {
+            values(FOTUFILM_DECODE_TRANSFER) = transfer;
+            values.set_host_dirty();
+            error = camera_kernel(in, values.raw_buffer(), frame->scene.raw_buffer());
+        }
+        return error;
+    });
+    if (error) return error;
+    frame->scene_on_device = true;
+    if (!peak) {
+        report.set_device_dirty(false);
+        return 0;
+    }
+    if (int unread = arrive(device, report)) return unread;
+    *peak = 0;
+    bool any = false;
+    for (int32_t row = 0; row < height; ++row) {
+        *peak = std::max(*peak, report(0, row));
+        any |= report(1, row) != 0;
+    }
+    if (repaired) *repaired = any ? 1 : 0;
+    return 0;
+}
+
+extern "C" int32_t fotufilm_gpu_frame_measure_tone(
+    fotufilm_gpu_frame *frame, float *rows_out, int32_t grid_width, int32_t width, int32_t height,
+    const float *configuration) {
+    const Device device = chosen_device();
+    if (device == kNone || !frame || !rows_out || grid_width <= 0 || !configuration) return -1;
+    State &cache = state();
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    if (cache.released || !frame->shape(width, height)) return -1;
+    if (!frame->scene_on_device) frame->scene.set_host_dirty();
+    // The tone reads no spectral table; the kernel's signature is the measurements'.
+    static Buffer<float> &no_table = *new Buffer<float>(kLutValueCount);
+    Buffer<float> values(const_cast<float *>(configuration), FOTUFILM_FRAME_CONFIGURATION_COUNT);
+    Buffer<float> sums(rows_out, grid_width, height);
+    const auto kernel = device == kCuda ? fotufilm_aot_cuda_measure_tone
+                                        : fotufilm_aot_vulkan_measure_tone;
+    const int error = with_room(device, cache, [&] {
+        values.set_host_dirty();
+        return kernel(frame->scene.raw_buffer(), values.raw_buffer(), no_table.raw_buffer(),
+                      width, grid_width, 0, sums.raw_buffer());
+    });
+    return error ? error : arrive(device, sums);
+}
+
+extern "C" int32_t fotufilm_gpu_frame_read_scene(fotufilm_gpu_frame *frame, int32_t width,
+                                                 int32_t height) {
+    if (!frame) return -1;
+    State &cache = state();
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    if (cache.released || !frame->shape(width, height)) return -1;
+    return frame->scene_on_device ? arrive(chosen_device(), frame->scene) : 0;
+}
+
+extern "C" int32_t fotufilm_gpu_frame_develop(
+    fotufilm_gpu_frame *frame, const fotufilm_gpu_picture *source,
+    const fotufilm_gpu_picture *output, int32_t width, int32_t height,
+    const float *configuration, const float *exposure_lut, const float *film_output_lut,
+    const float *paper_output_lut, int32_t lut_dimension, uint64_t spectral_cache_id,
+    int32_t feature_mask, uint32_t seed) {
+    const Device device = chosen_device();
+    feature_mask |= FOTUFILM_FRAME_FLOAT_IO;
+    if (device == kNone || !frame || !configuration
+        || !valid_flare_mean(configuration, feature_mask)) return -1;
+    const FrameFunction pipeline = frame_pipeline(device, feature_mask);
+    if (!pipeline) return -3;
+    State &cache = state();
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    if (cache.released || !frame->shape(width, height)) return -1;
+    const Tables tables{exposure_lut, film_output_lut, paper_output_lut, lut_dimension,
+                        spectral_cache_id};
+    return with_room(device, cache, [&]() -> int {
+        std::optional<WrappedPicture> from, to;
+        halide_buffer_t *in = frame->scene.raw_buffer();
+        halide_buffer_t *out = frame->developed.raw_buffer();
+        if (source) {
+            from.emplace(*source, width, height);
+            if (!*from || !(in = from->read())) return -1;
+        } else if (!frame->scene_on_device) {
+            frame->scene.set_host_dirty();
+        }
+        if (output) {
+            to.emplace(*output, width, height);
+            if (!*to) return -1;
+            out = to->write();
+        } else {
+            frame->developed.set_host_dirty(false);
+        }
+        const int error = run_frame(device, cache, pipeline, in, out, width, height, 0, 0,
+                                    configuration, tables, feature_mask, seed);
+        if (error) return error;
+        return output ? to->finish() : arrive(device, frame->developed);
+    });
+}
+
+extern "C" int32_t fotufilm_gpu_takes_host_pictures(void) {
+    return chosen_device() == kCuda && fotufilm::LinuxCuda::shared().ready();
+}
+extern "C" int32_t fotufilm_gpu_holds(uint64_t address) {
+    return fotufilm_gpu_takes_host_pictures()
+        && fotufilm::LinuxCuda::shared().context_of(address) != nullptr;
+}
+extern "C" void fotufilm_gpu_host_begin(void *stream) {
+    const auto &cuda = fotufilm::LinuxCuda::shared();
+    if (stream && cuda.ready()) cuda.order(stream, cuda.stream());
+}
+extern "C" void fotufilm_gpu_host_end(void *stream) {
+    const auto &cuda = fotufilm::LinuxCuda::shared();
+    if (!cuda.ready()) return;
+    if (!stream || !cuda.order(cuda.stream(), stream)) cuda.synchronize();
+}
+extern "C" int32_t fotufilm_gpu_host_read(uint64_t from, float *to, int64_t pixels) {
+    return fotufilm::LinuxCuda::shared().read(from, to, size_t(pixels) * 4 * sizeof(float));
+}
+extern "C" int32_t fotufilm_gpu_host_write(const float *from, uint64_t to, int64_t pixels) {
+    return fotufilm::LinuxCuda::shared().write(from, to, size_t(pixels) * 4 * sizeof(float));
+}
+#endif
 
 // Scan inversion on the CPU; the caller falls back to it when the device path (1) refuses.
 extern "C" int32_t fotufilm_negative_scan(const float *in, float *out, int32_t w, int32_t h,

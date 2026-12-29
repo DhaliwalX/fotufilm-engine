@@ -103,9 +103,11 @@ swift run -c release fotufilm-parity --develop scene-chart.pfm mac.pfm --device 
 
 On an x86-64 Linux machine with an NVIDIA GPU, build with the Halide from
 `tools/build-halide-linux.sh`: the pinned `third_party/Halide` with the CUDA and Vulkan backends,
-the three Vulkan patches above and `tools/halide-vulkan-readback-staging.patch`. Without the
-first three Vulkan develops a flat, near-black frame; without the last a GPU with a host-visible
-device heap reads every frame back uncached, seconds a frame. Then develop the same scenes with
+the three Vulkan patches above, `tools/halide-vulkan-readback-staging.patch` and
+`tools/halide-vulkan-frame-copies.patch`. Without the first three Vulkan develops a flat,
+near-black frame; without the fourth a GPU with a host-visible device heap reads every frame back
+uncached, seconds a frame; without the last a 4K frame takes a quarter longer. Then develop the
+same scenes with
 `--device cpu`, `--device gpu` (CUDA), and `FOTUFILM_GPU_DEVICE=vulkan --device gpu`, and run
 `--compare mac.pfm linux.pfm`. Compare with `--no-grain`: Vulkan draws grain from the reference
 inverse-CDF tables, as the CPU and the browser do, so its grain has Metal's statistics but not

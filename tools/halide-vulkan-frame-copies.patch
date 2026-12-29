@@ -1,0 +1,92 @@
+Move a frame between the host and a Vulkan device faster, and stop clearing device allocations.
+
+halide_vulkan_copy_to_device and halide_vulkan_copy_to_host move a frame through a staging buffer
+with one memcpy on the calling thread: 130 MB each way for a 4K float RGBA frame. A contiguous copy
+of more than 8 MB is now split across the runtime's thread pool.
+
+halide_vulkan_device_malloc filled every allocation with zeros and waited for the queue, once for
+each intermediate of each frame. No kernel reads what it has not written, and no other backend
+clears; the fill is gone. Applies to the pinned third_party/Halide after
+halide-vulkan-readback-staging.patch.
+diff --git a/src/runtime/vulkan.cpp b/src/runtime/vulkan.cpp
+index 6c92234..2f2a31f 100644
+--- a/src/runtime/vulkan.cpp
++++ b/src/runtime/vulkan.cpp
+@@ -387,17 +387,6 @@ WEAK int halide_vulkan_device_malloc(void *user_context, halide_buffer_t *buf) {
+         return halide_error_code_internal_error;
+     }
+ 
+-    ScopedVulkanCommandBufferAndPool cmds(user_context, ctx.allocator, ctx.queue_family_index);
+-    if (cmds.error_code != halide_error_code_success) {
+-        error(user_context) << "Vulkan: Failed to create command buffer and pool for context!\n";
+-        return cmds.error_code;
+-    }
+-
+-    int error_code = vk_clear_device_buffer(user_context, ctx.allocator, cmds.command_buffer, ctx.queue, *device_buffer);
+-    if (error_code != halide_error_code_success) {
+-        error(user_context) << "Vulkan: Failed to clear device buffer!\n";
+-    }
+-
+ #ifdef DEBUG_RUNTIME
+     debug(user_context) << "Vulkan: Reserved memory for device region ("
+                         << "user_context: " << user_context << ", "
+@@ -408,9 +397,40 @@ WEAK int halide_vulkan_device_malloc(void *user_context, halide_buffer_t *buf) {
+     debug(user_context) << "    Time: " << (t_after - t_before) / 1.0e6 << " ms\n";
+ #endif
+ 
+-    return error_code;
++    return halide_error_code_success;
++}
++
++namespace {
++
++// A frame copied to or from its staging buffer is one chunk of a hundred megabytes, more than one
++// core moves in the time the frame takes to render.
++constexpr uint64_t kStagingCopyPiece = 8 * 1024 * 1024;
++
++WEAK int copy_staging_piece(void *user_context, int piece, uint8_t *closure) {
++    const device_copy *copy = (const device_copy *)closure;
++    const uint64_t begin = piece * kStagingCopyPiece;
++    const uint64_t left = copy->chunk_size - begin;
++    memcpy((uint8_t *)(copy->dst + copy->dst_begin + begin),
++           (const uint8_t *)(copy->src + copy->src_begin + begin),
++           left < kStagingCopyPiece ? left : kStagingCopyPiece);
++    return halide_error_code_success;
+ }
+ 
++WEAK int copy_staging_memory(void *user_context, device_copy copy) {
++    bool contiguous = copy.src != copy.dst && copy.chunk_size > kStagingCopyPiece;
++    for (uint64_t extent : copy.extent) {
++        contiguous = contiguous && extent == 1;
++    }
++    if (!contiguous) {
++        copy_memory(copy, user_context);
++        return halide_error_code_success;
++    }
++    const int pieces = (int)((copy.chunk_size + kStagingCopyPiece - 1) / kStagingCopyPiece);
++    return halide_do_par_for(user_context, copy_staging_piece, 0, pieces, (uint8_t *)&copy);
++}
++
++}  // namespace
++
+ WEAK int halide_vulkan_copy_to_device(void *user_context, halide_buffer_t *halide_buffer) {
+     int error_code = halide_vulkan_device_malloc(user_context, halide_buffer);
+     if (error_code != halide_error_code_success) {
+@@ -464,7 +484,7 @@ WEAK int halide_vulkan_copy_to_device(void *user_context, halide_buffer_t *halid
+ 
+     // copy to the (host-visible/coherent) staging buffer
+     copy_helper.dst = (uint64_t)(stage_host_ptr);
+-    copy_memory(copy_helper, user_context);
++    copy_staging_memory(user_context, copy_helper);
+ 
+     // retrieve the buffer from the region
+     VkBuffer *staging_buffer = reinterpret_cast<VkBuffer *>(staging_region->handle);
+@@ -763,7 +783,7 @@ WEAK int halide_vulkan_copy_to_host(void *user_context, halide_buffer_t *halide_
+     // copy to the (host-visible/coherent) staging buffer
+     copy_helper.dst = copy_dst;
+     copy_helper.src = (uint64_t)(stage_host_ptr);
+-    copy_memory(copy_helper, user_context);
++    copy_staging_memory(user_context, copy_helper);
+ 
+     // unmap the pointer and reclaim the staging region
+     error_code = ctx.allocator->unmap(user_context, staging_region);
