@@ -869,13 +869,10 @@ float3 deliverTableDecode(float3 s)
     return max(s, float3(0.0f)) * (s + 2.0f * kDeliverTableToe);
 }
 
-// The light Shadows meters a pixel by: the geometric mean of its luminance and its strongest channel.
-// Luminance alone calls a saturated red or blue far darker than the layer that records it does, and so
-// lifts it as if it were near black. The two agree on a neutral, whose lift is unchanged. A blue LED whose
-// luminance is near or below zero is metered at the least a real light has.
-float sceneShadowMeter(float3 rgb, float3 lumaWeights)
+// The light Shadows meters a pixel by: its strongest channel. That is the film layer the colour is recorded
+// in, so a dark red or blue is lifted as a grey giving that layer the same light is, and keeps its shading.
+// Luminance would call it far darker and lift it as if it were near black. A neutral meters the same by either.
+float sceneShadowMeter(float3 rgb)
 {
-    float peak = max(rgb.x, max(rgb.y, rgb.z));
-    float luminance = max(dot(rgb, lumaWeights), kLeastLuminanceShare * max(peak, 0.0f));
-    return sqrt(luminance * max(peak, luminance));
+    return max(rgb.x, max(rgb.y, rgb.z));
 }
