@@ -649,6 +649,19 @@ enum FilmRender {
         }
 
         let pixels = buffer
+        func rasterize(_ finished: ((_ rows: Int) -> Void)? = nil) {
+            func draw() {
+                ImageResampling.rasterizeLinearFloat(
+                    placed, into: pixels.baseAddress,
+                    width: width, height: height,
+                    context: context, colorSpace: linearSpace,
+                    sink: { band, byteOffset, byteCount in
+                        rasterizeBand(band, byteOffset: byteOffset, byteCount: byteCount)
+                        finished?((byteOffset + byteCount) / rowBytes)
+                    })
+            }
+            if document == nil { draw() } else { NegativeDocument.decoding(draw) }
+        }
         var watermark: RowWatermark?
         if streaming && !deferPlainDenoise {
             let ready = RowWatermark()
@@ -658,14 +671,9 @@ enum FilmRender {
                 detail: "\(width) × \(height) px, float, streaming"))
             let rasterizeStart = Date()
             rasterizeQueue.async {
-                ImageResampling.rasterizeLinearFloat(
-                    placed, into: pixels.baseAddress,
-                    width: width, height: height,
-                    context: context, colorSpace: linearSpace,
-                    sink: { band, byteOffset, byteCount in
-                        rasterizeBand(band, byteOffset: byteOffset, byteCount: byteCount)
-                        ready.publish(through: (byteOffset + byteCount) / rowBytes)
-                    })
+                rasterize {
+                    ready.publish(through: $0)
+                }
                 ready.publish(through: height)
                 ready.finish()
                 report?(.finished(
@@ -674,13 +682,7 @@ enum FilmRender {
             }
         } else {
             time(.rasterize, "\(width) × \(height) px, float") {
-                ImageResampling.rasterizeLinearFloat(
-                    placed, into: pixels.baseAddress,
-                    width: width, height: height,
-                    context: context, colorSpace: linearSpace,
-                    sink: { band, byteOffset, byteCount in
-                        rasterizeBand(band, byteOffset: byteOffset, byteCount: byteCount)
-                    })
+                rasterize()
             }
             if deferPlainDenoise, let plainScan {
                 // Seam-free banded-with-halo density denoise followed by Plain positive conversion.
@@ -1637,8 +1639,11 @@ enum FilmRender {
         guard let decoded = source.decoded(longEdge: longEdge,
                                            decodeMode: .expandedHDR)
         else { return nil }
-        return context.createCGImage(decoded, from: decoded.extent,
-                                     format: .RGBA8, colorSpace: outputSpace)
+        func draw() -> CGImage? {
+            context.createCGImage(decoded, from: decoded.extent,
+                                  format: .RGBA8, colorSpace: outputSpace)
+        }
+        return source.scanDocument == nil ? draw() : NegativeDocument.decoding(draw)
     }
 
     static func downsample(_ image: CIImage, longEdge: Int) -> CIImage {
