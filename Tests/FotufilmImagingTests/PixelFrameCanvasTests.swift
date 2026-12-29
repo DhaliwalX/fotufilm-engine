@@ -84,15 +84,32 @@ final class PixelFrameCanvasTests: XCTestCase {
     func testComparisonPutsTheOriginalInTheFinishedFrame() throws {
         for item in cases(edgePrinting: true) where item.edge == nil {
             let framed = try XCTUnwrap(PrintFrameRenderer.render(
-                picture(item.width, item.height), width: item.width, height: item.height, configuration: item.configuration))
-            let grey = [UInt16](repeating: 30000, count: item.width * item.height * 4)
+                picture(item.width, item.height).map(Self.byte), width: item.width, height: item.height,
+                configuration: item.configuration))
+            let grey = [UInt8](repeating: 117, count: item.width * item.height * 4)
             let compared = try XCTUnwrap(PrintFrameRenderer.compare(
                 grey, width: item.width, height: item.height, in: framed.pixels, framedWidth: framed.width,
                 framedHeight: framed.height, configuration: item.configuration), item.name)
             XCTAssertEqual(Array(compared[0..<4]), Array(framed.pixels[0..<4]), item.name)
-            XCTAssertEqual(compared[(framed.height / 2 * framed.width + framed.width / 2) * 4], 30000, item.name)
+            XCTAssertEqual(compared[(framed.height / 2 * framed.width + framed.width / 2) * 4], 117, item.name)
         }
     }
+
+    /// Drawing an 8-bit picture at its own depth is within a level of drawing it at 16 bits.
+    func testEightBitsMatchSixteen() throws {
+        for item in cases(edgePrinting: true) {
+            let source = picture(item.width, item.height).map(Self.byte)
+            let shallow = try XCTUnwrap(PrintFrameRenderer.render(
+                source, width: item.width, height: item.height, configuration: item.configuration, edge: item.edge))
+            let deep = try XCTUnwrap(PrintFrameRenderer.render(
+                source.map { UInt16($0) * 257 }, width: item.width, height: item.height,
+                configuration: item.configuration, edge: item.edge))
+            let apart = zip(shallow.pixels, deep.pixels).map { abs(Int($0) - Int(Self.byte($1))) }.max()!
+            XCTAssertLessThanOrEqual(apart, 1, item.name)
+        }
+    }
+
+    private static func byte(_ level: UInt16) -> UInt8 { UInt8((UInt32(level) + 128) / 257) }
 
     /// Every character the stocks' edge printing asks for has an outline in the open fonts.
     func testTheOpenFontsLetterEveryStock() {

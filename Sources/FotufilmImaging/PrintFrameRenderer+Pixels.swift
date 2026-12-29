@@ -5,8 +5,16 @@ import FotufilmCore
 
 /// Print frames without Core Graphics, over RGBA rows from the top in Display P3.
 extension PrintFrameRenderer {
-    /// 16-bit pixels in, the framed picture out. `edge` says how far a developed piece of film
-    /// reaches beyond the photograph (`Composition`).
+    /// The framed picture, at the photograph's own depth: an 8-bit one is never widened, which would
+    /// double what a full-size export holds. `edge` says how far a developed piece of film reaches
+    /// beyond the photograph (`Composition`).
+    public static func render(_ pixels: [UInt8], width: Int, height: Int,
+                              configuration: PrintFrameConfiguration,
+                              edge: UnexposedEdge.Margins? = nil) -> (pixels: [UInt8], width: Int, height: Int)? {
+        renderPixels(pixels, width: width, height: height, configuration: configuration, edge: edge)
+            .map { ($0.pixels, $0.composition.width, $0.composition.height) }
+    }
+
     public static func render(_ pixels: [UInt16], width: Int, height: Int,
                               configuration: PrintFrameConfiguration,
                               edge: UnexposedEdge.Margins? = nil) -> (pixels: [UInt16], width: Int, height: Int)? {
@@ -35,17 +43,17 @@ extension PrintFrameRenderer {
         return (canvas.pixels, composition)
     }
 
-    /// `framed` with `original` in the photograph's place (`drawComparison`), at 16 bits.
-    public static func compare(_ original: [UInt16], width: Int, height: Int,
-                               in framed: [UInt16], framedWidth: Int, framedHeight: Int,
+    /// `framed` with `original` in the photograph's place (`drawComparison`).
+    public static func compare(_ original: [UInt8], width: Int, height: Int,
+                               in framed: [UInt8], framedWidth: Int, framedHeight: Int,
                                configuration: PrintFrameConfiguration,
-                               edge: UnexposedEdge.Margins? = nil) -> [UInt16]? {
+                               edge: UnexposedEdge.Margins? = nil) -> [UInt8]? {
         let placement = comparisonLayout(width: width, height: height, configuration: configuration, edge: edge)
         guard configuration.frame != .none, original.count == width * height * 4,
               framed.count == framedWidth * framedHeight * 4,
               Int(placement.size.width) == framedWidth, Int(placement.size.height) == framedHeight
         else { return nil }
-        let canvas = PixelFrameCanvas<UInt16>(width: framedWidth, height: framedHeight)
+        let canvas = PixelFrameCanvas<UInt8>(width: framedWidth, height: framedHeight)
         canvas.place(PixelPicture(pixels: framed, width: framedWidth, height: framedHeight), x: 0, y: 0)
         drawComparison(PixelPicture(pixels: original, width: width, height: height), on: canvas,
                        placement: placement, configuration: configuration)

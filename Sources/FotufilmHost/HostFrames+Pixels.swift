@@ -6,13 +6,11 @@ import FotufilmCore
 import FotufilmImaging
 #endif
 
-/// Print frames drawn without Core Graphics (`PixelFrameCanvas`), at 16 bits as on the Mac.
+/// Print frames drawn without Core Graphics (`PixelFrameCanvas`).
 struct PixelFrameCompositor: HostFrameCompositor {
     func frame(_ pixels: [UInt8], width: Int, height: Int, configuration: PrintFrameConfiguration,
                edge: UnexposedEdge.Margins?) -> (pixels: [UInt8], width: Int, height: Int)? {
-        PrintFrameRenderer.render(Self.deep(pixels), width: width, height: height,
-                                  configuration: configuration, edge: edge)
-            .map { (Self.shallow($0.pixels), $0.width, $0.height) }
+        PrintFrameRenderer.render(pixels, width: width, height: height, configuration: configuration, edge: edge)
     }
 
     func frameExtendedLinear(_ linear: [Float], width: Int, height: Int,
@@ -26,10 +24,10 @@ struct PixelFrameCompositor: HostFrameCompositor {
                  in framed: [UInt8], framedWidth: Int, framedHeight: Int,
                  configuration: PrintFrameConfiguration,
                  edge: UnexposedEdge.Margins?) -> (pixels: [UInt8], width: Int, height: Int)? {
-        PrintFrameRenderer.compare(Self.deep(original), width: width, height: height,
-                                   in: Self.deep(framed), framedWidth: framedWidth, framedHeight: framedHeight,
+        PrintFrameRenderer.compare(original, width: width, height: height,
+                                   in: framed, framedWidth: framedWidth, framedHeight: framedHeight,
                                    configuration: configuration, edge: edge)
-            .map { (Self.shallow($0), framedWidth, framedHeight) }
+            .map { ($0, framedWidth, framedHeight) }
     }
 
     /// The still with its frame drawn and none left to draw.
@@ -37,28 +35,26 @@ struct PixelFrameCompositor: HostFrameCompositor {
         guard let frame = still.frame else { return still }
         var out = still
         (out.frame, out.frameEdge) = (nil, nil)
-        let deep: [UInt16], is8Bit: Bool
-        switch still.pixels {
-        case let .display8(pixels): (deep, is8Bit) = (Self.deep(pixels), true)
-        case let .display16(pixels): (deep, is8Bit) = (pixels, false)
-        }
-        guard let picture = PrintFrameRenderer.render(deep, width: still.width, height: still.height,
-                                                      configuration: frame, edge: still.frameEdge) else {
-            throw HostEngine.Failure(description: "The print frame could not be drawn at this size.")
-        }
-        out.pixels = is8Bit ? .display8(shallow(picture.pixels)) : .display16(picture.pixels)
-        (out.width, out.height) = (picture.width, picture.height)
-        if let linear = still.hdrLinear {
-            guard let picture = PrintFrameRenderer.renderPixels(
-                extendedLinear: linear, width: still.width, height: still.height,
-                configuration: frame, edge: still.frameEdge) else {
+        let (width, height, edge) = (still.width, still.height, still.frameEdge)
+        func drawn<Pixels>(_ picture: (pixels: Pixels, width: Int, height: Int)?) throws -> Pixels {
+            guard let picture else {
                 throw HostEngine.Failure(description: "The print frame could not be drawn at this size.")
             }
-            out.hdrLinear = picture.pixels
+            (out.width, out.height) = (picture.width, picture.height)
+            return picture.pixels
+        }
+        switch still.pixels {
+        case let .display8(pixels):
+            out.pixels = .display8(try drawn(PrintFrameRenderer.render(
+                pixels, width: width, height: height, configuration: frame, edge: edge)))
+        case let .display16(pixels):
+            out.pixels = .display16(try drawn(PrintFrameRenderer.render(
+                pixels, width: width, height: height, configuration: frame, edge: edge)))
+        }
+        if let linear = still.hdrLinear {
+            out.hdrLinear = try drawn(PrintFrameRenderer.renderPixels(
+                extendedLinear: linear, width: width, height: height, configuration: frame, edge: edge))
         }
         return out
     }
-
-    private static func deep(_ pixels: [UInt8]) -> [UInt16] { pixels.map { UInt16($0) * 257 } }
-    private static func shallow(_ pixels: [UInt16]) -> [UInt8] { pixels.map { UInt8((UInt32($0) + 128) / 257) } }
 }

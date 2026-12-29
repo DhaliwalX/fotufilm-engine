@@ -11,7 +11,12 @@ protocol PrintFrameSample {
     init(level: Float)
 }
 
-/// Display P3 in its sRGB curve.
+/// Display P3 in its sRGB curve, at 8 bits and at 16.
+extension UInt8: PrintFrameSample {
+    static let isLinear = false
+    @inline(__always) var level: Float { Float(self) / 255 }
+    @inline(__always) init(level: Float) { self = UInt8(clamp(level, 0, 1) * 255 + 0.5) }
+}
 extension UInt16: PrintFrameSample {
     static let isLinear = false
     @inline(__always) var level: Float { Float(self) / 65535 }
