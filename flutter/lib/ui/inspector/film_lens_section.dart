@@ -33,6 +33,7 @@ class FilmLensSection extends StatelessWidget {
     final apertures = profile == null ? const <double>[] : aperturesOf(profile);
     final aperture = (lens['aperture'] as num?)?.toDouble();
     final amount = catalogue.catalogueSlider('lensAmount', 'Lens');
+    final scanningLens = (editor.edit['lens'] as Map?)?['enabled'] == true;
 
     return Section(title: 'Film Camera Lens', children: [
       SwitchRow(
@@ -60,6 +61,8 @@ class FilmLensSection extends StatelessWidget {
             onChanged: (id) => scans.setFilmLens(
                 {'profileID': id, 'focalLength': null, 'aperture': null}),
           ),
+        // The Scanning Lens says so, over the same Lens Profiles, while it is on.
+        if (lenses.noneInstalled && !scanningLens) const Note(noLensProfiles),
         if (focal != null && focal.$2 > focal.$1)
           AdjustmentRow(
             key: const ValueKey('filmLensFocalLength'),
@@ -101,8 +104,7 @@ class FilmLensSection extends StatelessWidget {
           ),
         for (final MapEntry(key: field, value: key) in filmLensSliders.entries)
           _slider(catalogue.catalogueSlider(field, 'Lens'), key, (lens[key] as num).toDouble()),
-        // The Scanning Lens shows the imported profiles while it is on.
-        if ((editor.edit['lens'] as Map?)?['enabled'] != true) LensProfileLibrary(lenses: lenses),
+        if (!scanningLens) LensProfileLibrary(lenses: lenses),
         Note(scans.pickedArea == null
             ? 'Corrected on the frame found in the scan. Where that does not end at the '
                 'picture’s own edges, set Picture Area under Negative.'

@@ -2335,6 +2335,9 @@ public final class HostService {
 
     private let lensPlanLock = NSLock()
     private var lensPlans: [(key: String, plan: WebLensRequest.Plan)] = []
+    /// The imported catalogue as last read, for the file as it was then: each step of a lens
+    /// slider plans afresh, and a whole Lensfun catalogue is too much to read at every one.
+    private var lensCatalogue: (modified: Date?, catalogue: LensCatalogue)?
 
     /// The correction for a lens setting on this photograph: the chosen or matched profile from
     /// the imported catalogue, then the sliders (`WebLensRequest`, as the browser plans it).
@@ -2380,8 +2383,14 @@ public final class HostService {
         }
         let key = "\(setting)|\(modified?.timeIntervalSinceReferenceDate ?? 0)"
         if let kept = lensPlanLock.withLock({ lensPlans.first { $0.key == key } }) { return kept.plan }
-        let plan = try make(Self.lensCatalogueURL.flatMap { try? Data(contentsOf: $0) }
-            .flatMap { try? LensCatalogue.load(from: $0) } ?? LensCatalogue())
+        let catalogue = lensPlanLock.withLock { () -> LensCatalogue in
+            if let lensCatalogue, lensCatalogue.modified == modified { return lensCatalogue.catalogue }
+            let read = Self.lensCatalogueURL.flatMap { try? Data(contentsOf: $0) }
+                .flatMap { try? LensCatalogue.load(from: $0) } ?? LensCatalogue()
+            lensCatalogue = (modified, read)
+            return read
+        }
+        let plan = try make(catalogue)
         lensPlanLock.withLock {
             lensPlans.append((key, plan))
             if lensPlans.count > 4 { lensPlans.removeFirst() }

@@ -46,6 +46,10 @@ String? lensCrop(Json profile) {
   return crop <= 1.05 ? null : '${crop.toStringAsFixed(1).replaceFirst('.0', '')}× crop';
 }
 
+/// What stands in a list's place while no profiles are installed.
+const noLensProfiles = 'No lens profiles are installed. Import a catalogue under Lens Profiles '
+    'below to choose a lens by name, or use the sliders.';
+
 class LensCorrection extends ChangeNotifier {
   LensCorrection(this.editor);
   final EditorModel editor;
@@ -53,6 +57,9 @@ class LensCorrection extends ChangeNotifier {
   /// The imported profiles, `{id, maker, model, …}`.
   List<Json> profiles = const [];
   String? catalogueError;
+
+  /// Whether the catalogue has been read and holds nothing, so there is no lens to choose.
+  bool get noneInstalled => _revision > 0 && catalogueError == null && profiles.isEmpty;
   int _revision = 0;
   Future<void>? _loading;
 
@@ -77,10 +84,14 @@ class LensCorrection extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The largest catalogue Import takes, in MB. The whole Lensfun database converts to 10; the
+  /// browser keeps at most 6 (web/src/lens-catalogue.js).
+  static const catalogueLimit = kIsWeb ? 6 : 32;
+
   /// Imports the profiles of a lens-profile JSON catalogue; answers how many there were.
   Future<int> import(XFile file) async {
-    if (await file.length() > 6 * 1024 * 1024) {
-      throw const LensError('Choose a lens catalogue smaller than 6 MB.');
+    if (await file.length() > catalogueLimit * 1024 * 1024) {
+      throw const LensError('Choose a lens catalogue smaller than $catalogueLimit MB.');
     }
     Object? profiles;
     try {

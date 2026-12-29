@@ -91,7 +91,10 @@ class LensSection extends StatelessWidget {
               'profileID': id == 'automatic' ? null : id.substring('profile:'.length),
             }),
           ),
-        Note((plan?['note'] as String?)?.isNotEmpty == true
+        // A file may still carry its own correction, which its plan says.
+        Note(lenses.noneInstalled && plan?['measurement'] == 'none'
+            ? noLensProfiles
+            : (plan?['note'] as String?)?.isNotEmpty == true
             ? plan!['note'] as String
             : lenses.planError != null
                 ? 'Lens correction could not be prepared.'

@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:file_selector/file_selector.dart' show XFile;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart' show MaterialApp;
@@ -7,10 +9,12 @@ import 'package:fotufilm_flutter/engine/engine.dart';
 import 'package:fotufilm_flutter/model/catalogue.dart';
 import 'package:fotufilm_flutter/model/edit.dart';
 import 'package:fotufilm_flutter/model/editor.dart';
+import 'package:fotufilm_flutter/model/lens.dart';
 import 'package:fotufilm_flutter/model/negative_document.dart';
 import 'package:fotufilm_flutter/ui/inspector/controls.dart';
 import 'package:fotufilm_flutter/ui/inspector/film_panel.dart';
 import 'package:fotufilm_flutter/ui/inspector/inspector.dart';
+import 'package:fotufilm_flutter/ui/inspector/lens_section.dart';
 import 'package:fotufilm_flutter/ui/inspector/light_panel.dart';
 import 'package:fotufilm_flutter/ui/inspector/negative_panel.dart';
 import 'package:fotufilm_flutter/ui/inspector/panels.dart';
@@ -83,6 +87,28 @@ class _OneFilm implements EngineConnection {
   bool get picturesAreDisplayP3 => true;
   @override
   bool get opensPaths => false;
+}
+
+/// The desktop's engine with no lens profiles until some are imported.
+class _Lenses extends _OneFilm {
+  List profiles = const [];
+
+  @override
+  bool get opensPaths => true;
+  @override
+  Future<EngineReply> call(String method,
+      [Map<String, dynamic> params = const {}, Uint8List? payload]) async {
+    switch (method) {
+      case 'importLensCatalogue':
+        profiles = params['profiles'] as List;
+        return EngineReply(profiles.length, null);
+      case 'lensCatalogue':
+        return EngineReply(profiles, null);
+      case 'lensPlan':
+        return EngineReply(<String, dynamic>{'measurement': 'none', 'note': 'No profile.'}, null);
+    }
+    return super.call(method, params, payload);
+  }
 }
 
 void main() {
@@ -366,6 +392,35 @@ void main() {
       section().onReset!();
       expect((editor.edit['negative'] as Map).containsKey('filmLens'), isFalse);
       expect(section().changed, isFalse);
+    });
+
+    testWidgets('says when no lens profiles are installed, and takes a whole catalogue of them',
+        (tester) async {
+      final editor = (await showing(scanned))
+        ..engine = _Lenses()
+        ..setPanel(Panel.light);
+      editor.negatives.setFilmLens({'enabled': true});
+      await pumpInspector(tester, editor);
+      await tester.ensureVisible(find.text('Lens'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Lens'));
+      await tester.pumpAndSettle();
+      expect(find.text(noLensProfiles), findsOneWidget);
+      expect(find.text('Film Lens Profile'), findsNothing);
+      // With both lenses on it is said once, over the one Lens Profiles.
+      editor.change({'lens': {...defaultLens, 'enabled': true}});
+      await tester.pumpAndSettle();
+      expect(find.text(noLensProfiles), findsOneWidget);
+      expect(find.byType(LensProfileLibrary), findsOneWidget);
+      // The whole Lensfun database, as it converts, is 10 MB.
+      final whole = jsonEncode([
+        {'id': 'a', 'maker': 'Nikon', 'model': 'Nikon AF Nikkor 50mm f/1.8D', 'cropFactor': 1,
+            'calibrations': [], 'source': ' ' * (10 << 20)},
+      ]);
+      expect(await editor.lens.import(XFile.fromData(utf8.encode(whole))), 1);
+      await tester.pumpAndSettle();
+      expect(find.text(noLensProfiles), findsNothing);
+      expect(find.text('Film Lens Profile'), findsOneWidget);
     });
 
     testWidgets('a canvas tool stands in the stages\' place, with the way back and Done',
