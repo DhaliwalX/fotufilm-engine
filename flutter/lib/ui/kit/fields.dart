@@ -18,6 +18,7 @@ class EditableField extends StatelessWidget {
     required this.controller,
     this.focusNode,
     required this.style,
+    this.autofocus = false,
     this.onSubmitted,
     this.onChanged,
     this.placeholder,
@@ -26,6 +27,7 @@ class EditableField extends StatelessWidget {
   final TextEditingController controller;
   final FocusNode? focusNode;
   final TextStyle style;
+  final bool autofocus;
   final ValueChanged<String>? onSubmitted, onChanged;
   final String? placeholder;
 
@@ -43,6 +45,7 @@ class EditableField extends StatelessWidget {
           controller: controller,
           focusNode: focusNode,
           style: style,
+          autofocus: autofocus,
           cursorHeight: style.fontSize! + 2,
           cursorWidth: 1.2,
           onSubmitted: onSubmitted,
@@ -56,6 +59,49 @@ class EditableField extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// Spectrum's SearchField at size S: a rounded field with the search glyph before what is typed.
+class SearchField extends StatelessWidget {
+  const SearchField({
+    super.key,
+    required this.controller,
+    this.placeholder = 'Search',
+    this.autofocus = false,
+    this.onSubmitted,
+    required this.onChanged,
+  });
+
+  final TextEditingController controller;
+  final String placeholder;
+  final bool autofocus;
+  final ValueChanged<String>? onSubmitted;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = Palette.of(context);
+    return Container(
+      height: Metrics.control,
+      decoration: BoxDecoration(
+          color: palette.fieldFill, borderRadius: BorderRadius.circular(Metrics.control / 2)),
+      padding: const EdgeInsets.symmetric(horizontal: 8),
+      child: Row(children: [
+        AppIcon('search', size: 15, color: palette.text.withValues(alpha: .8)),
+        const SizedBox(width: 6),
+        Expanded(
+          child: EditableField(
+            controller: controller,
+            style: editorText(context),
+            autofocus: autofocus,
+            placeholder: placeholder,
+            onSubmitted: onSubmitted,
+            onChanged: onChanged,
+          ),
+        ),
+      ]),
     );
   }
 }
@@ -155,9 +201,12 @@ class SwitchRow extends StatelessWidget {
 }
 
 class PickerOption<T> {
-  const PickerOption(this.value, this.label, {this.enabled = true, this.icon});
+  const PickerOption(this.value, this.label, {this.enabled = true, this.icon, this.detail});
   final T value;
   final String label;
+
+  /// Shown after the label in the menu, to tell options of one name apart.
+  final String? detail;
 
   /// Drawn before the label, in the field and in the menu: an icon's app name or a glyph's name.
   final String? icon;
@@ -178,12 +227,16 @@ class PickerField<T> extends StatelessWidget {
     required this.onChanged,
     this.enabled = true,
     this.placeholder,
+    this.search,
   });
 
   final String? label, detail;
 
   /// Shown when `value` is none of the options.
   final String? placeholder;
+
+  /// Shown in a search field over the options, for a list too long to read through; null has none.
+  final String? search;
   final T value;
   final List<PickerOption<T>> options;
   final ValueChanged<T> onChanged;
@@ -202,11 +255,12 @@ class PickerField<T> extends StatelessWidget {
         ],
         Builder(builder: (anchor) {
           final open = enabled
-              ? () => showMenu(anchor, matchWidth: true, [
+              ? () => showMenu(anchor, matchWidth: true, search: search, [
                     for (final o in options)
                       MenuItem(
                         label: o.label,
                         icon: o.icon,
+                        detail: o.detail,
                         checked: o.value == value,
                         onSelected: o.enabled ? () => onChanged(o.value) : null,
                       ),

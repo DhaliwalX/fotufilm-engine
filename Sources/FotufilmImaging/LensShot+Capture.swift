@@ -38,6 +38,7 @@ extension LensShot {
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
         else { return nil }
         self.init(capture: properties)
+        cropFactor = SensorFrame.read(source: source)?.cropFactor
     }
 }
 #endif

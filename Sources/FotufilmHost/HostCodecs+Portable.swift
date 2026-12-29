@@ -96,7 +96,8 @@ enum PortableCodecs {
                 lensModel: lensModel, lensMaker: text(capture.lens_make).nilIfEmpty,
                 cameraModel: model.nilIfEmpty,
                 focalLength: capture.focal_length > 0 ? capture.focal_length : nil,
-                aperture: capture.f_number > 0 ? capture.f_number : nil)
+                aperture: capture.f_number > 0 ? capture.f_number : nil,
+                cropFactor: sensorFrame(capture)?.cropFactor)
         }
         if image.as_shot_x > 0, image.as_shot_y > 0 {
             decoded.white = [image.as_shot_x, image.as_shot_y]

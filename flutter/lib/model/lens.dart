@@ -1,4 +1,4 @@
-// Lens correction (web/src/lens-correction.js): the lens profiles imported on this device, and the
+// Lens correction (web/src/lens-correction.js): the lens profiles installed on this device, and the
 // plan the engine makes for a photograph's lens setting, whose note the Lens section shows. The
 // correction itself develops from the edit's `lens`.
 import 'dart:convert';
@@ -33,17 +33,43 @@ bool hasLensAdjustments(Map lens) =>
     lens['profileID'] != null ||
     lensFields.values.any((key) => (lens[key] ?? 0) != 0);
 
+/// A profile's lens as it is listed: its model, after its maker where the model does not say it.
+String lensName(Json profile) {
+  final maker = '${profile['maker'] ?? ''}', model = '${profile['model'] ?? ''}';
+  return model.toLowerCase().startsWith(maker.toLowerCase()) ? model : '$maker $model';
+}
+
+/// The smaller sensor a profile was measured on, as "1.5× crop", which tells it from the same
+/// lens's full-frame one; null for full frame and larger.
+String? lensCrop(Json profile) {
+  final crop = ((profile['cropFactor'] as num?) ?? 1).toDouble();
+  return crop <= 1.05 ? null : '${crop.toStringAsFixed(1).replaceFirst('.0', '')}× crop';
+}
+
+/// What stands in a list's place while no profiles are installed.
+const noLensProfiles = 'No lens profiles are installed. Import a catalogue under Lens Profiles '
+    'below to choose a lens by name, or use the sliders.';
+
 class LensCorrection extends ChangeNotifier {
   LensCorrection(this.editor);
   final EditorModel editor;
 
-  /// The imported profiles, `{id, maker, model, …}`.
+  /// The installed profiles, `{id, maker, model, …}`: those imported and, `bundled`, those the
+  /// desktop app comes with.
   List<Json> profiles = const [];
+  int get bundled => profiles.where((p) => p['bundled'] == true).length;
+
+  /// Bundled profiles used in place of imported ones of an early, wrong conversion of Lensfun.
+  int get inPlaceOfImports => profiles.where((p) => p['inPlaceOfImport'] == true).length;
+  int get imported => profiles.length - bundled + inPlaceOfImports;
   String? catalogueError;
+
+  /// Whether the catalogue has been read and holds nothing, so there is no lens to choose.
+  bool get noneInstalled => _revision > 0 && catalogueError == null && profiles.isEmpty;
   int _revision = 0;
   Future<void>? _loading;
 
-  /// Reads the imported catalogue once; Import and Remove read it again.
+  /// Reads the installed profiles once; Import and Remove read it again.
   Future<void> load() => _loading ??= _load();
 
   Future<void> _load() async {
@@ -64,10 +90,14 @@ class LensCorrection extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The largest catalogue Import takes, in MB. The whole Lensfun database converts to 10; the
+  /// browser keeps at most 6 (web/src/lens-catalogue.js).
+  static const catalogueLimit = kIsWeb ? 6 : 32;
+
   /// Imports the profiles of a lens-profile JSON catalogue; answers how many there were.
   Future<int> import(XFile file) async {
-    if (await file.length() > 6 * 1024 * 1024) {
-      throw const LensError('Choose a lens catalogue smaller than 6 MB.');
+    if (await file.length() > catalogueLimit * 1024 * 1024) {
+      throw const LensError('Choose a lens catalogue smaller than $catalogueLimit MB.');
     }
     Object? profiles;
     try {

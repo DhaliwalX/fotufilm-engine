@@ -266,7 +266,9 @@ AnchoredOverlay showAnchored(
       Positioned.fill(
         child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: close),
       ),
+      // A phone's keyboard takes the bottom of the window while a field in the popover is typed in.
       Positioned.fill(
+        bottom: MediaQuery.maybeViewInsetsOf(context)?.bottom ?? 0,
         child: CustomSingleChildLayout(
           delegate: _AnchoredLayout(
             anchor: origin & box.size,

@@ -6,5 +6,7 @@ Project-authored code is licensed under the Apache License, Version 2.0.
 The 49 film profiles have separate CC BY-SA 4.0 terms;
 see licenses/FILM-PROFILES.txt.
 The editor glyphs have separate CC BY-SA 4.0 terms;
-see licenses/GLYPHS.txt. Third-party components retain their own licences;
+see licenses/GLYPHS.txt. The lens profiles are converted from the Lensfun
+database (https://lensfun.github.io) under CC BY-SA 3.0;
+see licenses/LENS-PROFILES.txt. Third-party components retain their own licences;
 see THIRD_PARTY_NOTICES.md. No trademark rights are granted.

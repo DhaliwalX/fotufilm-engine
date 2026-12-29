@@ -1,8 +1,17 @@
 import 'package:flutter/widgets.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fotufilm_flutter/ui/kit/fields.dart';
+import 'package:fotufilm_flutter/ui/theme/theme.dart';
+import 'package:material_ui/material_ui.dart' show MaterialApp;
+import 'package:fotufilm_flutter/ui/kit/icons.dart';
+import 'package:fotufilm_flutter/ui/kit/menu.dart';
 import 'package:fotufilm_flutter/ui/kit/popover.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(IconLibrary.load);
+
   // An 800 × 600 window with the anchor at `top`.
   Future<BuildContext> window(WidgetTester tester, double top) async {
     late BuildContext anchor;
@@ -81,5 +90,91 @@ void main() {
     expect(opacity(), lessThan(1));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('popover')), findsNothing);
+  });
+
+  group('a picker with a search', () {
+    /// A picker of 600 lenses; answers what was chosen.
+    Future<List<int>> picker(WidgetTester tester,
+        {Widget Function(Widget child)? within}) async {
+      final chosen = <int>[];
+      await tester.pumpWidget(MaterialApp(
+        home: PaletteScope(
+          palette: Palette.darkPalette,
+          child: (within ?? (child) => child)(Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: 260,
+              child: PickerField<int>(
+                value: 0,
+                search: 'Search lens profiles',
+                options: [
+                  const PickerOption(0, 'None'),
+                  for (var i = 1; i < 600; i++)
+                    PickerOption(i, '${i.isOdd ? 'Nikon' : 'Canon'} ${i}mm f/2.8'),
+                ],
+                onChanged: chosen.add,
+              ),
+            ),
+          )),
+        ),
+      ));
+      await tester.tap(find.text('None'));
+      await tester.pumpAndSettle();
+      return chosen;
+    }
+
+    testWidgets('finds an option by the words typed, in any order', (tester) async {
+      final chosen = await picker(tester);
+      // Only the rows in view are built.
+      expect(find.text('Nikon 1mm f/2.8'), findsOneWidget);
+      expect(find.text('Nikon 599mm f/2.8'), findsNothing);
+      // The field has the keys as it opens, and stays where it is as the rows go.
+      final field = tester.getRect(find.byType(SearchField));
+      expect(tester.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus, isTrue);
+      await tester.enterText(find.byType(EditableText), '2.8  599 nikon');
+      await tester.pumpAndSettle();
+      expect(tester.getRect(find.byType(SearchField)), field);
+      expect(find.textContaining('mm f/2.8'), findsOneWidget);
+      await tester.tap(find.text('Nikon 599mm f/2.8'));
+      await tester.pumpAndSettle();
+      expect(chosen, [599]);
+      expect(find.byType(SearchField), findsNothing);
+    });
+
+    testWidgets('on a phone waits to be tapped, and stays clear of the keyboard', (tester) async {
+      await picker(tester, within: (child) => PhoneStyle(child: child));
+      expect(tester.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus, isFalse);
+      tester.view.viewInsets = FakeViewPadding(bottom: 300 * tester.view.devicePixelRatio);
+      addTearDown(tester.view.reset);
+      await tester.tap(find.byType(EditableText));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(find.byType(SearchMenuList)).bottom, lessThanOrEqualTo(300));
+      expect(find.text('Nikon 1mm f/2.8'), findsOneWidget);
+    });
+
+    testWidgets('is worked from the keyboard', (tester) async {
+      final chosen = await picker(tester);
+      await tester.enterText(find.byType(EditableText), 'pentax');
+      await tester.pumpAndSettle();
+      expect(find.text('No matches'), findsOneWidget);
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      expect(chosen, isEmpty);
+      await tester.enterText(find.byType(EditableText), 'canon 59');
+      await tester.pumpAndSettle();
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await tester.pumpAndSettle();
+      expect(chosen, [590]);
+
+      // Down from the field into the rows, where Return chooses.
+      await tester.tap(find.text('None'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(EditableText), 'nikon 59');
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(chosen, [590, 591]);
+    });
   });
 }

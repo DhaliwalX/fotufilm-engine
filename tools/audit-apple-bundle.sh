@@ -38,6 +38,13 @@ while IFS= read -r coefficient; do
   report "$resources is missing the film profiles"
 done < <(find "$BUNDLE" -type f -name rec2020-reflectance-prior.coeff -print)
 
+# The desktop editor's lens profiles go nowhere without their credit and licence (CC BY-SA 3.0).
+while IFS= read -r directory; do
+  for notice in LENS-PROFILES.txt CC-BY-SA-3.0.txt; do
+    [[ -s "$directory/$notice" ]] || report "$directory is missing $notice"
+  done
+done < <(find "$BUNDLE" -type d -name LensProfiles -print)
+
 # Camera JSON is public upstream data. It keeps its CameraProfiles directory only where the
 # resources are copied; SwiftPM's .process flattens them into the root of the generated
 # Fotufilm_FotufilmCore.bundle, which is what an app consuming FotufilmCore as a package embeds.
@@ -49,6 +56,7 @@ done < <(find "$BUNDLE" -type f -name rec2020-reflectance-prior.coeff -print)
 while IFS= read -r json; do
   [[ "$json" == */Stocks/*.json || \
      "$json" == */CameraProfiles/*.json || \
+     "$json" == */LensProfiles/lensfun.json || \
      "$json" == *_FotufilmCore.bundle/*.json || \
      "$json" == */Metadata.appintents/version.json || \
      "$json" == */App.framework/Versions/A/Resources/flutter_assets/*.json || \
