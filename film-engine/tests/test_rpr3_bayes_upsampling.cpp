@@ -735,9 +735,9 @@ int main(int argc, char** argv) {
                 ff_host_buffer_view_t view{flat.data(), W, H, W * 16u, FF_FMT_RGBA32_FLOAT, 0u};
                 rendered = rendered && ff_surface_upload_host(ctx, &view, &patch) == FF_OK;
                 const float luminance = 0.2627002120f * rgb[0] + 0.6779980715f * rgb[1] + 0.0593017165f * rgb[2];
-                // Highlights meter by luminance; Shadows by its geometric mean with the strongest channel.
+                // Highlights meter by luminance; Shadows by the strongest channel.
                 const float peak  = std::max({rgb[0], rgb[1], rgb[2]});
-                const float stops = std::log2((luminance > 0.18f ? luminance : std::sqrt(luminance * peak)) / 0.18f);
+                const float stops = std::log2((luminance > 0.18f ? luminance : peak) / 0.18f);
                 const float amount = stops > 0.0f ? -0.7f : 0.7f;
                 const float x = std::min(std::abs(stops) / 6.0f, 1.0f);
                 const float toneEv = 3.0f * amount * x * x * (3.0f - 2.0f * x);

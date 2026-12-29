@@ -262,7 +262,7 @@ float3 exposeRec2020(float3 rec2020, float gatePass)
     if (abs(effHighlights) > 1e-5f || abs(effShadows) > 1e-5f) {
         float metered = dot(rec2020, lumaW)
                       * gParams.exposure_gain * (1.0f / 0.18f);
-        float shadowMetered = sceneShadowMeter(rec2020, lumaW)
+        float shadowMetered = sceneShadowMeter(rec2020)
                             * gParams.exposure_gain * (1.0f / 0.18f);
         float stops = log2(max(metered, 1e-6f)) - gParams.gate_geom.z;
         float shadowStops = log2(max(shadowMetered, 1e-6f)) - gParams.gate_geom.z;

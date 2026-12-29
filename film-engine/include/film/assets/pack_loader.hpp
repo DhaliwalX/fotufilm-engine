@@ -124,7 +124,7 @@ struct ResolvedReflectionPaper {
     std::string                        id;
     std::string                        display_name;
     bool                               is_monochrome = false;
-    bool                               curves_are_status_a = false; // True => curves are net Status A; unmix in 3D inside PrintToXYZLUT!
+    bool                               curves_exclude_base = false; // True => curves are dye amounts above a measured sheet's own base; set up on clean white under D50
     Spectrum81                         substrate_reflectance{};
     std::array<Spectrum81, 3>          unit_dyes{}; // [C, M, Y] or [Silver, 0, 0]
     std::vector<ResolvedPaperComponent> components; // 1 for color/graded, 2+ for B&W VC split-grade!

@@ -347,11 +347,11 @@ void testPaperCalibProbeAndViewingBpc(RenderContext& ctx) {
     }
 
     auto lutGlossy = ctx.runtime().lutCache().getOrBuildPrintToXYZLUT(
-        *paperMat, d50, false, true, 0.0f, nullptr, false, paper->curves_are_status_a, false, 0.004f);
+        *paperMat, d50, false, true, 0.0f, nullptr, false, false, false, 0.004f);
     auto lutLustre = ctx.runtime().lutCache().getOrBuildPrintToXYZLUT(
-        *paperMat, d50, false, true, 0.0f, nullptr, false, paper->curves_are_status_a, false, 0.010f);
+        *paperMat, d50, false, true, 0.0f, nullptr, false, false, false, 0.010f);
     auto lutMatte  = ctx.runtime().lutCache().getOrBuildPrintToXYZLUT(
-        *paperMat, d50, false, true, 0.0f, nullptr, false, paper->curves_are_status_a, false, 0.022f);
+        *paperMat, d50, false, true, 0.0f, nullptr, false, false, false, 0.022f);
     EXPECT_TRUE(lutGlossy.valid() && lutLustre.valid() && lutMatte.valid(), "built surface LUTs");
 
     std::array<float, 3> dMax = {paperMat->nominal_dmax[0], paperMat->nominal_dmax[1], paperMat->nominal_dmax[2]};

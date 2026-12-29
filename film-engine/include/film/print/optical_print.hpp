@@ -357,7 +357,7 @@ std::array<float, 3> computeSourceToRa4TimingOffset(const core::FilmMaterial& so
                                                     const core::Spectrum81& enlarger_lamp,
                                                     const core::Spectrum81& view_lamp,
                                                     float callier_blend,
-                                                    bool paper_curves_are_status_a = false,
+                                                    bool paper_curves_exclude_base = false,
                                                     float* out_paper_mid_logh = nullptr,
                                                     std::array<float, 3>* out_src_mid_log_e = nullptr,
                                                     std::array<float, 3>* out_target_log_h = nullptr) noexcept;
@@ -374,6 +374,7 @@ std::array<float, 3> computeNeutralPrintingBalance(const core::FilmMaterial& sou
                                                    const std::array<float, 3>& print_x_mids,
                                                    float callier_blend,
                                                    bool print_curves_are_status_a,
+                                                   bool print_curves_exclude_base,
                                                    bool adapt_to_lad_white,
                                                    float print_correction) noexcept;
 

@@ -117,8 +117,7 @@ std::shared_ptr<FilmMaterial> buildReflectionPaperMaterial(const ResolvedReflect
     mat->id       = "paper_" + paper.id;
     mat->polarity = FilmPolarity::Positive;
     mat->layout   = paper.is_monochrome ? DensityLayout::MonoSilver : DensityLayout::ColorCMY;
-    mat->curves_are_status_a = paper.curves_are_status_a;
-    const bool useSub = include_substrate || !paper.curves_are_status_a;
+    const bool useSub = include_substrate || !paper.curves_exclude_base;
     if (useSub) {
         for (size_t w = 0; w < kSpectralBands; ++w) {
             mat->base_mask_spectrum[w] = -std::log10(std::max(paper.substrate_reflectance[w], 1e-6f));
@@ -142,7 +141,7 @@ std::shared_ptr<FilmMaterial> buildReflectionPaperMaterial(const ResolvedReflect
     }
     uint64_t h = fnv1a(mat->id.data(), mat->id.size());
     h = fnv1a(&mat->layout, sizeof(mat->layout), h);
-    h = fnv1a(&paper.curves_are_status_a, sizeof(paper.curves_are_status_a), h);
+    h = fnv1a(&paper.curves_exclude_base, sizeof(paper.curves_exclude_base), h);
     h = fnv1a(&useSub, sizeof(useSub), h);
     h = fnv1a(mat->base_mask_spectrum.data(), sizeof(mat->base_mask_spectrum), h);
     h = fnv1a(mat->unit_dyes.data(), sizeof(mat->unit_dyes), h);
@@ -274,7 +273,7 @@ std::array<float, 3> computeSourceToRa4TimingOffset(const FilmMaterial& source_m
                                                     const Spectrum81& enlarger_lamp,
                                                     const Spectrum81& view_lamp,
                                                     float callier_blend,
-                                                    bool paper_curves_are_status_a,
+                                                    bool paper_curves_exclude_base,
                                                     float* out_paper_mid_logh,
                                                     std::array<float, 3>* out_src_mid_log_e,
                                                     std::array<float, 3>* out_target_log_h) noexcept
@@ -282,11 +281,11 @@ std::array<float, 3> computeSourceToRa4TimingOffset(const FilmMaterial& source_m
     const auto& xBar = cieXBar();
     const auto& yBar = cieYBar();
     const auto& zBar = cieZBar();
-    // Measured Status-A reflection papers always solve their visual 18% grey setup once under CIE D50
+    // Measured reflection papers always solve their visual 18% grey setup once under CIE D50
     // on clean unit reflectance (matching Halide solveReflectionPrintSetup); viewing lamp & surface
     // reflectance remain physical changes rather than re-timing the darkroom enlarger.
-    const Spectrum81 setupLamp = paper_curves_are_status_a ? illuminantDaylightNorm(5003.0f) : view_lamp;
-    const bool useBaseInSetup  = !paper_curves_are_status_a;
+    const Spectrum81 setupLamp = paper_curves_exclude_base ? illuminantDaylightNorm(5003.0f) : view_lamp;
+    const bool useBaseInSetup  = !paper_curves_exclude_base;
     auto evalPaperXYZ = [&](const std::array<double, 3>& d) {
         double X = 0.0, Y = 0.0, Z = 0.0, Yw = 0.0;
         for (size_t w = 0; w < kSpectralBands; ++w) {
@@ -313,8 +312,8 @@ std::array<float, 3> computeSourceToRa4TimingOffset(const FilmMaterial& source_m
         Zn += setupLamp[w] * zBar[w];
     }
     const double invYn = 1.0 / std::max(Yn, 1e-12);
-    // For Status-A papers, Halide targets pow(10, -0.744) (~0.18030); analytical uses 0.18.
-    const double midY = paper_curves_are_status_a ? std::pow(10.0, -0.744) : 0.18;
+    // For measured papers, Halide targets pow(10, -0.744) (~0.18030); analytical uses 0.18.
+    const double midY = paper_curves_exclude_base ? std::pow(10.0, -0.744) : 0.18;
     const std::array<double, 3> targetXYZ = {midY * Xn * invYn, midY, midY * Zn * invYn};
 
     // Solve 3x3 Gauss-Newton for paper analytical dye densities yielding achromatic 18% grey under view_lamp
@@ -354,14 +353,6 @@ std::array<float, 3> computeSourceToRa4TimingOffset(const FilmMaterial& source_m
         }
     }
 
-    std::array<double, 3> targetCurveD = dPaper;
-    if (paper_curves_are_status_a) {
-        std::array<Spectrum81, 3> dyes = {paper_mat.unit_dyes[0], paper_mat.unit_dyes[1], paper_mat.unit_dyes[2]};
-        Spectrum81 zeroBase{};
-        auto unmixer = BaseAwareDyeUnmixer::forBasis(dyes, zeroBase, IntegralBasis::StatusA);
-        targetCurveD = unmixer.forwardNetDensity(dPaper);
-    }
-
     std::array<float, 3> off{};
     std::array<double, 3> targetLogHVec{0.0, 0.0, 0.0};
     for (int c = 0; c < 3; ++c) {
@@ -372,7 +363,7 @@ std::array<float, 3> computeSourceToRa4TimingOffset(const FilmMaterial& source_m
                           paper_curves[c].density.back() >= paper_curves[c].density.front();
         for (int it = 0; it < 48; ++it) {
             double m = 0.5 * (lo + hi);
-            bool less = paper_curves[c].evaluate(static_cast<float>(m)) < targetCurveD[c];
+            bool less = paper_curves[c].evaluate(static_cast<float>(m)) < dPaper[c];
             if (increasing ? less : !less) lo = m;
             else hi = m;
         }
@@ -413,6 +404,7 @@ std::array<float, 3> computeNeutralPrintingBalance(const FilmMaterial& source_ma
                                                    const std::array<float, 3>& print_x_mids,
                                                    float callier_blend,
                                                    bool print_curves_are_status_a,
+                                                   bool print_curves_exclude_base,
                                                    bool adapt_to_lad_white,
                                                    float print_correction) noexcept
 {
@@ -488,7 +480,7 @@ std::array<float, 3> computeNeutralPrintingBalance(const FilmMaterial& source_ma
         std::array<double, 3> d = statusA ? statusA->unmixNetDensity(dIn, false).analytical_net_d : dIn;
         double X = 0.0, Y = 0.0, Z = 0.0;
         for (size_t w = 0; w < kSpectralBands; ++w) {
-            const double D = (print_curves_are_status_a ? 0.0 : static_cast<double>(print_mat.base_mask_spectrum[w]))
+            const double D = (print_curves_exclude_base ? 0.0 : static_cast<double>(print_mat.base_mask_spectrum[w]))
                            + d[0] * static_cast<double>(print_mat.unit_dyes[0][w])
                            + d[1] * static_cast<double>(print_mat.unit_dyes[1][w])
                            + d[2] * static_cast<double>(print_mat.unit_dyes[2][w]);
@@ -1138,7 +1130,7 @@ PrintToneState OpticalPrintPipeline::solveTransmissionPrintTone(const DevelopedF
             *meter_film.material, optStock ? &(*optStock) : nullptr,
             *printStock->material, printStock->hd_curves, printStock->spectral_sensitivities,
             printerLamp, refViewLamp, {0.0f, 0.0f, 0.0f}, cfg.callier_blend,
-            printStock->curves_are_status_a, useLadWhite, cfg.print_correction);
+            printStock->curves_are_status_a, printStock->curves_are_status_a, useLadWhite, cfg.print_correction);
     }
     std::array<float, 3> effTiming = {
         contrastScale[0] * baseTiming[0],
@@ -1275,16 +1267,16 @@ PrintToneState OpticalPrintPipeline::solveReflectionPaperColorTone(const Develop
         std::array<float, 3> targetLogH{0.0f, 0.0f, 0.0f};
         (void)computeSourceToRa4TimingOffset(*meter_film.material, *paperMat, paperCurves, paperSens,
                                              timingLamp, viewLamp, cfg.callier_blend,
-                                             paper->curves_are_status_a, &paperMidLogH,
+                                             paper->curves_exclude_base, &paperMidLogH,
                                              &srcMidLogE, &targetLogH);
         if (!usePrinter && cfg.print_correction > 1e-5f) {
             auto optStock = pack_.resolveFilmStock(meter_film.material->id, 0.0f);
-            const Spectrum81 refView = paper->curves_are_status_a ? illuminantDaylightNorm(5003.0f) : viewLamp;
+            const Spectrum81 refView = paper->curves_exclude_base ? illuminantDaylightNorm(5003.0f) : viewLamp;
             contrastScale = computeNeutralPrintingBalance(
                 *meter_film.material, optStock ? &(*optStock) : nullptr,
                 *paperMat, paperCurves, paperSens,
                 timingLamp, refView, targetLogH, cfg.callier_blend,
-                paper->curves_are_status_a, false, cfg.print_correction);
+                false, paper->curves_exclude_base, false, cfg.print_correction);
         }
         for (int c = 0; c < 3; ++c) {
             ra4BaseTiming[c] = targetLogH[c] - contrastScale[c] * srcMidLogE[c];
@@ -1299,7 +1291,7 @@ PrintToneState OpticalPrintPipeline::solveReflectionPaperColorTone(const Develop
     if (!lutFilmToRecv.valid()) return {};
     SpectralLUTCache::ScopedPin pin1(lut_cache_, lutFilmToRecv);
     auto lutPaperToXYZ = lut_cache_.getOrBuildPrintToXYZLUT(*paperMat, viewLamp, false, true, 0.0f, nullptr, false,
-                                                            paper->curves_are_status_a, false, effSurfaceRefl);
+                                                            false, false, effSurfaceRefl);
     if (!lutPaperToXYZ.valid()) return {};
     SpectralLUTCache::ScopedPin pin2(lut_cache_, lutPaperToXYZ);
 
@@ -1563,7 +1555,7 @@ ViewingBpcParamsGPU OpticalPrintPipeline::resolveDirectViewPaperBpc(const FilmMa
 {
     const float effSurfaceRefl = std::clamp(surface_reflectance, 0.0f, 0.25f);
     auto lutXYZ = lut_cache_.getOrBuildPrintToXYZLUT(paper_mat, view_lamp, false, true, 0.0f, nullptr, false,
-                                                     paper_mat.curves_are_status_a, false, effSurfaceRefl);
+                                                     false, false, effSurfaceRefl);
     if (!lutXYZ.valid()) return {};
     SpectralLUTCache::ScopedPin pinXYZ(lut_cache_, lutXYZ);
 
@@ -1626,7 +1618,7 @@ PrintRenderResult OpticalPrintPipeline::renderTransmissionPrintFast(const Develo
             *source_film.material, optStock ? &(*optStock) : nullptr,
             *printStock->material, printStock->hd_curves, printStock->spectral_sensitivities,
             printerLamp, refViewLamp, {0.0f, 0.0f, 0.0f}, cfg.callier_blend,
-            printStock->curves_are_status_a, useLadWhite, cfg.print_correction);
+            printStock->curves_are_status_a, printStock->curves_are_status_a, useLadWhite, cfg.print_correction);
     }
     std::array<float, 3> effTiming = {
         contrastScale[0] * baseTiming[0],
@@ -1838,7 +1830,7 @@ IntermediateDevelopResult OpticalPrintPipeline::developTransmissionPrintSpatial(
             *source_film.material, optStock ? &(*optStock) : nullptr,
             *printStock->material, printStock->hd_curves, printStock->spectral_sensitivities,
             printerLamp, illuminantXenonProjectionNorm(), {0.0f, 0.0f, 0.0f}, cfg.callier_blend,
-            printStock->curves_are_status_a, useLadW, cfg.print_correction);
+            printStock->curves_are_status_a, printStock->curves_are_status_a, useLadW, cfg.print_correction);
     }
     std::array<float, 3> effTiming = {
         contrastScale[0] * baseTiming[0],
@@ -2183,16 +2175,16 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperColorFast(const Dev
         std::array<float, 3> targetLogH{0.0f, 0.0f, 0.0f};
         auto rawTiming = computeSourceToRa4TimingOffset(*source_film.material, *paperMat, paperCurves, paperSens,
                                                         timingLamp, viewLamp, cfg.callier_blend,
-                                                        paper->curves_are_status_a, &paperMidLogH,
+                                                        paper->curves_exclude_base, &paperMidLogH,
                                                         &srcMidLogE, &targetLogH);
         if (!usePrinter && cfg.print_correction > 1e-5f) {
             auto optStock = pack_.resolveFilmStock(source_film.material->id, 0.0f);
-            const Spectrum81 refView = paper->curves_are_status_a ? illuminantDaylightNorm(5003.0f) : viewLamp;
+            const Spectrum81 refView = paper->curves_exclude_base ? illuminantDaylightNorm(5003.0f) : viewLamp;
             contrastScale = computeNeutralPrintingBalance(
                 *source_film.material, optStock ? &(*optStock) : nullptr,
                 *paperMat, paperCurves, paperSens,
                 timingLamp, refView, targetLogH, cfg.callier_blend,
-                paper->curves_are_status_a, false, cfg.print_correction);
+                false, paper->curves_exclude_base, false, cfg.print_correction);
         }
         for (int c = 0; c < 3; ++c) {
             ra4BaseTiming[c] = targetLogH[c] - contrastScale[c] * srcMidLogE[c];
@@ -2207,7 +2199,7 @@ PrintRenderResult OpticalPrintPipeline::renderReflectionPaperColorFast(const Dev
     if (!lutFilmToRecv.valid()) return res;
     SpectralLUTCache::ScopedPin pin1(lut_cache_, lutFilmToRecv);
     auto lutPaperToXYZ = lut_cache_.getOrBuildPrintToXYZLUT(*paperMat, viewLamp, false, true, 0.0f, nullptr, false,
-                                                            paper->curves_are_status_a, false, effSurfaceRefl);
+                                                            false, false, effSurfaceRefl);
     if (!lutPaperToXYZ.valid()) return res;
     SpectralLUTCache::ScopedPin pin2(lut_cache_, lutPaperToXYZ);
 
