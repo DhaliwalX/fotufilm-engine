@@ -471,6 +471,10 @@ PNG and other images use their file colour profile, and a file without one is re
 linear samples. Sixteen-bit storage alone does not establish linearity. Use unadjusted
 scans: automatic levels, local contrast, clipping and prior inversion cannot be undone.
 
+**Read as Scanned Negative** (More options, the Mac's Film menu, the photo strip's menu) does the
+same for a scan already open as a photograph, and goes back. The two decode differently, so the
+file is imported again in place; its crop, orientation and lens correction stay.
+
 The film chosen in the film library is the film the scan is read as; only negative films
 are offered, and the scan starts on the film its clear base looks like, else on the film
 already chosen, else on Portra 400. The scan is

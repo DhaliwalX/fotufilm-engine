@@ -302,6 +302,7 @@ void main() {
     showMoreOptions(anchor!, commands);
     await tester.pumpAndSettle();
 
+    expect(find.text('Read as Scanned Negative'), findsOneWidget);
     final item = find.text('Show Negative');
     expect(item, findsOneWidget);
     await tester.tap(item);

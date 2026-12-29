@@ -255,6 +255,39 @@ void main() {
     expect(gallery().tab, GalleryTab.photos);
   });
 
+  test('a photograph read as a negative is listed as one, and back', () async {
+    final photo = await keepPhoto('a.jpg');
+    await gallery().open(photo);
+    await editor.readAsNegative(true);
+    await gallery().closeEditor();
+    expect(gallery().entries, [photo]);
+    expect(gallery().looseScans, [photo]);
+    expect(gallery().tab, GalleryTab.negatives);
+
+    // It opens as one after a relaunch too, and joins a roll; there it stays a negative.
+    editor = launch();
+    final kept = gallery().entries.single;
+    await gallery().open(kept);
+    expect(editor.edit['negative'], isNotNull);
+    await editor.readAsNegative(false);
+    await gallery().closeEditor();
+    expect(gallery().photos, [kept]);
+    await gallery().open(kept);
+    await editor.readAsNegative(true);
+    await gallery().closeEditor();
+    await gallery().fileIn(kept, gallery().createRoll('Roll', DateTime(2026)));
+    await gallery().open(kept);
+    expect(editor.canReadAsNegative, isFalse);
+  });
+
+  test('a new photograph read as a negative joins at once', () async {
+    await editor.openFiles([picked('a.jpg')]);
+    expect(gallery().entries, isEmpty);
+    await editor.readAsNegative(true);
+    await gallery().closeEditor();
+    expect(gallery().looseScans, hasLength(1));
+  });
+
   test('the most recently edited comes first', () async {
     final a = await keepPhoto('a.jpg');
     final b = await keepPhoto('b.jpg');

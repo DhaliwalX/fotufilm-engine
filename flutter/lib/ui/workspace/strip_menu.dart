@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 
 import '../../app/host_window.dart';
 import '../../model/editor.dart';
+import '../../model/negative_document.dart' show isNegative;
 import '../../model/presets.dart' show pasteTitle;
 import '../kit/kit.dart';
 import 'editing_dialogs.dart';
@@ -18,6 +19,7 @@ void showStripMenu(BuildContext context, EditorModel editor, StripItem item, Off
   final single = targets.length == 1;
   final files = [for (final t in targets) t.path];
   final items = strip.items;
+  final negative = item.doc == null ? item.negative : isNegative(item.doc!.edit);
   // Edits go to the open photos among those chosen; the waiting ones are only exported with them.
   final open = single ? 1 : targets.where((t) => !t.waiting).length;
 
@@ -45,6 +47,13 @@ void showStripMenu(BuildContext context, EditorModel editor, StripItem item, Off
         MenuItem(label: preset.name, onSelected: () => edit(() => presets.applyPreset(preset.id))),
     ]),
     MenuItem(label: 'Reset Edits', onSelected: () => edit(presets.reset)),
+    if (single && !isVideoName(item.name))
+      MenuItem(
+        label: 'Read as Scanned Negative',
+        selection: MenuSelection.multiple,
+        checked: negative,
+        onSelected: editor.exporting ? null : () => edit(() => editor.readAsNegative(!negative)),
+      ),
     const MenuItem.divider(),
     MenuItem(label: 'Export…', onSelected: () => edit(() => showExportDialog(context, editor))),
     if (rated) ...[
