@@ -2339,9 +2339,10 @@ public final class HostService {
     /// the installed ones, then the sliders (`WebLensRequest`, as the browser plans it).
     /// The newest are kept: a scanned negative asks for its own on every develop.
     private func lensPlan(_ image: HostImage, _ lens: SceneGeometry.Lens) throws -> WebLensRequest.Plan {
-        try keptLensPlan("\(lens)|\(String(describing: image.lensShot))") { catalogue in
-            var profile = lens.profileID.flatMap { id in catalogue.profiles.first { $0.id == id } }
-                ?? image.lensShot.flatMap(catalogue.match)
+        try keptLensPlan("\(lens)|\(String(describing: image.lensShot))") { installed in
+            var profile = lens.profileID.flatMap { id in
+                installed.catalogue.profiles.first { $0.id == id }
+            } ?? image.lensShot.flatMap(installed.match)
             if lens.evened { profile = profile?.withoutVignetting }
             return try Self.makeLensPlan(
                 LensAdjustment(distortion: lens.distortion, vignetting: lens.vignetting,
@@ -2353,8 +2354,10 @@ public final class HostService {
     /// The resampling table of a film camera's lens, nil where it changes nothing. A profile no
     /// longer installed leaves the sliders.
     func filmLensTable(_ lens: WebNativeEdit.Negative.FilmLens) throws -> [Float]? {
-        let plan = try keptLensPlan("\(lens)") { catalogue in
-            let profile = lens.profileID.flatMap { id in catalogue.profiles.first { $0.id == id } }
+        let plan = try keptLensPlan("\(lens)") { installed in
+            let profile = lens.profileID.flatMap { id in
+                installed.catalogue.profiles.first { $0.id == id }
+            }
             return try Self.filmLensPlan(lens, profile: profile)
         }
         return plan.identity ? nil : plan.table
@@ -2372,12 +2375,12 @@ public final class HostService {
     }
 
     private func keptLensPlan(_ setting: String,
-                              _ make: (LensCatalogue) throws -> WebLensRequest.Plan) throws
+                              _ make: (InstalledLensProfiles.Shelf) throws -> WebLensRequest.Plan) throws
         -> WebLensRequest.Plan {
         let modified = lensProfiles.modified
         let key = "\(setting)|\(modified?.timeIntervalSinceReferenceDate ?? 0)"
         if let kept = lensPlanLock.withLock({ lensPlans.first { $0.key == key } }) { return kept.plan }
-        let plan = try make(lensProfiles.current().catalogue)
+        let plan = try make(lensProfiles.current())
         lensPlanLock.withLock {
             lensPlans.append((key, plan))
             if lensPlans.count > 4 { lensPlans.removeFirst() }

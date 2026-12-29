@@ -43,7 +43,9 @@ public struct WebLensRequest: Decodable {
         if let profile {
             let validated = try WebLensCatalogueRequest.validated(profile)
             stages.append(validated.correction(focalLength: shot?.focalLength,
-                                               aperture: shot?.aperture).scaled(by: amount ?? 1))
+                                               aperture: shot?.aperture,
+                                               cropFactor: shot?.cropFactor)
+                .scaled(by: amount ?? 1))
             measurement = "profile"
             note = profile.model
         } else if let embeddedTIFF, let embedded = DNGOpcodes.read(embeddedTIFF, deliveredSize: dimensions) {

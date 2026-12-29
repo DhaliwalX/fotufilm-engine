@@ -66,7 +66,7 @@ final class InstalledLensProfilesTests: XCTestCase {
         let profiles = installed.current().catalogue.profiles
         XCTAssertEqual(profiles.map(\.model), ["50mm f/2", "f/2 50mm"])
         XCTAssertEqual(profiles[0].calibrations[0].distortion, .poly3(k1: 0.01))
-        let matched = installed.current().catalogue.match(LensShot(lensModel: "Test 50mm f/2"))
+        let matched = installed.current().match(LensShot(lensModel: "Test f/2 50mm"))
         XCTAssertEqual(matched?.id, profiles[0].id)
         XCTAssertEqual(installed.listing().map { $0["inPlaceOfImport"] as? Bool }, [true, nil])
 
@@ -89,6 +89,18 @@ final class InstalledLensProfilesTests: XCTestCase {
         for profile in profiles {
             XCTAssertNoThrow(try WebLensCatalogueRequest.validated(profile), profile.id)
         }
+    }
+
+    /// A lens measured on two frames is matched on the photograph's own.
+    func testANikon60mmMatchesTheProfileOfItsCamerasFrame() throws {
+        let installed = InstalledLensProfiles(bundled: Self.shipped, imported: nil).current()
+        func crop(_ shot: Float?) -> Float? {
+            installed.match(LensShot(lensModel: "AF-S Micro Nikkor 60mm f/2.8G ED", lensMaker: "Nikon",
+                                     focalLength: 60, aperture: 8, cropFactor: shot))?.cropFactor
+        }
+        XCTAssertEqual(crop(1), 1)
+        XCTAssertEqual(crop(1.5), 1.523)
+        XCTAssertEqual(crop(nil), 1)
     }
 
     /// Lensfun measures distortion in half heights and the app in half diagonals: the shipped file

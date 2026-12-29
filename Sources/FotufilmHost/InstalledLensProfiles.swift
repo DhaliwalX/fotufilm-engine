@@ -17,6 +17,12 @@ final class InstalledLensProfiles {
         var bundled: Set<String>
         /// Those of them used in place of an imported one.
         var kept: Set<String>
+
+        /// The profile a photograph matches: an early conversion's only where no other does.
+        func match(_ shot: LensShot) -> LensProfile? {
+            LensCatalogue(profiles: catalogue.profiles.filter { !isEarlyConversion($0) }).match(shot)
+                ?? catalogue.match(shot)
+        }
     }
 
     private let bundledURL: URL?
