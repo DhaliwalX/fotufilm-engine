@@ -2802,7 +2802,7 @@ bool StreamSession::prepare(uint32_t width,
                 *stock_.material, unpushed_stock_ ? &(*unpushed_stock_) : &stock_,
                 *printStock->material, printStock->hd_curves, printStock->spectral_sensitivities,
                 printerLamp, illuminantXenonProjectionNorm(), {0.0f, 0.0f, 0.0f},
-                cfg.transmission_print.callier_blend, printStock->curves_are_status_a, printStock->curves_are_status_a, useLadW, effPc);
+                cfg.transmission_print.callier_blend, printStock->curves_are_status_a, printStock->curves_are_status_a || printStock->curves_exclude_base, useLadW, effPc);
         }
         std::array<float, 3> effTiming = {cScale[0] * baseTiming[0], cScale[1] * baseTiming[1], cScale[2] * baseTiming[2]};
         lut_film_to_recv_ = lutCache.getOrBuildFilmToReceiverLUT(*stock_.material, printStock->spectral_sensitivities,
@@ -6679,7 +6679,7 @@ bool LiveScanSession::prepare(uint32_t width,
                 *material_, optStock,
                 *printStock->material, printStock->hd_curves, printStock->spectral_sensitivities,
                 printerLamp, illuminantXenonProjectionNorm(), {0.0f, 0.0f, 0.0f},
-                graph.transmission_print.callier_blend, printStock->curves_are_status_a, printStock->curves_are_status_a, useLadW,
+                graph.transmission_print.callier_blend, printStock->curves_are_status_a, printStock->curves_are_status_a || printStock->curves_exclude_base, useLadW,
                 graph.transmission_print.print_correction);
         }
         std::array<float, 3> effTiming = {cScale[0] * baseTiming[0], cScale[1] * baseTiming[1], cScale[2] * baseTiming[2]};

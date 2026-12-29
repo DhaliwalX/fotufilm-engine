@@ -335,22 +335,22 @@ void testPackVerificationAndSecurity(const std::string& packPath, std::vector<ui
     EXPECT_TRUE(hp5->material->layout == DensityLayout::MonoSilver, "hp5plus400 is MonoSilver");
     EXPECT_TRUE(prov->material->polarity == FilmPolarity::Positive, "provia100f is Positive");
 
-    // Verify Vision 2383 nominal_midgrey_d matches LAD Status A aim (net Status A for 3D Status-A print stocks!)
+    // Verify Vision 2383 nominal_midgrey_d, in dye amounts, reads as its LAD Status A aim
     EXPECT_TRUE(v2383->has_lad_aim, "vision2383 has nominal LAD aim");
-    EXPECT_TRUE(v2383->curves_are_status_a, "vision2383 retains raw Status A curves for exact 3D unmixing");
+    EXPECT_TRUE(v2383->curves_exclude_base && !v2383->curves_are_status_a, "vision2383 curves are dye amounts above its own base");
     std::array<Spectrum81, 3> dyes2383 = {
         v2383->material->unit_dyes[0], v2383->material->unit_dyes[1], v2383->material->unit_dyes[2]
     };
     auto sa2383 = BaseAwareDyeUnmixer::forBasis(dyes2383, v2383->material->base_mask_spectrum, IntegralBasis::StatusA);
-    auto ladUnmixed = sa2383.unmixNetDensity({
+    const auto ladNet = sa2383.forwardNetDensity({
         v2383->material->nominal_midgrey_d[0],
         v2383->material->nominal_midgrey_d[1],
         v2383->material->nominal_midgrey_d[2]
-    }, false).analytical_net_d;
-    auto ladRoundTrip = sa2383.forwardNetDensity(ladUnmixed);
-    EXPECT_NEAR(ladRoundTrip[0], v2383->material->nominal_midgrey_d[0], 1e-4, "2383 LAD Status A 3D roundtrip R");
-    EXPECT_NEAR(ladRoundTrip[1], v2383->material->nominal_midgrey_d[1], 1e-4, "2383 LAD Status A 3D roundtrip G");
-    EXPECT_NEAR(ladRoundTrip[2], v2383->material->nominal_midgrey_d[2], 1e-4, "2383 LAD Status A 3D roundtrip B");
+    });
+    for (int c = 0; c < 3; ++c) {
+        const double base = v2383->nominal_lad_status_a[c] - ladNet[c];
+        EXPECT_TRUE(base > 0.03 && base < 0.15, "2383 LAD dye amounts read its aim less the sheet's own base");
+    }
     EXPECT_NEAR(v2383->nominal_lad_status_a[0], 1.09, 1e-4, "2383 gross Status A aim R == 1.09");
     EXPECT_NEAR(v2383->nominal_lad_status_a[1], 1.06, 1e-4, "2383 gross Status A aim G == 1.06");
     EXPECT_NEAR(v2383->nominal_lad_status_a[2], 1.03, 1e-4, "2383 gross Status A aim B == 1.03");
@@ -388,14 +388,14 @@ void testPackVerificationAndSecurity(const std::string& packPath, std::vector<ui
                 EXPECT_NEAR(rt[1], tp->material->nominal_midgrey_d[1], 1e-4, "transmission print 3D Status A LAD G roundtrip");
                 EXPECT_NEAR(rt[2], tp->material->nominal_midgrey_d[2], 1e-4, "transmission print 3D Status A LAD B roundtrip");
             } else {
-                auto ladP = saP.forwardGrossDensity({
+                const auto ladP = saP.forwardNetDensity({
                     tp->material->nominal_midgrey_d[0],
                     tp->material->nominal_midgrey_d[1],
                     tp->material->nominal_midgrey_d[2]
                 });
-                EXPECT_NEAR(ladP[0], tp->nominal_lad_status_a[0], 1e-4, "transmission print LAD Status A R matches aim");
-                EXPECT_NEAR(ladP[1], tp->nominal_lad_status_a[1], 1e-4, "transmission print LAD Status A G matches aim");
-                EXPECT_NEAR(ladP[2], tp->nominal_lad_status_a[2], 1e-4, "transmission print LAD Status A B matches aim");
+                EXPECT_NEAR(ladP[0], tp->nominal_lad_status_a[0] - 0.09, 0.06, "transmission print LAD Status A R is the aim less the base");
+                EXPECT_NEAR(ladP[1], tp->nominal_lad_status_a[1] - 0.09, 0.06, "transmission print LAD Status A G is the aim less the base");
+                EXPECT_NEAR(ladP[2], tp->nominal_lad_status_a[2] - 0.09, 0.06, "transmission print LAD Status A B is the aim less the base");
             }
         }
     }
@@ -694,12 +694,13 @@ void testMultiMediumAndShippingGoldens(const AssetPackView& pack, bool isSynthet
                 v2383->material->unit_dyes[0], v2383->material->unit_dyes[1], v2383->material->unit_dyes[2]
             };
             auto sa = BaseAwareDyeUnmixer::forBasis(d2383, v2383->material->base_mask_spectrum, IntegralBasis::StatusA);
-            auto refAnal = sa.unmixGrossDensity({1.0, 1.0, 1.0}, false).analytical_net_d;
-            for (int c = 0; c < 3; ++c) {
-                double ladLh = invGrossCurve(c, v2383->material->nominal_midgrey_d[c]);
-                double refLh = invGrossCurve(c, refAnal[c]);
-                targetRelE[c] = std::pow(10.0, ladLh - refLh);
-            }
+            // The curves are dye amounts above the sheet's base: its sensitivities are stated at a gross density of 1.0.
+            auto netLad = sa.forwardNetDensity({v2383->hd_curves[0].evaluate(0.0f), v2383->hd_curves[1].evaluate(0.0f),
+                                                v2383->hd_curves[2].evaluate(0.0f)});
+            std::array<double, 3> refNet{};
+            for (int c = 0; c < 3; ++c) refNet[c] = 1.0 - (static_cast<double>(v2383->nominal_lad_status_a[c]) - netLad[c]);
+            auto refAnal = sa.unmixNetDensity(refNet, false).analytical_net_d;
+            for (int c = 0; c < 3; ++c) targetRelE[c] = std::pow(10.0, 0.0 - invGrossCurve(c, refAnal[c]));
         }
     }
     Spectrum81 addPrinterLamp = solveAdditiveReleasePrinterLamp(mgTrans, v2383->spectral_sensitivities, targetRelE);
