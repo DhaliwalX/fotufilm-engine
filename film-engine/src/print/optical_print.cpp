@@ -193,15 +193,23 @@ Spectrum81 resolveTransmissionPrinterLamp(const FilmMaterial& source_mat,
             }
             return 0.5 * (lo + hi);
         };
-        if (print_stock.curves_are_status_a) {
+        if (print_stock.curves_are_status_a || print_stock.curves_exclude_base) {
+            // The sheet states its sensitivities at a Status A density of 1.0, gross or above minimum.
             const bool sensAboveMin = (print_stock.id.find("eterna") != std::string::npos);
+            std::array<double, 3> netLad{}, refNet{};
+            for (int c = 0; c < 3; ++c) netLad[c] = static_cast<double>(print_stock.hd_curves[c].evaluate(0.0f));
+            const auto statusA = BaseAwareDyeUnmixer::forBasis(
+                {print_stock.material->unit_dyes[0], print_stock.material->unit_dyes[1], print_stock.material->unit_dyes[2]},
+                Spectrum81{}, IntegralBasis::StatusA);
+            if (print_stock.curves_exclude_base) netLad = statusA.forwardNetDensity(netLad);
             for (int c = 0; c < 3; ++c) {
-                const double netLad = static_cast<double>(print_stock.hd_curves[c].evaluate(0.0f));
-                const double dMin = std::max(static_cast<double>(print_stock.nominal_lad_status_a[c]) - netLad, 0.0);
-                const double refNetD = sensAboveMin ? 1.0 : std::max(1.0 - dMin, 0.05);
+                const double dMin = std::max(static_cast<double>(print_stock.nominal_lad_status_a[c]) - netLad[c], 0.0);
+                refNet[c] = sensAboveMin ? 1.0 : std::max(1.0 - dMin, 0.05);
+            }
+            if (print_stock.curves_exclude_base) refNet = statusA.unmixNetDensity(refNet, false).analytical_net_d;
+            for (int c = 0; c < 3; ++c) {
                 const double ladLh = 0.0; // ffpack centers release curves at lad_lh
-                const double refLh = invCurve(c, refNetD);
-                targetRelE[c] = std::pow(10.0, ladLh - refLh);
+                targetRelE[c] = std::pow(10.0, ladLh - invCurve(c, refNet[c]));
             }
         } else {
             std::array<Spectrum81, 3> dPrint = {
@@ -1130,7 +1138,7 @@ PrintToneState OpticalPrintPipeline::solveTransmissionPrintTone(const DevelopedF
             *meter_film.material, optStock ? &(*optStock) : nullptr,
             *printStock->material, printStock->hd_curves, printStock->spectral_sensitivities,
             printerLamp, refViewLamp, {0.0f, 0.0f, 0.0f}, cfg.callier_blend,
-            printStock->curves_are_status_a, printStock->curves_are_status_a, useLadWhite, cfg.print_correction);
+            printStock->curves_are_status_a, printStock->curves_are_status_a || printStock->curves_exclude_base, useLadWhite, cfg.print_correction);
     }
     std::array<float, 3> effTiming = {
         contrastScale[0] * baseTiming[0],
@@ -1618,7 +1626,7 @@ PrintRenderResult OpticalPrintPipeline::renderTransmissionPrintFast(const Develo
             *source_film.material, optStock ? &(*optStock) : nullptr,
             *printStock->material, printStock->hd_curves, printStock->spectral_sensitivities,
             printerLamp, refViewLamp, {0.0f, 0.0f, 0.0f}, cfg.callier_blend,
-            printStock->curves_are_status_a, printStock->curves_are_status_a, useLadWhite, cfg.print_correction);
+            printStock->curves_are_status_a, printStock->curves_are_status_a || printStock->curves_exclude_base, useLadWhite, cfg.print_correction);
     }
     std::array<float, 3> effTiming = {
         contrastScale[0] * baseTiming[0],
@@ -1830,7 +1838,7 @@ IntermediateDevelopResult OpticalPrintPipeline::developTransmissionPrintSpatial(
             *source_film.material, optStock ? &(*optStock) : nullptr,
             *printStock->material, printStock->hd_curves, printStock->spectral_sensitivities,
             printerLamp, illuminantXenonProjectionNorm(), {0.0f, 0.0f, 0.0f}, cfg.callier_blend,
-            printStock->curves_are_status_a, printStock->curves_are_status_a, useLadW, cfg.print_correction);
+            printStock->curves_are_status_a, printStock->curves_are_status_a || printStock->curves_exclude_base, useLadW, cfg.print_correction);
     }
     std::array<float, 3> effTiming = {
         contrastScale[0] * baseTiming[0],

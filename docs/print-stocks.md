@@ -97,6 +97,9 @@ layer speeds; these aims are not three equal densities above clear film):
   on display white, placing mid-grey 0.04–0.15 stop lower depending on the stock. Reflection
   papers (0.744 D / 18% visual setup under D50), B&W prints, and projected transparencies adapt
   to the viewing lamp itself.
+- **Overlapping dyes:** 2383 and 2393 curves are one neutral wedge read through Status A filters. Vogel
+  unmixes that wedge once into the dye each layer forms, as it does for the colour papers, so the
+  dyes overlap in strong colours and deep blues print softer than unmixing every colour would make them.
 - **Printer points:** Red, Green, and Blue Light re-time a release print in conventional
   `1–50` printer points (`25-25-25` is the aim; each point scales its beam by `0.025` log
   exposure, so more red light adds cyan and raising all three makes the print denser).

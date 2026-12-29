@@ -241,7 +241,7 @@ final class VogelNegativeColorConversionTests: XCTestCase {
             var deMax = 0.0
             var greyDeSum = 0.0
             var greyCount = 0
-            // Vogel's Screen and colour papers are prints whose dyes overlap, and Halide's are not, so there
+            // Vogel's Screen, colour papers and 2383 are prints whose dyes overlap, and Halide's are not, so there
             // colours are compared by strength and greys keep to the same limit as before.
             let overlaps = Self.printsWithOverlappingDyes(c.label)
             var comparedDeSum = 0.0
@@ -376,7 +376,7 @@ final class VogelNegativeColorConversionTests: XCTestCase {
     }
 
     private static func printsWithOverlappingDyes(_ label: String) -> Bool {
-        !label.hasPrefix("hp5") && ["screen(", "ektacolorEdge", "enduraPremier", "crystalArchive"].contains { label.contains($0) }
+        !label.hasPrefix("hp5") && ["screen(", "ektacolorEdge", "enduraPremier", "crystalArchive", "vision2383"].contains { label.contains($0) }
     }
 
     /// Closed-loop roundtrip verification:
