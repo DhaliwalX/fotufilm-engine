@@ -140,10 +140,19 @@ enum SubjectMask {
                        labels: copied, width: width, height: height)
     }
 
+    private static func shiftRadius(edge: Double, longEdge: CGFloat) -> CGFloat { abs(edge) * longEdge * 0.008 }
+    private static func softRadius(feather: Double, longEdge: CGFloat) -> CGFloat { feather * longEdge * 0.006 }
+
+    /// How many pixels around a part of the photograph its mask depends on.
+    static func reach(edge: Double, feather: Double, longEdge: CGFloat) -> Int {
+        Int((shiftRadius(edge: edge, longEdge: longEdge) + 3 * softRadius(feather: feather, longEdge: longEdge)).rounded(.up))
+    }
+
     /// Puts a detected mask over `guide` — the photograph at the size the composite is being made
-    /// at — and returns a mask in the guide's extent.
+    /// at — and returns a mask in the guide's extent. `longEdge` is the whole photograph's where the
+    /// guide is a part of it.
     static func fitted(_ mask: CIImage, to guide: CIImage,
-                       edge: Double, feather: Double) -> CIImage {
+                       edge: Double, feather: Double, longEdge: CGFloat? = nil) -> CIImage {
         let extent = guide.extent
         guard extent.width > 0, extent.height > 0,
               mask.extent.width > 0, mask.extent.height > 0 else { return mask }
@@ -159,14 +168,14 @@ enum SubjectMask {
                 "inputLumaSigma": 0.15,
             ])
 
-        let long = max(extent.width, extent.height)
-        let shift = abs(edge) * long * 0.008
+        let long = longEdge ?? max(extent.width, extent.height)
+        let shift = shiftRadius(edge: edge, longEdge: long)
         if shift >= 0.5 {
             fitted = fitted.clampedToExtent().applyingFilter(
                 edge > 0 ? "CIMorphologyMaximum" : "CIMorphologyMinimum",
                 parameters: [kCIInputRadiusKey: shift])
         }
-        let softness = feather * long * 0.006
+        let softness = softRadius(feather: feather, longEdge: long)
         if softness >= 0.5 {
             fitted = fitted.clampedToExtent().applyingFilter(
                 "CIGaussianBlur", parameters: [kCIInputRadiusKey: softness])

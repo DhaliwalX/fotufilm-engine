@@ -230,7 +230,7 @@ enum FilmRender {
             height: max(1, Int(density.height)))
         // Layered transport currently solves the complete virtual frame so tails and
         // reduction-grid phases remain identical while panning and zooming.
-        let support: Int
+        var support: Int
         if let backend = backend(printingScan: printingScan) {
             do { support = try backend.spatialSupport(for: invocation) }
             catch {
@@ -241,6 +241,11 @@ enum FilmRender {
             support = options.transportConstruction(for: stock) == nil
                 ? invocation.spatialSupport
                 : Int(max(requested.virtualFrameSize.width, requested.virtualFrameSize.height))
+        }
+        if let selection = state.selective, selection.hasSelection, selection.kind == .subject {
+            support = max(support, SubjectMask.reach(
+                edge: selection.subjectEdge, feather: selection.subjectFeather,
+                longEdge: max(requested.virtualFrameSize.width, requested.virtualFrameSize.height)))
         }
         return requested.addingSpatialSupport(support)
     }
@@ -359,6 +364,8 @@ enum FilmRender {
             case scanPrint
         }
         fileprivate let storage: Storage
+        /// The readings of a selection's own develop, which is printed over the photograph's.
+        fileprivate var selected: Storage?
 
         /// Measurements are owned by the backend instance that created them. A newly installed
         /// backend must measure again instead of interpreting another renderer's cached context.
@@ -407,6 +414,15 @@ enum FilmRender {
         of scene: Scene, state: EditState,
         negative: NegativeViewing? = nil
     ) -> DetailMeasurements? {
+        if let selection = state.selective, selection.hasSelection {
+            var base = state
+            base.selective = nil
+            guard var ground = detailMeasurements(of: scene, state: base, negative: negative),
+                  let over = detailMeasurements(of: scene, state: selection.edit.applying(to: base),
+                                                negative: negative) else { return nil }
+            ground.selected = over.storage
+            return ground
+        }
         let printingScan = printsScan(scene, state: state)
         if let backend = backend(printingScan: printingScan) {
             do {
@@ -430,6 +446,11 @@ enum FilmRender {
         report: Reporter? = nil, shouldContinue: (() -> Bool)? = nil
     ) -> RegionOutput? {
         guard let viewport = scene.viewport, shouldContinue?() != false else { return nil }
+        if let selection = state.selective, selection.hasSelection {
+            return developSelectionDetail(scene, viewport: viewport, state: state, selection: selection,
+                measurements: measurements, hdr: hdr, dynamicRange: dynamicRange, exact: exact,
+                negative: negative, report: report, shouldContinue: shouldContinue)
+        }
         if let backend = backend(printingScan: printsScan(scene, state: state)) {
             do {
                 let output = try backend.developRegion(DevelopmentRequest(scene: scene, state: state,
@@ -1177,7 +1198,8 @@ enum FilmRender {
             scene.placeSelectionMask?($0) ?? $0
         }
         return SelectiveMask.image(over: guide, extent: guide.extent, state: state,
-            subjects: nil, colorSpace: selectionColorSpace, placedSubject: subject)
+            subjects: nil, colorSpace: selectionColorSpace, placedSubject: subject,
+            longEdge: scene.viewport.map { max($0.virtualFrameSize.width, $0.virtualFrameSize.height) })
     }
 
     /// Hit testing uses the same placement as the rendered subject mask, including crop and lens.
@@ -1239,6 +1261,41 @@ enum FilmRender {
         return (Rendered(image: image, hdrImage: hdrImage),
                 collectHistogram ? selectionHistogram(image) : nil,
                 collectHistogram ? hdrImage.map(selectionHistogram) : nil)
+    }
+
+    /// The part of a photograph with a selection that its viewport shows: the photograph's print and
+    /// the selection's, each as metered over the whole, and the mask made at the part's own pixels.
+    private static func developSelectionDetail(
+        _ scene: Scene, viewport: PreviewViewport, state: EditState, selection: SelectiveState,
+        measurements: DetailMeasurements, hdr: Bool, dynamicRange: AppSettings.DynamicRange,
+        exact: Bool, negative: NegativeViewing?, report: Reporter?, shouldContinue: (() -> Bool)?
+    ) -> RegionOutput? {
+        var base = state
+        base.selective = nil
+        func print(_ state: EditState, _ measurements: DetailMeasurements) -> RegionOutput? {
+            developDetail(scene, measurements: measurements, state: state, hdr: hdr,
+                          dynamicRange: dynamicRange, exact: exact, negative: negative,
+                          report: report, shouldContinue: shouldContinue)
+        }
+        guard let selected = measurements.selected,
+              let plain = selectionSource(scene),
+              let whole = selectionMask(scene, state: selection, source: plain),
+              let ground = print(base, measurements),
+              let over = print(selection.edit.applying(to: base), DetailMeasurements(storage: selected)),
+              shouldContinue?() != false else { return nil }
+        // The mask covers the pixels around the part too, and Core Image counts from the bottom.
+        let shown = viewport.displayCropPixelRect.integral
+        let mask = whole.transformed(by: CGAffineTransform(
+            translationX: -shown.minX, y: shown.maxY - CGFloat(scene.height)))
+        guard let image = compositeSelection(ground: ground.rendered.image, over: over.rendered.image,
+                                             mask: mask, state: selection) else { return nil }
+        var hdrImage: CGImage?
+        if let groundHDR = ground.rendered.hdrImage, let overHDR = over.rendered.hdrImage {
+            guard let blended = compositeSelection(ground: groundHDR, over: overHDR, mask: mask,
+                                                   state: selection) else { return nil }
+            hdrImage = blended
+        }
+        return RegionOutput(rendered: Rendered(image: image, hdrImage: hdrImage), viewport: viewport)
     }
 
     /// Count delivered channel values, just as the ordinary develop does, in bounded row storage.

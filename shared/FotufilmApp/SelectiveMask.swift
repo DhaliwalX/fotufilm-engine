@@ -27,7 +27,8 @@ enum SelectiveMask {
                       state: SelectiveState,
                       subjects: SubjectMask.Reading?,
                       colorSpace: CGColorSpace,
-                      placedSubject: CIImage? = nil) -> CIImage? {
+                      placedSubject: CIImage? = nil,
+                      longEdge: CGFloat? = nil) -> CIImage? {
         if state.kind == .subject {
             let detected = subjects.flatMap { reading in
                 reading.mask(of: state.subjectInstance.map { IndexSet(integer: $0) }
@@ -37,7 +38,8 @@ enum SelectiveMask {
                 ?? state.subjectMask.flatMap(SubjectMask.decoded) ?? detected else { return nil }
             return SubjectMask.fitted(mask, to: source,
                                       edge: state.subjectEdge,
-                                      feather: state.subjectFeather)
+                                      feather: state.subjectFeather,
+                                      longEdge: longEdge)
         }
         guard state.samplePoint != nil else { return nil }
         let data = cube(kind: state.kind,
