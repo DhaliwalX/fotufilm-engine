@@ -221,8 +221,14 @@ void main() {
         ('Scan Correction', false),
         ('Noise', false),
       ]);
-      expect(sections(editor, Panel.light),
-          [('Light', true), ('White Balance', true), ('Color', false), ('Grade', false)]);
+      // Its lens is the one it was photographed through, with no filters on it.
+      expect(sections(editor, Panel.light), [
+        ('Light', true),
+        ('White Balance', true),
+        ('Color', false),
+        ('Grade', false),
+        ('Lens', false),
+      ]);
     });
   });
 

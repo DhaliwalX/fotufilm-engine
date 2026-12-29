@@ -17,6 +17,16 @@ struct SceneGeometry: Decodable, Equatable {
         var amount: Double?
         var profileID: String?
         var distortion = 0.0, vignetting = 0.0, redCyan = 0.0, blueYellow = 0.0
+        /// A scan evened under a light frame: the same lens dimmed that frame's corners, so its
+        /// profile's vignetting is already divided out and only the slider's is left to correct.
+        var evened = false
+        /// A scan whose light was corrected before it was read without a film: only its lines and
+        /// fringes are left, the positive's brightness being no longer the lens's light.
+        var movesOnly = false
+
+        private enum CodingKeys: String, CodingKey {
+            case enabled, amount, profileID, distortion, vignetting, redCyan, blueYellow
+        }
     }
 
     var rotation = 0
@@ -69,9 +79,10 @@ struct SceneGeometry: Decodable, Equatable {
 
     var perspectiveActive: Bool { abs(perspectiveV) > 0.001 || abs(perspectiveH) > 0.001 }
     var straightenActive: Bool { abs(straighten) > 0.001 }
-    var isIdentity: Bool {
+    var isIdentity: Bool { showsWholeFrame && lens == nil }
+    /// Whether the picture is the whole upright source, its lens corrected or not.
+    var showsWholeFrame: Bool {
         rotation == 0 && !flip && !straightenActive && !perspectiveActive && crop == Self.fullCrop
-            && lens == nil
     }
 
     /// The geometry as one affine map, as `apply` samples: the upright source's u and v as
@@ -245,6 +256,41 @@ struct SceneGeometry: Decodable, Equatable {
         let (ox, oy) = Self.map(invCrop, u, v)
         guard ox.isFinite && oy.isFinite else { return nil }
         return (ox, oy)
+    }
+
+    /// A lens table's gains by the radius on the scan they fall at, where the table has them by
+    /// the corrected picture's; nil where it changes no brightness.
+    static func sourceGains(_ lensTable: [Float]) -> [Float]? {
+        let rows = lensTable.count / 4
+        guard rows >= 2, (0..<rows).contains(where: { lensTable[$0 * 4 + 3] != 1 }) else { return nil }
+        // Green's radius, which the vignetting is measured on (`LensCorrectionStack.sample`).
+        func radius(_ row: Int) -> Float { Float(row) / Float(rows - 1) * lensTable[row * 4 + 1] }
+        var row = 0
+        return (0..<rows).map { entry in
+            let wanted = Float(entry) / Float(rows - 1)
+            while row < rows - 2, radius(row + 1) < wanted { row += 1 }
+            let from = radius(row), span = radius(row + 1) - from
+            let f = span > 0 ? min(max((wanted - from) / span, 0), 1) : 0
+            return lensTable[row * 4 + 3] * (1 - f) + lensTable[row * 4 + 7] * f
+        }
+    }
+
+    /// Multiplies RGBA pixels by `gains`, spread evenly over the half diagonal.
+    static func applyGains(_ gains: [Float], to rgba: inout [Float], width: Int, height: Int) {
+        let half = hypot(Float(width), Float(height)) / 2, last = gains.count - 1
+        rgba.withUnsafeMutableBufferPointer { pixels in
+            let pixels = pixels
+            concurrent(height) { y in
+                let dy = Float(y) + 0.5 - Float(height) / 2
+                for x in 0..<width {
+                    let t = min(1, hypot(Float(x) + 0.5 - Float(width) / 2, dy) / half) * Float(last)
+                    let lo = Int(t), hi = min(lo + 1, last), f = t - Float(lo)
+                    let gain = gains[lo] * (1 - f) + gains[hi] * f
+                    let o = (y * width + x) * 4
+                    for c in 0..<3 { pixels[o + c] *= gain }
+                }
+            }
+        }
     }
 
     /// Resamples `source` (RGBA float, `width` x `height`, the photograph as decoded) through the

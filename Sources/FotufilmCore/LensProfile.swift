@@ -72,6 +72,14 @@ public struct LensProfile: Equatable, Sendable, Codable, Identifiable {
         self.source = source
     }
 
+    /// The profile of what the lens did to lines and colours alone, for a picture whose falloff
+    /// is corrected another way.
+    public var withoutVignetting: LensProfile {
+        var profile = self
+        for i in profile.calibrations.indices { profile.calibrations[i].vignetting = .none }
+        return profile
+    }
+
     public var focalRange: ClosedRange<Float>? {
         guard let first = calibrations.first?.focalLength,
               let last = calibrations.last?.focalLength else { return nil }

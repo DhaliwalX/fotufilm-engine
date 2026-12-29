@@ -232,6 +232,15 @@ in one place (`WebNativeEdit.Negative.balance`, `.plain` and `.strayLight`):
   nothing around it, whatever it is cropped to, so a frame printed with its rebate showing is
   still read on its picture (`ApproximateNegativeScan.pictureArea`). The clear film is still
   taken from the whole scan.
+- **The lens.** A scan photographed with a camera has that lens's distortion, falloff and colour
+  fringes. In the desktop editor an edit's lens correction (`SceneGeometry.Lens`) comes before
+  the reading: the whole scan's measures (`HostNegativeScan.Lens`: clear film, holder, picture
+  gate) and the framed picture are all taken from the corrected scan. Falloff has to be corrected
+  in the scan's own light, since a corner the lens dimmed reads as denser film: without a film,
+  where the reading makes a positive of the scan, the light is put back before it and only the
+  lines and fringes are left for the framing (`movesOnly`). A light frame holds the same lens's
+  falloff, so under one a profile corrects only lines and fringes (`evened`); the Vignetting
+  slider still applies.
 - **The clear film and the holder.** Until clear film is picked it is estimated: the brightest
   of the scan, or where the scan shows its bare light through sprocket holes or around a strip,
   the film's base under that light (`ApproximateNegativeScan.estimatedFilmBase`). A holder the

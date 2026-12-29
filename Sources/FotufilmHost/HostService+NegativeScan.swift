@@ -256,6 +256,7 @@ extension HostService {
             let small = HostImage(rgba: image.scene(width: size.width, height: size.height),
                                   width: size.width, height: size.height, contentHeadroom: 1)
             small.scanSource = source
+            small.lensShot = image.lensShot
             small.untaggedScanBitDepth = image.untaggedScanBitDepth
             small.scanDecodedAsLinear = image.scanDecodedAsLinear
             image = small
@@ -303,6 +304,7 @@ extension HostService {
         let encoding = negative?.scanEncoding
         let effEncoding = scan.effectiveEncoding(for: encoding)
         prepared.image = try scan.image(light: light, encoding: encoding)
+        let lens = try scanLens(prepared.request.edit.lens, on: prepared.image)
         var devEV: Float = 0
         let stock = try prepared.edit.edit.stock.map { id -> FilmStock in
             guard let base = engine.stock(id) else {
@@ -322,7 +324,7 @@ extension HostService {
         let sampledBorder = (negative?.border?.count == 3)
         let own = try negative?.border
             ?? scan.estimatedBorder(light: light, filmBase: negative?.readsModel ?? false,
-                                    encoding: encoding)
+                                    encoding: encoding, lens: lens)
         var rawBorder = own
         if let negative, own.count == 3 {
             let film = negative.clearFilm(estimated: SIMD3(own[0], own[1], own[2]))
@@ -344,10 +346,10 @@ extension HostService {
         // When the scan is still uncropped and has no manual picture area, isolate the detected
         // exposed picture gate for frame measurement and print metering so holders, bare-backlight
         // bars and rebates never bias exposure or colour balance.
-        let detectedBoundary = try? scan.frameBoundary(light: light, encoding: encoding)
+        let detectedBoundary = try? scan.frameBoundary(light: light, encoding: encoding, lens: lens)
         let autoArea: [[Double]]?
         if negative?.pictureArea == nil,
-           framing.isIdentity,
+           framing.showsWholeFrame,
            let boundary = detectedBoundary,
            !boundary.alreadyCropped,
            boundary.hasDarkHolder || boundary.hasBrightSurround || boundary.lampTrim.any {
@@ -396,8 +398,8 @@ extension HostService {
                 }
             }
         }
-        let key = "\(framing)|\(border)|\(light ?? "")|\(effEncoding.rawValue)"
-        let wholeIdentity = framing.isIdentity
+        let key = "\(framing)|\(border)|\(light ?? "")|\(effEncoding.rawValue)|\(lens?.key ?? "")"
+        let wholeIdentity = framing.showsWholeFrame
         let preview = {
             let sizes = framing.sizes(width: image.width, height: image.height,
                                       maxEdge: HostNegativeScan.previewEdge)
@@ -408,15 +410,16 @@ extension HostService {
         if let stock {
             prepared.edit.negativeReading = try scan.reading(
                 key, stock: stock, border: border, light: light, negative: reading,
-                developmentEV: devEV, wholeIdentity: wholeIdentity, preview: preview)
+                developmentEV: devEV, wholeIdentity: wholeIdentity, lens: lens, preview: preview)
         } else {
             prepared.image = try scan.positive(key, border: border, light: light,
-                                               negative: reading, preview: preview)
+                                               negative: reading, lens: lens, preview: preview)
+            prepared.geometry.lens?.movesOnly = true
         }
         // What this frame measures for its roll, kept from the reading above.
         let (read, flare, holderLimit, frameLight, measure) = try scan.measure(
             key, border: border, light: light, negative: reading,
-            wholeIdentity: wholeIdentity, preview: preview)
+            wholeIdentity: wholeIdentity, lens: lens, preview: preview)
         var negMeasure: [String: Any] = [
             "border": (0..<3).map { Double(read[$0]) },
             // Its own clear film, for its roll's colour of it, where a roll shares one.
@@ -519,6 +522,12 @@ extension HostService {
             }
         }
         prepared.negativeMeasure = negMeasure
+    }
+
+    /// An edit's lens correction for the readings of a whole scan, nil where it changes nothing.
+    func scanLens(_ lens: SceneGeometry.Lens?, on image: HostImage) throws -> HostNegativeScan.Lens? {
+        guard let lens, let table = try lensTable(image, lens) else { return nil }
+        return HostNegativeScan.Lens(key: "\(lens)|\(table.hashValue)", table: table)
     }
 
     /// Frame boundary and clear-film-base diagnostic snapshot for a scanned negative document

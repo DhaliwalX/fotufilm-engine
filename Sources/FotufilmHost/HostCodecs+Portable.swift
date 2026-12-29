@@ -267,6 +267,7 @@ struct PortableScanDecoder: HostScanDecoder {
                               contentHeadroom: 1)
         image.scanSource = NegativeScanCapture(camera: scan.camera, kelvin: scan.sceneKelvin,
                                               white: scan.white, matrix: scan.cameraMatrix)
+        image.lensShot = scan.lensShot
         image.captureSummary = scan.summary
         return image
     }
