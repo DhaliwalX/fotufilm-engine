@@ -5,6 +5,7 @@ import 'package:fotufilm_flutter/ui/kit/fields.dart';
 import 'package:fotufilm_flutter/ui/theme/theme.dart';
 import 'package:material_ui/material_ui.dart' show MaterialApp;
 import 'package:fotufilm_flutter/ui/kit/icons.dart';
+import 'package:fotufilm_flutter/ui/kit/menu.dart';
 import 'package:fotufilm_flutter/ui/kit/popover.dart';
 
 void main() {
@@ -93,12 +94,13 @@ void main() {
 
   group('a picker with a search', () {
     /// A picker of 600 lenses; answers what was chosen.
-    Future<List<int>> picker(WidgetTester tester) async {
+    Future<List<int>> picker(WidgetTester tester,
+        {Widget Function(Widget child)? within}) async {
       final chosen = <int>[];
       await tester.pumpWidget(MaterialApp(
         home: PaletteScope(
           palette: Palette.darkPalette,
-          child: Align(
+          child: (within ?? (child) => child)(Align(
             alignment: Alignment.topLeft,
             child: SizedBox(
               width: 260,
@@ -113,7 +115,7 @@ void main() {
                 onChanged: chosen.add,
               ),
             ),
-          ),
+          )),
         ),
       ));
       await tester.tap(find.text('None'));
@@ -137,6 +139,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(chosen, [599]);
       expect(find.byType(SearchField), findsNothing);
+    });
+
+    testWidgets('on a phone waits to be tapped, and stays clear of the keyboard', (tester) async {
+      await picker(tester, within: (child) => PhoneStyle(child: child));
+      expect(tester.widget<EditableText>(find.byType(EditableText)).focusNode.hasFocus, isFalse);
+      tester.view.viewInsets = FakeViewPadding(bottom: 300 * tester.view.devicePixelRatio);
+      addTearDown(tester.view.reset);
+      await tester.tap(find.byType(EditableText));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(find.byType(SearchMenuList)).bottom, lessThanOrEqualTo(300));
+      expect(find.text('Nikon 1mm f/2.8'), findsOneWidget);
     });
 
     testWidgets('is worked from the keyboard', (tester) async {

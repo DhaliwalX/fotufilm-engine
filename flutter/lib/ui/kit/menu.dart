@@ -65,20 +65,27 @@ class MenuItem {
 }
 
 /// Opens a menu under the widget of `anchor`, its rows under a field with `search` in it to find
-/// one by typing.
+/// one by typing. The field has the keys as the menu opens, but on a phone, where they would raise
+/// the keyboard over the rows before anyone asked to search.
 void showMenu(BuildContext anchor, List<MenuItem> items,
         {bool alignEnd = false, double? width, bool matchWidth = false, bool above = false,
-        String? search}) =>
-    showAnchored(
-      anchor,
-      (context, close) => search == null
-          ? MenuList(items: items, onClose: close)
-          : SearchMenuList(items: items, placeholder: search, onClose: close),
-      alignEnd: alignEnd,
-      width: width ?? 220,
-      matchWidth: matchWidth,
-      above: above,
-    );
+        String? search}) {
+  final phone = PhoneStyle.of(anchor);
+  showAnchored(
+    anchor,
+    (context, close) => search == null
+        ? MenuList(items: items, onClose: close)
+        : SearchMenuList(
+            items: items,
+            placeholder: search,
+            autofocus: !phone,
+            onClose: close),
+    alignEnd: alignEnd,
+    width: width ?? 220,
+    matchWidth: matchWidth,
+    above: above,
+  );
+}
 
 class MenuList extends StatefulWidget {
   const MenuList({super.key, required this.items, required this.onClose});
@@ -148,9 +155,14 @@ class _MenuListState extends State<MenuList> {
 /// chooses the first, and the arrow keys go down from the field into the rows.
 class SearchMenuList extends StatefulWidget {
   const SearchMenuList(
-      {super.key, required this.items, required this.placeholder, required this.onClose});
+      {super.key,
+      required this.items,
+      required this.placeholder,
+      required this.autofocus,
+      required this.onClose});
   final List<MenuItem> items;
   final String placeholder;
+  final bool autofocus;
   final VoidCallback onClose;
 
   @override
@@ -206,7 +218,7 @@ class _SearchMenuListState extends State<SearchMenuList> {
                 child: SearchField(
                   controller: _search,
                   placeholder: widget.placeholder,
-                  autofocus: true,
+                  autofocus: widget.autofocus,
                   onSubmitted: (_) => _chooseFirst(),
                   onChanged: (_) => setState(() => _height ??= _rows.currentContext?.size?.height),
                 ),
