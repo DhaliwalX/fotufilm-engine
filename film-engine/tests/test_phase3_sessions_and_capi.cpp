@@ -1579,7 +1579,7 @@ void testLiveScanSessionParityAndZeroAllocSoak300(RenderContext& ctx) {
         std::cout << "  [PASS] LiveScanSession parity vs StillSession: linear maxDiff=" << maxDiffLin
                   << "/255, sRGB RGBA8 maxDiff=" << maxDiffSrgb << "/255\n";
 
-        // 1c. Without print tone, Screen's red correction is for simulated film only: neither scan path has it.
+        // 1c. The two scan paths agree without print tone too.
         auto plain = cfg;
         plain.print_tone.mode      = PrintToneMode::Off;
         plain.digital_output.style = DigitalReferenceStyle::ReferenceExposure;
@@ -1596,7 +1596,7 @@ void testLiveScanSessionParityAndZeroAllocSoak300(RenderContext& ctx) {
             maxDiffPlain = std::max<uint32_t>(maxDiffPlain, static_cast<uint32_t>(std::abs(int(pxStill[i]) - int(pxLiveLin[i]))));
         std::cout << "  print tone off maxDiff=" << maxDiffPlain << "/255\n";
         EXPECT_TRUE(rPlain.ok && rLivePlain.ok && maxDiffPlain <= 1u,
-                    "LiveScanSession matches StillSession with print tone off (no red correction on scans)");
+                    "LiveScanSession matches StillSession with print tone off");
 
         livePlain.releaseResources();
         liveLin.releaseResources();
@@ -1849,42 +1849,36 @@ void testScannedNegativeDenoiseRoiAllMedia(RenderContext& ctx) {
 
 } // namespace
 
-// Screen's red correction: only reds move; neutrals and other hues stay exact.
-void testScreenRedHold(RenderContext& ctx) {
-    std::cout << "--- Test: Screen red hold ---\n";
-    const auto& on = kScreenRedHoldNegative;
-    using Read = std::array<float, 3>;
-    for (const Read& r : {Read{0.0f, 0.0f, 0.0f}, Read{0.7f, 0.7f, 0.7f}, Read{-0.5f, -0.5f, -0.5f}, // neutrals
-                          Read{0.4f, -0.1f, 0.3f}, Read{0.4f, 0.2f, -0.2f}, Read{0.3f, -0.1f, -0.1f}, // green, blue, cyan
-                          Read{-0.2f, -0.2f, 0.4f}, Read{-0.1f, 0.4f, -0.1f}}) {                      // yellow, magenta
-        EXPECT_TRUE(holdScreenReds(r, on) == r, "red hold leaves neutrals and other hues exactly as read");
-    }
-    const Read red{-0.3f, 0.3f, 0.35f};
-    const Read held = holdScreenReds(red, on);
-    EXPECT_TRUE(held[0] > red[0] && held[1] < red[1] && held[2] < red[2], "red hold draws a red's records together");
-    EXPECT_TRUE(held[0] < held[1] && held[0] < held[2], "a red stays a red");
-    EXPECT_TRUE(holdScreenReds(red, kScreenRedHoldOff) == red, "red hold off is the identity");
-    const Read faint = holdScreenReds({-0.005f, 0.0f, 0.0f}, on);
-    EXPECT_TRUE(std::abs(faint[1]) < 2e-4f && std::abs(faint[2]) < 2e-4f, "near-neutrals barely move");
-
-    // End to end through the GPU table.
+// Screen shows its records through overlapping print dyes: greys keep still, strong colours give some way.
+void testScreenPrintDyes(RenderContext& ctx) {
+    std::cout << "--- Test: Screen print dyes ---\n";
     auto& dev = ctx.device();
     constexpr uint32_t N = 32;
-    auto redTex = uploadUniformRGBA32F(dev, N, N, 0.18f, 0.045f, 0.03f, "RedHoldPatch");
     auto out = dev.createTexture({N, N, 1, PixelFormat::RGBA8Unorm, TextureDim::Tex2D,
-                                  TextureUsage::RenderTarget | TextureUsage::CopySrc, "RedHoldOut"});
+                                  TextureUsage::RenderTarget | TextureUsage::CopySrc, "PrintDyesOut"});
     UnifiedGraphConfig g{};
     g.simulate.stock_id = "portra400";
     g.simulate.enable_grain = false; g.simulate.enable_halation = false;
     g.medium = SessionMediumKind::DigitalOutput;
     g.digital_output.style = DigitalReferenceStyle::ReferenceExposure;
     StillSession st(ctx);
-    EXPECT_TRUE(st.render(redTex, 0x2ED00001ull, g, out).ok, "red patch renders");
-    const auto a = readbackRGBA8(dev, out, N, N);
-    const size_t mid = (static_cast<size_t>(N / 2) * N + N / 2) * 4u;
-    std::cout << "  red patch: " << int(a[mid]) << " " << int(a[mid + 1]) << " " << int(a[mid + 2]) << "\n";
-    EXPECT_TRUE(a[mid] > a[mid + 1] + 40 && a[mid] > a[mid + 2] + 40, "red patch is still plainly red");
-    dev.destroyTexture(redTex);
+    uint64_t id = 0x2ED00001ull;
+    auto show = [&](float r, float gr, float b) -> std::array<int, 3> {
+        auto patch = uploadUniformRGBA32F(dev, N, N, r, gr, b, "PrintDyesPatch");
+        EXPECT_TRUE(st.render(patch, id++, g, out).ok, "patch renders");
+        const auto a = readbackRGBA8(dev, out, N, N);
+        dev.destroyTexture(patch);
+        const size_t mid = (static_cast<size_t>(N / 2) * N + N / 2) * 4u;
+        std::cout << "  patch: " << int(a[mid]) << " " << int(a[mid + 1]) << " " << int(a[mid + 2]) << "\n";
+        return {int(a[mid]), int(a[mid + 1]), int(a[mid + 2])};
+    };
+    const auto grey = show(0.18f, 0.18f, 0.18f);
+    EXPECT_TRUE(std::abs(grey[0] - grey[1]) <= 2 && std::abs(grey[2] - grey[1]) <= 2, "mid-grey stays neutral");
+    const auto red = show(0.18f, 0.045f, 0.03f);
+    EXPECT_TRUE(red[0] > red[1] + 40 && red[0] > red[2] + 40, "a red is still plainly red");
+    EXPECT_TRUE(red[1] > 0 && red[2] > 0, "a red print keeps some green and blue light");
+    const auto green = show(0.04f, 0.18f, 0.03f);
+    EXPECT_TRUE(green[1] > green[0] + 20 && green[1] > green[2] + 20, "a green is still plainly green");
     dev.destroyTexture(out);
 }
 
@@ -1910,7 +1904,7 @@ int main(int argc, char** argv) {
 
     testFilmLensPreGate(ctx);
     testFilmFinishing(ctx);
-    testScreenRedHold(ctx);
+    testScreenPrintDyes(ctx);
     testStillSessionProxyInvariance(ctx);
     testRollSessionConsistency(ctx);
     testStreamSessionZeroAllocSoak120(ctx);

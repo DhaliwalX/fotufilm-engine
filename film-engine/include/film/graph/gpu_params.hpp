@@ -550,7 +550,7 @@ struct alignas(16) BakeCurvesParamsGPU {
 static_assert(sizeof(BakeCurvesParamsGPU) == 112, "BakeCurvesParamsGPU layout mismatch");
 
 struct alignas(16) BakeDeliverParamsGPU {
-    uint32_t size[4] = {0u, 0u, 0u, 0u};              // xyz = nodes, w = 1: signed square root
+    uint32_t size[4] = {0u, 0u, 0u, 0u};              // xyz = nodes, w = 1: linear output, stored through deliverTableEncode
     float    film[4] = {0.0f, 0.0f, 0.0f, 0.0f};      // x = bleach bypass, y = 1 for monochrome
 };
 static_assert(sizeof(BakeDeliverParamsGPU) == 32, "BakeDeliverParamsGPU layout mismatch");

@@ -260,6 +260,31 @@ float3 applyDigitalRefColorFinishRec2020(float3 rec2020, float strength)
     return max(xyzToRec2020(outXyz), float3(0.0f));
 }
 
+// Screen's picture is a print: its three display records are amounts of cyan, magenta and yellow dye, and
+// real print dyes overlap, so a strong red also loses some of its red light and lets some green and blue
+// back. Each dye's share of the print's density at every wavelength comes from the Ektacolor Edge paper
+// dyes; the shares add up to one, so equal records are a flat spectrum and greys stay exactly where they
+// were. The 81-band integral under D65 is reduced to eight nodes (within 0.01% of it): `a` and `b` are
+// the light each node passes, and the weights sum them to linear Rec.2020.
+float3 viewThroughPrintDyes(float3 lin)
+{
+    // The records come with the print's own black (density 2.3) already taken off; the dyes overlap at the
+    // densities the print really has.
+    const float black = 0.00501187234f;
+    float3 l = log2(max(lin, float3(0.0f)) * (1.0f - black) + float3(black));
+    float4 a = exp2(l.x * float4(0.063194f, 0.023872f, 0.037438f, 0.057626f)
+                  + l.y * float4(0.060846f, 0.085864f, 0.312510f, 0.712209f)
+                  + l.z * float4(0.875960f, 0.890264f, 0.650052f, 0.230165f));
+    float4 b = exp2(l.x * float4(0.114870f, 0.323968f, 0.712156f, 0.942779f)
+                  + l.y * float4(0.836126f, 0.663240f, 0.280495f, 0.048968f)
+                  + l.z * float4(0.049004f, 0.012792f, 0.007349f, 0.008253f));
+    float3 rec2020 = float3(
+        dot(a, float4(0.027152f, 0.029486f, -0.036372f, -0.054890f)) + dot(b, float4(0.067124f, 0.236861f, 0.316888f, 0.413751f)),
+        dot(a, float4(-0.030627f, -0.035571f, 0.070885f, 0.258940f)) + dot(b, float4(0.424071f, 0.225001f, 0.084508f, 0.002793f)),
+        dot(a, float4(0.280702f, 0.507879f, 0.196346f, 0.029624f)) + dot(b, float4(-0.007068f, -0.005366f, -0.002095f, -0.000022f)));
+    return max((rec2020 - float3(black)) * (1.0f / (1.0f - black)), float3(0.0f));
+}
+
 float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOutputParams p)
 {
     float3 d3 = (p.d_max.w > 0.5f) ? float3(d.x, 0.0f, 0.0f) : d.xyz;
@@ -539,15 +564,7 @@ float3 evaluateDigitalSinglePoint(float4 d, Texture3D<float4> recvLut, DigitalOu
             return float3(lin.x);
         }
 
-        float3 rec2020 = float3(
-            dot(p.color_mat_row0.xyz, lin),
-            dot(p.color_mat_row1.xyz, lin),
-            dot(p.color_mat_row2.xyz, lin)
-        );
-        if (p.d_max.w > 0.5f) {
-            rec2020 = float3(rec2020.x);
-        }
-        return rec2020;
+        return viewThroughPrintDyes(lin);
     }
 
     float signPol = (p.polarity == 0u) ? -1.0f : 1.0f;
@@ -778,11 +795,7 @@ float3 evaluateDigitalOutputLinearStream(float4 d,
         lerp(filmHd[i0.y].w, filmHd[i0.y + 1u].w, f3.y),
         lerp(filmHd[i0.z].w, filmHd[i0.z + 1u].w, f3.z)
     );
-    return float3(
-        dot(p.color_mat_row0.xyz, lin),
-        dot(p.color_mat_row1.xyz, lin),
-        dot(p.color_mat_row2.xyz, lin)
-    );
+    return viewThroughPrintDyes(lin);
 }
 
 // Specialized fast-only 4K60 Digital Reference LUT path (no 6-point Cholesky GH or LabTone fallback
@@ -844,10 +857,6 @@ float3 evaluateDigitalOutputFastLutOnly(float4 d,
         lerp(filmHd[i0.y].w, filmHd[i0.y + 1u].w, f3.y),
         lerp(filmHd[i0.z].w, filmHd[i0.z + 1u].w, f3.z)
     );
-    return float3(
-        dot(p.color_mat_row0.xyz, lin),
-        dot(p.color_mat_row1.xyz, lin),
-        dot(p.color_mat_row2.xyz, lin)
-    );
+    return viewThroughPrintDyes(lin);
 }
 #endif

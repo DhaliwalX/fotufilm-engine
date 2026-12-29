@@ -18,7 +18,7 @@ struct StreamBakedParams {
     float4 inline_mtf;    // xyz = share of the blurred taps per layer, w > 0 = on
     float4 halo_weights;  // xyz
     float4 curve_map;     // x, y = table x per log2 exposure and offset, w > 0 = DIR on
-    float4 table_scale;   // xyz = (n - 1) / n of the deliver table, w > 0 = the table stores a square root
+    float4 table_scale;   // xyz = (n - 1) / n of the deliver table, w > 0 = the table is stored through deliverTableEncode
     float4 table_bias;    // xyz = 0.5 / n
     float4 dir_map_scale; // xyz = table y per unit of coupler inhibition, per layer
     float4 dir_map_bias;  // xyz
@@ -193,6 +193,6 @@ float4 streamDeliverBakedFrag(float4 svPos : SV_Position) : SV_Target0
 #endif
 
     float3 c = gDeliver.SampleLevel(gLinearSampler, coord, 0.0f).xyz;
-    if (gParams.table_scale.w > 0.0f) c *= abs(c);
+    if (gParams.table_scale.w > 0.0f) c = deliverTableDecode(c);
     return float4(c, 1.0f);
 }

@@ -814,6 +814,11 @@ float3 applyDisplayTransform(float3 rec2020, DisplayParams d, uint2 pixelCoord, 
         } else if (d.gamut_mode == 1u) {
             c = rec2020ToDisplayP3(c);
         }
+#ifdef FILM_BAKE_KEEPS_NEGATIVE
+        // A table of linear output keeps what lies outside the gamut, so a read across its edge does not
+        // round the corner; the read clips instead.
+        if (d.transfer_mode != 1u)
+#endif
         c = max(c, float3(0.0f));
         if (d.shoulder_knee > 1e-4f && d.shoulder_knee < 0.9999f) {
             float k = clamp(d.shoulder_knee, 0.0f, 1.0f);
@@ -846,6 +851,21 @@ float3 applyDisplayTransform(float3 rec2020, DisplayParams d, uint2 pixelCoord, 
         c = clamp(c + float3(tri * lsb), float3(0.0f), float3(1.0f));
     }
     return c;
+}
+
+// How the baked delivery table holds linear light: a signed square root that straightens out near zero.
+// Strong print colours cross the edge of the display's gamut, where one channel passes zero; a plain root is
+// so steep there that a read between two nodes came out several 8-bit steps too dark. Decoding clips.
+static const float kDeliverTableToe = 0.06f;
+
+float3 deliverTableEncode(float3 c)
+{
+    return sign(c) * (sqrt(abs(c) + kDeliverTableToe * kDeliverTableToe) - kDeliverTableToe);
+}
+
+float3 deliverTableDecode(float3 s)
+{
+    return max(s, float3(0.0f)) * (s + 2.0f * kDeliverTableToe);
 }
 
 // The light Shadows meters a pixel by: the geometric mean of its luminance and its strongest channel.

@@ -393,8 +393,7 @@ std::array<float, 3> solveDigitalAutoLevels(const FilmStats& stats,
                                             const FilmMaterial& mat,
                                             const ResolvedFilmStock* opt_stock,
                                             const AssetPackView& pack,
-                                            float callier_blend,
-                                            const ScreenRedHold& red_hold) noexcept
+                                            float callier_blend) noexcept
 {
     std::array<float, 3> shift{0.0f, 0.0f, 0.0f};
     if (stats.valid_pixel_count == 0 || mat.polarity != FilmPolarity::Negative) return shift;
@@ -452,11 +451,11 @@ std::array<float, 3> solveDigitalAutoLevels(const FilmStats& stats,
         DigitalReferenceUnmixer unmixer(paperSens);
         auto evalUnmixed = [&](const std::array<float, 3>& d) -> std::array<float, 3> {
             const auto e = evalPaperE(d);
-            return holdScreenReds(unmixer.read({
+            return unmixer.read({
                 static_cast<float>(std::log10(std::max(e[0], 1e-12) / std::max(midE[0], 1e-12))),
                 static_cast<float>(std::log10(std::max(e[1], 1e-12) / std::max(midE[1], 1e-12))),
                 static_cast<float>(std::log10(std::max(e[2], 1e-12) / std::max(midE[2], 1e-12)))
-            }), red_hold);
+            });
         };
         anchorLH = {0.0f, 0.0f, 0.0f};
         baseLH   = evalUnmixed({0.0f, 0.0f, 0.0f});
@@ -1583,9 +1582,7 @@ StillRenderResult StillSession::render(GpuTextureHandle input_tex,
                 auto optStock = ctx_.pack().resolveFilmStock(proxy_mat_->id, 0.0f);
                 digitalAutoShift = solveDigitalAutoLevels(
                     proxy_stats_, *proxy_mat_, optStock ? &(*optStock) : nullptr,
-                    ctx_.pack(), graph.digital_output.callier_blend,
-                    graph.producer == ProducerKind::Simulate && graph.print_tone.mode == PrintToneMode::Off
-                        ? kScreenRedHoldNegative : kScreenRedHoldOff);
+                    ctx_.pack(), graph.digital_output.callier_blend);
             }
         } else if (graph.medium == SessionMediumKind::DirectView && effectiveAutoExpose &&
                    proxy_mat_->polarity == FilmPolarity::Positive) {
@@ -2638,9 +2635,7 @@ bool StreamSession::prepare(uint32_t width,
                                                                        unpushedStock ? &(*unpushedStock) : nullptr,
                                                                        paperSens, cfg.digital_output.callier_blend,
                                                                        applyToe, nullptr,
-                                                                       cfg.digital_output.receiver_bands_nm,
-                                                                       useLabRefV2 ? kScreenRedHoldOff
-                                                                                   : kScreenRedHoldNegative);
+                                                                       cfg.digital_output.receiver_bands_nm);
             if (!lut_film_to_recv_.valid()) return fail("failed to build DigitalReference receiver LUT");
             pin_film_to_recv_ = SpectralLUTCache::ScopedPin(lutCache, lut_film_to_recv_);
             silver_attn_ = SpectralLUTCache::computeSilverReceiverAttenuation(*stock_.material, paperSens, eqEnergy,
@@ -2773,7 +2768,7 @@ bool StreamSession::prepare(uint32_t width,
                 *stock_.material, unpushed_stock_ ? &(*unpushed_stock_) : &stock_,
                 *printStock->material, printStock->hd_curves, printStock->spectral_sensitivities,
                 printerLamp, illuminantXenonProjectionNorm(), {0.0f, 0.0f, 0.0f},
-                cfg.transmission_print.callier_blend, printStock->curves_are_status_a, useLadW, effPc);
+                cfg.transmission_print.callier_blend, printStock->curves_are_status_a, printStock->curves_are_status_a, useLadW, effPc);
         }
         std::array<float, 3> effTiming = {cScale[0] * baseTiming[0], cScale[1] * baseTiming[1], cScale[2] * baseTiming[2]};
         lut_film_to_recv_ = lutCache.getOrBuildFilmToReceiverLUT(*stock_.material, printStock->spectral_sensitivities,
@@ -2876,17 +2871,17 @@ bool StreamSession::prepare(uint32_t width,
         std::array<float, 3> targetLogH{0.0f, 0.0f, 0.0f};
         auto ra4Timing = computeSourceToRa4TimingOffset(*stock_.material, *paperMat, paperCurves, paperSens,
                                                         timingLamp, viewLamp, cfg.paper_color.callier_blend,
-                                                        paper->curves_are_status_a, &prepared_paper_mid_logh_,
+                                                        paper->curves_exclude_base, &prepared_paper_mid_logh_,
                                                         &srcMidLogE, &targetLogH);
         const float effPc = std::max(cfg.paper_color.print_correction, cfg.simulate.print_correction);
         std::array<float, 3> cScale = {1.0f, 1.0f, 1.0f};
         if (!usePr && effPc > 1e-5f) {
-            const Spectrum81 refView = paper->curves_are_status_a ? illuminantDaylightNorm(5003.0f) : viewLamp;
+            const Spectrum81 refView = paper->curves_exclude_base ? illuminantDaylightNorm(5003.0f) : viewLamp;
             cScale = computeNeutralPrintingBalance(
                 *stock_.material, unpushed_stock_ ? &(*unpushed_stock_) : &stock_,
                 *paperMat, paperCurves, paperSens,
                 timingLamp, refView, targetLogH, cfg.paper_color.callier_blend,
-                paper->curves_are_status_a, false, effPc);
+                false, paper->curves_exclude_base, false, effPc);
             for (int c = 0; c < 3; ++c) {
                 ra4Timing[c] = targetLogH[c] - cScale[c] * srcMidLogE[c];
             }
@@ -2899,7 +2894,7 @@ bool StreamSession::prepare(uint32_t width,
         pin_film_to_recv_ = SpectralLUTCache::ScopedPin(lutCache, lut_film_to_recv_);
 
         lut_print_to_xyz_ = lutCache.getOrBuildPrintToXYZLUT(*paperMat, viewLamp, false, true, 0.0f, nullptr, false,
-                                                             paper->curves_are_status_a, false, effSurfRefl);
+                                                             false, false, effSurfRefl);
         if (!lut_print_to_xyz_.valid()) return fail("failed to build ReflectionPaperColor XYZ LUT");
         pin_print_to_xyz_ = SpectralLUTCache::ScopedPin(lutCache, lut_print_to_xyz_);
 
@@ -3053,7 +3048,7 @@ bool StreamSession::prepare(uint32_t width,
 
         const Spectrum81 viewLamp = viewingLampForKelvin(cfg.paper_vc.viewing_kelvin);
         lut_print_to_xyz_ = lutCache.getOrBuildPrintToXYZLUT(*paperMat, viewLamp, false, true, 0.0f, nullptr, false,
-                                                             paperMat->curves_are_status_a, false, effSurfRefl);
+                                                             false, false, effSurfRefl);
         if (!lut_print_to_xyz_.valid()) return fail("failed to build ReflectionPaperVC XYZ LUT");
         pin_print_to_xyz_ = SpectralLUTCache::ScopedPin(lutCache, lut_print_to_xyz_);
 
@@ -5867,8 +5862,7 @@ StreamFrameResult StreamSession::renderFrameImpl(GpuTextureHandle scene_tex,
             } else {
                 const ResolvedFilmStock* unpushedPtr = unpushed_stock_ ? &(*unpushed_stock_) : &stock_;
                 ema_digital_shift_ = solveDigitalAutoLevels(
-                    ema_stats_, *stock_.material, unpushedPtr, ctx_.pack(), cfg.digital_output.callier_blend,
-                    prepared_digital_lab_tone_ ? kScreenRedHoldOff : kScreenRedHoldNegative);
+                    ema_stats_, *stock_.material, unpushedPtr, ctx_.pack(), cfg.digital_output.callier_blend);
                 ema_ev_offset_ = 0.0f;
             }
         } else if (isNegDigitalRef) {
@@ -6651,7 +6645,7 @@ bool LiveScanSession::prepare(uint32_t width,
                 *material_, optStock,
                 *printStock->material, printStock->hd_curves, printStock->spectral_sensitivities,
                 printerLamp, illuminantXenonProjectionNorm(), {0.0f, 0.0f, 0.0f},
-                graph.transmission_print.callier_blend, printStock->curves_are_status_a, useLadW,
+                graph.transmission_print.callier_blend, printStock->curves_are_status_a, printStock->curves_are_status_a, useLadW,
                 graph.transmission_print.print_correction);
         }
         std::array<float, 3> effTiming = {cScale[0] * baseTiming[0], cScale[1] * baseTiming[1], cScale[2] * baseTiming[2]};
@@ -6729,16 +6723,16 @@ bool LiveScanSession::prepare(uint32_t width,
         std::array<float, 3> targetLogH{0.0f, 0.0f, 0.0f};
         auto ra4Timing = computeSourceToRa4TimingOffset(*material_, *paperMat, paperCurves, paperSens,
                                                         timingLamp, viewLamp, graph.paper_color.callier_blend,
-                                                        paper->curves_are_status_a, &prepared_paper_mid_logh_,
+                                                        paper->curves_exclude_base, &prepared_paper_mid_logh_,
                                                         &srcMidLogE, &targetLogH);
         std::array<float, 3> cScale = {1.0f, 1.0f, 1.0f};
         if (!usePr && graph.paper_color.print_correction > 1e-5f) {
-            const Spectrum81 refView = paper->curves_are_status_a ? illuminantDaylightNorm(5003.0f) : viewLamp;
+            const Spectrum81 refView = paper->curves_exclude_base ? illuminantDaylightNorm(5003.0f) : viewLamp;
             cScale = computeNeutralPrintingBalance(
                 *material_, optStock,
                 *paperMat, paperCurves, paperSens,
                 timingLamp, refView, targetLogH, graph.paper_color.callier_blend,
-                paper->curves_are_status_a, false, graph.paper_color.print_correction);
+                false, paper->curves_exclude_base, false, graph.paper_color.print_correction);
             for (int c = 0; c < 3; ++c) {
                 ra4Timing[c] = targetLogH[c] - cScale[c] * srcMidLogE[c];
             }
@@ -6750,7 +6744,7 @@ bool LiveScanSession::prepare(uint32_t width,
         pin_film_to_recv_ = SpectralLUTCache::ScopedPin(lutCache, lut_film_to_recv_);
 
         lut_print_to_xyz_ = lutCache.getOrBuildPrintToXYZLUT(*paperMat, viewLamp, false, true, 0.0f, nullptr, false,
-                                                             paper->curves_are_status_a, false, effSurfRefl);
+                                                             false, false, effSurfRefl);
         if (!lut_print_to_xyz_.valid()) return fail("failed to build ReflectionPaperColor XYZ LUT");
         pin_print_to_xyz_ = SpectralLUTCache::ScopedPin(lutCache, lut_print_to_xyz_);
 

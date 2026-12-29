@@ -1557,9 +1557,14 @@ std::optional<ResolvedReflectionPaper> AssetPackView::resolveReflectionPaper(std
             }
             DensityBasis basis = compBasis.value_or(DensityBasis::AnalyticalNet);
             if (!out.is_monochrome && rc.curves.size() == 3 && basis == DensityBasis::StatusA) {
-                // Retain exact net Status A reflection densities so PrintToXYZLUT performs full 3D nonnegative
-                // Status A unmixing across saturated off-neutral dye combinations (avoiding 1D neutral chroma crush).
-                out.curves_are_status_a = true;
+                // The sheet's three curves are one neutral wedge read through Status A filters, each filter
+                // seeing all three overlapping dyes. Unmix the wedge once into the amount of dye each layer
+                // forms at each exposure. Unmixing every colour's readings instead would cancel the overlap
+                // the real paper has, and print strong colours stronger than it can.
+                std::array<SampledCurve1D, 3> triple = {rc.curves[0], rc.curves[1], rc.curves[2]};
+                if (!unmixCurveTripleInPlace(triple, basis, out.unit_dyes, Spectrum81{})) return std::nullopt;
+                rc.curves = {std::move(triple[0]), std::move(triple[1]), std::move(triple[2])};
+                out.curves_exclude_base = true;
             } else if (!out.is_monochrome && rc.curves.size() == 3 && basis != DensityBasis::AnalyticalNet) {
                 std::array<SampledCurve1D, 3> triple = {rc.curves[0], rc.curves[1], rc.curves[2]};
                 if (!unmixCurveTripleInPlace(triple, basis, out.unit_dyes, paperBaseDensity)) return std::nullopt;
