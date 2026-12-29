@@ -228,7 +228,7 @@
       "text" : "Not yet examined"
     }
   ],
-  "bridgeSlotCount" : 78,
+  "bridgeSlotCount" : 79,
   "bridgeSlots" : [
     "EXPOSURE_EV",
     "TEMPERATURE",
@@ -307,7 +307,8 @@
     "PRINT_EXPOSURE",
     "PRINT_CYAN",
     "PRINT_MAGENTA",
-    "PRINT_YELLOW"
+    "PRINT_YELLOW",
+    "EMULSION_GLOW"
   ],
   "controls" : [
     {
@@ -1348,13 +1349,35 @@
       ],
       "field" : "emulsionGlow",
       "group" : "film",
+      "host" : {
+        "animates" : true,
+        "bridge" : "identity",
+        "clampMax" : 2,
+        "clampMin" : 0,
+        "composed" : false,
+        "delta" : 0.01,
+        "group" : "halation",
+        "hint" : "Vogel only: scales the light the emulsion scatters sideways, which melts a bright edge into the darker area beside it. 1 is the film's own figure, higher scatters more light and carries it farther, and 0 switches it off. It is separate from Halation, the light the film base returns.",
+        "kind" : "double",
+        "label" : "Emulsion Glow",
+        "max" : 2,
+        "min" : 0,
+        "ofxName" : "emulsionGlow",
+        "order" : 5,
+        "paramOffset" : 0,
+        "paramScale" : 1,
+        "secret" : false,
+        "slot" : 78,
+        "slotSymbol" : "EMULSION_GLOW",
+        "value" : 1,
+        "zeroLeavesEngineDefault" : false
+      },
       "kind" : "slider",
       "omitted" : {
         "android" : "not yet offered in the Android editor",
         "cli" : "the command line does not render with Vogel",
         "desktop" : "not yet offered in the iPad editor",
-        "finalcut" : "not yet offered in plugin hosts",
-        "resolve" : "not yet offered in plugin hosts"
+        "finalcut" : "not yet offered in plugin hosts"
       },
       "persistedKey" : "emulsionGlow",
       "scale" : {
@@ -1374,6 +1397,7 @@
       "storedNeutral" : 1,
       "surfaces" : [
         "app",
+        "resolve",
         "web"
       ],
       "title" : "Emulsion Glow",

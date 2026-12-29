@@ -353,7 +353,8 @@ final class EditorControlCatalogueTests: XCTestCase {
         XCTAssertTrue(glow.contains(.halation))
         for field: EditorControlField in [.emulsionGlow, .lensSoftness, .outputSoftness] {
             let control = try XCTUnwrap(EditorControlCatalogue.control(field))
-            XCTAssertEqual(control.surfaces, [.app, .web], field.rawValue)
+            XCTAssertEqual(control.surfaces, field == .emulsionGlow ? [.app, .resolve, .web] : [.app, .web],
+                           field.rawValue)
             XCTAssertEqual(control.web, .profile, field.rawValue)
         }
     }
