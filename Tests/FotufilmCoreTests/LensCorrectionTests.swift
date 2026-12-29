@@ -442,4 +442,19 @@ final class LensAdjustmentTests: XCTestCase {
         XCTAssertTrue(LensAdjustment(redCyan: 0.5).correction
             .distortion.isIdentity)
     }
+
+    /// A scan evened under a light frame keeps a profile's geometry and leaves its falloff out.
+    func testAProfileWithoutVignettingKeepsTheRest() {
+        let profile = LensProfile(maker: "Test", model: "Macro 60mm", calibrations: [
+            LensCalibration(focalLength: 60, distortion: .poly3(k1: -0.05),
+                            vignetting: .radial(k1: -0.5, k2: 0, k3: 0),
+                            lateralChroma: .linear(red: 1.001, blue: 0.999)),
+        ])
+        let whole = profile.correction(focalLength: 60, aperture: nil)
+        let rest = profile.withoutVignetting.correction(focalLength: 60, aperture: nil)
+        XCTAssertFalse(whole.vignetting.isIdentity)
+        XCTAssertTrue(rest.vignetting.isIdentity)
+        XCTAssertEqual(rest.distortion, whole.distortion)
+        XCTAssertEqual(rest.lateralChroma, whole.lateralChroma)
+    }
 }

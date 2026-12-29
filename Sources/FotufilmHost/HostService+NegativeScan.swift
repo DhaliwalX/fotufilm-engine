@@ -256,6 +256,7 @@ extension HostService {
             let small = HostImage(rgba: image.scene(width: size.width, height: size.height),
                                   width: size.width, height: size.height, contentHeadroom: 1)
             small.scanSource = source
+            small.lensShot = image.lensShot
             small.untaggedScanBitDepth = image.untaggedScanBitDepth
             small.scanDecodedAsLinear = image.scanDecodedAsLinear
             image = small
@@ -303,6 +304,7 @@ extension HostService {
         let encoding = negative?.scanEncoding
         let effEncoding = scan.effectiveEncoding(for: encoding)
         prepared.image = try scan.image(light: light, encoding: encoding)
+        let lens = try scanLens(prepared.request.edit.lens, on: prepared.image)
         var devEV: Float = 0
         let stock = try prepared.edit.edit.stock.map { id -> FilmStock in
             guard let base = engine.stock(id) else {
@@ -322,7 +324,7 @@ extension HostService {
         let sampledBorder = (negative?.border?.count == 3)
         let own = try negative?.border
             ?? scan.estimatedBorder(light: light, filmBase: negative?.readsModel ?? false,
-                                    encoding: encoding)
+                                    encoding: encoding, lens: lens)
         var rawBorder = own
         if let negative, own.count == 3 {
             let film = negative.clearFilm(estimated: SIMD3(own[0], own[1], own[2]))
@@ -341,13 +343,15 @@ extension HostService {
         // instead, whatever the frame is cropped to.
         let image = prepared.image
         var framing = prepared.request.edit.snapped(width: image.width, height: image.height)
+        framing.filmLens = try filmLens(prepared, scan: scan, lens: lens, border: border, stock: stock)
+        prepared.geometry.filmLens = framing.filmLens
         // When the scan is still uncropped and has no manual picture area, isolate the detected
         // exposed picture gate for frame measurement and print metering so holders, bare-backlight
         // bars and rebates never bias exposure or colour balance.
-        let detectedBoundary = try? scan.frameBoundary(light: light, encoding: encoding)
+        let detectedBoundary = try? scan.frameBoundary(light: light, encoding: encoding, lens: lens)
         let autoArea: [[Double]]?
         if negative?.pictureArea == nil,
-           framing.isIdentity,
+           framing.showsWholeFrame,
            let boundary = detectedBoundary,
            !boundary.alreadyCropped,
            boundary.hasDarkHolder || boundary.hasBrightSurround || boundary.lampTrim.any {
@@ -396,8 +400,9 @@ extension HostService {
                 }
             }
         }
-        let key = "\(framing)|\(border)|\(light ?? "")|\(effEncoding.rawValue)"
-        let wholeIdentity = framing.isIdentity
+        let key = "\(framing)|\(border)|\(light ?? "")|\(effEncoding.rawValue)|\(lens?.key ?? "")"
+        // The whole scan's own preview has the film camera's lens still in it.
+        let wholeIdentity = framing.showsWholeFrame && framing.filmLens == nil
         let preview = {
             let sizes = framing.sizes(width: image.width, height: image.height,
                                       maxEdge: HostNegativeScan.previewEdge)
@@ -408,15 +413,18 @@ extension HostService {
         if let stock {
             prepared.edit.negativeReading = try scan.reading(
                 key, stock: stock, border: border, light: light, negative: reading,
-                developmentEV: devEV, wholeIdentity: wholeIdentity, preview: preview)
+                developmentEV: devEV, wholeIdentity: wholeIdentity, lens: lens, preview: preview)
         } else {
             prepared.image = try scan.positive(key, border: border, light: light,
-                                               negative: reading, preview: preview)
+                                               negative: reading, lens: lens, preview: preview)
+            prepared.geometry.lens?.movesOnly = true
+            // The positive is the light the lens let through.
+            prepared.geometry.filmLens?.light = .scene
         }
         // What this frame measures for its roll, kept from the reading above.
         let (read, flare, holderLimit, frameLight, measure) = try scan.measure(
             key, border: border, light: light, negative: reading,
-            wholeIdentity: wholeIdentity, preview: preview)
+            wholeIdentity: wholeIdentity, lens: lens, preview: preview)
         var negMeasure: [String: Any] = [
             "border": (0..<3).map { Double(read[$0]) },
             // Its own clear film, for its roll's colour of it, where a roll shares one.
@@ -519,6 +527,50 @@ extension HostService {
             }
         }
         prepared.negativeMeasure = negMeasure
+    }
+
+    /// The film camera's lens as an edit sets it, placed on the picture it exposed: the picked
+    /// picture area, or the picture gate the scan shows, or the whole scan where it shows none.
+    /// `lens` is the scan's own, corrected first; `stock` says how steeply the film's density
+    /// follows the light the lens lost, and `border` where it starts, without which only lines
+    /// and fringes are corrected. Nil where it changes nothing.
+    func filmLens(_ prepared: Prepared, scan: HostNegativeScan, lens: HostNegativeScan.Lens?,
+                  border: [Float]?, stock: FilmStock?) throws -> SceneGeometry.FilmLens? {
+        guard let negative = prepared.edit.edit.negative, let setting = negative.filmLens,
+              setting.enabled, let table = try filmLensTable(setting) else { return nil }
+        let geometry = prepared.request.edit
+        let (width, height) = (prepared.image.width, prepared.image.height)
+        var corners = SceneGeometry.fullCrop.map { SIMD2($0[0], $0[1]) }
+        if let area = negative.pictureArea {
+            let oriented = geometry.rotation % 2 == 0 ? (width, height) : (height, width)
+            corners = area.map { geometry.uprightPoint(SIMD2($0[0], $0[1]), orientedSize: oriented) }
+        } else if let gate = try? scan.frameBoundary(light: negative.lightFrame,
+                                                     encoding: negative.scanEncoding, lens: lens),
+                  !gate.alreadyCropped {
+            corners = gate.pictureQuad.points.map { SIMD2(Double($0.x), Double($0.y)) }
+        }
+        let size = SIMD2(Double(width), Double(height))
+        var light = SceneGeometry.FilmLens.Light.none
+        if let border, border.count == 3 {
+            light = .density(border: SIMD3(border[0], border[1], border[2]),
+                             gamma: Self.contrast(of: stock))
+        }
+        return .init(corners: corners.map { $0 * size }, size: size, table: table, light: light)
+    }
+
+    /// Each record's density per decade of exposure across a stop and a half either side of
+    /// mid-grey, or a typical colour negative's where the scan is read without a film.
+    static func contrast(of stock: FilmStock?) -> SIMD3<Float> {
+        guard let stock, stock.curves.count == 3 else { return SIMD3(repeating: PlainNegativeScan.gamma) }
+        let slopes = stock.curves.map { $0.density(logExposure: 0.5) - $0.density(logExposure: -0.5) }
+        return SIMD3(slopes[0], slopes[1], slopes[2])
+            .clamped(lowerBound: SIMD3(repeating: 0.3), upperBound: SIMD3(repeating: 1.2))
+    }
+
+    /// An edit's lens correction for the readings of a whole scan, nil where it changes nothing.
+    func scanLens(_ lens: SceneGeometry.Lens?, on image: HostImage) throws -> HostNegativeScan.Lens? {
+        guard let lens, let table = try lensTable(image, lens) else { return nil }
+        return HostNegativeScan.Lens(key: "\(lens)|\(table.hashValue)", table: table)
     }
 
     /// Frame boundary and clear-film-base diagnostic snapshot for a scanned negative document

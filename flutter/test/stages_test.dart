@@ -221,8 +221,14 @@ void main() {
         ('Scan Correction', false),
         ('Noise', false),
       ]);
-      expect(sections(editor, Panel.light),
-          [('Light', true), ('White Balance', true), ('Color', false), ('Grade', false)]);
+      // Its lens is the one it was photographed through, with no filters on it.
+      expect(sections(editor, Panel.light), [
+        ('Light', true),
+        ('White Balance', true),
+        ('Color', false),
+        ('Grade', false),
+        ('Lens', false),
+      ]);
     });
   });
 
@@ -314,6 +320,49 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Saturation'), findsNothing);
       expect(settings.get<Map>('inspectorSections'), isNull);
+    });
+
+    testWidgets('a negative has the lens it was scanned through, and the one its film was exposed by',
+        (tester) async {
+      final editor = (await showing(scanned))..setPanel(Panel.light);
+      editor.lens.profiles = [
+        {'id': 'zoom', 'maker': 'Nikon', 'model': '35-70mm', 'cropFactor': 1, 'calibrations': [
+          for (final focal in [35, 70])
+            for (final f in [3.3, 8]) {'focalLength': focal, 'aperture': f},
+        ]},
+      ];
+      await pumpInspector(tester, editor);
+      await tester.ensureVisible(find.text('Lens'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Lens'));
+      await tester.pumpAndSettle();
+      expect(find.text('Scanning Lens'), findsOneWidget);
+      expect(find.text('Film Lens Profile'), findsNothing);
+      Json lens() => (editor.edit['negative'] as Map)['filmLens'] as Json;
+      Section section() => lensAndFiltersSection(InspectorControls(editor));
+      expect(section().changed, isFalse);
+      SwitchRow row() => tester.widget(
+          find.byWidgetPredicate((w) => w is SwitchRow && w.label == 'Film Camera Lens'));
+      expect(row().value, isFalse);
+      row().onChanged(true);
+      await tester.pumpAndSettle();
+      expect(section().changed, isTrue);
+      expect(find.text('Film Lens Profile'), findsOneWidget);
+      // A zoom's focal length, and an aperture, are asked for once its profile is chosen.
+      expect(find.byKey(const ValueKey('filmLensFocalLength')), findsNothing);
+      tester
+          .widget<PickerField<String?>>(find.byType(PickerField<String?>))
+          .onChanged('zoom');
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('filmLensFocalLength')), findsOneWidget);
+      final aperture = tester.widget<PickerField<double?>>(find.byType(PickerField<double?>));
+      expect([for (final o in aperture.options) o.label], ['Not Known', 'f/3.3', 'f/8']);
+      aperture.onChanged(8);
+      expect([lens()['profileID'], lens()['focalLength'], lens()['aperture']], ['zoom', null, 8]);
+      expect(tester.takeException(), isNull);
+      section().onReset!();
+      expect((editor.edit['negative'] as Map).containsKey('filmLens'), isFalse);
+      expect(section().changed, isFalse);
     });
 
     testWidgets('a canvas tool stands in the stages\' place, with the way back and Done',

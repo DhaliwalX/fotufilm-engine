@@ -37,6 +37,18 @@ final class WebNativeEditNegativeReadingTests: XCTestCase {
         }
     }
 
+    /// The film camera's lens keeps what was set of it, and an edit made before it has none.
+    func testTheFilmCamerasLensIsKept() throws {
+        let edit = Negative(filmLens: .init(profileID: "a", focalLength: 35, aperture: 2.8,
+                                            distortion: 0.2))
+        XCTAssertEqual(try JSONDecoder().decode(Negative.self, from: JSONEncoder().encode(edit)), edit)
+        XCTAssertNil(try JSONDecoder().decode(Negative.self, from: Data("{}".utf8)).filmLens)
+        // As the editor writes it, with what was not set as null.
+        let written = #"{"filmLens": {"enabled": true, "amount": 1, "profileID": null, "aperture": null, "distortion": 0.2}}"#
+        XCTAssertEqual(try JSONDecoder().decode(Negative.self, from: Data(written.utf8)).filmLens,
+                       .init(amount: 1, distortion: 0.2))
+    }
+
     /// A frame whose roll measured the average its frames come to is balanced on the roll
     /// unless its edit says otherwise; a roll kept before that leaves it on itself, as it was.
     func testAFrameIsBalancedOnItsRollOnceTheRollKeepsItsAverage() throws {

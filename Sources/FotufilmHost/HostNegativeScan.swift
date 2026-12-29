@@ -13,6 +13,14 @@ import FotufilmImaging
 /// a film needs. The editor frames it like any photograph; each develop reads the framed scan as
 /// the edit's film and prints it (`NegativeScanPrint.Reading`). The scan is linear Rec. 2020.
 final class HostNegativeScan {
+    /// The correction of the lens a scan was photographed through, as an edit sets it: the
+    /// resampling table `SceneGeometry.apply` takes, and what names it in the caches. Everything
+    /// read off the whole scan is read off the corrected one, which is what is framed and printed.
+    struct Lens {
+        let key: String
+        let table: [Float]
+    }
+
     /// The scan as decoded.
     let scan: HostImage
     /// The light frames an edit may name, by id (`HostNegativeLightFrames`).
@@ -30,6 +38,8 @@ final class HostNegativeScan {
     private var lit: (key: String, image: HostImage)?
     /// The whole scan drawn down to 512 px for readings, by light frame id.
     private var wholePreviews: [String: ImageBuffer] = [:]
+    /// The newest lens correction's whole scan, by the key of its readings.
+    private var correctedPreview: (key: String, planes: ImageBuffer)?
     private var estimates: [String: [Float]] = [:]
     private var boundaries: [String: NegativeFrameBoundary.Result?] = [:]
     /// Framings drawn down for their readings, with their average light, by their keys.
@@ -142,6 +152,7 @@ final class HostNegativeScan {
                             contentHeadroom: 1, alreadyOpaque: true)
         }
         out.scanSource = scan.scanSource
+        out.lensShot = scan.lensShot
         out.untaggedScanBitDepth = scan.untaggedScanBitDepth
         out.scanDecodedAsLinear = wantLinear
         lock.withLock { encoded = (eff, out) }
@@ -164,10 +175,13 @@ final class HostNegativeScan {
     /// The scan prepared by the engine (`NegativeScanPreparation`), operating at the working
     /// copy's resolution and re-applying `light`/`plain` on demand if full-resolution decode is
     /// requested for export or deep zoom.
+    /// `lens` puts back the light the lens lost toward the corners before either.
     private func prepared(source: HostImage, light: NegativeLightFrame?,
-                          plain: PlainNegativeScan?) throws -> HostImage {
+                          plain: PlainNegativeScan?, lens: Lens? = nil) throws -> HostImage {
         let (workW, workH) = source.workingSize
+        let falloff = lens.flatMap { SceneGeometry.sourceGains($0.table) }
         var rgba = source.scene(width: workW, height: workH)
+        if let falloff { SceneGeometry.applyGains(falloff, to: &rgba, width: workW, height: workH) }
         try NegativeScanPreparation.prepare(
             &rgba, width: workW, height: workH,
             light: light.map { ($0.width, $0.height, $0.gains) }, plain: plain)
@@ -181,6 +195,10 @@ final class HostNegativeScan {
             if let decodeLarger = source.decodeLarger {
                 out.decodeLarger = { longEdge in
                     var larger = try decodeLarger(longEdge)
+                    if let falloff {
+                        SceneGeometry.applyGains(falloff, to: &larger.rgba,
+                                                 width: larger.width, height: larger.height)
+                    }
                     try NegativeScanPreparation.prepare(
                         &larger.rgba, width: larger.width, height: larger.height,
                         light: light.map { ($0.width, $0.height, $0.gains) }, plain: plain)
@@ -191,13 +209,40 @@ final class HostNegativeScan {
             out = HostImage(rgba: rgba, width: workW, height: workH,
                             contentHeadroom: 1, alreadyOpaque: true)
         }
+        out.lensShot = source.lensShot
         return out
     }
 
-    /// The whole scan drawn down to 512 px for readings, cached per encoding and light frame.
+    /// What names a reading of the whole scan in the caches.
+    private func scanKey(_ id: String?, _ encoding: ApproximateNegativeScan.ScanEncoding?,
+                         _ lens: Lens?) -> String {
+        "\(effectiveEncoding(for: encoding).rawValue)|\(id ?? "")"
+            + (lens.map { "|\($0.key)" } ?? "")
+    }
+
+    /// The whole scan drawn down to 512 px for readings, cached per encoding, light frame and
+    /// lens correction.
     func wholePreview(light id: String? = nil,
-                      encoding: ApproximateNegativeScan.ScanEncoding? = nil) throws -> ImageBuffer {
-        let key = "\(effectiveEncoding(for: encoding).rawValue)|\(id ?? "")"
+                      encoding: ApproximateNegativeScan.ScanEncoding? = nil,
+                      lens: Lens? = nil) throws -> ImageBuffer {
+        let key = scanKey(id, encoding, lens)
+        if let lens {
+            if let kept = lock.withLock({ correctedPreview }), kept.key == key { return kept.planes }
+            let whole = try wholePreview(light: id, encoding: encoding)
+            let size = (whole.width, whole.height)
+            var rgba = [Float](repeating: 1, count: whole.width * whole.height * 4)
+            for c in 0..<3 { for i in 0..<(whole.width * whole.height) {
+                rgba[i * 4 + c] = whole.planes[c][i]
+            } }
+            // Bilinear: a sharper kernel's ringing would push past any pixel of the scan.
+            let corrected = Self.planes(
+                SceneGeometry().apply(rgba, width: whole.width, height: whole.height,
+                                      orientedSize: size, output: size,
+                                      lensTable: lens.table, draft: true),
+                width: whole.width, height: whole.height)
+            lock.withLock { correctedPreview = (key, corrected) }
+            return corrected
+        }
         if let kept = lock.withLock({ wholePreviews[key] }) { return kept }
         let built = Self.preview(try image(light: id, encoding: encoding))
         lock.withLock {
@@ -208,14 +253,14 @@ final class HostNegativeScan {
     }
 
     /// Border-independent, deskew-aware frame boundary detection on the scan's whole preview,
-    /// cached per encoding and light frame.
+    /// cached per encoding, light frame and lens correction.
     func frameBoundary(
         light id: String?,
-        encoding: ApproximateNegativeScan.ScanEncoding? = nil
+        encoding: ApproximateNegativeScan.ScanEncoding? = nil, lens: Lens? = nil
     ) throws -> NegativeFrameBoundary.Result? {
-        let key = "\(effectiveEncoding(for: encoding).rawValue)|\(id ?? "")"
+        let key = scanKey(id, encoding, lens)
         if let kept = lock.withLock({ boundaries[key] }) { return kept }
-        let preview = try wholePreview(light: id, encoding: encoding)
+        let preview = try wholePreview(light: id, encoding: encoding, lens: lens)
         let detected = NegativeFrameBoundary.detect(preview: preview)
         lock.withLock {
             if boundaries.count >= 6 { boundaries.removeAll() }
@@ -230,26 +275,29 @@ final class HostNegativeScan {
     /// past the film (`ApproximateNegativeScan.estimatedFilmBase`, reusing `frameBoundary`).
     func estimatedBorder(
         light id: String?, filmBase: Bool = false,
-        encoding: ApproximateNegativeScan.ScanEncoding? = nil
+        encoding: ApproximateNegativeScan.ScanEncoding? = nil, lens: Lens? = nil
     ) throws -> [Float] {
-        let key = "\(effectiveEncoding(for: encoding).rawValue)|\(id ?? "")|\(filmBase)"
+        let key = "\(scanKey(id, encoding, lens))|\(filmBase)"
         if let estimate = lock.withLock({ estimates[key] }) { return estimate }
         let estimate: SIMD3<Float>?
         if filmBase {
-            if let boundary = try frameBoundary(light: id, encoding: encoding),
+            if let boundary = try frameBoundary(light: id, encoding: encoding, lens: lens),
                let base = boundary.estimatedBase {
                 estimate = base
             } else {
                 estimate = ApproximateNegativeScan.estimatedFilmBase(
-                    preview: try wholePreview(light: id, encoding: encoding))
+                    preview: try wholePreview(light: id, encoding: encoding, lens: lens))
             }
         } else {
             estimate = ApproximateNegativeScan.estimatedBorder(
-                preview: try wholePreview(light: id, encoding: encoding))
+                preview: try wholePreview(light: id, encoding: encoding, lens: lens))
         }
         guard let estimate else { throw Self.invalidBorder }
         let border = [estimate.x, estimate.y, estimate.z]
-        lock.withLock { estimates[key] = border }
+        lock.withLock {
+            if estimates.count >= 16 { estimates.removeAll() }
+            estimates[key] = border
+        }
         return border
     }
 
@@ -258,12 +306,12 @@ final class HostNegativeScan {
     /// nil where the scan shows no holder.
     func holder(
         border: SIMD3<Float>, light id: String?,
-        encoding: ApproximateNegativeScan.ScanEncoding? = nil
+        encoding: ApproximateNegativeScan.ScanEncoding? = nil, lens: Lens? = nil
     ) throws -> (light: SIMD3<Float>, stray: SIMD3<Float>, limit: Float)? {
-        let key = "\(effectiveEncoding(for: encoding).rawValue)|\(id ?? "")|\(border)"
+        let key = "\(scanKey(id, encoding, lens))|\(border)"
         if let kept = lock.withLock({ holders[key] }) { return kept }
         let found = ApproximateNegativeScan.holder(
-            border: border, preview: try wholePreview(light: id, encoding: encoding))
+            border: border, preview: try wholePreview(light: id, encoding: encoding, lens: lens))
         lock.withLock {
             if holders.count >= 8 { holders.removeAll() }
             holders[key] = .some(found)
@@ -279,7 +327,7 @@ final class HostNegativeScan {
     func reading(_ key: String, stock: FilmStock, border: [Float], light id: String? = nil,
                  negative: WebNativeEdit.Negative = .init(),
                  developmentEV: Float = 0,
-                 wholeIdentity: Bool = false,
+                 wholeIdentity: Bool = false, lens: Lens? = nil,
                  preview: () throws -> (rgba: [Float], width: Int, height: Int)) throws
         -> NegativeScanPrint.Reading {
         let devTag = abs(developmentEV) > 1e-4 ? String(format: "|dev%.3f", developmentEV) : ""
@@ -293,7 +341,7 @@ final class HostNegativeScan {
             baseEntry = keptBase
         } else {
             let read = try measure(key, border: border, light: id, negative: negative,
-                                   wholeIdentity: wholeIdentity, preview: preview)
+                                   wholeIdentity: wholeIdentity, lens: lens, preview: preview)
             // Solve base upstream balance WITHOUT density window so `autoHighlightStops` is true
             // for Auto mode and `analyzeGrid` only runs once per base configuration.
             var baseNeg = negative
@@ -391,7 +439,7 @@ final class HostNegativeScan {
     /// its mid-tones and its average. Arguments as `reading`.
     func measure(_ key: String, border: [Float], light id: String? = nil,
                  negative: WebNativeEdit.Negative = .init(),
-                 wholeIdentity: Bool = false,
+                 wholeIdentity: Bool = false, lens: Lens? = nil,
                  preview: () throws -> (rgba: [Float], width: Int, height: Int)) throws
         -> (border: SIMD3<Float>, flare: SIMD3<Float>, holder: Float?,
             frameLight: SIMD3<Float>?,
@@ -404,7 +452,7 @@ final class HostNegativeScan {
         // A reading through the scan's light and camera leaves the scan's holder out of what
         // it measures of the frame; the first reading measures as it did.
         let holder = negative.readsModel
-            ? try self.holder(border: border, light: id, encoding: encoding) : nil
+            ? try self.holder(border: border, light: id, encoding: encoding, lens: lens) : nil
         let frameKey = "\(key)|\(holder.map { "\($0.limit)" } ?? "")|\(negative.pictureArea != nil)"
         let frame: (planes: ImageBuffer, light: SIMD3<Float>?)
         if let kept = lock.withLock({ frames.first { $0.key == frameKey } }) {
@@ -412,7 +460,7 @@ final class HostNegativeScan {
         } else {
             var planes: ImageBuffer
             if wholeIdentity {
-                planes = try wholePreview(light: id, encoding: encoding)
+                planes = try wholePreview(light: id, encoding: encoding, lens: lens)
             } else {
                 let framed = try preview()
                 planes = Self.planes(framed.rgba, width: framed.width, height: framed.height)
@@ -462,20 +510,21 @@ final class HostNegativeScan {
     /// The scan read without a film (`PlainNegativeScan`), evened under the light frame `light`:
     /// a scene-linear positive of the whole scan, which the editor frames and develops as it does
     /// any photograph, read as the edit's `negative` says (`WebNativeEdit.Negative.plain`).
-    /// Arguments as `reading`.
+    /// Of `lens` it takes the light put back, which has to be before the scan is read; its lines
+    /// and fringes are the framing's (`SceneGeometry.Lens.movesOnly`). Arguments as `reading`.
     func positive(_ key: String, border: [Float], light id: String?,
-                  negative: WebNativeEdit.Negative = .init(),
+                  negative: WebNativeEdit.Negative = .init(), lens: Lens? = nil,
                   preview: () throws -> (rgba: [Float], width: Int, height: Int)) throws -> HostImage {
         let plainKey = "\(key)|\(negative.readingKey)"
         if let kept = lock.withLock({ plain }), kept.key == plainKey { return kept.image }
-        let read = try measure(key, border: border, light: id, negative: negative,
+        let read = try measure(key, border: border, light: id, negative: negative, lens: lens,
                                preview: preview)
         let positive = try prepared(
             source: baseImage(encoding: negative.scanEncoding),
             light: id.flatMap(lightFrame),
             plain: negative.plain(border: read.border, denseEnd: read.measure.denseEnd,
                                   average: read.measure.average, source: source,
-                                  flare: read.flare))
+                                  flare: read.flare), lens: lens)
         lock.withLock { plain = (plainKey, positive) }
         return positive
     }
