@@ -1,5 +1,5 @@
-// Print Frame on a host that draws none (Linux, Windows, Android): nothing offers a frame, and an
-// edit that names one, from another computer or an older version, still develops and exports.
+// Print Frame on a host that draws none: nothing offers a frame, and an edit that names
+// one, from another computer or an older version, still develops and exports.
 import 'dart:ui';
 
 import 'package:flutter/foundation.dart';

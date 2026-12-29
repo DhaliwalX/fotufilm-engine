@@ -15,6 +15,8 @@ process.stdout.write(JSON.stringify(catalogue));
 " > "$out/controls.json"
 cp "$repo/web/src/material-symbols.json" "$out/material-symbols.json"
 cp "$repo/web/src/assets/fotufilm-wordmark.svg" "$repo/web/public/app-icon.png" "$out/"
+# The licences of the letters a film border is printed with, which the app carries.
+cp "$repo/licenses/FRAME-LETTERING.txt" "$out/"
 find "$repo/web/public/glyphs" -name 'fotu.*.svg' -exec cp {} "$out/glyphs/" \;
 
 if [ ! -f "$out/fonts/Satoshi-Regular.otf" ]; then
