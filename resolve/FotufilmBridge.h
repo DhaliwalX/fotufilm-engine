@@ -197,9 +197,20 @@ int32_t fotufilm_bridge_initialize(const char *resources);
 int32_t fotufilm_bridge_available(void);
 
 /// Whether the host's colour encoding is decoded and encoded on the device
-/// (`fotufilm_bridge_decode_rows`, `_decode_staged`, `_encodes_output`). Where it is not (Linux),
-/// the host decodes and encodes every frame itself and never asks.
+/// (`fotufilm_bridge_decode_rows`, `_decode_staged`, `_encodes_output`). Where it is not (a Linux
+/// machine with no GPU), the host decodes and encodes every frame itself and never asks.
 int32_t fotufilm_bridge_transforms_on_device(void);
+
+/// Whether the engine develops on CUDA and can read and write a host's CUDA frames in place. The
+/// `host_metal` calls below then take CUDA device pointers for buffers and a stream for the queue:
+/// `usable` asks after the pointers, a scope orders the frame's work on the stream, and a mirror
+/// waits for its copies.
+int32_t fotufilm_bridge_takes_cuda_frames(void);
+
+/// Calls `lane(index, count, context)` once for each of the machine's cores, on the engine's
+/// threads, and returns when all have finished.
+void fotufilm_bridge_run_lanes(void (*lane)(unsigned int index, unsigned int count, void *context),
+                               void *context);
 
 /// Whether Resolve renders with the default realtime schedule. Set `FOTUFILM_REALTIME=0` in the
 /// host's environment before launch to restore the reference path for comparison.

@@ -41,8 +41,10 @@ looks for plugins, `/usr/OFX/Plugins`, run:
 ```
 
 It asks for your password to write there. Restart Resolve afterwards. The plugin develops on
-NVIDIA GPUs through CUDA and on other GPUs through Vulkan. Resolve decodes and encodes the
-timeline's colour on the CPU. The Halation Model control has no effect on Linux yet.
+NVIDIA GPUs through CUDA and on other GPUs through Vulkan, and converts the timeline's colour
+there too. With CUDA it takes Resolve's frames straight from GPU memory. If a frame comes out
+wrong, start Resolve with `FOTUFILM_HOST_CUDA=0` to hand frames over in host memory and see
+whether that is the cause. The Halation Model control has no effect on Linux yet.
 
 To build it from source instead, you need the same Halide build and packages as the Linux app
 (`flutter/README.md`):

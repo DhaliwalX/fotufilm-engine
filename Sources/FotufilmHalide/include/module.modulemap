@@ -5,5 +5,6 @@ module FotufilmHalide {
     header "FotufilmNegativeScan.h"
     header "FotufilmTrichromatic.h"
     header "FotufilmFilmTileBuild.h"
+    header "FotufilmGpuFrame.h"
     export *
 }
