@@ -53,6 +53,43 @@ public struct WebNativeEdit: Decodable {
     /// the light source it was scanned on. The film is the edit's own. The phone keeps the same
     /// reading on its own edits (`EditState.negative`).
     public struct Negative: Codable, Equatable, Sendable {
+        /// The lens the film was exposed through, which nothing in a scan names: the profile
+        /// chosen for it and the setting it was used at, then the sliders, as `LensAdjustment`.
+        public struct FilmLens: Codable, Equatable, Sendable {
+            public var enabled: Bool
+            public var profileID: String?
+            /// The profile's strength, nil for all of it.
+            public var amount: Float?
+            public var focalLength: Float?
+            /// Nil where it is not known: a profile measured at several then corrects no
+            /// vignetting, which is what the aperture decides.
+            public var aperture: Float?
+            public var distortion: Double?
+            public var vignetting: Double?
+            public var redCyan: Double?
+            public var blueYellow: Double?
+
+            public init(enabled: Bool = true, profileID: String? = nil, amount: Float? = nil,
+                        focalLength: Float? = nil, aperture: Float? = nil,
+                        distortion: Double? = nil, vignetting: Double? = nil,
+                        redCyan: Double? = nil, blueYellow: Double? = nil) {
+                self.enabled = enabled
+                self.profileID = profileID
+                self.amount = amount
+                self.focalLength = focalLength
+                self.aperture = aperture
+                self.distortion = distortion
+                self.vignetting = vignetting
+                self.redCyan = redCyan
+                self.blueYellow = blueYellow
+            }
+
+            public var adjustment: LensAdjustment {
+                LensAdjustment(distortion: distortion ?? 0, vignetting: vignetting ?? 0,
+                               redCyan: redCyan ?? 0, blueYellow: blueYellow ?? 0)
+            }
+        }
+
         /// Clear film sampled from the scan, as linear Rec. 2020 scan RGB; nil estimates it from
         /// the thinnest film of the scan.
         public var border: [Float]?
@@ -133,6 +170,9 @@ public struct WebNativeEdit: Decodable {
         /// whatever the frame is cropped to; nil reads the central 80% of the cropped frame
         /// (`pictureArea`).
         public var area: [[Double]]?
+        /// The film camera's lens, corrected after the one the scan was photographed through;
+        /// nil corrects none.
+        public var filmLens: FilmLens?
         /// Opt-in quad-based HDR clamping for the outer frame (holder, chamfer bevel, rebate, and
         /// edge lettering outside `pictureArea` / `NegativeFrameBoundary.pictureQuad`). Default off.
         public var clampOuterFrameHDR: Bool?
@@ -161,6 +201,7 @@ public struct WebNativeEdit: Decodable {
                     density: Float? = nil,
                     chromaDenoise: Float? = nil, lumaDenoise: Float? = nil,
                     denoiseDetail: Float? = nil, denoiseSize: Float? = nil,
+                    filmLens: FilmLens? = nil,
                     attachments: [String: Data] = [:]) {
             self.border = border
             self.lightFrame = lightFrame
@@ -194,6 +235,7 @@ public struct WebNativeEdit: Decodable {
             self.lumaDenoise = lumaDenoise
             self.denoiseDetail = denoiseDetail
             self.denoiseSize = denoiseSize
+            self.filmLens = filmLens
             self.attachments = attachments
         }
 
@@ -221,6 +263,7 @@ public struct WebNativeEdit: Decodable {
             case shadowNeutral, borderAnchor, balanceStrength, redSlope, blueSlope, timing
             case dMin, dMax, dGamma, dCurve, dRedCurve, dGreenCurve, dBlueCurve
             case flare, flareRGB, area, clampOuterFrameHDR, density, chromaDenoise, lumaDenoise, denoiseDetail, denoiseSize, attachments
+            case filmLens
         }
 
         public init(from decoder: Decoder) throws {
@@ -338,6 +381,7 @@ public struct WebNativeEdit: Decodable {
                 throw DecodingError.dataCorruptedError(
                     forKey: .denoiseSize, in: c, debugDescription: "Invalid denoise noise size.")
             }
+            filmLens = try c.decodeIfPresent(FilmLens.self, forKey: .filmLens)
             attachments = try c.decodeIfPresent([String: Data].self, forKey: .attachments) ?? [:]
         }
 
@@ -375,6 +419,7 @@ public struct WebNativeEdit: Decodable {
             try c.encodeIfPresent(lumaDenoise, forKey: .lumaDenoise)
             try c.encodeIfPresent(denoiseDetail, forKey: .denoiseDetail)
             try c.encodeIfPresent(denoiseSize, forKey: .denoiseSize)
+            try c.encodeIfPresent(filmLens, forKey: .filmLens)
             if !attachments.isEmpty { try c.encode(attachments, forKey: .attachments) }
         }
     }

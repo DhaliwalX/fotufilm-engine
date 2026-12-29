@@ -8,11 +8,13 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 
 import '../../model/catalogue.dart';
+import '../../model/film_lens.dart';
 import '../../model/lens.dart';
 import '../../model/negative_document.dart';
 import '../kit/kit.dart';
 import '../theme/theme.dart';
 import 'controls.dart';
+import 'film_lens_section.dart';
 import 'grade_deck.dart';
 import 'lens_filters.dart';
 import 'lens_section.dart';
@@ -34,7 +36,8 @@ List<Widget> lightPanel(InspectorControls c) {
     whiteBalanceSection(c),
     colorSection(c),
     gradeSection(c),
-    if (!negative) lensAndFiltersSection(c),
+    // Not offered on scanned negatives in the browser yet.
+    if (!negative || !c.browser) lensAndFiltersSection(c),
     ?longExposureSection(c),
     ?hdrHighlightsSection(c),
   ];
@@ -139,36 +142,47 @@ Section gradeSection(InspectorControls c) {
 
 /// What is in front of the film: the filters on the lens, where the film's settings can be
 /// changed, then the lens and its correction. Each is a section of its own on a phone's pages.
+/// A scanned negative has only the lens it was photographed through: its film was exposed long
+/// before any filter here.
 Section lensAndFiltersSection(InspectorControls c) {
-  final filters = (c.edit['filters'] as List?) ?? const [];
+  final negative = printsNegative(c.edit);
+  final filters = negative ? const [] : (c.edit['filters'] as List?) ?? const [];
   final lens = {...defaultLens, ...((c.edit['lens'] as Map?) ?? const {})};
   final rawChanged = c.editor.active?.raw == true && c.edit['rawCorrections'] == false;
-  final brightnessChanged = !printsNegative(c.edit) &&
+  final brightnessChanged = !negative &&
       c.editor.active?.descriptor['cameraBrightness'] != null &&
       c.edit['cameraBrightness'] == false;
+  // The lens that exposed a negative is corrected too, after the one that scanned it.
+  final filmLens = isNegative(c.edit) && !c.browser;
   return Section(
-    title: 'Lens & Filters',
+    title: negative ? 'Lens' : 'Lens & Filters',
     initiallyOpen: false,
     changed: filters.isNotEmpty ||
         lens['enabled'] == true ||
         hasLensAdjustments(lens) ||
+        (filmLens && filmLensOf(c.editor.negatives.negative)['enabled'] == true) ||
         rawChanged ||
         brightnessChanged,
     onReset: () => c.editor.change({
-      'filters': [],
+      if (!negative) 'filters': [],
       'lens': defaultLens,
       'rawCorrections': true,
-      'cameraBrightness': true,
+      if (!negative) 'cameraBrightness': true,
+      if (filmLens) 'negative': {...c.editor.negatives.negative!}..remove('filmLens'),
     }),
     children: [
       FlatSections(
         gap: Metrics.controlGap,
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          if (!c.fixedSettings) ...[
+          if (!negative && !c.fixedSettings) ...[
             lensFiltersSection(c),
             const SizedBox(height: Metrics.controlGap),
           ],
           LensSection(editor: c.editor),
+          if (filmLens) ...[
+            const SizedBox(height: Metrics.controlGap),
+            FilmLensSection(editor: c.editor),
+          ],
         ]),
       ),
     ],

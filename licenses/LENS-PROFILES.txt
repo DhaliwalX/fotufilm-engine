@@ -1,0 +1,29 @@
+Lens profiles from the Lensfun database
+
+shared/LensProfiles/lensfun.json is converted from the lens database of the
+Lensfun project, Copyright the Lensfun project and the contributors who
+measured the lenses, and licensed under Creative Commons Attribution-ShareAlike
+3.0 (CC BY-SA 3.0).
+
+Attribution name: Lensfun
+Attribution website: https://lensfun.github.io
+Source: https://github.com/lensfun/lensfun, data/db at commit
+        87f8212fb2378b23f40b02cb9c826894970ebb3a
+License: https://creativecommons.org/licenses/by-sa/3.0/
+The full license is included in CC-BY-SA-3.0.txt.
+
+Changes made by Fotufilm: the XML files were converted to one JSON file.
+Distortion and lateral chromatic aberration were rescaled from Lensfun's radius
+(half the frame's height is 1) to Fotufilm's (half its diagonal is 1), with the
+corner of the frame held in place or, for a few wide lenses, fitted to another
+polynomial. Focal lengths where only another fault was measured were filled in
+from their neighbours, and numbers rounded to seven digits. Lenses without
+measurements, camera and mount records, and names in other languages were left
+out. Where vignetting was measured at several distances, the farthest was kept.
+
+The converted file remains under CC BY-SA 3.0. You may use, modify and
+redistribute it, including commercially, with attribution to Lensfun, a license
+link and an indication of changes; distributed adaptations must use the same or
+a compatible license. Photographs corrected with a profile are not adaptations
+of the database. The Lensfun library is not used here, and Lensfun does not
+endorse Fotufilm.

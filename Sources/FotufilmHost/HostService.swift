@@ -281,11 +281,9 @@ public final class HostService {
         case "plugins", "installPlugin", "revealPlugin":
             return try plugin(method, parameters)
         case "lensCatalogue":
-            let data = Self.lensCatalogueURL.flatMap { try? Data(contentsOf: $0) }
-            let profiles = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } ?? []
-            return try answer(value: profiles)
+            return try answer(value: lensProfiles.listing())
         case "importLensCatalogue":
-            guard let profiles = parameters["profiles"] as? [Any], let url = Self.lensCatalogueURL else {
+            guard let profiles = parameters["profiles"] as? [Any], let url = lensProfiles.importedURL else {
                 throw HostEngine.Failure(description: "Choose a Fotufilm lens-profile JSON catalogue.")
             }
             let data = try JSONSerialization.data(withJSONObject: profiles)
@@ -312,7 +310,7 @@ public final class HostService {
         case "filmPacks", "importFilmPack", "removeFilmPack":
             return try filmPacks(method, parameters: parameters, payload: payload)
         case "removeLensCatalogue":
-            if let url = Self.lensCatalogueURL { try? FileManager.default.removeItem(at: url) }
+            if let url = lensProfiles.importedURL { try? FileManager.default.removeItem(at: url) }
             return try answer(value: NSNull())
         default:
             throw HostEngine.Failure(description: "\(method) is not available in this host yet.")
@@ -582,6 +580,9 @@ public final class HostService {
                                 maxEdge: maxEdge, sizes: sizes)
         prepared.edit = prepared.developing(decoded)
         if let scan = negative ?? (source == nil ? negativeScans.scan(request.handle) : nil) {
+            let evened = decoded.edit.negative?.lightFrame.flatMap(scan.lightFrame) != nil
+            prepared.geometry.lens?.evened = evened
+            prepared.request.edit.lens?.evened = evened
             if readsNegative {
                 let engineOverride = request.renderEngine.flatMap { $0.isEmpty ? nil : HostRenderEngine(rawValue: $0) }
                 try readNegative(&prepared, scan: scan, engineOverride: engineOverride)
@@ -589,6 +590,19 @@ public final class HostService {
                 prepared.image = try scan.image(
                     light: decoded.edit.negative?.lightFrame,
                     encoding: decoded.edit.negative?.scanEncoding)
+                if decoded.edit.negative?.filmLens != nil {
+                    // What is pointed at is what prints: against the clear film picked, or the
+                    // scan's own until then.
+                    let lens = try scanLens(prepared.request.edit.lens, on: prepared.image)
+                    let negative = decoded.edit.negative ?? .init()
+                    let picked = negative.resolvedBorderAnchor == .backlight ? nil : negative.border
+                    prepared.geometry.filmLens = try filmLens(
+                        prepared, scan: scan, lens: lens,
+                        border: picked ?? (try? scan.estimatedBorder(
+                            light: negative.lightFrame, filmBase: negative.readsModel,
+                            encoding: negative.scanEncoding, lens: lens)),
+                        stock: decoded.edit.stock.flatMap(engine.stock))
+                }
             }
         }
         return prepared
@@ -1466,7 +1480,7 @@ public final class HostService {
     }
 
     /// Automatic crop, image-area isolation, and perspective correction (`autoCrop` {handle,
-    /// lightFrame?}):
+    /// lightFrame?, lens?}):
     /// - Scanned negatives: combines `NegativeFrameBoundary`, optical-density image-area detection,
     ///   and 4-edge sub-pixel RANSAC projective line fitting on a 640px working preview.
     /// - Standard photos & scans: runs Apple Vision rectangle detection + 4-edge RANSAC projective
@@ -1478,10 +1492,18 @@ public final class HostService {
             let light = parameters["lightFrame"] as? String
             let encoding = (parameters["scanEncoding"] as? String)
                 .flatMap(ApproximateNegativeScan.ScanEncoding.init(rawValue:))
-            if let boundary = try scan.frameBoundary(light: light, encoding: encoding) {
-                let image = try scan.image(light: light, encoding: encoding)
+            let image = try scan.image(light: light, encoding: encoding)
+            var geometry = SceneGeometry()
+            geometry.lens = try (parameters["lens"] as? [String: Any]).map {
+                try JSONDecoder().decode(SceneGeometry.Lens.self,
+                                         from: JSONSerialization.data(withJSONObject: $0))
+            }.flatMap { $0.enabled ? $0 : nil }
+            geometry.lens?.evened = light.flatMap(scan.lightFrame) != nil
+            let lens = try scanLens(geometry.lens, on: image)
+            if let boundary = try scan.frameBoundary(light: light, encoding: encoding, lens: lens) {
                 let (w, h) = image.renderSize(maxEdge: 640)
-                let rgba = image.scene(width: w, height: h, draft: true)
+                let rgba = lens == nil ? image.scene(width: w, height: h, draft: true)
+                    : try makeScene(image, geometry: geometry, sizes: ((w, h), (w, h)), draft: true)
                 return HostAutoCrop.detectNegative(
                     boundary: boundary, rgba: rgba, width: w, height: h
                 ).json
@@ -2309,26 +2331,90 @@ public final class HostService {
         return still
     }
 
+    private let lensPlanLock = NSLock()
+    private var lensPlans: [(key: String, plan: WebLensRequest.Plan)] = []
+    private let lensProfiles = InstalledLensProfiles()
+
     /// The correction for a lens setting on this photograph: the chosen or matched profile from
-    /// the imported catalogue, then the sliders (`WebLensRequest`, as the browser plans it).
+    /// the installed ones, then the sliders (`WebLensRequest`, as the browser plans it).
+    /// The newest are kept: a scanned negative asks for its own on every develop.
     private func lensPlan(_ image: HostImage, _ lens: SceneGeometry.Lens) throws -> WebLensRequest.Plan {
-        let catalogue = Self.lensCatalogueURL.flatMap { try? Data(contentsOf: $0) }
-            .flatMap { try? LensCatalogue.load(from: $0) } ?? LensCatalogue()
-        let profile = lens.profileID.flatMap { id in catalogue.profiles.first { $0.id == id } }
-            ?? image.lensShot.flatMap(catalogue.match)
+        try keptLensPlan("\(lens)|\(String(describing: image.lensShot))") { installed in
+            var profile = lens.profileID.flatMap { id in
+                installed.catalogue.profiles.first { $0.id == id }
+            } ?? image.lensShot.flatMap(installed.match)
+            if lens.evened { profile = profile?.withoutVignetting }
+            return try Self.makeLensPlan(
+                LensAdjustment(distortion: lens.distortion, vignetting: lens.vignetting,
+                               redCyan: lens.redCyan, blueYellow: lens.blueYellow),
+                amount: lens.amount ?? 1, profile: profile, shot: image.lensShot)
+        }
+    }
+
+    /// The resampling table of a film camera's lens, nil where it changes nothing. A profile no
+    /// longer installed leaves the sliders.
+    func filmLensTable(_ lens: WebNativeEdit.Negative.FilmLens) throws -> [Float]? {
+        let plan = try keptLensPlan("\(lens)") { installed in
+            let profile = lens.profileID.flatMap { id in
+                installed.catalogue.profiles.first { $0.id == id }
+            }
+            return try Self.filmLensPlan(lens, profile: profile)
+        }
+        return plan.identity ? nil : plan.table
+    }
+
+    static func filmLensPlan(_ lens: WebNativeEdit.Negative.FilmLens, profile: LensProfile?) throws
+        -> WebLensRequest.Plan {
+        let apertures = Set((profile?.calibrations ?? []).compactMap(\.aperture))
+        let known = lens.aperture != nil || apertures.count < 2
+        return try makeLensPlan(
+            lens.adjustment, amount: Double(lens.amount ?? 1),
+            profile: known ? profile : profile?.withoutVignetting,
+            shot: profile.map { LensShot(lensModel: $0.model, lensMaker: $0.maker, cameraModel: nil,
+                                         focalLength: lens.focalLength, aperture: lens.aperture) })
+    }
+
+    private func keptLensPlan(_ setting: String,
+                              _ make: (InstalledLensProfiles.Shelf) throws -> WebLensRequest.Plan) throws
+        -> WebLensRequest.Plan {
+        let modified = lensProfiles.modified
+        let key = "\(setting)|\(modified?.timeIntervalSinceReferenceDate ?? 0)"
+        if let kept = lensPlanLock.withLock({ lensPlans.first { $0.key == key } }) { return kept.plan }
+        let plan = try make(lensProfiles.current())
+        lensPlanLock.withLock {
+            lensPlans.append((key, plan))
+            if lensPlans.count > 4 { lensPlans.removeFirst() }
+        }
+        return plan
+    }
+
+    private static func makeLensPlan(_ adjustment: LensAdjustment, amount: Double,
+                                     profile: LensProfile?, shot: LensShot?) throws
+        -> WebLensRequest.Plan {
         var request: [String: Any] = [
-            "adjustment": ["distortion": lens.distortion, "vignetting": lens.vignetting,
-                           "redCyan": lens.redCyan, "blueYellow": lens.blueYellow],
-            "amount": lens.amount ?? 1,
+            "adjustment": ["distortion": adjustment.distortion, "vignetting": adjustment.vignetting,
+                           "redCyan": adjustment.redCyan, "blueYellow": adjustment.blueYellow],
+            "amount": amount,
         ]
         if let profile {
             request["profile"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(profile))
         }
-        if let shot = image.lensShot {
+        if let shot {
             request["shot"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(shot))
         }
         return try JSONDecoder().decode(WebLensRequest.self,
                                         from: JSONSerialization.data(withJSONObject: request)).plan()
+    }
+
+    /// The resampling table of a lens setting on this photograph (`SceneGeometry.apply`), nil
+    /// where it changes nothing.
+    func lensTable(_ image: HostImage, _ lens: SceneGeometry.Lens) throws -> [Float]? {
+        let plan = try lensPlan(image, lens)
+        guard !plan.identity else { return nil }
+        guard lens.movesOnly else { return plan.table }
+        var table = plan.table
+        for i in stride(from: 3, to: table.count, by: 4) { table[i] = 1 }
+        return table
     }
 
     /// Framed scenes, least recently used first: the preview, the detail view and the film
@@ -2388,8 +2474,7 @@ public final class HostService {
         }
         let swapped = geometry.rotation % 2 != 0
         let oriented = swapped ? (image.height, image.width) : (image.width, image.height)
-        let table = try geometry.lens.map { try lensPlan(image, $0) }
-            .flatMap { $0.identity ? nil : $0.table }
+        let table = try geometry.lens.flatMap { try lensTable(image, $0) }
         let scene: [Float]
         if !draft, geometry.crop != SceneGeometry.fullCrop, sizes.frame != oriented {
             // Cut from the resident working copy whenever it covers the requested frame size (at
@@ -2439,12 +2524,6 @@ public final class HostService {
             return lifted
         }
         return scene
-    }
-
-    /// The imported lens catalogue, shared with the Mac app (`LensCatalogueStore`).
-    static var lensCatalogueURL: URL? {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("Fotufilm/lens-profiles.json")
     }
 
     // MARK: Answers

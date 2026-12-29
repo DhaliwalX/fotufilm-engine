@@ -258,6 +258,322 @@ final class HostNegativeScanTests: XCTestCase {
         XCTAssertGreaterThan(green(try develop(service, exposed), 60, 50), green(plain, 60, 50))
     }
 
+    /// `scan` as a lens with this correction would have photographed it: each pixel is the one the
+    /// correction takes there, less the light it puts back.
+    private func photographed(_ scan: [Float], width: Int, height: Int, table: [Float]) -> [Float] {
+        let rows = table.count / 4
+        let halfW = Double(width) / 2, halfH = Double(height) / 2, half = hypot(halfW, halfH)
+        var out = scan
+        scan.withUnsafeBufferPointer { source in
+            for y in 0..<height { for x in 0..<width {
+                let dx = Double(x) + 0.5 - halfW, dy = Double(y) + 0.5 - halfH
+                let landed = hypot(dx, dy) / half
+                var from = landed, row = 0.0
+                for _ in 0..<40 {
+                    row = min(from, 1) * Double(rows - 1)
+                    from = landed / Double(table[Int(row) * 4 + 1])
+                }
+                let gain = table[Int(row) * 4 + 3], scale = landed > 0 ? from / landed : 1
+                for c in 0..<3 {
+                    out[(y * width + x) * 4 + c] = SceneGeometry.bilinear(
+                        source, width, height, c, halfW + dx * scale - 0.5, halfH + dy * scale - 0.5)
+                        / gain
+                }
+            } }
+        }
+        return out
+    }
+
+    /// A scan photographed through a lens that bends lines and dims corners, with the correction
+    /// for it set, measures and develops as the scan a perfect lens would have made: read as a
+    /// film or not, its clear film estimated from the corrected scan.
+    func testALensIsCorrectedBeforeTheScanIsRead() throws {
+        let (service, engine) = try service()
+        defer { fotufilm_engine_destroy(engine) }
+        let width = 600, height = 400
+        // A rebate all round: a holder at an edge would be cut by the bent picture's own edge.
+        var clean = strip(width: width, height: height)
+        for y in 0..<height { for x in 0..<width where x < width / 10 || x >= width * 9 / 10 {
+            for c in 0..<3 { clean[(y * width + x) * 4 + c] = border[c] * pow(10, -0.02) }
+        } }
+        let lens: [String: Any] = ["enabled": true, "amount": 1, "profileID": NSNull(),
+                                   "distortion": -0.5, "vignetting": -0.6,
+                                   "redCyan": 0, "blueYellow": 0]
+        let blank = HostImage(rgba: clean, width: width, height: height, contentHeadroom: 1)
+        let setting = try JSONDecoder().decode(SceneGeometry.Lens.self,
+                                               from: JSONSerialization.data(withJSONObject: lens))
+        let table = try XCTUnwrap(service.lensTable(blank, setting))
+        func document(_ rgba: [Float]) -> Int {
+            let image = HostImage(rgba: rgba, width: width, height: height, contentHeadroom: 1)
+            let handle = service.register(image)
+            service.negativeScans.add(HostNegativeScan(scan: image) { _ in nil }, handle: handle)
+            return handle
+        }
+        let perfect = document(clean)
+        let bent = document(photographed(clean, width: width, height: height, table: table))
+        func body(_ handle: Int, stock: String?, corrected: Bool) throws -> [String: Any] {
+            var body = request(handle, stock: stock, maxEdge: 300, negative: ["reading": 2])
+            var edit = try XCTUnwrap(body["edit"] as? [String: Any])
+            if corrected { edit["lens"] = lens }
+            body["edit"] = edit
+            return body
+        }
+        func measured(_ handle: Int, corrected: Bool) throws -> [Double] {
+            let prepared = try service.prepare(JSONSerialization.data(
+                withJSONObject: body(handle, stock: "gold200", corrected: corrected)))
+            let measure = try XCTUnwrap(prepared.negativeMeasure)
+            return try ["border", "midtone", "denseEnd"].flatMap {
+                try XCTUnwrap(measure[$0] as? [Double])
+            }
+        }
+        func largest(_ a: [Double], _ b: [Double]) -> Double {
+            zip(a, b).map { abs($0 - $1) }.max() ?? 0
+        }
+        let aim = try measured(perfect, corrected: false)
+        XCTAssertLessThan(largest(try measured(bent, corrected: true), aim), 0.02)
+        XCTAssertGreaterThan(largest(try measured(bent, corrected: false), aim), 0.04)
+
+        for stock in ["gold200", nil] as [String?] {
+            let aim = try develop(service, body(perfect, stock: stock, corrected: false))
+            /// The mean difference in green over the picture, inside its edges.
+            func difference(corrected: Bool) throws -> Float {
+                let print = try develop(service, body(bent, stock: stock, corrected: corrected))
+                var sum: Float = 0, count: Float = 0
+                for y in 40..<160 { for x in 40..<260 {
+                    let i = (y * print.width + x) * 4 + 1
+                    sum += abs(print.rgba[i] - aim.rgba[i])
+                    count += 1
+                } }
+                return sum / count
+            }
+            let left = try difference(corrected: true), before = try difference(corrected: false)
+            // What is left is the clear film read a hundredth bright, where the correction
+            // reaches past the scan's edge and repeats its last pixels.
+            XCTAssertLessThan(left, before / 4, "\(stock ?? "Normal"): \(left) of \(before)")
+        }
+
+        // Auto Crop lays its crop on the corrected scan too.
+        func cropped(_ handle: Int, corrected: Bool) throws -> [Double] {
+            let found = try call(service, "autoCrop",
+                                 corrected ? ["handle": handle, "lens": lens] : ["handle": handle])
+            return try XCTUnwrap(found.json["crop"] as? [[Double]]).flatMap { $0 }
+        }
+        let frame = try cropped(perfect, corrected: false)
+        XCTAssertLessThan(largest(try cropped(bent, corrected: true), frame), 0.006)
+        XCTAssertGreaterThan(largest(try cropped(bent, corrected: false), frame), 0.012)
+    }
+
+    /// A light frame was photographed through the scan's own lens, so it has the lens's falloff
+    /// already; a scan read without a film has its light corrected before it is read.
+    func testALensIsNotCorrectedTwice() throws {
+        let (service, engine) = try service()
+        defer { fotufilm_engine_destroy(engine) }
+        let handle = open(service, width: 300, height: 200)
+        let light = try service.negativeScans.lights.add(NegativeLightFrame(
+            linearSRGB: [Float](repeating: 1, count: 96 * 64 * 4), width: 96, height: 64))
+        defer { service.negativeScans.lights.remove(light.id) }
+        func geometry(stock: String?, light: String?) throws -> SceneGeometry.Lens? {
+            var body = request(handle, stock: stock, maxEdge: 150,
+                               negative: ["reading": 2, "lightFrame": light.map { $0 as Any } ?? NSNull()])
+            var edit = try XCTUnwrap(body["edit"] as? [String: Any])
+            edit["lens"] = ["enabled": true, "distortion": 0, "vignetting": -0.5, "redCyan": 0,
+                            "blueYellow": 0]
+            body["edit"] = edit
+            return try service.prepare(JSONSerialization.data(withJSONObject: body)).geometry.lens
+        }
+        XCTAssertEqual(try geometry(stock: "gold200", light: nil)?.evened, false)
+        XCTAssertEqual(try geometry(stock: "gold200", light: light.id)?.evened, true)
+        XCTAssertEqual(try geometry(stock: "gold200", light: nil)?.movesOnly, false)
+        let plain = try XCTUnwrap(geometry(stock: nil, light: nil))
+        XCTAssertTrue(plain.movesOnly)
+        // Only the vignetting was set, so nothing is left for the positive.
+        let table = try service.lensTable(HostImage(rgba: [1, 1, 1, 1], width: 1, height: 1,
+                                                    contentHeadroom: 1), plain)
+        XCTAssertTrue((table ?? []).allSatisfy { abs($0 - 1) < 1e-6 })
+    }
+
+    /// The picture's corners on `strip`'s frame, as an edit's Picture Area.
+    private let pictureArea = [[0.1, 0.15], [0.9, 0.15], [0.9, 0.85], [0.1, 0.85]]
+
+    /// A film exposed through a lens that bends lines and dims corners, corrected for it, prints as
+    /// the film a perfect lens would have exposed, read as a film or not.
+    func testTheFilmCamerasLensIsCorrectedOnThePicture() throws {
+        let (service, engine) = try service()
+        defer { fotufilm_engine_destroy(engine) }
+        let width = 600, height = 400
+        let setting = WebNativeEdit.Negative.FilmLens(distortion: -0.5, vignetting: -0.6)
+        let table = try XCTUnwrap(service.filmLensTable(setting))
+        let size = SIMD2(Double(width), Double(height))
+        let corners = pictureArea.map { SIMD2($0[0], $0[1]) * size }
+        let placed = try XCTUnwrap(SceneGeometry.FilmLens(corners: corners, size: size, table: table,
+                                                          light: .none))
+        // Bars across the picture, in decades over the film's toe, from its middle outwards.
+        func exposure(_ q: SIMD2<Double>) -> Float {
+            pow(10, 0.9 + 0.5 * Float(sin(q.x * 14) * cos(q.y * 11)) + 0.2 * Float(q.x))
+        }
+        let gamma = HostService.contrast(of: service.engine.stock("gold200"))
+        /// The scan of a film exposed so: `bent` through the lens, else through a perfect one that
+        /// covers what the correction shows.
+        func film(bent: Bool) -> Int {
+            var rgba = [Float](repeating: 1, count: width * height * 4)
+            for y in 0..<height { for x in 0..<width {
+                let point = SIMD2(Double(x) + 0.5, Double(y) + 0.5)
+                var light: Float = 0
+                if placed.holds(point) {
+                    let landed = (point - placed.center) / placed.half
+                    if bent {
+                        let radius = hypot(landed.x, landed.y)
+                        var from = radius
+                        for _ in 0..<40 { from = radius / SceneGeometry.lensRow(table, at: from)[1] }
+                        light = exposure(landed * (radius > 0 ? from / radius : 1))
+                            / Float(SceneGeometry.lensRow(table, at: from)[3])
+                    } else {
+                        light = exposure(landed * placed.scale)
+                    }
+                }
+                for c in 0..<3 {
+                    rgba[(y * width + x) * 4 + c] = border[c] * pow(1 + light, -gamma[c])
+                }
+            } }
+            let image = HostImage(rgba: rgba, width: width, height: height, contentHeadroom: 1)
+            let handle = service.register(image)
+            service.negativeScans.add(HostNegativeScan(scan: image) { _ in nil }, handle: handle)
+            return handle
+        }
+        let perfect = film(bent: false), bent = film(bent: true)
+        for stock in ["gold200", nil] as [String?] {
+            func print(_ handle: Int, lens: Bool) throws -> [Float] {
+                try develop(service, request(handle, stock: stock, maxEdge: 300, negative: [
+                    "reading": 2, "area": pictureArea,
+                    "filmLens": ["enabled": lens, "distortion": -0.5, "vignetting": -0.6],
+                ])).rgba
+            }
+            let aim = try print(perfect, lens: false)
+            func difference(_ print: [Float]) -> Float {
+                var sum: Float = 0, count: Float = 0
+                for y in 34..<166 { for x in 34..<266 {
+                    sum += abs(print[(y * 300 + x) * 4 + 1] - aim[(y * 300 + x) * 4 + 1])
+                    count += 1
+                } }
+                return sum / count
+            }
+            let left = difference(try print(bent, lens: true))
+            let before = difference(try print(bent, lens: false))
+            XCTAssertLessThan(left, before / 8, "\(stock ?? "Normal"): \(left) of \(before)")
+        }
+    }
+
+    /// The film camera's lens is off until it is turned on, and then leaves the film around the
+    /// picture and the holder as they are, whether the picture is picked or found.
+    func testTheFilmCamerasLensChangesThePictureAlone() throws {
+        let (service, engine) = try service()
+        defer { fotufilm_engine_destroy(engine) }
+        // A frame in a holder, with its rebate all round.
+        let width = 480, height = 320, holder = 14, rebate = 34
+        var rgba = [Float](repeating: 1, count: width * height * 4)
+        for y in 0..<height { for x in 0..<width {
+            let edge = min(x, y, width - 1 - x, height - 1 - y)
+            let scene = 0.7 + 0.4 * sin(Float(x) / 17) * cos(Float(y) / 13)
+            for c in 0..<3 {
+                let density = edge < holder ? 4 : edge < rebate ? 0.02 : scene * (1 + 0.1 * Float(c))
+                rgba[(y * width + x) * 4 + c] = border[c] * pow(10, -density)
+            }
+        } }
+        let image = HostImage(rgba: rgba, width: width, height: height, contentHeadroom: 1)
+        let handle = service.register(image)
+        service.negativeScans.add(HostNegativeScan(scan: image) { _ in nil }, handle: handle)
+        let lens: [String: Any] = ["distortion": -0.8, "vignetting": -0.6, "redCyan": 0.5]
+        func scene(_ negative: [String: Any], stock: String? = "gold200") throws
+            -> (rgba: [Float], lens: SceneGeometry.FilmLens?) {
+            var negative = negative
+            negative["reading"] = 2
+            let prepared = try service.prepare(JSONSerialization.data(
+                withJSONObject: request(handle, stock: stock, negative: negative)))
+            return (try service.framedScene(prepared), prepared.geometry.filmLens)
+        }
+        let (left, top) = (Double(rebate) / Double(width), Double(rebate) / Double(height))
+        let area = [[left, top], [1 - left, top], [1 - left, 1 - top], [left, 1 - top]]
+        for picked in [true, false] {
+            var negative: [String: Any] = [:]
+            if picked { negative["area"] = area }
+            let without = try scene(negative)
+            XCTAssertNil(without.lens)
+            negative["filmLens"] = lens.merging(["enabled": false]) { $1 }
+            let off = try scene(negative)
+            XCTAssertNil(off.lens)
+            XCTAssertEqual(off.rgba, without.rgba)
+            negative["filmLens"] = lens.merging(["enabled": true]) { $1 }
+            let on = try scene(negative)
+            let placed = try XCTUnwrap(on.lens)
+            // A found picture is found to a few pixels.
+            for (corner, point) in zip(area, placed.corners) {
+                XCTAssertEqual(point.x, corner[0] * Double(width), accuracy: picked ? 1e-6 : 4)
+                XCTAssertEqual(point.y, corner[1] * Double(height), accuracy: picked ? 1e-6 : 4)
+            }
+            var changed = (inside: 0, outside: 0)
+            for y in 0..<height { for x in 0..<width {
+                let i = (y * width + x) * 4
+                guard on.rgba[i..<i + 3] != without.rgba[i..<i + 3] else { continue }
+                if placed.holds(SIMD2(Double(x) + 0.5, Double(y) + 0.5)) {
+                    changed.inside += 1
+                } else {
+                    changed.outside += 1
+                }
+            } }
+            XCTAssertEqual(changed.outside, 0)
+            XCTAssertGreaterThan(changed.inside, 90_000)
+        }
+        // Read without a film, the positive is the light itself.
+        XCTAssertEqual(try scene(["filmLens": lens.merging(["enabled": true]) { $1 }],
+                                 stock: nil).lens?.light, .scene)
+    }
+
+    /// The corrected picture reaches its frame's edges without reading the film past them.
+    func testTheFilmCamerasLensReadsNothingPastThePicture() throws {
+        let (service, engine) = try service()
+        defer { fotufilm_engine_destroy(engine) }
+        let size = SIMD2(600.0, 400.0)
+        let corners = pictureArea.map { SIMD2($0[0], $0[1]) * size }
+        for distortion in [-1.0, -0.4, 0.4, 1.0] {
+            let table = try XCTUnwrap(service.filmLensTable(.init(distortion: distortion)))
+            let lens = try XCTUnwrap(SceneGeometry.FilmLens(corners: corners, size: size, table: table,
+                                                            light: .none))
+            var nearest = Double.infinity
+            for x in stride(from: corners[0].x, through: corners[1].x, by: 4) {
+                for y in [corners[0].y, corners[2].y] {
+                    let from = (SIMD2(x, y) - lens.center) * lens.scale
+                    let row = SceneGeometry.lensRow(table, at: hypot(from.x, from.y) / lens.half)
+                    let read = lens.center + from * row[1]
+                    let past = max(corners[0].y - read.y, read.y - corners[2].y,
+                                   corners[0].x - read.x, read.x - corners[2].x)
+                    XCTAssertLessThan(past, 0.01, "\(distortion)")
+                    nearest = min(nearest, -past)
+                }
+            }
+            // As much of it as fits: somewhere it touches an edge.
+            XCTAssertLessThan(nearest, 0.5, "\(distortion)")
+        }
+    }
+
+    /// A profile measured at several apertures says how dark the corners were only at one of them.
+    func testAFilmLensOfUnknownApertureKeepsItsVignetting() throws {
+        let profile = LensProfile(maker: "Test", model: "50mm f/1.8", calibrations: [1.8, 8].map {
+            LensCalibration(focalLength: 50, aperture: $0, distortion: .ptLens(a: 0, b: 0.02, c: 0),
+                            vignetting: .radial(k1: $0 < 4 ? -0.6 : -0.1, k2: 0, k3: 0))
+        })
+        /// Halfway out, since a profile holds the corners where they are.
+        func halfway(_ aperture: Float?) throws -> SIMD4<Double> {
+            let plan = try HostService.filmLensPlan(
+                .init(profileID: profile.id, aperture: aperture), profile: profile)
+            return SceneGeometry.lensRow(plan.table, at: 0.5)
+        }
+        XCTAssertEqual(try halfway(nil).w, 1, accuracy: 1e-6)
+        XCTAssertEqual(try halfway(nil).y, try halfway(8).y)
+        XCTAssertNotEqual(try halfway(nil).y, 1, accuracy: 1e-3)
+        XCTAssertGreaterThan(try halfway(1.8).w, try halfway(8).w)
+        XCTAssertGreaterThan(try halfway(8).w, 1)
+    }
+
     /// A frame measures its own densest end for its roll, and develops on the roll's colour: a
     /// roll of the frame's own colour is no change, another colour is, read as a film or not.
     func testAFrameMeasuresForItsRollAndDevelopsOnTheRollsColour() throws {

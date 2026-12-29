@@ -12,6 +12,7 @@ import 'crop_geometry.dart';
 import 'editor.dart';
 import 'edit.dart';
 import 'file_types.dart';
+import 'film_lens.dart';
 import 'negative_document.dart';
 
 export 'negative_document.dart';
@@ -982,6 +983,34 @@ class NegativeScans {
       editor.gallery.markEntryEdited(entry, edit);
     }
     editor.notify();
+  }
+
+  /// Sets `change` on the film camera's lens (`filmLensOf`), as one step while a slider named by
+  /// `group` moves.
+  void setFilmLens(Json change, {String? group}) {
+    final current = negative;
+    if (current == null) return;
+    final next = {
+      'negative': {
+        ...current,
+        'filmLens': {...filmLensOf(current), ...change},
+      },
+    };
+    group == null
+        ? editor.change(next)
+        : editor.patch(next, group: 'negative-filmLens-$group');
+  }
+
+  /// Use on Whole Roll: the shown frame's film camera lens on each other frame of its roll.
+  void filmLensOnRoll() {
+    final lens = negative?['filmLens'];
+    if (lens == null) return;
+    final wanted = jsonEncode(lens);
+    _changeRoll(rollOf(editor.active?.path), (edit) {
+      final before = edit['negative'] as Json;
+      if (jsonEncode(before['filmLens']) == wanted) return null;
+      return copyEdit(edit)..['negative'] = {...before, 'filmLens': jsonDecode(wanted)};
+    });
   }
 
   /// Whether the Negative panel's film is the whole roll's or the shown frame's alone: a way

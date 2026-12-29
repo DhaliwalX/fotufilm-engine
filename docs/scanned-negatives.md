@@ -232,6 +232,28 @@ in one place (`WebNativeEdit.Negative.balance`, `.plain` and `.strayLight`):
   nothing around it, whatever it is cropped to, so a frame printed with its rebate showing is
   still read on its picture (`ApproximateNegativeScan.pictureArea`). The clear film is still
   taken from the whole scan.
+- **The lens.** A scan photographed with a camera has that lens's distortion, falloff and colour
+  fringes. In the desktop editor an edit's lens correction (`SceneGeometry.Lens`) comes before
+  the reading: the whole scan's measures (`HostNegativeScan.Lens`: clear film, holder, picture
+  gate) and the framed picture are all taken from the corrected scan. Falloff has to be corrected
+  in the scan's own light, since a corner the lens dimmed reads as denser film: without a film,
+  where the reading makes a positive of the scan, the light is put back before it and only the
+  lines and fringes are left for the framing (`movesOnly`). A light frame holds the same lens's
+  falloff, so under one a profile corrects only lines and fringes (`evened`); the Vignetting
+  slider still applies.
+- **The film camera's lens.** The lens that exposed the film can be corrected too
+  (`WebNativeEdit.Negative.filmLens`, off by default), after the scan's own. It drew the picture
+  and nothing around it, so it is corrected about the middle of the exposed picture, out to that
+  picture's half diagonal, and only on its pixels (`SceneGeometry.FilmLens`): the picked `area`,
+  else the picture gate found in the scan (`NegativeFrameBoundary.pictureQuad`), else the whole
+  of a scan that shows no edge. The corrected picture is scaled to reach its frame's edges
+  without reading past them, where the rebate is. The light this lens lost is exposure the film
+  never had: on the scan it is put back by reading the exposure from the film's density over its
+  clear film, along the film's own contrast with a toe, and on the positive of a scan read
+  without a film it is multiplied. The whole scan's measures of clear film and holder come before
+  it, the frame's own after it. The film frame is taken as the one the profile was measured on, so
+  profiles of smaller sensors are not offered, and one measured at several apertures corrects no
+  vignetting until the aperture is given.
 - **The clear film and the holder.** Until clear film is picked it is estimated: the brightest
   of the scan, or where the scan shows its bare light through sprocket holes or around a strip,
   the film's base under that light (`ApproximateNegativeScan.estimatedFilmBase`). A holder the
@@ -448,6 +470,10 @@ photo uses. Supported camera RAW files are decoded with every rendering choice o
 PNG and other images use their file colour profile, and a file without one is read as
 linear samples. Sixteen-bit storage alone does not establish linearity. Use unadjusted
 scans: automatic levels, local contrast, clipping and prior inversion cannot be undone.
+
+**Read as Scanned Negative** (More options, the Mac's Film menu, the photo strip's menu) does the
+same for a scan already open as a photograph, and goes back. The two decode differently, so the
+file is imported again in place; its crop, orientation and lens correction stay.
 
 The film chosen in the film library is the film the scan is read as; only negative films
 are offered, and the scan starts on the film its clear base looks like, else on the film

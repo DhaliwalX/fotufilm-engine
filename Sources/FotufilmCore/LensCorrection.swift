@@ -279,6 +279,17 @@ public struct LensCorrection: Equatable, Sendable, Codable {
     /// Set when the correction came from a file's own warp, in which case it says where all three
     /// planes read from and `distortion` and `lateralChroma` are left alone.
     public var planeWarp: PlaneWarp? = nil
+    /// Set on a photograph from a smaller frame than the lens was measured on.
+    public private(set) var frame: Frame? = nil
+
+    /// The middle of a measurement, for a frame that is `size` of the measured one.
+    ///
+    /// The picture is sized so that its corner is read from the frame's own corner, as a
+    /// measurement's is: the curves are read out to `corner`, the corrected radius that lands there.
+    public struct Frame: Equatable, Sendable, Codable {
+        public var size: Float
+        public var corner: Float
+    }
 
     public init(distortion: Distortion = .none,
                 vignetting: Vignetting = .none,
@@ -303,6 +314,27 @@ public struct LensCorrection: Equatable, Sendable, Codable {
                        vignetting: vignetting.scaled(by: fraction),
                        lateralChroma: lateralChroma.scaled(by: fraction),
                        planeWarp: planeWarp?.scaled(by: fraction))
+            .onFrame(frame?.size ?? 1)
+    }
+
+    /// This measurement on a frame `size` of the one it was made on; a larger frame, which it says
+    /// nothing of, takes it as it is.
+    public func onFrame(_ size: Float) -> LensCorrection {
+        var out = self
+        out.frame = nil
+        guard size > 0, size < 1, planeWarp == nil else { return out }
+        // The corrected radius read from the frame's corner, between none and past any lens's bend.
+        var low: Float = 0, high = size * 2
+        guard distortion.sourceRadius(high) > size else {
+            out.frame = Frame(size: size, corner: size)
+            return out
+        }
+        for _ in 0..<30 {
+            let middle = (low + high) / 2
+            if distortion.sourceRadius(middle) < size { low = middle } else { high = middle }
+        }
+        out.frame = Frame(size: size, corner: high)
+        return out
     }
 
     /// Where each channel's light for corrected radius `r` came from, and what the picture there has
@@ -313,8 +345,11 @@ public struct LensCorrection: Equatable, Sendable, Codable {
     public func sample(atRadius r: Float)
         -> (red: Float, green: Float, blue: Float, gain: Float) {
         let moved = sourceRadii(red: r, green: r, blue: r)
-        return (moved.red, moved.green, moved.blue, vignetting.gain(r))
+        return (moved.red, moved.green, moved.blue, gain(r))
     }
+
+    /// What the picture at corrected radius `r` has to be multiplied by.
+    func gain(_ r: Float) -> Float { vignetting.gain(r * (frame?.corner ?? 1)) }
 
     /// Where each plane reads from, given the radius that plane has already arrived at.
     ///
@@ -327,11 +362,13 @@ public struct LensCorrection: Equatable, Sendable, Codable {
                     green * planeWarp.green.factor(green),
                     blue * planeWarp.blue.factor(blue))
         }
-        let moved = (red: distortion.sourceRadius(red),
-                     green: distortion.sourceRadius(green),
-                     blue: distortion.sourceRadius(blue))
-        return (lateralChroma.sourceRadii(moved.red).red, moved.green,
-                lateralChroma.sourceRadii(moved.blue).blue)
+        // Out to the frame's own corner in the measurement's radii, and back.
+        let corner = frame?.corner ?? 1, size = frame?.size ?? 1
+        let moved = (red: distortion.sourceRadius(red * corner),
+                     green: distortion.sourceRadius(green * corner),
+                     blue: distortion.sourceRadius(blue * corner))
+        return (lateralChroma.sourceRadii(moved.red).red / size, moved.green / size,
+                lateralChroma.sourceRadii(moved.blue).blue / size)
     }
 }
 
@@ -357,7 +394,7 @@ public struct LensCorrectionStack: Equatable, Sendable {
         for stage in stages {
             // Each stage is asked about the radius the stage before it arrived at, which is what
             // makes the composition exact rather than an approximation of two curves added together.
-            gain *= stage.vignetting.gain(green)
+            gain *= stage.gain(green)
             let moved = stage.sourceRadii(red: red, green: green, blue: blue)
             red = moved.red
             green = moved.green

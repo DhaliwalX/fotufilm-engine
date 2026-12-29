@@ -4,7 +4,8 @@ Project-authored source, documentation, synthetic stock examples, print receiver
 measurements, and artwork are governed by [LICENSE](LICENSE). Third-party components
 retain their respective terms, recorded in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 and accompanying file notices. Project-authored material is licensed under
-Apache-2.0, except the 49 film profiles and the editor glyphs described below.
+Apache-2.0, except the 49 film profiles and the editor glyphs described below. The bundled lens profiles
+are third-party data under CC BY-SA 3.0.
 
 ## Film profiles
 
@@ -34,6 +35,16 @@ CC BY-SA 4.0 or an officially compatible licence.
 ShareAlike applies to changed glyphs. Showing the glyphs unchanged in an app, website or
 document does not bring that work under the glyph licence. The generator
 (`tools/build-glyphs.py`) and the manifest (`shared/Glyphs/glyphs.json`) remain Apache-2.0.
+
+## Lens profiles
+
+`shared/LensProfiles/lensfun.json`, which the desktop editor corrects lenses from, is converted
+from the [Lensfun](https://lensfun.github.io) lens database and licensed under CC BY-SA 3.0. See the
+[lens profile notice](licenses/LENS-PROFILES.txt) and [full licence](licenses/CC-BY-SA-3.0.txt).
+Credit it to **Lensfun**, link the licence and identify any changes. Distributed adaptations
+of the file must use the same or a compatible licence. The file is kept apart from the code, which
+remains Apache-2.0, and correcting a photograph with a profile does not bring that photograph
+under the profiles' licence.
 
 ## Measured spectral data
 

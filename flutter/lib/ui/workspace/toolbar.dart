@@ -15,6 +15,7 @@ import '../../app/touch_scale.dart' show mobilePlatform;
 import '../../model/app_dialogs.dart';
 import '../../model/editor.dart';
 import '../../model/library_files.dart' show libraryFilesAvailable;
+import '../../model/negative_document.dart' show isNegative;
 import '../../model/presets.dart' show pasteTitle;
 import '../kit/kit.dart';
 import '../theme/theme.dart';
@@ -625,6 +626,16 @@ void showMoreOptions(BuildContext anchor, EditorCommands commands) {
         label: 'Import Scanned Negative…',
         icon: 'negative',
         onSelected: editor.negatives.canImport ? editor.negatives.chooseNegatives : null,
+      ),
+      // The shown photograph, opened as the other kind (a scan another app sent, say).
+      MenuItem(
+        label: 'Read as Scanned Negative',
+        icon: 'negative',
+        selection: MenuSelection.multiple,
+        checked: isNegative(editor.edit),
+        onSelected: editor.canReadAsNegative
+            ? () => editor.readAsNegative(!isNegative(editor.edit))
+            : null,
       ),
       if (editor.engine?.opensPaths ?? true)
         MenuItem(

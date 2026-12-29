@@ -389,6 +389,59 @@ final class LensProfileTests: XCTestCase {
         XCTAssertNil(catalogue.match(impossible))
     }
 
+    /// A profile from a smaller frame says nothing of a larger one's corners; among those that
+    /// cover the photograph's, the nearest in size is taken.
+    func testAMatchIsMeasuredOnAFrameThatCoversThePhotographs() {
+        func profile(_ crop: Float) -> LensProfile {
+            LensProfile(maker: "Test", model: "50mm F2", cropFactor: crop,
+                        calibrations: [LensCalibration(focalLength: 50)])
+        }
+        func matched(_ crops: [Float], on frame: Float?) -> Float? {
+            LensCatalogue(profiles: crops.map(profile))
+                .match(LensShot(lensModel: "Test 50mm F2", cropFactor: frame))?.cropFactor
+        }
+        XCTAssertNil(matched([1.53], on: 1))
+        for crops: [Float] in [[1.53, 1], [1, 1.53]] {
+            XCTAssertEqual(matched(crops, on: 1), 1)
+            XCTAssertEqual(matched(crops, on: 1.5), 1.53)
+            XCTAssertEqual(matched(crops, on: 2), 1.53)
+            XCTAssertEqual(matched(crops, on: nil), 1)
+        }
+        XCTAssertEqual(matched([1], on: 1.5), 1)
+        // A focal length equivalent is a whole number: 7 mm written as 10 is a 1.43 crop.
+        XCTAssertEqual(matched([1.53], on: 1.43), 1.53)
+        // The first of two all but alike stays, as an imported one before the app's own.
+        XCTAssertEqual(matched([1.5, 1.53], on: 1.53), 1.5)
+    }
+
+    /// On a smaller frame a photograph is the middle of what the lens was measured to do: the same
+    /// light is read for a place in it, the picture sized to its own corner.
+    func testASmallerFrameTakesTheMiddleOfAMeasurement() {
+        let profile = LensProfile(maker: "Test", model: "20mm", calibrations: [
+            LensCalibration(focalLength: 20, distortion: .ptLens(a: 0.01, b: -0.06, c: 0.02),
+                            vignetting: .radial(k1: -0.5, k2: 0.1, k3: 0),
+                            lateralChroma: .linear(red: 1.001, blue: 0.999))])
+        let whole = profile.correction(focalLength: 20, aperture: nil)
+        XCTAssertEqual(profile.correction(focalLength: 20, aperture: nil, cropFactor: 1), whole)
+        // A larger frame than was measured takes it as it is.
+        XCTAssertEqual(profile.correction(focalLength: 20, aperture: nil, cropFactor: 0.8), whole)
+        let size: Float = 1 / 1.5
+        for amount: Float in [1, 0.5] {
+            let part = profile.correction(focalLength: 20, aperture: nil, cropFactor: 1.5)
+                .scaled(by: amount)
+            let measured = whole.scaled(by: amount)
+            XCTAssertEqual(part.sample(atRadius: 1).green, 1, accuracy: 1e-5)
+            let zoom = part.frame!.corner
+            for r: Float in [0.1, 0.4, 0.7, 1] {
+                let a = part.sample(atRadius: r), b = measured.sample(atRadius: r * zoom)
+                XCTAssertEqual(a.red * size, b.red, accuracy: 1e-5)
+                XCTAssertEqual(a.green * size, b.green, accuracy: 1e-5)
+                XCTAssertEqual(a.blue * size, b.blue, accuracy: 1e-5)
+                XCTAssertEqual(a.gain, b.gain, accuracy: 1e-5)
+            }
+        }
+    }
+
     func testAnEmptyCatalogueMatchesNothingAndSaysSo() {
         let catalogue = LensCatalogue()
         XCTAssertTrue(catalogue.isEmpty)
@@ -441,5 +494,20 @@ final class LensAdjustmentTests: XCTestCase {
             .distortion.isIdentity)
         XCTAssertTrue(LensAdjustment(redCyan: 0.5).correction
             .distortion.isIdentity)
+    }
+
+    /// A scan evened under a light frame keeps a profile's geometry and leaves its falloff out.
+    func testAProfileWithoutVignettingKeepsTheRest() {
+        let profile = LensProfile(maker: "Test", model: "Macro 60mm", calibrations: [
+            LensCalibration(focalLength: 60, distortion: .poly3(k1: -0.05),
+                            vignetting: .radial(k1: -0.5, k2: 0, k3: 0),
+                            lateralChroma: .linear(red: 1.001, blue: 0.999)),
+        ])
+        let whole = profile.correction(focalLength: 60, aperture: nil)
+        let rest = profile.withoutVignetting.correction(focalLength: 60, aperture: nil)
+        XCTAssertFalse(whole.vignetting.isIdentity)
+        XCTAssertTrue(rest.vignetting.isIdentity)
+        XCTAssertEqual(rest.distortion, whole.distortion)
+        XCTAssertEqual(rest.lateralChroma, whole.lateralChroma)
     }
 }

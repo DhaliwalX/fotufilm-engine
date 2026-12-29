@@ -2,7 +2,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:fotufilm_flutter/model/catalogue.dart';
 import 'package:fotufilm_flutter/model/edit.dart';
 import 'package:fotufilm_flutter/model/editor.dart';
+import 'package:fotufilm_flutter/model/film_lens.dart';
 import 'package:fotufilm_flutter/model/negative_document.dart';
+import 'package:fotufilm_flutter/model/saved_edits.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -134,5 +136,45 @@ void main() {
     final opened = opening(editor, '/roll/7.tif', kept: kept);
     expect((opened['negative'] as Map)['scanLight'], 'screen');
     expect([opened['stock'], opened['rotation']], ['ultramax400', 1]);
+  });
+
+  test('the film camera\'s lens is the shown frame\'s until it is used on its roll', () {
+    final editor = roll();
+    Json? lensOf(int i) => (editor.documents[i].edit['negative'] as Map)['filmLens'] as Json?;
+    expect(filmLensOf(editor.negatives.negative)['enabled'], isFalse);
+    editor.negatives.setFilmLens({'enabled': true, 'profileID': 'a', 'aperture': 2.8});
+    editor.negatives.setFilmLens({'distortion': .2}, group: 'distortion');
+    editor.negatives.setFilmLens({'distortion': .4}, group: 'distortion');
+    editor.endEdit();
+    expect(lensOf(0), {...defaultFilmLens, 'enabled': true, 'profileID': 'a', 'aperture': 2.8,
+        'distortion': .4});
+    expect([lensOf(1), lensOf(2)], [null, null]);
+    editor.negatives.filmLensOnRoll();
+    expect(lensOf(1), lensOf(0));
+    expect(lensOf(2), isNull);
+    // A frame opened later joins with it, and a kept edit keeps it.
+    final kept = defaultEdit(catalogue)
+      ..['stock'] = 'ultramax400'
+      ..['negative'] = newNegative('white', 2);
+    expect((opening(editor, '/roll/7.tif', kept: kept)['negative'] as Map)['filmLens'], lensOf(0));
+    final restored = restoreEdit(editText(editor.edit), catalogue, const [
+      {'id': 'gold200', 'readsNegative': true},
+    ]);
+    expect((restored['negative'] as Map)['filmLens'], lensOf(0));
+    // The slider was one step.
+    editor.undo();
+    expect(lensOf(0)!['distortion'], 0);
+  });
+
+  test('a film lens is chosen from the profiles that reach a 35 mm frame\'s corners', () {
+    Json profile(num? crop) => {'cropFactor': ?crop, 'calibrations': [
+      {'focalLength': 70, 'aperture': 2.8}, {'focalLength': 24, 'aperture': 8},
+      {'focalLength': 35, 'aperture': 2.8}, {'focalLength': 35},
+    ]};
+    expect([for (final c in [null, 1, .8, 1.5]) coversFilmFrame(profile(c))],
+        [true, true, true, false]);
+    expect(focalRange(profile(1)), (24, 70));
+    expect(middleFocal(profile(1)), 35);
+    expect(aperturesOf(profile(1)), [2.8, 8]);
   });
 }

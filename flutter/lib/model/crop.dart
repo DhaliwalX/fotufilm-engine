@@ -7,6 +7,7 @@ import 'dart:ui';
 import 'crop_geometry.dart';
 import 'edit.dart';
 import 'editor.dart';
+import 'lens.dart';
 
 class CropTool {
   CropTool(this.editor) {
@@ -200,6 +201,9 @@ class CropTool {
           'handle': handle,
           if (neg?['lightFrame'] != null) 'lightFrame': neg!['lightFrame'],
           if (neg?['scanEncoding'] != null) 'scanEncoding': neg!['scanEncoding'],
+          // The crop is laid on the corrected scan.
+          if (neg != null && (editor.edit['lens'] as Map?)?['enabled'] == true)
+            'lens': {...defaultLens, ...editor.edit['lens'] as Map},
         });
         result = answer.json;
       } catch (_) {

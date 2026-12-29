@@ -1,6 +1,6 @@
 // Capture's Lens, in its Lens & Filters: lens correction on or off, the profile it reads (matched
 // from the photograph's lens, or one chosen), the engine's note on what it found, the amount and
-// the manual corrections, and the imported lens-profile catalogue.
+// the manual corrections, and the installed lens profiles.
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
@@ -30,6 +30,7 @@ class LensSection extends StatelessWidget {
     if (doc != null) lenses.follow(doc, lens);
     final plan = lenses.plan;
     final correction = catalogue.control('lensCorrection');
+    final scanned = isNegative(editor.edit) && !editor.isBrowser;
 
     void change(Json next) => editor.change({'lens': next});
     void set(String key, double value) =>
@@ -64,8 +65,11 @@ class LensSection extends StatelessWidget {
           onChanged: (on) => editor.change({'cameraBrightness': on}),
         ),
       SwitchRow(
-        label: correction['title'] as String,
-        detail: correction['detail'] as String?,
+        // A negative has two: this one, and the one its film was exposed through.
+        label: scanned ? 'Scanning Lens' : correction['title'] as String,
+        detail: scanned
+            ? 'Correct the lens the film was photographed through to scan it.'
+            : correction['detail'] as String?,
         value: lens['enabled'] == true,
         onChanged: (on) => change({...lens, 'enabled': on}),
       ),
@@ -73,11 +77,12 @@ class LensSection extends StatelessWidget {
         if (lenses.profiles.isNotEmpty)
           PickerField<String>(
             label: 'Profile',
+            search: 'Search lens profiles',
             value: profileID == null ? 'automatic' : 'profile:$profileID',
             options: [
               const PickerOption('automatic', 'Automatic'),
               for (final p in lenses.profiles)
-                PickerOption('profile:${p['id']}', '${p['maker']} ${p['model']}'),
+                PickerOption('profile:${p['id']}', lensName(p), detail: lensCrop(p)),
               if (profileID != null && !lenses.profiles.any((p) => p['id'] == profileID))
                 PickerOption('profile:$profileID', 'Profile not installed'),
             ],
@@ -86,7 +91,10 @@ class LensSection extends StatelessWidget {
               'profileID': id == 'automatic' ? null : id.substring('profile:'.length),
             }),
           ),
-        Note((plan?['note'] as String?)?.isNotEmpty == true
+        // A file may still carry its own correction, which its plan says.
+        Note(lenses.noneInstalled && plan?['measurement'] == 'none'
+            ? noLensProfiles
+            : (plan?['note'] as String?)?.isNotEmpty == true
             ? plan!['note'] as String
             : lenses.planError != null
                 ? 'Lens correction could not be prepared.'
@@ -115,7 +123,7 @@ class LensSection extends StatelessWidget {
                 : null,
           ),
         ),
-        _LensProfileLibrary(lenses: lenses),
+        LensProfileLibrary(lenses: lenses),
         if (lenses.planError != null) Note(lenses.planError!),
       ],
     ]);
@@ -133,16 +141,16 @@ class LensSection extends StatelessWidget {
       );
 }
 
-/// Lens Profiles: importing a lens-profile catalogue, and removing what was imported.
-class _LensProfileLibrary extends StatefulWidget {
-  const _LensProfileLibrary({required this.lenses});
+/// Lens Profiles: those the app comes with, importing more, and removing what was imported.
+class LensProfileLibrary extends StatefulWidget {
+  const LensProfileLibrary({super.key, required this.lenses});
   final LensCorrection lenses;
 
   @override
-  State<_LensProfileLibrary> createState() => _LensProfileLibraryState();
+  State<LensProfileLibrary> createState() => _LensProfileLibraryState();
 }
 
-class _LensProfileLibraryState extends State<_LensProfileLibrary> {
+class _LensProfileLibraryState extends State<LensProfileLibrary> {
   bool _busy = false;
   String? _progress, _error;
 
@@ -173,12 +181,19 @@ class _LensProfileLibraryState extends State<_LensProfileLibrary> {
   @override
   Widget build(BuildContext context) {
     final lenses = widget.lenses;
-    final count = lenses.profiles.length;
     final error = _error ?? lenses.catalogueError;
     return Section(
-      title: 'Lens Profiles${count > 0 ? ' · $count' : ''}',
+      title: 'Lens Profiles',
+      count: lenses.profiles.length,
       initiallyOpen: false,
       children: [
+        // The credit their licence asks for.
+        if (lenses.bundled > 0)
+          Note('${lenses.bundled} profiles come with Fotufilm. They are converted from the Lensfun '
+              'database, by the Lensfun contributors, under CC BY-SA 3.0 (lensfun.github.io).'),
+        if (lenses.inPlaceOfImports > 0)
+          const Note('The imported Lensfun profiles were converted by an early version that '
+              'straightened lines by the wrong amount. Fotufilm uses its own for the same lenses.'),
         Align(
           alignment: Alignment.centerLeft,
           child: QuietButton(
@@ -186,7 +201,7 @@ class _LensProfileLibraryState extends State<_LensProfileLibrary> {
             onPressed: _busy ? null : () => _run(_import),
           ),
         ),
-        if (count > 0)
+        if (lenses.imported > 0)
           Align(
             alignment: Alignment.centerLeft,
             child: QuietButton(

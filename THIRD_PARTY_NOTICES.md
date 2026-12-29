@@ -107,6 +107,20 @@ file beside them — travel inside every binary that links `FotufilmCore`. The
 apps' acknowledgements screens carry the attribution and point at that
 bundled copy of the licence.
 
+## Lensfun lens database
+
+`shared/LensProfiles/lensfun.json` holds the lens measurements of the Lensfun database
+(<https://lensfun.github.io>, `data/db` of <https://github.com/lensfun/lensfun> at commit
+`87f8212fb2378b23f40b02cb9c826894970ebb3a`), by the Lensfun project and its contributors,
+under the Creative Commons Attribution-ShareAlike 3.0 licence:
+<https://creativecommons.org/licenses/by-sa/3.0/>. The file was converted from Lensfun's XML
+and changed as [licenses/LENS-PROFILES.txt](licenses/LENS-PROFILES.txt) lists, and stays under
+the same licence, which is reproduced in full at
+[licenses/CC-BY-SA-3.0.txt](licenses/CC-BY-SA-3.0.txt).
+
+It ships with the desktop editor alone (macOS, Windows and Linux), as a readable file in its
+resources with the notice and licence beside it. No Lensfun code is used.
+
 ## Film profiles and print receivers
 
 `Sources/FotufilmCore/Stocks/` holds the released film profiles and the

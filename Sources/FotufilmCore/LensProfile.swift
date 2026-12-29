@@ -9,15 +9,18 @@ public struct LensShot: Equatable, Sendable, Codable {
     /// Focal length in millimetres as marked on the lens, not corrected for sensor size.
     public var focalLength: Float?
     public var aperture: Float?
+    /// The crop factor of the frame it was taken on, nil where the file does not say.
+    public var cropFactor: Float?
 
     public init(lensModel: String, lensMaker: String? = nil,
                 cameraModel: String? = nil, focalLength: Float? = nil,
-                aperture: Float? = nil) {
+                aperture: Float? = nil, cropFactor: Float? = nil) {
         self.lensModel = lensModel
         self.lensMaker = lensMaker
         self.cameraModel = cameraModel
         self.focalLength = focalLength
         self.aperture = aperture
+        self.cropFactor = cropFactor
     }
 }
 
@@ -72,6 +75,14 @@ public struct LensProfile: Equatable, Sendable, Codable, Identifiable {
         self.source = source
     }
 
+    /// The profile of what the lens did to lines and colours alone, for a picture whose falloff
+    /// is corrected another way.
+    public var withoutVignetting: LensProfile {
+        var profile = self
+        for i in profile.calibrations.indices { profile.calibrations[i].vignetting = .none }
+        return profile
+    }
+
     public var focalRange: ClosedRange<Float>? {
         guard let first = calibrations.first?.focalLength,
               let last = calibrations.last?.focalLength else { return nil }
@@ -85,8 +96,17 @@ public struct LensProfile: Equatable, Sendable, Codable, Identifiable {
     /// usually much worse just outside its measured range than just inside it. Aperture is chosen
     /// rather than interpolated for the same reason and because vignetting is the only term that
     /// depends on it.
-    public func correction(focalLength: Float?, aperture: Float?)
+    ///
+    /// On a frame smaller than the one the lens was measured on (`cropFactor`), it is the middle of
+    /// the correction, as far out as that frame reaches.
+    public func correction(focalLength: Float?, aperture: Float?, cropFactor: Float? = nil)
         -> LensCorrection {
+        let whole = measured(focalLength: focalLength, aperture: aperture)
+        guard let cropFactor, cropFactor > 0, self.cropFactor > 0 else { return whole }
+        return whole.onFrame(self.cropFactor / cropFactor)
+    }
+
+    private func measured(focalLength: Float?, aperture: Float?) -> LensCorrection {
         guard !calibrations.isEmpty else { return .none }
         let focal = focalLength ?? calibrations[calibrations.count / 2].focalLength
 
@@ -253,6 +273,20 @@ public struct LensCatalogue: Sendable {
     /// where a partial family match does not clear it.
     public static let matchThreshold: Float = 0.6
 
+    /// How much larger than the frame a profile was measured on a photograph's may be, before the
+    /// profile says nothing of its corners. Not exact: a camera rounds the focal length equivalents
+    /// its crop factor is worked out from, and makers' APS-C frames differ by some 7%.
+    static let frameTolerance: Float = 0.9
+
+    /// Whether `a` was measured on a frame that suits a photograph's better than `b`'s: of those that
+    /// cover it, the nearest in size, and the largest where the photograph's is not known.
+    static func suitsBetter(_ a: LensProfile, than b: LensProfile, cropFactor: Float?) -> Bool {
+        guard a.cropFactor > 0, b.cropFactor > 0 else { return false }
+        guard let cropFactor, cropFactor > 0 else { return a.cropFactor < b.cropFactor * 0.95 }
+        func distance(_ profile: LensProfile) -> Float { abs(log2(profile.cropFactor / cropFactor)) }
+        return distance(a) < distance(b) - 0.07
+    }
+
     public func match(_ shot: LensShot) -> LensProfile? {
         guard !shot.lensModel.isEmpty else { return nil }
         var best: (profile: LensProfile, score: Float)?
@@ -265,7 +299,14 @@ public struct LensCatalogue: Sendable {
                focal < range.lowerBound * 0.6 || focal > range.upperBound * 1.6 {
                 continue
             }
-            if best == nil || score > best!.score {
+            // One measured on a smaller frame never saw this photograph's corners.
+            if let crop = shot.cropFactor, crop > 0,
+               crop < profile.cropFactor * Self.frameTolerance {
+                continue
+            }
+            if best == nil || score > best!.score
+                || (score == best!.score && Self.suitsBetter(profile, than: best!.profile,
+                                                             cropFactor: shot.cropFactor)) {
                 best = (profile, score)
             }
         }
