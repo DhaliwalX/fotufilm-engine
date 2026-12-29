@@ -79,6 +79,8 @@ enum FilmRender {
         /// Asks for a large print's linear master as `Rendered.linearHDRFile`, in place of the array. A backend
         /// may still answer with the array.
         var prefersLinearHDRFile = false
+        /// False where only the linear master of an HDR print is read. A backend may still make the HLG picture.
+        var makesHLG = true
     }
 
     /// Only the apron-free image is publishable. Its viewport retains the virtual-frame origin
@@ -870,7 +872,8 @@ enum FilmRender {
     }
 
     /// Develops `source` under `state`, resampled so its long edge is
-    /// `longEdge` (nil keeps the source's own resolution).
+    /// `longEdge` (nil keeps the source's own resolution). `makesHLG` is false for an HDR export that is written
+    /// from the linear master (`Rendered.writeHDR(to:mimeType:)`), which has no use for the HLG picture.
     static func render(
         source: PhotoSource,
         state: EditState,
@@ -883,6 +886,7 @@ enum FilmRender {
         isFinal: Bool = true,
         negative: NegativeViewing? = nil,
         frame: PrintFrameConfiguration? = nil,
+        makesHLG: Bool = true,
         report: Reporter? = nil
     ) -> Rendered? {
         // The develop reads the frame top-down in strips and the rasterise lays it down top-down
@@ -914,7 +918,7 @@ enum FilmRender {
             exact: exact, negative: negative,
             // Only the writers read an unframed print's linear master, and they read a file as well. A frame is
             // drawn on the array.
-            prefersLinearHDRFile: frame == nil,
+            prefersLinearHDRFile: frame == nil, makesHLG: makesHLG || frame != nil,
             report: report
         )?.image
         var rendered: Rendered
@@ -946,6 +950,7 @@ enum FilmRender {
         negative: NegativeViewing? = nil,
         bypassBackend: Bool = false,
         prefersLinearHDRFile: Bool = false,
+        makesHLG: Bool = true,
         report: Reporter? = nil,
         shouldContinue: (() -> Bool)? = nil
     ) -> DevelopmentOutput? {
@@ -964,7 +969,7 @@ enum FilmRender {
                 collectHistogram: collectHistogram,
                 hdr: hdr, dynamicRange: dynamicRange, exact: exact, stock: stockOverride,
                 negative: negative, report: report, shouldContinue: shouldContinue,
-                prefersLinearHDRFile: prefersLinearHDRFile)
+                prefersLinearHDRFile: prefersLinearHDRFile, makesHLG: makesHLG)
             do {
                 let output = try backend.develop(request)
                 return shouldContinue?() == false ? nil : output
