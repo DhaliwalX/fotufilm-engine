@@ -855,8 +855,9 @@ float3 applyDisplayTransform(float3 rec2020, DisplayParams d, uint2 pixelCoord, 
 
 // How the baked delivery table holds linear light: a signed square root that straightens out near zero.
 // Strong print colours cross the edge of the display's gamut, where one channel passes zero; a plain root is
-// so steep there that a read between two nodes came out several 8-bit steps too dark. Decoding clips.
-static const float kDeliverTableToe = 0.06f;
+// so steep there that a read between two nodes came out several 8-bit steps too dark. Pushed film sets the
+// nodes further apart in light, so the straight part has to reach well up the scale. Decoding clips.
+static const float kDeliverTableToe = 0.25f;
 
 float3 deliverTableEncode(float3 c)
 {
