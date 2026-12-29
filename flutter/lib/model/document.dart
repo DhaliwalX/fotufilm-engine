@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'catalogue.dart';
+import 'editor.dart' show PhotoFile;
 
 /// Undo history, as web/src/editor-state.js `historyReducer` keeps it. Changes under one `group`
 /// (a slider being dragged) make one step.
@@ -51,6 +52,7 @@ class PhotoDocument {
     required this.height,
     required this.history,
     this.identity,
+    this.file,
     this.raw = false,
     this.headroom = 1,
   });
@@ -60,6 +62,9 @@ class PhotoDocument {
   final int handle;
   final int width, height;
   final String? identity;
+
+  /// The file it was opened from, to read it again another way (`EditorModel.readAsNegative`).
+  final PhotoFile? file;
   final bool raw;
   final History history;
 
@@ -77,6 +82,10 @@ class PhotoDocument {
   /// What the import said of a scanned negative (`negative`): the films its base looks like and
   /// the light frames kept then. Null for a photograph.
   Json? negativeScan;
+
+  /// The edit it had when it was last read the other way, as a photograph or as a scanned
+  /// negative, to go back to.
+  Json? otherReading;
 
   /// The undeveloped picture the import answered with: on show until the first develop, and the
   /// strip's picture.

@@ -40,6 +40,7 @@ import 'print_timing.dart';
 import 'tone_curve.dart';
 import 'renderer.dart';
 import 'round_trip.dart';
+import 'saved_edits.dart' show newPhotoEdit;
 import 'scan_session.dart';
 import 'section_folds.dart';
 import 'selective.dart';
@@ -714,7 +715,7 @@ class EditorModel extends ChangeNotifier implements RenderHost {
       if (cancelled()) break;
       final key = file.path ?? file.name;
       // A negatives folder's photos are negatives however they are opened.
-      final asNegative = negative || file.negative;
+      var asNegative = negative || file.negative;
       final existing = documents.indexWhere((d) => d.path == key);
       if (existing >= 0) {
         _activate(existing);
@@ -723,45 +724,43 @@ class EditorModel extends ChangeNotifier implements RenderHost {
       status = _importStatus = 'Opening ${file.name}…';
       notifyListeners();
       try {
-        final answer = engine.opensPaths && file.path != null
-            ? await engine.call('importPath', {'path': file.path, 'negative': asNegative})
-            // A library photo in a browser has a path and no bytes: the bridge reads it.
-            : await engine.call('importFile', {'name': file.name, 'path': file.path, 'negative': asNegative},
-                file.read == null ? null : await file.read!());
-        final json = answer.json;
+        var answer = await _import(engine, file, negative: asNegative);
         if (cancelled()) {
-          await engine.call('release', {'handle': (json['handle'] as num).toInt()});
+          await _letGo(engine, answer);
           break;
         }
         // A photograph opened before starts from the edit it was left with.
-        final identity = file.identity ?? json['identity'] as String?;
-        final headroom = ((json['hdr'] as Map?)?['headroom'] as num?)?.toDouble() ?? 1;
-        final start = keptEdits.startingEdit(identity, stock, headroom: headroom);
+        final identity = file.identity ?? answer.json['identity'] as String?;
+        final start = keptEdits.startingEdit(identity, stock, headroom: _headroom(answer.json));
+        // One left as a scanned negative is read as one again.
+        if (!asNegative && start.saved && isNegative(start.edit)) {
+          await _letGo(engine, answer);
+          asNegative = true;
+          answer = await _import(engine, file, negative: true);
+          if (cancelled()) {
+            await _letGo(engine, answer);
+            break;
+          }
+          strip.readAs(key, negative: true);
+        }
+        final json = answer.json;
         final waiting = strip.frames.peek(key);
-        final doc = PhotoDocument(
-          path: key,
-          handle: (json['handle'] as num).toInt(),
-          width: (json['naturalWidth'] as num).toInt(),
-          height: (json['naturalHeight'] as num).toInt(),
-          identity: identity,
-          raw: json['original'] != null,
-          headroom: headroom,
-          // A new scan starts as a negative, as its roll reads; one opened before keeps the edit
-          // it was left with, and one that waited in the strip the edit it showed there.
-          history: History(waiting != null
-              ? copyEdit(waiting.edit)
-              : asNegative
-                  ? negatives.openingEdit(key, start, json['negative'] as Json?, scanLight: scanLight)
-                  : start.edit),
-        )
-          ..negativeScan = json['negative'] as Json?
-          ..descriptor = json;
+        // A new scan starts as a negative, as its roll reads; one opened before keeps the edit
+        // it was left with, and one that waited in the strip the edit it showed there.
+        final doc = await _document(
+            key,
+            file,
+            answer,
+            identity,
+            waiting != null
+                ? copyEdit(waiting.edit)
+                : asNegative
+                    ? negatives.openingEdit(key, start, json['negative'] as Json?, scanLight: scanLight)
+                    : start.edit);
         keptEdits.opened(doc, saved: start.saved);
         // What its roll changed while it was away is kept with it.
         if (start.saved && !sameEdit(doc.edit, start.edit)) keptEdits.keep(doc);
         filmSuggestion.opened(doc, saved: start.saved);
-        final preview = answer.bytes('preview');
-        if (preview != null) doc.importPicture = await decodePng(preview);
         documents.add(doc);
         gallery.opened(doc);
         _activate(documents.length - 1);
@@ -777,6 +776,140 @@ class EditorModel extends ChangeNotifier implements RenderHost {
     // A later opening's status stays.
     if (run == _imports) status = null;
     notifyListeners();
+  }
+
+  Future<EngineReply> _import(EngineConnection engine, PhotoFile file,
+          {required bool negative}) async =>
+      engine.opensPaths && file.path != null
+          ? await engine.call('importPath', {'path': file.path, 'negative': negative})
+          // A library photo in a browser has a path and no bytes: the bridge reads it.
+          : await engine.call('importFile', {'name': file.name, 'path': file.path, 'negative': negative},
+              file.read == null ? null : await file.read!());
+
+  Future<void> _letGo(EngineConnection engine, EngineReply imported) =>
+      engine.call('release', {'handle': (imported.json['handle'] as num).toInt()});
+
+  static double _headroom(Json imported) =>
+      ((imported['hdr'] as Map?)?['headroom'] as num?)?.toDouble() ?? 1;
+
+  /// The photograph an import answered with, on `edit`.
+  Future<PhotoDocument> _document(
+      String path, PhotoFile file, EngineReply imported, String? identity, Json edit) async {
+    final json = imported.json, preview = imported.bytes('preview');
+    return PhotoDocument(
+      path: path,
+      handle: (json['handle'] as num).toInt(),
+      width: (json['naturalWidth'] as num).toInt(),
+      height: (json['naturalHeight'] as num).toInt(),
+      identity: identity,
+      file: file,
+      raw: json['original'] != null,
+      headroom: _headroom(json),
+      history: History(edit),
+    )
+      ..negativeScan = json['negative'] as Json?
+      ..descriptor = json
+      ..importPicture = preview == null ? null : await decodePng(preview);
+  }
+
+  /// Whether the shown photograph can be read the other way (`readAsNegative`): a still whose
+  /// file is known, and not a frame filed in one of the gallery's rolls, which are negatives.
+  bool get canReadAsNegative {
+    final doc = active;
+    return engine != null &&
+        !exporting &&
+        status == null &&
+        doc?.file != null &&
+        !doc!.isMovie &&
+        !gallery.filed(doc);
+  }
+
+  /// What lies where on the frame, which reading the file another way leaves as it was.
+  static const _framing = [
+    'rotation', 'flip', 'straighten', 'perspectiveV', 'perspectiveH', 'cropShape', 'crop', 'ratio', //
+    'lens',
+  ];
+
+  /// Reads the shown photograph's file again as a scanned negative or, with `negative` false, as
+  /// a photograph: a scan another app sent opens as a picture of the film until this says
+  /// otherwise. The engine decodes the two differently, so the file is imported again and takes
+  /// the photograph's place. It starts as a new one read that way would, or as it was last read
+  /// that way since it was opened, with the crop, orientation and lens correction of now.
+  Future<void> readAsNegative(bool negative) async {
+    final engine = this.engine, from = active;
+    if (engine == null || from == null || !canReadAsNegative) return;
+    if (isNegative(from.edit) == negative) return;
+    endEdit();
+    final source = from.file!;
+    // A rename in the library moved the file since it was opened.
+    final file = PhotoFile(source.name,
+        path: source.path == null ? null : from.path,
+        read: source.read,
+        negative: negative,
+        identity: source.identity);
+    final run = ++_imports;
+    bool gone() => run <= _cancelledImports || !documents.contains(from);
+    status = _importStatus = 'Opening ${from.name}…';
+    notifyListeners();
+    try {
+      final answer = await _import(engine, file, negative: negative);
+      if (gone()) {
+        await _letGo(engine, answer);
+      } else {
+        final film = from.edit['stock'] as String?;
+        final kept = from.otherReading;
+        final start = (
+          edit: kept != null
+              ? copyEdit(kept)
+              : newPhotoEdit(catalogue, settings,
+                  stockById(film)?['negativeOnly'] == true ? null : film, stocks,
+                  headroom: _headroom(answer.json)),
+          saved: kept != null,
+        );
+        final edit = negative
+            ? negatives.openingEdit(from.path, start, answer.json['negative'] as Json?)
+            : start.edit;
+        final doc = await _document(from.path, file, answer, from.identity, edit);
+        if (gone()) {
+          await _letGo(engine, answer);
+        } else {
+          _replace(from, doc, saved: kept != null);
+          await _release(from);
+        }
+      }
+    } catch (e) {
+      if (!gone()) {
+        error = '${from.name} could not be opened. $e';
+        _retry = () async {
+          if (active == from) await readAsNegative(negative);
+        };
+      }
+    }
+    if (run == _imports) status = null;
+    notifyListeners();
+  }
+
+  /// Puts `doc`, the file of `from` read the other way, in its place.
+  void _replace(PhotoDocument from, PhotoDocument doc, {required bool saved}) {
+    doc.otherReading = copyEdit(from.edit);
+    // The two decode to one frame, unless a file's own orientation is read by only one of them.
+    if ((from.width > from.height) == (doc.width > doc.height)) {
+      final now = copyEdit(from.edit);
+      for (final field in _framing) {
+        doc.history.present[field] = now[field];
+      }
+    }
+    // What waits to be kept of `from` is kept before what replaces it.
+    keptEdits
+      ..flush()
+      ..opened(doc, saved: true)
+      ..keep(doc);
+    filmSuggestion.opened(doc, saved: saved);
+    final index = documents.indexOf(from);
+    documents[index] = doc;
+    strip.readAs(doc.path, negative: isNegative(doc.edit));
+    gallery.readAgain(from, doc);
+    if (index == activeIndex) _activate(index);
   }
 
   void _activate(int index) {
@@ -805,19 +938,24 @@ class EditorModel extends ChangeNotifier implements RenderHost {
 
   Future<void> closeDocument(int index) async {
     final doc = documents.removeAt(index);
-    doc.disposeImages();
     if (index < activeIndex || activeIndex >= documents.length) activeIndex--;
     if (activeIndex < 0 && documents.isNotEmpty) activeIndex = 0;
     comparing = false;
     roundTrips.closed(doc.path);
     notifyListeners();
+    await _release(doc);
+    renderer?.schedule();
+  }
+
+  /// Lets go of a photograph no longer among the open ones.
+  Future<void> _release(PhotoDocument doc) async {
+    doc.disposeImages();
     // A photograph an export still develops stays loaded until it is done.
     if (exporter.needs(doc.handle)) {
       exporter.releaseAfter(doc.handle);
     } else {
       await engine?.call('release', {'handle': doc.handle});
     }
-    renderer?.schedule();
   }
 
   // ── Editing (web/src/editor-state.js historyReducer) ─────────────────────────────────────

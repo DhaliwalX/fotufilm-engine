@@ -28,7 +28,7 @@ class StripItem {
 class _Entry {
   _Entry(this.path, this.negative);
   String path;
-  final bool negative;
+  bool negative;
 
   /// Opened once: closing its photograph takes it out of the strip.
   bool opened = false;
@@ -132,6 +132,14 @@ class PhotoStripModel extends ChangeNotifier {
     await editor.openFiles([file]);
     for (final entry in _entries) {
       if (editor.documents.any((d) => d.path == entry.path)) entry.opened = true;
+    }
+    notifyListeners();
+  }
+
+  /// The photo at `path` is read as a scanned negative from here on, or as a photograph.
+  void readAs(String path, {required bool negative}) {
+    for (final entry in _entries) {
+      if (entry.path == path) entry.negative = negative;
     }
     notifyListeners();
   }

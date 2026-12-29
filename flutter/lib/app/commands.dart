@@ -209,6 +209,7 @@ List<SubmenuNode> mainMenu(List<Json> plugins, {bool halide = true}) => [
       ]),
       SubmenuNode('Film', [
         const SubmenuNode('Choose Film', [], list: 'films', empty: 'No Films'),
+        const CommandNode('readAsNegative', 'Read as Scanned Negative'),
         _separator,
         const CommandNode('newGrainPattern', 'New Grain Pattern', KeyEquivalent('g', shift: true)),
         if (halide)
@@ -417,6 +418,7 @@ class EditorCommands {
       'savePreset': photo,
       'managePresets': free && e.presets.list.isNotEmpty,
       'importLooks': free,
+      'readAsNegative': free && e.canReadAsNegative,
       'resetEdits': photo,
       'newGrainPattern': photo && e.edit['stock'] != null,
       'settings': true,
@@ -450,6 +452,7 @@ class EditorCommands {
       if (e.comparing) 'showOriginal',
       if (e.histogramOpen) 'histogram',
       if (e.toneCurveShown) 'toneCurve',
+      if (isNegative(e.edit)) 'readAsNegative',
       if (e.negatives.showNegative) 'showNegative',
       if (e.filmOpen) 'filmSidebar',
       if (e.inspectorOpen) 'inspector',
@@ -624,6 +627,7 @@ class EditorCommands {
     'savePreset': (c) => c.actions.savePreset(),
     'managePresets': (c) => c.actions.managePresets(),
     'importLooks': (c) => c.actions.importLooks(),
+    'readAsNegative': (c) => c.editor.readAsNegative(!isNegative(c.editor.edit)),
     'resetEdits': (c) => c.editor.resetEdit(),
     'newGrainPattern': (c) => c.editor.newGrainPattern(),
     'autoFilm': (c) => c.editor.settings.set('autoFilm', c.editor.settings.get<bool>('autoFilm') != true),

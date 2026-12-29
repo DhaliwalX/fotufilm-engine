@@ -71,7 +71,10 @@ class GalleryEntry {
 
   /// The film it was last developed on.
   String? stock;
-  final bool video, negative;
+  final bool video;
+
+  /// Read as a scanned negative.
+  bool negative;
 
   /// The engine's identity for the file, which its kept edit is under.
   final String? identity;
@@ -381,6 +384,40 @@ class Gallery extends ChangeNotifier {
       });
     }
     _show(false);
+  }
+
+  /// Whether an open photograph is a frame of one of the rolls.
+  bool filed(PhotoDocument doc) => available && _entryOf[doc]?.roll != null;
+
+  /// `from`'s file was read the other way, as a scanned negative or as a photograph, and `doc`
+  /// has taken its place: its entry changes with it, and a new scan joins.
+  void readAgain(PhotoDocument from, PhotoDocument doc) {
+    if (!available) return;
+    _waiting.remove(from);
+    _behind.remove(from);
+    _seen[doc] = editText(doc.edit);
+    _queue(() async {
+      if (!editor.documents.contains(doc)) return;
+      final negative = isNegative(doc.edit);
+      var entry = _entryOf[from];
+      if (entry == null) {
+        if (!negative) return;
+        entry = await _join(doc);
+      } else {
+        entry
+          ..negative = negative
+          ..modified = _now()
+          ..stock = doc.edit['stock'] as String?;
+        _write(entry);
+        _entryOf[doc] = entry;
+        _behind.add(doc);
+        _tab = negative ? GalleryTab.negatives : GalleryTab.photos;
+        _sort();
+        _follow();
+        notifyListeners();
+      }
+      await _picture(doc, entry);
+    });
   }
 
   /// Leaves the editor for the gallery: what is open is kept, then closed.
