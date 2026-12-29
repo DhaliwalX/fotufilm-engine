@@ -887,7 +887,8 @@ enum FilmRender {
         negative: NegativeViewing? = nil,
         frame: PrintFrameConfiguration? = nil,
         makesHLG: Bool = true,
-        report: Reporter? = nil
+        report: Reporter? = nil,
+        shouldContinue: (() -> Bool)? = nil
     ) -> Rendered? {
         // The develop reads the frame top-down in strips and the rasterise lays it down top-down
         // in bands, so the two need not take turns: the scene comes back as soon as its geometry
@@ -919,13 +920,15 @@ enum FilmRender {
             // Only the writers read an unframed print's linear master, and they read a file as well. A frame is
             // drawn on the array.
             prefersLinearHDRFile: frame == nil, makesHLG: makesHLG || frame != nil,
-            report: report
+            report: report, shouldContinue: shouldContinue
         )?.image
+        guard shouldContinue?() != false else { return nil }
         var rendered: Rendered
         if let frame {
             guard let framed = framed(print, in: frame, scene: scanned ? nil : scene, state: state, hdr: hdr,
                                       dynamicRange: dynamicRange, exact: exact,
-                                      negative: negative) else { return nil }
+                                      negative: negative,
+                                      shouldContinue: shouldContinue) else { return nil }
             rendered = framed.rendered
             rendered.photoRect = framed.layout.imageRect
         } else {
