@@ -187,7 +187,7 @@ class Catalogue {
         return flag('receiverBands');
       case 'labScanDodging' || 'labScanLook':
         return flag('labScan');
-      case 'emulsionGlow' || 'lensSoftness':
+      case 'emulsionGlow' || 'filmSoftness' || 'lensSoftness':
         return vogel;
       case 'outputSoftness':
         return vogel && flag('outputSoftness');

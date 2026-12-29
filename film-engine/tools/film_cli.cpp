@@ -372,6 +372,7 @@ void printUsage() {
               << "  --medium direct|digital|print|ra4|vc|lab-scan|telecine (default: print)\n"
               << "  --print <id>                     Print/paper recipe (default: vision2383 / ra4_color_paper)\n"
               << "  --emulsion-glow <0..2>           Multiple of the stock's emulsion scatter, 0 disables (default: 1)\n"
+              << "  --film-softness <0..2>           Multiple of the stock's own emulsion blur, 0 disables (default: 1)\n"
               << "  --output-softness <0..4>         Multiple of the output medium's own blur, 0 disables (default: 1)\n"
               << "  --lens-preset none|modern35|classic35|vintage  Optional 35mm taking-lens optics (default: none)\n"
               << "  --lens-mtf-mm <f>                Taking-lens MTF blur sigma in film-plane mm (default: 0)\n"
@@ -578,6 +579,8 @@ int main(int argc, char** argv) {
             else { std::cerr << "Error: Invalid --lens-preset: " << val << "\n"; return 2; }
         } else if (a == "--emulsion-glow") {
             if (!requireVal(val) || !parseF32(a, val, cfg.simulate.emulsion_glow_scale)) return 2;
+        } else if (a == "--film-softness") {
+            if (!requireVal(val) || !parseF32(a, val, cfg.simulate.film_softness_scale)) return 2;
         } else if (a == "--output-softness") {
             float scale = 1.0f;
             if (!requireVal(val) || !parseF32(a, val, scale)) return 2;

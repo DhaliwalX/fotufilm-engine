@@ -974,6 +974,15 @@ void testTwoScaleEmulsionMtf(const AssetPackView& pack, bool isSyntheticPack) {
     EXPECT_NEAR(two.share[2], 0.37f, 1e-6f, "primary share carried per layer");
     EXPECT_NEAR(two.secondary_px[0], 0.0029f * 250.0f, 1e-5f, "secondary sigma in pixels");
 
+    // The user's film softness scales both blurs and leaves their shares alone.
+    auto twice = resolveEmulsionMtf(s, true, 250.0f, 2.0f);
+    EXPECT_NEAR(twice.primary_px[0], 2.0f * two.primary_px[0], 1e-5f, "softness 2 doubles the primary blur");
+    EXPECT_NEAR(twice.secondary_px[2], 2.0f * two.secondary_px[2], 1e-5f, "softness 2 doubles the second blur");
+    EXPECT_TRUE(twice.share[2] == two.share[2], "softness leaves the primary share alone");
+    EXPECT_TRUE(resolveEmulsionMtf(s, true, 250.0f, 1.0f).primary_px[1] == two.primary_px[1],
+                "softness 1 is the film's own blur exactly");
+    EXPECT_TRUE(resolveEmulsionMtf(s, true, 250.0f, 0.0f).primary_radius == 0, "softness 0 resolves to no blur");
+
     // Second scale under the kernels' 0.05 px identity threshold: blended with the unblurred exposure.
     auto fine = resolveEmulsionMtf(s, true, 12.0f);
     EXPECT_TRUE(fine.two_scale && fine.secondary_radius == 0 && fine.primary_radius > 0,

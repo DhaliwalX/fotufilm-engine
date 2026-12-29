@@ -72,6 +72,9 @@ public struct FotufilmEngine {
         /// Vogel: multiplier on the light the emulsion itself scatters sideways, which melts a
         /// bright edge into its surroundings. 1 is the stock's own figure, 0 switches it off.
         public var emulsionGlowScale: Float = 1
+        /// Vogel: multiplier on the fine blur light picks up inside the emulsion, which sets how
+        /// crisp the film is. 1 is the stock's own figure, 0 switches it off.
+        public var filmSoftnessScale: Float = 1
         /// Vogel: the softness and local glare of a taking lens, added in front of the film.
         /// `.none` — the default — leaves the photograph's own lens as the only one.
         public var lensSoftness: LensSoftness = .none

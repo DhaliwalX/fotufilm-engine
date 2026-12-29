@@ -83,6 +83,7 @@ starts closed. Start with these settings:
   <tr><td>Stock</td><td>Film</td><td>The emulsion.</td></tr>
   <tr><td>Film Format</td><td>Film</td><td>The gauge the frame is exposed on.</td></tr>
   <tr><td>Film Frame Coverage (%)</td><td>Film</td><td>Short edge of the film frame retained after cropping.</td></tr>
+  <tr><td>Film Softness</td><td>Film</td><td>Vogel only: scales the fine blur light picks up inside the emulsion before the film is developed, which sets how crisp the picture is.</td></tr>
   <tr><td>Exposure</td><td>Light &amp; Colour</td><td>Camera exposure, in stops.</td></tr>
   <tr><td>Temperature (K)</td><td>Light &amp; Colour</td><td>Spectral scene temperature.</td></tr>
   <tr><td>Tint</td><td>Light &amp; Colour</td><td>Green/magenta balance of the illuminant.</td></tr>
@@ -119,6 +120,7 @@ starts closed. Start with these settings:
   <tr><td>Blue Layer</td><td>Grain</td><td>Film grain model only.</td></tr>
   <tr><td>Scan Softness</td><td>Grain</td><td>Film grain model only.</td></tr>
   <tr><td>Grain Seed</td><td>Grain</td><td>Same seed and same frame give the same grain.</td></tr>
+  <tr><td>Emulsion Glow</td><td>Halation</td><td>Vogel only: scales the light the emulsion scatters sideways, which melts a bright edge into the darker area beside it.</td></tr>
   <tr><td>Halation Model</td><td>Halation</td><td>Legacy or layered optical transport.</td></tr>
   <tr><td>Halation</td><td>Halation</td><td>Multiplier on the fraction of light the base returns.</td></tr>
   <tr><td>Estimated Halation Shape</td><td>Halation</td><td>Renders halation through the stock's provisional annular profile — the reflex ring at the base's critical angle — where no independently calibrated profile exists.</td></tr>

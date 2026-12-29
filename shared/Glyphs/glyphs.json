@@ -321,6 +321,14 @@
       "colours": [],
       "rendering": "hierarchical"
     },
+    "fotu.slider.filmSoftness.high": {
+      "colours": [],
+      "rendering": "hierarchical"
+    },
+    "fotu.slider.filmSoftness.low": {
+      "colours": [],
+      "rendering": "hierarchical"
+    },
     "fotu.slider.flare.high": {
       "colours": [],
       "rendering": "hierarchical"
@@ -1116,6 +1124,10 @@
     "filmScanSoftness": {
       "high": "fotu.slider.filmScanSoftness.high",
       "low": "fotu.slider.filmScanSoftness.low"
+    },
+    "filmSoftness": {
+      "high": "fotu.slider.filmSoftness.high",
+      "low": "fotu.slider.filmSoftness.low"
     },
     "flare": {
       "high": "fotu.slider.flare.high",

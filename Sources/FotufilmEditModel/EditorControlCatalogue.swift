@@ -186,7 +186,7 @@ public enum EditorControlCatalogue {
 
     public static let retiredFxplugIDs: [Int] = [33]
     public static let fxplugTextureStageIDs: ClosedRange<Int> = 40...71
-    public static let bridgeSlotCount = 78
+    public static let bridgeSlotCount = 80
 
     static let hostOnly: [EditorSurface: String] = [
         .app: "a plugin host's own setting, with no meaning on a photograph",
@@ -610,10 +610,37 @@ public enum EditorControlCatalogue {
             kind: .slider(EditorControlScale(0...2, neutral: 1, unit: .multiplier)),
             availability: .film,
             binding: .emulsionGlowScale,
-            surfaces: [.app, .web],
-            omitted: vogelGlowOmissions,
+            surfaces: [.app, .resolve, .web],
+            omitted: vogelGlowOmissions.filter { $0.key != .resolve },
+            host: HostParameter(
+                slot: 78, slotSymbol: "EMULSION_GLOW", ofxName: "emulsionGlow", group: .halation,
+                label: "Emulsion Glow",
+                hint: "Vogel only: scales the light the emulsion scatters sideways, which melts a bright "
+                    + "edge into the darker area beside it. 1 is the film's own figure, higher scatters "
+                    + "more light and carries it farther, and 0 switches it off. It is separate from "
+                    + "Halation, the light the film base returns.",
+                kind: .double(min: 0, max: 2, value: 1), clamp: 0...2, order: 5),
             web: .profile,
             documentation: "Vogel only. Scales the light the emulsion scatters sideways before it is developed, which melts a bright edge into the darker area beside it over a few hundredths of a millimetre. 1 is the film's own figure, a higher value scatters more light and carries it farther, and 0 switches the scatter off and leaves halation as the only glow."),
+        EditorControl(
+            .filmSoftness, title: "Film Softness",
+            detail: "Adjust the fine blur light picks up inside the emulsion.",
+            section: .filmHalation,
+            kind: .slider(EditorControlScale(0...2, neutral: 1, unit: .multiplier)),
+            availability: .film,
+            binding: .filmSoftnessScale,
+            surfaces: [.app, .resolve, .web],
+            omitted: vogelGlowOmissions.filter { $0.key != .resolve },
+            host: HostParameter(
+                slot: 79, slotSymbol: "FILM_SOFTNESS", ofxName: "filmSoftness", group: .film,
+                label: "Film Softness",
+                hint: "Vogel only: scales the fine blur light picks up inside the emulsion before the film "
+                    + "is developed, which sets how crisp the picture is. 1 is the film's own figure, lower "
+                    + "is crisper, 0 switches the blur off and 2 doubles it. It is separate from Emulsion "
+                    + "Glow and Halation, which spread bright light farther, and shows most on small formats.",
+                kind: .double(min: 0, max: 2, value: 1), clamp: 0...2, order: 40),
+            web: .profile,
+            documentation: "Vogel only. Scales the fine blur light picks up inside the emulsion before the film is developed, which sets how crisp the picture is. 1 is the film's own figure, lower is crisper, 0 switches the blur off and 2 doubles it. It is separate from Emulsion Glow and Halation, which spread bright light farther, and shows most on small formats."),
         EditorControl(
             .halationModel, title: "Halation Model",
             detail: "Choose how light is scattered and reflected within the film.",

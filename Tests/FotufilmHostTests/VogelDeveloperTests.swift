@@ -647,6 +647,8 @@ final class VogelDeveloperTests: XCTestCase {
         let baseFine = try renderFine { _ in }
         let glowOffFine = try renderFine { $0.emulsionGlowScale = 0 }
         let glowTwiceFine = try renderFine { $0.emulsionGlowScale = 2 }
+        let filmSharpFine = try renderFine { $0.filmSoftnessScale = 0 }
+        let filmSoftFine = try renderFine { $0.filmSoftnessScale = 2 }
         let lensClassicFine = try renderFine { $0.lensSoftness = .classic }
         let outputSharpFine = try renderFine { $0.outputSoftnessScale = 0 }
         let outputSoftFine = try renderFine { $0.outputSoftnessScale = 2 }
@@ -673,6 +675,9 @@ final class VogelDeveloperTests: XCTestCase {
         XCTAssertGreaterThan(maxAbsDiff(baseFine, glowOffFine), 0.002, "emulsionGlowScale 0 should remove the emulsion's scatter")
         XCTAssertGreaterThan(maxAbsDiff(glowOffFine, glowTwiceFine), maxAbsDiff(baseFine, glowOffFine),
                              "emulsionGlowScale 2 should scatter more than the stock's own")
+        XCTAssertGreaterThan(maxAbsDiff(baseFine, filmSharpFine), 0.002, "filmSoftnessScale 0 should remove the emulsion's blur")
+        XCTAssertGreaterThan(maxAbsDiff(filmSharpFine, filmSoftFine), maxAbsDiff(baseFine, filmSharpFine),
+                             "filmSoftnessScale 2 should blur more than the stock's own")
         XCTAssertGreaterThan(maxAbsDiff(baseFine, lensClassicFine), 0.002, "lensSoftness should lay a taking lens in front of the film")
         XCTAssertGreaterThan(maxAbsDiff(baseFine, outputSharpFine), 0.0005, "outputSoftnessScale 0 should remove the print's blur")
         XCTAssertGreaterThan(maxAbsDiff(outputSharpFine, outputSoftFine), maxAbsDiff(baseFine, outputSharpFine),

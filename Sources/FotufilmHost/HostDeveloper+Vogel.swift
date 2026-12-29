@@ -351,6 +351,7 @@ final class VogelDeveloper: HostDeveloper {
         let safeHdrRollOff = min(max(Self.finite(options.hdrRollOff, fallback: 1.0), 0), 2.0)
 
         let emulsionGlowScale = min(max(Self.finite(options.emulsionGlowScale, fallback: 1.0), 0), 2)
+        let filmSoftnessScale = min(max(Self.finite(options.filmSoftnessScale, fallback: 1.0), 0), 2)
         let outputSoftnessScale = min(max(Self.finite(options.outputSoftnessScale, fallback: 1.0), 0), 4)
         let lensOpticsPreset = UInt32(options.lensSoftness.rawValue)
 
@@ -806,6 +807,7 @@ final class VogelDeveloper: HostDeveloper {
             sdesc.digital_reference_style = digitalStyle
             sdesc.enable_mtf = 1
             sdesc.emulsion_glow_scale = emulsionGlowScale
+            sdesc.film_softness_scale = filmSoftnessScale
             sdesc.output_softness_scale = outputSoftnessScale
             sdesc.enable_halation = safeHalation > 0 ? 1 : 0
             sdesc.enable_dir = safeCoupler > 0 ? 1 : 0
@@ -957,6 +959,7 @@ final class VogelDeveloper: HostDeveloper {
             gdesc.push_pull_stops = safeDevEV
             gdesc.enable_mtf = 1
             gdesc.emulsion_glow_scale = emulsionGlowScale
+            gdesc.film_softness_scale = filmSoftnessScale
             gdesc.output_softness_scale = outputSoftnessScale
             gdesc.lens_optics_preset = lensOpticsPreset
             gdesc.enable_halation = safeHalation > 0 ? 1 : 0

@@ -68,6 +68,7 @@ extension EditorControlField {
         case .halationModel, .estimatedHalation:
             return .unstored("Film Model settings decide it for every photograph")
         case .emulsionGlow: return .number(\.emulsionGlow)
+        case .filmSoftness: return .number(\.filmSoftness)
         case .lensSoftness: return .bespoke { $0.lensSoftness != .none }
         case .outputSoftness: return .number(\.outputSoftness)
         case .couplers: return .number(\.couplers)

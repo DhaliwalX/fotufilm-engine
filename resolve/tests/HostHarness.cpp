@@ -4997,6 +4997,15 @@ int runVogelOfxTests(bool benchmarkOnly) {
             check(vogelEnabledOf("filmGrainSize") == 1 && vogelEnabledOf("filmScanSoftness") == 1 &&
                   vogelEnabledOf("filmColourGrain") == 1 && vogelEnabledOf("mottleOverride") == 1,
                   "Vogel exposes size, scan softness, colour grain, and mottle controls directly");
+            check(vogelEnabledOf("emulsionGlow") == 1, "Vogel offers Emulsion Glow");
+            check(vogelEnabledOf("filmSoftness") == 1, "Vogel offers Film Softness");
+            setChoice(plugin, instanceHandle, instance.params, "halation", 0);
+            check(vogelEnabledOf("emulsionGlow") == 1, "Emulsion Glow does not depend on Halation");
+            setChoice(plugin, instanceHandle, instance.params, "halation", 1);
+            setChoice(plugin, instanceHandle, instance.params, "renderEngine", 0);
+            check(vogelEnabledOf("emulsionGlow") == 0, "Halide dims Emulsion Glow");
+            check(vogelEnabledOf("filmSoftness") == 0, "Halide dims Film Softness");
+            setChoice(plugin, instanceHandle, instance.params, "renderEngine", 1);
         }
 
         const int w = 256, h = 144;
@@ -5102,6 +5111,84 @@ int runVogelOfxTests(bool benchmarkOnly) {
             setParam(instance.params, "filmColourGrain", 1.0);
         }
 #endif
+
+        // Emulsion Glow: 1 is the film's own scatter, 0 leaves the dark side of a bright edge darker
+        // and 2 leaves it lighter. Grain and halation are off, so only the scatter can move it.
+        {
+            const std::vector<float> scene = source->pixels;
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    float *pixel = source->pixels.data() + (static_cast<size_t>(y) * w + x) * 4;
+                    // DaVinci Intermediate: about five stops over mid-grey beside about three under.
+                    pixel[0] = pixel[1] = pixel[2] = x < w / 2 ? 0.70f : 0.12f;
+                    pixel[3] = 1.0f;
+                }
+            }
+            const int glowStock = optionIndexContaining("stock", "250D");
+            check(glowStock >= 0, "found stock matching 250D");
+            setChoice(plugin, instanceHandle, instance.params, "stock", std::max(0, glowStock));
+            setParam(instance.params, "grain", 0.0);
+            setParam(instance.params, "halation", 0.0);
+            auto besideEdge = [&](double glow) {
+                setParam(instance.params, "emulsionGlow", glow);
+                if (renderOnce(w, h, 0.0) != kOfxStatOK) return std::nan("");
+                double sum = 0.0;
+                for (int y = h / 4; y < 3 * h / 4; ++y)
+                    for (int x = w / 2; x < w / 2 + 4; ++x)
+                        for (int c = 0; c < 3; ++c)
+                            sum += output->pixels[(static_cast<size_t>(y) * w + x) * 4 + c];
+                return sum / ((h / 2) * 4 * 3.0);
+            };
+            const double off = besideEdge(0.0), own = besideEdge(1.0), twice = besideEdge(2.0);
+            std::printf("       beside a bright edge: glow 0 %.5f, 1 %.5f, 2 %.5f\n", off, own, twice);
+            check(own > off + 1e-4 && twice > own + 1e-4,
+                  "Vogel OFX Emulsion Glow scales the light beside a bright edge, and 0 removes it");
+            setParam(instance.params, "emulsionGlow", 1.0);
+            setParam(instance.params, "grain", 1.0);
+            setParam(instance.params, "halation", 1.0);
+            source->pixels = scene;
+        }
+
+        // Film Softness: 0 keeps the most of a fine grating's contrast and 2 the least. A twentieth of
+        // the film frame fills the picture, so the film's own blur is over a pixel wide.
+        {
+            const std::vector<float> scene = source->pixels;
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    float *pixel = source->pixels.data() + (static_cast<size_t>(y) * w + x) * 4;
+                    pixel[0] = pixel[1] = pixel[2] = (x / 2) % 2 ? 0.40f : 0.30f;
+                    pixel[3] = 1.0f;
+                }
+            }
+            setChoice(plugin, instanceHandle, instance.params, "stock",
+                      std::max(0, optionIndexContaining("stock", "250D")));
+            // Frame coverage only counts with a format chosen.
+            const int still35 = optionIndexContaining("format", "35mm still");
+            check(still35 >= 0, "found the 35mm still format");
+            setChoice(plugin, instanceHandle, instance.params, "format", std::max(0, still35));
+            setParam(instance.params, "grain", 0.0);
+            setParam(instance.params, "frameCoverage", 5.0);
+            auto contrast = [&](double softness) {
+                setParam(instance.params, "filmSoftness", softness);
+                if (renderOnce(w, h, 0.0) != kOfxStatOK) return std::nan("");
+                double sum = 0.0;
+                for (int y = h / 4; y < 3 * h / 4; ++y)
+                    for (int x = w / 4; x < 3 * w / 4; ++x)
+                        sum += output->pixels[(static_cast<size_t>(y) * w + x) * 4 + 1] *
+                               ((x / 2) % 2 ? 1.0 : -1.0);
+                return std::fabs(sum) / ((h / 2) * (w / 2) / 2.0);
+            };
+            const double off = contrast(0.0), own = contrast(1.0), twice = contrast(2.0);
+            std::printf("       fine grating contrast: softness 0 %.5f, 1 %.5f, 2 %.5f\n", off, own, twice);
+            check(off > own * 1.1 && own > twice * 1.1,
+                  "Vogel OFX Film Softness scales the film's own blur, and 0 removes it");
+            setParam(instance.params, "filmSoftness", 1.0);
+            setParam(instance.params, "frameCoverage", 100.0);
+            setChoice(plugin, instanceHandle, instance.params, "format",
+                      static_cast<int>(fotufilm_bridge_format_count()));
+            setParam(instance.params, "grain", 1.0);
+            source->pixels = scene;
+        }
 
         // Cineon Log is supported natively on Vogel OFX (renders valid unclipped code values).
         int cineonIdx = optionIndexContaining("paper", "Cineon");

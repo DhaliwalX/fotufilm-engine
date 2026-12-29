@@ -88,6 +88,7 @@ _Kind _stepKind(Json? before, Json? after) {
             before, after, (f) => f.startsWith('halation') || f == 'estimatedHalation')) {
       return 'Halation';
     }
+    if (_profileChanged(before, after, (f) => f == 'filmSoftness')) return 'Film Softness';
     if (_profileChanged(before, after, (f) => f == 'emulsionGlow' || f == 'lensSoftness')) {
       return 'Glow';
     }

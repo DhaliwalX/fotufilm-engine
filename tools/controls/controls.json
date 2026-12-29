@@ -228,7 +228,7 @@
       "text" : "Not yet examined"
     }
   ],
-  "bridgeSlotCount" : 78,
+  "bridgeSlotCount" : 80,
   "bridgeSlots" : [
     "EXPOSURE_EV",
     "TEMPERATURE",
@@ -307,7 +307,9 @@
     "PRINT_EXPOSURE",
     "PRINT_CYAN",
     "PRINT_MAGENTA",
-    "PRINT_YELLOW"
+    "PRINT_YELLOW",
+    "EMULSION_GLOW",
+    "FILM_SOFTNESS"
   ],
   "controls" : [
     {
@@ -1348,13 +1350,35 @@
       ],
       "field" : "emulsionGlow",
       "group" : "film",
+      "host" : {
+        "animates" : true,
+        "bridge" : "identity",
+        "clampMax" : 2,
+        "clampMin" : 0,
+        "composed" : false,
+        "delta" : 0.01,
+        "group" : "halation",
+        "hint" : "Vogel only: scales the light the emulsion scatters sideways, which melts a bright edge into the darker area beside it. 1 is the film's own figure, higher scatters more light and carries it farther, and 0 switches it off. It is separate from Halation, the light the film base returns.",
+        "kind" : "double",
+        "label" : "Emulsion Glow",
+        "max" : 2,
+        "min" : 0,
+        "ofxName" : "emulsionGlow",
+        "order" : 5,
+        "paramOffset" : 0,
+        "paramScale" : 1,
+        "secret" : false,
+        "slot" : 78,
+        "slotSymbol" : "EMULSION_GLOW",
+        "value" : 1,
+        "zeroLeavesEngineDefault" : false
+      },
       "kind" : "slider",
       "omitted" : {
         "android" : "not yet offered in the Android editor",
         "cli" : "the command line does not render with Vogel",
         "desktop" : "not yet offered in the iPad editor",
-        "finalcut" : "not yet offered in plugin hosts",
-        "resolve" : "not yet offered in plugin hosts"
+        "finalcut" : "not yet offered in plugin hosts"
       },
       "persistedKey" : "emulsionGlow",
       "scale" : {
@@ -1374,9 +1398,74 @@
       "storedNeutral" : 1,
       "surfaces" : [
         "app",
+        "resolve",
         "web"
       ],
       "title" : "Emulsion Glow",
+      "webTransform" : "profile"
+    },
+    {
+      "availability" : "film",
+      "binding" : "filmSoftnessScale",
+      "detail" : "Adjust the fine blur light picks up inside the emulsion.",
+      "documentation" : "Vogel only. Scales the fine blur light picks up inside the emulsion before the film is developed, which sets how crisp the picture is. 1 is the film's own figure, lower is crisper, 0 switches the blur off and 2 doubles it. It is separate from Emulsion Glow and Halation, which spread bright light farther, and shows most on small formats.",
+      "drives" : [
+
+      ],
+      "field" : "filmSoftness",
+      "group" : "film",
+      "host" : {
+        "animates" : true,
+        "bridge" : "identity",
+        "clampMax" : 2,
+        "clampMin" : 0,
+        "composed" : false,
+        "delta" : 0.01,
+        "group" : "film",
+        "hint" : "Vogel only: scales the fine blur light picks up inside the emulsion before the film is developed, which sets how crisp the picture is. 1 is the film's own figure, lower is crisper, 0 switches the blur off and 2 doubles it. It is separate from Emulsion Glow and Halation, which spread bright light farther, and shows most on small formats.",
+        "kind" : "double",
+        "label" : "Film Softness",
+        "max" : 2,
+        "min" : 0,
+        "ofxName" : "filmSoftness",
+        "order" : 40,
+        "paramOffset" : 0,
+        "paramScale" : 1,
+        "secret" : false,
+        "slot" : 79,
+        "slotSymbol" : "FILM_SOFTNESS",
+        "value" : 1,
+        "zeroLeavesEngineDefault" : false
+      },
+      "kind" : "slider",
+      "omitted" : {
+        "android" : "not yet offered in the Android editor",
+        "cli" : "the command line does not render with Vogel",
+        "desktop" : "not yet offered in the iPad editor",
+        "finalcut" : "not yet offered in plugin hosts"
+      },
+      "persistedKey" : "filmSoftness",
+      "scale" : {
+        "admittedMax" : 2,
+        "admittedMin" : 0,
+        "max" : 2,
+        "min" : 0,
+        "neutral" : 1,
+        "stops" : [
+
+        ],
+        "unit" : "multiplier"
+      },
+      "scope" : "edit",
+      "section" : "filmHalation",
+      "storedEncoding" : "same",
+      "storedNeutral" : 1,
+      "surfaces" : [
+        "app",
+        "resolve",
+        "web"
+      ],
+      "title" : "Film Softness",
       "webTransform" : "profile"
     },
     {

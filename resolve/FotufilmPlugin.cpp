@@ -1253,6 +1253,8 @@ void updateContextControls(Instance *instance, OfxTime time) {
     enable(FOTUFILM_BRIDGE_MOTTLE_OVERRIDE, full && grainOn && (vogel || clump));
     enable(FOTUFILM_BRIDGE_MOTTLE_SHARE, full && grainOn && (vogel || clump) &&
            choiceValue(instance->parameters[FOTUFILM_BRIDGE_MOTTLE_OVERRIDE], time) == 1);
+    enable(FOTUFILM_BRIDGE_FILM_SOFTNESS, full && vogel);
+    enable(FOTUFILM_BRIDGE_EMULSION_GLOW, full && vogel);
     enable(FOTUFILM_BRIDGE_HALATION_SCALE, halo);
     enable(FOTUFILM_BRIDGE_ESTIMATED_HALATION, haloOn);
     enable(FOTUFILM_BRIDGE_HALATION_COLOUR, haloOn && colourNegative);
@@ -2886,6 +2888,8 @@ OfxStatus render(OfxImageEffectHandle effect, OfxPropertySetHandle inArgs) {
         req.shutterSeconds = parameters[FOTUFILM_BRIDGE_SHUTTER_SECONDS];
         req.printLightValue = parameters[FOTUFILM_BRIDGE_PRINT_LIGHT];
         req.flareScale = parameters[FOTUFILM_BRIDGE_FLARE_SCALE];
+        req.emulsionGlowScale = parameters[FOTUFILM_BRIDGE_EMULSION_GLOW];
+        req.filmSoftnessScale = parameters[FOTUFILM_BRIDGE_FILM_SOFTNESS];
         req.halationColour = parameters[FOTUFILM_BRIDGE_HALATION_COLOUR];
         for (int b = 0; b < 7; ++b) {
             req.halationSpectrumStops[b] = parameters[FOTUFILM_BRIDGE_HALATION_400 + b];

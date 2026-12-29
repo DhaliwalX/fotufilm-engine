@@ -491,6 +491,9 @@ typedef struct ff_graph_desc {
     /* ---- Glow and output softness (struct_size compatible) ---- */
     float                 emulsion_glow_scale;          /* [0..2] multiple of the stock's emulsion scatter, default 1.0 (0 = off) */
     float                 output_softness_scale;        /* [0..4] multiple of the output medium's own blur, default 1.0 (0 = off) */
+
+    /* ---- Film softness (struct_size compatible) ---- */
+    float                 film_softness_scale;          /* [0..2] multiple of the stock's own emulsion blur (MTF), default 1.0 (0 = off) */
 } ff_graph_desc_t;
 
 typedef struct ff_still_render_result {
@@ -683,6 +686,9 @@ typedef struct ff_stream_desc {
     float                 gate_tooth_px;                /* > 0 => the gate is a movie camera's aperture plate: straight rails and round
                                                            corners of gate_corner_px, its cut edge uneven by this much (px, rms).
                                                            Default 0 = a still camera's rails, which bow and ease into the corners. */
+
+    /* ---- Film softness (struct_size compatible) ---- */
+    float                 film_softness_scale;          /* [0..2] multiple of the stock's own emulsion blur (MTF), default 1.0 (0 = off) */
 } ff_stream_desc_t;
 
 typedef struct ff_stream_frame_result {

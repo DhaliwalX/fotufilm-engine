@@ -673,6 +673,9 @@ struct VogelOfxSession::Impl {
         desc.enable_grain = (effGrain > 0.0f) ? 1 : 0;
         desc.grain_scale  = effGrain;
 
+        desc.emulsion_glow_scale = std::clamp(req.emulsionGlowScale, 0.0f, 2.0f);
+        desc.film_softness_scale = std::clamp(req.filmSoftnessScale, 0.0f, 2.0f);
+
         // Extended halation controls.
         desc.halation_scale = std::max(req.halationScale, 0.0f);
         desc.halation_source_colour = std::clamp(req.halationColour, 0.0f, 1.0f);

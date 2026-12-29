@@ -58,6 +58,7 @@ uint64_t hashSimulateKey(uint64_t scene_tex_id, uint64_t scene_hash, uint64_t st
     h = hashPod(sim.grain_scale, h);
     h = hashPod(sim.halation_scale, h);
     h = hashPod(sim.emulsion_glow_scale, h);
+    h = hashPod(sim.film_softness_scale, h);
     h = hashPod(sim.halation_near_share, h);
     h = hashPod(sim.dir_scale, h);
     h = hashPod(sim.camera_preflash, h);
@@ -1017,7 +1018,7 @@ bool FilmEngineRuntime::simulateRegion(const ResolvedFilmStock& stock,
                                   TextureUsage::Sampled | TextureUsage::Storage, "TileMtfOut"});
     if (!expTex.valid() || !mtfTmp.valid() || !mtfOut.valid()) return false;
 
-    const ResolvedEmulsionMtf mtf = resolveEmulsionMtf(stock, sim.enable_mtf, pxPerMM);
+    const ResolvedEmulsionMtf mtf = resolveEmulsionMtf(stock, sim.enable_mtf, pxPerMM, sim.film_softness_scale);
     const auto scatter  = resolveOpticalScatter(stock, sim);
     const auto dirEff   = resolveEffectiveDir(stock, sim);
     const auto grainEff = resolveEffectiveGrain(stock, sim);
@@ -2101,7 +2102,8 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
 
     // 1. Plan tiles: single-tile zero-apron for interactive previews <= 2.6 MP; 1536^2 tiles for multi-MP exports!
     // The apron has to cover whichever emulsion MTF scale reaches furthest (the two scales blur in parallel).
-    const ResolvedEmulsionMtf apronMtf = resolveEmulsionMtf(*stockOpt, req.simulate.enable_mtf, maxPxPerMM);
+    const ResolvedEmulsionMtf apronMtf = resolveEmulsionMtf(*stockOpt, req.simulate.enable_mtf, maxPxPerMM,
+                                                            req.simulate.film_softness_scale);
     const uint32_t mtfR = static_cast<uint32_t>(std::max(apronMtf.primary_radius, apronMtf.secondary_radius));
     const uint32_t dirR = dirActive ? static_cast<uint32_t>(clampCeilToInt(3.0f * dirEff.radius_mm * maxPxPerMM, 0, 48)) : 0u;
     const uint32_t simApron = std::max<uint32_t>(32u, mtfR + dirR);
@@ -2220,7 +2222,8 @@ RenderResult FilmEngineRuntime::developToOwnedFilm(const RenderRequest& req) {
                                                          hdTable.size() * sizeof(Float4)));
     const BufferBinding hdBind{bufHd, 0};
 
-    const ResolvedEmulsionMtf mtf = resolveEmulsionMtf(*stockOpt, req.simulate.enable_mtf, pxPerMM);
+    const ResolvedEmulsionMtf mtf = resolveEmulsionMtf(*stockOpt, req.simulate.enable_mtf, pxPerMM,
+                                                       req.simulate.film_softness_scale);
     const float dirSig  = (dirActive && dirEff.radius_mm > 0.0f) ? (dirEff.radius_mm * pxPerMM) : 0.0f;
     const int   dirRad  = (dirSig > 0.05f) ? clampCeilToInt(3.0f * dirSig, 1, 48) : 0;
 
@@ -2554,7 +2557,8 @@ bool FilmEngineRuntime::renderTiled(const RenderRequest& base_req,
     float gateH = (base_req.simulate.gate_height_mm > 0.0f) ? base_req.simulate.gate_height_mm : stockOpt->default_gauge_mm_h;
     float pxPerMM = std::max(static_cast<float>(sd.width)  / std::max(gateW, 1.0f),
                              static_cast<float>(sd.height) / std::max(gateH, 1.0f));
-    const ResolvedEmulsionMtf apronMtf = resolveEmulsionMtf(*stockOpt, base_req.simulate.enable_mtf, pxPerMM);
+    const ResolvedEmulsionMtf apronMtf = resolveEmulsionMtf(*stockOpt, base_req.simulate.enable_mtf, pxPerMM,
+                                                            base_req.simulate.film_softness_scale);
     uint32_t mtfR = static_cast<uint32_t>(std::max(apronMtf.primary_radius, apronMtf.secondary_radius));
     const auto dirEffTile = resolveEffectiveDir(*stockOpt, base_req.simulate);
     uint32_t dirR = (base_req.simulate.enable_dir && dirEffTile.active)
